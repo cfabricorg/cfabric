@@ -4009,12 +4009,15 @@ static VValue bool_string(VParser *p, VValue value) {
 
 static VValue error_string(VParser *p, VValue error, int at);
 static VValue interpolated_value(VParser *p, VValue value, int at);
+static VValue display_rune(VParser *p, VValue value);
+static bool displayable_aggregate(VType type);
 
 static VValue print_value(VParser *p, VValue value, bool newline) {
-    if (array_type(value.type) || map_type(value.type) || option_type(value.type))
+    if (displayable_aggregate(value.type) || floating(value.type) || enum_type(value.type))
         value = interpolated_value(p, value, line(p));
     value.type = underlying(value.type);
     if (value.type == VT_ERROR) value = error_string(p, value, line(p));
+    if (value.type == VT_RUNE) value = display_rune(p, value);
     if (narrow_integer(value.type)) value.type = VT_INT;
     if (value.type == VT_BOOL) value = bool_string(p, value);
     if (value.type == VT_STRING && newline) {
@@ -6231,12 +6234,12 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                     continue;
                 }
             }
-            if (method < 0 && (array_type(value.type) || map_type(value.type) || option_type(value.type)) &&
+            if (method < 0 && displayable_aggregate(value.type) &&
                 cf_str_eq(member.text, CF_STR_LIT("str"))) {
                 method = find_method(p, value, member, false);
                 if (method < 0) {
                     expect(p, ')', "')' after str");
-                    value = aggregate_string(p, value, member.line);
+                    value = interpolated_value(p, value, member.line);
                     continue;
                 }
             }
@@ -10756,9 +10759,6 @@ static void lower_program_init(VParser *p) {
             const VConstant *value = &constants.data[j];
             if (value->module == module && runtime_constant(value)) emit_constant_init(p, value->getter, &startup);
         }
-    }
-    for (uint16_t i = 0; i < startup.module_count; i++) {
-        uint16_t module = startup.modules[i];
         for (size_t j = 0; j < globals.count; j++) {
             const VGlobal *global = &globals.data[j];
             if (global->module != module || !global->initializer.kind) continue;
@@ -10769,9 +10769,7 @@ static void lower_program_init(VParser *p) {
             value = coerce(p, global->type, value, global->line, false);
             store_field(p, global_address(p, global), &(VField){.type = global->type}, value);
         }
-    }
-    for (uint16_t i = 0; i < startup.module_count; i++) {
-        int initializer = find_function(p, startup.modules[i], CF_STR_LIT("init"), VT_VOID);
+        int initializer = find_function(p, module, CF_STR_LIT("init"), VT_VOID);
         if (initializer >= 0) call(p, OP_CORE_CALL, initializer, VT_VOID, NULL, 0, 0);
     }
     emit(p, OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);

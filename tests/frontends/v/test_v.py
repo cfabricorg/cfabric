@@ -21,18 +21,22 @@ UPSTREAM = {
     "alias_cast_to_fixed_array_test.v": (
         "Option(none)\nOption(none)\nOption(Bytes([1, 2, 3]))\nOption(Strs(['a', 'b', 'c']))\n"
     ),
+    "aliases/alias_array_fixed_sumtype_test.v": "",
     "aliases/alias_map_keys_test.v": "['foo1', 'foo2', 'foo3']\n",
     "amodule/another_internal_module_test.v": "",
     "amodule/internal_module_test.v": "",
     "array_fixed_none_init_test.v": "",
+    "builtin_arrays/array_of_ptrs_test.v": "",
     "builtin_arrays/array_to_string_test.v": "",
     "builtin_arrays/generic_direct_array_access_compound_assign_test.v": "",
+    "builtin_strings_and_interpolation/string_interpolation_multi_return_test.v": "",
     "conditions/matches/match_expr_in_infix_expr_test.v": "false\ntrue\n",
     "conditions/matches/match_expr_skip_in_infix_expr_test.v": "false\nfalse\ntrue\ntrue\n",
     "conditions/matches/match_expr_with_if_or_match_expr_test.v": "1\n1\n",
     "conditions/matches/match_expr_with_non_last_if_expr_test.v": "a\n",
     "conditions/matches/match_expr_with_string_fn_test.v": "1\n",
     "conditions/matches/match_in_if_expression_test.v": "",
+    "consts_with_complex_init/consts_should_not_conflict_test.v": "",
     "fns/closure_fn_arg_in_map_test.v": "",
     "generics/generic_call_field_shift_test.v": "",
     "generics/simplemodule/importing_test.v": "",
@@ -1358,6 +1362,59 @@ fn main() {
         assert run(CFABRIC, "--lang=v", "-e", aggregate, env=env).stdout == expected
 
 
+def test_record_display():
+    source = r"""
+struct Leaf { n int }
+struct Pair {
+    left &Leaf = unsafe { nil }
+    right &Leaf = unsafe { nil }
+}
+struct Node { child Pair }
+struct WithCount { count Count }
+type Count = int
+type Choice = Count | string
+type AliasLeaf = Leaf
+type PairAlias = (int, string)
+fn pair() (int, string) { return 7, 'text' }
+
+fn main() {
+    leaf := Leaf{n: 2}
+    value := Pair{right: &leaf}
+    println(Node{child: value})
+    println(WithCount{count: Count(6)})
+    println(Choice(Count(7)))
+    println(Choice('hi'))
+    println('${AliasLeaf(leaf)}')
+    println(PairAlias(pair()).str())
+    ptr := unsafe { &Leaf(nil) }
+    optional := ?&Leaf(ptr)
+    assert optional != none
+    println(optional)
+}
+"""
+    expected = """Node{
+    child: Pair{
+        left: &nil
+        right: &Leaf{
+            n: 2
+        }
+    }
+}
+WithCount{
+    count: Count(6)
+}
+Choice(Count(7))
+Choice('hi')
+AliasLeaf(Leaf{
+    n: 2
+})
+PairAlias((7, 'text'))
+Option(&nil)
+"""
+    for env in (None, {**os.environ, "CF_NO_OPT": "1"}):
+        assert run(CFABRIC, "--lang=v", "-e", source, env=env).stdout == expected
+
+
 def test_process_library_compatibility():
     run(CFABRIC, "--lang=v", "-e", """
 enum PipeKind as u8 {
@@ -2190,6 +2247,25 @@ fn main() {
         assert run(exe).stdout == expected
         run(CFABRIC, "-o", exe, EXAMPLES / "runtime_collection_constants_test.v")
         run(exe)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        dep = root / "dep"
+        dep.mkdir()
+        (dep / "dep.v").write_text("""
+@[has_globals]
+module dep
+__global state int
+fn init() { state = 42 }
+pub fn answer() int { return state }
+""")
+        main = root / "main.v"
+        main.write_text("""
+import dep
+const answer = dep.answer()
+fn main() { assert answer == 42 }
+""")
+        run(CFABRIC, main)
 
     failed = run(
         CFABRIC, "--lang=v", "-e",
@@ -3304,6 +3380,7 @@ def main():
     test_records()
     test_sum_types()
     test_interpolation()
+    test_record_display()
     test_process_library_compatibility()
     test_exit_callbacks()
     test_array_sort()

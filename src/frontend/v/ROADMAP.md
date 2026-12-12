@@ -97,11 +97,12 @@ V functions accept `&string` references and can read their `.str` and
 its pointer cell into application-owned storage. The existing bytes stay in
 place, and later assignments to the binding remain visible through the reference.
 Strings can interpolate values with `${expression}`.
-Structs with a `str() string` method use that method during interpolation.
-Fixed and dynamic arrays, maps, and options use the same formatting in `print`,
-`println`, interpolation, and `.str()`. This includes nested values and
-collection aliases. Floating-point elements use the default interpolation
-precision, and string elements follow C string handling.
+Fixed and dynamic arrays, maps, options, tuples, sum types, and non-recursive
+structs share formatting across `print`, `println`, interpolation, and
+`.str()`. Structs can supply a custom `str() string` method. Formatting
+preserves typed nil struct references and supports nested values and aliases.
+Floating-point elements use the default interpolation precision, and string
+elements follow C string handling.
 `dump(expr)` evaluates the expression once, writes its source location, text,
 and formatted value to standard error, and returns the original value.
 Numeric interpolation accepts width and padding such as `${hour:02}` and
@@ -125,8 +126,9 @@ an import through `@VMODROOT`, including for nested modules.
 `@VMOD_FILE` embeds the contents of the nearest `v.mod` for its source file.
 `@VEXEROOT` expands to the discovered V installation root. Constant string
 expressions can concatenate it with a relative path.
-Before a program or test entry point, module `init()` functions run after
-their dependencies' initializers, including dependencies imported as `_`.
+Before a program or test entry point, CFabric starts each module after its
+dependencies, including dependencies imported as `_`. Within each module,
+runtime constants initialize first, followed by globals and `init()`.
 The package named in `v.mod` can keep its own sources in `base_url`, as
 VTK does with `lib/`. Package-qualified submodules resolve from the checkout root.
 CFabric checks the project root and the importing file's directory before
@@ -266,7 +268,7 @@ sets `.noslices`.
 Mutable arrays support stable in-place `sort()` and comparator expressions
 such as `sort(a.score > b.score)`.
 Scalar globals have writable storage. In applications, their parameterless
-function initializers run after constants and before module `init()` calls.
+function initializers run after the module's constants and before its `init()`.
 Globals with option types can start at `none`, including a typed initializer
 such as `?&Driver(none)`.
 Scalar-only structs support value returns into caller-owned storage.
@@ -532,8 +534,8 @@ Explicit numeric casts convert `true` to 1 and `false` to 0.
 Explicit floating-point to integer casts truncate toward zero. At compile
 time, CFabric diagnoses values that exceed the destination integer range.
 In applications and tests, constant initializers can call V and C functions, use a
-result fallback, construct structs, and read their fields. Runtime constant
-initializers run once before module initialization. Collections and structs
+result fallback, construct structs, and read their fields. Runtime constants
+initialize once before their module's `init()`. Collections and structs
 containing collections are copied into application-owned storage. Reading
 such a constant produces an owned copy in the current function scope.
 

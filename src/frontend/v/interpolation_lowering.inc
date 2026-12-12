@@ -129,10 +129,30 @@ static VValue interpolate_signed_hex(VParser *p, VValue value, VInterpolationFor
     return format_string(p, format, args, 6, at);
 }
 
-static VValue aggregate_string(VParser *p, VValue value, int at);
+typedef struct VDisplayFrame {
+    const struct VDisplayFrame *parent;
+    VType record;
+    unsigned indent;
+} VDisplayFrame;
+
+typedef struct {
+    const VDisplayFrame *frame;
+    bool bare_nil;
+} VDisplayStyle;
+
+static bool displayable_aggregate(VType type) {
+    if (array_type(type)) return true;
+    VType target = method_receiver_type(type);
+    if (!record_type(target) || underlying(target) == VT_ARRAY_VIEW) return false;
+    const VRecord *record = record_of(target);
+    if (target != type && (record->is_sum || record->is_option || record->is_tuple || record->is_map)) return false;
+    return !record->is_interface && !record->is_union && !record->opaque_c;
+}
+
+static VValue aggregate_string(VParser *p, VValue value, VDisplayStyle style, int at);
 
 static void interpolation_argument(VParser *p, VInterpolation *interpolation, VValue value,
-                                   VInterpolationFormat spec, int at) {
+                                   VInterpolationFormat spec, VDisplayStyle style, int at) {
     if (interpolation->count == MAX_CALL_ARGS)
         cf_die(at, "V: too many string interpolation parts for a native format call");
     bool reference = false;
@@ -163,8 +183,7 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
             }
         }
     }
-    if (array_type(value.type) || map_type(value.type) || option_type(value.type))
-        value = aggregate_string(p, value, at);
+    if (displayable_aggregate(value.type)) value = aggregate_string(p, value, style, at);
     value.type = underlying(value.type);
     if (value.type == VT_ERROR) value = error_string(p, value, at);
     if (value.type == VT_BOOL) value = bool_string(p, value);
@@ -225,12 +244,16 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
     interpolation->args[interpolation->count++] = value;
 }
 
-static VValue interpolated_value(VParser *p, VValue value, int at) {
+static VValue display_value(VParser *p, VValue value, VDisplayStyle style, int at) {
     VInterpolation interpolation = {.count = 3};
-    interpolation_argument(p, &interpolation, value, (VInterpolationFormat){0}, at);
+    interpolation_argument(p, &interpolation, value, (VInterpolationFormat){0}, style, at);
     if (interpolation.format_len == 2 && !memcmp(interpolation.format, "%s", 2))
         return interpolation.args[3];
     return format_string(p, interpolation.format, interpolation.args, interpolation.count, at);
+}
+
+static VValue interpolated_value(VParser *p, VValue value, int at) {
+    return display_value(p, value, (VDisplayStyle){0}, at);
 }
 
 static VValue display_rune(VParser *p, VValue value) {
@@ -277,7 +300,7 @@ static VValue parse_dump(VParser *p, int at) {
     return value;
 }
 
-static VValue aggregate_element_string(VParser *p, VValue value, int at) {
+static VValue aggregate_element_string(VParser *p, VValue value, VDisplayStyle style, int at) {
     if (underlying(value.type) == VT_STRING) {
         VValue args[4] = {[3] = value};
         return format_string(p, "'%s'", args, 4, at);
@@ -286,23 +309,128 @@ static VValue aggregate_element_string(VParser *p, VValue value, int at) {
         VValue args[4] = {[3] = display_rune(p, value)};
         return format_string(p, "`%s`", args, 4, at);
     }
-    return interpolated_value(p, value, at);
+    return display_value(p, value, style, at);
 }
 
-static VValue aggregate_string(VParser *p, VValue value, int at) {
+static VValue named_element_string(VParser *p, VValue value, VDisplayStyle style, int at) {
+    VValue text = aggregate_element_string(p, value, style, at);
+    if (alias_type(value.type) && !enum_type(value.type) && !displayable_aggregate(value.type)) {
+        VToken method = {.text = CF_STR_LIT("str"), .kind = V_NAME, .line = at};
+        if (find_method(p, value, method, false) < 0) {
+            VValue args[5] = {[3] = string_constant(p, type_name(value.type)), [4] = text};
+            return format_string(p, "%s(%s)", args, 5, at);
+        }
+    }
+    return text;
+}
+
+static VValue struct_string(VParser *p, VValue value, VDisplayStyle style, int at) {
+    const VRecord *record = record_of(value.type);
+    unsigned indent = style.frame ? style.frame->indent : 0;
+    for (const VDisplayFrame *parent = style.frame; parent; parent = parent->parent)
+        if (parent->record == record->type) cf_die(at, "V: cannot format recursive struct type '%s'", record->name);
+    if (indent / 4 >= V_MAX_DEPTH) cf_die(at, "V: struct formatting nesting limit exceeded");
+    VDisplayFrame frame = {.parent = style.frame, .record = record->type, .indent = indent + 4};
+    VDisplayStyle nested = {.frame = &frame};
+    VValue name = string_constant(p, record->name);
+    VValue text;
+    if (record->field_count) {
+        VType strings = array_tag(VT_STRING, 0, at);
+        VValue parts = reserve_array_literal(p, strings, record->field_count);
+        for (uint32_t i = 0; i < record->field_count; i++) {
+            const VField *field = &record->fields[i];
+            VValue member = named_element_string(p, load_field(p, value, field), nested, at);
+            VValue args[7] = {
+                [3] = constant(p, VT_INT, frame.indent), [4] = string_constant(p, ""),
+                [5] = literal(p, v_store_string_text(field->name, at)), [6] = member,
+            };
+            store_array_literal_element(p, parts, i, format_string(p, "%*s%s: %s", args, 7, at));
+        }
+        VValue fields = join_string_values(p, parts, string_constant(p, "\n"), at);
+        VValue args[7] = {
+            [3] = name, [4] = fields, [5] = constant(p, VT_INT, indent), [6] = string_constant(p, ""),
+        };
+        text = format_string(p, "%s{\n%s\n%*s}", args, 7, at);
+    } else {
+        VValue args[4] = {[3] = name};
+        text = format_string(p, "%s{}", args, 4, at);
+    }
+    if (!alias_type(value.type)) return text;
+    VValue args[5] = {[3] = string_constant(p, type_name(value.type)), [4] = text};
+    return format_string(p, "%s(%s)", args, 5, at);
+}
+
+static VValue struct_reference_string(VParser *p, VValue value, VDisplayStyle style, int at) {
+    uint16_t result = typed_slot(p, VT_STRING);
+    uint32_t done = label(p);
+    write_slot(p, result, string_constant(p, style.bare_nil ? "nil" : "&nil"));
+    branch(p, OP_BRZ, value.wire, done);
+    value.type = method_receiver_type(value.type);
+    VValue args[4] = {[3] = struct_string(p, value, style, at)};
+    write_slot(p, result, format_string(p, "&%s", args, 4, at));
+    mark(p, done);
+    return read_slot(p, VT_STRING, result);
+}
+
+static VValue sum_string(VParser *p, VValue value, VDisplayStyle style, int at) {
+    const VRecord *record = record_of(value.type);
+    VValue tag = load_field(p, value, &sum_tag_field);
+    uint16_t result = typed_slot(p, VT_STRING);
+    uint32_t done = label(p);
+    VValue name = string_constant(p, type_name(value.type));
+    for (uint32_t i = 0; i < record->field_count; i++) {
+        uint32_t next = label(p);
+        VValue selected = compare(p, CC_EQ, tag, constant(p, VT_INT, i));
+        branch(p, OP_BRZ, selected.wire, next);
+        VValue payload = load_field(p, value, &record->fields[i]);
+        VValue args[5] = {[3] = name, [4] = named_element_string(p, payload, style, at)};
+        write_slot(p, result, format_string(p, "%s(%s)", args, 5, at));
+        jump(p, done);
+        mark(p, next);
+    }
+    failure_exit(p, "V panic: ", string_constant(p, "invalid sum type tag"));
+    emit(p, OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+    mark(p, done);
+    return read_slot(p, VT_STRING, result);
+}
+
+static VValue tuple_string(VParser *p, VValue value, VDisplayStyle style, int at) {
+    const VRecord *record = record_of(value.type);
+    VValue parts = reserve_array_literal(p, array_tag(VT_STRING, 0, at), record->field_count);
+    for (uint32_t i = 0; i < record->field_count; i++) {
+        VValue member = aggregate_element_string(p, load_field(p, value, &record->fields[i]), style, at);
+        store_array_literal_element(p, parts, i, member);
+    }
+    VValue fields = join_string_values(p, parts, string_constant(p, ", "), at);
+    if (alias_type(value.type)) {
+        VValue args[5] = {[3] = string_constant(p, type_name(value.type)), [4] = fields};
+        return format_string(p, "%s((%s))", args, 5, at);
+    }
+    VValue args[4] = {[3] = fields};
+    return format_string(p, "(%s)", args, 4, at);
+}
+
+static VValue aggregate_string(VParser *p, VValue value, VDisplayStyle style, int at) {
     if (option_type(value.type)) {
         uint16_t result = typed_slot(p, VT_STRING);
         uint32_t done = label(p);
         write_slot(p, result, string_constant(p, "Option(none)"));
         branch(p, OP_BRZ, load_field(p, value, &sum_tag_field).wire, done);
         VValue payload = load_field(p, value, &record_of(value.type)->fields[0]);
-        VValue args[4] = {[3] = aggregate_element_string(p, payload, at)};
+        VValue args[4] = {[3] = named_element_string(p, payload, style, at)};
         write_slot(p, result, format_string(p, "Option(%s)", args, 4, at));
         mark(p, done);
         return read_slot(p, VT_STRING, result);
     }
 
     bool map = map_type(value.type);
+    if (!map && !array_type(value.type)) {
+        if (sum_type(value.type)) return sum_string(p, value, style, at);
+        if (tuple_type(value.type)) return tuple_string(p, value, style, at);
+        if (pointer_type(value.type)) return struct_reference_string(p, value, style, at);
+        return struct_string(p, value, style, at);
+    }
+    style.bare_nil = true;
     VValue members = map ? load_field(p, value, &record_of(value.type)->fields[0]) : value;
     VValue values = map ? load_field(p, value, &record_of(value.type)->fields[1]) : (VValue){0};
     VValue count = array_length(p, members);
@@ -315,9 +443,9 @@ static VValue aggregate_string(VParser *p, VValue value, int at) {
     mark(p, next);
     VValue i = read_slot(p, VT_INT, index);
     branch(p, OP_BRNZ, compare(p, CC_GE, i, count).wire, done);
-    VValue item = aggregate_element_string(p, load_element(p, members, i), at);
+    VValue item = aggregate_element_string(p, load_element(p, members, i), style, at);
     if (map) {
-        VValue entry = aggregate_element_string(p, load_element(p, values, i), at);
+        VValue entry = aggregate_element_string(p, load_element(p, values, i), style, at);
         VValue args[5] = {[3] = item, [4] = entry};
         item = format_string(p, "%s: %s", args, 5, at);
     }
@@ -348,7 +476,7 @@ static VValue interpolate_string(VParser *p, VToken text) {
         }
         if (s != part) {
             VValue prefix = literal(p, v_store_string_text(cf_str_between(part, s), part_line));
-            interpolation_argument(p, &interpolation, prefix, (VInterpolationFormat){0}, part_line);
+            interpolation_argument(p, &interpolation, prefix, (VInterpolationFormat){0}, (VDisplayStyle){0}, part_line);
         }
         int value_line = at;
         p->lex = (VLexer){.next = s + 2, .token.line = at};
@@ -367,13 +495,13 @@ static VValue interpolate_string(VParser *p, VToken text) {
         }
         at = line(p);
         p->lex = after;
-        interpolation_argument(p, &interpolation, value, spec, value_line);
+        interpolation_argument(p, &interpolation, value, spec, (VDisplayStyle){0}, value_line);
         part = s;
         part_line = at;
     }
     if (part != end) {
         VValue suffix = literal(p, v_store_string_text(cf_str_between(part, end), part_line));
-        interpolation_argument(p, &interpolation, suffix, (VInterpolationFormat){0}, part_line);
+        interpolation_argument(p, &interpolation, suffix, (VInterpolationFormat){0}, (VDisplayStyle){0}, part_line);
     }
     interpolation.format[interpolation.format_len] = '\0';
     return format_string(p, interpolation.format, interpolation.args, interpolation.count, text.line);

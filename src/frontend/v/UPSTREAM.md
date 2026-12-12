@@ -1055,3 +1055,25 @@ In `west/leaf/leaf.v` define `module leaf` with
 `pub fn tag() int { return 11 }`. In `east/leaf/leaf.v` use the same
 declaration with `21`. The two imports refer to different directories,
 but V binds both calls to the western copy.
+
+## Printing an option containing a nil struct reference crashes
+
+Reference V 0.5.3 (`54228a4` and `70be23c`) on macOS ARM64 prints `true`
+and then faults with signal 11 when run with
+`v -gc none -cc clang run main.v`.
+
+```v
+struct Item {
+	id int
+}
+
+fn main() {
+	ptr := unsafe { &Item(nil) }
+	value := ?&Item(ptr)
+	println(value != none)
+	println(value)
+}
+```
+
+The option contains a value, but its payload is a nil reference. CFabric
+checks the reference before reading any fields and prints `Option(&nil)`.
