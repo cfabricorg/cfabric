@@ -985,3 +985,37 @@ fn main() {
 
 The renderer wraps each string in single quotes and leaves quotes in the
 element verbatim. CFabric matches that display format.
+
+## Optional dynamic array initialization puts array fields on the option wrapper
+
+Reference V 0.5.3 (`54228a4`) on macOS ARM64 accepts this source but fails
+to compile the generated C with `v -gc none -cc clang run main.v`.
+
+```v
+fn main() {
+	values := ?[]int{len: 1}
+	println(values)
+}
+```
+
+The generated C applies `.len = 1` to `__v_option_Array`, which has no
+`len` field. CFabric initializes the array before wrapping it and prints
+`Option([0])`.
+
+## A multiline dump call breaks an assertion comparison
+
+Reference V 0.5.3 (`54228a4`) rejects the comparison with
+`expression evaluated but not used` in this program.
+
+```v
+fn main() {
+	assert dump(
+		3
+	) == 3
+}
+```
+
+Putting the `dump` call on one line or replacing it with an ordinary
+function returning its argument lets V compile the assertion. CFabric
+accepts the multiline form, prints the dumped value, and evaluates the
+comparison.

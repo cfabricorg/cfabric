@@ -67,6 +67,8 @@ message expression runs only when the assertion fails.
   struct. Stateless errors and literal message errors use static storage.
   Options support `none`, `or` fallbacks,
   comparisons with `none`, and `?` propagation to an option-returning function.
+  An empty `?T{}` yields `none`. A populated struct or array initializer wraps
+  the initialized value in the option.
   Pointers to options, such as `&?rune`, can read or update the option in
   place. Writes through the pointer require `unsafe`.
 - An `if value := call()` guard binds an option or result payload in the
@@ -93,10 +95,12 @@ its pointer cell into application-owned storage. The existing bytes stay in
 place, and later assignments to the binding remain visible through the reference.
 Strings can interpolate values with `${expression}`.
 Structs with a `str() string` method use that method during interpolation.
-Fixed and dynamic arrays and options use the same formatting in `print`,
+Fixed and dynamic arrays, maps, and options use the same formatting in `print`,
 `println`, interpolation, and `.str()`. This includes nested values and
-array aliases. Floating-point elements use the default interpolation
+collection aliases. Floating-point elements use the default interpolation
 precision, and string elements follow C string handling.
+`dump(expr)` evaluates the expression once, writes its source location, text,
+and formatted value to standard error, and returns the original value.
 Numeric interpolation accepts width and padding such as `${hour:02}` and
 floating-point precision such as `${value:.3f}`.
 Interpolated enums use their member names or a custom `str()` method.

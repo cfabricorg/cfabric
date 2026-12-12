@@ -4011,7 +4011,8 @@ static VValue error_string(VParser *p, VValue error, int at);
 static VValue interpolated_value(VParser *p, VValue value, int at);
 
 static VValue print_value(VParser *p, VValue value, bool newline) {
-    if (array_type(value.type) || option_type(value.type)) value = interpolated_value(p, value, line(p));
+    if (array_type(value.type) || map_type(value.type) || option_type(value.type))
+        value = interpolated_value(p, value, line(p));
     value.type = underlying(value.type);
     if (value.type == VT_ERROR) value = error_string(p, value, line(p));
     if (narrow_integer(value.type)) value.type = VT_INT;
@@ -4815,6 +4816,7 @@ static VValue tos_string(VParser *p, int at);
 static VValue copy_array_elements(VParser *p, int at);
 static VValue parse_typeof_name(VParser *p, int at);
 static VValue type_name_value(VParser *p, VType type, int at);
+static VValue parse_dump(VParser *p, int at);
 #include "process_lowering.inc"
 
 static VValue parse_call(VParser *p, VToken name, uint16_t module) {
@@ -4847,6 +4849,7 @@ static VValue parse_call(VParser *p, VToken name, uint16_t module) {
         }
     }
     if (id < 0) id = specialize_function(p, module, name, VT_VOID, false);
+    if (id < 0 && local && cf_str_eq(name.text, CF_STR_LIT("dump"))) return parse_dump(p, name.line);
     if (id < 0 && local &&
         (cf_str_eq(name.text, CF_STR_LIT("_likely_")) || cf_str_eq(name.text, CF_STR_LIT("_unlikely_")))) {
         VValue condition = typed_expression(p, 1, VT_BOOL);
@@ -5092,6 +5095,20 @@ static VValue operand(VParser *p) {
     if (tok.kind == '?') {
         VType type = parse_type(p);
         VType item = record_of(type)->fields[0].type;
+        if (kind(p) == '{') {
+            if (peek(p) == '}') {
+                v_advance(&p->lex);
+                v_advance(&p->lex);
+                return default_value(p, type);
+            }
+            if (array_type(item)) return pack_option(p, type, sized_array_literal(p, item), tok.line);
+            if (!record_type(item) || map_type(item) || option_type(item))
+                cf_die(tok.line, "V: nonempty option literals require an array or struct initializer");
+            v_advance(&p->lex);
+            VValue payload = record_init(p, record_of(item), '}', tok.line);
+            payload.type = item;
+            return pack_option(p, type, payload, tok.line);
+        }
         expect(p, '(', "'(' after option type");
         VValue payload = typed_expression(p, 1, item);
         expect(p, ')', "')' after option value");
@@ -6209,7 +6226,7 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                     continue;
                 }
             }
-            if (method < 0 && (array_type(value.type) || option_type(value.type)) &&
+            if (method < 0 && (array_type(value.type) || map_type(value.type) || option_type(value.type)) &&
                 cf_str_eq(member.text, CF_STR_LIT("str"))) {
                 method = find_method(p, value, member, false);
                 if (method < 0) {

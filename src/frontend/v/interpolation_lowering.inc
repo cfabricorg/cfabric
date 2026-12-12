@@ -163,7 +163,8 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
             }
         }
     }
-    if (array_type(value.type) || option_type(value.type)) value = aggregate_string(p, value, at);
+    if (array_type(value.type) || map_type(value.type) || option_type(value.type))
+        value = aggregate_string(p, value, at);
     value.type = underlying(value.type);
     if (value.type == VT_ERROR) value = error_string(p, value, at);
     if (value.type == VT_BOOL) value = bool_string(p, value);
@@ -232,19 +233,57 @@ static VValue interpolated_value(VParser *p, VValue value, int at) {
     return format_string(p, interpolation.format, interpolation.args, interpolation.count, at);
 }
 
+static VValue display_rune(VParser *p, VValue value) {
+    VValue rune = utf8_scalar_value(p, value);
+    VValue width = utf8_rune_width(p, rune);
+    VValue buffer = stack_value(p, VT_STRING, reserve_stack(p, 5, 1));
+    write_utf8_rune(p, buffer, rune, width);
+    uint16_t end = op(p, OP_ADD, buffer.wire, width.wire);
+    emit(p, OP_MEM_ST, 0, MEM_U8, end, WIRE_NONE, constant(p, VT_BYTE, 0).wire, 0);
+    return buffer;
+}
+
+static VValue dump_value_string(VParser *p, VValue value, int at) {
+    switch (underlying(value.type)) {
+    case VT_NONE: return string_constant(p, "none");
+    case VT_NIL: return string_constant(p, "0");
+    case VT_RUNE: return display_rune(p, value);
+    case VT_POINTER: {
+        value.type = VT_USIZE;
+        VValue args[4] = {[3] = value};
+        return format_string(p, "%" PRIx64, args, 4, at);
+    }
+    default: return interpolated_value(p, value, at);
+    }
+}
+
+static VValue parse_dump(VParser *p, int at) {
+    const char *start = token(p).text.ptr;
+    VValue value = expression(p, 1);
+    const char *end = expect(p, ')', "')' after dump argument").text.ptr;
+    if (value.terminates) return value;
+    while (end > start && isspace((unsigned char)end[-1])) end--;
+    CfStr source = cf_str_between(start, end);
+    uint32_t offset = cf_reserve_literal(source.len + 1);
+    cf_str_terminate(g_cf.str_pool + offset, source);
+    const char *path = p->program->files[p->file].path;
+    const char *slash = path ? strrchr(path, '/') : NULL;
+    const char *file = slash ? slash + 1 : path ? path : "<inline>";
+    VValue args[7] = {
+        [3] = string_constant(p, file), [4] = constant(p, VT_INT, at),
+        [5] = literal(p, offset), [6] = dump_value_string(p, value, at),
+    };
+    write_stderr(p, format_string(p, "[%s:%d] %s: %s\n", args, 7, at));
+    return value;
+}
+
 static VValue aggregate_element_string(VParser *p, VValue value, int at) {
     if (underlying(value.type) == VT_STRING) {
         VValue args[4] = {[3] = value};
         return format_string(p, "'%s'", args, 4, at);
     }
     if (underlying(value.type) == VT_RUNE) {
-        VValue rune = utf8_scalar_value(p, value);
-        VValue width = utf8_rune_width(p, rune);
-        VValue buffer = stack_value(p, VT_STRING, reserve_stack(p, 5, 1));
-        write_utf8_rune(p, buffer, rune, width);
-        uint16_t end = op(p, OP_ADD, buffer.wire, width.wire);
-        emit(p, OP_MEM_ST, 0, MEM_U8, end, WIRE_NONE, constant(p, VT_BYTE, 0).wire, 0);
-        VValue args[4] = {[3] = buffer};
+        VValue args[4] = {[3] = display_rune(p, value)};
         return format_string(p, "`%s`", args, 4, at);
     }
     return interpolated_value(p, value, at);
@@ -263,7 +302,10 @@ static VValue aggregate_string(VParser *p, VValue value, int at) {
         return read_slot(p, VT_STRING, result);
     }
 
-    VValue count = array_length(p, value);
+    bool map = map_type(value.type);
+    VValue members = map ? load_field(p, value, &record_of(value.type)->fields[0]) : value;
+    VValue values = map ? load_field(p, value, &record_of(value.type)->fields[1]) : (VValue){0};
+    VValue count = array_length(p, members);
     VType strings = array_tag(VT_STRING, 0, at);
     VValue parts = allocate_array(p, strings, count, count, p->array_scope);
     p->array_scope_used = true;
@@ -273,7 +315,12 @@ static VValue aggregate_string(VParser *p, VValue value, int at) {
     mark(p, next);
     VValue i = read_slot(p, VT_INT, index);
     branch(p, OP_BRNZ, compare(p, CC_GE, i, count).wire, done);
-    VValue item = aggregate_element_string(p, load_element(p, value, i), at);
+    VValue item = aggregate_element_string(p, load_element(p, members, i), at);
+    if (map) {
+        VValue entry = aggregate_element_string(p, load_element(p, values, i), at);
+        VValue args[5] = {[3] = item, [4] = entry};
+        item = format_string(p, "%s: %s", args, 5, at);
+    }
     store_field(p, element_address(p, parts, i), &(VField){.type = VT_STRING}, item);
     write_slot(p, index, int_op(p, OP_ADD, i, constant(p, VT_INT, 1)));
     jump(p, next);
@@ -281,10 +328,10 @@ static VValue aggregate_string(VParser *p, VValue value, int at) {
     VValue elements = join_string_values(p, parts, string_constant(p, ", "), at);
     if (alias_type(value.type)) {
         VValue args[5] = {[3] = string_constant(p, type_name(value.type)), [4] = elements};
-        return format_string(p, "%s([%s])", args, 5, at);
+        return format_string(p, map ? "%s({%s})" : "%s([%s])", args, 5, at);
     }
     VValue args[4] = {[3] = elements};
-    return format_string(p, "[%s]", args, 4, at);
+    return format_string(p, map ? "{%s}" : "[%s]", args, 4, at);
 }
 
 static VValue interpolate_string(VParser *p, VToken text) {

@@ -22,6 +22,8 @@ UPSTREAM = {
         "Option(none)\nOption(none)\nOption(Bytes([1, 2, 3]))\nOption(Strs(['a', 'b', 'c']))\n"
     ),
     "aliases/alias_map_keys_test.v": "['foo1', 'foo2', 'foo3']\n",
+    "array_fixed_none_init_test.v": "",
+    "builtin_arrays/array_to_string_test.v": "",
     "builtin_arrays/generic_direct_array_access_compound_assign_test.v": "",
     "conditions/matches/match_expr_in_infix_expr_test.v": "false\ntrue\n",
     "conditions/matches/match_expr_skip_in_infix_expr_test.v": "false\nfalse\ntrue\ntrue\n",
@@ -29,6 +31,7 @@ UPSTREAM = {
     "conditions/matches/match_expr_with_non_last_if_expr_test.v": "a\n",
     "conditions/matches/match_expr_with_string_fn_test.v": "1\n",
     "conditions/matches/match_in_if_expression_test.v": "",
+    "fns/closure_fn_arg_in_map_test.v": "",
     "generics/generic_call_field_shift_test.v": "",
     "loops/for_c_init_with_var_assign_test.v": "2\n",
     "loops/for_c_multiple_expressions_in_increment_test.v": "",
@@ -728,6 +731,64 @@ fn test_propagation() { helper() }
         test.write_text(definitions + "fn test_propagation() { defer { println(answer(true)!) } }")
         failed = run(CFABRIC, test, check=False)
         assert failed.returncode and "error propagation is illegal inside defer" in failed.stderr, failed
+
+
+def test_option_literals():
+    source = """
+struct Item {
+    count int = 9
+}
+
+fn main() {
+    absent := ?Item{}
+    assert absent == none
+    item := ?Item{count: 0}
+    assert item != none
+    assert item?.count == 0
+    assert ?[2]int{} == none
+    assert ?map[string]int{} == none
+    array := ?[]int{len: 1}
+    assert array? == [0]
+    fixed := ?[2]int{init: 3}
+    assert fixed? == [3, 3]!
+}
+"""
+    run(CFABRIC, "--lang=v", "-e", source)
+
+
+def test_dump():
+    source = r"""fn tick(mut seen []int) int {
+    seen << 1
+    return seen.len
+}
+
+fn main() {
+    mut seen := []int{}
+    assert dump(tick(mut seen)) == 1
+    assert seen.len == 1
+    assert dump(
+        (seen[0] + 2)
+    ) == 3
+    dump('a\nb')
+    dump({'x': [2, 3]})
+    dump(?map[string]int{})
+}
+"""
+    expected = (
+        "[probe.v:8] tick(mut seen): 1\n"
+        "[probe.v:10] (seen[0] + 2): 3\n"
+        "[probe.v:13] 'a\\nb': a\nb\n"
+        "[probe.v:14] {'x': [2, 3]}: {'x': [2, 3]}\n"
+        "[probe.v:15] ?map[string]int{}: Option(none)\n"
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "probe.v"
+        path.write_text(source)
+        binary = path.with_suffix("")
+        run(CFABRIC, "-o", binary, path)
+        for args in ((CFABRIC, path), (binary,)):
+            result = run(*args)
+            assert result.stdout == "" and result.stderr == expected, result
 
 
 def test_manifest_constants():
@@ -3184,6 +3245,8 @@ def main():
     test_platform_conditions()
     test_manifest_literal()
     test_results()
+    test_option_literals()
+    test_dump()
     test_manifest_constants()
     test_wide_integer_constants()
     test_vroot()
