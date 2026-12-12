@@ -122,6 +122,30 @@ static inline uint32_t enc_store(uint32_t op, uint32_t base, uint32_t src, int32
            (base << 16) | (src << 11) | ((uint32_t)imm & 0x7FFu);
 }
 
+/* ---- floating point ------------------------------------------------------ */
+
+/* OpenRISC's FPU registers are the GPR file: a single occupies one register,
+ * a double an even/odd pair with the high word in the even register. */
+#define FA 4u   /* even pair 4/5  */
+#define FB 6u   /* even pair 6/7  */
+#define FC 10u  /* even pair 10/11 */
+#define FT 12u  /* even pair 12/13 */
+
+/* Three-operand single: sub is the 8-bit opcode tail. */
+static void fp3_s(uint32_t d, uint32_t a, uint32_t b, uint32_t sub) {
+    emit32((0x32u << 26) | (d << 21) | (a << 16) | (b << 11) | (sub & 0xFFu));
+}
+/* Three-operand double: all pair bits 0, sub includes the 0x10 double bit. */
+static void fp3_d(uint32_t d, uint32_t a, uint32_t b, uint32_t sub) {
+    emit32((0x32u << 26) | (d << 21) | (a << 16) | (b << 11) | (sub & 0xFFu));
+}
+static void fp_cvt_s(uint32_t d, uint32_t a, uint32_t sub) {
+    emit32((0x32u << 26) | (d << 21) | (a << 16) | (sub & 0xFFu));
+}
+static void fp_cvt_d(uint32_t d, uint32_t a, uint32_t sub) {
+    emit32((0x32u << 26) | (d << 21) | (a << 16) | (sub & 0xFFu));
+}
+
 /* ---- integer instructions ------------------------------------------------ */
 
 static void m_nop(void)                    { emit32(0x15000000u); }
@@ -199,6 +223,19 @@ static uint16_t expr_slot(const IPCore *core, uint16_t node_id) {
 static void load_slot(uint32_t rd, uint16_t slot) { lw_off(rd, FP, slot_disp(slot)); }
 static void store_slot(uint16_t slot, uint32_t rs) { sw_off(FP, rs, slot_disp(slot)); }
 
+/* fp-relative FP load/store into the GPR file (a double takes a pair). */
+static void fp_ld(uint32_t r, uint16_t slot, bool f32) {
+    lw_off(r, FP, slot_disp(slot));
+    if (!f32) lw_off(r + 1u, FP, slot_disp(slot) + 4);
+}
+static void fp_st(uint16_t slot, uint32_t r, bool f32) {
+    sw_off(FP, r, slot_disp(slot));
+    if (!f32) sw_off(FP, r + 1u, slot_disp(slot) + 4);
+}
+
+
+static bool node_f32(const Node *n);
+
 /* ---- fixups -------------------------------------------------------------- */
 
 static void add_fixup(uint8_t kind, uint32_t off, uint32_t target) {
@@ -232,6 +269,14 @@ static void patch_addr(uint32_t at, uint32_t value) {
     wr_be32(at + 4, w1);
 }
 
+/* Emit a jump/branch with a placeholder offset; patch_j() fills it in. */
+static uint32_t branch_placeholder(uint32_t op) {
+    uint32_t at = s_off;
+    emit32(enc_j(op, 0));
+    m_nop();
+    return at;
+}
+
 /* Patch a branch/jump word offset: OpenRISC computes target = at + n*4. */
 static void patch_j(uint32_t at, uint32_t target) {
     int32_t disp = ((int32_t)target - (int32_t)at) >> 2;
@@ -256,6 +301,8 @@ static void emit_mem_addr(const IPCore *core, const Node *n) {
 }
 
 /* ---- epilogue ------------------------------------------------------------ */
+
+static bool node_f32(const Node *n) { return (n->flags & FLAG_F32) != 0; }
 
 static void emit_epilogue(void) {
     m_addi(SP, FP, 0);
@@ -445,7 +492,7 @@ static void emit_core(IPCore *core) {
         uint32_t reg = 0, stack_off = 0;
         for (uint16_t p = 0; p < core->num_params; p++) {
             CType pty = g_cf.param_types[core->param_offset + p];
-            bool wide = ty_is_wide_int(pty);
+            bool wide = ty_is_wide_int(pty) || (ty_is_float(pty) && !ty_is_f32(pty));
             uint32_t need = wide ? 2u : 1u;
             if (wide && (reg & 1u)) reg++;
             if (reg + need <= 6u) {
@@ -802,12 +849,145 @@ static void emit_core(IPCore *core) {
             store_slot(dst, S1);
             break;
         }
-        case OP_FADD: case OP_FSUB: case OP_FMUL: case OP_FDIV:
-        case OP_FNEG: case OP_FABS: case OP_FSQRT: case OP_FFLOOR:
-        case OP_FMIN: case OP_FMAX: case OP_DSP_FMADD: case OP_DSP_FMSUB:
-        case OP_FCMP: case OP_ITOF: case OP_UTOF: case OP_FTOI: case OP_FTOU:
-        case OP_F32_TO_F64: case OP_F64_TO_F32:
-            cf_die(0, "OR1K: floating point is not supported yet");
+        case OP_FADD: case OP_FSUB: case OP_FMUL: case OP_FDIV: {
+            bool f32 = node_f32(n);
+            fp_ld(FA, expr_slot(core, n->in0), f32);
+            fp_ld(FB, expr_slot(core, n->in1), f32);
+            uint32_t sub = n->op == OP_FADD ? 0u : n->op == OP_FSUB ? 1u
+                         : n->op == OP_FMUL ? 2u : 3u;
+            if (f32) fp3_s(FC, FA, FB, sub);
+            else     fp3_d(FC, FA, FB, sub + 0x10u);
+            fp_st(dst, FC, f32);
+            break;
+        }
+        case OP_FNEG:
+        case OP_FABS: {
+            bool f32 = node_f32(n);
+            fp_ld(FA, expr_slot(core, n->in0), f32);
+            li32(FT, n->op == OP_FNEG ? 0x80000000u : 0x7FFFFFFFu);
+            if (f32) m_xor(FC, FA, FT);
+            else     m_xor(FC, FA, FT);          /* the high word carries the sign */
+            if (!f32) move_reg(FC + 1u, FA + 1u);
+            fp_st(dst, FC, f32);
+            break;
+        }
+        case OP_FSQRT:
+            cf_die(0, "OR1K: square root has no hardware instruction");
+        case OP_FFLOOR: {
+            bool f32 = node_f32(n);
+            fp_ld(FA, expr_slot(core, n->in0), f32);
+            if (f32) { fp_cvt_s(FB, FA, 0x05); fp_cvt_s(FC, FB, 0x04); fp3_s(0, FC, FA, 0x0c); }
+            else     { fp_cvt_d(FB, FA, 0x17); fp_cvt_d(FC, FB, 0x14); fp3_d(0, FC, FA, 0x18); }
+            uint32_t skip = branch_placeholder(0x04);
+            m_addi(FB, FB, -1);
+            if (f32) fp_cvt_s(FC, FB, 0x04); else fp_cvt_d(FC, FB, 0x14);
+            patch_j(skip, s_off);
+            fp_st(dst, FC, f32);
+            break;
+        }
+        case OP_FMIN:
+        case OP_FMAX: {
+            bool f32 = node_f32(n);
+            fp_ld(FA, expr_slot(core, n->in0), f32);
+            fp_ld(FB, expr_slot(core, n->in1), f32);
+            uint32_t sub = (n->op == OP_FMIN ? 0x0cu : 0x0au) + (f32 ? 0u : 0x10u);
+            if (f32) fp3_s(0, FA, FB, sub); else fp3_d(0, FA, FB, sub);
+            m_cmov(FC, FA, FB);
+            if (!f32) m_cmov(FC + 1u, FA + 1u, FB + 1u);
+            fp_st(dst, FC, f32);
+            break;
+        }
+        case OP_DSP_FMADD: {
+            bool f32 = node_f32(n);
+            fp_ld(FC, expr_slot(core, n->in2), f32);
+            fp_ld(FA, expr_slot(core, n->in0), f32);
+            fp_ld(FB, expr_slot(core, n->in1), f32);
+            if (f32) fp3_s(FC, FA, FB, 0x07); else fp3_d(FC, FA, FB, 0x17);
+            fp_st(dst, FC, f32);
+            break;
+        }
+        case OP_DSP_FMSUB: {
+            bool f32 = node_f32(n);
+            fp_ld(FC, expr_slot(core, n->in2), f32);
+            fp_ld(FA, expr_slot(core, n->in0), f32);
+            fp_ld(FB, expr_slot(core, n->in1), f32);
+            if (f32) { fp3_s(FT, FA, FB, 0x02); fp3_s(FC, FC, FT, 0x01); }
+            else     { fp3_d(FT, FA, FB, 0x12); fp3_d(FC, FC, FT, 0x11); }
+            fp_st(dst, FC, f32);
+            break;
+        }
+        case OP_FCMP: {
+            bool f32 = node_f32(n);
+            uint8_t cc = (uint8_t)n->aux;
+            fp_ld(FA, expr_slot(core, n->in0), f32);
+            fp_ld(FB, expr_slot(core, n->in1), f32);
+            uint32_t sub = (cc == CC_LT || cc == CC_GE) ? 0x0cu
+                         : (cc == CC_LE || cc == CC_GT) ? 0x0du : 0x08u;
+            bool swap = (cc == CC_GT || cc == CC_GE);
+            if (f32) fp3_s(0, swap ? FB : FA, swap ? FA : FB, sub);
+            else     fp3_d(0, swap ? FB : FA, swap ? FA : FB, sub + 0x10u);
+            m_addi(FA, ZERO, 1);
+            m_cmov(FB, FA, ZERO);
+            if (cc == CC_NE) m_xori(FB, FB, 1);
+            store_slot(dst, FB);
+            break;
+        }
+        case OP_ITOF:
+        case OP_UTOF: {
+            bool f32 = node_f32(n);
+            load_slot(FA, expr_slot(core, n->in0));
+            uint32_t neg = 0, done = 0;
+            if (n->op == OP_UTOF) {
+                emit32(enc_cmp(11 /* sfges */, FA, ZERO));
+                neg = branch_placeholder(0x03);   /* l.bnf: negative path */
+                if (f32) fp_cvt_s(FC, FA, 0x04); else fp_cvt_d(FC, FA, 0x14);
+                done = branch_placeholder(0x00);  /* l.j done */
+                m_srli(FB, FA, 1);
+                m_andi(FT, FA, 1);
+                m_or(FB, FB, FT);
+                if (f32) fp_cvt_s(FC, FB, 0x04); else fp_cvt_d(FC, FB, 0x14);
+                if (f32) fp3_s(FC, FC, FC, 0x00); else fp3_d(FC, FC, FC, 0x10);
+                patch_j(neg, s_off);
+                patch_j(done, s_off);
+            } else {
+                if (f32) fp_cvt_s(FC, FA, 0x04); else fp_cvt_d(FC, FA, 0x14);
+            }
+            fp_st(dst, FC, f32);
+            break;
+        }
+        case OP_FTOI:
+        case OP_FTOU: {
+            bool f32 = node_f32(n);
+            fp_ld(FA, expr_slot(core, n->in0), f32);
+            if (n->op == OP_FTOU) {
+                if (f32) li32(FB, 0x4F000000u);        /* 2^31 */
+                else     { li32(FB, 0x41E00000u); li32(FB + 1u, 0); }
+                if (f32) fp3_s(0, FA, FB, 0x0cu); else fp3_d(0, FA, FB, 0x1cu);
+                uint32_t big = branch_placeholder(0x03);  /* l.bnf: x >= 2^31 */
+                if (f32) fp_cvt_s(FC, FA, 0x05); else fp_cvt_d(FC, FA, 0x15);
+                uint32_t done = branch_placeholder(0x00);
+                if (f32) fp3_s(FT, FA, FB, 0x01); else fp3_d(FT, FA, FB, 0x11);
+                if (f32) fp_cvt_s(FC, FT, 0x05); else fp_cvt_d(FC, FT, 0x15);
+                li32(FA, 0x80000000u);
+                m_add(FC, FC, FA);
+                patch_j(big, s_off);
+                patch_j(done, s_off);
+            } else {
+                if (f32) fp_cvt_s(FC, FA, 0x05); else fp_cvt_d(FC, FA, 0x15);
+            }
+            store_slot(dst, FC);
+            break;
+        }
+        case OP_F32_TO_F64:
+            fp_ld(FA, expr_slot(core, n->in0), true);
+            emit32((0x32u << 26) | (FC << 21) | (FA << 16) | 0x34u);  /* lf.stod.d */
+            fp_st(dst, FC, false);
+            break;
+        case OP_F64_TO_F32:
+            fp_ld(FA, expr_slot(core, n->in0), false);
+            emit32((0x32u << 26) | (FC << 21) | (FA << 16) | 0x35u);  /* lf.dtos.d */
+            fp_st(dst, FC, true);
+            break;
         case OP_ATOMIC_FENCE:
         case OP_ATOMIC_LD: case OP_ATOMIC_ST: case OP_ATOMIC_ADD:
         case OP_ATOMIC_RMW: case OP_ATOMIC_CAS:
@@ -842,8 +1022,14 @@ static void emit_core(IPCore *core) {
         case OP_MEM_LD: {
             uint8_t mk = (uint8_t)(n->aux & 0x0Fu);
             emit_mem_addr(core, n);
-            if (mk == MEM_F32 || mk == MEM_F64 || mk == MEM_I64)
-                cf_die(0, "OR1K: 64-bit/FP memory loads are not supported yet");
+            if (mk == MEM_F32) { m_lwz(S0, S0, 0); store_slot(dst, S0); break; }
+            if (mk == MEM_F64) {
+                m_lwz(S1, S0, 0); store_slot(dst, S1);
+                m_lwz(S1, S0, 4); sw_off(FP, S1, slot_disp(dst) + 4);
+                break;
+            }
+            if (mk == MEM_I64)
+                cf_die(0, "OR1K: 64-bit memory loads are not supported yet");
             switch (mk) {
             case MEM_I8:  m_lbs(S0, S0, 0); break;
             case MEM_U8:  m_lbz(S0, S0, 0); break;
@@ -859,8 +1045,16 @@ static void emit_core(IPCore *core) {
         case OP_MEM_ST: {
             uint8_t mk = (uint8_t)(n->aux & 0x0Fu);
             emit_mem_addr(core, n);
-            if (mk == MEM_F32 || mk == MEM_F64 || mk == MEM_I64)
-                cf_die(0, "OR1K: 64-bit/FP memory stores are not supported yet");
+            if (mk == MEM_F32) { load_slot(S1, expr_slot(core, n->in2)); m_sw(S0, S1, 0); break; }
+            if (mk == MEM_F64) {
+                load_slot(S1, expr_slot(core, n->in2));
+                m_sw(S0, S1, 0);
+                lw_off(S1, FP, slot_disp(expr_slot(core, n->in2)) + 4);
+                m_sw(S0, S1, 4);
+                break;
+            }
+            if (mk == MEM_I64)
+                cf_die(0, "OR1K: 64-bit memory stores are not supported yet");
             load_slot(S1, expr_slot(core, n->in2));
             switch (mk) {
             case MEM_I8:
@@ -1032,7 +1226,6 @@ static void emit_core(IPCore *core) {
             cf_die(0, "OR1K: floating point is not supported yet");
         case OP_RET:
             if (n->in0 != 0xffffu) {
-                if (n->flags & FLAG_FLOAT) cf_die(0, "OR1K: floating point is not supported yet");
                 if (n->imm == 8) {
                     load_slot(S0, expr_slot(core, n->in0));
                     m_lwz(RV, S0, 0);   /* high word */
