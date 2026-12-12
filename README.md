@@ -2,7 +2,7 @@
 
 **A zero-dependency C99 compiler, embeddable micro-JIT, WebAssembly emitter, and Verilog-2001 FPGA HLS toolchain.**
 
-CFabric compiles C99 (plus Fab, Vala, V, and FPGA-focused micro-languages) through a **zero-`malloc` flat 16-byte circuit netlist IR** into native machine code (ARM64, x86-64, RISC-V 64, x86-32, Windows PE32+/COFF), WebAssembly (`wasm32`), bare-metal images (including ARM32, RISC-V 32, PowerPC 32 and MIPS32), or synthesizable Verilog-2001 RTL.
+CFabric compiles C99 (plus Fab, Vala, V, and FPGA-focused micro-languages) through a **zero-`malloc` flat 16-byte circuit netlist IR** into native machine code (ARM64, x86-64, RISC-V 64, x86-32, Windows PE32+/COFF), WebAssembly (`wasm32`), bare-metal images (including ARM32, RISC-V 32, PowerPC 32, MIPS32 and OpenRISC), or synthesizable Verilog-2001 RTL.
 
 ![CFabric running the Game Boy emulator, the 1987 Juggler raytracer, and the TIGR rasteriser](docs/images/hero.png)
 
@@ -45,7 +45,7 @@ make test-par                 # full macOS matrix run concurrently
 | :--- | :--- | :--- | :--- |
 | **Native & Hosted** | ARM64, x86-64, RV64, x86-32, wasm32, Windows x64 (`PE32+`/`COFF`) | Full C99 + `libc` FFI, in-process JIT (host ISA), `-c` objects, `--link --jobs N`, `--parallel` | [`architecture.md`](docs/architecture.md), [`windows-target.md`](docs/windows-target.md) |
 | **FPGA HLS** | Verilog-2001 (`--verilog`), Lattice iCE40UP5K, Spartan-6 (Mimas V2) | Exact-width `[W-1:0]` FSMD, multi-cycle `ST_DIV`, `#pragma cf hls`, `#[hw]`/`@hw`/`@hls` | [`fpga-hls.md`](docs/fpga-hls.md), [`M6_FPGA_SYNTHESIS.md`](docs/M6_FPGA_SYNTHESIS.md), [`mimas_v2`](examples/fpga/mimas_v2/README.md) |
-| **Embedded & Retro** | ARM32 (ARMv7-A), RISC-V 32 (RV32IMAFD), PowerPC 32 (PPC440), MIPS32 (big-endian O32), Xtensa (ESP32/S2/S3), Z80 (CP/M, ZX, MSX1), Game Boy SM83, 6502 (C64, Apple II/I), 68000 (Atari ST, Amiga), 8086 (`.COM`/`.EXE`), PDP-11 | Experimental integer C subsets validated against vendor assemblers (`xtensa-esp-elf-as`, `sjasmplus`, `ca65`, `m68k-elf-as`) and emulators; the 32-bit ARM, RISC-V, PowerPC and MIPS images are booted under QEMU | [`arm32-target.md`](docs/arm32-target.md), [`rv32-target.md`](docs/rv32-target.md), [`ppc32-target.md`](docs/ppc32-target.md), [`mips32-target.md`](docs/mips32-target.md), [`xtensa-plan.md`](docs/xtensa-plan.md), [`z80-8bit-graphics.md`](docs/z80-8bit-graphics.md), [`6502-targets.md`](docs/6502-targets.md), [`68k-targets.md`](docs/68k-targets.md), [`dos-8086-target.md`](docs/dos-8086-target.md), [`pdp11-target.md`](docs/pdp11-target.md) |
+| **Embedded & Retro** | ARM32 (ARMv7-A), RISC-V 32 (RV32IMAFD), PowerPC 32 (PPC440), MIPS32 (big-endian O32), OpenRISC 1000, Xtensa (ESP32/S2/S3), Z80 (CP/M, ZX, MSX1), Game Boy SM83, 6502 (C64, Apple II/I), 68000 (Atari ST, Amiga), 8086 (`.COM`/`.EXE`), PDP-11 | Experimental integer C subsets validated against vendor assemblers (`xtensa-esp-elf-as`, `sjasmplus`, `ca65`, `m68k-elf-as`) and emulators; the 32-bit ARM, RISC-V, PowerPC, MIPS and OpenRISC images are booted under QEMU | [`arm32-target.md`](docs/arm32-target.md), [`rv32-target.md`](docs/rv32-target.md), [`ppc32-target.md`](docs/ppc32-target.md), [`mips32-target.md`](docs/mips32-target.md), [`or1k-target.md`](docs/or1k-target.md), [`xtensa-plan.md`](docs/xtensa-plan.md), [`z80-8bit-graphics.md`](docs/z80-8bit-graphics.md), [`6502-targets.md`](docs/6502-targets.md), [`68k-targets.md`](docs/68k-targets.md), [`dos-8086-target.md`](docs/dos-8086-target.md), [`pdp11-target.md`](docs/pdp11-target.md) |
 
 ### Retro Mandelbrot Gallery
 

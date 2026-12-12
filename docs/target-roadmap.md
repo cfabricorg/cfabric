@@ -22,7 +22,7 @@ Alpha, CRIS, HPPA, MicroBlaze, Nios2, SH4 and TriCore builds.
 | s390x | - | not started |
 | SPARC32 / SPARC64 | - | not started |
 | LoongArch | - | not started |
-| OpenRISC | - | not started |
+| OpenRISC | **OpenRISC 1000 (or1k)** | experimental - bare-metal, FP, object output, atomics (see [`or1k-target.md`](or1k-target.md)) |
 | AVR | - | not started |
 | RX | - | not started |
 | Hexagon | - | not started |
@@ -98,11 +98,31 @@ Remaining:
 - [ ] Run the backend across the wider `tests/programs/` suite.
 - [ ] Tune the emitter: a full register allocator instead of spill-all.
 
+## OpenRISC backlog
+
+Done: spill-all integer emitter for the OpenRISC 1000 core instruction set
+(ALU, shifts, multiply/divide, l.fl1-based bit intrinsics, SR[F]-based
+comparisons, select, switch jump tables, block copies, alloca, 64-bit
+integers), single/double floating point, 32-bit atomics (`l.lwa`/`l.swa`),
+ELF32 object output (`-c`) and the bare-metal big-endian image for
+`qemu-system-or1k -M or1k-sim`.
+
+Remaining:
+- [ ] Fill branch delay slots instead of emitting `l.nop`.
+- [ ] `sqrt()` (no OpenRISC hardware square root).
+- [ ] In-tree linker target applier and a real link test for the object
+      output (no OpenRISC toolchain on the test machine).
+- [ ] 8/16-bit atomics and 64-bit atomics (the word-sized `l.lwa`/`l.swa`
+      is the limit).
+- [ ] SIMD, inline asm, TLS.
+- [ ] Run the backend across the wider `tests/programs/` suite.
+- [ ] Tune the emitter: a full register allocator instead of spill-all.
+
 ## Current focus
 
-The four 32-bit QEMU targets - ARM32, RV32, PPC32 and MIPS32 - are on their
-branches with bare-metal emitters, FP, object output and atomics (PPC32 and
-MIPS32). The in-tree linker appliers and a shared register allocator are the
+The five 32-bit QEMU targets - ARM32, RV32, PPC32, MIPS32 and OpenRISC 1000 -
+have bare-metal emitters, FP, object output and atomics (PPC32, MIPS32 and
+OpenRISC). The in-tree linker appliers and a shared register allocator are the
 main cross-cutting follow-ups.
 
 ## Order of work
@@ -112,7 +132,9 @@ main cross-cutting follow-ups.
 2. **PowerPC 32** - done for the first pass (bare-metal, FP, object output,
    atomics).
 3. **MIPS32** - done for the first pass (bare-metal, FP, object output,
-   atomics); next **MIPS64, PPC64, SPARC32/64, s390x, OpenRISC, LoongArch64**.
+   atomics).
+4. **OpenRISC 1000** - done for the first pass (bare-metal, FP, object
+   output, atomics); next **MIPS64, PPC64, SPARC32/64, s390x, LoongArch64**.
 4. **AVR, SH4** and the legacy targets only when a concrete use case appears.
 
 ## Adding a target - the checklist

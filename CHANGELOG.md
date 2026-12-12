@@ -22,6 +22,11 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **OpenRISC 1000 backend** (`--arch=or1k`): a spill-all emitter for
+  big-endian OpenRISC 1000 (ILP32) covering integer C, 64-bit integers,
+  floating point, 32-bit atomics (`l.lwa`/`l.swa`) and ELF32 object output
+  (`-c`), plus a bootable bare-metal image for QEMU's `or1k-sim` machine.
+  Verified differentially under `qemu-system-or1k`.
 - **MIPS32 backend** (`--arch=mips32`): a spill-all emitter for big-endian
   MIPS32r2 (O32 ABI) covering integer C, 64-bit integers, floating point,
   32-bit atomics (`ll`/`sc`) and ELF32 object output (`-c`), plus a bootable
