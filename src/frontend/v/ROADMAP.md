@@ -33,6 +33,7 @@ Use `--lang=v` for inline source or for a file with another extension.
 Programs use a parameterless `fn main()`. For a `_test.v` file, CFabric
 generates an entry point that calls the parameterless `test_*` functions in
 source order. It runs `testsuite_begin` and `testsuite_end` when present.
+In `main` and void test functions and hooks, a failed `?` or `!` panics.
 Assertions stop a failing run with exit status 1.
 
 ## Supported control flow
@@ -104,9 +105,10 @@ NUL bytes when the operand lengths are tracked.
 owns these runtime strings until its entry point returns, so ordinary
 functions can return them without a garbage collector.
 
-Pass an application directory to compile its V files together. Local
-imports resolve from the nearest directory containing `v.mod`. Qualified
-calls and selective imports respect module visibility. `alias.v` can redirect
+Pass an application directory to compile its V files together. The nearest
+`v.mod` defines the root for local imports. An empty `v.mod` marks that root
+without declaring a package. Qualified calls and selective imports respect
+module visibility. `alias.v` can redirect
 an import through `@VMODROOT`, including for nested modules.
 `@VMOD_FILE` embeds the contents of the nearest `v.mod` for its source file.
 `@VEXEROOT` expands to the discovered V installation root. Constant string

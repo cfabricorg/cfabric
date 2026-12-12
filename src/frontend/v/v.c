@@ -5806,13 +5806,28 @@ static VJoin fallback_join(VParser *p, VType payload, bool discard) {
     return join;
 }
 
+static bool panic_on_propagation(const VParser *p) {
+    if (p->result_type != VT_VOID || p->in_constant) return false;
+    int32_t id = (int32_t)(p->core - g_cf.cores);
+    if (id == g_cf.main_core_id) return true;
+    if (!p->tests || current_module(p) || functions[id].param_count) return false;
+    const char *name = p->core->name;
+    return !strncmp(name, "test_", 5) || !strcmp(name, "testsuite_begin") ||
+           !strcmp(name, "testsuite_end");
+}
+
 static VValue checked_option(VParser *p, VValue value, int at, bool fallback, bool discard) {
     const VField *payload = &record_of(value.type)->fields[0];
     VValue tag = load_field(p, value, &sum_tag_field);
-    uint32_t done = label(p);
     if (!fallback) {
-        if (p->in_defer || p->noreturn || !option_type(p->result_type))
+        if (p->in_defer) cf_die(at, "V: error propagation is illegal inside defer");
+        if (panic_on_propagation(p)) {
+            guard_or_panic(p, tag.wire, "option not set");
+            return load_field(p, value, payload);
+        }
+        if (p->noreturn || !option_type(p->result_type))
             cf_die(at, "V: ? propagation requires a return from an option function");
+        uint32_t done = label(p);
         branch(p, OP_BRNZ, tag.wire, done);
         VValue none = pack_option(p, p->result_type, (VValue){.type = VT_NONE}, at);
         copy_record(p, read_slot(p, p->result_type, 0), none);
@@ -5821,7 +5836,7 @@ static VValue checked_option(VParser *p, VValue value, int at, bool fallback, bo
         return load_field(p, value, payload);
     }
 
-    uint32_t missing = label(p);
+    uint32_t done = label(p), missing = label(p);
     branch(p, OP_BRZ, tag.wire, missing);
     VJoin join = fallback_join(p, payload->type, discard);
     if (!discard) store_join_value(p, &join, load_field(p, value, payload), at);
@@ -5838,10 +5853,11 @@ static VValue checked_result(VParser *p, VValue result, int at, bool fallback, b
     VValue error = load_field(p, result, &result_error_field);
     uint32_t done = label(p);
     if (!fallback) {
+        if (p->in_defer) cf_die(at, "V: error propagation is illegal inside defer");
         branch(p, OP_BRZ, error.wire, done);
         if (result_type(p->result_type)) {
             return_result(p, error, at);
-        } else if (g_cf.main_core_id >= 0 && p->core == &g_cf.cores[g_cf.main_core_id]) {
+        } else if (panic_on_propagation(p)) {
             failure_exit(p, "V panic: ", error_value(p, error, true));
             emit(p, OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
         } else {

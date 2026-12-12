@@ -937,3 +937,25 @@ fn main() {
 In the generated C comparison, V casts the reflected value to signed
 `int` and emits the other operand as the positive literal `2147483648`.
 CFabric compares both values in the enum's unsigned representation.
+
+## Result propagation into an option-returning test loses the error message
+
+Reference V 0.5.3 (`54228a4`) on macOS ARM64 accepts this file as
+`propagation_test.v` and reports `failed propagation with error: none`
+with `v -gc none propagation_test.v`.
+
+```v
+fn fail() !int {
+	return error('result sentinel')
+}
+
+fn test_propagation() ? {
+	value := fail()!
+	assert value == 42
+}
+```
+
+Changing the test's return marker to `!` reports
+`failed propagation with error: result sentinel`. Omitting the return
+marker reports `V panic: result sentinel`. The option-returning test
+accepts the Result propagation but discards its diagnostic.

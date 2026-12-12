@@ -24,8 +24,11 @@ UPSTREAM = {
     "conditions/matches/match_expr_with_non_last_if_expr_test.v": "a\n",
     "conditions/matches/match_expr_with_string_fn_test.v": "1\n",
     "conditions/matches/match_in_if_expression_test.v": "",
+    "generics/generic_call_field_shift_test.v": "",
     "loops/for_c_init_with_var_assign_test.v": "2\n",
     "loops/for_c_multiple_expressions_in_increment_test.v": "",
+    "option_result_void_native_test.v": "",
+    "return_option_test.v": "0, 1\n",
 }
 
 
@@ -666,6 +669,42 @@ fn main() {
         failed = run(CFABRIC, test, check=False)
         assert failed.returncode == 1 and failed.stderr == "V test failed: failure\n", failed
 
+        definitions = """
+fn answer(ok bool) !int {
+    if !ok { return error('result sentinel') }
+    return 42
+}
+
+fn maybe(ok bool) ?int {
+    if !ok { return none }
+    return 42
+}
+"""
+        test.write_text(definitions + """
+fn testsuite_begin() { assert answer(true)! == 42 }
+fn test_propagation() { assert maybe(true)? == answer(true)! }
+fn testsuite_end() { assert maybe(true)? == 42 }
+""")
+        run(CFABRIC, test)
+
+        for expression, message in (("answer(false)!", "result sentinel"), ("maybe(false)?", "option not set")):
+            test.write_text(definitions + f"fn test_propagation() {{ println({expression}) }}")
+            failed = run(CFABRIC, test, check=False)
+            assert failed.returncode == 1 and failed.stderr == f"V panic: {message}\n", failed
+            assert failed.stdout == "", failed
+
+        path.write_text(definitions + "fn main() { assert maybe(true)? == 42 }")
+        run(CFABRIC, path)
+        test.write_text(definitions + """
+fn helper() { println(answer(true)!) }
+fn test_propagation() { helper() }
+""")
+        failed = run(CFABRIC, test, check=False)
+        assert failed.returncode and "! propagation requires a result-returning function" in failed.stderr, failed
+        test.write_text(definitions + "fn test_propagation() { defer { println(answer(true)!) } }")
+        failed = run(CFABRIC, test, check=False)
+        assert failed.returncode and "error propagation is illegal inside defer" in failed.stderr, failed
+
 
 def test_manifest_constants():
     with tempfile.TemporaryDirectory() as tmp:
@@ -774,6 +813,7 @@ def test_vroot():
         scratch = Path(tmp).resolve()
         main = scratch / "app/main.v"
         files = {
+            "app/v.mod": "",
             "app/main.v": (
                 "import os\nimport math { clip, sqrtf }\n"
                 "fn main() { assert sqrtf(25) == 5 && sqrtf(25) == math.sqrtf(25); "

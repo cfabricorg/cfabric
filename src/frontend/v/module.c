@@ -409,6 +409,11 @@ static void read_project_manifest(VProgram *program) {
     g_cf.diagnostic_file = manifest;
     VLexer lex = {.next = source, .token.line = 1};
     v_advance(&lex);
+    /* A project can mark its root without declaring package metadata. */
+    if (!lex.token.kind) {
+        g_cf.diagnostic_file = previous;
+        return;
+    }
     VToken module = expect(&lex, V_NAME, "'Module' in module manifest");
     if (!cf_str_eq(module.text, CF_STR_LIT("Module"))) cf_die(module.line, "V: expected a Module manifest");
     expect(&lex, '{', "'{' in module manifest");
