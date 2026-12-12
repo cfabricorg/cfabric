@@ -1,5 +1,5 @@
 @[has_globals]
-module main
+module interfaces_test
 
 interface Context {}
 

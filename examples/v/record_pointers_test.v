@@ -1,5 +1,5 @@
 @[has_globals]
-module main
+module record_pointers_test
 
 __global head &Link
 __global active_link = ?&Link(none)

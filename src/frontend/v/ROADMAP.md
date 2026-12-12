@@ -33,6 +33,9 @@ Use `--lang=v` for inline source or for a file with another extension.
 Programs use a parameterless `fn main()`. For a `_test.v` file, CFabric
 generates an entry point that calls the parameterless `test_*` functions in
 source order. It runs `testsuite_begin` and `testsuite_end` when present.
+Tests with an explicit module declaration also compile the ordinary sources
+in that module in the same directory. The harness selects test functions
+and hooks from the requested test file.
 In `main` and void test functions and hooks, a failed `?` or `!` panics.
 Assertions stop a failing run with exit status 1. An optional string
 message expression runs only when the assertion fails.
@@ -126,7 +129,9 @@ Before a program or test entry point, module `init()` functions run after
 their dependencies' initializers, including dependencies imported as `_`.
 The package named in `v.mod` can keep its own sources in `base_url`, as
 VTK does with `lib/`. Package-qualified submodules resolve from the checkout root.
-CFabric searches the installed V standard library after project modules.
+CFabric checks the project root and the importing file's directory before
+searching the installed V standard library. If those lookups fail, it
+checks the importing directory's ancestors within its nearest project.
 It uses `VLIBROOT` if set, then `VROOT/vlib` if `VROOT` is set. By default
 it locates the checkout with `v env VROOT` when an import needs it.
 Imported function declarations are registered up front. Function bodies are

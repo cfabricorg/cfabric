@@ -5829,11 +5829,16 @@ static VJoin fallback_join(VParser *p, VType payload, bool discard) {
     return join;
 }
 
+static bool function_from_test_file(const VParser *p, uint32_t id) {
+    const VFile *file = &p->program->files[functions[id].file];
+    return file->module == 0 && v_is_test_file(file->path);
+}
+
 static bool panic_on_propagation(const VParser *p) {
     if (p->result_type != VT_VOID || p->in_constant) return false;
     int32_t id = (int32_t)(p->core - g_cf.cores);
     if (id == g_cf.main_core_id) return true;
-    if (!p->tests || current_module(p) || functions[id].param_count) return false;
+    if (!p->tests || !function_from_test_file(p, (uint32_t)id) || functions[id].param_count) return false;
     const char *name = p->core->name;
     return !strncmp(name, "test_", 5) || !strcmp(name, "testsuite_begin") ||
            !strcmp(name, "testsuite_end");
@@ -10916,15 +10921,15 @@ static void lower_test_entry(VParser *p, uint32_t id) {
     if (p->startup_core >= 0) call(p, OP_CORE_CALL, p->startup_core, VT_VOID, NULL, 0, 0);
     int begin = find_function(p, 0, CF_STR_LIT("testsuite_begin"), VT_VOID);
     int end = find_function(p, 0, CF_STR_LIT("testsuite_end"), VT_VOID);
-    if (begin >= 0) test_call(p, begin);
+    if (begin >= 0 && function_from_test_file(p, (uint32_t)begin)) test_call(p, begin);
     unsigned tests = 0;
     for (uint32_t i = 0; i < id; i++) {
-        if (p->program->files[functions[i].file].module || strncmp(g_cf.cores[i].name, "test_", 5)) continue;
+        if (!function_from_test_file(p, i) || strncmp(g_cf.cores[i].name, "test_", 5)) continue;
         test_call(p, (int)i);
         tests++;
     }
     if (!tests) cf_die(1, "V: test file has no test_ functions");
-    if (end >= 0) test_call(p, end);
+    if (end >= 0 && function_from_test_file(p, (uint32_t)end)) test_call(p, end);
     VValue status = constant(p, VT_INT, 0);
     emit(p, OP_RET, 0, 0, status.wire, WIRE_NONE, WIRE_NONE, 0);
     p->core->end_node = g_cf.node_count;

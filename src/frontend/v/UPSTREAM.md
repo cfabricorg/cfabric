@@ -1019,3 +1019,39 @@ Putting the `dump` call on one line or replacing it with an ordinary
 function returning its argument lets V compile the assertion. CFabric
 accepts the multiline form, prints the dumped value, and evaluates the
 comparison.
+
+## Imports of same-named sibling modules can resolve to the same module
+
+Reference V 0.5.3 (`54228a4` and `70be23c`) on macOS ARM64 prints `11` twice
+with `v -gc none -cc clang run main.v` in the project below. CFabric prints
+`11` and `21`.
+
+The root `v.mod` contains `Module { name: 'probe' }`. Its `main.v` contains
+
+```v
+import west
+import east
+
+fn main() {
+	println(west.tag())
+	println(east.tag())
+}
+```
+
+In `west/west.v` use the following source. Use the same source with
+`module east` in `east/east.v`.
+
+```v
+module west
+
+import leaf
+
+pub fn tag() int {
+	return leaf.tag()
+}
+```
+
+In `west/leaf/leaf.v` define `module leaf` with
+`pub fn tag() int { return 11 }`. In `east/leaf/leaf.v` use the same
+declaration with `21`. The two imports refer to different directories,
+but V binds both calls to the western copy.

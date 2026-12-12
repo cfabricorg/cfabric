@@ -1,5 +1,5 @@
 @[has_globals]
-module main
+module array_initializer_test
 
 __global calls int
 

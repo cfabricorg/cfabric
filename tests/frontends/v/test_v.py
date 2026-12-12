@@ -22,6 +22,8 @@ UPSTREAM = {
         "Option(none)\nOption(none)\nOption(Bytes([1, 2, 3]))\nOption(Strs(['a', 'b', 'c']))\n"
     ),
     "aliases/alias_map_keys_test.v": "['foo1', 'foo2', 'foo3']\n",
+    "amodule/another_internal_module_test.v": "",
+    "amodule/internal_module_test.v": "",
     "array_fixed_none_init_test.v": "",
     "builtin_arrays/array_to_string_test.v": "",
     "builtin_arrays/generic_direct_array_access_compound_assign_test.v": "",
@@ -33,9 +35,12 @@ UPSTREAM = {
     "conditions/matches/match_in_if_expression_test.v": "",
     "fns/closure_fn_arg_in_map_test.v": "",
     "generics/generic_call_field_shift_test.v": "",
+    "generics/simplemodule/importing_test.v": "",
+    "imported_symbols_test.v": "",
     "loops/for_c_init_with_var_assign_test.v": "2\n",
     "loops/for_c_multiple_expressions_in_increment_test.v": "",
     "option_result_void_native_test.v": "",
+    "project_with_tests_for_main/my_test.v": "",
     "return_option_test.v": "0, 1\n",
 }
 
@@ -348,6 +353,50 @@ def test_modules():
         (project / "lib/geom/scalar/value.v").write_text("module scalar\nfn value() int { return 43 }\n")
         failed = run(CFABRIC, project / "app", check=False)
         assert failed.returncode and "function 'value' is private" in failed.stderr, failed
+
+
+def test_import_resolution():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        files = {
+            "v.mod": "Module { name: 'probe' }\n",
+            "app/nested/run.v": """
+import choice
+import nearby
+import west
+import east
+
+fn main() {
+    assert choice.tag() == 5
+    assert nearby.tag() == 7
+    println(west.tag())
+    println(east.tag())
+}
+""",
+            "choice/value.v": "module choice\npub fn tag() int { return 5 }\n",
+            "app/nested/choice/value.v": "module choice\npub fn tag() int { return 99 }\n",
+            "app/nearby/value.v": "module nearby\npub fn tag() int { return 7 }\n",
+            "west/west.v": "module west\nimport leaf\npub fn tag() int { return leaf.tag() }\n",
+            "east/east.v": "module east\nimport leaf\npub fn tag() int { return leaf.tag() }\n",
+            "west/leaf/value.v": "module leaf\npub fn tag() int { return 11 }\n",
+            "east/leaf/value.v": "module leaf\npub fn tag() int { return 21 }\n",
+            "app/test_app/helpers.v": """
+module main
+fn helper() int { return 23 }
+fn main() { assert false }
+fn test_helper() { assert false }
+fn testsuite_begin() { assert false }
+""",
+            "app/test_app/selected_test.v": "module main\nfn test_selected() { assert helper() == 23 }\n",
+            "app/test_app/unselected_test.v": "module main\nfn test_selected() { assert false }\n",
+            "app/test_app/unrelated.v": "module unrelated\nfn wrong_file() { assert false }\n",
+        }
+        for name, contents in files.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(contents)
+        assert run(CFABRIC, root / "app/nested/run.v").stdout == "11\n21\n"
+        assert run(CFABRIC, root / "app/test_app/selected_test.v").stdout == ""
 
 
 def test_tender_language_cases():
@@ -3238,6 +3287,7 @@ def main():
     args = parser.parse_args()
     test_examples()
     test_modules()
+    test_import_resolution()
     test_tender_language_cases()
     test_c_source_overrides()
     test_arch_source_overrides()

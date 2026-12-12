@@ -1,5 +1,5 @@
 @[has_globals]
-module main
+module runtime_collection_constants_test
 
 __global loads int
 

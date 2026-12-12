@@ -1,5 +1,5 @@
 @[has_globals]
-module main
+module global_arrays_test
 
 type DecodeFn = fn () int
 

@@ -461,6 +461,38 @@ static void resolve_local_module(VProgram *program, const char *name, char path[
     }
 }
 
+static bool resolve_module_at(const char *root, const char *dir, const char *name, char path[PATH_MAX]) {
+    strcpy(path, dir);
+    resolve_components(root, name, path);
+    DIR *sources = opendir(path);
+    if (!sources) return false;
+    bool found = false;
+    struct dirent *entry;
+    while ((entry = readdir(sources))) {
+        if (!module_file(entry->d_name)) continue;
+        char source[PATH_MAX];
+        join_path(source, path, entry->d_name);
+        if (regular_file(source)) {
+            found = true;
+            break;
+        }
+    }
+    closedir(sources);
+    return found;
+}
+
+static bool resolve_ancestor_module(const VProgram *program, const char *importer,
+                                    const char *name, char path[PATH_MAX]) {
+    char root[PATH_MAX], dir[PATH_MAX];
+    find_project_root(root, importer);
+    strcpy(dir, importer);
+    while (strcmp(dir, root)) {
+        parent(dir);
+        if (strcmp(dir, program->root) && resolve_module_at(root, dir, name, path)) return true;
+    }
+    return false;
+}
+
 int v_find_import(const VFile *file, CfStr name, bool member) {
     if (cf_str_eq(name, CF_STR_LIT("_"))) return -1;
     for (size_t i = 0; i < file->import_count; i++)
@@ -469,10 +501,14 @@ int v_find_import(const VFile *file, CfStr name, bool member) {
     return -1;
 }
 
-static void load_directory(VProgram *program, uint16_t id, bool portable_bits);
+static void load_directory(VProgram *program, uint16_t id, bool portable_bits, bool same_module_only);
 
 static int loaded_module(const VProgram *program, const char *canonical) {
-    for (uint16_t i = 0; i < program->module_count; i++)
+    /* A standalone test is a separate main module even when it imports
+     * the package in its own directory. */
+    bool standalone_test = program->file_count && v_is_test_file(program->files[0].path) &&
+                           cf_str_eq(program->modules[0].name, CF_STR_LIT("main"));
+    for (uint16_t i = standalone_test ? 1 : 0; i < program->module_count; i++)
         if (!strcmp(program->modules[i].directory, canonical)) return i;
     return -1;
 }
@@ -483,23 +519,24 @@ static void resolve_vlib_module(VProgram *program, const char *name, char path[P
     resolve_components(root, name, path);
 }
 
-static uint16_t load_import(VProgram *program, const char *name, int line) {
+static uint16_t load_import(VProgram *program, const VFile *file, const char *name, int line) {
     char full[PATH_MAX], canonical[PATH_MAX];
+    const char *importer = program->modules[file->module].directory;
     bool portable_bits = false;
     resolve_local_module(program, name, full);
-    if (!directory(full)) {
+    if (!directory(full) &&
+        (!strcmp(importer, program->root) || !resolve_module_at(program->root, importer, name, full))) {
         bool math = !strcmp(name, "math");
         discover_vlib(program);
-        if (!program->vlib[0]) {
+        if (program->vlib[0]) resolve_vlib_module(program, name, full);
+        if (program->vlib[0] && directory(full)) {
+            portable_bits = !strcmp(name, "math.bits");
+        } else if (!resolve_ancestor_module(program, importer, name, full)) {
             if (math) return V_MATH_MODULE;
-            cf_die(line, "V: cannot find module '%s' (set VLIBROOT or VROOT, or put v on PATH)", name);
-        }
-        resolve_vlib_module(program, name, full);
-        if (!directory(full)) {
-            if (math) return V_MATH_MODULE;
+            if (!program->vlib[0])
+                cf_die(line, "V: cannot find module '%s' (set VLIBROOT or VROOT, or put v on PATH)", name);
             cf_die(line, "V: cannot find module '%s' in the project or '%s'", name, program->vlib);
         }
-        portable_bits = !strcmp(name, "math.bits");
     }
     if (!realpath(full, canonical)) cf_die(line, "V: cannot resolve module directory '%s': %s", full, strerror(errno));
     int loaded = loaded_module(program, canonical);
@@ -509,7 +546,7 @@ static uint16_t load_import(VProgram *program, const char *name, int line) {
     /* Publish the module ID before following imports. All declarations are
      * registered after loading, so a cycle can reuse the same module ID. */
     program->modules[id] = (VModule){.directory = duplicate(canonical)};
-    load_directory(program, id, portable_bits);
+    load_directory(program, id, portable_bits, false);
     return id;
 }
 
@@ -548,7 +585,7 @@ static void read_imports(VProgram *program, VFile *file, VLexer *lex, bool load)
         }
         int module = -1;
         if (program) {
-            module = load ? load_import(program, name, first.line) : loaded_builtin_import(program, name);
+            module = load ? load_import(program, file, name, first.line) : loaded_builtin_import(program, name);
             g_cf.diagnostic_file = file->path;
         }
         if (module >= 0) add_import(file, local, (uint16_t)module, false);
@@ -568,9 +605,11 @@ void v_skip_imports(VLexer *lex) {
     read_imports(NULL, NULL, lex, false);
 }
 
-static void load_file(VProgram *program, uint16_t module_id, const char *path, const char *source) {
+static void load_file(VProgram *program, uint16_t module_id, const char *path, const char *source,
+                      bool same_module_only) {
     if (program->file_count == V_MAX_FILES) cf_die(0, "V: too many source files");
     VFile *file = &program->files[program->file_count++];
+    const char *previous = g_cf.diagnostic_file;
     file->module = module_id;
     file->path = path ? duplicate(path) : NULL;
     if (!source) {
@@ -595,10 +634,20 @@ static void load_file(VProgram *program, uint16_t module_id, const char *path, c
         }
     }
     CfStr name = CF_STR_LIT("main");
-    if (take(&lex, V_MODULE)) name = expect(&lex, V_NAME, "a module name").text;
+    file->declares_module = take(&lex, V_MODULE);
+    if (file->declares_module) name = expect(&lex, V_NAME, "a module name").text;
     VModule *module = &program->modules[module_id];
-    if (module->name.len && !cf_str_eq(name, module->name))
+    if (module->name.len && !cf_str_eq(name, module->name)) {
+        if (same_module_only) {
+            free(file->path);
+            free(file->owned_source);
+            *file = (VFile){0};
+            program->file_count--;
+            g_cf.diagnostic_file = previous;
+            return;
+        }
         cf_die(1, "V: directory contains both module '%.*s' and '%.*s'", CF_STR_FMT(module->name), CF_STR_FMT(name));
+    }
     module->name = name;
     read_imports(program, file, &lex, true);
     file->declarations = lex;
@@ -921,12 +970,12 @@ int v_find_builtin_c_function(VProgram *program, CfStr name, VCondition test_con
     return find_builtin_in_file(program, path, symbol, &search, declaration);
 }
 
-static void load_directory(VProgram *program, uint16_t id, bool portable_bits) {
+static void load_directory(VProgram *program, uint16_t id, bool portable_bits, bool same_module_only) {
     const char *path = program->modules[id].directory;
     DIR *dir = opendir(path);
     if (!dir) cf_die(0, "V: cannot open module directory '%s': %s", path, strerror(errno));
     VSourceFiles files = list_sources(path, dir);
-    if (!files.count) cf_die(0, "V: no source files in module directory '%s'", path);
+    if (!files.count && !same_module_only) cf_die(0, "V: no source files in module directory '%s'", path);
     if (portable_bits) {
         char standard[PATH_MAX];
         join_path(standard, path, "bits.v");
@@ -937,7 +986,7 @@ static void load_directory(VProgram *program, uint16_t id, bool portable_bits) {
         /* The installed bits module includes portable versions of its asm routines. */
         if (portable_bits && (!strcmp(name, "bits.arm64.v") || !strcmp(name, "bits.amd64.v"))) continue;
         if (!overridden_default(files.data[i], files.data, files.count))
-            load_file(program, id, files.data[i], NULL);
+            load_file(program, id, files.data[i], NULL, same_module_only);
     }
     free_source_list(files);
 }
@@ -951,8 +1000,14 @@ void v_load_program(VProgram *program, const char *path, const char *source,
     find_project_root(program->root, canonical);
     program->module_count = 1;
     program->modules[0] = (VModule){.directory = duplicate(canonical)};
-    if (grouped) load_directory(program, 0, false);
-    else load_file(program, 0, path, source);
+    if (grouped) {
+        load_directory(program, 0, false, false);
+    } else {
+        load_file(program, 0, path, source, false);
+        CfStr name = program->modules[0].name;
+        if (v_is_test_file(path) && program->files[0].declares_module && !cf_str_eq(name, CF_STR_LIT("builtin")))
+            load_directory(program, 0, false, true);
+    }
     for (uint16_t i = 0; i < program->file_count; i++) {
         VFile *file = &program->files[i];
         g_cf.diagnostic_file = file->path;
