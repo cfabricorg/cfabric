@@ -20,6 +20,14 @@ All notable changes to CFabric are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **MIPS32 backend** (`--arch=mips32`): a spill-all emitter for big-endian
+  MIPS32r2 (O32 ABI) covering integer C, 64-bit integers, floating point,
+  32-bit atomics (`ll`/`sc`) and ELF32 object output (`-c`), plus a bootable
+  bare-metal image for QEMU's `malta` machine. Verified differentially under
+  `qemu-system-mips` and linked with `ld.lld -m elf32btsmip`.
+
 ### Fixed
 
 - **`long` is still 16-bit at run time on the PDP-11** (and on the Z80, 6502

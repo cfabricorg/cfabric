@@ -18,7 +18,7 @@ Alpha, CRIS, HPPA, MicroBlaze, Nios2, SH4 and TriCore builds.
 | ColdFire / m68k | 68000 | experimental |
 | Xtensa | Xtensa LX6/LX7 | experimental |
 | PowerPC | **PPC32** | experimental - bare-metal, FP, object output, atomics (see [`ppc32-target.md`](ppc32-target.md)) |
-| MIPS | - | not started |
+| MIPS | **MIPS32** | experimental - bare-metal, FP, object output, atomics (see [`mips32-target.md`](mips32-target.md)) |
 | s390x | - | not started |
 | SPARC32 / SPARC64 | - | not started |
 | LoongArch | - | not started |
@@ -79,22 +79,40 @@ Remaining:
 - [ ] Run the backend across the wider `tests/programs/` suite.
 - [ ] Tune the emitter: a full register allocator instead of spill-all.
 
+## MIPS32 backlog
+
+Done: spill-all integer emitter for the MIPS32r2 core instruction set
+(arithmetic, HI/LO multiply/divide, bit intrinsics, comparisons, select,
+switch jump tables, block copies, alloca, 64-bit integers), COP1 f32/f64
+including conversions and comparisons, O32 argument staging, 32-bit atomics
+(`ll`/`sc`), ELF32 object output (`-c`) and the bare-metal big-endian image
+for `qemu-system-mips -M malta`.
+
+Remaining:
+- [ ] Fill branch delay slots instead of emitting `nop` (correctness is
+      there; this is a size/speed optimisation).
+- [ ] In-tree linker target applier (external `ld.lld` works today).
+- [ ] 8/16-bit atomics and 64-bit atomics (the word-sized `ll`/`sc` is the
+      limit).
+- [ ] MDMX / MSA SIMD, inline asm, TLS.
+- [ ] Run the backend across the wider `tests/programs/` suite.
+- [ ] Tune the emitter: a full register allocator instead of spill-all.
+
 ## Current focus
 
-The three 32-bit QEMU targets - ARM32, RV32 and PPC32 - are on `main` with
-their bare-metal emitters, RVC (ARM32/RV32), FP (all three), object output
-(ARM32/RV32/PPC32) and PPC32 atomics. The next architecture is MIPS32. The
-in-tree linker applier for RISC-V and PowerPC and a shared register allocator
-are the main cross-cutting follow-ups.
+The four 32-bit QEMU targets - ARM32, RV32, PPC32 and MIPS32 - are on their
+branches with bare-metal emitters, FP, object output and atomics (PPC32 and
+MIPS32). The in-tree linker appliers and a shared register allocator are the
+main cross-cutting follow-ups.
 
 ## Order of work
 
 1. **RISC-V 32** - done for the first pass (bare-metal, RVC, object output);
    the in-tree linker target remains.
 2. **PowerPC 32** - done for the first pass (bare-metal, FP, object output,
-   atomics); then **MIPS32** - exercise delay slots, a different ABI
-   complexity.
-3. **MIPS64, PPC64, SPARC32/64, s390x, OpenRISC, LoongArch64**.
+   atomics).
+3. **MIPS32** - done for the first pass (bare-metal, FP, object output,
+   atomics); next **MIPS64, PPC64, SPARC32/64, s390x, OpenRISC, LoongArch64**.
 4. **AVR, SH4** and the legacy targets only when a concrete use case appears.
 
 ## Adding a target - the checklist
