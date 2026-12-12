@@ -55,9 +55,17 @@ machine off, so the test harness stops QEMU and collects the UART output.
 64-bit integers, dense switch tables, bulk struct copies, `__builtin_alloca`
 and `popcount`/`clz`/`ctz`.
 
+## Floating point
+
+FPR arithmetic uses the classic FPU (`fadd`, `fsub`, `fmul`, `fdiv`, `fneg`,
+`fabs`, `fsqrt`, `fcfid`, `fctiwz`, `fmadd`/`fnmsub`, `fcmpu`) with the
+single-precision forms for `float`; FP arguments use `f1`-`f8` and results
+`f1`, with further arguments on the stack. The boot stub enables `MSR[FP]`.
+The 8-byte wide-integer object follows the target's word order (high word
+first on big-endian), so it aliases a native `double` in a union.
+
 ## Not implemented yet
 
-- Floating point (FPR encodings, FP arguments/returns).
 - ELF32 relocatable object output and linking.
 - AltiVec / SPE SIMD, atomics, inline asm, TLS.
 - In-process execution: there is no PPC32 JIT path; the target is

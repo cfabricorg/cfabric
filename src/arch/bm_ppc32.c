@@ -63,6 +63,12 @@ static uint32_t emit_boot_stub(uint8_t *buf, uint32_t cap,
     emit_insn(buf, &p, i_d(15, 1, 0, (int32_t)(BM_PPC32_STACK_TOP >> 16)));      /* lis r1, 0x0800 */
     emit_insn(buf, &p, i_d(24, 1, 1, (int32_t)(BM_PPC32_STACK_TOP & 0xFFFFu)));  /* ori r1, r1, lo */
 
+    /* Enable the FPU (MSR[FP]) before any floating-point code runs. */
+    emit_insn(buf, &p, 0x7ca000a6u);   /* mfmsr r5 */
+    emit_insn(buf, &p, 0x60a52000u);   /* ori r5, r5, 0x2000 (MSR[FP]) */
+    emit_insn(buf, &p, 0x7ca00124u);   /* mtmsr r5 */
+    emit_insn(buf, &p, 0x4c00012cu);   /* isync */
+
     /* Zero the global data arena. */
     if (data_used > 0u) {
         uint32_t dsz = (data_used + 3u) & ~3u;

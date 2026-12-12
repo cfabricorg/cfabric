@@ -91,8 +91,7 @@ def test_differential():
     if not QEMU:
         print("  [SKIP] qemu-system-ppc not installed")
         return
-    # Floating point is not wired into the PPC32 emitter yet.
-    _run_probe(cc, "ppc32", ["-DCF_NO_FP"], ["-DCF_NO_FP"])
+    _run_probe(cc, "ppc32", [], [])
 
 
 def main():

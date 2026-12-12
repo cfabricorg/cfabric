@@ -535,13 +535,20 @@ static uint16_t wide_addr(uint16_t handle) {
 /* The two halves are separate 4-byte accesses to one logical 8-byte object.
  * Marking them volatile keeps the word-granular optimizer from forwarding or
  * eliminating one half based on the other. */
+/* Word offset of the low/high half inside the 8-byte object.  Big-endian
+ * targets store the high word first so the object aliases a native 64-bit
+ * scalar (e.g. a double in a union). */
+static int32_t wide_word_off(int32_t off) {
+    if (!cf_target_big_endian()) return off;
+    return off == 0 ? 4 : (off == 4 ? 0 : off);
+}
 static uint16_t wide_ld(uint16_t handle, int32_t off) {
     return emit_node(OP_MEM_LD, 0, MEM_AUX(MEM_U32, 0) | MEM_AUX_VOLATILE,
-                     wide_addr(handle), WIRE_NONE, WIRE_NONE, off);
+                     wide_addr(handle), WIRE_NONE, WIRE_NONE, wide_word_off(off));
 }
 static void wide_st(uint16_t handle, int32_t off, uint16_t value) {
     emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_U32, 0) | MEM_AUX_VOLATILE,
-              wide_addr(handle), WIRE_NONE, value, off);
+              wide_addr(handle), WIRE_NONE, value, wide_word_off(off));
 }
 static uint16_t wide_make(uint16_t lo, uint16_t hi) {
     uint16_t a = wide_slot();

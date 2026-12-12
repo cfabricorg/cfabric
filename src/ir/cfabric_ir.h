@@ -1146,8 +1146,15 @@ static inline bool cf_target_ilp32(void) {
            g_cf.target_arch == ARCH_X86 || g_cf.target_arch == ARCH_ARM32 ||
            g_cf.target_arch == ARCH_RV32 || g_cf.target_arch == ARCH_PPC32;
 }
+/* Byte order of the target's multi-byte scalars. */
+static inline bool cf_target_big_endian(void) {
+    return g_cf.target_arch == ARCH_M68K || g_cf.target_arch == ARCH_PPC32;
+}
+
 /* 64-bit integers on a 32-bit target: a value is the address of an 8-byte
- * little-endian object, lowered into machine-word IR on the two halves. */
+ * object, lowered into machine-word IR on the two halves.  The object uses
+ * the target's native word order (low word first on little-endian targets,
+ * high word first on big-endian ones) so it aliases a native 64-bit scalar. */
 static inline bool ty_is_wide_int(CType t) {
     return (g_cf.target_arch == ARCH_X86 || g_cf.target_arch == ARCH_ARM32 ||
             g_cf.target_arch == ARCH_RV32 || g_cf.target_arch == ARCH_PPC32) &&
