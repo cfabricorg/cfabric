@@ -295,12 +295,16 @@ static void target_unavailable(void) {
 }
 
 void cf_bitstream_emit_rv64(void) { target_unavailable(); }
+void cf_bitstream_emit_rv32(void) { target_unavailable(); }
+void cf_bitstream_emit_ppc32(void) { target_unavailable(); }
 void cf_bitstream_emit_xtensa(void) { target_unavailable(); }
 void cf_bitstream_emit_z80(void) { target_unavailable(); }
 void cf_bitstream_emit_6502(void) { target_unavailable(); }
 void cf_bitstream_emit_68k(void) { target_unavailable(); }
 void cf_bitstream_emit_8086(void) { target_unavailable(); }
 void cf_bitstream_emit_pdp11(void) { target_unavailable(); }
+void cf_bitstream_emit_arm32(void) { target_unavailable(); }
+void cf_bitstream_emit_arm32_thumb(void) { target_unavailable(); }
 void cf_bitstream_emit_x86(void) { target_unavailable(); }
 void cf_bitstream_emit_wasm(void) { target_unavailable(); }
 void cf_gpu_emit_source(void) { target_unavailable(); }

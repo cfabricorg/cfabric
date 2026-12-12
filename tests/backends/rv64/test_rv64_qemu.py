@@ -21,9 +21,10 @@ import subprocess
 import sys
 import tempfile
 
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+sys.path.insert(0, os.path.join(ROOT, "tests", "differential"))
 from run_tests import HOSTED_ONLY_PROGRAMS, PROG_DIR
 
-ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 CF = os.path.join(ROOT, "cfabric")
 RV64_DIR = os.path.join(ROOT, "tests", "backends", "rv64")
 QEMU = shutil.which("qemu-system-riscv64")
