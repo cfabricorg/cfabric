@@ -16,6 +16,14 @@ void arm32_emit(Arm32Buf *b, uint32_t word) {
     b->off += 4u;
 }
 
+void arm32_emit16(Arm32Buf *b, uint16_t hw) {
+    if (b->measure) { b->off += 2u; return; }
+    if (b->off + 2u > b->cap) return;
+    b->buf[b->off + 0] = (uint8_t)(hw & 0xFFu);
+    b->buf[b->off + 1] = (uint8_t)(hw >> 8);
+    b->off += 2u;
+}
+
 bool arm32_enc_imm(uint32_t value, uint32_t *imm12) {
     for (uint32_t rot = 0; rot < 16u; rot++) {
         uint32_t v = (value << (2u * rot)) | (value >> (32u - 2u * rot));

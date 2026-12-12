@@ -112,6 +112,24 @@ builds `tests/arm32/probe.c` twice - once with CFabric into a bare-metal ELF,
 once with the host compiler - boots the ELF under `qemu-system-arm` and
 requires byte-identical output.
 
+## Thumb-2 density (`--density`)
+
+Not available yet. Unlike RISC-V's RVC (compressed instructions mixed into the
+same stream) or Xtensa's `.n` forms, Thumb-2 is a **separate instruction
+state**: a function's code is either all ARM (A32) or all Thumb (T32), selected
+by the T bit on entry, and calls between the two states must go through
+`blx`/`bx`. A Thumb mode is therefore a second emitter, not a compressed form
+of the existing one.
+
+The groundwork exists: `src/arch/arm32_thumb_enc.[ch]` implements the T32
+encoder (16-bit `movs/adds/subs/ands/orrs/.../ldr/str/push/pop/b/bcond/bx`
+forms plus 32-bit `bl`, `b.w`, `bcond.w`, `movw/movt`, `sdiv/udiv`, `mla`,
+ALU `.w` forms, `ldr.w/str.w`, barriers and `it`), verified against clang's
+Thumb assembler by `tests/test_arm32_thumb_enc.py` (59/59). Wiring it into
+`bitstream_arm32.c` - including IT blocks for conditional operations, the
+Thumb PC-relative literal and branch ranges, and interworking with A32
+cores - is the remaining work; `--density` is rejected for ARM32 until then.
+
 ## Object output and linking
 
 `cfabric --arch=arm32 -c -o main.o main.c` writes an ELF32 `ET_REL` object

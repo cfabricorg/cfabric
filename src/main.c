@@ -2062,6 +2062,8 @@ int main(int argc, char **argv) {
      * -c wins over the bare-metal default that --arch=arm32 implies. */
     if (g_cf.target_arch == ARCH_ARM32) {
         if (g_cf.cli_flags & CLI_HOSTED_OBJ) g_cf.cli_flags &= ~CLI_BARE_METAL;
+        if (g_cf.cli_flags & CLI_DENSITY)
+            cf_die(0, "Thumb-2 density mode is not implemented for ARM32 yet (see docs/arm32-target.md)");
         if (!(g_cf.cli_flags & (CLI_BARE_METAL | CLI_HOSTED_OBJ)))
             cf_die(0, "ARM32 requires --bare-metal -o <output.elf> or -c -o <output.o>");
     }

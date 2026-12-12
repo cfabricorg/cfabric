@@ -45,6 +45,8 @@ enum {
 enum { ARM_SH_LSL = 0, ARM_SH_LSR = 1, ARM_SH_ASR = 2, ARM_SH_ROR = 3 };
 
 void arm32_emit(Arm32Buf *b, uint32_t word);
+/* Append one 16-bit Thumb halfword (Thumb code is halfword-aligned). */
+void arm32_emit16(Arm32Buf *b, uint16_t hw);
 
 /* Rotated 8-bit immediate encoding. Returns false when `value` is not
  * representable as imm8 ROR (2 * rotate). */

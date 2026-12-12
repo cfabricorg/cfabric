@@ -72,6 +72,10 @@ All notable changes to CFabric are recorded here. The format follows
   object (`src/arch/elf32_arm.c`) with `R_ARM_ABS32` and `R_ARM_CALL`
   relocations, and the in-tree linker has an ARM target applier; a probe
   object is linked with `ld.lld` against a startup stub and run under QEMU.
+  `src/arch/arm32_thumb_enc.[ch]` adds a clang-verified Thumb-2 encoder
+  (59/59) as the groundwork for `--density`, which is still rejected for
+  ARM32 because Thumb is a separate instruction state rather than a
+  compressed form of A32.
 
 - **Digital PDP-11 target (`--arch=pdp11`)**
   (`src/arch/bitstream_pdp11.c`, `src/arch/pdp11_enc.c`, `src/arch/bm_pdp11.c`,
