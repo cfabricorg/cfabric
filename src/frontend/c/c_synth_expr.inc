@@ -1578,10 +1578,11 @@ static int strongest_failure_order(int success) {
 static CType atomic_builtin_type(CType pointer, uint32_t line) {
     CType type = cf_deref_type(pointer);
     if ((g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64 &&
-         g_cf.target_arch != ARCH_X86 && g_cf.target_arch != ARCH_METAL) ||
+         g_cf.target_arch != ARCH_X86 && g_cf.target_arch != ARCH_METAL &&
+         g_cf.target_arch != ARCH_PPC32) ||
         (g_cf.cli_flags & CLI_VERILOG) || type.is_array ||
         (!type.ptr_depth && (type.base == TY_VOID || type.base >= TY_F32)))
-        cf_die((int)line, "atomic builtins require an integer or pointer object on ARM64, x86-64, IA-32 or Metal");
+        cf_die((int)line, "atomic builtins require an integer or pointer object on ARM64, x86-64, IA-32, PPC32 or Metal");
     if (g_cf.target_arch == ARCH_METAL && cf_mem_width(type_to_mem_kind(type)) != 4)
         cf_die((int)line, "GPU/Metal requires a 32-bit atomic object");
     type.atomic_level = 0;
@@ -1608,7 +1609,10 @@ typedef enum {
 static uint16_t atomic_new_value(enum AtomicRmw rmw, CType type, uint16_t old, uint16_t value) {
     uint8_t op = rmw == ATOMIC_RMW_AND ? OP_AND : rmw == ATOMIC_RMW_OR ? OP_OR : rmw == ATOMIC_RMW_XOR ? OP_XOR : OP_ADD;
     uint16_t wire = emit_node(op, FLAG_PURE, 0, old, value, WIRE_NONE, 0);
-    return coerce_wire(wire, make_type(TY_I64), type);
+    /* The result is one machine word: I64 on LP64, I32 on ILP32.  Coercing
+     * from I64 on a 32-bit target would treat the word as a wide-int handle
+     * and materialise a bogus memory load. */
+    return coerce_wire(wire, word_int_type(ty_is_unsigned(type)), type);
 }
 
 static ExprVal synth_atomic_builtin_form(uint8_t op, enum AtomicRmw rmw, AtomicForm form, uint32_t line);
@@ -1696,7 +1700,8 @@ static ExprVal synth_atomic_lock_free(void) {
 
 static ExprVal synth_atomic_fence(bool thread, uint32_t line) {
     if ((g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64 &&
-         g_cf.target_arch != ARCH_X86 && g_cf.target_arch != ARCH_METAL) ||
+         g_cf.target_arch != ARCH_X86 && g_cf.target_arch != ARCH_METAL &&
+         g_cf.target_arch != ARCH_PPC32) ||
         (g_cf.cli_flags & CLI_VERILOG))
         cf_die((int)line, "atomic fences require ARM64, x86-64, IA-32 or Metal");
     int order = ATOMIC_SEQ_CST;

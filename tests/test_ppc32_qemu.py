@@ -21,6 +21,7 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CF = os.path.join(ROOT, "cfabric")
 PROBE = os.path.join(ROOT, "tests", "ppc32", "probe.c")
+ATOMICS = os.path.join(ROOT, "tests", "ppc32", "atomics.c")
 QEMU = shutil.which("qemu-system-ppc")
 
 QEMU_ARGS = ["-M", "bamboo", "-nographic"]
@@ -50,12 +51,12 @@ def run_qemu(elf):
         return got
 
 
-def _run_probe(cc, tag, cf_extra, host_defines):
+def _run_probe(cc, tag, cf_extra, host_defines, source=PROBE):
     with tempfile.TemporaryDirectory() as td:
         elf = os.path.join(td, "probe_%s.elf" % tag)
         ref = os.path.join(td, "probe_host_%s" % tag)
 
-        r = run([CF, "--bare-metal", "--arch=ppc32", "--stats"] + cf_extra + ["-o", elf, PROBE])
+        r = run([CF, "--bare-metal", "--arch=ppc32", "--stats"] + cf_extra + ["-o", elf, source])
         assert r.returncode == 0, f"[{tag}] PPC32 probe build failed: {r.stderr}"
         data = open(elf, "rb").read()
         assert data[0:4] == b"\x7fELF", f"[{tag}] missing ELF header"
@@ -67,7 +68,7 @@ def _run_probe(cc, tag, cf_extra, host_defines):
         assert e_entry == 0x01000000, f"[{tag}] unexpected entry point 0x{e_entry:x}"
         print(f"  [PASS] [{tag}] emitted PPC32 ELF32 (EM_PPC) at 0x{e_entry:x} ({len(data)} bytes)")
 
-        r = run([cc, "-O1", "-std=c99"] + host_defines + ["-o", ref, PROBE])
+        r = run([cc, "-O1", "-std=c99"] + host_defines + ["-o", ref, source])
         assert r.returncode == 0, f"[{tag}] host reference build failed: {r.stderr}"
         ref_out = run([ref]).stdout
 
@@ -92,6 +93,8 @@ def test_differential():
         print("  [SKIP] qemu-system-ppc not installed")
         return
     _run_probe(cc, "ppc32", [], [])
+    print("\n=== PPC32 Atomic Builtins Differential Probe ===")
+    _run_probe(cc, "ppc32_atomics", [], [], ATOMICS)
 
 
 def main():

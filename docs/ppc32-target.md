@@ -64,6 +64,15 @@ single-precision forms for `float`; FP arguments use `f1`-`f8` and results
 The 8-byte wide-integer object follows the target's word order (high word
 first on big-endian), so it aliases a native `double` in a union.
 
+## Atomics
+
+The C11 atomic builtins (`__atomic_*`) are lowered to `lwarx`/`stwcx.` retry
+loops for 32-bit objects, with `lwsync`/`sync` barriers for acquire/release
+and fences. `__atomic_load_n`, `__atomic_store_n`, fetch/op-fetch forms,
+`__atomic_exchange_n` and `__atomic_compare_exchange_n` (updating the expected
+value on failure) are covered. Only 32-bit atomic objects are supported; the
+`lwarx` reservation is word-granular.
+
 ## Object output
 
 `-c` writes a big-endian ELF32 `EM_PPC` relocatable object
@@ -76,7 +85,7 @@ startup stub and runs the image under QEMU.
 
 ## Not implemented yet
 
-- AltiVec / SPE SIMD, atomics, inline asm, TLS.
+- AltiVec / SPE SIMD, inline asm, TLS.
 - In-process execution: there is no PPC32 JIT path; the target is
   bare-metal/cross only.
 - A register allocator (spill-all today).

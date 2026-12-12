@@ -24,6 +24,10 @@
 #define R4   4u
 #define R5   5u
 #define R6   6u
+#define R7   7u
+#define R8   8u
+#define R9   9u
+#define R10 10u
 #define R11 11u
 #define R12 12u
 #define R31 31u  /* frame pointer */
@@ -159,6 +163,11 @@ static void ppc_b(int32_t off)  { emit32(enc_i(off, 0)); }
 static void ppc_bl(int32_t off) { emit32(enc_i(off, 1)); }
 static void ppc_blr(void)       { emit32((19u << 26) | (20u << 21) | (16u << 1)); }
 static void ppc_bctr(void)      { emit32((19u << 26) | (20u << 21) | (528u << 1)); }
+/* Load-reserve / store-conditional (32-bit) and the barrier instructions. */
+static void ppc_lwarx(uint32_t rd, uint32_t ra, uint32_t rb) { emit32(enc_x(rd, ra, rb, 20)); }
+static void ppc_stwcx(uint32_t rs, uint32_t ra, uint32_t rb) { emit32(enc_x(rs, ra, rb, 150) | 1u); }
+static void ppc_sync(void)  { emit32(0x7C0004ACu); }
+static void ppc_lwsync(void){ emit32(0x7C2004ACu); }
 
 /* ---- floating point ------------------------------------------------------ */
 
@@ -448,6 +457,80 @@ static void fp_cmp_value(uint8_t cc) {
                 ppc_or(R3, R3, R4); break;
     default:    ppc_emit_rlwinm(R3, R3, 3, 31, 31); break;
     }
+}
+
+/* ---- atomics ------------------------------------------------------------- */
+
+/* One 32-bit atomic operation.  in0 = address; LD/ST/ADD/RMW use in0/in1,
+ * CAS uses in0 = address, in1 = expected-value pointer, in2 = desired.
+ * imm = memory order, with the RMW operation in the upper bits. */
+static void ppc_atomic(const IPCore *core, const Node *n) {
+    uint16_t dst = (uint16_t)(core->num_extra_flops + n->next);
+    if (cf_mem_width(n->aux) != 4)
+        cf_die(0, "PPC32: only 32-bit atomic objects are supported yet");
+    int order = n->imm & ((1u << ATOMIC_ORDER_BITS) - 1u);
+    bool acquire = order != ATOMIC_RELAXED && order != ATOMIC_RELEASE;
+    bool release = order >= ATOMIC_RELEASE;
+
+    load_slot(R5, expr_slot(core, n->in0));   /* base address */
+
+    if (n->op == OP_ATOMIC_LD) {
+        if (acquire) ppc_lwsync();
+        ppc_lwz(R3, R5, 0);
+        store_slot(dst, R3);
+        return;
+    }
+    if (n->op == OP_ATOMIC_ST) {
+        load_slot(R6, expr_slot(core, n->in1));
+        if (release) ppc_lwsync();
+        ppc_stw(R6, R5, 0);
+        return;
+    }
+    if (n->op == OP_ATOMIC_CAS) {
+        load_slot(R6, expr_slot(core, n->in1));   /* expected pointer */
+        load_slot(R7, expr_slot(core, n->in2));   /* desired value */
+        ppc_lwz(R8, R6, 0);                        /* expected value */
+        uint32_t retry = s_off;
+        ppc_lwarx(R9, 0, R5);
+        ppc_cmpw(R9, R8);
+        uint32_t fail = branch_placeholder(4, 2);  /* bne fail */
+        ppc_stwcx(R7, 0, R5);
+        emit32(enc_b(4, 2, (int32_t)retry - (int32_t)s_off)); /* bne retry */
+        ppc_li(R3, 1);
+        uint32_t done = s_off;
+        ppc_b(0);
+        patch_bc(fail, s_off);
+        ppc_stwcx(R9, 0, R5);   /* clears the reservation on the failure path */
+        ppc_stw(R9, R6, 0);     /* *expected = old value */
+        ppc_li(R3, 0);
+        {
+            uint32_t w = enc_i((int32_t)s_off - (int32_t)done, 0);
+            s_buf[done + 0] = (uint8_t)(w >> 24);
+            s_buf[done + 1] = (uint8_t)(w >> 16);
+            s_buf[done + 2] = (uint8_t)(w >> 8);
+            s_buf[done + 3] = (uint8_t)w;
+        }
+        store_slot(dst, R3);
+        return;
+    }
+
+    /* ADD / RMW: retry loop returning the old value. */
+    load_slot(R6, expr_slot(core, n->in1));
+    unsigned rmw = (unsigned)n->imm >> ATOMIC_ORDER_BITS;
+    uint32_t retry = s_off;
+    ppc_lwarx(R7, 0, R5);
+    switch (rmw) {
+    case ATOMIC_RMW_ADD: case ATOMIC_RMW_C11_ADD: ppc_add(R8, R7, R6); break;
+    case ATOMIC_RMW_SUB: case ATOMIC_RMW_C11_SUB: ppc_sub(R8, R7, R6); break;
+    case ATOMIC_RMW_AND: ppc_and(R8, R7, R6); break;
+    case ATOMIC_RMW_OR:  ppc_or(R8, R7, R6);  break;
+    case ATOMIC_RMW_XOR: ppc_xor(R8, R7, R6); break;
+    case ATOMIC_RMW_EXCHANGE: ppc_mr(R8, R6); break;
+    default: cf_die(0, "PPC32: unsupported atomic RMW operation %u", rmw);
+    }
+    ppc_stwcx(R8, 0, R5);
+    emit32(enc_b(4, 2, (int32_t)retry - (int32_t)s_off)); /* bne retry */
+    store_slot(dst, R7);
 }
 
 /* ---- per-core emission --------------------------------------------------- */
@@ -1026,6 +1109,17 @@ static void emit_core(IPCore *core) {
         case OP_F64_TO_F32:
             fp_load(F0, expr_slot(core, n->in0), false);
             fp_store(dst, F0, true);
+            break;
+        case OP_ATOMIC_FENCE:
+            if (n->imm >= ATOMIC_SEQ_CST) ppc_sync();
+            else                         ppc_lwsync();
+            break;
+        case OP_ATOMIC_LD:
+        case OP_ATOMIC_ST:
+        case OP_ATOMIC_ADD:
+        case OP_ATOMIC_RMW:
+        case OP_ATOMIC_CAS:
+            ppc_atomic(core, n);
             break;
         case OP_STACK_ADDR:
             add_imm32(R3, R31, (int32_t)n->imm - (int32_t)s_frame_bytes);
