@@ -827,7 +827,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
         g_cf.target_arch == ARCH_6502 || g_cf.target_arch == ARCH_M68K ||
         g_cf.target_arch == ARCH_I8086 || g_cf.target_arch == ARCH_PDP11 ||
         g_cf.target_arch == ARCH_ARM32 || g_cf.target_arch == ARCH_RV32 ||
-        g_cf.target_arch == ARCH_PPC32 || g_cf.target_arch == ARCH_X86)
+        g_cf.target_arch == ARCH_PPC32 || g_cf.target_arch == ARCH_MIPS32 || g_cf.target_arch == ARCH_X86)
         return false; /* no 128-bit SIMD on these targets */
     if (g_cf.target_arch == ARCH_WASM) return false; /* scalar MVP; Wasm SIMD is a later phase */
     if (g_cf.target_arch == ARCH_X64 && (g_cf.cli_flags & CLI_BARE_METAL)) return false;
@@ -1731,7 +1731,7 @@ static bool try_synth_simd_minmax_for(uint32_t in_s, uint32_t in_e, uint32_t bod
     if (g_cf.cli_flags & CLI_VERILOG) return false;
     if (g_cf.target_arch == ARCH_RV64 || g_cf.target_arch == ARCH_XTENSA ||
         g_cf.target_arch == ARCH_ARM32 || g_cf.target_arch == ARCH_RV32 ||
-        g_cf.target_arch == ARCH_PPC32 || g_cf.target_arch == ARCH_WASM) return false;
+        g_cf.target_arch == ARCH_PPC32 || g_cf.target_arch == ARCH_MIPS32 || g_cf.target_arch == ARCH_WASM) return false;
     if (g_cf.target_arch == ARCH_X64 && (g_cf.cli_flags & CLI_BARE_METAL)) return false;
     if (s_cur_core->num_locals + 10 >= MAX_LOCALS) return false;
     uint32_t in_len = (in_e > in_s) ? (in_e - in_s) : 0;
@@ -1895,7 +1895,7 @@ static bool try_synth_simd_shift_max_for(uint32_t in_s, uint32_t in_e, uint32_t 
     if (g_cf.cli_flags & CLI_VERILOG) return false;
     if (g_cf.target_arch == ARCH_RV64 || g_cf.target_arch == ARCH_XTENSA ||
         g_cf.target_arch == ARCH_ARM32 || g_cf.target_arch == ARCH_RV32 ||
-        g_cf.target_arch == ARCH_PPC32 || g_cf.target_arch == ARCH_WASM) return false;
+        g_cf.target_arch == ARCH_PPC32 || g_cf.target_arch == ARCH_MIPS32 || g_cf.target_arch == ARCH_WASM) return false;
     if (g_cf.target_arch == ARCH_X64 && (g_cf.cli_flags & CLI_BARE_METAL)) return false;
     if (s_cur_core->num_locals + 10 >= MAX_LOCALS) return false;
     if (in_e <= in_s || in_e - in_s > 24) return false;
