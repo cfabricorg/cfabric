@@ -70,7 +70,7 @@ typedef struct {
 } Or1kFixup;
 
 typedef struct {
-    uint16_t slot;
+    uint16_t wire;
     uint8_t  wide;
 } Or1kArg;
 
@@ -85,6 +85,9 @@ static Or1kArg   s_args[MAX_CALL_ARGS];
 static uint32_t  s_argc;
 static uint32_t  s_frame_bytes;
 static uint32_t  s_core_start;
+static uint32_t  s_slot_base = 16;   /* linkage + saved callee-saved registers */
+static int       s_saved_count;
+static uint8_t   s_saved_regs[18];
 
 static bool obj_mode(void) { return (g_cf.cli_flags & CLI_HOSTED_OBJ) != 0; }
 
@@ -215,13 +218,38 @@ static void sw_off(uint32_t base, uint32_t rs, int32_t off) {
     m_sw(S8, rs, 0);
 }
 
-/* Slots live below the 16-byte linkage/register-save area. */
-static int32_t slot_disp(uint16_t slot) { return -16 - (int32_t)slot * 8; }
+/* Slots live below the linkage/register-save area.  s_slot_base grows with the
+ * callee-saved registers the allocator handed out. */
+static int32_t slot_disp(uint16_t slot) { return -(int32_t)s_slot_base - (int32_t)slot * 8; }
 static uint16_t expr_slot(const IPCore *core, uint16_t node_id) {
     return (uint16_t)(core->num_extra_flops + g_cf.nodes[node_id].next);
 }
 static void load_slot(uint32_t rd, uint16_t slot) { lw_off(rd, FP, slot_disp(slot)); }
 static void store_slot(uint16_t slot, uint32_t rs) { sw_off(FP, rs, slot_disp(slot)); }
+
+/* A wire (or Flip-Flop) either lives in a physical register r14..r31 chosen by
+ * PnR or in a frame slot.  These helpers hide the difference: register homes
+ * become moves, spilled homes become frame loads/stores. */
+static bool reg_home(uint8_t r) { return r < 32u; }
+
+static void load_wire(const IPCore *core, uint32_t rd, uint16_t id) {
+    const Node *w = &g_cf.nodes[id];
+    if (reg_home(w->reg)) { if (w->reg != rd) move_reg(rd, w->reg); }
+    else load_slot(rd, expr_slot(core, id));
+}
+static void store_wire(const IPCore *core, uint16_t id, uint32_t rs) {
+    const Node *w = &g_cf.nodes[id];
+    if (reg_home(w->reg)) { if (w->reg != rs) move_reg(w->reg, rs); }
+    else store_slot(expr_slot(core, id), rs);
+}
+static void load_local(uint32_t rd, const FlopSlot *f) {
+    if (reg_home(f->phys)) { if (f->phys != rd) move_reg(rd, f->phys); }
+    else load_slot(rd, f->spill_idx);
+}
+static void store_local(const FlopSlot *f, uint32_t rs) {
+    if (reg_home(f->phys)) { if (f->phys != rs) move_reg(f->phys, rs); }
+    else store_slot(f->spill_idx, rs);
+}
 
 /* fp-relative FP load/store into the GPR file (a double takes a pair). */
 static void fp_ld(uint32_t r, uint16_t slot, bool f32) {
@@ -300,9 +328,9 @@ static void patch_j(uint32_t at, uint32_t target) {
 /* ---- memory address ------------------------------------------------------ */
 
 static void emit_mem_addr(const IPCore *core, const Node *n) {
-    load_slot(S0, expr_slot(core, n->in0));
+    load_wire(core, S0, n->in0);
     if (n->in1 != 0xffffu) {
-        load_slot(S1, expr_slot(core, n->in1));
+        load_wire(core, S1, n->in1);
         uint8_t sc = (uint8_t)((n->aux >> 4) & 3u);
         if (sc > 0u) m_slli(S1, S1, sc);
         m_add(S0, S0, S1);
@@ -315,6 +343,8 @@ static void emit_mem_addr(const IPCore *core, const Node *n) {
 static bool node_f32(const Node *n) { return (n->flags & FLAG_F32) != 0; }
 
 static void emit_epilogue(void) {
+    for (int k = 0; k < s_saved_count; k++)
+        m_lwz(s_saved_regs[k], FP, -12 - 4 * k);
     m_addi(SP, FP, 0);
     m_lwz(LR, SP, -4);
     m_lwz(FP, SP, -8);
@@ -324,7 +354,7 @@ static void emit_epilogue(void) {
 
 /* ---- argument staging ---------------------------------------------------- */
 
-static uint32_t flush_args(void) {
+static uint32_t flush_args(const IPCore *core) {
     uint32_t argc = s_argc;
     uint8_t  to_stack[MAX_CALL_ARGS];
     uint8_t  regno[MAX_CALL_ARGS];
@@ -352,7 +382,7 @@ static uint32_t flush_args(void) {
 
     for (uint32_t k = 0; k < argc; k++) {
         if (!to_stack[k]) continue;
-        load_slot(S0, s_args[k].slot);
+        load_wire(core, S0, s_args[k].wire);
         if (s_args[k].wide) {
             m_lwz(S1, S0, 0);                  /* high word */
             sw_off(SP, S1, (int32_t)stkoff[k]);
@@ -365,26 +395,26 @@ static uint32_t flush_args(void) {
     for (uint32_t k = 0; k < argc; k++) {
         if (to_stack[k]) continue;
         if (s_args[k].wide) {
-            load_slot(A0 + regno[k], s_args[k].slot);
+            load_wire(core, A0 + regno[k], s_args[k].wire);
             m_lwz(A0 + (uint32_t)regno[k] + 1u, A0 + regno[k], 0);  /* high word */
             m_lwz(A0 + regno[k], A0 + regno[k], 4);                 /* low word */
         } else {
-            load_slot(A0 + regno[k], s_args[k].slot);
+            load_wire(core, A0 + regno[k], s_args[k].wire);
         }
     }
     s_argc = 0;
     return total;
 }
 
-static void store_call_result(const IPCore *core, const Node *n, uint16_t dst) {
+static void store_call_result(const IPCore *core, const Node *n, uint16_t nid) {
     if (n->in2 != 0xffffu && n->in2 != WIRE_NONE) {
-        load_slot(S0, expr_slot(core, n->in2));
+        load_wire(core, S0, n->in2);
         m_sw(S0, RV, 0);    /* high word */
         m_sw(S0, RVL, 4);   /* low word */
-        store_slot(dst, S0);
+        store_wire(core, nid, S0);
         return;
     }
-    store_slot(dst, RV);
+    store_wire(core, nid, RV);
 }
 
 /* ---- comparisons --------------------------------------------------------- */
@@ -476,30 +506,30 @@ static void emit_mulhi(uint32_t rd, uint32_t ra, uint32_t rb, bool sign) {
  * SR[F] on success.  in0 = address; LD/ST/ADD/RMW use in0/in1, CAS uses
  * in0 = address, in1 = expected-value pointer, in2 = desired. */
 static void or1k_atomic(const IPCore *core, const Node *n) {
-    uint16_t dst = (uint16_t)(core->num_extra_flops + n->next);
+    uint16_t nid = (uint16_t)(n - g_cf.nodes);
     if (cf_mem_width(n->aux) != 4)
         cf_die(0, "OR1K: only 32-bit atomic objects are supported yet");
     int order = n->imm & ((1u << ATOMIC_ORDER_BITS) - 1u);
     bool acquire = order != ATOMIC_RELAXED && order != ATOMIC_RELEASE;
     bool release = order >= ATOMIC_RELEASE;
 
-    load_slot(S0, expr_slot(core, n->in0));   /* base address */
+    load_wire(core, S0, n->in0);   /* base address */
 
     if (n->op == OP_ATOMIC_LD) {
         m_lwz(S1, S0, 0);
         if (acquire) emit32(M_MSYNC);
-        store_slot(dst, S1);
+        store_wire(core, nid, S1);
         return;
     }
     if (n->op == OP_ATOMIC_ST) {
-        load_slot(S1, expr_slot(core, n->in1));
+        load_wire(core, S1, n->in1);
         if (release) emit32(M_MSYNC);
         m_sw(S0, S1, 0);
         return;
     }
     if (n->op == OP_ATOMIC_CAS) {
-        load_slot(S4, expr_slot(core, n->in1));   /* expected pointer */
-        load_slot(S3, expr_slot(core, n->in2));   /* desired value */
+        load_wire(core, S4, n->in1);   /* expected pointer */
+        load_wire(core, S3, n->in2);   /* desired value */
         m_lwz(S5, S4, 0);                          /* expected value */
         uint32_t retry = s_off;
         emit32(enc_i(0x1b, S2, S0, 0));            /* l.lwa t2, 0(t0) */
@@ -514,12 +544,12 @@ static void or1k_atomic(const IPCore *core, const Node *n) {
         m_addi(RV, ZERO, 0);
         patch_j(done, s_off);
         patch_j(again, retry);
-        store_slot(dst, RV);
+        store_wire(core, nid, RV);
         return;
     }
 
     /* ADD / RMW: retry loop returning the old value. */
-    load_slot(S1, expr_slot(core, n->in1));
+    load_wire(core, S1, n->in1);
     unsigned rmw = (unsigned)n->imm >> ATOMIC_ORDER_BITS;
     uint32_t retry = s_off;
     emit32(enc_i(0x1b, S2, S0, 0));                /* l.lwa t2, 0(t0) */
@@ -535,7 +565,7 @@ static void or1k_atomic(const IPCore *core, const Node *n) {
     emit32(enc_store(0x33, S0, S3, 0));            /* l.swa 0(t0), t3 */
     uint32_t again = branch_placeholder(0x03);     /* l.bnf retry */
     patch_j(again, retry);
-    store_slot(dst, S2);
+    store_wire(core, nid, S2);
 }
 
 /* ---- per-core emission --------------------------------------------------- */
@@ -551,6 +581,7 @@ static void emit_core(IPCore *core) {
     for (uint32_t i = core->start_node; i < core->end_node; i++) {
         const Node *n = &g_cf.nodes[i];
         if (n->flags & FLAG_DEAD) continue;
+        if (n->reg < 32u) continue;   /* lives in a register: no frame slot */
         if (n->op != OP_NOP && n->op != OP_LABEL && n->op != OP_JMP &&
             n->op != OP_BRZ && n->op != OP_BRNZ && n->op != OP_BR_CMP &&
             n->op != OP_BR_CMP_IMM && n->op != OP_BR_FCMP && n->op != OP_RET &&
@@ -560,14 +591,24 @@ static void emit_core(IPCore *core) {
         }
     }
     uint32_t local_mem = (core->local_mem_bytes + 7u) & ~7u;
-    s_frame_bytes = ((16u + max_slots * 8u + local_mem) + 7u) & ~7u;
-    if (s_frame_bytes < 16u) s_frame_bytes = 16u;
 
-    /* Prologue: allocate the frame, save $lr/$fp above it, $fp = caller $sp. */
+    /* Save every callee-saved register the allocator handed out.  They sit just
+     * below $fp/$lr and the slots start below them. */
+    s_saved_count = 0;
+    for (uint32_t r = 14; r < 32; r++)
+        if (core->used_callee_mask & (1u << r)) s_saved_regs[s_saved_count++] = (uint8_t)r;
+    s_slot_base = 16u + (((uint32_t)s_saved_count * 4u + 7u) & ~7u);
+
+    s_frame_bytes = ((s_slot_base + max_slots * 8u + local_mem) + 7u) & ~7u;
+
+    /* Prologue: allocate the frame, save $lr/$fp and the callee-saved
+     * registers above it, $fp = caller $sp. */
     m_addi(SP, SP, -(int32_t)s_frame_bytes);
     sw_off(SP, LR, (int32_t)s_frame_bytes - 4);
     sw_off(SP, FP, (int32_t)s_frame_bytes - 8);
     m_addi(FP, SP, (int32_t)s_frame_bytes);
+    for (int k = 0; k < s_saved_count; k++)
+        m_sw(FP, s_saved_regs[k], -12 - 4 * k);
 
     {
         uint32_t reg = 0, stack_off = 0;
@@ -583,7 +624,7 @@ static void emit_core(IPCore *core) {
                     sw_off(FP, A0 + reg + 1u, off);     /* high word first */
                     sw_off(FP, A0 + reg, off + 4);      /* low word */
                 } else {
-                    store_slot(core->slots[p].spill_idx, A0 + reg);
+                    store_local(&core->slots[p], A0 + reg);
                 }
                 reg += need;
             } else {
@@ -598,7 +639,7 @@ static void emit_core(IPCore *core) {
                     stack_off += 8;
                 } else {
                     lw_off(S9, FP, (int32_t)stack_off);
-                    store_slot(core->slots[p].spill_idx, S9);
+                    store_local(&core->slots[p], S9);
                     stack_off += 4;
                 }
             }
@@ -621,232 +662,232 @@ static void emit_core(IPCore *core) {
                 uint64_t bits = (uint64_t)g_cf.consts[n->imm];
                 if (n->flags & FLAG_F32) {
                     li32(S0, (uint32_t)bits);
-                    store_slot(dst, S0);
+                    store_wire(core, i, S0);
                 } else {
                     /* native big-endian double: high word first */
                     li32(S0, (uint32_t)(bits >> 32));
-                    store_slot(dst, S0);
+                    store_wire(core, i, S0);
                     li32(S0, (uint32_t)bits);
                     sw_off(FP, S0, slot_disp(dst) + 4);
                 }
                 break;
             }
             li32(S0, (uint32_t)g_cf.consts[n->imm]);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_FFLOP_RD:
-            load_slot(S0, core->slots[n->imm].spill_idx);
-            store_slot(dst, S0);
+            load_local(S0, &core->slots[n->imm]);
+            store_wire(core, i, S0);
             break;
         case OP_FFLOP_WR:
-            load_slot(S0, expr_slot(core, n->in0));
-            store_slot(core->slots[n->imm].spill_idx, S0);
+            load_wire(core, S0, n->in0);
+            store_local(&core->slots[n->imm], S0);
             break;
         case OP_COPY:
         case OP_SXTW:
         case OP_UXTW:
-            load_slot(S0, expr_slot(core, n->in0));
-            store_slot(dst, S0);
+            load_wire(core, S0, n->in0);
+            store_wire(core, i, S0);
             break;
         case OP_SXTB:
-            load_slot(S0, expr_slot(core, n->in0));
+            load_wire(core, S0, n->in0);
             m_slli(S0, S0, 24);
             m_srai(S0, S0, 24);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_SXTH:
-            load_slot(S0, expr_slot(core, n->in0));
+            load_wire(core, S0, n->in0);
             m_slli(S0, S0, 16);
             m_srai(S0, S0, 16);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_UXTB:
-            load_slot(S0, expr_slot(core, n->in0));
+            load_wire(core, S0, n->in0);
             m_andi(S0, S0, 0xFFu);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_UXTH:
-            load_slot(S0, expr_slot(core, n->in0));
+            load_wire(core, S0, n->in0);
             m_andi(S0, S0, 0xFFFFu);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_ADD:
-            load_slot(S0, expr_slot(core, n->in0));
-            load_slot(S1, expr_slot(core, n->in1));
+            load_wire(core, S0, n->in0);
+            load_wire(core, S1, n->in1);
             m_add(S0, S0, S1);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_SUB:
-            load_slot(S0, expr_slot(core, n->in0));
-            load_slot(S1, expr_slot(core, n->in1));
+            load_wire(core, S0, n->in0);
+            load_wire(core, S1, n->in1);
             m_sub(S0, S0, S1);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_ADD_IMM:
-            load_slot(S0, expr_slot(core, n->in0));
+            load_wire(core, S0, n->in0);
             add_imm32(S0, S0, (int32_t)n->imm);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_SUB_IMM:
-            load_slot(S0, expr_slot(core, n->in0));
+            load_wire(core, S0, n->in0);
             add_imm32(S0, S0, -(int32_t)n->imm);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_NEG:
-            load_slot(S0, expr_slot(core, n->in0));
+            load_wire(core, S0, n->in0);
             m_sub(S0, ZERO, S0);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_ABS:
-            load_slot(S0, expr_slot(core, n->in0));
+            load_wire(core, S0, n->in0);
             m_srai(S1, S0, 31);
             m_xor(S0, S0, S1);
             m_sub(S0, S0, S1);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_BITNOT:
-            load_slot(S0, expr_slot(core, n->in0));
+            load_wire(core, S0, n->in0);
             m_addi(S1, ZERO, -1);
             m_xor(S0, S0, S1);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_LNOT:
-            load_slot(S0, expr_slot(core, n->in0));
+            load_wire(core, S0, n->in0);
             emit32(enc_cmp(0 /* sfeq */, S0, ZERO));
             m_addi(S1, ZERO, 1);
             m_cmov(S0, S1, ZERO);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_MUL:
-            load_slot(S0, expr_slot(core, n->in0));
-            load_slot(S1, expr_slot(core, n->in1));
+            load_wire(core, S0, n->in0);
+            load_wire(core, S1, n->in1);
             m_mul(S0, S0, S1);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_SDIV:
-            load_slot(S0, expr_slot(core, n->in0));
-            load_slot(S1, expr_slot(core, n->in1));
+            load_wire(core, S0, n->in0);
+            load_wire(core, S1, n->in1);
             m_div(S0, S0, S1);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_UDIV:
-            load_slot(S0, expr_slot(core, n->in0));
-            load_slot(S1, expr_slot(core, n->in1));
+            load_wire(core, S0, n->in0);
+            load_wire(core, S1, n->in1);
             m_divu(S0, S0, S1);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_SMOD:
         case OP_UMOD:
-            load_slot(S0, expr_slot(core, n->in0));
-            load_slot(S1, expr_slot(core, n->in1));
+            load_wire(core, S0, n->in0);
+            load_wire(core, S1, n->in1);
             if (n->op == OP_SMOD) m_div(S2, S0, S1);
             else                  m_divu(S2, S0, S1);
             m_mul(S2, S2, S1);
             m_sub(S0, S0, S2);   /* a - q*b */
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_AND:
-            load_slot(S0, expr_slot(core, n->in0));
-            load_slot(S1, expr_slot(core, n->in1));
+            load_wire(core, S0, n->in0);
+            load_wire(core, S1, n->in1);
             m_and(S0, S0, S1);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_OR:
-            load_slot(S0, expr_slot(core, n->in0));
-            load_slot(S1, expr_slot(core, n->in1));
+            load_wire(core, S0, n->in0);
+            load_wire(core, S1, n->in1);
             m_or(S0, S0, S1);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_XOR:
-            load_slot(S0, expr_slot(core, n->in0));
-            load_slot(S1, expr_slot(core, n->in1));
+            load_wire(core, S0, n->in0);
+            load_wire(core, S1, n->in1);
             m_xor(S0, S0, S1);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_AND_IMM:
-            load_slot(S0, expr_slot(core, n->in0));
+            load_wire(core, S0, n->in0);
             li32(S1, (uint32_t)g_cf.consts[n->imm]);
             m_and(S0, S0, S1);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_SHL_IMM:
-            load_slot(S0, expr_slot(core, n->in0));
+            load_wire(core, S0, n->in0);
             m_slli(S0, S0, (uint32_t)n->aux);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_LSR_IMM:
-            load_slot(S0, expr_slot(core, n->in0));
+            load_wire(core, S0, n->in0);
             if (n->aux) m_srli(S0, S0, (uint32_t)n->aux);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_ASR_IMM:
-            load_slot(S0, expr_slot(core, n->in0));
+            load_wire(core, S0, n->in0);
             m_srai(S0, S0, (uint32_t)n->aux);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_SHL:
-            load_slot(S0, expr_slot(core, n->in0));
-            load_slot(S1, expr_slot(core, n->in1));
+            load_wire(core, S0, n->in0);
+            load_wire(core, S1, n->in1);
             m_sll(S0, S0, S1);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_LSR:
-            load_slot(S0, expr_slot(core, n->in0));
-            load_slot(S1, expr_slot(core, n->in1));
+            load_wire(core, S0, n->in0);
+            load_wire(core, S1, n->in1);
             m_srl(S0, S0, S1);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_ASR:
-            load_slot(S0, expr_slot(core, n->in0));
-            load_slot(S1, expr_slot(core, n->in1));
+            load_wire(core, S0, n->in0);
+            load_wire(core, S1, n->in1);
             m_sra(S0, S0, S1);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_DSP_ADD_SHL:
-            load_slot(S0, expr_slot(core, n->in0));
-            load_slot(S1, expr_slot(core, n->in1));
+            load_wire(core, S0, n->in0);
+            load_wire(core, S1, n->in1);
             m_slli(S1, S1, (uint32_t)n->aux);
             m_add(S0, S0, S1);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_DSP_ADD_ASR:
-            load_slot(S0, expr_slot(core, n->in0));
-            load_slot(S1, expr_slot(core, n->in1));
+            load_wire(core, S0, n->in0);
+            load_wire(core, S1, n->in1);
             m_srai(S1, S1, (uint32_t)n->aux);
             m_add(S0, S0, S1);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_DSP_MADD:
-            load_slot(S0, expr_slot(core, n->in0));
-            load_slot(S1, expr_slot(core, n->in1));
-            load_slot(S2, expr_slot(core, n->in2));
+            load_wire(core, S0, n->in0);
+            load_wire(core, S1, n->in1);
+            load_wire(core, S2, n->in2);
             m_mul(S0, S0, S1);
             m_add(S0, S0, S2);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_DSP_MSUB:
-            load_slot(S0, expr_slot(core, n->in0));
-            load_slot(S1, expr_slot(core, n->in1));
-            load_slot(S2, expr_slot(core, n->in2));
+            load_wire(core, S0, n->in0);
+            load_wire(core, S1, n->in1);
+            load_wire(core, S2, n->in2);
             m_mul(S0, S0, S1);
             m_sub(S0, S2, S0);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_SMULH:
-            load_slot(S0, expr_slot(core, n->in0));
-            load_slot(S1, expr_slot(core, n->in1));
+            load_wire(core, S0, n->in0);
+            load_wire(core, S1, n->in1);
             emit_mulhi(S2, S0, S1, true);
-            store_slot(dst, S2);
+            store_wire(core, i, S2);
             break;
         case OP_MULHI32:
-            load_slot(S0, expr_slot(core, n->in0));
-            load_slot(S1, expr_slot(core, n->in1));
+            load_wire(core, S0, n->in0);
+            load_wire(core, S1, n->in1);
             emit_mulhi(S2, S0, S1, false);
-            store_slot(dst, S2);
+            store_wire(core, i, S2);
             break;
         case OP_POPCNT: {
             /* SWAR population count over 32 bits. */
-            load_slot(S0, expr_slot(core, n->in0));
+            load_wire(core, S0, n->in0);
             m_srli(S1, S0, 1);
             li32(S2, 0x55555555u);
             m_and(S1, S1, S2);
@@ -863,21 +904,21 @@ static void emit_core(IPCore *core) {
             li32(S2, 0x01010101u);
             m_mul(S0, S0, S2);
             m_srli(S0, S0, 24);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         }
         case OP_CLZ:
             /* The IR contract is the 64-bit leading-zero count.  Since
              * fl1(x) = 32 - clz32(x), the answer is simply 64 - fl1(x). */
-            load_slot(S0, expr_slot(core, n->in0));
+            load_wire(core, S0, n->in0);
             m_fl1(S1, S0);
             li32(S0, 64);
             m_sub(S0, S0, S1);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_CTZ:
             /* ctz32(x) = fl1(x & -x) - 1, and 64 when x is zero. */
-            load_slot(S0, expr_slot(core, n->in0));
+            load_wire(core, S0, n->in0);
             m_sub(S1, ZERO, S0);
             m_and(S1, S0, S1);
             m_fl1(S2, S1);
@@ -885,49 +926,49 @@ static void emit_core(IPCore *core) {
             emit32(enc_cmp(0 /* sfeq */, S0, ZERO));
             m_addi(S3, ZERO, 64);
             m_cmov(S2, S3, S2);                        /* zero input -> 64 */
-            store_slot(dst, S2);
+            store_wire(core, i, S2);
             break;
         case OP_CMP:
-            load_slot(S0, expr_slot(core, n->in0));
-            load_slot(S1, expr_slot(core, n->in1));
+            load_wire(core, S0, n->in0);
+            load_wire(core, S1, n->in1);
             cmp_value((uint8_t)n->aux, S0, S1, S2);
-            store_slot(dst, S2);
+            store_wire(core, i, S2);
             break;
         case OP_CMP_IMM:
-            load_slot(S0, expr_slot(core, n->in0));
+            load_wire(core, S0, n->in0);
             li32(S1, (uint32_t)(int32_t)n->imm);
             cmp_value((uint8_t)n->aux, S0, S1, S2);
-            store_slot(dst, S2);
+            store_wire(core, i, S2);
             break;
         case OP_MUX: {
-            load_slot(S0, expr_slot(core, n->in2));
-            load_slot(S1, expr_slot(core, n->in1));
-            load_slot(S2, expr_slot(core, n->in0));
+            load_wire(core, S0, n->in2);
+            load_wire(core, S1, n->in1);
+            load_wire(core, S2, n->in0);
             emit32(enc_cmp(1 /* sfne */, S0, ZERO));
             m_cmov(S1, S2, S1);   /* cond != 0 ? in0 : in1 */
-            store_slot(dst, S1);
+            store_wire(core, i, S1);
             break;
         }
         case OP_MUX_CMP_IMM: {
-            load_slot(S0, expr_slot(core, n->in2));
+            load_wire(core, S0, n->in2);
             li32(S1, (uint32_t)(int32_t)n->imm);
             cmp_value((uint8_t)n->aux, S0, S1, S3);   /* 0/1 */
-            load_slot(S1, expr_slot(core, n->in1));
-            load_slot(S2, expr_slot(core, n->in0));
+            load_wire(core, S1, n->in1);
+            load_wire(core, S2, n->in0);
             emit32(enc_cmp(1 /* sfne */, S3, ZERO));
             m_cmov(S1, S2, S1);
-            store_slot(dst, S1);
+            store_wire(core, i, S1);
             break;
         }
         case OP_MUX_TST1: {
-            load_slot(S0, expr_slot(core, n->in2));
-            load_slot(S1, expr_slot(core, n->in0));
-            load_slot(S2, expr_slot(core, n->in1));
+            load_wire(core, S0, n->in2);
+            load_wire(core, S1, n->in0);
+            load_wire(core, S2, n->in1);
             m_andi(S3, S0, 1);
             if (n->aux) add_imm32(S2, S2, (int32_t)n->aux);
             emit32(enc_cmp(1 /* sfne */, S3, ZERO));
             m_cmov(S1, S2, S1);
-            store_slot(dst, S1);
+            store_wire(core, i, S1);
             break;
         }
         case OP_FADD: case OP_FSUB: case OP_FMUL: case OP_FDIV: {
@@ -1010,13 +1051,13 @@ static void emit_core(IPCore *core) {
             m_addi(FA, ZERO, 1);
             m_cmov(FB, FA, ZERO);
             if (cc == CC_NE) m_xori(FB, FB, 1);
-            store_slot(dst, FB);
+            store_wire(core, i, FB);
             break;
         }
         case OP_ITOF:
         case OP_UTOF: {
             bool f32 = node_f32(n);
-            load_slot(FA, expr_slot(core, n->in0));
+            load_wire(core, FA, n->in0);
             uint32_t neg = 0, done = 0;
             if (n->op == OP_UTOF) {
                 emit32(enc_cmp(11 /* sfges */, FA, ZERO));
@@ -1056,7 +1097,7 @@ static void emit_core(IPCore *core) {
             } else {
                 if (f32) fp_cvt_s(FC, FA, 0x05); else fp_cvt_d(FC, FA, 0x15);
             }
-            store_slot(dst, FC);
+            store_wire(core, i, FC);
             break;
         }
         case OP_F32_TO_F64:
@@ -1078,37 +1119,37 @@ static void emit_core(IPCore *core) {
             break;
         case OP_STACK_ADDR:
             add_imm32(S0, FP, (int32_t)n->imm - (int32_t)s_frame_bytes);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_ALLOCA:
-            load_slot(S0, expr_slot(core, n->in0));
+            load_wire(core, S0, n->in0);
             m_lwz(S0, S0, 4);        /* low word of the 64-bit size */
             m_addi(S0, S0, 15);
             li32(S1, 0xFFFFFFF0u);
             m_and(S0, S0, S1);
             m_sub(SP, SP, S0);
             move_reg(S0, SP);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_STR_ADDR:
             emit_addr(OFIX_STR, (uint32_t)n->imm, S0);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_GLOB_ADDR:
             emit_addr(OFIX_GLOB, (uint32_t)n->imm, S0);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_CORE_ADDR:
             if (n->aux == 1) cf_die(0, "OR1K: external function addresses are not supported");
             emit_addr(OFIX_CORE_ADDR, (uint32_t)n->imm, S0);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_MEM_LD: {
             uint8_t mk = (uint8_t)(n->aux & 0x0Fu);
             emit_mem_addr(core, n);
-            if (mk == MEM_F32) { m_lwz(S0, S0, 0); store_slot(dst, S0); break; }
+            if (mk == MEM_F32) { m_lwz(S0, S0, 0); store_wire(core, i, S0); break; }
             if (mk == MEM_F64) {
-                m_lwz(S1, S0, 0); store_slot(dst, S1);
+                m_lwz(S1, S0, 0); store_wire(core, i, S1);
                 m_lwz(S1, S0, 4); sw_off(FP, S1, slot_disp(dst) + 4);
                 break;
             }
@@ -1123,15 +1164,15 @@ static void emit_core(IPCore *core) {
             case MEM_U32: m_lwz(S0, S0, 0); break;
             default: cf_die(0, "OR1K: unsupported memory load kind %u", mk);
             }
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         }
         case OP_MEM_ST: {
             uint8_t mk = (uint8_t)(n->aux & 0x0Fu);
             emit_mem_addr(core, n);
-            if (mk == MEM_F32) { load_slot(S1, expr_slot(core, n->in2)); m_sw(S0, S1, 0); break; }
+            if (mk == MEM_F32) { load_wire(core, S1, n->in2); m_sw(S0, S1, 0); break; }
             if (mk == MEM_F64) {
-                load_slot(S1, expr_slot(core, n->in2));
+                load_wire(core, S1, n->in2);
                 m_sw(S0, S1, 0);
                 lw_off(S1, FP, slot_disp(expr_slot(core, n->in2)) + 4);
                 m_sw(S0, S1, 4);
@@ -1139,7 +1180,7 @@ static void emit_core(IPCore *core) {
             }
             if (mk == MEM_I64)
                 cf_die(0, "OR1K: 64-bit memory stores are not supported yet");
-            load_slot(S1, expr_slot(core, n->in2));
+            load_wire(core, S1, n->in2);
             switch (mk) {
             case MEM_I8:
             case MEM_U8:  m_sb(S0, S1, 0); break;
@@ -1153,8 +1194,8 @@ static void emit_core(IPCore *core) {
         }
         case OP_MEM_BLOCK:
             if (n->imm == 0) break;
-            load_slot(S0, expr_slot(core, n->in0));
-            if (n->in1 != 0xffffu) load_slot(S1, expr_slot(core, n->in1));
+            load_wire(core, S0, n->in0);
+            if (n->in1 != 0xffffu) load_wire(core, S1, n->in1);
             li32(S2, (uint32_t)n->imm);
             {
                 uint32_t loop = s_off;
@@ -1170,26 +1211,25 @@ static void emit_core(IPCore *core) {
             break;
         case OP_PEEK8:
         case OP_PEEK32:
-            load_slot(S0, expr_slot(core, n->in0));
+            load_wire(core, S0, n->in0);
             if (n->op == OP_PEEK8) m_lbz(S0, S0, 0);
             else                  m_lwz(S0, S0, 0);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_POKE8:
         case OP_POKE32:
-            load_slot(S0, expr_slot(core, n->in0));
-            load_slot(S1, expr_slot(core, n->in1));
+            load_wire(core, S0, n->in0);
+            load_wire(core, S1, n->in1);
             if (n->op == OP_POKE8) m_sb(S0, S1, 0);
             else                  m_sw(S0, S1, 0);
             break;
         case OP_ARG:
             if (s_argc < MAX_CALL_ARGS)
-                s_args[s_argc++] = (Or1kArg){ expr_slot(core, n->in0),
-                                             (uint8_t)(n->imm == 8) };
+                s_args[s_argc++] = (Or1kArg){ n->in0, (uint8_t)(n->imm == 8) };
             break;
         case OP_CORE_CALL:
         case OP_CORE_TAIL: {
-            uint32_t arg_stk = flush_args();
+            uint32_t arg_stk = flush_args(core);
             add_fixup(OFIX_CORE_CALL, s_off, (uint32_t)n->imm);
             emit32(enc_j(0x01 /* jal */, 0));
             m_nop();
@@ -1197,28 +1237,28 @@ static void emit_core(IPCore *core) {
             if (n->op == OP_CORE_TAIL) {
                 emit_epilogue();
             } else {
-                store_call_result(core, n, dst);
+                store_call_result(core, n, i);
             }
             break;
         }
         case OP_CALL_IND: {
-            uint32_t arg_stk = flush_args();
-            load_slot(S9, expr_slot(core, n->in0));
+            uint32_t arg_stk = flush_args(core);
+            load_wire(core, S9, n->in0);
             emit32(0x48000000u | (S9 << 11)); /* l.jalr r9 */
             m_nop();
             if (arg_stk > 0u) m_addi(SP, SP, (int32_t)arg_stk);
-            store_call_result(core, n, dst);
+            store_call_result(core, n, i);
             break;
         }
         case OP_EXTERN_CALL: {
             const char *fn = g_cf.externs[n->imm].name;
-            uint32_t arg_stk = flush_args();
+            uint32_t arg_stk = flush_args(core);
             if (obj_mode()) {
                 add_fixup(OFIX_EXTERN_CALL, s_off, (uint32_t)n->imm);
                 emit32(enc_j(0x01, 0));
                 m_nop();
                 if (arg_stk > 0u) m_addi(SP, SP, (int32_t)arg_stk);
-                store_call_result(core, n, dst);
+                store_call_result(core, n, i);
                 break;
             }
             if (strcmp(fn, "putchar") == 0) {
@@ -1238,7 +1278,7 @@ static void emit_core(IPCore *core) {
                 cf_die(0, "OR1K: extern call '%s' is not available in --bare-metal mode", fn);
             }
             if (arg_stk > 0u) m_addi(SP, SP, (int32_t)arg_stk);
-            store_call_result(core, n, dst);
+            store_call_result(core, n, i);
             break;
         }
         case OP_JMP:
@@ -1247,13 +1287,13 @@ static void emit_core(IPCore *core) {
             m_nop();
             break;
         case OP_JMP_IND:
-            load_slot(S9, expr_slot(core, n->in0));
+            load_wire(core, S9, n->in0);
             emit32(0x44000000u | (S9 << 11)); /* l.jr */
             m_nop();
             break;
         case OP_LABEL_ADDR:
             emit_addr(OFIX_LABEL_ADDR, (uint32_t)n->imm, S0);
-            store_slot(dst, S0);
+            store_wire(core, i, S0);
             break;
         case OP_SWITCH_TBL: {
             uint32_t tid = (uint32_t)n->imm;
@@ -1261,7 +1301,7 @@ static void emit_core(IPCore *core) {
             uint32_t def = g_cf.switch_tables[tid].default_lbl;
             int64_t  min_v = g_cf.switch_tables[tid].min_val;
             uint32_t entry_off = g_cf.switch_tables[tid].entry_offset;
-            load_slot(S0, expr_slot(core, n->in0));
+            load_wire(core, S0, n->in0);
             if (min_v != 0) add_imm32(S0, S0, (int32_t)(0 - min_v));
             li32(S1, cnt);
             emit32(enc_cmp(3 /* sfgeu */, S0, S1));
@@ -1285,24 +1325,24 @@ static void emit_core(IPCore *core) {
             break;
         }
         case OP_BRZ:
-            load_slot(S0, expr_slot(core, n->in0));
+            load_wire(core, S0, n->in0);
             emit32(enc_cmp(0 /* sfeq */, S0, ZERO));
             add_fixup(OFIX_BRANCH, s_off, (uint32_t)n->imm);
             emit32(enc_j(0x04, 0)); m_nop();   /* bf */
             break;
         case OP_BRNZ:
-            load_slot(S0, expr_slot(core, n->in0));
+            load_wire(core, S0, n->in0);
             emit32(enc_cmp(1 /* sfne */, S0, ZERO));
             add_fixup(OFIX_BRANCH, s_off, (uint32_t)n->imm);
             emit32(enc_j(0x04, 0)); m_nop();   /* bf */
             break;
         case OP_BR_CMP:
-            load_slot(S0, expr_slot(core, n->in0));
-            load_slot(S1, expr_slot(core, n->in1));
+            load_wire(core, S0, n->in0);
+            load_wire(core, S1, n->in1);
             emit_branch_cc((uint8_t)n->aux, S0, S1, (uint32_t)n->imm);
             break;
         case OP_BR_CMP_IMM:
-            load_slot(S0, expr_slot(core, n->in0));
+            load_wire(core, S0, n->in0);
             li32(S1, (uint32_t)(int32_t)(int16_t)n->next);
             emit_branch_cc((uint8_t)n->aux, S0, S1, (uint32_t)n->imm);
             break;
@@ -1311,11 +1351,11 @@ static void emit_core(IPCore *core) {
         case OP_RET:
             if (n->in0 != 0xffffu) {
                 if (n->imm == 8) {
-                    load_slot(S0, expr_slot(core, n->in0));
+                    load_wire(core, S0, n->in0);
                     m_lwz(RV, S0, 0);   /* high word */
                     m_lwz(RVL, S0, 4);  /* low word */
                 } else {
-                    load_slot(RV, expr_slot(core, n->in0));
+                    load_wire(core, RV, n->in0);
                 }
             } else {
                 m_addi(RV, ZERO, 0);

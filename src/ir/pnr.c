@@ -143,6 +143,17 @@ static const uint8_t RV64_FP_COMB[9]    = { 32+3, 32+4, 32+5, 32+6, 32+7, 32+28,
 static const uint8_t XTENSA_INT_PIN[4]  = { 12, 13, 14, 15 };
 static const uint8_t XTENSA_INT_COMB[4] = { 8, 9, 10, 11 };
 
+/* OpenRISC 1000: r14..r31 are callee-saved, so a wire parked in one survives
+ * every call and needs no call-crossing tier.  r3..r8/r10..r13 are emitter
+ * scratch (and the argument/result registers), r1/r2 are the stack and frame
+ * pointers, r9 is the link register: none of those are ever allocated.
+ * Slots pin first; whatever is left over serves short-lived combinational
+ * wires.  FP slots spill for now (the FPU shares the GPR file). */
+static const uint8_t OR1K_INT_PIN[18] = { 14, 15, 16, 17, 18, 19, 20, 21, 22,
+                                          23, 24, 25, 26, 27, 28, 29, 30, 31 };
+static const uint8_t OR1K_INT_COMB[18] = { 14, 15, 16, 17, 18, 19, 20, 21, 22,
+                                           23, 24, 25, 26, 27, 28, 29, 30, 31 };
+
 /* IA-32 physical reg IDs: 0=eax,1=ecx,2=edx,3=ebx,4=esp,5=ebp,6=esi,7=edi.
  * ebx/esi/edi are callee-saved; eax is the only combinational wire.  ecx and
  * edx are emitter scratch and are deliberately never allocated. */
@@ -1166,6 +1177,39 @@ static void pnr_one_core(IPCore *core, int target_arch) {
         }
         core->num_int_flops = (uint16_t)max_int_used;
         core->num_fp_flops  = 0;
+    } else if (target_arch == ARCH_OR1K && !getenv("CF_NO_REGALLOC")) {
+        /* OpenRISC: colour integer Flip-Flops into the callee-saved file
+         * r14..r31 by live interval, then hand the registers nobody pinned to
+         * the combinational pass.  FP/vector slots spill (the FPU shares the
+         * GPR file, so a double needs an even pair - a later milestone). */
+        uint32_t pinned_gpr_mask = 0;
+        for (uint16_t idx = 0; idx < core->num_locals; idx++) {
+            uint16_t s = slot_order[idx];
+            if (!slot_used[s]) continue;
+            if (core->slots[s].is_fp || core->slots[s].is_vec) {
+                core->slots[s].spill_idx = core->num_extra_flops++;
+                continue;
+            }
+            bool assigned = false;
+            for (int k = 0; k < 18; k++) {
+                uint8_t r = OR1K_INT_PIN[k];
+                if (pnr_reg_free_for_slot(core, r, slot_first[s], slot_last[s],
+                                          slot_first, slot_last, slot_used)) {
+                    core->slots[s].phys = r;
+                    core->used_callee_mask |= (1u << r);
+                    pinned_gpr_mask |= (1u << r);
+                    assigned = true;
+                    break;
+                }
+            }
+            if (!assigned) core->slots[s].spill_idx = core->num_extra_flops++;
+        }
+        core->num_int_flops = (uint16_t)__builtin_popcount(pinned_gpr_mask);
+        core->num_fp_flops  = 0;
+        for (int k = 0; k < 18; k++) {
+            uint8_t cand = OR1K_INT_COMB[k];
+            if (!(pinned_gpr_mask & (1u << cand))) active_int_comb[n_active_int_comb++] = cand;
+        }
     } else if (target_arch == ARCH_Z80 || target_arch == ARCH_6502 || target_arch == ARCH_M68K ||
                target_arch == ARCH_I8086 || target_arch == ARCH_PDP11 ||
                target_arch == ARCH_ARM32 || target_arch == ARCH_RV32 ||
@@ -1464,8 +1508,9 @@ static void pnr_one_core(IPCore *core, int target_arch) {
             }
         }
 
-        /* 4c. Cross-call combinational wires: allocate into unused callee-saved regs before spilling */
-        if (s_call_pref[end_use] > s_call_pref[i]) {
+        /* 4c. Cross-call combinational wires: allocate into unused callee-saved regs before spilling.
+         * OpenRISC's whole comb pool is callee-saved, so 4d already handles these safely. */
+        if (s_call_pref[end_use] > s_call_pref[i] && target_arch != ARCH_OR1K) {
             bool cal_got = false;
             bool is_vec = (n->op == OP_VLOAD || n->op == OP_VADD || n->op == OP_VSUB ||
                            n->op == OP_VMUL || n->op == OP_VFMA || n->op == OP_VSPLAT ||
@@ -1774,6 +1819,23 @@ static void pnr_one_core(IPCore *core, int target_arch) {
     }
 
     core->num_spills = num_spills;
+    if (target_arch == ARCH_OR1K) {
+        /* Every register the emitter hands out must be saved in the prologue,
+         * including the combinational ones 4d assigned after the slot pass. */
+        for (uint32_t i = start; i < end; i++) {
+            const Node *n = &g_cf.nodes[i];
+            if ((n->flags & FLAG_DEAD) || n->reg >= 32u) continue;
+            if (n->reg >= 14u) core->used_callee_mask |= (1u << n->reg);
+        }
+        for (uint16_t s = 0; s < core->num_locals; s++) {
+            uint8_t r = core->slots[s].phys;
+            if (slot_used[s] && r >= 14u && r < 32u) core->used_callee_mask |= (1u << r);
+        }
+        if (getenv("CF_PNR_CHECK")) {
+            fprintf(stderr, "[pnr] %-20s or1k callee-saved=0x%08x spills=%u\n",
+                    core->name, core->used_callee_mask, (unsigned)num_spills);
+        }
+    }
     if (target_arch == ARCH_ARM64 && getenv("CF_PNR_CHECK")) {
         for (uint16_t s = 0; s < core->num_locals; s++) {
             if (!slot_used[s] || core->slots[s].phys != REG_SPILLED) continue;

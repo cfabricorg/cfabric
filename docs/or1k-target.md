@@ -10,17 +10,24 @@ qemu-system-or1k -M or1k-sim -nographic -kernel kernel.elf
 
 ## Model
 
-Like the other 32-bit targets this is a *spill-all* emitter
-(`src/arch/bitstream_or1k.c`): every wire lives in a frame slot, `r2` (`$fp`)
-is the frame pointer and slots hang below the 16-byte linkage/register-save
-area at 8-byte spacing. Local memory (64-bit objects, VLAs) sits below the
-slots. `r1` is the stack pointer.
+`src/arch/bitstream_or1k.c` is a linear-scan register-allocating emitter. The
+frame pointer is `r2` (`$fp`); `r1` is the stack pointer. PnR
+(`src/ir/pnr.c`) colours integer Flip-Flops and wires into the callee-saved
+file `r14`-`r31` by live interval, spilling to frame slots when the intervals
+overlap. Slots hang below the linkage/register-save area at 8-byte spacing,
+and local memory (64-bit objects, VLAs) sits below the slots. The emitter
+saves every callee-saved register it uses in the prologue and restores it in
+the epilogue. `CF_NO_REGALLOC=1` forces the old spill-all behaviour for A/B
+comparisons.
+
+Floating-point values still spill to frame slots: the OpenRISC FPU shares the
+GPR file, so a double needs an even/odd pair and its own allocation milestone.
 
 64-bit integers use the frontend's limb lowering (`ty_is_wide_int`): a value
 is the address of an 8-byte object, high word first on this big-endian target.
 
-Only caller-saved registers (`r3`-`r8`, `r10`-`r13`) are used as scratch, so
-no callee-saved register is ever touched.
+Only caller-saved registers (`r3`-`r8`, `r10`-`r13`) are used as emitter
+scratch; allocated values live in the callee-saved file.
 
 ## Delay slots
 
@@ -116,8 +123,8 @@ can be linked on a machine with an OpenRISC binutils toolchain.
 - SIMD, inline asm, TLS.
 - In-process execution: there is no OpenRISC JIT path; the target is
   bare-metal/cross only.
-- A register allocator (spill-all today).
 - Filling delay slots instead of `l.nop`.
+- Register allocation for floating-point values (they still spill).
 
 See [`target-roadmap.md`](target-roadmap.md) for the wider QEMU-architecture
 plan.

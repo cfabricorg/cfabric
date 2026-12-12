@@ -22,6 +22,11 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **OpenRISC 1000 register allocation**: PnR now colours OpenRISC integer
+  Flip-Flops and wires into the callee-saved file `r14`-`r31` by live
+  interval (spilling when intervals overlap), and the emitter saves/restores
+  the callee-saved registers it uses. `CF_NO_REGALLOC=1` restores the old
+  spill-all behaviour. Verified differentially under `qemu-system-or1k`.
 - **OpenRISC 1000 backend** (`--arch=or1k`): a spill-all emitter for
   big-endian OpenRISC 1000 (ILP32) covering integer C, 64-bit integers,
   floating point, 32-bit atomics (`l.lwa`/`l.swa`) and ELF32 object output

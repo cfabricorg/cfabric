@@ -100,12 +100,13 @@ Remaining:
 
 ## OpenRISC backlog
 
-Done: spill-all integer emitter for the OpenRISC 1000 core instruction set
+Done: integer emitter for the OpenRISC 1000 core instruction set
 (ALU, shifts, multiply/divide, l.fl1-based bit intrinsics, SR[F]-based
 comparisons, select, switch jump tables, block copies, alloca, 64-bit
-integers), single/double floating point, 32-bit atomics (`l.lwa`/`l.swa`),
-ELF32 object output (`-c`) and the bare-metal big-endian image for
-`qemu-system-or1k -M or1k-sim`.
+integers), linear-scan register allocation into the callee-saved file
+`r14`-`r31` (`CF_NO_REGALLOC=1` restores spill-all), single/double floating
+point, 32-bit atomics (`l.lwa`/`l.swa`), ELF32 object output (`-c`) and the
+bare-metal big-endian image for `qemu-system-or1k -M or1k-sim`.
 
 Remaining:
 - [ ] Fill branch delay slots instead of emitting `l.nop`.
@@ -116,7 +117,8 @@ Remaining:
       is the limit).
 - [ ] SIMD, inline asm, TLS.
 - [ ] Run the backend across the wider `tests/programs/` suite.
-- [ ] Tune the emitter: a full register allocator instead of spill-all.
+- [ ] Register allocation for floating-point values (the FPU shares the GPR
+      file, so a double needs an even/odd pair).
 
 ## Current focus
 
