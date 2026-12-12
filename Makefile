@@ -577,10 +577,12 @@ test-v: all
 
 V_TEST_TIMEOUT ?= 15
 V_TEST_REPORT ?= build/v-upstream.jsonl
+V_TEST_REPORT_ONLY ?= 0
 test-v-upstream: $(TARGET)
 	$(if $(filter v,$(FRONTENDS)),,$(error test-v-upstream requires the V frontend in FRONTENDS))
 	$(if $(strip $(VROOT)),,$(error set VROOT to a V source checkout))
 	python3 tests/frontends/v/run_upstream.py --compiler "./$(TARGET)" --vroot "$(VROOT)" \
+		$(if $(filter 1,$(V_TEST_REPORT_ONLY)),--report-only) \
 		--timeout "$(V_TEST_TIMEOUT)" --report "$(V_TEST_REPORT)"
 
 test-ts: all

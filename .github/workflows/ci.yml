@@ -233,7 +233,6 @@ jobs:
   v-upstream:
     name: V upstream compatibility
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
 
@@ -248,7 +247,7 @@ jobs:
         shell: bash
         timeout-minutes: 25
         run: |
-          make -j2 test-v-upstream VROOT="$RUNNER_TEMP/v" \
+          make -j2 test-v-upstream VROOT="$RUNNER_TEMP/v" V_TEST_REPORT_ONLY=1 \
             V_TEST_REPORT="$RUNNER_TEMP/v-upstream.jsonl" 2>&1 | tee "$RUNNER_TEMP/v-upstream.log"
 
       - name: Summarize V test results
