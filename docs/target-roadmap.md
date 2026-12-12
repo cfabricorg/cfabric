@@ -130,3 +130,23 @@ Per ISA, the ARM32 work is the template:
 7. Object writer (`elf*_<isa>.c`) and a linker target applier.
 8. Tests: encoder diff, a bare-metal differential probe under QEMU, and the
    object link round trip; plus `docs/<isa>-target.md`.
+
+### QEMU integration notes
+
+Hard-won details when booting a bare-metal image under a new QEMU machine:
+
+- Find the console the board actually wires up - often not serial 0 - and its
+  bus address. Use `info mtree` / `info qtree` in the QEMU monitor or the
+  machine's source under `hw/<arch>/`. MIPS malta's UART is the *third* serial
+  at `0xbf000900`; PPC bamboo's is the NS16550A at `0xef600300`.
+- Check where `-kernel` loads the image and what else occupies low memory.
+  QEMU's malta bootloader writes its argument block at physical `0x2000`, so
+  the MIPS image starts at `0x80100000` (physical 1 MB) - an overlapping
+  PT_LOAD makes QEMU refuse to boot.
+- Program-header addresses are interpreted by the board's loader (malta
+  translates kseg0 addresses to physical memory), so link the image where the
+  machine expects it and let the loader do the mapping.
+- The image usually never exits: have the test harness time out and collect
+  the console output.
+- MIPS-style delay slots: emit a `nop` after every branch first, then fill
+  the slots as an optimisation.

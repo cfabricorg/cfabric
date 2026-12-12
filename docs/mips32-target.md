@@ -52,20 +52,50 @@ The O32 ABI:
 | `0x88000000` | Stack top (top of the 128 MB RAM window) |
 
 The image starts at physical `0x100000`, clear of the argument/environment
-block QEMU's malta bootloader writes at physical `0x2000` (an overlap there
-makes QEMU refuse to boot). `putchar` polls the UART line-status register and
-writes the transmit register; `exit`/`abort` spin. The image never powers the
-machine off, so the test harness stops QEMU and collects the UART output.
+block QEMU's malta bootloader writes at physical `0x2000`: `load_elf` maps
+kseg0 program-header addresses down to physical memory, and a PT_LOAD that
+overlaps the block makes QEMU refuse to boot with "Some ROM regions are
+overlapping".
+
+The malta FPGA UART is wired to the **third** serial port (`serial_hd(2)`),
+so the console needs two placeholder serials:
+
+```sh
+qemu-system-mips -M malta -display none \
+                 -serial null -serial null -serial stdio -kernel kernel.elf
+```
+
+(With plain `-nographic`, serial 0 - the PIIX4 ISA UART behind the PCI I/O
+window - is on stdio instead.) The 16550 is memory mapped with a register
+shift of 3: transmit at `0xbf000900`, line status at `0xbf000928`.
+
+`putchar` polls the UART line-status register and writes the transmit
+register; `exit`/`abort` spin. The image never powers the machine off, so the
+test harness stops QEMU and collects the UART output.
 
 ## Testing
 
-`tests/test_mips32_qemu.py` (also `make test-mips32-qemu`) builds
+`tests/test_mips32_qemu.py` (`make test-mips32-qemu`) builds
 `tests/mips32/probe.c` for MIPS32 and natively, boots the image under
 `qemu-system-mips -M malta` and requires the outputs to be byte-identical
 (72 lines). The probe covers arithmetic, control flow, dense switch tables,
 bit counting, bulk struct copies, `__builtin_alloca`, 64-bit integers,
 floating point and 6-argument calls; `tests/mips32/atomics.c` is a separate
 13-line atomic probe.
+
+`tests/test_mips32_object.py` (`make test-mips32-object`) compiles
+`tests/mips32/object_main.c` with `-c`, assembles the startup stub and links
+the image with `ld.lld -m elf32btsmip`, then runs it under QEMU.
+
+Requirements:
+
+- `qemu-system-mips` for the bare-metal runs.
+- For the object test, an LLVM `clang` with the MIPS target (the Xcode clang
+  has none) and `ld.lld`. The stub needs `-mno-abicalls -fno-pic`, otherwise
+  clang assembles it as PIC `abicalls` code that expects a `$gp` the stub
+  never sets up.
+
+Both tests skip (77) when a tool is missing.
 
 ## Floating point
 
