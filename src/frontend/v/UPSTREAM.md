@@ -25,7 +25,7 @@ distinction and passes the original storage to generic specializations.
 
 ## Interface calls can bypass an implementation's unsafe annotation
 
-**Fixed in https://github.com/vlang/v/pull/33891**
+**Upstream fix proposed in https://github.com/vlang/v/pull/33891**
 
 Reference V 0.5.3 (`3845720`) on macOS ARM64 prints `7` for this program
 with `v -gc none run main.v`.
@@ -49,10 +49,16 @@ fn main() {
 }
 ```
 
-Calling `device.read()` directly requires an `unsafe` block. CFabric
-retains the implementation's annotation in the interface value and checks
-it at dispatch. For example, `rand` calls the interface's `free()` in an
-`unsafe` block when the concrete `WyRandRNG.free()` is annotated.
+Reference V warns on a direct call to `device.read()` outside an `unsafe`
+block. CFabric retains the concrete implementation's annotation in the
+interface value and checks it at dispatch.
+
+The upstream PR rejects `Reader(device)` because `Reader.read()` has
+no `@[unsafe]` annotation. Declaring the interface method `@[unsafe]`
+allows the conversion and applies the same call diagnostic through the
+interface. A safe implementation can satisfy either interface declaration.
+The PR also marks the `free()` methods of `hash.Hash`, `log.Logger`, and
+`rand.PRNG` unsafe.
 
 ## Empty generic literals bypass required-field checks
 
