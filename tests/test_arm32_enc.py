@@ -69,7 +69,8 @@ def assemble_one(td, clang, text):
     with open(src, "w") as f:
         f.write("    .text\n    .syntax unified\n    .arm\n    " + text + "\n")
     r = subprocess.run([clang, "--target=armv7-none-eabi", "-mcpu=cortex-a15",
-                        "-c", src, "-o", obj], capture_output=True, text=True)
+                        "-mfpu=vfpv3", "-c", src, "-o", obj],
+                       capture_output=True, text=True)
     if r.returncode != 0:
         return None, r.stderr.strip().splitlines()[-1]
     text_bytes = text_section(open(obj, "rb").read())
