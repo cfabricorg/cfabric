@@ -6,6 +6,9 @@ on:
     tags: ['**']
   pull_request:
 
+env:
+  V_REFERENCE_REVISION: 3845720b31fa49dcf02005fcbc49dd266015a93c
+
 jobs:
   # Full gate.  macOS is where the project is developed and where the whole
   # `make test` matrix (TIGR, Juggler, Cocoa hosts, Rosetta x86-64 slice,
@@ -22,7 +25,7 @@ jobs:
         run: |
           git init -q "$RUNNER_TEMP/v"
           git -C "$RUNNER_TEMP/v" remote add origin https://github.com/vlang/v
-          git -C "$RUNNER_TEMP/v" fetch -q --depth 1 origin 3845720b31fa49dcf02005fcbc49dd266015a93c
+          git -C "$RUNNER_TEMP/v" fetch -q --depth 1 origin "$V_REFERENCE_REVISION"
           git -C "$RUNNER_TEMP/v" checkout -q FETCH_HEAD
           echo "VLIBROOT=$RUNNER_TEMP/v/vlib" >> "$GITHUB_ENV"
 
@@ -195,7 +198,7 @@ jobs:
         run: |
           git init -q "$RUNNER_TEMP/v"
           git -C "$RUNNER_TEMP/v" remote add origin https://github.com/vlang/v
-          git -C "$RUNNER_TEMP/v" fetch -q --depth 1 origin 3845720b31fa49dcf02005fcbc49dd266015a93c
+          git -C "$RUNNER_TEMP/v" fetch -q --depth 1 origin "$V_REFERENCE_REVISION"
           git -C "$RUNNER_TEMP/v" checkout -q FETCH_HEAD
           echo "VLIBROOT=$RUNNER_TEMP/v/vlib" >> "$GITHUB_ENV"
 
@@ -226,6 +229,46 @@ jobs:
           make clean
           make CC=gcc
           make test-portable
+
+  v-upstream:
+    name: V upstream compatibility
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Reference V checkout
+        run: |
+          git init -q "$RUNNER_TEMP/v"
+          git -C "$RUNNER_TEMP/v" remote add origin https://github.com/vlang/v
+          git -C "$RUNNER_TEMP/v" fetch -q --depth 1 origin "$V_REFERENCE_REVISION"
+          git -C "$RUNNER_TEMP/v" checkout -q FETCH_HEAD
+
+      - name: Run upstream V language tests
+        shell: bash
+        timeout-minutes: 25
+        run: |
+          make -j2 test-v-upstream VROOT="$RUNNER_TEMP/v" \
+            V_TEST_REPORT="$RUNNER_TEMP/v-upstream.jsonl" 2>&1 | tee "$RUNNER_TEMP/v-upstream.log"
+
+      - name: Summarize V test results
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/v-upstream.log" ] &&
+            summary=$(grep '^Upstream V:' "$RUNNER_TEMP/v-upstream.log"); then
+            printf '%s\n' "$summary" >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf '%s\n' 'The upstream V run ended before it produced a summary.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload V test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v-upstream-results
+          path: |
+            ${{ runner.temp }}/v-upstream.jsonl
+            ${{ runner.temp }}/v-upstream.log
 
   # RISC-V 64 Linux user mode.  The compiler is cross-built for riscv64 and
   # every program it JITs runs under qemu-riscv64; this is the only place the
