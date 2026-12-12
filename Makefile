@@ -62,6 +62,7 @@ CORE_SRCS := src/runtime.c src/util.c src/link_api.c src/pkgconfig/pkgconfig.c $
              src/arch/elf32_mips.c \
              src/arch/bitstream_or1k.c \
              src/arch/bm_or1k.c \
+             src/arch/elf32_or1k.c \
              src/arch/elf32_riscv.c \
              src/arch/bitstream_xtensa.c \
              src/arch/xtensa_enc.c \
@@ -372,6 +373,10 @@ test-mips32-object: $(TARGET)
 
 test-or1k-qemu: $(TARGET)
 	@python3 tests/test_or1k_qemu.py
+
+test-or1k-object: $(TARGET)
+	@python3 tests/test_or1k_object.py; rc=$$?; \
+	if [ $$rc -ne 0 ] && [ $$rc -ne 77 ]; then exit $$rc; fi
 
 test-arm32-object: $(TARGET)
 	@python3 tests/test_arm32_object.py; rc=$$?; \

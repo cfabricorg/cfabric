@@ -1694,6 +1694,23 @@ void     cf_bitstream_emit_rv32(void);
 void     cf_bitstream_emit_ppc32(void);
 void     cf_bitstream_emit_mips32(void);
 void     cf_bitstream_emit_or1k(void);
+/* OpenRISC fixup records, consumed by the ELF32 OR1K object writer. */
+enum CfOr1kFixup {
+    CF_OR1K_FIX_BRANCH = 0, /* intra-core l.bf/l.bnf, resolved by the emitter */
+    CF_OR1K_FIX_JMP,
+    CF_OR1K_FIX_CORE_CALL,  /* l.jal to a core (R_OR1K_INSN_REL_26) */
+    CF_OR1K_FIX_STR,        /* movhi/ori pair -> string pool */
+    CF_OR1K_FIX_GLOB,       /* movhi/ori pair -> data arena */
+    CF_OR1K_FIX_CORE_ADDR,  /* movhi/ori pair -> a core's code */
+    CF_OR1K_FIX_LABEL_ADDR,
+    CF_OR1K_FIX_TEXT_ADDR,  /* movhi/ori pair -> an image offset */
+    CF_OR1K_FIX_SWITCH_ENTRY,
+    CF_OR1K_FIX_EXTERN_CALL
+};
+uint32_t cf_or1k_fixup_count(void);
+void     cf_or1k_fixup_get(uint32_t index, uint32_t *off, uint32_t *kind, uint32_t *target);
+uint32_t cf_or1k_label_offset(uint32_t label);
+bool     cf_elf32_or1k_write(FILE *out);
 /* MIPS32 fixup records, consumed by the ELF32 MIPS object writer. */
 enum CfMips32Fixup {
     CF_MIPS32_FIX_BRANCH = 0, /* intra-core beq/bne, resolved by the emitter */

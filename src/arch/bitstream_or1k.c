@@ -50,16 +50,16 @@
 
 /* Fixup kinds. */
 enum Or1kFixKind {
-    OFIX_BRANCH = 0, /* l.bf/l.bnf, target is a label id */
-    OFIX_JMP,       /* l.j, target is a label id */
-    OFIX_CORE_CALL, /* l.jal to a core */
-    OFIX_STR,       /* movhi/ori pair -> string pool */
-    OFIX_GLOB,      /* movhi/ori pair -> data arena */
-    OFIX_CORE_ADDR, /* movhi/ori pair -> a core's code */
-    OFIX_LABEL_ADDR,/* movhi/ori pair -> a code label */
-    OFIX_TEXT_ADDR, /* movhi/ori pair -> an image offset */
-    OFIX_SWITCH_ENTRY, /* jump-table word: absolute label address */
-    OFIX_EXTERN_CALL
+    OFIX_BRANCH = CF_OR1K_FIX_BRANCH,
+    OFIX_JMP = CF_OR1K_FIX_JMP,
+    OFIX_CORE_CALL = CF_OR1K_FIX_CORE_CALL,
+    OFIX_STR = CF_OR1K_FIX_STR,
+    OFIX_GLOB = CF_OR1K_FIX_GLOB,
+    OFIX_CORE_ADDR = CF_OR1K_FIX_CORE_ADDR,
+    OFIX_LABEL_ADDR = CF_OR1K_FIX_LABEL_ADDR,
+    OFIX_TEXT_ADDR = CF_OR1K_FIX_TEXT_ADDR,
+    OFIX_SWITCH_ENTRY = CF_OR1K_FIX_SWITCH_ENTRY,
+    OFIX_EXTERN_CALL = CF_OR1K_FIX_EXTERN_CALL
 };
 
 typedef struct {
@@ -265,6 +265,16 @@ static void patch_addr(uint32_t at, uint32_t value) {
     uint32_t w0 = rd_be32(at), w1 = rd_be32(at + 4);
     w0 = (w0 & 0xFFFF0000u) | ((value >> 16) & 0xFFFFu);
     w1 = (w1 & 0xFFFF0000u) | (value & 0xFFFFu);
+    wr_be32(at, w0);
+    wr_be32(at + 4, w1);
+}
+
+/* Object mode: the %hi/%lo addend lives in the instruction pair itself
+ * (OpenRISC ELF uses REL, not RELA). */
+static void patch_pair_addend(uint32_t at, uint32_t a) {
+    uint32_t w0 = rd_be32(at), w1 = rd_be32(at + 4);
+    w0 = (w0 & 0xFFFF0000u) | ((a >> 16) & 0xFFFFu);
+    w1 = (w1 & 0xFFFF0000u) | (a & 0xFFFFu);
     wr_be32(at, w0);
     wr_be32(at + 4, w1);
 }
@@ -1360,7 +1370,18 @@ void cf_bitstream_emit_or1k(void) {
         Or1kFixup f = s_fix[fi];
         if (f.kind == OFIX_BRANCH || f.kind == OFIX_JMP ||
             f.kind == OFIX_LABEL_ADDR) continue;
-        if (obj_mode()) continue;
+        if (obj_mode()) {
+            /* Fill in the REL addends; the linker resolves the symbols. */
+            switch (f.kind) {
+            case OFIX_STR:
+            case OFIX_GLOB:        patch_pair_addend(f.off, f.target); break;
+            case OFIX_TEXT_ADDR:   patch_pair_addend(f.off, f.target - f.extra); break;
+            case OFIX_CORE_ADDR:   patch_pair_addend(f.off, 0); break;
+            case OFIX_SWITCH_ENTRY: wr_be32(f.off, s_all_lbl[f.target] - f.extra); break;
+            default: break;
+            }
+            continue;
+        }
         switch (f.kind) {
         case OFIX_CORE_CALL:
             patch_j(f.off, g_cf.cores[f.target].jit_offset);
@@ -1384,4 +1405,18 @@ void cf_bitstream_emit_or1k(void) {
             break;
         }
     }
+}
+
+/* ---- Relocation records for the ELF32 OR1K object writer ------------------ */
+uint32_t cf_or1k_fixup_count(void) { return s_fix_cnt; }
+
+void cf_or1k_fixup_get(uint32_t index, uint32_t *off, uint32_t *kind, uint32_t *target) {
+    if (index >= s_fix_cnt) return;
+    *off = s_fix[index].off;
+    *kind = s_fix[index].kind;
+    *target = s_fix[index].target;
+}
+
+uint32_t cf_or1k_label_offset(uint32_t label) {
+    return label < MAX_LABELS ? s_all_lbl[label] : 0u;
 }
