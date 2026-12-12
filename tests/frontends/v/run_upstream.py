@@ -108,6 +108,8 @@ def main():
     parser.add_argument("--vroot", required=True, type=Path)
     parser.add_argument("--timeout", type=float, default=15, help="seconds per test file")
     parser.add_argument("--report", required=True, type=Path, help="per-file JSON Lines report")
+    parser.add_argument("--report-only", action="store_true",
+                        help="report test failures and timeouts without failing the run")
     args = parser.parse_args()
     compiler = args.compiler.resolve()
     vroot = args.vroot.resolve()
@@ -137,11 +139,11 @@ def main():
             detail = f" ({reason})" if reason else ""
             print(f"{status.upper():7} {name}{detail}", flush=True)
 
+    if not (counts["pass"] or counts["fail"] or counts["timeout"]):
+        parser.error(f"no eligible native test files under {suite}")
     print(f"Upstream V: {counts['pass']} passed, {counts['fail']} failed, "
           f"{counts['timeout']} timed out, {counts['skip']} skipped")
-    if not counts or sum(counts.values()) == counts["skip"]:
-        parser.error(f"no eligible native test files under {suite}")
-    return int(bool(counts["fail"] or counts["timeout"]))
+    return 0 if args.report_only else int(bool(counts["fail"] or counts["timeout"]))
 
 
 if __name__ == "__main__":
