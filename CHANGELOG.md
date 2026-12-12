@@ -61,8 +61,9 @@ All notable changes to CFabric are recorded here. The format follows
   integer subset, 64-bit integers, switch tables, struct copies, `alloca`,
   bit intrinsics and f32/f64 arithmetic/conversions/comparisons is executed
   under `qemu-system-riscv32` and compared byte-for-byte with the host
-  compiler's output. Object output, RVC, atomics and the in-process JIT are
-  not implemented yet.
+  compiler's output; `--density` adds RVC compressed instructions (-12.5% on
+  the probe). Object output, atomics and the in-process JIT are not
+  implemented yet.
 
 - **ARM 32-bit target (`--arch=arm32`)**
   (`src/arch/bitstream_arm32.c`, `src/arch/arm32_enc.c`, `src/arch/bm_arm32.c`,

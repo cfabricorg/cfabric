@@ -52,12 +52,11 @@ Remaining:
 
 Done: spill-all integer emitter (64-bit integers via the frontend's limb
 lowering), f32/f64 with the F/D extensions, ILP32D argument staging, dense
-switch tables, bulk copies, alloca, bit intrinsics, bare-metal ELF32 image
-for `qemu-system-riscv32 -M virt`.
+switch tables, bulk copies, alloca, bit intrinsics, RVC (`--density`),
+bare-metal ELF32 image for `qemu-system-riscv32 -M virt`.
 
 Remaining:
 - [ ] ELF32 relocatable object output and linking (`-c`, `--link`).
-- [ ] RVC (`--density`).
 - [ ] Atomics (A extension), inline asm, TLS.
 - [ ] Variadic floating-point arguments beyond `fa0`-`fa7`, FP stack arguments.
 - [ ] Single-hart only: no `cf_run_parallel` dispatcher in the boot stub.

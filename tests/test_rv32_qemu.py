@@ -86,6 +86,8 @@ def test_differential():
         print("  [SKIP] qemu-system-riscv32 not installed")
         return
     _run_probe(cc, "rv32imafd", [], [])
+    print("\n=== RV32 + RVC (--density) Differential Probe ===")
+    _run_probe(cc, "rv32imafd_density", ["--density"], [])
 
 
 def main():

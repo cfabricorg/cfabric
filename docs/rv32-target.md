@@ -51,17 +51,22 @@ Console output goes to the NS16550A UART at `0x10000000`; `putchar` and
 
 ## Testing
 
+`--density` enables RVC (compressed instructions) for the ALU, load/store,
+move, shift and stack-adjustment forms; the shared RV64C encoders in
+`src/arch/rv64_enc.c` are used for the RV32-valid subset. Control flow stays
+32-bit so fixup patching never depends on an instruction's width. On the
+probe this shrinks the code from 34768 to 30408 bytes (-12.5%).
+
 `tests/test_rv32_qemu.py` (also `make test-rv32-qemu`) builds
 `tests/rv32/probe.c` for RV32 and natively, boots the RV32 image under
 `qemu-system-riscv32` and requires the two outputs to be byte-identical (72
-lines). The probe covers the integer subset, 64-bit integers, dense switch
+lines), in both the default and `--density` modes. The probe covers the integer subset, 64-bit integers, dense switch
 tables, bulk struct copies, `__builtin_alloca`, `popcount`/`clz`/`ctz`, and
 f32/f64 arithmetic, conversions and comparisons.
 
 ## Not implemented yet
 
 - ELF32 relocatable object output and linking (`-c`, `--link`).
-- RVC (`--density` currently has no effect on RV32).
 - In-process execution: there is no RV32 JIT path; the target is
   bare-metal/cross only.
 - Atomics, inline asm, TLS, SIMD, variadic floating-point arguments beyond

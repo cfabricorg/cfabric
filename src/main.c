@@ -2076,8 +2076,6 @@ int main(int argc, char **argv) {
     if (g_cf.target_arch == ARCH_RV32) {
         if (!(g_cf.cli_flags & CLI_BARE_METAL))
             cf_die(0, "RV32 requires --bare-metal -o <output.elf>");
-        if (g_cf.cli_flags & CLI_DENSITY)
-            cf_die(0, "RV32: --density (RVC) is not supported yet");
     }
     /* IA-32 is available as a bare-metal Multiboot image or (-c) as an
      * ELF32 relocatable object; there is no in-process IA-32 JIT. */

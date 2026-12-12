@@ -16,6 +16,7 @@
  * boundaries (arguments, returns, call results) and for memory copies.
  * ============================================================================ */
 #include "cfabric_ir.h"
+#include "rv64_enc.h"
 
 #include <string.h>
 
@@ -85,6 +86,19 @@ static void emit32(uint32_t insn) {
     s_off += 4u;
 }
 
+/* --density: emit a 16-bit RVC instruction.  The encoders in rv64_enc.c are
+ * shared with RV64; only the RV32-valid subset is used here (no c.ld/c.sd,
+ * shift amounts 1..31).  Control flow stays 32-bit so fixup patching never
+ * has to know an instruction's width. */
+static inline bool dens(void) { return (g_cf.cli_flags & CLI_DENSITY) != 0; }
+
+static void emit16(uint16_t insn) {
+    if (s_off + 2u > s_cap) cf_die(0, "RV32 JIT buffer overflow");
+    memcpy(s_buf + s_off, &insn, 2);
+    s_off += 2u;
+}
+static inline bool rvc_low(uint32_t r) { return r >= 8u && r <= 15u; }
+
 static inline uint32_t enc_r(uint32_t f7, uint32_t rs2, uint32_t rs1,
                              uint32_t f3, uint32_t rd, uint32_t op) {
     return (f7 << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | op;
@@ -126,11 +140,26 @@ static inline uint32_t enc_fma(uint32_t op, uint32_t fmt, uint32_t rs3,
 
 /* ---- integer instructions ------------------------------------------------ */
 
-static void rv_add(uint32_t rd, uint32_t r1, uint32_t r2)  { emit32(enc_r(0x00, r2, r1, 0, rd, 0x33)); }
-static void rv_sub(uint32_t rd, uint32_t r1, uint32_t r2)  { emit32(enc_r(0x20, r2, r1, 0, rd, 0x33)); }
-static void rv_and(uint32_t rd, uint32_t r1, uint32_t r2)  { emit32(enc_r(0x00, r2, r1, 7, rd, 0x33)); }
-static void rv_or(uint32_t rd, uint32_t r1, uint32_t r2)   { emit32(enc_r(0x00, r2, r1, 6, rd, 0x33)); }
-static void rv_xor(uint32_t rd, uint32_t r1, uint32_t r2)  { emit32(enc_r(0x00, r2, r1, 4, rd, 0x33)); }
+static void rv_add(uint32_t rd, uint32_t r1, uint32_t r2) {
+    if (dens() && rd == r1 && rd != 0 && r2 != 0) { emit16(rvc_add(rd, r2)); return; }
+    emit32(enc_r(0x00, r2, r1, 0, rd, 0x33));
+}
+static void rv_sub(uint32_t rd, uint32_t r1, uint32_t r2) {
+    if (dens() && rd == r1 && rvc_low(rd) && rvc_low(r2)) { emit16(rvc_sub(rd, r2)); return; }
+    emit32(enc_r(0x20, r2, r1, 0, rd, 0x33));
+}
+static void rv_and(uint32_t rd, uint32_t r1, uint32_t r2) {
+    if (dens() && rd == r1 && rvc_low(rd) && rvc_low(r2)) { emit16(rvc_and(rd, r2)); return; }
+    emit32(enc_r(0x00, r2, r1, 7, rd, 0x33));
+}
+static void rv_or(uint32_t rd, uint32_t r1, uint32_t r2) {
+    if (dens() && rd == r1 && rvc_low(rd) && rvc_low(r2)) { emit16(rvc_or(rd, r2)); return; }
+    emit32(enc_r(0x00, r2, r1, 6, rd, 0x33));
+}
+static void rv_xor(uint32_t rd, uint32_t r1, uint32_t r2) {
+    if (dens() && rd == r1 && rvc_low(rd) && rvc_low(r2)) { emit16(rvc_xor(rd, r2)); return; }
+    emit32(enc_r(0x00, r2, r1, 4, rd, 0x33));
+}
 static void rv_sll(uint32_t rd, uint32_t r1, uint32_t r2)  { emit32(enc_r(0x00, r2, r1, 1, rd, 0x33)); }
 static void rv_srl(uint32_t rd, uint32_t r1, uint32_t r2)  { emit32(enc_r(0x00, r2, r1, 5, rd, 0x33)); }
 static void rv_sra(uint32_t rd, uint32_t r1, uint32_t r2)  { emit32(enc_r(0x20, r2, r1, 5, rd, 0x33)); }
@@ -144,22 +173,60 @@ static void rv_divu(uint32_t rd, uint32_t r1, uint32_t r2) { emit32(enc_r(0x01, 
 static void rv_rem(uint32_t rd, uint32_t r1, uint32_t r2)  { emit32(enc_r(0x01, r2, r1, 6, rd, 0x33)); }
 static void rv_remu(uint32_t rd, uint32_t r1, uint32_t r2) { emit32(enc_r(0x01, r2, r1, 7, rd, 0x33)); }
 
-static void rv_addi(uint32_t rd, uint32_t r1, int32_t imm) { emit32(enc_i(imm, r1, 0, rd, 0x13)); }
+static void rv_addi(uint32_t rd, uint32_t r1, int32_t imm) {
+    if (dens()) {
+        if (rd == r1 && rd != 0 && imm >= -32 && imm <= 31 && imm != 0) {
+            emit16(rvc_addi(rd, imm)); return;
+        }
+        if (r1 == RV_ZERO && rd != 0 && imm >= -32 && imm <= 31) {
+            emit16(rvc_li(rd, imm)); return;
+        }
+        if (rd == RV_SP && r1 == RV_SP && imm != 0 && (imm & 15) == 0 &&
+            imm >= -512 && imm <= 496) {
+            emit16(rvc_addi16sp(imm)); return;
+        }
+    }
+    emit32(enc_i(imm, r1, 0, rd, 0x13));
+}
 static void rv_andi(uint32_t rd, uint32_t r1, int32_t imm) { emit32(enc_i(imm, r1, 7, rd, 0x13)); }
 static void rv_xori(uint32_t rd, uint32_t r1, int32_t imm) { emit32(enc_i(imm, r1, 4, rd, 0x13)); }
 static void rv_sltiu(uint32_t rd, uint32_t r1, int32_t imm){ emit32(enc_i(imm, r1, 3, rd, 0x13)); }
-static void rv_slli(uint32_t rd, uint32_t r1, uint32_t sh){ emit32(enc_i((int32_t)(sh & 31u), r1, 1, rd, 0x13)); }
-static void rv_srli(uint32_t rd, uint32_t r1, uint32_t sh){ emit32(enc_i((int32_t)(sh & 31u), r1, 5, rd, 0x13)); }
-static void rv_srai(uint32_t rd, uint32_t r1, uint32_t sh){ emit32(enc_i(0x400 | (int32_t)(sh & 31u), r1, 5, rd, 0x13)); }
+static void rv_slli(uint32_t rd, uint32_t r1, uint32_t sh) {
+    sh &= 31u;
+    if (dens() && rd == r1 && rd != 0 && sh != 0) { emit16(rvc_slli(rd, sh)); return; }
+    emit32(enc_i((int32_t)sh, r1, 1, rd, 0x13));
+}
+static void rv_srli(uint32_t rd, uint32_t r1, uint32_t sh) {
+    sh &= 31u;
+    if (dens() && rd == r1 && rvc_low(rd) && sh != 0) { emit16(rvc_srli(rd, sh)); return; }
+    emit32(enc_i((int32_t)sh, r1, 5, rd, 0x13));
+}
+static void rv_srai(uint32_t rd, uint32_t r1, uint32_t sh) {
+    sh &= 31u;
+    if (dens() && rd == r1 && rvc_low(rd) && sh != 0) { emit16(rvc_srai(rd, sh)); return; }
+    emit32(enc_i(0x400 | (int32_t)sh, r1, 5, rd, 0x13));
+}
 static void rv_lui(uint32_t rd, uint32_t imm20)            { emit32(enc_u(imm20, rd, 0x37)); }
 static void rv_auipc(uint32_t rd, uint32_t imm20)          { emit32(enc_u(imm20, rd, 0x17)); }
 
-static void rv_lw(uint32_t rd, uint32_t r1, int32_t off)  { emit32(enc_i(off, r1, 2, rd, 0x03)); }
+static void rv_lw(uint32_t rd, uint32_t r1, int32_t off) {
+    if (dens() && (off & 3) == 0 && off >= 0) {
+        if (r1 == RV_SP && rd != 0 && off <= 252) { emit16(rvc_lwsp(rd, (uint32_t)off)); return; }
+        if (rvc_low(rd) && rvc_low(r1) && off <= 124) { emit16(rvc_lw(rd, r1, (uint32_t)off)); return; }
+    }
+    emit32(enc_i(off, r1, 2, rd, 0x03));
+}
 static void rv_lb(uint32_t rd, uint32_t r1, int32_t off)  { emit32(enc_i(off, r1, 0, rd, 0x03)); }
 static void rv_lbu(uint32_t rd, uint32_t r1, int32_t off) { emit32(enc_i(off, r1, 4, rd, 0x03)); }
 static void rv_lh(uint32_t rd, uint32_t r1, int32_t off)  { emit32(enc_i(off, r1, 1, rd, 0x03)); }
 static void rv_lhu(uint32_t rd, uint32_t r1, int32_t off) { emit32(enc_i(off, r1, 5, rd, 0x03)); }
-static void rv_sw(uint32_t r2, uint32_t r1, int32_t off)  { emit32(enc_s(off, r2, r1, 2, 0x23)); }
+static void rv_sw(uint32_t r2, uint32_t r1, int32_t off) {
+    if (dens() && (off & 3) == 0 && off >= 0) {
+        if (r1 == RV_SP && off <= 252) { emit16(rvc_swsp(r2, (uint32_t)off)); return; }
+        if (rvc_low(r2) && rvc_low(r1) && off <= 124) { emit16(rvc_sw(r2, r1, (uint32_t)off)); return; }
+    }
+    emit32(enc_s(off, r2, r1, 2, 0x23));
+}
 static void rv_sb(uint32_t r2, uint32_t r1, int32_t off)  { emit32(enc_s(off, r2, r1, 0, 0x23)); }
 static void rv_sh(uint32_t r2, uint32_t r1, int32_t off)  { emit32(enc_s(off, r2, r1, 1, 0x23)); }
 
@@ -167,9 +234,14 @@ static void rv_jal(uint32_t rd, int32_t off)              { emit32(enc_j(off, rd
 static void rv_jalr(uint32_t rd, uint32_t r1, int32_t off){ emit32(enc_i(off, r1, 0, rd, 0x67)); }
 static void rv_bne(uint32_t r1, uint32_t r2, int32_t off) { emit32(enc_b(off, r2, r1, 1)); }
 static void rv_mv(uint32_t rd, uint32_t rs) {
-    if (rd != rs) rv_addi(rd, rs, 0);
+    if (rd == rs) return;
+    if (dens() && rd != 0 && rs != 0) { emit16(rvc_mv(rd, rs)); return; }
+    rv_addi(rd, rs, 0);
 }
-static void rv_ret(void) { rv_jalr(RV_ZERO, RV_RA, 0); }
+static void rv_ret(void) {
+    if (dens()) { emit16(rvc_jr(RV_RA)); return; }
+    rv_jalr(RV_ZERO, RV_RA, 0);
+}
 static void rv_wfi(void) { emit32(0x10500073u); }
 
 /* ---- FP instructions ----------------------------------------------------- */
@@ -506,7 +578,8 @@ static void emit_core(IPCore *core) {
     rv_addi(RV_SP, RV_SP, -16);
     rv_sw(RV_RA, RV_SP, 12);
     rv_sw(RV_S0, RV_SP, 8);
-    rv_addi(RV_S0, RV_SP, 8);
+    if (dens()) emit16(rvc_addi4spn(RV_S0, 8));
+    else        rv_addi(RV_S0, RV_SP, 8);
     if (s_frame_bytes > 0u) add_imm32(RV_SP, RV_SP, -(int32_t)s_frame_bytes, RV_T0);
 
     /* Parameters per the ILP32D psABI: integer in a0-a7 (64-bit values take
@@ -1267,6 +1340,7 @@ static void emit_core(IPCore *core) {
             rv_lw(RV_T3, RV_T2, 0);
             rv_add(RV_T1, RV_T1, RV_T3);
             rv_jalr(RV_ZERO, RV_T1, 0);
+            if (s_off & 2u) emit16(rvc_nop());   /* 4-byte-align the jump table */
             uint32_t table = s_off;
             {
                 uint32_t w, delta = table - at;
