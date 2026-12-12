@@ -49,6 +49,21 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **RISC-V 32-bit target (`--arch=rv32`)**
+  (`src/arch/bitstream_rv32.c`, `src/arch/bm_rv32.c`, `tests/rv32/probe.c`,
+  `tests/test_rv32_qemu.py`, `docs/rv32-target.md`). Compiles C to RV32IMAFD
+  (ILP32D) machine code with a spill-all emitter, as a bootable bare-metal
+  ELF32 (`EM_RISCV`) image for QEMU's RISC-V `virt` machine: NS16550A UART
+  console, a 256-byte M-mode boot stub at `0x80000000`, `a0`-`a7`/`fa0`-`fa7`
+  argument registers with even-aligned pairs for 64-bit integers, and
+  `s0` as the frame pointer. 64-bit integers reuse the frontend's
+  limb-by-limb lowering for 32-bit targets. A 72-line probe covering the
+  integer subset, 64-bit integers, switch tables, struct copies, `alloca`,
+  bit intrinsics and f32/f64 arithmetic/conversions/comparisons is executed
+  under `qemu-system-riscv32` and compared byte-for-byte with the host
+  compiler's output. Object output, RVC, atomics and the in-process JIT are
+  not implemented yet.
+
 - **ARM 32-bit target (`--arch=arm32`)**
   (`src/arch/bitstream_arm32.c`, `src/arch/arm32_enc.c`, `src/arch/bm_arm32.c`,
   `tests/arm32/probe.c`, `tests/test_arm32_enc.py`, `tests/test_arm32_qemu.py`,

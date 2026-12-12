@@ -1,0 +1,71 @@
+# RV32 target (`--arch=rv32`)
+
+`--arch=rv32` compiles C to RISC-V 32-bit machine code (RV32IMAFD, ILP32D)
+and writes a bootable bare-metal ELF32 image for QEMU's RISC-V `virt`
+machine:
+
+```sh
+./cfabric --bare-metal --arch=rv32 -o kernel.elf app.c
+qemu-system-riscv32 -M virt -bios none -m 128M -nographic -kernel kernel.elf
+```
+
+## Model
+
+This first milestone follows the ARM32 template: a *spill-all* emitter
+(`src/arch/bitstream_rv32.c`) in which every wire lives in a frame slot, with
+`s0` as the frame pointer and 8-byte slot spacing (a double needs a full
+home; an integer word leaves the upper half unused). Local memory - 64-bit
+integer objects, VLAs and `va_list` storage - sits below the slots.
+
+The C frontend lowers 64-bit integers on 32-bit targets into machine-word IR
+(`ty_is_wide_int` in `src/ir/cfabric_ir.h`): a `long long` value is the
+address of an 8-byte little-endian object, and arithmetic is expanded into
+32-bit limb operations. The emitter therefore only widens at ABI boundaries
+(argument staging, returns, call results) and for memory copies.
+
+## ABI
+
+ILP32D as in the RISC-V psABI:
+
+- `a0`-`a7` carry integer arguments; a 64-bit integer takes an even-aligned
+  register pair or an 8-byte-aligned stack slot. `fa0`-`fa7` carry floating
+  point arguments.
+- Results are in `a0`/`a1` (64-bit integers) and `fa0` (float/double).
+- `s0`-`s11` are callee saved; `sp` is 16-byte aligned at calls.
+
+## Bare-metal layout
+
+`src/arch/bm_rv32.c` writes an ELF32 `EM_RISCV` image with a 256-byte M-mode
+boot stub at `0x80000000` (QEMU virt DRAM):
+
+| Address | Contents |
+| :--- | :--- |
+| `0x80000000` | Boot stub: park non-boot harts, enable the FPU, set `sp`, zero the data arena, call init + main, power off through the SiFive test finisher |
+| `0x80000100` | Compiled code + literal pool |
+| `0x80180000` | String literal pool |
+| `0x80200000` | Zero-initialised global data arena |
+| `0x81000000` | Stack top |
+
+Console output goes to the NS16550A UART at `0x10000000`; `putchar` and
+`exit`/`abort` are mapped to it in bare-metal mode.
+
+## Testing
+
+`tests/test_rv32_qemu.py` (also `make test-rv32-qemu`) builds
+`tests/rv32/probe.c` for RV32 and natively, boots the RV32 image under
+`qemu-system-riscv32` and requires the two outputs to be byte-identical (72
+lines). The probe covers the integer subset, 64-bit integers, dense switch
+tables, bulk struct copies, `__builtin_alloca`, `popcount`/`clz`/`ctz`, and
+f32/f64 arithmetic, conversions and comparisons.
+
+## Not implemented yet
+
+- ELF32 relocatable object output and linking (`-c`, `--link`).
+- RVC (`--density` currently has no effect on RV32).
+- In-process execution: there is no RV32 JIT path; the target is
+  bare-metal/cross only.
+- Atomics, inline asm, TLS, SIMD, variadic floating-point arguments beyond
+  `fa0`-`fa7`, and `cf_run_parallel` (the RV32 boot stub is single-hart).
+
+See [`target-roadmap.md`](target-roadmap.md) for the wider QEMU-architecture
+plan.

@@ -14,7 +14,7 @@ Alpha, CRIS, HPPA, MicroBlaze, Nios2, SH4 and TriCore builds.
 | :--- | :--- | :--- |
 | Arm | ARM64 (AArch64), **ARM32 (AArch32)** | ARM64 mature; ARM32 experimental (see [`arm32-target.md`](arm32-target.md)) |
 | x86 | x86-64, IA-32, 8086 | mature |
-| RISC-V | RV64 | experimental |
+| RISC-V | RV64, **RV32** | RV64 experimental; RV32 first milestone (see [`rv32-target.md`](rv32-target.md)) |
 | ColdFire / m68k | 68000 | experimental |
 | Xtensa | Xtensa LX6/LX7 | experimental |
 | PowerPC | - | not started |
@@ -48,10 +48,25 @@ Remaining:
       first (`HOST_ARCH` currently accepts only ARM64/x64/RV64).
 - [ ] Run the ARM32 backend across the wider `tests/programs/` suite.
 
+## RV32 backlog
+
+Done: spill-all integer emitter (64-bit integers via the frontend's limb
+lowering), f32/f64 with the F/D extensions, ILP32D argument staging, dense
+switch tables, bulk copies, alloca, bit intrinsics, bare-metal ELF32 image
+for `qemu-system-riscv32 -M virt`.
+
+Remaining:
+- [ ] ELF32 relocatable object output and linking (`-c`, `--link`).
+- [ ] RVC (`--density`).
+- [ ] Atomics (A extension), inline asm, TLS.
+- [ ] Variadic floating-point arguments beyond `fa0`-`fa7`, FP stack arguments.
+- [ ] Single-hart only: no `cf_run_parallel` dispatcher in the boot stub.
+- [ ] Tune the emitter: a full register allocator instead of spill-all.
+
 ## Order of work
 
-1. **RISC-V 32** - reuses the RV64 emitter and the ILP32 plumbing; verified
-   with `qemu-system-riscv32 -M virt`.
+1. **RISC-V 32** - in progress: the bare-metal emitter is done and verified
+   with `qemu-system-riscv32 -M virt`; object output and RVC remain.
 2. **PowerPC 32**, then **MIPS32** - exercise big-endian layout and delay
    slots, two different kinds of ABI complexity.
 3. **MIPS64, PPC64, SPARC32/64, s390x, OpenRISC, LoongArch64**.

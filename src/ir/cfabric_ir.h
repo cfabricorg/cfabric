@@ -122,6 +122,14 @@
 #define BM_RV64_STACK_TOP   0x81000000ULL
 #define BM_RV64_MAX_HARTS   8
 
+/* RV32 bare-metal fixed layout (see src/bm_rv32.c).  QEMU virt DRAM starts at
+ * 0x80000000 on both XLENs; the single-hart RV32 image keeps the RV64 map. */
+#define BM_RV32_BASE        0x80000000u   /* 256-byte M-mode boot stub */
+#define BM_RV32_CODE_BASE   0x80000100u   /* compiled code + literal pool */
+#define BM_RV32_STR_BASE    0x80180000u   /* string literal pool */
+#define BM_RV32_DATA_BASE   0x80200000u   /* global/static data arena */
+#define BM_RV32_STACK_TOP   0x81000000u
+
 /* Xtensa bare-metal layout for QEMU `-M sim -cpu dc232b` (the known-good test
  * vehicle).  Virtual RAM is the MMU window at 0xD0000000; the reset vector is
  * ROM at 0xFE000000.  The ELF writer places a reset stub there that jumps to
@@ -171,6 +179,7 @@
 #define ARCH_I8086        12  /* Intel 8086: 16-bit real-mode MS-DOS .COM */
 #define ARCH_PDP11        13  /* Digital PDP-11: 16-bit, 64 KiB, DL11 console */
 #define ARCH_ARM32        14  /* ARM 32-bit AArch32 (ARMv7-A): 32-bit little-endian ILP32 */
+#define ARCH_RV32         15  /* RISC-V 32-bit (RV32IMAFD): 32-bit little-endian ILP32 */
 
 /* IA-32 instruction-set level.  i386 is the architectural baseline; i686 is
  * the P6 (Pentium Pro) level, which adds cmov, bswap and fcmov.  The level is
@@ -1126,12 +1135,14 @@ static inline bool cf_target_8086(void) {
 }
 static inline bool cf_target_ilp32(void) {
     return g_cf.target_arch == ARCH_XTENSA || g_cf.target_arch == ARCH_M68K ||
-           g_cf.target_arch == ARCH_X86 || g_cf.target_arch == ARCH_ARM32;
+           g_cf.target_arch == ARCH_X86 || g_cf.target_arch == ARCH_ARM32 ||
+           g_cf.target_arch == ARCH_RV32;
 }
 /* 64-bit integers on a 32-bit target: a value is the address of an 8-byte
  * little-endian object, lowered into machine-word IR on the two halves. */
 static inline bool ty_is_wide_int(CType t) {
-    return (g_cf.target_arch == ARCH_X86 || g_cf.target_arch == ARCH_ARM32) &&
+    return (g_cf.target_arch == ARCH_X86 || g_cf.target_arch == ARCH_ARM32 ||
+            g_cf.target_arch == ARCH_RV32) &&
            t.ptr_depth == 0 && !t.is_array &&
            (t.base == TY_I64 || t.base == TY_U64);
 }
@@ -1639,6 +1650,7 @@ uint32_t cf_link_init_at(uint32_t index);
 uint32_t cf_link_entry_offset(void);
 int      cf_link_lookup_off(const char *name, int *is_code, uint32_t *offset);
 void     cf_bitstream_emit_rv64(void);
+void     cf_bitstream_emit_rv32(void);
 void     cf_bitstream_emit_x86(void);
 void     cf_bitstream_emit_xtensa(void);
 void     cf_bitstream_emit_z80(void);
@@ -1736,6 +1748,9 @@ void     cf_bm_x64_write_elf(const char *out_path, const uint8_t *code, uint32_t
                          uint32_t entry_off, uint32_t init_off, bool has_init,
                          const uint8_t *str_pool, uint32_t str_len);
 void     cf_bm_rv64_write_elf(const char *out_path, const uint8_t *code, uint32_t code_len,
+                              uint32_t entry_off, uint32_t init_off, bool has_init,
+                              const uint8_t *str_pool, uint32_t str_len, uint32_t data_used);
+void     cf_bm_rv32_write_elf(const char *out_path, const uint8_t *code, uint32_t code_len,
                               uint32_t entry_off, uint32_t init_off, bool has_init,
                               const uint8_t *str_pool, uint32_t str_len, uint32_t data_used);
 void     cf_bm_x86_write_elf(const char *out_path, const uint8_t *code, uint32_t code_len,

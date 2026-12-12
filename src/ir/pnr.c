@@ -1168,9 +1168,9 @@ static void pnr_one_core(IPCore *core, int target_arch) {
         core->num_fp_flops  = 0;
     } else if (target_arch == ARCH_Z80 || target_arch == ARCH_6502 || target_arch == ARCH_M68K ||
                target_arch == ARCH_I8086 || target_arch == ARCH_PDP11 ||
-               target_arch == ARCH_ARM32) {
-        /* 8-bit targets (Z80/6502), M68K, 8086, PDP-11 and the first ARM32
-         * milestone: spill all locals to frame slots. */
+               target_arch == ARCH_ARM32 || target_arch == ARCH_RV32) {
+        /* 8-bit targets (Z80/6502), M68K, 8086, PDP-11 and the first ARM32 and
+         * RV32 milestones: spill all locals to frame slots. */
         for (uint16_t idx = 0; idx < core->num_locals; idx++) {
             uint16_t s = slot_order[idx];
             if (!slot_used[s]) continue;
