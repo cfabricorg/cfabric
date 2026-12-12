@@ -66,6 +66,7 @@ CORE_SRCS := src/runtime.c src/util.c src/link_api.c src/pkgconfig/pkgconfig.c $
              src/arch/pdp11_enc.c \
              src/arch/bitstream_arm32.c \
              src/arch/arm32_enc.c \
+             src/arch/elf32_arm.c \
              src/arch/bitstream_wasm.c \
              src/arch/object.c \
              src/arch/coff_x64.c \
@@ -121,7 +122,7 @@ endif
 .PHONY: all lib x64 clean test test-gpu test-par test-portable test-vala test-v test-v-upstream test-ts test-tforth test-checked check asan size fuzz install uninstall \
         bench-gpu-objects \
         test-xtensa-enc test-xtensa-qemu test-rv64-enc test-oracles density-report \
-        test-arm32 test-arm32-enc test-arm32-qemu \
+        test-arm32 test-arm32-enc test-arm32-qemu test-arm32-object \
         test-pdp11 test-pdp11-enc test-pdp11-emu test-pdp11-sav test-pdp11-simh \
         pdp11-example pdp11-mandelbrot pdp11-screenshot \
         test-windows test-sqlite test-8086 test-8086-emu test-8086-dosbox 8086-example \
@@ -329,7 +330,11 @@ test-arm32-enc:
 test-arm32-qemu: $(TARGET)
 	@python3 tests/test_arm32_qemu.py
 
-test-arm32: test-arm32-enc test-arm32-qemu
+test-arm32-object: $(TARGET)
+	@python3 tests/test_arm32_object.py; rc=$$?; \
+	if [ $$rc -ne 0 ] && [ $$rc -ne 77 ]; then exit $$rc; fi
+
+test-arm32: test-arm32-enc test-arm32-qemu test-arm32-object
 
 # Digital PDP-11: encoder golden vectors plus the integer C subset running in
 # the in-tree interpreter (no external emulator required).

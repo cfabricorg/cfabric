@@ -28,14 +28,24 @@ typedef struct {
 } Arm32Fixup;
 
 enum {
-    AFIX_BRANCH = 0,   /* B/Bcc within a core; target is a label id */
-    AFIX_CORE_CALL,    /* BL to a core; target is a core id */
-    AFIX_STR,          /* literal holds a delta to the string pool */
-    AFIX_GLOB,         /* literal holds a delta to the global data arena */
-    AFIX_CORE_ADDR,    /* literal holds a delta to a core's code */
-    AFIX_LABEL_ADDR,   /* literal holds a delta to a code label (per core) */
-    AFIX_SWITCH_ENTRY  /* jump-table word: label - extra (table base) */
+    AFIX_BRANCH = CF_ARM32_FIX_BRANCH,   /* B/Bcc within a core; target is a label id */
+    AFIX_CORE_CALL = CF_ARM32_FIX_CORE_CALL, /* BL to a core; target is a core id */
+    AFIX_STR = CF_ARM32_FIX_STR,         /* literal holds a delta to the string pool */
+    AFIX_GLOB = CF_ARM32_FIX_GLOB,       /* literal holds a delta to the global data arena */
+    AFIX_CORE_ADDR = CF_ARM32_FIX_CORE_ADDR, /* literal holds a delta to a core's code */
+    AFIX_LABEL_ADDR = CF_ARM32_FIX_LABEL_ADDR, /* literal holds a delta to a code label (per core) */
+    AFIX_SWITCH_ENTRY = CF_ARM32_FIX_SWITCH_ENTRY, /* jump-table word: label - extra (table base) */
+    /* Object mode: a MOVW/MOVT pair at off/off+4 relocated by the linker. */
+    AFIX_OBJ_STR = CF_ARM32_FIX_OBJ_STR,
+    AFIX_OBJ_GLOB = CF_ARM32_FIX_OBJ_GLOB,
+    AFIX_OBJ_CORE = CF_ARM32_FIX_OBJ_CORE,
+    AFIX_OBJ_EXTERN = CF_ARM32_FIX_OBJ_EXTERN,
+    AFIX_EXTERN_CALL = CF_ARM32_FIX_EXTERN_CALL
 };
+
+static bool arm_object_mode(void) {
+    return (g_cf.cli_flags & CLI_HOSTED_OBJ) != 0;
+}
 
 typedef struct {
     uint16_t slot;
@@ -46,6 +56,7 @@ typedef struct {
 
 static Arm32Buf  s_b;
 static uint32_t  s_lbl[MAX_LABELS];
+static uint32_t  s_all_lbl[MAX_LABELS];
 static Arm32Fixup s_fix[MAX_FIXUPS];
 static uint32_t  s_fix_cnt;
 static Arm32Arg  s_args[MAX_CALL_ARGS];
@@ -140,6 +151,25 @@ static uint8_t map_cc(uint8_t cc) {
  *   A+12:  .word delta         ; patched: target - (A+12)
  * The delta is independent of where the image is loaded. */
 static void emit_pc_addr(uint8_t kind, uint32_t target) {
+    if (arm_object_mode()) {
+        /* The linker owns section placement: load an absolute address from an
+         * inline literal that carries an R_ARM_ABS32 relocation.
+         *   A:    ldr r0, [pc, #0]   ; word at A+8
+         *   A+4:  b   A+12
+         *   A+8:  .word addr
+         */
+        uint8_t obj_kind;
+        switch (kind) {
+        case AFIX_STR:  obj_kind = AFIX_OBJ_STR; break;
+        case AFIX_GLOB: obj_kind = AFIX_OBJ_GLOB; break;
+        default:        obj_kind = AFIX_OBJ_CORE; break;
+        }
+        arm32_ldr_literal(&s_b, ARM_R0, 0);
+        arm32_b(&s_b, 8);
+        add_fixup(obj_kind, s_b.off, target);
+        arm32_emit(&s_b, 0);
+        return;
+    }
     arm32_ldr_literal(&s_b, ARM_R0, 4);
     arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_ADD, false, ARM_PC, ARM_R0, ARM_R0, ARM_SH_LSL, 0);
     arm32_b(&s_b, 8);
@@ -454,7 +484,7 @@ static void emit_core(IPCore *core) {
         case OP_NOP:
             break;
         case OP_LABEL:
-            if (n->imm < MAX_LABELS) s_lbl[n->imm] = s_b.off;
+            if (n->imm < MAX_LABELS) { s_lbl[n->imm] = s_b.off; s_all_lbl[n->imm] = s_b.off; }
             break;
         case OP_CONST:
             if (n->flags & FLAG_FLOAT) {
@@ -951,8 +981,15 @@ static void emit_core(IPCore *core) {
             store_slot(dst, ARM_R0);
             break;
         case OP_CORE_ADDR:
-            if (n->aux == 1) cf_die(0, "ARM32: external function addresses are not supported");
-            emit_pc_addr(AFIX_CORE_ADDR, (uint32_t)n->imm);
+            if (n->aux == 1) {
+                if (!arm_object_mode())
+                    cf_die(0, "ARM32: external function addresses are not supported");
+                arm32_movw(&s_b, ARM_R0, 0);
+                add_fixup(AFIX_OBJ_EXTERN, s_b.off - 4u, (uint32_t)n->imm);
+                arm32_movt(&s_b, ARM_R0, 0);
+            } else {
+                emit_pc_addr(AFIX_CORE_ADDR, (uint32_t)n->imm);
+            }
             store_slot(dst, ARM_R0);
             break;
         case OP_MEM_LD: {
@@ -1073,6 +1110,13 @@ static void emit_core(IPCore *core) {
         case OP_EXTERN_CALL: {
             const char *fn = g_cf.externs[n->imm].name;
             uint32_t arg_stk = flush_args();
+            if (arm_object_mode()) {
+                add_fixup(AFIX_EXTERN_CALL, s_b.off, (uint32_t)n->imm);
+                arm32_bl(&s_b, 0);
+                if (arg_stk > 0u) emit_add_imm(ARM_SP, ARM_SP, (int32_t)arg_stk);
+                store_call_result(core, n, dst);
+                break;
+            }
             if (strcmp(fn, "putchar") == 0) {
                 /* PL011 UART on QEMU's ARM virt machine. */
                 emit_mov32(ARM_R1, 0x09000000u);
@@ -1209,6 +1253,7 @@ void cf_bitstream_emit_arm32(void) {
     s_b.measure = false;
     s_fix_cnt = 0;
     memset(s_lbl, 0, sizeof(s_lbl));
+    memset(s_all_lbl, 0, sizeof(s_all_lbl));
 
     for (uint32_t c = 0; c < g_cf.core_count; c++) {
         if (g_cf.cores[c].is_defined) emit_core(&g_cf.cores[c]);
@@ -1223,6 +1268,7 @@ void cf_bitstream_emit_arm32(void) {
         uint32_t word = 0;
         if (f.kind == AFIX_BRANCH || f.kind == AFIX_LABEL_ADDR ||
             f.kind == AFIX_SWITCH_ENTRY) continue;
+        if (arm_object_mode()) continue; /* the linker owns all remaining relocs */
         if (f.kind == AFIX_CORE_CALL) {
             uint32_t target = g_cf.cores[f.target].jit_offset;
             int32_t disp = (int32_t)target - ((int32_t)f.off + 8);
@@ -1239,4 +1285,18 @@ void cf_bitstream_emit_arm32(void) {
         }
         memcpy(s_b.buf + f.off, &word, 4);
     }
+}
+
+/* ---- Relocation records for the ELF32 ARM object writer -------------------- */
+uint32_t cf_arm32_fixup_count(void) { return s_fix_cnt; }
+
+void cf_arm32_fixup_get(uint32_t index, uint32_t *off, uint32_t *kind, uint32_t *target) {
+    if (index >= s_fix_cnt) return;
+    *off = s_fix[index].off;
+    *kind = s_fix[index].kind;
+    *target = s_fix[index].target;
+}
+
+uint32_t cf_arm32_label_offset(uint32_t label) {
+    return label < MAX_LABELS ? s_all_lbl[label] : 0u;
 }

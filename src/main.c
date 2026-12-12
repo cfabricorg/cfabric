@@ -369,7 +369,7 @@ static bool uses_macho_objects(void) {
 
 static bool native_object_target(void) {
     return g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64 ||
-           g_cf.target_arch == ARCH_X86 ||
+           g_cf.target_arch == ARCH_X86 || g_cf.target_arch == ARCH_ARM32 ||
            (g_cf.target_arch == ARCH_RV64 && !uses_macho_objects());
 }
 
@@ -892,9 +892,22 @@ static int write_x86_object(const char *path) {
     return ok ? 0 : 1;
 }
 
+static int write_arm32_object(const char *path) {
+    FILE *out = fopen(path, "wb");
+    if (!out) {
+        fprintf(stderr, "cfabric: cannot create ARM32 object '%s': %s\n", path, strerror(errno));
+        return 1;
+    }
+    bool ok = cf_elf32_arm_write(out);
+    if (fclose(out) != 0) ok = false;
+    if (!ok) fprintf(stderr, "cfabric: cannot write ARM32 object '%s'\n", path);
+    return ok ? 0 : 1;
+}
+
 static int write_hosted_object(const char *path) {
     int result = g_cf.target_arch == ARCH_ARM64 ? write_arm64_object(path)
                : g_cf.target_arch == ARCH_X86 ? write_x86_object(path)
+               : g_cf.target_arch == ARCH_ARM32 ? write_arm32_object(path)
                : assemble_hosted_object(path);
 #if CF_FRONTEND_VALA
     if (!result && vala_has_header_bridges()) return merge_vala_header_bridges(path);
@@ -2020,6 +2033,9 @@ int main(int argc, char **argv) {
         if (out_path) g_cf.cli_flags |= CLI_GPU_DUMP;
     }
 
+    /* ARM32 defaults to bare-metal from --arch=arm32; -c asks for an object. */
+    if (g_cf.target_arch == ARCH_ARM32 && (g_cf.cli_flags & CLI_HOSTED_OBJ))
+        g_cf.cli_flags &= ~CLI_BARE_METAL;
     bool special_output = gpu_mode || g_cf.target_arch == ARCH_WASM ||
                           (g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL));
 #if CF_FRONTEND_VALA
@@ -2042,9 +2058,13 @@ int main(int argc, char **argv) {
     if (g_cf.target_arch == ARCH_XTENSA && !(g_cf.cli_flags & CLI_BARE_METAL))
         cf_die(0, "Xtensa requires --bare-metal -o <output.elf> (ESP32 image)");
     /* ARM32 is a bare-metal / cross target in this milestone: there is no
-     * in-process A32 JIT on a 64-bit host and no hosted object path yet. */
-    if (g_cf.target_arch == ARCH_ARM32 && !(g_cf.cli_flags & CLI_BARE_METAL))
-        cf_die(0, "ARM32 requires --bare-metal -o <output.elf>");
+     * in-process A32 JIT on a 64-bit host. It can also emit ELF32 objects;
+     * -c wins over the bare-metal default that --arch=arm32 implies. */
+    if (g_cf.target_arch == ARCH_ARM32) {
+        if (g_cf.cli_flags & CLI_HOSTED_OBJ) g_cf.cli_flags &= ~CLI_BARE_METAL;
+        if (!(g_cf.cli_flags & (CLI_BARE_METAL | CLI_HOSTED_OBJ)))
+            cf_die(0, "ARM32 requires --bare-metal -o <output.elf> or -c -o <output.o>");
+    }
     /* IA-32 is available as a bare-metal Multiboot image or (-c) as an
      * ELF32 relocatable object; there is no in-process IA-32 JIT. */
     if (g_cf.target_arch == ARCH_X86 && !cf_linker &&

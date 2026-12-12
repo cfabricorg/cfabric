@@ -1647,6 +1647,25 @@ void     cf_bitstream_emit_68k(void);
 void     cf_bitstream_emit_8086(void);
 void     cf_bitstream_emit_pdp11(void);
 void     cf_bitstream_emit_arm32(void);
+bool     cf_elf32_arm_write(FILE *out);
+/* ARM32 relocation records, consumed by the ELF32 ARM object writer. */
+enum CfArm32Fixup {
+    CF_ARM32_FIX_BRANCH = 0, /* intra-core B/Bcc, resolved by the emitter */
+    CF_ARM32_FIX_CORE_CALL,  /* BL to a core */
+    CF_ARM32_FIX_STR,       /* literal delta to the string pool */
+    CF_ARM32_FIX_GLOB,      /* literal delta to the data arena */
+    CF_ARM32_FIX_CORE_ADDR, /* literal delta to a core's code */
+    CF_ARM32_FIX_LABEL_ADDR,
+    CF_ARM32_FIX_SWITCH_ENTRY,
+    CF_ARM32_FIX_OBJ_STR,    /* MOVW/MOVT pair against .rodata */
+    CF_ARM32_FIX_OBJ_GLOB,   /* MOVW/MOVT pair against a global */
+    CF_ARM32_FIX_OBJ_CORE,   /* MOVW/MOVT pair against a function */
+    CF_ARM32_FIX_OBJ_EXTERN, /* MOVW/MOVT pair against an extern */
+    CF_ARM32_FIX_EXTERN_CALL
+};
+uint32_t cf_arm32_fixup_count(void);
+void     cf_arm32_fixup_get(uint32_t index, uint32_t *off, uint32_t *kind, uint32_t *target);
+uint32_t cf_arm32_label_offset(uint32_t label);
 void     cf_bitstream_emit_wasm(void);
 /* GPU targets: emit PTX, HIP C or Metal Shading Language from the netlist. */
 /* The generated MSL parameter signals a buffer with a 32-bit byte count followed by text. */

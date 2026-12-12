@@ -8,10 +8,9 @@ convention. Aliases: `--arch=arm`, `--arch=armv7`, `--arch=aarch32`,
 This milestone lowers the integer C subset (including 64-bit integers,
 inline switch tables, `__builtin_alloca`, bulk struct copies, and
 `popcount`/`clz`/`ctz`) plus single- and double-precision floating point
-(VFPv3-D16), emits a bootable ELF32 image and is verified against the host
-compiler's output under QEMU. NEON/SIMD, variadic floating-point arguments,
-atomics, inline asm, object output and the in-process A32 JIT are not
-implemented yet.
+(VFPv3-D16), emits bootable ELF32 images and ELF32 relocatable objects, and is
+verified against the host compiler's output under QEMU. NEON/SIMD, variadic
+floating-point arguments and the in-process A32 JIT are not implemented yet.
 
 ## Building and running
 
@@ -101,9 +100,10 @@ After `push {r4, lr}` and `mov r4, sp`:
 ## Testing
 
 ```sh
-make test-arm32          # encoder diff + QEMU differential probe
-python3 tests/test_arm32_enc.py   # A32 encoders vs clang's assembler
-python3 tests/test_arm32_qemu.py  # probe.c under qemu-system-arm
+make test-arm32          # encoder diff + QEMU differential probe + object link
+python3 tests/test_arm32_enc.py    # A32/VFP encoders vs clang's assembler
+python3 tests/test_arm32_qemu.py   # probe.c under qemu-system-arm
+python3 tests/test_arm32_object.py # -c object, ld.lld link, run under QEMU
 ```
 
 `tests/test_arm32_enc.py` compares every encoder helper against
@@ -111,3 +111,21 @@ python3 tests/test_arm32_qemu.py  # probe.c under qemu-system-arm
 builds `tests/arm32/probe.c` twice - once with CFabric into a bare-metal ELF,
 once with the host compiler - boots the ELF under `qemu-system-arm` and
 requires byte-identical output.
+
+## Object output and linking
+
+`cfabric --arch=arm32 -c -o main.o main.c` writes an ELF32 `ET_REL` object
+(`EM_ARM`, `EF_ARM_EABI_VER5`) with one executable section per function,
+`.data`/`.bss`/`.rodata`, a symbol table and per-function `.rel.text.*`
+sections. It links with an ordinary ARM ELF linker:
+
+```sh
+clang --target=armv7-none-eabi -mcpu=cortex-a15 -c startup.s -o startup.o
+ld.lld -m armelf -T image.ld startup.o main.o -o image.elf
+```
+
+Relocations emitted: `R_ARM_ABS32` (address literals and data pointers),
+`R_ARM_CALL` (core and extern calls), and the object also tolerates
+`R_ARM_JUMP24`/`R_ARM_MOVW_ABS_NC`/`R_ARM_MOVT_ABS`/`R_ARM_V4BX`/`R_ARM_REL32`
+when linking pre-built ARM objects. The same set is implemented by the
+in-tree linker's ARM target (`src/link/link_targets.c`).

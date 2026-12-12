@@ -66,9 +66,12 @@ All notable changes to CFabric are recorded here. The format follows
   byte-for-byte with the host compiler's output, covering 64-bit integers,
   dense switch tables, bulk struct copies, `__builtin_alloca`,
   `popcount`/`clz`/`ctz`, and f32/f64 arithmetic, conversions and comparisons.
-  NEON/SIMD, variadic FP arguments, atomics, inline asm, object output and the
-  in-process A32 JIT are not implemented yet, and all locals are spilled to
-  frame slots like the 68000/PDP-11 backends.
+  NEON/SIMD, variadic FP arguments, atomics, inline asm and the in-process
+  A32 JIT are not implemented yet, and all locals are spilled to frame slots
+  like the 68000/PDP-11 backends. `-c` emits an ELF32 `EM_ARM` relocatable
+  object (`src/arch/elf32_arm.c`) with `R_ARM_ABS32` and `R_ARM_CALL`
+  relocations, and the in-tree linker has an ARM target applier; a probe
+  object is linked with `ld.lld` against a startup stub and run under QEMU.
 
 - **Digital PDP-11 target (`--arch=pdp11`)**
   (`src/arch/bitstream_pdp11.c`, `src/arch/pdp11_enc.c`, `src/arch/bm_pdp11.c`,

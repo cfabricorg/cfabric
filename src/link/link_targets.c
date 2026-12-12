@@ -134,9 +134,46 @@ static bool apply_rv64(uint8_t *loc, uint32_t type, uint64_t S, int64_t A, uint6
     }
 }
 
+/* --- ARM (ELF32) ----------------------------------------------------------- */
+static bool apply_arm(uint8_t *loc, uint32_t type, uint64_t S, int64_t A, uint64_t P) {
+    (void)A;
+    switch (type) {
+    case 0:  return true;                                            /* R_ARM_NONE */
+    case 2:  wr32(loc, (uint32_t)(S + (uint64_t)A)); return true;     /* R_ARM_ABS32 */
+    case 3:  wr32(loc, (uint32_t)(S + (uint64_t)A - P)); return true; /* R_ARM_REL32 */
+    case 28: case 29: {                                              /* R_ARM_CALL / JUMP24 */
+        uint32_t insn = rd32(loc);
+        int64_t addend = (int64_t)((int32_t)(insn << 8) >> 6); /* sign-extended imm24 << 2 */
+        int64_t off = (int64_t)S + addend - (int64_t)P;
+        insn = (insn & 0xFF000000u) | (((uint32_t)(off >> 2)) & 0x00FFFFFFu);
+        wr32(loc, insn);
+        return true;
+    }
+    case 43: {                                                      /* R_ARM_MOVW_ABS_NC */
+        uint32_t insn = rd32(loc);
+        uint32_t imm = ((insn >> 4) & 0xF000u) | (insn & 0xFFFu);
+        uint32_t v = (uint32_t)(S + imm);
+        insn = (insn & ~0x000F0FFFu) | ((v & 0xF000u) << 4) | (v & 0xFFFu);
+        wr32(loc, insn);
+        return true;
+    }
+    case 44: {                                                      /* R_ARM_MOVT_ABS */
+        uint32_t insn = rd32(loc);
+        uint32_t imm = (((insn >> 4) & 0xF000u) | (insn & 0xFFFu)) << 16;
+        uint32_t v = (uint32_t)(S + imm);
+        insn = (insn & ~0x000F0FFFu) | (((v >> 16) & 0xF000u) << 4) | ((v >> 16) & 0xFFFu);
+        wr32(loc, insn);
+        return true;
+    }
+    case 40: return true;                                           /* R_ARM_V4BX */
+    default: return false;
+    }
+}
+
 /* --- Target table ---------------------------------------------------------- */
 static const CfLinkTarget s_targets[] = {
     { "i386",            3,   false, apply_x86   },
+    { "arm",             40,  false, apply_arm   },
     { "aarch64",         183, true,  apply_arm64 },
     { "riscv64",         243, true,  apply_rv64  },
 };
