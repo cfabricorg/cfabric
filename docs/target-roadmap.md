@@ -1,0 +1,74 @@
+# QEMU-architecture target roadmap
+
+Goal: extend CFabric's native backends to every architecture family that
+QEMU's system emulator supports, so any QEMU target is also a CFabric output
+target. QEMU 11.1 documents these families:
+
+Arm, AVR, LoongArch, ColdFire/m68k, MIPS (and nanoMIPS), OpenRISC, PowerPC,
+RISC-V, RX, s390x, SPARC32, SPARC64, x86, Xtensa, Hexagon - plus the legacy
+Alpha, CRIS, HPPA, MicroBlaze, Nios2, SH4 and TriCore builds.
+
+## Coverage
+
+| QEMU family | CFabric target | State |
+| :--- | :--- | :--- |
+| Arm | ARM64 (AArch64), **ARM32 (AArch32)** | ARM64 mature; ARM32 experimental (see [`arm32-target.md`](arm32-target.md)) |
+| x86 | x86-64, IA-32, 8086 | mature |
+| RISC-V | RV64 | experimental |
+| ColdFire / m68k | 68000 | experimental |
+| Xtensa | Xtensa LX6/LX7 | experimental |
+| PowerPC | - | not started |
+| MIPS | - | not started |
+| s390x | - | not started |
+| SPARC32 / SPARC64 | - | not started |
+| LoongArch | - | not started |
+| OpenRISC | - | not started |
+| AVR | - | not started |
+| RX | - | not started |
+| Hexagon | - | not started |
+| legacy (Alpha, CRIS, HPPA, MicroBlaze, Nios2, SH4, TriCore) | - | not started |
+
+CFabric also targets non-QEMU ISAs (Z80, 6502, Game Boy SM83, PDP-11, 8086
+real mode) and non-ISA outputs (Verilog HLS, PTX/HIP/MSL).
+
+## ARM32 backlog
+
+Done: A32 integer subset incl. 64-bit integers, switch tables, bulk copies,
+alloca, bit intrinsics, VFP f32/f64; ELF32 object output + ARM linker target;
+Thumb-2 (`--density`) emitter for the integer subset.
+
+Remaining:
+- [ ] Thumb density tuning: positive-offset slot addressing to unlock 16-bit
+      `ldr`/`str` forms, shorter address materialisation. Today T32 is correct
+      but only ~3.5% smaller on the kernel example and larger on wide-int code.
+- [ ] Floating point in Thumb mode (VFP T32 encodings).
+- [ ] NEON / SIMD (currently disabled for the target).
+- [ ] Atomics (LDREX/STREX), inline asm, TLS.
+- [ ] In-process A32 JIT - requires porting CFabric itself to a 32-bit ARM host
+      first (`HOST_ARCH` currently accepts only ARM64/x64/RV64).
+- [ ] Run the ARM32 backend across the wider `tests/programs/` suite.
+
+## Order of work
+
+1. **RISC-V 32** - reuses the RV64 emitter and the ILP32 plumbing; verified
+   with `qemu-system-riscv32 -M virt`.
+2. **PowerPC 32**, then **MIPS32** - exercise big-endian layout and delay
+   slots, two different kinds of ABI complexity.
+3. **MIPS64, PPC64, SPARC32/64, s390x, OpenRISC, LoongArch64**.
+4. **AVR, SH4** and the legacy targets only when a concrete use case appears.
+
+## Adding a target - the checklist
+
+Per ISA, the ARM32 work is the template:
+
+1. `src/ir/cfabric_ir.h`: `ARCH_*` id, data-model predicates (ILP32/ILP64,
+   endianness, wide-int support), emitter declarations.
+2. `src/ir/pnr.c`: register partition (or the spill-all milestone).
+3. `src/ir/codegen.c` + `src/main.c`: dispatch, `--arch` aliases, output gates.
+4. `src/arch/<isa>_enc.[ch]`: encoders, diff-tested against a vendor/LLVM
+   assembler.
+5. `src/arch/bitstream_<isa>.c`: the netlist emitter.
+6. `src/arch/bm_<isa>.c`: image/boot stub for the QEMU machine.
+7. Object writer (`elf*_<isa>.c`) and a linker target applier.
+8. Tests: encoder diff, a bare-metal differential probe under QEMU, and the
+   object link round trip; plus `docs/<isa>-target.md`.

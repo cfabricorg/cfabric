@@ -5,6 +5,9 @@
 convention. Aliases: `--arch=arm`, `--arch=armv7`, `--arch=aarch32`,
 `--target=arm32-bare`.
 
+> Remaining ARM32 work and the wider QEMU-architecture plan are tracked in
+> [`target-roadmap.md`](target-roadmap.md).
+
 This milestone lowers the integer C subset (including 64-bit integers,
 inline switch tables, `__builtin_alloca`, bulk struct copies, and
 `popcount`/`clz`/`ctz`) plus single- and double-precision floating point
