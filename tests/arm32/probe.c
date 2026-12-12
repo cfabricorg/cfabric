@@ -59,6 +59,56 @@ static int classify(int x) {
     }
 }
 
+/* Dense range: the frontend turns this into a jump table. */
+static int dense_switch(int x) {
+    switch (x) {
+    case 0: return 10;
+    case 1: return 11;
+    case 2: return 12;
+    case 3: return 13;
+    case 4: return 14;
+    case 5: return 15;
+    case 6: return 16;
+    case 7: return 17;
+    case 8: return 18;
+    case 9: return 19;
+    default: return -1;
+    }
+}
+
+/* --- bit counting -------------------------------------------------------- */
+static unsigned bits(unsigned v) {
+    return (unsigned)__builtin_popcount(v) * 1000u
+         + (unsigned)__builtin_clz(v) * 10u
+         + (unsigned)__builtin_ctz(v);
+}
+
+/* --- big aggregate copies (OP_MEM_BLOCK) --------------------------------- */
+typedef struct { int v[20]; } Big;
+
+static Big make_big(int seed) {
+    Big b;
+    int i;
+    for (i = 0; i < 20; i++) b.v[i] = seed + i;
+    return b;
+}
+
+static int sum_big(Big b) {
+    int i, s = 0;
+    for (i = 0; i < 20; i++) s += b.v[i];
+    return s;
+}
+
+/* --- alloca -------------------------------------------------------------- */
+static int vla_sum(int n, int step) {
+    int *a = (int *)__builtin_alloca((unsigned)n * sizeof(int));
+    int i;
+    for (i = 0; i < n; i++) a[i] = i * step;
+    int s = 0;
+    for (i = 0; i < n; i++) s += a[i];
+    return s;
+}
+
 /* Six arguments: two go on the stack under AAPCS. */
 static int add6(int a, int b, int c, int d, int e, int f) {
     return a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6;
@@ -94,6 +144,43 @@ static unsigned cmps(int a, int b) {
     return r;
 }
 
+/* --- 64-bit integers ----------------------------------------------------- */
+static void print_u64(unsigned long long v) {
+    print_hex((unsigned)v);
+    print_hex((unsigned)(v >> 32));
+}
+
+static long long add64(long long a, long long b) { return a + b; }
+
+static unsigned long long mul64(unsigned a, unsigned b, unsigned c, unsigned d) {
+    unsigned long long x = ((unsigned long long)a << 32) | b;
+    unsigned long long y = ((unsigned long long)c << 32) | d;
+    return x * y;
+}
+
+static long long mixargs(int a, long long b, int c, long long d, int e, long long f) {
+    return a + b + c + d + e + f;
+}
+
+static void wide_tests(void) {
+    long long a = 0x123456789LL;
+    unsigned long long b = 0xFEDCBA98ULL;
+    int sh = 21;
+    print_u64((unsigned long long)add64(a, (long long)b));
+    print_u64(mul64(0xdeadbeefu, 0xfeedfaceu, 0x12345678u, 0x9abcdef0u));
+    print_u64((unsigned long long)(a / 7));
+    print_u64((unsigned long long)(a % 7));
+    print_u64(b / 12345ULL + b % 12345ULL);
+    print_u64((unsigned long long)(a << 13));
+    print_u64(b >> 13);
+    print_u64((unsigned long long)(a >> 13));
+    print_u64((unsigned long long)(a << sh));
+    print_u64(b >> sh);
+    print_u64((unsigned long long)(a < (long long)b));
+    print_u64((unsigned long long)((unsigned long long)a > b));
+    print_u64((unsigned long long)mixargs(1, 2, 3, 4, 5, 6));
+}
+
 int main(void) {
     print_hex(arith(0x1234u, 0x5678u));
     print_hex(arith(0xFFFF0000u, 0x0000FFFFu));
@@ -105,6 +192,11 @@ int main(void) {
     print_int(fib(10));
     print_int(classify(0) + classify(2) + classify(5) + classify(9) + classify(4));
     print_int(add6(1, 2, 3, 4, 5, 6));
+    print_int(dense_switch(3) + dense_switch(8) + dense_switch(42));
+    print_hex(bits(0x00000001u) ^ bits(0x80000000u) ^ bits(0x00F00F00u));
+    print_int(sum_big(make_big(5)));
+    print_int(vla_sum(7, 3));
+    wide_tests();
     print_int(mem_ops());
     print_hex(cmps(3, 5));
     print_hex(cmps(5, 3));

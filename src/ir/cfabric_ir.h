@@ -1131,7 +1131,8 @@ static inline bool cf_target_ilp32(void) {
 /* 64-bit integers on a 32-bit target: a value is the address of an 8-byte
  * little-endian object, lowered into machine-word IR on the two halves. */
 static inline bool ty_is_wide_int(CType t) {
-    return g_cf.target_arch == ARCH_X86 && t.ptr_depth == 0 && !t.is_array &&
+    return (g_cf.target_arch == ARCH_X86 || g_cf.target_arch == ARCH_ARM32) &&
+           t.ptr_depth == 0 && !t.is_array &&
            (t.base == TY_I64 || t.base == TY_U64);
 }
 
@@ -1196,7 +1197,7 @@ static inline bool cf_bulk_mem_ok(void) {
     if (g_cf.cli_flags & (CLI_VERILOG | CLI_GPU_RUN | CLI_GPU_DUMP))
         return false;
     return g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64 ||
-           g_cf.target_arch == ARCH_RV64;
+           g_cf.target_arch == ARCH_RV64 || g_cf.target_arch == ARCH_ARM32;
 }
 
 static inline bool cf_jit_preinit_scalars(void) {

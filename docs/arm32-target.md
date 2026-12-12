@@ -6,10 +6,11 @@ convention. Aliases: `--arch=arm`, `--arch=armv7`, `--arch=aarch32`,
 `--target=arm32-bare`.
 
 This is the first milestone of the ARM32 backend: it lowers the integer C
-subset, emits a bootable ELF32 image and is verified against the host
-compiler's output under QEMU. Floating point (VFP), SIMD (NEON), atomics,
-inline asm, 64-bit integers, object output and the in-process A32 JIT are
-not implemented yet.
+subset (including 64-bit integers, inline switch tables, `__builtin_alloca`,
+bulk struct copies, and `popcount`/`clz`/`ctz`), emits a bootable ELF32 image
+and is verified against the host compiler's output under QEMU. Floating point
+(VFP), SIMD (NEON), atomics, inline asm, object output and the in-process A32
+JIT are not implemented yet.
 
 ## Building and running
 
@@ -73,10 +74,20 @@ After `push {r4, lr}` and `mov r4, sp`:
   independent of the load address, so the image is position independent.
 - **Division:** hardware `SDIV`/`UDIV` (ARMv7-A with the integer divide
   extension, as on `cortex-a15`); remainders are `a - (a / b) * b`.
+- **64-bit integers:** the frontend represents a `long long` as the address of
+  an 8-byte object and lowers arithmetic into 32-bit limb operations. The
+  backend follows AAPCS32 for wide arguments (an even-aligned `r0:r1`/`r2:r3`
+  pair, else an 8-byte-aligned stack slot) and returns them in `r0:r1`; a wide
+  call result is written into the destination object and its address becomes
+  the call wire's value.
 - **Branches:** `B`/`Bcc` with a 24-bit signed offset (±32 MB), patched after
   each core is emitted.
 - **Calls:** `BL` for direct calls, `BLX` for indirect calls, with argument
   staging in registers + stack.
+- **Bulk copies:** `OP_MEM_BLOCK` lowers to a byte loop (`ldrb`/`strb` with
+  post-increment addressing).
+- **Dense `switch`:** a PC-relative jump table (`add r1, pc, r0, lsl #2;
+  ldr r1, [r1, #8]; add pc, pc, r1`) whose entries are patched per core.
 - **Register allocation:** the first milestone spills every local to a frame
   slot (the same simple model as the 68000 and PDP-11 backends). A real
   register allocation is a later step.

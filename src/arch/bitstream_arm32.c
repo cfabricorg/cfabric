@@ -23,6 +23,7 @@
 typedef struct {
     uint32_t off;
     uint32_t target;
+    uint32_t extra;
     uint8_t  kind;
 } Arm32Fixup;
 
@@ -31,20 +32,32 @@ enum {
     AFIX_CORE_CALL,    /* BL to a core; target is a core id */
     AFIX_STR,          /* literal holds a delta to the string pool */
     AFIX_GLOB,         /* literal holds a delta to the global data arena */
-    AFIX_CORE_ADDR     /* literal holds a delta to a core's code */
+    AFIX_CORE_ADDR,    /* literal holds a delta to a core's code */
+    AFIX_LABEL_ADDR,   /* literal holds a delta to a code label (per core) */
+    AFIX_SWITCH_ENTRY  /* jump-table word: label - extra (table base) */
 };
+
+typedef struct {
+    uint16_t slot;
+    uint8_t  wide;   /* 64-bit integer: two machine words */
+} Arm32Arg;
 
 static Arm32Buf  s_b;
 static uint32_t  s_lbl[MAX_LABELS];
 static Arm32Fixup s_fix[MAX_FIXUPS];
 static uint32_t  s_fix_cnt;
-static uint32_t  s_args[MAX_CALL_ARGS];
+static Arm32Arg  s_args[MAX_CALL_ARGS];
 static uint32_t  s_argc;
 static uint32_t  s_frame_bytes;
 
 static void add_fixup(uint8_t kind, uint32_t off, uint32_t target) {
     if (s_fix_cnt >= MAX_FIXUPS) cf_die(0, "ARM32 fixup table overflow");
-    s_fix[s_fix_cnt++] = (Arm32Fixup){off, target, kind};
+    s_fix[s_fix_cnt++] = (Arm32Fixup){off, target, 0, kind};
+}
+
+static void add_fixup_extra(uint8_t kind, uint32_t off, uint32_t target, uint32_t extra) {
+    if (s_fix_cnt >= MAX_FIXUPS) cf_die(0, "ARM32 fixup table overflow");
+    s_fix[s_fix_cnt++] = (Arm32Fixup){off, target, extra, kind};
 }
 
 static int32_t slot_disp(uint16_t slot) {
@@ -130,6 +143,14 @@ static void emit_pc_addr(uint8_t kind, uint32_t target) {
     arm32_emit(&s_b, 0);
 }
 
+/* Conditional branch to an already-known code offset. */
+static void bcond_to(uint8_t cc, uint32_t target) {
+    int32_t disp = (int32_t)target - ((int32_t)s_b.off + 8);
+    uint32_t w = ((uint32_t)cc << 28) | 0x0A000000u |
+                 (((uint32_t)disp >> 2) & 0x00FFFFFFu);
+    arm32_emit(&s_b, w);
+}
+
 static void emit_mem_addr(const IPCore *core, const Node *n) {
     load_slot(ARM_R0, expr_slot(core, n->in0));
     if (n->in1 != 0xffffu) {
@@ -155,21 +176,91 @@ static void emit_epilogue(void) {
 
 static uint32_t flush_args(void) {
     uint32_t argc = s_argc;
-    uint32_t nstack = argc > 4u ? argc - 4u : 0u;
-    uint32_t pad = (nstack & 1u) ? 1u : 0u;
-    if (nstack + pad > 0u) emit_add_imm(ARM_SP, ARM_SP, -(int32_t)((nstack + pad) * 4u));
-    /* Stack arguments in reverse so argument 4 ends up at the lowest address. */
-    for (int32_t k = (int32_t)argc - 1; k >= 4; k--) {
-        load_slot(ARM_R1, (uint16_t)s_args[k]);
-        arm32_str_imm(&s_b, ARM_R1, ARM_SP, (int32_t)((uint32_t)(k - 4) * 4u));
+    uint8_t  to_stack[MAX_CALL_ARGS];
+    uint8_t  regno[MAX_CALL_ARGS];
+    uint32_t stkoff[MAX_CALL_ARGS];
+    uint32_t reg = 0, stack_off = 0;
+
+    /* Place arguments in order: 64-bit integers take an even-aligned register
+     * pair or an 8-byte-aligned stack slot; once one argument spills, AAPCS32
+     * sends every later argument to the stack too. */
+    for (uint32_t k = 0; k < argc; k++) {
+        uint32_t need = s_args[k].wide ? 2u : 1u;
+        if (s_args[k].wide && (reg & 1u)) reg++;
+        if (reg + need <= 4u) {
+            to_stack[k] = 0;
+            regno[k] = (uint8_t)reg;
+            reg += need;
+        } else {
+            reg = 4;
+            to_stack[k] = 1;
+            if (s_args[k].wide && (stack_off & 4u)) stack_off += 4u;
+            stkoff[k] = stack_off;
+            stack_off += need * 4u;
+        }
     }
-    /* Register arguments last, high to low, so r0 ends up loaded last. */
-    uint32_t nreg = argc < 4u ? argc : 4u;
-    for (int32_t k = (int32_t)nreg - 1; k >= 0; k--) {
-        load_slot((uint8_t)k, (uint16_t)s_args[k]);
+    uint32_t total = (stack_off + 7u) & ~7u;
+    if (total > 0u) emit_add_imm(ARM_SP, ARM_SP, -(int32_t)total);
+
+    for (uint32_t k = 0; k < argc; k++) {
+        if (!to_stack[k]) continue;
+        load_slot(ARM_R1, s_args[k].slot);
+        if (s_args[k].wide) {
+            arm32_ldr_imm(&s_b, ARM_R2, ARM_R1, 4);
+            arm32_str_imm(&s_b, ARM_R2, ARM_SP, (int32_t)stkoff[k] + 4);
+            arm32_ldr_imm(&s_b, ARM_R2, ARM_R1, 0);
+            arm32_str_imm(&s_b, ARM_R2, ARM_SP, (int32_t)stkoff[k]);
+        } else {
+            arm32_str_imm(&s_b, ARM_R1, ARM_SP, (int32_t)stkoff[k]);
+        }
+    }
+    for (uint32_t k = 0; k < argc; k++) {
+        if (to_stack[k]) continue;
+        if (s_args[k].wide) {
+            load_slot((uint8_t)regno[k], s_args[k].slot);
+            arm32_ldr_imm(&s_b, (uint8_t)(regno[k] + 1u), (uint8_t)regno[k], 4);
+            arm32_ldr_imm(&s_b, (uint8_t)regno[k], (uint8_t)regno[k], 0);
+        } else {
+            load_slot((uint8_t)regno[k], s_args[k].slot);
+        }
     }
     s_argc = 0;
-    return (nstack + pad) * 4u;
+    return total;
+}
+
+/* Store a call result.  A 64-bit integer result arrives in r0:r1 and is
+ * written into the destination object whose address is in `handle`. */
+static void store_call_result(const IPCore *core, const Node *n, uint16_t dst) {
+    if (n->in2 != 0xffffu && n->in2 != WIRE_NONE) {
+        /* 64-bit integer result in r0:r1, written into the destination object.
+         * The call wire's own value is that object's address (the handle), so
+         * later uses of the call result as a wide value read from dst. */
+        load_slot(ARM_R2, expr_slot(core, n->in2));
+        arm32_str_imm(&s_b, ARM_R0, ARM_R2, 0);
+        arm32_str_imm(&s_b, ARM_R1, ARM_R2, 4);
+        store_slot(dst, ARM_R2);
+        return;
+    }
+    store_slot(dst, ARM_R0);
+}
+
+/* r4-relative 32-bit load/store with a scratch fallback for large offsets. */
+static void load_at(uint8_t rd, int32_t off) {
+    if (off >= -4095 && off <= 4095) {
+        arm32_ldr_imm(&s_b, rd, ARM_R4, off);
+    } else {
+        emit_mov32(ARM_R12, (uint32_t)off);
+        arm32_ldr_reg(&s_b, rd, ARM_R4, ARM_R12, 0);
+    }
+}
+
+static void store_at(uint8_t rd, int32_t off) {
+    if (off >= -4095 && off <= 4095) {
+        arm32_str_imm(&s_b, rd, ARM_R4, off);
+    } else {
+        emit_mov32(ARM_R12, (uint32_t)off);
+        arm32_str_reg(&s_b, rd, ARM_R4, ARM_R12, 0);
+    }
 }
 
 /* ---- per-core emission ---------------------------------------------------- */
@@ -199,14 +290,44 @@ static void emit_core(IPCore *core) {
     arm32_mov_reg(&s_b, ARM_R4, ARM_SP);
     emit_add_imm(ARM_SP, ARM_SP, -(int32_t)s_frame_bytes);
 
-    /* Parameters: r0-r3 first, then the caller's stack. Storing the register
-     * parameters before touching r0 keeps every incoming value intact. */
-    for (uint16_t p = 0; p < core->num_params && p < 4u; p++) {
-        store_slot(core->slots[p].spill_idx, (uint8_t)p);
-    }
-    for (uint16_t p = 4; p < core->num_params; p++) {
-        arm32_ldr_imm(&s_b, ARM_R0, ARM_R4, (int32_t)(8u + 4u * (uint32_t)(p - 4u)));
-        store_slot(core->slots[p].spill_idx, ARM_R0);
+    /* Parameters follow AAPCS32: r0-r3 (64-bit values take an even-aligned
+     * pair), then the caller's stack. 64-bit parameters live in a local
+     * memory object; their handle is what the frontend uses. */
+    {
+        uint32_t reg = 0, stack_off = 0;
+        for (uint16_t p = 0; p < core->num_params; p++) {
+            CType pty = g_cf.param_types[core->param_offset + p];
+            bool wide = ty_is_wide_int(pty);
+            uint32_t need = wide ? 2u : 1u;
+            if (wide && (reg & 1u)) reg++;
+            if (reg + need <= 4u) {
+                if (wide) {
+                    int32_t off = g_cf.body_params[core->body_param_offset + p].quad_offset -
+                                  (int32_t)s_frame_bytes;
+                    store_at((uint8_t)reg, off);
+                    store_at((uint8_t)(reg + 1u), off + 4);
+                } else {
+                    store_slot(core->slots[p].spill_idx, (uint8_t)reg);
+                }
+                reg += need;
+            } else {
+                reg = 4;
+                if (wide) {
+                    if (stack_off & 4u) stack_off += 4u;
+                    int32_t off = g_cf.body_params[core->body_param_offset + p].quad_offset -
+                                  (int32_t)s_frame_bytes;
+                    load_at(ARM_R0, (int32_t)(8u + stack_off));
+                    load_at(ARM_R1, (int32_t)(12u + stack_off));
+                    store_at(ARM_R0, off);
+                    store_at(ARM_R1, off + 4);
+                    stack_off += 8;
+                } else {
+                    load_at(ARM_R0, (int32_t)(8u + stack_off));
+                    store_slot(core->slots[p].spill_idx, ARM_R0);
+                    stack_off += 4;
+                }
+            }
+        }
     }
 
     for (uint32_t i = core->start_node; i < core->end_node; i++) {
@@ -425,6 +546,56 @@ static void emit_core(IPCore *core) {
             arm32_umull(&s_b, ARM_R0, ARM_R2, ARM_R0, ARM_R1);
             store_slot(dst, ARM_R2);
             break;
+        case OP_POPCNT:
+            /* SWAR population count over 32 bits. */
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_MOV, false, 0, ARM_R1, ARM_R0,
+                         ARM_SH_LSR, 1);
+            emit_mov32(ARM_R2, 0x55555555u);
+            arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_AND, false, ARM_R1, ARM_R1, ARM_R2,
+                         ARM_SH_LSL, 0);
+            arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_SUB, false, ARM_R0, ARM_R0, ARM_R1,
+                         ARM_SH_LSL, 0);
+            arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_MOV, false, 0, ARM_R1, ARM_R0,
+                         ARM_SH_LSR, 2);
+            emit_mov32(ARM_R2, 0x33333333u);
+            arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_AND, false, ARM_R1, ARM_R1, ARM_R2,
+                         ARM_SH_LSL, 0);
+            arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_AND, false, ARM_R0, ARM_R0, ARM_R2,
+                         ARM_SH_LSL, 0);
+            arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_ADD, false, ARM_R0, ARM_R0, ARM_R1,
+                         ARM_SH_LSL, 0);
+            arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_MOV, false, 0, ARM_R1, ARM_R0,
+                         ARM_SH_LSR, 4);
+            arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_ADD, false, ARM_R0, ARM_R0, ARM_R1,
+                         ARM_SH_LSL, 0);
+            emit_mov32(ARM_R2, 0x0F0F0F0Fu);
+            arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_AND, false, ARM_R0, ARM_R0, ARM_R2,
+                         ARM_SH_LSL, 0);
+            emit_mov32(ARM_R2, 0x01010101u);
+            arm32_mul(&s_b, ARM_R0, ARM_R0, ARM_R2);
+            arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_MOV, false, 0, ARM_R0, ARM_R0,
+                         ARM_SH_LSR, 24);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_CTZ:
+            /* IR contract is the 64-bit trailing-zero count: ctz32 for a
+             * non-zero 32-bit value, 64 for zero. */
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            arm32_rbit(&s_b, ARM_R1, ARM_R0);
+            arm32_clz(&s_b, ARM_R0, ARM_R1);
+            arm32_cmp_imm(&s_b, ARM_R1, 0);
+            arm32_dp_imm(&s_b, ARM_CC_EQ, ARM_OP_MOV, false, 0, ARM_R0, 64);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_CLZ:
+            /* IR contract is the 64-bit leading-zero count: on a 32-bit word
+             * that is clz32 + 32 (64 when the value is zero). */
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            arm32_clz(&s_b, ARM_R0, ARM_R0);
+            arm32_dp_imm(&s_b, ARM_CC_AL, ARM_OP_ADD, false, ARM_R0, ARM_R0, 32);
+            store_slot(dst, ARM_R0);
+            break;
         case OP_CMP:
             load_slot(ARM_R0, expr_slot(core, n->in0));
             load_slot(ARM_R1, expr_slot(core, n->in1));
@@ -475,6 +646,18 @@ static void emit_core(IPCore *core) {
             emit_add_imm(ARM_R0, ARM_R4, (int32_t)n->imm - (int32_t)s_frame_bytes);
             store_slot(dst, ARM_R0);
             break;
+        case OP_ALLOCA:
+            /* The size is a 64-bit value; on ARM32 that is a handle to an
+             * 8-byte object, so read its low word. */
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            arm32_ldr_imm(&s_b, ARM_R0, ARM_R0, 0);
+            arm32_dp_imm(&s_b, ARM_CC_AL, ARM_OP_ADD, false, ARM_R0, ARM_R0, 7);
+            arm32_dp_imm(&s_b, ARM_CC_AL, ARM_OP_BIC, false, ARM_R0, ARM_R0, 7);
+            arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_SUB, false, ARM_SP, ARM_SP, ARM_R0,
+                         ARM_SH_LSL, 0);
+            arm32_mov_reg(&s_b, ARM_R0, ARM_SP);
+            store_slot(dst, ARM_R0);
+            break;
         case OP_STR_ADDR:
             emit_pc_addr(AFIX_STR, (uint32_t)n->imm);
             store_slot(dst, ARM_R0);
@@ -520,6 +703,23 @@ static void emit_core(IPCore *core) {
             }
             break;
         }
+        case OP_MEM_BLOCK:
+            if (n->imm == 0) break;
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            if (n->in1 != 0xffffu) load_slot(ARM_R1, expr_slot(core, n->in1));
+            emit_mov32(ARM_R2, (uint32_t)n->imm);
+            {
+                uint32_t loop = s_b.off;
+                if (n->in1 != 0xffffu) {
+                    arm32_emit(&s_b, 0xE4D13001u); /* ldrb r3, [r1], #1 */
+                } else {
+                    arm32_mov_imm(&s_b, ARM_R3, 0);
+                }
+                arm32_emit(&s_b, 0xE4C03001u);     /* strb r3, [r0], #1 */
+                arm32_dp_imm(&s_b, ARM_CC_AL, ARM_OP_SUB, true, ARM_R2, ARM_R2, 1);
+                bcond_to(ARM_CC_NE, loop);
+            }
+            break;
         case OP_PEEK8:
         case OP_PEEK32: {
             load_slot(ARM_R0, expr_slot(core, n->in0));
@@ -537,7 +737,11 @@ static void emit_core(IPCore *core) {
             break;
         }
         case OP_ARG:
-            if (s_argc < MAX_CALL_ARGS) s_args[s_argc++] = expr_slot(core, n->in0);
+            if (n->flags & FLAG_FLOAT)
+                cf_die(0, "ARM32: floating-point arguments are not supported yet");
+            if (s_argc < MAX_CALL_ARGS)
+                s_args[s_argc++] = (Arm32Arg){ expr_slot(core, n->in0),
+                                               (uint8_t)(n->imm == 8) };
             break;
         case OP_CORE_CALL:
         case OP_CORE_TAIL: {
@@ -548,7 +752,7 @@ static void emit_core(IPCore *core) {
             if (n->op == OP_CORE_TAIL) {
                 emit_epilogue();
             } else {
-                store_slot(dst, ARM_R0);
+                store_call_result(core, n, dst);
             }
             break;
         }
@@ -557,7 +761,7 @@ static void emit_core(IPCore *core) {
             uint32_t arg_stk = flush_args();
             arm32_blx(&s_b, ARM_R12);
             if (arg_stk > 0u) emit_add_imm(ARM_SP, ARM_SP, (int32_t)arg_stk);
-            store_slot(dst, ARM_R0);
+            store_call_result(core, n, dst);
             break;
         }
         case OP_EXTERN_CALL: {
@@ -579,13 +783,45 @@ static void emit_core(IPCore *core) {
                 cf_die(0, "ARM32: extern call '%s' is not available in --bare-metal mode", fn);
             }
             if (arg_stk > 0u) emit_add_imm(ARM_SP, ARM_SP, (int32_t)arg_stk);
-            store_slot(dst, ARM_R0);
+            store_call_result(core, n, dst);
             break;
         }
         case OP_JMP:
             add_fixup(AFIX_BRANCH, s_b.off, (uint32_t)n->imm);
             arm32_b(&s_b, 0);
             break;
+        case OP_JMP_IND:
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            arm32_bx(&s_b, ARM_R0);
+            break;
+        case OP_LABEL_ADDR:
+            emit_pc_addr(AFIX_LABEL_ADDR, (uint32_t)n->imm);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_SWITCH_TBL: {
+            uint32_t tid = (uint32_t)n->imm;
+            uint32_t cnt = g_cf.switch_tables[tid].count;
+            uint32_t def = g_cf.switch_tables[tid].default_lbl;
+            int64_t  min_v = g_cf.switch_tables[tid].min_val;
+            uint32_t entry_off = g_cf.switch_tables[tid].entry_offset;
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            if (min_v != 0) emit_add_imm(ARM_R0, ARM_R0, (int32_t)(0 - min_v));
+            arm32_cmp_imm(&s_b, ARM_R0, cnt);
+            add_fixup(AFIX_BRANCH, s_b.off, def);
+            arm32_bcond(&s_b, ARM_CC_CS, 0);          /* bhs default */
+            arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_ADD, false, ARM_PC, ARM_R1, ARM_R0,
+                         ARM_SH_LSL, 2);              /* add r1, pc, r0, lsl #2 */
+            arm32_ldr_imm(&s_b, ARM_R1, ARM_R1, 8);   /* ldr r1, [r1, #8] */
+            arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_ADD, false, ARM_PC, ARM_PC, ARM_R1,
+                         ARM_SH_LSL, 0);              /* add pc, pc, r1 */
+            arm32_emit(&s_b, 0);                      /* pad */
+            for (uint32_t k = 0; k < cnt; k++) {
+                add_fixup_extra(AFIX_SWITCH_ENTRY, s_b.off,
+                                g_cf.switch_labels[entry_off + k], s_b.off);
+                arm32_emit(&s_b, 0);
+            }
+            break;
+        }
         case OP_BRZ:
         case OP_BRNZ:
             load_slot(ARM_R0, expr_slot(core, n->in0));
@@ -607,8 +843,18 @@ static void emit_core(IPCore *core) {
             arm32_bcond(&s_b, map_cc(n->aux), 0);
             break;
         case OP_RET:
-            if (n->in0 != 0xffffu) load_slot(ARM_R0, expr_slot(core, n->in0));
-            else arm32_mov_imm(&s_b, ARM_R0, 0);
+            if (n->in0 != 0xffffu) {
+                if (n->imm == 8) {
+                    /* 64-bit integer result in r0:r1. */
+                    load_slot(ARM_R0, expr_slot(core, n->in0));
+                    arm32_ldr_imm(&s_b, ARM_R1, ARM_R0, 4);
+                    arm32_ldr_imm(&s_b, ARM_R0, ARM_R0, 0);
+                } else {
+                    load_slot(ARM_R0, expr_slot(core, n->in0));
+                }
+            } else {
+                arm32_mov_imm(&s_b, ARM_R0, 0);
+            }
             emit_epilogue();
             break;
         case OP_WFI:
@@ -625,17 +871,26 @@ static void emit_core(IPCore *core) {
         }
     }
 
-    /* Resolve intra-core branches now that this core's labels are known. */
+    /* Resolve intra-core branches, label addresses and switch tables now that
+     * this core's labels are known. */
     for (uint32_t fi = core_fix_start; fi < s_fix_cnt; fi++) {
-        if (s_fix[fi].kind != AFIX_BRANCH) continue;
-        uint32_t target = s_lbl[s_fix[fi].target];
-        int32_t disp = (int32_t)target - ((int32_t)s_fix[fi].off + 8);
-        if (disp < -(1 << 25) || disp > (1 << 25))
-            cf_die(0, "ARM32: branch displacement out of range (%d)", disp);
         uint32_t word = 0;
-        memcpy(&word, s_b.buf + s_fix[fi].off, 4);
-        word = (word & 0xFF000000u) | (((uint32_t)disp >> 2) & 0x00FFFFFFu);
-        memcpy(s_b.buf + s_fix[fi].off, &word, 4);
+        Arm32Fixup f = s_fix[fi];
+        if (f.kind == AFIX_BRANCH) {
+            uint32_t target = s_lbl[f.target];
+            int32_t disp = (int32_t)target - ((int32_t)f.off + 8);
+            if (disp < -(1 << 25) || disp > (1 << 25))
+                cf_die(0, "ARM32: branch displacement out of range (%d)", disp);
+            memcpy(&word, s_b.buf + f.off, 4);
+            word = (word & 0xFF000000u) | (((uint32_t)disp >> 2) & 0x00FFFFFFu);
+            memcpy(s_b.buf + f.off, &word, 4);
+        } else if (f.kind == AFIX_LABEL_ADDR) {
+            word = s_lbl[f.target] - f.off;
+            memcpy(s_b.buf + f.off, &word, 4);
+        } else if (f.kind == AFIX_SWITCH_ENTRY) {
+            word = s_lbl[f.target] - f.extra;
+            memcpy(s_b.buf + f.off, &word, 4);
+        }
     }
 }
 
@@ -658,7 +913,8 @@ void cf_bitstream_emit_arm32(void) {
     for (uint32_t fi = 0; fi < s_fix_cnt; fi++) {
         Arm32Fixup f = s_fix[fi];
         uint32_t word = 0;
-        if (f.kind == AFIX_BRANCH) continue;
+        if (f.kind == AFIX_BRANCH || f.kind == AFIX_LABEL_ADDR ||
+            f.kind == AFIX_SWITCH_ENTRY) continue;
         if (f.kind == AFIX_CORE_CALL) {
             uint32_t target = g_cf.cores[f.target].jit_offset;
             int32_t disp = (int32_t)target - ((int32_t)f.off + 8);

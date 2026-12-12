@@ -59,11 +59,13 @@ All notable changes to CFabric are recorded here. The format follows
   with the rest on the stack, hardware `SDIV`/`UDIV` on divide-capable cores,
   `MOVW`/`MOVT` for 32-bit constants, and position-independent inline literals
   for string/global/core addresses. The A32 encoders are diff-tested against
-  clang's ARM assembler (46/46) and a 14-line probe is executed under
+  clang's ARM assembler (46/46) and a 44-line probe is executed under
   `qemu-system-arm` and compared byte-for-byte with the host compiler's
-  output. This first milestone supports the integer subset only (no VFP/NEON,
-  atomics, inline asm, 64-bit integers, object output or in-process A32 JIT),
-  and spills all locals to frame slots like the 68000/PDP-11 backends.
+  output, covering 64-bit integers, dense switch tables, bulk struct copies,
+  `__builtin_alloca`, and `popcount`/`clz`/`ctz`. This milestone supports the
+  integer subset only (no VFP/NEON, atomics, inline asm, object output or
+  in-process A32 JIT), and spills all locals to frame slots like the
+  68000/PDP-11 backends.
 
 - **Digital PDP-11 target (`--arch=pdp11`)**
   (`src/arch/bitstream_pdp11.c`, `src/arch/pdp11_enc.c`, `src/arch/bm_pdp11.c`,
