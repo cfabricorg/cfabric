@@ -72,9 +72,11 @@ static uint32_t emit_boot_stub(uint8_t *buf, uint32_t cap,
     /* Zero the global data arena. */
     if (data_used > 0u) {
         uint32_t dsz = (data_used + 3u) & ~3u;
-        uint32_t end = data_base + dsz;
-        emit_insn(buf, &p, i_d(15, 3, 0, (int32_t)(data_base >> 16)));
-        emit_insn(buf, &p, i_d(24, 3, 3, (int32_t)(data_base & 0xFFFFu)));
+        /* data_base is relative to the image start: make it absolute. */
+        uint32_t dstart = BM_PPC32_BASE + data_base;
+        uint32_t end = dstart + dsz;
+        emit_insn(buf, &p, i_d(15, 3, 0, (int32_t)(dstart >> 16)));
+        emit_insn(buf, &p, i_d(24, 3, 3, (int32_t)(dstart & 0xFFFFu)));
         emit_insn(buf, &p, i_d(15, 4, 0, (int32_t)(end >> 16)));
         emit_insn(buf, &p, i_d(24, 4, 4, (int32_t)(end & 0xFFFFu)));
         emit_insn(buf, &p, i_d(14, 0, 0, 0));                       /* li r0, 0 */
