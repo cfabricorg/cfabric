@@ -116,6 +116,18 @@ static size_t arch_suffix(CfStr stem, int *arch) {
     return 0;
 }
 
+bool v_is_test_file(const char *path) {
+    if (!path || !suffix(path, ".v")) return false;
+    const char *name = strrchr(path, '/');
+    CfStr stem = source_stem(name ? name + 1 : path);
+    int arch;
+    size_t tail = arch_suffix(stem, &arch);
+    if (tail && stem.ptr[stem.len - tail] == '.') stem.len -= tail;
+    static const char test[] = "_test";
+    return stem.len >= sizeof(test) - 1 &&
+           !memcmp(stem.ptr + stem.len - (sizeof(test) - 1), test, sizeof(test) - 1);
+}
+
 static int source_rank(const char *path, CfStr *family) {
     *family = source_stem(path);
     int arch;

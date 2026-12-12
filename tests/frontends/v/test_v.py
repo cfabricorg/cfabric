@@ -174,6 +174,16 @@ fn main() {
         run(CFABRIC, "-o", exe, assertions)
         assert run(exe).stdout == ""
 
+        host_arch = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"
+        for suffix in ("c", host_arch):
+            qualified_test = directory / f"qualified_test.{suffix}.v"
+            qualified_test.write_text("""
+fn testsuite_begin() { println('begin') }
+fn test_body() { println('body') }
+fn testsuite_end() { println('end') }
+""")
+            assert run(CFABRIC, qualified_test).stdout == "begin\nbody\nend\n"
+
         target = directory / "target.v"
         target.write_text("""
 fn main() {

@@ -10840,12 +10840,6 @@ static void lower_function(VParser *p, uint32_t id) {
     addressed_names.count = 0;
 }
 
-static bool is_test_file(const char *path) {
-    static const char suffix[] = "_test.v";
-    size_t len = path ? strlen(path) : 0;
-    return len >= sizeof(suffix) - 1 && strcmp(path + len - (sizeof(suffix) - 1), suffix) == 0;
-}
-
 static void test_call(VParser *p, int id) {
     const VFunction *function = &functions[id];
     VType type = function->result;
@@ -10966,7 +10960,7 @@ void v_compile_pipeline(const char *source, const char *path) {
     link_artifacts.count = 0;
     for (size_t i = 0; i < source_cflags.count; i++) free(source_cflags.data[i]);
     source_cflags.count = 0;
-    VParser p = {.program = &program, .tests = is_test_file(path), .startup_core = -1, .exit_core = -1,
+    VParser p = {.program = &program, .tests = v_is_test_file(path), .startup_core = -1, .exit_core = -1,
                  .failure_core = -1,
                  .arguments_offset = UINT32_MAX, .allocations_offset = UINT32_MAX, .strings_offset = UINT32_MAX,
                  .exit_callbacks_offset = UINT32_MAX, .workers_offset = UINT32_MAX};

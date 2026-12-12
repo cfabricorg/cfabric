@@ -780,16 +780,25 @@ builds that request whole-program function collection still use the
 existing IR limit. Standalone ARM64 and x86-64 object emission grows its code
 buffer to fit larger applications such as VTK Desktop.
 
-Run the selected upstream fixtures from a V source checkout.
+Run the upstream language tests from a V source checkout.
 
 ```sh
-python3 tests/frontends/v/test_v.py --vroot /path/to/v
+make test-v-upstream VROOT=/path/to/v
 ```
 
-The test runner executes the files listed in `tests/frontends/v/test_v.py` directly
-from `vlib/v/tests`. Running the full suite will require broader language
-and library support, module resolution, and support for the upstream test
-tools. [V test suite guide](https://github.com/vlang/v/blob/master/TESTS.md)
+The runner discovers test files under `vlib/v/tests` and runs each eligible
+file through CFabric using that checkout's vlib. It reports tests for other
+platforms, unsupported suffixes, and unsupported `// vtest` directives as skips.
+Tests marked for retry run once. The target finishes the suite and exits with
+an error if any file fails or times out. Set `V_TEST_TIMEOUT` to change the
+15-second per-file timeout or `V_TEST_REPORT` to change the report path
+(`build/v-upstream.jsonl` by default).
+
+`make test-v` runs the CFabric regression suite. To add the curated upstream
+fixtures and compare their output, run
+`python3 tests/frontends/v/test_v.py --vroot /path/to/v`. Upstream's broader
+suite also covers vlib, compiler diagnostics, and tooling.
+[V test suite guide](https://github.com/vlang/v/blob/master/TESTS.md)
 
 ## Next milestones
 

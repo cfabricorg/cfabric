@@ -115,7 +115,7 @@ else
     LIB_LDFLAGS    := -shared -Wl,-Bsymbolic -Wl,--no-as-needed -ldl -lm
 endif
 
-.PHONY: all lib x64 clean test test-gpu test-par test-portable test-vala test-v test-ts test-tforth test-checked check asan size fuzz install uninstall \
+.PHONY: all lib x64 clean test test-gpu test-par test-portable test-vala test-v test-v-upstream test-ts test-tforth test-checked check asan size fuzz install uninstall \
         bench-gpu-objects \
         test-xtensa-enc test-xtensa-qemu test-rv64-enc test-oracles density-report \
         test-pdp11 test-pdp11-enc test-pdp11-emu test-pdp11-sav test-pdp11-simh \
@@ -526,6 +526,14 @@ test-vala: all
 
 test-v: all
 	python3 tests/frontends/v/test_v.py
+
+V_TEST_TIMEOUT ?= 15
+V_TEST_REPORT ?= build/v-upstream.jsonl
+test-v-upstream: $(TARGET)
+	$(if $(filter v,$(FRONTENDS)),,$(error test-v-upstream requires the V frontend in FRONTENDS))
+	$(if $(strip $(VROOT)),,$(error set VROOT to a V source checkout))
+	python3 tests/frontends/v/run_upstream.py --compiler "./$(TARGET)" --vroot "$(VROOT)" \
+		--timeout "$(V_TEST_TIMEOUT)" --report "$(V_TEST_REPORT)"
 
 test-ts: all
 	python3 tests/frontends/ts/test_ts.py
