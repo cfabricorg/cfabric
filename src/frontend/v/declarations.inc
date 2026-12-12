@@ -83,6 +83,8 @@ static VAttributes declaration_attributes(VParser *p) {
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("ignore_overflow"))) {
                 /* Native integer arithmetic already wraps at its result width. */
                 attrs.ignore_overflow = true;
+            } else if (cf_str_eq(attribute.text, CF_STR_LIT("expand_simple_interpolation"))) {
+                /* Interpolation calls still evaluate to the same string argument. */
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("params"))) {
                 attrs.params = true;
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("heap"))) {
@@ -812,8 +814,8 @@ static VType global_array_type(VParser *p, int at) {
     uint32_t length = fixed_array_length(p);
     expect(p, ']', "']' after global array length");
     VType element = parse_type(p);
-    if (element != VT_USIZE && element != VT_I64 && element != VT_F64 && element != VT_POINTER)
-        cf_die(at, "V: global arrays currently require word-sized scalar elements");
+    if (element == VT_VOID || callback_type(element) || !c_abi_type(element))
+        cf_die(at, "V: global arrays currently require scalar elements");
     expect(p, '{', "'{' after global array type");
     expect(p, '}', "'}' for a zero-initialized global array");
     return array_tag(element, length, at);

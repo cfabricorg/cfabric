@@ -714,10 +714,18 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name) {
         entry.type = VT_STRING;
         if (p->declaring_records || p->saving_static)
             entry.value.string = v_manifest_literal(p->program, p->file, literal_token.line);
+    } else if (!negative && !positive && take(p, V_CT_VMODROOT)) {
+        entry.type = VT_STRING;
+        if (p->declaring_records || p->saving_static)
+            entry.value.string = vmodroot_literal(p);
     } else if (!negative && !positive && take(p, V_CT_VEXEROOT)) {
         entry.type = VT_STRING;
         if (p->declaring_records || p->saving_static)
             entry.value.string = vexeroot_literal(p, literal_token.line);
+    } else if (!negative && !positive && take(p, V_CT_VEXE)) {
+        entry.type = VT_STRING;
+        if (p->declaring_records || p->saving_static)
+            entry.value.string = vexe_literal(p, literal_token.line);
     } else if (!negative && !positive && (take(p, V_CT_FN) || take(p, V_CT_METHOD))) {
         entry.type = VT_STRING;
         if (p->declaring_records || p->saving_static)

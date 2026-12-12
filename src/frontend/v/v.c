@@ -1652,6 +1652,23 @@ static uint32_t vexeroot_literal(VParser *p, int at) {
     return cf_store_literal(root, strlen(root) + 1);
 }
 
+static uint32_t vexe_literal(VParser *p, int at) {
+    const char *root = v_library_root(p->program);
+    if (!*root) cf_die(at, "V: cannot expand @VEXE");
+    char path[PATH_MAX];
+    size_t root_len = strlen(root);
+    const char *sep = root_len && root[root_len - 1] != '/' ? "/" : "";
+    int n = snprintf(path, sizeof(path), "%s%sv", root, sep);
+    if (n < 0 || (size_t)n >= sizeof(path)) cf_die(at, "V: @VEXE path is too long");
+    return cf_store_literal(path, (size_t)n + 1);
+}
+
+static uint32_t vmodroot_literal(VParser *p) {
+    const char *root = p->program->root;
+    if (!*root) root = ".";
+    return cf_store_literal(root, strlen(root) + 1);
+}
+
 static VValue scalar_value(VParser *p, VType type, VScalar initial) {
     if (underlying(type) == VT_STRING) {
         VValue value = literal(p, initial.string);
@@ -5169,7 +5186,9 @@ static VValue operand(VParser *p) {
     if (take(p, V_RAWSTRING)) return literal(p, v_store_string(tok));
     if (take(p, V_INTERPOLATED_STRING)) return interpolate_string(p, tok);
     if (take(p, V_CT_VMOD_FILE)) return literal(p, v_manifest_literal(p->program, p->file, tok.line));
+    if (take(p, V_CT_VMODROOT)) return literal(p, vmodroot_literal(p));
     if (take(p, V_CT_VEXEROOT)) return literal(p, vexeroot_literal(p, tok.line));
+    if (take(p, V_CT_VEXE)) return literal(p, vexe_literal(p, tok.line));
     if (take(p, V_CT_FN) || take(p, V_CT_METHOD)) {
         const VFunction *function = p->core && !p->in_constant ? &functions[p->core - g_cf.cores] : NULL;
         CfStr name = function && function->name.len ? function->name : CF_STR_LIT("");

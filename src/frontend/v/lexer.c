@@ -142,10 +142,18 @@ static void scan_token(VLexer *lex, unsigned depth) {
                !v_name_char((unsigned char)start[sizeof("@VMOD_FILE") - 1])) {
         end = start + sizeof("@VMOD_FILE") - 1;
         kind = V_CT_VMOD_FILE;
+    } else if (*start == '@' && !strncmp(start, "@VMODROOT", sizeof("@VMODROOT") - 1) &&
+               !v_name_char((unsigned char)start[sizeof("@VMODROOT") - 1])) {
+        end = start + sizeof("@VMODROOT") - 1;
+        kind = V_CT_VMODROOT;
     } else if (*start == '@' && !strncmp(start, "@VEXEROOT", sizeof("@VEXEROOT") - 1) &&
                !v_name_char((unsigned char)start[sizeof("@VEXEROOT") - 1])) {
         end = start + sizeof("@VEXEROOT") - 1;
         kind = V_CT_VEXEROOT;
+    } else if (*start == '@' && !strncmp(start, "@VEXE", sizeof("@VEXE") - 1) &&
+               !v_name_char((unsigned char)start[sizeof("@VEXE") - 1])) {
+        end = start + sizeof("@VEXE") - 1;
+        kind = V_CT_VEXE;
     } else if (*start == '@' && !strncmp(start, "@FN", 3) && !v_name_char((unsigned char)start[3])) {
         end = start + 3;
         kind = V_CT_FN;
