@@ -1683,6 +1683,23 @@ void     cf_bitstream_emit_rv64(void);
 void     cf_bitstream_emit_rv32(void);
 void     cf_bitstream_emit_ppc32(void);
 void     cf_bitstream_emit_mips32(void);
+/* MIPS32 fixup records, consumed by the ELF32 MIPS object writer. */
+enum CfMips32Fixup {
+    CF_MIPS32_FIX_BRANCH = 0, /* intra-core beq/bne, resolved by the emitter */
+    CF_MIPS32_FIX_JMP,
+    CF_MIPS32_FIX_CORE_CALL,  /* jal to a core (R_MIPS_26) */
+    CF_MIPS32_FIX_STR,        /* lui/addiu pair -> string pool */
+    CF_MIPS32_FIX_GLOB,       /* lui/addiu pair -> data arena */
+    CF_MIPS32_FIX_CORE_ADDR,  /* lui/addiu pair -> a core's code */
+    CF_MIPS32_FIX_LABEL_ADDR,
+    CF_MIPS32_FIX_TEXT_ADDR,  /* lui/addiu pair -> an image offset */
+    CF_MIPS32_FIX_SWITCH_ENTRY,
+    CF_MIPS32_FIX_EXTERN_CALL
+};
+uint32_t cf_mips32_fixup_count(void);
+void     cf_mips32_fixup_get(uint32_t index, uint32_t *off, uint32_t *kind, uint32_t *target);
+uint32_t cf_mips32_label_offset(uint32_t label);
+bool     cf_elf32_mips_write(FILE *out);
 /* PPC32 fixup records, consumed by the ELF32 PPC object writer. */
 enum CfPpc32Fixup {
     CF_PPC32_FIX_BRANCH = 0, /* intra-core bc, resolved by the emitter */

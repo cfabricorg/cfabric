@@ -55,16 +55,16 @@
 /* Fixup kinds.  Mirrors the PPC32 set so the eventual ELF32 object writer can
  * consume the same records. */
 enum Mips32FixKind {
-    MFIX_BRANCH = 0, /* beq/bne, target is a label id */
-    MFIX_JMP,       /* j, target is a label id */
-    MFIX_CORE_CALL, /* jal to a core */
-    MFIX_STR,       /* lui/ori pair -> string pool */
-    MFIX_GLOB,      /* lui/ori pair -> data arena */
-    MFIX_CORE_ADDR, /* lui/ori pair -> a core's code */
-    MFIX_LABEL_ADDR,/* lui/ori pair -> a code label */
-    MFIX_TEXT_ADDR, /* lui/ori pair -> an image offset */
-    MFIX_SWITCH_ENTRY, /* jump-table word: absolute label address */
-    MFIX_EXTERN_CALL
+    MFIX_BRANCH = CF_MIPS32_FIX_BRANCH, /* beq/bne, target is a label id */
+    MFIX_JMP = CF_MIPS32_FIX_JMP,       /* j, target is a label id */
+    MFIX_CORE_CALL = CF_MIPS32_FIX_CORE_CALL, /* jal to a core */
+    MFIX_STR = CF_MIPS32_FIX_STR,       /* lui/addiu pair -> string pool */
+    MFIX_GLOB = CF_MIPS32_FIX_GLOB,     /* lui/addiu pair -> data arena */
+    MFIX_CORE_ADDR = CF_MIPS32_FIX_CORE_ADDR, /* lui/addiu pair -> a core's code */
+    MFIX_LABEL_ADDR = CF_MIPS32_FIX_LABEL_ADDR, /* lui/addiu pair -> a code label */
+    MFIX_TEXT_ADDR = CF_MIPS32_FIX_TEXT_ADDR,  /* lui/addiu pair -> an image offset */
+    MFIX_SWITCH_ENTRY = CF_MIPS32_FIX_SWITCH_ENTRY, /* jump-table word */
+    MFIX_EXTERN_CALL = CF_MIPS32_FIX_EXTERN_CALL
 };
 
 typedef struct {
@@ -91,6 +91,7 @@ static uint32_t    s_fix_cnt;
 static Mips32Arg   s_args[MAX_CALL_ARGS];
 static uint32_t    s_argc;
 static uint32_t    s_frame_bytes;
+static uint32_t    s_core_start;
 
 static bool obj_mode(void) { return (g_cf.cli_flags & CLI_HOSTED_OBJ) != 0; }
 
@@ -292,7 +293,8 @@ static void add_fixup(uint8_t kind, uint32_t off, uint32_t target) {
 static void emit_addr(uint8_t kind, uint32_t target, uint32_t rd) {
     uint32_t at = s_off;
     m_lui(rd, 0);
-    m_ori(rd, rd, 0);
+    if (obj_mode()) m_addiu(rd, rd, 0);   /* %hi/%lo pair for the linker */
+    else            m_ori(rd, rd, 0);     /* absolute lui/ori pair */
     add_fixup(kind, at, target);
 }
 
@@ -310,6 +312,16 @@ static void patch_addr(uint32_t at, uint32_t value) {
     uint32_t w0 = rd_be32(at), w1 = rd_be32(at + 4);
     w0 = (w0 & 0xFFFF0000u) | ((value >> 16) & 0xFFFFu);
     w1 = (w1 & 0xFFFF0000u) | (value & 0xFFFFu);
+    wr_be32(at, w0);
+    wr_be32(at + 4, w1);
+}
+
+/* Object mode: the %hi/%lo addend lives in the instruction pair itself
+ * (MIPS ELF uses REL, not RELA). */
+static void patch_pair_addend(uint32_t at, uint32_t a) {
+    uint32_t w0 = rd_be32(at), w1 = rd_be32(at + 4);
+    w0 = (w0 & 0xFFFF0000u) | (((a + 0x8000u) >> 16) & 0xFFFFu);
+    w1 = (w1 & 0xFFFF0000u) | (a & 0xFFFFu);
     wr_be32(at, w0);
     wr_be32(at + 4, w1);
 }
@@ -490,6 +502,7 @@ static void emit_branch_cc(uint8_t cc, uint32_t a, uint32_t b, uint32_t lbl) {
 
 static void emit_core(IPCore *core) {
     core->jit_offset = s_off;
+    s_core_start = s_off;
     s_argc = 0;
     uint32_t core_fix_start = s_fix_cnt;
     memset(s_lbl, 0, sizeof(s_lbl));
@@ -1236,8 +1249,10 @@ static void emit_core(IPCore *core) {
             m_jr(T3); m_nop();
             uint32_t table = s_off;
             s_fix[fix_idx].target = table;
+            s_fix[fix_idx].extra = s_core_start;
             for (uint32_t k = 0; k < cnt; k++) {
                 add_fixup(MFIX_SWITCH_ENTRY, s_off, g_cf.switch_labels[entry_off + k]);
+                s_fix[s_fix_cnt - 1].extra = s_core_start;
                 emit32(0);
             }
             break;
@@ -1308,10 +1323,11 @@ static void emit_core(IPCore *core) {
         if (f.kind == MFIX_BRANCH) {
             patch_branch(f.off, s_lbl[f.target]);
         } else if (f.kind == MFIX_JMP) {
-            if (obj_mode()) patch_j(f.off, s_lbl[f.target]);
+            if (obj_mode()) patch_j(f.off, s_lbl[f.target] - s_core_start);
             else            patch_j(f.off, BM_MIPS32_CODE_BASE + s_lbl[f.target]);
-        } else if (f.kind == MFIX_LABEL_ADDR && !obj_mode()) {
-            patch_addr(f.off, BM_MIPS32_CODE_BASE + s_lbl[f.target]);
+        } else if (f.kind == MFIX_LABEL_ADDR) {
+            if (obj_mode()) patch_pair_addend(f.off, s_lbl[f.target] - s_core_start);
+            else            patch_addr(f.off, BM_MIPS32_CODE_BASE + s_lbl[f.target]);
         }
     }
 }
@@ -1336,7 +1352,18 @@ void cf_bitstream_emit_mips32(void) {
         Mips32Fixup f = s_fix[fi];
         if (f.kind == MFIX_BRANCH || f.kind == MFIX_JMP ||
             f.kind == MFIX_LABEL_ADDR) continue;
-        if (obj_mode()) continue; /* the linker owns these relocations */
+        if (obj_mode()) {
+            /* Fill in the REL addends; the linker resolves the symbols. */
+            switch (f.kind) {
+            case MFIX_STR:
+            case MFIX_GLOB:       patch_pair_addend(f.off, f.target); break;
+            case MFIX_TEXT_ADDR:  patch_pair_addend(f.off, f.target - f.extra); break;
+            case MFIX_CORE_ADDR:  patch_pair_addend(f.off, 0); break;
+            case MFIX_SWITCH_ENTRY: wr_be32(f.off, s_all_lbl[f.target] - f.extra); break;
+            default: break;
+            }
+            continue;
+        }
         switch (f.kind) {
         case MFIX_CORE_CALL:
             patch_j(f.off, BM_MIPS32_CODE_BASE + g_cf.cores[f.target].jit_offset);
@@ -1360,4 +1387,18 @@ void cf_bitstream_emit_mips32(void) {
             break;
         }
     }
+}
+
+/* ---- Relocation records for the ELF32 MIPS object writer ------------------ */
+uint32_t cf_mips32_fixup_count(void) { return s_fix_cnt; }
+
+void cf_mips32_fixup_get(uint32_t index, uint32_t *off, uint32_t *kind, uint32_t *target) {
+    if (index >= s_fix_cnt) return;
+    *off = s_fix[index].off;
+    *kind = s_fix[index].kind;
+    *target = s_fix[index].target;
+}
+
+uint32_t cf_mips32_label_offset(uint32_t label) {
+    return label < MAX_LABELS ? s_all_lbl[label] : 0u;
 }

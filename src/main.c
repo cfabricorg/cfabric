@@ -377,6 +377,7 @@ static bool native_object_target(void) {
     return g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64 ||
            g_cf.target_arch == ARCH_X86 || g_cf.target_arch == ARCH_ARM32 ||
            g_cf.target_arch == ARCH_RV32 || g_cf.target_arch == ARCH_PPC32 ||
+           g_cf.target_arch == ARCH_MIPS32 ||
            (g_cf.target_arch == ARCH_RV64 && !uses_macho_objects());
 }
 
@@ -899,6 +900,18 @@ static int write_x86_object(const char *path) {
     return ok ? 0 : 1;
 }
 
+static int write_mips32_object(const char *path) {
+    FILE *out = fopen(path, "wb");
+    if (!out) {
+        fprintf(stderr, "cfabric: cannot create MIPS32 object '%s': %s\n", path, strerror(errno));
+        return 1;
+    }
+    bool ok = cf_elf32_mips_write(out);
+    if (fclose(out) != 0) ok = false;
+    if (!ok) fprintf(stderr, "cfabric: cannot write MIPS32 object '%s'\n", path);
+    return ok ? 0 : 1;
+}
+
 static int write_ppc32_object(const char *path) {
     FILE *out = fopen(path, "wb");
     if (!out) {
@@ -941,6 +954,7 @@ static int write_hosted_object(const char *path) {
                : g_cf.target_arch == ARCH_ARM32 ? write_arm32_object(path)
                : g_cf.target_arch == ARCH_RV32 ? write_rv32_object(path)
                : g_cf.target_arch == ARCH_PPC32 ? write_ppc32_object(path)
+               : g_cf.target_arch == ARCH_MIPS32 ? write_mips32_object(path)
                : assemble_hosted_object(path);
 #if CF_FRONTEND_VALA
     if (!result && vala_has_header_bridges()) return merge_vala_header_bridges(path);
@@ -2129,10 +2143,8 @@ int main(int argc, char **argv) {
             cf_die(0, "PPC32 requires --bare-metal -o <output.elf> or -c -o <output.o>");
     }
     if (g_cf.target_arch == ARCH_MIPS32) {
-        if (g_cf.cli_flags & CLI_HOSTED_OBJ)
-            cf_die(0, "MIPS32 object output (-c) is not implemented yet; use --bare-metal -o <output.elf>");
-        if (!(g_cf.cli_flags & CLI_BARE_METAL))
-            cf_die(0, "MIPS32 requires --bare-metal -o <output.elf>");
+        if (!(g_cf.cli_flags & (CLI_BARE_METAL | CLI_HOSTED_OBJ)))
+            cf_die(0, "MIPS32 requires --bare-metal -o <output.elf> or -c -o <output.o>");
     }
     /* IA-32 is available as a bare-metal Multiboot image or (-c) as an
      * ELF32 relocatable object; there is no in-process IA-32 JIT. */
