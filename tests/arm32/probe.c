@@ -162,6 +162,34 @@ static long long mixargs(int a, long long b, int c, long long d, int e, long lon
     return a + b + c + d + e + f;
 }
 
+/* --- floating point ------------------------------------------------------ */
+static void print_f64(double v) {
+    union { double d; unsigned long long u; } x;
+    x.d = v;
+    print_u64(x.u);
+}
+
+static double fp_add(double a, double b) { return a + b; }
+static float fp_mul32(float a, float b) { return a * b; }
+
+static void fp_tests(void) {
+    double a = 1.5, b = 2.25;
+    print_f64(a + b);
+    print_f64(a * b);
+    print_f64(a / b);
+    print_f64(a - b);
+    print_f64(fp_add(a, b));
+    print_f64((double)fp_mul32(1.5f, 2.25f));
+    print_f64((double)(int)3.75);
+    print_f64((double)(unsigned)3.75);
+    print_f64((double)7);
+    print_f64((double)(float)a);
+    print_f64(a < b);
+    print_f64(a > b);
+    print_f64(a == b);
+    print_f64(a >= b);
+}
+
 static void wide_tests(void) {
     long long a = 0x123456789LL;
     unsigned long long b = 0xFEDCBA98ULL;
@@ -197,6 +225,7 @@ int main(void) {
     print_int(sum_big(make_big(5)));
     print_int(vla_sum(7, 3));
     wide_tests();
+    fp_tests();
     print_int(mem_ops());
     print_hex(cmps(3, 5));
     print_hex(cmps(5, 3));

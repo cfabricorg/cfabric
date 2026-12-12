@@ -57,6 +57,15 @@ static uint32_t emit_startup_stub(uint8_t *buf, uint32_t cap,
 
     arm32_mov32(&b, ARM_R0, BM_ARM32_STACK_TOP);
     arm32_mov_reg(&b, ARM_SP, ARM_R0);
+
+    /* Enable VFP: CPACR cp10/cp11 full access, then FPEXC.EN. */
+    arm32_emit(&b, 0xEE110F50u); /* mrc p15, 0, r0, c1, c0, 2 */
+    arm32_emit(&b, 0xE380060Fu); /* orr r0, r0, #0x00F00000 */
+    arm32_emit(&b, 0xEE010F50u); /* mcr p15, 0, r0, c1, c0, 2 */
+    arm32_emit(&b, 0xE3A00101u); /* mov r0, #0x40000000 */
+    arm32_emit(&b, 0xEEE80A10u); /* vmsr fpexc, r0 */
+    arm32_emit(&b, 0xF57FF06Fu); /* isb */
+
     if (has_init) {
         init_bl = b.off;
         arm32_bl(&b, 0);

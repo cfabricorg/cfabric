@@ -120,4 +120,33 @@ void arm32_isb(Arm32Buf *b);
 void arm32_svc(Arm32Buf *b, uint32_t imm24);
 void arm32_udf(Arm32Buf *b);
 
+/* ---- VFP (ARMv7 VFPv3-D16, single/double) --------------------------------
+ * Single-precision register numbers passed to these helpers must be even
+ * (s0, s2, s4, ...): an even s register is the low half of d(s/2) and needs
+ * no half-selector bits. */
+void arm32_vfp_arith(Arm32Buf *b, uint8_t opc, uint8_t vd, uint8_t vn, uint8_t vm,
+                     bool dbl, bool sub);   /* opc: 2=mul, 3=add/sub, 8=div */
+void arm32_vmov_f(Arm32Buf *b, uint8_t vd, uint8_t vm, bool dbl);
+void arm32_vneg(Arm32Buf *b, uint8_t vd, uint8_t vm, bool dbl);
+void arm32_vabs(Arm32Buf *b, uint8_t vd, uint8_t vm, bool dbl);
+void arm32_vsqrt(Arm32Buf *b, uint8_t vd, uint8_t vm, bool dbl);
+void arm32_vcmp(Arm32Buf *b, uint8_t vd, uint8_t vm, bool dbl);
+void arm32_vmrs_apsr(Arm32Buf *b);
+void arm32_vcvt_f64_f32(Arm32Buf *b, uint8_t vd, uint8_t vs);
+void arm32_vcvt_f32_f64(Arm32Buf *b, uint8_t vs, uint8_t vd);
+/* Integer <-> floating point. `dbl` selects the float width; `is_signed`
+ * the integer signedness; `to_int` the direction. */
+void arm32_vcvt_fp_int(Arm32Buf *b, uint8_t vd, uint8_t vm, bool dbl,
+                      bool is_signed, bool to_int);
+void arm32_vmov_core_to_fp(Arm32Buf *b, uint8_t vd, uint8_t rm, bool dbl);
+void arm32_vmov_fp_to_core(Arm32Buf *b, uint8_t rd, uint8_t vm, bool dbl);
+/* Doubleword transfers between a d register and two core registers (rt holds
+ * the least-significant word). */
+void arm32_vmov_core_to_d(Arm32Buf *b, uint8_t vd, uint8_t rt, uint8_t rt2);
+void arm32_vmov_d_to_core(Arm32Buf *b, uint8_t rt, uint8_t rt2, uint8_t vd);
+void arm32_vldr(Arm32Buf *b, uint8_t vd, uint8_t rn, int32_t off, bool dbl);
+void arm32_vstr(Arm32Buf *b, uint8_t vd, uint8_t rn, int32_t off, bool dbl);
+void arm32_vpush(Arm32Buf *b, uint8_t first_d, uint8_t count);
+void arm32_vpop(Arm32Buf *b, uint8_t first_d, uint8_t count);
+
 #endif

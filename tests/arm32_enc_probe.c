@@ -76,5 +76,34 @@ int main(void) {
     CASE("dsb sy", arm32_dsb(&s_b));
     CASE("isb sy", arm32_isb(&s_b));
     CASE("svc #0x123456", arm32_svc(&s_b, 0x123456));
+
+    CASE("vadd.f32 s0, s2, s4", arm32_vfp_arith(&s_b, 3, 0, 2, 4, false, false));
+    CASE("vadd.f64 d1, d2, d3", arm32_vfp_arith(&s_b, 3, 1, 2, 3, true, false));
+    CASE("vsub.f64 d1, d2, d3", arm32_vfp_arith(&s_b, 3, 1, 2, 3, true, true));
+    CASE("vmul.f64 d1, d2, d3", arm32_vfp_arith(&s_b, 2, 1, 2, 3, true, false));
+    CASE("vdiv.f64 d1, d2, d3", arm32_vfp_arith(&s_b, 8, 1, 2, 3, true, false));
+    CASE("vmov.f32 s2, s4", arm32_vmov_f(&s_b, 2, 4, false));
+    CASE("vmov.f64 d1, d2", arm32_vmov_f(&s_b, 1, 2, true));
+    CASE("vneg.f32 s2, s4", arm32_vneg(&s_b, 2, 4, false));
+    CASE("vabs.f64 d1, d2", arm32_vabs(&s_b, 1, 2, true));
+    CASE("vsqrt.f32 s2, s4", arm32_vsqrt(&s_b, 2, 4, false));
+    CASE("vcmp.f32 s2, s4", arm32_vcmp(&s_b, 2, 4, false));
+    CASE("vmrs APSR_nzcv, fpscr", arm32_vmrs_apsr(&s_b));
+    CASE("vcvt.f64.f32 d1, s2", arm32_vcvt_f64_f32(&s_b, 1, 2));
+    CASE("vcvt.f32.f64 s2, d1", arm32_vcvt_f32_f64(&s_b, 1, 2));
+    CASE("vcvtr.s32.f32 s2, s2", arm32_vcvt_fp_int(&s_b, 2, 2, false, true, true));
+    CASE("vcvtr.u32.f32 s2, s2", arm32_vcvt_fp_int(&s_b, 2, 2, false, false, true));
+    CASE("vcvt.f32.s32 s2, s2", arm32_vcvt_fp_int(&s_b, 2, 2, false, true, false));
+    CASE("vcvt.f64.u32 d0, s0", arm32_vcvt_fp_int(&s_b, 0, 0, true, false, false));
+    CASE("vldr s2, [r1, #4]", arm32_vldr(&s_b, 2, 1, 4, false));
+    CASE("vldr d1, [r1, #8]", arm32_vldr(&s_b, 1, 1, 8, true));
+    CASE("vstr s2, [r1, #4]", arm32_vstr(&s_b, 2, 1, 4, false));
+    CASE("vstr d1, [r1, #8]", arm32_vstr(&s_b, 1, 1, 8, true));
+    CASE("vpush {d0-d7}", arm32_vpush(&s_b, 0, 8));
+    CASE("vpop {d0-d7}", arm32_vpop(&s_b, 0, 8));
+    CASE("vmov s2, r0", arm32_vmov_core_to_fp(&s_b, 2, 0, false));
+    CASE("vmov r0, s2", arm32_vmov_fp_to_core(&s_b, 0, 2, false));
+    CASE("vmov d1, r0, r1", arm32_vmov_core_to_d(&s_b, 1, 0, 1));
+    CASE("vmov r0, r1, d1", arm32_vmov_d_to_core(&s_b, 0, 1, 1));
     return 0;
 }

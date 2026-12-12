@@ -5,12 +5,13 @@
 convention. Aliases: `--arch=arm`, `--arch=armv7`, `--arch=aarch32`,
 `--target=arm32-bare`.
 
-This is the first milestone of the ARM32 backend: it lowers the integer C
-subset (including 64-bit integers, inline switch tables, `__builtin_alloca`,
-bulk struct copies, and `popcount`/`clz`/`ctz`), emits a bootable ELF32 image
-and is verified against the host compiler's output under QEMU. Floating point
-(VFP), SIMD (NEON), atomics, inline asm, object output and the in-process A32
-JIT are not implemented yet.
+This milestone lowers the integer C subset (including 64-bit integers,
+inline switch tables, `__builtin_alloca`, bulk struct copies, and
+`popcount`/`clz`/`ctz`) plus single- and double-precision floating point
+(VFPv3-D16), emits a bootable ELF32 image and is verified against the host
+compiler's output under QEMU. NEON/SIMD, variadic floating-point arguments,
+atomics, inline asm, object output and the in-process A32 JIT are not
+implemented yet.
 
 ## Building and running
 
@@ -33,7 +34,7 @@ not installed. `cortex-a15` is used because it implements the ARMv7-A
 
 | Address | Contents |
 | --- | --- |
-| `0x40010000` | startup stub: `sp = 0x48000000`, optional call to the global initializer core, call to `main`/`kmain`, ARM semihosting `SYS_EXIT` |
+| `0x40010000` | startup stub: `sp = 0x48000000`, VFP enable (CPACR + FPEXC), optional call to the global initializer core, call to `main`/`kmain`, ARM semihosting `SYS_EXIT` |
 | after the stub | compiled code (all cores) |
 | after the code | string literal pool |
 | after strings | zero-initialised global/static data arena |
@@ -86,6 +87,11 @@ After `push {r4, lr}` and `mov r4, sp`:
   staging in registers + stack.
 - **Bulk copies:** `OP_MEM_BLOCK` lowers to a byte loop (`ldrb`/`strb` with
   post-increment addressing).
+- **Floating point:** VFPv3-D16 (`fadd`/`fsub`/`fmul`/`fdiv`, `fneg`, `fabs`,
+  `fsqrt`, `vcmp` + `vmrs APSR_nzcv`, `vcvt` between int and f32/f64, and
+  f32↔f64). Scratch is `d0`-`d3` (`s0`/`s2`/`s4`/`s6` for singles). AAPCS32
+  passes named FP arguments in `s0`-`s15` (a double takes an even-aligned
+  pair) and returns in `s0`/`d0`. Variadic FP arguments are rejected.
 - **Dense `switch`:** a PC-relative jump table (`add r1, pc, r0, lsl #2;
   ldr r1, [r1, #8]; add pc, pc, r1`) whose entries are patched per core.
 - **Register allocation:** the first milestone spills every local to a frame
