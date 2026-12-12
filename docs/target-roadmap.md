@@ -59,7 +59,7 @@ Remaining:
 - [x] ELF32 relocatable object output (`-c`).
 - [ ] In-tree linker target applier (external `riscv64-elf-ld` works today).
 - [ ] Atomics (A extension), inline asm, TLS.
-- [ ] Variadic floating-point arguments beyond `fa0`-`fa7`, FP stack arguments.
+- [ ] Variadic floating-point arguments (the frontend gates `va_list` to the hosted 64-bit targets).
 - [ ] Single-hart only: no `cf_run_parallel` dispatcher in the boot stub.
 - [ ] Tune the emitter: a full register allocator instead of spill-all.
 

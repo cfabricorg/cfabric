@@ -29,7 +29,8 @@ ILP32D as in the RISC-V psABI:
 
 - `a0`-`a7` carry integer arguments; a 64-bit integer takes an even-aligned
   register pair or an 8-byte-aligned stack slot. `fa0`-`fa7` carry floating
-  point arguments.
+  point arguments, and further FP arguments go on the stack (8-byte aligned
+  for doubles).
 - Results are in `a0`/`a1` (64-bit integers) and `fa0` (float/double).
 - `s0`-`s11` are callee saved; `sp` is 16-byte aligned at calls.
 
@@ -78,8 +79,8 @@ with `riscv64-elf-ld` against a startup stub and runs the image under QEMU.
   through an external linker (`--link` is not available for RV32).
 - In-process execution: there is no RV32 JIT path; the target is
   bare-metal/cross only.
-- Atomics, inline asm, TLS, SIMD, variadic floating-point arguments beyond
-  `fa0`-`fa7`, and `cf_run_parallel` (the RV32 boot stub is single-hart).
+- Atomics, inline asm, TLS, SIMD, variadic floating-point arguments, and
+  `cf_run_parallel` (the RV32 boot stub is single-hart).
 
 See [`target-roadmap.md`](target-roadmap.md) for the wider QEMU-architecture
 plan.

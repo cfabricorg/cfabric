@@ -446,10 +446,17 @@ static uint32_t flush_args(void) {
         regno[k] = 0;
         stkoff[k] = 0;
         if (s_args[k].fp) {
-            if (fp_reg >= 8u)
-                cf_die(0, "RV32: floating-point arguments beyond fa0-fa7 are not supported yet");
-            to_fp[k] = 1;
-            regno[k] = (uint8_t)fp_reg++;
+            if (fp_reg < 8u) {
+                to_fp[k] = 1;
+                regno[k] = (uint8_t)fp_reg++;
+                continue;
+            }
+            /* Beyond fa0-fa7 the psABI passes FP arguments on the stack; a
+             * double is 8-byte aligned. */
+            to_stack[k] = 1;
+            if (!s_args[k].f32 && (stack_off & 7u)) stack_off = (stack_off + 7u) & ~7u;
+            stkoff[k] = stack_off;
+            stack_off += s_args[k].f32 ? 4u : 8u;
             continue;
         }
         uint32_t need = s_args[k].wide ? 2u : 1u;
@@ -471,6 +478,12 @@ static uint32_t flush_args(void) {
      * must not be clobbered by this staging. */
     for (uint32_t k = 0; k < argc; k++) {
         if (!to_stack[k]) continue;
+        if (s_args[k].fp) {
+            fp_load(RV_FT0, s_args[k].slot, s_args[k].f32 != 0);
+            if (s_args[k].f32) fp_fsw(RV_FT0, RV_SP, (int32_t)stkoff[k]);
+            else               fp_fsd(RV_FT0, RV_SP, (int32_t)stkoff[k]);
+            continue;
+        }
         load_slot(RV_T0, s_args[k].slot);
         if (s_args[k].wide) {
             rv_lw(RV_T1, RV_T0, 4);
@@ -601,10 +614,17 @@ static void emit_core(IPCore *core) {
             CType pty = g_cf.param_types[core->param_offset + p];
             if (ty_is_float(pty)) {
                 bool f32 = ty_is_f32(pty);
-                if (fp_reg >= 8u)
-                    cf_die(0, "RV32: floating-point parameters beyond fa0-fa7 are not supported yet");
-                fp_store(core->slots[p].spill_idx, fp_reg + RV_FA0, f32);
-                fp_reg++;
+                if (fp_reg < 8u) {
+                    fp_store(core->slots[p].spill_idx, fp_reg + RV_FA0, f32);
+                    fp_reg++;
+                } else {
+                    /* Stack-passed FP parameter (beyond fa0-fa7). */
+                    if (!f32 && (stack_off & 7u)) stack_off = (stack_off + 7u) & ~7u;
+                    if (f32) fp_flw(RV_FT0, RV_S0, (int32_t)(8u + stack_off));
+                    else     fp_fld(RV_FT0, RV_S0, (int32_t)(8u + stack_off));
+                    fp_store(core->slots[p].spill_idx, RV_FT0, f32);
+                    stack_off += f32 ? 4u : 8u;
+                }
                 continue;
             }
             bool wide = ty_is_wide_int(pty);
