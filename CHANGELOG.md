@@ -49,6 +49,20 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **PowerPC 32-bit target (`--arch=ppc32`)**
+  (`src/arch/bitstream_ppc32.c`, `src/arch/bm_ppc32.c`, `tests/ppc32/probe.c`,
+  `tests/test_ppc32_qemu.py`, `docs/ppc32-target.md`). Compiles C to
+  big-endian PowerPC machine code with a spill-all emitter, as a bootable
+  bare-metal ELF32 (`EM_PPC`) image for QEMU's `bamboo` (PPC440EP) machine:
+  NS16550A UART console at `0xef600300`, a boot stub at `0x01000000`,
+  `r3`-`r10` argument registers (even-aligned pairs for 64-bit integers) and
+  `r31` as the frame pointer. 64-bit integers use the frontend's limb
+  lowering. A 44-line probe covering the integer subset, 64-bit integers,
+  switch tables, struct copies, `alloca` and bit intrinsics is executed under
+  `qemu-system-ppc` and compared byte for byte with the host compiler's
+  output. Floating point, object output, atomics and the in-process JIT are
+  not implemented yet.
+
 - **RISC-V 32-bit target (`--arch=rv32`)**
   (`src/arch/bitstream_rv32.c`, `src/arch/bm_rv32.c`, `tests/rv32/probe.c`,
   `tests/test_rv32_qemu.py`, `docs/rv32-target.md`). Compiles C to RV32IMAFD

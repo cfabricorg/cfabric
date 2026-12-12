@@ -172,6 +172,8 @@ int cf_codegen(int64_t start, int64_t parsed, int64_t lowered) {
             cf_bitstream_emit_rv64();
         } else if (g_cf.target_arch == ARCH_RV32) {
             cf_bitstream_emit_rv32();
+        } else if (g_cf.target_arch == ARCH_PPC32) {
+            cf_bitstream_emit_ppc32();
         } else if (g_cf.target_arch == ARCH_XTENSA) {
             cf_bitstream_emit_xtensa();
         } else if (g_cf.target_arch == ARCH_Z80) {

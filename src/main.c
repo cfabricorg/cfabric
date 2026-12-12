@@ -71,6 +71,7 @@ static const char *arch_label(int arch) {
     if (arch == ARCH_X86)   return g_cf.target_cpu == CF_CPU_X86_I686 ? "i686" : "i386";
     if (arch == ARCH_RV64)  return "RV64";
     if (arch == ARCH_RV32)  return "RV32";
+    if (arch == ARCH_PPC32) return "PPC32";
     if (arch == ARCH_XTENSA) return "Xtensa/ESP32";
     if (arch == ARCH_Z80)    return "Z80";
     if (arch == ARCH_6502)   return "6502";
@@ -148,6 +149,7 @@ static void print_usage(void) {
         "  --arch=pdp11            Digital PDP-11 raw image (DL11 console, 01000)\n"
         "  --arch=arm32            ARM 32-bit (ARMv7-A A32, AAPCS); requires --bare-metal\n"
         "  --arch=rv32             RISC-V 32-bit (RV32IMAFD, ILP32); requires --bare-metal\n"
+        "  --arch=ppc32            PowerPC 32-bit (big-endian ILP32); requires --bare-metal\n"
         "  --gpu=cuda|hip|metal    Emit PTX, HIP C or MSL kernel source (in-process)\n"
         "  --gpu-dump=<path>       Write GPU source to a file (default: stdout or -o)\n"
         "  --gpu-run               Launch the emitted kernel in-process and print args[255]\n"
@@ -1843,6 +1845,13 @@ int main(int argc, char **argv) {
         if (strcmp(a, "--os=android") == 0) {
             g_cf.target_os = HOST_OS; g_os_sel = OS_SEL_ANDROID; continue;
         }
+        if (strcmp(a, "--arch=ppc32") == 0 || strcmp(a, "--arch=powerpc") == 0 ||
+            strcmp(a, "--arch=powerpc32") == 0 || strcmp(a, "--arch=ppc") == 0 ||
+            strcmp(a, "--target=ppc32-bare") == 0) {
+            g_cf.target_arch = ARCH_PPC32;
+            g_cf.cli_flags |= CLI_BARE_METAL;
+            continue;
+        }
         if (strcmp(a, "--arch=rv32") == 0 || strcmp(a, "--arch=riscv32") == 0 ||
             strcmp(a, "--target=rv32-bare") == 0) {
             g_cf.target_arch = ARCH_RV32;
@@ -2092,6 +2101,10 @@ int main(int argc, char **argv) {
     if (g_cf.target_arch == ARCH_RV32) {
         if (!(g_cf.cli_flags & (CLI_BARE_METAL | CLI_HOSTED_OBJ)))
             cf_die(0, "RV32 requires --bare-metal -o <output.elf> or -c -o <output.o>");
+    }
+    if (g_cf.target_arch == ARCH_PPC32) {
+        if (!(g_cf.cli_flags & CLI_BARE_METAL))
+            cf_die(0, "PPC32 requires --bare-metal -o <output.elf>");
     }
     /* IA-32 is available as a bare-metal Multiboot image or (-c) as an
      * ELF32 relocatable object; there is no in-process IA-32 JIT. */
@@ -2559,6 +2572,13 @@ int main(int argc, char **argv) {
                                   g_cf.cores[g_cf.main_core_id].jit_offset,
                                   init_off, g_cf.init_core_id >= 0,
                                   (const uint8_t *)g_cf.str_pool, g_cf.str_used, g_cf.data_used);
+        } else if (g_cf.target_arch == ARCH_PPC32) {
+            if (g_cf.main_core_id < 0) cf_die(0, "--arch=ppc32 requires main() or kmain()");
+            uint32_t init_off = (g_cf.init_core_id >= 0) ? g_cf.cores[g_cf.init_core_id].jit_offset : 0u;
+            cf_bm_ppc32_write_elf(out_path, g_cf.jit_buf, g_cf.jit_len,
+                                 g_cf.cores[g_cf.main_core_id].jit_offset,
+                                 init_off, g_cf.init_core_id >= 0,
+                                 (const uint8_t *)g_cf.str_pool, g_cf.str_used, g_cf.data_used);
         } else if (g_cf.target_arch == ARCH_RV32) {
             if (g_cf.main_core_id < 0) cf_die(0, "--arch=rv32 requires main() or kmain()");
             uint32_t init_off = (g_cf.init_core_id >= 0) ? g_cf.cores[g_cf.init_core_id].jit_offset : 0u;

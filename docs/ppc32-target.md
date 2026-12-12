@@ -1,0 +1,68 @@
+# PPC32 target (`--arch=ppc32`)
+
+`--arch=ppc32` compiles C to 32-bit big-endian PowerPC machine code and writes
+a bootable bare-metal ELF32 image for QEMU's `bamboo` machine (PPC440EP):
+
+```sh
+./cfabric --bare-metal --arch=ppc32 -o kernel.elf app.c
+qemu-system-ppc -M bamboo -nographic -kernel kernel.elf
+```
+
+## Model
+
+Like ARM32/RV32 this is a *spill-all* emitter
+(`src/arch/bitstream_ppc32.c`): every wire lives in a frame slot, `r31` is the
+frame pointer and slots hang below the 16-byte linkage/register-save area at
+8-byte spacing. Local memory (64-bit objects, VLAs) sits below the slots.
+`r1` is the stack pointer with the standard back chain at `0(r1)`.
+
+64-bit integers use the frontend's limb lowering (`ty_is_wide_int`): a value
+is the address of an 8-byte object laid out low word first, so the emitter
+only widens at ABI boundaries. Because every access is a 32-bit word load or
+store, the convention works unchanged on a big-endian target.
+
+## ABI
+
+The 32-bit PowerPC ELF ABI:
+
+- `r3`-`r10` carry integer arguments; a 64-bit integer takes an even-aligned
+  register pair or an 8-byte-aligned stack slot. Parameters start at
+  `8(r1)` in the callee's frame.
+- Results are in `r3` (`r3`/`r4` for 64-bit integers).
+- `r14`-`r31` are callee saved; `sp` is 16-byte aligned at calls, with the
+  caller's back chain at `0(r1)`.
+
+## Bare-metal layout
+
+`src/arch/bm_ppc32.c` writes a big-endian ELF32 `EM_PPC` image:
+
+| Address | Contents |
+| :--- | :--- |
+| `0x01000000` | 256-byte boot stub: stack, data-arena zeroing, init + main, then a spin |
+| `0x01000100` | Compiled code + string pool + data arena |
+| `0xef600300` | NS16550A UART console |
+| `0x08000000` | Stack top (top of the 128 MB RAM window) |
+
+`putchar` writes the UART; `exit`/`abort` spin. The image never powers the
+machine off, so the test harness stops QEMU and collects the UART output.
+
+## Testing
+
+`tests/test_ppc32_qemu.py` (also `make test-ppc32-qemu`) builds
+`tests/ppc32/probe.c` for PPC32 and natively, boots the image under
+`qemu-system-ppc -M bamboo` and requires the outputs to be byte-identical
+(44 lines, compiled with `-DCF_NO_FP`). The probe covers the integer subset,
+64-bit integers, dense switch tables, bulk struct copies, `__builtin_alloca`
+and `popcount`/`clz`/`ctz`.
+
+## Not implemented yet
+
+- Floating point (FPR encodings, FP arguments/returns).
+- ELF32 relocatable object output and linking.
+- AltiVec / SPE SIMD, atomics, inline asm, TLS.
+- In-process execution: there is no PPC32 JIT path; the target is
+  bare-metal/cross only.
+- A register allocator (spill-all today).
+
+See [`target-roadmap.md`](target-roadmap.md) for the wider QEMU-architecture
+plan.

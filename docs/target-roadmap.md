@@ -17,7 +17,7 @@ Alpha, CRIS, HPPA, MicroBlaze, Nios2, SH4 and TriCore builds.
 | RISC-V | RV64, **RV32** | RV64 experimental; RV32 first milestone (see [`rv32-target.md`](rv32-target.md)) |
 | ColdFire / m68k | 68000 | experimental |
 | Xtensa | Xtensa LX6/LX7 | experimental |
-| PowerPC | - | not started |
+| PowerPC | **PPC32** | first milestone (see [`ppc32-target.md`](ppc32-target.md)) |
 | MIPS | - | not started |
 | s390x | - | not started |
 | SPARC32 / SPARC64 | - | not started |
@@ -65,9 +65,12 @@ Remaining:
 
 ## Current focus
 
-PowerPC 32 (`ppc32`, big-endian) is next, on a `ppc32-backend` branch cut from
-`rv32-backend`. RV32's remaining items (SMP dispatcher, in-tree linker target,
-register allocator) stay in its backlog above.
+PowerPC 32 (`ppc32`, big-endian) is in progress on a `ppc32-backend` branch
+cut from `rv32-backend`: the spill-all integer emitter (including 64-bit
+integers), alloca, switch tables and the bare-metal bamboo image are done and
+differentially tested. Floating point and object output remain. RV32's
+remaining items (SMP dispatcher, in-tree linker target, register allocator)
+stay in its backlog above.
 
 ## Order of work
 

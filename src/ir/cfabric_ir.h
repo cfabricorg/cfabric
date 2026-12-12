@@ -130,6 +130,13 @@
 #define BM_RV32_DATA_BASE   0x80200000u   /* global/static data arena */
 #define BM_RV32_STACK_TOP   0x81000000u
 
+/* PPC32 bare-metal layout for QEMU's `bamboo` machine (PPC440EP, big-endian).
+ * The NS16550A console sits at 0xef600300. */
+#define BM_PPC32_BASE       0x01000000u   /* 256-byte boot stub */
+#define BM_PPC32_CODE_BASE  0x01000100u   /* compiled code + literal pool */
+#define BM_PPC32_STACK_TOP  0x08000000u   /* top of the 128 MB RAM window */
+#define BM_PPC32_UART       0xef600300u
+
 /* Xtensa bare-metal layout for QEMU `-M sim -cpu dc232b` (the known-good test
  * vehicle).  Virtual RAM is the MMU window at 0xD0000000; the reset vector is
  * ROM at 0xFE000000.  The ELF writer places a reset stub there that jumps to
@@ -180,6 +187,7 @@
 #define ARCH_PDP11        13  /* Digital PDP-11: 16-bit, 64 KiB, DL11 console */
 #define ARCH_ARM32        14  /* ARM 32-bit AArch32 (ARMv7-A): 32-bit little-endian ILP32 */
 #define ARCH_RV32         15  /* RISC-V 32-bit (RV32IMAFD): 32-bit little-endian ILP32 */
+#define ARCH_PPC32        16  /* PowerPC 32-bit (G2/440, big-endian): ILP32 */
 
 /* IA-32 instruction-set level.  i386 is the architectural baseline; i686 is
  * the P6 (Pentium Pro) level, which adds cmov, bswap and fcmov.  The level is
@@ -1136,13 +1144,13 @@ static inline bool cf_target_8086(void) {
 static inline bool cf_target_ilp32(void) {
     return g_cf.target_arch == ARCH_XTENSA || g_cf.target_arch == ARCH_M68K ||
            g_cf.target_arch == ARCH_X86 || g_cf.target_arch == ARCH_ARM32 ||
-           g_cf.target_arch == ARCH_RV32;
+           g_cf.target_arch == ARCH_RV32 || g_cf.target_arch == ARCH_PPC32;
 }
 /* 64-bit integers on a 32-bit target: a value is the address of an 8-byte
  * little-endian object, lowered into machine-word IR on the two halves. */
 static inline bool ty_is_wide_int(CType t) {
     return (g_cf.target_arch == ARCH_X86 || g_cf.target_arch == ARCH_ARM32 ||
-            g_cf.target_arch == ARCH_RV32) &&
+            g_cf.target_arch == ARCH_RV32 || g_cf.target_arch == ARCH_PPC32) &&
            t.ptr_depth == 0 && !t.is_array &&
            (t.base == TY_I64 || t.base == TY_U64);
 }
@@ -1208,7 +1216,8 @@ static inline bool cf_bulk_mem_ok(void) {
     if (g_cf.cli_flags & (CLI_VERILOG | CLI_GPU_RUN | CLI_GPU_DUMP))
         return false;
     return g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64 ||
-           g_cf.target_arch == ARCH_RV64 || g_cf.target_arch == ARCH_ARM32;
+           g_cf.target_arch == ARCH_RV64 || g_cf.target_arch == ARCH_ARM32 ||
+           g_cf.target_arch == ARCH_PPC32;
 }
 
 static inline bool cf_jit_preinit_scalars(void) {
@@ -1651,6 +1660,7 @@ uint32_t cf_link_entry_offset(void);
 int      cf_link_lookup_off(const char *name, int *is_code, uint32_t *offset);
 void     cf_bitstream_emit_rv64(void);
 void     cf_bitstream_emit_rv32(void);
+void     cf_bitstream_emit_ppc32(void);
 /* RV32 fixup records, consumed by the ELF32 RISC-V object writer. */
 enum CfRv32Fixup {
     CF_RV32_FIX_BRANCH = 0,  /* intra-core B/J, resolved by the emitter */
@@ -1767,6 +1777,9 @@ void     cf_bm_rv64_write_elf(const char *out_path, const uint8_t *code, uint32_
                               uint32_t entry_off, uint32_t init_off, bool has_init,
                               const uint8_t *str_pool, uint32_t str_len, uint32_t data_used);
 void     cf_bm_rv32_write_elf(const char *out_path, const uint8_t *code, uint32_t code_len,
+                              uint32_t entry_off, uint32_t init_off, bool has_init,
+                              const uint8_t *str_pool, uint32_t str_len, uint32_t data_used);
+void     cf_bm_ppc32_write_elf(const char *out_path, const uint8_t *code, uint32_t code_len,
                               uint32_t entry_off, uint32_t init_off, bool has_init,
                               const uint8_t *str_pool, uint32_t str_len, uint32_t data_used);
 void     cf_bm_x86_write_elf(const char *out_path, const uint8_t *code, uint32_t code_len,
