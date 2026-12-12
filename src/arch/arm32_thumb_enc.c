@@ -7,6 +7,7 @@
  * ============================================================================ */
 #include "arm32_thumb_enc.h"
 
+
 /* --- 16-bit forms --------------------------------------------------------- */
 
 void thumb_movs_imm(Arm32Buf *b, uint8_t rd, uint8_t imm8) {
@@ -15,8 +16,7 @@ void thumb_movs_imm(Arm32Buf *b, uint8_t rd, uint8_t imm8) {
 
 void thumb_mov(Arm32Buf *b, uint8_t rd, uint8_t rm) {
     /* MOV (register) T1: 0100 0110 D Rm(4) Rd(4) */
-    arm32_emit16(b, (uint16_t)(0x4600u | ((rm & 8u) << 4) | ((rm & 7u) << 3) |
-                               ((rd & 8u) << 4) | (rd & 7u)));
+    arm32_emit16(b, (uint16_t)(0x4600u | ((rd & 8u) << 4) | ((rm & 0xFu) << 3) | (rd & 7u)));
 }
 
 void thumb_adds_reg(Arm32Buf *b, uint8_t rd, uint8_t rn, uint8_t rm) {
@@ -202,3 +202,116 @@ void thumb_str_w(Arm32Buf *b, uint8_t rd, uint8_t rn, uint16_t offset) {
 void thumb_dsb(Arm32Buf *b) { arm32_emit16(b, 0xF3BFu); arm32_emit16(b, 0x8F4Fu); }
 void thumb_dmb(Arm32Buf *b) { arm32_emit16(b, 0xF3BFu); arm32_emit16(b, 0x8F5Fu); }
 void thumb_isb(Arm32Buf *b) { arm32_emit16(b, 0xF3BFu); arm32_emit16(b, 0x8F6Fu); }
+
+void thumb_sxtb(Arm32Buf *b, uint8_t rd, uint8_t rm) {
+    arm32_emit16(b, (uint16_t)(0xB240u | ((rm & 7u) << 3) | (rd & 7u)));
+}
+void thumb_sxth(Arm32Buf *b, uint8_t rd, uint8_t rm) {
+    arm32_emit16(b, (uint16_t)(0xB200u | ((rm & 7u) << 3) | (rd & 7u)));
+}
+void thumb_uxtb(Arm32Buf *b, uint8_t rd, uint8_t rm) {
+    arm32_emit16(b, (uint16_t)(0xB2C0u | ((rm & 7u) << 3) | (rd & 7u)));
+}
+void thumb_uxth(Arm32Buf *b, uint8_t rd, uint8_t rm) {
+    arm32_emit16(b, (uint16_t)(0xB280u | ((rm & 7u) << 3) | (rd & 7u)));
+}
+void thumb_svc(Arm32Buf *b, uint8_t imm8) { arm32_emit16(b, (uint16_t)(0xDF00u | imm8)); }
+void thumb_udf(Arm32Buf *b) { arm32_emit16(b, 0xDE00u); }
+void thumb_clz(Arm32Buf *b, uint8_t rd, uint8_t rm) {
+    arm32_emit16(b, (uint16_t)(0xFAB0u | (rm & 0xFu)));
+    arm32_emit16(b, (uint16_t)(0xF080u | ((rd & 0xFu) << 8) | (rm & 0xFu)));
+}
+void thumb_rbit(Arm32Buf *b, uint8_t rd, uint8_t rm) {
+    arm32_emit16(b, (uint16_t)(0xFA90u | (rm & 0xFu)));
+    arm32_emit16(b, (uint16_t)(0xF0A0u | ((rd & 0xFu) << 8) | (rm & 0xFu)));
+}
+
+void thumb_ldr_w_signed(Arm32Buf *b, uint8_t rd, uint8_t rn, int32_t offset) {
+    if (offset >= 0) {
+        arm32_emit16(b, (uint16_t)(0xF8D0u | (rn & 0xFu)));
+        arm32_emit16(b, (uint16_t)(((rd & 0xFu) << 12) | ((uint32_t)offset & 0xFFFu)));
+    } else {
+        uint32_t off = (uint32_t)(-offset);
+        if (off > 255u) off = 255u; /* caller checks the range */
+        /* T4: hw2 = Rt 1 P U W imm8 */
+        arm32_emit16(b, (uint16_t)(0xF850u | (rn & 0xFu)));
+        arm32_emit16(b, (uint16_t)(((rd & 0xFu) << 12) | 0x0C00u | off));
+    }
+}
+void thumb_str_w_signed(Arm32Buf *b, uint8_t rd, uint8_t rn, int32_t offset) {
+    if (offset >= 0) {
+        arm32_emit16(b, (uint16_t)(0xF8C0u | (rn & 0xFu)));
+        arm32_emit16(b, (uint16_t)(((rd & 0xFu) << 12) | ((uint32_t)offset & 0xFFFu)));
+    } else {
+        uint32_t off = (uint32_t)(-offset);
+        if (off > 255u) off = 255u; /* caller checks the range */
+        arm32_emit16(b, (uint16_t)(0xF840u | (rn & 0xFu)));
+        arm32_emit16(b, (uint16_t)(((rd & 0xFu) << 12) | 0x0C00u | off));
+    }
+}
+
+static void thumb_ldst_w(Arm32Buf *b, uint16_t hw1, uint8_t rt, uint16_t offset) {
+    arm32_emit16(b, (uint16_t)(hw1));
+    arm32_emit16(b, (uint16_t)(((rt & 0xFu) << 12) | (offset & 0xFFFu)));
+}
+
+void thumb_ldrb_w(Arm32Buf *b, uint8_t rd, uint8_t rn, uint16_t offset) {
+    thumb_ldst_w(b, (uint16_t)(0xF890u | (rn & 0xFu)), rd, offset);
+}
+void thumb_strb_w(Arm32Buf *b, uint8_t rd, uint8_t rn, uint16_t offset) {
+    thumb_ldst_w(b, (uint16_t)(0xF880u | (rn & 0xFu)), rd, offset);
+}
+void thumb_ldrh_w(Arm32Buf *b, uint8_t rd, uint8_t rn, uint16_t offset) {
+    thumb_ldst_w(b, (uint16_t)(0xF8B0u | (rn & 0xFu)), rd, offset);
+}
+void thumb_strh_w(Arm32Buf *b, uint8_t rd, uint8_t rn, uint16_t offset) {
+    thumb_ldst_w(b, (uint16_t)(0xF8A0u | (rn & 0xFu)), rd, offset);
+}
+void thumb_ldrsb_w(Arm32Buf *b, uint8_t rd, uint8_t rn, uint16_t offset) {
+    thumb_ldst_w(b, (uint16_t)(0xF990u | (rn & 0xFu)), rd, offset);
+}
+void thumb_ldrsh_w(Arm32Buf *b, uint8_t rd, uint8_t rn, uint16_t offset) {
+    thumb_ldst_w(b, (uint16_t)(0xF9B0u | (rn & 0xFu)), rd, offset);
+}
+
+void thumb_add_imm_w(Arm32Buf *b, uint8_t rd, uint8_t rn, uint16_t imm12) {
+    /* ADD (immediate) T3: imm12 is the modified-immediate encoding
+     * (ThumbExpandImm), with i in hw1 and imm3 in hw2 bits 14-12. */
+    uint32_t i = (imm12 >> 11) & 1u, imm3 = (imm12 >> 8) & 7u, imm8 = imm12 & 0xFFu;
+    arm32_emit16(b, (uint16_t)(0xF100u | (i << 10) | (rn & 0xFu)));
+    arm32_emit16(b, (uint16_t)((imm3 << 12) | ((rd & 0xFu) << 8) | imm8));
+}
+void thumb_sub_imm_w(Arm32Buf *b, uint8_t rd, uint8_t rn, uint16_t imm12) {
+    uint32_t i = (imm12 >> 11) & 1u, imm3 = (imm12 >> 8) & 7u, imm8 = imm12 & 0xFFu;
+    arm32_emit16(b, (uint16_t)(0xF1A0u | (i << 10) | (rn & 0xFu)));
+    arm32_emit16(b, (uint16_t)((imm3 << 12) | ((rd & 0xFu) << 8) | imm8));
+}
+
+bool thumb_expand_imm(uint32_t value, uint16_t *imm12) {
+    /* Inverse of ThumbExpandImm.  Only the plain imm8 pattern and the rotated
+     * 0x80|imm7 patterns are recognised; anything else falls back to a
+     * register on the emitter side. */
+    if (value < 0x100u) { *imm12 = (uint16_t)value; return true; }
+    for (uint32_t rot = 0; rot < 32u; rot++) {
+        uint32_t u = rot ? ((value << rot) | (value >> (32u - rot))) : value;
+        if ((u & 0xFFFFFF00u) == 0u && (u & 0x80u) != 0u) {
+            uint16_t enc = (uint16_t)((rot << 7) | (u & 0x7Fu));
+            if ((enc >> 10) != 0u) { *imm12 = enc; return true; }
+        }
+    }
+    return false;
+}
+
+void thumb_adr(Arm32Buf *b, uint8_t rd, uint16_t offset) {
+    arm32_emit16(b, (uint16_t)(0xF20Fu | ((offset >> 11) & 1u) << 10));
+    arm32_emit16(b, (uint16_t)(((rd & 0xFu) << 8) | (offset & 0x7FFu)));
+}
+
+void thumb_smull(Arm32Buf *b, uint8_t rdlo, uint8_t rdhi, uint8_t rn, uint8_t rm) {
+    arm32_emit16(b, (uint16_t)(0xFB80u | (rn & 0xFu)));
+    arm32_emit16(b, (uint16_t)(((rdlo & 0xFu) << 12) | ((rdhi & 0xFu) << 8) | (rm & 0xFu)));
+}
+void thumb_umull(Arm32Buf *b, uint8_t rdlo, uint8_t rdhi, uint8_t rn, uint8_t rm) {
+    arm32_emit16(b, (uint16_t)(0xFBA0u | (rn & 0xFu)));
+    arm32_emit16(b, (uint16_t)(((rdlo & 0xFu) << 12) | ((rdhi & 0xFu) << 8) | (rm & 0xFu)));
+}

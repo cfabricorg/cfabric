@@ -163,6 +163,7 @@ static long long mixargs(int a, long long b, int c, long long d, int e, long lon
 }
 
 /* --- floating point ------------------------------------------------------ */
+#ifndef CF_NO_FP
 static void print_f64(double v) {
     union { double d; unsigned long long u; } x;
     x.d = v;
@@ -189,6 +190,7 @@ static void fp_tests(void) {
     print_f64(a == b);
     print_f64(a >= b);
 }
+#endif /* CF_NO_FP */
 
 static void wide_tests(void) {
     long long a = 0x123456789LL;
@@ -225,7 +227,9 @@ int main(void) {
     print_int(sum_big(make_big(5)));
     print_int(vla_sum(7, 3));
     wide_tests();
+#ifndef CF_NO_FP
     fp_tests();
+#endif
     print_int(mem_ops());
     print_hex(cmps(3, 5));
     print_hex(cmps(5, 3));

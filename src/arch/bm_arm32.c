@@ -14,6 +14,7 @@
 #include "cfabric_ir.h"
 #include "util.h"
 #include "arm32_enc.h"
+#include "arm32_thumb_enc.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -96,11 +97,52 @@ static uint32_t emit_startup_stub(uint8_t *buf, uint32_t cap,
     return stub_len;
 }
 
+static uint32_t emit_startup_stub_thumb(uint8_t *buf, uint32_t cap,
+                                       uint32_t entry_off, uint32_t init_off, bool has_init) {
+    Arm32Buf b = {buf, 0, cap, false};
+    uint32_t init_bl = 0, entry_bl = 0;
+
+    thumb_movw(&b, ARM_R0, 0x0000);
+    thumb_movt(&b, ARM_R0, 0x4800);
+    thumb_mov(&b, ARM_SP, ARM_R0);
+    /* Enable VFP: CPACR cp10/cp11 full access, then FPEXC.EN. */
+    arm32_emit16(&b, 0xEE11); arm32_emit16(&b, 0x0F50); /* mrc p15,0,r0,c1,c0,2 */
+    arm32_emit16(&b, 0xF440); arm32_emit16(&b, 0x0070); /* orr r0,r0,#0x00F00000 */
+    arm32_emit16(&b, 0xEE01); arm32_emit16(&b, 0x0F50); /* mcr p15,0,r0,c1,c0,2 */
+    arm32_emit16(&b, 0xF04F); arm32_emit16(&b, 0x4080); /* mov r0,#0x40000000 */
+    arm32_emit16(&b, 0xEEE8); arm32_emit16(&b, 0x0A10); /* vmsr fpexc,r0 */
+    arm32_emit16(&b, 0xF3BF); arm32_emit16(&b, 0x8F6F); /* isb */
+
+    if (has_init) { init_bl = b.off; thumb_bl(&b, 0); }
+    entry_bl = b.off;
+    thumb_bl(&b, 0);
+
+    arm32_emit16(&b, 0x2018);                            /* movs r0, #0x18 */
+    thumb_movw(&b, ARM_R1, 0x0026);
+    thumb_movt(&b, ARM_R1, 0x0002);
+    thumb_svc(&b, 0xAB);                                 /* semihosting exit */
+    arm32_emit16(&b, 0xE7FE);                            /* b . */
+
+    uint32_t stub_len = b.off;
+    if (has_init) {
+        Arm32Buf t = {buf, init_bl, cap, false};
+        thumb_bl(&t, (int32_t)(stub_len + init_off) - (int32_t)(init_bl + 4u));
+    }
+    {
+        Arm32Buf t = {buf, entry_bl, cap, false};
+        thumb_bl(&t, (int32_t)(stub_len + entry_off) - (int32_t)(entry_bl + 4u));
+    }
+    return stub_len;
+}
+
 void cf_bm_arm32_write_elf(const char *out_path, const uint8_t *code, uint32_t code_len,
                           uint32_t entry_off, uint32_t init_off, bool has_init,
                           const uint8_t *str_pool, uint32_t str_len, uint32_t data_used) {
+    bool thumb = (g_cf.cli_flags & CLI_DENSITY) != 0;
     uint8_t stub[64];
-    uint32_t stub_len = emit_startup_stub(stub, sizeof(stub), entry_off, init_off, has_init);
+    uint32_t stub_len = thumb
+        ? emit_startup_stub_thumb(stub, sizeof(stub), entry_off, init_off, has_init)
+        : emit_startup_stub(stub, sizeof(stub), entry_off, init_off, has_init);
 
     uint32_t code_sz = stub_len + code_len;
     uint32_t str_base = code_sz;
@@ -120,7 +162,7 @@ void cf_bm_arm32_write_elf(const char *out_path, const uint8_t *code, uint32_t c
     eh.e_type      = 2;   /* ET_EXEC */
     eh.e_machine   = 40;  /* EM_ARM */
     eh.e_version   = 1;
-    eh.e_entry     = BM_ARM32_CODE_BASE;
+    eh.e_entry     = BM_ARM32_CODE_BASE | (thumb ? 1u : 0u);
     eh.e_phoff     = sizeof(Elf32Ehdr);
     eh.e_flags     = 0x05000000u; /* EF_ARM_EABI_VER5 */
     eh.e_ehsize    = sizeof(Elf32Ehdr);

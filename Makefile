@@ -67,6 +67,7 @@ CORE_SRCS := src/runtime.c src/util.c src/link_api.c src/pkgconfig/pkgconfig.c $
              src/arch/bitstream_arm32.c \
              src/arch/arm32_enc.c \
              src/arch/arm32_thumb_enc.c \
+             src/arch/bitstream_arm32_thumb.c \
              src/arch/elf32_arm.c \
              src/arch/bitstream_wasm.c \
              src/arch/object.c \

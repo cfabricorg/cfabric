@@ -85,5 +85,28 @@ int main(void) {
     CASE("dsb sy", thumb_dsb(&s_b));
     CASE("dmb sy", thumb_dmb(&s_b));
     CASE("isb sy", thumb_isb(&s_b));
+    CASE("sxtb r0, r1", thumb_sxtb(&s_b, 0, 1));
+    CASE("sxth r0, r1", thumb_sxth(&s_b, 0, 1));
+    CASE("uxtb r0, r1", thumb_uxtb(&s_b, 0, 1));
+    CASE("uxth r0, r1", thumb_uxth(&s_b, 0, 1));
+    CASE("svc #0xab", thumb_svc(&s_b, 0xab));
+    CASE("udf #0", thumb_udf(&s_b));
+    CASE("clz r0, r1", thumb_clz(&s_b, 0, 1));
+    CASE("rbit r2, r3", thumb_rbit(&s_b, 2, 3));
+    CASE("ldr.w r0, [r1, #300]", thumb_ldr_w_signed(&s_b, 0, 1, 300));
+    CASE("ldr r0, [r4, #-8]", thumb_ldr_w_signed(&s_b, 0, 4, -8));
+    CASE("str r0, [r4, #-8]", thumb_str_w_signed(&s_b, 0, 4, -8));
+    CASE("ldrb.w r0, [r1]", thumb_ldrb_w(&s_b, 0, 1, 0));
+    CASE("strb.w r0, [r1]", thumb_strb_w(&s_b, 0, 1, 0));
+    CASE("ldrh.w r0, [r1]", thumb_ldrh_w(&s_b, 0, 1, 0));
+    CASE("strh.w r0, [r1]", thumb_strh_w(&s_b, 0, 1, 0));
+    CASE("ldrsb.w r0, [r1]", thumb_ldrsb_w(&s_b, 0, 1, 0));
+    CASE("ldrsh.w r0, [r1]", thumb_ldrsh_w(&s_b, 0, 1, 0));
+    CASE("add.w r0, r1, #100", thumb_add_imm_w(&s_b, 0, 1, 100));
+    CASE("sub.w sp, sp, #64", thumb_sub_imm_w(&s_b, 13, 13, 64));
+    CASE("sub.w sp, sp, #656", thumb_sub_imm_w(&s_b, 13, 13, 0xF24)); /* 656 = ThumbExpandImm(0xF24) */
+    CASE("adr r1, .+8", thumb_adr(&s_b, 1, 4));
+    CASE("smull r0, r2, r0, r1", thumb_smull(&s_b, 0, 2, 0, 1));
+    CASE("umull r0, r2, r0, r1", thumb_umull(&s_b, 0, 2, 0, 1));
     return 0;
 }

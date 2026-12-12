@@ -1647,6 +1647,7 @@ void     cf_bitstream_emit_68k(void);
 void     cf_bitstream_emit_8086(void);
 void     cf_bitstream_emit_pdp11(void);
 void     cf_bitstream_emit_arm32(void);
+void     cf_bitstream_emit_arm32_thumb(void);
 bool     cf_elf32_arm_write(FILE *out);
 /* ARM32 relocation records, consumed by the ELF32 ARM object writer. */
 enum CfArm32Fixup {

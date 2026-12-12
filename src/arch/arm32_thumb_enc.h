@@ -70,4 +70,34 @@ void thumb_dsb(Arm32Buf *b);
 void thumb_dmb(Arm32Buf *b);
 void thumb_isb(Arm32Buf *b);
 
+/* Extension and misc 16-bit forms. */
+void thumb_sxtb(Arm32Buf *b, uint8_t rd, uint8_t rm);
+void thumb_sxth(Arm32Buf *b, uint8_t rd, uint8_t rm);
+void thumb_uxtb(Arm32Buf *b, uint8_t rd, uint8_t rm);
+void thumb_uxth(Arm32Buf *b, uint8_t rd, uint8_t rm);
+void thumb_svc(Arm32Buf *b, uint8_t imm8);
+void thumb_udf(Arm32Buf *b);
+void thumb_clz(Arm32Buf *b, uint8_t rd, uint8_t rm);
+void thumb_rbit(Arm32Buf *b, uint8_t rd, uint8_t rm);
+
+/* Wide memory forms.  The signed word helpers accept 0..4095 and -255..-1. */
+void thumb_ldr_w_signed(Arm32Buf *b, uint8_t rd, uint8_t rn, int32_t offset);
+void thumb_str_w_signed(Arm32Buf *b, uint8_t rd, uint8_t rn, int32_t offset);
+void thumb_ldrb_w(Arm32Buf *b, uint8_t rd, uint8_t rn, uint16_t offset);
+void thumb_strb_w(Arm32Buf *b, uint8_t rd, uint8_t rn, uint16_t offset);
+void thumb_ldrh_w(Arm32Buf *b, uint8_t rd, uint8_t rn, uint16_t offset);
+void thumb_strh_w(Arm32Buf *b, uint8_t rd, uint8_t rn, uint16_t offset);
+void thumb_ldrsb_w(Arm32Buf *b, uint8_t rd, uint8_t rn, uint16_t offset);
+void thumb_ldrsh_w(Arm32Buf *b, uint8_t rd, uint8_t rn, uint16_t offset);
+void thumb_add_imm_w(Arm32Buf *b, uint8_t rd, uint8_t rn, uint16_t imm12);
+void thumb_sub_imm_w(Arm32Buf *b, uint8_t rd, uint8_t rn, uint16_t imm12);
+/* Inverse of ThumbExpandImm: true when `value` is representable as the
+ * modified immediate used by the 32-bit add/sub/mov/and/... encodings. */
+bool thumb_expand_imm(uint32_t value, uint16_t *imm12);
+/* ADR.W: Rd = Align(PC,4) + offset (offset 0..4095). */
+void thumb_adr(Arm32Buf *b, uint8_t rd, uint16_t offset);
+/* Rd = (Rm * Rn), high word | low word in RdLo/RdHi. */
+void thumb_smull(Arm32Buf *b, uint8_t rdlo, uint8_t rdhi, uint8_t rn, uint8_t rm);
+void thumb_umull(Arm32Buf *b, uint8_t rdlo, uint8_t rdhi, uint8_t rn, uint8_t rm);
+
 #endif

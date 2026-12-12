@@ -114,21 +114,28 @@ requires byte-identical output.
 
 ## Thumb-2 density (`--density`)
 
-Not available yet. Unlike RISC-V's RVC (compressed instructions mixed into the
-same stream) or Xtensa's `.n` forms, Thumb-2 is a **separate instruction
-state**: a function's code is either all ARM (A32) or all Thumb (T32), selected
-by the T bit on entry, and calls between the two states must go through
-`blx`/`bx`. A Thumb mode is therefore a second emitter, not a compressed form
-of the existing one.
+`--density` selects the Thumb-2 emitter (`src/arch/bitstream_arm32_thumb.c`),
+which compiles the whole image in Thumb state (T32) instead of ARM state
+(A32). Thumb is a **separate instruction state**, not a compressed subset like
+RVC, so this is a parallel emitter rather than a flag on the A32 one. Because
+every core is Thumb, interworking stays trivial: direct calls are plain `BL`,
+returns are `pop {..., pc}` with the saved LR's bit 0 set, and function/label
+addresses are tagged with bit 0 for `bx`/`blx`. The ELF entry point is
+`0x40010001` and the startup stub is emitted in Thumb as well.
 
-The groundwork exists: `src/arch/arm32_thumb_enc.[ch]` implements the T32
-encoder (16-bit `movs/adds/subs/ands/orrs/.../ldr/str/push/pop/b/bcond/bx`
-forms plus 32-bit `bl`, `b.w`, `bcond.w`, `movw/movt`, `sdiv/udiv`, `mla`,
-ALU `.w` forms, `ldr.w/str.w`, barriers and `it`), verified against clang's
-Thumb assembler by `tests/test_arm32_thumb_enc.py` (59/59). Wiring it into
-`bitstream_arm32.c` - including IT blocks for conditional operations, the
-Thumb PC-relative literal and branch ranges, and interworking with A32
-cores - is the remaining work; `--density` is rejected for ARM32 until then.
+Scope of the first T32 emitter: the integer subset including 64-bit integers,
+switch tables, bulk copies, `alloca` and the bit intrinsics. Floating point is
+rejected in Thumb mode for now. Encodings live in
+`src/arch/arm32_thumb_enc.[ch]` and are diff-tested against clang's Thumb
+assembler (`tests/test_arm32_thumb_enc.py`, 82/82); the emitter itself is
+verified by the same differential probe as A32, built with
+`--density -DCF_NO_FP` (`tests/test_arm32_qemu.py`).
+
+Density is currently modest: the 1452-byte Thumb kernel example is 3.5%
+smaller than its 1504-byte A32 build, while the wide-integer-heavy probe is
+larger. Further gains need more aggressive 16-bit selection (positive-offset
+slot addressing so the 16-bit load/store forms apply, shorter address
+materialisation) - the emitter is correct but not yet tuned for size.
 
 ## Object output and linking
 
