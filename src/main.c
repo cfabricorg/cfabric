@@ -76,6 +76,7 @@ static const char *arch_label(int arch) {
     if (arch == ARCH_M68K)   return "68000";
     if (arch == ARCH_I8086)  return "8086/MS-DOS";
     if (arch == ARCH_PDP11)  return "PDP-11";
+    if (arch == ARCH_ARM32)  return "ARM32";
     if (arch == ARCH_CUDA)  return "CUDA/PTX";
     if (arch == ARCH_HIP)   return "HIP/ROCm";
     if (arch == ARCH_METAL) return "Metal/MSL";
@@ -144,6 +145,7 @@ static void print_usage(void) {
         "  --arch=6502             MOS 6502 (C64 .prg, Apple II .a2, Apple I .a1/.mon)\n"
         "  --arch=8086             Intel 8086 MS-DOS real-mode .COM (run in DOSBox)\n"
         "  --arch=pdp11            Digital PDP-11 raw image (DL11 console, 01000)\n"
+        "  --arch=arm32            ARM 32-bit (ARMv7-A A32, AAPCS); requires --bare-metal\n"
         "  --gpu=cuda|hip|metal    Emit PTX, HIP C or MSL kernel source (in-process)\n"
         "  --gpu-dump=<path>       Write GPU source to a file (default: stdout or -o)\n"
         "  --gpu-run               Launch the emitted kernel in-process and print args[255]\n"
@@ -1854,6 +1856,13 @@ int main(int argc, char **argv) {
             g_cf.cli_flags |= CLI_BARE_METAL;
             continue;
         }
+        if (strcmp(a, "--arch=arm32") == 0 || strcmp(a, "--arch=arm") == 0 ||
+            strcmp(a, "--arch=armv7") == 0 || strcmp(a, "--arch=aarch32") == 0 ||
+            strcmp(a, "--target=arm32-bare") == 0) {
+            g_cf.target_arch = ARCH_ARM32;
+            g_cf.cli_flags |= CLI_BARE_METAL;
+            continue;
+        }
         if (strcmp(a, "--arch=wasm") == 0 || strcmp(a, "--wasm") == 0) {
             g_cf.target_arch = ARCH_WASM; continue;
         }
@@ -2032,6 +2041,10 @@ int main(int argc, char **argv) {
      * hosted/object path and no in-process execution on a non-Xtensa host. */
     if (g_cf.target_arch == ARCH_XTENSA && !(g_cf.cli_flags & CLI_BARE_METAL))
         cf_die(0, "Xtensa requires --bare-metal -o <output.elf> (ESP32 image)");
+    /* ARM32 is a bare-metal / cross target in this milestone: there is no
+     * in-process A32 JIT on a 64-bit host and no hosted object path yet. */
+    if (g_cf.target_arch == ARCH_ARM32 && !(g_cf.cli_flags & CLI_BARE_METAL))
+        cf_die(0, "ARM32 requires --bare-metal -o <output.elf>");
     /* IA-32 is available as a bare-metal Multiboot image or (-c) as an
      * ELF32 relocatable object; there is no in-process IA-32 JIT. */
     if (g_cf.target_arch == ARCH_X86 && !cf_linker &&
@@ -2491,6 +2504,13 @@ int main(int argc, char **argv) {
                               g_cf.cores[g_cf.main_core_id].jit_offset,
                               init_off, g_cf.init_core_id >= 0,
                               (const uint8_t *)g_cf.str_pool, g_cf.str_used, g_cf.data_used);
+        } else if (g_cf.target_arch == ARCH_ARM32) {
+            if (g_cf.main_core_id < 0) cf_die(0, "--arch=arm32 requires main() or kmain()");
+            uint32_t init_off = (g_cf.init_core_id >= 0) ? g_cf.cores[g_cf.init_core_id].jit_offset : 0u;
+            cf_bm_arm32_write_elf(out_path, g_cf.jit_buf, g_cf.jit_len,
+                                  g_cf.cores[g_cf.main_core_id].jit_offset,
+                                  init_off, g_cf.init_core_id >= 0,
+                                  (const uint8_t *)g_cf.str_pool, g_cf.str_used, g_cf.data_used);
         } else if (g_cf.target_arch == ARCH_X86) {
             if (g_cf.main_core_id < 0) cf_die(0, "--arch=i686 requires main() or kmain()");
             uint32_t init_off = (g_cf.init_core_id >= 0) ? g_cf.cores[g_cf.init_core_id].jit_offset : 0u;

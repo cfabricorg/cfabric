@@ -1,0 +1,678 @@
+/* ============================================================================
+ * CFabric — ARM 32-bit (AArch32, ARMv7-A) A32 Bitstream Emitter
+ *
+ * Calling convention: AAPCS32 (r0-r3 arguments, r0 result, r4-r11 callee
+ * saved, sp 8-byte aligned at public interfaces).
+ *
+ * Frame layout (after `push {r4, lr}; mov r4, sp`):
+ *   +8 + 4*k(r4)  : incoming stack argument k (arguments 4 and up)
+ *   +4(r4)        : return address
+ *    0(r4)        : saved caller r4
+ *   -4*(slot+1)(r4) : 32-bit spilled local / expression slot
+ *   -frame_bytes .. -4*(slots+1) : OP_ALLOC_STACK / OP_STACK_ADDR local memory
+ *
+ * This first milestone lowers the integer C subset. FP/SIMD, atomics,
+ * inline asm and dynamic stack allocation reject loudly until their
+ * milestones land.
+ * ============================================================================ */
+#include "cfabric_ir.h"
+#include "arm32_enc.h"
+
+#include <string.h>
+
+typedef struct {
+    uint32_t off;
+    uint32_t target;
+    uint8_t  kind;
+} Arm32Fixup;
+
+enum {
+    AFIX_BRANCH = 0,   /* B/Bcc within a core; target is a label id */
+    AFIX_CORE_CALL,    /* BL to a core; target is a core id */
+    AFIX_STR,          /* literal holds a delta to the string pool */
+    AFIX_GLOB,         /* literal holds a delta to the global data arena */
+    AFIX_CORE_ADDR     /* literal holds a delta to a core's code */
+};
+
+static Arm32Buf  s_b;
+static uint32_t  s_lbl[MAX_LABELS];
+static Arm32Fixup s_fix[MAX_FIXUPS];
+static uint32_t  s_fix_cnt;
+static uint32_t  s_args[MAX_CALL_ARGS];
+static uint32_t  s_argc;
+static uint32_t  s_frame_bytes;
+
+static void add_fixup(uint8_t kind, uint32_t off, uint32_t target) {
+    if (s_fix_cnt >= MAX_FIXUPS) cf_die(0, "ARM32 fixup table overflow");
+    s_fix[s_fix_cnt++] = (Arm32Fixup){off, target, kind};
+}
+
+static int32_t slot_disp(uint16_t slot) {
+    return -(int32_t)(slot + 1u) * 4;
+}
+
+static uint16_t expr_slot(const IPCore *core, uint16_t node_id) {
+    return (uint16_t)(core->num_extra_flops + g_cf.nodes[node_id].next);
+}
+
+/* ---- small emission helpers ---------------------------------------------- */
+
+static void emit_mov32(uint8_t rd, uint32_t value) {
+    arm32_mov32(&s_b, rd, value);
+}
+
+static bool enc_ok(uint32_t v) { uint32_t t; return arm32_enc_imm(v, &t); }
+
+static void emit_add_imm(uint8_t rd, uint8_t rn, int32_t imm) {
+    if (imm == 0) {
+        if (rd != rn) arm32_mov_reg(&s_b, rd, rn);
+        return;
+    }
+    if (enc_ok((uint32_t)imm)) {
+        arm32_dp_imm(&s_b, ARM_CC_AL, ARM_OP_ADD, false, rn, rd, (uint32_t)imm);
+        return;
+    }
+    if (imm < 0 && enc_ok((uint32_t)(-imm))) {
+        arm32_dp_imm(&s_b, ARM_CC_AL, ARM_OP_SUB, false, rn, rd, (uint32_t)(-imm));
+        return;
+    }
+    emit_mov32(ARM_R12, (uint32_t)imm);
+    arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_ADD, false, rn, rd, ARM_R12, ARM_SH_LSL, 0);
+}
+
+static void load_slot(uint8_t rd, uint16_t slot) {
+    int32_t d = slot_disp(slot);
+    if (d >= -4095 && d <= 4095) {
+        arm32_ldr_imm(&s_b, rd, ARM_R4, d);
+    } else {
+        emit_mov32(ARM_R12, (uint32_t)d);
+        arm32_ldr_reg(&s_b, rd, ARM_R4, ARM_R12, 0);
+    }
+}
+
+static void store_slot(uint16_t slot, uint8_t rd) {
+    int32_t d = slot_disp(slot);
+    if (d >= -4095 && d <= 4095) {
+        arm32_str_imm(&s_b, rd, ARM_R4, d);
+    } else {
+        emit_mov32(ARM_R12, (uint32_t)d);
+        arm32_str_reg(&s_b, rd, ARM_R4, ARM_R12, 0);
+    }
+}
+
+static uint8_t map_cc(uint8_t cc) {
+    switch (cc) {
+        case CC_EQ: return ARM_CC_EQ;
+        case CC_NE: return ARM_CC_NE;
+        case CC_LT: return ARM_CC_LT;
+        case CC_LE: return ARM_CC_LE;
+        case CC_GT: return ARM_CC_GT;
+        case CC_GE: return ARM_CC_GE;
+        case CC_LO: return ARM_CC_CC;
+        case CC_LS: return ARM_CC_LS;
+        case CC_HI: return ARM_CC_HI;
+        case CC_HS: return ARM_CC_CS;
+        default:    return ARM_CC_EQ;
+    }
+}
+
+/* Materialise a code-relative address into r0 using an inline literal:
+ *   A:     ldr r0, [pc, #4]     ; loads the word at A+12
+ *   A+4:   add r0, pc, r0      ; pc is A+12 -> r0 = delta + A+12 = target
+ *   A+8:   b   A+16
+ *   A+12:  .word delta         ; patched: target - (A+12)
+ * The delta is independent of where the image is loaded. */
+static void emit_pc_addr(uint8_t kind, uint32_t target) {
+    arm32_ldr_literal(&s_b, ARM_R0, 4);
+    arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_ADD, false, ARM_PC, ARM_R0, ARM_R0, ARM_SH_LSL, 0);
+    arm32_b(&s_b, 8);
+    add_fixup(kind, s_b.off, target);
+    arm32_emit(&s_b, 0);
+}
+
+static void emit_mem_addr(const IPCore *core, const Node *n) {
+    load_slot(ARM_R0, expr_slot(core, n->in0));
+    if (n->in1 != 0xffffu) {
+        load_slot(ARM_R1, expr_slot(core, n->in1));
+        uint8_t sc = (uint8_t)((n->aux >> 4) & 3u);
+        if (sc > 0u) {
+            arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_MOV, false, 0, ARM_R1, ARM_R1,
+                         ARM_SH_LSL, sc);
+        }
+        arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_ADD, false, ARM_R0, ARM_R0, ARM_R1,
+                     ARM_SH_LSL, 0);
+    }
+    if (n->imm != 0) emit_add_imm(ARM_R0, ARM_R0, (int32_t)n->imm);
+}
+
+/* Leave the return address in lr and restore the caller's frame. */
+static void emit_epilogue(void) {
+    arm32_mov_reg(&s_b, ARM_SP, ARM_R4);
+    arm32_pop(&s_b, (1u << ARM_R4) | (1u << ARM_PC));
+}
+
+/* ---- argument staging (AAPCS32) ------------------------------------------ */
+
+static uint32_t flush_args(void) {
+    uint32_t argc = s_argc;
+    uint32_t nstack = argc > 4u ? argc - 4u : 0u;
+    uint32_t pad = (nstack & 1u) ? 1u : 0u;
+    if (nstack + pad > 0u) emit_add_imm(ARM_SP, ARM_SP, -(int32_t)((nstack + pad) * 4u));
+    /* Stack arguments in reverse so argument 4 ends up at the lowest address. */
+    for (int32_t k = (int32_t)argc - 1; k >= 4; k--) {
+        load_slot(ARM_R1, (uint16_t)s_args[k]);
+        arm32_str_imm(&s_b, ARM_R1, ARM_SP, (int32_t)((uint32_t)(k - 4) * 4u));
+    }
+    /* Register arguments last, high to low, so r0 ends up loaded last. */
+    uint32_t nreg = argc < 4u ? argc : 4u;
+    for (int32_t k = (int32_t)nreg - 1; k >= 0; k--) {
+        load_slot((uint8_t)k, (uint16_t)s_args[k]);
+    }
+    s_argc = 0;
+    return (nstack + pad) * 4u;
+}
+
+/* ---- per-core emission ---------------------------------------------------- */
+
+static void emit_core(IPCore *core) {
+    core->jit_offset = s_b.off;
+    s_argc = 0;
+    uint32_t core_fix_start = s_fix_cnt;
+    memset(s_lbl, 0, sizeof(s_lbl));
+
+    uint16_t max_slots = core->num_extra_flops;
+    for (uint32_t i = core->start_node; i < core->end_node; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if (n->flags & FLAG_DEAD) continue;
+        if (n->op != OP_NOP && n->op != OP_LABEL && n->op != OP_JMP &&
+            n->op != OP_BRZ && n->op != OP_BRNZ && n->op != OP_BR_CMP &&
+            n->op != OP_BR_CMP_IMM && n->op != OP_BR_FCMP && n->op != OP_RET &&
+            n->op != OP_MEM_ST && n->op != OP_FFLOP_WR && n->op != OP_ARG) {
+            uint16_t s = (uint16_t)(core->num_extra_flops + n->next + 1u);
+            if (s > max_slots) max_slots = s;
+        }
+    }
+    uint32_t local_mem = (core->local_mem_bytes + 3u) & ~3u;
+    s_frame_bytes = ((max_slots * 4u + local_mem) + 7u) & ~7u;
+
+    arm32_push(&s_b, (1u << ARM_R4) | (1u << ARM_LR));
+    arm32_mov_reg(&s_b, ARM_R4, ARM_SP);
+    emit_add_imm(ARM_SP, ARM_SP, -(int32_t)s_frame_bytes);
+
+    /* Parameters: r0-r3 first, then the caller's stack. Storing the register
+     * parameters before touching r0 keeps every incoming value intact. */
+    for (uint16_t p = 0; p < core->num_params && p < 4u; p++) {
+        store_slot(core->slots[p].spill_idx, (uint8_t)p);
+    }
+    for (uint16_t p = 4; p < core->num_params; p++) {
+        arm32_ldr_imm(&s_b, ARM_R0, ARM_R4, (int32_t)(8u + 4u * (uint32_t)(p - 4u)));
+        store_slot(core->slots[p].spill_idx, ARM_R0);
+    }
+
+    for (uint32_t i = core->start_node; i < core->end_node; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if (n->flags & FLAG_DEAD) continue;
+        uint16_t dst = (uint16_t)(core->num_extra_flops + n->next);
+
+        switch (n->op) {
+        case OP_NOP:
+            break;
+        case OP_LABEL:
+            if (n->imm < MAX_LABELS) s_lbl[n->imm] = s_b.off;
+            break;
+        case OP_CONST:
+            emit_mov32(ARM_R0, (uint32_t)g_cf.consts[n->imm]);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_FFLOP_RD:
+            load_slot(ARM_R0, core->slots[n->imm].spill_idx);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_FFLOP_WR:
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            store_slot(core->slots[n->imm].spill_idx, ARM_R0);
+            break;
+        case OP_COPY:
+        case OP_SXTW:
+        case OP_UXTW:
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_SXTB:
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            arm32_sxtb(&s_b, ARM_R0, ARM_R0);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_SXTH:
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            arm32_sxth(&s_b, ARM_R0, ARM_R0);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_UXTB:
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            arm32_uxtb(&s_b, ARM_R0, ARM_R0);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_UXTH:
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            arm32_uxth(&s_b, ARM_R0, ARM_R0);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_ADD:
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            load_slot(ARM_R1, expr_slot(core, n->in1));
+            arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_ADD, false, ARM_R0, ARM_R0, ARM_R1,
+                         ARM_SH_LSL, 0);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_SUB:
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            load_slot(ARM_R1, expr_slot(core, n->in1));
+            arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_SUB, false, ARM_R0, ARM_R0, ARM_R1,
+                         ARM_SH_LSL, 0);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_ADD_IMM:
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            emit_add_imm(ARM_R0, ARM_R0, (int32_t)n->imm);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_SUB_IMM:
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            emit_add_imm(ARM_R0, ARM_R0, -(int32_t)n->imm);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_NEG:
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            arm32_dp_imm(&s_b, ARM_CC_AL, ARM_OP_RSB, false, ARM_R0, ARM_R0, 0);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_ABS:
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            arm32_cmp_imm(&s_b, ARM_R0, 0);
+            arm32_dp_imm(&s_b, ARM_CC_LT, ARM_OP_RSB, false, ARM_R0, ARM_R0, 0);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_BITNOT:
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_MVN, false, 0, ARM_R0, ARM_R0,
+                         ARM_SH_LSL, 0);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_LNOT:
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            arm32_cmp_imm(&s_b, ARM_R0, 0);
+            arm32_dp_imm(&s_b, ARM_CC_AL, ARM_OP_MOV, false, 0, ARM_R0, 0);
+            arm32_dp_imm(&s_b, ARM_CC_EQ, ARM_OP_MOV, false, 0, ARM_R0, 1);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_MUL:
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            load_slot(ARM_R1, expr_slot(core, n->in1));
+            arm32_mul(&s_b, ARM_R0, ARM_R0, ARM_R1);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_SDIV:
+        case OP_UDIV:
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            load_slot(ARM_R1, expr_slot(core, n->in1));
+            if (n->op == OP_SDIV) arm32_sdiv(&s_b, ARM_R0, ARM_R0, ARM_R1);
+            else                  arm32_udiv(&s_b, ARM_R0, ARM_R0, ARM_R1);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_SMOD:
+        case OP_UMOD:
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            load_slot(ARM_R1, expr_slot(core, n->in1));
+            arm32_mov_reg(&s_b, ARM_R2, ARM_R0);
+            if (n->op == OP_SMOD) arm32_sdiv(&s_b, ARM_R0, ARM_R0, ARM_R1);
+            else                  arm32_udiv(&s_b, ARM_R0, ARM_R0, ARM_R1);
+            arm32_mul(&s_b, ARM_R3, ARM_R0, ARM_R1);
+            arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_SUB, false, ARM_R2, ARM_R0, ARM_R3,
+                         ARM_SH_LSL, 0);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_AND:
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            load_slot(ARM_R1, expr_slot(core, n->in1));
+            arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_AND, false, ARM_R0, ARM_R0, ARM_R1,
+                         ARM_SH_LSL, 0);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_OR:
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            load_slot(ARM_R1, expr_slot(core, n->in1));
+            arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_ORR, false, ARM_R0, ARM_R0, ARM_R1,
+                         ARM_SH_LSL, 0);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_XOR:
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            load_slot(ARM_R1, expr_slot(core, n->in1));
+            arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_EOR, false, ARM_R0, ARM_R0, ARM_R1,
+                         ARM_SH_LSL, 0);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_AND_IMM:
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            emit_mov32(ARM_R12, (uint32_t)g_cf.consts[n->imm]);
+            arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_AND, false, ARM_R0, ARM_R0, ARM_R12,
+                         ARM_SH_LSL, 0);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_SHL_IMM:
+        case OP_LSR_IMM:
+        case OP_ASR_IMM: {
+            uint8_t st = n->op == OP_SHL_IMM ? ARM_SH_LSL :
+                         n->op == OP_LSR_IMM ? ARM_SH_LSR : ARM_SH_ASR;
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_MOV, false, 0, ARM_R0, ARM_R0, st,
+                         (uint8_t)n->aux);
+            store_slot(dst, ARM_R0);
+            break;
+        }
+        case OP_SHL:
+        case OP_LSR:
+        case OP_ASR: {
+            uint8_t st = n->op == OP_SHL ? ARM_SH_LSL :
+                         n->op == OP_LSR ? ARM_SH_LSR : ARM_SH_ASR;
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            load_slot(ARM_R1, expr_slot(core, n->in1));
+            arm32_dp_reg_shift(&s_b, ARM_CC_AL, ARM_OP_MOV, false, 0, ARM_R0, ARM_R0,
+                               ARM_R1, st);
+            store_slot(dst, ARM_R0);
+            break;
+        }
+        case OP_DSP_ADD_SHL:
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            load_slot(ARM_R1, expr_slot(core, n->in1));
+            arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_ADD, false, ARM_R0, ARM_R0, ARM_R1,
+                         ARM_SH_LSL, (uint8_t)n->aux);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_DSP_ADD_ASR:
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            load_slot(ARM_R1, expr_slot(core, n->in1));
+            arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_ADD, false, ARM_R0, ARM_R0, ARM_R1,
+                         ARM_SH_ASR, (uint8_t)n->aux);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_DSP_MADD:
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            load_slot(ARM_R1, expr_slot(core, n->in1));
+            load_slot(ARM_R2, expr_slot(core, n->in2));
+            arm32_mla(&s_b, ARM_R0, ARM_R0, ARM_R1, ARM_R2);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_DSP_MSUB:
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            load_slot(ARM_R1, expr_slot(core, n->in1));
+            load_slot(ARM_R2, expr_slot(core, n->in2));
+            arm32_mul(&s_b, ARM_R0, ARM_R0, ARM_R1);
+            arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_RSB, false, ARM_R0, ARM_R0, ARM_R2,
+                         ARM_SH_LSL, 0);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_SMULH:
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            load_slot(ARM_R1, expr_slot(core, n->in1));
+            arm32_smull(&s_b, ARM_R0, ARM_R2, ARM_R0, ARM_R1);
+            store_slot(dst, ARM_R2);
+            break;
+        case OP_MULHI32:
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            load_slot(ARM_R1, expr_slot(core, n->in1));
+            arm32_umull(&s_b, ARM_R0, ARM_R2, ARM_R0, ARM_R1);
+            store_slot(dst, ARM_R2);
+            break;
+        case OP_CMP:
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            load_slot(ARM_R1, expr_slot(core, n->in1));
+            arm32_cmp_reg(&s_b, ARM_R0, ARM_R1);
+            arm32_dp_imm(&s_b, ARM_CC_AL, ARM_OP_MOV, false, 0, ARM_R0, 0);
+            arm32_dp_imm(&s_b, map_cc(n->aux), ARM_OP_MOV, false, 0, ARM_R0, 1);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_CMP_IMM:
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            arm32_cmp_imm(&s_b, ARM_R0, (uint32_t)(int32_t)n->imm);
+            arm32_dp_imm(&s_b, ARM_CC_AL, ARM_OP_MOV, false, 0, ARM_R0, 0);
+            arm32_dp_imm(&s_b, map_cc(n->aux), ARM_OP_MOV, false, 0, ARM_R0, 1);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_MUX:
+            load_slot(ARM_R2, expr_slot(core, n->in2));
+            load_slot(ARM_R0, expr_slot(core, n->in1));
+            load_slot(ARM_R1, expr_slot(core, n->in0));
+            arm32_cmp_imm(&s_b, ARM_R2, 0);
+            arm32_dp_reg(&s_b, ARM_CC_NE, ARM_OP_MOV, false, 0, ARM_R0, ARM_R1,
+                         ARM_SH_LSL, 0);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_MUX_CMP_IMM:
+            load_slot(ARM_R2, expr_slot(core, n->in2));
+            load_slot(ARM_R0, expr_slot(core, n->in1));
+            load_slot(ARM_R1, expr_slot(core, n->in0));
+            arm32_cmp_imm(&s_b, ARM_R2, (uint32_t)(int32_t)n->imm);
+            arm32_dp_reg(&s_b, map_cc(n->aux), ARM_OP_MOV, false, 0, ARM_R0, ARM_R1,
+                         ARM_SH_LSL, 0);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_MUX_TST1:
+            load_slot(ARM_R2, expr_slot(core, n->in2));
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            load_slot(ARM_R1, expr_slot(core, n->in1));
+            arm32_dp_imm(&s_b, ARM_CC_AL, ARM_OP_TST, true, ARM_R2, 0, 1);
+            if (n->aux) {
+                arm32_dp_imm(&s_b, ARM_CC_NE, ARM_OP_ADD, false, ARM_R1, ARM_R1,
+                             (uint32_t)n->aux);
+            }
+            arm32_dp_reg(&s_b, ARM_CC_NE, ARM_OP_MOV, false, 0, ARM_R0, ARM_R1,
+                         ARM_SH_LSL, 0);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_STACK_ADDR:
+            emit_add_imm(ARM_R0, ARM_R4, (int32_t)n->imm - (int32_t)s_frame_bytes);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_STR_ADDR:
+            emit_pc_addr(AFIX_STR, (uint32_t)n->imm);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_GLOB_ADDR:
+            emit_pc_addr(AFIX_GLOB, (uint32_t)n->imm);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_CORE_ADDR:
+            if (n->aux == 1) cf_die(0, "ARM32: external function addresses are not supported");
+            emit_pc_addr(AFIX_CORE_ADDR, (uint32_t)n->imm);
+            store_slot(dst, ARM_R0);
+            break;
+        case OP_MEM_LD: {
+            uint8_t mk = (uint8_t)(n->aux & 0x0Fu);
+            emit_mem_addr(core, n);
+            switch (mk) {
+            case MEM_I8:  arm32_ldrsb_imm(&s_b, ARM_R0, ARM_R0, 0); break;
+            case MEM_U8:  arm32_ldrb_imm(&s_b, ARM_R0, ARM_R0, 0); break;
+            case MEM_I16: arm32_ldrsh_imm(&s_b, ARM_R0, ARM_R0, 0); break;
+            case MEM_U16: arm32_ldrh_imm(&s_b, ARM_R0, ARM_R0, 0); break;
+            case MEM_I32:
+            case MEM_U32:
+            case MEM_F32: arm32_ldr_imm(&s_b, ARM_R0, ARM_R0, 0); break;
+            default: cf_die(0, "ARM32: 64-bit memory loads are not supported yet");
+            }
+            store_slot(dst, ARM_R0);
+            break;
+        }
+        case OP_MEM_ST: {
+            uint8_t mk = (uint8_t)(n->aux & 0x0Fu);
+            emit_mem_addr(core, n);
+            load_slot(ARM_R1, expr_slot(core, n->in2));
+            switch (mk) {
+            case MEM_I8:
+            case MEM_U8:  arm32_strb_imm(&s_b, ARM_R1, ARM_R0, 0); break;
+            case MEM_I16:
+            case MEM_U16: arm32_strh_imm(&s_b, ARM_R1, ARM_R0, 0); break;
+            case MEM_I32:
+            case MEM_U32:
+            case MEM_F32: arm32_str_imm(&s_b, ARM_R1, ARM_R0, 0); break;
+            default: cf_die(0, "ARM32: 64-bit memory stores are not supported yet");
+            }
+            break;
+        }
+        case OP_PEEK8:
+        case OP_PEEK32: {
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            if (n->op == OP_PEEK8) arm32_ldrb_imm(&s_b, ARM_R0, ARM_R0, 0);
+            else                   arm32_ldr_imm(&s_b, ARM_R0, ARM_R0, 0);
+            store_slot(dst, ARM_R0);
+            break;
+        }
+        case OP_POKE8:
+        case OP_POKE32: {
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            load_slot(ARM_R1, expr_slot(core, n->in1));
+            if (n->op == OP_POKE8) arm32_strb_imm(&s_b, ARM_R1, ARM_R0, 0);
+            else                   arm32_str_imm(&s_b, ARM_R1, ARM_R0, 0);
+            break;
+        }
+        case OP_ARG:
+            if (s_argc < MAX_CALL_ARGS) s_args[s_argc++] = expr_slot(core, n->in0);
+            break;
+        case OP_CORE_CALL:
+        case OP_CORE_TAIL: {
+            uint32_t arg_stk = flush_args();
+            add_fixup(AFIX_CORE_CALL, s_b.off, (uint32_t)n->imm);
+            arm32_bl(&s_b, 0);
+            if (arg_stk > 0u) emit_add_imm(ARM_SP, ARM_SP, (int32_t)arg_stk);
+            if (n->op == OP_CORE_TAIL) {
+                emit_epilogue();
+            } else {
+                store_slot(dst, ARM_R0);
+            }
+            break;
+        }
+        case OP_CALL_IND: {
+            load_slot(ARM_R12, expr_slot(core, n->in0));
+            uint32_t arg_stk = flush_args();
+            arm32_blx(&s_b, ARM_R12);
+            if (arg_stk > 0u) emit_add_imm(ARM_SP, ARM_SP, (int32_t)arg_stk);
+            store_slot(dst, ARM_R0);
+            break;
+        }
+        case OP_EXTERN_CALL: {
+            const char *fn = g_cf.externs[n->imm].name;
+            uint32_t arg_stk = flush_args();
+            if (strcmp(fn, "putchar") == 0) {
+                /* PL011 UART on QEMU's ARM virt machine. */
+                emit_mov32(ARM_R1, 0x09000000u);
+                arm32_strb_imm(&s_b, ARM_R0, ARM_R1, 0);
+                arm32_mov_imm(&s_b, ARM_R0, 0);
+            } else if (strcmp(fn, "exit") == 0 || strcmp(fn, "_exit") == 0 ||
+                       strcmp(fn, "abort") == 0 || strcmp(fn, "cpu_poweroff") == 0) {
+                /* ARM semihosting SYS_EXIT (requires qemu -semihosting). */
+                arm32_mov_imm(&s_b, ARM_R0, 0x18);
+                emit_mov32(ARM_R1, 0x20026u);
+                arm32_svc(&s_b, 0x123456u);
+                arm32_b(&s_b, 0); /* never returns under semihosting */
+            } else {
+                cf_die(0, "ARM32: extern call '%s' is not available in --bare-metal mode", fn);
+            }
+            if (arg_stk > 0u) emit_add_imm(ARM_SP, ARM_SP, (int32_t)arg_stk);
+            store_slot(dst, ARM_R0);
+            break;
+        }
+        case OP_JMP:
+            add_fixup(AFIX_BRANCH, s_b.off, (uint32_t)n->imm);
+            arm32_b(&s_b, 0);
+            break;
+        case OP_BRZ:
+        case OP_BRNZ:
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            arm32_cmp_imm(&s_b, ARM_R0, 0);
+            add_fixup(AFIX_BRANCH, s_b.off, (uint32_t)n->imm);
+            arm32_bcond(&s_b, (n->op == OP_BRZ) ? ARM_CC_EQ : ARM_CC_NE, 0);
+            break;
+        case OP_BR_CMP:
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            load_slot(ARM_R1, expr_slot(core, n->in1));
+            arm32_cmp_reg(&s_b, ARM_R0, ARM_R1);
+            add_fixup(AFIX_BRANCH, s_b.off, (uint32_t)n->imm);
+            arm32_bcond(&s_b, map_cc(n->aux), 0);
+            break;
+        case OP_BR_CMP_IMM:
+            load_slot(ARM_R0, expr_slot(core, n->in0));
+            arm32_cmp_imm(&s_b, ARM_R0, (uint32_t)(int32_t)(int16_t)n->next);
+            add_fixup(AFIX_BRANCH, s_b.off, (uint32_t)n->imm);
+            arm32_bcond(&s_b, map_cc(n->aux), 0);
+            break;
+        case OP_RET:
+            if (n->in0 != 0xffffu) load_slot(ARM_R0, expr_slot(core, n->in0));
+            else arm32_mov_imm(&s_b, ARM_R0, 0);
+            emit_epilogue();
+            break;
+        case OP_WFI:
+            arm32_emit(&s_b, 0xE320F003u); /* wfi */
+            break;
+        case OP_POWEROFF:
+            arm32_mov_imm(&s_b, ARM_R0, 0x18);
+            emit_mov32(ARM_R1, 0x20026u);
+            arm32_svc(&s_b, 0x123456u);
+            arm32_b(&s_b, 0);
+            break;
+        default:
+            cf_die(0, "ARM32: unsupported IR opcode %u", n->op);
+        }
+    }
+
+    /* Resolve intra-core branches now that this core's labels are known. */
+    for (uint32_t fi = core_fix_start; fi < s_fix_cnt; fi++) {
+        if (s_fix[fi].kind != AFIX_BRANCH) continue;
+        uint32_t target = s_lbl[s_fix[fi].target];
+        int32_t disp = (int32_t)target - ((int32_t)s_fix[fi].off + 8);
+        if (disp < -(1 << 25) || disp > (1 << 25))
+            cf_die(0, "ARM32: branch displacement out of range (%d)", disp);
+        uint32_t word = 0;
+        memcpy(&word, s_b.buf + s_fix[fi].off, 4);
+        word = (word & 0xFF000000u) | (((uint32_t)disp >> 2) & 0x00FFFFFFu);
+        memcpy(s_b.buf + s_fix[fi].off, &word, 4);
+    }
+}
+
+void cf_bitstream_emit_arm32(void) {
+    s_b.buf = g_cf.jit_buf;
+    s_b.off = 0;
+    s_b.cap = JIT_BUF_SIZE;
+    s_b.measure = false;
+    s_fix_cnt = 0;
+    memset(s_lbl, 0, sizeof(s_lbl));
+
+    for (uint32_t c = 0; c < g_cf.core_count; c++) {
+        if (g_cf.cores[c].is_defined) emit_core(&g_cf.cores[c]);
+    }
+
+    g_cf.jit_len = s_b.off;
+    uint32_t str_base  = g_cf.jit_len;
+    uint32_t glob_base = (str_base + g_cf.str_used + 3u) & ~3u;
+
+    for (uint32_t fi = 0; fi < s_fix_cnt; fi++) {
+        Arm32Fixup f = s_fix[fi];
+        uint32_t word = 0;
+        if (f.kind == AFIX_BRANCH) continue;
+        if (f.kind == AFIX_CORE_CALL) {
+            uint32_t target = g_cf.cores[f.target].jit_offset;
+            int32_t disp = (int32_t)target - ((int32_t)f.off + 8);
+            if (disp < -(1 << 25) || disp > (1 << 25))
+                cf_die(0, "ARM32: core call displacement out of range (%d)", disp);
+            memcpy(&word, s_b.buf + f.off, 4);
+            word = (word & 0xFF000000u) | (((uint32_t)disp >> 2) & 0x00FFFFFFu);
+        } else {
+            uint32_t target = 0;
+            if (f.kind == AFIX_STR) target = str_base + f.target;
+            else if (f.kind == AFIX_GLOB) target = glob_base + f.target;
+            else if (f.kind == AFIX_CORE_ADDR) target = g_cf.cores[f.target].jit_offset;
+            word = target - f.off;
+        }
+        memcpy(s_b.buf + f.off, &word, 4);
+    }
+}

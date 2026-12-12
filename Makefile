@@ -64,6 +64,8 @@ CORE_SRCS := src/runtime.c src/util.c src/link_api.c src/pkgconfig/pkgconfig.c $
              src/arch/i8086_enc.c \
              src/arch/bitstream_pdp11.c \
              src/arch/pdp11_enc.c \
+             src/arch/bitstream_arm32.c \
+             src/arch/arm32_enc.c \
              src/arch/bitstream_wasm.c \
              src/arch/object.c \
              src/arch/coff_x64.c \
@@ -82,6 +84,7 @@ CORE_SRCS := src/runtime.c src/util.c src/link_api.c src/pkgconfig/pkgconfig.c $
              src/arch/bm_68k.c \
              src/arch/bm_8086.c \
              src/arch/bm_pdp11.c \
+             src/arch/bm_arm32.c \
              src/fpga/verilog.c \
              src/ir/netlist_dump.c \
              src/binopt/arm64_dec.c \
@@ -118,6 +121,7 @@ endif
 .PHONY: all lib x64 clean test test-gpu test-par test-portable test-vala test-v test-v-upstream test-ts test-tforth test-checked check asan size fuzz install uninstall \
         bench-gpu-objects \
         test-xtensa-enc test-xtensa-qemu test-rv64-enc test-oracles density-report \
+        test-arm32 test-arm32-enc test-arm32-qemu \
         test-pdp11 test-pdp11-enc test-pdp11-emu test-pdp11-sav test-pdp11-simh \
         pdp11-example pdp11-mandelbrot pdp11-screenshot \
         test-windows test-sqlite test-8086 test-8086-emu test-8086-dosbox 8086-example \
@@ -316,6 +320,17 @@ test-68k-enc:
 test-68k-emu: $(TARGET)
 	@python3 tests/backends/68k/test_68k_emu.py
 
+# ARM32 (AArch32 ARMv7-A): A32 encoder diff against clang's assembler and the
+# bare-metal differential probe under qemu-system-arm.  Missing tools skip (77).
+test-arm32-enc:
+	@python3 tests/test_arm32_enc.py; rc=$$?; \
+	if [ $$rc -ne 0 ] && [ $$rc -ne 77 ]; then exit $$rc; fi
+
+test-arm32-qemu: $(TARGET)
+	@python3 tests/test_arm32_qemu.py
+
+test-arm32: test-arm32-enc test-arm32-qemu
+
 # Digital PDP-11: encoder golden vectors plus the integer C subset running in
 # the in-tree interpreter (no external emulator required).
 test-pdp11-enc:
@@ -408,7 +423,8 @@ test-oracles: all
 	@rc=0; \
 	for t in tests/backends/xtensa/test_xtensa_enc.py tests/backends/rv64/test_rv64_enc.py \
 	         tests/backends/rv64/test_rv64_qemu.py tests/backends/xtensa/test_xtensa_qemu.py \
-	         tests/backends/8086/test_8086_emu.py; do \
+	         tests/backends/8086/test_8086_emu.py \
+	         tests/test_arm32_enc.py tests/test_arm32_qemu.py; do \
 	    python3 $$t; r=$$?; \
 	    if [ $$r -ne 0 ] && [ $$r -ne 77 ]; then rc=$$r; break; fi; \
 	done; \

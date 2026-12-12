@@ -49,6 +49,22 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **ARM 32-bit target (`--arch=arm32`)**
+  (`src/arch/bitstream_arm32.c`, `src/arch/arm32_enc.c`, `src/arch/bm_arm32.c`,
+  `tests/arm32/probe.c`, `tests/test_arm32_enc.py`, `tests/test_arm32_qemu.py`,
+  `docs/arm32-target.md`). Compiles the integer C subset to A32 (ARM-mode)
+  machine code for ARMv7-A using the AAPCS32 calling convention, as a bootable
+  ELF32 (`EM_ARM`) image for QEMU's ARM `virt` machine: PL011 UART console,
+  8-byte-aligned stack at every public interface, register arguments `r0`-`r3`
+  with the rest on the stack, hardware `SDIV`/`UDIV` on divide-capable cores,
+  `MOVW`/`MOVT` for 32-bit constants, and position-independent inline literals
+  for string/global/core addresses. The A32 encoders are diff-tested against
+  clang's ARM assembler (46/46) and a 14-line probe is executed under
+  `qemu-system-arm` and compared byte-for-byte with the host compiler's
+  output. This first milestone supports the integer subset only (no VFP/NEON,
+  atomics, inline asm, 64-bit integers, object output or in-process A32 JIT),
+  and spills all locals to frame slots like the 68000/PDP-11 backends.
+
 - **Digital PDP-11 target (`--arch=pdp11`)**
   (`src/arch/bitstream_pdp11.c`, `src/arch/pdp11_enc.c`, `src/arch/bm_pdp11.c`,
   `tests/backends/pdp11/pdp11_run.c`, `tests/backends/pdp11/test_pdp11_emu.py`, `docs/pdp11-target.md`).

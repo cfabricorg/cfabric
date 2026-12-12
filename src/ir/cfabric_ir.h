@@ -170,6 +170,7 @@
 #define ARCH_X86          11  /* Intel IA-32: 32-bit little-endian ILP32 */
 #define ARCH_I8086        12  /* Intel 8086: 16-bit real-mode MS-DOS .COM */
 #define ARCH_PDP11        13  /* Digital PDP-11: 16-bit, 64 KiB, DL11 console */
+#define ARCH_ARM32        14  /* ARM 32-bit AArch32 (ARMv7-A): 32-bit little-endian ILP32 */
 
 /* IA-32 instruction-set level.  i386 is the architectural baseline; i686 is
  * the P6 (Pentium Pro) level, which adds cmov, bswap and fcmov.  The level is
@@ -1125,7 +1126,7 @@ static inline bool cf_target_8086(void) {
 }
 static inline bool cf_target_ilp32(void) {
     return g_cf.target_arch == ARCH_XTENSA || g_cf.target_arch == ARCH_M68K ||
-           g_cf.target_arch == ARCH_X86;
+           g_cf.target_arch == ARCH_X86 || g_cf.target_arch == ARCH_ARM32;
 }
 /* 64-bit integers on a 32-bit target: a value is the address of an 8-byte
  * little-endian object, lowered into machine-word IR on the two halves. */
@@ -1644,6 +1645,7 @@ void     cf_bitstream_emit_6502(void);
 void     cf_bitstream_emit_68k(void);
 void     cf_bitstream_emit_8086(void);
 void     cf_bitstream_emit_pdp11(void);
+void     cf_bitstream_emit_arm32(void);
 void     cf_bitstream_emit_wasm(void);
 /* GPU targets: emit PTX, HIP C or Metal Shading Language from the netlist. */
 /* The generated MSL parameter signals a buffer with a 32-bit byte count followed by text. */
@@ -1739,6 +1741,9 @@ void     cf_bm_i8086_write_exe(const char *out_path, const uint8_t *code, uint32
 void     cf_bm_pdp11_write(const char *out_path, const uint8_t *code, uint32_t code_len,
                            uint32_t entry_off, uint32_t init_off, bool has_init,
                            const uint8_t *str_pool, uint32_t str_len, uint32_t data_used);
+void     cf_bm_arm32_write_elf(const char *out_path, const uint8_t *code, uint32_t code_len,
+                              uint32_t entry_off, uint32_t init_off, bool has_init,
+                              const uint8_t *str_pool, uint32_t str_len, uint32_t data_used);
 /* The .COM writer patches string/global absolute references once the final
  * code size fixes their bases. */
 void     cf_i8086_patch_data(uint8_t *buf, uint16_t str_base, uint16_t data_base);
