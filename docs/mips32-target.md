@@ -11,12 +11,16 @@ qemu-system-mips -M malta -display none \
 
 ## Model
 
-Like ARM32/RV32/PPC32 this is a *spill-all* emitter
-(`src/arch/bitstream_mips32.c`): every wire lives in a frame slot, `$fp`
-(`$s8`, r30) is the frame pointer and slots hang below the 16-byte
+`src/arch/bitstream_mips32.c` is a linear-scan register-allocating emitter.
+PnR (`src/ir/pnr.c`) colours integer Flip-Flops and wires into the callee-saved
+file `$s0`-`$s7` (r16-r23) by live interval, spilling to frame slots when the
+intervals overlap; `CF_NO_REGALLOC=1` restores spill-all for A/B comparison.
+`$fp` (`$s8`, r30) is the frame pointer and slots hang below the
 linkage/register-save area at 8-byte spacing. Local memory (64-bit objects,
 VLAs) sits below the slots. `$sp` is the stack pointer with the O32 argument
-area at `0($sp)`.
+area at `0($sp)`. The emitter saves the `$s` registers it uses in the
+prologue and restores them in the epilogue. Floating-point values still
+spill.
 
 64-bit integers use the frontend's limb lowering (`ty_is_wide_int`): a value
 is the address of an 8-byte object, and on this big-endian target the high word
@@ -130,7 +134,7 @@ elf32btsmip` against a startup stub and runs the image under QEMU.
 - SIMD (MDMX/MSA), inline asm, TLS.
 - In-process execution: there is no MIPS32 JIT path; the target is
   bare-metal/cross only.
-- A register allocator (spill-all today).
+- Register allocation for floating-point values (they still spill).
 - Filling delay slots instead of `nop`.
 
 See [`target-roadmap.md`](target-roadmap.md) for the wider QEMU-architecture

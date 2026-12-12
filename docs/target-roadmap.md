@@ -81,12 +81,13 @@ Remaining:
 
 ## MIPS32 backlog
 
-Done: spill-all integer emitter for the MIPS32r2 core instruction set
+Done: integer emitter for the MIPS32r2 core instruction set
 (arithmetic, HI/LO multiply/divide, bit intrinsics, comparisons, select,
-switch jump tables, block copies, alloca, 64-bit integers), COP1 f32/f64
-including conversions and comparisons, O32 argument staging, 32-bit atomics
-(`ll`/`sc`), ELF32 object output (`-c`) and the bare-metal big-endian image
-for `qemu-system-mips -M malta`.
+switch jump tables, block copies, alloca, 64-bit integers), linear-scan
+register allocation into `$s0`-`$s7` (`CF_NO_REGALLOC=1` restores spill-all),
+COP1 f32/f64 including conversions and comparisons, O32 argument staging,
+32-bit atomics (`ll`/`sc`), ELF32 object output (`-c`) and the bare-metal
+big-endian image for `qemu-system-mips -M malta`.
 
 Remaining:
 - [ ] Fill branch delay slots instead of emitting `nop` (correctness is
@@ -96,7 +97,7 @@ Remaining:
       limit).
 - [ ] MDMX / MSA SIMD, inline asm, TLS.
 - [ ] Run the backend across the wider `tests/programs/` suite.
-- [ ] Tune the emitter: a full register allocator instead of spill-all.
+- [ ] Register allocation for floating-point values.
 
 ## OpenRISC backlog
 

@@ -22,6 +22,9 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **MIPS32 register allocation**: PnR colours MIPS32 integer Flip-Flops and
+  wires into `$s0`-`$s7` by live interval, and the emitter saves/restores the
+  `$s` registers it uses. `CF_NO_REGALLOC=1` restores spill-all.
 - **OpenRISC 1000 register allocation**: PnR now colours OpenRISC integer
   Flip-Flops and wires into the callee-saved file `r14`-`r31` by live
   interval (spilling when intervals overlap), and the emitter saves/restores
