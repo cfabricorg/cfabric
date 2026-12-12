@@ -67,7 +67,7 @@ def assemble_one(td, clang, text):
     src = os.path.join(td, "one.s")
     obj = os.path.join(td, "one.o")
     with open(src, "w") as f:
-        f.write("    .text\n    .syntax unified\n    .arm\n    " + text + "\n")
+        f.write("    .text\n    .syntax unified\n    .fpu vfpv3\n    .arm\n    " + text + "\n")
     r = subprocess.run([clang, "--target=armv7-none-eabi", "-mcpu=cortex-a15",
                         "-mfpu=vfpv3", "-c", src, "-o", obj],
                        capture_output=True, text=True)
