@@ -63,6 +63,12 @@ Remaining:
 - [ ] Single-hart only: no `cf_run_parallel` dispatcher in the boot stub.
 - [ ] Tune the emitter: a full register allocator instead of spill-all.
 
+## Current focus
+
+PowerPC 32 (`ppc32`, big-endian) is next, on a `ppc32-backend` branch cut from
+`rv32-backend`. RV32's remaining items (SMP dispatcher, in-tree linker target,
+register allocator) stay in its backlog above.
+
 ## Order of work
 
 1. **RISC-V 32** - in progress: the bare-metal emitter is done and verified
