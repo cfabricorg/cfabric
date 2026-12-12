@@ -31,6 +31,7 @@ static void lower_reachable_bodies(VParser *p, uint32_t definitions) {
             queue_body(&queue, id);
     }
     if (p->startup_core >= 0) {
+        queue_called_bodies(&queue, &g_cf.cores[p->startup_core]);
         for (size_t i = 0; i < globals.count; i++)
             if (globals.data[i].initializer.kind) queue_body(&queue, globals.data[i].initializer_id);
     }

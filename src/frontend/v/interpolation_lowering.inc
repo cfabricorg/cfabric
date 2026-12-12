@@ -198,6 +198,7 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
         }
     }
     if (narrow_integer(value.type)) value.type = VT_INT;
+    if (c_pointer(value.type)) value.type = VT_POINTER;
     if (spec.precision && !spec.conversion && integer_width(value.type)) {
         const char *point = memchr(spec.modifiers.ptr, '.', spec.modifiers.len);
         spec.modifiers = cf_str_between(spec.modifiers.ptr, point);
@@ -210,6 +211,7 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
     case VT_RUNE: conversion = "u"; break;
     case VT_I64: conversion = "lld"; break;
     case VT_USIZE: conversion = "llu"; break;
+    case VT_POINTER: conversion = "p"; break;
     case VT_F32:
         value = coerce(p, VT_F64, value, at, false);
         /* fall through */

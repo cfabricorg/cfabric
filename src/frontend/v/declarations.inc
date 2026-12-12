@@ -876,7 +876,16 @@ static void register_global(VParser *p, bool cinit) {
                 expect(p, '(', "'(' after global initializer name");
                 expect(p, ')', "')' after a parameterless global initializer");
             } else {
-                global.initial = parse_static_value(p, name.text);
+                VLexer expr = p->lex;
+                p->scanning_static = true;
+                VStaticValue scanned = parse_static_value(p, name.text);
+                p->scanning_static = false;
+                if (scanned.type) {
+                    p->lex = expr;
+                    global.initial = parse_static_value(p, name.text);
+                } else {
+                    global.expression = expr;
+                }
             }
         } else if (!typed) {
             cf_die(name.line, "V: a global needs a type or an initializer");

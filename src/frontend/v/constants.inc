@@ -647,7 +647,10 @@ static VStaticValue static_constant_reference(VParser *p, VToken name) {
         name = expect_member_name(p, "a qualified constant name");
         if (take(p, '.')) {
             VToken member = expect_member_name(p, "an enum member");
-            if (p->scanning_static) return (VStaticValue){0};
+            if (p->scanning_static) {
+        if (take(p, '(')) skip_constant_args(p);
+        return (VStaticValue){0};
+    }
             int module = v_find_import(&p->program->files[p->file], qualifier, false);
             VType type = module < 0 ? VT_VOID : accessible_alias(p, (uint16_t)module, name);
             if (!enum_type(type)) cf_die(name.line, "V: expected a qualified enum type");
@@ -659,7 +662,10 @@ static VStaticValue static_constant_reference(VParser *p, VToken name) {
                 return (VStaticValue){.type = type, .value.integer = find_enum_member(type, name)};
         }
     }
-    if (p->scanning_static) return (VStaticValue){0};
+    if (p->scanning_static) {
+        if (take(p, '(')) skip_constant_args(p);
+        return (VStaticValue){0};
+    }
     VConstant *value = constant_reference(p, qualifier, name);
     size_t index = (size_t)(value - constants.data);
     unsigned value_depth = p->constant_map_value_depth;
@@ -735,7 +741,10 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name) {
         entry.value.integer = v_rune_value(literal_token);
     } else if (!negative && !positive && take(p, '.')) {
         VToken member = expect_member_name(p, "an enum member");
-        if (p->scanning_static) return (VStaticValue){0};
+        if (p->scanning_static) {
+        if (take(p, '(')) skip_constant_args(p);
+        return (VStaticValue){0};
+    }
         if (!p->expected_enum) cf_die(member.line, "V: shorthand enum member needs a known enum type");
         entry.type = p->expected_enum;
         entry.value.integer = find_enum_member(entry.type, member);
@@ -748,8 +757,7 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name) {
         return parse_static_map(p, name);
     } else if (!negative && !positive && static_record_literal(p->lex, &body)) {
         return parse_static_record(p, name, body);
-    } else if (kind(p) == V_NAME &&
-               cf_str_eq(literal_token.text, CF_STR_LIT("C")) && peek(p) == '.') {
+    } else if (c_constant_reference(p->lex)) {
         v_advance(&p->lex);
         expect(p, '.', "'.' before C symbol");
         entry = c_integer_constant(p, expect(p, V_NAME, "a C integer constant"));

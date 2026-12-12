@@ -331,6 +331,7 @@ typedef struct {
 typedef struct {
     CfStr name;
     VToken initializer, c_type, c_initializer;
+    VLexer expression;
     VStaticValue initial;
     VType type;
     uint16_t module, file, initializer_id, c_address;
@@ -1046,6 +1047,10 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
         return value;
     }
     if (explicit && (type == VT_I64 || type == VT_USIZE) && c_pointer(value.type)) {
+        value.type = type;
+        return value;
+    }
+    if (explicit && c_pointer(type) && integer_width(value.type)) {
         value.type = type;
         return value;
     }
@@ -10248,9 +10253,14 @@ static void layout_fields(VParser *p, VRecord *record) {
         if (take(p, '=')) {
             if (record->is_union) cf_die(field.line, "V: union fields cannot have defaults");
             if (option_type(type)) {
-                VToken none = expect(p, V_NAME, "none as an option field default");
-                if (!cf_str_eq(none.text, CF_STR_LIT("none")))
-                    cf_die(none.line, "V: expected none as an option field default");
+                if (kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("none"))) {
+                    v_advance(&p->lex);
+                } else {
+                    save_field_default(member, p->lex);
+                    p->scanning_static = true;
+                    parse_static_value(p, field.text);
+                    p->scanning_static = false;
+                }
             } else if (channel_type(type)) {
                 VLexer start = p->lex;
                 if (underlying(parse_type(p)) != underlying(type) || kind(p) != '{')
@@ -10467,6 +10477,24 @@ static void prepare_globals(VParser *p) {
                 cf_die(global->line, "V: a global initializer must return a scalar value");
             global->initializer_id = (uint16_t)id;
             if (!global->type) global->type = functions[id].result;
+        } else if (global->expression.token.kind) {
+            if (g_cf.main_core_id < 0 && !p->tests)
+                cf_die(global->line, "V: runtime global initializers need an application or test entry point");
+            if (!global->type) {
+                VLexer expr = global->expression;
+                uint16_t saved_file = p->file;
+                const char *saved_diag = g_cf.diagnostic_file;
+                p->file = global->file;
+                g_cf.diagnostic_file = p->program->files[p->file].path;
+                global->type = inference_expression(p, &expr, 1, 0).type;
+                p->file = saved_file;
+                g_cf.diagnostic_file = saved_diag;
+            }
+            if (!global->type || global->type == VT_VOID || callback_type(global->type) || !c_abi_type(global->type))
+                cf_die(global->line, "V: a global initializer must produce a scalar value");
+            uint32_t size = global->type == VT_BOOL ? 1 : cf_type_size(abi_type(global->type));
+            global->offset = reserve_global_storage(global->type, size, global->line);
+            continue;
         } else if (!global->type) {
             global->type = global->initial.type;
         }
@@ -10780,11 +10808,17 @@ static void lower_program_init(VParser *p) {
         }
         for (size_t j = 0; j < globals.count; j++) {
             const VGlobal *global = &globals.data[j];
-            if (global->module != module || !global->initializer.kind) continue;
+            if (global->module != module || (!global->initializer.kind && !global->expression.token.kind)) continue;
             p->file = global->file;
             g_cf.diagnostic_file = p->program->files[p->file].path;
-            VType result = functions[global->initializer_id].result;
-            VValue value = call(p, OP_CORE_CALL, global->initializer_id, result, NULL, 0, 0);
+            VValue value;
+            if (global->initializer.kind) {
+                VType result = functions[global->initializer_id].result;
+                value = call(p, OP_CORE_CALL, global->initializer_id, result, NULL, 0, 0);
+            } else {
+                p->lex = global->expression;
+                value = expression(p, 1);
+            }
             value = coerce(p, global->type, value, global->line, false);
             store_field(p, global_address(p, global), &(VField){.type = global->type}, value);
         }
