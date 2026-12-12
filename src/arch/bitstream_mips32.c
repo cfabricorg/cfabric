@@ -47,6 +47,9 @@
 /* FP registers (used by the floating-point milestone). */
 #define F0   0u
 #define F2   2u
+#define F4   4u
+#define F5   5u
+#define F6   6u
 #define F12  12u
 
 /* Fixup kinds.  Mirrors the PPC32 set so the eventual ELF32 object writer can
@@ -165,6 +168,57 @@ static void m_sh(uint32_t rt, uint32_t base, int32_t off)  { emit32(enc_i(0x29, 
 static void m_jr(uint32_t rs)  { emit32(enc_r(rs, 0, 0, 0, 0x08)); }
 static void m_jalr(uint32_t rs) { emit32(enc_r(rs, 0, RA, 0, 0x09)); }
 
+/* ---- floating point (COP1) ---------------------------------------------- */
+
+#define FMT_S 16u
+#define FMT_D 17u
+#define FMT_W 20u
+
+static inline uint32_t enc_fp(uint32_t fmt, uint32_t ft, uint32_t fs, uint32_t fd, uint32_t fn) {
+    return (0x11u << 26) | (fmt << 21) | (ft << 16) | (fs << 11) | (fd << 6) | (fn & 0x3Fu);
+}
+static inline uint32_t enc_cop1x(uint32_t fr, uint32_t ft, uint32_t fs, uint32_t fd, uint32_t fn) {
+    return (0x13u << 26) | (fr << 21) | (ft << 16) | (fs << 11) | (fd << 6) | (fn & 0x3Fu);
+}
+
+static void fp_arith(uint32_t fd, uint32_t fs, uint32_t ft, uint32_t fn, bool d) {
+    emit32(enc_fp(d ? FMT_D : FMT_S, ft, fs, fd, fn));
+}
+static void fp_unary(uint32_t fd, uint32_t fs, uint32_t fn, bool d) {
+    emit32(enc_fp(d ? FMT_D : FMT_S, 0, fs, fd, fn));
+}
+static void fp_mov(uint32_t fd, uint32_t fs, bool d)  { fp_unary(fd, fs, 6, d); }
+static void fp_abs(uint32_t fd, uint32_t fs, bool d)  { fp_unary(fd, fs, 5, d); }
+static void fp_neg(uint32_t fd, uint32_t fs, bool d)  { fp_unary(fd, fs, 7, d); }
+static void fp_sqrt(uint32_t fd, uint32_t fs, bool d) { fp_unary(fd, fs, 4, d); }
+static void fp_cvt_w(uint32_t fd, uint32_t fs, bool d) { emit32(enc_fp(d ? FMT_D : FMT_S, 0, fs, fd, 36)); }
+static void fp_floor_w(uint32_t fd, uint32_t fs, bool d) { emit32(enc_fp(d ? FMT_D : FMT_S, 0, fs, fd, 15)); }
+static void fp_cvt_s_w(uint32_t fd, uint32_t fs) { emit32(enc_fp(FMT_W, 0, fs, fd, 32)); }
+static void fp_cvt_d_w(uint32_t fd, uint32_t fs) { emit32(enc_fp(FMT_W, 0, fs, fd, 33)); }
+static void fp_cvt_s_d(uint32_t fd, uint32_t fs) { emit32(enc_fp(FMT_D, 0, fs, fd, 32)); }
+static void fp_cvt_d_s(uint32_t fd, uint32_t fs) { emit32(enc_fp(FMT_S, 0, fs, fd, 33)); }
+/* c.cond: 50 eq, 60 lt, 62 le (false for unordered, like C's <,<=,==). */
+static void fp_cmp(uint32_t fs, uint32_t ft, bool d, uint32_t cond) {
+    emit32(enc_fp(d ? FMT_D : FMT_S, ft, fs, 0, cond));
+}
+static void fp_bc1(bool t, int32_t off) {
+    emit32((0x11u << 26) | (8u << 21) | ((t ? 1u : 0u) << 16) | ((uint32_t)off & 0xFFFFu));
+    m_nop();
+}
+static void fp_mfc1(uint32_t rt, uint32_t fs) { emit32((0x11u << 26) | (0u << 21) | (rt << 16) | (fs << 11)); }
+static void fp_mtc1(uint32_t rt, uint32_t fs) { emit32((0x11u << 26) | (4u << 21) | (rt << 16) | (fs << 11)); }
+static void fp_cfc1(uint32_t rt)              { emit32((0x11u << 26) | (2u << 21) | (rt << 16) | (31u << 11)); }
+static void fp_lwc1(uint32_t ft, uint32_t base, int32_t off) { emit32(enc_i(0x31, base, ft, off)); }
+static void fp_swc1(uint32_t ft, uint32_t base, int32_t off) { emit32(enc_i(0x39, base, ft, off)); }
+static void fp_ldc1(uint32_t ft, uint32_t base, int32_t off) { emit32(enc_i(0x35, base, ft, off)); }
+static void fp_sdc1(uint32_t ft, uint32_t base, int32_t off) { emit32(enc_i(0x3d, base, ft, off)); }
+static void fp_madd(uint32_t fd, uint32_t fs, uint32_t ft, uint32_t fr, bool d) {
+    emit32(enc_cop1x(fr, ft, fs, fd, d ? 0x21u : 0x20u));
+}
+static void fp_msub(uint32_t fd, uint32_t fs, uint32_t ft, uint32_t fr, bool d) {
+    emit32(enc_cop1x(fr, ft, fs, fd, d ? 0x29u : 0x28u));
+}
+
 /* ---- pseudo-instructions ------------------------------------------------- */
 
 static void li32(uint32_t rd, uint32_t val) {
@@ -212,6 +266,20 @@ static uint16_t expr_slot(const IPCore *core, uint16_t node_id) {
 }
 static void load_slot(uint32_t rd, uint16_t slot) { lw_at(rd, slot_disp(slot)); }
 static void store_slot(uint16_t slot, uint32_t rs) { sw_at(rs, slot_disp(slot)); }
+
+/* fp-relative FP load/store (f32 uses lwc1/swc1, f64 ldc1/sdc1). */
+static void fp_load(uint32_t fd, uint16_t slot, bool f32) {
+    int32_t off = slot_disp(slot);
+    uint32_t base = FP;
+    if (off < -32768 || off > 32767) { li32(AT, (uint32_t)off); m_addu(AT, FP, AT); base = AT; off = 0; }
+    if (f32) fp_lwc1(fd, base, off); else fp_ldc1(fd, base, off);
+}
+static void fp_store(uint16_t slot, uint32_t fs, bool f32) {
+    int32_t off = slot_disp(slot);
+    uint32_t base = FP;
+    if (off < -32768 || off > 32767) { li32(AT, (uint32_t)off); m_addu(AT, FP, AT); base = AT; off = 0; }
+    if (f32) fp_swc1(fs, base, off); else fp_sdc1(fs, base, off);
+}
 
 /* ---- fixups -------------------------------------------------------------- */
 
@@ -336,7 +404,12 @@ static uint32_t flush_args(void) {
 
     for (uint32_t k = 0; k < argc; k++) {
         if (!to_stack[k]) continue;
-        if (s_args[k].fp) { cf_die(0, "MIPS32: floating point is not supported yet"); }
+        if (s_args[k].fp) {
+            fp_load(F4, s_args[k].slot, s_args[k].f32 != 0);
+            if (s_args[k].f32) fp_swc1(F4, SP, (int32_t)stkoff[k] + 16);
+            else               fp_sdc1(F4, SP, (int32_t)stkoff[k] + 16);
+            continue;
+        }
         load_slot(T0, s_args[k].slot);
         if (s_args[k].wide) {
             m_lw(T1, T0, 0);                    /* high word */
@@ -349,7 +422,7 @@ static uint32_t flush_args(void) {
     }
     for (uint32_t k = 0; k < argc; k++) {
         if (to_stack[k]) continue;
-        if (to_fp[k]) { cf_die(0, "MIPS32: floating point is not supported yet"); }
+        if (to_fp[k]) { fp_load(F12 + 2u * regno[k], s_args[k].slot, s_args[k].f32 != 0); continue; }
         if (s_args[k].wide) {
             load_slot(A0 + regno[k], s_args[k].slot);
             m_lw(A0 + (uint32_t)regno[k] + 1u, A0 + regno[k], 0);  /* high word */
@@ -363,7 +436,10 @@ static uint32_t flush_args(void) {
 }
 
 static void store_call_result(const IPCore *core, const Node *n, uint16_t dst) {
-    if (n->flags & FLAG_FLOAT) cf_die(0, "MIPS32: floating point is not supported yet");
+    if (n->flags & FLAG_FLOAT) {
+        fp_store(dst, F0, node_f32(n));
+        return;
+    }
     if (n->in2 != 0xffffu && n->in2 != WIRE_NONE) {
         load_slot(T0, expr_slot(core, n->in2));
         m_sw(V0, T0, 0);   /* high word */
@@ -441,10 +517,23 @@ static void emit_core(IPCore *core) {
     m_addiu(FP, SP, (int32_t)s_frame_bytes);
 
     {
-        uint32_t reg = 0, stack_off = 0;
+        uint32_t reg = 0, stack_off = 0, fp_reg = 0;
         for (uint16_t p = 0; p < core->num_params; p++) {
             CType pty = g_cf.param_types[core->param_offset + p];
-            if (ty_is_float(pty)) cf_die(0, "MIPS32: floating point parameters are not supported yet");
+            if (ty_is_float(pty)) {
+                bool f32 = ty_is_f32(pty);
+                if (fp_reg < 8u) {
+                    fp_store(core->slots[p].spill_idx, F12 + 2u * fp_reg, f32);
+                    fp_reg++;
+                } else {
+                    if (!f32 && (stack_off & 7u)) stack_off = (stack_off + 7u) & ~7u;
+                    if (f32) fp_lwc1(F0, FP, (int32_t)(16u + stack_off));
+                    else     fp_ldc1(F0, FP, (int32_t)(16u + stack_off));
+                    fp_store(core->slots[p].spill_idx, F0, f32);
+                    stack_off += f32 ? 4u : 8u;
+                }
+                continue;
+            }
             bool wide = ty_is_wide_int(pty);
             uint32_t need = wide ? 2u : 1u;
             if (wide && (reg & 1u)) reg++;
@@ -507,22 +596,33 @@ static void emit_core(IPCore *core) {
             store_slot(dst, T0);
             break;
         case OP_FFLOP_RD:
-            if (n->flags & FLAG_FLOAT) cf_die(0, "MIPS32: floating point is not supported yet");
-            load_slot(T0, core->slots[n->imm].spill_idx);
-            store_slot(dst, T0);
+            if (n->flags & FLAG_FLOAT) {
+                fp_load(F0, core->slots[n->imm].spill_idx, node_f32(n));
+                fp_store(dst, F0, node_f32(n));
+            } else {
+                load_slot(T0, core->slots[n->imm].spill_idx);
+                store_slot(dst, T0);
+            }
             break;
         case OP_FFLOP_WR:
-            if (n->flags & FLAG_FLOAT) cf_die(0, "MIPS32: floating point is not supported yet");
-            load_slot(T0, expr_slot(core, n->in0));
-            store_slot(core->slots[n->imm].spill_idx, T0);
+            if (n->flags & FLAG_FLOAT) {
+                fp_load(F0, expr_slot(core, n->in0), node_f32(n));
+                fp_store(core->slots[n->imm].spill_idx, F0, node_f32(n));
+            } else {
+                load_slot(T0, expr_slot(core, n->in0));
+                store_slot(core->slots[n->imm].spill_idx, T0);
+            }
             break;
         case OP_COPY:
         case OP_SXTW:
         case OP_UXTW:
-            if ((n->flags & FLAG_FLOAT) && n->op == OP_COPY)
-                cf_die(0, "MIPS32: floating point is not supported yet");
-            load_slot(T0, expr_slot(core, n->in0));
-            store_slot(dst, T0);
+            if ((n->flags & FLAG_FLOAT) && n->op == OP_COPY) {
+                fp_load(F0, expr_slot(core, n->in0), node_f32(n));
+                fp_store(dst, F0, node_f32(n));
+            } else {
+                load_slot(T0, expr_slot(core, n->in0));
+                store_slot(dst, T0);
+            }
             break;
         case OP_SXTB:
             load_slot(T0, expr_slot(core, n->in0));
@@ -810,23 +910,143 @@ static void emit_core(IPCore *core) {
         case OP_FADD:
         case OP_FSUB:
         case OP_FMUL:
-        case OP_FDIV:
+        case OP_FDIV: {
+            bool d = !node_f32(n);
+            fp_load(F0, expr_slot(core, n->in0), !d);
+            fp_load(F2, expr_slot(core, n->in1), !d);
+            uint32_t fn = n->op == OP_FADD ? 0u : n->op == OP_FSUB ? 1u : n->op == OP_FMUL ? 2u : 3u;
+            fp_arith(F0, F0, F2, fn, d);
+            fp_store(dst, F0, !d);
+            break;
+        }
         case OP_FNEG:
+            fp_load(F0, expr_slot(core, n->in0), node_f32(n));
+            fp_neg(F0, F0, !node_f32(n));
+            fp_store(dst, F0, node_f32(n));
+            break;
         case OP_FABS:
+            fp_load(F0, expr_slot(core, n->in0), node_f32(n));
+            fp_abs(F0, F0, !node_f32(n));
+            fp_store(dst, F0, node_f32(n));
+            break;
         case OP_FSQRT:
-        case OP_FFLOOR:
+            fp_load(F0, expr_slot(core, n->in0), node_f32(n));
+            fp_sqrt(F0, F0, !node_f32(n));
+            fp_store(dst, F0, node_f32(n));
+            break;
+        case OP_FFLOOR: {
+            bool f32 = node_f32(n);
+            fp_load(F0, expr_slot(core, n->in0), f32);
+            fp_floor_w(F2, F0, !f32);         /* (int)floor(x) */
+            if (f32) fp_cvt_s_w(F0, F2); else fp_cvt_d_w(F0, F2);
+            fp_store(dst, F0, f32);
+            break;
+        }
         case OP_FMIN:
-        case OP_FMAX:
+        case OP_FMAX: {
+            bool f32 = node_f32(n);
+            fp_load(F0, expr_slot(core, n->in0), f32);
+            fp_load(F2, expr_slot(core, n->in1), f32);
+            fp_mov(F4, F2, !f32);             /* default: b */
+            /* min: keep a when a < b; max: keep a when b < a */
+            if (n->op == OP_FMIN) fp_cmp(F0, F2, !f32, 60);
+            else                  fp_cmp(F2, F0, !f32, 60);
+            uint32_t at = s_off;
+            fp_bc1(true, 0);
+            fp_mov(F4, F0, !f32);
+            patch_branch(at, s_off);
+            fp_store(dst, F4, f32);
+            break;
+        }
         case OP_DSP_FMADD:
-        case OP_DSP_FMSUB:
-        case OP_FCMP:
+        case OP_DSP_FMSUB: {
+            bool d = !node_f32(n);
+            fp_load(F0, expr_slot(core, n->in2), !d);
+            fp_load(F2, expr_slot(core, n->in0), !d);
+            fp_load(F4, expr_slot(core, n->in1), !d);
+            if (n->op == OP_DSP_FMADD) fp_madd(F0, F2, F4, F0, d);
+            else                      fp_msub(F0, F2, F4, F0, d);
+            fp_store(dst, F0, !d);
+            break;
+        }
+        case OP_FCMP: {
+            bool f32 = node_f32(n);
+            fp_load(F0, expr_slot(core, n->in0), f32);
+            fp_load(F2, expr_slot(core, n->in1), f32);
+            uint8_t cc = (uint8_t)n->aux;
+            uint32_t cond = (cc == CC_LT || cc == CC_GE) ? 60u
+                          : (cc == CC_LE || cc == CC_GT) ? 62u : 50u;
+            bool swap = (cc == CC_GT || cc == CC_GE);
+            fp_cmp(swap ? F2 : F0, swap ? F0 : F2, !f32, cond);
+            fp_cfc1(T0);
+            m_srl(T0, T0, 23);
+            m_andi(T0, T0, 1);
+            if (cc == CC_NE) m_xori(T0, T0, 1);
+            store_slot(dst, T0);
+            break;
+        }
         case OP_ITOF:
-        case OP_UTOF:
+        case OP_UTOF: {
+            bool d = !node_f32(n);
+            load_slot(T0, expr_slot(core, n->in0));
+            uint32_t at = 0;
+            if (n->op == OP_UTOF) {
+                at = branch_placeholder(0x01, T0, 1);   /* bgez t0 -> done */
+                m_srl(T1, T0, 1);
+                m_andi(T2, T0, 1);
+                m_or(T1, T1, T2);
+                fp_mtc1(T1, F0);
+            } else {
+                fp_mtc1(T0, F0);
+            }
+            if (d) fp_cvt_d_w(F0, F0); else fp_cvt_s_w(F0, F0);
+            if (n->op == OP_UTOF) {
+                fp_arith(F0, F0, F0, 0, d);              /* double the halved value */
+                patch_branch(at, s_off);
+            }
+            fp_store(dst, F0, !d);
+            break;
+        }
         case OP_FTOI:
-        case OP_FTOU:
+        case OP_FTOU: {
+            bool f32 = node_f32(n);
+            fp_load(F0, expr_slot(core, n->in0), f32);
+            if (n->op == OP_FTOU) {
+                /* 2^31 in the source format, in f4 */
+                if (f32) { li32(T0, 0x4F000000u); fp_mtc1(T0, F4); }
+                else     { li32(T0, 0x41E00000u); fp_mtc1(T0, F4); fp_mtc1(ZERO, F5); }
+                fp_cmp(F0, F4, !f32, 60);                /* x < 2^31 ? */
+                uint32_t at = s_off;
+                fp_bc1(true, 0);                         /* small: skip the adjust */
+                fp_arith(F6, F0, F4, 1, !f32);           /* x - 2^31 */
+                fp_cvt_w(F2, F6, !f32);
+                fp_mfc1(T0, F2);
+                li32(T1, 0x80000000u);
+                m_addu(T0, T0, T1);
+                fp_cvt_w(F2, F0, !f32);
+                uint32_t skip = s_off;
+                emit32(enc_i(0x04, ZERO, ZERO, 0)); m_nop();  /* b done */
+                uint32_t small = s_off;
+                fp_mfc1(T0, F2);
+                patch_branch(at, small);
+                patch_branch(skip, s_off);
+            } else {
+                fp_cvt_w(F2, F0, !f32);
+                fp_mfc1(T0, F2);
+            }
+            store_slot(dst, T0);
+            break;
+        }
         case OP_F32_TO_F64:
+            fp_load(F0, expr_slot(core, n->in0), true);
+            fp_cvt_d_s(F0, F0);
+            fp_store(dst, F0, false);
+            break;
         case OP_F64_TO_F32:
-            cf_die(0, "MIPS32: floating point is not supported yet");
+            fp_load(F0, expr_slot(core, n->in0), false);
+            fp_cvt_s_d(F0, F0);
+            fp_store(dst, F0, true);
+            break;
         case OP_ATOMIC_FENCE:
         case OP_ATOMIC_LD:
         case OP_ATOMIC_ST:
@@ -864,8 +1084,8 @@ static void emit_core(IPCore *core) {
         case OP_MEM_LD: {
             uint8_t mk = (uint8_t)(n->aux & 0x0Fu);
             emit_mem_addr(core, n);
-            if (mk == MEM_F32 || mk == MEM_F64)
-                cf_die(0, "MIPS32: floating point is not supported yet");
+            if (mk == MEM_F32) { fp_lwc1(F0, T0, 0); fp_store(dst, F0, true);  break; }
+            if (mk == MEM_F64) { fp_ldc1(F0, T0, 0); fp_store(dst, F0, false); break; }
             switch (mk) {
             case MEM_I8:  m_lb(T0, T0, 0); break;
             case MEM_U8:  m_lbu(T0, T0, 0); break;
@@ -881,8 +1101,8 @@ static void emit_core(IPCore *core) {
         case OP_MEM_ST: {
             uint8_t mk = (uint8_t)(n->aux & 0x0Fu);
             emit_mem_addr(core, n);
-            if (mk == MEM_F32 || mk == MEM_F64)
-                cf_die(0, "MIPS32: floating point is not supported yet");
+            if (mk == MEM_F32) { fp_load(F0, expr_slot(core, n->in2), true);  fp_swc1(F0, T0, 0); break; }
+            if (mk == MEM_F64) { fp_load(F0, expr_slot(core, n->in2), false); fp_sdc1(F0, T0, 0); break; }
             load_slot(T1, expr_slot(core, n->in2));
             switch (mk) {
             case MEM_I8:
@@ -1042,12 +1262,24 @@ static void emit_core(IPCore *core) {
             li32(T1, (uint32_t)(int32_t)(int16_t)n->next);
             emit_branch_cc((uint8_t)n->aux, T0, T1, (uint32_t)n->imm);
             break;
-        case OP_BR_FCMP:
-            cf_die(0, "MIPS32: floating point is not supported yet");
+        case OP_BR_FCMP: {
+            bool f32 = node_f32(n);
+            fp_load(F0, expr_slot(core, n->in0), f32);
+            fp_load(F2, expr_slot(core, n->in1), f32);
+            uint8_t cc = (uint8_t)n->aux;
+            uint32_t cond = (cc == CC_LT || cc == CC_GE) ? 60u
+                          : (cc == CC_LE || cc == CC_GT) ? 62u : 50u;
+            bool swap = (cc == CC_GT || cc == CC_GE);
+            fp_cmp(swap ? F2 : F0, swap ? F0 : F2, !f32, cond);
+            add_fixup(MFIX_BRANCH, s_off, (uint32_t)n->imm);
+            fp_bc1(cc != CC_NE, 0);
+            break;
+        }
         case OP_RET:
             if (n->in0 != 0xffffu) {
-                if (n->flags & FLAG_FLOAT) cf_die(0, "MIPS32: floating point is not supported yet");
-                if (n->imm == 8) {
+                if (n->flags & FLAG_FLOAT) {
+                    fp_load(F0, expr_slot(core, n->in0), node_f32(n));
+                } else if (n->imm == 8) {
                     load_slot(T0, expr_slot(core, n->in0));
                     m_lw(V0, T0, 0);   /* high word */
                     m_lw(V1, T0, 4);   /* low word */

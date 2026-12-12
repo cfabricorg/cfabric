@@ -65,12 +65,20 @@ static uint32_t emit_boot_stub(uint8_t *buf, uint32_t cap,
     emit_insn(buf, &p, m_i(0x0f, 0, 29, (int32_t)(BM_MIPS32_STACK_TOP >> 16)));    /* lui sp, hi */
     emit_insn(buf, &p, m_i(0x0d, 29, 29, (int32_t)(BM_MIPS32_STACK_TOP & 0xFFFFu))); /* ori sp, sp, lo */
 
+    /* Enable the FPU (CP0 Status.CU1) before any floating-point code runs. */
+    emit_insn(buf, &p, m_i(0x10, 0, 8, 0x6000));        /* mfc0 t0, $12 */
+    emit_insn(buf, &p, m_i(0x0f, 0, 9, 0x2000));        /* lui t1, 0x2000 (CU1) */
+    emit_insn(buf, &p, m_r(8, 9, 8, 0x25));             /* or t0, t0, t1 */
+    emit_insn(buf, &p, m_i(0x10, 4, 8, 0x6000));        /* mtc0 t0, $12 */
+    emit_insn(buf, &p, 0);                             /* nop */
+
     /* Zero the global data arena. */
     if (data_used > 0u) {
         uint32_t dsz = (data_used + 3u) & ~3u;
-        uint32_t end = data_base + dsz;
-        emit_insn(buf, &p, m_i(0x0f, 0, 8, (int32_t)(data_base >> 16)));
-        emit_insn(buf, &p, m_i(0x0d, 8, 8, (int32_t)(data_base & 0xFFFFu)));
+        uint32_t dstart = BM_MIPS32_BASE + data_base;
+        uint32_t end = dstart + dsz;
+        emit_insn(buf, &p, m_i(0x0f, 0, 8, (int32_t)(dstart >> 16)));
+        emit_insn(buf, &p, m_i(0x0d, 8, 8, (int32_t)(dstart & 0xFFFFu)));
         emit_insn(buf, &p, m_i(0x0f, 0, 9, (int32_t)(end >> 16)));
         emit_insn(buf, &p, m_i(0x0d, 9, 9, (int32_t)(end & 0xFFFFu)));
         uint32_t loop = p;
