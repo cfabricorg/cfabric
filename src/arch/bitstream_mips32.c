@@ -498,6 +498,75 @@ static void emit_branch_cc(uint8_t cc, uint32_t a, uint32_t b, uint32_t lbl) {
     emit32(enc_i(0x05, AT, ZERO, 0)); m_nop();   /* bne at, zero */
 }
 
+/* ---- atomics ------------------------------------------------------------- */
+
+/* One 32-bit atomic operation on MIPS32's load-linked/store-conditional pair.
+ * in0 = address; LD/ST/ADD/RMW use in0/in1, CAS uses in0 = address,
+ * in1 = expected-value pointer, in2 = desired.  imm = memory order, with the
+ * RMW operation in the upper bits. */
+static void mips_atomic(const IPCore *core, const Node *n) {
+    uint16_t dst = (uint16_t)(core->num_extra_flops + n->next);
+    if (cf_mem_width(n->aux) != 4)
+        cf_die(0, "MIPS32: only 32-bit atomic objects are supported yet");
+    int order = n->imm & ((1u << ATOMIC_ORDER_BITS) - 1u);
+    bool acquire = order != ATOMIC_RELAXED && order != ATOMIC_RELEASE;
+    bool release = order >= ATOMIC_RELEASE;
+
+    load_slot(T0, expr_slot(core, n->in0));   /* base address */
+
+    if (n->op == OP_ATOMIC_LD) {
+        m_lw(T1, T0, 0);
+        if (acquire) emit32(0x0000000Fu);      /* sync */
+        store_slot(dst, T1);
+        return;
+    }
+    if (n->op == OP_ATOMIC_ST) {
+        load_slot(T1, expr_slot(core, n->in1));
+        if (release) emit32(0x0000000Fu);      /* sync */
+        m_sw(T1, T0, 0);
+        return;
+    }
+    if (n->op == OP_ATOMIC_CAS) {
+        load_slot(T2, expr_slot(core, n->in1));   /* expected pointer */
+        load_slot(T3, expr_slot(core, n->in2));   /* desired value */
+        m_lw(T4, T2, 0);                          /* expected value */
+        uint32_t retry = s_off;
+        emit32(enc_i(0x30, T0, T5, 0));           /* ll t5, 0(t0) */
+        uint32_t fail = branch_placeholder(0x05, T5, T4); /* bne t5, t4 -> fail */
+        emit32(enc_i(0x38, T0, T3, 0));           /* sc t3, 0(t0) */
+        emit32(enc_i(0x04, T3, ZERO, ((int32_t)retry - (int32_t)(s_off + 4)) >> 2));
+        m_nop();                                 /* beq t3, zero -> retry */
+        m_addiu(V0, ZERO, 1);
+        uint32_t done = s_off;
+        emit32(enc_i(0x04, ZERO, ZERO, 0)); m_nop();  /* b done */
+        patch_branch(fail, s_off);
+        m_sw(T5, T2, 0);                         /* *expected = old value */
+        m_addiu(V0, ZERO, 0);
+        patch_branch(done, s_off);
+        store_slot(dst, V0);
+        return;
+    }
+
+    /* ADD / RMW: retry loop returning the old value. */
+    load_slot(T1, expr_slot(core, n->in1));
+    unsigned rmw = (unsigned)n->imm >> ATOMIC_ORDER_BITS;
+    uint32_t retry = s_off;
+    emit32(enc_i(0x30, T0, T2, 0));               /* ll t2, 0(t0) */
+    switch (rmw) {
+    case ATOMIC_RMW_ADD: case ATOMIC_RMW_C11_ADD: m_addu(T3, T2, T1); break;
+    case ATOMIC_RMW_SUB: case ATOMIC_RMW_C11_SUB: m_subu(T3, T2, T1); break;
+    case ATOMIC_RMW_AND: m_and(T3, T2, T1); break;
+    case ATOMIC_RMW_OR:  m_or(T3, T2, T1);  break;
+    case ATOMIC_RMW_XOR: m_xor(T3, T2, T1); break;
+    case ATOMIC_RMW_EXCHANGE: move_reg(T3, T1); break;
+    default: cf_die(0, "MIPS32: unsupported atomic RMW operation %u", rmw);
+    }
+    emit32(enc_i(0x38, T0, T3, 0));               /* sc t3, 0(t0) */
+    emit32(enc_i(0x04, T3, ZERO, ((int32_t)retry - (int32_t)(s_off + 4)) >> 2));
+    m_nop();                                     /* beq t3, zero -> retry */
+    store_slot(dst, T2);
+}
+
 /* ---- per-core emission --------------------------------------------------- */
 
 static void emit_core(IPCore *core) {
@@ -1061,12 +1130,15 @@ static void emit_core(IPCore *core) {
             fp_store(dst, F0, true);
             break;
         case OP_ATOMIC_FENCE:
+            emit32(0x0000000Fu);   /* sync: a full barrier covers every order */
+            break;
         case OP_ATOMIC_LD:
         case OP_ATOMIC_ST:
         case OP_ATOMIC_ADD:
         case OP_ATOMIC_RMW:
         case OP_ATOMIC_CAS:
-            cf_die(0, "MIPS32: atomics are not supported yet");
+            mips_atomic(core, n);
+            break;
         case OP_STACK_ADDR:
             add_imm32(T0, FP, (int32_t)n->imm - (int32_t)s_frame_bytes);
             store_slot(dst, T0);

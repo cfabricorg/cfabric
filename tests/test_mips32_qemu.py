@@ -24,6 +24,7 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CF = os.path.join(ROOT, "cfabric")
 PROBE = os.path.join(ROOT, "tests", "mips32", "probe.c")
+ATOMICS = os.path.join(ROOT, "tests", "mips32", "atomics.c")
 QEMU = shutil.which("qemu-system-mips")
 
 QEMU_ARGS = ["-M", "malta", "-display", "none",
@@ -96,6 +97,8 @@ def test_differential():
         print("  [SKIP] qemu-system-mips not installed")
         return
     _run_probe(cc, "mips32", [], [])
+    print("\n=== MIPS32 Atomic Builtins Differential Probe ===")
+    _run_probe(cc, "mips32_atomics", [], [], ATOMICS)
 
 
 def main():
