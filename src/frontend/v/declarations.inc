@@ -533,8 +533,25 @@ static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, 
             return value ? path_value_type(p, value->type, argument, true) : VT_VOID;
         }
         VLexer args = *argument;
-        if (!skip_group(argument, '(', ')') || module < 0) return VT_VOID;
-        return inference_call_result(p, (uint16_t)module, member, receiver, args, depth + 1);
+        if (!skip_group(argument, '(', ')')) return VT_VOID;
+        VType result = module >= 0
+            ? inference_call_result(p, (uint16_t)module, member, receiver, args, depth + 1)
+            : VT_VOID;
+        if (!result && array_type(type)) {
+            if (cf_str_eq(member.text, CF_STR_LIT("filter")))
+                result = array_tag(array_of(type).element, 0, member.line);
+            else if (cf_str_eq(member.text, CF_STR_LIT("clone")))
+                result = type;
+            else if (cf_str_eq(member.text, CF_STR_LIT("count")) ||
+                     cf_str_eq(member.text, CF_STR_LIT("index")) ||
+                     cf_str_eq(member.text, CF_STR_LIT("last_index")))
+                result = VT_INT;
+            else if (cf_str_eq(member.text, CF_STR_LIT("any")) ||
+                     cf_str_eq(member.text, CF_STR_LIT("all")) ||
+                     cf_str_eq(member.text, CF_STR_LIT("contains")))
+                result = VT_BOOL;
+        }
+        return result ? path_value_type(p, result, argument, true) : VT_VOID;
     }
     if (argument->token.kind == '(') {
         VLexer args = *argument;
