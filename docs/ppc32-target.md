@@ -64,9 +64,18 @@ single-precision forms for `float`; FP arguments use `f1`-`f8` and results
 The 8-byte wide-integer object follows the target's word order (high word
 first on big-endian), so it aliases a native `double` in a union.
 
+## Object output
+
+`-c` writes a big-endian ELF32 `EM_PPC` relocatable object
+(`src/arch/elf32_ppc.c`) with RELA relocations - `R_PPC_ADDR16_HA`/`R_PPC_ADDR16_LO`
+for address pairs, `R_PPC_REL24` for calls and `R_PPC_ADDR32` for data - and
+one `.text.<name>` section per function for `--gc-sections`. The 16-bit
+relocations are applied to the immediate halfword, as the PowerPC ELF ABI
+specifies. `tests/test_ppc32_object.py` links it with `ld.lld` against a
+startup stub and runs the image under QEMU.
+
 ## Not implemented yet
 
-- ELF32 relocatable object output and linking.
 - AltiVec / SPE SIMD, atomics, inline asm, TLS.
 - In-process execution: there is no PPC32 JIT path; the target is
   bare-metal/cross only.

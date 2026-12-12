@@ -85,8 +85,11 @@ bool cf_object_write_globals(void *ctx, const CfObjectGlobals *writer) {
                 if (init->sym_kind == INIT_VALUE || init->sym_kind == INIT_MASKED_BYTE) {
                     if (!have_bytes) { memset(bytes, 0, sizeof(bytes)); have_bytes = true; }
                     if (init->sym_kind == INIT_VALUE) {
+                        bool be = cf_target_big_endian();
                         for (uint32_t b = 0; b < width; b++)
-                            bytes[init->data_off - run + b] = (uint8_t)((uint64_t)init->val >> (b * 8));
+                            bytes[init->data_off - run + b] =
+                                (uint8_t)((uint64_t)init->val >>
+                                          ((be ? (width - 1u - b) : b) * 8));
                     } else {
                         uint8_t *byte = &bytes[init->data_off - run];
                         *byte = (uint8_t)((*byte & ~init->sym_id) | init->val);

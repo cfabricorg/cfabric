@@ -36,15 +36,16 @@
 #define F4   4u
 
 enum Ppc32FixKind {
-    PFIX_BRANCH = 0,  /* bc, target is a label id */
-    PFIX_JMP,         /* b, target is a label id */
-    PFIX_CORE_CALL,   /* bl to a core */
-    PFIX_STR,         /* li32 pair -> string pool */
-    PFIX_GLOB,        /* li32 pair -> data arena */
-    PFIX_CORE_ADDR,   /* li32 pair -> a core's code */
-    PFIX_LABEL_ADDR,  /* li32 pair -> a code label */
-    PFIX_TEXT_ADDR,   /* li32 pair -> an image offset (switch table) */
-    PFIX_SWITCH_ENTRY, /* jump-table word: absolute label address */
+    PFIX_BRANCH = CF_PPC32_FIX_BRANCH,  /* bc, target is a label id */
+    PFIX_JMP = CF_PPC32_FIX_JMP,        /* b, target is a label id */
+    PFIX_CORE_CALL = CF_PPC32_FIX_CORE_CALL,  /* bl to a core */
+    PFIX_STR = CF_PPC32_FIX_STR,        /* li32 pair -> string pool */
+    PFIX_GLOB = CF_PPC32_FIX_GLOB,      /* li32 pair -> data arena */
+    PFIX_CORE_ADDR = CF_PPC32_FIX_CORE_ADDR,  /* li32 pair -> a core's code */
+    PFIX_LABEL_ADDR = CF_PPC32_FIX_LABEL_ADDR, /* li32 pair -> a code label */
+    PFIX_TEXT_ADDR = CF_PPC32_FIX_TEXT_ADDR,  /* li32 pair -> an image offset */
+    PFIX_SWITCH_ENTRY = CF_PPC32_FIX_SWITCH_ENTRY, /* jump-table word: absolute label address */
+    PFIX_EXTERN_CALL = CF_PPC32_FIX_EXTERN_CALL,
     PFX_PLACEHOLDER   /* rewritten to PFIX_TEXT_ADDR before resolution */
 };
 
@@ -72,6 +73,10 @@ static uint32_t   s_fix_cnt;
 static Ppc32Arg   s_args[MAX_CALL_ARGS];
 static uint32_t   s_argc;
 static uint32_t   s_frame_bytes;
+
+/* -c: the linker owns section placement, so cross-section references become
+ * relocations instead of absolute addresses. */
+static bool obj_mode(void) { return (g_cf.cli_flags & CLI_HOSTED_OBJ) != 0; }
 
 /* ---- base encoders ------------------------------------------------------- */
 
@@ -240,7 +245,8 @@ static void add_fixup(uint8_t kind, uint32_t off, uint32_t target) {
 static void emit_addr(uint8_t kind, uint32_t target, uint32_t rd) {
     uint32_t at = s_off;
     ppc_lis(rd, 0);
-    ppc_ori(rd, rd, 0);
+    if (obj_mode()) ppc_addi(rd, rd, 0);   /* @ha/@l pair for the linker */
+    else            ppc_ori(rd, rd, 0);    /* absolute lis/ori pair */
     add_fixup(kind, at, target);
 }
 
@@ -761,7 +767,7 @@ static void emit_core(IPCore *core) {
             load_slot(R4, expr_slot(core, n->in1));
             load_slot(R5, expr_slot(core, n->in2));
             ppc_mullw(R3, R3, R4);
-            ppc_sub(R3, R3, R5);   /* r5 - r3 */
+            ppc_sub(R3, R5, R3);   /* in2 - in0*in1 */
             store_slot(dst, R3);
             break;
         case OP_SMULH:
@@ -1144,6 +1150,13 @@ static void emit_core(IPCore *core) {
         case OP_EXTERN_CALL: {
             const char *fn = g_cf.externs[n->imm].name;
             uint32_t arg_stk = flush_args();
+            if (obj_mode()) {
+                add_fixup(PFIX_EXTERN_CALL, s_off, (uint32_t)n->imm);
+                ppc_bl(0);
+                if (arg_stk > 0u) ppc_addi(R1, R1, (int32_t)arg_stk);
+                store_call_result(core, n, dst);
+                break;
+            }
             if (strcmp(fn, "putchar") == 0) {
                 li32(R4, BM_PPC32_UART);
                 ppc_stb(R3, R4, 0);
@@ -1264,7 +1277,7 @@ static void emit_core(IPCore *core) {
             uint32_t w = enc_i(disp, 0);
             w = __builtin_bswap32(w);
             memcpy(s_buf + f.off, &w, 4);
-        } else if (f.kind == PFIX_LABEL_ADDR) {
+        } else if (f.kind == PFIX_LABEL_ADDR && !obj_mode()) {
             patch_addr(f.off, BM_PPC32_CODE_BASE + s_lbl[f.target]);
         }
     }
@@ -1290,6 +1303,7 @@ void cf_bitstream_emit_ppc32(void) {
         Ppc32Fixup f = s_fix[fi];
         if (f.kind == PFIX_BRANCH || f.kind == PFIX_JMP ||
             f.kind == PFIX_LABEL_ADDR) continue;
+        if (obj_mode()) continue; /* the linker owns these relocations */
         switch (f.kind) {
         case PFIX_CORE_CALL: {
             int32_t disp = (int32_t)g_cf.cores[f.target].jit_offset - (int32_t)f.off;
@@ -1320,4 +1334,18 @@ void cf_bitstream_emit_ppc32(void) {
             break;
         }
     }
+}
+
+/* ---- Relocation records for the ELF32 PPC object writer ------------------- */
+uint32_t cf_ppc32_fixup_count(void) { return s_fix_cnt; }
+
+void cf_ppc32_fixup_get(uint32_t index, uint32_t *off, uint32_t *kind, uint32_t *target) {
+    if (index >= s_fix_cnt) return;
+    *off = s_fix[index].off;
+    *kind = s_fix[index].kind;
+    *target = s_fix[index].target;
+}
+
+uint32_t cf_ppc32_label_offset(uint32_t label) {
+    return label < MAX_LABELS ? s_all_lbl[label] : 0u;
 }

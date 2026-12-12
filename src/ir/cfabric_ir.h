@@ -1668,6 +1668,23 @@ int      cf_link_lookup_off(const char *name, int *is_code, uint32_t *offset);
 void     cf_bitstream_emit_rv64(void);
 void     cf_bitstream_emit_rv32(void);
 void     cf_bitstream_emit_ppc32(void);
+/* PPC32 fixup records, consumed by the ELF32 PPC object writer. */
+enum CfPpc32Fixup {
+    CF_PPC32_FIX_BRANCH = 0, /* intra-core bc, resolved by the emitter */
+    CF_PPC32_FIX_JMP,
+    CF_PPC32_FIX_CORE_CALL,  /* bl to a core */
+    CF_PPC32_FIX_STR,       /* LIS/ORI pair -> string pool */
+    CF_PPC32_FIX_GLOB,      /* LIS/ORI pair -> data arena */
+    CF_PPC32_FIX_CORE_ADDR, /* LIS/ORI pair -> a core's code */
+    CF_PPC32_FIX_LABEL_ADDR,
+    CF_PPC32_FIX_TEXT_ADDR, /* LIS/ORI pair -> an image offset */
+    CF_PPC32_FIX_SWITCH_ENTRY,
+    CF_PPC32_FIX_EXTERN_CALL
+};
+uint32_t cf_ppc32_fixup_count(void);
+void     cf_ppc32_fixup_get(uint32_t index, uint32_t *off, uint32_t *kind, uint32_t *target);
+uint32_t cf_ppc32_label_offset(uint32_t label);
+bool     cf_elf32_ppc_write(FILE *out);
 /* RV32 fixup records, consumed by the ELF32 RISC-V object writer. */
 enum CfRv32Fixup {
     CF_RV32_FIX_BRANCH = 0,  /* intra-core B/J, resolved by the emitter */
