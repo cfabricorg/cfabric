@@ -965,9 +965,7 @@ static VValue split_string(VParser *p, VValue text, int at) {
     return read_slot(p, type, result);
 }
 
-static VValue join_strings(VParser *p, VValue array, int at) {
-    VValue sep = coerce(p, VT_STRING, typed_expression(p, 1, VT_STRING), at, false);
-    expect(p, ')', "')' after join argument");
+static VValue join_string_values(VParser *p, VValue array, VValue sep, int at) {
     VValue count = array_length(p, array);
     VValue zero = constant(p, VT_USIZE, 0), one = constant(p, VT_USIZE, 1);
     uint16_t result = typed_slot(p, VT_STRING);
@@ -1026,4 +1024,10 @@ static VValue join_strings(VParser *p, VValue array, int at) {
     write_slot(p, result, load_element(p, array, zero));
     mark(p, done);
     return read_slot(p, VT_STRING, result);
+}
+
+static VValue join_strings(VParser *p, VValue array, int at) {
+    VValue sep = coerce(p, VT_STRING, typed_expression(p, 1, VT_STRING), at, false);
+    expect(p, ')', "')' after join argument");
+    return join_string_values(p, array, sep, at);
 }

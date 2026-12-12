@@ -34,7 +34,8 @@ Programs use a parameterless `fn main()`. For a `_test.v` file, CFabric
 generates an entry point that calls the parameterless `test_*` functions in
 source order. It runs `testsuite_begin` and `testsuite_end` when present.
 In `main` and void test functions and hooks, a failed `?` or `!` panics.
-Assertions stop a failing run with exit status 1.
+Assertions stop a failing run with exit status 1. An optional string
+message expression runs only when the assertion fails.
 
 ## Supported control flow
 
@@ -90,8 +91,12 @@ V functions accept `&string` references and can read their `.str` and
 `.len` members or dereference them. Taking a local string's address moves
 its pointer cell into application-owned storage. The existing bytes stay in
 place, and later assignments to the binding remain visible through the reference.
-Multiline strings can interpolate scalar values with `${expression}`.
+Strings can interpolate values with `${expression}`.
 Structs with a `str() string` method use that method during interpolation.
+Fixed and dynamic arrays and options use the same formatting in `print`,
+`println`, interpolation, and `.str()`. This includes nested values and
+array aliases. Floating-point elements use the default interpolation
+precision, and string elements follow C string handling.
 Numeric interpolation accepts width and padding such as `${hour:02}` and
 floating-point precision such as `${value:.3f}`.
 Interpolated enums use their member names or a custom `str()` method.

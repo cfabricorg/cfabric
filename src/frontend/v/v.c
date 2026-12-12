@@ -4008,8 +4008,10 @@ static VValue bool_string(VParser *p, VValue value) {
 }
 
 static VValue error_string(VParser *p, VValue error, int at);
+static VValue interpolated_value(VParser *p, VValue value, int at);
 
 static VValue print_value(VParser *p, VValue value, bool newline) {
+    if (array_type(value.type) || option_type(value.type)) value = interpolated_value(p, value, line(p));
     value.type = underlying(value.type);
     if (value.type == VT_ERROR) value = error_string(p, value, line(p));
     if (narrow_integer(value.type)) value.type = VT_INT;
@@ -5083,15 +5085,18 @@ static double float_literal(VToken tok) {
     return value;
 }
 
-#include "interpolation_lowering.inc"
+static VValue interpolate_string(VParser *p, VToken text);
 
 static VValue operand(VParser *p) {
     VToken tok = token(p);
     if (tok.kind == '?') {
         VType type = parse_type(p);
+        VType item = record_of(type)->fields[0].type;
         expect(p, '(', "'(' after option type");
-        VValue payload = typed_expression(p, 1, record_of(type)->fields[0].type);
+        VValue payload = typed_expression(p, 1, item);
         expect(p, ')', "')' after option value");
+        if (payload.type != item && underlying(payload.type) == underlying(item))
+            payload = coerce(p, item, payload, tok.line, true);
         return coerce(p, type, payload, tok.line, false);
     }
     if (tok.kind == V_NAME && cf_str_eq(tok.text, CF_STR_LIT("map")) &&
@@ -5429,6 +5434,7 @@ static VValue variant_cast(VParser *p, VValue value, VToken op) {
 
 #include "byte_lowering.inc"
 #include "string_lowering.inc"
+#include "interpolation_lowering.inc"
 
 static VValue vbytes(VParser *p, VValue pointer, int at) {
     if (!p->unsafe) cf_die(at, "V: vbytes requires unsafe");
@@ -6200,6 +6206,15 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                 }
                 if (cf_str_eq(member.text, CF_STR_LIT("runes"))) {
                     value = string_runes(p, value, member.line);
+                    continue;
+                }
+            }
+            if (method < 0 && (array_type(value.type) || option_type(value.type)) &&
+                cf_str_eq(member.text, CF_STR_LIT("str"))) {
+                method = find_method(p, value, member, false);
+                if (method < 0) {
+                    expect(p, ')', "')' after str");
+                    value = aggregate_string(p, value, member.line);
                     continue;
                 }
             }
@@ -8920,14 +8935,16 @@ static void exit_statement(VParser *p) {
 
 static void assert_statement(VParser *p, int at) {
     VValue test = condition(p);
-    VToken message = {0};
-    if (take(p, ',')) message = expect(p, V_STRING, "a literal assertion message");
     uint32_t ok = label(p);
     branch(p, OP_BRNZ, test.wire, ok);
-    char text[64];
-    snprintf(text, sizeof(text), "V: assertion failed at line %d", at);
-    VValue detail = message.kind ? literal(p, v_store_string(message)) : string_constant(p, text);
-    failure_exit(p, "", detail);
+    if (take(p, ',')) {
+        VValue message = typed_expression(p, 1, VT_STRING);
+        if (!message.terminates) failure_exit(p, "", coerce(p, VT_STRING, message, at, false));
+    } else {
+        char text[64];
+        snprintf(text, sizeof(text), "V: assertion failed at line %d", at);
+        failure_exit(p, "", string_constant(p, text));
+    }
     mark(p, ok);
 }
 

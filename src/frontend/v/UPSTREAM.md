@@ -965,3 +965,23 @@ Changing the test's return marker to `!` reports
 `failed propagation with error: result sentinel`. Omitting the return
 marker reports `V panic: result sentinel`. The option-returning test
 accepts the Result propagation but discards its diagnostic.
+
+## Array stringification can hide element boundaries
+
+Reference V 0.5.3 (`54228a4`) on macOS ARM64 prints lengths `1` and `2`,
+then renders both arrays as `['a', 'b']` and prints `true`.
+
+```v
+fn main() {
+	one := ["a', 'b"]
+	two := ['a', 'b']
+	println(one.len)
+	println(two.len)
+	println(one.str())
+	println(two.str())
+	println(one.str() == two.str())
+}
+```
+
+The renderer wraps each string in single quotes and leaves quotes in the
+element verbatim. CFabric matches that display format.

@@ -18,6 +18,11 @@ HELLO = EXAMPLES / "hello.v"
 
 # Paths are relative to vlib/v/tests in the reference V checkout.
 UPSTREAM = {
+    "alias_cast_to_fixed_array_test.v": (
+        "Option(none)\nOption(none)\nOption(Bytes([1, 2, 3]))\nOption(Strs(['a', 'b', 'c']))\n"
+    ),
+    "aliases/alias_map_keys_test.v": "['foo1', 'foo2', 'foo3']\n",
+    "builtin_arrays/generic_direct_array_access_compound_assign_test.v": "",
     "conditions/matches/match_expr_in_infix_expr_test.v": "false\ntrue\n",
     "conditions/matches/match_expr_skip_in_infix_expr_test.v": "false\nfalse\ntrue\ntrue\n",
     "conditions/matches/match_expr_with_if_or_match_expr_test.v": "1\n1\n",
@@ -218,6 +223,25 @@ fn main() {
         failed = run(CFABRIC, invalid, check=False)
         assert failed.returncode == 1
         assert failed.stderr == "assertion sentinel\n"
+
+        invalid.write_text("""
+fn detail(value int) string {
+    println('message evaluated')
+    return 'value: ${value}'
+}
+
+fn main() {
+    assert true, detail(1)
+    assert false, '${detail(2)}'
+}
+""")
+        failed = run(CFABRIC, invalid, check=False)
+        assert failed.returncode == 1 and failed.stdout == "message evaluated\n", failed
+        assert failed.stderr == "value: 2\n", failed
+
+        invalid.write_text("fn main() { assert true, 42 }")
+        failed = run(CFABRIC, invalid, check=False)
+        assert failed.returncode and "expected string, got int" in failed.stderr, failed
 
         invalid.write_text("fn main() {\n    defer { println('cleanup') }\n    panic('panic sentinel')\n}\n")
         failed = run(CFABRIC, invalid, check=False)
@@ -1199,6 +1223,29 @@ def test_interpolation():
         run(binary)
     args = "fn main() { println('arguments: ${arguments().len}') }"
     assert run(CFABRIC, "--lang=v", "-e", args).stdout == "arguments: 1\n"
+
+    aggregate = """
+type Pair = [2]int
+type Custom = []int
+
+fn (value Custom) str() string { return 'custom' }
+
+fn main() {
+    assert '${[]int{}}' == '[]'
+    assert '${[true, false]}' == '[true, false]'
+    assert '${[[1.25, 2.5], [3.75]]}' == '[[1.25, 2.5], [3.75]]'
+    assert [`é`, `a`].str() == '[`é`, `a`]'
+    assert [['first'], ['second']].str() == "[['first'], ['second']]"
+    present := ?Pair([1, 2]!)
+    assert present.str() == 'Option(Pair([1, 2]))'
+    assert ?int(none).str() == 'Option(none)'
+    println(present)
+    println(Custom([42]))
+}
+"""
+    expected = "Option(Pair([1, 2]))\ncustom\n"
+    for env in (None, {**os.environ, "CF_NO_OPT": "1"}):
+        assert run(CFABRIC, "--lang=v", "-e", aggregate, env=env).stdout == expected
 
 
 def test_process_library_compatibility():
