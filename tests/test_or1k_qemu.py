@@ -21,6 +21,7 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CF = os.path.join(ROOT, "cfabric")
 PROBE = os.path.join(ROOT, "tests", "or1k", "probe.c")
+ATOMICS = os.path.join(ROOT, "tests", "or1k", "atomics.c")
 QEMU = shutil.which("qemu-system-or1k")
 
 QEMU_ARGS = ["-M", "or1k-sim", "-nographic"]
@@ -92,6 +93,8 @@ def test_differential():
         print("  [SKIP] qemu-system-or1k not installed")
         return
     _run_probe(cc, "or1k", [], [])
+    print("\n=== OpenRISC Atomic Builtins Differential Probe ===")
+    _run_probe(cc, "or1k_atomics", [], [], ATOMICS)
 
 
 def main():

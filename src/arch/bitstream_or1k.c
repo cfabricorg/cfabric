@@ -457,6 +457,77 @@ static void emit_mulhi(uint32_t rd, uint32_t ra, uint32_t rb, bool sign) {
     }
 }
 
+/* ---- atomics ------------------------------------------------------------- */
+
+/* l.msync: orders loads and stores (used for acquire/release and fences). */
+#define M_MSYNC 0x22000000u
+
+/* One 32-bit atomic operation on OpenRISC's l.lwa/l.swa pair.  l.swa sets
+ * SR[F] on success.  in0 = address; LD/ST/ADD/RMW use in0/in1, CAS uses
+ * in0 = address, in1 = expected-value pointer, in2 = desired. */
+static void or1k_atomic(const IPCore *core, const Node *n) {
+    uint16_t dst = (uint16_t)(core->num_extra_flops + n->next);
+    if (cf_mem_width(n->aux) != 4)
+        cf_die(0, "OR1K: only 32-bit atomic objects are supported yet");
+    int order = n->imm & ((1u << ATOMIC_ORDER_BITS) - 1u);
+    bool acquire = order != ATOMIC_RELAXED && order != ATOMIC_RELEASE;
+    bool release = order >= ATOMIC_RELEASE;
+
+    load_slot(S0, expr_slot(core, n->in0));   /* base address */
+
+    if (n->op == OP_ATOMIC_LD) {
+        m_lwz(S1, S0, 0);
+        if (acquire) emit32(M_MSYNC);
+        store_slot(dst, S1);
+        return;
+    }
+    if (n->op == OP_ATOMIC_ST) {
+        load_slot(S1, expr_slot(core, n->in1));
+        if (release) emit32(M_MSYNC);
+        m_sw(S0, S1, 0);
+        return;
+    }
+    if (n->op == OP_ATOMIC_CAS) {
+        load_slot(S4, expr_slot(core, n->in1));   /* expected pointer */
+        load_slot(S3, expr_slot(core, n->in2));   /* desired value */
+        m_lwz(S5, S4, 0);                          /* expected value */
+        uint32_t retry = s_off;
+        emit32(enc_i(0x1b, S2, S0, 0));            /* l.lwa t2, 0(t0) */
+        emit32(enc_cmp(1 /* sfne */, S2, S5));
+        uint32_t fail = branch_placeholder(0x04);  /* l.bf fail */
+        emit32(enc_store(0x33, S0, S3, 0));        /* l.swa 0(t0), t3 */
+        uint32_t again = branch_placeholder(0x03); /* l.bnf retry */
+        m_addi(RV, ZERO, 1);
+        uint32_t done = branch_placeholder(0x00);  /* l.j done */
+        patch_j(fail, s_off);
+        m_sw(S4, S2, 0);                          /* *expected = old value */
+        m_addi(RV, ZERO, 0);
+        patch_j(done, s_off);
+        patch_j(again, retry);
+        store_slot(dst, RV);
+        return;
+    }
+
+    /* ADD / RMW: retry loop returning the old value. */
+    load_slot(S1, expr_slot(core, n->in1));
+    unsigned rmw = (unsigned)n->imm >> ATOMIC_ORDER_BITS;
+    uint32_t retry = s_off;
+    emit32(enc_i(0x1b, S2, S0, 0));                /* l.lwa t2, 0(t0) */
+    switch (rmw) {
+    case ATOMIC_RMW_ADD: case ATOMIC_RMW_C11_ADD: m_add(S3, S2, S1); break;
+    case ATOMIC_RMW_SUB: case ATOMIC_RMW_C11_SUB: m_sub(S3, S2, S1); break;
+    case ATOMIC_RMW_AND: m_and(S3, S2, S1); break;
+    case ATOMIC_RMW_OR:  m_or(S3, S2, S1);  break;
+    case ATOMIC_RMW_XOR: m_xor(S3, S2, S1); break;
+    case ATOMIC_RMW_EXCHANGE: move_reg(S3, S1); break;
+    default: cf_die(0, "OR1K: unsupported atomic RMW operation %u", rmw);
+    }
+    emit32(enc_store(0x33, S0, S3, 0));            /* l.swa 0(t0), t3 */
+    uint32_t again = branch_placeholder(0x03);     /* l.bnf retry */
+    patch_j(again, retry);
+    store_slot(dst, S2);
+}
+
 /* ---- per-core emission --------------------------------------------------- */
 
 static void emit_core(IPCore *core) {
@@ -989,9 +1060,12 @@ static void emit_core(IPCore *core) {
             fp_st(dst, FC, true);
             break;
         case OP_ATOMIC_FENCE:
+            emit32(M_MSYNC);
+            break;
         case OP_ATOMIC_LD: case OP_ATOMIC_ST: case OP_ATOMIC_ADD:
         case OP_ATOMIC_RMW: case OP_ATOMIC_CAS:
-            cf_die(0, "OR1K: atomics are not supported yet");
+            or1k_atomic(core, n);
+            break;
         case OP_STACK_ADDR:
             add_imm32(S0, FP, (int32_t)n->imm - (int32_t)s_frame_bytes);
             store_slot(dst, S0);
