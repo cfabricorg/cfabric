@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""--parallel correctness gate.
+
+Automatic thread parallelization is a pure optimization, so every test here is
+differential: a parallelized build must produce byte-identical output to the
+serial build, deterministically, and loops that cannot be parallelized safely
+must be rejected with a diagnostic rather than silently raced.
+"""
+import os
+import platform
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+CF = os.path.join(ROOT, "cfabric")
+
+fails = 0
+
+
+def run(args, timeout=120):
+    return subprocess.run([CF] + args, capture_output=True, text=True, timeout=timeout)
+
+
+def check(name, cond, detail=""):
+    global fails
+    if cond:
+        print(f"  [PASS] {name}")
+    else:
+        print(f"  [FAIL] {name}{(': ' + detail) if detail else ''}")
+        fails += 1
+
+
+def main():
+    print("\n=== Automatic parallelization (--parallel) ===")
+    if not os.path.exists(CF):
+        print(f"  [FAIL] missing {CF}")
+        return 1
+
+    # 1. Byte-identical output on every shipped example.
+    examples = ["raytracer.c", "sort_merge.c", "sort_quick.c", "sudoku.c", "sudoku_dlx.c"]
+    for ex in examples:
+        path = os.path.join(ROOT, "examples", "c", ex)
+        serial = run([path])
+        par = run(["--parallel", path])
+        ok = (serial.returncode == par.returncode == 0 and
+              serial.stdout == par.stdout)
+        check(f"{ex}: serial == --parallel", ok,
+              f"serial_rc={serial.returncode} par_rc={par.returncode}")
+
+    # 2. Determinism: the reduction fold order is fixed by chunk index.
+    ray = os.path.join(ROOT, "examples", "c", "raytracer.c")
+    outs = {run(["--parallel", ray]).stdout for _ in range(5)}
+    check("raytracer: 5 runs produce 1 distinct output", len(outs) == 1,
+          f"{len(outs)} distinct")
+
+    # 3. --parallel=1 must behave exactly like the serial build (outlining only).
+    ray_serial = run([ray]).stdout
+    one = run(["--parallel=1", ray]).stdout
+    check("raytracer: --parallel=1 == serial (outlining is transparent)", ray_serial == one)
+
+    # 4. Any core is eligible, not just the entry point: a loop inside a plain
+    #    function must parallelize, and a self-recursive pure callee must not be
+    #    misclassified as impure (the raytracer's shade() is recursive).
+    nested = (
+        "#include <stdio.h>\n"
+        "static void work(int *out, int n, int base) {\n"
+        "    for (int y = 0; y < n; y++) {\n"
+        "        int acc = 0;\n"
+        "        for (int x = 0; x < 4000; x++) acc += (y * x + base) & 31;\n"
+        "        out[y] = acc;\n"
+        "    }\n"
+        "}\n"
+        "int main(void){ static int buf[4096]; work(buf, 2000, 7);\n"
+        "  long h = 0; for (int i = 0; i < 2000; i++) h = h * 31 + buf[i];\n"
+        "  printf(\"h=%ld\\n\", h); return 0; }\n")
+    recursive = (
+        "#include <stdio.h>\n"
+        "static double bounce(double v, int d) {\n"
+        "    if (d <= 0) return v * 0.5;\n"
+        "    return bounce(v * 0.75 + 0.25, d - 1);\n"
+        "}\n"
+        "int main(void){ int N = 4000; long acc = 0;\n"
+        "  for (int y = 0; y < N; y++) {\n"
+        "    for (int x = 0; x < 200; x++) acc += (long)(bounce((double)(y + x), 4) * 1024.0);\n"
+        "  }\n"
+        "  printf(\"acc=%ld\\n\", acc); return 0; }\n")
+    for name, src, want_region in (("loop in a function", nested, True),
+                                   ("recursive pure callee", recursive, True)):
+        with tempfile.NamedTemporaryFile("w", suffix=".c", delete=False) as f:
+            f.write(src)
+            path = f.name
+        try:
+            serial = run([path])
+            par = run(["--parallel", path])
+            nl = run(["--parallel", "--netlist", path])
+            regions = nl.stderr.count("IP Core: __cf_par_")
+            check(f"{name}: output identical", serial.stdout == par.stdout and
+                  serial.returncode == par.returncode == 0,
+                  f"serial_rc={serial.returncode} par_rc={par.returncode}")
+            if want_region:
+                check(f"{name}: region created", regions >= 1, f"{regions} regions")
+        finally:
+            os.unlink(path)
+
+    # 5. An FP reduction is NOT parallelized: folding partials would change the
+    #    rounding, and the feature must never alter a program's results.
+    fpsrc = ("#include <stdio.h>\n"
+             "int main(void){ int N = 3000; double acc = 0;\n"
+             "  for (int y = 0; y < N; y++) { for (int x = 0; x < 500; x++) acc += 1.0/(double)(x+1)+0.1*(double)y; }\n"
+             "  printf(\"acc=%.17g\\n\", acc); return 0; }\n")
+    with tempfile.NamedTemporaryFile("w", suffix=".c", delete=False) as f:
+        f.write(fpsrc)
+        path = f.name
+    try:
+        a, b = run([path]), run(["--parallel", path])
+        nl = run(["--parallel", "--netlist", path])
+        check("fp reduction: output bit-identical", a.stdout == b.stdout)
+        check("fp reduction: not parallelized", nl.stderr.count("IP Core: __cf_par_") == 0)
+    finally:
+        os.unlink(path)
+
+    # 5b. A call that receives a global may write through that pointer.  A
+    #     helper that only stores via its parameter looks pure, but every
+    #     iteration would race on the global (`assign_in(CAND, i, bit)` in the
+    #     sudoku example).  Such a loop must not be outlined, and the output
+    #     must never change.
+    alias_src = (
+        "#include <stdio.h>\n"
+        "static long TOTAL;\n"
+        "static void bump(long *p, long v) { *p += v; }\n"
+        "int main(void) {\n"
+        "    for (long i = 0; i < 200000; i++) bump(&TOTAL, 1);\n"
+        "    printf(\"%ld\\n\", TOTAL);\n"
+        "    return 0; }\n")
+    with tempfile.NamedTemporaryFile("w", suffix=".c", delete=False) as f:
+        f.write(alias_src)
+        apath = f.name
+    try:
+        ref = run([apath])
+        nl = run(["--parallel", "--netlist", apath])
+        check("global passed to a callee: not parallelized",
+              nl.stderr.count("IP Core: __cf_par_") == 0)
+        bad = 0
+        for _ in range(20):
+            if run(["--parallel", apath]).stdout != ref.stdout:
+                bad += 1
+        check("global passed to a callee: output identical over 20 runs",
+              bad == 0 and ref.stdout.strip() == "200000",
+              f"{bad} of 20 differed")
+    finally:
+        os.unlink(apath)
+
+    # 6. Spatial unroll (--par-unroll=N): N independent lanes in one pass, plus a
+    #    serial tail for trip counts that are not a multiple of N.
+    unroll_src = (
+        "#include <stdio.h>\n"
+        "int main(void){ long acc = 0;\n"
+        "  for (int i = 0; i < 37; i++) { long a = (long)i * 3 + 7; acc += (a * a) ^ (a >> 2); }\n"
+        "  printf(\"%ld\\n\", acc); return 0; }\n")
+    with tempfile.NamedTemporaryFile("w", suffix=".c", delete=False) as f:
+        f.write(unroll_src)
+        upath = f.name
+    try:
+        ref = run([upath]).stdout
+        for n in (2, 3, 4, 8):
+            got = run([f"--par-unroll={n}", upath]).stdout
+            check(f"spatial unroll x{n}: identical", got == ref)
+        # FP bodies too (no reduction reordering: lanes are still serialised
+        # through the accumulator flip-flop, exactly as in the source).
+        fpsrc = ("#include <stdio.h>\n"
+                 "int main(void){ double acc = 0;\n"
+                 "  for (int i = 0; i < 129; i++) { double a = (double)i * 0.5; acc += a*a - sqrt(a+1.0); }\n"
+                 "  printf(\"%.9f\\n\", acc); return 0; }\n")
+        with tempfile.NamedTemporaryFile("w", suffix=".c", delete=False) as f:
+            f.write(fpsrc)
+            fpath = f.name
+        try:
+            ref = run([fpath]).stdout
+            check("spatial unroll x4 fp: identical", run(["--par-unroll=4", fpath]).stdout == ref)
+        finally:
+            os.unlink(fpath)
+    finally:
+        os.unlink(upath)
+
+    # 7. Loops that cannot be parallelized are skipped silently (still correct),
+    #    rather than turning --parallel into a compile error.
+    cases = {
+        "global store": (
+            "#include <stdio.h>\n"
+            "static long g;\n"
+            "int main(void){ int N=2000; for(int y=0;y<N;y++){ for(int x=0;x<100;x++) g += (y+x)&7; }"
+            " printf(\"%ld\\n\", g); return 0; }\n",
+            "stores to global memory"),
+        "printf in loop": (
+            "#include <stdio.h>\n"
+            "int main(void){ int N=500; for(int y=0;y<N;y++){ for(int x=0;x<100;x++){ if(x==7) printf(\".\"); } }"
+            " return 0; }\n",
+            "impure extern 'printf'"),
+        "impure callee": (
+            "#include <stdio.h>\n"
+            "static int g_hits;\n"
+            "static int bump(int v){ g_hits++; return v+1; }\n"
+            "int main(void){ int N=500; long acc=0; for(int y=0;y<N;y++){ for(int x=0;x<100;x++) acc += bump(x); }"
+            " printf(\"%ld %d\\n\", acc, g_hits); return 0; }\n",
+            "writes shared state"),
+    }
+    for name, (src, _needle) in cases.items():
+        with tempfile.NamedTemporaryFile("w", suffix=".c", delete=False) as f:
+            f.write(src)
+            path = f.name
+        try:
+            serial = run([path])
+            par = run(["--parallel", path])
+            nl = run(["--parallel", "--netlist", path])
+            skipped = nl.stderr.count("IP Core: __cf_par_") == 0
+            check(f"{name}: skipped, not raced",
+                  par.returncode == 0 and serial.stdout == par.stdout and skipped,
+                  f"rc={par.returncode} regions={nl.stderr.count('IP Core: __cf_par_')}")
+        finally:
+            os.unlink(path)
+
+    # 5. The same unsafe programs still compile and run correctly without the flag.
+    with tempfile.NamedTemporaryFile("w", suffix=".c", delete=False) as f:
+        f.write("#include <stdio.h>\nstatic long g;\n"
+                "int main(void){ int N=2000; for(int y=0;y<N;y++){ for(int x=0;x<100;x++) g += (y+x)&7; }"
+                " printf(\"%ld\\n\", g); return 0; }\n")
+        path = f.name
+    try:
+        r = run([path])
+        check("unsafe loop still compiles serially", r.returncode == 0 and r.stdout.strip() != "")
+    finally:
+        os.unlink(path)
+
+    # 6. Standalone native executable with --parallel produces identical output.
+    if platform.machine().lower() in ("arm64", "aarch64"):
+        with tempfile.TemporaryDirectory() as td:
+            exe = os.path.join(td, "ray_par")
+            bld = run(["--parallel", "-o", exe, ray, "-lm"])
+            if bld.returncode == 0 and os.access(exe, os.X_OK):
+                er = subprocess.run([exe], capture_output=True, text=True, timeout=120)
+                check("raytracer: standalone native --parallel == serial",
+                      er.returncode == 0 and er.stdout == ray_serial,
+                      f"rc={er.returncode}")
+            else:
+                check("raytracer: standalone native --parallel build", False,
+                      f"rc={bld.returncode} err={bld.stderr.strip()}")
+
+    print(f"\n{'all parallel tests passed' if fails == 0 else f'{fails} failure(s)'}")
+    return 0 if fails == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

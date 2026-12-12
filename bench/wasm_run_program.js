@@ -3,7 +3,7 @@
  *
  *   node bench/wasm_run_program.js prog.wasm
  *
- * Used by tests/run_tests.py --wasm to diff the same C programs that run
+ * Used by tests/differential/run_tests.py --wasm to diff the same C programs that run
  * natively: stdout and the exit status come from the program's main(), with
  * printf/malloc/qsort/... provided by bench/wasm_host.js.
  */

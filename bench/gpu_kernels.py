@@ -31,7 +31,7 @@ def main():
     with tempfile.TemporaryDirectory() as td:
         exe = os.path.join(td, "probe")
         c = run(["cc", "-std=c99", "-I" + os.path.join(ROOT, "include"),
-                 os.path.join(ROOT, "tests", "gpu_generic_probe.c"),
+                 os.path.join(ROOT, "tests", "backends", "gpu", "gpu_generic_probe.c"),
                  "-L" + ROOT, "-lcfabric", "-o", exe])
         if c.returncode:
             print("FAIL: probe did not build", c.stderr[:200]); return 1

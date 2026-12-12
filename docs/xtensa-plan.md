@@ -53,7 +53,7 @@ Validated compiler macros (`xtensa-esp-elf-gcc -mabi=call0 -dM -E`):
 ## 2. Encoding model (validated)
 
 `src/xtensa_enc.c` / `src/xtensa_enc.h` encode the core integer ISA. Every helper
-is checked against the official assembler by `tests/test_xtensa_enc.py`; the
+is checked against the official assembler by `tests/backends/xtensa/test_xtensa_enc.py`; the
 probe prints `"<asm>\t<word>"` and the test assembles the same text with
 `xtensa-esp-elf-as --no-transform` and compares words.
 
@@ -107,7 +107,7 @@ Allocation now selected for `ARCH_XTENSA` in `src/pnr.c`:
 
 ### M3 — emitter (`src/bitstream_xtensa.c`) — **done (integer subset)**
 
-Implemented and exercised by `tests/test_xtensa_qemu.py`:
+Implemented and exercised by `tests/backends/xtensa/test_xtensa_qemu.py`:
 
 - prologue/epilogue: `addi a1,a1,-frame`, save `a0` in non-leaf cores and used
   `a12..a15`, restore and `ret`; parameters `<= 6` unpacked from `a2..a7`

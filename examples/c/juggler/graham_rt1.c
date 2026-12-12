@@ -30,7 +30,7 @@
  *   above the function says what it is meant to compute ("law of reflection"),
  *   and its own decomposition gives v = n(x.n) - x, so the intended expression
  *   is  y = xv*v - xn*n  ==  x - 2(x.n)n. That is what ships here; the 1987
- *   reference frame is the test (tests/test_juggler.py).
+ *   reference frame is the test (tests/integration/test_juggler.py).
  * ========================================================================== */
 #ifndef GRAHAM_RT1_C
 #define GRAHAM_RT1_C

@@ -79,7 +79,7 @@ clang -O2 -Iinclude -Iexamples/c/tigr $(sdl2-config --cflags) \
 ./tigr_sdl 3            # headless: 3 frames + framebuffer hash, no window
 ```
 
-`make test` runs `tests/test_tigr.py`, which compiles the demo with both CFabric
+`make test` runs `tests/integration/test_tigr.py`, which compiles the demo with both CFabric
 and clang and requires the **hash and the full 230 KB PPM to be byte-identical**.
 
 ## Carts
@@ -141,7 +141,7 @@ Two API details that bite:
   and `SDL_PIXELFORMAT_ABGR8888` for SDL. The intuitive-looking
   `32Little | AlphaNoneSkipFirst` / `ARGB8888` both **swap red and blue**
   (a red rectangle rendered blue). `--dumpcolor` writes a 1x1 PNG through the
-  view's exact `CGImage` layout and `tests/test_tigr.py` decodes it as an
+  view's exact `CGImage` layout and `tests/integration/test_tigr.py` decodes it as an
   independent oracle; the SDL side converts through `SDL_ConvertPixels`.
 
 ## Why the split

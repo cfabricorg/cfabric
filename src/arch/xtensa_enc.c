@@ -1,5 +1,5 @@
 /* Xtensa LX6/LX7 instruction encoder.  See xtensa_enc.h for the format notes
- * and tests/test_xtensa_enc.py for the assembler cross-check. */
+ * and tests/backends/xtensa/test_xtensa_enc.py for the assembler cross-check. */
 #include "xtensa_enc.h"
 
 uint32_t xt_rrr(uint8_t op8, unsigned r, unsigned s, unsigned t) {

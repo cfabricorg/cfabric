@@ -21,7 +21,7 @@
  * hand at the scheduled arrival.
  *
  * Layout notes: the xyz tables are real 2-D arrays (`m[i][j]`, row pointers
- * for handoff — see tests/test_2d_arrays.py). Only jug_arm_rest stays flat,
+ * for handoff — see tests/frontends/c/test_2d_arrays.py). Only jug_arm_rest stays flat,
  * because its natural shape [2][JUG_ARM_MAX][3] needs three dimensions.
  * ========================================================================== */
 #ifndef JUGGLER_CORE_C

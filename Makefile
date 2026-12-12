@@ -227,39 +227,39 @@ endif
 # x64 is part of the test matrix on Apple Silicon; build it so the x86-64 slice
 # under Rosetta never runs stale code.
 test: all x64
-	python3 tests/test_gpu_targets.py
-	python3 tests/run_tests.py --wasm
-	python3 tests/test_libcfabric.py
+	python3 tests/backends/gpu/test_gpu_targets.py
+	python3 tests/differential/run_tests.py --wasm
+	python3 tests/integration/test_libcfabric.py
 	$(MAKE) test-checked
-	python3 tests/test_vala.py
-	$(if $(filter v,$(FRONTENDS)),python3 tests/test_v.py)
-	python3 tests/test_ts.py
-	$(if $(filter tforth,$(FRONTENDS)),python3 tests/test_tforth.py)
-	python3 tests/test_pkgconfig.py
-	python3 tests/test_verilog_and_bm.py
-	python3 tests/test_rv64_qemu.py
-	python3 tests/test_tigr.py
-	python3 tests/test_juggler.py
-	python3 tests/test_2d_arrays.py
-	python3 tests/test_ffi_surface.py
-	python3 tests/test_wasm.py
-	python3 tests/test_gameboy.py
-	python3 tests/test_gameboy_web.py
-	python3 tests/test_include_limits.py
-	python3 tests/test_pp_lines.py
-	python3 tests/test_many_locals.py
-	python3 tests/test_hosted.py
-	python3 tests/test_boundaries.py
-	python3 tests/test_correctness_fixes.py
-	python3 tests/test_timing.py
-	python3 tests/test_redeclarations.py
-	python3 tests/test_switch_dispatch.py
-	python3 tests/test_tooling.py
-	python3 tests/test_parallel.py
-	python3 tests/test_varargs.py
-	python3 tests/test_link.py
-	python3 tests/test_link_parallel.py
-	python3 tests/fuzz_diff.py --cases 6 --seed 20261129 --targets native,wasm
+	python3 tests/frontends/vala/test_vala.py
+	$(if $(filter v,$(FRONTENDS)),python3 tests/frontends/v/test_v.py)
+	python3 tests/frontends/ts/test_ts.py
+	$(if $(filter tforth,$(FRONTENDS)),python3 tests/frontends/tforth/test_tforth.py)
+	python3 tests/integration/test_pkgconfig.py
+	python3 tests/backends/fpga/test_verilog_and_bm.py
+	python3 tests/backends/rv64/test_rv64_qemu.py
+	python3 tests/integration/test_tigr.py
+	python3 tests/integration/test_juggler.py
+	python3 tests/frontends/c/test_2d_arrays.py
+	python3 tests/integration/test_ffi_surface.py
+	python3 tests/backends/test_wasm.py
+	python3 tests/integration/gameboy/test_gameboy.py
+	python3 tests/integration/gameboy/test_gameboy_web.py
+	python3 tests/frontends/c/test_include_limits.py
+	python3 tests/frontends/c/test_pp_lines.py
+	python3 tests/frontends/c/test_many_locals.py
+	python3 tests/integration/test_hosted.py
+	python3 tests/frontends/c/test_boundaries.py
+	python3 tests/core/test_correctness_fixes.py
+	python3 tests/core/test_timing.py
+	python3 tests/frontends/c/test_redeclarations.py
+	python3 tests/core/test_switch_dispatch.py
+	python3 tests/integration/test_tooling.py
+	python3 tests/core/test_parallel.py
+	python3 tests/linker/test_varargs.py
+	python3 tests/linker/test_link.py
+	python3 tests/linker/test_link_parallel.py
+	python3 tests/fuzz/fuzz_diff.py --cases 6 --seed 20261129 --targets native,wasm
 
 # Same suites as `test`, but independent ones run concurrently.  Every suite
 # uses its own temp directory; this is the fast local gate.
@@ -280,11 +280,11 @@ golden-check:
 # dependency: without it the test skips (exit 77).  Point XTENSA_TOOLCHAIN at an
 # install of `xtensa-esp-elf` to run it.
 test-xtensa-enc:
-	@python3 tests/test_xtensa_enc.py; rc=$$?; \
+	@python3 tests/backends/xtensa/test_xtensa_enc.py; rc=$$?; \
 	if [ $$rc -ne 0 ] && [ $$rc -ne 77 ]; then exit $$rc; fi
 
 test-z80-enc:
-	@python3 tests/test_z80_enc.py
+	@python3 tests/backends/z80/test_z80_enc.py
 
 z80-mandelbrot: $(TARGET)
 	@mkdir -p build/z80
@@ -298,10 +298,10 @@ gb-mandelbrot: $(TARGET)
 	$(CC) -O2 -std=c99 examples/c/gameboy/gb_cli.c -o build/gb/gb_cli
 
 test-6502-enc:
-	@python3 tests/test_6502_enc.py
+	@python3 tests/backends/6502/test_6502_enc.py
 
 test-6502-emu: $(TARGET)
-	@python3 tests/test_6502_emu.py
+	@python3 tests/backends/6502/test_6502_emu.py
 
 6502-mandelbrot: $(TARGET)
 	@mkdir -p build/6502
@@ -311,29 +311,29 @@ test-6502-emu: $(TARGET)
 	./$(TARGET) --arch=6502 -o build/6502/mandel_apple1.mon examples/mandelbrot_6502_apple1.c
 
 test-68k-enc:
-	@python3 tests/test_68k_enc.py
+	@python3 tests/backends/68k/test_68k_enc.py
 
 test-68k-emu: $(TARGET)
-	@python3 tests/test_68k_emu.py
+	@python3 tests/backends/68k/test_68k_emu.py
 
 # Digital PDP-11: encoder golden vectors plus the integer C subset running in
 # the in-tree interpreter (no external emulator required).
 test-pdp11-enc:
-	@python3 tests/test_pdp11_enc.py
+	@python3 tests/backends/pdp11/test_pdp11_enc.py
 
 test-pdp11-emu: $(TARGET)
-	@python3 tests/test_pdp11_emu.py
+	@python3 tests/backends/pdp11/test_pdp11_emu.py
 
 # RT-11 memory images (`-o *.sav`): the container, the RT-11 stub and the
 # EMT 340/341/350 console calls, run in the in-tree interpreter.
 test-pdp11-sav: $(TARGET)
-	@python3 tests/test_pdp11_sav.py
+	@python3 tests/backends/pdp11/test_pdp11_sav.py
 
 # The same images on SIMH's pdp11, an independent implementation.  SIMH is not
 # a build dependency: skips (77) when `pdp11` is not installed.  Point
 # SIMH_PDP11 at a build outside PATH.
 test-pdp11-simh: $(TARGET)
-	@python3 tests/test_pdp11_simh.py; rc=$$?; \
+	@python3 tests/backends/pdp11/test_pdp11_simh.py; rc=$$?; \
 	if [ $$rc -ne 0 ] && [ $$rc -ne 77 ]; then exit $$rc; fi
 
 test-pdp11: test-pdp11-enc test-pdp11-emu test-pdp11-sav test-pdp11-simh
@@ -358,13 +358,13 @@ pdp11-screenshot:
 # a boot shim with a minimal INT 21h.  Needs nasm + qemu-system-i386; skips
 # (77) without them.
 test-8086-emu: $(TARGET)
-	@python3 tests/test_8086_emu.py; rc=$$?; \
+	@python3 tests/backends/8086/test_8086_emu.py; rc=$$?; \
 	if [ $$rc -ne 0 ] && [ $$rc -ne 77 ]; then exit $$rc; fi
 
 # The same .COM images under DOSBox with real MS-DOS INT 21h.  Skips (77)
 # when dosbox is not installed.
 test-8086-dosbox: $(TARGET)
-	@python3 tests/test_8086_dosbox.py; rc=$$?; \
+	@python3 tests/backends/8086/test_8086_dosbox.py; rc=$$?; \
 	if [ $$rc -ne 0 ] && [ $$rc -ne 77 ]; then exit $$rc; fi
 
 test-8086: test-8086-emu test-8086-dosbox
@@ -382,7 +382,7 @@ test-8086: test-8086-emu test-8086-dosbox
 # End-to-end ESP32/Xtensa images under QEMU's `sim` machine.  QEMU is not a
 # build dependency; without it (or before building) the test skips (77).
 test-xtensa-qemu: all
-	@python3 tests/test_xtensa_qemu.py; rc=$$?; \
+	@python3 tests/backends/xtensa/test_xtensa_qemu.py; rc=$$?; \
 	if [ $$rc -ne 0 ] && [ $$rc -ne 77 ]; then exit $$rc; fi
 
 # Before/after code size for every target that honours --density.
@@ -392,12 +392,12 @@ density-report: all
 # RV64 Linux user-mode under qemu-riscv64.  Needs a riscv64 build of cfabric
 # (make CC=riscv64-linux-gnu-gcc) and qemu-user, so it skips (77) elsewhere.
 test-rv64-linux:
-	@python3 tests/test_rv64_linux.py; rc=$$?; \
+	@python3 tests/backends/rv64/test_rv64_linux.py; rc=$$?; \
 	if [ $$rc -ne 0 ] && [ $$rc -ne 77 ]; then exit $$rc; fi
 
 # RV64C encoders vs LLVM's assembler (skips 77 without llvm-mc).
 test-rv64-enc:
-	@python3 tests/test_rv64_enc.py; rc=$$?; \
+	@python3 tests/backends/rv64/test_rv64_enc.py; rc=$$?; \
 	if [ $$rc -ne 0 ] && [ $$rc -ne 77 ]; then exit $$rc; fi
 
 # Every optional-tool oracle in one target: both encoder oracles and both
@@ -406,9 +406,9 @@ test-rv64-enc:
 # every compact-encoding target is exercised too.
 test-oracles: all
 	@rc=0; \
-	for t in tests/test_xtensa_enc.py tests/test_rv64_enc.py \
-	         tests/test_rv64_qemu.py tests/test_xtensa_qemu.py \
-	         tests/test_8086_emu.py; do \
+	for t in tests/backends/xtensa/test_xtensa_enc.py tests/backends/rv64/test_rv64_enc.py \
+	         tests/backends/rv64/test_rv64_qemu.py tests/backends/xtensa/test_xtensa_qemu.py \
+	         tests/backends/8086/test_8086_emu.py; do \
 	    python3 $$t; r=$$?; \
 	    if [ $$r -ne 0 ] && [ $$r -ne 77 ]; then rc=$$r; break; fi; \
 	done; \
@@ -417,7 +417,7 @@ test-oracles: all
 	@echo "oracle suites passed (optional tools may have skipped)"
 
 test-gpu: all
-	python3 tests/test_gpu_targets.py
+	python3 tests/backends/gpu/test_gpu_targets.py
 
 bench-gpu: all
 	python3 bench/gpu_vs_cpu.py
@@ -522,62 +522,62 @@ bench-gpu-all-kernels: all
 # without macOS-only hosts or optional tools (QEMU, Verilator, Chromium, SDL2).
 # This is the Linux CI gate; `make test` is the full macOS matrix.
 test-vala: all
-	python3 tests/test_vala.py
+	python3 tests/frontends/vala/test_vala.py
 
 test-v: all
-	python3 tests/test_v.py
+	python3 tests/frontends/v/test_v.py
 
 test-ts: all
-	python3 tests/test_ts.py
+	python3 tests/frontends/ts/test_ts.py
 
 test-tforth: all
-	python3 tests/test_tforth.py
+	python3 tests/frontends/tforth/test_tforth.py
 
 CHECKED_TEST_OBJS := $(if $(filter 1,$(CHECKED_C)),,build/ir/checked.o)
-build/test_checked_ir build/test_checked_cleanup build/test_checked_borrows build/test_checked_heap: build/%: tests/%.c $(CHECKED_TEST_OBJS) $(LIB_TARGET)
+build/test_checked_ir build/test_checked_cleanup build/test_checked_borrows build/test_checked_heap: build/%: tests/core/checked/%.c $(CHECKED_TEST_OBJS) $(LIB_TARGET)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(CHECKED_TEST_OBJS) ./$(LIB_TARGET) -Wl,-rpath,'$(CURDIR)'
 
 test-checked: build/test_checked_ir build/test_checked_cleanup build/test_checked_borrows build/test_checked_heap $(TARGET)
-	python3 tests/test_checked_ir.py build/test_checked_ir --cleanup-fixture build/test_checked_cleanup --heap-fixture build/test_checked_heap --compiler ./$(TARGET) $(if $(filter 1,$(CHECKED_C)),,--disabled)
+	python3 tests/core/checked/test_checked_ir.py build/test_checked_ir --cleanup-fixture build/test_checked_cleanup --heap-fixture build/test_checked_heap --compiler ./$(TARGET) $(if $(filter 1,$(CHECKED_C)),,--disabled)
 	env -u CF_NO_OPT ./build/test_checked_borrows
 	CF_NO_OPT=1 ./build/test_checked_borrows
 
 test-portable: all
 	$(MAKE) test-checked
-	python3 tests/test_vala.py
-	$(if $(filter v,$(FRONTENDS)),python3 tests/test_v.py)
-	python3 tests/test_ts.py
-	$(if $(filter tforth,$(FRONTENDS)),python3 tests/test_tforth.py)
-	python3 tests/test_pkgconfig.py
-	python3 tests/test_gpu_targets.py
-	python3 tests/run_tests.py
-	python3 tests/test_boundaries.py
-	python3 tests/test_correctness_fixes.py
-	python3 tests/test_timing.py
-	python3 tests/test_redeclarations.py
-	python3 tests/test_switch_dispatch.py
-	python3 tests/test_2d_arrays.py
-	python3 tests/test_ffi_surface.py
-	python3 tests/test_include_limits.py
-	python3 tests/test_pp_lines.py
-	python3 tests/test_many_locals.py
-	python3 tests/test_parallel.py
-	python3 tests/test_gameboy.py
-	python3 tests/test_juggler.py
-	python3 tests/test_tooling.py
-	python3 tests/test_link.py
-	python3 tests/test_link_parallel.py
+	python3 tests/frontends/vala/test_vala.py
+	$(if $(filter v,$(FRONTENDS)),python3 tests/frontends/v/test_v.py)
+	python3 tests/frontends/ts/test_ts.py
+	$(if $(filter tforth,$(FRONTENDS)),python3 tests/frontends/tforth/test_tforth.py)
+	python3 tests/integration/test_pkgconfig.py
+	python3 tests/backends/gpu/test_gpu_targets.py
+	python3 tests/differential/run_tests.py
+	python3 tests/frontends/c/test_boundaries.py
+	python3 tests/core/test_correctness_fixes.py
+	python3 tests/core/test_timing.py
+	python3 tests/frontends/c/test_redeclarations.py
+	python3 tests/core/test_switch_dispatch.py
+	python3 tests/frontends/c/test_2d_arrays.py
+	python3 tests/integration/test_ffi_surface.py
+	python3 tests/frontends/c/test_include_limits.py
+	python3 tests/frontends/c/test_pp_lines.py
+	python3 tests/frontends/c/test_many_locals.py
+	python3 tests/core/test_parallel.py
+	python3 tests/integration/gameboy/test_gameboy.py
+	python3 tests/integration/test_juggler.py
+	python3 tests/integration/test_tooling.py
+	python3 tests/linker/test_link.py
+	python3 tests/linker/test_link_parallel.py
 
 # Windows x64 cross-target: PE32+/COFF generation, Win64 ABI probes and, when
 # Wine is installed, native execution of the generated executables.
 test-windows: all
-	python3 tests/test_windows_target.py
+	python3 tests/linker/test_windows_target.py
 
 # Opt-in: build the upstream SQLite amalgamation with CFabric and run a
 # differential smoke test.  Downloads a pinned zip into build/sqlite/ on first
 # use; exit 77 (no network) is reported as a skip.
 test-sqlite: all
-	@python3 tests/test_sqlite.py; rc=$$?; \
+	@python3 tests/integration/sqlite/test_sqlite.py; rc=$$?; \
 	if [ $$rc -eq 77 ]; then echo "test-sqlite: skipped (no network)"; exit 0; fi; exit $$rc
 
 # Random differential fuzzing (UB-free generated C, clang as the oracle).
@@ -587,7 +587,7 @@ FUZZ_CASES   ?= 16
 FUZZ_SEED    ?= 1
 FUZZ_TARGETS ?= native,wasm
 fuzz: all x64
-	python3 tests/fuzz_diff.py --cases $(FUZZ_CASES) --seed $(FUZZ_SEED) \
+	python3 tests/fuzz/fuzz_diff.py --cases $(FUZZ_CASES) --seed $(FUZZ_SEED) \
 	                           --targets $(FUZZ_TARGETS)
 
 bench: all

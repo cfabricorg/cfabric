@@ -93,7 +93,7 @@ for the loop you can now watch live.
 
 ## Verification
 
-`tests/test_juggler.py` (part of `make test`) asserts:
+`tests/integration/test_juggler.py` (part of `make test`) asserts:
 
 - 24 animated frames hash identically under CFabric and clang `-O2`;
 - `--brute` and the BVH hash identically (the acceleration is unobservable);

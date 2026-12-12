@@ -1,7 +1,7 @@
 /* mandelbrot_pdp11.c — 16-bit fixed-point Mandelbrot for a VT52-class terminal.
  *
  *   cfabric --arch=pdp11 -o mandel.bin examples/mandelbrot_pdp11.c
- *   tests/pdp11_run mandel.bin
+ *   build/pdp11_run mandel.bin
  *
  * No floating point and no 32-bit integers: z and c are 6.6 fixed point
  * (64 = 1.0), which keeps every square inside 16 bits.  The bounds are

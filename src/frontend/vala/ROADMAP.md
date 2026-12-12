@@ -204,7 +204,7 @@ verification is tracked in the [optional safety verification RFC](../../../docs/
 
 ## Conformance criteria
 
-- [x] The [focused Vala suite](../../../tests/test_vala.py) compares selected
+- [x] The [focused Vala suite](../../../tests/frontends/vala/test_vala.py) compares selected
   acceptance, rejection, and execution cases with `valac`. It covers both
   profiles, tests the embedding API, runs native link fixtures on hosted
   ARM64, and includes a scalar WebAssembly smoke test.

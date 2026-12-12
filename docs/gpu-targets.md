@@ -23,19 +23,19 @@ The Metal backend has an end-to-end test on Apple Silicon (macOS with the Metal
 Toolchain installed):
 
 - emitted MSL is compiled offline with `xcrun metal` + `xcrun metallib`;
-- `tests/metal_launch_probe.c` launches the generated `cf_k_0` kernel through
+- `tests/backends/gpu/metal_launch_probe.c` launches the generated `cf_k_0` kernel through
   `cf_metal_launch()` with arguments `{3, 4}` and checks the result is `14`.
 
 The HIP backend is validated on AMD hardware (Raphael iGPU, `gfx1036`, Debian
 Trixie ROCm 5.7.1):
 
 - emitted HIP C is compiled offline through the real `hiprtc` API by
-  `tests/hiprtc_compile.c` (no `hipcc` or ROCm headers required);
-- `tests/hip_launch_probe.c` launches the generated `cf_k_0` kernel through
+  `tests/backends/gpu/hiprtc_compile.c` (no `hipcc` or ROCm headers required);
+- `tests/backends/gpu/hip_launch_probe.c` launches the generated `cf_k_0` kernel through
   `cf_hip_launch()` with arguments `{3, 4}` and checks the result is `14`;
 - recursion, indirect calls, 128-bit SIMD, native FP64, device `malloc`, stack
   frames, auto-loop mapping, batch/resident buffers and persistent kernels all
-  run on the device (see `tests/test_gpu_targets.py`).
+  run on the device (see `tests/backends/gpu/test_gpu_targets.py`).
 
 `make test-gpu` skips the offline compile checks when no ROCm library is found
 and the live checks when `/dev/kfd` is absent. Set `CF_ROCM_LIB_DIR` when the
@@ -84,7 +84,7 @@ Debian) and the `amdgpu` kernel driver; `hipcc` is not invoked at run time.
 - HIP resolves `hiprtc`/`hipModule*` symbols from `libamdhip64.so` or a separate
   `libhiprtc.so`, including versioned sonames; the code object is heap-sized
   from `hiprtcGetCodeSize()` (there is no fixed 4 KiB cap).
-- `tests/test_gpu_targets.py` (`make test-gpu`, also in `make test` and
+- `tests/backends/gpu/test_gpu_targets.py` (`make test-gpu`, also in `make test` and
   `make test-portable`): checks emitted PTX/HIP/MSL text, dump flags, conflicts,
   unsupported-op diagnostics, offline MSL and `hiprtc` compilation, live Metal
   and HIP kernel runs, and the no-driver failure path.
@@ -306,7 +306,7 @@ The host argument and result slots keep their numeric `uint64_t` interface.
 
 `make bench-gpu-all-kernels` attempts every function in `tests/programs/`:
 emit MSL, compile it offline, then compare a CPU call with a GPU launch. The
-`tests/unified_probe.c` scenario table passes pointer/struct arguments and
+`tests/backends/gpu/unified_probe.c` scenario table passes pointer/struct arguments and
 copies initialized globals into the device buffer so both sides see identical
 state. On this machine **all 53 kernels are fully verified**, including
 recursion (`fib`, `gcd_tail`, `sum_tail`), indirect calls (`apply_op`), SIMD
@@ -317,7 +317,7 @@ kernels (`nested`, `checksum_chain`).
 
 `make bench-cpu-gpu-matrix` (set `MATRIX_ITERS=N` to change the sample count)
 emits MSL once, then times repeated executions of each workload on the CPU JIT
-and on Metal through `tests/unified_probe.c`. Compilation and buffer setup are
+and on Metal through `tests/backends/gpu/unified_probe.c`. Compilation and buffer setup are
 outside the timed loops; the GPU path uses resident buffers with no per-launch
 host copies. Cases include a 128x96 raytracer, 256^2 Mandelbrot, prime sieve,
 recursive `fib`, a SIMD dot product and `poly_mac`. Each row also compares the

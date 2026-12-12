@@ -23,7 +23,7 @@
   - Coalescing across calls is treated like ARM64 (all flops are callee-saved).
 - [x] `src/opt.c`: RV64 inline register limit (11) and LICM budgets (int < 10, FP < 11).
 - [x] `src/c_synth.c`: `try_synth_simd_for()` returns false for RV64 (no vector unit in the baseline).
-- [x] `Makefile`: adds `bitstream_rv64.c` and `bm_rv64.c` to `CORE_SRCS`, runs `tests/test_rv64_qemu.py` from `make test`, Tri-ISA header comment.
+- [x] `Makefile`: adds `bitstream_rv64.c` and `bm_rv64.c` to `CORE_SRCS`, runs `tests/backends/rv64/test_rv64_qemu.py` from `make test`, Tri-ISA header comment.
 
 ### Phase B — backend (done, verified)
 - [x] `src/bitstream_rv64.c`: R/I/S/B/U/J/R4 encoders and the full opcode lowering. Every opcode the ARM64 emitter handles is covered except the 128-bit SIMD `OP_V*` set (intentionally unavailable); the `default:` case now calls `cf_die` instead of silently emitting nothing.
@@ -33,8 +33,8 @@
 - [x] **Build** with `make all x64` at zero warnings under `-O2 -Wall -Wextra -std=c99` (the unused `rv_ori` helper that triggered the last `-Wunused-function` warning was removed).
 - [x] Confirm the existing suite still passes: `make test` → 15/15 ARM64, 15/15 x86-64, libcfabric, Verilator lint, QEMU ARM64 + x86-64 boot. No behaviour change on the other two ISAs.
 - [x] `examples/c/cos_kernel_riscv64.c`: NS16550A UART at `0x10000000`, `cpu_poweroff()` via the SiFive Test Finisher, prints `CFabric RISC-V 64-bit Kernel booted!` and `sum=5050`.
-- [x] `tests/test_verilog_and_bm.py`: `test_bare_metal_rv64()` — ELF class/magic, `EM_RISCV` (243), entry `0x80000000`, `EF_RISCV_FLOAT_ABI_DOUBLE` (4), QEMU boot, serial output check.
-- [x] `tests/rv64/` + `tests/test_rv64_qemu.py`: see section 3.
+- [x] `tests/backends/fpga/test_verilog_and_bm.py`: `test_bare_metal_rv64()` — ELF class/magic, `EM_RISCV` (243), entry `0x80000000`, `EF_RISCV_FLOAT_ABI_DOUBLE` (4), QEMU boot, serial output check.
+- [x] `tests/backends/rv64/` + `tests/backends/rv64/test_rv64_qemu.py`: see section 3.
 - [x] Binary size check (`-Oz`, `-Os`, `-O2`, stripped), compared with the pre-RV64 baselines.
 - [x] Update `README.md`, `docs/architecture.md` and `docs/performance.md` (Tri-ISA wording, sizes, RV64 register partition, lowering notes).
 - [x] Hardening: link-time `cf_die` guards for code+pool overruns past the string pool, string pool past the data arena, data arena past the stack top, and a boot-stub length assertion (`p <= 0x78`).
@@ -100,9 +100,9 @@
 
 1. **Build:** `make clean && make all x64` → zero warnings.
 2. **Regression:** `make test` → full pass; no behaviour change on ARM64 or x86-64.
-3. **Smoke compile:** `tests/test_rv64_qemu.py` compiles all 15 files in `tests/programs/` with `--arch=rv64 --stats` (15/15, 392 B – 4824 B of code).
-4. **Bare-metal boot:** `tests/test_verilog_and_bm.py::test_bare_metal_rv64` boots the ELF and checks the serial output.
-5. **Differential execution in QEMU:** `tests/rv64/rv64_bodies.h` holds 24 deterministic checksum kernels. The same header is compiled by CFabric into a bare-metal RV64 ELF (output over the NS16550A UART) and by `clang -O2` for the host (output over `printf`); the outputs must match byte for byte. **24/24 match**, and the suite is run twice — once for RV64GC and once for RV64GC+Zbb (`--zbb`, `-cpu rv64,zbb=true`) — with identical checksums. Coverage:
+3. **Smoke compile:** `tests/backends/rv64/test_rv64_qemu.py` compiles all 15 files in `tests/programs/` with `--arch=rv64 --stats` (15/15, 392 B – 4824 B of code).
+4. **Bare-metal boot:** `tests/backends/fpga/test_verilog_and_bm.py::test_bare_metal_rv64` boots the ELF and checks the serial output.
+5. **Differential execution in QEMU:** `tests/backends/rv64/rv64_bodies.h` holds 24 deterministic checksum kernels. The same header is compiled by CFabric into a bare-metal RV64 ELF (output over the NS16550A UART) and by `clang -O2` for the host (output over `printf`); the outputs must match byte for byte. **24/24 match**, and the suite is run twice — once for RV64GC and once for RV64GC+Zbb (`--zbb`, `-cpu rv64,zbb=true`) — with identical checksums. Coverage:
    - arithmetic, shifts, 32/64-bit wraparound, signed/unsigned division and remainder
    - division by constants (the Granlund-Montgomery `SMULH` strength-reduction path)
    - MUX/ternary, loops, nested loops, `break`/`continue`, recursion, self tail calls
@@ -123,8 +123,8 @@
 
 Both items formerly listed here — `sizeof("string literal")` returning the
 pointer size, and a `goto` to a label at the tail of a `for` body — are fixed
-and covered by the differential suites (`tests/run_tests.py`,
-`tests/test_correctness_fixes.py`); they reproduce correctly on RV64 as well.
+and covered by the differential suites (`tests/differential/run_tests.py`,
+`tests/core/test_correctness_fixes.py`); they reproduce correctly on RV64 as well.
 
 Also worth knowing (compiler limits, unrelated to RV64): up to 127
 parameters/arguments (`MAX_CALL_ARGS`; 8 integer + 8 FP live in registers, the
@@ -132,7 +132,7 @@ rest spill to the stack), and the switch dispatch table holds at most 4096
 case intervals before falling back to the linear chain
 (`CF_SWITCH_MAX_TREE_CASES`). Multi-dimensional array subscripting, row-pointer
 parameters (`int (*m)[N]`) and pointer-to-array decay are fully supported
-(`tests/test_2d_arrays.py`, `tests/test_correctness_fixes.py`); arrays of
+(`tests/frontends/c/test_2d_arrays.py`, `tests/core/test_correctness_fixes.py`); arrays of
 row pointers (`int (*a[N])[M]`) are not. An un-declared libc call
 (no `#include`) is rejected with a diagnostic — implicit declarations cannot
 be lowered correctly on any target; kernel 16 pins the `stdlib.h` FFI surface.
@@ -179,7 +179,7 @@ From the repository root:
 make clean && make all                # zero warnings
 make test                             # macOS gate (includes the RV64 suite)
 make test-portable                    # Linux gate
-python3 tests/test_rv64_qemu.py       # 32-program smoke + 24-kernel differential
+python3 tests/backends/rv64/test_rv64_qemu.py       # 32-program smoke + 24-kernel differential
 make bench-rv64                       # CFabric vs GCC vs Clang, bare-metal under QEMU
 ./cfabric --arch=rv64 --netlist --disasm -e 'int add(int a,int b){return a+b;}'
 ./cfabric --bare-metal --arch=rv64 -o /tmp/k.elf examples/c/cos_kernel_riscv64.c

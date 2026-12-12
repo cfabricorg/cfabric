@@ -46,7 +46,7 @@ Output format is selected automatically from the `-o` extension:
 |---|---|---|---|
 | `.prg`, `.tos` | **Atari ST** | 28-byte GEMDOS header (`0x601A`), `PC`-relative `TEXT`, `BSS`, `Pterm(D0)` via `TRAP #1` | GEMDOS `Cconout` (`TRAP #1 #2`), XBIOS `Setscreen` / `Setpalette` / `Physbase` (`TRAP #14`) |
 | `.adf` | **Commodore Amiga** | 880 KB floppy with `"DOS\0"` checksummed bootblock loading payload to `$00020000` via `trackdisk.device` `DoIO` | Direct `$DFF000` OCS/ECS Copper + 5-bitplane DMA (`320×200`, 32 colors) |
-| `.bin` / other | **Raw 68000** | Loaded at `0x00001000`, `SP = 0x000F0000`, halts with `STOP #$2700` | Byte write to `0x00FF0000` (`tests/m68k_run.c`) |
+| `.bin` / other | **Raw 68000** | Loaded at `0x00001000`, `SP = 0x000F0000`, halts with `STOP #$2700` | Byte write to `0x00FF0000` (`tests/backends/68k/m68k_run.c`) |
 
 ### Video Memory Layouts (Mandelbrot Examples)
 - **Atari ST (`examples/mandelbrot_68k_atari.c`)**: XBIOS `Setscreen(-1, -1, 0)` selects 320×200 16-color Low-Res, `Setpalette` installs a 16-entry RGB333 (`0x0RGB`) palette, and `Physbase()` returns the 32,000-byte framebuffer organized as **4 interleaved 16-bit bitplane words** per 16 horizontal pixels (`word[0..3]` = planes 0..3, MSB = leftmost pixel).

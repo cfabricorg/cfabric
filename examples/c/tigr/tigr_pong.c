@@ -192,7 +192,7 @@ Tigr *frame(unsigned tick) {
 }
 
 #ifdef PONG_SELFTEST
-/* Layout + motion invariants, compiled by clang in tests/test_tigr.py:
+/* Layout + motion invariants, compiled by clang in tests/integration/test_tigr.py:
  *   - the two score numbers never touch the centre line
  *   - paddles stay inside the court and never move more than their speed
  *     (catches the per-frame target wobble that made them vibrate)

@@ -68,18 +68,18 @@ CFabric is a zero-dependency C99 compiler, micro-JIT, and FPGA-HLS toolchain bui
 | Suite | Command | Result |
 | :--- | :--- | :--- |
 | **Clean Build (`-Werror`)** | `make clean && make CC=clang check` | **PASS** (0 warnings, 0 errors) |
-| **Core C99 Differential** | `python3 tests/run_tests.py` | **38/38 passed, 1 skipped** (`36_indirect_dispatch.c`) |
-| **IR Invariants** | `python3 tests/test_ir_invariants.py` | **PASS** (4/4 categories) |
-| **Optimization A/B (`-O0` vs `-O2`)** | `python3 tests/test_opt_correctness.py` | **PASS** (11/11 passes, 2.65x `-O2` speedup on bench) |
-| **Micro-Language Samples** | `python3 tests/test_micro_samples.py` | **PASS** (20/20 native + FPGA Verilog) |
-| **Micro-Language Conformance** | `python3 tests/test_micro_conformance.py` | **PASS** (55/55 native + Verilator) |
-| **Fab Language Suite** | `python3 tests/test_fab.py` | **PASS** (14/14 checks) |
-| **FPGA HLS Suite** | `python3 tests/test_fpga_hls.py` | **PASS** (6/6 kernels) |
-| **Yosys FPGA Synthesis** | `python3 tests/test_fpga_synth.py` | **PASS** (4/4 Verilator lint + Yosys synth) |
-| **RV64 QEMU Oracle** | `python3 tests/test_rv64_qemu.py` | **PASS** (`39/39` smoke, `24/24` GC, `24/24` RVC, `24/24` Zbb) |
-| **Xtensa QEMU Oracle** | `python3 tests/test_xtensa_qemu.py` | **PASS** (36/36 default + `--density`) |
+| **Core C99 Differential** | `python3 tests/differential/run_tests.py` | **38/38 passed, 1 skipped** (`36_indirect_dispatch.c`) |
+| **IR Invariants** | `python3 tests/core/test_ir_invariants.py` | **PASS** (4/4 categories) |
+| **Optimization A/B (`-O0` vs `-O2`)** | `python3 tests/core/test_opt_correctness.py` | **PASS** (11/11 passes, 2.65x `-O2` speedup on bench) |
+| **Micro-Language Samples** | `python3 tests/frontends/micro/test_micro_samples.py` | **PASS** (20/20 native + FPGA Verilog) |
+| **Micro-Language Conformance** | `python3 tests/frontends/micro/test_micro_conformance.py` | **PASS** (55/55 native + Verilator) |
+| **Fab Language Suite** | `python3 tests/frontends/fab/test_fab.py` | **PASS** (14/14 checks) |
+| **FPGA HLS Suite** | `python3 tests/backends/fpga/test_fpga_hls.py` | **PASS** (6/6 kernels) |
+| **Yosys FPGA Synthesis** | `python3 tests/backends/fpga/test_fpga_synth.py` | **PASS** (4/4 Verilator lint + Yosys synth) |
+| **RV64 QEMU Oracle** | `python3 tests/backends/rv64/test_rv64_qemu.py` | **PASS** (`39/39` smoke, `24/24` GC, `24/24` RVC, `24/24` Zbb) |
+| **Xtensa QEMU Oracle** | `python3 tests/backends/xtensa/test_xtensa_qemu.py` | **PASS** (36/36 default + `--density`) |
 | **ASan + UBSan Sanitizers** | `make asan` + differential suites | **PASS** (`run_tests.py` 38/38+1 skip, `test_switch_dispatch.py` 4/4, `test_bulk_mem.py` 3/3) |
-| **Differential Fuzzer** | `python3 tests/fuzz_diff.py --cases 25` | **PASS** (25/25 cases, 50 target runs) |
+| **Differential Fuzzer** | `python3 tests/fuzz/fuzz_diff.py --cases 25` | **PASS** (25/25 cases, 50 target runs) |
 
 ---
 

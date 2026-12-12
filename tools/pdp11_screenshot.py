@@ -8,7 +8,7 @@ panel style as docs/img/mandel_{z80,6502,68k}.png.
     python3 tools/pdp11_screenshot.py            # writes docs/img/mandel_pdp11.png
 
 Compiles examples/mandelbrot_pdp11.c with ./cfabric, runs the raw image in
-tests/pdp11_run.c, and renders exactly what the program printed.
+tests/backends/pdp11/pdp11_run.c, and renders exactly what the program printed.
 """
 import os
 import subprocess
@@ -47,7 +47,7 @@ def render_text():
         subprocess.check_call([os.path.join(ROOT, "cfabric"), "--arch=pdp11",
                                "-o", img, os.path.join(ROOT, "examples", "mandelbrot_pdp11.c")])
         subprocess.check_call(["cc", "-O2", "-std=c99",
-                               os.path.join(ROOT, "tests", "pdp11_run.c"), "-o", runner])
+                               os.path.join(ROOT, "tests", "backends", "pdp11", "pdp11_run.c"), "-o", runner])
         r = subprocess.run([runner, img], capture_output=True, text=True, check=True)
         return r.stdout.replace("\r\n", "\n").rstrip("\n")
 

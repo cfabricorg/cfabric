@@ -15,7 +15,7 @@
  * patched here, because both bases depend on the final code size.
  *
  * Console I/O uses the DL11 registers in the I/O page (177560..177566), so the
- * image needs no operating system: tests/pdp11_run.c implements exactly those
+ * image needs no operating system: tests/backends/pdp11/pdp11_run.c implements exactly those
  * registers and SIMH's `load` + `run` does the same.
  * ============================================================================ */
 #include "cfabric_ir.h"

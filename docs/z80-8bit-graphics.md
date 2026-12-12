@@ -70,7 +70,7 @@ Overview of classic 8-bit computer graphics hardware, focusing on Z80-based mach
 make z80-mandelbrot
 
 # 1. CP/M ASCII (via built-in Z80+BDOS runner or cpmsim)
-cc -O2 tests/z80_bdos_run.c -o build/z80/z80_bdos_run
+cc -O2 tests/backends/z80/z80_bdos_run.c -o build/z80/z80_bdos_run
 ./build/z80/z80_bdos_run build/z80/mandel_cpm.com
 
 # 2. ZX Spectrum 48K (256x192 monochrome)

@@ -190,5 +190,5 @@ CF_NO_REMAT=1 ./cfabric --stats --emit-only examples/c/sudoku_dlx.c
 ./cfabric --stats --emit-only examples/c/sudoku_dlx.c
 
 # Timing regression suite
-python3 tests/test_timing.py
+python3 tests/core/test_timing.py
 ```

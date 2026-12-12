@@ -9,7 +9,7 @@
  *
  * Correctness is not asserted here, it is tested: `JUGGLER_BRUTE` in the CLI and
  * the test suite compile the plain loops instead, and both modes must produce a
- * bit-identical framebuffer hash (tests/test_juggler.py).
+ * bit-identical framebuffer hash (tests/integration/test_juggler.py).
  *
  * The build is deterministic: median split on the widest axis of the centroid
  * bounds, ties broken by index, so the same scene always yields the same tree.

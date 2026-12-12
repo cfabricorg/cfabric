@@ -193,7 +193,7 @@ and invalid syntax. On ARM64 it links and runs the emitted object. The
 Verilog test simulates both branch values with nonzero bits above the input
 boolean byte.
 [Checked C adapter](../../src/frontend/c/c_checked.c) ·
-[Source acceptance tests](../../tests/test_checked_ir.py)
+[Source acceptance tests](../../tests/core/checked/test_checked_ir.py)
 
 <a name="saf-002"></a>
 ### SAF-002 · Establish and enforce performance baselines
@@ -263,7 +263,7 @@ maximum resident set sizes of 3,702,784 bytes before the change, 3,735,552
 bytes in the new legacy mode, and 3,358,720 bytes in checked mode.
 
 Repeat the native comparison with
-`python3 tests/test_checked_ir.py build/test_checked_ir --compiler ./cfabric --baseline /path/to/before/cfabric`.
+`python3 tests/core/checked/test_checked_ir.py build/test_checked_ir --compiler ./cfabric --baseline /path/to/before/cfabric`.
 
 ## Semantics and verification
 
@@ -383,7 +383,7 @@ back edge, an unreachable block, and optimization on and off.
 The fixture exercises the graph, verifier scratch space, and definite
 initialization from SAF-004 through SAF-006.
 [Typed IR and verifier](../../src/ir/checked.c) ·
-[Fixture and benchmark](../../tests/test_checked_ir.py)
+[Fixture and benchmark](../../tests/core/checked/test_checked_ir.py)
 
 The measurements compare the equivalent legacy C function from base
 revision `5755152` with the checked graph. Both paths use the same backend
@@ -405,7 +405,7 @@ at both optimization levels. The fixture measures execution latency in
 simulation. Synthesized frequency is unavailable for this run.
 
 Repeat the native comparison with
-`python3 tests/test_checked_ir.py build/test_checked_ir --bench`.
+`python3 tests/core/checked/test_checked_ir.py build/test_checked_ir --bench`.
 
 #### Whole-local moves and reinitialization
 
@@ -425,7 +425,7 @@ value transfer on native and Verilog targets.
 the same read after that branch restores the source from the destination.
 The tests cover an uninitialized move source, a move on a loop back edge,
 and a join where a reinitialized move must be excluded from the diagnostic.
-[Move fixture](../../tests/test_checked_ir.c)
+[Move fixture](../../tests/core/checked/test_checked_ir.c)
 
 The benchmark compares the same graph with a copy on base revision
 `a3affe3`, a copy after the change, and an explicit move after the change.
@@ -452,9 +452,9 @@ uses the fixture's copy operation.
 
 ```sh
 make test-checked
-cc -O2 -std=c99 -Isrc -Isrc/ir -Iinclude tests/test_checked_ir.c \
+cc -O2 -std=c99 -Isrc -Isrc/ir -Iinclude tests/core/checked/test_checked_ir.c \
     -L/path/to/baseline -lcfabric -Wl,-rpath,/path/to/baseline -o /tmp/before_move
-python3 tests/test_checked_ir.py build/test_checked_ir --move-baseline /tmp/before_move
+python3 tests/core/checked/test_checked_ir.py build/test_checked_ir --move-baseline /tmp/before_move
 ```
 
 <a name="saf-007"></a>
@@ -525,7 +525,7 @@ cleanup order for two live owners, and a return with no live owners.
 Scope exits, replacement cleanup, unwinding, and frontend resource
 hooks build on this normal-return slice.
 [Cleanup verifier and lowering](../../src/ir/checked.c) ·
-[Cleanup fixture](../../tests/test_checked_cleanup.c)
+[Cleanup fixture](../../tests/core/checked/test_checked_cleanup.c)
 
 The ARM64 macOS benchmark uses 25 samples after five warmups. Each sample
 executes 10 million alternating calls. The scalar copy fixture compares
@@ -557,7 +557,7 @@ with the current fixtures.
 
 ```sh
 make test-checked
-python3 tests/test_checked_ir.py build/test_checked_ir \
+python3 tests/core/checked/test_checked_ir.py build/test_checked_ir \
     --cleanup-fixture build/test_checked_cleanup \
     --move-baseline /path/to/baseline/build/test_checked_ir
 ```
@@ -591,7 +591,7 @@ Determine the view's lifetime and access permissions from its source and
 operations. Vala supports writes through `unowned` slices. Admit such a write
 when the verifier proves exclusive access or a trusted shared-mutation
 contract covers it. Diagnose cases outside the documented checked subset.
-[Vala slice fixture](../../tests/test_vala.py) ·
+[Vala slice fixture](../../tests/frontends/vala/test_vala.py) ·
 [Rust borrow checker](https://rustc-dev-guide.rust-lang.org/borrow-check.html)
 
 <a name="saf-010"></a>
@@ -744,11 +744,11 @@ remain open.
 | Other C targets and checked C | Checked C transfers a unique slice to a joinable worker on hosted ARM64. | The C atomic builtin path rejects x86-64, RV64, wasm, CUDA, HIP, and Verilog. GPU internals can still emit atomics for operations such as allocator bookkeeping. Checked IR has no atomic access rights or cross-thread strong handles. |
 | Ordinary C on macOS ARM64, native objects | File-scope `_Thread_local` definitions and `extern` declarations, including block-scope `extern`. C23 accepts `thread_local` with `-std=c23`. Mach-O stores a TLV descriptor in `__thread_vars` and the initial template in `__thread_data`. `TLS_ADDR` resolves the current thread's address through the descriptor thunk. A separate-object pthread test verified initialized data and thread isolation at `-O0` and `-O2`. | JIT, ELF and other target ABIs, block-scope TLS definitions, and GNU `__thread` are unsupported. The ELF writer rejects TLS definitions and imports before serializing an object, including when cross-compiling from macOS. Zero-initialized TLS uses regular template bytes. Checked IR has no TLS lifetime or escape rules. |
 
-[Hosted atomics tests](../../tests/test_hosted.py) ·
+[Hosted atomics tests](../../tests/integration/test_hosted.py) ·
 [C virtual atomics header](../../src/frontend/c/c_virtual_headers.c) ·
 [Metal atomics](../gpu-targets.md#supported-netlist-subset) ·
 [Mach-O TLS lowering](../../src/arch/bitstream_arm64_macho.inc) ·
-[TLS object tests](../../tests/test_tooling.py)
+[TLS object tests](../../tests/integration/test_tooling.py)
 
 <a name="saf-014"></a>
 ### SAF-014 · Check thread transfer and shared mutation
@@ -805,7 +805,7 @@ The first hosted ARM64 object implementation uses POSIX `pthread_create`
 and `pthread_join`. Worker input is limited to the slice and its length.
 A join error traps before any parent access resumes. Thread-safe
 reference-counted objects and locks remain open.
-[Checked thread tests](../../tests/test_checked_ir.py)
+[Checked thread tests](../../tests/core/checked/test_checked_ir.py)
 
 For a scoped shared borrow, declare the worker's first parameter as
 `__checked_view` and use a `__checked_shared_thread` local. Call the same
@@ -831,7 +831,7 @@ atomic slice cannot be borrowed as an ordinary view. Moving, resizing, or
 releasing it still requires all local views and worker loans to end.
 The native fixture exercises a shared store, an observed worker write
 after join, and spawn failure with optimization on and off.
-[Checked thread fixtures](../../tests/test_checked_ir.py)
+[Checked thread fixtures](../../tests/core/checked/test_checked_ir.py)
 
 #### Frontend delivery for checked threads
 
@@ -874,7 +874,7 @@ dynamic subslice bounds, and a load guarded by a branch. Separate ownership
 cases cover conflicts through either stack, loop back-edges, private borrowed
 results, and exact cleanup of transferred owners on normal exits. Extend
 the matrix when new view types, checked foreign handles, or targets are
-admitted. [TForth regression suite](../../tests/test_tforth.py)
+admitted. [TForth regression suite](../../tests/frontends/tforth/test_tforth.py)
 
 For concurrency, check frontend decisions against the same ownership
 scenarios on the shared verifier:
@@ -901,9 +901,9 @@ threads land, cover rejected transfers, memory-ordering litmus tests, and
 multithreaded stress tests on each supported target. Keep the legacy golden
 check and performance baseline from [SAF-002](#saf-002) in the release criteria.
 [Vala conformance criteria](../../src/frontend/vala/ROADMAP.md#conformance-criteria) ·
-[Hosted atomic tests](../../tests/test_hosted.py) ·
-[GPU atomic tests](../../tests/test_gpu_targets.py) ·
-[Verilog simulation tests](../../tests/test_fpga_hls.py)
+[Hosted atomic tests](../../tests/integration/test_hosted.py) ·
+[GPU atomic tests](../../tests/backends/gpu/test_gpu_targets.py) ·
+[Verilog simulation tests](../../tests/backends/fpga/test_fpga_hls.py)
 
 <a name="saf-016"></a>
 ### SAF-016 · Deliver the first checked slice on ARM64 and Verilog
@@ -960,7 +960,7 @@ checks shared copies and exclusive moves, scope exits, joins, back edges,
 and both optimization modes. Verilog still accepts the scalar checked
 fixtures and rejects stack-reference IR before lowering.
 [Checked IR](../../src/ir/checked.h) ·
-[Borrow fixture](../../tests/test_checked_borrows.c)
+[Borrow fixture](../../tests/core/checked/test_checked_borrows.c)
 
 On ARM64 macOS, the borrow benchmark compares the same pointer selection
 in legacy C and checked IR on the borrow implementation. It measures
@@ -983,7 +983,7 @@ the scalar checked baseline measured 115.500 → 122.833 µs optimized and
 73.666 → 69.333 µs unoptimized. Its verifier medians were 97 → 111 ns and
 98 → 107 ns respectively. Scalar native code size stayed at 32 and 36 bytes.
 
-Repeat with `python3 tests/test_checked_ir.py build/test_checked_borrows --bench`.
+Repeat with `python3 tests/core/checked/test_checked_ir.py build/test_checked_borrows --bench`.
 
 <a name="saf-017"></a>
 #### SAF-017 · Qualify C and Vala nullability end to end
@@ -1101,7 +1101,7 @@ move requires every field to be initialized. The heap fixture verifies
 conditional field moves, sibling access, and exactly-once drops on
 success and allocation failure with optimization on and off. Nested
 projections, active enum variants, and custom destructors remain open.
-[Field ownership fixture](../../tests/test_checked_heap.c)
+[Field ownership fixture](../../tests/core/checked/test_checked_heap.c)
 
 <a name="saf-021"></a>
 #### SAF-021 · Define the checked Rust source subset
@@ -1148,7 +1148,7 @@ release per successful allocation, and checks that old references stay
 expired after replacement. It exercises allocation, moves, early returns,
 and release with optimization on and off. Owner arguments and results
 remain open.
-[Heap ownership fixture](../../tests/test_checked_heap.c) ·
+[Heap ownership fixture](../../tests/core/checked/test_checked_heap.c) ·
 [Checked IR](../../src/ir/checked.h)
 
 On ARM64 macOS, the checked heap fixture and equivalent legacy C compiled
@@ -1265,7 +1265,7 @@ Cover rebinding or releasing the last known strong reference with a live
 [Checked IR](../../src/ir/checked.h) ·
 [Checked C adapter](../../src/frontend/c/c_checked.c) ·
 [Native counter lowering](../../src/ir/builder.c) ·
-[Instrumented cleanup tests](../../tests/test_checked_heap.c)
+[Instrumented cleanup tests](../../tests/core/checked/test_checked_heap.c)
 
 <a name="saf-025"></a>
 #### SAF-025 · Define and verify integer behavior
@@ -1295,7 +1295,7 @@ Qualify promotions, constant evaluation, and dynamic guards with
 optimization on and off. Record separately which targets execute the
 tests and which only compile or emit code.
 [C arithmetic lowering](../../src/frontend/c/c_synth.c) ·
-[Arithmetic regression tests](../../tests/test_correctness_fixes.py) ·
+[Arithmetic regression tests](../../tests/core/test_correctness_fixes.py) ·
 [C11 draft, §6.3.1.3 and §6.5.7](https://www.sigbus.info/n1570)
 
 <a name="saf-026"></a>
@@ -1408,14 +1408,14 @@ mode and target advertised with the full guarantee.
 
 | Mode and evidence | Current guarantee for the admitted operations | Open qualification |
 | --- | --- | --- |
-| Hosted ARM64 checked C and typed IR. Source diagnostics, native execution, and instrumented drops. | Definite initialization and moves, disjoint field ownership in typed IR, stack loans, and cleanup on modeled normal returns. Heap slice accesses use a bounds guard before computing the address. Allocation and release trust the paired runtime hooks. | Add checked nullable access and more projected borrows. Verify trusted ABI entry contracts and inspect the optimized failure path for each admitted memory operation. [Checked IR fixtures](../../tests/test_checked_ir.py) · [Heap and field fixtures](../../tests/test_checked_heap.c) |
+| Hosted ARM64 checked C and typed IR. Source diagnostics, native execution, and instrumented drops. | Definite initialization and moves, disjoint field ownership in typed IR, stack loans, and cleanup on modeled normal returns. Heap slice accesses use a bounds guard before computing the address. Allocation and release trust the paired runtime hooks. | Add checked nullable access and more projected borrows. Verify trusted ABI entry contracts and inspect the optimized failure path for each admitted memory operation. [Checked IR fixtures](../../tests/core/checked/test_checked_ir.py) · [Heap and field fixtures](../../tests/core/checked/test_checked_heap.c) |
 | Hosted ARM64 checked C strong handles. Source diagnostics, native objects, and instrumented frees. | Immutable cells, retained aliases, handle moves, shared borrows, and exactly one free on final release. Normal returns clean up conditionally live handles. | Qualify foreign object hooks, generic payloads, and thread transfer. [SAF-024](#saf-024) |
 | Hosted ARM64 checked C with joinable workers. Source diagnostics and native execution. | A worker can take an owned slice, borrow a read-only slice, or share a bounds-checked atomic slice until join. The lowering trusts the POSIX spawn and join contracts. | Exclusive scoped captures, more atomic operations and targets, and lock guards. [SAF-014](#saf-014) |
-| Vala `--checked-views`. Source diagnostics and native examples. | Last-use checking for read-only array views, direct call effects, and local string HashTable entry borrows. Array indexing and slicing are bounds-guarded. | Checked reference-counted object borrows, nullable dereferences, and cleanup through errors or suspension. [Vala regression tests](../../tests/test_vala.py) |
+| Vala `--checked-views`. Source diagnostics and native examples. | Last-use checking for read-only array views, direct call effects, and local string HashTable entry borrows. Array indexing and slicing are bounds-guarded. | Checked reference-counted object borrows, nullable dereferences, and cleanup through errors or suspension. [Vala regression tests](../../tests/frontends/vala/test_vala.py) |
 | Vala `--checked-views --pkg gio-2.0` native JIT. | Checked scalar signatures, owned integer arrays through resume and caught errors, and rejection of unowned views across yield. Guards check the starting thread at resume and destruction. | Qualify GIO cancellation acknowledgement, additional callback lifetimes, and more frame types. [SAF-026](#saf-026) |
 | Hosted ARM64 checked C coroutine objects and TForth tasks through generated C. | Explicit serial resume and cancellation. C drops initialized owners in its opaque frame. TForth accounts for owners on both stacks. | Add checked C handle users and qualify TForth direct lowering and further targets. [SAF-026](#saf-026) |
-| Ordinary C `--overflow-checks`. Hosted ARM64 and wasm runtime fixtures. | Guards for covered signed arithmetic and left shifts, divide and remainder faults, full-width shift counts, and integer conversions to signed destinations. | Cover floating-point-to-integer conversions and qualify x86-64 and RV64 runtime execution. [Arithmetic regression tests](../../tests/test_correctness_fixes.py) |
-| TForth. Hosted ARM64 JIT and native executable fixtures, plus wasm scalar execution. | Static stack and ownership checks, runtime slice and ABI descriptor guards, and checked signed arithmetic and narrowing. | Foreign allocation provenance and effects remain trusted. Qualify runtime execution on additional native targets. [TForth regression tests](../../tests/test_tforth.py) |
+| Ordinary C `--overflow-checks`. Hosted ARM64 and wasm runtime fixtures. | Guards for covered signed arithmetic and left shifts, divide and remainder faults, full-width shift counts, and integer conversions to signed destinations. | Cover floating-point-to-integer conversions and qualify x86-64 and RV64 runtime execution. [Arithmetic regression tests](../../tests/core/test_correctness_fixes.py) |
+| TForth. Hosted ARM64 JIT and native executable fixtures, plus wasm scalar execution. | Static stack and ownership checks, runtime slice and ABI descriptor guards, and checked signed arithmetic and narrowing. | Foreign allocation provenance and effects remain trusted. Qualify runtime execution on additional native targets. [TForth regression tests](../../tests/frontends/tforth/test_tforth.py) |
 | Checked Verilog scalar entry point. RTL emission and scalar simulation fixtures. | The verifier checks the supported scalar control flow before emission. | Run a bounded external-memory simulation and show that the failure path completes without issuing a memory request. [SAF-012](#saf-012), [SAF-015](#saf-015). |
 
 For each claim promoted to release criteria, record a positive case, a

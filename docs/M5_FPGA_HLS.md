@@ -10,7 +10,7 @@
 - **Explicit Unsupported Construct Diagnostics**:
   Added explicit `stderr` diagnostics and inline Verilog comments (`/* UNSUPPORTED IR opcode ... */`) in the `default:` branch of the FSMD combinational emitter instead of silently dropping unsupported IR opcodes.
 
-### 2. Verification (`tests/test_fpga_hls.py`)
+### 2. Verification (`tests/backends/fpga/test_fpga_hls.py`)
 Added a dedicated Verilator HLS test suite covering:
 - `dsp_fir`: 8-tap FIR-style multiply-accumulate loop (`PRINTF=92`)
 - `matrix_dot_2x2`: 2x2 matrix multiplication (`PRINTF=134`)

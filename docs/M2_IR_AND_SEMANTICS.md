@@ -31,7 +31,7 @@
 - `cf_ir_validate(const char *stage)` (`src/ir/netlist_dump.c`, declared in `src/ir/cfabric_ir.h`) runs at the entry of `cf_opt_netlist()` (`src/ir/opt.c`) and emits `[cfabric IR error]` diagnostics if `node_count`, `core_count`, `OP_CONST`, `OP_CORE_CALL`/`OP_CORE_TAIL`, or `OP_EXTERN_CALL` indices are out of bounds.
 
 ## 4. Tests
-- Added `tests/test_ir_invariants.py` covering signed vs unsigned div/mod, signed vs unsigned right shift, floating-point arithmetic/comparison, and unsigned wraparound.
+- Added `tests/core/test_ir_invariants.py` covering signed vs unsigned div/mod, signed vs unsigned right shift, floating-point arithmetic/comparison, and unsigned wraparound.
 
 ## 5. Compiler-Internal Lifecycle State Machines
 - **Translation-unit lifecycle (`CFUnitState` on `CFState.unit_state`)**: `CF_UNIT_RESET` -> `CF_UNIT_LEXED` -> `CF_UNIT_SYNTHESIZED` -> `CF_UNIT_GC_PREPARED` -> `CF_UNIT_OPTIMIZED` -> `CF_UNIT_ALLOCATED` -> `CF_UNIT_EMITTED`, updated via `cf_unit_transition()` across `builder.c`, `c_lexer.c`, `c_synth.c`, `function_gc.c`, `opt.c`, `pnr.c`, `codegen.c`, and `verilog.c`.

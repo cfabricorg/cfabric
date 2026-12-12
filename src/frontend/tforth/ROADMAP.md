@@ -343,7 +343,7 @@ that the counter starts at the slice length and decrements only when positive
 would establish `0 <= index < length`. The entry contract already requires a
 nonnull pointer for a nonempty slice. The accumulator can still overflow on
 arbitrary data, so its checked addition needs a trap path.
-[Sum example](../../../examples/tforth/sum.tforth) · [TForth regression suite](../../../tests/test_tforth.py)
+[Sum example](../../../examples/tforth/sum.tforth) · [TForth regression suite](../../../tests/frontends/tforth/test_tforth.py)
 
 Reproduce the two scalar probes from the repository root.
 
@@ -465,7 +465,7 @@ before it can expose mutable state across threads.
   relationships before letting views escape into variables or closures.
 - [x] Compare descriptor guards, dynamic bounds, and conditional loads on
   generated-C and direct native paths with and without optimization.
-  [TForth regression suite](../../../tests/test_tforth.py)
+  [TForth regression suite](../../../tests/frontends/tforth/test_tforth.py)
 - [ ] Specify the meanings of copy, move, loan creation, invalidation, and
   cleanup in an executable reference model for the checked subset. Compare
   accepted programs against optimized and unoptimized builds. Include
@@ -527,7 +527,7 @@ borrowed parsing APIs. Give each layer focused tests as well.
 Run `make test-tforth` for native output, ABI guards, and WebAssembly
 arithmetic coverage. Expand runtime coverage across hosted targets,
 including RV64 as runners become available.
-[TForth regression suite](../../../tests/test_tforth.py)
+[TForth regression suite](../../../tests/frontends/tforth/test_tforth.py)
 
 For direct AOT, disassemble the scalar probes and verify there is no operand
 stack traffic or overflow trap on `shuffle`. Compare generated C and direct

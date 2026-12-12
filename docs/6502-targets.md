@@ -53,7 +53,7 @@ Output format, memory map, and `putchar(c)` vector are selected automatically fr
 | **Commodore 64** | `.prg` | `$0801` (BASIC `10 SYS 2061`) | `$080D` / `$081D` | `$9FFF` | `JSR $FFD2` (KERNAL `CHROUT`) |
 | **Apple II** | `.a2` | `$0800` | `$0800` / `$0810` | `$95FF` | `ORA #$80; JSR $FDED` (Monitor `COUT`) |
 | **Apple I** | `.a1` / `.mon` | `$0300` | `$0300` / `$0310` | `$7FFF` | `ORA #$80; JSR $FFEF` (Wozmon `ECHO`) |
-| **Raw Test Binary** | `.bin` | `$0800` | `$0800` / `$0810` | `$9FFF` | `JSR $FFD2` (`tests/m6502_run.c`) |
+| **Raw Test Binary** | `.bin` | `$0800` | `$0800` / `$0810` | `$9FFF` | `JSR $FFD2` (`tests/backends/6502/m6502_run.c`) |
 
 ### 1. Commodore 64 / MOS VIC-II (`.prg` via `cfabric --arch=6502 -o out.prg`)
 - **Auto-boot `.prg` header**: 2-byte little-endian load address (`$0801`) followed by a 12-byte tokenized BASIC line `10 SYS 2061` (`$080D`), jumping directly into the 16-byte startup stub and `main()`.
@@ -92,16 +92,16 @@ Output format, memory map, and `putchar(c)` vector are selected automatically fr
 make 6502-mandelbrot
 
 # Verify encoder byte-for-byte against ca65 (cc65)
-python3 tests/test_6502_enc.py
+python3 tests/backends/6502/test_6502_enc.py
 
 # Run 6502 CPU execution tests (arithmetic, loops, recursion, pointers, putchar)
-python3 tests/test_6502_emu.py
+python3 tests/backends/6502/test_6502_emu.py
 
 # 1. Commodore 64 in VICE (320x200 VIC-II bitmap)
 XDG_DATA_DIRS=/opt/homebrew/share x64sc -warp -autostartprgmode 1 -autostart build/6502/mandel_c64.prg
 
 # 2. Apple II HIRES1 (via built-in 6502 runner + VRAM dump)
-cc -O2 tests/m6502_run.c -o build/6502/m6502_run
+cc -O2 tests/backends/6502/m6502_run.c -o build/6502/m6502_run
 ./build/6502/m6502_run build/6502/mandel_apple2.a2 --max-steps 800000000 --dump-vram /tmp/a2_hires.bin
 
 # 3. Apple I ASCII

@@ -1,5 +1,5 @@
 /* RISC-V RV64C compressed encoders.  See rv64_enc.h for the operand ranges and
- * tests/test_rv64_enc.py for the LLVM assembler cross-check. */
+ * tests/backends/rv64/test_rv64_enc.py for the LLVM assembler cross-check. */
 #include "rv64_enc.h"
 
 /* CI format: funct3 | imm[5] | rd | imm[4:0] | op=01 */

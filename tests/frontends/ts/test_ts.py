@@ -1,0 +1,453 @@
+#!/usr/bin/env python3
+"""Exercise the TypeScript frontend through the CLI and the native JIT ABI."""
+import ctypes
+import json
+import os
+import platform
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+COMPILER = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / "cfabric"
+LIBRARY = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else ROOT / (
+    "libcfabric.dylib" if sys.platform == "darwin" else "libcfabric.so"
+)
+
+
+def run(*args, expected=0, error="", stdout="", no_opt=False, program=COMPILER):
+    env = os.environ.copy()
+    if no_opt:
+        env["CF_NO_OPT"] = "1"
+    result = subprocess.run([program, *args], env=env, capture_output=True, text=True, timeout=10)
+    assert result.returncode == expected and error in result.stderr and result.stdout == stdout, result
+
+
+def test_cli():
+    for no_opt in (False, True):
+        run(ROOT / "examples" / "ts" / "hello.ts", stdout="Hello, world!\n", no_opt=no_opt)
+        for name, status in (("arithmetic", 42), ("sum", 55), ("factorial", 120)):
+            run(ROOT / "examples" / "ts" / f"{name}.ts", expected=status, no_opt=no_opt)
+        run("--lang=ts", "-e", """
+            function main(): number {
+                if (false && spin()) return 1;
+                if (true || spin()) return 42;
+                return 1;
+            }
+            function spin(): boolean { return spin(); }
+        """, expected=42, no_opt=no_opt)
+        run("--lang=typescript", "-e", "function main(): void { return noop(); }\n"
+            "function noop(): void {}", no_opt=no_opt)
+        run("--lang=ts", "-e", r'''
+            console.log('before: 100% ' + increment((1 + 2)));
+            function main(): void { console.log("brace } and \"quote\""); }
+            console.log("after\tdeclaration");
+            function increment(a: number): number { return a + 0.25; }
+        ''', stdout='before: 100% 3.25\nafter\tdeclaration\nbrace } and "quote"\n', no_opt=no_opt)
+
+    for source, error in (
+        ("function main(a: number): number { return a; }", "main must have no parameters"),
+        ("function main(): number { return true; }", "expected number, got boolean"),
+        ("function main(): number { if (true) return 1; }", "without returning a value"),
+        ("function main(): void { const x = 1; x = 2; }", "cannot assign to const"),
+        ("function main(): void { { let x = 1; } x = 2; }", "unknown variable 'x'"),
+        ("function main(): number { return f(1); } function f(): number { return 1; }",
+         "too many arguments"),
+        ("function main(): void { let x = 2; let y = --x; }", "expected an expression"),
+        ("function main(): number {\n/* never closed", "line 2: TypeScript: unterminated"),
+        ('console.warn("oops");', "console supports only log()"),
+        ('console.log("unterminated);', "unterminated string literal"),
+        ('function f(): void {} console.log("value: " + f());', "cannot convert void to string"),
+    ):
+        run("--lang=ts", "-e", source, expected=1, error=error)
+
+
+def write_spec(path, methods, prefix=""):
+    path.write_text(f'''
+        import {{ NativeModuleRegistry, type NativeModule, type Int32 }} from "cfabric:native";
+        export interface Spec extends NativeModule {{ {methods} }}
+        export default NativeModuleRegistry.getEnforcing<Spec>("{prefix}",);
+    ''')
+
+
+STRING_SOURCE = r'''
+    function decorate(text: string, value: number): string {
+        return text + value + "!";
+    }
+
+    function piece(text: string): string {
+        console.log(text);
+        return text;
+    }
+
+    function main(): void {
+        const label = "total" + "= ";
+        let message: string = label;
+        if (message === label) message = decorate(message, 42);
+        console.log(message);
+        console.log(1 + 2 + "x");
+        console.log("x" + 1 + 2);
+        console.log(message + " " + true);
+        console.log("a\0b" + "\uD83C" + "\uDF55");
+        const high = "\uD83C";
+        const low = "\uDF55";
+        console.log((high + "") + (low + "!"));
+        console.log((piece("a") + piece("b")) + (piece("c") + piece("d")));
+        console.log("n=" + 1000000000000001);
+        console.log(decorate("n=", 1000000000000001));
+        console.log(decorate("n=", -0));
+        console.log(decorate("n=", 1 / 0));
+        console.log(decorate("n=", 0 / 0));
+        console.log(decorate("n=", 1e-6));
+        console.log(decorate("n=", 1e-7));
+        console.log(decorate("n=", 1e20));
+        console.log(decorate("n=", 1e21));
+        console.log(decorate("n=", 5e-324));
+        let i = 0;
+        while (i < 3) {
+            const result = decorate("", i);
+            i = i + 1;
+            if (i === 3) console.log(result);
+        }
+    }
+'''
+STRING_OUTPUT = (
+    "total= 42!\n3x\nx12\ntotal= 42! true\na\0b🍕\n🍕!\na\nb\nc\nd\nabcd\n"
+    "n=1000000000000001\nn=1000000000000001!\nn=0!\nn=Infinity!\nn=NaN!\n"
+    "n=0.000001!\nn=1e-7!\nn=100000000000000000000!\nn=1e+21!\nn=5e-324!\n2!\n"
+)
+
+
+def test_strings():
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", STRING_SOURCE, stdout=STRING_OUTPUT, no_opt=no_opt)
+    if platform.machine().lower() in ("arm64", "aarch64") and sys.platform in ("darwin", "linux"):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "strings.ts"
+            source.write_text(STRING_SOURCE)
+            output = Path(directory) / "strings"
+            object_file = output.with_suffix(".o")
+            run("--exe", "-o", output, source)
+            run(program=output, stdout=STRING_OUTPUT)
+            run("-c", "-o", object_file, source)
+            run("-o", output, object_file)
+            run(program=output, stdout=STRING_OUTPUT)
+
+
+def test_dynamic_values():
+    source = """
+        function add(left: any, right: any): any {
+            return left + right;
+        }
+
+        function typed(value: string): string {
+            return value;
+        }
+
+        function main(): void {
+            let value: any = 40;
+            value = add(value, 2);
+            const number: number = value;
+            console.log("number=" + number);
+            value = add(value, "!");
+            console.log(typed(value));
+            const prefix = "result" + value;
+            console.log(prefix);
+            console.log(value + " result");
+            if (value === "42!" && value !== 42) console.log(add(null, true));
+            if (!add(undefined, 1)) console.log("missing=" + undefined);
+            const nan = add(undefined, 1);
+            if (nan !== nan) console.log(nan);
+            value = false;
+            if (!value) console.log(add(value, " value"));
+            console.log(add(null, " pointer"));
+        }
+    """
+    output = "number=42\n42!\nresult42!\n42! result\n1\nmissing=undefined\nNaN\nfalse value\nnull pointer\n"
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=output, no_opt=no_opt)
+    run("--lang=ts", "-e", """
+        function main(): void {
+            const dynamic: any = "text";
+            const number: number = dynamic;
+        }
+    """, expected=1, error="expected number at typed value boundary")
+
+
+def test_json():
+    source = r'''
+        function response(request: any): any {
+            const params = request.params;
+            const index = 0;
+            const first = params[index]["text"];
+            const length: number = params.length;
+            return {jsonrpc: "2.0", id: request.id, result: [first, length, null, true]};
+        }
+
+        function main(): void {
+            const reply = response(JSON.parse('{"id":42,"params":[{"text":"\\uD83C\\uDF55"}]}'));
+            const text: string = JSON.stringify(reply);
+            console.log(text);
+            console.log(JSON.parse(text).result[0]);
+            console.log(JSON.stringify({b: 3, 10: 0, "2": true, 1: null,
+                                        "4294967295": 4, missing: undefined, "01": 5}));
+            console.log(JSON.stringify(JSON.parse('{"a":0,"__proto__":9,"a":2,"1":null}')));
+            console.log(JSON.stringify(JSON.parse(' \r\n [] \t')));
+            console.log(JSON.stringify([{}, [], , undefined, 0 / 0, 1 / 0, -0]));
+            console.log(JSON.stringify(JSON.parse('[-0,1e400,1.25e-2,5e-324,true,false,null]')));
+            console.log(JSON.stringify(JSON.parse('"\\b\\f\\n\\r\\t\\u0000\\u001F\\ud800\\\\\\"\\/"')));
+            console.log(JSON.stringify(undefined));
+            const data = {reply, default: 42, nested: {a: 1}};
+            const other = {a: 1};
+            if (data.reply === reply && data.nested !== other) console.log(data.default);
+            if (reply.result[99] === undefined && reply.result["01"] === undefined)
+                console.log(reply.missing);
+            const zero: number = JSON.parse("-0");
+            console.log(1 / zero);
+        }
+    '''
+    output = (
+        '{"jsonrpc":"2.0","id":42,"result":["🍕",1,null,true]}\n'
+        '🍕\n'
+        '{"1":null,"2":true,"10":0,"b":3,"4294967295":4,"01":5}\n'
+        '{"1":null,"a":2,"__proto__":9}\n'
+        '[]\n'
+        '[{},[],null,null,null,null,0]\n'
+        '[0,null,0.0125,5e-324,true,false,null]\n'
+        '"\\b\\f\\n\\r\\t\\u0000\\u001f\\ud800\\\\\\"/"\n'
+        'undefined\n42\nundefined\n-Infinity\n'
+    )
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=output, no_opt=no_opt)
+    if platform.machine().lower() in ("arm64", "aarch64") and sys.platform in ("darwin", "linux"):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "json.ts"
+            path.write_text(source)
+            output_path = path.with_suffix("")
+            object_file = path.with_suffix(".o")
+            run("--exe", "-o", output_path, path)
+            run(program=output_path, stdout=output)
+            run("-c", "-o", object_file, path)
+            run("-o", output_path, object_file)
+            run(program=output_path, stdout=output)
+
+    for malformed in ("", "01", ".5", "1.", "1e+", "NaN", "[,]", "[1,]", "[1 2]", "{} []",
+                      '{"a":1,}', '{a:1}', '"\\x41"', '"\\u12"', '"\n"', '"\0"', '\u00a0null'):
+        arg = json.dumps(malformed)
+        run("--lang=ts", "-e", f"console.log(JSON.parse({arg}));", expected=1,
+            error="JSON.parse: invalid JSON at UTF-16 offset")
+    nested = "[" * 257 + "0" + "]" * 257
+    run("--lang=ts", "-e", f"console.log(JSON.parse({json.dumps(nested)}));", expected=1,
+        error="JSON.parse: nesting limit exceeded")
+    many_keys = json.dumps({f"key_{i}": i for i in range(80)}, separators=(",", ":"))
+    run("--lang=ts", "-e", f"console.log(JSON.stringify(JSON.parse({json.dumps(many_keys)})));",
+        stdout=many_keys + "\n")
+    run("--lang=ts", "-e", """
+        function main(): void {
+            let tree: any = null;
+            let i = 0;
+            while (i < 30000) {
+                tree = {previous: tree};
+                i = i + 1;
+            }
+        }
+    """)
+    run("--lang=ts", "-e", "console.log(JSON.parse('null').field);", expected=1,
+        error="cannot read a property of null or undefined")
+
+
+def test_concat_lowering():
+    source = """
+        export function join(x: number, y: string): string {
+            return ("number=" + x) + (y + true);
+        }
+        export function folded(): string {
+            return ("boolean=" + true) + ("/" + 1e-6);
+        }
+        function main(): void {
+            console.log("result: " + join(42, ", "));
+        }
+    """
+    env = os.environ.copy()
+    env["CF_NO_OPT"] = "1"  # Count calls before backend inlining.
+    result = subprocess.run([COMPILER, "--netlist", "--emit-only", "--lang=ts", "-e", source],
+                            env=env, capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result
+    assert result.stderr.count("extern=__cf_ts_join_parts") == 1, result.stderr
+    assert result.stderr.count("extern=__cf_ts_log_parts") == 1, result.stderr
+    run("--lang=ts", "-e", source, stdout="result: number=42, true\n")
+
+
+def test_examples():
+    examples = ROOT / "examples" / "ts"
+    outputs = {
+        "json.ts": '{"service":"api","firstPort":443,"portCount":2,"tls":true}\n',
+        "json-rpc.ts": (
+            '{"jsonrpc":"2.0","id":1,"result":42}\n'
+            '{"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"Method not found"}}\n'
+        ),
+        "strings.ts": "Inventory: bolt x42, ready=true\nGrouped sum = 6\nLeft to right = 42\nUnicode = 🍕\n",
+        "dynamic.ts": (
+            "Numeric + = 42\nString + = 42 bolts\nBoolean = false\nNull = null\nUndefined = undefined\n"
+        ),
+        "numbers.ts": (
+            "Exact integer = 1000000000000001\nNegative zero = 0\nInfinity = Infinity\nNaN = NaN\n"
+            "Fixed = 0.000001\nScientific = 1e-7\nSmallest positive = 5e-324\n"
+        ),
+    }
+    for name, output in outputs.items():
+        for no_opt in (False, True):
+            run(examples / name, stdout=output, no_opt=no_opt)
+
+
+def test_native_imports():
+    with tempfile.TemporaryDirectory() as directory:
+        directory = Path(directory)
+        spec = directory / "NativeLibC.ts"
+        source = directory / "app.ts"
+        write_spec(spec, "abs(value: Int32): Int32;")
+        imports = '''
+            import LibC from "./NativeLibC.js";
+            import SameLib from "./NativeLibC.ts";
+        '''
+        source.write_text(imports + "function main(): number { return LibC.abs(-SameLib.abs(-42.75)); }")
+        run(source, expected=42)
+        run(source, expected=42, no_opt=True)
+
+        source.write_text(imports + "function main(): number { return LibC.abs(true); }")
+        run(source, expected=1, error="expected number, got boolean")
+        source.write_text(imports + "function main(): number { return LibC.unknown(42); }")
+        run(source, expected=1, error="unknown native method 'unknown'")
+        write_spec(spec, "abs(value: Int32): Int32;", "ts_test_missing_")
+        source.write_text(imports + "function main(): number { return LibC.abs(-42); }")
+        run(source, expected=1, error="ts_test_missing_abs")
+        spec.write_text(spec.read_text().replace("getEnforcing<Spec>", "getEnforcing<Wrong>"))
+        run(source, expected=1, error="registry must use interface 'Spec'")
+
+
+def test_mixed_link():
+    for language, args, source in (
+        ("c", [], "int noop(void) { return 0; }"),
+        ("fab", [], "noop() -> i32 = 0"),
+        ("vala", ["--profile=posix"], "public int noop() { return 0; }"),
+    ):
+        probe = subprocess.run([COMPILER, f"--lang={language}", *args, "--emit-only", "-e", source],
+                               capture_output=True, text=True, timeout=10)
+        if f"frontend '{language}' was disabled" in probe.stderr or "unknown option" in probe.stderr:
+            return  # The example uses frontends excluded from a minimal build.
+        assert probe.returncode == 0, probe
+    examples = ROOT / "examples" / "ts"
+    inputs = [
+        ROOT / "examples/c/ts/native/math.c",
+        examples / "native/math.fab",
+        examples / "native/math.vala",
+        examples / "native.ts",
+    ]
+    text = "C, Fab, and Vala are linked into this program.\nResult = 42\n"
+    run("--link", "--profile=posix", *inputs, stdout=text)
+    if platform.machine().lower() in ("arm64", "aarch64") and sys.platform in ("darwin", "linux"):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "native-demo"
+            run("--profile=posix", "--jobs=2", "-o", output, *inputs)
+            run(program=output, stdout=text)
+
+
+def test_library():
+    lib = ctypes.CDLL(str(LIBRARY))
+    lib.cf_compile_ts.argtypes = [ctypes.c_char_p]
+    lib.cf_compile_ts.restype = ctypes.c_int
+    lib.cf_get_fn.argtypes = [ctypes.c_char_p]
+    lib.cf_get_fn.restype = ctypes.c_void_p
+    lib.cf_last_error.restype = ctypes.c_char_p
+    source = b"""
+        export function select(a: number, useA: boolean, b: number): number {
+            if (useA) return a;
+            return b;
+        }
+        function le(a: number, b: number): boolean {
+            if (a <= b) return true;
+            return false;
+        }
+        function ne(a: number, b: number): boolean { return a !== b; }
+        function multiplyAdd(a: number, b: number, c: number): number { return a * b + c; }
+    """
+    assert lib.cf_compile_ts(source) == 0, lib.cf_last_error()
+    number, boolean = ctypes.c_double, ctypes.c_bool
+
+    def function(name, result, *params):
+        address = lib.cf_get_fn(name)
+        assert address, name
+        return ctypes.CFUNCTYPE(result, *params)(address)
+
+    select = function(b"select", number, number, boolean, number)
+    assert select(1.25, True, 2.5) == 1.25 and select(1.25, False, 2.5) == 2.5
+    le = function(b"le", boolean, number, number)
+    ne = function(b"ne", boolean, number, number)
+    nan = float("nan")
+    assert le(1, 2) and le(1, 1) and not le(2, 1) and not le(nan, 1) and not le(1, nan)
+    assert not ne(1, 1) and ne(2, 1) and ne(nan, nan)
+    multiply_add = function(b"multiplyAdd", number, number, number, number)
+    assert multiply_add(134217729, 134217727, -18014398509481984) == 0
+
+    assert lib.cf_compile_ts(b"function broken(): boolean { return 2; }") == -1
+    assert b"expected boolean, got number" in lib.cf_last_error()
+    assert lib.cf_compile_ts(b"function main(): number { return 42.5; }") == 0, lib.cf_last_error()
+    assert function(b"main", ctypes.c_int)() == 42
+    assert select(4, True, 3) == 4
+
+    assert lib.cf_compile_ts(b'''
+        export function json_value(value: number): number {
+            const text: string = JSON.stringify({values: [value]});
+            return JSON.parse(text).values[0];
+        }
+    ''') == 0, lib.cf_last_error()
+    assert function(b"json_value", number, number)(42.25) == 42.25
+
+    logged = []
+
+    @ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_char_p)
+    def capture_puts(text):
+        logged.append(text)
+        return 0
+
+    lib.cf_add_symbol.argtypes = [ctypes.c_char_p, ctypes.c_void_p]
+    lib.cf_add_symbol.restype = ctypes.c_int
+    assert lib.cf_add_symbol(b"puts", capture_puts) == 0
+    assert lib.cf_compile_ts(b"function puts(): void {}") == 0, lib.cf_last_error()
+    assert lib.cf_compile_ts(b'console.log("Hello, world!");') == 0, lib.cf_last_error()
+    hello = function(b"main", ctypes.c_int)
+    assert lib.cf_compile_ts(b'console.log("another string pool");') == 0, lib.cf_last_error()
+    assert hello() == 0 and logged == [b"Hello, world!"]
+
+    @ctypes.CFUNCTYPE(ctypes.c_int32, ctypes.c_int32)
+    def decrement(value):
+        return value - 1
+
+    assert lib.cf_add_symbol(b"ts_test_decrement", decrement) == 0
+    with tempfile.TemporaryDirectory() as directory:
+        spec = Path(directory) / "NativeHost.ts"
+        write_spec(spec, "decrement(value: Int32): Int32;", "ts_test_")
+        relative = os.path.relpath(spec)
+        source = f'''
+            import Host from "./{relative}";
+            export function next(value: number): number {{ return Host.decrement(value); }}
+        '''
+        assert lib.cf_compile_ts(source.encode()) == 0, lib.cf_last_error()
+        assert function(b"next", number, number)(-41) == -42
+
+
+if __name__ == "__main__":
+    if platform.machine().lower() in ("arm64", "aarch64", "x86_64", "amd64"):
+        test_cli()
+        test_strings()
+        test_dynamic_values()
+        test_json()
+        test_concat_lowering()
+        test_examples()
+        test_native_imports()
+        test_mixed_link()
+        test_library()
+        print("TypeScript frontend tests passed")
+    else:
+        print("TypeScript frontend tests require an ARM64 or x86-64 host")

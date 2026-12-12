@@ -7,7 +7,7 @@
  * path aborted on CFabric's own stack canary *after* printing the correct
  * answer, while -c produced a perfectly good object file.
  *
- * Found by tests/fuzz_diff.py (int family, seed 13, case 56). Kept verbatim as
+ * Found by tests/fuzz/fuzz_diff.py (int family, seed 13, case 56). Kept verbatim as
  * generated: reducing it further risked losing the spill/local layout that makes
  * it reproduce. tools/frame_check.py asserts the invariant it violates.
  */

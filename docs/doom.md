@@ -64,7 +64,7 @@ compiler questions.
   against the link symbol table (then `dlsym`) and patched;
 - only **non-static** functions and objects enter the symbol table. Doom has
   many file-local helpers with identical names; publishing them would bind the
-  wrong one. `tests/test_link.py` pins this with two TUs that each define
+  wrong one. `tests/linker/test_link.py` pins this with two TUs that each define
   `static int counter` and `static int helper(void)`.
 
 The linker is a real one, not a concatenation: forward references (a TU calling
@@ -253,7 +253,7 @@ now remap to the link symbol by name (via the existing extern table), the same
 way undefined *call* nodes already did.
 
 Each is pinned by a test: `tests/programs/20_unsized_local_arrays.c` (all four
-backends, diffed against clang), and four cases in `tests/test_link.py`
+backends, diffed against clang), and four cases in `tests/linker/test_link.py`
 (extern function-pointer call in both link orders, addresses of extern
 functions in both orders — including a global initializer — block-scope extern
 scalar/array aliasing, and undefined-symbol diagnostics).
@@ -365,7 +365,7 @@ in the callee. Two facts make it small:
 named-stack bytes`); `va_arg` is ordinary IR — load at the pointer, then
 `ap += 8` — so no new node type per type.
 
-`tests/test_varargs.py` compares a variadic `sum`, a `va_copy`, a mixed
+`tests/linker/test_varargs.py` compares a variadic `sum`, a `va_copy`, a mixed
 `(const char *, double, int, long long)` list and a `vsnprintf` forwarder
 against a clang build byte for byte. Other targets reject variadic
 *definitions* with a clear message rather than miscompiling: SysV and RV64 use

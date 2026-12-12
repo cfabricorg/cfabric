@@ -12,8 +12,9 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CF = os.path.join(ROOT, "cfabric")
+GPU_TESTS = os.path.join(ROOT, "tests", "backends", "gpu")
 
-# kernel -> (scenario id, extra integer arguments). See tests/unified_probe.c.
+# kernel -> (scenario id, extra integer arguments). See tests/backends/gpu/unified_probe.c.
 SCENARIOS = {
     "02_mux_and_ternary.c:collatz_steps": (0, ["27"]),
     "05_functions_recursion_tco.c:is_even": (0, ["10"]),
@@ -100,14 +101,14 @@ def main():
             out = os.path.join(td, tag)
             extra = ["-D_POSIX_C_SOURCE=200809L"] if target == "hip" else []
             c = run(["cc", "-std=c99", *extra, "-I" + os.path.join(ROOT, "include"),
-                     os.path.join(ROOT, "tests", src), "-L" + ROOT, "-lcfabric", "-o", out])
+                     os.path.join(GPU_TESTS, src), "-L" + ROOT, "-lcfabric", "-o", out])
             if c.returncode:
                 print("FAIL: probe build", src, c.stderr[:200]); return 1
             probes[tag] = out
         compiler = None
         if target == "hip":
             compiler = os.path.join(td, "hiprtc_compile")
-            c = run(["cc", "-O2", os.path.join(ROOT, "tests", "hiprtc_compile.c"),
+            c = run(["cc", "-O2", os.path.join(GPU_TESTS, "hiprtc_compile.c"),
                      "-ldl", "-o", compiler])
             if c.returncode:
                 print("FAIL: hiprtc compiler build", c.stderr[:200]); return 1

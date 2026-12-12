@@ -324,7 +324,7 @@ A parallel loop is a pure optimization, so the test is differential:
 | `--par-unroll=2,3,4,8` on a 37-trip loop | identical to serial (tail handled) |
 | `--verilog --parallel=1,2,4,8` | datapath grows 16→39→55→87 wires, Verilator-clean |
 | Bench kernels: the other 7 | not eligible (loop-carried deps), untouched |
-| Linux x86-64 portability gate (clang and gcc builds) | `tests/test_parallel.py` 24/24, byte-identical |
+| Linux x86-64 portability gate (clang and gcc builds) | `tests/core/test_parallel.py` 24/24, byte-identical |
 | `make test` | 278 PASS, 0 FAIL |
 
 ### 7.3 Known limits (see §5)

@@ -118,14 +118,14 @@ pkg.generate(cfabric,
 meson.override_dependency('libcfabric', cfabric_dep)
 
 if get_option('tests').allowed() and not meson.is_subproject()
-  narrow_host = static_library('narrow-host', 'tests/embed/narrow_host.c', 'tests/embed/types_host.c',
-    'tests/embed/conversions_host.c',
+  narrow_host = static_library('narrow-host', 'tests/integration/embed/narrow_host.c', 'tests/integration/embed/types_host.c',
+    'tests/integration/embed/conversions_host.c',
     override_options: ['optimization=2'],
   )
-  test_image = executable('test-image', 'tests/embed/test_image.c',
-    include_directories: include_directories('include', 'tests/embed'),
+  test_image = executable('test-image', 'tests/integration/embed/test_image.c',
+    include_directories: include_directories('include', 'tests/integration/embed'),
     link_with: [cfabric, narrow_host],
     dependencies: [dependency('threads'), libm],
   )
-  test('image', test_image, args: [meson.current_source_dir() / 'tests/embed'], timeout: 120)
+  test('image', test_image, args: [meson.current_source_dir() / 'tests/integration/embed'], timeout: 120)
 endif

@@ -117,7 +117,7 @@ reference implementation, and the parallel attempt is discarded on any surprise:
 
 Workers redirect stdout/stderr to `/dev/null`; the parent recompiles the whole
 link sequentially, which prints the real diagnostic (or succeeds, because the
-failure was only a slice limit). `tests/test_link_parallel.py` pins an oversized
+failure was only a slice limit). `tests/linker/test_link_parallel.py` pins an oversized
 data slice, a 600-relocation TU, a genuinely broken TU, and serial/parallel
 output equality.
 
@@ -201,7 +201,7 @@ These do not change compiler output at all:
 
 * `make test-par` / `python3 tools/run_suites.py --jobs N` runs the independent
   suites concurrently. Every suite already used its own temp directory. The
-  differential suite itself (`tests/run_tests.py --jobs N`, default
+  differential suite itself (`tests/differential/run_tests.py --jobs N`, default
   `min(8, CPUs)`) parallelises the per-program clang oracle + two runs, which
   took the ARM64+x86-64 matrix from **12.4 s to 2.4 s** on a 10-core host.
 * `tools/doom_triage.py --jobs N` compiles Doom's TUs concurrently (it used to
@@ -220,7 +220,7 @@ CF_OPT_TRACE=1  ./cfabric --emit-only examples/c/gameboy/gb_cli.c
 python3 bench/compile_stages.py examples/c/gameboy/gb_cli.c --reps 20
 make golden            # freeze netlist/stats/Verilog/wasm for the corpus
 make golden-check      # after a change: must print "identical"
-python3 tests/test_link_parallel.py
+python3 tests/linker/test_link_parallel.py
 make test-par
 ```
 

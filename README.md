@@ -69,7 +69,7 @@ make test-par                 # full macOS matrix run concurrently
 | **V** | **Experimental** | `.v` / `--lang=v` | Direct netlist frontend (scalar functions, control flow, JIT/objects, `--verilog`). [Roadmap](src/frontend/v/ROADMAP.md) |
 | **Tier-1 FPGA Micro-Languages** | **Experimental** | **MicroRust** (`.rs`), **MicroZig** (`.zig`), **MicroMATLAB** (`.m`), **MicroPython** (`.py`) | FPGA-focused subsets (`src/micro/`) with explicit `i8`–`u64` widths, `#[hw]`/`@hw`/`@hls` directives, and opt-in fixed-point helpers (`cf_q8_8_mul`, `cf_q16_16_mul`, `cf_q15_sat_add`). [HLS Guide](docs/fpga-hls.md) |
 | **TypeScript & Typed Forth** | **Experimental** | `.ts` / `--lang=ts`, `.tforth` / `--lang=tforth` | Native functions + `JSON.parse`/`JSON.stringify` ([TS examples](examples/ts/)); stack-effect checked Forth ([Guide](docs/tforth/README.md)). |
-| **19 Legacy Micro-Languages** | **Experimental** | `.go`, `.js`, `.java`, `.php`, `.bas`, `.fs`/`.fth`, `.jl`, `.lua`, `.r`, `.f90`, `.pas`, `.cpp`, `.cs`, `.nim`, `.chpl`, `.odin`, `.d`, `.adb`, `.mojo` | Best-effort numeric/HLS translators (`src/micro/`), verified by `tests/test_micro_samples.py` and `tests/test_micro_conformance.py` (55/55). [Matrix](docs/M10_RELEASE_READINESS.md) |
+| **19 Legacy Micro-Languages** | **Experimental** | `.go`, `.js`, `.java`, `.php`, `.bas`, `.fs`/`.fth`, `.jl`, `.lua`, `.r`, `.f90`, `.pas`, `.cpp`, `.cs`, `.nim`, `.chpl`, `.odin`, `.d`, `.adb`, `.mojo` | Best-effort numeric/HLS translators (`src/micro/`), verified by `tests/frontends/micro/test_micro_samples.py` and `tests/frontends/micro/test_micro_conformance.py` (55/55). [Matrix](docs/M10_RELEASE_READINESS.md) |
 
 Build a single frontend with e.g. `make FRONTENDS=vala` or `make FRONTENDS=v`.
 
@@ -111,7 +111,7 @@ For position-independent mapped images without CLI/experimental frontends, build
 ```
 - Infers exact `[W-1:0]` port, register, and wire widths (`1`–`64` bits) and shares a multi-cycle restoring `ST_DIV` divider (`--verilog-comb-div` for single-cycle).
 - Guards simulation `$display` calls with `` `ifndef SYNTHESIS `` and honors `#pragma cf hls kernel|pipeline|unroll`.
-- Verified with `tests/test_fpga_hls.py` (Verilator + Mimas V2 VGA 640×480 color bars + `yosys synth_xilinx -family xc6s`) and `tests/test_fpga_synth.py` (4/4 passing `nextpnr-ice40 --up5k`).
+- Verified with `tests/backends/fpga/test_fpga_hls.py` (Verilator + Mimas V2 VGA 640×480 color bars + `yosys synth_xilinx -family xc6s`) and `tests/backends/fpga/test_fpga_synth.py` (4/4 passing `nextpnr-ice40 --up5k`).
 
 ### 4. Bare-Metal Kernels (`--bare-metal`)
 ```sh
@@ -143,8 +143,8 @@ make CC=clang check            # -Wall -Wextra -Werror build
 make test-portable             # portable differential & regression suites
 make test-par                  # full macOS matrix (concurrent)
 make golden-check              # verify IR/Verilog/Wasm corpus unchanged
-python3 tests/test_fpga_hls.py # C + Tier-1 Micro + Mimas V2 VGA HLS suite
-python3 tests/test_fpga_synth.py # Yosys synth_ice40 + nextpnr-ice40 --up5k
+python3 tests/backends/fpga/test_fpga_hls.py # C + Tier-1 Micro + Mimas V2 VGA HLS suite
+python3 tests/backends/fpga/test_fpga_synth.py # Yosys synth_ice40 + nextpnr-ice40 --up5k
 ```
 
 See [`docs/architecture.md`](docs/architecture.md), [`docs/parallelism.md`](docs/parallelism.md), [`docs/compile-parallelism.md`](docs/compile-parallelism.md), and [`docs/copy-and-patch.md`](docs/copy-and-patch.md) for compiler internals.

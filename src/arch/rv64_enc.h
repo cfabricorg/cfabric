@@ -4,7 +4,7 @@
  * Every helper returns the 16-bit instruction word.  The emitter checks the
  * operand constraints (register windows, immediate ranges) before calling
  * these; the helpers themselves assume valid operands.  Byte-for-byte
- * cross-checked against LLVM's RISC-V assembler by tests/test_rv64_enc.py.
+ * cross-checked against LLVM's RISC-V assembler by tests/backends/rv64/test_rv64_enc.py.
  *
  * RV64C subsets implemented:
  *   c.addi, c.addiw, c.li, c.mv, c.add, c.sub/and/or/xor,

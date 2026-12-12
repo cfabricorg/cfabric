@@ -104,7 +104,7 @@ and type, never patched silently. `R_RISCV_PCREL_LO12_*` needs the paired
 
 ## Testing
 
-`tests/test_linker.py` compiles IA-32 TUs, links them with
+`tests/linker/test_linker.py` compiles IA-32 TUs, links them with
 `cfabric --linker=cfabric` (plain objects and an `ar` archive), boots the
 image under QEMU and checks the exit code. It also checks that an unresolved
 symbol is diagnosed instead of being zero-filled.

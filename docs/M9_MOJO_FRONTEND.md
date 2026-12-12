@@ -17,7 +17,7 @@ The Mojo frontend (`src/micro/micro_mojo.c`, `.mojo`, `--lang mojo`) targets pro
 See [micro_mojo_example.mojo](file:///Users/lasarux/ai/projects/compilers/cfabric/tests/programs/micro_mojo_example.mojo).
 
 ## Verification
-Verified in `tests/test_micro_conformance.py` across:
+Verified in `tests/frontends/micro/test_micro_conformance.py` across:
 - `mojo_sum_sq` (`sum_sq(10) = 385`)
 - `mojo_fib` (`fib(15) = 610`)
 - `mojo_gcd` (`gcd(48, 18) = 6`)

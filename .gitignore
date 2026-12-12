@@ -25,7 +25,7 @@ wads/
 doom_frame.ppm
 doom_mac
 # Root-level outputs written by `make demo-tigr`, the README's wasm example and
-# tests/test_hosted.py -- none of these are source, but none were ignored either,
+# tests/integration/test_hosted.py -- none of these are source, but none were ignored either,
 # so a normal `make test` left the tree dirty.
 tigr_demo.ppm
 juggler.ppm

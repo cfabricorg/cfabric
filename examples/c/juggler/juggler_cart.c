@@ -4,7 +4,7 @@
  * The cart owns no window: it renders into a 320x200 tigr bitmap and returns it,
  * and the host (Cocoa or SDL) presents it. That is what lets `./tigr_cocoa 24`
  * hash the framebuffer headlessly and compare it against the same cart built by
- * clang — see tests/test_juggler.py.
+ * clang — see tests/integration/test_juggler.py.
  *
  *   make demo-juggler           # Graham's scene, animated, 60 fps
  *   make demo-juggler-ham       # same, quantised + dithered like HAM-6

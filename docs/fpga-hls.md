@@ -30,7 +30,7 @@ CFabric lowers its flat 16-byte Circuit Netlist IR directly into Verilator- and 
 ## Verification
 
 ```sh
-python3 tests/test_fpga_hls.py           # 8/8 C + 5/5 Micro + 1/1 Mimas V2 in Verilator/Yosys
-python3 tests/test_micro_conformance.py --sim  # 55/55 native + Verilator conformance
-python3 tests/test_fpga_synth.py         # Yosys synth_ice40 + nextpnr-ice40 --up5k
+python3 tests/backends/fpga/test_fpga_hls.py           # 8/8 C + 5/5 Micro + 1/1 Mimas V2 in Verilator/Yosys
+python3 tests/frontends/micro/test_micro_conformance.py --sim  # 55/55 native + Verilator conformance
+python3 tests/backends/fpga/test_fpga_synth.py         # Yosys synth_ice40 + nextpnr-ice40 --up5k
 ```

@@ -34,5 +34,5 @@ CFabric's optimization and backend pipeline uses FPGA-inspired terminology that 
 11. **Instruction Selection (`pass_dsp_fusion`, `bitstream_*.c`)**: Fused `MADD`/`MSUB`/`ADD_SHL`/`FMADD`/`FMSUB` and target encodings preserve exact integer wraparound and IEEE-754 semantics.
 
 ## Verification
-- `tests/test_opt_correctness.py`: A/B (`-O0` vs `-O2`) regression suite covering all 11 areas + performance timing comparison.
-- `tests/test_ir_invariants.py` & `tests/test_correctness_fixes.py`: IR invariant and correctness regression suites.
+- `tests/core/test_opt_correctness.py`: A/B (`-O0` vs `-O2`) regression suite covering all 11 areas + performance timing comparison.
+- `tests/core/test_ir_invariants.py` & `tests/core/test_correctness_fixes.py`: IR invariant and correctness regression suites.

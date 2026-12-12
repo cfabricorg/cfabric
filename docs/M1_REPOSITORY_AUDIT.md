@@ -2,8 +2,8 @@
 
 ## 1. Executive Summary
 - **Baseline**: `main` at commit `53f40c331965953df84189d596fd5477782a2391` (`53f40c3`). Working tree is clean except for an untracked `obj_dir/` directory from prior Verilator runs.
-- **Build & Core Tests**: Clean build (`make clean && make CC=clang -j4`) succeeds with exit code `0` (two macOS `ld` `__DATA,__common` alignment warnings). `make test-portable CC=clang` passes (exit `0`), `tests/test_micro_samples.py` passes `20/20`, and `tests/test_micro_conformance.py --sim` passes `11/11`.
-- **Key Finding (Verilog Validation Gap)**: While native execution of `examples/micro/sum_sq.zig` prints `385`, `cfabric --verilog --tb` generates a `tb_main` testbench that prints `RESULT=0` (the `int main()` return code) and exits via `$finish`. `tests/test_micro_conformance.py --sim` only checks that Verilator exits `0`, so **numerical equivalence between native execution and FPGA Verilog simulation is not currently verified**.
+- **Build & Core Tests**: Clean build (`make clean && make CC=clang -j4`) succeeds with exit code `0` (two macOS `ld` `__DATA,__common` alignment warnings). `make test-portable CC=clang` passes (exit `0`), `tests/frontends/micro/test_micro_samples.py` passes `20/20`, and `tests/frontends/micro/test_micro_conformance.py --sim` passes `11/11`.
+- **Key Finding (Verilog Validation Gap)**: While native execution of `examples/micro/sum_sq.zig` prints `385`, `cfabric --verilog --tb` generates a `tb_main` testbench that prints `RESULT=0` (the `int main()` return code) and exits via `$finish`. `tests/frontends/micro/test_micro_conformance.py --sim` only checks that Verilator exits `0`, so **numerical equivalence between native execution and FPGA Verilog simulation is not currently verified**.
 
 ---
 
@@ -30,8 +30,8 @@ Environment: macOS (`arm64-apple-darwin27.2.0`), `Apple clang version 21.0.0`, `
 |---|---|---|
 | `make clean && make CC=clang -j4` | `0` | Built `cfabric` and `libcfabric.dylib`. 2 linker warnings: `ld: warning: reducing alignment of section __DATA,__common from 0x8000 to 0x4000 because it exceeds segment maximum alignment`. |
 | `make test-portable CC=clang` | `0` | All portable suites passed. Skips observed: `36_indirect_dispatch.c` (requires hosted ARM64/x86-64 computed goto), live CUDA/HIP GPU launch (no driver/hardware), Linux ARM64 ELF/native exe tests in `test_tooling.py`. |
-| `python3 tests/test_micro_samples.py` | `0` | `20/20` micro-language samples passed (native stdout `385` + Verilog generation/lint). |
-| `python3 tests/test_micro_conformance.py --sim` | `0` | `11/11` conformance kernels passed (`sum_sq`, `gcd`, `branch_abs` across Zig/Nim/MATLAB/Chapel). |
+| `python3 tests/frontends/micro/test_micro_samples.py` | `0` | `20/20` micro-language samples passed (native stdout `385` + Verilog generation/lint). |
+| `python3 tests/frontends/micro/test_micro_conformance.py --sim` | `0` | `11/11` conformance kernels passed (`sum_sq`, `gcd`, `branch_abs` across Zig/Nim/MATLAB/Chapel). |
 
 ---
 
@@ -40,20 +40,20 @@ Environment: macOS (`arm64-apple-darwin27.2.0`), `Apple clang version 21.0.0`, `
 - **Native**: `./cfabric -o /tmp/sum_sq_zig examples/micro/sum_sq.zig && /tmp/sum_sq_zig` -> prints `385` (exit `0`).
 - **Verilog + Testbench**: `./cfabric --verilog --tb -o /tmp/sum_sq_zig.v examples/micro/sum_sq.zig` -> emits `main` module + `tb_main` testbench.
 - **Verilator Simulation**: `tb_main` asserts `rst_n`/`start`, waits for `done`, and executes `$display("RESULT=%0d", result); $finish;`. Because `main()` returns `0` (the numerical answer `385` is printed via `std.debug.print` -> `printf`, not returned), **Verilator prints `RESULT=0` for all 11 conformance kernels**.
-- **Testbench Check**: `tests/test_micro_conformance.py --sim` only checks that `verilator` and the compiled simulation binary exit with `0`; it does **not** assert that the Verilog simulation computes `385`, `6`, or `42`.
+- **Testbench Check**: `tests/frontends/micro/test_micro_conformance.py --sim` only checks that `verilator` and the compiled simulation binary exit with `0`; it does **not** assert that the Verilog simulation computes `385`, `6`, or `42`.
 
 ---
 
 ## 5. Confirmed Bugs and Suspected Risks
 
 ### Confirmed Bugs / Gaps
-1. **Verilog `--tb` & `--sim` do not verify numerical outputs** (`src/fpga/verilog.c`, `tests/test_micro_conformance.py`): `tb_main` only displays `main`'s return value (`RESULT=0`), and `--sim` only checks process exit code `0`.
+1. **Verilog `--tb` & `--sim` do not verify numerical outputs** (`src/fpga/verilog.c`, `tests/frontends/micro/test_micro_conformance.py`): `tb_main` only displays `main`'s return value (`RESULT=0`), and `--sim` only checks process exit code `0`.
 2. **Untracked `obj_dir/`** in repository root: Verilator leaves `obj_dir/` behind when invoked without a temporary directory or `--Mdir`.
 
 ### Suspected Risks & Architectural Debt
 1. **Text-to-C99 translation in `src/micro/`**: All 20 micro-frontends (2,110 LOC) are line-based string translators rather than AST/typed-IR frontends, causing duplicated boilerplate and fragile edge-case handling.
 2. **Integer width / signedness / overflow**: Micro-frontends commonly map types to `long long` (`i64`), masking language-specific width/overflow semantics.
-3. **Floating-point & array/matrix coverage**: `tests/test_micro_conformance.py` currently covers only 3 integer kernels (`sum_sq`, `gcd`, `branch_abs`) across 4 languages (Zig, Nim, MATLAB, Chapel).
+3. **Floating-point & array/matrix coverage**: `tests/frontends/micro/test_micro_conformance.py` currently covers only 3 integer kernels (`sum_sq`, `gcd`, `branch_abs`) across 4 languages (Zig, Nim, MATLAB, Chapel).
 
 ---
 
@@ -76,8 +76,8 @@ Environment: macOS (`arm64-apple-darwin27.2.0`), `Apple clang version 21.0.0`, `
 git rev-parse HEAD
 make clean && make CC=clang -j4
 make test-portable CC=clang
-python3 tests/test_micro_samples.py
-python3 tests/test_micro_conformance.py --sim
+python3 tests/frontends/micro/test_micro_samples.py
+python3 tests/frontends/micro/test_micro_conformance.py --sim
 ./cfabric -o /tmp/sum_sq_zig examples/micro/sum_sq.zig && /tmp/sum_sq_zig
 ./cfabric --verilog --tb -o /tmp/sum_sq_zig.v examples/micro/sum_sq.zig
 ```

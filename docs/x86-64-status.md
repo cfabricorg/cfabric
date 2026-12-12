@@ -8,7 +8,7 @@ available natively on this host (see below).
 ## Working
 
 - **JIT execution** of every program in the differential suite
-  (`tests/run_tests.py`, 43/43 + 2 pre-existing skips).
+  (`tests/differential/run_tests.py`, 43/43 + 2 pre-existing skips).
 - **Hosted ELF output** through the generic object writer
   (`src/arch/object.c`): `-c` objects, `--exe` executables, multi-TU
   `--jobs` linking, `-shared`/`-fPIC` shared libraries and `-pie`. Function
@@ -18,7 +18,7 @@ available natively on this host (see below).
   function batch at a time when `CF_OBJECT_JOBS` is set, keeping only that
   batch's nodes live so a translation unit can exceed `MAX_NODES`. x86-64
   batches serially in one process; ARM64 also forks workers. Covered by
-  `test_pipelined_object` in `tests/test_tooling.py`.
+  `test_pipelined_object` in `tests/integration/test_tooling.py`.
 - **Static data caveat**: a hosted executable that combines a large static
   data object with a function-pointer initializer currently references the
   pointer at the wrong offset (observed: `fn` stored at `0x4010` but loaded
@@ -27,7 +27,7 @@ available natively on this host (see below).
   gets a private block on first access; externs such as `errno` come from
   `dlsym`) and in hosted ELF objects, which emit `.tdata`/`.tbss` sections
   and initial-exec (`@gottpoff`) relocations. Covered by `test_x64_tls` and
-  `test_x64_object_tls` in `tests/test_tooling.py` (pthread isolation,
+  `test_x64_object_tls` in `tests/integration/test_tooling.py` (pthread isolation,
   cross-TU executable and shared library).
 - **`alloca` / `__builtin_alloca`**: dynamic stack allocation with calls
   afterwards; register staging is `rbp`-relative, so a lowered `rsp` cannot
@@ -48,7 +48,7 @@ available natively on this host (see below).
   the stack argument area (16-byte aligned), results return in `st(0)`, and
   variadic definitions read it from `overflow_arg_area`. Covered by
   `tests/programs/45_long_double.c` and the native interop test in
-  `tests/test_tooling.py`.
+  `tests/integration/test_tooling.py`.
 - **Windows x64 cross-target** (PE32+/COFF), unchanged.
 - **Compile speed**: 0.55 ms pipeline geomean over 46 programs, 2.3x faster
   than TinyCC and 31x faster than GCC `-O2` on this host (see

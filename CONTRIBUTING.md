@@ -35,12 +35,17 @@ make test-oracles
 make test-par
 ```
 
+Test suites live under `tests/frontends/`, `tests/backends/`, `tests/core/`,
+`tests/linker/`, and `tests/integration/`, with fixtures alongside their
+suites. `tests/differential/` holds the shared differential runner, which uses
+the corpus in `tests/programs/`. Fuzzers live under `tests/fuzz/`.
+
 A change is ready when `make CC=clang check` is clean and the relevant suite
 passes. If you touched code generation, also run the differential suite:
 
 ```sh
-python3 tests/run_tests.py
-python3 tests/run_tests.py --wasm
+python3 tests/differential/run_tests.py
+python3 tests/differential/run_tests.py --wasm
 ```
 
 ### Proving that generated code did not change
@@ -51,7 +56,7 @@ that directory). After a change that should be behaviour-preserving:
 
 ```sh
 make golden-check          # must print "identical"
-python3 tests/test_link_parallel.py   # serial vs parallel --link, and fallbacks
+python3 tests/linker/test_link_parallel.py   # serial vs parallel --link, and fallbacks
 ```
 
 The baseline is a local artefact and is git-ignored. `--disasm` is not part of

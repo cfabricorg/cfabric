@@ -28,7 +28,7 @@ Shift = Select; `GB_ROM` (via the getenv FFI) selects any other DMG ROM.
 On Libbet's instructions page, tap X (= A) to page through; the ROM decides
 what Start does there (v0.08 pages via A).
 Golden frames: 300/600-frame attract-loop runs hash identically through clang
-and CFabric, deterministically (pinned in tests/test_gameboy.py).
+and CFabric, deterministically (pinned in tests/integration/gameboy/test_gameboy.py).
 
 ## Sound (phase 3)
 
@@ -65,9 +65,9 @@ GB_ROM=/path/to/rom.gb make demo-gameboy           # any DMG homebrew
 
 `--audio-hash` is the differential handle: the audio stream must be
 byte-identical through clang `-O2` and the CFabric JIT (pinned in
-`tests/test_gameboy.py`), and `--audio-wav` writes the same stream as stereo
+`tests/integration/gameboy/test_gameboy.py`), and `--audio-wav` writes the same stream as stereo
 16-bit WAV for listening. Frequency synthesis has an independent oracle too:
-`tests/gen_apu_rom.py` hand-assembles carts that hold channel 1 at 439.8 Hz
+`tests/integration/gameboy/gen_apu_rom.py` hand-assembles carts that hold channel 1 at 439.8 Hz
 and channel 3 at 128 Hz, and the test measures the WAV's zero-crossing rate
 within 1% -- so a shared tuning bug cannot hide behind compiler parity.
 
@@ -93,7 +93,7 @@ in `gb_serial`), which is what makes verification headless: no display needed.
 
 ## Differential verification
 
-`tests/test_gameboy.py` runs every ROM twice per commit — once through clang
+`tests/integration/gameboy/test_gameboy.py` runs every ROM twice per commit — once through clang
 `-O2`, once through CFabric's JIT — and asserts the serial stream, state hash,
 cycle count and exit are **byte-identical**, plus determinism across runs and
 the suite verdicts. The parity claim held on the very first run after the
@@ -312,7 +312,7 @@ per 16.7 ms frame, so the page has ample headroom.
 
 The page has two query hooks: `?rom=<url>` picks another ROM and
 `?frames=N` runs N frames synchronously and draws (used by tests and for
-screenshots). `tests/test_gameboy_web.py` drives headless Chrome through
+screenshots). `tests/integration/gameboy/test_gameboy_web.py` drives headless Chrome through
 `?frames=N` and asserts the browser reports the same state hash as the
 native CLI plus a byte-identical canvas `ImageData`; it skips cleanly when
 Chrome is unavailable.

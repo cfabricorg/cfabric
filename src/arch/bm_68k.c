@@ -3,7 +3,7 @@
  *
  *   .prg / .tos : Atari ST GEMDOS executable (28-byte header + PC-relative TEXT + BSS)
  *   .adf        : Commodore Amiga 880 KB bootable floppy (DOS\0 bootblock -> $20000)
- *   .bin / raw  : Raw 68000 binary loaded at 0x00001000 (tests/m68k_run.c)
+ *   .bin / raw  : Raw 68000 binary loaded at 0x00001000 (tests/backends/68k/m68k_run.c)
  * ============================================================================ */
 #include "cfabric_ir.h"
 #include "m68k_enc.h"

@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+"""Windows x64 cross-target tests.
+
+The compiler runs on the POSIX host and emits PE32+ executables and COFF
+objects.  Structural checks always run; execution checks use Wine when it is
+installed, and are reported as skipped otherwise.
+
+    python3 tests/linker/test_windows_target.py
+    make test-windows
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+CFABRIC = os.path.join(ROOT, "cfabric")
+
+
+def find_tool(name, *fallbacks):
+    found = shutil.which(name)
+    if found:
+        return found
+    for path in fallbacks:
+        if os.path.exists(path) and os.access(path, os.X_OK):
+            return path
+    return None
+
+
+LLVM_READOBJ = find_tool("llvm-readobj", "/opt/homebrew/opt/llvm/bin/llvm-readobj")
+WINE = shutil.which("wine") or shutil.which("wine64")
+
+# Wine's built-in UCRT exports the printf family as stubs.  msvcrt.dll is
+# present on every supported Windows release and is fully implemented by Wine,
+# so use it for the local execution checks.
+COMPILE_ENV = dict(os.environ, CF_WIN_MSVCRT="1")
+
+
+def run(cmd, **kw):
+    return subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=60, **kw)
+
+
+def compile_exe(td, name, source, extra=None):
+    src = os.path.join(td, name + ".c")
+    with open(src, "w") as f:
+        f.write(source)
+    exe = os.path.join(td, name + ".exe")
+    cmd = [CFABRIC, "--target=x86_64-windows", "--exe", "-o", exe]
+    cmd += extra or []
+    cmd.append(src)
+    p = run(cmd, env=COMPILE_ENV)
+    if p.returncode != 0:
+        raise AssertionError(f"compile {name} failed:\n{p.stderr}")
+    return exe
+
+
+def check_pe(path, expect_imports):
+    data = open(path, "rb").read()
+    if data[:2] != b"MZ":
+        raise AssertionError("missing DOS header")
+    if b"PE\0\0" not in data[:0x100]:
+        raise AssertionError("missing PE signature")
+    if LLVM_READOBJ:
+        p = run([LLVM_READOBJ, "--file-headers", "--coff-imports", path])
+        if p.returncode != 0:
+            raise AssertionError(p.stderr)
+        if "IMAGE_FILE_MACHINE_AMD64" not in p.stdout:
+            raise AssertionError("not an x86-64 PE image")
+        for imp in expect_imports:
+            if imp not in p.stdout:
+                raise AssertionError(f"missing import {imp}")
+
+
+def run_wine(exe, expected):
+    if not WINE:
+        return None
+    p = run([WINE, exe], env=dict(os.environ, WINEDEBUG="-all"))
+    out = p.stdout.replace("\r\n", "\n")
+    if out != expected:
+        raise AssertionError(f"output mismatch\nexpected={expected!r}\ngot={out!r}\nstderr={p.stderr[-500:]!r}")
+    return True
+
+
+def check_gc(td):
+    a = os.path.join(td, "gc_a.c")
+    b = os.path.join(td, "gc_b.c")
+    with open(a, "w") as f:
+        f.write("""
+            #include <stdio.h>
+            int answer(int x);
+            int main(void) { printf("%d\\n", answer(41)); return 0; }
+        """)
+    with open(b, "w") as f:
+        f.write("""
+            #include <math.h>
+            double unused_callback(double x) { return cos(x); }
+            double (*unused_pointer)(double) = unused_callback;
+            static __attribute__((noinline)) int add_one(int x) { return x + 1; }
+            static int (*callback)(int) = add_one;
+            static __attribute__((noinline)) int forward(int x) { return callback(x); }
+            int answer(int x) { return forward(x); }
+        """)
+    target = [CFABRIC, "--target=x86_64-windows", "--gc-functions"]
+    obj = os.path.join(td, "gc.obj")
+    result = run([*target, "-c", "-o", obj, b], env=COMPILE_ENV)
+    assert result.returncode == 0, result.stderr
+    result = run([LLVM_READOBJ, "--symbols", "--relocations", obj])
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.count("Selection: NoDuplicates") >= 5, result.stdout
+    assert "IMAGE_REL_AMD64_REL32" in result.stdout, result.stdout
+
+    exe = os.path.join(td, "gc.exe")
+    for inputs in ((a, b), (b, a)):
+        result = run([*target, "--exe", "-o", exe, *inputs], env=COMPILE_ENV)
+        assert result.returncode == 0, result.stderr
+        result = run([LLVM_READOBJ, "--coff-imports", exe])
+        assert result.returncode == 0 and "cos" not in result.stdout, result.stdout
+        ran = run_wine(exe, "42\n")
+    return ran
+
+
+def main():
+    if not os.path.exists(CFABRIC):
+        print("SKIP: cfabric is not built")
+        return 0
+    if not LLVM_READOBJ:
+        print("SKIP: llvm-readobj is not available")
+        return 0
+
+    td = tempfile.mkdtemp(prefix="cf-windows-")
+    failures = 0
+    executed = 0
+
+    def case(name, source, expected, imports=("msvcrt.dll", "ExitProcess")):
+        nonlocal failures, executed
+        try:
+            exe = compile_exe(td, name, source)
+            check_pe(exe, imports)
+            ran = run_wine(exe, expected)
+            executed += 1 if ran else 0
+            print(f"  [PASS] {name}" + ("" if ran else " (structure only)"))
+        except Exception as e:
+            failures += 1
+            print(f"  [FAIL] {name}: {e}")
+
+    print("=== Windows x64 target ===")
+    case("hello",
+         '#include <stdio.h>\n'
+         'int main(void){ printf("hi %d %.2f %lld\\n", 42, 3.5, 1234567890123LL); return 0; }\n',
+         "hi 42 3.50 1234567890123\n")
+
+    case("globals",
+         '#include <stdio.h>\n'
+         'static int counter = 7;\n'
+         'static const char *msg = "globals";\n'
+         'static double scale = 2.5;\n'
+         'int main(void){ printf("%s %d %.2f\\n", msg, counter + 1, scale * 2); return 0; }\n',
+         "globals 8 5.00\n")
+
+    case("mixed_abi",
+         '#include <stdio.h>\n'
+         'static long mix(int a, double b, int c, double d, int e, double f) {\n'
+         '    return a + (long)b + c + (long)d + e + (long)f;\n'
+         '}\n'
+         'int main(void){ printf("%ld\\n", mix(1, 2.0, 3, 4.0, 5, 6.0)); return 0; }\n',
+         "21\n")
+
+    case("callback_heap",
+         '#include <stdio.h>\n'
+         '#include <stdlib.h>\n'
+         '#include <string.h>\n'
+         'static int cmp(const void *a, const void *b) {\n'
+         '    int x = *(const int *)a, y = *(const int *)b;\n'
+         '    return (x > y) - (x < y);\n'
+         '}\n'
+         'int main(void) {\n'
+         '    int v[8] = {5,1,7,3,2,8,0,6};\n'
+         '    char *p = malloc(32);\n'
+         '    qsort(v, 8, sizeof(int), cmp);\n'
+         '    strcpy(p, "heap");\n'
+         '    printf("%s %d %d %d\\n", p, v[0], v[1], v[7]);\n'
+         '    free(p);\n'
+         '    return 0;\n'
+         '}\n',
+         "heap 0 1 8\n")
+
+    case("large_frame",
+         '#include <stdio.h>\n'
+         'static int big(int n){ volatile int a[4096]; int i; for (i = 0; i < 4096; i++) a[i] = i; return a[n & 4095] + a[0]; }\n'
+         'int main(void){ printf("%d\\n", big(123)); return 0; }\n',
+         "123\n")
+
+    # Data-model checks: these are compile-time assertions, so only the
+    # object/executable generation path is exercised.
+    try:
+        src = os.path.join(td, "model.c")
+        with open(src, "w") as f:
+            f.write(
+                '#include <stddef.h>\n'
+                '#include <stdint.h>\n'
+                '_Static_assert(sizeof(long) == 4, "long");\n'
+                '_Static_assert(sizeof(void *) == 8, "ptr");\n'
+                '_Static_assert(sizeof(size_t) == 8, "size_t");\n'
+                '_Static_assert(sizeof(wchar_t) == 2, "wchar_t");\n'
+                '_Static_assert(sizeof(long long) == 8, "long long");\n'
+                'int main(void){ return 0; }\n')
+        obj = os.path.join(td, "model.exe")
+        p = run([CFABRIC, "--target=x86_64-windows", "--exe", "-o", obj, src], env=COMPILE_ENV)
+        if p.returncode != 0:
+            raise AssertionError(p.stderr)
+        check_pe(obj, ("ExitProcess",))
+        print("  [PASS] data_model")
+    except Exception as e:
+        failures += 1
+        print(f"  [FAIL] data_model: {e}")
+
+    # COFF object and a two-TU in-process link.
+    try:
+        src = os.path.join(td, "obj.c")
+        with open(src, "w") as f:
+            f.write('#include <stdio.h>\nint main(void){ puts("obj"); return 0; }\n')
+        obj = os.path.join(td, "obj.obj")
+        p = run([CFABRIC, "--target=x86_64-windows", "-c", "-o", obj, src], env=COMPILE_ENV)
+        if p.returncode != 0:
+            raise AssertionError(p.stderr)
+        info = run([LLVM_READOBJ, "--file-headers", "--relocations", obj])
+        if "IMAGE_FILE_MACHINE_AMD64" not in info.stdout:
+            raise AssertionError("not an x86-64 COFF object")
+        if "IMAGE_REL_AMD64_ADDR64" not in info.stdout:
+            raise AssertionError("missing absolute relocation")
+        print("  [PASS] coff_object")
+    except Exception as e:
+        failures += 1
+        print(f"  [FAIL] coff_object: {e}")
+
+    try:
+        a = os.path.join(td, "link_a.c")
+        b = os.path.join(td, "link_b.c")
+        with open(a, "w") as f:
+            f.write('#include <stdio.h>\nint add(int, int);\nint main(void){ printf("%d\\n", add(20, 22)); return 0; }\n')
+        with open(b, "w") as f:
+            f.write('int add(int a, int b){ return a + b; }\n')
+        exe = os.path.join(td, "link.exe")
+        p = run([CFABRIC, "--target=x86_64-windows", "--link", "-o", exe, a, b], env=COMPILE_ENV)
+        if p.returncode != 0:
+            raise AssertionError(p.stderr)
+        check_pe(exe, ("msvcrt.dll", "ExitProcess"))
+        ran = run_wine(exe, "42\n")
+        executed += 1 if ran else 0
+        print("  [PASS] multi_tu_link" + ("" if ran else " (structure only)"))
+    except Exception as e:
+        failures += 1
+        print(f"  [FAIL] multi_tu_link: {e}")
+
+    try:
+        ran = check_gc(td)
+        executed += 1 if ran else 0
+        print("  [PASS] function collection" + ("" if ran else " (structure only)"))
+    except Exception as e:
+        failures += 1
+        print(f"  [FAIL] function collection: {e}")
+
+    print(f"\nWindows x64 target: {executed} program(s) executed under Wine")
+    if failures:
+        print(f"{failures} failure(s)")
+    shutil.rmtree(td, ignore_errors=True)
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -8,7 +8,8 @@ relocation table, and a single 64 KiB address space.
 ```sh
 # Raw image at 01000 (run it with the in-tree interpreter)
 ./cfabric --arch=pdp11 -o hello.bin examples/hello_pdp11.c
-tests/pdp11_run hello.bin
+cc -O2 tests/backends/pdp11/pdp11_run.c -o build/pdp11_run
+build/pdp11_run hello.bin
 
 # DEC absolute-loader image (`load` reads the entry point from the file)
 ./cfabric --arch=pdp11 -o hello.lda examples/hello_pdp11.c
@@ -74,7 +75,7 @@ blocks.
 This container has **not** been exercised under a real RT-11 monitor, because
 no redistributable RT-11 image is available to test with.  The EMT codes are
 from the RT-11 System Reference Manual (`.TTYIN` = 340, `.TTYOUT` = 341,
-`.EXIT` = 350), and `tests/test_pdp11_sav.py` checks the container, the stub
+`.EXIT` = 350), and `tests/backends/pdp11/test_pdp11_sav.py` checks the container, the stub
 and those calls in the in-tree interpreter; treat RT-11 compatibility as
 unverified until it has been run on a real monitor. The image must end below `0xD000`, leaving 4 KiB of stack below
 `0xE000`; `0xE000..0xFFFF` is the I/O page, where the console lives.
@@ -128,7 +129,7 @@ knob because none of them cost anything:
 - string and global addresses are immediates (`MOV #addr, R0`), and constants
   are stored straight into their slot.
 
-Measured across the examples (`tests/test_pdp11_emu.py` programs are tiny, so
+Measured across the examples (`tests/backends/pdp11/test_pdp11_emu.py` programs are tiny, so
 these are representative): hello 978 -> 942 bytes (-3.7%), the Fibonacci demo
 694 -> 670 (-3.5%), the decimal printer 826 -> 796 (-3.6%). Code dominated by
 far conditional branches gains almost nothing (a 300-way `if` chain:
@@ -138,7 +139,7 @@ a 2-word `JMP @#target`.
 ## Console runtime
 
 The only wired extern is the DL11 console at its real register addresses, so
-an image runs on hardware, under SIMH, and in `tests/pdp11_run.c` unchanged:
+an image runs on hardware, under SIMH, and in `tests/backends/pdp11/pdp11_run.c` unchanged:
 
 | C declaration | DL11 register |
 | --- | --- |
@@ -165,7 +166,7 @@ not implemented.
   semantics; `SDIV`/`SMOD` still fault through it.
 - Conditional branches reach ±256 bytes, so far branches cost an extra `JMP`.
 - The encoder is validated against a golden-vector table
-  (`tests/test_pdp11_enc.py`) rather than a byte-for-byte reference assembler,
+  (`tests/backends/pdp11/test_pdp11_enc.py`) rather than a byte-for-byte reference assembler,
   because there is no maintained PDP-11 assembler on the usual hosts. The
   semantics are cross-checked on SIMH.
 
@@ -191,7 +192,7 @@ make test-pdp11
 make pdp11-example
 ```
 
-`tests/test_pdp11_simh.py` matters because the emitter and the in-tree
+`tests/backends/pdp11/test_pdp11_simh.py` matters because the emitter and the in-tree
 interpreter were written together and can share a misunderstanding of the ISA.
 Running the same images on SIMH, an independent implementation, caught three
 of them during development: `MOV` sets `N`/`Z`, `CMP` compares source against
@@ -199,9 +200,9 @@ destination (not destination against source), and `RTS` restores its register
 from the stack. SIMH is not a build dependency; point `SIMH_PDP11` at a binary
 built with `make -C simh pdp11` if it is not on `PATH`.
 
-`tests/pdp11_run.c` is a small interpreter for the integer subset the backend
+`tests/backends/pdp11/pdp11_run.c` is a small interpreter for the integer subset the backend
 emits plus the DL11, and returns `R0` as the process exit status.
-`tests/test_pdp11_emu.py` uses the same 34-program corpus as the 8086 target,
+`tests/backends/pdp11/test_pdp11_emu.py` uses the same 34-program corpus as the 8086 target,
 which covers arithmetic, signed and unsigned comparisons, multiply/divide
 including signed division, shifts, loops, recursion, multi-argument calls,
 function pointers, globals and initializers, string pointers, structs, local
@@ -211,7 +212,7 @@ arrays, `switch` and `putchar`.
 
 ```sh
 make pdp11-mandelbrot
-tests/pdp11_run build/pdp11/mandel.bin
+build/pdp11_run build/pdp11/mandel.bin
 ```
 
 `examples/mandelbrot_pdp11.c` renders the set on a VT52-class 80x24 terminal

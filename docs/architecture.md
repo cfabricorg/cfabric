@@ -249,15 +249,15 @@ Declared today:
   `pthread.h`, `setjmp.h`, and on Darwin `mach/mach_time.h` and
   `libkern/OSCacheControl.h`. `setjmp`/`longjmp` lower to the host's, which works
   because emitted frames are ordinary ABI frames and every live value is spilled
-  to the frame (`tests/test_hosted.py` throws through nested frames).
+  to the frame (`tests/integration/test_hosted.py` throws through nested frames).
 
 Two rules keep this honest, both learned the hard way:
 
 1. **Hosted declarations follow the build host ABI.** The compiler derives
    `struct stat`, `timespec` and `timeval` from the libc headers used to build it,
    including field offsets, widths, padding and alignment. The generated code
-   expects the same libc ABI. `tests/test_hosted.py` checks the structure layouts
-   and calls against a native compiler. `tests/test_ffi_surface.py` resolves the
+   expects the same libc ABI. `tests/integration/test_hosted.py` checks the structure layouts
+   and calls against a native compiler. `tests/integration/test_ffi_surface.py` resolves the
    address of every declared function.
 2. **`pp_emit_str()` writes raw text into the preprocessed stream**, so a
    directive belongs in `define_macro()`, never in the emitted string -- a `#`

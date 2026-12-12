@@ -5,7 +5,7 @@ at <https://github.com/retrio/gb-test-roms> (original home:
 <http://blargg.8bitalley.com/parodius/gb-tests/>). Author: Shay Green
 (blargg). The suites are freely redistributable per their own documentation
 (readme.txt); they are test utilities, not games, and are kept here only as
-regression inputs for `tests/test_gameboy.py`. Fetched 2026-11-29. SHA-256 for every file is listed below.
+regression inputs for `tests/integration/gameboy/test_gameboy.py`. Fetched 2026-11-29. SHA-256 for every file is listed below.
 
 ```
 fe61349cbaee10cc384b50f356e541c90d1bc380185716706b5d8c465a03cf89  cpu_instrs_01_special.gb
@@ -44,7 +44,7 @@ Also by Shay Green (blargg), from the same mirror
 (`dmg_sound/rom_singles/`, fetched 2026-11-29). These report through cart RAM
 at `$A000` (`0x80` while running, the result code otherwise, with the test
 name at `$A004`); `gb_cli --cartram` decodes that. Six pass; the other six are
-pinned known deviations in `tests/test_gameboy.py` (wave-RAM access while
+pinned known deviations in `tests/integration/gameboy/test_gameboy.py` (wave-RAM access while
 channel 3 is playing, and two sweep edges).
 
 ```
@@ -69,7 +69,7 @@ Matt Currie's definitive DMG PPU test, **MIT license** (`dmg-acid2-LICENSE.txt`)
 ROM from the v1.0 GitHub release
 (<https://github.com/mattcurrie/dmg-acid2/releases/tag/v1.0>); reference image
 from the repository (`img/reference-dmg.png`, a 160x144 2-bit greyscale PNG).
-`tests/test_gameboy.py` decodes the PNG and requires the rendered shade
+`tests/integration/gameboy/test_gameboy.py` decodes the PNG and requires the rendered shade
 framebuffer to match it byte-for-byte through both compilers.
 
 ```

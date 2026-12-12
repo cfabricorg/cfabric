@@ -1,7 +1,7 @@
 # CFabric Milestone 6: Real FPGA Synthesis Validation
 
 ## Overview
-CFabric's compiler remains 100% dependency-free: FPGA synthesis, place-and-route, and simulation tools are invoked optionally by [test_fpga_synth.py](file:///Users/lasarux/ai/projects/compilers/cfabric/tests/test_fpga_synth.py) and [test_fpga_hls.py](file:///Users/lasarux/ai/projects/compilers/cfabric/tests/test_fpga_hls.py).
+CFabric's compiler remains 100% dependency-free: FPGA synthesis, place-and-route, and simulation tools are invoked optionally by [test_fpga_synth.py](file:///Users/lasarux/ai/projects/compilers/cfabric/tests/backends/fpga/test_fpga_synth.py) and [test_fpga_hls.py](file:///Users/lasarux/ai/projects/compilers/cfabric/tests/backends/fpga/test_fpga_hls.py).
 
 ## Simulation vs. Synthesis vs. Hardware Testing
 - **Simulation (Verilator)**: `test_fpga_hls.py` compiles generated Verilog-2001 RTL with Verilator and checks cycle-accurate numerical outputs against C reference values.

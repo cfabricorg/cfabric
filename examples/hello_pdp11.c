@@ -1,12 +1,12 @@
 /* hello_pdp11.c — smallest useful PDP-11 demo.
  *
  *   cfabric --arch=pdp11 -o hello.bin examples/hello_pdp11.c
- *   tests/pdp11_run hello.bin          # in-tree runner
+ *   build/pdp11_run hello.bin          # in-tree runner
  *   simh> load 01000 hello.bin
  *   simh> run 01000
  *
  * Only the DL11 console registers are used, so the image needs no operating
- * system: it runs on real hardware, under SIMH, and in tests/pdp11_run.c.
+ * system: it runs on real hardware, under SIMH, and in tests/backends/pdp11/pdp11_run.c.
  */
 int putchar(int c);
 

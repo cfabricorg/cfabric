@@ -23,7 +23,7 @@ jobs:
 
       - name: Fuzz 200 cases
         run: |
-          python3 tests/fuzz_diff.py --cases 200 --seed "${{ matrix.seed }}" \
+          python3 tests/fuzz/fuzz_diff.py --cases 200 --seed "${{ matrix.seed }}" \
                                      --targets native,wasm,x64
 
       - name: Save failing fuzz cases
@@ -56,7 +56,7 @@ jobs:
 
       - name: Fuzz 200 cases natively on x86-64
         run: |
-          python3 tests/fuzz_diff.py --cases 200 --seed "${{ matrix.seed }}" \
+          python3 tests/fuzz/fuzz_diff.py --cases 200 --seed "${{ matrix.seed }}" \
                                      --targets native
 
       - name: Save failing fuzz cases

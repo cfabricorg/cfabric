@@ -88,12 +88,12 @@ jobs:
 
       - name: Differential suites under sanitizers
         run: |
-          python3 tests/run_tests.py
-          python3 tests/test_switch_dispatch.py
-          python3 tests/test_bulk_mem.py
-          python3 tests/test_correctness_fixes.py
-          python3 tests/test_redeclarations.py
-          python3 tests/test_boundaries.py
+          python3 tests/differential/run_tests.py
+          python3 tests/core/test_switch_dispatch.py
+          python3 tests/core/test_bulk_mem.py
+          python3 tests/core/test_correctness_fixes.py
+          python3 tests/frontends/c/test_redeclarations.py
+          python3 tests/frontends/c/test_boundaries.py
 
   # The same sanitizer coverage on Linux x86-64, where the x86-64 backend is
   # the one that actually executes natively.  The macOS job runs it under
@@ -113,12 +113,12 @@ jobs:
 
       - name: Differential suites under sanitizers
         run: |
-          python3 tests/run_tests.py
-          python3 tests/test_switch_dispatch.py
-          python3 tests/test_bulk_mem.py
-          python3 tests/test_correctness_fixes.py
-          python3 tests/test_redeclarations.py
-          python3 tests/test_boundaries.py
+          python3 tests/differential/run_tests.py
+          python3 tests/core/test_switch_dispatch.py
+          python3 tests/core/test_bulk_mem.py
+          python3 tests/core/test_correctness_fixes.py
+          python3 tests/frontends/c/test_redeclarations.py
+          python3 tests/frontends/c/test_boundaries.py
 
   # Optional-target oracles.  These are the suites that need a toolchain a
   # normal build does not: the LLVM assembler for RV64C, and QEMU for the RV64
@@ -210,12 +210,12 @@ jobs:
         run: make CC=clang check
 
       - name: Differential suite (native)
-        run: python3 tests/run_tests.py
+        run: python3 tests/differential/run_tests.py
 
       - name: Differential suite (Wasm)
         run: |
           sudo apt-get install -y --no-install-recommends nodejs
-          python3 tests/run_tests.py --wasm
+          python3 tests/differential/run_tests.py --wasm
 
       # gcc is the default toolchain on Linux and does not share clang's
       # warning set, but its binary still has to link libm for dlsym to find
@@ -250,7 +250,7 @@ jobs:
       - name: Run under qemu-riscv64
         env:
           QEMU_LD_PREFIX: /usr/riscv64-linux-gnu
-        run: python3 tests/test_rv64_linux.py
+        run: python3 tests/backends/rv64/test_rv64_linux.py
 
   # Embeddable image library (meson.build / include/cf_image.h).
   meson-embed:
@@ -288,6 +288,6 @@ jobs:
 
       - name: Run FPGA HLS, micro-language, and iCE40 synthesis suites
         run: |
-          python3 tests/test_micro_samples.py
-          python3 tests/test_fpga_hls.py
-          python3 tests/test_fpga_synth.py
+          python3 tests/frontends/micro/test_micro_samples.py
+          python3 tests/backends/fpga/test_fpga_hls.py
+          python3 tests/backends/fpga/test_fpga_synth.py

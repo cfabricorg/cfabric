@@ -679,7 +679,7 @@ repository's `v3d/alias.v` through the local module loader. It exercises
 vector arithmetic, dot and cross products, length, and normalization.
 
 ```sh
-python3 tests/test_v.py --v3d ~/prg/v3d
+python3 tests/frontends/v/test_v.py --v3d ~/prg/v3d
 ```
 
 The complete renderer also needs standard-library imports, writable
@@ -783,10 +783,10 @@ buffer to fit larger applications such as VTK Desktop.
 Run the selected upstream fixtures from a V source checkout.
 
 ```sh
-python3 tests/test_v.py --vroot /path/to/v
+python3 tests/frontends/v/test_v.py --vroot /path/to/v
 ```
 
-The test runner executes the files listed in `tests/test_v.py` directly
+The test runner executes the files listed in `tests/frontends/v/test_v.py` directly
 from `vlib/v/tests`. Running the full suite will require broader language
 and library support, module resolution, and support for the upstream test
 tools. [V test suite guide](https://github.com/vlang/v/blob/master/TESTS.md)

@@ -72,10 +72,10 @@ no LLVM knowledge required.
 | 3.6 ms to compile 31 sources vs 28.3 ms TCC / 70.4 ms Clang | `docs/performance.md` §3 |
 | Within 5–9% of Clang `-O3` (geomean, 9 kernels) | `docs/performance.md` §1–2; `make bench` |
 | RV64 within 1.18× of Clang `-O2` on instructions retired | `docs/performance.md` §4; `make bench-rv64` |
-| 32-program differential suite on host + Wasm | `tests/run_tests.py`, `--wasm` |
-| Game Boy: 13/13 CPU/timing, 12/12 sound, acid2 pixel-exact | `tests/test_gameboy.py` |
+| 32-program differential suite on host + Wasm | `tests/differential/run_tests.py`, `--wasm` |
+| Game Boy: 13/13 CPU/timing, 12/12 sound, acid2 pixel-exact | `tests/integration/gameboy/test_gameboy.py` |
 | Doom: 80/80 TUs compile, 82 link, plays | `docs/doom.md`; `make doom-progress doom-link` |
-| Parallel output is deterministic and serial-identical | `tests/test_parallel.py`; `docs/parallelism.md` |
+| Parallel output is deterministic and serial-identical | `tests/core/test_parallel.py`; `docs/parallelism.md` |
 
 ## Media inventory
 

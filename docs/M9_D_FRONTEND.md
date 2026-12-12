@@ -15,7 +15,7 @@ The D frontend (`src/micro/micro_d.c`, `.d`, `--lang d`) targets procedural, sys
 See [micro_d_example.d](file:///Users/lasarux/ai/projects/compilers/cfabric/tests/programs/micro_d_example.d).
 
 ## Verification
-Verified in `tests/test_micro_conformance.py --sim` across:
+Verified in `tests/frontends/micro/test_micro_conformance.py --sim` across:
 - `d_sum_sq` (`sum_sq(10) = 385`)
 - `d_fib` (`fib(15) = 610`)
 - `d_gcd` (`gcd(48, 18) = 6`)

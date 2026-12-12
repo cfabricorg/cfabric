@@ -3,7 +3,7 @@
  *
  * Every constant in this file was derived from (and is cross-checked against)
  * the Espressif `xtensa-esp-elf-as` assembler:
- *   tests/test_xtensa_enc.py assembles the same mnemonic and compares bytes.
+ *   tests/backends/xtensa/test_xtensa_enc.py assembles the same mnemonic and compares bytes.
  *
  * The ESP32 core is 32-bit (ILP32), little-endian, with:
  *   - 16 address registers a0..a15

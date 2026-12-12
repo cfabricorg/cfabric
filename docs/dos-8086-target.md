@@ -69,7 +69,7 @@ covers the 8 KiB stack.
 This lifts the `.COM` restriction where code, data and stack share one 64 KiB
 segment: code can use one segment and data+stack another.  With the default
 8 KiB stack, the data image may be up to ~56 KiB; the combined code + data
-can therefore exceed 64 KiB.  `tests/test_8086_dosbox.py` checks this with a
+can therefore exceed 64 KiB.  `tests/backends/8086/test_8086_dosbox.py` checks this with a
 70 KiB image (18 KiB of code, 50 KiB of globals) that the `.COM` writer
 rejects and the `.EXE` runs.
 
@@ -160,10 +160,10 @@ make test-8086
 make 8086-example
 ```
 
-`tests/test_8086_emu.py` places the `.COM` on a 1.44 MB floppy behind
-`tests/i8086_dos_boot.asm`, which loads it at `0100:0100`, installs an
+`tests/backends/8086/test_8086_emu.py` places the `.COM` on a 1.44 MB floppy behind
+`tests/backends/8086/i8086_dos_boot.asm`, which loads it at `0100:0100`, installs an
 `INT 21h` handler on COM1, and reports the program's `INT 21h AH=4Ch` status
-through QEMU's `isa-debug-exit` device. `tests/test_8086_dosbox.py` mounts a
+through QEMU's `isa-debug-exit` device. `tests/backends/8086/test_8086_dosbox.py` mounts a
 temporary directory as `C:`, checks the MZ header structurally, and runs each
 sample as both `.COM` and `.EXE`, comparing redirected output. It also builds
 a ~70 KiB `.EXE` (18 KiB of code plus 50 KiB of globals) that the `.COM`

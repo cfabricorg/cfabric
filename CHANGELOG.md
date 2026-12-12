@@ -10,8 +10,8 @@ All notable changes to CFabric are recorded here. The format follows
 - **24 Micro-Language Frontends (`src/micro/`)**: Added **Odin** (`.odin` / `--lang odin`), **D** (`.d` / `--lang d`), **Ada** (`.adb`, `.ads` / `--lang ada`), and **Mojo** (`.mojo` / `--lang mojo`), bringing the experimental micro-language family to 24 frontends.
 - **Verilog-2001 FPGA HLS & Synthesis Verification**:
   - `src/fpga/verilog.c`: Split basic blocks on `OP_MEM_LD`/`OP_MEM_ST` for multi-cycle memory ordering, handled `OP_STR_ADDR` and `OP_EXTERN_CALL`, and connected testbench memory + `data_arena` preloading.
-  - Verified **55/55** micro-conformance kernels (`tests/test_micro_conformance.py`) across native execution and Verilator simulation, **6/6** FPGA HLS kernels (`tests/test_fpga_hls.py`), and **4/4** Yosys synthesis checks (`tests/test_fpga_synth.py`).
-- **IR & Optimization Correctness Suites**: Added `tests/test_ir_invariants.py` and `tests/test_opt_correctness.py` (A/B `-O0` vs `-O2` verification across 11 optimization categories).
+  - Verified **55/55** micro-conformance kernels (`tests/frontends/micro/test_micro_conformance.py`) across native execution and Verilator simulation, **6/6** FPGA HLS kernels (`tests/backends/fpga/test_fpga_hls.py`), and **4/4** Yosys synthesis checks (`tests/backends/fpga/test_fpga_synth.py`).
+- **IR & Optimization Correctness Suites**: Added `tests/core/test_ir_invariants.py` and `tests/core/test_opt_correctness.py` (A/B `-O0` vs `-O2` verification across 11 optimization categories).
 - **Reproducible Benchmark Harness (`benchmarks/run_benchmarks.py`)**: Added per-phase compiler timing (`parse`, `ir_gen`, `opt`, `codegen`) and `benchmarks/results.json`.
 - **Release Readiness Report (`docs/M10_RELEASE_READINESS.md`)**: Published final architecture overview, supported language matrix, compiler target matrix, conformance results, FPGA validation results, and known limitations.
 
@@ -35,7 +35,7 @@ All notable changes to CFabric are recorded here. The format follows
   high-multiply and returned the wrong quotient (e.g. 2121 / 100 == 20). The
   magic width now follows the target word size (16/32/64), and the divisor is
   bounded to the target's signed range. Covered by a `div_const` case in
-  `tests/test_8086_emu.py` and `tests/test_pdp11_emu.py`.
+  `tests/backends/8086/test_8086_emu.py` and `tests/backends/pdp11/test_pdp11_emu.py`.
 
 ### Changed
 
@@ -51,7 +51,7 @@ All notable changes to CFabric are recorded here. The format follows
 
 - **Digital PDP-11 target (`--arch=pdp11`)**
   (`src/arch/bitstream_pdp11.c`, `src/arch/pdp11_enc.c`, `src/arch/bm_pdp11.c`,
-  `tests/pdp11_run.c`, `tests/test_pdp11_emu.py`, `docs/pdp11-target.md`).
+  `tests/backends/pdp11/pdp11_run.c`, `tests/backends/pdp11/test_pdp11_emu.py`, `docs/pdp11-target.md`).
   Compiles the 16-bit integer C subset to PDP-11 machine code as a flat image
   loaded at `01000`, with a 7-word startup stub and DL11 console I/O at
   `177560h`-`177566h`, so images run on hardware, under SIMH, and in the
@@ -75,7 +75,7 @@ All notable changes to CFabric are recorded here. The format follows
   VT52-class terminal in 6.6 fixed point.
 
 - **SQLite 3.55 amalgamation builds unmodified**
-  (`tests/test_sqlite.py`, `tests/sqlite/smoke.c`, `docs/sqlite.md`). The
+  (`tests/integration/sqlite/test_sqlite.py`, `tests/integration/sqlite/smoke.c`, `docs/sqlite.md`). The
   9.8 MB single-file `sqlite3.c` (276,609 lines, 3,390 macros) now compiles to
   a hosted Mach-O object on macOS ARM64 with `--grow-buffers` and two VFS
   defines, links against the system libc, and passes a differential smoke test
@@ -98,8 +98,8 @@ All notable changes to CFabric are recorded here. The format follows
   separate code and data/stack segments, a startup stub, 16-bit frames and pointers,
   and `INT 21h` console calls (`putchar`, `getchar`, `exit`). Runs in
   DOSBox/DOSBox-X/FreeDOS; tested by a real-mode QEMU boot shim
-  (`tests/test_8086_emu.py`, `make test-8086-emu`) and under DOSBox
-  (`tests/test_8086_dosbox.py`, `make test-8086-dosbox`). See
+  (`tests/backends/8086/test_8086_emu.py`, `make test-8086-emu`) and under DOSBox
+  (`tests/backends/8086/test_8086_dosbox.py`, `make test-8086-dosbox`). See
   [`docs/dos-8086-target.md`](docs/dos-8086-target.md).
 
 - **Universal static linker (`--linker=cfabric`)** (`src/link/`). CFabric can
@@ -111,14 +111,14 @@ All notable changes to CFabric are recorded here. The format follows
   Archive members are pulled lazily like `ld`, and `--defsym=NAME=VALUE` plus
   `--keep-section=NAME` cover the common linker-script needs. BeOS Lite's
   kernel links and boots entirely through CFabric this way.
-  Covered by `tests/test_linker.py`; see [`docs/linker.md`](docs/linker.md).
+  Covered by `tests/linker/test_linker.py`; see [`docs/linker.md`](docs/linker.md).
 
 - **IA-32 struct-by-value ABI** (`src/frontend/c/c_synth.c`,
   `src/arch/bitstream_x86.c`). Struct arguments now follow cdecl: the caller
   pushes the struct's bytes on the stack and the callee receives the address of
   those bytes, so CFabric and GCC/libgcc agree in both directions (previously
   CFabric passed the address as a single word, which only worked between two
-  CFabric-compiled functions). Covered by `tests/test_struct_abi.py` for all
+  CFabric-compiled functions). Covered by `tests/linker/test_struct_abi.py` for all
   four CFabric/GCC caller/callee combinations.
 
 - **x86-64 `long double` (x87 80-bit)**
@@ -134,21 +134,21 @@ All notable changes to CFabric are recorded here. The format follows
   `<float.h>` now reports the x87 `LDBL_*` limits and
   `__SIZEOF_LONG_DOUBLE__` is 16. Covered by
   `tests/programs/45_long_double.c` and the native interop test in
-  `tests/test_tooling.py`.
+  `tests/integration/test_tooling.py`.
 - **x86-64 ELF object TLS** (`src/arch/object.c`, `src/arch/bitstream_x64.c`).
   `_Thread_local` definitions now emit `.tdata`/`.tbss` sections with
   `STT_TLS` symbols, and accesses use initial-exec relocations
   (`@gottpoff` plus `%fs:0`) for both defined and imported TLS. This makes
   thread-local storage work in `-c` objects, `--exe` executables and
   `-shared`/`-fPIC` libraries, isolated per thread. Covered by
-  `test_x64_object_tls` in `tests/test_tooling.py`.
+  `test_x64_object_tls` in `tests/integration/test_tooling.py`.
 - **x86-64 JIT per-thread TLS** (`src/runtime.c`,
   `src/arch/bitstream_x64.c`). Defined `_Thread_local` globals now live in a
   private per-thread block in JIT mode (one block per compilation unit,
   allocated lazily on first access and registered with a pthread key) instead
   of the shared data arena, so threads and units no longer share thread-local
   state. Covered by the pthread isolation check in `test_x64_tls` and the
-  multi-unit check in `tests/test_libcfabric.py`.
+  multi-unit check in `tests/integration/test_libcfabric.py`.
 - **x86-64 object-IR batching** (`src/arch/bitstream_x64.c`,
   `src/ir/codegen.c`). Setting `CF_OBJECT_JOBS` now batches hosted x86-64
   object compiles: each function batch is optimized, allocated and emitted
@@ -176,7 +176,7 @@ All notable changes to CFabric are recorded here. The format follows
   arithmetic), and the default semantics are unchanged when the flag is off.
   Verified by a 1704-case boundary sweep (`INT_MIN/INT_MAX` and
   `LLONG_MIN/LLONG_MAX` pairs for add/sub/mul/div/mod/neg) and by
-  `tests/test_correctness_fixes.py`.
+  `tests/core/test_correctness_fixes.py`.
 
 - **`--timing`: static timing analysis (`src/ir/timing.c`)**. Two relaxations
   over the flat netlist between sequential boundaries report, per IP core, the
@@ -197,7 +197,7 @@ All notable changes to CFabric are recorded here. The format follows
   `CRITPATH(hot=…,top=<family>)` root-cause tag (and a `timing` JSON field) to
   hotspots whose hot path is at least `CRITPATH_MIN` units deep, so a long
   cold path is not prioritized. Covered by
-  `tests/test_timing.py` and a `timing-arm64` golden mode. The model is
+  `tests/core/test_timing.py` and a `timing-arm64` golden mode. The model is
   relative (no clock skew or gate delays), not timing signoff.
 
 - **Integer constant rematerialization (`src/ir/pnr.c`,
@@ -271,7 +271,7 @@ All notable changes to CFabric are recorded here. The format follows
   (`src/arch/bitstream_rv64.c`)**. The 16-byte loop emitted one 8-byte
   load/store pair per iteration while advancing the cursor by 16 and counting
   `size >> 4` iterations, so a block larger than 64 bytes copied only half its
-  bytes. It now emits both halves; `tests/rv64/rv64_bodies.h` gains a 128-byte
+  bytes. It now emits both halves; `tests/backends/rv64/rv64_bodies.h` gains a 128-byte
   aggregate-copy kernel (RV64 differential suite 25/25).
 
 - **`VEC_I8x16` `VADD`/`VSUB` encodings (`src/arch/bitstream_{arm64,x64}.c`)**.
@@ -351,7 +351,7 @@ All notable changes to CFabric are recorded here. The format follows
 - Punity 2D+DSP benchmark: **1.39x -> 0.77x vs Clang -O3** (10.81 vs 14.00 ms,
   faster than Clang); corpus geometric mean 0.881x (0.908x before).
   Verified with
-  `tests/run_tests.py` (native and wasm), the IR invariant and
+  `tests/differential/run_tests.py` (native and wasm), the IR invariant and
   optimisation A/B suites, and `tools/run_suites.py`.
 
 ### Added
@@ -553,7 +553,7 @@ All notable changes to CFabric are recorded here. The format follows
   Under the JIT that clobbers CFabric's own stack canary: the program printed the
   **correct** answer and the driver then aborted, while `-c` produced a perfectly
   correct object file - which is why nothing in the object path or the benchmark
-  suite ever noticed. Found by `tests/fuzz_diff.py` after it gained an `fp`
+  suite ever noticed. Found by `tests/fuzz/fuzz_diff.py` after it gained an `fp`
   family and a knob matrix (int family, seed 13, case 56). The frame is now
   derived from the actual layout (`s_local_mem_base + local_mem_bytes`, rounded,
   plus the variadic area) instead of a parallel sum, with a `CF_PNR_CHECK`
@@ -615,7 +615,7 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
-- **`test_vector_spill_path` (`tests/test_tooling.py`)**. Nothing in `tests/`,
+- **`test_vector_spill_path` (`tests/integration/test_tooling.py`)**. Nothing in `tests/`,
   `tools/` or the `Makefile` referenced `CF_NO_VEC_PIN`, so the entire 128-bit
   spill path had no automated coverage - which is how the segfault survived a
   commit that claimed the path was tested. The test compiles a vector-bearing
@@ -952,13 +952,13 @@ All notable changes to CFabric are recorded here. The format follows
   - **Register allocation (`src/pnr.c`)**: caller-saved Flip-Flop pools with topological parallel-move parameter unpacking (`bitstream_arm64.c`, `bitstream_x64.c`) keeping leaves frameless (`x1..x5`/`d3..d7` and overflow `x15..x14`/`d16..d23` on ARM64; `t3..t6`/`ft3..ft7` on RV64; `xmm4..xmm11` capped on x86-64), zero-copy ABI coalescing (`4b-abi` for `OP_RET`/`OP_ARG`/call results), `4c` cross-call callee-saved combinational allocation, and linear-scan spill-slot recycling (`spill_free_at[256]`) reducing x86-64 `raytracer` `shade()` spills from `44` to `2`.
   - **IR passes (`src/opt.c`, `src/cfabric_ir.h`, `src/c_synth.c`)**: known-bits / demanded-bits width-extension elimination (`s_val_width` + 2-pass `slot_width`), static BSS packing (`lcf_static_bss` / `.Lcf_static_bss` via `cf_layout_static_bss()` when parallel object workers are inactive), whole-TU `addr_taken` analysis (`cf_compute_global_addr_taken()`) & object/static-aware `mem_bases_disjoint()`, 4 KB (`ARCH_ARM64`) / 2 KB (`ARCH_RV64`) sliding-window global anchor hoisting in both object and JIT modes, Scalar Replacement of Aggregates (`pass_sroa()`, up to 8 int + 8 fp `FlopSlot`s), multi-round & single-callsite inlining with dead static core pruning, sibling tail-call optimization (`pass_sibling_tail_calls()`), and `pass_cfg_peephole()`.
   - **ARM64 & x86-64 lowering (`src/bitstream_arm64*.c/inc`, `src/bitstream_x64.c`)**: per-core inline FP literal pools and direct `bl` for non-weak externs in objects, `RELOC_GLOBAL_LDST` `adrp+ldr/str` folding, general logical immediates (`cf_arm64_encode_logical_imm()`), `fcmp #0.0`, `tbz`/`tbnz`/`tst` branch fusion, direct frameless `ret`, fast-path entry shrink-wrapping (`try_emit_arm64_shrink_wrap()`), sibling tail calls (`AFIX_CORE_B26` / `XFIX_CORE_REL32`), and ARM64 `cinc`, `ccmp`, and adjacent aligned `ldp`/`ldpsw`/`stp` pairing (`gb_cli.o` total instructions `-25.4%` from `12,391` to `9,240`; `adrp` `1,327` to `497`, under Clang `-O3`'s `498`).
-  - **Standalone `--parallel` executables (`src/main.c`)**: self-contained pthread `cf_run_parallel()` helper wired into `link_native()`, Linux `--exe`, and `-c` (`-lpthread`), verified in `tests/test_parallel.py`.
+  - **Standalone `--parallel` executables (`src/main.c`)**: self-contained pthread `cf_run_parallel()` helper wired into `link_native()`, Linux `--exe`, and `-c` (`-lpthread`), verified in `tests/core/test_parallel.py`.
 - **Oracle and fuzz coverage**: `make test-oracles` aggregates the Xtensa and
   RV64 encoder oracles and both bare-metal QEMU suites, treating a missing
   optional tool as a skip. A new Linux CI `oracles` job installs
   `qemu-system-misc` and LLVM, and a nightly workflow runs four 200-case fuzz
   seeds on macOS (native, x86-64 and Wasm) plus the macOS oracle and Metal
-  suites. `tests/fuzz_diff.py` now also generates structs (including by-value
+  suites. `tests/fuzz/fuzz_diff.py` now also generates structs (including by-value
   parameters/returns), bit-fields, fixed-array pointers, switch dispatch,
   block-scoped tags/typedefs/enumerators, and tentative/repeated declarations.
 - **`<float.h>` virtual header**: the C99 floating limits (`FLT_*`, `DBL_*`,
@@ -969,7 +969,7 @@ All notable changes to CFabric are recorded here. The format follows
 - **C11 `_Static_assert` / `static_assert`**: parsed at file scope, block
   scope and inside struct/union bodies, with the failing message and source
   line in the diagnostic. `<assert.h>` now defines the lower-case
-  `static_assert` macro. Covered by `tests/test_tooling.py`.
+  `static_assert` macro. Covered by `tests/integration/test_tooling.py`.
 - **Clearer language diagnostics**: a non-constant array bound now reports
   that variable-length arrays are unsupported instead of a generic
   non-constant-expression error, and Xtensa memory operations on 64-bit
@@ -1025,7 +1025,7 @@ All notable changes to CFabric are recorded here. The format follows
   `static`/non-static linkage changes, duplicate locals and parameters,
   duplicate struct/union members, and duplicate enumerators in one list.
   Legal shadowing in nested blocks and in a loop body is unchanged. New
-  `tests/test_redeclarations.py` and `tests/programs/30_declarations.c`.
+  `tests/frontends/c/test_redeclarations.py` and `tests/programs/30_declarations.c`.
 - **`<stdlib.h>` no longer declares `mkdir`**: it belongs to `<sys/stat.h>`,
   and the two declarations disagreed (`unsigned int` vs `mode_t`), so a
   translation unit including both headers failed. `<sys/stat.h>` keeps the
@@ -1100,7 +1100,7 @@ All notable changes to CFabric are recorded here. The format follows
   scan) keep the linear chain, preserving first-match-in-source-order
   semantics; identical duplicate constants drop to the earliest label. New
   suites: `tests/programs/28_switch_tree.c` (differential) and
-  `tests/test_switch_dispatch.py` (fallback semantics clang cannot compile).
+  `tests/core/test_switch_dispatch.py` (fallback semantics clang cannot compile).
 - **Universal bulk block memory** (`OP_MEM_BLOCK`): `emit_struct_copy` and
   `emit_zero_stack_bytes` now emit one block node above a 64-byte threshold on
   ARM64, x86-64 and RV64 (the op previously existed only on the ARM64 object
@@ -1113,7 +1113,7 @@ All notable changes to CFabric are recorded here. The format follows
   nodes. Copies of ≤ 64 bytes stay unrolled so load-CSE and store-to-load
   forwarding keep working. wasm, Verilog and GPU targets keep the per-element
   form. New suites: `tests/programs/29_bulk_memory.c` (differential) and
-  `tests/test_bulk_mem.py` (node-budget + code-size bounds).
+  `tests/core/test_bulk_mem.py` (node-budget + code-size bounds).
 - **Experimental** `--gpu=cuda|hip|metal` targets: emit PTX, HIP C or MSL from
   the netlist and launch it in-process via lazily `dlopen`ed vendor libraries
   (`cf_gpu_launch()`, `cf_hip_launch()`, `cf_metal_launch()`). Pure-C
@@ -1142,7 +1142,7 @@ All notable changes to CFabric are recorded here. The format follows
   Doom's 82 TUs link in 71 ms at 4 workers vs 158 ms sequentially on this host.
   Design and measurements: `docs/compile-parallelism.md`.
 - `make test-par` / `tools/run_suites.py`: run the independent test suites
-  concurrently (3-4x faster wall clock; `tests/run_tests.py --jobs N` alone took
+  concurrently (3-4x faster wall clock; `tests/differential/run_tests.py --jobs N` alone took
   the ARM64+x86-64 differential matrix from 12.4 s to 2.4 s).
 - `tools/golden.py` (`make golden`, `make golden-check`): freeze and diff
   netlist, `--stats`, Verilog and wasm output for the whole corpus, so compiler
@@ -1150,7 +1150,7 @@ All notable changes to CFabric are recorded here. The format follows
 - `bench/compile_stages.py`, `CF_OPT_TRACE` per-pass timing (alongside the
   existing `CF_LINK_TRACE`) and `tools/doom_triage.py --jobs` for compile-time
   work.
-- `tests/test_link_parallel.py`: serial/parallel output equality, repeatability,
+- `tests/linker/test_link_parallel.py`: serial/parallel output equality, repeatability,
   and the data-slice, relocation-table and broken-TU fallbacks.
 - `tools/doom_link.py` now applies the two throwaway source fixes that current
   doomgeneric HEAD needs (bitfields in `i_video.h`, a quoted system include), so

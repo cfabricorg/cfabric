@@ -19,7 +19,7 @@ The Odin frontend (`src/micro/micro_odin.c`, `.odin`, `--lang odin`) targets pro
 See [micro_odin_example.odin](file:///Users/lasarux/ai/projects/compilers/cfabric/tests/programs/micro_odin_example.odin).
 
 ## Verification
-Verified in `tests/test_micro_conformance.py --sim` across:
+Verified in `tests/frontends/micro/test_micro_conformance.py --sim` across:
 - `odin_sum_sq` (`sum_sq(10) = 385`)
 - `odin_fib` (`fib(15) = 610`)
 - `odin_gcd` (`gcd(48, 18) = 6`)

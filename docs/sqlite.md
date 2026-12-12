@@ -12,7 +12,7 @@ make test-sqlite
 ```
 
 The harness caches the zip in `build/sqlite/` (git-ignored), compiles
-`sqlite3.c` with CFabric, links `tests/sqlite/smoke.c` against it, builds the
+`sqlite3.c` with CFabric, links `tests/integration/sqlite/smoke.c` against it, builds the
 same smoke test from the same source with clang, and diffs stdout + exit code.
 Exit 77 means the download was unavailable; `make test-sqlite` reports that as
 a skip.
@@ -31,7 +31,7 @@ cd sqlite-amalgamation-3550000
   -I . -o sqlite3.o sqlite3.c
 
 # Compile and link the smoke test with the system linker.
-../../../cfabric -c --grow-buffers -I . -o smoke.o ../../../tests/sqlite/smoke.c
+../../../cfabric -c --grow-buffers -I . -o smoke.o ../../../tests/integration/sqlite/smoke.c
 cc smoke.o sqlite3.o -o smoke -lpthread -lm
 ./smoke
 
@@ -60,7 +60,7 @@ whole library is only built as a hosted object/executable.
 
 ## What is covered
 
-`tests/sqlite/smoke.c` exercises the paths that matter for a real application:
+`tests/integration/sqlite/smoke.c` exercises the paths that matter for a real application:
 
 - `sqlite3_open(":memory:")`, `sqlite3_exec`, `prepare`/`bind`/`step`/`reset`/
   `finalize`.

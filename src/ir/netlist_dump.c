@@ -7,7 +7,7 @@
  * (`CF_LINK_NETLIST=<path>`, see src/link_api.c), which is what
  * tools/netlist_graph.py needs to draw a whole linked program like Doom.
  *
- * The format is a de-facto interface (tests/test_tooling.py and the tools parse
+ * The format is a de-facto interface (tests/integration/test_tooling.py and the tools parse
  * it), so keep it byte-compatible with the original.
  * ============================================================================ */
 #include "cfabric_ir.h"

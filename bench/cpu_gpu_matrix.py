@@ -2,7 +2,7 @@
 """CPU JIT vs Apple Metal runtime matrix.
 
 For each workload the script emits MSL once, then times repeated executions of
-the same kernel on both targets through tests/unified_probe.c. Compilation and
+the same kernel on both targets through tests/backends/gpu/unified_probe.c. Compilation and
 global setup happen outside the timed loop; the GPU path uses resident device
 buffers (no per-launch copies). Results are compared as a sanity check.
 
@@ -57,7 +57,7 @@ def main():
     with tempfile.TemporaryDirectory() as td:
         exe = os.path.join(td, "probe")
         c = run(["cc", "-std=c99", "-I" + os.path.join(ROOT, "include"),
-                 os.path.join(ROOT, "tests", "unified_probe.c"),
+                 os.path.join(ROOT, "tests", "backends", "gpu", "unified_probe.c"),
                  "-L" + ROOT, "-lcfabric", "-o", exe])
         if c.returncode:
             print("FAIL: probe build", c.stderr[:300]); return 1
