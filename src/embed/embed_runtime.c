@@ -298,6 +298,7 @@ void cf_bitstream_emit_rv64(void) { target_unavailable(); }
 void cf_bitstream_emit_rv32(void) { target_unavailable(); }
 void cf_bitstream_emit_ppc32(void) { target_unavailable(); }
 void cf_bitstream_emit_mips32(void) { target_unavailable(); }
+void cf_bitstream_emit_or1k(void) { target_unavailable(); }
 void cf_bitstream_emit_xtensa(void) { target_unavailable(); }
 void cf_bitstream_emit_z80(void) { target_unavailable(); }
 void cf_bitstream_emit_6502(void) { target_unavailable(); }

@@ -60,6 +60,8 @@ CORE_SRCS := src/runtime.c src/util.c src/link_api.c src/pkgconfig/pkgconfig.c $
              src/arch/bitstream_mips32.c \
              src/arch/bm_mips32.c \
              src/arch/elf32_mips.c \
+             src/arch/bitstream_or1k.c \
+             src/arch/bm_or1k.c \
              src/arch/elf32_riscv.c \
              src/arch/bitstream_xtensa.c \
              src/arch/xtensa_enc.c \
@@ -135,7 +137,7 @@ endif
         test-xtensa-enc test-xtensa-qemu test-rv64-enc test-oracles density-report \
         test-arm32 test-arm32-enc test-arm32-thumb-enc test-arm32-qemu test-arm32-object \
         test-rv32-qemu test-rv32-object test-ppc32-qemu test-ppc32-object \
-        test-mips32-qemu test-mips32-object \
+        test-mips32-qemu test-mips32-object test-or1k-qemu \
         test-pdp11 test-pdp11-enc test-pdp11-emu test-pdp11-sav test-pdp11-simh \
         pdp11-example pdp11-mandelbrot pdp11-screenshot \
         test-windows test-sqlite test-8086 test-8086-emu test-8086-dosbox 8086-example \
@@ -367,6 +369,9 @@ test-mips32-qemu: $(TARGET)
 test-mips32-object: $(TARGET)
 	@python3 tests/test_mips32_object.py; rc=$$?; \
 	if [ $$rc -ne 0 ] && [ $$rc -ne 77 ]; then exit $$rc; fi
+
+test-or1k-qemu: $(TARGET)
+	@python3 tests/test_or1k_qemu.py
 
 test-arm32-object: $(TARGET)
 	@python3 tests/test_arm32_object.py; rc=$$?; \

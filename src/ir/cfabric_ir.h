@@ -147,6 +147,14 @@
 #define BM_MIPS32_UART       0xbf000900u
 #define BM_MIPS32_UART_LSR   0x28u          /* 16550 line-status register (regshift 3) */
 
+/* OpenRISC 1000 bare-metal layout for QEMU's `or1k-sim` machine.  RAM starts
+ * at 0; the first NS16550A console is at 0x90000000. */
+#define BM_OR1K_BASE       0x00100000u   /* 256-byte boot stub */
+#define BM_OR1K_CODE_BASE  0x00100100u   /* compiled code + literal pool */
+#define BM_OR1K_STACK_TOP  0x08000000u   /* top of the 128 MB RAM window */
+#define BM_OR1K_UART       0x90000000u
+#define BM_OR1K_UART_LSR   0x05u          /* 16550 line-status register (regshift 0) */
+
 /* Xtensa bare-metal layout for QEMU `-M sim -cpu dc232b` (the known-good test
  * vehicle).  Virtual RAM is the MMU window at 0xD0000000; the reset vector is
  * ROM at 0xFE000000.  The ELF writer places a reset stub there that jumps to
@@ -199,6 +207,7 @@
 #define ARCH_RV32         15  /* RISC-V 32-bit (RV32IMAFD): 32-bit little-endian ILP32 */
 #define ARCH_PPC32        16  /* PowerPC 32-bit (G2/440, big-endian): ILP32 */
 #define ARCH_MIPS32       17  /* MIPS32 (big-endian, O32 ABI): ILP32 */
+#define ARCH_OR1K         18  /* OpenRISC 1000 (big-endian): ILP32 */
 
 /* IA-32 instruction-set level.  i386 is the architectural baseline; i686 is
  * the P6 (Pentium Pro) level, which adds cmov, bswap and fcmov.  The level is
@@ -1156,12 +1165,12 @@ static inline bool cf_target_ilp32(void) {
     return g_cf.target_arch == ARCH_XTENSA || g_cf.target_arch == ARCH_M68K ||
            g_cf.target_arch == ARCH_X86 || g_cf.target_arch == ARCH_ARM32 ||
            g_cf.target_arch == ARCH_RV32 || g_cf.target_arch == ARCH_PPC32 ||
-           g_cf.target_arch == ARCH_MIPS32;
+           g_cf.target_arch == ARCH_MIPS32 || g_cf.target_arch == ARCH_OR1K;
 }
 /* Byte order of the target's multi-byte scalars. */
 static inline bool cf_target_big_endian(void) {
     return g_cf.target_arch == ARCH_M68K || g_cf.target_arch == ARCH_PPC32 ||
-           g_cf.target_arch == ARCH_MIPS32;
+           g_cf.target_arch == ARCH_MIPS32 || g_cf.target_arch == ARCH_OR1K;
 }
 
 /* 64-bit integers on a 32-bit target: a value is the address of an 8-byte
@@ -1171,7 +1180,7 @@ static inline bool cf_target_big_endian(void) {
 static inline bool ty_is_wide_int(CType t) {
     return (g_cf.target_arch == ARCH_X86 || g_cf.target_arch == ARCH_ARM32 ||
             g_cf.target_arch == ARCH_RV32 || g_cf.target_arch == ARCH_PPC32 ||
-            g_cf.target_arch == ARCH_MIPS32) &&
+            g_cf.target_arch == ARCH_MIPS32 || g_cf.target_arch == ARCH_OR1K) &&
            t.ptr_depth == 0 && !t.is_array &&
            (t.base == TY_I64 || t.base == TY_U64);
 }
@@ -1238,7 +1247,8 @@ static inline bool cf_bulk_mem_ok(void) {
         return false;
     return g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64 ||
            g_cf.target_arch == ARCH_RV64 || g_cf.target_arch == ARCH_ARM32 ||
-           g_cf.target_arch == ARCH_PPC32 || g_cf.target_arch == ARCH_MIPS32;
+           g_cf.target_arch == ARCH_PPC32 || g_cf.target_arch == ARCH_MIPS32 ||
+           g_cf.target_arch == ARCH_OR1K;
 }
 
 static inline bool cf_jit_preinit_scalars(void) {
@@ -1683,6 +1693,7 @@ void     cf_bitstream_emit_rv64(void);
 void     cf_bitstream_emit_rv32(void);
 void     cf_bitstream_emit_ppc32(void);
 void     cf_bitstream_emit_mips32(void);
+void     cf_bitstream_emit_or1k(void);
 /* MIPS32 fixup records, consumed by the ELF32 MIPS object writer. */
 enum CfMips32Fixup {
     CF_MIPS32_FIX_BRANCH = 0, /* intra-core beq/bne, resolved by the emitter */
@@ -1841,6 +1852,9 @@ void     cf_bm_ppc32_write_elf(const char *out_path, const uint8_t *code, uint32
 void     cf_bm_mips32_write_elf(const char *out_path, const uint8_t *code, uint32_t code_len,
                                uint32_t entry_off, uint32_t init_off, bool has_init,
                                const uint8_t *str_pool, uint32_t str_len, uint32_t data_used);
+void     cf_bm_or1k_write_elf(const char *out_path, const uint8_t *code, uint32_t code_len,
+                             uint32_t entry_off, uint32_t init_off, bool has_init,
+                             const uint8_t *str_pool, uint32_t str_len, uint32_t data_used);
 void     cf_bm_x86_write_elf(const char *out_path, const uint8_t *code, uint32_t code_len,
                              uint32_t entry_off, uint32_t init_off, bool has_init,
                              const uint8_t *str_pool, uint32_t str_len, uint32_t data_used);
