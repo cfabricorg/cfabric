@@ -14,10 +14,10 @@ Alpha, CRIS, HPPA, MicroBlaze, Nios2, SH4 and TriCore builds.
 | :--- | :--- | :--- |
 | Arm | ARM64 (AArch64), **ARM32 (AArch32)** | ARM64 mature; ARM32 experimental (see [`arm32-target.md`](arm32-target.md)) |
 | x86 | x86-64, IA-32, 8086 | mature |
-| RISC-V | RV64, **RV32** | RV64 experimental; RV32 first milestone (see [`rv32-target.md`](rv32-target.md)) |
+| RISC-V | RV64, **RV32** | RV64 experimental; RV32 experimental - bare-metal, RVC, object output (see [`rv32-target.md`](rv32-target.md)) |
 | ColdFire / m68k | 68000 | experimental |
 | Xtensa | Xtensa LX6/LX7 | experimental |
-| PowerPC | **PPC32** | first milestone (see [`ppc32-target.md`](ppc32-target.md)) |
+| PowerPC | **PPC32** | experimental - bare-metal, FP, object output, atomics (see [`ppc32-target.md`](ppc32-target.md)) |
 | MIPS | - | not started |
 | s390x | - | not started |
 | SPARC32 / SPARC64 | - | not started |
@@ -51,33 +51,49 @@ Remaining:
 ## RV32 backlog
 
 Done: spill-all integer emitter (64-bit integers via the frontend's limb
-lowering), f32/f64 with the F/D extensions, ILP32D argument staging, dense
-switch tables, bulk copies, alloca, bit intrinsics, RVC (`--density`),
-bare-metal ELF32 image for `qemu-system-riscv32 -M virt`.
+lowering), f32/f64 with the F/D extensions, ILP32D argument staging including
+FP stack arguments, dense switch tables, bulk copies, alloca, bit intrinsics,
+RVC (`--density`), ELF32 object output (`-c`), and the bare-metal ELF32 image
+for `qemu-system-riscv32 -M virt`.
 
 Remaining:
-- [x] ELF32 relocatable object output (`-c`).
 - [ ] In-tree linker target applier (external `riscv64-elf-ld` works today).
 - [ ] Atomics (A extension), inline asm, TLS.
 - [ ] Variadic floating-point arguments (the frontend gates `va_list` to the hosted 64-bit targets).
 - [ ] Single-hart only: no `cf_run_parallel` dispatcher in the boot stub.
 - [ ] Tune the emitter: a full register allocator instead of spill-all.
 
+## PPC32 backlog
+
+Done: spill-all integer emitter (64-bit integers, kept consistent with the
+target word order), classic-FPU f32/f64 with `f1`-`f8` arguments and FP
+stack arguments, CR-based comparisons, alloca, switch tables, bulk copies,
+bit intrinsics, 32-bit atomics (`lwarx`/`stwcx.`), ELF32 object output
+(`-c`) and the bare-metal big-endian image for `qemu-system-ppc -M bamboo`.
+
+Remaining:
+- [ ] In-tree linker target applier (external `ld.lld` works today).
+- [ ] 8/16-bit atomics and 64-bit atomics (the word-sized `lwarx` is the limit).
+- [ ] AltiVec / SPE SIMD, inline asm, TLS.
+- [ ] Single-hart only: no `cf_run_parallel` dispatcher in the boot stub.
+- [ ] Run the backend across the wider `tests/programs/` suite.
+- [ ] Tune the emitter: a full register allocator instead of spill-all.
+
 ## Current focus
 
-PowerPC 32 (`ppc32`, big-endian) is in progress on a `ppc32-backend` branch
-cut from `rv32-backend`: the spill-all integer emitter (including 64-bit
-integers), alloca, switch tables and the bare-metal bamboo image are done and
-differentially tested. Floating point and object output remain. RV32's
-remaining items (SMP dispatcher, in-tree linker target, register allocator)
-stay in its backlog above.
+The three 32-bit QEMU targets - ARM32, RV32 and PPC32 - are on `main` with
+their bare-metal emitters, RVC (ARM32/RV32), FP (all three), object output
+(ARM32/RV32/PPC32) and PPC32 atomics. The next architecture is MIPS32. The
+in-tree linker applier for RISC-V and PowerPC and a shared register allocator
+are the main cross-cutting follow-ups.
 
 ## Order of work
 
-1. **RISC-V 32** - in progress: the bare-metal emitter is done and verified
-   with `qemu-system-riscv32 -M virt`; object output and RVC remain.
-2. **PowerPC 32**, then **MIPS32** - exercise big-endian layout and delay
-   slots, two different kinds of ABI complexity.
+1. **RISC-V 32** - done for the first pass (bare-metal, RVC, object output);
+   the in-tree linker target remains.
+2. **PowerPC 32** - done for the first pass (bare-metal, FP, object output,
+   atomics); then **MIPS32** - exercise delay slots, a different ABI
+   complexity.
 3. **MIPS64, PPC64, SPARC32/64, s390x, OpenRISC, LoongArch64**.
 4. **AVR, SH4** and the legacy targets only when a concrete use case appears.
 
