@@ -1651,6 +1651,21 @@ uint32_t cf_link_entry_offset(void);
 int      cf_link_lookup_off(const char *name, int *is_code, uint32_t *offset);
 void     cf_bitstream_emit_rv64(void);
 void     cf_bitstream_emit_rv32(void);
+/* RV32 fixup records, consumed by the ELF32 RISC-V object writer. */
+enum CfRv32Fixup {
+    CF_RV32_FIX_BRANCH = 0,  /* intra-core B/J, resolved by the emitter */
+    CF_RV32_FIX_JMP,
+    CF_RV32_FIX_CORE_CALL,   /* JAL to a core */
+    CF_RV32_FIX_STR,        /* LUI/ADDI pair -> string pool */
+    CF_RV32_FIX_GLOB,       /* LUI/ADDI pair -> data arena */
+    CF_RV32_FIX_CORE_ADDR,  /* LUI/ADDI pair -> a core's code */
+    CF_RV32_FIX_LABEL_ADDR,
+    CF_RV32_FIX_SWITCH_ENTRY,
+    CF_RV32_FIX_EXTERN_CALL
+};
+uint32_t cf_rv32_fixup_count(void);
+void     cf_rv32_fixup_get(uint32_t index, uint32_t *off, uint32_t *kind, uint32_t *target);
+uint32_t cf_rv32_label_offset(uint32_t label);
 void     cf_bitstream_emit_x86(void);
 void     cf_bitstream_emit_xtensa(void);
 void     cf_bitstream_emit_z80(void);
@@ -1661,6 +1676,7 @@ void     cf_bitstream_emit_pdp11(void);
 void     cf_bitstream_emit_arm32(void);
 void     cf_bitstream_emit_arm32_thumb(void);
 bool     cf_elf32_arm_write(FILE *out);
+bool     cf_elf32_rv_write(FILE *out);
 /* ARM32 relocation records, consumed by the ELF32 ARM object writer. */
 enum CfArm32Fixup {
     CF_ARM32_FIX_BRANCH = 0, /* intra-core B/Bcc, resolved by the emitter */

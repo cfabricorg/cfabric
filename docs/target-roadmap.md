@@ -56,7 +56,8 @@ switch tables, bulk copies, alloca, bit intrinsics, RVC (`--density`),
 bare-metal ELF32 image for `qemu-system-riscv32 -M virt`.
 
 Remaining:
-- [ ] ELF32 relocatable object output and linking (`-c`, `--link`).
+- [x] ELF32 relocatable object output (`-c`).
+- [ ] In-tree linker target applier (external `riscv64-elf-ld` works today).
 - [ ] Atomics (A extension), inline asm, TLS.
 - [ ] Variadic floating-point arguments beyond `fa0`-`fa7`, FP stack arguments.
 - [ ] Single-hart only: no `cf_run_parallel` dispatcher in the boot stub.

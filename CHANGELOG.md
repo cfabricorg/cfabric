@@ -62,8 +62,11 @@ All notable changes to CFabric are recorded here. The format follows
   bit intrinsics and f32/f64 arithmetic/conversions/comparisons is executed
   under `qemu-system-riscv32` and compared byte-for-byte with the host
   compiler's output; `--density` adds RVC compressed instructions (-12.5% on
-  the probe). Object output, atomics and the in-process JIT are not
-  implemented yet.
+  the probe). `-c` emits an ELF32 `EM_RISCV` relocatable object
+  (`src/arch/elf32_riscv.c`) with RELA relocations (`R_RISCV_HI20`/`LO12_I`,
+  `R_RISCV_JAL`, `R_RISCV_32`); a probe object is linked with
+  `riscv64-elf-ld` against a startup stub and run under QEMU. Atomics and the
+  in-process JIT are not implemented yet.
 
 - **ARM 32-bit target (`--arch=arm32`)**
   (`src/arch/bitstream_arm32.c`, `src/arch/arm32_enc.c`, `src/arch/bm_arm32.c`,

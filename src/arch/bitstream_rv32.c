@@ -43,14 +43,15 @@
 #define RV_FA0 10u
 
 enum Rv32FixKind {
-    RFIX_BRANCH = 0,  /* B-type conditional branch, target is a label id */
-    RFIX_JMP,        /* J-type unconditional jump, target is a label id */
-    RFIX_CORE_CALL,  /* JAL ra to a core */
-    RFIX_STR,        /* AUIPC+ADDI -> string pool */
-    RFIX_GLOB,       /* AUIPC+ADDI -> data arena */
-    RFIX_CORE_ADDR,  /* AUIPC+ADDI -> a core's code */
-    RFIX_LABEL_ADDR, /* AUIPC+ADDI -> a code label (per core) */
-    RFIX_SWITCH_ENTRY /* jump-table word: label - auipc address */
+    RFIX_BRANCH = CF_RV32_FIX_BRANCH,  /* B-type conditional branch, target is a label id */
+    RFIX_JMP = CF_RV32_FIX_JMP,        /* J-type unconditional jump, target is a label id */
+    RFIX_CORE_CALL = CF_RV32_FIX_CORE_CALL,  /* JAL ra to a core */
+    RFIX_STR = CF_RV32_FIX_STR,        /* LUI+ADDI -> string pool */
+    RFIX_GLOB = CF_RV32_FIX_GLOB,      /* LUI+ADDI -> data arena */
+    RFIX_CORE_ADDR = CF_RV32_FIX_CORE_ADDR,  /* LUI+ADDI -> a core's code */
+    RFIX_LABEL_ADDR = CF_RV32_FIX_LABEL_ADDR, /* LUI+ADDI -> a code label (per core) */
+    RFIX_SWITCH_ENTRY = CF_RV32_FIX_SWITCH_ENTRY, /* jump-table word: label - pair address */
+    RFIX_EXTERN_CALL = CF_RV32_FIX_EXTERN_CALL    /* JAL ra to an extern symbol (object mode) */
 };
 
 typedef struct {
@@ -91,6 +92,10 @@ static void emit32(uint32_t insn) {
  * shift amounts 1..31).  Control flow stays 32-bit so fixup patching never
  * has to know an instruction's width. */
 static inline bool dens(void) { return (g_cf.cli_flags & CLI_DENSITY) != 0; }
+
+/* -c: the linker owns section placement, so cross-section references become
+ * relocations instead of PC-relative deltas. */
+static bool obj_mode(void) { return (g_cf.cli_flags & CLI_HOSTED_OBJ) != 0; }
 
 static void emit16(uint16_t insn) {
     if (s_off + 2u > s_cap) cf_die(0, "RV32 JIT buffer overflow");
@@ -362,6 +367,12 @@ static void add_fixup_extra(uint8_t kind, uint32_t off, uint32_t target, uint32_
  * patched to a PC-relative delta (position independent within the image). */
 static void emit_pc_addr(uint8_t kind, uint32_t target, uint32_t rd) {
     add_fixup(kind, s_off, target);
+    if (obj_mode()) {
+        /* lui rd, %hi(sym) ; addi rd, rd, %lo(sym) - relocated by the linker. */
+        rv_lui(rd, 0);
+        rv_addi(rd, rd, 0);
+        return;
+    }
     rv_auipc(rd, 0);
     rv_addi(rd, rd, 0);
 }
@@ -1288,6 +1299,13 @@ static void emit_core(IPCore *core) {
         case OP_EXTERN_CALL: {
             const char *fn = g_cf.externs[n->imm].name;
             uint32_t arg_stk = flush_args();
+            if (obj_mode()) {
+                add_fixup(RFIX_EXTERN_CALL, s_off, (uint32_t)n->imm);
+                rv_jal(RV_RA, 0);
+                if (arg_stk > 0u) add_imm32(RV_SP, RV_SP, (int32_t)arg_stk, RV_T0);
+                store_call_result(core, n, dst);
+                break;
+            }
             if (strcmp(fn, "putchar") == 0) {
                 /* NS16550A UART on QEMU's RISC-V virt machine. */
                 li32(RV_T0, 0x10000000u);
@@ -1448,6 +1466,7 @@ void cf_bitstream_emit_rv32(void) {
         Rv32Fixup f = s_fix[fi];
         if (f.kind == RFIX_BRANCH || f.kind == RFIX_JMP ||
             f.kind == RFIX_LABEL_ADDR || f.kind == RFIX_SWITCH_ENTRY) continue;
+        if (obj_mode()) continue; /* the linker owns these relocations */
         if (f.kind == RFIX_CORE_CALL) {
             uint32_t target = g_cf.cores[f.target].jit_offset;
             int32_t disp = (int32_t)target - (int32_t)f.off;
@@ -1463,4 +1482,18 @@ void cf_bitstream_emit_rv32(void) {
             patch_pcrel(f.off, target);
         }
     }
+}
+
+/* ---- Relocation records for the ELF32 RISC-V object writer ---------------- */
+uint32_t cf_rv32_fixup_count(void) { return s_fix_cnt; }
+
+void cf_rv32_fixup_get(uint32_t index, uint32_t *off, uint32_t *kind, uint32_t *target) {
+    if (index >= s_fix_cnt) return;
+    *off = s_fix[index].off;
+    *kind = s_fix[index].kind;
+    *target = s_fix[index].target;
+}
+
+uint32_t cf_rv32_label_offset(uint32_t label) {
+    return label < MAX_LABELS ? s_all_lbl[label] : 0u;
 }

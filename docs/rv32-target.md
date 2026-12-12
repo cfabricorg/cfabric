@@ -64,9 +64,18 @@ lines), in both the default and `--density` modes. The probe covers the integer 
 tables, bulk struct copies, `__builtin_alloca`, `popcount`/`clz`/`ctz`, and
 f32/f64 arithmetic, conversions and comparisons.
 
+## Object output
+
+`-c` writes an ELF32 `EM_RISCV` relocatable object (`src/arch/elf32_riscv.c`)
+with RELA relocations - `R_RISCV_HI20`/`R_RISCV_LO12_I` for address pairs,
+`R_RISCV_JAL` for calls and `R_RISCV_32` for data - and one `.text.<name>`
+section per function for `--gc-sections`. `tests/test_rv32_object.py` links it
+with `riscv64-elf-ld` against a startup stub and runs the image under QEMU.
+
 ## Not implemented yet
 
-- ELF32 relocatable object output and linking (`-c`, `--link`).
+- The in-tree linker has no RISC-V target applier, so object linking goes
+  through an external linker (`--link` is not available for RV32).
 - In-process execution: there is no RV32 JIT path; the target is
   bare-metal/cross only.
 - Atomics, inline asm, TLS, SIMD, variadic floating-point arguments beyond
