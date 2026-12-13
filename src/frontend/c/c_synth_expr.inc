@@ -1419,6 +1419,7 @@ static ExprVal synth_postfix_tail(LVal *out_lv, LVal lv, ExprVal ev, bool for_as
             ExprVal idx_ev = synth_expr();
             expect_tok(TOK_RBRACK, "']'");
             uint16_t idx_w = (idx_ev.type.ptr_depth == 0 && !idx_ev.type.is_array &&
+                              !ty_is_wide_int(idx_ev.type) &&
                               (idx_ev.type.base == TY_I32 || idx_ev.type.base == TY_I64))
                              ? idx_ev.wire
                              : coerce_wire(idx_ev.wire, idx_ev.type, word_int_type(true));

@@ -82,7 +82,8 @@ After `push {r4, lr}` and `mov r4, sp`:
   backend follows AAPCS32 for wide arguments (an even-aligned `r0:r1`/`r2:r3`
   pair, else an 8-byte-aligned stack slot) and returns them in `r0:r1`; a wide
   call result is written into the destination object and its address becomes
-  the call wire's value.
+  the call wire's value. A subscript whose index is a 64-bit integer uses the
+  index's low word (the address is only the pair's location).
 - **Branches:** `B`/`Bcc` with a 24-bit signed offset (±32 MB), patched after
   each core is emitted.
 - **Calls:** `BL` for direct calls, `BLX` for indirect calls, with argument
