@@ -12,6 +12,12 @@ static void push_tok(FabTok **toks, uint32_t *cnt, uint32_t *cap, FabTok t) {
     (*toks)[(*cnt)++] = t;
 }
 
+static FabTokKind paired_operator(char next, char suffix, FabTokKind single, FabTokKind pair, uint32_t *len) {
+    if (next != suffix) return single;
+    *len = 2;
+    return pair;
+}
+
 void fab_lex(const char *src, FabTok **out_toks, uint32_t *out_count) {
     FabTok *toks = NULL;
     uint32_t cnt = 0, cap = 0;
@@ -120,67 +126,50 @@ void fab_lex(const char *src, FabTok **out_toks, uint32_t *out_count) {
             continue;
         }
 
-        if (p[0] == '?' && p[1] == '?') {
-            push_tok(&toks, &cnt, &cap, (FabTok){FAB_QMARKQMARK, line, p, 2, 0, 0}); p += 2; continue;
-        }
-        if (p[0] == '.' && p[1] == '.' && p[2] == '.') {
-            push_tok(&toks, &cnt, &cap, (FabTok){FAB_ELLIPSIS, line, p, 3, 0, 0}); p += 3; continue;
-        }
-        if (p[0] == '.' && p[1] == '.' && p[2] == '=') {
-            push_tok(&toks, &cnt, &cap, (FabTok){FAB_DOTDOTEQ, line, p, 3, 0, 0}); p += 3; continue;
-        }
-        if (p[0] == '.' && p[1] == '.') {
-            push_tok(&toks, &cnt, &cap, (FabTok){FAB_DOTDOT, line, p, 2, 0, 0}); p += 2; continue;
-        }
-        if (p[0] == '-' && p[1] == '>') {
-            push_tok(&toks, &cnt, &cap, (FabTok){FAB_ARROW, line, p, 2, 0, 0}); p += 2; continue;
-        }
-        if (p[0] == ':' && p[1] == '=') {
-            push_tok(&toks, &cnt, &cap, (FabTok){FAB_COLONEQ, line, p, 2, 0, 0}); p += 2; continue;
-        }
-        if (p[0] == '=' && p[1] == '=') {
-            push_tok(&toks, &cnt, &cap, (FabTok){FAB_EQEQ, line, p, 2, 0, 0}); p += 2; continue;
-        }
-        if (p[0] == '!' && p[1] == '=') {
-            push_tok(&toks, &cnt, &cap, (FabTok){FAB_NEQ, line, p, 2, 0, 0}); p += 2; continue;
-        }
-        if (p[0] == '<' && p[1] == '=') {
-            push_tok(&toks, &cnt, &cap, (FabTok){FAB_LE, line, p, 2, 0, 0}); p += 2; continue;
-        }
-        if (p[0] == '+' && p[1] == '+') { push_tok(&toks, &cnt, &cap, (FabTok){FAB_PLUSPLUS, line, p, 2, 0, 0}); p += 2; continue; }
-        if (p[0] == '+' && p[1] == '=') { push_tok(&toks, &cnt, &cap, (FabTok){FAB_PLUSEQ, line, p, 2, 0, 0}); p += 2; continue; }
-        if (p[0] == '-' && p[1] == '-') { push_tok(&toks, &cnt, &cap, (FabTok){FAB_MINUSMINUS, line, p, 2, 0, 0}); p += 2; continue; }
-        if (p[0] == '-' && p[1] == '=') { push_tok(&toks, &cnt, &cap, (FabTok){FAB_MINUSEQ, line, p, 2, 0, 0}); p += 2; continue; }
-        if (p[0] == '*' && p[1] == '=') { push_tok(&toks, &cnt, &cap, (FabTok){FAB_STAREQ, line, p, 2, 0, 0}); p += 2; continue; }
-        if (p[0] == '/' && p[1] == '=') { push_tok(&toks, &cnt, &cap, (FabTok){FAB_SLASHEQ, line, p, 2, 0, 0}); p += 2; continue; }
-        if (p[0] == '>' && p[1] == '=') {
-            push_tok(&toks, &cnt, &cap, (FabTok){FAB_GE, line, p, 2, 0, 0}); p += 2; continue;
-        }
-
-        FabTokKind k = FAB_EOF;
+        FabTokKind k;
+        uint32_t len = 1;
         switch (*p) {
         case '(': k = FAB_LPAREN; paren_depth++; break;
         case ')': k = FAB_RPAREN; if (paren_depth > 0) paren_depth--; break;
         case '[': k = FAB_LBRACK; paren_depth++; break;
         case ']': k = FAB_RBRACK; if (paren_depth > 0) paren_depth--; break;
         case ',': k = FAB_COMMA; break;
-        case ':': k = FAB_COLON; break;
         case '|': k = FAB_PIPE; break;
-        case '+': k = FAB_PLUS; break;
-        case '-': k = FAB_MINUS; break;
-        case '*': k = FAB_STAR; break;
-        case '/': k = FAB_SLASH; break;
         case '%': k = FAB_PERCENT; break;
-        case '=': k = FAB_EQ; break;
-        case '<': k = FAB_LT; break;
-        case '>': k = FAB_GT; break;
-        case '!': k = FAB_BANG; break;
-        case '.': k = FAB_DOT; break;
-        case '?': k = FAB_QMARK; break;
+        case ':': k = paired_operator(p[1], '=', FAB_COLON, FAB_COLONEQ, &len); break;
+        case '*': k = paired_operator(p[1], '=', FAB_STAR, FAB_STAREQ, &len); break;
+        case '/': k = paired_operator(p[1], '=', FAB_SLASH, FAB_SLASHEQ, &len); break;
+        case '=': k = paired_operator(p[1], '=', FAB_EQ, FAB_EQEQ, &len); break;
+        case '<': k = paired_operator(p[1], '=', FAB_LT, FAB_LE, &len); break;
+        case '>': k = paired_operator(p[1], '=', FAB_GT, FAB_GE, &len); break;
+        case '!': k = paired_operator(p[1], '=', FAB_BANG, FAB_NEQ, &len); break;
+        case '?': k = paired_operator(p[1], '?', FAB_QMARK, FAB_QMARKQMARK, &len); break;
+        case '+':
+            if (p[1] == '+') { k = FAB_PLUSPLUS; len = 2; }
+            else k = paired_operator(p[1], '=', FAB_PLUS, FAB_PLUSEQ, &len);
+            break;
+        case '-':
+            switch (p[1]) {
+            case '-': k = FAB_MINUSMINUS; len = 2; break;
+            case '=': k = FAB_MINUSEQ; len = 2; break;
+            case '>': k = FAB_ARROW; len = 2; break;
+            default: k = FAB_MINUS; break;
+            }
+            break;
+        case '.':
+            k = FAB_DOT;
+            if (p[1] == '.') {
+                switch (p[2]) {
+                case '.': k = FAB_ELLIPSIS; len = 3; break;
+                case '=': k = FAB_DOTDOTEQ; len = 3; break;
+                default: k = FAB_DOTDOT; len = 2; break;
+                }
+            }
+            break;
         default: cf_die((int)line, "fab: unexpected character '%c'", *p);
         }
-        push_tok(&toks, &cnt, &cap, (FabTok){k, line, p, 1, 0, 0});
-        p++;
+        push_tok(&toks, &cnt, &cap, (FabTok){k, line, p, len, 0, 0});
+        p += len;
     }
 
     while (indent_sp > 0) {
