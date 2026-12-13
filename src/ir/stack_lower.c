@@ -572,10 +572,11 @@ static bool st_is_value_op(uint8_t op) {
     case OP_ITOF: case OP_UTOF: case OP_FTOI: case OP_FTOU:
     case OP_F32_TO_F64: case OP_F64_TO_F32:
     case OP_FFLOP_RD:
-    case OP_GLOB_ADDR: case OP_STR_ADDR: case OP_STACK_ADDR:
+    case OP_GLOB_ADDR: case OP_STR_ADDR: case OP_STACK_ADDR: case OP_CORE_ADDR:
     case OP_MEM_LD:
     case OP_CORE_CALL:   /* not fusable, but its result needs a local */
     case OP_EXTERN_CALL:
+    case OP_CALL_IND:
         return true;
     default:
         return false;
@@ -600,7 +601,7 @@ static bool st_op_fusable(uint8_t op) {
     case OP_UXTB: case OP_UXTH: case OP_UXTW:
     case OP_DSP_MADD: case OP_DSP_MSUB: case OP_DSP_ADD_SHL: case OP_DSP_ADD_ASR:
     case OP_SMULH: case OP_MULHI32:
-    case OP_GLOB_ADDR: case OP_STR_ADDR: case OP_STACK_ADDR:
+    case OP_GLOB_ADDR: case OP_STR_ADDR: case OP_STACK_ADDR: case OP_CORE_ADDR:
     case OP_FFLOP_RD:
         return true;
     default:
@@ -758,6 +759,18 @@ static void st_analyze(Lower *L) {
      * value read by a fused chain is live until that ancestor's position. */
     for (uint32_t i = end; i-- > start; ) {
         uint32_t idx = i - start;
+        if (g_cf.nodes[i].op == OP_ARG) {
+            /* An argument is read by the *call*, not by the ARG node: keep the
+             * value's temp alive until the call evaluates its arguments. */
+            uint32_t c = i + 1;
+            while (c < end && g_cf.nodes[c].op != OP_CORE_CALL &&
+                   g_cf.nodes[c].op != OP_EXTERN_CALL &&
+                   g_cf.nodes[c].op != OP_CALL_IND &&
+                   g_cf.nodes[c].op != OP_CORE_TAIL)
+                c++;
+            s_root[idx] = c < end ? c : i;
+            continue;
+        }
         if (s_mat[idx] || !st_is_value_op(g_cf.nodes[i].op)) s_root[idx] = i;
         else s_root[idx] = s_root[s_user[idx] - start];
     }
@@ -1106,6 +1119,10 @@ static void st_emit_value_op(Lower *L, uint32_t i) {
         st_push(L, ST_FRAME_ADDR, ST_TYPE_I64, 0, (uint32_t)n->imm);
         return;
 
+    case OP_CORE_ADDR:
+        st_const_i64(L, n->imm);
+        return;
+
     case OP_STR_ADDR:
         st_const_i64(L, (int64_t)st_string_base() + n->imm);
         return;
@@ -1201,6 +1218,18 @@ static void st_assign_locals(Lower *L) {
         L->p->frame_bytes = L->core->local_mem_bytes;
         if (!L->p->frame_bytes) L->p->frame_bytes = 64;
         s_uses_frame = true;
+    }
+
+    /* Indirect calls need a scratch cell for the callee, one per argument and
+     * one for the result; the emitter stages them there before the switch. */
+    uint32_t max_ind_args = 0;
+    for (uint32_t i = L->start_node; i < L->end_node; i++)
+        if (g_cf.nodes[i].op == OP_CALL_IND && g_cf.nodes[i].aux > max_ind_args)
+            max_ind_args = g_cf.nodes[i].aux;
+    if (max_ind_args) {
+        L->p->ind_scratch = (int32_t)max_locals;
+        L->p->ind_slots = 2u * (max_ind_args + 2u);
+        max_locals += L->p->ind_slots;
     }
 
     if (max_locals > ST_MAX_LOCALS) {
@@ -1711,6 +1740,35 @@ static void st_lower_node(Lower *L, uint32_t i) {
             st_store_value(L, i, st_wire_type(n));
         for (uint32_t a = 0; a < ST_ARG_MAX; a++) L->arg_wire[a] = 0;
         L->nargs = 0;
+        return;
+    }
+
+    case OP_CALL_IND: {
+        uint32_t nargs = n->aux;
+        for (uint32_t a = 0; a < nargs; a++) {
+            if (!L->arg_wire[a]) {
+                if (!L->failed) {
+                    snprintf(L->err, L->errlen,
+                             "core '%s': indirect call argument %u is missing",
+                             L->core->name, a);
+                    L->failed = true;
+                }
+                return;
+            }
+            st_operand(L, L->arg_wire[a], 0);
+            st_to_bits(L, L->arg_type[a]);
+            L->arg_wire[a] = 0;
+        }
+        L->nargs = 0;
+        /* The callee id is evaluated last and sits below the arguments. */
+        st_operand(L, n->in0, ST_TYPE_I64);
+        st_push(L, ST_CALL_IND, ST_TYPE_I64, 0, nargs);
+        if (s_mat[i - L->start_node]) {
+            st_from_bits(L, st_wire_type(n));
+            st_store_value(L, i, st_wire_type(n));
+        } else {
+            st_push(L, ST_POP, ST_TYPE_I64, 0, 0);   /* void indirect call */
+        }
         return;
     }
 

@@ -312,6 +312,15 @@ static bool v_linear(V *v) {
             v_push(v, ST_TYPE_I64, i);
             break;
 
+        case ST_CALL_IND: {
+            /* args first (deepest), then the callee id */
+            for (uint32_t k = 0; k < in->b; k++)
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "indirect call argument");
+            v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "indirect callee");
+            v_push(v, ST_TYPE_I64, i);
+            break;
+        }
+
         case ST_ARR_ST: {
             uint8_t val = v_pop(v, i);
             uint8_t want = in->b == MEM_F32 ? ST_TYPE_F32 :
@@ -510,7 +519,20 @@ static bool v_frames(V *v) {
         init[p->frame_local] = ST_TYPE_I64;
         init[p->frame_local + 1] = ST_TYPE_VOID;
     }
+    if (p->ind_scratch >= 0) {
+        for (uint32_t k = 0; k < p->ind_slots && (uint32_t)p->ind_scratch + k < nloc; k += 2) {
+            init[p->ind_scratch + k] = ST_TYPE_I64;
+            if ((uint32_t)p->ind_scratch + k + 1 < nloc)
+                init[p->ind_scratch + k + 1] = ST_TYPE_VOID;
+        }
+    }
 
+    if (getenv("CF_ST_TRACE")) {
+        fprintf(stderr, "  [frames] nloc=%u ind=%d/%u init:", nloc, p->ind_scratch,
+                p->ind_slots);
+        for (uint32_t k = 0; k < nloc; k++) fprintf(stderr, " %u", init[k]);
+        fprintf(stderr, "\n");
+    }
     uint32_t qhead = 0, qtail = 0;
     memcpy(blocks[0].in, init, nloc);
     blocks[0].reached = true;
@@ -548,7 +570,8 @@ static bool v_frames(V *v) {
 
             /* A depth-0 point is a legal split point and the state an internal
              * branch target starts from.  Labels have their own frame. */
-            if ((s_depth[i] == 0 || in->op == ST_CMP || in->op == ST_FCMP) &&
+            if ((s_depth[i] == 0 || in->op == ST_CMP || in->op == ST_FCMP ||
+                 in->op == ST_CALL_IND) &&
                 in->op != ST_LABEL) {
                 uint16_t id = v_frame_static(p, cur, nloc);
                 if (id == ST_NO_FRAME) { v_fail(v, i, "too many distinct stack map frames"); break; }

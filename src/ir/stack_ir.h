@@ -103,6 +103,7 @@ enum StOp {
     ST_ARR_LD,     /* b = MemKind; pops i32 index and the reference, pushes value */
     ST_ARR_ST,     /* b = MemKind; pops value, i32 index and the reference */
     ST_FRAME_ADDR, /* b = byte offset into this activation's heap frame */
+    ST_CALL_IND,   /* b = argument count; the callee id is below the arguments */
     ST_INVOKE      /* a = StLib id; pops per helper, pushes nothing */
 };
 
@@ -207,6 +208,11 @@ typedef struct {
     uint32_t frame_count;
     uint32_t frame_cap;
 
+    /* Scratch slots for indirect calls: fn, its arguments, and the result,
+     * one 2-slot cell each, reserved above the IR locals. */
+    int32_t  ind_scratch;
+    uint32_t ind_slots;
+
     /* Stack frame for address-taken locals: a heap region allocated by the
      * emitted prologue and released before every return.  `frame_local` is the
      * JVM local holding its base (or -1 when the core needs no frame). */
@@ -276,6 +282,8 @@ static inline void st_reset(StProgram *p) {
     p->label_count = 0;
     p->frame_local = -1;
     p->frame_bytes = 0;
+    p->ind_scratch = -1;
+    p->ind_slots = 0;
     p->verified = false;
     memset(p->label_slot, -1, sizeof(p->label_slot));
     memset(p->label_seen, 0, sizeof(p->label_seen));

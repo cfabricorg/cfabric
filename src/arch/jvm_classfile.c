@@ -1270,6 +1270,88 @@ static bool emit_dispatcher(Emit *e, const StProgram *p, const IPCore *core,
     return e->ok;
 }
 
+/* Indirect call: stage the callee id, the arguments and the result in the
+ * core's scratch slots, then tableswitch over the core ids.  The stack is empty
+ * at every case target, so the frame is the call site's local state. */
+static void emit_call_ind(Emit *e, const StProgram *p, uint32_t i, uint16_t base) {
+    const StIns *in = &p->ins[i];
+    uint32_t nargs = in->b;
+    if (p->ind_scratch < 0 || 2u * (nargs + 2u) > p->ind_slots) {
+        e_fail(e, "indirect call without scratch slots");
+        return;
+    }
+    uint32_t sc = (uint32_t)p->ind_scratch + base;
+    uint32_t res = sc + 2u * (1u + nargs);
+
+    /* Stack is [a0 .. aN-1, callee]. */
+    c_local_raw(e, ST_TYPE_I64, sc, true);
+    for (uint32_t k = nargs; k-- > 0;)
+        c_local_raw(e, ST_TYPE_I64, sc + 2u + 2u * k, true);
+
+    if (p->frame_at[i] == ST_NO_FRAME) { e_fail(e, "no stack map frame for an indirect call"); return; }
+    const uint8_t *ftypes = p->frames[p->frame_at[i]].types;
+
+    c_local_raw(e, ST_TYPE_I64, sc, false);
+    c1(e, J_OP_L2I);
+    uint32_t tab = (uint32_t)e->code.len;
+    c1(e, 0xAA);
+    while ((e->code.len & 3u) != 0) buf_u1(&e->code, 0);
+    uint32_t def_pos = (uint32_t)e->code.len;
+    buf_u4(&e->code, 0);
+    buf_u4(&e->code, 0);                             /* low */
+    buf_u4(&e->code, g_cf.core_count ? g_cf.core_count - 1 : 0);
+    uint32_t off_pos = (uint32_t)e->code.len;
+    for (uint32_t k = 0; k < g_cf.core_count; k++) buf_u4(&e->code, 0);
+
+    uint32_t *case_off = malloc((g_cf.core_count ? g_cf.core_count : 1) * sizeof(uint32_t));
+    uint32_t *back_pos = malloc((g_cf.core_count ? g_cf.core_count : 1) * sizeof(uint32_t));
+    if (!case_off || !back_pos) {
+        free(case_off); free(back_pos);
+        e_fail(e, "out of memory emitting an indirect call");
+        return;
+    }
+    for (uint32_t k = 0; k < g_cf.core_count; k++) {
+        case_off[k] = UINT32_MAX;
+        back_pos[k] = UINT32_MAX;
+    }
+
+    for (uint32_t k = 0; k < g_cf.core_count && e->ok; k++) {
+        const IPCore *core = &g_cf.cores[k];
+        if (!e->core_method[k] || core->num_params != nargs) continue;
+        case_off[k] = (uint32_t)e->code.len;
+        e_frame_push(e, case_off[k], ftypes, p->max_locals, base, 0);
+        for (uint32_t a = 0; a < nargs; a++)
+            c_local_raw(e, ST_TYPE_I64, sc + 2u + 2u * a, false);
+        c_invokestatic(e, e->core_method[k]);
+        if (cf_core_returns_void(k)) {
+            c1(e, J_OP_LCONST_0);
+        }
+        c_local_raw(e, ST_TYPE_I64, res, true);
+        back_pos[k] = (uint32_t)e->code.len + 1;
+        c1(e, J_OP_GOTO_W);
+        buf_u4(&e->code, 0);
+    }
+
+    uint32_t def_off = (uint32_t)e->code.len;
+    e_frame_push(e, def_off, ftypes, p->max_locals, base, 0);
+    c1(e, J_OP_LCONST_0);
+    c_local_raw(e, ST_TYPE_I64, res, true);
+
+    uint32_t end = (uint32_t)e->code.len;
+    e_frame_push(e, end, ftypes, p->max_locals, base, 0);
+    c_local_raw(e, ST_TYPE_I64, res, false);
+
+    patch_u4(&e->code, def_pos, def_off - tab);
+    for (uint32_t k = 0; k < g_cf.core_count; k++) {
+        uint32_t target = case_off[k] != UINT32_MAX ? case_off[k] : def_off;
+        patch_u4(&e->code, off_pos + 4u * k, target - tab);
+        if (back_pos[k] != UINT32_MAX)
+            patch_u4(&e->code, back_pos[k], end - (back_pos[k] - 1));
+    }
+    free(case_off);
+    free(back_pos);
+}
+
 /* Emit one instruction with the monolithic or the split semantics. */
 static void emit_one(Emit *e, const StProgram *p, uint32_t i, const Split *sp) {
     const StIns *in = &p->ins[i];
@@ -1419,6 +1501,10 @@ static void emit_one(Emit *e, const StProgram *p, uint32_t i, const Split *sp) {
         }
         c1(e, J_OP_RETURN);
         break;
+    case ST_CALL_IND:
+        emit_call_ind(e, p, i, sp ? SPLIT_LOCAL_BASE : 0);
+        break;
+
     case ST_FRAME_ADDR:
         if (p->frame_local < 0) { e_fail(e, "frame address in a core without a frame"); break; }
         c_local(e, ST_TYPE_I64, (uint32_t)p->frame_local, false);
@@ -1718,9 +1804,10 @@ static bool emit_core(Emit *e, const IPCore *core, uint16_t name_idx, uint16_t d
         return false;
     }
     if (getenv("CF_JVM_TRACE")) {
-        fprintf(stderr, "[jvm] core %s params=%u slots=%u wires=%u ins=%u\n",
+        fprintf(stderr, "[jvm] core %s params=%u slots=%u wires=%u ins=%u maxl=%u ind=%d/%u fr=%d\n",
                 core->name, core->num_params, core->num_locals,
-                core->end_node - core->start_node, p->count);
+                core->end_node - core->start_node, p->count,
+                p->max_locals, p->ind_scratch, p->ind_slots, p->frame_local);
         for (uint32_t k = 0; k < p->count && k < 90; k++)
             fprintf(stderr, "  ins %u op=%u type=%u a=%u b=%u%s%lld\n", k,
                     p->ins[k].op, p->ins[k].type, p->ins[k].a, p->ins[k].b,
@@ -1753,6 +1840,14 @@ static bool emit_core(Emit *e, const IPCore *core, uint16_t name_idx, uint16_t d
         c_invokestatic(e, e_helper(e, H_STACK_ALLOC));
         c_local(e, ST_TYPE_I64, (uint32_t)p->frame_local, true);
     }
+    /* The indirect-call scratch slots are "always long" in every frame, so
+     * give them a value on the entry path too. */
+    if (p->ind_scratch >= 0) {
+        for (uint32_t k = 0; k + 1 < p->ind_slots; k += 2) {
+            c1(e, J_OP_LCONST_0);
+            c_local(e, ST_TYPE_I64, (uint32_t)p->ind_scratch + k, true);
+        }
+    }
     for (uint32_t i = 0; i < p->count && e->ok; i++) {
         off[i] = (uint32_t)e->code.len;
         emit_one(e, p, i, NULL);
@@ -1772,7 +1867,8 @@ static bool emit_core(Emit *e, const IPCore *core, uint16_t name_idx, uint16_t d
         if (p->frame_local >= 0) budget = 65535;
     }
 
-    uint32_t max_stack = (uint32_t)p->max_stack + p->fuse_stack + 2u;
+    uint32_t max_stack = (uint32_t)p->max_stack + p->fuse_stack + 2u +
+                         (p->ind_scratch >= 0 ? 2u * 128u : 0u);
     if (max_stack > 65535) max_stack = 65535;
     cf_jvm_stat_ins += p->count;
     cf_jvm_stat_locals += p->max_locals;
