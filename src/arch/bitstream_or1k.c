@@ -1499,7 +1499,7 @@ void cf_bitstream_emit_or1k(void) {
 
     g_cf.jit_len = s_off;
     uint32_t str_base  = g_cf.jit_len;
-    uint32_t glob_base = (str_base + g_cf.str_used + 3u) & ~3u;
+    uint32_t glob_base = (str_base + g_cf.str_used + 7u) & ~7u;   /* match the image: 64-bit globals are 8-byte aligned */
 
     for (uint32_t fi = 0; fi < s_fix_cnt; fi++) {
         Or1kFixup f = s_fix[fi];

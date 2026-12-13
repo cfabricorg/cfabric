@@ -113,7 +113,7 @@ void cf_bm_or1k_write_elf(const char *out_path, const uint8_t *code, uint32_t co
     uint8_t stub[256];
     uint32_t code_sz = sizeof(stub) + code_len;
     uint32_t str_base = code_sz;
-    uint32_t data_base = (str_base + str_len + 3u) & ~3u;
+    uint32_t data_base = (str_base + str_len + 7u) & ~7u;   /* 64-bit globals need 8-byte alignment */
     uint32_t image_sz = data_base + ((data_used + 3u) & ~3u);
     uint32_t stub_len = emit_boot_stub(stub, sizeof(stub), entry_off, init_off, has_init,
                                       data_base, data_used);

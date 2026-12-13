@@ -148,7 +148,7 @@ void cf_bm_arm32_write_elf(const char *out_path, const uint8_t *code, uint32_t c
     /* The Thumb emitter patches string references assuming the pool starts at
      * a 4-byte boundary (Thumb code can end 2-mod-4); keep that invariant. */
     uint32_t str_base = (code_sz + 3u) & ~3u;
-    uint32_t data_base = (str_base + str_len + 3u) & ~3u;
+    uint32_t data_base = (str_base + str_len + 7u) & ~7u;   /* 64-bit globals need 8-byte alignment */
     uint32_t image_sz = data_base + ((data_used + 7u) & ~7u);
 
     if ((uint64_t)BM_ARM32_CODE_BASE + image_sz > BM_ARM32_STACK_TOP)
