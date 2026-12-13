@@ -237,6 +237,15 @@ bool st_verify(StProgram *p, const IPCore *core, char *err, size_t errlen) {
             if (v.n) v_fail(&v, i, "operand stack is not empty at a return");
             break;
 
+        case ST_SHL_IMM:
+        case ST_ASR_IMM:
+        case ST_LSR_IMM: {
+            uint8_t a = v_pop(&v, i);
+            v_expect(&v, i, a, ST_TYPE_I64, "immediate shift operand");
+            v_push(&v, ST_TYPE_I64, i);
+            break;
+        }
+
         case ST_MEM_LD: {
             uint8_t addr = v_pop(&v, i);
             v_expect(&v, i, addr, ST_TYPE_I64, "load address");

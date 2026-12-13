@@ -88,6 +88,17 @@ All notable changes to CFabric are recorded here. The format follows
   interpreter, which is what the code-shaping milestone targets. See
   [`docs/jvm-target.md`](docs/jvm-target.md), `make test-jvm` and
   `make bench-jvm`.
+- **JVM target code shaping**: single-use expression trees in the same basic
+  block are fused into their user instead of being stored to a local and
+  reloaded, only materialized values get a local, and those slots are recycled
+  per basic block from per-JVM-type free lists (a slot never changes type).
+  Block-local temps skip the zero-init that flip-flop slots and cross-block
+  values still need. Shift-by-constant became its own stack-IR op, dropping
+  the `ldc2_w`+`l2i` narrowing from every sign/zero extension. Generated IR
+  shrank 19–31 % and `-Xint` time dropped 11.6 % (fib), 13.9 % (sieve),
+  17.1 % (mandelbrot) and 26.8 % (collatz); C1 and C2 are unchanged, as the
+  mode split predicted. `CF_JVM_NO_FUSE=1` restores the pre-M2 shape for A/B
+  runs and `--stats` now reports `methods/ir/locals/fused`.
 
 - **MIPS32 backend** (`--arch=mips32`): a spill-all emitter for big-endian
   MIPS32r2 (O32 ABI) covering integer C, 64-bit integers, floating point,

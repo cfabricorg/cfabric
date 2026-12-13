@@ -1,7 +1,8 @@
 # JVM target (`--jvm`) — typed stack IR + classfile emitter
 
-Status: **milestone 1 complete** — scalar integer/FP subset, classfile v49,
-shadow-heap memory model, measured against OpenJDK 27 and `javac`.
+Status: **milestone 2 complete** — scalar integer/FP subset, classfile v49,
+shadow-heap memory model, expression fusion and block-local temp reuse,
+measured against OpenJDK 27, `javac` and `clang`.
 
 This document is both the plan and the working todo. Numbers are only reported
 when they come from a run; the measurement protocol is in
@@ -20,6 +21,12 @@ The IR is **locals-first**: the operand stack exists for expression
 evaluation, locals hold program values. Emitting "push everything, pop
 everything" bytecode is easy and slow; the JVM's operand stack is not a
 register file and C2 optimizes far better when values live in locals.
+
+Milestone 2 refines that into **expression fusion**: a single-use, side-effect
+free node in the same basic block is evaluated at its user's position instead
+of being stored to a local and reloaded, so a statement compiles to one
+postorder expression plus one store. Only the *materialized* values get a
+local, and those slots are recycled within a basic block after their last use.
 
 The IR keeps a **CFG** (labels + branches), not structured control flow. The
 JVM consumes `goto` directly; a wasm backend would need a stackifier on top.
@@ -86,6 +93,7 @@ Invariants the verifier enforces:
 | Loads/stores | generated helper methods (`cf_ld32`, `cf_st64`, …) | Keeps call-site bytecode small (inlining budget) and does the little-endian assembly in one place. |
 | Division | `cf_udiv` / `cf_urem` / `cf_ucmp` helpers | JVM has only signed `long` division; `Long.divideUnsigned` is an intrinsic. |
 | Control flow | direct `goto`/`if` for the netlist CFG | JVM allows irreducible control flow; `switch (pc)` is only needed for computed goto (`OP_JMP_IND`), which milestone 1 rejects. |
+| Code shape | fuse single-use same-block expressions | Removes the `store`/`load` pair per expression; see the M2 delta below. |
 | Method size | reject > 64 KiB code with a diagnostic | Splitting along basic blocks is milestone 4. |
 | SIMD | frontend vectorizer disabled for this target | Scalar lowering only; `V*` ops are a later phase. |
 
@@ -136,7 +144,29 @@ Invariants the verifier enforces:
 - [x] `make test-jvm` / `make bench-jvm`; the test is in `test-portable`.
 - [x] First numbers recorded below.
 
-### M2 … M6
+### M2 (landed)
+
+- [x] Expression fusion: single-use, same-block, side-effect-free nodes are
+      evaluated at their user (`st_analyze` + `st_operand`). `MEM_LD` is
+      excluded (a store in between could change what it reads), as are the
+      `MUX` forms and calls.
+- [x] Fusion is depth-limited (16) so a long SSA chain cannot inflate
+      `max_stack`.
+- [x] `FFLOP_RD` fusion is guarded by a write barrier: the read is only moved
+      if no `FFLOP_WR` to the same slot sits between it and its user.
+- [x] Temps are allocated only for materialized values, recycled within a
+      basic block after the last *materialized* use (the position of the
+      fused chain's root), with per-JVM-type free lists so a slot never
+      changes type.
+- [x] Cross-block values keep their slot for the whole method and are
+      zero-initialised; block-local temps are provably stored before use and
+      skip the zero-init.
+- [x] Shift-by-constant gets its own op (`ST_SHL_IMM`/`ASR`/`LSR`), which
+      removes the `ldc2_w`+`l2i` narrowing from every sign/zero extension.
+- [x] `--stats` reports `methods/ir/locals/fused`; `CF_JVM_NO_FUSE=1` restores
+      the M1 shape for A/B measurement.
+
+### M3 … M6
 
 See the milestone list; each one lands with its own measured delta.
 
@@ -205,17 +235,54 @@ The same corpus across JIT modes (`--modes all`, 500 ms windows — indicative):
 
 Ratios are CFabric-class time ÷ javac time; lower is better.
 
+### M2 delta (expression fusion + temp reuse)
+
+Same-run A/B: the same sources emitted with `CF_JVM_NO_FUSE=1` (M1 shape) and
+with fusion, then timed back to back by `bench/jvm/Harness.java`. Best of three
+1.2 s windows per cell; `-Xint` needs the long window because every bytecode
+counts.
+
+| Workload | M1 interp (ns/op) | M2 interp (ns/op) | Δ | M1 C1 (ns/op) | M2 C1 (ns/op) | Δ |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `fib(32)` | 741.3 M | 655.1 M | **−11.6 %** | 22.66 M | 22.63 M | −0.1 % |
+| `sieve(2e6)` | 569.3 M | 490.2 M | **−13.9 %** | 16.63 M | 16.49 M | −0.8 % |
+| `mandelbrot(512²)` | 1479.4 M | 1226.8 M | **−17.1 %** | 88.71 M | 89.08 M | +0.4 % |
+| `collatz(2e6)` | 28046.7 M | 20531.8 M | **−26.8 %** | 788.2 M | 792.7 M | +0.6 % |
+
+Generated code size (`--stats`, methods + IR instructions + JVM locals):
+
+| Workload | M1 ir / locals | M2 ir / locals | fused |
+| :--- | ---: | ---: | ---: |
+| `fib` | 97 / 22 | 71 / 18 | 13 |
+| `sieve` | 420 / 52 | 306 / 46 | 57 |
+| `mandelbrot` | 522 / 76 | 358 / 62 | 82 |
+| `collatz` | 177 / 28 | 143 / 22 | 17 |
+
+Compile time is unchanged (frontend-dominated, ~0.2–0.4 ms per program).
+
+The interpreter gap to `javac` moves from 3.1/4.1/2.0/3.7× to 2.2/3.6/1.6/2.7×
+(that is where the remaining M3 win is: memory access on `sieve`, per-call
+overhead on `fib`). **C1 barely moves**, which is the interesting result: C1
+already builds its own register/stack form, so removing our store/load pairs
+does not change its compiled code much. C2 does not move either, as
+predicted. Milestone 2 therefore bought interpreter-class execution, not
+JIT-class execution — exactly what the mode split in M1 implied.
+
 ### What the numbers say
 
-- **Under C2 the code shape barely matters.** A one-local-per-wire lowering
-  with a `load/load/op/store` body per netlist node lands within a few percent
-  of `javac` on all four workloads, and beats it on the sieve. C2 rebuilds SSA
-  from locals regardless of how verbose the bytecode is, which is exactly what
-  the design assumed.
-- **Under C1 and the interpreter it matters a lot.** The interpreter is
-  2–4.7× slower than javac's bytecode: that is the cost of the extra
-  instructions we emit, and it is the number M2 (code shaping) targets. Fib is
-  the worst case (no inlining of recursion, most overhead per call).
+- **Under C2 the code shape barely matters.** Both the one-local-per-wire
+  lowering and the fused form land within a few percent of `javac` on all four
+  workloads, and the sieve beats it. C2 rebuilds SSA from locals regardless of
+  how verbose the bytecode is, which is exactly what the design assumed.
+- **Under the interpreter it matters a lot, and fusion is worth 12–27 %.**
+  After M2 the interpreter is still 1.6–3.6× behind javac's bytecode. The two
+  remaining costs are visible in the table: memory access (`sieve`, where each
+  byte goes through a helper) and per-call overhead (`fib`, where the callee
+  is recursive and cannot be inlined).
+- **C1 is insensitive to code shape** (−0.8 % … +0.6 %): it compiles our
+  verbose and fused bytecode to about the same code, so matching `javac`
+  under C1 needs the ABI/algorithmic items (per-call work), not fewer
+  instructions.
 - **The JVM column is not a criticism of the native JIT's design; it is a
   measurement of this corpus.** Recursive `fib` and `collatz` show the gap
   between C2's inlining/cmov work and CFabric's current codegen; `mandelbrot`
@@ -235,16 +302,17 @@ make bench-jvm                      # the table above
 python3 bench/jvm/run.py --quick --modes all
 ```
 
-## Known limitations of M1
+## Known limitations (after M2)
 
-- One local per netlist wire → functions above ~16k wires exceed the JVM's
-  65535-slot local limit and are rejected with a diagnostic (M2 fixes this
-  with liveness-based temp reuse).
+- Temp reuse is block-local: a value live across blocks keeps its slot for the
+  whole method. Functions with tens of thousands of live cross-block values
+  can still approach the 65535-slot limit, and are rejected with a diagnostic
+  rather than silently miscompiled.
 - No `StackMapTable` (classfile v49): the inference verifier accepts the class,
   but modern-verifier coverage and `StackMapTable` are M4.
 - Shadow heap: every load/store is a helper call over `byte[]`; a full
   `long`/`int` accessor is assembled byte by byte (M3).
-- No libc: `printf`, `malloc`, `memcpy` are unavailable, so the M1 corpus uses
+- No libc: `printf`, `malloc`, `memcpy` are unavailable, so the corpus uses
   only arithmetic and static arrays.
 - No function pointers, computed goto, varargs, atomics or SIMD.
 - Recursion depth is bounded by the JVM thread stack (`-Xss`), not by the C

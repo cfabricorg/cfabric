@@ -1806,6 +1806,8 @@ void     cf_bitstream_emit_wasm(void);
 bool     cf_jvm_emit(char *err, size_t errlen);
 bool     cf_jvm_write(const char *path, char *err, size_t errlen);
 void     cf_jvm_dispose(void);
+extern uint32_t cf_jvm_stat_ins, cf_jvm_stat_locals, cf_jvm_stat_methods;
+extern uint32_t cf_jvm_stat_fused, cf_jvm_stat_bytes;
 uint32_t cf_jvm_string_base(void);
 uint32_t cf_jvm_heap_bytes(void);
 /* GPU targets: emit PTX, HIP C or Metal Shading Language from the netlist. */

@@ -1,38 +1,79 @@
 /* ============================================================================
  * CFabric — Netlist -> typed stack IR lowering
  *
- * One netlist core becomes one StProgram.  The lowering is deliberately
- * naive in this milestone: every wire gets its own local and every node is
- * evaluated as "load operands, operate, store result".  That keeps the
- * verifier's invariants obvious (the operand stack is empty at every label)
- * and leaves the code-shaping work to the optimization milestone.
+ * One netlist core becomes one StProgram.
+ *
+ * Milestone 2 code shaping:
+ *
+ *   1. Single-use, side-effect-free nodes in the same basic block are FUSED
+ *      into their user: the tree is evaluated in postorder and only its root
+ *      is stored to a local.  This removes the `store; load` pair around
+ *      every expression (a large win for the interpreter and C1, which is
+ *      where bytecode shape still costs).
+ *   2. Only materialized values get a JVM local.  Local slots are recycled
+ *      within a basic block after their last use (per-type free lists, so a
+ *      slot never changes JVM type), and cross-block values keep their slot
+ *      for the whole method.
+ *   3. Block-local temps are provably defined before use, so they are not
+ *      zero-initialised; flip-flop slots and cross-block temps are, because
+ *      the JVM verifier requires definite assignment at every merge.
  *
  * Local layout (JVM slot numbering):
- *   0 .. 2*num_params-1   parameters, each a 64-bit slot pair (all params are
- *                         `long` in the target ABI; FP values arrive as raw
- *                         bit patterns and are converted in the prologue)
- *   base_slots            one pair per PNR flip-flop slot
- *   base_wires            one pair per netlist wire in this core
+ *   0 .. 2*num_locals-1   flip-flop slots; parameters are the first
+ *                         num_params slots (the frontend already places them
+ *                         there), each a 64-bit local pair
+ *   first_temp ..         recycled wire temporaries
  * ============================================================================ */
 #include "stack_ir.h"
 
 #include <stdlib.h>
 
-#define ST_ARG_MAX 128
+#define ST_ARG_MAX      128
+#define ST_FUSE_DEPTH   16    /* max fused expression height */
+#define ST_FUSE_SCAN    64    /* max distance for the flop write barrier */
+#define ST_ACTIVE_MAX   1024  /* simultaneously live temporaries */
+
+/* Per-wire analysis, indexed by (wire - start_node). */
+static uint16_t s_use[ST_MAX_WIRES];
+static uint32_t s_user[ST_MAX_WIRES];
+static uint32_t s_root[ST_MAX_WIRES];    /* materialized ancestor */
+static uint32_t s_efflast[ST_MAX_WIRES]; /* last position the value is read */
+static uint16_t s_block[ST_MAX_WIRES];
+static uint16_t s_depth[ST_MAX_WIRES];
+static uint16_t s_local[ST_MAX_WIRES];
+static uint8_t  s_mat[ST_MAX_WIRES];
+
+/* Per-type free lists of recycled temporary slots.  Slots are numbered from a
+ * single counter so two kinds can never collide, and every slot keeps one JVM
+ * type for the whole method. */
+enum { TK_I64 = 0, TK_F64, TK_F32, TK_I32, TK_COUNT };
+static uint16_t s_free[TK_COUNT][ST_ACTIVE_MAX];
+static uint32_t s_nfree[TK_COUNT];
+static uint16_t s_next_temp;
+
+typedef struct {
+    uint16_t temp;
+    uint8_t  kind;
+    uint32_t last;
+    bool     shared;     /* last use is in another block: never recycled */
+} ActiveTemp;
+static ActiveTemp s_active[ST_ACTIVE_MAX];
+static uint32_t s_nactive;
 
 typedef struct {
     StProgram    *p;
     const IPCore *core;
     uint32_t      start_node;
-    uint32_t      slot_base;   /* JVM slot of flip-flop slot 0 */
-    uint32_t      wire_base;   /* JVM slot of the first wire local */
-    uint32_t      wire_count;
+    uint32_t      end_node;
+    uint32_t      nw;
     uint32_t      slot_count;
-    uint32_t      scratch;     /* next free scratch local */
-    uint32_t      node_index;
+    uint32_t      first_temp;
+    uint32_t      max_temp;
     uint16_t      arg_wire[ST_ARG_MAX];
     uint8_t       arg_type[ST_ARG_MAX];
     uint32_t      nargs;
+    uint32_t      node_index;
+    uint32_t      fused;
     char         *err;
     size_t        errlen;
     bool          failed;
@@ -44,7 +85,6 @@ static uint32_t st_string_base(void) {
 }
 uint32_t cf_jvm_string_base(void) { return st_string_base(); }
 uint32_t cf_jvm_heap_bytes(void) { return st_string_base() + g_cf.str_used + 65536u; }
-
 
 static void st_fail(Lower *L, const Node *n, uint32_t index) {
     if (L->failed) return;
@@ -65,7 +105,6 @@ static uint32_t st_new_label(Lower *L) {
     return id;
 }
 
-/* Netlist label id -> dense per-core label id. */
 static uint32_t st_net_label(Lower *L, uint32_t net) {
     if (net >= ST_MAX_LABELS) {
         if (!L->failed) {
@@ -140,17 +179,240 @@ static uint8_t st_slot_type(const IPCore *core, uint32_t slot) {
     return ST_TYPE_I64;
 }
 
-static uint32_t st_slot_local(const Lower *L, uint32_t slot) {
-    return L->slot_base + 2u * slot;
+static uint32_t st_slot_local(uint32_t slot) { return 2u * slot; }
+static uint32_t st_temp_local(const Lower *L, uint32_t temp) { return L->first_temp + 2u * temp; }
+
+/* --- Fusion analysis ------------------------------------------------------ */
+
+static bool st_is_value_op(uint8_t op) {
+    switch (op) {
+    case OP_CONST: case OP_COPY:
+    case OP_ADD: case OP_SUB: case OP_MUL: case OP_SDIV: case OP_SMOD:
+    case OP_UDIV: case OP_UMOD: case OP_AND: case OP_OR: case OP_XOR:
+    case OP_SHL: case OP_ASR: case OP_LSR:
+    case OP_SHL_IMM: case OP_ASR_IMM: case OP_LSR_IMM:
+    case OP_ADD_IMM: case OP_SUB_IMM: case OP_AND_IMM:
+    case OP_NEG: case OP_BITNOT: case OP_LNOT: case OP_ABS:
+    case OP_POPCNT: case OP_CTZ:
+    case OP_CMP: case OP_CMP_IMM:
+    case OP_MUX: case OP_MUX_CMP_IMM: case OP_MUX_TST1:
+    case OP_SXTB: case OP_SXTH: case OP_SXTW:
+    case OP_UXTB: case OP_UXTH: case OP_UXTW:
+    case OP_DSP_MADD: case OP_DSP_MSUB: case OP_DSP_ADD_SHL: case OP_DSP_ADD_ASR:
+    case OP_SMULH: case OP_MULHI32:
+    case OP_FADD: case OP_FSUB: case OP_FMUL: case OP_FDIV:
+    case OP_FNEG: case OP_FABS: case OP_FSQRT: case OP_FFLOOR:
+    case OP_FMIN: case OP_FMAX: case OP_FCMP:
+    case OP_DSP_FMADD: case OP_DSP_FMSUB:
+    case OP_ITOF: case OP_UTOF: case OP_FTOI: case OP_FTOU:
+    case OP_F32_TO_F64: case OP_F64_TO_F32:
+    case OP_FFLOP_RD:
+    case OP_GLOB_ADDR: case OP_STR_ADDR:
+    case OP_MEM_LD:
+    case OP_CORE_CALL:   /* not fusable, but its result needs a local */
+        return true;
+    default:
+        return false;
+    }
 }
 
-static uint32_t st_wire_local(const Lower *L, uint32_t wire) {
-    return L->wire_base + 2u * (wire - L->start_node);
+/* Ops whose result can be recomputed at the user's position.  MEM_LD is
+ * excluded (a store in between could change what it reads), as are the MUX
+ * forms (they expand to branches). */
+static bool st_op_fusable(uint8_t op) {
+    switch (op) {
+    case OP_CONST: case OP_COPY:
+    case OP_ADD: case OP_SUB: case OP_MUL: case OP_SDIV: case OP_SMOD:
+    case OP_UDIV: case OP_UMOD: case OP_AND: case OP_OR: case OP_XOR:
+    case OP_SHL: case OP_ASR: case OP_LSR:
+    case OP_SHL_IMM: case OP_ASR_IMM: case OP_LSR_IMM:
+    case OP_ADD_IMM: case OP_SUB_IMM: case OP_AND_IMM:
+    case OP_NEG: case OP_BITNOT: case OP_LNOT: case OP_ABS:
+    case OP_POPCNT: case OP_CTZ:
+    case OP_CMP: case OP_CMP_IMM:
+    case OP_SXTB: case OP_SXTH: case OP_SXTW:
+    case OP_UXTB: case OP_UXTH: case OP_UXTW:
+    case OP_DSP_MADD: case OP_DSP_MSUB: case OP_DSP_ADD_SHL: case OP_DSP_ADD_ASR:
+    case OP_SMULH: case OP_MULHI32:
+    case OP_GLOB_ADDR: case OP_STR_ADDR:
+    case OP_FFLOP_RD:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool st_is_terminator(uint8_t op) {
+    switch (op) {
+    case OP_JMP: case OP_BRZ: case OP_BRNZ: case OP_BR_CMP: case OP_BR_CMP_IMM:
+    case OP_BR_FCMP: case OP_RET: case OP_CORE_TAIL: case OP_JMP_IND:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* A flip-flop read is only movable if nothing rewrites the same slot before
+ * its user. */
+static bool st_slot_written_between(uint32_t from, uint32_t to, int32_t slot) {
+    uint32_t limit = (to - from) < ST_FUSE_SCAN ? to : from + ST_FUSE_SCAN;
+    for (uint32_t j = from + 1; j < limit; j++) {
+        const Node *n = &g_cf.nodes[j];
+        if (n->op == OP_FFLOP_WR && n->imm == slot) return true;
+        if (n->op == OP_LABEL) return true;
+    }
+    return to - from >= ST_FUSE_SCAN;
+}
+
+/* --- Temp allocation ------------------------------------------------------ */
+
+static uint8_t st_temp_kind(uint8_t type) {
+    switch (type) {
+    case ST_TYPE_F64: return TK_F64;
+    case ST_TYPE_F32: return TK_F32;
+    case ST_TYPE_I32: return TK_I32;
+    default:          return TK_I64;
+    }
+}
+
+static uint32_t st_alloc_temp(Lower *L, uint8_t type) {
+    /* I64 and F64 are both 2-slot values but different JVM types, so they use
+     * separate pools; the index space is shared so slots never collide. */
+    uint8_t kind = st_temp_kind(type);
+    if (s_nfree[kind]) return s_free[kind][--s_nfree[kind]];
+    uint32_t t = s_next_temp++;
+    if (t + 1 > L->max_temp) L->max_temp = t + 1;
+    return t;
+}
+
+static void st_free_temp(uint8_t kind, uint16_t temp) {
+    if (s_nfree[kind] < ST_ACTIVE_MAX) s_free[kind][s_nfree[kind]++] = temp;
+}
+
+static void st_note_temp(const Lower *L, uint32_t node, uint16_t temp, uint8_t type) {
+    if (s_nactive >= ST_ACTIVE_MAX) return;
+    uint32_t idx = node - L->start_node;
+    uint32_t last = s_efflast[idx] ? s_efflast[idx] : node;
+    s_active[s_nactive++] = (ActiveTemp){
+        .temp = temp,
+        .kind = st_temp_kind(type),
+        .last = last,
+        .shared = s_block[last - L->start_node] != s_block[idx],
+    };
+}
+
+static void st_retire_temps(Lower *L, uint32_t node) {
+    for (uint32_t i = 0; i < s_nactive; ) {
+        ActiveTemp *a = &s_active[i];
+        if (a->last == node) {
+            if (a->shared) {
+                /* Live across blocks: keep the slot and its zero-init. */
+                L->p->local_init[st_temp_local(L, a->temp)] = 1;
+            } else {
+                st_free_temp(a->kind, a->temp);
+            }
+            s_active[i] = s_active[--s_nactive];
+            continue;
+        }
+        i++;
+    }
+}
+
+/* --- Analysis ------------------------------------------------------------- */
+
+static void st_analyze(Lower *L) {
+    uint32_t start = L->start_node, end = L->end_node, nw = L->nw;
+    memset(s_use, 0, nw * sizeof(s_use[0]));
+    memset(s_user, 0xFF, nw * sizeof(s_user[0]));
+    memset(s_mat, 0, nw);
+    memset(s_depth, 0, nw * sizeof(s_depth[0]));
+    for (uint32_t k = 0; k < TK_COUNT; k++) s_nfree[k] = 0;
+    s_next_temp = 0;
+    s_nactive = 0;
+
+    /* Use counts, unique user and last use. */
+    for (uint32_t i = start; i < end; i++) {
+        const Node *n = &g_cf.nodes[i];
+        uint16_t ops[3] = { n->in0, n->in1, n->in2 };
+        for (int k = 0; k < 3; k++) {
+            uint16_t w = ops[k];
+            if (w == WIRE_NONE || w < start || w >= end) continue;
+            uint32_t idx = (uint32_t)(w - start);
+            if (s_use[idx] < 0xFFFF) s_use[idx]++;
+            if (s_use[idx] == 1) s_user[idx] = i;
+        }
+    }
+
+    /* Basic blocks: a label, the core entry, or the node after a terminator
+     * starts a new one. */
+    uint32_t blk = 0;
+    bool term = true;
+    for (uint32_t i = start; i < end; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if (i != start && (n->op == OP_LABEL || term)) blk++;
+        if (blk > 0xFFFF) blk = 0xFFFF;
+        s_block[i - start] = (uint16_t)blk;
+        term = st_is_terminator(n->op) || n->op == OP_LABEL == false ? st_is_terminator(n->op) : true;
+    }
+
+    /* Fusion, in definition order: the depth of a fused chain is final before
+     * its users are visited.  CF_JVM_NO_FUSE=1 gives the pre-M2 code shape for
+     * A/B measurements. */
+    bool allow_fuse = getenv("CF_JVM_NO_FUSE") == NULL;
+    for (uint32_t i = start; i < end; i++) {
+        const Node *n = &g_cf.nodes[i];
+        uint32_t idx = i - start;
+        if (!st_is_value_op(n->op)) {
+            s_mat[idx] = 1;
+            continue;
+        }
+        bool fusable = allow_fuse && st_op_fusable(n->op) && s_use[idx] == 1 &&
+                       s_user[idx] != 0xFFFFFFFFu &&
+                       s_user[idx] > i &&
+                       s_block[s_user[idx] - start] == s_block[idx];
+        if (fusable && n->op == OP_FFLOP_RD)
+            fusable = !st_slot_written_between(i, s_user[idx], n->imm);
+        if (fusable) {
+            uint32_t depth = 1;
+            uint16_t ops[3] = { n->in0, n->in1, n->in2 };
+            for (int k = 0; k < 3; k++) {
+                uint16_t w = ops[k];
+                if (w == WIRE_NONE || w < start || w >= end) continue;
+                uint32_t oi = (uint32_t)(w - start);
+                if (!s_mat[oi] && (uint32_t)s_depth[oi] + 1 > depth) depth = (uint32_t)s_depth[oi] + 1;
+            }
+            if (depth > ST_FUSE_DEPTH) fusable = false;
+            else s_depth[idx] = (uint16_t)depth;
+        }
+        s_mat[idx] = fusable ? 0 : 1;
+        if (fusable) L->fused++;
+    }
+
+    /* A fused node is evaluated where its materialized ancestor lives, so a
+     * value read by a fused chain is live until that ancestor's position. */
+    for (uint32_t i = end; i-- > start; ) {
+        uint32_t idx = i - start;
+        if (s_mat[idx] || !st_is_value_op(g_cf.nodes[i].op)) s_root[idx] = i;
+        else s_root[idx] = s_root[s_user[idx] - start];
+    }
+    memset(s_efflast, 0, nw * sizeof(s_efflast[0]));
+    for (uint32_t i = start; i < end; i++) {
+        const Node *n = &g_cf.nodes[i];
+        uint16_t ops[3] = { n->in0, n->in1, n->in2 };
+        for (int k = 0; k < 3; k++) {
+            uint16_t w = ops[k];
+            if (w == WIRE_NONE || w < start || w >= end) continue;
+            uint32_t idx = (uint32_t)(w - start);
+            if (s_root[i - start] > s_efflast[idx]) s_efflast[idx] = s_root[i - start];
+        }
+    }
 }
 
 /* --- Emission primitives -------------------------------------------------- */
 
-static void st_load(Lower *L, uint32_t wire, uint8_t expect) {
+static void st_emit_value_op(Lower *L, uint32_t i);
+
+static char st_operand(Lower *L, uint32_t wire, uint8_t expect) {
     const Node *n = &g_cf.nodes[wire];
     uint8_t type = st_wire_type(n);
     if (expect && type != expect) {
@@ -158,23 +420,44 @@ static void st_load(Lower *L, uint32_t wire, uint8_t expect) {
             snprintf(L->err, L->errlen,
                      "core '%s': wire %u has type %u where %u was expected (node %u, %s)",
                      L->core->name, wire, type, expect, L->node_index,
-                     L->node_index < g_cf.node_count ? cf_op_name(g_cf.nodes[L->node_index].op) : "?");
+                     cf_op_name(g_cf.nodes[L->node_index].op));
             L->failed = true;
         }
-        return;
+        return ST_TYPE_VOID;
     }
-    st_push(L, ST_LOAD, type, (uint16_t)st_wire_local(L, wire), 0);
+    uint32_t idx = wire - L->start_node;
+    if (s_mat[idx]) {
+        st_push(L, ST_LOAD, type, (uint16_t)st_temp_local(L, s_local[idx]), 0);
+    } else {
+        st_emit_value_op(L, wire);
+    }
+    return type;
 }
 
-static void st_store(Lower *L, uint32_t wire, uint8_t type) {
-    st_push(L, ST_STORE, type, (uint16_t)st_wire_local(L, wire), 0);
+static void st_store_value(Lower *L, uint32_t wire, uint8_t type) {
+    uint32_t idx = wire - L->start_node;
+    if (s_mat[idx])
+        st_push(L, ST_STORE, type, (uint16_t)st_temp_local(L, s_local[idx]), 0);
+}
+
+/* A shift by a constant is one opcode shorter than const+shift, and keeps the
+ * count as an int (no long->int narrowing). */
+static bool st_emit_shift(Lower *L, uint8_t bin, uint32_t wire) {
+    const Node *c = &g_cf.nodes[wire];
+    if (c->op != OP_CONST) return false;
+    int64_t v = g_cf.consts[c->imm];
+    if (v < 0 || v > 63) return false;
+    if (bin == ST_B_SHL) st_push(L, ST_SHL_IMM, ST_TYPE_I64, (uint16_t)v, 0);
+    else if (bin == ST_B_ASR) st_push(L, ST_ASR_IMM, ST_TYPE_I64, (uint16_t)v, 0);
+    else if (bin == ST_B_LSR) st_push(L, ST_LSR_IMM, ST_TYPE_I64, (uint16_t)v, 0);
+    else return false;
+    return true;
 }
 
 static void st_const_i64(Lower *L, int64_t v) {
     st_push(L, ST_CONST, ST_TYPE_I64, 0, st_const(L, (uint64_t)v));
 }
 
-/* Convert an FP wire to its raw bit pattern (for the 64-bit call ABI). */
 static void st_to_bits(Lower *L, uint8_t type) {
     if (type == ST_TYPE_F64)      st_push(L, ST_CONV, ST_TYPE_I64, ST_CONV_BITS_FROM_D, 0);
     else if (type == ST_TYPE_F32) st_push(L, ST_CONV, ST_TYPE_I64, ST_CONV_BITS_FROM_F, 0);
@@ -191,10 +474,10 @@ static void st_address(Lower *L, const Node *n) {
         st_const_i64(L, n->imm);
         return;
     }
-    st_load(L, n->in0, ST_TYPE_I64);
+    st_operand(L, n->in0, ST_TYPE_I64);
     if (n->in1 != WIRE_NONE) {
         uint8_t scale = MEM_AUX_SCALE(n->aux);
-        st_load(L, n->in1, ST_TYPE_I64);
+        st_operand(L, n->in1, ST_TYPE_I64);
         if (scale) {
             st_const_i64(L, (int64_t)scale);
             st_push(L, ST_BIN, ST_TYPE_I64, ST_B_SHL, 0);
@@ -207,65 +490,22 @@ static void st_address(Lower *L, const Node *n) {
     }
 }
 
-/* --- Prologue ------------------------------------------------------------- */
+/* --- Value-producing nodes (leaves the result on the operand stack) ------- */
 
-static void st_prologue(Lower *L) {
-    const IPCore *core = L->core;
-    L->p->num_params = core->num_params;
-    /* Parameters are flip-flop slots 0..num_params-1, and every slot is a
-     * 64-bit JVM local pair, so the parameter locals are the slot locals. */
-    L->slot_base = 0;
-    if (core->num_locals > MAX_LOCALS) {
-        snprintf(L->err, L->errlen, "core '%s': %u flip-flop slots exceed the limit",
-                 core->name, core->num_locals);
-        L->failed = true;
-        return;
-    }
-    L->slot_count = core->num_locals;
-    L->wire_count = core->end_node - core->start_node;
-    L->wire_base = L->slot_base + 2u * L->slot_count;
-    L->scratch = L->wire_base + 2u * L->wire_count;
-    if (L->scratch > ST_MAX_LOCALS) {
-        snprintf(L->err, L->errlen,
-                 "core '%s': %u wires need %u JVM locals (limit %u); "
-                 "the one-local-per-wire lowering needs the optimizer milestone",
-                 core->name, L->wire_count, L->scratch, ST_MAX_LOCALS);
-        L->failed = true;
-        return;
-    }
-    L->p->max_locals = (uint16_t)L->scratch;
-
-    /* Parameters arrive as raw 64-bit values in consecutive slot pairs. */
-    for (uint32_t i = 0; i < core->num_params && i < MAX_CALL_ARGS; i++) {
-        uint32_t slot = st_slot_local(L, i);
-        uint8_t type = st_slot_type(core, i);
-        st_push(L, ST_LOAD, ST_TYPE_I64, (uint16_t)slot, 0);
-        st_from_bits(L, type);
-        st_push(L, ST_STORE, type, (uint16_t)slot, 0);
-    }
-}
-
-/* --- Per-node lowering ---------------------------------------------------- */
-
-static void st_lower_node(Lower *L, uint32_t i) {
+static void st_emit_value_op(Lower *L, uint32_t i) {
     const Node *n = &g_cf.nodes[i];
     uint8_t type = st_wire_type(n);
     uint8_t cc = n->aux;
 
     switch (n->op) {
-    case OP_NOP:
-        return;
-
     case OP_CONST: {
         uint64_t bits = (uint64_t)g_cf.consts[n->imm];
         st_push(L, ST_CONST, type, 0, st_const(L, type == ST_TYPE_F32 ? (uint32_t)bits : bits));
-        st_store(L, i, type);
         return;
     }
 
     case OP_COPY:
-        st_load(L, n->in0, 0);
-        st_store(L, i, st_wire_type(&g_cf.nodes[n->in0]));
+        st_operand(L, n->in0, 0);
         return;
 
     case OP_ADD: case OP_SUB: case OP_MUL: case OP_AND: case OP_OR: case OP_XOR:
@@ -284,74 +524,64 @@ static void st_lower_node(Lower *L, uint32_t i) {
         case OP_LSR: bin = ST_B_LSR; break;
         case OP_SDIV: bin = ST_B_DIV; break;
         case OP_SMOD: bin = ST_B_REM; break;
-        case OP_UDIV: bin = ST_B_DIV; break;
-        default:      bin = ST_B_REM; break;
+        case OP_UDIV: bin = ST_B_UDIV; break;
+        default:      bin = ST_B_UREM; break;
         }
-        st_load(L, n->in0, ST_TYPE_I64);
-        st_load(L, n->in1, ST_TYPE_I64);
-        if (n->op == OP_UDIV) bin = ST_B_UDIV;
-        else if (n->op == OP_UMOD) bin = ST_B_UREM;
+        st_operand(L, n->in0, ST_TYPE_I64);
+        if ((bin == ST_B_SHL || bin == ST_B_ASR || bin == ST_B_LSR) &&
+            st_emit_shift(L, bin, n->in1))
+            return;
+        st_operand(L, n->in1, ST_TYPE_I64);
         st_push(L, ST_BIN, ST_TYPE_I64, bin, 0);
-        st_store(L, i, ST_TYPE_I64);
         return;
     }
 
     case OP_SHL_IMM: case OP_ASR_IMM: case OP_LSR_IMM: {
-        st_load(L, n->in0, ST_TYPE_I64);
-        st_const_i64(L, n->aux & 63u);
-        uint8_t bin = n->op == OP_SHL_IMM ? ST_B_SHL :
-                      n->op == OP_ASR_IMM ? ST_B_ASR : ST_B_LSR;
-        st_push(L, ST_BIN, ST_TYPE_I64, bin, 0);
-        st_store(L, i, ST_TYPE_I64);
+        st_operand(L, n->in0, ST_TYPE_I64);
+        st_push(L, n->op == OP_SHL_IMM ? ST_SHL_IMM :
+                   n->op == OP_ASR_IMM ? ST_ASR_IMM : ST_LSR_IMM,
+                ST_TYPE_I64, (uint16_t)(n->aux & 63u), 0);
         return;
     }
 
-    case OP_ADD_IMM: case OP_SUB_IMM: {
-        st_load(L, n->in0, ST_TYPE_I64);
+    case OP_ADD_IMM: case OP_SUB_IMM:
+        st_operand(L, n->in0, ST_TYPE_I64);
         st_const_i64(L, n->imm);
         st_push(L, ST_BIN, ST_TYPE_I64, n->op == OP_ADD_IMM ? ST_B_ADD : ST_B_SUB, 0);
-        st_store(L, i, ST_TYPE_I64);
         return;
-    }
 
     case OP_AND_IMM:
-        st_load(L, n->in0, ST_TYPE_I64);
+        st_operand(L, n->in0, ST_TYPE_I64);
         st_const_i64(L, g_cf.consts[n->imm]);
         st_push(L, ST_BIN, ST_TYPE_I64, ST_B_AND, 0);
-        st_store(L, i, ST_TYPE_I64);
         return;
 
     case OP_NEG:
-        st_load(L, n->in0, type);
+        st_operand(L, n->in0, type);
         st_push(L, ST_UN, type, ST_U_NEG, 0);
-        st_store(L, i, type);
         return;
 
     case OP_BITNOT:
-        st_load(L, n->in0, ST_TYPE_I64);
+        st_operand(L, n->in0, ST_TYPE_I64);
         st_const_i64(L, -1);
         st_push(L, ST_BIN, ST_TYPE_I64, ST_B_XOR, 0);
-        st_store(L, i, ST_TYPE_I64);
         return;
 
     case OP_LNOT:
-        st_load(L, n->in0, ST_TYPE_I64);
+        st_operand(L, n->in0, ST_TYPE_I64);
         st_const_i64(L, 0);
         st_push(L, ST_CMP, ST_TYPE_I64, CC_EQ, 0);
         st_push(L, ST_CONV, ST_TYPE_I64, ST_C_I2L, 0);
-        st_store(L, i, ST_TYPE_I64);
         return;
 
     case OP_ABS:
-        st_load(L, n->in0, type);
+        st_operand(L, n->in0, type);
         st_push(L, ST_UN, type, ST_U_ABS, 0);
-        st_store(L, i, type);
         return;
 
     case OP_POPCNT: case OP_CTZ:
-        st_load(L, n->in0, ST_TYPE_I64);
+        st_operand(L, n->in0, ST_TYPE_I64);
         st_push(L, ST_UN, ST_TYPE_I64, n->op == OP_POPCNT ? ST_U_POPCNT : ST_U_CTZ, 0);
-        st_store(L, i, ST_TYPE_I64);
         return;
 
     case OP_SXTB: case OP_SXTH: case OP_SXTW:
@@ -361,142 +591,75 @@ static void st_lower_node(Lower *L, uint32_t i) {
         uint32_t shift = 64 - bits;
         uint8_t bin = (n->op == OP_SXTB || n->op == OP_SXTH || n->op == OP_SXTW)
                       ? ST_B_ASR : ST_B_LSR;
-        st_load(L, n->in0, ST_TYPE_I64);
-        st_const_i64(L, (int64_t)shift);
-        st_push(L, ST_BIN, ST_TYPE_I64, ST_B_SHL, 0);
-        st_const_i64(L, (int64_t)shift);
-        st_push(L, ST_BIN, ST_TYPE_I64, bin, 0);
-        st_store(L, i, ST_TYPE_I64);
+        st_operand(L, n->in0, ST_TYPE_I64);
+        st_push(L, ST_SHL_IMM, ST_TYPE_I64, (uint16_t)shift, 0);
+        st_push(L, bin == ST_B_ASR ? ST_ASR_IMM : ST_LSR_IMM, ST_TYPE_I64, (uint16_t)shift, 0);
         return;
     }
 
     case OP_CMP:
-        st_load(L, n->in0, ST_TYPE_I64);
-        st_load(L, n->in1, ST_TYPE_I64);
+        st_operand(L, n->in0, ST_TYPE_I64);
+        st_operand(L, n->in1, ST_TYPE_I64);
         st_push(L, ST_CMP, ST_TYPE_I64, cc, 0);
         st_push(L, ST_CONV, ST_TYPE_I64, ST_C_I2L, 0);
-        st_store(L, i, ST_TYPE_I64);
         return;
 
     case OP_CMP_IMM:
-        st_load(L, n->in0, ST_TYPE_I64);
+        st_operand(L, n->in0, ST_TYPE_I64);
         st_const_i64(L, n->imm);
         st_push(L, ST_CMP, ST_TYPE_I64, cc, 0);
         st_push(L, ST_CONV, ST_TYPE_I64, ST_C_I2L, 0);
-        st_store(L, i, ST_TYPE_I64);
         return;
 
-    case OP_DSP_ADD_SHL: case OP_DSP_ADD_ASR: {
-        /* in0 + (in1 << aux) / in0 + (in1 >>s aux) */
-        st_load(L, n->in0, ST_TYPE_I64);
-        st_load(L, n->in1, ST_TYPE_I64);
-        st_const_i64(L, n->aux & 63u);
-        st_push(L, ST_BIN, ST_TYPE_I64, n->op == OP_DSP_ADD_SHL ? ST_B_SHL : ST_B_ASR, 0);
+    case OP_DSP_ADD_SHL: case OP_DSP_ADD_ASR:
+        st_operand(L, n->in0, ST_TYPE_I64);
+        st_operand(L, n->in1, ST_TYPE_I64);
+        st_push(L, n->op == OP_DSP_ADD_SHL ? ST_SHL_IMM : ST_ASR_IMM,
+                ST_TYPE_I64, (uint16_t)(n->aux & 63u), 0);
         st_push(L, ST_BIN, ST_TYPE_I64, ST_B_ADD, 0);
-        st_store(L, i, ST_TYPE_I64);
         return;
-    }
 
-    case OP_DSP_MADD: case OP_DSP_MSUB: {
-        /* in0 * in1 + in2, or in2 - in0 * in1 */
-        if (n->op == OP_DSP_MSUB) st_load(L, n->in2, ST_TYPE_I64);
-        st_load(L, n->in0, ST_TYPE_I64);
-        st_load(L, n->in1, ST_TYPE_I64);
+    case OP_DSP_MADD: case OP_DSP_MSUB:
+        if (n->op == OP_DSP_MSUB) st_operand(L, n->in2, ST_TYPE_I64);
+        st_operand(L, n->in0, ST_TYPE_I64);
+        st_operand(L, n->in1, ST_TYPE_I64);
         st_push(L, ST_BIN, ST_TYPE_I64, ST_B_MUL, 0);
-        if (n->op == OP_DSP_MADD) st_load(L, n->in2, ST_TYPE_I64);
+        if (n->op == OP_DSP_MADD) st_operand(L, n->in2, ST_TYPE_I64);
         st_push(L, ST_BIN, ST_TYPE_I64, n->op == OP_DSP_MADD ? ST_B_ADD : ST_B_SUB, 0);
-        st_store(L, i, ST_TYPE_I64);
         return;
-    }
 
-    case OP_DSP_FMADD: case OP_DSP_FMSUB: {
-        if (n->op == OP_DSP_FMSUB) st_load(L, n->in2, type);
-        st_load(L, n->in0, type);
-        st_load(L, n->in1, type);
+    case OP_DSP_FMADD: case OP_DSP_FMSUB:
+        if (n->op == OP_DSP_FMSUB) st_operand(L, n->in2, type);
+        st_operand(L, n->in0, type);
+        st_operand(L, n->in1, type);
         st_push(L, ST_BIN, type, ST_B_MUL, 0);
-        if (n->op == OP_DSP_FMADD) st_load(L, n->in2, type);
+        if (n->op == OP_DSP_FMADD) st_operand(L, n->in2, type);
         st_push(L, ST_BIN, type, n->op == OP_DSP_FMADD ? ST_B_ADD : ST_B_SUB, 0);
-        st_store(L, i, type);
         return;
-    }
 
-    case OP_MUX_TST1: {
-        /* (in2 & 1) == 0 ? in0 : (in1 + aux) */
-        uint32_t l_else = st_new_label(L), l_end = st_new_label(L);
-        st_load(L, n->in2, ST_TYPE_I64);
-        st_const_i64(L, 1);
-        st_push(L, ST_BIN, ST_TYPE_I64, ST_B_AND, 0);
-        st_push(L, ST_BRZ, ST_TYPE_VOID, (uint16_t)l_else, 0);
-        st_load(L, n->in0, type);
-        st_store(L, i, type);
-        st_push(L, ST_JMP, ST_TYPE_VOID, (uint16_t)l_end, 0);
-        st_push(L, ST_LABEL, ST_TYPE_VOID, (uint16_t)l_else, 0);
-        st_load(L, n->in1, type);
-        st_const_i64(L, n->aux);
-        st_push(L, ST_BIN, ST_TYPE_I64, ST_B_ADD, 0);
-        st_store(L, i, type);
-        st_push(L, ST_LABEL, ST_TYPE_VOID, (uint16_t)l_end, 0);
-        return;
-    }
-
-    case OP_SMULH: {
-        st_load(L, n->in0, ST_TYPE_I64);
-        st_load(L, n->in1, ST_TYPE_I64);
+    case OP_SMULH:
+        st_operand(L, n->in0, ST_TYPE_I64);
+        st_operand(L, n->in1, ST_TYPE_I64);
         st_push(L, ST_BIN, ST_TYPE_I64, ST_B_SMULH, 0);
-        st_store(L, i, ST_TYPE_I64);
         return;
-    }
 
-    case OP_MULHI32: {
-        st_load(L, n->in0, ST_TYPE_I64);
+    case OP_MULHI32:
+        st_operand(L, n->in0, ST_TYPE_I64);
         st_const_i64(L, 0xFFFFFFFF);
         st_push(L, ST_BIN, ST_TYPE_I64, ST_B_AND, 0);
-        st_load(L, n->in1, ST_TYPE_I64);
+        st_operand(L, n->in1, ST_TYPE_I64);
         st_const_i64(L, 0xFFFFFFFF);
         st_push(L, ST_BIN, ST_TYPE_I64, ST_B_AND, 0);
         st_push(L, ST_BIN, ST_TYPE_I64, ST_B_MULHI32, 0);
-        st_store(L, i, ST_TYPE_I64);
         return;
-    }
-
-    case OP_MUX: {
-        /* cond ? in0 : in1, with the destination local as the join. */
-        uint32_t l_else = st_new_label(L), l_end = st_new_label(L);
-        st_load(L, n->in2, ST_TYPE_I64);
-        st_push(L, ST_BRZ, ST_TYPE_VOID, (uint16_t)l_else, 0);
-        st_load(L, n->in0, type);
-        st_store(L, i, type);
-        st_push(L, ST_JMP, ST_TYPE_VOID, (uint16_t)l_end, 0);
-        st_push(L, ST_LABEL, ST_TYPE_VOID, (uint16_t)l_else, 0);
-        st_load(L, n->in1, type);
-        st_store(L, i, type);
-        st_push(L, ST_LABEL, ST_TYPE_VOID, (uint16_t)l_end, 0);
-        return;
-    }
-
-    case OP_MUX_CMP_IMM: {
-        uint32_t l_else = st_new_label(L), l_end = st_new_label(L);
-        st_load(L, n->in2, ST_TYPE_I64);
-        st_const_i64(L, n->imm);
-        st_push(L, ST_BRCMP, ST_TYPE_I64, (uint16_t)l_else, cc);
-        st_load(L, n->in0, type);
-        st_store(L, i, type);
-        st_push(L, ST_JMP, ST_TYPE_VOID, (uint16_t)l_end, 0);
-        st_push(L, ST_LABEL, ST_TYPE_VOID, (uint16_t)l_else, 0);
-        st_load(L, n->in1, type);
-        st_store(L, i, type);
-        st_push(L, ST_LABEL, ST_TYPE_VOID, (uint16_t)l_end, 0);
-        return;
-    }
 
     case OP_FADD: case OP_FSUB: case OP_FMUL: case OP_FDIV: {
         uint8_t bin = (n->op == OP_FADD) ? ST_B_ADD :
                       (n->op == OP_FSUB) ? ST_B_SUB :
                       (n->op == OP_FMUL) ? ST_B_MUL : ST_B_DIV;
-        st_load(L, n->in0, type);
-        st_load(L, n->in1, type);
+        st_operand(L, n->in0, type);
+        st_operand(L, n->in1, type);
         st_push(L, ST_BIN, type, bin, 0);
-        st_store(L, i, type);
         return;
     }
 
@@ -504,122 +667,152 @@ static void st_lower_node(Lower *L, uint32_t i) {
         uint8_t un = (n->op == OP_FNEG) ? ST_U_NEG :
                      (n->op == OP_FABS) ? ST_U_ABS :
                      (n->op == OP_FSQRT) ? ST_U_SQRT : ST_U_FLOOR;
-        st_load(L, n->in0, type);
+        st_operand(L, n->in0, type);
         st_push(L, ST_UN, type, un, 0);
-        st_store(L, i, type);
         return;
     }
 
     case OP_FMIN: case OP_FMAX:
-        st_load(L, n->in0, type);
-        st_load(L, n->in1, type);
+        st_operand(L, n->in0, type);
+        st_operand(L, n->in1, type);
         st_push(L, ST_UN, type, n->op == OP_FMIN ? ST_U_FMIN : ST_U_FMAX, 0);
-        st_store(L, i, type);
         return;
 
     case OP_FCMP: {
-        /* The compare node itself is integer-valued; the operands carry the
-         * float width. */
         uint8_t ft = st_wire_type(&g_cf.nodes[n->in0]);
-        st_load(L, n->in0, ft);
-        st_load(L, n->in1, ft);
+        st_operand(L, n->in0, ft);
+        st_operand(L, n->in1, ft);
         st_push(L, ST_FCMP, ft, cc, 0);
         st_push(L, ST_CONV, ST_TYPE_I64, ST_C_I2L, 0);
-        st_store(L, i, ST_TYPE_I64);
         return;
     }
 
     case OP_ITOF:
-        st_load(L, n->in0, ST_TYPE_I64);
+        st_operand(L, n->in0, ST_TYPE_I64);
         st_push(L, ST_CONV, type, type == ST_TYPE_F32 ? ST_C_L2F : ST_C_L2D, 0);
-        st_store(L, i, type);
         return;
 
     case OP_UTOF:
-        st_load(L, n->in0, ST_TYPE_I64);
+        st_operand(L, n->in0, ST_TYPE_I64);
         st_push(L, ST_CONV, ST_TYPE_F64, ST_CONV_UTOF, 0);
-        st_store(L, i, ST_TYPE_F64);
         return;
 
     case OP_FTOI: {
         uint8_t ft = st_wire_type(&g_cf.nodes[n->in0]);
-        st_load(L, n->in0, ft);
+        st_operand(L, n->in0, ft);
         st_push(L, ST_CONV, ST_TYPE_I64, ft == ST_TYPE_F32 ? ST_C_F2L : ST_C_D2L, 0);
-        st_store(L, i, ST_TYPE_I64);
         return;
     }
 
     case OP_FTOU: {
         uint8_t ft = st_wire_type(&g_cf.nodes[n->in0]);
-        st_load(L, n->in0, ft);
+        st_operand(L, n->in0, ft);
         st_push(L, ST_CONV, ST_TYPE_I64, ST_CONV_FTOU, 0);
-        st_store(L, i, ST_TYPE_I64);
         return;
     }
 
     case OP_F32_TO_F64:
-        st_load(L, n->in0, ST_TYPE_F32);
+        st_operand(L, n->in0, ST_TYPE_F32);
         st_push(L, ST_CONV, ST_TYPE_F64, ST_C_F2D, 0);
-        st_store(L, i, ST_TYPE_F64);
         return;
 
     case OP_F64_TO_F32:
-        st_load(L, n->in0, ST_TYPE_F64);
+        st_operand(L, n->in0, ST_TYPE_F64);
         st_push(L, ST_CONV, ST_TYPE_F32, ST_C_D2F, 0);
-        st_store(L, i, ST_TYPE_F32);
         return;
 
     case OP_FFLOP_RD: {
         uint8_t t = st_slot_type(L->core, (uint32_t)n->imm);
-        st_push(L, ST_LOAD, t, (uint16_t)st_slot_local(L, (uint32_t)n->imm), 0);
-        st_store(L, i, t);
-        return;
-    }
-
-    case OP_FFLOP_WR: {
-        uint8_t want = st_slot_type(L->core, (uint32_t)n->imm);
-        uint8_t have = st_wire_type(&g_cf.nodes[n->in0]);
-        if (want != have) {
-            if (!L->failed) {
-                snprintf(L->err, L->errlen,
-                         "core '%s': flip-flop %d stores a type-%u wire into a type-%u slot",
-                         L->core->name, n->imm, have, want);
-                L->failed = true;
-            }
-            return;
-        }
-        st_load(L, n->in0, want);
-        st_push(L, ST_STORE, want, (uint16_t)st_slot_local(L, (uint32_t)n->imm), 0);
+        st_push(L, ST_LOAD, t, (uint16_t)st_slot_local((uint32_t)n->imm), 0);
         return;
     }
 
     case OP_GLOB_ADDR:
         st_const_i64(L, n->imm);
-        st_store(L, i, ST_TYPE_I64);
         return;
 
     case OP_STR_ADDR:
         st_const_i64(L, (int64_t)st_string_base() + n->imm);
-        st_store(L, i, ST_TYPE_I64);
         return;
 
     case OP_MEM_LD: {
         uint8_t kind = MEM_AUX_KIND(n->aux);
         st_address(L, n);
         st_push(L, ST_MEM_LD, st_mem_type(kind), kind, MEM_AUX_SCALE(n->aux));
-        st_store(L, i, st_mem_type(kind));
         return;
     }
 
-    case OP_MEM_ST: {
-        uint8_t kind = MEM_AUX_KIND(n->aux);
-        uint8_t vt = st_mem_type(kind);
-        /* Value first, then address: the target helper ABI is (addr, value). */
-        st_load(L, n->in2, vt);
-        st_address(L, n);
-        st_push(L, ST_MEM_ST, ST_TYPE_VOID, kind, 0);
+    default:
+        st_fail(L, n, i);
         return;
     }
+}
+
+/* --- Prologue and allocation ---------------------------------------------- */
+
+static void st_prologue(Lower *L) {
+    const IPCore *core = L->core;
+    L->p->num_params = core->num_params;
+    if (core->num_locals > MAX_LOCALS) {
+        snprintf(L->err, L->errlen, "core '%s': %u flip-flop slots exceed the limit",
+                 core->name, core->num_locals);
+        L->failed = true;
+        return;
+    }
+    L->slot_count = core->num_locals;
+    L->first_temp = 2u * L->slot_count;
+
+    /* Parameters arrive as raw 64-bit values; FP slots are retyped in place. */
+    for (uint32_t i = 0; i < core->num_params && i < MAX_CALL_ARGS; i++) {
+        uint32_t slot = st_slot_local(i);
+        uint8_t type = st_slot_type(core, i);
+        st_push(L, ST_LOAD, ST_TYPE_I64, (uint16_t)slot, 0);
+        st_from_bits(L, type);
+        st_push(L, ST_STORE, type, (uint16_t)slot, 0);
+    }
+
+    /* Flip-flop slots are read at joins, so every one past the parameters
+     * needs a defined value on all paths. */
+    for (uint32_t s = core->num_params; s < core->num_locals; s++)
+        L->p->local_init[st_slot_local(s)] = 1;
+}
+
+/* Assign a recycled local to every materialized value, then compute the local
+ * high-water mark. */
+static void st_assign_locals(Lower *L) {
+    for (uint32_t i = L->start_node; i < L->end_node; i++) {
+        const Node *n = &g_cf.nodes[i];
+        uint32_t idx = i - L->start_node;
+        if (st_is_value_op(n->op) && s_mat[idx]) {
+            uint8_t type = st_wire_type(n);
+            uint16_t temp = (uint16_t)st_alloc_temp(L, type);
+            s_local[idx] = temp;
+            st_note_temp(L, i, temp, type);
+        }
+        st_retire_temps(L, i);
+    }
+    uint32_t max_locals = L->first_temp + 2u * L->max_temp;
+    if (max_locals > ST_MAX_LOCALS) {
+        snprintf(L->err, L->errlen,
+                 "core '%s': %u JVM locals (limit %u)",
+                 L->core->name, max_locals, ST_MAX_LOCALS);
+        L->failed = true;
+        return;
+    }
+    L->p->max_locals = (uint16_t)max_locals;
+}
+
+/* --- Control-flow and effectful nodes ------------------------------------- */
+
+static void st_lower_node(Lower *L, uint32_t i) {
+    const Node *n = &g_cf.nodes[i];
+    uint8_t type = st_wire_type(n);
+    uint8_t cc = n->aux;
+    uint32_t idx = i - L->start_node;
+
+    switch (n->op) {
+    case OP_NOP:
+        return;
 
     case OP_LABEL:
         st_push(L, ST_LABEL, ST_TYPE_VOID, (uint16_t)st_net_label(L, (uint32_t)n->imm), 0);
@@ -630,44 +823,102 @@ static void st_lower_node(Lower *L, uint32_t i) {
         return;
 
     case OP_BRZ:
-        st_load(L, n->in0, ST_TYPE_I64);
+        st_operand(L, n->in0, ST_TYPE_I64);
         st_push(L, ST_BRZ, ST_TYPE_VOID, (uint16_t)st_net_label(L, (uint32_t)n->imm), 0);
         return;
 
     case OP_BRNZ:
-        st_load(L, n->in0, ST_TYPE_I64);
+        st_operand(L, n->in0, ST_TYPE_I64);
         st_push(L, ST_BRZ, ST_TYPE_VOID, (uint16_t)st_net_label(L, (uint32_t)n->imm), 1);
         return;
 
     case OP_BR_CMP:
-        st_load(L, n->in0, ST_TYPE_I64);
-        st_load(L, n->in1, ST_TYPE_I64);
+        st_operand(L, n->in0, ST_TYPE_I64);
+        st_operand(L, n->in1, ST_TYPE_I64);
         st_push(L, ST_BRCMP, ST_TYPE_I64, (uint16_t)st_net_label(L, (uint32_t)n->imm), cc);
         return;
 
     case OP_BR_CMP_IMM:
-        st_load(L, n->in0, ST_TYPE_I64);
+        st_operand(L, n->in0, ST_TYPE_I64);
         st_const_i64(L, (int16_t)n->next);
         st_push(L, ST_BRCMP, ST_TYPE_I64, (uint16_t)st_net_label(L, (uint32_t)n->imm), cc);
         return;
 
     case OP_BR_FCMP: {
         uint8_t ft = st_wire_type(&g_cf.nodes[n->in0]);
-        st_load(L, n->in0, ft);
-        st_load(L, n->in1, ft);
+        st_operand(L, n->in0, ft);
+        st_operand(L, n->in1, ft);
         st_push(L, ST_BRCMP, ft, (uint16_t)st_net_label(L, (uint32_t)n->imm), cc);
         return;
     }
 
+    case OP_MUX: {
+        /* cond ? in0 : in1, with the destination local as the join. */
+        uint32_t l_else = st_new_label(L), l_end = st_new_label(L);
+        st_operand(L, n->in2, ST_TYPE_I64);
+        st_push(L, ST_BRZ, ST_TYPE_VOID, (uint16_t)l_else, 0);
+        st_operand(L, n->in0, type);
+        st_store_value(L, i, type);
+        st_push(L, ST_JMP, ST_TYPE_VOID, (uint16_t)l_end, 0);
+        st_push(L, ST_LABEL, ST_TYPE_VOID, (uint16_t)l_else, 0);
+        st_operand(L, n->in1, type);
+        st_store_value(L, i, type);
+        st_push(L, ST_LABEL, ST_TYPE_VOID, (uint16_t)l_end, 0);
+        (void)idx;
+        return;
+    }
+
+    case OP_MUX_CMP_IMM: {
+        uint32_t l_else = st_new_label(L), l_end = st_new_label(L);
+        st_operand(L, n->in2, ST_TYPE_I64);
+        st_const_i64(L, n->imm);
+        st_push(L, ST_BRCMP, ST_TYPE_I64, (uint16_t)l_else, cc);
+        st_operand(L, n->in0, type);
+        st_store_value(L, i, type);
+        st_push(L, ST_JMP, ST_TYPE_VOID, (uint16_t)l_end, 0);
+        st_push(L, ST_LABEL, ST_TYPE_VOID, (uint16_t)l_else, 0);
+        st_operand(L, n->in1, type);
+        st_store_value(L, i, type);
+        st_push(L, ST_LABEL, ST_TYPE_VOID, (uint16_t)l_end, 0);
+        return;
+    }
+
+    case OP_MUX_TST1: {
+        uint32_t l_else = st_new_label(L), l_end = st_new_label(L);
+        st_operand(L, n->in2, ST_TYPE_I64);
+        st_const_i64(L, 1);
+        st_push(L, ST_BIN, ST_TYPE_I64, ST_B_AND, 0);
+        st_push(L, ST_BRZ, ST_TYPE_VOID, (uint16_t)l_else, 0);
+        st_operand(L, n->in0, type);
+        st_store_value(L, i, type);
+        st_push(L, ST_JMP, ST_TYPE_VOID, (uint16_t)l_end, 0);
+        st_push(L, ST_LABEL, ST_TYPE_VOID, (uint16_t)l_else, 0);
+        st_operand(L, n->in1, type);
+        st_const_i64(L, n->aux);
+        st_push(L, ST_BIN, ST_TYPE_I64, ST_B_ADD, 0);
+        st_store_value(L, i, type);
+        st_push(L, ST_LABEL, ST_TYPE_VOID, (uint16_t)l_end, 0);
+        return;
+    }
+
+    case OP_MEM_ST: {
+        uint8_t kind = MEM_AUX_KIND(n->aux);
+        uint8_t vt = st_mem_type(kind);
+        st_operand(L, n->in2, vt);
+        st_address(L, n);
+        st_push(L, ST_MEM_ST, ST_TYPE_VOID, kind, 0);
+        return;
+    }
+
     case OP_ARG: {
-        uint32_t idx = n->aux & ~ARG_QUAD;
-        if (idx >= ST_ARG_MAX) {
+        uint32_t arg = n->aux & ~ARG_QUAD;
+        if (arg >= ST_ARG_MAX) {
             st_fail(L, n, i);
             return;
         }
-        L->arg_wire[idx] = n->in0;
-        L->arg_type[idx] = st_wire_type(&g_cf.nodes[n->in0]);
-        if (idx + 1 > L->nargs) L->nargs = idx + 1;
+        L->arg_wire[arg] = n->in0;
+        L->arg_type[arg] = st_wire_type(&g_cf.nodes[n->in0]);
+        if (arg + 1 > L->nargs) L->nargs = arg + 1;
         return;
     }
 
@@ -683,18 +934,18 @@ static void st_lower_node(Lower *L, uint32_t i) {
                 }
                 return;
             }
-            st_load(L, L->arg_wire[a], 0);
+            st_operand(L, L->arg_wire[a], 0);
             st_to_bits(L, L->arg_type[a]);
             L->arg_wire[a] = 0;
         }
+        L->nargs = 0;
         if (ret_void) {
             st_push(L, ST_CALL, ST_TYPE_VOID, (uint16_t)n->imm, nargs);
-        } else {
-            st_push(L, ST_CALL, type, (uint16_t)n->imm, nargs);
-            st_from_bits(L, type);
-            st_store(L, i, type);
+            return;
         }
-        L->nargs = 0;
+        st_push(L, ST_CALL, type, (uint16_t)n->imm, nargs);
+        st_from_bits(L, type);
+        st_store_value(L, i, type);
         return;
     }
 
@@ -710,10 +961,11 @@ static void st_lower_node(Lower *L, uint32_t i) {
                 }
                 return;
             }
-            st_load(L, L->arg_wire[a], 0);
+            st_operand(L, L->arg_wire[a], 0);
             st_to_bits(L, L->arg_type[a]);
             L->arg_wire[a] = 0;
         }
+        L->nargs = 0;
         if (ret_void) {
             st_push(L, ST_CALL, ST_TYPE_VOID, (uint16_t)n->imm, nargs);
             st_push(L, ST_RET_VOID, ST_TYPE_VOID, 0, 0);
@@ -722,7 +974,6 @@ static void st_lower_node(Lower *L, uint32_t i) {
             st_from_bits(L, type);
             st_push(L, ST_RET, ST_TYPE_I64, 0, 0);
         }
-        L->nargs = 0;
         return;
     }
 
@@ -731,13 +982,36 @@ static void st_lower_node(Lower *L, uint32_t i) {
             st_push(L, ST_RET_VOID, ST_TYPE_VOID, 0, 0);
         } else {
             uint8_t rt = st_wire_type(&g_cf.nodes[n->in0]);
-            st_load(L, n->in0, rt);
+            st_operand(L, n->in0, rt);
             st_to_bits(L, rt);
             st_push(L, ST_RET, ST_TYPE_I64, 0, 0);
         }
         return;
 
+    case OP_FFLOP_WR: {
+        uint8_t want = st_slot_type(L->core, (uint32_t)n->imm);
+        uint8_t have = st_wire_type(&g_cf.nodes[n->in0]);
+        if (want != have) {
+            if (!L->failed) {
+                snprintf(L->err, L->errlen,
+                         "core '%s': flip-flop %d stores a type-%u wire into a type-%u slot",
+                         L->core->name, n->imm, have, want);
+                L->failed = true;
+            }
+            return;
+        }
+        st_operand(L, n->in0, want);
+        st_push(L, ST_STORE, want, (uint16_t)st_slot_local((uint32_t)n->imm), 0);
+        return;
+    }
+
     default:
+        if (st_is_value_op(n->op)) {
+            if (!s_mat[idx]) return;   /* fused into its single user */
+            st_emit_value_op(L, i);
+            st_store_value(L, i, type);
+            return;
+        }
         st_fail(L, n, i);
         return;
     }
@@ -748,29 +1022,42 @@ bool st_lower_core(StProgram *p, const IPCore *core, char *err, size_t errlen) {
     L.p = p;
     L.core = core;
     L.start_node = core->start_node;
+    L.end_node = core->end_node;
+    L.nw = core->end_node - core->start_node;
     L.err = err;
     L.errlen = errlen;
 
+    if (L.nw > ST_MAX_WIRES) {
+        snprintf(err, errlen, "core '%s': %u wires exceed the analysis limit",
+                 core->name, L.nw);
+        return false;
+    }
+
     st_prologue(&L);
+    if (L.failed) return false;
+
+    st_analyze(&L);
+    st_assign_locals(&L);
     if (L.failed) return false;
 
     bool trace = getenv("CF_JVM_TRACE_NODES") != NULL;
     for (uint32_t i = core->start_node; i < core->end_node && !L.failed; i++) {
         if (trace) {
             const Node *n = &g_cf.nodes[i];
-            fprintf(stderr, "  node w%u %s in=(%d,%d,%d) aux=%u imm=%d -> ir %u\n",
-                    i, cf_op_name(n->op), n->in0, n->in1, n->in2, n->aux, n->imm, p->count);
+            fprintf(stderr, "  node w%u %s in=(%d,%d,%d) aux=%u imm=%d mat=%u -> ir %u\n",
+                    i, cf_op_name(n->op), n->in0, n->in1, n->in2, n->aux, n->imm,
+                    s_mat[i - core->start_node], p->count);
         }
         L.node_index = i;
         st_lower_node(&L, i);
     }
     if (L.failed) return false;
 
-    /* Fall off the end of the method body: implicit void return. */
-    if (p->count == 0 || p->ins[p->count - 1].op != ST_RET) {
-        const StIns *last = p->count ? &p->ins[p->count - 1] : NULL;
-        if (!last || (last->op != ST_RET && last->op != ST_RET_VOID && last->op != ST_JMP))
-            st_push(&L, ST_RET_VOID, ST_TYPE_VOID, 0, 0);
+    if (p->count == 0 || (p->ins[p->count - 1].op != ST_RET &&
+                          p->ins[p->count - 1].op != ST_RET_VOID &&
+                          p->ins[p->count - 1].op != ST_JMP)) {
+        st_push(&L, ST_RET_VOID, ST_TYPE_VOID, 0, 0);
     }
+    p->fused_nodes = L.fused;
     return !L.failed;
 }

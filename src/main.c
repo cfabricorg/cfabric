@@ -2567,12 +2567,15 @@ int main(int argc, char **argv) {
     if (g_cf.target_arch == ARCH_JVM) {
         char err[256];
         err[0] = 0;
+        cf_jvm_stat_ins = cf_jvm_stat_locals = cf_jvm_stat_methods = cf_jvm_stat_fused = 0;
         if (!cf_jvm_emit(err, sizeof(err))) cf_die(0, "%s", err[0] ? err : "JVM emission failed");
         if (!out_path) out_path = "CFProgram.class";
         if (!cf_jvm_write(out_path, err, sizeof(err))) cf_die(0, "%s", err);
         if (g_cf.cli_flags & CLI_DUMP_STATS) {
-            fprintf(stderr, "[CFabric JVM] compile=%.1f us | out=%s\n",
-                    (double)g_cf.compile_ns / 1000.0, out_path);
+            fprintf(stderr, "[CFabric JVM] compile=%.1f us | methods=%u ir=%u locals=%u "
+                    "fused=%u | out=%s\n",
+                    (double)g_cf.compile_ns / 1000.0, cf_jvm_stat_methods,
+                    cf_jvm_stat_ins, cf_jvm_stat_locals, cf_jvm_stat_fused, out_path);
         }
         cf_jvm_dispose();
         return 0;

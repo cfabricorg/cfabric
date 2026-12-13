@@ -95,6 +95,9 @@ enum StOp {
     ST_RET_VOID,
     ST_MEM_LD,     /* a = MemKind, b = Mem_AUX scale (0..3); pops addr, pushes value */
     ST_MEM_ST,     /* a = MemKind; pops value then addr */
+    ST_SHL_IMM,    /* a = count (0..63); pops one i64, pushes one */
+    ST_ASR_IMM,
+    ST_LSR_IMM,
     ST_INVOKE      /* a = helper id (StHelper); pops per helper, pushes result */
 };
 
@@ -122,6 +125,7 @@ typedef struct {
 #define ST_MAX_INS       131072u  /* per core; ~4-6 ins per netlist node */
 #define ST_MAX_LOCALS    65535u
 #define ST_MAX_LABELS    65536u
+#define ST_MAX_WIRES     65534u   /* netlist nodes per core */
 
 typedef struct {
     StIns    ins[ST_MAX_INS];
@@ -146,6 +150,14 @@ typedef struct {
     uint8_t  local_type[ST_MAX_LOCALS + 1];
     uint8_t  local_written[ST_MAX_LOCALS + 1];
 
+    /* Locals the emitter must zero at method entry: flip-flop slots (read at
+     * joins) and cross-block temporaries.  Block-local temps are provably
+     * stored before they are loaded. */
+    uint8_t  local_init[ST_MAX_LOCALS + 1];
+
+    /* Code-shaping statistics (materialised by the lowering). */
+    uint32_t fused_nodes;
+
     /* Set by the verifier when the program is well formed. */
     bool     verified;
 } StProgram;
@@ -169,6 +181,8 @@ static inline void st_reset(StProgram *p) {    p->count = 0;
     memset(p->label_seen, 0, sizeof(p->label_seen));
     memset(p->local_type, 0, sizeof(p->local_type));
     memset(p->local_written, 0, sizeof(p->local_written));
+    memset(p->local_init, 0, sizeof(p->local_init));
+    p->fused_nodes = 0;
 }
 
 #endif /* CF_STACK_IR_H */

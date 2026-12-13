@@ -504,7 +504,7 @@ static void c_zero_init(Emit *e) {
     StProgram *p = &e->prog;
     uint32_t slot = 2u * p->num_params;
     while (slot < p->max_locals) {
-        if (!p->local_written[slot] || p->local_type[slot] == ST_TYPE_VOID) {
+        if (!p->local_init[slot] || p->local_type[slot] == ST_TYPE_VOID) {
             slot++;
             continue;
         }
@@ -727,6 +727,14 @@ static bool emit_core(Emit *e, const IPCore *core, uint16_t name_idx, uint16_t d
         case ST_RET_VOID:
             c1(e, J_OP_RETURN);
             break;
+        case ST_SHL_IMM:
+        case ST_ASR_IMM:
+        case ST_LSR_IMM:
+            c1(e, J_OP_BIPUSH);
+            buf_u1(&e->code, (uint8_t)(in->a & 63u));
+            c1(e, in->op == ST_SHL_IMM ? J_OP_LSHL :
+                   in->op == ST_ASR_IMM ? J_OP_LSHR : J_OP_LUSHR);
+            break;
         case ST_MEM_LD: {
             uint32_t helper = H_LD64;
             switch (in->a) {
@@ -766,6 +774,10 @@ static bool emit_core(Emit *e, const IPCore *core, uint16_t name_idx, uint16_t d
 
     uint32_t max_stack = (uint32_t)p->max_stack + 6u;
     if (max_stack > 65535) max_stack = 65535;
+    cf_jvm_stat_ins += p->count;
+    cf_jvm_stat_locals += p->max_locals;
+    cf_jvm_stat_methods++;
+    cf_jvm_stat_fused += p->fused_nodes;
     e_flush_method(e, name_idx, desc_idx, 0x0001 | 0x0008 /* public static */,
                    (uint16_t)max_stack, p->max_locals);
     return e->ok;
@@ -1085,6 +1097,13 @@ static void emit_main(Emit *e) {
 /* --- Class assembly ------------------------------------------------------- */
 
 static Buf s_class;
+
+/* Compile-time statistics for --stats. */
+uint32_t cf_jvm_stat_ins;
+uint32_t cf_jvm_stat_locals;
+uint32_t cf_jvm_stat_methods;
+uint32_t cf_jvm_stat_fused;
+uint32_t cf_jvm_stat_bytes;
 
 static void e_destroy(Emit *e) {
     free(e->pool.raw.p);
