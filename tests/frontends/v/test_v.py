@@ -55,7 +55,12 @@ UPSTREAM = {
     "conditions/matches/match_in_if_expression_test.v": "",
     "consts/module_local_constants/global_registry/registry_test.v": "",
     "consts_with_complex_init/consts_should_not_conflict_test.v": "",
+    "enums/enum_bitfield_64bit_test.v": "",
     "for_range_len_index_test.v": "",
+    "fns/anon_fn_with_option_test.v": (
+        "App{\n    routes: [Route{\n        handler: fn (mut App) Response\n"
+        "        middlewares: [fn (mut App) ?Response]\n    }]\n}\n"
+    ),
     "fns/closure_fn_arg_in_map_test.v": "",
     "fns/return_multi_aliased_fixed_array_test.v": "",
     "generic_optional_assignment_inference_test.v": "",
@@ -73,12 +78,16 @@ UPSTREAM = {
     "nested_map_of_fn_call_test.v": "0\n",
     "nested_map_test.v": "{'x': 3}\n",
     "option_result_void_native_test.v": "",
+    "options/option_fn_alias_test.v": "",
     "options/option_if_guard_after_none_check_global_test.v": "",
     "options/option_fixed_array_alias_assign_test.v": "",
+    "printing/dump_fns_test.v": "",
+    "printing/print_anon_fn_test.v": "Option(none)\nOption(none)\n",
     "project_with_tests_for_main/my_test.v": "",
     "return_option_test.v": "0, 1\n",
     "skip_sort_arg_check_test.v": "",
     "static_method_fn_value_global_root_test.v": "",
+    "sumtypes/sumtype_with_alias_fntype_fn_call_test.v": "1\nNone fn\nyes fn: fn (int) int\n",
 }
 
 

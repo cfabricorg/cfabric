@@ -106,9 +106,13 @@ elements follow C string handling.
 `dump(expr)` evaluates the expression once, writes its source location, text,
 and formatted value to standard error, and returns the original value.
 Numeric interpolation accepts width and padding such as `${hour:02}` and
-floating-point precision such as `${value:.3f}`.
+floating-point precision such as `${value:.3f}`. Integers support `:b` and
+`:x` for binary and hexadecimal and `:c` for a UTF-8 character.
+`:p` formats a reference as an address. Function values display their
+signature in print, interpolation, `dump`, and `.str()`.
 Interpolated enums use their member names or a custom `str()` method.
-An enum value without a declared member is formatted as a decimal integer.
+Flag enums list the set members. An ordinary enum value without a declared
+member is formatted as a decimal integer.
 `Enum.from(value)` checks integer values and member names, returning a result.
 `Enum.from_string(name)` returns an option.
 Interpolated `IError` values use their message and append a positive error code.

@@ -162,6 +162,8 @@ fn test_flag_enum_masks() {
     assert u32(Capabilities.execute) == u32(16)
     assert u32(Capabilities.high) == u32(0x80000000)
     assert u32(LegacyOptions{}.capabilities) == 0
+	assert '${Capabilities.read | .execute}' == 'Capabilities{.read | .execute}'
+	assert '${LegacyOptions{}.capabilities}' == 'Capabilities{}'
     selected := Capabilities.read | .write
     assert u32(selected) == 9
     assert selected & .write == .write

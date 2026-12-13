@@ -1164,3 +1164,20 @@ fn main() {
 The generated C applies the `init` field designator to an array. The
 explicit conversion `Values([2]int{init: 3})` prints `3` in reference V.
 CFabric prints `3` for both forms.
+
+## A plus sign changes binary interpolation to decimal
+
+Reference V 0.5.3 (`54228a4` and `d630812`) on macOS ARM64 prints
+`101010`, `42`, and `42` with `v -gc none -cc clang run main.v`.
+
+```v
+fn main() {
+	value := 42
+	println('${value:b}')
+	println('${value:+b}')
+	println('${value:+010b}')
+}
+```
+
+The sign flag changes the base and discards the requested padding.
+CFabric accepts binary padding and diagnoses the explicit plus flag.

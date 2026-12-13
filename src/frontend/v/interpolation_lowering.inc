@@ -23,7 +23,7 @@ static VInterpolationFormat parse_interpolation_format(const char *begin, const 
         if (p == digits) cf_die(at, "V: expected digits after interpolation precision");
     }
     result.modifiers = cf_str_between(begin, p);
-    if (p < end && strchr("dfFeEgGxX", *p)) result.conversion = *p++;
+    if (p < end && strchr("bcdpsfFeEgGxX", *p)) result.conversion = *p++;
     if (p != end || p == begin || result.modifiers.len > 20)
         cf_die(at, "V: unsupported interpolation format");
     return result;
@@ -60,6 +60,31 @@ static VValue error_string(VParser *p, VValue error, int at) {
     return read_slot(p, VT_STRING, result);
 }
 
+static VValue interpolate_flag_enum(VParser *p, VValue value, const VNamedType *enumeration, int at) {
+    VType strings = array_tag(VT_STRING, 0, at);
+    VValue parts = reserve_array_literal(p, strings, enumeration->enum_count);
+    VValue zero = constant(p, VT_INT, 0), one = constant(p, VT_INT, 1);
+    uint16_t count = typed_slot(p, VT_INT);
+    write_slot(p, count, zero);
+    for (size_t i = 0; i < enumeration->enum_count; i++) {
+        const VEnumMember *member = &enum_members.data[enumeration->enum_first + i];
+        uint32_t next = label(p);
+        VValue mask = constant(p, value.type, member->value);
+        branch(p, OP_BRZ, op(p, OP_AND, value.wire, mask.wire), next);
+        uint32_t offset = cf_reserve_literal(member->name.len + 2);
+        g_cf.str_pool[offset] = '.';
+        cf_str_terminate(g_cf.str_pool + offset + 1, member->name);
+        VValue index = read_slot(p, VT_INT, count);
+        store_field(p, element_address(p, parts, index), &(VField){.type = VT_STRING}, literal(p, offset));
+        write_slot(p, count, int_op(p, OP_ADD, index, one));
+        mark(p, next);
+    }
+    store_field(p, parts, &(VField){.type = VT_INT, .offset = V_ARRAY_LENGTH}, read_slot(p, VT_INT, count));
+    VValue flags = join_string_values(p, parts, string_constant(p, " | "), at);
+    VValue args[5] = {[3] = string_constant(p, enumeration->name), [4] = flags};
+    return format_string(p, "%s{%s}", args, 5, at);
+}
+
 static VValue interpolate_enum(VParser *p, VValue value, int at) {
     const VNamedType *enumeration = alias_of(value.type);
     int method = find_function(p, enumeration->module, CF_STR_LIT("str"), value.type);
@@ -68,6 +93,7 @@ static VValue interpolate_enum(VParser *p, VValue value, int at) {
             cf_die(at, "V: an enum str method must take no arguments and return string");
         return invoke_function(p, method, &value, at);
     }
+    if (enumeration->flag_enum) return interpolate_flag_enum(p, value, enumeration, at);
 
     uint16_t result = typed_slot(p, VT_STRING);
     uint32_t end = label(p);
@@ -93,15 +119,20 @@ static VValue interpolate_enum(VParser *p, VValue value, int at) {
     return read_slot(p, VT_STRING, result);
 }
 
+static int64_t interpolation_width(VInterpolationFormat spec, bool left, int at) {
+    int64_t width = 0;
+    for (size_t i = left; i < spec.modifiers.len; i++) {
+        width = width * 10 + spec.modifiers.ptr[i] - '0';
+        if (width > INT32_MAX) cf_die(at, "V: interpolation width is too large");
+    }
+    return width;
+}
+
 static VValue interpolate_signed_hex(VParser *p, VValue value, VInterpolationFormat spec, int at) {
     const char *flags = spec.modifiers.ptr;
     bool left = spec.modifiers.len && *flags == '-';
     bool zeros = spec.modifiers.len > left && flags[left] == '0';
-    int64_t width = 0;
-    for (size_t i = left; i < spec.modifiers.len; i++) {
-        width = width * 10 + flags[i] - '0';
-        if (width > INT32_MAX) cf_die(at, "V: hex interpolation width is too large");
-    }
+    int64_t width = interpolation_width(spec, left, at);
 
     VValue zero = constant(p, VT_INT, 0), empty = string_constant(p, "");
     VValue negative = compare(p, CC_LT, value, zero);
@@ -129,6 +160,112 @@ static VValue interpolate_signed_hex(VParser *p, VValue value, VInterpolationFor
     return format_string(p, format, args, 6, at);
 }
 
+static VValue interpolate_binary(VParser *p, VValue value, VInterpolationFormat spec, int at) {
+    bool left = spec.modifiers.len && *spec.modifiers.ptr == '-';
+    bool zeros = spec.modifiers.len > left && spec.modifiers.ptr[left] == '0';
+    int64_t width = interpolation_width(spec, left, at);
+    VValue zero = constant(p, VT_INT, 0), one = constant(p, VT_INT, 1);
+    VValue negative = unsigned_integer(value.type) ? constant(p, VT_BOOL, false) : compare(p, CC_LT, value, zero);
+    VValue magnitude = {.type = VT_USIZE, .wire = unsigned_integer(value.type) ? value.wire
+        : op(p, OP_ABS, value.wire, WIRE_NONE)};
+    VValue buffer = stack_value(p, VT_STRING, reserve_stack(p, 65, 1));
+    VValue end = record_at(p, buffer, VT_POINTER, 64);
+    store_field(p, end, &(VField){.type = VT_BYTE}, zero);
+    uint16_t remaining = typed_slot(p, VT_USIZE), cursor = typed_slot(p, VT_POINTER);
+    write_slot(p, remaining, magnitude);
+    write_slot(p, cursor, end);
+    uint32_t digit = label(p);
+    mark(p, digit);
+    VValue bits = read_slot(p, VT_USIZE, remaining);
+    VValue address = read_slot(p, VT_POINTER, cursor);
+    address.wire = op(p, OP_SUB, address.wire, one.wire);
+    VValue byte = {.type = VT_BYTE, .wire = op(p, OP_ADD, op(p, OP_AND, bits.wire, one.wire),
+                                               constant(p, VT_INT, '0').wire)};
+    store_field(p, address, &(VField){.type = VT_BYTE}, byte);
+    write_slot(p, cursor, address);
+    bits.wire = op(p, OP_LSR, bits.wire, one.wire);
+    write_slot(p, remaining, bits);
+    branch(p, OP_BRNZ, bits.wire, digit);
+    VValue digits = read_slot(p, VT_STRING, cursor);
+    VValue empty = string_constant(p, ""), dash = string_constant(p, "-");
+    VValue sign = {.type = VT_STRING, .wire = emit(p, OP_MUX, FLAG_PURE, 0,
+                                                  dash.wire, empty.wire, negative.wire, 0)};
+    if (zeros && !left) {
+        VValue padding = {.type = VT_INT, .wire = op(p, OP_SUB, digits.wire, end.wire)};
+        padding = int_op(p, OP_ADD, padding, constant(p, VT_INT, width));
+        negative.type = VT_INT;
+        padding = int_op(p, OP_SUB, padding, negative);
+        VValue positive = compare(p, CC_GT, padding, zero);
+        padding.wire = emit(p, OP_MUX, FLAG_PURE, 0, padding.wire, zero.wire, positive.wire, 0);
+        VValue args[7] = {[3] = sign, [4] = padding, [5] = zero, [6] = digits};
+        return format_string(p, "%s%.*d%s", args, 7, at);
+    }
+    VValue args[5] = {[3] = sign, [4] = digits};
+    VValue text = format_string(p, "%s%s", args, 5, at);
+    if (!width) return text;
+    VValue padded[5] = {[3] = constant(p, VT_INT, left ? -width : width), [4] = text};
+    return format_string(p, "%*s", padded, 5, at);
+}
+
+typedef struct {
+    char *data;
+    size_t length, capacity;
+} VSignatureText;
+
+static void append_signature(VSignatureText *text, const char *part, int at) {
+    size_t size = strlen(part);
+    char *data = cf_vec_reserve(text->data, &text->capacity, text->length + size + 1, 1);
+    if (!data) cf_die(at, "V: cannot format function signature");
+    text->data = data;
+    memcpy(data + text->length, part, size + 1);
+    text->length += size;
+}
+
+static void function_type_text(VSignatureText *text, VType type, unsigned depth, int at) {
+    if (depth == V_MAX_DEPTH) cf_die(at, "V: function signature is nested too deeply");
+    if (alias_type(type)) {
+        append_signature(text, type_name(type), at);
+    } else if (callback_type(type)) {
+        const VCallback *signature = callback_of(type);
+        append_signature(text, "fn (", at);
+        for (uint8_t i = 0; i < signature->count; i++) {
+            if (i) append_signature(text, ", ", at);
+            if (parameter_is_mutable(signature->mutable_params, i)) append_signature(text, "mut ", at);
+            VType param = signature->params[i];
+            if (signature->variadic && i + 1 == signature->count) {
+                append_signature(text, "...", at);
+                param = array_of(param).element;
+            }
+            function_type_text(text, param, depth + 1, at);
+        }
+        append_signature(text, ")", at);
+        if (signature->result) {
+            append_signature(text, " ", at);
+            function_type_text(text, signature->result, depth + 1, at);
+        }
+    } else if (array_type(type)) {
+        char prefix[sizeof("[4294967295]")] = "[]";
+        VArrayType array = array_of(type);
+        if (array.length) snprintf(prefix, sizeof(prefix), "[%u]", array.length);
+        append_signature(text, prefix, at);
+        function_type_text(text, array.element, depth + 1, at);
+    } else if (option_type(type) || result_type(type)) {
+        append_signature(text, option_type(type) ? "?" : "!", at);
+        VType payload = option_type(type) ? record_of(type)->fields[0].type : result_payload_type(type);
+        if (payload) function_type_text(text, payload, depth + 1, at);
+    } else {
+        append_signature(text, type_name(type), at);
+    }
+}
+
+static VValue callback_string(VParser *p, VType type, int at) {
+    VSignatureText text = {0};
+    function_type_text(&text, underlying(type), 0, at);
+    VValue result = literal(p, v_store_string_text(cf_str(text.data, text.length), at));
+    free(text.data);
+    return result;
+}
+
 typedef struct VDisplayFrame {
     const struct VDisplayFrame *parent;
     VType record;
@@ -150,14 +287,40 @@ static bool displayable_aggregate(VType type) {
 }
 
 static VValue aggregate_string(VParser *p, VValue value, VDisplayStyle style, int at);
+static VValue display_rune(VParser *p, VValue value);
 
 static void interpolation_argument(VParser *p, VInterpolation *interpolation, VValue value,
                                    VInterpolationFormat spec, VDisplayStyle style, int at) {
     if (interpolation->count == MAX_CALL_ARGS)
         cf_die(at, "V: too many string interpolation parts for a native format call");
     bool reference = false;
-    if (enum_type(value.type)) {
-        value = interpolate_enum(p, value, at);
+    if (spec.conversion == 'p') {
+        if (spec.modifiers.len || !(c_pointer(value.type) || (record_type(value.type) && value.addressable_record)))
+            cf_die(at, "V: pointer interpolation requires an address and no padding");
+        value.type = VT_POINTER;
+        spec.conversion = 0;
+    } else if (spec.conversion == 'c') {
+        if (spec.modifiers.len || !integer_width(underlying(value.type)))
+            cf_die(at, "V: character interpolation requires an integer and no padding");
+        const char format[] = "%.*s%c";
+        if (interpolation->count > MAX_CALL_ARGS - 3 ||
+            interpolation->format_len + sizeof(format) > sizeof(interpolation->format))
+            cf_die(at, "V: too many string interpolation parts for a native format call");
+        VValue text = display_rune(p, value);
+        VValue length = {.type = VT_INT, .wire = text.string_size - 1};
+        VValue prefix = int_op(p, OP_SUB, length, constant(p, VT_INT, 1));
+        uint16_t address = op(p, OP_ADD, text.wire, prefix.wire);
+        VValue last = {.type = VT_INT, .wire = emit(p, OP_MEM_LD, FLAG_PURE, MEM_U8, address,
+                                                  WIRE_NONE, WIRE_NONE, 0)};
+        /* Print the last byte separately so U+0000 is counted by snprintf. */
+        memcpy(interpolation->format + interpolation->format_len, format, sizeof(format) - 1);
+        interpolation->format_len += sizeof(format) - 1;
+        interpolation->args[interpolation->count++] = prefix;
+        interpolation->args[interpolation->count++] = text;
+        interpolation->args[interpolation->count++] = last;
+        return;
+    } else if (enum_type(value.type)) {
+        if (!spec.conversion || spec.conversion == 's') value = interpolate_enum(p, value, at);
     } else if (record_type(method_receiver_type(value.type)) || alias_type(value.type) || array_type(value.type)) {
         VValue receiver = value;
         receiver.type = method_receiver_type(value.type);
@@ -184,13 +347,19 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
         }
     }
     if (displayable_aggregate(value.type)) value = aggregate_string(p, value, style, at);
+    if (callback_type(value.type)) value = callback_string(p, value.type, at);
     value.type = underlying(value.type);
     if (value.type == VT_ERROR) value = error_string(p, value, at);
     if (value.type == VT_BOOL) value = bool_string(p, value);
-    if (spec.conversion == 'x' || spec.conversion == 'X') {
-        if (!integer_width(value.type) || spec.precision || (spec.modifiers.len && *spec.modifiers.ptr == '+'))
-            cf_die(at, "V: hex interpolation requires an integer and optional padding");
-        if (!unsigned_integer(value.type)) {
+    if (spec.conversion == 'b' || spec.conversion == 'x' || spec.conversion == 'X') {
+        if (!integer_width(value.type) || spec.precision || (spec.modifiers.len && *spec.modifiers.ptr == '+')) {
+            const char *base = spec.conversion == 'b' ? "binary" : "hex";
+            cf_die(at, "V: %s interpolation requires an integer and optional padding", base);
+        }
+        if (spec.conversion == 'b') {
+            value = interpolate_binary(p, value, spec, at);
+            spec = (VInterpolationFormat){0};
+        } else if (!unsigned_integer(value.type)) {
             value = interpolate_signed_hex(p, value, spec, at);
             spec = (VInterpolationFormat){0};
         } else {
@@ -228,7 +397,8 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
         if (floating(value.type) && strchr("fFeEgG", spec.conversion)) conversion = float_conversion;
         else if (spec.conversion == 'x') conversion = "llx";
         else if (spec.conversion == 'X') conversion = "llX";
-        else if (!(spec.conversion == 'd' && integer_width(value.type)))
+        else if (!(spec.conversion == 'd' && integer_width(value.type)) &&
+                 !(spec.conversion == 's' && value.type == VT_STRING))
             cf_die(at, "V: interpolation format '%c' is invalid for %s", spec.conversion, type_name(value.type));
     }
     size_t length = strlen(conversion);
@@ -265,6 +435,7 @@ static VValue display_rune(VParser *p, VValue value) {
     write_utf8_rune(p, buffer, rune, width);
     uint16_t end = op(p, OP_ADD, buffer.wire, width.wire);
     emit(p, OP_MEM_ST, 0, MEM_U8, end, WIRE_NONE, constant(p, VT_BYTE, 0).wire, 0);
+    buffer.string_size = width.wire + 1;
     return buffer;
 }
 
@@ -316,7 +487,8 @@ static VValue aggregate_element_string(VParser *p, VValue value, VDisplayStyle s
 
 static VValue named_element_string(VParser *p, VValue value, VDisplayStyle style, int at) {
     VValue text = aggregate_element_string(p, value, style, at);
-    if (alias_type(value.type) && !enum_type(value.type) && !displayable_aggregate(value.type)) {
+    if (alias_type(value.type) && !enum_type(value.type) && !callback_type(value.type) &&
+        !displayable_aggregate(value.type)) {
         VToken method = {.text = CF_STR_LIT("str"), .kind = V_NAME, .line = at};
         if (find_method(p, value, method, false) < 0) {
             VValue args[5] = {[3] = string_constant(p, type_name(value.type)), [4] = text};

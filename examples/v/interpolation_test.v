@@ -109,3 +109,35 @@ fn test_hex_interpolation() {
 	assert '${int(0):6x}' == '     0'
 	assert '${u16(0xab):06x}' == '0000ab'
 }
+
+fn test_binary_and_character_interpolation() {
+	negative := -5
+	assert '[${negative:b}][${negative:08b}][${negative:8b}][${negative:-8b}]' == '[-101][-0000101][    -101][-101    ]'
+	assert '${u64(0x8000000000000000):064b}' == '1000000000000000000000000000000000000000000000000000000000000000'
+	assert '${int(0):04b}' == '0000'
+	assert '${u8(65):c}${int(233):c}${`🌄`:c}' == 'Aé🌄'
+	with_zero := 'x${int(0):c}y'
+	assert with_zero.len == 3 && with_zero[0] == u8(120) && with_zero[1] == 0 && with_zero[2] == u8(121)
+}
+
+fn test_pointer_address_format() {
+	item := &ItemCount{count: 9}
+	assert '${item:p}' == '${voidptr(item)}'
+}
+
+type Formatter = fn (count int) string
+
+struct FormattingCallbacks {
+	callback Formatter
+}
+
+fn test_callback_signatures() {
+	formatter := Formatter(fn (count int) string {
+		return 'count=${count}'
+	})
+	assert formatter.str() == 'fn (int) string'
+	assert '${FormattingCallbacks{callback: formatter}}' == 'FormattingCallbacks{\n    callback: fn (int) string\n}'
+	assert '${?Formatter(formatter)}' == 'Option(fn (int) string)'
+	assert '${FormattingCallbacks{}}' == 'FormattingCallbacks{\n    callback: fn (int) string\n}'
+	assert formatter(7) == 'count=7'
+}

@@ -1438,6 +1438,15 @@ static VValue sum_value(VParser *p, VType type, VValue payload, int variant) {
 static VValue pack_sum(VParser *p, VType type, VValue payload, int at) {
     const VRecord *sum = record_of(type);
     int variant = sum_variant_index(sum, payload.type, at);
+    if (variant < 0 && callback_type(payload.type) && !alias_type(payload.type)) {
+        for (uint32_t i = 0; i < sum->field_count; i++) {
+            if (underlying(sum->fields[i].type) != payload.type) continue;
+            if (variant >= 0)
+                cf_die(at, "V: callback matches several variants of '%s', use an explicit alias", sum->name);
+            variant = (int)i;
+        }
+        if (variant >= 0) payload.type = sum->fields[variant].type;
+    }
     if (variant < 0) cf_die(at, "V: '%s' is not a variant of '%s'", type_name(payload.type), sum->name);
     return sum_value(p, type, payload, variant);
 }
@@ -4072,7 +4081,7 @@ static VValue display_rune(VParser *p, VValue value);
 static bool displayable_aggregate(VType type);
 
 static VValue print_value(VParser *p, VValue value, bool newline) {
-    if (displayable_aggregate(value.type) || floating(value.type) || enum_type(value.type))
+    if (displayable_aggregate(value.type) || floating(value.type) || enum_type(value.type) || callback_type(value.type))
         value = interpolated_value(p, value, line(p));
     value.type = underlying(value.type);
     if (value.type == VT_ERROR) value = error_string(p, value, line(p));
@@ -6330,7 +6339,7 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                     continue;
                 }
             }
-            if (method < 0 && displayable_aggregate(value.type) &&
+            if (method < 0 && (displayable_aggregate(value.type) || callback_type(value.type)) &&
                 cf_str_eq(member.text, CF_STR_LIT("str"))) {
                 method = find_method(p, value, member, false);
                 if (method < 0) {
