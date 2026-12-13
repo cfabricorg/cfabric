@@ -16,7 +16,11 @@ enum {
 
 typedef struct { CfStr text; int line, match; } JToken;
 typedef struct { int name, type, extra; bool fixed; } JVar;
-typedef struct { int name, parent, body, ctor; bool fixed; } JClass;
+typedef struct {
+    int name, parent, body, ctor, interfaces;
+    bool fixed, iface, functional;
+    bool bases[J_CLASSES + 1];
+} JClass;
 typedef struct {
     int owner, name, type, body, count;
     bool shared, fixed, method, ctor, override, assigned, initialized, initializing;
@@ -210,18 +214,66 @@ static int read_type(void) {
 }
 
 static bool derives(int child, int parent) {
-    for (; child > 0; child = classes[child].parent) if (child == parent) return true;
-    return false;
+    return child > 0 && parent > 0 && (child == parent || classes[child].bases[parent]);
+}
+
+static int declared(int c, int token, bool method) {
+    for (int i = 1; i <= j.nmember; i++) {
+        JMember *m = &members[i];
+        if (m->owner == c && !m->ctor && m->method == method && same(m->name, token)) return i;
+    }
+    return 0;
+}
+
+/* Class methods take precedence over interface defaults. Among inherited
+ * declarations, prefer the one from the most specific interface. */
+static int inherited(int c, int token, bool method) {
+    for (int p = classes[c].parent; p; p = classes[p].parent) {
+        int id = declared(p, token, method);
+        if (id) return id;
+    }
+    int best = 0;
+    for (int i = 1; i <= j.nmember; i++) {
+        JMember *m = &members[i];
+        if (m->method != method || (method && m->shared) || !classes[m->owner].iface ||
+            !classes[c].bases[m->owner] || !same(m->name, token)) continue;
+        if (!best || derives(m->owner, members[best].owner)) best = i;
+        else if (!derives(members[best].owner, m->owner)) {
+            if (m->body && members[best].body)
+                JERR(token, "conflicting Java interface defaults for '%.*s'", NAME(token));
+            if (m->body) best = i;
+        }
+    }
+    return best;
 }
 
 static int lookup(int c, int token, bool method) {
-    for (; c > 0; c = classes[c].parent) {
-        for (int i = 1; i <= j.nmember; i++) {
-            JMember *m = &members[i];
-            if (m->owner == c && !m->ctor && m->method == method && same(m->name, token)) return i;
-        }
+    int id = declared(c, token, method);
+    return id ? id : inherited(c, token, method);
+}
+
+/* A functional interface has exactly one distinct abstract method, after
+ * removing overrides and duplicate declarations inherited through diamonds. */
+static int functional_method(int c) {
+    if (c <= 0 || !classes[c].iface) return 0;
+    int result = 0;
+    for (int i = 1; i <= j.nmember; i++) {
+        JMember *m = &members[i];
+        if (!m->method || m->shared || m->body || !derives(c, m->owner)) continue;
+        if (lookup(c, m->name, true) != i) continue;
+        if (result) return 0;
+        result = i;
     }
-    return 0;
+    return result;
+}
+
+static void check_signature(int id, int base) {
+    JMember *m = &members[id], *b = &members[base];
+    if (b->fixed) JERR(m->name, "cannot override final method '%.*s'", NAME(m->name));
+    if (b->shared != m->shared || b->type != m->type || b->count != m->count)
+        JERR(m->name, "incompatible Java override");
+    for (int k = 0; k < m->count; k++)
+        if (b->params[k].type != m->params[k].type) JERR(m->name, "incompatible Java override");
 }
 
 static void modifiers(bool *shared, bool *fixed, bool *override) {
@@ -241,12 +293,18 @@ static void index_class(int c) {
         if (j.nmember == J_MEMBERS) JERR(j.pos, "too many Java members");
         JMember *m = &members[++j.nmember];
         *m = (JMember){.owner = c};
+        bool default_method = classes[c].iface && take("default");
         modifiers(&m->shared, &m->fixed, &m->override);
+        if (classes[c].iface) {
+            if (take("default")) default_method = true;
+            take("abstract");
+        }
         m->ctor = same(j.pos, classes[c].name) && at(j.pos + 1, "(");
         if (!m->ctor) m->type = read_type();
         m->name = name();
         m->method = take("(");
         if (m->ctor) {
+            if (classes[c].iface) JERR(m->name, "interface cannot have a constructor");
             if (classes[c].ctor) JERR(m->name, "overloaded Java constructors are not supported");
             classes[c].ctor = j.nmember;
         }
@@ -256,6 +314,7 @@ static void index_class(int c) {
                 JERR(m->name, "duplicate or overloaded Java member '%.*s'", NAME(m->name));
         }
         if (!m->method) {
+            if (classes[c].iface) m->shared = m->fixed = true;
             if (take("=")) {
                 m->body = j.pos;
                 while (tokens[j.pos].text.len && !at(j.pos, ";") && !at(j.pos, "}")) {
@@ -288,6 +347,10 @@ static void index_class(int c) {
         }
         expect(")");
         if (take("throws")) { do { name(); } while (take(",")); }
+        if (classes[c].iface && !m->shared && !default_method) {
+            expect(";");
+            continue;
+        }
         m->body = j.pos;
         expect("{");
         j.pos = tokens[m->body].match + 1;
@@ -307,43 +370,67 @@ static void index_program(void) {
         if (j.nclass == J_CLASSES) JERR(j.pos, "too many Java classes");
         JClass c = {0};
         bool shared = false, override = false;
+        if (at(j.pos, "@") && at(j.pos + 1, "FunctionalInterface")) {
+            j.pos += 2;
+            c.functional = true;
+        }
         modifiers(&shared, &c.fixed, &override);
-        expect("class");
+        c.iface = take("interface");
+        if (!c.iface) expect("class");
         c.name = name();
         if (class_id(c.name)) JERR(c.name, "duplicate Java class");
-        if (take("extends")) c.parent = name();
+        if (!c.iface && take("extends")) c.parent = name();
+        if (take(c.iface ? "extends" : "implements")) {
+            c.interfaces = j.pos;
+            do { name(); } while (take(","));
+        }
         c.body = j.pos;
         expect("{");
         j.pos = tokens[c.body].match + 1;
         classes[++j.nclass] = c;
     }
     for (int c = 1; c <= j.nclass; c++) {
-        int base = classes[c].parent;
-        if (!base) continue;
-        int parent = class_id(base);
-        if (!parent || classes[parent].fixed) JERR(base, "unknown or final superclass '%.*s'", NAME(base));
-        classes[c].parent = parent;
+        JClass *cl = &classes[c];
+        if (cl->parent) {
+            int base = class_id(cl->parent);
+            if (!base || classes[base].fixed || classes[base].iface)
+                JERR(cl->parent, "unknown or invalid superclass '%.*s'", NAME(cl->parent));
+            cl->parent = base;
+            cl->bases[base] = true;
+        }
+        for (int p = cl->interfaces; p && p < cl->body; p += 2) {
+            int base = class_id(p);
+            if (!base || !classes[base].iface) JERR(p, "expected Java interface '%.*s'", NAME(p));
+            if (cl->bases[base]) JERR(p, "duplicate Java interface");
+            cl->bases[base] = true;
+        }
     }
+    for (int k = 1; k <= j.nclass; k++)
+        for (int c = 1; c <= j.nclass; c++)
+            if (classes[c].bases[k])
+                for (int b = 1; b <= j.nclass; b++) classes[c].bases[b] |= classes[k].bases[b];
     for (int c = 1; c <= j.nclass; c++) {
-        int depth = 0;
-        for (int p = c; p; p = classes[p].parent)
-            if (++depth > j.nclass) JERR(classes[c].name, "cyclic Java inheritance");
+        if (classes[c].bases[c]) JERR(classes[c].name, "cyclic Java inheritance");
         index_class(c);
     }
     for (int i = 1; i <= j.nmember; i++) {
         JMember *m = &members[i];
         if (!m->method || m->ctor) continue;
-        int base = lookup(classes[m->owner].parent, m->name, true);
-        if (!base) {
-            if (m->override) JERR(m->name, "no inherited method to override");
-            continue;
+        int base = inherited(m->owner, m->name, true);
+        if (base) check_signature(i, base);
+        else if (m->override) JERR(m->name, "no inherited method to override");
+        if (!classes[m->owner].iface || m->shared) continue;
+        for (int c = 1; c <= j.nclass; c++) {
+            if (classes[c].iface || !derives(c, m->owner)) continue;
+            int impl = lookup(c, m->name, true);
+            if (!impl || !members[impl].body)
+                JERR(classes[c].name, "missing implementation of '%.*s'", NAME(m->name));
+            check_signature(impl, i);
         }
-        JMember *b = &members[base];
-        if (b->fixed) JERR(m->name, "cannot override final method '%.*s'", NAME(m->name));
-        if (b->shared != m->shared || b->type != m->type || b->count != m->count)
-            JERR(m->name, "incompatible Java override");
-        for (int k = 0; k < m->count; k++)
-            if (b->params[k].type != m->params[k].type) JERR(m->name, "incompatible Java override");
+    }
+    for (int c = 1; c <= j.nclass; c++) {
+        if (classes[c].functional && !functional_method(c))
+            JERR(classes[c].name, "expected a functional Java interface");
     }
     /* An unused String[] parameter must not add heap code to HLS kernels. */
     bool used = false;
@@ -483,6 +570,7 @@ static JValue primary(void) {
         int c = type_at(token);
         if (c != J_UNKNOWN && at(j.pos, "[")) return new_array(c);
         if (c <= 0) JERR(t, "unknown Java class '%.*s'", NAME(t + 1));
+        if (classes[c].iface) JERR(t, "cannot instantiate Java interface");
         return call(classes[c].ctor, c, NULL, true);
     }
     if (take("true") || take("false")) return value(J_BOOL, at(t, "true") ? "1" : "0");
@@ -920,6 +1008,7 @@ static void signature(int id, bool dispatch) {
 static void forward_declarations(void) {
     if (j.objects) {
         for (int c = 1; c <= j.nclass; c++) {
+            if (classes[c].iface) continue;
             JMember *m = &members[classes[c].ctor];
             OUT("static void jc%d(", c); parameters(m, true); OUT(";\n");
             OUT("static JObject *jn%d(", c); parameters(m, false); OUT(";\n");
@@ -928,7 +1017,7 @@ static void forward_declarations(void) {
     for (int i = 1; i <= j.nmember; i++) {
         JMember *m = &members[i];
         if (!m->method || m->ctor) continue;
-        signature(i, false); OUT(";\n");
+        if (m->body) { signature(i, false); OUT(";\n"); }
         if (!m->shared) { signature(i, true); OUT(";\n"); }
     }
 }
@@ -1012,9 +1101,9 @@ static void constructor(int c) {
     OUT("); return self; }\n");
 }
 
-static void dispatch_call(int id) {
+static void dispatch_call(int id, int target) {
     JMember *m = &members[id];
-    OUT("%sjm%d(self", m->type == J_VOID ? "" : "return ", id);
+    OUT("%sjm%d(self", m->type == J_VOID ? "" : "return ", target);
     arguments(m);
     OUT(");%s\n", m->type == J_VOID ? " return;" : "");
 }
@@ -1022,25 +1111,28 @@ static void dispatch_call(int id) {
 static void emit_method(int id) {
     JMember *m = &members[id];
     begin_method(m->owner, id);
-    signature(id, false);
-    j.pos = m->body;
-    expect("{");
-    OUT(" {\n");
-    while (!take("}")) statement();
-    if (id == j.entry) OUT("return 0;\n");
-    OUT("}\n");
+    if (m->body) {
+        signature(id, false);
+        j.pos = m->body;
+        expect("{");
+        OUT(" {\n");
+        while (!take("}")) statement();
+        if (id == j.entry) OUT("return 0;\n");
+        OUT("}\n");
+    }
     if (m->shared) return;
     signature(id, true);
     OUT(" {\n");
     for (int c = 1; c <= j.nclass; c++) {
-        if (!derives(c, m->owner)) continue;
+        if (classes[c].iface || !derives(c, m->owner)) continue;
         int target = lookup(c, m->name, true);
         if (target == id) continue;
         OUT("if (self->tag == %d) { ", c);
-        dispatch_call(target);
+        dispatch_call(id, target);
         OUT("}\n");
     }
-    dispatch_call(id);
+    if (m->body) dispatch_call(id, id);
+    else if (m->type != J_VOID) OUT("return 0;\n");
     OUT("}\n");
 }
 
@@ -1052,7 +1144,7 @@ void micro_java_to_c(const char *src, MicroBuf *out) {
     emit_runtime();
     forward_declarations();
     if (j.objects) {
-        for (int c = 1; c <= j.nclass; c++) constructor(c);
+        for (int c = 1; c <= j.nclass; c++) if (!classes[c].iface) constructor(c);
     }
     for (int i = 1; i <= j.nmember; i++) {
         if (members[i].method && !members[i].ctor) emit_method(i);

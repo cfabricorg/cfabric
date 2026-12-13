@@ -138,6 +138,18 @@ def main():
                 }
             }
         """)
+        verify(EXAMPLES / "Interfaces.java", "Area = 16\nTriangle = 6\n")
+        check("42\n", CF, "--lang=java", "-e", """
+            interface Left { int N = 40; }
+            @FunctionalInterface interface Right { int sum(int x); }
+            class Both implements Left, Right {
+                public int sum(int other) { return N + other; }
+                public static void main(String[] args) {
+                    Right r = new Both();
+                    System.out.println(r.sum(2));
+                }
+            }
+        """)
         verify(EXAMPLES / "Classes.java", "Count = 16\nDoubled = 32\nRejected: negative increment\nStill 16\n")
         verify(EXAMPLES / "Foreign.java", "abs = 42\nstrlen = 11\n")
         scalar = tmp / "Scalar.java"
@@ -215,6 +227,11 @@ class Child extends Parent {
         run(CF, "--lang=java", "--verilog", "--tb", "-o", tmp / "sum.v", "-e", numeric)
         foreign = (EXAMPLES / "Foreign.java").read_text()
         errors = [
+            ("interface I { int f(); } class A implements I {}", "missing implementation"),
+            ("interface I { int f(); } class A implements I { void f() {} }", "incompatible"),
+            ("interface I {}" + program("I a = new I();"), "instantiate"),
+            ("interface A extends B {} interface B extends A {}", "cyclic"),
+            ("@FunctionalInterface interface I { int a(); int b(); }", "functional"),
             (program("final int n = 3; n++;"), "final"),
             (program("const int n = 3;"), "final"),
             ("class A {final int n;}" + program("A a = new A();"), "final field"),

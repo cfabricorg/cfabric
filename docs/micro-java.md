@@ -50,6 +50,15 @@ Single inheritance supports `extends`, `super(...)`, `super.method()` and
 the implementation on the actual object. A final class cannot be extended,
 and a final method cannot be overridden.
 
+## Interfaces
+
+[Interfaces.java](../examples/micro/Interfaces.java) calls methods on two
+implementations through an array of interface references. A class can
+implement several interfaces, and an interface can extend several others.
+Abstract method signatures, default methods, static methods, constants and
+`@FunctionalInterface` are supported. A concrete class must supply all
+required methods with matching signatures.
+
 ## Strings
 
 String literals, variables, parameters and method results can be printed
@@ -133,7 +142,7 @@ python3 tests/frontends/micro/test_micro_java.py
 ## Remaining gaps
 
 - One source file per program. Packages, general imports, class files as input,
-  nested classes, interfaces, abstract methods, overloading, enums, records,
+  nested classes, abstract classes, overloading, enums, records,
   generics and lambdas are unsupported.
 - Collections, boxing and most library APIs are missing.
 - Access modifiers are parsed without enforcement. Type checking and
