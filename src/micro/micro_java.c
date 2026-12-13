@@ -9,20 +9,21 @@ enum {
     J_VOID = 0, J_INT = -1, J_LONG = -2, J_BOOL = -3, J_CHAR = -4,
     J_FLOAT = -5, J_DOUBLE = -6, J_STRING = -7, J_BYTE = -8, J_SHORT = -9,
     J_UNKNOWN = -10
-};
+}; /* Positive types index classes. */
 
 typedef struct { CfStr text; int line, match; } JToken;
 typedef struct { int name, type; bool fixed; } JVar;
-typedef struct { int name, body; bool fixed; } JClass;
+typedef struct { int name, body, ctor; bool fixed; } JClass;
 typedef struct {
     int owner, name, type, body, count;
-    bool shared, fixed, method, initialized, initializing;
+    bool shared, fixed, method, ctor, assigned, initialized, initializing;
     JVar params[J_PARAMS];
 } JMember;
 typedef struct {
     int type;
     const char *code;
     bool writable;
+    int blank; /* blank final field assignable in its constructor */
 } JValue;
 
 static JToken tokens[J_TOKENS + 4];
@@ -33,7 +34,7 @@ static struct {
     MicroBuf *out;
     int pos, nclass, nmember, nlocal, entry, owner, method;
     int depth;
-    bool wrapper, static_init;
+    bool objects, wrapper, static_init;
     size_t used;
 } j;
 
@@ -129,6 +130,7 @@ static void tokenize(const char *p) {
             tokens[n].match = open;
             open = prev;
         }
+        if (at(n, "new")) j.objects = true;
     }
     if (open) JERR(open, "unclosed '%.*s' in Java source", NAME(open));
     for (int i = 1; i <= 3; i++) tokens[n + i] = (JToken){cf_str(p, 0), line, 0};
@@ -146,7 +148,8 @@ static int type_at(int token) {
     };
     for (size_t i = 0; i < sizeof(types) / sizeof(*types); i++)
         if (at(token, types[i])) return -(int)i;
-    return J_UNKNOWN;
+    int c = class_id(token);
+    return c ? c : J_UNKNOWN;
 }
 
 static const char *ctype(int type) {
@@ -161,7 +164,7 @@ static const char *ctype(int type) {
     case J_FLOAT: return "float";
     case J_STRING: return "const char *";
     case J_INT: return "int";
-    default: return "int";
+    default: return "JObject *";
     }
 }
 
@@ -176,7 +179,7 @@ static int read_type(void) {
 static int lookup(int c, int token, bool method) {
     for (int i = 1; i <= j.nmember; i++) {
         JMember *m = &members[i];
-        if (m->owner == c && m->method == method && same(m->name, token)) return i;
+        if (m->owner == c && !m->ctor && m->method == method && same(m->name, token)) return i;
     }
     return 0;
 }
@@ -198,10 +201,14 @@ static void index_class(int c) {
         JMember *m = &members[++j.nmember];
         *m = (JMember){.owner = c};
         modifiers(&m->shared, &m->fixed);
-        if (!m->shared) JERR(j.pos, "expected a static Java member");
-        m->type = read_type();
+        m->ctor = same(j.pos, classes[c].name) && at(j.pos + 1, "(");
+        if (!m->ctor) m->type = read_type();
         m->name = name();
         m->method = take("(");
+        if (m->ctor) {
+            if (classes[c].ctor) JERR(m->name, "overloaded Java constructors are not supported");
+            classes[c].ctor = j.nmember;
+        }
         for (int k = 1; k < j.nmember; k++) {
             JMember *prev = &members[k];
             if (prev->owner == c && prev->method == m->method && same(prev->name, m->name))
@@ -258,6 +265,7 @@ static void index_program(void) {
         classes[++j.nclass] = c;
     }
     for (int c = 1; c <= j.nclass; c++) index_class(c);
+    j.wrapper |= j.objects;
 }
 
 static JVar *local(int token) {
@@ -289,10 +297,10 @@ static void check_type(int expected, int actual, int pos) {
     JERR(pos, "incompatible Java types");
 }
 
-static JValue call(int id) {
+static JValue call(int id, int construct, const char *receiver) {
     JMember *m = &members[id];
-    int type = m->type;
-    const char *args = "";
+    int type = construct ? construct : m->type;
+    const char *args = receiver ? receiver : "";
     int n = 0;
     expect("(");
     if (!at(j.pos, ")")) {
@@ -305,29 +313,37 @@ static JValue call(int id) {
     }
     expect(")");
     if (n != m->count) JERR(j.pos, "missing Java argument");
-    const char *code = format("jm%d(%s)", id, args);
+    const char *code;
+    if (construct) code = format("jn%d(%s)", construct, args);
+    else if (m->ctor) code = format("jc%d(%s)", m->owner, args);
+    else code = format("jm%d(%s)", id, args);
     return value(type, code);
 }
 
-static JValue member(int c, int token) {
+static JValue member(int c, int token, const char *receiver) {
     bool method = at(j.pos, "(");
     int id = lookup(c, token, method);
     if (!id) JERR(token, "unknown Java member '%.*s'", NAME(token));
     JMember *m = &members[id];
-    if (method) return call(id);
+    if (!m->shared && !receiver) JERR(token, "instance member '%.*s' requires an object", NAME(token));
+    if (method) return call(id, 0, m->shared ? NULL : receiver);
     if (j.static_init && m->shared && m->body) initialize_field(id);
-    const char *code = format("jf%d", id);
+    const char *code = m->shared ? format("jf%d", id) : format("(%s)->jf%d", receiver, id);
     JValue v = value(m->type, code);
     v.writable = !m->fixed;
+    if (m->fixed && !m->body && !m->assigned && members[j.method].ctor &&
+        m->owner == j.owner && receiver && !strcmp(receiver, "self")) v.blank = id;
     return v;
 }
 
 static void writable(JValue v, int pos) {
+    if (v.blank && at(pos, "=")) { members[v.blank].assigned = true; return; }
     if (!v.writable) JERR(pos, "cannot modify a final variable or non-variable expression");
 }
 
 static JValue primary(void) {
     int t = j.pos;
+    const char *self = members[j.method].shared ? NULL : "self";
     unsigned char first = (unsigned char)*tokens[t].text.ptr;
     if (take("(")) {
         int type = type_at(j.pos);
@@ -346,6 +362,11 @@ static JValue primary(void) {
         if (tokens[t].text.len == 2) writable(v, t);
         return value(at(t, "!") ? J_BOOL : v.type, format("(%.*s%s)", NAME(t), v.code));
     }
+    if (take("new")) {
+        int c = class_id(name());
+        if (!c) JERR(t, "unknown Java class '%.*s'", NAME(t + 1));
+        return call(classes[c].ctor, c, NULL);
+    }
     if (take("true") || take("false")) return value(J_BOOL, at(t, "true") ? "1" : "0");
     if (first == '"' || first == '\'' || isdigit(first)) {
         CfStr s = tokens[j.pos++].text;
@@ -357,6 +378,10 @@ static JValue primary(void) {
         }
         return value(type, format("%.*s", NAME(t)));
     }
+    if (take("this")) {
+        if (!self) JERR(t, "no 'this' in a static method");
+        return value(j.owner, self);
+    }
     name();
     JVar *v = local(t);
     if (v && !at(j.pos, "(")) {
@@ -365,8 +390,8 @@ static JValue primary(void) {
         return result;
     }
     int c = class_id(t);
-    if (c && take(".")) return member(c, name());
-    return member(j.owner, t);
+    if (c && take(".")) return member(c, name(), NULL);
+    return member(j.owner, t, self);
 }
 
 static int precedence(int t) {
@@ -397,6 +422,10 @@ static const char *as_string(JValue v) {
 static JValue expression(int prec) {
     if (++j.depth > 128) JERR(j.pos, "Java expression nested too deeply");
     JValue a = primary();
+    while (take(".")) {
+        if (a.type <= 0) JERR(j.pos, "unsupported Java receiver");
+        a = member(a.type, name(), a.code);
+    }
     if (take("++") || take("--")) {
         writable(a, j.pos - 1);
         a = value(a.type, format("(%s%.*s)", a.code, NAME(j.pos - 1)));
@@ -535,32 +564,68 @@ static void statement(void) {
 
 static void emit_runtime(void) {
     mb_emit_prelude(j.out);
+    if (j.objects) OUT("#include <stdlib.h>\n#include <string.h>\n");
+    if (j.objects) OUT("static void *jalloc(size_t); static void jfree(void);\n");
+    OUT("typedef struct JObject JObject;\nstruct JObject { int tag;\n");
+    for (int i = 1; i <= j.nmember; i++) {
+        JMember *m = &members[i];
+        if (!m->method && !m->shared) OUT("%s jf%d;\n", ctype(m->type), i);
+    }
+    OUT("};\n");
     for (int i = 1; i <= j.nmember; i++) {
         JMember *m = &members[i];
         if (!m->method && m->shared) OUT("static %s jf%d;\n", ctype(m->type), i);
     }
 }
 
-static void parameters(JMember *m) {
-    if (!m->count) OUT("void");
+static void emit_heap(void) {
+    if (j.objects) {
+        mb_puts(j.out,
+            "typedef struct JMem { struct JMem *next; } JMem;\n"
+            "static JMem *jheap;\n"
+            "static void *jalloc(size_t size) {\n"
+            "    JMem *b = calloc(1, sizeof(JMem) + size);\n"
+            "    if (!b) abort();\n"
+            "    b->next = jheap; jheap = b; return b + 1;\n"
+            "}\n"
+            "static void jfree(void) {\n"
+            "    while (jheap) { JMem *b = jheap; jheap = b->next; free(b); }\n"
+            "}\n");
+    }
+}
+
+static void parameters(JMember *m, bool self) {
+    if (self) OUT("JObject *self");
+    else if (!m->count) OUT("void");
     for (int k = 0; k < m->count; k++) {
         JVar v = m->params[k];
-        OUT("%s%s v%d", k ? ", " : "", ctype(v.type), v.name);
+        OUT("%s%s v%d", self || k ? ", " : "", ctype(v.type), v.name);
     }
     OUT(")");
+}
+
+static void arguments(JMember *m) {
+    for (int k = 0; k < m->count; k++) OUT(", v%d", m->params[k].name);
 }
 
 static void signature(int id) {
     JMember *m = &members[id];
     if (id == j.entry && !j.wrapper) OUT("int main(");
     else OUT("static %s jm%d(", ctype(m->type), id);
-    parameters(m);
+    parameters(m, !m->shared);
 }
 
 static void forward_declarations(void) {
+    if (j.objects) {
+        for (int c = 1; c <= j.nclass; c++) {
+            JMember *m = &members[classes[c].ctor];
+            OUT("static void jc%d(", c); parameters(m, true); OUT(";\n");
+            OUT("static JObject *jn%d(", c); parameters(m, false); OUT(";\n");
+        }
+    }
     for (int i = 1; i <= j.nmember; i++) {
         JMember *m = &members[i];
-        if (!m->method) continue;
+        if (!m->method || m->ctor) continue;
         signature(i); OUT(";\n");
     }
 }
@@ -602,6 +667,30 @@ static void initialize_fields(int c, bool shared) {
     }
 }
 
+static void constructor(int c) {
+    int id = classes[c].ctor;
+    JMember *m = &members[id];
+    begin_method(c, id);
+    OUT("static void jc%d(", c); parameters(m, true); OUT(" {\n");
+    int first = m->body + 1;
+    j.nlocal = 0;
+    initialize_fields(c, false);
+    if (id) {
+        begin_method(c, id);
+        j.pos = first;
+        while (!take("}")) statement();
+    }
+    for (int i = 1; i <= j.nmember; i++) {
+        JMember *field = &members[i];
+        if (field->owner == c && !field->method && field->fixed && !field->body && !field->assigned)
+            JERR(field->name, "final field '%.*s' needs an initializer", NAME(field->name));
+    }
+    OUT("}\nstatic JObject *jn%d(", c); parameters(m, false);
+    OUT(" { JObject *self = jalloc(sizeof(JObject)); self->tag = %d; jc%d(self", c, c);
+    arguments(m);
+    OUT("); return self; }\n");
+}
+
 static void emit_method(int id) {
     JMember *m = &members[id];
     begin_method(m->owner, id);
@@ -621,8 +710,11 @@ void micro_java_to_c(const char *src, MicroBuf *out) {
     index_program();
     emit_runtime();
     forward_declarations();
+    if (j.objects) {
+        for (int c = 1; c <= j.nclass; c++) constructor(c);
+    }
     for (int i = 1; i <= j.nmember; i++) {
-        if (members[i].method) emit_method(i);
+        if (members[i].method && !members[i].ctor) emit_method(i);
     }
     if (j.wrapper && j.entry) {
         OUT("int main(void) { int status = 0;\n");
@@ -633,6 +725,8 @@ void micro_java_to_c(const char *src, MicroBuf *out) {
         }
         j.static_init = false;
         OUT("status = jm%d();\n", j.entry);
+        if (j.objects) OUT("jfree();\n");
         OUT("return status; }\n");
     }
+    emit_heap();
 }

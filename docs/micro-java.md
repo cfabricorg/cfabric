@@ -24,6 +24,13 @@ Static field initializers run before main, including direct dependencies on
 fields in later classes. Lazy class loading and static initializer blocks
 are outside this subset.
 
+## Objects
+
+Use `new`, instance fields, `this` and instance methods. Each class can
+declare one constructor or use the implicit no-argument constructor.
+A final instance field can be initialized at declaration or with a single
+assignment in the constructor. Objects live until the end of the run.
+
 ## Remaining gaps
 
 - One source file per program. Packages, general imports, class files as input,

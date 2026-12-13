@@ -41,6 +41,19 @@ def main():
             }
             class Later { static final int K = 21; }
         """)
+        check("3\n8\n", CF, "--lang=java", "-e", """
+            class Box {
+                int n;
+                Box(int n) { this.n = n; }
+                int next() { return ++n; }
+                public static void main(String[] args) {
+                    Box a = new Box(2);
+                    Box b = new Box(7);
+                    System.out.println(a.next());
+                    System.out.println(b.next());
+                }
+            }
+        """)
         def program(body):
             return "class Main { public static void main(String[] args) {" + body + "} }"
 
@@ -50,6 +63,7 @@ def main():
         errors = [
             (program("final int n = 3; n++;"), "final"),
             (program("const int n = 3;"), "final"),
+            ("class A {final int n;}" + program("A a = new A();"), "final field"),
             ("class A { static final int N=1; }" + program("A.N=4;"), "final"),
             ("class A { static void f() {} static void f(int n) {} }", "overloaded"),
             (program("int[] a = {1, 2};"), "arrays"),
