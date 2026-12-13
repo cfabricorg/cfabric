@@ -1062,6 +1062,7 @@ typedef struct {
     const uint32_t *label_ins;  /* label id -> instruction index */
     uint32_t        ret_idx;    /* state-array index of the return value */
     uint32_t        start;      /* first instruction of the current part */
+    uint32_t        end;        /* one past the last instruction of the part */
     uint32_t        body_off;   /* bytecode offset just past the prologue */
 } Split;
 
@@ -1185,7 +1186,7 @@ static void e_part_cond_exit(Emit *e, const StProgram *p, const Split *sp,
         c1(e, 0x57);                /* pop the condition */
         return;
     }
-    if (tgt == sp->ins_part[i]) {
+    if (tgt == sp->ins_part[i] && i + 1 < sp->end) {
         /* Both edges stay in this part: an ordinary branch to the label. */
         c_branch(e, cc, target_label);
         e_frame_push(e, (uint32_t)e->code.len, st, p->max_locals, SPLIT_LOCAL_BASE, 0);
@@ -1940,6 +1941,7 @@ static bool emit_split(Emit *e, const StProgram *p, const IPCore *core,
         e_begin(e);
         e->local_base = SPLIT_LOCAL_BASE;
         sp.start = start;
+        sp.end = end;
 
         /* Entry state: the join at a label, the linear state at a mid-block
          * split, and params+zero-init for part 0. */
