@@ -4,8 +4,31 @@
 
 /* MicroJava (.java) -> C99 translator:
  * Supports: public class X { ... }, public static int main(String[] args),
- * static methods, int/long/boolean/float/double, System.out.println(...),
- * for/while/if/else/return. */
+ * static methods, int/long/boolean/float/double, for/while/if/else/return,
+ * System.out.println for string literals and integers. */
+
+static bool emit_println(CfStr line, MicroBuf *out) {
+    const CfStr println = CF_STR_LIT("System.out.println(");
+    if (!cf_str_eq(cf_str_clip(line, println.len), println)) return false;
+
+    const char *arg = line.ptr + println.len;
+    const char *end = line.ptr + line.len;
+    if (end > arg && end[-1] == ';') end--;
+    while (end > arg && isspace((unsigned char)end[-1])) end--;
+    if (end == arg || end[-1] != ')') return false;
+    end--;
+    while (arg < end && isspace((unsigned char)*arg)) arg++;
+    while (end > arg && isspace((unsigned char)end[-1])) end--;
+
+    if (arg == end) {
+        mb_puts(out, "    printf(\"\\n\");\n");
+    } else if (*arg == '"' && end[-1] == '"') {
+        mb_printf(out, "    printf(\"%%s\\n\", %.*s);\n", (int)(end - arg), arg);
+    } else {
+        mb_printf(out, "    printf(\"%%lld\\n\", (long long)(%.*s));\n", (int)(end - arg), arg);
+    }
+    return true;
+}
 
 void micro_java_to_c(const char *src, MicroBuf *out) {
     mb_emit_prelude(out);
@@ -17,9 +40,11 @@ void micro_java_to_c(const char *src, MicroBuf *out) {
         const char *line = text.ptr;
         size_t len = text.len;
 
-        if (len == 0) { continue; }
+        /* Handle println before counting braces that may be literal text. */
+        if (len == 0 || emit_println(text, out)) continue;
 
-        if (strstr(line, "class ") && memchr(line, '{', len)) {
+        const char *class_kw = strstr(line, "class ");
+        if (class_kw && class_kw < line + len && memchr(line, '{', len)) {
             class_depth = brace_depth;
             brace_depth++;
             continue;
@@ -38,12 +63,9 @@ void micro_java_to_c(const char *src, MicroBuf *out) {
             else if (line[k] == '}') brace_depth--;
         }
 
-        if (strstr(line, "main(String")) {
+        const char *main_sig = strstr(line, "main(String");
+        if (main_sig && main_sig < line + len) {
             mb_puts(out, "int main(void) {\n");
-        } else if (len > 19 && strncmp(line, "System.out.println(", 19) == 0) {
-            const char *rp = line + len;
-            while (rp > line && (rp[-1] == ';' || rp[-1] == ')' || isspace((unsigned char)rp[-1]))) rp--;
-            mb_printf(out, "    printf(\"%%lld\\n\", (long long)(%.*s));\n", (int)(rp - (line + 19)), line + 19);
         } else {
             /* Strip leading public / private / static */
             const char *s = line;

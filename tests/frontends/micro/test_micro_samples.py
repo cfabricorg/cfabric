@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify all 13 micro-language samples: native binary + stdout + Verilog --tb."""
+"""Verify micro-language samples and Java println output."""
 import os
 import shutil
 import subprocess
@@ -14,6 +14,7 @@ CASES = [
     ("sum_sq.rs",   "385"),
     ("dot.go",      "385"),
     ("fir.js",      "385"),
+    ("Hello.java",  "Hello World"),
     ("matmul.java", "385"),
     ("gcd.php",     "385"),
     ("sum.bas",     "385"),
@@ -35,7 +36,15 @@ CASES = [
 def run(cmd):
     return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
+def test_java_println():
+    source = os.path.join(ROOT, "tests", "programs", "micro_java_example.java")
+    result = run([CFABRIC, source])
+    expected = 'Hello World\nclass A { main(String[] args) "%s"\n\n42\n'
+    if result.returncode != 0 or result.stdout != expected:
+        sys.exit(f"FAIL Java println: got {result.stdout!r}, expected {expected!r}: {result.stderr}")
+
 def main():
+    test_java_println()
     has_verilator = shutil.which("verilator") is not None
     for fname, expected in CASES:
         src = os.path.join(SAMPLES_DIR, fname)
