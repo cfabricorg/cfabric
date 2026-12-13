@@ -61,10 +61,13 @@ intrinsics, RVC (`--density`), ELF32 object output (`-c`), constant
 rematerialisation of spilled wires, 64-bit integer memory loads/stores, and
 the bare-metal ELF32 image for `qemu-system-riscv32 -M virt`.
 
-Remaining (run coverage 44/50):
+Remaining (run coverage 49/50):
 - [ ] In-tree linker target applier (external `riscv64-elf-ld` works today).
 - [ ] Atomics (A extension), inline asm, TLS.
-- [ ] Variadic floating-point arguments (the frontend gates `va_list` to ARM64, ARM32, x86-64 and IA-32).
+- [x] Variadic definitions and `va_list` (a0-a7 home below the incoming sp,
+      coerced floating-point arguments).
+- [ ] `46_u64_fp_conversions`: one double -> u64 case is wrong only with
+      register allocation (`CF_NO_REGALLOC=1` matches).
 - [ ] Single-hart only: no `cf_run_parallel` dispatcher in the boot stub.
 
 ## PPC32 backlog
@@ -82,9 +85,11 @@ Remaining:
 - [ ] 8/16-bit atomics and 64-bit atomics (the word-sized `lwarx` is the limit).
 - [ ] AltiVec / SPE SIMD, inline asm, TLS.
 - [ ] Single-hart only: no `cf_run_parallel` dispatcher in the boot stub.
+- [x] Variadic definitions and `va_list` (parameter-area home, the ABI's
+      eight-word parameter area reserved on every call).
 - [ ] Run the backend across the wider `tests/programs/` suite (run
-      coverage 40/50: variadic definitions, 64-bit atomics, computed goto
-      and a few output mismatches remain).
+      coverage 49/50: only `46_u64_fp_conversions` remains, one
+      double -> u64 case).
 
 ## MIPS32 backlog
 
@@ -103,9 +108,10 @@ Remaining:
 - [ ] 8/16-bit atomics and 64-bit atomics (the word-sized `ll`/`sc` is the
       limit).
 - [ ] MDMX / MSA SIMD, inline asm, TLS.
+- [x] Variadic definitions and `va_list` (o32 `a0-a3` home, FP arguments
+      coerced to integer words, named FP parameters read from the core bank).
 - [ ] Run the backend across the wider `tests/programs/` suite (run
-      coverage 42/50: variadic definitions, 64-bit atomics, computed goto
-      and a few output mismatches remain).
+      coverage 49/50: only `46_u64_fp_conversions` remains).
 - [ ] Register allocation for double-precision FP wires (Flip-Flops and f32
       wires are coloured).
 
@@ -122,18 +128,14 @@ ELF32 object output (`-c`) and the bare-metal big-endian image for
 
 Remaining:
 - [ ] Fill branch delay slots instead of emitting `l.nop`.
-- [ ] `sqrt()` (no OpenRISC hardware square root).
 - [ ] In-tree linker target applier and a real link test for the object
       output (no OpenRISC toolchain on the test machine).
 - [ ] 64-bit atomics (the word-sized `l.lwa`/`l.swa` is the limit).
 - [ ] SIMD, inline asm, TLS.
-- [ ] `lf.itof.d` (int -> double) is still wrong: rA is converted as the high
-      word of a 64-bit source pair, so a positive int comes out 2^32 too
-      large.  The low-word-first variant hangs under QEMU; the exact operand
-      form needs pinning down before changing it.
+- [x] Software `sqrt`, `floor`, `fabs`.
+- [x] Variadic definitions and `va_list` (r3-r8 home below the linkage saves).
 - [ ] Run the backend across the wider `tests/programs/` suite (run
-      coverage 37/50; `08` needs a software sqrt, `43`/`45` need variadic
-      definitions, and a few output diffs remain).
+      coverage 49/50: `46_u64_fp_conversions` has one f32 rounding case).
 - [ ] Register allocation for double-precision FP wires (Flip-Flops and f32
       wires are coloured; the FPU shares the GPR file).
 
@@ -207,8 +209,14 @@ call (`__cf_printf8` / `__cf_printf16`) on targets that do not implement
 variadic definitions; the runtime implements the formatter (all integer
 widths, `%s`, `%c`, `%p`, `%f`, flags/width/precision) plus the
 string/memory/heap helpers the corpus uses, and `vsnprintf` over a real
-`va_list`.  ARM32 now compiles variadic definitions itself (AAPCS32 base
-standard), so its `va_list` is a pointer into the saved argument area.
+`va_list`.  ARM32, MIPS32, RV32, PPC32 and OpenRISC compile variadic
+definitions themselves: `va_list` is a plain pointer into a home block of
+the argument registers saved contiguously with the caller's stack arguments,
+and floating-point `...` arguments are coerced to integer words (a double is
+its two-word bit pattern), as on AAPCS32.  The per-target home is r0-r3 for
+ARM32, a0-a3 for MIPS32, a0-a7 for RV32, r3-r10 for PPC32 and r3-r8 for
+OpenRISC.  PPC32 keeps named floating-point parameters in the FP bank (it
+has no 64-bit GPR-to-FPR move), so `va_start` skips them there.
 
 Big-endian targets (PPC32, MIPS32, OR1K) surface a shared class of bugs:
 
