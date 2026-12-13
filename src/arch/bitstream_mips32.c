@@ -221,9 +221,6 @@ static void fp_sdc1(uint32_t ft, uint32_t base, int32_t off) { emit32(enc_i(0x3d
 static void fp_madd(uint32_t fd, uint32_t fs, uint32_t ft, uint32_t fr, bool d) {
     emit32(enc_cop1x(fr, ft, fs, fd, d ? 0x21u : 0x20u));
 }
-static void fp_msub(uint32_t fd, uint32_t fs, uint32_t ft, uint32_t fr, bool d) {
-    emit32(enc_cop1x(fr, ft, fs, fd, d ? 0x29u : 0x28u));
-}
 
 /* ---- pseudo-instructions ------------------------------------------------- */
 
@@ -1151,8 +1148,13 @@ static void emit_core(IPCore *core) {
             fp_load_wire(core, F0, n->in2, !d);
             fp_load_wire(core, F2, n->in0, !d);
             fp_load_wire(core, F4, n->in1, !d);
-            if (n->op == OP_DSP_FMADD) fp_madd(F0, F2, F4, F0, d);
-            else                      fp_msub(F0, F2, F4, F0, d);
+            if (n->op == OP_DSP_FMADD) {
+                fp_madd(F0, F2, F4, F0, d);
+            } else {
+                /* MIPS msub is fs*ft - fr, not fr - fs*ft: expand instead. */
+                fp_arith(F6, F2, F4, 0x02, d);   /* f6 = f2 * f4 */
+                fp_arith(F0, F0, F6, 0x01, d);   /* f0 = f0 - f6 */
+            }
             fp_store_wire(core, i, F0, !d);
             break;
         }
@@ -1161,8 +1163,9 @@ static void emit_core(IPCore *core) {
             fp_load_wire(core, F0, n->in0, f32);
             fp_load_wire(core, F2, n->in1, f32);
             uint8_t cc = (uint8_t)n->aux;
-            uint32_t cond = (cc == CC_LT || cc == CC_GE) ? 60u
-                          : (cc == CC_LE || cc == CC_GT) ? 62u : 50u;
+            /* After the optional swap, < and > use c.lt and <= / >= use c.le. */
+            uint32_t cond = (cc == CC_LT || cc == CC_GT) ? 60u
+                          : (cc == CC_LE || cc == CC_GE) ? 62u : 50u;
             bool swap = (cc == CC_GT || cc == CC_GE);
             fp_cmp(swap ? F2 : F0, swap ? F0 : F2, !f32, cond);
             fp_cfc1(T0);
@@ -1459,8 +1462,9 @@ static void emit_core(IPCore *core) {
             fp_load_wire(core, F0, n->in0, f32);
             fp_load_wire(core, F2, n->in1, f32);
             uint8_t cc = (uint8_t)n->aux;
-            uint32_t cond = (cc == CC_LT || cc == CC_GE) ? 60u
-                          : (cc == CC_LE || cc == CC_GT) ? 62u : 50u;
+            /* After the optional swap, < and > use c.lt and <= / >= use c.le. */
+            uint32_t cond = (cc == CC_LT || cc == CC_GT) ? 60u
+                          : (cc == CC_LE || cc == CC_GE) ? 62u : 50u;
             bool swap = (cc == CC_GT || cc == CC_GE);
             fp_cmp(swap ? F2 : F0, swap ? F0 : F2, !f32, cond);
             add_fixup(MFIX_BRANCH, s_off, (uint32_t)n->imm);
