@@ -27,56 +27,52 @@ void fab_lex(const char *src, FabTok **out_toks, uint32_t *out_count) {
 
     const char *p = src;
     uint32_t line = 1;
-    bool at_line_start = true;
-    int paren_depth = 0;
+    bool has_token = false;
+    int indent = 0;
+    int group_depth = 0;
 
     while (*p) {
-        if (at_line_start) {
-            int indent = 0;
-            while (*p == ' ' || *p == '\t') {
-                indent += (*p == '\t') ? 4 : 1;
-                p++;
-            }
-            if (*p == '\n') { p++; line++; continue; }
-            if (*p == '\r') { p++; continue; }
-            if ((p[0] == '/' && p[1] == '/') || *p == '#') {
-                while (*p && *p != '\n') p++;
-                continue;
-            }
-            if (*p == '\0') break;
-            if (paren_depth == 0) {
-                if (indent > indent_stack[indent_sp]) {
-                    if (indent_sp + 1 >= 64) cf_die((int)line, "fab: indentation too deep");
-                    indent_stack[++indent_sp] = indent;
-                    push_tok(&toks, &cnt, &cap, (FabTok){FAB_INDENT, line, p, 0, 0, 0});
-                } else {
-                    while (indent < indent_stack[indent_sp]) {
-                        indent_sp--;
-                        push_tok(&toks, &cnt, &cap, (FabTok){FAB_DEDENT, line, p, 0, 0, 0});
-                    }
-                    if (indent != indent_stack[indent_sp]) {
-                        cf_die((int)line, "fab: inconsistent indentation");
-                    }
-                }
-            }
-            at_line_start = false;
-        }
-
-        if (*p == ' ' || *p == '\t' || *p == '\r') { p++; continue; }
-        if (*p == '\n') {
-            if (paren_depth == 0 && cnt > 0 && toks[cnt - 1].kind != FAB_NEWLINE &&
-                toks[cnt - 1].kind != FAB_INDENT && toks[cnt - 1].kind != FAB_DEDENT) {
+        switch (*p) {
+        case ' ':
+        case '\t':
+            if (!has_token) indent += *p == '\t' ? 4 : 1;
+            p++;
+            continue;
+        case '\r':
+            indent = 0;
+            p++;
+            continue;
+        case '\n':
+            if (has_token && group_depth == 0) {
                 push_tok(&toks, &cnt, &cap, (FabTok){FAB_NEWLINE, line, p, 1, 0, 0});
             }
-            p++;
             line++;
-            at_line_start = true;
+            indent = 0;
+            has_token = false;
+            p++;
             continue;
-        }
-        if ((p[0] == '/' && p[1] == '/') || *p == '#') {
+        case '/':
+            if (p[1] != '/') break;
+            /* fall through */
+        case '#':
             while (*p && *p != '\n') p++;
             continue;
         }
+
+        if (!has_token && group_depth == 0) {
+            if (indent > indent_stack[indent_sp]) {
+                if (indent_sp + 1 >= 64) cf_die((int)line, "fab: indentation too deep");
+                indent_stack[++indent_sp] = indent;
+                push_tok(&toks, &cnt, &cap, (FabTok){FAB_INDENT, line, p, 0, 0, 0});
+            } else {
+                while (indent < indent_stack[indent_sp]) {
+                    indent_sp--;
+                    push_tok(&toks, &cnt, &cap, (FabTok){FAB_DEDENT, line, p, 0, 0, 0});
+                }
+                if (indent != indent_stack[indent_sp]) cf_die((int)line, "fab: inconsistent indentation");
+            }
+        }
+        has_token = true;
 
         if (isalpha((unsigned char)*p) || *p == '_') {
             const char *st = p;
@@ -129,10 +125,10 @@ void fab_lex(const char *src, FabTok **out_toks, uint32_t *out_count) {
         FabTokKind k;
         uint32_t len = 1;
         switch (*p) {
-        case '(': k = FAB_LPAREN; paren_depth++; break;
-        case ')': k = FAB_RPAREN; if (paren_depth > 0) paren_depth--; break;
-        case '[': k = FAB_LBRACK; paren_depth++; break;
-        case ']': k = FAB_RBRACK; if (paren_depth > 0) paren_depth--; break;
+        case '(': k = FAB_LPAREN; group_depth++; break;
+        case ')': k = FAB_RPAREN; if (group_depth > 0) group_depth--; break;
+        case '[': k = FAB_LBRACK; group_depth++; break;
+        case ']': k = FAB_RBRACK; if (group_depth > 0) group_depth--; break;
         case ',': k = FAB_COMMA; break;
         case '|': k = FAB_PIPE; break;
         case '%': k = FAB_PERCENT; break;
