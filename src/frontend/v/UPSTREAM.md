@@ -62,6 +62,8 @@ The PR also marks the `free()` methods of `hash.Hash`, `log.Logger`, and
 
 ## Empty generic literals bypass required-field checks
 
+**Upstream fix proposed in https://github.com/vlang/v/pull/34061**
+
 Reference V 0.5.3 (`3845720`) on macOS ARM64 prints `0` for this program
 with `v -gc none run main.v`.
 
@@ -84,6 +86,10 @@ because `Config.name` must be initialized. The installed `json2` decoder
 uses the generic form when decoding a nested `null` into a struct. CFabric
 follows reference V for the empty generic literal and checks required fields
 on the named struct literal.
+
+The upstream PR applies the required-field check to `T{}` after generic
+specialization. It updates `json2` to use `$zero(T)` for struct defaults,
+preserving lenient decoding of nested `null` values.
 
 ## Addressing an option field differs between named and reflected fields
 
