@@ -531,6 +531,11 @@ static VType array_pointer_target(VType type) {
     VType target = single_pointer_target(type);
     return array_type(target) ? target : VT_VOID;
 }
+static VType map_pointer_target(VType type) {
+    VType target = single_pointer_target(type);
+    return map_type(target) ? target : VT_VOID;
+}
+
 static bool string_reference(VType type) {
     return underlying(single_pointer_target(type)) == VT_STRING;
 }
@@ -1648,7 +1653,7 @@ static void store_local(VParser *p, VToken name, bool mutable, VValue value) {
         init_scalar_local(p, index, value, addressed->explicit_address);
         return;
     }
-    if (mutable && map_type(value.type)) {
+    if (mutable && map_type(value.type) && !retain_local_record(value.type, addressed)) {
         value = transfer_array_value(p, value, p->array_scope);
         p->array_scope_used = true;
     } else if (mutable && array_type(value.type) && !array_of(value.type).length) {
@@ -5301,6 +5306,7 @@ static double float_literal(VToken tok) {
 }
 
 static VValue interpolate_string(VParser *p, VToken text);
+static bool parenthesized_map_update(VParser *p, bool lower);
 
 static VValue named_initializer(VParser *p, VType type, int at) {
     if (array_type(type)) return sized_array_literal(p, type);
@@ -5498,7 +5504,8 @@ static VValue operand(VParser *p) {
                 return type_name_value(p, bound, property.line);
             }
         }
-        if (take(p, '(')) {
+        if (kind(p) == '(' && (line(p) == tok.line || !parenthesized_map_update(p, false))) {
+            v_advance(&p->lex);
             if (index >= 0) return parse_callback_args(p, local_value(p, index), tok.line);
             return parse_call(p, tok, current_module(p));
         }
@@ -5830,6 +5837,18 @@ static VValue map_index(VParser *p, VValue map, int at) {
     return map_entry_value(p, map, key, optional, at);
 }
 
+static VValue read_map_reference(VParser *p, VValue reference, VType target) {
+    guard_or_panic(p, reference.wire, "cannot dereference a nil map reference");
+    reference.type = target;
+    return reference;
+}
+
+static VValue mutable_map_reference(VParser *p, VValue reference, VType target) {
+    VValue map = read_map_reference(p, reference, target);
+    map.writable = true;
+    return map;
+}
+
 static VValue scalar_pointer_index(VParser *p, VValue pointer, int at) {
     if (!p->unsafe) cf_die(at, "V: indexing a %s pointer requires unsafe",
                            byte_pointer(pointer.type) ? "byte" : "scalar");
@@ -5853,6 +5872,11 @@ static VValue indexed_value(VParser *p, VValue collection, bool gated, int at) {
     if (target) {
         if (!p->unsafe) cf_die(at, "V: indexing an array pointer requires unsafe");
         collection.type = target;
+    }
+    VType map = map_pointer_target(collection.type);
+    if (!gated && map) {
+        if (!p->unsafe) cf_die(at, "V: indexing a map pointer requires unsafe");
+        collection = read_map_reference(p, collection, map);
     }
     if (!gated && map_type(collection.type)) return map_index(p, collection, at);
     if (!array_type(collection.type) && underlying(collection.type) != VT_STRING)
@@ -6335,6 +6359,7 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
         if (word_token(token(p)) && peek(p) == ':') break;
         /* An empty pair of brackets starts a typed array expression. */
         if (kind(p) == '[' && peek(p) == ']') break;
+        if (kind(p) == '(' && !callback_type(value.type) && parenthesized_map_update(p, false)) break;
         int at = line(p);
         bool fallback = take(p, V_OR_BLOCK);
         if (fallback || take(p, '!') || take(p, '?')) {
@@ -6369,6 +6394,8 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
         } else if (array_type(target) && kind(p) != '(' && !type_application_followed_by(p->lex, '(')) {
             guard_or_panic(p, value.wire, "nil array reference");
             value.type = target;
+        } else if (map_type(target)) {
+            value = read_map_reference(p, value, target);
         } else if (record_type(target)) {
             if (interface_type(target) || sum_type(target)) {
                 uint16_t valid = compare(p, CC_NE, value, constant(p, VT_POINTER, 0)).wire;
@@ -6745,10 +6772,9 @@ static VValue new_array_reference(VParser *p, VType type, int at) {
     return storage;
 }
 
-static VValue new_literal_reference(VParser *p, int at) {
-    VType type = parse_type(p);
+static VValue new_literal_reference(VParser *p, VType type, int at) {
     if (array_type(type)) return new_array_reference(p, type, at);
-    if (!record_type(type)) cf_die(at, "V: a reference literal requires a struct or array");
+    if (!record_type(type)) cf_die(at, "V: a reference literal requires a struct, array, or map");
     VValue value = named_initializer(p, type, at);
     VValue storage = retain_record_storage(p, value, at);
     storage.type = typed_pointer_tag(type, 1, at);
@@ -6824,7 +6850,18 @@ static VValue prefix(VParser *p) {
         return postfix(p, value, start, false);
     }
     if (take(p, '&')) {
-        if (reference_type_followed_by(p, '{')) return postfix(p, new_literal_reference(p, tok.line), start, false);
+        if (kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("map")) &&
+            peek(p) == '[' && find_local(p, token(p).text) < 0) {
+            VLexer type_start = p->lex;
+            VType type = parse_type(p);
+            if (kind(p) == '{') return postfix(p, new_literal_reference(p, type, tok.line), start, false);
+            p->lex = type_start;
+            return postfix(p, cast_reference(p, 1, tok.line), start, false);
+        }
+        if (reference_type_followed_by(p, '{')) {
+            VType type = parse_type(p);
+            return postfix(p, new_literal_reference(p, type, tok.line), start, false);
+        }
         if (reference_type_followed_by(p, '(')) return postfix(p, cast_reference(p, 1, tok.line), start, false);
         return variable_address(p, tok.line);
     }
@@ -6839,6 +6876,11 @@ static VValue prefix(VParser *p) {
         }
         VValue address = prefix(p);
         VType target = single_pointer_target(address.type);
+        VType nested = scalar_pointer_target(address.type);
+        if (map_pointer_target(nested)) {
+            guard_or_panic(p, address.wire, "cannot dereference a nil pointer");
+            return load_field(p, address, &(VField){.type = nested});
+        }
         if (option_type(target)) return record_at(p, address, target, 0);
         if (underlying(target) == VT_STRING) return read_string_reference(p, address, target);
         if (vlib_scalar_receiver(underlying(target))) {
@@ -7150,6 +7192,8 @@ static VValue expression(VParser *p, int min_prec) {
                 lhs = range_membership(p, lhs, rhs, tok, prec);
                 continue;
             }
+            VType target = map_pointer_target(rhs.type);
+            if (target) rhs = read_map_reference(p, rhs, target);
             bool map = map_type(rhs.type);
             if (map) rhs = load_field(p, rhs, &record_of(rhs.type)->fields[0]);
             if (!array_type(rhs.type)) cf_die(tok.line, "V: membership requires an array or map");
@@ -7488,6 +7532,8 @@ static VType path_value_type(const VParser *p, VType type, VLexer *path, bool re
     /* Resolve the type without evaluating any index expressions. */
     while (path->token.kind == '.' || path->token.kind == '[') {
         if (path->token.kind == '[') {
+            VType map = map_pointer_target(type);
+            if (map) type = map;
             if (map_type(type)) {
                 if (!read) break;
                 type = array_of(record_of(type)->fields[1].type).element;
@@ -7833,6 +7879,7 @@ static void update_map_path(VParser *p, VValue base, VValue key, VLexer rhs, VTo
     VMapPathPart parts[V_MAX_DEPTH] = {{.index = snapshot_map_key(p, key), .type = type}};
     unsigned count = 1, index_start = 0;
     while (token(p).text.ptr != oper.text.ptr) {
+        if (take(p, ')')) continue;
         if (count == V_MAX_DEPTH) cf_die(oper.line, "V: map assignment path is too deep");
         VMapPathPart *part = &parts[count];
         int at = line(p);
@@ -7937,6 +7984,28 @@ static void update_map_path(VParser *p, VValue base, VValue key, VLexer rhs, VTo
     store_field(p, base, &field, value);
 }
 
+static void assign_indexed_map(VParser *p, VValue map, VLexer rhs, VToken oper, uint8_t arithmetic) {
+    if (!map.writable) cf_die(oper.line, "V: map assignment requires a mutable map");
+    const VRecord *record = record_of(map.type);
+    VType key_type = array_of(record->fields[0].type).element;
+    VType value_type = array_of(record->fields[1].type).element;
+    expect(p, '[', "'[' before map key");
+    VValue key = coerce(p, key_type, typed_expression(p, 1, key_type), oper.line, false);
+    expect(p, ']', "']' after map key");
+    if (token(p).text.ptr != oper.text.ptr || oper.kind == V_SHL) {
+        update_map_path(p, map, key, rhs, oper, arithmetic);
+        return;
+    }
+    key = snapshot_map_key(p, key);
+    p->lex = rhs;
+    VValue before = arithmetic ? map_entry_value(p, map, key, false, oper.line) : (VValue){0};
+    VValue value = oper.kind == V_INC || oper.kind == V_DEC ? constant(p, VT_INT, 1)
+        : typed_expression(p, 1, value_type);
+    value = arithmetic ? updated_value(p, before, value, arithmetic, oper.line) :
+                         coerce(p, value_type, value, oper.line, false);
+    set_map_entry(p, map, key, value);
+}
+
 static bool assign_map_index(VParser *p, VToken name, VLexer path, VToken oper, uint8_t arithmetic) {
     if ((path.token.kind != '[' && path.token.kind != '.') || oper.kind == V_DECLARE) return false;
     int local = find_local(p, name.text);
@@ -7944,7 +8013,7 @@ static bool assign_map_index(VParser *p, VToken name, VLexer path, VToken oper, 
     VLexer index_path = path;
     VType map_type_tag = assignment_target_type(p, name, &index_path);
     if (index_path.token.kind != '[' || !map_type(map_type_tag)) return false;
-    if (!p->locals[local].mutable)
+    if (!p->locals[local].mutable && !map_pointer_target(p->locals[local].type))
         cf_die(name.line, "V: cannot assign to immutable '%.*s'", CF_STR_FMT(name.text));
     VValue map = local_value(p, local);
     VLexer rhs = p->lex;
@@ -7962,25 +8031,62 @@ static bool assign_map_index(VParser *p, VToken name, VLexer path, VToken oper, 
             map = load_element(p, map, index);
         }
     }
-    if (!map.writable) cf_die(name.line, "V: map assignment requires a mutable map");
-    const VRecord *record = record_of(map.type);
-    VType key_type = array_of(record->fields[0].type).element;
-    VType value_type = array_of(record->fields[1].type).element;
-    v_advance(&p->lex);
-    VValue key = coerce(p, key_type, typed_expression(p, 1, key_type), name.line, false);
-    expect(p, ']', "']' after map key");
-    if (token(p).text.ptr != oper.text.ptr) {
-        update_map_path(p, map, key, rhs, oper, arithmetic);
+    VType target = map_pointer_target(map.type);
+    if (target) {
+        if (!p->unsafe) cf_die(oper.line, "V: indexing a map pointer requires unsafe");
+        map = mutable_map_reference(p, map, target);
+    }
+    assign_indexed_map(p, map, rhs, oper, arithmetic);
+    return true;
+}
+
+static bool map_update_operator(int kind) {
+    return kind == '=' || kind == V_INC || kind == V_DEC || kind == V_SHL ||
+           (kind >= V_ADD_ASSIGN && kind <= V_USHR_ASSIGN);
+}
+
+static bool parenthesized_map_update(VParser *p, bool lower) {
+    if (kind(p) != '(') return false;
+    if (peek(p) != '*') {
+        VLexer path = p->lex;
+        unsigned groups = 0;
+        do {
+            groups++;
+            v_advance(&path);
+        } while (path.token.kind == '(');
+        if (path.token.kind != V_NAME) return false;
+        int local = find_local(p, path.token.text);
+        if (lower && (local < 0 || !map_type(p->locals[local].type))) return false;
+        v_advance(&path);
+        if (path.token.kind != '[') return false;
+        VLexer after = path;
+        for (unsigned group = 0; group < groups; group++) {
+            if (!assignment_path(&after) || after.token.kind != ')') return false;
+            v_advance(&after);
+        }
+        if (!assignment_path(&after) || !map_update_operator(after.token.kind)) return false;
+        if (!lower) return true;
+        VToken oper = after.token;
+        v_advance(&after);
+        VValue map = local_value(p, local);
+        p->lex = path;
+        assign_indexed_map(p, map, after, oper, arith_op(oper.kind));
         return true;
     }
-    key = snapshot_map_key(p, key);
-    p->lex = rhs;
-    VValue before = arithmetic ? map_entry_value(p, map, key, false, oper.line) : (VValue){0};
-    VValue value = oper.kind == V_INC || oper.kind == V_DEC ? constant(p, VT_INT, 1)
-        : typed_expression(p, 1, value_type);
-    value = arithmetic ? updated_value(p, before, value, arithmetic, oper.line) :
-                         coerce(p, value_type, value, oper.line, false);
-    set_map_entry(p, map, key, value);
+    VLexer after = p->lex;
+    if (!skip_group(&after, '(', ')') || after.token.kind != '[' || !assignment_path(&after)) return false;
+    VToken oper = after.token;
+    if (!map_update_operator(oper.kind)) return false;
+    if (!lower) return true;
+    v_advance(&p->lex);
+    v_advance(&p->lex);
+    VValue reference = expression(p, 1);
+    expect(p, ')', "')' after map reference");
+    VType type = map_pointer_target(reference.type);
+    if (!type) cf_die(oper.line, "V: indexed assignment through a pointer requires a map reference");
+    VValue map = mutable_map_reference(p, reference, type);
+    v_advance(&after);
+    assign_indexed_map(p, map, after, oper, arith_op(oper.kind));
     return true;
 }
 
@@ -8214,9 +8320,16 @@ static void append_array_statement(VParser *p) {
     VToken name = expect(p, V_NAME, "an array name");
     int index = find_local(p, name.text);
     VLocal *local = index < 0 ? NULL : &p->locals[index];
-    if (local && !local->mutable) cf_die(name.line, "V: cannot append to immutable '%.*s'", CF_STR_FMT(name.text));
+    VType map = local ? map_pointer_target(local->type) : VT_VOID;
+    if (local && !map && !local->mutable)
+        cf_die(name.line, "V: cannot append to immutable '%.*s'", CF_STR_FMT(name.text));
     if (local && (kind(p) == '.' || kind(p) == '[')) {
-        append_array_path(p, local_value(p, index), name.line);
+        VValue base = local_value(p, index);
+        if (map) {
+            if (!p->unsafe) cf_die(name.line, "V: indexing a map pointer requires unsafe");
+            base = mutable_map_reference(p, base, map);
+        }
+        append_array_path(p, base, name.line);
         return;
     }
     expect(p, V_SHL, "'<<' after array name");
@@ -9405,14 +9518,27 @@ static void emit_iteration(VParser *p, VLoop *loop) {
     }
     expect(p, V_IN, "'in'");
     int at = line(p);
+    VLexer iterable = p->lex;
+    while (iterable.token.kind == '(') v_advance(&iterable);
+    int binding = iterable.token.kind == V_NAME ? find_local(p, iterable.token.text) : -1;
     VValue source = expression(p, 1);
+    VType map = map_pointer_target(source.type);
+    if (map) source = read_map_reference(p, source, map);
     VValue keys = {0}, owner = {0};
+    bool reference_values = false, copy_options = false;
     if (map_type(source.type)) {
         if (!index.kind) cf_die(at, "V: map iteration requires a key and a value");
-        const VRecord *map = record_of(source.type);
-        keys = load_field(p, source, &map->fields[0]);
-        VValue values = load_field(p, source, &map->fields[1]);
-        if (mutable && array_type(array_of(values.type).element)) owner = map_allocation_owner(p, source);
+        const VRecord *record = record_of(source.type);
+        keys = load_field(p, source, &record->fields[0]);
+        VValue values = load_field(p, source, &record->fields[1]);
+        VType value_type = array_of(values.type).element;
+        bool mutable_parameter = binding >= 0 && p->locals[binding].element_ref &&
+                                 map_pointer_target(p->locals[binding].type) == map;
+        if (map && !mutable_parameter) {
+            copy_options = option_type(value_type);
+            reference_values = !copy_options;
+        }
+        if (mutable && array_type(value_type)) owner = map_allocation_owner(p, source);
         values.writable = source.writable;
         source = values;
     }
@@ -9420,7 +9546,8 @@ static void emit_iteration(VParser *p, VLoop *loop) {
     VType counter_type = VT_INT;
     bool range = take(p, V_RANGE);
     bool references = array_type(source.type) && record_type(single_pointer_target(array_of(source.type).element));
-    if (mutable && (range || !array_type(source.type) || (!source.writable && !(references && source.slice_view))))
+    if (mutable && !reference_values && !copy_options &&
+        (range || !array_type(source.type) || (!source.writable && !(references && source.slice_view))))
         cf_die(at, "V: mutable iteration requires a mutable array or map");
     if (mutable && source.array_binding && array_type(array_of(source.type).element)) {
         VValue binding = {.type = source.type, .wire = source.array_binding - 1};
@@ -9468,7 +9595,12 @@ static void emit_iteration(VParser *p, VLoop *loop) {
     if (keys.type && !cf_str_eq(index.text, CF_STR_LIT("_")))
         store_local(p, index, false, snapshot_map_key(p, load_element(p, keys, current)));
     if (!range && !cf_str_eq(item.text, CF_STR_LIT("_"))) {
-        if (mutable && !references) {
+        if (reference_values) {
+            VType element = array_of(source.type).element;
+            VValue address = array_type(element) ? load_element(p, source, current) : element_address(p, source, current);
+            address.type = typed_pointer_tag(element, 1, at);
+            store_local(p, item, mutable, address);
+        } else if (mutable && !references && !copy_options) {
             uint16_t element = add_local(p, item, VT_POINTER, true);
             p->locals[element].type = array_of(source.type).element;
             p->locals[element].element_ref = true;
@@ -9719,6 +9851,7 @@ static bool statement(VParser *p) {
     }
     VLexer after_name = p->lex;
     if (tok.kind == V_NAME) v_advance(&after_name);
+    if (parenthesized_map_update(p, true)) return false;
     if (assignment_start(p)) assignment(p, V_ASSIGN_STATEMENT);
     else if (tok.kind == V_ARROW || (tok.kind == V_NAME && (peek(p) == '(' || peek(p) == '.' || peek(p) == V_ARROW ||
              type_application_followed_by(after_name, '(') ||
@@ -9807,7 +9940,8 @@ static VCallback parse_callback_signature(VParser *p, CfStr *names, bool interfa
 }
 
 static VType parse_pointer_target(VParser *p, unsigned depth) {
-    if (kind(p) == '[' || kind(p) == '?') {
+    if (kind(p) == '[' || kind(p) == '?' ||
+        (kind(p) == V_NAME && peek(p) == '[' && cf_str_eq(token(p).text, CF_STR_LIT("map")))) {
         int at = line(p);
         return typed_pointer_tag(parse_type(p), depth, at);
     }

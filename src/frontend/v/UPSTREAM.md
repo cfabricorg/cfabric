@@ -1286,3 +1286,52 @@ sign bit. CFabric compares elements by numeric value for both array
 types. For map keys, both compilers preserve the distinct floating-point
 representations, so positive and negative zero can identify separate
 entries.
+
+## Mutable iteration over a map reference copies option values
+
+Reference V 0.5.3 (`54228a4` and `d630812`) on macOS ARM64 prints
+`Option(41)` and `Option(43)` with `v -nocache -gc none -cc clang run main.v`.
+
+```v
+fn main() {
+	mut data := {'key': ?int(41)}
+	mut reference := &data
+	for _, mut value in reference {
+		value = ?int(42)
+	}
+	println(data['key'])
+	for _, mut value in data {
+		value = ?int(43)
+	}
+	println(data['key'])
+}
+```
+
+In the first loop, assigning to the mutable iteration variable updates a
+local copy of the option. The second loop updates the map entry. CFabric
+follows this distinction for compatibility.
+
+## Casting a returned map reference can leave it on the stack
+
+Reference V 0.5.3 (`54228a4` and `d630812`) on macOS ARM64 segfaults
+with `v -nocache -gc none -cc clang run main.v`.
+
+```v
+type TableRef = &map[string]int
+
+fn make() TableRef {
+	mut table := map[string]int{'first': 3}
+	return TableRef(&table)
+}
+
+fn main() {
+	ref := make()
+	(*ref)['first'] += 2
+	println(unsafe { ref['first'] })
+}
+```
+
+The generated C returns the address of the local map header. The function
+frame is gone when the caller tries to update the map. With
+`return &table`, reference V copies the header to heap storage and the
+program prints `5`. CFabric retains the map for both return forms.

@@ -26,8 +26,10 @@ UPSTREAM = {
     "aliases/alias_array_no_cast_init_test.v": "Labels([[0, 0], [0, 0]])\n",
     "aliases/alias_const_array_fixed_test.v": "",
     "aliases/alias_map_keys_test.v": "['foo1', 'foo2', 'foo3']\n",
+    "aliases/alias_map_pointer_iteration_test.v": "",
     "aliases/alias_set_elem_to_alias_of_fixed_array_test.v": "",
     "aliases/fixed_array_alias_mut_method_test.v": "",
+    "aliases/generic_alias_unsafe_and_iteration_methods_test.v": "",
     "aliases/numeric_alias_empty_init_test.v": "",
     "aliases/reference_fixed_array_pointer_alias_test.v": "",
     "aliases/return_fixed_array_of_struct_test.v": "",
@@ -92,6 +94,7 @@ UPSTREAM = {
     ),
     "global_generic_sumtype_test.v": "",
     "imported_symbols_test.v": "",
+    "in_map_reference_test.v": "",
     "infix_auto_deref_both_operands_test.v": "",
     "interfaces/interface_match_string_slice_regression_test.v": "",
     "interfaces/interface_smartcast_match_retest_test.v": "",
@@ -101,6 +104,7 @@ UPSTREAM = {
     "keyword_field_after_struct_default_test.v": "",
     "loops/for_c_init_with_var_assign_test.v": "2\n",
     "loops/for_c_multiple_expressions_in_increment_test.v": "",
+    "maps/map_pointer_len_test.v": "",
     "match_array_fixed_test.v": "",
     "nested_map_of_fn_call_test.v": "0\n",
     "nested_map_test.v": "{'x': 3}\n",
@@ -2239,6 +2243,59 @@ fn main() {
         run(CFABRIC, "--lang=v", "-e", source, env=env)
 
 
+def test_map_references():
+    source = """
+type TableRef = &map[string]int
+
+fn new_table() TableRef {
+    mut table := map[string]int{'first': 3}
+    return TableRef(&table)
+}
+
+fn main() {
+    reference := new_table()
+    assert 'first' in reference
+    (*reference)['first'] += 2
+    unsafe {
+        reference['first'] += 1
+        assert reference['first'] == 6
+    }
+    for _, value in reference {
+        assert unsafe { *value } == 6
+    }
+
+    mut table := {'old': 1}
+    view := &table
+    table = {'new': 2, 'extra': 3}
+    assert view.len == 2 && 'new' in view && 'old' !in view
+
+    mut outer := map[string]map[string][]int{}
+    ((outer['branch']))['leaf'] << 4
+    (outer['branch'])['leaf'] << 5
+    assert outer['branch']['leaf'] == [4, 5]
+
+    list := &map[string][]int{}
+    unsafe {
+        list['key'] << 6
+        assert list['key'] == [6]
+    }
+
+    mut optional := {'key': ?int(41)}
+    mut options := &optional
+    for _, mut value in options {
+        value = ?int(42)
+    }
+    println(optional['key'])
+    for _, mut value in optional {
+        value = ?int(43)
+    }
+    println(optional['key'])
+}
+"""
+    for env in (None, {**os.environ, "CF_NO_OPT": "1"}):
+        assert run(CFABRIC, "--lang=v", "-e", source, env=env).stdout == "Option(41)\nOption(43)\n"
+
+
 def test_untyped_array_views():
     source = """
 type Words = []u16
@@ -3685,6 +3742,7 @@ def main():
     test_match_evaluation_order()
     test_mutable_maps()
     test_map_key_types()
+    test_map_references()
     test_untyped_array_views()
     test_record_table_growth()
     test_array_type_growth()
