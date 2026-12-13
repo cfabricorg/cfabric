@@ -28,6 +28,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CF = os.path.join(ROOT, "cfabric")
 SRCDIR = os.path.join(ROOT, "tests", "jvm")
 
+# A core with a computed goto or an address-taken-local frame cannot be split
+# (the label set / frame base does not travel through the state arrays), so the
+# force-split pass leaves it monolithic.
+NO_SPLIT = {"computed_goto.c"}
+
 
 def find_jdk():
     candidates = []
@@ -130,7 +135,7 @@ def main():
                 print("FAIL %-24s split mismatch: jvm=%d native=%d" % (name, split_value, native))
                 failures += 1
                 continue
-            if "_p0" not in methods:
+            if name not in NO_SPLIT and "_p0" not in methods:
                 print("FAIL %-24s split: no part method emitted" % name)
                 failures += 1
                 continue

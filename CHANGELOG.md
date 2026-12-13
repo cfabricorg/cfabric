@@ -204,6 +204,27 @@ All notable changes to CFabric are recorded here. The format follows
   non-materialised case. `tests/jvm/libc_extra.c` covers the surface in both
   the monolithic and split modes; programs 10 and 24 now match `clang -O2`,
   taking the differential corpus to 43/49.
+
+- **JVM target: computed goto.** `&&label` becomes the label's dense id plus
+  one (a non-null `long`), so label addresses can be stored in arrays, passed
+  around and compared; `goto *p` pops the id and emits a `tableswitch` over
+  every label whose address is taken in the function, each case jumping to
+  that label's bytecode offset and an unknown value throwing immediately
+  instead of falling into unrelated code. The stack-IR verifier gives
+  `ST_JMP_IND` one CFG edge per address-taken label, so the stack-map frames
+  and the reachability check come from the same dataflow as static branches;
+  a computed-goto core is kept monolithic because its label set cannot travel
+  through the splitter's state arrays. A static initializer holding `&&label`
+  is diagnosed (the label lives in another core; use a local array).
+  `tests/jvm/computed_goto.c` covers forward and backward dispatch, a local
+  address table and address identity. Program 36 now matches `clang -O2`,
+  taking the corpus to 44/49.
+
+  The stack lowering also grew a netlist reachability pass: code that no path
+  reaches (the frontend emits an end-of-then jump even after a `goto`) is
+  dropped, because an unreachable instruction has no stack-map frame the JVM
+  verifier can justify. That makes `<label>`-only predecessors and general
+  dead code after a `goto` compile instead of being rejected.
 - **JVM target code shaping**: single-use expression trees in the same basic
   block are fused into their user instead of being stored to a local and
   reloaded, only materialized values get a local, and those slots are recycled

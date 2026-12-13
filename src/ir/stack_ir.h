@@ -112,7 +112,13 @@ enum StOp {
     ST_VA_AREA,    /* b = argument count; pops them, fills a fresh area, stores
                     * its base in `va_tmp`, pushes nothing */
     ST_VA_LEAVE,   /* release the area in `va_tmp`; operand stack unchanged */
-    ST_VA_BASE     /* b = byte offset; push this core's va-area cursor */
+    ST_VA_BASE,    /* b = byte offset; push this core's va-area cursor */
+
+    /* Computed goto.  A label's address is its dense label id plus one (so it
+     * is never null); ST_JMP_IND dispatches over the ids whose address is
+     * taken. */
+    ST_LABEL_ADDR, /* a = label id; pushes a + 1 */
+    ST_JMP_IND     /* pops an address and jumps to the addressed label */
 };
 
 /* Runtime helpers reference-counted into the emitted class. */
@@ -202,6 +208,12 @@ typedef struct {
     uint32_t label_net[ST_MAX_LABELS];
     uint32_t label_count;
     uint8_t  label_seen[ST_MAX_LABELS];
+
+    /* Dense label ids whose address is taken (`&&label`).  ST_JMP_IND has an
+     * implicit edge to each of them; `addr_max` is the highest such id + 1,
+     * i.e. the top of the dispatch range. */
+    uint8_t  label_addr[ST_MAX_LABELS];
+    uint16_t addr_max;
 
     /* Per-local verification state (parallel arrays, JVM slot indexed). */
     uint8_t  local_type[ST_MAX_LOCALS + 1];
@@ -309,6 +321,7 @@ static inline void st_reset(StProgram *p) {
     p->max_locals = 0;
     p->num_params = 0;
     p->label_count = 0;
+    p->addr_max = 0;
     p->frame_local = -1;
     p->frame_bytes = 0;
     p->ind_scratch = -1;
@@ -319,6 +332,7 @@ static inline void st_reset(StProgram *p) {
     p->verified = false;
     memset(p->label_slot, -1, sizeof(p->label_slot));
     memset(p->label_seen, 0, sizeof(p->label_seen));
+    memset(p->label_addr, 0, sizeof(p->label_addr));
     memset(p->local_type, 0, sizeof(p->local_type));
     memset(p->local_written, 0, sizeof(p->local_written));
     memset(p->local_init, 0, sizeof(p->local_init));

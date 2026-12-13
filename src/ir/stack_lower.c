@@ -575,6 +575,7 @@ static bool st_is_value_op(uint8_t op) {
     case OP_FFLOP_RD:
     case OP_GLOB_ADDR: case OP_STR_ADDR: case OP_STACK_ADDR: case OP_CORE_ADDR:
     case OP_VA_BASE:
+    case OP_LABEL_ADDR:
     case OP_MEM_LD:
     case OP_CORE_CALL:   /* not fusable, but its result needs a local */
     case OP_EXTERN_CALL:
@@ -1164,6 +1165,16 @@ static void st_emit_value_op(Lower *L, uint32_t i) {
     case OP_CORE_ADDR:
         st_const_i64(L, n->imm);
         return;
+
+    case OP_LABEL_ADDR: {
+        /* One plus the dense label id, so a valid label address is never 0. */
+        uint32_t id = st_net_label(L, (uint32_t)n->imm);
+        if (L->failed) return;
+        L->p->label_addr[id] = 1;
+        if ((uint32_t)id + 1 > L->p->addr_max) L->p->addr_max = (uint16_t)(id + 1);
+        st_const_i64(L, (int64_t)id + 1);
+        return;
+    }
 
     case OP_VA_BASE:
         /* Only the JVM's cursor area exists here; the register targets never
@@ -1760,6 +1771,11 @@ static void st_lower_node(Lower *L, uint32_t i) {
         st_push(L, ST_JMP, ST_TYPE_VOID, (uint16_t)st_net_label(L, (uint32_t)n->imm), 0);
         return;
 
+    case OP_JMP_IND:
+        st_operand(L, n->in0, ST_TYPE_I64);
+        st_push(L, ST_JMP_IND, ST_TYPE_VOID, 0, 0);
+        return;
+
     case OP_BRZ:
         st_operand(L, n->in0, ST_TYPE_I64);
         st_push(L, ST_BRZ, ST_TYPE_VOID, (uint16_t)st_net_label(L, (uint32_t)n->imm), 0);
@@ -2204,6 +2220,86 @@ static void st_lower_node(Lower *L, uint32_t i) {
     }
 }
 
+/* Netlist liveness for the lowering: branches only target labels, so a node
+ * is live iff some path from the entry reaches it.  Unreachable instructions
+ * have no stack-map frame the JVM can justify (and the frontend does emit
+ * them, e.g. an end-of-then jump after a `goto`), so the lowering drops them. */
+static uint8_t s_live[ST_MAX_WIRES];
+
+static void st_push_live(uint32_t start, uint32_t nw, uint32_t dst,
+                         uint32_t *sp, uint32_t *stack) {
+    uint32_t k = dst - start;
+    if (dst < start || k >= nw || s_live[k]) return;
+    s_live[k] = 1;
+    stack[(*sp)++] = dst;
+}
+
+static bool st_mark_live(const IPCore *core) {
+    uint32_t start = core->start_node, end = core->end_node;
+    uint32_t nw = end - start;
+    if (nw > ST_MAX_WIRES) { memset(s_live, 1, ST_MAX_WIRES); return true; }
+    memset(s_live, 0, nw);
+    if (nw == 0) return true;
+    uint32_t cap = g_cf.label_count ? g_cf.label_count : 1;
+    uint32_t *label_node = malloc((size_t)cap * sizeof(*label_node));
+    uint8_t  *addr = calloc((size_t)cap, 1);
+    uint32_t *stack = malloc((size_t)nw * sizeof(*stack));
+    if (!label_node || !addr || !stack) {
+        free(label_node); free(addr); free(stack);
+        memset(s_live, 1, nw);       /* no pass: keep the old behaviour */
+        return true;
+    }
+    for (uint32_t k = 0; k < cap; k++) label_node[k] = UINT32_MAX;
+    for (uint32_t i = start; i < end; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if (n->op == OP_LABEL && (uint32_t)n->imm < cap)
+            label_node[n->imm] = i;
+        else if (n->op == OP_LABEL_ADDR && (uint32_t)n->imm < cap)
+            addr[n->imm] = 1;
+    }
+
+    uint32_t sp = 0;
+    s_live[0] = 1;
+    stack[sp++] = start;
+    while (sp) {
+        uint32_t i = stack[--sp];
+        const Node *n = &g_cf.nodes[i];
+        switch (n->op) {
+        case OP_JMP:
+            if ((uint32_t)n->imm < cap && label_node[n->imm] != UINT32_MAX)
+                st_push_live(start, nw, label_node[n->imm], &sp, stack);
+            break;
+        case OP_JMP_IND:
+            /* Every address-taken label is a possible destination. */
+            for (uint32_t k = 0; k < cap; k++)
+                if (addr[k] && label_node[k] != UINT32_MAX)
+                    st_push_live(start, nw, label_node[k], &sp, stack);
+            break;
+        case OP_RET:
+        case OP_CORE_TAIL:
+            break;
+        case OP_BRZ: case OP_BRNZ: case OP_BR_CMP: case OP_BR_CMP_IMM: case OP_BR_FCMP:
+            if ((uint32_t)n->imm < cap && label_node[n->imm] != UINT32_MAX)
+                st_push_live(start, nw, label_node[n->imm], &sp, stack);
+            if (i + 1 < end) st_push_live(start, nw, i + 1, &sp, stack);
+            break;
+        case OP_SWITCH_TBL:
+            /* Not lowered by this backend; keep everything so its own
+             * diagnostic, rather than "unreachable", is reported. */
+            memset(s_live, 1, nw);
+            sp = 0;
+            break;
+        default:
+            if (i + 1 < end) st_push_live(start, nw, i + 1, &sp, stack);
+            break;
+        }
+    }
+    free(label_node);
+    free(addr);
+    free(stack);
+    return true;
+}
+
 bool st_lower_core(StProgram *p, const IPCore *core, char *err, size_t errlen) {
     Lower L = {0};
     L.p = p;
@@ -2229,7 +2325,9 @@ bool st_lower_core(StProgram *p, const IPCore *core, char *err, size_t errlen) {
     if (L.failed) return false;
 
     bool trace = getenv("CF_JVM_TRACE_NODES") != NULL;
+    if (!st_mark_live(core)) return false;
     for (uint32_t i = core->start_node; i < core->end_node && !L.failed; i++) {
+        if (!s_live[i - core->start_node]) continue;
         if (trace) {
             const Node *n = &g_cf.nodes[i];
             fprintf(stderr, "  node w%u %s in=(%d,%d,%d) aux=%u imm=%d mat=%u -> ir %u\n",
@@ -2243,7 +2341,8 @@ bool st_lower_core(StProgram *p, const IPCore *core, char *err, size_t errlen) {
 
     if (p->count == 0 || (p->ins[p->count - 1].op != ST_RET &&
                           p->ins[p->count - 1].op != ST_RET_VOID &&
-                          p->ins[p->count - 1].op != ST_JMP)) {
+                          p->ins[p->count - 1].op != ST_JMP &&
+                          p->ins[p->count - 1].op != ST_JMP_IND)) {
         st_push(&L, ST_RET_VOID, ST_TYPE_VOID, 0, 0);
     }
     p->fused_nodes = L.fused;

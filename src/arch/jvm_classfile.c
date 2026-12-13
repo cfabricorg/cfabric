@@ -60,7 +60,7 @@ enum {
     J_OP_INVOKEVIRTUAL = 0xB6, J_OP_INVOKESPECIAL = 0xB7, J_OP_INVOKESTATIC = 0xB8,
     J_OP_NEW = 0xBB, J_OP_NEWARRAY = 0xBC, J_OP_ANEWARRAY = 0xBD,
     J_OP_I2C = 0x92,
-    J_OP_ARRAYLENGTH = 0xBE,
+    J_OP_ARRAYLENGTH = 0xBE, J_OP_ATHROW = 0xBF,
     J_OP_AASTORE = 0x53, J_OP_POP = 0x57, J_OP_DUP = 0x59, J_OP_DUP2 = 0x5C,
     J_OP_SWAP = 0x5F
 };
@@ -349,8 +349,9 @@ static bool s_flat_bool;
 #define E_MERGE_MAX 256
 
 typedef struct {
-    uint32_t pos;
+    uint32_t pos;    /* the 4-byte placeholder */
     uint32_t label;
+    uint32_t base;   /* branch opcode / switch opcode offset for the delta */
 } EFix;
 
 /* Fixups for the hand-written helpers, which use a private label space so
@@ -557,6 +558,7 @@ static void c_fixup(Emit *e, uint32_t label) {
     if (e->nfix >= E_FIX_MAX) { e_fail(e, "too many branch fixups in one method"); return; }
     e->fix[e->nfix].pos = (uint32_t)e->code.len;
     e->fix[e->nfix].label = label;
+    e->fix[e->nfix].base = (uint32_t)e->code.len - 1u;
     e->nfix++;
     buf_u4(&e->code, 0);
 }
@@ -735,7 +737,7 @@ static void e_flush_method(Emit *e, uint16_t name, uint16_t desc, uint16_t acces
     }
     for (uint32_t i = 0; i < e->nfix; i++) {
         uint32_t label = e->fix[i].label;
-        int32_t delta = (int32_t)e->label_off[label] - (int32_t)(e->fix[i].pos - 1);
+        int32_t delta = (int32_t)e->label_off[label] - (int32_t)e->fix[i].base;
         size_t p = e->fix[i].pos;
         e->code.p[p + 0] = (uint8_t)((uint32_t)delta >> 24);
         e->code.p[p + 1] = (uint8_t)((uint32_t)delta >> 16);
@@ -1578,6 +1580,51 @@ static void emit_one(Emit *e, const StProgram *p, uint32_t i, const Split *sp) {
         }
         if (in->b) { c_lconst(e, in->b); c1(e, J_OP_LADD); }
         break;
+    case ST_LABEL_ADDR:
+        c_lconst(e, (uint64_t)(in->a + 1u));
+        break;
+    case ST_JMP_IND: {
+        /* Dispatch over the labels whose address is taken; the value is the
+         * dense label id plus one.  The trap is unreachable in valid C but
+         * throws immediately instead of falling into unrelated code. */
+        if (sp) { e_fail(e, "computed goto inside a split part"); break; }
+        if (p->addr_max == 0) { e_fail(e, "computed goto without a label address"); break; }
+        if (p->frame_at[i] == ST_NO_FRAME) { e_fail(e, "no stack map frame for a computed goto"); break; }
+        const uint8_t *ft = p->frames[p->frame_at[i]].types;
+        uint32_t high = p->addr_max;
+        uint32_t *slots = malloc((size_t)high * sizeof(uint32_t));
+        if (!slots) { e_fail(e, "out of memory emitting a computed goto"); break; }
+        c1(e, J_OP_L2I);
+        uint32_t base = (uint32_t)e->code.len;
+        c1(e, 0xAA);                                   /* tableswitch */
+        while ((e->code.len & 3u) != 0) buf_u1(&e->code, 0);
+        uint32_t def_pos = (uint32_t)e->code.len;
+        buf_u4(&e->code, 0);
+        buf_u4(&e->code, 1);                           /* low */
+        buf_u4(&e->code, high);
+        for (uint32_t k = 0; k < high; k++) {
+            slots[k] = (uint32_t)e->code.len;
+            buf_u4(&e->code, 0);
+        }
+        uint32_t trap = (uint32_t)e->code.len;
+        patch_u4(&e->code, def_pos, trap - base);
+        for (uint32_t k = 0; k < high && e->ok; k++) {
+            if (p->label_addr[k]) {
+                if (e->nfix >= E_FIX_MAX) { e_fail(e, "too many branch fixups in one method"); break; }
+                e->fix[e->nfix].pos = slots[k];
+                e->fix[e->nfix].label = k;
+                e->fix[e->nfix].base = base;
+                e->nfix++;
+            } else {
+                patch_u4(&e->code, slots[k], trap - base);
+            }
+        }
+        free(slots);
+        e_frame_push(e, trap, ft, p->max_locals, 0, e->frame_nparams);
+        c1(e, J_OP_ACONST_NULL);
+        c1(e, J_OP_ATHROW);
+        break;
+    }
     case ST_RET:
         if (p->frame_local >= 0) {
             c_local(e, ST_TYPE_I64, (uint32_t)p->frame_local, false);
@@ -1971,12 +2018,13 @@ static bool emit_core(Emit *e, const IPCore *core, uint16_t name_idx, uint16_t d
      * 65535-byte limit is on code_length, not on the attribute. */
     uint32_t budget = 56000;
     if (p->frame_local >= 0) budget = 65535;   /* the splitter cannot carry a frame */
+    if (core->label_addresses) budget = 65535; /* nor a computed goto's label set */
     const char *force = getenv("CF_JVM_FORCE_SPLIT");
     if (force && *force) {
         long v = strtol(force, NULL, 10);
         if (v >= 64 && v < 60000) budget = (uint32_t)v;
         else budget = 4000;      /* sensible default for a malformed value */
-        if (p->frame_local >= 0) budget = 65535;
+        if (p->frame_local >= 0 || core->label_addresses) budget = 65535;
     }
 
     uint32_t max_stack = 2u * (uint32_t)p->max_stack + p->fuse_stack + 2u +

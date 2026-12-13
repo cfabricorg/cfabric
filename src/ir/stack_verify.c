@@ -349,6 +349,26 @@ static bool v_linear(V *v) {
             v_push(v, ST_TYPE_I64, i);
             break;
 
+        case ST_LABEL_ADDR:
+            if ((uint32_t)in->a >= ST_MAX_LABELS) {
+                v_fail(v, i, "label address out of range");
+                break;
+            }
+            v_push(v, ST_TYPE_I64, i);
+            break;
+
+        case ST_JMP_IND:
+            v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "computed goto address");
+            if (v->n) { v_fail(v, i, "operand stack is not empty at a branch"); break; }
+            if (p->addr_max == 0) {
+                v_fail(v, i, "computed goto without a label whose address is taken in this function");
+                break;
+            }
+            /* Every address-taken label is an implicit target. */
+            for (uint32_t a = 0; a < p->label_count && a < p->addr_max; a++)
+                if (p->label_addr[a]) p->label_seen[a] |= 2u;
+            break;
+
         case ST_ARR_ST: {
             uint8_t val = v_pop(v, i);
             uint8_t want = in->b == MEM_F32 ? ST_TYPE_F32 :
@@ -665,6 +685,22 @@ static bool v_frames(V *v) {
             case ST_BRCMP:
                 v_prop(blocks, label_block[in->a], cur, nloc, queue, &qtail, queued);
                 break;
+            case ST_JMP_IND: {
+                /* One edge per address-taken label: the target is only known
+                 * at run time, so every such label must accept this state. */
+                bool bad = false;
+                for (uint32_t a = 0; a < p->label_count && a < p->addr_max; a++) {
+                    if (!p->label_addr[a]) continue;
+                    if (label_ins[a] == 0xFFFFFFFFu) {
+                        v_fail(v, i, "computed goto names an undefined label");
+                        bad = true;
+                        break;
+                    }
+                    v_prop(blocks, label_block[a], cur, nloc, queue, &qtail, queued);
+                }
+                terminated = !bad;
+                break;
+            }
             case ST_RET:
             case ST_RET_VOID:
                 terminated = true;

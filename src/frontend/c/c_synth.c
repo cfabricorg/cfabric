@@ -1470,6 +1470,10 @@ static bool parse_static_address(GlobalInit *init, CType *type, bool addressed, 
     } else {
         CType object = {0};
         if (peek_kind() == TOK_LAND) {
+            if (g_cf.target_arch == ARCH_JVM)
+                cf_die((int)cur_line(),
+                       "a static initializer cannot hold a label address on this target; "
+                       "use a local array");
             init->sym_kind = INIT_LABEL;
             init->sym_id = parse_label_address();
             *type = addr_of_type(make_type(TY_VOID));

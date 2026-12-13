@@ -5,9 +5,9 @@ shadow-heap memory model, expression fusion and block-local temp reuse,
 classfile v52 with a verifier-derived `StackMapTable`, >64 KiB methods via
 split parts, a libc shim (output, formatted output into a buffer, strings,
 memory, math, `strto*`), heap stack frames for address-taken locals, self
-tail-call loops, function pointers, atomics and variadic definitions. 43/49
-differential programs run under `java` with `clang`-identical stdout, measured
-against OpenJDK 27, `javac` and `clang`.
+tail-call loops, function pointers, atomics, variadic definitions and computed
+goto. 44/49 differential programs run under `java` with `clang`-identical
+stdout, measured against OpenJDK 27, `javac` and `clang`.
 
 This document is both the plan and the working todo. Numbers are only reported
 when they come from a run; the measurement protocol is in
@@ -80,9 +80,10 @@ typedef struct {
 ```
 
 Opcodes: `CONST`, `LOAD`, `STORE`, `POP`, `DUP`, `BIN`, `UN`, `CONV`, `CMP`,
-`FCMP`, `LABEL`, `JMP`, `BRZ`, `BRCMP`, `CALL`, `RET`, `RET_VOID`, `MEM_LD`,
-`MEM_ST`, `SHL_IMM`/`ASR_IMM`/`LSR_IMM`, `ARR_BASE`/`ARR_LD`/`ARR_ST`,
-`FRAME_ADDR`, `CALL_IND`, `INVOKE`, `VA_AREA`/`VA_LEAVE`/`VA_BASE`.
+`FCMP`, `LABEL`, `JMP`, `BRZ`, `BRCMP`, `LABEL_ADDR`, `JMP_IND`, `CALL`, `RET`,
+`RET_VOID`, `MEM_LD`, `MEM_ST`, `SHL_IMM`/`ASR_IMM`/`LSR_IMM`,
+`ARR_BASE`/`ARR_LD`/`ARR_ST`, `FRAME_ADDR`, `CALL_IND`, `INVOKE`,
+`VA_AREA`/`VA_LEAVE`/`VA_BASE`.
 Types: `I32`, `I64`, `F32`, `F64`, `REF`, `VOID`.
 
 Invariants the verifier enforces:
@@ -105,7 +106,7 @@ Invariants the verifier enforces:
 | Memory | one `static byte[] H` shadow heap | Addresses are `long` offsets. Globals live at `[0, data_used)`, string literals after it; `__cf_init_globals` runs from `main`, so global initializers need no data blob. |
 | Loads/stores | generated helper methods (`cf_ld32`, `cf_st64`, …) | Keeps call-site bytecode small (inlining budget) and does the little-endian assembly in one place. |
 | Division | `cf_udiv` / `cf_urem` / `cf_ucmp` helpers | JVM has only signed `long` division; `Long.divideUnsigned` is an intrinsic. |
-| Control flow | direct `goto`/`if` for the netlist CFG | JVM allows irreducible control flow; `switch (pc)` is only needed for computed goto (`OP_JMP_IND`), which milestone 1 rejects. |
+| Control flow | direct `goto`/`if` for the netlist CFG | JVM allows irreducible control flow; a `tableswitch` is only needed for computed goto (`OP_JMP_IND`), which milestone 5 implements. |
 | Code shape | fuse single-use same-block expressions | Removes the `store`/`load` pair per expression; see the M2 delta below. |
 | Memory | typed Java arrays where provable, shadow heap otherwise | `?aload`/`?astore` is one opcode in the interpreter and vectorizable under C2; see the M3 delta below. |
 | Method size | split at labels into state-array parts; the public `f_<core>` becomes a `tableswitch` dispatcher | A 64 KiB JVM method cannot be emitted at all. Parts cross only at control transfers, so the cost is paid per boundary (measured below), not per instruction. |
@@ -282,11 +283,21 @@ Plan, in measured increments:
       `sprintf` with a literal format re-use the compile-time printf parser
       against a static `PrintStream` sink backed by a `ByteArrayOutputStream`,
       then copy `min(n-1, length)` bytes, terminate, restore the sink and
-      return the full length. Unlocks 10 and 24; `tests/jvm/libc_extra.c`
-      covers the surface.
+      return the full length. Unlocks 10 and 24;
+      `tests/jvm/libc_extra.c` covers the surface.
+- [x] **M5.8 — computed goto.** `&&label` becomes the label's dense id plus
+      one (a non-null `long`), so addresses can be stored, compared and put in
+      tables; `goto *p` pops the id and emits a `tableswitch` over every label
+      whose address is taken in the function, with a trap (throw) for a value
+      the switch does not name. The verifier gives `ST_JMP_IND` one CFG edge
+      per address-taken label, so frames and reachability come from the same
+      dataflow as static branches. A computed-goto core stays monolithic (the
+      label set cannot travel through the splitter's state arrays). Unlocks 36;
+      `tests/jvm/computed_goto.c` covers forward/backward dispatch, a local
+      table and address identity.
 - [ ] **Remaining:** `vsnprintf` (a runtime format string, so a real formatter),
-      `qsort`, `alloca` (rejected by the frontend), computed goto, the frame
-      in the split state, and the `V*` ops as scalar loops.
+      `qsort`, `alloca` (rejected by the frontend), the frame in the split
+      state, and the `V*` ops as scalar loops.
 
 ### M5 delta (libc, frames, tail calls)
 
@@ -301,15 +312,15 @@ whose stdout and exit code are diffed against `clang -O2`.
 | after M5.3 + self tail calls | 39/49 |
 | after function pointers and atomics | 40/49 |
 | after variadic definitions | 41/49 |
-| after the remaining libc surface | **43/49** |
+| after the remaining libc surface | 43/49 |
+| after computed goto | **44/49** |
 
-The 6 that remain are feature gaps, not miscompiles, and the harness reports
+The 5 that remain are feature gaps, not miscompiles, and the harness reports
 them by category:
 
 | Feature | Programs |
 | :--- | ---: |
 | `qsort` (function pointers themselves work) | 13 |
-| computed goto | 36 |
 | `alloca` (frontend rejects it for JVM) | 44 |
 | `vsnprintf` (a runtime format string) | 43 |
 | SIMD (`VLOAD`) | 39 |
@@ -801,6 +812,12 @@ python3 bench/jvm/run.py --quick --modes all
   part of the split state is the next step.
 - Only *self* tail calls become loops; mutual tail recursion still consumes the
   JVM stack.
+- A computed-goto core is emitted as one method: the set of address-taken
+  labels has to share one bytecode range, so the splitter leaves such a core
+  monolithic (and a >64 KiB one would be rejected). Label addresses are the
+  core's dense ids plus one, so they can be stored and compared but mean
+  nothing outside the function; a static initializer cannot hold one (the
+  frontend diagnoses it; use a local array).
 - `printf`/`snprintf` `%f` on a negative zero prints `0.0000` without the sign:
   the exact formatter goes through `BigDecimal`, which has no signed zero. The
   value keeps its sign in arithmetic; only the printed sign is lost (the
@@ -814,8 +831,7 @@ python3 bench/jvm/run.py --quick --modes all
   allocates one area from the same bump arena as stack frames; the caller
   releases it on return, so only calls in progress hold memory.
 - No `qsort` (function pointers work, but the library would need a generic
-  JVM-side callback dispatcher and a sort in bytecode), computed goto,
-  `vsnprintf`, or SIMD.
+  JVM-side callback dispatcher and a sort in bytecode), `vsnprintf`, or SIMD.
 - Recursion depth is bounded by the JVM thread stack (`-Xss`), not by the C
   stack; non-tail deep recursion surfaces as `StackOverflowError`.
 - Division by zero throws `ArithmeticException` where C has undefined
