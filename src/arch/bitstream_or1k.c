@@ -72,6 +72,7 @@ typedef struct {
 typedef struct {
     uint16_t wire;
     uint8_t  wide;
+    uint8_t  fp;      /* the parameter type is floating point */
 } Or1kArg;
 
 static uint8_t  *s_buf;
@@ -251,6 +252,33 @@ static void store_local(const FlopSlot *f, uint32_t rs) {
     else store_slot(f->spill_idx, rs);
 }
 
+/* Load the two words of a wide value: a floating-point double is a raw
+ * pair (high word at the home, low word at home+4 - the frame order), while
+ * an integer handle is the address of an 8-byte object. */
+static void load_wide_pair(const IPCore *core, uint16_t wire, bool fp,
+                           uint32_t rh, uint32_t rl) {
+    const Node *wn = &g_cf.nodes[wire];
+    if (fp) {
+        if (wn->op == OP_CONST) {
+            /* Rematerialised: the pool value is the f64 bit pattern. */
+            uint64_t bits = (uint64_t)g_cf.consts[wn->imm];
+            li32(rh, (uint32_t)(bits >> 32));
+            li32(rl, (uint32_t)bits);
+        } else if (reg_home(wn->reg)) {
+            move_reg(rh, wn->reg);
+            move_reg(rl, wn->reg + 1u);
+        } else {
+            int32_t d = slot_disp(expr_slot(core, wire));
+            lw_off(rh, FP, d);
+            lw_off(rl, FP, d + 4);
+        }
+        return;
+    }
+    load_wire(core, rh, wire);
+    m_lwz(rl, rh, 4);
+    m_lwz(rh, rh, 0);
+}
+
 /* fp-relative FP load/store into the GPR file (a double takes a pair). */
 static void fp_ld(uint32_t r, uint16_t slot, bool f32) {
     lw_off(r, FP, slot_disp(slot));
@@ -422,22 +450,20 @@ static uint32_t flush_args(const IPCore *core) {
 
     for (uint32_t k = 0; k < argc; k++) {
         if (!to_stack[k]) continue;
-        load_wire(core, S0, s_args[k].wire);
         if (s_args[k].wide) {
-            m_lwz(S1, S0, 0);                  /* high word */
-            sw_off(SP, S1, (int32_t)stkoff[k]);
-            m_lwz(S1, S0, 4);                  /* low word */
-            sw_off(SP, S1, (int32_t)stkoff[k] + 4);
+            load_wide_pair(core, s_args[k].wire, s_args[k].fp != 0, S0, S1);
+            sw_off(SP, S0, (int32_t)stkoff[k]);         /* high word */
+            sw_off(SP, S1, (int32_t)stkoff[k] + 4);     /* low word */
         } else {
+            load_wire(core, S0, s_args[k].wire);
             sw_off(SP, S0, (int32_t)stkoff[k]);
         }
     }
     for (uint32_t k = 0; k < argc; k++) {
         if (to_stack[k]) continue;
         if (s_args[k].wide) {
-            load_wire(core, A0 + regno[k], s_args[k].wire);
-            m_lwz(A0 + (uint32_t)regno[k] + 1u, A0 + regno[k], 0);  /* high word */
-            m_lwz(A0 + regno[k], A0 + regno[k], 4);                 /* low word */
+            load_wide_pair(core, s_args[k].wire, s_args[k].fp != 0,
+                           A0 + (uint32_t)regno[k] + 1u, A0 + regno[k]);                 /* high word, low word */
         } else {
             load_wire(core, A0 + regno[k], s_args[k].wire);
         }
@@ -672,12 +698,17 @@ static void emit_core(IPCore *core) {
                 if (wide) {
                     const FlopSlot *pf = &core->slots[p];
                     bool fpair = pf->is_fp && reg_home(pf->phys) && !pf->is_f32;
-                    int32_t off = g_cf.body_params[core->body_param_offset + p].quad_offset -
-                                  (int32_t)s_frame_bytes;
+                    /* A double is an FP slot with a spill home, not a wide-int
+                     * object: quad_offset is only set for the latter. */
+                    int32_t off = pf->is_fp
+                        ? slot_disp(pf->spill_idx)
+                        : (int32_t)g_cf.body_params[core->body_param_offset + p].quad_offset -
+                          (int32_t)s_frame_bytes;
                     if (fpair) {
-                        /* same word order as the frame slot it replaces */
-                        sw_off(FP, A0 + reg + 1u, (int32_t)pf->phys);
-                        sw_off(FP, A0 + reg, (int32_t)pf->phys + 4);
+                        /* same word order as the frame slot it replaces:
+                         * high word in the first register of the pair */
+                        move_reg((uint32_t)pf->phys, A0 + reg + 1u);
+                        move_reg((uint32_t)pf->phys + 1u, A0 + reg);
                     } else {
                         sw_off(FP, A0 + reg + 1u, off);     /* high word first */
                         sw_off(FP, A0 + reg, off + 4);      /* low word */
@@ -691,13 +722,15 @@ static void emit_core(IPCore *core) {
                     if (stack_off & 4u) stack_off += 4u;
                     const FlopSlot *pf = &core->slots[p];
                     bool fpair = pf->is_fp && reg_home(pf->phys) && !pf->is_f32;
-                    int32_t off = g_cf.body_params[core->body_param_offset + p].quad_offset -
-                                  (int32_t)s_frame_bytes;
+                    int32_t off = pf->is_fp
+                        ? slot_disp(pf->spill_idx)
+                        : (int32_t)g_cf.body_params[core->body_param_offset + p].quad_offset -
+                          (int32_t)s_frame_bytes;
                     lw_off(S9, FP, (int32_t)stack_off);      /* high word */
                     lw_off(S8, FP, (int32_t)stack_off + 4);  /* low word */
                     if (fpair) {
-                        sw_off(FP, S9, (int32_t)pf->phys);
-                        sw_off(FP, S8, (int32_t)pf->phys + 4);
+                        move_reg((uint32_t)pf->phys, S9);
+                        move_reg((uint32_t)pf->phys + 1u, S8);
                     } else {
                         sw_off(FP, S9, off);
                         sw_off(FP, S8, off + 4);
@@ -1232,8 +1265,18 @@ static void emit_core(IPCore *core) {
                 m_lwz(S1, S0, 4); sw_off(FP, S1, slot_disp(dst) + 4);
                 break;
             }
-            if (mk == MEM_I64)
-                cf_die(0, "OR1K: 64-bit memory loads are not supported yet");
+            if (mk == MEM_I64) {
+                /* Materialise the loaded 8-byte object in the destination
+                 * slot and return its address as the wide-int handle. */
+                int32_t d = slot_disp(expr_slot(core, i));
+                m_lwz(S1, S0, 0);
+                sw_off(FP, S1, d);
+                m_lwz(S1, S0, 4);
+                sw_off(FP, S1, d + 4);
+                add_imm32(S0, FP, d);
+                store_wire(core, i, S0);
+                break;
+            }
             switch (mk) {
             case MEM_I8:  m_lbs(S0, S0, 0); break;
             case MEM_U8:  m_lbz(S0, S0, 0); break;
@@ -1257,8 +1300,26 @@ static void emit_core(IPCore *core) {
                 m_sw(S0, S1, 4);
                 break;
             }
-            if (mk == MEM_I64)
-                cf_die(0, "OR1K: 64-bit memory stores are not supported yet");
+            if (mk == MEM_I64) {
+                /* A constant is still a single 64-bit pool value; anything
+                 * else is a handle on an 8-byte object (copy word for word,
+                 * which keeps the target's native word order). */
+                const Node *vn = &g_cf.nodes[n->in2];
+                if (vn->op == OP_CONST) {
+                    uint64_t bits = (uint64_t)g_cf.consts[vn->imm];
+                    uint32_t lo = (uint32_t)bits, hi = (uint32_t)(bits >> 32);
+                    li32(S1, cf_target_big_endian() ? hi : lo);
+                    m_sw(S0, S1, 0);
+                    li32(S1, cf_target_big_endian() ? lo : hi);
+                    m_sw(S0, S1, 4);
+                } else {
+                    m_lwz(S2, S1, 4);
+                    m_sw(S0, S2, 4);
+                    m_lwz(S2, S1, 0);
+                    m_sw(S0, S2, 0);
+                }
+                break;
+            }
             load_wire(core, S1, n->in2);
             switch (mk) {
             case MEM_I8:
@@ -1304,7 +1365,8 @@ static void emit_core(IPCore *core) {
             break;
         case OP_ARG:
             if (s_argc < MAX_CALL_ARGS)
-                s_args[s_argc++] = (Or1kArg){ n->in0, (uint8_t)(n->imm == 8) };
+                s_args[s_argc++] = (Or1kArg){ n->in0, (uint8_t)(n->imm == 8),
+                                              (uint8_t)((n->flags & FLAG_FLOAT) != 0) };
             break;
         case OP_CORE_CALL:
         case OP_CORE_TAIL: {
@@ -1446,9 +1508,7 @@ static void emit_core(IPCore *core) {
         case OP_RET:
             if (n->in0 != 0xffffu) {
                 if (n->imm == 8) {
-                    load_wire(core, S0, n->in0);
-                    m_lwz(RV, S0, 0);   /* high word */
-                    m_lwz(RVL, S0, 4);  /* low word */
+                    load_wide_pair(core, n->in0, (n->flags & FLAG_FLOAT) != 0, RV, RVL);   /* high word, low word */
                 } else {
                     load_wire(core, RV, n->in0);
                 }
