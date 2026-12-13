@@ -519,6 +519,13 @@ static bool v_frames(V *v) {
         init[p->frame_local] = ST_TYPE_I64;
         init[p->frame_local + 1] = ST_TYPE_VOID;
     }
+    if (p->atomic_tmp >= 0) {
+        for (uint32_t k = 0; k < 4 && (uint32_t)p->atomic_tmp + k < nloc; k += 2) {
+            init[p->atomic_tmp + k] = ST_TYPE_I64;
+            if ((uint32_t)p->atomic_tmp + k + 1 < nloc)
+                init[p->atomic_tmp + k + 1] = ST_TYPE_VOID;
+        }
+    }
     if (p->ind_scratch >= 0) {
         for (uint32_t k = 0; k < p->ind_slots && (uint32_t)p->ind_scratch + k < nloc; k += 2) {
             init[p->ind_scratch + k] = ST_TYPE_I64;

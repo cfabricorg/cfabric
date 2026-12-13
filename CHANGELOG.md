@@ -156,6 +156,14 @@ All notable changes to CFabric are recorded here. The format follows
   its result had no temp), and an argument temp was retired at the `ARG` node
   instead of the call that reads it, so a call result passed to `printf` could
   be clobbered by the next argument's evaluation. `qsort` remains unsupported.
+
+- **JVM target: atomic builtins.** The frontend accepts `__atomic_*` and
+  `__sync_*` for this target; `ATOMIC_LD`/`ST`/`ADD`/`RMW`/`CAS` lower to plain
+  load/store/read-modify-write/compare-and-swap (with a two-cell spill for the
+  address and old value), and a fence is a no-op. The target cannot create
+  threads, so no other thread can observe a reordering; this is exactly atomic
+  for every program it can compile. The differential corpus's atomics program
+  now matches `clang -O2`, taking the suite to 40/49.
 - **JVM target code shaping**: single-use expression trees in the same basic
   block are fused into their user instead of being stored to a local and
   reloaded, only materialized values get a local, and those slots are recycled

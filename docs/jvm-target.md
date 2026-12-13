@@ -257,9 +257,16 @@ Plan, in measured increments:
       scratch slots and `tableswitch`es over the core ids, invoking the
       matching core with its own arity. `qsort` itself is still missing: a
       generic callback dispatcher plus a sort in bytecode is a separate piece.
-- [ ] **M5.5 — varargs, atomics, SIMD.** Variadic *definitions* (`va_start`),
-      `AtomicInteger`-style atomics, and the `V*` ops as scalar loops. `alloca`
-      is rejected by the frontend for this target before lowering.
+- [x] **M5.5 — atomics.** The frontend now accepts atomic builtins for this
+      target; `ATOMIC_LD`/`ST`/`ADD`/`RMW`/`CAS` lower to the corresponding
+      load/store/read-modify-write/compare-and-swap, with a two-cell spill for
+      the address and the old value. The JVM target has **no threading model**
+      (a program cannot create a Java thread), so plain operations are exactly
+      atomic for every program it can compile; a hypothetical threaded host
+      would need `VarHandle` accessors.
+- [ ] **Remaining:** variadic *definitions* (`va_start` needs a vararg ABI on
+      the callee side; the frontend still rejects them for this target),
+      `alloca` (rejected by the frontend), and the `V*` ops as scalar loops.
 
 ### M5 delta (libc, frames, tail calls)
 
@@ -271,7 +278,8 @@ whose stdout and exit code are diffed against `clang -O2`.
 | before M5 (`EXTERN_CALL` rejected) | 0/49 |
 | after M5.1 (printf/puts/exit) | 29/49 |
 | after M5.2 (memory/strings/malloc/math) | 36/49 |
-| after M5.3 + self tail calls | **39/49** |
+| after M5.3 + self tail calls | 39/49 |
+| after function pointers and atomics | **40/49** |
 
 The 10 that remain are feature gaps, not miscompiles, and the harness reports
 them by category:
@@ -284,7 +292,6 @@ them by category:
 | computed goto | 36 |
 | `alloca` (frontend rejects it for JVM) | 44 |
 | variadic definitions | 43, 45 |
-| atomics | 42 |
 | SIMD (`VLOAD`) | 39 |
 | >64 KiB method that also needs a stack frame | 38 |
 
@@ -703,6 +710,9 @@ python3 bench/jvm/run.py --quick --modes all
   part of the split state is the next step.
 - Only *self* tail calls become loops; mutual tail recursion still consumes the
   JVM stack.
+- Atomic builtins are plain operations: the target cannot start threads, so
+  there is no concurrently observable reordering. They are not a substitute
+  for `VarHandle` if the class is ever called from foreign threads.
 - No `qsort` (function pointers work, but the library would need a generic
   JVM-side callback dispatcher and a sort in bytecode), computed goto,
   variadic definitions, atomics or SIMD.

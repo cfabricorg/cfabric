@@ -577,6 +577,7 @@ static bool st_is_value_op(uint8_t op) {
     case OP_CORE_CALL:   /* not fusable, but its result needs a local */
     case OP_EXTERN_CALL:
     case OP_CALL_IND:
+    case OP_ATOMIC_LD: case OP_ATOMIC_ADD: case OP_ATOMIC_RMW: case OP_ATOMIC_CAS:
         return true;
     default:
         return false;
@@ -1223,13 +1224,21 @@ static void st_assign_locals(Lower *L) {
     /* Indirect calls need a scratch cell for the callee, one per argument and
      * one for the result; the emitter stages them there before the switch. */
     uint32_t max_ind_args = 0;
-    for (uint32_t i = L->start_node; i < L->end_node; i++)
+    bool has_atomic = false;
+    for (uint32_t i = L->start_node; i < L->end_node; i++) {
         if (g_cf.nodes[i].op == OP_CALL_IND && g_cf.nodes[i].aux > max_ind_args)
             max_ind_args = g_cf.nodes[i].aux;
+        if (g_cf.nodes[i].op >= OP_ATOMIC_LD && g_cf.nodes[i].op <= OP_ATOMIC_FENCE)
+            has_atomic = true;
+    }
     if (max_ind_args) {
         L->p->ind_scratch = (int32_t)max_locals;
         L->p->ind_slots = 2u * (max_ind_args + 2u);
         max_locals += L->p->ind_slots;
+    }
+    if (has_atomic) {
+        L->p->atomic_tmp = (int32_t)max_locals;   /* address and old value */
+        max_locals += 4;
     }
 
     if (max_locals > ST_MAX_LOCALS) {
@@ -1683,6 +1692,98 @@ static void st_lower_node(Lower *L, uint32_t i) {
         st_push(L, ST_LABEL, ST_TYPE_VOID, (uint16_t)l_even, 0);
         st_operand(L, n->in0, type);
         st_store_value(L, i, type);
+        st_push(L, ST_LABEL, ST_TYPE_VOID, (uint16_t)l_end, 0);
+        return;
+    }
+
+    case OP_ATOMIC_LD: {
+        uint8_t kind = (uint8_t)n->aux;
+        if (st_mem_type(kind) != ST_TYPE_I64) { st_libc_fail(L, "atomic floating-point loads are not supported"); return; }
+        st_operand(L, n->in0, ST_TYPE_I64);
+        st_push(L, ST_MEM_LD, ST_TYPE_I64, kind, 0);
+        st_store_value(L, i, ST_TYPE_I64);
+        return;
+    }
+
+    case OP_ATOMIC_ST: {
+        uint8_t kind = (uint8_t)n->aux;
+        if (st_mem_type(kind) != ST_TYPE_I64) { st_libc_fail(L, "atomic floating-point stores are not supported"); return; }
+        st_operand(L, n->in1, ST_TYPE_I64);   /* value, then address */
+        st_operand(L, n->in0, ST_TYPE_I64);
+        st_push(L, ST_MEM_ST, ST_TYPE_VOID, kind, 0);
+        return;
+    }
+
+    case OP_ATOMIC_FENCE:
+        return;                                /* single-threaded target */
+
+    case OP_ATOMIC_ADD:
+    case OP_ATOMIC_RMW: {
+        /* in0 = address, in1 = addend/operand; returns the old value.  The
+         * IR's store convention is [value, address], so the address and the
+         * old value go through two spill cells. */
+        uint8_t kind = (uint8_t)n->aux;
+        uint32_t rmw = n->op == OP_ATOMIC_ADD ? 0u : (uint32_t)n->imm >> 3;
+        uint32_t tmp = (uint32_t)L->p->atomic_tmp;   /* addr, old */
+        if (st_mem_type(kind) != ST_TYPE_I64) { st_libc_fail(L, "atomic arithmetic on a non-integer object"); return; }
+        st_operand(L, n->in0, ST_TYPE_I64);
+        st_push(L, ST_STORE, ST_TYPE_I64, (uint16_t)tmp, 0);
+        st_push(L, ST_LOAD, ST_TYPE_I64, (uint16_t)tmp, 0);
+        st_push(L, ST_MEM_LD, ST_TYPE_I64, kind, 0);
+        st_push(L, ST_STORE, ST_TYPE_I64, (uint16_t)(tmp + 2), 0);
+        st_operand(L, n->in1, ST_TYPE_I64);
+        switch (rmw) {
+        case 0: case 1: case 6: case 7:        /* add / sub / C11 add / C11 sub */
+            st_push(L, ST_LOAD, ST_TYPE_I64, (uint16_t)(tmp + 2), 0);
+            st_push(L, ST_BIN, ST_TYPE_I64, ST_B_ADD, 0);
+            break;
+        case 2:
+            st_push(L, ST_LOAD, ST_TYPE_I64, (uint16_t)(tmp + 2), 0);
+            st_push(L, ST_BIN, ST_TYPE_I64, ST_B_AND, 0);
+            break;
+        case 3:
+            st_push(L, ST_LOAD, ST_TYPE_I64, (uint16_t)(tmp + 2), 0);
+            st_push(L, ST_BIN, ST_TYPE_I64, ST_B_OR, 0);
+            break;
+        case 4:
+            st_push(L, ST_LOAD, ST_TYPE_I64, (uint16_t)(tmp + 2), 0);
+            st_push(L, ST_BIN, ST_TYPE_I64, ST_B_XOR, 0);
+            break;
+        default:                               /* exchange */
+            break;
+        }
+        st_push(L, ST_LOAD, ST_TYPE_I64, (uint16_t)tmp, 0);
+        st_push(L, ST_MEM_ST, ST_TYPE_VOID, kind, 0);
+        st_push(L, ST_LOAD, ST_TYPE_I64, (uint16_t)(tmp + 2), 0);
+        st_store_value(L, i, ST_TYPE_I64);
+        return;
+    }
+
+    case OP_ATOMIC_CAS: {
+        /* in0 = object, in1 = expected pointer, in2 = desired value. */
+        uint8_t kind = (uint8_t)n->aux;
+        uint32_t tmp = (uint32_t)L->p->atomic_tmp;
+        uint32_t l_fail = st_new_label(L), l_end = st_new_label(L);
+        if (st_mem_type(kind) != ST_TYPE_I64) { st_libc_fail(L, "atomic compare-and-swap on a non-integer object"); return; }
+        st_operand(L, n->in0, ST_TYPE_I64);
+        st_push(L, ST_MEM_LD, ST_TYPE_I64, kind, 0);
+        st_push(L, ST_STORE, ST_TYPE_I64, (uint16_t)tmp, 0);
+        st_operand(L, n->in1, ST_TYPE_I64);
+        st_push(L, ST_MEM_LD, ST_TYPE_I64, kind, 0);
+        st_push(L, ST_LOAD, ST_TYPE_I64, (uint16_t)tmp, 0);
+        st_push(L, ST_BRCMP, ST_TYPE_I64, (uint16_t)l_fail, CC_NE);
+        st_operand(L, n->in2, ST_TYPE_I64);
+        st_operand(L, n->in0, ST_TYPE_I64);
+        st_push(L, ST_MEM_ST, ST_TYPE_VOID, kind, 0);
+        st_const_i64(L, 1);
+        st_store_value(L, i, ST_TYPE_I64);
+        st_push(L, ST_JMP, ST_TYPE_VOID, (uint16_t)l_end, 0);
+        st_push(L, ST_LABEL, ST_TYPE_VOID, (uint16_t)l_fail, 0);
+        st_push(L, ST_LOAD, ST_TYPE_I64, (uint16_t)tmp, 0);
+        st_operand(L, n->in1, ST_TYPE_I64);
+        st_push(L, ST_MEM_ST, ST_TYPE_VOID, kind, 0);
+        st_const_i64(L, 0);
+        st_store_value(L, i, ST_TYPE_I64);
         st_push(L, ST_LABEL, ST_TYPE_VOID, (uint16_t)l_end, 0);
         return;
     }

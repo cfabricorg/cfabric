@@ -213,6 +213,10 @@ typedef struct {
     int32_t  ind_scratch;
     uint32_t ind_slots;
 
+    /* One spill cell for the atomic read-modify-write and compare-and-swap
+     * lowerings, which need to keep the old value across a store. */
+    int32_t  atomic_tmp;
+
     /* Stack frame for address-taken locals: a heap region allocated by the
      * emitted prologue and released before every return.  `frame_local` is the
      * JVM local holding its base (or -1 when the core needs no frame). */
@@ -284,6 +288,7 @@ static inline void st_reset(StProgram *p) {
     p->frame_bytes = 0;
     p->ind_scratch = -1;
     p->ind_slots = 0;
+    p->atomic_tmp = -1;
     p->verified = false;
     memset(p->label_slot, -1, sizeof(p->label_slot));
     memset(p->label_seen, 0, sizeof(p->label_seen));

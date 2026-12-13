@@ -1842,6 +1842,12 @@ static bool emit_core(Emit *e, const IPCore *core, uint16_t name_idx, uint16_t d
     }
     /* The indirect-call scratch slots are "always long" in every frame, so
      * give them a value on the entry path too. */
+    if (p->atomic_tmp >= 0) {
+        for (uint32_t k = 0; k < 4; k += 2) {
+            c1(e, J_OP_LCONST_0);
+            c_local(e, ST_TYPE_I64, (uint32_t)p->atomic_tmp + k, true);
+        }
+    }
     if (p->ind_scratch >= 0) {
         for (uint32_t k = 0; k + 1 < p->ind_slots; k += 2) {
             c1(e, J_OP_LCONST_0);
