@@ -129,11 +129,19 @@ uint16_t cf_ir_va_start(IPCore *core, uint16_t storage, int line) {
         core->uses_va_start = true;
         uint32_t n_reg = g_cf.target_arch == ARCH_ARM32 || g_cf.target_arch == ARCH_MIPS32 ? 4u
                        : g_cf.target_arch == ARCH_OR1K ? 6u : 8u;
-        uint32_t reg = 0, stack_off = 0;
+        uint32_t reg = 0, stack_off = 0, fp_reg = 0;
         for (uint8_t i = 0; i < core->num_params; i++) {
             CType type = g_cf.param_types[core->param_offset + i];
             uint32_t need = ty_is_float(type) ? (ty_is_f32(type) ? 1u : 2u)
                           : ty_is_wide_int(type) ? 2u : 1u;
+            if (g_cf.target_arch == ARCH_PPC32 && ty_is_float(type)) {
+                /* PPC32 passes a named floating-point parameter in the FP
+                 * bank (it is not coerced), so it takes no integer home. */
+                if (fp_reg < 8u) { fp_reg++; continue; }
+                if (need == 2u && (stack_off & 4u)) stack_off += 4u;
+                stack_off += need * 4u;
+                continue;
+            }
             if (need == 2u && (reg & 1u)) reg++;
             if (reg + need <= n_reg) {
                 reg += need;

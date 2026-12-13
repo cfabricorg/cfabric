@@ -584,6 +584,14 @@ static uint16_t wide_result_slot(CType type) {
  * A double becomes the two words of its bit pattern as a 64-bit integer, a
  * float a single word.  The caller's stack arguments are then 8-byte aligned
  * like the callee expects. */
+/* Whether argument i of a variadic call is coerced to integer words.  PPC32
+ * has no 64-bit GPR-to-FPR move, so a named floating-point argument keeps its
+ * FP register there and va_start skips it; the `...` arguments are always
+ * coerced. */
+static bool variadic_core_arg_wanted(uint8_t i, uint8_t num_params) {
+    return g_cf.target_arch != ARCH_PPC32 || i >= num_params;
+}
+
 static void arm32_variadic_core_arg(CType *type, uint16_t *wire) {
     if (g_cf.target_arch != ARCH_ARM32 && g_cf.target_arch != ARCH_MIPS32 &&
         g_cf.target_arch != ARCH_RV32 && g_cf.target_arch != ARCH_PPC32 &&
@@ -1112,7 +1120,8 @@ static CF_NOINLINE ExprVal finish_indirect_call(ExprVal fn_ev, uint32_t line, co
             ptys[i] = variadic_arg_type(args[i].type);
         }
         coerced[i] = external_arg(args[i], ptys[i]);
-        if (sig->is_variadic) arm32_variadic_core_arg(&ptys[i], &coerced[i]);
+        if (sig->is_variadic && variadic_core_arg_wanted(i, sig->num_params))
+            arm32_variadic_core_arg(&ptys[i], &coerced[i]);
     }
 #ifdef CF_EMBED
     if (embed_abi_wanted(sig->ret_type, ptys, (uint8_t)nargs))
@@ -2526,7 +2535,8 @@ static CF_NOINLINE ExprVal finish_call_by_name(CfStr name, uint32_t line, uint32
         for (uint8_t i = 0; i < nargs; i++) {
             ptys[i] = i < cal->num_params ? g_cf.param_types[cal->param_offset + i] : variadic_arg_type(args[i].type);
             coerced[i] = convert_value(args[i].wire, args[i].type, ptys[i]);
-            if (cal->is_variadic) arm32_variadic_core_arg(&ptys[i], &coerced[i]);
+            if (cal->is_variadic && variadic_core_arg_wanted(i, cal->num_params))
+                arm32_variadic_core_arg(&ptys[i], &coerced[i]);
         }
 #ifdef CF_EMBED
         if (cal->is_variadic && embed_abi_wanted(cal->ret_type, ptys, nargs))
@@ -2594,7 +2604,8 @@ static CF_NOINLINE ExprVal finish_call_by_name(CfStr name, uint32_t line, uint32
             ptys[i] = variadic_arg_type(args[i].type);
         }
         coerced[i] = external_arg(args[i], ptys[i]);
-        if (ef->is_variadic) arm32_variadic_core_arg(&ptys[i], &coerced[i]);
+        if (ef->is_variadic && variadic_core_arg_wanted(i, ef->num_params))
+            arm32_variadic_core_arg(&ptys[i], &coerced[i]);
     }
 #ifdef CF_EMBED
     if (embed_abi_wanted(ef->ret_type, ptys, nargs))

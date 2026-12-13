@@ -66,6 +66,7 @@ typedef struct {
     uint8_t  wide;
     uint8_t  fp;
     uint8_t  f32;
+    uint8_t  variadic;   /* a `...` argument: va_arg reads the saved home */
 } Ppc32Arg;
 
 static uint8_t   *s_buf;
@@ -430,26 +431,28 @@ static uint32_t flush_args(const IPCore *core) {
             stack_off += need * 4u;
         }
     }
-    /* The callee's parameter area starts after the 8-byte linkage area. */
-    uint32_t total = (8u + stack_off + 15u) & ~15u;
+    /* The linkage area (8 bytes) is followed by the eight-word parameter
+     * area the ABI reserves for r3-r10 - a variadic callee homes the
+     * registers there for va_list - and then the stack arguments. */
+    uint32_t total = (8u + 32u + stack_off + 15u) & ~15u;
     ppc_stwu(R1, R1, -(int32_t)total);
 
     for (uint32_t k = 0; k < argc; k++) {
         if (!to_stack[k]) continue;
         if (s_args[k].fp) {
             fp_load_wire(core, F0, s_args[k].wire, s_args[k].f32 != 0);
-            if (s_args[k].f32) fp_stfs(F0, R1, (int32_t)stkoff[k] + 8);
-            else               fp_stfd(F0, R1, (int32_t)stkoff[k] + 8);
+            if (s_args[k].f32) fp_stfs(F0, R1, (int32_t)stkoff[k] + 40);
+            else               fp_stfd(F0, R1, (int32_t)stkoff[k] + 40);
             continue;
         }
         load_wire(core, R5, s_args[k].wire);
         if (s_args[k].wide) {
             ppc_lwz(R6, R5, 0);                    /* high word */
-            ppc_stw(R6, R1, (int32_t)stkoff[k] + 8);
+            ppc_stw(R6, R1, (int32_t)stkoff[k] + 40);
             ppc_lwz(R6, R5, 4);                    /* low word */
-            ppc_stw(R6, R1, (int32_t)stkoff[k] + 12);
+            ppc_stw(R6, R1, (int32_t)stkoff[k] + 44);
         } else {
-            ppc_stw(R5, R1, (int32_t)stkoff[k] + 8);
+            ppc_stw(R5, R1, (int32_t)stkoff[k] + 40);
         }
     }
     for (uint32_t k = 0; k < argc; k++) {
@@ -457,8 +460,17 @@ static uint32_t flush_args(const IPCore *core) {
         if (to_fp[k]) { fp_load_wire(core, regno[k] + F1, s_args[k].wire, s_args[k].f32 != 0); continue; }
         if (s_args[k].wide) {
             load_wire(core, R3 + regno[k], s_args[k].wire);
-            ppc_lwz(R3 + (uint32_t)regno[k] + 1u, R3 + regno[k], 0);  /* high word */
-            ppc_lwz(R3 + regno[k], R3 + regno[k], 4);                 /* low word */
+            /* va_list reads the saved home as a native 64-bit object, so a
+             * `...` pair is staged in memory order (high word in the even
+             * register); a named pair keeps the ABI's even=low order, which
+             * the prologue's parameter store mirrors. */
+            if (s_args[k].variadic) {
+                ppc_lwz(R3 + (uint32_t)regno[k] + 1u, R3 + regno[k], 4);  /* low word */
+                ppc_lwz(R3 + regno[k], R3 + regno[k], 0);                 /* high word */
+            } else {
+                ppc_lwz(R3 + (uint32_t)regno[k] + 1u, R3 + regno[k], 0);  /* high word */
+                ppc_lwz(R3 + regno[k], R3 + regno[k], 4);                 /* low word */
+            }
         } else {
             load_wire(core, R3 + regno[k], s_args[k].wire);
         }
@@ -715,11 +727,14 @@ static void emit_core(IPCore *core) {
     }
     for (int k = 0; k < s_saved_count; k++)
         ppc_stw(s_saved_regs[k], R31, -12 - 4 * k);
+    if (core->uses_va_start)
+        for (uint32_t r = 0; r < 8u; r++) ppc_stw(R3 + r, R31, (int32_t)(8u + 4u * r));
     for (int k = 0; k < s_fp_saved; k++)
         fp_stfd(s_fp_saved_regs[k], R31, -(int32_t)(16u + s_gpr_span) - 8 * k);
 
     {
         uint32_t reg = 0, stack_off = 0, fp_reg = 0;
+        uint32_t arg_off = 8u + 32u;   /* stack arguments follow the parameter area */
         for (uint16_t p = 0; p < core->num_params; p++) {
             CType pty = g_cf.param_types[core->param_offset + p];
             if (ty_is_float(pty)) {
@@ -729,8 +744,8 @@ static void emit_core(IPCore *core) {
                     fp_reg++;
                 } else {
                     if (!f32 && (stack_off & 7u)) stack_off = (stack_off + 7u) & ~7u;
-                    if (f32) fp_lfs(F0, R31, (int32_t)(8u + stack_off));
-                    else     fp_lfd(F0, R31, (int32_t)(8u + stack_off));
+                    if (f32) fp_lfs(F0, R31, (int32_t)(arg_off + stack_off));
+                    else     fp_lfd(F0, R31, (int32_t)(arg_off + stack_off));
                     fp_store_local(&core->slots[p], F0, f32);
                     stack_off += f32 ? 4u : 8u;
                 }
@@ -754,13 +769,13 @@ static void emit_core(IPCore *core) {
                     if (stack_off & 4u) stack_off += 4u;
                     int32_t off = g_cf.body_params[core->body_param_offset + p].quad_offset -
                                   (int32_t)s_frame_bytes;
-                    lw_at(R6, (int32_t)(8u + stack_off));   /* high word */
-                    lw_at(R5, (int32_t)(12u + stack_off));  /* low word */
+                    lw_at(R6, (int32_t)(arg_off + stack_off));   /* high word */
+                    lw_at(R5, (int32_t)(arg_off + stack_off) + 4); /* low word */
                     sw_at(R6, off);
                     sw_at(R5, off + 4);
                     stack_off += 8;
                 } else {
-                    lw_at(R5, (int32_t)(8u + stack_off));
+                    lw_at(R5, (int32_t)(arg_off + stack_off));
                     store_local(&core->slots[p], R5);
                     stack_off += 4;
                 }
@@ -1290,6 +1305,12 @@ static void emit_core(IPCore *core) {
             add_imm32(R3, R31, (int32_t)n->imm - (int32_t)s_frame_bytes);
             store_wire(core, i, R3);
             break;
+        case OP_VA_BASE:
+            if (n->aux != VA_STACK)
+                cf_die(0, "PPC32: only the stack va_list area is supported");
+            add_imm32(R3, R31, 8 + (int32_t)n->imm);
+            store_wire(core, i, R3);
+            break;
         case OP_ALLOCA:
             load_wire(core, R3, n->in0);
             ppc_lwz(R3, R3, 4);   /* low word of the 64-bit size */
@@ -1412,7 +1433,8 @@ static void emit_core(IPCore *core) {
                 s_args[s_argc++] = (Ppc32Arg){ n->in0,
                                               (uint8_t)(!fp && n->imm == 8),
                                               (uint8_t)fp,
-                                              (uint8_t)(fp && (n->flags & FLAG_F32)) };
+                                              (uint8_t)(fp && (n->flags & FLAG_F32)),
+                                              (uint8_t)(n->next != 0xFFFFu) };
             break;
         }
         case OP_CORE_CALL:
