@@ -1110,8 +1110,9 @@ static void emit_core(IPCore *core) {
             uint8_t cc = (uint8_t)n->aux;
             fp_ld_wire(core, FA, n->in0, f32);
             fp_ld_wire(core, FB, n->in1, f32);
-            uint32_t sub = (cc == CC_LT || cc == CC_GE) ? 0x0cu
-                         : (cc == CC_LE || cc == CC_GT) ? 0x0du : 0x08u;
+            /* After the optional swap, < and > use sflt and <= / >= use sfle. */
+            uint32_t sub = (cc == CC_LT || cc == CC_GT) ? 0x0cu
+                         : (cc == CC_LE || cc == CC_GE) ? 0x0du : 0x08u;
             bool swap = (cc == CC_GT || cc == CC_GE);
             if (f32) fp3_s(0, swap ? FB : FA, swap ? FA : FB, sub);
             else     fp3_d(0, swap ? FB : FA, swap ? FA : FB, sub + 0x10u);
@@ -1413,8 +1414,24 @@ static void emit_core(IPCore *core) {
             li32(S1, (uint32_t)(int32_t)(int16_t)n->next);
             emit_branch_cc((uint8_t)n->aux, S0, S1, (uint32_t)n->imm);
             break;
-        case OP_BR_FCMP:
-            cf_die(0, "OR1K: floating point is not supported yet");
+        case OP_BR_FCMP: {
+            bool f32 = node_f32(n);
+            uint8_t cc = (uint8_t)n->aux;
+            fp_ld_wire(core, FA, n->in0, f32);
+            fp_ld_wire(core, FB, n->in1, f32);
+            /* After the optional swap, < and > use sflt and <= / >= use sfle. */
+            uint32_t sub = (cc == CC_LT || cc == CC_GT) ? 0x0cu
+                         : (cc == CC_LE || cc == CC_GE) ? 0x0du : 0x08u;
+            bool swap = (cc == CC_GT || cc == CC_GE);
+            if (f32) fp3_s(0, swap ? FB : FA, swap ? FA : FB, sub);
+            else     fp3_d(0, swap ? FB : FA, swap ? FA : FB, sub + 0x10u);
+            add_fixup(OFIX_BRANCH, s_off, (uint32_t)n->imm);
+            /* The compare sets the FP flag when the chosen condition holds;
+             * != is expressed as equality, so it branches on the clear flag. */
+            emit32(enc_j(cc == CC_NE ? 0x03u : 0x04u, 0));  /* l.bnf / l.bf */
+            m_nop();
+            break;
+        }
         case OP_RET:
             if (n->in0 != 0xffffu) {
                 if (n->imm == 8) {

@@ -195,7 +195,9 @@ static void fp_mov(uint32_t fd, uint32_t fs, bool d)  { fp_unary(fd, fs, 6, d); 
 static void fp_abs(uint32_t fd, uint32_t fs, bool d)  { fp_unary(fd, fs, 5, d); }
 static void fp_neg(uint32_t fd, uint32_t fs, bool d)  { fp_unary(fd, fs, 7, d); }
 static void fp_sqrt(uint32_t fd, uint32_t fs, bool d) { fp_unary(fd, fs, 4, d); }
-static void fp_cvt_w(uint32_t fd, uint32_t fs, bool d) { emit32(enc_fp(d ? FMT_D : FMT_S, 0, fs, fd, 36)); }
+/* cvt.w uses the FPU rounding mode; C conversions and trunc.w round toward
+ * zero. */
+static void fp_trunc_w(uint32_t fd, uint32_t fs, bool d) { emit32(enc_fp(d ? FMT_D : FMT_S, 0, fs, fd, 13)); }
 static void fp_floor_w(uint32_t fd, uint32_t fs, bool d) { emit32(enc_fp(d ? FMT_D : FMT_S, 0, fs, fd, 15)); }
 static void fp_cvt_s_w(uint32_t fd, uint32_t fs) { emit32(enc_fp(FMT_W, 0, fs, fd, 32)); }
 static void fp_cvt_d_w(uint32_t fd, uint32_t fs) { emit32(enc_fp(FMT_W, 0, fs, fd, 33)); }
@@ -1193,11 +1195,11 @@ static void emit_core(IPCore *core) {
                 uint32_t at = s_off;
                 fp_bc1(true, 0);                         /* small: skip the adjust */
                 fp_arith(F6, F0, F4, 1, !f32);           /* x - 2^31 */
-                fp_cvt_w(F2, F6, !f32);
+                fp_trunc_w(F2, F6, !f32);
                 fp_mfc1(T0, F2);
                 li32(T1, 0x80000000u);
                 m_addu(T0, T0, T1);
-                fp_cvt_w(F2, F0, !f32);
+                fp_trunc_w(F2, F0, !f32);
                 uint32_t skip = s_off;
                 emit32(enc_i(0x04, ZERO, ZERO, 0)); m_nop();  /* b done */
                 uint32_t small = s_off;
@@ -1205,7 +1207,7 @@ static void emit_core(IPCore *core) {
                 patch_branch(at, small);
                 patch_branch(skip, s_off);
             } else {
-                fp_cvt_w(F2, F0, !f32);
+                fp_trunc_w(F2, F0, !f32);
                 fp_mfc1(T0, F2);
             }
             store_wire(core, i, T0);
