@@ -7,8 +7,10 @@
  * (the saved LR has bit 0 set).  Function and label addresses are tagged with
  * bit 0 so `bx`/`blx` stay in Thumb state.
  *
- * This milestone supports the integer subset (including 64-bit integers).
- * Floating point is rejected in Thumb mode for now.
+ * This milestone supports the full 32-bit subset: integers (including 64-bit),
+ * floating point through the VFP, variadic definitions, and 32-bit atomics.
+ * The VFP instructions share their encoding with A32, so the A32 encoders are
+ * reused; only the halfword order differs (arm32_emit honours Arm32Buf.t32).
  * ============================================================================ */
 #include "cfabric_ir.h"
 #include "arm32_enc.h"
@@ -37,6 +39,8 @@ enum {
 typedef struct {
     uint16_t wire;
     uint8_t  wide;
+    uint8_t  fp;    /* passed in the VFP s0-s15 bank */
+    uint8_t  f32;   /* single precision (one s register) */
 } TArg;
 
 static Arm32Buf  s_b;
@@ -48,6 +52,10 @@ static uint32_t  s_lbl[MAX_LABELS];
 static TArg      s_args[MAX_CALL_ARGS];
 static uint32_t  s_argc;
 static uint32_t  s_frame;
+static int       s_vfp_first;   /* callee-saved d-registers pushed */
+static int       s_vfp_count;
+static bool      s_va_home;     /* this core saved r0-r3 for va_list */
+static uint32_t  s_va_base;     /* saved r0-r3 block, from r4 */
 
 static void t_fix(uint8_t kind, uint32_t off, uint32_t target, uint32_t extra) {
     if (s_fix_cnt >= MAX_FIXUPS) cf_die(0, "ARM32 Thumb fixup table overflow");
@@ -148,6 +156,200 @@ static void t_store_local(const FlopSlot *f, uint8_t rs) {
     else t_store(f->spill_idx, rs);
 }
 
+/* ---- VFP helpers --------------------------------------------------------- */
+
+static void t_alu(uint8_t op, uint8_t rd, uint8_t rn, uint8_t rm);
+static uint32_t t_bcond_placeholder(uint8_t cc);
+static void t_patch_short(uint32_t at, uint32_t target);
+static uint32_t t_b_placeholder(void);
+static void t_patch_bw(uint32_t at, uint32_t target);
+static bool node_f32(const Node *n) { return (n->flags & FLAG_F32) != 0; }
+
+/* VFP scratch registers: d0-d3 for doubles, s0/s2/s4/s6 (d0-d3 low halves)
+ * for singles, so the same d index names both widths.  `r` is an s number for
+ * singles and a d number for doubles.  The VFP encodings are identical in
+ * A32 and T32 state, so the A32 encoders are used verbatim. */
+static void vfp_ld_r(uint8_t r, uint16_t slot, bool f32) {
+    int32_t disp = slot_disp(slot);
+    if (disp >= -1020 && disp <= 1020) {
+        arm32_vldr(&s_b, r, ARM_R4, disp, !f32);
+    } else {
+        t_mov32(ARM_R12, (uint32_t)disp);
+        t_alu(ARM_OP_ADD, ARM_R12, ARM_R4, ARM_R12);
+        arm32_vldr(&s_b, r, ARM_R12, 0, !f32);
+    }
+}
+static void vfp_st_r(uint16_t slot, uint8_t r, bool f32) {
+    int32_t disp = slot_disp(slot);
+    if (disp >= -1020 && disp <= 1020) {
+        arm32_vstr(&s_b, r, ARM_R4, disp, !f32);
+    } else {
+        t_mov32(ARM_R12, (uint32_t)disp);
+        t_alu(ARM_OP_ADD, ARM_R12, ARM_R4, ARM_R12);
+        arm32_vstr(&s_b, r, ARM_R12, 0, !f32);
+    }
+}
+static void vfp_ld_local(uint8_t r, const FlopSlot *f, bool f32) {
+    if (REG_IS_FP(f->phys)) {
+        uint8_t sreg = REG_FP_NUM(f->phys);
+        if (f32) { if (r != sreg) arm32_vmov_f(&s_b, r, sreg, false); }
+        else { uint8_t d = (uint8_t)(sreg >> 1); if (r != d) arm32_vmov_f(&s_b, r, d, true); }
+    } else vfp_ld_r(r, f->spill_idx, f32);
+}
+static void vfp_st_local(const FlopSlot *f, uint8_t r, bool f32) {
+    if (REG_IS_FP(f->phys)) {
+        uint8_t sreg = REG_FP_NUM(f->phys);
+        if (f32) { if (r != sreg) arm32_vmov_f(&s_b, sreg, r, false); }
+        else { uint8_t d = (uint8_t)(sreg >> 1); if (r != d) arm32_vmov_f(&s_b, d, r, true); }
+    } else vfp_st_r(f->spill_idx, r, f32);
+}
+/* Wire-aware VFP access.  An FP wire can live in s16-s31: for a single that
+ * is the s register itself, for a double the even register of the pair. */
+static void vfp_ld_wire(const IPCore *core, uint8_t d, uint16_t id, bool f32) {
+    const Node *w = &g_cf.nodes[id];
+    if (REG_IS_FP(w->reg)) {
+        uint8_t hs = f32 ? REG_FP_NUM(w->reg) : (uint8_t)(REG_FP_NUM(w->reg) >> 1);
+        if (d != hs) arm32_vmov_f(&s_b, d, hs, !f32);
+    } else {
+        vfp_ld_r(d, expr_slot(core, id), f32);
+    }
+}
+static void vfp_st_wire(const IPCore *core, uint16_t id, uint8_t d, bool f32) {
+    const Node *w = &g_cf.nodes[id];
+    if (REG_IS_FP(w->reg)) {
+        uint8_t hs = f32 ? REG_FP_NUM(w->reg) : (uint8_t)(REG_FP_NUM(w->reg) >> 1);
+        if (d != hs) arm32_vmov_f(&s_b, hs, d, !f32);
+    } else {
+        vfp_st_r(expr_slot(core, id), d, f32);
+    }
+}
+static void vfp_ld_r_wire(const IPCore *core, uint8_t r, uint16_t id, bool f32) {
+    const Node *w = &g_cf.nodes[id];
+    if (REG_IS_FP(w->reg)) {
+        uint8_t hs = f32 ? REG_FP_NUM(w->reg) : (uint8_t)(REG_FP_NUM(w->reg) >> 1);
+        if (r != hs) arm32_vmov_f(&s_b, r, hs, !f32);
+    } else {
+        vfp_ld_r(r, expr_slot(core, id), f32);
+    }
+}
+
+static uint8_t map_fcc(uint8_t cc) {
+    switch (cc) {
+        case CC_EQ: return ARM_CC_EQ;
+        case CC_NE: return ARM_CC_NE;
+        case CC_LT: return ARM_CC_MI;
+        case CC_LE: return ARM_CC_LS;
+        case CC_GT: return ARM_CC_GT;
+        case CC_GE: return ARM_CC_GE;
+        default:    return ARM_CC_EQ;
+    }
+}
+
+/* ---- atomics (ARMv7 exclusive monitor) ------------------------------------ */
+
+static void t_dmb(void) { arm32_emit16(&s_b, 0xF3BFu); arm32_emit16(&s_b, 0x8F5Bu); }
+static void t_ldrex(uint8_t rt, uint8_t rn, uint32_t width) {
+    arm32_emit16(&s_b, (uint16_t)((width == 4u ? 0xE850u : 0xE8D0u) | (rn & 0xFu)));
+    arm32_emit16(&s_b, (uint16_t)(((uint32_t)rt << 12) |
+                                 (width == 1u ? 0xF4Fu : width == 2u ? 0xF5Fu : 0xF00u)));
+}
+static void t_strex(uint8_t rd, uint8_t rt, uint8_t rn, uint32_t width) {
+    arm32_emit16(&s_b, (uint16_t)((width == 4u ? 0xE840u : 0xE8C0u) | (rn & 0xFu)));
+    if (width == 4u)
+        arm32_emit16(&s_b, (uint16_t)(((uint32_t)rt << 12) | ((uint32_t)rd << 8)));
+    else
+        /* STREXB/STREXH put the status register in the low nibble. */
+        arm32_emit16(&s_b, (uint16_t)(((uint32_t)rt << 12) | 0xF00u |
+                                     (width == 1u ? 0x40u : 0x50u) | (rd & 0xFu)));
+}
+
+/* One atomic operation using the ARMv7 exclusive monitor.  in0 = address;
+ * LD/ST/ADD/RMW use in0/in1, CAS uses in0 = address, in1 = expected-value
+ * pointer, in2 = desired.  imm = memory order plus the RMW operation. */
+static void thumb_atomic(const IPCore *core, const Node *n) {
+    uint16_t nid = (uint16_t)(n - g_cf.nodes);
+    uint32_t width = cf_mem_width(MEM_AUX_KIND(n->aux));
+    if (width != 1u && width != 2u && width != 4u)
+        cf_die(0, "ARM32 Thumb: only 1-, 2- and 4-byte atomic objects are supported");
+    int order = n->imm & ((1u << ATOMIC_ORDER_BITS) - 1u);
+    bool acquire = order != ATOMIC_RELAXED && order != ATOMIC_RELEASE;
+    bool release = order >= ATOMIC_RELEASE;
+    t_load_wire(core, ARM_R0, n->in0);
+
+    if (n->op == OP_ATOMIC_LD) {
+        if (width == 1u) thumb_ldrb_w(&s_b, ARM_R1, ARM_R0, 0);
+        else if (width == 2u) thumb_ldrh_w(&s_b, ARM_R1, ARM_R0, 0);
+        else thumb_ldr_w_signed(&s_b, ARM_R1, ARM_R0, 0);
+        if (acquire) t_dmb();
+        t_store_wire(core, nid, ARM_R1);
+        return;
+    }
+    if (n->op == OP_ATOMIC_ST) {
+        t_load_wire(core, ARM_R1, n->in1);
+        if (release) t_dmb();
+        if (width == 1u) thumb_strb_w(&s_b, ARM_R1, ARM_R0, 0);
+        else if (width == 2u) thumb_strh_w(&s_b, ARM_R1, ARM_R0, 0);
+        else thumb_str_w_signed(&s_b, ARM_R1, ARM_R0, 0);
+        return;
+    }
+    if (n->op == OP_ATOMIC_CAS) {
+        t_load_wire(core, ARM_R1, n->in1);   /* expected pointer */
+        t_load_wire(core, ARM_R2, n->in2);   /* desired */
+        if (width == 1u) thumb_ldrb_w(&s_b, ARM_R3, ARM_R1, 0);
+        else if (width == 2u) thumb_ldrh_w(&s_b, ARM_R3, ARM_R1, 0);
+        else thumb_ldr_w_signed(&s_b, ARM_R3, ARM_R1, 0);
+        uint32_t retry = s_b.off;
+        t_ldrex(ARM_R12, ARM_R0, width);
+        /* r12 is a high register: the 16-bit CMP only reaches r0-r7. */
+        t_alu(ARM_OP_CMP, 0, ARM_R12, ARM_R3);
+        uint32_t fail = t_bcond_placeholder(ARM_CC_NE);
+        t_strex(ARM_R1, ARM_R2, ARM_R0, width);
+        thumb_cmp_imm(&s_b, ARM_R1, 0);
+        uint32_t again = t_bcond_placeholder(ARM_CC_NE);
+        t_patch_short(again, retry);
+        arm32_emit16(&s_b, 0x2001u); /* movs r0, #1 */
+        uint32_t done = t_b_placeholder();
+        t_patch_short(fail, s_b.off);
+        t_strex(ARM_R1, ARM_R12, ARM_R0, width);  /* clear reservation */
+        t_load_wire(core, ARM_R1, n->in1);
+        if (width == 1u) thumb_strb_w(&s_b, ARM_R12, ARM_R1, 0);
+        else if (width == 2u) thumb_strh_w(&s_b, ARM_R12, ARM_R1, 0);
+        else thumb_str_w_signed(&s_b, ARM_R12, ARM_R1, 0);
+        arm32_emit16(&s_b, 0x2000u); /* movs r0, #0 */
+        t_patch_bw(done, s_b.off);
+        t_store_wire(core, nid, ARM_R0);
+        return;
+    }
+
+    /* ADD / RMW: retry loop returning the old value. */
+    t_load_wire(core, ARM_R1, n->in1);
+    unsigned rmw = (unsigned)n->imm >> ATOMIC_ORDER_BITS;
+    uint32_t retry = s_b.off;
+    t_ldrex(ARM_R12, ARM_R0, width);
+    switch (rmw) {
+    case ATOMIC_RMW_ADD: case ATOMIC_RMW_C11_ADD:
+        t_alu(ARM_OP_ADD, ARM_R3, ARM_R12, ARM_R1); break;
+    case ATOMIC_RMW_SUB: case ATOMIC_RMW_C11_SUB:
+        t_alu(ARM_OP_SUB, ARM_R3, ARM_R12, ARM_R1); break;
+    case ATOMIC_RMW_AND:
+        t_alu(ARM_OP_AND, ARM_R3, ARM_R12, ARM_R1); break;
+    case ATOMIC_RMW_OR:
+        t_alu(ARM_OP_ORR, ARM_R3, ARM_R12, ARM_R1); break;
+    case ATOMIC_RMW_XOR:
+        t_alu(ARM_OP_EOR, ARM_R3, ARM_R12, ARM_R1); break;
+    case ATOMIC_RMW_EXCHANGE:
+        thumb_mov(&s_b, ARM_R3, ARM_R1); break;
+    default:
+        cf_die(0, "ARM32 Thumb: unsupported atomic RMW operation %u", rmw);
+    }
+    t_strex(ARM_R2, ARM_R3, ARM_R0, width);
+    thumb_cmp_imm(&s_b, ARM_R2, 0);
+    uint32_t again = t_bcond_placeholder(ARM_CC_NE);
+    t_patch_short(again, retry);
+    if (order == ATOMIC_SEQ_CST) t_dmb();
+    t_store_wire(core, nid, ARM_R12);
+}
+
 static void t_alu(uint8_t op, uint8_t rd, uint8_t rn, uint8_t rm) {
     if (rd == rn && rd < 8 && rm < 8) {
         switch (op) {
@@ -190,6 +392,18 @@ static void t_patch_short(uint32_t at, uint32_t target) {
     memcpy(s_b.buf + at, &hw, 2);
 }
 
+/* Unconditional wide branch with a patchable displacement. */
+static uint32_t t_b_placeholder(void) {
+    uint32_t at = s_b.off;
+    thumb_b_w(&s_b, 0);
+    return at;
+}
+
+static void t_patch_bw(uint32_t at, uint32_t target) {
+    Arm32Buf one = { s_b.buf, at, s_b.cap, false, s_b.t32 };
+    thumb_b_w(&one, (int32_t)(target - (at + 4u)));
+}
+
 /* Materialise a code-relative address into r0, position independently:
  *   a+0:  adr r1, lit          (lit = a+12)
  *   a+4:  ldr r0, [r1]
@@ -224,20 +438,46 @@ static void t_mem_addr(const IPCore *core, const Node *n) {
 
 static void t_epilogue(void) {
     thumb_mov(&s_b, ARM_SP, ARM_R4);
-    thumb_pop(&s_b, (s_push_mask & ~(1u << ARM_LR)) | (1u << ARM_PC));
+    if (s_vfp_count) arm32_vpop(&s_b, (uint8_t)s_vfp_first, (uint8_t)s_vfp_count);
+    /* A variadic core pushed r0-r3 below the callee-saved registers: pop into
+     * lr, drop the save block and return through bx.  The 16-bit POP cannot
+     * encode lr, so the wide form is used there. */
+    uint32_t pop_mask = (s_push_mask & ~(1u << ARM_LR)) | (1u << (s_va_home ? ARM_LR : ARM_PC));
+    if (s_va_home) thumb_pop_w(&s_b, pop_mask);
+    else           thumb_pop(&s_b, pop_mask);
+    if (s_va_home) {
+        t_add_imm(ARM_SP, ARM_SP, 16);
+        thumb_bx(&s_b, ARM_LR);
+    }
 }
 
 static uint32_t t_flush_args(const IPCore *core) {
     uint32_t argc = s_argc;
-    uint8_t to_stack[MAX_CALL_ARGS], regno[MAX_CALL_ARGS];
+    uint8_t to_stack[MAX_CALL_ARGS], to_fp[MAX_CALL_ARGS];
+    uint8_t regno[MAX_CALL_ARGS];
     uint32_t stkoff[MAX_CALL_ARGS];
-    uint32_t reg = 0, stack_off = 0;
+    uint32_t reg = 0, stack_off = 0, fp_sreg = 0;
 
+    /* Floating-point arguments use the independent s0-s15 VFP bank; core
+     * arguments fill r0-r3 and then the stack, in order. */
     for (uint32_t k = 0; k < argc; k++) {
+        to_stack[k] = 0;
+        to_fp[k] = 0;
+        regno[k] = 0;
+        stkoff[k] = 0;
+        if (s_args[k].fp) {
+            uint32_t need = s_args[k].f32 ? 1u : 2u;
+            if (!s_args[k].f32 && (fp_sreg & 1u)) fp_sreg++;
+            if (fp_sreg + need > 16u)
+                cf_die(0, "ARM32 Thumb: floating-point arguments beyond s0-s15 are not supported yet");
+            to_fp[k] = 1;
+            regno[k] = (uint8_t)fp_sreg;
+            fp_sreg += need;
+            continue;
+        }
         uint32_t need = s_args[k].wide ? 2u : 1u;
         if (s_args[k].wide && (reg & 1u)) reg++;
         if (reg + need <= 4u) {
-            to_stack[k] = 0;
             regno[k] = (uint8_t)reg;
             reg += need;
         } else {
@@ -263,13 +503,16 @@ static uint32_t t_flush_args(const IPCore *core) {
         }
     }
     for (uint32_t k = 0; k < argc; k++) {
-        if (to_stack[k]) continue;
-        if (s_args[k].wide) {
-            t_load_wire(core, regno[k], s_args[k].wire);
-            thumb_ldr_w_signed(&s_b, (uint8_t)(regno[k] + 1u), regno[k], 4);
-            thumb_ldr_w_signed(&s_b, regno[k], regno[k], 0);
-        } else {
-            t_load_wire(core, regno[k], s_args[k].wire);
+        if (to_fp[k]) {
+            vfp_ld_r_wire(core, regno[k], s_args[k].wire, s_args[k].f32 != 0);
+        } else if (!to_stack[k]) {
+            if (s_args[k].wide) {
+                t_load_wire(core, regno[k], s_args[k].wire);
+                thumb_ldr_w_signed(&s_b, (uint8_t)(regno[k] + 1u), regno[k], 4);
+                thumb_ldr_w_signed(&s_b, regno[k], regno[k], 0);
+            } else {
+                t_load_wire(core, regno[k], s_args[k].wire);
+            }
         }
     }
     s_argc = 0;
@@ -277,6 +520,10 @@ static uint32_t t_flush_args(const IPCore *core) {
 }
 
 static void t_store_call_result(const IPCore *core, const Node *n, uint16_t nid) {
+    if (n->flags & FLAG_FLOAT) {
+        vfp_st_wire(core, nid, 0, node_f32(n));
+        return;
+    }
     if (n->in2 != 0xffffu && n->in2 != WIRE_NONE) {
         t_load_wire(core, ARM_R2, n->in2);
         thumb_str_w_signed(&s_b, ARM_R0, ARM_R2, 0);
@@ -292,6 +539,8 @@ static void t_store_call_result(const IPCore *core, const Node *n, uint16_t nid)
 static void emit_core(IPCore *core) {
     core->jit_offset = s_b.off;
     s_argc = 0;
+    s_va_home = core->uses_va_start != 0;
+    s_va_base = 0;
     uint32_t core_fix_start = s_fix_cnt;
     memset(s_lbl, 0, sizeof(s_lbl));
 
@@ -313,17 +562,75 @@ static void emit_core(IPCore *core) {
     s_push_mask = (1u << ARM_R4) | (1u << ARM_LR);
     for (uint32_t r = 5; r <= 7; r++)
         if (core->used_callee_mask & (1u << r)) s_push_mask |= (1u << r);
-    s_arg_base = 4u * (uint32_t)__builtin_popcount(s_push_mask);
+    uint32_t push_words = (uint32_t)__builtin_popcount(s_push_mask);
+    int d_first = 99, d_last = -1;
+    for (uint32_t r = 16; r < 32; r++)
+        if (core->used_callee_fp_mask & (1u << r)) {
+            if ((int)(r / 2u) < d_first) d_first = (int)(r / 2u);
+            if ((int)(r / 2u) > d_last)  d_last  = (int)(r / 2u);
+        }
+    s_vfp_first = d_first == 99 ? 0 : d_first;
+    s_vfp_count = d_last >= d_first ? d_last - d_first + 1 : 0;
+    s_arg_base = 4u * push_words + 8u * (uint32_t)s_vfp_count;
+    /* The 16-bit PUSH cannot save r12, so pad the frame instead to keep sp
+     * 8-byte aligned at calls when the saved words are odd in number. */
+    uint32_t frame_pad = ((push_words + 2u * (uint32_t)s_vfp_count) & 1u) ? 4u : 0u;
+    /* Variadic: save r0-r3 contiguously with the caller's stack arguments,
+     * which is exactly the area AAPCS32 va_list walks. */
+    if (s_va_home) {
+        s_va_base = s_arg_base;
+        s_arg_base += 16u;
+        thumb_push(&s_b, 0xFu);
+    }
     thumb_push(&s_b, s_push_mask);
+    if (s_vfp_count) arm32_vpush(&s_b, (uint8_t)s_vfp_first, (uint8_t)s_vfp_count);
     thumb_mov(&s_b, ARM_R4, ARM_SP);
-    t_add_imm(ARM_SP, ARM_SP, -(int32_t)s_frame);
+    t_add_imm(ARM_SP, ARM_SP, -(int32_t)(s_frame + frame_pad));
 
     {
-        uint32_t reg = 0, stack_off = 0;
+        uint32_t reg = 0, stack_off = 0, fp_sreg = 0;
         for (uint16_t p = 0; p < core->num_params; p++) {
             CType pty = g_cf.param_types[core->param_offset + p];
-            if (ty_is_float(pty))
-                cf_die(0, "ARM32 Thumb: floating-point parameters are not supported yet");
+            if (ty_is_float(pty) && core->is_variadic) {
+                /* AAPCS32 variadic: every argument arrives in the core bank,
+                 * so a double is an even-aligned register pair or an 8-byte
+                 * stack slot and a float one word. */
+                bool f32 = ty_is_f32(pty);
+                uint32_t need = f32 ? 1u : 2u;
+                if (need == 2u && (reg & 1u)) reg++;
+                if (reg + need <= 4u) {
+                    if (f32) arm32_vmov_core_to_fp(&s_b, 0, (uint8_t)reg, false);
+                    else     arm32_vmov_core_to_d(&s_b, 0, (uint8_t)reg, (uint8_t)(reg + 1u));
+                    reg += need;
+                } else {
+                    reg = 4;
+                    if (need == 2u && (stack_off & 4u)) stack_off += 4u;
+                    t_add_imm(ARM_R0, ARM_R4, (int32_t)(s_arg_base + stack_off));
+                    thumb_ldr_w_signed(&s_b, ARM_R0, ARM_R0, 0);
+                    if (f32) {
+                        arm32_vmov_core_to_fp(&s_b, 0, ARM_R0, false);
+                    } else {
+                        t_add_imm(ARM_R1, ARM_R4, (int32_t)(s_arg_base + 4u + stack_off));
+                        thumb_ldr_w_signed(&s_b, ARM_R1, ARM_R1, 0);
+                        arm32_vmov_core_to_d(&s_b, 0, ARM_R0, ARM_R1);
+                    }
+                    stack_off += need * 4u;
+                }
+                vfp_st_local(&core->slots[p], 0, f32);
+                continue;
+            }
+            if (ty_is_float(pty)) {
+                /* AAPCS32: floating-point parameters use the independent
+                 * s0-s15 VFP bank; a double needs an even-aligned pair. */
+                bool f32 = ty_is_f32(pty);
+                uint32_t need = f32 ? 1u : 2u;
+                if (!f32 && (fp_sreg & 1u)) fp_sreg++;
+                if (fp_sreg + need > 16u)
+                    cf_die(0, "ARM32 Thumb: floating-point parameters beyond s0-s15 are not supported yet");
+                vfp_st_local(&core->slots[p], (uint8_t)fp_sreg, f32);
+                fp_sreg += need;
+                continue;
+            }
             bool wide = ty_is_wide_int(pty);
             uint32_t need = wide ? 2u : 1u;
             if (wide && (reg & 1u)) reg++;
@@ -372,30 +679,53 @@ static void emit_core(IPCore *core) {
             if (n->imm < MAX_LABELS) s_lbl[n->imm] = s_b.off;
             break;
         case OP_CONST:
-            if (n->flags & FLAG_FLOAT)
-                cf_die(0, "ARM32 Thumb: floating point is not supported yet");
-            t_mov32(ARM_R0, (uint32_t)g_cf.consts[n->imm]);
-            t_store_wire(core, i, ARM_R0);
+            if (n->flags & FLAG_FLOAT) {
+                uint64_t bits = (uint64_t)g_cf.consts[n->imm];
+                bool f32 = node_f32(n);
+                t_mov32(ARM_R0, (uint32_t)bits);
+                if (f32) {
+                    arm32_vmov_core_to_fp(&s_b, 0, ARM_R0, false);
+                } else {
+                    t_mov32(ARM_R1, (uint32_t)(bits >> 32));
+                    arm32_vmov_core_to_d(&s_b, 0, ARM_R0, ARM_R1);
+                }
+                vfp_st_wire(core, i, 0, f32);
+            } else {
+                t_mov32(ARM_R0, (uint32_t)g_cf.consts[n->imm]);
+                t_store_wire(core, i, ARM_R0);
+            }
             break;
         case OP_FFLOP_RD:
-            if (n->flags & FLAG_FLOAT)
-                cf_die(0, "ARM32 Thumb: floating point is not supported yet");
-            t_load_local(ARM_R0, &core->slots[n->imm]);
-            t_store_wire(core, i, ARM_R0);
+            if (n->flags & FLAG_FLOAT) {
+                bool f32 = node_f32(n);
+                vfp_ld_local(0, &core->slots[n->imm], f32);
+                vfp_st_wire(core, i, 0, f32);
+            } else {
+                t_load_local(ARM_R0, &core->slots[n->imm]);
+                t_store_wire(core, i, ARM_R0);
+            }
             break;
         case OP_FFLOP_WR:
-            if (n->flags & FLAG_FLOAT)
-                cf_die(0, "ARM32 Thumb: floating point is not supported yet");
-            t_load_wire(core, ARM_R0, n->in0);
-            t_store_local(&core->slots[n->imm], ARM_R0);
+            if (n->flags & FLAG_FLOAT) {
+                bool f32 = node_f32(n);
+                vfp_ld_wire(core, 0, n->in0, f32);
+                vfp_st_local(&core->slots[n->imm], 0, f32);
+            } else {
+                t_load_wire(core, ARM_R0, n->in0);
+                t_store_local(&core->slots[n->imm], ARM_R0);
+            }
             break;
         case OP_COPY:
         case OP_SXTW:
         case OP_UXTW:
-            if (n->flags & FLAG_FLOAT)
-                cf_die(0, "ARM32 Thumb: floating point is not supported yet");
-            t_load_wire(core, ARM_R0, n->in0);
-            t_store_wire(core, i, ARM_R0);
+            if ((n->flags & FLAG_FLOAT) && n->op == OP_COPY) {
+                bool f32 = node_f32(n);
+                vfp_ld_wire(core, 0, n->in0, f32);
+                vfp_st_wire(core, i, 0, f32);
+            } else {
+                t_load_wire(core, ARM_R0, n->in0);
+                t_store_wire(core, i, ARM_R0);
+            }
             break;
         case OP_SXTB:
             t_load_wire(core, ARM_R0, n->in0);
@@ -536,6 +866,134 @@ static void emit_core(IPCore *core) {
             t_alu(ARM_OP_SUB, ARM_R0, ARM_R2, ARM_R0);
             t_store_wire(core, i, ARM_R0);
             break;
+        case OP_FADD:
+        case OP_FSUB:
+        case OP_FMUL:
+        case OP_FDIV: {
+            bool f32 = node_f32(n);
+            uint8_t opc = n->op == OP_FMUL ? 2u : (n->op == OP_FDIV ? 8u : 3u);
+            vfp_ld_wire(core, 0, n->in0, f32);
+            vfp_ld_wire(core, 1, n->in1, f32);
+            arm32_vfp_arith(&s_b, opc, 0, 0, 1, !f32, n->op == OP_FSUB);
+            vfp_st_wire(core, i, 0, f32);
+            break;
+        }
+        case OP_FNEG:
+            vfp_ld_wire(core, 0, n->in0, node_f32(n));
+            arm32_vneg(&s_b, 0, 0, !node_f32(n));
+            vfp_st_wire(core, i, 0, node_f32(n));
+            break;
+        case OP_FABS:
+            vfp_ld_wire(core, 0, n->in0, node_f32(n));
+            arm32_vabs(&s_b, 0, 0, !node_f32(n));
+            vfp_st_wire(core, i, 0, node_f32(n));
+            break;
+        case OP_FSQRT:
+            vfp_ld_wire(core, 0, n->in0, node_f32(n));
+            arm32_vsqrt(&s_b, 0, 0, !node_f32(n));
+            vfp_st_wire(core, i, 0, node_f32(n));
+            break;
+        case OP_FFLOOR: {
+            bool f32 = node_f32(n);
+            vfp_ld_wire(core, 0, n->in0, f32);
+            arm32_vcvt_fp_int(&s_b, 0, 0, !f32, true, true);   /* s0 = (int)x  */
+            arm32_vcvt_fp_int(&s_b, 1, 0, !f32, true, false);  /* d1 = (float)s0 */
+            arm32_vcmp(&s_b, 1, 0, !f32);
+            arm32_vmrs_apsr(&s_b);
+            uint32_t skip = t_bcond_placeholder(ARM_CC_LE);
+            if (f32) {
+                t_mov32(ARM_R0, 0x3F800000u);
+                arm32_vmov_core_to_fp(&s_b, 4, ARM_R0, false);       /* s4 = 1.0f */
+                arm32_vfp_arith(&s_b, 3, 1, 1, 4, false, true);      /* d1 -= d2 */
+            } else {
+                t_mov32(ARM_R0, 0);
+                t_mov32(ARM_R1, 0x3FF00000u);
+                arm32_vmov_core_to_d(&s_b, 2, ARM_R0, ARM_R1);       /* d2 = 1.0 */
+                arm32_vfp_arith(&s_b, 3, 1, 1, 2, true, true);
+            }
+            t_patch_short(skip, s_b.off);
+            vfp_st_wire(core, i, 1, f32);
+            break;
+        }
+        case OP_FMIN:
+        case OP_FMAX: {
+            bool f32 = node_f32(n);
+            vfp_ld_wire(core, 0, n->in0, f32);
+            vfp_ld_wire(core, 1, n->in1, f32);
+            arm32_vcmp(&s_b, 0, 1, !f32);
+            arm32_vmrs_apsr(&s_b);
+            uint32_t at = t_bcond_placeholder(n->op == OP_FMIN ? ARM_CC_GE : ARM_CC_LE);
+            vfp_st_wire(core, i, 0, f32);
+            uint32_t at2 = t_b_placeholder();
+            t_patch_short(at, s_b.off);
+            vfp_st_wire(core, i, 1, f32);
+            t_patch_bw(at2, s_b.off);
+            break;
+        }
+        case OP_DSP_FMADD:
+        case OP_DSP_FMSUB: {
+            bool f32 = node_f32(n);
+            vfp_ld_wire(core, 0, n->in2, f32);
+            vfp_ld_wire(core, 1, n->in0, f32);
+            vfp_ld_wire(core, 2, n->in1, f32);
+            arm32_vfp_arith(&s_b, 2, 1, 1, 2, !f32, false);          /* d1 = a*b */
+            arm32_vfp_arith(&s_b, 3, 0, 0, 1, !f32, n->op == OP_DSP_FMSUB);
+            vfp_st_wire(core, i, 0, f32);
+            break;
+        }
+        case OP_FCMP: {
+            bool f32 = node_f32(n);
+            vfp_ld_wire(core, 0, n->in0, f32);
+            vfp_ld_wire(core, 1, n->in1, f32);
+            arm32_vcmp(&s_b, 0, 1, !f32);
+            arm32_vmrs_apsr(&s_b);
+            /* 32-bit MOV keeps the comparison flags; the 16-bit MOVS would
+             * overwrite them before the IT block tests the condition. */
+            arm32_emit16(&s_b, 0xF04Fu);
+            arm32_emit16(&s_b, 0x0000u); /* mov.w r0, #0 */
+            thumb_it(&s_b, map_fcc(n->aux), 8);
+            arm32_emit16(&s_b, 0x2001u); /* movs r0, #1 */
+            t_store_wire(core, i, ARM_R0);
+            break;
+        }
+        case OP_BR_FCMP: {
+            bool f32 = node_f32(n);
+            vfp_ld_wire(core, 0, n->in0, f32);
+            vfp_ld_wire(core, 1, n->in1, f32);
+            arm32_vcmp(&s_b, 0, 1, !f32);
+            arm32_vmrs_apsr(&s_b);
+            t_fix(TFIX_BCOND, s_b.off, (uint32_t)n->imm, map_fcc(n->aux));
+            thumb_bcond_w(&s_b, map_fcc(n->aux), 0);
+            break;
+        }
+        case OP_ITOF:
+        case OP_UTOF: {
+            bool f32 = node_f32(n);
+            t_load_wire(core, ARM_R0, n->in0);
+            arm32_vmov_core_to_fp(&s_b, 0, ARM_R0, false);
+            arm32_vcvt_fp_int(&s_b, 0, 0, !f32, n->op == OP_ITOF, false);
+            vfp_st_wire(core, i, 0, f32);
+            break;
+        }
+        case OP_FTOI:
+        case OP_FTOU: {
+            bool f32 = node_f32(n);
+            vfp_ld_wire(core, 0, n->in0, f32);
+            arm32_vcvt_fp_int(&s_b, 0, 0, !f32, n->op == OP_FTOI, true);
+            arm32_vmov_fp_to_core(&s_b, ARM_R0, 0, false);
+            t_store_wire(core, i, ARM_R0);
+            break;
+        }
+        case OP_F32_TO_F64:
+            vfp_ld_wire(core, 0, n->in0, true);
+            arm32_vcvt_f64_f32(&s_b, 0, 0);
+            vfp_st_wire(core, i, 0, false);
+            break;
+        case OP_F64_TO_F32:
+            vfp_ld_wire(core, 0, n->in0, false);
+            arm32_vcvt_f32_f64(&s_b, 0, 0);
+            vfp_st_wire(core, i, 0, true);
+            break;
         case OP_SMULH:
             t_load_wire(core, ARM_R0, n->in0);
             t_load_wire(core, ARM_R1, n->in1);
@@ -597,6 +1055,20 @@ static void emit_core(IPCore *core) {
             t_store_wire(core, i, ARM_R0);
             break;
         case OP_MUX:
+            if (n->flags & FLAG_FLOAT) {
+                bool f32 = node_f32(n);
+                t_load_wire(core, ARM_R2, n->in2);
+                thumb_cmp_imm(&s_b, ARM_R2, 0);
+                vfp_ld_wire(core, 0, n->in1, f32);
+                vfp_ld_wire(core, 1, n->in0, f32);
+                uint32_t at = t_bcond_placeholder(ARM_CC_EQ);
+                vfp_st_wire(core, i, 1, f32);
+                uint32_t at2 = t_b_placeholder();
+                t_patch_short(at, s_b.off);
+                vfp_st_wire(core, i, 0, f32);
+                t_patch_bw(at2, s_b.off);
+                break;
+            }
             t_load_wire(core, ARM_R2, n->in2);
             t_load_wire(core, ARM_R0, n->in1);
             t_load_wire(core, ARM_R1, n->in0);
@@ -634,6 +1106,14 @@ static void emit_core(IPCore *core) {
             t_add_imm(ARM_R0, ARM_R4, (int32_t)n->imm - (int32_t)s_frame);
             t_store_wire(core, i, ARM_R0);
             break;
+        case OP_VA_BASE:
+            /* The saved r0-r3 block sits contiguously with the caller's
+             * stack arguments, so one base covers both. */
+            if (n->aux != VA_STACK)
+                cf_die(0, "ARM32 Thumb: only the stack va_list area is supported");
+            t_add_imm(ARM_R0, ARM_R4, (int32_t)(s_va_base + (uint32_t)n->imm));
+            t_store_wire(core, i, ARM_R0);
+            break;
         case OP_STR_ADDR:
             t_pc_addr(TFIX_ADDR_STR, (uint32_t)n->imm);
             t_store_wire(core, i, ARM_R0);
@@ -652,6 +1132,16 @@ static void emit_core(IPCore *core) {
         case OP_MEM_LD: {
             uint8_t mk = (uint8_t)(n->aux & 0x0Fu);
             t_mem_addr(core, n);
+            if (mk == MEM_F32) {
+                arm32_vldr(&s_b, 0, ARM_R0, 0, false);
+                vfp_st_wire(core, i, 0, true);
+                break;
+            }
+            if (mk == MEM_F64) {
+                arm32_vldr(&s_b, 0, ARM_R0, 0, true);
+                vfp_st_wire(core, i, 0, false);
+                break;
+            }
             switch (mk) {
             case MEM_I8:  thumb_ldrsb_w(&s_b, ARM_R0, ARM_R0, 0); break;
             case MEM_U8:  thumb_ldrb_w(&s_b, ARM_R0, ARM_R0, 0); break;
@@ -659,7 +1149,19 @@ static void emit_core(IPCore *core) {
             case MEM_U16: thumb_ldrh_w(&s_b, ARM_R0, ARM_R0, 0); break;
             case MEM_I32:
             case MEM_U32: thumb_ldr_w_signed(&s_b, ARM_R0, ARM_R0, 0); break;
-            default: cf_die(0, "ARM32 Thumb: 64-bit/floating memory loads are not supported yet");
+            case MEM_I64: {
+                /* Materialise the loaded 8-byte object in the destination
+                 * slot and return its address as the wide-int handle. */
+                uint16_t dslot = expr_slot(core, i);
+                thumb_ldr_w_signed(&s_b, ARM_R1, ARM_R0, 0);
+                thumb_ldr_w_signed(&s_b, ARM_R2, ARM_R0, 4);
+                t_add_imm(ARM_R3, ARM_R4, slot_disp(dslot));
+                thumb_str_w_signed(&s_b, ARM_R1, ARM_R3, 0);
+                thumb_str_w_signed(&s_b, ARM_R2, ARM_R3, 4);
+                t_add_imm(ARM_R0, ARM_R4, slot_disp(dslot));
+                break;
+            }
+            default: cf_die(0, "ARM32 Thumb: unsupported memory load kind %u", mk);
             }
             t_store_wire(core, i, ARM_R0);
             break;
@@ -667,12 +1169,39 @@ static void emit_core(IPCore *core) {
         case OP_MEM_ST: {
             uint8_t mk = (uint8_t)(n->aux & 0x0Fu);
             t_mem_addr(core, n);
+            if (mk == MEM_F32) {
+                vfp_ld_wire(core, 0, n->in2, true);
+                arm32_vstr(&s_b, 0, ARM_R0, 0, false);
+                break;
+            }
+            if (mk == MEM_F64) {
+                vfp_ld_wire(core, 0, n->in2, false);
+                arm32_vstr(&s_b, 0, ARM_R0, 0, true);
+                break;
+            }
             t_load_wire(core, ARM_R1, n->in2);
             switch (mk) {
             case MEM_I8: case MEM_U8:  thumb_strb_w(&s_b, ARM_R1, ARM_R0, 0); break;
             case MEM_I16: case MEM_U16: thumb_strh_w(&s_b, ARM_R1, ARM_R0, 0); break;
             case MEM_I32: case MEM_U32: thumb_str_w_signed(&s_b, ARM_R1, ARM_R0, 0); break;
-            default: cf_die(0, "ARM32 Thumb: 64-bit/floating memory stores are not supported yet");
+            case MEM_I64: {
+                /* A constant is still a single 64-bit pool value; anything
+                 * else is a handle on an 8-byte object. */
+                const Node *vn = &g_cf.nodes[n->in2];
+                if (vn->op == OP_CONST) {
+                    uint64_t bits = (uint64_t)g_cf.consts[vn->imm];
+                    uint32_t lo = (uint32_t)bits, hi = (uint32_t)(bits >> 32);
+                    t_mov32(ARM_R2, cf_target_big_endian() ? hi : lo);
+                    t_mov32(ARM_R3, cf_target_big_endian() ? lo : hi);
+                } else {
+                    thumb_ldr_w_signed(&s_b, ARM_R2, ARM_R1, 0);
+                    thumb_ldr_w_signed(&s_b, ARM_R3, ARM_R1, 4);
+                }
+                thumb_str_w_signed(&s_b, ARM_R2, ARM_R0, 0);
+                thumb_str_w_signed(&s_b, ARM_R3, ARM_R0, 4);
+                break;
+            }
+            default: cf_die(0, "ARM32 Thumb: unsupported memory store kind %u", mk);
             }
             break;
         }
@@ -722,10 +1251,12 @@ static void emit_core(IPCore *core) {
             else thumb_str_w_signed(&s_b, ARM_R1, ARM_R0, 0);
             break;
         case OP_ARG:
-            if (n->flags & FLAG_FLOAT)
-                cf_die(0, "ARM32 Thumb: floating-point arguments are not supported yet");
+            if ((n->flags & FLAG_FLOAT) && n->next != 0xFFFFu)
+                cf_die(0, "ARM32 Thumb: variadic floating-point arguments are not supported yet");
             if (s_argc < MAX_CALL_ARGS)
-                s_args[s_argc++] = (TArg){ n->in0, (uint8_t)(n->imm == 8) };
+                s_args[s_argc++] = (TArg){ n->in0, (uint8_t)(n->imm == 8),
+                                           (uint8_t)((n->flags & FLAG_FLOAT) != 0),
+                                           (uint8_t)((n->flags & FLAG_F32) != 0) };
             break;
         case OP_CORE_CALL:
         case OP_CORE_TAIL: {
@@ -766,6 +1297,13 @@ static void emit_core(IPCore *core) {
             t_store_wire(core, i, ARM_R0);
             break;
         }
+        case OP_ATOMIC_FENCE:
+            t_dmb();
+            break;
+        case OP_ATOMIC_LD: case OP_ATOMIC_ST: case OP_ATOMIC_ADD:
+        case OP_ATOMIC_RMW: case OP_ATOMIC_CAS:
+            thumb_atomic(core, n);
+            break;
         case OP_JMP:
             t_fix(TFIX_B32, s_b.off, (uint32_t)n->imm, 0);
             thumb_b_w(&s_b, 0);
@@ -830,9 +1368,9 @@ static void emit_core(IPCore *core) {
             break;
         case OP_RET:
             if (n->in0 != 0xffffu) {
-                if (n->flags & FLAG_FLOAT)
-                    cf_die(0, "ARM32 Thumb: floating point is not supported yet");
-                if (n->imm == 8) {
+                if (n->flags & FLAG_FLOAT) {
+                    vfp_ld_wire(core, 0, n->in0, node_f32(n));
+                } else if (n->imm == 8) {
                     t_load_wire(core, ARM_R0, n->in0);
                     thumb_ldr_w_signed(&s_b, ARM_R1, ARM_R0, 4);
                     thumb_ldr_w_signed(&s_b, ARM_R0, ARM_R0, 0);
@@ -862,7 +1400,7 @@ static void emit_core(IPCore *core) {
     for (uint32_t fi = core_fix_start; fi < s_fix_cnt; fi++) {
         TFixup f = s_fix[fi];
         uint32_t word = 0;
-        Arm32Buf one = {s_b.buf, f.off, s_b.cap, false};
+        Arm32Buf one = {s_b.buf, f.off, s_b.cap, false, s_b.t32};
         switch (f.kind) {
         case TFIX_B32:
             thumb_b_w(&one, (int32_t)(s_lbl[f.target] - (f.off + 4u)));
@@ -890,6 +1428,7 @@ void cf_bitstream_emit_arm32_thumb(void) {
     s_b.off = 0;
     s_b.cap = JIT_BUF_SIZE;
     s_b.measure = false;
+    s_b.t32 = true;
     s_fix_cnt = 0;
     memset(s_lbl, 0, sizeof(s_lbl));
 
@@ -903,7 +1442,7 @@ void cf_bitstream_emit_arm32_thumb(void) {
     for (uint32_t fi = 0; fi < s_fix_cnt; fi++) {
         TFixup f = s_fix[fi];
         uint32_t word = 0;
-        Arm32Buf one = {s_b.buf, f.off, s_b.cap, false};
+        Arm32Buf one = {s_b.buf, f.off, s_b.cap, false, s_b.t32};
         if (f.kind == TFIX_BL) {
             thumb_bl(&one, (int32_t)(g_cf.cores[f.target].jit_offset - (f.off + 4u)));
         } else if (f.kind == TFIX_ADDR_STR || f.kind == TFIX_ADDR_GLOB ||

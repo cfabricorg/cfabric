@@ -53,7 +53,7 @@ typedef struct {
 
 static uint32_t emit_startup_stub(uint8_t *buf, uint32_t cap,
                                  uint32_t entry_off, uint32_t init_off, bool has_init) {
-    Arm32Buf b = {buf, 0, cap, false};
+    Arm32Buf b = {buf, 0, cap, false, false};
     uint32_t init_bl = 0, entry_bl = 0;
 
     arm32_mov32(&b, ARM_R0, BM_ARM32_STACK_TOP);
@@ -99,7 +99,7 @@ static uint32_t emit_startup_stub(uint8_t *buf, uint32_t cap,
 
 static uint32_t emit_startup_stub_thumb(uint8_t *buf, uint32_t cap,
                                        uint32_t entry_off, uint32_t init_off, bool has_init) {
-    Arm32Buf b = {buf, 0, cap, false};
+    Arm32Buf b = {buf, 0, cap, false, false};
     uint32_t init_bl = 0, entry_bl = 0;
 
     thumb_movw(&b, ARM_R0, 0x0000);
@@ -125,11 +125,11 @@ static uint32_t emit_startup_stub_thumb(uint8_t *buf, uint32_t cap,
 
     uint32_t stub_len = b.off;
     if (has_init) {
-        Arm32Buf t = {buf, init_bl, cap, false};
+        Arm32Buf t = {buf, init_bl, cap, false, false};
         thumb_bl(&t, (int32_t)(stub_len + init_off) - (int32_t)(init_bl + 4u));
     }
     {
-        Arm32Buf t = {buf, entry_bl, cap, false};
+        Arm32Buf t = {buf, entry_bl, cap, false, false};
         thumb_bl(&t, (int32_t)(stub_len + entry_off) - (int32_t)(entry_bl + 4u));
     }
     return stub_len;

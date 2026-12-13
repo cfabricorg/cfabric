@@ -47,6 +47,7 @@ void thumb_str_reg(Arm32Buf *b, uint8_t rd, uint8_t rn, uint8_t rm);
 void thumb_ldr_literal(Arm32Buf *b, uint8_t rd, uint8_t imm8);
 void thumb_push(Arm32Buf *b, uint32_t reg_list);
 void thumb_pop(Arm32Buf *b, uint32_t reg_list);
+void thumb_pop_w(Arm32Buf *b, uint32_t reg_list);
 void thumb_b(Arm32Buf *b, int32_t offset);
 void thumb_bcond(Arm32Buf *b, uint8_t cc, int32_t offset);
 void thumb_bx(Arm32Buf *b, uint8_t rm);

@@ -1381,11 +1381,11 @@ static void pnr_one_core(IPCore *core, int target_arch) {
         pnr_pin_pools(core, slot_order, slot_first, slot_last, slot_used,
                       thumb ? THUMB_INT_PIN : ARM32_INT_PIN, thumb ? 3 : 6,
                       thumb ? THUMB_INT_PIN : ARM32_INT_COMB, thumb ? 3 : 6,
-                      thumb ? NULL : ARM32_FP_PIN, thumb ? 0 : 16, !thumb, false,
+                      ARM32_FP_PIN, 16, true, false,
                       active_int_comb, &n_active_int_comb);
         /* Whatever VFP register no Flip-Flop took is available to FP wires.
          * All of s16..s31 are callee-saved, so call-crossing wires are safe. */
-        for (int k = 0; !thumb && k < 16; k++) {
+        for (int k = 0; k < 16; k++) {
             uint8_t r = ARM32_FP_PIN[k];
             if (!(core->used_callee_fp_mask & (1u << r)))
                 active_fp_comb[n_active_fp_comb++] = REG_MAKE_FP(r);

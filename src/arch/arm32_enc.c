@@ -8,6 +8,16 @@
 void arm32_emit(Arm32Buf *b, uint32_t word) {
     if (b->measure) { b->off += 4u; return; }
     if (b->off + 4u > b->cap) return;
+    if (b->t32) {
+        /* Thumb-2 stores the first (most-significant) halfword first.  The
+         * VFP/NEON encodings are otherwise shared with A32. */
+        b->buf[b->off + 0] = (uint8_t)((word >> 16) & 0xFFu);
+        b->buf[b->off + 1] = (uint8_t)((word >> 24) & 0xFFu);
+        b->buf[b->off + 2] = (uint8_t)(word & 0xFFu);
+        b->buf[b->off + 3] = (uint8_t)((word >> 8) & 0xFFu);
+        b->off += 4u;
+        return;
+    }
     /* A32 is little-endian on the ARMv7-A target we emit. */
     b->buf[b->off + 0] = (uint8_t)(word & 0xFFu);
     b->buf[b->off + 1] = (uint8_t)((word >> 8) & 0xFFu);

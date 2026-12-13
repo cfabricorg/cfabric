@@ -112,6 +112,12 @@ void thumb_push(Arm32Buf *b, uint32_t reg_list) {
 void thumb_pop(Arm32Buf *b, uint32_t reg_list) {
     arm32_emit16(b, (uint16_t)(0xBC00u | (reg_list & 0xFFu) | ((reg_list >> 7) & 0x100u)));
 }
+/* 32-bit POP (LDM.W sp!): the 16-bit form can only reach r0-r7 and pc, so a
+ * register list containing lr needs this encoding. */
+void thumb_pop_w(Arm32Buf *b, uint32_t reg_list) {
+    arm32_emit16(b, 0xE8BDu);
+    arm32_emit16(b, (uint16_t)(reg_list & 0xFFFFu));
+}
 void thumb_b(Arm32Buf *b, int32_t offset) {
     arm32_emit16(b, (uint16_t)(0xE000u | (((uint32_t)offset >> 1) & 0x7FFu)));
 }

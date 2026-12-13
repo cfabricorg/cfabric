@@ -16,6 +16,8 @@ typedef struct {
     uint32_t off;
     uint32_t cap;
     bool     measure;
+    bool     t32;      /* Thumb state: store a 32-bit instruction's first
+                        * (most-significant) halfword at the lower address */
 } Arm32Buf;
 
 enum {
