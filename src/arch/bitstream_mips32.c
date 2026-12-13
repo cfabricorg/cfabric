@@ -479,8 +479,8 @@ static uint32_t flush_args(const IPCore *core) {
         if (to_fp[k]) { fp_load_wire(core, F12 + 2u * regno[k], s_args[k].wire, s_args[k].f32 != 0); continue; }
         if (s_args[k].wide) {
             load_wire(core, A0 + regno[k], s_args[k].wire);
-            m_lw(A0 + (uint32_t)regno[k] + 1u, A0 + regno[k], 0);  /* high word */
-            m_lw(A0 + regno[k], A0 + regno[k], 4);                 /* low word */
+            m_lw(A0 + (uint32_t)regno[k] + 1u, A0 + regno[k], 4);  /* low word */
+            m_lw(A0 + regno[k], A0 + regno[k], 0);                 /* high word */
         } else {
             load_wire(core, A0 + regno[k], s_args[k].wire);
         }
@@ -707,6 +707,36 @@ static void emit_core(IPCore *core) {
         uint32_t reg = 0, stack_off = 0, fp_reg = 0;
         for (uint16_t p = 0; p < core->num_params; p++) {
             CType pty = g_cf.param_types[core->param_offset + p];
+            if (ty_is_float(pty) && core->is_variadic) {
+                /* o32 variadic: the caller coerces a named floating-point
+                 * argument to an even-aligned integer pair (high word first
+                 * on this big-endian target), exactly as on AAPCS32, so it
+                 * arrives in the core bank, not the FP bank. */
+                bool f32 = ty_is_f32(pty);
+                uint32_t need = f32 ? 1u : 2u;
+                if (need == 2u && (reg & 1u)) reg++;
+                uint32_t hi, lo = 0;
+                if (reg + need <= 4u) {
+                    hi = A0 + reg;
+                    lo = f32 ? 0 : A0 + reg + 1u;
+                    reg += need;
+                } else {
+                    if (need == 2u && (stack_off & 4u)) stack_off += 4u;
+                    lw_at(T0, (int32_t)(16u + stack_off));
+                    hi = T0;
+                    if (!f32) { lw_at(T1, (int32_t)(20u + stack_off)); lo = T1; }
+                    stack_off += need * 4u;
+                }
+                /* In a 32-bit FPU register pair the even register holds the
+                 * low word (the hardware pair order), so place them that
+                 * way before an sdc1. */
+                const FlopSlot *pf = &core->slots[p];
+                uint32_t fd = (pf->is_fp && pf->phys < 32u) ? pf->phys : F0;
+                if (!f32) fp_mtc1(lo, fd);
+                fp_mtc1(hi, f32 ? fd : fd + 1u);
+                if (!pf->is_fp || pf->phys >= 32u) fp_store(pf->spill_idx, F0, f32);
+                continue;
+            }
             if (ty_is_float(pty)) {
                 bool f32 = ty_is_f32(pty);
                 if (fp_reg < 8u) {
@@ -742,8 +772,8 @@ static void emit_core(IPCore *core) {
                 if (wide) {
                     int32_t off = g_cf.body_params[core->body_param_offset + p].quad_offset -
                                   (int32_t)s_frame_bytes;
-                    sw_at(A0 + reg + 1u, off);      /* high word first */
-                    sw_at(A0 + reg, off + 4);       /* low word */
+                    sw_at(A0 + reg, off);          /* high word first */
+                    sw_at(A0 + reg + 1u, off + 4);  /* low word */
                 } else {
                     store_local(&core->slots[p], A0 + reg);
                 }
@@ -1246,7 +1276,8 @@ static void emit_core(IPCore *core) {
                 m_xor(T0, T0, T1);
                 fp_mtc1(T0, F0);
                 if (d) fp_cvt_d_w(F0, F0); else fp_cvt_s_w(F0, F0);
-                if (d) { li32(T1, 0x41E00000u); fp_mtc1(T1, F2); fp_mtc1(ZERO, F2 + 1u); }
+                /* 2^31: the even register of a pair holds the low word. */
+                if (d) { fp_mtc1(ZERO, F2); li32(T1, 0x41E00000u); fp_mtc1(T1, F2 + 1u); }
                 else   { li32(T1, 0x4F000000u); fp_mtc1(T1, F2); }
                 fp_arith(F0, F0, F2, 0, d);              /* + 2^31 */
                 patch_branch(at, s_off);
@@ -1261,7 +1292,7 @@ static void emit_core(IPCore *core) {
             if (n->op == OP_FTOU) {
                 /* 2^31 in the source format, in f4 */
                 if (f32) { li32(T0, 0x4F000000u); fp_mtc1(T0, F4); }
-                else     { li32(T0, 0x41E00000u); fp_mtc1(T0, F4); fp_mtc1(ZERO, F5); }
+                else     { fp_mtc1(ZERO, F4); li32(T0, 0x41E00000u); fp_mtc1(T0, F5); }
                 fp_cmp(F0, F4, !f32, 60);                /* x < 2^31 ? */
                 uint32_t at = s_off;
                 fp_bc1(true, 0);                         /* small: skip the adjust */
@@ -1270,11 +1301,11 @@ static void emit_core(IPCore *core) {
                 fp_mfc1(T0, F2);
                 li32(T1, 0x80000000u);
                 m_addu(T0, T0, T1);
-                fp_trunc_w(F2, F0, !f32);
                 uint32_t skip = s_off;
                 emit32(enc_i(0x04, ZERO, ZERO, 0)); m_nop();  /* b done */
                 uint32_t small = s_off;
-                fp_mfc1(T0, F2);
+                fp_trunc_w(F2, F0, !f32);                /* the trunc must be on */
+                fp_mfc1(T0, F2);                        /* the small path itself */
                 patch_branch(at, small);
                 patch_branch(skip, s_off);
             } else {
