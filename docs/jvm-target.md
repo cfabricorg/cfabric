@@ -841,6 +841,13 @@ python3 bench/jvm/run.py --quick --modes all
   arena until the function returns (also like C); the region is 16 MiB.
 - Only *self* tail calls become loops; mutual tail recursion still consumes the
   JVM stack.
+- A local array of structs with a brace initializer (for example
+  `Pair e[3] = {{5,1},{-2,2},{9,3}};`) can be promoted to flip-flops by the
+  SROA pass while the stores for the elements after the first never reach the
+  shadow heap. Field reads may still look right because the optimizer folds
+  them, but reading the array through a pointer (or passing it to `qsort`)
+  sees zeros. The native targets are correct; `CF_NO_OPT=1` avoids the pass.
+  The differential corpus does not exercise this shape.
 - A computed-goto core is emitted as one method: the set of address-taken
   labels has to share one bytecode range, so the splitter leaves such a core
   monolithic (and a >64 KiB one would be rejected). Label addresses are the
