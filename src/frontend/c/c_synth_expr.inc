@@ -1581,6 +1581,7 @@ static CType atomic_builtin_type(CType pointer, uint32_t line) {
          g_cf.target_arch != ARCH_X86 && g_cf.target_arch != ARCH_METAL &&
          g_cf.target_arch != ARCH_PPC32 &&
          g_cf.target_arch != ARCH_MIPS32 &&
+         g_cf.target_arch != ARCH_ARM32 &&
          g_cf.target_arch != ARCH_OR1K) ||
         (g_cf.cli_flags & CLI_VERILOG) || type.is_array ||
         (!type.ptr_depth && (type.base == TY_VOID || type.base >= TY_F32)))
@@ -1705,6 +1706,7 @@ static ExprVal synth_atomic_fence(bool thread, uint32_t line) {
          g_cf.target_arch != ARCH_X86 && g_cf.target_arch != ARCH_METAL &&
          g_cf.target_arch != ARCH_PPC32 &&
          g_cf.target_arch != ARCH_MIPS32 &&
+         g_cf.target_arch != ARCH_ARM32 &&
          g_cf.target_arch != ARCH_OR1K) ||
         (g_cf.cli_flags & CLI_VERILOG))
         cf_die((int)line, "atomic fences require ARM64, x86-64, IA-32, PPC32, MIPS32, OR1K or Metal");

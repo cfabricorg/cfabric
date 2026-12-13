@@ -1563,6 +1563,11 @@ static void pnr_one_core(IPCore *core, int target_arch) {
          * destination's own frame slot, so that result must stay in memory. */
         if (target_arch == ARCH_PPC32 && (n->op == OP_FTOI || n->op == OP_FTOU))
             goto ppc_spill_only;
+        /* ARM32 returns a wide-int handle from a 64-bit load by storing the
+         * loaded object in the destination slot. */
+        if (target_arch == ARCH_ARM32 && n->op == OP_MEM_LD &&
+            MEM_AUX_KIND(n->aux) == MEM_I64)
+            goto ppc_spill_only;
 
         /* A shared GPR file (OpenRISC, MIPS32) only allocates single-precision
          * FP wires: a double wire would need a reserved pair.  Marked values

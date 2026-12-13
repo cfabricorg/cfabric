@@ -257,6 +257,14 @@ void arm32_pop(Arm32Buf *b, uint32_t reg_mask)  { arm32_emit(b, 0xE8BD0000u | re
 void arm32_dmb(Arm32Buf *b) { arm32_emit(b, 0xF57FF05Fu); }
 void arm32_dsb(Arm32Buf *b) { arm32_emit(b, 0xF57FF04Fu); }
 void arm32_isb(Arm32Buf *b) { arm32_emit(b, 0xF57FF06Fu); }
+void arm32_ldrex(Arm32Buf *b, uint8_t rt, uint8_t rn, uint32_t width) {
+    uint32_t w = width == 1u ? 0xE1D00F9Fu : width == 2u ? 0xE1F00F9Fu : 0xE1900F9Fu;
+    arm32_emit(b, w | ((uint32_t)rn << 16) | ((uint32_t)rt << 12));
+}
+void arm32_strex(Arm32Buf *b, uint8_t rd, uint8_t rt, uint8_t rn, uint32_t width) {
+    uint32_t w = width == 1u ? 0xE1C00F90u : width == 2u ? 0xE1E00F90u : 0xE1800F90u;
+    arm32_emit(b, w | ((uint32_t)rn << 16) | ((uint32_t)rd << 12) | (uint32_t)(rt & 0xFu));
+}
 
 void arm32_svc(Arm32Buf *b, uint32_t imm24) { arm32_emit(b, 0xEF000000u | (imm24 & 0xFFFFFFu)); }
 void arm32_udf(Arm32Buf *b) { arm32_emit(b, 0xE7F000F0u); }

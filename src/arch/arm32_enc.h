@@ -119,6 +119,9 @@ void arm32_pop(Arm32Buf *b, uint32_t reg_mask);
 void arm32_dmb(Arm32Buf *b);
 void arm32_dsb(Arm32Buf *b);
 void arm32_isb(Arm32Buf *b);
+/* Exclusive monitors for 1-, 2- and 4-byte atomics (ARMv7). */
+void arm32_ldrex(Arm32Buf *b, uint8_t rt, uint8_t rn, uint32_t width);
+void arm32_strex(Arm32Buf *b, uint8_t rd, uint8_t rt, uint8_t rn, uint32_t width);
 void arm32_svc(Arm32Buf *b, uint32_t imm24);
 void arm32_udf(Arm32Buf *b);
 

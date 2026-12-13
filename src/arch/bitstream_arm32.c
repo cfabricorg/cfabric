@@ -480,6 +480,92 @@ static uint8_t map_fcc(uint8_t cc) {
 
 /* ---- per-core emission ---------------------------------------------------- */
 
+/* One atomic operation using the ARMv7 exclusive monitor.  in0 = address;
+ * LD/ST/ADD/RMW use in0/in1, CAS uses in0 = address, in1 = expected-value
+ * pointer, in2 = desired.  imm = memory order plus the RMW operation. */
+static void arm32_atomic(const IPCore *core, const Node *n) {
+    uint16_t nid = (uint16_t)(n - g_cf.nodes);
+    uint32_t width = cf_mem_width(MEM_AUX_KIND(n->aux));
+    if (width != 1u && width != 2u && width != 4u)
+        cf_die(0, "ARM32: only 1-, 2- and 4-byte atomic objects are supported");
+    int order = n->imm & ((1u << ATOMIC_ORDER_BITS) - 1u);
+    bool acquire = order != ATOMIC_RELAXED && order != ATOMIC_RELEASE;
+    bool release = order >= ATOMIC_RELEASE;
+    load_wire(core, ARM_R0, n->in0);
+
+    if (n->op == OP_ATOMIC_LD) {
+        if (width == 1u) arm32_ldrb_imm(&s_b, ARM_R1, ARM_R0, 0);
+        else if (width == 2u) arm32_ldrh_imm(&s_b, ARM_R1, ARM_R0, 0);
+        else arm32_ldr_imm(&s_b, ARM_R1, ARM_R0, 0);
+        if (acquire) arm32_dmb(&s_b);
+        store_wire(core, nid, ARM_R1);
+        return;
+    }
+    if (n->op == OP_ATOMIC_ST) {
+        load_wire(core, ARM_R1, n->in1);
+        if (release) arm32_dmb(&s_b);
+        if (width == 1u) arm32_strb_imm(&s_b, ARM_R1, ARM_R0, 0);
+        else if (width == 2u) arm32_strh_imm(&s_b, ARM_R1, ARM_R0, 0);
+        else arm32_str_imm(&s_b, ARM_R1, ARM_R0, 0);
+        return;
+    }
+    if (n->op == OP_ATOMIC_CAS) {
+        load_wire(core, ARM_R1, n->in1);   /* expected pointer */
+        load_wire(core, ARM_R2, n->in2);   /* desired */
+        if (width == 1u) arm32_ldrb_imm(&s_b, ARM_R3, ARM_R1, 0);
+        else if (width == 2u) arm32_ldrh_imm(&s_b, ARM_R3, ARM_R1, 0);
+        else arm32_ldr_imm(&s_b, ARM_R3, ARM_R1, 0);
+        uint32_t retry = s_b.off;
+        arm32_ldrex(&s_b, ARM_R12, ARM_R0, width);
+        arm32_cmp_reg(&s_b, ARM_R12, ARM_R3);
+        uint32_t fail = bcond_placeholder(ARM_CC_NE);
+        arm32_strex(&s_b, ARM_R1, ARM_R2, ARM_R0, width);
+        arm32_cmp_imm(&s_b, ARM_R1, 0);
+        uint32_t again = bcond_placeholder(ARM_CC_NE);
+        patch_branch(again, retry);
+        arm32_mov_imm(&s_b, ARM_R0, 1);
+        uint32_t done = b_placeholder();
+        patch_branch(fail, s_b.off);
+        arm32_strex(&s_b, ARM_R1, ARM_R12, ARM_R0, width);  /* clear reservation */
+        load_wire(core, ARM_R1, n->in1);
+        if (width == 1u) arm32_strb_imm(&s_b, ARM_R12, ARM_R1, 0);
+        else if (width == 2u) arm32_strh_imm(&s_b, ARM_R12, ARM_R1, 0);
+        else arm32_str_imm(&s_b, ARM_R12, ARM_R1, 0);
+        arm32_mov_imm(&s_b, ARM_R0, 0);
+        patch_branch(done, s_b.off);
+        store_wire(core, nid, ARM_R0);
+        return;
+    }
+
+    /* ADD / RMW: retry loop returning the old value. */
+    load_wire(core, ARM_R1, n->in1);
+    unsigned rmw = (unsigned)n->imm >> ATOMIC_ORDER_BITS;
+    uint32_t retry = s_b.off;
+    arm32_ldrex(&s_b, ARM_R12, ARM_R0, width);
+    switch (rmw) {
+    case ATOMIC_RMW_ADD: case ATOMIC_RMW_C11_ADD:
+        arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_ADD, false, ARM_R12, ARM_R3, ARM_R1, ARM_SH_LSL, 0); break;
+    case ATOMIC_RMW_SUB: case ATOMIC_RMW_C11_SUB:
+        arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_SUB, false, ARM_R12, ARM_R3, ARM_R1, ARM_SH_LSL, 0); break;
+    case ATOMIC_RMW_AND:
+        arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_AND, false, ARM_R12, ARM_R3, ARM_R1, ARM_SH_LSL, 0); break;
+    case ATOMIC_RMW_OR:
+        arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_ORR, false, ARM_R12, ARM_R3, ARM_R1, ARM_SH_LSL, 0); break;
+    case ATOMIC_RMW_XOR:
+        arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_EOR, false, ARM_R12, ARM_R3, ARM_R1, ARM_SH_LSL, 0); break;
+    case ATOMIC_RMW_EXCHANGE:
+        arm32_mov_reg(&s_b, ARM_R3, ARM_R1); break;
+    default:
+        cf_die(0, "ARM32: unsupported atomic RMW operation %u", rmw);
+    }
+    arm32_strex(&s_b, ARM_R2, ARM_R3, ARM_R0, width);
+    arm32_cmp_imm(&s_b, ARM_R2, 0);
+    uint32_t again = bcond_placeholder(ARM_CC_NE);
+    patch_branch(again, retry);
+    if (order == ATOMIC_SEQ_CST) arm32_dmb(&s_b);
+    store_wire(core, nid, ARM_R12);
+}
+
 static void emit_core(IPCore *core) {
     core->jit_offset = s_b.off;
     s_argc = 0;
@@ -1122,6 +1208,18 @@ static void emit_core(IPCore *core) {
             case MEM_U16: arm32_ldrh_imm(&s_b, ARM_R0, ARM_R0, 0); break;
             case MEM_I32:
             case MEM_U32: arm32_ldr_imm(&s_b, ARM_R0, ARM_R0, 0); break;
+            case MEM_I64: {
+                /* Materialise the loaded 8-byte object in the destination
+                 * slot and return its address as the wide-int handle. */
+                uint16_t dslot = (uint16_t)(core->num_extra_flops + n->next);
+                arm32_ldr_imm(&s_b, ARM_R1, ARM_R0, 0);
+                arm32_ldr_imm(&s_b, ARM_R2, ARM_R0, 4);
+                emit_add_imm(ARM_R3, ARM_R4, slot_disp(dslot));
+                arm32_str_imm(&s_b, ARM_R1, ARM_R3, 0);
+                arm32_str_imm(&s_b, ARM_R2, ARM_R3, 4);
+                emit_add_imm(ARM_R0, ARM_R4, slot_disp(dslot));
+                break;
+            }
             default: cf_die(0, "ARM32: 64-bit memory loads are not supported yet");
             }
             store_wire(core, i, ARM_R0);
@@ -1148,6 +1246,23 @@ static void emit_core(IPCore *core) {
             case MEM_U16: arm32_strh_imm(&s_b, ARM_R1, ARM_R0, 0); break;
             case MEM_I32:
             case MEM_U32: arm32_str_imm(&s_b, ARM_R1, ARM_R0, 0); break;
+            case MEM_I64: {
+                /* A constant is still a single 64-bit pool value; anything
+                 * else is a handle on an 8-byte object. */
+                const Node *vn = &g_cf.nodes[n->in2];
+                if (vn->op == OP_CONST) {
+                    uint64_t bits = (uint64_t)g_cf.consts[vn->imm];
+                    uint32_t lo = (uint32_t)bits, hi = (uint32_t)(bits >> 32);
+                    emit_mov32(ARM_R2, cf_target_big_endian() ? hi : lo);
+                    emit_mov32(ARM_R3, cf_target_big_endian() ? lo : hi);
+                } else {
+                    arm32_ldr_imm(&s_b, ARM_R2, ARM_R1, 0);
+                    arm32_ldr_imm(&s_b, ARM_R3, ARM_R1, 4);
+                }
+                arm32_str_imm(&s_b, ARM_R2, ARM_R0, 0);
+                arm32_str_imm(&s_b, ARM_R3, ARM_R0, 4);
+                break;
+            }
             default: cf_die(0, "ARM32: 64-bit memory stores are not supported yet");
             }
             break;
@@ -1246,6 +1361,13 @@ static void emit_core(IPCore *core) {
             store_call_result(core, n, i);
             break;
         }
+        case OP_ATOMIC_FENCE:
+            arm32_dmb(&s_b);
+            break;
+        case OP_ATOMIC_LD: case OP_ATOMIC_ST: case OP_ATOMIC_ADD:
+        case OP_ATOMIC_RMW: case OP_ATOMIC_CAS:
+            arm32_atomic(core, n);
+            break;
         case OP_JMP:
             add_fixup(AFIX_BRANCH, s_b.off, (uint32_t)n->imm);
             arm32_b(&s_b, 0);
