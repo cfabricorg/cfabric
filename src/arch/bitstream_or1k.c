@@ -463,7 +463,7 @@ static uint32_t flush_args(const IPCore *core) {
         if (to_stack[k]) continue;
         if (s_args[k].wide) {
             load_wide_pair(core, s_args[k].wire, s_args[k].fp != 0,
-                           A0 + (uint32_t)regno[k] + 1u, A0 + regno[k]);                 /* high word, low word */
+                           A0 + regno[k], A0 + (uint32_t)regno[k] + 1u);  /* high word, low word */
         } else {
             load_wire(core, A0 + regno[k], s_args[k].wire);
         }
@@ -472,7 +472,24 @@ static uint32_t flush_args(const IPCore *core) {
     return total;
 }
 
+static void store_wide_pair(const IPCore *core, uint16_t id, uint32_t rh, uint32_t rl) {
+    const Node *w = &g_cf.nodes[id];
+    if (reg_home(w->reg)) {
+        move_reg(w->reg, rh);
+        move_reg(w->reg + 1u, rl);
+    } else {
+        uint16_t slot = expr_slot(core, id);
+        sw_off(FP, rh, slot_disp(slot));
+        sw_off(FP, rl, slot_disp(slot) + 4);
+    }
+}
+
 static void store_call_result(const IPCore *core, const Node *n, uint16_t nid) {
+    if ((n->flags & FLAG_FLOAT) && !(n->flags & FLAG_F32)) {
+        /* A double result is returned in the RV:RVL pair, high word first. */
+        store_wide_pair(core, nid, RV, RVL);
+        return;
+    }
     if (n->in2 != 0xffffu && n->in2 != WIRE_NONE) {
         load_wire(core, S0, n->in2);
         m_sw(S0, RV, 0);    /* high word */
@@ -745,11 +762,11 @@ static void emit_core(IPCore *core) {
                     if (fpair) {
                         /* same word order as the frame slot it replaces:
                          * high word in the first register of the pair */
-                        move_reg((uint32_t)pf->phys, A0 + reg + 1u);
-                        move_reg((uint32_t)pf->phys + 1u, A0 + reg);
+                        move_reg((uint32_t)pf->phys, A0 + reg);
+                        move_reg((uint32_t)pf->phys + 1u, A0 + reg + 1u);
                     } else {
-                        sw_off(FP, A0 + reg + 1u, off);     /* high word first */
-                        sw_off(FP, A0 + reg, off + 4);      /* low word */
+                        sw_off(FP, A0 + reg, off);          /* high word first */
+                        sw_off(FP, A0 + reg + 1u, off + 4); /* low word */
                     }
                 } else {
                     store_local(&core->slots[p], A0 + reg);
@@ -1214,11 +1231,15 @@ static void emit_core(IPCore *core) {
                 neg = branch_placeholder(0x03);   /* l.bnf: negative path */
                 if (f32) fp_cvt_s(FC, FA, 0x04); else fp_cvt_d(FC, FA, 0x14);
                 done = branch_placeholder(0x00);  /* l.j done */
-                m_srli(FB, FA, 1);
-                m_andi(FT, FA, 1);
-                m_or(FB, FB, FT);
-                if (f32) fp_cvt_s(FC, FB, 0x04); else fp_cvt_d(FC, FB, 0x14);
-                if (f32) fp3_s(FC, FC, FC, 0x00); else fp3_d(FC, FC, FC, 0x10);
+                /* x >= 2^31: convert x - 2^31 (now < 2^31, exact) and add
+                 * 2^31 back.  Halving and doubling instead would drop the
+                 * low bit: a double holds all 32 bits exactly. */
+                li32(FB, 0x80000000u);
+                m_xor(FA, FA, FB);
+                if (f32) fp_cvt_s(FC, FA, 0x04); else fp_cvt_d(FC, FA, 0x14);
+                li32(FB, f32 ? 0x4F000000u : 0x41E00000u);
+                if (!f32) li32(FB + 1u, 0);
+                if (f32) fp3_s(FC, FC, FB, 0x00); else fp3_d(FC, FC, FB, 0x10);
                 patch_j(neg, s_off);
                 patch_j(done, s_off);
             } else {
@@ -1231,21 +1252,29 @@ static void emit_core(IPCore *core) {
         case OP_FTOU: {
             bool f32 = node_f32(n);
             fp_ld_wire(core, FA, n->in0, f32);
+            if (!f32) {
+                /* lf.ftoi.d converts to a 64-bit integer pair (high word in
+                 * FC, low word in FC+1); every 32-bit result is its low word,
+                 * so the unsigned 2^31 adjustment the 32-bit signed form
+                 * needs does not apply. */
+                fp_cvt_d(FC, FA, 0x15);
+                store_wire(core, i, FC + 1u);
+                break;
+            }
             if (n->op == OP_FTOU) {
-                if (f32) li32(FB, 0x4F000000u);        /* 2^31 */
-                else     { li32(FB, 0x41E00000u); li32(FB + 1u, 0); }
-                if (f32) fp3_s(0, FA, FB, 0x0cu); else fp3_d(0, FA, FB, 0x1cu);
+                li32(FB, 0x4F000000u);                /* 2^31 */
+                fp3_s(0, FA, FB, 0x0cu);
                 uint32_t big = branch_placeholder(0x03);  /* l.bnf: x >= 2^31 */
-                if (f32) fp_cvt_s(FC, FA, 0x05); else fp_cvt_d(FC, FA, 0x15);
+                fp_cvt_s(FC, FA, 0x05);
                 uint32_t done = branch_placeholder(0x00);
-                if (f32) fp3_s(FT, FA, FB, 0x01); else fp3_d(FT, FA, FB, 0x11);
-                if (f32) fp_cvt_s(FC, FT, 0x05); else fp_cvt_d(FC, FT, 0x15);
+                fp3_s(FT, FA, FB, 0x01);
+                fp_cvt_s(FC, FT, 0x05);
                 li32(FA, 0x80000000u);
                 m_add(FC, FC, FA);
                 patch_j(big, s_off);
                 patch_j(done, s_off);
             } else {
-                if (f32) fp_cvt_s(FC, FA, 0x05); else fp_cvt_d(FC, FA, 0x15);
+                fp_cvt_s(FC, FA, 0x05);
             }
             store_wire(core, i, FC);
             break;
@@ -1403,8 +1432,11 @@ static void emit_core(IPCore *core) {
             break;
         case OP_ARG:
             if (s_argc < MAX_CALL_ARGS)
-                s_args[s_argc++] = (Or1kArg){ n->in0, (uint8_t)(n->imm == 8),
-                                              (uint8_t)((n->flags & FLAG_FLOAT) != 0) };
+                s_args[s_argc++] = (Or1kArg){
+                    n->in0,
+                    (uint8_t)(n->imm == 8 ||
+                              ((n->flags & FLAG_FLOAT) && !(n->flags & FLAG_F32))),
+                    (uint8_t)((n->flags & FLAG_FLOAT) != 0) };
             break;
         case OP_CORE_CALL:
         case OP_CORE_TAIL: {
@@ -1545,7 +1577,8 @@ static void emit_core(IPCore *core) {
         }
         case OP_RET:
             if (n->in0 != 0xffffu) {
-                if (n->imm == 8) {
+                if (n->imm == 8 ||
+                    ((n->flags & FLAG_FLOAT) && !(n->flags & FLAG_F32))) {
                     load_wide_pair(core, n->in0, (n->flags & FLAG_FLOAT) != 0, RV, RVL);   /* high word, low word */
                 } else {
                     load_wire(core, RV, n->in0);
