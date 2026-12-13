@@ -288,7 +288,8 @@ Scalar-only structs support value returns into caller-owned storage.
 Named unions support scalar, pointer, non-borrowing struct, and inline fixed-array
 fields that share storage.
 Union literals start with zeroed storage and can initialize one named
-field. Passing and returning unions preserves their stored bits.
+field. A union can declare one default field for empty construction.
+Passing and returning unions preserves their stored bits.
 Packed structs use the declared alignment cap. Fixed array fields with scalar
 or struct elements store their elements inline. Arrays use native element
 sizes instead of reserving a full word for every scalar.
@@ -359,6 +360,10 @@ narrows that local in single-variant arms. Construction and matching require
 variant types that the frontend can distinguish, such as `string | Separator`.
 `is` and `!is` narrow a checked sum value in guarded branches. `as` checks
 the tag before retrieving the requested variant.
+Fields with the same name and type in every variant can be read through the
+sum, including through nested sums and promoted struct fields. A mutable
+sum can update a common field when every variant uses the same storage
+layout for that field.
 Generic struct declarations acquire a layout when used with concrete type
 arguments, such as `Pair[string, int]`. Generic functions accept explicit
 type arguments. Inference can use a literal, typed variable, field, array
@@ -398,6 +403,8 @@ Built-in integer limits such as `max_i64` work in both compile-time and
 runtime expressions.
 Scalar, array, and struct-valued field defaults can call a function, and
 struct-valued defaults can refer to a named constant.
+Native struct fields can use keywords as names in declarations, selectors,
+initializers, and named arguments.
 Array fields can use literals whose elements take the declared field's
 element type.
 Dynamic array constructors accept `len` and `cap`, including in field

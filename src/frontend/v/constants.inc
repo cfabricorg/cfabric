@@ -13,6 +13,10 @@ static VType constant_cast_type(VToken token);
 static void skip_constant_args(VParser *p);
 static void skip_constant_fallback(VParser *p);
 
+static bool static_infix(int kind) {
+    return arith_op(kind) || kind == V_AND || kind == V_OR;
+}
+
 static bool defer_named_field_default(VParser *p, VField *field, bool allow_reference) {
     VLexer start = p->lex, after = start;
     if (after.token.kind != V_NAME) return false;
@@ -109,7 +113,7 @@ static void register_field_default(VParser *p, VField *field) {
     } else {
         literal = false;
     }
-    if (!literal || arith_op(kind(p))) {
+    if (!literal || static_infix(kind(p))) {
         p->lex = start;
         VStaticValue initial = parse_static_value(p, field->name);
         if (initial.type != type && initial.type != field->type) {
@@ -485,13 +489,13 @@ static VStaticValue parse_static_record(VParser *p, CfStr constant_name, VLexer 
     if (record->field_count)
         memset(static_array_items.data + base, 0, record->field_count * sizeof(*static_array_items.data));
     size_t initialized = begin_field_set(record, at);
-    bool named = kind(p) == V_NAME && peek(p) == ':';
+    bool named = word_token(token(p)) && peek(p) == ':';
     uint32_t position = 0;
     enter(p);
     while (!take(p, '}')) {
         int field_at = line(p), index;
         if (named) {
-            VToken name = expect(p, V_NAME, "a field name");
+            VToken name = expect_member_name(p, "a field name");
             expect(p, ':', "':' after field name");
             index = field_index(record, name.text);
             if (index < 0) cf_die(name.line, "V: unknown field '%.*s' of '%s'", CF_STR_FMT(name.text), record->name);
@@ -815,7 +819,7 @@ static VStaticValue concat_static_strings(VParser *p, VStaticValue left, VStatic
 
 static VStaticValue parse_static_expression(VParser *p, CfStr name, int min_prec) {
     VStaticValue value = parse_static_atom(p, name);
-    for (int prec; (prec = precedence(kind(p))) >= min_prec && arith_op(kind(p));) {
+    for (int prec; (prec = precedence(kind(p))) >= min_prec && static_infix(kind(p));) {
         VToken op = token(p);
         v_advance(&p->lex);
         enter(p);
@@ -826,7 +830,12 @@ static VStaticValue parse_static_expression(VParser *p, CfStr name, int min_prec
         if (!enum_type(value.type)) value.type = underlying(value.type);
         if (!enum_type(right.type)) right.type = underlying(right.type);
         if (!value.type || !right.type) value = (VStaticValue){0};
-        else if (op.kind == '+' && value.type == VT_STRING && right.type == VT_STRING)
+        else if (op.kind == V_AND || op.kind == V_OR) {
+            if (value.type != VT_BOOL || right.type != VT_BOOL)
+                cf_die(op.line, "V: logical constant operators require bool operands");
+            value.value.integer = op.kind == V_AND ? value.value.integer && right.value.integer
+                                                   : value.value.integer || right.value.integer;
+        } else if (op.kind == '+' && value.type == VT_STRING && right.type == VT_STRING)
             value = concat_static_strings(p, value, right);
         else if (floating(value.type) || floating(right.type)) value = fold_float(value, right, op);
         else value = fold_integer(value, right, op);

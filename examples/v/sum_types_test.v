@@ -78,3 +78,41 @@ fn test_sum_type_guards() {
 	assert separator_text(choose(false)) == ','
 	assert (grouping as Separator).decimal == ','
 }
+
+struct NarrowEntry {
+	count int
+	items []int
+}
+
+struct WideEntry {
+	padding [3]i64
+	count   int
+mut:
+	items []int
+}
+
+type Entry = NarrowEntry | WideEntry
+
+struct ExtendedEntry {
+	count int
+	items []int
+}
+
+type EntryGroup = Entry | ExtendedEntry
+
+fn test_sum_type_common_fields() {
+	mut entry := Entry(WideEntry{count: 3, items: [7, 8]})
+	before := entry
+	entry.count++
+	assert before.count == 3 && entry.count == 4
+	assert typeof(entry.count).name == 'int'
+	assert entry.items == [7, 8]
+
+	entry = NarrowEntry{count: 9, items: [5]}
+	assert entry.count == 9 && entry.items == [5]
+	mut entries := [EntryGroup(entry), EntryGroup(ExtendedEntry{count: 12, items: [6]})]
+	entries[0].count += 2
+	entries[1].count = 21
+	assert entries[0].count == 11 && entries[0].items == [5]
+	assert entries[1].count == 21 && entries[1].items == [6]
+}

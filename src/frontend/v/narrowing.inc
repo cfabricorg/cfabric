@@ -70,7 +70,8 @@ static VValue narrow_variant_value(VParser *p, VValue value, int at) {
     VValue matches = variant_test(p, value, type, test);
     if (sum) {
         guard_or_panic(p, matches.wire, "sum value changed after a type check");
-        return load_field(p, value, &record_of(value.type)->fields[sum_type_index(value.type, type, at)]);
+        VValue payload = load_field(p, value, &record_of(value.type)->fields[sum_type_index(value.type, type, at)]);
+        return sum_type(payload.type) ? narrow_variant_value(p, payload, at) : payload;
     }
     guard_or_panic(p, matches.wire, "interface value changed after a type check");
     /* A boxed struct's interface payload is a reference to the concrete value. */

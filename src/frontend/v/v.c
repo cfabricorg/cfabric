@@ -269,7 +269,7 @@ typedef struct {
     VLexer body;
     VField *fields;
     size_t field_capacity;
-    uint32_t size, alignment, field_count;
+    uint32_t size, alignment, field_count, union_default;
     VType type;
     uint16_t module, file, generic, bindings;
     uint8_t pack;
@@ -3415,6 +3415,31 @@ static const VRecord *select_field(const VRecord *record, VToken name, VField *f
     return owner;
 }
 
+static bool common_sum_field(const VRecord *sum, VToken name, VField *field, bool *uniform, unsigned depth) {
+    if (!sum->field_count || depth == V_MAX_DEPTH) return false;
+    for (uint32_t i = 0; i < sum->field_count; i++) {
+        VType type = sum->fields[i].type;
+        if (record_type(single_pointer_target(type))) type = single_pointer_target(type);
+        if (!record_type(type)) return false;
+        const VRecord *variant = record_of(type);
+        VField current;
+        if (sum_type(type)) {
+            if (!common_sum_field(variant, name, &current, uniform, depth + 1)) return false;
+        } else if (!select_field(variant, name, &current)) {
+            return false;
+        }
+        if (!i) {
+            *field = current;
+        } else {
+            if (field->type != current.type) return false;
+            *uniform &= field->array_binding == current.array_binding && field->inline_array == current.inline_array;
+        }
+    }
+    field->offset = 0;
+    field->mutable = true;
+    return true;
+}
+
 static void check_field_access(VParser *p, const VRecord *record, const VField *field, int at) {
     if (!field->public && record->module != current_module(p))
         cf_die(at, "V: field '%.*s' of '%s' is private", CF_STR_FMT(field->name), record->name);
@@ -3427,6 +3452,52 @@ static void check_reflected_field_access(VParser *p, const VRecord *record, cons
         if (index >= 0 && reflected == &record->fields[index]) return;
     }
     check_field_access(p, record, field, at);
+}
+
+static void lower_sum_field(VParser *p, VValue base, VToken name, uint16_t address, VJoin *join) {
+    VType target = single_pointer_target(base.type);
+    if (record_type(target)) {
+        guard_or_panic(p, base.wire, "cannot dereference a nil sum variant");
+        base.type = target;
+    }
+    const VRecord *record = record_of(base.type);
+    if (!sum_type(base.type)) {
+        VField field;
+        const VRecord *owner = select_field(record, name, &field);
+        check_field_access(p, owner, &field, name.line);
+        if (join) store_join_value(p, join, load_field(p, base, &field), name.line);
+        else write_slot(p, address, record_at(p, base, VT_POINTER, field.offset));
+        return;
+    }
+    VValue tag = load_field(p, base, &sum_tag_field);
+    uint32_t done = label(p);
+    for (uint32_t i = 0; i < record->field_count; i++) {
+        uint32_t next = label(p);
+        VValue selected = compare(p, CC_EQ, tag, constant(p, VT_INT, i));
+        branch(p, OP_BRZ, selected.wire, next);
+        lower_sum_field(p, load_field(p, base, &record->fields[i]), name, address, join);
+        jump(p, done);
+        mark(p, next);
+    }
+    failure_exit(p, "V panic: ", string_constant(p, "invalid sum type tag"));
+    emit(p, OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+    mark(p, done);
+}
+
+static VValue sum_field_address(VParser *p, VValue base, VToken member) {
+    uint16_t address = typed_slot(p, VT_POINTER);
+    lower_sum_field(p, base, member, address, NULL);
+    VValue result = read_slot(p, VT_POINTER, address);
+    result.writable = base.writable;
+    result.element_owner = base.element_owner;
+    return result;
+}
+
+static VValue sum_field_value(VParser *p, VValue base, VToken member, VField field, bool uniform) {
+    if (uniform) return load_field(p, sum_field_address(p, base, member), &field);
+    VJoin join = {.slot = WIRE_NONE};
+    lower_sum_field(p, base, member, WIRE_NONE, &join);
+    return join_value(p, join);
 }
 
 static VValue record_init(VParser *p, VRecord *record, int end, int opening_line);
@@ -3530,10 +3601,13 @@ static VValue default_value(VParser *p, VType type) {
             return sum_value(p, type, default_value(p, record->fields[0].type), 0);
         VValue value = new_record(p, type);
         enter(p);
-        if (record->type == VT_ARRAY_VIEW || record->is_union || record->module == V_C_NAMESPACE)
+        if (record->type == VT_ARRAY_VIEW || record->is_union || record->module == V_C_NAMESPACE) {
             zero_record(p, record, value);
-        else
+            if (record->union_default)
+                initialize_field(p, record, value, &record->fields[record->union_default - 1]);
+        } else {
             initialize_fields(p, record, value, SIZE_MAX);
+        }
         if (record->is_map) set_local_map_owner(p, value);
         p->depth--;
         return value;
@@ -3621,6 +3695,8 @@ static VValue record_init(VParser *p, VRecord *record, int end, int opening_line
     VValue value = new_record(p, record_tag(record));
     if (record->type == VT_ARRAY_VIEW || record->is_union || record->module == V_C_NAMESPACE)
         zero_record(p, record, value);
+    if (kind(p) == end && record->union_default)
+        initialize_field(p, record, value, &record->fields[record->union_default - 1]);
     bool spread = end == '}' && take(p, V_INCLUSIVE);
     if (spread) {
         if (record->is_union) cf_die(opening_line, "V: a union literal cannot copy a base value");
@@ -3630,7 +3706,7 @@ static VValue record_init(VParser *p, VRecord *record, int end, int opening_line
         if (!take(p, ',') && kind(p) != end && line(p) == at)
             cf_die(line(p), "V: expected ',' or '}' after struct base value");
     }
-    bool named = spread || end == ')' || (kind(p) == V_NAME && peek(p) == ':');
+    bool named = spread || end == ')' || (word_token(token(p)) && peek(p) == ':');
     unsigned position = 0;
     bool embedded = record->field_count && record->fields[0].embedded;
     size_t initialized = embedded ? literal_fields.count : begin_field_set(record, opening_line);
@@ -3641,7 +3717,7 @@ static VValue record_init(VParser *p, VRecord *record, int end, int opening_line
         VField field;
         const VRecord *owner = record;
         if (named) {
-            VToken name = expect(p, V_NAME, "a field name");
+            VToken name = expect_member_name(p, "a field name");
             expect(p, ':', "':' after field name");
             index = field_index(record, name.text);
             if (index >= 0) field = record->fields[index];
@@ -4466,7 +4542,7 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
             record_of(type)->params ? record_of(type) : NULL;
         if (i > first && !(options && kind(p) == ')')) expect(p, ',', "',' between arguments");
         int at = line(p);
-        if (options && (kind(p) == ')' || (kind(p) == V_NAME && peek(p) == ':'))) {
+        if (options && (kind(p) == ')' || (word_token(token(p)) && peek(p) == ':'))) {
             args[i] = record_init(p, options, ')', at);
             break;
         }
@@ -6218,6 +6294,7 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
            kind(p) == '(' || kind(p) == V_AS ||
            (!receiving && kind(p) == V_OR_BLOCK) || (kind(p) == '?' && option_type(value.type)) ||
            (kind(p) == '!' && result_type(value.type))) {
+        if (word_token(token(p)) && peek(p) == ':') break;
         /* An empty pair of brackets starts a typed array expression. */
         if (kind(p) == '[' && peek(p) == ']') break;
         int at = line(p);
@@ -6254,9 +6331,10 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
             guard_or_panic(p, value.wire, "nil array reference");
             value.type = target;
         } else if (record_type(target)) {
-            if (interface_type(target)) {
+            if (interface_type(target) || sum_type(target)) {
                 uint16_t valid = compare(p, CC_NE, value, constant(p, VT_POINTER, 0)).wire;
-                guard_or_panic(p, valid, "cannot dereference a nil interface reference");
+                guard_or_panic(p, valid, sum_type(target) ? "cannot dereference a nil sum reference"
+                                                         : "cannot dereference a nil interface reference");
             }
             value.type = target;
         }
@@ -6522,6 +6600,13 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                         value = parse_callback_args(p, load_field(p, value, &field), member.line);
                         continue;
                     }
+                    bool uniform = true;
+                    if (sum_type(value.type) &&
+                        common_sum_field(record_of(value.type), member, &field, &uniform, 0) &&
+                        callback_type(field.type)) {
+                        value = parse_callback_args(p, sum_field_value(p, value, member, field, uniform), member.line);
+                        continue;
+                    }
                     VEmbeddedMethod promoted = find_embedded_method(p, value.type, member);
                     if (promoted.ambiguous)
                         cf_die(member.line, "V: ambiguous embedded method '%.*s'", CF_STR_FMT(member.text));
@@ -6559,6 +6644,14 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
             value.type = VT_INT;
         } else if (map_type(value.type) && cf_str_eq(member.text, CF_STR_LIT("len"))) {
             value = collection_length(p, value, member.line);
+        } else if (sum_type(value.type)) {
+            VField field;
+            bool uniform = true;
+            const VRecord *sum = record_of(value.type);
+            if (!common_sum_field(sum, member, &field, &uniform, 0))
+                cf_die(member.line, "V: '%.*s' is not a common field of '%s'", CF_STR_FMT(member.text), sum->name);
+            value = sum_field_value(p, value, member, field, uniform);
+            if (underlying(value.type) == VT_STRING) value.string_binding = V_STRING_MEMBER;
         } else if (record_type(value.type)) {
             const VRecord *record = record_of(value.type);
             VField field;
@@ -6908,6 +7001,7 @@ static VValue expression(VParser *p, int min_prec) {
     enter(p);
     VValue lhs = prefix(p);
     for (int prec; (prec = precedence(kind(p))) >= min_prec;) {
+        if (word_token(token(p)) && peek(p) == ':') break;
         VToken tok = token(p);
         v_advance(&p->lex);
         if (tok.kind == V_ARROW) {
@@ -6922,6 +7016,8 @@ static VValue expression(VParser *p, int min_prec) {
         }
         if (tok.kind == V_IS || tok.kind == V_NOT_IS) {
             VType target = parse_type(p);
+            if (sum_type(lhs.type) && sum_variant_index(record_of(lhs.type), target, tok.line) < 0)
+                lhs = narrow_variant_value(p, lhs, tok.line);
             uint32_t fact = save_narrowing((VNarrowing){.address = lhs.wire, .target = target}, tok.line);
             lhs = variant_test(p, lhs, target, tok);
             if (tok.kind == V_IS) lhs.narrow_if_true = fact;
@@ -7287,7 +7383,7 @@ static bool assignment_path(VLexer *lex) {
                 v_advance(lex);
                 if (lex->token.kind != '(' || !skip_group(lex, '(', ')')) return false;
             } else {
-                if (lex->token.kind != V_NAME) return false;
+                if (!word_token(lex->token)) return false;
                 v_advance(lex);
             }
         } else if (!skip_group(lex, '[', ']')) return false;
@@ -7352,7 +7448,12 @@ static VType path_value_type(const VParser *p, VType type, VLexer *path, bool re
             } else if (array_type(type) && cf_str_eq(member.text, CF_STR_LIT("flags"))) {
                 type = array_flags_type;
             } else {
-                if (!record_type(type) || !select_field(record_of(type), member, &field)) return VT_VOID;
+                bool uniform = true;
+                if (sum_type(type)) {
+                    if (!common_sum_field(record_of(type), member, &field, &uniform, 0)) return VT_VOID;
+                } else if (!record_type(type) || !select_field(record_of(type), member, &field)) {
+                    return VT_VOID;
+                }
                 type = field.type;
             }
             *path = after;
@@ -7626,7 +7727,7 @@ static VValue updated_value(VParser *p, VValue before, VValue value, uint8_t ari
     return result;
 }
 
-static VField mutable_field(VParser *p, VValue base, VToken member);
+static VField mutable_field(VParser *p, VValue *base, VToken member);
 static VValue array_append_item(VParser *p, VType type, int at);
 static void extend_array_binding(VParser *p, VValue binding, VValue item, VValue owner, bool prepend, int at);
 
@@ -7651,7 +7752,11 @@ static void update_map_path(VParser *p, VValue base, VValue key, VLexer rhs, VTo
             VType receiver = option_type(type) ? record_of(type)->fields[0].type : type;
             receiver = method_receiver_type(receiver);
             VField field;
-            if (!record_type(receiver) || !select_field(record_of(receiver), part->member, &field))
+            bool uniform = true;
+            bool selected = sum_type(receiver)
+                ? common_sum_field(record_of(receiver), part->member, &field, &uniform, 0)
+                : record_type(receiver) && select_field(record_of(receiver), part->member, &field);
+            if (!selected)
                 cf_die(at, "V: invalid field in map assignment path");
             type = field.type;
             /* The leading indices of a selector's receiver use lookup defaults. */
@@ -7691,7 +7796,7 @@ static void update_map_path(VParser *p, VValue base, VValue key, VLexer rhs, VTo
         bool last = i + 1 == count;
         if (part->member.kind) {
             base = narrow_option_member(p, base);
-            field = mutable_field(p, base, part->member);
+            field = mutable_field(p, &base, part->member);
         } else if (map_type(base.type)) {
             if (!base.writable) cf_die(oper.line, "V: map assignment requires a mutable map");
             if (last && !append) {
@@ -7757,7 +7862,7 @@ static bool assign_map_index(VParser *p, VToken name, VLexer path, VToken oper, 
     while (token(p).text.ptr != index_path.token.text.ptr) {
         int at = line(p);
         if (take(p, '.')) {
-            VField field = mutable_field(p, map, field_selector(p, "a field name", NULL));
+            VField field = mutable_field(p, &map, field_selector(p, "a field name", NULL));
             map = load_field(p, map, &field);
         } else {
             expect(p, '[', "'[' before array index");
@@ -7788,21 +7893,30 @@ static bool assign_map_index(VParser *p, VToken name, VLexer path, VToken oper, 
     return true;
 }
 
-static VField mutable_field(VParser *p, VValue base, VToken member) {
-    VType target = method_receiver_type(base.type);
-    if (target != base.type) {
-        guard_or_panic(p, base.wire, "cannot dereference a nil struct reference");
-        base.type = target;
+static VField mutable_field(VParser *p, VValue *base, VToken member) {
+    VType target = method_receiver_type(base->type);
+    if (target != base->type) {
+        guard_or_panic(p, base->wire, "cannot dereference a nil struct reference");
+        base->type = target;
     }
-    if (!record_type(base.type)) cf_die(member.line, "V: field assignment requires a struct");
-    const VRecord *record = record_of(base.type);
+    if (!record_type(base->type)) cf_die(member.line, "V: field assignment requires a struct");
+    const VRecord *record = record_of(base->type);
     VField field;
-    const VRecord *owner = select_field(record, member, &field);
-    if (!owner) cf_die(member.line, "V: unknown field '%.*s' of '%s'", CF_STR_FMT(member.text), record->name);
-    check_field_access(p, owner, &field, member.line);
+    bool sum = sum_type(base->type);
+    if (sum) {
+        bool uniform = true;
+        if (!common_sum_field(record, member, &field, &uniform, 0) || !uniform)
+            cf_die(member.line, "V: '%.*s' is not a field with shared storage in '%s'",
+                   CF_STR_FMT(member.text), record->name);
+    } else {
+        const VRecord *owner = select_field(record, member, &field);
+        if (!owner) cf_die(member.line, "V: unknown field '%.*s' of '%s'", CF_STR_FMT(member.text), record->name);
+        check_field_access(p, owner, &field, member.line);
+    }
     if (!field.mutable && !p->unsafe)
         cf_die(member.line, "V: field '%.*s' is immutable", CF_STR_FMT(member.text));
     field.mutable = true;
+    if (sum) *base = sum_field_address(p, *base, member);
     return field;
 }
 
@@ -7992,7 +8106,7 @@ static void append_array_path(VParser *p, VValue base, int at) {
             return;
         }
         if (!take(p, '.')) cf_die(at, "V: cannot append to borrowed array storage");
-        VField field = mutable_field(p, base, expect(p, V_NAME, "an array field name"));
+        VField field = mutable_field(p, &base, expect_member_name(p, "an array field name"));
         if (take(p, V_SHL)) {
             if (array_of(field.type).length) cf_die(at, "V: cannot append to a fixed array");
             if (!field.array_binding) cf_die(at, "V: cannot append to borrowed array storage");
@@ -8260,7 +8374,7 @@ static void assignment(VParser *p, VAssignment context) {
                     base = array_method_binding(p, base, "assigning array flags", member.line);
                     storage = (VField){.type = array_flags_type, .offset = V_ARRAY_FLAGS};
                 } else {
-                    storage = mutable_field(p, base, member);
+                    storage = mutable_field(p, &base, member);
                 }
             }
             p->lex = after;
@@ -10502,14 +10616,15 @@ static void layout_fields(VParser *p, VRecord *record) {
     bool mutable_fields = false;
     bool named_fields = false;
     while (!take(p, '}')) {
-        if (kind(p) == V_PUB || kind(p) == V_MUT) {
+        if (((kind(p) == V_PUB || kind(p) == V_MUT) && peek(p) == ':') ||
+            (kind(p) == V_PUB && peek(p) == V_MUT)) {
             public_fields = take(p, V_PUB);
             mutable_fields = take(p, V_MUT);
             expect(p, ':', "':' after field visibility");
             continue;
         }
         VLexer start = p->lex;
-        VToken field = expect(p, V_NAME, "a struct field name");
+        VToken field = expect_member_name(p, "a struct field name");
         bool embedded = kind(p) == '.' || (isupper((unsigned char)field.text.ptr[0]) &&
             (line(p) != field.line || kind(p) == '}' || kind(p) == ';' || kind(p) == '['));
         if (embedded) p->lex = start;
@@ -10560,7 +10675,10 @@ static void layout_fields(VParser *p, VRecord *record) {
                            .mutable = mutable_fields || embedded, .embedded = embedded && !record->is_union,
                            .inline_array = inline_array, .array_binding = array_binding}, field.line);
         if (take(p, '=')) {
-            if (record->is_union) cf_die(field.line, "V: union fields cannot have defaults");
+            if (record->is_union) {
+                if (record->union_default) cf_die(field.line, "V: a union can have only one field default");
+                record->union_default = record->field_count;
+            }
             if (option_type(type)) {
                 if (kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("none"))) {
                     v_advance(&p->lex);

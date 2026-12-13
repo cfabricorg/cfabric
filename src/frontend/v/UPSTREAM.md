@@ -1181,3 +1181,34 @@ fn main() {
 
 The sign flag changes the base and discards the requested padding.
 CFabric accepts binary padding and diagnoses the explicit plus flag.
+
+## Incrementing a common sum-type field emits an invalid C assignment
+
+Reference V 0.5.3 (`54228a4` and `d630812`) on macOS ARM64 accepts
+this source, then Clang rejects the generated C with
+`v -gc none -cc clang run main.v`.
+
+```v
+struct Alpha {
+mut:
+	count int
+}
+
+struct Beta {
+mut:
+	count int
+}
+
+type Countable = Alpha | Beta
+
+fn main() {
+	mut entry := Countable(Beta{count: 1})
+	entry.count++
+	println(entry.count)
+}
+```
+
+The generated C applies postfix increment to a conditional expression
+whose result cannot be assigned. Replacing the increment with
+`entry.count += 1` prints `2` in reference V. CFabric selects the
+active field's address and prints `2` with either form.

@@ -73,13 +73,18 @@ UPSTREAM = {
     "generics/simplemodule/importing_test.v": "",
     "imported_symbols_test.v": "",
     "infix_auto_deref_both_operands_test.v": "",
+    "keyword_as_params_field_test.v": "",
+    "keyword_field_after_struct_default_test.v": "",
     "loops/for_c_init_with_var_assign_test.v": "2\n",
     "loops/for_c_multiple_expressions_in_increment_test.v": "",
     "nested_map_of_fn_call_test.v": "0\n",
     "nested_map_test.v": "{'x': 3}\n",
     "option_result_void_native_test.v": "",
+    "options/option_case_test.v": "",
     "options/option_fn_alias_test.v": "",
     "options/option_if_guard_after_none_check_global_test.v": "",
+    "options/option_match_case_cast_test.v": "",
+    "options/option_match_cases_test.v": "",
     "options/option_fixed_array_alias_assign_test.v": "",
     "printing/dump_fns_test.v": "",
     "printing/print_anon_fn_test.v": "Option(none)\nOption(none)\n",
@@ -87,6 +92,13 @@ UPSTREAM = {
     "return_option_test.v": "0, 1\n",
     "skip_sort_arg_check_test.v": "",
     "static_method_fn_value_global_root_test.v": "",
+    "structs/struct_field_named_as_c_keyword_test.v": "cool\n",
+    "sumtype_cast_reserved_common_field_test.v": "",
+    "sumtype_common_fields_duplicate_embed_test.v": "",
+    "sumtype_default_common_field_test.v": "",
+    "sumtypes/aggregate_with_struct_embed_test.v": "hello\n",
+    "sumtypes/sumtype_common_fields_test.v": "",
+    "sumtypes/sumtype_equality_test.v": "",
     "sumtypes/sumtype_with_alias_fntype_fn_call_test.v": "1\nNone fn\nyes fn: fn (int) int\n",
 }
 
@@ -1359,6 +1371,11 @@ def test_sum_types():
         ("const value = Answer(false)\nfn main() {}", "'bool' is not a variant of 'Answer'"),
         ("fn main() { value := Answer(1); match value { int {} } }", "match must cover every variant"),
         ("fn main() { value := Answer(1); match value { int {} int {} else {} } }", "duplicate match case"),
+        (
+            "struct Small { value int }\nstruct Wide { value string }\n"
+            "type Mixed = Small | Wide\nfn main() { item := Mixed(Small{1}); println(item.value) }",
+            "'value' is not a common field of 'Mixed'",
+        ),
     )
     for source, diagnostic in cases:
         result = run(CFABRIC, "--lang=v", "-e", "type Answer = int | string\n" + source, check=False)

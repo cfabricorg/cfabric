@@ -39,3 +39,18 @@ fn test_union_fixed_array_overlay() {
 	value.bytes = [u8(9), 0, 0, 0, 0, 0, 0, 0]!
 	assert unsafe { value.word } == u64(9)
 }
+
+union DefaultNumber {
+	int i64 = 7
+	value f64
+}
+
+struct DefaultNumberHolder {
+	number DefaultNumber
+}
+
+fn test_union_default() {
+	assert unsafe { DefaultNumber{}.int } == 7
+	assert unsafe { DefaultNumberHolder{}.number.int } == 7
+	assert unsafe { DefaultNumber{value: 1.5}.value } == 1.5
+}
