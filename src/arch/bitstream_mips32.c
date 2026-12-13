@@ -645,16 +645,27 @@ static void emit_core(IPCore *core) {
             if (ty_is_float(pty)) {
                 bool f32 = ty_is_f32(pty);
                 if (fp_reg < 8u) {
-                    if (core->slots[p].is_fp && core->slots[p].phys < 32u && f32)
-                        fp_mfc1(core->slots[p].phys, F12 + 2u * fp_reg);
-                    else
-                        fp_store(core->slots[p].spill_idx, F12 + 2u * fp_reg, f32);
+                    const FlopSlot *pf = &core->slots[p];
+                    if (pf->is_fp && pf->phys < 32u) {
+                        fp_mfc1(pf->phys, F12 + 2u * fp_reg);
+                        if (!f32) fp_mfc1(pf->phys + 1u, F12 + 2u * fp_reg + 1u);
+                    } else {
+                        fp_store(pf->spill_idx, F12 + 2u * fp_reg, f32);
+                    }
                     fp_reg++;
                 } else {
                     if (!f32 && (stack_off & 7u)) stack_off = (stack_off + 7u) & ~7u;
                     if (f32) fp_lwc1(F0, FP, (int32_t)(16u + stack_off));
                     else     fp_ldc1(F0, FP, (int32_t)(16u + stack_off));
-                    fp_store(core->slots[p].spill_idx, F0, f32);
+                    const FlopSlot *pf = &core->slots[p];
+                    if (pf->is_fp && pf->phys < 32u && !f32) {
+                        fp_mfc1(pf->phys, F0);
+                        fp_mfc1(pf->phys + 1u, F0 + 1u);
+                    } else if (pf->is_fp && pf->phys < 32u) {
+                        fp_mfc1(pf->phys, F0);
+                    } else {
+                        fp_store(pf->spill_idx, F0, f32);
+                    }
                     stack_off += f32 ? 4u : 8u;
                 }
                 continue;
@@ -722,11 +733,19 @@ static void emit_core(IPCore *core) {
             break;
         case OP_FFLOP_RD:
             if (n->flags & FLAG_FLOAT) {
-                if (core->slots[n->imm].is_fp && core->slots[n->imm].phys < 32u) {
-                    /* single-precision value in a shared GPR home */
-                    sw_at(core->slots[n->imm].phys, slot_disp(dst));
+                const FlopSlot *f = &core->slots[n->imm];
+                if (f->is_fp && f->phys < 32u) {
+                    /* value in a shared GPR home (a double is a word pair) */
+                    /* The FPU pair is [even=low, odd=high] while the frame
+                     * slot is big-endian [high, low]: swap the words. */
+                    if (f->is_f32) {
+                        sw_at(f->phys, slot_disp(dst));
+                    } else {
+                        sw_at(f->phys + 1u, slot_disp(dst));
+                        sw_at(f->phys, slot_disp(dst) + 4);
+                    }
                 } else {
-                    fp_load(F0, core->slots[n->imm].spill_idx, node_f32(n));
+                    fp_load(F0, f->spill_idx, node_f32(n));
                     fp_store(dst, F0, node_f32(n));
                 }
             } else {
@@ -736,11 +755,18 @@ static void emit_core(IPCore *core) {
             break;
         case OP_FFLOP_WR:
             if (n->flags & FLAG_FLOAT) {
-                if (core->slots[n->imm].is_fp && core->slots[n->imm].phys < 32u) {
-                    lw_at(core->slots[n->imm].phys, slot_disp(expr_slot(core, n->in0)));
+                const FlopSlot *f = &core->slots[n->imm];
+                if (f->is_fp && f->phys < 32u) {
+                    uint16_t src = expr_slot(core, n->in0);
+                    if (f->is_f32) {
+                        lw_at(f->phys, slot_disp(src));
+                    } else {
+                        lw_at(f->phys + 1u, slot_disp(src));
+                        lw_at(f->phys, slot_disp(src) + 4);
+                    }
                 } else {
                     fp_load(F0, expr_slot(core, n->in0), node_f32(n));
-                    fp_store(core->slots[n->imm].spill_idx, F0, node_f32(n));
+                    fp_store(f->spill_idx, F0, node_f32(n));
                 }
             } else {
                 load_wire(core, T0, n->in0);

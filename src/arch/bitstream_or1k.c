@@ -261,6 +261,32 @@ static void fp_st(uint16_t slot, uint32_t r, bool f32) {
     if (!f32) sw_off(FP, r + 1u, slot_disp(slot) + 4);
 }
 
+/* A double whose Flip-Flop home is a GPR pair occupies two consecutive words,
+ * in the same order as an 8-byte frame slot.  These copy both words between a
+ * pair home and a wire (which may itself have a pair home). */
+static void pair_to_wire(const IPCore *core, uint16_t id, uint8_t r) {
+    const Node *w = &g_cf.nodes[id];
+    if (reg_home(w->reg)) {
+        move_reg(w->reg, r);
+        move_reg(w->reg + 1u, r + 1u);
+    } else {
+        uint16_t slot = expr_slot(core, id);
+        sw_off(FP, r, slot_disp(slot));
+        sw_off(FP, r + 1u, slot_disp(slot) + 4);
+    }
+}
+static void wire_to_pair(const IPCore *core, uint8_t r, uint16_t id) {
+    const Node *w = &g_cf.nodes[id];
+    if (reg_home(w->reg)) {
+        move_reg(r, w->reg);
+        move_reg(r + 1u, w->reg + 1u);
+    } else {
+        uint16_t slot = expr_slot(core, id);
+        lw_off(r, FP, slot_disp(slot));
+        lw_off(r + 1u, FP, slot_disp(slot) + 4);
+    }
+}
+
 
 static bool node_f32(const Node *n);
 
@@ -619,10 +645,18 @@ static void emit_core(IPCore *core) {
             if (wide && (reg & 1u)) reg++;
             if (reg + need <= 6u) {
                 if (wide) {
+                    const FlopSlot *pf = &core->slots[p];
+                    bool fpair = pf->is_fp && reg_home(pf->phys) && !pf->is_f32;
                     int32_t off = g_cf.body_params[core->body_param_offset + p].quad_offset -
                                   (int32_t)s_frame_bytes;
-                    sw_off(FP, A0 + reg + 1u, off);     /* high word first */
-                    sw_off(FP, A0 + reg, off + 4);      /* low word */
+                    if (fpair) {
+                        /* same word order as the frame slot it replaces */
+                        sw_off(FP, A0 + reg + 1u, (int32_t)pf->phys);
+                        sw_off(FP, A0 + reg, (int32_t)pf->phys + 4);
+                    } else {
+                        sw_off(FP, A0 + reg + 1u, off);     /* high word first */
+                        sw_off(FP, A0 + reg, off + 4);      /* low word */
+                    }
                 } else {
                     store_local(&core->slots[p], A0 + reg);
                 }
@@ -630,12 +664,19 @@ static void emit_core(IPCore *core) {
             } else {
                 if (wide) {
                     if (stack_off & 4u) stack_off += 4u;
+                    const FlopSlot *pf = &core->slots[p];
+                    bool fpair = pf->is_fp && reg_home(pf->phys) && !pf->is_f32;
                     int32_t off = g_cf.body_params[core->body_param_offset + p].quad_offset -
                                   (int32_t)s_frame_bytes;
                     lw_off(S9, FP, (int32_t)stack_off);      /* high word */
                     lw_off(S8, FP, (int32_t)stack_off + 4);  /* low word */
-                    sw_off(FP, S9, off);
-                    sw_off(FP, S8, off + 4);
+                    if (fpair) {
+                        sw_off(FP, S9, (int32_t)pf->phys);
+                        sw_off(FP, S8, (int32_t)pf->phys + 4);
+                    } else {
+                        sw_off(FP, S9, off);
+                        sw_off(FP, S8, off + 4);
+                    }
                     stack_off += 8;
                 } else {
                     lw_off(S9, FP, (int32_t)stack_off);
@@ -675,14 +716,26 @@ static void emit_core(IPCore *core) {
             li32(S0, (uint32_t)g_cf.consts[n->imm]);
             store_wire(core, i, S0);
             break;
-        case OP_FFLOP_RD:
-            load_local(S0, &core->slots[n->imm]);
-            store_wire(core, i, S0);
+        case OP_FFLOP_RD: {
+            const FlopSlot *f = &core->slots[n->imm];
+            if (f->is_fp && reg_home(f->phys) && !f->is_f32) {
+                pair_to_wire(core, i, (uint8_t)f->phys);
+            } else {
+                load_local(S0, f);
+                store_wire(core, i, S0);
+            }
             break;
-        case OP_FFLOP_WR:
-            load_wire(core, S0, n->in0);
-            store_local(&core->slots[n->imm], S0);
+        }
+        case OP_FFLOP_WR: {
+            const FlopSlot *f = &core->slots[n->imm];
+            if (f->is_fp && reg_home(f->phys) && !f->is_f32) {
+                wire_to_pair(core, (uint8_t)f->phys, n->in0);
+            } else {
+                load_wire(core, S0, n->in0);
+                store_local(f, S0);
+            }
             break;
+        }
         case OP_COPY:
         case OP_SXTW:
         case OP_UXTW:

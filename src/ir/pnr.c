@@ -430,25 +430,23 @@ static void pnr_pin_pools(IPCore *core, const uint16_t *slot_order,
         uint16_t s = slot_order[idx];
         if (!slot_used[s]) continue;
         if (core->slots[s].is_fp && !core->slots[s].is_vec && fp_pin) {
-            /* A shared GPR file (OpenRISC, MIPS32) only takes single-precision
-             * homes for now: a double would need an even/odd pair. */
-            if (fp_shared_gpr && !core->slots[s].is_f32) {
-                core->slots[s].spill_idx = core->num_extra_flops++;
-                continue;
-            }
-            bool pair = fp_pairs && !core->slots[s].is_f32;
+            /* A double needs an even/odd pair on every FP file: a dedicated
+             * 64-bit register file counts it as one even register (fp_pairs),
+             * a shared GPR file as two consecutive words (fp_shared_gpr). */
+            bool pair = !core->slots[s].is_f32 && (fp_pairs || fp_shared_gpr);
             bool assigned = false;
             for (int k = 0; k < fp_pin_n; k++) {
                 uint8_t num = fp_pin[k];
                 if (pair && (num & 1u)) continue;
-                uint8_t r = fp_shared_gpr ? num : REG_MAKE_FP(num);
+                uint8_t r  = fp_shared_gpr ? num : REG_MAKE_FP(num);
+                uint8_t r2 = fp_shared_gpr ? (uint8_t)(num + 1u) : REG_MAKE_FP(num + 1u);
                 if (PNR_PAIR_BUSY(num, slot_first[s], slot_last[s])) continue;
                 if (!pnr_reg_free_for_slot(core, r, slot_first[s], slot_last[s],
                                            slot_first, slot_last, slot_used)) continue;
                 if (pair) {
                     if (PNR_PAIR_BUSY(num + 1u, slot_first[s], slot_last[s])) continue;
-                    if (!pnr_reg_free_for_slot(core, REG_MAKE_FP(num + 1u), slot_first[s],
-                                               slot_last[s], slot_first, slot_last, slot_used))
+                    if (!pnr_reg_free_for_slot(core, r2, slot_first[s], slot_last[s],
+                                               slot_first, slot_last, slot_used))
                         continue;
                 }
                 core->slots[s].phys = r;
@@ -457,7 +455,9 @@ static void pnr_pin_pools(IPCore *core, const uint16_t *slot_order,
                 if (pair) {
                     pair_first[num + 1u] = slot_first[s];
                     pair_last[num + 1u]  = slot_last[s];
-                    core->used_callee_fp_mask |= (1u << (num + 1u));
+                    if (fp_shared_gpr) { core->used_callee_mask |= (1u << (num + 1u));
+                                         pinned |= (1u << (num + 1u)); }
+                    else               core->used_callee_fp_mask |= (1u << (num + 1u));
                 }
                 assigned = true;
                 break;
@@ -472,6 +472,8 @@ static void pnr_pin_pools(IPCore *core, const uint16_t *slot_order,
         bool assigned = false;
         for (int k = 0; k < pin_n; k++) {
             uint8_t r = pin[k];
+            /* The odd half of a double already lives here. */
+            if (PNR_PAIR_BUSY(r, slot_first[s], slot_last[s])) continue;
             if (pnr_reg_free_for_slot(core, r, slot_first[s], slot_last[s],
                                       slot_first, slot_last, slot_used)) {
                 core->slots[s].phys = r;
