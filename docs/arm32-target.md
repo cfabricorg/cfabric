@@ -102,8 +102,8 @@ After `push {r4, lr}` and `mov r4, sp`:
   `r0-r3`/stack, the callee saves `r0-r3` contiguously with the caller's stack
   arguments, and `va_list` is a pointer into that area (`va_arg` of a double
   or 64-bit integer aligns up to 8). A variadic callee receives its named FP
-  parameters through the core bank too. Thumb (`--density`) has no FP or
-  variadic support.
+  parameters through the core bank too. Thumb (`--density`) follows the same
+  convention.
 - **Dense `switch`:** a PC-relative jump table (`add r1, pc, r0, lsl #2;
   ldr r1, [r1, #8]; add pc, pc, r1`) whose entries are patched per core.
 - **Register allocation:** the A32 emitter is linearly scanned into the
@@ -145,15 +145,25 @@ returns are `pop {..., pc}` with the saved LR's bit 0 set, and function/label
 addresses are tagged with bit 0 for `bx`/`blx`. The ELF entry point is
 `0x40010001` and the startup stub is emitted in Thumb as well.
 
-Scope of the first T32 emitter: the integer subset including 64-bit integers,
-switch tables, bulk copies, `alloca` and the bit intrinsics. Flip-Flops and
-wires are register-allocated into `r5`-`r7` (the prologue pads its `PUSH` mask
-and the incoming stack arguments move up accordingly). Floating point is
-rejected in Thumb mode for now. Encodings live in
-`src/arch/arm32_thumb_enc.[ch]` and are diff-tested against clang's Thumb
-assembler (`tests/test_arm32_thumb_enc.py`, 82/82); the emitter itself is
-verified by the same differential probe as A32, built with
-`--density -DCF_NO_FP` (`tests/test_arm32_qemu.py`).
+The T32 emitter covers the same subset as A32: integers including 64-bit
+values, switch tables, bulk copies, `alloca`, the bit intrinsics, the VFP
+floating point, variadic definitions and 32-bit atomics. Flip-Flops and wires
+are register-allocated into `r5`-`r7` (16-bit `PUSH`/`POP` cannot reach
+`r8`-`r11`); when the saved word count is odd the frame absorbs the extra word
+so `sp` stays 8-byte aligned at calls. FP Flip-Flops and wires share the same
+`s16`-`s31` VFP pool as A32 and are saved with `vpush`/`vpop`.
+
+The VFP encodings are identical in A32 and T32 state, so the A32 encoders are
+reused; the only difference is that Thumb stores a 32-bit instruction's first
+(most-significant) halfword at the lower address, which `Arm32Buf.t32` makes
+`arm32_emit` honour. Two places needed a wide Thumb encoding the 16-bit forms
+cannot express: `pop` of `lr` in the variadic epilogue (`thumb_pop_w`) and the
+high-register `cmp` of the atomic compare-exchange (`thumb_alu_w`).
+
+Encodings live in `src/arch/arm32_thumb_enc.[ch]` and are diff-tested against
+clang's Thumb assembler (`tests/test_arm32_thumb_enc.py`, 82/82); the emitter
+is verified by the coverage matrix, which runs all 50 `tests/programs/`
+entries under QEMU and compares stdout with the host reference.
 
 Density is currently modest: the 1452-byte Thumb kernel example is 3.5%
 smaller than its 1504-byte A32 build, while the wide-integer-heavy probe is

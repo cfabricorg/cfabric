@@ -42,7 +42,9 @@ Remaining:
 - [ ] Thumb density tuning: positive-offset slot addressing to unlock 16-bit
       `ldr`/`str` forms, shorter address materialisation. Today T32 is correct
       but only ~3.5% smaller on the kernel example and larger on wide-int code.
-- [ ] Floating point in Thumb mode (VFP T32 encodings).
+- [x] Floating point in Thumb mode (VFP T32 encodings), variadic
+      definitions and 32-bit atomics; the T32 target now passes all 50
+      coverage programs.
 - [ ] NEON / SIMD (currently disabled for the target).
 - [x] 32-bit atomics (`LDREX`/`STREX`).
 - [ ] 64-bit atomics, inline asm, TLS.
