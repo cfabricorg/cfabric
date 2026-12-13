@@ -51,12 +51,12 @@ def main():
         tmp = Path(tmp)
         exe = tmp / "program"
 
-        def verify(path, expected):
-            check(expected, CF, path)
+        def verify(path, expected, *args):
+            check(expected, CF, path, *args)
             run(CF, "-o", exe, path)
-            check(expected, exe)
+            check(expected, exe, *args)
             if java:
-                check(expected, java, "--enable-native-access=ALL-UNNAMED", path)
+                check(expected, java, "--enable-native-access=ALL-UNNAMED", path, *args)
             print(f"PASS {path.name} (JIT, native" + (", JDK)" if java else ")"))
 
         check("42\n", CF, "--lang=java", "-e", """
@@ -102,6 +102,20 @@ def main():
                 String s = "value=" + (6 * 7);
                 System.out.println(s + ", ok=" + true);
             } }
+        """)
+        verify(EXAMPLES / "Arrays.java", "10\n20\none\ntwo\nout of bounds\n", "one", "two")
+        check("2\n1\nnegative\n", CF, "--lang=java", "-e", """
+            class Main {
+                static int[][] data = {{1, 2}, {3}};
+                public static void main(String[] args) {
+                    int i = 0;
+                    data[0][i++]++;
+                    System.out.println(data[0][0]);
+                    System.out.println(i);
+                    try { int[] bad = new int[-1]; }
+                    catch (NegativeArraySizeException e) { System.out.println("negative"); }
+                }
+            }
         """)
         verify(EXAMPLES / "Classes.java", "Count = 16\nDoubled = 32\nRejected: negative increment\nStill 16\n")
         verify(EXAMPLES / "Foreign.java", "abs = 42\nstrlen = 11\n")
@@ -187,7 +201,9 @@ class Child extends Parent {
             ("class A extends B {} class B extends A {}", "cyclic"),
             ("class A { final int f(){return 1;} } class B extends A { int f(){return 2;} }", "final"),
             ("class A { static void f() {} static void f(int n) {} }", "overloaded"),
-            (program("int[] a = {1, 2};"), "arrays"),
+            (program("int[] a = {1, 2}; a.length = 5;"), "non-variable"),
+            (program("int[] a = new int[true];"), "integer"),
+            (program("int[] a = {1}; System.out.println(a[-1]);"), "array index out of bounds"),
             (program('throw new RuntimeException("uncaught");'), "Uncaught exception: uncaught"),
             (foreign.replace('"abs"', '"unknown"'), "unsupported Java foreign symbol"),
             (foreign.replace("of(JAVA_LONG, ADDRESS)", "of(JAVA_INT, ADDRESS)"), "wrong FunctionDescriptor"),

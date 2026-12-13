@@ -37,7 +37,8 @@ static JVar locals[MAX_LOCALS];
 static struct {
     MicroBuf *out;
     int pos, nclass, nmember, nlocal, entry, owner, method, handler;
-    int depth, temp;
+    int depth, temp, argv;
+    bool arrays;
     bool objects, exceptions, strings, ffm, wrapper, concat, static_init;
     size_t used;
 } j;
@@ -162,7 +163,18 @@ static int type_at(int token) {
     return c ? c : J_UNKNOWN;
 }
 
+/* Subtract a stride larger than the scalar/class type range per rank. */
+enum { J_DIM = 256, J_MAX_RANK = 8 };
+static bool is_array(int type) { return type <= -J_DIM + J_CLASSES; }
+
+static int array_type(int type) {
+    if (type == J_VOID || type <= -J_DIM * J_MAX_RANK + J_CLASSES)
+        JERR(j.pos, "invalid or excessively nested Java array");
+    return type - J_DIM;
+}
+
 static const char *ctype(int type) {
+    if (is_array(type)) return "JArray *";
     switch (type) {
     case J_VOID: return "void";
     case J_BOOL: return "bool";
@@ -183,6 +195,10 @@ static int read_type(void) {
     int type = type_at(j.pos);
     if (type == J_UNKNOWN) JERR(j.pos, "unsupported Java type '%.*s'", NAME(j.pos));
     j.pos++;
+    while (at(j.pos, "[") && at(j.pos + 1, "]")) {
+        type = array_type(type);
+        j.pos += 2;
+    }
     return type;
 }
 
@@ -235,7 +251,10 @@ static void index_class(int c) {
         if (!m->method) {
             if (take("=")) {
                 m->body = j.pos;
-                while (tokens[j.pos].text.len && !at(j.pos, ";") && !at(j.pos, "}")) j.pos++;
+                while (tokens[j.pos].text.len && !at(j.pos, ";") && !at(j.pos, "}")) {
+                    if (at(j.pos, "{")) j.pos = tokens[j.pos].match;
+                    j.pos++;
+                }
             }
             if (m->shared) j.wrapper = true;
             if (m->shared && m->fixed && !m->body) JERR(m->name, "static final field needs an initializer");
@@ -249,7 +268,7 @@ static void index_class(int c) {
             m->type = J_INT; /* Preserve legacy int main and return 0 examples. */
             if (!at(j.pos, ")")) {
                 take("final");
-                expect("String"); expect("["); expect("]"); name();
+                expect("String"); expect("["); expect("]"); j.argv = name();
             }
         } else if (!at(j.pos, ")")) {
             do {
@@ -319,6 +338,19 @@ static void index_program(void) {
         for (int k = 0; k < m->count; k++)
             if (b->params[k].type != m->params[k].type) JERR(m->name, "incompatible Java override");
     }
+    /* An unused String[] parameter must not add heap code to HLS kernels. */
+    bool used = false;
+    for (int i = 1; tokens[i].text.len; i++) {
+        if (at(i, "[") && i != j.argv - 2) j.arrays = true;
+        if (j.argv && i != j.argv && same(j.argv, i)) used = true;
+    }
+    if (!used) j.argv = 0;
+    else {
+        members[j.entry].params[0] = (JVar){.name = j.argv, .type = array_type(J_STRING)};
+        members[j.entry].count = 1;
+        j.arrays = true;
+    }
+    j.exceptions |= j.arrays;
     j.wrapper |= j.objects || j.exceptions || j.strings;
 }
 
@@ -359,6 +391,13 @@ static const char *propagate(void) {
     return members[j.method].type == J_VOID ? "return;" : "return 0;";
 }
 
+enum {
+    J_THROWABLE = 1, J_CHECKED, J_RUNTIME, J_ARGUMENT, J_STATE, J_ARITHMETIC,
+    J_NULL, J_BOUNDS, J_UNSUPPORTED, J_ARRAY_BOUNDS, J_NEGATIVE_SIZE
+};
+
+#include "micro_java_arrays.inc"
+
 /* A throw is an abrupt completion. Check it at the call itself, including
  * inside a return, a larger expression, or a short-circuited condition. */
 static JValue call(int id, int construct, const char *receiver, bool direct) {
@@ -382,9 +421,8 @@ static JValue call(int id, int construct, const char *receiver, bool direct) {
     else if (m->ctor) code = format("jc%d(%s)", m->owner, args);
     else code = format("j%c%d(%s)", direct || m->shared ? 'm' : 'v', id, args);
     if (j.exceptions) {
-        int temp = ++j.temp;
-        if (type == J_VOID) code = format("({ %s; if (je) %s (void)0; })", code, propagate());
-        else code = format("({ %s jt%d = %s; if (je) %s jt%d; })", ctype(type), temp, code, propagate(), temp);
+        if (type != J_VOID) return checked(type, code);
+        code = format("({ %s; if (je) %s (void)0; })", code, propagate());
     }
     return value(type, code);
 }
@@ -429,12 +467,15 @@ static JValue primary(void) {
     }
     if (take("!") || take("-") || take("+") || take("~") || take("++") || take("--")) {
         JValue v = expression(13);
+        if (is_array(v.type)) JERR(t, "invalid Java array operation");
         if (tokens[t].text.len == 2) writable(v, t);
         return value(at(t, "!") ? J_BOOL : v.type, format("(%.*s%s)", NAME(t), v.code));
     }
     if (take("new")) {
-        int c = class_id(name());
-        if (!c) JERR(t, "unknown Java class '%.*s'", NAME(t + 1));
+        int token = name();
+        int c = type_at(token);
+        if (c != J_UNKNOWN && at(j.pos, "[")) return new_array(c);
+        if (c <= 0) JERR(t, "unknown Java class '%.*s'", NAME(t + 1));
         return call(classes[c].ctor, c, NULL, true);
     }
     if (take("true") || take("false")) return value(J_BOOL, at(t, "true") ? "1" : "0");
@@ -504,17 +545,33 @@ static const char *as_string(JValue v) {
 static JValue expression(int prec) {
     if (++j.depth > 128) JERR(j.pos, "Java expression nested too deeply");
     JValue a = primary();
-    while (take(".")) {
+    while (at(j.pos, "[") || at(j.pos, ".")) {
+        if (take("[")) {
+            if (!is_array(a.type)) JERR(j.pos, "expected a Java array");
+            JValue index = expression(1);
+            expect("]");
+            a = subscript(a, index);
+            continue;
+        }
+        expect(".");
+        if (is_array(a.type)) {
+            expect("length");
+            a = checked(J_INT, format("jlength(%s)", a.code));
+            continue;
+        }
         if (a.type <= 0) JERR(j.pos, "unsupported Java receiver");
         a = member(a.type, name(), a.code, false);
     }
     if (take("++") || take("--")) {
+        if (is_array(a.type)) JERR(j.pos, "invalid Java array operation");
         writable(a, j.pos - 1);
         a = value(a.type, format("(%s%.*s)", a.code, NAME(j.pos - 1)));
     }
     while (precedence(j.pos) >= prec) {
         int op = j.pos++, p = precedence(op);
         if (p == 1) writable(a, op);
+        if (is_array(a.type) && !at(op, "=") && !at(op, "==") && !at(op, "!="))
+            JERR(op, "invalid Java array operation");
         if (p == 2) {
             JValue yes = expression(1);
             expect(":");
@@ -524,6 +581,7 @@ static JValue expression(int prec) {
             continue;
         }
         JValue b = expression(p == 1 ? p : p + 1);
+        if (is_array(b.type) && !is_array(a.type)) JERR(op, "incompatible Java array types");
         if (at(op, "+") && (a.type == J_STRING || b.type == J_STRING)) {
             j.concat = true;
             a = value(J_STRING, format("jcat(%s, %s)", as_string(a), as_string(b)));
@@ -549,12 +607,12 @@ static JValue expression(int prec) {
 
 /* An exception carries a kind and a message. The order groups all supported
  * RuntimeException subclasses together for a catch on the base type. */
-enum { J_THROWABLE = 1, J_CHECKED, J_RUNTIME };
 static int exception_kind(void) {
     static const char *const kinds[] = {
         "Throwable", "Exception", "RuntimeException", "IllegalArgumentException",
         "IllegalStateException", "ArithmeticException", "NullPointerException",
-        "IndexOutOfBoundsException", "UnsupportedOperationException"
+        "IndexOutOfBoundsException", "UnsupportedOperationException",
+        "ArrayIndexOutOfBoundsException", "NegativeArraySizeException"
     };
     int t = name();
     for (size_t i = 0; i < sizeof(kinds) / sizeof(*kinds); i++)
@@ -603,8 +661,9 @@ static void try_statement(void) {
         expect(")");
         int saved = j.nlocal;
         bind((JVar){.name = var, .type = J_EXCEPTION, .fixed = true});
-        OUT("if (je %s %d) { int jk%d = je; const char *v%d = jmessage; je = 0;\n",
-            kind <= J_RUNTIME ? ">=" : "==", kind, var, var);
+        OUT("if (je %s %d", kind <= J_RUNTIME ? ">=" : "==", kind);
+        if (kind == J_BOUNDS) OUT(" || je == %d", J_ARRAY_BOUNDS);
+        OUT(") { int jk%d = je; const char *v%d = jmessage; je = 0;\n", var, var);
         block();
         OUT("} else ");
         j.nlocal = saved;
@@ -642,11 +701,10 @@ static void simple_statement(void) {
     if (at(j.pos, "const")) JERR(j.pos, "Java uses 'final' for constants");
     if (type_at(j.pos) != J_UNKNOWN && !at(j.pos + 1, ".")) {
         int type = read_type();
-        if (at(j.pos, "[")) JERR(j.pos, "Java arrays are not supported");
         int token = name();
         OUT("%s v%d", ctype(type), token);
         if (take("=")) {
-            JValue init = expression(1);
+            JValue init = at(j.pos, "{") ? array_literal(type) : expression(1);
             check_type(type, init.type, token);
             OUT(" = %s", init.code);
         } else if (fixed) JERR(token, "final local needs an initializer");
@@ -683,6 +741,11 @@ static void statement(void) {
     } else if (take("for")) {
         int saved = j.nlocal;
         expect("(");
+        if (enhanced_for()) {
+            j.nlocal = saved;
+            j.depth--;
+            return;
+        }
         OUT("for (");
         if (!at(j.pos, ";")) simple_statement();
         expect(";"); OUT("; ");
@@ -725,10 +788,11 @@ static void statement(void) {
 static void emit_runtime(void) {
     mb_emit_prelude(j.out);
     if (j.ffm) OUT("#include <ctype.h>\n#include <math.h>\n");
-    if (j.objects || j.strings || j.ffm) OUT("#include <stdlib.h>\n#include <string.h>\n");
+    if (j.objects || j.arrays || j.strings || j.ffm) OUT("#include <stdlib.h>\n#include <string.h>\n");
     if (j.exceptions) OUT("static int je; static const char *jmessage;\n");
-    if (j.objects || j.strings) OUT("static void *jalloc(size_t); static void jfree(void);\n");
-    if (j.strings) OUT("static const char *jcat(const char *, const char *); static const char *jnum(long long);\n");
+    if (j.objects || j.arrays || j.strings) OUT("static void *jalloc(size_t); static void jfree(void);\n");
+    if (j.arrays || j.strings) OUT("static const char *jcat(const char *, const char *); static const char *jnum(long long);\n");
+    if (j.arrays) array_runtime();
     OUT("typedef struct JObject JObject;\nstruct JObject { int tag;\n");
     for (int i = 1; i <= j.nmember; i++) {
         JMember *m = &members[i];
@@ -744,7 +808,7 @@ static void emit_runtime(void) {
 /* Only emit allocation code when a new object or a real concatenation
  * was lowered. A numeric '+' must remain synthesizable for --verilog. */
 static void emit_heap(void) {
-    if (j.objects || j.concat) {
+    if (j.objects || j.arrays || j.concat) {
         mb_puts(j.out,
             "typedef struct JMem { struct JMem *next; } JMem;\n"
             "static JMem *jheap;\n"
@@ -825,7 +889,7 @@ static void initialize_field(int id) {
     size_t used = j.used;
     j.pos = m->body;
     j.owner = m->owner;
-    JValue init = expression(1);
+    JValue init = at(j.pos, "{") ? array_literal(m->type) : expression(1);
     check_type(m->type, init.type, m->name);
     expect(";");
     OUT("%sjf%d = %s;\n", m->shared ? "" : "self->", id, init.code);
@@ -931,16 +995,21 @@ void micro_java_to_c(const char *src, MicroBuf *out) {
         if (members[i].method && !members[i].ctor) emit_method(i);
     }
     if (j.wrapper && j.entry) {
-        OUT("int main(void) { int status = 0;\n");
+        OUT("int main(%s) { int status = 0;\n", j.argv ? "int argc, char **argv" : "void");
         j.static_init = true;
         for (int c = 1; c <= j.nclass; c++) {
             begin_method(c, j.entry);
+            j.nlocal = 0;
             initialize_fields(c, true);
         }
         j.static_init = false;
-        OUT("status = jm%d();\n", j.entry);
+        if (j.argv) {
+            OUT("JArray *args = jarray(argc - 1, sizeof(char *));\n"
+                "for (int i = 1; i < argc; i++) ((char **)args->data)[i-1] = argv[i];\n");
+        }
+        OUT("status = jm%d(%s);\n", j.entry, j.argv ? "args" : "");
         if (j.exceptions) OUT("failed: if (je) { fprintf(stderr, \"Uncaught exception: %%s\\n\", jmessage); status = 1; }\n");
-        if (j.objects || j.concat) OUT("jfree();\n");
+        if (j.objects || j.arrays || j.concat) OUT("jfree();\n");
         OUT("return status; }\n");
     }
     emit_heap();

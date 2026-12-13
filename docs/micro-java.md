@@ -15,6 +15,18 @@ another recursively, by name or through a class qualifier. Parameters and
 locals support the scalar numeric types, `boolean` and `String`. Use
 `System.out.print` or `System.out.println` for output.
 
+## Arrays
+
+[Arrays.java](../examples/micro/Arrays.java) uses array literals, rectangular
+allocation, indexing, `length`, enhanced `for` loops and `String[] args`.
+Run `cfabric examples/micro/Arrays.java one two` to pass arguments.
+
+Arrays of scalars, strings and objects can be shared, returned from methods
+and nested up to eight dimensions. Declare the brackets on the type, as in
+`int[] values`. Indexing and allocation raise catchable
+`ArrayIndexOutOfBoundsException` and `NegativeArraySizeException` errors.
+Array covariance and array library methods are unsupported.
+
 ## Constants
 
 Use `final int limit = 10;` for a local and `static final int LIMIT = 10;`
@@ -118,9 +130,7 @@ python3 tests/frontends/micro/test_micro_java.py
 - One source file per program. Packages, general imports, class files as input,
   nested classes, interfaces, abstract methods, overloading, enums, records,
   generics and lambdas are unsupported.
-- The main parameter is recognized but its contents are unavailable.
-  Arrays, enhanced for loops, collections, boxing and most library APIs
-  are missing.
+- Collections, boxing and most library APIs are missing.
 - Access modifiers are parsed without enforcement. Type checking and
   definite assignment checks are partial. Numeric operations and
   floating-point formatting follow the underlying C implementation.
