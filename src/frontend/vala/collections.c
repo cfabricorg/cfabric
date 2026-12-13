@@ -159,18 +159,18 @@ void vala_declare_thread_pool_members(VParser *p, uint16_t record) {
     CType pointer = vala_abi_type(VP(TY_VOID));
     CType error = {.base = TY_VOID, .ptr_depth = 2};
     CType constructor[] = {pointer, pointer, TYPE(TY_I32), TYPE(TY_BOOL), error};
-    u->functions[u->function_count++] = (VFunction){
+    vala_add_function(p, (VFunction){
         .name = CF_STR_LIT("with_owned_data"), .record = record, .ctor = true, .external = true,
         .result = pool_type, .params = params + 1, .count = 4, .errors = errors, .error_count = 1,
         .abi_count = 5, .abi_order = {0, 3, 1, 2, 4},
         .core = vala_extern(p, "g_thread_pool_new", constructor[0], constructor, 5, false),
-    };
+    });
     CType add[] = {pointer, pointer, error};
-    u->functions[u->function_count++] = (VFunction){
+    vala_add_function(p, (VFunction){
         .name = CF_STR_LIT("add"), .record = record, .receiver = true, .external = true,
         .result = VT(TY_VOID), .params = params + 5, .count = 1, .errors = errors, .error_count = 1,
         .core = vala_extern(p, "g_thread_pool_push", (CType)TYPE(TY_BOOL), add, 3, false),
-    };
+    });
 }
 
 VExpr vala_thread_pool_worker(VParser *p, VType callback) {

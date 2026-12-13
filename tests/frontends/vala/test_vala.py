@@ -1527,7 +1527,7 @@ def test_library():
     lib.cf_compile_vala_with_profile.argtypes = [ctypes.c_char_p, ctypes.c_int]
     lib.cf_compile_vala_with_profile.restype = ctypes.c_int
 
-    assert lib.cf_compile_vala(b"int broken () { return ; }") == -1
+    assert lib.cf_compile_vala(b"public int square (int n) { return ; }") == -1
     assert b"Vala:" in lib.cf_last_error()
     assert lib.cf_compile_vala(b"public int square (int n) { return n * n; }") == 0
     square = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int)(lib.cf_get_fn(b"square"))

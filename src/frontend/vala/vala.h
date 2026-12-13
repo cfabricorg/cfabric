@@ -71,6 +71,7 @@ typedef struct {
 #define V_MAX_ARRAY_RANK 16
 /* Imported VAPI functions occupy declarations without requiring an IR core. */
 #define V_MAX_FUNCTIONS (MAX_CORES + MAX_EXTERNS)
+enum { V_FUNCTION_BUCKETS = 512 };
 #define V_STACK_ARRAY_LIMIT (16u * 1024)
 
 typedef struct {
@@ -414,6 +415,8 @@ typedef struct {
     size_t contract_call_count, contract_call_capacity;
     VRecord records[MAX_STRUCTS];
     VFunction functions[V_MAX_FUNCTIONS];
+    uint16_t function_head[V_FUNCTION_BUCKETS], function_tail[V_FUNCTION_BUCKETS];
+    uint16_t function_next[V_MAX_FUNCTIONS]; /* One-based IDs in declaration order. */
     VGeneric generics[MAX_STRUCTS];
     VSpecialization *specializations;
     size_t specialization_count, specialization_capacity;
@@ -657,6 +660,7 @@ bool vala_can_access(VParser *p, uint16_t record, bool private, bool protected);
 bool vala_can_call(VParser *p, const VFunction *fn);
 CfStr vala_qualified_space(const VParser *p, CfStr space);
 uint16_t vala_enclosing_record(const VParser *p, uint16_t record);
+VFunction *vala_add_function(VParser *p, VFunction signature);
 VFunction *vala_function(VParser *p, uint16_t record, CfStr space, CfStr name, bool ctor);
 VFunction *vala_class_function(VParser *p, uint16_t record, CfStr name);
 bool vala_record_is_a(VParser *p, uint16_t record, uint16_t parent);

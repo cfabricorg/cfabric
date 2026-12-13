@@ -85,14 +85,13 @@ void vala_import_gobject(VParser *p) {
     u->records[G_PARAM_SPEC].unref_function = CF_STR_LIT("g_param_spec_unref");
     for (size_t i = 0; i < sizeof(methods) / sizeof(*methods); i++) {
         if (methods[i].owner >= limit) continue;
-        VFunction *fn = &u->functions[u->function_count++];
-        *fn = (VFunction){
+        VFunction *fn = vala_add_function(p, (VFunction){
             .name = cf_str_cstr(methods[i].name), .space = u->records[methods[i].owner].space,
             .result = methods[i].result, .record = methods[i].owner,
             .params = (uint32_t)u->param_count, .count = methods[i].count,
             .external = true, .receiver = !methods[i].ctor, .ctor = methods[i].ctor,
             .floating_result = methods[i].floating,
-        };
+        });
         CType params[4];
         uint8_t n = 0;
         if (fn->receiver) params[n++] = vala_abi_type(VP(TY_VOID));

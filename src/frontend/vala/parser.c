@@ -174,11 +174,29 @@ VField *vala_field(VParser *p, uint16_t record, CfStr name) {
     return field;
 }
 
+VFunction *vala_add_function(VParser *p, VFunction signature) {
+    VUnit *u = p->unit;
+    if (u->function_count == V_MAX_FUNCTIONS) cf_die(vala_line(p), "Vala: too many functions");
+    uint16_t id = u->function_count++;
+    VFunction *fn = &u->functions[id];
+    *fn = signature;
+    if (!fn->specialization && !fn->interface_implementation && !fn->property_accessor && !fn->local_function) {
+        unsigned bucket = cf_str_hash(fn->name) % V_FUNCTION_BUCKETS;
+        uint16_t tail = u->function_tail[bucket];
+        if (tail) u->function_next[tail - 1] = id + 1;
+        else u->function_head[bucket] = id + 1;
+        u->function_tail[bucket] = id + 1;
+        u->function_next[id] = 0;
+    }
+    return fn;
+}
+
 static VFunction *local_function(VParser *p, uint16_t record, CfStr space, CfStr name, bool ctor) {
-    for (uint16_t i = 0; i < p->unit->function_count; i++) {
-        VFunction *fn = &p->unit->functions[i];
-        if (!fn->specialization && !fn->interface_implementation && !fn->property_accessor && !fn->local_function &&
-            fn->record == record && fn->ctor == ctor && cf_str_eq(name, fn->name) &&
+    VUnit *u = p->unit;
+    unsigned bucket = cf_str_hash(name) % V_FUNCTION_BUCKETS;
+    for (uint16_t entry = u->function_head[bucket]; entry; entry = u->function_next[entry - 1]) {
+        VFunction *fn = &u->functions[entry - 1];
+        if (fn->record == record && fn->ctor == ctor && cf_str_eq(name, fn->name) &&
             (record != V_NO_RECORD || cf_str_eq(space, fn->space)))
             return fn;
     }
@@ -761,30 +779,31 @@ static void define_function(VParser *p, CfStr name, VType result, uint16_t mods,
     if (attr.destroys_receiver && (!external || !record || !record->is_class ||
                                   ctor || (mods & MOD_STATIC) || attr.modifies_receiver))
         cf_die(vala_line(p), "Vala: DestroysInstance requires a native class instance method");
-    VFunction *fn = &p->unit->functions[p->unit->function_count++];
-    *fn = (VFunction){.name = name, .space = p->space, .record = p->record, .result = result,
-                      .params = (uint32_t)p->unit->param_count, .external = external,
-                      .receiver = !is_local && record && !(mods & MOD_STATIC) && !(external && ctor), .ctor = ctor,
-                      .local_function = is_local, .specialization = is_local ? p->specialization : 0,
-                      .class_constructor = ctor && !external && record->is_class,
-                      .class_method = (mods & MOD_CLASS) != 0,
-                      .receiver_last = external && attr.receiver_last,
-                      .modifies_receiver = attr.modifies_receiver,
-                      .destroys_receiver = attr.destroys_receiver, .floating_result = attr.floating_result,
-                      .private = (mods & MOD_PRIVATE) != 0, .protected = (mods & MOD_PROTECTED) != 0,
-                      .virtual_decl = (mods & (MOD_VIRTUAL | MOD_ABSTRACT)) != 0,
-                      .abstract = (mods & MOD_ABSTRACT) != 0, .override = (mods & MOD_OVERRIDE) != 0,
-                      .interface_implementation = implemented_interface,
-                      .native_virtual = native_virtual, .native_required = native_required,
-                      .binding_override = binding_override,
-                      .native_array_length = native_array_length, .native_array_size = native_array_size,
-                      .native_array_terminated = native_array_terminated,
-                      .async = (mods & MOD_ASYNC) != 0,
-                      .native_owned_string = p->binding_source && vala_owns_string(result),
-                      .public_api = access == V_ACCESS_PUBLIC && !external,
-                      .export_name = attr.cname, .dbus_name = attr.dbus_name,
-                      .native_member = attr.vfunc_name.len ? attr.vfunc_name : name,
-                      .native_header = attr.c_header};
+    VFunction *fn = vala_add_function(p, (VFunction){
+        .name = name, .space = p->space, .record = p->record, .result = result,
+        .params = (uint32_t)p->unit->param_count, .external = external,
+        .receiver = !is_local && record && !(mods & MOD_STATIC) && !(external && ctor), .ctor = ctor,
+        .local_function = is_local, .specialization = p->specialization,
+        .class_constructor = ctor && !external && record->is_class,
+        .class_method = (mods & MOD_CLASS) != 0,
+        .receiver_last = external && attr.receiver_last,
+        .modifies_receiver = attr.modifies_receiver,
+        .destroys_receiver = attr.destroys_receiver, .floating_result = attr.floating_result,
+        .private = (mods & MOD_PRIVATE) != 0, .protected = (mods & MOD_PROTECTED) != 0,
+        .virtual_decl = (mods & (MOD_VIRTUAL | MOD_ABSTRACT)) != 0,
+        .abstract = (mods & MOD_ABSTRACT) != 0, .override = (mods & MOD_OVERRIDE) != 0,
+        .interface_implementation = implemented_interface,
+        .native_virtual = native_virtual, .native_required = native_required,
+        .binding_override = binding_override,
+        .native_array_length = native_array_length, .native_array_size = native_array_size,
+        .native_array_terminated = native_array_terminated,
+        .async = (mods & MOD_ASYNC) != 0,
+        .native_owned_string = p->binding_source && vala_owns_string(result),
+        .public_api = access == V_ACCESS_PUBLIC && !external,
+        .export_name = attr.cname, .dbus_name = attr.dbus_name,
+        .native_member = attr.vfunc_name.len ? attr.vfunc_name : name,
+        .native_header = attr.c_header,
+    });
     CType types[MAX_CALL_ARGS];
     VParam params[MAX_CALL_ARGS];
     double positions[MAX_CALL_ARGS] = {0};
@@ -1153,14 +1172,14 @@ static uint16_t define_accessor(VParser *p, VField *field, uint16_t mods, uint16
     bool receiver = !field->static_member;
     VType type = field->type;
     uint16_t core = vala_native_core(p, setter ? "property_set" : "property_get", receiver + setter + type.array);
-    uint16_t id = u->function_count++;
+    uint16_t id = u->function_count;
     bool abstract = (mods & MOD_ABSTRACT) != 0;
     VType result = setter ? VT(TY_VOID) : type;
     if (owned && !setter)
         result.unowned = false;
     else if (!owned && (result.array || vala_is_class(p, result) || vala_owns_string(result)))
         result.unowned = true;
-    u->functions[id] = (VFunction){
+    vala_add_function(p, (VFunction){
         .name = field->name,
         .record = p->record, .receiver = receiver, .space = p->space, .core = core,
         .result = result, .body = p->pos,
@@ -1172,7 +1191,7 @@ static uint16_t define_accessor(VParser *p, VField *field, uint16_t mods, uint16
         .virtual_decl = (mods & (MOD_VIRTUAL | MOD_ABSTRACT)) != 0, .override = (mods & MOD_OVERRIDE) != 0,
         .private = access ? (access & MOD_PRIVATE) != 0 : field->private,
         .protected = access ? (access & MOD_PROTECTED) != 0 : field->protected,
-    };
+    });
     if (setter) {
         u->params = vala_grow(u->params, &u->param_capacity, sizeof(*u->params), u->param_count + 1);
         u->params[u->param_count++] = (VParam){
@@ -1216,15 +1235,15 @@ static uint16_t native_property_accessor(VParser *p, const VRecord *record, cons
     else if (!setter && !generic &&
         (vala_is_class(p, result) || vala_owns_string(result) || result.boxed_value))
         result.unowned = true;
-    uint16_t id = u->function_count++;
-    u->functions[id] = (VFunction){
+    uint16_t id = u->function_count;
+    vala_add_function(p, (VFunction){
         .name = field->name, .record = p->record, .space = p->space, .receiver = true,
         .core = generic ? V_NONE : (uint16_t)vala_extern(p, symbol, vala_abi_type(result), arguments, count, false),
         .params = (uint32_t)u->param_count, .count = setter, .result = result,
         .property_accessor = true, .setter = setter, .external = true, .native_generic_property = generic,
         .abi_count = count, .abi_order = {0, 1}, .native_owned_string = owned && vala_owns_string(result),
         .private = field->private, .protected = field->protected,
-    };
+    });
     if (setter) {
         u->params = vala_grow(u->params, &u->param_capacity, sizeof(*u->params), u->param_count + 1);
         u->params[u->param_count++] = (VParam){.type = field->type, .owned_value = owned};
@@ -1377,25 +1396,25 @@ static void declare_member(VParser *p, VRecord *record, VAttributes attr, uint16
             uint16_t handler = vala_native_core(p, "signal_handler", abi_count + 1);
             vala_signal_signature(u, signal, &g_cf.cores[handler]);
             signal.handler = u->function_count + 1;
-            VFunction *fn = &u->functions[u->function_count++];
-            *fn = (VFunction){.name = signal.name, .space = p->space, .record = p->record,
-                              .result = result, .params = signal.params, .count = signal.count,
-                              .core = handler, .receiver = true, .private = signal.private,
-                              .protected = signal.protected, .virtual_decl = (mods & MOD_VIRTUAL) != 0,
-                              .body = p->pos};
+            VFunction *fn = vala_add_function(p, (VFunction){
+                .name = signal.name, .space = p->space, .record = p->record,
+                .result = result, .params = signal.params, .count = signal.count,
+                .core = handler, .receiver = true, .private = signal.private,
+                .protected = signal.protected, .virtual_decl = (mods & MOD_VIRTUAL) != 0,
+                .body = p->pos,
+            });
             skip_block(p);
             fn->body_end = p->pos;
         }
         if (signal.external && (mods & MOD_VIRTUAL) &&
             !local_function(p, p->record, p->space, signal.name, false)) {
-            if (u->function_count == V_MAX_FUNCTIONS) cf_die(vala_line(p), "Vala: too many functions");
             /* An imported signal can expose a class closure slot without a C wrapper. */
-            u->functions[u->function_count++] = (VFunction){
+            vala_add_function(p, (VFunction){
                 .name = signal.name, .space = p->space, .record = p->record,
                 .result = result, .params = signal.params, .count = signal.count,
                 .core = V_NONE, .receiver = true, .external = true, .native_virtual = true,
                 .native_member = signal.name, .native_header = attr.c_header,
-            };
+            });
         }
         for (size_t i = 0; i < u->native_signal_count; i++)
             if (u->native_signals[i].record == signal.record && cf_str_eq(u->native_signals[i].name, signal.name))
@@ -1417,11 +1436,11 @@ static void declare_member(VParser *p, VRecord *record, VAttributes attr, uint16
         if (p->unit->function_count == V_MAX_FUNCTIONS) cf_die(vala_line(p), "Vala: too many functions");
         uint16_t core = vala_native_core(p, "construct_block", !is_static);
         *block = p->unit->function_count + 1;
-        p->unit->functions[p->unit->function_count++] = (VFunction){
+        vala_add_function(p, (VFunction){
             .name = class_member ? CF_STR_LIT("<class construct>") : CF_STR_LIT("<construct>"),
             .space = p->space, .record = p->record, .core = core, .receiver = !is_static,
             .class_block = class_member, .result = VT(TY_VOID), .body = p->pos,
-        };
+        });
         skip_block(p);
         p->unit->functions[*block - 1].body_end = p->pos;
         return;
@@ -1754,7 +1773,6 @@ VFunction *vala_specialize(VParser *p, CfStr space, CfStr name) {
     snprintf(symbol, sizeof(symbol), "__cf_specialization_%u", spec.function);
     define_function(p, cf_str_cstr(symbol), result, generic->modifiers | MOD_PRIVATE, false, (VAttributes){0}, 0);
     VFunction *function = &u->functions[spec.function];
-    function->specialization = p->specialization;
     function->name = generic->name;
     p->pos = caller_pos;
     p->record = caller_record;
@@ -2143,10 +2161,11 @@ static void declare_main_block(VParser *p, uint32_t end) {
     core->is_static = false;
     core->ret_type = vala_abi_type(VT(TY_I32));
     g_cf.main_core_id = entry;
-    VFunction *fn = &p->unit->functions[p->unit->function_count++];
-    *fn = (VFunction){.name = CF_STR_LIT("main"), .result = VT(TY_VOID), .record = V_NO_RECORD,
-                      .core = entry, .body = p->pos, .body_end = end, .entry = true,
-                      .async = async, .main_block = true};
+    VFunction *fn = vala_add_function(p, (VFunction){
+        .name = CF_STR_LIT("main"), .result = VT(TY_VOID), .record = V_NO_RECORD,
+        .core = entry, .body = p->pos, .body_end = end, .entry = true,
+        .async = async, .main_block = true,
+    });
     if (async) {
         fn->core = vala_native_core(p, "async_main", 0);
         vala_define_async(p, fn, NULL, NULL, 0, g_cf.cores[fn->core].name, (CfStr){0});
@@ -4343,7 +4362,7 @@ VExpr vala_lambda(VParser *p, VType type) {
     if (delegate->error_count)
         g_cf.param_types[native->param_offset + native->num_params - 1] = (CType){.base = TY_VOID, .ptr_depth = 2};
     fn.core = core;
-    u->functions[u->function_count++] = fn;
+    vala_add_function(p, fn);
     VExpr value = vala_value(type, vala_core_pointer(p, core));
     if (context != V_NONE) vala_store_pointer(p, context, V_CLOSURE_ENTRY, value.wire);
     value.length = context;
@@ -4673,13 +4692,13 @@ static void prepare_function_defaults(VParser *p, const VFunction *function) {
         uint16_t core = vala_native_core(p, "default_argument", abi_count);
         g_cf.cores[core].ret_type = vala_abi_type(result);
         memcpy(g_cf.param_types + g_cf.cores[core].param_offset, types, abi_count * sizeof(*types));
-        u->functions[u->function_count++] = (VFunction){
+        vala_add_function(p, (VFunction){
             .name = CF_STR_LIT("<parameter default>"), .space = function->space,
             .record = function->record, .result = result, .core = core,
             .params = parameters, .count = j, .body = body,
             .expression_body = true, .parameter_default = true,
             .specialization = function->specialization,
-        };
+        });
     }
 }
 
@@ -4807,6 +4826,8 @@ static void compile_sources(const char *source, const char *path, const char *co
     g_cf.str_used = 0;
     unit.param_count = unit.field_count = unit.global_field_count = 0;
     unit.function_count = unit.record_count = unit.import_count = 0;
+    memset(unit.function_head, 0, sizeof(unit.function_head));
+    memset(unit.function_tail, 0, sizeof(unit.function_tail));
     unit.interface_count = 0;
     unit.constant_count = 0;
     unit.error_count = unit.saved_local_count = 0;
