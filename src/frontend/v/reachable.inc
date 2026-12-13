@@ -40,7 +40,7 @@ static void lower_reachable_bodies(VParser *p, uint32_t definitions) {
     if (p->startup_core >= 0) {
         for (size_t i = 0; i < globals.count; i++) {
             const VGlobal *global = &globals.data[i];
-            if (global->expression.token.kind) {
+            if (global_initializer_body(global)) {
                 lower_global_initializer(p, global);
                 queue_called_bodies(&queue, &g_cf.cores[global->initializer_id]);
                 save_native_batch(p, false);

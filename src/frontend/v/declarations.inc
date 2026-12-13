@@ -922,16 +922,36 @@ static int specialize_qualified_function(VParser *p, uint16_t module, VToken nam
 
 #include "directives.inc"
 
-static VType global_array_type(VParser *p, int at) {
-    expect(p, '[', "'[' in global array length");
-    uint32_t length = fixed_array_length(p);
-    expect(p, ']', "']' after global array length");
-    VType element = parse_type(p);
-    if (element == VT_VOID || callback_type(element) || !c_abi_type(element))
-        cf_die(at, "V: global arrays currently require scalar elements");
-    expect(p, '{', "'{' after global array type");
-    expect(p, '}', "'}' for a zero-initialized global array");
-    return array_tag(element, length, at);
+static void register_global_array_initializer(VParser *p, VGlobal *global) {
+    VLexer expression = p->lex;
+    bool constructor = fixed_array_type_followed_by(expression, '{');
+    if (peek(p) == ']') {
+        VLexer after = expression;
+        v_advance(&after);
+        int at = after.token.line;
+        v_advance(&after);
+        constructor = after.token.line == at && type_starts(after.token.kind);
+    }
+    if (constructor) {
+        if (p->declaring_records) {
+            skip_alias_target(p);
+        } else {
+            VType type = parse_type(p);
+            if (global->type && underlying(global->type) != type)
+                cf_die(global->line, "V: global array initializer must match the declared type");
+            if (!global->type) global->type = type;
+        }
+        if (kind(p) != '{') cf_die(line(p), "V: expected '{' after global array type");
+        bool empty = peek(p) == '}';
+        if (!skip_group(&p->lex, '{', '}'))
+            cf_die(global->line, "V: unterminated global array initializer");
+        if (empty) return;
+    } else {
+        if (!skip_group(&p->lex, '[', ']'))
+            cf_die(global->line, "V: unterminated global array literal");
+        take(p, '!');
+    }
+    global->expression = expression;
 }
 
 static VToken cinit_name(VParser *p, const char *what) {
@@ -959,19 +979,8 @@ static void register_global(VParser *p, bool cinit) {
             else global.type = parse_type(p);
         }
         if (take(p, '=')) {
-            if (kind(p) == '[' && peek(p) == ']') {
-                if (p->declaring_records) {
-                    skip_alias_target(p);
-                } else {
-                    VType type = parse_type(p);
-                    if (!array_type(type) || array_of(type).length || (typed && underlying(global.type) != type))
-                        cf_die(name.line, "V: global array initializer must match the declared type");
-                    if (!typed) global.type = type;
-                }
-                expect(p, '{', "'{' after global array type");
-                expect(p, '}', "'}' for an empty global array");
-            } else if (!typed && kind(p) == '[') {
-                global.type = global_array_type(p, name.line);
+            if (kind(p) == '[') {
+                register_global_array_initializer(p, &global);
             } else if (!typed && kind(p) == '?') {
                 if (p->declaring_records) skip_alias_target(p);
                 else global.type = parse_type(p);

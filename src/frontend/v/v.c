@@ -338,6 +338,7 @@ typedef struct {
     uint16_t module, file, initializer_id, c_address;
     uint32_t offset;
     int line;
+    bool initialize_default;
 } VGlobal;
 
 typedef struct {
@@ -2267,6 +2268,8 @@ static VType tuple_tag(VParser *p, const VType *items, uint8_t count, int at);
 static VValue map_literal(VParser *p, VType expected);
 static VValue empty_array(VParser *p, VType type);
 static bool type_starts(int k);
+static bool skip_group(VLexer *lex, int open, int close);
+static VValue array_literal(VParser *p, VType expected);
 
 static bool ends_expression(int next) {
     return next != '.' && next != '[' && next != '#' && next != '(' && next != '?' && next != '!' &&
@@ -2289,6 +2292,18 @@ static VValue typed_expression(VParser *p, int min_prec, VType expected) {
         cf_str_eq(token(p).text, CF_STR_LIT("nil"))) {
         v_advance(&p->lex);
         return constant(p, VT_NIL, 0);
+    }
+    if (kind(p) == '[' && alias_type(expected) && array_type(expected) && array_of(expected).length) {
+        VLexer after = p->lex;
+        if (skip_group(&after, '[', ']') && after.token.kind == '!') {
+            v_advance(&after);
+            if (ends_expression(after.token.kind)) {
+                enter(p);
+                VValue value = array_literal(p, expected);
+                p->depth--;
+                return value;
+            }
+        }
     }
     VType before = p->expected_enum, integer = p->expected_integer, branch = p->expected_branch;
     unsigned branch_depth = p->expected_branch_depth;
@@ -3015,7 +3030,6 @@ static VValue array_search_method(VParser *p, VValue array, VToken name) {
     return index;
 }
 
-static bool skip_group(VLexer *lex, int open, int close);
 static VValue parse_cast(VParser *p, VToken name, VType type);
 
 static VArrayInitializer scan_array_initializer(VParser *p) {
@@ -8323,15 +8337,21 @@ static void assignment(VParser *p, VAssignment context) {
         VValue base = {0};
         bool array_length_target = false;
         bool retained_target = !local || local->addressable_record || local->element_ref || local->borrowed_array;
-        if (global) {
-            if (global->c_initializer.kind) cf_die(name.line, "V: use a C-initialized global by address");
-            if (array_type(global->type) || has_path)
-                cf_die(name.line, "V: global assignment requires a whole non-array value");
+        if (global && global->c_initializer.kind) cf_die(name.line, "V: use a C-initialized global by address");
+        if (global && !has_path) {
+            if (array_type(global->type)) cf_die(name.line, "V: global array reassignment is unsupported");
             storage.type = global->type;
             field = &storage;
             base = global_address(p, global);
         } else if (has_path) {
-            base = local_value(p, index);
+            if (global) {
+                if (!record_type(global->type)) cf_die(name.line, "V: global field assignment requires a struct");
+                base = global_address(p, global);
+                base.type = global->type;
+                base.writable = true;
+            } else {
+                base = local_value(p, index);
+            }
             VLexer after = p->lex;
             p->lex = paths[i];
             while (kind(p) == '.' || kind(p) == '[') {
@@ -10862,8 +10882,37 @@ static void initialize_scalar_storage(VType type, uint32_t offset, VScalar value
 }
 
 static bool global_initializer_type(VType type) {
-    if (record_type(type)) return !borrows_array(type);
-    return type != VT_VOID && !callback_type(type) && c_abi_type(type);
+    return record_type(type) || array_type(type) ||
+           (type != VT_VOID && !callback_type(type) && c_abi_type(type));
+}
+
+static bool global_initializer_body(const VGlobal *global) {
+    return global->initialize_default || global->expression.token.kind;
+}
+
+static bool global_needs_default(VType type) {
+    if (array_type(type)) {
+        VArrayType array = array_of(type);
+        if (!array.length) return false;
+        type = array.element;
+        /* Nested arrays use header pointers, even when their length is zero. */
+        if (array_type(type) || underlying(type) == VT_STRING ||
+            (enum_type(type) && enum_default_value(type))) return true;
+    }
+    return record_type(type) && !option_type(type);
+}
+
+static uint32_t reserve_v_global(VType type, int at) {
+    if (array_type(type)) {
+        VArrayType array = array_of(type);
+        if (!array.length) return reserve_global_storage(type, V_ARRAY_HEADER, at);
+        uint32_t stride = element_stride(array.element);
+        if (array.length > DATA_ARENA_SIZE / stride)
+            cf_die(at, "V: global array length out of range");
+        return reserve_global_storage(array.element, array.length * stride, at);
+    }
+    uint32_t size = record_type(type) ? record_of(type)->size : cf_type_size(abi_type(type));
+    return reserve_global_storage(type, size, at);
 }
 
 static void prepare_globals(VParser *p) {
@@ -10880,56 +10929,37 @@ static void prepare_globals(VParser *p) {
             global->c_address = declare_external(p, cf_str_cstr(symbol), global->type, NULL, 0, false);
             continue;
         }
-        if (array_type(global->type) && !global->initial.type && !global->initializer.kind &&
-            !global->expression.token.kind) {
-            VArrayType array = array_of(global->type);
-            if (!array.length) {
-                global->offset = reserve_global_storage(global->type, V_ARRAY_HEADER, global->line);
+        if (!global->initializer.kind && !global->expression.token.kind) {
+            global->initialize_default = !global->initial.type && global_needs_default(global->type);
+            if (!global->initialize_default &&
+                ((array_type(global->type) && !global->initial.type) ||
+                 (option_type(global->type) && (!global->initial.type || global->initial.type == VT_NONE)))) {
+                global->offset = reserve_v_global(global->type, global->line);
                 continue;
             }
-            if (record_type(array.element)) cf_die(global->line, "V: global arrays of records are unsupported");
-            uint32_t stride = element_stride(array.element);
-            if (array.length > DATA_ARENA_SIZE / stride)
-                cf_die(global->line, "V: global array length out of range");
-            global->offset = reserve_global_storage(array.element, array.length * stride, global->line);
-            continue;
         }
-        if (option_type(global->type) && !global->initializer.kind && !global->expression.token.kind &&
-            (!global->initial.type || global->initial.type == VT_NONE)) {
-            if (borrows_array(global->type)) cf_die(global->line, "V: a global cannot store a borrowed array");
-            global->offset = reserve_global_storage(global->type, record_of(global->type)->size, global->line);
-            continue;
-        }
+        if ((global->initializer.kind || global_initializer_body(global)) && g_cf.main_core_id < 0 && !p->tests)
+            cf_die(global->line, "V: runtime global initializers need an application or test entry point");
         if (global->initializer.kind) {
-            if (g_cf.main_core_id < 0 && !p->tests)
-                cf_die(global->line, "V: runtime global initializers need an application or test entry point");
             int id = find_function(p, global->module, global->initializer.text, VT_VOID);
             if (id < 0 || id == g_cf.main_core_id || functions[id].param_count || functions[id].result == VT_VOID)
                 cf_die(global->line, "V: a global initializer must be a parameterless function returning a value");
             global->initializer_id = (uint16_t)id;
             if (!global->type) global->type = functions[id].result;
-        } else if (global->expression.token.kind) {
-            if (g_cf.main_core_id < 0 && !p->tests)
-                cf_die(global->line, "V: runtime global initializers need an application or test entry point");
-            if (!global->type) {
-                VLexer expr = global->expression;
-                uint16_t saved_file = p->file;
-                const char *saved_diag = g_cf.diagnostic_file;
-                p->file = global->file;
-                g_cf.diagnostic_file = p->program->files[p->file].path;
-                global->type = inference_expression(p, &expr, 1, 0).type;
-                p->file = saved_file;
-                g_cf.diagnostic_file = saved_diag;
-            }
+        } else if (global->expression.token.kind && !global->type) {
+            VLexer expr = global->expression;
+            uint16_t saved_file = p->file;
+            p->file = global->file;
+            global->type = inference_expression(p, &expr, 1, 0).type;
+            p->file = saved_file;
         }
-        if (global->initializer.kind || global->expression.token.kind) {
+        if (global->initializer.kind || global_initializer_body(global)) {
             VType type = global->type;
             VType result = global->initializer.kind ? functions[global->initializer_id].result : type;
             if (!global_initializer_type(type) || !global_initializer_type(result))
-                cf_die(global->line, "V: a global initializer requires a scalar or record without borrowed arrays");
-            uint32_t size = record_type(type) ? record_of(type)->size : cf_type_size(abi_type(type));
-            global->offset = reserve_global_storage(type, size, global->line);
-            if (global->expression.token.kind) {
+                cf_die(global->line, "V: unsupported global initializer for '%s'", type_name(type));
+            global->offset = reserve_v_global(type, global->line);
+            if (global_initializer_body(global)) {
                 if (g_cf.core_count == MAX_CORES) cf_die(global->line, "V: too many global initializer functions");
                 uint16_t id = (uint16_t)g_cf.core_count++;
                 global->initializer_id = id;
@@ -10964,20 +10994,39 @@ static void prepare_globals(VParser *p) {
     }
 }
 
+static void store_global_initializer(VParser *p, const VGlobal *global, VValue value) {
+    VType type = global->type;
+    VValue address = global_address(p, global);
+    value = coerce(p, type, value, global->line, false);
+    bool fixed = array_type(type) && array_of(type).length;
+    VValue owner = {0};
+    /* Fixed globals hold their elements inline. Any backing storage must outlive startup. */
+    if (borrows_array(fixed ? array_of(type).element : type)) {
+        owner = application_allocations(p, global->line);
+        value = transfer_array_value(p, value, owner);
+    }
+    if (array_type(type) && !fixed) {
+        address.type = type;
+        store_array_binding(p, address, value, owner);
+    } else {
+        store_field(p, address, &(VField){.type = type, .inline_array = fixed}, value);
+    }
+}
+
 static void lower_global_initializer(VParser *p, const VGlobal *global) {
     p->core = &g_cf.cores[global->initializer_id];
     p->core->start_node = g_cf.node_count;
     p->file = global->file;
     g_cf.diagnostic_file = p->program->files[p->file].path;
     p->lex = global->expression;
+    if (global->initialize_default) p->lex.token.line = global->line;
     p->local = -1;
     p->bindings = 0;
     p->result_type = VT_VOID;
     p->in_constant = true;
     begin_array_scope(p);
-    VValue value = typed_expression(p, 1, global->type);
-    value = coerce(p, global->type, value, global->line, false);
-    store_field(p, global_address(p, global), &(VField){.type = global->type}, value);
+    VValue value = global->initialize_default ? default_value(p, global->type) : typed_expression(p, 1, global->type);
+    store_global_initializer(p, global, value);
     end_array_scope(p);
     p->in_constant = false;
     emit(p, OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
@@ -11243,7 +11292,7 @@ static void prepare_program_init(VParser *p) {
     for (size_t i = 0; !needed && i < constants.count; i++)
         needed = runtime_constant(&constants.data[i]);
     for (size_t i = 0; !needed && i < globals.count; i++)
-        needed = globals.data[i].initializer.kind || globals.data[i].expression.token.kind;
+        needed = globals.data[i].initializer.kind || global_initializer_body(&globals.data[i]);
     if (!needed || (g_cf.main_core_id < 0 && !p->tests)) return;
     if (g_cf.core_count == MAX_CORES) cf_die(0, "V: too many functions for module initialization");
     p->startup_core = (int)g_cf.core_count++;
@@ -11259,6 +11308,7 @@ static void lower_program_init(VParser *p) {
     if (p->startup_core < 0) return;
     p->core = &g_cf.cores[p->startup_core];
     p->core->start_node = g_cf.node_count;
+    begin_array_scope(p);
     VStartup startup = {0};
     order_module_init(p->program, 0, &startup);
     for (size_t i = 0; i < constants.count; i++) {
@@ -11273,14 +11323,14 @@ static void lower_program_init(VParser *p) {
         }
         for (size_t j = 0; j < globals.count; j++) {
             const VGlobal *global = &globals.data[j];
-            if (global->module != module || (!global->initializer.kind && !global->expression.token.kind)) continue;
+            if (global->module != module || (!global->initializer.kind && !global_initializer_body(global))) continue;
             p->file = global->file;
             g_cf.diagnostic_file = p->program->files[p->file].path;
             if (global->initializer.kind) {
+                p->lex.token = global->initializer;
                 VType result = functions[global->initializer_id].result;
                 VValue value = invoke(p, OP_CORE_CALL, global->initializer_id, result, NULL, 0);
-                value = coerce(p, global->type, value, global->line, false);
-                store_field(p, global_address(p, global), &(VField){.type = global->type}, value);
+                store_global_initializer(p, global, value);
             } else {
                 call(p, OP_CORE_CALL, global->initializer_id, VT_VOID, NULL, 0, 0);
             }
@@ -11288,6 +11338,7 @@ static void lower_program_init(VParser *p) {
         int initializer = find_function(p, module, CF_STR_LIT("init"), VT_VOID);
         if (initializer >= 0) call(p, OP_CORE_CALL, initializer, VT_VOID, NULL, 0, 0);
     }
+    end_array_scope(p);
     emit(p, OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
     p->core->end_node = g_cf.node_count;
     p->core->is_defined = true;

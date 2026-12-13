@@ -1212,3 +1212,25 @@ The generated C applies postfix increment to a conditional expression
 whose result cannot be assigned. Replacing the increment with
 `entry.count += 1` prints `2` in reference V. CFabric selects the
 active field's address and prints `2` with either form.
+
+## A global array constructor emits an undeclared index variable
+
+Reference V 0.5.3 (`54228a4` and `d630812`) on macOS ARM64 accepts
+this source, then Clang rejects the generated C with
+`v -nocache -gc none -cc clang run main.v`.
+
+```v
+@[has_globals]
+module main
+
+__global values = []int{len: 2, init: index + 10}
+
+fn main() {
+	assert values == [10, 11]
+}
+```
+
+The generated initialization loop declares `index` and uses the
+undeclared name `v_index` to compute each element. The same constructor
+works as a local declaration inside `main`. CFabric binds `index` to
+the loop counter in both locations, and the assertion passes.

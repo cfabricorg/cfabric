@@ -36,6 +36,7 @@ UPSTREAM = {
     "array_fixed_none_init_test.v": "",
     "array_literal_string_named_like_alias_test.v": "",
     "assert_alias_array_test.v": "",
+    "builtin_arrays/array_fixed_empty_struct_test.v": "",
     "builtin_arrays/array_of_ptrs_test.v": "",
     "builtin_arrays/array_to_string_test.v": "",
     "builtin_arrays/fixed_array_with_map_test.v": "",
@@ -56,6 +57,7 @@ UPSTREAM = {
     "consts/module_local_constants/global_registry/registry_test.v": "",
     "consts_with_complex_init/consts_should_not_conflict_test.v": "",
     "enums/enum_bitfield_64bit_test.v": "",
+    "field_named_like_module_global/field_named_like_module_global_test.v": "",
     "for_range_len_index_test.v": "",
     "fns/anon_fn_with_option_test.v": (
         "App{\n    routes: [Route{\n        handler: fn (mut App) Response\n"
@@ -71,6 +73,14 @@ UPSTREAM = {
     "generics/generic_return_test.v": "",
     "generics/generic_sort_multi_instantiation_test.v": "",
     "generics/simplemodule/importing_test.v": "",
+    "global_array_literal_init_test.v": "",
+    "global_fixed_arr_init_test.v": (
+        "GameObject{\n"
+        "    rot: Mat4([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])\n"
+        "    transform: Mat4([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])\n"
+        "}\n"
+    ),
+    "global_generic_sumtype_test.v": "",
     "imported_symbols_test.v": "",
     "infix_auto_deref_both_operands_test.v": "",
     "keyword_as_params_field_test.v": "",
@@ -80,6 +90,7 @@ UPSTREAM = {
     "nested_map_of_fn_call_test.v": "0\n",
     "nested_map_test.v": "{'x': 3}\n",
     "option_result_void_native_test.v": "",
+    "options/global_inferred_option_payload_test.v": "",
     "options/option_case_test.v": "",
     "options/option_fn_alias_test.v": "",
     "options/option_if_guard_after_none_check_global_test.v": "",
@@ -89,10 +100,15 @@ UPSTREAM = {
     "printing/dump_fns_test.v": "",
     "printing/print_anon_fn_test.v": "Option(none)\nOption(none)\n",
     "project_with_tests_for_main/my_test.v": "",
+    "return_fixed_array_test.v": "",
     "return_option_test.v": "0, 1\n",
     "skip_sort_arg_check_test.v": "",
     "static_method_fn_value_global_root_test.v": "",
+    "structs/struct_field_fixed_array_init_with_default_value_test.v": (
+        "GameObject{\n    transform: Mat4([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])\n}\n"
+    ),
     "structs/struct_field_named_as_c_keyword_test.v": "cool\n",
+    "sub/global_fixed_array_test.v": "",
     "sumtype_cast_reserved_common_field_test.v": "",
     "sumtype_common_fields_duplicate_embed_test.v": "",
     "sumtype_default_common_field_test.v": "",
@@ -2648,6 +2664,8 @@ module main
 
 fn C.memset(dest voidptr, value int, length usize) voidptr
 __global buffer = [16]u64{}
+__global inline_rows = [[1, 2], [3, 4]]!
+__global initialized = []int{len: 3, init: index + 10}
 
 fn buffer_ptr() voidptr {
     return unsafe { voidptr(&buffer[0]) }
@@ -2659,6 +2677,8 @@ fn main() {
     C.memset(buffer_ptr(), 1, length)
     assert int(buffer[0]) == 0x01010101 && buffer[1] == 0
     assert buffer[1..3].len == 2
+    assert inline_rows[1] == [3, 4]
+    assert initialized == [10, 11, 12]
 }
 """
     run(CFABRIC, "--lang=v", "-e", source)
@@ -2728,14 +2748,27 @@ struct State {
     value int
 }
 
+struct Defaults {
+    items []int = make_items()
+}
+
 __global shared_state = State{value: load_value()}
+__global defaults Defaults
+__global from_function = make_items()
 
 fn load_value() int {
     return 17
 }
 
+fn make_items() []int {
+    mut items := []int{cap: 2}
+    items << 20
+    items << 5
+    return items
+}
+
 pub fn value() int {
-    return shared_state.value
+    return shared_state.value + defaults.items[0] + from_function[1]
 }
 """)
         path, exe = root / "main.v", root / "globals"
@@ -2745,7 +2778,7 @@ module main
 import state
 
 fn main() {
-    assert state.value() == 17
+    assert state.value() == 42
 }
 """)
         run(CFABRIC, path)
