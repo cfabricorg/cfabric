@@ -24,7 +24,7 @@ static int package_of(int token) {
 
 static int class_id(int token) {
     JUnit *u = &units[tokens[token].unit];
-    int explicit = tokens[token].package, best = 0;
+    int explicit = tokens[token].package, best = 0, implicit = 0;
     for (int p = u->imports; !explicit && p < u->end_imports; p++)
         if (imports[p].name && same(imports[p].name, token)) explicit = imports[p].package;
     for (int c = 1; c <= j.nclass; c++) {
@@ -36,13 +36,21 @@ static int class_id(int token) {
             continue;
         }
         if (pkg == u->package) return c;
+        if (!strcmp(packages[pkg], "java/lang")) implicit = c;
         for (int p = u->imports; p < u->end_imports; p++) {
             if (imports[p].name || imports[p].package != pkg) continue;
             if (best && best != c) JERR(token, "ambiguous Java import '%.*s'", NAME(token));
             best = c;
         }
     }
-    return best;
+    return best ? best : implicit;
+}
+
+static int intern_package(const char *text, int start) {
+    for (int i = 1; i <= files.npackages; i++) if (!strcmp(text, packages[i])) return i;
+    if (files.npackages + 1 == J_PACKAGES) JERR(start, "too many Java packages");
+    memcpy(packages[++files.npackages], text, strlen(text) + 1);
+    return files.npackages;
 }
 
 /* [start,end) is a dotted path without the trailing dot. */
@@ -56,10 +64,7 @@ static int package_path(int start, int end) {
         len += n;
     }
     if (!len) JERR(start, "empty Java package name");
-    for (int i = 1; i <= files.npackages; i++) if (!strcmp(text, packages[i])) return i;
-    if (files.npackages + 1 == J_PACKAGES) JERR(start, "too many Java packages");
-    memcpy(packages[++files.npackages], text, (size_t)len + 1);
-    return files.npackages;
+    return intern_package(text, start);
 }
 
 static void source_root(const char *path, int pkg) {
@@ -82,8 +87,39 @@ static bool source_known(int pkg, int token) {
     return false;
 }
 
+/* Declare supported JDK functional interfaces in Java itself so ordinary
+ * signature checks and virtual dispatch apply equally to user classes. */
+static const char *standard_interface(int pkg, int token) {
+    if (!strcmp(packages[pkg], "java/lang") && at(token, "Runnable"))
+        return "package java.lang; public interface Runnable { void run(); }";
+    if (strcmp(packages[pkg], "java/util/function")) return NULL;
+#define FUNCTIONAL(name, signature) \
+    if (at(token, #name)) return "package java.util.function; public interface " #name " { " signature "; }"
+    FUNCTIONAL(IntUnaryOperator, "int applyAsInt(int x)");
+    FUNCTIONAL(IntBinaryOperator, "int applyAsInt(int x, int y)");
+    FUNCTIONAL(IntPredicate, "boolean test(int x)");
+    FUNCTIONAL(IntConsumer, "void accept(int x)");
+    FUNCTIONAL(IntSupplier, "int getAsInt()");
+    FUNCTIONAL(BooleanSupplier, "boolean getAsBoolean()");
+    FUNCTIONAL(LongUnaryOperator, "long applyAsLong(long x)");
+    FUNCTIONAL(DoubleUnaryOperator, "double applyAsDouble(double x)");
+#undef FUNCTIONAL
+    return NULL;
+}
+
+static void queue_source(int pkg, int token, const char *source) {
+    if (files.count == J_CLASSES) JERR(token, "too many Java files");
+    units[files.count++] = (JUnit){.package = pkg, .source = source, .requested = token,
+                                   .type_name = tokens[token].text};
+}
+
 static bool load_type(int pkg, int token, bool inline_code) {
     if (source_known(pkg, token)) return true;
+    const char *builtin = standard_interface(pkg, token);
+    if (builtin) {
+        queue_source(pkg, token, builtin);
+        return true;
+    }
     char path[J_PATH];
     for (int i = inline_code ? 0 : -2; i < (int)g_cf.inc_dir_count; i++) {
         if (i == -2 && pkg != units[0].package) continue;
@@ -100,10 +136,9 @@ static bool load_type(int pkg, int token, bool inline_code) {
         bool failed = ferror(fp);
         fclose(fp);
         if (failed || size == room) JERR(token, "cannot read Java source or source limit exceeded: %s", path);
-        if (files.count == J_CLASSES) JERR(token, "too many Java files");
         data[size] = 0;
         files.used += size + 1;
-        units[files.count++] = (JUnit){.package = pkg, .source = data, .requested = token, .type_name = tokens[token].text};
+        queue_source(pkg, token, data);
         return true;
     }
     return false;
@@ -194,9 +229,11 @@ static void load_sources(const char *src, const char *path) {
                     bool explicit = false;
                     for (int k = u->imports; k < u->end_imports; k++)
                         if (imports[k].name && same(imports[k].name, i)) explicit = true;
-                    if (!explicit && !load_type(u->package, i, !path))
+                    if (!explicit && !load_type(u->package, i, !path)) {
+                        if (at(i, "Runnable")) load_type(intern_package("java/lang", i), i, !path);
                         for (int k = u->imports; k < u->end_imports; k++)
                             if (!imports[k].name) load_type(imports[k].package, i, !path);
+                    }
                 }
             }
             if (t.match > i) { t.match = open; open = dst; }

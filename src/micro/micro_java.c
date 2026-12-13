@@ -15,7 +15,7 @@ enum {
 }; /* Positive types index classes. */
 
 typedef struct { CfStr text; int line, match, unit, package; } JToken;
-typedef struct { int name, type, extra; bool fixed; } JVar;
+typedef struct { int name, type, extra; bool fixed, written; } JVar;
 typedef struct {
     int name, parent, body, ctor, interfaces;
     bool fixed, iface, functional;
@@ -30,6 +30,7 @@ typedef struct {
     int type;
     const char *code;
     bool writable;
+    int binding; /* local slot + 1 for effective-final checks */
     int blank; /* blank final field assignable in its constructor */
     bool exact; /* MethodHandle.invokeExact has a fixed result carrier */
 } JValue;
@@ -47,7 +48,8 @@ static JVar locals[MAX_LOCALS];
 static struct {
     MicroBuf *out;
     int pos, nclass, nmember, nlocal, entry, owner, method, handler;
-    int depth, temp, argv, loops, ntokens;
+    int depth, temp, argv, loops, ntokens, nlambda, ncapture;
+    bool arrows;
     JCleanup *cleanup;
     bool arrays;
     bool objects, exceptions, strings, ffm, wrapper, concat, static_init;
@@ -129,6 +131,9 @@ static void tokenize(const char *p, int unit) {
             }
             if (*p != c) cf_die(line, "unclosed Java literal");
             p++;
+        } else if (c == '-' && *p == '>') {
+            p++;
+            j.arrows = j.objects = true;
         } else if ((*p == '=' && strchr("=!-+*/%<>&|^", c)) ||
                    (*p == c && strchr("+-&|<>", c))) {
             p++;
@@ -487,6 +492,7 @@ enum {
     J_NULL, J_BOUNDS, J_UNSUPPORTED, J_ARRAY_BOUNDS, J_NEGATIVE_SIZE
 };
 
+#include "micro_java_lambda.inc"
 #include "micro_java_arrays.inc"
 
 /* A throw is an abrupt completion. Check it at the call itself, including
@@ -500,7 +506,7 @@ static JValue call(int id, int construct, const char *receiver, bool direct) {
     if (!at(j.pos, ")")) {
         do {
             if (n >= m->count) JERR(j.pos, "too many Java arguments");
-            JValue arg = expression(1);
+            JValue arg = target_expression(m->params[n].type);
             check_type(m->params[n++].type, arg.type, j.pos);
             args = format("%s%s%s", args, *args ? ", " : "", arg.code);
         } while (take(","));
@@ -536,6 +542,7 @@ static JValue member(int c, int token, const char *receiver, bool direct) {
 
 static void writable(JValue v, int pos) {
     if (v.blank && at(pos, "=")) { members[v.blank].assigned = true; return; }
+    if (v.binding) locals[v.binding - 1].written = true;
     if (!v.writable) JERR(pos, "cannot modify a final variable or non-variable expression");
 }
 
@@ -600,6 +607,7 @@ static JValue primary(void) {
         }
         if (v->type == J_LOOKUP || v->type == J_LINKER) JERR(t, "unsupported Java foreign operation");
         JValue result = value(v->type, format("v%d", v->name));
+        result.binding = (int)(v - locals) + 1;
         result.writable = !v->fixed;
         return result;
     }
@@ -672,7 +680,7 @@ static JValue expression(int prec) {
             a = value(yes.type, format("(%s ? %s : %s)", a.code, yes.code, no.code));
             continue;
         }
-        JValue b = expression(p == 1 ? p : p + 1);
+        JValue b = p == 1 ? target_expression(a.type) : expression(p + 1);
         if (is_array(b.type) && !is_array(a.type)) JERR(op, "incompatible Java array types");
         if (at(op, "+") && (a.type == J_STRING || b.type == J_STRING)) {
             j.concat = true;
@@ -834,7 +842,7 @@ static void print_statement(void) {
         }
         OUT("printf(\"%s%s\", %s);\n", fmt, newline ? "\\n" : "", arg);
     }
-    expect(")"); expect(";");
+    expect(")");
 }
 
 static void simple_statement(void) {
@@ -846,7 +854,7 @@ static void simple_statement(void) {
         int token = name();
         OUT("%s v%d", ctype(type), token);
         if (take("=")) {
-            JValue init = at(j.pos, "{") ? array_literal(type) : expression(1);
+            JValue init = at(j.pos, "{") ? array_literal(type) : target_expression(type);
             check_type(type, init.type, token);
             OUT(" = %s", init.code);
         } else if (fixed) JERR(token, "final local needs an initializer");
@@ -912,7 +920,7 @@ static void statement(void) {
                 JERR(start, "missing Java return value");
             transfer(J_RETURN, j.method == j.entry ? "0" : NULL);
         } else {
-            JValue result = expression(1);
+            JValue result = target_expression(members[j.method].type);
             check_type(members[j.method].type, result.type, start);
             transfer(J_RETURN, result.code);
         }
@@ -923,6 +931,7 @@ static void statement(void) {
         expect(";");
     } else if (at(j.pos, "System")) {
         print_statement();
+        expect(";");
     } else {
         if (!at(j.pos, ";")) simple_statement();
         expect(";");
@@ -942,6 +951,7 @@ static void emit_runtime(void) {
     if (j.arrays || j.strings) OUT("static const char *jcat(const char *, const char *); static const char *jnum(long long);\n");
     if (j.arrays) array_runtime();
     OUT("typedef struct JObject JObject;\nstruct JObject { int tag;\n");
+    if (j.arrows) OUT("JObject *outer;\n");
     for (int i = 1; i <= j.nmember; i++) {
         JMember *m = &members[i];
         if (!m->method && !m->shared) OUT("%s jf%d;\n", ctype(m->type), i);
@@ -1038,7 +1048,7 @@ static void initialize_field(int id) {
     size_t used = j.used;
     j.pos = m->body;
     j.owner = m->owner;
-    JValue init = at(j.pos, "{") ? array_literal(m->type) : expression(1);
+    JValue init = at(j.pos, "{") ? array_literal(m->type) : target_expression(m->type);
     check_type(m->type, init.type, m->name);
     expect(";");
     OUT("%sjf%d = %s;\n", m->shared ? "" : "self->", id, init.code);
@@ -1117,7 +1127,10 @@ static void emit_method(int id) {
         if (id == j.entry) OUT("return 0;\n");
         OUT("}\n");
     }
-    if (m->shared) return;
+}
+
+static void emit_dispatch(int id) {
+    JMember *m = &members[id];
     signature(id, true);
     OUT(" {\n");
     for (int c = 1; c <= j.nclass; c++) {
@@ -1126,6 +1139,19 @@ static void emit_method(int id) {
         if (target == id) continue;
         OUT("if (self->tag == %d) { ", c);
         dispatch_call(id, target);
+        OUT("}\n");
+    }
+    for (int k = 0; k < j.nlambda; k++) {
+        JLambda *l = &lambdas[k];
+        if (!derives(l->iface, m->owner)) continue;
+        int target = lookup(l->iface, m->name, true);
+        if (target == id && target != l->sam) continue;
+        OUT("if (self->tag == %d) { ", j.nclass + k + 1);
+        if (target == l->sam) {
+            OUT("%sjlambda%d(self", m->type == J_VOID ? "" : "return ", k);
+            arguments(m);
+            OUT(");%s", m->type == J_VOID ? " return;" : "");
+        } else dispatch_call(id, target);
         OUT("}\n");
     }
     if (m->body) dispatch_call(id, id);
@@ -1164,5 +1190,8 @@ void micro_java_to_c(const char *src, const char *path, MicroBuf *out) {
         if (j.objects || j.arrays || j.concat) OUT("jfree();\n");
         OUT("return status; }\n");
     }
+    for (int i = 0; i < j.nlambda; i++) emit_lambda(i);
+    for (int i = 1; i <= j.nmember; i++)
+        if (members[i].method && !members[i].shared && !members[i].ctor) emit_dispatch(i);
     emit_heap();
 }

@@ -73,6 +73,24 @@ Abstract method signatures, default methods, static methods, constants and
 `@FunctionalInterface` are supported. A concrete class must supply all
 required methods with matching signatures.
 
+## Lambdas
+
+Run `cfabric examples/micro/Lambdas.java`. [The example](../examples/micro/Lambdas.java)
+returns a function that captures a parameter, passes a two-argument lambda
+to a method and uses a block body with an explicit return.
+
+Use an interface with one abstract method as the target type. A lambda can
+capture `this` and final or effectively final locals. Captures retain object
+and array references. Inferred and typed parameters work with expression
+or block bodies. Supported targets include user-defined interfaces,
+`Runnable` and these primitive interfaces from `java.util.function`.
+
+- `IntUnaryOperator`, `IntBinaryOperator`, `IntPredicate`, `IntConsumer`, `IntSupplier`
+- `BooleanSupplier`, `LongUnaryOperator`, `DoubleUnaryOperator`
+
+Method references, generic targets such as `Function<T,R>` and the Streams
+API are unsupported.
+
 ## Strings
 
 String literals, variables, parameters and method results can be printed
@@ -156,7 +174,7 @@ python3 tests/frontends/micro/test_micro_java.py
 ## Remaining gaps
 
 - Class files as input, nested classes, abstract classes, overloading, enums, records,
-  generics and lambdas are unsupported.
+  and generics are unsupported.
 - Collections, boxing and most library APIs are missing.
 - Access modifiers are parsed without enforcement. Type checking and
   definite assignment checks are partial. Numeric operations and

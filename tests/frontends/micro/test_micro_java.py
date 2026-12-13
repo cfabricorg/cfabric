@@ -187,6 +187,41 @@ public class Main {
         bad = run(CF, "-I", tmp, "--lang=java", "-e", "import helpers.Bad; class Main {}", success=False)
         if "package mismatch" not in bad.stderr:
             raise AssertionError(bad.stderr)
+        verify(EXAMPLES / "Lambdas.java", "42\nSum = 40\n")
+        closures = tmp / "Closures.java"
+        closures.write_text('''
+import java.util.function.*;
+
+public class Closures {
+    int bias = 2;
+    IntUnaryOperator offset(int delta) {
+        return x -> x + this.bias + delta;
+    }
+    public static void main(String[] args) {
+        Closures obj = new Closures();
+        IntUnaryOperator first = obj.offset(3);
+        IntUnaryOperator second = obj.offset(5);
+        obj.bias = 10;
+        System.out.println(first.applyAsInt(1));
+        System.out.println(second.applyAsInt(1));
+        Factory make = n -> k -> n + k;
+        System.out.println(make.build(10).applyAsInt(32));
+        int[] a = {1, 2};
+        IntUnaryOperator[] functions = {i -> a[i], i -> i + 5};
+        a[1] = 9;
+        for (IntUnaryOperator fun : functions) System.out.println(fun.applyAsInt(1));
+        Runnable bad = () -> { throw new RuntimeException("caught"); };
+        try { bad.run(); }
+        catch (RuntimeException e) { System.out.println(e.getMessage()); }
+        finally { System.out.println("done"); }
+    }
+}
+
+interface Factory {
+    IntUnaryOperator build(int offset);
+}
+''')
+        verify(closures, "14\n16\n42\n9\n6\ncaught\ndone\n")
         verify(EXAMPLES / "Classes.java", "Count = 16\nDoubled = 32\nRejected: negative increment\nStill 16\n")
         verify(EXAMPLES / "Foreign.java", "abs = 42\nstrlen = 11\n")
         scalar = tmp / "Scalar.java"
@@ -270,6 +305,10 @@ class Child extends Parent {
             ("interface I {}" + program("I a = new I();"), "instantiate"),
             ("interface A extends B {} interface B extends A {}", "cyclic"),
             ("@FunctionalInterface interface I { int a(); int b(); }", "functional"),
+            (program("int n = 0; n++; Runnable r = () -> System.out.println(n);"), "effectively final"),
+            (program("int n = 0; Runnable r = () -> System.out.println(n); n++;"), "final"),
+            (program("Runnable r = x -> System.out.println(x);"), "too many Java lambda"),
+            (program("int bad = x -> x;"), "functional Java interface"),
             (program("final int n = 3; n++;"), "final"),
             (program("const int n = 3;"), "final"),
             ("class A {final int n;}" + program("A a = new A();"), "final field"),

@@ -28,7 +28,7 @@ static JValue array_literal(int type) {
     const char *body = "";
     expect("{");
     while (!at(j.pos, "}")) {
-        JValue v = at(j.pos, "{") ? array_literal(elem) : expression(1);
+        JValue v = at(j.pos, "{") ? array_literal(elem) : target_expression(elem);
         check_type(elem, v.type, j.pos);
         body = format("%s ((%s *)ja%d->data)[%d] = %s;", body, ctype(elem), t, n++, v.code);
         if (!take(",")) break;
