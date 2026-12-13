@@ -590,6 +590,13 @@ def test_library():
     assert is_negative(-1) and not is_negative(1)
     assert sum_slice((I64 * 1)(42), 1) == 42
 
+    source = b": retry_lookup ( -- i64 ) 42 ;"
+    assert lib.cf_compile_typed_forth(source + b" " + source) == -1
+    assert b"duplicate word 'retry_lookup'" in lib.cf_last_error()
+    assert lib.cf_compile_typed_forth(source) == 0, lib.cf_last_error()
+    retry_lookup = ctypes.CFUNCTYPE(I64)(lib.cf_get_fn(b"retry_lookup"))
+    assert retry_lookup() == 42
+
     @ctypes.CFUNCTYPE(I64, ctypes.c_char_p, ctypes.c_int, ctypes.c_bool)
     def host_adjust(name, amount, enabled):
         return amount + 54 if name == b"tforth" and enabled else 0

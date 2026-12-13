@@ -307,6 +307,9 @@ static const char *const type_names[] = {
 static char *forth_output;
 static size_t forth_length, forth_capacity;
 static ForthWord forth_words[MAX_CORES];
+enum { FORTH_WORD_SLOTS = MAX_CORES * 2 };
+/* One-based indices into forth_words. Zero marks an unused slot. */
+static uint16_t forth_word_slots[FORTH_WORD_SLOTS];
 static unsigned forth_word_count;
 static ForthSource *forth_sources;
 static uint64_t forth_origins[MAX_LOCALS][FORTH_ORIGIN_WORDS];
@@ -463,13 +466,19 @@ static ForthToken next_code_token(ForthLexer *lexer) {
     return token;
 }
 
-static const ForthWord *find_word(ForthToken token) {
-    for (unsigned i = 0; i < forth_word_count; i++) {
-        CfStr name = forth_words[i].name.text;
-        if (same_name(token.text, name))
-            return &forth_words[i];
-    }
-    return NULL;
+static uint16_t *word_slot(CfStr name) {
+    char lower[CF_IDENT_SIZE];
+    for (size_t i = 0; i < name.len; i++) lower[i] = (char)tolower((unsigned char)name.ptr[i]);
+    unsigned slot = cf_str_hash(cf_str(lower, name.len)) % FORTH_WORD_SLOTS;
+    while (forth_word_slots[slot] && !same_name(name, forth_words[forth_word_slots[slot] - 1].name.text))
+        slot = (slot + 1) % FORTH_WORD_SLOTS;
+    return &forth_word_slots[slot];
+}
+
+static const ForthWord *find_word(CfStr name) {
+    if (!name.len || name.len >= CF_IDENT_SIZE || !isalpha((unsigned char)name.ptr[0])) return NULL;
+    unsigned entry = *word_slot(name);
+    return entry ? &forth_words[entry - 1] : NULL;
 }
 
 static bool name_is_reserved(ForthToken token) {
@@ -509,10 +518,12 @@ static void check_identifier(ForthToken token, const char *kind) {
         cf_die(token.line, "tforth: reserved %s name '%.*s'", kind, CF_STR_FMT(token.text));
 }
 
-static void check_name(ForthToken token) {
-    check_identifier(token, "word");
-    if (find_word(token))
-        cf_die(token.line, "tforth: duplicate word '%.*s'", CF_STR_FMT(token.text));
+static ForthWord *declare_word(ForthToken name) {
+    check_identifier(name, "word");
+    uint16_t *slot = word_slot(name.text);
+    if (*slot) cf_die(name.line, "tforth: duplicate word '%.*s'", CF_STR_FMT(name.text));
+    *slot = ++forth_word_count;
+    return &forth_words[forth_word_count - 1];
 }
 
 static bool is_slice(ForthType type) {
@@ -745,8 +756,7 @@ static bool read_words(ForthLexer lexer) {
         }
         if (forth_word_count == MAX_CORES) cf_die(token.line, "tforth: too many words");
         ForthToken name = next_token(&lexer);
-        check_name(name);
-        ForthWord *word = &forth_words[forth_word_count++];
+        ForthWord *word = declare_word(name);
         *word = (ForthWord){.name = name, .kind = kind, .declaration_start = token.text.ptr,
                             .body.source = lexer.source,
                             .unsafe = unsafe || kind == FORTH_EXTERNAL, .worker = worker, .task = task};
@@ -829,7 +839,7 @@ static bool read_words(ForthLexer lexer) {
         }
         word->after_declaration = lexer;
     }
-    if (script_line && find_word((ForthToken){.text = CF_STR_LIT("main")})) {
+    if (script_line && find_word(CF_STR_LIT("main"))) {
         g_cf.diagnostic_file = script_file;
         cf_die(script_line, "tforth: top-level code cannot be combined with an explicit main");
     }
@@ -2333,7 +2343,9 @@ static void emit_atom(ForthBody *body, ForthToken token) {
         return;
     }
     ForthTokenKind primitive = token.kind < FORTH_FIRST_SYNTAX ? token.kind : FORTH_USER_WORD;
-    if (primitive == FORTH_ABS && find_word(token)) primitive = FORTH_USER_WORD;
+    const ForthWord *word = NULL;
+    if (primitive == FORTH_USER_WORD || primitive == FORTH_ABS) word = find_word(token.text);
+    if (word) primitive = FORTH_USER_WORD;
     const ForthSpelling *builtin = &forth_spellings[primitive];
     if (body->direct && !builtin->direct) direct_unsupported(token);
     if ((worker || task) && !builtin->direct && !(task && primitive == FORTH_TASK_YIELD))
@@ -2490,14 +2502,14 @@ static void emit_atom(ForthBody *body, ForthToken token) {
         break;
     case FORTH_TASK_START: {
         ForthToken name = next_code_token(&body->lexer);
-        const ForthWord *word = find_word(name);
-        if (!word || !word->task)
+        const ForthWord *task_word = find_word(name.text);
+        if (!task_word || !task_word->task)
             cf_die(name.line, "tforth: task-start requires a declared task word");
         ForthValue owner = pop_type(stack, FORTH_OWNED_SLICE, token);
         check_owner_access(body, owner, token, OWNER_EXCLUSIVE);
         ForthValue handle = new_value(body, FORTH_TASK, token);
         emit("struct __tf_task *__tf_v%u = __tf_start_task_%u(__tf_p%u, __tf_n%u);\n",
-             handle.id, (unsigned)(word - forth_words), owner.id, owner.id);
+             handle.id, (unsigned)(task_word - forth_words), owner.id, owner.id);
         push(stack, handle, token);
         break;
     }
@@ -2518,7 +2530,6 @@ static void emit_atom(ForthBody *body, ForthToken token) {
         break;
     }
     case FORTH_USER_WORD: {
-        const ForthWord *word = find_word(token);
         int64_t literal;
         if ((worker || task) && (token.kind == FORTH_BASE ||
                                (word && (word->kind == FORTH_VARIABLE || word->kind == FORTH_PAIR_VARIABLE))))
@@ -2858,7 +2869,7 @@ static void emit_spawn_if(ForthBody *body, ForthToken token, unsigned depth) {
         cf_die(condition.line, "tforth: spawn-thread requires a worker name followed by IF");
     ForthValue handle = {0}, owner = {0};
     if (body->reachable) {
-        const ForthWord *worker = find_word(name);
+        const ForthWord *worker = find_word(name.text);
         if (!worker || !worker->worker)
             cf_die(name.line, "tforth: spawn-thread requires a declared thread worker");
         if (body->word && (body->word->worker || body->word->task))
@@ -3450,6 +3461,7 @@ void typed_forth_compile_pipeline(const char *source, const char *path) {
     if (path) g_cf.diagnostic_file = path;
     forth_length = 0;
     forth_word_count = 0;
+    memset(forth_word_slots, 0, sizeof(forth_word_slots));
     forth_utf8_used = forth_byte_compare_used = forth_byte_copy_used = false;
     forth_input_used = forth_file_used = forth_file_management_used = false;
     forth_base_used = forth_picture_used = forth_print_used = forth_threads_used = forth_tasks_used = false;
