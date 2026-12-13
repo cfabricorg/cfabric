@@ -438,6 +438,7 @@ static bool v_linear(V *v) {
                 v_push(v, ST_TYPE_F64, i);
                 break;
             case ST_LIB_STRTOL:
+            case ST_LIB_STRTOUL:
                 v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "strtol base");
                 v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "strtol end pointer");
                 v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "strtol string");
@@ -447,6 +448,11 @@ static bool v_linear(V *v) {
                 v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "strtod end pointer");
                 v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "strtod string");
                 v_push(v, ST_TYPE_F64, i);
+                break;
+            case ST_LIB_STRTOF:
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "strtof end pointer");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "strtof string");
+                v_push(v, ST_TYPE_F32, i);
                 break;
             case ST_LIB_MEMCHR:
                 v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "memchr length");
@@ -514,6 +520,12 @@ static bool v_linear(V *v) {
                 v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "snprintf size");
                 v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "snprintf buffer");
                 v_push(v, ST_TYPE_I64, i);
+                break;
+            case ST_LIB_PRINT_STR:
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "printf value");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "printf kind");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "printf format length");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "printf format");
                 break;
             case ST_LIB_FREE:
             case ST_LIB_PRINT_CSTR:

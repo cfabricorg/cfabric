@@ -1647,7 +1647,18 @@ static bool st_printf(Lower *L, uint32_t nargs, uint32_t fmt_idx, uint32_t first
             continue;
         }
         if (conv == 'c' || conv == 's') {
-            st_emit_printf_arg(L, wire, conv, bits);
+            if (!fw) {
+                st_emit_printf_arg(L, wire, conv, bits);
+                continue;
+            }
+            /* Width, '-' or a precision: let Java's Formatter pad it. */
+            jf[jn++] = conv;
+            uint32_t fo = st_lib_literal(jf, jn);
+            st_const_i64(L, (int64_t)st_string_base() + fo);
+            st_const_i64(L, (int64_t)jn);
+            st_const_i64(L, conv == 's' ? 2 : 3);
+            st_operand(L, wire, ST_TYPE_I64);
+            st_libc_invoke(L, ST_LIB_PRINT_STR);
             continue;
         }
         st_libc_fail(L, "unsupported printf conversion (supported: d i u x X c s f e g)");
@@ -1772,15 +1783,17 @@ static int st_extern_call(Lower *L, const Node *n) {
         st_operand(L, L->arg_wire[0], ST_TYPE_I64);
         st_operand(L, L->arg_wire[1], ST_TYPE_I64);
         st_operand(L, L->arg_wire[2], ST_TYPE_I64);
-        st_libc_invoke(L, ST_LIB_STRTOL);
+        st_libc_invoke(L, (name[5] == 'u') ? ST_LIB_STRTOUL : ST_LIB_STRTOL);
         return 1;
     }
-    if (!strcmp(name, "strtod") || !strcmp(name, "atof")) {
+    if (!strcmp(name, "strtod") || !strcmp(name, "atof") ||
+        !strcmp(name, "strtof")) {
+        bool as_float = !strcmp(name, "strtof");
         if (!nargs) { st_libc_fail(L, "strtod needs a string"); return 0; }
         st_operand(L, L->arg_wire[0], ST_TYPE_I64);
         if (nargs > 1) st_operand(L, L->arg_wire[1], ST_TYPE_I64);
         else st_const_i64(L, 0);
-        st_libc_invoke(L, ST_LIB_STRTOD);
+        st_libc_invoke(L, as_float ? ST_LIB_STRTOF : ST_LIB_STRTOD);
         return 1;
     }
     if (!strcmp(name, "memchr")) {

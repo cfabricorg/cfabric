@@ -153,8 +153,10 @@ enum StLib {
     ST_LIB_PRINT_F64_FIX,   /* (D value, J precision) fixed-point %f   */
     ST_LIB_SIN,             /* (D) -> D                                */
     ST_LIB_COS,             /* (D) -> D                                */
-    ST_LIB_STRTOL,          /* (J s, J endp, J base) -> J              */
+    ST_LIB_STRTOL,          /* (J s, J endp, J base) -> J, saturating  */
+    ST_LIB_STRTOUL,         /* (J s, J endp, J base) -> J, unsigned    */
     ST_LIB_STRTOD,          /* (J s, J endp) -> D                      */
+    ST_LIB_STRTOF,          /* (J s, J endp) -> F                      */
     ST_LIB_MEMCHR,          /* (J s, J ch, J n) -> J address or 0      */
     ST_LIB_STRCSPN,         /* (J s, J reject) -> J                    */
     ST_LIB_STRSPN,          /* (J s, J accept) -> J                    */
@@ -170,6 +172,8 @@ enum StLib {
                              *  D value): String.format + C fixups     */
     ST_LIB_PRINTF_RT,       /* (J area) -> J length: runtime format     */
     ST_LIB_SNPRINTF_RT,     /* (J dst, J size, J fmt_slot, J area) -> J */
+    ST_LIB_PRINT_STR,       /* (J fmt_off, J fmt_len, J kind, J value):
+                             *  %s (kind 2) / %c (kind 3) with width       */
     ST_LIB_COUNT
 };
 
