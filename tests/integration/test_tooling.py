@@ -632,6 +632,18 @@ def test_pipelined_object(td):
             one: return 13;
             }
             static int late(int n) { return late_label(n) - early_label(n); }
+            /* Keep the jump table in a later batch and leave a hole for default. */
+            static int dispatch(int n) {
+                switch (n) {
+                case -2: return 19;
+                case -1: return 7;
+                case  0: return 11;
+                case  2: return 23;
+                case  3: return 13;
+                case  4: return 17;
+                default: return 5;
+                }
+            }
             static char worker_label(int mode) {
                 const char *name = __func__;
                 void *address = mode ? &&one : &&zero;
@@ -642,6 +654,8 @@ def test_pipelined_object(td):
             static int (*volatile entry)(int) = early;
             int main(void) {
                 return entry(0) != 11 || entry(2) != 13 || late(1) != 6 ||
+                       dispatch(-2) != 19 || dispatch(4) != 17 ||
+                       dispatch(1) != 5 || dispatch(5) != 5 ||
                        worker_label(0) != 'w' || worker_label(1) != 'o';
             }
         """)

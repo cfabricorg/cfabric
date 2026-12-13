@@ -3519,6 +3519,21 @@ static void patch_arm_branch(const ArmFixup *fixup, uint32_t target) {
     memcpy(g_cf.jit_buf + fixup->patch_off, &insn, 4);
 }
 
+/* Offsets are relative to the table, so placement of a complete batch
+ * leaves them intact. Worker labels must resolve inside that batch. */
+static bool patch_switch_table(const ArmFixup *fixup) {
+    uint32_t tid = fixup->target_id;
+    uint32_t start = g_cf.switch_tables[tid].entry_offset;
+    uint32_t count = g_cf.switch_tables[tid].count;
+    for (uint32_t k = 0; k < count; k++) {
+        uint32_t target = s_lbl_off[g_cf.switch_labels[start + k]];
+        if (target >= s_off) return false;
+        int32_t rel = (int32_t)(target - fixup->patch_off);
+        memcpy(g_cf.jit_buf + fixup->patch_off + k * 4u, &rel, 4);
+    }
+    return true;
+}
+
 void cf_arm64_emit_finish(void) {
     bool is_bm = (g_cf.cli_flags & CLI_BARE_METAL) != 0;
     /* Emit 8-byte aligned read-only FP constant pool right after executable code */
@@ -3535,14 +3550,7 @@ void cf_arm64_emit_finish(void) {
     for (uint32_t i = 0; i < s_fix_cnt; i++) {
         uint32_t poff = s_fixups[i].patch_off;
         if (s_fixups[i].kind == AFIX_SWITCH_TBL) {
-            uint32_t tid = s_fixups[i].target_id;
-            uint32_t off = g_cf.switch_tables[tid].entry_offset;
-            uint32_t cnt = g_cf.switch_tables[tid].count;
-            for (uint32_t k = 0; k < cnt; k++) {
-                uint32_t lbl = g_cf.switch_labels[off + k];
-                int32_t rel = (int32_t)(s_lbl_off[lbl] - poff);
-                memcpy(g_cf.jit_buf + poff + k * 4u, &rel, 4);
-            }
+            if (!patch_switch_table(&s_fixups[i])) cf_die(0, "unresolved switch table entry");
             continue;
         }
         if (s_fixups[i].kind == AFIX_CORE_MOV64 || s_fixups[i].kind == AFIX_LBL_MOV64) {

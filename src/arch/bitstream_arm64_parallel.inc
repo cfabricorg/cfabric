@@ -76,6 +76,8 @@ static void arm_object_worker(ArmObjectShard *shard, uint32_t first, uint32_t en
             uint32_t offset = s_lbl_off[fixup->target_id];
             if (offset >= s_off) _exit(1);
             patch_arm_branch(fixup, offset);
+        } else if (fixup->kind == AFIX_SWITCH_TBL) {
+            if (!patch_switch_table(fixup)) _exit(1);
         } else {
             _exit(1);
         }
