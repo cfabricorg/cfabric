@@ -559,14 +559,8 @@ static void declare_throws(VParser *p, uint16_t mods, enum VAccess fallback,
 
 static void skip_block(VParser *p) {
     vala_expect(p, '{', "'{'");
-    unsigned nesting = 1;
-    while (nesting) {
-        if (vala_kind(p) == V_EOF) cf_die(vala_line(p), "Vala: unterminated block");
-        int kind = vala_kind(p);
-        p->pos++;
-        if (kind == '{') nesting++;
-        if (kind == '}') nesting--;
-    }
+    p->pos = p->unit->tokens[p->pos - 1].group_end;
+    if (!vala_take(p, '}')) cf_die(vala_line(p), "Vala: unterminated block");
 }
 
 static uint32_t skip_contracts(VParser *p, CfStr keyword) {
@@ -2244,14 +2238,8 @@ static void declarations(VParser *p, bool predeclare) {
 }
 
 static uint32_t closing_paren(const VUnit *unit, uint32_t open) {
-    unsigned depth = 1;
-    for (uint32_t i = open + 1; i < unit->token_count; i++) {
-        int kind = unit->tokens[i].kind;
-        if (kind == V_EOF) break;
-        if (kind == '(') depth++;
-        if (kind == ')' && !--depth) return i;
-    }
-    return 0;
+    uint32_t end = unit->tokens[open].group_end;
+    return unit->tokens[end].kind == ')' ? end : 0;
 }
 
 static void trim_lock_parens(const VUnit *unit, uint32_t *first, uint32_t *last) {

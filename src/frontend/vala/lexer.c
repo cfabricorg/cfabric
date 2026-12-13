@@ -292,11 +292,49 @@ static const char *lex_tokens(VUnit *unit, const char *source, int *current_line
     }
 }
 
+static void index_groups(VUnit *unit, uint32_t first) {
+    static const int8_t group[V_MEMBERSHIP + 1] = {
+        ['('] = 1, [')'] = -1, ['['] = 2, [']'] = -2, ['{'] = 3, ['}'] = -3,
+        [V_TEMPLATE] = 4, [V_TEMPLATE_END] = -4,
+    };
+    uint32_t open[5] = {0}, expression = 0;
+    uint32_t eof = (uint32_t)unit->token_count - 1;
+    VToken *tokens = unit->tokens;
+    /* Same-kind stacks match declaration groups. The mixed stack matches expression depth. */
+    for (uint32_t i = first; i < eof; i++) {
+        int kind = group[tokens[i].kind];
+        if (kind > 0) {
+            tokens[i].group_end = open[kind];
+            tokens[i].expression_end = expression;
+            open[kind] = expression = i + 1;
+        } else if (kind < 0) {
+            if (open[-kind]) {
+                VToken *start = &tokens[open[-kind] - 1];
+                open[-kind] = start->group_end;
+                start->group_end = i;
+            }
+            if (expression) {
+                VToken *start = &tokens[expression - 1];
+                expression = start->expression_end;
+                start->expression_end = i;
+            }
+        }
+    }
+    for (unsigned kind = 1; kind < sizeof(open) / sizeof(*open); kind++)
+        while (open[kind]) {
+            VToken *start = &tokens[open[kind] - 1];
+            open[kind] = start->group_end;
+            start->group_end = eof;
+        }
+}
+
 void vala_lex(VUnit *unit, const char *source, const char *path) {
     const char *previous = g_cf.diagnostic_file;
     g_cf.diagnostic_file = path;
     int line = 1;
+    uint32_t first = (uint32_t)unit->token_count;
     lex_tokens(unit, source, &line, 0);
+    index_groups(unit, first);
     unit->lex_source++;
     g_cf.diagnostic_file = previous;
 }

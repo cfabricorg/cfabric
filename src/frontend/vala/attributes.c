@@ -165,14 +165,8 @@ static void read_attribute(VParser *p, VAttributes *attr) {
                               cf_str_eq(name, CF_STR_LIT("Immutable")) ||
                               cf_str_eq(name, CF_STR_LIT("IntegerType"))))) {
         if (!vala_take(p, '(')) return;
-        unsigned depth = 1;
-        while (depth && vala_kind(p) != V_EOF) {
-            int kind = vala_kind(p);
-            p->pos++;
-            if (kind == '(') depth++;
-            if (kind == ')') depth--;
-        }
-        if (depth) cf_die(vala_line(p), "Vala: unterminated binding attribute");
+        p->pos = p->unit->tokens[p->pos - 1].group_end;
+        if (!vala_take(p, ')')) cf_die(vala_line(p), "Vala: unterminated binding attribute");
         return;
     }
     if (p->binding_source && cf_str_eq(name, CF_STR_LIT("NoWrapper"))) {

@@ -31,7 +31,8 @@ typedef struct {
     int kind;
     int line;
     uint32_t source;
-    uint32_t regex_flags, regex_cache;
+    union { uint32_t regex_flags, group_end; };
+    union { uint32_t regex_cache, expression_end; };
     uint32_t keyword; /* Modifier bits and contextual uses of identifiers. */
 } VToken;
 

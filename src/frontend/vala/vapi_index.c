@@ -67,15 +67,10 @@ static bool demanded(const Demand *demand, CfStr name, uint8_t flags) {
            (demand->entries[demand_slot(demand->entries, demand->capacity, name)].flags & flags);
 }
 
-static uint32_t close_group(const VToken *tokens, uint32_t pos, int close) {
-    int open = tokens[pos++].kind;
-    unsigned depth = 1;
-    while (tokens[pos].kind != V_EOF) {
-        int kind = tokens[pos++].kind;
-        if (kind == open) depth++;
-        if (kind == close && !--depth) return pos;
-    }
-    cf_die(tokens[pos].line, "Vala: unterminated group in binding");
+static uint32_t after_group(const VToken *tokens, uint32_t open) {
+    uint32_t end = tokens[open].group_end;
+    if (tokens[end].kind == V_EOF) cf_die(tokens[end].line, "Vala: unterminated group in binding");
+    return end + 1;
 }
 
 static bool posix_stat(const BindingDeclaration *decl) {
@@ -124,7 +119,7 @@ static void index_scope(BindingIndex *index, uint32_t first, uint32_t last, int 
         BindingDeclaration decl = {.first = pos, .parent = parent, .usable = true, .posix = index->posix};
         while (tokens[pos].kind == '[') {
             decl.compact |= vala_word(tokens[pos + 1], CF_STR_LIT("Compact"));
-            pos = close_group(tokens, pos, ']');
+            pos = after_group(tokens, pos);
         }
         bool async = false, static_member = false;
         for (uint16_t modifier; (modifier = vala_modifier(tokens[pos])); pos++) {
@@ -176,7 +171,7 @@ static void index_scope(BindingIndex *index, uint32_t first, uint32_t last, int 
                     decl.name = tokens[pos - 1].text;
                     decl.parameters = pos;
                 }
-                uint32_t close = close_group(tokens, pos, ')');
+                uint32_t close = after_group(tokens, pos);
                 if (tokens[pos + 1].kind == V_DOTS) {
                     const BindingDeclaration *owner = parent >= 0 ? &index->items[parent] : NULL;
                     bool instance = owner && (owner->kind == B_CLASS || owner->kind == B_INTERFACE) &&
@@ -196,7 +191,7 @@ static void index_scope(BindingIndex *index, uint32_t first, uint32_t last, int 
                     }
                     for (uint32_t i = pos + 1; i < close; i++) {
                         if (tokens[i].kind == '[' && !vala_array_rank(tokens + i)) {
-                            uint32_t end = close_group(tokens, i, ']');
+                            uint32_t end = after_group(tokens, i);
                             for (uint32_t attribute = i + 2; attribute + 1 < end; attribute++) {
                                 if (tokens[attribute + 1].kind != '=') continue;
                                 if (!vala_word(tokens[attribute], CF_STR_LIT("array_length_cname")) &&
@@ -223,8 +218,8 @@ static void index_scope(BindingIndex *index, uint32_t first, uint32_t last, int 
                         uint8_t length = vala_native_array_length_base(tokens[i + 2].text);
                         uint32_t attribute = i;
                         while (attribute > pos && tokens[attribute].kind != '[') attribute--;
-                        uint32_t after = attribute > pos ? close_group(tokens, attribute, ']') : i + 3;
-                        while (after < close && tokens[after].kind == '[') after = close_group(tokens, after, ']');
+                        uint32_t after = attribute > pos ? after_group(tokens, attribute) : i + 3;
+                        while (after < close && tokens[after].kind == '[') after = after_group(tokens, after);
                         bool reference = vala_word(tokens[after], CF_STR_LIT("ref")) ||
                                          vala_word(tokens[after], CF_STR_LIT("out"));
                         if (length == TY_VOID || (length != TY_I32 && reference)) unsupported = true;
@@ -234,11 +229,11 @@ static void index_scope(BindingIndex *index, uint32_t first, uint32_t last, int 
                 pos = close;
             } else if (token.kind == '{') {
                 body = pos;
-                pos = close_group(tokens, pos, '}');
+                pos = after_group(tokens, pos);
                 if (!initializer) break;
             } else if (token.kind == '[') {
                 if (async && vala_array_rank(tokens + pos)) unsupported = true;
-                pos = close_group(tokens, pos, ']');
+                pos = after_group(tokens, pos);
             } else {
                 if (token.kind == '=') initializer = true;
                 if (token.kind == '<' && (arguments || initializer || index->posix ||
@@ -291,7 +286,7 @@ static void index_scope(BindingIndex *index, uint32_t first, uint32_t last, int 
                 if (tokens[i].kind == '[' || tokens[i].kind == '<') unsupported = true;
             for (uint32_t i = body + 1; i < pos - 1; i++) {
                 if (tokens[i].kind == '[') {
-                    i = close_group(tokens, i, ']') - 1;
+                    i = after_group(tokens, i) - 1;
                     continue;
                 }
                 if (tokens[i].kind == '{' || vala_word(tokens[i], CF_STR_LIT("default"))) unsupported = true;
@@ -340,7 +335,7 @@ static void index_scope(BindingIndex *index, uint32_t first, uint32_t last, int 
                      (decl.kind == B_STRUCT && decl.usable &&
                       (posix_stat(&decl) || decl.native_layout || cf_str_eq(decl.name, CF_STR_LIT("WeakRef")) ||
                        cf_str_eq(decl.name, CF_STR_LIT("Value"))))))
-            index_scope(index, body + 1, close_group(tokens, body, '}') - 1, id);
+            index_scope(index, body + 1, after_group(tokens, body) - 1, id);
     }
 }
 
@@ -396,13 +391,13 @@ static bool supported_posix_method(const BindingDeclaration *decl, const VToken 
     if (decl->kind == B_DELEGATE) type++;
     if (!supported_posix_type(tokens + type, handles)) return false;
     for (uint32_t pos = decl->parameters + 1; tokens[pos].kind != ')';) {
-        while (tokens[pos].kind == '[') pos = close_group(tokens, pos, ']');
+        while (tokens[pos].kind == '[') pos = after_group(tokens, pos);
         if (tokens[pos].kind == V_DOTS) return true;
         if (!supported_posix_type(tokens + pos, handles)) return false;
         while (tokens[pos].kind != ',' && tokens[pos].kind != ')') {
             int kind = tokens[pos].kind;
             if (kind == '(' || kind == '[' || kind == '{')
-                pos = close_group(tokens, pos, kind == '(' ? ')' : kind == '[' ? ']' : '}');
+                pos = after_group(tokens, pos);
             else
                 pos++;
         }
@@ -418,7 +413,7 @@ static bool iterator_method(CfStr name) {
 
 static void demand_bases(Demand *demand, const VToken *tokens, const BindingDeclaration *decl, uint8_t flags) {
     uint32_t pos = decl->first;
-    while (tokens[pos].kind == '[') pos = close_group(tokens, pos, ']');
+    while (tokens[pos].kind == '[') pos = after_group(tokens, pos);
     while (pos < decl->signature && tokens[pos].kind != ':') pos++;
     for (pos++; pos < decl->signature; pos++)
         if (tokens[pos].kind == V_ID) demand_add(demand, tokens[pos].text, flags);

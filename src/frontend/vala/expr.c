@@ -601,12 +601,10 @@ static VExpr array_slice(VParser *p, VExpr value, VExpr start) {
 }
 
 static VExpr custom_index(VParser *p, VExpr receiver) {
-    const VToken *end = p->unit->tokens + p->pos;
-    for (unsigned depth = 1; depth; end++) {
-        if (end->kind == V_EOF) cf_die(vala_line(p), "Vala: expected ']' after indices");
-        if (end->kind == '[') depth++;
-        if (end->kind == ']') depth--;
-    }
+    const VToken *tokens = p->unit->tokens;
+    const VToken *end = tokens + tokens[p->pos - 1].group_end;
+    if (end->kind == V_EOF) cf_die(vala_line(p), "Vala: expected ']' after indices");
+    end++;
     bool setter = assignment_operator(end->kind);
     if (end->kind == V_INC || end->kind == V_DEC)
         cf_die(end->line, "Vala: increment and decrement require storage");
@@ -2962,19 +2960,21 @@ static bool assignment_operator(int kind) {
 
 /* Find a membership operator before any operator that would split off its left operand. */
 static uint32_t first_membership(const VParser *p) {
-    unsigned depth = 0;
     for (uint32_t i = p->pos;; i++) {
-        VToken token = p->unit->tokens[i];
-        if (token.kind == V_EOF) return 0;
-        if (!depth) {
-            if (token.keyword & V_KW_IN) return i;
-            if (token.kind == ')' || token.kind == ']' || token.kind == '}' || token.kind == ',' ||
-                token.kind == ';' || token.kind == ':' || token.kind == '?' || token.kind == V_COALESCE ||
-                token.kind == V_LAMBDA || token.kind == V_TEMPLATE_END || token.kind == V_OR || token.kind == V_AND ||
-                assignment_operator(token.kind)) return 0;
+        const VToken *token = &p->unit->tokens[i];
+        if (token->keyword & V_KW_IN) return i;
+        switch (token->kind) {
+        case '(': case '[': case '{': case V_TEMPLATE:
+            if (token->expression_end <= i) return 0;
+            i = token->expression_end;
+            break;
+        case V_EOF: case ')': case ']': case '}': case ',': case ';': case ':': case '?':
+        case V_COALESCE: case V_LAMBDA: case V_TEMPLATE_END: case V_OR: case V_AND:
+            return 0;
+        default:
+            if (assignment_operator(token->kind)) return 0;
+            break;
         }
-        if (token.kind == '(' || token.kind == '[' || token.kind == '{' || token.kind == V_TEMPLATE) depth++;
-        if (token.kind == ')' || token.kind == ']' || token.kind == '}' || token.kind == V_TEMPLATE_END) depth--;
     }
 }
 
