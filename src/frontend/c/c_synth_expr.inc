@@ -576,7 +576,22 @@ static uint16_t wide_result_slot(CType type) {
 static uint16_t convert_wide(uint16_t w, CType from, CType to) {
     if (ty_is_wide_int(from) && ty_is_wide_int(to)) return w;
     if (ty_is_wide_int(to)) {
-        if (ty_is_float(from) || ty_is_quad(from))
+        if (ty_is_float(from)) {
+            if (!ty_is_unsigned(to))
+                cf_die((int)cur_line(), "signed 64-bit integer from floating point is not implemented yet");
+            /* hi = trunc(d / 2^32); lo = trunc(d - hi*2^32).  Both halves are
+             * in the 32-bit unsigned range, which FTOU handles. */
+            uint16_t d = coerce_wire(w, from, make_type(TY_F64));
+            uint16_t scale = emit_const_f64(0x41F0000000000000LL);   /* 2^32 */
+            uint16_t dhi = emit_node(OP_FDIV, FLAG_PURE | FLAG_FLOAT, 0, d, scale, WIRE_NONE, 0);
+            uint16_t hi = emit_node(OP_FTOU, FLAG_PURE, 0, dhi, WIRE_NONE, WIRE_NONE, 0);
+            uint16_t hid = emit_node(OP_UTOF, FLAG_PURE | FLAG_FLOAT, 0, hi, WIRE_NONE, WIRE_NONE, 0);
+            uint16_t his = emit_node(OP_FMUL, FLAG_PURE | FLAG_FLOAT, 0, hid, scale, WIRE_NONE, 0);
+            uint16_t rem = emit_node(OP_FSUB, FLAG_PURE | FLAG_FLOAT, 0, d, his, WIRE_NONE, 0);
+            uint16_t lo = emit_node(OP_FTOU, FLAG_PURE, 0, rem, WIRE_NONE, WIRE_NONE, 0);
+            return wide_make(lo, hi);
+        }
+        if (ty_is_quad(from))
             cf_die((int)cur_line(), "conversion between 64-bit integers and floating point is not implemented yet");
         bool extend = !ty_is_unsigned(from) && !ty_is_ptr_or_arr(from) && from.base != TY_BOOL;
         if (extend) w = coerce_wire(w, from, make_type(TY_I32));
@@ -586,7 +601,21 @@ static uint16_t convert_wide(uint16_t w, CType from, CType to) {
     }
     if (ty_is_wide_int(from)) {
         if (to.base == TY_BOOL) return wide_truth(w);
-        if (ty_is_float(to) || ty_is_quad(to))
+        if (ty_is_float(to)) {
+            if (!ty_is_unsigned(from))
+                cf_die((int)cur_line(), "floating point from a signed 64-bit integer is not implemented yet");
+            /* hi and lo are exact as doubles; hi*2^32 + lo rounds once. */
+            uint16_t lo = emit_node(OP_UTOF, FLAG_PURE | FLAG_FLOAT, 0, wide_ld(w, 0), WIRE_NONE, WIRE_NONE, 0);
+            uint16_t hi = emit_node(OP_UTOF, FLAG_PURE | FLAG_FLOAT, 0, wide_ld(w, 4), WIRE_NONE, WIRE_NONE, 0);
+            uint16_t scale = emit_const_f64(0x41F0000000000000LL);   /* 2^32 */
+            uint16_t his = emit_node(OP_FMUL, FLAG_PURE | FLAG_FLOAT, 0, hi, scale, WIRE_NONE, 0);
+            uint16_t d = emit_node(OP_FADD, FLAG_PURE | FLAG_FLOAT, 0, his, lo, WIRE_NONE, 0);
+            /* The f32 form converts the correctly rounded f64: for the rare
+             * value exactly on an f32 midpoint the double rounding can round
+             * the other way (see 46_u64_fp_conversions). */
+            return coerce_wire(d, make_type(TY_F64), to);
+        }
+        if (ty_is_quad(to))
             cf_die((int)cur_line(), "conversion between 64-bit integers and floating point is not implemented yet");
         return coerce_wire(wide_ld(w, 0), make_type(ty_is_unsigned(from) ? TY_U32 : TY_I32), to);
     }
