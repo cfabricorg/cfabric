@@ -1315,23 +1315,19 @@ static bool parens_are_cast(uint32_t close) {
     return true;
 }
 
-static void prescan_escaped_locals(uint32_t body_tok) {
+static void prescan_escaped_locals(const FuncBodyInfo *body) {
     reset_escaped_names();
-    uint32_t p = body_tok;
-    int depth = 0;
-    while (g_cf.tokens[p].kind != TOK_EOF) {
+    for (uint32_t p = body->body_tok + 1; p < body->body_end; p++) {
         uint16_t k = g_cf.tokens[p].kind;
-        if (k == TOK_LBRACE) depth++;
-        else if (k == TOK_RBRACE) { depth--; if (depth == 0) break; }
-        else if (tok_is_ident_eq(&g_cf.tokens[p], CF_STR_LIT("__builtin_alloca")) &&
-                 g_cf.tokens[p + 1].kind == TOK_LPAREN) s_cur_core->dynamic_stack = true;
+        if (tok_is_ident_eq(&g_cf.tokens[p], CF_STR_LIT("__builtin_alloca")) &&
+            g_cf.tokens[p + 1].kind == TOK_LPAREN) s_cur_core->dynamic_stack = true;
         else if (k == TOK_AMP) {
             /* Unary '&ident' or '&(ident)' / '&((ident))': check predecessor
              * isn't an expression end. A preceding ')' is *either* binary
              * `(expr) & x` *or* a cast like `(void *)&x`; decide by whether the
              * parens enclose a type.  The parenthesized forms matter because
              * macro expansions routinely produce `&(B)`. */
-            uint16_t prev = (p > 0) ? g_cf.tokens[p - 1].kind : TOK_SEMI;
+            uint16_t prev = g_cf.tokens[p - 1].kind;
             bool is_unary = (prev != TOK_IDENT && prev != TOK_INT && prev != TOK_CHAR &&
                              prev != TOK_FLOAT && prev != TOK_RBRACK);
             if (prev == TOK_RPAREN) is_unary = parens_are_cast(p - 1);
@@ -1347,7 +1343,6 @@ static void prescan_escaped_locals(uint32_t body_tok) {
                 }
             }
         }
-        p++;
     }
 }
 
@@ -1989,7 +1984,7 @@ static void synth_body_range(uint32_t first, uint32_t end, bool compact_object, 
             s_var_dirty[i] = 0;
         }
 
-        prescan_escaped_locals(fb->body_tok);
+        prescan_escaped_locals(fb);
 
         /* Struct params whose private frame copy is a candidate for demotion. */
         uint32_t demote_off[MAX_CALL_ARGS];
