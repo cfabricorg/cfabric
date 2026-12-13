@@ -1406,8 +1406,18 @@ static void emit_core(IPCore *core) {
             emit_mem_addr(core, n);
             if (mk == MEM_F32) { m_lwz(S0, S0, 0); store_wire(core, i, S0); break; }
             if (mk == MEM_F64) {
-                m_lwz(S1, S0, 0); store_wire(core, i, S1);
-                m_lwz(S1, S0, 4); sw_off(FP, S1, slot_disp(dst) + 4);
+                /* A double is a word pair: store both words to the pair
+                 * home, not just the first one to a register and the second
+                 * to a slot nobody reads. */
+                m_lwz(S1, S0, 0);
+                m_lwz(S2, S0, 4);
+                if (reg_home(n->reg)) {
+                    move_reg(n->reg, S1);
+                    move_reg(n->reg + 1u, S2);
+                } else {
+                    sw_off(FP, S1, slot_disp(dst));
+                    sw_off(FP, S2, slot_disp(dst) + 4);
+                }
                 break;
             }
             if (mk == MEM_I64) {
@@ -1439,10 +1449,17 @@ static void emit_core(IPCore *core) {
             emit_mem_addr(core, n);
             if (mk == MEM_F32) { load_wire(core, S1, n->in2); m_sw(S0, S1, 0); break; }
             if (mk == MEM_F64) {
-                load_wire(core, S1, n->in2);
+                const Node *vw = &g_cf.nodes[n->in2];
+                if (reg_home(vw->reg)) {
+                    move_reg(S1, vw->reg);
+                    move_reg(S2, vw->reg + 1u);
+                } else {
+                    uint16_t sl = expr_slot(core, n->in2);
+                    lw_off(S1, FP, slot_disp(sl));
+                    lw_off(S2, FP, slot_disp(sl) + 4);
+                }
                 m_sw(S0, S1, 0);
-                lw_off(S1, FP, slot_disp(expr_slot(core, n->in2)) + 4);
-                m_sw(S0, S1, 4);
+                m_sw(S0, S2, 4);
                 break;
             }
             if (mk == MEM_I64) {
