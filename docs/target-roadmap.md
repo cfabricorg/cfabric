@@ -47,7 +47,8 @@ Remaining:
 - [ ] Atomics (LDREX/STREX), inline asm, TLS.
 - [ ] In-process A32 JIT - requires porting CFabric itself to a 32-bit ARM host
       first (`HOST_ARCH` currently accepts only ARM64/x64/RV64).
-- [ ] Run the ARM32 backend across the wider `tests/programs/` suite.
+- [x] Run the ARM32 backend across the wider `tests/programs/` suite: every
+      program compiles and runs with host-matching output under QEMU.
 
 ## RV32 backlog
 
