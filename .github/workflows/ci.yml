@@ -313,6 +313,20 @@ jobs:
           meson compile -C build-meson
           meson test -C build-meson --print-errorlogs
 
+      # MemorySanitizer catches reads of uninitialised memory - the class of
+      # bug that makes register allocation decisions depend on stack layout.
+      # It is a diagnostic for now (the host libm is uninstrumented and can
+      # produce false positives); make it blocking once the log is clean.
+      - name: MemorySanitizer run
+        continue-on-error: true
+        env:
+          CC: clang
+          MSAN_OPTIONS: halt_on_error=1:exit_code=86:print_stacktrace=1
+        run: |
+          meson setup build-msan -Db_sanitize=memory -Dwerror=false
+          meson compile -C build-msan
+          meson test -C build-msan --print-errorlogs
+
   # FPGA HLS & Synthesis gate (Verilator + Yosys + nextpnr-ice40).
   fpga-hls:
     runs-on: ubuntu-latest
