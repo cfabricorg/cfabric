@@ -110,7 +110,7 @@ enum StHelper {
     ST_H_HEAP
 };
 
-static inline uint32_t cf_jvm_stack_type_width(uint8_t type);
+uint32_t cf_jvm_stack_type_width(uint8_t type);
 /* A call's result is absent for a void callee. */
 static inline bool cf_core_returns_void(uint32_t core_id) {
     if (core_id >= g_cf.core_count) return false;
@@ -129,6 +129,13 @@ typedef struct {
 #define ST_MAX_LOCALS    65535u
 #define ST_MAX_LABELS    65536u
 #define ST_MAX_WIRES     65534u   /* netlist nodes per core */
+
+/* One deduplicated local-type vector used by the JVM StackMapTable. */
+typedef struct {
+    uint8_t *types;   /* frame_len entries, ST_TYPE_VOID = JVM `top` */
+} StFrame;
+
+#define ST_NO_FRAME 0xFFFFu
 
 typedef struct {
     StIns    ins[ST_MAX_INS];
@@ -158,8 +165,22 @@ typedef struct {
      * stored before they are loaded. */
     uint8_t  local_init[ST_MAX_LOCALS + 1];
 
+    /* StackMapTable frames (M4).  A frame is a per-slot vector of StType
+     * values (`ST_TYPE_VOID` is the JVM `top`).  `frame_for_label` is the
+     * joined entry state of a branch target; `frame_at` is the state after an
+     * instruction whose operand stack is empty, i.e. a legal split point and
+     * the state an internal branch target needs.  Both are deduplicated into
+     * the `frames` table. */
+    uint16_t frame_at[ST_MAX_INS];
+    uint16_t frame_for_label[ST_MAX_LABELS];
+    uint16_t frame_entry;      /* params + zero-init: the state after entry */
+    StFrame *frames;
+    uint32_t frame_count;
+    uint32_t frame_cap;
+
     /* Code-shaping statistics (materialised by the lowering). */
     uint32_t fused_nodes;
+    uint16_t fuse_stack;   /* extra depth a fused chain adds at its user */
 
     /* Set by the verifier when the program is well formed. */
     bool     verified;
@@ -198,10 +219,21 @@ int32_t        st_wire_array_offset(uint32_t wire);
 bool st_lower_core(StProgram *p, const IPCore *core, char *err, size_t errlen);
 
 /* Verify stack depth/types and local lifetime.  Returns false with a
- * diagnostic if the program violates the IR invariants. */
+ * diagnostic if the program violates the IR invariants.  On success the
+ * StackMapTable frame table is filled in as well. */
 bool st_verify(StProgram *p, const IPCore *core, char *err, size_t errlen);
 
-static inline void st_reset(StProgram *p) {    p->count = 0;
+/* Operand-stack depth after instruction `i`, as computed by the verifier.  A
+ * depth of zero marks a point where a method may be split and where an
+ * internal branch target has a locals-only frame. */
+uint16_t st_depth_at(uint32_t i);
+
+/* Release the frame table (called by st_reset). */
+void st_frames_free(StProgram *p);
+
+static inline void st_reset(StProgram *p) {
+    st_frames_free(p);
+    p->count = 0;
     p->const_count = 0;
     p->max_stack = 0;
     p->max_locals = 0;
@@ -213,6 +245,8 @@ static inline void st_reset(StProgram *p) {    p->count = 0;
     memset(p->local_type, 0, sizeof(p->local_type));
     memset(p->local_written, 0, sizeof(p->local_written));
     memset(p->local_init, 0, sizeof(p->local_init));
+    memset(p->frame_at, 0xFF, sizeof(p->frame_at));
+    memset(p->frame_for_label, 0xFF, sizeof(p->frame_for_label));
     p->fused_nodes = 0;
 }
 

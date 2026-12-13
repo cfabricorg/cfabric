@@ -1,16 +1,24 @@
 /* ============================================================================
  * CFabric — Typed stack IR verifier
  *
- * Checks, in one linear pass:
- *   - operand-stack depth and per-instruction type requirements;
- *   - the block-boundary invariant (stack empty at labels, branches, returns);
- *   - local definite assignment and single-type lifetime;
- *   - branch targets resolve to a label in the same program;
- *   - call arity against the callee's declared parameter count;
- *   - the resulting max_stack / max_locals.
+ * Two passes:
  *
- * The verifier is the source of truth for StackMapTable work later: its local
- * types and stack depths are exactly the frames a v50+ classfile needs.
+ *   1. A linear pass over the instruction list checks operand-stack depth and
+ *      per-instruction types, the block-boundary invariant (stack empty at
+ *      labels, branches and returns), branch-target resolution, call arity,
+ *      the per-slot single-type lifetime and the resulting max_stack /
+ *      max_locals.
+ *
+ *   2. A block-level fixpoint over the CFG computes the local-type state at
+ *      every basic block (labels are block starts), joins conflicting paths to
+ *      `top`, and checks every local load against the *join* state instead of
+ *      the linear one.  The resulting per-label and per-split-point vectors
+ *      are deduplicated into the frame table a JVM StackMapTable is built
+ *      from.
+ *
+ * The frame table is the source of truth for the classfile emitter: it is the
+ * exact local state the JVM type checker reconstructs, so a lowering bug turns
+ * into a compiler diagnostic instead of a VerifyError at run time.
  * ============================================================================ */
 #include "stack_ir.h"
 
@@ -25,6 +33,15 @@ typedef struct {
     size_t      errlen;
     bool        ok;
 } V;
+
+/* Post-instruction operand-stack depth, filled by the linear pass.  A depth of
+ * zero marks a point where a method may be split and where an internal branch
+ * target can be described by a locals-only frame. */
+static uint16_t s_depth[ST_MAX_INS];
+
+uint16_t st_depth_at(uint32_t i) {
+    return i < ST_MAX_INS ? s_depth[i] : 0;
+}
 
 uint32_t cf_jvm_stack_type_width(uint8_t type) {
     return (type == ST_TYPE_I64 || type == ST_TYPE_F64) ? 2u : 1u;
@@ -93,10 +110,41 @@ static void v_note_local(V *v, uint32_t index, uint16_t local, uint8_t type, boo
     }
 }
 
-bool st_verify(StProgram *p, const IPCore *core, char *err, size_t errlen) {
-    V v = { .p = p, .core = core->name, .err = err, .errlen = errlen, .ok = true };
+/* --- Frame table ---------------------------------------------------------- */
 
-    /* Parameters arrive as 64-bit values; the prologue retypes FP slots. */
+void st_frames_free(StProgram *p) {
+    for (uint32_t i = 0; i < p->frame_count; i++) free(p->frames[i].types);
+    free(p->frames);
+    p->frames = NULL;
+    p->frame_count = 0;
+    p->frame_cap = 0;
+}
+
+static uint16_t v_frame_static(StProgram *p, const uint8_t *types, uint32_t len) {
+    for (uint32_t i = 0; i < p->frame_count; i++)
+        if (memcmp(p->frames[i].types, types, len) == 0) return (uint16_t)i;
+    if (p->frame_count >= 60000) return ST_NO_FRAME;
+    if (p->frame_count == p->frame_cap) {
+        uint32_t cap = p->frame_cap ? p->frame_cap * 2 : 16;
+        StFrame *f = realloc(p->frames, cap * sizeof(*f));
+        if (!f) return ST_NO_FRAME;
+        p->frames = f;
+        p->frame_cap = cap;
+    }
+    uint8_t *copy = malloc(len ? len : 1);
+    if (!copy) return ST_NO_FRAME;
+    memcpy(copy, types, len);
+    p->frames[p->frame_count].types = copy;
+    return (uint16_t)p->frame_count++;
+}
+
+/* --- Pass 1: linear stack pass -------------------------------------------- */
+
+static bool v_linear(V *v) {
+    StProgram *p = v->p;
+
+    /* Parameters arrive as 64-bit values; the lowering's prologue retypes FP
+     * slots. */
     for (uint32_t i = 0; i < p->num_params; i++) {
         if (2u * i + 1 >= ST_MAX_LOCALS) break;
         p->local_written[2u * i] = 1;
@@ -107,49 +155,49 @@ bool st_verify(StProgram *p, const IPCore *core, char *err, size_t errlen) {
     }
 
     bool trace = getenv("CF_ST_TRACE") != NULL;
-    for (uint32_t i = 0; i < p->count && v.ok; i++) {
+    for (uint32_t i = 0; i < p->count && v->ok; i++) {
         const StIns *in = &p->ins[i];
-        if (trace) fprintf(stderr, "  %4u op=%u type=%u a=%u depth=%u\n", i, in->op, in->type, in->a, v.n);
+        if (trace) fprintf(stderr, "  %4u op=%u type=%u a=%u depth=%u\n", i, in->op, in->type, in->a, v->n);
         switch (in->op) {
         case ST_CONST:
-            v_push(&v, in->type, i);
+            v_push(v, in->type, i);
             break;
 
         case ST_LOAD:
-            v_note_local(&v, i, in->a, in->type, false);
-            v_push(&v, in->type, i);
+            v_note_local(v, i, in->a, in->type, false);
+            v_push(v, in->type, i);
             break;
 
         case ST_STORE: {
-            uint8_t got = v_pop(&v, i);
-            if (!v_expect(&v, i, got, in->type, "store")) break;
-            v_note_local(&v, i, in->a, in->type, true);
+            uint8_t got = v_pop(v, i);
+            if (!v_expect(v, i, got, in->type, "store")) break;
+            v_note_local(v, i, in->a, in->type, true);
             break;
         }
 
         case ST_POP:
-            v_pop(&v, i);
+            v_pop(v, i);
             break;
 
         case ST_DUP: {
-            if (!v.n) { v_fail(&v, i, "dup on an empty stack"); break; }
-            v_push(&v, v.t[v.n - 1], i);
+            if (!v->n) { v_fail(v, i, "dup on an empty stack"); break; }
+            v_push(v, v->t[v->n - 1], i);
             break;
         }
 
         case ST_BIN: {
-            uint8_t b = v_pop(&v, i);
-            uint8_t a = v_pop(&v, i);
-            if (!v_expect(&v, i, a, in->type, "binary lhs")) break;
-            if (!v_expect(&v, i, b, in->type, "binary rhs")) break;
-            v_push(&v, in->type, i);
+            uint8_t b = v_pop(v, i);
+            uint8_t a = v_pop(v, i);
+            if (!v_expect(v, i, a, in->type, "binary lhs")) break;
+            if (!v_expect(v, i, b, in->type, "binary rhs")) break;
+            v_push(v, in->type, i);
             break;
         }
 
         case ST_UN: {
-            uint8_t a = v_pop(&v, i);
-            v_expect(&v, i, a, in->type, "unary operand");
-            v_push(&v, in->type, i);
+            uint8_t a = v_pop(v, i);
+            v_expect(v, i, a, in->type, "unary operand");
+            v_push(v, in->type, i);
             break;
         }
 
@@ -161,55 +209,55 @@ bool st_verify(StProgram *p, const IPCore *core, char *err, size_t errlen) {
             else if (in->a == ST_CONV_BITS_TO_D) { from = ST_TYPE_I64; to = ST_TYPE_F64; }
             else if (in->a == ST_CONV_BITS_FROM_F) { from = ST_TYPE_F32; to = ST_TYPE_I64; }
             else if (in->a == ST_CONV_BITS_TO_F) { from = ST_TYPE_I64; to = ST_TYPE_F32; }
-            uint8_t a = v_pop(&v, i);
-            v_expect(&v, i, a, from, "conversion operand");
-            v_push(&v, to, i);
+            uint8_t a = v_pop(v, i);
+            v_expect(v, i, a, from, "conversion operand");
+            v_push(v, to, i);
             break;
         }
 
         case ST_CMP: {
-            uint8_t b = v_pop(&v, i);
-            uint8_t a = v_pop(&v, i);
-            if (!v_expect(&v, i, a, in->type, "compare lhs")) break;
-            if (!v_expect(&v, i, b, in->type, "compare rhs")) break;
-            v_push(&v, ST_TYPE_I32, i);
+            uint8_t b = v_pop(v, i);
+            uint8_t a = v_pop(v, i);
+            if (!v_expect(v, i, a, in->type, "compare lhs")) break;
+            if (!v_expect(v, i, b, in->type, "compare rhs")) break;
+            v_push(v, ST_TYPE_I32, i);
             break;
         }
 
         case ST_FCMP: {
-            uint8_t b = v_pop(&v, i);
-            uint8_t a = v_pop(&v, i);
-            v_expect(&v, i, a, in->type, "float compare lhs");
-            v_expect(&v, i, b, in->type, "float compare rhs");
-            v_push(&v, ST_TYPE_I32, i);
+            uint8_t b = v_pop(v, i);
+            uint8_t a = v_pop(v, i);
+            v_expect(v, i, a, in->type, "float compare lhs");
+            v_expect(v, i, b, in->type, "float compare rhs");
+            v_push(v, ST_TYPE_I32, i);
             break;
         }
 
         case ST_LABEL:
-            if (v.n) { v_fail(&v, i, "operand stack is not empty at a label"); break; }
-            if (p->label_seen[in->a] & 1u) v_fail(&v, i, "duplicate label definition");
+            if (v->n) { v_fail(v, i, "operand stack is not empty at a label"); break; }
+            if (p->label_seen[in->a] & 1u) v_fail(v, i, "duplicate label definition");
             p->label_seen[in->a] |= 1u;
             break;
 
         case ST_JMP:
-            if (v.n) { v_fail(&v, i, "operand stack is not empty at a jump"); break; }
+            if (v->n) { v_fail(v, i, "operand stack is not empty at a jump"); break; }
             p->label_seen[in->a] |= 2u;
             break;
 
         case ST_BRZ: {
-            uint8_t a = v_pop(&v, i);
-            v_expect(&v, i, a, ST_TYPE_I64, "branch condition");
-            if (v.n) { v_fail(&v, i, "operand stack is not empty at a branch"); break; }
+            uint8_t a = v_pop(v, i);
+            v_expect(v, i, a, ST_TYPE_I64, "branch condition");
+            if (v->n) { v_fail(v, i, "operand stack is not empty at a branch"); break; }
             p->label_seen[in->a] |= 2u;
             break;
         }
 
         case ST_BRCMP: {
-            uint8_t b = v_pop(&v, i);
-            uint8_t a = v_pop(&v, i);
-            v_expect(&v, i, a, in->type, "branch lhs");
-            v_expect(&v, i, b, in->type, "branch rhs");
-            if (v.n) { v_fail(&v, i, "operand stack is not empty at a branch"); break; }
+            uint8_t b = v_pop(v, i);
+            uint8_t a = v_pop(v, i);
+            v_expect(v, i, a, in->type, "branch lhs");
+            v_expect(v, i, b, in->type, "branch rhs");
+            if (v->n) { v_fail(v, i, "operand stack is not empty at a branch"); break; }
             p->label_seen[in->a] |= 2u;
             break;
         }
@@ -217,93 +265,294 @@ bool st_verify(StProgram *p, const IPCore *core, char *err, size_t errlen) {
         case ST_CALL: {
             uint32_t argc = in->b;
             if (in->a < g_cf.core_count && g_cf.cores[in->a].num_params != argc)
-                v_fail(&v, i, "call arity does not match the callee's parameters");
+                v_fail(v, i, "call arity does not match the callee's parameters");
             for (uint32_t k = 0; k < argc; k++) {
-                uint8_t a = v_pop(&v, i);
-                v_expect(&v, i, a, ST_TYPE_I64, "call argument");
+                uint8_t a = v_pop(v, i);
+                v_expect(v, i, a, ST_TYPE_I64, "call argument");
             }
-            if (in->type != ST_TYPE_VOID) v_push(&v, in->type, i);
+            if (in->type != ST_TYPE_VOID) v_push(v, in->type, i);
             break;
         }
 
         case ST_RET: {
-            uint8_t a = v_pop(&v, i);
-            v_expect(&v, i, a, in->type, "return value");
-            if (v.n) v_fail(&v, i, "operand stack is not empty at a return");
+            uint8_t a = v_pop(v, i);
+            v_expect(v, i, a, in->type, "return value");
+            if (v->n) v_fail(v, i, "operand stack is not empty at a return");
             break;
         }
 
         case ST_RET_VOID:
-            if (v.n) v_fail(&v, i, "operand stack is not empty at a return");
+            if (v->n) v_fail(v, i, "operand stack is not empty at a return");
             break;
 
         case ST_SHL_IMM:
         case ST_ASR_IMM:
         case ST_LSR_IMM: {
-            uint8_t a = v_pop(&v, i);
-            v_expect(&v, i, a, ST_TYPE_I64, "immediate shift operand");
-            v_push(&v, ST_TYPE_I64, i);
+            uint8_t a = v_pop(v, i);
+            v_expect(v, i, a, ST_TYPE_I64, "immediate shift operand");
+            v_push(v, ST_TYPE_I64, i);
             break;
         }
 
         case ST_ARR_BASE:
-            v_push(&v, ST_TYPE_REF, i);
+            v_push(v, ST_TYPE_REF, i);
             break;
 
         case ST_ARR_LD: {
-            uint8_t idx = v_pop(&v, i);
-            v_expect(&v, i, idx, ST_TYPE_I32, "array index");
-            uint8_t ref = v_pop(&v, i);
-            v_expect(&v, i, ref, ST_TYPE_REF, "array reference");
-            v_push(&v, in->type, i);
+            uint8_t idx = v_pop(v, i);
+            v_expect(v, i, idx, ST_TYPE_I32, "array index");
+            uint8_t ref = v_pop(v, i);
+            v_expect(v, i, ref, ST_TYPE_REF, "array reference");
+            v_push(v, in->type, i);
             break;
         }
 
         case ST_ARR_ST: {
-            uint8_t val = v_pop(&v, i);
+            uint8_t val = v_pop(v, i);
             uint8_t want = in->b == MEM_F32 ? ST_TYPE_F32 :
                            in->b == MEM_F64 ? ST_TYPE_F64 : ST_TYPE_I64;
-            v_expect(&v, i, val, want, "array store value");
-            uint8_t idx = v_pop(&v, i);
-            v_expect(&v, i, idx, ST_TYPE_I32, "array index");
-            uint8_t ref = v_pop(&v, i);
-            v_expect(&v, i, ref, ST_TYPE_REF, "array reference");
+            v_expect(v, i, val, want, "array store value");
+            uint8_t idx = v_pop(v, i);
+            v_expect(v, i, idx, ST_TYPE_I32, "array index");
+            uint8_t ref = v_pop(v, i);
+            v_expect(v, i, ref, ST_TYPE_REF, "array reference");
             break;
         }
 
         case ST_MEM_LD: {
-            uint8_t addr = v_pop(&v, i);
-            v_expect(&v, i, addr, ST_TYPE_I64, "load address");
-            v_push(&v, in->type, i);
+            uint8_t addr = v_pop(v, i);
+            v_expect(v, i, addr, ST_TYPE_I64, "load address");
+            v_push(v, in->type, i);
             break;
         }
 
         case ST_MEM_ST: {
-            uint8_t addr = v_pop(&v, i);
-            v_expect(&v, i, addr, ST_TYPE_I64, "store address");
-            uint8_t val = v_pop(&v, i);
+            uint8_t addr = v_pop(v, i);
+            v_expect(v, i, addr, ST_TYPE_I64, "store address");
+            uint8_t val = v_pop(v, i);
             uint8_t want = in->a == MEM_F32 ? ST_TYPE_F32 :
                            in->a == MEM_F64 ? ST_TYPE_F64 : ST_TYPE_I64;
-            v_expect(&v, i, val, want, "store value");
+            v_expect(v, i, val, want, "store value");
             break;
         }
 
         default:
-            v_fail(&v, i, "unknown stack IR opcode");
+            v_fail(v, i, "unknown stack IR opcode");
             break;
         }
+        s_depth[i] = (uint16_t)v->n;
     }
 
-    if (v.ok && v.n) v_fail(&v, p->count, "operand stack is not empty at the end of the program");
+    if (v->ok && v->n) v_fail(v, p->count, "operand stack is not empty at the end of the program");
 
     /* Every branch target must be a label in this program. */
-    for (uint32_t l = 0; v.ok && l < p->label_count; l++) {
+    for (uint32_t l = 0; v->ok && l < p->label_count; l++) {
         if ((p->label_seen[l] & 2u) && !(p->label_seen[l] & 1u)) {
             char msg[64];
             snprintf(msg, sizeof(msg), "label %u is a target but has no definition", l);
-            v_fail(&v, 0, msg);
+            v_fail(v, 0, msg);
         }
     }
-    p->verified = v.ok;
-    return v.ok;
+    return v->ok;
+}
+
+/* --- Pass 2: CFG local dataflow + frames ---------------------------------- */
+
+typedef struct {
+    uint32_t start;
+    uint32_t end;
+    uint8_t *in;        /* max_locals entries */
+    bool     reached;
+} VBlock;
+
+/* Successor propagation with a `top` join. */
+static void v_prop(VBlock *blocks, uint32_t dst, const uint8_t *state,
+                   uint32_t nloc, uint32_t *queue, uint32_t *qtail, bool *queued) {
+    if (!blocks[dst].reached) {
+        memcpy(blocks[dst].in, state, nloc);
+        blocks[dst].reached = true;
+    } else {
+        bool changed = false;
+        for (uint32_t k = 0; k < nloc; k++) {
+            uint8_t t = (blocks[dst].in[k] == state[k]) ? state[k] : ST_TYPE_VOID;
+            if (t != blocks[dst].in[k]) { blocks[dst].in[k] = t; changed = true; }
+        }
+        if (!changed) return;
+    }
+    if (!queued[dst]) {
+        queue[(*qtail)++] = dst;
+        queued[dst] = true;
+    }
+}
+
+static bool v_frames(V *v) {
+    StProgram *p = v->p;
+    uint32_t nloc = p->max_locals ? p->max_locals : 1;
+
+    /* Label id -> instruction index. */
+    uint32_t *label_ins = malloc((p->label_count ? p->label_count : 1) * sizeof(uint32_t));
+    uint32_t *label_block = malloc((p->label_count ? p->label_count : 1) * sizeof(uint32_t));
+    uint32_t *starts = malloc(((size_t)p->label_count + 1) * sizeof(uint32_t));
+    uint8_t *init = calloc(nloc, 1);
+    if (!label_ins || !label_block || !starts || !init) {
+        free(label_ins); free(label_block); free(starts); free(init);
+        v_fail(v, 0, "out of memory while computing stack map frames");
+        return false;
+    }
+    for (uint32_t l = 0; l < p->label_count; l++) { label_ins[l] = 0xFFFFFFFFu; label_block[l] = 0; }
+    for (uint32_t i = 0; i < p->count; i++)
+        if (p->ins[i].op == ST_LABEL) label_ins[p->ins[i].a] = i;
+
+    /* Block starts: instruction 0 plus every label. */
+    uint32_t nb = 0;
+    starts[nb++] = 0;
+    for (uint32_t i = 0; i < p->count; i++) {
+        if (p->ins[i].op != ST_LABEL) continue;
+        uint32_t a = p->ins[i].a;
+        if (i != 0) {
+            starts[nb] = i;
+            label_block[a] = nb;
+            nb++;
+        } else {
+            label_block[a] = 0;
+        }
+    }
+
+    VBlock *blocks = calloc(nb, sizeof(*blocks));
+    uint32_t *queue = malloc(((size_t)nb + 1) * sizeof(uint32_t));
+    bool *queued = calloc(nb, 1);
+    uint8_t *cur = malloc(nloc);
+    if (!blocks || !queue || !queued || !cur) {
+        free(label_ins); free(label_block); free(starts); free(init);
+        free(blocks); free(queue); free(queued); free(cur);
+        v_fail(v, 0, "out of memory while computing stack map frames");
+        return false;
+    }
+    for (uint32_t b = 0; b < nb; b++) {
+        blocks[b].start = starts[b];
+        blocks[b].end = (b + 1 < nb) ? starts[b + 1] : p->count;
+        blocks[b].in = calloc(nloc, 1);
+        if (!blocks[b].in) { v_fail(v, 0, "out of memory while computing stack map frames"); goto out_fail; }
+    }
+
+    /* Entry state: ABI parameters plus the locals the emitter zeroes. */
+    for (uint32_t i = 0; i < p->num_params; i++)
+        if (2u * i + 1 < nloc) init[2u * i] = ST_TYPE_I64;
+    for (uint32_t s = 0; s < nloc; s++)
+        if (p->local_init[s] && p->local_type[s] != ST_TYPE_VOID) init[s] = p->local_type[s];
+
+    uint32_t qhead = 0, qtail = 0;
+    memcpy(blocks[0].in, init, nloc);
+    blocks[0].reached = true;
+    p->frame_entry = v_frame_static(p, init, nloc);
+    if (p->frame_entry == ST_NO_FRAME) {
+        v_fail(v, 0, "too many distinct stack map frames");
+        goto out_fail;
+    }
+    queue[qtail++] = 0;
+    queued[0] = true;
+
+    while (qhead < qtail && v->ok) {
+        uint32_t b = queue[qhead++];
+        queued[b] = false;
+        memcpy(cur, blocks[b].in, nloc);
+        bool terminated = false;
+
+        for (uint32_t i = blocks[b].start; i < blocks[b].end; i++) {
+            const StIns *in = &p->ins[i];
+            if (in->op == ST_LOAD) {
+                if (cur[in->a] != in->type) {
+                    char msg[96];
+                    snprintf(msg, sizeof(msg),
+                             "local %u is %s here (joined state), but loaded as type %u",
+                             in->a, cur[in->a] == ST_TYPE_VOID ? "undefined" : "another type",
+                             in->type);
+                    v_fail(v, i, msg);
+                    break;
+                }
+            } else if (in->op == ST_STORE) {
+                cur[in->a] = in->type;
+                if (cf_jvm_stack_type_width(in->type) == 2 && (uint32_t)in->a + 1 < nloc)
+                    cur[in->a + 1] = ST_TYPE_VOID;
+            }
+
+            /* A depth-0 point is a legal split point and the state an internal
+             * branch target starts from.  Labels have their own frame. */
+            if ((s_depth[i] == 0 || in->op == ST_CMP || in->op == ST_FCMP) &&
+                in->op != ST_LABEL) {
+                uint16_t id = v_frame_static(p, cur, nloc);
+                if (id == ST_NO_FRAME) { v_fail(v, i, "too many distinct stack map frames"); break; }
+                p->frame_at[i] = id;
+            }
+
+            switch (in->op) {
+            case ST_JMP:
+                v_prop(blocks, label_block[in->a], cur, nloc, queue, &qtail, queued);
+                terminated = true;
+                break;
+            case ST_BRZ:
+            case ST_BRCMP:
+                v_prop(blocks, label_block[in->a], cur, nloc, queue, &qtail, queued);
+                break;
+            case ST_RET:
+            case ST_RET_VOID:
+                terminated = true;
+                break;
+            default:
+                break;
+            }
+            if (terminated) {
+                if (i + 1 != blocks[b].end)
+                    v_fail(v, i + 1, "unreachable code after a terminator");
+                break;
+            }
+        }
+
+        if (!v->ok) break;
+        if (!terminated) {
+            if (blocks[b].end >= p->count) {
+                v_fail(v, p->count, "control falls off the end of the program");
+                break;
+            }
+            v_prop(blocks, b + 1, cur, nloc, queue, &qtail, queued);
+        }
+    }
+
+    /* Labels must be reachable: an unreachable block would still need a frame
+     * that no path can justify. */
+    for (uint32_t b = 0; v->ok && b < nb; b++) {
+        if (blocks[b].reached) continue;
+        v_fail(v, blocks[b].start, "unreachable code (no path reaches this block)");
+    }
+
+    /* Publish the label frames. */
+    for (uint32_t a = 0; v->ok && a < p->label_count; a++) {
+        if (label_ins[a] == 0xFFFFFFFFu) continue;
+        uint32_t b = label_block[a];
+        if (!blocks[b].reached) continue;
+        uint16_t id = v_frame_static(p, blocks[b].in, nloc);
+        if (id == ST_NO_FRAME) { v_fail(v, label_ins[a], "too many distinct stack map frames"); break; }
+        p->frame_for_label[a] = id;
+    }
+
+out_fail:
+    for (uint32_t b = 0; b < nb; b++) free(blocks ? blocks[b].in : NULL);
+    free(blocks);
+    free(label_ins);
+    free(label_block);
+    free(starts);
+    free(init);
+    free(queue);
+    free(queued);
+    free(cur);
+    return v->ok;
+}
+
+bool st_verify(StProgram *p, const IPCore *core, char *err, size_t errlen) {
+    V v = { .p = p, .core = core->name, .err = err, .errlen = errlen, .ok = true };
+
+    if (!v_linear(&v)) { p->verified = false; return false; }
+    if (!v_frames(&v)) { p->verified = false; return false; }
+    p->verified = true;
+    return true;
 }

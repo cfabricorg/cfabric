@@ -5,6 +5,14 @@ Compiles every `tests/jvm/*.c` program with `cfabric --jvm`, checks the
 classfile structurally with `javap`, runs it on a real JVM, and compares the
 printed result with the native JIT's.  Skips (77) when no JDK is installed.
 
+Also exercises the two M4 features that do not show up in a small program:
+
+  * the same programs are re-emitted with `CF_JVM_FORCE_SPLIT=256`, so the
+    method splitter and its state-array trampoline run on every construct in
+    the corpus, not only on >64 KiB monsters;
+  * a generated function whose monolithic bytecode is >64 KiB is compiled
+    without any env var, which forces the automatic split path.
+
 The programs are deliberately tiny and self-contained: the JVM backend has no
 libc shim yet, so any external call is rejected with a diagnostic instead.
 """
@@ -61,47 +69,104 @@ def main():
         sys.exit(1)
 
     failures = 0
+
+    def native_value(src, outdir):
+        os.makedirs(outdir, exist_ok=True)
+        out = os.path.join(outdir, "native")
+        r = run([CF, "-DCF_NATIVE_MAIN", "-o", out, src])
+        if r.returncode != 0:
+            raise RuntimeError("native build: %s" % (r.stderr or r.stdout).strip())
+        r = run([out])
+        return int(r.stdout.strip().split()[0])
+
+    def emit_and_run(src, outdir, env=None):
+        os.makedirs(outdir, exist_ok=True)
+        cls = os.path.join(outdir, "CFProgram.class")
+        e = dict(os.environ)
+        if env:
+            e.update(env)
+        r = run([CF, "--jvm", "-o", cls, src], env=e)
+        if r.returncode != 0:
+            raise RuntimeError("emit: %s" % (r.stderr or r.stdout).strip())
+        r = run([javap, "-p", "-cp", outdir, "CFProgram"])
+        if r.returncode != 0 or "f_main" not in r.stdout:
+            raise RuntimeError("javap rejection: %s" % (r.stderr or r.stdout).strip()[:200])
+        methods = r.stdout
+        r = run([java, "-cp", outdir, "CFProgram"])
+        text = (r.stdout or "") + (r.stderr or "")
+        m = re.search(r"result=(-?\d+)", text)
+        if not m:
+            raise RuntimeError("run: %s" % text.strip()[:200])
+        return int(m.group(1)), methods
+
     with tempfile.TemporaryDirectory() as td:
         for name in sources:
             src = os.path.join(SRCDIR, name)
             outdir = os.path.join(td, name[:-2])
-            os.makedirs(outdir)
-            cls = os.path.join(outdir, "CFProgram.class")
-
-            r = run([CF, "--jvm", "-o", cls, src])
-            if r.returncode != 0:
-                print("FAIL %-24s emit: %s" % (name, (r.stderr or r.stdout).strip()))
+            try:
+                native = native_value(src, outdir)
+                jvm_value, _ = emit_and_run(src, outdir)
+            except RuntimeError as exc:
+                print("FAIL %-24s %s" % (name, exc))
                 failures += 1
                 continue
-
-            r = run([javap, "-p", "-cp", outdir, "CFProgram"])
-            if r.returncode != 0 or "f_main" not in r.stdout:
-                print("FAIL %-24s javap rejection: %s" % (name, (r.stderr or r.stdout).strip()[:200]))
+            if native != jvm_value:
+                print("FAIL %-24s mismatch: jvm=%d native=%d" % (name, jvm_value, native))
                 failures += 1
                 continue
-
-            r = run([java, "-cp", outdir, "CFProgram"])
-            text = (r.stdout or "") + (r.stderr or "")
-            m = re.search(r"result=(-?\d+)", text)
-            if not m:
-                print("FAIL %-24s run: %s" % (name, text.strip()[:200]))
-                failures += 1
-                continue
-            jvm_value = int(m.group(1))
-
-            r = run([CF, "-DCF_NATIVE_MAIN", "-o", os.path.join(outdir, "native"), src])
-            if r.returncode != 0:
-                print("FAIL %-24s native build: %s" % (name, (r.stderr or r.stdout).strip()))
-                failures += 1
-                continue
-            r = run([os.path.join(outdir, "native")])
-            native_value = int(r.stdout.strip().split()[0])
-            if native_value != jvm_value:
-                print("FAIL %-24s mismatch: jvm=%d native=%d" % (name, jvm_value, native_value))
-                failures += 1
-                continue
-
             print("ok   %-24s result=%d" % (name, jvm_value))
+
+            # The same program through the splitter at a deliberately tiny
+            # budget: every block becomes a part, so the state trampoline runs.
+            try:
+                split_value, methods = emit_and_run(src, outdir + "-split",
+                                                    {"CF_JVM_FORCE_SPLIT": "64"})
+            except RuntimeError as exc:
+                print("FAIL %-24s split: %s" % (name, exc))
+                failures += 1
+                continue
+            if split_value != native:
+                print("FAIL %-24s split mismatch: jvm=%d native=%d" % (name, split_value, native))
+                failures += 1
+                continue
+            if "_p0" not in methods:
+                print("FAIL %-24s split: no part method emitted" % name)
+                failures += 1
+                continue
+            print("ok   %-24s split result=%d" % (name, split_value))
+
+        # A generated function whose bytecode is well over the 64 KiB limit.
+        big = os.path.join(td, "big.c")
+        with open(big, "w") as fh:
+            fh.write("long big(long x) {\n    long a = x;\n")
+            for i in range(4200):
+                fh.write("    a = (a * 3 + %d) ^ (a >> 5);\n" % (i % 97 + 1))
+                if i % 37 == 0:
+                    fh.write("    if (a & 1) a += %d; else a -= %d;\n"
+                             % (i % 13 + 1, i % 7 + 1))
+            fh.write("    return a;\n}\n"
+                     "long run(void) { return big(1234567) & 0x7FFFFFFF; }\n"
+                     "#ifdef CF_NATIVE_MAIN\n"
+                     "#include <stdio.h>\n"
+                     "int main(void) { printf(\"%lld\\n\", (long long)run()); return 0; }\n"
+                     "#else\n"
+                     "int main(void) { return (int)run(); }\n"
+                     "#endif\n")
+        try:
+            bigdir = os.path.join(td, "big")
+            native = native_value(big, bigdir)
+            # Clear an inherited force-split budget: this case is about the
+            # automatic (>64 KiB) path.
+            value, methods = emit_and_run(big, bigdir, {"CF_JVM_FORCE_SPLIT": ""})
+            if value != native:
+                raise RuntimeError("mismatch: jvm=%d native=%d" % (value, native))
+            if "_p1" not in methods:
+                raise RuntimeError("no split parts in a >64 KiB method")
+        except RuntimeError as exc:
+            print("FAIL %-24s %s" % ("generated >64KiB", exc))
+            failures += 1
+        else:
+            print("ok   %-24s result=%d (automatic split)" % ("generated >64KiB", value))
 
         # Diagnostics: a program with an external call must fail cleanly.
         bad = os.path.join(td, "extern.c")

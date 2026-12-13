@@ -30,6 +30,7 @@
 
 #define ST_ARG_MAX      128
 #define ST_FUSE_DEPTH   16    /* max fused expression height */
+#define ST_FUSE_SLACK   (ST_FUSE_DEPTH + 4)  /* emitted stack above the IR model */
 #define ST_FUSE_SCAN    64    /* max distance for the flop write barrier */
 #define ST_ACTIVE_MAX   1024  /* simultaneously live temporaries */
 #define MAX_WIRES_PROV  ST_MAX_WIRES
@@ -1428,5 +1429,9 @@ bool st_lower_core(StProgram *p, const IPCore *core, char *err, size_t errlen) {
         st_push(&L, ST_RET_VOID, ST_TYPE_VOID, 0, 0);
     }
     p->fused_nodes = L.fused;
+    /* Fusion evaluates a chain at its user's position, so the bytecode stack
+     * can rise above the depth the linear IR model sees.  The emitter adds
+     * this slack to p->max_stack. */
+    p->fuse_stack = ST_FUSE_SLACK;
     return !L.failed;
 }

@@ -88,6 +88,34 @@ All notable changes to CFabric are recorded here. The format follows
   interpreter, which is what the code-shaping milestone targets. See
   [`docs/jvm-target.md`](docs/jvm-target.md), `make test-jvm` and
   `make bench-jvm`.
+
+- **JVM target: M4 — verifier-derived `StackMapTable` and >64 KiB methods.**
+  The stack IR verifier now runs a block-level local-state fixpoint over the
+  CFG (labels are block starts, conflicting paths join to `top`, loads are
+  checked against the join) and publishes deduplicated frame vectors for every
+  branch target and every empty-stack point. The classfile moves to v52 and
+  carries one `full_frame` per frame point, including the two hand-written
+  helpers with internal branches. A method whose body would exceed the 64 KiB
+  `code_length` limit is now split instead of rejected: monolithic emission is
+  tried first, and if it does not fit the IR is cut at IR labels (and, for a
+  block larger than the budget, at operand-stack-depth-0 points). Each part is
+  `static int f_<core>_p<k>(long[] sl, double[] sd)`; its prologue restores the
+  entry locals, every control transfer stores the exit locals and returns the
+  next part index, and the public `f_<core>` is a `tableswitch` dispatcher.
+  `CF_JVM_FORCE_SPLIT=<bytes>` forces the splitter on small programs for
+  testing, `CF_JVM_FLAT_BOOL=1` selects the branchless comparison form.
+
+  Measured: the M4 bytecode is identical to M3 apart from constant-pool
+  indices, and the v52/frames cost is inside noise (0.95–1.05× in a paired
+  same-run A/B); the branchless form loses 19% on `sieve` under C2 because its
+  comparison feeds a branch, so the javac branch shape stays the default (the
+  alternative is 12% faster on `fib` under C1); splitting costs 3–5× when a
+  hot loop crosses a part boundary, which is why it remains a size fallback.
+  `tests/test_jvm_target.py` re-emits the whole corpus at a 64-byte part budget
+  and compiles a generated >64 KiB function through the automatic path; both
+  must match the native JIT. The fusion slack in `max_stack` was raised from 6
+  to 20 slots after a large return expression overflowed the JVM's stack check.
+  See [`docs/jvm-target.md`](docs/jvm-target.md#m4-delta-stackmaptable--splitting).
 - **JVM target code shaping**: single-use expression trees in the same basic
   block are fused into their user instead of being stored to a local and
   reloaded, only materialized values get a local, and those slots are recycled

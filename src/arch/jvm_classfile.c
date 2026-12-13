@@ -5,9 +5,11 @@
  * and emits one `static long f_<name>(long ...)` method per core into a single
  * class (`CFProgram`).
  *
- * Classfile version 49.0: the inference verifier accepts it, so no
- * StackMapTable is required.  A later milestone derives the frames from the
- * stack IR verifier's local/stack state and raises the version.
+ * Classfile version 52.0 with a StackMapTable derived from the stack IR
+ * verifier's CFG dataflow: every branch target and every internal branch
+ * join carries an explicit local frame, so the JVM's split verifier checks
+ * exactly the state the IR verifier proved.  (Version 49 needed no table but
+ * also no modern verifier; version 52 also unlocks VarHandle accessors.)
  *
  * Memory model: one `static byte[] H` shadow heap.  Addresses are `long`
  * offsets; globals live at [0, data_used), string literals at
@@ -264,6 +266,8 @@ static uint16_t cp_fieldref(Pool *pool, const char *cls, const char *name, const
 
 /* --- Emitter state -------------------------------------------------------- */
 
+static void core_method_name(uint32_t core_id, char *name, size_t cap);
+
 enum {
     H_LD8, H_LDU8, H_LD16, H_LDU16, H_LD32, H_LDU32, H_LD64,
     H_ST8, H_ST16, H_ST32, H_ST64,
@@ -303,13 +307,29 @@ static const char *const h_desc[H_COUNT] = {
  * assembly) for A/B measurement. */
 static bool s_byte_heap;
 static bool s_buf_heap;
+static bool s_flat_bool;
 
 #define E_FIX_MAX 8192
+#define E_FRAME_MAX 65536
+#define E_MERGE_MAX 256
 
 typedef struct {
     uint32_t pos;
     uint32_t label;
 } EFix;
+
+/* One StackMapTable entry: the bytecode offset and the local-type vector it
+ * describes.  `base` is the number of leading JVM locals that are not IR
+ * locals (2 for a split part: the long[]/double[] state arrays). */
+typedef struct {
+    uint32_t off;
+    const uint8_t *types;
+    uint16_t  n;
+    uint16_t  base;      /* leading [J / [D state arrays */
+    uint16_t  nparams;   /* leading long parameters (split dispatcher) */
+    uint8_t   nstack;    /* operand stack at the join (materialized bool) */
+    uint8_t   stack;     /* its single JVM type, when nstack != 0 */
+} EFP;
 
 typedef struct {
     Pool      pool;
@@ -327,6 +347,11 @@ typedef struct {
     uint16_t  arr_field[ST_ARRAY_MAX];
     uint8_t   arr_used[ST_ARRAY_MAX];
     uint16_t  core_method[MAX_CORES];
+    EFP       frames[E_FRAME_MAX];
+    uint32_t  nframes;
+    uint8_t  *merged[E_MERGE_MAX];
+    uint32_t  nmerged;
+    uint16_t  local_base;     /* IR local 0 -> JVM local `local_base` */
     char     *err;
     size_t    errlen;
     bool      ok;
@@ -347,7 +372,7 @@ static void e_fail(Emit *e, const char *fmt, ...) {
 static void c1(Emit *e, uint8_t op) { buf_u1(&e->code, op); }
 static void c2(Emit *e, uint8_t op, uint16_t v) { buf_u1(&e->code, op); buf_u2(&e->code, v); }
 
-static void c_local(Emit *e, uint8_t type, uint32_t idx, bool store) {
+static void c_local_raw(Emit *e, uint8_t type, uint32_t idx, bool store) {
     uint8_t short0 = store ? jvm_store_short(type) : jvm_load_short(type);
     uint8_t longop = store ? jvm_store(type) : jvm_load(type);
     if (idx <= 3) {
@@ -360,6 +385,10 @@ static void c_local(Emit *e, uint8_t type, uint32_t idx, bool store) {
         c1(e, longop);
         buf_u2(&e->code, (uint16_t)idx);
     }
+}
+
+static void c_local(Emit *e, uint8_t type, uint32_t idx, bool store) {
+    c_local_raw(e, type, idx + e->local_base, store);
 }
 
 static void c_ldc(Emit *e, uint16_t idx) {
@@ -479,9 +508,135 @@ static void c_fixup(Emit *e, uint32_t label) {
 
 /* --- Method assembly ------------------------------------------------------ */
 
+/* --- Stack map frames ----------------------------------------------------- */
+
+static void e_frame_push_stack(Emit *e, uint32_t off, const uint8_t *types,
+                               uint16_t n, uint16_t base, uint16_t nparams,
+                               uint8_t stack, uint8_t nstack) {
+    if (!e->ok || off == 0) return;   /* offset 0 is the implicit entry frame */
+    if (e->nframes) {
+        EFP *last = &e->frames[e->nframes - 1];
+        if (last->off > off) { e_fail(e, "stack map frames are not in offset order"); return; }
+        if (last->off == off) {
+            /* Two labels can share an offset; the JVM allows one frame there,
+             * so publish the join of the two states (top where they differ). */
+            if (last->n != n || last->base != base || last->nparams != nparams ||
+                last->nstack != nstack || last->stack != stack) {
+                e_fail(e, "conflicting stack map frames at offset %u", off);
+                return;
+            }
+            if (e->nmerged >= E_MERGE_MAX) { e_fail(e, "too many merged stack map frames"); return; }
+            uint8_t *m = malloc(n ? n : 1);
+            if (!m) { e_fail(e, "out of memory merging stack map frames"); return; }
+            for (uint32_t k = 0; k < n; k++)
+                m[k] = last->types[k] == types[k] ? types[k] : ST_TYPE_VOID;
+            e->merged[e->nmerged++] = m;
+            last->types = m;
+            return;
+        }
+    }
+    if (e->nframes >= E_FRAME_MAX) { e_fail(e, "too many stack map frames in one method"); return; }
+    e->frames[e->nframes++] = (EFP){ off, types, n, base, nparams, nstack, stack };
+}
+
+static void e_frame_push(Emit *e, uint32_t off, const uint8_t *types,
+                         uint16_t n, uint16_t base, uint16_t nparams) {
+    e_frame_push_stack(e, off, types, n, base, nparams, 0, 0);
+}
+
+/* JVM verification_type_info tag for a stack IR type. */
+static uint8_t jvm_verif_tag(uint8_t type, bool *object) {
+    *object = false;
+    switch (type) {
+    case ST_TYPE_I32: return 1;   /* ITEM_Integer */
+    case ST_TYPE_F32: return 2;   /* ITEM_Float   */
+    case ST_TYPE_F64: return 3;   /* ITEM_Double  */
+    case ST_TYPE_I64: return 4;   /* ITEM_Long    */
+    case ST_TYPE_REF: *object = true; return 7;   /* ITEM_Object */
+    default:          return 0;   /* ITEM_Top     */
+    }
+}
+
+/* Append the StackMapTable code attribute (if any frames were registered). */
+static void e_emit_stackmap(Emit *e, uint16_t max_locals) {
+    if (!e->ok) return;
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < e->nframes; i++)
+        if (e->frames[i].off) count++;
+    if (!count) {
+        buf_u2(&e->methods, 0);          /* no code attributes */
+        return;
+    }
+
+    Buf map = {0};
+    buf_u2(&map, (uint16_t)count);
+    int64_t prev = -1;
+    for (uint32_t i = 0; i < e->nframes && !map.oom; i++) {
+        const EFP *f = &e->frames[i];
+        if (!f->off) continue;
+        buf_u1(&map, 255);               /* full_frame */
+        buf_u2(&map, (uint16_t)((int64_t)f->off - (prev + 1)));
+        prev = f->off;
+
+        /* Number of entries: a wide value is one entry, trailing tops are
+         * omitted, gaps before a later value are explicit top entries. */
+        uint32_t last = 0;
+        for (uint32_t k = 0; k < f->n; ) {
+            uint8_t t = f->types[k];
+            if (t == ST_TYPE_VOID) { k++; continue; }
+            uint32_t w = cf_jvm_stack_type_width(t);
+            last = k + w;
+            k += w;
+        }
+        uint32_t entries = (f->base ? 2u : 0u) + f->nparams;
+        for (uint32_t k = 0; k < last; ) {
+            uint8_t t = f->types[k];
+            uint32_t w = (t == ST_TYPE_VOID) ? 1u : cf_jvm_stack_type_width(t);
+            entries++;
+            k += w;
+        }
+        if (entries > max_locals) entries = max_locals;
+        buf_u2(&map, (uint16_t)entries);
+
+        for (uint32_t k = 0; k < f->nparams; k++) buf_u1(&map, 4);   /* Long */
+        if (f->base >= 1) {
+            buf_u1(&map, 7); buf_u2(&map, cp_class(&e->pool, "[J"));
+            if (f->base >= 2) { buf_u1(&map, 7); buf_u2(&map, cp_class(&e->pool, "[D")); }
+        }
+        for (uint32_t k = 0; k < last;) {
+            uint8_t t = f->types[k];
+            if (t == ST_TYPE_VOID) {
+                buf_u1(&map, 0);
+                k += 1;
+                continue;
+            }
+            bool object = false;
+            uint8_t tag = jvm_verif_tag(t, &object);
+            buf_u1(&map, tag);
+            if (object) buf_u2(&map, cp_class(&e->pool, "java/lang/Object"));
+            k += cf_jvm_stack_type_width(t);
+        }
+        buf_u2(&map, f->nstack);
+        for (uint8_t k = 0; k < f->nstack; k++) {
+            bool object = false;
+            buf_u1(&map, jvm_verif_tag(f->stack, &object));
+        }
+    }
+    if (map.oom || e->pool.oom) { e_fail(e, "out of memory writing the stack map table"); free(map.p); return; }
+    buf_u2(&e->methods, 1);              /* one code attribute */
+    buf_u2(&e->methods, cp_utf8(&e->pool, "StackMapTable"));
+    buf_u4(&e->methods, (uint32_t)map.len);
+    buf_bytes(&e->methods, map.p, map.len);
+    free(map.p);
+}
+
 static void e_begin(Emit *e) {
     e->code.len = 0;
     e->nfix = 0;
+    e->nframes = 0;
+    e->local_base = 0;
+    for (uint32_t i = 0; i < e->nmerged; i++) free(e->merged[i]);
+    e->nmerged = 0;
     for (uint32_t i = 0; i < e->prog.label_count && i < ST_MAX_LABELS; i++)
         e->label_off[i] = 0;
 }
@@ -509,13 +664,22 @@ static void e_flush_method(Emit *e, uint16_t name, uint16_t desc, uint16_t acces
     buf_u2(&e->methods, desc);
     buf_u2(&e->methods, 1);                         /* one attribute: Code */
     buf_u2(&e->methods, cp_utf8(&e->pool, "Code"));
-    buf_u4(&e->methods, (uint32_t)(2 + 2 + 4 + e->code.len + 2 + 2));
+    /* The attribute body is written after its length, so the StackMapTable has
+     * to be built into a scratch buffer first. */
+    Buf saved = e->methods;
+    e->methods = (Buf){0};
+    e_emit_stackmap(e, max_locals);
+    Buf attrs = e->methods;
+    e->methods = saved;
+    if (!e->ok) { free(attrs.p); return; }
+    buf_u4(&e->methods, (uint32_t)(2 + 2 + 4 + e->code.len + 2 + attrs.len));
     buf_u2(&e->methods, max_stack);
     buf_u2(&e->methods, max_locals);
     buf_u4(&e->methods, (uint32_t)e->code.len);
     buf_bytes(&e->methods, e->code.p, e->code.len);
     buf_u2(&e->methods, 0);                          /* exception table */
-    buf_u2(&e->methods, 0);                          /* code attributes */
+    buf_bytes(&e->methods, attrs.p, attrs.len);      /* code attributes */
+    free(attrs.p);
     e->method_count++;
 }
 
@@ -554,12 +718,70 @@ static void c_compare(Emit *e, uint8_t type, uint8_t cc) {
     c1(e, J_OP_LCMP);
 }
 
-/* Materialize 0/1 from the comparison result on the stack. */
-static void c_bool(Emit *e, uint8_t cc) {
-    c2(e, cc_if(cc), 7);   /* if -> Ltrue, skipping iconst_0 + goto */
+/* Materialize 0/1 from the -1/0/1 comparison result on the stack.
+ *
+ * Two shapes, selected by CF_JVM_FLAT_BOOL:
+ *   - default: the branches javac emits (two tiny basic blocks, each with a
+ *     frame carrying the [int] on the operand stack).  Wins when the result
+ *     feeds a branch, which is how the frontend lowers `!x` and boolean
+ *     conditions in conditions.
+ *   - flat: the same value from the sign of the comparison result, branchless
+ *     and frame-free.  Wins when the result is stored and used as data. */
+static bool s_flat_bool;
+
+static void c_bool(Emit *e, uint8_t cc, const StProgram *p, uint32_t i, uint16_t base) {
+    uint8_t tag = cc_if(cc);
+    /* The branchy shape only describes a locals-only frame when the compare
+     * result is the only value on the stack. */
+    if (s_flat_bool || p->frame_at[i] == ST_NO_FRAME || st_depth_at(i) != 1) {
+        switch (cc) {
+        case CC_EQ: case CC_NE:      /* (r | -r) >> 31  ==  0 / -1 */
+            c1(e, 0x59);             /* dup */
+            c1(e, J_OP_INEG);
+            c1(e, J_OP_IOR);
+            c1(e, J_OP_BIPUSH); buf_u1(&e->code, 31);
+            c1(e, J_OP_ISHR);
+            if (cc == CC_EQ) { c1(e, J_OP_ICONST_1); c1(e, J_OP_IADD); }
+            else             { c1(e, J_OP_INEG); }
+            break;
+        case CC_LT: case CC_LO:
+            c1(e, J_OP_BIPUSH); buf_u1(&e->code, 31);
+            c1(e, J_OP_ISHR);
+            c1(e, J_OP_INEG);
+            break;
+        case CC_GE: case CC_HS:
+            c1(e, J_OP_BIPUSH); buf_u1(&e->code, 31);
+            c1(e, J_OP_ISHR);
+            c1(e, J_OP_ICONST_1);
+            c1(e, J_OP_IADD);
+            break;
+        case CC_LE: case CC_LS:      /* -((r - 1) >> 31) */
+            c1(e, J_OP_ICONST_1);
+            c1(e, J_OP_ISUB);
+            c1(e, J_OP_BIPUSH); buf_u1(&e->code, 31);
+            c1(e, J_OP_ISHR);
+            c1(e, J_OP_INEG);
+            break;
+        default:                     /* CC_GT, CC_HI: ((r - 1) >> 31) + 1 */
+            c1(e, J_OP_ICONST_1);
+            c1(e, J_OP_ISUB);
+            c1(e, J_OP_BIPUSH); buf_u1(&e->code, 31);
+            c1(e, J_OP_ISHR);
+            c1(e, J_OP_ICONST_1);
+            c1(e, J_OP_IADD);
+            break;
+        }
+        return;
+    }
+
+    const uint8_t *locals = p->frames[p->frame_at[i]].types;
+    uint32_t pc = (uint32_t)e->code.len;
+    c2(e, tag, 7);                   /* if<cc> -> Ltrue (skips iconst_0+goto) */
     c1(e, J_OP_ICONST_0);
-    c2(e, J_OP_GOTO, 4);   /* skip the iconst_1 */
+    c2(e, J_OP_GOTO, 4);             /* -> Lend */
+    e_frame_push(e, pc + 7, locals, p->max_locals, base, 0);
     c1(e, J_OP_ICONST_1);
+    e_frame_push_stack(e, pc + 8, locals, p->max_locals, base, 0, ST_TYPE_I32, 1);
 }
 
 /* Branch to `label` when the comparison result satisfies `cc`. */
@@ -715,6 +937,679 @@ static void c_conv(Emit *e, const StIns *in) {
     }
 }
 
+/* --- Method splitting -----------------------------------------------------
+ *
+ * A JVM method body is limited to 64 KiB.  When the monolithic emission is
+ * too large, the IR is partitioned into parts.  Parts are always cut at IR
+ * labels, so a part contains no branch targets of its own; a part that is
+ * still too large is cut at operand-stack-depth-0 points inside a block.
+ *
+ * Locals cross a part boundary through two state arrays (`long[]` for the
+ * integer locals, `double[]` for the FP locals), one entry per JVM slot.  A
+ * part returns the index of the part to run next, or -1 when the core is
+ * finished (the return value is left in `sl[max_locals]`).  The public
+ * `f_<core>` method is a small dispatcher that allocates the arrays and
+ * `tableswitch`es on the returned index. */
+
+typedef struct {
+    const uint32_t *ins_part;   /* instruction index -> part index */
+    const uint32_t *label_ins;  /* label id -> instruction index */
+    uint32_t        ret_idx;    /* state-array index of the return value */
+    uint32_t        start;      /* first instruction of the current part */
+    uint32_t        body_off;   /* bytecode offset just past the prologue */
+} Split;
+
+/* Split mode puts the two state arrays in locals 0 and 1, so IR local `s` is
+ * JVM local `s + 2`.  Frames use the same convention (`base = 2`). */
+#define SPLIT_LOCAL_BASE 2
+
+static void patch_u4(Buf *b, uint32_t at, uint32_t v) {
+    if (!b->p || at + 4 > b->len) return;
+    b->p[at + 0] = (uint8_t)(v >> 24);
+    b->p[at + 1] = (uint8_t)(v >> 16);
+    b->p[at + 2] = (uint8_t)(v >> 8);
+    b->p[at + 3] = (uint8_t)v;
+}
+
+
+/* Load the local state a part starts from out of the state arrays. */
+static void e_part_load(Emit *e, const uint8_t *types, uint16_t n) {
+    for (uint32_t s = 0; s < n;) {
+        uint8_t t = types[s];
+        switch (t) {
+        case ST_TYPE_I64:
+            c_local_raw(e, ST_TYPE_REF, 0, false);
+            c_iconst(e, (int32_t)s);
+            c1(e, J_OP_LALOAD);
+            c_local_raw(e, ST_TYPE_I64, s + SPLIT_LOCAL_BASE, true);
+            s += 2;
+            break;
+        case ST_TYPE_F64:
+            c_local_raw(e, ST_TYPE_REF, 1, false);
+            c_iconst(e, (int32_t)s);
+            c1(e, J_OP_DALOAD);
+            c_local_raw(e, ST_TYPE_F64, s + SPLIT_LOCAL_BASE, true);
+            s += 2;
+            break;
+        case ST_TYPE_F32:
+            c_local_raw(e, ST_TYPE_REF, 1, false);
+            c_iconst(e, (int32_t)s);
+            c1(e, J_OP_DALOAD);
+            c1(e, J_OP_D2F);
+            c_local_raw(e, ST_TYPE_F32, s + SPLIT_LOCAL_BASE, true);
+            s += 1;
+            break;
+        case ST_TYPE_I32:
+            c_local_raw(e, ST_TYPE_REF, 0, false);
+            c_iconst(e, (int32_t)s);
+            c1(e, J_OP_LALOAD);
+            c1(e, J_OP_L2I);
+            c_local_raw(e, ST_TYPE_I32, s + SPLIT_LOCAL_BASE, true);
+            s += 1;
+            break;
+        default:
+            s += 1;
+            break;
+        }
+    }
+}
+
+/* Store the state a part leaves behind into the state arrays. */
+static void e_part_save(Emit *e, const uint8_t *types, uint16_t n) {
+    for (uint32_t s = 0; s < n;) {
+        uint8_t t = types[s];
+        switch (t) {
+        case ST_TYPE_I64:
+            c_local_raw(e, ST_TYPE_REF, 0, false);
+            c_iconst(e, (int32_t)s);
+            c_local_raw(e, ST_TYPE_I64, s + SPLIT_LOCAL_BASE, false);
+            c1(e, J_OP_LASTORE);
+            s += 2;
+            break;
+        case ST_TYPE_F64:
+            c_local_raw(e, ST_TYPE_REF, 1, false);
+            c_iconst(e, (int32_t)s);
+            c_local_raw(e, ST_TYPE_F64, s + SPLIT_LOCAL_BASE, false);
+            c1(e, J_OP_DASTORE);
+            s += 2;
+            break;
+        case ST_TYPE_F32:
+            c_local_raw(e, ST_TYPE_REF, 1, false);
+            c_iconst(e, (int32_t)s);
+            c_local_raw(e, ST_TYPE_F32, s + SPLIT_LOCAL_BASE, false);
+            c1(e, J_OP_F2D);
+            c1(e, J_OP_DASTORE);
+            s += 1;
+            break;
+        case ST_TYPE_I32:
+            c_local_raw(e, ST_TYPE_REF, 0, false);
+            c_iconst(e, (int32_t)s);
+            c_local_raw(e, ST_TYPE_I32, s + SPLIT_LOCAL_BASE, false);
+            c1(e, J_OP_I2L);
+            c1(e, J_OP_LASTORE);
+            s += 1;
+            break;
+        default:
+            s += 1;
+            break;
+        }
+    }
+}
+
+/* Save the state after instruction `i` and return `next`. */
+static void e_part_exit(Emit *e, const StProgram *p, uint32_t i, uint32_t next) {
+    if (p->frame_at[i] == ST_NO_FRAME) { e_fail(e, "no stack map frame after ins %u", i); return; }
+    e_part_save(e, p->frames[p->frame_at[i]].types, p->max_locals);
+    c_iconst(e, (int32_t)next);
+    c1(e, J_OP_IRETURN);
+}
+
+/* A conditional transfer out of a part.  The condition has already been
+ * materialized as 0/1 on the stack.  Both edges are real branch targets, so
+ * each gets a locals-only frame; the false edge stays in this part. */
+static void e_part_cond_exit(Emit *e, const StProgram *p, const Split *sp,
+                             uint32_t i, uint32_t target_label, uint8_t cc) {
+    if (p->frame_at[i] == ST_NO_FRAME) { e_fail(e, "no stack map frame after ins %u", i); return; }
+    uint32_t tins = sp->label_ins[target_label];
+    if (tins == 0xFFFFFFFFu) { e_fail(e, "branch to unknown label %u", target_label); return; }
+    uint32_t tgt = sp->ins_part[tins];
+    const uint8_t *st = p->frames[p->frame_at[i]].types;
+
+    if (tins == i + 1) {            /* both edges go to the same instruction */
+        c1(e, 0x57);                /* pop the condition */
+        return;
+    }
+    if (tgt == sp->ins_part[i]) {
+        /* Both edges stay in this part: an ordinary branch to the label. */
+        c_branch(e, cc, target_label);
+        e_frame_push(e, (uint32_t)e->code.len, st, p->max_locals, SPLIT_LOCAL_BASE, 0);
+        return;
+    }
+
+    c2(e, J_OP_IFNE, 8);            /* taken: skip the goto_w, return tgt */
+    uint32_t gw = (uint32_t)e->code.len + 1;
+    c1(e, J_OP_GOTO_W);
+    buf_u4(&e->code, 0);
+
+    e_frame_push(e, (uint32_t)e->code.len, st, p->max_locals, SPLIT_LOCAL_BASE, 0);
+    e_part_save(e, st, p->max_locals);
+    c_iconst(e, (int32_t)tgt);
+    c1(e, J_OP_IRETURN);
+
+    uint32_t cont = (uint32_t)e->code.len;
+    patch_u4(&e->code, gw, cont - (gw - 1));
+    e_frame_push(e, cont, st, p->max_locals, SPLIT_LOCAL_BASE, 0);
+}
+
+static const uint8_t s_frame_pc[1] = { ST_TYPE_I32 };
+
+/* The tabulated dispatcher that owns a split core's public signature. */
+static bool emit_dispatcher(Emit *e, const StProgram *p, const IPCore *core,
+                            uint16_t name_idx, uint16_t desc_idx,
+                            uint32_t nparts, const uint16_t *part_ref,
+                            uint32_t slen, bool ret_void) {
+    (void)core;
+    e_begin(e);
+
+    /* The parameters occupy locals 0..2n-1, so the state arrays live past
+     * them: sl at 2n, sd at 2n+1, pc at 2n+2. */
+    uint32_t np = p->num_params;
+    uint32_t sl_l = 2u * np, sd_l = sl_l + 1u, pc_l = sl_l + 2u;
+
+    /* long[] sl = new long[slen]; double[] sd = new double[slen]; */
+    c_iconst(e, (int32_t)slen);
+    c1(e, J_OP_NEWARRAY); buf_u1(&e->code, 11);      /* T_LONG */
+    c_local_raw(e, ST_TYPE_REF, sl_l, true);
+    c_iconst(e, (int32_t)slen);
+    c1(e, J_OP_NEWARRAY); buf_u1(&e->code, 7);       /* T_DOUBLE */
+    c_local_raw(e, ST_TYPE_REF, sd_l, true);
+
+    /* The ABI passes every parameter as a raw long. */
+    for (uint32_t i = 0; i < np; i++) {
+        c_local_raw(e, ST_TYPE_REF, sl_l, false);
+        c_iconst(e, (int32_t)(2u * i));
+        c_local_raw(e, ST_TYPE_I64, 2u * i, false);
+        c1(e, J_OP_LASTORE);
+    }
+
+    c1(e, J_OP_ICONST_0);
+    c_local_raw(e, ST_TYPE_I32, pc_l, true);         /* pc = 0 */
+    uint32_t top = (uint32_t)e->code.len;
+    e_frame_push(e, top, s_frame_pc, 1, 2, (uint16_t)np);
+
+    c_local_raw(e, ST_TYPE_I32, pc_l, false);
+    c2(e, J_OP_IFGE, 8);                             /* if (pc >= 0) fall through */
+    uint32_t goto_done = (uint32_t)e->code.len + 1;
+    c1(e, J_OP_GOTO_W);
+    buf_u4(&e->code, 0);
+    e_frame_push(e, (uint32_t)e->code.len, s_frame_pc, 1, 2, (uint16_t)np);
+
+    /* tableswitch over the part ids */
+    c_local_raw(e, ST_TYPE_I32, pc_l, false);        /* iload pc */
+    uint32_t tab = (uint32_t)e->code.len;
+    c1(e, 0xAA);
+    while ((e->code.len & 3u) != 0) buf_u1(&e->code, 0);
+    uint32_t def_pos = (uint32_t)e->code.len;
+    buf_u4(&e->code, 0);
+    buf_u4(&e->code, 0);                             /* low */
+    buf_u4(&e->code, nparts - 1);                    /* high */
+    uint32_t off_pos = (uint32_t)e->code.len;
+    for (uint32_t k = 0; k < nparts; k++) buf_u4(&e->code, 0);
+
+    uint32_t *case_off = malloc(nparts * sizeof(uint32_t));
+    uint32_t *back_pos = malloc(nparts * sizeof(uint32_t));
+    if (!case_off || !back_pos) {
+        free(case_off); free(back_pos);
+        e_fail(e, "out of memory emitting a split-core dispatcher");
+        return false;
+    }
+    for (uint32_t k = 0; k < nparts && e->ok; k++) {
+        case_off[k] = (uint32_t)e->code.len;
+        e_frame_push(e, case_off[k], s_frame_pc, 1, 2, (uint16_t)np);
+        c_local_raw(e, ST_TYPE_REF, sl_l, false);
+        c_local_raw(e, ST_TYPE_REF, sd_l, false);
+        c_invokestatic(e, part_ref[k]);
+        c_local_raw(e, ST_TYPE_I32, pc_l, true);     /* pc = part_k(sl, sd) */
+        back_pos[k] = (uint32_t)e->code.len + 1;
+        c1(e, J_OP_GOTO_W);
+        buf_u4(&e->code, 0);
+    }
+    uint32_t done = (uint32_t)e->code.len;
+    e_frame_push(e, done, s_frame_pc, 1, 2, (uint16_t)np);
+    if (ret_void) {
+        c1(e, J_OP_RETURN);
+    } else {
+        c_local_raw(e, ST_TYPE_REF, sl_l, false);
+        c_iconst(e, (int32_t)p->max_locals);
+        c1(e, J_OP_LALOAD);
+        c1(e, J_OP_LRETURN);
+    }
+
+    patch_u4(&e->code, def_pos, done - tab);
+    for (uint32_t k = 0; k < nparts; k++)
+        patch_u4(&e->code, off_pos + 4u * k, case_off[k] - tab);
+    for (uint32_t k = 0; k < nparts; k++)
+        patch_u4(&e->code, back_pos[k], top - (back_pos[k] - 1));
+    patch_u4(&e->code, goto_done, done - (goto_done - 1));
+    free(case_off);
+    free(back_pos);
+
+    e_flush_method(e, name_idx, desc_idx, 0x0001 | 0x0008,
+                   8, (uint16_t)(sl_l + 3u));
+    return e->ok;
+}
+
+/* Emit one instruction with the monolithic or the split semantics. */
+static void emit_one(Emit *e, const StProgram *p, uint32_t i, const Split *sp) {
+    const StIns *in = &p->ins[i];
+    if (sp) {
+        switch (in->op) {
+        case ST_LABEL:
+            e->label_off[in->a] = (uint32_t)e->code.len;
+            if (p->frame_for_label[in->a] != ST_NO_FRAME)
+                e_frame_push(e, (uint32_t)e->code.len,
+                             p->frames[p->frame_for_label[in->a]].types,
+                             p->max_locals, SPLIT_LOCAL_BASE, 0);
+            return;
+        case ST_JMP: {
+            uint32_t tins = sp->label_ins[in->a];
+            if (tins == i + 1) return;          /* falls through anyway */
+            if (sp->ins_part[tins] == sp->ins_part[i]) {
+                c1(e, J_OP_GOTO_W);             /* stays in this part */
+                c_fixup(e, in->a);
+                return;
+            }
+            e_part_exit(e, p, i, sp->ins_part[tins]);
+            return;
+        }
+        case ST_BRZ:
+            c1(e, J_OP_LCONST_0);
+            c1(e, J_OP_LCMP);
+            c_bool(e, in->b ? CC_NE : CC_EQ, p, i, SPLIT_LOCAL_BASE);
+            e_part_cond_exit(e, p, sp, i, in->a, in->b ? CC_NE : CC_EQ);
+            return;
+        case ST_BRCMP:
+            c_compare(e, in->type, (uint8_t)in->b);
+            c_bool(e, (uint8_t)in->b, p, i, SPLIT_LOCAL_BASE);
+            e_part_cond_exit(e, p, sp, i, in->a, in->b ? CC_NE : CC_EQ);
+            return;
+        case ST_RET: {
+            if (p->frame_at[i] == ST_NO_FRAME) { e_fail(e, "no stack map frame after ins %u", i); break; }
+            const uint8_t *ft = p->frames[p->frame_at[i]].types;
+            uint32_t rl = sp->ret_idx + SPLIT_LOCAL_BASE;   /* value local */
+            c_local_raw(e, ST_TYPE_I64, rl, true);
+            e_part_save(e, ft, p->max_locals);
+            c_local_raw(e, ST_TYPE_REF, 0, false);
+            c_iconst(e, (int32_t)sp->ret_idx);
+            c_local_raw(e, ST_TYPE_I64, rl, false);
+            c1(e, J_OP_LASTORE);
+            c1(e, J_OP_ICONST_M1);
+            c1(e, J_OP_IRETURN);
+            return;
+        }
+        case ST_RET_VOID:
+            if (p->frame_at[i] == ST_NO_FRAME) { e_fail(e, "no stack map frame after ins %u", i); break; }
+            e_part_save(e, p->frames[p->frame_at[i]].types, p->max_locals);
+            c1(e, J_OP_ICONST_M1);
+            c1(e, J_OP_IRETURN);
+            return;
+        default:
+            break;
+        }
+    }
+
+    switch (in->op) {
+    case ST_CONST: {
+        uint64_t bits = (uint64_t)p->consts[in->b];
+        switch (in->type) {
+        case ST_TYPE_F32: c_fconst(e, (uint32_t)bits); break;
+        case ST_TYPE_F64: c_dconst(e, bits); break;
+        case ST_TYPE_I32: c_iconst(e, (int32_t)bits); break;
+        default:          c_lconst(e, bits); break;
+        }
+        break;
+    }
+    case ST_LOAD:   c_local(e, in->type, in->a, false); break;
+    case ST_STORE:  c_local(e, in->type, in->a, true); break;
+    case ST_POP:    c1(e, (in->type == ST_TYPE_I64 || in->type == ST_TYPE_F64) ? 0x58 : 0x57); break;
+    case ST_DUP: {
+        bool wide = in->type == ST_TYPE_I64 || in->type == ST_TYPE_F64;
+        c1(e, wide ? 0x5C : 0x59);   /* dup2 / dup */
+        break;
+    }
+    case ST_BIN: c_bin(e, in); break;
+    case ST_UN: c_un(e, in); break;
+    case ST_CONV: c_conv(e, in); break;
+    case ST_CMP: c_compare(e, in->type, (uint8_t)in->a);
+        c_bool(e, (uint8_t)in->a, p, i, sp ? SPLIT_LOCAL_BASE : 0); break;
+    case ST_FCMP: c_compare(e, in->type, (uint8_t)in->a);
+        c_bool(e, (uint8_t)in->a, p, i, sp ? SPLIT_LOCAL_BASE : 0); break;
+    case ST_LABEL:
+        e->label_off[in->a] = (uint32_t)e->code.len;
+        if (p->frame_for_label[in->a] != ST_NO_FRAME) {
+            const uint8_t *ft = p->frames[p->frame_for_label[in->a]].types;
+            e_frame_push(e, (uint32_t)e->code.len, ft, p->max_locals, 0, 0);
+        } else {
+            e_fail(e, "label %u has no stack map frame", in->a);
+        }
+        break;
+    case ST_JMP:
+        c1(e, J_OP_GOTO_W);
+        c_fixup(e, in->a);
+        break;
+    case ST_BRZ:
+        c1(e, J_OP_LCONST_0);
+        c1(e, J_OP_LCMP);
+        /* branch when the value is zero (b==0) or nonzero (b==1) */
+        c2(e, in->b ? J_OP_IFEQ : J_OP_IFNE, 8);
+        c1(e, J_OP_GOTO_W);
+        c_fixup(e, in->a);
+        /* the fallthrough is the target of the conditional branch */
+        if (p->frame_at[i] != ST_NO_FRAME)
+            e_frame_push(e, (uint32_t)e->code.len, p->frames[p->frame_at[i]].types,
+                         p->max_locals, 0, 0);
+        break;
+    case ST_BRCMP:
+        c_compare(e, in->type, (uint8_t)in->b);
+        c_branch(e, (uint8_t)in->b, in->a);
+        if (p->frame_at[i] != ST_NO_FRAME)
+            e_frame_push(e, (uint32_t)e->code.len, p->frames[p->frame_at[i]].types,
+                         p->max_locals, 0, 0);
+        break;
+    case ST_CALL: {
+        uint16_t ref = e->core_method[in->a];
+        if (!ref) { e_fail(e, "call to core %u has no emitted method", in->a); break; }
+        c_invokestatic(e, ref);
+        break;
+    }
+    case ST_RET:
+        c1(e, J_OP_LRETURN);
+        break;
+    case ST_RET_VOID:
+        c1(e, J_OP_RETURN);
+        break;
+    case ST_ARR_BASE:
+        c2(e, J_OP_GETSTATIC, e_arr(e, in->a));
+        break;
+    case ST_ARR_LD: {
+        uint8_t kind = (uint8_t)in->b;
+        switch (kind) {
+        case MEM_I8:  c1(e, J_OP_BALOAD); c1(e, J_OP_I2L); break;
+        case MEM_U8:  c1(e, J_OP_BALOAD); c2(e, J_OP_SIPUSH, 0x00FF);
+                      c1(e, J_OP_IAND); c1(e, J_OP_I2L); break;
+        case MEM_I16: c1(e, J_OP_SALOAD); c1(e, J_OP_I2L); break;
+        case MEM_U16: c1(e, J_OP_SALOAD); c_iconst(e, 65535);
+                      c1(e, J_OP_IAND); c1(e, J_OP_I2L); break;
+        case MEM_I32: c1(e, J_OP_IALOAD); c1(e, J_OP_I2L); break;
+        case MEM_U32: c1(e, J_OP_IALOAD); c1(e, J_OP_I2L);
+                      c_lconst(e, 0xFFFFFFFFull); c1(e, J_OP_LAND); break;
+        case MEM_I64: c1(e, J_OP_LALOAD); break;
+        case MEM_F32: c1(e, J_OP_FALOAD); break;
+        default:      c1(e, J_OP_DALOAD); break;
+        }
+        break;
+    }
+    case ST_ARR_ST: {
+        uint8_t kind = (uint8_t)in->b;
+        switch (kind) {
+        case MEM_F32: c1(e, J_OP_FASTORE); break;
+        case MEM_F64: c1(e, J_OP_DASTORE); break;
+        case MEM_I64: c1(e, J_OP_LASTORE); break;
+        case MEM_I16: case MEM_U16: c1(e, J_OP_L2I); c1(e, J_OP_SASTORE); break;
+        case MEM_I8: case MEM_U8:   c1(e, J_OP_L2I); c1(e, J_OP_BASTORE); break;
+        default:      c1(e, J_OP_L2I); c1(e, J_OP_IASTORE); break;
+        }
+        break;
+    }
+    case ST_SHL_IMM:
+    case ST_ASR_IMM:
+    case ST_LSR_IMM:
+        c1(e, J_OP_BIPUSH);
+        buf_u1(&e->code, (uint8_t)(in->a & 63u));
+        c1(e, in->op == ST_SHL_IMM ? J_OP_LSHL :
+               in->op == ST_ASR_IMM ? J_OP_LSHR : J_OP_LUSHR);
+        break;
+    case ST_MEM_LD: {
+        uint32_t helper = H_LD64;
+        switch (in->a) {
+        case MEM_I8:  helper = H_LD8;  break;
+        case MEM_U8:  helper = H_LDU8; break;
+        case MEM_I16: helper = H_LD16; break;
+        case MEM_U16: helper = H_LDU16; break;
+        case MEM_I32: helper = H_LD32; break;
+        case MEM_U32: helper = H_LDU32; break;
+        case MEM_F32: helper = H_FLD32; break;
+        case MEM_F64: helper = H_FLD64; break;
+        default:      helper = H_LD64; break;
+        }
+        c_invokestatic(e, e_helper(e, helper));
+        break;
+    }
+    case ST_MEM_ST: {
+        uint32_t helper = H_ST64;
+        switch (in->a) {
+        case MEM_F32: helper = H_FST32; break;
+        case MEM_F64: helper = H_FST64; break;
+        case MEM_I8: case MEM_U8: helper = H_ST8; break;
+        case MEM_I16: case MEM_U16: helper = H_ST16; break;
+        case MEM_I32: case MEM_U32: helper = H_ST32; break;
+        default: helper = H_ST64; break;
+        }
+        c_invokestatic(e, e_helper(e, helper));
+        break;
+    }
+    default:
+        e_fail(e, "unknown stack IR opcode %u", in->op);
+        break;
+    }
+}
+
+/* Partition the IR into parts.  `off[]` are the monolithic bytecode offsets,
+ * used as a size proxy.  Every IR label starts a part, so no part contains a
+ * branch target of its own; a single block that is still too large is cut at
+ * points where the operand stack is empty. */
+static bool build_parts(Emit *e, const StProgram *p, const uint32_t *off,
+                        uint32_t budget, const uint32_t *label_ins,
+                        uint32_t **parts_out, uint32_t *nparts_out,
+                        uint32_t **ins_part_out) {
+    (void)label_ins;
+    uint32_t nparts = 0, cap = 16;
+    uint32_t *parts = malloc(cap * sizeof(uint32_t));
+    if (!parts) { e_fail(e, "out of memory splitting a method"); return false; }
+
+    parts[nparts++] = 0;
+    uint32_t cur = 0;
+    for (uint32_t i = 1; i <= p->count; i++) {
+        bool boundary = (i == p->count) || (p->ins[i].op == ST_LABEL);
+        if (!boundary) continue;
+
+        /* Split the range [cur, i) if it does not fit, cutting only at
+         * operand-stack-depth-0 points inside the block. */
+        uint32_t s = cur;
+        while (s < i && off[i] - off[s] > budget) {
+            uint32_t best = 0, first = 0;
+            for (uint32_t k = s + 1; k < i; k++) {
+                if (p->frame_at[k - 1] == ST_NO_FRAME || st_depth_at(k - 1) != 0) continue;
+                if (!first) first = k;
+                if (off[k] - off[s] > budget) break;
+                best = k;
+            }
+            if (!best) best = first;
+            if (!best) {
+                e_fail(e, "cannot split a %u-byte basic block below the 64 KiB limit",
+                       off[i] - off[s]);
+                free(parts);
+                return false;
+            }
+            if (nparts == cap) {
+                cap *= 2;
+                uint32_t *np = realloc(parts, cap * sizeof(uint32_t));
+                if (!np) { e_fail(e, "out of memory splitting a method"); free(parts); return false; }
+                parts = np;
+            }
+            if (parts[nparts - 1] != s) parts[nparts++] = s;
+            s = best;
+        }
+        if (i < p->count) {
+            if (nparts == cap) {
+                cap *= 2;
+                uint32_t *np = realloc(parts, cap * sizeof(uint32_t));
+                if (!np) { e_fail(e, "out of memory splitting a method"); free(parts); return false; }
+                parts = np;
+            }
+            parts[nparts++] = i;
+            cur = i;
+        }
+    }
+
+    uint32_t *ins_part = malloc((size_t)p->count * sizeof(uint32_t));
+    if (!ins_part) { free(parts); e_fail(e, "out of memory splitting a method"); return false; }
+    for (uint32_t i = 0; i < p->count; i++) ins_part[i] = 0xFFFFFFFFu;
+    for (uint32_t k = 0; k < nparts; k++) {
+        uint32_t start = parts[k];
+        uint32_t end = (k + 1 < nparts) ? parts[k + 1] : p->count;
+        for (uint32_t i = start; i < end; i++) ins_part[i] = k;
+    }
+    /* Adjacent labels make an empty range; the label belongs to the part that
+     * follows it. */
+    for (uint32_t i = p->count; i-- > 0;) {
+        if (ins_part[i] == 0xFFFFFFFFu) {
+            if (i + 1 < p->count) ins_part[i] = ins_part[i + 1];
+            else ins_part[i] = nparts - 1;
+        }
+    }
+    *parts_out = parts;
+    *nparts_out = nparts;
+    *ins_part_out = ins_part;
+    return true;
+}
+
+static bool emit_split(Emit *e, const StProgram *p, const IPCore *core,
+                       uint16_t name_idx, uint16_t desc_idx,
+                       const uint32_t *off, uint32_t budget,
+                       uint32_t core_id) {
+    uint32_t *label_ins = malloc((p->label_count ? p->label_count : 1) * sizeof(uint32_t));
+    if (!label_ins) { e_fail(e, "out of memory splitting a method"); return false; }
+    for (uint32_t a = 0; a < p->label_count; a++) label_ins[a] = 0xFFFFFFFFu;
+    for (uint32_t i = 0; i < p->count; i++)
+        if (p->ins[i].op == ST_LABEL) label_ins[p->ins[i].a] = i;
+
+    uint32_t *parts = NULL, *ins_part = NULL, nparts = 0;
+    if (!build_parts(e, p, off, budget, label_ins, &parts, &nparts, &ins_part)) {
+        free(label_ins);
+        return false;
+    }
+    if (!nparts || !e->ok) {
+        free(parts); free(ins_part); free(label_ins);
+        if (!e->ok) return false;
+        e_fail(e, "internal error: no parts were produced");
+        return false;
+    }
+    if (nparts > 4000) {
+        e_fail(e, "core '%s' needs %u parts; the split budget is too small",
+               core->name, nparts);
+        free(parts); free(ins_part); free(label_ins);
+        return false;
+    }
+    if (getenv("CF_JVM_TRACE")) {
+        fprintf(stderr, "[jvm] core %s split into %u parts (%zu bytes monolithic)\n",
+                core->name, nparts, (size_t)off[p->count]);
+    }
+
+    char base[420];
+    core_method_name(core_id, base, sizeof(base));
+    uint16_t *part_ref = malloc(nparts * sizeof(uint16_t));
+    if (!part_ref) { free(parts); free(ins_part); free(label_ins); e_fail(e, "out of memory splitting a method"); return false; }
+
+    uint32_t ret_idx = p->max_locals;         /* state-array index */
+    Split sp = { .ins_part = ins_part, .label_ins = label_ins,
+                 .ret_idx = ret_idx };
+
+    for (uint32_t k = 0; k < nparts && e->ok; k++) {
+        uint32_t start = parts[k];
+        uint32_t end = (k + 1 < nparts) ? parts[k + 1] : p->count;
+        char pname[460];
+        snprintf(pname, sizeof(pname), "%s_p%u", base, k);
+        uint16_t pname_idx = cp_utf8(&e->pool, pname);
+        part_ref[k] = cp_methodref(&e->pool, "CFProgram", pname, "([J[D)I");
+
+        e_begin(e);
+        e->local_base = SPLIT_LOCAL_BASE;
+        sp.start = start;
+
+        /* Entry state: the join at a label, the linear state at a mid-block
+         * split, and params+zero-init for part 0. */
+        const uint8_t *entry;
+        if (start == 0) {
+            entry = p->frames[p->frame_entry].types;
+        } else if (p->ins[start].op == ST_LABEL) {
+            uint32_t a = p->ins[start].a;
+            if (p->frame_for_label[a] == ST_NO_FRAME) { e_fail(e, "label %u has no frame", a); break; }
+            entry = p->frames[p->frame_for_label[a]].types;
+        } else {
+            if (p->frame_at[start - 1] == ST_NO_FRAME) { e_fail(e, "no state before split point %u", start); break; }
+            entry = p->frames[p->frame_at[start - 1]].types;
+        }
+        if (getenv("CF_JVM_TRACE_PARTS")) {
+            fprintf(stderr, "[jvm] part %u entry:", k);
+            for (uint32_t q = 0; q < p->max_locals; q++) fprintf(stderr, " %u", entry[q]);
+            fprintf(stderr, "\n");
+        }
+        e_part_load(e, entry, p->max_locals);
+        sp.body_off = (uint32_t)e->code.len;
+        e_frame_push(e, sp.body_off, entry, p->max_locals, SPLIT_LOCAL_BASE, 0);
+
+        for (uint32_t i = start; i < end && e->ok; i++)
+            emit_one(e, p, i, &sp);
+
+        /* A part that falls out of its range continues with the next one,
+         * unless its last instruction already transferred control.  An empty
+         * part (two adjacent labels) forwards its entry state. */
+        if (e->ok && end < p->count) {
+            uint8_t lastop = (end > start) ? p->ins[end - 1].op : ST_LABEL;
+            if (lastop != ST_JMP && lastop != ST_RET && lastop != ST_RET_VOID) {
+                const uint8_t *out = entry;
+                if (end > start) {
+                    if (p->ins[end - 1].op == ST_LABEL)
+                        out = p->frames[p->frame_for_label[p->ins[end - 1].a]].types;
+                    else
+                        out = p->frames[p->frame_at[end - 1]].types;
+                }
+                if (getenv("CF_JVM_TRACE_PARTS")) {
+                    fprintf(stderr, "[jvm] part %u exit:", k);
+                    for (uint32_t q = 0; q < p->max_locals; q++) fprintf(stderr, " %u", out[q]);
+                    fprintf(stderr, "\n");
+                }
+                e_part_save(e, out, p->max_locals);
+                c_iconst(e, (int32_t)ins_part[end]);
+                c1(e, J_OP_IRETURN);
+            }
+        }
+
+        uint32_t max_stack = (uint32_t)p->max_stack + p->fuse_stack + 4u;
+        if (max_stack > 65535) max_stack = 65535;
+        if (getenv("CF_JVM_TRACE_PARTS")) {
+            fprintf(stderr, "[jvm] part %u [%u,%u) len=%zu ops:", k, start, end, e->code.len);
+            for (uint32_t i = start; i < end; i++) fprintf(stderr, " %u", p->ins[i].op);
+            fprintf(stderr, "\n");
+        }
+        e_flush_method(e, pname_idx, cp_utf8(&e->pool, "([J[D)I"), 0x0002 | 0x0008,
+                       (uint16_t)max_stack,
+                       (uint16_t)(p->max_locals + SPLIT_LOCAL_BASE + 2));
+    }
+
+    if (e->ok)
+        emit_dispatcher(e, p, core, name_idx, desc_idx, nparts, part_ref,
+                        (uint32_t)p->max_locals + 1u,
+                        cf_core_returns_void(core_id));
+
+    free(part_ref);
+    free(parts);
+    free(ins_part);
+    free(label_ins);
+    return e->ok;
+}
+
 static bool emit_core(Emit *e, const IPCore *core, uint16_t name_idx, uint16_t desc_idx) {
     StProgram *p = &e->prog;
     char err[256];
@@ -729,9 +1624,11 @@ static bool emit_core(Emit *e, const IPCore *core, uint16_t name_idx, uint16_t d
         fprintf(stderr, "[jvm] core %s params=%u slots=%u wires=%u ins=%u\n",
                 core->name, core->num_params, core->num_locals,
                 core->end_node - core->start_node, p->count);
-        for (uint32_t k = 0; k < p->count && k < 6; k++)
-            fprintf(stderr, "  ins %u op=%u type=%u a=%u b=%u\n", k,
-                    p->ins[k].op, p->ins[k].type, p->ins[k].a, p->ins[k].b);
+        for (uint32_t k = 0; k < p->count && k < 90; k++)
+            fprintf(stderr, "  ins %u op=%u type=%u a=%u b=%u%s%lld\n", k,
+                    p->ins[k].op, p->ins[k].type, p->ins[k].a, p->ins[k].b,
+                    p->ins[k].op == ST_CONST ? " const=" : "",
+                    p->ins[k].op == ST_CONST ? (long long)p->consts[p->ins[k].b] : 0LL);
     }
     if (!st_verify(p, core, err, sizeof(err))) {
         if (getenv("CF_JVM_TRACE")) {
@@ -747,153 +1644,48 @@ static bool emit_core(Emit *e, const IPCore *core, uint16_t name_idx, uint16_t d
         return false;
     }
 
+    /* First try the monolithic method and remember where each instruction
+     * starts, so a split can be sized from the real bytecode. */
+    uint32_t *off = malloc(((size_t)p->count + 1) * sizeof(uint32_t));
+    if (!off) { e_fail(e, "out of memory emitting a core"); return false; }
     e_begin(e);
     c_zero_init(e);
-
     for (uint32_t i = 0; i < p->count && e->ok; i++) {
-        const StIns *in = &p->ins[i];
-        switch (in->op) {
-        case ST_CONST: {
-            uint64_t bits = (uint64_t)p->consts[in->b];
-            switch (in->type) {
-            case ST_TYPE_F32: c_fconst(e, (uint32_t)bits); break;
-            case ST_TYPE_F64: c_dconst(e, bits); break;
-            case ST_TYPE_I32: c_iconst(e, (int32_t)bits); break;
-            default:          c_lconst(e, bits); break;
-            }
-            break;
-        }
-        case ST_LOAD:   c_local(e, in->type, in->a, false); break;
-        case ST_STORE:  c_local(e, in->type, in->a, true); break;
-        case ST_POP:    c1(e, (in->type == ST_TYPE_I64 || in->type == ST_TYPE_F64) ? 0x58 : 0x57); break;
-        case ST_DUP: {
-            bool wide = in->type == ST_TYPE_I64 || in->type == ST_TYPE_F64;
-            c1(e, wide ? 0x5C : 0x59);   /* dup2 / dup */
-            break;
-        }
-        case ST_BIN: c_bin(e, in); break;
-        case ST_UN: c_un(e, in); break;
-        case ST_CONV: c_conv(e, in); break;
-        case ST_CMP: c_compare(e, in->type, (uint8_t)in->a); c_bool(e, (uint8_t)in->a); break;
-        case ST_FCMP: c_compare(e, in->type, (uint8_t)in->a); c_bool(e, (uint8_t)in->a); break;
-        case ST_LABEL:
-            e->label_off[in->a] = (uint32_t)e->code.len;
-            break;
-        case ST_JMP:
-            c1(e, J_OP_GOTO_W);
-            c_fixup(e, in->a);
-            break;
-        case ST_BRZ:
-            c1(e, J_OP_LCONST_0);
-            c1(e, J_OP_LCMP);
-            /* branch when the value is zero (b==0) or nonzero (b==1) */
-            c2(e, in->b ? J_OP_IFEQ : J_OP_IFNE, 8);
-            c1(e, J_OP_GOTO_W);
-            c_fixup(e, in->a);
-            break;
-        case ST_BRCMP:
-            c_compare(e, in->type, (uint8_t)in->b);
-            c_branch(e, (uint8_t)in->b, in->a);
-            break;
-        case ST_CALL: {
-            uint16_t ref = e->core_method[in->a];
-            if (!ref) { e_fail(e, "call to core %u has no emitted method", in->a); break; }
-            c_invokestatic(e, ref);
-            break;
-        }
-        case ST_RET:
-            c1(e, J_OP_LRETURN);
-            break;
-        case ST_RET_VOID:
-            c1(e, J_OP_RETURN);
-            break;
-        case ST_ARR_BASE:
-            c2(e, J_OP_GETSTATIC, e_arr(e, in->a));
-            break;
-        case ST_ARR_LD: {
-            uint8_t kind = (uint8_t)in->b;
-            switch (kind) {
-            case MEM_I8:  c1(e, J_OP_BALOAD); c1(e, J_OP_I2L); break;
-            case MEM_U8:  c1(e, J_OP_BALOAD); c2(e, J_OP_SIPUSH, 0x00FF);
-                          c1(e, J_OP_IAND); c1(e, J_OP_I2L); break;
-            case MEM_I16: c1(e, J_OP_SALOAD); c1(e, J_OP_I2L); break;
-            case MEM_U16: c1(e, J_OP_SALOAD); c_iconst(e, 65535);
-                          c1(e, J_OP_IAND); c1(e, J_OP_I2L); break;
-            case MEM_I32: c1(e, J_OP_IALOAD); c1(e, J_OP_I2L); break;
-            case MEM_U32: c1(e, J_OP_IALOAD); c1(e, J_OP_I2L);
-                          c_lconst(e, 0xFFFFFFFFull); c1(e, J_OP_LAND); break;
-            case MEM_I64: c1(e, J_OP_LALOAD); break;
-            case MEM_F32: c1(e, J_OP_FALOAD); break;
-            default:      c1(e, J_OP_DALOAD); break;
-            }
-            break;
-        }
-        case ST_ARR_ST: {
-            uint8_t kind = (uint8_t)in->b;
-            switch (kind) {
-            case MEM_F32: c1(e, J_OP_FASTORE); break;
-            case MEM_F64: c1(e, J_OP_DASTORE); break;
-            case MEM_I64: c1(e, J_OP_LASTORE); break;
-            case MEM_I16: case MEM_U16: c1(e, J_OP_L2I); c1(e, J_OP_SASTORE); break;
-            case MEM_I8: case MEM_U8:   c1(e, J_OP_L2I); c1(e, J_OP_BASTORE); break;
-            default:      c1(e, J_OP_L2I); c1(e, J_OP_IASTORE); break;
-            }
-            break;
-        }
-        case ST_SHL_IMM:
-        case ST_ASR_IMM:
-        case ST_LSR_IMM:
-            c1(e, J_OP_BIPUSH);
-            buf_u1(&e->code, (uint8_t)(in->a & 63u));
-            c1(e, in->op == ST_SHL_IMM ? J_OP_LSHL :
-                   in->op == ST_ASR_IMM ? J_OP_LSHR : J_OP_LUSHR);
-            break;
-        case ST_MEM_LD: {
-            uint32_t helper = H_LD64;
-            switch (in->a) {
-            case MEM_I8:  helper = H_LD8;  break;
-            case MEM_U8:  helper = H_LDU8; break;
-            case MEM_I16: helper = H_LD16; break;
-            case MEM_U16: helper = H_LDU16; break;
-            case MEM_I32: helper = H_LD32; break;
-            case MEM_U32: helper = H_LDU32; break;
-            case MEM_F32: helper = H_FLD32; break;
-            case MEM_F64: helper = H_FLD64; break;
-            default:      helper = H_LD64; break;
-            }
-            c_invokestatic(e, e_helper(e, helper));
-            break;
-        }
-        case ST_MEM_ST: {
-            uint32_t helper = H_ST64;
-            switch (in->a) {
-            case MEM_F32: helper = H_FST32; break;
-            case MEM_F64: helper = H_FST64; break;
-            case MEM_I8: case MEM_U8: helper = H_ST8; break;
-            case MEM_I16: case MEM_U16: helper = H_ST16; break;
-            case MEM_I32: case MEM_U32: helper = H_ST32; break;
-            default: helper = H_ST64; break;
-            }
-            c_invokestatic(e, e_helper(e, helper));
-            break;
-        }
-        default:
-            e_fail(e, "unknown stack IR opcode %u", in->op);
-            break;
-        }
+        off[i] = (uint32_t)e->code.len;
+        emit_one(e, p, i, NULL);
+    }
+    off[p->count] = (uint32_t)e->code.len;
+    if (!e->ok) { free(off); return false; }
+
+    /* Leave headroom for a part's prologue/epilogue and its frames: the
+     * 65535-byte limit is on code_length, not on the attribute. */
+    uint32_t budget = 56000;
+    const char *force = getenv("CF_JVM_FORCE_SPLIT");
+    if (force && *force) {
+        long v = strtol(force, NULL, 10);
+        if (v >= 64 && v < 60000) budget = (uint32_t)v;
+        else budget = 4000;      /* sensible default for a malformed value */
     }
 
-    if (!e->ok) return false;
-
-    uint32_t max_stack = (uint32_t)p->max_stack + 6u;
+    uint32_t max_stack = (uint32_t)p->max_stack + p->fuse_stack + 2u;
     if (max_stack > 65535) max_stack = 65535;
     cf_jvm_stat_ins += p->count;
     cf_jvm_stat_locals += p->max_locals;
     cf_jvm_stat_methods++;
     cf_jvm_stat_fused += p->fused_nodes;
-    e_flush_method(e, name_idx, desc_idx, 0x0001 | 0x0008 /* public static */,
-                   (uint16_t)max_stack, p->max_locals);
-    return e->ok;
+
+    if (off[p->count] <= budget) {
+        free(off);
+        e_flush_method(e, name_idx, desc_idx, 0x0001 | 0x0008 /* public static */,
+                       (uint16_t)max_stack, p->max_locals);
+        return e->ok;
+    }
+
+    /* The monolithic body is sitting in e->code; split() calls e_begin. */
+    uint32_t core_id = (uint32_t)(core - g_cf.cores);
+    bool ok = emit_split(e, p, core, name_idx, desc_idx, off, budget, core_id);
+    free(off);
+    return ok;
 }
 
 /* --- Runtime helpers ------------------------------------------------------ */
@@ -1119,6 +1911,11 @@ static void emit_helper_float(Emit *e, uint32_t helper) {
                    0x0002 | 0x0008, 8, 5);
 }
 
+/* Frames for the two hand-written helpers that branch internally.  Their
+ * local state is fixed by the descriptor: one double / one long parameter. */
+static const uint8_t s_frame_darg[2] = { ST_TYPE_F64, ST_TYPE_VOID };
+static const uint8_t s_frame_larg[4] = { ST_TYPE_I64, ST_TYPE_VOID, ST_TYPE_VOID, ST_TYPE_VOID };
+
 static void emit_helper_misc(Emit *e, uint32_t helper) {
     e_begin(e);
     switch (helper) {
@@ -1169,6 +1966,7 @@ static void emit_helper_misc(Emit *e, uint32_t helper) {
         c_lconst(e, 0x8000000000000000ull);
         c1(e, J_OP_LADD);
         c1(e, J_OP_LRETURN);
+        e_frame_push(e, (uint32_t)e->code.len, s_frame_darg, 2, 0, 0);
         c_local(e, ST_TYPE_F64, 0, false);
         c1(e, J_OP_D2L);
         c1(e, J_OP_LRETURN);
@@ -1180,6 +1978,7 @@ static void emit_helper_misc(Emit *e, uint32_t helper) {
         c2(e, J_OP_IFNE, 5);
         c1(e, J_OP_ICONST_1);
         c1(e, J_OP_IRETURN);
+        e_frame_push(e, (uint32_t)e->code.len, s_frame_larg, 4, 0, 0);
         c1(e, J_OP_ICONST_0);
         c1(e, J_OP_IRETURN);
         break;
@@ -1316,6 +2115,7 @@ uint32_t cf_jvm_stat_bytes;
 
 
 static void e_destroy(Emit *e) {
+    st_frames_free(&e->prog);
     free(e->pool.raw.p);
     free(e->methods.p);
     free(e->code.p);
@@ -1362,6 +2162,7 @@ bool cf_jvm_emit(char *err, size_t errlen) {
     e->ok = true;
     s_byte_heap = getenv("CF_JVM_BYTE_HEAP") != NULL;
     s_buf_heap = getenv("CF_JVM_BYTEBUF_HEAP") != NULL;
+    s_flat_bool = getenv("CF_JVM_FLAT_BOOL") != NULL;
     st_plan_arrays(!s_byte_heap);
 
     uint16_t this_class = cp_class(&e->pool, "CFProgram");
@@ -1442,7 +2243,7 @@ bool cf_jvm_emit(char *err, size_t errlen) {
         s_class.len = 0;
         buf_u4(&s_class, 0xCAFEBABEu);
         buf_u2(&s_class, 0);
-        buf_u2(&s_class, 49);
+        buf_u2(&s_class, 52);
         buf_u2(&s_class, (uint16_t)(e->pool.count + 1));
         buf_bytes(&s_class, e->pool.raw.p, e->pool.raw.len);
         buf_u2(&s_class, 0x0031);            /* public final super */

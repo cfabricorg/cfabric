@@ -1,8 +1,9 @@
 # JVM target (`--jvm`) — typed stack IR + classfile emitter
 
-Status: **milestone 3 complete** — scalar integer/FP subset, classfile v49,
-typed-array + shadow-heap memory model, expression fusion and block-local
-temp reuse, measured against OpenJDK 27, `javac` and `clang`.
+Status: **milestone 4 complete** — scalar integer/FP subset, typed-array +
+shadow-heap memory model, expression fusion and block-local temp reuse,
+classfile v52 with a verifier-derived `StackMapTable`, and >64 KiB methods via
+split parts, measured against OpenJDK 27, `javac` and `clang`.
 
 This document is both the plan and the working todo. Numbers are only reported
 when they come from a run; the measurement protocol is in
@@ -57,9 +58,9 @@ C frontend ──► 16-byte netlist (existing)
   CFProgram.class  ──► java CFProgram
 ```
 
-The verifier is load-bearing: it is the same dataflow that a `StackMapTable`
-(v50+) will need, and it turns lowering bugs into a compiler diagnostic instead
-of a `VerifyError` at runtime. It already paid for itself twice during
+The verifier is load-bearing: its CFG dataflow produces the `StackMapTable`
+frames the v52 classfile needs, and it turns lowering bugs into a compiler
+diagnostic instead of a `VerifyError` at runtime. It already paid for itself twice during
 milestone 1 (a misplaced result and a binary op modelled as unary were caught
 as "operand stack is not empty at a return" rather than as wrong answers).
 
@@ -92,7 +93,7 @@ Invariants the verifier enforces:
 
 | Topic | Decision | Why |
 | :--- | :--- | :--- |
-| Classfile version | **49.0 (Java 5)** | The inference verifier accepts it; no `StackMapTable` needed. v50+ upgrade comes after the IR verifier is proven. |
+| Classfile version | **52.0 (Java 8)** | A `StackMapTable` derived from the IR verifier's CFG dataflow; the split verifier checks the same local state the IR verifier proved, and v52 is the minimum for `VarHandle` accessors. |
 | C ABI | every core → `static long f_<name>(long …)` | One register-class-free ABI. FP values travel as raw bits (`doubleToRawLongBits` / `longBitsToDouble` at the boundary). |
 | Parameter slots | flip-flop slot *i* is JVM local `2i` | The frontend already places parameters in the first flip-flop slots, so no copy is needed at the ABI boundary. |
 | Memory | one `static byte[] H` shadow heap | Addresses are `long` offsets. Globals live at `[0, data_used)`, string literals after it; `__cf_init_globals` runs from `main`, so global initializers need no data blob. |
@@ -101,7 +102,7 @@ Invariants the verifier enforces:
 | Control flow | direct `goto`/`if` for the netlist CFG | JVM allows irreducible control flow; `switch (pc)` is only needed for computed goto (`OP_JMP_IND`), which milestone 1 rejects. |
 | Code shape | fuse single-use same-block expressions | Removes the `store`/`load` pair per expression; see the M2 delta below. |
 | Memory | typed Java arrays where provable, shadow heap otherwise | `?aload`/`?astore` is one opcode in the interpreter and vectorizable under C2; see the M3 delta below. |
-| Method size | reject > 64 KiB code with a diagnostic | Splitting along basic blocks is milestone 4. |
+| Method size | split at labels into state-array parts; the public `f_<core>` becomes a `tableswitch` dispatcher | A 64 KiB JVM method cannot be emitted at all. Parts cross only at control transfers, so the cost is paid per boundary (measured below), not per instruction. |
 | SIMD | frontend vectorizer disabled for this target | Scalar lowering only; `V*` ops are a later phase. |
 
 ## Milestones
@@ -126,9 +127,16 @@ Invariants the verifier enforces:
    accessors kept for everything else. `VarHandle`/`MemorySegment` need
    classfile 51+/22+, i.e. milestone 4; a `ByteBuffer` view was measured and
    kept as an opt-in (see below).
-4. **M4 — verifier upgrade + method splitting.**
+4. **M4 — verifier upgrade + method splitting.** ✅
    `StackMapTable` emission from the IR verifier (v52), and split >64 KiB
    methods along basic blocks.
+   *Landed as*: a block-level local-state fixpoint in the verifier (joins,
+   `top`, load checks against the join), a deduplicated frame table published
+   at every branch target, `full_frame` entries in the classfile, and a
+   size-driven splitter that turns a >64 KiB method into parts exchanging
+   their locals through `long[]`/`double[]` state arrays. The M3 branch shape
+   for materialised comparisons is kept; the branchless alternative is
+   measured and available as `CF_JVM_FLAT_BOOL=1`.
 5. **M5 — the rest of C.**
    `STACK_ADDR`/frames (per-thread heap stack), varargs, indirect calls,
    atomics, SIMD (`V*` ops → scalar loops first), libc shim, tail-call
@@ -208,6 +216,48 @@ Invariants the verifier enforces:
 ### M4 … M6
 
 See the milestone list; each one lands with its own measured delta.
+
+### M4 (landed)
+
+- [x] **CFG local dataflow in the verifier.** Blocks start at labels and at the
+      core entry; a worklist fixpoint computes the local vector at every block
+      entry, joins disagreements to `top`, and checks each load against the
+      *join* state. The linear pass is kept for the operand stack, call arity
+      and max-stack; a block that no path reaches is a diagnostic, because an
+      unreachable block would need a frame no path can justify.
+- [x] **Frames from the verifier.** Every branch target gets its joined local
+      vector; every depth-0 instruction and every control transfer publishes
+      the local state after it (a legal split point, and the state an internal
+      branch join starts from). Vectors are deduplicated by content, so a
+      method normally needs one or two distinct frames.
+- [x] **Classfile v52 + `StackMapTable`.** `full_frame` entries (unambiguous,
+      and cheap here because the frames are few). The two hand-written helpers
+      with internal branches (`cf_lnot`, `cf_d2ul`) get a frame each.
+- [x] **Method splitting for >64 KiB methods.** Monolithic emission is tried
+      first and its instruction offsets are recorded. If the body is too large,
+      the IR is cut at **every label**, so a part contains no branch target of
+      its own; a block that is still larger than the budget is cut at
+      stack-depth-0 points inside it. Each part is
+      `static int f_<core>_p<k>(long[] sl, double[] sd)`: the prologue loads
+      the entry state, every control transfer stores the exit state and returns
+      the next part index, `-1` means done (the value is left in
+      `sl[max_locals]`). The public `f_<core>` allocates the arrays and
+      `tableswitch`es until a part reports done. A label-aligned partition is
+      the conservative choice: a previously attempted "group several blocks per
+      part" version had a boundary-dependent state bug, so correctness won over
+      part count (see the limitations).
+- [x] **Force-split switch** `CF_JVM_FORCE_SPLIT=<bytes>` so the splitter runs
+      on every existing workload; `CF_JVM_FLAT_BOOL=1` selects the branchless
+      comparison materialisation.
+- [x] **Tests**: every corpus program is also re-emitted with a 64-byte part
+      budget and must produce the native result; a generated function whose
+      monolithic body is >64 KiB is compiled with no env var at all (which
+      forces the automatic path) and compared with the native JIT.
+- [ ] **`VarHandle` re-test.** Deferred, with the reasoning below: the expected
+      win is confined to heap-bound programs and the interpreter penalty that
+      made `ByteBuffer` opt-in applies to any library-call accessor. Typed
+      arrays remain the default; `CF_JVM_BYTEBUF_HEAP=1` is still the measured
+      alternative.
 
 ## Supported netlist subset (M1)
 
@@ -368,6 +418,85 @@ What the table says:
   index surfaced as `ArrayIndexOutOfBoundsException` instead of silent
   corruption, which is the failure mode to prefer while the analysis is young.
 
+### M4 delta (`StackMapTable` + splitting)
+
+Three questions, three paired measurements (same machine, same run, min of
+three windows; the absolute level drifts between sessions, the ratios do not).
+
+**(1) Does the verifier upgrade cost anything?** No. The bytecode emitted for
+every workload is identical to M3 apart from constant-pool indices; the class
+also gains a `StackMapTable` and the version moves 49 → 52. Timing the M3
+(v49, no table) and M4 (v52, frames) classes in the same session:
+
+| Workload | C1 | C2 | interpreter |
+| :--- | ---: | ---: | ---: |
+| `fib` | 1.00× | 0.97× | 0.88× |
+| `sieve` | 1.05× | 0.97× | 0.99× |
+| `mandelbrot` | 1.01× | 1.00× | 0.98× |
+| `collatz` | 1.02× | 0.97× | 0.98× |
+| `scale_i32` | 1.05× | 0.95× | 0.99× |
+| `sum_f64` | 1.00× | 1.01× | 1.04× |
+| `copy_i64` | 0.99× | 0.99× | 1.00× |
+
+(M4/M3, lower is better for M4.) Everything is inside the noise band; the
+frames are metadata, not code.
+
+**(2) Branchy or branchless comparison materialisation?** `c_bool` turns the
+`-1/0/1` result of `lcmp`/`fcmp` into 0/1. The javac shape is two tiny blocks
+with a branch; the alternative is sign arithmetic (`(r | -r) >> 31`, …). Same
+run, both shapes from the same binary (`CF_JVM_FLAT_BOOL=1` selects flat):
+
+| Workload | mode | branchy (ns) | flat (ns) | flat/branchy |
+| :--- | :--- | ---: | ---: | ---: |
+| `sieve` | C2 | 6.13 M | 7.30 M | **1.19×** |
+| `sieve` | C1 | 12.53 M | 13.31 M | 1.06× |
+| `sieve` | interp | 358.6 M | 367.9 M | 1.03× |
+| `collatz` | C1 | 507.9 M | 529.8 M | 1.04× |
+| `collatz` | interp | 14879 M | 15658 M | 1.05× |
+| `fib` | C1 | 16.58 M | 14.63 M | **0.88×** |
+| others | all | — | — | 0.99–1.01× |
+
+So the branch shape wins exactly where the frontend lowers `!x`/`a < b` in a
+condition (`sieve`'s inner test is `CMP` → `BRZ`), and loses where the boolean
+is data (`fib` under C1). The javac shape is the default; the flat form stays
+behind the switch and is also used automatically when the comparison result is
+not the only value on the operand stack (the deeper values are not part of the
+locals-only frame model). This also corrected an M4 regression that was first
+blamed on the frames: the flat form was accidentally forced, and the sieve gap
+disappeared once the comparison fed the branch again.
+
+**(3) What does splitting cost?** Forced part budgets, same run, monolithic vs
+split:
+
+| Workload | mode | 500 B/part | 2000 B/part |
+| :--- | :--- | ---: | ---: |
+| `sieve` | C2 | **2.23×** | 0.97× |
+| `sieve` | C1 | **3.13×** | 1.00× |
+| `sieve` | interp | **2.91×** | 1.00× |
+| `mandelbrot` | C2 | 1.12× | 0.99× |
+| `mandelbrot` | C1 | 1.21× | 1.00× |
+| `scale_i32` | C2 | 1.11× | 0.99× |
+| `copy_i64` | C2 | 1.29× | 1.00× |
+| `fib` | C2 | 1.00× | 1.00× |
+| `collatz` | C2 | 1.00× | 1.00× |
+
+At 2000 bytes per part these methods do not split at all (their bodies fit, and
+splitting is label-aligned rather than size-sliced), so the columns are
+identical — the 500-byte case is the adversarial one: every block becomes a
+part. The cost is per *boundary crossing*: a part exit stores every live local
+into the state arrays and returns through the dispatcher, so a hot loop that
+straddles a block boundary pays 3–5×. That is expected and acceptable for a
+fallback that only runs when a method cannot exist otherwise; the automatic
+budget (56 KiB) is larger than any normal block, so in practice a >64 KiB
+method splits per loop/branch region, not per statement. Making the splitter
+region-aware (bundle a whole loop into one part) would remove the crossing
+cost and is the natural next step.
+
+**Exit criteria.** The generated >64 KiB function (`tests/test_jvm_target.py`)
+compiles with no env var, runs, and returns the native value; every corpus
+program also passes with a 64-byte part budget, which exercises the trampoline
+on every construct in the corpus.
+
 ### What the numbers say
 
 - **Under C2 the code shape barely matters.** Both the one-local-per-wire
@@ -403,14 +532,42 @@ make bench-jvm                      # the table above
 python3 bench/jvm/run.py --quick --modes all
 ```
 
-## Known limitations (after M3)
+## Known limitations (after M4)
 
 - Temp reuse is block-local: a value live across blocks keeps its slot for the
   whole method. Functions with tens of thousands of live cross-block values
   can still approach the 65535-slot limit, and are rejected with a diagnostic
   rather than silently miscompiled.
-- No `StackMapTable` (classfile v49): the inference verifier accepts the class,
-  but modern-verifier coverage and `StackMapTable` are M4.
+- Method splitting is label-aligned: every basic block starts a part, so a
+  >64 KiB method with many branches becomes many parts, and any loop that
+  crosses a block boundary pays a state-array round trip per iteration
+  (measured above). A grouping of blocks into larger parts was implemented and
+  reverted: it exposed a boundary-dependent state bug that the label-aligned
+  partition does not have. Region-aware part selection is the next step if
+  large methods ever matter.
+- Split parts allocate two arrays per call to the split core (one `long[]`,
+  one `double[]`, sized by the local high-water mark) and copy every live local
+  at each boundary. That is the price of keeping one state model instead of a
+  register-allocation pass over the whole core.
+- The bytecode `max_stack` is `IR max_stack + fusion slack (20 slots)`. Fusion
+  evaluates a chain at its user's position, so the emitted stack can rise above
+  what the linear IR model sees; an expression that packs a dozen `long`s into
+  one return showed the earlier `+6` slack was too small (caught by the JVM
+  verifier as "Exceeded max stack size", never as silent corruption).
+- A `double` converted straight to `long` and then returned carries a frontend
+  `SXTW` in the netlist (the value is treated as a 32-bit int). The JVM target
+  implements the netlist faithfully, so values above 2^31 truncate where the
+  native JIT happens to keep the full 64-bit result. This is a frontend/netlist
+  issue, visible only through `--jvm` comparison with the native JIT; it is not
+  reachable from the current corpus.
+- `c_bool`'s branch shape only describes a locals-only frame when the
+  comparison result is alone on the operand stack; inside a larger expression
+  the flat, branchless form is used instead because the deeper stack values
+  are not part of the frame model.
+- `VarHandle`/`MemorySegment` accessors were not pursued: typed arrays already
+  cover every provably-safe global, and the M3 `ByteBuffer` measurement
+  (4.5× slower in the interpreter) applies to any library-call accessor.
+  `CF_JVM_BYTEBUF_HEAP=1` remains the opt-in alternative for heap-bound code.
 - Direct arrays are limited to 1-D scalar globals whose address never escapes
   and whose accesses are all the same width. Everything else (multi-dimensional
   arrays, `&global`, views through a different element width, structs) uses the

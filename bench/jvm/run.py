@@ -15,6 +15,7 @@ Usage:
     python3 bench/jvm/run.py                # default settings
     python3 bench/jvm/run.py --quick        # short windows
     python3 bench/jvm/run.py --modes all    # also -Xint and C1-only
+    python3 bench/jvm/run.py --split 1000   # also time a force-split class
 """
 import argparse
 import os
@@ -64,9 +65,12 @@ def run(cmd, **kwargs):
     return subprocess.run(cmd, capture_output=True, text=True, **kwargs)
 
 
-def emit_class(src, outdir):
+def emit_class(src, outdir, env=None):
     os.makedirs(outdir, exist_ok=True)
-    r = run([CFABRIC, "--jvm", "-o", os.path.join(outdir, "CFProgram.class"), src])
+    e = dict(os.environ)
+    if env:
+        e.update(env)
+    r = run([CFABRIC, "--jvm", "-o", os.path.join(outdir, "CFProgram.class"), src], env=e)
     if r.returncode != 0:
         raise SystemExit("cfabric --jvm failed for %s:\n%s" % (src, r.stderr or r.stdout))
 
@@ -131,6 +135,8 @@ def main():
     ap.add_argument("--quick", action="store_true")
     ap.add_argument("--modes", choices=["tiered", "all"], default="tiered")
     ap.add_argument("--only", default="")
+    ap.add_argument("--split", type=int, default=0,
+                    help="also emit a class with CF_JVM_FORCE_SPLIT=<n> and time it")
     args = ap.parse_args()
 
     jdk = find_jdk()
@@ -166,6 +172,10 @@ def main():
         src_path = os.path.join(HERE, src)
         jvm_dir = os.path.join(tmp, name)
         emit_class(src_path, jvm_dir)
+        split_dir = None
+        if args.split:
+            split_dir = os.path.join(tmp, name + "-split")
+            emit_class(src_path, split_dir, {"CF_JVM_FORCE_SPLIT": str(args.split)})
 
         nat_bin = native_build(src_path, tmp)
         nat_val, native_secs = native_time(nat_bin, reps)
@@ -179,16 +189,26 @@ def main():
         jvm_val = jvm_result(java, jvm_dir)
         if nat_val != jvm_val:
             raise SystemExit("%s: JVM result %d != native %d" % (name, jvm_val, nat_val))
+        if split_dir:
+            split_val = jvm_result(java, split_dir)
+            if split_val != nat_val:
+                raise SystemExit("%s: split JVM result %d != native %d"
+                                 % (name, split_val, nat_val))
 
         timings = {}
+        split_timings = {}
         for mode, flags in modes:
             cf_nsop, cf_sink = time_class(java, jvm_dir, harness_dir, "CFProgram", method,
                                           arg, warm_ms, meas_ms, flags)
             jc_nsop, jc_sink = time_class(java, harness_dir, harness_dir, cls, method,
                                           arg, warm_ms, meas_ms, flags)
             timings[mode] = (cf_nsop, jc_nsop)
+            if split_dir:
+                sp_nsop, _ = time_class(java, split_dir, harness_dir, "CFProgram", method,
+                                        arg, warm_ms, meas_ms, flags)
+                split_timings[mode] = sp_nsop
 
-        rows.append((name, nat_val, native_secs * 1e3, clang_ms, timings))
+        rows.append((name, nat_val, native_secs * 1e3, clang_ms, timings, split_timings))
 
     print()
     print("JVM target benchmark — CFabric stack IR vs javac vs native JIT")
@@ -197,22 +217,38 @@ def main():
     hdr = "%-11s %14s %14s" % ("workload", "cfabric ms", "clang-O2 ms")
     for mode, _ in modes:
         hdr += " %14s %14s" % (mode + " cf", mode + " jc")
+    if args.split:
+        for mode, _ in modes:
+            hdr += " %14s" % (mode + " split")
     print(hdr)
-    for name, val, native_ms, clang_ms, timings in rows:
+    for name, val, native_ms, clang_ms, timings, split_timings in rows:
         line = "%-11s %14.3f %14s" % (name, native_ms,
                                       "%.3f" % clang_ms if clang_ms else "-")
         for mode, _ in modes:
             cf_nsop, jc_nsop = timings[mode]
             line += " %14.1f %14.1f" % (cf_nsop, jc_nsop)
+        for mode, _ in modes:
+            if split_timings:
+                line += " %14.1f" % split_timings[mode]
         print(line)
     print()
     print("cf/jc ratio (ns per call, lower is better for the CFabric class):")
-    for name, val, native_ms, clang_ms, timings in rows:
+    for name, val, native_ms, clang_ms, timings, split_timings in rows:
         line = "%-11s" % name
         for mode, _ in modes:
             cf_nsop, jc_nsop = timings[mode]
             line += "  %s=%.2fx" % (mode, cf_nsop / jc_nsop)
         print(line)
+    if args.split:
+        print()
+        print("split/monolithic ratio (cost of the state trampoline at %d bytes/part):"
+              % args.split)
+        for name, val, native_ms, clang_ms, timings, split_timings in rows:
+            line = "%-11s" % name
+            for mode, _ in modes:
+                cf_nsop, _ = timings[mode]
+                line += "  %s=%.2fx" % (mode, split_timings[mode] / cf_nsop)
+            print(line)
     print()
     print("results verified: JVM == native for all %d workloads" % len(rows))
     shutil.rmtree(tmp, ignore_errors=True)
