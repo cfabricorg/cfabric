@@ -487,6 +487,8 @@ returned `x[b]y` for `strings.find_between_pair_string('a[x[b]y]z', '[', ']')`.
 
 ## Casting a local array alias to an array pointer can emit invalid C
 
+**Upstream fix proposed in https://github.com/vlang/v/pull/34075**
+
 Reference V 0.5.3 (`3845720`) on macOS ARM64 accepts this cast in the checker.
 With `V_C_ERROR_BUG_REPORT_DISABLED=1 v -cc clang -gc none run main.v`, Clang
 rejects the generated cast from an array struct value to an array pointer.

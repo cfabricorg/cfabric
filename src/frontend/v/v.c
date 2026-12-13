@@ -543,6 +543,11 @@ static bool indirect_result(VType type) { return record_type(type) || result_typ
 static bool borrows_array(VType type) {
     return array_type(type) || (record_type(type) && record_of(type)->has_array);
 }
+static VType returned_array_target(VType type) {
+    VType target = array_pointer_target(result_type(type) ? result_payload_type(type) : type);
+    return target && !array_of(target).length ? target : VT_VOID;
+}
+
 static bool owns_array_result(VType type) {
     return borrows_array(result_type(type) ? result_payload_type(type) : type);
 }
@@ -2628,10 +2633,7 @@ static void init_array(VParser *p, VValue array, uint16_t data, VValue length) {
 
 static VValue snapshot_array(VParser *p, VValue array) {
     VValue copy = stack_value(p, array.type, reserve_stack(p, V_ARRAY_HEADER, 8));
-    init_array_capacity(p, copy, array_data(p, array), array_length(p, array), array_capacity(p, array),
-                        load_field(p, array, &array_offset_field), array_flags(p, array));
-    init_array_owner(p, copy, constant(p, VT_POINTER, 0));
-    share_array_backing(p, copy, array);
+    store_array_binding(p, copy, array, constant(p, VT_POINTER, 0));
     return copy;
 }
 
@@ -2640,6 +2642,14 @@ static void store_array_binding(VParser *p, VValue binding, VValue array, VValue
                         load_field(p, array, &array_offset_field), array_flags(p, array));
     init_array_owner(p, binding, owner);
     share_array_backing(p, binding, array);
+}
+
+static VValue new_array_binding(VParser *p, VValue array, VValue owner) {
+    VValue binding = allocate_linked(p, owner, constant(p, VT_USIZE, V_ARRAY_HEADER),
+                                     "cannot allocate V array header");
+    binding.type = array.type;
+    store_array_binding(p, binding, array, owner);
+    return binding;
 }
 
 static VValue borrow_array_view(VParser *p, VType type, VValue array) {
@@ -2840,26 +2850,26 @@ static VValue load_element(VParser *p, VValue list, VValue index) {
 
 static VValue copy_array_value(VParser *p, VValue value, VValue owner, bool retain_external);
 
-static VValue transfer_array(VParser *p, VValue source, VValue owner, bool retain_external) {
+static VValue transfer_array(VParser *p, VValue source, VValue owner, bool retain_external, bool binding) {
     VType element = array_of(source.type).element;
     VValue length = array_length(p, source), capacity = array_capacity(p, source);
     VValue flags = owned_array_flags(p, source);
     uint16_t result = typed_slot(p, source.type);
     uint32_t done = label(p);
-    write_slot(p, result, empty_array(p, source.type));
     if (retain_external) {
         uint32_t owned = label(p);
         branch(p, OP_BRZ, load_field(p, source, &array_external_data).wire, owned);
-        VValue view = allocate_linked(p, owner, constant(p, VT_USIZE, V_ARRAY_HEADER),
-                                      "cannot allocate V array view");
-        view.type = source.type;
-        store_array_binding(p, view, source, owner);
-        write_slot(p, result, view);
+        write_slot(p, result, new_array_binding(p, source, owner));
         jump(p, done);
         mark(p, owned);
     }
-    branch(p, OP_BRZ, op(p, OP_OR, capacity.wire, flags.wire), done);
+    /* Even an empty array needs a distinct header when returned by address. */
+    if (!binding) {
+        write_slot(p, result, empty_array(p, source.type));
+        branch(p, OP_BRZ, op(p, OP_OR, capacity.wire, flags.wire), done);
+    }
     VValue array = allocate_array(p, source.type, length, capacity, owner);
+    if (binding) store_field(p, array, &array_field_owner, owner);
     store_array_flags(p, array, flags);
     VValue data = record_at(p, array, VT_POINTER, V_ARRAY_HEADER);
     if (!borrows_array(element)) {
@@ -2897,7 +2907,7 @@ static VValue copy_array_value(VParser *p, VValue value, VValue owner, bool reta
     enter(p);
     VValue result;
     if (array_type(value.type)) {
-        result = transfer_array(p, value, owner, retain_external);
+        result = transfer_array(p, value, owner, retain_external, false);
     } else {
         const VRecord *record = record_of(value.type);
         result = new_record(p, value.type);
@@ -4463,6 +4473,11 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
             if (!args[i].writable && !(record_type(type) && value.reference_result))
                 cf_die(at, "V: mut argument must be a mutable variable or a struct reference returned by a call");
             args[i] = mutable_argument(args[i]);
+        } else if (function && array_type(type) &&
+                   underlying(type) == underlying(returned_array_target(function->result))) {
+            /* A value parameter can return its own header while sharing the caller's data. */
+            args[i] = new_array_binding(p, args[i], p->array_scope);
+            p->array_scope_used = true;
         }
     }
     if (variadic) {
@@ -8126,6 +8141,41 @@ static void emit_return(VParser *p, VValue value) {
     jump(p, p->exit_label);
 }
 
+static void retain_returned_array_reference(VParser *p, const VFunction *function) {
+    VType target = returned_array_target(function->result);
+    if (!target || g_cf.main_core_id < 0) return;
+    bool result = result_type(function->result);
+    VType type = result ? result_payload_type(function->result) : function->result;
+    uint32_t done = label(p);
+    VValue destination = {0}, array;
+    if (result) {
+        destination = read_slot(p, function->result, 0);
+        branch(p, OP_BRNZ, load_field(p, destination, &result_error_field).wire, done);
+        array = load_result_payload(p, destination);
+    } else {
+        array = read_slot(p, type, p->exit_slot);
+    }
+    branch(p, OP_BRZ, array.wire, done);
+    /* Forward references from the caller unchanged, even for an unbound value. */
+    for (uint8_t i = 0; i < function->param_count; i++) {
+        if (underlying(array_pointer_target(function->params[i])) != underlying(target)) continue;
+        VValue input = read_slot(p, type, i + result);
+        branch(p, OP_BRNZ, compare(p, CC_EQ, array, input).wire, done);
+    }
+    /* A mutable receiver already has a binding in the caller's scope. */
+    VValue owner = load_field(p, array, &array_field_owner);
+    uint32_t retain = label(p);
+    branch(p, OP_BRZ, owner.wire, retain);
+    branch(p, OP_BRNZ, compare(p, CC_NE, owner, p->array_scope).wire, done);
+    mark(p, retain);
+    array.type = target;
+    VValue retained = transfer_array(p, array, application_allocations(p, line(p)), true, true);
+    retained.type = type;
+    if (result) store_result_payload(p, destination, retained);
+    else write_slot(p, p->exit_slot, retained);
+    mark(p, done);
+}
+
 static VValue transfer_returned_array(VParser *p, VValue value) {
     if (!borrows_array(value.type)) return value;
     return transfer_array_value(p, value, read_slot(p, VT_POINTER, p->array_owner_slot));
@@ -10932,6 +10982,7 @@ static void lower_function(VParser *p, uint32_t id) {
     if (p->function_defer_base != WIRE_NONE) lower_function_defer_exit(p);
     if (p->exit_label != UINT32_MAX) {
         mark(p, p->exit_label);
+        retain_returned_array_reference(p, &function);
         end_array_scope(p);
         uint16_t wire = p->exit_slot == WIRE_NONE ? WIRE_NONE : read_slot(p, p->exit_type, p->exit_slot).wire;
         emit(p, OP_RET, flags(p->exit_type), 0, wire, WIRE_NONE, WIRE_NONE, 0);
