@@ -100,12 +100,14 @@ After `push {r4, lr}` and `mov r4, sp`:
   callee-saved registers `r5`-`r8`, `r10` and `r11` (`r9` is the platform
   register and stays reserved), with `r4` as the frame pointer. The registers
   used are pushed above `r4` in the prologue and popped in the epilogue.
-  `CF_NO_REGALLOC=1` restores spill-all. The Thumb (`--density`) emitter is
-  still spill-all and keeps its frame slots.
+  `CF_NO_REGALLOC=1` restores spill-all. The Thumb (`--density`) emitter runs
+  the same pass into `r5`-`r7` (16-bit `PUSH`/`POP` cannot reach `r8`-`r11`).
 - **VFP allocation:** single-precision Flip-Flops take `s16`-`s31` and doubles
   take the even pairs (`d8`-`d15`), tracked as a pair so a float cannot land in
   a double's odd half. The prologue `vpush`es the used range and the epilogue
-  `vpop`s it. FP wires still spill.
+  `vpop`s it. FP wires are coloured from whatever VFP register the Flip-Flops
+  left free (all of `s16`-`s31` are callee-saved, so call-crossing wires are
+  safe).
 
 ## Testing
 
@@ -134,7 +136,9 @@ addresses are tagged with bit 0 for `bx`/`blx`. The ELF entry point is
 `0x40010001` and the startup stub is emitted in Thumb as well.
 
 Scope of the first T32 emitter: the integer subset including 64-bit integers,
-switch tables, bulk copies, `alloca` and the bit intrinsics. Floating point is
+switch tables, bulk copies, `alloca` and the bit intrinsics. Flip-Flops and
+wires are register-allocated into `r5`-`r7` (the prologue pads its `PUSH` mask
+and the incoming stack arguments move up accordingly). Floating point is
 rejected in Thumb mode for now. Encodings live in
 `src/arch/arm32_thumb_enc.[ch]` and are diff-tested against clang's Thumb
 assembler (`tests/test_arm32_thumb_enc.py`, 82/82); the emitter itself is

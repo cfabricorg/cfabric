@@ -17,8 +17,10 @@ intervals overlap (`CF_NO_REGALLOC=1` restores spill-all). `r31` is the frame
 pointer and slots hang below the linkage/register-save area at 8-byte
 spacing; the used callee-saved registers are saved above them. Floating-point
 Flip-Flops are coloured into the callee-saved `f14`-`f31` (single FPRs, so a
-double needs no pair); FP wires still spill because the emitter uses their
-frame slot as multi-word scratch. Local memory (64-bit objects, VLAs) sits
+double needs no pair) and so are FP wires, except values whose frame slot the
+emitter uses as multi-word scratch (`CONST`, `FFLOOR`, conversions and FP
+memory stores). Spilled integer constants are rematerialised at each use
+instead of round-tripping through a slot. Local memory (64-bit objects, VLAs) sits
 below the slots. `r1` is the stack pointer with
 the standard back chain at `0(r1)`.
 

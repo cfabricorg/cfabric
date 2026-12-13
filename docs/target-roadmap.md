@@ -35,7 +35,8 @@ real mode) and non-ISA outputs (Verilog HLS, PTX/HIP/MSL).
 
 Done: A32 integer subset incl. 64-bit integers, switch tables, bulk copies,
 alloca, bit intrinsics, VFP f32/f64; ELF32 object output + ARM linker target;
-Thumb-2 (`--density`) emitter for the integer subset.
+Thumb-2 (`--density`) emitter for the integer subset; linear-scan register
+allocation for A32 (integer + VFP) and Thumb (r5-r7).
 
 Remaining:
 - [ ] Thumb density tuning: positive-offset slot addressing to unlock 16-bit
@@ -47,7 +48,6 @@ Remaining:
 - [ ] In-process A32 JIT - requires porting CFabric itself to a 32-bit ARM host
       first (`HOST_ARCH` currently accepts only ARM64/x64/RV64).
 - [ ] Run the ARM32 backend across the wider `tests/programs/` suite.
-- [ ] Register allocation for the Thumb (`--density`) emitter (A32 is done).
 
 ## RV32 backlog
 
@@ -55,15 +55,15 @@ Done: integer emitter (64-bit integers via the frontend's limb lowering),
 linear-scan register allocation into `s1`/`s2`-`s11` (`CF_NO_REGALLOC=1`
 restores spill-all), f32/f64 with the F/D extensions, ILP32D argument staging
 including FP stack arguments, dense switch tables, bulk copies, alloca, bit
-intrinsics, RVC (`--density`), ELF32 object output (`-c`), and the bare-metal
-ELF32 image for `qemu-system-riscv32 -M virt`.
+intrinsics, RVC (`--density`), ELF32 object output (`-c`), constant
+rematerialisation of spilled wires, and the bare-metal ELF32 image for
+`qemu-system-riscv32 -M virt`.
 
 Remaining:
 - [ ] In-tree linker target applier (external `riscv64-elf-ld` works today).
 - [ ] Atomics (A extension), inline asm, TLS.
 - [ ] Variadic floating-point arguments (the frontend gates `va_list` to the hosted 64-bit targets).
 - [ ] Single-hart only: no `cf_run_parallel` dispatcher in the boot stub.
-- [ ] Register allocation for floating-point values (they still spill).
 
 ## PPC32 backlog
 
@@ -71,8 +71,9 @@ Done: integer emitter (64-bit integers, kept consistent with the target word
 order), linear-scan register allocation into `r14`-`r30` (`CF_NO_REGALLOC=1`
 restores spill-all), classic-FPU f32/f64 with `f1`-`f8` arguments and FP
 stack arguments, CR-based comparisons, alloca, switch tables, bulk copies,
-bit intrinsics, 32-bit atomics (`lwarx`/`stwcx.`), ELF32 object output
-(`-c`) and the bare-metal big-endian image for `qemu-system-ppc -M bamboo`.
+bit intrinsics, 32-bit atomics (`lwarx`/`stwcx.`), constant rematerialisation
+of spilled wires, ELF32 object output (`-c`) and the bare-metal big-endian
+image for `qemu-system-ppc -M bamboo`.
 
 Remaining:
 - [ ] In-tree linker target applier (external `ld.lld` works today).
@@ -80,7 +81,6 @@ Remaining:
 - [ ] AltiVec / SPE SIMD, inline asm, TLS.
 - [ ] Single-hart only: no `cf_run_parallel` dispatcher in the boot stub.
 - [ ] Run the backend across the wider `tests/programs/` suite.
-- [ ] Register allocation for floating-point values.
 
 ## MIPS32 backlog
 
@@ -100,8 +100,8 @@ Remaining:
       limit).
 - [ ] MDMX / MSA SIMD, inline asm, TLS.
 - [ ] Run the backend across the wider `tests/programs/` suite.
-- [ ] Register allocation for doubles and FP wires (f32 Flip-Flops are
-      coloured).
+- [ ] Register allocation for double-precision FP wires (Flip-Flops and f32
+      wires are coloured).
 
 ## OpenRISC backlog
 
@@ -122,8 +122,8 @@ Remaining:
       is the limit).
 - [ ] SIMD, inline asm, TLS.
 - [ ] Run the backend across the wider `tests/programs/` suite.
-- [ ] Register allocation for floating-point values (the FPU shares the GPR
-      file, so a double needs an even/odd pair).
+- [ ] Register allocation for double-precision FP wires (Flip-Flops and f32
+      wires are coloured; the FPU shares the GPR file).
 
 ## Current focus
 

@@ -125,7 +125,8 @@ can be linked on a machine with an OpenRISC binutils toolchain.
 - In-process execution: there is no OpenRISC JIT path; the target is
   bare-metal/cross only.
 - Filling delay slots instead of `l.nop`.
-- Register allocation for floating-point values (they still spill).
+- Register allocation for double-precision FP wires (Flip-Flops and f32
+  wires are coloured).
 
 See [`target-roadmap.md`](target-roadmap.md) for the wider QEMU-architecture
 plan.

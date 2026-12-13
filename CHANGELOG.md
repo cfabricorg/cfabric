@@ -22,6 +22,16 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **FP wires and double homes on the 32-bit targets**: doubles take even/odd
+  GPR pairs as Flip-Flops on MIPS32/OpenRISC; FP wires are coloured on ARM32
+  (VFP singles and doubles, a double reserving its odd partner) and
+  single-precision wires on MIPS32/OpenRISC (shared GPR file, across the
+  `mtc1`/`mfc1` boundary on MIPS).
+- **Thumb register allocation**: the `--density` emitter colours Flip-Flops
+  and wires into `r5`-`r7` (16-bit `PUSH`/`POP` cannot reach higher
+  registers) and saves exactly the registers it uses.
+- **Constant rematerialisation on PPC32/RV32**: a spilled integer constant is
+  rebuilt at each use instead of round-tripping through a frame slot.
 - **Floating-point register allocation (ARM32, MIPS32, OpenRISC)**: ARM32
   colours VFP Flip-Flops into `s16`-`s31` (doubles as even `d8`-`d15` pairs,
   saved with `vpush`/`vpop`); MIPS32 and OpenRISC colour single-precision
@@ -29,8 +39,8 @@ All notable changes to CFabric are recorded here. The format follows
 - **Floating-point register allocation (PPC32, RV32)**: PnR colours FP
   Flip-Flops into the callee-saved FPR file (`f14`-`f31` on PPC32,
   `fs0`/`fs1`/`fs2`-`fs11` on RV32) and the emitters save/restore those
-  registers. FP wires still spill; the pair-based targets (OpenRISC, MIPS32,
-  ARM32) keep spilling FP for now.
+  registers. FP wires are coloured too, except values whose frame slot the
+  emitter uses as multi-word scratch.
 - **RV32 register allocation**: PnR colours RV32 integer Flip-Flops and wires
   into `s1` and `s2`-`s11` and the emitter saves/restores them above the slots
   (the `s0` frame pointer and incoming-argument layout are unchanged).
