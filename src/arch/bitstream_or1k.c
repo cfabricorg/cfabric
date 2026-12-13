@@ -89,6 +89,9 @@ static uint32_t  s_core_start;
 static uint32_t  s_slot_base = 16;   /* linkage + saved callee-saved registers */
 static int       s_saved_count;
 static uint8_t   s_saved_regs[18];
+static bool     s_va_home;       /* a variadic core saved r3-r8 */
+static int32_t  s_va_base;       /* offset from fp to that saved block */
+static int32_t  s_va_shift;      /* how far the linkage saves moved down */
 
 static bool obj_mode(void) { return (g_cf.cli_flags & CLI_HOSTED_OBJ) != 0; }
 
@@ -422,10 +425,10 @@ static bool node_f32(const Node *n) { return (n->flags & FLAG_F32) != 0; }
 
 static void emit_epilogue(void) {
     for (int k = 0; k < s_saved_count; k++)
-        m_lwz(s_saved_regs[k], FP, -12 - 4 * k);
+        m_lwz(s_saved_regs[k], FP, -12 - 4 * k + s_va_shift);
     m_addi(SP, FP, 0);
-    m_lwz(LR, SP, -4);
-    m_lwz(FP, SP, -8);
+    m_lwz(LR, SP, -4 + s_va_shift);
+    m_lwz(FP, SP, -8 + s_va_shift);
     emit32(0x44000000u | (LR << 11)); /* l.jr r9 */
     m_nop();
 }
@@ -702,10 +705,14 @@ static void or1k_atomic(const IPCore *core, const Node *n) {
 
 /* ---- per-core emission --------------------------------------------------- */
 
+
 static void emit_core(IPCore *core) {
     core->jit_offset = s_off;
     s_core_start = s_off;
     s_argc = 0;
+    s_va_home = core->uses_va_start != 0;
+    s_va_base = 0;
+    s_va_shift = s_va_home ? -24 : 0;   /* the r3-r8 home */
     uint32_t core_fix_start = s_fix_cnt;
     memset(s_lbl, 0, sizeof(s_lbl));
 
@@ -729,7 +736,9 @@ static void emit_core(IPCore *core) {
     s_saved_count = 0;
     for (uint32_t r = 14; r < 32; r++)
         if (core->used_callee_mask & (1u << r)) s_saved_regs[s_saved_count++] = (uint8_t)r;
-    s_slot_base = 16u + (((uint32_t)s_saved_count * 4u + 7u) & ~7u);
+    s_slot_base = 16u + (s_va_home ? 24u : 0u) +
+                  (((uint32_t)s_saved_count * 4u + 7u) & ~7u);
+
 
     s_frame_bytes = ((s_slot_base + max_slots * 8u + local_mem) + 7u) & ~7u;
 
@@ -737,8 +746,8 @@ static void emit_core(IPCore *core) {
      * registers above it, $fp = caller $sp. */
     if (s_frame_bytes <= 32767u) {
         m_addi(SP, SP, -(int32_t)s_frame_bytes);
-        sw_off(SP, LR, (int32_t)s_frame_bytes - 4);
-        sw_off(SP, FP, (int32_t)s_frame_bytes - 8);
+        sw_off(SP, LR, (int32_t)s_frame_bytes - 4 + s_va_shift);
+        sw_off(SP, FP, (int32_t)s_frame_bytes - 8 + s_va_shift);
         m_addi(FP, SP, (int32_t)s_frame_bytes);
     } else {
         /* 16-bit displacement limit: r12/r13 are scratch and carry no
@@ -746,12 +755,16 @@ static void emit_core(IPCore *core) {
         li32(S8, s_frame_bytes);
         m_sub(SP, SP, S8);
         m_add(S9, SP, S8);              /* caller $sp */
-        sw_off(S9, LR, -4);
-        sw_off(S9, FP, -8);
+        sw_off(S9, LR, -4 + s_va_shift);
+        sw_off(S9, FP, -8 + s_va_shift);
         move_reg(FP, S9);
     }
     for (int k = 0; k < s_saved_count; k++)
-        m_sw(FP, s_saved_regs[k], -12 - 4 * k);
+        m_sw(FP, s_saved_regs[k], -12 - 4 * k + s_va_shift);
+    if (s_va_home) {
+        s_va_base = -24;
+        for (uint32_t r = 0; r < 6u; r++) sw_off(FP, A0 + r, -24 + (int32_t)(4u * r));
+    }
 
     {
         uint32_t reg = 0, stack_off = 0;
@@ -1357,6 +1370,12 @@ static void emit_core(IPCore *core) {
             break;
         case OP_STACK_ADDR:
             add_imm32(S0, FP, (int32_t)n->imm - (int32_t)s_frame_bytes);
+            store_wire(core, i, S0);
+            break;
+        case OP_VA_BASE:
+            if (n->aux != VA_STACK)
+                cf_die(0, "OpenRISC: only the stack va_list area is supported");
+            add_imm32(S0, FP, s_va_base + (int32_t)n->imm);
             store_wire(core, i, S0);
             break;
         case OP_ALLOCA:
