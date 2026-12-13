@@ -292,14 +292,24 @@ static void fp_st(uint16_t slot, uint32_t r, bool f32) {
 /* A single-precision FP wire can live in a shared GPR home.  Doubles always
  * spill (their pair home is only used for Flip-Flops), so they keep using the
  * frame slot. */
+static void pair_to_wire(const IPCore *core, uint16_t id, uint8_t r);
+static void wire_to_pair(const IPCore *core, uint8_t r, uint16_t id);
 static void fp_ld_wire(const IPCore *core, uint32_t r, uint16_t id, bool f32) {
     const Node *w = &g_cf.nodes[id];
-    if (f32 && reg_home(w->reg)) { if (w->reg != r) move_reg(r, w->reg); return; }
+    if (reg_home(w->reg)) {
+        if (f32) { if (w->reg != r) move_reg(r, w->reg); }
+        else     wire_to_pair(core, (uint8_t)r, id);   /* a double is a pair */
+        return;
+    }
     fp_ld(r, expr_slot(core, id), f32);
 }
 static void fp_st_wire(const IPCore *core, uint16_t id, uint32_t r, bool f32) {
     const Node *w = &g_cf.nodes[id];
-    if (f32 && reg_home(w->reg)) { if (w->reg != r) move_reg(w->reg, r); return; }
+    if (reg_home(w->reg)) {
+        if (f32) { if (w->reg != r) move_reg(w->reg, r); }
+        else     pair_to_wire(core, id, (uint8_t)r);
+        return;
+    }
     fp_st(expr_slot(core, id), r, f32);
 }
 
