@@ -290,6 +290,18 @@ static void pnr_mark_remat(uint32_t i) {
     }
 }
 
+/* Is `reg` preserved across a call on this target?  used_callee_fp_mask only
+ * records which FP registers have a home: on x86-64 SysV none of them is
+ * callee-saved (only xmm6-15 on Win64). */
+static bool pnr_reg_callee_saved(const IPCore *core, int target_arch, uint8_t reg) {
+    if (REG_IS_FP(reg)) {
+        if (target_arch == ARCH_X64)
+            return cf_target_windows() && REG_FP_NUM(reg) >= 6u;
+        return (core->used_callee_fp_mask & (1u << REG_FP_NUM(reg))) != 0;
+    }
+    return reg < 32u && (core->used_callee_mask & (1u << reg)) != 0;
+}
+
 static bool pnr_reg_free_for_slot(const IPCore *core, uint8_t reg,
                                   uint32_t s_first, uint32_t s_last,
                                   const uint32_t *slot_first, const uint32_t *slot_last,
@@ -1581,6 +1593,9 @@ static void pnr_one_core(IPCore *core, int target_arch) {
                         break;
                     }
                 }
+                if (!clobbered && s_call_pref[end_use] > s_call_pref[i] &&
+                    !pnr_reg_callee_saved(core, target_arch, preg))
+                    clobbered = true;
                 if (!clobbered) {
                     n->reg = preg;
                     n->flags |= FLAG_PINNED;
@@ -1614,12 +1629,9 @@ static void pnr_one_core(IPCore *core, int target_arch) {
                 if (preg != REG_SPILLED && preg != REG_NONE) {
                     bool safe = live_until[preg] <= i;
                     /* Never coalesce across a call into a caller-saved register! */
-                    if (s_call_pref[coal_end] > s_call_pref[i]) {
-                        bool is_callee_saved =
-                            (!REG_IS_FP(preg) && (core->used_callee_mask & (1u << preg))) ||
-                            (REG_IS_FP(preg) && (core->used_callee_fp_mask & (1u << REG_FP_NUM(preg))));
-                        if (!is_callee_saved) safe = false;
-                    }
+                    if (s_call_pref[coal_end] > s_call_pref[i] &&
+                        !pnr_reg_callee_saved(core, target_arch, preg))
+                        safe = false;
                     /* Between i+1..coal_end: allow only the single FFLOP_WR at coal_wr_idx,
                      * and no other read/write of coal_slot or control flow before coal_end. */
                     for (uint32_t k = i + 1; safe && k <= coal_end; k++) {
@@ -1835,6 +1847,11 @@ static void pnr_one_core(IPCore *core, int target_arch) {
                         if (active_int_comb[r] == preg) { pool = r; break; }
                 }
                 if (pool >= 0 && (is_fp ? fp_free_at[pool] : int_free_at[pool]) <= (int32_t)i) {
+                    /* The tied register carries the destination past any call
+                     * in the interval: only a callee-saved one survives. */
+                    if (s_call_pref[end_use] > s_call_pref[i] &&
+                        !pnr_reg_callee_saved(core, target_arch, preg))
+                        continue;
                     if (i >= main_end) {
                         uint32_t orig = s_cold_origin[i];
                         bool clash = false;
