@@ -625,7 +625,8 @@ static void or1k_atomic(const IPCore *core, const Node *n) {
         m_andi(S6, S0, 3);
         m_slli(S6, S6, 3);
         if (!le) { li32(S7, (uint32_t)((4u - width) * 8u)); m_sub(S6, S7, S6); }
-        m_andi(S0, S0, -4);
+        li32(S7, -4);              /* l.andi would zero-extend 0xfffc */
+        m_and(S0, S0, S7);
     } else {
         li32(S6, 0);
     }
@@ -1225,6 +1226,19 @@ static void emit_core(IPCore *core) {
         case OP_UTOF: {
             bool f32 = node_f32(n);
             load_wire(core, FA, n->in0);
+            if (!f32) {
+                /* lf.itof.d converts the 64-bit integer pair (rA:rA+1), high
+                 * word first (rB is not an operand).  So put the 32-bit int in
+                 * the low word: zero-extended for unsigned, sign-extended for
+                 * signed.  The pair already spans the full range, so no 2^31
+                 * adjustment is needed. */
+                if (n->op == OP_UTOF) m_addi(S8, ZERO, 0);
+                else                  m_srai(S8, FA, 31);
+                move_reg(S9, FA);
+                fp_cvt_d(FC, S8, 0x14);
+                fp_st_wire(core, i, FC, false);
+                break;
+            }
             uint32_t neg = 0, done = 0;
             if (n->op == OP_UTOF) {
                 emit32(enc_cmp(11 /* sfges */, FA, ZERO));
