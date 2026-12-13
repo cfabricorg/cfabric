@@ -31,7 +31,7 @@ SRCDIR = os.path.join(ROOT, "tests", "jvm")
 # A core with a computed goto or an address-taken-local frame cannot be split
 # (the label set / frame base does not travel through the state arrays), so the
 # force-split pass leaves it monolithic.
-NO_SPLIT = {"computed_goto.c", "alloca.c"}
+NO_SPLIT = {"computed_goto.c", "alloca.c", "qsort.c"}
 
 
 def find_jdk():

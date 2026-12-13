@@ -253,6 +253,17 @@ All notable changes to CFabric are recorded here. The format follows
   `clang -O2`, taking the corpus to 47/49. Two Java/C formatter differences
   are documented: `%g` keeps trailing zeros, and an integer precision such as
   `%.3d` is stripped because Java's formatter rejects it.
+
+- **SROA: do not partially promote an escaping stack frame.** A frame is one
+  object, so a pointer into any part of it can reach every slice. The pass used
+  to treat each `STACK_ADDR` offset as a separate object and rejected only
+  slices overlapping a tainted base's extent; on targets without bulk-memory
+  copies (the JVM) the unrolled struct-array initializer built later elements
+  from separate bases, those elements were promoted, and the shadow-heap
+  stores vanished, so reading the array through a pointer saw zeros. Any
+  tainted stack base now disables promotion for the whole core. A
+  brace-initialised local struct array in `tests/jvm/qsort.c` is the
+  regression.
 - **JVM target code shaping**: single-use expression trees in the same basic
   block are fused into their user instead of being stored to a local and
   reloaded, only materialized values get a local, and those slots are recycled

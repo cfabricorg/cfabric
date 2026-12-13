@@ -1133,6 +1133,18 @@ static bool pass_sroa(IPCore *core) {
 
     if (n_slices == 0) { SROA_LOG("no slices (bases=%d)\n", n_bases); return false; }
 
+    /* A frame is one object: a pointer into any part of it can reach every
+     * slice, so promoting slices while another part escapes is unsound.  The
+     * old per-extent check missed this when the escaping base covered only the
+     * first member of the object (the unrolled object copy on targets without
+     * bulk memory built the other members from separate STACK_ADDR bases). */
+    for (int b = 0; b < n_bases; b++) {
+        if (base_tainted[b]) {
+            SROA_LOG("skip: a stack base escapes\n");
+            return false;
+        }
+    }
+
     /* Reject any overlapping slices or slices owned by a tainted base. */
     for (int a = 0; a < n_slices; a++) {
         for (int b = 0; b < n_bases; b++) {

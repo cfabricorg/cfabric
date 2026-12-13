@@ -34,6 +34,12 @@ long run(void) {
     qsort(g_words, 6, sizeof(char *), cmp_str);
     for (int i = 0; i < 6; i++) acc = acc * 31 + (long)g_words[i][0] + (long)strlen(g_words[i]);
 
+    /* A brace-initialised local struct array: its element stores must reach the
+     * shadow heap even though SROA sees the field reads. */
+    Pair local[4] = { {7, 0}, {-4, 1}, {7, 2}, {0, 3} };
+    qsort(local, 4, sizeof(Pair), cmp_pair);
+    for (int i = 0; i < 4; i++) acc = acc * 31 + local[i].key * 10 + local[i].tag;
+
     for (int i = 0; i < 5; i++) { g_pairs[i].key = (5 - i) * 3 - 4; g_pairs[i].tag = i; }
     qsort(g_pairs, 5, sizeof(Pair), cmp_pair);
     for (int i = 0; i < 5; i++) acc = acc * 31 + g_pairs[i].key * 10 + g_pairs[i].tag;
