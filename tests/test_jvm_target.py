@@ -31,7 +31,7 @@ SRCDIR = os.path.join(ROOT, "tests", "jvm")
 # A core with a computed goto or an address-taken-local frame cannot be split
 # (the label set / frame base does not travel through the state arrays), so the
 # force-split pass leaves it monolithic.
-NO_SPLIT = {"computed_goto.c", "alloca.c", "qsort.c"}
+NO_SPLIT = {"alloca.c", "qsort.c"}
 
 
 def find_jdk():
@@ -221,6 +221,43 @@ def main():
             failures += 1
         else:
             print("ok   %-24s result=%d (framed split)" % ("generated framed >64KiB", value))
+
+        # A computed goto whose function is well over the 64 KiB limit: the
+        # splitter has to carry the label set through the part dispatcher.
+        bigg = os.path.join(td, "biggoto.c")
+        with open(bigg, "w") as fh:
+            fh.write("long biggoto(long x) {\n    long a = x;\n    void *tab[64];\n")
+            for i in range(64):
+                fh.write("    tab[%d] = &&L%d;\n" % (i, i))
+            fh.write("    goto *tab[a & 63];\n")
+            for i in range(64):
+                fh.write("L%d:\n" % i)
+                for j in range(70):
+                    fh.write("    a = (a * 3 + %d) ^ (a >> 5);\n" % ((i + j) % 97 + 1))
+                    if j % 9 == 0:
+                        fh.write("    if (a & 1) a += %d; else a -= %d;\n"
+                                 % ((i + j) % 11 + 1, (i + j) % 7 + 1))
+            fh.write("    return a;\n}\n"
+                     "long run(void) { return biggoto(1234567) & 0x7FFFFFFF; }\n"
+                     "#ifdef CF_NATIVE_MAIN\n"
+                     "#include <stdio.h>\n"
+                     "int main(void) { printf(\"%lld\\n\", (long long)run()); return 0; }\n"
+                     "#else\n"
+                     "int main(void) { return (int)run(); }\n"
+                     "#endif\n")
+        try:
+            bgdir = os.path.join(td, "biggoto")
+            native = native_value(bigg, bgdir)
+            value, methods = emit_and_run(bigg, bgdir, {"CF_JVM_FORCE_SPLIT": ""})
+            if value != native:
+                raise RuntimeError("mismatch: jvm=%d native=%d" % (value, native))
+            if "_p1" not in methods:
+                raise RuntimeError("no split parts in a >64 KiB computed-goto method")
+        except RuntimeError as exc:
+            print("FAIL %-24s %s" % ("generated >64KiB goto", exc))
+            failures += 1
+        else:
+            print("ok   %-24s result=%d (automatic split)" % ("generated >64KiB goto", value))
 
         # Diagnostics: a program with an external call the shim does not cover
         # must fail cleanly.

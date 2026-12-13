@@ -1634,8 +1634,11 @@ static void emit_one(Emit *e, const StProgram *p, uint32_t i, const Split *sp) {
     case ST_JMP_IND: {
         /* Dispatch over the labels whose address is taken; the value is the
          * dense label id plus one.  The trap is unreachable in valid C but
-         * throws immediately instead of falling into unrelated code. */
-        if (sp) { e_fail(e, "computed goto inside a split part"); break; }
+         * throws immediately instead of falling into unrelated code.
+         *
+         * In a split part every label starts a part, so each case stores the
+         * live locals and returns the target part's index; the dispatcher
+         * resumes there.  In a monolithic method the case jumps directly. */
         if (p->addr_max == 0) { e_fail(e, "computed goto without a label address"); break; }
         if (p->frame_at[i] == ST_NO_FRAME) { e_fail(e, "no stack map frame for a computed goto"); break; }
         const uint8_t *ft = p->frames[p->frame_at[i]].types;
@@ -1656,21 +1659,34 @@ static void emit_one(Emit *e, const StProgram *p, uint32_t i, const Split *sp) {
         }
         uint32_t trap = (uint32_t)e->code.len;
         patch_u4(&e->code, def_pos, trap - base);
+        for (uint32_t k = 0; k < high; k++)
+            if (!p->label_addr[k] || !sp) patch_u4(&e->code, slots[k], trap - base);
+        /* The trap follows the table, so it comes before any case body. */
+        e_frame_push(e, trap, ft, p->max_locals, sp ? SPLIT_LOCAL_BASE : 0,
+                     sp ? 0 : e->frame_nparams);
+        c1(e, J_OP_ACONST_NULL);
+        c1(e, J_OP_ATHROW);
         for (uint32_t k = 0; k < high && e->ok; k++) {
-            if (p->label_addr[k]) {
+            if (!p->label_addr[k]) continue;
+            if (!sp) {
                 if (e->nfix >= E_FIX_MAX) { e_fail(e, "too many branch fixups in one method"); break; }
                 e->fix[e->nfix].pos = slots[k];
                 e->fix[e->nfix].label = k;
                 e->fix[e->nfix].base = base;
                 e->nfix++;
-            } else {
-                patch_u4(&e->code, slots[k], trap - base);
+                continue;
             }
+            /* Split: this case is a real branch target with its own frame. */
+            uint32_t at = (uint32_t)e->code.len;
+            e_frame_push(e, at, ft, p->max_locals, SPLIT_LOCAL_BASE, 0);
+            patch_u4(&e->code, slots[k], at - base);
+            uint32_t tins = sp->label_ins[k];
+            if (tins == 0xFFFFFFFFu) { e_fail(e, "computed goto to unknown label %u", k); break; }
+            e_part_save(e, ft, p->max_locals);
+            c_iconst(e, (int32_t)sp->ins_part[tins]);
+            c1(e, J_OP_IRETURN);
         }
         free(slots);
-        e_frame_push(e, trap, ft, p->max_locals, 0, e->frame_nparams);
-        c1(e, J_OP_ACONST_NULL);
-        c1(e, J_OP_ATHROW);
         break;
     }
     case ST_RET:
@@ -1789,7 +1805,10 @@ static bool build_parts(Emit *e, const StProgram *p, const uint32_t *off,
     parts[nparts++] = 0;
     uint32_t cur = 0;
     for (uint32_t i = 1; i <= p->count; i++) {
-        bool boundary = (i == p->count) || (p->ins[i].op == ST_LABEL);
+        /* A computed goto ends its part: its tableswitch traps and returns,
+         * so the instructions after it cannot be reached by falling through. */
+        bool boundary = (i == p->count) || (p->ins[i].op == ST_LABEL) ||
+                        (i > 0 && p->ins[i - 1].op == ST_JMP_IND);
         if (!boundary) continue;
 
         /* Split the range [cur, i) if it does not fit, cutting only at
@@ -1805,10 +1824,16 @@ static bool build_parts(Emit *e, const StProgram *p, const uint32_t *off,
             }
             if (!best) best = first;
             if (!best) {
-                e_fail(e, "cannot split a %u-byte basic block below the 64 KiB limit",
-                       off[i] - off[s]);
-                free(parts);
-                return false;
+                /* No stack-empty cut point inside the block.  The budget is a
+                 * soft target (small values exercise the splitter); only a
+                 * block that cannot fit a JVM method is an error. */
+                if (off[i] - off[s] > 65535) {
+                    e_fail(e, "cannot split a %u-byte basic block below the 64 KiB limit",
+                           off[i] - off[s]);
+                    free(parts);
+                    return false;
+                }
+                break;
             }
             if (nparts == cap) {
                 cap *= 2;
@@ -1946,7 +1971,8 @@ static bool emit_split(Emit *e, const StProgram *p, const IPCore *core,
          * part (two adjacent labels) forwards its entry state. */
         if (e->ok && end < p->count) {
             uint8_t lastop = (end > start) ? p->ins[end - 1].op : ST_LABEL;
-            if (lastop != ST_JMP && lastop != ST_RET && lastop != ST_RET_VOID) {
+            if (lastop != ST_JMP && lastop != ST_RET && lastop != ST_RET_VOID &&
+                lastop != ST_JMP_IND) {
                 const uint8_t *out = entry;
                 if (end > start) {
                     if (p->ins[end - 1].op == ST_LABEL)
@@ -2075,13 +2101,11 @@ static bool emit_core(Emit *e, const IPCore *core, uint16_t name_idx, uint16_t d
     /* Leave headroom for a part's prologue/epilogue and its frames: the
      * 65535-byte limit is on code_length, not on the attribute. */
     uint32_t budget = 56000;
-    if (core->label_addresses) budget = 65535; /* the label set cannot cross parts */
     const char *force = getenv("CF_JVM_FORCE_SPLIT");
     if (force && *force) {
         long v = strtol(force, NULL, 10);
         if (v >= 64 && v < 60000) budget = (uint32_t)v;
         else budget = 4000;      /* sensible default for a malformed value */
-        if (core->label_addresses) budget = 65535;
     }
 
     uint32_t max_stack = 2u * (uint32_t)p->max_stack + p->fuse_stack + 2u +
