@@ -134,8 +134,8 @@ Remaining:
 - [ ] SIMD, inline asm, TLS.
 - [x] Software `sqrt`, `floor`, `fabs`.
 - [x] Variadic definitions and `va_list` (r3-r8 home below the linkage saves).
-- [ ] Run the backend across the wider `tests/programs/` suite (run
-      coverage 49/50: `46_u64_fp_conversions` has one f32 rounding case).
+- [x] Run the backend across the wider `tests/programs/` suite: 50/50
+      compile, run under QEMU and match the host reference.
 - [ ] Register allocation for double-precision FP wires (Flip-Flops and f32
       wires are coloured; the FPU shares the GPR file).
 
