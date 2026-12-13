@@ -45,6 +45,31 @@ and joined with `+`. Concatenation supports strings, integers and booleans.
 Strings use NUL-terminated bytes. Embedded NULs, full Java UTF-16 behavior
 and the standard String methods are outside this subset.
 
+## Exceptions
+
+Run `cfabric examples/micro/Classes.java`. In [the example](../examples/micro/Classes.java)
+a `StepCounter` overrides `advance()` and inherits a method that rejects a
+negative increment. The handler reads the message and execution continues.
+
+```text
+Count = 16
+Doubled = 32
+Rejected: negative increment
+Still 16
+```
+
+Explicit `throw new Type(message)` propagates through method calls to the
+first matching `catch`. Nested handlers, rethrowing a caught exception and
+`getMessage()` work. An uncaught exception reports its message on stderr
+and returns status 1.
+
+Supported types are `Throwable`, `Exception`, `RuntimeException`,
+`IllegalArgumentException`, `IllegalStateException`, `ArithmeticException`,
+`NullPointerException`, `IndexOutOfBoundsException` and
+`UnsupportedOperationException`. There is no automatic conversion of native
+faults to exceptions. Custom exception classes, checked-exception analysis,
+`finally`, multi-catch with `|` and stack traces are unsupported.
+
 ## Remaining gaps
 
 - One source file per program. Packages, general imports, class files as input,
@@ -57,3 +82,5 @@ and the standard String methods are outside this subset.
   definite assignment checks are partial. Numeric operations and
   floating-point formatting follow the underlying C implementation.
 - No garbage collector, reflection, concurrency or JVM runtime checks.
+  Use the hosted native targets for the object and exception
+  examples. The simple numeric subset also supports Verilog generation.

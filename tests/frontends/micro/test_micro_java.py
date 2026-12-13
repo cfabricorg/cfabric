@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""Exercise the Java source frontend."""
+"""Exercise the Java source frontend with the JIT, native binaries and an optional JDK."""
+import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
 CF = ROOT / "cfabric"
+EXAMPLES = ROOT / "examples" / "micro"
 
 
 def run(*cmd, success=True):
@@ -21,9 +25,40 @@ def check(expected, *cmd):
         raise AssertionError(f"{cmd}: expected {expected!r}, got {actual!r}")
 
 
+def find_java():
+    candidates = []
+    if os.getenv("JAVA_HOME"):
+        candidates.append(Path(os.environ["JAVA_HOME"]) / "bin" / "java")
+    candidates.extend([Path("/opt/homebrew/opt/openjdk/bin/java"),
+                       Path("/usr/local/opt/openjdk/bin/java")])
+    if shutil.which("java"):
+        candidates.append(Path(shutil.which("java")))
+    for java in candidates:
+        if not java.is_file():
+            continue
+        version = subprocess.run([java, "-version"], capture_output=True, text=True)
+        match = re.search(r'version "(\d+)', version.stderr)
+        if match and int(match[1]) >= 11:
+            return java
+    return None
+
+
 def main():
+    java = find_java()
+    if not java:
+        print("SKIP JDK comparison (requires Java 11+)")
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
+        exe = tmp / "program"
+
+        def verify(path, expected):
+            check(expected, CF, path)
+            run(CF, "-o", exe, path)
+            check(expected, exe)
+            if java:
+                check(expected, java, path)
+            print(f"PASS {path.name} (JIT, native" + (", JDK)" if java else ")"))
+
         check("42\n", CF, "--lang=java", "-e", """
             class A { static int f(int n) { return n + 1; } }
             class Main { public static void main(String[] args) {
@@ -68,6 +103,58 @@ def main():
                 System.out.println(s + ", ok=" + true);
             } }
         """)
+        verify(EXAMPLES / "Classes.java", "Count = 16\nDoubled = 32\nRejected: negative increment\nStill 16\n")
+        more = tmp / "More.java"
+        more.write_text('''
+public class More {
+    static final int LIMIT = Later.VALUE + 1;
+    public static void main(String[] args) {
+        Parent a = new Child();
+        Parent b = new Parent();
+        a.add(LIMIT);
+        System.out.println(a.label() + a.n);
+        System.out.println(b.label() + b.n);
+        System.out.println(b.n < a.n);
+        try {
+            System.out.println(Later.checked(3));
+            System.out.println(Later.checked(0));
+        } catch (IllegalStateException wrong) {
+            System.out.println("wrong handler");
+        } catch (Exception ex) {
+            System.out.println(ex.getMessage());
+        }
+        try {
+            System.out.println("normal");
+        } catch (RuntimeException wrong) {
+            System.out.println("wrong handler");
+        }
+    }
+}
+class Later {
+    static final int VALUE = 4;
+    static int checked(int n) {
+        try {
+            return 10 + validate(n);
+        } catch (IllegalArgumentException ex) {
+            throw ex;
+        }
+    }
+    static int validate(int n) {
+        if (n == 0) throw new IllegalArgumentException("zero");
+        return n;
+    }
+}
+class Parent {
+    int n = 2;
+    void add(int amount) { this.n += amount; }
+    String label() { return "p"; }
+}
+class Child extends Parent {
+    @Override String label() { return super.label() + "c"; }
+}
+''')
+        verify(more, "pc7\np2\ntrue\n13\nzero\nnormal\n")
+
         def program(body):
             return "class Main { public static void main(String[] args) {" + body + "} }"
 
@@ -83,6 +170,7 @@ def main():
             ("class A { final int f(){return 1;} } class B extends A { int f(){return 2;} }", "final"),
             ("class A { static void f() {} static void f(int n) {} }", "overloaded"),
             (program("int[] a = {1, 2};"), "arrays"),
+            (program('throw new RuntimeException("uncaught");'), "Uncaught exception: uncaught"),
         ]
         for source, expected in errors:
             result = run(CF, "--lang=java", "-e", source, success=False)
