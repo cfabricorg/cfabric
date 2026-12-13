@@ -97,6 +97,7 @@ typedef struct {
     uint32_t      tail_label;     /* entry point after the parameter prologue */
     uint32_t      node_index;
     uint32_t      fused;
+    uint32_t      sn_depth;       /* >0 while formatting a snprintf call */
     char         *err;
     size_t        errlen;
     bool          failed;
@@ -1313,6 +1314,22 @@ static void st_assign_locals(Lower *L) {
      * caller may be non-variadic while its callee is not. */
     if (has_va_call || L->core->is_variadic) s_uses_frame = true;
 
+    /* snprintf keeps its buffer and size in two cells while the format
+     * arguments (which can contain control flow) are evaluated. */
+    bool has_snprintf = false;
+    for (uint32_t i = L->start_node; i < L->end_node; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if (n->op != OP_EXTERN_CALL || n->imm < 0 ||
+            (uint32_t)n->imm >= g_cf.extern_count)
+            continue;
+        const char *nm = g_cf.externs[n->imm].name;
+        if (!strcmp(nm, "snprintf") || !strcmp(nm, "sprintf")) { has_snprintf = true; break; }
+    }
+    if (has_snprintf) {
+        L->p->sn_tmp = (int32_t)max_locals;
+        max_locals += 4;
+    }
+
     if (max_locals > ST_MAX_LOCALS) {
         snprintf(L->err, L->errlen,
                  "core '%s': %u JVM locals (limit %u)",
@@ -1407,16 +1424,18 @@ static void st_emit_printf_arg(Lower *L, uint32_t wire, char conv, uint32_t bits
     }
 }
 
-static void st_printf(Lower *L, uint32_t nargs) {
+/* Format `nargs` call arguments from index `first` into the current sink.
+ * `fmt_idx` is the wire holding the format literal. */
+static void st_printf(Lower *L, uint32_t nargs, uint32_t fmt_idx, uint32_t first) {
     uint32_t foff = 0;
-    if (!nargs || !st_const_string(L->arg_wire[0], &foff)) {
-        st_libc_fail(L, "printf format must be a string literal (use puts for dynamic text)");
+    if (fmt_idx >= nargs || !st_const_string(L->arg_wire[fmt_idx], &foff)) {
+        st_libc_fail(L, "printf/snprintf format must be a string literal");
         return;
     }
     const char *pool = g_cf.str_pool;
     const char *p = pool + foff;
     const char *seg = p;
-    uint32_t arg = 1;
+    uint32_t arg = first;
 
     while (*p && !L->failed) {
         if (*p != '%') { p++; continue; }
@@ -1549,7 +1568,7 @@ static int st_extern_call(Lower *L, const Node *n) {
     uint32_t nargs = n->aux;
 
     if (!strcmp(name, "printf")) {
-        st_printf(L, nargs);
+        st_printf(L, nargs, 0, 1);
         st_const_i64(L, 0);              /* printf's int result */
         return 1;
     }
@@ -1648,6 +1667,71 @@ static int st_extern_call(Lower *L, const Node *n) {
         if (t == ST_TYPE_F32) st_push(L, ST_CONV, ST_TYPE_F64, ST_C_F2D, 0);
         else if (t != ST_TYPE_F64) { st_libc_fail(L, "sin/cos on a non-floating argument"); return 0; }
         st_libc_invoke(L, name[0] == 's' ? ST_LIB_SIN : ST_LIB_COS);
+        return 1;
+    }
+    if (!strcmp(name, "strtol") || !strcmp(name, "strtoll") ||
+        !strcmp(name, "strtoul") || !strcmp(name, "strtoull")) {
+        if (nargs < 3) { st_libc_fail(L, "strtol needs three arguments"); return 0; }
+        st_operand(L, L->arg_wire[0], ST_TYPE_I64);
+        st_operand(L, L->arg_wire[1], ST_TYPE_I64);
+        st_operand(L, L->arg_wire[2], ST_TYPE_I64);
+        st_libc_invoke(L, ST_LIB_STRTOL);
+        return 1;
+    }
+    if (!strcmp(name, "strtod") || !strcmp(name, "atof")) {
+        if (!nargs) { st_libc_fail(L, "strtod needs a string"); return 0; }
+        st_operand(L, L->arg_wire[0], ST_TYPE_I64);
+        if (nargs > 1) st_operand(L, L->arg_wire[1], ST_TYPE_I64);
+        else st_const_i64(L, 0);
+        st_libc_invoke(L, ST_LIB_STRTOD);
+        return 1;
+    }
+    if (!strcmp(name, "memchr")) {
+        if (nargs < 3) { st_libc_fail(L, "memchr needs three arguments"); return 0; }
+        st_operand(L, L->arg_wire[0], ST_TYPE_I64);
+        st_operand(L, L->arg_wire[1], ST_TYPE_I64);
+        st_operand(L, L->arg_wire[2], ST_TYPE_I64);
+        st_libc_invoke(L, ST_LIB_MEMCHR);
+        return 1;
+    }
+    if (!strcmp(name, "strcspn") || !strcmp(name, "strspn") || !strcmp(name, "strpbrk")) {
+        if (nargs < 2) { st_libc_fail(L, "strcspn/strspn/strpbrk needs two arguments"); return 0; }
+        st_operand(L, L->arg_wire[0], ST_TYPE_I64);
+        st_operand(L, L->arg_wire[1], ST_TYPE_I64);
+        st_libc_invoke(L, name[3] == 'c' ? ST_LIB_STRCSPN :
+                          name[3] == 's' ? ST_LIB_STRSPN : ST_LIB_STRPBRK);
+        return 1;
+    }
+    if (!strcmp(name, "strncat") || !strcmp(name, "strcat")) {
+        if (nargs < 2) { st_libc_fail(L, "strcat needs two arguments"); return 0; }
+        st_operand(L, L->arg_wire[0], ST_TYPE_I64);
+        st_push(L, ST_DUP, ST_TYPE_I64, 0, 0);       /* strncat returns dst */
+        st_operand(L, L->arg_wire[1], ST_TYPE_I64);
+        if (nargs > 2) st_operand(L, L->arg_wire[2], ST_TYPE_I64);
+        else st_const_i64(L, 0x7FFFFFFF);
+        st_libc_invoke(L, ST_LIB_STRNCAT);
+        return 1;
+    }
+    if (!strcmp(name, "snprintf") || !strcmp(name, "sprintf")) {
+        bool bounded = name[1] == 'n';
+        uint32_t fmt_idx = bounded ? 2u : 1u;
+        if (nargs <= fmt_idx) { st_libc_fail(L, "snprintf needs a buffer and a format"); return 0; }
+        if (L->p->sn_tmp < 0) { st_libc_fail(L, "snprintf without a scratch cell"); return 0; }
+        if (L->sn_depth)
+            { st_libc_fail(L, "snprintf nested inside another snprintf's arguments"); return 0; }
+        st_operand(L, L->arg_wire[0], ST_TYPE_I64);
+        st_push(L, ST_STORE, ST_TYPE_I64, (uint16_t)L->p->sn_tmp, 0);
+        if (bounded) st_operand(L, L->arg_wire[1], ST_TYPE_I64);
+        else st_const_i64(L, 0x7FFFFFFF);
+        st_push(L, ST_STORE, ST_TYPE_I64, (uint16_t)(L->p->sn_tmp + 2), 0);
+        st_libc_invoke(L, ST_LIB_SN_BEGIN);
+        L->sn_depth++;
+        st_printf(L, nargs, fmt_idx, fmt_idx + 1u);
+        L->sn_depth--;
+        if (L->failed) return 0;
+        st_push(L, ST_LOAD, ST_TYPE_I64, (uint16_t)L->p->sn_tmp, 0);
+        st_push(L, ST_LOAD, ST_TYPE_I64, (uint16_t)(L->p->sn_tmp + 2), 0);
+        st_libc_invoke(L, ST_LIB_SN_END);
         return 1;
     }
     char msg[96];

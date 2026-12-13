@@ -412,6 +412,42 @@ static bool v_linear(V *v) {
                 v_expect(v, i, v_pop(v, i), ST_TYPE_F64, "math argument");
                 v_push(v, ST_TYPE_F64, i);
                 break;
+            case ST_LIB_STRTOL:
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "strtol base");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "strtol end pointer");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "strtol string");
+                v_push(v, ST_TYPE_I64, i);
+                break;
+            case ST_LIB_STRTOD:
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "strtod end pointer");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "strtod string");
+                v_push(v, ST_TYPE_F64, i);
+                break;
+            case ST_LIB_MEMCHR:
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "memchr length");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "memchr byte");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "memchr string");
+                v_push(v, ST_TYPE_I64, i);
+                break;
+            case ST_LIB_STRCSPN:
+            case ST_LIB_STRSPN:
+            case ST_LIB_STRPBRK:
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "strspan set");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "strspan string");
+                v_push(v, ST_TYPE_I64, i);
+                break;
+            case ST_LIB_STRNCAT:
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "strncat length");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "strncat source");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "strncat destination");
+                break;
+            case ST_LIB_SN_BEGIN:
+                break;
+            case ST_LIB_SN_END:
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "snprintf size");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "snprintf buffer");
+                v_push(v, ST_TYPE_I64, i);
+                break;
             case ST_LIB_FREE:
             case ST_LIB_PRINT_CSTR:
             case ST_LIB_PRINT_I64:

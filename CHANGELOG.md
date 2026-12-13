@@ -186,6 +186,24 @@ All notable changes to CFabric are recorded here. The format follows
   program now matches `clang -O2` (long double is f64 here and the program only
   uses exact values), taking the suite to 41/49; program 43 still needs
   `vsnprintf`, which the shim does not provide.
+
+- **JVM target: the rest of the libc surface.** The shim now covers
+  `strtol`/`strtoll`/`strtoul`/`strtoull` (whitespace, sign, `0x` and
+  leading-`0` prefixes, an end pointer, digits via `Character.digit`),
+  `strtod`/`atof` (scans the longest decimal prefix and uses
+  `Double.parseDouble`, so ordinary input is correctly rounded), `memchr`,
+  `strcspn`/`strspn`/`strpbrk` (nested byte loops, int-only frames) and
+  `strncat`/`strcat` (`System.arraycopy` plus a terminator). `snprintf` and
+  `sprintf` with a literal format re-use the compile-time printf parser: the
+  shim redirects its static `SINK` (`System.out` normally) to a
+  `PrintStream` over a fresh `ByteArrayOutputStream`, formats exactly like
+  `printf`, then copies `min(n-1, length)` bytes into the caller's buffer,
+  terminates it, restores the sink and returns the full length. Nested
+  `snprintf` calls in argument position are safe (a call is materialised
+  before the outer call starts), and the lowering guards the unreachable
+  non-materialised case. `tests/jvm/libc_extra.c` covers the surface in both
+  the monolithic and split modes; programs 10 and 24 now match `clang -O2`,
+  taking the differential corpus to 43/49.
 - **JVM target code shaping**: single-use expression trees in the same basic
   block are fused into their user instead of being stored to a local and
   reloaded, only materialized values get a local, and those slots are recycled

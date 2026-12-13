@@ -3,10 +3,11 @@
 Status: **milestone 5 in progress** — scalar integer/FP subset, typed-array +
 shadow-heap memory model, expression fusion and block-local temp reuse,
 classfile v52 with a verifier-derived `StackMapTable`, >64 KiB methods via
-split parts, a libc shim (output, strings, memory, math), heap stack frames for
-address-taken locals, self tail-call loops, function pointers, atomics and
-variadic definitions. 41/49 differential programs run under `java` with
-`clang`-identical stdout, measured against OpenJDK 27, `javac` and `clang`.
+split parts, a libc shim (output, formatted output into a buffer, strings,
+memory, math, `strto*`), heap stack frames for address-taken locals, self
+tail-call loops, function pointers, atomics and variadic definitions. 43/49
+differential programs run under `java` with `clang`-identical stdout, measured
+against OpenJDK 27, `javac` and `clang`.
 
 This document is both the plan and the working todo. Numbers are only reported
 when they come from a run; the measurement protocol is in
@@ -273,9 +274,19 @@ Plan, in measured increments:
       named parameters. Direct, tail and indirect calls all pack the area; a
       split variadic core forwards the hidden pointer through its state arrays.
       Unlocks 45; `tests/jvm/varargs.c` covers the ABI directly.
-- [ ] **Remaining:** `vsnprintf` (the last blocker for program 43; the libc
-      shim formats straight to stdout), the `snprintf` family, `alloca`
-      (rejected by the frontend), and the `V*` ops as scalar loops.
+- [x] **M5.7 — the rest of the libc surface.** `strtol`/`strtoll`/`strtoul`/
+      `strtoull` (whitespace, sign, `0x` and leading-`0` base prefixes, an end
+      pointer), `strtod`/`atof` (scans the longest float prefix, then uses
+      `Double.parseDouble` so the conversion is correctly rounded), `memchr`,
+      `strcspn`/`strspn`/`strpbrk` and `strncat`/`strcat`. `snprintf` and
+      `sprintf` with a literal format re-use the compile-time printf parser
+      against a static `PrintStream` sink backed by a `ByteArrayOutputStream`,
+      then copy `min(n-1, length)` bytes, terminate, restore the sink and
+      return the full length. Unlocks 10 and 24; `tests/jvm/libc_extra.c`
+      covers the surface.
+- [ ] **Remaining:** `vsnprintf` (a runtime format string, so a real formatter),
+      `qsort`, `alloca` (rejected by the frontend), computed goto, the frame
+      in the split state, and the `V*` ops as scalar loops.
 
 ### M5 delta (libc, frames, tail calls)
 
@@ -289,19 +300,18 @@ whose stdout and exit code are diffed against `clang -O2`.
 | after M5.2 (memory/strings/malloc/math) | 36/49 |
 | after M5.3 + self tail calls | 39/49 |
 | after function pointers and atomics | 40/49 |
-| after variadic definitions | **41/49** |
+| after variadic definitions | 41/49 |
+| after the remaining libc surface | **43/49** |
 
-The 8 that remain are feature gaps, not miscompiles, and the harness reports
+The 6 that remain are feature gaps, not miscompiles, and the harness reports
 them by category:
 
 | Feature | Programs |
 | :--- | ---: |
-| `snprintf` | 10 |
-| `strtoull` / `strtod` / `memchr` | 24 |
 | `qsort` (function pointers themselves work) | 13 |
 | computed goto | 36 |
 | `alloca` (frontend rejects it for JVM) | 44 |
-| `vsnprintf` (varargs themselves work) | 43 |
+| `vsnprintf` (a runtime format string) | 43 |
 | SIMD (`VLOAD`) | 39 |
 | >64 KiB method that also needs a stack frame | 38 |
 
@@ -341,9 +351,23 @@ decimal separator on this machine) — fixed with `Locale.ROOT`; and
 
 **What the shim is not.** It is not a general runtime library: formats must be
 string literals (compile-time parsing is what makes the lowering exact), and
-only the functions listed above exist. `snprintf` writes formatted output into
-a buffer and needs a runtime formatter, so it stays out. These limits are
-diagnostics, never silent wrong answers.
+only the functions listed above exist. `vsnprintf` takes a format string that
+is only known at run time, so it needs a real formatter and stays out. These
+limits are diagnostics, never silent wrong answers.
+
+**Formatted output into a buffer.** `snprintf`/`sprintf` with a literal format
+reuse the same parser: the shim points its static `SINK` (`System.out`
+normally) at a fresh `PrintStream` over a `ByteArrayOutputStream`, emits the
+same literal/`PrintStream` calls as `printf`, then copies
+`min(n-1, length)` bytes into the caller's heap buffer, writes the NUL,
+restores `SINK = System.out` and returns the full length (so truncation still
+reports how much the result would need). The caller's buffer and size are
+evaluated once and spilled to two cells while the format arguments run. A
+`snprintf` whose *own* arguments call `snprintf` is safe: a call is
+materialised at its own node before the enclosing call is lowered, so the
+inner call finishes and restores the sink before the outer one installs its
+own. (The lowering also refuses a `snprintf` reached while another is
+formatting, as a guard against a future fusion change.)
 
 ### Variadic ABI
 
@@ -760,18 +784,27 @@ python3 bench/jvm/run.py --quick --modes all
   `addr += i`, or an access with both a folded index and an `idx` operand)
   fall back to the shadow heap rather than being decomposed. Recovering them
   needs the element index tracked as an expression, not a single wire.
-- The libc shim covers `printf` (constant format), `puts`, `putchar`,
-  `exit`/`abort`, `memcpy`/`memmove`/`memset`, `strlen`/`strcmp`, `malloc`/
-  `calloc`/`free` (bump allocation, `free` is a no-op), `atoi`/`atol`/`atoll`,
-  `sin`/`cos` and `getenv` (NULL except `PATH`). `snprintf`, `strtol`,
-  `strtod`, `memchr` and the rest are diagnostics. `malloc` never reuses
-  memory and the region is fixed at 8 MiB.
+- The libc shim covers `printf`/`snprintf`/`sprintf` (constant format),
+  `puts`, `putchar`, `exit`/`abort`, `memcpy`/`memmove`/`memset`,
+  `strlen`/`strcmp`, `strtol`/`strtoll`/`strtoul`/`strtoull`/`strtod`/`atof`,
+  `memchr`, `strcspn`/`strspn`/`strpbrk`, `strncat`/`strcat`,
+  `malloc`/`calloc`/`free` (bump allocation, `free` is a no-op),
+  `atoi`/`atol`/`atoll`, `sin`/`cos` and `getenv` (NULL except `PATH`).
+  `vsnprintf`, `strtof`, `strtol` saturation at the type limits, `strtod`'s
+  `inf`/`nan`/hex forms and the rest are diagnostics or approximations:
+  `strtod` scans a decimal prefix and lets `Double.parseDouble` round it, so
+  ordinary input is exact. `malloc` never reuses memory and the region is
+  fixed at 8 MiB.
 - A core with address-taken locals cannot be split: its frame is allocated by
   the method prologue, and a part would not own the allocation. A >64 KiB
   method that also takes addresses is rejected (program 38). Making the frame
   part of the split state is the next step.
 - Only *self* tail calls become loops; mutual tail recursion still consumes the
   JVM stack.
+- `printf`/`snprintf` `%f` on a negative zero prints `0.0000` without the sign:
+  the exact formatter goes through `BigDecimal`, which has no signed zero. The
+  value keeps its sign in arithmetic; only the printed sign is lost (the
+  corpus never prints `-0.0`).
 - Atomic builtins are plain operations: the target cannot start threads, so
   there is no concurrently observable reordering. They are not a substitute
   for `VarHandle` if the class is ever called from foreign threads.
@@ -782,7 +815,7 @@ python3 bench/jvm/run.py --quick --modes all
   releases it on return, so only calls in progress hold memory.
 - No `qsort` (function pointers work, but the library would need a generic
   JVM-side callback dispatcher and a sort in bytecode), computed goto,
-  `snprintf`, or SIMD.
+  `vsnprintf`, or SIMD.
 - Recursion depth is bounded by the JVM thread stack (`-Xss`), not by the C
   stack; non-tail deep recursion surfaces as `StackOverflowError`.
 - Division by zero throws `ArithmeticException` where C has undefined

@@ -145,6 +145,15 @@ enum StLib {
     ST_LIB_PRINT_F64_FIX,   /* (D value, J precision) fixed-point %f   */
     ST_LIB_SIN,             /* (D) -> D                                */
     ST_LIB_COS,             /* (D) -> D                                */
+    ST_LIB_STRTOL,          /* (J s, J endp, J base) -> J              */
+    ST_LIB_STRTOD,          /* (J s, J endp) -> D                      */
+    ST_LIB_MEMCHR,          /* (J s, J ch, J n) -> J address or 0      */
+    ST_LIB_STRCSPN,         /* (J s, J reject) -> J                    */
+    ST_LIB_STRSPN,          /* (J s, J accept) -> J                    */
+    ST_LIB_STRPBRK,         /* (J s, J accept) -> J address or 0       */
+    ST_LIB_STRNCAT,         /* (J dst, J src, J n)                     */
+    ST_LIB_SN_BEGIN,        /* () install a fresh buffer sink          */
+    ST_LIB_SN_END,          /* (J buf, J n) -> J full length           */
     ST_LIB_COUNT
 };
 
@@ -229,6 +238,10 @@ typedef struct {
      * (or -1 when the core makes no direct call to a variadic core). */
     int32_t  va_tmp;
 
+    /* Two cells holding an snprintf buffer and size while its format
+     * arguments are evaluated (or -1 when the core calls no snprintf). */
+    int32_t  sn_tmp;
+
     /* Stack frame for address-taken locals: a heap region allocated by the
      * emitted prologue and released before every return.  `frame_local` is the
      * JVM local holding its base (or -1 when the core needs no frame). */
@@ -302,6 +315,7 @@ static inline void st_reset(StProgram *p) {
     p->ind_slots = 0;
     p->atomic_tmp = -1;
     p->va_tmp = -1;
+    p->sn_tmp = -1;
     p->verified = false;
     memset(p->label_slot, -1, sizeof(p->label_slot));
     memset(p->label_seen, 0, sizeof(p->label_seen));
