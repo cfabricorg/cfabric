@@ -225,6 +225,18 @@ All notable changes to CFabric are recorded here. The format follows
   dropped, because an unreachable instruction has no stack-map frame the JVM
   verifier can justify. That makes `<label>`-only predecessors and general
   dead code after a `goto` compile instead of being rejected.
+
+- **JVM target: `alloca`.** `__builtin_alloca` (and `alloca.h`) is accepted
+  for this target. The size is evaluated once; the frame arena is bumped by
+  `((size + 15) & ~15) + 16` and the returned address is rounded up to 16, so
+  it suits any scalar. A core that calls `alloca` gets the same
+  per-activation frame as an address-taken local (even when it has none): the
+  prologue marks the arena and every return rolls the bump pointer back, so
+  allocations live until the function returns and loops need no bookkeeping.
+  The IR value `alloca` produces now gets a temp like a call result, which
+  also fixed a temp-reuse collision the first version hit. `tests/jvm/alloca.c`
+  covers dynamic arrays, a formatted tag, a loop, alignment and recursion;
+  program 44 now matches `clang -O2`, taking the corpus to 45/49.
 - **JVM target code shaping**: single-use expression trees in the same basic
   block are fused into their user instead of being stored to a local and
   reloaded, only materialized values get a local, and those slots are recycled

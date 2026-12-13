@@ -581,6 +581,7 @@ static bool st_is_value_op(uint8_t op) {
     case OP_EXTERN_CALL:
     case OP_CALL_IND:
     case OP_ATOMIC_LD: case OP_ATOMIC_ADD: case OP_ATOMIC_RMW: case OP_ATOMIC_CAS:
+    case OP_ALLOCA:      /* not fusable, but its result needs a local */
         return true;
     default:
         return false;
@@ -850,6 +851,7 @@ static void st_from_bits(Lower *L, uint8_t type) {
     if (type == ST_TYPE_F64)      st_push(L, ST_CONV, ST_TYPE_F64, ST_CONV_BITS_TO_D, 0);
     else if (type == ST_TYPE_F32) st_push(L, ST_CONV, ST_TYPE_F32, ST_CONV_BITS_TO_F, 0);
 }
+
 
 /* Pack a variadic call's arguments into a fresh 8-byte-slot area and push the
  * values the callee's JVM signature expects: the hidden area pointer first,
@@ -1273,10 +1275,15 @@ static void st_assign_locals(Lower *L) {
     uint32_t max_locals = L->first_temp + 2u * L->max_temp;
 
     /* Address-taken locals live in a heap frame allocated per activation.
-     * Reserve the JVM local that holds its base just above the IR locals. */
-    bool has_frame = false;
-    for (uint32_t i = L->start_node; i < L->end_node; i++)
-        if (g_cf.nodes[i].op == OP_STACK_ADDR) { has_frame = true; break; }
+     * alloca() uses the same region: it needs the frame mark so every return
+     * rolls the bump pointer back.  Reserve the JVM local that holds its base
+     * just above the IR locals. */
+    bool has_frame = false, has_alloca = false;
+    for (uint32_t i = L->start_node; i < L->end_node; i++) {
+        if (g_cf.nodes[i].op == OP_STACK_ADDR) has_frame = true;
+        else if (g_cf.nodes[i].op == OP_ALLOCA) has_alloca = true;
+    }
+    if (has_alloca) has_frame = true;
     if (has_frame) {
         L->p->frame_local = (int32_t)max_locals;
         max_locals += 2;
@@ -1774,6 +1781,20 @@ static void st_lower_node(Lower *L, uint32_t i) {
     case OP_JMP_IND:
         st_operand(L, n->in0, ST_TYPE_I64);
         st_push(L, ST_JMP_IND, ST_TYPE_VOID, 0, 0);
+        return;
+
+    case OP_ALLOCA:
+        /* The frame prologue marks the arena; the allocation lives until the
+         * next return (the emitter rounds the size and the address to 16). */
+        if (L->p->frame_local < 0) {
+            snprintf(L->err, L->errlen, "core '%s': alloca without a stack frame",
+                     L->core->name);
+            L->failed = true;
+            return;
+        }
+        st_operand(L, n->in0, ST_TYPE_I64);
+        st_push(L, ST_ALLOCA, ST_TYPE_I64, 0, 0);
+        st_store_value(L, i, ST_TYPE_I64);
         return;
 
     case OP_BRZ:

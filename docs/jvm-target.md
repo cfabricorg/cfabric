@@ -4,10 +4,11 @@ Status: **milestone 5 in progress** — scalar integer/FP subset, typed-array +
 shadow-heap memory model, expression fusion and block-local temp reuse,
 classfile v52 with a verifier-derived `StackMapTable`, >64 KiB methods via
 split parts, a libc shim (output, formatted output into a buffer, strings,
-memory, math, `strto*`), heap stack frames for address-taken locals, self
-tail-call loops, function pointers, atomics, variadic definitions and computed
-goto. 44/49 differential programs run under `java` with `clang`-identical
-stdout, measured against OpenJDK 27, `javac` and `clang`.
+memory, math, `strto*`), heap stack frames for address-taken locals and
+`alloca`, self tail-call loops, function pointers, atomics, variadic
+definitions and computed goto. 45/49 differential programs run under `java`
+with `clang`-identical stdout, measured against OpenJDK 27, `javac` and
+`clang`.
 
 This document is both the plan and the working todo. Numbers are only reported
 when they come from a run; the measurement protocol is in
@@ -295,9 +296,17 @@ Plan, in measured increments:
       label set cannot travel through the splitter's state arrays). Unlocks 36;
       `tests/jvm/computed_goto.c` covers forward/backward dispatch, a local
       table and address identity.
+- [x] **M5.9 — alloca.** `__builtin_alloca` is accepted for this target. The
+      size is evaluated once, the frame arena is bumped by
+      `((size + 15) & ~15) + 16`, and the returned address is rounded up to 16
+      (so it suits any scalar). A core that calls `alloca` gets the same
+      per-activation frame as an address-taken local, even when it has none:
+      the prologue marks the arena and every return rolls `SP` back, so the
+      allocations live until the function returns and no bookkeeping is
+      needed inside loops. Unlocks 44; `tests/jvm/alloca.c` covers dynamic
+      arrays, a formatted tag, a loop, alignment and recursion.
 - [ ] **Remaining:** `vsnprintf` (a runtime format string, so a real formatter),
-      `qsort`, `alloca` (rejected by the frontend), the frame in the split
-      state, and the `V*` ops as scalar loops.
+      `qsort`, the frame in the split state, and the `V*` ops as scalar loops.
 
 ### M5 delta (libc, frames, tail calls)
 
@@ -313,17 +322,17 @@ whose stdout and exit code are diffed against `clang -O2`.
 | after function pointers and atomics | 40/49 |
 | after variadic definitions | 41/49 |
 | after the remaining libc surface | 43/49 |
-| after computed goto | **44/49** |
+| after computed goto | 44/49 |
+| after `alloca` | **45/49** |
 
-The 5 that remain are feature gaps, not miscompiles, and the harness reports
+The 4 that remain are feature gaps, not miscompiles, and the harness reports
 them by category:
 
 | Feature | Programs |
 | :--- | ---: |
 | `qsort` (function pointers themselves work) | 13 |
-| `alloca` (frontend rejects it for JVM) | 44 |
 | `vsnprintf` (a runtime format string) | 43 |
-| SIMD (`VLOAD`) | 39 |
+| SIMD (`V*`) | 39 |
 | >64 KiB method that also needs a stack frame | 38 |
 
 **The corpus found seven real backend bugs**, all now fixed and covered by the
@@ -806,10 +815,13 @@ python3 bench/jvm/run.py --quick --modes all
   `strtod` scans a decimal prefix and lets `Double.parseDouble` round it, so
   ordinary input is exact. `malloc` never reuses memory and the region is
   fixed at 8 MiB.
-- A core with address-taken locals cannot be split: its frame is allocated by
-  the method prologue, and a part would not own the allocation. A >64 KiB
-  method that also takes addresses is rejected (program 38). Making the frame
-  part of the split state is the next step.
+- A core with address-taken locals or `alloca` cannot be split: its frame is
+  allocated by the method prologue, and a part would not own the allocation.
+  A >64 KiB method that also takes addresses is rejected (program 38). Making
+  the frame part of the split state is the next step.
+- `alloca` memory comes from the frame arena and is freed by the return that
+  ends the activation, exactly like C. A loop that allocates keeps growing the
+  arena until the function returns (also like C); the region is 16 MiB.
 - Only *self* tail calls become loops; mutual tail recursion still consumes the
   JVM stack.
 - A computed-goto core is emitted as one method: the set of address-taken

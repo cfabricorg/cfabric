@@ -369,6 +369,11 @@ static bool v_linear(V *v) {
                 if (p->label_addr[a]) p->label_seen[a] |= 2u;
             break;
 
+        case ST_ALLOCA:
+            v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "alloca size");
+            v_push(v, ST_TYPE_I64, i);
+            break;
+
         case ST_ARR_ST: {
             uint8_t val = v_pop(v, i);
             uint8_t want = in->b == MEM_F32 ? ST_TYPE_F32 :

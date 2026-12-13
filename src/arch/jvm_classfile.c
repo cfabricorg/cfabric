@@ -1583,6 +1583,16 @@ static void emit_one(Emit *e, const StProgram *p, uint32_t i, const Split *sp) {
     case ST_LABEL_ADDR:
         c_lconst(e, (uint64_t)(in->a + 1u));
         break;
+    case ST_ALLOCA:
+        /* total = ((size + 15) & ~15) + 16; addr = (stack_alloc(total) + 15) & ~15 */
+        if (p->frame_local < 0) { e_fail(e, "alloca in a core without a frame"); break; }
+        c_lconst(e, 15); c1(e, J_OP_LADD);
+        c_lconst(e, (uint64_t)(int64_t)-16); c1(e, J_OP_LAND);
+        c_lconst(e, 16); c1(e, J_OP_LADD);
+        c_invokestatic(e, e_helper(e, H_STACK_ALLOC));
+        c_lconst(e, 15); c1(e, J_OP_LADD);
+        c_lconst(e, (uint64_t)(int64_t)-16); c1(e, J_OP_LAND);
+        break;
     case ST_JMP_IND: {
         /* Dispatch over the labels whose address is taken; the value is the
          * dense label id plus one.  The trap is unreachable in valid C but

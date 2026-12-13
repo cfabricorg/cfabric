@@ -118,7 +118,9 @@ enum StOp {
      * is never null); ST_JMP_IND dispatches over the ids whose address is
      * taken. */
     ST_LABEL_ADDR, /* a = label id; pushes a + 1 */
-    ST_JMP_IND     /* pops an address and jumps to the addressed label */
+    ST_JMP_IND,    /* pops an address and jumps to the addressed label */
+
+    ST_ALLOCA      /* pops a size; bumps the frame arena, pushes the address */
 };
 
 /* Runtime helpers reference-counted into the emitted class. */

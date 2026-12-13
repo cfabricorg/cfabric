@@ -2297,9 +2297,9 @@ static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_
         if ((g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64 &&
              g_cf.target_arch != ARCH_ARM32 && g_cf.target_arch != ARCH_RV32 &&
              g_cf.target_arch != ARCH_PPC32 && g_cf.target_arch != ARCH_MIPS32 &&
-             g_cf.target_arch != ARCH_OR1K) ||
+             g_cf.target_arch != ARCH_OR1K && g_cf.target_arch != ARCH_JVM) ||
             (g_cf.cli_flags & CLI_VERILOG))
-            cf_die((int)line, "alloca requires the native ARM64, ARM32, RV32, PPC32, MIPS32, OR1K or x86-64 emitter");
+            cf_die((int)line, "alloca requires the native ARM64, ARM32, RV32, PPC32, MIPS32, OR1K or x86-64 emitter, or the JVM target");
         ExprVal count = synth_assign();
         expect_tok(TOK_RPAREN, "')'");
         uint16_t size = coerce_wire(count.wire, count.type, make_type(TY_U64));
