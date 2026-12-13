@@ -1,7 +1,6 @@
 #include "fab.h"
 #include <ctype.h>
 #include <stdlib.h>
-#include <string.h>
 
 static void push_tok(FabTok **toks, uint32_t *cnt, uint32_t *cap, FabTok t) {
     if (*cnt >= *cap) {
@@ -12,10 +11,53 @@ static void push_tok(FabTok **toks, uint32_t *cnt, uint32_t *cap, FabTok t) {
     (*toks)[(*cnt)++] = t;
 }
 
-static FabTokKind paired_operator(char next, char suffix, FabTokKind single, FabTokKind pair, uint32_t *len) {
-    if (next != suffix) return single;
-    *len = 2;
+static FabTokKind paired_operator(const char **p, char suffix, FabTokKind single, FabTokKind pair) {
+    if (**p != suffix) return single;
+    (*p)++;
     return pair;
+}
+
+static const char *scan_number(FabTok *tok) {
+    const char *p = tok->ptr;
+    char buf[128];
+    size_t len = 0;
+    bool hex = p[0] == '0' && (p[1] == 'x' || p[1] == 'X');
+    bool floating = false;
+    if (hex) {
+        buf[len++] = *p++;
+        buf[len++] = *p++;
+    }
+    /* Scan the full token even if the conversion buffer fills. */
+    for (;; p++) {
+        unsigned char c = *p;
+        if ((c < '0' || c > '9') && !(hex ? isxdigit(c) : isdigit(c))) {
+            if (c == '_') continue;
+            if (hex || floating || c != '.' || !isdigit((unsigned char)p[1])) break;
+            floating = true;
+        }
+        if (len < sizeof(buf) - 1) buf[len++] = *p;
+    }
+    buf[len] = '\0';
+    if (floating) {
+        tok->kind = FAB_FLOAT;
+        tok->fval = strtod(buf, NULL);
+    } else {
+        tok->kind = FAB_INT;
+        tok->ival = (int64_t)strtoull(buf, NULL, 0);
+    }
+    return p;
+}
+
+static const char *scan_string(FabTok *tok) {
+    tok->ptr++;
+    const char *p = tok->ptr;
+    while (*p && *p != '"') {
+        if (*p == '\\' && p[1]) p++;
+        p++;
+    }
+    tok->kind = FAB_STR;
+    tok->len = (uint32_t)(p - tok->ptr);
+    return *p == '"' ? p + 1 : p;
 }
 
 void fab_lex(const char *src, FabTok **out_toks, uint32_t *out_count) {
@@ -32,140 +74,101 @@ void fab_lex(const char *src, FabTok **out_toks, uint32_t *out_count) {
     int group_depth = 0;
 
     while (*p) {
-        switch (*p) {
+        const char *start = p++;
+        int depth_before_token = group_depth;
+        FabTok tok = {.line = line, .ptr = start};
+        switch (*start) {
         case ' ':
         case '\t':
-            if (!has_token) indent += *p == '\t' ? 4 : 1;
-            p++;
+            if (!has_token) indent += *start == '\t' ? 4 : 1;
             continue;
         case '\r':
             indent = 0;
-            p++;
             continue;
         case '\n':
             if (has_token && group_depth == 0) {
-                push_tok(&toks, &cnt, &cap, (FabTok){FAB_NEWLINE, line, p, 1, 0, 0});
+                push_tok(&toks, &cnt, &cap, (FabTok){FAB_NEWLINE, line, start, 1, 0, 0});
             }
             line++;
             indent = 0;
             has_token = false;
-            p++;
             continue;
         case '/':
-            if (p[1] != '/') break;
+            if (*p != '/') {
+                tok.kind = paired_operator(&p, '=', FAB_SLASH, FAB_SLASHEQ);
+                break;
+            }
             /* fall through */
         case '#':
             while (*p && *p != '\n') p++;
             continue;
+        case '(': tok.kind = FAB_LPAREN; group_depth++; break;
+        case ')': tok.kind = FAB_RPAREN; if (group_depth > 0) group_depth--; break;
+        case '[': tok.kind = FAB_LBRACK; group_depth++; break;
+        case ']': tok.kind = FAB_RBRACK; if (group_depth > 0) group_depth--; break;
+        case ',': tok.kind = FAB_COMMA; break;
+        case '|': tok.kind = FAB_PIPE; break;
+        case '%': tok.kind = FAB_PERCENT; break;
+        case ':': tok.kind = paired_operator(&p, '=', FAB_COLON, FAB_COLONEQ); break;
+        case '*': tok.kind = paired_operator(&p, '=', FAB_STAR, FAB_STAREQ); break;
+        case '=': tok.kind = paired_operator(&p, '=', FAB_EQ, FAB_EQEQ); break;
+        case '<': tok.kind = paired_operator(&p, '=', FAB_LT, FAB_LE); break;
+        case '>': tok.kind = paired_operator(&p, '=', FAB_GT, FAB_GE); break;
+        case '!': tok.kind = paired_operator(&p, '=', FAB_BANG, FAB_NEQ); break;
+        case '?': tok.kind = paired_operator(&p, '?', FAB_QMARK, FAB_QMARKQMARK); break;
+        case '+':
+            if (*p == '+') { tok.kind = FAB_PLUSPLUS; p++; }
+            else tok.kind = paired_operator(&p, '=', FAB_PLUS, FAB_PLUSEQ);
+            break;
+        case '-':
+            switch (*p) {
+            case '-': tok.kind = FAB_MINUSMINUS; p++; break;
+            case '=': tok.kind = FAB_MINUSEQ; p++; break;
+            case '>': tok.kind = FAB_ARROW; p++; break;
+            default: tok.kind = FAB_MINUS; break;
+            }
+            break;
+        case '.':
+            tok.kind = FAB_DOT;
+            if (*p == '.') {
+                p++;
+                switch (*p) {
+                case '.': tok.kind = FAB_ELLIPSIS; p++; break;
+                case '=': tok.kind = FAB_DOTDOTEQ; p++; break;
+                default: tok.kind = FAB_DOTDOT; break;
+                }
+            }
+            break;
+        case '"': p = scan_string(&tok); break;
+        default:
+            if (isalpha((unsigned char)*start) || *start == '_') {
+                while (isalnum((unsigned char)*p) || *p == '_') p++;
+                tok.kind = FAB_IDENT;
+            } else if (isdigit((unsigned char)*start)) {
+                p = scan_number(&tok);
+            }
+            break;
         }
 
-        if (!has_token && group_depth == 0) {
+        /* A delimiter changes nesting after the indentation decision. */
+        if (!has_token && depth_before_token == 0) {
             if (indent > indent_stack[indent_sp]) {
                 if (indent_sp + 1 >= 64) cf_die((int)line, "fab: indentation too deep");
                 indent_stack[++indent_sp] = indent;
-                push_tok(&toks, &cnt, &cap, (FabTok){FAB_INDENT, line, p, 0, 0, 0});
+                push_tok(&toks, &cnt, &cap, (FabTok){FAB_INDENT, line, start, 0, 0, 0});
             } else {
                 while (indent < indent_stack[indent_sp]) {
                     indent_sp--;
-                    push_tok(&toks, &cnt, &cap, (FabTok){FAB_DEDENT, line, p, 0, 0, 0});
+                    push_tok(&toks, &cnt, &cap, (FabTok){FAB_DEDENT, line, start, 0, 0, 0});
                 }
                 if (indent != indent_stack[indent_sp]) cf_die((int)line, "fab: inconsistent indentation");
             }
         }
         has_token = true;
 
-        if (isalpha((unsigned char)*p) || *p == '_') {
-            const char *st = p;
-            while (isalnum((unsigned char)*p) || *p == '_') p++;
-            push_tok(&toks, &cnt, &cap, (FabTok){FAB_IDENT, line, st, (uint32_t)(p - st), 0, 0});
-            continue;
-        }
-
-        if (isdigit((unsigned char)*p)) {
-            const char *st = p;
-            bool is_float = false;
-            if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
-                p += 2;
-                while (isxdigit((unsigned char)*p) || *p == '_') p++;
-            } else {
-                while (isdigit((unsigned char)*p) || *p == '_') p++;
-                if (*p == '.' && isdigit((unsigned char)p[1])) {
-                    is_float = true;
-                    p++;
-                    while (isdigit((unsigned char)*p) || *p == '_') p++;
-                }
-            }
-            char buf[128];
-            size_t bi = 0;
-            for (const char *q = st; q < p && bi + 1 < sizeof(buf); q++) {
-                if (*q != '_') buf[bi++] = *q;
-            }
-            buf[bi] = '\0';
-            if (is_float) {
-                push_tok(&toks, &cnt, &cap, (FabTok){FAB_FLOAT, line, st, (uint32_t)(p - st), 0, strtod(buf, NULL)});
-            } else {
-                push_tok(&toks, &cnt, &cap, (FabTok){FAB_INT, line, st, (uint32_t)(p - st), (int64_t)strtoull(buf, NULL, 0), 0});
-            }
-            continue;
-        }
-
-        if (*p == '"') {
-            p++;
-            const char *st = p;
-            while (*p && *p != '"') {
-                if (*p == '\\' && p[1]) p++;
-                p++;
-            }
-            uint32_t len = (uint32_t)(p - st);
-            if (*p == '"') p++;
-            push_tok(&toks, &cnt, &cap, (FabTok){FAB_STR, line, st, len, 0, 0});
-            continue;
-        }
-
-        FabTokKind k;
-        uint32_t len = 1;
-        switch (*p) {
-        case '(': k = FAB_LPAREN; group_depth++; break;
-        case ')': k = FAB_RPAREN; if (group_depth > 0) group_depth--; break;
-        case '[': k = FAB_LBRACK; group_depth++; break;
-        case ']': k = FAB_RBRACK; if (group_depth > 0) group_depth--; break;
-        case ',': k = FAB_COMMA; break;
-        case '|': k = FAB_PIPE; break;
-        case '%': k = FAB_PERCENT; break;
-        case ':': k = paired_operator(p[1], '=', FAB_COLON, FAB_COLONEQ, &len); break;
-        case '*': k = paired_operator(p[1], '=', FAB_STAR, FAB_STAREQ, &len); break;
-        case '/': k = paired_operator(p[1], '=', FAB_SLASH, FAB_SLASHEQ, &len); break;
-        case '=': k = paired_operator(p[1], '=', FAB_EQ, FAB_EQEQ, &len); break;
-        case '<': k = paired_operator(p[1], '=', FAB_LT, FAB_LE, &len); break;
-        case '>': k = paired_operator(p[1], '=', FAB_GT, FAB_GE, &len); break;
-        case '!': k = paired_operator(p[1], '=', FAB_BANG, FAB_NEQ, &len); break;
-        case '?': k = paired_operator(p[1], '?', FAB_QMARK, FAB_QMARKQMARK, &len); break;
-        case '+':
-            if (p[1] == '+') { k = FAB_PLUSPLUS; len = 2; }
-            else k = paired_operator(p[1], '=', FAB_PLUS, FAB_PLUSEQ, &len);
-            break;
-        case '-':
-            switch (p[1]) {
-            case '-': k = FAB_MINUSMINUS; len = 2; break;
-            case '=': k = FAB_MINUSEQ; len = 2; break;
-            case '>': k = FAB_ARROW; len = 2; break;
-            default: k = FAB_MINUS; break;
-            }
-            break;
-        case '.':
-            k = FAB_DOT;
-            if (p[1] == '.') {
-                switch (p[2]) {
-                case '.': k = FAB_ELLIPSIS; len = 3; break;
-                case '=': k = FAB_DOTDOTEQ; len = 3; break;
-                default: k = FAB_DOTDOT; len = 2; break;
-                }
-            }
-            break;
-        default: cf_die((int)line, "fab: unexpected character '%c'", *p);
-        }
-        push_tok(&toks, &cnt, &cap, (FabTok){k, line, p, len, 0, 0});
-        p += len;
+        if (tok.kind == FAB_EOF) cf_die((int)line, "fab: unexpected character '%c'", *start);
+        if (tok.kind != FAB_STR) tok.len = (uint32_t)(p - start);
+        push_tok(&toks, &cnt, &cap, tok);
     }
 
     while (indent_sp > 0) {
