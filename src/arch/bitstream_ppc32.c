@@ -188,9 +188,11 @@ static void fp_stfd(uint32_t fs, uint32_t ra, int32_t d) { emit32(enc_d(54, fs, 
 static void fp_x(uint32_t opcode, uint32_t fd, uint32_t fa, uint32_t fb, uint32_t xo) {
     emit32((opcode << 26) | (fd << 21) | (fa << 16) | (fb << 11) | ((xo & 0x3FFu) << 1));
 }
-/* A-form FP op (fmul/fmadd family): fd, fa, fc, fb. */
-static void fp_a(uint32_t fd, uint32_t fa, uint32_t fc, uint32_t fb, uint32_t xo) {
-    emit32((63u << 26) | (fd << 21) | (fa << 16) | (fb << 11) |
+/* A-form FP op (fmul/fmadd family): fd, fa, fc, fb.  opcode is 63 for the
+ * double forms and 59 for the single forms (fmuls/fmadds/fnmsubs). */
+static void fp_a(uint32_t opcode, uint32_t fd, uint32_t fa, uint32_t fc,
+                 uint32_t fb, uint32_t xo) {
+    emit32((opcode << 26) | (fd << 21) | (fa << 16) | (fb << 11) |
            ((fc & 0x1Fu) << 6) | ((xo & 0x1Fu) << 1));
 }
 static void fp_fcmpu(uint32_t fa, uint32_t fb) { emit32((63u << 26) | (fa << 16) | (fb << 11)); }
@@ -1086,7 +1088,7 @@ static void emit_core(IPCore *core) {
             uint32_t opcode = single ? 59u : 63u;
             fp_load_wire(core, F0, n->in0, single);
             fp_load_wire(core, F1, n->in1, single);
-            if (n->op == OP_FMUL)      fp_a(F0, F0, F1, 0, 25);
+            if (n->op == OP_FMUL)      fp_a(opcode, F0, F0, F1, 0, 25);
             else if (n->op == OP_FADD) fp_x(opcode, F0, F0, F1, 21);
             else if (n->op == OP_FSUB) fp_x(opcode, F0, F0, F1, 20);
             else                      fp_x(opcode, F0, F0, F1, 18);
@@ -1155,20 +1157,24 @@ static void emit_core(IPCore *core) {
             }
             break;
         }
-        case OP_DSP_FMADD:
-            fp_load_wire(core, F0, n->in2, false);
-            fp_load_wire(core, F1, n->in0, false);
-            fp_load_wire(core, F2, n->in1, false);
-            fp_a(F0, F1, F2, F0, 29);            /* fmadd f0 = f1*f2 + f0 */
-            fp_store_wire(core, i, F0, false);
+        case OP_DSP_FMADD: {
+            bool single = node_f32(n);
+            fp_load_wire(core, F0, n->in2, single);
+            fp_load_wire(core, F1, n->in0, single);
+            fp_load_wire(core, F2, n->in1, single);
+            fp_a(single ? 59u : 63u, F0, F1, F2, F0, 29); /* fmadd(s) */
+            fp_store_wire(core, i, F0, single);
             break;
-        case OP_DSP_FMSUB:
-            fp_load_wire(core, F0, n->in2, false);
-            fp_load_wire(core, F1, n->in0, false);
-            fp_load_wire(core, F2, n->in1, false);
-            fp_a(F0, F1, F2, F0, 30);            /* fnmsub f0 = f0 - f1*f2 */
-            fp_store_wire(core, i, F0, false);
+        }
+        case OP_DSP_FMSUB: {
+            bool single = node_f32(n);
+            fp_load_wire(core, F0, n->in2, single);
+            fp_load_wire(core, F1, n->in0, single);
+            fp_load_wire(core, F2, n->in1, single);
+            fp_a(single ? 59u : 63u, F0, F1, F2, F0, 30); /* fnmsub(s) */
+            fp_store_wire(core, i, F0, single);
             break;
+        }
         case OP_FCMP: {
             fp_load_wire(core, F0, n->in0, node_f32(n));
             fp_load_wire(core, F1, n->in1, node_f32(n));

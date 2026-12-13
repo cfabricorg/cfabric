@@ -74,7 +74,7 @@ int memcmp(const void *a, const void *b, unsigned n) {
 
 /* ---- heap ---------------------------------------------------------------- */
 
-static unsigned char cf_heap[1u << 16];
+static unsigned char cf_heap[1u << 20];
 static unsigned cf_heap_used;
 
 void *malloc(unsigned n) {
@@ -299,7 +299,16 @@ static int cf_fmt_f(double v, int prec, int plus, int space, int width, int zero
     ip = cf_trunc_pos(v);
     v = v - (double)ip;
     for (i = 0; i < prec; i++) scale *= 10;
-    fp = cf_trunc_pos(v * (double)scale + 0.5);
+    {
+        /* Round half to even, like the hosted printf: adding 0.5 rounds an
+         * exact tie away from zero (177.28125 -> 177.2813 vs the host's
+         * 177.2812). */
+        double scaled = v * (double)scale;
+        double frac;
+        fp = cf_trunc_pos(scaled);
+        frac = scaled - (double)fp;
+        if (frac > 0.5 || (frac == 0.5 && (fp & 1))) fp++;
+    }
     if (fp >= scale) { fp -= scale; ip += 1; }
     {
         char tmp[12];

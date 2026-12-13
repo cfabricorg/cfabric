@@ -435,7 +435,10 @@ static void vfp_st_r(uint16_t slot, uint8_t r, bool f32) {
  * d-register index, doubled for singles. */
 static void vfp_ld_wire(const IPCore *core, uint8_t d, uint16_t id, bool f32) {
     const Node *w = &g_cf.nodes[id];
-    uint8_t tgt = f32 ? (uint8_t)(d * 2u) : d;
+    /* Single-precision scratch registers are s0, s1, ... - the same numbering
+     * the VFP arithmetic encoders use.  Doubling here loaded the second
+     * operand into s2 while vadd read s1. */
+    uint8_t tgt = d;
     if (REG_IS_FP(w->reg)) {
         uint8_t hs = f32 ? REG_FP_NUM(w->reg) : (uint8_t)(REG_FP_NUM(w->reg) >> 1);
         if (tgt != hs) arm32_vmov_f(&s_b, tgt, hs, !f32);
@@ -445,7 +448,7 @@ static void vfp_ld_wire(const IPCore *core, uint8_t d, uint16_t id, bool f32) {
 }
 static void vfp_st_wire(const IPCore *core, uint16_t id, uint8_t d, bool f32) {
     const Node *w = &g_cf.nodes[id];
-    uint8_t tgt = f32 ? (uint8_t)(d * 2u) : d;
+    uint8_t tgt = d;
     if (REG_IS_FP(w->reg)) {
         uint8_t hs = f32 ? REG_FP_NUM(w->reg) : (uint8_t)(REG_FP_NUM(w->reg) >> 1);
         if (tgt != hs) arm32_vmov_f(&s_b, hs, tgt, !f32);
