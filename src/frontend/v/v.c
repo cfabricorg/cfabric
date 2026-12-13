@@ -7292,6 +7292,20 @@ static VType local_or_global_type(const VParser *p, VToken name) {
     return local >= 0 ? p->locals[local].type : global ? global->type : VT_VOID;
 }
 
+static bool slice_path(VLexer path) {
+    v_advance(&path);
+    while (path.token.kind && path.token.kind != ']') {
+        int kind = path.token.kind;
+        if (kind == V_RANGE) return true;
+        if (kind == '(' || kind == '[' || kind == '{') {
+            if (!skip_group(&path, kind, kind == '(' ? ')' : kind == '[' ? ']' : '}')) return false;
+        } else {
+            v_advance(&path);
+        }
+    }
+    return false;
+}
+
 static VType path_value_type(const VParser *p, VType type, VLexer *path, bool read) {
     /* Resolve the type without evaluating any index expressions. */
     while (path->token.kind == '.' || path->token.kind == '[') {
@@ -7303,6 +7317,11 @@ static VType path_value_type(const VParser *p, VType type, VLexer *path, bool re
                 continue;
             }
             VType element = array_type(type) ? array_of(type).element : scalar_pointer_target(type);
+            if (read && array_type(type) && slice_path(*path)) {
+                element = array_of(type).length ? array_tag(element, 0, path->token.line) : underlying(type);
+            } else if (read && underlying(type) == VT_STRING) {
+                element = slice_path(*path) ? VT_STRING : VT_BYTE;
+            }
             if (!element || !skip_group(path, '[', ']')) return VT_VOID;
             type = element;
         } else {

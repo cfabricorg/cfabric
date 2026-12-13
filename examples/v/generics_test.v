@@ -451,3 +451,43 @@ fn test_comptime_pointee_type() {
 	assert classify_pointee[&&int]() == 'pointer to int'
 	assert classify_pointee[&Counted]() == 'interface'
 }
+
+fn inferred_first[T](values []T) T {
+	return values[0]
+}
+
+fn inferred_middle[T](values [3]T) T {
+	return values[1]
+}
+
+fn inferred_lookup[K, V](values map[K]V, key K) V {
+	return values[key]
+}
+
+fn inferred_rows[T](row []T) [][]T {
+	return [row]
+}
+
+fn inferred_optional[T](value T) ?T {
+	return value
+}
+
+fn literal_type_only() int {
+	panic('type inference evaluated a literal element')
+	return 0
+}
+
+fn test_generic_literal_arguments() {
+	assert inferred_first(['text']) == 'text'
+	assert inferred_first([u8(4), 5]) == u8(4)
+	assert inferred_first([1, 2][1..]) == 2
+	assert inferred_middle([1.0, 2.5, 3.0]!) == 2.5
+	assert inferred_lookup({'numbers': [1, 2, 3]!}, 'numbers') == [1, 2, 3]!
+	assert inferred_lookup(map[string]int{}, 'missing') == 0
+	assert inferred_first(inferred_rows([]string{len: 1, init: 'row'})) == ['row']
+	assert typeof(inferred_first([literal_type_only()])).name == 'int'
+
+	mut number := ?f64(none)
+	number = inferred_optional(2)
+	assert number? == 2.0
+}

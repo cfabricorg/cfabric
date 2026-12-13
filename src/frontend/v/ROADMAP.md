@@ -357,11 +357,13 @@ variant types that the frontend can distinguish, such as `string | Separator`.
 the tag before retrieving the requested variant.
 Generic struct declarations acquire a layout when used with concrete type
 arguments, such as `Pair[string, int]`. Generic functions accept explicit
-type arguments. A parameter declared directly as a type parameter can
-infer its type from a literal, a typed variable, field, or array element,
-or a call whose return type can be inferred, including a nested generic
-call returning one of its type parameters. Inference also checks
-parenthesized, arithmetic, comparison, and string concatenation arguments.
+type arguments. Inference can use a literal, typed variable, field, array
+element, or nested generic call. It can infer element types from dynamic
+and fixed array literals and key and value types from map literals.
+An expected optional result type can determine the type of an untyped
+numeric argument when no typed argument fixes the parameter.
+Inference also checks parenthesized, arithmetic, comparison, and string
+concatenation arguments.
 Methods can use the concrete receiver's type arguments and declare
 additional ones, as shown in `examples/v/generics_test.v`.
 Sum-type constraints such as `[T Number]` limit specialization to the
