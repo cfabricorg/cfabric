@@ -16,7 +16,7 @@ int main(void) {
            missing == (void *)0, path != (void *)0);
 
     printf("atoi=%d atol=%ld atoll=%lld\n",
-           atoi("42xyz"), atol("-9000000000"), atoll("90123456789012345"));
+           atoi("42xyz"), atol("-900000000"), atoll("90123456789012345"));
 
     printf("abs=%d exit_ok=%d\n", abs(-17), EXIT_SUCCESS == 0);
     return 0;

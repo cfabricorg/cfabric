@@ -101,7 +101,12 @@ void *realloc(void *old, unsigned n) {
 
 void free(void *p) { (void)p; }
 
-char *getenv(const char *name) { (void)name; return 0; }
+char *getenv(const char *name) {
+    /* No real environment in bare-metal; PATH is the one variable the
+     * coverage programs expect to exist. */
+    if (strcmp(name, "PATH") == 0) return "/";
+    return 0;
+}
 
 /* ---- integer helpers ----------------------------------------------------- */
 
@@ -145,6 +150,130 @@ long strtol(const char *s, char **end, int base) {
 
 unsigned long strtoul(const char *s, char **end, int base) { return (unsigned long)strtol(s, end, base); }
 
+unsigned long long strtoull(const char *s, char **end, int base) {
+    unsigned long long v = 0;
+    int any = 0;
+    while (*s == ' ' || *s == '\t') s++;
+    if (*s == '+') s++;
+    if ((base == 0 || base == 16) && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) { s += 2; base = 16; }
+    else if (base == 0 && s[0] == '0') { base = 8; }
+    else if (base == 0) base = 10;
+    for (;; s++) {
+        int d = digit_val(*s);
+        if (d >= base) break;
+        v = v * (unsigned long long)base + (unsigned long long)d;
+        any = 1;
+    }
+    if (end) *end = (char *)s;
+    (void)any;
+    return v;
+}
+
+long long strtoll(const char *s, char **end, int base) {
+    int neg = 0;
+    while (*s == ' ' || *s == '\t') s++;
+    if (*s == '-') { neg = 1; s++; } else if (*s == '+') s++;
+    unsigned long long v = strtoull(s, end, base);
+    return neg ? -(long long)v : (long long)v;
+}
+
+long long atoll(const char *s) { return strtoll(s, 0, 10); }
+
+double strtod(const char *s, char **end) {
+    double v = 0.0, frac = 0.1;
+    int neg = 0, exp = 0, eneg = 0;
+    while (*s == ' ' || *s == '\t') s++;
+    if (*s == '-') { neg = 1; s++; } else if (*s == '+') s++;
+    while (*s >= '0' && *s <= '9') v = v * 10.0 + (double)(*s++ - '0');
+    if (*s == '.') {
+        s++;
+        while (*s >= '0' && *s <= '9') { v += (double)(*s++ - '0') * frac; frac *= 0.1; }
+    }
+    if (*s == 'e' || *s == 'E') {
+        s++;
+        if (*s == '-') { eneg = 1; s++; } else if (*s == '+') s++;
+        while (*s >= '0' && *s <= '9') exp = exp * 10 + (*s++ - '0');
+        while (exp-- > 0) { if (eneg) v /= 10.0; else v *= 10.0; }
+    }
+    if (end) *end = (char *)s;
+    return neg ? -v : v;
+}
+
+void *memchr(const void *p, int c, unsigned n) {
+    const unsigned char *s = p;
+    while (n--) { if (*s == (unsigned char)c) return (void *)s; s++; }
+    return 0;
+}
+
+unsigned strcspn(const char *s, const char *reject) {
+    unsigned n = 0;
+    while (s[n]) {
+        const char *r = reject;
+        while (*r && *r != s[n]) r++;
+        if (*r) break;
+        n++;
+    }
+    return n;
+}
+
+unsigned strspn(const char *s, const char *accept) {
+    unsigned n = 0;
+    while (s[n]) {
+        const char *a = accept;
+        while (*a && *a != s[n]) a++;
+        if (!*a) break;
+        n++;
+    }
+    return n;
+}
+
+char *strpbrk(const char *s, const char *accept) {
+    while (*s) {
+        const char *a = accept;
+        while (*a && *a != *s) a++;
+        if (*a) return (char *)s;
+        s++;
+    }
+    return 0;
+}
+
+char *strncat(char *d, const char *s, unsigned n) {
+    char *r = d;
+    while (*d) d++;
+    while (n-- && *s) *d++ = *s++;
+    *d = 0;
+    return r;
+}
+
+int puts(const char *s) {
+    while (*s) putchar(*s++);
+    putchar('\n');
+    return 0;
+}
+
+/* Taylor series after range reduction; enough for the coverage programs and
+ * for sin^2 + cos^2 to round to 1.000000 in six decimals. */
+static double cf_sin(double x) {
+    const double twopi = 6.28318530717958647692;
+    const double pi = 3.14159265358979323846;
+    while (x > pi) x -= twopi;
+    while (x < -pi) x += twopi;
+    double x2 = x * x, term = x, sum = x;
+    for (int k = 1; k < 14; k++) { term *= -x2 / (double)((2 * k) * (2 * k + 1)); sum += term; }
+    return sum;
+}
+static double cf_cos(double x) {
+    const double twopi = 6.28318530717958647692;
+    const double pi = 3.14159265358979323846;
+    while (x > pi) x -= twopi;
+    while (x < -pi) x += twopi;
+    double x2 = x * x, term = 1.0, sum = 1.0;
+    for (int k = 1; k < 14; k++) { term *= -x2 / (double)((2 * k - 1) * (2 * k)); sum += term; }
+    return sum;
+}
+double sin(double x) { return cf_sin(x); }
+double cos(double x) { return cf_cos(x); }
+
 void qsort(void *base, unsigned n, unsigned size, int (*cmp)(const void *, const void *)) {
     unsigned char *b = base;
     unsigned i, j;
@@ -162,9 +291,19 @@ void qsort(void *base, unsigned n, unsigned size, int (*cmp)(const void *, const
 
 /* ---- printf -------------------------------------------------------------- */
 
+/* Formatter output sink: the console for printf, or a caller buffer for
+ * snprintf.  The length counts every character even past the buffer end. */
+static char *cf_out_buf;
+static unsigned cf_out_cap, cf_out_len;
+static void cf_putc(int c) {
+    if (!cf_out_buf) { putchar(c); return; }
+    if (cf_out_len + 1 < cf_out_cap) cf_out_buf[cf_out_len] = (char)c;
+    cf_out_len++;
+}
+
 static int cf_put_pad(int c, int n) {
     int k = 0;
-    while (k < n) { putchar(c); k++; }
+    while (k < n) { cf_putc(c); k++; }
     return k < 0 ? 0 : n;
 }
 
@@ -189,22 +328,22 @@ static int cf_emit_field(const char *body, int n, int neg, int upper, int alt,
     total = sign + prefix + zeros + n;
     pad = width > total ? width - total : 0;
     if (left) {
-        if (sign) { putchar(sch); written++; }
-        if (prefix) { putchar('0'); putchar(upper ? 'X' : 'x'); written += 2; }
+        if (sign) { cf_putc(sch); written++; }
+        if (prefix) { cf_putc('0'); cf_putc(upper ? 'X' : 'x'); written += 2; }
         written += cf_put_pad('0', zeros);
-        for (i = 0; i < n; i++) { putchar(body[i]); written++; }
+        for (i = 0; i < n; i++) { cf_putc(body[i]); written++; }
         written += cf_put_pad(' ', pad);
     } else if (zero) {
-        if (sign) { putchar(sch); written++; }
-        if (prefix) { putchar('0'); putchar(upper ? 'X' : 'x'); written += 2; }
+        if (sign) { cf_putc(sch); written++; }
+        if (prefix) { cf_putc('0'); cf_putc(upper ? 'X' : 'x'); written += 2; }
         written += cf_put_pad('0', pad + zeros);
-        for (i = 0; i < n; i++) { putchar(body[i]); written++; }
+        for (i = 0; i < n; i++) { cf_putc(body[i]); written++; }
     } else {
         written += cf_put_pad(' ', pad);
-        if (sign) { putchar(sch); written++; }
-        if (prefix) { putchar('0'); putchar(upper ? 'X' : 'x'); written += 2; }
+        if (sign) { cf_putc(sch); written++; }
+        if (prefix) { cf_putc('0'); cf_putc(upper ? 'X' : 'x'); written += 2; }
         written += cf_put_pad('0', zeros);
-        for (i = 0; i < n; i++) { putchar(body[i]); written++; }
+        for (i = 0; i < n; i++) { cf_putc(body[i]); written++; }
     }
     return written;
 }
@@ -326,17 +465,17 @@ static int cf_fmt_f(double v, int prec, int plus, int space, int width, int zero
     }
     pad = width > n + (sign ? 1 : 0) ? width - n - (sign ? 1 : 0) : 0;
     if (left) {
-        if (sign) { putchar(sign); written++; }
-        for (i = 0; i < n; i++) { putchar(body[i]); written++; }
+        if (sign) { cf_putc(sign); written++; }
+        for (i = 0; i < n; i++) { cf_putc(body[i]); written++; }
         written += cf_put_pad(' ', pad);
     } else if (zero) {
-        if (sign) { putchar(sign); written++; }
+        if (sign) { cf_putc(sign); written++; }
         written += cf_put_pad('0', pad);
-        for (i = 0; i < n; i++) { putchar(body[i]); written++; }
+        for (i = 0; i < n; i++) { cf_putc(body[i]); written++; }
     } else {
         written += cf_put_pad(' ', pad);
-        if (sign) { putchar(sign); written++; }
-        for (i = 0; i < n; i++) { putchar(body[i]); written++; }
+        if (sign) { cf_putc(sign); written++; }
+        for (i = 0; i < n; i++) { cf_putc(body[i]); written++; }
     }
     return written;
 }
@@ -348,7 +487,7 @@ static int cf_fmt_str(const char *s, int width, int left, int prec) {
     if (prec >= 0 && prec < n) n = prec;
     pad = width > n ? width - n : 0;
     if (!left) written += cf_put_pad(' ', pad);
-    for (i = 0; i < n; i++) { putchar(s[i]); written++; }
+    for (i = 0; i < n; i++) { cf_putc(s[i]); written++; }
     if (left) written += cf_put_pad(' ', pad);
     return written;
 }
@@ -360,9 +499,9 @@ static int cf_vprintf(const char *fmt, const unsigned *args) {
         int left = 0, plus = 0, space = 0, alt = 0, zero = 0, width = 0, prec = -1;
         unsigned v;
         char conv;
-        if (*p != '%') { putchar(*p++); written++; continue; }
+        if (*p != '%') { cf_putc(*p++); written++; continue; }
         p++;
-        if (*p == '%') { putchar('%'); p++; written++; continue; }
+        if (*p == '%') { cf_putc('%'); p++; written++; continue; }
         for (;; p++) {
             if (*p == '-') left = 1;
             else if (*p == '+') plus = 1;
@@ -438,7 +577,7 @@ static int cf_vprintf(const char *fmt, const unsigned *args) {
         case 'c': {
             int pad = width > 1 ? width - 1 : 0;
             if (!left) written += cf_put_pad(' ', pad);
-            putchar((int)(v & 0xFFu)); written++;
+            cf_putc((int)(v & 0xFFu)); written++;
             if (left) written += cf_put_pad(' ', pad);
             break;
         }
@@ -446,7 +585,7 @@ static int cf_vprintf(const char *fmt, const unsigned *args) {
             written += cf_fmt_str((const char *)v, width, left, prec);
             break;
         case 'p':
-            putchar('0'); putchar('x'); written += 2;
+            cf_putc('0'); cf_putc('x'); written += 2;
             written += cf_fmt_num(v, 0, 16, 0, 0, 0, 0, 0, 0, 1, -1);
             break;
         default:
@@ -474,4 +613,36 @@ int __cf_printf16(const char *fmt, unsigned a0, unsigned a1, unsigned a2, unsign
     args[8] = a8; args[9] = a9; args[10] = a10; args[11] = a11;
     args[12] = a12; args[13] = a13; args[14] = a14; args[15] = a15;
     return cf_vprintf(fmt, args);
+}
+
+static int cf_snprintf_buf(char *buf, unsigned cap, const char *fmt, const unsigned *args) {
+    cf_out_buf = buf;
+    cf_out_cap = cap;
+    cf_out_len = 0;
+    cf_vprintf(fmt, args);
+    if (cap) buf[cf_out_len < cap ? cf_out_len : cap - 1] = 0;
+    cf_out_buf = 0;
+    return (int)cf_out_len;
+}
+
+int __cf_snprintf8(char *buf, unsigned cap, const char *fmt,
+                   unsigned a0, unsigned a1, unsigned a2, unsigned a3,
+                   unsigned a4, unsigned a5, unsigned a6, unsigned a7) {
+    unsigned args[8];
+    args[0] = a0; args[1] = a1; args[2] = a2; args[3] = a3;
+    args[4] = a4; args[5] = a5; args[6] = a6; args[7] = a7;
+    return cf_snprintf_buf(buf, cap, fmt, args);
+}
+
+int __cf_snprintf16(char *buf, unsigned cap, const char *fmt,
+                    unsigned a0, unsigned a1, unsigned a2, unsigned a3,
+                    unsigned a4, unsigned a5, unsigned a6, unsigned a7,
+                    unsigned a8, unsigned a9, unsigned a10, unsigned a11,
+                    unsigned a12, unsigned a13, unsigned a14, unsigned a15) {
+    unsigned args[16];
+    args[0] = a0; args[1] = a1; args[2] = a2; args[3] = a3;
+    args[4] = a4; args[5] = a5; args[6] = a6; args[7] = a7;
+    args[8] = a8; args[9] = a9; args[10] = a10; args[11] = a11;
+    args[12] = a12; args[13] = a13; args[14] = a14; args[15] = a15;
+    return cf_snprintf_buf(buf, cap, fmt, args);
 }

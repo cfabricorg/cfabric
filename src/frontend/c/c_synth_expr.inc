@@ -2032,23 +2032,24 @@ static bool is_bare_metal_target(void) {
     return (g_cf.cli_flags & CLI_BARE_METAL) != 0;
 }
 
-static ExprVal expand_printf(uint32_t line, const ExprVal *args, uint8_t nargs) {
+static ExprVal expand_formatted_call(uint32_t line, const ExprVal *args, uint8_t nargs,
+                                     int fixed, CfStr entry8, CfStr entry16) {
     const char *fmt;
-    if (!literal_text(args[0].wire, &fmt))
-        cf_die((int)line, "printf builtin needs a string literal format");
-    ExprVal words[17];
-    int nwords = 0, ai = 1;
-    words[0] = args[0];
+    if (!literal_text(args[fixed - 1].wire, &fmt))
+        cf_die((int)line, "formatted builtin needs a string literal format");
+    ExprVal words[19];
+    int nwords = 0, ai = fixed;
+    for (int k = 0; k < fixed; k++) words[k] = args[k];
     for (const char *p = fmt; *p; p++) {
         if (*p != '%') continue;
         p++;
         if (*p == '%') continue;
         while (*p && (*p == '-' || *p == '+' || *p == ' ' || *p == '#' || *p == '0')) p++;
-        if (*p == '*') cf_die((int)line, "printf builtin does not support '*' width");
+        if (*p == '*') cf_die((int)line, "formatted builtin does not support '*' width");
         while (*p >= '0' && *p <= '9') p++;
         if (*p == '.') {
             p++;
-            if (*p == '*') cf_die((int)line, "printf builtin does not support '*' precision");
+            if (*p == '*') cf_die((int)line, "formatted builtin does not support '*' precision");
             while (*p >= '0' && *p <= '9') p++;
         }
         int longs = 0;
@@ -2057,23 +2058,23 @@ static ExprVal expand_printf(uint32_t line, const ExprVal *args, uint8_t nargs) 
         else if (*p == 'h') { p++; if (*p == 'h') p++; }
         char conv = *p;
         if (!conv) break;
-        if (ai >= nargs) cf_die((int)line, "printf builtin: format needs more arguments");
+        if (ai >= nargs) cf_die((int)line, "formatted builtin: format needs more arguments");
         ExprVal a = args[ai++];
         switch (conv) {
         case 'f': case 'F': case 'e': case 'E': case 'g': case 'G': case 'a': case 'A': {
             if (!ty_is_float(a.type))
-                cf_die((int)line, "printf builtin: %%%c needs a floating-point argument", conv);
+                cf_die((int)line, "formatted builtin: %%%c needs a floating-point argument", conv);
             if (conv != 'f' && conv != 'F')
-                cf_die((int)line, "printf builtin only supports %%f/%%F for floating point");
+                cf_die((int)line, "formatted builtin only supports %%f/%%F for floating point");
             /* A double travels as the two words of its bit pattern: store it
              * to an 8-byte slot and pass both halves, which the runtime
              * reassembles in the same memory order. */
             uint16_t slot = wide_slot();
             emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_F64, 0), slot, WIRE_NONE, a.wire, 0);
-            words[nwords + 1] = (ExprVal){emit_node(OP_MEM_LD, 0, MEM_AUX(MEM_U32, 0) | MEM_AUX_VOLATILE,
-                                                    slot, WIRE_NONE, WIRE_NONE, 0), make_type(TY_U32)};
-            words[nwords + 2] = (ExprVal){emit_node(OP_MEM_LD, 0, MEM_AUX(MEM_U32, 0) | MEM_AUX_VOLATILE,
-                                                    slot, WIRE_NONE, WIRE_NONE, 4), make_type(TY_U32)};
+            words[fixed + nwords] = (ExprVal){emit_node(OP_MEM_LD, 0, MEM_AUX(MEM_U32, 0) | MEM_AUX_VOLATILE,
+                                                       slot, WIRE_NONE, WIRE_NONE, 0), make_type(TY_U32)};
+            words[fixed + nwords + 1] = (ExprVal){emit_node(OP_MEM_LD, 0, MEM_AUX(MEM_U32, 0) | MEM_AUX_VOLATILE,
+                                                           slot, WIRE_NONE, WIRE_NONE, 4), make_type(TY_U32)};
             nwords += 2;
             break;
         }
@@ -2082,30 +2083,40 @@ static ExprVal expand_printf(uint32_t line, const ExprVal *args, uint8_t nargs) 
             /* 64-bit integers are handles on a 32-bit target; the runtime
              * reads the pair through the handle.  Octal 64 is not handled. */
             if (longs >= 2 && conv == 'o')
-                cf_die((int)line, "printf builtin does not support %%llo yet");
+                cf_die((int)line, "formatted builtin does not support %%llo yet");
             if (ty_is_float(a.type))
-                cf_die((int)line, "printf builtin: %%%c needs an integer argument", conv);
-            words[nwords + 1] = ty_is_wide_int(a.type)
+                cf_die((int)line, "formatted builtin: %%%c needs an integer argument", conv);
+            words[fixed + nwords] = ty_is_wide_int(a.type)
                 ? (ExprVal){a.wire, make_type(TY_U32)}
                 : (ExprVal){convert_value(a.wire, a.type, make_type(TY_U32)), make_type(TY_U32)};
             nwords++;
             break;
         default:
-            cf_die((int)line, "printf builtin: unsupported conversion '%%%c'", conv);
+            cf_die((int)line, "formatted builtin: unsupported conversion '%%%c'", conv);
         }
     }
     if (ai != (int)nargs)
-        cf_die((int)line, "printf builtin: format uses %d arguments, %d given", ai - 1, (int)nargs - 1);
-    if (nwords > 16) cf_die((int)line, "printf builtin supports at most 16 argument words");
+        cf_die((int)line, "formatted builtin: format uses %d arguments, %d given", ai - fixed, (int)nargs - fixed);
+    if (nwords > 16) cf_die((int)line, "formatted builtin supports at most 16 argument words");
     /* Two fixed arities: every extra parameter is a word in the argument
      * array, and passing zeros past the last one costs only stack space. */
     bool wide_call = nwords > 8;
     int slots = wide_call ? 16 : 8;
-    CfStr entry = wide_call ? CF_STR_LIT("__cf_printf16") : CF_STR_LIT("__cf_printf8");
-    for (int k = nwords + 1; k <= slots; k++)
-        words[k] = (ExprVal){emit_const_int(0), make_type(TY_U32)};
+    CfStr entry = wide_call ? entry16 : entry8;
+    for (int k = nwords; k < slots; k++)
+        words[fixed + k] = (ExprVal){emit_const_int(0), make_type(TY_U32)};
     return finish_call_by_name(entry, line, cf_str_hash(entry) & (SYM_HASH_BUCKETS - 1),
-                               words, (uint8_t)(slots + 1));
+                               words, (uint8_t)(fixed + slots));
+}
+
+static ExprVal expand_printf(uint32_t line, const ExprVal *args, uint8_t nargs) {
+    return expand_formatted_call(line, args, nargs, 1,
+                                 CF_STR_LIT("__cf_printf8"), CF_STR_LIT("__cf_printf16"));
+}
+
+static ExprVal expand_snprintf(uint32_t line, const ExprVal *args, uint8_t nargs) {
+    return expand_formatted_call(line, args, nargs, 3,
+                                 CF_STR_LIT("__cf_snprintf8"), CF_STR_LIT("__cf_snprintf16"));
 }
 
 /* Constant-fold libc string calls whose result is fully specified.  strcmp and
@@ -2392,6 +2403,9 @@ static CF_NOINLINE ExprVal finish_call_by_name(CfStr name, uint32_t line, uint32
     if (cf_str_eq(name, CF_STR_LIT("printf")) && is_bare_metal_target() && cf_target_ilp32() &&
         cf_synth_find_symbol(SYM_CORE, CF_STR_LIT("__cf_printf8")) >= 0)
         return expand_printf(line, args, nargs);
+    if (cf_str_eq(name, CF_STR_LIT("snprintf")) && is_bare_metal_target() && cf_target_ilp32() &&
+        nargs >= 3 && cf_synth_find_symbol(SYM_CORE, CF_STR_LIT("__cf_snprintf8")) >= 0)
+        return expand_snprintf(line, args, nargs);
 
     /* Check internal IP Core first, then Extern C FFI */
     int cid = find_symbol_in_bucket(SYM_CORE, name, bucket);
