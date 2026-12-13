@@ -1472,12 +1472,22 @@ static void st_printf(Lower *L, uint32_t nargs, uint32_t fmt_idx, uint32_t first
         size_t jn = 0;
         jf[jn++] = '%';
         bool fw = false;                 /* flags or width present? */
+        int flags = 0;                   /* 1 '-' 2 '+' 4 ' ' 8 '#' 16 '0' */
         while (*q && strchr("-+ #0", *q)) {
             if (jn < sizeof(jf) - 2) jf[jn++] = *q;
+            switch (*q) {
+            case '-': flags |= 1; break;
+            case '+': flags |= 2; break;
+            case ' ': flags |= 4; break;
+            case '#': flags |= 8; break;
+            case '0': flags |= 16; break;
+            }
             fw = true;
             q++;
         }
+        int width = 0;
         while (*q >= '0' && *q <= '9' && jn < sizeof(jf) - 2) {
+            width = width * 10 + (*q - '0');
             jf[jn++] = *q++;
             fw = true;
         }
@@ -1509,28 +1519,34 @@ static void st_printf(Lower *L, uint32_t nargs, uint32_t fmt_idx, uint32_t first
         p = q;
         seg = q;
 
-        if (conv == 'x' || conv == 'X') {
+        if (conv == 'd' || conv == 'i' || conv == 'u' ||
+            conv == 'x' || conv == 'X' || conv == 'o') {
+            /* C's integer precision and %u have no Java Formatter spelling,
+             * so every integer conversion goes through the shared C formatter
+             * (the same helper vsnprintf uses). */
             if (st_wire_type(&g_cf.nodes[wire]) != ST_TYPE_I64) {
-                st_libc_fail(L, "printf hex conversion on a non-integer argument");
+                st_libc_fail(L, "printf integer conversion on a non-integer argument");
                 return;
             }
-            jf[jn++] = conv;
-            uint32_t fo = st_lib_literal(jf, jn);
-            st_const_i64(L, (int64_t)st_string_base() + fo);
-            st_const_i64(L, (int64_t)jn);
+            int base = (conv == 'x' || conv == 'X') ? 16 : (conv == 'o' ? 8 : 10);
+            int is_signed = (conv == 'd' || conv == 'i');
             st_operand(L, wire, ST_TYPE_I64);
-            if (bits == 32) {
+            if (bits == 32 && !is_signed) {
                 st_const_i64(L, 0xFFFFFFFFLL);
                 st_push(L, ST_BIN, ST_TYPE_I64, ST_B_AND, 0);
             }
-            st_libc_invoke(L, ST_LIB_PRINT_ONE);
+            st_const_i64(L, base);
+            st_const_i64(L, flags);
+            st_const_i64(L, width);
+            st_const_i64(L, prec < 0 ? 0 : prec);
+            st_const_i64(L, prec >= 0 ? 1 : 0);
+            st_const_i64(L, is_signed);
+            st_const_i64(L, conv == 'X');
+            st_libc_invoke(L, ST_LIB_PRINT_INT_FMT);
             continue;
         }
-        if (conv == 'd' || conv == 'i' || conv == 'f' || conv == 'e' || conv == 'g' ||
-            conv == 'F' || conv == 'E' || conv == 'G') {
-            /* A width/flags/precision needs Java's formatter; otherwise the
-             * direct print is both shorter and faster. */
-            bool plain = (jn == 1) && (conv == 'd' || conv == 'i');
+        if (conv == 'f' || conv == 'F' || conv == 'e' || conv == 'E' ||
+            conv == 'g' || conv == 'G') {
             if (conv == 'f' && !fw) {
                 /* C rounds-half-even on the exact binary value; java.util.
                  * Formatter rounds half-up, so use an exact BigDecimal. */
@@ -1545,31 +1561,41 @@ static void st_printf(Lower *L, uint32_t nargs, uint32_t fmt_idx, uint32_t first
                 st_libc_invoke(L, ST_LIB_PRINT_F64_FIX);
                 continue;
             }
-            if (plain) {
-                st_emit_printf_arg(L, wire, 'd', bits);
+            /* Everything else keeps Java's formatting, preceded for %g by an
+             * exact significant-digit rounding and followed by the C
+             * spellings and the %g trailing-zero trim.  The double is the
+             * last parameter, so it is pushed after the longs. */
+            jf[jn++] = conv;
+            bool is_g = (conv == 'g' || conv == 'G');
+            uint32_t fo;
+            size_t jlen = jn;
+            if (is_g && (flags & 8)) {
+                /* Java rejects '#' on %g, and its default already keeps the
+                 * trailing zeros that C's '#' asks for. */
+                char filtered[40];
+                size_t fn = 0;
+                for (size_t k = 0; k < jn; k++)
+                    if (jf[k] != '#') filtered[fn++] = jf[k];
+                fo = st_lib_literal(filtered, fn);
+                jlen = fn;
             } else {
-                char jconv = (conv == 'i') ? 'd' : conv;
-                jf[jn++] = jconv;
-                uint32_t fo = st_lib_literal(jf, jn);
-                st_const_i64(L, (int64_t)st_string_base() + fo);
-                st_const_i64(L, (int64_t)jn);
-                if (conv == 'f' || conv == 'e' || conv == 'g' || conv == 'F' ||
-                    conv == 'E' || conv == 'G') {
-                    uint8_t t = st_operand(L, wire, 0);
-                    if (t == ST_TYPE_F32) st_push(L, ST_CONV, ST_TYPE_F64, ST_C_F2D, 0);
-                    else if (t != ST_TYPE_F64) {
-                        st_libc_fail(L, "printf float conversion on a non-floating argument");
-                        return;
-                    }
-                    st_libc_invoke(L, ST_LIB_PRINT_DOUBLE);
-                } else {
-                    st_operand(L, wire, ST_TYPE_I64);
-                    st_libc_invoke(L, ST_LIB_PRINT_ONE);
-                }
+                fo = st_lib_literal(jf, jn);
             }
+            st_const_i64(L, (int64_t)st_string_base() + fo);
+            st_const_i64(L, (int64_t)jlen);
+            st_const_i64(L, (int64_t)(prec < 0 ? 6 : (prec > 30 ? 30 : prec)));
+            st_const_i64(L, (!is_g || (flags & 8)) ? 1 : 0);   /* keep zeros */
+            st_const_i64(L, is_g ? 1 : 0);                     /* round exactly */
+            uint8_t t = st_operand(L, wire, 0);
+            if (t == ST_TYPE_F32) st_push(L, ST_CONV, ST_TYPE_F64, ST_C_F2D, 0);
+            else if (t != ST_TYPE_F64) {
+                st_libc_fail(L, "printf float conversion on a non-floating argument");
+                return;
+            }
+            st_libc_invoke(L, ST_LIB_PRINT_FLOAT);
             continue;
         }
-        if (conv == 'u' || conv == 'c' || conv == 's') {
+        if (conv == 'c' || conv == 's') {
             st_emit_printf_arg(L, wire, conv, bits);
             continue;
         }

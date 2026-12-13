@@ -486,6 +486,24 @@ static bool v_linear(V *v) {
                 v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "vsnprintf buffer");
                 v_push(v, ST_TYPE_I64, i);
                 break;
+            case ST_LIB_PRINT_INT_FMT:
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "printf upper");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "printf signed");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "printf hasPrec");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "printf precision");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "printf width");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "printf flags");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "printf base");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "printf value");
+                break;
+            case ST_LIB_PRINT_FLOAT:
+                v_expect(v, i, v_pop(v, i), ST_TYPE_F64, "printf double");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "printf round flag");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "printf keep-zero flag");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "printf precision");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "printf format length");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "printf format");
+                break;
             case ST_LIB_FREE:
             case ST_LIB_PRINT_CSTR:
             case ST_LIB_PRINT_I64:

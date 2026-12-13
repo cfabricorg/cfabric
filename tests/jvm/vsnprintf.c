@@ -46,6 +46,28 @@ long run(void) {
 
     n = vfmt(0, "%d", 99);                      /* size 0 writes nothing */
     acc = acc * 31 + n;
+
+    /* C's %g trims trailing zeros (Java keeps them); '#' keeps them. */
+    n = vfmt(sizeof g_buf, "g=%g %.3g %#g %.0g %G", 0.0001, 1234.5, 2.5, 2.5, 1e20);
+    acc = acc * 31 + n + digest(g_buf);
+
+    /* Integer precision: zeros before the digits, width after the sign. */
+    n = vfmt(sizeof g_buf, "p=%.3d w=%6.3d s=%+6.3d x=%08.3x o=%#.3o z=%.0d",
+             42, 42, 42, 42, 8, 0);
+    acc = acc * 31 + n + digest(g_buf);
+
+    /* %u with width, and the largest unsigned value. */
+    n = vfmt(sizeof g_buf, "u=%u w=%8u m=%lu", 42u, 42u, 18446744073709551615UL);
+    acc = acc * 31 + n + digest(g_buf);
+
+    /* Negative zero keeps its sign; inf/nan use the C spellings. */
+    n = vfmt(sizeof g_buf, "z=%f p=%.1f", -0.0, -0.0);
+    acc = acc * 31 + n + digest(g_buf);
+
+    n = vfmt(sizeof g_buf, "i=%f N=%f e=%e g=%g",
+             1.0 / 0.0, 0.0 / 0.0, -1.0 / 0.0, 1.0 / 0.0);
+    acc = acc * 31 + n + digest(g_buf);
+
     return acc & 0x7FFFFFFF;
 }
 

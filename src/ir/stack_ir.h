@@ -164,6 +164,10 @@ enum StLib {
     ST_LIB_SN_END,          /* (J buf, J n) -> J full length           */
     ST_LIB_QSORT,           /* (J base, J n, J size, J cmp)            */
     ST_LIB_VSNPRINTF,       /* (J buf, J n, J fmt, J cursor) -> J len  */
+    ST_LIB_PRINT_INT_FMT,   /* (J v, J base, J flags, J width, J prec,
+                             *  J hasPrec, J signed, J upper)          */
+    ST_LIB_PRINT_FLOAT,     /* (J fmt_off, J fmt_len, J prec, J keep,
+                             *  D value): String.format + C fixups     */
     ST_LIB_COUNT
 };
 

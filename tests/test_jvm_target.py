@@ -83,6 +83,10 @@ def main():
         if r.returncode != 0:
             raise RuntimeError("native build: %s" % (r.stderr or r.stdout).strip())
         r = run([out])
+        # A test may print before its result; the `result=` marker wins.
+        m = re.search(r"result=(-?\d+)", r.stdout)
+        if m:
+            return int(m.group(1))
         return int(r.stdout.strip().split()[0])
 
     def emit_and_run(src, outdir, env=None):
