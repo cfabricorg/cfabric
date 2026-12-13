@@ -1160,8 +1160,39 @@ static void emit_core(IPCore *core) {
             fp_st_wire(core, i, FC, f32);
             break;
         }
-        case OP_FSQRT:
-            cf_die(0, "OR1K: square root has no hardware instruction");
+        case OP_FSQRT: {
+            /* No hardware square root: Newton's iteration
+             * y <- (y + x/y)/2 seeded with half the exponent, so y0 is
+             * within a factor of two of the root and six steps reach the
+             * full 53-bit mantissa.  f32 goes through double. */
+            bool f32 = node_f32(n);
+            fp_ld_wire(core, FA, n->in0, f32);
+            if (f32) {
+                emit32((0x32u << 26) | (FB << 21) | (FA << 16) | 0x34u);  /* lf.stod.d */
+                move_reg(FA, FB); move_reg(FA + 1u, FB + 1u);
+            }
+            m_srli(FT, FA, 20);
+            m_andi(FT, FT, 0x7FF);
+            m_addi(FT, FT, -1023);
+            m_srai(FT, FT, 1);
+            m_addi(FT, FT, 1023);
+            m_slli(FT, FT, 20);
+            move_reg(FB, FT);
+            m_addi(FB + 1u, ZERO, 0);
+            li32(FT, 0x3FE00000u);          /* 0.5 */
+            li32(FT + 1u, 0);
+            for (int k = 0; k < 6; k++) {
+                fp3_d(FC, FA, FB, 0x13);    /* x / y */
+                fp3_d(FB, FB, FC, 0x10);    /* y + x/y */
+                fp3_d(FB, FB, FT, 0x12);    /* * 0.5 */
+            }
+            if (f32) {
+                emit32((0x32u << 26) | (FC << 21) | (FB << 16) | 0x35u);  /* lf.dtos.d */
+                fp_st_wire(core, i, FC, true);
+            }
+            else     { fp_st_wire(core, i, FB, false); }
+            break;
+        }
         case OP_FFLOOR: {
             bool f32 = node_f32(n);
             fp_ld_wire(core, FA, n->in0, f32);
