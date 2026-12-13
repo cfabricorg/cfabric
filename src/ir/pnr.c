@@ -1365,6 +1365,13 @@ static void pnr_one_core(IPCore *core, int target_arch) {
         pnr_pin_pools(core, slot_order, slot_first, slot_last, slot_used,
                       ARM32_INT_PIN, 6, ARM32_INT_COMB, 6, ARM32_FP_PIN, 16, true, false,
                       active_int_comb, &n_active_int_comb);
+        /* Whatever VFP register no Flip-Flop took is available to FP wires.
+         * All of s16..s31 are callee-saved, so call-crossing wires are safe. */
+        for (int k = 0; k < 16; k++) {
+            uint8_t r = ARM32_FP_PIN[k];
+            if (!(core->used_callee_fp_mask & (1u << r)))
+                active_fp_comb[n_active_fp_comb++] = REG_MAKE_FP(r);
+        }
     } else if (target_arch == ARCH_Z80 || target_arch == ARCH_6502 || target_arch == ARCH_M68K ||
                target_arch == ARCH_I8086 || target_arch == ARCH_PDP11 ||
                target_arch == ARCH_ARM32 || target_arch == ARCH_RV32 ||
@@ -1847,7 +1854,34 @@ static void pnr_one_core(IPCore *core, int target_arch) {
          * shared GPR file an FP wire competes for the same registers as an
          * integer wire, so it must use the integer pool's occupancy state. */
         bool got = false;
-        if (is_fp && !fp_shared_file) {
+        /* A double on the VFP file occupies an even register and its odd
+         * partner for the whole live range. */
+        bool fp_pair_wire = is_fp && target_arch == ARCH_ARM32 && !(n->flags & FLAG_F32);
+        if (fp_pair_wire) {
+            for (int r = 0; r < n_active_fp_comb && !got; r++) {
+                uint8_t cand = active_fp_comb[r];
+                if ((REG_FP_NUM(cand) & 1u) || fp_free_at[r] > (int32_t)i) continue;
+                int pr = -1;
+                for (int q = 0; q < n_active_fp_comb; q++)
+                    if (active_fp_comb[q] == cand + 1u) { pr = q; break; }
+                if (pr < 0 || fp_free_at[pr] > (int32_t)i) continue;
+                if (i >= main_end) {
+                    uint32_t orig = s_cold_origin[i];
+                    bool clash = false;
+                    for (uint32_t k = start; k < orig; k++) {
+                        const Node *kn = &g_cf.nodes[k];
+                        if (!(kn->flags & FLAG_DEAD) && (kn->reg == cand || kn->reg == cand + 1u) &&
+                            s_last_use[k] > orig) { clash = true; break; }
+                    }
+                    if (clash) continue;
+                }
+                fp_free_at[r]  = (int32_t)end_use;
+                fp_free_at[pr] = (int32_t)end_use;
+                fp_owner[r]    = (int32_t)i;
+                n->reg = cand;
+                got = true;
+            }
+        } else if (is_fp && !fp_shared_file) {
             for (int r = 0; r < n_active_fp_comb; r++) {
                 if (fp_free_at[r] <= (int32_t)i) {
                     uint8_t cand = active_fp_comb[r];
@@ -1895,7 +1929,7 @@ static void pnr_one_core(IPCore *core, int target_arch) {
             }
         }
         /* 4e: Belady farthest-use eviction in hot loops when all combinational regs are full */
-        if (!got && i < main_end && g_cf_node_heat[i] >= 10u && !pnr_op_is_vec(n->op)) {
+        if (!got && !fp_pair_wire && i < main_end && g_cf_node_heat[i] >= 10u && !pnr_op_is_vec(n->op)) {
             bool fp_arrays = is_fp && !fp_shared_file;
             int32_t *f_arr = fp_arrays ? fp_free_at : int_free_at;
             int32_t *o_arr = fp_arrays ? fp_owner   : int_owner;
