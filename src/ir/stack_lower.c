@@ -860,7 +860,7 @@ static void st_from_bits(Lower *L, uint8_t type) {
  * default promotions, so each one is exactly one slot. */
 static void st_va_call_args(Lower *L, uint32_t nargs, uint32_t named) {
     for (uint32_t a = 0; a < nargs; a++) {
-        if (!L->arg_wire[a]) {
+        if (L->arg_wire[a] == WIRE_NONE) {
             if (!L->failed) {
                 snprintf(L->err, L->errlen, "core '%s': call argument %u is missing",
                          L->core->name, a);
@@ -871,7 +871,7 @@ static void st_va_call_args(Lower *L, uint32_t nargs, uint32_t named) {
         uint8_t t = st_operand(L, L->arg_wire[a], 0);
         if (t == ST_TYPE_I32) st_push(L, ST_CONV, ST_TYPE_I64, ST_C_I2L, 0);
         st_to_bits(L, t);
-        L->arg_wire[a] = 0;
+        L->arg_wire[a] = WIRE_NONE;
     }
     L->nargs = 0;
     if (L->p->va_tmp < 0) {
@@ -1226,6 +1226,8 @@ static void st_emit_value_op(Lower *L, uint32_t i) {
 
 /* --- Prologue and allocation ---------------------------------------------- */
 
+static bool st_const_string(uint32_t wire, uint32_t *off);
+
 static void st_prologue(Lower *L) {
     const IPCore *core = L->core;
     L->p->num_params = core->num_params;
@@ -1322,6 +1324,31 @@ static void st_assign_locals(Lower *L) {
             n->imm < 0 || (uint32_t)n->imm >= g_cf.core_count)
             continue;
         if (g_cf.cores[n->imm].is_variadic) { has_va_call = true; break; }
+    }
+    /* printf/snprintf with a runtime format pack their arguments exactly
+     * like a variadic call, so they need the same spill cell and heap arena. */
+    for (uint32_t i = L->start_node; i < L->end_node && !has_va_call; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if (n->op != OP_EXTERN_CALL || n->imm < 0 ||
+            (uint32_t)n->imm >= g_cf.extern_count)
+            continue;
+        const char *name = g_cf.externs[n->imm].name;
+        uint32_t fmt_idx;
+        if (!strcmp(name, "printf")) fmt_idx = 0;
+        else if (!strcmp(name, "snprintf")) fmt_idx = 2;
+        else if (!strcmp(name, "sprintf")) fmt_idx = 1;
+        else continue;
+        uint32_t args[ST_ARG_MAX];
+        uint32_t nargs = 0;
+        for (uint32_t a = L->start_node; a < L->end_node && nargs < ST_ARG_MAX; a++) {
+            if (g_cf.nodes[a].op != OP_ARG) continue;
+            if (s_root[a - L->start_node] != i) continue;
+            args[nargs++] = g_cf.nodes[a].in0;
+        }
+        uint32_t off;
+        if (fmt_idx < nargs && args[fmt_idx] != WIRE_NONE &&
+            !st_const_string(args[fmt_idx], &off))
+            has_va_call = true;
     }
     if (has_va_call) {
         L->p->va_tmp = (int32_t)max_locals;
@@ -1442,13 +1469,37 @@ static void st_emit_printf_arg(Lower *L, uint32_t wire, char conv, uint32_t bits
     }
 }
 
+/* A format that is only known at run time: pack every argument (already
+ * through the C default promotions) into the same 8-byte-slot area a
+ * variadic call uses and let the cf_vsnprintf helper parse it.
+ *
+ * `st_va_call_args(L, nargs, 0)` evaluates each argument once and leaves the
+ * area's base on the operand stack, which is what both runtime helpers take. */
+static void st_printf_runtime(Lower *L, uint32_t nargs) {
+    if (L->p->va_tmp < 0) {
+        st_libc_fail(L, "runtime printf without a vararg area");
+        return;
+    }
+    st_va_call_args(L, nargs, 0);
+    if (L->failed) return;
+    st_libc_invoke(L, ST_LIB_PRINTF_RT);
+    st_push(L, ST_VA_LEAVE, ST_TYPE_VOID, 0, 0);
+}
+
+/* printf's C return value: the runtime path sums the emitted lengths, the
+ * literal path reports 0 (as it always has). */
+
 /* Format `nargs` call arguments from index `first` into the current sink.
  * `fmt_idx` is the wire holding the format literal. */
-static void st_printf(Lower *L, uint32_t nargs, uint32_t fmt_idx, uint32_t first) {
+static bool st_printf(Lower *L, uint32_t nargs, uint32_t fmt_idx, uint32_t first) {
     uint32_t foff = 0;
     if (fmt_idx >= nargs || !st_const_string(L->arg_wire[fmt_idx], &foff)) {
-        st_libc_fail(L, "printf/snprintf format must be a string literal");
-        return;
+        if (nargs == 0 || fmt_idx != 0) {
+            st_libc_fail(L, "snprintf format must be a string literal");
+            return false;
+        }
+        st_printf_runtime(L, nargs);
+        return true;
     }
     const char *pool = g_cf.str_pool;
     const char *p = pool + foff;
@@ -1507,12 +1558,12 @@ static void st_printf(Lower *L, uint32_t nargs, uint32_t fmt_idx, uint32_t first
         else if (*q == 'z' || *q == 'j' || *q == 't') { bits = 64; q++; }
         else if (*q == 'h') { q++; if (*q == 'h') q++; }
         char conv = *q;
-        if (!conv) { st_libc_fail(L, "truncated printf conversion"); return; }
+        if (!conv) { st_libc_fail(L, "truncated printf conversion"); return false; }
         q++;
 
         if (arg >= nargs) {
             st_libc_fail(L, "printf format expects more arguments than were passed");
-            return;
+            return false;
         }
         uint32_t wire = L->arg_wire[arg];
         arg++;
@@ -1526,7 +1577,7 @@ static void st_printf(Lower *L, uint32_t nargs, uint32_t fmt_idx, uint32_t first
              * (the same helper vsnprintf uses). */
             if (st_wire_type(&g_cf.nodes[wire]) != ST_TYPE_I64) {
                 st_libc_fail(L, "printf integer conversion on a non-integer argument");
-                return;
+                return false;
             }
             int base = (conv == 'x' || conv == 'X') ? 16 : (conv == 'o' ? 8 : 10);
             int is_signed = (conv == 'd' || conv == 'i');
@@ -1554,7 +1605,7 @@ static void st_printf(Lower *L, uint32_t nargs, uint32_t fmt_idx, uint32_t first
                 if (t == ST_TYPE_F32) st_push(L, ST_CONV, ST_TYPE_F64, ST_C_F2D, 0);
                 else if (t != ST_TYPE_F64) {
                     st_libc_fail(L, "printf float conversion on a non-floating argument");
-                    return;
+                    return false;
                 }
                 if (prec > 30) prec = 30;
                 st_const_i64(L, (int64_t)(prec < 0 ? 6 : prec));
@@ -1590,7 +1641,7 @@ static void st_printf(Lower *L, uint32_t nargs, uint32_t fmt_idx, uint32_t first
             if (t == ST_TYPE_F32) st_push(L, ST_CONV, ST_TYPE_F64, ST_C_F2D, 0);
             else if (t != ST_TYPE_F64) {
                 st_libc_fail(L, "printf float conversion on a non-floating argument");
-                return;
+                return false;
             }
             st_libc_invoke(L, ST_LIB_PRINT_FLOAT);
             continue;
@@ -1600,9 +1651,10 @@ static void st_printf(Lower *L, uint32_t nargs, uint32_t fmt_idx, uint32_t first
             continue;
         }
         st_libc_fail(L, "unsupported printf conversion (supported: d i u x X c s f e g)");
-        return;
+        return false;
     }
     if (!L->failed) st_print_literal(L, (uint32_t)(seg - pool), (uint32_t)(p - seg));
+    return false;
 }
 
 static int st_extern_call(Lower *L, const Node *n) {
@@ -1612,8 +1664,9 @@ static int st_extern_call(Lower *L, const Node *n) {
     uint32_t nargs = n->aux;
 
     if (!strcmp(name, "printf")) {
-        st_printf(L, nargs, 0, 1);
-        st_const_i64(L, 0);              /* printf's int result */
+        bool has_value = st_printf(L, nargs, 0, 1);
+        if (!has_value && !L->failed)
+            st_const_i64(L, 0);          /* printf's int result */
         return 1;
     }
     if (!strcmp(name, "puts")) {
@@ -1786,6 +1839,25 @@ static int st_extern_call(Lower *L, const Node *n) {
         if (L->p->sn_tmp < 0) { st_libc_fail(L, "snprintf without a scratch cell"); return 0; }
         if (L->sn_depth)
             { st_libc_fail(L, "snprintf nested inside another snprintf's arguments"); return 0; }
+        uint32_t foff = 0;
+        if (!st_const_string(L->arg_wire[fmt_idx], &foff)) {
+            /* Runtime format: vsnprintf writes the buffer itself and returns
+             * the full length (the C snprintf contract). */
+            if (L->p->va_tmp < 0) { st_libc_fail(L, "snprintf without a vararg area"); return 0; }
+            st_operand(L, L->arg_wire[0], ST_TYPE_I64);
+            st_push(L, ST_STORE, ST_TYPE_I64, (uint16_t)L->p->sn_tmp, 0);
+            if (bounded) st_operand(L, L->arg_wire[1], ST_TYPE_I64);
+            else st_const_i64(L, 0x7FFFFFFF);
+            st_push(L, ST_STORE, ST_TYPE_I64, (uint16_t)(L->p->sn_tmp + 2), 0);
+            st_push(L, ST_LOAD, ST_TYPE_I64, (uint16_t)L->p->sn_tmp, 0);
+            st_push(L, ST_LOAD, ST_TYPE_I64, (uint16_t)(L->p->sn_tmp + 2), 0);
+            st_const_i64(L, (int64_t)fmt_idx);
+            st_va_call_args(L, nargs, 0);
+            if (L->failed) return 0;
+            st_libc_invoke(L, ST_LIB_SNPRINTF_RT);
+            st_push(L, ST_VA_LEAVE, ST_TYPE_VOID, 0, 0);
+            return 1;
+        }
         st_operand(L, L->arg_wire[0], ST_TYPE_I64);
         st_push(L, ST_STORE, ST_TYPE_I64, (uint16_t)L->p->sn_tmp, 0);
         if (bounded) st_operand(L, L->arg_wire[1], ST_TYPE_I64);
@@ -2081,7 +2153,7 @@ static void st_lower_node(Lower *L, uint32_t i) {
         uint32_t idx = i - L->start_node;
         if (!L->failed && has_result && s_mat[idx])
             st_store_value(L, i, st_wire_type(n));
-        for (uint32_t a = 0; a < ST_ARG_MAX; a++) L->arg_wire[a] = 0;
+        for (uint32_t a = 0; a < ST_ARG_MAX; a++) L->arg_wire[a] = WIRE_NONE;
         L->nargs = 0;
         return;
     }
@@ -2089,7 +2161,7 @@ static void st_lower_node(Lower *L, uint32_t i) {
     case OP_CALL_IND: {
         uint32_t nargs = n->aux;
         for (uint32_t a = 0; a < nargs; a++) {
-            if (!L->arg_wire[a]) {
+            if (L->arg_wire[a] == WIRE_NONE) {
                 if (!L->failed) {
                     snprintf(L->err, L->errlen,
                              "core '%s': indirect call argument %u is missing",
@@ -2100,7 +2172,7 @@ static void st_lower_node(Lower *L, uint32_t i) {
             }
             st_operand(L, L->arg_wire[a], 0);
             st_to_bits(L, L->arg_type[a]);
-            L->arg_wire[a] = 0;
+            L->arg_wire[a] = WIRE_NONE;
         }
         L->nargs = 0;
         /* The callee id is evaluated last and sits below the arguments. */
@@ -2141,7 +2213,7 @@ static void st_lower_node(Lower *L, uint32_t i) {
             return;
         }
         for (uint32_t a = 0; a < nargs; a++) {
-            if (!L->arg_wire[a]) {
+            if (L->arg_wire[a] == WIRE_NONE) {
                 if (!L->failed) {
                     snprintf(L->err, L->errlen, "core '%s': call argument %u is missing",
                              L->core->name, a);
@@ -2151,7 +2223,7 @@ static void st_lower_node(Lower *L, uint32_t i) {
             }
             st_operand(L, L->arg_wire[a], 0);
             st_to_bits(L, L->arg_type[a]);
-            L->arg_wire[a] = 0;
+            L->arg_wire[a] = WIRE_NONE;
         }
         L->nargs = 0;
         if (ret_void) {
@@ -2179,7 +2251,7 @@ static void st_lower_node(Lower *L, uint32_t i) {
         if (callee == (uint32_t)(L->core - g_cf.cores) &&
             nargs == L->core->num_params) {
             for (uint32_t a = 0; a < nargs; a++) {
-                if (!L->arg_wire[a]) {
+                if (L->arg_wire[a] == WIRE_NONE) {
                     if (!L->failed) {
                         snprintf(L->err, L->errlen, "core '%s': tail-call argument %u is missing",
                                  L->core->name, a);
@@ -2190,7 +2262,7 @@ static void st_lower_node(Lower *L, uint32_t i) {
                 uint8_t t = st_operand(L, L->arg_wire[a], 0);
                 if (t == ST_TYPE_I32) st_push(L, ST_CONV, ST_TYPE_I64, ST_C_I2L, 0);
                 st_to_bits(L, t);
-                L->arg_wire[a] = 0;
+                L->arg_wire[a] = WIRE_NONE;
             }
             L->nargs = 0;
             for (uint32_t a = nargs; a-- > 0;) {
@@ -2222,7 +2294,7 @@ static void st_lower_node(Lower *L, uint32_t i) {
             return;
         }
         for (uint32_t a = 0; a < nargs; a++) {
-            if (!L->arg_wire[a]) {
+            if (L->arg_wire[a] == WIRE_NONE) {
                 if (!L->failed) {
                     snprintf(L->err, L->errlen, "core '%s': tail-call argument %u is missing",
                              L->core->name, a);
@@ -2232,7 +2304,7 @@ static void st_lower_node(Lower *L, uint32_t i) {
             }
             st_operand(L, L->arg_wire[a], 0);
             st_to_bits(L, L->arg_type[a]);
-            L->arg_wire[a] = 0;
+            L->arg_wire[a] = WIRE_NONE;
         }
         L->nargs = 0;
 
@@ -2372,6 +2444,7 @@ static bool st_mark_live(const IPCore *core) {
 
 bool st_lower_core(StProgram *p, const IPCore *core, char *err, size_t errlen) {
     Lower L = {0};
+    for (uint32_t a = 0; a < ST_ARG_MAX; a++) L.arg_wire[a] = WIRE_NONE;
     L.p = p;
     L.core = core;
     L.start_node = core->start_node;

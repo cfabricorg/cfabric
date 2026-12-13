@@ -59,6 +59,18 @@ def skip(msg):
     sys.exit(77)
 
 
+def parse_result(text):
+    """The program's result: the `result=` marker if the output did not
+    interleave with it, else the last line that is a bare integer."""
+    m = re.search(r"result=(-?\d+)", text)
+    if m:
+        return int(m.group(1))
+    nums = re.findall(r"^(-?\d+)\s*$", text, re.M)
+    if nums:
+        return int(nums[-1])
+    raise ValueError("no result in output: %r" % text.strip()[:200])
+
+
 def main():
     if not os.path.exists(CF):
         print("cfabric binary not found; run `make` first")
@@ -83,11 +95,7 @@ def main():
         if r.returncode != 0:
             raise RuntimeError("native build: %s" % (r.stderr or r.stdout).strip())
         r = run([out])
-        # A test may print before its result; the `result=` marker wins.
-        m = re.search(r"result=(-?\d+)", r.stdout)
-        if m:
-            return int(m.group(1))
-        return int(r.stdout.strip().split()[0])
+        return parse_result(r.stdout)
 
     def emit_and_run(src, outdir, env=None):
         os.makedirs(outdir, exist_ok=True)
@@ -104,10 +112,11 @@ def main():
         methods = r.stdout
         r = run([java, "-cp", outdir, "CFProgram"])
         text = (r.stdout or "") + (r.stderr or "")
-        m = re.search(r"result=(-?\d+)", text)
-        if not m:
+        try:
+            value = parse_result(text)
+        except ValueError:
             raise RuntimeError("run: %s" % text.strip()[:200])
-        return int(m.group(1)), methods
+        return value, methods
 
     with tempfile.TemporaryDirectory() as td:
         for name in sources:

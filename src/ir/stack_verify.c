@@ -504,6 +504,17 @@ static bool v_linear(V *v) {
                 v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "printf format length");
                 v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "printf format");
                 break;
+            case ST_LIB_PRINTF_RT:
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "printf argument area");
+                v_push(v, ST_TYPE_I64, i);      /* the printed length */
+                break;
+            case ST_LIB_SNPRINTF_RT:
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "snprintf argument area");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "snprintf format slot");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "snprintf size");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "snprintf buffer");
+                v_push(v, ST_TYPE_I64, i);
+                break;
             case ST_LIB_FREE:
             case ST_LIB_PRINT_CSTR:
             case ST_LIB_PRINT_I64:

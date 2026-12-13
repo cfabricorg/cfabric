@@ -291,6 +291,7 @@ enum {
     H_LIB_QSORT, H_LIB_CMPDISP, H_LIB_VSNPRINTF,
     H_LIB_FMT_INT, H_LIB_FMT_FSTR, H_LIB_ROUND_SIG,
     H_LIB_PRINT_INT_FMT, H_LIB_PRINT_FLOAT,
+    H_LIB_PRINTF_RT, H_LIB_SNPRINTF_RT,
     H_COUNT
 };
 
@@ -311,7 +312,8 @@ static const char *const h_name[H_COUNT] = {
     "cf_sn_begin", "cf_sn_end",
     "cf_qsort", "cf_cmpdisp", "cf_vsnprintf",
     "cf_fmt_int", "cf_fmt_fstr", "cf_round_sig",
-    "cf_print_int_fmt", "cf_print_float"
+    "cf_print_int_fmt", "cf_print_float",
+    "cf_printf_rt", "cf_snprintf_rt"
 };
 static const char *const h_desc[H_COUNT] = {
     "(J)J", "(J)J", "(J)J", "(J)J", "(J)J", "(J)J", "(J)J",
@@ -330,7 +332,7 @@ static const char *const h_desc[H_COUNT] = {
     "()V", "(JJ)J",
     "(JJJJ)V", "(JJJ)I", "(JJJJ)J",
     "(JIIIIIII)Ljava/lang/String;", "(Ljava/lang/String;I)Ljava/lang/String;",
-    "(DI)D", "(JJJJJJJJ)V", "(JJJJJD)V"
+    "(DI)D", "(JJJJJJJJ)V", "(JJJJJD)V", "(J)J", "(JJJJ)J"
 };
 
 /* Memory accessors.
@@ -395,7 +397,7 @@ typedef struct {
     uint32_t  nfix;
     uint32_t  label_off[ST_MAX_LABELS];
     uint16_t  helper_ref[H_COUNT];
-    uint64_t  helper_used;
+    uint64_t  helper_used[(H_COUNT + 63) / 64];
     uint16_t  heap_field;
     uint16_t  sp_field;       /* long SP: top of the address-taken-local stack */
     bool      sp_used;
@@ -507,7 +509,7 @@ static void c_fconst(Emit *e, uint32_t bits) {
 }
 
 static uint16_t e_helper(Emit *e, uint32_t helper) {
-    e->helper_used |= 1ull << helper;
+    e->helper_used[helper / 64] |= 1ull << (helper % 64);
     if (!e->helper_ref[helper])
         e->helper_ref[helper] = cp_methodref(&e->pool, "CFProgram", h_name[helper], h_desc[helper]);
     if (e->pool.oom) e_fail(e, "constant pool overflow");
@@ -1572,7 +1574,8 @@ static void emit_one(Emit *e, const StProgram *p, uint32_t i, const Split *sp) {
             H_LIB_STRTOL, H_LIB_STRTOD, H_LIB_MEMCHR,
             H_LIB_STRCSPN, H_LIB_STRSPN, H_LIB_STRPBRK, H_LIB_STRNCAT,
             H_LIB_SN_BEGIN, H_LIB_SN_END, H_LIB_QSORT, H_LIB_VSNPRINTF,
-            H_LIB_PRINT_INT_FMT, H_LIB_PRINT_FLOAT
+            H_LIB_PRINT_INT_FMT, H_LIB_PRINT_FLOAT,
+            H_LIB_PRINTF_RT, H_LIB_SNPRINTF_RT
         };
         if (in->a >= ST_LIB_COUNT) { e_fail(e, "unknown libc helper %u", in->a); break; }
         c_invokestatic(e, e_helper(e, lib_map[in->a]));
@@ -3760,6 +3763,54 @@ static void emit_helper_libmem(Emit *e, uint32_t helper) {
                        cp_utf8(&e->pool, h_desc[helper]), 0x0002 | 0x0008, 16, 25);
         break;
     }
+    case H_LIB_SNPRINTF_RT: {
+        /* (J dst, J size, J fmt_slot, J area) -> J length.  The packed area
+         * holds every argument; `fmt_slot` is the format's index (0 for
+         * printf, 2 for snprintf) and the conversions read from the slot
+         * after it, like the unnamed arguments after a variadic call's named
+         * parameters. */
+        c_local_raw(e, ST_TYPE_I64, 6, false);        /* area */
+        c_local_raw(e, ST_TYPE_I64, 4, false); c_lconst(e, 8); c1(e, J_OP_LMUL);
+        c1(e, J_OP_LADD);
+        c_local_raw(e, ST_TYPE_I64, 8, true);         /* fmt address */
+        c_local_raw(e, ST_TYPE_I64, 0, false);        /* dst */
+        c_local_raw(e, ST_TYPE_I64, 2, false);        /* size */
+        c_local_raw(e, ST_TYPE_I64, 8, false);
+        c_invokestatic(e, e_helper(e, H_LD64));       /* fmt */
+        c_local_raw(e, ST_TYPE_I64, 8, false); c_lconst(e, 8); c1(e, J_OP_LADD);
+        c_invokestatic(e, e_helper(e, H_LIB_VSNPRINTF));
+        c1(e, J_OP_LRETURN);
+        e_flush_method(e, cp_utf8(&e->pool, h_name[helper]),
+                       cp_utf8(&e->pool, h_desc[helper]), 0x0002 | 0x0008, 10, 10);
+        break;
+    }
+    case H_LIB_PRINTF_RT: {
+        /* (J area) -> void: measure, format into a scratch buffer, print. */
+        c_lconst(e, 0); c_lconst(e, 0); c_lconst(e, 0);
+        c_local_raw(e, ST_TYPE_I64, 0, false);
+        c_invokestatic(e, e_helper(e, H_LIB_SNPRINTF_RT));
+        c_local_raw(e, ST_TYPE_I64, 2, true);         /* len */
+        c_local_raw(e, ST_TYPE_I64, 2, false);
+        c1(e, J_OP_LCONST_1); c1(e, J_OP_LADD);
+        c_invokestatic(e, e_helper(e, H_STACK_ALLOC));
+        c_local_raw(e, ST_TYPE_I64, 4, true);         /* buf */
+        c_local_raw(e, ST_TYPE_I64, 4, false);
+        c_local_raw(e, ST_TYPE_I64, 2, false); c1(e, J_OP_LCONST_1); c1(e, J_OP_LADD);
+        c_lconst(e, 0);                               /* format is slot 0 */
+        c_local_raw(e, ST_TYPE_I64, 0, false);
+        c_invokestatic(e, e_helper(e, H_LIB_SNPRINTF_RT));
+        c1(e, 0x58);                                  /* pop2 (long result) */
+        c_local_raw(e, ST_TYPE_I64, 4, false);
+        c_local_raw(e, ST_TYPE_I64, 2, false);
+        c_invokestatic(e, e_helper(e, H_LIB_PRINT_BYTES));
+        c_local_raw(e, ST_TYPE_I64, 4, false);
+        c_invokestatic(e, e_helper(e, H_STACK_RELEASE));
+        c_local_raw(e, ST_TYPE_I64, 2, false);        /* printf returns the length */
+        c1(e, J_OP_LRETURN);
+        e_flush_method(e, cp_utf8(&e->pool, h_name[helper]),
+                       cp_utf8(&e->pool, h_desc[helper]), 0x0002 | 0x0008, 10, 6);
+        break;
+    }
     case H_LIB_PRINT_INT_FMT: {
         /* (J v, J base, J flags, J width, J prec, J hasPrec, J signed,
          *  J upper) -> void: print the C-formatted integer.  Longs, not ints,
@@ -4715,12 +4766,13 @@ bool cf_jvm_emit(char *err, size_t errlen) {
 
     /* Helpers may reference other helpers (the float accessors go through the
      * integer ones), so emit to a fixpoint instead of one forward pass. */
-    uint64_t emitted = 0;
+    uint64_t emitted[(H_COUNT + 63) / 64] = {0};
     bool progress = true;
     while (progress && e->ok) {
         progress = false;
         for (uint32_t h = 0; h < H_COUNT; h++) {
-            if (!(e->helper_used & (1ull << h)) || (emitted & (1ull << h))) continue;
+            if (!(e->helper_used[h / 64] & (1ull << (h % 64))) ||
+                (emitted[h / 64] & (1ull << (h % 64)))) continue;
             if (h == H_STACK_ALLOC || h == H_STACK_RELEASE) emit_helper_stack(e, h);
             else if (h >= H_LIB_MEMCPY) emit_helper_libmem(e, h);
             else if (h <= H_LD64) emit_helper_load(e, h);
@@ -4728,7 +4780,7 @@ bool cf_jvm_emit(char *err, size_t errlen) {
             else if (h <= H_FST64) emit_helper_float(e, h);
             else if (h < H_LIB_CSTR) emit_helper_misc(e, h);
             else emit_helper_libc(e, h);
-            emitted |= 1ull << h;
+            emitted[h / 64] |= 1ull << (h % 64);
             progress = true;
         }
     }

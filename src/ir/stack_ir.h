@@ -168,6 +168,8 @@ enum StLib {
                              *  J hasPrec, J signed, J upper)          */
     ST_LIB_PRINT_FLOAT,     /* (J fmt_off, J fmt_len, J prec, J keep,
                              *  D value): String.format + C fixups     */
+    ST_LIB_PRINTF_RT,       /* (J area) -> J length: runtime format     */
+    ST_LIB_SNPRINTF_RT,     /* (J dst, J size, J fmt_slot, J area) -> J */
     ST_LIB_COUNT
 };
 
