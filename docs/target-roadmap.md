@@ -61,13 +61,11 @@ intrinsics, RVC (`--density`), ELF32 object output (`-c`), constant
 rematerialisation of spilled wires, 64-bit integer memory loads/stores, and
 the bare-metal ELF32 image for `qemu-system-riscv32 -M virt`.
 
-Remaining (run coverage 49/50):
+Run coverage is 50/50. Remaining:
 - [ ] In-tree linker target applier (external `riscv64-elf-ld` works today).
 - [ ] Atomics (A extension), inline asm, TLS.
 - [x] Variadic definitions and `va_list` (a0-a7 home below the incoming sp,
       coerced floating-point arguments).
-- [ ] `46_u64_fp_conversions`: one double -> u64 case is wrong only with
-      register allocation (`CF_NO_REGALLOC=1` matches).
 - [ ] Single-hart only: no `cf_run_parallel` dispatcher in the boot stub.
 
 ## PPC32 backlog
@@ -87,9 +85,8 @@ Remaining:
 - [ ] Single-hart only: no `cf_run_parallel` dispatcher in the boot stub.
 - [x] Variadic definitions and `va_list` (parameter-area home, the ABI's
       eight-word parameter area reserved on every call).
-- [ ] Run the backend across the wider `tests/programs/` suite (run
-      coverage 49/50: only `46_u64_fp_conversions` remains, one
-      double -> u64 case).
+- [x] Run the backend across the wider `tests/programs/` suite: 50/50
+      compile, run under QEMU and match the host reference.
 
 ## MIPS32 backlog
 
@@ -110,8 +107,8 @@ Remaining:
 - [ ] MDMX / MSA SIMD, inline asm, TLS.
 - [x] Variadic definitions and `va_list` (o32 `a0-a3` home, FP arguments
       coerced to integer words, named FP parameters read from the core bank).
-- [ ] Run the backend across the wider `tests/programs/` suite (run
-      coverage 49/50: only `46_u64_fp_conversions` remains).
+- [x] Run the backend across the wider `tests/programs/` suite: 50/50
+      compile, run under QEMU and match the host reference.
 - [ ] Register allocation for double-precision FP wires (Flip-Flops and f32
       wires are coloured).
 

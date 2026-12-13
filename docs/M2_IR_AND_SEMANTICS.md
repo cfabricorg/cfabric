@@ -6,7 +6,7 @@
 
 ## 2. Semantic Rules Across the Netlist IR
 1. **Integer Types & Signedness**: Signedness is carried by operations (`OP_SDIV`/`OP_SMOD`/`OP_ASR` vs `OP_UDIV`/`OP_UMOD`/`OP_LSR`, `OP_SXT*` vs `OP_UXT*`, signed `CC_LT..CC_GE` vs unsigned `CC_LO..CC_HS`).
-2. **Floating-Point Types**: `FLAG_FLOAT` marks FP wires (`FLAG_F32` for 32-bit `float`, otherwise 64-bit `double`). `long double` is not an FP wire: `TY_F128` is a 16-byte memory object whose value is its address. It is IEEE binary128 on ARM64 SysV and x87 80-bit on x86-64 SysV, where `OP_X87` (`aux` = `X87Op`) carries extended-precision arithmetic, comparisons and conversions.
+2. **Floating-Point Types**: `FLAG_FLOAT` marks FP wires (`FLAG_F32` for 32-bit `float`, otherwise 64-bit `double`). Every node whose result is an FP value must carry it - including `OP_MEM_LD` of `MEM_F32`/`MEM_F64`: PnR keys its register class off the flag, while the emitter keys the actual `fld`/`flw` off the memory kind, so a missing flag hands an FP value an integer register. `long double` is not an FP wire: `TY_F128` is a 16-byte memory object whose value is its address. It is IEEE binary128 on ARM64 SysV and x87 80-bit on x86-64 SysV, where `OP_X87` (`aux` = `X87Op`) carries extended-precision arithmetic, comparisons and conversions.
 3. **Constants & Arithmetic**: `OP_CONST` indexes `g_cf.consts[imm]` (`0 <= imm < g_cf.const_count`).
 4. **Comparisons & Booleans**: `OP_CMP` produces `0`/`1` (`FLAG_BOOL` when boolean).
 5. **Variables & Control Flow**: `Core` (`src/ir/cfabric_ir.h`) owns locals/params; `OP_LABEL`, `OP_JMP`, `OP_BRZ`, `OP_BRNZ`, `OP_BR_CMP*` encode CFG edges.
