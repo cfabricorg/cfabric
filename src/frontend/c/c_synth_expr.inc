@@ -58,6 +58,11 @@ static uint16_t access_bitfield(LVal lv, uint16_t value) {
     for (unsigned done = 0; done < width; shift = 0) {
         unsigned bytes = (width - done + shift + 7) / 8;
         unsigned size = bytes >= 8 ? 8 : bytes >= 4 ? 4 : bytes >= 2 ? 2 : 1;
+        /* Bit numbering is LSB-first in the value, which multi-byte memory
+         * accesses only match on a little-endian target: a field spanning
+         * bytes would be assembled in the wrong order.  Byte accesses are
+         * endian-neutral, so use them on big-endian targets. */
+        if (cf_target_big_endian()) size = 1;
         unsigned count = size * 8 - shift;
         if (count > width - done) count = width - done;
         uint8_t mk = size == 8 ? MEM_I64 : size == 4 ? MEM_U32 : size == 2 ? MEM_U16 : MEM_U8;
