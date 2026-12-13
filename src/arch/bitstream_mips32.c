@@ -1231,19 +1231,22 @@ static void emit_core(IPCore *core) {
         case OP_UTOF: {
             bool d = !node_f32(n);
             load_wire(core, T0, n->in0);
-            uint32_t at = 0;
-            if (n->op == OP_UTOF) {
-                at = branch_placeholder(0x01, T0, 1);   /* bgez t0 -> done */
-                m_srl(T1, T0, 1);
-                m_andi(T2, T0, 1);
-                m_or(T1, T1, T2);
-                fp_mtc1(T1, F0);
-            } else {
-                fp_mtc1(T0, F0);
-            }
+            /* Convert unconditionally: the negative path used to be the only
+             * one that loaded F0, so a non-negative input converted whatever
+             * the previous operation left there. */
+            fp_mtc1(T0, F0);
             if (d) fp_cvt_d_w(F0, F0); else fp_cvt_s_w(F0, F0);
             if (n->op == OP_UTOF) {
-                fp_arith(F0, F0, F0, 0, d);              /* double the halved value */
+                /* x >= 2^31: convert x - 2^31 exactly and add 2^31 back
+                 * (halving and doubling would drop the low bit). */
+                uint32_t at = branch_placeholder(0x01, T0, 1);  /* bgez t0 -> done */
+                li32(T1, 0x80000000u);
+                m_xor(T0, T0, T1);
+                fp_mtc1(T0, F0);
+                if (d) fp_cvt_d_w(F0, F0); else fp_cvt_s_w(F0, F0);
+                if (d) { li32(T1, 0x41E00000u); fp_mtc1(T1, F2); fp_mtc1(ZERO, F2 + 1u); }
+                else   { li32(T1, 0x4F000000u); fp_mtc1(T1, F2); }
+                fp_arith(F0, F0, F2, 0, d);              /* + 2^31 */
                 patch_branch(at, s_off);
             }
             fp_store_wire(core, i, F0, !d);
