@@ -2134,6 +2134,11 @@ int main(int argc, char **argv) {
     bool special_output = gpu_mode || g_cf.target_arch == ARCH_WASM ||
                           g_cf.target_arch == ARCH_JVM ||
                           (g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL));
+    if (g_cf.target_arch == ARCH_JVM &&
+        (link_mode || native_inputs ||
+         (g_cf.cli_flags & (CLI_HOSTED | CLI_BARE_METAL | CLI_VERILOG))))
+        cf_die(0, "--jvm emits a single class file; it cannot be combined with "
+                  "--link, -c, --exe, --bare-metal or --verilog");
 #if CF_FRONTEND_VALA
     size_t checked_packages;
     char *const *checked_requests = cf_pkg_config_requests(g_cf.packages, &checked_packages);
@@ -2342,7 +2347,7 @@ int main(int argc, char **argv) {
     char default_object[PATH_MAX];
     if (g_cf.cli_flags & CLI_HOSTED) {
         if ((g_cf.cli_flags & CLI_HOSTED) == CLI_HOSTED) cf_die(0, "-c and --exe are mutually exclusive");
-        if (special_output) cf_die(0, "%s cannot be combined with --wasm, --verilog or --bare-metal", hosted_mode);
+        if (special_output) cf_die(0, "%s cannot be combined with --wasm, --jvm, --verilog or --bare-metal", hosted_mode);
         if (g_cf.target_os == CF_OS_WINDOWS) {
             if (g_cf.target_arch != ARCH_X64) cf_die(0, "Windows support currently targets x86-64 only");
             die_trailing_args(argc, argv, prog_arg_start);

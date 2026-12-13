@@ -99,6 +99,27 @@ All notable changes to CFabric are recorded here. The format follows
   17.1 % (mandelbrot) and 26.8 % (collatz); C1 and C2 are unchanged, as the
   mode split predicted. `CF_JVM_NO_FUSE=1` restores the pre-M2 shape for A/B
   runs and `--stats` now reports `methods/ir/locals/fused`.
+- **JVM target memory fast path (M3)**: a whole-program provenance analysis
+  classifies 1-D scalar globals whose address never escapes and whose every
+  access has the same width and element scale as *direct arrays*. They are
+  emitted as `private static final` Java primitive arrays (`int[]`, `double[]`,
+  …) and every element access becomes a single `?aload`/`?astore`, so the
+  interpreter executes one opcode where it used to call a helper that
+  assembled the value from bytes. Everything else keeps the shadow heap.
+  `CF_JVM_BYTE_HEAP=1` restores the pre-M3 memory model for A/B and
+  `CF_JVM_BYTEBUF_HEAP=1` selects `java.nio.ByteBuffer` heap accessors (a
+  documented trade-off: 58 % faster under C2 on a heap-bound kernel, 4.5×
+  slower in the interpreter, which is why typed arrays are the default).
+  Measured against the pre-M3 memory model: `scale_i32` −70.8 % interpreter /
+  −43.9 % C2, `sum_f64` −87.2 % / −31.7 %, `copy_i64` −89.9 % / −71.7 %;
+  8-bit kernels (`sieve`, `mandelbrot`) unchanged, as a `baload` was already
+  one opcode (`sieve` also falls back: its inner loop uses a strength-reduced
+  address with two dynamic terms). The element index is recovered through
+  `COPY`/`ADD`/`SUB`/flip-flop propagation, accepting a folded index only for
+  byte arrays or an explicit `<< log2(size)`; anything else disqualifies the
+  global, so mixed programs stay correct. `tests/jvm/memory_mixed.c` covers the direct, same-width-view,
+  address-taken and cross-width cases, and `--jvm` now rejects `--link`, `-c`,
+  `--exe`, `--bare-metal` and `--verilog` with a clear diagnostic.
 
 - **MIPS32 backend** (`--arch=mips32`): a spill-all emitter for big-endian
   MIPS32r2 (O32 ABI) covering integer C, 64-bit integers, floating point,

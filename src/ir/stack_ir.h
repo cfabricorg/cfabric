@@ -98,6 +98,9 @@ enum StOp {
     ST_SHL_IMM,    /* a = count (0..63); pops one i64, pushes one */
     ST_ASR_IMM,
     ST_LSR_IMM,
+    ST_ARR_BASE,   /* a = direct-array index; pushes the array reference */
+    ST_ARR_LD,     /* b = MemKind; pops i32 index and the reference, pushes value */
+    ST_ARR_ST,     /* b = MemKind; pops value, i32 index and the reference */
     ST_INVOKE      /* a = helper id (StHelper); pops per helper, pushes result */
 };
 
@@ -161,6 +164,34 @@ typedef struct {
     /* Set by the verifier when the program is well formed. */
     bool     verified;
 } StProgram;
+
+/* --- Direct Java arrays ----------------------------------------------------
+ *
+ * A global C array whose every access is a same-width, same-scale indexed
+ * access and whose address never escapes can live in a Java primitive array
+ * instead of the shadow heap.  That turns each element access into a single
+ * `?aload`/`?astore`, which is one opcode in the interpreter and a
+ * vectorizable, bounds-check-eliminable access under C2.
+ */
+#define ST_ARRAY_MAX 256
+
+typedef struct {
+    uint32_t global_id;
+    uint8_t  mem_kind;   /* element accessor kind (MEM_I32, MEM_F64, ...) */
+    uint8_t  elem_size;  /* bytes per element */
+    uint32_t count;      /* elements */
+} StArray;
+
+void           st_plan_arrays(bool enable);          /* classify every global */
+uint32_t       st_array_count(void);
+const StArray *st_array_at(uint32_t index);
+int32_t        st_array_for_global(uint32_t global_id);   /* index or -1 */
+
+/* Direct-array index for the wire currently known to hold an array base, or
+ * -1.  Valid only while a core is being lowered / planned. */
+int32_t        st_wire_array(uint32_t wire);
+int32_t        st_wire_array_index(uint32_t wire);
+int32_t        st_wire_array_offset(uint32_t wire);
 
 /* Lower one netlist core into `p` (which must have been reset).  Returns false
  * and leaves a diagnostic in `err` if the core uses an unsupported op. */

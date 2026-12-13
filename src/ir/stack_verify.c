@@ -246,6 +246,31 @@ bool st_verify(StProgram *p, const IPCore *core, char *err, size_t errlen) {
             break;
         }
 
+        case ST_ARR_BASE:
+            v_push(&v, ST_TYPE_REF, i);
+            break;
+
+        case ST_ARR_LD: {
+            uint8_t idx = v_pop(&v, i);
+            v_expect(&v, i, idx, ST_TYPE_I32, "array index");
+            uint8_t ref = v_pop(&v, i);
+            v_expect(&v, i, ref, ST_TYPE_REF, "array reference");
+            v_push(&v, in->type, i);
+            break;
+        }
+
+        case ST_ARR_ST: {
+            uint8_t val = v_pop(&v, i);
+            uint8_t want = in->b == MEM_F32 ? ST_TYPE_F32 :
+                           in->b == MEM_F64 ? ST_TYPE_F64 : ST_TYPE_I64;
+            v_expect(&v, i, val, want, "array store value");
+            uint8_t idx = v_pop(&v, i);
+            v_expect(&v, i, idx, ST_TYPE_I32, "array index");
+            uint8_t ref = v_pop(&v, i);
+            v_expect(&v, i, ref, ST_TYPE_REF, "array reference");
+            break;
+        }
+
         case ST_MEM_LD: {
             uint8_t addr = v_pop(&v, i);
             v_expect(&v, i, addr, ST_TYPE_I64, "load address");

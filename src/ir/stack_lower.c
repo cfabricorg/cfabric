@@ -32,6 +32,27 @@
 #define ST_FUSE_DEPTH   16    /* max fused expression height */
 #define ST_FUSE_SCAN    64    /* max distance for the flop write barrier */
 #define ST_ACTIVE_MAX   1024  /* simultaneously live temporaries */
+#define MAX_WIRES_PROV  ST_MAX_WIRES
+
+/* --- Direct-array plan ---------------------------------------------------- */
+
+static StArray  s_arr[ST_ARRAY_MAX];
+static uint32_t s_arr_count;
+static bool     s_arr_disq[ST_ARRAY_MAX];
+
+/* Sorted (data offset -> global id) table for GLOB_ADDR decoding. */
+struct StOffEnt { uint32_t off; int32_t global; };
+static struct StOffEnt s_offtab[MAX_GLOBALS];
+static uint32_t s_offtab_count;
+
+/* Provenance of the wire / flip-flop slot currently being analysed: the direct
+ * array it points into (or -1). */
+static int32_t s_prov[MAX_WIRES_PROV];      /* array index, or -1 */
+static int32_t s_prov_off[MAX_WIRES_PROV];  /* constant byte offset into it */
+static int32_t s_prov_idx[MAX_WIRES_PROV];  /* wire holding the element index, or -1 */
+static int32_t s_slot_prov[MAX_LOCALS];
+static int32_t s_slot_prov_off[MAX_LOCALS];
+static int32_t s_slot_prov_idx[MAX_LOCALS];
 
 /* Per-wire analysis, indexed by (wire - start_node). */
 static uint16_t s_use[ST_MAX_WIRES];
@@ -85,6 +106,318 @@ static uint32_t st_string_base(void) {
 }
 uint32_t cf_jvm_string_base(void) { return st_string_base(); }
 uint32_t cf_jvm_heap_bytes(void) { return st_string_base() + g_cf.str_used + 65536u; }
+
+static uint8_t st_kind_size(uint8_t kind) { return cf_mem_width(kind); }
+
+static uint8_t st_type_mem_kind(uint16_t base) {
+    switch (base) {
+    case TY_BOOL: case TY_I8:  return MEM_I8;
+    case TY_U8:                return MEM_U8;
+    case TY_I16:               return MEM_I16;
+    case TY_U16:               return MEM_U16;
+    case TY_I32:               return MEM_I32;
+    case TY_U32:               return MEM_U32;
+    case TY_I64: case TY_U64:  return MEM_I64;
+    case TY_F32:               return MEM_F32;
+    case TY_F64:               return MEM_F64;
+    default:                   return 0xFF;
+    }
+}
+
+static int32_t st_global_at_offset(uint32_t off) {
+    uint32_t lo = 0, hi = s_offtab_count;
+    while (lo < hi) {
+        uint32_t mid = (lo + hi) / 2;
+        if (s_offtab[mid].off < off) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo < s_offtab_count && s_offtab[lo].off == off) return s_offtab[lo].global;
+    return -1;
+}
+
+int32_t st_array_for_global(uint32_t global_id) {
+    for (uint32_t i = 0; i < s_arr_count; i++)
+        if (s_arr[i].global_id == global_id) return (int32_t)i;
+    return -1;
+}
+
+uint32_t st_array_count(void) { return s_arr_count; }
+
+const StArray *st_array_at(uint32_t index) {
+    return index < s_arr_count ? &s_arr[index] : NULL;
+}
+
+int32_t st_wire_array(uint32_t wire) {
+    if (wire >= ST_MAX_WIRES) return -1;
+    return s_prov[wire];
+}
+
+/* Element index wire carried by an array-derived address, or WIRE_NONE. */
+int32_t st_wire_array_index(uint32_t wire) {
+    if (wire >= ST_MAX_WIRES) return -1;
+    return s_prov_idx[wire];
+}
+
+/* Constant byte offset carried by an array-derived address. */
+int32_t st_wire_array_offset(uint32_t wire) {
+    if (wire >= ST_MAX_WIRES) return 0;
+    return s_prov_off[wire];
+}
+
+/* --- Provenance ------------------------------------------------------------
+ * Which wires/slots hold the base address of which direct array, and how many
+ * bytes into it.  Conservative: any write of a non-array value into a slot
+ * invalidates it, and any use that is not address arithmetic or a memory
+ * access disqualifies the array entirely.
+ */
+static void st_prov_run(const IPCore *core, bool plan) {
+    uint32_t start = core->start_node, end = core->end_node;
+    uint32_t nw = end - start;
+
+    for (uint32_t i = start; i < end; i++) {
+        s_prov[i] = -1; s_prov_off[i] = 0; s_prov_idx[i] = -1;
+    }
+    for (uint32_t s = 0; s < MAX_LOCALS; s++) {
+        s_slot_prov[s] = -1; s_slot_prov_off[s] = 0; s_slot_prov_idx[s] = -1;
+    }
+    if (!nw) return;
+
+    for (int pass = 0; pass < 4; pass++) {
+        for (uint32_t i = start; i < end; i++) {
+            const Node *n = &g_cf.nodes[i];
+            int32_t g = -1;
+            switch (n->op) {
+            case OP_GLOB_ADDR: {
+                int32_t id = st_global_at_offset((uint32_t)n->imm);
+                if (id >= 0) {
+                    int32_t a = st_array_for_global((uint32_t)id);
+                    if (a >= 0) { g = a; s_prov_off[i] = 0; s_prov_idx[i] = -1; }
+                }
+                break;
+            }
+            case OP_COPY:
+                if (n->in0 != WIRE_NONE && n->in0 >= start && n->in0 < end) {
+                    g = s_prov[n->in0];
+                    s_prov_off[i] = s_prov_off[n->in0];
+                    s_prov_idx[i] = s_prov_idx[n->in0];
+                }
+                break;
+            case OP_ADD_IMM:
+                if (n->in0 != WIRE_NONE && n->in0 >= start && n->in0 < end &&
+                    s_prov[n->in0] >= 0) {
+                    g = s_prov[n->in0];
+                    s_prov_off[i] = s_prov_off[n->in0] + n->imm;
+                    s_prov_idx[i] = s_prov_idx[n->in0];
+                }
+                break;
+            case OP_SUB_IMM:
+                if (n->in0 != WIRE_NONE && n->in0 >= start && n->in0 < end &&
+                    s_prov[n->in0] >= 0) {
+                    g = s_prov[n->in0];
+                    s_prov_off[i] = s_prov_off[n->in0] - n->imm;
+                    s_prov_idx[i] = s_prov_idx[n->in0];
+                }
+                break;
+            case OP_ADD: {
+                /* pointer + constant (either side) */
+                uint16_t pw = WIRE_NONE, cw = WIRE_NONE;
+                if (n->in0 != WIRE_NONE && n->in0 >= start && n->in0 < end &&
+                    s_prov[n->in0] >= 0) { pw = n->in0; cw = n->in1; }
+                else if (n->in1 != WIRE_NONE && n->in1 >= start && n->in1 < end &&
+                         s_prov[n->in1] >= 0) { pw = n->in1; cw = n->in0; }
+                if (pw == WIRE_NONE || cw == WIRE_NONE || cw < start || cw >= end)
+                    break;
+                const Node *other = &g_cf.nodes[cw];
+                if (other->op == OP_CONST) {
+                    g = s_prov[pw];
+                    s_prov_off[i] = s_prov_off[pw] + (int32_t)g_cf.consts[other->imm];
+                    s_prov_idx[i] = s_prov_idx[pw];
+                    break;
+                }
+                /* pointer + element index: allowed only once per address, and
+                 * only when the scale is already folded in (byte arrays) or is
+                 * an explicit shift by log2(element size). */
+                int32_t a = s_prov[pw];
+                if (s_prov_idx[pw] >= 0) { s_arr_disq[a] = true; break; }
+                uint8_t esize = s_arr[a].elem_size;
+                if (esize == 1) {
+                    g = a;
+                    s_prov_off[i] = s_prov_off[pw];
+                    s_prov_idx[i] = cw;
+                    break;
+                }
+                uint32_t want = esize == 8 ? 3 : esize == 4 ? 2 : 1;
+                if (other->op == OP_SHL_IMM && (uint32_t)(other->aux & 63u) == want) {
+                    g = a;
+                    s_prov_off[i] = s_prov_off[pw];
+                    s_prov_idx[i] = other->in0;
+                    break;
+                }
+                s_arr_disq[a] = true;   /* folded address we cannot decompose */
+                break;
+            }
+            case OP_FFLOP_RD:
+                if (n->imm >= 0 && n->imm < MAX_LOCALS && s_slot_prov[n->imm] >= 0) {
+                    g = s_slot_prov[n->imm];
+                    s_prov_off[i] = s_slot_prov_off[n->imm];
+                    s_prov_idx[i] = s_slot_prov_idx[n->imm];
+                }
+                break;
+            case OP_FFLOP_WR: {
+                if (n->imm < 0 || n->imm >= MAX_LOCALS) break;
+                int32_t pw = (n->in0 != WIRE_NONE && n->in0 >= start && n->in0 < end)
+                             ? s_prov[n->in0] : -1;
+                int32_t poff = pw >= 0 ? s_prov_off[n->in0] : 0;
+                int32_t pidx = pw >= 0 ? s_prov_idx[n->in0] : -1;
+                if (pw < 0) {
+                    s_slot_prov[n->imm] = -2;               /* slot also holds non-pointers */
+                } else if (s_slot_prov[n->imm] == -1) {
+                    s_slot_prov[n->imm] = pw;
+                    s_slot_prov_off[n->imm] = poff;
+                    s_slot_prov_idx[n->imm] = pidx;
+                } else if (s_slot_prov[n->imm] != pw || s_slot_prov_off[n->imm] != poff ||
+                           s_slot_prov_idx[n->imm] != pidx) {
+                    s_slot_prov[n->imm] = -2;
+                }
+                break;
+            }
+            default:
+                break;
+            }
+            if (g >= 0 && s_prov[i] < 0) s_prov[i] = g;
+        }
+    }
+
+    if (!plan) return;
+
+    /* Validate every use of an array-derived wire. */
+    for (uint32_t i = start; i < end; i++) {
+        const Node *n = &g_cf.nodes[i];
+        uint16_t ops[3] = { n->in0, n->in1, n->in2 };
+        for (int k = 0; k < 3; k++) {
+            uint16_t w = ops[k];
+            if (w == WIRE_NONE || w < start || w >= end) continue;
+            int32_t a = s_prov[w];
+            if (a < 0) continue;
+            bool ok = false;
+            switch (n->op) {
+            case OP_COPY: case OP_ADD_IMM: case OP_SUB_IMM: case OP_FFLOP_WR:
+                ok = (k == 0);
+                break;
+            case OP_ADD: {
+                /* The address side may be added to a constant or to the
+                 * element index (byte arrays, or an explicit shift). */
+                uint16_t other = k == 0 ? n->in1 : n->in0;
+                if (other == WIRE_NONE || other < start || other >= end) break;
+                const Node *on = &g_cf.nodes[other];
+                ok = on->op == OP_CONST || on->op == OP_SHL_IMM ||
+                     s_arr[a].elem_size == 1;
+                break;
+            }
+            case OP_MEM_LD: case OP_MEM_ST:
+                ok = (k == 0);
+                if (ok) {
+                    /* An address that already carries an element index cannot
+                     * also take one from the access node: two dynamic terms
+                     * would have to be summed. */
+                    if (s_prov_idx[w] >= 0 && n->in1 != WIRE_NONE) {
+                        ok = false;
+                        break;
+                    }
+                    uint8_t kind = MEM_AUX_KIND(n->aux);
+                    uint8_t scale = MEM_AUX_SCALE(n->aux);
+                    const StArray *arr = &s_arr[a];
+                    uint32_t want_scale = arr->elem_size == 8 ? 3 : arr->elem_size == 4 ? 2 :
+                                          arr->elem_size == 2 ? 1 : 0;
+                    /* A constant element index carries its offset in `imm`
+                     * and has no scale; an indexed access must scale by
+                     * exactly the element size. */
+                    bool scale_ok = n->in1 == WIRE_NONE || scale == want_scale;
+                    if ((n->aux & MEM_AUX_VOLATILE) || st_kind_size(kind) != arr->elem_size ||
+                        !scale_ok || (n->imm % (int32_t)arr->elem_size) != 0)
+                        ok = false;
+                }
+                break;
+            default:
+                ok = false;
+                break;
+            }
+            if (!ok) {
+                if (getenv("CF_JVM_TRACE_PLAN"))
+                    fprintf(stderr, "[plan] core '%s' node w%u (%s) disqualifies "
+                            "array '%s' (operand %d, kind %u, scale %u, imm %d)\n",
+                            core->name, i, cf_op_name(n->op),
+                            g_cf.globals[s_arr[a].global_id].name, k,
+                            MEM_AUX_KIND(n->aux), MEM_AUX_SCALE(n->aux), n->imm);
+                s_arr_disq[a] = true;
+                s_prov[w] = -1;    /* stop tracking this global here */
+            }
+        }
+    }
+}
+
+void st_plan_arrays(bool enable) {
+    s_arr_count = 0;
+    s_offtab_count = 0;
+    if (!enable) return;
+
+    for (uint32_t i = 0; i < g_cf.global_count; i++) {
+        const GlobalVar *gv = &g_cf.globals[i];
+        if (gv->replacement) continue;
+        if (s_offtab_count < MAX_GLOBALS) {
+            s_offtab[s_offtab_count].off = gv->data_off;
+            s_offtab[s_offtab_count].global = (int32_t)i;
+            s_offtab_count++;
+        }
+    }
+    /* insertion sort by offset (the table is small relative to the sort's cost
+     * only when already ordered, which it usually is) */
+    for (uint32_t i = 1; i < s_offtab_count; i++) {
+        uint32_t k = i;
+        while (k > 0 && s_offtab[k - 1].off > s_offtab[k].off) {
+            struct StOffEnt t = s_offtab[k - 1];
+            s_offtab[k - 1] = s_offtab[k];
+            s_offtab[k] = t;
+            k--;
+        }
+    }
+    /* ambiguous offsets (aliased statics) cannot be classified */
+    for (uint32_t i = 1; i < s_offtab_count; i++)
+        if (s_offtab[i].off == s_offtab[i - 1].off)
+            s_offtab[i].global = s_offtab[i - 1].global = -2;
+
+    for (uint32_t i = 0; i < g_cf.global_count && s_arr_count < ST_ARRAY_MAX; i++) {
+        const GlobalVar *gv = &g_cf.globals[i];
+        if (gv->replacement || gv->addr_taken) continue;
+        const CType *t = &gv->type;
+        if (!t->is_array || t->ptr_depth || t->inner_shape) continue;
+        uint8_t kind = st_type_mem_kind(t->base);
+        if (kind == 0xFF) continue;
+        uint8_t size = st_kind_size(kind);
+        if (!size || gv->byte_size == 0 || gv->byte_size % size) continue;
+        s_arr[s_arr_count].global_id = i;
+        s_arr[s_arr_count].mem_kind = kind;
+        s_arr[s_arr_count].elem_size = size;
+        s_arr[s_arr_count].count = gv->byte_size / size;
+        s_arr_disq[s_arr_count] = false;
+        s_arr_count++;
+    }
+    if (!s_arr_count) return;
+
+    for (uint32_t c = 0; c < g_cf.core_count; c++) {
+        const IPCore *core = &g_cf.cores[c];
+        if (core->state == CF_CORE_PRUNED || !core->is_defined || !cf_core_has_body(core))
+            continue;
+        st_prov_run(core, true);
+        uint32_t keep = 0;
+        for (uint32_t i = 0; i < s_arr_count; i++) {
+            if (s_arr_disq[i]) continue;
+            s_arr[keep++] = s_arr[i];
+        }
+        s_arr_count = keep;
+        if (!s_arr_count) return;
+    }
+}
 
 static void st_fail(Lower *L, const Node *n, uint32_t index) {
     if (L->failed) return;
@@ -737,6 +1070,23 @@ static void st_emit_value_op(Lower *L, uint32_t i) {
 
     case OP_MEM_LD: {
         uint8_t kind = MEM_AUX_KIND(n->aux);
+        int32_t arr = n->in0 != WIRE_NONE ? st_wire_array(n->in0) : -1;
+        if (arr >= 0) {
+            const StArray *da = st_array_at((uint32_t)arr);
+            st_push(L, ST_ARR_BASE, ST_TYPE_REF, (uint16_t)arr, 0);
+            int32_t dyn = st_wire_array_index(n->in0);
+            if (dyn >= 0) st_operand(L, (uint32_t)dyn, ST_TYPE_I64);
+            else if (n->in1 != WIRE_NONE) st_operand(L, n->in1, ST_TYPE_I64);
+            else st_const_i64(L, 0);
+            int32_t off = st_wire_array_offset(n->in0) + n->imm;
+            if (off) {
+                st_const_i64(L, off / da->elem_size);
+                st_push(L, ST_BIN, ST_TYPE_I64, ST_B_ADD, 0);
+            }
+            st_push(L, ST_CONV, ST_TYPE_I32, ST_C_L2I, 0);
+            st_push(L, ST_ARR_LD, st_mem_type(kind), 0, kind);
+            return;
+        }
         st_address(L, n);
         st_push(L, ST_MEM_LD, st_mem_type(kind), kind, MEM_AUX_SCALE(n->aux));
         return;
@@ -904,6 +1254,24 @@ static void st_lower_node(Lower *L, uint32_t i) {
     case OP_MEM_ST: {
         uint8_t kind = MEM_AUX_KIND(n->aux);
         uint8_t vt = st_mem_type(kind);
+        int32_t arr = n->in0 != WIRE_NONE ? st_wire_array(n->in0) : -1;
+        if (arr >= 0) {
+            const StArray *da = st_array_at((uint32_t)arr);
+            st_push(L, ST_ARR_BASE, ST_TYPE_REF, (uint16_t)arr, 0);
+            int32_t dyn = st_wire_array_index(n->in0);
+            if (dyn >= 0) st_operand(L, (uint32_t)dyn, ST_TYPE_I64);
+            else if (n->in1 != WIRE_NONE) st_operand(L, n->in1, ST_TYPE_I64);
+            else st_const_i64(L, 0);
+            int32_t off = st_wire_array_offset(n->in0) + n->imm;
+            if (off) {
+                st_const_i64(L, off / da->elem_size);
+                st_push(L, ST_BIN, ST_TYPE_I64, ST_B_ADD, 0);
+            }
+            st_push(L, ST_CONV, ST_TYPE_I32, ST_C_L2I, 0);
+            st_operand(L, n->in2, vt);
+            st_push(L, ST_ARR_ST, ST_TYPE_VOID, 0, kind);
+            return;
+        }
         st_operand(L, n->in2, vt);
         st_address(L, n);
         st_push(L, ST_MEM_ST, ST_TYPE_VOID, kind, 0);
@@ -1038,6 +1406,7 @@ bool st_lower_core(StProgram *p, const IPCore *core, char *err, size_t errlen) {
 
     st_analyze(&L);
     st_assign_locals(&L);
+    st_prov_run(core, false);   /* which wires hold which direct-array bases */
     if (L.failed) return false;
 
     bool trace = getenv("CF_JVM_TRACE_NODES") != NULL;

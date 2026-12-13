@@ -36,6 +36,9 @@ WORKLOADS = [
     ("sieve",      "sieve.c",      "Sieve",      "f_bench", "2000000", 3),
     ("mandelbrot", "mandelbrot.c", "Mandelbrot", "f_bench", "0",       3),
     ("collatz",    "collatz.c",    "Collatz",    "f_bench", "2000000", 3),
+    ("scale_i32", "scale_i32.c", "ScaleI32", "f_bench", "1048576", 3),
+    ("sum_f64",   "sum_f64.c",   "SumF64",   "f_bench", "1048576", 3),
+    ("copy_i64",  "copy_i64.c",  "CopyI64",  "f_bench", "262144",  3),
 ]
 
 

@@ -1,8 +1,8 @@
 # JVM target (`--jvm`) — typed stack IR + classfile emitter
 
-Status: **milestone 2 complete** — scalar integer/FP subset, classfile v49,
-shadow-heap memory model, expression fusion and block-local temp reuse,
-measured against OpenJDK 27, `javac` and `clang`.
+Status: **milestone 3 complete** — scalar integer/FP subset, classfile v49,
+typed-array + shadow-heap memory model, expression fusion and block-local
+temp reuse, measured against OpenJDK 27, `javac` and `clang`.
 
 This document is both the plan and the working todo. Numbers are only reported
 when they come from a run; the measurement protocol is in
@@ -21,6 +21,12 @@ The IR is **locals-first**: the operand stack exists for expression
 evaluation, locals hold program values. Emitting "push everything, pop
 everything" bytecode is easy and slow; the JVM's operand stack is not a
 register file and C2 optimizes far better when values live in locals.
+
+Milestone 3 gives the memory model the same treatment: a global C array whose
+every access is a same-width indexed access and whose address never escapes
+lives in a Java primitive array, so an element access is one `iaload`/`iastore`
+instead of a helper call that assembles the value from bytes. Everything else
+stays in the shadow heap.
 
 Milestone 2 refines that into **expression fusion**: a single-use, side-effect
 free node in the same basic block is evaluated at its user's position instead
@@ -94,6 +100,7 @@ Invariants the verifier enforces:
 | Division | `cf_udiv` / `cf_urem` / `cf_ucmp` helpers | JVM has only signed `long` division; `Long.divideUnsigned` is an intrinsic. |
 | Control flow | direct `goto`/`if` for the netlist CFG | JVM allows irreducible control flow; `switch (pc)` is only needed for computed goto (`OP_JMP_IND`), which milestone 1 rejects. |
 | Code shape | fuse single-use same-block expressions | Removes the `store`/`load` pair per expression; see the M2 delta below. |
+| Memory | typed Java arrays where provable, shadow heap otherwise | `?aload`/`?astore` is one opcode in the interpreter and vectorizable under C2; see the M3 delta below. |
 | Method size | reject > 64 KiB code with a diagnostic | Splitting along basic blocks is milestone 4. |
 | SIMD | frontend vectorizer disabled for this target | Scalar lowering only; `V*` ops are a later phase. |
 
@@ -110,10 +117,15 @@ Invariants the verifier enforces:
    reuse from real liveness, basic-block-aware emission. *Exit:* measured gap
    to `javac` shrinks under C1 and the interpreter (see the mode split below —
    C2 already hides code shape).
-3. **M3 — memory fast path.**
+3. **M3 — memory fast path.** ✅
    Replace the byte-at-a-time shadow heap with `MemorySegment` (Java 22+) or a
    `VarHandle` byte-array view, and pattern-match provably-safe array accesses
    to real Java arrays so C2 drops bounds checks and vectorizes.
+   *Landed as*: typed Java arrays for provably-safe globals (the part that is
+   fast in the interpreter **and** under C2), with the shadow heap and its byte
+   accessors kept for everything else. `VarHandle`/`MemorySegment` need
+   classfile 51+/22+, i.e. milestone 4; a `ByteBuffer` view was measured and
+   kept as an opt-in (see below).
 4. **M4 — verifier upgrade + method splitting.**
    `StackMapTable` emission from the IR verifier (v52), and split >64 KiB
    methods along basic blocks.
@@ -166,7 +178,34 @@ Invariants the verifier enforces:
 - [x] `--stats` reports `methods/ir/locals/fused`; `CF_JVM_NO_FUSE=1` restores
       the M1 shape for A/B measurement.
 
-### M3 … M6
+### M3 (landed)
+
+- [x] Whole-program analysis (`st_plan_arrays`) that classifies a global as a
+      direct array when it is a 1-D scalar array, its address is never taken,
+      and every access — in every core, including the init core — is an
+      indexed access of the same width whose scale is exactly the element size
+      and whose offset is a multiple of it.
+- [x] Conservative provenance: addresses propagate through `COPY`, `ADD`/
+      `ADD_IMM`/`SUB_IMM` (pointer ± constant) and flip-flop slots; any other
+      use (argument, value, comparison, pointer into a different width) or a
+      slot written with a non-address value disqualifies the array.
+- [x] Accesses lower to `ST_ARR_BASE` + index + `ST_ARR_LD`/`ST_ARR_ST`
+      (`iaload`, `daload`, `sastore`, … with the unsigned widening in place).
+- [x] `<clinit>` allocates each used array (`newarray` + `putstatic`); the
+      arrays are `private static final` fields.
+- [x] Everything else keeps the byte-at-a-time heap accessors, so mixed
+      programs (an escaped pointer next to a direct array) work unchanged.
+- [x] `CF_JVM_BYTE_HEAP=1` restores the pre-M3 memory model for A/B;
+      `CF_JVM_BYTEBUF_HEAP=1` selects the ByteBuffer heap accessors instead of
+      byte assembly.
+- [x] `tests/jvm/memory_mixed.c` covers direct, same-width-view, address-taken
+      and cross-width globals in one program.
+- [x] Three memory-bound workloads added to the benchmark (`scale_i32`,
+      `sum_f64`, `copy_i64`).
+- [x] `--jvm` rejects `--link`, `-c`, `--exe`, `--bare-metal` and `--verilog`
+      with a clear diagnostic.
+
+### M4 … M6
 
 See the milestone list; each one lands with its own measured delta.
 
@@ -216,22 +255,36 @@ OpenJDK 27.0.1.1, 2 s warmup / 2 s measured, 2026-12-13:
 
 | Workload | CFabric JIT | clang -O2 | JVM tiered | javac | JVM/javac |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `fib(32)` | 16.3 ms | 10.8 ms | 9.25 ms | 9.52 ms | **0.97×** |
-| `sieve(2e6)` | 7.7 ms | 6.5 ms | 8.37 ms | 10.36 ms | **0.81×** |
-| `mandelbrot(512², 200)` | 91.7 ms | 62.4 ms | 74.3 ms | 74.4 ms | **1.00×** |
-| `collatz(2e6)` | 609.5 ms | 151.7 ms | 500.1 ms | 499.4 ms | **1.00×** |
+| `fib(32)` | 12.1 ms | 7.0 ms | 6.06 ms | 6.02 ms | **1.01×** |
+| `sieve(2e6)` | 4.9 ms | 4.1 ms | 5.26 ms | 6.59 ms | **0.80×** |
+| `mandelbrot(512², 200)` | 57.5 ms | 39.5 ms | 47.0 ms | 47.5 ms | **0.99×** |
+| `collatz(2e6)` | 383 ms | 96.7 ms | 318.6 ms | 318.0 ms | **1.00×** |
+| `scale_i32(1M × 9)` | 6.2 ms | 0.81 ms | 6.21 ms | 0.91 ms | 6.81× |
+| `sum_f64(1M × 4)` | 6.0 ms | 5.7 ms | 5.21 ms | 4.42 ms | 1.18× |
+| `copy_i64(256K × 16)` | 1.7 ms | 0.88 ms | 2.24 ms | 0.85 ms | 2.64× |
 
-All four results are bit-identical across the four engines (including the
-binary64 Mandelbrot checksum), which is the real gate.
+All seven results are bit-identical across the four engines (including the
+binary64 Mandelbrot and `sum_f64` checksums), which is the real gate.
+
+The last three rows are the memory-bound kernels. `scale_i32` and `copy_i64`
+are 2.6–6.8× behind `javac` because C2's SuperWord vectorizes `int[]`/`long[]`
+loops and our IR is a scalar, 64-bit-valued netlist (the JVM target has the
+frontend vectorizer disabled). They are *not* behind because of the memory
+model any more: the JVM column now matches the CFabric native JIT column
+(6.21 vs 6.2 ms, 2.24 vs 1.7 ms), and both are scalar. Vectorizing those loops
+is a shared netlist/IR optimization, not a JVM-backend one.
 
 The same corpus across JIT modes (`--modes all`, 500 ms windows — indicative):
 
-| Workload | tiered | C2-only | C1-only | interpreter |
-| :--- | ---: | ---: | ---: | ---: |
-| `fib` | 0.98× | 1.09× | 2.12× | 4.65× |
-| `sieve` | 0.81× | 0.82× | 0.93× | 4.33× |
-| `mandelbrot` | 1.00× | 1.03× | 1.03× | 1.95× |
-| `collatz` | 1.03× | 1.01× | 1.16× | 3.72× |
+| Workload | tiered | C1-only | interpreter |
+| :--- | ---: | ---: | ---: |
+| `fib` | 1.01× | 2.2× | 2.2× |
+| `sieve` | 0.80× | 0.95× | 3.5× |
+| `mandelbrot` | 0.99× | 1.02× | 1.6× |
+| `collatz` | 1.00× | 1.16× | 2.7× |
+
+(C1 timings for `fib` vary by up to 3× between runs on an otherwise idle
+machine; treat that cell as indicative.)
 
 Ratios are CFabric-class time ÷ javac time; lower is better.
 
@@ -268,6 +321,53 @@ does not change its compiled code much. C2 does not move either, as
 predicted. Milestone 2 therefore bought interpreter-class execution, not
 JIT-class execution — exactly what the mode split in M1 implied.
 
+### M3 delta (typed Java arrays)
+
+Same-run A/B on the five memory-bearing workloads, best of three 1.5 s windows
+per cell. "M2 heap" is `CF_JVM_BYTE_HEAP=1` (shadow heap, byte-at-a-time);
+"M3" is the default. Both were verified to return identical results.
+
+| Workload | mode | M2 heap (ns) | M3 arrays (ns) | delta |
+| :--- | :--- | ---: | ---: | ---: |
+| `scale_i32` | interp | 1465 M | 427 M | **−70.8 %** |
+| `scale_i32` | C1 | 57.2 M | 14.18 M | **−75.2 %** |
+| `scale_i32` | tiered | 13.65 M | 7.66 M | **−43.9 %** |
+| `sum_f64` | interp | 879 M | 112 M | **−87.2 %** |
+| `sum_f64` | C1 | 28.9 M | 5.83 M | **−79.9 %** |
+| `sum_f64` | tiered | 8.58 M | 5.86 M | **−31.7 %** |
+| `copy_i64` | interp | 1083 M | 109 M | **−89.9 %** |
+| `copy_i64` | C1 | 38.0 M | 3.98 M | **−89.5 %** |
+| `copy_i64` | tiered | 9.90 M | 2.81 M | **−71.7 %** |
+| `sieve` | interp | 378.9 M | 381.9 M | +0.8 % |
+| `sieve` | tiered | 6.07 M | 6.09 M | +0.5 % |
+| `mandelbrot` | interp | 965.8 M | 918.4 M | −4.9 % |
+| `mandelbrot` | tiered | 51.2 M | 53.5 M | +4.5 % |
+
+What the table says:
+
+- **Wide accesses were the whole problem.** `sum_f64` (8-byte loads) goes from
+  879 M to 112 M ns in the interpreter and `copy_i64` from 1083 M to 109 M; a
+  64-bit load used to be eight `baload`s plus shifts and is now one `laload`.
+- **The win survives every tier**, which is the point of choosing typed arrays
+  over a library accessor: C1 drops 75–90 % and the interpreter 71–90 %.
+- **`sieve` and `mandelbrot` do not move.** `mandelbrot` is compute-bound, and
+  `sieve` falls back to the shadow heap: its inner loop is strength-reduced
+  (`addr += i` over `addr = base + j`), i.e. the address carries *two* dynamic
+  terms that the analysis cannot turn back into one element index. A byte
+  access was already a single `baload`, so nothing is lost — but the case is
+  recorded below as a coverage limit.
+- **A ByteBuffer view is not a substitute.** Measured before typed arrays
+  existed, swapping the byte accessors for `java.nio.ByteBuffer` absolute
+  get/put made `scale_i32` 58 % faster under C2 but **4.5× slower in the
+  interpreter** (each access is a virtual call into the buffer class). It stays
+  opt-in (`CF_JVM_BYTEBUF_HEAP=1`) for heap-bound programs run under C2; typed
+  arrays are the default because they are fast in every tier.
+- **Compile time** grows ~5 % (`st_plan_arrays` scans every core twice); the
+  JVM backend is still well under a millisecond on this corpus.
+- **Bounds checks caught a miscompile during development.** A wrong element
+  index surfaced as `ArrayIndexOutOfBoundsException` instead of silent
+  corruption, which is the failure mode to prefer while the analysis is young.
+
 ### What the numbers say
 
 - **Under C2 the code shape barely matters.** Both the one-local-per-wire
@@ -288,10 +388,11 @@ JIT-class execution — exactly what the mode split in M1 implied.
   between C2's inlining/cmov work and CFabric's current codegen; `mandelbrot`
   and `sieve` are close to clang. Those two native gaps are separate
   optimization work, tracked outside this target.
-- **Memory-heavy C is the next lever.** `sieve` writes one byte per prime and
-  still wins here because the loop is integer-bound, but every access is a
-  helper call over `byte[]`. M3 (`MemorySegment`/`VarHandle` and real Java
-  arrays for safe accesses) is where memory-bound kernels should improve.
+- **The memory model is no longer the memory-bound bottleneck.** After M3 a
+  provably-safe global array is a Java primitive array, and memory-bound
+  kernels match the native JIT. What is left on `scale_i32`/`copy_i64` is C2's
+  SuperWord vectorizing `int[]`/`long[]` loops that our scalar netlist cannot
+  express — a shared IR/graph optimization, not a backend one.
 
 ### Reproducing
 
@@ -302,7 +403,7 @@ make bench-jvm                      # the table above
 python3 bench/jvm/run.py --quick --modes all
 ```
 
-## Known limitations (after M2)
+## Known limitations (after M3)
 
 - Temp reuse is block-local: a value live across blocks keeps its slot for the
   whole method. Functions with tens of thousands of live cross-block values
@@ -310,8 +411,18 @@ python3 bench/jvm/run.py --quick --modes all
   rather than silently miscompiled.
 - No `StackMapTable` (classfile v49): the inference verifier accepts the class,
   but modern-verifier coverage and `StackMapTable` are M4.
-- Shadow heap: every load/store is a helper call over `byte[]`; a full
-  `long`/`int` accessor is assembled byte by byte (M3).
+- Direct arrays are limited to 1-D scalar globals whose address never escapes
+  and whose accesses are all the same width. Everything else (multi-dimensional
+  arrays, `&global`, views through a different element width, structs) uses the
+  shadow heap, where a 16/32/64-bit access is still assembled byte by byte.
+- The shadow heap and the direct arrays coexist, so a program that uses both
+  keeps the array bytes in the heap as well (the heap is `data_used` bytes;
+  direct arrays are allocated separately). Memory use can therefore be up to
+  2× the C layout for such programs.
+- Addresses that carry two dynamic terms (strength-reduced `base + j` then
+  `addr += i`, or an access with both a folded index and an `idx` operand)
+  fall back to the shadow heap rather than being decomposed. Recovering them
+  needs the element index tracked as an expression, not a single wire.
 - No libc: `printf`, `malloc`, `memcpy` are unavailable, so the corpus uses
   only arithmetic and static arrays.
 - No function pointers, computed goto, varargs, atomics or SIMD.

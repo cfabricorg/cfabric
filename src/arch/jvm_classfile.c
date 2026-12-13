@@ -31,7 +31,10 @@ enum {
     J_OP_BIPUSH = 0x10, J_OP_SIPUSH = 0x11, J_OP_LDC = 0x12, J_OP_LDC_W = 0x13, J_OP_LDC2_W = 0x14,
     J_OP_ILOAD = 0x15, J_OP_LLOAD = 0x16, J_OP_FLOAD = 0x17, J_OP_DLOAD = 0x18, J_OP_ALOAD = 0x19,
     J_OP_ISTORE = 0x36, J_OP_LSTORE = 0x37, J_OP_FSTORE = 0x38, J_OP_DSTORE = 0x39, J_OP_ASTORE = 0x3A,
-    J_OP_BALOAD = 0x33, J_OP_BASTORE = 0x54,
+    J_OP_IALOAD = 0x2E, J_OP_LALOAD = 0x2F, J_OP_FALOAD = 0x34, J_OP_DALOAD = 0x31,
+    J_OP_SALOAD = 0x35, J_OP_BALOAD = 0x33, J_OP_I2B_ = 0x91, J_OP_I2S_ = 0x93,
+    J_OP_IASTORE = 0x4F, J_OP_LASTORE = 0x50, J_OP_FASTORE = 0x51, J_OP_DASTORE = 0x52,
+    J_OP_BASTORE = 0x54, J_OP_SASTORE = 0x56,
     J_OP_IADD = 0x60, J_OP_LADD = 0x61, J_OP_FADD = 0x62, J_OP_DADD = 0x63,
     J_OP_ISUB = 0x64, J_OP_LSUB = 0x65, J_OP_FSUB = 0x66, J_OP_DSUB = 0x67,
     J_OP_IMUL = 0x68, J_OP_LMUL = 0x69, J_OP_FMUL = 0x6A, J_OP_DMUL = 0x6B,
@@ -282,6 +285,25 @@ static const char *const h_desc[H_COUNT] = {
     "(JJ)J", "(JJ)J", "(JJ)I", "(J)D", "(D)J", "(J)I"
 };
 
+/* Memory accessors.
+ *
+ * Globals that pass the direct-array analysis live in Java primitive arrays
+ * (`?aload`/`?astore`), which is the only form that is cheap in the
+ * interpreter *and* vectorizable under C2.  Everything else goes through the
+ * shadow heap with byte-at-a-time assembly, which is the best interpreter
+ * shape.
+ *
+ * CF_JVM_BYTEBUF_HEAP=1 swaps the heap accessors for `java.nio.ByteBuffer`
+ * views: 58% faster under C2 on a heap-bound kernel, 4.5x slower under the
+ * interpreter (each access becomes a virtual call into the buffer class), so
+ * it is opt-in.  A byte-array VarHandle view would behave like the ByteBuffer
+ * version but needs classfile 51.0, i.e. StackMapTable first (milestone 4).
+ *
+ * CF_JVM_BYTE_HEAP=1 restores the pre-M3 memory model (no direct arrays, byte
+ * assembly) for A/B measurement. */
+static bool s_byte_heap;
+static bool s_buf_heap;
+
 #define E_FIX_MAX 8192
 
 typedef struct {
@@ -300,6 +322,10 @@ typedef struct {
     uint16_t  helper_ref[H_COUNT];
     uint32_t  helper_used;
     uint16_t  heap_field;
+    uint16_t  buf_field;      /* java.nio.ByteBuffer view of the heap */
+    bool      buf_used;
+    uint16_t  arr_field[ST_ARRAY_MAX];
+    uint8_t   arr_used[ST_ARRAY_MAX];
     uint16_t  core_method[MAX_CORES];
     char     *err;
     size_t    errlen;
@@ -387,6 +413,60 @@ static uint16_t e_helper(Emit *e, uint32_t helper) {
 }
 
 static void c_invokestatic(Emit *e, uint16_t ref) { c2(e, J_OP_INVOKESTATIC, ref); }
+
+/* ByteBuffer view of the shadow heap, registered on first use. */
+static uint16_t e_buf(Emit *e) {
+    if (!e->buf_field)
+        e->buf_field = cp_fieldref(&e->pool, "CFProgram", "BUF", "Ljava/nio/ByteBuffer;");
+    e->buf_used = true;
+    if (e->pool.oom) e_fail(e, "constant pool overflow");
+    return e->buf_field;
+}
+
+static const char *st_arr_desc(uint8_t kind) {
+    switch (kind) {
+    case MEM_I8: case MEM_U8:   return "[B";
+    case MEM_I16: case MEM_U16: return "[S";
+    case MEM_I32: case MEM_U32: return "[I";
+    case MEM_I64:               return "[J";
+    case MEM_F32:               return "[F";
+    default:                    return "[D";
+    }
+}
+
+static uint8_t st_arr_atype(uint8_t kind) {
+    switch (kind) {
+    case MEM_I8: case MEM_U8:   return 8;    /* T_BYTE */
+    case MEM_I16: case MEM_U16: return 9;    /* T_SHORT */
+    case MEM_I32: case MEM_U32: return 10;   /* T_INT */
+    case MEM_I64:               return 11;   /* T_LONG */
+    case MEM_F32:               return 6;    /* T_FLOAT */
+    default:                    return 7;    /* T_DOUBLE */
+    }
+}
+
+/* `static final int[] arr_<name>_<global>` field for a direct array. */
+static uint16_t e_arr(Emit *e, uint32_t idx) {
+    if (!e->arr_field[idx]) {
+        const StArray *da = st_array_at(idx);
+        const GlobalVar *gv = &g_cf.globals[da->global_id];
+        char name[CF_IDENT_SIZE + 24];
+        size_t n = 0;
+        n += (size_t)snprintf(name, sizeof(name), "arr_");
+        for (const char *p = gv->name; *p && n < sizeof(name) - 24; p++)
+            name[n++] = ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+                         (*p >= '0' && *p <= '9') || *p == '_') ? *p : '_';
+        snprintf(name + n, sizeof(name) - n, "_%u", da->global_id);
+        e->arr_field[idx] = cp_fieldref(&e->pool, "CFProgram", name, st_arr_desc(da->mem_kind));
+    }
+    e->arr_used[idx] = 1;
+    if (e->pool.oom) e_fail(e, "constant pool overflow");
+    return e->arr_field[idx];
+}
+
+static void c_invokevirtual_buf(Emit *e, const char *name, const char *desc) {
+    c2(e, J_OP_INVOKEVIRTUAL, cp_methodref(&e->pool, "java/nio/ByteBuffer", name, desc));
+}
 static void c_invokevirtual(Emit *e, uint16_t ref) { c2(e, J_OP_INVOKEVIRTUAL, ref); }
 
 static void c_fixup(Emit *e, uint32_t label) {
@@ -727,6 +807,39 @@ static bool emit_core(Emit *e, const IPCore *core, uint16_t name_idx, uint16_t d
         case ST_RET_VOID:
             c1(e, J_OP_RETURN);
             break;
+        case ST_ARR_BASE:
+            c2(e, J_OP_GETSTATIC, e_arr(e, in->a));
+            break;
+        case ST_ARR_LD: {
+            uint8_t kind = (uint8_t)in->b;
+            switch (kind) {
+            case MEM_I8:  c1(e, J_OP_BALOAD); c1(e, J_OP_I2L); break;
+            case MEM_U8:  c1(e, J_OP_BALOAD); c2(e, J_OP_SIPUSH, 0x00FF);
+                          c1(e, J_OP_IAND); c1(e, J_OP_I2L); break;
+            case MEM_I16: c1(e, J_OP_SALOAD); c1(e, J_OP_I2L); break;
+            case MEM_U16: c1(e, J_OP_SALOAD); c_iconst(e, 65535);
+                          c1(e, J_OP_IAND); c1(e, J_OP_I2L); break;
+            case MEM_I32: c1(e, J_OP_IALOAD); c1(e, J_OP_I2L); break;
+            case MEM_U32: c1(e, J_OP_IALOAD); c1(e, J_OP_I2L);
+                          c_lconst(e, 0xFFFFFFFFull); c1(e, J_OP_LAND); break;
+            case MEM_I64: c1(e, J_OP_LALOAD); break;
+            case MEM_F32: c1(e, J_OP_FALOAD); break;
+            default:      c1(e, J_OP_DALOAD); break;
+            }
+            break;
+        }
+        case ST_ARR_ST: {
+            uint8_t kind = (uint8_t)in->b;
+            switch (kind) {
+            case MEM_F32: c1(e, J_OP_FASTORE); break;
+            case MEM_F64: c1(e, J_OP_DASTORE); break;
+            case MEM_I64: c1(e, J_OP_LASTORE); break;
+            case MEM_I16: case MEM_U16: c1(e, J_OP_L2I); c1(e, J_OP_SASTORE); break;
+            case MEM_I8: case MEM_U8:   c1(e, J_OP_L2I); c1(e, J_OP_BASTORE); break;
+            default:      c1(e, J_OP_L2I); c1(e, J_OP_IASTORE); break;
+            }
+            break;
+        }
         case ST_SHL_IMM:
         case ST_ASR_IMM:
         case ST_LSR_IMM:
@@ -825,6 +938,38 @@ static void h_store_byte(Emit *e, uint32_t addr_local, int delta, uint32_t val_l
 
 static void emit_helper_load(Emit *e, uint32_t helper) {
     e_begin(e);
+    if (s_buf_heap && helper != H_LD8 && helper != H_LDU8) {
+        const char *name = helper == H_LD16 || helper == H_LDU16 ? "getShort" :
+                           helper == H_LD32 || helper == H_LDU32 ? "getInt" :
+                           helper == H_LD64 ? "getLong" :
+                           helper == H_FLD32 ? "getFloat" : "getDouble";
+        const char *desc = helper == H_LD16 || helper == H_LDU16 ? "(I)S" :
+                           helper == H_LD32 || helper == H_LDU32 ? "(I)I" :
+                           helper == H_LD64 ? "(I)J" :
+                           helper == H_FLD32 ? "(I)F" : "(I)D";
+        c2(e, J_OP_GETSTATIC, e_buf(e));
+        c_local(e, ST_TYPE_I64, 0, false);
+        c1(e, J_OP_L2I);
+        c_invokevirtual_buf(e, name, desc);
+        if (helper == H_FLD32) {
+            c1(e, J_OP_FRETURN);
+        } else if (helper == H_FLD64) {
+            c1(e, J_OP_DRETURN);
+        } else if (helper == H_LD64) {
+            c1(e, J_OP_LRETURN);
+        } else {
+            if (helper == H_LDU16) { c2(e, J_OP_SIPUSH, 0x00FF); c1(e, J_OP_IAND); }
+            c1(e, J_OP_I2L);
+            if (helper == H_LDU32) {
+                c_lconst(e, 0xFFFFFFFFull);
+                c1(e, J_OP_LAND);
+            }
+            c1(e, J_OP_LRETURN);
+        }
+        e_flush_method(e, cp_utf8(&e->pool, h_name[helper]), cp_utf8(&e->pool, h_desc[helper]),
+                       0x0002 | 0x0008, 6, 4);
+        return;
+    }
     switch (helper) {
     case H_LD8:
     case H_LDU8:
@@ -888,6 +1033,24 @@ static void emit_helper_load(Emit *e, uint32_t helper) {
 
 static void emit_helper_store(Emit *e, uint32_t helper) {
     e_begin(e);
+    if (s_buf_heap && helper != H_ST8) {
+        const char *name = helper == H_ST16 ? "putShort" :
+                           helper == H_ST32 ? "putInt" : "putLong";
+        const char *desc = helper == H_ST16 ? "(IS)Ljava/nio/ByteBuffer;" :
+                           helper == H_ST32 ? "(II)Ljava/nio/ByteBuffer;" :
+                                              "(IJ)Ljava/nio/ByteBuffer;";
+        c2(e, J_OP_GETSTATIC, e_buf(e));
+        c_local(e, ST_TYPE_I64, 2, false);        /* address */
+        c1(e, J_OP_L2I);
+        c_local(e, ST_TYPE_I64, 0, false);        /* value */
+        if (helper != H_ST64) c1(e, J_OP_L2I);    /* narrow to int for 16/32-bit */
+        c_invokevirtual_buf(e, name, desc);
+        c1(e, 0x57);                              /* pop the returned buffer */
+        c1(e, J_OP_RETURN);
+        e_flush_method(e, cp_utf8(&e->pool, h_name[helper]), cp_utf8(&e->pool, h_desc[helper]),
+                       0x0002 | 0x0008, 6, 4);
+        return;
+    }
     int bytes = helper == H_ST8 ? 1 : helper == H_ST16 ? 2 : helper == H_ST32 ? 4 : 8;
     bool wide = helper == H_ST64;
     for (int i = 0; i < bytes; i++)
@@ -899,6 +1062,29 @@ static void emit_helper_store(Emit *e, uint32_t helper) {
 
 static void emit_helper_float(Emit *e, uint32_t helper) {
     e_begin(e);
+    if (s_buf_heap) {
+        if (helper == H_FLD32 || helper == H_FLD64) {
+            c2(e, J_OP_GETSTATIC, e_buf(e));
+            c_local(e, ST_TYPE_I64, 0, false);
+            c1(e, J_OP_L2I);
+            c_invokevirtual_buf(e, helper == H_FLD32 ? "getFloat" : "getDouble",
+                                helper == H_FLD32 ? "(I)F" : "(I)D");
+            c1(e, helper == H_FLD32 ? J_OP_FRETURN : J_OP_DRETURN);
+        } else {
+            c2(e, J_OP_GETSTATIC, e_buf(e));
+            c_local(e, ST_TYPE_I64, helper == H_FST32 ? 1 : 2, false);   /* address */
+            c1(e, J_OP_L2I);
+            c_local(e, helper == H_FST32 ? ST_TYPE_F32 : ST_TYPE_F64, 0, false);
+            c_invokevirtual_buf(e, helper == H_FST32 ? "putFloat" : "putDouble",
+                                helper == H_FST32 ? "(IF)Ljava/nio/ByteBuffer;"
+                                                  : "(ID)Ljava/nio/ByteBuffer;");
+            c1(e, 0x57);                          /* pop the returned buffer */
+            c1(e, J_OP_RETURN);
+        }
+        e_flush_method(e, cp_utf8(&e->pool, h_name[helper]), cp_utf8(&e->pool, h_desc[helper]),
+                       0x0002 | 0x0008, 6, 5);
+        return;
+    }
     switch (helper) {
     case H_FLD32:
         c_local(e, ST_TYPE_I64, 0, false);
@@ -1034,6 +1220,28 @@ static void emit_clinit(Emit *e) {
     buf_u1(&e->code, 8);                       /* T_BYTE */
     c2(e, J_OP_PUTSTATIC, e->heap_field);
 
+    /* Little-endian view over the same array; absolute get/put carry the
+     * byte order, so the accessors need no per-call adjustment. */
+    if (e->buf_used) {
+        h_getstatic_heap(e);
+        c_invokestatic(e, cp_methodref(&e->pool, "java/nio/ByteBuffer", "wrap",
+                                       "([B)Ljava/nio/ByteBuffer;"));
+        c2(e, J_OP_GETSTATIC,
+           cp_fieldref(&e->pool, "java/nio/ByteOrder", "LITTLE_ENDIAN", "Ljava/nio/ByteOrder;"));
+        c_invokevirtual_buf(e, "order", "(Ljava/nio/ByteOrder;)Ljava/nio/ByteBuffer;");
+        c2(e, J_OP_PUTSTATIC, e_buf(e));
+    }
+
+    /* Direct arrays are Java objects of their own, not part of the byte heap. */
+    for (uint32_t a = 0; a < st_array_count(); a++) {
+        if (!e->arr_used[a]) continue;
+        const StArray *da = st_array_at(a);
+        c_iconst(e, (int32_t)da->count);
+        c1(e, J_OP_NEWARRAY);
+        buf_u1(&e->code, st_arr_atype(da->mem_kind));
+        c2(e, J_OP_PUTSTATIC, e_arr(e, a));
+    }
+
     const char *pool = g_cf.str_pool;
     size_t left = g_cf.str_used;
     size_t off = 0;
@@ -1105,6 +1313,8 @@ uint32_t cf_jvm_stat_methods;
 uint32_t cf_jvm_stat_fused;
 uint32_t cf_jvm_stat_bytes;
 
+
+
 static void e_destroy(Emit *e) {
     free(e->pool.raw.p);
     free(e->methods.p);
@@ -1150,6 +1360,9 @@ bool cf_jvm_emit(char *err, size_t errlen) {
     e->err = err;
     e->errlen = errlen;
     e->ok = true;
+    s_byte_heap = getenv("CF_JVM_BYTE_HEAP") != NULL;
+    s_buf_heap = getenv("CF_JVM_BYTEBUF_HEAP") != NULL;
+    st_plan_arrays(!s_byte_heap);
 
     uint16_t this_class = cp_class(&e->pool, "CFProgram");
     uint16_t super_class = cp_class(&e->pool, "java/lang/Object");
@@ -1179,17 +1392,52 @@ bool cf_jvm_emit(char *err, size_t errlen) {
         emit_core(e, core, cp_utf8(&e->pool, name), cp_utf8(&e->pool, desc));
     }
 
-    for (uint32_t h = 0; h < H_COUNT && e->ok; h++) {
-        if (!(e->helper_used & (1u << h))) continue;
-        if (h <= H_LD64) emit_helper_load(e, h);
-        else if (h <= H_ST64) emit_helper_store(e, h);
-        else if (h <= H_FST64) emit_helper_float(e, h);
-        else emit_helper_misc(e, h);
+    /* Helpers may reference other helpers (the float accessors go through the
+     * integer ones), so emit to a fixpoint instead of one forward pass. */
+    uint32_t emitted = 0;
+    bool progress = true;
+    while (progress && e->ok) {
+        progress = false;
+        for (uint32_t h = 0; h < H_COUNT; h++) {
+            if (!(e->helper_used & (1u << h)) || (emitted & (1u << h))) continue;
+            if (h <= H_LD64) emit_helper_load(e, h);
+            else if (h <= H_ST64) emit_helper_store(e, h);
+            else if (h <= H_FST64) emit_helper_float(e, h);
+            else emit_helper_misc(e, h);
+            emitted |= 1u << h;
+            progress = true;
+        }
     }
     if (e->ok) emit_clinit(e);
     if (e->ok) emit_main(e);
 
-    /* Assemble the class file. */
+    /* Assemble the class file.  Every constant-pool entry must exist before
+     * the pool is serialised, so reserve the field name/descriptor indices
+     * here rather than while writing the field table. */
+    uint16_t buf_name_idx = 0, buf_desc_idx = 0;
+    if (e->ok && e->buf_used) {
+        buf_name_idx = cp_utf8(&e->pool, "BUF");
+        buf_desc_idx = cp_utf8(&e->pool, "Ljava/nio/ByteBuffer;");
+    }
+    uint16_t arr_name_idx[ST_ARRAY_MAX] = {0}, arr_desc_idx[ST_ARRAY_MAX] = {0};
+    uint32_t arr_fields = 0;
+    if (e->ok) {
+        for (uint32_t a = 0; a < st_array_count(); a++) {
+            if (!e->arr_used[a]) continue;
+            /* Reuse the field name the accessors already registered. */
+            const StArray *da = st_array_at(a);
+            const GlobalVar *gv = &g_cf.globals[da->global_id];
+            char name[CF_IDENT_SIZE + 24];
+            size_t n = (size_t)snprintf(name, sizeof(name), "arr_");
+            for (const char *p = gv->name; *p && n < sizeof(name) - 24; p++)
+                name[n++] = ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+                             (*p >= '0' && *p <= '9') || *p == '_') ? *p : '_';
+            snprintf(name + n, sizeof(name) - n, "_%u", da->global_id);
+            arr_name_idx[a] = cp_utf8(&e->pool, name);
+            arr_desc_idx[a] = cp_utf8(&e->pool, st_arr_desc(da->mem_kind));
+            arr_fields++;
+        }
+    }
     if (e->ok) {
         s_class.len = 0;
         buf_u4(&s_class, 0xCAFEBABEu);
@@ -1201,11 +1449,24 @@ bool cf_jvm_emit(char *err, size_t errlen) {
         buf_u2(&s_class, this_class);
         buf_u2(&s_class, super_class);
         buf_u2(&s_class, 0);                 /* interfaces */
-        buf_u2(&s_class, 1);                 /* fields */
+        buf_u2(&s_class, (uint16_t)(1 + (e->buf_used ? 1 : 0) + arr_fields));
         buf_u2(&s_class, 0x000A);            /* private static */
         buf_u2(&s_class, heap_name);
         buf_u2(&s_class, heap_desc);
         buf_u2(&s_class, 0);                 /* field attributes */
+        if (e->buf_used) {
+            buf_u2(&s_class, 0x001A);        /* private static final */
+            buf_u2(&s_class, buf_name_idx);
+            buf_u2(&s_class, buf_desc_idx);
+            buf_u2(&s_class, 0);
+        }
+        for (uint32_t a = 0; a < st_array_count(); a++) {
+            if (!e->arr_used[a]) continue;
+            buf_u2(&s_class, 0x001A);        /* private static final */
+            buf_u2(&s_class, arr_name_idx[a]);
+            buf_u2(&s_class, arr_desc_idx[a]);
+            buf_u2(&s_class, 0);
+        }
         buf_u2(&s_class, e->method_count);
         buf_bytes(&s_class, e->methods.p, e->methods.len);
         buf_u2(&s_class, 0);                 /* class attributes */
