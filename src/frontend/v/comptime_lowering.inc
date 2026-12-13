@@ -61,6 +61,11 @@ static int comptime_field_flag(const VField *field, CfStr name) {
     if (cf_str_eq(name, CF_STR_LIT("is_embed"))) return field->embedded;
     if (cf_str_eq(name, CF_STR_LIT("is_pub"))) return field->public;
     if (cf_str_eq(name, CF_STR_LIT("is_mut"))) return field->mutable;
+    if (cf_str_eq(name, CF_STR_LIT("is_array"))) {
+        VType type = option_type(field->type) ? record_of(field->type)->fields[0].type : field->type;
+        return array_type(type);
+    }
+    if (cf_str_eq(name, CF_STR_LIT("is_option"))) return option_type(field->type);
     /* Shared field declarations are not yet supported. */
     if (cf_str_eq(name, CF_STR_LIT("is_shared"))) return 0;
     return -1;
@@ -188,22 +193,27 @@ static unsigned pointer_depth(VType type) {
     return depth + (underlying(type) == VT_C_STRING);
 }
 
-static bool comptime_indirections(VParser *p, VType type) {
+static bool comptime_integer_comparison(VParser *p, VStaticValue lhs) {
     VToken relation = token(p);
     if (relation.kind != V_EQ && relation.kind != V_NE && relation.kind != '<' && relation.kind != '>' &&
         relation.kind != V_LE && relation.kind != V_GE)
-        cf_die(relation.line, "V: expected a pointer-depth comparison");
+        cf_die(relation.line, "V: expected a compile-time comparison");
     v_advance(&p->lex);
-    VStaticValue limit = parse_static_value(p, CF_STR_LIT("indirections"));
-    if (!integer_width(underlying(limit.type))) cf_die(relation.line, "V: expected an integer pointer depth");
-    int64_t actual = pointer_depth(type), expected = limit.value.integer;
+    VStaticValue rhs = parse_static_expression(p, CF_STR_LIT("compile-time comparison"), precedence(V_AND) + 1);
+    if (!integer_width(underlying(lhs.type)) || !integer_width(underlying(rhs.type)))
+        cf_die(relation.line, "V: expected integer comparison operands");
+    bool lhs_negative = !unsigned_integer(underlying(lhs.type)) && lhs.value.integer < 0;
+    bool rhs_negative = !unsigned_integer(underlying(rhs.type)) && rhs.value.integer < 0;
+    uint64_t a = (uint64_t)lhs.value.integer, b = (uint64_t)rhs.value.integer;
+    int order = (a > b) - (a < b);
+    if (lhs_negative != rhs_negative) order = lhs_negative ? -1 : 1;
     switch (relation.kind) {
-    case V_EQ: return actual == expected;
-    case V_NE: return actual != expected;
-    case '<': return actual < expected;
-    case '>': return actual > expected;
-    case V_LE: return actual <= expected;
-    default: return actual >= expected;
+    case V_EQ: return order == 0;
+    case V_NE: return order != 0;
+    case '<': return order < 0;
+    case '>': return order > 0;
+    case V_LE: return order <= 0;
+    default: return order >= 0;
     }
 }
 
@@ -248,7 +258,8 @@ static bool comptime_type_condition(VParser *p, VToken subject) {
     }
     while (take(p, '.')) {
         VToken member = expect(p, V_NAME, "a compile-time type property");
-        if (cf_str_eq(member.text, CF_STR_LIT("indirections"))) return comptime_indirections(p, type);
+        if (cf_str_eq(member.text, CF_STR_LIT("indirections")))
+            return comptime_integer_comparison(p, (VStaticValue){.type = VT_INT, .value.integer = pointer_depth(type)});
         type = comptime_type_property(type, member);
     }
     bool negate = take(p, V_NOT_IS);

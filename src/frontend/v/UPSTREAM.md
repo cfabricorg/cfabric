@@ -1335,3 +1335,30 @@ The generated C returns the address of the local map header. The function
 frame is gone when the caller tries to update the map. With
 `return &table`, reference V copies the header to heap storage and the
 program prints `5`. CFabric retains the map for both return forms.
+
+## A fixed-array initializer inside sizeof runs at runtime
+
+Reference V 0.5.3 (`54228a4` and `d630812`) on macOS ARM64 prints
+`4` and `1` with `v -nocache -gc none -cc clang run main.v`.
+
+```v
+@[has_globals]
+module main
+
+__global calls int
+
+fn next_value() u16 {
+	calls++
+	return 7
+}
+
+fn main() {
+	size := sizeof([2]u16{init: next_value()})
+	println(int(size))
+	println(calls)
+}
+```
+
+Reference V warns about an unused `init` label. The generated C emits
+the call after computing the array size. CFabric inspects the operand
+type and prints `4` and `0`.

@@ -2381,6 +2381,7 @@ static VType option_tag(VParser *p, VType payload, int at);
 static VStaticValue parse_sizeof(VParser *p, int at);
 static VStaticValue parse_offsetof(VParser *p, int at);
 static VStaticValue parse_static_value(VParser *p, CfStr name);
+static VStaticValue parse_static_expression(VParser *p, CfStr name, int min_prec);
 static VStaticValue parse_define_value(VParser *p, int at);
 static VStaticValue cast_static_value(VStaticValue value, VType type, int at);
 static void resolve_alias_type(VParser *p, VType type);
@@ -6876,17 +6877,13 @@ static VValue prefix(VParser *p) {
         }
         VValue address = prefix(p);
         VType target = single_pointer_target(address.type);
-        VType nested = scalar_pointer_target(address.type);
-        if (map_pointer_target(nested)) {
-            guard_or_panic(p, address.wire, "cannot dereference a nil pointer");
-            return load_field(p, address, &(VField){.type = nested});
-        }
         if (option_type(target)) return record_at(p, address, target, 0);
         if (underlying(target) == VT_STRING) return read_string_reference(p, address, target);
-        if (vlib_scalar_receiver(underlying(target))) {
+        VType pointee = scalar_pointer_target(address.type);
+        if (pointee) {
             if (!p->unsafe && !address.sort_reference)
-                cf_die(tok.line, "V: reading a scalar through a pointer requires unsafe");
-            return load_field(p, address, &(VField){.type = target});
+                guard_or_panic(p, address.wire, "cannot dereference a nil pointer");
+            return load_field(p, address, &(VField){.type = pointee});
         }
         if (array_type(target)) {
             uint16_t valid = compare(p, CC_NE, address, constant(p, VT_POINTER, 0)).wire;
@@ -9312,7 +9309,8 @@ static bool comptime_flag(VParser *p, VToken name) {
     const char *platform = v_target_platform();
     CfStr flag = name.text;
     if (cf_str_eq(flag, CF_STR_LIT("test"))) return p->tests;
-    if (cf_str_eq(flag, CF_STR_LIT("prod")) || cf_str_eq(flag, CF_STR_LIT("fast_math")))
+    if (cf_str_eq(flag, CF_STR_LIT("prod")) || cf_str_eq(flag, CF_STR_LIT("fast_math")) ||
+        cf_str_eq(flag, CF_STR_LIT("debug")))
         return v_has_define(flag);
     if (cf_str_eq(flag, CF_STR_LIT("native"))) return true;
     if (cf_str_eq(flag, CF_STR_LIT("js")) || cf_str_eq(flag, CF_STR_LIT("js_node")) ||
@@ -9322,6 +9320,7 @@ static bool comptime_flag(VParser *p, VToken name) {
     if (cf_str_eq(flag, CF_STR_LIT("prealloc")) || cf_str_eq(flag, CF_STR_LIT("no_bounds_checking")) ||
         cf_str_eq(flag, CF_STR_LIT("freestanding")) || cf_str_eq(flag, CF_STR_LIT("syscalls")) ||
         cf_str_eq(flag, CF_STR_LIT("tinyc")) || cf_str_eq(flag, CF_STR_LIT("msvc")) ||
+        cf_str_eq(flag, CF_STR_LIT("clang")) || cf_str_eq(flag, CF_STR_LIT("gcc")) ||
         cf_str_eq(flag, CF_STR_LIT("i386"))) return false;
     if (cf_str_eq(flag, CF_STR_LIT("x64")) || cf_str_eq(flag, CF_STR_LIT("little_endian"))) return true;
     if (cf_str_eq(flag, CF_STR_LIT("x32")) || cf_str_eq(flag, CF_STR_LIT("big_endian"))) return false;
@@ -9332,6 +9331,10 @@ static bool comptime_flag(VParser *p, VToken name) {
     if (cf_str_eq(flag, CF_STR_LIT("posix"))) return strcmp(platform, "windows") != 0;
     int selected = v_platform_match(flag);
     if (selected >= 0) return selected;
+    const VConstant *value = unqualified_constant(p, name, v_find_import(&p->program->files[p->file], flag, true));
+    if (value && value->aliased_constant) value = &constants.data[value->aliased_constant - 1];
+    if (value && underlying(value->type) == VT_BOOL && !runtime_constant(value))
+        return value->value.integer != 0;
     cf_die(name.line, "V: unsupported compile-time flag '%.*s'", CF_STR_FMT(flag));
 }
 
@@ -9386,6 +9389,9 @@ static bool comptime_condition(VParser *p, int min_prec) {
     } else if (kind(p) == V_TRUE || kind(p) == V_FALSE) {
         value = take(p, V_TRUE);
         if (!value) take(p, V_FALSE);
+    } else if (kind(p) == V_NAME && peek(p) == '(' && cf_str_eq(token(p).text, CF_STR_LIT("sizeof"))) {
+        VStaticValue size = parse_static_expression(p, CF_STR_LIT("sizeof condition"), precedence(V_AND) + 1);
+        value = comptime_integer_comparison(p, size);
     } else if (take(p, V_CT_PKGCONFIG)) {
         expect(p, '(', "'(' after $pkgconfig");
         VToken query = expect(p, V_STRING, "a pkg-config query string");
@@ -10465,29 +10471,31 @@ static uint32_t v_type_size(VParser *p, VType type, int at) {
         if (size > UINT32_MAX) cf_die(at, "V: sizeof exceeds u32");
         return (uint32_t)size;
     }
-    if (base != VT_VOID && (channel_type(base) || c_abi_scalar(base) || c_pointer(base)))
+    if (base != VT_VOID && (base == VT_STRING || channel_type(base) || c_abi_scalar(base) || c_pointer(base)))
         return cf_type_size(abi_type(base));
     cf_die(at, "V: sizeof is unsupported for '%s'", type_name(type));
 }
 
 static VStaticValue parse_sizeof(VParser *p, int at) {
     if (p->scanning_static) {
-        skip_alias_target(p);
-        expect(p, ')', "')' after sizeof type");
+        skip_constant_args(p);
         return (VStaticValue){0};
     }
-    VType type = VT_VOID;
-    if (p->core && kind(p) == V_NAME) {
-        VLexer after = p->lex;
-        v_advance(&after);
-        VType local = local_or_global_type(p, token(p));
-        if (local && (after.token.kind == ')' || after.token.kind == '.')) {
-            type = path_value_type(p, local, &after, true);
-            if (type && after.token.kind == ')') p->lex = after;
-            else type = VT_VOID;
-        }
+    if (kind(p) == V_CSTRING && peek(p) == ')') {
+        uint32_t previous = g_cf.str_used;
+        VToken string = token(p);
+        string.text = cf_str(string.text.ptr + 1, string.text.len - 1);
+        uint32_t offset = v_store_string(string);
+        uint32_t size = g_cf.str_used - offset;
+        g_cf.str_used = previous;
+        v_advance(&p->lex);
+        expect(p, ')', "')' after sizeof operand");
+        return (VStaticValue){.type = VT_RUNE, .value.integer = size};
     }
-    if (!type) type = parse_type(p);
+    VLexer after = p->lex;
+    VType type = inference_expression(p, &after, 1, 0).type;
+    if (type && after.token.kind == ')') p->lex = after;
+    else type = parse_type(p);
     expect(p, ')', "')' after sizeof operand");
     return (VStaticValue){.type = VT_RUNE, .value.integer = v_type_size(p, type, at)};
 }

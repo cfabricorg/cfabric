@@ -33,11 +33,17 @@ UPSTREAM = {
     "aliases/numeric_alias_empty_init_test.v": "",
     "aliases/reference_fixed_array_pointer_alias_test.v": "",
     "aliases/return_fixed_array_of_struct_test.v": "",
+    "aliases/unaliased_typ_checking_test.v": (
+        "a is string opt? false\nb is string opt? true\nc is array\nd is string opt? false\ne is float\nf is map\n"
+    ),
     "amodule/another_internal_module_test.v": "",
     "amodule/internal_module_test.v": "",
     "array_fixed_none_init_test.v": "",
+    "array_init_noscan_test.v": "",
     "array_literal_string_named_like_alias_test.v": "",
+    "array_scalar_push_collision_test.v": "",
     "assert_alias_array_test.v": "",
+    "block_local_named_like_imported_const_test.v": "",
     "builtin_arrays/array_equality_test.v": "Literals(['hello', 'World'])\n",
     "builtin_arrays/array_fixed_empty_struct_test.v": "",
     "builtin_arrays/array_of_ptrs_test.v": "",
@@ -52,8 +58,17 @@ UPSTREAM = {
     "builtin_maps/map_selector_assign_test.v": "1\n",
     "builtin_maps/map_value_field_postfix_test.v": "",
     "builtin_strings_and_interpolation/string_interpolation_multi_return_test.v": "",
+    "byte_as_sizeof_operand_test.v": "",
+    "casts/cast_in_index_of_ref_fixed_array_test.v": "0\n",
     "casts/cast_to_array_test.v": "",
+    "closure_capture_of_imported_field_type/closure_capture_of_imported_field_type_test.v": "",
+    "comptime/comptime_const_def_test.v": "",
+    "comptime/comptime_if_sizeof_test.v": "",
+    "comptime/comptime_infix_assign_test.v": "",
+    "comptime/comptime_println_test.v": "",
+    "concurrency/spawn_with_cond_fncall_test.v": "",
     "conditions/ifs/if_expr_with_compound_conds_1_test.v": "works\n",
+    "conditions/ifs/ifexpr_with_option_result_test.v": "",
     "conditions/matches/match_case_with_struct_init_test.v": "200",
     "conditions/matches/match_compound_type_cond_test.v": "ret1 is true\nret2 is true\nret3 is true\nret4 is true\n",
     "conditions/matches/match_error_to_none_test.v": "0\n",
@@ -66,24 +81,30 @@ UPSTREAM = {
     "conditions/matches/match_struct_type_test.v": "",
     "conditions/matches/match_test.v": "three\na is 3\nb is tmp\n",
     "consts/const_map_init_order_test.v": "5\n{1: 'bit', 4: 'nibble', 8: 'byte', 8000: 'kB', 8e+06: 'MB'}\n",
+    "consts/const_reference_argument_test.v": "",
     "consts/module_local_constants/global_registry/registry_test.v": "",
     "consts_with_complex_init/consts_should_not_conflict_test.v": "",
     "enums/enum_bitfield_64bit_test.v": "",
     "field_named_like_module_global/field_named_like_module_global_test.v": "",
+    "fn_field_ref_param_struct_init_test.v": "",
     "for_range_len_index_test.v": "",
     "fns/anon_fn_with_option_test.v": (
         "App{\n    routes: [Route{\n        handler: fn (mut App) Response\n"
         "        middlewares: [fn (mut App) ?Response]\n    }]\n}\n"
     ),
     "fns/closure_fn_arg_in_map_test.v": "",
+    "fns/fn_call_comptime_array_arg_test.v": "",
+    "fns/method_call_var_comp_test.v": "",
     "fns/return_multi_aliased_fixed_array_test.v": "",
     "generic_optional_assignment_inference_test.v": "",
     "generics/generic_array_call_membership_name_collision_test.v": "",
     "generics/generic_array_call_membership_test.v": "",
     "generics/generic_call_field_shift_test.v": "",
+    "generics/generic_comptime_test.v": "",
     "generics/generic_options_with_reserved_ident_test.v": "123\nhello\n",
     "generics/generic_return_test.v": "",
     "generics/generic_sort_multi_instantiation_test.v": "",
+    "generics/generic_struct_test.v": "",
     "generics/simplemodule/importing_test.v": "",
     "global_array_literal_init_test.v": "",
     "global_fixed_arr_init_test.v": (
@@ -113,22 +134,31 @@ UPSTREAM = {
     "options/global_inferred_option_payload_test.v": "",
     "options/option_case_test.v": "",
     "options/option_fn_alias_test.v": "",
+    "options/option_generic_mut_param_none_assign_test.v": "",
     "options/option_if_guard_after_none_check_global_test.v": "",
     "options/option_match_case_cast_test.v": "",
     "options/option_match_cases_test.v": "",
     "options/option_match_expr_test.v": "",
     "options/option_match_test.v": "Option(12)\nelse\nnone\nOption('aaa')\nelse\nnone\n",
+    "options/option_ptr_arg_none_test.v": "",
     "options/option_fixed_array_alias_assign_test.v": "",
     "pointers/address_of_collection_named_receiver_test.v": "",
+    "pointers/double_ref_deref_test.v": "",
+    "pointers/heap_struct_test.v": "",
     "printing/dump_fns_test.v": "",
     "printing/print_anon_fn_test.v": "Option(none)\nOption(none)\n",
     "printing/print_smartcast_interface_variable_test.v": "> integer answer: 246\n> string answer: abc, len: 3\n",
     "project_with_tests_for_main/my_test.v": "",
     "return_fixed_array_test.v": "",
+    "return_if_guard_binding_address_test.v": "",
+    "return_if_multi_guard_binding_address_test.v": "",
     "return_option_test.v": "0, 1\n",
+    "sizeof_expr_call_args_test.c.v": "",
     "skip_sort_arg_check_test.v": "",
     "static_method_fn_value_global_root_test.v": "",
+    "storage_borrow_lifetime_test.v": "",
     "structs/embed_struct_with_sumtype_field_test.v": "",
+    "structs/empty_struct_test.v": "",
     "structs/struct_field_fixed_array_init_with_default_value_test.v": (
         "GameObject{\n    transform: Mat4([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])\n}\n"
     ),
@@ -140,6 +170,7 @@ UPSTREAM = {
     "sumtypes/aggregate_with_struct_embed_test.v": "hello\n",
     "sumtypes/sumtype_common_fields_test.v": "",
     "sumtypes/sumtype_equality_test.v": "",
+    "sumtypes/sum_type_reference_alias_variant_test.v": "",
     "sumtypes/sumtype_with_alias_fntype_fn_call_test.v": "1\nNone fn\nyes fn: fn (int) int\n",
 }
 
@@ -984,6 +1015,79 @@ fn main() {
         exe = root / "probe"
         run(CFABRIC, "-o", exe, main)
         assert run(exe).stdout == expected
+
+
+def test_unevaluated_sizeof():
+    source = r"""
+@[has_globals]
+module main
+
+__global calls int
+
+const enabled = $d('enabled', true)
+const byte = f64(8)
+const constant_size = sizeof(byte)
+
+struct Row {
+    item u16
+}
+
+struct Fields {
+    values ?[]int
+    pair [2]int
+    active bool
+}
+
+fn next() u16 {
+    calls++
+    return 7
+}
+
+fn row() Row {
+    calls++
+    return Row{7}
+}
+
+fn inspect[T]() int {
+    mut arrays := 0
+    $for field in T.fields {
+        $if field.is_array {
+            arrays++
+        }
+    }
+    return arrays
+}
+
+fn size[T]() int {
+    $if sizeof(T) == sizeof(u16) && sizeof(T) < u64(0xffff_ffff_ffff_ffff) {
+        return 2
+    } $else {
+        return 0
+    }
+}
+
+fn main() {
+    $if enabled {
+        assert size[u16]() == 2 && size[u8]() == 0
+    } $else {
+        assert false
+    }
+    assert constant_size == 8
+    assert sizeof(c'a\nb') == 4
+    assert sizeof([2]u16{init: next()}) == 4
+    assert sizeof(next()) == 2
+    assert sizeof(row().item) == 2
+    item := u16(9)
+    pointer := &item
+    assert sizeof(*pointer) == 2 && *pointer == 9
+    empty := unsafe { &u16(nil) }
+    assert sizeof(*empty) == 2
+    assert calls == 0
+    assert inspect[Fields]() == 2
+}
+"""
+    for env in (None, {**os.environ, "CF_NO_OPT": "1"}):
+        run(CFABRIC, "--lang=v", "-e", source, env=env)
 
 
 def test_wide_integer_constants():
@@ -3722,6 +3826,7 @@ def main():
     test_option_literals()
     test_dump()
     test_manifest_constants()
+    test_unevaluated_sizeof()
     test_wide_integer_constants()
     test_vroot()
     test_floats()

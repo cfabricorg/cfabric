@@ -509,6 +509,7 @@ static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, 
     if (!type && argument->token.kind != '(' &&
         (argument->token.kind != '.' || v_find_import(scope, name.text, false) < 0)) {
         const VConstant *value = unqualified_constant(p, name, imported);
+        if (value && value->aliased_constant) value = &constants.data[value->aliased_constant - 1];
         if (value) type = value->type;
     }
     if (type) type = path_value_type(p, type, argument, true);
@@ -560,15 +561,15 @@ static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, 
     if (argument->token.kind == '(') {
         VLexer args = *argument;
         if (!skip_group(argument, '(', ')')) return VT_VOID;
-        if (callback_type(type)) return callback_of(type)->result;
+        if (callback_type(type)) return path_value_type(p, callback_of(type)->result, argument, true);
         if (type) return VT_VOID;
         uint16_t module = current_module(p);
         VType cast = call_cast_type(p, name, module);
-        if (cast) return cast;
+        if (cast) return path_value_type(p, cast, argument, true);
         VType result = inference_call_result(p, module, name, VT_VOID, args, depth + 1);
         if (!result && imported >= 0)
             result = inference_call_result(p, (uint16_t)imported, name, VT_VOID, args, depth + 1);
-        return result;
+        return result ? path_value_type(p, result, argument, true) : VT_VOID;
     }
     return type;
 }
@@ -640,14 +641,18 @@ static VNumericOperand inference_operand(VParser *p, VLexer *argument, unsigned 
         VNumericOperand inner = inference_expression(p, argument, 1, depth + 1);
         if (argument->token.kind != ')') return (VNumericOperand){0};
         v_advance(argument);
-        return inner;
+        VType type = path_value_type(p, inner.type, argument, true);
+        return type == inner.type ? inner : (VNumericOperand){.type = type};
     }
     case '&': case '*': case '!': case '-': case '~': {
         VNumericOperand inner = inference_expression(p, argument, 6, depth + 1);
         if (!inner.type) return inner;
         switch (value.kind) {
         case '&': return (VNumericOperand){.type = typed_pointer_tag(inner.type, 1, value.line)};
-        case '*': return (VNumericOperand){.type = single_pointer_target(inner.type)};
+        case '*': {
+            VType target = single_pointer_target(inner.type);
+            return (VNumericOperand){.type = target ? target : scalar_pointer_target(inner.type)};
+        }
         case '!': return (VNumericOperand){.type = VT_BOOL};
         case '-': if (inner.constant && inner.type == VT_INT) inner.integer = -inner.integer; break;
         default: inner.constant = false; break;
@@ -670,6 +675,7 @@ static VNumericOperand inference_operand(VParser *p, VLexer *argument, unsigned 
     case V_FLOAT: return (VNumericOperand){VT_F64, true, 0};
     case V_TRUE: case V_FALSE: return (VNumericOperand){.type = VT_BOOL};
     case V_RUNE: return (VNumericOperand){.type = VT_RUNE};
+    case V_CSTRING: return (VNumericOperand){.type = VT_C_STRING};
     case V_STRING: case V_INTERPOLATED_STRING: case V_RAWSTRING:
         return (VNumericOperand){.type = path_value_type(p, VT_STRING, argument, true)};
     default: return (VNumericOperand){0};
