@@ -51,23 +51,25 @@ Remaining:
 
 ## RV32 backlog
 
-Done: spill-all integer emitter (64-bit integers via the frontend's limb
-lowering), f32/f64 with the F/D extensions, ILP32D argument staging including
-FP stack arguments, dense switch tables, bulk copies, alloca, bit intrinsics,
-RVC (`--density`), ELF32 object output (`-c`), and the bare-metal ELF32 image
-for `qemu-system-riscv32 -M virt`.
+Done: integer emitter (64-bit integers via the frontend's limb lowering),
+linear-scan register allocation into `s1`/`s2`-`s11` (`CF_NO_REGALLOC=1`
+restores spill-all), f32/f64 with the F/D extensions, ILP32D argument staging
+including FP stack arguments, dense switch tables, bulk copies, alloca, bit
+intrinsics, RVC (`--density`), ELF32 object output (`-c`), and the bare-metal
+ELF32 image for `qemu-system-riscv32 -M virt`.
 
 Remaining:
 - [ ] In-tree linker target applier (external `riscv64-elf-ld` works today).
 - [ ] Atomics (A extension), inline asm, TLS.
 - [ ] Variadic floating-point arguments (the frontend gates `va_list` to the hosted 64-bit targets).
 - [ ] Single-hart only: no `cf_run_parallel` dispatcher in the boot stub.
-- [ ] Tune the emitter: a full register allocator instead of spill-all.
+- [ ] Register allocation for floating-point values (they still spill).
 
 ## PPC32 backlog
 
-Done: spill-all integer emitter (64-bit integers, kept consistent with the
-target word order), classic-FPU f32/f64 with `f1`-`f8` arguments and FP
+Done: integer emitter (64-bit integers, kept consistent with the target word
+order), linear-scan register allocation into `r14`-`r30` (`CF_NO_REGALLOC=1`
+restores spill-all), classic-FPU f32/f64 with `f1`-`f8` arguments and FP
 stack arguments, CR-based comparisons, alloca, switch tables, bulk copies,
 bit intrinsics, 32-bit atomics (`lwarx`/`stwcx.`), ELF32 object output
 (`-c`) and the bare-metal big-endian image for `qemu-system-ppc -M bamboo`.
@@ -78,7 +80,7 @@ Remaining:
 - [ ] AltiVec / SPE SIMD, inline asm, TLS.
 - [ ] Single-hart only: no `cf_run_parallel` dispatcher in the boot stub.
 - [ ] Run the backend across the wider `tests/programs/` suite.
-- [ ] Tune the emitter: a full register allocator instead of spill-all.
+- [ ] Register allocation for floating-point values.
 
 ## MIPS32 backlog
 
@@ -126,8 +128,8 @@ Remaining:
 
 The five 32-bit QEMU targets - ARM32, RV32, PPC32, MIPS32 and OpenRISC 1000 -
 have bare-metal emitters, FP, object output and atomics (PPC32, MIPS32 and
-OpenRISC). The in-tree linker appliers and a shared register allocator are the
-main cross-cutting follow-ups.
+OpenRISC). The in-tree linker appliers and FP register allocation are the main
+cross-cutting follow-ups.
 
 ## Order of work
 

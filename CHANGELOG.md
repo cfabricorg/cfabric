@@ -22,6 +22,13 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **RV32 register allocation**: PnR colours RV32 integer Flip-Flops and wires
+  into `s1` and `s2`-`s11` and the emitter saves/restores them above the slots
+  (the `s0` frame pointer and incoming-argument layout are unchanged).
+  `CF_NO_REGALLOC=1` restores spill-all.
+- **PPC32 register allocation**: PnR colours PPC32 integer Flip-Flops and
+  wires into `r14`-`r30` and the emitter saves/restores the used registers.
+  `CF_NO_REGALLOC=1` restores spill-all.
 - **ARM32 register allocation (A32)**: PnR colours ARM32 integer Flip-Flops
   and wires into `r5`-`r8`, `r10` and `r11` (callee-saved; `r9` reserved) and
   the emitter pushes/pops exactly the registers it uses. `CF_NO_REGALLOC=1`

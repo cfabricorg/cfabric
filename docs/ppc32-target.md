@@ -10,11 +10,14 @@ qemu-system-ppc -M bamboo -nographic -kernel kernel.elf
 
 ## Model
 
-Like ARM32/RV32 this is a *spill-all* emitter
-(`src/arch/bitstream_ppc32.c`): every wire lives in a frame slot, `r31` is the
-frame pointer and slots hang below the 16-byte linkage/register-save area at
-8-byte spacing. Local memory (64-bit objects, VLAs) sits below the slots.
-`r1` is the stack pointer with the standard back chain at `0(r1)`.
+`src/arch/bitstream_ppc32.c` is a linear-scan register-allocating emitter.
+PnR (`src/ir/pnr.c`) colours integer Flip-Flops and wires into the
+callee-saved `r14`-`r30` by live interval, spilling to frame slots when
+intervals overlap (`CF_NO_REGALLOC=1` restores spill-all). `r31` is the frame
+pointer and slots hang below the linkage/register-save area at 8-byte
+spacing; the used callee-saved registers are saved above them. Local memory
+(64-bit objects, VLAs) sits below the slots. `r1` is the stack pointer with
+the standard back chain at `0(r1)`.
 
 64-bit integers use the frontend's limb lowering (`ty_is_wide_int`): a value
 is the address of an 8-byte object laid out low word first, so the emitter
@@ -88,7 +91,7 @@ startup stub and runs the image under QEMU.
 - AltiVec / SPE SIMD, inline asm, TLS.
 - In-process execution: there is no PPC32 JIT path; the target is
   bare-metal/cross only.
-- A register allocator (spill-all today).
+- Register allocation for floating-point values (they still spill).
 
 See [`target-roadmap.md`](target-roadmap.md) for the wider QEMU-architecture
 plan.

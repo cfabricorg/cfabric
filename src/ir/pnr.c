@@ -160,6 +160,18 @@ static const uint8_t OR1K_INT_COMB[18] = { 14, 15, 16, 17, 18, 19, 20, 21, 22,
 static const uint8_t MIPS32_INT_PIN[8]  = { 16, 17, 18, 19, 20, 21, 22, 23 };
 static const uint8_t MIPS32_INT_COMB[8] = { 16, 17, 18, 19, 20, 21, 22, 23 };
 
+/* PowerPC 32 (SysV): r14..r30 are callee-saved; r31 is the emitter's frame
+ * pointer, r1 the stack pointer, r2 the TOC and r13 the thread pointer. */
+static const uint8_t PPC32_INT_PIN[17]  = { 14, 15, 16, 17, 18, 19, 20, 21, 22,
+                                           23, 24, 25, 26, 27, 28, 29, 30 };
+static const uint8_t PPC32_INT_COMB[17] = { 14, 15, 16, 17, 18, 19, 20, 21, 22,
+                                           23, 24, 25, 26, 27, 28, 29, 30 };
+
+/* RISC-V 32 (ILP32): s0 (x8) is the emitter's frame pointer, s1 (x9) and
+ * s2-s11 (x18-x27) are callee-saved.  t0-t2, a0-a7 and t3-t5 are scratch. */
+static const uint8_t RV32_INT_PIN[11]  = { 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27 };
+static const uint8_t RV32_INT_COMB[11] = { 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27 };
+
 /* ARM32 (AAPCS32): r4 is the emitter's frame pointer and r5-r11 are
  * callee-saved.  r9 is the platform register and stays reserved. */
 static const uint8_t ARM32_INT_PIN[6]  = { 5, 6, 7, 8, 10, 11 };
@@ -1242,6 +1254,16 @@ static void pnr_one_core(IPCore *core, int target_arch) {
         pnr_pin_int_pool(core, slot_order, slot_first, slot_last, slot_used,
                          MIPS32_INT_PIN, 8, MIPS32_INT_COMB, 8,
                          active_int_comb, &n_active_int_comb);
+    } else if (target_arch == ARCH_RV32 && !getenv("CF_NO_REGALLOC")) {
+        /* RISC-V 32: eleven callee-saved registers beside the s0 frame pointer. */
+        pnr_pin_int_pool(core, slot_order, slot_first, slot_last, slot_used,
+                         RV32_INT_PIN, 11, RV32_INT_COMB, 11,
+                         active_int_comb, &n_active_int_comb);
+    } else if (target_arch == ARCH_PPC32 && !getenv("CF_NO_REGALLOC")) {
+        /* PowerPC 32: seventeen callee-saved registers r14..r30. */
+        pnr_pin_int_pool(core, slot_order, slot_first, slot_last, slot_used,
+                         PPC32_INT_PIN, 17, PPC32_INT_COMB, 17,
+                         active_int_comb, &n_active_int_comb);
     } else if (target_arch == ARCH_ARM32 && !getenv("CF_NO_REGALLOC") &&
                !(g_cf.cli_flags & CLI_DENSITY)) {
         /* ARM32: six callee-saved registers above the r4 frame pointer.  The
@@ -1415,6 +1437,11 @@ static void pnr_one_core(IPCore *core, int target_arch) {
         uint32_t end_use = s_last_use[i];
         bool is_fp = (n->flags & FLAG_FLOAT) != 0;
 
+        /* The PPC32 emitter materialises an FP->int conversion through the
+         * destination's own frame slot, so that result must stay in memory. */
+        if (target_arch == ARCH_PPC32 && (n->op == OP_FTOI || n->op == OP_FTOU))
+            goto ppc_spill_only;
+
         /* 4a. Zero-cost Flip-Flop Pinning (with swap-safety check) */
         if (n->op == OP_FFLOP_RD) {
             int slot = n->imm;
@@ -1552,7 +1579,8 @@ static void pnr_one_core(IPCore *core, int target_arch) {
          * OpenRISC's whole comb pool is callee-saved, so 4d already handles these safely. */
         if (s_call_pref[end_use] > s_call_pref[i] &&
             target_arch != ARCH_OR1K && target_arch != ARCH_MIPS32 &&
-            target_arch != ARCH_ARM32) {
+            target_arch != ARCH_ARM32 && target_arch != ARCH_PPC32 &&
+            target_arch != ARCH_RV32) {
             bool cal_got = false;
             bool is_vec = (n->op == OP_VLOAD || n->op == OP_VADD || n->op == OP_VSUB ||
                            n->op == OP_VMUL || n->op == OP_VFMA || n->op == OP_VSPLAT ||
@@ -1817,6 +1845,7 @@ static void pnr_one_core(IPCore *core, int target_arch) {
             }
         }
         if (!got) {
+ppc_spill_only:;
             const uint16_t sp_need = pnr_op_is_vec(n->op) ? 2u : 1u;
             uint16_t sp_slot = 0;
             bool reused = false;
@@ -1861,7 +1890,9 @@ static void pnr_one_core(IPCore *core, int target_arch) {
     }
 
     core->num_spills = num_spills;
-    if (target_arch == ARCH_OR1K || target_arch == ARCH_MIPS32 || target_arch == ARCH_ARM32) {
+    if (target_arch == ARCH_OR1K || target_arch == ARCH_MIPS32 ||
+        target_arch == ARCH_ARM32 || target_arch == ARCH_PPC32 ||
+        target_arch == ARCH_RV32) {
         /* Every register the emitter hands out must be saved in the prologue,
          * including the combinational ones 4d assigned after the slot pass.
          * Registers outside the callee-saved pool are never assigned to wires

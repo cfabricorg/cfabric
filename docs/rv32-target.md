@@ -11,11 +11,14 @@ qemu-system-riscv32 -M virt -bios none -m 128M -nographic -kernel kernel.elf
 
 ## Model
 
-This first milestone follows the ARM32 template: a *spill-all* emitter
-(`src/arch/bitstream_rv32.c`) in which every wire lives in a frame slot, with
-`s0` as the frame pointer and 8-byte slot spacing (a double needs a full
-home; an integer word leaves the upper half unused). Local memory - 64-bit
-integer objects, VLAs and `va_list` storage - sits below the slots.
+`src/arch/bitstream_rv32.c` is a linear-scan register-allocating emitter.
+PnR (`src/ir/pnr.c`) colours integer Flip-Flops and wires into `s1` and
+`s2`-`s11` by live interval, spilling to frame slots when intervals overlap
+(`CF_NO_REGALLOC=1` restores spill-all). `s0` is the frame pointer, slots are
+8-byte spaced (a double needs a full home; an integer word leaves the upper
+half unused), and the callee-saved registers are saved above the slots.
+Local memory - 64-bit integer objects, VLAs and `va_list` storage - sits below
+the slots.
 
 The C frontend lowers 64-bit integers on 32-bit targets into machine-word IR
 (`ty_is_wide_int` in `src/ir/cfabric_ir.h`): a `long long` value is the
