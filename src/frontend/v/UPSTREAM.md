@@ -1081,3 +1081,42 @@ fn main() {
 
 The option contains a value, but its payload is a nil reference. CFabric
 checks the reference before reading any fields and prints `Option(&nil)`.
+
+## `typeof` loses the result type of a fixed array's `sorted()`
+
+Reference V 0.5.3 (`54228a4` and `d630812`) on macOS ARM64 prints
+`[]int` followed by `unknown` with `v -gc none -cc clang run main.v`.
+
+```v
+fn main() {
+	values := [3, 1, 2]!
+	ordered := values.sorted()
+	println(typeof(ordered).name)
+	println(typeof(values.sorted()).name)
+}
+```
+
+Both expressions refer to a dynamic array of integers. CFabric reports
+`[]int` for both operands without running the sort inside `typeof`.
+
+## `sort_with_compare` skips type checking for inline callbacks
+
+Reference V 0.5.3 (`54228a4` and `d630812`) on macOS ARM64 accepts and
+runs this program with `v -gc none -cc clang run main.v`.
+
+```v
+fn main() {
+	mut values := [3, 1]
+	values.sort_with_compare(fn (_ &string, _ &string) int {
+		println('string comparator called')
+		return -1
+	})
+}
+```
+
+The callback runs with addresses of integer elements despite its declared
+`&string` parameters. Moving the same callback to a named function makes
+V reject the parameter types. This also explains why the upstream
+`builtin_arrays/array_sort_with_compare_sanitize_test.v` accepts its inline
+string comparator for an empty integer array. CFabric checks the element
+type in both callback forms.

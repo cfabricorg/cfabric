@@ -47,6 +47,49 @@ fn test_default_sort() {
 	assert one[0] == 42
 }
 
+fn ascending_copy(values []int) []int {
+	return values.sorted()
+}
+
+fn test_sorted_copies() {
+	values := [3, 1, 2]
+	assert ascending_copy(values) == [1, 2, 3]
+	assert values.sorted(a > b) == [3, 2, 1]
+	assert values == [3, 1, 2]
+
+	fixed := [3, 1, 2]!
+	assert typeof(fixed.sorted()).name == '[]int'
+	mut ordered := fixed.sorted()
+	ordered << 4
+	assert ordered == [1, 2, 3, 4]
+	assert fixed == [3, 1, 2]!
+
+	empty := []int{}
+	assert empty.sorted().len == 0
+	assert [42].sorted() == [42]
+}
+
+fn test_sort_lambdas() {
+	mut scores := [MatchScore{'first', 10}, MatchScore{'top', 20}, MatchScore{'second', 10}]
+	first := scores.sorted(|first, second| first.score > second.score)
+	assert first.map(it.name) == ['top', 'first', 'second']
+	assert scores[0].name == 'first'
+	scores.sort(|left, right| left.score > right.score)
+	assert scores == first
+
+	weights := [30, 10, 20]
+	mut values := [0, 1, 2]
+	assert values.sorted_with_compare(|left, right| weights[*(left)] - weights[*right]) == [1, 2, 0]
+	assert values == [0, 1, 2]
+	values.sort_with_compare(|left, right| if *left > *right { -2 } else { 2 })
+	assert values == [2, 1, 0]
+
+	ordered := values.sorted_with_compare(fn (left &int, right &int) int {
+		return unsafe { *left - *right }
+	})
+	assert ordered == [0, 1, 2]
+}
+
 fn divide(numerator f64, denominator f64) f64 {
 	return numerator / denominator
 }

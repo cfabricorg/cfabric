@@ -83,7 +83,7 @@ typedef struct {
     uint16_t buffer_capacity; /* Remaining capacity of a byte array address, plus one. */
     uint32_t narrow_if_true, narrow_if_false;
     bool writable, terminates, shared_owner, borrowed_array, addressable_record, stable_record, reference_result;
-    bool slice_view;
+    bool slice_view, sort_reference;
 } VValue;
 
 typedef struct {
@@ -93,7 +93,7 @@ typedef struct {
     uint32_t string_offset, scalar_offset;
     uint16_t buffer_slot, string_size, scalar_address_slot, element_owner;
     bool mutable, element_ref, borrowed_array, array_binding, addressable_record;
-    bool array_parameter, stable_record, element_borrow, borrowed_record;
+    bool array_parameter, stable_record, element_borrow, borrowed_record, sort_reference;
 } VLocal;
 
 typedef struct VLoop {
@@ -1576,6 +1576,7 @@ static VValue local_value(VParser *p, int index) {
     value.borrowed_array = local->borrowed_array;
     value.addressable_record = local->addressable_record;
     value.stable_record = local->stable_record;
+    value.sort_reference = local->sort_reference;
     if (underlying(local->type) == VT_STRING) {
         value.string_binding = (uint16_t)index + 1;
     }
@@ -6055,7 +6056,7 @@ static VValue channel_member(VParser *p, VValue channel, VToken member) {
     return value;
 }
 
-static VValue sort_array(VParser *p, VValue array, bool with_compare, int at);
+static VValue sort_array(VParser *p, VValue array, bool with_compare, bool copy, int at);
 typedef enum {
     V_ARRAY_OP_NONE, V_ARRAY_OP_FILTER, V_ARRAY_OP_COUNT, V_ARRAY_OP_ANY, V_ARRAY_OP_ALL, V_ARRAY_OP_MAP
 } VArrayOperation;
@@ -6323,12 +6324,14 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                     continue;
                 }
             }
-            bool sort_compare = cf_str_eq(member.text, CF_STR_LIT("sort_with_compare"));
+            bool sorted_compare = cf_str_eq(member.text, CF_STR_LIT("sorted_with_compare"));
+            bool sort_compare = sorted_compare || cf_str_eq(member.text, CF_STR_LIT("sort_with_compare"));
+            bool sorted = sorted_compare || cf_str_eq(member.text, CF_STR_LIT("sorted"));
             if (method < 0 && array_type(value.type) &&
-                (sort_compare || cf_str_eq(member.text, CF_STR_LIT("sort")))) {
+                (sorted || sort_compare || cf_str_eq(member.text, CF_STR_LIT("sort")))) {
                 method = find_method(p, value, member, false);
                 if (method < 0) {
-                    value = sort_array(p, value, sort_compare, member.line);
+                    value = sort_array(p, value, sort_compare, sorted, member.line);
                     continue;
                 }
             }
@@ -6663,7 +6666,8 @@ static VValue prefix(VParser *p) {
         if (option_type(target)) return record_at(p, address, target, 0);
         if (underlying(target) == VT_STRING) return read_string_reference(p, address, target);
         if (vlib_scalar_receiver(underlying(target))) {
-            if (!p->unsafe) cf_die(tok.line, "V: reading a scalar through a pointer requires unsafe");
+            if (!p->unsafe && !address.sort_reference)
+                cf_die(tok.line, "V: reading a scalar through a pointer requires unsafe");
             return load_field(p, address, &(VField){.type = target});
         }
         if (array_type(target)) {
@@ -7105,6 +7109,27 @@ static VValue sort_before(VParser *p, VValue a, VValue b, int at) {
     return ordered;
 }
 
+static VValue sort_lambda_before(VParser *p, const VToken names[2], VValue a, VValue b, bool with_compare, int at) {
+    int saved = p->local;
+    /* Lambda parameters may shadow locals while the body can still read captures. */
+    VValue values[] = {a, b};
+    for (unsigned i = 0; i < 2; i++) {
+        if (cf_str_eq(names[i].text, CF_STR_LIT("_"))) continue;
+        uint16_t slot = typed_slot(p, values[i].type);
+        p->locals[slot] = (VLocal){.name = names[i].text, .type = values[i].type, .previous = p->local,
+                                   .sort_reference = with_compare};
+        p->local = slot;
+        if (underlying(values[i].type) == VT_STRING) init_string_local(p, slot, values[i]);
+        else write_slot(p, slot, values[i]);
+    }
+    VType result = with_compare ? VT_INT : VT_BOOL;
+    VValue order = typed_expression(p, 1, result);
+    expect(p, ')', "')' after the array comparator lambda");
+    require_type(at, result, order);
+    p->local = saved;
+    return with_compare ? compare(p, CC_LT, order, constant(p, VT_INT, 0)) : order;
+}
+
 static VValue sort_run_end(VParser *p, VValue start, VValue width, VValue count) {
     VValue end = int_op(p, OP_ADD, start, width);
     VValue in_range = compare(p, CC_LT, end, count);
@@ -7112,12 +7137,22 @@ static VValue sort_run_end(VParser *p, VValue start, VValue width, VValue count)
     return end;
 }
 
-static VValue sort_array(VParser *p, VValue array, bool with_compare, int at) {
-    if (!array.writable) cf_die(at, "V: sort requires a mutable array");
+static VValue sort_array(VParser *p, VValue array, bool with_compare, bool copy, int at) {
+    if (!copy && !array.writable) cf_die(at, "V: sort requires a mutable array");
     VType element = array_of(array.type).element;
     VValue callback = {0};
     VType parameters[2];
-    if (with_compare) {
+    VToken names[2];
+    bool lambda = take(p, '|');
+    if (lambda) {
+        names[0] = expect(p, V_NAME, "the first comparator parameter");
+        expect(p, ',', "',' between comparator parameters");
+        names[1] = expect(p, V_NAME, "the second comparator parameter");
+        expect(p, '|', "'|' after comparator parameters");
+        if (cf_str_eq(names[0].text, names[1].text) && !cf_str_eq(names[0].text, CF_STR_LIT("_")))
+            cf_die(at, "V: duplicate comparator parameter '%.*s'", CF_STR_FMT(names[0].text));
+        if (with_compare) parameters[0] = parameters[1] = typed_pointer_tag(element, 1, at);
+    } else if (with_compare) {
         callback = expression(p, 1);
         expect(p, ')', "')' after the array comparator");
         if (!callback_type(callback.type)) cf_die(at, "V: sort_with_compare requires a function");
@@ -7132,10 +7167,16 @@ static VValue sort_array(VParser *p, VValue array, bool with_compare, int at) {
                 cf_die(at, "V: sort_with_compare requires references to '%s'", type_name(element));
         }
     }
+    if (copy) {
+        array = copy_array_value(p, array, p->array_scope, false);
+        if (array_of(array.type).length) array.type = array_tag(element, 0, at);
+        p->array_scope_used = true;
+        array.writable = true;
+    }
     VValue length = array_length(p, array), count = length;
     count.type = VT_I64;
     VValue one = constant(p, VT_I64, 1), zero = constant(p, VT_I64, 0);
-    uint32_t pass = label(p), run = label(p), merge = label(p), copy = label(p), done = label(p);
+    uint32_t pass = label(p), run = label(p), merge = label(p), copy_back = label(p), done = label(p);
     branch(p, OP_BRNZ, compare(p, CC_LE, count, one).wire, done);
     VValue scratch = allocate_array(p, array.type, length, length, p->array_scope);
     p->array_scope_used = true;
@@ -7148,7 +7189,7 @@ static VValue sort_array(VParser *p, VValue array, bool with_compare, int at) {
     write_slot(p, out_slot, zero);
     mark(p, run);
     VValue start = read_slot(p, VT_I64, out_slot);
-    branch(p, OP_BRNZ, compare(p, CC_GE, start, count).wire, copy);
+    branch(p, OP_BRNZ, compare(p, CC_GE, start, count).wire, copy_back);
     VValue middle = sort_run_end(p, start, width, count);
     VValue end = sort_run_end(p, middle, width, count);
     write_slot(p, left_slot, start);
@@ -7167,12 +7208,16 @@ static VValue sort_array(VParser *p, VValue array, bool with_compare, int at) {
         VValue a = element_address(p, array, right), b = element_address(p, array, left);
         a.type = parameters[0];
         b.type = parameters[1];
-        VValue arguments[] = {a, b};
-        VValue order = invoke_v_callback(p, callback, VT_INT, arguments, 2);
-        before = compare(p, CC_LT, order, constant(p, VT_INT, 0));
+        if (lambda) {
+            before = sort_lambda_before(p, names, a, b, true, at);
+        } else {
+            VValue arguments[] = {a, b};
+            VValue order = invoke_v_callback(p, callback, VT_INT, arguments, 2);
+            before = compare(p, CC_LT, order, constant(p, VT_INT, 0));
+        }
     } else {
         VValue a = load_element(p, array, right), b = load_element(p, array, left);
-        before = sort_before(p, a, b, at);
+        before = lambda ? sort_lambda_before(p, names, a, b, false, at) : sort_before(p, a, b, at);
     }
     branch(p, OP_BRNZ, before.wire, use_right);
     mark(p, use_left);
@@ -7188,7 +7233,7 @@ static VValue sort_array(VParser *p, VValue array, bool with_compare, int at) {
     write_slot(p, out_slot, int_op(p, OP_ADD, out, one));
     jump(p, merge);
 
-    mark(p, copy);
+    mark(p, copy_back);
     VValue stride = constant(p, VT_USIZE, element_stride(element));
     VValue args[] = {
         {.type = VT_POINTER, .wire = array_data(p, array)},
@@ -7200,7 +7245,7 @@ static VValue sort_array(VParser *p, VValue array, bool with_compare, int at) {
     write_slot(p, width_slot, next);
     branch(p, OP_BRNZ, compare(p, CC_LT, next, count).wire, pass);
     mark(p, done);
-    return (VValue){.type = VT_VOID, .wire = WIRE_NONE};
+    return copy ? array : (VValue){.type = VT_VOID, .wire = WIRE_NONE};
 }
 
 static bool assignment_path(VLexer *lex) {
@@ -10511,6 +10556,11 @@ static void initialize_scalar_storage(VType type, uint32_t offset, VScalar value
     }
 }
 
+static bool global_initializer_type(VType type) {
+    if (record_type(type)) return !borrows_array(type);
+    return type != VT_VOID && !callback_type(type) && c_abi_type(type);
+}
+
 static void prepare_globals(VParser *p) {
     for (size_t i = 0; i < globals.count; i++) {
         VGlobal *global = &globals.data[i];
@@ -10525,7 +10575,8 @@ static void prepare_globals(VParser *p) {
             global->c_address = declare_external(p, cf_str_cstr(symbol), global->type, NULL, 0, false);
             continue;
         }
-        if (array_type(global->type) && !global->initial.type && !global->initializer.kind) {
+        if (array_type(global->type) && !global->initial.type && !global->initializer.kind &&
+            !global->expression.token.kind) {
             VArrayType array = array_of(global->type);
             if (!array.length) {
                 global->offset = reserve_global_storage(global->type, V_ARRAY_HEADER, global->line);
@@ -10538,7 +10589,7 @@ static void prepare_globals(VParser *p) {
             global->offset = reserve_global_storage(array.element, array.length * stride, global->line);
             continue;
         }
-        if (option_type(global->type) && !global->initializer.kind &&
+        if (option_type(global->type) && !global->initializer.kind && !global->expression.token.kind &&
             (!global->initial.type || global->initial.type == VT_NONE)) {
             if (borrows_array(global->type)) cf_die(global->line, "V: a global cannot store a borrowed array");
             global->offset = reserve_global_storage(global->type, record_of(global->type)->size, global->line);
@@ -10550,8 +10601,6 @@ static void prepare_globals(VParser *p) {
             int id = find_function(p, global->module, global->initializer.text, VT_VOID);
             if (id < 0 || id == g_cf.main_core_id || functions[id].param_count || functions[id].result == VT_VOID)
                 cf_die(global->line, "V: a global initializer must be a parameterless function returning a value");
-            if (callback_type(functions[id].result) || !c_abi_type(functions[id].result))
-                cf_die(global->line, "V: a global initializer must return a scalar value");
             global->initializer_id = (uint16_t)id;
             if (!global->type) global->type = functions[id].result;
         } else if (global->expression.token.kind) {
@@ -10567,10 +10616,25 @@ static void prepare_globals(VParser *p) {
                 p->file = saved_file;
                 g_cf.diagnostic_file = saved_diag;
             }
-            if (!global->type || global->type == VT_VOID || callback_type(global->type) || !c_abi_type(global->type))
-                cf_die(global->line, "V: a global initializer must produce a scalar value");
-            uint32_t size = global->type == VT_BOOL ? 1 : cf_type_size(abi_type(global->type));
-            global->offset = reserve_global_storage(global->type, size, global->line);
+        }
+        if (global->initializer.kind || global->expression.token.kind) {
+            VType type = global->type;
+            VType result = global->initializer.kind ? functions[global->initializer_id].result : type;
+            if (!global_initializer_type(type) || !global_initializer_type(result))
+                cf_die(global->line, "V: a global initializer requires a scalar or record without borrowed arrays");
+            uint32_t size = record_type(type) ? record_of(type)->size : cf_type_size(abi_type(type));
+            global->offset = reserve_global_storage(type, size, global->line);
+            if (global->expression.token.kind) {
+                if (g_cf.core_count == MAX_CORES) cf_die(global->line, "V: too many global initializer functions");
+                uint16_t id = (uint16_t)g_cf.core_count++;
+                global->initializer_id = id;
+                functions[id] = (VFunction){0};
+                IPCore *core = &g_cf.cores[id];
+                cf_reset_core(core);
+                snprintf(core->name, sizeof(core->name), ".Lcf_v_global_init_%u", id);
+                core->is_static = true;
+                core->ret_type = abi_type(VT_VOID);
+            }
             continue;
         } else if (!global->type) {
             global->type = global->initial.type;
@@ -10581,8 +10645,6 @@ static void prepare_globals(VParser *p) {
         CType abi = abi_type(base);
         uint32_t size = cf_type_size(abi);
         global->offset = reserve_global_storage(global->type, size, global->line);
-        if (global->initializer.kind) continue;
-
         VStaticValue initial = global->initial;
         if (initial.type && initial.type != base) {
             if (initial.type != VT_INT || base == VT_BOOL || c_pointer(base) ||
@@ -10595,6 +10657,27 @@ static void prepare_globals(VParser *p) {
             initial.value.integer = enum_default_value(global->type);
         initialize_scalar_storage(base, global->offset, initial.value);
     }
+}
+
+static void lower_global_initializer(VParser *p, const VGlobal *global) {
+    p->core = &g_cf.cores[global->initializer_id];
+    p->core->start_node = g_cf.node_count;
+    p->file = global->file;
+    g_cf.diagnostic_file = p->program->files[p->file].path;
+    p->lex = global->expression;
+    p->local = -1;
+    p->bindings = 0;
+    p->result_type = VT_VOID;
+    p->in_constant = true;
+    begin_array_scope(p);
+    VValue value = typed_expression(p, 1, global->type);
+    value = coerce(p, global->type, value, global->line, false);
+    store_field(p, global_address(p, global), &(VField){.type = global->type}, value);
+    end_array_scope(p);
+    p->in_constant = false;
+    emit(p, OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+    p->core->end_node = g_cf.node_count;
+    p->core->is_defined = true;
 }
 
 static VValue program_arguments(VParser *p) {
@@ -10855,7 +10938,7 @@ static void prepare_program_init(VParser *p) {
     for (size_t i = 0; !needed && i < constants.count; i++)
         needed = runtime_constant(&constants.data[i]);
     for (size_t i = 0; !needed && i < globals.count; i++)
-        needed = globals.data[i].initializer.kind != 0;
+        needed = globals.data[i].initializer.kind || globals.data[i].expression.token.kind;
     if (!needed || (g_cf.main_core_id < 0 && !p->tests)) return;
     if (g_cf.core_count == MAX_CORES) cf_die(0, "V: too many functions for module initialization");
     p->startup_core = (int)g_cf.core_count++;
@@ -10888,16 +10971,14 @@ static void lower_program_init(VParser *p) {
             if (global->module != module || (!global->initializer.kind && !global->expression.token.kind)) continue;
             p->file = global->file;
             g_cf.diagnostic_file = p->program->files[p->file].path;
-            VValue value;
             if (global->initializer.kind) {
                 VType result = functions[global->initializer_id].result;
-                value = call(p, OP_CORE_CALL, global->initializer_id, result, NULL, 0, 0);
+                VValue value = invoke(p, OP_CORE_CALL, global->initializer_id, result, NULL, 0);
+                value = coerce(p, global->type, value, global->line, false);
+                store_field(p, global_address(p, global), &(VField){.type = global->type}, value);
             } else {
-                p->lex = global->expression;
-                value = expression(p, 1);
+                call(p, OP_CORE_CALL, global->initializer_id, VT_VOID, NULL, 0, 0);
             }
-            value = coerce(p, global->type, value, global->line, false);
-            store_field(p, global_address(p, global), &(VField){.type = global->type}, value);
         }
         int initializer = find_function(p, module, CF_STR_LIT("init"), VT_VOID);
         if (initializer >= 0) call(p, OP_CORE_CALL, initializer, VT_VOID, NULL, 0, 0);
@@ -11144,7 +11225,7 @@ void v_compile_pipeline(const char *source, const char *path) {
     link_artifacts.count = 0;
     for (size_t i = 0; i < source_cflags.count; i++) free(source_cflags.data[i]);
     source_cflags.count = 0;
-    VParser p = {.program = &program, .tests = v_is_test_file(path), .startup_core = -1, .exit_core = -1,
+    VParser p = {.program = &program, .local = -1, .tests = v_is_test_file(path), .startup_core = -1, .exit_core = -1,
                  .failure_core = -1,
                  .arguments_offset = UINT32_MAX, .allocations_offset = UINT32_MAX, .strings_offset = UINT32_MAX,
                  .exit_callbacks_offset = UINT32_MAX, .workers_offset = UINT32_MAX};

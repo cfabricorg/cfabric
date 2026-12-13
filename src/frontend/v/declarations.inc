@@ -540,6 +540,9 @@ static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, 
         if (!result && array_type(type)) {
             if (cf_str_eq(member.text, CF_STR_LIT("filter")))
                 result = array_tag(array_of(type).element, 0, member.line);
+            else if (cf_str_eq(member.text, CF_STR_LIT("sorted")) ||
+                     cf_str_eq(member.text, CF_STR_LIT("sorted_with_compare")))
+                result = array_of(type).length ? array_tag(array_of(type).element, 0, member.line) : type;
             else if (cf_str_eq(member.text, CF_STR_LIT("clone")))
                 result = type;
             else if (cf_str_eq(member.text, CF_STR_LIT("count")) ||

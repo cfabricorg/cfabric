@@ -30,17 +30,24 @@ static void lower_reachable_bodies(VParser *p, uint32_t definitions) {
             function->markused || initializer || cf_function_gc_is_explicit_root(core->name))
             queue_body(&queue, id);
     }
-    if (p->startup_core >= 0) {
-        queue_called_bodies(&queue, &g_cf.cores[p->startup_core]);
-        for (size_t i = 0; i < globals.count; i++)
-            if (globals.data[i].initializer.kind) queue_body(&queue, globals.data[i].initializer_id);
-    }
     for (size_t i = 0; i < constants.count; i++) {
         const VConstant *value = &constants.data[i];
         if (!runtime_constant(value)) continue;
         lower_constant_getter(p, value);
         queue_called_bodies(&queue, &g_cf.cores[value->getter]);
         save_native_batch(p, false);
+    }
+    if (p->startup_core >= 0) {
+        for (size_t i = 0; i < globals.count; i++) {
+            const VGlobal *global = &globals.data[i];
+            if (global->expression.token.kind) {
+                lower_global_initializer(p, global);
+                queue_called_bodies(&queue, &g_cf.cores[global->initializer_id]);
+                save_native_batch(p, false);
+            } else if (global->initializer.kind) {
+                queue_body(&queue, global->initializer_id);
+            }
+        }
     }
     size_t workers = 0;
     for (uint32_t i = 0; i < queue.count; i++) {

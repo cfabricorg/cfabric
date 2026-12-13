@@ -36,16 +36,21 @@ UPSTREAM = {
     "conditions/matches/match_expr_with_non_last_if_expr_test.v": "a\n",
     "conditions/matches/match_expr_with_string_fn_test.v": "1\n",
     "conditions/matches/match_in_if_expression_test.v": "",
+    "consts/module_local_constants/global_registry/registry_test.v": "",
     "consts_with_complex_init/consts_should_not_conflict_test.v": "",
     "fns/closure_fn_arg_in_map_test.v": "",
     "generics/generic_call_field_shift_test.v": "",
     "generics/simplemodule/importing_test.v": "",
     "imported_symbols_test.v": "",
+    "infix_auto_deref_both_operands_test.v": "",
     "loops/for_c_init_with_var_assign_test.v": "2\n",
     "loops/for_c_multiple_expressions_in_increment_test.v": "",
     "option_result_void_native_test.v": "",
+    "options/option_if_guard_after_none_check_global_test.v": "",
     "project_with_tests_for_main/my_test.v": "",
     "return_option_test.v": "0, 1\n",
+    "skip_sort_arg_check_test.v": "",
+    "static_method_fn_value_global_root_test.v": "",
 }
 
 
@@ -1494,6 +1499,13 @@ def test_array_sort():
     ):
         failed = run(CFABRIC, "--lang=v", "-e", f"fn main() {{ {declaration}\nvalues.sort({expr}) }}", check=False)
         assert failed.returncode and diagnostic in failed.stderr, failed
+    for expr, diagnostic in (
+        ("sorted(|x, y| 1)", "expected bool"),
+        ("sorted_with_compare(|x, y| true)", "expected int"),
+        ("sorted(|x, x| x < 0)", "duplicate comparator parameter"),
+    ):
+        failed = run(CFABRIC, "--lang=v", "-e", f"fn main() {{ values := [2, 1]\n_ = values.{expr} }}", check=False)
+        assert failed.returncode and diagnostic in failed.stderr, failed
 
 
 def test_string_search():
@@ -2604,6 +2616,43 @@ fn main() {
         assert run(exe).stdout == "42\n"
 
 
+def test_runtime_struct_global_storage():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "state").mkdir()
+        (root / "state" / "state.v").write_text("""
+@[has_globals]
+module state
+
+struct State {
+    value int
+}
+
+__global shared_state = State{value: load_value()}
+
+fn load_value() int {
+    return 17
+}
+
+pub fn value() int {
+    return shared_state.value
+}
+""")
+        path, exe = root / "main.v", root / "globals"
+        path.write_text("""
+module main
+
+import state
+
+fn main() {
+    assert state.value() == 17
+}
+""")
+        run(CFABRIC, path)
+        run(CFABRIC, "-o", exe, path)
+        run(exe)
+
+
 def test_c_imports():
     source = """
 fn C.strlen(text &char) uint
@@ -3409,6 +3458,7 @@ def main():
     test_source_linker_inputs()
     test_global_array_storage()
     test_scalar_global_storage()
+    test_runtime_struct_global_storage()
     test_c_imports()
     test_c_headers()
     test_c_global_initializers()

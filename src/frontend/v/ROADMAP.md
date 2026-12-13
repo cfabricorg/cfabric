@@ -265,10 +265,15 @@ Dynamic array flags support `has`, `set`, and `clear`, including on aliases
 such as `strings.Builder`. Growth respects `.nogrow` and slices report
 `.is_slice`. Backing storage follows the owning scope even when an array
 sets `.noslices`.
-Mutable arrays support stable in-place `sort()` and comparator expressions
-such as `sort(a.score > b.score)`.
-Scalar globals have writable storage. In applications, their parameterless
-function initializers run after the module's constants and before its `init()`.
+Mutable arrays support stable in-place `sort()` and `sort_with_compare()`.
+`sorted()` and `sorted_with_compare()` return sorted copies and turn fixed
+arrays into dynamic arrays. `sort()` and `sorted()` accept a comparison
+expression such as `a.score > b.score` or a boolean comparator lambda.
+The `_with_compare` variants accept a function or lambda that takes references
+to two elements and returns an integer ordering.
+Scalar globals have writable storage. In applications and tests, runtime
+initializers for scalars and records without borrowed arrays run after the
+module's constants and before its `init()`.
 Globals with option types can start at `none`, including a typed initializer
 such as `?&Driver(none)`.
 Scalar-only structs support value returns into caller-owned storage.
