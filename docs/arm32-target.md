@@ -102,6 +102,10 @@ After `push {r4, lr}` and `mov r4, sp`:
   used are pushed above `r4` in the prologue and popped in the epilogue.
   `CF_NO_REGALLOC=1` restores spill-all. The Thumb (`--density`) emitter is
   still spill-all and keeps its frame slots.
+- **VFP allocation:** single-precision Flip-Flops take `s16`-`s31` and doubles
+  take the even pairs (`d8`-`d15`), tracked as a pair so a float cannot land in
+  a double's odd half. The prologue `vpush`es the used range and the epilogue
+  `vpop`s it. FP wires still spill.
 
 ## Testing
 

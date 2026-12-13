@@ -66,6 +66,8 @@ static uint32_t  s_frame_bytes;
 static uint32_t  s_saved_mask;    /* callee-saved registers pushed above r4 */
 static int       s_saved_count;
 static uint32_t  s_arg_base = 8;  /* first incoming stack argument, from r4 */
+static int       s_vfp_first = 0;  /* callee-saved d-registers pushed */
+static int       s_vfp_count = 0;
 static uint32_t  s_max_slots;     /* frame slots reserved (CF_PNR_CHECK guard) */
 static uint32_t  s_dbg_node;
 
@@ -256,7 +258,10 @@ static void emit_mem_addr(const IPCore *core, const Node *n) {
 /* Leave the return address in lr and restore the caller's frame. */
 static void emit_epilogue(void) {
     arm32_mov_reg(&s_b, ARM_SP, ARM_R4);
-    arm32_pop(&s_b, s_saved_mask | (1u << ARM_R4) | (1u << ARM_PC));
+    if (s_vfp_count) arm32_vpop(&s_b, (uint8_t)s_vfp_first, (uint8_t)s_vfp_count);
+    uint32_t pop_mask = s_saved_mask | (1u << ARM_R4) | (1u << ARM_PC);
+    if ((2u + (uint32_t)s_saved_count) & 1u) pop_mask |= (1u << ARM_R12);
+    arm32_pop(&s_b, pop_mask);
 }
 
 /* ---- argument staging (AAPCS32) ------------------------------------------ */
@@ -397,6 +402,20 @@ static void vfp_ld_r(uint8_t r, uint16_t slot, bool f32) {
     }
 }
 
+static void vfp_ld_local(uint8_t r, const FlopSlot *f, bool f32) {
+    if (REG_IS_FP(f->phys)) {
+        uint8_t sreg = REG_FP_NUM(f->phys);
+        if (f32) { if (r != sreg) arm32_vmov_f(&s_b, r, sreg, false); }
+        else { uint8_t d = (uint8_t)(sreg >> 1); if (r != d) arm32_vmov_f(&s_b, r, d, true); }
+    } else vfp_ld_r(r, f->spill_idx, f32);
+}
+static void vfp_st_local(const FlopSlot *f, uint8_t r, bool f32) {
+    if (REG_IS_FP(f->phys)) {
+        uint8_t sreg = REG_FP_NUM(f->phys);
+        if (f32) { if (r != sreg) arm32_vmov_f(&s_b, sreg, r, false); }
+        else { uint8_t d = (uint8_t)(sreg >> 1); if (r != d) arm32_vmov_f(&s_b, d, r, true); }
+    } else vfp_st_r(f->spill_idx, r, f32);
+}
 static void vfp_st_r(uint16_t slot, uint8_t r, bool f32) {
     int32_t disp = slot_disp(slot);
     if (disp >= -1020 && disp <= 1020) {
@@ -464,8 +483,23 @@ static void emit_core(IPCore *core) {
         s_saved_mask |= (1u << r);
         s_saved_count++;
     }
-    s_arg_base = 8u + 4u * (uint32_t)s_saved_count;
-    arm32_push(&s_b, s_saved_mask | (1u << ARM_R4) | (1u << ARM_LR));
+    /* VFP: push the contiguous d-register range covering every allocated
+     * s16-s31 home.  The GPR push is padded to an even word count so $r4 (and
+     * therefore every 8-byte slot) stays 8-byte aligned. */
+    int d_first = 99, d_last = -1;
+    for (uint32_t r = 16; r < 32; r++)
+        if (core->used_callee_fp_mask & (1u << r)) {
+            if ((int)(r / 2u) < d_first) d_first = (int)(r / 2u);
+            if ((int)(r / 2u) > d_last)  d_last  = (int)(r / 2u);
+        }
+    s_vfp_first = d_first;
+    s_vfp_count = d_last >= d_first ? d_last - d_first + 1 : 0;
+    uint32_t push_mask = s_saved_mask | (1u << ARM_R4) | (1u << ARM_LR);
+    uint32_t push_words = 2u + (uint32_t)s_saved_count;
+    if (push_words & 1u) { push_mask |= (1u << ARM_R12); push_words++; }
+    s_arg_base = 4u * push_words + 8u * (uint32_t)s_vfp_count;
+    arm32_push(&s_b, push_mask);
+    if (s_vfp_count) arm32_vpush(&s_b, (uint8_t)s_vfp_first, (uint8_t)s_vfp_count);
     arm32_mov_reg(&s_b, ARM_R4, ARM_SP);
     emit_add_imm(ARM_SP, ARM_SP, -(int32_t)s_frame_bytes);
 
@@ -484,7 +518,7 @@ static void emit_core(IPCore *core) {
                 if (!f32 && (fp_sreg & 1u)) fp_sreg++;
                 if (fp_sreg + need > 16u)
                     cf_die(0, "ARM32: floating-point parameters beyond s0-s15 are not supported yet");
-                vfp_st_r(core->slots[p].spill_idx, (uint8_t)fp_sreg, f32);
+                vfp_st_local(&core->slots[p], (uint8_t)fp_sreg, f32);
                 fp_sreg += need;
                 continue;
             }
@@ -553,7 +587,7 @@ static void emit_core(IPCore *core) {
         case OP_FFLOP_RD:
             if (n->flags & FLAG_FLOAT) {
                 bool f32 = node_f32(n);
-                vfp_ld(0, core->slots[n->imm].spill_idx, f32);
+                vfp_ld_local(0, &core->slots[n->imm], f32);
                 vfp_st(dst, 0, f32);
             } else {
                 load_local(ARM_R0, &core->slots[n->imm]);
@@ -564,7 +598,7 @@ static void emit_core(IPCore *core) {
             if (n->flags & FLAG_FLOAT) {
                 bool f32 = node_f32(n);
                 vfp_ld(0, expr_slot(core, n->in0), f32);
-                vfp_st(core->slots[n->imm].spill_idx, 0, f32);
+                vfp_st_local(&core->slots[n->imm], 0, f32);
             } else {
                 load_wire(core, ARM_R0, n->in0);
                 store_local(&core->slots[n->imm], ARM_R0);

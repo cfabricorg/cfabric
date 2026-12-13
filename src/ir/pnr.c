@@ -182,6 +182,9 @@ static const uint8_t RV32_FP_PIN[12] = { 8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 2
  * callee-saved.  r9 is the platform register and stays reserved. */
 static const uint8_t ARM32_INT_PIN[6]  = { 5, 6, 7, 8, 10, 11 };
 static const uint8_t ARM32_INT_COMB[6] = { 5, 6, 7, 8, 10, 11 };
+/* VFP s16-s31 (d8-d15) are callee-saved; s0-s15 carry arguments and scratch. */
+static const uint8_t ARM32_FP_PIN[16] = { 16, 17, 18, 19, 20, 21, 22, 23,
+                                         24, 25, 26, 27, 28, 29, 30, 31 };
 
 /* IA-32 physical reg IDs: 0=eax,1=ecx,2=edx,3=ebx,4=esp,5=ebp,6=esi,7=edi.
  * ebx/esi/edi are callee-saved; eax is the only combinational wire.  ecx and
@@ -415,22 +418,49 @@ static void pnr_pin_pools(IPCore *core, const uint16_t *slot_order,
                           const uint8_t *pin, int pin_n,
                           const uint8_t *comb, int comb_n,
                           const uint8_t *fp_pin, int fp_pin_n,
+                          bool fp_pairs, bool fp_shared_gpr,
                           uint8_t *active_comb, int *n_active_comb) {
     uint32_t pinned = 0;
+    /* On pair-based FP files a double reserves an even register and its odd
+     * partner; the partner is tracked here because a FlopSlot has one home. */
+    static uint32_t pair_first[64], pair_last[64];
+    for (int r = 0; r < 64; r++) { pair_first[r] = 1u; pair_last[r] = 0u; }
+    #define PNR_PAIR_BUSY(r, a, b) (pair_first[r] <= (b) && (a) <= pair_last[r])
     for (uint16_t idx = 0; idx < core->num_locals; idx++) {
         uint16_t s = slot_order[idx];
         if (!slot_used[s]) continue;
         if (core->slots[s].is_fp && !core->slots[s].is_vec && fp_pin) {
+            /* A shared GPR file (OpenRISC, MIPS32) only takes single-precision
+             * homes for now: a double would need an even/odd pair. */
+            if (fp_shared_gpr && !core->slots[s].is_f32) {
+                core->slots[s].spill_idx = core->num_extra_flops++;
+                continue;
+            }
+            bool pair = fp_pairs && !core->slots[s].is_f32;
             bool assigned = false;
             for (int k = 0; k < fp_pin_n; k++) {
-                uint8_t r = REG_MAKE_FP(fp_pin[k]);
-                if (pnr_reg_free_for_slot(core, r, slot_first[s], slot_last[s],
-                                          slot_first, slot_last, slot_used)) {
-                    core->slots[s].phys = r;
-                    core->used_callee_fp_mask |= (1u << fp_pin[k]);
-                    assigned = true;
-                    break;
+                uint8_t num = fp_pin[k];
+                if (pair && (num & 1u)) continue;
+                uint8_t r = fp_shared_gpr ? num : REG_MAKE_FP(num);
+                if (PNR_PAIR_BUSY(num, slot_first[s], slot_last[s])) continue;
+                if (!pnr_reg_free_for_slot(core, r, slot_first[s], slot_last[s],
+                                           slot_first, slot_last, slot_used)) continue;
+                if (pair) {
+                    if (PNR_PAIR_BUSY(num + 1u, slot_first[s], slot_last[s])) continue;
+                    if (!pnr_reg_free_for_slot(core, REG_MAKE_FP(num + 1u), slot_first[s],
+                                               slot_last[s], slot_first, slot_last, slot_used))
+                        continue;
                 }
+                core->slots[s].phys = r;
+                if (fp_shared_gpr) { core->used_callee_mask |= (1u << num); pinned |= (1u << num); }
+                else               core->used_callee_fp_mask |= (1u << num);
+                if (pair) {
+                    pair_first[num + 1u] = slot_first[s];
+                    pair_last[num + 1u]  = slot_last[s];
+                    core->used_callee_fp_mask |= (1u << (num + 1u));
+                }
+                assigned = true;
+                break;
             }
             if (!assigned) core->slots[s].spill_idx = core->num_extra_flops++;
             continue;
@@ -453,6 +483,7 @@ static void pnr_pin_pools(IPCore *core, const uint16_t *slot_order,
         }
         if (!assigned) core->slots[s].spill_idx = core->num_extra_flops++;
     }
+    #undef PNR_PAIR_BUSY
     core->num_int_flops = (uint16_t)__builtin_popcount(pinned);
     core->num_fp_flops  = 0;
     for (int k = 0; k < comb_n; k++) {
@@ -1307,30 +1338,30 @@ static void pnr_one_core(IPCore *core, int target_arch) {
          * the combinational pass.  FP/vector slots spill (the FPU shares the
          * GPR file, so a double needs an even pair - a later milestone). */
         pnr_pin_pools(core, slot_order, slot_first, slot_last, slot_used,
-                      OR1K_INT_PIN, 18, OR1K_INT_COMB, 18, NULL, 0,
+                      OR1K_INT_PIN, 18, OR1K_INT_COMB, 18, OR1K_INT_PIN, 18, false, true,
                       active_int_comb, &n_active_int_comb);
     } else if (target_arch == ARCH_MIPS32 && !getenv("CF_NO_REGALLOC")) {
         /* MIPS32: same scheme with the eight callee-saved $s registers. */
         pnr_pin_pools(core, slot_order, slot_first, slot_last, slot_used,
-                      MIPS32_INT_PIN, 8, MIPS32_INT_COMB, 8, NULL, 0,
+                      MIPS32_INT_PIN, 8, MIPS32_INT_COMB, 8, MIPS32_INT_PIN, 8, false, true,
                       active_int_comb, &n_active_int_comb);
     } else if (target_arch == ARCH_RV32 && !getenv("CF_NO_REGALLOC")) {
         /* RISC-V 32: eleven callee-saved registers beside the s0 frame pointer. */
         pnr_pin_pools(core, slot_order, slot_first, slot_last, slot_used,
-                      RV32_INT_PIN, 11, RV32_INT_COMB, 11, RV32_FP_PIN, 12,
+                      RV32_INT_PIN, 11, RV32_INT_COMB, 11, RV32_FP_PIN, 12, false, false,
                       active_int_comb, &n_active_int_comb);
     } else if (target_arch == ARCH_PPC32 && !getenv("CF_NO_REGALLOC")) {
         /* PowerPC 32: seventeen callee-saved registers r14..r30. */
         pnr_pin_pools(core, slot_order, slot_first, slot_last, slot_used,
                       PPC32_INT_PIN, 17, PPC32_INT_COMB, 17,
-                      PPC32_FP_PIN, 18, active_int_comb, &n_active_int_comb);
+                      PPC32_FP_PIN, 18, false, false, active_int_comb, &n_active_int_comb);
     } else if (target_arch == ARCH_ARM32 && !getenv("CF_NO_REGALLOC") &&
                !(g_cf.cli_flags & CLI_DENSITY)) {
         /* ARM32: six callee-saved registers above the r4 frame pointer.  The
          * Thumb (--density) emitter is still spill-all, so it keeps its frame
          * slots until it grows the same home resolution. */
         pnr_pin_pools(core, slot_order, slot_first, slot_last, slot_used,
-                      ARM32_INT_PIN, 6, ARM32_INT_COMB, 6, NULL, 0,
+                      ARM32_INT_PIN, 6, ARM32_INT_COMB, 6, ARM32_FP_PIN, 16, true, false,
                       active_int_comb, &n_active_int_comb);
     } else if (target_arch == ARCH_Z80 || target_arch == ARCH_6502 || target_arch == ARCH_M68K ||
                target_arch == ARCH_I8086 || target_arch == ARCH_PDP11 ||
@@ -1502,8 +1533,10 @@ static void pnr_one_core(IPCore *core, int target_arch) {
         if (target_arch == ARCH_PPC32 && (n->op == OP_FTOI || n->op == OP_FTOU))
             goto ppc_spill_only;
 
-        /* Marked FP values (and raw-access nodes) stay in memory. */
-        bool ppc_fp_wire = is_fp && s_fp_raw[i];
+        /* Marked FP values (and raw-access nodes) stay in memory.  The
+         * pair-based FP files have no wire allocator yet. */
+        bool ppc_fp_wire = is_fp && (s_fp_raw[i] || target_arch == ARCH_ARM32 ||
+                                     target_arch == ARCH_OR1K || target_arch == ARCH_MIPS32);
 
         /* 4a. Zero-cost Flip-Flop Pinning (with swap-safety check) */
         if (!ppc_fp_wire && n->op == OP_FFLOP_RD) {

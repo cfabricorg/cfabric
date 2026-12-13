@@ -20,8 +20,9 @@ saves every callee-saved register it uses in the prologue and restores it in
 the epilogue. `CF_NO_REGALLOC=1` forces the old spill-all behaviour for A/B
 comparisons.
 
-Floating-point values still spill to frame slots: the OpenRISC FPU shares the
-GPR file, so a double needs an even/odd pair and its own allocation milestone.
+Single-precision Flip-Flops share the integer pool (the FPU register file *is*
+the GPR file). Doubles still spill: they need an even/odd pair, and FP wires
+always spill because the emitter uses their frame slot as multi-word scratch.
 
 64-bit integers use the frontend's limb lowering (`ty_is_wide_int`): a value
 is the address of an 8-byte object, high word first on this big-endian target.

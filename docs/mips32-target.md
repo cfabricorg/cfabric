@@ -19,8 +19,9 @@ intervals overlap; `CF_NO_REGALLOC=1` restores spill-all for A/B comparison.
 linkage/register-save area at 8-byte spacing. Local memory (64-bit objects,
 VLAs) sits below the slots. `$sp` is the stack pointer with the O32 argument
 area at `0($sp)`. The emitter saves the `$s` registers it uses in the
-prologue and restores them in the epilogue. Floating-point values still
-spill.
+prologue and restores them in the epilogue. Single-precision Flip-Flops share
+the same `$s` pool; doubles still spill (they need an even/odd pair) and FP
+wires always spill.
 
 64-bit integers use the frontend's limb lowering (`ty_is_wide_int`): a value
 is the address of an 8-byte object, and on this big-endian target the high word

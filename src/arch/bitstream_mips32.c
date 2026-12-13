@@ -645,7 +645,10 @@ static void emit_core(IPCore *core) {
             if (ty_is_float(pty)) {
                 bool f32 = ty_is_f32(pty);
                 if (fp_reg < 8u) {
-                    fp_store(core->slots[p].spill_idx, F12 + 2u * fp_reg, f32);
+                    if (core->slots[p].is_fp && core->slots[p].phys < 32u && f32)
+                        fp_mfc1(core->slots[p].phys, F12 + 2u * fp_reg);
+                    else
+                        fp_store(core->slots[p].spill_idx, F12 + 2u * fp_reg, f32);
                     fp_reg++;
                 } else {
                     if (!f32 && (stack_off & 7u)) stack_off = (stack_off + 7u) & ~7u;
@@ -719,8 +722,13 @@ static void emit_core(IPCore *core) {
             break;
         case OP_FFLOP_RD:
             if (n->flags & FLAG_FLOAT) {
-                fp_load(F0, core->slots[n->imm].spill_idx, node_f32(n));
-                fp_store(dst, F0, node_f32(n));
+                if (core->slots[n->imm].is_fp && core->slots[n->imm].phys < 32u) {
+                    /* single-precision value in a shared GPR home */
+                    sw_at(core->slots[n->imm].phys, slot_disp(dst));
+                } else {
+                    fp_load(F0, core->slots[n->imm].spill_idx, node_f32(n));
+                    fp_store(dst, F0, node_f32(n));
+                }
             } else {
                 load_local(T0, &core->slots[n->imm]);
                 store_wire(core, i, T0);
@@ -728,8 +736,12 @@ static void emit_core(IPCore *core) {
             break;
         case OP_FFLOP_WR:
             if (n->flags & FLAG_FLOAT) {
-                fp_load(F0, expr_slot(core, n->in0), node_f32(n));
-                fp_store(core->slots[n->imm].spill_idx, F0, node_f32(n));
+                if (core->slots[n->imm].is_fp && core->slots[n->imm].phys < 32u) {
+                    lw_at(core->slots[n->imm].phys, slot_disp(expr_slot(core, n->in0)));
+                } else {
+                    fp_load(F0, expr_slot(core, n->in0), node_f32(n));
+                    fp_store(core->slots[n->imm].spill_idx, F0, node_f32(n));
+                }
             } else {
                 load_wire(core, T0, n->in0);
                 store_local(&core->slots[n->imm], T0);

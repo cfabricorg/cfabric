@@ -22,6 +22,10 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Floating-point register allocation (ARM32, MIPS32, OpenRISC)**: ARM32
+  colours VFP Flip-Flops into `s16`-`s31` (doubles as even `d8`-`d15` pairs,
+  saved with `vpush`/`vpop`); MIPS32 and OpenRISC colour single-precision
+  Flip-Flops into their shared GPR pool (doubles still spill there).
 - **Floating-point register allocation (PPC32, RV32)**: PnR colours FP
   Flip-Flops into the callee-saved FPR file (`f14`-`f31` on PPC32,
   `fs0`/`fs1`/`fs2`-`fs11` on RV32) and the emitters save/restore those
