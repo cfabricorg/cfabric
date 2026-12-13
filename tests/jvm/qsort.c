@@ -17,7 +17,10 @@ static int cmp_str(const void *a, const void *b) {
 
 static int cmp_pair(const void *a, const void *b) {
     const Pair *x = (const Pair *)a, *y = (const Pair *)b;
-    return (x->key > y->key) - (x->key < y->key);
+    /* qsort is not stable, so break ties to keep the expected order defined
+     * (the heapsort would otherwise be free to swap equal keys). */
+    if (x->key != y->key) return (x->key > y->key) - (x->key < y->key);
+    return (x->tag > y->tag) - (x->tag < y->tag);
 }
 
 static int g_nums[12];

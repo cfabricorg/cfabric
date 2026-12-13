@@ -2925,6 +2925,96 @@ static void emit_strto_float(Emit *e, uint32_t helper) {
                    cp_utf8(&e->pool, h_desc[helper]), 0x0002 | 0x0008, 12, 13);
 }
 
+static const uint8_t s_qs_fr[16] = {
+    ST_TYPE_I64, ST_TYPE_VOID, ST_TYPE_I64, ST_TYPE_VOID,
+    ST_TYPE_I64, ST_TYPE_VOID, ST_TYPE_I64, ST_TYPE_VOID,
+    ST_TYPE_I64, ST_TYPE_VOID, ST_TYPE_I64, ST_TYPE_VOID,
+    ST_TYPE_I64, ST_TYPE_VOID, ST_TYPE_I64, ST_TYPE_VOID };
+
+/* Sift the element at `root` down a max-heap of `len` elements.  The loop
+ * head and its exit label are supplied by the caller (heapsort sifts twice:
+ * once while building the heap and once per extraction). */
+static void qs_sift(Emit *e, uint32_t loop, uint32_t done, uint32_t join,
+                    uint32_t root_local, uint32_t len_local,
+                    uint16_t cmpdisp, uint16_t arraycopy, uint32_t child_local) {
+    h_label(e, loop); e_frame_push(e, (uint32_t)e->code.len, s_qs_fr, 16, 0, 0);
+    /* child = 2*root + 1 */
+    c_local_raw(e, ST_TYPE_I64, root_local, false);
+    c1(e, J_OP_ICONST_1); c1(e, J_OP_LSHL);
+    c1(e, J_OP_LCONST_1); c1(e, J_OP_LADD);
+    c_local_raw(e, ST_TYPE_I64, child_local, true);
+    /* if (child >= len) break */
+    c_local_raw(e, ST_TYPE_I64, child_local, false);
+    c_local_raw(e, ST_TYPE_I64, len_local, false);
+    c1(e, J_OP_LCMP);
+    h_branch(e, J_OP_IFGE, done, 2);
+    /* if (child + 1 < len && cmp(child, child+1) < 0) child++ */
+    c_local_raw(e, ST_TYPE_I64, child_local, false);
+    c1(e, J_OP_LCONST_1); c1(e, J_OP_LADD);
+    c_local_raw(e, ST_TYPE_I64, len_local, false);
+    c1(e, J_OP_LCMP);
+    h_branch(e, J_OP_IFGE, join, 2);
+    c_local_raw(e, ST_TYPE_I64, 0, false);
+    c_local_raw(e, ST_TYPE_I64, child_local, false);
+    c_local_raw(e, ST_TYPE_I64, 4, false);
+    c1(e, J_OP_LMUL); c1(e, J_OP_LADD);
+    c_local_raw(e, ST_TYPE_I64, 0, false);
+    c_local_raw(e, ST_TYPE_I64, child_local, false); c1(e, J_OP_LCONST_1); c1(e, J_OP_LADD);
+    c_local_raw(e, ST_TYPE_I64, 4, false);
+    c1(e, J_OP_LMUL); c1(e, J_OP_LADD);
+    c_local_raw(e, ST_TYPE_I64, 6, false);
+    c_invokestatic(e, cmpdisp);
+    h_branch(e, J_OP_IFGE, join, 2);
+    c_local_raw(e, ST_TYPE_I64, child_local, false); c1(e, J_OP_LCONST_1); c1(e, J_OP_LADD);
+    c_local_raw(e, ST_TYPE_I64, child_local, true);
+    h_label(e, join); e_frame_push(e, (uint32_t)e->code.len, s_qs_fr, 16, 0, 0);
+    /* if (cmp(root, child) >= 0) break */
+    c_local_raw(e, ST_TYPE_I64, 0, false);
+    c_local_raw(e, ST_TYPE_I64, root_local, false);
+    c_local_raw(e, ST_TYPE_I64, 4, false);
+    c1(e, J_OP_LMUL); c1(e, J_OP_LADD);
+    c_local_raw(e, ST_TYPE_I64, 0, false);
+    c_local_raw(e, ST_TYPE_I64, child_local, false);
+    c_local_raw(e, ST_TYPE_I64, 4, false);
+    c1(e, J_OP_LMUL); c1(e, J_OP_LADD);
+    c_local_raw(e, ST_TYPE_I64, 6, false);
+    c_invokestatic(e, cmpdisp);
+    h_branch(e, J_OP_IFGE, done, 2);
+    /* swap(root, child) through the scratch element in local 8 */
+    h_getstatic_heap(e);
+    c_local_raw(e, ST_TYPE_I64, 0, false);
+    c_local_raw(e, ST_TYPE_I64, root_local, false);
+    c_local_raw(e, ST_TYPE_I64, 4, false);
+    c1(e, J_OP_LMUL); c1(e, J_OP_LADD); c1(e, J_OP_L2I);
+    h_getstatic_heap(e); c_local_raw(e, ST_TYPE_I64, 8, false); c1(e, J_OP_L2I);
+    c_local_raw(e, ST_TYPE_I64, 4, false); c1(e, J_OP_L2I);
+    c_invokestatic(e, arraycopy);
+    h_getstatic_heap(e);
+    c_local_raw(e, ST_TYPE_I64, 0, false);
+    c_local_raw(e, ST_TYPE_I64, child_local, false);
+    c_local_raw(e, ST_TYPE_I64, 4, false);
+    c1(e, J_OP_LMUL); c1(e, J_OP_LADD); c1(e, J_OP_L2I);
+    h_getstatic_heap(e);
+    c_local_raw(e, ST_TYPE_I64, 0, false);
+    c_local_raw(e, ST_TYPE_I64, root_local, false);
+    c_local_raw(e, ST_TYPE_I64, 4, false);
+    c1(e, J_OP_LMUL); c1(e, J_OP_LADD); c1(e, J_OP_L2I);
+    c_local_raw(e, ST_TYPE_I64, 4, false); c1(e, J_OP_L2I);
+    c_invokestatic(e, arraycopy);
+    h_getstatic_heap(e); c_local_raw(e, ST_TYPE_I64, 8, false); c1(e, J_OP_L2I);
+    h_getstatic_heap(e);
+    c_local_raw(e, ST_TYPE_I64, 0, false);
+    c_local_raw(e, ST_TYPE_I64, child_local, false);
+    c_local_raw(e, ST_TYPE_I64, 4, false);
+    c1(e, J_OP_LMUL); c1(e, J_OP_LADD); c1(e, J_OP_L2I);
+    c_local_raw(e, ST_TYPE_I64, 4, false); c1(e, J_OP_L2I);
+    c_invokestatic(e, arraycopy);
+    /* root = child; continue */
+    c_local_raw(e, ST_TYPE_I64, child_local, false);
+    c_local_raw(e, ST_TYPE_I64, root_local, true);
+    h_branch(e, J_OP_GOTO, loop, 2);
+}
+
 static const uint8_t s_str_fr[8] = {
     ST_TYPE_I64, ST_TYPE_VOID, ST_TYPE_I64, ST_TYPE_VOID,
     ST_TYPE_I64, ST_TYPE_VOID, ST_TYPE_I64, ST_TYPE_VOID };
@@ -3526,91 +3616,76 @@ static void emit_helper_libmem(Emit *e, uint32_t helper) {
         break;
     }
     case H_LIB_QSORT: {
-        /* Insertion sort over `size`-byte elements; the comparator is a core
-         * id dispatched by cf_cmpdisp.  One scratch element comes from the
-         * frame arena and is released before returning. */
-        static const uint8_t fr[16] = {
-            ST_TYPE_I64, ST_TYPE_VOID, ST_TYPE_I64, ST_TYPE_VOID,
-            ST_TYPE_I64, ST_TYPE_VOID, ST_TYPE_I64, ST_TYPE_VOID,
-            ST_TYPE_I64, ST_TYPE_VOID, ST_TYPE_I64, ST_TYPE_VOID,
-            ST_TYPE_I64, ST_TYPE_VOID, ST_TYPE_I64, ST_TYPE_VOID };
+        /* Heapsort over `size`-byte elements; the comparator is a core id
+         * dispatched by cf_cmpdisp.  One scratch element comes from the frame
+         * arena and is released before returning.  Locals: base 0-1, n 2-3,
+         * size 4-5, cmp 6-7, key 8-9, start/end 10-11, root 12-13,
+         * child 14-15. */
         uint16_t arraycopy = cp_methodref(&e->pool, "java/lang/System", "arraycopy",
                                           "(Ljava/lang/Object;ILjava/lang/Object;II)V");
         uint16_t cmpdisp = e_helper(e, H_LIB_CMPDISP);
         for (uint32_t k = 8; k <= 15; k += 2) { c1(e, J_OP_LCONST_0); c_local(e, ST_TYPE_I64, k, true); }
-        c1(e, J_OP_LCONST_0); c_local(e, ST_TYPE_I64, 12, true);     /* key = 0 */
         /* n < 2 || size == 0 -> done */
         c_local(e, ST_TYPE_I64, 2, false); c_lconst(e, 2); c1(e, J_OP_LCMP);
-        h_branch(e, J_OP_IFLT, 3, 2);
+        h_branch(e, J_OP_IFLT, 7, 2);
         c_local(e, ST_TYPE_I64, 4, false); c1(e, J_OP_LCONST_0); c1(e, J_OP_LCMP);
-        h_branch(e, J_OP_IFEQ, 3, 2);
+        h_branch(e, J_OP_IFEQ, 7, 2);
         c_local(e, ST_TYPE_I64, 4, false);
         c_invokestatic(e, e_helper(e, H_STACK_ALLOC));
-        c_local(e, ST_TYPE_I64, 12, true);                           /* key = alloc(size) */
-        c1(e, J_OP_LCONST_1); c_local(e, ST_TYPE_I64, 8, true);      /* i = 1 */
-        /* --- for (; i < n; i++) --- */
-        h_label(e, 0); e_frame_push(e, (uint32_t)e->code.len, fr, 16, 0, 0);
-        c_local(e, ST_TYPE_I64, 8, false);
-        c_local(e, ST_TYPE_I64, 2, false); c1(e, J_OP_LCMP);
-        h_branch(e, J_OP_IFGE, 3, 2);
-        /* key = H[i] */
-        h_getstatic_heap(e);
-        c_local(e, ST_TYPE_I64, 0, false);
-        c_local(e, ST_TYPE_I64, 8, false); c_local(e, ST_TYPE_I64, 4, false);
-        c1(e, J_OP_LMUL); c1(e, J_OP_LADD); c1(e, J_OP_L2I);
-        h_getstatic_heap(e);
-        c_local(e, ST_TYPE_I64, 12, false); c1(e, J_OP_L2I);
+        c_local(e, ST_TYPE_I64, 8, true);                            /* key */
+        /* --- build the max-heap: root = n/2 - 1 down to 0 --- */
+        c_local(e, ST_TYPE_I64, 2, false); c1(e, J_OP_ICONST_1); c1(e, J_OP_LSHR);
+        c1(e, J_OP_LCONST_1); c1(e, J_OP_LSUB);
+        c_local(e, ST_TYPE_I64, 12, true);
+        h_label(e, 0); e_frame_push(e, (uint32_t)e->code.len, s_qs_fr, 16, 0, 0);
+        c_local(e, ST_TYPE_I64, 12, false); c1(e, J_OP_LCONST_0); c1(e, J_OP_LCMP);
+        h_branch(e, J_OP_IFLT, 3, 2);
+        h_label(e, 1); e_frame_push(e, (uint32_t)e->code.len, s_qs_fr, 16, 0, 0);
+        qs_sift(e, 8, 2, 20, 12, 2, cmpdisp, arraycopy, 14);
+        h_label(e, 2); e_frame_push(e, (uint32_t)e->code.len, s_qs_fr, 16, 0, 0);
+        c_local(e, ST_TYPE_I64, 12, false); c1(e, J_OP_LCONST_1); c1(e, J_OP_LSUB);
+        c_local(e, ST_TYPE_I64, 12, true);
+        h_branch(e, J_OP_GOTO, 0, 2);
+        /* --- repeatedly move the maximum to the end --- */
+        h_label(e, 3); e_frame_push(e, (uint32_t)e->code.len, s_qs_fr, 16, 0, 0);
+        c_local(e, ST_TYPE_I64, 2, false); c1(e, J_OP_LCONST_1); c1(e, J_OP_LSUB);
+        c_local(e, ST_TYPE_I64, 10, true);                           /* end = n - 1 */
+        h_label(e, 4); e_frame_push(e, (uint32_t)e->code.len, s_qs_fr, 16, 0, 0);
+        c_local(e, ST_TYPE_I64, 10, false); c1(e, J_OP_LCONST_0); c1(e, J_OP_LCMP);
+        h_branch(e, J_OP_IFLE, 7, 2);
+        /* swap(0, end): key = H[base]; H[base] = H[base+end*size]; H[...] = key */
+        h_getstatic_heap(e); c_local(e, ST_TYPE_I64, 0, false); c1(e, J_OP_L2I);
+        h_getstatic_heap(e); c_local(e, ST_TYPE_I64, 8, false); c1(e, J_OP_L2I);
         c_local(e, ST_TYPE_I64, 4, false); c1(e, J_OP_L2I);
         c_invokestatic(e, arraycopy);
-        c_local(e, ST_TYPE_I64, 8, false); c1(e, J_OP_LCONST_1);
-        c1(e, J_OP_LSUB); c_local(e, ST_TYPE_I64, 10, true);         /* j = i - 1 */
-        /* --- while (j >= 0 && cmp(H[j], key) > 0) shift --- */
-        h_label(e, 1); e_frame_push(e, (uint32_t)e->code.len, fr, 16, 0, 0);
-        c_local(e, ST_TYPE_I64, 10, false); c1(e, J_OP_LCONST_0); c1(e, J_OP_LCMP);
-        h_branch(e, J_OP_IFLT, 2, 2);
+        h_getstatic_heap(e);
         c_local(e, ST_TYPE_I64, 0, false);
         c_local(e, ST_TYPE_I64, 10, false); c_local(e, ST_TYPE_I64, 4, false);
-        c1(e, J_OP_LMUL); c1(e, J_OP_LADD);
-        c_local(e, ST_TYPE_I64, 14, true);                           /* tmp = &H[j] */
-        c_local(e, ST_TYPE_I64, 14, false);
-        c_local(e, ST_TYPE_I64, 12, false);
-        c_local(e, ST_TYPE_I64, 6, false);
-        c_invokestatic(e, cmpdisp);
-        h_branch(e, J_OP_IFLE, 2, 2);
-        /* H[j+1] = H[j] */
-        h_getstatic_heap(e);
-        c_local(e, ST_TYPE_I64, 14, false); c1(e, J_OP_L2I);
-        h_getstatic_heap(e);
-        c_local(e, ST_TYPE_I64, 0, false);
-        c_local(e, ST_TYPE_I64, 10, false); c1(e, J_OP_LCONST_1); c1(e, J_OP_LADD);
-        c_local(e, ST_TYPE_I64, 4, false); c1(e, J_OP_LMUL); c1(e, J_OP_LADD);
-        c1(e, J_OP_L2I);
+        c1(e, J_OP_LMUL); c1(e, J_OP_LADD); c1(e, J_OP_L2I);
+        h_getstatic_heap(e); c_local(e, ST_TYPE_I64, 0, false); c1(e, J_OP_L2I);
         c_local(e, ST_TYPE_I64, 4, false); c1(e, J_OP_L2I);
         c_invokestatic(e, arraycopy);
-        c_local(e, ST_TYPE_I64, 10, false); c1(e, J_OP_LCONST_1);
-        c1(e, J_OP_LSUB); c_local(e, ST_TYPE_I64, 10, true);
-        h_branch(e, J_OP_GOTO, 1, 2);
-        /* --- insert: H[j+1] = key --- */
-        h_label(e, 2); e_frame_push(e, (uint32_t)e->code.len, fr, 16, 0, 0);
-        h_getstatic_heap(e);
-        c_local(e, ST_TYPE_I64, 12, false); c1(e, J_OP_L2I);
+        h_getstatic_heap(e); c_local(e, ST_TYPE_I64, 8, false); c1(e, J_OP_L2I);
         h_getstatic_heap(e);
         c_local(e, ST_TYPE_I64, 0, false);
-        c_local(e, ST_TYPE_I64, 10, false); c1(e, J_OP_LCONST_1); c1(e, J_OP_LADD);
-        c_local(e, ST_TYPE_I64, 4, false); c1(e, J_OP_LMUL); c1(e, J_OP_LADD);
-        c1(e, J_OP_L2I);
+        c_local(e, ST_TYPE_I64, 10, false); c_local(e, ST_TYPE_I64, 4, false);
+        c1(e, J_OP_LMUL); c1(e, J_OP_LADD); c1(e, J_OP_L2I);
         c_local(e, ST_TYPE_I64, 4, false); c1(e, J_OP_L2I);
         c_invokestatic(e, arraycopy);
-        c_local(e, ST_TYPE_I64, 8, false); c1(e, J_OP_LCONST_1);
-        c1(e, J_OP_LADD); c_local(e, ST_TYPE_I64, 8, true);
-        h_branch(e, J_OP_GOTO, 0, 2);
+        c1(e, J_OP_LCONST_0); c_local(e, ST_TYPE_I64, 12, true);     /* root = 0 */
+        h_label(e, 5); e_frame_push(e, (uint32_t)e->code.len, s_qs_fr, 16, 0, 0);
+        qs_sift(e, 11, 6, 21, 12, 10, cmpdisp, arraycopy, 14);
+        h_label(e, 6); e_frame_push(e, (uint32_t)e->code.len, s_qs_fr, 16, 0, 0);
+        c_local(e, ST_TYPE_I64, 10, false); c1(e, J_OP_LCONST_1); c1(e, J_OP_LSUB);
+        c_local(e, ST_TYPE_I64, 10, true);
+        h_branch(e, J_OP_GOTO, 4, 2);
         /* --- done: release the scratch element --- */
-        h_label(e, 3); e_frame_push(e, (uint32_t)e->code.len, fr, 16, 0, 0);
-        c_local(e, ST_TYPE_I64, 12, false); c1(e, J_OP_LCONST_0); c1(e, J_OP_LCMP);
-        h_branch(e, J_OP_IFEQ, 4, 2);
-        c_local(e, ST_TYPE_I64, 12, false);
+        h_label(e, 7); e_frame_push(e, (uint32_t)e->code.len, s_qs_fr, 16, 0, 0);
+        c_local(e, ST_TYPE_I64, 8, false); c1(e, J_OP_LCONST_0); c1(e, J_OP_LCMP);
+        h_branch(e, J_OP_IFEQ, 9, 2);
+        c_local(e, ST_TYPE_I64, 8, false);
         c_invokestatic(e, e_helper(e, H_STACK_RELEASE));
-        h_label(e, 4); e_frame_push(e, (uint32_t)e->code.len, fr, 16, 0, 0);
+        h_label(e, 9); e_frame_push(e, (uint32_t)e->code.len, s_qs_fr, 16, 0, 0);
         c1(e, J_OP_RETURN);
         e_flush_method(e, cp_utf8(&e->pool, h_name[helper]),
                        cp_utf8(&e->pool, h_desc[helper]), 0x0002 | 0x0008, 12, 16);
