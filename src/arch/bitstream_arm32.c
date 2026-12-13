@@ -66,6 +66,8 @@ static uint32_t  s_frame_bytes;
 static uint32_t  s_saved_mask;    /* callee-saved registers pushed above r4 */
 static int       s_saved_count;
 static uint32_t  s_arg_base = 8;  /* first incoming stack argument, from r4 */
+static uint32_t  s_va_base;       /* saved r0-r3 block, from r4 (variadic cores) */
+static bool      s_va_home;       /* this core saved r0-r3 */
 static int       s_vfp_first = 0;  /* callee-saved d-registers pushed */
 static int       s_vfp_count = 0;
 static uint32_t  s_max_slots;     /* frame slots reserved (CF_PNR_CHECK guard) */
@@ -259,9 +261,16 @@ static void emit_mem_addr(const IPCore *core, const Node *n) {
 static void emit_epilogue(void) {
     arm32_mov_reg(&s_b, ARM_SP, ARM_R4);
     if (s_vfp_count) arm32_vpop(&s_b, (uint8_t)s_vfp_first, (uint8_t)s_vfp_count);
-    uint32_t pop_mask = s_saved_mask | (1u << ARM_R4) | (1u << ARM_PC);
+    /* A variadic core pushed r0-r3 below the callee-saved registers: pop into
+     * lr, drop the save block and return through bx. */
+    uint32_t pop_mask = s_saved_mask | (1u << ARM_R4)
+                      | (1u << (s_va_home ? ARM_LR : ARM_PC));
     if ((2u + (uint32_t)s_saved_count) & 1u) pop_mask |= (1u << ARM_R12);
     arm32_pop(&s_b, pop_mask);
+    if (s_va_home) {
+        emit_add_imm(ARM_SP, ARM_SP, 16);
+        arm32_bx(&s_b, ARM_LR);
+    }
 }
 
 /* ---- argument staging (AAPCS32) ------------------------------------------ */
@@ -569,6 +578,8 @@ static void arm32_atomic(const IPCore *core, const Node *n) {
 static void emit_core(IPCore *core) {
     core->jit_offset = s_b.off;
     s_argc = 0;
+    s_va_home = core->uses_va_start != 0;
+    s_va_base = 0;
     uint32_t core_fix_start = s_fix_cnt;
     memset(s_lbl, 0, sizeof(s_lbl));
 
@@ -614,6 +625,13 @@ static void emit_core(IPCore *core) {
     uint32_t push_words = 2u + (uint32_t)s_saved_count;
     if (push_words & 1u) { push_mask |= (1u << ARM_R12); push_words++; }
     s_arg_base = 4u * push_words + 8u * (uint32_t)s_vfp_count;
+    /* Variadic: save r0-r3 contiguously with the caller's stack arguments,
+     * which is exactly the area AAPCS32 va_list walks. */
+    if (s_va_home) {
+        s_va_base = s_arg_base;
+        s_arg_base += 16u;
+        arm32_push(&s_b, 0xFu);
+    }
     arm32_push(&s_b, push_mask);
     if (s_vfp_count) arm32_vpush(&s_b, (uint8_t)s_vfp_first, (uint8_t)s_vfp_count);
     arm32_mov_reg(&s_b, ARM_R4, ARM_SP);
@@ -626,6 +644,34 @@ static void emit_core(IPCore *core) {
         uint32_t reg = 0, stack_off = 0, fp_sreg = 0;
         for (uint16_t p = 0; p < core->num_params; p++) {
             CType pty = g_cf.param_types[core->param_offset + p];
+            if (ty_is_float(pty) && core->is_variadic) {
+                /* AAPCS32 variadic: every argument arrives in the core bank
+                 * (the callee saves r0-r3 and va_list only walks those plus
+                 * the stack), so a double is an even-aligned register pair or
+                 * an 8-byte stack slot and a float one word.  Mirrors
+                 * cf_ir_va_start. */
+                bool f32 = ty_is_f32(pty);
+                uint32_t need = f32 ? 1u : 2u;
+                if (need == 2u && (reg & 1u)) reg++;
+                if (reg + need <= 4u) {
+                    if (f32) arm32_vmov_core_to_fp(&s_b, 0, (uint8_t)reg, false);
+                    else     arm32_vmov_core_to_d(&s_b, 0, (uint8_t)reg, (uint8_t)(reg + 1u));
+                    reg += need;
+                } else {
+                    reg = 4;
+                    if (need == 2u && (stack_off & 4u)) stack_off += 4u;
+                    load_at(ARM_R0, (int32_t)(s_arg_base + stack_off));
+                    if (f32) {
+                        arm32_vmov_core_to_fp(&s_b, 0, ARM_R0, false);
+                    } else {
+                        load_at(ARM_R1, (int32_t)(s_arg_base + 4u + stack_off));
+                        arm32_vmov_core_to_d(&s_b, 0, ARM_R0, ARM_R1);
+                    }
+                    stack_off += need * 4u;
+                }
+                vfp_st_local(&core->slots[p], 0, f32);
+                continue;
+            }
             if (ty_is_float(pty)) {
                 /* AAPCS32: floating-point parameters use the independent
                  * s0-s15 VFP bank; a double needs an even-aligned pair. */
@@ -1154,6 +1200,14 @@ static void emit_core(IPCore *core) {
             break;
         case OP_STACK_ADDR:
             emit_add_imm(ARM_R0, ARM_R4, (int32_t)n->imm - (int32_t)s_frame_bytes);
+            store_wire(core, i, ARM_R0);
+            break;
+        case OP_VA_BASE:
+            /* The saved r0-r3 block sits contiguously with the caller's
+             * stack arguments, so one base covers both. */
+            if (n->aux != VA_STACK)
+                cf_die(0, "ARM32: only the stack va_list area is supported");
+            emit_add_imm(ARM_R0, ARM_R4, (int32_t)(s_va_base + (uint32_t)n->imm));
             store_wire(core, i, ARM_R0);
             break;
         case OP_ALLOCA:

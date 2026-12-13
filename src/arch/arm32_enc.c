@@ -330,11 +330,13 @@ void arm32_vcvt_fp_int(Arm32Buf *b, uint8_t vd, uint8_t vm, bool dbl,
 
 void arm32_vmov_core_to_fp(Arm32Buf *b, uint8_t vd, uint8_t rm, bool dbl) {
     if (dbl) arm32_emit(b, 0xEC400B10u | ((uint32_t)rm << 12) | vd);
-    else     arm32_emit(b, 0xEE000A10u | ((uint32_t)(vd >> 1) << 16) | rm);
+    else     arm32_emit(b, 0xEE000A10u | ((uint32_t)(vd >> 1) << 16) | ((uint32_t)(vd & 1u) << 7)
+                            | ((uint32_t)rm << 12));
 }
 void arm32_vmov_fp_to_core(Arm32Buf *b, uint8_t rd, uint8_t vm, bool dbl) {
     if (dbl) arm32_emit(b, 0xEC500B10u | ((uint32_t)rd << 12) | vm);
-    else     arm32_emit(b, 0xEE100A10u | ((uint32_t)(vm >> 1) << 16) | rd);
+    else     arm32_emit(b, 0xEE100A10u | ((uint32_t)(vm >> 1) << 16) | ((uint32_t)(vm & 1u) << 7)
+                            | ((uint32_t)rd << 12));
 }
 void arm32_vmov_core_to_d(Arm32Buf *b, uint8_t vd, uint8_t rt, uint8_t rt2) {
     arm32_emit(b, 0xEC400B10u | ((uint32_t)rt2 << 16) | ((uint32_t)rt << 12) | vd);

@@ -573,6 +573,32 @@ static uint16_t wide_result_slot(CType type) {
     return wide_slot();
 }
 
+/* AAPCS32 passes every argument of a variadic call in the core bank, floating
+ * point included: the callee saves r0-r3 and the va_list walks that save area
+ * plus the stack, so a value left in s0-s15 would be invisible to va_arg.
+ * A double becomes the two words of its bit pattern as a 64-bit integer, a
+ * float a single word.  The caller's stack arguments are then 8-byte aligned
+ * like the callee expects. */
+static void arm32_variadic_core_arg(CType *type, uint16_t *wire) {
+    if (g_cf.target_arch != ARCH_ARM32) return;
+    if (ty_is_f32(*type)) {
+        uint16_t slot = wide_slot();
+        emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_F32, 0), wide_addr(slot), WIRE_NONE, *wire, 0);
+        *wire = emit_node(OP_MEM_LD, 0, MEM_AUX(MEM_U32, 0) | MEM_AUX_VOLATILE,
+                          wide_addr(slot), WIRE_NONE, WIRE_NONE, wide_word_off(0));
+        *type = make_type(TY_U32);
+    } else if (ty_is_float(*type) && !ty_is_quad(*type)) {
+        uint16_t slot = wide_slot();
+        emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_F64, 0), wide_addr(slot), WIRE_NONE, *wire, 0);
+        *wire = wide_make(
+            emit_node(OP_MEM_LD, 0, MEM_AUX(MEM_U32, 0) | MEM_AUX_VOLATILE,
+                      wide_addr(slot), WIRE_NONE, WIRE_NONE, wide_word_off(0)),
+            emit_node(OP_MEM_LD, 0, MEM_AUX(MEM_U32, 0) | MEM_AUX_VOLATILE,
+                      wide_addr(slot), WIRE_NONE, WIRE_NONE, wide_word_off(4)));
+        *type = make_type(TY_U64);
+    }
+}
+
 static uint16_t convert_wide(uint16_t w, CType from, CType to) {
     if (ty_is_wide_int(from) && ty_is_wide_int(to)) return w;
     if (ty_is_wide_int(to)) {
@@ -1041,6 +1067,7 @@ static CF_NOINLINE ExprVal finish_indirect_call(ExprVal fn_ev, uint32_t line, co
             ptys[i] = variadic_arg_type(args[i].type);
         }
         coerced[i] = external_arg(args[i], ptys[i]);
+        if (sig->is_variadic) arm32_variadic_core_arg(&ptys[i], &coerced[i]);
     }
 #ifdef CF_EMBED
     if (embed_abi_wanted(sig->ret_type, ptys, (uint8_t)nargs))
@@ -1540,8 +1567,8 @@ static ExprVal synth_va_call(CfStr name, uint32_t line) {
     if (start && (!s_cur_core || !s_cur_core->is_variadic))
         cf_die((int)line, "va_start used in a non-variadic function");
     if (g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64 &&
-        g_cf.target_arch != ARCH_X86)
-        cf_die((int)line, "variadic definitions and va_list operations require ARM64, x86-64 or IA-32");
+        g_cf.target_arch != ARCH_X86 && g_cf.target_arch != ARCH_ARM32)
+        cf_die((int)line, "variadic definitions and va_list operations require ARM64, ARM32, x86-64 or IA-32");
 
     LVal list = synth_operand_lvalue();
     if (list.kind == LV_NONE || !is_va_list(list.type))
@@ -2449,6 +2476,7 @@ static CF_NOINLINE ExprVal finish_call_by_name(CfStr name, uint32_t line, uint32
         for (uint8_t i = 0; i < nargs; i++) {
             ptys[i] = i < cal->num_params ? g_cf.param_types[cal->param_offset + i] : variadic_arg_type(args[i].type);
             coerced[i] = convert_value(args[i].wire, args[i].type, ptys[i]);
+            if (cal->is_variadic) arm32_variadic_core_arg(&ptys[i], &coerced[i]);
         }
 #ifdef CF_EMBED
         if (cal->is_variadic && embed_abi_wanted(cal->ret_type, ptys, nargs))
@@ -2516,6 +2544,7 @@ static CF_NOINLINE ExprVal finish_call_by_name(CfStr name, uint32_t line, uint32
             ptys[i] = variadic_arg_type(args[i].type);
         }
         coerced[i] = external_arg(args[i], ptys[i]);
+        if (ef->is_variadic) arm32_variadic_core_arg(&ptys[i], &coerced[i]);
     }
 #ifdef CF_EMBED
     if (embed_abi_wanted(ef->ret_type, ptys, nargs))

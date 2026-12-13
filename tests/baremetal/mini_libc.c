@@ -1,14 +1,13 @@
 /* Minimal freestanding C runtime for the 32-bit bare-metal targets.
  *
- * The 32-bit backends implement putchar() but no libc, and they cannot
+ * The 32-bit backends implement putchar() but no libc, and most cannot
  * compile variadic function definitions, so printf() is expanded by the C
  * frontend into a call to __cf_printf8() (see c_synth_expr.inc).  This file
  * provides that entry point plus the handful of libc functions the
- * tests/programs corpus uses.  It is prepended to the program under test by
- * tests/coverage/target_matrix.py; the host reference build keeps real libc.
- *
- * Kept to the C subset every 32-bit backend supports: no varargs, no
- * long long arithmetic, no float formatting.
+ * tests/programs corpus uses, including vsnprintf() over a real va_list
+ * (ARM32 defines variadic functions).  It is prepended to the program under
+ * test by tests/coverage/target_matrix.py; the host reference build keeps
+ * real libc.
  */
 
 int putchar(int c);
@@ -492,8 +491,9 @@ static int cf_fmt_str(const char *s, int width, int left, int prec) {
     return written;
 }
 
-static int cf_vprintf(const char *fmt, const unsigned *args) {
-    int ai = 0, written = 0, longs = 0;
+static int cf_vprintf_core(const char *fmt, const unsigned *args, int align_pairs) {
+    const unsigned *ap = args;
+    int written = 0, longs = 0;
     const char *p = fmt;
     while (*p) {
         int left = 0, plus = 0, space = 0, alt = 0, zero = 0, width = 0, prec = -1;
@@ -522,12 +522,20 @@ static int cf_vprintf(const char *fmt, const unsigned *args) {
         }
         conv = *p;
         if (conv) p++;
-        v = args[ai++];
+        /* A double or 64-bit value occupies an aligned pair: in a real
+         * va_list the cursor may need a pad word first. */
+        if (align_pairs && (conv == 'f' || conv == 'F' ||
+                            (longs >= 2 && (conv == 'd' || conv == 'i' || conv == 'u' ||
+                                            conv == 'x' || conv == 'X'))))
+            while ((unsigned long)ap & 4u) ap++;
+        v = *ap++;
         switch (conv) {
         case 'd': case 'i': {
             int sv = (int)v;
             if (longs >= 2) {
-                unsigned long long x = *(unsigned long long *)(unsigned long)v;
+                unsigned long long x;
+                if (align_pairs) { memcpy(&x, ap - 1, 8); ap++; }
+                else x = *(unsigned long long *)(unsigned long)v;
                 written += cf_fmt_num64(x, (int)(x >> 63) ? 1 : 0, 10, 0, 0, plus, space,
                                         width, zero && !left && prec < 0, left, prec);
             } else {
@@ -539,7 +547,9 @@ static int cf_vprintf(const char *fmt, const unsigned *args) {
         }
         case 'u':
             if (longs >= 2) {
-                unsigned long long x = *(unsigned long long *)(unsigned long)v;
+                unsigned long long x;
+                if (align_pairs) { memcpy(&x, ap - 1, 8); ap++; }
+                else x = *(unsigned long long *)(unsigned long)v;
                 written += cf_fmt_num64(x, 0, 10, 0, 0, plus, space, width,
                                         zero && !left && prec < 0, left, prec);
             } else {
@@ -550,7 +560,9 @@ static int cf_vprintf(const char *fmt, const unsigned *args) {
         case 'x':
         case 'X':
             if (longs >= 2) {
-                unsigned long long x = *(unsigned long long *)(unsigned long)v;
+                unsigned long long x;
+                if (align_pairs) { memcpy(&x, ap - 1, 8); ap++; }
+                else x = *(unsigned long long *)(unsigned long)v;
                 written += cf_fmt_num64(x, 0, 16, conv == 'X', alt, 0, 0, width,
                                         zero && !left && prec < 0, left, prec);
             } else {
@@ -568,7 +580,7 @@ static int cf_vprintf(const char *fmt, const unsigned *args) {
             unsigned pair[2];
             double d;
             pair[0] = v;
-            pair[1] = args[ai++];
+            pair[1] = *ap++;
             memcpy(&d, pair, 8);
             written += cf_fmt_f(d, prec, plus, space, width,
                                 zero && !left, left);
@@ -600,7 +612,7 @@ int __cf_printf8(const char *fmt, unsigned a0, unsigned a1, unsigned a2, unsigne
     unsigned args[8];
     args[0] = a0; args[1] = a1; args[2] = a2; args[3] = a3;
     args[4] = a4; args[5] = a5; args[6] = a6; args[7] = a7;
-    return cf_vprintf(fmt, args);
+    return cf_vprintf_core(fmt, args, 0);
 }
 
 int __cf_printf16(const char *fmt, unsigned a0, unsigned a1, unsigned a2, unsigned a3,
@@ -612,17 +624,25 @@ int __cf_printf16(const char *fmt, unsigned a0, unsigned a1, unsigned a2, unsign
     args[4] = a4; args[5] = a5; args[6] = a6; args[7] = a7;
     args[8] = a8; args[9] = a9; args[10] = a10; args[11] = a11;
     args[12] = a12; args[13] = a13; args[14] = a14; args[15] = a15;
-    return cf_vprintf(fmt, args);
+    return cf_vprintf_core(fmt, args, 0);
 }
 
-static int cf_snprintf_buf(char *buf, unsigned cap, const char *fmt, const unsigned *args) {
+static int cf_snprintf_buf(char *buf, unsigned cap, const char *fmt,
+                           const unsigned *args, int align_pairs) {
     cf_out_buf = buf;
     cf_out_cap = cap;
     cf_out_len = 0;
-    cf_vprintf(fmt, args);
+    cf_vprintf_core(fmt, args, align_pairs);
     if (cap) buf[cf_out_len < cap ? cf_out_len : cap - 1] = 0;
     cf_out_buf = 0;
     return (int)cf_out_len;
+}
+
+/* vsnprintf: the va_list is a plain pointer into the saved argument area on
+ * these targets, so it is walked like the flat word arrays above, except
+ * that doubles and 64-bit values sit at an aligned pair. */
+int vsnprintf(char *buf, unsigned cap, const char *fmt, char *ap) {
+    return cf_snprintf_buf(buf, cap, fmt, (const unsigned *)ap, 1);
 }
 
 int __cf_snprintf8(char *buf, unsigned cap, const char *fmt,
@@ -631,7 +651,7 @@ int __cf_snprintf8(char *buf, unsigned cap, const char *fmt,
     unsigned args[8];
     args[0] = a0; args[1] = a1; args[2] = a2; args[3] = a3;
     args[4] = a4; args[5] = a5; args[6] = a6; args[7] = a7;
-    return cf_snprintf_buf(buf, cap, fmt, args);
+    return cf_snprintf_buf(buf, cap, fmt, args, 0);
 }
 
 int __cf_snprintf16(char *buf, unsigned cap, const char *fmt,
@@ -644,5 +664,5 @@ int __cf_snprintf16(char *buf, unsigned cap, const char *fmt,
     args[4] = a4; args[5] = a5; args[6] = a6; args[7] = a7;
     args[8] = a8; args[9] = a9; args[10] = a10; args[11] = a11;
     args[12] = a12; args[13] = a13; args[14] = a14; args[15] = a15;
-    return cf_snprintf_buf(buf, cap, fmt, args);
+    return cf_snprintf_buf(buf, cap, fmt, args, 0);
 }

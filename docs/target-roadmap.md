@@ -62,7 +62,7 @@ rematerialisation of spilled wires, and the bare-metal ELF32 image for
 Remaining:
 - [ ] In-tree linker target applier (external `riscv64-elf-ld` works today).
 - [ ] Atomics (A extension), inline asm, TLS.
-- [ ] Variadic floating-point arguments (the frontend gates `va_list` to the hosted 64-bit targets).
+- [ ] Variadic floating-point arguments (the frontend gates `va_list` to ARM64, ARM32, x86-64 and IA-32).
 - [ ] Single-hart only: no `cf_run_parallel` dispatcher in the boot stub.
 
 ## PPC32 backlog
@@ -191,11 +191,12 @@ diagnostic; `--run` (`make test-coverage-run`) prepends
 comparing stdout with a native build.
 
 Bare-metal `printf` is expanded by the C frontend into a fixed-arity runtime
-call (`__cf_printf8` / `__cf_printf16`) because the 32-bit backends do not
-implement variadic definitions; the runtime implements the formatter (all
-integer widths, `%s`, `%c`, `%p`, flags/width/precision) plus the
-string/memory/heap helpers the corpus uses.  `%f` and `snprintf` are not
-covered yet.
+call (`__cf_printf8` / `__cf_printf16`) on targets that do not implement
+variadic definitions; the runtime implements the formatter (all integer
+widths, `%s`, `%c`, `%p`, `%f`, flags/width/precision) plus the
+string/memory/heap helpers the corpus uses, and `vsnprintf` over a real
+`va_list`.  ARM32 now compiles variadic definitions itself (AAPCS32 base
+standard), so its `va_list` is a pointer into the saved argument area.
 
 The matrix is the per-target backlog: a program that *differs* names a real
 backend bug, a rejection names a missing feature.  Host comparisons are LP64

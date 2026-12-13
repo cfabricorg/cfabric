@@ -12,8 +12,8 @@ This milestone lowers the integer C subset (including 64-bit integers,
 inline switch tables, `__builtin_alloca`, bulk struct copies, and
 `popcount`/`clz`/`ctz`) plus single- and double-precision floating point
 (VFPv3-D16), emits bootable ELF32 images and ELF32 relocatable objects, and is
-verified against the host compiler's output under QEMU. NEON/SIMD, variadic
-floating-point arguments and the in-process A32 JIT are not implemented yet.
+verified against the host compiler's output under QEMU. NEON/SIMD and the
+in-process A32 JIT are not implemented yet.
 
 ## Building and running
 
@@ -93,7 +93,13 @@ After `push {r4, lr}` and `mov r4, sp`:
   `fsqrt`, `vcmp` + `vmrs APSR_nzcv`, `vcvt` between int and f32/f64, and
   f32↔f64). Scratch is `d0`-`d3` (`s0`/`s2`/`s4`/`s6` for singles). AAPCS32
   passes named FP arguments in `s0`-`s15` (a double takes an even-aligned
-  pair) and returns in `s0`/`d0`. Variadic FP arguments are rejected.
+  pair) and returns in `s0`/`d0`. Variadic calls follow the AAPCS32 base
+  standard instead: every argument, floating point included, travels in
+  `r0-r3`/stack, the callee saves `r0-r3` contiguously with the caller's stack
+  arguments, and `va_list` is a pointer into that area (`va_arg` of a double
+  or 64-bit integer aligns up to 8). A variadic callee receives its named FP
+  parameters through the core bank too. Thumb (`--density`) has no FP or
+  variadic support.
 - **Dense `switch`:** a PC-relative jump table (`add r1, pc, r0, lsl #2;
   ldr r1, [r1, #8]; add pc, pc, r1`) whose entries are patched per core.
 - **Register allocation:** the A32 emitter is linearly scanned into the
