@@ -935,11 +935,14 @@ suffix %s %c\n", TEXT, symbol);
         #include <stdio.h>
         typedef int (*Callback)(int);
         int inc(int n) { return n + 1; }
+        int dec(int n) { return n - 1; }
         int main(void) {
             Callback callback = inc;
             Callback *slot = &callback;
             Callback loaded = *slot;
             printf("%d %d\n", loaded(41), (*slot)(8));
+            (*slot) = dec;
+            printf("%d %d\n", (*slot)(8), loaded(8));
             return 0;
         }
     """

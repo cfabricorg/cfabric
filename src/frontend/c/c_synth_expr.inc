@@ -3,8 +3,7 @@
  * ============================================================================ */
 static ExprVal synth_expr(void);
 static ExprVal synth_assign(void);
-static ExprVal synth_cond(void);
-static ExprVal synth_unary(void);
+static ExprVal synth_unary(LVal *assignment);
 static void    synth_stmt(void);
 static void    synth_stmt_value(ExprVal *value);
 static void    synth_block(ExprVal *value);
@@ -1048,8 +1047,12 @@ static CF_NOINLINE ExprVal finish_indirect_call(ExprVal fn_ev, uint32_t line, co
     return r;
 }
 
-static ExprVal synth_postfix(LVal *out_lv);
-static ExprVal synth_postfix_tail(LVal *out_lv, LVal lv, ExprVal ev);
+static bool is_assign_op(uint16_t k) {
+    return k == TOK_ASSIGN || (k >= TOK_PLUSEQ && k <= TOK_RSHIFTEQ);
+}
+
+static ExprVal synth_postfix(LVal *out_lv, bool for_assignment);
+static ExprVal synth_postfix_tail(LVal *out_lv, LVal lv, ExprVal ev, bool for_assignment);
 static LVal synth_compound_literal(CType type);
 
 static LVal function_name_literal(void) {
@@ -1064,18 +1067,14 @@ static LVal function_name_literal(void) {
 }
 
 /* Index of the closing token, or zero for an unbalanced group. */
-static uint32_t token_group_close(uint32_t start, uint16_t open, uint16_t close) {
+static uint32_t paren_group_close(uint32_t start) {
     unsigned depth = 1;
     for (uint32_t i = start + 1; i < g_cf.tok_count; i++) {
         uint16_t kind = g_cf.tokens[i].kind;
-        if (kind == open) depth++;
-        else if (kind == close && --depth == 0) return i;
+        if (kind == TOK_LPAREN) depth++;
+        else if (kind == TOK_RPAREN && --depth == 0) return i;
     }
     return 0;
-}
-
-static uint32_t paren_group_close(uint32_t start) {
-    return token_group_close(start, TOK_LPAREN, TOK_RPAREN);
 }
 
 static bool is_compound_literal(uint32_t pos) {
@@ -1154,9 +1153,9 @@ static ExprVal synth_paren_lvalue(LVal *out_lv) {
     ExprVal ev;
     if (peek_kind() == TOK_STAR) {
         cf_token_pos++;
-        ExprVal p = synth_unary();
+        ExprVal p = synth_unary(NULL);
         CType dt = cf_deref_type(p.type);
-        if (p.type.fn_sig > 0 && !p.type.is_array) {
+        if (p.type.fn_sig > 0 && p.type.ptr_depth == 1 && !p.type.is_array) {
             ev = p;                                  /* (*fp) == fp */
         } else {
             out_lv->kind      = LV_MEM;
@@ -1169,14 +1168,14 @@ static ExprVal synth_paren_lvalue(LVal *out_lv) {
             ev.type = dt;
         }
     } else {
-        ev = synth_postfix(out_lv);
+        ev = synth_postfix(out_lv, false);
     }
 
     expect_tok(TOK_RPAREN, "')'");
     return ev;
 }
 
-static ExprVal synth_postfix(LVal *out_lv) {
+static ExprVal synth_postfix(LVal *out_lv, bool for_assignment) {
     CF_CHECK_STACK();
     if (out_lv) out_lv->kind = LV_NONE;
     Token *t = cur_tok();
@@ -1229,22 +1228,23 @@ static ExprVal synth_postfix(LVal *out_lv) {
         cf_decl_apply_dims(&type, (uint32_t)t->len + 1);
         lv = (LVal){LV_MEM, 0, wire, WIRE_NONE, 0, 0, type};
     } else if (t->kind == TOK_LPAREN) {
-        /* Keep the lvalue when a grouped operand is used by a mutating
-         * postfix operator or when the caller requests it. */
+        /* Calls and subscripts use the value of a grouped base. A direct
+         * member access can still need its address for an assignment. */
         uint32_t close = paren_group_close(cf_token_pos);
+        uint16_t next = close ? g_cf.tokens[close + 1].kind : TOK_EOF;
         if (g_cf.tokens[cf_token_pos + 1].kind == TOK_LBRACE) {
             cf_token_pos++;
             synth_block(&ev);
             expect_tok(TOK_RPAREN, "')' after statement expression");
             if (ev.wire == WIRE_NONE) ev.wire = emit_const_int(0);
-        } else if (close && g_cf.tokens[close + 1].kind == TOK_LBRACE && cf_is_type_start(cf_token_pos + 1)) {
+        } else if (next == TOK_LBRACE && cf_is_type_start(cf_token_pos + 1)) {
             cf_token_pos++;
             CType type = cf_parse_type_name();
             expect_tok(TOK_RPAREN, "')' before compound literal initializer");
             lv = synth_compound_literal(type);
-        } else if (close && paren_group_is_lvalue(cf_token_pos) &&
-            (out_lv || g_cf.tokens[close + 1].kind == TOK_INC ||
-             g_cf.tokens[close + 1].kind == TOK_DEC)) {
+        } else if (close && (next == TOK_INC || next == TOK_DEC ||
+                   (out_lv && (!for_assignment || is_assign_op(next) || next == TOK_DOT))) &&
+                   paren_group_is_lvalue(cf_token_pos)) {
             ev = synth_paren_lvalue(&lv);
         } else {
             cf_token_pos++;
@@ -1347,10 +1347,10 @@ static ExprVal synth_postfix(LVal *out_lv) {
         cf_die((int)t->line, "unexpected token in expression");
     }
 
-    return synth_postfix_tail(out_lv, lv, ev);
+    return synth_postfix_tail(out_lv, lv, ev, for_assignment);
 }
 
-static ExprVal synth_postfix_tail(LVal *out_lv, LVal lv, ExprVal ev) {
+static ExprVal synth_postfix_tail(LVal *out_lv, LVal lv, ExprVal ev, bool for_assignment) {
     for (;;) {
         uint16_t k = peek_kind();
         if (k == TOK_LBRACK) {
@@ -1470,7 +1470,7 @@ static ExprVal synth_postfix_tail(LVal *out_lv, LVal lv, ExprVal ev) {
         break;
     }
 
-    if (out_lv && lv.kind != LV_NONE) {
+    if (out_lv && lv.kind != LV_NONE && (!for_assignment || is_assign_op(peek_kind()))) {
         *out_lv = lv;
         ev.type = lv.type;
         return ev;
@@ -1485,10 +1485,10 @@ static LVal synth_operand_lvalue(void) {
     LVal lv;
     if (peek_kind() == TOK_STAR) {
         cf_token_pos++;
-        ExprVal pointer = synth_unary();
+        ExprVal pointer = synth_unary(NULL);
         return (LVal){LV_MEM, 0, pointer.wire, WIRE_NONE, 0, 0, cf_deref_type(pointer.type)};
     }
-    synth_postfix(&lv);
+    synth_postfix(&lv, false);
     return lv;
 }
 
@@ -2523,8 +2523,7 @@ static uint32_t parse_sizeof(void) {
      * it allocated has to be rolled back -- not just the nodes.  Restoring
      * only node_count left s_var_wire[] pointing at a node id that the next
      * emit_node() reused, so `sizeof(a[i++])` made a later read of `i`
-     * silently yield an unrelated value (the sizeof constant itself).
-     * Same snapshot/restore shape as synth_assign(). */
+     * silently yield an unrelated value (the sizeof constant itself). */
     uint32_t saved_nodes   = g_cf.node_count;
     uint32_t saved_consts  = g_cf.const_count;
     uint32_t saved_labels  = g_cf.label_count;
@@ -2539,10 +2538,10 @@ static uint32_t parse_sizeof(void) {
                operand == TOK_PLUS || operand == TOK_MINUS || operand == TOK_BANG ||
                operand == TOK_TILDE || operand == TOK_INC || operand == TOK_DEC ||
                operand == TOK_KW_SIZEOF || operand == TOK_KW_ALIGNOF) {
-        ty = synth_unary().type;
+        ty = synth_unary(NULL).type;
     } else {
         LVal lv;
-        ExprVal ev = synth_postfix(&lv);
+        ExprVal ev = synth_postfix(&lv, false);
         if (lv.kind == LV_BITFIELD) cf_die((int)cur_line(), "sizeof applied to a bit-field");
         ty = (lv.kind != LV_NONE) ? lv.type : ev.type;
     }
@@ -2553,7 +2552,7 @@ static uint32_t parse_sizeof(void) {
     s_cur_core->num_locals = saved_locals;
     s_cur_core->local_mem_bytes = saved_storage;
     s_cur_core = core;
-    drop_var_cache(saved_vars, true);
+    restore_var_cache(saved_vars);
     return cf_type_size(ty);
 }
 
@@ -2616,7 +2615,7 @@ static ExprVal synth_generic(void) {
     return res;
 }
 
-static ExprVal synth_unary(void) {
+static ExprVal synth_unary(LVal *assignment) {
     CF_CHECK_STACK();
     uint16_t k = peek_kind();
 
@@ -2641,8 +2640,8 @@ static ExprVal synth_unary(void) {
         CType target = cf_parse_type_name();
         expect_tok(TOK_RPAREN, "')' after cast");
         if (peek_kind() == TOK_LBRACE)
-            return synth_postfix_tail(NULL, synth_compound_literal(target), (ExprVal){0});
-        ExprVal v = synth_unary();
+            return synth_postfix_tail(assignment, synth_compound_literal(target), (ExprVal){0}, true);
+        ExprVal v = synth_unary(NULL);
         if (target.base == TY_VOID && target.ptr_depth == 0 && target.fn_sig == 0) {
             /* `(void)expr;` discards the value but keeps its side effects. */
             ExprVal r = { emit_const_int(0), make_type(TY_I32) };
@@ -2659,11 +2658,11 @@ static ExprVal synth_unary(void) {
 
     if (k == TOK_PLUS) {
         cf_token_pos++;
-        return synth_unary();
+        return synth_unary(NULL);
     }
     if (k == TOK_MINUS) {
         cf_token_pos++;
-        ExprVal v = synth_unary();
+        ExprVal v = synth_unary(NULL);
         if (ty_is_wide_int(v.type)) {
             uint16_t lo = wide_ld(v.wire, 0), hi = wide_ld(v.wire, 4);
             uint16_t zero = emit_const_int(0);
@@ -2698,7 +2697,7 @@ static ExprVal synth_unary(void) {
     }
     if (k == TOK_TILDE) {
         cf_token_pos++;
-        ExprVal v = synth_unary();
+        ExprVal v = synth_unary(NULL);
         if (ty_is_quad(v.type)) cf_die((int)cur_line(), "invalid long double operator");
         if (ty_is_wide_int(v.type))
             return (ExprVal){ wide_make(
@@ -2713,7 +2712,7 @@ static ExprVal synth_unary(void) {
     }
     if (k == TOK_BANG) {
         cf_token_pos++;
-        ExprVal v = synth_unary();
+        ExprVal v = synth_unary(NULL);
         if (ty_is_quad(v.type)) v.wire = quad_truth(v.wire);
         if (ty_is_wide_int(v.type)) { v.wire = wide_truth(v.wire); v.type = make_type(TY_I32); }
         if (ty_is_float(v.type)) {
@@ -2758,7 +2757,11 @@ static ExprVal synth_unary(void) {
     }
     if (k == TOK_STAR) {
         cf_token_pos++;
-        ExprVal p = synth_unary();
+        ExprVal p = synth_unary(NULL);
+        if (assignment && is_assign_op(peek_kind())) {
+            *assignment = (LVal){LV_MEM, 0, p.wire, WIRE_NONE, 0, 0, cf_deref_type(p.type)};
+            return (ExprVal){0};
+        }
         if (p.type.fn_sig > 0 && p.type.ptr_depth == 1 && !p.type.is_array) {
             return p; /* A function designator decays back to the same pointer. */
         }
@@ -2802,7 +2805,7 @@ static ExprVal synth_unary(void) {
         return r;
     }
 
-    return synth_postfix(NULL);
+    return synth_postfix(assignment, true);
 }
 
 static ExprVal synth_binary_op(uint16_t op, ExprVal lhs, ExprVal rhs) {
@@ -2963,8 +2966,7 @@ static uint16_t to_bool_wire(ExprVal v) {
     return v.wire;
 }
 
-static ExprVal synth_prec(int min_prec) {
-    ExprVal lhs = synth_unary();
+static ExprVal synth_prec_tail(ExprVal lhs, int min_prec) {
     for (;;) {
         uint16_t op = peek_kind();
         int prec = binop_prec(op);
@@ -2989,7 +2991,7 @@ static ExprVal synth_prec(int min_prec) {
                 emit_node(OP_BRNZ, 0, 0, lc, WIRE_NONE, WIRE_NONE, (int32_t)lbl_short);
             }
             flush_and_invalidate_flops();
-            ExprVal rhs = synth_prec(prec + 1);
+            ExprVal rhs = synth_prec_tail(synth_unary(NULL), prec + 1);
             uint16_t rb = coerce_wire(rhs.wire, rhs.type, make_type(TY_BOOL));
             emit_node(OP_FFLOP_WR, 0, 0, rb, WIRE_NONE, WIRE_NONE, tmp_slot);
             flush_and_invalidate_flops();
@@ -3006,7 +3008,7 @@ static ExprVal synth_prec(int min_prec) {
             continue;
         }
 
-        ExprVal rhs = synth_prec(prec + 1);
+        ExprVal rhs = synth_prec_tail(synth_unary(NULL), prec + 1);
         lhs = synth_binary_op(op, lhs, rhs);
     }
     return lhs;
@@ -3058,9 +3060,9 @@ static CType merge_volatile_pointee(CType type, CType other) {
     return type;
 }
 
-static ExprVal synth_cond(void) {
+static ExprVal synth_cond_tail(ExprVal first) {
     CF_CHECK_STACK();
-    ExprVal c = synth_prec(1);
+    ExprVal c = synth_prec_tail(first, 1);
     if (peek_kind() != TOK_QUEST) return c;
     cf_token_pos++;
 
@@ -3096,7 +3098,7 @@ static ExprVal synth_cond(void) {
         uint16_t cw = to_bool_wire(c);
         ExprVal tv = synth_expr();
         expect_tok(TOK_COLON, "':' in ternary");
-        ExprVal fv = synth_cond();
+        ExprVal fv = synth_cond_tail(synth_unary(NULL));
         /* A struct value is an address, and OP_MUX produces one wire, so a
          * struct ternary cannot be branchless: copy whichever arm was taken
          * into one temp object in the frame.  Both arms are already
@@ -3157,7 +3159,7 @@ static ExprVal synth_cond(void) {
     emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)lbl_end);
 
     emit_label(lbl_else);
-    ExprVal fv = synth_cond();
+    ExprVal fv = synth_cond_tail(synth_unary(NULL));
     uint16_t fw = coerce_wire(fv.wire, fv.type, tv.type);
     emit_node(OP_FFLOP_WR, type_wire_flags(tv.type), 0, fw, WIRE_NONE, WIRE_NONE, tmp_slot);
     flush_and_invalidate_flops();
@@ -3166,10 +3168,6 @@ static ExprVal synth_cond(void) {
     ExprVal r = { emit_node(OP_FFLOP_RD, FLAG_PURE | type_wire_flags(tv.type), 0,
                             WIRE_NONE, WIRE_NONE, WIRE_NONE, tmp_slot), merge_volatile_pointee(tv.type, fv.type) };
     return r;
-}
-
-static bool is_assign_op(uint16_t k) {
-    return k == TOK_ASSIGN || (k >= TOK_PLUSEQ && k <= TOK_RSHIFTEQ);
 }
 
 static uint16_t compound_to_binop(uint16_t k) {
@@ -3188,126 +3186,46 @@ static uint16_t compound_to_binop(uint16_t k) {
     }
 }
 
-/* An identifier can introduce a read or a call as well as an assignment.
- * Look past its postfix operators before taking the snapshot needed to parse
- * an lvalue. Nested call arguments and subscripts may contain assignments
- * of their own, which are handled by the ordinary expression parser. */
-static bool identifier_starts_assignment(uint32_t position) {
-    while (position < g_cf.tok_count) {
-        uint16_t kind = g_cf.tokens[position].kind;
-        switch (kind) {
-        case TOK_DOT:
-        case TOK_ARROW:
-            if (g_cf.tokens[position + 1].kind != TOK_IDENT) return false;
-            position += 2;
-            break;
-        case TOK_LPAREN:
-        case TOK_LBRACK: {
-            uint16_t close = kind == TOK_LPAREN ? TOK_RPAREN : TOK_RBRACK;
-            uint32_t end = token_group_close(position, kind, close);
-            if (!end) return false;
-            position = end + 1;
-            break;
-        }
-        case TOK_INC:
-        case TOK_DEC:
-            position++;
-            break;
-        default:
-            return is_assign_op(kind);
-        }
-    }
-    return false;
-}
-
 static ExprVal synth_assign(void) {
     CF_CHECK_STACK();
-    uint16_t token = peek_kind();
-    if (token == TOK_LPAREN) {
-        uint32_t close = paren_group_close(cf_token_pos);
-        if (!close) return synth_cond();
-        uint16_t next = g_cf.tokens[close + 1].kind;
-        if (cf_is_type_start(cf_token_pos + 1) ? next != TOK_LBRACE :
-            !is_assign_op(next) && next != TOK_LBRACK && next != TOK_DOT &&
-            next != TOK_ARROW && next != TOK_LPAREN)
-            return synth_cond();
-    } else if (token == TOK_IDENT) {
-        if (!identifier_starts_assignment(cf_token_pos + 1)) return synth_cond();
-    } else if (token != TOK_STAR) {
-        return synth_cond();
-    }
-    /* Speculatively try parsing an lvalue if followed by assignment op */
-    uint32_t save_pos   = cf_token_pos;
-    uint32_t save_nodes = g_cf.node_count;
-    uint32_t save_consts = g_cf.const_count;
-    uint32_t save_storage = s_cur_core->local_mem_bytes;
-    uint16_t save_locals = s_cur_core->num_locals;
-    uint16_t save_int_flops = s_cur_core->num_int_flops;
-    uint16_t save_fp_flops = s_cur_core->num_fp_flops;
-    uint32_t saved_vars = save_var_cache();
-
+    /* A unary expression can start either an assignment or a conditional.
+     * Keep its lvalue only if an assignment operator follows it. */
     LVal lv;
     lv.kind = LV_NONE;
-    if (token == TOK_STAR) {
-        cf_token_pos++;
-        ExprVal p = synth_unary();
-        if (is_assign_op(peek_kind())) {
-            lv.kind      = LV_MEM;
-            lv.addr_wire = p.wire;
-            lv.idx_wire  = WIRE_NONE;
-            lv.offset    = 0;
-            lv.scale     = 0;
-            lv.type      = cf_deref_type(p.type);
-        }
-    } else {
-        synth_postfix(&lv);
-    }
+    ExprVal first = synth_unary(&lv);
+    if (lv.kind == LV_NONE) return synth_cond_tail(first);
 
-    if (lv.kind != LV_NONE && is_assign_op(peek_kind())) {
-        drop_var_cache(saved_vars, false);
-        uint16_t aop = peek_kind();
-        cf_token_pos++;
-        ExprVal rhs = synth_assign();
-        if (atomic_object(lv.type) && aop != TOK_ASSIGN) {
-            if (aop == TOK_PLUSEQ || aop == TOK_MINUSEQ)
-                return atomic_update(lv, rhs, aop == TOK_MINUSEQ, true);
-            if (aop == TOK_AMPEQ || aop == TOK_PIPEEQ || aop == TOK_CARETEQ)
-                return atomic_bitwise_update(lv, rhs, aop);
-            cf_die((int)cur_line(), "unsupported atomic compound assignment");
-        }
-        if (aop == TOK_ASSIGN && ty_is_struct(lv.type)) {
-            uint16_t address = lval_address(lv);
-            uint8_t vaux = volatile_mem_aux(lv.type);
-            emit_object_copy(address, rhs.wire, cf_type_size(lv.type), vaux, 0);
-            ExprVal r = { vaux ? rhs.wire : address, lv.type };
-            cf_unqualify_volatile(&r.type);
-            return r;
-        }
-        uint16_t val_w;
-        if (aop == TOK_ASSIGN) {
-            val_w = convert_value(rhs.wire, rhs.type, lv.type);
-        } else {
-            ExprVal cur = lval_to_rval(lv);
-            ExprVal res = synth_binary_op(compound_to_binop(aop), cur, rhs);
-            val_w = convert_value(res.wire, res.type, lv.type);
-        }
-        if (lv.kind == LV_FLOP) write_flop((uint16_t)lv.slot, val_w);
-        else emit_mem_store(lv, val_w);
-        if (lv.kind == LV_BITFIELD) val_w = narrow_bitfield(lv, val_w);
-        ExprVal r = { val_w, lv.type };
+    uint16_t aop = peek_kind();
+    cf_token_pos++;
+    ExprVal rhs = synth_assign();
+    if (atomic_object(lv.type) && aop != TOK_ASSIGN) {
+        if (aop == TOK_PLUSEQ || aop == TOK_MINUSEQ)
+            return atomic_update(lv, rhs, aop == TOK_MINUSEQ, true);
+        if (aop == TOK_AMPEQ || aop == TOK_PIPEEQ || aop == TOK_CARETEQ)
+            return atomic_bitwise_update(lv, rhs, aop);
+        cf_die((int)cur_line(), "unsupported atomic compound assignment");
+    }
+    if (aop == TOK_ASSIGN && ty_is_struct(lv.type)) {
+        uint16_t address = lval_address(lv);
+        uint8_t vaux = volatile_mem_aux(lv.type);
+        emit_object_copy(address, rhs.wire, cf_type_size(lv.type), vaux, 0);
+        ExprVal r = { vaux ? rhs.wire : address, lv.type };
+        cf_unqualify_volatile(&r.type);
         return r;
     }
-
-    /* Rollback and parse conditional expression */
-    cf_token_pos            = save_pos;
-    g_cf.node_count  = save_nodes;
-    g_cf.const_count = save_consts;
-    s_cur_core->local_mem_bytes = save_storage;
-    s_cur_core->num_locals = save_locals;
-    s_cur_core->num_int_flops = save_int_flops;
-    s_cur_core->num_fp_flops = save_fp_flops;
-    drop_var_cache(saved_vars, true);
-    return synth_cond();
+    uint16_t val_w;
+    if (aop == TOK_ASSIGN) {
+        val_w = convert_value(rhs.wire, rhs.type, lv.type);
+    } else {
+        ExprVal cur = lval_to_rval(lv);
+        ExprVal res = synth_binary_op(compound_to_binop(aop), cur, rhs);
+        val_w = convert_value(res.wire, res.type, lv.type);
+    }
+    if (lv.kind == LV_FLOP) write_flop((uint16_t)lv.slot, val_w);
+    else emit_mem_store(lv, val_w);
+    if (lv.kind == LV_BITFIELD) val_w = narrow_bitfield(lv, val_w);
+    ExprVal r = { val_w, lv.type };
+    return r;
 }
 
 static ExprVal synth_expr(void) {

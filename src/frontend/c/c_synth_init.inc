@@ -300,7 +300,7 @@ static CType initializer_value_type(void) {
     g_cf.node_count = nodes;
     g_cf.const_count = constants;
     g_cf.label_count = labels > s_user_lbl_highwater ? labels : s_user_lbl_highwater;
-    drop_var_cache(saved_vars, true);
+    restore_var_cache(saved_vars);
     return result;
 }
 

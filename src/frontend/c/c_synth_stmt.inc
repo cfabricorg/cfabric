@@ -25,7 +25,7 @@ static void synth_branch_atom(bool jump_if_true, uint32_t target_lbl) {
             return;
         }
     }
-    ExprVal v = synth_prec(3);
+    ExprVal v = synth_prec_tail(synth_unary(NULL), 3);
     uint16_t bw = to_bool_wire(v);
     flush_dirty_flops();
     emit_node(jump_if_true ? OP_BRNZ : OP_BRZ, 0, 0, bw, WIRE_NONE, WIRE_NONE, (int32_t)target_lbl);

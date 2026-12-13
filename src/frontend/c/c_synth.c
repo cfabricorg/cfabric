@@ -132,13 +132,9 @@ static uint32_t save_var_cache(void) {
     return s_var_snapshot_count++;
 }
 
-/* Drops the copy taken by save_var_cache() and those taken after it,
- * restoring the cache from it if asked. */
-static void drop_var_cache(uint32_t index, bool restore) {
-    if (restore) {
-        memcpy(s_var_wire, s_var_snapshots[index].wire, sizeof(s_var_snapshots[index].wire));
-        memcpy(s_var_dirty, s_var_snapshots[index].dirty, sizeof(s_var_snapshots[index].dirty));
-    }
+static void restore_var_cache(uint32_t index) {
+    memcpy(s_var_wire, s_var_snapshots[index].wire, sizeof(s_var_wire));
+    memcpy(s_var_dirty, s_var_snapshots[index].dirty, sizeof(s_var_dirty));
     s_var_snapshot_count = index;
 }
 
