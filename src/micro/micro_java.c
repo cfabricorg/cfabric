@@ -3,7 +3,9 @@
 
 #include <stdarg.h>
 
-/* MicroJava -> C. Index classes and signatures before emitting any bodies. */
+/* MicroJava -> C. Index the classes and signatures before emitting any bodies:
+ * a receiver's declared type determines which members are visible, while its
+ * runtime class selects the implementation of an overridden method. */
 enum { J_CLASSES = 128, J_MEMBERS = 1024, J_PARAMS = 16, J_TOKENS = 65536 };
 enum {
     J_VOID = 0, J_INT = -1, J_LONG = -2, J_BOOL = -3, J_CHAR = -4,
@@ -13,10 +15,10 @@ enum {
 
 typedef struct { CfStr text; int line, match; } JToken;
 typedef struct { int name, type; bool fixed; } JVar;
-typedef struct { int name, body, ctor; bool fixed; } JClass;
+typedef struct { int name, parent, body, ctor; bool fixed; } JClass;
 typedef struct {
     int owner, name, type, body, count;
-    bool shared, fixed, method, ctor, assigned, initialized, initializing;
+    bool shared, fixed, method, ctor, override, assigned, initialized, initializing;
     JVar params[J_PARAMS];
 } JMember;
 typedef struct {
@@ -176,19 +178,27 @@ static int read_type(void) {
     return type;
 }
 
+static bool derives(int child, int parent) {
+    for (; child > 0; child = classes[child].parent) if (child == parent) return true;
+    return false;
+}
+
 static int lookup(int c, int token, bool method) {
-    for (int i = 1; i <= j.nmember; i++) {
-        JMember *m = &members[i];
-        if (m->owner == c && !m->ctor && m->method == method && same(m->name, token)) return i;
+    for (; c > 0; c = classes[c].parent) {
+        for (int i = 1; i <= j.nmember; i++) {
+            JMember *m = &members[i];
+            if (m->owner == c && !m->ctor && m->method == method && same(m->name, token)) return i;
+        }
     }
     return 0;
 }
 
-static void modifiers(bool *shared, bool *fixed) {
+static void modifiers(bool *shared, bool *fixed, bool *override) {
     while (true) {
         if (take("public") || take("private") || take("protected")) continue;
         if (take("static")) *shared = true;
         else if (take("final")) *fixed = true;
+        else if (take("@")) { expect("Override"); *override = true; }
         else break;
     }
 }
@@ -200,7 +210,7 @@ static void index_class(int c) {
         if (j.nmember == J_MEMBERS) JERR(j.pos, "too many Java members");
         JMember *m = &members[++j.nmember];
         *m = (JMember){.owner = c};
-        modifiers(&m->shared, &m->fixed);
+        modifiers(&m->shared, &m->fixed, &m->override);
         m->ctor = same(j.pos, classes[c].name) && at(j.pos + 1, "(");
         if (!m->ctor) m->type = read_type();
         m->name = name();
@@ -254,17 +264,45 @@ static void index_program(void) {
         if (take(";")) continue;
         if (j.nclass == J_CLASSES) JERR(j.pos, "too many Java classes");
         JClass c = {0};
-        bool shared = false;
-        modifiers(&shared, &c.fixed);
+        bool shared = false, override = false;
+        modifiers(&shared, &c.fixed, &override);
         expect("class");
         c.name = name();
         if (class_id(c.name)) JERR(c.name, "duplicate Java class");
+        if (take("extends")) c.parent = name();
         c.body = j.pos;
         expect("{");
         j.pos = tokens[c.body].match + 1;
         classes[++j.nclass] = c;
     }
-    for (int c = 1; c <= j.nclass; c++) index_class(c);
+    for (int c = 1; c <= j.nclass; c++) {
+        int base = classes[c].parent;
+        if (!base) continue;
+        int parent = class_id(base);
+        if (!parent || classes[parent].fixed) JERR(base, "unknown or final superclass '%.*s'", NAME(base));
+        classes[c].parent = parent;
+    }
+    for (int c = 1; c <= j.nclass; c++) {
+        int depth = 0;
+        for (int p = c; p; p = classes[p].parent)
+            if (++depth > j.nclass) JERR(classes[c].name, "cyclic Java inheritance");
+        index_class(c);
+    }
+    for (int i = 1; i <= j.nmember; i++) {
+        JMember *m = &members[i];
+        if (!m->method || m->ctor) continue;
+        int base = lookup(classes[m->owner].parent, m->name, true);
+        if (!base) {
+            if (m->override) JERR(m->name, "no inherited method to override");
+            continue;
+        }
+        JMember *b = &members[base];
+        if (b->fixed) JERR(m->name, "cannot override final method '%.*s'", NAME(m->name));
+        if (b->shared != m->shared || b->type != m->type || b->count != m->count)
+            JERR(m->name, "incompatible Java override");
+        for (int k = 0; k < m->count; k++)
+            if (b->params[k].type != m->params[k].type) JERR(m->name, "incompatible Java override");
+    }
     j.wrapper |= j.objects;
 }
 
@@ -290,14 +328,14 @@ static void block(void);
 static void initialize_field(int id);
 
 static void check_type(int expected, int actual, int pos) {
-    if (expected == actual) return;
+    if (expected == actual || derives(actual, expected)) return;
     if (expected <= J_INT && expected >= J_SHORT && expected != J_STRING &&
         actual <= J_INT && actual >= J_SHORT && actual != J_STRING &&
         expected != J_BOOL && actual != J_BOOL) return;
     JERR(pos, "incompatible Java types");
 }
 
-static JValue call(int id, int construct, const char *receiver) {
+static JValue call(int id, int construct, const char *receiver, bool direct) {
     JMember *m = &members[id];
     int type = construct ? construct : m->type;
     const char *args = receiver ? receiver : "";
@@ -316,17 +354,17 @@ static JValue call(int id, int construct, const char *receiver) {
     const char *code;
     if (construct) code = format("jn%d(%s)", construct, args);
     else if (m->ctor) code = format("jc%d(%s)", m->owner, args);
-    else code = format("jm%d(%s)", id, args);
+    else code = format("j%c%d(%s)", direct || m->shared ? 'm' : 'v', id, args);
     return value(type, code);
 }
 
-static JValue member(int c, int token, const char *receiver) {
+static JValue member(int c, int token, const char *receiver, bool direct) {
     bool method = at(j.pos, "(");
     int id = lookup(c, token, method);
     if (!id) JERR(token, "unknown Java member '%.*s'", NAME(token));
     JMember *m = &members[id];
     if (!m->shared && !receiver) JERR(token, "instance member '%.*s' requires an object", NAME(token));
-    if (method) return call(id, 0, m->shared ? NULL : receiver);
+    if (method) return call(id, 0, m->shared ? NULL : receiver, direct);
     if (j.static_init && m->shared && m->body) initialize_field(id);
     const char *code = m->shared ? format("jf%d", id) : format("(%s)->jf%d", receiver, id);
     JValue v = value(m->type, code);
@@ -365,7 +403,7 @@ static JValue primary(void) {
     if (take("new")) {
         int c = class_id(name());
         if (!c) JERR(t, "unknown Java class '%.*s'", NAME(t + 1));
-        return call(classes[c].ctor, c, NULL);
+        return call(classes[c].ctor, c, NULL, true);
     }
     if (take("true") || take("false")) return value(J_BOOL, at(t, "true") ? "1" : "0");
     if (first == '"' || first == '\'' || isdigit(first)) {
@@ -378,9 +416,13 @@ static JValue primary(void) {
         }
         return value(type, format("%.*s", NAME(t)));
     }
-    if (take("this")) {
-        if (!self) JERR(t, "no 'this' in a static method");
-        return value(j.owner, self);
+    if (take("this") || take("super")) {
+        if (!self) JERR(t, "no 'this' or 'super' in a static method");
+        if (at(t, "this")) return value(j.owner, self);
+        int base = classes[j.owner].parent;
+        if (!base) JERR(t, "no Java superclass");
+        expect(".");
+        return member(base, name(), self, true);
     }
     name();
     JVar *v = local(t);
@@ -390,8 +432,8 @@ static JValue primary(void) {
         return result;
     }
     int c = class_id(t);
-    if (c && take(".")) return member(c, name(), NULL);
-    return member(j.owner, t, self);
+    if (c && take(".")) return member(c, name(), NULL, true);
+    return member(j.owner, t, self, false);
 }
 
 static int precedence(int t) {
@@ -424,7 +466,7 @@ static JValue expression(int prec) {
     JValue a = primary();
     while (take(".")) {
         if (a.type <= 0) JERR(j.pos, "unsupported Java receiver");
-        a = member(a.type, name(), a.code);
+        a = member(a.type, name(), a.code, false);
     }
     if (take("++") || take("--")) {
         writable(a, j.pos - 1);
@@ -562,6 +604,8 @@ static void statement(void) {
     j.depth--;
 }
 
+/* Generated objects share a layout. Field IDs belong to their declaring
+ * class, so inherited and hidden fields never alias one another. */
 static void emit_runtime(void) {
     mb_emit_prelude(j.out);
     if (j.objects) OUT("#include <stdlib.h>\n#include <string.h>\n");
@@ -608,10 +652,10 @@ static void arguments(JMember *m) {
     for (int k = 0; k < m->count; k++) OUT(", v%d", m->params[k].name);
 }
 
-static void signature(int id) {
+static void signature(int id, bool dispatch) {
     JMember *m = &members[id];
     if (id == j.entry && !j.wrapper) OUT("int main(");
-    else OUT("static %s jm%d(", ctype(m->type), id);
+    else OUT("static %s j%c%d(", ctype(m->type), dispatch ? 'v' : 'm', id);
     parameters(m, !m->shared);
 }
 
@@ -626,7 +670,8 @@ static void forward_declarations(void) {
     for (int i = 1; i <= j.nmember; i++) {
         JMember *m = &members[i];
         if (!m->method || m->ctor) continue;
-        signature(i); OUT(";\n");
+        signature(i, false); OUT(";\n");
+        if (!m->shared) { signature(i, true); OUT(";\n"); }
     }
 }
 
@@ -668,11 +713,28 @@ static void initialize_fields(int c, bool shared) {
 }
 
 static void constructor(int c) {
-    int id = classes[c].ctor;
+    int id = classes[c].ctor, base = classes[c].parent;
     JMember *m = &members[id];
     begin_method(c, id);
     OUT("static void jc%d(", c); parameters(m, true); OUT(" {\n");
     int first = m->body + 1;
+    j.pos = first;
+    if (id && at(first, "super") && at(first + 1, "(")) {
+        j.pos++;
+        if (!base || !classes[base].ctor) {
+            expect("("); expect(")");
+            if (base) OUT("jc%d(self);\n", base);
+        } else {
+            JValue init = call(classes[base].ctor, 0, "self", true);
+            OUT("%s;\n", init.code);
+        }
+        expect(";");
+    } else if (base) {
+        if (members[classes[base].ctor].count)
+            JERR(classes[c].name, "superclass constructor needs arguments");
+        OUT("jc%d(self);\n", base);
+    }
+    first = j.pos;
     j.nlocal = 0;
     initialize_fields(c, false);
     if (id) {
@@ -691,15 +753,35 @@ static void constructor(int c) {
     OUT("); return self; }\n");
 }
 
+static void dispatch_call(int id) {
+    JMember *m = &members[id];
+    OUT("%sjm%d(self", m->type == J_VOID ? "" : "return ", id);
+    arguments(m);
+    OUT(");%s\n", m->type == J_VOID ? " return;" : "");
+}
+
 static void emit_method(int id) {
     JMember *m = &members[id];
     begin_method(m->owner, id);
-    signature(id);
+    signature(id, false);
     j.pos = m->body;
     expect("{");
     OUT(" {\n");
     while (!take("}")) statement();
     if (id == j.entry) OUT("return 0;\n");
+    OUT("}\n");
+    if (m->shared) return;
+    signature(id, true);
+    OUT(" {\n");
+    for (int c = 1; c <= j.nclass; c++) {
+        if (!derives(c, m->owner)) continue;
+        int target = lookup(c, m->name, true);
+        if (target == id) continue;
+        OUT("if (self->tag == %d) { ", c);
+        dispatch_call(target);
+        OUT("}\n");
+    }
+    dispatch_call(id);
     OUT("}\n");
 }
 

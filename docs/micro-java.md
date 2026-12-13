@@ -31,6 +31,13 @@ declare one constructor or use the implicit no-argument constructor.
 A final instance field can be initialized at declaration or with a single
 assignment in the constructor. Objects live until the end of the run.
 
+## Inheritance
+
+Single inheritance supports `extends`, `super(...)`, `super.method()` and
+`@Override`. Calling an overridden method through a base reference selects
+the implementation on the actual object. A final class cannot be extended,
+and a final method cannot be overridden.
+
 ## Remaining gaps
 
 - One source file per program. Packages, general imports, class files as input,

@@ -54,6 +54,14 @@ def main():
                 }
             }
         """)
+        check("11\n", CF, "--lang=java", "-e", """
+            class Base { int f() { return 1; } }
+            class Derived extends Base { @Override int f() { return super.f() + 10; } }
+            class Leaf extends Derived { public static void main(String[] args) {
+                Base ref = new Leaf();
+                System.out.println(ref.f());
+            } }
+        """)
         def program(body):
             return "class Main { public static void main(String[] args) {" + body + "} }"
 
@@ -65,6 +73,8 @@ def main():
             (program("const int n = 3;"), "final"),
             ("class A {final int n;}" + program("A a = new A();"), "final field"),
             ("class A { static final int N=1; }" + program("A.N=4;"), "final"),
+            ("class A extends B {} class B extends A {}", "cyclic"),
+            ("class A { final int f(){return 1;} } class B extends A { int f(){return 2;} }", "final"),
             ("class A { static void f() {} static void f(int n) {} }", "overloaded"),
             (program("int[] a = {1, 2};"), "arrays"),
         ]
