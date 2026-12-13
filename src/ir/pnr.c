@@ -181,6 +181,9 @@ static const uint8_t RV32_FP_PIN[12] = { 8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 2
 /* ARM32 (AAPCS32): r4 is the emitter's frame pointer and r5-r11 are
  * callee-saved.  r9 is the platform register and stays reserved. */
 static const uint8_t ARM32_INT_PIN[6]  = { 5, 6, 7, 8, 10, 11 };
+/* The Thumb prologue saves with 16-bit PUSH/POP, which only reach r0-r7, so
+ * only r5..r7 are usable there. */
+static const uint8_t THUMB_INT_PIN[3]  = { 5, 6, 7 };
 static const uint8_t ARM32_INT_COMB[6] = { 5, 6, 7, 8, 10, 11 };
 /* VFP s16-s31 (d8-d15) are callee-saved; s0-s15 carry arguments and scratch. */
 static const uint8_t ARM32_FP_PIN[16] = { 16, 17, 18, 19, 20, 21, 22, 23,
@@ -1357,17 +1360,19 @@ static void pnr_one_core(IPCore *core, int target_arch) {
         pnr_pin_pools(core, slot_order, slot_first, slot_last, slot_used,
                       PPC32_INT_PIN, 17, PPC32_INT_COMB, 17,
                       PPC32_FP_PIN, 18, false, false, active_int_comb, &n_active_int_comb);
-    } else if (target_arch == ARCH_ARM32 && !getenv("CF_NO_REGALLOC") &&
-               !(g_cf.cli_flags & CLI_DENSITY)) {
+    } else if (target_arch == ARCH_ARM32 && !getenv("CF_NO_REGALLOC")) {
         /* ARM32: six callee-saved registers above the r4 frame pointer.  The
-         * Thumb (--density) emitter is still spill-all, so it keeps its frame
-         * slots until it grows the same home resolution. */
+         * Thumb (--density) emitter shares the lowering but can only save
+         * r5..r7 with 16-bit PUSH/POP, and has no FP register file. */
+        bool thumb = (g_cf.cli_flags & CLI_DENSITY) != 0;
         pnr_pin_pools(core, slot_order, slot_first, slot_last, slot_used,
-                      ARM32_INT_PIN, 6, ARM32_INT_COMB, 6, ARM32_FP_PIN, 16, true, false,
+                      thumb ? THUMB_INT_PIN : ARM32_INT_PIN, thumb ? 3 : 6,
+                      thumb ? THUMB_INT_PIN : ARM32_INT_COMB, thumb ? 3 : 6,
+                      thumb ? NULL : ARM32_FP_PIN, thumb ? 0 : 16, !thumb, false,
                       active_int_comb, &n_active_int_comb);
         /* Whatever VFP register no Flip-Flop took is available to FP wires.
          * All of s16..s31 are callee-saved, so call-crossing wires are safe. */
-        for (int k = 0; k < 16; k++) {
+        for (int k = 0; !thumb && k < 16; k++) {
             uint8_t r = ARM32_FP_PIN[k];
             if (!(core->used_callee_fp_mask & (1u << r)))
                 active_fp_comb[n_active_fp_comb++] = REG_MAKE_FP(r);

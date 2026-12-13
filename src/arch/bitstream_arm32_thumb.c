@@ -35,11 +35,13 @@ enum {
 };
 
 typedef struct {
-    uint16_t slot;
+    uint16_t wire;
     uint8_t  wide;
 } TArg;
 
 static Arm32Buf  s_b;
+static uint32_t  s_push_mask;   /* callee-saved registers saved by this core */
+static uint32_t  s_arg_base;    /* first incoming stack argument, from r4 */
 static TFixup    s_fix[MAX_FIXUPS];
 static uint32_t  s_fix_cnt;
 static uint32_t  s_lbl[MAX_LABELS];
@@ -123,6 +125,29 @@ static void t_store(uint16_t slot, uint8_t rd) {
     }
 }
 
+/* Wires and Flip-Flops may live in a callee-saved register (r5..r7) chosen by
+ * PnR; these helpers hide the difference from the instruction selection. */
+static bool reg_home(uint8_t r) { return r < 32u; }
+
+static void t_load_wire(const IPCore *core, uint8_t rd, uint16_t id) {
+    const Node *w = &g_cf.nodes[id];
+    if (reg_home(w->reg)) { if (w->reg != rd) thumb_mov(&s_b, rd, w->reg); }
+    else t_load(rd, expr_slot(core, id));
+}
+static void t_store_wire(const IPCore *core, uint16_t id, uint8_t rs) {
+    const Node *w = &g_cf.nodes[id];
+    if (reg_home(w->reg)) { if (w->reg != rs) thumb_mov(&s_b, w->reg, rs); }
+    else t_store(expr_slot(core, id), rs);
+}
+static void t_load_local(uint8_t rd, const FlopSlot *f) {
+    if (reg_home(f->phys)) { if (f->phys != rd) thumb_mov(&s_b, rd, f->phys); }
+    else t_load(rd, f->spill_idx);
+}
+static void t_store_local(const FlopSlot *f, uint8_t rs) {
+    if (reg_home(f->phys)) { if (f->phys != rs) thumb_mov(&s_b, f->phys, rs); }
+    else t_store(f->spill_idx, rs);
+}
+
 static void t_alu(uint8_t op, uint8_t rd, uint8_t rn, uint8_t rm) {
     if (rd == rn && rd < 8 && rm < 8) {
         switch (op) {
@@ -187,9 +212,9 @@ static void t_pc_addr(uint8_t kind, uint32_t target) {
 }
 
 static void t_mem_addr(const IPCore *core, const Node *n) {
-    t_load(ARM_R0, expr_slot(core, n->in0));
+    t_load_wire(core, ARM_R0, n->in0);
     if (n->in1 != 0xffffu) {
-        t_load(ARM_R1, expr_slot(core, n->in1));
+        t_load_wire(core, ARM_R1, n->in1);
         uint8_t sc = (uint8_t)((n->aux >> 4) & 3u);
         if (sc > 0u) thumb_lsls_imm(&s_b, ARM_R1, ARM_R1, sc);
         t_alu(ARM_OP_ADD, ARM_R0, ARM_R0, ARM_R1);
@@ -199,10 +224,10 @@ static void t_mem_addr(const IPCore *core, const Node *n) {
 
 static void t_epilogue(void) {
     thumb_mov(&s_b, ARM_SP, ARM_R4);
-    thumb_pop(&s_b, (1u << ARM_R4) | (1u << ARM_PC));
+    thumb_pop(&s_b, (s_push_mask & ~(1u << ARM_LR)) | (1u << ARM_PC));
 }
 
-static uint32_t t_flush_args(void) {
+static uint32_t t_flush_args(const IPCore *core) {
     uint32_t argc = s_argc;
     uint8_t to_stack[MAX_CALL_ARGS], regno[MAX_CALL_ARGS];
     uint32_t stkoff[MAX_CALL_ARGS];
@@ -227,7 +252,7 @@ static uint32_t t_flush_args(void) {
     if (total > 0u) t_add_imm(ARM_SP, ARM_SP, -(int32_t)total);
     for (uint32_t k = 0; k < argc; k++) {
         if (!to_stack[k]) continue;
-        t_load(ARM_R1, s_args[k].slot);
+        t_load_wire(core, ARM_R1, s_args[k].wire);
         if (s_args[k].wide) {
             thumb_ldr_w_signed(&s_b, ARM_R2, ARM_R1, 4);
             thumb_str_w_signed(&s_b, ARM_R2, ARM_SP, (int32_t)stkoff[k] + 4);
@@ -240,26 +265,26 @@ static uint32_t t_flush_args(void) {
     for (uint32_t k = 0; k < argc; k++) {
         if (to_stack[k]) continue;
         if (s_args[k].wide) {
-            t_load(regno[k], s_args[k].slot);
+            t_load_wire(core, regno[k], s_args[k].wire);
             thumb_ldr_w_signed(&s_b, (uint8_t)(regno[k] + 1u), regno[k], 4);
             thumb_ldr_w_signed(&s_b, regno[k], regno[k], 0);
         } else {
-            t_load(regno[k], s_args[k].slot);
+            t_load_wire(core, regno[k], s_args[k].wire);
         }
     }
     s_argc = 0;
     return total;
 }
 
-static void t_store_call_result(const IPCore *core, const Node *n, uint16_t dst) {
+static void t_store_call_result(const IPCore *core, const Node *n, uint16_t nid) {
     if (n->in2 != 0xffffu && n->in2 != WIRE_NONE) {
-        t_load(ARM_R2, expr_slot(core, n->in2));
+        t_load_wire(core, ARM_R2, n->in2);
         thumb_str_w_signed(&s_b, ARM_R0, ARM_R2, 0);
         thumb_str_w_signed(&s_b, ARM_R1, ARM_R2, 4);
-        t_store(dst, ARM_R2);
+        t_store_wire(core, nid, ARM_R2);
         return;
     }
-    t_store(dst, ARM_R0);
+    t_store_wire(core, nid, ARM_R0);
 }
 
 /* ---- per-core emission ---------------------------------------------------- */
@@ -285,7 +310,11 @@ static void emit_core(IPCore *core) {
     uint32_t local_mem = (core->local_mem_bytes + 3u) & ~3u;
     s_frame = ((max_slots * 8u + local_mem) + 7u) & ~7u;
 
-    thumb_push(&s_b, (1u << ARM_R4) | (1u << ARM_LR));
+    s_push_mask = (1u << ARM_R4) | (1u << ARM_LR);
+    for (uint32_t r = 5; r <= 7; r++)
+        if (core->used_callee_mask & (1u << r)) s_push_mask |= (1u << r);
+    s_arg_base = 4u * (uint32_t)__builtin_popcount(s_push_mask);
+    thumb_push(&s_b, s_push_mask);
     thumb_mov(&s_b, ARM_R4, ARM_SP);
     t_add_imm(ARM_SP, ARM_SP, -(int32_t)s_frame);
 
@@ -306,7 +335,7 @@ static void emit_core(IPCore *core) {
                     thumb_str_w_signed(&s_b, (uint8_t)reg, ARM_R12, 0);
                     thumb_str_w_signed(&s_b, (uint8_t)(reg + 1u), ARM_R12, 4);
                 } else {
-                    t_store(core->slots[p].spill_idx, (uint8_t)reg);
+                    t_store_local(&core->slots[p], (uint8_t)reg);
                 }
                 reg += need;
             } else {
@@ -316,16 +345,16 @@ static void emit_core(IPCore *core) {
                     int32_t off = g_cf.body_params[core->body_param_offset + p].quad_offset -
                                   (int32_t)s_frame;
                     t_add_imm(ARM_R12, ARM_R4, off);
-                    t_add_imm(ARM_R0, ARM_R4, (int32_t)(8u + stack_off));
+                    t_add_imm(ARM_R0, ARM_R4, (int32_t)(s_arg_base + stack_off));
                     thumb_ldr_w_signed(&s_b, ARM_R1, ARM_R0, 4);
                     thumb_str_w_signed(&s_b, ARM_R1, ARM_R12, 4);
                     thumb_ldr_w_signed(&s_b, ARM_R1, ARM_R0, 0);
                     thumb_str_w_signed(&s_b, ARM_R1, ARM_R12, 0);
                     stack_off += 8;
                 } else {
-                    t_add_imm(ARM_R0, ARM_R4, (int32_t)(8u + stack_off));
+                    t_add_imm(ARM_R0, ARM_R4, (int32_t)(s_arg_base + stack_off));
                     thumb_ldr_w_signed(&s_b, ARM_R0, ARM_R0, 0);
-                    t_store(core->slots[p].spill_idx, ARM_R0);
+                    t_store_local(&core->slots[p], ARM_R0);
                     stack_off += 4;
                 }
             }
@@ -335,7 +364,6 @@ static void emit_core(IPCore *core) {
     for (uint32_t i = core->start_node; i < core->end_node; i++) {
         const Node *n = &g_cf.nodes[i];
         if (n->flags & FLAG_DEAD) continue;
-        uint16_t dst = (uint16_t)(core->num_extra_flops + n->next);
 
         switch (n->op) {
         case OP_NOP:
@@ -347,181 +375,181 @@ static void emit_core(IPCore *core) {
             if (n->flags & FLAG_FLOAT)
                 cf_die(0, "ARM32 Thumb: floating point is not supported yet");
             t_mov32(ARM_R0, (uint32_t)g_cf.consts[n->imm]);
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_FFLOP_RD:
             if (n->flags & FLAG_FLOAT)
                 cf_die(0, "ARM32 Thumb: floating point is not supported yet");
-            t_load(ARM_R0, core->slots[n->imm].spill_idx);
-            t_store(dst, ARM_R0);
+            t_load_local(ARM_R0, &core->slots[n->imm]);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_FFLOP_WR:
             if (n->flags & FLAG_FLOAT)
                 cf_die(0, "ARM32 Thumb: floating point is not supported yet");
-            t_load(ARM_R0, expr_slot(core, n->in0));
-            t_store(core->slots[n->imm].spill_idx, ARM_R0);
+            t_load_wire(core, ARM_R0, n->in0);
+            t_store_local(&core->slots[n->imm], ARM_R0);
             break;
         case OP_COPY:
         case OP_SXTW:
         case OP_UXTW:
             if (n->flags & FLAG_FLOAT)
                 cf_die(0, "ARM32 Thumb: floating point is not supported yet");
-            t_load(ARM_R0, expr_slot(core, n->in0));
-            t_store(dst, ARM_R0);
+            t_load_wire(core, ARM_R0, n->in0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_SXTB:
-            t_load(ARM_R0, expr_slot(core, n->in0));
+            t_load_wire(core, ARM_R0, n->in0);
             thumb_sxtb(&s_b, ARM_R0, ARM_R0);
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_SXTH:
-            t_load(ARM_R0, expr_slot(core, n->in0));
+            t_load_wire(core, ARM_R0, n->in0);
             thumb_sxth(&s_b, ARM_R0, ARM_R0);
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_UXTB:
-            t_load(ARM_R0, expr_slot(core, n->in0));
+            t_load_wire(core, ARM_R0, n->in0);
             thumb_uxtb(&s_b, ARM_R0, ARM_R0);
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_UXTH:
-            t_load(ARM_R0, expr_slot(core, n->in0));
+            t_load_wire(core, ARM_R0, n->in0);
             thumb_uxth(&s_b, ARM_R0, ARM_R0);
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_ADD: case OP_SUB: case OP_AND: case OP_OR: case OP_XOR: {
             uint8_t aop = n->op == OP_ADD ? ARM_OP_ADD : n->op == OP_SUB ? ARM_OP_SUB :
                           n->op == OP_AND ? ARM_OP_AND : n->op == OP_OR ? ARM_OP_ORR : ARM_OP_EOR;
-            t_load(ARM_R0, expr_slot(core, n->in0));
-            t_load(ARM_R1, expr_slot(core, n->in1));
+            t_load_wire(core, ARM_R0, n->in0);
+            t_load_wire(core, ARM_R1, n->in1);
             t_alu(aop, ARM_R0, ARM_R0, ARM_R1);
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         }
         case OP_ADD_IMM:
-            t_load(ARM_R0, expr_slot(core, n->in0));
+            t_load_wire(core, ARM_R0, n->in0);
             t_add_imm(ARM_R0, ARM_R0, (int32_t)n->imm);
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_SUB_IMM:
-            t_load(ARM_R0, expr_slot(core, n->in0));
+            t_load_wire(core, ARM_R0, n->in0);
             t_add_imm(ARM_R0, ARM_R0, -(int32_t)n->imm);
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_AND_IMM:
-            t_load(ARM_R0, expr_slot(core, n->in0));
+            t_load_wire(core, ARM_R0, n->in0);
             t_mov32(ARM_R12, (uint32_t)g_cf.consts[n->imm]);
             t_alu(ARM_OP_AND, ARM_R0, ARM_R0, ARM_R12);
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_NEG:
-            t_load(ARM_R0, expr_slot(core, n->in0));
+            t_load_wire(core, ARM_R0, n->in0);
             thumb_negs(&s_b, ARM_R0, ARM_R0);
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_ABS:
-            t_load(ARM_R0, expr_slot(core, n->in0));
+            t_load_wire(core, ARM_R0, n->in0);
             thumb_cmp_imm(&s_b, ARM_R0, 0);
             thumb_it(&s_b, ARM_CC_LT, 8);
             thumb_negs(&s_b, ARM_R0, ARM_R0);
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_BITNOT:
-            t_load(ARM_R0, expr_slot(core, n->in0));
+            t_load_wire(core, ARM_R0, n->in0);
             thumb_mvns(&s_b, ARM_R0, ARM_R0);
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_LNOT:
-            t_load(ARM_R0, expr_slot(core, n->in0));
+            t_load_wire(core, ARM_R0, n->in0);
             thumb_cmp_imm(&s_b, ARM_R0, 0);
             t_cmp_result(ARM_CC_EQ);
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_MUL:
-            t_load(ARM_R0, expr_slot(core, n->in0));
-            t_load(ARM_R1, expr_slot(core, n->in1));
+            t_load_wire(core, ARM_R0, n->in0);
+            t_load_wire(core, ARM_R1, n->in1);
             thumb_muls(&s_b, ARM_R0, ARM_R1);
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_SDIV: case OP_UDIV:
-            t_load(ARM_R0, expr_slot(core, n->in0));
-            t_load(ARM_R1, expr_slot(core, n->in1));
+            t_load_wire(core, ARM_R0, n->in0);
+            t_load_wire(core, ARM_R1, n->in1);
             if (n->op == OP_SDIV) thumb_sdiv(&s_b, ARM_R0, ARM_R0, ARM_R1);
             else                  thumb_udiv(&s_b, ARM_R0, ARM_R0, ARM_R1);
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_SMOD: case OP_UMOD:
-            t_load(ARM_R0, expr_slot(core, n->in0));
-            t_load(ARM_R1, expr_slot(core, n->in1));
+            t_load_wire(core, ARM_R0, n->in0);
+            t_load_wire(core, ARM_R1, n->in1);
             thumb_mov(&s_b, ARM_R2, ARM_R0);
             if (n->op == OP_SMOD) thumb_sdiv(&s_b, ARM_R0, ARM_R0, ARM_R1);
             else                  thumb_udiv(&s_b, ARM_R0, ARM_R0, ARM_R1);
             thumb_muls(&s_b, ARM_R0, ARM_R1); /* r0 = q*b */
             t_alu(ARM_OP_SUB, ARM_R0, ARM_R2, ARM_R0);
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_SHL_IMM: case OP_LSR_IMM: case OP_ASR_IMM: {
             uint8_t cnt = (uint8_t)n->aux;
-            t_load(ARM_R0, expr_slot(core, n->in0));
+            t_load_wire(core, ARM_R0, n->in0);
             if (cnt == 0) {
                 if (n->op == OP_ASR_IMM) thumb_asrs_imm(&s_b, ARM_R0, ARM_R0, 0);
             } else if (n->op == OP_SHL_IMM) thumb_lsls_imm(&s_b, ARM_R0, ARM_R0, cnt);
             else if (n->op == OP_LSR_IMM) thumb_lsrs_imm(&s_b, ARM_R0, ARM_R0, cnt);
             else thumb_asrs_imm(&s_b, ARM_R0, ARM_R0, cnt);
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         }
         case OP_SHL: case OP_LSR: case OP_ASR:
-            t_load(ARM_R0, expr_slot(core, n->in0));
-            t_load(ARM_R1, expr_slot(core, n->in1));
+            t_load_wire(core, ARM_R0, n->in0);
+            t_load_wire(core, ARM_R1, n->in1);
             if (n->op == OP_SHL) thumb_lsls(&s_b, ARM_R0, ARM_R1);
             else if (n->op == OP_LSR) thumb_lsrs(&s_b, ARM_R0, ARM_R1);
             else thumb_asrs(&s_b, ARM_R0, ARM_R1);
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_DSP_ADD_SHL:
-            t_load(ARM_R0, expr_slot(core, n->in0));
-            t_load(ARM_R1, expr_slot(core, n->in1));
+            t_load_wire(core, ARM_R0, n->in0);
+            t_load_wire(core, ARM_R1, n->in1);
             thumb_lsls_imm(&s_b, ARM_R1, ARM_R1, (uint8_t)n->aux);
             t_alu(ARM_OP_ADD, ARM_R0, ARM_R0, ARM_R1);
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_DSP_ADD_ASR:
-            t_load(ARM_R0, expr_slot(core, n->in0));
-            t_load(ARM_R1, expr_slot(core, n->in1));
+            t_load_wire(core, ARM_R0, n->in0);
+            t_load_wire(core, ARM_R1, n->in1);
             thumb_asrs_imm(&s_b, ARM_R1, ARM_R1, (uint8_t)n->aux);
             t_alu(ARM_OP_ADD, ARM_R0, ARM_R0, ARM_R1);
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_DSP_MADD:
-            t_load(ARM_R0, expr_slot(core, n->in0));
-            t_load(ARM_R1, expr_slot(core, n->in1));
-            t_load(ARM_R2, expr_slot(core, n->in2));
+            t_load_wire(core, ARM_R0, n->in0);
+            t_load_wire(core, ARM_R1, n->in1);
+            t_load_wire(core, ARM_R2, n->in2);
             thumb_mla(&s_b, ARM_R0, ARM_R0, ARM_R1, ARM_R2);
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_DSP_MSUB:
-            t_load(ARM_R0, expr_slot(core, n->in0));
-            t_load(ARM_R1, expr_slot(core, n->in1));
-            t_load(ARM_R2, expr_slot(core, n->in2));
+            t_load_wire(core, ARM_R0, n->in0);
+            t_load_wire(core, ARM_R1, n->in1);
+            t_load_wire(core, ARM_R2, n->in2);
             thumb_muls(&s_b, ARM_R0, ARM_R1);
             t_alu(ARM_OP_SUB, ARM_R0, ARM_R2, ARM_R0);
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_SMULH:
-            t_load(ARM_R0, expr_slot(core, n->in0));
-            t_load(ARM_R1, expr_slot(core, n->in1));
+            t_load_wire(core, ARM_R0, n->in0);
+            t_load_wire(core, ARM_R1, n->in1);
             thumb_smull(&s_b, ARM_R0, ARM_R2, ARM_R0, ARM_R1);
-            t_store(dst, ARM_R2);
+            t_store_wire(core, i, ARM_R2);
             break;
         case OP_MULHI32:
-            t_load(ARM_R0, expr_slot(core, n->in0));
-            t_load(ARM_R1, expr_slot(core, n->in1));
+            t_load_wire(core, ARM_R0, n->in0);
+            t_load_wire(core, ARM_R1, n->in1);
             thumb_umull(&s_b, ARM_R0, ARM_R2, ARM_R0, ARM_R1);
-            t_store(dst, ARM_R2);
+            t_store_wire(core, i, ARM_R2);
             break;
         case OP_POPCNT:
-            t_load(ARM_R0, expr_slot(core, n->in0));
+            t_load_wire(core, ARM_R0, n->in0);
             thumb_lsrs_imm(&s_b, ARM_R1, ARM_R0, 1);
             t_mov32(ARM_R2, 0x55555555u);
             t_alu(ARM_OP_AND, ARM_R1, ARM_R1, ARM_R2);
@@ -538,59 +566,59 @@ static void emit_core(IPCore *core) {
             t_mov32(ARM_R2, 0x01010101u);
             thumb_muls(&s_b, ARM_R0, ARM_R2);
             thumb_lsrs_imm(&s_b, ARM_R0, ARM_R0, 24);
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_CTZ:
-            t_load(ARM_R0, expr_slot(core, n->in0));
+            t_load_wire(core, ARM_R0, n->in0);
             thumb_rbit(&s_b, ARM_R1, ARM_R0);
             thumb_clz(&s_b, ARM_R0, ARM_R1);
             thumb_cmp_imm(&s_b, ARM_R1, 0);
             thumb_it(&s_b, ARM_CC_EQ, 8);
             arm32_emit16(&s_b, 0x2020u); /* movs r0, #64 */
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_CLZ:
-            t_load(ARM_R0, expr_slot(core, n->in0));
+            t_load_wire(core, ARM_R0, n->in0);
             thumb_clz(&s_b, ARM_R0, ARM_R0);
             arm32_emit16(&s_b, 0x3020u); /* adds r0, #32 */
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_CMP:
-            t_load(ARM_R0, expr_slot(core, n->in0));
-            t_load(ARM_R1, expr_slot(core, n->in1));
+            t_load_wire(core, ARM_R0, n->in0);
+            t_load_wire(core, ARM_R1, n->in1);
             thumb_cmp_reg(&s_b, ARM_R0, ARM_R1);
             t_cmp_result(map_cc(n->aux));
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_CMP_IMM:
-            t_load(ARM_R0, expr_slot(core, n->in0));
+            t_load_wire(core, ARM_R0, n->in0);
             t_cmp_r0_imm((uint32_t)(int32_t)n->imm);
             t_cmp_result(map_cc(n->aux));
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_MUX:
-            t_load(ARM_R2, expr_slot(core, n->in2));
-            t_load(ARM_R0, expr_slot(core, n->in1));
-            t_load(ARM_R1, expr_slot(core, n->in0));
+            t_load_wire(core, ARM_R2, n->in2);
+            t_load_wire(core, ARM_R0, n->in1);
+            t_load_wire(core, ARM_R1, n->in0);
             thumb_cmp_imm(&s_b, ARM_R2, 0);
             thumb_it(&s_b, ARM_CC_NE, 8);
             thumb_mov(&s_b, ARM_R0, ARM_R1);
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_MUX_CMP_IMM:
-            t_load(ARM_R2, expr_slot(core, n->in2));
-            t_load(ARM_R0, expr_slot(core, n->in1));
-            t_load(ARM_R1, expr_slot(core, n->in0));
+            t_load_wire(core, ARM_R2, n->in2);
+            t_load_wire(core, ARM_R0, n->in1);
+            t_load_wire(core, ARM_R1, n->in0);
             if (n->imm >= 0 && n->imm <= 255) thumb_cmp_imm(&s_b, ARM_R2, (uint8_t)n->imm);
             else { t_mov32(ARM_R12, (uint32_t)n->imm); thumb_alu_w(&s_b, ARM_OP_CMP, 0, ARM_R2, ARM_R12); }
             thumb_it(&s_b, map_cc(n->aux), 8);
             thumb_mov(&s_b, ARM_R0, ARM_R1);
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_MUX_TST1:
-            t_load(ARM_R2, expr_slot(core, n->in2));
-            t_load(ARM_R0, expr_slot(core, n->in0));
-            t_load(ARM_R1, expr_slot(core, n->in1));
+            t_load_wire(core, ARM_R2, n->in2);
+            t_load_wire(core, ARM_R0, n->in0);
+            t_load_wire(core, ARM_R1, n->in1);
             arm32_emit16(&s_b, 0x2101u); /* movs r1, #1 */
             thumb_ands(&s_b, ARM_R2, ARM_R1);
             thumb_cmp_imm(&s_b, ARM_R2, 0);
@@ -600,26 +628,26 @@ static void emit_core(IPCore *core) {
                 thumb_mov(&s_b, ARM_R0, ARM_R1);
                 t_patch_short(skip, s_b.off);
             }
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_STACK_ADDR:
             t_add_imm(ARM_R0, ARM_R4, (int32_t)n->imm - (int32_t)s_frame);
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_STR_ADDR:
             t_pc_addr(TFIX_ADDR_STR, (uint32_t)n->imm);
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_GLOB_ADDR:
             t_pc_addr(TFIX_ADDR_GLOB, (uint32_t)n->imm);
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_CORE_ADDR:
             if (n->aux == 1)
                 cf_die(0, "ARM32 Thumb: external function addresses are not supported");
             t_pc_addr(TFIX_ADDR_CORE, (uint32_t)n->imm);
             thumb_adds_imm8(&s_b, ARM_R0, 1); /* tag Thumb state */
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_MEM_LD: {
             uint8_t mk = (uint8_t)(n->aux & 0x0Fu);
@@ -633,13 +661,13 @@ static void emit_core(IPCore *core) {
             case MEM_U32: thumb_ldr_w_signed(&s_b, ARM_R0, ARM_R0, 0); break;
             default: cf_die(0, "ARM32 Thumb: 64-bit/floating memory loads are not supported yet");
             }
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         }
         case OP_MEM_ST: {
             uint8_t mk = (uint8_t)(n->aux & 0x0Fu);
             t_mem_addr(core, n);
-            t_load(ARM_R1, expr_slot(core, n->in2));
+            t_load_wire(core, ARM_R1, n->in2);
             switch (mk) {
             case MEM_I8: case MEM_U8:  thumb_strb_w(&s_b, ARM_R1, ARM_R0, 0); break;
             case MEM_I16: case MEM_U16: thumb_strh_w(&s_b, ARM_R1, ARM_R0, 0); break;
@@ -650,8 +678,8 @@ static void emit_core(IPCore *core) {
         }
         case OP_MEM_BLOCK:
             if (n->imm == 0) break;
-            t_load(ARM_R0, expr_slot(core, n->in0));
-            if (n->in1 != 0xffffu) t_load(ARM_R1, expr_slot(core, n->in1));
+            t_load_wire(core, ARM_R0, n->in0);
+            if (n->in1 != 0xffffu) t_load_wire(core, ARM_R1, n->in1);
             t_mov32(ARM_R2, (uint32_t)n->imm);
             {
                 uint32_t loop = s_b.off;
@@ -668,7 +696,7 @@ static void emit_core(IPCore *core) {
             }
             break;
         case OP_ALLOCA:
-            t_load(ARM_R0, expr_slot(core, n->in0));
+            t_load_wire(core, ARM_R0, n->in0);
             thumb_ldr_w_signed(&s_b, ARM_R0, ARM_R0, 0); /* low word of the size */
             thumb_adds_imm8(&s_b, ARM_R0, 7);
             t_mov32(ARM_R12, ~7u);
@@ -677,19 +705,19 @@ static void emit_core(IPCore *core) {
             thumb_subs_reg(&s_b, ARM_R1, ARM_R1, ARM_R0);
             thumb_mov(&s_b, ARM_SP, ARM_R1);
             thumb_mov(&s_b, ARM_R0, ARM_R1);
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_PEEK8:
         case OP_PEEK32:
-            t_load(ARM_R0, expr_slot(core, n->in0));
+            t_load_wire(core, ARM_R0, n->in0);
             if (n->op == OP_PEEK8) thumb_ldrb_w(&s_b, ARM_R0, ARM_R0, 0);
             else thumb_ldr_w_signed(&s_b, ARM_R0, ARM_R0, 0);
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_POKE8:
         case OP_POKE32:
-            t_load(ARM_R0, expr_slot(core, n->in0));
-            t_load(ARM_R1, expr_slot(core, n->in1));
+            t_load_wire(core, ARM_R0, n->in0);
+            t_load_wire(core, ARM_R1, n->in1);
             if (n->op == OP_POKE8) thumb_strb_w(&s_b, ARM_R1, ARM_R0, 0);
             else thumb_str_w_signed(&s_b, ARM_R1, ARM_R0, 0);
             break;
@@ -697,30 +725,29 @@ static void emit_core(IPCore *core) {
             if (n->flags & FLAG_FLOAT)
                 cf_die(0, "ARM32 Thumb: floating-point arguments are not supported yet");
             if (s_argc < MAX_CALL_ARGS)
-                s_args[s_argc++] = (TArg){ expr_slot(core, n->in0),
-                                          (uint8_t)(n->imm == 8) };
+                s_args[s_argc++] = (TArg){ n->in0, (uint8_t)(n->imm == 8) };
             break;
         case OP_CORE_CALL:
         case OP_CORE_TAIL: {
-            uint32_t arg_stk = t_flush_args();
+            uint32_t arg_stk = t_flush_args(core);
             t_fix(TFIX_BL, s_b.off, (uint32_t)n->imm, 0);
             thumb_bl(&s_b, 0);
             if (arg_stk > 0u) t_add_imm(ARM_SP, ARM_SP, (int32_t)arg_stk);
             if (n->op == OP_CORE_TAIL) t_epilogue();
-            else t_store_call_result(core, n, dst);
+            else t_store_call_result(core, n, i);
             break;
         }
         case OP_CALL_IND: {
-            t_load(ARM_R12, expr_slot(core, n->in0));
-            uint32_t arg_stk = t_flush_args();
+            t_load_wire(core, ARM_R12, n->in0);
+            uint32_t arg_stk = t_flush_args(core);
             thumb_blx(&s_b, ARM_R12);
             if (arg_stk > 0u) t_add_imm(ARM_SP, ARM_SP, (int32_t)arg_stk);
-            t_store_call_result(core, n, dst);
+            t_store_call_result(core, n, i);
             break;
         }
         case OP_EXTERN_CALL: {
             const char *fn = g_cf.externs[n->imm].name;
-            uint32_t arg_stk = t_flush_args();
+            uint32_t arg_stk = t_flush_args(core);
             if (strcmp(fn, "putchar") == 0) {
                 t_mov32(ARM_R1, 0x09000000u);
                 thumb_strb_w(&s_b, ARM_R0, ARM_R1, 0);
@@ -736,7 +763,7 @@ static void emit_core(IPCore *core) {
                 cf_die(0, "ARM32 Thumb: extern call '%s' is not available in --bare-metal mode", fn);
             }
             if (arg_stk > 0u) t_add_imm(ARM_SP, ARM_SP, (int32_t)arg_stk);
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         }
         case OP_JMP:
@@ -744,13 +771,13 @@ static void emit_core(IPCore *core) {
             thumb_b_w(&s_b, 0);
             break;
         case OP_JMP_IND:
-            t_load(ARM_R0, expr_slot(core, n->in0));
+            t_load_wire(core, ARM_R0, n->in0);
             thumb_bx(&s_b, ARM_R0);
             break;
         case OP_LABEL_ADDR:
             t_pc_addr(TFIX_LABEL, (uint32_t)n->imm);
             thumb_adds_imm8(&s_b, ARM_R0, 1);
-            t_store(dst, ARM_R0);
+            t_store_wire(core, i, ARM_R0);
             break;
         case OP_SWITCH_TBL: {
             uint32_t tid = (uint32_t)n->imm;
@@ -758,7 +785,7 @@ static void emit_core(IPCore *core) {
             uint32_t def = g_cf.switch_tables[tid].default_lbl;
             int64_t min_v = g_cf.switch_tables[tid].min_val;
             uint32_t entry_off = g_cf.switch_tables[tid].entry_offset;
-            t_load(ARM_R0, expr_slot(core, n->in0));
+            t_load_wire(core, ARM_R0, n->in0);
             if (min_v != 0) t_add_imm(ARM_R0, ARM_R0, (int32_t)(0 - min_v));
             if (cnt <= 255) thumb_cmp_imm(&s_b, ARM_R0, (uint8_t)cnt);
             else { t_mov32(ARM_R12, cnt); thumb_alu_w(&s_b, ARM_OP_CMP, 0, ARM_R0, ARM_R12); }
@@ -781,21 +808,21 @@ static void emit_core(IPCore *core) {
         }
         case OP_BRZ:
         case OP_BRNZ:
-            t_load(ARM_R0, expr_slot(core, n->in0));
+            t_load_wire(core, ARM_R0, n->in0);
             thumb_cmp_imm(&s_b, ARM_R0, 0);
             t_fix(TFIX_BCOND, s_b.off, (uint32_t)n->imm,
                   n->op == OP_BRZ ? ARM_CC_EQ : ARM_CC_NE);
             thumb_bcond_w(&s_b, n->op == OP_BRZ ? ARM_CC_EQ : ARM_CC_NE, 0);
             break;
         case OP_BR_CMP:
-            t_load(ARM_R0, expr_slot(core, n->in0));
-            t_load(ARM_R1, expr_slot(core, n->in1));
+            t_load_wire(core, ARM_R0, n->in0);
+            t_load_wire(core, ARM_R1, n->in1);
             thumb_cmp_reg(&s_b, ARM_R0, ARM_R1);
             t_fix(TFIX_BCOND, s_b.off, (uint32_t)n->imm, map_cc(n->aux));
             thumb_bcond_w(&s_b, map_cc(n->aux), 0);
             break;
         case OP_BR_CMP_IMM:
-            t_load(ARM_R0, expr_slot(core, n->in0));
+            t_load_wire(core, ARM_R0, n->in0);
             t_mov32(ARM_R12, (uint32_t)(int32_t)(int16_t)n->next);
             thumb_alu_w(&s_b, ARM_OP_CMP, 0, ARM_R0, ARM_R12);
             t_fix(TFIX_BCOND, s_b.off, (uint32_t)n->imm, map_cc(n->aux));
@@ -806,11 +833,11 @@ static void emit_core(IPCore *core) {
                 if (n->flags & FLAG_FLOAT)
                     cf_die(0, "ARM32 Thumb: floating point is not supported yet");
                 if (n->imm == 8) {
-                    t_load(ARM_R0, expr_slot(core, n->in0));
+                    t_load_wire(core, ARM_R0, n->in0);
                     thumb_ldr_w_signed(&s_b, ARM_R1, ARM_R0, 4);
                     thumb_ldr_w_signed(&s_b, ARM_R0, ARM_R0, 0);
                 } else {
-                    t_load(ARM_R0, expr_slot(core, n->in0));
+                    t_load_wire(core, ARM_R0, n->in0);
                 }
             } else {
                 arm32_emit16(&s_b, 0x2000u); /* movs r0, #0 */
