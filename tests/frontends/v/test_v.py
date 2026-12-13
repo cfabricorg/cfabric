@@ -48,12 +48,18 @@ UPSTREAM = {
     "builtin_maps/map_value_field_postfix_test.v": "",
     "builtin_strings_and_interpolation/string_interpolation_multi_return_test.v": "",
     "casts/cast_to_array_test.v": "",
+    "conditions/ifs/if_expr_with_compound_conds_1_test.v": "works\n",
+    "conditions/matches/match_case_with_struct_init_test.v": "200",
+    "conditions/matches/match_compound_type_cond_test.v": "ret1 is true\nret2 is true\nret3 is true\nret4 is true\n",
+    "conditions/matches/match_error_to_none_test.v": "0\n",
     "conditions/matches/match_expr_in_infix_expr_test.v": "false\ntrue\n",
     "conditions/matches/match_expr_skip_in_infix_expr_test.v": "false\nfalse\ntrue\ntrue\n",
     "conditions/matches/match_expr_with_if_or_match_expr_test.v": "1\n1\n",
     "conditions/matches/match_expr_with_non_last_if_expr_test.v": "a\n",
     "conditions/matches/match_expr_with_string_fn_test.v": "1\n",
     "conditions/matches/match_in_if_expression_test.v": "",
+    "conditions/matches/match_struct_type_test.v": "",
+    "conditions/matches/match_test.v": "three\na is 3\nb is tmp\n",
     "consts/module_local_constants/global_registry/registry_test.v": "",
     "consts_with_complex_init/consts_should_not_conflict_test.v": "",
     "enums/enum_bitfield_64bit_test.v": "",
@@ -83,10 +89,15 @@ UPSTREAM = {
     "global_generic_sumtype_test.v": "",
     "imported_symbols_test.v": "",
     "infix_auto_deref_both_operands_test.v": "",
+    "interfaces/interface_match_string_slice_regression_test.v": "",
+    "interfaces/interface_smartcast_match_retest_test.v": "",
+    "interfaces/interface_var_test.v": "false\nfalse\ntrue\n",
+    "interfaces/smartcast_interface_field_method_test.v": "",
     "keyword_as_params_field_test.v": "",
     "keyword_field_after_struct_default_test.v": "",
     "loops/for_c_init_with_var_assign_test.v": "2\n",
     "loops/for_c_multiple_expressions_in_increment_test.v": "",
+    "match_array_fixed_test.v": "",
     "nested_map_of_fn_call_test.v": "0\n",
     "nested_map_test.v": "{'x': 3}\n",
     "option_result_void_native_test.v": "",
@@ -96,14 +107,18 @@ UPSTREAM = {
     "options/option_if_guard_after_none_check_global_test.v": "",
     "options/option_match_case_cast_test.v": "",
     "options/option_match_cases_test.v": "",
+    "options/option_match_expr_test.v": "",
+    "options/option_match_test.v": "Option(12)\nelse\nnone\nOption('aaa')\nelse\nnone\n",
     "options/option_fixed_array_alias_assign_test.v": "",
     "printing/dump_fns_test.v": "",
     "printing/print_anon_fn_test.v": "Option(none)\nOption(none)\n",
+    "printing/print_smartcast_interface_variable_test.v": "> integer answer: 246\n> string answer: abc, len: 3\n",
     "project_with_tests_for_main/my_test.v": "",
     "return_fixed_array_test.v": "",
     "return_option_test.v": "0, 1\n",
     "skip_sort_arg_check_test.v": "",
     "static_method_fn_value_global_root_test.v": "",
+    "structs/embed_struct_with_sumtype_field_test.v": "",
     "structs/struct_field_fixed_array_init_with_default_value_test.v": (
         "GameObject{\n    transform: Mat4([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])\n}\n"
     ),
@@ -2115,6 +2130,31 @@ def test_comparison_methods():
         assert failed.returncode and "a comparison method requires two operands of the same type" in failed.stderr, failed
 
 
+def test_match_evaluation_order():
+    source = """
+@[has_globals]
+module main
+
+__global trace int
+
+fn stamp(tag int, value int) [2]int {
+    trace = trace * 10 + tag
+    return [value, 0]!
+}
+
+fn main() {
+    result := match stamp(1, 2) {
+        stamp(2, 1), stamp(3, 2), stamp(4, 3) { true }
+        else { false }
+    }
+    assert result
+    assert trace == 123
+}
+"""
+    for env in (None, {**os.environ, "CF_NO_OPT": "1"}):
+        run(CFABRIC, "--lang=v", "-e", source, env=env)
+
+
 def test_mutable_maps():
     source = EXAMPLES / "mutable_maps_test.v"
     for env in (None, {**os.environ, "CF_NO_OPT": "1"}):
@@ -3577,6 +3617,7 @@ def main():
     test_wide_calls()
     test_generic_constraints()
     test_comparison_methods()
+    test_match_evaluation_order()
     test_mutable_maps()
     test_untyped_array_views()
     test_record_table_growth()

@@ -133,7 +133,7 @@ typedef struct {
     VDefer function_defers[V_MAX_DEPTH], root_defers[V_MAX_DEPTH];
     VLabel labels[MAX_LOCALS];
     unsigned defer_count, function_defer_count, root_defer_count, label_count, depth, block_depth, guard_depth;
-    unsigned pointer_argument_depth, discard_expression_depth, expected_branch_depth;
+    unsigned pointer_argument_depth, discard_expression_depth, expected_branch_depth, match_subject_depth;
     uint32_t narrowing;
     uint32_t return_label, return_targets[V_MAX_DEPTH];
     uint32_t exit_label;
@@ -6325,6 +6325,7 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
         }
         bool gated = take(p, '#');
         if (take(p, '[')) {
+            value = narrow_variant_value(p, value, at);
             value = indexed_value(p, value, gated, at);
             continue;
         }
@@ -6684,6 +6685,7 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
         }
     }
     if (kind(p) == V_IS || kind(p) == V_NOT_IS) return value;
+    if (kind(p) == '{' && p->depth == p->match_subject_depth) return value;
     return narrow_variant_value(p, value, line(p));
 }
 
@@ -8919,8 +8921,8 @@ static bool if_control(VParser *p, VJoin *join) {
     return terminates;
 }
 
-static bool match_sum(VParser *p, VJoin *join, VValue subject, VToken local) {
-    const VRecord *sum = record_of(subject.type);
+static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local) {
+    const VRecord *sum = sum_type(subject.type) ? record_of(subject.type) : NULL;
     VValue tag = load_field(p, subject, &sum_tag_field);
     uint32_t end = label(p);
     uint64_t covered = 0;
@@ -8929,15 +8931,21 @@ static bool match_sum(VParser *p, VJoin *join, VValue subject, VToken local) {
     while (kind(p) && kind(p) != '}' && kind(p) != V_ELSE) {
         uint32_t body = label(p), next = label(p);
         unsigned count = 0;
-        int variant;
+        int variant = 0;
+        VType type;
         do {
             int at = line(p);
-            VType type = parse_type(p);
-            variant = sum_variant_index(sum, type, at);
-            if (variant < 0) cf_die(at, "V: '%s' is not a variant of '%s'", type_name(type), sum->name);
-            uint64_t bit = UINT64_C(1) << variant;
-            if (covered & bit) cf_die(at, "V: duplicate match case for '%s'", type_name(type));
-            covered |= bit;
+            type = parse_type(p);
+            if (sum) {
+                variant = sum_type_index(subject.type, type, at);
+                uint64_t bit = UINT64_C(1) << variant;
+                if (covered & bit) cf_die(at, "V: duplicate match case for '%s'", type_name(type));
+                covered |= bit;
+            } else {
+                if (interface_type(type))
+                    cf_die(at, "V: interface match cases require concrete types");
+                variant = interface_tag(type);
+            }
             VValue matches = compare(p, CC_EQ, tag, constant(p, VT_INT, variant));
             branch(p, OP_BRNZ, matches.wire, body);
             count++;
@@ -8945,16 +8953,21 @@ static bool match_sum(VParser *p, VJoin *join, VValue subject, VToken local) {
         jump(p, next);
         mark(p, body);
         int locals = p->local;
-        if (local.kind && count == 1) {
+        uint32_t previous = p->narrowing;
+        if (sum && local.kind && count == 1) {
             VValue value = load_field(p, subject, &sum->fields[variant]);
             uint16_t slot = typed_slot(p, value.type);
             p->locals[slot] = (VLocal){.name = local.text, .previous = locals, .type = value.type};
             p->local = slot;
             if (underlying(value.type) == VT_STRING) init_string_local(p, slot, value);
             else write_slot(p, slot, value);
+        } else if (!sum && count == 1) {
+            uint32_t fact = save_narrowing((VNarrowing){.address = subject.wire, .target = type}, line(p));
+            p->narrowing = join_narrowing(fact, previous, line(p));
         }
         bool arm_terminates = block(p, join);
         p->local = locals;
+        p->narrowing = previous;
         terminates &= arm_terminates;
         if (!arm_terminates) jump(p, end);
         mark(p, next);
@@ -8962,6 +8975,7 @@ static bool match_sum(VParser *p, VJoin *join, VValue subject, VToken local) {
     if (take(p, V_ELSE)) {
         terminates &= block(p, join);
     } else {
+        if (!sum) cf_die(line(p), "V: interface match requires else");
         if (covered != (UINT64_C(1) << sum->field_count) - 1)
             cf_die(line(p), "V: match must cover every variant of '%s' or use else", sum->name);
         guard_or_panic(p, constant(p, VT_BOOL, 0).wire, "invalid sum type tag");
@@ -8972,6 +8986,16 @@ static bool match_sum(VParser *p, VJoin *join, VValue subject, VToken local) {
 }
 
 static VValue compare_match_pattern(VParser *p, uint8_t cc, VValue subject, VValue pattern, int at) {
+    if (cc == CC_EQ) {
+        if (pattern.type == VT_NONE && underlying(subject.type) == VT_ERROR)
+            return compare(p, CC_EQ, subject, constant(p, VT_ERROR, 0));
+        if (record_type(single_pointer_target(subject.type)) && record_type(pattern.type)) {
+            guard_or_panic(p, subject.wire, "cannot match a nil struct reference");
+            subject.type = single_pointer_target(subject.type);
+        }
+        if (array_type(subject.type) || record_type(subject.type))
+            return field_equality(p, subject, pattern, at);
+    }
     if (!integer_width(subject.type) || !integer_width(pattern.type)) {
         require_type(at, subject.type, pattern);
         return compare(p, cc, subject, pattern);
@@ -8980,15 +9004,54 @@ static VValue compare_match_pattern(VParser *p, uint8_t cc, VValue subject, VVal
     return compare_integers(p, cc, subject, pattern);
 }
 
+static bool match_starts_with_type(const VParser *p) {
+    VLexer arm = p->lex;
+    v_advance(&arm);
+    while (arm.token.kind == '[' || arm.token.kind == '&' || arm.token.kind == V_AND ||
+           arm.token.kind == '?' || arm.token.kind == V_CHAN) {
+        if (arm.token.kind == '[') {
+            if (!skip_group(&arm, '[', ']')) return false;
+        } else {
+            v_advance(&arm);
+        }
+    }
+    VToken name = arm.token;
+    if (name.kind != V_NAME) return false;
+    v_advance(&arm);
+    int module = current_module(p);
+    if (arm.token.kind == '.') {
+        module = v_find_import(&p->program->files[p->file], name.text, false);
+        if (module < 0) return false;
+        v_advance(&arm);
+        name = arm.token;
+        if (name.kind != V_NAME || !declared_type((uint16_t)module, name.text)) return false;
+        v_advance(&arm);
+    } else if (builtin_type(name) || bound_type(p, name.text)) {
+        return arm.token.kind == '{' || arm.token.kind == ',';
+    } else {
+        module = type_member_module(p, name.text);
+        if (module < 0) return false;
+    }
+    return arm.token.kind == '{' || arm.token.kind == ',' ||
+           (find_generic_record((uint16_t)module, name.text) >= 0 &&
+            (type_application_followed_by(arm, '{') || type_application_followed_by(arm, ',')));
+}
+
 static bool match_control(VParser *p, VJoin *join) {
     int at = line(p);
     VToken local = {0};
     if (kind(p) == V_NAME && peek(p) == '{' && find_local(p, token(p).text) >= 0)
         local = token(p);
+    unsigned previous = p->match_subject_depth;
+    p->match_subject_depth = p->depth + 1;
     VValue subject = expression(p, 1);
-    if (sum_type(subject.type)) return match_sum(p, join, subject, local);
-    if (subject.type == VT_VOID || array_type(subject.type) || record_type(subject.type))
-        cf_die(at, "V: match requires a scalar subject");
+    p->match_subject_depth = previous;
+    if (find_narrowing(p->narrowing, subject.wire, true) && !match_starts_with_type(p))
+        subject = narrow_variant_value(p, subject, at);
+    if (sum_type(subject.type) || interface_type(subject.type))
+        return match_variants(p, join, subject, local);
+    if (subject.type == VT_VOID || result_type(subject.type))
+        cf_die(at, "V: match requires a value");
     expect(p, '{', "'{' in match");
     uint32_t end = label(p);
     unsigned bool_cases = 0;

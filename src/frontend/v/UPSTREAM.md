@@ -1234,3 +1234,34 @@ The generated initialization loop declares `index` and uses the
 undeclared name `v_index` to compute each element. The same constructor
 works as a local declaration inside `main`. CFabric binds `index` to
 the loop counter in both locations, and the assertion passes.
+
+## Fixed-array match cases are evaluated past the first match
+
+Reference V 0.5.3 (`54228a4` and `d630812`) on macOS ARM64 prints
+`1234` with `v -nocache -gc none -cc clang run main.v`.
+
+```v
+@[has_globals]
+module main
+
+__global trace int
+
+fn stamp(tag int, value int) [2]int {
+	trace = trace * 10 + tag
+	return [value, 0]!
+}
+
+fn main() {
+	result := match stamp(1, 2) {
+		stamp(2, 1), stamp(3, 2), stamp(4, 3) { true }
+		else { false }
+	}
+	assert result
+	println(trace)
+}
+```
+
+The generated C evaluates all three case expressions into temporaries
+before comparing them to the subject. Changing `stamp` to return a dynamic
+array or an integer makes reference V stop after the second case and
+print `123`. CFabric prints `123` for all three types.
