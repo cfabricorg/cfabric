@@ -155,21 +155,67 @@ static int switch_case_cmp(const void *a, const void *b) {
     return x->seq < y->seq ? -1 : 1;
 }
 
+/* The switch value can be a wide 64-bit integer, which on a 32-bit target is
+ * a handle to an 8-byte object: comparing the wire itself would compare
+ * addresses.  These helpers compare the two halves instead, with the same
+ * signedness rules as the 32-bit forms. */
+static uint16_t switch_eq(uint16_t value, int64_t key, CType type) {
+    if (!ty_is_wide_int(type)) {
+        uint16_t c = coerce_wire(emit_const_int(key), word_int_type(false), type);
+        return emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, value, c, WIRE_NONE, 0);
+    }
+    uint16_t h = wide_from_const((uint64_t)key);
+    uint16_t lo = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                            wide_ld(value, 0), wide_ld(h, 0), WIRE_NONE, 0);
+    uint16_t hi = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                            wide_ld(value, 4), wide_ld(h, 4), WIRE_NONE, 0);
+    return emit_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, lo, hi, WIRE_NONE, 0);
+}
+static uint16_t switch_ge(uint16_t value, int64_t key, CType type, bool is_unsigned) {
+    if (!ty_is_wide_int(type)) {
+        uint16_t c = coerce_wire(emit_const_int(key), word_int_type(false), type);
+        return emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, is_unsigned ? CC_HS : CC_GE,
+                         value, c, WIRE_NONE, 0);
+    }
+    uint16_t h = wide_from_const((uint64_t)key);
+    uint16_t ah = wide_ld(value, 4), bh = wide_ld(h, 4);
+    uint16_t al = wide_ld(value, 0), bl = wide_ld(h, 0);
+    uint16_t hi_gt = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL,
+                              is_unsigned ? CC_HI : CC_GT, ah, bh, WIRE_NONE, 0);
+    uint16_t hi_eq = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, ah, bh, WIRE_NONE, 0);
+    uint16_t lo_ge = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_HS, al, bl, WIRE_NONE, 0);
+    return emit_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, hi_gt,
+                     emit_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, hi_eq, lo_ge,
+                               WIRE_NONE, 0), WIRE_NONE, 0);
+}
+static uint16_t switch_le(uint16_t value, int64_t key, CType type, bool is_unsigned) {
+    if (!ty_is_wide_int(type)) {
+        uint16_t c = coerce_wire(emit_const_int(key), word_int_type(false), type);
+        return emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, is_unsigned ? CC_LS : CC_LE,
+                         value, c, WIRE_NONE, 0);
+    }
+    uint16_t h = wide_from_const((uint64_t)key);
+    uint16_t ah = wide_ld(value, 4), bh = wide_ld(h, 4);
+    uint16_t al = wide_ld(value, 0), bl = wide_ld(h, 0);
+    uint16_t hi_lt = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL,
+                              is_unsigned ? CC_LO : CC_LT, ah, bh, WIRE_NONE, 0);
+    uint16_t hi_eq = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, ah, bh, WIRE_NONE, 0);
+    uint16_t lo_le = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LS, al, bl, WIRE_NONE, 0);
+    return emit_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, hi_lt,
+                     emit_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, hi_eq, lo_le,
+                               WIRE_NONE, 0), WIRE_NONE, 0);
+}
+
 /* One sorted interval as a leaf: EQ for singletons, the two-compare range
  * check otherwise. Both fall through to the default label on a miss. */
 static void emit_switch_tree_leaf(const SwitchCase *c, uint16_t value, CType type,
                                   bool is_unsigned, uint32_t default_label) {
-    uint16_t lo = coerce_wire(emit_const_int(switch_case_plain(c->lo, is_unsigned)),
-                              word_int_type(false), type);
     uint16_t cmp;
     if (c->lo == c->hi) {
-        cmp = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, value, lo, WIRE_NONE, 0);
+        cmp = switch_eq(value, switch_case_plain(c->lo, is_unsigned), type);
     } else {
-        uint16_t hi = coerce_wire(emit_const_int(switch_case_plain(c->hi, is_unsigned)),
-                                  word_int_type(false), type);
-        cmp = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, is_unsigned ? CC_HS : CC_GE, value, lo, WIRE_NONE, 0);
-        uint16_t upper = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, is_unsigned ? CC_LS : CC_LE,
-                                   value, hi, WIRE_NONE, 0);
+        cmp = switch_ge(value, switch_case_plain(c->lo, is_unsigned), type, is_unsigned);
+        uint16_t upper = switch_le(value, switch_case_plain(c->hi, is_unsigned), type, is_unsigned);
         cmp = emit_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, cmp, upper, WIRE_NONE, 0);
     }
     emit_node(OP_BRNZ, 0, 0, cmp, WIRE_NONE, WIRE_NONE, (int32_t)c->label);
@@ -187,10 +233,8 @@ static void emit_switch_tree(uint32_t lo, uint32_t hi, uint16_t value, CType typ
         return;
     }
     uint32_t m = lo + (hi - lo + 1) / 2;
-    uint16_t split = coerce_wire(emit_const_int(switch_case_plain(s_switch_sorted[m].lo, is_unsigned)),
-                                 word_int_type(false), type);
-    uint16_t ge = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, is_unsigned ? CC_HS : CC_GE,
-                            value, split, WIRE_NONE, 0);
+    uint16_t ge = switch_ge(value, switch_case_plain(s_switch_sorted[m].lo, is_unsigned),
+                            type, is_unsigned);
     uint32_t left_lbl = alloc_label();
     emit_node(OP_BRZ, 0, 0, ge, WIRE_NONE, WIRE_NONE, (int32_t)left_lbl);
     emit_switch_tree(m, hi, value, type, is_unsigned, default_label);
@@ -1840,16 +1884,13 @@ static void synth_stmt_value(ExprVal *value) {
              * only form that keeps first-match semantics. */
             for (uint32_t i = 0; i < n_cases; i++) {
                 const SwitchCase *c = &s_switch_cases[i];
-                uint16_t lo = coerce_wire(emit_const_int(switch_case_plain(c->lo, is_unsigned)),
-                                          make_type(TY_I64), type);
                 bool range = c->lo != c->hi;
-                uint8_t cc = range ? (is_unsigned ? CC_HS : CC_GE) : CC_EQ;
-                uint16_t cmp = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, cc, value, lo, WIRE_NONE, 0);
+                uint16_t cmp = range
+                    ? switch_ge(value, switch_case_plain(c->lo, is_unsigned), type, is_unsigned)
+                    : switch_eq(value, switch_case_plain(c->lo, is_unsigned), type);
                 if (range) {
-                    uint16_t hi = coerce_wire(emit_const_int(switch_case_plain(c->hi, is_unsigned)),
-                                              make_type(TY_I64), type);
-                    uint16_t upper = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL,
-                                               is_unsigned ? CC_LS : CC_LE, value, hi, WIRE_NONE, 0);
+                    uint16_t upper = switch_le(value, switch_case_plain(c->hi, is_unsigned),
+                                               type, is_unsigned);
                     cmp = emit_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, cmp, upper, WIRE_NONE, 0);
                 }
                 emit_node(OP_BRNZ, 0, 0, cmp, WIRE_NONE, WIRE_NONE, (int32_t)c->label);

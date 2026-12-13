@@ -70,7 +70,10 @@ def host_reference(path, td):
     ref = os.path.join(td, "ref_" + name)
     if os.path.exists(ref):
         return ref
-    r = subprocess.run(["clang", "-O1", "-std=c99", path, "-lm", "-o", ref],
+    # The 32-bit targets define plain char as unsigned (cf_char_is_unsigned);
+    # match that so char-sensitive programs compare like with like.  sizeof(long)
+    # and pointer-width differences cannot be matched on a 64-bit host.
+    r = subprocess.run(["clang", "-O1", "-std=c99", "-funsigned-char", path, "-lm", "-o", ref],
                        cwd=ROOT, capture_output=True, text=True, timeout=120)
     if r.returncode != 0:
         return None
