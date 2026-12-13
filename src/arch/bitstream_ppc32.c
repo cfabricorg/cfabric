@@ -1063,20 +1063,22 @@ static void emit_core(IPCore *core) {
             store_wire(core, i, R3);
             break;
         case OP_CTZ:
-            /* tz32(x) = 31 - clz32(x & -x); 64 when x is zero. */
+            /* tz32(x) = 31 - clz32(x & -x); 64 when x is zero.  The branch
+             * must test x itself, before it is consumed. */
             load_wire(core, R3, n->in0);
-            ppc_mr(R6, R3);
-            ppc_neg(R4, R3);
-            ppc_and(R3, R3, R4);
-            ppc_cntlzw(R3, R3);
-            ppc_li(R5, 31);
-            ppc_sub(R3, R5, R3);
+            ppc_cmpwi(R3, 0);
             {
-                uint32_t at = branch_placeholder(4, 2); /* bne (x != 0) -> done */
+                uint32_t at = branch_placeholder(4, 2);     /* bne x != 0 */
                 ppc_li(R3, 64);
+                uint32_t skip = branch_placeholder(20, 0);  /* b done */
                 patch_bc(at, s_off);
+                ppc_neg(R4, R3);
+                ppc_and(R3, R3, R4);
+                ppc_cntlzw(R3, R3);
+                ppc_li(R5, 31);
+                ppc_sub(R3, R5, R3);
+                patch_bc(skip, s_off);
             }
-            (void)R6;
             store_wire(core, i, R3);
             break;
         case OP_CMP:
@@ -1195,9 +1197,9 @@ static void emit_core(IPCore *core) {
             lw_at(R3, slot_disp(dst) + 4);       /* int32 result */
             fp_int_to_double(F1, F2, R3, R5, dst, false);
             fp_fcmpu(F0, F1);
-            ppc_mfcr(R4);
-            ppc_emit_rlwinm(R4, R4, 1, 31, 31);  /* x < trunc(x) */
-            uint32_t at = branch_placeholder(12, 2);
+            /* CR0[LT] is exactly x < trunc(x): only then does floor need to
+             * step down by one. */
+            uint32_t at = branch_placeholder(12, 0);
             /* subtract 1.0 */
             li32(R5, 0x3FF00000u);
             sw_at(R5, slot_disp(dst) + 0);
@@ -1275,19 +1277,38 @@ static void emit_core(IPCore *core) {
             fp_store(dst, F0, node_f32(n));
             break;
         case OP_FTOI:
-        case OP_FTOU:
+        case OP_FTOU: {
+            /* fctiwz converts as signed, so values at or above 2^31 would
+             * saturate: convert x - 2^31 and add 2^31 back. */
             fp_load_wire(core, F0, n->in0, node_f32(n));
-            fp_x(63u, F0, F0, 0, 15);            /* fctiwz */
+            int32_t off = slot_disp(dst);
+            li32(R5, 0x41E00000u); sw_at(R5, off);       /* 2^31, native order */
+            li32(R5, 0);          sw_at(R5, off + 4);
+            fp_lfd(F1, R31, off);
+            fp_fcmpu(F0, F1);
+            uint32_t at = branch_placeholder(12, 0);     /* blt x < 2^31 */
+            fp_x(63u, F2, F0, F1, 20);                   /* fsub f2, f0, f1 */
+            fp_x(63u, F2, 0, F2, 15);                    /* fctiwz f2, f2 */
+            fp_store(dst, F2, false);
+            lw_at(R3, off + 4);
+            li32(R5, 0x80000000u);
+            ppc_add(R3, R3, R5);
+            uint32_t skip = branch_placeholder(20, 0);   /* b done */
+            patch_bc(at, s_off);
+            fp_x(63u, F0, 0, F0, 15);                    /* fctiwz f0, f0 */
             fp_store(dst, F0, false);
-            lw_at(R3, slot_disp(dst) + 4);
+            lw_at(R3, off + 4);
+            patch_bc(skip, s_off);
             store_wire(core, i, R3);
             break;
+        }
         case OP_F32_TO_F64:
             fp_load_wire(core, F0, n->in0, true);
             fp_store_wire(core, i, F0, false);
             break;
         case OP_F64_TO_F32:
             fp_load_wire(core, F0, n->in0, false);
+            fp_x(63u, F0, 0, F0, 12);        /* frsp: round to single */
             fp_store_wire(core, i, F0, true);
             break;
         case OP_ATOMIC_FENCE:
