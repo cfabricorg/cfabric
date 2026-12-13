@@ -532,8 +532,7 @@ static bool try_synth_unroll_for(uint32_t body_pos, uint32_t body_end,
     }
     /* The loop head must re-read its operands from the flip-flops: the wire
      * cache describes this basic block only. */
-    flush_and_invalidate_flops();
-    emit_label(lbl_top);
+    emit_block_label(lbl_top);
 
     /* N independent lanes: all see their own value of the induction variable */
     for (int k = 0; k < nlanes; k++) {
@@ -574,9 +573,7 @@ static bool try_synth_unroll_for(uint32_t body_pos, uint32_t body_end,
                                 emit_const_int(span), WIRE_NONE, 0);
         uint16_t bw = PAR_BOUND_W();
         uint16_t c  = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, hi, bw, WIRE_NONE, 0);
-        flush_dirty_flops();
-        emit_node(OP_BRNZ, 0, 0, c, WIRE_NONE, WIRE_NONE, (int32_t)lbl_top);
-        flush_and_invalidate_flops();
+        emit_cond_branch(OP_BRNZ, c, lbl_top);
     }
     #undef PAR_BOUND_W
 
@@ -729,9 +726,7 @@ static void synth_parallel_sites(void) {
         iv0 = read_flop(iv_slot);
         bw0 = ps->bound_is_const ? emit_const_int(ps->bound_c) : read_flop(s_locals[bi].slot);
         uint16_t c0 = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, iv0, bw0, WIRE_NONE, 0);
-        flush_dirty_flops();
-        emit_node(OP_BRZ, 0, 0, c0, WIRE_NONE, WIRE_NONE, (int32_t)lbl_end);
-        flush_and_invalidate_flops();
+        emit_cond_branch(OP_BRZ, c0, lbl_end);
         emit_label(lbl_top);
 
         uint32_t prev_locals = s_local_count;
@@ -749,9 +744,7 @@ static void synth_parallel_sites(void) {
         s_local_count = prev_locals;
         s_loop_sp--;
 
-        flush_dirty_flops();
-        emit_label(lbl_step);
-        flush_and_invalidate_flops();
+        emit_block_label(lbl_step);
 
         /* i += nchunks * step */
         uint16_t ivc = read_flop(iv_slot);
@@ -764,9 +757,7 @@ static void synth_parallel_sites(void) {
         uint16_t ivc2 = read_flop(iv_slot);
         uint16_t bw2  = ps->bound_is_const ? emit_const_int(ps->bound_c) : read_flop(s_locals[bi].slot);
         uint16_t c2   = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, ivc2, bw2, WIRE_NONE, 0);
-        flush_dirty_flops();
-        emit_node(OP_BRNZ, 0, 0, c2, WIRE_NONE, WIRE_NONE, (int32_t)lbl_top);
-        flush_and_invalidate_flops();
+        emit_cond_branch(OP_BRNZ, c2, lbl_top);
         emit_label(lbl_end);
 
         /* Write this chunk's reduction partial (or zero) into ctx->partial[chunk]. */
@@ -899,9 +890,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                 emit_node(OP_FFLOP_WR, FLAG_FLOAT, 0, vs, WIRE_NONE, WIRE_NONE, vec_slot);
                 emit_node(OP_FFLOP_WR, 0, 0, cur0, WIRE_NONE, WIRE_NONE, cur_slot);
                 emit_node(OP_FFLOP_WR, 0, 0, end0, WIRE_NONE, WIRE_NONE, end_slot);
-                flush_and_invalidate_flops();
-
-                emit_label(lbl_vec);
+                emit_block_label(lbl_vec);
                 {
                     uint16_t cp = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cur_slot);
                     uint16_t vv = emit_node(OP_FFLOP_RD, FLAG_PURE | FLAG_FLOAT, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, vec_slot);
@@ -922,7 +911,6 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                     uint16_t diff = emit_node(OP_SUB, FLAG_PURE, 0, cp, base2, WIRE_NONE, 0);
                     uint16_t niv  = dst.elem_sh ? emit_node(OP_LSR_IMM, FLAG_PURE, dst.elem_sh, diff, WIRE_NONE, WIRE_NONE, 0) : diff;
                     write_flop(iv_loc->slot, niv);
-                    flush_dirty_flops();
                 }
                 flush_and_invalidate_flops();
                 emit_simd_tail_loop(body_pos, iv_loc, bound_is_const, bound_c, bound_loc, lbl_rem_check, lbl_end);
@@ -974,9 +962,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
             emit_node(OP_FFLOP_WR, 0, 0, d0, WIRE_NONE, WIRE_NONE, d_slot);
             emit_node(OP_FFLOP_WR, 0, 0, s0, WIRE_NONE, WIRE_NONE, s_slot);
             emit_node(OP_FFLOP_WR, 0, 0, e0, WIRE_NONE, WIRE_NONE, e_slot);
-            flush_and_invalidate_flops();
-
-            emit_label(lbl_vec);
+            emit_block_label(lbl_vec);
             {
                 uint16_t dp = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, d_slot);
                 uint16_t sp = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, s_slot);
@@ -1012,7 +998,6 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                 uint16_t diff = emit_node(OP_SUB, FLAG_PURE, 0, sp, sb2, WIRE_NONE, 0);
                 uint16_t niv  = dst.elem_sh ? emit_node(OP_LSR_IMM, FLAG_PURE, dst.elem_sh, diff, WIRE_NONE, WIRE_NONE, 0) : diff;
                 write_flop(iv_loc->slot, niv);
-                flush_dirty_flops();
             }
             flush_and_invalidate_flops();
             emit_simd_tail_loop(body_pos, iv_loc, bound_is_const, bound_c, bound_loc, lbl_rem_check, lbl_end);
@@ -1064,9 +1049,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
             emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, yb, siv, WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, y_slot);
             emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, xb, siv, WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, x_slot);
             emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, xb, slm, WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, e_slot);
-            flush_and_invalidate_flops();
-
-            emit_label(lbl_vec);
+            emit_block_label(lbl_vec);
             {
                 uint16_t yp  = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, y_slot);
                 uint16_t xp  = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, x_slot);
@@ -1093,7 +1076,6 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                 uint16_t xb2  = emit_simd_arr_base(&x_arr);
                 uint16_t diff = emit_node(OP_SUB, FLAG_PURE, 0, xp, xb2, WIRE_NONE, 0);
                 write_flop(iv_loc->slot, emit_node(OP_LSR_IMM, FLAG_PURE, y_arr.elem_sh, diff, WIRE_NONE, WIRE_NONE, 0));
-                flush_dirty_flops();
             }
             flush_and_invalidate_flops();
             emit_simd_tail_loop(body_pos, iv_loc, bound_is_const, bound_c, bound_loc, lbl_rem_check, lbl_end);
@@ -1167,9 +1149,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                         uint16_t bb = emit_simd_arr_base(&b_arr);
                         emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, bb, siv, WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, p1_slot);
                     }
-                    flush_and_invalidate_flops();
-
-                    emit_label(lbl_vec);
+                    emit_block_label(lbl_vec);
                     {
                         uint16_t p0  = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, p0_slot);
                         uint16_t p1  = is_dot ? emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, p1_slot) : WIRE_NONE;
@@ -1227,7 +1207,6 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                         uint16_t ab2  = emit_simd_arr_base(&a_arr);
                         uint16_t diff = emit_node(OP_SUB, FLAG_PURE, 0, p0, ab2, WIRE_NONE, 0);
                         write_flop(iv_loc->slot, emit_node(OP_LSR_IMM, FLAG_PURE, a_arr.elem_sh, diff, WIRE_NONE, WIRE_NONE, 0));
-                        flush_dirty_flops();
                     }
                     flush_and_invalidate_flops();
                     emit_simd_tail_loop(body_pos, iv_loc, bound_is_const, bound_c, bound_loc, lbl_rem_check, lbl_end);
@@ -1303,9 +1282,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                 emit_node(OP_FFLOP_WR, FLAG_FLOAT, 0, kv,  WIRE_NONE, WIRE_NONE, vk_sl);
                 emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, ab, siv, WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, p0_slot);
                 emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, ab, slm, WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, e_slot);
-                flush_and_invalidate_flops();
-
-                emit_label(lbl_vec);
+                emit_block_label(lbl_vec);
                 {
                     uint16_t p0  = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, p0_slot);
                     uint16_t ac0 = emit_node(OP_FFLOP_RD, FLAG_PURE | FLAG_FLOAT, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, va0_sl);
@@ -1359,7 +1336,6 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                     uint16_t ab2  = emit_simd_arr_base(&a_arr);
                     uint16_t diff = emit_node(OP_SUB, FLAG_PURE, 0, p0, ab2, WIRE_NONE, 0);
                     write_flop(iv_loc->slot, emit_node(OP_LSR_IMM, FLAG_PURE, a_arr.elem_sh, diff, WIRE_NONE, WIRE_NONE, 0));
-                    flush_dirty_flops();
                 }
                 flush_and_invalidate_flops();
                 emit_simd_tail_loop_stmts(body_pos, 2, iv_loc, bound_is_const, bound_c, bound_loc,
@@ -1475,8 +1451,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                     emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, xb, siv, WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, p0_slot);
                     emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, yb, siv, WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, p1_slot);
                     emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, xb, slm, WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, e_slot);
-                    flush_and_invalidate_flops();
-                    emit_label(lbl_vec);
+                    emit_block_label(lbl_vec);
                     {
                         uint16_t p0 = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, p0_slot);
                         uint16_t p1 = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, p1_slot);
@@ -1513,7 +1488,6 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                         uint16_t xb2 = emit_simd_arr_base(&x_arr);
                         uint16_t diff = emit_node(OP_SUB, FLAG_PURE, 0, p0, xb2, WIRE_NONE, 0);
                         write_flop(iv_loc->slot, emit_node(OP_LSR_IMM, FLAG_PURE, x_arr.elem_sh, diff, WIRE_NONE, WIRE_NONE, 0));
-                        flush_dirty_flops();
                     }
                     flush_and_invalidate_flops();
                     emit_simd_tail_loop(body_pos, iv_loc, bound_is_const, bound_c, bound_loc, lbl_rem_check, lbl_end);
@@ -1627,8 +1601,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
             emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, xb, siv, WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, x_slot);
             emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, yb, siv, WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, y_slot);
             emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, xb, slm, WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, e_slot);
-            flush_and_invalidate_flops();
-            emit_label(lbl_vec);
+            emit_block_label(lbl_vec);
             {
                 uint16_t dp  = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, d_slot);
                 uint16_t xp  = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, x_slot);
@@ -1670,7 +1643,6 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                 uint16_t xb2  = emit_simd_arr_base(&x_arr);
                 uint16_t diff = emit_node(OP_SUB, FLAG_PURE, 0, xp, xb2, WIRE_NONE, 0);
                 write_flop(iv_loc->slot, emit_node(OP_LSR_IMM, FLAG_PURE, d_arr.elem_sh, diff, WIRE_NONE, WIRE_NONE, 0));
-                flush_dirty_flops();
             }
             flush_and_invalidate_flops();
             emit_simd_tail_loop(body_pos, iv_loc, bound_is_const, bound_c, bound_loc, lbl_rem_check, lbl_end);
@@ -1840,9 +1812,7 @@ static bool try_synth_simd_minmax_for(uint32_t in_s, uint32_t in_e, uint32_t bod
     emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, db, siv, WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, d_slot);
     emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, sb, siv, WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, s_slot);
     emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, sb, slm, WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, e_slot);
-    flush_and_invalidate_flops();
-
-    emit_label(lbl_vec);
+    emit_block_label(lbl_vec);
     uint16_t dp  = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, d_slot);
     uint16_t sp  = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, s_slot);
     uint16_t ep  = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, e_slot);
@@ -1874,7 +1844,6 @@ static bool try_synth_simd_minmax_for(uint32_t in_s, uint32_t in_e, uint32_t bod
                  ? emit_node(OP_LSR_IMM, FLAG_PURE, 0, df, WIRE_NONE, WIRE_NONE, dst_arr.elem_sh)
                  : df;
     write_flop(iv_loc->slot, fiv);
-    flush_dirty_flops();
     flush_and_invalidate_flops();
     emit_simd_tail_loop(body_pos, iv_loc, bound_is_const, bound_c, bound_loc, lbl_rem_check, lbl_end);
     return true;
@@ -2010,9 +1979,7 @@ static bool try_synth_simd_shift_max_for(uint32_t in_s, uint32_t in_e, uint32_t 
               WIRE_NONE, WIRE_NONE, e_slot);
     emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, cb, siv, WIRE_NONE, 0),
               WIRE_NONE, WIRE_NONE, c_slot);
-    flush_and_invalidate_flops();
-
-    emit_label(lbl_vec);
+    emit_block_label(lbl_vec);
     uint16_t dp = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, d_slot);
     uint16_t sp = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, s_slot);
     uint16_t ep = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, e_slot);

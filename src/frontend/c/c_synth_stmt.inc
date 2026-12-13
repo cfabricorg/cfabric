@@ -27,9 +27,7 @@ static void synth_branch_atom(bool jump_if_true, uint32_t target_lbl) {
     }
     ExprVal v = synth_prec_tail(synth_unary(NULL), 3);
     uint16_t bw = to_bool_wire(v);
-    flush_dirty_flops();
-    emit_node(jump_if_true ? OP_BRNZ : OP_BRZ, 0, 0, bw, WIRE_NONE, WIRE_NONE, (int32_t)target_lbl);
-    flush_and_invalidate_flops();
+    emit_cond_branch(jump_if_true ? OP_BRNZ : OP_BRZ, bw, target_lbl);
 }
 
 static void synth_branch_false_and(uint32_t false_lbl) {
@@ -421,9 +419,8 @@ static void synth_stmt_value(ExprVal *value) {
         cf_token_pos++;
         if (peek_kind() == TOK_SEMI) {
             cf_token_pos++;
-            flush_dirty_flops();
-            emit_node(OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
             flush_and_invalidate_flops();
+            emit_node(OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
             return;
         }
         /* Check for direct self-tail-call: return <cur_core_name>(args); */
@@ -447,10 +444,9 @@ static void synth_stmt_value(ExprVal *value) {
         ExprVal rv = synth_expr();
         expect_tok(TOK_SEMI, "';' after return");
         uint16_t rw = convert_value(rv.wire, rv.type, s_cur_core->ret_type);
-        flush_dirty_flops();
+        flush_and_invalidate_flops();
         emit_node(OP_RET, type_wire_flags(s_cur_core->ret_type), ty_is_quad(s_cur_core->ret_type) ? ARG_QUAD : 0,
                   rw, WIRE_NONE, WIRE_NONE, ty_is_wide_int(s_cur_core->ret_type) ? 8 : 0);
-        flush_and_invalidate_flops();
         return;
     }
 
@@ -470,8 +466,7 @@ static void synth_stmt_value(ExprVal *value) {
                 emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)lbl_end);
                 emit_label(lbl_else);
                 synth_stmt();
-                flush_and_invalidate_flops();
-                emit_label(lbl_end);
+                emit_block_label(lbl_end);
             } else {
                 emit_label(lbl_else);
             }
@@ -543,9 +538,7 @@ static void synth_stmt_value(ExprVal *value) {
         /* Standard branching if/else */
         uint32_t lbl_else = alloc_label();
         uint32_t lbl_end  = alloc_label();
-        flush_dirty_flops();
-        emit_node(OP_BRZ, 0, 0, cw, WIRE_NONE, WIRE_NONE, (int32_t)lbl_else);
-        flush_and_invalidate_flops();
+        emit_cond_branch(OP_BRZ, cw, lbl_else);
 
         synth_stmt();
         flush_and_invalidate_flops();
@@ -555,8 +548,7 @@ static void synth_stmt_value(ExprVal *value) {
             emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)lbl_end);
             emit_label(lbl_else);
             synth_stmt();
-            flush_and_invalidate_flops();
-            emit_label(lbl_end);
+            emit_block_label(lbl_end);
         } else {
             emit_label(lbl_else);
         }
@@ -581,9 +573,7 @@ static void synth_stmt_value(ExprVal *value) {
             ExprVal cond = synth_expr();
             expect_tok(TOK_RPAREN, "')'");
             uint16_t cw = to_bool_wire(cond);
-            flush_dirty_flops();
-            emit_node(OP_BRZ, 0, 0, cw, WIRE_NONE, WIRE_NONE, (int32_t)lbl_end);
-            flush_and_invalidate_flops();
+            emit_cond_branch(OP_BRZ, cw, lbl_end);
         }
 
         emit_label(lbl_top);
@@ -595,9 +585,7 @@ static void synth_stmt_value(ExprVal *value) {
         s_loop_sp--;
 
         /* Bottom loop test: single conditional back-edge branch! */
-        flush_dirty_flops();
-        emit_label(lbl_cont);
-        flush_and_invalidate_flops();
+        emit_block_label(lbl_cont);
         uint32_t after_body = cf_token_pos;
         cf_token_pos = cond_pos;
         if (sc_cond) {
@@ -607,9 +595,7 @@ static void synth_stmt_value(ExprVal *value) {
             ExprVal cond2 = synth_expr();
             cf_token_pos = after_body;
             uint16_t cw2 = to_bool_wire(cond2);
-            flush_dirty_flops();
-            emit_node(OP_BRNZ, 0, 0, cw2, WIRE_NONE, WIRE_NONE, (int32_t)lbl_top);
-            flush_and_invalidate_flops();
+            emit_cond_branch(OP_BRNZ, cw2, lbl_top);
         }
         emit_label(lbl_end);
         return;
@@ -621,8 +607,7 @@ static void synth_stmt_value(ExprVal *value) {
         uint32_t lbl_top  = alloc_label();
         uint32_t lbl_cond = alloc_label();
         uint32_t lbl_end  = alloc_label();
-        flush_and_invalidate_flops();
-        emit_label(lbl_top);
+        emit_block_label(lbl_top);
 
         s_break_lbl[s_loop_sp]      = lbl_end;
         s_cont_lbl[s_loop_sp]       = lbl_cond;
@@ -631,8 +616,7 @@ static void synth_stmt_value(ExprVal *value) {
         synth_stmt();
         s_loop_sp--;
 
-        flush_and_invalidate_flops();
-        emit_label(lbl_cond);
+        emit_block_label(lbl_cond);
         expect_tok(TOK_KW_WHILE, "'while' after do body");
         expect_tok(TOK_LPAREN, "'('");
         if (expr_has_short_circuit(cf_token_pos, TOK_RPAREN)) {
@@ -644,9 +628,7 @@ static void synth_stmt_value(ExprVal *value) {
             expect_tok(TOK_RPAREN, "')'");
             expect_tok(TOK_SEMI, "';'");
             uint16_t cw = to_bool_wire(cond);
-            flush_dirty_flops();
-            emit_node(OP_BRNZ, 0, 0, cw, WIRE_NONE, WIRE_NONE, (int32_t)lbl_top);
-            flush_and_invalidate_flops();
+            emit_cond_branch(OP_BRNZ, cw, lbl_top);
         }
         emit_label(lbl_end);
         return;
@@ -927,15 +909,11 @@ static void synth_stmt_value(ExprVal *value) {
                         synth_stmt();
                         s_loop_sp--;
                         if (has_cont) {
-                            flush_dirty_flops();
-                            emit_label(lbl_iter);
-                            flush_and_invalidate_flops();
+                            emit_block_label(lbl_iter);
                         }
                     }
                     write_flop(iv_loc->slot, emit_const_int(init_c0 + trips * step_c));
-                    flush_dirty_flops();
-                    emit_label(lbl_end);
-                    flush_and_invalidate_flops();
+                    emit_block_label(lbl_end);
 
                     cf_token_pos = body_end;
                     s_local_count = prev_locals;
@@ -1003,8 +981,7 @@ static void synth_stmt_value(ExprVal *value) {
                     uint32_t lbl_top = alloc_label();
                     uint32_t lbl_end = alloc_label();
 
-                    flush_and_invalidate_flops();
-                    emit_label(lbl_top);
+                    emit_block_label(lbl_top);
 
                     uint16_t saved_nloc = s_cur_core->num_locals;
                     uint16_t saved_nif  = s_cur_core->num_int_flops;
@@ -1031,9 +1008,7 @@ static void synth_stmt_value(ExprVal *value) {
                         synth_stmt();
                         s_loop_sp--;
                         if (has_cont) {
-                            flush_dirty_flops();
-                            emit_label(lbl_cont);
-                            flush_and_invalidate_flops();
+                            emit_block_label(lbl_cont);
                         }
                         uint16_t cur = read_flop(iv_loc->slot);
                         uint16_t sw  = emit_const_int(step_c);
@@ -1042,9 +1017,7 @@ static void synth_stmt_value(ExprVal *value) {
                         if (u == uf - 1) {
                             uint16_t bw  = emit_const_int(bound_c);
                             uint16_t cmp = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, nxt, bw, WIRE_NONE, 0);
-                            flush_dirty_flops();
-                            emit_node(OP_BRNZ, 0, 0, cmp, WIRE_NONE, WIRE_NONE, (int32_t)lbl_top);
-                            flush_and_invalidate_flops();
+                            emit_cond_branch(OP_BRNZ, cmp, lbl_top);
                         }
                     }
                     emit_label(lbl_end);
@@ -1193,9 +1166,7 @@ static void synth_stmt_value(ExprVal *value) {
                         emit_node(OP_FFLOP_WR, 0, 0, w64_w, WIRE_NONE, WIRE_NONE, w64_slot);
                         emit_node(OP_FFLOP_WR, 0, 0, cur0,  WIRE_NONE, WIRE_NONE, cur_slot);
                         emit_node(OP_FFLOP_WR, 0, 0, end0,  WIRE_NONE, WIRE_NONE, end_slot);
-                        flush_and_invalidate_flops();
-
-                        emit_label(lbl_w32);
+                        emit_block_label(lbl_w32);
                         {
                             uint16_t cp  = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cur_slot);
                             uint16_t wv  = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, w64_slot);
@@ -1217,7 +1188,6 @@ static void synth_stmt_value(ExprVal *value) {
                             uint16_t pw  = read_flop(ptr_loc->slot);
                             uint16_t niv = emit_node(OP_SUB, FLAG_PURE, 0, cp, pw, WIRE_NONE, 0);
                             write_flop(iv_loc->slot, niv);
-                            flush_dirty_flops();
                         }
                         flush_and_invalidate_flops();
 
@@ -1227,10 +1197,8 @@ static void synth_stmt_value(ExprVal *value) {
                             uint16_t iv_r = read_flop(iv_loc->slot);
                             uint16_t bw_r = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
                             uint16_t cr   = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, iv_r, bw_r, WIRE_NONE, 0);
-                            flush_dirty_flops();
-                            emit_node(OP_BRZ, 0, 0, cr, WIRE_NONE, WIRE_NONE, (int32_t)lbl_end);
+                            emit_cond_branch(OP_BRZ, cr, lbl_end);
                         }
-                        flush_and_invalidate_flops();
                         emit_label(lbl_rem);
                         cf_token_pos = body_pos;
                         synth_stmt();
@@ -1241,9 +1209,7 @@ static void synth_stmt_value(ExprVal *value) {
                             write_flop(iv_loc->slot, nxt);
                             uint16_t bw_r = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
                             uint16_t cr2  = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, nxt, bw_r, WIRE_NONE, 0);
-                            flush_dirty_flops();
-                            emit_node(OP_BRNZ, 0, 0, cr2, WIRE_NONE, WIRE_NONE, (int32_t)lbl_rem);
-                            flush_and_invalidate_flops();
+                            emit_cond_branch(OP_BRNZ, cr2, lbl_rem);
                         }
                         emit_label(lbl_end);
 
@@ -1289,9 +1255,7 @@ static void synth_stmt_value(ExprVal *value) {
                         emit_node(OP_FFLOP_WR, 0, 0, s2w,  WIRE_NONE, WIRE_NONE, s2_slot);
                         emit_node(OP_FFLOP_WR, 0, 0, s3w,  WIRE_NONE, WIRE_NONE, s3_slot);
                         emit_node(OP_FFLOP_WR, 0, 0, s4w,  WIRE_NONE, WIRE_NONE, s4_slot);
-                        flush_and_invalidate_flops();
-
-                        emit_label(lbl_u4);
+                        emit_block_label(lbl_u4);
                         {
                             uint16_t cp = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cur_slot);
                             uint16_t s1 = read_flop(step_loc->slot);
@@ -1318,7 +1282,6 @@ static void synth_stmt_value(ExprVal *value) {
                             uint16_t pw  = read_flop(ptr_loc->slot);
                             uint16_t niv = emit_node(OP_SUB, FLAG_PURE, 0, cp, pw, WIRE_NONE, 0);
                             write_flop(iv_loc->slot, niv);
-                            flush_dirty_flops();
                         }
                         flush_and_invalidate_flops();
 
@@ -1328,10 +1291,8 @@ static void synth_stmt_value(ExprVal *value) {
                             uint16_t iv_r = read_flop(iv_loc->slot);
                             uint16_t bw_r = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
                             uint16_t cr   = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, iv_r, bw_r, WIRE_NONE, 0);
-                            flush_dirty_flops();
-                            emit_node(OP_BRZ, 0, 0, cr, WIRE_NONE, WIRE_NONE, (int32_t)lbl_end);
+                            emit_cond_branch(OP_BRZ, cr, lbl_end);
                         }
-                        flush_and_invalidate_flops();
                         emit_label(lbl_rem);
                         cf_token_pos = body_pos;
                         synth_stmt();
@@ -1342,9 +1303,7 @@ static void synth_stmt_value(ExprVal *value) {
                             write_flop(iv_loc->slot, nxt);
                             uint16_t bw_r = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
                             uint16_t cr2  = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, nxt, bw_r, WIRE_NONE, 0);
-                            flush_dirty_flops();
-                            emit_node(OP_BRNZ, 0, 0, cr2, WIRE_NONE, WIRE_NONE, (int32_t)lbl_rem);
-                            flush_and_invalidate_flops();
+                            emit_cond_branch(OP_BRNZ, cr2, lbl_rem);
                         }
                         emit_label(lbl_end);
 
@@ -1409,9 +1368,7 @@ static void synth_stmt_value(ExprVal *value) {
                         emit_node(OP_FFLOP_WR, 0, 0, end0,  WIRE_NONE, WIRE_NONE, end_slot);
                         emit_node(OP_FFLOP_WR, 0, 0, m00ff, WIRE_NONE, WIRE_NONE, mask_slot);
                         emit_node(OP_FFLOP_WR, 0, 0, m0001, WIRE_NONE, WIRE_NONE, mul1_slot);
-                        flush_and_invalidate_flops();
-
-                        emit_label(lbl_s32);
+                        emit_block_label(lbl_s32);
                         {
                             uint16_t cp   = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cur_slot);
                             uint16_t msk  = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, mask_slot);
@@ -1437,16 +1394,13 @@ static void synth_stmt_value(ExprVal *value) {
                             uint16_t ep   = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, end_slot);
                             emit_node(OP_FFLOP_WR, 0, 0, np, WIRE_NONE, WIRE_NONE, cur_slot);
                             uint16_t cmp  = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, np, ep, WIRE_NONE, 0);
-                            flush_dirty_flops();
-                            emit_node(OP_BRNZ, 0, 0, cmp, WIRE_NONE, WIRE_NONE, (int32_t)lbl_s32);
+                            emit_cond_branch(OP_BRNZ, cmp, lbl_s32);
                         }
-                        flush_and_invalidate_flops();
                         {
                             uint16_t cp  = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cur_slot);
                             uint16_t pw  = read_flop(ptr_loc->slot);
                             uint16_t niv = emit_node(OP_SUB, FLAG_PURE, 0, cp, pw, WIRE_NONE, 0);
                             write_flop(iv_loc->slot, niv);
-                            flush_dirty_flops();
                         }
                         flush_and_invalidate_flops();
 
@@ -1456,10 +1410,8 @@ static void synth_stmt_value(ExprVal *value) {
                             uint16_t iv_r = read_flop(iv_loc->slot);
                             uint16_t bw_r = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
                             uint16_t cr   = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, iv_r, bw_r, WIRE_NONE, 0);
-                            flush_dirty_flops();
-                            emit_node(OP_BRZ, 0, 0, cr, WIRE_NONE, WIRE_NONE, (int32_t)lbl_end);
+                            emit_cond_branch(OP_BRZ, cr, lbl_end);
                         }
-                        flush_and_invalidate_flops();
                         emit_label(lbl_rem);
                         cf_token_pos = body_pos;
                         synth_stmt();
@@ -1470,9 +1422,7 @@ static void synth_stmt_value(ExprVal *value) {
                             write_flop(iv_loc->slot, nxt);
                             uint16_t bw_r = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
                             uint16_t cr2  = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, nxt, bw_r, WIRE_NONE, 0);
-                            flush_dirty_flops();
-                            emit_node(OP_BRNZ, 0, 0, cr2, WIRE_NONE, WIRE_NONE, (int32_t)lbl_rem);
-                            flush_and_invalidate_flops();
+                            emit_cond_branch(OP_BRNZ, cr2, lbl_rem);
                         }
                         emit_label(lbl_end);
 
@@ -1514,10 +1464,8 @@ static void synth_stmt_value(ExprVal *value) {
                 {
                     uint16_t iv0 = read_flop(iv_loc->slot);
                     uint16_t c0  = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, iv0, lim4_w, WIRE_NONE, 0);
-                    flush_dirty_flops();
-                    emit_node(OP_BRZ, 0, 0, c0, WIRE_NONE, WIRE_NONE, (int32_t)lbl_rem_check);
+                    emit_cond_branch(OP_BRZ, c0, lbl_rem_check);
                 }
-                flush_and_invalidate_flops();
                 emit_label(lbl_u4);
 
                 if (step_is_const) {
@@ -1549,9 +1497,7 @@ static void synth_stmt_value(ExprVal *value) {
                     uint16_t iv_u = read_flop(iv_loc->slot);
                     uint16_t l4   = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, lim4_slot);
                     uint16_t cu   = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, iv_u, l4, WIRE_NONE, 0);
-                    flush_dirty_flops();
-                    emit_node(OP_BRNZ, 0, 0, cu, WIRE_NONE, WIRE_NONE, (int32_t)lbl_u4);
-                    flush_and_invalidate_flops();
+                    emit_cond_branch(OP_BRNZ, cu, lbl_u4);
                 }
 
                 /* 1x Remainder loop: while (iv < bound) */
@@ -1560,10 +1506,8 @@ static void synth_stmt_value(ExprVal *value) {
                     uint16_t iv_r = read_flop(iv_loc->slot);
                     uint16_t bw_r = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
                     uint16_t cr   = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, iv_r, bw_r, WIRE_NONE, 0);
-                    flush_dirty_flops();
-                    emit_node(OP_BRZ, 0, 0, cr, WIRE_NONE, WIRE_NONE, (int32_t)lbl_end);
+                    emit_cond_branch(OP_BRZ, cr, lbl_end);
                 }
-                flush_and_invalidate_flops();
                 emit_label(lbl_rem);
                 cf_token_pos = body_pos;
                 synth_stmt();
@@ -1574,9 +1518,7 @@ static void synth_stmt_value(ExprVal *value) {
                     write_flop(iv_loc->slot, nxt);
                     uint16_t bw_r = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
                     uint16_t cr2  = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, nxt, bw_r, WIRE_NONE, 0);
-                    flush_dirty_flops();
-                    emit_node(OP_BRNZ, 0, 0, cr2, WIRE_NONE, WIRE_NONE, (int32_t)lbl_rem);
-                    flush_and_invalidate_flops();
+                    emit_cond_branch(OP_BRNZ, cr2, lbl_rem);
                 }
                 emit_label(lbl_end);
 
@@ -1642,8 +1584,7 @@ static void synth_stmt_value(ExprVal *value) {
             }
         }
         expect_tok(TOK_SEMI, "';' in for cond");
-        flush_and_invalidate_flops();
-        emit_label(lbl_top);
+        emit_block_label(lbl_top);
 
         /* Record step tokens, skip to ')' so body synthesizes before step */
         step_pos = cf_token_pos;
@@ -1668,9 +1609,7 @@ static void synth_stmt_value(ExprVal *value) {
         synth_stmt();
         s_loop_sp--;
 
-        flush_dirty_flops();
-        emit_label(lbl_step);
-        flush_and_invalidate_flops();
+        emit_block_label(lbl_step);
         uint32_t after_body = cf_token_pos;
         if (has_step) {
             cf_token_pos = step_pos;
@@ -1683,9 +1622,7 @@ static void synth_stmt_value(ExprVal *value) {
             } else {
                 ExprVal cond2 = synth_expr();
                 uint16_t cw2 = to_bool_wire(cond2);
-                flush_dirty_flops();
-                emit_node(OP_BRNZ, 0, 0, cw2, WIRE_NONE, WIRE_NONE, (int32_t)lbl_top);
-                flush_and_invalidate_flops();
+                emit_cond_branch(OP_BRNZ, cw2, lbl_top);
             }
         } else {
             flush_and_invalidate_flops();
@@ -1821,9 +1758,8 @@ static void synth_stmt_value(ExprVal *value) {
                                 g_cf.switch_labels[off + (uint32_t)(v2 - lo_v)] = s_switch_sorted[ci].label;
                             }
                         }
-                        flush_dirty_flops();
-                        emit_node(OP_SWITCH_TBL, 0, 0, value, WIRE_NONE, WIRE_NONE, (int32_t)tid);
                         flush_and_invalidate_flops();
+                        emit_node(OP_SWITCH_TBL, 0, 0, value, WIRE_NONE, WIRE_NONE, (int32_t)tid);
                         s_cur_core->no_inline = 1;
                         emitted_tbl = true;
                     }
@@ -1908,8 +1844,7 @@ static void synth_stmt_value(ExprVal *value) {
         s_loop_sp--;
         s_switch_body = outer;
         s_switch_label_count = first;
-        flush_and_invalidate_flops();
-        emit_label(end_label);
+        emit_block_label(end_label);
         return;
     }
 

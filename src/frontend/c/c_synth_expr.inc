@@ -2984,13 +2984,7 @@ static ExprVal synth_prec_tail(ExprVal lhs, int min_prec) {
             cf_flop_count(s_cur_core, 0);
 
             uint16_t lc = to_bool_wire(lhs);
-            flush_dirty_flops();
-            if (op == TOK_LAND) {
-                emit_node(OP_BRZ, 0, 0, lc, WIRE_NONE, WIRE_NONE, (int32_t)lbl_short);
-            } else {
-                emit_node(OP_BRNZ, 0, 0, lc, WIRE_NONE, WIRE_NONE, (int32_t)lbl_short);
-            }
-            flush_and_invalidate_flops();
+            emit_cond_branch(op == TOK_LAND ? OP_BRZ : OP_BRNZ, lc, lbl_short);
             ExprVal rhs = synth_prec_tail(synth_unary(NULL), prec + 1);
             uint16_t rb = coerce_wire(rhs.wire, rhs.type, make_type(TY_BOOL));
             emit_node(OP_FFLOP_WR, 0, 0, rb, WIRE_NONE, WIRE_NONE, tmp_slot);
@@ -3000,9 +2994,7 @@ static ExprVal synth_prec_tail(ExprVal lhs, int min_prec) {
             emit_label(lbl_short);
             uint16_t sc = emit_const_int(op == TOK_LAND ? 0 : 1);
             emit_node(OP_FFLOP_WR, 0, 0, sc, WIRE_NONE, WIRE_NONE, tmp_slot);
-            flush_and_invalidate_flops();
-
-            emit_label(lbl_end);
+            emit_block_label(lbl_end);
             lhs.wire = emit_node(OP_FFLOP_RD, FLAG_PURE | FLAG_BOOL, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, tmp_slot);
             lhs.type = make_type(TY_I32);
             continue;
@@ -3139,9 +3131,7 @@ static ExprVal synth_cond_tail(ExprVal first) {
     uint32_t lbl_else = alloc_label();
     uint32_t lbl_end  = alloc_label();
     uint16_t cw = to_bool_wire(c);
-    flush_dirty_flops();
-    emit_node(OP_BRZ, 0, 0, cw, WIRE_NONE, WIRE_NONE, (int32_t)lbl_else);
-    flush_and_invalidate_flops();
+    emit_cond_branch(OP_BRZ, cw, lbl_else);
 
     ExprVal tv = synth_expr();
     expect_tok(TOK_COLON, "':' in ternary");
@@ -3162,9 +3152,7 @@ static ExprVal synth_cond_tail(ExprVal first) {
     ExprVal fv = synth_cond_tail(synth_unary(NULL));
     uint16_t fw = coerce_wire(fv.wire, fv.type, tv.type);
     emit_node(OP_FFLOP_WR, type_wire_flags(tv.type), 0, fw, WIRE_NONE, WIRE_NONE, tmp_slot);
-    flush_and_invalidate_flops();
-
-    emit_label(lbl_end);
+    emit_block_label(lbl_end);
     ExprVal r = { emit_node(OP_FFLOP_RD, FLAG_PURE | type_wire_flags(tv.type), 0,
                             WIRE_NONE, WIRE_NONE, WIRE_NONE, tmp_slot), merge_volatile_pointee(tv.type, fv.type) };
     return r;

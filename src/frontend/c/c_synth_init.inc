@@ -968,10 +968,8 @@ static void emit_simd_tail_loop_stmts(uint32_t body_pos, int stmts, LocalVar *iv
         uint16_t iv_r = read_flop(iv_loc->slot);
         uint16_t bw_r = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
         uint16_t cr   = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, iv_r, bw_r, WIRE_NONE, 0);
-        flush_dirty_flops();
-        emit_node(OP_BRZ, 0, 0, cr, WIRE_NONE, WIRE_NONE, (int32_t)lbl_end);
+        emit_cond_branch(OP_BRZ, cr, lbl_end);
     }
-    flush_and_invalidate_flops();
     emit_label(lbl_rem);
     cf_token_pos = body_pos;
     for (int st = 0; st < stmts; st++) synth_stmt();
@@ -982,9 +980,7 @@ static void emit_simd_tail_loop_stmts(uint32_t body_pos, int stmts, LocalVar *iv
         write_flop(iv_loc->slot, nxt);
         uint16_t bw_r = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
         uint16_t cr2  = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, nxt, bw_r, WIRE_NONE, 0);
-        flush_dirty_flops();
-        emit_node(OP_BRNZ, 0, 0, cr2, WIRE_NONE, WIRE_NONE, (int32_t)lbl_rem);
-        flush_and_invalidate_flops();
+        emit_cond_branch(OP_BRNZ, cr2, lbl_rem);
     }
     emit_label(lbl_end);
 }
@@ -1114,10 +1110,7 @@ static bool try_synth_simd_blit(uint32_t in_s, uint32_t in_e, uint32_t body_pos,
 
     uint16_t iv0 = read_flop(iv_loc->slot);
     uint16_t c0 = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, iv0, lim, WIRE_NONE, 0);
-    flush_dirty_flops();
-    emit_node(OP_BRZ, 0, 0, c0, WIRE_NONE, WIRE_NONE, (int32_t)lbl_rem_check);
-
-    flush_and_invalidate_flops();
+    emit_cond_branch(OP_BRZ, c0, lbl_rem_check);
     emit_label(lbl_vec);
     {
         uint16_t sp = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)src.id);

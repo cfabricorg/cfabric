@@ -580,6 +580,18 @@ static void flush_and_invalidate_flops(void) {
     }
 }
 
+/* Flush once before control can leave the block. The branch and label
+ * nodes themselves never read or dirty the variable cache. */
+static void emit_cond_branch(uint8_t op, uint16_t cond, uint32_t label) {
+    flush_and_invalidate_flops();
+    emit_node(op, 0, 0, cond, WIRE_NONE, WIRE_NONE, (int32_t)label);
+}
+
+static void emit_block_label(uint32_t label) {
+    flush_and_invalidate_flops();
+    emit_label(label);
+}
+
 static uint16_t read_flop(uint16_t slot) {
     if (s_var_wire[slot] != WIRE_NONE) {
         return s_var_wire[slot];
@@ -752,9 +764,7 @@ static void emit_trap(const char *what) {
  * caller may keep using values defined before the split after the join label. */
 static void emit_trap_guard(uint16_t ovf, const char *what) {
     uint32_t lbl_ok = alloc_label();
-    flush_dirty_flops();
-    emit_node(OP_BRZ, 0, 0, ovf, WIRE_NONE, WIRE_NONE, (int32_t)lbl_ok);
-    flush_and_invalidate_flops();
+    emit_cond_branch(OP_BRZ, ovf, lbl_ok);
     emit_trap(what);
     emit_label(lbl_ok);
 }
