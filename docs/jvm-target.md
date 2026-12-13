@@ -251,9 +251,12 @@ Plan, in measured increments:
       label after the prologue, so tail-recursive C loops instead of consuming
       the JVM stack. (Mutual tail calls are still ordinary calls.)
       Unlocks 05.
-- [ ] **M5.4 — indirect calls.** `CORE_ADDR`/`CALL_IND` as a dispatch table
-      over core ids (a `tableswitch` on a function index), so function
-      pointers and `qsort` callbacks work.
+- [x] **M5.4 — indirect calls.** `CORE_ADDR` is the core id as a long, so a
+      function pointer is an ordinary value (stored, passed, returned,
+      compared, put in a table). `CALL_IND` stages the callee and arguments in
+      scratch slots and `tableswitch`es over the core ids, invoking the
+      matching core with its own arity. `qsort` itself is still missing: a
+      generic callback dispatcher plus a sort in bytecode is a separate piece.
 - [ ] **M5.5 — varargs, atomics, SIMD.** Variadic *definitions* (`va_start`),
       `AtomicInteger`-style atomics, and the `V*` ops as scalar loops. `alloca`
       is rejected by the frontend for this target before lowering.
@@ -277,7 +280,7 @@ them by category:
 | :--- | ---: |
 | `snprintf` | 10 |
 | `strtoull` / `strtod` / `memchr` | 24 |
-| function pointers (`CORE_ADDR`) | 13 |
+| `qsort` (function pointers themselves work) | 13 |
 | computed goto | 36 |
 | `alloca` (frontend rejects it for JVM) | 44 |
 | variadic definitions | 43, 45 |
@@ -700,8 +703,9 @@ python3 bench/jvm/run.py --quick --modes all
   part of the split state is the next step.
 - Only *self* tail calls become loops; mutual tail recursion still consumes the
   JVM stack.
-- No function pointers (`CORE_ADDR`/`CALL_IND`), computed goto, variadic
-  definitions, atomics or SIMD.
+- No `qsort` (function pointers work, but the library would need a generic
+  JVM-side callback dispatcher and a sort in bytecode), computed goto,
+  variadic definitions, atomics or SIMD.
 - Recursion depth is bounded by the JVM thread stack (`-Xss`), not by the C
   stack; non-tail deep recursion surfaces as `StackOverflowError`.
 - Division by zero throws `ArithmeticException` where C has undefined

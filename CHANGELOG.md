@@ -145,6 +145,17 @@ All notable changes to CFabric are recorded here. The format follows
   returning `float`/`double` pushed the ABI result as `F64` instead of raw bits;
   and `(unsigned long long)->double` used a rounding-incorrect identity.
   See [`docs/jvm-target.md`](docs/jvm-target.md#m5-delta-libc-frames-tail-calls).
+
+- **JVM target: function pointers.** `CORE_ADDR` is the core id as a long
+  (stored, passed, returned, compared, put in a table) and `CALL_IND` stages
+  the callee and arguments in scratch slots and `tableswitch`es over the core
+  ids, invoking the matching core with its own arity. A new
+  `tests/jvm/fnptr.c` covers calls through a variable, a static callback
+  table, a callback argument, a ternary-selected pointer and a void callback.
+  Two latent bugs surfaced: `CALL_IND` was missing from the value-op set (so
+  its result had no temp), and an argument temp was retired at the `ARG` node
+  instead of the call that reads it, so a call result passed to `printf` could
+  be clobbered by the next argument's evaluation. `qsort` remains unsupported.
 - **JVM target code shaping**: single-use expression trees in the same basic
   block are fused into their user instead of being stored to a local and
   reloaded, only materialized values get a local, and those slots are recycled
