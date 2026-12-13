@@ -1,0 +1,214 @@
+/* Each compilation unit has its own import scope. Keep source bytes alive
+ * through lowering because the tokens are borrowed slices. Package names
+ * consist solely of identifier components joined with a slash. */
+enum { J_IMPORTS = 512, J_PACKAGES = 256, J_PATH = 4096 };
+typedef struct {
+    int package, first, last, imports, end_imports, requested;
+    const char *source;
+    CfStr type_name;
+} JUnit;
+typedef struct { int package, name; } JImport;
+static JUnit units[J_CLASSES];
+static struct { int package; CfStr name; } defined[J_CLASSES];
+static JImport imports[J_IMPORTS];
+static char packages[J_PACKAGES][512], source_bytes[SRC_BUF_INITIAL_SIZE];
+static struct {
+    int count, nimports, npackages, ndefined;
+    size_t used;
+    char root[J_PATH], dir[J_PATH];
+} files;
+
+static int package_of(int token) {
+    return units[tokens[token].unit].package;
+}
+
+static int class_id(int token) {
+    JUnit *u = &units[tokens[token].unit];
+    int explicit = tokens[token].package, best = 0;
+    for (int p = u->imports; !explicit && p < u->end_imports; p++)
+        if (imports[p].name && same(imports[p].name, token)) explicit = imports[p].package;
+    for (int c = 1; c <= j.nclass; c++) {
+        int n = classes[c].name;
+        if (!same(n, token)) continue;
+        int pkg = package_of(n);
+        if (explicit) {
+            if (pkg == explicit) return c;
+            continue;
+        }
+        if (pkg == u->package) return c;
+        for (int p = u->imports; p < u->end_imports; p++) {
+            if (imports[p].name || imports[p].package != pkg) continue;
+            if (best && best != c) JERR(token, "ambiguous Java import '%.*s'", NAME(token));
+            best = c;
+        }
+    }
+    return best;
+}
+
+/* [start,end) is a dotted path without the trailing dot. */
+static int package_path(int start, int end) {
+    char text[sizeof(*packages)];
+    int len = 0;
+    for (int p = start; p < end; p += 2) {
+        if (!identifier(p) || (p > start && !at(p - 1, "."))) JERR(p, "invalid Java package");
+        int n = snprintf(text + len, sizeof(text) - len, "%s%.*s", len ? "/" : "", NAME(p));
+        if (n < 0 || (size_t)n >= sizeof(text) - len) JERR(p, "Java package name too long");
+        len += n;
+    }
+    if (!len) JERR(start, "empty Java package name");
+    for (int i = 1; i <= files.npackages; i++) if (!strcmp(text, packages[i])) return i;
+    if (files.npackages + 1 == J_PACKAGES) JERR(start, "too many Java packages");
+    memcpy(packages[++files.npackages], text, (size_t)len + 1);
+    return files.npackages;
+}
+
+static void source_root(const char *path, int pkg) {
+    if (!path) return;
+    const char *slash = strrchr(path, '/');
+    size_t len = slash ? (size_t)(slash - path + 1) : 0;
+    if (len >= sizeof(files.dir)) cf_die(0, "Java source path too long");
+    memcpy(files.dir, path, len);
+    size_t plen = strlen(packages[pkg]);
+    if (plen && len > plen && (len == plen + 1 || path[len - plen - 2] == '/') &&
+        !memcmp(path + len - plen - 1, packages[pkg], plen)) len -= plen + 1;
+    memcpy(files.root, path, len);
+}
+
+static bool source_known(int pkg, int token) {
+    for (int i = 0; i < files.ndefined; i++)
+        if (defined[i].package == pkg && cf_str_eq(defined[i].name, tokens[token].text)) return true;
+    for (int i = 1; i < files.count; i++)
+        if (units[i].package == pkg && cf_str_eq(units[i].type_name, tokens[token].text)) return true;
+    return false;
+}
+
+static bool load_type(int pkg, int token, bool inline_code) {
+    if (source_known(pkg, token)) return true;
+    char path[J_PATH];
+    for (int i = inline_code ? 0 : -2; i < (int)g_cf.inc_dir_count; i++) {
+        if (i == -2 && pkg != units[0].package) continue;
+        const char *root = i == -2 ? files.dir : i == -1 ? files.root : g_cf.inc_dirs[i];
+        const char *prefix = i == -2 ? "" : packages[pkg];
+        int n = snprintf(path, sizeof(path), "%s%s%s%s%.*s.java", root, i >= 0 ? "/" : "",
+                         prefix, *prefix ? "/" : "", NAME(token));
+        if (n < 0 || (size_t)n >= sizeof(path)) JERR(token, "Java source path too long");
+        FILE *fp = fopen(path, "rb");
+        if (!fp) continue;
+        char *data = source_bytes + files.used;
+        size_t room = sizeof(source_bytes) - files.used;
+        size_t size = fread(data, 1, room, fp);
+        bool failed = ferror(fp);
+        fclose(fp);
+        if (failed || size == room) JERR(token, "cannot read Java source or source limit exceeded: %s", path);
+        if (files.count == J_CLASSES) JERR(token, "too many Java files");
+        data[size] = 0;
+        files.used += size + 1;
+        units[files.count++] = (JUnit){.package = pkg, .source = data, .requested = token, .type_name = tokens[token].text};
+        return true;
+    }
+    return false;
+}
+
+static void unit_header(JUnit *u, const char *path) {
+    int pkg = 0;
+    if (take("package")) {
+        int start = name();
+        while (take(".")) name();
+        pkg = package_path(start, j.pos);
+        expect(";");
+    }
+    if (u->requested && pkg != u->package)
+        JERR(u->requested, "Java package mismatch for '%.*s'", CF_STR_FMT(u->type_name));
+    u->package = pkg;
+    if (!u->requested) source_root(path, pkg);
+    u->imports = files.nimports;
+    while (take("import")) {
+        bool shared = take("static");
+        int start = name(), last = start;
+        while (take(".")) {
+            if (take("*")) { last = 0; break; }
+            last = name();
+        }
+        int end = j.pos;
+        expect(";");
+        if (end - start >= 5 && at(start, "java") && at(start + 2, "lang") &&
+            (at(start + 4, "foreign") || at(start + 4, "invoke"))) continue;
+        if (shared) JERR(start, "unsupported Java static import");
+        if (files.nimports == J_IMPORTS) JERR(start, "too many Java imports");
+        int from = package_path(start, end - 2);
+        for (int i = u->imports; last && i < files.nimports; i++)
+            if (imports[i].name && same(imports[i].name, last) && imports[i].package != from)
+                JERR(last, "conflicting Java imports for '%.*s'", NAME(last));
+        imports[files.nimports++] = (JImport){from, last};
+    }
+    u->end_imports = files.nimports;
+    u->first = j.pos;
+    u->last = j.ntokens;
+    bool declared = !u->requested;
+    for (int i = u->first; i < u->last; i++) {
+        if (at(i, "{")) i = tokens[i].match;
+        else if (at(i, "class") || at(i, "interface")) {
+            if (files.ndefined == J_CLASSES) JERR(i, "too many Java classes");
+            defined[files.ndefined].package = pkg;
+            defined[files.ndefined++].name = tokens[i + 1].text;
+            if (cf_str_eq(tokens[i + 1].text, u->type_name)) declared = true;
+        }
+    }
+    if (!declared) JERR(u->requested, "missing Java type '%.*s' in source", CF_STR_FMT(u->type_name));
+}
+
+/* Discover referenced siblings and wildcard imports without compiling every
+ * file in a directory. Collapse resolved package qualifiers to one type token. */
+static void load_sources(const char *src, const char *path) {
+    memset(&files, 0, sizeof(files));
+    units[files.count++] = (JUnit){.source = src};
+    for (int unit = 0; unit < files.count; unit++) {
+        JUnit *u = &units[unit];
+        j.pos = j.ntokens + 1;
+        tokenize(u->source, unit);
+        unit_header(u, path);
+        for (int k = u->imports; k < u->end_imports; k++) {
+            JImport imp = imports[k];
+            if (imp.name && !load_type(imp.package, imp.name, !path))
+                JERR(imp.name, "cannot find Java import '%.*s'", NAME(imp.name));
+        }
+        int dst = u->first, open = 0;
+        for (int i = u->first; i <= u->last; i++) {
+            JToken t = tokens[i];
+            if (identifier(i) && !at(i - 1, ".")) {
+                if (islower((unsigned char)*t.text.ptr)) {
+                    int last = i;
+                    while (at(last + 1, ".") && identifier(last + 2)) {
+                        last += 2;
+                        if (!isupper((unsigned char)*tokens[last].text.ptr)) continue;
+                        int pkg = package_path(i, last - 1);
+                        if (load_type(pkg, last, !path)) {
+                            i = last;
+                            t = tokens[i];
+                            t.package = pkg;
+                        }
+                        break;
+                    }
+                } else if (isupper((unsigned char)*t.text.ptr) && !at(i - 1, "class") &&
+                           !at(i - 1, "interface") && !at(i, "String") && !at(i, "System")) {
+                    bool explicit = false;
+                    for (int k = u->imports; k < u->end_imports; k++)
+                        if (imports[k].name && same(imports[k].name, i)) explicit = true;
+                    if (!explicit && !load_type(u->package, i, !path))
+                        for (int k = u->imports; k < u->end_imports; k++)
+                            if (!imports[k].name) load_type(imports[k].package, i, !path);
+                }
+            }
+            if (t.match > i) { t.match = open; open = dst; }
+            else if (t.match) {
+                t.match = open;
+                open = tokens[t.match].match;
+                tokens[t.match].match = dst;
+            }
+            tokens[dst++] = t;
+        }
+        u->last = j.ntokens = dst - 1;
+    }
+    for (int i = 1; i <= 3; i++) tokens[j.ntokens + i] = (JToken){.text = CF_STR_LIT("")};
+    j.pos = units[0].first;
+}

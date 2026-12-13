@@ -14,7 +14,7 @@ enum {
     J_ARENA = -14, J_ADDRESS = -15, J_UNKNOWN = -16
 }; /* Positive types index classes. */
 
-typedef struct { CfStr text; int line, match; } JToken;
+typedef struct { CfStr text; int line, match, unit, package; } JToken;
 typedef struct { int name, type, extra; bool fixed; } JVar;
 typedef struct {
     int name, parent, body, ctor, interfaces;
@@ -47,7 +47,7 @@ static JVar locals[MAX_LOCALS];
 static struct {
     MicroBuf *out;
     int pos, nclass, nmember, nlocal, entry, owner, method, handler;
-    int depth, temp, argv, loops;
+    int depth, temp, argv, loops, ntokens;
     JCleanup *cleanup;
     bool arrays;
     bool objects, exceptions, strings, ffm, wrapper, concat, static_init;
@@ -100,8 +100,8 @@ static int name(void) {
     return j.pos++;
 }
 
-static void tokenize(const char *p) {
-    int n = 0, line = 1, open = 0;
+static void tokenize(const char *p, int unit) {
+    int n = j.ntokens, line = 1, open = 0;
     bool plus = false, strings = false;
     while (*p) {
         if (isspace((unsigned char)*p)) { line += *p++ == '\n'; continue; }
@@ -135,7 +135,7 @@ static void tokenize(const char *p) {
             if ((c == '<' || c == '>') && p[-1] == c && *p == '=') p++;
         }
         if (++n > J_TOKENS) cf_die(line, "too many Java tokens");
-        tokens[n] = (JToken){cf_str_between(start, p), line, 0};
+        tokens[n] = (JToken){cf_str_between(start, p), line, 0, unit, 0};
         if (strchr("([{", c)) {
             tokens[n].match = open;
             open = n;
@@ -154,15 +154,12 @@ static void tokenize(const char *p) {
         if (c == '"' || (at(n - 1, "String") && c != '[')) strings = true;
     }
     if (open) JERR(open, "unclosed '%.*s' in Java source", NAME(open));
-    j.strings = plus && strings;
-    for (int i = 1; i <= 3; i++) tokens[n + i] = (JToken){cf_str(p, 0), line, 0};
-    j.pos = 1;
+    j.strings |= plus && strings;
+    for (int i = 1; i <= 3; i++) tokens[n + i] = (JToken){cf_str(p, 0), line, 0, unit, 0};
+    j.ntokens = n;
 }
 
-static int class_id(int token) {
-    for (int c = 1; c <= j.nclass; c++) if (same(classes[c].name, token)) return c;
-    return 0;
-}
+#include "micro_java_packages.inc"
 
 static int type_at(int token) {
     static const char *const types[] = {
@@ -327,7 +324,7 @@ static void index_class(int c) {
             expect(";");
             continue;
         }
-        bool entry = m->shared && at(m->name, "main");
+        bool entry = m->shared && at(m->name, "main") && !tokens[m->name].unit;
         if (entry) {
             if (j.entry) JERR(m->name, "multiple Java entry points");
             j.entry = j.nmember;
@@ -357,15 +354,9 @@ static void index_class(int c) {
     }
 }
 
-static void index_program(void) {
-    while (take("import")) {
-        take("static");
-        expect("java"); expect("."); expect("lang"); expect(".");
-        if (!take("foreign") && !take("invoke")) JERR(j.pos, "unsupported Java import");
-        while (take(".")) { if (take("*")) break; name(); }
-        expect(";");
-    }
-    while (tokens[j.pos].text.len) {
+static void index_unit(JUnit *u) {
+    j.pos = u->first;
+    while (j.pos <= u->last) {
         if (take(";")) continue;
         if (j.nclass == J_CLASSES) JERR(j.pos, "too many Java classes");
         JClass c = {0};
@@ -378,7 +369,9 @@ static void index_program(void) {
         c.iface = take("interface");
         if (!c.iface) expect("class");
         c.name = name();
-        if (class_id(c.name)) JERR(c.name, "duplicate Java class");
+        for (int k = 1; k <= j.nclass; k++)
+            if (same(classes[k].name, c.name) && package_of(classes[k].name) == package_of(c.name))
+                JERR(c.name, "duplicate Java class");
         if (!c.iface && take("extends")) c.parent = name();
         if (take(c.iface ? "extends" : "implements")) {
             c.interfaces = j.pos;
@@ -389,6 +382,10 @@ static void index_program(void) {
         j.pos = tokens[c.body].match + 1;
         classes[++j.nclass] = c;
     }
+}
+
+static void index_program(void) {
+    for (int i = 0; i < files.count; i++) index_unit(&units[i]);
     for (int c = 1; c <= j.nclass; c++) {
         JClass *cl = &classes[c];
         if (cl->parent) {
@@ -1136,10 +1133,10 @@ static void emit_method(int id) {
     OUT("}\n");
 }
 
-void micro_java_to_c(const char *src, MicroBuf *out) {
+void micro_java_to_c(const char *src, const char *path, MicroBuf *out) {
     memset(&j, 0, sizeof(j));
     j.out = out;
-    tokenize(src);
+    load_sources(src, path);
     index_program();
     emit_runtime();
     forward_declarations();

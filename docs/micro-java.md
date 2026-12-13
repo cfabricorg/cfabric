@@ -1,6 +1,6 @@
 # Java source in CFabric
 
-Run a single source file with `cfabric File.java`, pass inline source with
+Run a source file with `cfabric File.java`, pass inline source with
 `cfabric --lang=java -e '...'`, or build a native executable with
 `cfabric -o program File.java`. The experimental frontend translates a
 subset of Java to CFabric's C frontend. It runs without a JDK. The separate
@@ -14,6 +14,20 @@ A file can contain multiple top-level classes in any order. Give one class a
 another recursively, by name or through a class qualifier. Parameters and
 locals support the scalar numeric types, `boolean` and `String`. Use
 `System.out.print` or `System.out.println` for output.
+
+## Packages
+
+Run `cfabric examples/micro/packages/demo/app/Main.java` to compile
+[the entry point](../examples/micro/packages/demo/app/Main.java) with
+[its imported class](../examples/micro/packages/demo/math/Scale.java).
+
+Use the usual `package demo.app;` directory layout. CFabric infers the
+source root from the entry file and its package declaration. Add more roots
+with `-I path`. Explicit type imports, same-package siblings, wildcard imports
+and fully qualified names can load source files. Keep each external type
+in a matching `Type.java` file. Automatic discovery expects lowercase package
+names and capitalized types. Inline source can use `-I` to locate dependencies.
+JARs, class paths and general static imports are unsupported.
 
 ## Arrays
 
@@ -141,8 +155,7 @@ python3 tests/frontends/micro/test_micro_java.py
 
 ## Remaining gaps
 
-- One source file per program. Packages, general imports, class files as input,
-  nested classes, abstract classes, overloading, enums, records,
+- Class files as input, nested classes, abstract classes, overloading, enums, records,
   generics and lambdas are unsupported.
 - Collections, boxing and most library APIs are missing.
 - Access modifiers are parsed without enforcement. Type checking and

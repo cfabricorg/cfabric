@@ -150,6 +150,43 @@ def main():
                 }
             }
         """)
+        verify(EXAMPLES / "packages/demo/app/Main.java", "42\n14\n")
+        # A wildcard import, a sibling, and two classes with the same simple name.
+        for directory in ("app", "helpers", "alpha", "beta"):
+            (tmp / directory).mkdir()
+        (tmp / "app/Sibling.java").write_text(
+            "package app; class Sibling { static int triple(int n){return n*3;} }")
+        (tmp / "helpers/Offset.java").write_text(
+            "package helpers; public class Offset {public static final int N=1;}")
+        (tmp / "alpha/Same.java").write_text(
+            "package alpha; public class Same {public int value(){return 10;}}")
+        (tmp / "beta/Same.java").write_text(
+            "package beta; public class Same {public int value(){return 11;}}")
+        packaged = tmp / "app/Main.java"
+        packaged.write_text('''
+package app;
+import helpers.*;
+public class Main {
+    public static void main(String[] args) {
+        System.out.println(Sibling.triple(3) + Offset.N);
+        alpha.Same a = new alpha.Same();
+        beta.Same b = new beta.Same();
+        System.out.println(a.value() + b.value());
+    }
+}
+''')
+        verify(packaged, "10\n21\n")
+        check("10\n", CF, "-I", tmp, "--lang=java", "-e", """
+            package demo;
+            import alpha.Same;
+            class Main { public static void main(String[] args) {
+                System.out.println(new Same().value());
+            } }
+        """)
+        (tmp / "helpers/Bad.java").write_text("package wrong; public class Bad {}")
+        bad = run(CF, "-I", tmp, "--lang=java", "-e", "import helpers.Bad; class Main {}", success=False)
+        if "package mismatch" not in bad.stderr:
+            raise AssertionError(bad.stderr)
         verify(EXAMPLES / "Classes.java", "Count = 16\nDoubled = 32\nRejected: negative increment\nStill 16\n")
         verify(EXAMPLES / "Foreign.java", "abs = 42\nstrlen = 11\n")
         scalar = tmp / "Scalar.java"
@@ -227,6 +264,7 @@ class Child extends Parent {
         run(CF, "--lang=java", "--verilog", "--tb", "-o", tmp / "sum.v", "-e", numeric)
         foreign = (EXAMPLES / "Foreign.java").read_text()
         errors = [
+            ("import unknown.Missing; class Empty {}", "cannot find Java import"),
             ("interface I { int f(); } class A implements I {}", "missing implementation"),
             ("interface I { int f(); } class A implements I { void f() {} }", "incompatible"),
             ("interface I {}" + program("I a = new I();"), "instantiate"),

@@ -66,7 +66,7 @@ void micro_python_to_c(const char *src, MicroBuf *out);
 void micro_rust_to_c(const char *src, MicroBuf *out);
 void micro_go_to_c(const char *src, MicroBuf *out);
 void micro_js_to_c(const char *src, MicroBuf *out);
-void micro_java_to_c(const char *src, MicroBuf *out);
+void micro_java_to_c(const char *src, const char *path, MicroBuf *out);
 void micro_php_to_c(const char *src, MicroBuf *out);
 void micro_basic_to_c(const char *src, MicroBuf *out);
 void micro_forth_to_c(const char *src, MicroBuf *out);

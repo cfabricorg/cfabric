@@ -77,7 +77,7 @@ void ts_compile_pipeline(const char *source, const char *path);
 void typed_forth_compile_pipeline(const char *source, const char *path);
 #endif
 #if CF_LEGACY_MICRO
-void micro_compile(CfLanguage language, const char *source);
+void micro_compile(CfLanguage language, const char *source, const char *path);
 #endif
 
 #endif

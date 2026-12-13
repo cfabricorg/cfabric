@@ -185,7 +185,7 @@ void cf_frontend_compile(CfLanguage language, const char *source, const char *pa
 #endif
     default:
 #if CF_LEGACY_MICRO
-        micro_compile(language, source);
+        micro_compile(language, source, path);
 #else
         cf_die(0, "no frontend for '%s'", cf_frontend_name(language));
 #endif
