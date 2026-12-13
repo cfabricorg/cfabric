@@ -886,34 +886,34 @@ Punity's checksum is unchanged (bit-identical output to Clang), and the new
 multiple/remainder/short widths, the hflip fallback and overlapping in-place
 blits.
 
-### 8.4 Induction-variable strength reduction and constant hoisting (`CF_IV_SR`, `CF_CONST_HOIST`)
+### 8.4 Induction-variable strength reduction
 
-Two hoist kinds added to Pass 4b2 (`src/ir/opt.c`), both **off by default**:
-
-- `CF_IV_SR=1` rewrites `MUL(iv, invariant)` inside a loop with a unit-step
-  induction variable into an additive induction variable: `t = k*iv` is
-  initialised in the preheader and advanced as `t += k` right after the IV
-  write, so every in-loop use still sees the right value. This is the
-  transform Clang applies to FFT's `k*n`.
-- `CF_CONST_HOIST=1` materialises a loop-invariant `OP_CONST` once in the
-  preheader into a Flip-Flop slot and replaces its in-loop uses with slot
-  reads. It is subject to the existing per-loop register-pressure budget
-  (`licm_budget_ok`), and allocates an FP slot (`is_fp`/`is_f32`) for FP
-  constants.
+Pass 4b2 (`src/ir/opt_licm.inc`) rewrites `MUL(iv, invariant)` inside a loop with
+a unit-step induction variable into an additive induction variable: `t = k*iv`
+is initialised in the preheader and advanced as `t += k` right after the IV
+write, so every in-loop use still sees the right value (`t == k*iv` at every
+point). Uses that escape the loop are rejected, since `t` has already been
+advanced past the value the multiply last produced. This is the transform
+Clang applies to FFT's `k*n`, turning `mul w9, w20, w19` into
+`add w9, w9, w20`.
 
 FFT DFT N=256 medians over 3 runs (checksum identical to Clang):
 
 | Variant | FFT runtime | vs Clang `-O3` |
 | :--- | :---: | :---: |
-| default | 0.748 ms | `1.10×` |
-| `CF_IV_SR=1` | 0.718 ms | `1.07×` |
-| `CF_IV_SR=1 CF_CONST_HOIST=1` | **0.714 ms** | **`1.05×`** |
+| without IV strength reduction | 0.748 ms | `1.10×` |
+| with IV strength reduction | **0.718 ms** | **`1.07×`** |
 | Clang `-O3` | 0.673 ms | `1.00×` |
 
-The 19-kernel corpus geomean is `0.881×` by default, `0.891×` with
-`CF_IV_SR` and `0.886×` with both - within per-kernel run noise, which is why
-neither transform is enabled by default. Native tests pass 40/40 with both
-gates on.
+The 19-kernel corpus geomean stays at `0.883-0.884×` versus a `0.880×`
+baseline (within per-kernel run noise), and focused A/B runs on Sudoku DLX,
+3-Body and World3 show no regression. Native tests pass 49/49.
+
+Hoisting loop-invariant `OP_CONST` values into a Flip-Flop slot was measured
+alongside this and **removed**: it shaved two literal-pool loads off the FFT
+inner loop (21 -> 19 instructions) but FFT time did not move (it is dominated by
+the `sincos` call), while Merge Sort regressed 4.18 -> 4.72 ms (`1.07×` ->
+`1.17×`) from the extra live register.
 
 ### 8.5 Byte-sum SIMD widening (`OP_VPADAL`)
 

@@ -5,6 +5,7 @@
  *        arr[base + k] -> (arr + base*scale)[k]   (hoisted to outermost inv loop!)
  *   2. Pure Loop-Invariant Computation Hoisting (ALU/FP ops on invariant inputs)
  *   3. Header-BB Read-Only Loop-Invariant MEM_LD Hoisting (store/call-free loops)
+ *   4. Induction-Variable Strength Reduction: t = k * iv -> additive IV t += k
  * Strictly register-pressure-aware so hoisting never induces Flip-Flop spills!
  * ============================================================================ */
 typedef struct {
@@ -665,7 +666,6 @@ static bool pass_licm(IPCore *core) {
          *   t == k * iv holds at every point of the loop, so every use of the
          *   multiply sees the right value even if the IV write is conditional. */
         if (n->op == OP_MUL && !(n->flags & FLAG_FLOAT) &&
-            getenv("CF_IV_SR") &&
             n->in0 != WIRE_NONE && n->in1 != WIRE_NONE) {
             uint8_t a_op = 0, a_fl = 0, b_op = 0, b_fl = 0;
             int32_t a_imm = 0, b_imm = 0;
@@ -745,52 +745,6 @@ static bool pass_licm(IPCore *core) {
                         continue;
                     }
                 }
-            }
-        }
-
-        /* Kind 5: loop-invariant constant used only inside the loop, hoisted
-         * into a Flip-Flop slot so it is materialised once per loop instead of
-         * reloaded at every use.  Same register-pressure budget as the other
-         * kinds: hoisting a constant is only free if a register is free. */
-        if (n->op == OP_CONST && getenv("CF_CONST_HOIST")) {
-            bool is_fp = (n->flags & FLAG_FLOAT) != 0;
-            bool uses_in_loop = true, any_use = false;
-            for (uint32_t u = i + 1; u < end && uses_in_loop; u++) {
-                const Node *un = &g_cf.nodes[u];
-                if ((un->flags & FLAG_DEAD) ||
-                    (un->in0 != i && un->in1 != i && un->in2 != i)) continue;
-                any_use = true;
-                if (u <= loops[inner].hdr || u > loops[inner].back) uses_in_loop = false;
-            }
-            int hit = -1;
-            for (int h = 0; h < n_hoists; h++) {
-                if (hoists[h].kind == 5 && hoists[h].pre_hdr == loops[inner].hdr &&
-                    hoists[h].imm == n->imm && hoists[h].flags == n->flags) { hit = h; break; }
-            }
-            if (any_use && uses_in_loop && hit < 0 && n_hoists < 16 &&
-                core->num_locals < MAX_LOCALS && licm_budget_ok(&loops[inner], is_fp)) {
-                hit = n_hoists++;
-                LicmHoist *hs = &hoists[hit];
-                memset(hs, 0, sizeof(*hs));
-                hs->kind     = 5;
-                hs->pre_hdr  = loops[inner].hdr;
-                hs->loop_idx = inner;
-                hs->imm      = n->imm;
-                hs->flags    = n->flags;
-                uint16_t sl  = cf_add_core_slot(core, (FlopSlot){ .is_fp = is_fp ? 1 : 0,
-                                                                 .is_f32 = (n->flags & FLAG_F32) ? 1 : 0 });
-                cf_flop_count(core, is_fp ? 1 : 0);
-                hs->h_slot   = sl;
-                for (int L = 0; L < n_loops; L++) {
-                    if (loops[L].hdr >= loops[inner].hdr && loops[L].back <= loops[inner].back) {
-                        if (is_fp) loops[L].live_fp++;
-                        else       loops[L].live_int++;
-                    }
-                }
-            }
-            if (hit >= 0) {
-                s_licm_node_h[i] = (int8_t)hit;
-                continue;
             }
         }
 
@@ -921,14 +875,6 @@ static bool pass_licm(IPCore *core) {
                                             WIRE_NONE, WIRE_NONE, WIRE_NONE, hs->iv_slot);
                     uint16_t mv = inl_emit(&out_cnt, OP_MUL, FLAG_PURE, 0, kv, ivv, WIRE_NONE, 0);
                     inl_emit(&out_cnt, OP_FFLOP_WR, 0, 0, mv, WIRE_NONE, WIRE_NONE, (int32_t)hs->h_slot);
-                    continue;
-                }
-                if (hs->kind == 5) {
-                    uint16_t wr_val = inl_emit(&out_cnt, OP_CONST,
-                                               hs->flags & (FLAG_PURE | FLAG_NONNEG | FLAG_FLOAT | FLAG_F32),
-                                               0, WIRE_NONE, WIRE_NONE, WIRE_NONE, hs->imm);
-                    inl_emit(&out_cnt, OP_FFLOP_WR, hs->flags & (FLAG_FLOAT | FLAG_F32), 0,
-                             wr_val, WIRE_NONE, WIRE_NONE, (int32_t)hs->h_slot);
                     continue;
                 }
                 if (hs->kind == 2 && hs->op == OP_CONST) {

@@ -310,11 +310,35 @@ All notable changes to CFabric are recorded here. The format follows
   address-taken and cross-width cases, and `--jvm` now rejects `--link`, `-c`,
   `--exe`, `--bare-metal` and `--verilog` with a clear diagnostic.
 
+- **Induction-variable strength reduction in LICM** (`src/ir/opt_licm.inc`).
+  For a unit-step induction variable `iv` and a loop-invariant `k`, the
+  multiply `t = k * iv` becomes an additive induction variable: `t` is
+  initialized to `k * iv_entry` in the preheader and advanced by `k` right
+  after each `iv = iv + 1`, so `t == k * iv` holds at every point of the loop
+  (uses that escape the loop are rejected). On the FFT benchmark this turns
+  `mul w9, w20, w19` into `add w9, w9, w20` and cuts the median run from
+  0.74 ms to 0.71 ms (ratio vs Clang -O3 1.11x -> 1.06x); focused A/B runs on
+  Sudoku DLX, 3-Body and World3 showed no regression, and the 19-kernel
+  corpus geomean stayed at 0.883-0.884x vs 0.880x baseline (within run noise).
+
 - **MIPS32 backend** (`--arch=mips32`): a spill-all emitter for big-endian
   MIPS32r2 (O32 ABI) covering integer C, 64-bit integers, floating point,
   32-bit atomics (`ll`/`sc`) and ELF32 object output (`-c`), plus a bootable
   bare-metal image for QEMU's `malta` machine. Verified differentially under
   `qemu-system-mips` and linked with `ld.lld -m elf32btsmip`.
+
+### Experiments
+
+- **Loop-invariant constant hoisting into a Flip-Flop slot
+  (`src/ir/opt_licm.inc`, gated by `CF_CONST_HOIST`), measured and reverted.**
+  Materializing an in-loop `OP_CONST` once in the preheader and reading the
+  pinned slot inside the loop removed two literal-pool loads from the FFT
+  inner loop (21 -> 19 instructions), but FFT run time did not improve
+  (0.74 -> 0.74 ms, ratio 1.10x-1.11x unchanged, the loop is dominated by the
+  `sincos` call), while Merge Sort regressed consistently (4.18 -> 4.72 ms,
+  ratio 1.07x -> 1.17x) from the extra live register. Correctness held
+  (40/40 native tests with the gate on), but with no win and a real
+  regression the code was removed.
 
 ### Fixed
 
