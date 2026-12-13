@@ -96,9 +96,12 @@ After `push {r4, lr}` and `mov r4, sp`:
   pair) and returns in `s0`/`d0`. Variadic FP arguments are rejected.
 - **Dense `switch`:** a PC-relative jump table (`add r1, pc, r0, lsl #2;
   ldr r1, [r1, #8]; add pc, pc, r1`) whose entries are patched per core.
-- **Register allocation:** the first milestone spills every local to a frame
-  slot (the same simple model as the 68000 and PDP-11 backends). A real
-  register allocation is a later step.
+- **Register allocation:** the A32 emitter is linearly scanned into the
+  callee-saved registers `r5`-`r8`, `r10` and `r11` (`r9` is the platform
+  register and stays reserved), with `r4` as the frame pointer. The registers
+  used are pushed above `r4` in the prologue and popped in the epilogue.
+  `CF_NO_REGALLOC=1` restores spill-all. The Thumb (`--density`) emitter is
+  still spill-all and keeps its frame slots.
 
 ## Testing
 

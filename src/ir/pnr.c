@@ -160,6 +160,11 @@ static const uint8_t OR1K_INT_COMB[18] = { 14, 15, 16, 17, 18, 19, 20, 21, 22,
 static const uint8_t MIPS32_INT_PIN[8]  = { 16, 17, 18, 19, 20, 21, 22, 23 };
 static const uint8_t MIPS32_INT_COMB[8] = { 16, 17, 18, 19, 20, 21, 22, 23 };
 
+/* ARM32 (AAPCS32): r4 is the emitter's frame pointer and r5-r11 are
+ * callee-saved.  r9 is the platform register and stays reserved. */
+static const uint8_t ARM32_INT_PIN[6]  = { 5, 6, 7, 8, 10, 11 };
+static const uint8_t ARM32_INT_COMB[6] = { 5, 6, 7, 8, 10, 11 };
+
 /* IA-32 physical reg IDs: 0=eax,1=ecx,2=edx,3=ebx,4=esp,5=ebp,6=esi,7=edi.
  * ebx/esi/edi are callee-saved; eax is the only combinational wire.  ecx and
  * edx are emitter scratch and are deliberately never allocated. */
@@ -1237,6 +1242,14 @@ static void pnr_one_core(IPCore *core, int target_arch) {
         pnr_pin_int_pool(core, slot_order, slot_first, slot_last, slot_used,
                          MIPS32_INT_PIN, 8, MIPS32_INT_COMB, 8,
                          active_int_comb, &n_active_int_comb);
+    } else if (target_arch == ARCH_ARM32 && !getenv("CF_NO_REGALLOC") &&
+               !(g_cf.cli_flags & CLI_DENSITY)) {
+        /* ARM32: six callee-saved registers above the r4 frame pointer.  The
+         * Thumb (--density) emitter is still spill-all, so it keeps its frame
+         * slots until it grows the same home resolution. */
+        pnr_pin_int_pool(core, slot_order, slot_first, slot_last, slot_used,
+                         ARM32_INT_PIN, 6, ARM32_INT_COMB, 6,
+                         active_int_comb, &n_active_int_comb);
     } else if (target_arch == ARCH_Z80 || target_arch == ARCH_6502 || target_arch == ARCH_M68K ||
                target_arch == ARCH_I8086 || target_arch == ARCH_PDP11 ||
                target_arch == ARCH_ARM32 || target_arch == ARCH_RV32 ||
@@ -1538,7 +1551,8 @@ static void pnr_one_core(IPCore *core, int target_arch) {
         /* 4c. Cross-call combinational wires: allocate into unused callee-saved regs before spilling.
          * OpenRISC's whole comb pool is callee-saved, so 4d already handles these safely. */
         if (s_call_pref[end_use] > s_call_pref[i] &&
-            target_arch != ARCH_OR1K && target_arch != ARCH_MIPS32) {
+            target_arch != ARCH_OR1K && target_arch != ARCH_MIPS32 &&
+            target_arch != ARCH_ARM32) {
             bool cal_got = false;
             bool is_vec = (n->op == OP_VLOAD || n->op == OP_VADD || n->op == OP_VSUB ||
                            n->op == OP_VMUL || n->op == OP_VFMA || n->op == OP_VSPLAT ||
@@ -1847,24 +1861,24 @@ static void pnr_one_core(IPCore *core, int target_arch) {
     }
 
     core->num_spills = num_spills;
-    if (target_arch == ARCH_OR1K || target_arch == ARCH_MIPS32) {
+    if (target_arch == ARCH_OR1K || target_arch == ARCH_MIPS32 || target_arch == ARCH_ARM32) {
         /* Every register the emitter hands out must be saved in the prologue,
-         * including the combinational ones 4d assigned after the slot pass. */
-        uint8_t pool_lo = target_arch == ARCH_OR1K ? 14u : 16u;
-        uint8_t pool_hi = target_arch == ARCH_OR1K ? 32u : 24u;
+         * including the combinational ones 4d assigned after the slot pass.
+         * Registers outside the callee-saved pool are never assigned to wires
+         * on these targets, so the mask needs no range filter here; each
+         * emitter intersects it with the registers it actually pushes. */
         for (uint32_t i = start; i < end; i++) {
             const Node *n = &g_cf.nodes[i];
             if ((n->flags & FLAG_DEAD) || n->reg >= 32u) continue;
-            if (n->reg >= pool_lo && n->reg < pool_hi) core->used_callee_mask |= (1u << n->reg);
+            core->used_callee_mask |= (1u << n->reg);
         }
         for (uint16_t s = 0; s < core->num_locals; s++) {
             uint8_t r = core->slots[s].phys;
-            if (slot_used[s] && r >= pool_lo && r < pool_hi) core->used_callee_mask |= (1u << r);
+            if (slot_used[s] && r < 32u) core->used_callee_mask |= (1u << r);
         }
         if (getenv("CF_PNR_CHECK")) {
-            fprintf(stderr, "[pnr] %-20s %s callee-saved=0x%08x spills=%u\n",
-                    core->name, target_arch == ARCH_OR1K ? "or1k" : "mips32",
-                    core->used_callee_mask, (unsigned)num_spills);
+            fprintf(stderr, "[pnr] %-20s callee-saved=0x%08x spills=%u\n",
+                    core->name, core->used_callee_mask, (unsigned)num_spills);
         }
     }
     if (target_arch == ARCH_ARM64 && getenv("CF_PNR_CHECK")) {
