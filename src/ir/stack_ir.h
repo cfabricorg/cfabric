@@ -104,7 +104,15 @@ enum StOp {
     ST_ARR_ST,     /* b = MemKind; pops value, i32 index and the reference */
     ST_FRAME_ADDR, /* b = byte offset into this activation's heap frame */
     ST_CALL_IND,   /* b = argument count; the callee id is below the arguments */
-    ST_INVOKE      /* a = StLib id; pops per helper, pushes nothing */
+    ST_INVOKE,     /* a = StLib id; pops per helper, pushes nothing */
+
+    /* Variadic definitions.  A variadic core takes a hidden first parameter:
+     * a pointer to an area holding every argument in an 8-byte slot.  A call
+     * site packs the area; va_start returns a cursor into it. */
+    ST_VA_AREA,    /* b = argument count; pops them, fills a fresh area, stores
+                    * its base in `va_tmp`, pushes nothing */
+    ST_VA_LEAVE,   /* release the area in `va_tmp`; operand stack unchanged */
+    ST_VA_BASE     /* b = byte offset; push this core's va-area cursor */
 };
 
 /* Runtime helpers reference-counted into the emitted class. */
@@ -217,6 +225,10 @@ typedef struct {
      * lowerings, which need to keep the old value across a store. */
     int32_t  atomic_tmp;
 
+    /* Cell holding the base of the vararg area a variadic call is building
+     * (or -1 when the core makes no direct call to a variadic core). */
+    int32_t  va_tmp;
+
     /* Stack frame for address-taken locals: a heap region allocated by the
      * emitted prologue and released before every return.  `frame_local` is the
      * JVM local holding its base (or -1 when the core needs no frame). */
@@ -289,6 +301,7 @@ static inline void st_reset(StProgram *p) {
     p->ind_scratch = -1;
     p->ind_slots = 0;
     p->atomic_tmp = -1;
+    p->va_tmp = -1;
     p->verified = false;
     memset(p->label_slot, -1, sizeof(p->label_slot));
     memset(p->label_seen, 0, sizeof(p->label_seen));

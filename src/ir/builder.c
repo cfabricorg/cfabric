@@ -101,6 +101,15 @@ static unsigned x86_arg_words(CType type) {
 
 uint16_t cf_ir_va_start(IPCore *core, uint16_t storage, int line) {
     check_va_space(13, line);
+    if (g_cf.target_arch == ARCH_JVM) {
+        /* The JVM ABI passes variadic cores a hidden pointer to an area in
+         * which the caller stored every argument in an 8-byte slot, named
+         * parameters included.  va_list is a cursor into it; the variadic
+         * arguments begin after the named ones.  The area is reachable from
+         * the callee through the hidden parameter (see st_lower_core). */
+        core->uses_va_start = true;
+        return va_base(VA_VARARGS, 8u * core->num_params);
+    }
     if (g_cf.target_arch == ARCH_X86) {
         /* Every named argument is a stack word (no register bank): the first
          * variadic argument starts right after them.  va_list is a plain

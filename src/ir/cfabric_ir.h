@@ -810,7 +810,11 @@ typedef struct {
     int64_t  val;
 } GlobalInit;
 
-enum VaArea { VA_STACK, VA_GR_TOP, VA_VR_TOP };
+/* VA_VARARGS is the JVM target's cursor-based va_list: the base of the
+ * argument area the caller packed, before adding the named parameters'
+ * 8-byte slots.  It is emitted last so the numeric encodings the register
+ * targets use stay put. */
+enum VaArea { VA_STACK, VA_GR_TOP, VA_VR_TOP, VA_VARARGS };
 
 typedef struct {
     char     name[CF_IDENT_SIZE];

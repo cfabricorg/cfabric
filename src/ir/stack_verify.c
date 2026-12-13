@@ -154,6 +154,17 @@ static bool v_linear(V *v) {
         if (2u * i + 2 > p->max_locals) p->max_locals = (uint16_t)(2u * i + 2);
     }
 
+    /* The lowered vararg-area cell is written by ST_VA_AREA, which is an
+     * emitter primitive with no explicit IR store of its own. */
+    if (p->va_tmp >= 0 && (uint32_t)p->va_tmp + 1 < ST_MAX_LOCALS) {
+        p->local_written[p->va_tmp] = 1;
+        p->local_type[p->va_tmp] = ST_TYPE_I64;
+        p->local_written[p->va_tmp + 1] = 1;
+        p->local_type[p->va_tmp + 1] = ST_TYPE_VOID;
+        if ((uint32_t)p->va_tmp + 2 > p->max_locals)
+            p->max_locals = (uint16_t)(p->va_tmp + 2);
+    }
+
     bool trace = getenv("CF_ST_TRACE") != NULL;
     for (uint32_t i = 0; i < p->count && v->ok; i++) {
         const StIns *in = &p->ins[i];
@@ -265,8 +276,12 @@ static bool v_linear(V *v) {
 
         case ST_CALL: {
             uint32_t argc = in->b;
-            if (in->a < g_cf.core_count && g_cf.cores[in->a].num_params != argc)
-                v_fail(v, i, "call arity does not match the callee's parameters");
+            if (in->a < g_cf.core_count) {
+                const IPCore *cal = &g_cf.cores[in->a];
+                uint32_t want = cal->num_params + (cal->is_variadic ? 1u : 0u);
+                if (want != argc)
+                    v_fail(v, i, "call arity does not match the callee's parameters");
+            }
             for (uint32_t k = 0; k < argc; k++) {
                 uint8_t a = v_pop(v, i);
                 v_expect(v, i, a, ST_TYPE_I64, "call argument");
@@ -320,6 +335,19 @@ static bool v_linear(V *v) {
             v_push(v, ST_TYPE_I64, i);
             break;
         }
+
+        case ST_VA_AREA: {
+            for (uint32_t k = 0; k < in->b; k++)
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "variadic call argument");
+            break;
+        }
+
+        case ST_VA_LEAVE:
+            break;
+
+        case ST_VA_BASE:
+            v_push(v, ST_TYPE_I64, i);
+            break;
 
         case ST_ARR_ST: {
             uint8_t val = v_pop(v, i);
@@ -524,6 +552,13 @@ static bool v_frames(V *v) {
             init[p->atomic_tmp + k] = ST_TYPE_I64;
             if ((uint32_t)p->atomic_tmp + k + 1 < nloc)
                 init[p->atomic_tmp + k + 1] = ST_TYPE_VOID;
+        }
+    }
+    if (p->va_tmp >= 0) {
+        for (uint32_t k = 0; k < 2 && (uint32_t)p->va_tmp + k < nloc; k += 2) {
+            init[p->va_tmp + k] = ST_TYPE_I64;
+            if ((uint32_t)p->va_tmp + k + 1 < nloc)
+                init[p->va_tmp + k + 1] = ST_TYPE_VOID;
         }
     }
     if (p->ind_scratch >= 0) {

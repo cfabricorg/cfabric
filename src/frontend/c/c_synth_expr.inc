@@ -1627,8 +1627,9 @@ static ExprVal synth_va_call(CfStr name, uint32_t line) {
     if (g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64 &&
         g_cf.target_arch != ARCH_X86 && g_cf.target_arch != ARCH_ARM32 &&
         g_cf.target_arch != ARCH_MIPS32 && g_cf.target_arch != ARCH_RV32 &&
-        g_cf.target_arch != ARCH_PPC32 && g_cf.target_arch != ARCH_OR1K)
-        cf_die((int)line, "variadic definitions and va_list operations require ARM64, ARM32, MIPS32, RV32, PPC32, OpenRISC, x86-64 or IA-32");
+        g_cf.target_arch != ARCH_PPC32 && g_cf.target_arch != ARCH_OR1K &&
+        g_cf.target_arch != ARCH_JVM)
+        cf_die((int)line, "variadic definitions and va_list operations require ARM64, ARM32, MIPS32, RV32, PPC32, OpenRISC, x86-64, IA-32 or the JVM target");
 
     LVal list = synth_operand_lvalue();
     if (list.kind == LV_NONE || !is_va_list(list.type))

@@ -4,9 +4,9 @@ Status: **milestone 5 in progress** — scalar integer/FP subset, typed-array +
 shadow-heap memory model, expression fusion and block-local temp reuse,
 classfile v52 with a verifier-derived `StackMapTable`, >64 KiB methods via
 split parts, a libc shim (output, strings, memory, math), heap stack frames for
-address-taken locals and self tail-call loops. 39/49 differential programs run
-under `java` with `clang`-identical stdout, measured against OpenJDK 27,
-`javac` and `clang`.
+address-taken locals, self tail-call loops, function pointers, atomics and
+variadic definitions. 41/49 differential programs run under `java` with
+`clang`-identical stdout, measured against OpenJDK 27, `javac` and `clang`.
 
 This document is both the plan and the working todo. Numbers are only reported
 when they come from a run; the measurement protocol is in
@@ -80,7 +80,8 @@ typedef struct {
 
 Opcodes: `CONST`, `LOAD`, `STORE`, `POP`, `DUP`, `BIN`, `UN`, `CONV`, `CMP`,
 `FCMP`, `LABEL`, `JMP`, `BRZ`, `BRCMP`, `CALL`, `RET`, `RET_VOID`, `MEM_LD`,
-`MEM_ST`, `INVOKE`.
+`MEM_ST`, `SHL_IMM`/`ASR_IMM`/`LSR_IMM`, `ARR_BASE`/`ARR_LD`/`ARR_ST`,
+`FRAME_ADDR`, `CALL_IND`, `INVOKE`, `VA_AREA`/`VA_LEAVE`/`VA_BASE`.
 Types: `I32`, `I64`, `F32`, `F64`, `REF`, `VOID`.
 
 Invariants the verifier enforces:
@@ -90,14 +91,15 @@ Invariants the verifier enforces:
   one documented exception: the prologue retypes a parameter's raw 64-bit ABI
   slot into an FP local);
 - every branch target resolves inside the same program;
-- call arity matches the callee's declared parameters.
+- call arity matches the callee's declared parameters (a variadic callee's
+  hidden area pointer included).
 
 ## JVM backend decisions
 
 | Topic | Decision | Why |
 | :--- | :--- | :--- |
 | Classfile version | **52.0 (Java 8)** | A `StackMapTable` derived from the IR verifier's CFG dataflow; the split verifier checks the same local state the IR verifier proved, and v52 is the minimum for `VarHandle` accessors. |
-| C ABI | every core → `static long f_<name>(long …)` | One register-class-free ABI. FP values travel as raw bits (`doubleToRawLongBits` / `longBitsToDouble` at the boundary). |
+| C ABI | every core → `static long f_<name>(long …)` | One register-class-free ABI. FP values travel as raw bits (`doubleToRawLongBits` / `longBitsToDouble` at the boundary). A variadic core takes a hidden first `long`: a pointer to the caller's 8-byte-slot argument area (see [Variadic ABI](#variadic-abi)). |
 | Parameter slots | flip-flop slot *i* is JVM local `2i` | The frontend already places parameters in the first flip-flop slots, so no copy is needed at the ABI boundary. |
 | Memory | one `static byte[] H` shadow heap | Addresses are `long` offsets. Globals live at `[0, data_used)`, string literals after it; `__cf_init_globals` runs from `main`, so global initializers need no data blob. |
 | Loads/stores | generated helper methods (`cf_ld32`, `cf_st64`, …) | Keeps call-site bytecode small (inlining budget) and does the little-endian assembly in one place. |
@@ -264,9 +266,16 @@ Plan, in measured increments:
       (a program cannot create a Java thread), so plain operations are exactly
       atomic for every program it can compile; a hypothetical threaded host
       would need `VarHandle` accessors.
-- [ ] **Remaining:** variadic *definitions* (`va_start` needs a vararg ABI on
-      the callee side; the frontend still rejects them for this target),
-      `alloca` (rejected by the frontend), and the `V*` ops as scalar loops.
+- [x] **M5.6 — variadic definitions.** The frontend accepts `va_start`,
+      `va_arg`, `va_copy` and `va_end` for this target. A variadic core takes
+      a hidden first parameter pointing at an 8-byte-slot area the caller
+      packs with every argument; `va_start` returns a cursor into it, past the
+      named parameters. Direct, tail and indirect calls all pack the area; a
+      split variadic core forwards the hidden pointer through its state arrays.
+      Unlocks 45; `tests/jvm/varargs.c` covers the ABI directly.
+- [ ] **Remaining:** `vsnprintf` (the last blocker for program 43; the libc
+      shim formats straight to stdout), the `snprintf` family, `alloca`
+      (rejected by the frontend), and the `V*` ops as scalar loops.
 
 ### M5 delta (libc, frames, tail calls)
 
@@ -279,9 +288,10 @@ whose stdout and exit code are diffed against `clang -O2`.
 | after M5.1 (printf/puts/exit) | 29/49 |
 | after M5.2 (memory/strings/malloc/math) | 36/49 |
 | after M5.3 + self tail calls | 39/49 |
-| after function pointers and atomics | **40/49** |
+| after function pointers and atomics | 40/49 |
+| after variadic definitions | **41/49** |
 
-The 10 that remain are feature gaps, not miscompiles, and the harness reports
+The 8 that remain are feature gaps, not miscompiles, and the harness reports
 them by category:
 
 | Feature | Programs |
@@ -291,7 +301,7 @@ them by category:
 | `qsort` (function pointers themselves work) | 13 |
 | computed goto | 36 |
 | `alloca` (frontend rejects it for JVM) | 44 |
-| variadic definitions | 43, 45 |
+| `vsnprintf` (varargs themselves work) | 43 |
 | SIMD (`VLOAD`) | 39 |
 | >64 KiB method that also needs a stack frame | 38 |
 
@@ -334,6 +344,56 @@ string literals (compile-time parsing is what makes the lowering exact), and
 only the functions listed above exist. `snprintf` writes formatted output into
 a buffer and needs a runtime formatter, so it stays out. These limits are
 diagnostics, never silent wrong answers.
+
+### Variadic ABI
+
+A C variadic definition needs a callee-side contract: `va_start` must produce a
+cursor into storage holding the unnamed arguments. The JVM has no register
+save area or argument stack to point into, so the target defines one:
+
+- **Callee signature.** A variadic core is emitted as
+  `static long f_<name>(long area, long a0, …, long aN-1)`: a hidden first
+  `long` is a pointer into the shadow heap where the caller stored every
+  argument, then the named parameters as usual. IR local *s* is JVM local
+  `2s + 2` in that method; the verifier's slot model is unchanged, and its
+  stack-map frames are prefixed with the one hidden `long`.
+- **Caller packing.** At a call site the arguments (already through the C
+  default promotions, so each is one 64-bit value) are evaluated once and then
+  `ST_VA_AREA` allocates `8 × nargs` bytes from the same bump arena the
+  address-taken-local frames use, stores each value in an 8-byte slot, and
+  records the base in a reserved local. The named arguments are reloaded from
+  the area rather than re-evaluated, so an argument with side effects still
+  runs once. `ST_VA_LEAVE`, after the call, releases the area and leaves the
+  result on the operand stack.
+- **Cursors.** `va_start(ap, last)` is `OP_VA_BASE(VA_VARARGS, 8 × N)` where
+  *N* is the named-parameter count: the area holds the named arguments in
+  slots `[0, N)` and the unnamed ones after them. `va_list` is a plain
+  `char *`; `va_arg` loads the requested width from the cursor and advances
+  by 8 (all promoted scalars occupy one slot), `va_copy` copies the cursor,
+  and `va_end` is a no-op. `va_arg` of a type wider than 8 bytes is still a
+  diagnostic.
+- **Indirect and tail calls.** An indirect call whose signature is variadic
+  packs an area when any candidate core is variadic; each such case pushes the
+  area pointer before its own named arguments, so one shared area serves cores
+  with different named-parameter counts. A self tail call with exactly the
+  named parameters still becomes a loop (the hidden pointer is a parameter and
+  stays put); a self tail call that also passes varargs takes the ordinary
+  call path, because a loop would accumulate one area per iteration.
+- **Split methods.** A variadic core that exceeds the monolithic budget keeps
+  its hidden pointer in the extra state-array slot `sl[max_locals + 1]`: the
+  dispatcher copies JVM local 0 there, and each part reloads it directly from
+  `sl` (no extra JVM local, so no extra frame entry). The parts themselves are
+  ordinary `([J[D)I` methods.
+- **Arena discipline.** The area lives until the call returns, then the caller
+  restores `SP`; nested calls (including variadic calls in argument position)
+  each own a disjoint area. An exception thrown through a call skips the
+  release, which is harmless because the JVM terminates the program with that
+  exception. Because the pointer is a per-call argument and not a global, the
+  ABI is re-entrant and has no thread-shared state.
+
+Program 45 (`long double` varargs) now matches `clang -O2`; long double is f64
+on this target and the program only uses values that are exact in both. Program
+43 additionally calls `vsnprintf`, which is still the missing libc piece.
 
 ### M4 (landed)
 
@@ -667,11 +727,13 @@ python3 bench/jvm/run.py --quick --modes all
   one `double[]`, sized by the local high-water mark) and copy every live local
   at each boundary. That is the price of keeping one state model instead of a
   register-allocation pass over the whole core.
-- The bytecode `max_stack` is `IR max_stack + fusion slack (20 slots)`. Fusion
-  evaluates a chain at its user's position, so the emitted stack can rise above
-  what the linear IR model sees; an expression that packs a dozen `long`s into
-  one return showed the earlier `+6` slack was too small (caught by the JVM
-  verifier as "Exceeded max stack size", never as silent corruption).
+- The bytecode `max_stack` is twice the IR stack-entry high-water mark plus
+  the fusion slack (20 slots), because a `long` occupies two JVM slots and the
+  IR model counts values. Fusion evaluates a chain at its user's position, so
+  the emitted stack can also rise above what the linear IR model sees; an
+  expression that packs a dozen `long`s into one return showed the earlier
+  `+6` slack was too small (caught by the JVM verifier as "Exceeded max stack
+  size", never as silent corruption).
 - A `double` converted straight to `long` and then returned carries a frontend
   `SXTW` in the netlist (the value is treated as a 32-bit int). The JVM target
   implements the netlist faithfully, so values above 2^31 truncate where the
@@ -713,9 +775,14 @@ python3 bench/jvm/run.py --quick --modes all
 - Atomic builtins are plain operations: the target cannot start threads, so
   there is no concurrently observable reordering. They are not a substitute
   for `VarHandle` if the class is ever called from foreign threads.
+- Variadic definitions are complete except for `va_arg` of a type wider than
+  8 bytes (128-bit long double, by-value structs) and for `vsnprintf`, which
+  would need a formatter that writes into a caller buffer. A variadic call
+  allocates one area from the same bump arena as stack frames; the caller
+  releases it on return, so only calls in progress hold memory.
 - No `qsort` (function pointers work, but the library would need a generic
   JVM-side callback dispatcher and a sort in bytecode), computed goto,
-  variadic definitions, atomics or SIMD.
+  `snprintf`, or SIMD.
 - Recursion depth is bounded by the JVM thread stack (`-Xss`), not by the C
   stack; non-tail deep recursion surfaces as `StackOverflowError`.
 - Division by zero throws `ArithmeticException` where C has undefined

@@ -394,6 +394,7 @@ typedef struct {
     uint8_t  *merged[E_MERGE_MAX];
     uint32_t  nmerged;
     uint16_t  local_base;     /* IR local 0 -> JVM local `local_base` */
+    uint16_t  frame_nparams;  /* leading long parameters the frame omits */
     char     *err;
     size_t    errlen;
     bool      ok;
@@ -690,6 +691,7 @@ static void e_begin(Emit *e) {
     e->nframes = 0;
     e->nhfix = 0;
     e->local_base = 0;
+    e->frame_nparams = 0;
     memset(e->hlabel, 0, sizeof(e->hlabel));
     for (uint32_t i = 0; i < e->nmerged; i++) free(e->merged[i]);
     e->nmerged = 0;
@@ -849,9 +851,9 @@ static void c_bool(Emit *e, uint8_t cc, const StProgram *p, uint32_t i, uint16_t
     c2(e, tag, 7);                   /* if<cc> -> Ltrue (skips iconst_0+goto) */
     c1(e, J_OP_ICONST_0);
     c2(e, J_OP_GOTO, 4);             /* -> Lend */
-    e_frame_push(e, pc + 7, locals, p->max_locals, base, 0);
+    e_frame_push(e, pc + 7, locals, p->max_locals, base, e->frame_nparams);
     c1(e, J_OP_ICONST_1);
-    e_frame_push_stack(e, pc + 8, locals, p->max_locals, base, 0, ST_TYPE_I32, 1);
+    e_frame_push_stack(e, pc + 8, locals, p->max_locals, base, e->frame_nparams, ST_TYPE_I32, 1);
 }
 
 /* Branch to `label` when the comparison result satisfies `cc`. */
@@ -1183,9 +1185,13 @@ static bool emit_dispatcher(Emit *e, const StProgram *p, const IPCore *core,
     e_begin(e);
 
     /* The parameters occupy locals 0..2n-1, so the state arrays live past
-     * them: sl at 2n, sd at 2n+1, pc at 2n+2. */
+     * them: sl at 2n, sd at 2n+1, pc at 2n+2.  A variadic core's hidden area
+     * pointer is its first parameter, which is not an IR slot: it travels in
+     * the extra state-array slot past the return value. */
     uint32_t np = p->num_params;
-    uint32_t sl_l = 2u * np, sd_l = sl_l + 1u, pc_l = sl_l + 2u;
+    uint32_t npar = np + (core->is_variadic ? 1u : 0u);
+    uint32_t sl_l = 2u * npar, sd_l = sl_l + 1u, pc_l = sl_l + 2u;
+    uint32_t va_idx = p->max_locals + 1u;
 
     /* long[] sl = new long[slen]; double[] sd = new double[slen]; */
     c_iconst(e, (int32_t)slen);
@@ -1199,21 +1205,27 @@ static bool emit_dispatcher(Emit *e, const StProgram *p, const IPCore *core,
     for (uint32_t i = 0; i < np; i++) {
         c_local_raw(e, ST_TYPE_REF, sl_l, false);
         c_iconst(e, (int32_t)(2u * i));
-        c_local_raw(e, ST_TYPE_I64, 2u * i, false);
+        c_local_raw(e, ST_TYPE_I64, core->is_variadic ? 2u * i + 2u : 2u * i, false);
+        c1(e, J_OP_LASTORE);
+    }
+    if (core->is_variadic) {
+        c_local_raw(e, ST_TYPE_REF, sl_l, false);
+        c_iconst(e, (int32_t)va_idx);
+        c_local_raw(e, ST_TYPE_I64, 0, false);
         c1(e, J_OP_LASTORE);
     }
 
     c1(e, J_OP_ICONST_0);
     c_local_raw(e, ST_TYPE_I32, pc_l, true);         /* pc = 0 */
     uint32_t top = (uint32_t)e->code.len;
-    e_frame_push(e, top, s_frame_pc, 1, 2, (uint16_t)np);
+    e_frame_push(e, top, s_frame_pc, 1, 2, (uint16_t)npar);
 
     c_local_raw(e, ST_TYPE_I32, pc_l, false);
     c2(e, J_OP_IFGE, 8);                             /* if (pc >= 0) fall through */
     uint32_t goto_done = (uint32_t)e->code.len + 1;
     c1(e, J_OP_GOTO_W);
     buf_u4(&e->code, 0);
-    e_frame_push(e, (uint32_t)e->code.len, s_frame_pc, 1, 2, (uint16_t)np);
+    e_frame_push(e, (uint32_t)e->code.len, s_frame_pc, 1, 2, (uint16_t)npar);
 
     /* tableswitch over the part ids */
     c_local_raw(e, ST_TYPE_I32, pc_l, false);        /* iload pc */
@@ -1236,7 +1248,7 @@ static bool emit_dispatcher(Emit *e, const StProgram *p, const IPCore *core,
     }
     for (uint32_t k = 0; k < nparts && e->ok; k++) {
         case_off[k] = (uint32_t)e->code.len;
-        e_frame_push(e, case_off[k], s_frame_pc, 1, 2, (uint16_t)np);
+        e_frame_push(e, case_off[k], s_frame_pc, 1, 2, (uint16_t)npar);
         c_local_raw(e, ST_TYPE_REF, sl_l, false);
         c_local_raw(e, ST_TYPE_REF, sd_l, false);
         c_invokestatic(e, part_ref[k]);
@@ -1246,7 +1258,7 @@ static bool emit_dispatcher(Emit *e, const StProgram *p, const IPCore *core,
         buf_u4(&e->code, 0);
     }
     uint32_t done = (uint32_t)e->code.len;
-    e_frame_push(e, done, s_frame_pc, 1, 2, (uint16_t)np);
+    e_frame_push(e, done, s_frame_pc, 1, 2, (uint16_t)npar);
     if (ret_void) {
         c1(e, J_OP_RETURN);
     } else {
@@ -1276,12 +1288,13 @@ static bool emit_dispatcher(Emit *e, const StProgram *p, const IPCore *core,
 static void emit_call_ind(Emit *e, const StProgram *p, uint32_t i, uint16_t base) {
     const StIns *in = &p->ins[i];
     uint32_t nargs = in->b;
-    if (p->ind_scratch < 0 || 2u * (nargs + 2u) > p->ind_slots) {
+    if (p->ind_scratch < 0 || 2u * (nargs + 3u) > p->ind_slots) {
         e_fail(e, "indirect call without scratch slots");
         return;
     }
-    uint32_t sc = (uint32_t)p->ind_scratch + base;
+    uint32_t sc = (uint32_t)p->ind_scratch + e->local_base;
     uint32_t res = sc + 2u * (1u + nargs);
+    uint32_t va = sc + 2u * (nargs + 2u);        /* vararg-area base */
 
     /* Stack is [a0 .. aN-1, callee]. */
     c_local_raw(e, ST_TYPE_I64, sc, true);
@@ -1290,6 +1303,29 @@ static void emit_call_ind(Emit *e, const StProgram *p, uint32_t i, uint16_t base
 
     if (p->frame_at[i] == ST_NO_FRAME) { e_fail(e, "no stack map frame for an indirect call"); return; }
     const uint8_t *ftypes = p->frames[p->frame_at[i]].types;
+
+    /* A variadic callee takes a hidden pointer to an 8-byte-slot argument
+     * area, so pack one when any candidate can be reached this way.  The
+     * callee's va_start offsets past its own named parameters. */
+    bool need_va = false;
+    for (uint32_t k = 0; k < g_cf.core_count; k++) {
+        const IPCore *core = &g_cf.cores[k];
+        if (e->core_method[k] && core->is_variadic && core->num_params <= nargs) {
+            need_va = true;
+            break;
+        }
+    }
+    if (need_va) {
+        c_lconst(e, nargs ? 8u * (uint64_t)nargs : 8u);
+        c_invokestatic(e, e_helper(e, H_STACK_ALLOC));
+        c_local_raw(e, ST_TYPE_I64, va, true);
+        for (uint32_t a = 0; a < nargs; a++) {
+            c_local_raw(e, ST_TYPE_I64, sc + 2u + 2u * a, false);   /* value */
+            c_local_raw(e, ST_TYPE_I64, va, false);                 /* address */
+            if (a) { c_lconst(e, 8u * (uint64_t)a); c1(e, J_OP_LADD); }
+            c_invokestatic(e, e_helper(e, H_ST64));
+        }
+    }
 
     c_local_raw(e, ST_TYPE_I64, sc, false);
     c1(e, J_OP_L2I);
@@ -1317,10 +1353,15 @@ static void emit_call_ind(Emit *e, const StProgram *p, uint32_t i, uint16_t base
 
     for (uint32_t k = 0; k < g_cf.core_count && e->ok; k++) {
         const IPCore *core = &g_cf.cores[k];
-        if (!e->core_method[k] || core->num_params != nargs) continue;
+        bool variadic = core->is_variadic ? core->num_params <= nargs
+                                          : core->num_params == nargs;
+        if (!e->core_method[k] || !variadic) continue;
         case_off[k] = (uint32_t)e->code.len;
-        e_frame_push(e, case_off[k], ftypes, p->max_locals, base, 0);
-        for (uint32_t a = 0; a < nargs; a++)
+        e_frame_push(e, case_off[k], ftypes, p->max_locals, base, e->frame_nparams);
+        uint32_t named = core->is_variadic ? core->num_params : nargs;
+        if (core->is_variadic)
+            c_local_raw(e, ST_TYPE_I64, va, false);      /* hidden pointer first */
+        for (uint32_t a = 0; a < named; a++)
             c_local_raw(e, ST_TYPE_I64, sc + 2u + 2u * a, false);
         c_invokestatic(e, e->core_method[k]);
         if (cf_core_returns_void(k)) {
@@ -1333,12 +1374,16 @@ static void emit_call_ind(Emit *e, const StProgram *p, uint32_t i, uint16_t base
     }
 
     uint32_t def_off = (uint32_t)e->code.len;
-    e_frame_push(e, def_off, ftypes, p->max_locals, base, 0);
+    e_frame_push(e, def_off, ftypes, p->max_locals, base, e->frame_nparams);
     c1(e, J_OP_LCONST_0);
     c_local_raw(e, ST_TYPE_I64, res, true);
 
     uint32_t end = (uint32_t)e->code.len;
-    e_frame_push(e, end, ftypes, p->max_locals, base, 0);
+    e_frame_push(e, end, ftypes, p->max_locals, base, e->frame_nparams);
+    if (need_va) {
+        c_local_raw(e, ST_TYPE_I64, va, false);
+        c_invokestatic(e, e_helper(e, H_STACK_RELEASE));
+    }
     c_local_raw(e, ST_TYPE_I64, res, false);
 
     patch_u4(&e->code, def_pos, def_off - tab);
@@ -1441,7 +1486,7 @@ static void emit_one(Emit *e, const StProgram *p, uint32_t i, const Split *sp) {
         e->label_off[in->a] = (uint32_t)e->code.len;
         if (p->frame_for_label[in->a] != ST_NO_FRAME) {
             const uint8_t *ft = p->frames[p->frame_for_label[in->a]].types;
-            e_frame_push(e, (uint32_t)e->code.len, ft, p->max_locals, 0, 0);
+            e_frame_push(e, (uint32_t)e->code.len, ft, p->max_locals, 0, e->frame_nparams);
         } else {
             e_fail(e, "label %u has no stack map frame", in->a);
         }
@@ -1460,14 +1505,14 @@ static void emit_one(Emit *e, const StProgram *p, uint32_t i, const Split *sp) {
         /* the fallthrough is the target of the conditional branch */
         if (p->frame_at[i] != ST_NO_FRAME)
             e_frame_push(e, (uint32_t)e->code.len, p->frames[p->frame_at[i]].types,
-                         p->max_locals, 0, 0);
+                         p->max_locals, 0, e->frame_nparams);
         break;
     case ST_BRCMP:
         c_compare(e, in->type, (uint8_t)in->b);
         c_branch(e, (uint8_t)in->b, in->a);
         if (p->frame_at[i] != ST_NO_FRAME)
             e_frame_push(e, (uint32_t)e->code.len, p->frames[p->frame_at[i]].types,
-                         p->max_locals, 0, 0);
+                         p->max_locals, 0, e->frame_nparams);
         break;
     case ST_INVOKE: {
         static const uint8_t lib_map[ST_LIB_COUNT] = {
@@ -1487,6 +1532,37 @@ static void emit_one(Emit *e, const StProgram *p, uint32_t i, const Split *sp) {
         c_invokestatic(e, ref);
         break;
     }
+    case ST_VA_AREA: {
+        /* Allocate an 8-byte-slot area and pop the arguments into it. */
+        if (p->va_tmp < 0) { e_fail(e, "vararg area without a spill cell"); break; }
+        uint32_t n = in->b;
+        c_lconst(e, n ? 8u * (uint64_t)n : 8u);
+        c_invokestatic(e, e_helper(e, H_STACK_ALLOC));
+        c_local(e, ST_TYPE_I64, (uint32_t)p->va_tmp, true);
+        for (uint32_t a = n; a-- > 0;) {
+            c_local(e, ST_TYPE_I64, (uint32_t)p->va_tmp, false);   /* address */
+            if (a) { c_lconst(e, 8u * (uint64_t)a); c1(e, J_OP_LADD); }
+            c_invokestatic(e, e_helper(e, H_ST64));                /* (value, addr) */
+        }
+        break;
+    }
+    case ST_VA_LEAVE:
+        if (p->va_tmp < 0) { e_fail(e, "vararg release without a spill cell"); break; }
+        c_local(e, ST_TYPE_I64, (uint32_t)p->va_tmp, false);
+        c_invokestatic(e, e_helper(e, H_STACK_RELEASE));
+        break;
+    case ST_VA_BASE:
+        /* The hidden area pointer: the first JVM parameter in a monolithic
+         * variadic method, or the state-array slot a split part forwards. */
+        if (sp) {
+            c_local_raw(e, ST_TYPE_REF, 0, false);             /* [J sl */
+            c_iconst(e, (int32_t)(p->max_locals + 1));
+            c1(e, J_OP_LALOAD);
+        } else {
+            c_local_raw(e, ST_TYPE_I64, 0, false);
+        }
+        if (in->b) { c_lconst(e, in->b); c1(e, J_OP_LADD); }
+        break;
     case ST_RET:
         if (p->frame_local >= 0) {
             c_local(e, ST_TYPE_I64, (uint32_t)p->frame_local, false);
@@ -1769,7 +1845,7 @@ static bool emit_split(Emit *e, const StProgram *p, const IPCore *core,
             }
         }
 
-        uint32_t max_stack = (uint32_t)p->max_stack + p->fuse_stack + 4u;
+        uint32_t max_stack = 2u * (uint32_t)p->max_stack + p->fuse_stack + 4u;
         if (max_stack > 65535) max_stack = 65535;
         if (getenv("CF_JVM_TRACE_PARTS")) {
             fprintf(stderr, "[jvm] part %u [%u,%u) len=%zu ops:", k, start, end, e->code.len);
@@ -1783,7 +1859,7 @@ static bool emit_split(Emit *e, const StProgram *p, const IPCore *core,
 
     if (e->ok)
         emit_dispatcher(e, p, core, name_idx, desc_idx, nparts, part_ref,
-                        (uint32_t)p->max_locals + 1u,
+                        (uint32_t)p->max_locals + 2u,
                         cf_core_returns_void(core_id));
 
     free(part_ref);
@@ -1834,6 +1910,17 @@ static bool emit_core(Emit *e, const IPCore *core, uint16_t name_idx, uint16_t d
     uint32_t *off = malloc(((size_t)p->count + 1) * sizeof(uint32_t));
     if (!off) { e_fail(e, "out of memory emitting a core"); return false; }
     e_begin(e);
+    /* A variadic core receives a hidden area pointer as its first parameter;
+     * every IR slot therefore lives two JVM slots higher. */
+    if (core->is_variadic) {
+        if ((uint32_t)p->max_locals + 2u > ST_MAX_LOCALS) {
+            free(off);
+            e_fail(e, "core '%s': too many JVM locals for a variadic method", core->name);
+            return false;
+        }
+        e->local_base = 2;
+        e->frame_nparams = 1;
+    }
     c_zero_init(e);
     if (p->frame_local >= 0) {
         c_lconst(e, p->frame_bytes);
@@ -1847,6 +1934,10 @@ static bool emit_core(Emit *e, const IPCore *core, uint16_t name_idx, uint16_t d
             c1(e, J_OP_LCONST_0);
             c_local(e, ST_TYPE_I64, (uint32_t)p->atomic_tmp + k, true);
         }
+    }
+    if (p->va_tmp >= 0) {
+        c1(e, J_OP_LCONST_0);
+        c_local(e, ST_TYPE_I64, (uint32_t)p->va_tmp, true);
     }
     if (p->ind_scratch >= 0) {
         for (uint32_t k = 0; k + 1 < p->ind_slots; k += 2) {
@@ -1873,7 +1964,7 @@ static bool emit_core(Emit *e, const IPCore *core, uint16_t name_idx, uint16_t d
         if (p->frame_local >= 0) budget = 65535;
     }
 
-    uint32_t max_stack = (uint32_t)p->max_stack + p->fuse_stack + 2u +
+    uint32_t max_stack = 2u * (uint32_t)p->max_stack + p->fuse_stack + 2u +
                          (p->ind_scratch >= 0 ? 2u * 128u : 0u);
     if (max_stack > 65535) max_stack = 65535;
     cf_jvm_stat_ins += p->count;
@@ -1884,7 +1975,7 @@ static bool emit_core(Emit *e, const IPCore *core, uint16_t name_idx, uint16_t d
     if (off[p->count] <= budget) {
         free(off);
         e_flush_method(e, name_idx, desc_idx, 0x0001 | 0x0008 /* public static */,
-                       (uint16_t)max_stack, p->max_locals);
+                       (uint16_t)max_stack, (uint16_t)(p->max_locals + e->local_base));
         return e->ok;
     }
 
@@ -2768,8 +2859,11 @@ static void emit_main(Emit *e) {
     uint16_t ref = g_cf.main_core_id >= 0 ? e->core_method[g_cf.main_core_id] : 0;
     bool ret_void = g_cf.main_core_id < 0 || cf_core_returns_void(g_cf.main_core_id);
     if (g_cf.main_core_id >= 0) {
-        uint32_t params = g_cf.cores[g_cf.main_core_id].num_params;
-        for (uint32_t i = 0; i < params; i++) c_lconst(e, 0);
+        const IPCore *mc = &g_cf.cores[g_cf.main_core_id];
+        /* A variadic main has no caller to pack an argument area; a null
+         * pointer keeps the signature valid (reading it is undefined). */
+        if (mc->is_variadic) c_lconst(e, 0);
+        for (uint32_t i = 0; i < mc->num_params; i++) c_lconst(e, 0);
         if (ref) c_invokestatic(e, ref);
     }
     if (plain) {
@@ -2838,7 +2932,8 @@ static void core_method_name(uint32_t core_id, char *name, size_t cap) {
 static void core_method_desc(const IPCore *core, char *desc, size_t cap) {
     size_t d = 0;
     desc[d++] = '(';
-    for (uint32_t i = 0; i < core->num_params && d + 2 < cap; i++) desc[d++] = 'J';
+    uint32_t longs = core->num_params + (core->is_variadic ? 1u : 0u);
+    for (uint32_t i = 0; i < longs && d + 2 < cap; i++) desc[d++] = 'J';
     desc[d++] = ')';
     desc[d++] = cf_core_returns_void((uint32_t)(core - g_cf.cores)) ? 'V' : 'J';
     desc[d] = 0;

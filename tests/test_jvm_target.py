@@ -13,8 +13,9 @@ Also exercises the two M4 features that do not show up in a small program:
   * a generated function whose monolithic bytecode is >64 KiB is compiled
     without any env var, which forces the automatic split path.
 
-The programs are deliberately tiny and self-contained: the JVM backend has no
-libc shim yet, so any external call is rejected with a diagnostic instead.
+The programs are deliberately tiny and self-contained: each one is compared
+with the native JIT's result for the same source, so the test does not depend
+on the libc shim's behaviour.
 """
 import os
 import re

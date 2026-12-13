@@ -164,6 +164,28 @@ All notable changes to CFabric are recorded here. The format follows
   threads, so no other thread can observe a reordering; this is exactly atomic
   for every program it can compile. The differential corpus's atomics program
   now matches `clang -O2`, taking the suite to 40/49.
+
+- **JVM target: variadic definitions.** The frontend accepts `va_start`,
+  `va_arg`, `va_copy` and `va_end` for this target. A variadic core is emitted
+  with a hidden first `long` parameter: a pointer to an area the caller filled
+  with every argument in an 8-byte slot. `va_start` returns a cursor into that
+  area past the named parameters; `va_arg` loads the requested width and
+  advances one slot; `va_copy` copies the cursor and `va_end` is a no-op. The
+  caller evaluates each argument once, packs the area from the stack
+  (`ST_VA_AREA`), reloads the named arguments from it rather than evaluating
+  them again, and releases the area after the call (`ST_VA_LEAVE`). Indirect
+  calls pack one area for the candidate cores that are variadic; a split
+  variadic core forwards the hidden pointer through its state arrays. The IR
+  slot model is unchanged: the hidden pointer is not an IR local, and a
+  monolithic variadic method simply shifts its IR locals two JVM slots up.
+  Re-entrancy is structural (the pointer is a per-call argument, not a global),
+  and an area is released on return, so a call in a loop does not accumulate
+  memory. `tests/jvm/varargs.c` covers the ABI (ints, doubles, promotions,
+  `va_copy`, nesting, a function pointer and 5,000 calls in a loop) in both the
+  monolithic and force-split modes. The differential corpus's long-double
+  program now matches `clang -O2` (long double is f64 here and the program only
+  uses exact values), taking the suite to 41/49; program 43 still needs
+  `vsnprintf`, which the shim does not provide.
 - **JVM target code shaping**: single-use expression trees in the same basic
   block are fused into their user instead of being stored to a local and
   reloaded, only materialized values get a local, and those slots are recycled

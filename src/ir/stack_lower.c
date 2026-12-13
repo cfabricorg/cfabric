@@ -573,6 +573,7 @@ static bool st_is_value_op(uint8_t op) {
     case OP_F32_TO_F64: case OP_F64_TO_F32:
     case OP_FFLOP_RD:
     case OP_GLOB_ADDR: case OP_STR_ADDR: case OP_STACK_ADDR: case OP_CORE_ADDR:
+    case OP_VA_BASE:
     case OP_MEM_LD:
     case OP_CORE_CALL:   /* not fusable, but its result needs a local */
     case OP_EXTERN_CALL:
@@ -846,6 +847,45 @@ static void st_to_bits(Lower *L, uint8_t type) {
 static void st_from_bits(Lower *L, uint8_t type) {
     if (type == ST_TYPE_F64)      st_push(L, ST_CONV, ST_TYPE_F64, ST_CONV_BITS_TO_D, 0);
     else if (type == ST_TYPE_F32) st_push(L, ST_CONV, ST_TYPE_F32, ST_CONV_BITS_TO_F, 0);
+}
+
+/* Pack a variadic call's arguments into a fresh 8-byte-slot area and push the
+ * values the callee's JVM signature expects: the hidden area pointer first,
+ * then the named arguments (reloaded from the area, so no argument expression
+ * is evaluated twice).  A variadic argument has already been through the C
+ * default promotions, so each one is exactly one slot. */
+static void st_va_call_args(Lower *L, uint32_t nargs, uint32_t named) {
+    for (uint32_t a = 0; a < nargs; a++) {
+        if (!L->arg_wire[a]) {
+            if (!L->failed) {
+                snprintf(L->err, L->errlen, "core '%s': call argument %u is missing",
+                         L->core->name, a);
+                L->failed = true;
+            }
+            return;
+        }
+        uint8_t t = st_operand(L, L->arg_wire[a], 0);
+        if (t == ST_TYPE_I32) st_push(L, ST_CONV, ST_TYPE_I64, ST_C_I2L, 0);
+        st_to_bits(L, t);
+        L->arg_wire[a] = 0;
+    }
+    L->nargs = 0;
+    if (L->p->va_tmp < 0) {
+        snprintf(L->err, L->errlen, "core '%s': variadic call without a spill cell", L->core->name);
+        L->failed = true;
+        return;
+    }
+    st_push(L, ST_VA_AREA, ST_TYPE_VOID, 0, nargs);
+    uint32_t base = (uint32_t)L->p->va_tmp;
+    st_push(L, ST_LOAD, ST_TYPE_I64, (uint16_t)base, 0);      /* hidden pointer */
+    for (uint32_t a = 0; a < named; a++) {
+        st_push(L, ST_LOAD, ST_TYPE_I64, (uint16_t)base, 0);
+        if (a) {
+            st_const_i64(L, (int64_t)(8u * a));
+            st_push(L, ST_BIN, ST_TYPE_I64, ST_B_ADD, 0);
+        }
+        st_push(L, ST_MEM_LD, ST_TYPE_I64, MEM_I64, 0);
+    }
 }
 
 /* Address of an OP_MEM_LD/ST operand: base + (idx << scale) + imm. */
@@ -1124,6 +1164,18 @@ static void st_emit_value_op(Lower *L, uint32_t i) {
         st_const_i64(L, n->imm);
         return;
 
+    case OP_VA_BASE:
+        /* Only the JVM's cursor area exists here; the register targets never
+         * reach this backend. */
+        if ((uint8_t)n->aux != VA_VARARGS) {
+            snprintf(L->err, L->errlen,
+                     "core '%s': unsupported va_list area for this target", L->core->name);
+            L->failed = true;
+            return;
+        }
+        st_push(L, ST_VA_BASE, ST_TYPE_I64, 0, (uint32_t)n->imm);
+        return;
+
     case OP_STR_ADDR:
         st_const_i64(L, (int64_t)st_string_base() + n->imm);
         return;
@@ -1233,13 +1285,33 @@ static void st_assign_locals(Lower *L) {
     }
     if (max_ind_args) {
         L->p->ind_scratch = (int32_t)max_locals;
-        L->p->ind_slots = 2u * (max_ind_args + 2u);
+        /* callee, one cell per argument, the result, and the vararg area base */
+        L->p->ind_slots = 2u * (max_ind_args + 3u);
         max_locals += L->p->ind_slots;
     }
     if (has_atomic) {
         L->p->atomic_tmp = (int32_t)max_locals;   /* address and old value */
         max_locals += 4;
     }
+
+    /* A direct call to a variadic core packs its arguments into a fresh
+     * 8-byte-slot area; the base is spilled here while the call runs. */
+    bool has_va_call = false;
+    for (uint32_t i = L->start_node; i < L->end_node; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if ((n->op != OP_CORE_CALL && n->op != OP_CORE_TAIL) ||
+            n->imm < 0 || (uint32_t)n->imm >= g_cf.core_count)
+            continue;
+        if (g_cf.cores[n->imm].is_variadic) { has_va_call = true; break; }
+    }
+    if (has_va_call) {
+        L->p->va_tmp = (int32_t)max_locals;
+        max_locals += 2;
+    }
+    /* Variadic calls and variadic cores read and write the same bump arena
+     * the address-taken-local frames use, so reserve its 16 MiB region.  A
+     * caller may be non-variadic while its callee is not. */
+    if (has_va_call || L->core->is_variadic) s_uses_frame = true;
 
     if (max_locals > ST_MAX_LOCALS) {
         snprintf(L->err, L->errlen,
@@ -1875,7 +1947,29 @@ static void st_lower_node(Lower *L, uint32_t i) {
 
     case OP_CORE_CALL: {
         uint32_t nargs = n->aux;
-        bool ret_void = cf_core_returns_void((uint32_t)n->imm);
+        uint32_t callee = (uint32_t)n->imm;
+        bool ret_void = cf_core_returns_void(callee);
+        bool variadic = callee < g_cf.core_count && g_cf.cores[callee].is_variadic;
+        if (variadic) {
+            uint32_t named = g_cf.cores[callee].num_params;
+            if (nargs < named) {
+                snprintf(L->err, L->errlen, "core '%s': variadic call misses named parameters",
+                         L->core->name);
+                L->failed = true;
+                return;
+            }
+            st_va_call_args(L, nargs, named);
+            if (ret_void) {
+                st_push(L, ST_CALL, ST_TYPE_VOID, (uint16_t)callee, named + 1u);
+                st_push(L, ST_VA_LEAVE, ST_TYPE_VOID, 0, 0);
+                return;
+            }
+            st_push(L, ST_CALL, ST_TYPE_I64, (uint16_t)callee, named + 1u);
+            st_push(L, ST_VA_LEAVE, ST_TYPE_VOID, 0, 0);
+            st_from_bits(L, type);
+            st_store_value(L, i, type);
+            return;
+        }
         for (uint32_t a = 0; a < nargs; a++) {
             if (!L->arg_wire[a]) {
                 if (!L->failed) {
@@ -1903,7 +1997,60 @@ static void st_lower_node(Lower *L, uint32_t i) {
 
     case OP_CORE_TAIL: {
         uint32_t nargs = n->aux;
-        bool ret_void = cf_core_returns_void((uint32_t)n->imm);
+        uint32_t callee = (uint32_t)n->imm;
+        bool ret_void = cf_core_returns_void(callee);
+        bool variadic = callee < g_cf.core_count && g_cf.cores[callee].is_variadic;
+
+        /* A self tail call with exactly the named parameters becomes a loop:
+         * store the fresh arguments into the parameter slots (in their typed
+         * form) and jump back to the label after the prologue.  A self call
+         * that also passes varargs cannot loop (its area would accumulate),
+         * so it takes the call path below; other tail calls remain calls. */
+        if (callee == (uint32_t)(L->core - g_cf.cores) &&
+            nargs == L->core->num_params) {
+            for (uint32_t a = 0; a < nargs; a++) {
+                if (!L->arg_wire[a]) {
+                    if (!L->failed) {
+                        snprintf(L->err, L->errlen, "core '%s': tail-call argument %u is missing",
+                                 L->core->name, a);
+                        L->failed = true;
+                    }
+                    return;
+                }
+                uint8_t t = st_operand(L, L->arg_wire[a], 0);
+                if (t == ST_TYPE_I32) st_push(L, ST_CONV, ST_TYPE_I64, ST_C_I2L, 0);
+                st_to_bits(L, t);
+                L->arg_wire[a] = 0;
+            }
+            L->nargs = 0;
+            for (uint32_t a = nargs; a-- > 0;) {
+                uint8_t t = st_slot_type(L->core, a);
+                st_from_bits(L, t);
+                st_push(L, ST_STORE, t, (uint16_t)st_slot_local(a), 0);
+            }
+            st_push(L, ST_JMP, ST_TYPE_VOID, (uint16_t)L->tail_label, 0);
+            return;
+        }
+        if (variadic) {
+            uint32_t named = g_cf.cores[callee].num_params;
+            if (nargs < named) {
+                snprintf(L->err, L->errlen, "core '%s': variadic tail call misses named parameters",
+                         L->core->name);
+                L->failed = true;
+                return;
+            }
+            st_va_call_args(L, nargs, named);
+            if (ret_void) {
+                st_push(L, ST_CALL, ST_TYPE_VOID, (uint16_t)callee, named + 1u);
+                st_push(L, ST_VA_LEAVE, ST_TYPE_VOID, 0, 0);
+                st_push(L, ST_RET_VOID, ST_TYPE_VOID, 0, 0);
+            } else {
+                st_push(L, ST_CALL, ST_TYPE_I64, (uint16_t)callee, named + 1u);
+                st_push(L, ST_VA_LEAVE, ST_TYPE_VOID, 0, 0);
+                st_push(L, ST_RET, ST_TYPE_I64, 0, 0);
+            }
+            return;
+        }
         for (uint32_t a = 0; a < nargs; a++) {
             if (!L->arg_wire[a]) {
                 if (!L->failed) {
@@ -1919,19 +2066,6 @@ static void st_lower_node(Lower *L, uint32_t i) {
         }
         L->nargs = 0;
 
-        /* A self tail call becomes a loop: store the fresh arguments into the
-         * parameter slots (in their typed form) and jump back to the label
-         * after the prologue.  Other tail calls remain ordinary calls. */
-        if ((uint32_t)n->imm == (uint32_t)(L->core - g_cf.cores) &&
-            nargs == L->core->num_params) {
-            for (uint32_t a = nargs; a-- > 0;) {
-                uint8_t t = st_slot_type(L->core, a);
-                st_from_bits(L, t);
-                st_push(L, ST_STORE, t, (uint16_t)st_slot_local(a), 0);
-            }
-            st_push(L, ST_JMP, ST_TYPE_VOID, (uint16_t)L->tail_label, 0);
-            return;
-        }
         if (ret_void) {
             st_push(L, ST_CALL, ST_TYPE_VOID, (uint16_t)n->imm, nargs);
             st_push(L, ST_RET_VOID, ST_TYPE_VOID, 0, 0);
