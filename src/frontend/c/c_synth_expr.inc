@@ -585,7 +585,7 @@ static uint16_t wide_result_slot(CType type) {
  * float a single word.  The caller's stack arguments are then 8-byte aligned
  * like the callee expects. */
 static void arm32_variadic_core_arg(CType *type, uint16_t *wire) {
-    if (g_cf.target_arch != ARCH_ARM32) return;
+    if (g_cf.target_arch != ARCH_ARM32 && g_cf.target_arch != ARCH_MIPS32) return;
     if (ty_is_f32(*type)) {
         uint16_t slot = wide_slot();
         emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_F32, 0), wide_addr(slot), WIRE_NONE, *wire, 0);
@@ -1611,8 +1611,9 @@ static ExprVal synth_va_call(CfStr name, uint32_t line) {
     if (start && (!s_cur_core || !s_cur_core->is_variadic))
         cf_die((int)line, "va_start used in a non-variadic function");
     if (g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64 &&
-        g_cf.target_arch != ARCH_X86 && g_cf.target_arch != ARCH_ARM32)
-        cf_die((int)line, "variadic definitions and va_list operations require ARM64, ARM32, x86-64 or IA-32");
+        g_cf.target_arch != ARCH_X86 && g_cf.target_arch != ARCH_ARM32 &&
+        g_cf.target_arch != ARCH_MIPS32)
+        cf_die((int)line, "variadic definitions and va_list operations require ARM64, ARM32, MIPS32, x86-64 or IA-32");
 
     LVal list = synth_operand_lvalue();
     if (list.kind == LV_NONE || !is_va_list(list.type))

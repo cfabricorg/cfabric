@@ -700,6 +700,8 @@ static void emit_core(IPCore *core) {
     }
     for (int k = 0; k < s_saved_count; k++)
         m_sw(s_saved_regs[k], FP, -12 - 4 * k);
+    if (core->uses_va_start)
+        for (uint32_t r = 0; r < 4u; r++) m_sw(A0 + r, FP, (int32_t)(4u * r));
 
     {
         uint32_t reg = 0, stack_off = 0, fp_reg = 0;
@@ -1304,6 +1306,12 @@ static void emit_core(IPCore *core) {
             break;
         case OP_STACK_ADDR:
             add_imm32(T0, FP, (int32_t)n->imm - (int32_t)s_frame_bytes);
+            store_wire(core, i, T0);
+            break;
+        case OP_VA_BASE:
+            if (n->aux != VA_STACK)
+                cf_die(0, "MIPS32: only the stack va_list area is supported");
+            add_imm32(T0, FP, (int32_t)n->imm);
             store_wire(core, i, T0);
             break;
         case OP_ALLOCA:
