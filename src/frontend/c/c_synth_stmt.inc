@@ -450,95 +450,24 @@ static void synth_stmt_value(ExprVal *value) {
         return;
     }
 
-    /* if (cond) stmt [else stmt] — with automatic Branchless OP_MUX & direct short-circuit! */
+    /* if (cond) stmt [else stmt] */
     if (k == TOK_KW_IF) {
         cf_token_pos++;
         expect_tok(TOK_LPAREN, "'(' after if");
+        uint32_t lbl_else, lbl_end;
         if (expr_has_short_circuit(cf_token_pos, TOK_RPAREN)) {
-            uint32_t lbl_else = alloc_label();
-            uint32_t lbl_end  = alloc_label();
+            lbl_else = alloc_label();
+            lbl_end = alloc_label();
             synth_branch_false_or(lbl_else);
             expect_tok(TOK_RPAREN, "')' after if condition");
-            synth_stmt();
-            flush_and_invalidate_flops();
-            if (peek_kind() == TOK_KW_ELSE) {
-                cf_token_pos++;
-                emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)lbl_end);
-                emit_label(lbl_else);
-                synth_stmt();
-                emit_block_label(lbl_end);
-            } else {
-                emit_label(lbl_else);
-            }
-            return;
+        } else {
+            ExprVal cond = synth_expr();
+            expect_tok(TOK_RPAREN, "')' after if condition");
+            uint16_t cw = to_bool_wire(cond);
+            lbl_else = alloc_label();
+            lbl_end = alloc_label();
+            emit_cond_branch(OP_BRZ, cw, lbl_else);
         }
-        ExprVal cond = synth_expr();
-        expect_tok(TOK_RPAREN, "')' after if condition");
-        uint16_t cw = to_bool_wire(cond);
-
-        /* Lookahead: can both branches synthesize as pure branchless MUX?
-         * RV64IMAFD has no conditional select, so if-conversion is a pessimisation
-         * there: it forces both arms to be computed eagerly, while a real branch
-         * executes only one. Keep the branching form on RV64 (same reason the SIMD
-         * path is disabled for it). */
-        uint32_t probe = cf_token_pos;
-        if (0 && g_cf.target_arch != ARCH_RV64 && g_cf.target_arch != ARCH_XTENSA &&
-            can_mux_branch(&probe) && g_cf.tokens[probe].kind == TOK_KW_ELSE) {
-            uint32_t probe_else = probe + 1;
-            if (can_mux_branch(&probe_else)) {
-                /* Snapshot SSA wire table before then-branch */
-                uint16_t base_w[MAX_LOCALS], then_w[MAX_LOCALS];
-                uint8_t  base_d[MAX_LOCALS], then_d[MAX_LOCALS];
-                memcpy(base_w, s_var_wire, sizeof(base_w));
-                memcpy(base_d, s_var_dirty, sizeof(base_d));
-
-                /* Synthesize then-arm combinationally */
-                if (peek_kind() == TOK_LBRACE) {
-                    cf_token_pos++;
-                    while (peek_kind() != TOK_RBRACE) synth_stmt();
-                    cf_token_pos++;
-                } else {
-                    synth_stmt();
-                }
-                memcpy(then_w, s_var_wire, sizeof(then_w));
-                memcpy(then_d, s_var_dirty, sizeof(then_d));
-
-                /* Restore pre-if wires and synthesize else-arm combinationally */
-                memcpy(s_var_wire, base_w, sizeof(base_w));
-                memcpy(s_var_dirty, base_d, sizeof(base_d));
-                expect_tok(TOK_KW_ELSE, "'else'");
-                if (peek_kind() == TOK_LBRACE) {
-                    cf_token_pos++;
-                    while (peek_kind() != TOK_RBRACE) synth_stmt();
-                    cf_token_pos++;
-                } else {
-                    synth_stmt();
-                }
-
-                /* Emit OP_MUX for every variable modified in either arm */
-                for (uint32_t i = 0; i < s_local_count; i++) {
-                    if (s_locals[i].on_stack) continue;
-                    uint16_t sl = s_locals[i].slot;
-                    if (then_w[sl] != base_w[sl] || s_var_wire[sl] != base_w[sl]) {
-                        uint16_t wt = (then_w[sl] != WIRE_NONE) ? then_w[sl] : read_flop(sl);
-                        uint16_t wf = (s_var_wire[sl] != WIRE_NONE) ? s_var_wire[sl] : read_flop(sl);
-                        uint8_t fl = FLAG_PURE;
-                        if (s_cur_core->slots[sl].is_fp) {
-                            fl |= FLAG_FLOAT | (s_cur_core->slots[sl].is_f32 ? FLAG_F32 : 0);
-                        }
-                        uint16_t mw = emit_node(OP_MUX, fl, 0, wt, wf, cw, 0);
-                        write_flop(sl, mw);
-                        g_cf.stat_mux_gates++;
-                    }
-                }
-                return;
-            }
-        }
-
-        /* Standard branching if/else */
-        uint32_t lbl_else = alloc_label();
-        uint32_t lbl_end  = alloc_label();
-        emit_cond_branch(OP_BRZ, cw, lbl_else);
 
         synth_stmt();
         flush_and_invalidate_flops();

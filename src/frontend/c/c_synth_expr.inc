@@ -3019,8 +3019,7 @@ static bool expr_tokens_are_pure(uint32_t start, uint32_t end) {
     bool has_volatile_types = cf_decl_has_volatile_types();
     for (uint32_t i = start; i < end; i++) {
         uint16_t k = g_cf.tokens[i].kind;
-        if (k == TOK_INC || k == TOK_DEC || k == TOK_ASSIGN ||
-            (k >= TOK_PLUSEQ && k <= TOK_RSHIFTEQ) ||
+        if (k == TOK_INC || k == TOK_DEC || is_assign_op(k) ||
             k == TOK_LAND || k == TOK_LOR || k == TOK_LBRACK || k == TOK_ARROW ||
             k == TOK_KW_VOLATILE || (k == TOK_DOT && has_volatile_types)) {
             return false;
@@ -3223,40 +3222,4 @@ static ExprVal synth_expr(void) {
         v = synth_assign();
     }
     return v;
-}
-
-/* ============================================================================
- * Automatic Branchless MUX Lookahead for `if (cond) { ... } else { ... }`
- * ============================================================================ */
-static bool can_mux_branch(uint32_t *ppos) {
-    uint32_t p = *ppos;
-    bool braced = (g_cf.tokens[p].kind == TOK_LBRACE);
-    if (braced) p++;
-    int stmts = 0;
-    for (;;) {
-        if (braced && g_cf.tokens[p].kind == TOK_RBRACE) { p++; break; }
-        if (!braced && stmts >= 1) break;
-        if (stmts >= 4) return false;
-        /* Must be simple `local = pure_expr;` or `local op= pure_expr;` */
-        if (g_cf.tokens[p].kind != TOK_IDENT) return false;
-        CfStr name = tok_name(&g_cf.tokens[p]);
-        int li = cf_synth_find_local(name);
-        if (li < 0 || s_locals[li].on_stack) return false;
-        p++;
-        if (!is_assign_op(g_cf.tokens[p].kind)) return false;
-        p++;
-        uint32_t estart = p;
-        while (g_cf.tokens[p].kind != TOK_SEMI && g_cf.tokens[p].kind != TOK_EOF) {
-            uint16_t k = g_cf.tokens[p].kind;
-            if (k == TOK_LBRACE || k == TOK_RBRACE) return false;
-            p++;
-        }
-        if (g_cf.tokens[p].kind != TOK_SEMI) return false;
-        if (!expr_tokens_are_pure(estart, p)) return false;
-        p++; /* skip ';' */
-        stmts++;
-    }
-    if (stmts == 0) return false;
-    *ppos = p;
-    return true;
 }
