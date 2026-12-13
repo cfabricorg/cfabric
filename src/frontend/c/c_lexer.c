@@ -419,12 +419,22 @@ static void undef_macro(CfStr name) {
     }
 }
 
+/* ASCII identifier bytes: 1 can continue a name, 2 can also start one. */
+static const unsigned char ident_class[256] = {
+    ['0'] = 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    ['A'] = 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    ['N'] = 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    ['_'] = 2,
+    ['a'] = 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    ['n'] = 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2
+};
+
 static bool is_ident_start(char c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+    return ident_class[(unsigned char)c] == 2;
 }
 
 static bool is_ident_char(char c) {
-    return is_ident_start(c) || (c >= '0' && c <= '9');
+    return ident_class[(unsigned char)c] != 0;
 }
 
 static void preprocess_text(const char *src, int depth, CfStr dir, bool stable);
