@@ -1043,7 +1043,21 @@ static void emit_core(IPCore *core) {
             store_wire(core, i, R3);
             break;
         case OP_MUX: {
-            if (n->flags & FLAG_FLOAT) cf_die(0, "PPC32: floating point is not supported yet");
+            if (n->flags & FLAG_FLOAT) {
+                bool single = node_f32(n);
+                load_wire(core, R5, n->in2);
+                fp_load_wire(core, F0, n->in1, single);
+                fp_load_wire(core, F1, n->in0, single);
+                ppc_cmpwi(R5, 0);
+                uint32_t at = branch_placeholder(12, 2);   /* beq -> false */
+                fp_store_wire(core, i, F1, single);
+                uint32_t at2 = s_off;
+                ppc_b(0);
+                patch_bc(at, s_off);
+                fp_store_wire(core, i, F0, single);
+                patch_bc(at2, s_off);
+                break;
+            }
             load_wire(core, R5, n->in2);
             load_wire(core, R3, n->in1);
             load_wire(core, R4, n->in0);
@@ -1494,7 +1508,7 @@ void cf_bitstream_emit_ppc32(void) {
 
     g_cf.jit_len = s_off;
     uint32_t str_base  = g_cf.jit_len;
-    uint32_t glob_base = (str_base + g_cf.str_used + 3u) & ~3u;
+    uint32_t glob_base = (str_base + g_cf.str_used + 7u) & ~7u;   /* match the image: 64-bit globals are 8-byte aligned */
 
     for (uint32_t fi = 0; fi < s_fix_cnt; fi++) {
         Ppc32Fixup f = s_fix[fi];

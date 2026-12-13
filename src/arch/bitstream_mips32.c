@@ -1057,7 +1057,19 @@ static void emit_core(IPCore *core) {
             store_wire(core, i, T2);
             break;
         case OP_MUX: {
-            if (n->flags & FLAG_FLOAT) cf_die(0, "MIPS32: floating point is not supported yet");
+            if (n->flags & FLAG_FLOAT) {
+                bool f32 = node_f32(n);
+                load_wire(core, T0, n->in2);
+                fp_load_wire(core, F0, n->in1, f32);
+                fp_load_wire(core, F2, n->in0, f32);
+                uint32_t at = branch_placeholder(0x04, T0, ZERO);    /* beq cond, zero */
+                fp_store_wire(core, i, F2, f32);
+                uint32_t at2 = branch_placeholder(0x04, ZERO, ZERO); /* b done */
+                patch_branch(at, s_off);
+                fp_store_wire(core, i, F0, f32);
+                patch_branch(at2, s_off);
+                break;
+            }
             load_wire(core, T0, n->in2);
             load_wire(core, T1, n->in1);
             load_wire(core, T2, n->in0);
@@ -1132,9 +1144,10 @@ static void emit_core(IPCore *core) {
             fp_load_wire(core, F0, n->in0, f32);
             fp_load_wire(core, F2, n->in1, f32);
             fp_mov(F4, F2, !f32);             /* default: b */
-            /* min: keep a when a < b; max: keep a when b < a */
-            if (n->op == OP_FMIN) fp_cmp(F0, F2, !f32, 60);
-            else                  fp_cmp(F2, F0, !f32, 60);
+            /* The branch skips the move to a, so it must be taken exactly when
+             * b is the answer: min keeps b when b < a, max when a < b. */
+            if (n->op == OP_FMIN) fp_cmp(F2, F0, !f32, 60);
+            else                  fp_cmp(F0, F2, !f32, 60);
             uint32_t at = s_off;
             fp_bc1(true, 0);
             fp_mov(F4, F0, !f32);
@@ -1527,7 +1540,7 @@ void cf_bitstream_emit_mips32(void) {
 
     g_cf.jit_len = s_off;
     uint32_t str_base  = g_cf.jit_len;
-    uint32_t glob_base = (str_base + g_cf.str_used + 3u) & ~3u;
+    uint32_t glob_base = (str_base + g_cf.str_used + 7u) & ~7u;   /* match the image: 64-bit globals are 8-byte aligned */
 
     for (uint32_t fi = 0; fi < s_fix_cnt; fi++) {
         Mips32Fixup f = s_fix[fi];
