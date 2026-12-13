@@ -690,8 +690,11 @@ static uint16_t convert_wide(uint16_t w, CType from, CType to) {
             emit_node(OP_BRNZ, 0, 0, small, WIRE_NONE, WIRE_NONE, (int32_t)keep);
             emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_F64, 0), wide_addr(slot), WIRE_NONE, dro, 0);
             emit_label(keep);
-            return coerce_wire(emit_node(OP_MEM_LD, 0, MEM_AUX(MEM_F64, 0), wide_addr(slot),
-                                         WIRE_NONE, WIRE_NONE, 0),
+            /* The loaded value is an f64: FLAG_FLOAT keeps PnR from handing it
+             * an integer register the FP emitter would then spill to an
+             * unassigned slot. */
+            return coerce_wire(emit_node(OP_MEM_LD, FLAG_FLOAT, MEM_AUX(MEM_F64, 0),
+                                         wide_addr(slot), WIRE_NONE, WIRE_NONE, 0),
                                make_type(TY_F64), to);
         }
         if (ty_is_quad(to))
