@@ -279,6 +279,8 @@ static bool reg_home(uint8_t r) { return r < 32u; }
 
 static void load_wire(const IPCore *core, uint32_t rd, uint16_t id) {
     const Node *w = &g_cf.nodes[id];
+    /* Rematerialised constants are never stored: rebuild the immediate here. */
+    if (g_cf_remat[id] && w->op == OP_CONST) { li32(rd, (uint32_t)g_cf.consts[w->imm]); return; }
     if (reg_home(w->reg)) { if (w->reg != rd) ppc_mr(rd, w->reg); }
     else load_slot(rd, expr_slot(core, id));
 }
@@ -687,7 +689,7 @@ static void emit_core(IPCore *core) {
 
     for (uint32_t i = core->start_node; i < core->end_node; i++) {
         const Node *n = &g_cf.nodes[i];
-        if (n->flags & FLAG_DEAD) continue;
+        if ((n->flags & FLAG_DEAD) || g_cf_remat[i]) continue;
         uint16_t dst = (uint16_t)(core->num_extra_flops + n->next);
 
         switch (n->op) {

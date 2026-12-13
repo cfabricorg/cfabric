@@ -267,9 +267,6 @@ static bool is_branch_op(uint8_t op) {
 static void pnr_mark_remat(uint32_t i) {
     if (getenv("CF_NO_REMAT")) return;
     const Node *n = &g_cf.nodes[i];
-    /* x86-64 currently only re-materialises integer constants: the emitter has
-     * no stack-load remat path, so a marked MEM_LD would read a stale slot. */
-    if (g_cf.target_arch == ARCH_X64 && n->op != OP_CONST) return;
     /* A constant has no liveness: re-materialising it at each use is never
      * stale and always cheaper than a spill round-trip.  FP constants are left
      * alone because their materialisation goes through the literal pool. */
@@ -277,6 +274,9 @@ static void pnr_mark_remat(uint32_t i) {
         if (!(n->flags & FLAG_FLOAT)) g_cf_remat[i] = 1;
         return;
     }
+    /* Only the ARM64 emitter can fold a stack load into its consumer (address
+     * and memory kind included); the others would read a stale slot. */
+    if (g_cf.target_arch != ARCH_ARM64) return;
     uint8_t mk = MEM_AUX_KIND(n->aux);
     if (mk != MEM_I32 && mk != MEM_U32 && mk != MEM_I64) return;
     if (n->op != OP_MEM_LD || n->in1 != WIRE_NONE || n->in0 == WIRE_NONE || n->in0 >= i) return;
@@ -2030,7 +2030,9 @@ ppc_spill_only:;
             }
             n->reg  = REG_SPILLED;
             n->next = sp_slot;
-            if (target_arch == ARCH_ARM64 || target_arch == ARCH_X64) pnr_mark_remat(i);
+            if (target_arch == ARCH_ARM64 || target_arch == ARCH_X64 ||
+                target_arch == ARCH_PPC32 || target_arch == ARCH_RV32)
+                pnr_mark_remat(i);
         }
     }
 
