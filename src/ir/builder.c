@@ -116,24 +116,29 @@ uint16_t cf_ir_va_start(IPCore *core, uint16_t storage, int line) {
         core->uses_va_start = true;
         return va_base(VA_STACK, 8u * core->num_params);
     }
-    if (g_cf.target_arch == ARCH_ARM32 || g_cf.target_arch == ARCH_MIPS32) {
-        /* AAPCS32 / MIPS o32: the callee saves the four argument registers
+    if (g_cf.target_arch == ARCH_ARM32 || g_cf.target_arch == ARCH_MIPS32 ||
+        g_cf.target_arch == ARCH_RV32 || g_cf.target_arch == ARCH_PPC32 ||
+        g_cf.target_arch == ARCH_OR1K) {
+        /* AAPCS32 / MIPS o32 / ILP32 psABI / PowerPC32 / OpenRISC: the callee
+         * saves the argument registers
          * contiguously with the caller's stack arguments (o32 reserves the
          * 16-byte home), so the first variadic argument follows them.
          * stack arguments, so the first variadic argument is at that save
          * area plus the words the named parameters consumed.  The layout
          * mirrors the ARM32 emitter's parameter loop and argument staging. */
         core->uses_va_start = true;
+        uint32_t n_reg = g_cf.target_arch == ARCH_ARM32 || g_cf.target_arch == ARCH_MIPS32 ? 4u
+                       : g_cf.target_arch == ARCH_OR1K ? 6u : 8u;
         uint32_t reg = 0, stack_off = 0;
         for (uint8_t i = 0; i < core->num_params; i++) {
             CType type = g_cf.param_types[core->param_offset + i];
             uint32_t need = ty_is_float(type) ? (ty_is_f32(type) ? 1u : 2u)
                           : ty_is_wide_int(type) ? 2u : 1u;
             if (need == 2u && (reg & 1u)) reg++;
-            if (reg + need <= 4u) {
+            if (reg + need <= n_reg) {
                 reg += need;
             } else {
-                reg = 4;
+                reg = n_reg;
                 if (need == 2u && (stack_off & 4u)) stack_off += 4u;
                 stack_off += need * 4u;
             }
@@ -191,7 +196,9 @@ uint16_t cf_ir_va_copy(IPCore *core, uint16_t storage, uint16_t source, int line
 uint16_t cf_ir_va_arg(uint16_t list, CType type, uint16_t *next_list, int line) {
     check_va_space(22, line);
     *next_list = WIRE_NONE;
-    if (g_cf.target_arch == ARCH_ARM32 || g_cf.target_arch == ARCH_MIPS32) {
+    if (g_cf.target_arch == ARCH_ARM32 || g_cf.target_arch == ARCH_MIPS32 ||
+        g_cf.target_arch == ARCH_RV32 || g_cf.target_arch == ARCH_PPC32 ||
+        g_cf.target_arch == ARCH_OR1K) {
         /* The cursor is a plain pointer into the saved argument area; a
          * double or 64-bit integer is 8-byte aligned, as the caller staged
          * it. */

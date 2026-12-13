@@ -768,9 +768,14 @@ static void rv32_atomic(const IPCore *core, const Node *n) {
 
 /* ---- per-core emission --------------------------------------------------- */
 
+static bool     s_va_home;       /* a variadic core saved a0-a7 */
+static uint32_t s_va_base;       /* offset from s0 to that saved block */
+
 static void emit_core(IPCore *core) {
     core->jit_offset = s_off;
     s_argc = 0;
+    s_va_home = core->uses_va_start != 0;
+    s_va_base = 0;
     uint32_t core_fix_start = s_fix_cnt;
     memset(s_lbl, 0, sizeof(s_lbl));
 
@@ -806,6 +811,15 @@ static void emit_core(IPCore *core) {
     s_save_bytes = s_gpr_span + (uint32_t)s_fp_saved * 8u;
     s_frame_bytes = ((max_slots * 8u + local_mem + s_save_bytes + 8u) + 15u) & ~15u;
 
+    /* Variadic: save a0-a7 in a block below the incoming sp, contiguous with
+     * the caller's stack arguments (as AAPCS32 does) - va_list walks both.
+     * s0 stays at old-sp - 8, so the block is s0+8 and the stack arguments
+     * start at s0+40. */
+    if (s_va_home) {
+        rv_addi(RV_SP, RV_SP, -32);
+        for (uint32_t r = 0; r < 8u; r++) rv_sw(RV_A0 + r, RV_SP, (int32_t)(4u * r));
+        s_va_base = 8u;
+    }
     /* Prologue: ra/s0 save, s0 = old sp - 8, then the save area and the frame. */
     rv_addi(RV_SP, RV_SP, -(int32_t)(16u + s_save_bytes));
     rv_sw(RV_RA, RV_SP, (int32_t)(12u + s_save_bytes));
@@ -822,8 +836,51 @@ static void emit_core(IPCore *core) {
      * an even-aligned pair), floating point in fa0-fa7, then the stack. */
     {
         uint32_t reg = 0, stack_off = 0, fp_reg = 0;
+        uint32_t arg_off = 8u + (s_va_home ? 32u : 0u);
         for (uint16_t p = 0; p < core->num_params; p++) {
             CType pty = g_cf.param_types[core->param_offset + p];
+            if (ty_is_float(pty) && core->is_variadic) {
+                /* Variadic: the caller coerces a named float argument to an
+                 * even-aligned integer pair (AAPCS32 model), so it arrives in
+                 * the core bank, not fa0-fa7. */
+                bool f32 = ty_is_f32(pty);
+                uint32_t need = f32 ? 1u : 2u;
+                if (need == 2u && (reg & 1u)) reg++;
+                uint32_t w0, w1 = 0;
+                if (reg + need <= 8u) {
+                    w0 = RV_A0 + reg;
+                    w1 = w0 + 1u;
+                    reg += need;
+                } else {
+                    if (need == 2u && (stack_off & 4u)) stack_off += 4u;
+                    lw_at(RV_T0, (int32_t)(arg_off + stack_off));
+                    w0 = RV_T0;
+                    if (!f32) { lw_at(RV_T1, (int32_t)(arg_off + stack_off + 4u)); w1 = RV_T1; }
+                    stack_off += need * 4u;
+                }
+                const FlopSlot *pf = &core->slots[p];
+                if (REG_IS_FP(pf->phys)) {
+                    uint32_t fd = REG_FP_NUM(pf->phys);
+                    if (f32) {
+                        fp_fmv_wx(fd, w0);
+                    } else {
+                        /* No 64-bit GPR-to-FPR move: stage the native pair in
+                         * the free 8-byte gap just below the ra/s0 block and
+                         * load it as a double. */
+                        int32_t gap = -8;
+                        rv_sw(w0, RV_S0, gap);
+                        rv_sw(w1, RV_S0, gap + 4);
+                        fp_fld(fd, RV_S0, gap);
+                    }
+                } else if (reg_home(pf->phys)) {
+                    rv_addi(pf->phys, w0, 0);
+                    if (!f32) rv_addi(pf->phys + 1u, w1, 0);
+                } else {
+                    rv_sw(w0, RV_S0, slot_disp(pf->spill_idx));
+                    if (!f32) rv_sw(w1, RV_S0, slot_disp(pf->spill_idx) + 4);
+                }
+                continue;
+            }
             if (ty_is_float(pty)) {
                 bool f32 = ty_is_f32(pty);
                 if (fp_reg < 8u) {
@@ -832,8 +889,8 @@ static void emit_core(IPCore *core) {
                 } else {
                     /* Stack-passed FP parameter (beyond fa0-fa7). */
                     if (!f32 && (stack_off & 7u)) stack_off = (stack_off + 7u) & ~7u;
-                    if (f32) fp_flw(RV_FT0, RV_S0, (int32_t)(8u + stack_off));
-                    else     fp_fld(RV_FT0, RV_S0, (int32_t)(8u + stack_off));
+                    if (f32) fp_flw(RV_FT0, RV_S0, (int32_t)(arg_off + stack_off));
+                    else     fp_fld(RV_FT0, RV_S0, (int32_t)(arg_off + stack_off));
                     fp_store_local(&core->slots[p], RV_FT0, f32);
                     stack_off += f32 ? 4u : 8u;
                 }
@@ -857,13 +914,13 @@ static void emit_core(IPCore *core) {
                     if (stack_off & 4u) stack_off += 4u;
                     int32_t off = g_cf.body_params[core->body_param_offset + p].quad_offset -
                                   (int32_t)s_frame_bytes;
-                    lw_at(RV_T0, (int32_t)(8u + stack_off));
-                    lw_at(RV_T1, (int32_t)(12u + stack_off));
+                    lw_at(RV_T0, (int32_t)(arg_off + stack_off));
+                    lw_at(RV_T1, (int32_t)(arg_off + stack_off + 4u));
                     sw_at(RV_T0, off);
                     sw_at(RV_T1, off + 4);
                     stack_off += 8;
                 } else {
-                    lw_at(RV_T0, (int32_t)(8u + stack_off));
+                    lw_at(RV_T0, (int32_t)(arg_off + stack_off));
                     store_local(&core->slots[p], RV_T0);
                     stack_off += 4;
                 }
@@ -881,6 +938,12 @@ static void emit_core(IPCore *core) {
             break;
         case OP_LABEL:
             if (n->imm < MAX_LABELS) { s_lbl[n->imm] = s_off; s_all_lbl[n->imm] = s_off; }
+            break;
+        case OP_VA_BASE:
+            if (n->aux != VA_STACK)
+                cf_die(0, "RV32: only the stack va_list area is supported");
+            add_imm32(RV_T0, RV_S0, (int32_t)(s_va_base + (uint32_t)n->imm), RV_T1);
+            store_wire(core, i, RV_T0);
             break;
         case OP_CONST:
             if (n->flags & FLAG_FLOAT) {
