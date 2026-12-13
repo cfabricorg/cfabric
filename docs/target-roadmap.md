@@ -44,7 +44,8 @@ Remaining:
       but only ~3.5% smaller on the kernel example and larger on wide-int code.
 - [ ] Floating point in Thumb mode (VFP T32 encodings).
 - [ ] NEON / SIMD (currently disabled for the target).
-- [ ] Atomics (LDREX/STREX), inline asm, TLS.
+- [x] 32-bit atomics (`LDREX`/`STREX`).
+- [ ] 64-bit atomics, inline asm, TLS.
 - [ ] In-process A32 JIT - requires porting CFabric itself to a 32-bit ARM host
       first (`HOST_ARCH` currently accepts only ARM64/x64/RV64).
 - [x] Run the ARM32 backend across the wider `tests/programs/` suite: every
@@ -57,10 +58,10 @@ linear-scan register allocation into `s1`/`s2`-`s11` (`CF_NO_REGALLOC=1`
 restores spill-all), f32/f64 with the F/D extensions, ILP32D argument staging
 including FP stack arguments, dense switch tables, bulk copies, alloca, bit
 intrinsics, RVC (`--density`), ELF32 object output (`-c`), constant
-rematerialisation of spilled wires, and the bare-metal ELF32 image for
-`qemu-system-riscv32 -M virt`.
+rematerialisation of spilled wires, 64-bit integer memory loads/stores, and
+the bare-metal ELF32 image for `qemu-system-riscv32 -M virt`.
 
-Remaining:
+Remaining (run coverage 44/50):
 - [ ] In-tree linker target applier (external `riscv64-elf-ld` works today).
 - [ ] Atomics (A extension), inline asm, TLS.
 - [ ] Variadic floating-point arguments (the frontend gates `va_list` to ARM64, ARM32, x86-64 and IA-32).
@@ -81,7 +82,9 @@ Remaining:
 - [ ] 8/16-bit atomics and 64-bit atomics (the word-sized `lwarx` is the limit).
 - [ ] AltiVec / SPE SIMD, inline asm, TLS.
 - [ ] Single-hart only: no `cf_run_parallel` dispatcher in the boot stub.
-- [ ] Run the backend across the wider `tests/programs/` suite.
+- [ ] Run the backend across the wider `tests/programs/` suite (run
+      coverage 40/50: variadic definitions, 64-bit atomics, computed goto
+      and a few output mismatches remain).
 
 ## MIPS32 backlog
 
@@ -100,7 +103,9 @@ Remaining:
 - [ ] 8/16-bit atomics and 64-bit atomics (the word-sized `ll`/`sc` is the
       limit).
 - [ ] MDMX / MSA SIMD, inline asm, TLS.
-- [ ] Run the backend across the wider `tests/programs/` suite.
+- [ ] Run the backend across the wider `tests/programs/` suite (run
+      coverage 42/50: variadic definitions, 64-bit atomics, computed goto
+      and a few output mismatches remain).
 - [ ] Register allocation for double-precision FP wires (Flip-Flops and f32
       wires are coloured).
 
@@ -122,7 +127,8 @@ Remaining:
 - [ ] 8/16-bit atomics and 64-bit atomics (the word-sized `l.lwa`/`l.swa`
       is the limit).
 - [ ] SIMD, inline asm, TLS.
-- [ ] Run the backend across the wider `tests/programs/` suite.
+- [ ] Run the backend across the wider `tests/programs/` suite (run
+      coverage 29/50; `%f` printing and several double paths still differ).
 - [ ] Register allocation for double-precision FP wires (Flip-Flops and f32
       wires are coloured; the FPU shares the GPR file).
 
@@ -198,6 +204,19 @@ widths, `%s`, `%c`, `%p`, `%f`, flags/width/precision) plus the
 string/memory/heap helpers the corpus uses, and `vsnprintf` over a real
 `va_list`.  ARM32 now compiles variadic definitions itself (AAPCS32 base
 standard), so its `va_list` is a pointer into the saved argument area.
+
+Big-endian targets (PPC32, MIPS32, OR1K) surface a shared class of bugs:
+
+- 8-byte globals must be 8-byte aligned. The bare-metal image writer and the
+  emitter's global-address base have to round the data arena start
+  identically, or the code addresses globals 4 bytes off from where the boot
+  stub zeroes them (MIPS `sdc1`/`ldc1` then trap).
+- Bit numbering is LSB-first in the *value*, so any access wider than a byte
+  is endian-dependent: bit-field read-modify-write and sub-width
+  store-to-load forwarding must be restricted to the byte model on
+  big-endian targets.
+- A test that puns bytes through casts (`13`, `17`) is endian-dependent by
+  design; a mismatch there is not a backend bug.
 
 The matrix is the per-target backlog: a program that *differs* names a real
 backend bug, a rejection names a missing feature.  Host comparisons are LP64
