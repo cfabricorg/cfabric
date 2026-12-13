@@ -19,11 +19,41 @@ void *vala_grow(void *data, size_t *capacity, size_t element, size_t needed) {
 static bool ident_start(unsigned char c) { return isalpha(c) || c == '_'; }
 static bool ident_char(unsigned char c) { return isalnum(c) || c == '_'; }
 
+/* Keep identifier kinds unchanged: these flags describe contextual uses. */
+static uint32_t keyword_flags(CfStr word) {
+#define KEY(name, flags) {CF_STR_INIT(name), flags}
+    static const struct { CfStr name; uint32_t flags; } words[26][5] = {
+        ['a' - 'a'] = {KEY("abstract", MOD_ABSTRACT), KEY("async", MOD_ASYNC), KEY("as", V_KW_AS)},
+        ['c' - 'a'] = {KEY("class", V_KW_RECORD), KEY("const", V_KW_DECLARATION)},
+        ['d' - 'a'] = {KEY("delegate", V_KW_DECLARATION)},
+        ['e' - 'a'] = {KEY("extern", MOD_EXTERN), KEY("enum", V_KW_RECORD), KEY("errordomain", V_KW_RECORD)},
+        ['i' - 'a'] = {KEY("internal", MOD_INTERNAL), KEY("inline", MOD_INLINE),
+                       KEY("interface", V_KW_RECORD), KEY("in", V_KW_IN), KEY("is", V_KW_IS)},
+        ['n' - 'a'] = {KEY("namespace", V_KW_DECLARATION), KEY("new", MOD_NEW | V_KW_EXPRESSION)},
+        ['o' - 'a'] = {KEY("override", MOD_OVERRIDE)},
+        ['p' - 'a'] = {KEY("public", MOD_PUBLIC), KEY("private", MOD_PRIVATE), KEY("protected", MOD_PROTECTED)},
+        ['r' - 'a'] = {KEY("return", V_KW_EXPRESSION | V_KW_REGEX_PREFIX)},
+        ['s' - 'a'] = {KEY("static", MOD_STATIC), KEY("sealed", MOD_SEALED), KEY("struct", V_KW_RECORD)},
+        ['t' - 'a'] = {KEY("throw", V_KW_EXPRESSION)},
+        ['u' - 'a'] = {KEY("using", V_KW_DECLARATION), KEY("unowned", V_KW_UNOWNED)},
+        ['v' - 'a'] = {KEY("virtual", MOD_VIRTUAL), KEY("var", V_KW_EXPRESSION)},
+        ['y' - 'a'] = {KEY("yield", V_KW_EXPRESSION | V_KW_REGEX_PREFIX)},
+    };
+#undef KEY
+    unsigned letter = (unsigned char)word.ptr[0] - 'a';
+    if (letter < sizeof(words) / sizeof(*words))
+        for (size_t i = 0; i < sizeof(words[0]) / sizeof(*words[0]) && words[letter][i].name.len; i++)
+            if (cf_str_eq(word, words[letter][i].name)) return words[letter][i].flags;
+    return 0;
+}
+
 static void push_token(VUnit *unit, int kind, const char *text, size_t length, int line) {
     unit->tokens = vala_grow(unit->tokens, &unit->token_capacity,
                              sizeof(*unit->tokens), unit->token_count + 1);
+    CfStr span = cf_str(text, length);
     unit->tokens[unit->token_count++] = (VToken){
-        .text = cf_str(text, length), .kind = kind, .line = line, .source = unit->lex_source,
+        .text = span, .kind = kind, .line = line, .source = unit->lex_source,
+        .keyword = kind == V_ID ? keyword_flags(span) : 0,
     };
 }
 
@@ -35,7 +65,7 @@ static bool regex_context(VToken previous) {
     case V_EQ: case V_NE: case V_LE: case V_GE: case V_AND: case V_OR: case V_COALESCE: case V_LAMBDA:
         return true;
     default:
-        return vala_word(previous, CF_STR_LIT("return")) || vala_word(previous, CF_STR_LIT("yield"));
+        return (previous.keyword & V_KW_REGEX_PREFIX) != 0;
     }
 }
 
@@ -113,16 +143,40 @@ static const char *lex_template(VUnit *unit, const char *s, int *line, unsigned 
     return s + 1;
 }
 
-static const char *lex_tokens(VUnit *unit, const char *source, int *current_line, unsigned nesting) {
-    static const struct { const char *text; int kind; } operators[] = {
-        {"=>", V_LAMBDA}, {"<<=", V_SHL_EQ}, {">>=", V_SHR_EQ}, {"...", V_DOTS},
-        {"==", V_EQ}, {"!=", V_NE}, {"<=", V_LE}, {">=", V_GE},
-        {"<<", V_SHL}, {">>", V_SHR}, {"&&", V_AND}, {"||", V_OR},
-        {"??", V_COALESCE}, {"?.", V_NULL_MEMBER},
-        {"++", V_INC}, {"--", V_DEC}, {"+=", V_ADD_EQ}, {"-=", V_SUB_EQ},
-        {"*=", V_MUL_EQ}, {"/=", V_DIV_EQ}, {"%=", V_MOD_EQ},
-        {"&=", V_AND_EQ}, {"|=", V_OR_EQ}, {"^=", V_XOR_EQ}, {"->", V_ARROW},
+static int punctuation(const char **cursor, int line) {
+    static const struct { char suffix; uint16_t kind; } pairs['|' + 1][3] = {
+        ['='] = {{'=', V_EQ}, {'>', V_LAMBDA}}, ['!'] = {{'=', V_NE}},
+        ['<'] = {{'<', V_SHL}, {'=', V_LE}}, ['>'] = {{'>', V_SHR}, {'=', V_GE}},
+        ['&'] = {{'&', V_AND}, {'=', V_AND_EQ}}, ['|'] = {{'|', V_OR}, {'=', V_OR_EQ}},
+        ['?'] = {{'?', V_COALESCE}, {'.', V_NULL_MEMBER}},
+        ['+'] = {{'+', V_INC}, {'=', V_ADD_EQ}}, ['-'] = {{'-', V_DEC}, {'=', V_SUB_EQ}, {'>', V_ARROW}},
+        ['*'] = {{'=', V_MUL_EQ}}, ['/'] = {{'=', V_DIV_EQ}}, ['%'] = {{'=', V_MOD_EQ}},
+        ['^'] = {{'=', V_XOR_EQ}}, ['.'] = {{'.', V_DOTS}},
     };
+    unsigned char first = (unsigned char)**cursor;
+    const char *next = *cursor + 1;
+    if (first < sizeof(pairs) / sizeof(*pairs)) {
+        for (size_t i = 0; i < sizeof(pairs[0]) / sizeof(*pairs[0]) && pairs[first][i].kind; i++) {
+            if (*next != pairs[first][i].suffix) continue;
+            int kind = pairs[first][i].kind;
+            if (kind == V_DOTS && next[1] != '.') break;
+            next++;
+            if (kind == V_DOTS) next++;
+            else if ((kind == V_SHL || kind == V_SHR) && *next == '=') {
+                kind = kind == V_SHL ? V_SHL_EQ : V_SHR_EQ;
+                next++;
+            }
+            *cursor = next;
+            return kind;
+        }
+    }
+    if (!strchr("(){}[];,.?:+-*/%=<>!~&|^", first))
+        cf_die(line, "Vala: unexpected character '%c'", first);
+    *cursor = next;
+    return first;
+}
+
+static const char *lex_tokens(VUnit *unit, const char *source, int *current_line, unsigned nesting) {
     if (nesting > 256) cf_die(*current_line, "Vala: string templates are nested too deeply");
     int line = *current_line;
     unsigned parentheses = 0;
@@ -179,11 +233,9 @@ static const char *lex_tokens(VUnit *unit, const char *source, int *current_line
             continue;
         }
 
-        const char *start = s;
         const char *text = s;
         int token_line = line;
         int kind = V_EOF;
-        size_t length;
         if (ident_start((unsigned char)*s) || (*s == '@' && ident_char((unsigned char)s[1]))) {
             if (*s == '@') text = ++s;
             do { s++; } while (ident_char((unsigned char)*s));
@@ -228,20 +280,9 @@ static const char *lex_tokens(VUnit *unit, const char *source, int *current_line
             if (*s != delimiter) cf_die(token_line, "Vala: unterminated literal");
             kind = delimiter == '"' ? V_TEXT : V_CHAR;
         } else if (*s) {
-            for (size_t i = 0; i < sizeof(operators) / sizeof(*operators); i++) {
-                size_t size = strlen(operators[i].text);
-                if (strncmp(s, operators[i].text, size) != 0) continue;
-                kind = operators[i].kind;
-                s += size;
-                break;
-            }
-            if (s == start) {
-                if (!strchr("(){}[];,.?:+-*/%=<>!~&|^", *s))
-                    cf_die(line, "Vala: unexpected character '%c'", *s);
-                kind = (unsigned char)*s++;
-            }
+            kind = punctuation(&s, line);
         }
-        length = (size_t)(s - text);
+        size_t length = (size_t)(s - text);
         if (kind == V_TEXT || kind == V_CHAR) s++;
         if (nesting && kind == '(') parentheses++;
         if (nesting && kind == ')') parentheses--;

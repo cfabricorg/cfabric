@@ -6,14 +6,6 @@
 
 static VUnit unit;
 
-enum {
-    MOD_STATIC = 1, MOD_PUBLIC = 2, MOD_PRIVATE = 4, MOD_EXTERN = 8, MOD_PROTECTED = 16,
-    MOD_VIRTUAL = 32, MOD_ABSTRACT = 64, MOD_OVERRIDE = 128,
-    MOD_INTERNAL = 256, MOD_SEALED = 512, MOD_NEW = 1024, MOD_INLINE = 2048, MOD_ASYNC = 4096,
-    MOD_CLASS = 8192, MOD_LOCAL_FUNCTION = 16384,
-    MOD_ACCESS = MOD_PUBLIC | MOD_PRIVATE | MOD_PROTECTED | MOD_INTERNAL,
-};
-
 static void skip_lambda_expression(VParser *p);
 static uint32_t closing_paren(const VUnit *unit, uint32_t open);
 static void declare_local_function(VParser *p, CfStr name, VType result, bool is_static);
@@ -504,26 +496,13 @@ static VType parse_parameter_type(VParser *p) {
 
 static uint16_t modifiers(VParser *p) {
     uint16_t bits = 0;
-    for (;;) {
-        uint16_t next;
-        if (vala_take_word(p, CF_STR_LIT("static"))) next = MOD_STATIC;
-        else if (vala_take_word(p, CF_STR_LIT("public"))) next = MOD_PUBLIC;
-        else if (vala_take_word(p, CF_STR_LIT("internal"))) next = MOD_INTERNAL;
-        else if (vala_take_word(p, CF_STR_LIT("private"))) next = MOD_PRIVATE;
-        else if (vala_take_word(p, CF_STR_LIT("protected"))) next = MOD_PROTECTED;
-        else if (vala_take_word(p, CF_STR_LIT("extern"))) next = MOD_EXTERN;
-        else if (vala_take_word(p, CF_STR_LIT("virtual"))) next = MOD_VIRTUAL;
-        else if (vala_take_word(p, CF_STR_LIT("abstract"))) next = MOD_ABSTRACT;
-        else if (vala_take_word(p, CF_STR_LIT("override"))) next = MOD_OVERRIDE;
-        else if (vala_take_word(p, CF_STR_LIT("sealed"))) next = MOD_SEALED;
-        else if (vala_take_word(p, CF_STR_LIT("new"))) next = MOD_NEW;
-        else if (vala_take_word(p, CF_STR_LIT("inline"))) next = MOD_INLINE;
-        else if (vala_take_word(p, CF_STR_LIT("async"))) next = MOD_ASYNC;
-        else return bits;
+    for (uint16_t next; (next = vala_modifier(vala_peek(p)));) {
+        p->pos++;
         if (bits & next || ((next & MOD_ACCESS) && (bits & MOD_ACCESS)))
             cf_die(vala_line(p), "Vala: conflicting declaration modifiers");
         bits |= next;
     }
+    return bits;
 }
 
 static enum VAccess declared_access(uint16_t mods, enum VAccess fallback) {
@@ -1792,12 +1771,6 @@ VFunction *vala_specialize(VParser *p, CfStr space, CfStr name) {
 
 static bool record_declaration(VParser *p, bool predeclare, VAttributes attr, uint16_t mods);
 
-static bool record_keyword(VParser *p) {
-    return vala_at_word(p, CF_STR_LIT("class")) || vala_at_word(p, CF_STR_LIT("struct")) ||
-           vala_at_word(p, CF_STR_LIT("interface")) || vala_at_word(p, CF_STR_LIT("enum")) ||
-           vala_at_word(p, CF_STR_LIT("errordomain"));
-}
-
 static CfStr member_namespace(VParser *p, VRecord *record) {
     if (!record->member_space.len) {
         char path[CF_IDENT_SIZE];
@@ -1862,7 +1835,7 @@ static void record_members(VParser *p, VRecord *record, bool predeclare) {
                 mods |= MOD_CLASS | after;
             }
         }
-        if (record_keyword(p) || vala_at_word(p, CF_STR_LIT("delegate"))) {
+        if ((vala_peek(p).keyword & V_KW_RECORD) || vala_at_word(p, CF_STR_LIT("delegate"))) {
             if (!record->is_class) cf_die(vala_line(p), "Vala: nested types require a class or interface");
             CfStr outer = p->space;
             p->space = member_namespace(p, record);
@@ -2139,17 +2112,9 @@ static bool top_level_declaration(const VParser *p) {
     const VToken *token = &p->unit->tokens[p->pos];
     if (token->kind == '[') return true;
     if (token->kind != V_ID) return false;
-    static const char *const declarations[] = {
-        "using", "namespace", "const", "class", "struct", "interface", "enum", "errordomain", "delegate",
-        "public", "private", "protected", "internal", "static", "extern", "virtual", "abstract",
-        "override", "sealed", "inline", "async",
-    };
-    for (size_t i = 0; i < sizeof(declarations) / sizeof(*declarations); i++)
-        if (vala_word(*token, cf_str_cstr(declarations[i]))) return true;
-    if (vala_word(*token, CF_STR_LIT("var")) || vala_word(*token, CF_STR_LIT("new")) ||
-        vala_word(*token, CF_STR_LIT("return")) || vala_word(*token, CF_STR_LIT("throw")) ||
-        vala_word(*token, CF_STR_LIT("yield"))) return false;
-    if (vala_word(*token, CF_STR_LIT("unowned"))) token++;
+    if (token->keyword & V_KW_EXPRESSION) return false;
+    if (token->keyword & (V_KW_DECLARATION | V_KW_RECORD | UINT16_MAX)) return true;
+    if (token->keyword & V_KW_UNOWNED) token++;
     if (token++->kind != V_ID) return false;
     while (token->kind == '.' && token[1].kind == V_ID) token += 2;
     if (token->kind == '<') {

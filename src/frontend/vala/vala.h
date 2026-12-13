@@ -12,12 +12,27 @@ enum VTokenKind {
     V_TEMPLATE, V_TEMPLATE_VALUE, V_TEMPLATE_BOUNDARY, V_TEMPLATE_END, V_VERBATIM, V_REGEX, V_MEMBERSHIP
 };
 
+enum {
+    MOD_STATIC = 1, MOD_PUBLIC = 2, MOD_PRIVATE = 4, MOD_EXTERN = 8, MOD_PROTECTED = 16,
+    MOD_VIRTUAL = 32, MOD_ABSTRACT = 64, MOD_OVERRIDE = 128,
+    MOD_INTERNAL = 256, MOD_SEALED = 512, MOD_NEW = 1024, MOD_INLINE = 2048, MOD_ASYNC = 4096,
+    MOD_CLASS = 8192, MOD_LOCAL_FUNCTION = 16384,
+    MOD_ACCESS = MOD_PUBLIC | MOD_PRIVATE | MOD_PROTECTED | MOD_INTERNAL,
+};
+
+enum {
+    V_KW_DECLARATION = 1u << 16, V_KW_RECORD = 1u << 17, V_KW_EXPRESSION = 1u << 18,
+    V_KW_UNOWNED = 1u << 19, V_KW_IN = 1u << 20, V_KW_IS = 1u << 21,
+    V_KW_AS = 1u << 22, V_KW_REGEX_PREFIX = 1u << 23,
+};
+
 typedef struct {
     CfStr text;
     int kind;
     int line;
     uint32_t source;
     uint32_t regex_flags, regex_cache;
+    uint32_t keyword; /* Modifier bits and contextual uses of identifiers. */
 } VToken;
 
 static inline unsigned vala_array_rank(const VToken *token) {
@@ -1022,6 +1037,7 @@ static inline bool vala_take(VParser *p, int kind) {
     p->pos++;
     return true;
 }
+static inline uint16_t vala_modifier(VToken token) { return (uint16_t)token.keyword; }
 static inline bool vala_word(VToken token, CfStr word) {
     return token.kind == V_ID && cf_str_eq(token.text, word);
 }

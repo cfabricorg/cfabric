@@ -2967,7 +2967,7 @@ static uint32_t first_membership(const VParser *p) {
         VToken token = p->unit->tokens[i];
         if (token.kind == V_EOF) return 0;
         if (!depth) {
-            if (vala_word(token, CF_STR_LIT("in"))) return i;
+            if (token.keyword & V_KW_IN) return i;
             if (token.kind == ')' || token.kind == ']' || token.kind == '}' || token.kind == ',' ||
                 token.kind == ';' || token.kind == ':' || token.kind == '?' || token.kind == V_COALESCE ||
                 token.kind == V_LAMBDA || token.kind == V_TEMPLATE_END || token.kind == V_OR || token.kind == V_AND ||
@@ -3085,10 +3085,9 @@ static VExpr expression(VParser *p, int minimum) {
     } else {
         left = unary(p);
     }
-    while (vala_kind(p) <= V_DOTS) {
-        int op = vala_at_word(p, CF_STR_LIT("in")) ? V_MEMBERSHIP : vala_kind(p);
-        bool is = vala_at_word(p, CF_STR_LIT("is"));
-        bool as = vala_at_word(p, CF_STR_LIT("as"));
+    for (VToken token; (token = vala_peek(p)).kind <= V_DOTS;) {
+        int op = token.keyword & V_KW_IN ? V_MEMBERSHIP : token.kind;
+        bool is = (token.keyword & V_KW_IS) != 0, as = (token.keyword & V_KW_AS) != 0;
         if ((is || as) && minimum <= operators['<'].precedence + 2) {
             p->pos++;
             VType target = vala_type(p, true);

@@ -78,14 +78,6 @@ static uint32_t close_group(const VToken *tokens, uint32_t pos, int close) {
     cf_die(tokens[pos].line, "Vala: unterminated group in binding");
 }
 
-static bool binding_modifier(VToken token) {
-    static const char *const modifiers[] = {"public", "private", "internal", "protected", "extern",
-        "abstract", "sealed", "virtual", "override", "static", "new", "inline", "async"};
-    for (size_t i = 0; i < sizeof(modifiers) / sizeof(*modifiers); i++)
-        if (vala_word(token, cf_str_cstr(modifiers[i]))) return true;
-    return false;
-}
-
 static bool posix_stat(const BindingDeclaration *decl) {
     return decl->posix && decl->kind == B_STRUCT && cf_str_eq(decl->name, CF_STR_LIT("Stat"));
 }
@@ -135,11 +127,10 @@ static void index_scope(BindingIndex *index, uint32_t first, uint32_t last, int 
             pos = close_group(tokens, pos, ']');
         }
         bool async = false, static_member = false;
-        while (binding_modifier(tokens[pos])) {
-            async |= vala_word(tokens[pos], CF_STR_LIT("async"));
-            static_member |= vala_word(tokens[pos], CF_STR_LIT("static"));
-            decl.required |= vala_word(tokens[pos], CF_STR_LIT("abstract"));
-            pos++;
+        for (uint16_t modifier; (modifier = vala_modifier(tokens[pos])); pos++) {
+            async |= (modifier & MOD_ASYNC) != 0;
+            static_member |= (modifier & MOD_STATIC) != 0;
+            decl.required |= (modifier & MOD_ABSTRACT) != 0;
         }
         if (vala_word(tokens[pos], CF_STR_LIT("namespace"))) decl.kind = B_NAMESPACE;
         else if (vala_word(tokens[pos], CF_STR_LIT("class"))) decl.kind = B_CLASS;
