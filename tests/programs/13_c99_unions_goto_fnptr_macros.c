@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <string.h>
 
 /* 1. Function-like macros, #, ##, #elif, and full #if constant expressions */
 #define VER_MAJOR 2
@@ -81,11 +82,16 @@ int main(void) {
     printf("macro=%d max=%d cfg=%d str=%s\n", val_1, MAX2(17, 42), CFG_TAG, STR(cfabric_c99));
     printf("quoted=%s empty=[%s]\n", STR(call("a,b", '\\')), STR());
 
-    /* Union type punning (IEEE-754 1.5f == 0x3FC00000) */
+    /* Union type punning (IEEE-754 1.5f == 0x3FC00000).  The byte view is
+     * printed as a sum and a round trip so the result is the same whichever
+     * byte order the target has. */
     FloatBits fb;
     fb.f = 1.5f;
-    printf("union=0x%08X bytes=%u,%u,%u,%u sz=%zu\n",
-           fb.u, fb.b[0], fb.b[1], fb.b[2], fb.b[3], sizeof(FloatBits));
+    uint32_t fb_back;
+    memcpy(&fb_back, fb.b, sizeof fb_back);
+    printf("union=0x%08X bytesum=%u sz=%zu roundtrip=%d\n",
+           fb.u, (unsigned)(fb.b[0] + fb.b[1] + fb.b[2] + fb.b[3]),
+           sizeof(FloatBits), fb_back == fb.u);
 
     /* Local designated initializers */
     Vec3 lv = { .y = 77, .x = 33 };

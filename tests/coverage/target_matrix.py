@@ -44,8 +44,11 @@ TARGETS = {
     "mips32": (["--arch=mips32"],
                ["qemu-system-mips", "-M", "malta", "-display", "none",
                 "-serial", "null", "-serial", "null", "-serial", "stdio"]),
+    # -cpu any: the default or1200 model has no double-precision FPU
+    # (ORFPX64A32), so every lf.*.d raises an illegal instruction. The
+    # "any" model implements the full OR1K FPU.
     "or1k":   (["--arch=or1k"],
-               ["qemu-system-or1k", "-M", "or1k-sim", "-nographic"]),
+               ["qemu-system-or1k", "-M", "or1k-sim", "-cpu", "any", "-nographic"]),
     "ppc32":  (["--arch=ppc32"],
                ["qemu-system-ppc", "-M", "bamboo", "-nographic"]),
     "rv32":   (["--arch=rv32"],

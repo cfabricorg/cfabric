@@ -5,13 +5,14 @@
  * take address of non-lvalue". Cast parens must be recognized: the parens
  * enclose a *type*, not an expression. This kernel exercises both directions:
  * casts that need the address taken, and `(expr) & mask` that must stay
- * binary. Byte-for-byte comparable with clang (little-endian assumed for the
- * byte pun, same as every host this suite runs on). */
+ * binary. Comparable with clang on any endianness: the byte puns are chosen
+ * so the printed values do not depend on memory order. */
 #include <stdio.h>
 #include <stdint.h>
+#include <string.h>
 
 int main(void) {
-    int   x = 258;        /* 0x102 */
+    int   x = 0x01010101;  /* every byte is 1, whichever byte is lowest */
     float f = 1.5f;
     char  buf[8];
 
@@ -21,11 +22,16 @@ int main(void) {
            (void *)&f != (void *)0,
            (void *)&buf != (void *)0);
 
-    /* Pun through a cast (little-endian), from fully initialized storage. */
+    /* Pun through a cast, from fully initialized storage.  The words are
+     * read back in native order, so this checks the round trip rather than
+     * assuming little-endian. */
     unsigned halves[2] = { 0x3FC00000u, 0x40000000u };
-    printf("lo_byte=%d mid=%.2f\n",
+    double mid = *(const volatile double *)&halves[0];
+    unsigned back[2];
+    memcpy(back, &mid, sizeof back);
+    printf("lo_byte=%d mid_ok=%d\n",
            *(const unsigned char *)&x,
-           *(const volatile double *)&halves[0]);
+           back[0] == halves[0] && back[1] == halves[1]);
 
     /* Expression parens: '&' is binary. */
     int a = 0xF0, b = 0x3C;

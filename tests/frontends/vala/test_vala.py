@@ -2026,7 +2026,46 @@ def test_posix_realpath(directory, hosted):
         expect(run(executable), code=42)
 
 
+def host_vapi(package):
+    """The installed Vala binding for `package`, or None.
+
+    CFabric projects the host bindings on top of a built-in subset, so a
+    test that needs a declaration only the real binding supplies can only
+    run where that binding is installed.  Search the same directories
+    CFabric does (see src/frontend/vala/vapi.c).
+    """
+    import glob
+    data = os.environ.get("XDG_DATA_HOME")
+    if not data:
+        data = os.path.join(os.environ.get("HOME", ""), ".local", "share")
+    dirs = [data] + (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+    if sys.platform == "darwin":
+        dirs += ["/opt/homebrew/share", "/opt/local/share"]
+    for directory in dirs:
+        for path in sorted(glob.glob(os.path.join(directory, "vala*", "vapi", package + ".vapi"))):
+            return Path(path)
+    return None
+
+
+def vapi_defines(package, declaration):
+    path = host_vapi(package)
+    return path is not None and declaration in path.read_text(errors="ignore")
+
+
+def require_vapi(package, what, declaration=None):
+    """False (with a skip message) when the host binding cannot supply it."""
+    if host_vapi(package) is None:
+        print(f"  [SKIP] {what}: the host Vala {package} binding is unavailable")
+        return False
+    if declaration is not None and not vapi_defines(package, declaration):
+        print(f"  [SKIP] {what}: the host Vala {package} binding has no {declaration}")
+        return False
+    return True
+
+
 def test_posix_stat(directory, hosted):
+    if not require_vapi("posix", "Posix.Stat", "struct Stat"):
+        return
     source = fixture(directory, "posix_stat.vala", """
         int main (string[] args) {
             int fd = Posix.open (args[1], Posix.O_RDONLY);
@@ -8998,6 +9037,12 @@ def main():
         print("  [SKIP] Vala frontend disabled")
         return
     expect(enabled)
+    # The suite projects the host's Vala bindings; without the standard
+    # GLib/GObject ones most of it cannot be compiled, so skip like the
+    # other host-capability gates below.
+    if host_vapi("glib-2.0") is None or host_vapi("gobject-2.0") is None:
+        print("  [SKIP] the host Vala GLib bindings are unavailable")
+        return
     test_checked_views()
     test_checked_multidimensional_arrays()
     posix_cli = (CFABRIC, "--profile=posix")

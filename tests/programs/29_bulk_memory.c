@@ -27,7 +27,9 @@ static int partial_then_read(void) {
 static int copy_sizes(void) {
     int total = 0;
     { struct Big x, y; memset(&x, 0, sizeof x); x.a[0] = 3; x.d = 2.5; x.tail[5] = 9;
-      y = x; total += y.a[0] + (int)y.d + y.tail[5] + (int)sizeof y; }
+      /* sizeof is target-dependent (LP64 host vs ILP32 target), so add a
+       * neutral yes/no that the two objects agree in size, not the size. */
+      y = x; total += y.a[0] + (int)y.d + y.tail[5] + (sizeof y == sizeof x ? 1 : 0); }
     { struct Pair p, q; memset(&p, 0, sizeof p); p.b[2].a[10] = 40;
       q = p; total += q.b[2].a[10]; }
     { char s[300]; memset(s, 5, sizeof s); char t[300]; memcpy(t, s, sizeof t);

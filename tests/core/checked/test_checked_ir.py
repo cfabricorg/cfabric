@@ -25,7 +25,7 @@ module testbench;
     wire done;
     always #5 clk = ~clk;
     checked_join dut(.clk(clk), .rst_n(rst_n), .start(start),
-                     .arg0(arg), .result(result), .done(done));
+                     .arg0(arg[0]), .result(result), .done(done));
 
     task check;
         input [63:0] choice, expected;
@@ -76,7 +76,7 @@ module testbench;
     wire done, we;
     always #5 clk = ~clk;
     checked_cleanup dut(.clk(clk), .rst_n(rst_n), .start(start),
-                        .arg0(arg), .arg1(64'd128), .result(result), .done(done),
+                        .arg0(arg[0]), .arg1(64'd128), .result(result), .done(done),
                         .mem_addr(addr), .mem_wdata(data), .mem_we(we), .mem_rdata(trace));
 
     always @(posedge clk) begin
@@ -219,7 +219,11 @@ def simulate(rtl, bench=TESTBENCH):
         if iverilog and vvp:
             run(iverilog, "-g2012", "-s", "testbench", "-o", "sim", "join.v", "testbench.sv", cwd=tmp)
             return run(vvp, "sim", cwd=tmp).stdout
+        # The generated RTL relies on implicit width extension and truncation
+        # (a narrow wire assigned to a wide reg, the low bit of a bool
+        # argument); new Verilator releases warn on that by default.
         run(verilator, "--binary", "--timing", "--top-module", "testbench",
+            "-Wno-WIDTHEXPAND", "-Wno-WIDTHTRUNC",
             "join.v", "testbench.sv", cwd=tmp)
         return run(directory / "obj_dir/Vtestbench", cwd=tmp).stdout
 
