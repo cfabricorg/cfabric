@@ -51,6 +51,20 @@ fn configured(settings Settings) Mode {
     return settings.mode
 }
 
+fn (mode Mode) is_running() bool {
+    return mode == .running
+}
+
+fn test_enum_membership_before_logical_and() {
+    mode := Mode.running
+    assert mode in [.idle, .running] && mode.is_running()
+    assert mode in [.running]&& mode.is_running()
+    assert mode in [.idle, .running]&&mode.is_running()
+    enabled := true
+    active := if mode !in [.stopped] && enabled { 1 } else { 0 }
+    assert active == 1
+}
+
 fn test_enum_values() {
     assert int(Mode.idle) == 4 && int(Mode.running) == 5
     assert configured() == .idle

@@ -25,6 +25,10 @@ fn test_fixed_array_literals() {
 	assert total([1, 2, 3]!) == 6
 	assert grid_bytes == 12 && grid_bytes == sizeof([6]i16)
 	assert nibble_widths[7] == u8(3)
+	number := 1
+	ptr := &number
+	pointers := [2]&&int{init: &ptr}
+	assert [2]&&int(pointers)[1] == &ptr
 }
 
 fn test_fixed_array_fields() {
