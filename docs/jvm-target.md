@@ -6,9 +6,9 @@ classfile v52 with a verifier-derived `StackMapTable`, >64 KiB methods via
 split parts, a libc shim (output, formatted output into a buffer, strings,
 memory, math, `strto*`), heap stack frames for address-taken locals and
 `alloca`, self tail-call loops, function pointers, atomics, variadic
-definitions and computed goto. 45/49 differential programs run under `java`
-with `clang`-identical stdout, measured against OpenJDK 27, `javac` and
-`clang`.
+definitions, computed goto, `alloca`, `qsort` and a runtime formatter for
+`vsnprintf`. 47/49 differential programs run under `java` with
+`clang`-identical stdout, measured against OpenJDK 27, `javac` and `clang`.
 
 This document is both the plan and the working todo. Numbers are only reported
 when they come from a run; the measurement protocol is in
@@ -84,7 +84,7 @@ Opcodes: `CONST`, `LOAD`, `STORE`, `POP`, `DUP`, `BIN`, `UN`, `CONV`, `CMP`,
 `FCMP`, `LABEL`, `JMP`, `BRZ`, `BRCMP`, `LABEL_ADDR`, `JMP_IND`, `CALL`, `RET`,
 `RET_VOID`, `MEM_LD`, `MEM_ST`, `SHL_IMM`/`ASR_IMM`/`LSR_IMM`,
 `ARR_BASE`/`ARR_LD`/`ARR_ST`, `FRAME_ADDR`, `CALL_IND`, `INVOKE`,
-`VA_AREA`/`VA_LEAVE`/`VA_BASE`.
+`VA_AREA`/`VA_LEAVE`/`VA_BASE`, `ALLOCA`.
 Types: `I32`, `I64`, `F32`, `F64`, `REF`, `VOID`.
 
 Invariants the verifier enforces:
@@ -305,8 +305,21 @@ Plan, in measured increments:
       allocations live until the function returns and no bookkeeping is
       needed inside loops. Unlocks 44; `tests/jvm/alloca.c` covers dynamic
       arrays, a formatted tag, a loop, alignment and recursion.
-- [ ] **Remaining:** `vsnprintf` (a runtime format string, so a real formatter),
-      `qsort`, the frame in the split state, and the `V*` ops as scalar loops.
+- [x] **M5.10 — `qsort` and `vsnprintf`.** `qsort` is an insertion sort in
+      bytecode over `size`-strided elements; the comparator is a core id, so a
+      second helper `cf_cmpdisp` dispatches it by `tableswitch`-style chain
+      with its own two-argument call site. The scratch element comes from the
+      frame arena and is released before returning. `vsnprintf` (and the
+      `vsprintf`/`vprintf` shapes) parse a *runtime* format: each conversion's
+      C spec is copied into a Java spec (length modifiers stripped, `i`→`d`),
+      the value is taken from the `va_list` cursor and rendered through
+      `java.util.Formatter`; `%f` without flags/width/precision-only uses the
+      exact `BigDecimal` path, `%s` builds the string from the heap, `%u`
+      uses `Long.toUnsignedString`, and the result is copied into the caller's
+      buffer with truncation. Unlocks 13 and 43; `tests/jvm/qsort.c` and
+      `tests/jvm/vsnprintf.c` cover both.
+- [ ] **Remaining:** the frame in the split state, and the `V*` ops as scalar
+      loops.
 
 ### M5 delta (libc, frames, tail calls)
 
@@ -323,15 +336,14 @@ whose stdout and exit code are diffed against `clang -O2`.
 | after variadic definitions | 41/49 |
 | after the remaining libc surface | 43/49 |
 | after computed goto | 44/49 |
-| after `alloca` | **45/49** |
+| after `alloca` | 45/49 |
+| after `qsort` and `vsnprintf` | **47/49** |
 
-The 4 that remain are feature gaps, not miscompiles, and the harness reports
+The 2 that remain are feature gaps, not miscompiles, and the harness reports
 them by category:
 
 | Feature | Programs |
 | :--- | ---: |
-| `qsort` (function pointers themselves work) | 13 |
-| `vsnprintf` (a runtime format string) | 43 |
 | SIMD (`V*`) | 39 |
 | >64 KiB method that also needs a stack frame | 38 |
 
@@ -369,11 +381,14 @@ decimal separator on this machine) — fixed with `Locale.ROOT`; and
 `Formatter` rounds half-up while C rounds half-even on the exact binary value —
 `%f` now goes through `BigDecimal.setScale(prec, HALF_EVEN).toPlainString()`.
 
-**What the shim is not.** It is not a general runtime library: formats must be
-string literals (compile-time parsing is what makes the lowering exact), and
-only the functions listed above exist. `vsnprintf` takes a format string that
-is only known at run time, so it needs a real formatter and stays out. These
-limits are diagnostics, never silent wrong answers.
+**What the shim is not.** It is not a general runtime library: only the
+functions listed above exist, and each format conversion must be one the shim
+knows. `printf`/`snprintf` still require a literal format (compile-time
+parsing makes them exact); `vsnprintf` accepts a runtime format and parses it
+in the helper, delegating each conversion to `java.util.Formatter`. Two Java/C
+differences survive there: `%g` keeps trailing zeros (Java's formatter), and an
+integer precision such as `%.3d` is stripped (Java rejects precision on
+integers). These are documented behaviours, never crashes.
 
 **Formatted output into a buffer.** `snprintf`/`sprintf` with a literal format
 reuse the same parser: the shim points its static `SINK` (`System.out`
@@ -804,17 +819,19 @@ python3 bench/jvm/run.py --quick --modes all
   `addr += i`, or an access with both a folded index and an `idx` operand)
   fall back to the shadow heap rather than being decomposed. Recovering them
   needs the element index tracked as an expression, not a single wire.
-- The libc shim covers `printf`/`snprintf`/`sprintf` (constant format),
-  `puts`, `putchar`, `exit`/`abort`, `memcpy`/`memmove`/`memset`,
-  `strlen`/`strcmp`, `strtol`/`strtoll`/`strtoul`/`strtoull`/`strtod`/`atof`,
-  `memchr`, `strcspn`/`strspn`/`strpbrk`, `strncat`/`strcat`,
+- The libc shim covers `printf`/`snprintf`/`sprintf`/`vsnprintf`/`vsprintf`
+  (the first three need a literal format), `puts`, `putchar`, `exit`/`abort`,
+  `memcpy`/`memmove`/`memset`, `strlen`/`strcmp`,
+  `strtol`/`strtoll`/`strtoul`/`strtoull`/`strtod`/`atof`, `memchr`,
+  `strcspn`/`strspn`/`strpbrk`, `strncat`/`strcat`, `qsort`,
   `malloc`/`calloc`/`free` (bump allocation, `free` is a no-op),
   `atoi`/`atol`/`atoll`, `sin`/`cos` and `getenv` (NULL except `PATH`).
-  `vsnprintf`, `strtof`, `strtol` saturation at the type limits, `strtod`'s
+  `strtof`, `strtol` saturation at the type limits, `strtod`'s
   `inf`/`nan`/hex forms and the rest are diagnostics or approximations:
   `strtod` scans a decimal prefix and lets `Double.parseDouble` round it, so
-  ordinary input is exact. `malloc` never reuses memory and the region is
-  fixed at 8 MiB.
+  ordinary input is exact. `qsort` is an insertion sort (fine for the sizes
+  the corpus uses; a large array would be quadratic). `malloc` never reuses
+  memory and the region is fixed at 8 MiB.
 - A core with address-taken locals or `alloca` cannot be split: its frame is
   allocated by the method prologue, and a part would not own the allocation.
   A >64 KiB method that also takes addresses is rejected (program 38). Making
@@ -842,8 +859,8 @@ python3 bench/jvm/run.py --quick --modes all
   would need a formatter that writes into a caller buffer. A variadic call
   allocates one area from the same bump arena as stack frames; the caller
   releases it on return, so only calls in progress hold memory.
-- No `qsort` (function pointers work, but the library would need a generic
-  JVM-side callback dispatcher and a sort in bytecode), `vsnprintf`, or SIMD.
+- No SIMD (`V*` ops are not lowered yet) and no >64 KiB method that also
+  needs a stack frame.
 - Recursion depth is bounded by the JVM thread stack (`-Xss`), not by the C
   stack; non-tail deep recursion surfaces as `StackOverflowError`.
 - Division by zero throws `ArithmeticException` where C has undefined

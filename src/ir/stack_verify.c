@@ -473,6 +473,19 @@ static bool v_linear(V *v) {
                 v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "snprintf buffer");
                 v_push(v, ST_TYPE_I64, i);
                 break;
+            case ST_LIB_QSORT:
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "qsort comparator");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "qsort element size");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "qsort count");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "qsort base");
+                break;
+            case ST_LIB_VSNPRINTF:
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "vsnprintf cursor");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "vsnprintf format");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "vsnprintf size");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "vsnprintf buffer");
+                v_push(v, ST_TYPE_I64, i);
+                break;
             case ST_LIB_FREE:
             case ST_LIB_PRINT_CSTR:
             case ST_LIB_PRINT_I64:

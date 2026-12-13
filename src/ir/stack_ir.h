@@ -162,6 +162,8 @@ enum StLib {
     ST_LIB_STRNCAT,         /* (J dst, J src, J n)                     */
     ST_LIB_SN_BEGIN,        /* () install a fresh buffer sink          */
     ST_LIB_SN_END,          /* (J buf, J n) -> J full length           */
+    ST_LIB_QSORT,           /* (J base, J n, J size, J cmp)            */
+    ST_LIB_VSNPRINTF,       /* (J buf, J n, J fmt, J cursor) -> J len  */
     ST_LIB_COUNT
 };
 

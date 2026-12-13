@@ -1730,6 +1730,29 @@ static int st_extern_call(Lower *L, const Node *n) {
         st_libc_invoke(L, ST_LIB_STRNCAT);
         return 1;
     }
+    if (!strcmp(name, "qsort")) {
+        if (nargs < 4) { st_libc_fail(L, "qsort needs four arguments"); return 0; }
+        st_operand(L, L->arg_wire[0], ST_TYPE_I64);
+        st_operand(L, L->arg_wire[1], ST_TYPE_I64);
+        st_operand(L, L->arg_wire[2], ST_TYPE_I64);
+        st_operand(L, L->arg_wire[3], ST_TYPE_I64);
+        st_libc_invoke(L, ST_LIB_QSORT);
+        s_uses_frame = true;          /* the helper takes its key from the arena */
+        return 0;
+    }
+    if (!strcmp(name, "vsnprintf") || !strcmp(name, "vsprintf")) {
+        bool bounded = name[2] == 'n';
+        uint32_t fmt_idx = bounded ? 2u : 1u;
+        uint32_t ap_idx = fmt_idx + 1u;
+        if (nargs < ap_idx + 1u) { st_libc_fail(L, "vsnprintf needs four arguments"); return 0; }
+        st_operand(L, L->arg_wire[0], ST_TYPE_I64);
+        if (bounded) st_operand(L, L->arg_wire[1], ST_TYPE_I64);
+        else st_const_i64(L, 0x7FFFFFFF);
+        st_operand(L, L->arg_wire[fmt_idx], ST_TYPE_I64);
+        st_operand(L, L->arg_wire[ap_idx], ST_TYPE_I64);
+        st_libc_invoke(L, ST_LIB_VSNPRINTF);
+        return 1;
+    }
     if (!strcmp(name, "snprintf") || !strcmp(name, "sprintf")) {
         bool bounded = name[1] == 'n';
         uint32_t fmt_idx = bounded ? 2u : 1u;

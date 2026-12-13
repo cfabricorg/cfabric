@@ -178,11 +178,8 @@ def main():
         # must fail cleanly.
         bad = os.path.join(td, "extern.c")
         with open(bad, "w") as fh:
-            fh.write("#include <stdlib.h>\n"
-                     "static int cmp(const void *a, const void *b)"
-                     "{ (void)a; (void)b; return 0; }\n"
-                     "int main(void){ int v[2] = {0, 1};"
-                     " qsort(v, 2, sizeof(int), cmp); return v[0]; }\n")
+            fh.write("#include <stdio.h>\n"
+                     "int main(void){ return fopen(\"x\", \"r\") != 0; }\n")
         r = run([CF, "--jvm", "-o", os.path.join(td, "bad.class"), bad])
         if r.returncode == 0 or "unsupported external function" not in (r.stderr or r.stdout):
             print("FAIL extern-call diagnostic: %s" % (r.stderr or r.stdout).strip()[:200])

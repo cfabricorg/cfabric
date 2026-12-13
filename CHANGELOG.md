@@ -237,6 +237,22 @@ All notable changes to CFabric are recorded here. The format follows
   also fixed a temp-reuse collision the first version hit. `tests/jvm/alloca.c`
   covers dynamic arrays, a formatted tag, a loop, alignment and recursion;
   program 44 now matches `clang -O2`, taking the corpus to 45/49.
+
+- **JVM target: `qsort` and `vsnprintf`.** `qsort` is an insertion sort written
+  in bytecode over `size`-strided elements; the comparator arrives as a core
+  id, and a second helper dispatches it to the matching two-argument core with
+  its own call site. The scratch element comes from the frame arena and is
+  released before returning. `vsnprintf`/`vsprintf` now parse a *runtime*
+  format string: each conversion's C spec is translated to a Java one (length
+  modifiers stripped, `i`→`d`), the value is read from the `va_list` cursor,
+  and `java.util.Formatter` renders it; `%f` without flags/width uses the
+  exact `BigDecimal` path, `%s` builds the string from the heap, `%u` uses
+  `Long.toUnsignedString`, and the output is copied into the caller's buffer
+  with C's truncation and full-length return. `tests/jvm/qsort.c` and
+  `tests/jvm/vsnprintf.c` cover both; programs 13 and 43 now match
+  `clang -O2`, taking the corpus to 47/49. Two Java/C formatter differences
+  are documented: `%g` keeps trailing zeros, and an integer precision such as
+  `%.3d` is stripped because Java's formatter rejects it.
 - **JVM target code shaping**: single-use expression trees in the same basic
   block are fused into their user instead of being stored to a local and
   reloaded, only materialized values get a local, and those slots are recycled
