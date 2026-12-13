@@ -335,6 +335,38 @@ fn make_bytes() []u8 {
 	return bytes.as_bytes()
 }
 
+fn (mut bytes Bytes) header() &[]u8 {
+	return unsafe { &[]u8(bytes) }
+}
+
+fn retained_bytes(n u8) &[]u8 {
+	mut bytes := Bytes([n])
+	p := unsafe { &[]u8(bytes) }
+	assert p == bytes.header()
+	bytes << u8(42)
+	return p
+}
+
+fn test_returned_array_header() {
+	first := retained_bytes(11)
+	second := retained_bytes(22)
+	assert first != second
+	assert *first == [u8(11), 42]
+	assert *second == [u8(22), 42]
+}
+
+fn value_header(bytes Bytes) !&[]u8 {
+	return unsafe { &[]u8(bytes) }
+}
+
+fn test_value_parameter_header() {
+	mut bytes := Bytes([u8(11)])
+	p := value_header(bytes)!
+	bytes[0] = 22
+	bytes << u8(33)
+	assert *p == [u8(22)]
+}
+
 fn test_array_references() {
 	bytes := make_bytes()
 	assert bytes.len == 1 && bytes[0] == 7
