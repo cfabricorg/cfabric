@@ -38,6 +38,13 @@ Single inheritance supports `extends`, `super(...)`, `super.method()` and
 the implementation on the actual object. A final class cannot be extended,
 and a final method cannot be overridden.
 
+## Strings
+
+String literals, variables, parameters and method results can be printed
+and joined with `+`. Concatenation supports strings, integers and booleans.
+Strings use NUL-terminated bytes. Embedded NULs, full Java UTF-16 behavior
+and the standard String methods are outside this subset.
+
 ## Remaining gaps
 
 - One source file per program. Packages, general imports, class files as input,

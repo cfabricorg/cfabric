@@ -62,6 +62,12 @@ def main():
                 System.out.println(ref.f());
             } }
         """)
+        check("value=42, ok=true\n", CF, "--lang=java", "-e", """
+            class Main { public static void main(String[] args) {
+                String s = "value=" + (6 * 7);
+                System.out.println(s + ", ok=" + true);
+            } }
+        """)
         def program(body):
             return "class Main { public static void main(String[] args) {" + body + "} }"
 

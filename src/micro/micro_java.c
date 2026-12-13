@@ -36,7 +36,7 @@ static struct {
     MicroBuf *out;
     int pos, nclass, nmember, nlocal, entry, owner, method;
     int depth;
-    bool objects, wrapper, static_init;
+    bool objects, strings, wrapper, concat, static_init;
     size_t used;
 } j;
 
@@ -88,6 +88,7 @@ static int name(void) {
 
 static void tokenize(const char *p) {
     int n = 0, line = 1, open = 0;
+    bool plus = false, strings = false;
     while (*p) {
         if (isspace((unsigned char)*p)) { line += *p++ == '\n'; continue; }
         if (*p == '/' && p[1] == '/') {
@@ -133,8 +134,11 @@ static void tokenize(const char *p) {
             open = prev;
         }
         if (at(n, "new")) j.objects = true;
+        if (at(n, "+")) plus = true;
+        if (c == '"' || (at(n - 1, "String") && c != '[')) strings = true;
     }
     if (open) JERR(open, "unclosed '%.*s' in Java source", NAME(open));
+    j.strings = plus && strings;
     for (int i = 1; i <= 3; i++) tokens[n + i] = (JToken){cf_str(p, 0), line, 0};
     j.pos = 1;
 }
@@ -303,7 +307,7 @@ static void index_program(void) {
         for (int k = 0; k < m->count; k++)
             if (b->params[k].type != m->params[k].type) JERR(m->name, "incompatible Java override");
     }
-    j.wrapper |= j.objects;
+    j.wrapper |= j.objects || j.strings;
 }
 
 static JVar *local(int token) {
@@ -457,6 +461,7 @@ static const char *as_string(JValue v) {
     switch (v.type) {
     case J_STRING: return v.code;
     case J_BOOL: return format("((%s) ? \"true\" : \"false\")", v.code);
+    case J_INT: case J_LONG: case J_SHORT: case J_BYTE: return format("jnum((long long)(%s))", v.code);
     default: JERR(j.pos, "unsupported Java string conversion");
     }
 }
@@ -484,6 +489,11 @@ static JValue expression(int prec) {
             continue;
         }
         JValue b = expression(p == 1 ? p : p + 1);
+        if (at(op, "+") && (a.type == J_STRING || b.type == J_STRING)) {
+            j.concat = true;
+            a = value(J_STRING, format("jcat(%s, %s)", as_string(a), as_string(b)));
+            continue;
+        }
         int type = a.type;
         if (p == 1) {
             if (!at(op, "=") && (a.type > 0 || a.type == J_STRING))
@@ -608,8 +618,9 @@ static void statement(void) {
  * class, so inherited and hidden fields never alias one another. */
 static void emit_runtime(void) {
     mb_emit_prelude(j.out);
-    if (j.objects) OUT("#include <stdlib.h>\n#include <string.h>\n");
-    if (j.objects) OUT("static void *jalloc(size_t); static void jfree(void);\n");
+    if (j.objects || j.strings) OUT("#include <stdlib.h>\n#include <string.h>\n");
+    if (j.objects || j.strings) OUT("static void *jalloc(size_t); static void jfree(void);\n");
+    if (j.strings) OUT("static const char *jcat(const char *, const char *); static const char *jnum(long long);\n");
     OUT("typedef struct JObject JObject;\nstruct JObject { int tag;\n");
     for (int i = 1; i <= j.nmember; i++) {
         JMember *m = &members[i];
@@ -622,8 +633,10 @@ static void emit_runtime(void) {
     }
 }
 
+/* Only emit allocation code when a new object or a real concatenation
+ * was lowered. A numeric '+' must remain synthesizable for --verilog. */
 static void emit_heap(void) {
-    if (j.objects) {
+    if (j.objects || j.concat) {
         mb_puts(j.out,
             "typedef struct JMem { struct JMem *next; } JMem;\n"
             "static JMem *jheap;\n"
@@ -634,6 +647,16 @@ static void emit_heap(void) {
             "}\n"
             "static void jfree(void) {\n"
             "    while (jheap) { JMem *b = jheap; jheap = b->next; free(b); }\n"
+            "}\n");
+    }
+    if (j.concat) {
+        mb_puts(j.out,
+            "static const char *jcat(const char *a, const char *b) {\n"
+            "    char *s = jalloc(strlen(a) + strlen(b) + 1);\n"
+            "    strcpy(s, a); strcat(s, b); return s;\n"
+            "}\n"
+            "static const char *jnum(long long n) {\n"
+            "    char *s = jalloc(32); snprintf(s, 32, \"%lld\", n); return s;\n"
             "}\n");
     }
 }
@@ -807,7 +830,7 @@ void micro_java_to_c(const char *src, MicroBuf *out) {
         }
         j.static_init = false;
         OUT("status = jm%d();\n", j.entry);
-        if (j.objects) OUT("jfree();\n");
+        if (j.objects || j.concat) OUT("jfree();\n");
         OUT("return status; }\n");
     }
     emit_heap();
