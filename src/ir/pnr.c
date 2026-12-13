@@ -2174,6 +2174,7 @@ const CfScratch cf_scratch_pnr[] = {
     CF_SCRATCH_ENTRY(s_first_use),
     CF_SCRATCH_ENTRY(s_first_flop_write),
     CF_SCRATCH_ENTRY(s_arm_other_use),
+    CF_SCRATCH_ENTRY(s_fp_raw),
     CF_SCRATCH_ENTRY(s_last_hot_branch),
     CF_SCRATCH_ENTRY(s_call_pref),
     CF_SCRATCH_ENTRY(s_in_call_loop),
