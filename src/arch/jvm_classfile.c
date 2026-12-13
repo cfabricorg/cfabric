@@ -51,12 +51,16 @@ enum {
     J_OP_I2B = 0x91, J_OP_I2S = 0x93,
     J_OP_LCMP = 0x94, J_OP_FCMPL = 0x95, J_OP_FCMPG = 0x96, J_OP_DCMPL = 0x97, J_OP_DCMPG = 0x98,
     J_OP_IFEQ = 0x99, J_OP_IFNE = 0x9A, J_OP_IFLT = 0x9B, J_OP_IFGE = 0x9C, J_OP_IFGT = 0x9D, J_OP_IFLE = 0x9E,
+    J_OP_IF_ICMPEQ = 0x9F, J_OP_IF_ICMPNE = 0xA0, J_OP_IF_ICMPLT = 0xA1,
+    J_OP_IF_ICMPGE = 0xA2, J_OP_IF_ICMPGT = 0xA3, J_OP_IF_ICMPLE = 0xA4,
     J_OP_GOTO = 0xA7, J_OP_GOTO_W = 0xC8,
     J_OP_IRETURN = 0xAC, J_OP_LRETURN = 0xAD, J_OP_FRETURN = 0xAE, J_OP_DRETURN = 0xAF,
     J_OP_ARETURN = 0xB0, J_OP_RETURN = 0xB1,
     J_OP_GETSTATIC = 0xB2, J_OP_PUTSTATIC = 0xB3,
-    J_OP_INVOKEVIRTUAL = 0xB6, J_OP_INVOKESTATIC = 0xB8,
-    J_OP_NEWARRAY = 0xBC,
+    J_OP_INVOKEVIRTUAL = 0xB6, J_OP_INVOKESPECIAL = 0xB7, J_OP_INVOKESTATIC = 0xB8,
+    J_OP_NEW = 0xBB, J_OP_NEWARRAY = 0xBC, J_OP_ANEWARRAY = 0xBD,
+    J_OP_I2C = 0x92,
+    J_OP_AASTORE = 0x53, J_OP_POP = 0x57, J_OP_DUP = 0x59, J_OP_DUP2 = 0x5C,
     J_OP_SWAP = 0x5F
 };
 
@@ -272,7 +276,14 @@ enum {
     H_LD8, H_LDU8, H_LD16, H_LDU16, H_LD32, H_LDU32, H_LD64,
     H_ST8, H_ST16, H_ST32, H_ST64,
     H_FLD32, H_FLD64, H_FST32, H_FST64,
-    H_UDIV, H_UREM, H_UCMP, H_UL2D, H_D2UL, H_LNOT,
+    H_UDIV, H_UREM, H_UCMP, H_UL2D, H_D2UL, H_LNOT, H_UL2F,
+    H_LIB_CSTR, H_LIB_PRINT_BYTES, H_LIB_PRINT_CSTR, H_LIB_PUTS,
+    H_LIB_PUTCHAR, H_LIB_PRINT_I64, H_LIB_PRINT_U64,
+    H_LIB_PRINT_ONE, H_LIB_PRINT_DOUBLE, H_LIB_EXIT,
+    H_STACK_ALLOC, H_STACK_RELEASE,
+    H_LIB_MEMCPY, H_LIB_MEMSET, H_LIB_STRLEN, H_LIB_STRCMP,
+    H_LIB_MALLOC, H_LIB_FREE, H_LIB_ATOI, H_LIB_GETENV, H_LIB_SIN, H_LIB_COS,
+    H_LIB_PRINT_F64_FIX, H_LIB_FMT_F64,
     H_COUNT
 };
 
@@ -280,13 +291,27 @@ static const char *const h_name[H_COUNT] = {
     "cf_ld8", "cf_ldu8", "cf_ld16", "cf_ldu16", "cf_ld32", "cf_ldu32", "cf_ld64",
     "cf_st8", "cf_st16", "cf_st32", "cf_st64",
     "cf_fld32", "cf_fld64", "cf_fst32", "cf_fst64",
-    "cf_udiv", "cf_urem", "cf_ucmp", "cf_ul2d", "cf_d2ul", "cf_lnot"
+    "cf_udiv", "cf_urem", "cf_ucmp", "cf_ul2d", "cf_d2ul", "cf_lnot", "cf_ul2f",
+    "cf_cstr", "cf_print_bytes", "cf_print_cstr", "cf_puts",
+    "cf_putchar", "cf_print_i64", "cf_print_u64",
+    "cf_print_one", "cf_print_double", "cf_exit",
+    "cf_stack_alloc", "cf_stack_release",
+    "cf_memcpy", "cf_memset", "cf_strlen", "cf_strcmp",
+    "cf_malloc", "cf_free", "cf_atoi", "cf_getenv", "cf_sin", "cf_cos",
+    "cf_print_f64_fix", "cf_fmt_f64"
 };
 static const char *const h_desc[H_COUNT] = {
     "(J)J", "(J)J", "(J)J", "(J)J", "(J)J", "(J)J", "(J)J",
     "(JJ)V", "(JJ)V", "(JJ)V", "(JJ)V",
     "(J)F", "(J)D", "(FJ)V", "(DJ)V",
-    "(JJ)J", "(JJ)J", "(JJ)I", "(J)D", "(D)J", "(J)I"
+    "(JJ)J", "(JJ)J", "(JJ)I", "(J)D", "(D)J", "(J)I", "(J)F",
+    "(J)Ljava/lang/String;", "(JJ)V", "(J)V", "(J)V",
+    "(J)V", "(J)V", "(J)V",
+    "(JJJ)V", "(JJD)V", "(J)V",
+    "(J)J", "(J)V",
+    "(JJJ)V", "(JJJ)V", "(J)J", "(JJ)J",
+    "(J)J", "(J)V", "(J)J", "(J)J", "(D)D", "(D)D",
+    "(DJ)V", "(DI)Ljava/lang/String;"
 };
 
 /* Memory accessors.
@@ -318,6 +343,16 @@ typedef struct {
     uint32_t label;
 } EFix;
 
+/* Fixups for the hand-written helpers, which use a private label space so
+ * they cannot collide with (or depend on) the IR's labels. */
+typedef struct {
+    uint32_t pos;
+    uint32_t label;
+    uint8_t  width;
+} HFix;
+#define H_LABEL_MAX 32
+#define H_FIX_MAX   256
+
 /* One StackMapTable entry: the bytecode offset and the local-type vector it
  * describes.  `base` is the number of leading JVM locals that are not IR
  * locals (2 for a split part: the long[]/double[] state arrays). */
@@ -340,13 +375,20 @@ typedef struct {
     uint32_t  nfix;
     uint32_t  label_off[ST_MAX_LABELS];
     uint16_t  helper_ref[H_COUNT];
-    uint32_t  helper_used;
+    uint64_t  helper_used;
     uint16_t  heap_field;
+    uint16_t  sp_field;       /* long SP: top of the address-taken-local stack */
+    bool      sp_used;
+    uint16_t  mp_field;       /* long MP: top of the malloc bump region */
+    bool      mp_used;
     uint16_t  buf_field;      /* java.nio.ByteBuffer view of the heap */
     bool      buf_used;
     uint16_t  arr_field[ST_ARRAY_MAX];
     uint8_t   arr_used[ST_ARRAY_MAX];
     uint16_t  core_method[MAX_CORES];
+    HFix      hfix[H_FIX_MAX];
+    uint32_t  nhfix;
+    uint32_t  hlabel[H_LABEL_MAX];
     EFP       frames[E_FRAME_MAX];
     uint32_t  nframes;
     uint8_t  *merged[E_MERGE_MAX];
@@ -434,7 +476,7 @@ static void c_fconst(Emit *e, uint32_t bits) {
 }
 
 static uint16_t e_helper(Emit *e, uint32_t helper) {
-    e->helper_used |= 1u << helper;
+    e->helper_used |= 1ull << helper;
     if (!e->helper_ref[helper])
         e->helper_ref[helper] = cp_methodref(&e->pool, "CFProgram", h_name[helper], h_desc[helper]);
     if (e->pool.oom) e_fail(e, "constant pool overflow");
@@ -630,11 +672,25 @@ static void e_emit_stackmap(Emit *e, uint16_t max_locals) {
     free(map.p);
 }
 
+static void h_label(Emit *e, uint32_t id) {
+    if (id < H_LABEL_MAX) e->hlabel[id] = (uint32_t)e->code.len;
+}
+
+static void h_branch(Emit *e, uint8_t op, uint32_t id, uint8_t width) {
+    c1(e, op);
+    uint32_t at = (uint32_t)e->code.len;
+    if (width == 2) buf_u2(&e->code, 0); else buf_u4(&e->code, 0);
+    if (e->nhfix < H_FIX_MAX) e->hfix[e->nhfix++] = (HFix){ at, id, width };
+    else e_fail(e, "too many helper branch fixups");
+}
+
 static void e_begin(Emit *e) {
     e->code.len = 0;
     e->nfix = 0;
     e->nframes = 0;
+    e->nhfix = 0;
     e->local_base = 0;
+    memset(e->hlabel, 0, sizeof(e->hlabel));
     for (uint32_t i = 0; i < e->nmerged; i++) free(e->merged[i]);
     e->nmerged = 0;
     for (uint32_t i = 0; i < e->prog.label_count && i < ST_MAX_LABELS; i++)
@@ -648,6 +704,20 @@ static void e_flush_method(Emit *e, uint16_t name, uint16_t desc, uint16_t acces
         e_fail(e, "emitted method exceeds the JVM's 64 KiB bytecode limit (%zu bytes)",
                e->code.len);
         return;
+    }
+    for (uint32_t i = 0; i < e->nhfix; i++) {
+        uint32_t id = e->hfix[i].label;
+        int32_t delta = (int32_t)e->hlabel[id < H_LABEL_MAX ? id : 0] - (int32_t)(e->hfix[i].pos - 1);
+        size_t p = e->hfix[i].pos;
+        if (e->hfix[i].width == 2) {
+            e->code.p[p + 0] = (uint8_t)((uint32_t)delta >> 8);
+            e->code.p[p + 1] = (uint8_t)delta;
+        } else {
+            e->code.p[p + 0] = (uint8_t)((uint32_t)delta >> 24);
+            e->code.p[p + 1] = (uint8_t)((uint32_t)delta >> 16);
+            e->code.p[p + 2] = (uint8_t)((uint32_t)delta >> 8);
+            e->code.p[p + 3] = (uint8_t)delta;
+        }
     }
     for (uint32_t i = 0; i < e->nfix; i++) {
         uint32_t label = e->fix[i].label;
@@ -932,6 +1002,7 @@ static void c_conv(Emit *e, const StIns *in) {
         c_invokestatic(e, cp_methodref(&e->pool, "java/lang/Float", "intBitsToFloat", "(I)F"));
         break;
     case ST_CONV_UTOF: c_invokestatic(e, e_helper(e, H_UL2D)); break;
+    case ST_CONV_UTOF_F: c_invokestatic(e, e_helper(e, H_UL2F)); break;
     case ST_CONV_FTOU: c_invokestatic(e, e_helper(e, H_D2UL)); break;
     default: e_fail(e, "unknown stack IR conversion 0x%x", in->a); break;
     }
@@ -1316,6 +1387,18 @@ static void emit_one(Emit *e, const StProgram *p, uint32_t i, const Split *sp) {
             e_frame_push(e, (uint32_t)e->code.len, p->frames[p->frame_at[i]].types,
                          p->max_locals, 0, 0);
         break;
+    case ST_INVOKE: {
+        static const uint8_t lib_map[ST_LIB_COUNT] = {
+            H_LIB_PRINT_BYTES, H_LIB_PRINT_CSTR, H_LIB_PRINT_I64, H_LIB_PRINT_U64,
+            H_LIB_PRINT_ONE, H_LIB_PRINT_DOUBLE, H_LIB_PUTCHAR, H_LIB_PUTS,
+            H_LIB_EXIT, H_LIB_MEMCPY, H_LIB_MEMSET, H_LIB_STRLEN, H_LIB_STRCMP,
+            H_LIB_MALLOC, H_LIB_FREE, H_LIB_ATOI, H_LIB_GETENV,
+            H_LIB_PRINT_F64_FIX, H_LIB_SIN, H_LIB_COS
+        };
+        if (in->a >= ST_LIB_COUNT) { e_fail(e, "unknown libc helper %u", in->a); break; }
+        c_invokestatic(e, e_helper(e, lib_map[in->a]));
+        break;
+    }
     case ST_CALL: {
         uint16_t ref = e->core_method[in->a];
         if (!ref) { e_fail(e, "call to core %u has no emitted method", in->a); break; }
@@ -1323,10 +1406,24 @@ static void emit_one(Emit *e, const StProgram *p, uint32_t i, const Split *sp) {
         break;
     }
     case ST_RET:
+        if (p->frame_local >= 0) {
+            c_local(e, ST_TYPE_I64, (uint32_t)p->frame_local, false);
+            c_invokestatic(e, e_helper(e, H_STACK_RELEASE));
+        }
         c1(e, J_OP_LRETURN);
         break;
     case ST_RET_VOID:
+        if (p->frame_local >= 0) {
+            c_local(e, ST_TYPE_I64, (uint32_t)p->frame_local, false);
+            c_invokestatic(e, e_helper(e, H_STACK_RELEASE));
+        }
         c1(e, J_OP_RETURN);
+        break;
+    case ST_FRAME_ADDR:
+        if (p->frame_local < 0) { e_fail(e, "frame address in a core without a frame"); break; }
+        c_local(e, ST_TYPE_I64, (uint32_t)p->frame_local, false);
+        c_lconst(e, (uint64_t)in->b);
+        c1(e, J_OP_LADD);
         break;
     case ST_ARR_BASE:
         c2(e, J_OP_GETSTATIC, e_arr(e, in->a));
@@ -1633,7 +1730,8 @@ static bool emit_core(Emit *e, const IPCore *core, uint16_t name_idx, uint16_t d
     if (!st_verify(p, core, err, sizeof(err))) {
         if (getenv("CF_JVM_TRACE")) {
             static const char *opname[] = {"CONST","LOAD","STORE","POP","DUP","BIN","UN","CONV",
-                "CMP","FCMP","LABEL","JMP","BRZ","BRCMP","CALL","RET","RET_VOID","MEM_LD","MEM_ST","INVOKE"};
+                "CMP","FCMP","LABEL","JMP","BRZ","BRCMP","CALL","RET","RET_VOID","MEM_LD","MEM_ST",
+                "SHL_IMM","ASR_IMM","LSR_IMM","ARR_BASE","ARR_LD","ARR_ST","FRAME_ADDR","INVOKE"};
             for (uint32_t k = 0; k < p->count; k++) {
                 const StIns *q = &p->ins[k];
                 fprintf(stderr, "  %4u %-8s t=%u a=%u b=%u\n", k,
@@ -1650,6 +1748,11 @@ static bool emit_core(Emit *e, const IPCore *core, uint16_t name_idx, uint16_t d
     if (!off) { e_fail(e, "out of memory emitting a core"); return false; }
     e_begin(e);
     c_zero_init(e);
+    if (p->frame_local >= 0) {
+        c_lconst(e, p->frame_bytes);
+        c_invokestatic(e, e_helper(e, H_STACK_ALLOC));
+        c_local(e, ST_TYPE_I64, (uint32_t)p->frame_local, true);
+    }
     for (uint32_t i = 0; i < p->count && e->ok; i++) {
         off[i] = (uint32_t)e->code.len;
         emit_one(e, p, i, NULL);
@@ -1660,11 +1763,13 @@ static bool emit_core(Emit *e, const IPCore *core, uint16_t name_idx, uint16_t d
     /* Leave headroom for a part's prologue/epilogue and its frames: the
      * 65535-byte limit is on code_length, not on the attribute. */
     uint32_t budget = 56000;
+    if (p->frame_local >= 0) budget = 65535;   /* the splitter cannot carry a frame */
     const char *force = getenv("CF_JVM_FORCE_SPLIT");
     if (force && *force) {
         long v = strtol(force, NULL, 10);
         if (v >= 64 && v < 60000) budget = (uint32_t)v;
         else budget = 4000;      /* sensible default for a malformed value */
+        if (p->frame_local >= 0) budget = 65535;
     }
 
     uint32_t max_stack = (uint32_t)p->max_stack + p->fuse_stack + 2u;
@@ -1937,20 +2042,23 @@ static void emit_helper_misc(Emit *e, uint32_t helper) {
         c_invokestatic(e, cp_methodref(&e->pool, "java/lang/Long", "compareUnsigned", "(JJ)I"));
         c1(e, J_OP_IRETURN);
         break;
-    case H_UL2D: {
-        /* (double)(x >>> 1) * 2.0 + (double)(x & 1) */
+    case H_UL2D:
+    case H_UL2F: {
+        /* Java has no unsigned integer -> float conversion.  Parsing the exact
+         * decimal form is the only correctly-rounded one-liner: a hi/lo split
+         * would double-round the halfway cases this target has to get right. */
         c_local(e, ST_TYPE_I64, 0, false);
-        c1(e, J_OP_ICONST_1);
-        c1(e, J_OP_LUSHR);
-        c1(e, J_OP_L2D);
-        c_dconst(e, 0x4000000000000000ull);   /* 2.0 */
-        c1(e, J_OP_DMUL);
-        c_local(e, ST_TYPE_I64, 0, false);
-        c1(e, J_OP_LCONST_1);
-        c1(e, J_OP_LAND);
-        c1(e, J_OP_L2D);
-        c1(e, J_OP_DADD);
-        c1(e, J_OP_DRETURN);
+        c_invokestatic(e, cp_methodref(&e->pool, "java/lang/Long", "toUnsignedString",
+                                       "(J)Ljava/lang/String;"));
+        if (helper == H_UL2F) {
+            c_invokestatic(e, cp_methodref(&e->pool, "java/lang/Float", "parseFloat",
+                                           "(Ljava/lang/String;)F"));
+            c1(e, J_OP_FRETURN);
+        } else {
+            c_invokestatic(e, cp_methodref(&e->pool, "java/lang/Double", "parseDouble",
+                                           "(Ljava/lang/String;)D"));
+            c1(e, J_OP_DRETURN);
+        }
         break;
     }
     case H_D2UL: {
@@ -1992,6 +2100,459 @@ static void emit_helper_misc(Emit *e, uint32_t helper) {
                        0x0002 | 0x0008, 6, 4);
 }
 
+/* --- Address-taken-local stack -------------------------------------------- *
+ *
+ * A core with &locals gets a frame in the shadow heap.  SP is a bump pointer;
+ * every activation allocates its frame at entry and restores SP before each
+ * return, so recursion nests naturally and no object is allocated. */
+static uint16_t e_mp_field(Emit *e) {
+    if (!e->mp_field)
+        e->mp_field = cp_fieldref(&e->pool, "CFProgram", "MP", "J");
+    e->mp_used = true;
+    if (e->pool.oom) e_fail(e, "constant pool overflow");
+    return e->mp_field;
+}
+
+static uint16_t e_sp_field(Emit *e) {
+    if (!e->sp_field)
+        e->sp_field = cp_fieldref(&e->pool, "CFProgram", "SP", "J");
+    e->sp_used = true;
+    if (e->pool.oom) e_fail(e, "constant pool overflow");
+    return e->sp_field;
+}
+
+static void emit_helper_stack(Emit *e, uint32_t helper) {
+    e_begin(e);
+    if (helper == H_STACK_ALLOC) {
+        /* J f = (SP + 7) & ~7; SP = f + n; return f; */
+        c2(e, J_OP_GETSTATIC, e_sp_field(e));
+        c_lconst(e, 7);
+        c1(e, J_OP_LADD);
+        c_lconst(e, (uint64_t)(int64_t)-8);
+        c1(e, J_OP_LAND);
+        c1(e, 0x5C);                          /* dup2 */
+        c_local(e, ST_TYPE_I64, 0, false);
+        c1(e, J_OP_LADD);
+        c2(e, J_OP_PUTSTATIC, e_sp_field(e));
+        c1(e, J_OP_LRETURN);
+        e_flush_method(e, cp_utf8(&e->pool, h_name[helper]),
+                       cp_utf8(&e->pool, h_desc[helper]), 0x0002 | 0x0008, 6, 2);
+    } else {
+        c_local(e, ST_TYPE_I64, 0, false);
+        c2(e, J_OP_PUTSTATIC, e_sp_field(e));
+        c1(e, J_OP_RETURN);
+        e_flush_method(e, cp_utf8(&e->pool, h_name[helper]),
+                       cp_utf8(&e->pool, h_desc[helper]), 0x0002 | 0x0008, 2, 2);
+    }
+}
+
+/* --- libc memory/string/math ---------------------------------------------- */
+static void c_getout(Emit *e);
+
+static void emit_helper_libmem(Emit *e, uint32_t helper) {
+    e_begin(e);
+    switch (helper) {
+    case H_LIB_MEMCPY:
+        /* System.arraycopy(H, src, H, dst, n) */
+        h_getstatic_heap(e);
+        c_local(e, ST_TYPE_I64, 2, false); c1(e, J_OP_L2I);
+        h_getstatic_heap(e);
+        c_local(e, ST_TYPE_I64, 0, false); c1(e, J_OP_L2I);
+        c_local(e, ST_TYPE_I64, 4, false); c1(e, J_OP_L2I);
+        c_invokestatic(e, cp_methodref(&e->pool, "java/lang/System", "arraycopy",
+                                       "(Ljava/lang/Object;ILjava/lang/Object;II)V"));
+        c1(e, J_OP_RETURN);
+        e_flush_method(e, cp_utf8(&e->pool, h_name[helper]),
+                       cp_utf8(&e->pool, h_desc[helper]), 0x0002 | 0x0008, 6, 6);
+        break;
+    case H_LIB_MEMSET:
+        /* Arrays.fill(H, dst, dst + n, (byte)val) */
+        h_getstatic_heap(e);
+        c_local(e, ST_TYPE_I64, 0, false); c1(e, J_OP_L2I);
+        c_local(e, ST_TYPE_I64, 0, false); c1(e, J_OP_L2I);
+        c_local(e, ST_TYPE_I64, 4, false); c1(e, J_OP_L2I);
+        c1(e, J_OP_IADD);
+        c_local(e, ST_TYPE_I64, 2, false); c1(e, J_OP_L2I);
+        c1(e, J_OP_I2B);
+        c_invokestatic(e, cp_methodref(&e->pool, "java/util/Arrays", "fill", "([BIIB)V"));
+        c1(e, J_OP_RETURN);
+        e_flush_method(e, cp_utf8(&e->pool, h_name[helper]),
+                       cp_utf8(&e->pool, h_desc[helper]), 0x0002 | 0x0008, 6, 6);
+        break;
+    case H_LIB_STRLEN: {
+        static const uint8_t fr[4] = { ST_TYPE_I64, ST_TYPE_VOID, ST_TYPE_I32, ST_TYPE_I32 };
+        c_local(e, ST_TYPE_I64, 0, false); c1(e, J_OP_L2I);
+        c_local(e, ST_TYPE_I32, 2, true);
+        c1(e, J_OP_ICONST_0);
+        c_local(e, ST_TYPE_I32, 3, true);
+        h_label(e, 0); e_frame_push(e, (uint32_t)e->code.len, fr, 4, 0, 0);
+        h_getstatic_heap(e);
+        c_local(e, ST_TYPE_I32, 2, false);
+        c_local(e, ST_TYPE_I32, 3, false);
+        c1(e, J_OP_IADD);
+        c1(e, J_OP_BALOAD);
+        h_branch(e, J_OP_IFEQ, 1, 2);
+        c1(e, 0x84); buf_u1(&e->code, 3); buf_u1(&e->code, 1);   /* iinc 3,1 */
+        h_branch(e, J_OP_GOTO, 0, 2);
+        h_label(e, 1); e_frame_push(e, (uint32_t)e->code.len, fr, 4, 0, 0);
+        c_local(e, ST_TYPE_I32, 3, false);
+        c1(e, J_OP_I2L);
+        c1(e, J_OP_LRETURN);
+        e_flush_method(e, cp_utf8(&e->pool, h_name[helper]),
+                       cp_utf8(&e->pool, h_desc[helper]), 0x0002 | 0x0008, 4, 4);
+        break;
+    }
+    case H_LIB_STRCMP: {
+        static const uint8_t fr[6] = { ST_TYPE_I64, ST_TYPE_VOID, ST_TYPE_I64,
+                                       ST_TYPE_VOID, ST_TYPE_I32, ST_TYPE_VOID };
+        c1(e, J_OP_ICONST_0);
+        c_local(e, ST_TYPE_I32, 4, true);
+        h_label(e, 0); e_frame_push(e, (uint32_t)e->code.len, fr, 6, 0, 0);
+        h_getstatic_heap(e);
+        c_local(e, ST_TYPE_I64, 0, false); c1(e, J_OP_L2I);
+        c_local(e, ST_TYPE_I32, 4, false); c1(e, J_OP_IADD); c1(e, J_OP_BALOAD);
+        h_getstatic_heap(e);
+        c_local(e, ST_TYPE_I64, 2, false); c1(e, J_OP_L2I);
+        c_local(e, ST_TYPE_I32, 4, false); c1(e, J_OP_IADD); c1(e, J_OP_BALOAD);
+        h_branch(e, J_OP_IF_ICMPNE, 1, 2);
+        /* Equal bytes: if the byte is NUL the strings are equal, else advance. */
+        h_getstatic_heap(e);
+        c_local(e, ST_TYPE_I64, 0, false); c1(e, J_OP_L2I);
+        c_local(e, ST_TYPE_I32, 4, false); c1(e, J_OP_IADD); c1(e, J_OP_BALOAD);
+        h_branch(e, J_OP_IFEQ, 3, 2);
+        h_branch(e, J_OP_GOTO, 2, 2);
+        h_label(e, 2); e_frame_push(e, (uint32_t)e->code.len, fr, 6, 0, 0);
+        c1(e, 0x84); buf_u1(&e->code, 4); buf_u1(&e->code, 1);
+        h_branch(e, J_OP_GOTO, 0, 2);
+        h_label(e, 1); e_frame_push(e, (uint32_t)e->code.len, fr, 6, 0, 0);
+        h_getstatic_heap(e);
+        c_local(e, ST_TYPE_I64, 0, false); c1(e, J_OP_L2I);
+        c_local(e, ST_TYPE_I32, 4, false); c1(e, J_OP_IADD); c1(e, J_OP_BALOAD);
+        c2(e, J_OP_SIPUSH, 0x00FF); c1(e, J_OP_IAND);
+        h_getstatic_heap(e);
+        c_local(e, ST_TYPE_I64, 2, false); c1(e, J_OP_L2I);
+        c_local(e, ST_TYPE_I32, 4, false); c1(e, J_OP_IADD); c1(e, J_OP_BALOAD);
+        c2(e, J_OP_SIPUSH, 0x00FF); c1(e, J_OP_IAND);
+        c1(e, J_OP_ISUB);
+        c1(e, J_OP_I2L);
+        c1(e, J_OP_LRETURN);
+        h_label(e, 3); e_frame_push(e, (uint32_t)e->code.len, fr, 6, 0, 0);
+        c1(e, J_OP_LCONST_0);
+        c1(e, J_OP_LRETURN);
+        e_flush_method(e, cp_utf8(&e->pool, h_name[helper]),
+                       cp_utf8(&e->pool, h_desc[helper]), 0x0002 | 0x0008, 6, 6);
+        break;
+    }
+    case H_LIB_ATOI: {
+        static const uint8_t fr[8] = { ST_TYPE_I64, ST_TYPE_VOID, ST_TYPE_I32,
+                                       ST_TYPE_VOID, ST_TYPE_I64, ST_TYPE_VOID,
+                                       ST_TYPE_I32, ST_TYPE_I32 };
+        /* v=0 (4), i=0 (2), neg=0 (6), ch (7); optional '-'; then digits. */
+        c1(e, J_OP_LCONST_0);
+        c_local(e, ST_TYPE_I64, 4, true);
+        c1(e, J_OP_ICONST_0);
+        c_local(e, ST_TYPE_I32, 2, true);
+        c1(e, J_OP_ICONST_0);
+        c_local(e, ST_TYPE_I32, 6, true);
+        h_getstatic_heap(e);
+        c_local(e, ST_TYPE_I64, 0, false); c1(e, J_OP_L2I);
+        c1(e, J_OP_BALOAD);
+        c_local(e, ST_TYPE_I32, 7, true);
+        c_local(e, ST_TYPE_I32, 7, false);
+        c1(e, J_OP_BIPUSH); buf_u1(&e->code, 0x2D);               /* '-' */
+        h_branch(e, J_OP_IF_ICMPNE, 2, 2);
+        c1(e, J_OP_ICONST_1);
+        c_local(e, ST_TYPE_I32, 6, true);
+        c1(e, J_OP_ICONST_1);
+        c_local(e, ST_TYPE_I32, 2, true);
+        h_label(e, 2); e_frame_push(e, (uint32_t)e->code.len, fr, 8, 0, 0);
+        h_label(e, 0); e_frame_push(e, (uint32_t)e->code.len, fr, 8, 0, 0);
+        h_getstatic_heap(e);
+        c_local(e, ST_TYPE_I64, 0, false); c1(e, J_OP_L2I);
+        c_local(e, ST_TYPE_I32, 2, false); c1(e, J_OP_IADD); c1(e, J_OP_BALOAD);
+        c_local(e, ST_TYPE_I32, 7, true);
+        c_local(e, ST_TYPE_I32, 7, false);
+        c1(e, J_OP_BIPUSH); buf_u1(&e->code, 0x30);               /* '0' */
+        h_branch(e, J_OP_IF_ICMPLT, 1, 2);
+        c_local(e, ST_TYPE_I32, 7, false);
+        c1(e, J_OP_BIPUSH); buf_u1(&e->code, 0x39);               /* '9' */
+        h_branch(e, J_OP_IF_ICMPGT, 1, 2);
+        c_local(e, ST_TYPE_I64, 4, false);
+        c_lconst(e, 10); c1(e, J_OP_LMUL);
+        c_local(e, ST_TYPE_I32, 7, false);
+        c1(e, J_OP_BIPUSH); buf_u1(&e->code, 0x30);
+        c1(e, J_OP_ISUB);
+        c1(e, J_OP_I2L);
+        c1(e, J_OP_LADD);
+        c_local(e, ST_TYPE_I64, 4, true);
+        c1(e, 0x84); buf_u1(&e->code, 2); buf_u1(&e->code, 1);
+        h_branch(e, J_OP_GOTO, 0, 2);
+        h_label(e, 1); e_frame_push(e, (uint32_t)e->code.len, fr, 8, 0, 0);
+        c_local(e, ST_TYPE_I32, 6, false);
+        h_branch(e, J_OP_IFEQ, 3, 2);
+        c_local(e, ST_TYPE_I64, 4, false);
+        c1(e, J_OP_LNEG);
+        c1(e, J_OP_LRETURN);
+        h_label(e, 3); e_frame_push(e, (uint32_t)e->code.len, fr, 8, 0, 0);
+        c_local(e, ST_TYPE_I64, 4, false);
+        c1(e, J_OP_LRETURN);
+        e_flush_method(e, cp_utf8(&e->pool, h_name[helper]),
+                       cp_utf8(&e->pool, h_desc[helper]), 0x0002 | 0x0008, 6, 8);
+        break;
+    }
+    case H_LIB_MALLOC: {
+        /* p = (MP + 7) & ~7; MP = p + n; return p. */
+        c2(e, J_OP_GETSTATIC, e_mp_field(e));
+        c_lconst(e, 7);
+        c1(e, J_OP_LADD);
+        c_lconst(e, (uint64_t)(int64_t)-8);
+        c1(e, J_OP_LAND);
+        c1(e, 0x5C);                            /* dup2 */
+        c_local(e, ST_TYPE_I64, 0, false);
+        c1(e, J_OP_LADD);
+        c2(e, J_OP_PUTSTATIC, e_mp_field(e));
+        c1(e, J_OP_LRETURN);
+        e_flush_method(e, cp_utf8(&e->pool, h_name[helper]),
+                       cp_utf8(&e->pool, h_desc[helper]), 0x0002 | 0x0008, 6, 2);
+        break;
+    }
+    case H_LIB_FREE:
+        c1(e, J_OP_RETURN);
+        e_flush_method(e, cp_utf8(&e->pool, h_name[helper]),
+                       cp_utf8(&e->pool, h_desc[helper]), 0x0002 | 0x0008, 2, 2);
+        break;
+    case H_LIB_GETENV:
+        c1(e, J_OP_LCONST_0);
+        c1(e, J_OP_LRETURN);
+        e_flush_method(e, cp_utf8(&e->pool, h_name[helper]),
+                       cp_utf8(&e->pool, h_desc[helper]), 0x0002 | 0x0008, 2, 2);
+        break;
+    case H_LIB_FMT_F64:
+        /* new BigDecimal(v).setScale(prec, HALF_EVEN).toPlainString() */
+        c1(e, J_OP_NEW);
+        buf_u2(&e->code, cp_class(&e->pool, "java/math/BigDecimal"));
+        c1(e, J_OP_DUP);
+        c_local(e, ST_TYPE_F64, 0, false);
+        c2(e, J_OP_INVOKESPECIAL,
+           cp_methodref(&e->pool, "java/math/BigDecimal", "<init>", "(D)V"));
+        c_local(e, ST_TYPE_I32, 2, false);
+        c2(e, J_OP_GETSTATIC,
+           cp_fieldref(&e->pool, "java/math/RoundingMode", "HALF_EVEN",
+                       "Ljava/math/RoundingMode;"));
+        c_invokevirtual(e, cp_methodref(&e->pool, "java/math/BigDecimal", "setScale",
+                                        "(ILjava/math/RoundingMode;)Ljava/math/BigDecimal;"));
+        c_invokevirtual(e, cp_methodref(&e->pool, "java/math/BigDecimal", "toPlainString",
+                                        "()Ljava/lang/String;"));
+        c1(e, J_OP_ARETURN);
+        e_flush_method(e, cp_utf8(&e->pool, h_name[helper]),
+                       cp_utf8(&e->pool, h_desc[helper]), 0x0002 | 0x0008, 6, 4);
+        break;
+    case H_LIB_PRINT_F64_FIX:
+        c_getout(e);
+        c_local(e, ST_TYPE_F64, 0, false);
+        c_local(e, ST_TYPE_I64, 2, false); c1(e, J_OP_L2I);
+        c_invokestatic(e, e_helper(e, H_LIB_FMT_F64));
+        c_invokevirtual(e, cp_methodref(&e->pool, "java/io/PrintStream", "print",
+                                        "(Ljava/lang/String;)V"));
+        c1(e, J_OP_RETURN);
+        e_flush_method(e, cp_utf8(&e->pool, h_name[helper]),
+                       cp_utf8(&e->pool, h_desc[helper]), 0x0002 | 0x0008, 8, 4);
+        break;
+    default:  /* sin/cos */
+        c_local(e, ST_TYPE_F64, 0, false);
+        c_invokestatic(e, cp_methodref(&e->pool, "java/lang/Math",
+                                       helper == H_LIB_SIN ? "sin" : "cos", "(D)D"));
+        c1(e, J_OP_DRETURN);
+        e_flush_method(e, cp_utf8(&e->pool, h_name[helper]),
+                       cp_utf8(&e->pool, h_desc[helper]), 0x0002 | 0x0008, 2, 2);
+        break;
+    }
+}
+
+/* --- libc output shim ----------------------------------------------------- *
+ *
+ * These are the only runtime helpers with loops.  They implement the pieces the
+ * lowering cannot express as Java library calls: C-string length, and turning
+ * a heap range into a java.lang.String.  Everything else is one call. */
+static void c_getout(Emit *e) {
+    c2(e, J_OP_GETSTATIC,
+       cp_fieldref(&e->pool, "java/lang/System", "out", "Ljava/io/PrintStream;"));
+}
+
+static void c_new_string(Emit *e, uint32_t off_local, uint32_t len_local) {
+    c1(e, J_OP_NEW);
+    buf_u2(&e->code, cp_class(&e->pool, "java/lang/String"));
+    c1(e, 0x59);                              /* dup */
+    h_getstatic_heap(e);
+    c_local_raw(e, ST_TYPE_I32, off_local, false);
+    c_local_raw(e, ST_TYPE_I32, len_local, false);
+    c2(e, J_OP_GETSTATIC,
+       cp_fieldref(&e->pool, "java/nio/charset/StandardCharsets", "ISO_8859_1",
+                   "Ljava/nio/charset/Charset;"));
+    c2(e, J_OP_INVOKESPECIAL,
+       cp_methodref(&e->pool, "java/lang/String", "<init>",
+                    "([BIILjava/nio/charset/Charset;)V"));
+}
+
+static void emit_helper_libc(Emit *e, uint32_t helper) {
+    e_begin(e);
+    switch (helper) {
+    case H_LIB_CSTR: {
+        /* (J)String: scan for the NUL, then build the String from the heap. */
+        static const uint8_t fr[4] = { ST_TYPE_I64, ST_TYPE_VOID,
+                                       ST_TYPE_I32, ST_TYPE_I32 };
+        c_local_raw(e, ST_TYPE_I64, 0, false);
+        c1(e, J_OP_L2I);
+        c_local_raw(e, ST_TYPE_I32, 2, true);
+        c1(e, J_OP_ICONST_0);
+        c_local_raw(e, ST_TYPE_I32, 3, true);
+
+        h_label(e, 0);
+        e_frame_push(e, (uint32_t)e->code.len, fr, 4, 0, 0);
+        h_getstatic_heap(e);
+        c_local_raw(e, ST_TYPE_I32, 2, false);
+        c_local_raw(e, ST_TYPE_I32, 3, false);
+        c1(e, J_OP_IADD);
+        c1(e, J_OP_BALOAD);
+        h_branch(e, J_OP_IFNE, 1, 2);
+        h_branch(e, J_OP_GOTO, 2, 2);
+
+        h_label(e, 1);
+        e_frame_push(e, (uint32_t)e->code.len, fr, 4, 0, 0);
+        c1(e, 0x84);                          /* iinc 3, 1 */
+        buf_u1(&e->code, 3);
+        buf_u1(&e->code, 1);
+        h_branch(e, J_OP_GOTO, 0, 2);
+
+        h_label(e, 2);
+        e_frame_push(e, (uint32_t)e->code.len, fr, 4, 0, 0);
+        c_new_string(e, 2, 3);
+        c1(e, J_OP_ARETURN);
+        e_flush_method(e, cp_utf8(&e->pool, h_name[helper]),
+                       cp_utf8(&e->pool, h_desc[helper]), 0x0002 | 0x0008, 8, 4);
+        break;
+    }
+    case H_LIB_PRINT_BYTES: {
+        /* (JJ)V: print H[off .. off+len). */
+        c_getout(e);
+        c1(e, J_OP_NEW);
+        buf_u2(&e->code, cp_class(&e->pool, "java/lang/String"));
+        c1(e, 0x59);
+        h_getstatic_heap(e);
+        c_local_raw(e, ST_TYPE_I64, 0, false);
+        c1(e, J_OP_L2I);
+        c_local_raw(e, ST_TYPE_I64, 2, false);
+        c1(e, J_OP_L2I);
+        c2(e, J_OP_GETSTATIC,
+           cp_fieldref(&e->pool, "java/nio/charset/StandardCharsets", "ISO_8859_1",
+                       "Ljava/nio/charset/Charset;"));
+        c2(e, J_OP_INVOKESPECIAL,
+           cp_methodref(&e->pool, "java/lang/String", "<init>",
+                        "([BIILjava/nio/charset/Charset;)V"));
+        c_invokevirtual(e, cp_methodref(&e->pool, "java/io/PrintStream", "print",
+                                        "(Ljava/lang/String;)V"));
+        c1(e, J_OP_RETURN);
+        e_flush_method(e, cp_utf8(&e->pool, h_name[helper]),
+                       cp_utf8(&e->pool, h_desc[helper]), 0x0002 | 0x0008, 10, 4);
+        break;
+    }
+    case H_LIB_PRINT_CSTR:
+    case H_LIB_PUTS: {
+        c_getout(e);
+        c_local_raw(e, ST_TYPE_I64, 0, false);
+        c_invokestatic(e, e_helper(e, H_LIB_CSTR));
+        c_invokevirtual(e, cp_methodref(&e->pool, "java/io/PrintStream",
+                                        helper == H_LIB_PUTS ? "println" : "print",
+                                        "(Ljava/lang/String;)V"));
+        c1(e, J_OP_RETURN);
+        e_flush_method(e, cp_utf8(&e->pool, h_name[helper]),
+                       cp_utf8(&e->pool, h_desc[helper]), 0x0002 | 0x0008, 4, 2);
+        break;
+    }
+    case H_LIB_PUTCHAR:
+        c_getout(e);
+        c_local_raw(e, ST_TYPE_I64, 0, false);
+        c1(e, J_OP_L2I);
+        c1(e, J_OP_I2C);
+        c_invokevirtual(e, cp_methodref(&e->pool, "java/io/PrintStream", "print", "(C)V"));
+        c1(e, J_OP_RETURN);
+        e_flush_method(e, cp_utf8(&e->pool, h_name[helper]),
+                       cp_utf8(&e->pool, h_desc[helper]), 0x0002 | 0x0008, 4, 2);
+        break;
+    case H_LIB_PRINT_I64:
+        c_getout(e);
+        c_local_raw(e, ST_TYPE_I64, 0, false);
+        c_invokevirtual(e, cp_methodref(&e->pool, "java/io/PrintStream", "print", "(J)V"));
+        c1(e, J_OP_RETURN);
+        e_flush_method(e, cp_utf8(&e->pool, h_name[helper]),
+                       cp_utf8(&e->pool, h_desc[helper]), 0x0002 | 0x0008, 4, 2);
+        break;
+    case H_LIB_PRINT_U64:
+        c_getout(e);
+        c_local_raw(e, ST_TYPE_I64, 0, false);
+        c_invokestatic(e, cp_methodref(&e->pool, "java/lang/Long", "toUnsignedString",
+                                       "(J)Ljava/lang/String;"));
+        c_invokevirtual(e, cp_methodref(&e->pool, "java/io/PrintStream", "print",
+                                        "(Ljava/lang/String;)V"));
+        c1(e, J_OP_RETURN);
+        e_flush_method(e, cp_utf8(&e->pool, h_name[helper]),
+                       cp_utf8(&e->pool, h_desc[helper]), 0x0002 | 0x0008, 4, 2);
+        break;
+    case H_LIB_PRINT_ONE:
+    case H_LIB_PRINT_DOUBLE: {
+        /* (JJ value-or-double)V: System.out.printf(ROOT, fmt, boxed(value)).
+         * Locale.ROOT keeps the C locale's '.' decimal separator (the default
+         * locale would print commas on many systems). */
+        c_getout(e);
+        c2(e, J_OP_GETSTATIC,
+           cp_fieldref(&e->pool, "java/util/Locale", "ROOT", "Ljava/util/Locale;"));
+        c1(e, J_OP_NEW);
+        buf_u2(&e->code, cp_class(&e->pool, "java/lang/String"));
+        c1(e, 0x59);
+        h_getstatic_heap(e);
+        c_local_raw(e, ST_TYPE_I64, 0, false);
+        c1(e, J_OP_L2I);
+        c_local_raw(e, ST_TYPE_I64, 2, false);
+        c1(e, J_OP_L2I);
+        c2(e, J_OP_GETSTATIC,
+           cp_fieldref(&e->pool, "java/nio/charset/StandardCharsets", "ISO_8859_1",
+                       "Ljava/nio/charset/Charset;"));
+        c2(e, J_OP_INVOKESPECIAL,
+           cp_methodref(&e->pool, "java/lang/String", "<init>",
+                        "([BIILjava/nio/charset/Charset;)V"));
+        c1(e, J_OP_ICONST_1);                 /* one boxed argument */
+        c2(e, J_OP_ANEWARRAY, cp_class(&e->pool, "java/lang/Object"));
+        c1(e, 0x59);                          /* dup */
+        c1(e, J_OP_ICONST_0);
+        if (helper == H_LIB_PRINT_ONE) {
+            c_local_raw(e, ST_TYPE_I64, 4, false);
+            c_invokestatic(e, cp_methodref(&e->pool, "java/lang/Long", "valueOf",
+                                           "(J)Ljava/lang/Long;"));
+        } else {
+            c_local_raw(e, ST_TYPE_F64, 4, false);
+            c_invokestatic(e, cp_methodref(&e->pool, "java/lang/Double", "valueOf",
+                                           "(D)Ljava/lang/Double;"));
+        }
+        c1(e, J_OP_AASTORE);
+        c_invokevirtual(e, cp_methodref(&e->pool, "java/io/PrintStream", "printf",
+                                        "(Ljava/util/Locale;Ljava/lang/String;[Ljava/lang/Object;)Ljava/io/PrintStream;"));
+        c1(e, J_OP_POP);
+        c1(e, J_OP_RETURN);
+        e_flush_method(e, cp_utf8(&e->pool, h_name[helper]),
+                       cp_utf8(&e->pool, h_desc[helper]), 0x0002 | 0x0008, 12, 6);
+        break;
+    }
+    default:  /* H_LIB_EXIT */
+        c_local_raw(e, ST_TYPE_I64, 0, false);
+        c1(e, J_OP_L2I);
+        c_invokestatic(e, cp_methodref(&e->pool, "java/lang/System", "exit", "(I)V"));
+        c1(e, J_OP_RETURN);
+        e_flush_method(e, cp_utf8(&e->pool, h_name[helper]),
+                       cp_utf8(&e->pool, h_desc[helper]), 0x0002 | 0x0008, 2, 2);
+        break;
+    }
+}
+
 /* --- String literal image ------------------------------------------------- */
 
 static size_t base64_encode(const uint8_t *src, size_t n, char *dst) {
@@ -2018,6 +2579,18 @@ static void emit_clinit(Emit *e) {
     c1(e, J_OP_NEWARRAY);
     buf_u1(&e->code, 8);                       /* T_BYTE */
     c2(e, J_OP_PUTSTATIC, e->heap_field);
+
+    /* Address-taken-local frames bump-allocate from the end of the strings;
+     * malloc starts 8 MiB higher so the two regions never overlap. */
+    if (e->sp_used) {
+        c_lconst(e, (uint64_t)(((cf_jvm_string_base() + g_cf.str_used + 7u) & ~7u)));
+        c2(e, J_OP_PUTSTATIC, e_sp_field(e));
+    }
+    if (e->mp_used) {
+        c_lconst(e, (uint64_t)(((cf_jvm_string_base() + g_cf.str_used + 7u) & ~7u)) +
+                    (uint64_t)(8u << 20));
+        c2(e, J_OP_PUTSTATIC, e_mp_field(e));
+    }
 
     /* Little-endian view over the same array; absolute get/put carry the
      * byte order, so the accessors need no per-call adjustment. */
@@ -2076,27 +2649,42 @@ static void emit_clinit(Emit *e) {
 /* --- main wrapper --------------------------------------------------------- */
 
 static void emit_main(Emit *e) {
+    /* CF_JVM_PLAIN_MAIN=1 makes `main` behave like a C main: run the program
+     * and exit with its return value, with no "result=" wrapper.  That is the
+     * mode the differential suite uses to compare stdout with clang. */
+    bool plain = getenv("CF_JVM_PLAIN_MAIN") != NULL;
     e_begin(e);
     if (g_cf.init_core_id >= 0) {
         uint16_t ref = e->core_method[g_cf.init_core_id];
         if (ref) c_invokestatic(e, ref);
     }
-    c2(e, J_OP_GETSTATIC, cp_fieldref(&e->pool, "java/lang/System", "out", "Ljava/io/PrintStream;"));
-    c2(e, J_OP_LDC_W, cp_string(&e->pool, "result="));
-    c_invokevirtual(e, cp_methodref(&e->pool, "java/io/PrintStream", "print", "(Ljava/lang/String;)V"));
+    if (!plain) {
+        c2(e, J_OP_GETSTATIC, cp_fieldref(&e->pool, "java/lang/System", "out", "Ljava/io/PrintStream;"));
+        c2(e, J_OP_LDC_W, cp_string(&e->pool, "result="));
+        c_invokevirtual(e, cp_methodref(&e->pool, "java/io/PrintStream", "print", "(Ljava/lang/String;)V"));
+    }
+    uint16_t ref = g_cf.main_core_id >= 0 ? e->core_method[g_cf.main_core_id] : 0;
+    bool ret_void = g_cf.main_core_id < 0 || cf_core_returns_void(g_cf.main_core_id);
     if (g_cf.main_core_id >= 0) {
-        uint16_t ref = e->core_method[g_cf.main_core_id];
         uint32_t params = g_cf.cores[g_cf.main_core_id].num_params;
         for (uint32_t i = 0; i < params; i++) c_lconst(e, 0);
         if (ref) c_invokestatic(e, ref);
-        bool ret_void = cf_core_returns_void(g_cf.main_core_id);
-        if (!ret_void) c_local(e, ST_TYPE_I64, 1, true);   /* local 0 holds String[] args */
-        c2(e, J_OP_GETSTATIC, cp_fieldref(&e->pool, "java/lang/System", "out", "Ljava/io/PrintStream;"));
-        if (ret_void) c1(e, J_OP_LCONST_0);
-        else c_local(e, ST_TYPE_I64, 1, false);
-        c_invokevirtual(e, cp_methodref(&e->pool, "java/io/PrintStream", "println", "(J)V"));
     }
-    c1(e, J_OP_RETURN);
+    if (plain) {
+        if (!ret_void) c1(e, J_OP_L2I);
+        else c1(e, J_OP_ICONST_0);
+        c_invokestatic(e, cp_methodref(&e->pool, "java/lang/System", "exit", "(I)V"));
+        c1(e, J_OP_RETURN);
+    } else {
+        if (g_cf.main_core_id >= 0) {
+            if (!ret_void) c_local(e, ST_TYPE_I64, 1, true);   /* local 0 holds String[] args */
+            c2(e, J_OP_GETSTATIC, cp_fieldref(&e->pool, "java/lang/System", "out", "Ljava/io/PrintStream;"));
+            if (ret_void) c1(e, J_OP_LCONST_0);
+            else c_local(e, ST_TYPE_I64, 1, false);
+            c_invokevirtual(e, cp_methodref(&e->pool, "java/io/PrintStream", "println", "(J)V"));
+        }
+        c1(e, J_OP_RETURN);
+    }
     e_flush_method(e, cp_utf8(&e->pool, "main"), cp_utf8(&e->pool, "([Ljava/lang/String;)V"),
                    0x0001 | 0x0008, 8, 4);
 }
@@ -2195,17 +2783,20 @@ bool cf_jvm_emit(char *err, size_t errlen) {
 
     /* Helpers may reference other helpers (the float accessors go through the
      * integer ones), so emit to a fixpoint instead of one forward pass. */
-    uint32_t emitted = 0;
+    uint64_t emitted = 0;
     bool progress = true;
     while (progress && e->ok) {
         progress = false;
         for (uint32_t h = 0; h < H_COUNT; h++) {
-            if (!(e->helper_used & (1u << h)) || (emitted & (1u << h))) continue;
-            if (h <= H_LD64) emit_helper_load(e, h);
+            if (!(e->helper_used & (1ull << h)) || (emitted & (1ull << h))) continue;
+            if (h == H_STACK_ALLOC || h == H_STACK_RELEASE) emit_helper_stack(e, h);
+            else if (h >= H_LIB_MEMCPY) emit_helper_libmem(e, h);
+            else if (h <= H_LD64) emit_helper_load(e, h);
             else if (h <= H_ST64) emit_helper_store(e, h);
             else if (h <= H_FST64) emit_helper_float(e, h);
-            else emit_helper_misc(e, h);
-            emitted |= 1u << h;
+            else if (h < H_LIB_CSTR) emit_helper_misc(e, h);
+            else emit_helper_libc(e, h);
+            emitted |= 1ull << h;
             progress = true;
         }
     }
@@ -2219,6 +2810,15 @@ bool cf_jvm_emit(char *err, size_t errlen) {
     if (e->ok && e->buf_used) {
         buf_name_idx = cp_utf8(&e->pool, "BUF");
         buf_desc_idx = cp_utf8(&e->pool, "Ljava/nio/ByteBuffer;");
+    }
+    uint16_t sp_name_idx = 0, sp_desc_idx = 0, mp_name_idx = 0, mp_desc_idx = 0;
+    if (e->ok && e->sp_used) {
+        sp_name_idx = cp_utf8(&e->pool, "SP");
+        sp_desc_idx = cp_utf8(&e->pool, "J");
+    }
+    if (e->ok && e->mp_used) {
+        mp_name_idx = cp_utf8(&e->pool, "MP");
+        mp_desc_idx = cp_utf8(&e->pool, "J");
     }
     uint16_t arr_name_idx[ST_ARRAY_MAX] = {0}, arr_desc_idx[ST_ARRAY_MAX] = {0};
     uint32_t arr_fields = 0;
@@ -2250,11 +2850,25 @@ bool cf_jvm_emit(char *err, size_t errlen) {
         buf_u2(&s_class, this_class);
         buf_u2(&s_class, super_class);
         buf_u2(&s_class, 0);                 /* interfaces */
-        buf_u2(&s_class, (uint16_t)(1 + (e->buf_used ? 1 : 0) + arr_fields));
+        buf_u2(&s_class, (uint16_t)(1 + (e->buf_used ? 1 : 0) +
+                                    (e->sp_used ? 1 : 0) +
+                                    (e->mp_used ? 1 : 0) + arr_fields));
         buf_u2(&s_class, 0x000A);            /* private static */
         buf_u2(&s_class, heap_name);
         buf_u2(&s_class, heap_desc);
         buf_u2(&s_class, 0);                 /* field attributes */
+        if (e->sp_used) {
+            buf_u2(&s_class, 0x000A);        /* private static long SP */
+            buf_u2(&s_class, sp_name_idx);
+            buf_u2(&s_class, sp_desc_idx);
+            buf_u2(&s_class, 0);
+        }
+        if (e->mp_used) {
+            buf_u2(&s_class, 0x000A);        /* private static long MP */
+            buf_u2(&s_class, mp_name_idx);
+            buf_u2(&s_class, mp_desc_idx);
+            buf_u2(&s_class, 0);
+        }
         if (e->buf_used) {
             buf_u2(&s_class, 0x001A);        /* private static final */
             buf_u2(&s_class, buf_name_idx);

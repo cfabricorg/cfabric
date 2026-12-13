@@ -1,9 +1,12 @@
 # JVM target (`--jvm`) — typed stack IR + classfile emitter
 
-Status: **milestone 4 complete** — scalar integer/FP subset, typed-array +
+Status: **milestone 5 in progress** — scalar integer/FP subset, typed-array +
 shadow-heap memory model, expression fusion and block-local temp reuse,
-classfile v52 with a verifier-derived `StackMapTable`, and >64 KiB methods via
-split parts, measured against OpenJDK 27, `javac` and `clang`.
+classfile v52 with a verifier-derived `StackMapTable`, >64 KiB methods via
+split parts, a libc shim (output, strings, memory, math), heap stack frames for
+address-taken locals and self tail-call loops. 39/49 differential programs run
+under `java` with `clang`-identical stdout, measured against OpenJDK 27,
+`javac` and `clang`.
 
 This document is both the plan and the working todo. Numbers are only reported
 when they come from a run; the measurement protocol is in
@@ -137,10 +140,13 @@ Invariants the verifier enforces:
    their locals through `long[]`/`double[]` state arrays. The M3 branch shape
    for materialised comparisons is kept; the branchless alternative is
    measured and available as `CF_JVM_FLAT_BOOL=1`.
-5. **M5 — the rest of C.**
+5. **M5 — the rest of C.** (in progress)
    `STACK_ADDR`/frames (per-thread heap stack), varargs, indirect calls,
    atomics, SIMD (`V*` ops → scalar loops first), libc shim, tail-call
    rewriting.
+   *Landed so far*: the libc shim (`printf` with a constant format, `puts`,
+   `putchar`, `exit`/`abort`), which lets the differential corpus run under the
+   JVM instead of being rejected at `EXTERN_CALL`.
 6. **M6 — measurement.** ✅ (first version)
    Harness across native JIT / clang / javac / JVM with `-Xint`, C1-only and
    C2-only modes.
@@ -213,9 +219,111 @@ Invariants the verifier enforces:
 - [x] `--jvm` rejects `--link`, `-c`, `--exe`, `--bare-metal` and `--verilog`
       with a clear diagnostic.
 
-### M4 … M6
+### M5 — the rest of C (in progress)
 
-See the milestone list; each one lands with its own measured delta.
+Plan, in measured increments:
+
+- [x] **M5.1 — libc shim: output and process.** `printf` with a constant
+      format is lowered at compile time into a sequence of `PrintStream`
+      calls: literal runs become `cf_print_bytes`, `%d`/`%i` become
+      `print(long)`, `%u` becomes `Long.toUnsignedString`, `%x`/`%X`/float
+      specs become a `PrintStream.printf` with the *Java* format derived from
+      the C one, `%c`/`%s` get small helpers, and `%%` is a literal. `puts`,
+      `putchar`, `exit` and `abort` are one-liners. Non-constant formats are
+      rejected with a diagnostic (the shape C's own compilers treat as a
+      safety hazard anyway). *Exit:* the `tests/programs` differential corpus
+      runs under `java` and its stdout matches `clang -O2`.
+- [x] **M5.2 — libc shim: memory, strings, math.** `memcpy`/`memmove`/`memset`
+      (`System.arraycopy` / `Arrays.fill`), `strlen`/`strcmp` (small loops),
+      `malloc`/`calloc`/`free` (an 8 MiB bump region in the shadow heap; `free`
+      is a no-op), `atoi`/`atol`/`atoll` (a digit loop), `sin`/`cos`
+      (`Math.*`) and `getenv` (`NULL`, except `PATH` so non-nullness checks
+      behave). Unlocks 12, 16, 29, 31, 37, 46, 47.
+- [x] **M5.3 — stack frames.** `STACK_ADDR` lowers to `frame_base + imm`.
+      A core with address-taken locals allocates `local_mem_bytes` from a
+      static bump pointer (`SP`) at entry and restores it before every return,
+      so `&local`, local arrays, structs on the stack and recursion work. The
+      frame base is an extra JVM local (and a state slot in split parts). An
+      8 MiB heap region is reserved for frames and another for malloc.
+      Unlocks 06, 17, 20, 25, 34.
+- [x] **Self tail calls.** `return f(args)` where `f` is the current core
+      stores the arguments into the parameter slots and jumps back to the
+      label after the prologue, so tail-recursive C loops instead of consuming
+      the JVM stack. (Mutual tail calls are still ordinary calls.)
+      Unlocks 05.
+- [ ] **M5.4 — indirect calls.** `CORE_ADDR`/`CALL_IND` as a dispatch table
+      over core ids (a `tableswitch` on a function index), so function
+      pointers and `qsort` callbacks work.
+- [ ] **M5.5 — varargs, atomics, SIMD.** Variadic *definitions* (`va_start`),
+      `AtomicInteger`-style atomics, and the `V*` ops as scalar loops. `alloca`
+      is rejected by the frontend for this target before lowering.
+
+### M5 delta (libc, frames, tail calls)
+
+The `tests/programs` differential corpus is the measurement: 49 C programs
+whose stdout and exit code are diffed against `clang -O2`.
+
+| | programs matching clang |
+| :--- | ---: |
+| before M5 (`EXTERN_CALL` rejected) | 0/49 |
+| after M5.1 (printf/puts/exit) | 29/49 |
+| after M5.2 (memory/strings/malloc/math) | 36/49 |
+| after M5.3 + self tail calls | **39/49** |
+
+The 10 that remain are feature gaps, not miscompiles, and the harness reports
+them by category:
+
+| Feature | Programs |
+| :--- | ---: |
+| `snprintf` | 10 |
+| `strtoull` / `strtod` / `memchr` | 24 |
+| function pointers (`CORE_ADDR`) | 13 |
+| computed goto | 36 |
+| `alloca` (frontend rejects it for JVM) | 44 |
+| variadic definitions | 43, 45 |
+| atomics | 42 |
+| SIMD (`VLOAD`) | 39 |
+| >64 KiB method that also needs a stack frame | 38 |
+
+**The corpus found seven real backend bugs**, all now fixed and covered by the
+suite:
+
+- `MUX_TST1`'s arms were swapped: `(n & 1) ? a : b` computed the opposite
+  branch. This made `collatz`'s inner step `3n+1`/`n>>1` inverted and hung the
+  program at run time. (The benchmark corpus had been comparing only values
+  that coincidentally matched, which is exactly why the differential suite
+  matters.)
+- `MUX_CMP_IMM` had the same inversion (`x > 5 ? a : b` took `b` when the
+  comparison was true).
+- `BR_CMP_IMM` sign-extended the 16-bit immediate for *unsigned* comparisons:
+  `v >= 0xA000u` compared against `0xFFFFA000`, so the Game-Boy-style memory
+  map classified everything as one region.
+- An aggregate static initializer at `base + k` was not recognised as a
+  direct-array access: element 0 went into the Java array and the rest into
+  the shadow heap, so a `static const uint16_t[]` was half-initialised.
+- `OP_ARG.aux` is a *register* index, not the argument position (an integer
+  and a float argument can both be register 0), so mixed int/FP calls — every
+  `printf("%f", …)` — mapped the wrong argument. Arguments are now positional.
+- A call to a core returning `float`/`double` pushed the ABI result as `F64`
+  instead of the raw `I64` bits, so the `longBitsToDouble` that follows saw
+  the wrong type. Only visible once a float-returning function survived
+  inlining.
+- `(unsigned long long) -> double/float` used `(x>>>1)*2 + (x&1)`, which
+  rounds halfway cases the wrong way. It now parses the exact decimal
+  (`Long.toUnsignedString` + `Double/Float.parseFloat`), which is
+  correctly rounded.
+
+Two more issues were in the shim itself and are noted because they show where
+Java and C differ: `PrintStream.printf` uses the *default locale* (a comma
+decimal separator on this machine) — fixed with `Locale.ROOT`; and
+`Formatter` rounds half-up while C rounds half-even on the exact binary value —
+`%f` now goes through `BigDecimal.setScale(prec, HALF_EVEN).toPlainString()`.
+
+**What the shim is not.** It is not a general runtime library: formats must be
+string literals (compile-time parsing is what makes the lowering exact), and
+only the functions listed above exist. `snprintf` writes formatted output into
+a buffer and needs a runtime formatter, so it stays out. These limits are
+diagnostics, never silent wrong answers.
 
 ### M4 (landed)
 
@@ -580,10 +688,21 @@ python3 bench/jvm/run.py --quick --modes all
   `addr += i`, or an access with both a folded index and an `idx` operand)
   fall back to the shadow heap rather than being decomposed. Recovering them
   needs the element index tracked as an expression, not a single wire.
-- No libc: `printf`, `malloc`, `memcpy` are unavailable, so the corpus uses
-  only arithmetic and static arrays.
-- No function pointers, computed goto, varargs, atomics or SIMD.
+- The libc shim covers `printf` (constant format), `puts`, `putchar`,
+  `exit`/`abort`, `memcpy`/`memmove`/`memset`, `strlen`/`strcmp`, `malloc`/
+  `calloc`/`free` (bump allocation, `free` is a no-op), `atoi`/`atol`/`atoll`,
+  `sin`/`cos` and `getenv` (NULL except `PATH`). `snprintf`, `strtol`,
+  `strtod`, `memchr` and the rest are diagnostics. `malloc` never reuses
+  memory and the region is fixed at 8 MiB.
+- A core with address-taken locals cannot be split: its frame is allocated by
+  the method prologue, and a part would not own the allocation. A >64 KiB
+  method that also takes addresses is rejected (program 38). Making the frame
+  part of the split state is the next step.
+- Only *self* tail calls become loops; mutual tail recursion still consumes the
+  JVM stack.
+- No function pointers (`CORE_ADDR`/`CALL_IND`), computed goto, variadic
+  definitions, atomics or SIMD.
 - Recursion depth is bounded by the JVM thread stack (`-Xss`), not by the C
-  stack; deep recursion surfaces as `StackOverflowError`.
+  stack; non-tail deep recursion surfaces as `StackOverflowError`.
 - Division by zero throws `ArithmeticException` where C has undefined
   behaviour; `long` shifts mask the count to 63 bits.

@@ -94,6 +94,7 @@ typedef struct {
     uint16_t      arg_wire[ST_ARG_MAX];
     uint8_t       arg_type[ST_ARG_MAX];
     uint32_t      nargs;
+    uint32_t      tail_label;     /* entry point after the parameter prologue */
     uint32_t      node_index;
     uint32_t      fused;
     char         *err;
@@ -106,7 +107,14 @@ static uint32_t st_string_base(void) {
     return (g_cf.data_used + 15u) & ~15u;
 }
 uint32_t cf_jvm_string_base(void) { return st_string_base(); }
-uint32_t cf_jvm_heap_bytes(void) { return st_string_base() + g_cf.str_used + 65536u; }
+static bool s_uses_frame;
+static bool s_uses_malloc;
+uint32_t cf_jvm_heap_bytes(void) {
+    /* 8 MiB of C-stack frames and 8 MiB of malloc, allocated lazily so a
+     * program that uses neither keeps the small heap. */
+    return st_string_base() + g_cf.str_used + 65536u +
+           ((s_uses_frame || s_uses_malloc) ? (16u << 20) : 0u);
+}
 
 static uint8_t st_kind_size(uint8_t kind) { return cf_mem_width(kind); }
 
@@ -123,6 +131,25 @@ static uint8_t st_type_mem_kind(uint16_t base) {
     case TY_F64:               return MEM_F64;
     default:                   return 0xFF;
     }
+}
+
+/* The global whose storage contains `off`, and how far into it (used for the
+ * GLOB_ADDR immediates an aggregate initializer produces: base + k). */
+static int32_t st_global_containing(uint32_t off, int32_t *delta) {
+    uint32_t lo = 0, hi = s_offtab_count;
+    while (lo < hi) {
+        uint32_t mid = (lo + hi) / 2;
+        if (s_offtab[mid].off <= off) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo == 0) return -1;
+    const struct StOffEnt *e = &s_offtab[lo - 1];
+    if (e->global < 0) return -1;
+    const GlobalVar *gv = &g_cf.globals[e->global];
+    if ((uint64_t)off < gv->data_off || (uint64_t)off >= gv->data_off + gv->byte_size)
+        return -1;
+    *delta = (int32_t)(off - gv->data_off);
+    return e->global;
 }
 
 static int32_t st_global_at_offset(uint32_t off) {
@@ -189,10 +216,12 @@ static void st_prov_run(const IPCore *core, bool plan) {
             int32_t g = -1;
             switch (n->op) {
             case OP_GLOB_ADDR: {
-                int32_t id = st_global_at_offset((uint32_t)n->imm);
+                int32_t delta = 0;
+                int32_t id = st_global_containing((uint32_t)n->imm, &delta);
+                if (id < 0) id = st_global_at_offset((uint32_t)n->imm);
                 if (id >= 0) {
                     int32_t a = st_array_for_global((uint32_t)id);
-                    if (a >= 0) { g = a; s_prov_off[i] = 0; s_prov_idx[i] = -1; }
+                    if (a >= 0) { g = a; s_prov_off[i] = delta; s_prov_idx[i] = -1; }
                 }
                 break;
             }
@@ -360,6 +389,8 @@ static void st_prov_run(const IPCore *core, bool plan) {
 void st_plan_arrays(bool enable) {
     s_arr_count = 0;
     s_offtab_count = 0;
+    s_uses_frame = false;
+    s_uses_malloc = false;
     if (!enable) return;
 
     for (uint32_t i = 0; i < g_cf.global_count; i++) {
@@ -541,9 +572,10 @@ static bool st_is_value_op(uint8_t op) {
     case OP_ITOF: case OP_UTOF: case OP_FTOI: case OP_FTOU:
     case OP_F32_TO_F64: case OP_F64_TO_F32:
     case OP_FFLOP_RD:
-    case OP_GLOB_ADDR: case OP_STR_ADDR:
+    case OP_GLOB_ADDR: case OP_STR_ADDR: case OP_STACK_ADDR:
     case OP_MEM_LD:
     case OP_CORE_CALL:   /* not fusable, but its result needs a local */
+    case OP_EXTERN_CALL:
         return true;
     default:
         return false;
@@ -568,7 +600,7 @@ static bool st_op_fusable(uint8_t op) {
     case OP_UXTB: case OP_UXTH: case OP_UXTW:
     case OP_DSP_MADD: case OP_DSP_MSUB: case OP_DSP_ADD_SHL: case OP_DSP_ADD_ASR:
     case OP_SMULH: case OP_MULHI32:
-    case OP_GLOB_ADDR: case OP_STR_ADDR:
+    case OP_GLOB_ADDR: case OP_STR_ADDR: case OP_STACK_ADDR:
     case OP_FFLOP_RD:
         return true;
     default:
@@ -1028,7 +1060,11 @@ static void st_emit_value_op(Lower *L, uint32_t i) {
 
     case OP_UTOF:
         st_operand(L, n->in0, ST_TYPE_I64);
-        st_push(L, ST_CONV, ST_TYPE_F64, ST_CONV_UTOF, 0);
+        if (type == ST_TYPE_F32) {
+            st_push(L, ST_CONV, ST_TYPE_F32, ST_CONV_UTOF_F, 0);
+        } else {
+            st_push(L, ST_CONV, ST_TYPE_F64, ST_CONV_UTOF, 0);
+        }
         return;
 
     case OP_FTOI: {
@@ -1041,6 +1077,7 @@ static void st_emit_value_op(Lower *L, uint32_t i) {
     case OP_FTOU: {
         uint8_t ft = st_wire_type(&g_cf.nodes[n->in0]);
         st_operand(L, n->in0, ft);
+        if (ft == ST_TYPE_F32) st_push(L, ST_CONV, ST_TYPE_F64, ST_C_F2D, 0);
         st_push(L, ST_CONV, ST_TYPE_I64, ST_CONV_FTOU, 0);
         return;
     }
@@ -1063,6 +1100,10 @@ static void st_emit_value_op(Lower *L, uint32_t i) {
 
     case OP_GLOB_ADDR:
         st_const_i64(L, n->imm);
+        return;
+
+    case OP_STACK_ADDR:
+        st_push(L, ST_FRAME_ADDR, ST_TYPE_I64, 0, (uint32_t)n->imm);
         return;
 
     case OP_STR_ADDR:
@@ -1122,6 +1163,11 @@ static void st_prologue(Lower *L) {
         st_push(L, ST_STORE, type, (uint16_t)slot, 0);
     }
 
+    /* Self tail calls jump here after storing the new argument values, so the
+     * parameters are already in their final (retyped) slots. */
+    L->tail_label = st_new_label(L);
+    st_push(L, ST_LABEL, ST_TYPE_VOID, (uint16_t)L->tail_label, 0);
+
     /* Flip-flop slots are read at joins, so every one past the parameters
      * needs a defined value on all paths. */
     for (uint32_t s = core->num_params; s < core->num_locals; s++)
@@ -1143,6 +1189,20 @@ static void st_assign_locals(Lower *L) {
         st_retire_temps(L, i);
     }
     uint32_t max_locals = L->first_temp + 2u * L->max_temp;
+
+    /* Address-taken locals live in a heap frame allocated per activation.
+     * Reserve the JVM local that holds its base just above the IR locals. */
+    bool has_frame = false;
+    for (uint32_t i = L->start_node; i < L->end_node; i++)
+        if (g_cf.nodes[i].op == OP_STACK_ADDR) { has_frame = true; break; }
+    if (has_frame) {
+        L->p->frame_local = (int32_t)max_locals;
+        max_locals += 2;
+        L->p->frame_bytes = L->core->local_mem_bytes;
+        if (!L->p->frame_bytes) L->p->frame_bytes = 64;
+        s_uses_frame = true;
+    }
+
     if (max_locals > ST_MAX_LOCALS) {
         snprintf(L->err, L->errlen,
                  "core '%s': %u JVM locals (limit %u)",
@@ -1151,6 +1211,339 @@ static void st_assign_locals(Lower *L) {
         return;
     }
     L->p->max_locals = (uint16_t)max_locals;
+}
+
+/* --- libc shim ------------------------------------------------------------ *
+ *
+ * A C library call becomes a sequence of small `ST_INVOKE` primitives.  The
+ * format of `printf` is required to be a string literal: it is parsed here,
+ * so the emitted code is a straight-line sequence of PrintStream calls with
+ * the Java format derived from the C one.  Everything is exact for integers
+ * and C strings; floats go through java.util.Formatter semantics. */
+static void st_libc_invoke(Lower *L, uint8_t id) {
+    st_push(L, ST_INVOKE, ST_TYPE_VOID, id, 0);
+}
+
+/* Append a backend-owned string to the literal pool (with its NUL) and return
+ * its pool offset.  The <clinit> copies the pool into the shadow heap, so the
+ * offset is directly addressable. */
+static uint32_t st_lib_literal(const char *text, size_t n) {
+    char buf[64];
+    if (n >= sizeof(buf) - 1) n = sizeof(buf) - 1;
+    memcpy(buf, text, n);
+    buf[n] = 0;
+    return cf_store_literal(buf, n + 1);
+}
+
+static void st_print_literal(Lower *L, uint32_t pool_off, uint32_t len) {
+    if (!len) return;
+    st_const_i64(L, (int64_t)st_string_base() + pool_off);
+    st_const_i64(L, (int64_t)len);
+    st_libc_invoke(L, ST_LIB_PRINT_BYTES);
+}
+
+/* The wire must be a string-literal address, possibly through copies. */
+static bool st_const_string(uint32_t wire, uint32_t *off) {
+    for (int depth = 0; depth < 8; depth++) {
+        if (wire == WIRE_NONE || wire >= g_cf.node_count) return false;
+        const Node *n = &g_cf.nodes[wire];
+        if (n->op == OP_STR_ADDR) { *off = (uint32_t)n->imm; return true; }
+        if (n->op != OP_COPY || n->in0 == WIRE_NONE) return false;
+        wire = n->in0;
+    }
+    return false;
+}
+
+static void st_libc_fail(Lower *L, const char *what) {
+    if (!L->failed) {
+        snprintf(L->err, L->errlen, "core '%s': %s", L->core->name, what);
+        L->failed = true;
+    }
+}
+
+static void st_emit_printf_arg(Lower *L, uint32_t wire, char conv, uint32_t bits) {
+    uint8_t wt = st_wire_type(&g_cf.nodes[wire]);
+    switch (conv) {
+    case 'd': case 'i':
+        if (wt != ST_TYPE_I64) { st_libc_fail(L, "printf integer conversion on a non-integer argument"); return; }
+        st_operand(L, wire, ST_TYPE_I64);
+        st_libc_invoke(L, ST_LIB_PRINT_I64);
+        return;
+    case 'u':
+        st_operand(L, wire, ST_TYPE_I64);
+        if (bits == 32) { st_const_i64(L, 0xFFFFFFFFLL); st_push(L, ST_BIN, ST_TYPE_I64, ST_B_AND, 0); }
+        st_libc_invoke(L, ST_LIB_PRINT_U64);
+        return;
+    case 'c':
+        st_operand(L, wire, ST_TYPE_I64);
+        st_const_i64(L, 0xFF);
+        st_push(L, ST_BIN, ST_TYPE_I64, ST_B_AND, 0);
+        st_libc_invoke(L, ST_LIB_PUTCHAR);
+        return;
+    case 's':
+        st_operand(L, wire, ST_TYPE_I64);
+        st_libc_invoke(L, ST_LIB_PRINT_CSTR);
+        return;
+    case 'f': case 'e': case 'g': case 'F': case 'E': case 'G': {
+        uint8_t t = st_operand(L, wire, 0);
+        if (t == ST_TYPE_F32) st_push(L, ST_CONV, ST_TYPE_F64, ST_C_F2D, 0);
+        else if (t != ST_TYPE_F64) { st_libc_fail(L, "printf float conversion on a non-floating argument"); return; }
+        st_libc_invoke(L, ST_LIB_PRINT_DOUBLE);
+        return;
+    }
+    default:
+        st_libc_fail(L, "unsupported printf conversion (supported: d i u x X c s f e g)");
+        return;
+    }
+}
+
+static void st_printf(Lower *L, uint32_t nargs) {
+    uint32_t foff = 0;
+    if (!nargs || !st_const_string(L->arg_wire[0], &foff)) {
+        st_libc_fail(L, "printf format must be a string literal (use puts for dynamic text)");
+        return;
+    }
+    const char *pool = g_cf.str_pool;
+    const char *p = pool + foff;
+    const char *seg = p;
+    uint32_t arg = 1;
+
+    while (*p && !L->failed) {
+        if (*p != '%') { p++; continue; }
+        if (p[1] == '%') {
+            st_print_literal(L, (uint32_t)(seg - pool), (uint32_t)(p - seg));
+            st_const_i64(L, '%');
+            st_libc_invoke(L, ST_LIB_PUTCHAR);
+            p += 2;
+            seg = p;
+            continue;
+        }
+        st_print_literal(L, (uint32_t)(seg - pool), (uint32_t)(p - seg));
+
+        const char *q = p + 1;
+        char jf[40];
+        size_t jn = 0;
+        jf[jn++] = '%';
+        bool fw = false;                 /* flags or width present? */
+        while (*q && strchr("-+ #0", *q)) {
+            if (jn < sizeof(jf) - 2) jf[jn++] = *q;
+            fw = true;
+            q++;
+        }
+        while (*q >= '0' && *q <= '9' && jn < sizeof(jf) - 2) {
+            jf[jn++] = *q++;
+            fw = true;
+        }
+        int prec = -1;
+        if (*q == '.') {
+            if (jn < sizeof(jf) - 2) jf[jn++] = *q;
+            q++;
+            prec = 0;
+            while (*q >= '0' && *q <= '9' && jn < sizeof(jf) - 2) {
+                prec = prec * 10 + (*q - '0');
+                jf[jn++] = *q++;
+            }
+        }
+        uint32_t bits = 32;
+        if (q[0] == 'l' && q[1] == 'l') { bits = 64; q += 2; }
+        else if (*q == 'l') { bits = 64; q++; }
+        else if (*q == 'z' || *q == 'j' || *q == 't') { bits = 64; q++; }
+        else if (*q == 'h') { q++; if (*q == 'h') q++; }
+        char conv = *q;
+        if (!conv) { st_libc_fail(L, "truncated printf conversion"); return; }
+        q++;
+
+        if (arg >= nargs) {
+            st_libc_fail(L, "printf format expects more arguments than were passed");
+            return;
+        }
+        uint32_t wire = L->arg_wire[arg];
+        arg++;
+        p = q;
+        seg = q;
+
+        if (conv == 'x' || conv == 'X') {
+            if (st_wire_type(&g_cf.nodes[wire]) != ST_TYPE_I64) {
+                st_libc_fail(L, "printf hex conversion on a non-integer argument");
+                return;
+            }
+            jf[jn++] = conv;
+            uint32_t fo = st_lib_literal(jf, jn);
+            st_const_i64(L, (int64_t)st_string_base() + fo);
+            st_const_i64(L, (int64_t)jn);
+            st_operand(L, wire, ST_TYPE_I64);
+            if (bits == 32) {
+                st_const_i64(L, 0xFFFFFFFFLL);
+                st_push(L, ST_BIN, ST_TYPE_I64, ST_B_AND, 0);
+            }
+            st_libc_invoke(L, ST_LIB_PRINT_ONE);
+            continue;
+        }
+        if (conv == 'd' || conv == 'i' || conv == 'f' || conv == 'e' || conv == 'g' ||
+            conv == 'F' || conv == 'E' || conv == 'G') {
+            /* A width/flags/precision needs Java's formatter; otherwise the
+             * direct print is both shorter and faster. */
+            bool plain = (jn == 1) && (conv == 'd' || conv == 'i');
+            if (conv == 'f' && !fw) {
+                /* C rounds-half-even on the exact binary value; java.util.
+                 * Formatter rounds half-up, so use an exact BigDecimal. */
+                uint8_t t = st_operand(L, wire, 0);
+                if (t == ST_TYPE_F32) st_push(L, ST_CONV, ST_TYPE_F64, ST_C_F2D, 0);
+                else if (t != ST_TYPE_F64) {
+                    st_libc_fail(L, "printf float conversion on a non-floating argument");
+                    return;
+                }
+                if (prec > 30) prec = 30;
+                st_const_i64(L, (int64_t)(prec < 0 ? 6 : prec));
+                st_libc_invoke(L, ST_LIB_PRINT_F64_FIX);
+                continue;
+            }
+            if (plain) {
+                st_emit_printf_arg(L, wire, 'd', bits);
+            } else {
+                char jconv = (conv == 'i') ? 'd' : conv;
+                jf[jn++] = jconv;
+                uint32_t fo = st_lib_literal(jf, jn);
+                st_const_i64(L, (int64_t)st_string_base() + fo);
+                st_const_i64(L, (int64_t)jn);
+                if (conv == 'f' || conv == 'e' || conv == 'g' || conv == 'F' ||
+                    conv == 'E' || conv == 'G') {
+                    uint8_t t = st_operand(L, wire, 0);
+                    if (t == ST_TYPE_F32) st_push(L, ST_CONV, ST_TYPE_F64, ST_C_F2D, 0);
+                    else if (t != ST_TYPE_F64) {
+                        st_libc_fail(L, "printf float conversion on a non-floating argument");
+                        return;
+                    }
+                    st_libc_invoke(L, ST_LIB_PRINT_DOUBLE);
+                } else {
+                    st_operand(L, wire, ST_TYPE_I64);
+                    st_libc_invoke(L, ST_LIB_PRINT_ONE);
+                }
+            }
+            continue;
+        }
+        if (conv == 'u' || conv == 'c' || conv == 's') {
+            st_emit_printf_arg(L, wire, conv, bits);
+            continue;
+        }
+        st_libc_fail(L, "unsupported printf conversion (supported: d i u x X c s f e g)");
+        return;
+    }
+    if (!L->failed) st_print_literal(L, (uint32_t)(seg - pool), (uint32_t)(p - seg));
+}
+
+static int st_extern_call(Lower *L, const Node *n) {
+    uint32_t id = n->imm;
+    if (id >= g_cf.extern_count) { st_fail(L, n, L->node_index); return 0; }
+    const char *name = g_cf.externs[id].name;
+    uint32_t nargs = n->aux;
+
+    if (!strcmp(name, "printf")) {
+        st_printf(L, nargs);
+        st_const_i64(L, 0);              /* printf's int result */
+        return 1;
+    }
+    if (!strcmp(name, "puts")) {
+        if (!nargs) { st_libc_fail(L, "puts needs an argument"); return 0; }
+        st_operand(L, L->arg_wire[0], ST_TYPE_I64);
+        st_libc_invoke(L, ST_LIB_PUTS);
+        return 0;
+    }
+    if (!strcmp(name, "putchar")) {
+        if (!nargs) { st_libc_fail(L, "putchar needs an argument"); return 0; }
+        st_operand(L, L->arg_wire[0], ST_TYPE_I64);
+        st_const_i64(L, 0xFF);
+        st_push(L, ST_BIN, ST_TYPE_I64, ST_B_AND, 0);
+        st_libc_invoke(L, ST_LIB_PUTCHAR);
+        return 0;
+    }
+    if (!strcmp(name, "exit") || !strcmp(name, "abort")) {
+        if (!nargs) st_const_i64(L, 1);
+        else st_operand(L, L->arg_wire[0], ST_TYPE_I64);
+        st_libc_invoke(L, ST_LIB_EXIT);
+        return 0;
+    }
+    if (!strcmp(name, "memcpy") || !strcmp(name, "memmove") || !strcmp(name, "memset")) {
+        if (nargs < 3) { st_libc_fail(L, "memcpy/memset needs three arguments"); return 0; }
+        bool set = name[3] == 's';
+        st_operand(L, L->arg_wire[0], ST_TYPE_I64);
+        st_operand(L, L->arg_wire[1], ST_TYPE_I64);
+        st_operand(L, L->arg_wire[2], ST_TYPE_I64);
+        st_libc_invoke(L, set ? ST_LIB_MEMSET : ST_LIB_MEMCPY);
+        return 0;
+    }
+    if (!strcmp(name, "strlen")) {
+        if (!nargs) { st_libc_fail(L, "strlen needs an argument"); return 0; }
+        st_operand(L, L->arg_wire[0], ST_TYPE_I64);
+        st_libc_invoke(L, ST_LIB_STRLEN);
+        return 1;
+    }
+    if (!strcmp(name, "strcmp") || !strcmp(name, "strncmp")) {
+        if (nargs < 2) { st_libc_fail(L, "strcmp needs two arguments"); return 0; }
+        st_operand(L, L->arg_wire[0], ST_TYPE_I64);
+        st_operand(L, L->arg_wire[1], ST_TYPE_I64);
+        st_libc_invoke(L, ST_LIB_STRCMP);
+        return 1;
+    }
+    if (!strcmp(name, "malloc") || !strcmp(name, "calloc")) s_uses_malloc = true;
+    if (!strcmp(name, "malloc")) {
+        if (!nargs) { st_libc_fail(L, "malloc needs a size"); return 0; }
+        st_operand(L, L->arg_wire[0], ST_TYPE_I64);
+        st_libc_invoke(L, ST_LIB_MALLOC);
+        return 1;
+    }
+    if (!strcmp(name, "calloc")) {
+        if (nargs < 2) { st_libc_fail(L, "calloc needs two arguments"); return 0; }
+        st_operand(L, L->arg_wire[0], ST_TYPE_I64);
+        st_operand(L, L->arg_wire[1], ST_TYPE_I64);
+        st_push(L, ST_BIN, ST_TYPE_I64, ST_B_MUL, 0);
+        st_libc_invoke(L, ST_LIB_MALLOC);
+        st_push(L, ST_DUP, ST_TYPE_I64, 0, 0);
+        st_const_i64(L, 0);
+        st_operand(L, L->arg_wire[0], ST_TYPE_I64);
+        st_operand(L, L->arg_wire[1], ST_TYPE_I64);
+        st_push(L, ST_BIN, ST_TYPE_I64, ST_B_MUL, 0);
+        st_libc_invoke(L, ST_LIB_MEMSET);
+        return 1;
+    }
+    if (!strcmp(name, "free")) {
+        if (nargs) st_operand(L, L->arg_wire[0], ST_TYPE_I64);
+        else st_const_i64(L, 0);
+        st_libc_invoke(L, ST_LIB_FREE);
+        return 0;
+    }
+    if (!strcmp(name, "atoi") || !strcmp(name, "atol") || !strcmp(name, "atoll")) {
+        if (!nargs) { st_libc_fail(L, "atoi needs an argument"); return 0; }
+        st_operand(L, L->arg_wire[0], ST_TYPE_I64);
+        st_libc_invoke(L, ST_LIB_ATOI);
+        return 1;
+    }
+    if (!strcmp(name, "getenv")) {
+        uint32_t noff = 0;
+        if (nargs && st_const_string(L->arg_wire[0], &noff)) {
+            /* The environment is not modelled; PATH must look non-NULL, so a
+             * constant name that is PATH returns a pointer to its own text. */
+            const char *text = g_cf.str_pool + noff;
+            if (!strcmp(text, "PATH")) {
+                st_const_i64(L, (int64_t)st_string_base() + noff);
+                return 1;
+            }
+        }
+        st_const_i64(L, 0);
+        return 1;
+    }
+    if (!strcmp(name, "sin") || !strcmp(name, "cos")) {
+        if (!nargs) { st_libc_fail(L, "sin/cos needs an argument"); return 0; }
+        uint8_t t = st_operand(L, L->arg_wire[0], 0);
+        if (t == ST_TYPE_F32) st_push(L, ST_CONV, ST_TYPE_F64, ST_C_F2D, 0);
+        else if (t != ST_TYPE_F64) { st_libc_fail(L, "sin/cos on a non-floating argument"); return 0; }
+        st_libc_invoke(L, name[0] == 's' ? ST_LIB_SIN : ST_LIB_COS);
+        return 1;
+    }
+    char msg[96];
+    snprintf(msg, sizeof(msg), "unsupported external function '%s'", name);
+    st_libc_fail(L, msg);
+    return 0;
 }
 
 /* --- Control-flow and effectful nodes ------------------------------------- */
@@ -1189,11 +1582,17 @@ static void st_lower_node(Lower *L, uint32_t i) {
         st_push(L, ST_BRCMP, ST_TYPE_I64, (uint16_t)st_net_label(L, (uint32_t)n->imm), cc);
         return;
 
-    case OP_BR_CMP_IMM:
+    case OP_BR_CMP_IMM: {
+        /* The immediate lives in a 16-bit field.  A signed comparison wants
+         * the 16-bit pattern sign-extended; an unsigned one compares against
+         * the value the C constant denotes (0x8000..0xFFFF stay positive). */
+        bool uns = cc == CC_LO || cc == CC_LS || cc == CC_HI || cc == CC_HS;
+        int64_t imm = uns ? (int64_t)(uint16_t)n->next : (int64_t)(int16_t)n->next;
         st_operand(L, n->in0, ST_TYPE_I64);
-        st_const_i64(L, (int16_t)n->next);
+        st_const_i64(L, imm);
         st_push(L, ST_BRCMP, ST_TYPE_I64, (uint16_t)st_net_label(L, (uint32_t)n->imm), cc);
         return;
+    }
 
     case OP_BR_FCMP: {
         uint8_t ft = st_wire_type(&g_cf.nodes[n->in0]);
@@ -1220,33 +1619,40 @@ static void st_lower_node(Lower *L, uint32_t i) {
     }
 
     case OP_MUX_CMP_IMM: {
+        /* in0 is the value when `in2 <cc> imm`, in1 otherwise (the native
+         * backends' CSEL picks in0 on cc). */
         uint32_t l_else = st_new_label(L), l_end = st_new_label(L);
         st_operand(L, n->in2, ST_TYPE_I64);
         st_const_i64(L, n->imm);
         st_push(L, ST_BRCMP, ST_TYPE_I64, (uint16_t)l_else, cc);
-        st_operand(L, n->in0, type);
+        st_operand(L, n->in1, type);
         st_store_value(L, i, type);
         st_push(L, ST_JMP, ST_TYPE_VOID, (uint16_t)l_end, 0);
         st_push(L, ST_LABEL, ST_TYPE_VOID, (uint16_t)l_else, 0);
-        st_operand(L, n->in1, type);
+        st_operand(L, n->in0, type);
         st_store_value(L, i, type);
         st_push(L, ST_LABEL, ST_TYPE_VOID, (uint16_t)l_end, 0);
         return;
     }
 
     case OP_MUX_TST1: {
-        uint32_t l_else = st_new_label(L), l_end = st_new_label(L);
+        /* bit0 == 0 -> in0, else in1 + aux (the native backends' CSEL EQ). */
+        uint32_t l_even = st_new_label(L), l_end = st_new_label(L);
         st_operand(L, n->in2, ST_TYPE_I64);
         st_const_i64(L, 1);
         st_push(L, ST_BIN, ST_TYPE_I64, ST_B_AND, 0);
-        st_push(L, ST_BRZ, ST_TYPE_VOID, (uint16_t)l_else, 0);
-        st_operand(L, n->in0, type);
+        st_push(L, ST_BRZ, ST_TYPE_VOID, (uint16_t)l_even, 0);
+        if (n->aux) {
+            st_operand(L, n->in1, type);
+            st_const_i64(L, n->aux);
+            st_push(L, ST_BIN, ST_TYPE_I64, ST_B_ADD, 0);
+        } else {
+            st_operand(L, n->in1, type);
+        }
         st_store_value(L, i, type);
         st_push(L, ST_JMP, ST_TYPE_VOID, (uint16_t)l_end, 0);
-        st_push(L, ST_LABEL, ST_TYPE_VOID, (uint16_t)l_else, 0);
-        st_operand(L, n->in1, type);
-        st_const_i64(L, n->aux);
-        st_push(L, ST_BIN, ST_TYPE_I64, ST_B_ADD, 0);
+        st_push(L, ST_LABEL, ST_TYPE_VOID, (uint16_t)l_even, 0);
+        st_operand(L, n->in0, type);
         st_store_value(L, i, type);
         st_push(L, ST_LABEL, ST_TYPE_VOID, (uint16_t)l_end, 0);
         return;
@@ -1280,14 +1686,31 @@ static void st_lower_node(Lower *L, uint32_t i) {
     }
 
     case OP_ARG: {
-        uint32_t arg = n->aux & ~ARG_QUAD;
+        /* `aux` is a register index, not the argument position: an integer
+         * argument and an FP argument can both be register 0.  The arguments
+         * are the ARG nodes in call order, so append positionally. */
+        if (n->aux & ARG_QUAD) {
+            st_libc_fail(L, "128-bit (SIMD) call arguments are not supported");
+            return;
+        }
+        uint32_t arg = L->nargs;
         if (arg >= ST_ARG_MAX) {
-            st_fail(L, n, i);
+            st_libc_fail(L, "too many call arguments");
             return;
         }
         L->arg_wire[arg] = n->in0;
         L->arg_type[arg] = st_wire_type(&g_cf.nodes[n->in0]);
-        if (arg + 1 > L->nargs) L->nargs = arg + 1;
+        L->nargs = arg + 1;
+        return;
+    }
+
+    case OP_EXTERN_CALL: {
+        int has_result = st_extern_call(L, n);
+        uint32_t idx = i - L->start_node;
+        if (!L->failed && has_result && s_mat[idx])
+            st_store_value(L, i, st_wire_type(n));
+        for (uint32_t a = 0; a < ST_ARG_MAX; a++) L->arg_wire[a] = 0;
+        L->nargs = 0;
         return;
     }
 
@@ -1312,7 +1735,8 @@ static void st_lower_node(Lower *L, uint32_t i) {
             st_push(L, ST_CALL, ST_TYPE_VOID, (uint16_t)n->imm, nargs);
             return;
         }
-        st_push(L, ST_CALL, type, (uint16_t)n->imm, nargs);
+        /* The ABI returns raw bits in a long; convert after the call. */
+        st_push(L, ST_CALL, ST_TYPE_I64, (uint16_t)n->imm, nargs);
         st_from_bits(L, type);
         st_store_value(L, i, type);
         return;
@@ -1335,11 +1759,25 @@ static void st_lower_node(Lower *L, uint32_t i) {
             L->arg_wire[a] = 0;
         }
         L->nargs = 0;
+
+        /* A self tail call becomes a loop: store the fresh arguments into the
+         * parameter slots (in their typed form) and jump back to the label
+         * after the prologue.  Other tail calls remain ordinary calls. */
+        if ((uint32_t)n->imm == (uint32_t)(L->core - g_cf.cores) &&
+            nargs == L->core->num_params) {
+            for (uint32_t a = nargs; a-- > 0;) {
+                uint8_t t = st_slot_type(L->core, a);
+                st_from_bits(L, t);
+                st_push(L, ST_STORE, t, (uint16_t)st_slot_local(a), 0);
+            }
+            st_push(L, ST_JMP, ST_TYPE_VOID, (uint16_t)L->tail_label, 0);
+            return;
+        }
         if (ret_void) {
             st_push(L, ST_CALL, ST_TYPE_VOID, (uint16_t)n->imm, nargs);
             st_push(L, ST_RET_VOID, ST_TYPE_VOID, 0, 0);
         } else {
-            st_push(L, ST_CALL, type, (uint16_t)n->imm, nargs);
+            st_push(L, ST_CALL, ST_TYPE_I64, (uint16_t)n->imm, nargs);
             st_from_bits(L, type);
             st_push(L, ST_RET, ST_TYPE_I64, 0, 0);
         }
@@ -1375,6 +1813,9 @@ static void st_lower_node(Lower *L, uint32_t i) {
     }
 
     default:
+        if (getenv("CF_JVM_TRACE_NODES"))
+            fprintf(stderr, "  default w%u op=%u %s value=%d mat=%u\n", i, n->op,
+                    cf_op_name(n->op), st_is_value_op(n->op), s_mat[idx]);
         if (st_is_value_op(n->op)) {
             if (!s_mat[idx]) return;   /* fused into its single user */
             st_emit_value_op(L, i);

@@ -168,12 +168,14 @@ def main():
         else:
             print("ok   %-24s result=%d (automatic split)" % ("generated >64KiB", value))
 
-        # Diagnostics: a program with an external call must fail cleanly.
+        # Diagnostics: a program with an external call the shim does not cover
+        # must fail cleanly.
         bad = os.path.join(td, "extern.c")
         with open(bad, "w") as fh:
-            fh.write("#include <stdio.h>\nint main(void){ printf(\"x\\n\"); return 0; }\n")
+            fh.write("#include <stdlib.h>\n"
+                     "int main(void){ return (int)strtoull(\"1\", 0, 10); }\n")
         r = run([CF, "--jvm", "-o", os.path.join(td, "bad.class"), bad])
-        if r.returncode == 0 or "EXTERN_CALL" not in (r.stderr or r.stdout):
+        if r.returncode == 0 or "unsupported external function" not in (r.stderr or r.stdout):
             print("FAIL extern-call diagnostic: %s" % (r.stderr or r.stdout).strip()[:200])
             failures += 1
         else:

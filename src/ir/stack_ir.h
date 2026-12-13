@@ -72,7 +72,8 @@ enum {
     ST_CONV_BITS_FROM_D = 0x2000,  /* f64 -> int64 raw bits */
     ST_CONV_BITS_TO_D   = 0x2001,  /* int64 raw bits -> f64 */
     ST_CONV_BITS_FROM_F = 0x2002,  /* f32 -> int64 raw bits */
-    ST_CONV_BITS_TO_F   = 0x2003   /* int64 raw bits -> f32 */
+    ST_CONV_BITS_TO_F   = 0x2003,  /* int64 raw bits -> f32 */
+    ST_CONV_UTOF_F      = 0x1002   /* uint64 -> f32 (single rounding) */
 };
 
 enum StOp {
@@ -101,13 +102,41 @@ enum StOp {
     ST_ARR_BASE,   /* a = direct-array index; pushes the array reference */
     ST_ARR_LD,     /* b = MemKind; pops i32 index and the reference, pushes value */
     ST_ARR_ST,     /* b = MemKind; pops value, i32 index and the reference */
-    ST_INVOKE      /* a = helper id (StHelper); pops per helper, pushes result */
+    ST_FRAME_ADDR, /* b = byte offset into this activation's heap frame */
+    ST_INVOKE      /* a = StLib id; pops per helper, pushes nothing */
 };
 
 /* Runtime helpers reference-counted into the emitted class. */
 enum StHelper {
     ST_H_UDIV = 0, ST_H_UREM, ST_H_UCMP, ST_H_UL2D, ST_H_D2UL,
     ST_H_HEAP
+};
+
+/* M5 libc shim: the primitive an ST_INVOKE instruction calls.  The lowering
+ * turns a C library call into a sequence of these, so the classfile only ever
+ * contains straight calls to small generated helpers. */
+enum StLib {
+    ST_LIB_PRINT_BYTES = 0, /* (J heap_off, J len)                     */
+    ST_LIB_PRINT_CSTR,      /* (J heap_off) C string, NUL terminated   */
+    ST_LIB_PRINT_I64,       /* (J value) signed decimal                */
+    ST_LIB_PRINT_U64,       /* (J value) unsigned decimal              */
+    ST_LIB_PRINT_ONE,       /* (J fmt_off, J fmt_len, J bits) %d/%x/…  */
+    ST_LIB_PRINT_DOUBLE,    /* (J fmt_off, J fmt_len, F64 value)       */
+    ST_LIB_PUTCHAR,         /* (J ch)                                  */
+    ST_LIB_PUTS,            /* (J heap_off) C string + newline         */
+    ST_LIB_EXIT,            /* (J code)                                */
+    ST_LIB_MEMCPY,          /* (J dst, J src, J n)                     */
+    ST_LIB_MEMSET,          /* (J dst, J val, J n)                     */
+    ST_LIB_STRLEN,          /* (J s) -> J                              */
+    ST_LIB_STRCMP,          /* (J a, J b) -> J                         */
+    ST_LIB_MALLOC,          /* (J n) -> J                              */
+    ST_LIB_FREE,            /* (J p)                                   */
+    ST_LIB_ATOI,            /* (J s) -> J                              */
+    ST_LIB_GETENV,          /* (J name) -> J (0)                       */
+    ST_LIB_PRINT_F64_FIX,   /* (D value, J precision) fixed-point %f   */
+    ST_LIB_SIN,             /* (D) -> D                                */
+    ST_LIB_COS,             /* (D) -> D                                */
+    ST_LIB_COUNT
 };
 
 uint32_t cf_jvm_stack_type_width(uint8_t type);
@@ -178,6 +207,12 @@ typedef struct {
     uint32_t frame_count;
     uint32_t frame_cap;
 
+    /* Stack frame for address-taken locals: a heap region allocated by the
+     * emitted prologue and released before every return.  `frame_local` is the
+     * JVM local holding its base (or -1 when the core needs no frame). */
+    int32_t  frame_local;
+    uint32_t frame_bytes;
+
     /* Code-shaping statistics (materialised by the lowering). */
     uint32_t fused_nodes;
     uint16_t fuse_stack;   /* extra depth a fused chain adds at its user */
@@ -239,6 +274,8 @@ static inline void st_reset(StProgram *p) {
     p->max_locals = 0;
     p->num_params = 0;
     p->label_count = 0;
+    p->frame_local = -1;
+    p->frame_bytes = 0;
     p->verified = false;
     memset(p->label_slot, -1, sizeof(p->label_slot));
     memset(p->label_seen, 0, sizeof(p->label_seen));

@@ -205,6 +205,7 @@ static bool v_linear(V *v) {
             uint8_t from = (uint8_t)(in->a >> 8), to = (uint8_t)(in->a & 0xFF);
             if (in->a == ST_CONV_UTOF) { from = ST_TYPE_I64; to = ST_TYPE_F64; }
             else if (in->a == ST_CONV_FTOU) { from = ST_TYPE_F64; to = ST_TYPE_I64; }
+            else if (in->a == ST_CONV_UTOF_F) { from = ST_TYPE_I64; to = ST_TYPE_F32; }
             else if (in->a == ST_CONV_BITS_FROM_D) { from = ST_TYPE_F64; to = ST_TYPE_I64; }
             else if (in->a == ST_CONV_BITS_TO_D) { from = ST_TYPE_I64; to = ST_TYPE_F64; }
             else if (in->a == ST_CONV_BITS_FROM_F) { from = ST_TYPE_F32; to = ST_TYPE_I64; }
@@ -307,6 +308,10 @@ static bool v_linear(V *v) {
             break;
         }
 
+        case ST_FRAME_ADDR:
+            v_push(v, ST_TYPE_I64, i);
+            break;
+
         case ST_ARR_ST: {
             uint8_t val = v_pop(v, i);
             uint8_t want = in->b == MEM_F32 ? ST_TYPE_F32 :
@@ -323,6 +328,67 @@ static bool v_linear(V *v) {
             uint8_t addr = v_pop(v, i);
             v_expect(v, i, addr, ST_TYPE_I64, "load address");
             v_push(v, in->type, i);
+            break;
+        }
+
+        case ST_INVOKE: {
+            uint8_t a = in->type;
+            switch (in->a) {
+            case ST_LIB_PRINT_BYTES:
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "printf length");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "printf offset");
+                break;
+            case ST_LIB_PRINT_ONE:
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "printf bits");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "printf format length");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "printf format offset");
+                break;
+            case ST_LIB_PRINT_DOUBLE:
+                v_expect(v, i, v_pop(v, i), ST_TYPE_F64, "printf double");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "printf format length");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "printf format offset");
+                break;
+            case ST_LIB_MEMCPY:
+            case ST_LIB_MEMSET:
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "libc length");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "libc value/source");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "libc destination");
+                break;
+            case ST_LIB_STRCMP:
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "strcmp rhs");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "strcmp lhs");
+                v_push(v, ST_TYPE_I64, i);
+                break;
+            case ST_LIB_STRLEN:
+            case ST_LIB_MALLOC:
+            case ST_LIB_ATOI:
+            case ST_LIB_GETENV:
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "libc argument");
+                v_push(v, ST_TYPE_I64, i);
+                break;
+            case ST_LIB_PRINT_F64_FIX:
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "printf precision");
+                v_expect(v, i, v_pop(v, i), ST_TYPE_F64, "printf double");
+                break;
+            case ST_LIB_SIN:
+            case ST_LIB_COS:
+                v_expect(v, i, v_pop(v, i), ST_TYPE_F64, "math argument");
+                v_push(v, ST_TYPE_F64, i);
+                break;
+            case ST_LIB_FREE:
+            case ST_LIB_PRINT_CSTR:
+            case ST_LIB_PRINT_I64:
+            case ST_LIB_PRINT_U64:
+            case ST_LIB_PUTCHAR:
+            case ST_LIB_PUTS:
+            case ST_LIB_EXIT:
+                v_expect(v, i, v_pop(v, i), ST_TYPE_I64, "libc argument");
+                break;
+            default:
+                v_fail(v, i, "unknown libc helper");
+                break;
+            }
+            (void)a;
             break;
         }
 
@@ -440,6 +506,10 @@ static bool v_frames(V *v) {
         if (2u * i + 1 < nloc) init[2u * i] = ST_TYPE_I64;
     for (uint32_t s = 0; s < nloc; s++)
         if (p->local_init[s] && p->local_type[s] != ST_TYPE_VOID) init[s] = p->local_type[s];
+    if (p->frame_local >= 0 && (uint32_t)p->frame_local + 1 < nloc) {
+        init[p->frame_local] = ST_TYPE_I64;
+        init[p->frame_local + 1] = ST_TYPE_VOID;
+    }
 
     uint32_t qhead = 0, qtail = 0;
     memcpy(blocks[0].in, init, nloc);

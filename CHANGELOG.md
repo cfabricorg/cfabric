@@ -116,6 +116,35 @@ All notable changes to CFabric are recorded here. The format follows
   must match the native JIT. The fusion slack in `max_stack` was raised from 6
   to 20 slots after a large return expression overflowed the JVM's stack check.
   See [`docs/jvm-target.md`](docs/jvm-target.md#m4-delta-stackmaptable--splitting).
+
+- **JVM target: M5 — libc shim, stack frames and self tail calls.**
+  A C library call is lowered to a sequence of small `ST_INVOKE` primitives:
+  `printf` with a constant format is parsed at compile time into literal
+  `PrintStream` writes plus integer/hex/string/double specs (the Java format is
+  derived from the C one; `%f` goes through an exact `BigDecimal` because
+  `Formatter` rounds half-up and C rounds half-even; `Locale.ROOT` keeps the
+  C decimal point), and `puts`, `putchar`, `exit`/`abort`,
+  `memcpy`/`memmove`/`memset`, `strlen`/`strcmp`, `malloc`/`calloc`/`free`,
+  `atoi`/`atol`/`atoll`, `sin`/`cos` and `getenv` are one-call helpers.
+  `STACK_ADDR` now works: a core with address-taken locals allocates its
+  `local_mem_bytes` from a static bump pointer at entry, restores it before
+  every return, and keeps the frame base in an extra local. A self tail call
+  becomes a loop that stores the new arguments and jumps back after the
+  prologue. The `tests/jvm_diff.py` harness (also `make test-jvm-diff`) runs the
+  whole 49-program differential corpus through `java` with
+  `CF_JVM_PLAIN_MAIN=1` and diffs stdout + exit code against `clang -O2`:
+  0/49 before M5, 39/49 now, with the remaining ten reported by feature.
+
+  The corpus found and this change fixes seven real backend bugs, none of which
+  the hand-written corpus had caught: `MUX_TST1` and `MUX_CMP_IMM` had their
+  arms swapped (`(n&1)?a:b` computed the opposite branch); `BR_CMP_IMM`
+  sign-extended the immediate for unsigned comparisons (`v >= 0xA000u` compared
+  against `0xFFFFA000`); an aggregate static initializer at `base+k` was not
+  recognised as an array access, half-initialising a direct array; `OP_ARG.aux`
+  is a register index so mixed int/FP calls mapped arguments wrongly; a core
+  returning `float`/`double` pushed the ABI result as `F64` instead of raw bits;
+  and `(unsigned long long)->double` used a rounding-incorrect identity.
+  See [`docs/jvm-target.md`](docs/jvm-target.md#m5-delta-libc-frames-tail-calls).
 - **JVM target code shaping**: single-use expression trees in the same basic
   block are fused into their user instead of being stored to a local and
   reloaded, only materialized values get a local, and those slots are recycled
