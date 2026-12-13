@@ -549,43 +549,83 @@ static void fp_cmp_value(uint8_t cc) {
  * imm = memory order, with the RMW operation in the upper bits. */
 static void ppc_atomic(const IPCore *core, const Node *n) {
     uint16_t nid = (uint16_t)(n - g_cf.nodes);
-    if (cf_mem_width(n->aux) != 4)
-        cf_die(0, "PPC32: only 32-bit atomic objects are supported yet");
+    uint32_t width = cf_mem_width(n->aux);
     int order = n->imm & ((1u << ATOMIC_ORDER_BITS) - 1u);
     bool acquire = order != ATOMIC_RELAXED && order != ATOMIC_RELEASE;
     bool release = order >= ATOMIC_RELEASE;
+    uint32_t fmask = width == 1u ? 0xFFu : width == 2u ? 0xFFFFu : 0xFFFFFFFFu;
+    bool le = !cf_target_big_endian();
 
-    load_wire(core, R5, n->in0);   /* base address */
+    load_wire(core, R5, n->in0);   /* address */
 
     if (n->op == OP_ATOMIC_LD) {
         if (acquire) ppc_lwsync();
-        ppc_lwz(R3, R5, 0);
+        if (width == 1u) ppc_lbz(R3, R5, 0);
+        else if (width == 2u) ppc_lhz(R3, R5, 0);
+        else ppc_lwz(R3, R5, 0);
         store_wire(core, nid, R3);
         return;
     }
     if (n->op == OP_ATOMIC_ST) {
         load_wire(core, R6, n->in1);
         if (release) ppc_lwsync();
-        ppc_stw(R6, R5, 0);
+        if (width == 1u) ppc_stb(R6, R5, 0);
+        else if (width == 2u) ppc_sth(R6, R5, 0);
+        else ppc_stw(R6, R5, 0);
         return;
     }
+
+    /* Sub-word objects are updated inside their aligned word.  Bit numbering
+     * is least-significant-first in the value, so a little-endian target
+     * shifts by the byte offset and a big-endian one by the distance from the
+     * word's top.  The address mask goes through a register: `andi.` would
+     * zero-extend 0xfffffffc and drop the top half of the address. */
+    li32(R3, (int32_t)fmask);
+    if (width != 4u) {
+        li32(R4, 3);
+        ppc_and(R10, R5, R4);              /* byte offset */
+        if (!le) {
+            /* shift = (4-width-offset)*8; offset and 4-width both fit in two
+             * bits, so the subtraction is an XOR. */
+            ppc_li(R11, (int32_t)(4u - width));
+            ppc_xor(R10, R10, R11);
+        }
+        ppc_slw(R10, R10, R4);             /* (offset or 4-width-offset) << 3 */
+        li32(R4, -4);
+        ppc_and(R5, R5, R4);
+    } else {
+        ppc_li(R10, 0);
+    }
+    ppc_slw(R11, R3, R10);     /* field mask, in place */
+    ppc_nor(R12, R11, R11);    /* its complement: ~x == nor(x,x) */
+
     if (n->op == OP_ATOMIC_CAS) {
-        load_wire(core, R6, n->in1);   /* expected pointer */
-        load_wire(core, R7, n->in2);   /* desired value */
-        ppc_lwz(R8, R6, 0);                        /* expected value */
+        load_wire(core, R6, n->in2);   /* desired value */
+        ppc_and(R6, R6, R3);
+        ppc_slw(R6, R6, R10);          /* desired, in place */
+        load_wire(core, R9, n->in1);   /* expected pointer */
+        if (width == 1u) ppc_lbz(R9, R9, 0);
+        else if (width == 2u) ppc_lhz(R9, R9, 0);
+        else ppc_lwz(R9, R9, 0);       /* expected value */
         uint32_t retry = s_off;
-        ppc_lwarx(R9, 0, R5);
-        ppc_cmpw(R9, R8);
+        ppc_lwarx(R7, 0, R5);
+        ppc_srw(R8, R7, R10);
+        ppc_and(R8, R8, R3);           /* old field */
+        ppc_cmpw(R8, R9);
         uint32_t fail = branch_placeholder(4, 2);  /* bne fail */
+        ppc_and(R7, R7, R12);
+        ppc_or(R7, R7, R6);
         ppc_stwcx(R7, 0, R5);
         emit32(enc_b(4, 2, (int32_t)retry - (int32_t)s_off)); /* bne retry */
-        ppc_li(R3, 1);
+        ppc_li(R4, 1);
         uint32_t done = s_off;
         ppc_b(0);
         patch_bc(fail, s_off);
-        ppc_stwcx(R9, 0, R5);   /* clears the reservation on the failure path */
-        ppc_stw(R9, R6, 0);     /* *expected = old value */
-        ppc_li(R3, 0);
+        load_wire(core, R4, n->in1);   /* expected pointer again */
+        if (width == 1u) ppc_stb(R8, R4, 0);
+        else if (width == 2u) ppc_sth(R8, R4, 0);
+        else ppc_stw(R8, R4, 0);       /* *expected = old value */
+        ppc_li(R4, 0);
         {
             uint32_t w = enc_i((int32_t)s_off - (int32_t)done, 0);
             s_buf[done + 0] = (uint8_t)(w >> 24);
@@ -593,27 +633,33 @@ static void ppc_atomic(const IPCore *core, const Node *n) {
             s_buf[done + 2] = (uint8_t)(w >> 8);
             s_buf[done + 3] = (uint8_t)w;
         }
-        store_wire(core, nid, R3);
+        store_wire(core, nid, R4);
         return;
     }
 
-    /* ADD / RMW: retry loop returning the old value. */
+    /* ADD / RMW: retry loop returning the old field. */
     load_wire(core, R6, n->in1);
     unsigned rmw = (unsigned)n->imm >> ATOMIC_ORDER_BITS;
     uint32_t retry = s_off;
     ppc_lwarx(R7, 0, R5);
+    ppc_srw(R8, R7, R10);
+    ppc_and(R8, R8, R3);               /* old field */
     switch (rmw) {
-    case ATOMIC_RMW_ADD: case ATOMIC_RMW_C11_ADD: ppc_add(R8, R7, R6); break;
-    case ATOMIC_RMW_SUB: case ATOMIC_RMW_C11_SUB: ppc_sub(R8, R7, R6); break;
-    case ATOMIC_RMW_AND: ppc_and(R8, R7, R6); break;
-    case ATOMIC_RMW_OR:  ppc_or(R8, R7, R6);  break;
-    case ATOMIC_RMW_XOR: ppc_xor(R8, R7, R6); break;
-    case ATOMIC_RMW_EXCHANGE: ppc_mr(R8, R6); break;
+    case ATOMIC_RMW_ADD: case ATOMIC_RMW_C11_ADD: ppc_add(R9, R8, R6); break;
+    case ATOMIC_RMW_SUB: case ATOMIC_RMW_C11_SUB: ppc_sub(R9, R8, R6); break;
+    case ATOMIC_RMW_AND: ppc_and(R9, R8, R6); break;
+    case ATOMIC_RMW_OR:  ppc_or(R9, R8, R6);  break;
+    case ATOMIC_RMW_XOR: ppc_xor(R9, R8, R6); break;
+    case ATOMIC_RMW_EXCHANGE: ppc_mr(R9, R6); break;
     default: cf_die(0, "PPC32: unsupported atomic RMW operation %u", rmw);
     }
-    ppc_stwcx(R8, 0, R5);
+    ppc_and(R9, R9, R3);               /* keep it inside the field */
+    ppc_slw(R9, R9, R10);
+    ppc_and(R7, R7, R12);
+    ppc_or(R7, R7, R9);
+    ppc_stwcx(R7, 0, R5);
     emit32(enc_b(4, 2, (int32_t)retry - (int32_t)s_off)); /* bne retry */
-    store_wire(core, nid, R7);
+    store_wire(core, nid, R8);
 }
 
 /* ---- per-core emission --------------------------------------------------- */

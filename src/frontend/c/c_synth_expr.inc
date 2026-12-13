@@ -1682,10 +1682,11 @@ static CType atomic_builtin_type(CType pointer, uint32_t line) {
          g_cf.target_arch != ARCH_PPC32 &&
          g_cf.target_arch != ARCH_MIPS32 &&
          g_cf.target_arch != ARCH_ARM32 &&
-         g_cf.target_arch != ARCH_OR1K) ||
+         g_cf.target_arch != ARCH_OR1K &&
+         g_cf.target_arch != ARCH_RV32) ||
         (g_cf.cli_flags & CLI_VERILOG) || type.is_array ||
         (!type.ptr_depth && (type.base == TY_VOID || type.base >= TY_F32)))
-        cf_die((int)line, "atomic builtins require an integer or pointer object on ARM64, x86-64, IA-32, PPC32, MIPS32 or Metal");
+        cf_die((int)line, "atomic builtins require an integer or pointer object on ARM64, x86-64, IA-32, ARM32, PPC32, MIPS32, OR1K, RV32 or Metal");
     if (g_cf.target_arch == ARCH_METAL && cf_mem_width(type_to_mem_kind(type)) != 4)
         cf_die((int)line, "GPU/Metal requires a 32-bit atomic object");
     type.atomic_level = 0;
@@ -1807,9 +1808,10 @@ static ExprVal synth_atomic_fence(bool thread, uint32_t line) {
          g_cf.target_arch != ARCH_PPC32 &&
          g_cf.target_arch != ARCH_MIPS32 &&
          g_cf.target_arch != ARCH_ARM32 &&
-         g_cf.target_arch != ARCH_OR1K) ||
+         g_cf.target_arch != ARCH_OR1K &&
+         g_cf.target_arch != ARCH_RV32) ||
         (g_cf.cli_flags & CLI_VERILOG))
-        cf_die((int)line, "atomic fences require ARM64, x86-64, IA-32, PPC32, MIPS32, OR1K or Metal");
+        cf_die((int)line, "atomic fences require ARM64, x86-64, IA-32, ARM32, PPC32, MIPS32, OR1K, RV32 or Metal");
     int order = ATOMIC_SEQ_CST;
     if (peek_kind() != TOK_RPAREN) order = synth_atomic_order(OP_ATOMIC_FENCE, line, ATOMIC_SEQ_CST);
     expect_tok(TOK_RPAREN, "')' after atomic fence");

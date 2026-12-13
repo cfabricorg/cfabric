@@ -549,16 +549,19 @@ static void emit_branch_cc(uint8_t cc, uint32_t a, uint32_t b, uint32_t lbl) {
  * RMW operation in the upper bits. */
 static void mips_atomic(const IPCore *core, const Node *n) {
     uint16_t nid = (uint16_t)(n - g_cf.nodes);
-    if (cf_mem_width(n->aux) != 4)
-        cf_die(0, "MIPS32: only 32-bit atomic objects are supported yet");
+    uint32_t width = cf_mem_width(n->aux);
     int order = n->imm & ((1u << ATOMIC_ORDER_BITS) - 1u);
     bool acquire = order != ATOMIC_RELAXED && order != ATOMIC_RELEASE;
     bool release = order >= ATOMIC_RELEASE;
+    uint32_t fmask = width == 1u ? 0xFFu : width == 2u ? 0xFFFFu : 0xFFFFFFFFu;
+    bool le = !cf_target_big_endian();
 
-    load_wire(core, T0, n->in0);   /* base address */
+    load_wire(core, T0, n->in0);   /* address */
 
     if (n->op == OP_ATOMIC_LD) {
-        m_lw(T1, T0, 0);
+        if (width == 1u) m_lbu(T1, T0, 0);
+        else if (width == 2u) m_lhu(T1, T0, 0);
+        else m_lw(T1, T0, 0);
         if (acquire) emit32(0x0000000Fu);      /* sync */
         store_wire(core, nid, T1);
         return;
@@ -566,26 +569,56 @@ static void mips_atomic(const IPCore *core, const Node *n) {
     if (n->op == OP_ATOMIC_ST) {
         load_wire(core, T1, n->in1);
         if (release) emit32(0x0000000Fu);      /* sync */
-        m_sw(T1, T0, 0);
+        if (width == 1u) m_sb(T1, T0, 0);
+        else if (width == 2u) m_sh(T1, T0, 0);
+        else m_sw(T1, T0, 0);
         return;
     }
+
+    /* Sub-word objects are updated inside their aligned word, so a
+     * read-modify-write on a byte is atomic with respect to the whole word.
+     * A little-endian target shifts by the byte offset; a big-endian one by
+     * the distance from the word's top. */
+    li32(V1, (int32_t)fmask);
+    if (width != 4u) {
+        m_andi(T6, T0, 3);
+        m_sll(T6, T6, 3);
+        if (!le) { li32(T7, (uint32_t)((4u - width) * 8u)); m_subu(T6, T7, T6); }
+        li32(T5, -4);                  /* andi would zero-extend 0xfffc */
+        m_and(T0, T0, T5);
+    } else {
+        li32(T6, 0);
+    }
+    m_sllv(T7, V1, T6);    /* field mask, in place */
+    m_nor(V0, T7, ZERO);   /* its complement (xori zero-extends) */
+
     if (n->op == OP_ATOMIC_CAS) {
-        load_wire(core, T2, n->in1);   /* expected pointer */
-        load_wire(core, T3, n->in2);   /* desired value */
-        m_lw(T4, T2, 0);                          /* expected value */
+        load_wire(core, A2, n->in1);   /* expected pointer */
+        load_wire(core, A3, n->in2);   /* desired value */
+        m_and(A3, A3, V1);
+        m_sllv(A3, A3, T6);            /* desired, in place */
+        if (width == 1u) m_lbu(T5, A2, 0);
+        else if (width == 2u) m_lhu(T5, A2, 0);
+        else m_lw(T5, A2, 0);          /* expected value */
         uint32_t retry = s_off;
-        emit32(enc_i(0x30, T0, T5, 0));           /* ll t5, 0(t0) */
-        uint32_t fail = branch_placeholder(0x05, T5, T4); /* bne t5, t4 -> fail */
-        emit32(enc_i(0x38, T0, T3, 0));           /* sc t3, 0(t0) */
-        emit32(enc_i(0x04, T3, ZERO, ((int32_t)retry - (int32_t)(s_off + 4)) >> 2));
-        m_nop();                                 /* beq t3, zero -> retry */
+        emit32(enc_i(0x30, T0, T2, 0));            /* ll t2, 0(t0) */
+        m_srlv(T3, T2, T6);
+        m_and(T3, T3, V1);                         /* old field */
+        uint32_t fail = branch_placeholder(0x05, T3, T5); /* bne t3, t5 -> fail */
+        m_and(T2, T2, V0);
+        m_or(T2, T2, A3);
+        emit32(enc_i(0x38, T0, T2, 0));            /* sc t2, 0(t0) */
+        uint32_t again = branch_placeholder(0x04, T2, ZERO); /* beq t2, zero -> retry */
         m_addiu(V0, ZERO, 1);
         uint32_t done = s_off;
         emit32(enc_i(0x04, ZERO, ZERO, 0)); m_nop();  /* b done */
         patch_branch(fail, s_off);
-        m_sw(T5, T2, 0);                         /* *expected = old value */
+        if (width == 1u) m_sb(T3, A2, 0);
+        else if (width == 2u) m_sh(T3, A2, 0);
+        else m_sw(T3, A2, 0);                      /* *expected = old value */
         m_addiu(V0, ZERO, 0);
         patch_branch(done, s_off);
+        patch_branch(again, retry);
         store_wire(core, nid, V0);
         return;
     }
@@ -594,20 +627,26 @@ static void mips_atomic(const IPCore *core, const Node *n) {
     load_wire(core, T1, n->in1);
     unsigned rmw = (unsigned)n->imm >> ATOMIC_ORDER_BITS;
     uint32_t retry = s_off;
-    emit32(enc_i(0x30, T0, T2, 0));               /* ll t2, 0(t0) */
+    emit32(enc_i(0x30, T0, T2, 0));                /* ll t2, 0(t0) */
+    m_srlv(T3, T2, T6);
+    m_and(T3, T3, V1);                             /* old field */
     switch (rmw) {
-    case ATOMIC_RMW_ADD: case ATOMIC_RMW_C11_ADD: m_addu(T3, T2, T1); break;
-    case ATOMIC_RMW_SUB: case ATOMIC_RMW_C11_SUB: m_subu(T3, T2, T1); break;
-    case ATOMIC_RMW_AND: m_and(T3, T2, T1); break;
-    case ATOMIC_RMW_OR:  m_or(T3, T2, T1);  break;
-    case ATOMIC_RMW_XOR: m_xor(T3, T2, T1); break;
-    case ATOMIC_RMW_EXCHANGE: move_reg(T3, T1); break;
+    case ATOMIC_RMW_ADD: case ATOMIC_RMW_C11_ADD: m_addu(T4, T3, T1); break;
+    case ATOMIC_RMW_SUB: case ATOMIC_RMW_C11_SUB: m_subu(T4, T3, T1); break;
+    case ATOMIC_RMW_AND: m_and(T4, T3, T1); break;
+    case ATOMIC_RMW_OR:  m_or(T4, T3, T1);  break;
+    case ATOMIC_RMW_XOR: m_xor(T4, T3, T1); break;
+    case ATOMIC_RMW_EXCHANGE: move_reg(T4, T1); break;
     default: cf_die(0, "MIPS32: unsupported atomic RMW operation %u", rmw);
     }
-    emit32(enc_i(0x38, T0, T3, 0));               /* sc t3, 0(t0) */
-    emit32(enc_i(0x04, T3, ZERO, ((int32_t)retry - (int32_t)(s_off + 4)) >> 2));
-    m_nop();                                     /* beq t3, zero -> retry */
-    store_wire(core, nid, T2);
+    m_and(T4, T4, V1);                             /* keep it inside the field */
+    m_sllv(T4, T4, T6);
+    m_and(T2, T2, V0);
+    m_or(T2, T2, T4);
+    emit32(enc_i(0x38, T0, T2, 0));                /* sc t2, 0(t0) */
+    uint32_t again = branch_placeholder(0x04, T2, ZERO); /* beq t2, zero -> retry */
+    patch_branch(again, retry);
+    store_wire(core, nid, T3);
 }
 
 /* ---- per-core emission --------------------------------------------------- */

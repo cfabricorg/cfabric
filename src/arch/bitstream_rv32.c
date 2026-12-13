@@ -640,6 +640,132 @@ static void emit_cmp_branch(uint8_t cc, uint32_t r1, uint32_t r2, uint32_t lbl) 
     emit_long_branch(f3 ^ 1u, swap ? r2 : r1, swap ? r1 : r2, lbl);
 }
 
+/* ---- atomics (A extension) ----------------------------------------------- */
+
+/* AMO word form: funct5 in bits 31..27, aq/rl, rs2, rs1, funct3 = 2 (.w). */
+static void rv_amo_w(uint32_t rd, uint32_t rs1, uint32_t rs2, uint32_t funct5,
+                     bool aq, bool rl) {
+    emit32((funct5 << 27) | (aq ? 1u << 26 : 0u) | (rl ? 1u << 25 : 0u) |
+           (rs2 << 20) | (rs1 << 15) | (2u << 12) | (rd << 7) | 0x2Fu);
+}
+static void rv_lr_w(uint32_t rd, uint32_t rs1) { rv_amo_w(rd, rs1, 0, 0x02, false, false); }
+static void rv_sc_w(uint32_t rd, uint32_t rs1, uint32_t rs2) { rv_amo_w(rd, rs1, rs2, 0x03, false, false); }
+static void rv_fence(void) { emit32(0x0FF0000Fu); }  /* fence iorw, iorw */
+
+/* One atomic operation.  Word-sized objects use the A extension directly;
+ * 1- and 2-byte objects are read-modify-written inside their aligned word so
+ * the operation is atomic with respect to other accesses to that word.
+ * in0 = address; LD/ST/ADD/RMW use in0/in1, CAS uses in0 = address,
+ * in1 = expected-value pointer, in2 = desired.  imm = memory order with the
+ * RMW operation in the upper bits. */
+static void rv32_atomic(const IPCore *core, const Node *n) {
+    uint16_t nid = (uint16_t)(n - g_cf.nodes);
+    uint32_t width = cf_mem_width(n->aux);
+    int order = n->imm & ((1u << ATOMIC_ORDER_BITS) - 1u);
+    bool acquire = order != ATOMIC_RELAXED && order != ATOMIC_RELEASE;
+    bool release = order >= ATOMIC_RELEASE;
+    uint32_t fmask = width == 1u ? 0xFFu : width == 2u ? 0xFFFFu : 0xFFFFFFFFu;
+    bool le = !cf_target_big_endian();
+
+    load_wire(core, RV_A0, n->in0);   /* address */
+
+    if (n->op == OP_ATOMIC_LD) {
+        if (width == 1u) rv_lbu(RV_A1, RV_A0, 0);
+        else if (width == 2u) rv_lhu(RV_A1, RV_A0, 0);
+        else rv_lw(RV_A1, RV_A0, 0);
+        if (acquire) rv_fence();
+        store_wire(core, nid, RV_A1);
+        return;
+    }
+    if (n->op == OP_ATOMIC_ST) {
+        load_wire(core, RV_A1, n->in1);
+        if (release) rv_fence();
+        if (width == 1u) rv_sb(RV_A1, RV_A0, 0);
+        else if (width == 2u) rv_sh(RV_A1, RV_A0, 0);
+        else rv_sw(RV_A1, RV_A0, 0);
+        return;
+    }
+
+    /* Align the address down and derive the field's shift and mask.  Bit
+     * numbering is least-significant-first in the value, so a little-endian
+     * target shifts by the byte offset and a big-endian one by the distance
+     * from the word's top. */
+    li32(RV_A3, (int32_t)fmask);
+    if (width != 4u) {
+        rv_andi(RV_T0, RV_A0, 3);
+        rv_slli(RV_T0, RV_T0, 3);
+        if (!le) {
+            li32(RV_T1, (int32_t)((4u - width) * 8u));
+            rv_sub(RV_T0, RV_T1, RV_T0);
+        }
+        rv_andi(RV_A0, RV_A0, -4);
+    } else {
+        li32(RV_T0, 0);
+    }
+    rv_sll(RV_T1, RV_A3, RV_T0);          /* field mask, in place */
+    rv_xori(RV_T2, RV_T1, -1);            /* its complement */
+
+    if (n->op == OP_ATOMIC_CAS) {
+        load_wire(core, RV_T3, n->in1);   /* expected pointer */
+        load_wire(core, RV_T4, n->in2);   /* desired value */
+        if (width == 1u) rv_lbu(RV_A2, RV_T3, 0);
+        else if (width == 2u) rv_lhu(RV_A2, RV_T3, 0);
+        else rv_lw(RV_A2, RV_T3, 0);
+        rv_and(RV_T4, RV_T4, RV_A3);
+        rv_sll(RV_T4, RV_T4, RV_T0);      /* desired, in place */
+        uint32_t retry = s_off;
+        rv_lr_w(RV_A1, RV_A0);
+        rv_srl(RV_T5, RV_A1, RV_T0);
+        rv_and(RV_T5, RV_T5, RV_A3);      /* old field */
+        uint32_t br = s_off;
+        rv_bne(RV_T5, RV_A2, 0);          /* patched -> fail */
+        rv_and(RV_A1, RV_A1, RV_T2);
+        rv_or(RV_A1, RV_A1, RV_T4);
+        rv_sc_w(RV_T5, RV_A0, RV_A1);
+        rv_bne(RV_T5, RV_ZERO, (int32_t)retry - (int32_t)s_off);  /* retry */
+        li32(RV_A2, 1);
+        uint32_t jdone = s_off;
+        rv_jal(RV_ZERO, 0);               /* patched -> done */
+        uint32_t fail = s_off;
+        if (width == 1u) rv_sb(RV_T5, RV_T3, 0);
+        else if (width == 2u) rv_sh(RV_T5, RV_T3, 0);
+        else rv_sw(RV_T5, RV_T3, 0);
+        li32(RV_A2, 0);
+        uint32_t w = enc_b((int32_t)(fail - br), RV_A2, RV_T5, 1);
+        memcpy(s_buf + br, &w, 4);
+        w = enc_j((int32_t)(s_off - jdone), RV_ZERO);
+        memcpy(s_buf + jdone, &w, 4);
+        if (order == ATOMIC_SEQ_CST) rv_fence();
+        store_wire(core, nid, RV_A2);
+        return;
+    }
+
+    /* ADD / RMW: retry loop returning the old field. */
+    load_wire(core, RV_T3, n->in1);
+    unsigned rmw = (unsigned)n->imm >> ATOMIC_ORDER_BITS;
+    uint32_t retry = s_off;
+    rv_lr_w(RV_A1, RV_A0);
+    rv_srl(RV_A2, RV_A1, RV_T0);
+    rv_and(RV_A2, RV_A2, RV_A3);          /* old field */
+    switch (rmw) {
+    case ATOMIC_RMW_ADD: case ATOMIC_RMW_C11_ADD: rv_add(RV_T4, RV_A2, RV_T3); break;
+    case ATOMIC_RMW_SUB: case ATOMIC_RMW_C11_SUB: rv_sub(RV_T4, RV_A2, RV_T3); break;
+    case ATOMIC_RMW_AND: rv_and(RV_T4, RV_A2, RV_T3); break;
+    case ATOMIC_RMW_OR:  rv_or(RV_T4, RV_A2, RV_T3);  break;
+    case ATOMIC_RMW_XOR: rv_xor(RV_T4, RV_A2, RV_T3); break;
+    case ATOMIC_RMW_EXCHANGE: rv_mv(RV_T4, RV_T3); break;
+    default: cf_die(0, "RV32: unsupported atomic RMW operation %u", rmw);
+    }
+    rv_and(RV_T4, RV_T4, RV_A3);          /* keep the operation inside the field */
+    rv_sll(RV_T4, RV_T4, RV_T0);
+    rv_and(RV_A1, RV_A1, RV_T2);
+    rv_or(RV_A1, RV_A1, RV_T4);
+    rv_sc_w(RV_T4, RV_A0, RV_A1);
+    rv_bne(RV_T4, RV_ZERO, (int32_t)retry - (int32_t)s_off);
+    if (order == ATOMIC_SEQ_CST) rv_fence();
+    store_wire(core, nid, RV_A2);
+}
+
 /* ---- per-core emission --------------------------------------------------- */
 
 static void emit_core(IPCore *core) {
@@ -1399,6 +1525,16 @@ static void emit_core(IPCore *core) {
             load_wire(core, RV_A1, n->in1);
             if (n->op == OP_POKE8) rv_sb(RV_A1, RV_A0, 0);
             else                  rv_sw(RV_A1, RV_A0, 0);
+            break;
+        case OP_ATOMIC_FENCE:
+            rv_fence();
+            break;
+        case OP_ATOMIC_LD:
+        case OP_ATOMIC_ST:
+        case OP_ATOMIC_ADD:
+        case OP_ATOMIC_RMW:
+        case OP_ATOMIC_CAS:
+            rv32_atomic(core, n);
             break;
         case OP_ARG: {
             bool fp = (n->flags & FLAG_FLOAT) != 0;
