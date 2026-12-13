@@ -145,7 +145,9 @@ void cf_bm_arm32_write_elf(const char *out_path, const uint8_t *code, uint32_t c
         : emit_startup_stub(stub, sizeof(stub), entry_off, init_off, has_init);
 
     uint32_t code_sz = stub_len + code_len;
-    uint32_t str_base = code_sz;
+    /* The Thumb emitter patches string references assuming the pool starts at
+     * a 4-byte boundary (Thumb code can end 2-mod-4); keep that invariant. */
+    uint32_t str_base = (code_sz + 3u) & ~3u;
     uint32_t data_base = (str_base + str_len + 3u) & ~3u;
     uint32_t image_sz = data_base + ((data_used + 7u) & ~7u);
 
@@ -174,7 +176,7 @@ void cf_bm_arm32_write_elf(const char *out_path, const uint8_t *code, uint32_t c
     ph.p_type   = 1; /* PT_LOAD */
     ph.p_offset = BM_ARM32_SEG_FILE;
     ph.p_vaddr  = ph.p_paddr = BM_ARM32_CODE_BASE;
-    ph.p_filesz = code_sz + str_len;
+    ph.p_filesz = str_base + str_len;
     ph.p_memsz  = image_sz;
     ph.p_flags  = 7; /* R|W|X */
     ph.p_align  = 0x1000;
@@ -186,6 +188,7 @@ void cf_bm_arm32_write_elf(const char *out_path, const uint8_t *code, uint32_t c
     cf_write_zeros(fp, BM_ARM32_SEG_FILE - (sizeof(eh) + sizeof(ph)));
     fwrite(stub, 1, stub_len, fp);
     if (code_len) fwrite(code, 1, code_len, fp);
+    if (str_base > code_sz) cf_write_zeros(fp, str_base - code_sz);
     if (str_len)  fwrite(str_pool, 1, str_len, fp);
     fclose(fp);
 }
