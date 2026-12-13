@@ -1251,6 +1251,16 @@ static inline bool cf_bulk_mem_ok(void) {
            g_cf.target_arch == ARCH_OR1K;
 }
 
+/* Computed goto (`&&label`, `goto *p`) needs the backend to materialise a code
+ * label address (OP_LABEL_ADDR) and an indirect jump (OP_JMP_IND). */
+static inline bool cf_computed_goto_ok(void) {
+    if (g_cf.cli_flags & CLI_VERILOG) return false;
+    return g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64 ||
+           g_cf.target_arch == ARCH_RV64 || g_cf.target_arch == ARCH_ARM32 ||
+           g_cf.target_arch == ARCH_RV32 || g_cf.target_arch == ARCH_MIPS32 ||
+           g_cf.target_arch == ARCH_PPC32 || g_cf.target_arch == ARCH_OR1K;
+}
+
 static inline bool cf_jit_preinit_scalars(void) {
     if (g_cf.cli_flags & (CLI_HOSTED | CLI_BARE_METAL | CLI_VERILOG | CLI_GPU_RUN | CLI_GPU_DUMP))
         return false;

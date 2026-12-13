@@ -171,6 +171,8 @@ static void ppc_b(int32_t off)  { emit32(enc_i(off, 0)); }
 static void ppc_bl(int32_t off) { emit32(enc_i(off, 1)); }
 static void ppc_blr(void)       { emit32((19u << 26) | (20u << 21) | (16u << 1)); }
 static void ppc_bctr(void)      { emit32((19u << 26) | (20u << 21) | (528u << 1)); }
+/* bctrl: branch to CTR and set LR (an indirect *call*; bctr does not link). */
+static void ppc_bctrl(void)     { emit32((19u << 26) | (20u << 21) | (528u << 1) | 1u); }
 /* Load-reserve / store-conditional (32-bit) and the barrier instructions. */
 static void ppc_lwarx(uint32_t rd, uint32_t ra, uint32_t rb) { emit32(enc_x(rd, ra, rb, 20)); }
 static void ppc_stwcx(uint32_t rs, uint32_t ra, uint32_t rb) { emit32(enc_x(rs, ra, rb, 150) | 1u); }
@@ -1384,7 +1386,7 @@ static void emit_core(IPCore *core) {
             load_wire(core, R11, n->in0);
             uint32_t arg_stk = flush_args(core);
             ppc_mtctr(R11);
-            ppc_bctr();
+            ppc_bctrl();
             if (arg_stk > 0u) ppc_addi(R1, R1, (int32_t)arg_stk);
             store_call_result(core, n, i);
             break;
