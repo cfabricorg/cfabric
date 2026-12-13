@@ -154,6 +154,7 @@ static void print_usage(void) {
         "  --arch=ppc32            PowerPC 32-bit (big-endian ILP32); requires --bare-metal\n"
         "  --arch=mips32           MIPS32 (big-endian O32); requires --bare-metal\n"
         "  --arch=or1k             OpenRISC 1000 (big-endian); requires --bare-metal\n"
+        "  --jvm                   Emit one CFProgram.class through the typed stack IR\n"
         "  --gpu=cuda|hip|metal    Emit PTX, HIP C or MSL kernel source (in-process)\n"
         "  --gpu-dump=<path>       Write GPU source to a file (default: stdout or -o)\n"
         "  --gpu-run               Launch the emitted kernel in-process and print args[255]\n"
@@ -1966,6 +1967,9 @@ int main(int argc, char **argv) {
         if (strcmp(a, "--arch=wasm") == 0 || strcmp(a, "--wasm") == 0) {
             g_cf.target_arch = ARCH_WASM; continue;
         }
+        if (strcmp(a, "--jvm") == 0 || strcmp(a, "--arch=jvm") == 0) {
+            g_cf.target_arch = ARCH_JVM; continue;
+        }
         if (strcmp(a, "--gpu=cuda") == 0 || strcmp(a, "--arch=cuda") == 0) {
             g_cf.target_arch = ARCH_CUDA; continue;
         }
@@ -2128,6 +2132,7 @@ int main(int argc, char **argv) {
         (g_cf.cli_flags & CLI_HOSTED_OBJ))
         g_cf.cli_flags &= ~CLI_BARE_METAL;
     bool special_output = gpu_mode || g_cf.target_arch == ARCH_WASM ||
+                          g_cf.target_arch == ARCH_JVM ||
                           (g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL));
 #if CF_FRONTEND_VALA
     size_t checked_packages;
@@ -2558,9 +2563,23 @@ int main(int argc, char **argv) {
         return 0;
     }
 
+    /* Mode 2: JVM classfile emission (typed stack IR -> class v49) */
+    if (g_cf.target_arch == ARCH_JVM) {
+        char err[256];
+        err[0] = 0;
+        if (!cf_jvm_emit(err, sizeof(err))) cf_die(0, "%s", err[0] ? err : "JVM emission failed");
+        if (!out_path) out_path = "CFProgram.class";
+        if (!cf_jvm_write(out_path, err, sizeof(err))) cf_die(0, "%s", err);
+        if (g_cf.cli_flags & CLI_DUMP_STATS) {
+            fprintf(stderr, "[CFabric JVM] compile=%.1f us | out=%s\n",
+                    (double)g_cf.compile_ns / 1000.0, out_path);
+        }
+        cf_jvm_dispose();
+        return 0;
+    }
+
     /* Mode 2: WebAssembly module emission */
-    if (g_cf.target_arch == ARCH_WASM) {
-        if (!out_path) cf_die(0, "--wasm requires -o <output.wasm>");
+    if (g_cf.target_arch == ARCH_WASM) {        if (!out_path) cf_die(0, "--wasm requires -o <output.wasm>");
         if (!cf_write_file(out_path, g_cf.jit_buf, g_cf.jit_len))
             cf_die(0, "cannot write '%s': %s", out_path, strerror(errno));
         if (g_cf.cli_flags & CLI_DUMP_STATS) {

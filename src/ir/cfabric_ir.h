@@ -208,6 +208,7 @@
 #define ARCH_PPC32        16  /* PowerPC 32-bit (G2/440, big-endian): ILP32 */
 #define ARCH_MIPS32       17  /* MIPS32 (big-endian, O32 ABI): ILP32 */
 #define ARCH_OR1K         18  /* OpenRISC 1000 (big-endian): ILP32 */
+#define ARCH_JVM          19  /* JVM: classfile v49, shadow-heap C99 subset */
 
 /* IA-32 instruction-set level.  i386 is the architectural baseline; i686 is
  * the P6 (Pentium Pro) level, which adds cmov, bswap and fcmov.  The level is
@@ -1800,6 +1801,13 @@ uint32_t cf_arm32_fixup_count(void);
 void     cf_arm32_fixup_get(uint32_t index, uint32_t *off, uint32_t *kind, uint32_t *target);
 uint32_t cf_arm32_label_offset(uint32_t label);
 void     cf_bitstream_emit_wasm(void);
+/* JVM target: lower every core through the typed stack IR and write one
+ * classfile.  Strings live after the data arena in a shadow byte heap. */
+bool     cf_jvm_emit(char *err, size_t errlen);
+bool     cf_jvm_write(const char *path, char *err, size_t errlen);
+void     cf_jvm_dispose(void);
+uint32_t cf_jvm_string_base(void);
+uint32_t cf_jvm_heap_bytes(void);
 /* GPU targets: emit PTX, HIP C or Metal Shading Language from the netlist. */
 /* The generated MSL parameter signals a buffer with a 32-bit byte count followed by text. */
 #define CF_METAL_STDOUT_CAPACITY (64u * 1024u)

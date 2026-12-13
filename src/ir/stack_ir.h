@@ -1,0 +1,174 @@
+/* ============================================================================
+ * CFabric — Typed Stack IR
+ *
+ * A target-independent, verifier-checked stack machine: an operand stack over
+ * a typed local array with a CFG (labels + branches).  The JVM and WebAssembly
+ * both execute this shape, so one lowering serves both, and a portable
+ * interpreter can walk the same instruction list.
+ *
+ * Design rules:
+ *   - Locals are first-class.  The operand stack exists for expression
+ *     evaluation only; program values live in locals.
+ *   - The stack is EMPTY at every label and every branch.  Each netlist node
+ *     stores its result into a local, so block boundaries never have live
+ *     stack values.  The verifier enforces this, and the JVM emitter relies on
+ *     it to compile a label to a fixed bytecode offset.
+ *   - Control flow is a CFG, not structured.  Backends that need structure
+ *     (wasm) stackify on top.
+ *
+ * Local indices are JVM slot indices: 32-bit slots are one JVM local, 64-bit
+ * values (int64, double) occupy two.  A wasm backend would remap them.
+ * ============================================================================ */
+#ifndef CF_STACK_IR_H
+#define CF_STACK_IR_H
+
+#include "cfabric_ir.h"
+
+/* Operand/local types. */
+enum StType {
+    ST_TYPE_VOID = 0,
+    ST_TYPE_I32,   /* int32, pointers-as-int, boolean 0/1 */
+    ST_TYPE_I64,   /* int64, addresses, raw FP bit patterns */
+    ST_TYPE_F32,
+    ST_TYPE_F64,
+    ST_TYPE_REF    /* Java object reference (statics, arrays) */
+};
+
+/* Binary operations (ST_BIN). */
+enum StBin {
+    ST_B_ADD, ST_B_SUB, ST_B_MUL, ST_B_DIV, ST_B_REM,
+    ST_B_AND, ST_B_OR, ST_B_XOR, ST_B_SHL, ST_B_ASR, ST_B_LSR,
+    ST_B_UDIV, ST_B_UREM, ST_B_SMULH, ST_B_MULHI32
+};
+
+/* Unary operations (ST_UN). */
+enum StUn {
+    ST_U_NEG, ST_U_BITNOT, ST_U_LNOT, ST_U_ABS,
+    ST_U_SQRT, ST_U_FLOOR, ST_U_POPCNT, ST_U_CTZ,
+    ST_U_FMIN, ST_U_FMAX
+};
+
+/* Conversions (ST_CONV): a = (from_type << 8) | to_type. */
+enum StConv {
+    ST_C_I2L = (ST_TYPE_I32 << 8) | ST_TYPE_I64,
+    ST_C_L2I = (ST_TYPE_I64 << 8) | ST_TYPE_I32,
+    ST_C_I2D = (ST_TYPE_I32 << 8) | ST_TYPE_F64,
+    ST_C_L2D = (ST_TYPE_I64 << 8) | ST_TYPE_F64,
+    ST_C_D2I = (ST_TYPE_F64 << 8) | ST_TYPE_I32,
+    ST_C_D2L = (ST_TYPE_F64 << 8) | ST_TYPE_I64,
+    ST_C_L2F = (ST_TYPE_I64 << 8) | ST_TYPE_F32,
+    ST_C_D2F = (ST_TYPE_F64 << 8) | ST_TYPE_F32,
+    ST_C_F2D = (ST_TYPE_F32 << 8) | ST_TYPE_F64,
+    ST_C_F2I = (ST_TYPE_F32 << 8) | ST_TYPE_I32,
+    ST_C_F2L = (ST_TYPE_F32 << 8) | ST_TYPE_I64
+};
+
+/* Unsigned and raw-bit conversions need runtime helpers, and their encodings
+ * live above the (from << 8 | to) range so they stay distinct from equal
+ * signed type pairs (double -> int64 vs. double -> bits). */
+enum {
+    ST_CONV_UTOF        = 0x1000,  /* uint64 -> f64 */
+    ST_CONV_FTOU        = 0x1001,  /* f64 -> uint64 */
+    ST_CONV_BITS_FROM_D = 0x2000,  /* f64 -> int64 raw bits */
+    ST_CONV_BITS_TO_D   = 0x2001,  /* int64 raw bits -> f64 */
+    ST_CONV_BITS_FROM_F = 0x2002,  /* f32 -> int64 raw bits */
+    ST_CONV_BITS_TO_F   = 0x2003   /* int64 raw bits -> f32 */
+};
+
+enum StOp {
+    ST_CONST = 0,  /* b = constant index in the program's table */
+    ST_LOAD,       /* a = local, type */
+    ST_STORE,      /* a = local, type */
+    ST_POP,        /* pop one value of `type` */
+    ST_DUP,        /* duplicate top of stack */
+    ST_BIN,        /* a = StBin, type; pops 2, pushes 1 */
+    ST_UN,         /* a = StUn,  type; pops 1, pushes 1 */
+    ST_CONV,       /* a = StConv; pops 1, pushes 1 */
+    ST_CMP,        /* a = CC_*, type; pops 2, pushes i32 0/1 */
+    ST_FCMP,       /* a = CC_*, type (F32/F64); pops 2, pushes i32 0/1 */
+    ST_LABEL,      /* a = label id */
+    ST_JMP,        /* a = label id */
+    ST_BRZ,        /* a = label id, b = 1 for "branch if nonzero" */
+    ST_BRCMP,      /* a = label id, b = CC_*, type; pops 2 */
+    ST_CALL,       /* a = core id, b = argument count; pops argc, pushes 1 */
+    ST_RET,        /* type; pops 1 */
+    ST_RET_VOID,
+    ST_MEM_LD,     /* a = MemKind, b = Mem_AUX scale (0..3); pops addr, pushes value */
+    ST_MEM_ST,     /* a = MemKind; pops value then addr */
+    ST_INVOKE      /* a = helper id (StHelper); pops per helper, pushes result */
+};
+
+/* Runtime helpers reference-counted into the emitted class. */
+enum StHelper {
+    ST_H_UDIV = 0, ST_H_UREM, ST_H_UCMP, ST_H_UL2D, ST_H_D2UL,
+    ST_H_HEAP
+};
+
+static inline uint32_t cf_jvm_stack_type_width(uint8_t type);
+/* A call's result is absent for a void callee. */
+static inline bool cf_core_returns_void(uint32_t core_id) {
+    if (core_id >= g_cf.core_count) return false;
+    const CType *rt = &g_cf.cores[core_id].ret_type;
+    return rt->base == TY_VOID && rt->ptr_depth == 0;
+}
+
+typedef struct {
+    uint8_t  op;
+    uint8_t  type;
+    uint16_t a;
+    uint32_t b;
+} StIns;
+
+#define ST_MAX_INS       131072u  /* per core; ~4-6 ins per netlist node */
+#define ST_MAX_LOCALS    65535u
+#define ST_MAX_LABELS    65536u
+
+typedef struct {
+    StIns    ins[ST_MAX_INS];
+    uint32_t count;
+
+    /* Constant table: raw 64-bit payloads indexed by ST_CONST.b. */
+    int64_t  consts[ST_MAX_INS];
+    uint32_t const_count;
+
+    /* Verification / emission results. */
+    uint16_t max_stack;
+    uint16_t max_locals;
+    uint16_t num_params;
+
+    /* Netlist label id -> dense per-core label index, and back. */
+    int32_t  label_slot[ST_MAX_LABELS];
+    uint32_t label_net[ST_MAX_LABELS];
+    uint32_t label_count;
+    uint8_t  label_seen[ST_MAX_LABELS];
+
+    /* Per-local verification state (parallel arrays, JVM slot indexed). */
+    uint8_t  local_type[ST_MAX_LOCALS + 1];
+    uint8_t  local_written[ST_MAX_LOCALS + 1];
+
+    /* Set by the verifier when the program is well formed. */
+    bool     verified;
+} StProgram;
+
+/* Lower one netlist core into `p` (which must have been reset).  Returns false
+ * and leaves a diagnostic in `err` if the core uses an unsupported op. */
+bool st_lower_core(StProgram *p, const IPCore *core, char *err, size_t errlen);
+
+/* Verify stack depth/types and local lifetime.  Returns false with a
+ * diagnostic if the program violates the IR invariants. */
+bool st_verify(StProgram *p, const IPCore *core, char *err, size_t errlen);
+
+static inline void st_reset(StProgram *p) {    p->count = 0;
+    p->const_count = 0;
+    p->max_stack = 0;
+    p->max_locals = 0;
+    p->num_params = 0;
+    p->label_count = 0;
+    p->verified = false;
+    memset(p->label_slot, -1, sizeof(p->label_slot));
+    memset(p->label_seen, 0, sizeof(p->label_seen));
+    memset(p->local_type, 0, sizeof(p->local_type));
+    memset(p->local_written, 0, sizeof(p->local_written));
+}
+
+#endif /* CF_STACK_IR_H */

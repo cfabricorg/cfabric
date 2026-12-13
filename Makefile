@@ -82,6 +82,7 @@ CORE_SRCS := src/runtime.c src/util.c src/link_api.c src/pkgconfig/pkgconfig.c $
              src/arch/bitstream_arm32_thumb.c \
              src/arch/elf32_arm.c \
              src/arch/bitstream_wasm.c \
+             src/arch/jvm_classfile.c \
              src/arch/object.c \
              src/arch/coff_x64.c \
              src/arch/pe_x64.c \
@@ -102,6 +103,8 @@ CORE_SRCS := src/runtime.c src/util.c src/link_api.c src/pkgconfig/pkgconfig.c $
              src/arch/bm_arm32.c \
              src/fpga/verilog.c \
              src/ir/netlist_dump.c \
+             src/ir/stack_verify.c \
+             src/ir/stack_lower.c \
              src/binopt/arm64_dec.c \
              src/binopt/binopt_arm64.c
 
@@ -133,7 +136,7 @@ else
     LIB_LDFLAGS    := -shared -Wl,-Bsymbolic -Wl,--no-as-needed -ldl -lm
 endif
 
-.PHONY: all lib x64 clean test test-gpu test-par test-portable test-vala test-v test-v-upstream test-ts test-tforth test-checked check asan size fuzz install uninstall \
+.PHONY: all lib x64 clean test test-gpu test-par test-portable test-vala test-v test-v-upstream test-ts test-tforth test-checked check asan size fuzz install uninstall test-jvm bench-jvm \
         bench-gpu-objects \
         test-xtensa-enc test-xtensa-qemu test-rv64-enc test-oracles density-report \
         test-arm32 test-arm32-enc test-arm32-thumb-enc test-arm32-qemu test-arm32-object \
@@ -631,8 +634,17 @@ test-checked: build/test_checked_ir build/test_checked_cleanup build/test_checke
 	env -u CF_NO_OPT ./build/test_checked_borrows
 	CF_NO_OPT=1 ./build/test_checked_borrows
 
+test-jvm: all
+	python3 tests/test_jvm_target.py
+
+# JVM target benchmark: CFabric --jvm vs javac vs the native JIT vs clang.
+# Needs a JDK (JAVA_HOME or a Homebrew openjdk); see bench/jvm/run.py.
+bench-jvm: all
+	python3 bench/jvm/run.py
+
 test-portable: all
 	$(MAKE) test-checked
+	python3 tests/test_jvm_target.py
 	python3 tests/frontends/vala/test_vala.py
 	$(if $(filter v,$(FRONTENDS)),python3 tests/frontends/v/test_v.py)
 	python3 tests/frontends/ts/test_ts.py

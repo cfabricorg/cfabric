@@ -157,6 +157,14 @@ int cf_codegen(int64_t start, int64_t parsed, int64_t lowered) {
         return 0;
     }
 
+    /* The JVM backend does its own lowering and emission in main.c's output
+     * phase; no JIT slab or register allocation is involved. */
+    if (g_cf.target_arch == ARCH_JVM) {
+        g_cf.compile_ns = cf_now_ns() - start;
+        g_cf.codegen_ns = g_cf.compile_ns - (t_opt - start);
+        return 0;
+    }
+
     if (trace_step) fprintf(stderr, "[step] pnr\n");
     cf_pnr_allocate(g_cf.target_arch);
     int64_t t_pnr = cf_now_ns();

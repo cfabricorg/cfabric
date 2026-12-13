@@ -72,6 +72,23 @@ All notable changes to CFabric are recorded here. The format follows
   floating point, 32-bit atomics (`l.lwa`/`l.swa`) and ELF32 object output
   (`-c`), plus a bootable bare-metal image for QEMU's `or1k-sim` machine.
   Verified differentially under `qemu-system-or1k`.
+- **JVM target (`--jvm`, `--arch=jvm`)**: a classfile backend built on a new
+  verified typed stack IR (`src/ir/stack_ir.h`, `stack_lower.c`,
+  `stack_verify.c`) and a classfile writer (`src/arch/jvm_classfile.c`).
+  Every IP core becomes a `static long f_<name>(long …)` method in one
+  `CFProgram` class (classfile v49, so the inference verifier applies and no
+  `StackMapTable` is needed). C globals and string literals live in a shadow
+  `byte[]` heap initialised from `__cf_init_globals`; little-endian load/store
+  helpers, unsigned division/compare and float bit-moves are generated as
+  static methods. Integer/FP scalar C, branches, recursion, calls and typed
+  memory are supported; `STACK_ADDR`, function pointers, varargs, atomics,
+  SIMD and libc calls are rejected with a diagnostic. Measured on OpenJDK 27
+  against `javac`: 0.81–1.00× of `javac` time under C2 on `fib`, `sieve`,
+  `mandelbrot` and `collatz`, with identical results; 2–4.7× slower under the
+  interpreter, which is what the code-shaping milestone targets. See
+  [`docs/jvm-target.md`](docs/jvm-target.md), `make test-jvm` and
+  `make bench-jvm`.
+
 - **MIPS32 backend** (`--arch=mips32`): a spill-all emitter for big-endian
   MIPS32r2 (O32 ABI) covering integer C, 64-bit integers, floating point,
   32-bit atomics (`ll`/`sc`) and ELF32 object output (`-c`), plus a bootable
