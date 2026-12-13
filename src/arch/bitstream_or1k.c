@@ -1154,8 +1154,9 @@ static void emit_core(IPCore *core) {
             bool f32 = node_f32(n);
             fp_ld_wire(core, FA, n->in0, f32);
             li32(FT, n->op == OP_FNEG ? 0x80000000u : 0x7FFFFFFFu);
-            if (f32) m_xor(FC, FA, FT);
-            else     m_xor(FC, FA, FT);          /* the high word carries the sign */
+            /* The high word carries the sign: flip it for neg, clear it for
+             * abs (an XOR with 0x7fffffff would also invert the exponent). */
+            if (n->op == OP_FNEG) m_xor(FC, FA, FT); else m_and(FC, FA, FT);
             if (!f32) move_reg(FC + 1u, FA + 1u);
             fp_st_wire(core, i, FC, f32);
             break;
