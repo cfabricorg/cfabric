@@ -116,19 +116,24 @@ Done: integer emitter for the OpenRISC 1000 core instruction set
 comparisons, select, switch jump tables, block copies, alloca, 64-bit
 integers), linear-scan register allocation into the callee-saved file
 `r14`-`r31` (`CF_NO_REGALLOC=1` restores spill-all), single/double floating
-point, 32-bit atomics (`l.lwa`/`l.swa`), ELF32 object output (`-c`) and the
-bare-metal big-endian image for `qemu-system-or1k -M or1k-sim`.
+point, 8/16/32-bit atomics (`l.lwa`/`l.swa` on the aligned word),
+ELF32 object output (`-c`) and the bare-metal big-endian image for
+`qemu-system-or1k -M or1k-sim`.
 
 Remaining:
 - [ ] Fill branch delay slots instead of emitting `l.nop`.
 - [ ] `sqrt()` (no OpenRISC hardware square root).
 - [ ] In-tree linker target applier and a real link test for the object
       output (no OpenRISC toolchain on the test machine).
-- [ ] 8/16-bit atomics and 64-bit atomics (the word-sized `l.lwa`/`l.swa`
-      is the limit).
+- [ ] 64-bit atomics (the word-sized `l.lwa`/`l.swa` is the limit).
 - [ ] SIMD, inline asm, TLS.
+- [ ] `lf.itof.d` (int -> double) is still wrong: rA is converted as the high
+      word of a 64-bit source pair, so a positive int comes out 2^32 too
+      large.  The low-word-first variant hangs under QEMU; the exact operand
+      form needs pinning down before changing it.
 - [ ] Run the backend across the wider `tests/programs/` suite (run
-      coverage 29/50; `%f` printing and several double paths still differ).
+      coverage 37/50; `08` needs a software sqrt, `43`/`45` need variadic
+      definitions, and a few output diffs remain).
 - [ ] Register allocation for double-precision FP wires (Flip-Flops and f32
       wires are coloured; the FPU shares the GPR file).
 
@@ -217,6 +222,17 @@ Big-endian targets (PPC32, MIPS32, OR1K) surface a shared class of bugs:
   big-endian targets.
 - A test that puns bytes through casts (`13`, `17`) is endian-dependent by
   design; a mismatch there is not a backend bug.
+
+OpenRISC specifics worth remembering:
+
+- QEMU's default `or1200` CPU model has no double-precision FPU, so every
+  `lf.*.d` raises an illegal instruction and the core spins in the exception
+  vector.  Run the matrix with `-cpu any`; double support needs ORFPX64A32.
+- A double is a raw word pair in the shared GPR file, high word first, both
+  for arguments (register and stack) and for returns (`r11:r12`).
+- `lf.ftoi.d` produces a 64-bit integer pair: the high word in `rD` and the
+  low word in `rD+1`.  Every 32-bit result is the low word, so read `rD+1`;
+  the unsigned 2^31 adjustment is unnecessary for doubles.
 
 The matrix is the per-target backlog: a program that *differs* names a real
 backend bug, a rejection names a missing feature.  Host comparisons are LP64

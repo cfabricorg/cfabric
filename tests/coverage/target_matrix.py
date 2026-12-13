@@ -58,6 +58,9 @@ TARGETS = {
 
 COMPILE_TIMEOUT = 30
 RUN_TIMEOUT = 6
+# The OpenRISC machine under QEMU is much slower than the others; a short
+# timeout truncates the output of a program that would otherwise finish.
+RUN_TIMEOUTS = {"or1k": 30}
 
 
 def first_line(text):
@@ -101,7 +104,7 @@ def qemu_run(target, elf):
         return None
     try:
         r = subprocess.run(qemu + ["-kernel", elf], capture_output=True, text=True,
-                           timeout=RUN_TIMEOUT)
+                           timeout=RUN_TIMEOUTS.get(target, RUN_TIMEOUT))
         return r.stdout
     except subprocess.TimeoutExpired as exc:
         got = exc.stdout or ""
