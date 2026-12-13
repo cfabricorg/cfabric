@@ -127,10 +127,12 @@ Remaining:
 
 ## Current focus
 
-The five 32-bit QEMU targets - ARM32, RV32, PPC32, MIPS32 and OpenRISC 1000 -
-have bare-metal emitters, FP, object output and atomics (PPC32, MIPS32 and
-OpenRISC). The in-tree linker appliers and FP register allocation are the main
-cross-cutting follow-ups.
+All five 32-bit QEMU targets - ARM32 (A32 and Thumb), RV32, PPC32, MIPS32 and
+OpenRISC 1000 - have bare-metal emitters, FP, object output, atomics (PPC32,
+MIPS32, OpenRISC), integer and FP register allocation and constant
+rematerialisation.  The coverage matrix (below) drives what is left: in-tree
+linker appliers, floating-point `printf`, and the per-target failures it
+reports.
 
 ## Order of work
 
@@ -179,3 +181,23 @@ Hard-won details when booting a bare-metal image under a new QEMU machine:
   the console output.
 - MIPS-style delay slots: emit a `nop` after every branch first, then fill
   the slots as an optimisation.
+
+### Coverage matrix
+
+`tests/coverage/target_matrix.py` (`make test-coverage`) compiles every
+`tests/programs/*.c` on every 32-bit target and groups the rejections by
+diagnostic; `--run` (`make test-coverage-run`) prepends
+`tests/baremetal/mini_libc.c` and boots each program under its QEMU machine,
+comparing stdout with a native build.
+
+Bare-metal `printf` is expanded by the C frontend into a fixed-arity runtime
+call (`__cf_printf8` / `__cf_printf16`) because the 32-bit backends do not
+implement variadic definitions; the runtime implements the formatter (all
+integer widths, `%s`, `%c`, `%p`, flags/width/precision) plus the
+string/memory/heap helpers the corpus uses.  `%f` and `snprintf` are not
+covered yet.
+
+The matrix is the per-target backlog: a program that *differs* names a real
+backend bug, a rejection names a missing feature.  Host comparisons are LP64
+while the targets are ILP32, so programs that print `sizeof(long)` or pointer
+differences differ by design and should be read as such.

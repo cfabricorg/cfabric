@@ -139,6 +139,7 @@ endif
         test-arm32 test-arm32-enc test-arm32-thumb-enc test-arm32-qemu test-arm32-object \
         test-rv32-qemu test-rv32-object test-ppc32-qemu test-ppc32-object \
         test-mips32-qemu test-mips32-object test-or1k-qemu \
+        test-coverage test-coverage-run \
         test-pdp11 test-pdp11-enc test-pdp11-emu test-pdp11-sav test-pdp11-simh \
         pdp11-example pdp11-mandelbrot pdp11-screenshot \
         test-windows test-sqlite test-8086 test-8086-emu test-8086-dosbox 8086-example \
@@ -383,6 +384,15 @@ test-arm32-object: $(TARGET)
 	if [ $$rc -ne 0 ] && [ $$rc -ne 77 ]; then exit $$rc; fi
 
 test-arm32: test-arm32-enc test-arm32-thumb-enc test-arm32-qemu test-arm32-object
+
+# Cross-target coverage matrix (tests/coverage/target_matrix.py): compile every
+# tests/programs program on every 32-bit target, or run them under QEMU with
+# the bare-metal runtime.
+test-coverage: $(TARGET)
+	@python3 tests/coverage/target_matrix.py
+
+test-coverage-run: $(TARGET)
+	@python3 tests/coverage/target_matrix.py --run
 
 # Digital PDP-11: encoder golden vectors plus the integer C subset running in
 # the in-tree interpreter (no external emulator required).

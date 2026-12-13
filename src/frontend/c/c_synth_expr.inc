@@ -2022,6 +2022,83 @@ static bool literal_text(uint16_t wire, const char **text) {
     return true;
 }
 
+/* printf on a bare-metal target: the 32-bit backends do not implement
+ * variadic function definitions, so the call is expanded here into a call to
+ * a fixed-arity runtime entry point.  __cf_printf8(fmt, a0..a7) formats from a
+ * word array; the runtime that provides it is linked with the program (see
+ * tests/baremetal/mini_libc.c).  Only conversions whose argument fits in one
+ * machine word are accepted. */
+static bool is_bare_metal_target(void) {
+    return (g_cf.cli_flags & CLI_BARE_METAL) != 0;
+}
+
+static ExprVal expand_printf(uint32_t line, const ExprVal *args, uint8_t nargs) {
+    const char *fmt;
+    if (!literal_text(args[0].wire, &fmt))
+        cf_die((int)line, "printf builtin needs a string literal format");
+    int used = 0;
+    for (const char *p = fmt; *p; p++) {
+        if (*p != '%') continue;
+        p++;
+        if (*p == '%') continue;
+        while (*p && (*p == '-' || *p == '+' || *p == ' ' || *p == '#' || *p == '0')) p++;
+        if (*p == '*') cf_die((int)line, "printf builtin does not support '*' width");
+        while (*p >= '0' && *p <= '9') p++;
+        if (*p == '.') {
+            p++;
+            if (*p == '*') cf_die((int)line, "printf builtin does not support '*' precision");
+            while (*p >= '0' && *p <= '9') p++;
+        }
+        int longs = 0;
+        while (*p == 'l') { longs++; p++; }
+        if (*p == 'z' || *p == 't' || *p == 'j') { longs = 2; p++; }
+        else if (*p == 'h') { p++; if (*p == 'h') p++; }
+        char conv = *p;
+        if (!conv) break;
+        switch (conv) {
+        case 'd': case 'i': case 'u': case 'x': case 'X': case 'o': case 'c':
+        case 's': case 'p':
+            /* 64-bit integers are handles on a 32-bit target; the runtime
+             * reads the pair through the handle.  Octal 64 is not handled. */
+            if (longs >= 2 && conv == 'o')
+                cf_die((int)line, "printf builtin does not support %%llo yet");
+            used++;
+            break;
+        case 'f': case 'F': case 'e': case 'E': case 'g': case 'G': case 'a': case 'A':
+            cf_die((int)line, "printf builtin does not support floating-point conversions yet");
+            break;
+        default:
+            cf_die((int)line, "printf builtin: unsupported conversion '%%%c'", conv);
+        }
+    }
+    if (used != (int)nargs - 1)
+        cf_die((int)line, "printf builtin: format needs %d arguments, got %d", used, (int)nargs - 1);
+    if (used > 16) cf_die((int)line, "printf builtin supports at most 16 arguments");
+    /* Two fixed arities: every extra parameter is a word in the argument
+     * array, and passing zeros past the last one costs only stack space. */
+    bool wide_call = used > 8;
+    int slots = wide_call ? 16 : 8;
+    CfStr entry = wide_call ? CF_STR_LIT("__cf_printf16") : CF_STR_LIT("__cf_printf8");
+    ExprVal call[17];
+    call[0] = args[0];
+    for (int k = 1; k <= slots; k++) {
+        if (k < nargs) {
+            if (ty_is_float(args[k].type))
+                cf_die((int)line, "printf builtin does not support floating-point arguments yet");
+            /* A 64-bit integer is a handle on a 32-bit target: pass the handle
+             * itself, the runtime reads the pair through it. */
+            call[k] = ty_is_wide_int(args[k].type)
+                ? (ExprVal){args[k].wire, make_type(TY_U32)}
+                : (ExprVal){convert_value(args[k].wire, args[k].type, make_type(TY_U32)),
+                            make_type(TY_U32)};
+        } else {
+            call[k] = (ExprVal){emit_const_int(0), make_type(TY_U32)};
+        }
+    }
+    return finish_call_by_name(entry, line, cf_str_hash(entry) & (SYM_HASH_BUCKETS - 1),
+                               call, (uint8_t)(slots + 1));
+}
+
 /* Constant-fold libc string calls whose result is fully specified.  strcmp and
  * friends are deliberately absent: only the sign of their result is defined, so
  * folding them could change programs that compare the exact value. */
@@ -2300,6 +2377,12 @@ static CF_NOINLINE ExprVal finish_call_by_name(CfStr name, uint32_t line, uint32
         ExprVal folded;
         if (fold_string_builtin(name, args, nargs, bucket, &folded)) return folded;
     }
+
+    /* A bare-metal printf is expanded into the fixed-arity runtime call when
+     * the program links the runtime that defines it. */
+    if (cf_str_eq(name, CF_STR_LIT("printf")) && is_bare_metal_target() && cf_target_ilp32() &&
+        cf_synth_find_symbol(SYM_CORE, CF_STR_LIT("__cf_printf8")) >= 0)
+        return expand_printf(line, args, nargs);
 
     /* Check internal IP Core first, then Extern C FFI */
     int cid = find_symbol_in_bucket(SYM_CORE, name, bucket);

@@ -1,0 +1,382 @@
+/* Minimal freestanding C runtime for the 32-bit bare-metal targets.
+ *
+ * The 32-bit backends implement putchar() but no libc, and they cannot
+ * compile variadic function definitions, so printf() is expanded by the C
+ * frontend into a call to __cf_printf8() (see c_synth_expr.inc).  This file
+ * provides that entry point plus the handful of libc functions the
+ * tests/programs corpus uses.  It is prepended to the program under test by
+ * tests/coverage/target_matrix.py; the host reference build keeps real libc.
+ *
+ * Kept to the C subset every 32-bit backend supports: no varargs, no
+ * long long arithmetic, no float formatting.
+ */
+
+int putchar(int c);
+
+/* ---- string / memory ----------------------------------------------------- */
+
+unsigned strlen(const char *s) {
+    unsigned n = 0;
+    while (s[n]) n++;
+    return n;
+}
+
+int strcmp(const char *a, const char *b) {
+    while (*a && *a == *b) { a++; b++; }
+    return (int)(unsigned char)*a - (int)(unsigned char)*b;
+}
+
+int strncmp(const char *a, const char *b, unsigned n) {
+    while (n && *a && *a == *b) { a++; b++; n--; }
+    if (!n) return 0;
+    return (int)(unsigned char)*a - (int)(unsigned char)*b;
+}
+
+char *strcpy(char *d, const char *s) {
+    char *r = d;
+    while ((*d++ = *s++) != 0) {}
+    return r;
+}
+
+char *strchr(const char *s, int c) {
+    for (;; s++) {
+        if (*s == (char)c) return (char *)s;
+        if (!*s) return 0;
+    }
+}
+
+void *memcpy(void *d, const void *s, unsigned n) {
+    unsigned char *dp = d;
+    const unsigned char *sp = s;
+    while (n--) *dp++ = *sp++;
+    return d;
+}
+
+void *memmove(void *d, const void *s, unsigned n) {
+    unsigned char *dp = d;
+    const unsigned char *sp = s;
+    if (dp < sp) while (n--) *dp++ = *sp++;
+    else { dp += n; sp += n; while (n--) *--dp = *--sp; }
+    return d;
+}
+
+void *memset(void *d, int c, unsigned n) {
+    unsigned char *dp = d;
+    while (n--) *dp++ = (unsigned char)c;
+    return d;
+}
+
+int memcmp(const void *a, const void *b, unsigned n) {
+    const unsigned char *x = a, *y = b;
+    while (n--) { if (*x != *y) return (int)*x - (int)*y; x++; y++; }
+    return 0;
+}
+
+/* ---- heap ---------------------------------------------------------------- */
+
+static unsigned char cf_heap[1u << 16];
+static unsigned cf_heap_used;
+
+void *malloc(unsigned n) {
+    unsigned char *p;
+    n = (n + 7u) & ~7u;
+    if (cf_heap_used + n > sizeof(cf_heap)) return 0;
+    p = cf_heap + cf_heap_used;
+    cf_heap_used += n;
+    return p;
+}
+
+void *calloc(unsigned count, unsigned size) {
+    unsigned n = count * size;
+    void *p = malloc(n);
+    if (p) memset(p, 0, n);
+    return p;
+}
+
+void *realloc(void *old, unsigned n) {
+    void *p = malloc(n);
+    if (p && old) memcpy(p, old, n);
+    return p;
+}
+
+void free(void *p) { (void)p; }
+
+char *getenv(const char *name) { (void)name; return 0; }
+
+/* ---- integer helpers ----------------------------------------------------- */
+
+int abs(int v) { return v < 0 ? -v : v; }
+long labs(long v) { return v < 0 ? -v : v; }
+
+int atoi(const char *s) {
+    int neg = 0, v = 0;
+    while (*s == ' ' || *s == '\t') s++;
+    if (*s == '-') { neg = 1; s++; } else if (*s == '+') s++;
+    while (*s >= '0' && *s <= '9') v = v * 10 + (*s++ - '0');
+    return neg ? -v : v;
+}
+
+long atol(const char *s) { return atoi(s); }
+
+static int digit_val(int c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'Z') return c - 'A' + 10;
+    return 99;
+}
+
+long strtol(const char *s, char **end, int base) {
+    unsigned v = 0;
+    int neg = 0, any = 0;
+    while (*s == ' ' || *s == '\t') s++;
+    if (*s == '-') { neg = 1; s++; } else if (*s == '+') s++;
+    if ((base == 0 || base == 16) && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) { s += 2; base = 16; }
+    else if (base == 0 && s[0] == '0') { base = 8; }
+    else if (base == 0) base = 10;
+    for (;; s++) {
+        int d = digit_val(*s);
+        if (d >= base) break;
+        v = v * (unsigned)base + (unsigned)d;
+        any = 1;
+    }
+    if (end) *end = (char *)(any ? s : s);
+    return neg ? -(long)v : (long)v;
+}
+
+unsigned long strtoul(const char *s, char **end, int base) { return (unsigned long)strtol(s, end, base); }
+
+void qsort(void *base, unsigned n, unsigned size, int (*cmp)(const void *, const void *)) {
+    unsigned char *b = base;
+    unsigned i, j;
+    for (i = 1; i < n; i++) {
+        for (j = i; j > 0 && cmp(b + (j - 1) * size, b + j * size) > 0; j--) {
+            unsigned k;
+            for (k = 0; k < size; k++) {
+                unsigned char t = b[(j - 1) * size + k];
+                b[(j - 1) * size + k] = b[j * size + k];
+                b[j * size + k] = t;
+            }
+        }
+    }
+}
+
+/* ---- printf -------------------------------------------------------------- */
+
+static int cf_put_pad(int c, int n) {
+    int k = 0;
+    while (k < n) { putchar(c); k++; }
+    return k < 0 ? 0 : n;
+}
+
+static int cf_utoa(unsigned v, unsigned base, int upper, char *out) {
+    const char *digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+    char tmp[16];
+    int n = 0, i;
+    if (v == 0) tmp[n++] = '0';
+    while (v) { tmp[n++] = digits[v % base]; v /= base; }
+    for (i = 0; i < n; i++) out[i] = tmp[n - 1 - i];
+    return n;
+}
+
+/* Lay out one already-converted field with flags, width and precision. */
+static int cf_emit_field(const char *body, int n, int neg, int upper, int alt,
+                         int plus, int space, int width, int zero, int left, int prec) {
+    int zeros, prefix, sign, total, pad, written = 0, i;
+    char sch = neg ? '-' : plus ? '+' : space ? ' ' : 0;
+    zeros = prec > n ? prec - n : 0;
+    prefix = (alt && upper >= 0 && body[0] != '0') ? 2 : 0;
+    sign = sch ? 1 : 0;
+    total = sign + prefix + zeros + n;
+    pad = width > total ? width - total : 0;
+    if (left) {
+        if (sign) { putchar(sch); written++; }
+        if (prefix) { putchar('0'); putchar(upper ? 'X' : 'x'); written += 2; }
+        written += cf_put_pad('0', zeros);
+        for (i = 0; i < n; i++) { putchar(body[i]); written++; }
+        written += cf_put_pad(' ', pad);
+    } else if (zero) {
+        if (sign) { putchar(sch); written++; }
+        if (prefix) { putchar('0'); putchar(upper ? 'X' : 'x'); written += 2; }
+        written += cf_put_pad('0', pad + zeros);
+        for (i = 0; i < n; i++) { putchar(body[i]); written++; }
+    } else {
+        written += cf_put_pad(' ', pad);
+        if (sign) { putchar(sch); written++; }
+        if (prefix) { putchar('0'); putchar(upper ? 'X' : 'x'); written += 2; }
+        written += cf_put_pad('0', zeros);
+        for (i = 0; i < n; i++) { putchar(body[i]); written++; }
+    }
+    return written;
+}
+
+/* One 32-bit integer conversion. */
+static int cf_fmt_num(unsigned mag, int neg, unsigned base, int upper, int alt,
+                      int plus, int space, int width, int zero, int left, int prec) {
+    char body[16];
+    int n = cf_utoa(mag, base, upper, body);
+    if (prec == 0 && mag == 0) n = 0;
+    return cf_emit_field(body, n, neg, alt ? upper : -1, alt, plus, space, width, zero, left, prec);
+}
+
+/* 64-bit value as (hi, lo) split: decimal by repeated division of the pair,
+ * hex digit by digit.  No 64-bit division is needed. */
+static int cf_u64_body(unsigned hi, unsigned lo, unsigned base, int upper, char *out) {
+    const char *digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+    char tmp[24];
+    int n = 0, i;
+    if (hi == 0 && lo == 0) tmp[n++] = '0';
+    while (hi || lo) {
+        if (base == 16) {
+            tmp[n++] = digits[lo & 15u];
+            lo = (lo >> 4) | (hi << 28);
+            hi >>= 4;
+        } else {
+            unsigned qhi = hi / 10u, rem = hi % 10u, q = 0;
+            int bit;
+            for (bit = 31; bit >= 0; bit--) {
+                rem = (rem << 1) | ((lo >> bit) & 1u);
+                if (rem >= 10u) { rem -= 10u; q |= 1u << bit; }
+            }
+            tmp[n++] = (char)('0' + rem);
+            hi = qhi; lo = q;
+        }
+    }
+    for (i = 0; i < n; i++) out[i] = tmp[n - 1 - i];
+    return n;
+}
+
+static int cf_fmt_num64(unsigned long long x, int neg, unsigned base, int upper,
+                        int alt, int plus, int space, int width, int zero, int left, int prec) {
+    char body[24];
+    unsigned mag_hi, mag_lo;
+    unsigned long long mag = neg ? 0ULL - x : x;
+    int n;
+    mag_hi = (unsigned)(mag >> 32);
+    mag_lo = (unsigned)mag;
+    n = cf_u64_body(mag_hi, mag_lo, base, upper, body);
+    if (prec == 0 && mag == 0) n = 0;
+    return cf_emit_field(body, n, neg, alt ? upper : -1, alt, plus, space, width, zero, left, prec);
+}
+
+static int cf_fmt_str(const char *s, int width, int left, int prec) {
+    int n, pad, i, written = 0;
+    if (!s) s = "(null)";
+    n = (int)strlen(s);
+    if (prec >= 0 && prec < n) n = prec;
+    pad = width > n ? width - n : 0;
+    if (!left) written += cf_put_pad(' ', pad);
+    for (i = 0; i < n; i++) { putchar(s[i]); written++; }
+    if (left) written += cf_put_pad(' ', pad);
+    return written;
+}
+
+static int cf_vprintf(const char *fmt, const unsigned *args) {
+    int ai = 0, written = 0, longs = 0;
+    const char *p = fmt;
+    while (*p) {
+        int left = 0, plus = 0, space = 0, alt = 0, zero = 0, width = 0, prec = -1;
+        unsigned v;
+        char conv;
+        if (*p != '%') { putchar(*p++); written++; continue; }
+        p++;
+        if (*p == '%') { putchar('%'); p++; written++; continue; }
+        for (;; p++) {
+            if (*p == '-') left = 1;
+            else if (*p == '+') plus = 1;
+            else if (*p == ' ') space = 1;
+            else if (*p == '#') alt = 1;
+            else if (*p == '0') zero = 1;
+            else break;
+        }
+        while (*p >= '0' && *p <= '9') { width = width * 10 + (*p - '0'); p++; }
+        if (*p == '.') {
+            p++; prec = 0;
+            while (*p >= '0' && *p <= '9') { prec = prec * 10 + (*p - '0'); p++; }
+        }
+        longs = 0;
+        while (*p == 'l' || *p == 'h' || *p == 'z' || *p == 't' || *p == 'j') {
+            if (*p == 'l') longs++;
+            p++;
+        }
+        conv = *p;
+        if (conv) p++;
+        v = args[ai++];
+        switch (conv) {
+        case 'd': case 'i': {
+            int sv = (int)v;
+            if (longs >= 2) {
+                unsigned long long x = *(unsigned long long *)(unsigned long)v;
+                written += cf_fmt_num64(x, (int)(x >> 63) ? 1 : 0, 10, 0, 0, plus, space,
+                                        width, zero && !left && prec < 0, left, prec);
+            } else {
+                unsigned mag = sv < 0 ? 0u - v : v;
+                written += cf_fmt_num(mag, sv < 0, 10, 0, 0, plus, space, width,
+                                      zero && !left && prec < 0, left, prec);
+            }
+            break;
+        }
+        case 'u':
+            if (longs >= 2) {
+                unsigned long long x = *(unsigned long long *)(unsigned long)v;
+                written += cf_fmt_num64(x, 0, 10, 0, 0, plus, space, width,
+                                        zero && !left && prec < 0, left, prec);
+            } else {
+                written += cf_fmt_num(v, 0, 10, 0, 0, plus, space, width,
+                                      zero && !left && prec < 0, left, prec);
+            }
+            break;
+        case 'x':
+        case 'X':
+            if (longs >= 2) {
+                unsigned long long x = *(unsigned long long *)(unsigned long)v;
+                written += cf_fmt_num64(x, 0, 16, conv == 'X', alt, 0, 0, width,
+                                        zero && !left && prec < 0, left, prec);
+            } else {
+                written += cf_fmt_num(v, 0, 16, conv == 'X', alt, 0, 0, width,
+                                      zero && !left && prec < 0, left, prec);
+            }
+            break;
+        case 'o':
+            written += cf_fmt_num(v, 0, 8, 0, alt, 0, 0, width,
+                                  zero && !left && prec < 0, left, prec);
+            break;
+        case 'c': {
+            int pad = width > 1 ? width - 1 : 0;
+            if (!left) written += cf_put_pad(' ', pad);
+            putchar((int)(v & 0xFFu)); written++;
+            if (left) written += cf_put_pad(' ', pad);
+            break;
+        }
+        case 's':
+            written += cf_fmt_str((const char *)v, width, left, prec);
+            break;
+        case 'p':
+            putchar('0'); putchar('x'); written += 2;
+            written += cf_fmt_num(v, 0, 16, 0, 0, 0, 0, 0, 0, 1, -1);
+            break;
+        default:
+            break;
+        }
+    }
+    return written;
+}
+
+int __cf_printf8(const char *fmt, unsigned a0, unsigned a1, unsigned a2, unsigned a3,
+                 unsigned a4, unsigned a5, unsigned a6, unsigned a7) {
+    unsigned args[8];
+    args[0] = a0; args[1] = a1; args[2] = a2; args[3] = a3;
+    args[4] = a4; args[5] = a5; args[6] = a6; args[7] = a7;
+    return cf_vprintf(fmt, args);
+}
+
+int __cf_printf16(const char *fmt, unsigned a0, unsigned a1, unsigned a2, unsigned a3,
+                  unsigned a4, unsigned a5, unsigned a6, unsigned a7, unsigned a8,
+                  unsigned a9, unsigned a10, unsigned a11, unsigned a12, unsigned a13,
+                  unsigned a14, unsigned a15) {
+    unsigned args[16];
+    args[0] = a0; args[1] = a1; args[2] = a2; args[3] = a3;
+    args[4] = a4; args[5] = a5; args[6] = a6; args[7] = a7;
+    args[8] = a8; args[9] = a9; args[10] = a10; args[11] = a11;
+    args[12] = a12; args[13] = a13; args[14] = a14; args[15] = a15;
+    return cf_vprintf(fmt, args);
+}

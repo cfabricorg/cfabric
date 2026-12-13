@@ -22,6 +22,13 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Bare-metal `printf` and cross-target coverage matrix**: the C frontend
+  expands `printf` into a fixed-arity runtime call on 32-bit bare-metal
+  targets (which cannot compile variadic definitions),
+  `tests/baremetal/mini_libc.c` provides the formatter and the libc subset the
+  corpus uses, and `tests/coverage/target_matrix.py` (`make test-coverage`,
+  `make test-coverage-run`) reports per target which `tests/programs` compile
+  and which execute identically to a native build.
 - **FP wires and double homes on the 32-bit targets**: doubles take even/odd
   GPR pairs as Flip-Flops on MIPS32/OpenRISC; FP wires are coloured on ARM32
   (VFP singles and doubles, a double reserving its odd partner) and
