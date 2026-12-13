@@ -3090,7 +3090,7 @@ static VValue finish_array_items(VParser *p, VType type, size_t base) {
     return array;
 }
 
-static bool fixed_array_initializer(VLexer lex);
+static bool fixed_array_type_followed_by(VLexer lex, int delimiter);
 static void extend_array_range(VParser *p, VValue array, VValue source, VValue count,
                                VValue owner, uint16_t owns_data, VValue index);
 static void extend_array(VParser *p, VValue array, VValue item, VValue owner, uint16_t owns_data,
@@ -3110,7 +3110,8 @@ static VValue start_spread_literal(VParser *p, VType type, size_t base, VValue e
 }
 
 static VValue array_literal(VParser *p, VType expected) {
-    if (peek(p) == ']' || fixed_array_initializer(p->lex)) {
+    if (peek(p) == ']' || fixed_array_type_followed_by(p->lex, '{') ||
+        fixed_array_type_followed_by(p->lex, '(')) {
         VToken start = token(p);
         VType type = parse_type(p);
         if (take(p, '(')) return parse_cast(p, start, type);
@@ -3838,10 +3839,12 @@ static int type_member_module(const VParser *p, CfStr name) {
     return find_alias(V_BUILTIN_NAMESPACE, name) ? V_BUILTIN_NAMESPACE : -1;
 }
 
-static VType record_name_type(VParser *p, uint16_t module, VToken name) {
+static VType named_type(VParser *p, uint16_t module, VToken name) {
     bool local = module == current_module(p);
+    VType bound = local ? bound_type(p, name.text) : VT_VOID;
+    if (bound) return bound;
     VType alias = local ? unqualified_alias(p, name) : accessible_alias(p, module, name);
-    if (record_type(alias)) return alias;
+    if (alias) return alias;
     VRecord *record = local ? unqualified_record(p, name) : accessible_record(p, module, name);
     return record ? record_tag(record) : VT_VOID;
 }
@@ -4684,6 +4687,13 @@ static VValue parse_type_member(VParser *p, uint16_t module, VToken owner) {
 static bool take_wide_integer_literal(VParser *p, VType type, int64_t *value);
 
 static VValue cast_operand(VParser *p, VType type) {
+    if (array_type(type) && kind(p) == '[' && peek(p) != ']') {
+        VLexer after = p->lex;
+        if (skip_group(&after, '[', ']')) {
+            if (after.token.kind == '!') v_advance(&after);
+            if (after.token.kind == ')') return array_literal(p, type);
+        }
+    }
     unsigned outer = p->pointer_argument_depth;
     if (outer == p->depth && c_pointer(type)) p->pointer_argument_depth = p->depth + 1;
     VValue value = expression(p, 1);
@@ -5168,6 +5178,20 @@ static double float_literal(VToken tok) {
 
 static VValue interpolate_string(VParser *p, VToken text);
 
+static VValue named_initializer(VParser *p, VType type, int at) {
+    if (array_type(type)) return sized_array_literal(p, type);
+    if (enum_type(type) || callback_type(type))
+        cf_die(at, "V: cannot use a brace initializer for '%s'", type_name(type));
+    expect(p, '{', "'{' after initializer type");
+    if (record_type(type) && !map_type(type)) {
+        VValue value = record_init(p, record_of(type), '}', at);
+        value.type = type;
+        return value;
+    }
+    expect(p, '}', "'}' for an empty initializer");
+    return default_value(p, type);
+}
+
 static VValue operand(VParser *p) {
     VToken tok = token(p);
     if (tok.kind == '?') {
@@ -5363,13 +5387,8 @@ static VValue operand(VParser *p) {
                 v_advance(&p->lex);
                 return default_value(p, type);
             }
-            if (!type) type = record_name_type(p, current_module(p), tok);
-            if (record_type(type)) {
-                v_advance(&p->lex);
-                VValue value = record_init(p, record_of(type), '}', tok.line);
-                value.type = type;
-                return value;
-            }
+            if (!type) type = named_type(p, current_module(p), tok);
+            if (type) return named_initializer(p, type, tok.line);
         }
         if (index < 0 && kind(p) == '[') {
             int generic = unqualified_generic_record(p, tok.text);
@@ -5405,12 +5424,8 @@ static VValue operand(VParser *p) {
                     v_advance(&p->lex);
                     return parse_type_member(p, (uint16_t)module, member);
                 }
-                VType type = kind(p) == '{' ? record_name_type(p, (uint16_t)module, member) : VT_VOID;
-                if (record_type(type) && take(p, '{')) {
-                    VValue value = record_init(p, record_of(type), '}', member.line);
-                    value.type = type;
-                    return value;
-                }
+                VType type = kind(p) == '{' ? named_type(p, (uint16_t)module, member) : VT_VOID;
+                if (type) return named_initializer(p, type, member.line);
                 if (kind(p) == '[') {
                     int generic = find_generic_record((uint16_t)module, member.text);
                     if (generic >= 0) {
@@ -6568,13 +6583,19 @@ static bool reference_type_followed_by(const VParser *p, int end) {
     return after.token.kind == end || type_application_followed_by(after, end);
 }
 
-static VValue new_record_reference(VParser *p, int at) {
+static VValue new_array_reference(VParser *p, VType type, int at) {
+    if (g_cf.main_core_id < 0) cf_die(at, "V: array references require a V application or test entry point");
+    VValue value = sized_array_literal(p, type);
+    VValue storage = transfer_array(p, value, application_allocations(p, at), false, true);
+    storage.type = typed_pointer_tag(type, 1, at);
+    return storage;
+}
+
+static VValue new_literal_reference(VParser *p, int at) {
     VType type = parse_type(p);
-    if (!record_type(type)) cf_die(at, "V: a reference literal requires a struct");
-    VRecord *record = record_of(type);
-    expect(p, '{', "'{' after referenced struct type");
-    VValue value = record_init(p, record, '}', at);
-    value.type = type;
+    if (array_type(type)) return new_array_reference(p, type, at);
+    if (!record_type(type)) cf_die(at, "V: a reference literal requires a struct or array");
+    VValue value = named_initializer(p, type, at);
     VValue storage = retain_record_storage(p, value, at);
     storage.type = typed_pointer_tag(type, 1, at);
     return storage;
@@ -6636,6 +6657,7 @@ static VValue prefix(VParser *p) {
     if (tok.kind == '&' && peek(p) == '[') {
         VType pointer = parse_type(p);
         VType target = array_pointer_target(pointer);
+        if (kind(p) == '{') return postfix(p, new_array_reference(p, target, tok.line), start, false);
         expect(p, '(', "'(' after array pointer type");
         VValue value = expression(p, 1);
         expect(p, ')', "')' after array pointer operand");
@@ -6648,7 +6670,7 @@ static VValue prefix(VParser *p) {
         return postfix(p, value, start, false);
     }
     if (take(p, '&')) {
-        if (reference_type_followed_by(p, '{')) return postfix(p, new_record_reference(p, tok.line), start, false);
+        if (reference_type_followed_by(p, '{')) return postfix(p, new_literal_reference(p, tok.line), start, false);
         if (reference_type_followed_by(p, '(')) return postfix(p, cast_reference(p, 1, tok.line), start, false);
         return variable_address(p, tok.line);
     }
@@ -6791,7 +6813,7 @@ static VValue record_equality(VParser *p, VValue lhs, VValue rhs, int at) {
 }
 
 static VValue array_equality(VParser *p, VValue lhs, VValue rhs, int at) {
-    require_type(at, lhs.type, rhs);
+    if (underlying(lhs.type) != underlying(rhs.type)) require_type(at, lhs.type, rhs);
     enter(p);
     VType element = array_of(lhs.type).element;
     VValue length = array_length(p, lhs), other_length = array_length(p, rhs);
@@ -9511,10 +9533,8 @@ static VType parse_pointer_target(VParser *p, unsigned depth) {
                              : find_generic_record((uint16_t)module, target.text);
     if (generic >= 0)
         return typed_pointer_tag(record_tag(specialize_record(p, generic, target, false)), depth, target.line);
-    VType alias = module < 0 ? unqualified_alias(p, target) : accessible_alias(p, (uint16_t)module, target);
-    if (alias) return typed_pointer_tag(alias, depth, target.line);
-    VType record = record_name_type(p, module < 0 ? current_module(p) : (uint16_t)module, target);
-    if (record) return typed_pointer_tag(record, depth, target.line);
+    VType type = named_type(p, module < 0 ? current_module(p) : (uint16_t)module, target);
+    if (type) return typed_pointer_tag(type, depth, target.line);
     cf_die(target.line, "V: unsupported pointer target '%.*s'", CF_STR_FMT(target.text));
 }
 
@@ -10431,7 +10451,7 @@ static VMemberAttributes parse_member_attributes(VParser *p, bool *required) {
 static void register_array_field_default(VParser *p, VField *field, int at) {
     VLexer start = p->lex;
     bool dynamic_constructor = kind(p) == '[' && peek(p) == ']';
-    if (kind(p) == '[' && !dynamic_constructor && !fixed_array_initializer(start)) {
+    if (kind(p) == '[' && !dynamic_constructor && !fixed_array_type_followed_by(start, '{')) {
         save_field_default(field, start);
         if (!skip_group(&p->lex, '[', ']')) cf_die(at, "V: unterminated array default");
         take(p, '!');
@@ -10904,8 +10924,8 @@ static VType infer_constant_type(VParser *p, VConstant *value) {
             skip_constant_fallback(p);
         }
     } else if (kind(p) == '{') {
-        type = record_name_type(p, (uint16_t)module, name);
-        if (!type) cf_die(name.line, "V: unknown struct '%.*s'", CF_STR_FMT(name.text));
+        type = named_type(p, (uint16_t)module, name);
+        if (!type) cf_die(name.line, "V: unknown initializer type '%.*s'", CF_STR_FMT(name.text));
         skip_block(&p->lex);
     } else {
         const VConstant *target = accessible_constant(p, module, name);

@@ -1146,3 +1146,21 @@ The write updates that temporary and is silently lost. Assigning the whole
 entry creates the missing outer key. CFabric matches both behaviors for
 compatibility. The upstream `nested_map_shared_lookup_test.v` explicitly
 checks the first case.
+
+## Initializing a fixed array alias emits a struct field designator
+
+Reference V 0.5.3 (`54228a4` and `d630812`) on macOS ARM64 emits C that
+Clang rejects with `v -gc none -cc clang run main.v`.
+
+```v
+type Values = [2]int
+
+fn main() {
+	values := Values{init: 3}
+	println(values[0])
+}
+```
+
+The generated C applies the `init` field designator to an array. The
+explicit conversion `Values([2]int{init: 3})` prints `3` in reference V.
+CFabric prints `3` for both forms.

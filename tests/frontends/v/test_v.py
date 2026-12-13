@@ -22,10 +22,19 @@ UPSTREAM = {
         "Option(none)\nOption(none)\nOption(Bytes([1, 2, 3]))\nOption(Strs(['a', 'b', 'c']))\n"
     ),
     "aliases/alias_array_fixed_sumtype_test.v": "",
+    "aliases/alias_array_fixed_test.v": "",
+    "aliases/alias_array_no_cast_init_test.v": "Labels([[0, 0], [0, 0]])\n",
+    "aliases/alias_const_array_fixed_test.v": "",
     "aliases/alias_map_keys_test.v": "['foo1', 'foo2', 'foo3']\n",
+    "aliases/alias_set_elem_to_alias_of_fixed_array_test.v": "",
+    "aliases/fixed_array_alias_mut_method_test.v": "",
+    "aliases/numeric_alias_empty_init_test.v": "",
+    "aliases/reference_fixed_array_pointer_alias_test.v": "",
+    "aliases/return_fixed_array_of_struct_test.v": "",
     "amodule/another_internal_module_test.v": "",
     "amodule/internal_module_test.v": "",
     "array_fixed_none_init_test.v": "",
+    "assert_alias_array_test.v": "",
     "builtin_arrays/array_of_ptrs_test.v": "",
     "builtin_arrays/array_to_string_test.v": "",
     "builtin_arrays/fixed_array_with_map_test.v": "",
@@ -36,6 +45,7 @@ UPSTREAM = {
     "builtin_maps/map_selector_assign_test.v": "1\n",
     "builtin_maps/map_value_field_postfix_test.v": "",
     "builtin_strings_and_interpolation/string_interpolation_multi_return_test.v": "",
+    "casts/cast_to_array_test.v": "",
     "conditions/matches/match_expr_in_infix_expr_test.v": "false\ntrue\n",
     "conditions/matches/match_expr_skip_in_infix_expr_test.v": "false\nfalse\ntrue\ntrue\n",
     "conditions/matches/match_expr_with_if_or_match_expr_test.v": "1\n1\n",
@@ -45,6 +55,7 @@ UPSTREAM = {
     "consts/module_local_constants/global_registry/registry_test.v": "",
     "consts_with_complex_init/consts_should_not_conflict_test.v": "",
     "fns/closure_fn_arg_in_map_test.v": "",
+    "fns/return_multi_aliased_fixed_array_test.v": "",
     "generics/generic_call_field_shift_test.v": "",
     "generics/simplemodule/importing_test.v": "",
     "imported_symbols_test.v": "",
@@ -55,6 +66,7 @@ UPSTREAM = {
     "nested_map_test.v": "{'x': 3}\n",
     "option_result_void_native_test.v": "",
     "options/option_if_guard_after_none_check_global_test.v": "",
+    "options/option_fixed_array_alias_assign_test.v": "",
     "project_with_tests_for_main/my_test.v": "",
     "return_option_test.v": "0, 1\n",
     "skip_sort_arg_check_test.v": "",
@@ -2198,6 +2210,52 @@ def test_native_batches():
         assert run(exe).stdout == "7\n"
 
 
+def test_named_initializers():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "shapes").mkdir()
+        (root / "shapes" / "shapes.v").write_text("""
+module shapes
+
+pub type Words = [2]int
+pub type Rows = [][]int
+pub type Voltage = f64
+pub type Counts = map[string]int
+""")
+        source, exe = root / "main.v", root / "named-initializers"
+        source.write_text("""
+import shapes
+
+const preset = shapes.Words{init: index + 2}
+
+fn reference() &shapes.Words {
+    return &shapes.Words{init: index + 3}
+}
+
+fn main() {
+    assert typeof(shapes.Words{}).name == 'shapes.Words'
+    assert preset == [2, 3]!
+    matrix := shapes.Rows{len: 2, init: []int{len: index + 1}}
+    assert matrix == [[0], [0, 0]]
+    assert shapes.Voltage{} == shapes.Voltage(0.0)
+    mut counts := shapes.Counts{}
+    counts['ready'] = 1
+    assert counts['ready'] == 1
+
+    fixed := reference()
+    dynamic := &[]int{len: 2, init: index}
+    assert fixed.len == 2 && dynamic.len == 2
+    assert unsafe { fixed[1] } == 4
+    assert unsafe { dynamic[1] } == 1
+    assert [2]int(preset) == [2, 3]!
+}
+""")
+        for env in (None, {**os.environ, "CF_NO_OPT": "1"}):
+            run(CFABRIC, source, env=env)
+        run(CFABRIC, "-o", exe, source)
+        run(exe)
+
+
 def test_constant_initialization():
     source = """
 const saved = capture()
@@ -3458,6 +3516,7 @@ def main():
     test_array_type_growth()
     test_large_record_fields()
     test_native_batches()
+    test_named_initializers()
     test_constant_initialization()
     test_program_arguments()
     test_instrumentation_attributes()

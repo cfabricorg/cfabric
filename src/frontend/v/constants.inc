@@ -305,7 +305,7 @@ static uint32_t finish_static_items(size_t base, bool save, int at) {
     return (uint32_t)first;
 }
 
-static bool fixed_array_initializer(VLexer lex) {
+static bool fixed_array_type_followed_by(VLexer lex, int delimiter) {
     do {
         unsigned brackets = 0;
         int at;
@@ -326,7 +326,7 @@ static bool fixed_array_initializer(VLexer lex) {
         if (lex.token.kind != V_NAME) return false;
         v_advance(&lex);
     }
-    return lex.token.kind == '{' || type_application_followed_by(lex, '{');
+    return lex.token.kind == delimiter || type_application_followed_by(lex, delimiter);
 }
 
 static VStaticValue parse_fixed_array_constant(VParser *p, CfStr name, int at) {
@@ -364,7 +364,7 @@ static VStaticValue parse_static_array(VParser *p, CfStr name) {
         expect(p, '}', "'}' for an empty constant array");
         return (VStaticValue){.type = type};
     }
-    if (fixed_array_initializer(p->lex)) return parse_fixed_array_constant(p, name, at);
+    if (fixed_array_type_followed_by(p->lex, '{')) return parse_fixed_array_constant(p, name, at);
     expect(p, '[', "'[' in constant array");
     size_t base = static_array_items.count;
     bool save = p->declaring_records || p->saving_static;

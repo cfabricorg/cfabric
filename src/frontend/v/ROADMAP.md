@@ -205,6 +205,10 @@ Constant fixed arrays support `[N]T{}` and `[N]T{init: value}` when `value`
 is a compile-time constant.
 Runtime array constructors evaluate `init` once for each element. The `index`
 binding is the zero-based position in the array being initialized.
+Fixed and dynamic array aliases support brace constructors and preserve
+their alias type. Array equality accepts an alias and its underlying type.
+References made with array constructors retain their storage until
+application exit.
 Zero-initialized fixed global arrays provide stable storage for word-sized
 values. Their element addresses can be passed through the C ABI.
 Dynamic global arrays can start empty and accept appends with `<<` in

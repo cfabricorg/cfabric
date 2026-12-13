@@ -496,8 +496,8 @@ static VNumericOperand inference_expression(VParser *p, VLexer *argument, int mi
 static VType inference_call_result(VParser *p, uint16_t module, VToken name, VType receiver,
                                    VLexer arguments, unsigned depth);
 
-static VType inference_record_literal(VParser *p, uint16_t module, VToken name, VLexer *argument) {
-    VType type = record_name_type(p, module, name);
+static VType inference_named_literal(VParser *p, uint16_t module, VToken name, VLexer *argument) {
+    VType type = named_type(p, module, name);
     if (!type || !skip_group(argument, '{', '}')) return VT_VOID;
     return path_value_type(p, type, argument, true);
 }
@@ -513,7 +513,7 @@ static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, 
     }
     if (type) type = path_value_type(p, type, argument, true);
     if (!type && argument->token.kind == '{')
-        return inference_record_literal(p, current_module(p), name, argument);
+        return inference_named_literal(p, current_module(p), name, argument);
     if (argument->token.kind == '.') {
         v_advance(argument);
         VToken member = argument->token;
@@ -527,7 +527,7 @@ static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, 
             module = v_find_import(scope, name.text, false);
         }
         if (!receiver && module >= 0 && argument->token.kind == '{')
-            return inference_record_literal(p, (uint16_t)module, member, argument);
+            return inference_named_literal(p, (uint16_t)module, member, argument);
         if (argument->token.kind != '(') {
             const VConstant *value = receiver ? NULL : accessible_constant(p, module, member);
             return value ? path_value_type(p, value->type, argument, true) : VT_VOID;
