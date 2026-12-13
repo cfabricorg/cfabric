@@ -17,8 +17,9 @@ PnR (`src/ir/pnr.c`) colours integer Flip-Flops and wires into `s1` and
 (`CF_NO_REGALLOC=1` restores spill-all). `s0` is the frame pointer, slots are
 8-byte spaced (a double needs a full home; an integer word leaves the upper
 half unused), and the callee-saved registers are saved above the slots.
-Local memory - 64-bit integer objects, VLAs and `va_list` storage - sits below
-the slots.
+Floating-point Flip-Flops are coloured into `fs0`/`fs1` and `fs2`-`fs11`
+(a double is one FPR on RV32); FP wires still spill. Local memory - 64-bit
+integer objects, VLAs and `va_list` storage - sits below the slots.
 
 The C frontend lowers 64-bit integers on 32-bit targets into machine-word IR
 (`ty_is_wide_int` in `src/ir/cfabric_ir.h`): a `long long` value is the

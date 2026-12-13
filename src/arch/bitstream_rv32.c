@@ -81,6 +81,9 @@ static uint32_t  s_frame_bytes;
 static uint32_t  s_save_bytes;   /* callee-saved registers stashed above the slots */
 static int       s_saved_count;
 static uint8_t   s_saved_regs[11];
+static uint32_t  s_gpr_span;
+static int       s_fp_saved;
+static uint8_t   s_fp_saved_regs[12];
 
 /* ---- base encoders ------------------------------------------------------- */
 
@@ -259,6 +262,8 @@ static void fp_fsw(uint32_t fs, uint32_t r1, int32_t off) { emit32(enc_s(off, fs
 static void fp_fld(uint32_t fd, uint32_t r1, int32_t off) { emit32(enc_i(off, r1, 3, fd, 0x07)); }
 static void fp_fsd(uint32_t fs, uint32_t r1, int32_t off) { emit32(enc_s(off, fs, r1, 3, 0x27)); }
 static void fp_fmv_wx(uint32_t fd, uint32_t rs)  { emit32(enc_fp(0x78, 0, rs, 0, fd)); }
+static void fp_fmv_s(uint32_t fd, uint32_t fs)   { emit32(enc_fp(0x20, fs, fs, 0, fd)); }
+static void fp_fmv_d(uint32_t fd, uint32_t fs)   { emit32(enc_fp(0x21, fs, fs, 0, fd)); }
 static void fp_arith(uint32_t f7, uint32_t fd, uint32_t f1, uint32_t f2) {
     emit32(enc_fp(f7, f2, f1, 0, fd));
 }
@@ -377,6 +382,18 @@ static void fp_store(uint16_t slot, uint32_t fs, bool f32) {
     if (f32) fp_fsw(fs, base, d);
     else     fp_fsd(fs, base, d);
 }
+static void fp_load_local(uint32_t fd, const FlopSlot *f, bool f32) {
+    if (REG_IS_FP(f->phys)) {
+        uint32_t r = REG_FP_NUM(f->phys);
+        if (r != fd) { if (f32) fp_fmv_s(fd, r); else fp_fmv_d(fd, r); }
+    } else fp_load(fd, f->spill_idx, f32);
+}
+static void fp_store_local(const FlopSlot *f, uint32_t fs, bool f32) {
+    if (REG_IS_FP(f->phys)) {
+        uint32_t r = REG_FP_NUM(f->phys);
+        if (r != fs) { if (f32) fp_fmv_s(r, fs); else fp_fmv_d(r, fs); }
+    } else fp_store(f->spill_idx, fs, f32);
+}
 
 /* ---- fixups -------------------------------------------------------------- */
 
@@ -451,6 +468,8 @@ static void emit_epilogue(void) {
     rv_addi(RV_SP, RV_S0, 8);
     for (int k = 0; k < s_saved_count; k++)
         rv_lw(s_saved_regs[k], RV_SP, -16 - 4 * (k + 1));
+    for (int k = 0; k < s_fp_saved; k++)
+        fp_fld(s_fp_saved_regs[k], RV_SP, -16 - (int32_t)s_gpr_span - 8 * (k + 1));
     rv_lw(RV_RA, RV_SP, -4);
     rv_lw(RV_S0, RV_SP, -8);
     rv_ret();
@@ -636,7 +655,11 @@ static void emit_core(IPCore *core) {
             if (core->used_callee_mask & (1u << r)) s_saved_regs[s_saved_count++] = (uint8_t)r;
         }
     }
-    s_save_bytes = ((uint32_t)s_saved_count * 4u + 7u) & ~7u;
+    s_gpr_span = ((uint32_t)s_saved_count * 4u + 7u) & ~7u;
+    s_fp_saved = 0;
+    for (uint32_t r = 0; r < 32; r++)
+        if (core->used_callee_fp_mask & (1u << r)) s_fp_saved_regs[s_fp_saved++] = (uint8_t)r;
+    s_save_bytes = s_gpr_span + (uint32_t)s_fp_saved * 8u;
     s_frame_bytes = ((max_slots * 8u + local_mem + s_save_bytes + 8u) + 15u) & ~15u;
 
     /* Prologue: ra/s0 save, s0 = old sp - 8, then the save area and the frame. */
@@ -645,6 +668,8 @@ static void emit_core(IPCore *core) {
     rv_sw(RV_S0, RV_SP, (int32_t)(8u + s_save_bytes));
     for (int k = 0; k < s_saved_count; k++)
         rv_sw(s_saved_regs[k], RV_SP, (int32_t)(s_save_bytes - 4u * (uint32_t)(k + 1)));
+    for (int k = 0; k < s_fp_saved; k++)
+        fp_fsd(s_fp_saved_regs[k], RV_SP, (int32_t)(s_save_bytes - s_gpr_span - 8u * (uint32_t)(k + 1)));
     if (dens()) emit16(rvc_addi4spn(RV_S0, (uint32_t)(8 + s_save_bytes)));
     else        rv_addi(RV_S0, RV_SP, (int32_t)(8u + s_save_bytes));
     if (s_frame_bytes > 0u) add_imm32(RV_SP, RV_SP, -(int32_t)s_frame_bytes, RV_T0);
@@ -658,14 +683,14 @@ static void emit_core(IPCore *core) {
             if (ty_is_float(pty)) {
                 bool f32 = ty_is_f32(pty);
                 if (fp_reg < 8u) {
-                    fp_store(core->slots[p].spill_idx, fp_reg + RV_FA0, f32);
+                    fp_store_local(&core->slots[p], fp_reg + RV_FA0, f32);
                     fp_reg++;
                 } else {
                     /* Stack-passed FP parameter (beyond fa0-fa7). */
                     if (!f32 && (stack_off & 7u)) stack_off = (stack_off + 7u) & ~7u;
                     if (f32) fp_flw(RV_FT0, RV_S0, (int32_t)(8u + stack_off));
                     else     fp_fld(RV_FT0, RV_S0, (int32_t)(8u + stack_off));
-                    fp_store(core->slots[p].spill_idx, RV_FT0, f32);
+                    fp_store_local(&core->slots[p], RV_FT0, f32);
                     stack_off += f32 ? 4u : 8u;
                 }
                 continue;
@@ -729,7 +754,7 @@ static void emit_core(IPCore *core) {
             break;
         case OP_FFLOP_RD:
             if (n->flags & FLAG_FLOAT) {
-                fp_load(RV_FT0, core->slots[n->imm].spill_idx, node_f32(n));
+                fp_load_local(RV_FT0, &core->slots[n->imm], node_f32(n));
                 fp_store(dst, RV_FT0, node_f32(n));
             } else {
                 load_local(RV_A0, &core->slots[n->imm]);
@@ -739,7 +764,7 @@ static void emit_core(IPCore *core) {
         case OP_FFLOP_WR:
             if (n->flags & FLAG_FLOAT) {
                 fp_load(RV_FT0, expr_slot(core, n->in0), node_f32(n));
-                fp_store(core->slots[n->imm].spill_idx, RV_FT0, node_f32(n));
+                fp_store_local(&core->slots[n->imm], RV_FT0, node_f32(n));
             } else {
                 load_wire(core, RV_A0, n->in0);
                 store_local(&core->slots[n->imm], RV_A0);

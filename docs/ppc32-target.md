@@ -15,8 +15,11 @@ PnR (`src/ir/pnr.c`) colours integer Flip-Flops and wires into the
 callee-saved `r14`-`r30` by live interval, spilling to frame slots when
 intervals overlap (`CF_NO_REGALLOC=1` restores spill-all). `r31` is the frame
 pointer and slots hang below the linkage/register-save area at 8-byte
-spacing; the used callee-saved registers are saved above them. Local memory
-(64-bit objects, VLAs) sits below the slots. `r1` is the stack pointer with
+spacing; the used callee-saved registers are saved above them. Floating-point
+Flip-Flops are coloured into the callee-saved `f14`-`f31` (single FPRs, so a
+double needs no pair); FP wires still spill because the emitter uses their
+frame slot as multi-word scratch. Local memory (64-bit objects, VLAs) sits
+below the slots. `r1` is the stack pointer with
 the standard back chain at `0(r1)`.
 
 64-bit integers use the frontend's limb lowering (`ty_is_wide_int`): a value
@@ -91,7 +94,7 @@ startup stub and runs the image under QEMU.
 - AltiVec / SPE SIMD, inline asm, TLS.
 - In-process execution: there is no PPC32 JIT path; the target is
   bare-metal/cross only.
-- Register allocation for floating-point values (they still spill).
+- Register allocation for floating-point wires (FP Flip-Flops are coloured).
 
 See [`target-roadmap.md`](target-roadmap.md) for the wider QEMU-architecture
 plan.

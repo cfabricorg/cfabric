@@ -100,7 +100,8 @@ Remaining:
       limit).
 - [ ] MDMX / MSA SIMD, inline asm, TLS.
 - [ ] Run the backend across the wider `tests/programs/` suite.
-- [ ] Register allocation for floating-point values.
+- [ ] Register allocation for floating-point values (FP wires; Flip-Flops
+      are coloured).
 
 ## OpenRISC backlog
 

@@ -22,6 +22,11 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Floating-point register allocation (PPC32, RV32)**: PnR colours FP
+  Flip-Flops into the callee-saved FPR file (`f14`-`f31` on PPC32,
+  `fs0`/`fs1`/`fs2`-`fs11` on RV32) and the emitters save/restore those
+  registers. FP wires still spill; the pair-based targets (OpenRISC, MIPS32,
+  ARM32) keep spilling FP for now.
 - **RV32 register allocation**: PnR colours RV32 integer Flip-Flops and wires
   into `s1` and `s2`-`s11` and the emitter saves/restores them above the slots
   (the `s0` frame pointer and incoming-argument layout are unchanged).
