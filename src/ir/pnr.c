@@ -28,6 +28,7 @@ static CF_SCRATCH(uint32_t, s_first_use, MAX_NODES);
 static CF_SCRATCH(uint32_t, s_first_flop_write, MAX_NODES);
 static CF_SCRATCH(uint8_t, s_arm_other_use, MAX_NODES);
 static CF_SCRATCH(uint32_t, s_last_hot_branch, MAX_LABELS);
+static CF_SCRATCH(uint8_t, s_fp_raw, MAX_NODES);
 
 static CF_SCRATCH(uint32_t, s_call_pref, MAX_NODES);
 static CF_SCRATCH(uint8_t, s_in_call_loop, MAX_NODES);
@@ -481,6 +482,7 @@ static void pnr_one_core(IPCore *core, int target_arch) {
 
     for (uint32_t i = start; i < end; i++) {
         g_cf_remat[i] = 0;
+        s_fp_raw[i] = 0;
         s_last_use[i]     = i;
         s_first_use[i]    = i;
         s_first_flop_write[i] = 0;
@@ -523,6 +525,42 @@ static void pnr_one_core(IPCore *core, int target_arch) {
             }
         }
         s_call_pref[i] = call_cnt;
+    }
+
+    /* FP values whose frame slot the emitter uses as multi-word scratch (and
+     * their operands) must stay in memory.  Only PPC32/RV32 allocate FP wires
+     * today, and a double is a single FPR on both. */
+    if (target_arch == ARCH_PPC32 || target_arch == ARCH_RV32) {
+        for (uint32_t i = start; i < end; i++) {
+            const Node *n = &g_cf.nodes[i];
+            if (n->flags & FLAG_DEAD) continue;
+            bool raw = false;
+            if (target_arch == ARCH_PPC32) {
+                switch (n->op) {
+                case OP_CONST: case OP_FFLOOR: case OP_ITOF: case OP_UTOF:
+                case OP_FTOI: case OP_FTOU: raw = true; break;
+                case OP_MEM_ST:
+                    if (MEM_AUX_KIND(n->aux) == MEM_F32 || MEM_AUX_KIND(n->aux) == MEM_F64)
+                        raw = true;
+                    break;
+                default: break;
+                }
+            } else {
+                switch (n->op) {
+                case OP_CONST: case OP_FFLOOR: raw = true; break;
+                case OP_MEM_ST:
+                    if (MEM_AUX_KIND(n->aux) == MEM_F32 || MEM_AUX_KIND(n->aux) == MEM_F64)
+                        raw = true;
+                    break;
+                default: break;
+                }
+            }
+            if (!raw) continue;
+            s_fp_raw[i] = 1;
+            if (n->in0 != WIRE_NONE) s_fp_raw[n->in0] = 1;
+            if (n->in1 != WIRE_NONE) s_fp_raw[n->in1] = 1;
+            if (n->in2 != WIRE_NONE) s_fp_raw[n->in2] = 1;
+        }
     }
 
     /* Mark hot loops and keep live-in wires available on each iteration. */
@@ -1464,9 +1502,8 @@ static void pnr_one_core(IPCore *core, int target_arch) {
         if (target_arch == ARCH_PPC32 && (n->op == OP_FTOI || n->op == OP_FTOU))
             goto ppc_spill_only;
 
-        /* These emitters use an FP value's frame slot as multi-word scratch,
-         * so FP wires stay in memory; only FP Flip-Flops are coloured. */
-        bool ppc_fp_wire = (target_arch == ARCH_PPC32 || target_arch == ARCH_RV32) && is_fp;
+        /* Marked FP values (and raw-access nodes) stay in memory. */
+        bool ppc_fp_wire = is_fp && s_fp_raw[i];
 
         /* 4a. Zero-cost Flip-Flop Pinning (with swap-safety check) */
         if (!ppc_fp_wire && n->op == OP_FFLOP_RD) {
@@ -1926,8 +1963,9 @@ ppc_spill_only:;
          * emitter intersects it with the registers it actually pushes. */
         for (uint32_t i = start; i < end; i++) {
             const Node *n = &g_cf.nodes[i];
-            if ((n->flags & FLAG_DEAD) || n->reg >= 32u) continue;
-            core->used_callee_mask |= (1u << n->reg);
+            if (n->flags & FLAG_DEAD) continue;
+            if (REG_IS_FP(n->reg)) core->used_callee_fp_mask |= (1u << REG_FP_NUM(n->reg));
+            else if (n->reg < 32u) core->used_callee_mask |= (1u << n->reg);
         }
         for (uint16_t s = 0; s < core->num_locals; s++) {
             uint8_t r = core->slots[s].phys;
