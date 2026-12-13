@@ -343,6 +343,9 @@ static uint32_t object_alignment(CType type, uint8_t requested) {
 
 static uint32_t reserve_local_storage(CType type, uint8_t requested) {
     uint32_t align = object_alignment(type, requested);
+    /* Block copies and zero-fills move whole words (and 64-bit objects move
+     * doublewords), so even a char array must start at a word boundary. */
+    if (align < 4) align = 4;
     uint32_t off = (s_cur_core->local_mem_bytes + align - 1) & ~(align - 1);
     s_cur_core->local_mem_bytes = off + cf_type_size(type);
     return off;

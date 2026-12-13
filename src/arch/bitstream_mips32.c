@@ -646,11 +646,22 @@ static void emit_core(IPCore *core) {
     s_frame_bytes = ((s_slot_base + max_slots * 8u + local_mem) + 7u) & ~7u;
 
     /* Prologue: allocate the frame, save $ra/$fp and the callee-saved
-     * registers above it, $fp = caller $sp. */
-    m_addiu(SP, SP, -(int32_t)s_frame_bytes);
-    m_sw(RA, SP, (int32_t)s_frame_bytes - 4);
-    m_sw(FP, SP, (int32_t)s_frame_bytes - 8);
-    m_addiu(FP, SP, (int32_t)s_frame_bytes);
+     * registers above it, $fp = caller $sp.  A frame larger than the 16-bit
+     * signed immediate is materialised in t0/t1 (neither carries an
+     * argument). */
+    if (s_frame_bytes <= 32767u) {
+        m_addiu(SP, SP, -(int32_t)s_frame_bytes);
+        m_sw(RA, SP, (int32_t)s_frame_bytes - 4);
+        m_sw(FP, SP, (int32_t)s_frame_bytes - 8);
+        m_addiu(FP, SP, (int32_t)s_frame_bytes);
+    } else {
+        li32(T0, s_frame_bytes);
+        m_subu(SP, SP, T0);
+        m_addu(T1, SP, T0);              /* caller $sp */
+        m_sw(RA, T1, -4);
+        m_sw(FP, T1, -8);
+        move_reg(FP, T1);
+    }
     for (int k = 0; k < s_saved_count; k++)
         m_sw(s_saved_regs[k], FP, -12 - 4 * k);
 

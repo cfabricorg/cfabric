@@ -647,12 +647,22 @@ static void emit_core(IPCore *core) {
 
     s_frame_bytes = ((s_slot_base + max_slots * 8u + local_mem) + 15u) & ~15u;
 
-    /* Prologue: save LR/r31 below the caller's sp, r31 = caller sp, allocate. */
+    /* Prologue: save LR/r31 below the caller's sp, r31 = caller sp, allocate.
+     * stwu's displacement is 16-bit signed, so a larger frame is subtracted
+     * with r12 as scratch (r12 carries no argument). */
     ppc_mflr(R0);
-    ppc_stw(R0, R1, -4);
-    ppc_stw(R31, R1, -8);
-    ppc_mr(R31, R1);
-    ppc_stwu(R1, R1, -(int32_t)s_frame_bytes);
+    if (s_frame_bytes <= 32767u) {
+        ppc_stw(R0, R1, -4);
+        ppc_stw(R31, R1, -8);
+        ppc_mr(R31, R1);
+        ppc_stwu(R1, R1, -(int32_t)s_frame_bytes);
+    } else {
+        ppc_stw(R0, R1, -4);
+        ppc_stw(R31, R1, -8);
+        ppc_mr(R31, R1);
+        li32(R12, s_frame_bytes);
+        ppc_sub(R1, R1, R12);            /* r1 - r12 */
+    }
     for (int k = 0; k < s_saved_count; k++)
         ppc_stw(s_saved_regs[k], R31, -12 - 4 * k);
     for (int k = 0; k < s_fp_saved; k++)

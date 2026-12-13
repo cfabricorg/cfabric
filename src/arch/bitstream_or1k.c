@@ -643,10 +643,21 @@ static void emit_core(IPCore *core) {
 
     /* Prologue: allocate the frame, save $lr/$fp and the callee-saved
      * registers above it, $fp = caller $sp. */
-    m_addi(SP, SP, -(int32_t)s_frame_bytes);
-    sw_off(SP, LR, (int32_t)s_frame_bytes - 4);
-    sw_off(SP, FP, (int32_t)s_frame_bytes - 8);
-    m_addi(FP, SP, (int32_t)s_frame_bytes);
+    if (s_frame_bytes <= 32767u) {
+        m_addi(SP, SP, -(int32_t)s_frame_bytes);
+        sw_off(SP, LR, (int32_t)s_frame_bytes - 4);
+        sw_off(SP, FP, (int32_t)s_frame_bytes - 8);
+        m_addi(FP, SP, (int32_t)s_frame_bytes);
+    } else {
+        /* 16-bit displacement limit: r12/r13 are scratch and carry no
+         * argument at entry. */
+        li32(S8, s_frame_bytes);
+        m_sub(SP, SP, S8);
+        m_add(S9, SP, S8);              /* caller $sp */
+        sw_off(S9, LR, -4);
+        sw_off(S9, FP, -8);
+        move_reg(FP, S9);
+    }
     for (int k = 0; k < s_saved_count; k++)
         m_sw(FP, s_saved_regs[k], -12 - 4 * k);
 
