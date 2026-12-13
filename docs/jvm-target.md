@@ -1,15 +1,15 @@
 # JVM target (`--jvm`) — typed stack IR + classfile emitter
 
-Status: **milestone 5 in progress** — scalar integer/FP subset, typed-array +
-shadow-heap memory model, expression fusion and block-local temp reuse,
-classfile v52 with a verifier-derived `StackMapTable`, >64 KiB methods via
-split parts, a libc shim (output, formatted output into a buffer, strings,
-memory, math, `strto*`), heap stack frames for address-taken locals and
+Status: **milestone 5 complete** — scalar integer/FP and vectorised C (compiled
+as scalar loops), typed-array + shadow-heap memory model, expression fusion and
+block-local temp reuse, classfile v52 with a verifier-derived `StackMapTable`,
+>64 KiB methods split into parts (frames included), a libc shim (output,
+formatted output into a buffer and into a runtime format, strings, memory,
+math, `strto*`, `qsort`), heap stack frames for address-taken locals and
 `alloca`, self tail-call loops, function pointers, atomics, variadic
-definitions, computed goto, `alloca`, `qsort` and a runtime formatter for
-`vsnprintf`, plus split methods that carry a heap frame. **49/49**
-differential programs run under `java` with `clang`-identical stdout, measured
-against OpenJDK 27, `javac` and `clang`.
+definitions and computed goto. **49/49** differential programs run under
+`java` with `clang`-identical stdout, measured against OpenJDK 27, `javac` and
+`clang`.
 
 This document is both the plan and the working todo. Numbers are only reported
 when they come from a run; the measurement protocol is in
@@ -112,7 +112,7 @@ Invariants the verifier enforces:
 | Code shape | fuse single-use same-block expressions | Removes the `store`/`load` pair per expression; see the M2 delta below. |
 | Memory | typed Java arrays where provable, shadow heap otherwise | `?aload`/`?astore` is one opcode in the interpreter and vectorizable under C2; see the M3 delta below. |
 | Method size | split at labels into state-array parts; the public `f_<core>` becomes a `tableswitch` dispatcher | A 64 KiB JVM method cannot be emitted at all. Parts cross only at control transfers, so the cost is paid per boundary (measured below), not per instruction. |
-| SIMD | frontend vectorizer disabled for this target | Scalar lowering only; `V*` ops are a later phase. |
+| SIMD | every frontend vectorizer entry point disabled for this target | Scalar lowering only; vectorised C runs as its scalar loop. Native `V*` lowering is in the backlog. |
 
 ## Milestones
 
@@ -146,13 +146,14 @@ Invariants the verifier enforces:
    their locals through `long[]`/`double[]` state arrays. The M3 branch shape
    for materialised comparisons is kept; the branchless alternative is
    measured and available as `CF_JVM_FLAT_BOOL=1`.
-5. **M5 — the rest of C.** (in progress)
+5. **M5 — the rest of C.** ✅
    `STACK_ADDR`/frames (per-thread heap stack), varargs, indirect calls,
-   atomics, SIMD (`V*` ops → scalar loops first), libc shim, tail-call
-   rewriting.
-   *Landed so far*: the libc shim (`printf` with a constant format, `puts`,
-   `putchar`, `exit`/`abort`), which lets the differential corpus run under the
-   JVM instead of being rejected at `EXTERN_CALL`.
+   atomics, SIMD-shaped C (compiled as scalar loops), the full libc shim,
+   tail-call rewriting, computed goto, `alloca`, `qsort` and split methods
+   that carry a frame.
+   *Exit met*: every program in the differential corpus matches `clang -O2`
+   (49/49), including a self-hosting compiler whose initializer core splits
+   into 200+ parts.
 6. **M6 — measurement.** ✅ (first version)
    Harness across native JIT / clang / javac / JVM with `-Xint`, C1-only and
    C2-only modes.
@@ -225,7 +226,7 @@ Invariants the verifier enforces:
 - [x] `--jvm` rejects `--link`, `-c`, `--exe`, `--bare-metal` and `--verilog`
       with a clear diagnostic.
 
-### M5 — the rest of C (in progress)
+### M5 — the rest of C (landed)
 
 Plan, in measured increments:
 
@@ -335,9 +336,9 @@ Plan, in measured increments:
       every part start except the last one, so a single-block method could
       claim "1 part" and still exceed 64 KiB. The generated >64 KiB test now
       has a framed variant. Unlocks 38 — the differential corpus is complete.
-- [ ] **Remaining:** native `V*` lowering (the corpus is already 49/49 with
-      scalar compilation), and the computed-goto core, which still cannot
-      split because its label set does not travel through the state arrays.
+- [ ] **Beyond the corpus:** see [Pending work](#pending-work). The two
+      JVM-specific items are native `V*` lowering and splitting a computed-goto
+      core; both are improvements, not conformance gaps.
 
 ### M5 delta (libc, frames, tail calls)
 
@@ -358,8 +359,8 @@ whose stdout and exit code are diffed against `clang -O2`.
 | after `qsort` and `vsnprintf` | 47/49 |
 | after scalar SIMD and framed split methods | **49/49** |
 
-**The corpus found seven real backend bugs**, all now fixed and covered by the
-suite:
+**The first M5 increments found seven real backend bugs**, all now fixed and
+covered by the suite:
 
 - `MUX_TST1`'s arms were swapped: `(n & 1) ? a : b` computed the opposite
   branch. This made `collatz`'s inner step `3n+1`/`n>>1` inverted and hung the
@@ -391,6 +392,13 @@ Java and C differ: `PrintStream.printf` uses the *default locale* (a comma
 decimal separator on this machine) — fixed with `Locale.ROOT`; and
 `Formatter` rounds half-up while C rounds half-even on the exact binary value —
 `%f` now goes through `BigDecimal.setScale(prec, HALF_EVEN).toPlainString()`.
+
+Later increments found more, each pinned by a test: an argument temp retired
+at the `ARG` node instead of the call that reads it (function pointers), the
+atomic store operand order, `alloca`'s result missing a temp (it overwrote
+another value's slot), SROA promoting one element of an escaping struct array
+(see [Pending work](#pending-work) for the conservative follow-up), and the
+splitter never recording the last mid-block segment start.
 
 **What the shim is not.** It is not a general runtime library: only the
 functions listed above exist, and each format conversion must be one the shim
@@ -780,7 +788,37 @@ make bench-jvm                      # the table above
 python3 bench/jvm/run.py --quick --modes all
 ```
 
-## Known limitations (after M4)
+## Pending work
+
+The differential corpus is complete (49/49), so everything below is an
+improvement beyond it rather than a conformance gap. Sizes are rough: S is a
+localised change, M needs a design decision, L is a project of its own.
+
+| Area | Task | Why it matters | Size |
+| :--- | :--- | :--- | :--- |
+| Codegen | Lower the `V*` ops natively | Vectorised C currently runs as its scalar loop. Emitting 128-bit values (two `long`s or an arena-backed temp) for `VLOAD`/`VADD`/`VMAX`/`VMIN`/`VSPLAT`/`VSTORE` would speed up the SIMD templates without changing results. | L |
+| Splitting | Carry a computed-goto label set through the splitter | A >64 KiB computed-goto core is still emitted monolithic (and rejected if too big). The part dispatcher would have to return a label id alongside the part index. | M |
+| Formatter | Match C for `%g`, integer precision and `-0.0` | Java's `Formatter` keeps trailing zeros (`%g`) and rejects a precision on integers (`%.3d` is stripped); the exact `%f` path loses a negative zero's sign. A small post-processing layer on the `vsnprintf` helper and the `%f` helper would close all three. | M |
+| libc | `printf` with a runtime format | `printf` still requires a literal format. With the `vsnprintf` formatter in place, formatting into a scratch buffer and then writing it is mostly wiring; it would also let `fprintf`-style calls share one path. | S |
+| libc | `strtof`, `strtol` saturation, `strtod` `inf`/`nan`/hex | The current parsers cover ordinary input; these are small extensions for the type limits and the non-decimal spellings. | S |
+| Performance | `qsort` beyond insertion sort | O(n²) is fine for the corpus's arrays; a heapsort/quicksort over the same comparator dispatch keeps large sorts practical. | S |
+| Performance | Per-object SROA taint | SROA is disabled for a whole core when any stack base escapes (the correctness fix above). Knowing the frame's object boundaries would recover promotion for the non-escaping objects. | M |
+| Performance | Region-aware split parts | Every basic block is a part, so a hot loop that crosses a boundary pays a state-array round trip (measured 3–5×). Grouping blocks needs the boundary-state bug from M4 solved first. | M |
+| Memory | `malloc` with real reuse | The bump allocator never reuses memory and is fixed at 8 MiB. A simple free-list or a Java-side allocator would lift both limits. | M |
+| Threads | `VarHandle` atomics | Only relevant if a host ever calls the class from several threads; today the target has no threading model, so plain operations are exactly atomic. | L |
+| Types | 128-bit `long double` | `long double` is f64; `va_arg` and aggregates wider than 8 bytes are diagnosed. | L |
+
+Deliberately out of scope unless a host demands it: a threaded runtime (the
+generated class cannot start threads), IEEE-754 binary128, and libc surface
+beyond what C programs commonly compile against.
+
+Suggested order if they are picked up: the formatter differences first (the
+only correctness-adjacent items), then runtime `printf` (small, and it reuses
+the `vsnprintf` formatter), then the `qsort`/`strto*` extensions, then
+computed-goto splitting and per-object SROA. Native `V*` lowering is last: it
+is the largest piece and buys speed, never conformance.
+
+## Known limitations (after M5)
 
 - Temp reuse is block-local: a value live across blocks keeps its slot for the
   whole method. Functions with tens of thousands of live cross-block values
@@ -866,10 +904,10 @@ python3 bench/jvm/run.py --quick --modes all
   there is no concurrently observable reordering. They are not a substitute
   for `VarHandle` if the class is ever called from foreign threads.
 - Variadic definitions are complete except for `va_arg` of a type wider than
-  8 bytes (128-bit long double, by-value structs) and for `vsnprintf`, which
-  would need a formatter that writes into a caller buffer. A variadic call
-  allocates one area from the same bump arena as stack frames; the caller
-  releases it on return, so only calls in progress hold memory.
+  8 bytes (128-bit long double, by-value structs). `vsnprintf`/`vsprintf`
+  accept a runtime format. A variadic call allocates one area from the same
+  bump arena as stack frames; the caller releases it on return, so only calls
+  in progress hold memory.
 - Vectorised C is compiled as its scalar loop; the `V*` netlist ops are not
   lowered by this backend (the target's design is scalar stack code).
 - Recursion depth is bounded by the JVM thread stack (`-Xss`), not by the C
