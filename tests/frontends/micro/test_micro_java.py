@@ -9,7 +9,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
 CF = ROOT / "cfabric"
-EXAMPLES = ROOT / "examples" / "micro"
+EXAMPLES = ROOT / "examples" / "micro" / "java"
 
 
 def run(*cmd, success=True):

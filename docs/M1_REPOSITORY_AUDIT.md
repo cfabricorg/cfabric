@@ -3,7 +3,7 @@
 ## 1. Executive Summary
 - **Baseline**: `main` at commit `53f40c331965953df84189d596fd5477782a2391` (`53f40c3`). Working tree is clean except for an untracked `obj_dir/` directory from prior Verilator runs.
 - **Build & Core Tests**: Clean build (`make clean && make CC=clang -j4`) succeeds with exit code `0` (two macOS `ld` `__DATA,__common` alignment warnings). `make test-portable CC=clang` passes (exit `0`), `tests/frontends/micro/test_micro_samples.py` passes `20/20`, and `tests/frontends/micro/test_micro_conformance.py --sim` passes `11/11`.
-- **Key Finding (Verilog Validation Gap)**: While native execution of `examples/micro/sum_sq.zig` prints `385`, `cfabric --verilog --tb` generates a `tb_main` testbench that prints `RESULT=0` (the `int main()` return code) and exits via `$finish`. `tests/frontends/micro/test_micro_conformance.py --sim` only checks that Verilator exits `0`, so **numerical equivalence between native execution and FPGA Verilog simulation is not currently verified**.
+- **Key Finding (Verilog Validation Gap)**: While native execution of `examples/micro/zig/sum_sq.zig` prints `385`, `cfabric --verilog --tb` generates a `tb_main` testbench that prints `RESULT=0` (the `int main()` return code) and exits via `$finish`. `tests/frontends/micro/test_micro_conformance.py --sim` only checks that Verilator exits `0`, so **numerical equivalence between native execution and FPGA Verilog simulation is not currently verified**.
 
 ---
 
@@ -35,10 +35,10 @@ Environment: macOS (`arm64-apple-darwin27.2.0`), `Apple clang version 21.0.0`, `
 
 ---
 
-## 4. Backend Validation Results (`examples/micro/sum_sq.zig` & Conformance)
+## 4. Backend Validation Results (`examples/micro/zig/sum_sq.zig` & Conformance)
 
-- **Native**: `./cfabric -o /tmp/sum_sq_zig examples/micro/sum_sq.zig && /tmp/sum_sq_zig` -> prints `385` (exit `0`).
-- **Verilog + Testbench**: `./cfabric --verilog --tb -o /tmp/sum_sq_zig.v examples/micro/sum_sq.zig` -> emits `main` module + `tb_main` testbench.
+- **Native**: `./cfabric -o /tmp/sum_sq_zig examples/micro/zig/sum_sq.zig && /tmp/sum_sq_zig` -> prints `385` (exit `0`).
+- **Verilog + Testbench**: `./cfabric --verilog --tb -o /tmp/sum_sq_zig.v examples/micro/zig/sum_sq.zig` -> emits `main` module + `tb_main` testbench.
 - **Verilator Simulation**: `tb_main` asserts `rst_n`/`start`, waits for `done`, and executes `$display("RESULT=%0d", result); $finish;`. Because `main()` returns `0` (the numerical answer `385` is printed via `std.debug.print` -> `printf`, not returned), **Verilator prints `RESULT=0` for all 11 conformance kernels**.
 - **Testbench Check**: `tests/frontends/micro/test_micro_conformance.py --sim` only checks that `verilator` and the compiled simulation binary exit with `0`; it does **not** assert that the Verilog simulation computes `385`, `6`, or `42`.
 
@@ -78,6 +78,6 @@ make clean && make CC=clang -j4
 make test-portable CC=clang
 python3 tests/frontends/micro/test_micro_samples.py
 python3 tests/frontends/micro/test_micro_conformance.py --sim
-./cfabric -o /tmp/sum_sq_zig examples/micro/sum_sq.zig && /tmp/sum_sq_zig
-./cfabric --verilog --tb -o /tmp/sum_sq_zig.v examples/micro/sum_sq.zig
+./cfabric -o /tmp/sum_sq_zig examples/micro/zig/sum_sq.zig && /tmp/sum_sq_zig
+./cfabric --verilog --tb -o /tmp/sum_sq_zig.v examples/micro/zig/sum_sq.zig
 ```

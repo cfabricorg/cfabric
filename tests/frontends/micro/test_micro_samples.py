@@ -10,27 +10,27 @@ CFABRIC = os.path.join(ROOT, "cfabric")
 SAMPLES_DIR = os.path.join(ROOT, "examples", "micro")
 
 CASES = [
-    ("fib.py",      "385"),
-    ("sum_sq.rs",   "385"),
-    ("dot.go",      "385"),
-    ("fir.js",      "385"),
-    ("Hello.java",  "Hello World"),
-    ("matmul.java", "385"),
-    ("gcd.php",     "385"),
-    ("sum.bas",     "385"),
-    ("fact.fs",     "385"),
-    ("tri.jl",      "385"),
-    ("ema.lua",     "385"),
-    ("stats.r",     "385"),
-    ("stencil.f90", "385"),
-    ("tri.pas",     "385"),
-    ("fib.cpp",     "385"),
-    ("sum.cs",      "385"),
-    ("tri.vala",    "385"),
-    ("sum_sq.zig",  "385"),
-    ("sum_sq.nim",  "385"),
-    ("sum_sq.m",    "385"),
-    ("sum_sq.chpl", "385"),
+    ("python/fib.py",       "385"),
+    ("rust/sum_sq.rs",      "385"),
+    ("go/dot.go",           "385"),
+    ("javascript/fir.js",   "385"),
+    ("java/Hello.java",     "Hello World"),
+    ("java/matmul.java",    "385"),
+    ("php/gcd.php",         "385"),
+    ("basic/sum.bas",       "385"),
+    ("forth/fact.fs",       "385"),
+    ("julia/tri.jl",        "385"),
+    ("lua/ema.lua",         "385"),
+    ("r/stats.r",           "385"),
+    ("fortran/stencil.f90", "385"),
+    ("pascal/tri.pas",      "385"),
+    ("cpp/fib.cpp",         "385"),
+    ("csharp/sum.cs",       "385"),
+    ("vala/tri.vala",       "385"),
+    ("zig/sum_sq.zig",      "385"),
+    ("nim/sum_sq.nim",      "385"),
+    ("matlab/sum_sq.m",     "385"),
+    ("chapel/sum_sq.chpl",  "385"),
 ]
 
 def run(cmd):
@@ -48,8 +48,9 @@ def main():
     has_verilator = shutil.which("verilator") is not None
     for fname, expected in CASES:
         src = os.path.join(SAMPLES_DIR, fname)
-        bin_path = f"/tmp/cf_micro_{fname.replace('.', '_')}"
-        v_path = f"/tmp/cf_micro_{fname.replace('.', '_')}.v"
+        stem = fname.replace("/", "_").replace(".", "_")
+        bin_path = f"/tmp/cf_micro_{stem}"
+        v_path = f"{bin_path}.v"
 
         # 1. Native binary compilation & stdout check
         cmd = [CFABRIC]
@@ -76,7 +77,7 @@ def main():
                 print(f"FAIL verilator lint {fname}: {rl.stderr}")
                 sys.exit(1)
 
-        print(f"PASS {fname:14s} -> stdout={r_run.stdout.strip():4s} | verilog={os.path.getsize(v_path)}B")
+        print(f"PASS {fname:20s} -> stdout={r_run.stdout.strip():4s} | verilog={os.path.getsize(v_path)}B")
 
     print(f"PASS: all {len(CASES)} micro-language samples verified (native + FPGA Verilog)")
 

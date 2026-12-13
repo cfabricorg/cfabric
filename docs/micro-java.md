@@ -8,7 +8,7 @@ subset of Java to CFabric's C frontend. It runs without a JDK. The separate
 
 ## Classes and methods
 
-[Hello.java](../examples/micro/Hello.java) is the smallest example.
+[Hello.java](../examples/micro/java/Hello.java) is the smallest example.
 A file can contain multiple top-level classes in any order. Give one class a
 `public static void main(String[] args)` method. Static methods can call one
 another recursively, by name or through a class qualifier. Parameters and
@@ -17,9 +17,9 @@ locals support the scalar numeric types, `boolean` and `String`. Use
 
 ## Packages
 
-Run `cfabric examples/micro/packages/demo/app/Main.java` to compile
-[the entry point](../examples/micro/packages/demo/app/Main.java) with
-[its imported class](../examples/micro/packages/demo/math/Scale.java).
+Run `cfabric examples/micro/java/packages/demo/app/Main.java` to compile
+[the entry point](../examples/micro/java/packages/demo/app/Main.java) with
+[its imported class](../examples/micro/java/packages/demo/math/Scale.java).
 
 Use the usual `package demo.app;` directory layout. CFabric infers the
 source root from the entry file and its package declaration. Add more roots
@@ -31,9 +31,9 @@ JARs, class paths and general static imports are unsupported.
 
 ## Arrays
 
-[Arrays.java](../examples/micro/Arrays.java) uses array literals, rectangular
+[Arrays.java](../examples/micro/java/Arrays.java) uses array literals, rectangular
 allocation, indexing, `length`, enhanced `for` loops and `String[] args`.
-Run `cfabric examples/micro/Arrays.java one two` to pass arguments.
+Run `cfabric examples/micro/java/Arrays.java one two` to pass arguments.
 
 Arrays of scalars, strings and objects can be shared, returned from methods
 and nested up to eight dimensions. Declare the brackets on the type, as in
@@ -66,7 +66,7 @@ and a final method cannot be overridden.
 
 ## Interfaces
 
-[Interfaces.java](../examples/micro/Interfaces.java) calls methods on two
+[Interfaces.java](../examples/micro/java/Interfaces.java) calls methods on two
 implementations through an array of interface references. A class can
 implement several interfaces, and an interface can extend several others.
 Abstract method signatures, default methods, static methods, constants and
@@ -75,7 +75,7 @@ required methods with matching signatures.
 
 ## Lambdas
 
-Run `cfabric examples/micro/Lambdas.java`. [The example](../examples/micro/Lambdas.java)
+Run `cfabric examples/micro/java/Lambdas.java`. [The example](../examples/micro/java/Lambdas.java)
 returns a function that captures a parameter, passes a two-argument lambda
 to a method and uses a block body with an explicit return.
 
@@ -100,7 +100,7 @@ and the standard String methods are outside this subset.
 
 ## Exceptions
 
-Run `cfabric examples/micro/Classes.java`. In [the example](../examples/micro/Classes.java)
+Run `cfabric examples/micro/java/Classes.java`. In [the example](../examples/micro/java/Classes.java)
 a `StepCounter` overrides `advance()` and inherits a method that rejects a
 negative increment. The handler reads the message and execution continues.
 
@@ -116,7 +116,7 @@ first matching `catch`. Nested handlers, rethrowing a caught exception and
 `getMessage()` work. An uncaught exception reports its message on stderr
 and returns status 1.
 
-[Finally.java](../examples/micro/Finally.java) demonstrates cleanup on normal
+[Finally.java](../examples/micro/java/Finally.java) demonstrates cleanup on normal
 and exceptional exits. A `finally` block runs when control leaves the try or
 catch body, including a return, break or continue. A return or exception from
 the finalizer replaces the pending result or exception.
@@ -130,8 +130,8 @@ multi-catch with `|` and stack traces are unsupported.
 
 ## Calling C
 
-Run `cfabric examples/micro/Foreign.java` to call C's `abs` and `strlen`.
-[Foreign.java](../examples/micro/Foreign.java) uses the standard
+Run `cfabric examples/micro/java/Foreign.java` to call C's `abs` and `strlen`.
+[Foreign.java](../examples/micro/java/Foreign.java) uses the standard
 [Java Foreign Function & Memory API](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/lang/foreign/package-summary.html).
 CFabric recognizes a statically resolvable subset and emits direct calls
 using the existing C declarations. No JNI bridge is needed.
@@ -167,7 +167,7 @@ To compare with Java, use a JDK with
 [`findOrThrow` (Java 23+)](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/lang/foreign/SymbolLookup.html#findOrThrow(java.lang.String)).
 
 ```sh
-java --enable-native-access=ALL-UNNAMED examples/micro/Foreign.java
+java --enable-native-access=ALL-UNNAMED examples/micro/java/Foreign.java
 python3 tests/frontends/micro/test_micro_java.py
 ```
 
