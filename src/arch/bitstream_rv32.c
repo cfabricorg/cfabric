@@ -1316,6 +1316,19 @@ static void emit_core(IPCore *core) {
             case MEM_U16: rv_lhu(RV_A0, RV_A0, 0); break;
             case MEM_I32:
             case MEM_U32: rv_lw(RV_A0, RV_A0, 0); break;
+            case MEM_I64: {
+                /* Materialise the loaded 8-byte object in the destination
+                 * slot and return its address as the wide-int handle. */
+                uint16_t dslot = expr_slot(core, i);
+                int32_t d = slot_disp(dslot);
+                rv_lw(RV_A1, RV_A0, 0);
+                rv_lw(RV_A2, RV_A0, 4);
+                sw_at(RV_A1, d);
+                sw_at(RV_A2, d + 4);
+                li32(RV_A0, (uint32_t)d);
+                rv_add(RV_A0, RV_S0, RV_A0);
+                break;
+            }
             default: cf_die(0, "RV32: 64-bit memory loads are not supported yet");
             }
             store_wire(core, i, RV_A0);
@@ -1334,6 +1347,23 @@ static void emit_core(IPCore *core) {
             case MEM_U16: rv_sh(RV_A1, RV_A0, 0); break;
             case MEM_I32:
             case MEM_U32: rv_sw(RV_A1, RV_A0, 0); break;
+            case MEM_I64: {
+                /* A constant is still a single 64-bit pool value; anything
+                 * else is a handle on an 8-byte object (copy word for word,
+                 * which keeps the target's native word order). */
+                const Node *vn = &g_cf.nodes[n->in2];
+                if (vn->op == OP_CONST) {
+                    uint64_t bits = (uint64_t)g_cf.consts[vn->imm];
+                    li32(RV_A1, (uint32_t)bits);
+                    li32(RV_A2, (uint32_t)(bits >> 32));
+                } else {
+                    rv_lw(RV_A2, RV_A1, 4);
+                    rv_lw(RV_A1, RV_A1, 0);
+                }
+                rv_sw(RV_A1, RV_A0, 0);
+                rv_sw(RV_A2, RV_A0, 4);
+                break;
+            }
             default: cf_die(0, "RV32: 64-bit memory stores are not supported yet");
             }
             break;

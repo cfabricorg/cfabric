@@ -1299,6 +1299,17 @@ static void emit_core(IPCore *core) {
             case MEM_U16: m_lhu(T0, T0, 0); break;
             case MEM_I32:
             case MEM_U32: m_lw(T0, T0, 0); break;
+            case MEM_I64: {
+                /* Materialise the loaded 8-byte object in the destination
+                 * slot and return its address as the wide-int handle. */
+                int32_t d = slot_disp(expr_slot(core, i));
+                m_lw(T1, T0, 0);
+                m_lw(T2, T0, 4);
+                sw_at(T1, d);
+                sw_at(T2, d + 4);
+                add_imm32(T0, FP, d);
+                break;
+            }
             default: cf_die(0, "MIPS32: 64-bit memory loads are not supported yet");
             }
             store_wire(core, i, T0);
@@ -1317,6 +1328,26 @@ static void emit_core(IPCore *core) {
             case MEM_U16: m_sh(T1, T0, 0); break;
             case MEM_I32:
             case MEM_U32: m_sw(T1, T0, 0); break;
+            case MEM_I64: {
+                /* A constant is still a single 64-bit pool value; anything
+                 * else is a handle on an 8-byte object (copy word for word,
+                 * which keeps the target's native word order). */
+                const Node *vn = &g_cf.nodes[n->in2];
+                if (vn->op == OP_CONST) {
+                    uint64_t bits = (uint64_t)g_cf.consts[vn->imm];
+                    uint32_t lo = (uint32_t)bits, hi = (uint32_t)(bits >> 32);
+                    li32(T1, cf_target_big_endian() ? hi : lo);
+                    m_sw(T1, T0, 0);
+                    li32(T1, cf_target_big_endian() ? lo : hi);
+                    m_sw(T1, T0, 4);
+                } else {
+                    m_lw(T2, T1, 4);
+                    m_sw(T2, T0, 4);
+                    m_lw(T2, T1, 0);
+                    m_sw(T2, T0, 0);
+                }
+                break;
+            }
             default: cf_die(0, "MIPS32: 64-bit memory stores are not supported yet");
             }
             break;
