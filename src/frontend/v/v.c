@@ -7430,6 +7430,43 @@ static void set_map_entry(VParser *p, VValue map, VValue key, VValue value) {
     mark(p, done);
 }
 
+static VValue map_entry_address(VParser *p, VValue map, VValue key, bool insert) {
+    const VRecord *record = record_of(map.type);
+    VType type = array_of(record->fields[1].type).element;
+    VValue keys = load_field(p, map, &record->fields[0]);
+    VValue index = array_index_of(p, key, keys);
+    VValue owner = map_allocation_owner(p, map);
+    uint16_t entry = typed_slot(p, VT_INT), address = typed_slot(p, VT_POINTER);
+    write_slot(p, entry, index);
+    uint32_t found = label(p), done = insert ? found : label(p);
+    branch(p, OP_BRNZ, compare(p, CC_GE, index, constant(p, VT_INT, 0)).wire, found);
+    VValue initial = default_value(p, type);
+    if (insert) {
+        write_slot(p, entry, array_length(p, keys));
+        if (borrows_array(type) && !(array_type(type) && !array_of(type).length))
+            initial = transfer_array_value(p, initial, owner);
+        VValue values = load_field(p, map, &record->fields[1]);
+        insert_map_entry(p, map, keys, values, owner, key, initial);
+    } else {
+        VValue storage = initial;
+        if (!record_type(type)) {
+            CType abi = abi_type(type);
+            storage = stack_value(p, VT_POINTER, reserve_stack(p, cf_type_size(abi), cf_type_align(abi)));
+            store_field(p, storage, &(VField){.type = type}, initial);
+        }
+        write_slot(p, address, storage);
+        jump(p, done);
+    }
+    mark(p, found);
+    VValue values = load_field(p, map, &record->fields[1]);
+    write_slot(p, address, element_address(p, values, read_slot(p, VT_INT, entry)));
+    if (!insert) mark(p, done);
+    VValue result = read_slot(p, VT_POINTER, address);
+    result.element_owner = owner.wire + 1;
+    result.writable = true;
+    return result;
+}
+
 static VValue remove_map_entries(VParser *p, VValue map, VToken method, bool clear) {
     if (!map.writable) cf_die(method.line, "V: %.*s requires a mutable map", CF_STR_FMT(method.text));
     const VRecord *record = record_of(map.type);
@@ -7540,6 +7577,120 @@ static VValue updated_value(VParser *p, VValue before, VValue value, uint8_t ari
 }
 
 static VField mutable_field(VParser *p, VValue base, VToken member);
+static VValue array_append_item(VParser *p, VType type, int at);
+static void extend_array_binding(VParser *p, VValue binding, VValue item, VValue owner, bool prepend, int at);
+
+typedef struct {
+    VToken member;
+    VValue index;
+    VType type;
+    bool temporary_default;
+} VMapPathPart;
+
+static void update_map_path(VParser *p, VValue base, VValue key, VLexer rhs, VToken oper, uint8_t arithmetic) {
+    const VRecord *record = record_of(base.type);
+    VType type = array_of(record->fields[1].type).element;
+    VMapPathPart parts[V_MAX_DEPTH] = {{.index = key, .type = type}};
+    unsigned count = 1, index_start = 0;
+    while (token(p).text.ptr != oper.text.ptr) {
+        if (count == V_MAX_DEPTH) cf_die(oper.line, "V: map assignment path is too deep");
+        VMapPathPart *part = &parts[count];
+        int at = line(p);
+        if (take(p, '.')) {
+            part->member = field_selector(p, "an assigned field name", NULL);
+            VType receiver = option_type(type) ? record_of(type)->fields[0].type : type;
+            receiver = method_receiver_type(receiver);
+            VField field;
+            if (!record_type(receiver) || !select_field(record_of(receiver), part->member, &field))
+                cf_die(at, "V: invalid field in map assignment path");
+            type = field.type;
+            /* The leading indices of a selector's receiver use lookup defaults. */
+            for (unsigned i = index_start; i + 1 < count; i++) parts[i].temporary_default = true;
+            index_start = count + 1;
+        } else {
+            expect(p, '[', "'[' in map assignment path");
+            if (map_type(type)) {
+                const VRecord *map = record_of(type);
+                VType index_type = array_of(map->fields[0].type).element;
+                part->index = coerce(p, index_type, typed_expression(p, 1, index_type), at, false);
+                type = array_of(map->fields[1].type).element;
+            } else if (array_type(type)) {
+                part->index = subscript_expression(p, at);
+                type = array_of(type).element;
+            } else {
+                cf_die(at, "V: indexed map assignment requires a map or array");
+            }
+            expect(p, ']', "']' after index");
+        }
+        part->type = type;
+        count++;
+    }
+    p->lex = rhs;
+    bool append = oper.kind == V_SHL;
+    VValue value;
+    if (append) value = array_append_item(p, type, oper.line);
+    else if (oper.kind == V_INC || oper.kind == V_DEC) value = constant(p, VT_INT, 1);
+    else value = typed_expression(p, 1, type);
+
+    /* A key or the right operand can grow or clear a map. Resolve the
+     * destination against the live storage once those expressions have run. */
+    VValue owner = {0};
+    VField field;
+    for (unsigned i = 0; i < count; i++) {
+        const VMapPathPart *part = &parts[i];
+        bool last = i + 1 == count;
+        if (part->member.kind) {
+            base = narrow_option_member(p, base);
+            field = mutable_field(p, base, part->member);
+        } else if (map_type(base.type)) {
+            if (!base.writable) cf_die(oper.line, "V: map assignment requires a mutable map");
+            if (last && !append) {
+                value = arithmetic ? updated_value(p, map_entry_value(p, base, part->index, false, oper.line),
+                                                    value, arithmetic, oper.line)
+                                   : coerce(p, type, value, oper.line, false);
+                set_map_entry(p, base, part->index, value);
+                return;
+            }
+            base = map_entry_address(p, base, part->index, !part->temporary_default);
+            owner = (VValue){.type = VT_POINTER, .wire = base.element_owner - 1, .shared_owner = true};
+            field = (VField){.type = part->type, .mutable = true};
+        } else {
+            if (!array_type(base.type) || !base.writable)
+                cf_die(oper.line, "V: indexed assignment requires a mutable array");
+            check_index_bounds(p, base, part->index, oper.line);
+            base = element_address(p, base, part->index);
+            base.writable = true;
+            field = (VField){.type = part->type, .mutable = true};
+        }
+        if (!last) base = load_field(p, base, &field);
+    }
+
+    if (append) {
+        VValue address = record_at(p, base, VT_POINTER, field.offset);
+        VValue binding;
+        if (field.array_binding) {
+            binding = record_at(p, address, field.type, 0);
+            owner = array_binding_owner(p, binding);
+        } else {
+            address.element_owner = owner.wire + 1;
+            binding = mutable_argument(p, load_field(p, address, &(VField){.type = field.type}));
+        }
+        extend_array_binding(p, binding, value, owner, false, oper.line);
+        return;
+    }
+    if (arithmetic) {
+        value = updated_value(p, load_field(p, base, &field), value, arithmetic, oper.line);
+    } else {
+        value = coerce(p, field.type, value, oper.line, false);
+        if (field.array_binding) {
+            replace_array_binding(p, record_at(p, base, field.type, field.offset), value);
+            return;
+        }
+        if (map_type(field.type)) owner = map_allocation_owner(p, load_field(p, base, &field));
+        if (borrows_array(field.type)) value = transfer_array_value(p, value, owner);
+    }
+    store_field(p, base, &field, value);
+}
 
 static bool assign_map_index(VParser *p, VToken name, VLexer path, VToken oper, uint8_t arithmetic) {
     if ((path.token.kind != '[' && path.token.kind != '.') || oper.kind == V_DECLARE) return false;
@@ -7556,7 +7707,7 @@ static bool assign_map_index(VParser *p, VToken name, VLexer path, VToken oper, 
     while (token(p).text.ptr != index_path.token.text.ptr) {
         int at = line(p);
         if (take(p, '.')) {
-            VField field = mutable_field(p, map, expect(p, V_NAME, "a field name"));
+            VField field = mutable_field(p, map, field_selector(p, "a field name", NULL));
             map = load_field(p, map, &field);
         } else {
             expect(p, '[', "'[' before array index");
@@ -7573,8 +7724,10 @@ static bool assign_map_index(VParser *p, VToken name, VLexer path, VToken oper, 
     v_advance(&p->lex);
     VValue key = coerce(p, key_type, typed_expression(p, 1, key_type), name.line, false);
     expect(p, ']', "']' after map key");
-    if (token(p).text.ptr != oper.text.ptr)
-        cf_die(line(p), "V: assignment to a map entry requires a single index");
+    if (token(p).text.ptr != oper.text.ptr) {
+        update_map_path(p, map, key, rhs, oper, arithmetic);
+        return true;
+    }
     p->lex = rhs;
     VValue before = arithmetic ? map_entry_value(p, map, key, false, oper.line) : (VValue){0};
     VValue value = oper.kind == V_INC || oper.kind == V_DEC ? constant(p, VT_INT, 1)
@@ -7761,28 +7914,14 @@ static void append_map_array(VParser *p, VValue map, int at) {
     if (!map.writable) cf_die(at, "V: indexed append requires a mutable map");
     const VRecord *record = record_of(map.type);
     VType key_type = array_of(record->fields[0].type).element;
-    VType array_type = array_of(record->fields[1].type).element;
     VValue key = coerce(p, key_type, typed_expression(p, 1, key_type), at, false);
     expect(p, ']', "']' after map key");
-    expect(p, V_SHL, "'<<' after map array entry");
-    VValue item = array_append_item(p, array_type, at);
-
-    VValue owner = map_allocation_owner(p, map);
-    VValue keys = load_field(p, map, &record->fields[0]);
-    VValue index = array_index_of(p, key, keys);
-    uint16_t entry = typed_slot(p, VT_INT);
-    write_slot(p, entry, index);
-    uint32_t found = label(p);
-    branch(p, OP_BRNZ, compare(p, CC_GE, index, constant(p, VT_INT, 0)).wire, found);
-    write_slot(p, entry, array_length(p, keys));
-    VValue values = load_field(p, map, &record->fields[1]);
-    insert_map_entry(p, map, keys, values, owner, key, empty_array(p, array_type));
-    mark(p, found);
-    values = load_field(p, map, &record->fields[1]);
-    VValue address = element_address(p, values, read_slot(p, VT_INT, entry));
-    address.element_owner = owner.wire + 1;
-    VValue array = load_field(p, address, &(VField){.type = array_type});
-    extend_array_binding(p, mutable_argument(p, array), item, owner, false, at);
+    VLexer rhs = p->lex;
+    if (!assignment_path(&rhs) || rhs.token.kind != V_SHL)
+        cf_die(at, "V: expected '<<' after map array entry");
+    VToken oper = rhs.token;
+    v_advance(&rhs);
+    update_map_path(p, map, key, rhs, oper, 0);
 }
 
 static void append_array_path(VParser *p, VValue base, int at) {

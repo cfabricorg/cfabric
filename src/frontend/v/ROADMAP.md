@@ -396,6 +396,9 @@ Arrays and maps can be cloned into the current function's scope.
 Indexed assignment on mutable map bindings inserts missing keys and replaces
 existing values. Numeric updates start from the element's default when the
 key is absent, and nested collections stored as values use the map's owner.
+Assignment, updates, and array appends can traverse map keys, array indices,
+and struct fields in one path. For a selector after chained indices, missing
+entries before the final index supply temporary defaults, as in reference V.
 Mutable maps support `delete(key)` and `clear()`. Deleting a missing key
 leaves the map intact, and deleting an entry preserves the order of the rest.
 Local mutable arrays can be reassigned to another array of the same type.

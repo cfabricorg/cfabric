@@ -109,6 +109,56 @@ fn test_map_index_updates() {
 	assert counts['missing'] == -2 && counts.len == 3
 }
 
+struct MapCell {
+mut:
+	hits int = 1
+	items []int
+}
+
+struct KeyTrace {
+mut:
+	order string
+}
+
+fn traced_key(mut trace KeyTrace, key string) string {
+	trace.order += key
+	return key
+}
+
+fn reset_cells(mut cells map[string]map[string]MapCell) int {
+	cells.clear()
+	cells['a']['b'] = MapCell{hits: 10}
+	return 3
+}
+
+fn update_cell(mut cells map[string]map[string]MapCell) {
+	cells['a']['b'].items = [5, 6]
+	cells['a']['b'].items << 7
+}
+
+fn test_nested_map_paths() {
+	mut cells := map[string]map[string]MapCell{}
+	mut trace := KeyTrace{}
+	cells[traced_key(mut trace, 'a')][traced_key(mut trace, 'b')] = MapCell{}
+	assert trace.order == 'ab'
+	cells['a']['b'].hits++
+	assert cells['a']['b'].hits == 2
+	cells['a']['b'].hits += reset_cells(mut cells)
+	assert cells['a']['b'].hits == 13
+	update_cell(mut cells)
+	assert cells['a']['b'].items == [5, 6, 7]
+
+	cells['missing']['ignored'].hits = 2
+	assert 'missing' !in cells
+	cells['a']['created'].hits = 4
+	assert cells['a']['created'].hits == 4
+
+	mut rows := map[string]map[string][]int{}
+	rows['a']['b'] << 21
+	rows['a']['b'][0]++
+	assert rows['a']['b'] == [22]
+}
+
 fn evaluated_key(value int) int {
 	return value
 }

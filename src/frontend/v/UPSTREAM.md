@@ -1120,3 +1120,29 @@ V reject the parameter types. This also explains why the upstream
 `builtin_arrays/array_sort_with_compare_sanitize_test.v` accepts its inline
 string comparator for an empty integer array. CFabric checks the element
 type in both callback forms.
+
+## Assigning a field through a missing outer map key discards the update
+
+Reference V 0.5.3 (`54228a4` and `d630812`) on macOS ARM64 prints `0`
+then `1` with `v -gc none -cc clang run main.v`.
+
+```v
+struct Counter {
+mut:
+	count int
+}
+
+fn main() {
+	mut counters := map[string]map[string]Counter{}
+	counters['group']['item'].count = 21
+	println(counters.len)
+	counters['group']['item'] = Counter{count: 21}
+	println(counters.len)
+}
+```
+
+In the field assignment, the missing outer key supplies a temporary map.
+The write updates that temporary and is silently lost. Assigning the whole
+entry creates the missing outer key. CFabric matches both behaviors for
+compatibility. The upstream `nested_map_shared_lookup_test.v` explicitly
+checks the first case.
