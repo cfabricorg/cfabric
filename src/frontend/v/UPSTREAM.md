@@ -529,6 +529,8 @@ registry before releasing string storage.
 
 ## `array.trim()` can set a negative length in safe code
 
+**Upstream fix proposed in https://github.com/vlang/v/pull/34074**
+
 Reference V 0.5.3 (`3845720`) on macOS ARM64 prints `-1` for this program
 with `v -cc clang -gc none run main.v`.
 

@@ -1744,7 +1744,11 @@ fn main() {
         ("fn main() { values := []int{}\n_ = values.first() }", "array.first: array is empty"),
         ("fn main() { values := []int{}\n_ = values.last() }", "array.last: array is empty"),
         ("fn main() { values := [1]\nvalues.trim(0) }", "trim requires a mutable dynamic array"),
-        ("fn main() { mut values := [1]\nvalues.trim(-1) }", "negative array trim length"),
+        ("fn main() { mut values := [1]\nvalues.trim(-1) }", "array.trim: negative length"),
+        (
+            "fn main() { mut bytes := [u8(1), 2]\nview := unsafe { bytes[..] }\nbytes.trim(view.len - 3) }",
+            "array.trim: negative length",
+        ),
         ("fn main() { values := [1]\nvalues.ensure_cap(8) }", "ensure_cap requires a mutable dynamic array"),
         ("fn main() { _ = [1].filter(it + 1) }", "expected bool, got int"),
         (

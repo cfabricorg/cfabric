@@ -315,7 +315,7 @@ static VValue trim_array(VParser *p, VValue array, int at) {
     VValue size = coerce(p, VT_INT, typed_expression(p, 1, VT_INT), at, false);
     expect(p, ')', "')' after trim");
     VValue zero = constant(p, VT_INT, 0);
-    guard_or_panic(p, compare(p, CC_GE, size, zero).wire, "negative array trim length");
+    guard_or_panic(p, compare(p, CC_GE, size, zero).wire, "array.trim: negative length");
     uint32_t done = label(p);
     branch(p, OP_BRNZ, compare(p, CC_GE, size, array_length(p, array)).wire, done);
     shrink_array(p, array, size, false);
