@@ -911,11 +911,14 @@ static void pnr_one_core(IPCore *core, int target_arch) {
 
     /* Step 3: Interval-coloring Flip-Flop physical register assignment
      * Non-overlapping Flip-Flops share hardware registers, eliminating spills in multi-phase functions! */
-    uint8_t active_int_comb[14];
+    /* Sized for the widest pool (OpenRISC: 18) with slack so that a
+     * vectorised scan of the active list cannot read past the object. */
+    enum { PNR_COMB_MAX = 32 };
+    uint8_t active_int_comb[PNR_COMB_MAX];
     int     n_active_int_comb = 0;
     int     n_arm_base_int_comb = 0;
     uint32_t arm_tail_arg_start = end;
-    uint8_t active_fp_comb[16];
+    uint8_t active_fp_comb[PNR_COMB_MAX];
     int     n_active_fp_comb  = 0;
 
     for (uint16_t s = 0; s < core->num_locals; s++) {
@@ -1507,16 +1510,18 @@ static void pnr_one_core(IPCore *core, int target_arch) {
         }
     }
 
-    int32_t int_free_at[14];
-    int32_t fp_free_at[16];
-    int32_t int_owner[14];
-    int32_t fp_owner[16];
-    for (int r = 0; r < 14; r++) { int_free_at[r] = -1; int_owner[r] = -1; }
-    for (int r = 0; r < 16; r++) { fp_free_at[r]  = -1; fp_owner[r]  = -1; }
+    int32_t int_free_at[PNR_COMB_MAX];
+    int32_t fp_free_at[PNR_COMB_MAX];
+    int32_t int_owner[PNR_COMB_MAX];
+    int32_t fp_owner[PNR_COMB_MAX];
+    for (int r = 0; r < PNR_COMB_MAX; r++) {
+        int_free_at[r] = -1; int_owner[r] = -1;
+        fp_free_at[r]  = -1; fp_owner[r]  = -1;
+    }
 
-    int32_t cal_int_free_at[12];
-    int32_t cal_fp_free_at[12];
-    for (int k = 0; k < 12; k++) {
+    int32_t cal_int_free_at[PNR_COMB_MAX];
+    int32_t cal_fp_free_at[PNR_COMB_MAX];
+    for (int k = 0; k < PNR_COMB_MAX; k++) {
         cal_int_free_at[k] = -1;
         cal_fp_free_at[k]  = -1;
     }
