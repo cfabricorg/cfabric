@@ -162,6 +162,7 @@ static void ppc_addi(uint32_t rd, uint32_t ra, int32_t imm) { emit32(enc_d(14, r
 static void ppc_addis(uint32_t rd, uint32_t ra, int32_t imm){ emit32(enc_d(15, rd, ra, imm)); }
 static void ppc_ori(uint32_t ra, uint32_t rs, uint32_t ui)  { emit32(enc_d(24, rs, ra, (int32_t)ui)); }
 static void ppc_xori(uint32_t ra, uint32_t rs, uint32_t ui) { emit32(enc_d(26, rs, ra, (int32_t)ui)); }
+static void ppc_xoris(uint32_t ra, uint32_t rs, uint32_t ui){ emit32(enc_d(27, rs, ra, (int32_t)ui)); }
 
 static void ppc_li(uint32_t rd, int32_t imm)  { ppc_addi(rd, 0, imm); }
 static void ppc_lis(uint32_t rd, uint32_t hi) { ppc_addis(rd, 0, (int32_t)hi); }
@@ -257,6 +258,26 @@ static void fp_store_local(const FlopSlot *f, uint32_t fs, bool f32) {
 
 /* Slots live below the 16-byte linkage/register-save area. */
 static int32_t slot_disp(uint16_t slot) { return -(int32_t)s_slot_base - (int32_t)slot * 8; }
+
+/* int32 in rd -> double in fd.  The PPC440 in the bamboo machine does not
+ * implement fcfid, so build 2^52 + x in memory and subtract the bias.  For a
+ * signed value the low word is stored with its sign bit flipped, which makes
+ * the loaded value 2^52 + 2^31 + x for every int32.  rt is a scratch GPR and
+ * fscratch holds the bias; slot must be an 8-byte frame slot. */
+static void fp_int_to_double(uint32_t fd, uint32_t fscratch, uint32_t rd,
+                             uint32_t rt, uint16_t slot, bool uns) {
+    li32(rt, 0x43300000u);
+    sw_at(rt, slot_disp(slot));
+    if (!uns) ppc_xoris(rd, rd, 0x8000u);
+    sw_at(rd, slot_disp(slot) + 4);
+    fp_load(fd, slot, false);
+    li32(rt, 0x43300000u);
+    sw_at(rt, slot_disp(slot));
+    li32(rt, uns ? 0u : 0x80000000u);
+    sw_at(rt, slot_disp(slot) + 4);
+    fp_load(fscratch, slot, false);
+    fp_x(63u, fd, fd, fscratch, 20);          /* fsub fd, fd, fscratch */
+}
 static uint16_t expr_slot(const IPCore *core, uint16_t node_id) {
     return (uint16_t)(core->num_extra_flops + g_cf.nodes[node_id].next);
 }
@@ -719,7 +740,7 @@ static void emit_core(IPCore *core) {
         case OP_FFLOP_RD:
             if (n->flags & FLAG_FLOAT) {
                 fp_load_local(F0, &core->slots[n->imm], node_f32(n));
-                fp_store(dst, F0, node_f32(n));
+                fp_store_wire(core, i, F0, node_f32(n));
             } else {
                 load_local(R3, &core->slots[n->imm]);
                 store_wire(core, i, R3);
@@ -739,7 +760,7 @@ static void emit_core(IPCore *core) {
         case OP_UXTW:
             if ((n->flags & FLAG_FLOAT) && n->op == OP_COPY) {
                 fp_load_wire(core, F0, n->in0, node_f32(n));
-                fp_store(dst, F0, node_f32(n));
+                fp_store_wire(core, i, F0, node_f32(n));
             } else {
                 load_wire(core, R3, n->in0);
                 store_wire(core, i, R3);
@@ -1059,23 +1080,23 @@ static void emit_core(IPCore *core) {
             else if (n->op == OP_FADD) fp_x(opcode, F0, F0, F1, 21);
             else if (n->op == OP_FSUB) fp_x(opcode, F0, F0, F1, 20);
             else                      fp_x(opcode, F0, F0, F1, 18);
-            fp_store(dst, F0, single);
+            fp_store_wire(core, i, F0, single);
             break;
         }
         case OP_FNEG:
             fp_load_wire(core, F0, n->in0, node_f32(n));
             fp_x(63u, F0, F0, 0, 40);
-            fp_store(dst, F0, node_f32(n));
+            fp_store_wire(core, i, F0, node_f32(n));
             break;
         case OP_FABS:
             fp_load_wire(core, F0, n->in0, node_f32(n));
             fp_x(63u, F0, F0, 0, 264);
-            fp_store(dst, F0, node_f32(n));
+            fp_store_wire(core, i, F0, node_f32(n));
             break;
         case OP_FSQRT:
             fp_load_wire(core, F0, n->in0, node_f32(n));
             fp_x(node_f32(n) ? 59u : 63u, F0, F0, 0, 22);
-            fp_store(dst, F0, node_f32(n));
+            fp_store_wire(core, i, F0, node_f32(n));
             break;
         case OP_FFLOOR: {
             bool single = node_f32(n);
@@ -1083,10 +1104,7 @@ static void emit_core(IPCore *core) {
             fp_x(63u, F1, F0, 0, 15);            /* fctiwz f1, f0 */
             fp_store(dst, F1, false);            /* the int32 in the low word */
             lw_at(R3, slot_disp(dst) + 4);       /* int32 result */
-            ppc_srawi(R4, R3, 31);
-            sw_at(R4, slot_disp(dst) + 0);       /* sign-extended to 64 bits */
-            fp_lfd(F1, R31, slot_disp(dst));
-            fp_x(63u, F1, F1, 0, 846);           /* fcfid f1, f1 */
+            fp_int_to_double(F1, F2, R3, R5, dst, false);
             fp_fcmpu(F0, F1);
             ppc_mfcr(R4);
             ppc_emit_rlwinm(R4, R4, 1, 31, 31);  /* x < trunc(x) */
@@ -1113,11 +1131,11 @@ static void emit_core(IPCore *core) {
             uint32_t bit = n->op == OP_FMIN ? 0u : 1u;   /* min: a < b ; max: a > b */
             uint32_t at = branch_placeholder(12, bit);
             ppc_mr(R3, R3);                              /* no-op to keep layout simple */
-            fp_store(dst, F1, single);
+            fp_store_wire(core, i, F1, single);
             uint32_t at2 = s_off;
             ppc_b(0);
             patch_bc(at, s_off);
-            fp_store(dst, F0, single);
+            fp_store_wire(core, i, F0, single);
             {
                 uint32_t w = enc_i((int32_t)s_off - (int32_t)at2, 0);
                 s_buf[at2 + 0] = (uint8_t)(w >> 24);
@@ -1132,14 +1150,14 @@ static void emit_core(IPCore *core) {
             fp_load_wire(core, F1, n->in0, false);
             fp_load_wire(core, F2, n->in1, false);
             fp_a(F0, F1, F2, F0, 29);            /* fmadd f0 = f1*f2 + f0 */
-            fp_store(dst, F0, false);
+            fp_store_wire(core, i, F0, false);
             break;
         case OP_DSP_FMSUB:
             fp_load_wire(core, F0, n->in2, false);
             fp_load_wire(core, F1, n->in0, false);
             fp_load_wire(core, F2, n->in1, false);
             fp_a(F0, F1, F2, F0, 30);            /* fnmsub f0 = f0 - f1*f2 */
-            fp_store(dst, F0, false);
+            fp_store_wire(core, i, F0, false);
             break;
         case OP_FCMP: {
             fp_load_wire(core, F0, n->in0, node_f32(n));
@@ -1153,18 +1171,14 @@ static void emit_core(IPCore *core) {
             fp_load_wire(core, F1, n->in1, node_f32(n));
             fp_cmp_value((uint8_t)n->aux);
             ppc_cmpwi(R3, 0);
-            emit_cr_branch(2u, false, (uint32_t)n->imm);
+            /* fp_cmp_value leaves 0/1 in r3: branch when it is nonzero. */
+            emit_cr_branch(2u, true, (uint32_t)n->imm);
             break;
         }
         case OP_ITOF:
         case OP_UTOF:
             load_wire(core, R3, n->in0);
-            if (n->op == OP_ITOF) ppc_srawi(R4, R3, 31);
-            else                  ppc_li(R4, 0);
-            store_wire(core, i, R4);
-            sw_at(R3, slot_disp(dst) + 4);
-            fp_load(F0, dst, false);
-            fp_x(63u, F0, F0, 0, 846);           /* fcfid */
+            fp_int_to_double(F0, F1, R3, R4, dst, n->op == OP_UTOF);
             fp_store(dst, F0, node_f32(n));
             break;
         case OP_FTOI:
@@ -1177,11 +1191,11 @@ static void emit_core(IPCore *core) {
             break;
         case OP_F32_TO_F64:
             fp_load_wire(core, F0, n->in0, true);
-            fp_store(dst, F0, false);
+            fp_store_wire(core, i, F0, false);
             break;
         case OP_F64_TO_F32:
             fp_load_wire(core, F0, n->in0, false);
-            fp_store(dst, F0, true);
+            fp_store_wire(core, i, F0, true);
             break;
         case OP_ATOMIC_FENCE:
             if (n->imm >= ATOMIC_SEQ_CST) ppc_sync();
@@ -1223,8 +1237,8 @@ static void emit_core(IPCore *core) {
         case OP_MEM_LD: {
             uint8_t mk = (uint8_t)(n->aux & 0x0Fu);
             emit_mem_addr(core, n);
-            if (mk == MEM_F32) { fp_lfs(F0, R3, 0); fp_store(dst, F0, true); break; }
-            if (mk == MEM_F64) { fp_lfd(F0, R3, 0); fp_store(dst, F0, false); break; }
+            if (mk == MEM_F32) { fp_lfs(F0, R3, 0); fp_store_wire(core, i, F0, true); break; }
+            if (mk == MEM_F64) { fp_lfd(F0, R3, 0); fp_store_wire(core, i, F0, false); break; }
             switch (mk) {
             case MEM_I8:  ppc_lbz(R3, R3, 0); ppc_extsb(R3, R3); break;
             case MEM_U8:  ppc_lbz(R3, R3, 0); break;
