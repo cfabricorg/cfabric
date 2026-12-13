@@ -264,6 +264,19 @@ All notable changes to CFabric are recorded here. The format follows
   tainted stack base now disables promotion for the whole core. A
   brace-initialised local struct array in `tests/jvm/qsort.c` is the
   regression.
+
+- **JVM target: scalar vectorised C and framed split methods.** Every frontend
+  vectorisation entry point now excludes the JVM target (the min/max and
+  shifted-max templates were missing the gate and emitted `V*` ops the backend
+  does not lower), so vectorised C compiles as its scalar loop — program 39
+  joins the corpus. A framed split method now allocates its heap frame in the
+  public dispatcher and carries the base through the state arrays (the
+  verifier already marks that slot as a `long`), releasing it when the part
+  loop finishes; this exposed a splitter bug where the final mid-block segment
+  start was never recorded, so a single-block method could report "1 part" and
+  still overflow 64 KiB. Program 38 (a self-hosting compiler) now matches
+  `clang -O2` in 230-odd parts, and the generated >64 KiB test gained a framed
+  variant. The differential corpus is **49/49**.
 - **JVM target code shaping**: single-use expression trees in the same basic
   block are fused into their user instead of being stored to a local and
   reloaded, only materialized values get a local, and those slots are recycled

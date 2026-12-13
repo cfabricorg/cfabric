@@ -174,6 +174,41 @@ def main():
         else:
             print("ok   %-24s result=%d (automatic split)" % ("generated >64KiB", value))
 
+        # The same size with an address-taken local: the frame base has to
+        # travel through the splitter's state arrays.
+        bigfc = os.path.join(td, "bigf.c")
+        with open(bigfc, "w") as fh:
+            fh.write("long bigf(long x) {\n    long slot[2];\n"
+                     "    slot[0] = x;\n    long a = x;\n    long *p = &slot[1];\n")
+            for i in range(2400):
+                fh.write("    a = (a * 3 + %d) ^ (a >> 5);\n" % (i % 89 + 1))
+                if i % 3 == 0:
+                    fh.write("    *p = a; a += slot[0] + *p;\n")
+                if i % 37 == 0:
+                    fh.write("    if (a & 1) a += %d; else a -= %d;\n"
+                             % (i % 11 + 1, i % 5 + 1))
+            fh.write("    return a;\n}\n"
+                     "long run(void) { return bigf(7654321) & 0x7FFFFFFF; }\n"
+                     "#ifdef CF_NATIVE_MAIN\n"
+                     "#include <stdio.h>\n"
+                     "int main(void) { printf(\"%lld\\n\", (long long)run()); return 0; }\n"
+                     "#else\n"
+                     "int main(void) { return (int)run(); }\n"
+                     "#endif\n")
+        try:
+            bfdir = os.path.join(td, "bigf")
+            native = native_value(bigfc, bfdir)
+            value, methods = emit_and_run(bigfc, bfdir, {"CF_JVM_FORCE_SPLIT": ""})
+            if value != native:
+                raise RuntimeError("mismatch: jvm=%d native=%d" % (value, native))
+            if "_p1" not in methods:
+                raise RuntimeError("no split parts in a framed >64 KiB method")
+        except RuntimeError as exc:
+            print("FAIL %-24s %s" % ("generated framed >64KiB", exc))
+            failures += 1
+        else:
+            print("ok   %-24s result=%d (framed split)" % ("generated framed >64KiB", value))
+
         # Diagnostics: a program with an external call the shim does not cover
         # must fail cleanly.
         bad = os.path.join(td, "extern.c")

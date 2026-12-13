@@ -7,8 +7,9 @@ split parts, a libc shim (output, formatted output into a buffer, strings,
 memory, math, `strto*`), heap stack frames for address-taken locals and
 `alloca`, self tail-call loops, function pointers, atomics, variadic
 definitions, computed goto, `alloca`, `qsort` and a runtime formatter for
-`vsnprintf`. 47/49 differential programs run under `java` with
-`clang`-identical stdout, measured against OpenJDK 27, `javac` and `clang`.
+`vsnprintf`, plus split methods that carry a heap frame. **49/49**
+differential programs run under `java` with `clang`-identical stdout, measured
+against OpenJDK 27, `javac` and `clang`.
 
 This document is both the plan and the working todo. Numbers are only reported
 when they come from a run; the measurement protocol is in
@@ -318,8 +319,25 @@ Plan, in measured increments:
       uses `Long.toUnsignedString`, and the result is copied into the caller's
       buffer with truncation. Unlocks 13 and 43; `tests/jvm/qsort.c` and
       `tests/jvm/vsnprintf.c` cover both.
-- [ ] **Remaining:** the frame in the split state, and the `V*` ops as scalar
-      loops.
+- [x] **M5.11 — SIMD-shaped C.** The target stays scalar: every frontend
+      vectorisation entry point now excludes the JVM (the min/max and
+      shifted-max templates were missing the gate, so they emitted `V*` ops
+      the backend does not lower). Vectorised C therefore compiles as its
+      scalar loop and produces identical results. Unlocks 39. Lowering `V*`
+      natively is still future work and would not change the corpus result.
+- [x] **M5.12 — split methods that carry a frame.** The public dispatcher of a
+      framed split core allocates the heap frame once (`cf_stack_alloc`) and
+      stores its base in the state array at the reserved frame slot; the
+      verifier already marks that slot as a `long` in the entry frame, so every
+      part's prologue loads it like any other local and `STACK_ADDR` works
+      unchanged. The dispatcher releases the frame when the part loop finishes.
+      This also exposed and fixed a splitter bug: a mid-block split recorded
+      every part start except the last one, so a single-block method could
+      claim "1 part" and still exceed 64 KiB. The generated >64 KiB test now
+      has a framed variant. Unlocks 38 — the differential corpus is complete.
+- [ ] **Remaining:** native `V*` lowering (the corpus is already 49/49 with
+      scalar compilation), and the computed-goto core, which still cannot
+      split because its label set does not travel through the state arrays.
 
 ### M5 delta (libc, frames, tail calls)
 
@@ -337,15 +355,8 @@ whose stdout and exit code are diffed against `clang -O2`.
 | after the remaining libc surface | 43/49 |
 | after computed goto | 44/49 |
 | after `alloca` | 45/49 |
-| after `qsort` and `vsnprintf` | **47/49** |
-
-The 2 that remain are feature gaps, not miscompiles, and the harness reports
-them by category:
-
-| Feature | Programs |
-| :--- | ---: |
-| SIMD (`V*`) | 39 |
-| >64 KiB method that also needs a stack frame | 38 |
+| after `qsort` and `vsnprintf` | 47/49 |
+| after scalar SIMD and framed split methods | **49/49** |
 
 **The corpus found seven real backend bugs**, all now fixed and covered by the
 suite:
@@ -832,10 +843,10 @@ python3 bench/jvm/run.py --quick --modes all
   ordinary input is exact. `qsort` is an insertion sort (fine for the sizes
   the corpus uses; a large array would be quadratic). `malloc` never reuses
   memory and the region is fixed at 8 MiB.
-- A core with address-taken locals or `alloca` cannot be split: its frame is
-  allocated by the method prologue, and a part would not own the allocation.
-  A >64 KiB method that also takes addresses is rejected (program 38). Making
-  the frame part of the split state is the next step.
+- A framed core (address-taken locals or `alloca`) can be split: the frame
+  base travels in the splitter's state arrays and the dispatcher owns its
+  allocation and release. A computed-goto core still cannot split, because its
+  address-taken label set is function-local and cannot cross part methods.
 - `alloca` memory comes from the frame arena and is freed by the return that
   ends the activation, exactly like C. A loop that allocates keeps growing the
   arena until the function returns (also like C); the region is 16 MiB.
@@ -859,8 +870,8 @@ python3 bench/jvm/run.py --quick --modes all
   would need a formatter that writes into a caller buffer. A variadic call
   allocates one area from the same bump arena as stack frames; the caller
   releases it on return, so only calls in progress hold memory.
-- No SIMD (`V*` ops are not lowered yet) and no >64 KiB method that also
-  needs a stack frame.
+- Vectorised C is compiled as its scalar loop; the `V*` netlist ops are not
+  lowered by this backend (the target's design is scalar stack code).
 - Recursion depth is bounded by the JVM thread stack (`-Xss`), not by the C
   stack; non-tail deep recursion surfaces as `StackOverflowError`.
 - Division by zero throws `ArithmeticException` where C has undefined

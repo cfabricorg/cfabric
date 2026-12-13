@@ -1219,6 +1219,17 @@ static bool emit_dispatcher(Emit *e, const StProgram *p, const IPCore *core,
     c1(e, J_OP_NEWARRAY); buf_u1(&e->code, 7);       /* T_DOUBLE */
     c_local_raw(e, ST_TYPE_REF, sd_l, true);
 
+    /* A framed core allocates its heap frame once, here; the parts receive
+     * the base through the state array (the frame local is part of the frame
+     * vector) and the dispatcher releases it when the run finishes. */
+    if (p->frame_local >= 0) {
+        c_local_raw(e, ST_TYPE_REF, sl_l, false);
+        c_iconst(e, (int32_t)p->frame_local);
+        c_lconst(e, p->frame_bytes);
+        c_invokestatic(e, e_helper(e, H_STACK_ALLOC));
+        c1(e, J_OP_LASTORE);
+    }
+
     /* The ABI passes every parameter as a raw long. */
     for (uint32_t i = 0; i < np; i++) {
         c_local_raw(e, ST_TYPE_REF, sl_l, false);
@@ -1277,6 +1288,12 @@ static bool emit_dispatcher(Emit *e, const StProgram *p, const IPCore *core,
     }
     uint32_t done = (uint32_t)e->code.len;
     e_frame_push(e, done, s_frame_pc, 1, 2, (uint16_t)npar);
+    if (p->frame_local >= 0) {
+        c_local_raw(e, ST_TYPE_REF, sl_l, false);
+        c_iconst(e, (int32_t)p->frame_local);
+        c1(e, J_OP_LALOAD);
+        c_invokestatic(e, e_helper(e, H_STACK_RELEASE));
+    }
     if (ret_void) {
         c1(e, J_OP_RETURN);
     } else {
@@ -1785,6 +1802,16 @@ static bool build_parts(Emit *e, const StProgram *p, const uint32_t *off,
             if (parts[nparts - 1] != s) parts[nparts++] = s;
             s = best;
         }
+        /* The segment that fits ends the block; its start is a part too. */
+        if (s != cur && parts[nparts - 1] != s) {
+            if (nparts == cap) {
+                cap *= 2;
+                uint32_t *np = realloc(parts, cap * sizeof(uint32_t));
+                if (!np) { e_fail(e, "out of memory splitting a method"); free(parts); return false; }
+                parts = np;
+            }
+            parts[nparts++] = s;
+        }
         if (i < p->count) {
             if (nparts == cap) {
                 cap *= 2;
@@ -2031,14 +2058,13 @@ static bool emit_core(Emit *e, const IPCore *core, uint16_t name_idx, uint16_t d
     /* Leave headroom for a part's prologue/epilogue and its frames: the
      * 65535-byte limit is on code_length, not on the attribute. */
     uint32_t budget = 56000;
-    if (p->frame_local >= 0) budget = 65535;   /* the splitter cannot carry a frame */
-    if (core->label_addresses) budget = 65535; /* nor a computed goto's label set */
+    if (core->label_addresses) budget = 65535; /* the label set cannot cross parts */
     const char *force = getenv("CF_JVM_FORCE_SPLIT");
     if (force && *force) {
         long v = strtol(force, NULL, 10);
         if (v >= 64 && v < 60000) budget = (uint32_t)v;
         else budget = 4000;      /* sensible default for a malformed value */
-        if (p->frame_local >= 0 || core->label_addresses) budget = 65535;
+        if (core->label_addresses) budget = 65535;
     }
 
     uint32_t max_stack = 2u * (uint32_t)p->max_stack + p->fuse_stack + 2u +
