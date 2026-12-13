@@ -31,6 +31,7 @@ SUITES = [
     ("checked_ir",      ["make", "test-checked"]),
     ("vala",            ["python3", "tests/frontends/vala/test_vala.py"]),
     ("ts",              ["python3", "tests/frontends/ts/test_ts.py"]),
+    ("micro_java",      ["python3", "tests/frontends/micro/test_micro_java.py"]),
     ("pkgconfig",       ["python3", "tests/integration/test_pkgconfig.py"]),
     ("verilog_bm",      ["python3", "tests/backends/fpga/test_verilog_and_bm.py"]),
     ("rv64_qemu",       ["python3", "tests/backends/rv64/test_rv64_qemu.py"]),

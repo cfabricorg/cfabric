@@ -259,6 +259,7 @@ test: all x64
 	python3 tests/frontends/vala/test_vala.py
 	$(if $(filter v,$(FRONTENDS)),python3 tests/frontends/v/test_v.py)
 	python3 tests/frontends/ts/test_ts.py
+	$(if $(filter 1,$(LEGACY_MICRO)),python3 tests/frontends/micro/test_micro_java.py)
 	$(if $(filter tforth,$(FRONTENDS)),python3 tests/frontends/tforth/test_tforth.py)
 	python3 tests/integration/test_pkgconfig.py
 	python3 tests/backends/fpga/test_verilog_and_bm.py
@@ -654,6 +655,7 @@ test-portable: all
 	python3 tests/frontends/vala/test_vala.py
 	$(if $(filter v,$(FRONTENDS)),python3 tests/frontends/v/test_v.py)
 	python3 tests/frontends/ts/test_ts.py
+	$(if $(filter 1,$(LEGACY_MICRO)),python3 tests/frontends/micro/test_micro_java.py)
 	$(if $(filter tforth,$(FRONTENDS)),python3 tests/frontends/tforth/test_tforth.py)
 	python3 tests/integration/test_pkgconfig.py
 	python3 tests/backends/gpu/test_gpu_targets.py

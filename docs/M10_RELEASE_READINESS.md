@@ -26,7 +26,7 @@ CFabric is a zero-dependency C99 compiler, micro-JIT, and FPGA-HLS toolchain bui
 | **Rust (Micro)** | **Experimental** | `.rs` / `--lang=rust` | Numeric/HLS subset; no borrow checker, traits, enums, or Cargo/stdlib. |
 | **Go (Micro)** | **Experimental** | `.go` / `--lang=go` | Numeric/HLS subset; no goroutines, channels, interfaces, or GC. |
 | **JS / TS (Micro)** | **Experimental** | `.js`, `.ts` / `--lang=js` | Numeric/HLS subset; no closures, prototypes, async, or DOM/Node APIs. |
-| **Java (Micro)** | **Experimental** | `.java` / `--lang=java` | Static numeric/HLS subset; no OOP dispatch, exceptions, or JVM stdlib. |
+| **Java (Micro)** | **Experimental** | `.java` / `--lang=java` | See the [Java source guide](micro-java.md) for the current subset and limitations. |
 | **PHP (Micro)** | **Experimental** | `.php` / `--lang=php` | Numeric/HLS subset; no dynamic arrays, OOP, or web runtime. |
 | **BASIC (Micro)** | **Experimental** | `.bas` / `--lang=basic` | Numeric/HLS subset; structured loops/functions only. |
 | **Forth (Micro)** | **Experimental** | `.fs`, `.fth` / `--lang=forth` | Stack-machine numeric subset; lowers stack ops to `OP_MEM_LD`/`OP_MEM_ST` (larger Verilog FSMs). |

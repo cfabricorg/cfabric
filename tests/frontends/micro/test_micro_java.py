@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""Exercise the Java source frontend."""
+from pathlib import Path
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[3]
+CF = ROOT / "cfabric"
+
+
+def run(*cmd, success=True):
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    if success != (p.returncode == 0) or p.returncode < 0:
+        raise AssertionError(f"{cmd} exited {p.returncode}\n{p.stdout}{p.stderr}")
+    return p
+
+
+def check(expected, *cmd):
+    actual = run(*cmd).stdout
+    if actual != expected:
+        raise AssertionError(f"{cmd}: expected {expected!r}, got {actual!r}")
+
+
+def main():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        check("42\n", CF, "--lang=java", "-e", """
+            class A { static int f(int n) { return n + 1; } }
+            class Main { public static void main(String[] args) {
+                System.out.println(A.f(B.f(40)));
+            } }
+            class B { static int f(int n) { return n + 1; } }
+        """)
+        def program(body):
+            return "class Main { public static void main(String[] args) {" + body + "} }"
+
+        numeric = program("int n = 1; for (int i=0; i<3; i++) n = n+i; System.out.println(n);")
+        check("4\n", CF, "--lang=java", "-e", numeric)
+        run(CF, "--lang=java", "--verilog", "--tb", "-o", tmp / "sum.v", "-e", numeric)
+        errors = [
+            ("class A { static void f() {} static void f(int n) {} }", "overloaded"),
+            (program("int[] a = {1, 2};"), "arrays"),
+        ]
+        for source, expected in errors:
+            result = run(CF, "--lang=java", "-e", source, success=False)
+            if expected not in result.stderr:
+                raise AssertionError(f"expected {expected!r}, got {result.stderr!r}")
+        print(f"PASS numeric JIT and Verilog, {len(errors)} error cases")
+
+
+if __name__ == "__main__":
+    main()

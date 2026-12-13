@@ -72,6 +72,8 @@ make test-par                 # full macOS matrix run concurrently
 | **TypeScript & Typed Forth** | **Experimental** | `.ts` / `--lang=ts`, `.tforth` / `--lang=tforth` | Native functions + `JSON.parse`/`JSON.stringify` ([TS examples](examples/ts/)); stack-effect checked Forth ([Guide](docs/tforth/README.md)). |
 | **19 Legacy Micro-Languages** | **Experimental** | `.go`, `.js`, `.java`, `.php`, `.bas`, `.fs`/`.fth`, `.jl`, `.lua`, `.r`, `.f90`, `.pas`, `.cpp`, `.cs`, `.nim`, `.chpl`, `.odin`, `.d`, `.adb`, `.mojo` | Best-effort numeric/HLS translators (`src/micro/`), verified by `tests/frontends/micro/test_micro_samples.py` and `tests/frontends/micro/test_micro_conformance.py` (55/55). [Matrix](docs/M10_RELEASE_READINESS.md) |
 
+See the [Java source guide](docs/micro-java.md) for examples and limitations.
+
 Build a single frontend with e.g. `make FRONTENDS=vala` or `make FRONTENDS=v`.
 
 ---
