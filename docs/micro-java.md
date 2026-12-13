@@ -15,6 +15,15 @@ another recursively, by name or through a class qualifier. Parameters and
 locals support the scalar numeric types, `boolean` and `String`. Use
 `System.out.print` or `System.out.println` for output.
 
+## Constants
+
+Use `final int limit = 10;` for a local and `static final int LIMIT = 10;`
+for a class constant. Java reserves `const` and uses `final` for this purpose.
+A final reference prevents reassignment. Its object can still change.
+Static field initializers run before main, including direct dependencies on
+fields in later classes. Lazy class loading and static initializer blocks
+are outside this subset.
+
 ## Remaining gaps
 
 - One source file per program. Packages, general imports, class files as input,

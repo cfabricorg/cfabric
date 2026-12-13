@@ -12,11 +12,11 @@ enum {
 };
 
 typedef struct { CfStr text; int line, match; } JToken;
-typedef struct { int name, type; } JVar;
-typedef struct { int name, body; } JClass;
+typedef struct { int name, type; bool fixed; } JVar;
+typedef struct { int name, body; bool fixed; } JClass;
 typedef struct {
     int owner, name, type, body, count;
-    bool shared, method;
+    bool shared, fixed, method, initialized, initializing;
     JVar params[J_PARAMS];
 } JMember;
 typedef struct {
@@ -33,7 +33,7 @@ static struct {
     MicroBuf *out;
     int pos, nclass, nmember, nlocal, entry, owner, method;
     int depth;
-
+    bool wrapper, static_init;
     size_t used;
 } j;
 
@@ -166,6 +166,7 @@ static const char *ctype(int type) {
 }
 
 static int read_type(void) {
+    if (at(j.pos, "const")) JERR(j.pos, "Java uses 'final' for constants");
     int type = type_at(j.pos);
     if (type == J_UNKNOWN) JERR(j.pos, "unsupported Java type '%.*s'", NAME(j.pos));
     j.pos++;
@@ -180,10 +181,11 @@ static int lookup(int c, int token, bool method) {
     return 0;
 }
 
-static void modifiers(bool *shared) {
+static void modifiers(bool *shared, bool *fixed) {
     while (true) {
         if (take("public") || take("private") || take("protected")) continue;
         if (take("static")) *shared = true;
+        else if (take("final")) *fixed = true;
         else break;
     }
 }
@@ -195,7 +197,7 @@ static void index_class(int c) {
         if (j.nmember == J_MEMBERS) JERR(j.pos, "too many Java members");
         JMember *m = &members[++j.nmember];
         *m = (JMember){.owner = c};
-        modifiers(&m->shared);
+        modifiers(&m->shared, &m->fixed);
         if (!m->shared) JERR(j.pos, "expected a static Java member");
         m->type = read_type();
         m->name = name();
@@ -205,19 +207,30 @@ static void index_class(int c) {
             if (prev->owner == c && prev->method == m->method && same(prev->name, m->name))
                 JERR(m->name, "duplicate or overloaded Java member '%.*s'", NAME(m->name));
         }
-        if (!m->method) JERR(m->name, "expected a static Java method");
+        if (!m->method) {
+            if (take("=")) {
+                m->body = j.pos;
+                while (tokens[j.pos].text.len && !at(j.pos, ";") && !at(j.pos, "}")) j.pos++;
+            }
+            if (m->shared) j.wrapper = true;
+            if (m->shared && m->fixed && !m->body) JERR(m->name, "static final field needs an initializer");
+            expect(";");
+            continue;
+        }
         bool entry = m->shared && at(m->name, "main");
         if (entry) {
             if (j.entry) JERR(m->name, "multiple Java entry points");
             j.entry = j.nmember;
             m->type = J_INT; /* Preserve legacy int main and return 0 examples. */
             if (!at(j.pos, ")")) {
+                take("final");
                 expect("String"); expect("["); expect("]"); name();
             }
         } else if (!at(j.pos, ")")) {
             do {
                 if (m->count == J_PARAMS) JERR(j.pos, "too many Java parameters");
                 JVar *v = &m->params[m->count++];
+                v->fixed = take("final");
                 v->type = read_type();
                 v->name = name();
             } while (take(","));
@@ -235,7 +248,7 @@ static void index_program(void) {
         if (j.nclass == J_CLASSES) JERR(j.pos, "too many Java classes");
         JClass c = {0};
         bool shared = false;
-        modifiers(&shared);
+        modifiers(&shared, &c.fixed);
         expect("class");
         c.name = name();
         if (class_id(c.name)) JERR(c.name, "duplicate Java class");
@@ -266,6 +279,7 @@ static JValue value(int type, const char *code) {
 static JValue expression(int prec);
 static void statement(void);
 static void block(void);
+static void initialize_field(int id);
 
 static void check_type(int expected, int actual, int pos) {
     if (expected == actual) return;
@@ -299,11 +313,17 @@ static JValue member(int c, int token) {
     bool method = at(j.pos, "(");
     int id = lookup(c, token, method);
     if (!id) JERR(token, "unknown Java member '%.*s'", NAME(token));
-    return call(id);
+    JMember *m = &members[id];
+    if (method) return call(id);
+    if (j.static_init && m->shared && m->body) initialize_field(id);
+    const char *code = format("jf%d", id);
+    JValue v = value(m->type, code);
+    v.writable = !m->fixed;
+    return v;
 }
 
 static void writable(JValue v, int pos) {
-    if (!v.writable) JERR(pos, "cannot modify a non-variable expression");
+    if (!v.writable) JERR(pos, "cannot modify a final variable or non-variable expression");
 }
 
 static JValue primary(void) {
@@ -341,7 +361,7 @@ static JValue primary(void) {
     JVar *v = local(t);
     if (v && !at(j.pos, "(")) {
         JValue result = value(v->type, format("v%d", v->name));
-        result.writable = true;
+        result.writable = !v->fixed;
         return result;
     }
     int c = class_id(t);
@@ -435,6 +455,8 @@ static void print_statement(void) {
 }
 
 static void simple_statement(void) {
+    bool fixed = take("final");
+    if (at(j.pos, "const")) JERR(j.pos, "Java uses 'final' for constants");
     if (type_at(j.pos) != J_UNKNOWN && !at(j.pos + 1, ".")) {
         int type = read_type();
         if (at(j.pos, "[")) JERR(j.pos, "Java arrays are not supported");
@@ -444,9 +466,10 @@ static void simple_statement(void) {
             JValue init = expression(1);
             check_type(type, init.type, token);
             OUT(" = %s", init.code);
-        }
-        bind((JVar){.name = token, .type = type});
+        } else if (fixed) JERR(token, "final local needs an initializer");
+        bind((JVar){.name = token, .type = type, .fixed = fixed});
     } else {
+        if (fixed) JERR(j.pos, "expected a type after final");
         JValue v = expression(1);
         OUT("%s", v.code);
     }
@@ -510,6 +533,14 @@ static void statement(void) {
     j.depth--;
 }
 
+static void emit_runtime(void) {
+    mb_emit_prelude(j.out);
+    for (int i = 1; i <= j.nmember; i++) {
+        JMember *m = &members[i];
+        if (!m->method && m->shared) OUT("static %s jf%d;\n", ctype(m->type), i);
+    }
+}
+
 static void parameters(JMember *m) {
     if (!m->count) OUT("void");
     for (int k = 0; k < m->count; k++) {
@@ -521,7 +552,7 @@ static void parameters(JMember *m) {
 
 static void signature(int id) {
     JMember *m = &members[id];
-    if (id == j.entry) OUT("int main(");
+    if (id == j.entry && !j.wrapper) OUT("int main(");
     else OUT("static %s jm%d(", ctype(m->type), id);
     parameters(m);
 }
@@ -542,6 +573,35 @@ static void begin_method(int c, int id) {
     for (int k = 0; k < members[id].count; k++) bind(members[id].params[k]);
 }
 
+/* Resolve references to constants in later classes before assigning the
+ * referring field. Preserve the surrounding expression's source cursor. */
+static void initialize_field(int id) {
+    JMember *m = &members[id];
+    if (m->initialized) return;
+    if (m->initializing) JERR(m->name, "cyclic Java field initializer");
+    m->initializing = true;
+    int pos = j.pos, owner = j.owner;
+    size_t used = j.used;
+    j.pos = m->body;
+    j.owner = m->owner;
+    JValue init = expression(1);
+    check_type(m->type, init.type, m->name);
+    expect(";");
+    OUT("%sjf%d = %s;\n", m->shared ? "" : "self->", id, init.code);
+    j.pos = pos;
+    j.owner = owner;
+    j.used = used;
+    m->initialized = true;
+    m->initializing = false;
+}
+
+static void initialize_fields(int c, bool shared) {
+    for (int i = 1; i <= j.nmember; i++) {
+        JMember *m = &members[i];
+        if (!m->method && m->owner == c && m->shared == shared && m->body) initialize_field(i);
+    }
+}
+
 static void emit_method(int id) {
     JMember *m = &members[id];
     begin_method(m->owner, id);
@@ -559,10 +619,20 @@ void micro_java_to_c(const char *src, MicroBuf *out) {
     j.out = out;
     tokenize(src);
     index_program();
-    mb_emit_prelude(j.out);
+    emit_runtime();
     forward_declarations();
     for (int i = 1; i <= j.nmember; i++) {
         if (members[i].method) emit_method(i);
     }
-
+    if (j.wrapper && j.entry) {
+        OUT("int main(void) { int status = 0;\n");
+        j.static_init = true;
+        for (int c = 1; c <= j.nclass; c++) {
+            begin_method(c, j.entry);
+            initialize_fields(c, true);
+        }
+        j.static_init = false;
+        OUT("status = jm%d();\n", j.entry);
+        OUT("return status; }\n");
+    }
 }

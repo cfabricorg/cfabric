@@ -31,6 +31,16 @@ def main():
             } }
             class B { static int f(int n) { return n + 1; } }
         """)
+        check("42\n", CF, "--lang=java", "-e", """
+            class Main {
+                static final int N = Later.K * 2;
+                public static void main(String[] args) {
+                    final int result = N;
+                    System.out.println(result);
+                }
+            }
+            class Later { static final int K = 21; }
+        """)
         def program(body):
             return "class Main { public static void main(String[] args) {" + body + "} }"
 
@@ -38,6 +48,9 @@ def main():
         check("4\n", CF, "--lang=java", "-e", numeric)
         run(CF, "--lang=java", "--verilog", "--tb", "-o", tmp / "sum.v", "-e", numeric)
         errors = [
+            (program("final int n = 3; n++;"), "final"),
+            (program("const int n = 3;"), "final"),
+            ("class A { static final int N=1; }" + program("A.N=4;"), "final"),
             ("class A { static void f() {} static void f(int n) {} }", "overloaded"),
             (program("int[] a = {1, 2};"), "arrays"),
         ]
