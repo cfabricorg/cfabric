@@ -1535,10 +1535,15 @@ static void pnr_one_core(IPCore *core, int target_arch) {
         if (target_arch == ARCH_PPC32 && (n->op == OP_FTOI || n->op == OP_FTOU))
             goto ppc_spill_only;
 
-        /* Marked FP values (and raw-access nodes) stay in memory.  The
-         * pair-based FP files have no wire allocator yet. */
-        bool ppc_fp_wire = is_fp && (s_fp_raw[i] || target_arch == ARCH_ARM32 ||
-                                     target_arch == ARCH_OR1K || target_arch == ARCH_MIPS32);
+        /* A shared GPR file (OpenRISC, MIPS32) only allocates single-precision
+         * FP wires: a double wire would need a reserved pair.  Marked values
+         * stay in memory on every target. */
+        bool fp_shared_file = (target_arch == ARCH_OR1K || target_arch == ARCH_MIPS32);
+        bool ppc_fp_wire = is_fp && (s_fp_raw[i] ||
+                                     (fp_shared_file && !(n->flags & FLAG_F32)));
+        /* On a shared file the comb pool is the integer pool, so a raw FP
+         * value would otherwise be handed a GPR its emitter does not fill. */
+        if (is_fp && fp_shared_file && ppc_fp_wire) goto ppc_spill_only;
 
         /* 4a. Zero-cost Flip-Flop Pinning (with swap-safety check) */
         if (!ppc_fp_wire && n->op == OP_FFLOP_RD) {
@@ -1838,9 +1843,11 @@ static void pnr_one_core(IPCore *core, int target_arch) {
             }
         }
 
-        /* 4d. Allocate from appropriate combinational register pool */
+        /* 4d. Allocate from appropriate combinational register pool.  On a
+         * shared GPR file an FP wire competes for the same registers as an
+         * integer wire, so it must use the integer pool's occupancy state. */
         bool got = false;
-        if (is_fp) {
+        if (is_fp && !fp_shared_file) {
             for (int r = 0; r < n_active_fp_comb; r++) {
                 if (fp_free_at[r] <= (int32_t)i) {
                     uint8_t cand = active_fp_comb[r];
@@ -1889,10 +1896,11 @@ static void pnr_one_core(IPCore *core, int target_arch) {
         }
         /* 4e: Belady farthest-use eviction in hot loops when all combinational regs are full */
         if (!got && i < main_end && g_cf_node_heat[i] >= 10u && !pnr_op_is_vec(n->op)) {
-            int32_t *f_arr = is_fp ? fp_free_at : int_free_at;
-            int32_t *o_arr = is_fp ? fp_owner   : int_owner;
-            const uint8_t *c_arr = is_fp ? active_fp_comb : active_int_comb;
-            int n_act = is_fp ? n_active_fp_comb : n_active_int_comb;
+            bool fp_arrays = is_fp && !fp_shared_file;
+            int32_t *f_arr = fp_arrays ? fp_free_at : int_free_at;
+            int32_t *o_arr = fp_arrays ? fp_owner   : int_owner;
+            const uint8_t *c_arr = fp_arrays ? active_fp_comb : active_int_comb;
+            int n_act = fp_arrays ? n_active_fp_comb : n_active_int_comb;
             int victim = -1;
             int32_t best_end = (int32_t)end_use;
             for (int r = 0; r < n_act; r++) {

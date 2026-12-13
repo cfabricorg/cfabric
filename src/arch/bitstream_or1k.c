@@ -261,6 +261,20 @@ static void fp_st(uint16_t slot, uint32_t r, bool f32) {
     if (!f32) sw_off(FP, r + 1u, slot_disp(slot) + 4);
 }
 
+/* A single-precision FP wire can live in a shared GPR home.  Doubles always
+ * spill (their pair home is only used for Flip-Flops), so they keep using the
+ * frame slot. */
+static void fp_ld_wire(const IPCore *core, uint32_t r, uint16_t id, bool f32) {
+    const Node *w = &g_cf.nodes[id];
+    if (f32 && reg_home(w->reg)) { if (w->reg != r) move_reg(r, w->reg); return; }
+    fp_ld(r, expr_slot(core, id), f32);
+}
+static void fp_st_wire(const IPCore *core, uint16_t id, uint32_t r, bool f32) {
+    const Node *w = &g_cf.nodes[id];
+    if (f32 && reg_home(w->reg)) { if (w->reg != r) move_reg(w->reg, r); return; }
+    fp_st(expr_slot(core, id), r, f32);
+}
+
 /* A double whose Flip-Flop home is a GPR pair occupies two consecutive words,
  * in the same order as an 8-byte frame slot.  These copy both words between a
  * pair home and a wire (which may itself have a pair home). */
@@ -1026,76 +1040,76 @@ static void emit_core(IPCore *core) {
         }
         case OP_FADD: case OP_FSUB: case OP_FMUL: case OP_FDIV: {
             bool f32 = node_f32(n);
-            fp_ld(FA, expr_slot(core, n->in0), f32);
-            fp_ld(FB, expr_slot(core, n->in1), f32);
+            fp_ld_wire(core, FA, n->in0, f32);
+            fp_ld_wire(core, FB, n->in1, f32);
             uint32_t sub = n->op == OP_FADD ? 0u : n->op == OP_FSUB ? 1u
                          : n->op == OP_FMUL ? 2u : 3u;
             if (f32) fp3_s(FC, FA, FB, sub);
             else     fp3_d(FC, FA, FB, sub + 0x10u);
-            fp_st(dst, FC, f32);
+            fp_st_wire(core, i, FC, f32);
             break;
         }
         case OP_FNEG:
         case OP_FABS: {
             bool f32 = node_f32(n);
-            fp_ld(FA, expr_slot(core, n->in0), f32);
+            fp_ld_wire(core, FA, n->in0, f32);
             li32(FT, n->op == OP_FNEG ? 0x80000000u : 0x7FFFFFFFu);
             if (f32) m_xor(FC, FA, FT);
             else     m_xor(FC, FA, FT);          /* the high word carries the sign */
             if (!f32) move_reg(FC + 1u, FA + 1u);
-            fp_st(dst, FC, f32);
+            fp_st_wire(core, i, FC, f32);
             break;
         }
         case OP_FSQRT:
             cf_die(0, "OR1K: square root has no hardware instruction");
         case OP_FFLOOR: {
             bool f32 = node_f32(n);
-            fp_ld(FA, expr_slot(core, n->in0), f32);
+            fp_ld_wire(core, FA, n->in0, f32);
             if (f32) { fp_cvt_s(FB, FA, 0x05); fp_cvt_s(FC, FB, 0x04); fp3_s(0, FC, FA, 0x0c); }
             else     { fp_cvt_d(FB, FA, 0x17); fp_cvt_d(FC, FB, 0x14); fp3_d(0, FC, FA, 0x18); }
             uint32_t skip = branch_placeholder(0x04);
             m_addi(FB, FB, -1);
             if (f32) fp_cvt_s(FC, FB, 0x04); else fp_cvt_d(FC, FB, 0x14);
             patch_j(skip, s_off);
-            fp_st(dst, FC, f32);
+            fp_st_wire(core, i, FC, f32);
             break;
         }
         case OP_FMIN:
         case OP_FMAX: {
             bool f32 = node_f32(n);
-            fp_ld(FA, expr_slot(core, n->in0), f32);
-            fp_ld(FB, expr_slot(core, n->in1), f32);
+            fp_ld_wire(core, FA, n->in0, f32);
+            fp_ld_wire(core, FB, n->in1, f32);
             uint32_t sub = (n->op == OP_FMIN ? 0x0cu : 0x0au) + (f32 ? 0u : 0x10u);
             if (f32) fp3_s(0, FA, FB, sub); else fp3_d(0, FA, FB, sub);
             m_cmov(FC, FA, FB);
             if (!f32) m_cmov(FC + 1u, FA + 1u, FB + 1u);
-            fp_st(dst, FC, f32);
+            fp_st_wire(core, i, FC, f32);
             break;
         }
         case OP_DSP_FMADD: {
             bool f32 = node_f32(n);
-            fp_ld(FC, expr_slot(core, n->in2), f32);
-            fp_ld(FA, expr_slot(core, n->in0), f32);
-            fp_ld(FB, expr_slot(core, n->in1), f32);
+            fp_ld_wire(core, FC, n->in2, f32);
+            fp_ld_wire(core, FA, n->in0, f32);
+            fp_ld_wire(core, FB, n->in1, f32);
             if (f32) fp3_s(FC, FA, FB, 0x07); else fp3_d(FC, FA, FB, 0x17);
-            fp_st(dst, FC, f32);
+            fp_st_wire(core, i, FC, f32);
             break;
         }
         case OP_DSP_FMSUB: {
             bool f32 = node_f32(n);
-            fp_ld(FC, expr_slot(core, n->in2), f32);
-            fp_ld(FA, expr_slot(core, n->in0), f32);
-            fp_ld(FB, expr_slot(core, n->in1), f32);
+            fp_ld_wire(core, FC, n->in2, f32);
+            fp_ld_wire(core, FA, n->in0, f32);
+            fp_ld_wire(core, FB, n->in1, f32);
             if (f32) { fp3_s(FT, FA, FB, 0x02); fp3_s(FC, FC, FT, 0x01); }
             else     { fp3_d(FT, FA, FB, 0x12); fp3_d(FC, FC, FT, 0x11); }
-            fp_st(dst, FC, f32);
+            fp_st_wire(core, i, FC, f32);
             break;
         }
         case OP_FCMP: {
             bool f32 = node_f32(n);
             uint8_t cc = (uint8_t)n->aux;
-            fp_ld(FA, expr_slot(core, n->in0), f32);
-            fp_ld(FB, expr_slot(core, n->in1), f32);
+            fp_ld_wire(core, FA, n->in0, f32);
+            fp_ld_wire(core, FB, n->in1, f32);
             uint32_t sub = (cc == CC_LT || cc == CC_GE) ? 0x0cu
                          : (cc == CC_LE || cc == CC_GT) ? 0x0du : 0x08u;
             bool swap = (cc == CC_GT || cc == CC_GE);
@@ -1127,13 +1141,13 @@ static void emit_core(IPCore *core) {
             } else {
                 if (f32) fp_cvt_s(FC, FA, 0x04); else fp_cvt_d(FC, FA, 0x14);
             }
-            fp_st(dst, FC, f32);
+            fp_st_wire(core, i, FC, f32);
             break;
         }
         case OP_FTOI:
         case OP_FTOU: {
             bool f32 = node_f32(n);
-            fp_ld(FA, expr_slot(core, n->in0), f32);
+            fp_ld_wire(core, FA, n->in0, f32);
             if (n->op == OP_FTOU) {
                 if (f32) li32(FB, 0x4F000000u);        /* 2^31 */
                 else     { li32(FB, 0x41E00000u); li32(FB + 1u, 0); }
@@ -1154,14 +1168,14 @@ static void emit_core(IPCore *core) {
             break;
         }
         case OP_F32_TO_F64:
-            fp_ld(FA, expr_slot(core, n->in0), true);
+            fp_ld_wire(core, FA, n->in0, true);
             emit32((0x32u << 26) | (FC << 21) | (FA << 16) | 0x34u);  /* lf.stod.d */
-            fp_st(dst, FC, false);
+            fp_st_wire(core, i, FC, false);
             break;
         case OP_F64_TO_F32:
-            fp_ld(FA, expr_slot(core, n->in0), false);
+            fp_ld_wire(core, FA, n->in0, false);
             emit32((0x32u << 26) | (FC << 21) | (FA << 16) | 0x35u);  /* lf.dtos.d */
-            fp_st(dst, FC, true);
+            fp_st_wire(core, i, FC, true);
             break;
         case OP_ATOMIC_FENCE:
             emit32(M_MSYNC);
