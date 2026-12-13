@@ -142,86 +142,114 @@ typedef struct {
     bool reachable, direct;
 } ForthBody;
 
+/* Primitive ID, spelling, operation, and direct-lowering support.
+ * Keep the order within ranges used by operation handlers. */
+#define FORTH_BUILTINS(X) \
+    X(DUP, "dup", DUP, true) X(OVER, "over", OVER, true) \
+    X(PAIR_DUP, "2dup", PAIR_DUP, true) X(PAIR_OVER, "2over", PAIR_OVER, true) \
+    X(SWAP, "swap", SWAP, true) X(ROT, "rot", ROT, true) \
+    X(NROT, "-rot", NROT, true) X(PAIR_SWAP, "2swap", PAIR_SWAP, true) \
+    X(DROP, "drop", DROP, true) X(PAIR_DROP, "2drop", PAIR_DROP, true) \
+    X(NIP, "nip", NIP, true) X(TUCK, "tuck", TUCK, true) \
+    X(PICK, "pick", PICK, true) X(ROLL, "roll", ROLL, true) \
+    X(QDUP, "?dup", QDUP, true) X(TO_R, ">r", RETURN_STACK_OP, true) \
+    X(FROM_R, "r>", RETURN_STACK_OP, true) X(COPY_R, "r@", RETURN_STACK_OP, true) \
+    X(PAIR_TO_R, "2>r", RETURN_STACK_OP, true) X(PAIR_FROM_R, "2r>", RETURN_STACK_OP, true) \
+    X(PAIR_COPY_R, "2r@", RETURN_STACK_OP, true) X(ADD, "+", ADD, true) \
+    X(SUB, "-", BINARY_OP, true) X(MUL, "*", BINARY_OP, true) \
+    X(DIV, "/", BINARY_OP, true) X(MOD, "mod", BINARY_OP, true) \
+    X(EQ, "=", BINARY_OP, true) X(NE, "<>", BINARY_OP, true) \
+    X(LT, "<", BINARY_OP, true) X(LE, "<=", BINARY_OP, true) \
+    X(GT, ">", BINARY_OP, true) X(GE, ">=", BINARY_OP, true) \
+    X(AND, "and", LOGIC_OP, true) X(OR, "or", LOGIC_OP, true) \
+    X(XOR, "xor", LOGIC_OP, true) \
+    X(NOT, "not", NOT, false) X(TO_FLAG, "bool>flag", TO_FLAG, false) \
+    X(FROM_FLAG, "flag>bool", FROM_FLAG, false) \
+    X(INC, "1+", UNARY_OP, true) X(DEC, "1-", UNARY_OP, true) \
+    X(ZERO_EQ, "0=", UNARY_OP, true) X(ZERO_LT, "0<", UNARY_OP, true) \
+    X(NEGATE, "negate", EXTRA_ARITHMETIC_OP, false) X(ABS, "abs", EXTRA_ARITHMETIC_OP, false) \
+    X(MIN, "min", EXTRA_ARITHMETIC_OP, false) X(MAX, "max", EXTRA_ARITHMETIC_OP, false) \
+    X(DIVMOD, "/mod", EXTRA_ARITHMETIC_OP, true) \
+    X(LSHIFT, "lshift", EXTRA_ARITHMETIC_OP, true) \
+    X(RSHIFT, "rshift", EXTRA_ARITHMETIC_OP, true) \
+    X(UNSIGNED_LT, "u<", EXTRA_ARITHMETIC_OP, false) \
+    X(PRINT_UNSIGNED, "u.", PRINT_UNSIGNED, false) \
+    X(TRUE, "true", TRUE, true) X(FALSE, "false", FALSE, true) \
+    X(PRINT_INT, ".", PRINT_INT, false) X(TYPE, "type", TYPE, false) \
+    X(CR, "cr", CR, false) X(EMIT, "emit", EMIT, false) \
+    X(SPACE, "space", SPACE, false) \
+    X(NARROW, "i64>i32", NARROW, true) X(WIDEN, "i32>i64", WIDEN, true) \
+    X(CHAR_GET, "c@", CHAR_ACCESS_OP, false) X(CHAR_STORE, "c!", CHAR_STORE, false) \
+    X(CHAR_NEXT, "char+", CHAR_ACCESS_OP, false) X(CHARS, "chars", CHARS, false) \
+    X(FETCH, "@", CELL_ACCESS_OP, false) X(STORE, "!", CELL_ACCESS_OP, false) \
+    X(PAIR_FETCH, "2@", CELL_ACCESS_OP, false) X(PAIR_STORE, "2!", CELL_ACCESS_OP, false) \
+    X(WRAP_ADD, "wrap+", WRAPPING_OP, true) X(WRAP_SUB, "wrap-", WRAPPING_OP, true) \
+    X(WRAP_MUL, "wrap*", WRAPPING_OP, true) X(NEW, "slice-new", BUFFER_OP, true) \
+    X(BYTES_NEW, "bytes-new", BUFFER_OP, false) \
+    X(BORROW, "borrow", BUFFER_OP, true) X(BORROW_MUT, "borrow-mut", BUFFER_OP, true) \
+    X(LEN, "slice-len", BUFFER_OP, true) \
+    X(BYTES_LEN, "bytes-len", BUFFER_OP, false) \
+    X(GET, "slice@", BUFFER_OP, true) X(SET, "slice!", BUFFER_OP, true) \
+    X(SLICE_SUB, "slice-sub", BUFFER_OP, true) X(SPLIT_MUT, "split-mut", BUFFER_OP, true) \
+    X(REBORROW, "reborrow", BUFFER_OP, true) \
+    X(STRING_SKIP, "/string", BYTE_STRING_OP, false) \
+    X(COMPARE, "compare", BYTE_STRING_OP, false) X(SEARCH, "search", BYTE_STRING_OP, false) \
+    X(UTF8, "utf8", UTF8_OP, false) X(IS_UTF8, "utf8?", UTF8_OP, false) \
+    X(STR_SLICE, "str-slice", UTF8_OP, false) X(STR_LEN, "str-len", UTF8_OP, false) \
+    X(STR_BYTES, "str>bytes", UTF8_OP, false) X(STRING_NEW, "string-new", UTF8_OP, false) \
+    X(STRING_APPEND, "string-append", UTF8_OP, false) X(KEY, "key", CONSOLE_OP, false) \
+    X(ACCEPT, "accept", CONSOLE_OP, false) X(SPACES, "spaces", CONSOLE_OP, false) \
+    X(CHAR_LITERAL, "[char]", CHAR_LITERAL, true) \
+    X(READ_ONLY, "r/o", FILE_OP, false) X(WRITE_ONLY, "w/o", FILE_OP, false) \
+    X(READ_WRITE, "r/w", FILE_OP, false) X(BIN, "bin", FILE_OP, false) \
+    X(OPEN_FILE, "open-file", FILE_OP, false) X(CREATE_FILE, "create-file", FILE_OP, false) \
+    X(CLOSE_FILE, "close-file", FILE_OP, false) X(READ_FILE, "read-file", FILE_OP, false) \
+    X(WRITE_FILE, "write-file", FILE_OP, false) X(READ_LINE, "read-line", FILE_OP, false) \
+    X(WRITE_LINE, "write-line", FILE_OP, false) X(FLUSH_FILE, "flush-file", FILE_OP, false) \
+    X(FILE_POSITION, "file-position", FILE_OP, false) \
+    X(FILE_SIZE, "file-size", FILE_OP, false) \
+    X(REPOSITION_FILE, "reposition-file", FILE_OP, false) \
+    X(RESIZE_FILE, "resize-file", FILE_OP, false) \
+    X(FILE_STATUS, "file-status", FILE_MANAGEMENT_OP, false) \
+    X(DELETE_FILE, "delete-file", FILE_MANAGEMENT_OP, false) \
+    X(RENAME_FILE, "rename-file", FILE_MANAGEMENT_OP, false) \
+    X(DECIMAL, "decimal", DECIMAL, false) X(HEX, "hex", HEX, false) \
+    X(PICTURE_START, "<#", PICTURE_OP, false) X(PICTURE_DIGIT, "#", PICTURE_OP, false) \
+    X(PICTURE_DIGITS, "#s", PICTURE_OP, false) X(PICTURE_END, "#>", PICTURE_OP, false) \
+    X(HOLD, "hold", PICTURE_OP, false) X(SIGN, "sign", PICTURE_OP, false) \
+    X(INVERT, "invert", INVERT, false) \
+    X(RECURSE, "recurse", RECURSE, true) \
+    X(TO, "to", TO, false) X(JOIN_THREAD, "join-thread", JOIN_THREAD, false) \
+    X(TASK_START, "task-start", TASK_START, false) \
+    X(TASK_CANCEL, "task-cancel", TASK_CANCEL, false) \
+    X(TASK_YIELD, "task-yield", TASK_YIELD, false)
+
 typedef enum {
-    FORTH_DUP, FORTH_OVER, FORTH_PAIR_DUP, FORTH_PAIR_OVER, FORTH_SWAP, FORTH_ROT, FORTH_NROT, FORTH_PAIR_SWAP,
-    FORTH_DROP, FORTH_PAIR_DROP, FORTH_NIP, FORTH_TUCK, FORTH_PICK, FORTH_ROLL, FORTH_QDUP,
-    FORTH_TO_R, FORTH_FROM_R, FORTH_COPY_R, FORTH_PAIR_TO_R, FORTH_PAIR_FROM_R, FORTH_PAIR_COPY_R,
-    FORTH_ADD, FORTH_SUB, FORTH_MUL, FORTH_DIV, FORTH_MOD,
-    FORTH_EQ, FORTH_NE, FORTH_LT, FORTH_LE, FORTH_GT, FORTH_GE,
-    FORTH_AND, FORTH_OR, FORTH_XOR, FORTH_NOT, FORTH_TO_FLAG, FORTH_FROM_FLAG,
-    FORTH_INC, FORTH_DEC, FORTH_ZERO_EQ, FORTH_ZERO_LT,
-    FORTH_NEGATE, FORTH_ABS, FORTH_MIN, FORTH_MAX, FORTH_DIVMOD, FORTH_LSHIFT, FORTH_RSHIFT,
-    FORTH_UNSIGNED_LT, FORTH_PRINT_UNSIGNED,
-    FORTH_TRUE, FORTH_FALSE,
-    FORTH_PRINT_INT, FORTH_TYPE, FORTH_CR, FORTH_EMIT, FORTH_SPACE, FORTH_NARROW, FORTH_WIDEN,
-    FORTH_CHAR_GET, FORTH_CHAR_STORE, FORTH_CHAR_NEXT, FORTH_CHARS,
-    FORTH_FETCH, FORTH_STORE, FORTH_PAIR_FETCH, FORTH_PAIR_STORE,
-    FORTH_WRAP_ADD, FORTH_WRAP_SUB, FORTH_WRAP_MUL,
-    FORTH_NEW, FORTH_BYTES_NEW, FORTH_BORROW, FORTH_BORROW_MUT, FORTH_LEN, FORTH_BYTES_LEN,
-    FORTH_GET, FORTH_SET, FORTH_SLICE_SUB, FORTH_SPLIT_MUT, FORTH_REBORROW,
-    FORTH_STRING_SKIP, FORTH_COMPARE, FORTH_SEARCH,
-    FORTH_UTF8, FORTH_IS_UTF8, FORTH_STR_SLICE, FORTH_STR_LEN, FORTH_STR_BYTES,
-    FORTH_STRING_NEW, FORTH_STRING_APPEND,
-    FORTH_KEY, FORTH_ACCEPT, FORTH_SPACES, FORTH_CHAR_LITERAL,
-    FORTH_READ_ONLY, FORTH_WRITE_ONLY, FORTH_READ_WRITE, FORTH_BIN,
-    FORTH_OPEN_FILE, FORTH_CREATE_FILE, FORTH_CLOSE_FILE, FORTH_READ_FILE, FORTH_WRITE_FILE,
-    FORTH_READ_LINE, FORTH_WRITE_LINE, FORTH_FLUSH_FILE, FORTH_FILE_POSITION, FORTH_FILE_SIZE,
-    FORTH_REPOSITION_FILE, FORTH_RESIZE_FILE, FORTH_FILE_STATUS, FORTH_DELETE_FILE, FORTH_RENAME_FILE,
-    FORTH_DECIMAL, FORTH_HEX, FORTH_PICTURE_START, FORTH_PICTURE_DIGIT, FORTH_PICTURE_DIGITS,
-    FORTH_PICTURE_END, FORTH_HOLD, FORTH_SIGN,
-    FORTH_INVERT, FORTH_RECURSE, FORTH_TO, FORTH_JOIN_THREAD, FORTH_TASK_START, FORTH_TASK_CANCEL, FORTH_TASK_YIELD,
-    FORTH_USER_WORD
+#define X(id, text, operation, direct) FORTH_##id,
+    FORTH_BUILTINS(X)
+#undef X
+    FORTH_USER_WORD,
+    FORTH_RETURN_STACK_OP, FORTH_PICTURE_OP, FORTH_CONSOLE_OP,
+    FORTH_FILE_OP, FORTH_FILE_MANAGEMENT_OP, FORTH_BYTE_STRING_OP,
+    FORTH_UTF8_OP, FORTH_UNARY_OP, FORTH_CHAR_ACCESS_OP,
+    FORTH_CELL_ACCESS_OP, FORTH_LOGIC_OP, FORTH_WRAPPING_OP,
+    FORTH_EXTRA_ARITHMETIC_OP, FORTH_BUFFER_OP, FORTH_BINARY_OP,
 } ForthPrimitive;
 
-static const char *const primitive_names[] = {
-    [FORTH_DUP] = "dup", [FORTH_OVER] = "over", [FORTH_SWAP] = "swap", [FORTH_ROT] = "rot",
-    [FORTH_NROT] = "-rot", [FORTH_PAIR_SWAP] = "2swap", [FORTH_DROP] = "drop",
-    [FORTH_PAIR_DUP] = "2dup", [FORTH_PAIR_DROP] = "2drop", [FORTH_PAIR_OVER] = "2over",
-    [FORTH_NIP] = "nip", [FORTH_TUCK] = "tuck",
-    [FORTH_PICK] = "pick", [FORTH_ROLL] = "roll", [FORTH_QDUP] = "?dup",
-    [FORTH_TO_R] = ">r", [FORTH_FROM_R] = "r>", [FORTH_COPY_R] = "r@",
-    [FORTH_PAIR_TO_R] = "2>r", [FORTH_PAIR_FROM_R] = "2r>", [FORTH_PAIR_COPY_R] = "2r@",
-    [FORTH_ADD] = "+", [FORTH_SUB] = "-", [FORTH_MUL] = "*", [FORTH_DIV] = "/",
-    [FORTH_MOD] = "mod", [FORTH_EQ] = "=", [FORTH_NE] = "<>", [FORTH_LT] = "<",
-    [FORTH_LE] = "<=", [FORTH_GT] = ">", [FORTH_GE] = ">=",
-    [FORTH_AND] = "and", [FORTH_OR] = "or", [FORTH_XOR] = "xor", [FORTH_NOT] = "not",
-    [FORTH_TO_FLAG] = "bool>flag", [FORTH_FROM_FLAG] = "flag>bool",
-    [FORTH_INC] = "1+", [FORTH_DEC] = "1-", [FORTH_ZERO_EQ] = "0=", [FORTH_ZERO_LT] = "0<",
-    [FORTH_NEGATE] = "negate", [FORTH_ABS] = "abs", [FORTH_MIN] = "min", [FORTH_MAX] = "max",
-    [FORTH_DIVMOD] = "/mod", [FORTH_LSHIFT] = "lshift", [FORTH_RSHIFT] = "rshift",
-    [FORTH_UNSIGNED_LT] = "u<", [FORTH_PRINT_UNSIGNED] = "u.",
-    [FORTH_TRUE] = "true", [FORTH_FALSE] = "false",
-    [FORTH_PRINT_INT] = ".", [FORTH_TYPE] = "type", [FORTH_CR] = "cr",
-    [FORTH_EMIT] = "emit", [FORTH_SPACE] = "space",
-    [FORTH_CHAR_GET] = "c@", [FORTH_CHAR_STORE] = "c!", [FORTH_CHAR_NEXT] = "char+", [FORTH_CHARS] = "chars",
-    [FORTH_FETCH] = "@", [FORTH_STORE] = "!", [FORTH_PAIR_FETCH] = "2@", [FORTH_PAIR_STORE] = "2!",
-    [FORTH_NARROW] = "i64>i32", [FORTH_WIDEN] = "i32>i64",
-    [FORTH_WRAP_ADD] = "wrap+", [FORTH_WRAP_SUB] = "wrap-", [FORTH_WRAP_MUL] = "wrap*",
-    [FORTH_NEW] = "slice-new", [FORTH_BORROW] = "borrow", [FORTH_LEN] = "slice-len",
-    [FORTH_BYTES_NEW] = "bytes-new", [FORTH_BORROW_MUT] = "borrow-mut", [FORTH_BYTES_LEN] = "bytes-len",
-    [FORTH_GET] = "slice@", [FORTH_SET] = "slice!", [FORTH_SLICE_SUB] = "slice-sub",
-    [FORTH_SPLIT_MUT] = "split-mut", [FORTH_REBORROW] = "reborrow",
-    [FORTH_STRING_SKIP] = "/string", [FORTH_COMPARE] = "compare", [FORTH_SEARCH] = "search",
-    [FORTH_UTF8] = "utf8", [FORTH_IS_UTF8] = "utf8?", [FORTH_STR_SLICE] = "str-slice",
-    [FORTH_STR_LEN] = "str-len", [FORTH_STR_BYTES] = "str>bytes",
-    [FORTH_STRING_NEW] = "string-new", [FORTH_STRING_APPEND] = "string-append",
-    [FORTH_KEY] = "key", [FORTH_ACCEPT] = "accept", [FORTH_SPACES] = "spaces",
-    [FORTH_CHAR_LITERAL] = "[char]",
-    [FORTH_READ_ONLY] = "r/o", [FORTH_WRITE_ONLY] = "w/o", [FORTH_READ_WRITE] = "r/w", [FORTH_BIN] = "bin",
-    [FORTH_OPEN_FILE] = "open-file", [FORTH_CREATE_FILE] = "create-file", [FORTH_CLOSE_FILE] = "close-file",
-    [FORTH_READ_FILE] = "read-file", [FORTH_WRITE_FILE] = "write-file",
-    [FORTH_READ_LINE] = "read-line", [FORTH_WRITE_LINE] = "write-line", [FORTH_FLUSH_FILE] = "flush-file",
-    [FORTH_FILE_POSITION] = "file-position", [FORTH_REPOSITION_FILE] = "reposition-file",
-    [FORTH_FILE_SIZE] = "file-size",
-    [FORTH_RESIZE_FILE] = "resize-file", [FORTH_FILE_STATUS] = "file-status",
-    [FORTH_DELETE_FILE] = "delete-file", [FORTH_RENAME_FILE] = "rename-file",
-    [FORTH_DECIMAL] = "decimal", [FORTH_HEX] = "hex", [FORTH_PICTURE_START] = "<#",
-    [FORTH_PICTURE_DIGIT] = "#", [FORTH_PICTURE_DIGITS] = "#s", [FORTH_PICTURE_END] = "#>",
-    [FORTH_HOLD] = "hold", [FORTH_SIGN] = "sign",
-    [FORTH_INVERT] = "invert", [FORTH_RECURSE] = "recurse", [FORTH_TO] = "to",
-    [FORTH_JOIN_THREAD] = "join-thread", [FORTH_TASK_START] = "task-start",
-    [FORTH_TASK_CANCEL] = "task-cancel", [FORTH_TASK_YIELD] = "task-yield",
+typedef struct {
+    CfStr name;
+    ForthPrimitive operation;
+    bool direct;
+} ForthBuiltin;
+
+static const ForthBuiltin forth_builtins[] = {
+#define X(id, name, operation, direct) [FORTH_##id] = {CF_STR_INIT(name), FORTH_##operation, direct},
+    FORTH_BUILTINS(X)
+#undef X
+    [FORTH_USER_WORD] = {.operation = FORTH_USER_WORD, .direct = true},
 };
+
+#undef FORTH_BUILTINS
 
 static const char *const type_names[] = {
     [FORTH_VOID] = "void", [FORTH_I32] = "i32", [FORTH_I64] = "i64", [FORTH_BOOL] = "bool",
@@ -372,10 +400,28 @@ static ForthToken next_code_token(ForthLexer *lexer) {
     return token;
 }
 
-static ForthPrimitive find_primitive(ForthToken token) {
+enum { FORTH_BUILTIN_BUCKETS = 128 };
+static uint16_t builtin_head[FORTH_BUILTIN_BUCKETS], builtin_next[FORTH_USER_WORD];
+
+static unsigned builtin_bucket(CfStr name) {
+    return (name.len * 31u + (unsigned)tolower((unsigned char)name.ptr[0])) % FORTH_BUILTIN_BUCKETS;
+}
+
+static void index_builtins(void) {
+    static bool indexed;
+    if (indexed) return;
     for (unsigned i = 0; i < FORTH_USER_WORD; i++) {
-        if (is_token(token, primitive_names[i])) return (ForthPrimitive)i;
+        unsigned bucket = builtin_bucket(forth_builtins[i].name);
+        builtin_next[i] = builtin_head[bucket];
+        builtin_head[bucket] = i + 1;
     }
+    indexed = true;
+}
+
+static ForthPrimitive find_primitive(ForthToken token) {
+    if (!token.text.len) return FORTH_USER_WORD;
+    for (unsigned entry = builtin_head[builtin_bucket(token.text)]; entry; entry = builtin_next[entry - 1])
+        if (same_name(token.text, forth_builtins[entry - 1].name)) return (ForthPrimitive)(entry - 1);
     return FORTH_USER_WORD;
 }
 
@@ -2185,18 +2231,6 @@ static void emit_character_name(ForthBody *body, ForthToken token) {
     emit_literal(body, token, FORTH_I64, (unsigned char)*name.text.ptr);
 }
 
-static bool direct_primitive(ForthPrimitive primitive) {
-    return primitive <= FORTH_XOR ||
-           (primitive >= FORTH_INC && primitive <= FORTH_ZERO_LT) ||
-           (primitive >= FORTH_WRAP_ADD && primitive <= FORTH_WRAP_MUL) ||
-           primitive == FORTH_NARROW || primitive == FORTH_WIDEN || primitive == FORTH_TRUE ||
-           primitive == FORTH_FALSE || primitive == FORTH_CHAR_LITERAL ||
-           (primitive >= FORTH_DIVMOD && primitive <= FORTH_RSHIFT) ||
-           primitive == FORTH_NEW || primitive == FORTH_BORROW || primitive == FORTH_BORROW_MUT ||
-           primitive == FORTH_LEN || primitive == FORTH_GET || primitive == FORTH_SET || primitive == FORTH_SLICE_SUB ||
-           primitive == FORTH_SPLIT_MUT || primitive == FORTH_REBORROW || primitive == FORTH_RECURSE || primitive == FORTH_USER_WORD;
-}
-
 static void task_stack_slots(const ForthStack *stack, unsigned first, ForthToken token, bool save) {
     for (unsigned i = 0; i < stack->count; i++) {
         ForthValue value = stack->values[i];
@@ -2267,11 +2301,12 @@ static void emit_atom(ForthBody *body, ForthToken token) {
     }
     ForthPrimitive primitive = find_primitive(token);
     if (primitive == FORTH_ABS && find_word(token)) primitive = FORTH_USER_WORD;
-    if (body->direct && !direct_primitive(primitive)) direct_unsupported(token);
-    if ((worker || task) && !direct_primitive(primitive) && !(task && primitive == FORTH_TASK_YIELD))
+    const ForthBuiltin *builtin = &forth_builtins[primitive];
+    if (body->direct && !builtin->direct) direct_unsupported(token);
+    if ((worker || task) && !builtin->direct && !(task && primitive == FORTH_TASK_YIELD))
         cf_die(token.line, "tforth: '%.*s' is outside the %s subset", CF_STR_FMT(token.text),
                worker ? "checked thread worker" : "checked task");
-    switch (primitive) {
+    switch (builtin->operation) {
     case FORTH_DUP:
     case FORTH_OVER:
         duplicate(stack, primitive == FORTH_OVER, token);
@@ -2316,12 +2351,7 @@ static void emit_atom(ForthBody *body, ForthToken token) {
         if (value.integer) duplicate(stack, 0, token);
         break;
     }
-    case FORTH_TO_R:
-    case FORTH_FROM_R:
-    case FORTH_COPY_R:
-    case FORTH_PAIR_TO_R:
-    case FORTH_PAIR_FROM_R:
-    case FORTH_PAIR_COPY_R: {
+    case FORTH_RETURN_STACK_OP: {
         bool to_return = primitive == FORTH_TO_R || primitive == FORTH_PAIR_TO_R;
         bool copy = primitive == FORTH_COPY_R || primitive == FORTH_PAIR_COPY_R;
         unsigned count = primitive >= FORTH_PAIR_TO_R ? 2 : 1;
@@ -2356,60 +2386,28 @@ static void emit_atom(ForthBody *body, ForthToken token) {
         forth_base_used = true;
         emit("__tf_base = %uLL;\n", primitive == FORTH_HEX ? 16U : 10U);
         break;
-    case FORTH_PICTURE_START:
-    case FORTH_PICTURE_DIGIT:
-    case FORTH_PICTURE_DIGITS:
-    case FORTH_PICTURE_END:
-    case FORTH_HOLD:
-    case FORTH_SIGN:
+    case FORTH_PICTURE_OP:
         emit_picture(body, token, primitive);
         break;
     case FORTH_TYPE:
         emit_type(body, token);
         break;
-    case FORTH_KEY:
-    case FORTH_ACCEPT:
-    case FORTH_SPACES:
+    case FORTH_CONSOLE_OP:
         emit_console(body, token, primitive);
         break;
     case FORTH_CHAR_LITERAL:
         emit_character_name(body, token);
         break;
-    case FORTH_READ_ONLY:
-    case FORTH_WRITE_ONLY:
-    case FORTH_READ_WRITE:
-    case FORTH_BIN:
-    case FORTH_OPEN_FILE:
-    case FORTH_CREATE_FILE:
-    case FORTH_CLOSE_FILE:
-    case FORTH_READ_FILE:
-    case FORTH_WRITE_FILE:
-    case FORTH_READ_LINE:
-    case FORTH_WRITE_LINE:
-    case FORTH_FLUSH_FILE:
-    case FORTH_FILE_POSITION:
-    case FORTH_FILE_SIZE:
-    case FORTH_REPOSITION_FILE:
-    case FORTH_RESIZE_FILE:
+    case FORTH_FILE_OP:
         emit_file_op(body, token, primitive);
         break;
-    case FORTH_FILE_STATUS:
-    case FORTH_DELETE_FILE:
-    case FORTH_RENAME_FILE:
+    case FORTH_FILE_MANAGEMENT_OP:
         emit_file_management(body, token, primitive);
         break;
-    case FORTH_STRING_SKIP:
-    case FORTH_COMPARE:
-    case FORTH_SEARCH:
+    case FORTH_BYTE_STRING_OP:
         emit_byte_strings(body, token, primitive);
         break;
-    case FORTH_UTF8:
-    case FORTH_IS_UTF8:
-    case FORTH_STR_SLICE:
-    case FORTH_STR_LEN:
-    case FORTH_STR_BYTES:
-    case FORTH_STRING_NEW:
-    case FORTH_STRING_APPEND:
+    case FORTH_UTF8_OP:
         emit_utf8_op(body, token, primitive);
         break;
     case FORTH_EMIT: {
@@ -2424,14 +2422,10 @@ static void emit_atom(ForthBody *body, ForthToken token) {
         require_hosted(token);
         emit("printf(\"%s\");\n", primitive == FORTH_CR ? "\\n" : " ");
         break;
-    case FORTH_INC:
-    case FORTH_DEC:
-    case FORTH_ZERO_EQ:
-    case FORTH_ZERO_LT:
+    case FORTH_UNARY_OP:
         emit_integer_unary(body, token, primitive);
         break;
-    case FORTH_CHAR_GET:
-    case FORTH_CHAR_NEXT:
+    case FORTH_CHAR_ACCESS_OP:
         emit_char_access(body, token, primitive);
         break;
     case FORTH_CHAR_STORE:
@@ -2440,10 +2434,7 @@ static void emit_atom(ForthBody *body, ForthToken token) {
     case FORTH_CHARS:
         expect_type(peek(stack, 0, token), FORTH_I64, token);
         break;
-    case FORTH_FETCH:
-    case FORTH_STORE:
-    case FORTH_PAIR_FETCH:
-    case FORTH_PAIR_STORE:
+    case FORTH_CELL_ACCESS_OP:
         emit_cell_access(body, token, primitive);
         break;
     case FORTH_ADD:
@@ -2454,9 +2445,7 @@ static void emit_atom(ForthBody *body, ForthToken token) {
         else
             emit_operator(body, token, primitive);
         break;
-    case FORTH_AND:
-    case FORTH_OR:
-    case FORTH_XOR:
+    case FORTH_LOGIC_OP:
         emit_logic(body, token, primitive);
         break;
     case FORTH_TO_FLAG:
@@ -2491,32 +2480,13 @@ static void emit_atom(ForthBody *body, ForthToken token) {
     case FORTH_WIDEN:
         emit_conversion(body, token, primitive == FORTH_NARROW);
         break;
-    case FORTH_WRAP_ADD:
-    case FORTH_WRAP_SUB:
-    case FORTH_WRAP_MUL:
+    case FORTH_WRAPPING_OP:
         emit_wrapping_operator(body, token, primitive);
         break;
-    case FORTH_NEGATE:
-    case FORTH_ABS:
-    case FORTH_MIN:
-    case FORTH_MAX:
-    case FORTH_DIVMOD:
-    case FORTH_LSHIFT:
-    case FORTH_RSHIFT:
-    case FORTH_UNSIGNED_LT:
+    case FORTH_EXTRA_ARITHMETIC_OP:
         emit_extra_arithmetic(body, token, primitive);
         break;
-    case FORTH_NEW:
-    case FORTH_BYTES_NEW:
-    case FORTH_BORROW:
-    case FORTH_BORROW_MUT:
-    case FORTH_LEN:
-    case FORTH_BYTES_LEN:
-    case FORTH_GET:
-    case FORTH_SET:
-    case FORTH_SLICE_SUB:
-    case FORTH_SPLIT_MUT:
-    case FORTH_REBORROW:
+    case FORTH_BUFFER_OP:
         emit_buffer_op(body, token, primitive);
         break;
     case FORTH_TASK_START: {
@@ -2570,9 +2540,11 @@ static void emit_atom(ForthBody *body, ForthToken token) {
         else cf_die(token.line, "tforth: unknown word '%.*s'", CF_STR_FMT(token.text));
         break;
     }
-    default:
+    case FORTH_BINARY_OP:
         emit_operator(body, token, primitive);
         break;
+    default:
+        cf_die(token.line, "tforth: unsupported primitive '%.*s'", CF_STR_FMT(token.text));
     }
 }
 
@@ -3485,6 +3457,7 @@ void typed_forth_compile_pipeline(const char *source, const char *path) {
     int64_t start = cf_now_ns();
     const char *previous_file = g_cf.diagnostic_file;
     release_sources();
+    index_builtins();
     if (path) g_cf.diagnostic_file = path;
     forth_length = 0;
     forth_word_count = 0;
