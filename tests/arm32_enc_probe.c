@@ -91,8 +91,10 @@ int main(void) {
     CASE("vmrs APSR_nzcv, fpscr", arm32_vmrs_apsr(&s_b));
     CASE("vcvt.f64.f32 d1, s2", arm32_vcvt_f64_f32(&s_b, 1, 2));
     CASE("vcvt.f32.f64 s2, d1", arm32_vcvt_f32_f64(&s_b, 1, 2));
-    CASE("vcvtr.s32.f32 s2, s2", arm32_vcvt_fp_int(&s_b, 2, 2, false, true, true));
-    CASE("vcvtr.u32.f32 s2, s2", arm32_vcvt_fp_int(&s_b, 2, 2, false, false, true));
+    CASE("vcvt.s32.f32 s2, s2", arm32_vcvt_fp_int(&s_b, 2, 2, false, true, true));
+    CASE("vcvt.u32.f32 s2, s2", arm32_vcvt_fp_int(&s_b, 2, 2, false, false, true));
+    CASE("vcvt.s32.f64 s2, d2", arm32_vcvt_fp_int(&s_b, 2, 2, true, true, true));
+    CASE("vcvt.u32.f64 s2, d2", arm32_vcvt_fp_int(&s_b, 2, 2, true, false, true));
     CASE("vcvt.f32.s32 s2, s2", arm32_vcvt_fp_int(&s_b, 2, 2, false, true, false));
     CASE("vcvt.f64.u32 d0, s0", arm32_vcvt_fp_int(&s_b, 0, 0, true, false, false));
     CASE("vldr s2, [r1, #4]", arm32_vldr(&s_b, 2, 1, 4, false));
