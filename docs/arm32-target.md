@@ -83,7 +83,10 @@ After `push {r4, lr}` and `mov r4, sp`:
   pair, else an 8-byte-aligned stack slot) and returns them in `r0:r1`; a wide
   call result is written into the destination object and its address becomes
   the call wire's value. A subscript whose index is a 64-bit integer uses the
-  index's low word (the address is only the pair's location).
+  index's low word (the address is only the pair's location); conversions
+  between 64-bit integers and floating point are done by halves, and `u64`
+  to `f32` rounds once (round-to-odd at 53 bits above 2^53) so a value on an
+  `f32` midpoint does not double-round.
 - **Branches:** `B`/`Bcc` with a 24-bit signed offset (±32 MB), patched after
   each core is emitted.
 - **Calls:** `BL` for direct calls, `BLX` for indirect calls, with argument

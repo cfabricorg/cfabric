@@ -636,10 +636,48 @@ static uint16_t convert_wide(uint16_t w, CType from, CType to) {
             uint16_t scale = emit_const_f64(0x41F0000000000000LL);   /* 2^32 */
             uint16_t his = emit_node(OP_FMUL, FLAG_PURE | FLAG_FLOAT, 0, hi, scale, WIRE_NONE, 0);
             uint16_t d = emit_node(OP_FADD, FLAG_PURE | FLAG_FLOAT, 0, his, lo, WIRE_NONE, 0);
-            /* The f32 form converts the correctly rounded f64: for the rare
-             * value exactly on an f32 midpoint the double rounding can round
-             * the other way (see 46_u64_fp_conversions). */
-            return coerce_wire(d, make_type(TY_F64), to);
+            if (!ty_is_f32(to)) return d;
+            /* Below 2^53 the sum above is exact, so the single f32 rounding
+             * is correct.  Above it, round to odd at 53 bits first:
+             * y = v >> 11 with the dropped bits folded into the low bit.
+             * (double)y and * 2^11 are exact, so f32(y * 2^11) then has
+             * exactly one rounding (a midpoint of v stays a midpoint, and a
+             * non-midpoint keeps a sticky low bit).  Rounding the f64 sum
+             * instead rounds twice and can cross an f32 midpoint
+             * (see 46_u64_fp_conversions). */
+            uint16_t vlo = wide_ld(w, 0), vhi = wide_ld(w, 4);
+            uint16_t ylo = emit_node(OP_OR, FLAG_PURE, 0,
+                                    emit_node(OP_SHL_IMM, FLAG_PURE, 21, vhi, WIRE_NONE, WIRE_NONE, 0),
+                                    emit_node(OP_LSR_IMM, FLAG_PURE, 11, vlo, WIRE_NONE, WIRE_NONE, 0),
+                                    WIRE_NONE, 0);
+            uint16_t sticky = emit_node(OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_NE,
+                                        emit_node(OP_SHL_IMM, FLAG_PURE, 21, vlo, WIRE_NONE, WIRE_NONE, 0),
+                                        WIRE_NONE, WIRE_NONE, 0);
+            ylo = emit_node(OP_OR, FLAG_PURE, 0, ylo, sticky, WIRE_NONE, 0);
+            uint16_t yhi = emit_node(OP_LSR_IMM, FLAG_PURE, 11, vhi, WIRE_NONE, WIRE_NONE, 0);
+            uint16_t scale11 = emit_const_f64(0x40A0000000000000LL);  /* 2^11 */
+            uint16_t dro = emit_node(OP_FMUL, FLAG_PURE | FLAG_FLOAT, 0,
+                                     emit_node(OP_FADD, FLAG_PURE | FLAG_FLOAT, 0,
+                                               emit_node(OP_FMUL, FLAG_PURE | FLAG_FLOAT, 0,
+                                                         emit_node(OP_UTOF, FLAG_PURE | FLAG_FLOAT, 0, yhi,
+                                                                   WIRE_NONE, WIRE_NONE, 0),
+                                                         scale, WIRE_NONE, 0),
+                                               emit_node(OP_UTOF, FLAG_PURE | FLAG_FLOAT, 0, ylo,
+                                                         WIRE_NONE, WIRE_NONE, 0),
+                                               WIRE_NONE, 0),
+                                     scale11, WIRE_NONE, 0);
+            /* Merge on memory: both arms store the f64 they selected. */
+            uint16_t slot = wide_slot();
+            emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_F64, 0), wide_addr(slot), WIRE_NONE, d, 0);
+            uint32_t keep = alloc_label();
+            uint16_t small = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, vhi,
+                                       emit_const_int(0x200000), WIRE_NONE, 0);
+            emit_node(OP_BRNZ, 0, 0, small, WIRE_NONE, WIRE_NONE, (int32_t)keep);
+            emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_F64, 0), wide_addr(slot), WIRE_NONE, dro, 0);
+            emit_label(keep);
+            return coerce_wire(emit_node(OP_MEM_LD, 0, MEM_AUX(MEM_F64, 0), wide_addr(slot),
+                                         WIRE_NONE, WIRE_NONE, 0),
+                               make_type(TY_F64), to);
         }
         if (ty_is_quad(to))
             cf_die((int)cur_line(), "conversion between 64-bit integers and floating point is not implemented yet");

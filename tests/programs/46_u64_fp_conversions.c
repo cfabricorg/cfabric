@@ -23,6 +23,10 @@ static volatile unsigned long long s_ints[] = {
     0x8000008000000000ULL, 0x8000008000000001ULL, 0x8000018000000000ULL,
     0xc000000000000000ULL, 0xf000000000000800ULL, 0xfffffffffffff800ULL,
     0xfffffffffffffbffULL, 0xffffff7fffffffffULL, 0xffffffffffffffffULL,
+    /* Around 2^53 (where the f64 route stops being exact) and exactly on an
+     * f32 midpoint just above it. */
+    0x001fffffffffffffULL, 0x0020000000000000ULL, 0x0020000000000001ULL,
+    0x0020000020000000ULL, 0x0020000020000001ULL,
 };
 
 static volatile double s_doubles[] = {
