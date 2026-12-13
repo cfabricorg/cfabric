@@ -1195,13 +1195,16 @@ static void emit_core(IPCore *core) {
             break;
         }
         case OP_FFLOOR: {
+            /* trunc(x) = itof(ftoi(x)); floor subtracts 1.0 when x is below
+             * it.  lf.ftoi.d yields a 64-bit pair, so the correction is a
+             * floating-point subtraction, not an integer decrement. */
             bool f32 = node_f32(n);
             fp_ld_wire(core, FA, n->in0, f32);
-            if (f32) { fp_cvt_s(FB, FA, 0x05); fp_cvt_s(FC, FB, 0x04); fp3_s(0, FC, FA, 0x0c); }
-            else     { fp_cvt_d(FB, FA, 0x17); fp_cvt_d(FC, FB, 0x14); fp3_d(0, FC, FA, 0x18); }
-            uint32_t skip = branch_placeholder(0x04);
-            m_addi(FB, FB, -1);
-            if (f32) fp_cvt_s(FC, FB, 0x04); else fp_cvt_d(FC, FB, 0x14);
+            if (f32) { fp_cvt_s(FB, FA, 0x05); fp_cvt_s(FC, FB, 0x04); fp3_s(0, FA, FC, 0x0c); }
+            else     { fp_cvt_d(FB, FA, 0x15); fp_cvt_d(FC, FB, 0x14); fp3_d(0, FA, FC, 0x1c); }
+            uint32_t skip = branch_placeholder(0x03);  /* l.bnf: x >= trunc(x) */
+            if (f32) { li32(FT, 0x3F800000u); fp3_s(FC, FC, FT, 0x01); }
+            else     { li32(FT, 0x3FF00000u); li32(FT + 1u, 0); fp3_d(FC, FC, FT, 0x11); }
             patch_j(skip, s_off);
             fp_st_wire(core, i, FC, f32);
             break;
