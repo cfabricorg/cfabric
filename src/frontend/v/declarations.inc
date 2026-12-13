@@ -551,7 +551,8 @@ static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, 
                 result = VT_INT;
             else if (cf_str_eq(member.text, CF_STR_LIT("any")) ||
                      cf_str_eq(member.text, CF_STR_LIT("all")) ||
-                     cf_str_eq(member.text, CF_STR_LIT("contains")))
+                     cf_str_eq(member.text, CF_STR_LIT("contains")) ||
+                     cf_str_eq(member.text, CF_STR_LIT("equals")))
                 result = VT_BOOL;
         }
         return result ? path_value_type(p, result, argument, true) : VT_VOID;
@@ -732,6 +733,8 @@ static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLe
             v_advance(&parameter);
             count++;
         }
+        bool variadic = parameter.token.kind == V_INCLUSIVE;
+        if (variadic) v_advance(&parameter);
         bool option = parameter.token.kind == '?';
         if (option) v_advance(&parameter);
         bool reference = parameter.token.kind == '&';
@@ -767,12 +770,15 @@ static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLe
             else if (parameter.token.kind == '(') skip_group(&parameter, '(', ')');
             else v_advance(&parameter);
         }
-        for (unsigned i = 0; i < count; i++) {
+        for (unsigned i = 0; (variadic || i < count) && argument.token.kind != ')'; i++) {
             if (argument.token.kind == V_MUT) v_advance(&argument);
+            bool spread = variadic && argument.token.kind == V_INCLUSIVE;
+            if (spread) v_advance(&argument);
             bool infer_value = index >= generic->receiver_params && !bindings->types[index];
             bool infer_key = key_index >= generic->receiver_params && !bindings->types[key_index];
             if (infer_value || infer_key) {
                 VNumericOperand actual = infer_argument(p, argument, depth);
+                if (spread) actual.type = array_type(actual.type) ? array_of(actual.type).element : VT_VOID;
                 if (option && option_type(actual.type)) actual.type = record_of(actual.type)->fields[0].type;
                 if (reference) actual.type = single_pointer_target(actual.type);
                 if (map) {

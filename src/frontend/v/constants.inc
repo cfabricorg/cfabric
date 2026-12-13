@@ -407,6 +407,29 @@ static VStaticValue parse_static_array(VParser *p, CfStr name) {
     return (VStaticValue){.type = type, .first = first, .count = count};
 }
 
+static bool static_map_key_equal(VType type, VStaticValue a, VStaticValue b) {
+    if (array_type(type)) {
+        VArrayType array = array_of(type);
+        bool repeat_a = !a.type || a.repeated, repeat_b = !b.type || b.repeated;
+        uint32_t count = repeat_a && repeat_b ? 1 : array.length;
+        for (uint32_t i = 0; i < count; i++) {
+            VStaticValue left = a.type ? array_constants.data[a.first + (repeat_a ? 0 : i)] : a;
+            VStaticValue right = b.type ? array_constants.data[b.first + (repeat_b ? 0 : i)] : b;
+            if (!static_map_key_equal(array.element, left, right)) return false;
+        }
+        return true;
+    }
+    if (underlying(type) == VT_STRING) {
+        const char *left = a.type ? g_cf.str_pool + a.value.string : "";
+        const char *right = b.type ? g_cf.str_pool + b.value.string : "";
+        return !strcmp(left, right);
+    }
+    if (floating(type)) return float_bits(type, a.value.real) == float_bits(type, b.value.real);
+    int64_t left = !a.type && enum_type(type) ? enum_default_value(type) : a.value.integer;
+    int64_t right = !b.type && enum_type(type) ? enum_default_value(type) : b.value.integer;
+    return left == right;
+}
+
 static VStaticValue parse_static_map(VParser *p, CfStr name) {
     int at = expect(p, '{', "'{' in constant map").line;
     size_t base = static_array_items.count;
@@ -434,16 +457,11 @@ static VStaticValue parse_static_map(VParser *p, CfStr name) {
         if (items[0].runtime) cf_die(entry_line, "V: a constant map key must be known at compile time");
         runtime |= items[1].runtime;
         if (save && !pending && !runtime) {
-            VType base_key = underlying(key);
-            if (!integer_width(base_key) && base_key != VT_STRING)
+            if (!supported_map_key(key))
                 cf_die(entry_line, "V: unsupported map key type '%s'", type_name(key));
-            for (size_t i = base; i < static_array_items.count; i += 2) {
-                const VStaticValue *existing = &static_array_items.data[i];
-                bool equal = base_key == VT_STRING
-                    ? !strcmp(g_cf.str_pool + existing->value.string, g_cf.str_pool + items[0].value.string)
-                    : existing->value.integer == items[0].value.integer;
-                if (equal) cf_die(entry_line, "V: duplicate key in constant map literal");
-            }
+            for (size_t i = base; i < static_array_items.count; i += 2)
+                if (static_map_key_equal(key, static_array_items.data[i], items[0]))
+                    cf_die(entry_line, "V: duplicate key in constant map literal");
             collect_static_items(items, 2, at);
         }
         if (count == UINT32_MAX / 2) cf_die(at, "V: too many constant map entries");

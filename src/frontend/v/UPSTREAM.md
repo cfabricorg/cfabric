@@ -1265,3 +1265,24 @@ The generated C evaluates all three case expressions into temporaries
 before comparing them to the subject. Changing `stamp` to return a dynamic
 array or an integer makes reference V stop after the second case and
 print `123`. CFabric prints `123` for all three types.
+
+## Fixed floating-point arrays compare signed zero by representation
+
+Reference V 0.5.3 (`54228a4` and `d630812`) on macOS ARM64 prints
+`true`, `true`, and `false` with `v -nocache -gc none -cc clang run main.v`.
+
+```v
+fn main() {
+	positive := f64(0)
+	negative := -positive
+	println(positive == negative)
+	println([positive] == [negative])
+	println([positive]! == [negative]!)
+}
+```
+
+The generated C uses `memcmp` for the fixed array, so it observes the
+sign bit. CFabric compares elements by numeric value for both array
+types. For map keys, both compilers preserve the distinct floating-point
+representations, so positive and negative zero can identify separate
+entries.

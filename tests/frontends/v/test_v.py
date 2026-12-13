@@ -36,12 +36,15 @@ UPSTREAM = {
     "array_fixed_none_init_test.v": "",
     "array_literal_string_named_like_alias_test.v": "",
     "assert_alias_array_test.v": "",
+    "builtin_arrays/array_equality_test.v": "Literals(['hello', 'World'])\n",
     "builtin_arrays/array_fixed_empty_struct_test.v": "",
     "builtin_arrays/array_of_ptrs_test.v": "",
     "builtin_arrays/array_to_string_test.v": "",
     "builtin_arrays/fixed_array_with_map_test.v": "",
     "builtin_arrays/generic_direct_array_access_compound_assign_test.v": "",
+    "builtin_maps/map_builtin_call_test.v": "",
     "builtin_maps/map_complex_array_test.v": "2\n",
+    "builtin_maps/map_fixed_array_keys_test.v": "",
     "builtin_maps/map_high_order_assign_test.v": "{'hello': {'hi': 1}}\n",
     "builtin_maps/map_key_alias_test.v": "",
     "builtin_maps/map_selector_assign_test.v": "1\n",
@@ -60,6 +63,7 @@ UPSTREAM = {
     "conditions/matches/match_in_if_expression_test.v": "",
     "conditions/matches/match_struct_type_test.v": "",
     "conditions/matches/match_test.v": "three\na is 3\nb is tmp\n",
+    "consts/const_map_init_order_test.v": "5\n{1: 'bit', 4: 'nibble', 8: 'byte', 8000: 'kB', 8e+06: 'MB'}\n",
     "consts/module_local_constants/global_registry/registry_test.v": "",
     "consts_with_complex_init/consts_should_not_conflict_test.v": "",
     "enums/enum_bitfield_64bit_test.v": "",
@@ -101,6 +105,7 @@ UPSTREAM = {
     "nested_map_of_fn_call_test.v": "0\n",
     "nested_map_test.v": "{'x': 3}\n",
     "option_result_void_native_test.v": "",
+    "options/option_empty_map_test.v": "",
     "options/global_inferred_option_payload_test.v": "",
     "options/option_case_test.v": "",
     "options/option_fn_alias_test.v": "",
@@ -110,6 +115,7 @@ UPSTREAM = {
     "options/option_match_expr_test.v": "",
     "options/option_match_test.v": "Option(12)\nelse\nnone\nOption('aaa')\nelse\nnone\n",
     "options/option_fixed_array_alias_assign_test.v": "",
+    "pointers/address_of_collection_named_receiver_test.v": "",
     "printing/dump_fns_test.v": "",
     "printing/print_anon_fn_test.v": "Option(none)\nOption(none)\n",
     "printing/print_smartcast_interface_variable_test.v": "> integer answer: 246\n> string answer: abc, len: 3\n",
@@ -2174,6 +2180,65 @@ def test_mutable_maps():
     assert failed.returncode and "cannot assign to immutable" in failed.stderr, failed
 
 
+def test_map_key_types():
+    source = """
+const zeroes = {0.0: 1, -0.0: 2}
+const preset = {[[1, 2]!, [3, 4]!]!: 17, [[5, 6]!, [7, 8]!]!: 22}
+
+fn change(mut key [2]int) int {
+    key[0] = 3
+    return 8
+}
+
+fn saved_keys() map[[2]int]int {
+    mut key := [1, 2]!
+    mut result := map[[2]int]int{}
+    result[key] = change(mut key)
+    result[key] = 9
+    key[0] = 5
+    return result
+}
+
+fn gather[T](items ...T) []T {
+    return items
+}
+
+fn main() {
+    assert preset[[[1, 2]!, [3, 4]!]!] == 17
+    mut keys := saved_keys()
+    assert keys[[1, 2]!] == 8
+    assert keys[[3, 2]!] == 9
+    for key, _ in keys {
+        mut edit := key
+        edit[0] = 4
+    }
+    keys.delete([3, 2]!)
+    assert [3, 2]! !in keys
+    assert [1, 2]! in keys
+    remaining := keys.values()
+    assert gather(...remaining) == [8]
+    assert gather(7, 8) == [7, 8]
+
+    positive := f64(0)
+    negative := -positive
+    unordered := positive / positive
+    assert positive == negative
+    assert zeroes.len == 2 && zeroes[positive] == 1 && zeroes[negative] == 2
+    mut floats := map[f64]int{positive: 4, negative: 5}
+    floats[unordered] = 6
+    assert unordered in floats && floats[unordered] == 6
+    assert floats[positive] == 4 && floats[negative] == 5
+    assert floats == {unordered: 6, negative: 5, positive: 4}
+    floats.delete(negative)
+    assert negative !in floats && positive in floats
+    bits := map[[1]f32]int{[f32(positive)]!: 7, [f32(negative)]!: 8}
+    assert bits.len == 2 && bits[[f32(negative)]!] == 8
+}
+"""
+    for env in (None, {**os.environ, "CF_NO_OPT": "1"}):
+        run(CFABRIC, "--lang=v", "-e", source, env=env)
+
+
 def test_untyped_array_views():
     source = """
 type Words = []u16
@@ -3619,6 +3684,7 @@ def main():
     test_comparison_methods()
     test_match_evaluation_order()
     test_mutable_maps()
+    test_map_key_types()
     test_untyped_array_views()
     test_record_table_growth()
     test_array_type_growth()

@@ -772,16 +772,20 @@ static VValue constant(VParser *p, VType type, int64_t n) {
                                              0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cf_add_const(n))};
 }
 
-static VValue float_constant(VParser *p, VType type, double value) {
+static int64_t float_bits(VType type, double value) {
     if (underlying(type) == VT_F32) {
         float narrow = (float)value;
         uint32_t bits;
         memcpy(&bits, &narrow, sizeof(bits));
-        return constant(p, type, bits);
+        return bits;
     }
     int64_t bits;
     memcpy(&bits, &value, sizeof(bits));
-    return constant(p, type, bits);
+    return bits;
+}
+
+static VValue float_constant(VParser *p, VType type, double value) {
+    return constant(p, type, float_bits(type, value));
 }
 
 static uint32_t label(VParser *p) {
@@ -930,8 +934,19 @@ static VType array_tag(VType element, uint32_t length, int at) {
 
 static const VField map_owner_field = {.type = VT_POINTER, .offset = 16};
 
+static bool supported_map_key(VType type) {
+    while (array_type(type)) {
+        VArrayType array = array_of(type);
+        if (!array.length) return false;
+        type = array.element;
+    }
+    type = underlying(type);
+    return integer_width(type) || floating(type) || type == VT_BOOL || type == VT_STRING ||
+           (type != VT_NIL && c_pointer(type));
+}
+
 static VType map_tag(VType key, VType value, int at) {
-    if (!integer_width(underlying(key)) && underlying(key) != VT_STRING)
+    if (!supported_map_key(key))
         cf_die(at, "V: unsupported map key type '%s'", type_name(key));
     VType keys = array_tag(key, 0, at), values = array_tag(value, 0, at);
     for (VType type = VT_RECORD_BASE; type < VT_RECORD_BASE + record_count; type++) {
@@ -2277,7 +2292,10 @@ static bool ends_expression(int next) {
 }
 
 static VValue typed_expression(VParser *p, int min_prec, VType expected) {
-    if (map_type(expected) && kind(p) == '{') return map_literal(p, expected);
+    if (kind(p) == '{') {
+        VType item = option_type(expected) ? record_of(expected)->fields[0].type : expected;
+        if (map_type(item)) return map_literal(p, item);
+    }
     if (array_type(expected) && !array_of(expected).length && kind(p) == '[' && peek(p) == ']') {
         VLexer after = p->lex;
         v_advance(&after);
@@ -2993,8 +3011,10 @@ static VValue transfer_array_value(VParser *p, VValue value, VValue owner) {
 }
 
 static VValue field_equality(VParser *p, VValue lhs, VValue rhs, int at);
+static VValue map_key_equality(VParser *p, VValue lhs, VValue rhs, int at);
+static VValue array_equality(VParser *p, VValue lhs, VValue rhs, int at);
 
-static VValue array_search_index(VParser *p, VValue value, VValue list, bool reverse, int at) {
+static VValue array_search_index(VParser *p, VValue value, VValue list, bool reverse, bool map_keys, int at) {
     uint16_t found = slot(p), index = slot(p);
     uint32_t head = label(p), hit = label(p), end = label(p);
     VValue missing = constant(p, VT_INT, -1), zero = constant(p, VT_INT, 0);
@@ -3005,7 +3025,8 @@ static VValue array_search_index(VParser *p, VValue value, VValue list, bool rev
     VValue i = read_slot(p, VT_INT, index);
     VValue available = reverse ? compare(p, CC_GE, i, zero) : compare(p, CC_LT, i, length);
     branch(p, OP_BRZ, available.wire, end);
-    VValue equal = field_equality(p, value, load_element(p, list, i), at);
+    VValue item = load_element(p, list, i);
+    VValue equal = map_keys ? map_key_equality(p, value, item, at) : field_equality(p, value, item, at);
     branch(p, OP_BRNZ, equal.wire, hit);
     write_slot(p, index, int_op(p, OP_ADD, i, reverse ? missing : constant(p, VT_INT, 1)));
     jump(p, head);
@@ -3016,7 +3037,11 @@ static VValue array_search_index(VParser *p, VValue value, VValue list, bool rev
 }
 
 static VValue array_index_of(VParser *p, VValue value, VValue list) {
-    return array_search_index(p, value, list, false, line(p));
+    return array_search_index(p, value, list, false, false, line(p));
+}
+
+static VValue map_key_index(VParser *p, VValue value, VValue keys) {
+    return array_search_index(p, value, keys, false, true, line(p));
 }
 
 static VValue array_search_method(VParser *p, VValue array, VToken name) {
@@ -3024,7 +3049,7 @@ static VValue array_search_method(VParser *p, VValue array, VToken name) {
     VValue item = coerce(p, element, typed_expression(p, 1, element), name.line, false);
     expect(p, ')', "')' after array search argument");
     bool reverse = cf_str_eq(name.text, CF_STR_LIT("last_index"));
-    VValue index = array_search_index(p, item, array, reverse, name.line);
+    VValue index = array_search_index(p, item, array, reverse, false, name.line);
     if (cf_str_eq(name.text, CF_STR_LIT("contains")))
         return compare(p, CC_GE, index, constant(p, VT_INT, 0));
     return index;
@@ -5279,10 +5304,11 @@ static VValue interpolate_string(VParser *p, VToken text);
 
 static VValue named_initializer(VParser *p, VType type, int at) {
     if (array_type(type)) return sized_array_literal(p, type);
+    if (map_type(type)) return map_literal(p, type);
     if (enum_type(type) || callback_type(type))
         cf_die(at, "V: cannot use a brace initializer for '%s'", type_name(type));
     expect(p, '{', "'{' after initializer type");
-    if (record_type(type) && !map_type(type)) {
+    if (record_type(type)) {
         VValue value = record_init(p, record_of(type), '}', at);
         value.type = type;
         return value;
@@ -5320,9 +5346,7 @@ static VValue operand(VParser *p) {
     if (tok.kind == V_NAME && cf_str_eq(tok.text, CF_STR_LIT("map")) &&
         peek(p) == '[' && find_local(p, tok.text) < 0) {
         VType type = parse_type(p);
-        expect(p, '{', "'{' after map type");
-        expect(p, '}', "'}' for an empty map literal");
-        return default_value(p, type);
+        return map_literal(p, type);
     }
     if (kind(p) == V_CHAN) {
         VType type = parse_type(p);
@@ -5780,7 +5804,7 @@ static VValue optional_index(VParser *p, VValue collection, VValue index, int at
 static VValue map_entry_value(VParser *p, VValue map, VValue key, bool optional, int at) {
     const VRecord *type = record_of(map.type);
     VValue keys = load_field(p, map, &type->fields[0]);
-    VValue index = array_index_of(p, key, keys);
+    VValue index = map_key_index(p, key, keys);
     VValue values = load_field(p, map, &type->fields[1]);
     VType payload = array_of(values.type).element;
     VType option = optional ? option_tag(p, payload, at) : VT_VOID;
@@ -6453,6 +6477,16 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                 }
             }
             if (method < 0 && array_type(value.type) &&
+                cf_str_eq(member.text, CF_STR_LIT("equals"))) {
+                method = find_method(p, value, member, false);
+                if (method < 0) {
+                    VValue other = typed_expression(p, 1, value.type);
+                    expect(p, ')', "')' after equals");
+                    value = array_equality(p, value, other, member.line);
+                    continue;
+                }
+            }
+            if (method < 0 && array_type(value.type) &&
                 (cf_str_eq(member.text, CF_STR_LIT("contains")) || cf_str_eq(member.text, CF_STR_LIT("index")) ||
                  cf_str_eq(member.text, CF_STR_LIT("last_index")))) {
                 method = find_method(p, value, member, false);
@@ -6570,12 +6604,14 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                     continue;
                 }
             }
-            if (method < 0 && map_type(value.type) && cf_str_eq(member.text, CF_STR_LIT("keys"))) {
+            bool map_values = cf_str_eq(member.text, CF_STR_LIT("values"));
+            if (method < 0 && map_type(value.type) &&
+                (map_values || cf_str_eq(member.text, CF_STR_LIT("keys")))) {
                 method = find_method(p, value, member, false);
                 if (method < 0) {
-                    expect(p, ')', "')' after keys");
-                    VValue keys = load_field(p, value, &record_of(value.type)->fields[0]);
-                    value = copy_array_value(p, keys, p->array_scope, false);
+                    expect(p, ')', "')' after map method arguments");
+                    VValue entries = load_field(p, value, &record_of(value.type)->fields[map_values]);
+                    value = copy_array_value(p, entries, p->array_scope, false);
                     p->array_scope_used = true;
                     value.writable = true;
                     continue;
@@ -6871,7 +6907,7 @@ static VValue map_equality(VParser *p, VValue lhs, VValue rhs, int at) {
     mark(p, next);
     VValue index = read_slot(p, VT_INT, cursor);
     branch(p, OP_BRNZ, compare(p, CC_GE, index, length).wire, equal);
-    VValue other_index = array_index_of(p, load_element(p, keys, index), other_keys);
+        VValue other_index = map_key_index(p, load_element(p, keys, index), other_keys);
     branch(p, OP_BRNZ, compare(p, CC_LT, other_index, zero).wire, done);
     VValue a = load_element(p, values, index), b = load_element(p, other_values, other_index);
     branch(p, OP_BRZ, field_equality(p, a, b, at).wire, done);
@@ -6930,7 +6966,7 @@ static VValue record_equality(VParser *p, VValue lhs, VValue rhs, int at) {
     return read_slot(p, VT_BOOL, result);
 }
 
-static VValue array_equality(VParser *p, VValue lhs, VValue rhs, int at) {
+static VValue compare_arrays(VParser *p, VValue lhs, VValue rhs, int at, bool map_keys) {
     if (underlying(lhs.type) != underlying(rhs.type)) require_type(at, lhs.type, rhs);
     enter(p);
     VType element = array_of(lhs.type).element;
@@ -6942,7 +6978,8 @@ static VValue array_equality(VParser *p, VValue lhs, VValue rhs, int at) {
     branch(p, OP_BRNZ, compare(p, CC_NE, length, other_length).wire, done);
     write_slot(p, result, yes);
     branch(p, OP_BRZ, length.wire, done);
-    if (integer_width(underlying(element)) || underlying(element) == VT_BOOL) {
+    if (integer_width(underlying(element)) || underlying(element) == VT_BOOL ||
+        (map_keys && !array_type(element) && underlying(element) != VT_STRING)) {
         /* Integer elements have one stored representation for each value. */
         VValue stride = constant(p, VT_USIZE, element_stride(element));
         VValue args[] = {
@@ -6960,7 +6997,7 @@ static VValue array_equality(VParser *p, VValue lhs, VValue rhs, int at) {
         VValue index = read_slot(p, VT_INT, cursor);
         branch(p, OP_BRNZ, compare(p, CC_GE, index, length).wire, done);
         VValue a = load_element(p, lhs, index), b = load_element(p, rhs, index);
-        VValue equal = field_equality(p, a, b, at);
+        VValue equal = map_keys ? map_key_equality(p, a, b, at) : field_equality(p, a, b, at);
         branch(p, OP_BRZ, equal.wire, different);
         write_slot(p, cursor, int_op(p, OP_ADD, index, constant(p, VT_INT, 1)));
         jump(p, compare_next);
@@ -6970,6 +7007,25 @@ static VValue array_equality(VParser *p, VValue lhs, VValue rhs, int at) {
     mark(p, done);
     p->depth--;
     return read_slot(p, VT_BOOL, result);
+}
+
+static VValue array_equality(VParser *p, VValue lhs, VValue rhs, int at) {
+    return compare_arrays(p, lhs, rhs, at, false);
+}
+
+static VValue map_key_equality(VParser *p, VValue lhs, VValue rhs, int at) {
+    if (array_type(lhs.type)) return compare_arrays(p, lhs, rhs, at, true);
+    if (!floating(lhs.type)) return compare(p, CC_EQ, lhs, rhs);
+    /* V map lookup uses the stored floating-point representation as the key. */
+    uint32_t size = cf_type_size(abi_type(lhs.type));
+    VValue a = stack_value(p, VT_POINTER, reserve_stack(p, size, size));
+    VValue b = stack_value(p, VT_POINTER, reserve_stack(p, size, size));
+    VField field = {.type = lhs.type};
+    store_field(p, a, &field, lhs);
+    store_field(p, b, &field, rhs);
+    VValue args[] = {a, b, constant(p, VT_USIZE, size)};
+    VValue order = native_call(p, "memcmp", VT_INT, args, 3, 3);
+    return compare(p, CC_EQ, order, constant(p, VT_INT, 0));
 }
 
 static VValue field_equality(VParser *p, VValue lhs, VValue rhs, int at) {
@@ -7094,11 +7150,12 @@ static VValue expression(VParser *p, int min_prec) {
                 lhs = range_membership(p, lhs, rhs, tok, prec);
                 continue;
             }
-            if (map_type(rhs.type)) rhs = load_field(p, rhs, &record_of(rhs.type)->fields[0]);
+            bool map = map_type(rhs.type);
+            if (map) rhs = load_field(p, rhs, &record_of(rhs.type)->fields[0]);
             if (!array_type(rhs.type)) cf_die(tok.line, "V: membership requires an array or map");
             VType element = array_of(rhs.type).element;
             if (!rune_integer_pair(lhs.type, element)) lhs = coerce(p, element, lhs, tok.line, false);
-            VValue index = array_index_of(p, lhs, rhs);
+            VValue index = map ? map_key_index(p, lhs, rhs) : array_index_of(p, lhs, rhs);
             lhs = compare(p, tok.kind == V_NOT_IN ? CC_LT : CC_GE, index, constant(p, VT_INT, 0));
         } else if (tok.kind == '+' && underlying(lhs.type) == VT_STRING && underlying(rhs.type) == VT_STRING) {
             lhs = concatenate_strings(p, lhs, rhs, tok.line);
@@ -7532,6 +7589,20 @@ static VValue map_allocation_owner(VParser *p, VValue map) {
     return owner;
 }
 
+static VValue snapshot_map_key(VParser *p, VValue key) {
+    if (!array_type(key.type)) return key;
+    VArrayType array = array_of(key.type);
+    if (!array.length) return key;
+    if (array_type(array.element)) {
+        p->array_scope_used = true;
+        return copy_array_value(p, key, p->array_scope, false);
+    }
+    VValue copy = reserve_array_literal(p, key.type, array.length);
+    store_field(p, record_at(p, copy, VT_POINTER, V_ARRAY_HEADER),
+                &(VField){.type = key.type, .inline_array = true}, key);
+    return copy;
+}
+
 static VValue reserve_map_entries(VParser *p, VValue map, int at) {
     if (!map.writable) cf_die(at, "V: reserve requires a mutable map");
     VValue requested = coerce(p, TY_U32, typed_expression(p, 1, TY_U32), at, false);
@@ -7568,6 +7639,7 @@ static void insert_map_entry(VParser *p, VValue map, VValue keys, VValue values,
     mark(p, insert);
     keys = read_slot(p, keys.type, key_array);
     values = read_slot(p, values.type, value_array);
+    if (array_type(key.type)) key = copy_array_value(p, key, owner, false);
     store_field(p, element_address(p, keys, length), &(VField){.type = key.type}, key);
     store_field(p, element_address(p, values, length), &(VField){.type = value.type}, value);
     VValue next = int_op(p, OP_ADD, length, constant(p, VT_INT, 1));
@@ -7586,7 +7658,7 @@ static void set_map_entry(VParser *p, VValue map, VValue key, VValue value) {
     if (borrows_array(value_type)) value = transfer_array_value(p, value, owner);
     VValue keys = load_field(p, map, &record->fields[0]);
     VValue values = load_field(p, map, &record->fields[1]);
-    VValue index = array_index_of(p, key, keys);
+    VValue index = map_key_index(p, key, keys);
     uint32_t replace = label(p), done = label(p);
     branch(p, OP_BRNZ, compare(p, CC_GE, index, constant(p, VT_INT, 0)).wire, replace);
     insert_map_entry(p, map, keys, values, owner, key, value);
@@ -7601,7 +7673,7 @@ static VValue map_entry_address(VParser *p, VValue map, VValue key, bool insert)
     const VRecord *record = record_of(map.type);
     VType type = array_of(record->fields[1].type).element;
     VValue keys = load_field(p, map, &record->fields[0]);
-    VValue index = array_index_of(p, key, keys);
+    VValue index = map_key_index(p, key, keys);
     VValue owner = map_allocation_owner(p, map);
     uint16_t entry = typed_slot(p, VT_INT), address = typed_slot(p, VT_POINTER);
     write_slot(p, entry, index);
@@ -7645,7 +7717,7 @@ static VValue remove_map_entries(VParser *p, VValue map, VToken method, bool cle
     expect(p, ')', "')' after map method arguments");
     VValue keys = load_field(p, map, &record->fields[0]);
     VValue length = array_length(p, keys), zero = constant(p, VT_INT, 0);
-    VValue index = clear ? zero : array_index_of(p, key, keys);
+    VValue index = clear ? zero : map_key_index(p, key, keys);
     VValue count = clear ? length : constant(p, VT_INT, 1);
     uint16_t skip = clear ? length.wire : compare(p, CC_LT, index, zero).wire;
     uint32_t done = label(p);
@@ -7683,7 +7755,8 @@ static VValue map_literal(VParser *p, VType expected) {
         if (!item.type || item.wire == WIRE_NONE) cf_die(entry, "V: expected a map key value");
         if (!key) key = item.type;
         collect_array_item(p, item, key, entry);
-        item = array_items.data[array_items.count - 1];
+        item = snapshot_map_key(p, array_items.data[array_items.count - 1]);
+        array_items.data[array_items.count - 1] = item;
         int key_op = g_cf.nodes[item.wire].op;
         static_keys &= key_op == OP_CONST || key_op == OP_STR_ADDR;
         for (size_t i = base; i + 1 < array_items.count; i += 2)
@@ -7757,7 +7830,7 @@ typedef struct {
 static void update_map_path(VParser *p, VValue base, VValue key, VLexer rhs, VToken oper, uint8_t arithmetic) {
     const VRecord *record = record_of(base.type);
     VType type = array_of(record->fields[1].type).element;
-    VMapPathPart parts[V_MAX_DEPTH] = {{.index = key, .type = type}};
+    VMapPathPart parts[V_MAX_DEPTH] = {{.index = snapshot_map_key(p, key), .type = type}};
     unsigned count = 1, index_start = 0;
     while (token(p).text.ptr != oper.text.ptr) {
         if (count == V_MAX_DEPTH) cf_die(oper.line, "V: map assignment path is too deep");
@@ -7783,7 +7856,8 @@ static void update_map_path(VParser *p, VValue base, VValue key, VLexer rhs, VTo
             if (map_type(type)) {
                 const VRecord *map = record_of(type);
                 VType index_type = array_of(map->fields[0].type).element;
-                part->index = coerce(p, index_type, typed_expression(p, 1, index_type), at, false);
+                VValue key = coerce(p, index_type, typed_expression(p, 1, index_type), at, false);
+                part->index = snapshot_map_key(p, key);
                 type = array_of(map->fields[1].type).element;
             } else if (array_type(type)) {
                 part->index = subscript_expression(p, at);
@@ -7899,6 +7973,7 @@ static bool assign_map_index(VParser *p, VToken name, VLexer path, VToken oper, 
         update_map_path(p, map, key, rhs, oper, arithmetic);
         return true;
     }
+    key = snapshot_map_key(p, key);
     p->lex = rhs;
     VValue before = arithmetic ? map_entry_value(p, map, key, false, oper.line) : (VValue){0};
     VValue value = oper.kind == V_INC || oper.kind == V_DEC ? constant(p, VT_INT, 1)
@@ -9391,7 +9466,7 @@ static void emit_iteration(VParser *p, VLoop *loop) {
     }
     branch(p, OP_BRZ, test.wire, loop->end);
     if (keys.type && !cf_str_eq(index.text, CF_STR_LIT("_")))
-        store_local(p, index, false, load_element(p, keys, current));
+        store_local(p, index, false, snapshot_map_key(p, load_element(p, keys, current)));
     if (!range && !cf_str_eq(item.text, CF_STR_LIT("_"))) {
         if (mutable && !references) {
             uint16_t element = add_local(p, item, VT_POINTER, true);
