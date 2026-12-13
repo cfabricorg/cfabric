@@ -258,6 +258,80 @@ static int cf_fmt_num64(unsigned long long x, int neg, unsigned base, int upper,
     return cf_emit_field(body, n, neg, alt ? upper : -1, alt, plus, space, width, zero, left, prec);
 }
 
+static int cf_fmt_str(const char *s, int width, int left, int prec);
+
+/* Truncation toward zero for a non-negative double.  Some 32-bit backends
+ * convert with the FPU's default rounding mode (round to nearest), so correct
+ * the result instead of relying on (int)x truncating. */
+static int cf_trunc_pos(double x) {
+    int r = (int)x;
+    int adj = (double)r > x;
+    return r - adj;
+}
+
+/* Fixed-point %f for values below 2^32.  The two words arrive in memory
+ * order, so the union reassembles exactly the bit pattern the caller stored. */
+static int cf_fmt_f(double v, int prec, int plus, int space, int width, int zero, int left) {
+    char body[40];
+    char sign = 0;
+    int n = 0, i, pad, written = 0;
+    int ip, fp, scale = 1;
+    {
+        int nan = v != v;
+        if (nan) {
+            const char *nan_s = "nan";
+            return cf_fmt_str(nan_s, width, left, -1);
+        }
+    }
+    {
+        /* Conditional assignment to a double lowers to a float MUX, which
+         * MIPS32/OR1K/PPC32 do not implement yet: take the magnitude by
+         * multiplying with +/-1 instead. */
+        int neg = v < 0.0;
+        v = v * (double)(1 - 2 * neg);
+        if (neg) sign = '-';
+        else if (plus) sign = '+';
+        else if (space) sign = ' ';
+    }
+    if (prec < 0) prec = 6;
+    if (prec > 9) prec = 9;
+    /* Signed conversions only: FTOU is not reliable on every 32-bit target. */
+    ip = cf_trunc_pos(v);
+    v = v - (double)ip;
+    for (i = 0; i < prec; i++) scale *= 10;
+    fp = cf_trunc_pos(v * (double)scale + 0.5);
+    if (fp >= scale) { fp -= scale; ip += 1; }
+    {
+        char tmp[12];
+        int m = 0, x = ip;
+        if (x == 0) tmp[m++] = '0';
+        while (x) { tmp[m++] = (char)('0' + x % 10); x /= 10; }
+        while (m) body[n++] = tmp[--m];
+    }
+    if (prec > 0) {
+        char tmp[12];
+        int m = 0, x = fp;
+        body[n++] = '.';
+        for (i = 0; i < prec; i++) { tmp[m++] = (char)('0' + x % 10); x /= 10; }
+        while (m) body[n++] = tmp[--m];
+    }
+    pad = width > n + (sign ? 1 : 0) ? width - n - (sign ? 1 : 0) : 0;
+    if (left) {
+        if (sign) { putchar(sign); written++; }
+        for (i = 0; i < n; i++) { putchar(body[i]); written++; }
+        written += cf_put_pad(' ', pad);
+    } else if (zero) {
+        if (sign) { putchar(sign); written++; }
+        written += cf_put_pad('0', pad);
+        for (i = 0; i < n; i++) { putchar(body[i]); written++; }
+    } else {
+        written += cf_put_pad(' ', pad);
+        if (sign) { putchar(sign); written++; }
+        for (i = 0; i < n; i++) { putchar(body[i]); written++; }
+    }
+    return written;
+}
+
 static int cf_fmt_str(const char *s, int width, int left, int prec) {
     int n, pad, i, written = 0;
     if (!s) s = "(null)";
@@ -340,6 +414,18 @@ static int cf_vprintf(const char *fmt, const unsigned *args) {
             written += cf_fmt_num(v, 0, 8, 0, alt, 0, 0, width,
                                   zero && !left && prec < 0, left, prec);
             break;
+        case 'f': case 'F': {
+            /* The two words arrive in memory order; reassemble the double
+             * through memcpy so the word accesses cannot be forwarded. */
+            unsigned pair[2];
+            double d;
+            pair[0] = v;
+            pair[1] = args[ai++];
+            memcpy(&d, pair, 8);
+            written += cf_fmt_f(d, prec, plus, space, width,
+                                zero && !left, left);
+            break;
+        }
         case 'c': {
             int pad = width > 1 ? width - 1 : 0;
             if (!left) written += cf_put_pad(' ', pad);

@@ -315,7 +315,7 @@ void arm32_vcvt_fp_int(Arm32Buf *b, uint8_t vd, uint8_t vm, bool dbl,
     uint32_t dd = vf_d(vd, dbl && !to_int, &hd);
     uint32_t dm = vf_d(vm, dbl && to_int, &hm);
     uint32_t w;
-    if (to_int) w = (is_signed ? 0xEEBD0A40u : 0xEEBC0A40u) | (dbl ? 0x100u : 0u);
+    if (to_int) w = (is_signed ? 0xEEBD0AC0u : 0xEEBC0AC0u) | (dbl ? 0x100u : 0u);
     else        w = 0xEEB80A40u | (is_signed ? 0x80u : 0u) | (dbl ? 0x100u : 0u);
     arm32_emit(b, w | (dd << 12) | dm | ((uint32_t)hd << 22) | ((uint32_t)hm << 5));
 }

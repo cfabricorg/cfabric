@@ -2036,7 +2036,9 @@ static ExprVal expand_printf(uint32_t line, const ExprVal *args, uint8_t nargs) 
     const char *fmt;
     if (!literal_text(args[0].wire, &fmt))
         cf_die((int)line, "printf builtin needs a string literal format");
-    int used = 0;
+    ExprVal words[17];
+    int nwords = 0, ai = 1;
+    words[0] = args[0];
     for (const char *p = fmt; *p; p++) {
         if (*p != '%') continue;
         p++;
@@ -2055,48 +2057,55 @@ static ExprVal expand_printf(uint32_t line, const ExprVal *args, uint8_t nargs) 
         else if (*p == 'h') { p++; if (*p == 'h') p++; }
         char conv = *p;
         if (!conv) break;
+        if (ai >= nargs) cf_die((int)line, "printf builtin: format needs more arguments");
+        ExprVal a = args[ai++];
         switch (conv) {
+        case 'f': case 'F': case 'e': case 'E': case 'g': case 'G': case 'a': case 'A': {
+            if (!ty_is_float(a.type))
+                cf_die((int)line, "printf builtin: %%%c needs a floating-point argument", conv);
+            if (conv != 'f' && conv != 'F')
+                cf_die((int)line, "printf builtin only supports %%f/%%F for floating point");
+            /* A double travels as the two words of its bit pattern: store it
+             * to an 8-byte slot and pass both halves, which the runtime
+             * reassembles in the same memory order. */
+            uint16_t slot = wide_slot();
+            emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_F64, 0), slot, WIRE_NONE, a.wire, 0);
+            words[nwords + 1] = (ExprVal){emit_node(OP_MEM_LD, 0, MEM_AUX(MEM_U32, 0) | MEM_AUX_VOLATILE,
+                                                    slot, WIRE_NONE, WIRE_NONE, 0), make_type(TY_U32)};
+            words[nwords + 2] = (ExprVal){emit_node(OP_MEM_LD, 0, MEM_AUX(MEM_U32, 0) | MEM_AUX_VOLATILE,
+                                                    slot, WIRE_NONE, WIRE_NONE, 4), make_type(TY_U32)};
+            nwords += 2;
+            break;
+        }
         case 'd': case 'i': case 'u': case 'x': case 'X': case 'o': case 'c':
         case 's': case 'p':
             /* 64-bit integers are handles on a 32-bit target; the runtime
              * reads the pair through the handle.  Octal 64 is not handled. */
             if (longs >= 2 && conv == 'o')
                 cf_die((int)line, "printf builtin does not support %%llo yet");
-            used++;
-            break;
-        case 'f': case 'F': case 'e': case 'E': case 'g': case 'G': case 'a': case 'A':
-            cf_die((int)line, "printf builtin does not support floating-point conversions yet");
+            if (ty_is_float(a.type))
+                cf_die((int)line, "printf builtin: %%%c needs an integer argument", conv);
+            words[nwords + 1] = ty_is_wide_int(a.type)
+                ? (ExprVal){a.wire, make_type(TY_U32)}
+                : (ExprVal){convert_value(a.wire, a.type, make_type(TY_U32)), make_type(TY_U32)};
+            nwords++;
             break;
         default:
             cf_die((int)line, "printf builtin: unsupported conversion '%%%c'", conv);
         }
     }
-    if (used != (int)nargs - 1)
-        cf_die((int)line, "printf builtin: format needs %d arguments, got %d", used, (int)nargs - 1);
-    if (used > 16) cf_die((int)line, "printf builtin supports at most 16 arguments");
+    if (ai != (int)nargs)
+        cf_die((int)line, "printf builtin: format uses %d arguments, %d given", ai - 1, (int)nargs - 1);
+    if (nwords > 16) cf_die((int)line, "printf builtin supports at most 16 argument words");
     /* Two fixed arities: every extra parameter is a word in the argument
      * array, and passing zeros past the last one costs only stack space. */
-    bool wide_call = used > 8;
+    bool wide_call = nwords > 8;
     int slots = wide_call ? 16 : 8;
     CfStr entry = wide_call ? CF_STR_LIT("__cf_printf16") : CF_STR_LIT("__cf_printf8");
-    ExprVal call[17];
-    call[0] = args[0];
-    for (int k = 1; k <= slots; k++) {
-        if (k < nargs) {
-            if (ty_is_float(args[k].type))
-                cf_die((int)line, "printf builtin does not support floating-point arguments yet");
-            /* A 64-bit integer is a handle on a 32-bit target: pass the handle
-             * itself, the runtime reads the pair through it. */
-            call[k] = ty_is_wide_int(args[k].type)
-                ? (ExprVal){args[k].wire, make_type(TY_U32)}
-                : (ExprVal){convert_value(args[k].wire, args[k].type, make_type(TY_U32)),
-                            make_type(TY_U32)};
-        } else {
-            call[k] = (ExprVal){emit_const_int(0), make_type(TY_U32)};
-        }
-    }
+    for (int k = nwords + 1; k <= slots; k++)
+        words[k] = (ExprVal){emit_const_int(0), make_type(TY_U32)};
     return finish_call_by_name(entry, line, cf_str_hash(entry) & (SYM_HASH_BUCKETS - 1),
-                               call, (uint8_t)(slots + 1));
+                               words, (uint8_t)(slots + 1));
 }
 
 /* Constant-fold libc string calls whose result is fully specified.  strcmp and
