@@ -117,6 +117,27 @@ def main():
                 }
             }
         """)
+        verify(EXAMPLES / "Finally.java", "cleanup\n8\nnegative\ncleanup\n0\ninner\npropagated\nouter\n")
+        check("1\n2\n3\n9\n10\n20\n", CF, "--lang=java", "-e", """
+            class Main {
+                static int nested() {
+                    try {
+                        try { return 3; } finally { System.out.println(1); }
+                    } finally { System.out.println(2); }
+                }
+                static int replace() {
+                    try { throw new RuntimeException("ignored"); } finally { return 9; }
+                }
+                public static void main(String[] args) {
+                    System.out.println(nested());
+                    System.out.println(replace());
+                    for (int i = 1; i < 5; i++) {
+                        try { if (i == 1) continue; break; }
+                        finally { System.out.println(10 * i); }
+                    }
+                }
+            }
+        """)
         verify(EXAMPLES / "Classes.java", "Count = 16\nDoubled = 32\nRejected: negative increment\nStill 16\n")
         verify(EXAMPLES / "Foreign.java", "abs = 42\nstrlen = 11\n")
         scalar = tmp / "Scalar.java"

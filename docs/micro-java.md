@@ -75,12 +75,17 @@ first matching `catch`. Nested handlers, rethrowing a caught exception and
 `getMessage()` work. An uncaught exception reports its message on stderr
 and returns status 1.
 
+[Finally.java](../examples/micro/Finally.java) demonstrates cleanup on normal
+and exceptional exits. A `finally` block runs when control leaves the try or
+catch body, including a return, break or continue. A return or exception from
+the finalizer replaces the pending result or exception.
+
 Supported types are `Throwable`, `Exception`, `RuntimeException`,
 `IllegalArgumentException`, `IllegalStateException`, `ArithmeticException`,
 `NullPointerException`, `IndexOutOfBoundsException` and
 `UnsupportedOperationException`. There is no automatic conversion of native
 faults to exceptions. Custom exception classes, checked-exception analysis,
-`finally`, multi-catch with `|` and stack traces are unsupported.
+multi-catch with `|` and stack traces are unsupported.
 
 ## Calling C
 

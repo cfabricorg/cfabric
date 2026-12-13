@@ -30,6 +30,12 @@ typedef struct {
     bool exact; /* MethodHandle.invokeExact has a fixed result carrier */
 } JValue;
 
+typedef struct JCleanup {
+    struct JCleanup *outer;
+    int id, loops;
+    unsigned exits;
+} JCleanup;
+
 static JToken tokens[J_TOKENS + 4];
 static JClass classes[J_CLASSES + 1];
 static JMember members[J_MEMBERS + 1];
@@ -37,7 +43,8 @@ static JVar locals[MAX_LOCALS];
 static struct {
     MicroBuf *out;
     int pos, nclass, nmember, nlocal, entry, owner, method, handler;
-    int depth, temp, argv;
+    int depth, temp, argv, loops;
+    JCleanup *cleanup;
     bool arrays;
     bool objects, exceptions, strings, ffm, wrapper, concat, static_init;
     size_t used;
@@ -137,7 +144,7 @@ static void tokenize(const char *p) {
             open = prev;
         }
         if (at(n, "new") && !at(n - 1, "throw")) j.objects = true;
-        if (at(n, "throw") || at(n, "catch")) j.exceptions = true;
+        if (at(n, "throw") || at(n, "catch") || at(n, "finally")) j.exceptions = true;
         if (at(n, "Linker")) j.ffm = true;
         if (at(n, "+")) plus = true;
         if (c == '"' || (at(n - 1, "String") && c != '[')) strings = true;
@@ -636,40 +643,90 @@ static void throw_statement(void) {
     expect(";");
 }
 
+enum { J_RETURN = 1, J_BREAK, J_CONTINUE };
+
+/* Run only those finalizers whose scope the transfer leaves. A return
+ * expression can itself throw, so save its value before setting the reason. */
+static void transfer(int reason, const char *result) {
+    JCleanup *f = j.cleanup;
+    if (f && (reason == J_RETURN || f->loops == j.loops)) {
+        f->exits |= 1u << reason;
+        OUT("{ ");
+        if (result) OUT("jresult%d = %s; ", f->id, result);
+        OUT("jexit%d = %d; goto catch%d; }\n", f->id, reason, f->id);
+    } else if (reason == J_RETURN) {
+        OUT("return %s;\n", result ? result : "");
+    } else {
+        OUT("%s;\n", reason == J_BREAK ? "break" : "continue");
+    }
+}
+
 static void try_statement(void) {
     int outer = j.handler, id = j.pos;
-    bool resource = at(j.pos, "(");
-    if (resource) {
-        int body = tokens[id].match + 1;
-        if (!at(body, "{")) JERR(body, "expected a block after Java try resource");
-        if (!at(tokens[body].match + 1, "catch")) {
-            arena_block();
-            return;
-        }
+    bool resource = at(id, "(");
+    int body = resource ? tokens[id].match + 1 : id;
+    if (!at(body, "{")) JERR(body, "expected Java try block");
+    int next = tokens[body].match + 1;
+    bool catches = at(next, "catch");
+    while (at(next, "catch")) {
+        if (!at(next + 1, "(")) JERR(next, "expected catch parameter");
+        int block_start = tokens[next + 1].match + 1;
+        if (!at(block_start, "{")) JERR(block_start, "expected Java catch block");
+        next = tokens[block_start].match + 1;
     }
-    j.handler = id;
+    int fin = at(next, "finally") ? next : 0;
+    if (!catches && !fin) {
+        if (!resource) JERR(next, "expected catch or finally after Java try block");
+        arena_block();
+        return;
+    }
+    JCleanup frame = {.outer = j.cleanup, .id = fin, .loops = j.loops};
+    int type = members[j.method].type;
     OUT("{\n");
+    if (fin) {
+        j.cleanup = &frame;
+        OUT("int jexit%d = 0;\n", fin);
+        if (type != J_VOID) OUT("%s jresult%d = 0;\n", ctype(type), fin);
+    }
+    j.handler = catches ? id : fin;
     if (resource) arena_block();
     else block();
-    j.handler = outer;
-    OUT("goto done%d; catch%d: ;\n", id, id);
-    if (!at(j.pos, "catch")) JERR(j.pos, "expected catch after Java try block");
-    while (take("catch")) {
-        expect("(");
-        int kind = exception_kind();
-        int var = name();
-        expect(")");
-        int saved = j.nlocal;
-        bind((JVar){.name = var, .type = J_EXCEPTION, .fixed = true});
-        OUT("if (je %s %d", kind <= J_RUNTIME ? ">=" : "==", kind);
-        if (kind == J_BOUNDS) OUT(" || je == %d", J_ARRAY_BOUNDS);
-        OUT(") { int jk%d = je; const char *v%d = jmessage; je = 0;\n", var, var);
-        block();
-        OUT("} else ");
-        j.nlocal = saved;
+    if (catches) {
+        j.handler = fin ? fin : outer;
+        OUT("goto done%d; catch%d: ;\n", id, id);
+        while (take("catch")) {
+            expect("(");
+            int kind = exception_kind();
+            int var = name();
+            expect(")");
+            int saved = j.nlocal;
+            bind((JVar){.name = var, .type = J_EXCEPTION, .fixed = true});
+            OUT("if (je %s %d", kind <= J_RUNTIME ? ">=" : "==", kind);
+            if (kind == J_BOUNDS) OUT(" || je == %d", J_ARRAY_BOUNDS);
+            OUT(") { int jk%d = je; const char *v%d = jmessage; je = 0;\n", var, var);
+            block();
+            OUT("} else ");
+            j.nlocal = saved;
+        }
+        OUT("{ %s } done%d: ;\n", propagate(), id);
     }
-    OUT("{ %s } done%d: ; }\n", propagate(), id);
-    if (at(j.pos, "finally")) JERR(j.pos, "Java finally is not supported");
+    j.handler = outer;
+    if (fin) {
+        expect("finally");
+        j.cleanup = frame.outer;
+        /* A new exception or return in finally supersedes the pending one. */
+        OUT("catch%d: ; int jpending%d = je; const char *jmsg%d = jmessage; je = 0;\n",
+            fin, fin, fin);
+        block();
+        OUT("if (jpending%d) { je = jpending%d; jmessage = jmsg%d; %s }\n",
+            fin, fin, fin, propagate());
+        for (int reason = J_RETURN; reason <= J_CONTINUE; reason++) {
+            if (!(frame.exits & (1u << reason))) continue;
+            OUT("if (jexit%d == %d) ", fin, reason);
+            transfer(reason, reason == J_RETURN && type != J_VOID ? format("jresult%d", fin) : NULL);
+        }
+    }
+    OUT("}\n");
 }
 
 static void print_statement(void) {
@@ -736,12 +793,16 @@ static void statement(void) {
         JValue cond = expression(1);
         expect(")");
         OUT("%.*s (%s) ", NAME(start), cond.code);
+        if (at(start, "while")) j.loops++;
         statement();
+        if (at(start, "while")) j.loops--;
         if (at(start, "if") && take("else")) { OUT("else "); statement(); }
     } else if (take("for")) {
         int saved = j.nlocal;
         expect("(");
+        j.loops++;
         if (enhanced_for()) {
+            j.loops--;
             j.nlocal = saved;
             j.depth--;
             return;
@@ -754,6 +815,7 @@ static void statement(void) {
         if (!at(j.pos, ")")) { JValue inc = expression(1); OUT("%s", inc.code); }
         expect(")"); OUT(") ");
         statement();
+        j.loops--;
         j.nlocal = saved;
     } else if (take("try")) {
         try_statement();
@@ -763,15 +825,16 @@ static void statement(void) {
         if (at(j.pos, ";")) {
             if (j.method != j.entry && members[j.method].type != J_VOID)
                 JERR(start, "missing Java return value");
-            OUT("return%s;\n", j.method == j.entry ? " 0" : "");
+            transfer(J_RETURN, j.method == j.entry ? "0" : NULL);
         } else {
             JValue result = expression(1);
             check_type(members[j.method].type, result.type, start);
-            OUT("return %s;\n", result.code);
+            transfer(J_RETURN, result.code);
         }
         expect(";");
     } else if (take("break") || take("continue")) {
-        OUT("%.*s;\n", NAME(start));
+        if (!j.loops) JERR(start, "loop transfer outside Java loop");
+        transfer(at(start, "break") ? J_BREAK : J_CONTINUE, NULL);
         expect(";");
     } else if (at(j.pos, "System")) {
         print_statement();
