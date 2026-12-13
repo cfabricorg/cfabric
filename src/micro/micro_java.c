@@ -10,11 +10,12 @@ enum { J_CLASSES = 128, J_MEMBERS = 1024, J_PARAMS = 16, J_TOKENS = 65536 };
 enum {
     J_VOID = 0, J_INT = -1, J_LONG = -2, J_BOOL = -3, J_CHAR = -4,
     J_FLOAT = -5, J_DOUBLE = -6, J_STRING = -7, J_BYTE = -8, J_SHORT = -9,
-    J_EXCEPTION = -10, J_UNKNOWN = -11
+    J_EXCEPTION = -10, J_LINKER = -11, J_LOOKUP = -12, J_HANDLE = -13,
+    J_ARENA = -14, J_ADDRESS = -15, J_UNKNOWN = -16
 }; /* Positive types index classes. */
 
 typedef struct { CfStr text; int line, match; } JToken;
-typedef struct { int name, type; bool fixed; } JVar;
+typedef struct { int name, type, extra; bool fixed; } JVar;
 typedef struct { int name, parent, body, ctor; bool fixed; } JClass;
 typedef struct {
     int owner, name, type, body, count;
@@ -26,6 +27,7 @@ typedef struct {
     const char *code;
     bool writable;
     int blank; /* blank final field assignable in its constructor */
+    bool exact; /* MethodHandle.invokeExact has a fixed result carrier */
 } JValue;
 
 static JToken tokens[J_TOKENS + 4];
@@ -36,7 +38,7 @@ static struct {
     MicroBuf *out;
     int pos, nclass, nmember, nlocal, entry, owner, method, handler;
     int depth, temp;
-    bool objects, exceptions, strings, wrapper, concat, static_init;
+    bool objects, exceptions, strings, ffm, wrapper, concat, static_init;
     size_t used;
 } j;
 
@@ -135,6 +137,7 @@ static void tokenize(const char *p) {
         }
         if (at(n, "new") && !at(n - 1, "throw")) j.objects = true;
         if (at(n, "throw") || at(n, "catch")) j.exceptions = true;
+        if (at(n, "Linker")) j.ffm = true;
         if (at(n, "+")) plus = true;
         if (c == '"' || (at(n - 1, "String") && c != '[')) strings = true;
     }
@@ -169,7 +172,7 @@ static const char *ctype(int type) {
     case J_CHAR: return "unsigned short";
     case J_DOUBLE: return "double";
     case J_FLOAT: return "float";
-    case J_STRING: case J_EXCEPTION: return "const char *";
+    case J_ADDRESS: case J_STRING: case J_EXCEPTION: return "const char *";
     case J_INT: return "int";
     default: return "JObject *";
     }
@@ -266,6 +269,13 @@ static void index_class(int c) {
 }
 
 static void index_program(void) {
+    while (take("import")) {
+        take("static");
+        expect("java"); expect("."); expect("lang"); expect(".");
+        if (!take("foreign") && !take("invoke")) JERR(j.pos, "unsupported Java import");
+        while (take(".")) { if (take("*")) break; name(); }
+        expect(";");
+    }
     while (tokens[j.pos].text.len) {
         if (take(";")) continue;
         if (j.nclass == J_CLASSES) JERR(j.pos, "too many Java classes");
@@ -332,6 +342,8 @@ static JValue expression(int prec);
 static void statement(void);
 static void block(void);
 static void initialize_field(int id);
+
+#include "micro_java_ffm.inc"
 
 static void check_type(int expected, int actual, int pos) {
     if (expected == actual || derives(actual, expected)) return;
@@ -407,6 +419,7 @@ static JValue primary(void) {
         if (type < J_VOID && type >= J_SHORT && at(j.pos + 1, ")")) {
             j.pos += 2;
             JValue v = expression(13);
+            if (v.exact && type != v.type) JERR(t, "wrong invokeExact return type");
             check_type(type, v.type, t);
             return value(type, format("((%s)(%s))", ctype(type), v.code));
         }
@@ -446,10 +459,13 @@ static JValue primary(void) {
     name();
     JVar *v = local(t);
     if (v && !at(j.pos, "(")) {
+        if (v->type == J_HANDLE) return invoke(v->extra);
+        if (v->type == J_ARENA) return arena_string();
         if (v->type == J_EXCEPTION) {
             expect("."); expect("getMessage"); expect("("); expect(")");
             return value(J_STRING, format("v%d", v->name));
         }
+        if (v->type == J_LOOKUP || v->type == J_LINKER) JERR(t, "unsupported Java foreign operation");
         JValue result = value(v->type, format("v%d", v->name));
         result.writable = !v->fixed;
         return result;
@@ -564,9 +580,19 @@ static void throw_statement(void) {
 
 static void try_statement(void) {
     int outer = j.handler, id = j.pos;
+    bool resource = at(j.pos, "(");
+    if (resource) {
+        int body = tokens[id].match + 1;
+        if (!at(body, "{")) JERR(body, "expected a block after Java try resource");
+        if (!at(tokens[body].match + 1, "catch")) {
+            arena_block();
+            return;
+        }
+    }
     j.handler = id;
     OUT("{\n");
-    block();
+    if (resource) arena_block();
+    else block();
     j.handler = outer;
     OUT("goto done%d; catch%d: ;\n", id, id);
     if (!at(j.pos, "catch")) JERR(j.pos, "expected catch after Java try block");
@@ -612,6 +638,7 @@ static void print_statement(void) {
 
 static void simple_statement(void) {
     bool fixed = take("final");
+    if (j.ffm && foreign_declaration()) return;
     if (at(j.pos, "const")) JERR(j.pos, "Java uses 'final' for constants");
     if (type_at(j.pos) != J_UNKNOWN && !at(j.pos + 1, ".")) {
         int type = read_type();
@@ -697,7 +724,8 @@ static void statement(void) {
  * class, so inherited and hidden fields never alias one another. */
 static void emit_runtime(void) {
     mb_emit_prelude(j.out);
-    if (j.objects || j.strings) OUT("#include <stdlib.h>\n#include <string.h>\n");
+    if (j.ffm) OUT("#include <ctype.h>\n#include <math.h>\n");
+    if (j.objects || j.strings || j.ffm) OUT("#include <stdlib.h>\n#include <string.h>\n");
     if (j.exceptions) OUT("static int je; static const char *jmessage;\n");
     if (j.objects || j.strings) OUT("static void *jalloc(size_t); static void jfree(void);\n");
     if (j.strings) OUT("static const char *jcat(const char *, const char *); static const char *jnum(long long);\n");

@@ -70,6 +70,49 @@ Supported types are `Throwable`, `Exception`, `RuntimeException`,
 faults to exceptions. Custom exception classes, checked-exception analysis,
 `finally`, multi-catch with `|` and stack traces are unsupported.
 
+## Calling C
+
+Run `cfabric examples/micro/Foreign.java` to call C's `abs` and `strlen`.
+[Foreign.java](../examples/micro/Foreign.java) uses the standard
+[Java Foreign Function & Memory API](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/lang/foreign/package-summary.html).
+CFabric recognizes a statically resolvable subset and emits direct calls
+using the existing C declarations. No JNI bridge is needed.
+
+```text
+abs = 42
+strlen = 11
+```
+
+Use a local `Linker.nativeLinker()`, its `defaultLookup()`, a literal symbol
+name and an inline `FunctionDescriptor.of(...)`. The linker accepts
+`findOrThrow` or `find(...).orElseThrow()`. Invoke the resulting local
+`MethodHandle` with `invokeExact` and an explicit result cast. The table
+lists supported signatures for 64-bit hosts.
+
+| C functions | Return layout | Argument layouts |
+| --- | --- | --- |
+| `abs`, `toupper`, `tolower` | `JAVA_INT` | `JAVA_INT` |
+| `llabs` | `JAVA_LONG` | `JAVA_LONG` |
+| `sqrt`, `sin`, `cos` | `JAVA_DOUBLE` | `JAVA_DOUBLE` |
+| `pow` | `JAVA_DOUBLE` | `JAVA_DOUBLE, JAVA_DOUBLE` |
+| `strlen` | `JAVA_LONG` | `ADDRESS` |
+| `puts` | `JAVA_INT` | `ADDRESS` |
+| `strcmp` | `JAVA_INT` | `ADDRESS, ADDRESS` |
+
+For `ADDRESS`, pass an input string using `arena.allocateFrom(text)` inside
+`try (Arena arena = Arena.ofConfined())`. CFabric reuses the string's
+storage for these read-only calls. The block limits the scope of the
+segment. Arbitrary libraries and symbols, writable native memory, structs,
+callbacks, variadic calls and general resource management are unsupported.
+
+To compare with Java, use a JDK with
+[`findOrThrow` (Java 23+)](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/lang/foreign/SymbolLookup.html#findOrThrow(java.lang.String)).
+
+```sh
+java --enable-native-access=ALL-UNNAMED examples/micro/Foreign.java
+python3 tests/frontends/micro/test_micro_java.py
+```
+
 ## Remaining gaps
 
 - One source file per program. Packages, general imports, class files as input,
@@ -82,5 +125,5 @@ faults to exceptions. Custom exception classes, checked-exception analysis,
   definite assignment checks are partial. Numeric operations and
   floating-point formatting follow the underlying C implementation.
 - No garbage collector, reflection, concurrency or JVM runtime checks.
-  Use the hosted native targets for the object and exception
+  Use the hosted native targets for the object, exception and foreign
   examples. The simple numeric subset also supports Verilog generation.

@@ -38,7 +38,7 @@ def find_java():
             continue
         version = subprocess.run([java, "-version"], capture_output=True, text=True)
         match = re.search(r'version "(\d+)', version.stderr)
-        if match and int(match[1]) >= 11:
+        if match and int(match[1]) >= 23:
             return java
     return None
 
@@ -46,7 +46,7 @@ def find_java():
 def main():
     java = find_java()
     if not java:
-        print("SKIP JDK comparison (requires Java 11+)")
+        print("SKIP JDK comparison (findOrThrow requires Java 23+)")
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         exe = tmp / "program"
@@ -56,7 +56,7 @@ def main():
             run(CF, "-o", exe, path)
             check(expected, exe)
             if java:
-                check(expected, java, path)
+                check(expected, java, "--enable-native-access=ALL-UNNAMED", path)
             print(f"PASS {path.name} (JIT, native" + (", JDK)" if java else ")"))
 
         check("42\n", CF, "--lang=java", "-e", """
@@ -104,6 +104,23 @@ def main():
             } }
         """)
         verify(EXAMPLES / "Classes.java", "Count = 16\nDoubled = 32\nRejected: negative increment\nStill 16\n")
+        verify(EXAMPLES / "Foreign.java", "abs = 42\nstrlen = 11\n")
+        scalar = tmp / "Scalar.java"
+        scalar.write_text('''
+import java.lang.foreign.*;
+import java.lang.invoke.MethodHandle;
+
+public class Scalar {
+    public static void main(String[] args) throws Throwable {
+        Linker linker = Linker.nativeLinker();
+        SymbolLookup lookup = linker.defaultLookup();
+        MethodHandle sqrt = linker.downcallHandle(lookup.find("sqrt").orElseThrow(),
+            FunctionDescriptor.of(ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE));
+        System.out.println((double) sqrt.invokeExact(6.25));
+    }
+}
+''')
+        verify(scalar, "2.5\n")
         more = tmp / "More.java"
         more.write_text('''
 public class More {
@@ -161,6 +178,7 @@ class Child extends Parent {
         numeric = program("int n = 1; for (int i=0; i<3; i++) n = n+i; System.out.println(n);")
         check("4\n", CF, "--lang=java", "-e", numeric)
         run(CF, "--lang=java", "--verilog", "--tb", "-o", tmp / "sum.v", "-e", numeric)
+        foreign = (EXAMPLES / "Foreign.java").read_text()
         errors = [
             (program("final int n = 3; n++;"), "final"),
             (program("const int n = 3;"), "final"),
@@ -171,6 +189,10 @@ class Child extends Parent {
             ("class A { static void f() {} static void f(int n) {} }", "overloaded"),
             (program("int[] a = {1, 2};"), "arrays"),
             (program('throw new RuntimeException("uncaught");'), "Uncaught exception: uncaught"),
+            (foreign.replace('"abs"', '"unknown"'), "unsupported Java foreign symbol"),
+            (foreign.replace("of(JAVA_LONG, ADDRESS)", "of(JAVA_INT, ADDRESS)"), "wrong FunctionDescriptor"),
+            (foreign.replace("invokeExact(-42)", "invokeExact(-42L)"), "wrong invokeExact"),
+            (foreign.replace("(int) abs", "(long) abs"), "wrong invokeExact return"),
         ]
         for source, expected in errors:
             result = run(CF, "--lang=java", "-e", source, success=False)
