@@ -422,7 +422,7 @@ static void copy_array_descriptor(VParser *p, VValue to, VType to_type, VValue f
 
 static VValue push_array_items(VParser *p, VValue array, int at) {
     if (!p->unsafe) cf_die(at, "V: push_many requires unsafe");
-    if (!array.writable || !array.array_binding || array_of(array.type).length)
+    if (!writable_array(array) || array_of(array.type).length)
         cf_die(at, "V: push_many requires a mutable dynamic array");
     VType element = underlying(array_of(array.type).element);
     if (!integer_width(element) && !floating(element) && element != VT_BOOL)
@@ -435,7 +435,7 @@ static VValue push_array_items(VParser *p, VValue array, int at) {
     branch(p, OP_BRNZ, compare(p, CC_LE, args[1], constant(p, VT_INT, 0)).wire, done);
     branch(p, OP_BRZ, args[0].wire, done);
 
-    array.wire = array.array_binding - 1;
+    array = mutable_argument(p, array);
     VValue writer = load_field(p, array, &array_field_writer);
     VValue owns_data = compare(p, CC_EQ, writer, array);
     extend_array_range(p, array, args[0], args[1], array_binding_owner(p, array), owns_data.wire, (VValue){0});

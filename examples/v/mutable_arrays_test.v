@@ -367,6 +367,20 @@ fn test_value_parameter_header() {
 	assert *p == [u8(22)]
 }
 
+fn test_indexed_array_header() {
+	mut rows := [Bytes([]u8{}), Bytes([]u8{})]
+	p := unsafe { &[]u8(rows[0]) }
+	before := rows[0]
+	rows[0] << u8(22)
+	assert *p == [u8(22)]
+	assert before.len == 0 && rows[1].len == 0
+	assert p == unsafe { &[]u8(&rows[0]) }
+	rows[0] = Bytes([u8(33)])
+	assert *p == [u8(33)]
+	rows[0].clear()
+	assert (*p).len == 0
+}
+
 fn test_array_references() {
 	bytes := make_bytes()
 	assert bytes.len == 1 && bytes[0] == 7

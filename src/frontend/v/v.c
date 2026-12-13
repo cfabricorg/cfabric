@@ -78,6 +78,7 @@ typedef struct {
     uint16_t string_size; /* Byte-count wire plus one, or zero when absent. */
     uint16_t string_address; /* Address of a string binding, plus one. */
     uint16_t array_binding; /* Wire to a writable array header, plus one. */
+    uint16_t array_slot, element_owner; /* Indexed array's slot and allocation owner, plus one. */
     uint16_t buffer_storage; /* Optional wire to the allocating frame's buffer metadata, plus one. */
     uint16_t buffer_capacity; /* Remaining capacity of a byte array address, plus one. */
     uint32_t narrow_if_true, narrow_if_false;
@@ -1249,6 +1250,10 @@ static VValue load_field(VParser *p, VValue base, const VField *field) {
     bool reference = array_type(field->type) || record_type(single_pointer_target(field->type));
     VValue value = {.type = field->type, .wire = wire,
                     .writable = reference && base.writable && field->mutable};
+    if (base.element_owner && array_type(field->type) && !array_of(field->type).length) {
+        value.array_slot = base.wire + 1;
+        value.element_owner = base.element_owner;
+    }
     if (underlying(field->type) == VT_STRING)
         value.string_address = record_at(p, base, VT_POINTER, field->offset).wire + 1;
     return value;
@@ -1556,9 +1561,12 @@ static VValue local_value(VParser *p, int index) {
         value.writable = local->mutable;
         return value;
     }
-    VValue value = local->element_ref || underlying(local->type) == VT_STRING
-        ? load_field(p, read_slot(p, VT_POINTER, index), &(VField){.type = local->type})
-        : read_slot(p, local->type, index);
+    bool indirect = local->element_ref || underlying(local->type) == VT_STRING;
+    VValue value = read_slot(p, indirect ? VT_POINTER : local->type, index);
+    if (indirect) {
+        value.element_owner = local->element_owner;
+        value = load_field(p, value, &(VField){.type = local->type});
+    }
     /* A later mutation can update the binding's header in place. */
     if (local->array_binding || local->borrowed_array) {
         uint16_t binding = value.wire;
@@ -1594,6 +1602,11 @@ static void init_string_local(VParser *p, uint16_t index, VValue value) {
     }
 }
 
+/* Taking a value from a mutable element or slice must not preserve its live header. */
+static VValue snapshot_array_value(VParser *p, VValue value) {
+    return (value.array_slot || value.slice_view) && array_type(value.type) ? snapshot_array(p, value) : value;
+}
+
 static void store_local(VParser *p, VToken name, bool mutable, VValue value) {
     if (value.type == VT_VOID) cf_die(name.line, "V: declaration needs a value");
     if (result_type(value.type)) cf_die(name.line, "V: handle the result with or or !");
@@ -1618,6 +1631,8 @@ static void store_local(VParser *p, VToken name, bool mutable, VValue value) {
         p->locals[index].array_binding = true;
         p->array_scope_used = true;
         value = binding;
+    } else if (array_type(value.type)) {
+        value = snapshot_array_value(p, value);
     } else if (record_type(value.type)) {
         bool retain = retain_local_record(value.type, addressed);
         if (retain) value = retain_record_storage(p, value, name.line);
@@ -2834,8 +2849,16 @@ static VValue lower_static_value(VParser *p, VStaticValue value) {
 
 static VValue element_address(VParser *p, VValue array, VValue index) {
     VType element = array_of(array.type).element;
-    return (VValue){.type = VT_POINTER, .writable = array.writable,
-                    .wire = offset_elements(p, array_data(p, array), index, element)};
+    VValue address = {.type = VT_POINTER, .writable = array.writable,
+                      .wire = offset_elements(p, array_data(p, array), index, element)};
+    if (array_type(element) && !array_of(element).length) {
+        address.element_owner = array.element_owner;
+        if (array.array_binding) {
+            VValue binding = {.type = array.type, .wire = array.array_binding - 1};
+            address.element_owner = load_field(p, binding, &array_field_owner).wire + 1;
+        }
+    }
+    return address;
 }
 
 static VValue load_element(VParser *p, VValue list, VValue index) {
@@ -3048,7 +3071,7 @@ static VValue sized_array_literal(VParser *p, VType type) {
 }
 
 static void collect_array_item(VParser *p, VValue value, VType element, int at) {
-    value = coerce(p, element, value, at, false);
+    value = snapshot_array_value(p, coerce(p, element, value, at, false));
     /* A later expression can call a function that changes a mutable record. */
     if (record_type(value.type) && value.writable) value = snapshot_record(p, value);
     VValue *data = cf_vec_reserve(array_items.data, &array_items.capacity, array_items.count + 1, sizeof(*data));
@@ -3173,7 +3196,7 @@ static void store_join_value(VParser *p, VJoin *join, VValue value, int at) {
             if (underlying(value.type) == VT_STRING) join->string_size_slot = typed_slot(p, VT_INT) + 1;
         }
     }
-    value = coerce(p, join->type, value, at, false);
+    value = snapshot_array_value(p, coerce(p, join->type, value, at, false));
     if (record_type(value.type)) copy_record(p, stack_value(p, value.type, join->offset), value);
     else write_slot(p, join->slot, value);
     if (join->buffer_slot) write_buffer_storage(p, join->buffer_slot, value);
@@ -4362,9 +4385,21 @@ static VValue parse_variadic_args(VParser *p, VType type) {
     return finish_array_items(p, type, base);
 }
 
-static VValue mutable_argument(VValue value) {
-    if (array_type(value.type) && value.array_binding) value.wire = value.array_binding - 1;
-    return value;
+static VValue mutable_argument(VParser *p, VValue value) {
+    if (!array_type(value.type)) return value;
+    if (value.array_binding) value.wire = value.array_binding - 1;
+    if (!value.array_slot) return value;
+    /* Elements can share a descriptor (notably the empty array). Give the
+     * slot a private binding on its first mutation or address-taking. */
+    VValue address = {.type = VT_POINTER, .wire = value.array_slot - 1};
+    VValue owner = {.type = VT_POINTER, .wire = value.element_owner - 1, .shared_owner = true};
+    guard_or_panic(p, owner.wire, "array mutation requires an allocation owner");
+    uint32_t ready = label(p);
+    branch(p, OP_BRNZ, load_field(p, value, &array_field_owner).wire, ready);
+    VField field = {.type = value.type};
+    store_field(p, address, &field, new_array_binding(p, value, owner));
+    mark(p, ready);
+    return load_field(p, address, &field);
 }
 
 static VValue mutable_cell_argument(VParser *p, VType type, int at) {
@@ -4472,12 +4507,14 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
         if (mutable) {
             if (!args[i].writable && !(record_type(type) && value.reference_result))
                 cf_die(at, "V: mut argument must be a mutable variable or a struct reference returned by a call");
-            args[i] = mutable_argument(args[i]);
+            args[i] = mutable_argument(p, args[i]);
         } else if (function && array_type(type) &&
                    underlying(type) == underlying(returned_array_target(function->result))) {
             /* A value parameter can return its own header while sharing the caller's data. */
             args[i] = new_array_binding(p, args[i], p->array_scope);
             p->array_scope_used = true;
+        } else {
+            args[i] = snapshot_array_value(p, args[i]);
         }
     }
     if (variadic) {
@@ -4501,7 +4538,7 @@ static VValue parse_function_args(VParser *p, int id, const VValue *receiver) {
         args[0] = *receiver;
         if (parameter_is_mutable(function->mutable_params, 0)) {
             if (!receiver->writable) cf_die(at, "V: method requires a mutable receiver");
-            args[0] = mutable_argument(args[0]);
+            args[0] = mutable_argument(p, args[0]);
         }
         if (function->borrow_receiver) args[0].type = function->params[0];
     }
@@ -5636,6 +5673,7 @@ static VValue map_entry_value(VParser *p, VValue map, VValue key, bool optional,
     branch(p, OP_BRNZ, compare(p, CC_LT, index, constant(p, VT_INT, 0)).wire, missing);
     VJoin join = {.slot = WIRE_NONE};
     VValue value = load_element(p, values, index);
+    if (array_type(value.type) && !array_of(value.type).length) value = snapshot_array(p, value);
     store_join_value(p, &join, option ? pack_option(p, option, value, at) : value, at);
     jump(p, done);
     mark(p, missing);
@@ -5700,12 +5738,12 @@ static VValue array_element_reference(VParser *p, VValue array, int at) {
         VValue index = subscript_expression(p, at);
         expect(p, ']', "']' after array index");
         check_index_bounds(p, array, index, at);
-        VValue address = element_address(p, array, index);
-        if (array_type(element)) address = load_field(p, address, &(VField){.type = element});
+        VValue address = array_type(element) ? load_element(p, array, index) : element_address(p, array, index);
         if (take(p, '[')) {
             array = address;
             continue;
         }
+        if (array_type(element)) address = mutable_argument(p, address);
         address.type = typed_pointer_tag(element, 1, at);
         if (underlying(element) == VT_BYTE)
             address.buffer_capacity = int_op(p, OP_SUB, array_capacity(p, array), index).wire + 1;
@@ -5799,7 +5837,7 @@ static VValue variable_address(VParser *p, int at) {
         if ((!p->unsafe && !existing_reference) || (!record_type(value.type) && !array_type(value.type)))
             cf_die(at, "V: taking a local struct or array address requires unsafe");
         if (take(p, '[')) return array_element_reference(p, value, at);
-        if (array_type(value.type) && value.array_binding) value.wire = value.array_binding - 1;
+        value = mutable_argument(p, value);
         value.type = typed_pointer_tag(value.type, 1, at);
         value.writable = false;
         return value;
@@ -6043,16 +6081,19 @@ static VValue remove_map_entries(VParser *p, VValue map, VToken method, bool cle
 static VValue reserve_map_entries(VParser *p, VValue map, int at);
 static VValue ensure_array_capacity(VParser *p, VValue array, bool additional, int at);
 
+static bool writable_array(VValue array) {
+    return array.writable && (array.array_binding || array.array_slot);
+}
+
 static VValue array_method_binding(VParser *p, VValue array, const char *method, int at) {
     VType target = array_pointer_target(array.type);
     if (target) {
         array.type = target;
         guard_or_panic(p, array.wire, "nil array reference");
     }
-    if (array_of(array.type).length || (!target && (!array.writable || !array.array_binding)))
+    if (array_of(array.type).length || (!target && !writable_array(array)))
         cf_die(at, "V: %s requires a mutable dynamic array or a reference to one", method);
-    if (!target) array.wire = array.array_binding - 1;
-    return array;
+    return target ? array : mutable_argument(p, array);
 }
 
 static void branch_if_array_unshared(VParser *p, VValue array, VValue flags, uint32_t unshared) {
@@ -6094,7 +6135,7 @@ static VValue free_array(VParser *p, VValue array, int at) {
     VValue result = {.type = VT_VOID, .wire = WIRE_NONE};
     /* A read-only descriptor can share storage with other values. Its
      * allocation owner reclaims the backing when the scope exits. */
-    if (array_type(array.type) && !array_of(array.type).length && (!array.writable || !array.array_binding))
+    if (array_type(array.type) && !array_of(array.type).length && !writable_array(array))
         return result;
     if (underlying(array.type) == VT_ARRAY_VIEW)
         guard_or_panic(p, array.wire, "nil array reference");
@@ -6131,9 +6172,9 @@ static VValue array_flags_member(VParser *p, VValue array) {
         flags.wire = op(p, OP_AND, flags.wire, bits.wire);
         return compare(p, CC_EQ, flags, bits);
     }
-    if (!array.writable || !array.array_binding)
+    if (!writable_array(array))
         cf_die(method.line, "V: changing array flags requires a mutable array");
-    array.wire = array.array_binding - 1;
+    array = mutable_argument(p, array);
     VValue flags = array_flags(p, array);
     if (clear) bits.wire = op(p, OP_BITNOT, bits.wire, WIRE_NONE);
     flags.wire = op(p, set ? OP_OR : OP_AND, flags.wire, bits.wire);
@@ -6598,7 +6639,7 @@ static VValue prefix(VParser *p) {
         VType array = array_type(value.type) ? value.type : array_pointer_target(value.type);
         if (!array || underlying(array) != underlying(target))
             cf_die(tok.line, "V: array pointer conversion requires an array with the same type");
-        if (array_type(value.type) && value.array_binding) value.wire = value.array_binding - 1;
+        value = mutable_argument(p, value);
         value.type = pointer;
         value.writable = false;
         return postfix(p, value, start, false);
@@ -7659,24 +7700,16 @@ static VValue prepend_array(VParser *p, VValue array, int at) {
     return (VValue){.type = VT_VOID, .wire = WIRE_NONE};
 }
 
-static void append_array_item(VParser *p, VValue address, VValue array, VValue owner, VValue item, int at) {
-    /* Other values may still hold the old element descriptor. */
-    VValue binding = allocate_linked(p, owner, constant(p, VT_USIZE, V_ARRAY_HEADER),
-                                     "cannot allocate V array header");
-    binding.type = array.type;
-    store_array_binding(p, binding, array, owner);
-    extend_array(p, binding, item, owner, WIRE_NONE, false, at);
-    store_field(p, address, &(VField){.type = array.type}, binding);
-}
-
 static VValue array_append_item(VParser *p, VType type, int at) {
     if (!array_type(type) || array_of(type).length) cf_die(at, "V: append requires a dynamic array");
     return typed_expression(p, 1, array_of(type).element);
 }
 
-static void append_array_element(VParser *p, VValue address, VValue array, VValue owner, int at) {
+static void append_array_element(VParser *p, VValue array, int at) {
+    if (!array.element_owner) cf_die(at, "V: cannot append to borrowed array storage");
     VValue item = array_append_item(p, array.type, at);
-    append_array_item(p, address, array, owner, item, at);
+    VValue owner = {.type = VT_POINTER, .wire = array.element_owner - 1, .shared_owner = true};
+    extend_array_binding(p, mutable_argument(p, array), item, owner, false, at);
 }
 
 static void append_map_array(VParser *p, VValue map, int at) {
@@ -7702,12 +7735,12 @@ static void append_map_array(VParser *p, VValue map, int at) {
     mark(p, found);
     values = load_field(p, map, &record->fields[1]);
     VValue address = element_address(p, values, read_slot(p, VT_INT, entry));
+    address.element_owner = owner.wire + 1;
     VValue array = load_field(p, address, &(VField){.type = array_type});
-    append_array_item(p, address, array, owner, item, at);
+    extend_array_binding(p, mutable_argument(p, array), item, owner, false, at);
 }
 
 static void append_array_path(VParser *p, VValue base, int at) {
-    VValue owner_binding = {0};
     for (;;) {
         if (take(p, '[')) {
             if (map_type(base.type)) {
@@ -7716,17 +7749,12 @@ static void append_array_path(VParser *p, VValue base, int at) {
             }
             if (!array_type(base.type) || !base.writable)
                 cf_die(at, "V: indexed append requires a mutable array");
-            if (base.array_binding)
-                owner_binding = (VValue){.type = base.type, .wire = base.array_binding - 1};
             VValue index = subscript_expression(p, at);
             expect(p, ']', "']' after array index");
             check_index_bounds(p, base, index, at);
-            VValue address = element_address(p, base, index);
-            VField element = {.type = array_of(base.type).element, .mutable = true};
-            base = load_field(p, address, &element);
+            base = load_element(p, base, index);
             if (!take(p, V_SHL)) continue;
-            if (!owner_binding.type) cf_die(at, "V: cannot append to borrowed array storage");
-            append_array_element(p, address, base, array_binding_owner(p, owner_binding), at);
+            append_array_element(p, base, at);
             return;
         }
         if (!take(p, '.')) cf_die(at, "V: cannot append to borrowed array storage");
@@ -7757,10 +7785,7 @@ static void append_array_statement(VParser *p) {
     VType type = local ? local->type : global->type;
     if (array_of(type).length) cf_die(name.line, "V: cannot append to a fixed array");
     if (local && local->element_ref) {
-        if (!local->element_owner) cf_die(name.line, "V: cannot append to borrowed array storage");
-        VValue address = read_slot(p, VT_POINTER, index);
-        VValue owner = {.type = VT_POINTER, .wire = local->element_owner - 1, .shared_owner = true};
-        append_array_element(p, address, load_field(p, address, &(VField){.type = type}), owner, name.line);
+        append_array_element(p, local_value(p, index), name.line);
         return;
     }
     VType element = array_of(type).element;
@@ -7992,9 +8017,9 @@ static void assignment(VParser *p, VAssignment context) {
                     if (!p->unsafe && current_module(p) != V_BUILTIN_NAMESPACE)
                         cf_die(member.line, "V: assigning an array length requires unsafe");
                     if (array_of(base.type).length) cf_die(member.line, "V: cannot change a fixed array length");
-                    if (!base.writable || !base.array_binding)
+                    if (!writable_array(base))
                         cf_die(member.line, "V: assigning an array length requires a mutable array header");
-                    base.wire = base.array_binding - 1;
+                    base = mutable_argument(p, base);
                     storage = (VField){.type = VT_INT, .offset = V_ARRAY_LENGTH};
                     array_length_target = true;
                 } else if (array_type(base.type) && cf_str_eq(member.text, CF_STR_LIT("flags"))) {
@@ -8009,10 +8034,12 @@ static void assignment(VParser *p, VAssignment context) {
             storage.type = local->type;
             field = &storage;
             base = local->scalar_offset ? scalar_local_address(p, local) : read_slot(p, VT_POINTER, index);
+            base.element_owner = local->element_owner;
         }
         VType target = field ? field->type : local->type;
-        if (field && field->array_binding && oper.kind == '=') {
-            VValue binding = record_at(p, base, field->type, field->offset);
+        if (field && (field->array_binding || (base.element_owner && array_type(target))) && oper.kind == '=') {
+            VValue binding = field->array_binding ? record_at(p, base, field->type, field->offset)
+                                                  : mutable_argument(p, load_field(p, base, field));
             replace_array_binding(p, binding, coerce(p, target, value, oper.line, false));
             continue;
         }
