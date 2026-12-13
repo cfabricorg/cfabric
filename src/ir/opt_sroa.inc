@@ -1123,6 +1123,14 @@ static bool pass_sroa(IPCore *core) {
         }
     }
 
+    /* A tainted base is used through pointer arithmetic, so its accesses are
+     * not confined to [base, next base): they can alias any slice of the same
+     * frame.  Promoting a slice while such an access still reads memory would
+     * turn the promoted store into a dead memory store (ps[1].x read back as
+     * zero while the flat view still saw the old value). */
+    for (int b = 0; b < n_bases; b++)
+        if (base_tainted[b]) { SROA_LOG("skip: base %d tainted\n", b); return false; }
+
     if (n_slices == 0) { SROA_LOG("no slices (bases=%d)\n", n_bases); return false; }
 
     /* Reject any overlapping slices or slices owned by a tainted base. */
