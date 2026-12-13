@@ -129,7 +129,7 @@ static VToken field_selector(VParser *p, const char *what, const VField **declar
 }
 
 static VType comptime_base_type(VType type) {
-    while (alias_type(type) && !enum_type(type))
+    while (alias_type(type) && enum_identity(type) != type)
         type = alias_of(type)->aliased;
     return type;
 }
@@ -143,7 +143,7 @@ static bool comptime_type_group(VType type, VToken group) {
     VType base = comptime_base_type(type);
     CfStr name = group.text;
     if (cf_str_eq(name, CF_STR_LIT("$shared"))) return false;
-    if (cf_str_eq(name, CF_STR_LIT("$alias"))) return alias_type(type) && !enum_type(type);
+    if (cf_str_eq(name, CF_STR_LIT("$alias"))) return alias_type(type) && enum_identity(type) != type;
     if (cf_str_eq(name, CF_STR_LIT("$enum"))) return enum_type(base);
     if (cf_str_eq(name, CF_STR_LIT("$int"))) return integer_width(base) != 0;
     if (cf_str_eq(name, CF_STR_LIT("$float"))) return floating(base);
@@ -335,7 +335,7 @@ static bool comptime_field_loop(VParser *p) {
     VLexer body = p->lex, after = body;
     skip_block(&after);
     const VRecord *record = !values && !attributes && comptime_struct_type(type) ? record_of(type) : NULL;
-    const VNamedType *enumeration = (values || attributes) && enum_type(type) ? alias_of(type) : NULL;
+    const VNamedType *enumeration = values || attributes ? enum_definition(type) : NULL;
     size_t first = 0, count = record ? record->field_count : 0;
     if (enumeration) {
         first = attributes ? enumeration->attributes.start : enumeration->enum_first;

@@ -1362,3 +1362,36 @@ fn main() {
 Reference V warns about an unused `init` label. The generated C emits
 the call after computing the array size. CFabric inspects the operand
 type and prints `4` and `0`.
+
+## Flag enum all evaluates its argument twice
+
+Reference V 0.5.3 (`54228a4` and `d630812`) on macOS ARM64 prints
+`true` and `2` with `v -nocache -gc none -cc clang run main.v`.
+
+```v
+@[flag]
+enum Access {
+	read
+	write
+}
+
+struct Counter {
+mut:
+	calls int
+}
+
+fn (mut c Counter) next() Access {
+	c.calls++
+	return Access.read
+}
+
+fn main() {
+	mut c := Counter{}
+	println(Access.read.all(c.next()))
+	println(c.calls)
+}
+```
+
+The generated C emits the argument in both the bitwise intersection
+and the equality check. CFabric uses the same evaluated value in both
+places and prints `true` and `1`.

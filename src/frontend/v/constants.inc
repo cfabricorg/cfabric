@@ -707,6 +707,18 @@ static VStaticValue static_constant_reference(VParser *p, VToken name) {
 }
 
 static VStaticValue parse_static_atom(VParser *p, CfStr name) {
+    if (take(p, '~')) {
+        int at = line(p);
+        enter(p);
+        VStaticValue value = parse_static_atom(p, name);
+        p->depth--;
+        if (!value.type) return value;
+        VType type = flag_enum_type(value.type) ? underlying(value.type) : numeric_base(value.type);
+        if (!integer_width(type)) cf_die(at, "V: bitwise complement requires an integer or flag enum");
+        VStaticValue bits = integer_bits(type, ~(uint64_t)value.value.integer);
+        if (flag_enum_type(value.type)) bits.type = value.type;
+        return bits;
+    }
     if (take(p, V_CT_IF)) return parse_static_condition(p, name);
     bool negative = take(p, '-');
     bool positive = !negative && take(p, '+');
@@ -841,14 +853,23 @@ static VStaticValue parse_static_expression(VParser *p, CfStr name, int min_prec
         VToken op = token(p);
         v_advance(&p->lex);
         enter(p);
+        VType expected = p->expected_enum;
+        if (flag_enum_type(value.type) && flag_bit_operation(arith_op(op.kind))) p->expected_enum = value.type;
         VStaticValue right = parse_static_expression(p, name, prec + 1);
+        p->expected_enum = expected;
         p->depth--;
         if (value.runtime || right.runtime)
             cf_die(op.line, "V: runtime map entries must be direct constant references");
         if (!enum_type(value.type)) value.type = underlying(value.type);
         if (!enum_type(right.type)) right.type = underlying(right.type);
         if (!value.type || !right.type) value = (VStaticValue){0};
-        else if (op.kind == V_AND || op.kind == V_OR) {
+        else if (flag_enum_type(value.type) && enum_identity(value.type) == enum_identity(right.type) &&
+                 flag_bit_operation(arith_op(op.kind))) {
+            VType type = value.type;
+            value.type = right.type = underlying(type);
+            value = fold_integer(value, right, op);
+            value.type = type;
+        } else if (op.kind == V_AND || op.kind == V_OR) {
             if (value.type != VT_BOOL || right.type != VT_BOOL)
                 cf_die(op.line, "V: logical constant operators require bool operands");
             value.value.integer = op.kind == V_AND ? value.value.integer && right.value.integer
@@ -939,7 +960,7 @@ static void register_constant(VParser *p, bool public, bool markused) {
         } else if (kind(p) == '{') {
             entry.expression = expression;
             skip_block(&p->lex);
-        } else if (arith_op(kind(p)) && (!member.kind || imported)) {
+        } else if (arith_op(kind(p)) && (!member.kind || imported || flag_bit_operation(arith_op(kind(p))))) {
             p->lex = expression;
         } else if (member.kind && (!imported || kind(p) == '.')) {
             entry.expression = expression;
@@ -977,6 +998,30 @@ static void register_constant(VParser *p, bool public, bool markused) {
     save_constant(entry, name.line);
 }
 
+static bool enum_constant_initializer(VParser *p, VLexer lex) {
+    VToken owner = lex.token;
+    if (owner.kind != V_NAME) return false;
+    v_advance(&lex);
+    if (lex.token.kind != '.') return false;
+    v_advance(&lex);
+    VToken member = lex.token;
+    if (!word_token(member)) return false;
+    v_advance(&lex);
+    VType type = VT_VOID;
+    if (lex.token.kind == '.') {
+        int module = v_find_import(&p->program->files[p->file], owner.text, false);
+        if (module < 0) return false;
+        type = accessible_alias(p, (uint16_t)module, member);
+        v_advance(&lex);
+        member = lex.token;
+        if (!word_token(member)) return false;
+        v_advance(&lex);
+    } else {
+        type = unqualified_alias(p, owner);
+    }
+    return ends_expression(lex.token.kind) && enum_type(type) && lookup_enum_member(type, member.text);
+}
+
 static void resolve_constant(VParser *p, VConstant *value) {
     size_t index = (size_t)(value - constants.data);
     if (value->expression.token.kind) {
@@ -984,10 +1029,10 @@ static void resolve_constant(VParser *p, VConstant *value) {
         const char *path = g_cf.diagnostic_file;
         p->file = value->file;
         g_cf.diagnostic_file = p->program->files[p->file].path;
-        VLexer cast = value->expression;
-        VType alias = constant_alias_cast(p, &cast);
+        VLexer initializer = value->expression, cast = initializer;
+        bool static_value = constant_alias_cast(p, &cast) || enum_constant_initializer(p, initializer);
         value = &constants.data[index];
-        if (alias) {
+        if (static_value) {
             value->static_initializer = value->expression;
             value->expression.token.kind = 0;
         }

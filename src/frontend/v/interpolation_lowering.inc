@@ -86,13 +86,15 @@ static VValue interpolate_flag_enum(VParser *p, VValue value, const VNamedType *
 }
 
 static VValue interpolate_enum(VParser *p, VValue value, int at) {
-    const VNamedType *enumeration = alias_of(value.type);
-    int method = find_function(p, enumeration->module, CF_STR_LIT("str"), value.type);
-    if (method >= 0) {
+    for (VType type = value.type; type; type = alias_of(type)->aliased) {
+        int method = find_function(p, alias_of(type)->module, CF_STR_LIT("str"), type);
+        if (method < 0) continue;
         if (functions[method].param_count != 1 || functions[method].result != VT_STRING)
             cf_die(at, "V: an enum str method must take no arguments and return string");
+        value.type = type;
         return invoke_function(p, method, &value, at);
     }
+    const VNamedType *enumeration = enum_definition(value.type);
     if (enumeration->flag_enum) return interpolate_flag_enum(p, value, enumeration, at);
 
     uint16_t result = typed_slot(p, VT_STRING);
@@ -440,6 +442,7 @@ static VValue display_rune(VParser *p, VValue value) {
 }
 
 static VValue dump_value_string(VParser *p, VValue value, int at) {
+    if (enum_type(value.type)) return interpolate_enum(p, value, at);
     switch (underlying(value.type)) {
     case VT_NONE: return string_constant(p, "none");
     case VT_NIL: return string_constant(p, "0");
@@ -478,7 +481,7 @@ static VValue aggregate_element_string(VParser *p, VValue value, VDisplayStyle s
         VValue args[4] = {[3] = value};
         return format_string(p, "'%s'", args, 4, at);
     }
-    if (underlying(value.type) == VT_RUNE) {
+    if (underlying(value.type) == VT_RUNE && !enum_type(value.type)) {
         VValue args[4] = {[3] = display_rune(p, value)};
         return format_string(p, "`%s`", args, 4, at);
     }

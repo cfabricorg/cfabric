@@ -77,6 +77,7 @@ typedef struct {
     uint16_t wire, string_binding;
     uint16_t string_size; /* Byte-count wire plus one, or zero when absent. */
     uint16_t string_address; /* Address of a string binding, plus one. */
+    uint16_t enum_slot, enum_address; /* Writable enum slot or address wire, plus one. */
     uint16_t array_binding; /* Wire to a writable array header, plus one. */
     uint16_t array_slot, element_owner; /* Indexed array's slot and allocation owner, plus one. */
     uint16_t buffer_storage; /* Optional wire to the allocating frame's buffer metadata, plus one. */
@@ -295,7 +296,7 @@ typedef struct {
 typedef struct {
     char name[CF_IDENT_SIZE];
     VLexer target;
-    VType base, aliased;
+    VType base, aliased, enum_base;
     uint16_t module, file;
     size_t enum_first, enum_count;
     VMemberAttributes attributes;
@@ -435,7 +436,20 @@ static bool vlib_string_receiver(VType receiver, uint16_t module) {
 
 static bool alias_type(VType type) { return type >= VT_ALIAS_BASE && type < VT_CHANNEL_BASE; }
 static const VNamedType *alias_of(VType type) { return &named_types.data[type - VT_ALIAS_BASE]; }
-static bool enum_type(VType type) { return alias_type(type) && alias_of(type)->enum_count != 0; }
+static VType enum_identity(VType type) {
+    if (!alias_type(type)) return VT_VOID;
+    const VNamedType *named = alias_of(type);
+    return named->enum_count ? type : named->enum_base;
+}
+static bool enum_type(VType type) { return enum_identity(type) != VT_VOID; }
+static const VNamedType *enum_definition(VType type) {
+    VType identity = enum_identity(type);
+    return identity ? alias_of(identity) : NULL;
+}
+static bool flag_enum_type(VType type) {
+    const VNamedType *definition = enum_definition(type);
+    return definition && definition->flag_enum;
+}
 static VType underlying(VType type) { return alias_type(type) ? alias_of(type)->base : type; }
 static bool record_type(VType type) {
     type = underlying(type);
@@ -996,6 +1010,10 @@ static VValue narrow_option_member(VParser *p, VValue value);
 static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit) {
     if (option_type(value.type) && !option_type(type)) value = narrow_option_member(p, value);
     if (value.type == type) return value;
+    if (enum_type(type) && enum_identity(type) == enum_identity(value.type)) {
+        value.type = type;
+        return value;
+    }
     if (underlying(type) == VT_ERROR) {
         if (value.type == VT_NONE) return constant(p, type, 0);
         if (underlying(value.type) != VT_ERROR) value = pack_record_error(p, value, at);
@@ -1271,6 +1289,8 @@ static VValue load_field(VParser *p, VValue base, const VField *field) {
     bool reference = array_type(field->type) || record_type(single_pointer_target(field->type));
     VValue value = {.type = field->type, .wire = wire,
                     .writable = reference && base.writable && field->mutable};
+    if (base.writable && field->mutable && enum_type(field->type))
+        value.enum_address = record_at(p, base, VT_POINTER, field->offset).wire + 1;
     if (base.element_owner && array_type(field->type) && !array_of(field->type).length) {
         value.array_slot = base.wire + 1;
         value.element_owner = base.element_owner;
@@ -1587,15 +1607,21 @@ static VValue local_value(VParser *p, int index) {
     if (local->element_borrow)
         cf_die(line(p), "V: a local array element reference can only be dereferenced");
     if (local->scalar_offset) {
-        VValue value = load_field(p, scalar_local_address(p, local), &(VField){.type = local->type});
+        VValue address = scalar_local_address(p, local);
+        VValue value = load_field(p, address, &(VField){.type = local->type});
+        if (local->mutable && enum_type(local->type)) value.enum_address = address.wire + 1;
         value.writable = local->mutable;
         return value;
     }
     bool indirect = local->element_ref || underlying(local->type) == VT_STRING;
     VValue value = read_slot(p, indirect ? VT_POINTER : local->type, index);
     if (indirect) {
+        uint16_t address = value.wire;
         value.element_owner = local->element_owner;
         value = load_field(p, value, &(VField){.type = local->type});
+        if (local->mutable && enum_type(local->type)) value.enum_address = address + 1;
+    } else if (local->mutable && enum_type(local->type)) {
+        value.enum_slot = index + 1;
     }
     /* A later mutation can update the binding's header in place. */
     if (local->array_binding || local->borrowed_array) {
@@ -2172,6 +2198,10 @@ static uint8_t arith_op(int k) {
     }
 }
 
+static bool flag_bit_operation(uint8_t operation) {
+    return operation == OP_AND || operation == OP_OR || operation == OP_XOR;
+}
+
 static VType scalar_pointer_target(VType type) {
     if (!pointer_type(type)) return VT_VOID;
     VType pointee = pointer_types.data[underlying(type) - VT_POINTER_BASE].pointee;
@@ -2284,6 +2314,7 @@ static uint8_t comparison(int k) {
 }
 
 static VValue expression(VParser *p, int min_prec);
+static VNumericOperand inference_expression(VParser *p, VLexer *argument, int min_prec, unsigned depth);
 static VType tuple_tag(VParser *p, const VType *items, uint8_t count, int at);
 static VValue map_literal(VParser *p, VType expected);
 static VValue empty_array(VParser *p, VType type);
@@ -2346,7 +2377,7 @@ static VValue typed_expression(VParser *p, int min_prec, VType expected) {
 }
 
 static const VEnumMember *lookup_enum_member(VType type, CfStr name) {
-    const VNamedType *named = alias_of(type);
+    const VNamedType *named = enum_definition(type);
     for (size_t i = named->enum_first; i < named->enum_first + named->enum_count; i++)
         if (cf_str_eq(name, enum_members.data[i].name)) return &enum_members.data[i];
     return NULL;
@@ -2358,7 +2389,7 @@ static int64_t find_enum_member(VType type, VToken name) {
     return member->value;
 }
 static int64_t enum_default_value(VType type) {
-    const VNamedType *enumeration = alias_of(type);
+    const VNamedType *enumeration = enum_definition(type);
     return enumeration->flag_enum ? 0 : enum_members.data[enumeration->enum_first].value;
 }
 static bool block(VParser *p, VJoin *join);
@@ -2383,6 +2414,7 @@ static VStaticValue parse_offsetof(VParser *p, int at);
 static VStaticValue parse_static_value(VParser *p, CfStr name);
 static VStaticValue parse_static_expression(VParser *p, CfStr name, int min_prec);
 static VStaticValue parse_define_value(VParser *p, int at);
+static VStaticValue integer_bits(VType type, uint64_t bits);
 static VStaticValue cast_static_value(VStaticValue value, VType type, int at);
 static void resolve_alias_type(VParser *p, VType type);
 static uint16_t register_function_literal(VParser *p, int at);
@@ -4545,6 +4577,11 @@ static VValue mutable_cell_argument(VParser *p, VType type, int at) {
         if (type != actual)
             cf_die(at, "V: expected a mutable %s reference, got %s", type_name(type), type_name(address.type));
         guard_or_panic(p, address.wire, "cannot pass a nil mutable reference");
+    } else if (enum_type(type) && kind(p) == V_NAME && (peek(p) == '.' || peek(p) == '[')) {
+        VValue value = expression(p, 1);
+        if (!value.enum_address || type != value.type)
+            cf_die(at, "V: mut argument must be a mutable variable of type %s", type_name(type));
+        address = (VValue){.type = VT_POINTER, .wire = value.enum_address - 1};
     } else {
         VToken name = expect(p, V_NAME, "a mutable argument variable");
         int index = find_local(p, name.text);
@@ -4749,6 +4786,21 @@ static int find_static_method(VParser *p, uint16_t module, VToken owner, VToken 
     return id;
 }
 
+static uint64_t flag_enum_mask(VType type) {
+    const VNamedType *enumeration = enum_definition(type);
+    uint64_t mask = 0;
+    for (size_t i = 0; i < enumeration->enum_count; i++)
+        mask |= (uint64_t)enum_members.data[enumeration->enum_first + i].value;
+    return mask & (UINT64_MAX >> (64 - integer_width(underlying(type))));
+}
+
+static VValue enum_reference_value(VParser *p, VValue value, VType target) {
+    if (!p->unsafe) guard_or_panic(p, value.wire, "cannot dereference a nil enum reference");
+    VValue result = load_field(p, value, &(VField){.type = target});
+    if (value.writable) result.enum_address = value.wire + 1;
+    return result;
+}
+
 static VValue convert_enum_member(VParser *p, VType type, bool option, int at) {
     expect(p, '(', "'(' after enum conversion");
     VValue input = expression(p, 1);
@@ -4760,9 +4812,20 @@ static VValue convert_enum_member(VParser *p, VType type, bool option, int at) {
     else input = coerce(p, VT_USIZE, input, at, true);
 
     VValue result = option ? new_record(p, option_tag(p, type, at)) : new_result(p, result_tag(type, at));
-    const VNamedType *enumeration = alias_of(type);
+    const VNamedType *enumeration = enum_definition(type);
+    bool mask = enumeration->flag_enum && !string;
     uint32_t matched = label(p), done = label(p);
-    for (size_t i = 0; i < enumeration->enum_count; i++) {
+    if (mask) {
+        uint32_t invalid = label(p);
+        VValue extra = {.type = VT_USIZE, .wire = op(p, OP_AND, input.wire,
+                    constant(p, VT_USIZE, (int64_t)~flag_enum_mask(type)).wire)};
+        branch(p, OP_BRNZ, extra.wire, invalid);
+        input.type = type;
+        store_result_payload(p, result, input);
+        jump(p, matched);
+        mark(p, invalid);
+    }
+    for (size_t i = 0; !mask && i < enumeration->enum_count; i++) {
         const VEnumMember *member = &enum_members.data[enumeration->enum_first + i];
         VValue expected = string ? literal(p, v_store_string_text(member->name, at))
                                 : constant(p, VT_USIZE, member->value);
@@ -4791,7 +4854,7 @@ static VValue convert_enum_member(VParser *p, VType type, bool option, int at) {
 static VValue parse_type_member(VParser *p, uint16_t module, VToken owner) {
     VToken name = expect_member_name(p, "a type member name");
     bool generic = type_application_followed_by(p->lex, '(');
-    bool call = generic || kind(p) == '(';
+    bool call = generic || (kind(p) == '(' && line(p) == name.line);
     VType type = find_alias(module, owner.text);
     if (!call && enum_type(type)) {
         const VEnumMember *member = lookup_enum_member(type, name.text);
@@ -4802,6 +4865,12 @@ static VValue parse_type_member(VParser *p, uint16_t module, VToken owner) {
     }
     int id = find_static_method(p, module, owner, name, generic);
     if (id < 0) {
+        if (kind(p) == '(' && flag_enum_type(type) && cf_str_eq(name.text, CF_STR_LIT("zero"))) {
+            accessible_alias(p, module, owner);
+            v_advance(&p->lex);
+            expect(p, ')', "')' after zero");
+            return constant(p, type, 0);
+        }
         bool from_string = cf_str_eq(name.text, CF_STR_LIT("from_string"));
         if (kind(p) == '(' && enum_type(type) && (from_string || cf_str_eq(name.text, CF_STR_LIT("from")))) {
             accessible_alias(p, module, owner);
@@ -4839,6 +4908,7 @@ static VValue parse_cast(VParser *p, VToken name, VType type) {
     }
     VValue value = cast_operand(p, type);
     expect(p, ')', "')' after cast operand");
+    value.enum_slot = value.enum_address = 0;
     return coerce(p, type, value, name.line, true);
 }
 
@@ -6348,6 +6418,64 @@ static VValue array_flags_member(VParser *p, VValue array) {
 
 #include "narrowing.inc"
 
+typedef enum {
+    V_FLAG_NONE, V_FLAG_HAS, V_FLAG_ALL, V_FLAG_IS_EMPTY,
+    V_FLAG_SET, V_FLAG_CLEAR, V_FLAG_TOGGLE, V_FLAG_SET_ALL, V_FLAG_CLEAR_ALL,
+} VFlagMethod;
+
+static VFlagMethod flag_method_kind(CfStr name) {
+    static const char *const names[] = {
+        [V_FLAG_HAS] = "has", [V_FLAG_ALL] = "all", [V_FLAG_IS_EMPTY] = "is_empty",
+        [V_FLAG_SET] = "set", [V_FLAG_CLEAR] = "clear", [V_FLAG_TOGGLE] = "toggle",
+        [V_FLAG_SET_ALL] = "set_all", [V_FLAG_CLEAR_ALL] = "clear_all",
+    };
+    for (VFlagMethod method = V_FLAG_HAS; method <= V_FLAG_CLEAR_ALL; method++)
+        if (cf_str_eq(name, cf_str_cstr(names[method]))) return method;
+    return V_FLAG_NONE;
+}
+
+static VValue flag_method_call(VParser *p, VValue receiver, VType type, VFlagMethod method, VToken name) {
+    if (receiver.type != type) receiver = enum_reference_value(p, receiver, type);
+    bool takes_mask = method == V_FLAG_HAS || method == V_FLAG_ALL ||
+                      method == V_FLAG_SET || method == V_FLAG_CLEAR || method == V_FLAG_TOGGLE;
+    VValue bits = {0};
+    if (takes_mask) {
+        bits = typed_expression(p, 1, type);
+        VType target = scalar_pointer_target(bits.type);
+        if (enum_type(target)) bits = enum_reference_value(p, bits, target);
+        bits = coerce(p, type, bits, name.line, false);
+    }
+    expect(p, ')', "')' after flag enum method arguments");
+    if (method == V_FLAG_IS_EMPTY) return compare(p, CC_EQ, receiver, constant(p, type, 0));
+    if (method == V_FLAG_HAS || method == V_FLAG_ALL) {
+        VValue intersection = {.type = type, .wire = op(p, OP_AND, receiver.wire, bits.wire)};
+        if (method == V_FLAG_ALL) return compare(p, CC_EQ, intersection, bits);
+        return compare(p, CC_NE, intersection, constant(p, type, 0));
+    }
+    if (!receiver.enum_slot && !receiver.enum_address)
+        cf_die(name.line, "V: %.*s requires a mutable flag enum", CF_STR_FMT(name.text));
+    VValue address = {.type = VT_POINTER, .wire = receiver.enum_address - 1};
+    VField storage = {.type = type};
+    VValue value;
+    if (takes_mask) {
+        value = receiver.enum_address ? load_field(p, address, &storage)
+                                      : read_slot(p, type, receiver.enum_slot - 1);
+        uint8_t operation = OP_OR;
+        if (method == V_FLAG_TOGGLE) operation = OP_XOR;
+        if (method == V_FLAG_CLEAR) {
+            operation = OP_AND;
+            bits.wire = op(p, OP_BITNOT, bits.wire, WIRE_NONE);
+        }
+        value.wire = op(p, operation, value.wire, bits.wire);
+    } else {
+        uint64_t mask = method == V_FLAG_SET_ALL ? flag_enum_mask(type) : 0;
+        value = constant(p, type, integer_bits(underlying(type), mask).value.integer);
+    }
+    if (receiver.enum_address) store_field(p, address, &storage, value);
+    else write_slot(p, receiver.enum_slot - 1, value);
+    return (VValue){.type = VT_VOID, .wire = WIRE_NONE};
+}
+
 static bool discard_fallback_value(const VParser *p) {
     return p->depth == p->discard_expression_depth && kind(p) == '{' && terminal_fallback(p->lex);
 }
@@ -6360,6 +6488,7 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
         if (word_token(token(p)) && peek(p) == ':') break;
         /* An empty pair of brackets starts a typed array expression. */
         if (kind(p) == '[' && peek(p) == ']') break;
+        if (kind(p) == '(' && enum_type(value.type)) break;
         if (kind(p) == '(' && !callback_type(value.type) && parenthesized_map_update(p, false)) break;
         int at = line(p);
         bool fallback = take(p, V_OR_BLOCK);
@@ -6423,6 +6552,15 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
             if (module >= 0) method = specialize_function(p, (uint16_t)module, member, value.type, true);
         }
         if (take(p, '(')) {
+            VType flag_type = flag_enum_type(value.type) ? value.type : target;
+            VFlagMethod flag_method = flag_enum_type(flag_type) ? flag_method_kind(member.text) : V_FLAG_NONE;
+            if (method < 0 && flag_method) {
+                method = find_method(p, value, member, false);
+                if (method < 0) {
+                    value = flag_method_call(p, value, flag_type, flag_method, member);
+                    continue;
+                }
+            }
             if (interface_type(value.type) && field_index(record_of(value.type), member.text) >= 0) {
                 value = parse_interface_method(p, value, member);
                 continue;
@@ -6484,7 +6622,7 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                     continue;
                 }
             }
-            if (method < 0 && (displayable_aggregate(value.type) || callback_type(value.type)) &&
+            if (method < 0 && (displayable_aggregate(value.type) || callback_type(value.type) || enum_type(value.type)) &&
                 cf_str_eq(member.text, CF_STR_LIT("str"))) {
                 method = find_method(p, value, member, false);
                 if (method < 0) {
@@ -6916,7 +7054,7 @@ static VValue prefix(VParser *p) {
         }
         arg.type = numeric_base(arg.type);
         if (tok.kind == '-' && floating(arg.type)) return float_op(p, OP_FNEG, arg, WIRE_NONE);
-        if (!integer_width(arg.type) && !(tok.kind == '~' && arg.type == array_flags_type))
+        if (!integer_width(arg.type) && !(tok.kind == '~' && (arg.type == array_flags_type || flag_enum_type(arg.type))))
             require_type(tok.line, VT_INT, arg);
         uint16_t wire = op(p, tok.kind == '-' ? OP_NEG : OP_BITNOT, arg.wire, WIRE_NONE);
         return normalize_register(p, (VValue){.type = arg.type, .wire = wire});
@@ -7108,9 +7246,46 @@ static VValue range_membership(VParser *p, VValue value, VValue lower, VToken to
     return result;
 }
 
+static VType enum_operand_hint(VParser *p, int min_prec) {
+    VLexer after = p->lex;
+    if (after.token.kind == '.') {
+        v_advance(&after);
+        if (!word_token(after.token)) return VT_VOID;
+        v_advance(&after);
+    } else if (after.token.kind == '(') {
+        VLexer inner = after;
+        do v_advance(&inner); while (inner.token.kind == '(');
+        if (inner.token.kind != '.' && inner.token.kind != V_IF && inner.token.kind != V_MATCH)
+            return VT_VOID;
+        if (!skip_group(&after, '(', ')')) return VT_VOID;
+    } else return VT_VOID;
+
+    int operation = after.token.kind;
+    int prec = precedence(operation);
+    bool membership = operation == V_IN || operation == V_NOT_IN;
+    bool equality = operation == V_EQ || operation == V_NE;
+    if (prec < min_prec || (!membership && !equality && !flag_bit_operation(arith_op(operation))))
+        return VT_VOID;
+    v_advance(&after);
+    VType type = inference_expression(p, &after, prec + 1, 0).type;
+    if (membership) {
+        VType map = map_pointer_target(type);
+        if (map) type = map;
+        if (map_type(type)) type = record_of(type)->fields[0].type;
+        type = array_type(type) ? array_of(type).element : VT_VOID;
+    } else if (equality && !enum_type(type)) {
+        type = scalar_pointer_target(type);
+    }
+    return enum_type(type) ? type : VT_VOID;
+}
+
 static VValue expression(VParser *p, int min_prec) {
     enter(p);
+    VType expected = p->expected_enum;
+    VType hint = enum_operand_hint(p, min_prec);
+    if (hint) p->expected_enum = hint;
     VValue lhs = prefix(p);
+    p->expected_enum = expected;
     for (int prec; (prec = precedence(kind(p))) >= min_prec;) {
         if (word_token(token(p)) && peek(p) == ':') break;
         VToken tok = token(p);
@@ -7162,13 +7337,17 @@ static VValue expression(VParser *p, int min_prec) {
         if (comparison_method >= 0 && !functions[comparison_method].borrow_receiver &&
             record_type(lhs.type) && lhs.writable)
             lhs = snapshot_record(p, lhs);
-        bool typed_rhs = enum_type(lhs.type) ||
+        bool equality = tok.kind == V_EQ || tok.kind == V_NE;
+        VType lhs_enum_target = equality ? scalar_pointer_target(lhs.type) : VT_VOID;
+        VType expected_rhs = enum_type(lhs_enum_target) ? lhs_enum_target : lhs.type;
+        bool typed_rhs = enum_type(expected_rhs) ||
+            (equality && array_type(lhs.type) && enum_type(array_of(lhs.type).element)) ||
             (wide_integer(numeric_base(lhs.type)) && tok.kind != V_SHL && tok.kind != V_SHR && tok.kind != V_USHR);
-        VValue rhs = typed_rhs ? typed_expression(p, prec + 1, lhs.type) : expression(p, prec + 1);
-        if (enum_type(lhs.type) && alias_of(lhs.type)->flag_enum &&
-            (tok.kind == '|' || tok.kind == '&' || tok.kind == '^')) {
-            require_type(tok.line, lhs.type, rhs);
-            lhs.wire = op(p, arith_op(tok.kind), lhs.wire, rhs.wire);
+        VValue rhs = typed_rhs ? typed_expression(p, prec + 1, expected_rhs) : expression(p, prec + 1);
+        uint8_t arithmetic = arith_op(tok.kind);
+        if (flag_enum_type(lhs.type) && flag_bit_operation(arithmetic)) {
+            rhs = coerce(p, lhs.type, rhs, tok.line, false);
+            lhs = (VValue){.type = lhs.type, .wire = op(p, arithmetic, lhs.wire, rhs.wire)};
             continue;
         }
         if (reference_comparison &&
@@ -7203,6 +7382,13 @@ static VValue expression(VParser *p, int min_prec) {
         } else if ((tok.kind == '+' || tok.kind == '-') && scalar_pointer_target(lhs.type)) {
             lhs = offset_scalar_pointer(p, lhs, rhs, arith_op(tok.kind), tok.line);
         } else if (prec == 3) {
+            if (equality && enum_type(rhs.type) && enum_type(lhs_enum_target))
+                lhs = enum_reference_value(p, lhs, lhs_enum_target);
+            if (equality && enum_type(lhs.type)) {
+                VType target = scalar_pointer_target(rhs.type);
+                if (enum_type(target)) rhs = enum_reference_value(p, rhs, target);
+            }
+            if (enum_type(lhs.type) && enum_identity(lhs.type) == enum_identity(rhs.type)) rhs.type = lhs.type;
             if (lhs.type == VT_NONE || rhs.type == VT_NONE) {
                 VValue option = lhs.type == VT_NONE ? rhs : lhs;
                 if (tok.kind != V_EQ && tok.kind != V_NE)
@@ -7840,6 +8026,10 @@ static VValue map_literal(VParser *p, VType expected) {
 
 static VValue updated_value(VParser *p, VValue before, VValue value, uint8_t arithmetic, int at) {
     if (scalar_pointer_target(before.type)) return offset_scalar_pointer(p, before, value, arithmetic, at);
+    if (flag_enum_type(before.type) && flag_bit_operation(arithmetic)) {
+        value = coerce(p, before.type, value, at, false);
+        return (VValue){.type = before.type, .wire = op(p, arithmetic, before.wire, value.wire)};
+    }
     if (arithmetic == OP_ADD && underlying(before.type) == VT_STRING && underlying(value.type) == VT_STRING) {
         VValue result = concatenate_strings(p, before, value, at);
         result.type = before.type;
@@ -9240,7 +9430,7 @@ static bool match_control(VParser *p, VJoin *join) {
     expect(p, '{', "'{' in match");
     uint32_t end = label(p);
     unsigned bool_cases = 0;
-    const VNamedType *enumeration = enum_type(subject.type) ? alias_of(subject.type) : NULL;
+    const VNamedType *enumeration = enum_definition(subject.type);
     size_t base = enum_cases.count, covered = 0;
     if (enumeration) {
         size_t words = (enumeration->enum_count + 63) / 64;
@@ -9344,8 +9534,6 @@ static CfPkgConfig *source_packages(VParser *p) {
 }
 
 #include "comptime_lowering.inc"
-
-static VNumericOperand inference_expression(VParser *p, VLexer *argument, int min_prec, unsigned depth);
 
 static VValue type_name_value(VParser *p, VType type, int at) {
     const char *name = type == VT_USIZE ? "u64" : type_name(type);
@@ -10689,6 +10877,7 @@ static void resolve_alias_type(VParser *p, VType type) {
     alias = &named_types.data[type - VT_ALIAS_BASE];
     alias->aliased = aliased;
     alias->base = base;
+    alias->enum_base = enum_identity(aliased);
     alias->resolving = false;
     g_cf.diagnostic_file = path;
     p->lex = after;

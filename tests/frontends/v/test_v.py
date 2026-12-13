@@ -55,6 +55,7 @@ UPSTREAM = {
     "builtin_maps/map_fixed_array_keys_test.v": "",
     "builtin_maps/map_high_order_assign_test.v": "{'hello': {'hi': 1}}\n",
     "builtin_maps/map_key_alias_test.v": "",
+    "builtin_maps/map_reference_enum_comparison_test.v": "",
     "builtin_maps/map_selector_assign_test.v": "1\n",
     "builtin_maps/map_value_field_postfix_test.v": "",
     "builtin_strings_and_interpolation/string_interpolation_multi_return_test.v": "",
@@ -67,6 +68,7 @@ UPSTREAM = {
     "comptime/comptime_infix_assign_test.v": "",
     "comptime/comptime_println_test.v": "",
     "concurrency/spawn_with_cond_fncall_test.v": "",
+    "conditions/ifs/if_enum_comparison_test.v": "",
     "conditions/ifs/if_expr_with_compound_conds_1_test.v": "works\n",
     "conditions/ifs/ifexpr_with_option_result_test.v": "",
     "conditions/matches/match_case_with_struct_init_test.v": "200",
@@ -74,6 +76,7 @@ UPSTREAM = {
     "conditions/matches/match_error_to_none_test.v": "0\n",
     "conditions/matches/match_expr_in_infix_expr_test.v": "false\ntrue\n",
     "conditions/matches/match_expr_skip_in_infix_expr_test.v": "false\nfalse\ntrue\ntrue\n",
+    "conditions/matches/match_expr_with_enum_test.v": "b\nb\n",
     "conditions/matches/match_expr_with_if_or_match_expr_test.v": "1\n1\n",
     "conditions/matches/match_expr_with_non_last_if_expr_test.v": "a\n",
     "conditions/matches/match_expr_with_string_fn_test.v": "1\n",
@@ -84,7 +87,24 @@ UPSTREAM = {
     "consts/const_reference_argument_test.v": "",
     "consts/module_local_constants/global_registry/registry_test.v": "",
     "consts_with_complex_init/consts_should_not_conflict_test.v": "",
+    "enums/enum_alias_field_str_test.v": "",
+    "enums/enum_aliases_test.v": "",
+    "enums/enum_append_conditional_test.v": "",
+    "enums/enum_backing_type_fn_signature_test.v": "",
     "enums/enum_bitfield_64bit_test.v": "",
+    "enums/enum_bitfield_test.v": "BfPermission{.read | .write | .execute | .other}\n" * 2,
+    "enums/enum_explicit_size_big_and_small_test.v": "",
+    "enums/enum_field_name_same_as_cpp_keywords_test.v": "",
+    "enums/enum_flag_alias_methods_test.v": "",
+    "enums/enum_flag_alias_op_test.v": "",
+    "enums/enum_flag_compound_assign_test.v": "",
+    "enums/enum_flag_from_test.v": "",
+    "enums/enum_flag_test.v": "",
+    "enums/enum_keyword_field_after_value_test.v": "",
+    "enums/enum_method_homonyms/main_test.v": "",
+    "enums/enum_named_like_c_typedef_test.c.v": "",
+    "enums/enum_short_in_test.v": "",
+    "enums/enum_short_infix_commutative_test.v": "",
     "field_named_like_module_global/field_named_like_module_global_test.v": "",
     "fn_field_ref_param_struct_init_test.v": "",
     "for_range_len_index_test.v": "",
@@ -129,6 +149,7 @@ UPSTREAM = {
     "match_array_fixed_test.v": "",
     "nested_map_of_fn_call_test.v": "0\n",
     "nested_map_test.v": "{'x': 3}\n",
+    "operators/alias_derived_comparison_operators_test.v": "",
     "option_result_void_native_test.v": "",
     "options/option_empty_map_test.v": "",
     "options/global_inferred_option_payload_test.v": "",
@@ -930,6 +951,34 @@ fn main() {
     assert array? == [0]
     fixed := ?[2]int{init: 3}
     assert fixed? == [3, 3]!
+}
+"""
+    run(CFABRIC, "--lang=v", "-e", source)
+
+
+def test_flag_enum_argument_evaluated_once():
+    source = """
+@[flag]
+enum Access {
+    read
+    write
+}
+
+struct Counter {
+mut:
+    calls int
+}
+
+fn (mut c Counter) next() Access {
+    c.calls++
+    return Access.read
+}
+
+fn main() {
+    mut c := Counter{}
+    assert Access.zero().is_empty()
+    assert Access.read.all(c.next())
+    assert c.calls == 1
 }
 """
     run(CFABRIC, "--lang=v", "-e", source)
@@ -3824,6 +3873,7 @@ def main():
     test_manifest_literal()
     test_results()
     test_option_literals()
+    test_flag_enum_argument_evaluated_once()
     test_dump()
     test_manifest_constants()
     test_unevaluated_sizeof()

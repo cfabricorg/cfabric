@@ -531,7 +531,17 @@ static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, 
             return inference_named_literal(p, (uint16_t)module, member, argument);
         if (argument->token.kind != '(') {
             const VConstant *value = receiver ? NULL : accessible_constant(p, module, member);
-            return value ? path_value_type(p, value->type, argument, true) : VT_VOID;
+            if (value) return path_value_type(p, value->type, argument, true);
+            if (receiver) return VT_VOID;
+            if (module < 0) {
+                type = unqualified_alias(p, name);
+            } else if (argument->token.kind == '.') {
+                type = accessible_alias(p, (uint16_t)module, member);
+                v_advance(argument);
+                member = argument->token;
+                v_advance(argument);
+            }
+            return enum_type(type) && lookup_enum_member(type, member.text) ? type : VT_VOID;
         }
         VLexer args = *argument;
         if (!skip_group(argument, '(', ')')) return VT_VOID;
@@ -700,6 +710,8 @@ static VNumericOperand inference_expression(VParser *p, VLexer *argument, int mi
         VType type = VT_VOID;
         if (op == '+' && lhs.type == VT_STRING && rhs.type == VT_STRING) type = VT_STRING;
         else if ((op == '+' || op == '-') && scalar_pointer_target(lhs.type)) type = lhs.type;
+        else if (flag_enum_type(lhs.type) && enum_identity(lhs.type) == enum_identity(rhs.type) &&
+                 flag_bit_operation(arith_op(op))) type = lhs.type;
         else if (lhs.type == array_flags_type ||
                  ((op == V_SHL || op == V_SHR || op == V_USHR) && integer_width(lhs.type)))
             type = lhs.type;
