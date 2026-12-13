@@ -1686,6 +1686,9 @@ static void pass_const_and_sr(uint32_t start, uint32_t end, uint8_t num_params, 
                 uint8_t lk = MEM_AUX_KIND(n->aux), sk = MEM_AUX_KIND(lc_aux[c]);
                 if (lk > MEM_I64 || sk > MEM_I64) continue; /* integer accesses only */
                 if (cf_mem_width(lk) > cf_mem_width(sk)) continue;
+                /* A narrow load starts at the low bytes only on little-endian
+                 * targets; on a big-endian one they are at the far end. */
+                if (cf_mem_width(lk) < cf_mem_width(sk) && cf_target_big_endian()) continue;
                 switch (lk) {
                 case MEM_I8:  hit_ext = OP_SXTB; break;
                 case MEM_U8:  hit_ext = OP_UXTB; break;
