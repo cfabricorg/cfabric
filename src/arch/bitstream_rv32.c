@@ -262,8 +262,10 @@ static void fp_fsw(uint32_t fs, uint32_t r1, int32_t off) { emit32(enc_s(off, fs
 static void fp_fld(uint32_t fd, uint32_t r1, int32_t off) { emit32(enc_i(off, r1, 3, fd, 0x07)); }
 static void fp_fsd(uint32_t fs, uint32_t r1, int32_t off) { emit32(enc_s(off, fs, r1, 3, 0x27)); }
 static void fp_fmv_wx(uint32_t fd, uint32_t rs)  { emit32(enc_fp(0x78, 0, rs, 0, fd)); }
-static void fp_fmv_s(uint32_t fd, uint32_t fs)   { emit32(enc_fp(0x20, fs, fs, 0, fd)); }
-static void fp_fmv_d(uint32_t fd, uint32_t fs)   { emit32(enc_fp(0x21, fs, fs, 0, fd)); }
+/* FMV.S/D is FSGNJ.S/D with both sources equal (a plain register move); the
+ * FCVT encodings used to be here and silently converted instead. */
+static void fp_fmv_s(uint32_t fd, uint32_t fs)   { emit32(enc_fp(0x10, fs, fs, 0, fd)); }
+static void fp_fmv_d(uint32_t fd, uint32_t fs)   { emit32(enc_fp(0x11, fs, fs, 0, fd)); }
 static void fp_arith(uint32_t f7, uint32_t fd, uint32_t f1, uint32_t f2) {
     emit32(enc_fp(f7, f2, f1, 0, fd));
 }
