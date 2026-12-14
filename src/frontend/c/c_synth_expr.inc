@@ -1103,7 +1103,7 @@ static CF_NOINLINE ExprVal synth_indirect_call(ExprVal fn_ev, uint32_t line) {
     }
     uint8_t nargs;
     uint32_t base = parse_call_args(line, &nargs);
-    ExprVal result = finish_indirect_call(fn_ev, line, s_call_args + base, nargs);
+    ExprVal result = finish_indirect_call(fn_ev, line, nargs ? s_call_args + base : NULL, nargs);
     s_call_arg_count = base;
     return result;
 }
@@ -2532,7 +2532,7 @@ static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_
     /* Evaluate argument expressions first (so all OP_ARG nodes are contiguous!) */
     uint8_t nargs;
     uint32_t base = parse_call_args(line, &nargs);
-    ExprVal result = finish_call_by_name(name, line, bucket, s_call_args + base, nargs);
+    ExprVal result = finish_call_by_name(name, line, bucket, nargs ? s_call_args + base : NULL, nargs);
     s_call_arg_count = base;
     return result;
 }
