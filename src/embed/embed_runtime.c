@@ -113,6 +113,7 @@ void cf_embed_release_state(void) {
     free(g_cf.fn_sigs);
     free(g_cf.param_types);
     free(g_cf.body_params);
+    free(g_cf.local_objects);
     free(g_cf.global_inits);
     cf_embed_synth_release();
     cf_embed_scratch_release();
