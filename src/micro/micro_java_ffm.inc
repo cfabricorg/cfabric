@@ -82,7 +82,7 @@ static JValue invoke(int id) {
     if (foreign[id].args[n]) JERR(j.pos, "missing invokeExact argument for %s", foreign[id].symbol);
     expect(')');
     JValue result = value(foreign[id].result, format("%s(%s)", foreign[id].symbol, args));
-    result.exact = true;
+    result.exact = result.statement_expr = true;
     return result;
 }
 

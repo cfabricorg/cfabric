@@ -91,7 +91,8 @@ static JValue parse_switch(bool as_value) {
                 expect(';');
             } else if (at(j.pos, '{') || at(j.pos, K_THROW) || named(j.pos, "System")) statement();
             else {
-                OUT("%s;\n", expression(1).code);
+                expression_list(false);
+                OUT(";\n");
                 expect(';');
             }
             OUT("goto jbreak%d;\n", id);

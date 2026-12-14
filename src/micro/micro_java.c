@@ -29,7 +29,7 @@ typedef struct {
 typedef struct {
     int type;
     const char *code;
-    bool writable;
+    bool writable, statement_expr;
     int pattern;
     int binding; /* local slot + 1 for effective-final checks */
     int blank; /* blank final field assignable in its constructor */
@@ -595,10 +595,10 @@ static JValue call(int id, int construct, const char *receiver, bool direct) {
     else if (m->ctor) code = format("jc%d(%s)", m->owner, args);
     else code = format("j%c%d(%s)", direct || m->shared ? 'm' : 'v', id, args);
     if (j.exceptions) {
-        if (type != J_VOID) return checked(type, code);
-        code = format("({ %s; if (je) %s (void)0; })", code, propagate());
+        if (type != J_VOID) code = checked(type, code).code;
+        else code = format("({ %s; if (je) %s (void)0; })", code, propagate());
     }
-    return value(type, code);
+    return (JValue){.type = type, .code = code, .statement_expr = true};
 }
 
 static JValue member(int c, int token, const char *receiver, bool direct) {
@@ -640,14 +640,16 @@ static JValue primary(void) {
         }
         JValue v = expression(1);
         expect(')');
+        v.statement_expr = false;
         return v;
     }
     if (take('!') || take('-') || take('+') || take('~') || take(INC) || take(DEC)) {
         JValue v = expression(13);
         if (is_array(v.type)) JERR(t, "invalid Java array operation");
-        if (at(t, INC) || at(t, DEC)) writable(v, t);
         JValue result = value(at(t, '!') ? J_BOOL : v.type, format("(%.*s%s)", NAME(t), v.code));
         if (at(t, '!')) result.pattern = -v.pattern;
+        result.statement_expr = at(t, INC) || at(t, DEC);
+        if (result.statement_expr) writable(v, t);
         return result;
     }
     if (at(t, K_SWITCH) && !j.case_label) return parse_switch(true);
@@ -682,7 +684,7 @@ static JValue primary(void) {
         if (v->type == J_ARENA) return arena_string();
         if (v->type == J_EXCEPTION) {
             expect('.'); expect_name("getMessage"); expect('('); expect(')');
-            return value(J_STRING, format("v%d", v->name));
+            return (JValue){.type = J_STRING, .code = format("v%d", v->name), .statement_expr = true};
         }
         if (v->type == J_LOOKUP || v->type == J_LINKER) JERR(t, "unsupported Java foreign operation");
         JValue result = value(v->type, format("v%d", v->name));
@@ -736,6 +738,7 @@ static JValue expression(int prec) {
         if (is_array(a.type)) JERR(j.pos, "invalid Java array operation");
         writable(a, j.pos - 1);
         a = value(a.type, format("(%s%.*s)", a.code, NAME(j.pos - 1)));
+        a.statement_expr = true;
     }
     while (tokens[j.pos].kind > 0 && precedence[tokens[j.pos].kind] >= prec) {
         int op = j.pos++, p = precedence[tokens[op].kind];
@@ -784,6 +787,7 @@ static JValue expression(int prec) {
         else if (a.type != J_BOOL) type = J_INT;
         a = value(type, format("(%s %.*s %s)", a.code, NAME(op), b.code));
         a.pattern = pattern;
+        a.statement_expr = p == 1;
     }
     j.depth--;
     return a;
@@ -962,8 +966,14 @@ static void print_statement(void) {
 }
 
 static void expression_list(bool list) {
-    OUT("%s", expression(1).code);
-    while (list && take(',')) OUT(", %s", expression(1).code);
+    for (;;) {
+        int start = j.pos;
+        JValue v = expression(1);
+        if (!v.statement_expr) JERR(start, "expected Java statement expression");
+        OUT("%s", v.code);
+        if (!list || !take(',')) return;
+        OUT(", ");
+    }
 }
 
 /* Both forms of for share the local declaration prefix. Only an enhanced

@@ -460,6 +460,8 @@ class Child extends Parent {
         run(CF, "--lang=java", "--verilog", "--tb", "-o", tmp / "sum.v", "-e", numeric)
         foreign = (EXAMPLES / "Foreign.java").read_text()
         errors = [
+            (program("switch (1) { case 1 -> 42; }"), "statement expression"),
+            (program("for (int i=0; i<1; i+1) {}"), "statement expression"),
             (program('Object v=""; switch(v) {case String s -> {} }'), "non-exhaustive"),
             (program('Object v=""; switch(v) {case Object a -> {} case String b -> {} }'), "dominated"),
             (program('Object v=""; switch(v) {case String s -> {} default -> System.out.println(s);}'),
