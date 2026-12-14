@@ -68,6 +68,7 @@ sources = files(
   'src/ir/function_gc.c',
   'src/ir/types.c',
   'src/ir/rt_caps.c',
+  'src/rt_core.c',
   'src/ir/opt.c',
   'src/ir/timing.c',
   'src/ir/pnr.c',
