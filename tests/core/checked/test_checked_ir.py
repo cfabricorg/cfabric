@@ -221,9 +221,11 @@ def simulate(rtl, bench=TESTBENCH):
             return run(vvp, "sim", cwd=tmp).stdout
         # The generated RTL relies on implicit width extension and truncation
         # (a narrow wire assigned to a wide reg, the low bit of a bool
-        # argument); new Verilator releases warn on that by default.
+        # argument); new Verilator releases warn on that by default, and the
+        # hand-written bench connects the memory bus it needs and not the ports
+        # it does not (mem_size), which newer releases warn about too.
         run(verilator, "--binary", "--timing", "--top-module", "testbench",
-            "-Wno-WIDTHEXPAND", "-Wno-WIDTHTRUNC",
+            "-Wno-WIDTHEXPAND", "-Wno-WIDTHTRUNC", "-Wno-PINMISSING",
             "join.v", "testbench.sv", cwd=tmp)
         return run(directory / "obj_dir/Vtestbench", cwd=tmp).stdout
 
