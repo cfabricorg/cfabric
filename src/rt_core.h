@@ -1,6 +1,8 @@
 #ifndef CF_RT_CORE_H
 #define CF_RT_CORE_H
 
+#include <stdint.h>
+
 /* CORE runtime capabilities.
  *
  * An INLINE or PORT capability is netlist nodes and reaches every backend. A
@@ -59,7 +61,7 @@ int cf_rt_core_available(void);
 #endif
 
 /* Nanoseconds spent compiling runtime units in this invocation. */
-long long cf_rt_core_ns(void);
+int64_t cf_rt_core_ns(void);
 
 /* The driver's verdict, for the cases the target alone cannot decide: `-c`
  * writes one object and a CORE capability is a second one, while on Mach-O an
