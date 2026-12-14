@@ -76,7 +76,9 @@ make test-par                 # full macOS matrix run concurrently
 | **Lisp** | **Experimental** | `.lisp` / `--lang=lisp` | Compile-time reader and bytecode compiler; the evaluator is the `LOWERED` `cfrt_lisp_vm`, or `cfrt_lisp_vm_capture` for closures over a frame, so one program runs natively and through `--verilog` (`examples/lisp/`). |
 | **19 Legacy Micro-Languages** | **Experimental** | `.go`, `.js`, `.java`, `.php`, `.bas`, `.fs`/`.fth`, `.jl`, `.lua`, `.r`, `.f90`, `.pas`, `.cpp`, `.cs`, `.nim`, `.chpl`, `.odin`, `.d`, `.adb`, `.mojo` | Best-effort numeric/HLS translators (`src/micro/`), verified by `tests/frontends/micro/test_micro_samples.py` and `tests/frontends/micro/test_micro_conformance.py` (55/55). [Matrix](docs/M10_RELEASE_READINESS.md) |
 
-See the [Java source guide](docs/micro-java.md) for examples and limitations.
+See the [Java source guide](docs/micro-java.md) for examples and limitations,
+and [Reusing the JCL](docs/jcl-reuse.md) for what hosting or linking an
+existing Java class library would take.
 
 Build a single frontend with e.g. `make FRONTENDS=vala` or `make FRONTENDS=v`.
 

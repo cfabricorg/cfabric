@@ -321,3 +321,7 @@ python3 tests/frontends/micro/test_micro_java.py
 - No garbage collector, reflection or full JVM runtime checks.
   Use the hosted native targets for the object, exception and foreign
   examples. The simple numeric subset also supports Verilog generation.
+
+The foreign support above is a compile-time mapping to C symbols, so it cannot
+reach the Java Class Library. Hosting or reusing an existing JCL instead of
+reimplementing it is analysed in [Reusing the JCL](jcl-reuse.md).
