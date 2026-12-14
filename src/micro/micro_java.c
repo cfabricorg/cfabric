@@ -17,12 +17,12 @@ enum {
 typedef struct { CfStr text; int kind, line, match, unit, package; } JToken;
 typedef struct { int name, type, extra; bool fixed, written; } JVar;
 typedef struct {
-    int name, parent, body, ctor, interfaces;
+    int name, parent, body, interfaces;
     bool fixed, iface, abstract, functional, matched;
     bool bases[J_CLASSES + 1];
 } JClass;
 typedef struct {
-    int owner, name, type, body, count;
+    int owner, name, type, body, count, delegates;
     bool shared, fixed, method, ctor, override, assigned, initialized, initializing;
     JVar params[J_PARAMS];
 } JMember;
@@ -348,6 +348,7 @@ static int after_group(int pos, int kind) {
 }
 
 static void index_class(int c) {
+    bool constructor = false;
     j.pos = classes[c].body + 1;
     while (!take('}')) {
         if (take(';')) continue;
@@ -365,8 +366,7 @@ static void index_class(int c) {
             JERR(m->name, "invalid abstract Java method");
         if (m->ctor) {
             if (classes[c].iface) JERR(m->name, "interface cannot have a constructor");
-            if (classes[c].ctor) JERR(m->name, "overloaded Java constructors are not supported");
-            classes[c].ctor = j.nmember;
+            constructor = j.objects = true;
         }
         if (!m->method) {
             if (lookup(c, m->name, 0, false) != j.nmember)
@@ -405,6 +405,10 @@ static void index_class(int c) {
         if (take(K_THROWS)) { do { name(); } while (take(',')); }
         if (abstract || (classes[c].iface && !m->shared && !default_method)) expect(';');
         else { m->body = j.pos; j.pos = after_group(j.pos, '{'); }
+    }
+    if (!classes[c].iface && !constructor) {
+        if (j.nmember == J_MEMBERS) JERR(j.pos, "too many Java members");
+        members[++j.nmember] = (JMember){.owner = c, .name = classes[c].name, .method = true, .ctor = true};
     }
 }
 
@@ -1217,17 +1221,15 @@ static void signature(int id, bool dispatch) {
 }
 
 static void forward_declarations(void) {
-    if (j.objects) {
-        for (int c = 1; c <= j.nclass; c++) {
-            if (classes[c].iface) continue;
-            JMember *m = &members[classes[c].ctor];
-            OUT("static void jc%d(", c); parameters(m, true); OUT(";\n");
-            OUT("static JObject *jn%d(", c); parameters(m, false); OUT(";\n");
-        }
-    }
     for (int i = 1; i <= j.nmember; i++) {
         JMember *m = &members[i];
-        if (!m->method || m->ctor) continue;
+        if (!m->method) continue;
+        if (m->ctor) {
+            if (!j.objects) continue;
+            OUT("static void jc%d(", i); parameters(m, true); OUT(";\n");
+            OUT("static JObject *jn%d(", i); parameters(m, false); OUT(";\n");
+            continue;
+        }
         if (m->body) { signature(i, false); OUT(";\n"); }
         if (!m->shared) { signature(i, true); OUT(";\n"); }
     }
@@ -1245,7 +1247,7 @@ static void begin_method(int c, int id) {
  * referring field. Preserve the surrounding expression's source cursor. */
 static void initialize_field(int id) {
     JMember *m = &members[id];
-    if (m->initialized) return;
+    if (m->shared && m->initialized) return;
     if (m->initializing) JERR(m->name, "cyclic Java field initializer");
     m->initializing = true;
     int pos = j.pos, owner = j.owner;
@@ -1270,46 +1272,39 @@ static void initialize_fields(int c, bool shared) {
     }
 }
 
-static void constructor(int c) {
-    int id = classes[c].ctor, base = classes[c].parent;
+static void constructor(int id) {
     JMember *m = &members[id];
+    int c = m->owner, base = classes[c].parent;
     begin_method(c, id);
-    OUT("static void jc%d(", c); parameters(m, true); OUT(" {\n");
+    OUT("static void jc%d(", id); parameters(m, true); OUT(" {\n");
     begin_body();
-    int first = m->body + 1;
-    j.pos = first;
-    if (id && at(first, K_SUPER) && at(first + 1, '(')) {
+    j.pos = m->body + 1;
+    bool explicit = m->body && at(j.pos + 1, '(') && (at(j.pos, K_THIS) || at(j.pos, K_SUPER));
+    bool delegate = explicit && at(j.pos, K_THIS);
+    if (explicit) {
         j.pos++;
-        if (!base || !classes[base].ctor) {
-            expect('('); expect(')');
-            if (base) OUT("jc%d(self);\n", base);
-        } else {
-            JValue init = call(base, 0, "self", true);
-            OUT("%s;\n", init.code);
-        }
+        if (delegate || base) OUT("%s;\n", call(delegate ? c : base, 0, "self", true).code);
+        else { expect('('); expect(')'); }
         expect(';');
     } else if (base) {
-        if (members[classes[base].ctor].count)
-            JERR(classes[c].name, "superclass constructor needs arguments");
-        OUT("jc%d(self);\n", base);
+        OUT("jc%d(self); if (je) return;\n", resolve(base, 0, NULL, 0));
     }
-    if (base && j.exceptions) OUT("if (je) return;\n");
-    first = j.pos;
-    j.nlocal = 0;
-    initialize_fields(c, false);
-    if (id) {
+    for (int i = 1; i <= j.nmember; i++)
+        if (members[i].owner == c && !members[i].shared) members[i].assigned = delegate;
+    if (!delegate) {
+        j.nlocal = 0;
+        initialize_fields(c, false);
         begin_method(c, id);
-        j.pos = first;
-        while (!take('}')) statement();
     }
+    if (m->body) while (!take('}')) statement();
     for (int i = 1; i <= j.nmember; i++) {
         JMember *field = &members[i];
         if (field->owner == c && !field->method && field->fixed && !field->body && !field->assigned)
             JERR(field->name, "final field '%.*s' needs an initializer", NAME(field->name));
     }
     end_body();
-    OUT("}\nstatic JObject *jn%d(", c); parameters(m, false);
-    OUT(" { JObject *self = jalloc(sizeof(JObject)); self->tag = %d; jc%d(self", c, c);
+    OUT("}\nstatic JObject *jn%d(", id); parameters(m, false);
+    OUT(" { JObject *self = jalloc(sizeof(JObject)); self->tag = %d; jc%d(self", c, id);
     arguments(m);
     OUT("); return self; }\n");
 }
@@ -1361,7 +1356,7 @@ void micro_java_to_c(const char *src, const char *path, MicroBuf *out) {
     forward_declarations();
     mb_init(&j.body);
     if (j.objects) {
-        for (int c = 1; c <= j.nclass; c++) if (!classes[c].iface) constructor(c);
+        for (int i = 1; i <= j.nmember; i++) if (members[i].ctor) constructor(i);
     }
     for (int i = 1; i <= j.nmember; i++) {
         if (members[i].method && !members[i].ctor) emit_method(i);

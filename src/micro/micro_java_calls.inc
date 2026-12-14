@@ -33,7 +33,6 @@ static bool more_specific(JMember *a, JMember *b) {
 
 static int resolve(int c, int token, JValue *args, int n) {
     int ids[J_MEMBERS], count = 0, best = 0;
-    if (!token && !classes[c].ctor && !n) return 0;
     for (int i = 1; i <= j.nmember; i++) {
         JMember *m = &members[i];
         if (!m->method || m->count != n) continue;
@@ -80,6 +79,11 @@ static JValue call(int c, int token, const char *receiver, bool direct) {
     int id = resolve(c, token, args, n);
     JMember *m = &members[id];
     bool construct = !token && !receiver;
+    if (!token && receiver && c == j.owner) {
+        members[j.method].delegates = id;
+        for (int p = id; p; p = members[p].delegates)
+            if (p == j.method) JERR(m->name, "recursive Java constructor invocation");
+    }
     if (token && !m->shared) {
         receiver = require_receiver(c, token, receiver);
         if (direct && !m->body) JERR(token, "cannot call abstract Java method via super");
@@ -98,8 +102,8 @@ static JValue call(int c, int token, const char *receiver, bool direct) {
     }
     int type = construct ? c : m->type;
     const char *code;
-    if (construct) code = format("jn%d(%s)", c, list);
-    else if (!token) code = format("jc%d(%s)", c, list);
+    if (construct) code = format("jn%d(%s)", id, list);
+    else if (!token) code = format("jc%d(%s)", id, list);
     else code = format("j%c%d(%s)", direct || m->shared ? 'm' : 'v', id, list);
     if (j.exceptions) {
         if (type != J_VOID) code = checked(type, code).code;

@@ -456,6 +456,8 @@ class Child extends Parent {
 
         verify(EXAMPLES / "Overloads.java", "5\n9\nstring\nlong\ndouble\nobject\n")
 
+        verify(EXAMPLES / "Constructors.java", "value 7\nsecond\n2\n")
+
         def program(body):
             return "class Main { public static void main(String[] args) {" + body + "} }"
 
@@ -468,6 +470,9 @@ class Child extends Parent {
         run(CF, "--lang=java", "--verilog", "--tb", "-o", tmp / "sum.v", "-e", numeric)
         foreign = (EXAMPLES / "Foreign.java").read_text()
         errors = [
+            ("class C { C(){this(1);} C(int x){this();} }", "recursive Java constructor"),
+            ("class C { C(int a){} C(int b){} }", "duplicate Java signature"),
+            ("class C { C(int n){} } class D extends C {}", "no matching Java overload"),
             ("class A { static void f(int x) {} static void main() { f(2.0); } }", "no matching Java overload"),
             ("class A { static void f(int[] a){} static void f(String s){} static void main(){ f(null); } }", "ambiguous Java overload"),
             ("abstract class A {} class Main { static void main(){ A a = new A(); } }", "instantiate"),

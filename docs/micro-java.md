@@ -92,8 +92,10 @@ are outside this subset.
 
 ## Objects
 
-Use `new`, instance fields, `this` and instance methods. Each class can
-declare one constructor or use the implicit no-argument constructor.
+Use `new`, instance fields, `this` and instance methods.
+[Constructors.java](../examples/micro/java/Constructors.java) overloads
+constructors and delegates with `this(...)` and `super(...)` as the first
+statement. Classes without explicit constructors get a no-argument constructor.
 A final instance field can be initialized at declaration or with a single
 assignment in the constructor. Objects live until the end of the run.
 
@@ -236,7 +238,7 @@ python3 tests/frontends/micro/test_micro_java.py
 
 ## Remaining gaps
 
-- Class files as input, nested classes, overloading, enums, records,
+- Class files as input, nested classes, enums, records,
   and generics are unsupported.
 - Collections, boxing and most library APIs are missing.
 - Access modifiers are parsed without enforcement. Type checking and
