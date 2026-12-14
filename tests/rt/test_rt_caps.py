@@ -266,6 +266,63 @@ int main(void) {
     return out, ("verilator" if sim is not None else "skipped")
 
 
+def case_pool_native(tmp):
+    """Allocate, write through the returned pointers, exhaust, reset."""
+    src = """
+#include <stdio.h>
+int main(void) {
+    unsigned pool[24];
+    unsigned *a, *b, *c, *d;
+    unsigned ok = 1;
+    if (cfrt_pool_init(pool, 80) != 80) ok = 0;
+    if (cfrt_pool_used(pool) != 0) ok = 0;
+    a = cfrt_pool_alloc(pool, 8);
+    b = cfrt_pool_alloc(pool, 12);
+    if (!a || !b) ok = 0;
+    a[0] = 11; a[1] = 22;
+    b[0] = 33; b[1] = 44; b[2] = 55;
+    if (a[0] != 11 || a[1] != 22) ok = 0;
+    if (b[0] != 33 || b[1] != 44 || b[2] != 55) ok = 0;
+    if (cfrt_pool_used(pool) != 20) ok = 0;
+    c = cfrt_pool_alloc(pool, 13);          /* rounds to 16 */
+    d = cfrt_pool_alloc(pool, 44);
+    if (!c || !d) ok = 0;
+    if (cfrt_pool_used(pool) != 80) ok = 0;
+    if (cfrt_pool_alloc(pool, 4) != 0) ok = 0;   /* full */
+    if (cfrt_pool_reset(pool) != 80) ok = 0;
+    if (cfrt_pool_used(pool) != 0) ok = 0;
+    printf("%u\\n", ok * 1000 + a[1] + b[2] + cfrt_pool_used(pool));
+    return 0;
+}
+"""
+    rc, out = build(src, tmp, "pool_native")
+    assert rc == 0 and out == "1077", f"pool native: got {out!r}, want 1077"
+    return out, "native"
+
+
+def case_pool_rtl(tmp):
+    src = """
+#include <stdio.h>
+int main(void) {
+    unsigned pool[8];
+    unsigned *p;
+    cfrt_pool_init(pool, 16);
+    p = cfrt_pool_alloc(pool, 8);
+    p[0] = 7;
+    p[1] = 9;
+    printf("%u\\n", p[0] + p[1] + cfrt_pool_used(pool));
+    return 0;
+}
+"""
+    rc, out = build(src, tmp, "pool_rtl_native")
+    assert rc == 0 and out == "24", f"pool rtl native: got {out!r}"
+    v = build(src, tmp, "pool_rtl", mode="--verilog")
+    sim = run_verilator(v, tmp, "pool_rtl")
+    if sim is not None:
+        assert 24 in sim, f"pool RTL: got {sim}, want 24"
+    return out, ("verilator" if sim is not None else "skipped")
+
+
 def case_unknown(tmp):
     src = """
 int main(void) {
@@ -329,6 +386,8 @@ CASES = [
     ("ring_rtl", case_ring_rtl),
     ("ring_roundtrip_rtl", case_ring_roundtrip_rtl),
     ("ring_multi_rtl", case_ring_multi_rtl),
+    ("pool_native", case_pool_native),
+    ("pool_rtl", case_pool_rtl),
     ("u32_array_rtl", case_u32_array_rtl),
     ("unknown_capability", case_unknown),
     ("deterministic", case_deterministic),

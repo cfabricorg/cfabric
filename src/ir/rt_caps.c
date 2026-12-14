@@ -84,6 +84,48 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .summary    = "words currently buffered",
         .verilog_ok = true,
     },
+    /* A bump allocator over a caller-supplied array of unsigned words. Byte
+     * granular but four-byte aligned. Header (bytes): capacity, used; the
+     * storage follows at byte 12. No free, by design: the point is a bound the
+     * frontend can prove, which is what a heap-capable language needs on
+     * hardware as much as on the host. */
+    [CF_RT_CAP_POOL_INIT] = {
+        .name       = "cfrt_pool_init",
+        .ret_base   = TY_U32,
+        .param_base = { TY_U32, TY_U32 },
+        .param_ptr  = { 1, 0 },
+        .nparams    = 2,
+        .summary    = "reset an arena over pool[0..] and return its byte capacity",
+        .verilog_ok = true,
+    },
+    [CF_RT_CAP_POOL_ALLOC] = {
+        .name       = "cfrt_pool_alloc",
+        .ret_base   = TY_U32,
+        .ret_ptr    = 1,
+        .param_base = { TY_U32, TY_U32 },
+        .param_ptr  = { 1, 0 },
+        .nparams    = 2,
+        .summary    = "allocate bytes, 4-byte aligned; 0 when the arena is full",
+        .verilog_ok = true,
+    },
+    [CF_RT_CAP_POOL_USED] = {
+        .name       = "cfrt_pool_used",
+        .ret_base   = TY_U32,
+        .param_base = { TY_U32 },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "bytes handed out since init or reset",
+        .verilog_ok = true,
+    },
+    [CF_RT_CAP_POOL_RESET] = {
+        .name       = "cfrt_pool_reset",
+        .ret_base   = TY_U32,
+        .param_base = { TY_U32 },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "hand every allocation back; returns the capacity",
+        .verilog_ok = true,
+    },
 };
 
 const char *cf_rt_cap_name(CfRtCap cap) {
@@ -252,6 +294,18 @@ static uint16_t rt_add(uint16_t a, uint16_t b) {
     return rt_bin(OP_ADD, a, b, 32, true);
 }
 
+/* Pointer arithmetic: keep the result 64-bit so the HLS width analysis does not
+ * truncate an address. */
+static uint16_t rt_add64(uint16_t a, uint16_t b) {
+    uint16_t w = rt_node(OP_ADD, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
+    cf_ir_set_node_bits(w, 64, true);
+    return w;
+}
+
+static uint16_t rt_gt_u32(uint16_t a, uint16_t b) {
+    return rt_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_HI, a, b, WIRE_NONE, 0);
+}
+
 static uint16_t rt_eq(uint16_t a, uint16_t b) {
     return rt_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, a, b, WIRE_NONE, 0);
 }
@@ -362,6 +416,79 @@ static void emit_ring_count(IPCore *core) {
             WIRE_NONE, WIRE_NONE, 0);
 }
 
+/* --- bump allocator ------------------------------------------------------- */
+
+/* Header in the caller's array, byte offsets: capacity, then used. Storage
+ * follows at byte 12, four-byte aligned. No free, by design: a bound the
+ * frontend can prove is what a heap-capable language needs on hardware as much
+ * as on the host. */
+enum {
+    RT_POOL_CAP_OFF  = 0,
+    RT_POOL_USED_OFF = 4,
+    RT_POOL_DATA_OFF = 12,
+};
+
+static uint32_t emit_pool_init(IPCore *core) {
+    (void)core;
+    uint16_t pool  = rt_param(0);
+    uint16_t bytes = rt_param(1);
+    uint16_t cap   = rt_and_imm(bytes, ~(int64_t)3, 32, true);
+    rt_u32_store(pool, RT_POOL_CAP_OFF,  cap);
+    rt_u32_store(pool, RT_POOL_USED_OFF, rt_const(0));
+    rt_node(OP_RET, 0, 0, cap, WIRE_NONE, WIRE_NONE, 0);
+    return 0;
+}
+
+/* unsigned *cfrt_pool_alloc(unsigned *pool, unsigned bytes) {
+ *     unsigned cap = pool[0], used = pool[1];
+ *     unsigned need = (bytes + 3) & ~3u;
+ *     if (bytes > 0xFFFFFFFCu || used + need > cap) return 0;
+ *     unsigned *p = (unsigned *)((char *)pool + 12 + used);
+ *     pool[1] = used + need;
+ *     return p;
+ * } */
+static void emit_pool_alloc(IPCore *core) {
+    (void)core;
+    uint16_t pool  = rt_param(0);
+    uint16_t bytes = rt_param(1);
+
+    uint16_t cap  = rt_u32_load(pool, RT_POOL_CAP_OFF);
+    uint16_t used = rt_u32_load(pool, RT_POOL_USED_OFF);
+
+    uint16_t need = rt_and_imm(rt_add(bytes, rt_const(3)), ~(int64_t)3, 32, true);
+    uint16_t next = rt_add(used, need);
+
+    uint16_t too_big = rt_gt_u32(bytes, rt_const(0xFFFFFFFC));
+    uint16_t too_late = rt_gt_u32(next, cap);
+    uint16_t bad = rt_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, too_big, too_late, WIRE_NONE, 0);
+    cf_ir_set_node_bits(bad, 1, true);
+
+    uint32_t fail = cf_new_label(0);
+    rt_branch(OP_BRNZ, bad, fail);
+
+    uint16_t base = rt_add64(pool, rt_const(RT_POOL_DATA_OFF));
+    uint16_t addr = rt_add64(base, used);
+    cf_ir_set_node_bits(addr, 64, true);
+    rt_u32_store(pool, RT_POOL_USED_OFF, next);
+    rt_node(OP_RET, 0, 0, addr, WIRE_NONE, WIRE_NONE, 0);
+
+    rt_label(fail);
+    rt_node(OP_RET, 0, 0, rt_const(0), WIRE_NONE, WIRE_NONE, 0);
+}
+
+static void emit_pool_used(IPCore *core) {
+    (void)core;
+    rt_node(OP_RET, 0, 0, rt_u32_load(rt_param(0), RT_POOL_USED_OFF),
+            WIRE_NONE, WIRE_NONE, 0);
+}
+
+static void emit_pool_reset(IPCore *core) {
+    (void)core;
+    uint16_t pool = rt_param(0);
+    rt_u32_store(pool, RT_POOL_USED_OFF, rt_const(0));
+    rt_node(OP_RET, 0, 0, rt_u32_load(pool, RT_POOL_CAP_OFF), WIRE_NONE, WIRE_NONE, 0);
+}
+
 void cf_rt_cap_emit(IPCore *core, CfRtCap cap) {
     switch (cap) {
     case CF_RT_CAP_CRC32:       emit_crc32(core); break;
@@ -370,6 +497,10 @@ void cf_rt_cap_emit(IPCore *core, CfRtCap cap) {
     case CF_RT_CAP_RING_PUSH:   emit_ring_push(core); break;
     case CF_RT_CAP_RING_POP:    emit_ring_pop(core); break;
     case CF_RT_CAP_RING_COUNT:  emit_ring_count(core); break;
+    case CF_RT_CAP_POOL_INIT:   emit_pool_init(core); break;
+    case CF_RT_CAP_POOL_ALLOC:  emit_pool_alloc(core); break;
+    case CF_RT_CAP_POOL_USED:   emit_pool_used(core); break;
+    case CF_RT_CAP_POOL_RESET:  emit_pool_reset(core); break;
     default:
         cf_die(0, "runtime capability '%s' has no emitter", cf_rt_cap_name(cap));
     }

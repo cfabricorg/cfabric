@@ -30,6 +30,14 @@ All notable changes to CFabric are recorded here. The format follows
   the capability owns no static state — a kernel that declares the array keeps
   the whole ring in local BRAM. Verified natively for wrap-around, full, empty
   and refill, and in Verilator for a single call per kernel.
+- **`cfrt_pool_*`: a caller-owned bump allocator** (`src/ir/rt_caps.c`):
+  `init`, `alloc`, `used` and `reset` over an array of 32-bit words whose first
+  two entries are the byte capacity and the bytes used. The caller owns the
+  arena, so there is a bound the frontend can state and RTL can size; `alloc`
+  returns a pointer (four-byte aligned) and `0` on exhaustion, and there is no
+  `free` by design — allocate until done, then reset. Verified natively for
+  allocation, writes through the returned pointers, exhaustion and reset, and in
+  Verilator for a round trip.
 - **Synthesized runtime capabilities (`src/ir/rt_caps.c`, `docs/rt-runtime.md`)**:
   a `cfrt_*` call is no longer an extern. After Pass A the C frontend scans the
   token stream, registers each catalogued name as a defined core with the

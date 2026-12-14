@@ -26,6 +26,10 @@ typedef enum {
     CF_RT_CAP_RING_PUSH,  /* append a word, reporting whether it fit */
     CF_RT_CAP_RING_POP,   /* remove a word */
     CF_RT_CAP_RING_COUNT, /* occupancy */
+    CF_RT_CAP_POOL_INIT,  /* reset a caller-owned arena */
+    CF_RT_CAP_POOL_ALLOC, /* bump-allocate, 0 when exhausted */
+    CF_RT_CAP_POOL_USED,  /* bytes handed out */
+    CF_RT_CAP_POOL_RESET, /* hand it all back */
     CF_RT_CAP_COUNT
 } CfRtCap;
 

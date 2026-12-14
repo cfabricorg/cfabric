@@ -40,6 +40,36 @@ There is nothing to declare and nothing to link. Because the synthesized core
 has internal linkage, each translation unit that calls a capability carries its
 own copy — a multi-TU link never sees two definitions.
 
+### The bump allocator
+
+`cfrt_pool_*` is the allocation primitive for a language that needs a heap. The
+caller owns the arena, so there is a bound the frontend can state and the
+hardware can size:
+
+```c
+unsigned pool[64];                 /* 2 header words + 62 words of storage */
+unsigned *node;
+cfrt_pool_init(pool, 240);
+node = cfrt_pool_alloc(pool, 16);  /* 0 when full */
+```
+
+| Word | Meaning |
+| :--- | :--- |
+| `pool[0]` | capacity in bytes |
+| `pool[1]` | bytes used |
+| `pool[2..]` | storage, four-byte aligned |
+
+There is no `free` by design. A bump allocator plus a reset point is what makes
+`cfrt_pool` synthesizable — a real allocator needs free lists, and a free list
+needs a shape the frontend cannot bound. For a Lisp reader, a request scope, or
+a per-frame arena that is exactly the right lifetime: allocate until done, then
+reset. The capacity is rounded down to a multiple of four, and an allocation is
+rounded up, so `init(pool, 7)` yields 4 usable bytes.
+
+`cfrt_pool_alloc` returns a pointer rather than an offset so the caller needs no
+base arithmetic, and returns `0` on exhaustion so a failure is a compare rather
+than a trap.
+
 ## Why netlist, not generated C
 
 Generating C and compiling it would need a second translation unit, a second
@@ -63,6 +93,10 @@ instead means:
 | `cfrt_ring_push` | `u32(u32 *ring, u32 value)` | Appends one word; `1` stored, `0` when full. |
 | `cfrt_ring_pop` | `u32(u32 *ring)` | Removes one word; `0` when empty, so check `cfrt_ring_count` first. |
 | `cfrt_ring_count` | `u32(u32 *ring)` | Words currently buffered. |
+| `cfrt_pool_init` | `u32(u32 *pool, u32 bytes)` | Resets an arena over `pool[0..]`, returns its byte capacity (rounded down to 4). |
+| `cfrt_pool_alloc` | `u32 *(u32 *pool, u32 bytes)` | Bump-allocates `bytes`, four-byte aligned; `0` when full. |
+| `cfrt_pool_used` | `u32(u32 *pool)` | Bytes handed out since `init`/`reset`. |
+| `cfrt_pool_reset` | `u32(u32 *pool)` | Hands every allocation back; returns the capacity. |
 
 `--rt-list` prints them.
 
