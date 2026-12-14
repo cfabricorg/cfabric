@@ -130,7 +130,10 @@ static const char thread_source[] =
     "public final void setName(String name) { if (name == null) throw new NullPointerException(); threadName = name; } "
     "private static native String nextName(); "
     "public static native Thread currentThread(); "
-    "public native void start(); public final native void join() throws InterruptedException; "
+    "public native void start(); public native void interrupt(); "
+    "public native boolean isInterrupted(); public static native boolean interrupted(); "
+    "public final void join() throws InterruptedException { join(0); } "
+    "public final native void join(long millis) throws InterruptedException; "
     "public final native boolean isAlive(); public static native void sleep(long millis) throws InterruptedException; }";
 
 /* Declare supported JDK functional interfaces in Java itself so ordinary

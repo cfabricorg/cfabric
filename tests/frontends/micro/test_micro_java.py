@@ -488,6 +488,7 @@ class Child extends Parent {
         verify(conversions, "call1 call2 null\ntrue\ncaught\nnull\nnull receiver\n42\n")
 
         verify(EXAMPLES / "Threads.java", "worker\n42\nfalse\nalready started\n")
+        verify(EXAMPLES / "Interrupts.java", "false\ntrue\ntrue\nfalse\njoin interrupted\nfalse\n")
         workers = tmp / "Workers.java"
         workers.write_text("""
             public class Workers {

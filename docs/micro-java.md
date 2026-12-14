@@ -189,7 +189,16 @@ The hosted JIT and native executables also support `Thread.sleep(millis)`,
 `Thread.currentThread()`, `isAlive()`, `getName()` and `setName()`.
 Each worker has its own pending exception. The process waits for started
 workers when main returns. Use separate output slots per worker and join
-before sharing results. Interrupts, daemon and virtual threads, monitors,
+before sharing results.
+
+[Interrupts.java](../examples/micro/java/Interrupts.java) uses `interrupt()`
+to wake a thread during `sleep()` or `join()`. Both clear the flag and throw
+`InterruptedException`. Call `Thread.currentThread().interrupt()` to restore
+the flag after catching it. `isInterrupted()` reads the flag, while
+`Thread.interrupted()` reads and clears it on the calling thread.
+`join(millis)` bounds the wait, with zero meaning no timeout.
+
+Daemon and virtual threads, monitors,
 `volatile` and the full Java memory model are unsupported.
 
 ## Strings

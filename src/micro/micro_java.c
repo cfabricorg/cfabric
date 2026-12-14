@@ -1221,7 +1221,7 @@ static void emit_runtime(void) {
     if (j.arrays) array_runtime();
     OUT("struct JObject { int tag;\n");
     if (j.exceptions && !j.message) OUT("const char *jf0;\n");
-    if (j.thread) OUT("pthread_t tid; int state; JObject *pending, *nextThread;\n");
+    if (j.thread) OUT("pthread_t tid; int state; bool interrupted; JObject *pending, *nextThread;\n");
     if (j.arrows) OUT("JObject *outer;\n");
     if (j.enums) OUT("const char *ename; int ordinal;\n");
     if (j.object) OUT("void *payload;\n");
