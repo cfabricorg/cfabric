@@ -49,10 +49,12 @@ looking hard enough, and that needs its own explanation.
 | `cfrt_crc32`, `cfrt_sat_add_i16` | `INLINE` | ✅ | ✅ | nodes in the caller |
 | `cfrt_ring_*`, `cfrt_pool_*` | `INLINE` | ✅ | ✅ | caller's array |
 | `cfrt_fifo_*` | `PORT` | ✅ SPSC | ✅ module | 280 LUTs / 2 BRAM (depth 16) |
+| `cfrt_mix32` | `CORE` | ✅ JIT, `--exe`, `--link` | — | 96 B, no archive |
 
-All of it is `INLINE` or `PORT`: netlist nodes, one body, every backend. That is
-the property [`rt-runtime.md`](rt-runtime.md) defends, and it is what the next
-phase has to preserve rather than replace.
+The first three rows are `INLINE` or `PORT`: netlist nodes, one body, every
+backend. That is the property [`rt-runtime.md`](rt-runtime.md) defends, and it
+is what the next phase has to preserve rather than replace. The last row is the
+escape hatch, and it is native-only on purpose.
 
 ## Phase E — `RT_CORE`, and the TypeScript port
 
@@ -112,7 +114,7 @@ link set*, plus registering the entry points. That is the missing middle.
 | :--- | :--- | :--- |
 | **E1** ✅ | `CORE` capability carrying C source, compiled into the slab by the compiler's own frontend and bound by address. Proven on `cfrt_mix32`. | Bound in the host JIT, with a trace line and values checked against a Python reference (`make test-rt`). **Not** `--exe`: see E1b. |
 | **E1b** ✅ | Bind a CORE unit where the host toolchain links (`--exe`) and in the multi-TU `--link` path, which resolves through its own symbol table. | `--exe` links two compiler-emitted objects with no archive and no `-l`; `--link` resolves the unit as one more TU. Both added to `make test-rt`. `-c` stays refused: one object is one unit. |
-| **E2** | `--rt=embedded\|synth` (embedded default); port `__cf_ts_*` string retain/release. | TS suite green on both paths; bytes reported per the metric below. |
+| **E2** ✅ | `--rt=embedded\|synth` (embedded default); port `__cf_ts_*` string retain/release. | TS suite green on both paths; the ported unit is **100 bytes** for 8 lines of runtime, against the 110,088-byte embedded archive it has not yet replaced. |
 | **E3** | Boxed `CfTsAny` constructors and the number/bool paths. | As above. |
 | **E4** | Collections (`CfTsCollection`, reference-counted). | As above. |
 | **E5** | JSON (`ts_json.c`). | As above, then remove the archive from the default build. |
@@ -138,6 +140,29 @@ everything else.
 `-c` keeps refusing, and that is not a gap to close: one object is one unit, and
 a CORE capability is a second one. A build that needs both writes two objects
 and links them, which is exactly what `--exe` does.
+
+### State of E2
+
+`--rt=synth` is in and the first TypeScript helpers are ported: string
+`retain`/`release`, 8 lines of `ts_runtime.c`, compiled to a 100-byte unit that
+is bound ahead of the program. `make test-ts` runs `strings.ts`, `json.ts` and
+`numbers.ts` through both modes and requires identical bytes, so the A/B exists
+from the first slice rather than at the end.
+
+Two things that only showed up in contact:
+
+- **A group needs a prelude.** Every capability's source must stand alone, so
+  both helpers carried the `CfTsString` typedef and the concatenated unit failed
+  with a duplicate typedef — reported through a longjmp into the caller's frame,
+  which is how the compiler segfaulted instead of printing. The unit now gets a
+  per-group prelude once, and a CORE unit that fails to compile restores the
+  caller's frame and dies with a diagnostic rather than unwinding into it.
+- **A partial port cannot coexist with a static archive outside the JIT.** The
+  archive defines the same symbols, so `cc program.o cf_rt_core.o libcf_ts_runtime.a`
+  reports duplicates. In the JIT the bound symbol simply shadows the resolver,
+  so partial synthesis works there; `--rt=synth` therefore refuses `--exe` and
+  `--link` until the archive is gone (E5). This is why the gate's "no library"
+  check is last: it cannot be true while an archive is still in the link.
 
 ### Preconditions, decided here so E1 does not stall
 

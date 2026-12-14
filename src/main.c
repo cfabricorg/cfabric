@@ -179,6 +179,8 @@ static void print_usage(void) {
         "  --disasm               Dump emitted machine-code hex bitstream\n"
         "  --stats                Print compile/run telemetry\n"
         "  --rt-list              List the runtime capabilities the compiler can synthesize\n"
+        "  --rt=embedded|synth    How a capability is provided: linked runtime (default) or\n"
+        "                         compiled from the C in the catalog, where one exists\n"
         "  --checked              Verify the restricted C subset before emitting code\n"
         "  --overflow-checks      Check C integer arithmetic and conversions\n"
         "  --tforth-unsafe        Allow raw extern declarations in Typed Forth\n"
@@ -1126,10 +1128,14 @@ static int write_core_object(const char *input, const char *dir, char *path, siz
     if (!unit) return 0;
     snprintf(path, capacity, "%s/cf_rt_core.o", dir);
     int saved_main = g_cf.main_core_id;
+    /* The link below chooses the archive/objects from what the *program* needs,
+     * and compiling the unit resets that set. */
+    uint32_t saved_libs = g_cf.required_libraries;
     cf_frontend_compile(CF_LANG_C, unit, "<cfrt core>");
     free(unit);
     int rc = write_hosted_object(path);
     g_cf.main_core_id = saved_main;   /* the program's entry, for anything later */
+    g_cf.required_libraries = saved_libs;
     return rc;
 }
 
@@ -1703,6 +1709,12 @@ int main(int argc, char **argv) {
         if (strcmp(a, "--version") == 0) {
             printf("cfabric %s (%s)\n", CFABRIC_VERSION, arch_label(HOST_ARCH));
             return 0;
+        }
+        if (strncmp(a, "--rt=", 5) == 0) {
+            if (strcmp(a + 5, "synth") == 0)         g_cf.cli_flags |= CLI_RT_SYNTH;
+            else if (strcmp(a + 5, "embedded") == 0) g_cf.cli_flags &= ~CLI_RT_SYNTH;
+            else cf_die(0, "--rt expects 'synth' or 'embedded' (got '%s')", a + 5);
+            continue;
         }
         if (strcmp(a, "--rt-list") == 0) {
             cf_rt_cap_list(stdout);
@@ -2370,6 +2382,17 @@ int main(int argc, char **argv) {
         prog_arg_start = argc;
         if (gpu_mode) g_cf.cli_flags |= CLI_GPU_DUMP;
     }
+    /* A partial synthesized runtime can only co-exist with the embedded one in
+     * the JIT, where a bound symbol shadows the resolver. A static archive
+     * defines the same names, so the host linker reports duplicates. Until the
+     * port is complete (E5) the archive is the AOT runtime. */
+    CfLanguage rt_lang = (g_cf.cli_flags & CLI_INLINE_CODE) ? g_language
+                       : (input_arg ? input_language(input_arg) : CF_LANG_AUTO);
+    if ((g_cf.cli_flags & CLI_RT_SYNTH) && (g_cf.cli_flags & CLI_HOSTED) &&
+        rt_lang == CF_LANG_TS)
+        cf_die(0, "--rt=synth is JIT-only while the TypeScript runtime is partially "
+                  "synthesized: the embedded archive defines the same helpers "
+                  "(see docs/rt-roadmap.md)");
     if (link_mode && g_cf.target_os == CF_OS_WINDOWS)
         g_cf.cli_flags &= ~CLI_HOSTED_EXE;
     if (link_mode && (g_cf.cli_flags & CLI_HOSTED)) {
@@ -2544,6 +2567,14 @@ int main(int argc, char **argv) {
      * executable and link outputs bind them themselves further down. */
     if (lang == CF_LANG_C && !(g_cf.cli_flags & CLI_HOSTED))
         cf_rt_core_prepare(source, (g_cf.cli_flags & CLI_INLINE_CODE) ? "<inline>" : input_arg);
+#endif
+#if CF_FRONTEND_TS
+    /* The TypeScript runtime is selected by language, not by a token: under
+     * --rt=synth the ported helpers come from the catalog, the rest still from
+     * the embedded archive. */
+    if (lang == CF_LANG_TS && (g_cf.cli_flags & CLI_RT_SYNTH) &&
+        !(g_cf.cli_flags & CLI_HOSTED))
+        cf_rt_core_prepare_group(CF_RT_GROUP_TS, "<ts runtime>");
 #endif
     cf_frontend_compile(lang, source, (g_cf.cli_flags & CLI_INLINE_CODE) ? NULL : input_arg);
     cf_set_par_threads(g_cf.par_threads);

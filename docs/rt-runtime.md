@@ -308,6 +308,39 @@ mechanism is what is being proven, and the bytes are the measurement — 96 byte
 of machine code for the unit, with no archive staged and no `-l` on any link
 line. The TypeScript runtime is next; see [`rt-roadmap.md`](rt-roadmap.md).
 
+### Switching runtimes: `--rt`
+
+`--rt=embedded` (the default) links the runtime; `--rt=synth` compiles the
+capabilities the catalog carries and uses those. The mode is per invocation, so
+the same program can be run both ways:
+
+```sh
+./cfabric --rt=embedded program.ts
+./cfabric --rt=synth    program.ts
+```
+
+The TypeScript runtime is the first consumer, and the port is incremental:
+eight lines of it (string reference counting) are in the catalog, and
+`--rt=synth` uses them while the remaining helpers still come from the embedded
+archive. That unit compiles to **100 bytes**:
+
+```
+CF_RT_CORE_TRACE=1 ./cfabric --rt=synth program.ts
+[rt-core] __cf_ts_string_retain @ slab+0
+[rt-core] __cf_ts_string_release @ slab+28
+[rt-core] unit <ts runtime>: 100 bytes
+```
+
+`make test-ts` holds the A/B: `strings.ts`, `json.ts` and `numbers.ts` must
+produce identical bytes through both modes.
+
+A partial port can only coexist with the embedded runtime in the **JIT**, where
+a bound symbol shadows the resolver. A static archive defines the same names, so
+the host linker reports duplicate symbols; `--rt=synth` therefore refuses
+`--exe` and `--link` until the archive is gone. That is a property of archives,
+not a temporary bug, and it is why "the synthesized path carries no library" is
+the last gate check rather than the first.
+
 ## Values that cross state boundaries
 
 The RTL below is verified in Verilator: one capability call, two sequential

@@ -437,6 +437,30 @@ def test_library():
         assert function(b"next", number, number)(-41) == -42
 
 
+def test_rt_mode():
+    """--rt=synth: the ported helpers come from the catalog, not the archive.
+
+    Same programs, same output. The unit is compiled by the compiler itself, so
+    this is the A/B the roadmap defines -- and it stays green while the port is
+    partial because the embedded archive still provides the rest.
+    """
+    run("--rt=synth", "--lang=ts", "-e", STRING_SOURCE, stdout=STRING_OUTPUT)
+    run("--rt=synth", ROOT / "examples" / "ts" / "hello.ts", stdout="Hello, world!\n")
+    run("--rt=embedded", "--lang=ts", "-e", STRING_SOURCE, stdout=STRING_OUTPUT)
+    run("--rt=synth-and-bogus", ROOT / "examples" / "ts" / "hello.ts", expected=1,
+        error="--rt expects 'synth' or 'embedded'")
+
+    # The A/B: the same program through both runtimes, byte for byte.
+    for name in ("strings.ts", "json.ts", "numbers.ts"):
+        program = ROOT / "examples" / "ts" / name
+        embedded = subprocess.run([str(COMPILER), str(program)], capture_output=True, text=True)
+        synth = subprocess.run([str(COMPILER), "--rt=synth", str(program)],
+                               capture_output=True, text=True)
+        assert embedded.returncode == 0, embedded.stderr
+        assert synth.returncode == 0, synth.stderr
+        assert synth.stdout == embedded.stdout, f"{name}: {synth.stdout!r} != {embedded.stdout!r}"
+
+
 if __name__ == "__main__":
     if platform.machine().lower() in ("arm64", "aarch64", "x86_64", "amd64"):
         test_cli()
@@ -448,6 +472,7 @@ if __name__ == "__main__":
         test_native_imports()
         test_mixed_link()
         test_library()
+        test_rt_mode()
         print("TypeScript frontend tests passed")
     else:
         print("TypeScript frontend tests require an ARM64 or x86-64 host")

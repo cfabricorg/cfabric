@@ -49,6 +49,29 @@ All notable changes to CFabric are recorded here. The format follows
   target without a link step, an `--exe` build that links two objects and runs,
   and a `--link` build across two translation units. 18/18 pass.
 
+- **`--rt=embedded|synth`** (`src/main.c`, `src/ir/rt_caps.c`): chooses how a
+  capability is provided. `embedded` (the default) links the runtime; `synth`
+  compiles the capabilities the catalog carries and uses those. The first
+  TypeScript helpers are now in the catalog — string `retain`/`release`, 8 lines
+  of `ts_runtime.c` — and `--rt=synth` compiles them into a **100-byte** unit
+  that is bound ahead of the program. `make test-ts` holds the A/B: three
+  programs must produce identical bytes through both modes.
+- **Each module group gets a prelude; a failing CORE unit no longer unwinds into
+  its caller** (`src/ir/rt_caps.c`, `src/rt_core.c`): every capability's source
+  must stand alone, so both TypeScript helpers carried the `CfTsString` typedef
+  and the concatenated unit died on a duplicate typedef — and the `cf_die` inside
+  that nested compile longjmp'd into a frame whose state had already changed,
+  which is a segfault rather than a diagnostic. Group preludes remove the
+  duplication, and `compile_unit()` installs its own `setjmp` and restores the
+  caller's before reporting. The same crash also hid that `--exe` needed
+  `required_libraries` restored after the unit was emitted, or the TypeScript
+  archive was not staged at all.
+- **`--rt=synth` is JIT-only while the port is partial** (`src/main.c`): a static
+  archive defines the same helper symbols, so the host linker reports duplicates
+  when a synthesized object is linked next to it. In the JIT the bound symbol
+  shadows the resolver and both implementations coexist. `--exe` and `--link`
+  say so instead of failing in `ld`.
+
 ## [1.3.0] - 2026-12-14
 
 ### Added

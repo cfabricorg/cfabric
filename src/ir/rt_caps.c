@@ -26,6 +26,10 @@ typedef struct {
     /* CF_RT_KIND_CORE only: the C source the compiler compiles into the image.
      * CORE capabilities have no netlist body, so this is their whole definition. */
     const char *source;
+    /* CF_RT_KIND_CORE only: the C symbol the source defines, when it is not the
+     * capability's own name (the TypeScript runtime already owns `__cf_ts_*`). */
+    const char *symbol;
+    uint8_t     group;        /* CF_RT_GROUP_C or CF_RT_GROUP_TS */
 } CfRtCapEntry;
 
 static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
@@ -198,7 +202,72 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "    return h;\n"
             "}\n",
     },
+    /* The first ports of the TypeScript runtime. The unit is selected by
+     * language, not by a `cfrt_` token: a TS program calls these by their own
+     * names, which the frontend already emits.
+     *
+     * COUPLING: the struct prefixes `CfTsString` in
+     * `src/frontend/ts/ts_runtime.h` (refs, length, then the UTF-16 text). Only
+     * the two leading fields are touched here, and a drift in them would corrupt
+     * reference counts rather than fail to compile -- so keep this text in step
+     * with that header, or replace the duplication with a generated prelude (see
+     * docs/rt-roadmap.md). */
+    [CF_RT_CAP_TS_STRING_RETAIN] = {
+        .name       = "cfrt_ts_string_retain",
+        .ret_base   = TY_U32,
+        .ret_ptr    = 1,
+        .param_base = { TY_U32 },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "TypeScript string refcount: retain (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_string_retain",
+        .source =
+            "CfTsString *__cf_ts_string_retain(CfTsString *string) {\n"
+            "    if (string->refs) string->refs++;\n"
+            "    return string;\n"
+            "}\n",
+    },
+    [CF_RT_CAP_TS_STRING_RELEASE] = {
+        .name       = "cfrt_ts_string_release",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_U32 },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "TypeScript string refcount: release (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_string_release",
+        .source =
+            "void __cf_ts_string_release(CfTsString *string) {\n"
+            "    if (string->refs && --string->refs == 0) free(string);\n"
+            "}\n",
+    },
 };
+
+/* Declarations shared by every capability in a group. Each capability's own
+ * source stays self-contained -- it is the unit that must not repeat a typedef. */
+static const char *const s_group_prelude[] = {
+    [CF_RT_GROUP_C] = NULL,
+    [CF_RT_GROUP_TS] =
+        "/* TypeScript runtime CORE prelude. These are the leading fields of\n"
+        "   CfTsString in src/frontend/ts/ts_runtime.h (refs, length, then the\n"
+        "   UTF-16 text); the helpers below touch refs only. Keep the two in\n"
+        "   step. */\n"
+        "typedef struct CfTsString {\n"
+        "    unsigned long long refs;\n"
+        "    unsigned long long length;\n"
+        "} CfTsString;\n"
+        "void free(void *pointer);\n",
+};
+
+const char *cf_rt_cap_group_prelude(int group) {
+    if (group < 0 || group >= (int)(sizeof s_group_prelude / sizeof s_group_prelude[0])) return NULL;
+    return s_group_prelude[group];
+}
 
 CfRtKind cf_rt_cap_kind(CfRtCap cap) {
     if (cap <= CF_RT_CAP_NONE || cap >= CF_RT_CAP_COUNT) return CF_RT_KIND_INLINE;
@@ -208,6 +277,17 @@ CfRtKind cf_rt_cap_kind(CfRtCap cap) {
 const char *cf_rt_cap_source(CfRtCap cap) {
     if (cap <= CF_RT_CAP_NONE || cap >= CF_RT_CAP_COUNT) return NULL;
     return s_caps[cap].kind == CF_RT_KIND_CORE ? s_caps[cap].source : NULL;
+}
+
+const char *cf_rt_cap_symbol(CfRtCap cap) {
+    if (cap <= CF_RT_CAP_NONE || cap >= CF_RT_CAP_COUNT) return NULL;
+    if (s_caps[cap].kind != CF_RT_KIND_CORE) return NULL;
+    return s_caps[cap].symbol ? s_caps[cap].symbol : s_caps[cap].name;
+}
+
+int cf_rt_cap_group(CfRtCap cap) {
+    if (cap <= CF_RT_CAP_NONE || cap >= CF_RT_CAP_COUNT) return CF_RT_GROUP_C;
+    return s_caps[cap].group;
 }
 
 const char *cf_rt_cap_name(CfRtCap cap) {
@@ -728,7 +808,7 @@ void cf_rt_cap_list(FILE *out) {
     for (int i = CF_RT_CAP_NONE + 1; i < CF_RT_CAP_COUNT; i++) {
         const CfRtCapEntry *e = &s_caps[i];
         if (!e->name) continue;
-        fprintf(out, "%-18s %s%s(", e->name, ty_name(e->ret_base), e->ret_ptr ? " *" : "");
+        fprintf(out, "%-22s %s%s(", e->name, ty_name(e->ret_base), e->ret_ptr ? " *" : "");
         if (e->nparams == 0) {
             fprintf(out, "void");
         } else {

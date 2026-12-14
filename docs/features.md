@@ -130,6 +130,10 @@ compiles itself and binds into the image, on the native targets only.
 - A channel is the one capability that is not a circuit: it becomes handshake
   ports on each kernel plus a `cf_fifo_<name>` module, and `--verilog` emits a
   `cf_top` that instantiates every kernel and wires the sides together.
+- `--rt=synth` compiles the capabilities the catalog carries instead of linking
+  them; `--rt=embedded` (the default) keeps the linked runtime. The TypeScript
+  runtime's string reference counting has been ported this way, and the two modes
+  are held to identical output by `make test-ts`.
 - `--rt-list` prints the catalog. See [`rt-runtime.md`](rt-runtime.md), and
   [`rt-roadmap.md`](rt-roadmap.md) for what comes next and the gate a port must
   pass.

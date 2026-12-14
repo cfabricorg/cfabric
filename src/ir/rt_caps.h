@@ -56,6 +56,8 @@ typedef enum {
     CF_RT_CAP_FIFO_POP,   /* dequeue one word */
     CF_RT_CAP_FIFO_COUNT, /* occupancy */
     CF_RT_CAP_MIX32,      /* 32-bit hash combine, the first CORE capability */
+    CF_RT_CAP_TS_STRING_RETAIN,  /* TypeScript string reference count */
+    CF_RT_CAP_TS_STRING_RELEASE,
     CF_RT_CAP_COUNT
 } CfRtCap;
 
@@ -83,5 +85,23 @@ const char *cf_rt_cap_source(CfRtCap cap);
 
 /* How the capability is realized, and whether that needs a channel module. */
 CfRtKind cf_rt_cap_kind(CfRtCap cap);
+
+/* Which runtime a capability belongs to. CF_RT_GROUP_C is the catalog a C
+ * program addresses by name; CF_RT_GROUP_TS is the TypeScript runtime, whose
+ * helpers a TS program calls by their own names, so the unit is selected by
+ * language rather than by a token in the source. */
+enum { CF_RT_GROUP_C = 0, CF_RT_GROUP_TS = 1 };
+
+/* The C symbol a CORE capability's unit defines. Equals the capability name
+ * unless the runtime already owns the symbol (the TypeScript runtime's helpers
+ * are `__cf_ts_*`). NULL for any other kind. */
+const char *cf_rt_cap_symbol(CfRtCap cap);
+
+int cf_rt_cap_group(CfRtCap cap);
+
+/* Declarations every capability in a group needs (a shared type, a libc
+ * prototype), or NULL when the group's capabilities are self-contained. It is
+ * appended to a unit once, before the first capability of that group. */
+const char *cf_rt_cap_group_prelude(int group);
 
 #endif

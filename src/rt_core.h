@@ -33,10 +33,18 @@ char *cf_rt_core_unit_text(const char *source);
  * itself). Caller frees. */
 char *cf_rt_core_link_text(void);
 
+/* One translation unit holding every CORE capability in a group, or NULL when
+ * the group has none. This is how a frontend-owned runtime is selected: a TS
+ * program calls its helpers by name, so there is no token to scan for. */
+char *cf_rt_core_group_text(int group);
+
 /* Compile and bind every CORE capability `source` uses, for the single-TU JIT.
  * Returns the number of capabilities bound (0 when the program uses none).
  * `unit_name` names the unit in diagnostics. */
 int cf_rt_core_prepare(const char *source, const char *unit_name);
+
+/* The same, for a whole group (see cf_rt_core_group_text). */
+int cf_rt_core_prepare_group(int group, const char *unit_name);
 
 /* True when the current target can host a CORE capability: it needs machine
  * code and a link step, so the native targets qualify and nothing else does. */

@@ -7,13 +7,15 @@ signature after Pass A, `cf_rt_cap_emit()` writes the body as netlist nodes, and
 the call site becomes an ordinary OP_CORE_CALL. Nothing is linked and no runtime
 library is searched for.
 
-These tests cover the four things that can break independently:
+These tests cover the things that can break independently:
 
   1. the emitted arithmetic, against an independent Python reference;
   2. the reserved-namespace error path for a name the catalog does not know;
   3. determinism of the synthesized netlist;
   4. RTL agreement -- the same nodes through Verilator must produce the same
-     values as the native JIT.
+     values as the native JIT;
+  5. CORE binding in each host that has a linker (JIT, --exe, --link), and the
+     diagnostic on the two that do not (-c, --verilog).
 """
 import os
 import re
@@ -368,6 +370,11 @@ def case_core_native(tmp):
     want = "\n".join(str(ref_mix32(a, b)) for a, b in pairs)
     assert r.stdout.strip() == want, f"core native: got {r.stdout!r}, want {want!r}"
     assert "[rt-core] cfrt_mix32" in r.stderr, f"no CORE binding trace: {r.stderr}"
+    # --rt=synth selects the same mechanism for a C program; the values are the
+    # values, whichever flag asked for them.
+    synth = subprocess.run([CFABRIC, "--rt=synth", c_path], capture_output=True, text=True)
+    assert synth.returncode == 0, f"core native under --rt=synth failed: {synth.stderr}"
+    assert synth.stdout.strip() == want, f"--rt=synth changed the values: {synth.stdout!r}"
     return r.stdout.splitlines()[0], "compiled C"
 
 

@@ -28,6 +28,7 @@
 #include "rt_core.h"
 
 #include <ctype.h>
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -71,8 +72,7 @@ static bool source_mentions(const char *source, const char *name) {
     return false;
 }
 
-static size_t append_source(char *text, size_t used, CfRtCap cap) {
-    const char *body = cf_rt_cap_source(cap);
+static size_t append_text(char *text, size_t used, const char *body) {
     size_t len = body ? strlen(body) : 0;
     if (!len) return used;
     if (used + len + 2 > RT_CORE_SOURCE_MAX)
@@ -84,18 +84,30 @@ static size_t append_source(char *text, size_t used, CfRtCap cap) {
     return used;
 }
 
+/* The unit is one translation unit, so a group's shared prelude goes in once,
+ * before its first capability. */
+static size_t append_cap(char *text, size_t used, CfRtCap cap, bool *prelude_done) {
+    int group = cf_rt_cap_group(cap);
+    if (prelude_done && !prelude_done[group] && cf_rt_cap_group_prelude(group)) {
+        used = append_text(text, used, cf_rt_cap_group_prelude(group));
+        prelude_done[group] = true;
+    }
+    return append_text(text, used, cf_rt_cap_source(cap));
+}
+
 char *cf_rt_core_unit_text(const char *source) {
     if (!source) return NULL;
     char *text = malloc(RT_CORE_SOURCE_MAX);
     if (!text) cf_die(0, "cannot allocate CORE runtime source");
     size_t used = 0;
+    bool prelude_done[2] = { false, false };
     text[0] = '\0';
     for (int i = CF_RT_CAP_NONE + 1; i < CF_RT_CAP_COUNT; i++) {
         CfRtCap cap = (CfRtCap)i;
         if (cf_rt_cap_kind(cap) != CF_RT_KIND_CORE) continue;
         const char *name = cf_rt_cap_name(cap);
         if (!name || !source_mentions(source, name)) continue;
-        used = append_source(text, used, cap);
+        used = append_cap(text, used, cap, prelude_done);
     }
     if (used == 0) {
         free(text);
@@ -108,18 +120,22 @@ char *cf_rt_core_link_text(void) {
     char *text = malloc(RT_CORE_SOURCE_MAX);
     if (!text) cf_die(0, "cannot allocate CORE runtime source");
     size_t used = 0;
+    bool prelude_done[2] = { false, false };
     text[0] = '\0';
     for (int i = CF_RT_CAP_NONE + 1; i < CF_RT_CAP_COUNT; i++) {
         CfRtCap cap = (CfRtCap)i;
         if (cf_rt_cap_kind(cap) != CF_RT_KIND_CORE) continue;
-        const char *name = cf_rt_cap_name(cap);
-        if (!name) continue;
+        const char *symbol = cf_rt_cap_symbol(cap);
+        if (!symbol) continue;
+        /* The TypeScript runtime is only substituted on request: the embedded
+         * archive still provides the helpers that have not been ported. */
+        if (cf_rt_cap_group(cap) == CF_RT_GROUP_TS && !(g_cf.cli_flags & CLI_RT_SYNTH)) continue;
         /* The program may define the name itself; then it wins, exactly as it
          * does in the single-TU path. Otherwise a recorded relocation is the
          * proof that something calls the capability. */
-        if (cf_link_lookup(name)) continue;
-        if (!cf_link_reloc_pending(name)) continue;
-        used = append_source(text, used, cap);
+        if (cf_link_lookup(symbol)) continue;
+        if (!cf_link_reloc_pending(symbol)) continue;
+        used = append_cap(text, used, cap, prelude_done);
     }
     if (used == 0) {
         free(text);
@@ -150,10 +166,25 @@ static void bind_unit_symbols(const uint8_t *base) {
     }
 }
 
-int cf_rt_core_prepare(const char *source, const char *unit_name) {
-    char *text = cf_rt_core_unit_text(source);
-    if (!text) return 0;
+char *cf_rt_core_group_text(int group) {
+    char *text = malloc(RT_CORE_SOURCE_MAX);
+    if (!text) cf_die(0, "cannot allocate CORE runtime source");
+    size_t used = 0;
+    bool prelude_done[2] = { false, false };
+    text[0] = '\0';
+    for (int i = CF_RT_CAP_NONE + 1; i < CF_RT_CAP_COUNT; i++) {
+        CfRtCap cap = (CfRtCap)i;
+        if (cf_rt_cap_kind(cap) != CF_RT_KIND_CORE || cf_rt_cap_group(cap) != group) continue;
+        used = append_cap(text, used, cap, prelude_done);
+    }
+    if (used == 0) {
+        free(text);
+        return NULL;
+    }
+    return text;
+}
 
+static int compile_unit(char *text, const char *unit_name) {
     if (cf_fabric_init() != 0) cf_die(0, "failed to initialize JIT fabric for a CORE capability");
 
     /* Save what the caller owns; a CORE unit is a nested compile. */
@@ -161,6 +192,22 @@ int cf_rt_core_prepare(const char *source, const char *unit_name) {
     int      saved_lib   = g_cf.lib_mode;
     uint8_t *saved_unit  = g_cf.jit_unit_data;
     int      saved_data0 = g_cf.data_base;
+    uint8_t *saved_buf   = g_cf.jit_buf;
+    jmp_buf  saved_jmp;
+    memcpy(&saved_jmp, &g_cf.err_jmpbuf, sizeof(jmp_buf));
+
+    /* The unit is catalog text, so a diagnostic here means a compiler bug. It
+     * must still not longjmp into the caller with this frame's state live. */
+    if (setjmp(g_cf.err_jmpbuf) != 0) {
+        g_cf.jit_buf       = saved_buf;
+        g_cf.jit_unit_data = saved_unit;
+        g_cf.lib_mode      = saved_lib;
+        g_cf.cli_flags     = saved_flags;
+        g_cf.data_base     = saved_data0;
+        memcpy(&g_cf.err_jmpbuf, &saved_jmp, sizeof(jmp_buf));
+        cf_die(0, "the CORE runtime unit does not compile: %s",
+               g_cf.last_err[0] ? g_cf.last_err : "syntax error");
+    }
 
     g_cf.jit_buf       = g_cf.jit_slab_cur;
     g_cf.jit_len       = 0;
@@ -188,5 +235,16 @@ int cf_rt_core_prepare(const char *source, const char *unit_name) {
     g_cf.lib_mode      = saved_lib;
     g_cf.cli_flags     = saved_flags;
     g_cf.data_base     = saved_data0;
+    memcpy(&g_cf.err_jmpbuf, &saved_jmp, sizeof(jmp_buf));
     return 1;
+}
+
+int cf_rt_core_prepare(const char *source, const char *unit_name) {
+    char *text = cf_rt_core_unit_text(source);
+    return text ? compile_unit(text, unit_name) : 0;
+}
+
+int cf_rt_core_prepare_group(int group, const char *unit_name) {
+    char *text = cf_rt_core_group_text(group);
+    return text ? compile_unit(text, unit_name) : 0;
 }
