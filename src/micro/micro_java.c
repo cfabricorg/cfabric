@@ -380,6 +380,7 @@ static void index_class(int c) {
             if (classes[c].iface) m->shared = m->fixed = true;
             if (take('=')) { m->body = j.pos; skip_expression(); }
             if (m->shared) j.wrapper = true;
+            if (m->type > 0) j.exceptions = true; /* Object fields default to null. */
             if (m->shared && m->fixed && !m->body) JERR(m->name, "static final field needs an initializer");
             expect(';');
             continue;
@@ -491,7 +492,7 @@ static void index_program(void) {
         if (k == '[' && i != j.argv - 2) j.arrays = true;
         if (k == ARROW) j.arrows = j.objects = true;
         if (k == K_NEW && !at(i - 1, K_THROW)) j.objects = true;
-        if (k == K_SWITCH || k == K_THROW || k == K_CATCH || k == K_FINALLY) j.exceptions = true;
+        if (k == K_NULL || k == K_SWITCH || k == K_THROW || k == K_CATCH || k == K_FINALLY) j.exceptions = true;
         if (k == K_ASSERT && g_cf.java_assertions) j.exceptions = j.strings = true;
         if (named(i, "Linker")) j.ffm = true;
         plus |= k == '+';
@@ -502,7 +503,7 @@ static void index_program(void) {
     j.arrays |= used;
     j.objects |= j.object != 0;
     j.strings |= plus && strings;
-    j.exceptions |= j.arrays;
+    j.exceptions |= j.arrays || j.objects;
     j.wrapper |= j.objects || j.exceptions || j.strings;
 }
 
@@ -608,6 +609,8 @@ static JValue member(int c, int token, const char *receiver, bool direct) {
     JMember *m = &members[id];
     if (!m->shared && !receiver) JERR(token, "instance member '%.*s' requires an object", NAME(token));
     if (j.case_label && (method || !m->fixed || !m->shared)) JERR(token, "expected constant case label");
+    if (!m->shared && j.exceptions && strcmp(receiver, "self"))
+        receiver = checked(c, format("jnonnull(%s)", receiver)).code;
     if (method) return call(id, 0, m->shared ? NULL : receiver, direct);
     if (j.static_init && m->shared && m->body) initialize_field(id);
     const char *code = m->shared ? format("jf%d", id) : format("(%s)->jf%d", receiver, id);
@@ -707,7 +710,8 @@ static const unsigned char precedence[] = {
 
 static const char *as_string(JValue v) {
     switch (v.type) {
-    case J_STRING: return v.code;
+    case J_NULLREF: return "\"null\"";
+    case J_STRING: return format("jtext(%s)", v.code);
     case J_BOOL: return format("((%s) ? \"true\" : \"false\")", v.code);
     case J_INT: case J_LONG: case J_SHORT: case J_BYTE: return format("jnum((long long)(%s))", v.code);
     default: JERR(j.pos, "unsupported Java string conversion");
@@ -758,6 +762,7 @@ static JValue expression(int prec) {
             bind_patterns(-a.pattern);
             JValue no = expression(2);
             j.nlocal = saved;
+            if (yes.type == J_NULLREF && reference_type(no.type)) yes.type = no.type;
             check_type(yes.type, no.type, op);
             a = value(yes.type, format("(%s ? %s : %s)", a.code, yes.code, no.code));
             continue;
@@ -772,6 +777,10 @@ static JValue expression(int prec) {
             j.concat = true;
             a = value(J_STRING, format("jcat(%s, %s)", as_string(a), as_string(b)));
             continue;
+        }
+        if (p != 1 && (a.type == J_NULLREF || b.type == J_NULLREF)) {
+            int other = a.type == J_NULLREF ? b.type : a.type;
+            if (p != 8 || (!reference_type(other) && other != J_NULLREF)) JERR(op, "invalid Java null operation");
         }
         int type = a.type;
         if (p == 1) {
@@ -830,7 +839,9 @@ static void assertion_statement(void) {
 }
 
 static void throw_statement(void) {
-    if (take(K_NEW)) {
+    if (take(K_NULL)) {
+        OUT("{ je = %d; jmessage = \"throw null\"; %s }\n", J_NULL, propagate());
+    } else if (take(K_NEW)) {
         int kind = exception_kind();
         expect('(');
         JValue msg = at(j.pos, ')') ? value(J_STRING, "\"null\"") : expression(1);
@@ -953,7 +964,7 @@ static void print_statement(void) {
         JValue v = expression(1);
         const char *fmt, *arg = v.code;
         switch (v.type) {
-        case J_BOOL: case J_STRING: fmt = "%s"; arg = as_string(v); break;
+        case J_NULLREF: case J_BOOL: case J_STRING: fmt = "%s"; arg = as_string(v); break;
         case J_CHAR: fmt = "%c"; break;
         case J_FLOAT: case J_DOUBLE: fmt = "%g"; arg = format("(double)(%s)", arg); break;
         case J_INT: case J_SHORT: case J_BYTE: case J_LONG:
@@ -1148,6 +1159,7 @@ static void emit_runtime(void) {
     mb_emit_prelude(j.out);
     if (j.ffm) OUT("#include <ctype.h>\n#include <math.h>\n");
     if (j.objects || j.arrays || j.strings || j.ffm || j.exceptions) OUT("#include <stdlib.h>\n#include <string.h>\n");
+    OUT("static const char *jtext(const char *s) { return s ? s : \"null\"; }\n");
     if (j.exceptions) OUT("static int je; static const char *jmessage;\n");
     if (j.objects || j.arrays || j.strings) OUT("static void *jalloc(size_t); static void jfree(void);\n");
     if (j.arrays || j.strings) OUT("static const char *jcat(const char *, const char *); static const char *jnum(long long);\n");
@@ -1160,6 +1172,8 @@ static void emit_runtime(void) {
         if (!m->method && !m->shared) OUT("%s jf%d;\n", ctype(m->type), i);
     }
     OUT("};\n");
+    if (j.exceptions) OUT("static JObject *jnonnull(JObject *o) { if (!o) { je = %d; "
+                          "jmessage = \"null receiver\"; } return o; }\n", J_NULL);
     if (j.object) OUT("static JObject *jbox(void *p, int type) { if (!p) return 0;\n"
                       "JObject *o = jalloc(sizeof(JObject)); o->tag = type; o->payload = p; return o; }\n");
     for (int c = 1; c <= j.nclass; c++) OUT("static bool jis%d(JObject *o);\n", c);
@@ -1385,7 +1399,7 @@ void micro_java_to_c(const char *src, const char *path, MicroBuf *out) {
         }
         OUT("status = jm%d(%s);\n", j.entry, j.argv ? "args" : "");
         if (j.exceptions) OUT("failed: if (je) { fprintf(stderr, \"%%s: %%s\\n\", "
-                              "je == %d ? \"AssertionError\" : \"Uncaught exception\", jmessage); status = 1; }\n", J_ASSERTION);
+                              "je == %d ? \"AssertionError\" : \"Uncaught exception\", jtext(jmessage)); status = 1; }\n", J_ASSERTION);
         if (j.objects || j.arrays || j.concat) OUT("jfree();\n");
         OUT("return status; }\n");
     }
