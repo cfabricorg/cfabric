@@ -74,15 +74,37 @@ than a trap.
 
 `cfrt_fifo_*` is the one capability that is **not** a circuit. Waiting on another
 state machine's ready line is not something the netlist can express, so a
-channel is a `RT_PORT` capability: natively it is the same ring as `cfrt_ring_*`,
-and in RTL the kernel that pushes it grows handshake ports instead of a body.
+channel is a `RT_PORT` capability: natively it is a lock-free single-producer,
+single-consumer queue, and in RTL the kernel that pushes it grows handshake
+ports instead of a body.
 
 ```c
 unsigned chan[20];                  /* 4 header words + 16 slots: a global */
 
-unsigned producer(void) { while (!cfrt_fifo_push(chan, v)) { } }
-unsigned consumer(void) { while (cfrt_fifo_count(chan)) use(cfrt_fifo_pop(chan)); }
+unsigned producer(void) {
+    unsigned i;
+    for (i = 1; i <= N; i++) while (!cfrt_fifo_push(chan, i)) { }
+}
+
+unsigned consumer(void) {
+    unsigned i, v;
+    for (i = 0; i < N; i++) {
+        while (cfrt_fifo_count(chan) == 0) { }
+        v = cfrt_fifo_pop(chan);
+    }
+}
 ```
+
+The consumer loops a **known count**, not `while (count)` — see the rule at the
+end of this section.
+
+Natively the channel does **not** reuse the ring. The ring keeps an explicit
+occupancy word, and both ends would write it. The channel instead owns two
+monotonic counters, one per side, so occupancy is derived (`head - tail`,
+wrap-safe) and no word is ever written by both ends; the address is
+`counter % depth`, which keeps the capacity exact and does not require a
+power-of-two depth. The data write happens before the index is published with a
+**release** store, and a consumer **acquires** the index before reading the data.
 
 The **global array is the declaration**. Its name becomes the channel name, the
 port prefix and the instance name; its size (`4 + depth` words) gives the depth.

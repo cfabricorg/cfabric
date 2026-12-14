@@ -101,7 +101,32 @@ Micro-languages preserve explicit `i8`–`u64` widths, hardware attributes (`#[h
 
 ---
 
-## 4. Execution, Linking & Build Integration
+## 4. Synthesized Runtime Capabilities
+
+A program calls a `cfrt_*` name and the compiler emits the implementation. No
+header, no runtime library, no link step — and the same body reaches native
+targets and the generated RTL, because a capability is a netlist core rather
+than a C function.
+
+| Capability | What it is | Native | RTL |
+| :--- | :--- | :---: | :---: |
+| `cfrt_crc32` | Incremental CRC-32 over one byte, zlib-compatible | ✅ | ✅ |
+| `cfrt_sat_add_i16` | Branch-free saturating 16-bit add | ✅ | ✅ |
+| `cfrt_ring_*` | Caller-owned ring buffer: init/push/pop/count | ✅ | ✅ |
+| `cfrt_pool_*` | Caller-owned bump allocator: init/alloc/used/reset | ✅ | ✅ |
+| `cfrt_fifo_*` | Channel between two FSMDs: init/push/pop/count | ✅ SPSC | ✅ module |
+
+- `cfrt_` is a reserved namespace; an unknown name is a compile error that names `--rt-list`.
+- The caller owns the storage for the ring, arena and channel, so the frontend
+  can state a bound the hardware can size.
+- A channel is the one capability that is not a circuit: it becomes handshake
+  ports on each kernel plus a `cf_fifo_<name>` module, and `--verilog` emits a
+  `cf_top` that instantiates every kernel and wires the sides together.
+- `--rt-list` prints the catalog. See [`rt-runtime.md`](rt-runtime.md).
+
+---
+
+## 5. Execution, Linking & Build Integration
 
 - **In-process JIT** with W^X executable slabs (`MAP_JIT` on Apple silicon, `mprotect` elsewhere), including a correct nested-JIT strategy.
 - **AOT/object output**: `-c` emits ELF, Mach-O, COFF or wasm objects; `--exe`, `-shared`, `-dynamiclib` produce executables and shared libraries.
@@ -114,7 +139,7 @@ Micro-languages preserve explicit `i8`–`u64` widths, hardware attributes (`#[h
 
 ---
 
-## 5. Automatic Parallelism
+## 6. Automatic Parallelism
 
 - `--parallel[=N]` automatically splits eligible `for` loops across threads: capture analysis, reduction classification, pure-callee validation, outlined cores, runtime thread pool.
 - Verified byte-identical output, deterministic runs, and measured speedups (Mandelbrot ~4.65×, raytracer ~4.66× on 8 threads; raytracer parallelises unmodified at 4.61×).
@@ -124,7 +149,7 @@ Micro-languages preserve explicit `i8`–`u64` widths, hardware attributes (`#[h
 
 ---
 
-## 6. Tooling, Profiling & Introspection
+## 7. Tooling, Profiling & Introspection
 
 - `--netlist` dumps the synthesised circuit netlist (DOT/SVG viewers via `make netlist-graph`, `make doom-graph`).
 - `--disasm` dumps emitted machine-code bytes/words.
@@ -136,7 +161,7 @@ Micro-languages preserve explicit `i8`–`u64` widths, hardware attributes (`#[h
 
 ---
 
-## 7. Real-World Validation
+## 8. Real-World Validation
 
 CFabric compiles and runs production-scale C:
 - **Doom** (`doomgeneric`, 82 translation units), playable via the shareware IWAD.
@@ -147,7 +172,7 @@ CFabric compiles and runs production-scale C:
 
 ---
 
-## 8. Performance Snapshot
+## 9. Performance Snapshot
 
 Across 20 C99 benchmarks on Apple Silicon ARM64:
 - **5.46 ms** geometric-mean wall-clock compile (vs 9.2 ms TinyCC, 35.0 ms Clang `-O0`, 64.2 ms Clang `-O3`).
@@ -157,7 +182,7 @@ Across 20 C99 benchmarks on Apple Silicon ARM64:
 
 ---
 
-## 9. Testing & Verification
+## 10. Testing & Verification
 
 - Clean `-Wall -Wextra -Werror` builds (`make CC=clang check`).
 - C99 differential suite against `clang` as oracle, plus an IR-invariant suite and `-O0` vs `-O2` optimiser A/B correctness suite.
@@ -165,10 +190,11 @@ Across 20 C99 benchmarks on Apple Silicon ARM64:
 - Differential fuzzing across native and wasm targets.
 - ASan/UBSan CI, QEMU oracles for RV64, RV32, Xtensa, OpenRISC, ARM32, PPC32 and MIPS32, Wine/`llvm-readobj` for Windows, Verilator/Yosys/nextpnr for FPGA.
 - Micro-language sample and conformance suites (reported 55/55 native + Verilator), Fab suite, JVM differential suite (49/49), GPU launch probes.
+- Runtime capabilities (`make test-rt`) and channel designs (`make test-fifo`): native and Verilator agreement, determinism of the synthesized netlist, a reserved-namespace error path, and Yosys synthesis of the generated top.
 
 ---
 
-## 10. Known Limitations
+## 11. Known Limitations
 
 - **Not thread-safe / single instance** as an embedded library.
 - **No tiered JIT, no speculative optimisation**: every optimisation must be sound for all inputs, so some profile-guided wins are out of reach.
@@ -179,9 +205,12 @@ Across 20 C99 benchmarks on Apple Silicon ARM64:
 - **Foreign aggregate returns** do not follow the platform ABI; use an out-parameter or keep the callee CFabric-compiled.
 - **Capacity ceilings** are static (65,534 nodes, 512 locals/function, etc.).
 - Micro-languages and several retro/embedded backends are explicitly experimental.
+- A channel is single-producer, single-consumer; fan-in and fan-out need an
+  arbiter that does not exist yet. Pipeline kernels take no parameters and use
+  no external memory, since concurrent machines share no memory bus.
 
 ---
 
-## 11. License
+## 12. License
 
 MIT.

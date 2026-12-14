@@ -33,7 +33,22 @@ CFabric lowers its flat 16-byte Circuit Netlist IR directly into Verilator- and 
 python3 tests/backends/fpga/test_fpga_hls.py           # 12/12 C + 5/5 Micro + 1/1 Mimas V2 in Verilator/Yosys
 python3 tests/frontends/micro/test_micro_conformance.py --sim  # 55/55 native + Verilator conformance
 python3 tests/backends/fpga/test_fpga_synth.py         # Yosys synth_ice40 + nextpnr-ice40 --up5k
+python3 tests/backends/fpga/test_fifo.py               # channel: ports, generated top, synthesis, edges
 ```
+
+## Module interface
+
+A module with external memory publishes five ports: `mem_addr`, `mem_wdata`,
+`mem_we`, `mem_size` and `mem_rdata`. `mem_size` (0 = 8, 1 = 16, 2 = 32, 3 = 64
+bits) is what lets a byte-addressed memory model write exactly the addressed
+bytes; without it a u32 store and a u64 store are indistinguishable, which is why
+the generated testbench used to alias sub-word data. A hand-written top that
+instantiates a module with memory must connect it.
+
+The generated testbench drives an eight-byte little-endian window at `mem_addr`
+for reads and preloads the data arena byte by byte. It also prints one
+`PRINTF=` line per `printf` argument (it used to print the first only), which is
+what makes a multi-value kernel checkable in simulation.
 
 ## Store-to-load forwarding in a basic block
 
