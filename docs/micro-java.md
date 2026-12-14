@@ -85,6 +85,14 @@ an array or zero or more elements. Fixed-arity matches take precedence.
 Each inferred local needs one initializer with a known type. A bare
 `null`, array literal or lambda supplies no type on its own.
 
+## Enums
+
+[Enums.java](../examples/micro/java/Enums.java) uses enum constructors,
+fields, methods, `values()`, `valueOf(String)`, `name()`, `ordinal()` and
+exhaustive switches. Each call to `values()` returns a new array containing
+the same constants in declaration order. Member enums can be used by simple
+name inside the enclosing class. Constant-specific class bodies are unsupported.
+
 ## Constants
 
 Use `final int limit = 10;` for a local and `static final int LIMIT = 10;`
@@ -242,7 +250,7 @@ python3 tests/frontends/micro/test_micro_java.py
 
 ## Remaining gaps
 
-- Class files as input, nested classes, enums, records,
+- Class files as input, nested classes, records,
   and generics are unsupported.
 - Collections, boxing and most library APIs are missing.
 - Access modifiers are parsed without enforcement. Type checking and

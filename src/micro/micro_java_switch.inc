@@ -24,7 +24,7 @@ static bool covers(int type, int other) {
 
 static JValue parse_switch(bool as_value) {
     bool total = false, patterned = false;
-    int null_arm = 0;
+    int null_arm = 0, constants = 0;
     int result = J_UNKNOWN;
     int id = j.pos, saved = j.nlocal, first = j.ncase, fallback = 0, style = 0;
     expect(K_SWITCH); expect('(');
@@ -66,13 +66,22 @@ static JValue parse_switch(bool as_value) {
                 } else total |= covers(type, key.type);
                 cases[j.ncase++] = (JCase){arm, test.code, guarded ? 0 : type};
             } else do {
-                j.case_label = true;
-                JValue v = expression(1);
-                j.case_label = false;
-                if (key.type == J_STRING ? v.type != J_STRING : !switch_integer(key.type) || !switch_integer(v.type))
-                    JERR(arm, "incompatible Java case label");
-                const char *test = key.type == J_STRING ? format("!strcmp(js%d, %s)", id, v.code)
-                                                        : format("js%d == (%s)", id, v.code);
+                const char *test;
+                if (is_enum(key.type)) {
+                    if (type_at(j.pos) == key.type && at(j.pos + 1, '.')) j.pos += 2;
+                    int field = lookup(key.type, name(), 0, false);
+                    if (!constant_id(key.type, field)) JERR(arm, "expected enum constant");
+                    test = format("js%d == jf%d", id, field);
+                    constants++;
+                } else {
+                    j.case_label = true;
+                    JValue v = expression(1);
+                    j.case_label = false;
+                    if (key.type == J_STRING ? v.type != J_STRING : !switch_integer(key.type) || !switch_integer(v.type))
+                        JERR(arm, "incompatible Java case label");
+                    test = key.type == J_STRING ? format("!strcmp(js%d, %s)", id, v.code)
+                                                : format("js%d == (%s)", id, v.code);
+                }
                 for (int i = first; i < j.ncase; i++)
                     if (!strcmp(test, cases[i].test)) JERR(arm, "duplicate Java case");
                 cases[j.ncase++] = (JCase){arm, test, 0};
@@ -107,6 +116,7 @@ static JValue parse_switch(bool as_value) {
     else if (reference_type(key.type))
         OUT("if (!js%d) { je = %d; jmessage = \"null switch selector\"; %s }\n", id, J_NULL, propagate());
     if (total && fallback) JERR(id, "unconditional Java pattern conflicts with default");
+    if (is_enum(key.type) && constants == classes[key.type].constants) total = true;
     if (patterned && !total && !fallback) JERR(id, "non-exhaustive Java pattern switch");
     for (int i = first; i < j.ncase; i++) OUT("if (%s) goto jcase%d;\n", cases[i].test, cases[i].arm);
     if (fallback) OUT("goto jcase%d;\n", fallback);

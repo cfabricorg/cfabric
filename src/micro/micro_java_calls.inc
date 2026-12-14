@@ -74,7 +74,7 @@ static JValue invoke_java(int c, int token, const char *receiver, bool direct, J
     if (!id) JERR(pos, "no matching Java overload for '%.*s'", NAME(pos));
     JMember *m = &members[id];
     bool construct = !token && !receiver;
-    if (!token && receiver && c == j.owner) {
+    if (!token && receiver && c == j.owner && members[j.method].ctor) {
         members[j.method].delegates = id;
         for (int p = id; p; p = members[p].delegates)
             if (p == j.method) JERR(m->name, "recursive Java constructor invocation");

@@ -17,8 +17,8 @@ enum {
 typedef struct { CfStr text; int kind, line, match, unit, package; } JToken;
 typedef struct { int name, type, extra; bool fixed, written; } JVar;
 typedef struct {
-    int name, parent, body, interfaces;
-    bool fixed, iface, abstract, functional, matched;
+    int name, parent, body, interfaces, enclosing, first_constant, constants;
+    bool fixed, iface, abstract, functional, matched, enumeration;
     bool bases[J_CLASSES + 1];
 } JClass;
 typedef struct {
@@ -56,7 +56,7 @@ static struct {
     int pos, nclass, nmember, nlocal, entry, owner, method, handler;
     int depth, temp, argv, targets, ntokens, nlambda, ncapture;
     int ncase, object, npattern;
-    bool arrows, case_label, abrupt, static_init;
+    bool arrows, case_label, abrupt, static_init, enums;
     JCleanup *cleanup;
     JTarget target[J_DEPTH + 1];
     bool arrays, objects, exceptions, strings, ffm, wrapper, concat;
@@ -347,9 +347,28 @@ static int after_group(int pos, int kind) {
     return tokens[pos].match + 1;
 }
 
+static bool is_enum(int type) { return type > 0 && classes[type].enumeration; }
+
+static void enum_constants(int c) {
+    JClass *cl = &classes[c];
+    cl->first_constant = j.nmember + 1;
+    while (at(j.pos, ID)) {
+        int token = name();
+        if (j.nmember == J_MEMBERS) JERR(token, "too many Java members");
+        if (lookup(c, token, 0, false)) JERR(token, "duplicate enum constant");
+        members[++j.nmember] = (JMember){.owner = c, .name = token, .type = c, .body = j.pos,
+                                         .fixed = true, .shared = true};
+        cl->constants++;
+        if (at(j.pos, '(')) j.pos = after_group(j.pos, '(');
+        if (!take(',')) break;
+    }
+    if (!at(j.pos, '}')) expect(';');
+}
+
 static void index_class(int c) {
     bool constructor = false;
     j.pos = classes[c].body + 1;
+    if (is_enum(c)) enum_constants(c);
     while (!take('}')) {
         if (take(';')) continue;
         if (j.nmember == J_MEMBERS) JERR(j.pos, "too many Java members");
@@ -357,6 +376,15 @@ static void index_class(int c) {
         *m = (JMember){.owner = c};
         bool abstract = false, default_method = classes[c].iface && take(K_DEFAULT);
         modifiers(&m->shared, &m->fixed, &m->override, &abstract);
+        if (take(K_ENUM)) {
+            /* Member enums were indexed with their enclosing class. */
+            int nested = 1;
+            while (nested <= j.nclass && classes[nested].name != j.pos) nested++;
+            if (nested > j.nclass) JERR(j.pos, "invalid member enum");
+            j.pos = after_group(classes[nested].body, '{');
+            j.nmember--;
+            continue;
+        }
         if (classes[c].iface && take(K_DEFAULT)) default_method = true;
         m->ctor = same(j.pos, classes[c].name) && at(j.pos + 1, '(');
         if (!m->ctor) m->type = read_type();
@@ -417,12 +445,11 @@ static void index_class(int c) {
     }
 }
 
-static void index_unit(JUnit *u) {
-    j.pos = u->first;
-    while (j.pos <= u->last) {
+static void index_unit(int last, int enclosing) {
+    while (j.pos <= last) {
         if (take(';')) continue;
         if (j.nclass == J_CLASSES) JERR(j.pos, "too many Java classes");
-        JClass c = {0};
+        JClass c = {.enclosing = enclosing};
         bool shared = false, override = false;
         if (at(j.pos, '@') && named(j.pos + 1, "FunctionalInterface")) {
             j.pos += 2;
@@ -430,14 +457,16 @@ static void index_unit(JUnit *u) {
         }
         modifiers(&shared, &c.fixed, &override, &c.abstract);
         c.iface = take(K_INTERFACE);
-        if (!c.iface) expect(K_CLASS);
+        if (take(K_ENUM)) {
+            c.fixed = c.enumeration = j.enums = j.arrays = j.objects = true;
+        } else if (!c.iface) expect(K_CLASS);
         c.abstract |= c.iface;
         if (c.abstract && c.fixed) JERR(j.pos, "abstract Java type cannot be final");
         c.name = name();
         for (int k = 1; k <= j.nclass; k++)
-            if (same(classes[k].name, c.name) && package_of(classes[k].name) == package_of(c.name))
+            if (classes[k].enclosing == enclosing && same(classes[k].name, c.name) && package_of(classes[k].name) == package_of(c.name))
                 JERR(c.name, "duplicate Java class");
-        if (!c.iface && take(K_EXTENDS)) c.parent = name();
+        if (!c.iface && !c.enumeration && take(K_EXTENDS)) c.parent = name();
         if (take(c.iface ? K_EXTENDS : K_IMPLEMENTS)) {
             c.interfaces = j.pos;
             do { name(); } while (take(','));
@@ -445,12 +474,25 @@ static void index_unit(JUnit *u) {
         c.body = j.pos;
         j.pos = after_group(j.pos, '{');
         classes[++j.nclass] = c;
-        if (named(c.name, "Object") && !strcmp(packages[u->package], "java/lang")) j.object = j.nclass;
+        int owner = j.nclass, end = j.pos;
+        if (named(c.name, "Object") && !strcmp(packages[package_of(c.name)], "java/lang")) j.object = owner;
+        for (int p = c.body + 1; p < end - 1; p++) {
+            if (tokens[p].match > p) p = tokens[p].match;
+            else if (at(p, K_ENUM)) {
+                j.pos = p;
+                index_unit(p, owner);
+                p = j.pos - 1;
+            }
+        }
+        j.pos = end;
     }
 }
 
 static void index_program(void) {
-    for (int i = 0; i < files.count; i++) index_unit(&units[i]);
+    for (int i = 0; i < files.count; i++) {
+        j.pos = units[i].first;
+        index_unit(units[i].last, 0);
+    }
     for (int c = 1; c <= j.nclass; c++) {
         JClass *cl = &classes[c];
         if (j.object && c != j.object) cl->bases[j.object] = true;
@@ -587,10 +629,12 @@ enum {
 #include "micro_java_arrays.inc"
 
 #include "micro_java_calls.inc"
+#include "micro_java_enums.inc"
 
 static JValue member(int c, int token, const char *receiver, bool direct) {
     if (at(j.pos, '(')) {
         if (j.case_label) JERR(token, "expected constant case label");
+        if (is_enum(c) && enum_builtin(token)) return enum_method(c, token, receiver);
         return call(c, token, receiver, direct);
     }
     int id = lookup(c, token, 0, false);
@@ -647,6 +691,7 @@ static JValue primary(void) {
         int c = type_at(j.pos++);
         if (c != J_UNKNOWN && at(j.pos, '[')) return new_array(c);
         if (c <= 0) JERR(t, "unknown Java class '%.*s'", NAME(t + 1));
+        if (is_enum(c)) JERR(t, "cannot instantiate Java enum");
         if (classes[c].abstract) JERR(t, "cannot instantiate abstract Java type");
         return call(c, 0, NULL, true);
     }
@@ -695,6 +740,7 @@ static const unsigned char precedence[] = {
 };
 
 static const char *as_string(JValue v) {
+    if (is_enum(v.type)) return format("jenumtext(%s)", v.code);
     switch (v.type) {
     case J_NULLREF: return "\"null\"";
     case J_STRING: return format("jtext(%s)", v.code);
@@ -955,7 +1001,9 @@ static void print_statement(void) {
         case J_FLOAT: case J_DOUBLE: fmt = "%g"; arg = format("(double)(%s)", arg); break;
         case J_INT: case J_SHORT: case J_BYTE: case J_LONG:
             fmt = "%lld"; arg = format("(long long)(%s)", arg); break;
-        default: JERR(j.pos, "unsupported Java print argument");
+        default:
+            if (!is_enum(v.type)) JERR(j.pos, "unsupported Java print argument");
+            fmt = "%s"; arg = as_string(v);
         }
         OUT("printf(\"%s%s\", %s);\n", fmt, newline ? "\\n" : "", arg);
     }
@@ -1162,6 +1210,7 @@ static void emit_runtime(void) {
     if (j.arrays) array_runtime();
     OUT("typedef struct JObject JObject;\nstruct JObject { int tag;\n");
     if (j.arrows) OUT("JObject *outer;\n");
+    if (j.enums) OUT("const char *ename; int ordinal;\n");
     if (j.object) OUT("void *payload;\n");
     for (int i = 1; i <= j.nmember; i++) {
         JMember *m = &members[i];
@@ -1177,6 +1226,7 @@ static void emit_runtime(void) {
         JMember *m = &members[i];
         if (!m->method && m->shared) OUT("static %s jf%d;\n", ctype(m->type), i);
     }
+    if (j.enums) enum_runtime();
 }
 
 /* Only emit allocation code when a new object or a real concatenation
@@ -1262,10 +1312,14 @@ static void initialize_field(int id) {
     size_t used = j.used;
     j.pos = m->body;
     j.owner = m->owner;
-    JValue init = at(j.pos, '{') ? array_literal(m->type) : target_expression(m->type);
-    check_type(m->type, init.type, m->name);
-    expect(';');
-    mb_printf(j.static_init ? j.preamble : j.out, "%sjf%d = %s;\n", m->shared ? "" : "self->", id, init.code);
+    if (constant_id(m->owner, id)) {
+        initialize_constant(id);
+    } else {
+        JValue init = at(j.pos, '{') ? array_literal(m->type) : target_expression(m->type);
+        check_type(m->type, init.type, m->name);
+        expect(';');
+        mb_printf(j.static_init ? j.preamble : j.out, "%sjf%d = %s;\n", m->shared ? "" : "self->", id, init.code);
+    }
     j.pos = pos;
     j.owner = owner;
     j.used = used;

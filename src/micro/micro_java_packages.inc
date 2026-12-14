@@ -30,6 +30,8 @@ static int class_id(int token) {
     for (int c = 1; c <= j.nclass; c++) {
         int n = classes[c].name;
         if (!same(n, token)) continue;
+        int outer = classes[c].enclosing;
+        if (outer && !(token > classes[outer].body && token < tokens[classes[outer].body].match)) continue;
         int pkg = package_of(n);
         if (explicit) {
             if (pkg == explicit) return c;
@@ -184,7 +186,7 @@ static void unit_header(JUnit *u, const char *path) {
     bool declared = !u->requested;
     for (int i = u->first; i < u->last; i++) {
         if (at(i, '{')) i = tokens[i].match;
-        else if (at(i, K_CLASS) || at(i, K_INTERFACE)) {
+        else if (at(i, K_CLASS) || at(i, K_INTERFACE) || at(i, K_ENUM)) {
             if (files.ndefined == J_CLASSES) JERR(i, "too many Java classes");
             defined[files.ndefined].package = pkg;
             defined[files.ndefined++].name = tokens[i + 1].text;
@@ -227,7 +229,7 @@ static void load_sources(const char *src, const char *path) {
                         break;
                     }
                 } else if (isupper((unsigned char)*t.text.ptr) && !at(i - 1, K_CLASS) &&
-                           !at(i - 1, K_INTERFACE) && !named(i, "String") && !named(i, "System")) {
+                           !at(i - 1, K_INTERFACE) && !at(i - 1, K_ENUM) && !named(i, "String") && !named(i, "System")) {
                     bool explicit = false;
                     for (int k = u->imports; k < u->end_imports; k++)
                         if (imports[k].name && same(imports[k].name, i)) explicit = true;

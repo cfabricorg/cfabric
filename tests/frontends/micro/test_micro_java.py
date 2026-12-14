@@ -460,6 +460,8 @@ class Child extends Parent {
 
         verify(EXAMPLES / "Varargs.java", "3\n15\n6\none\nmany\n0\n")
 
+        verify(EXAMPLES / "Enums.java", "PENNY 0 1\nDIME 1 10\nPENNY\ntrue\nstart\nmissing\n")
+
         def program(body):
             return "class Main { public static void main(String[] args) {" + body + "} }"
 
@@ -472,6 +474,9 @@ class Child extends Parent {
         run(CF, "--lang=java", "--verilog", "--tb", "-o", tmp / "sum.v", "-e", numeric)
         foreign = (EXAMPLES / "Foreign.java").read_text()
         errors = [
+            ("enum E { A, A }", "duplicate enum"),
+            ("enum E { A; static void main(){ new E(); } }", "instantiate Java enum"),
+            ("enum E { A; static void main(){ switch(A){case B: break;} } }", "expected enum constant"),
             ("class C { void f(int... a, int b) {} }", "must be last"),
             ("class C { void f(int... a) {} void f(int[] a) {} }", "duplicate Java signature"),
             ("class C { C(){this(1);} C(int x){this();} }", "recursive Java constructor"),
