@@ -1,6 +1,6 @@
 # CFabric — Complete Feature Overview
 
-**Version 1.2.0 · MIT licensed**
+**Version 1.4.0 · MIT licensed**
 
 CFabric is a zero-dependency C99 compiler, embeddable micro-JIT, WebAssembly emitter, and Verilog-2001 FPGA HLS toolchain. It compiles C99 (plus Fab, Vala, V, TypeScript, Typed Forth, and a family of experimental micro-languages) through a flat 16-byte circuit-netlist IR into native machine code, WebAssembly, bare-metal images, JVM bytecode, GPU kernels, or synthesizable Verilog RTL.
 

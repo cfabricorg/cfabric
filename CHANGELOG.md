@@ -20,6 +20,8 @@ All notable changes to CFabric are recorded here. The format follows
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-14
+
 ### Added
 
 - **`RT_CORE`: capabilities the netlist cannot carry** (`src/rt_core.c`,
