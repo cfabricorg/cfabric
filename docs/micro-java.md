@@ -60,7 +60,7 @@ leaves the nearest loop or switch. A `continue` targets a loop.
 
 A switch expression accepts arrow rules with a value or a `throw`, as in
 `int n = switch (key) { case "a" -> 1; default -> 0; };`. Include a default
-rule. Only the selected arm runs. Blocks that use `yield` are unsupported.
+rule or an unconditional type pattern. Only the selected arm runs. Blocks that use `yield` are unsupported.
 
 Assertions are disabled by default. Compile or run with `cfabric -ea File.java`
 to enable `assert condition;` and `assert condition : detail;`. A failed
@@ -99,6 +99,11 @@ matches a type. Primitive boxing is unsupported.
 variables in conditions and ternaries. In `x instanceof Point p && p.x > 0`,
 the right side can use `p`. A negated guard such as
 `if (!(x instanceof Point p)) return;` makes `p` available afterward.
+
+A pattern switch tests cases in source order. A guard such as
+`case Point p when p.x > 0 -> ...` runs only after a type match.
+Use `case null` to handle a null selector explicitly. Otherwise it raises
+`NullPointerException`. Record patterns are unsupported.
 
 ## Interfaces
 

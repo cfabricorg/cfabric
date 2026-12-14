@@ -161,7 +161,28 @@ def main():
                 System.out.println(values[3] instanceof Object);
             } }
         """)
-        verify(EXAMPLES / "Patterns.java", "7\n7\ntext\n-1\n2\n-1\n")
+        verify(EXAMPLES / "Patterns.java", "positive\n7\n7\ntext\ntext\n-1\nlength 2\n2\nnothing\n-1\n")
+        check("1\nfallback\nnull\n1\ncaught\n", CF, "--lang=java", "-e", """
+            class Main {
+                static int calls;
+                static boolean guard() { calls++; return false; }
+                static void main() {
+                    Object[] values = {new Main(), "value", null};
+                    for (Object x : values) {
+                        switch (x) {
+                            case String s when guard() -> System.out.println(s);
+                            case String s -> System.out.println("fallback");
+                            case null -> System.out.println("null");
+                            case Object o -> System.out.println(1);
+                        }
+                    }
+                    System.out.println(calls);
+                    String text = null;
+                    try { switch (text) { default: break; } }
+                    catch (NullPointerException e) { System.out.println("caught"); }
+                }
+            }
+        """)
         check("yes\nno\n", CF, "--lang=java", "-e", """
             class Main { static void main() {
                 Object a = "yes", b = "no";
@@ -422,6 +443,10 @@ class Child extends Parent {
         run(CF, "--lang=java", "--verilog", "--tb", "-o", tmp / "sum.v", "-e", numeric)
         foreign = (EXAMPLES / "Foreign.java").read_text()
         errors = [
+            (program('Object v=""; switch(v) {case String s -> {} }'), "non-exhaustive"),
+            (program('Object v=""; switch(v) {case Object a -> {} case String b -> {} }'), "dominated"),
+            (program('Object v=""; switch(v) {case String s -> {} default -> System.out.println(s);}'),
+             "unknown Java member"),
             (program('Object v="x"; if (v instanceof String s) {} System.out.println(s);'), "unknown Java member"),
             (program('Object v="x"; if (v instanceof String s || s == null) {}'), "unknown Java member"),
             (program("boolean bad = 1 instanceof Main;"), "requires reference types"),

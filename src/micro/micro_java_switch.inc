@@ -1,6 +1,6 @@
 /* Keep the tests separate from the bodies. A jump to the matching label
  * preserves colon fall-through even when default appears in the middle. */
-typedef struct { int arm; const char *test; } JCase;
+typedef struct { int arm; const char *test; int type; } JCase;
 static JCase cases[J_TOKENS / 2];
 
 static bool switch_integer(int type) {
@@ -17,36 +17,64 @@ static int switch_type(int a, int b, int pos) {
     return a == J_LONG || b == J_LONG ? J_LONG : J_INT;
 }
 
+static bool covers(int type, int other) {
+    return type == other || type == j.object || derives(other, type);
+}
+
 static JValue parse_switch(bool as_value) {
+    bool total = false, patterned = false;
+    int null_arm = 0;
     int result = J_UNKNOWN;
     int id = j.pos, saved = j.nlocal, first = j.ncase, fallback = 0, style = 0;
     expect(K_SWITCH); expect('(');
     JValue key = expression(1);
-    if (!switch_integer(key.type) && key.type != J_STRING) JERR(id, "invalid Java switch type");
+    if (!switch_integer(key.type) && !reference_type(key.type)) JERR(id, "invalid Java switch type");
     expect(')'); expect('{');
     size_t mark = j.out->len;
     OUT("%s js%d = %s;\n", ctype(key.type), id, key.code);
-    if (key.type == J_STRING)
-        OUT("if (!js%d) { je = %d; jmessage = \"null switch selector\"; %s }\n", id, J_NULL, propagate());
+    key.code = format("js%d", id);
     OUT("goto jtest%d;\n", id);
     while (!take('}')) {
-        int arm = j.pos;
+        int arm = j.pos, scope = j.nlocal;
+        bool pattern = false;
         if (take(K_DEFAULT)) {
             if (fallback) JERR(arm, "duplicate Java default");
             fallback = arm;
         } else {
             expect(K_CASE);
-            do {
+            if (take(K_NULL)) {
+                if (!reference_type(key.type) || null_arm) JERR(arm, "invalid or duplicate null case");
+                null_arm = arm;
+                if (take(',')) {
+                    expect(K_DEFAULT);
+                    if (fallback) JERR(arm, "duplicate Java default");
+                    fallback = arm;
+                }
+            } else if (at(j.pos, K_FINAL) || (type_at(j.pos) != J_UNKNOWN && !at(j.pos + 1, '.'))) {
+                pattern = patterned = true;
+                JValue test = type_pattern(key, arm, true);
+                int type = patterns[test.pattern].type;
+                for (int i = first; i < j.ncase; i++)
+                    if (cases[i].type && covers(cases[i].type, type)) JERR(arm, "dominated Java pattern");
+                bind_patterns(test.pattern);
+                bool guarded = take_name("when");
+                if (guarded) {
+                    JValue guard = condition();
+                    test.code = format("(%s && %s)", test.code, guard.code);
+                    bind_patterns(guard.pattern);
+                } else total |= covers(type, key.type);
+                cases[j.ncase++] = (JCase){arm, test.code, guarded ? 0 : type};
+            } else do {
                 j.case_label = true;
                 JValue v = expression(1);
                 j.case_label = false;
-                if (key.type == J_STRING ? v.type != J_STRING : !switch_integer(v.type))
+                if (key.type == J_STRING ? v.type != J_STRING : !switch_integer(key.type) || !switch_integer(v.type))
                     JERR(arm, "incompatible Java case label");
                 const char *test = key.type == J_STRING ? format("!strcmp(js%d, %s)", id, v.code)
                                                         : format("js%d == (%s)", id, v.code);
                 for (int i = first; i < j.ncase; i++)
                     if (!strcmp(test, cases[i].test)) JERR(arm, "duplicate Java case");
-                cases[j.ncase++] = (JCase){arm, test};
+                cases[j.ncase++] = (JCase){arm, test, 0};
             } while (take(','));
         }
         if (as_value && !at(j.pos, ARROW)) JERR(arm, "switch expression requires arrow rules");
@@ -66,18 +94,24 @@ static JValue parse_switch(bool as_value) {
                 expect(';');
             }
             OUT("goto jbreak%d;\n", id);
-            j.nlocal = saved;
+            j.nlocal = scope;
         } else {
             while (!at(j.pos, K_CASE) && !at(j.pos, K_DEFAULT) && !at(j.pos, '}')) statement();
+            if (pattern) j.nlocal = scope;
         }
     }
     OUT("goto jbreak%d; jtest%d: ;\n", id, id);
+    if (null_arm) OUT("if (!js%d) goto jcase%d;\n", id, null_arm);
+    else if (reference_type(key.type))
+        OUT("if (!js%d) { je = %d; jmessage = \"null switch selector\"; %s }\n", id, J_NULL, propagate());
+    if (total && fallback) JERR(id, "unconditional Java pattern conflicts with default");
+    if (patterned && !total && !fallback) JERR(id, "non-exhaustive Java pattern switch");
     for (int i = first; i < j.ncase; i++) OUT("if (%s) goto jcase%d;\n", cases[i].test, cases[i].arm);
     if (fallback) OUT("goto jcase%d;\n", fallback);
     j.ncase = first;
     j.nlocal = saved;
     if (!as_value) return value(J_VOID, NULL);
-    if (!fallback || result == J_UNKNOWN) JERR(id, "switch expression needs a default and a value");
+    if ((!fallback && !total) || result == J_UNKNOWN) JERR(id, "switch expression needs a default and a value");
     /* Keep evaluation inside the enclosing expression (including short-circuit
      * operands). The result type becomes known only after the last rule. */
     const char *code = format("({ %s jr%d; %s jbreak%d: ; jr%d; })",
