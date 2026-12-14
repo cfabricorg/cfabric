@@ -464,6 +464,8 @@ class Child extends Parent {
 
         verify(EXAMPLES / "Exceptions.java", "404\ncleanup\ntrue\nnot found\n")
 
+        verify(EXAMPLES / "MultiCatch.java", "negative\nfalse\nempty\ntrue\nbounds\nfalse\n")
+
         def program(body):
             return "class Main { public static void main(String[] args) {" + body + "} }"
 
@@ -476,6 +478,9 @@ class Child extends Parent {
         run(CF, "--lang=java", "--verilog", "--tb", "-o", tmp / "sum.v", "-e", numeric)
         foreign = (EXAMPLES / "Foreign.java").read_text()
         errors = [
+            (program("try {} catch (Exception | RuntimeException e) {}"), "related Java multi-catch"),
+            (program("try {} catch (IllegalStateException | IllegalArgumentException e) {e = null;}"), "final"),
+            (program("try {} catch (RuntimeException e) {} catch (NullPointerException e) {}"), "already caught"),
             (program("throw new Main();"), "expected a Java throwable"),
             (program("try {} catch (Main e) {}"), "expected a Java throwable"),
             ("enum E { A, A }", "duplicate enum"),

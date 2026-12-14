@@ -923,14 +923,32 @@ static void try_statement(void) {
     if (catches) {
         j.handler = fin ? fin : outer;
         OUT("goto done%d; catch%d: ;\n", id, id);
+        int caught[J_CLASSES + 1] = {0};
         while (take(K_CATCH)) {
             expect('(');
             bool fixed = take(K_FINAL);
-            int kind = catch_type(), var = name();
+            int start = j.pos, common = 0;
+            OUT("if (");
+            do {
+                int type = catch_type();
+                for (int c = 1; c <= j.nclass; c++) {
+                    if (!caught[c]) continue;
+                    if (caught[c] == start && (derives(type, c) || derives(c, type)))
+                        JERR(start, "related Java multi-catch alternatives");
+                    if (derives(type, c)) JERR(start, "Java exception already caught");
+                }
+                caught[type] = start;
+                OUT("%sjis%d(je)", common ? " || " : "", type);
+                if (!common) common = type;
+                else {
+                    fixed = true;
+                    while (!derives(type, common)) common = classes[common].parent;
+                }
+            } while (take('|'));
+            int var = name(), saved = j.nlocal;
             expect(')');
-            int saved = j.nlocal;
-            bind((JVar){.name = var, .type = kind, .fixed = fixed});
-            OUT("if (jis%d(je)) { JObject *v%d = je; je = 0;\n", kind, var);
+            bind((JVar){.name = var, .type = common, .fixed = fixed});
+            OUT(") { JObject *v%d = je; je = 0;\n", var);
             block();
             OUT("} else ");
             j.nlocal = saved;

@@ -208,7 +208,10 @@ The built-in hierarchy includes `Throwable`, `Exception`, `RuntimeException`,
 `NullPointerException`, `IndexOutOfBoundsException`,
 `ArrayIndexOutOfBoundsException`, `NegativeArraySizeException`,
 `UnsupportedOperationException`, `Error` and `AssertionError`.
-Checked-exception analysis, multi-catch and stack traces are unsupported.
+[MultiCatch.java](../examples/micro/java/MultiCatch.java) handles several
+unrelated exception types in one `catch (A | B e)` block. The variable is
+implicitly final and exposes members of their common superclass.
+Checked-exception analysis and stack traces are unsupported.
 
 ## Calling C
 
