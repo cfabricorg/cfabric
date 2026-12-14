@@ -39,6 +39,15 @@ def ref_crc32(crc, byte):
     return c ^ M32
 
 
+def ref_mix32(a, b):
+    """cfrt_mix32: the first CORE capability (catalog C source, not nodes)."""
+    h = (a ^ ((b + 0x9E3779B9 + (a << 6) + (a >> 2)) & M32)) & M32
+    h ^= h >> 16
+    h = (h * 0x85EBCA6B) & M32
+    h ^= h >> 13
+    return h & M32
+
+
 def ref_sat_add_i16(a, b):
     s = a + b
     if s > 32767:
@@ -340,6 +349,43 @@ int main(void) {
     return "rejected", "native"
 
 
+def case_core_native(tmp):
+    """A CORE capability is C the compiler compiles itself and binds by address.
+
+    Unlike every other case here, no netlist body exists: the call is an ordinary
+    call to a symbol that cf_rt_core_prepare() compiled into the slab first. The
+    trace line is the witness that the binding happened rather than a library.
+    """
+    pairs = [(1, 2), (0xDEADBEEF, 7), (0, 0), (M32, M32)]
+    body = "".join(f'    printf("%u\\n", cfrt_mix32({a}u, {b}u));\n' for a, b in pairs)
+    src = "#include <stdio.h>\nint main(void) {\n" + body + "    return 0;\n}\n"
+    c_path = os.path.join(tmp, "core_native.c")
+    with open(c_path, "w") as f:
+        f.write(src)
+    env = dict(os.environ, CF_RT_CORE_TRACE="1")
+    r = subprocess.run([CFABRIC, c_path], capture_output=True, text=True, env=env)
+    assert r.returncode == 0, f"core native failed: {r.stderr}"
+    want = "\n".join(str(ref_mix32(a, b)) for a, b in pairs)
+    assert r.stdout.strip() == want, f"core native: got {r.stdout!r}, want {want!r}"
+    assert "[rt-core] cfrt_mix32" in r.stderr, f"no CORE binding trace: {r.stderr}"
+    return r.stdout.splitlines()[0], "compiled C"
+
+
+def case_core_targets(tmp):
+    """CORE has no netlist body, so every target without a link step must say so."""
+    src = '#include <stdio.h>\nint main(void) { printf("%u\\n", cfrt_mix32(1u, 2u)); return 0; }\n'
+    c_path = os.path.join(tmp, "core_targets.c")
+    with open(c_path, "w") as f:
+        f.write(src)
+    out_v = os.path.join(tmp, "core_targets.v")
+    out_o = os.path.join(tmp, "core_targets.o")
+    for args in (["--verilog", "-o", out_v], ["-c", "-o", out_o]):
+        r = subprocess.run([CFABRIC, *args, c_path], capture_output=True, text=True)
+        assert r.returncode != 0, f"{args[0]} accepted a CORE capability"
+        assert "is CORE" in r.stderr and "cfrt_mix32" in r.stderr, r.stderr
+    return "rejected twice", "native"
+
+
 def case_deterministic(tmp):
     src = """
 int main(void) {
@@ -363,8 +409,9 @@ int main(void) {
 def case_list(tmp):
     r = subprocess.run([CFABRIC, "--rt-list"], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
-    for name in ("cfrt_crc32", "cfrt_sat_add_i16"):
+    for name in ("cfrt_crc32", "cfrt_sat_add_i16", "cfrt_mix32"):
         assert name in r.stdout, f"{name} missing from --rt-list: {r.stdout}"
+    assert "[native only: compiled C]" in r.stdout, f"CORE not marked in --rt-list: {r.stdout}"
     return "listed", "native"
 
 
@@ -389,6 +436,8 @@ CASES = [
     ("pool_native", case_pool_native),
     ("pool_rtl", case_pool_rtl),
     ("u32_array_rtl", case_u32_array_rtl),
+    ("core_native", case_core_native),
+    ("core_targets", case_core_targets),
     ("unknown_capability", case_unknown),
     ("deterministic", case_deterministic),
     ("rt_list", case_list),

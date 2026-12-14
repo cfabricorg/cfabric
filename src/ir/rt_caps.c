@@ -23,6 +23,9 @@ typedef struct {
     const char *summary;
     bool        verilog_ok;   /* false = the capability has no RTL form */
     CfRtKind    kind;
+    /* CF_RT_KIND_CORE only: the C source the compiler compiles into the image.
+     * CORE capabilities have no netlist body, so this is their whole definition. */
+    const char *source;
 } CfRtCapEntry;
 
 static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
@@ -171,11 +174,40 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .verilog_ok = true,
         .kind       = CF_RT_KIND_PORT,
     },
+    /* The first CORE capability: no netlist body at all. The compiler compiles
+     * this text with its own frontend and binds the result into the image, so
+     * the capability reaches a program without a header and without a library.
+     * It exists to prove that path; CORE is where runtimes that are too
+     * pointer-shaped for nodes (the TypeScript runtime, a Lisp reader) will go.
+     * CORE is native-only -- see docs/rt-roadmap.md -- and the frontend refuses
+     * it on every target that has no link step. */
+    [CF_RT_CAP_MIX32] = {
+        .name       = "cfrt_mix32",
+        .ret_base   = TY_U32,
+        .param_base = { TY_U32, TY_U32 },
+        .nparams    = 2,
+        .summary    = "32-bit hash combine (CORE: compiled C, native only)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .source =
+            "unsigned cfrt_mix32(unsigned a, unsigned b) {\n"
+            "    unsigned h = a ^ (b + 0x9e3779b9u + (a << 6) + (a >> 2));\n"
+            "    h ^= h >> 16;\n"
+            "    h *= 0x85ebca6bu;\n"
+            "    h ^= h >> 13;\n"
+            "    return h;\n"
+            "}\n",
+    },
 };
 
 CfRtKind cf_rt_cap_kind(CfRtCap cap) {
     if (cap <= CF_RT_CAP_NONE || cap >= CF_RT_CAP_COUNT) return CF_RT_KIND_INLINE;
     return s_caps[cap].kind;
+}
+
+const char *cf_rt_cap_source(CfRtCap cap) {
+    if (cap <= CF_RT_CAP_NONE || cap >= CF_RT_CAP_COUNT) return NULL;
+    return s_caps[cap].kind == CF_RT_KIND_CORE ? s_caps[cap].source : NULL;
 }
 
 const char *cf_rt_cap_name(CfRtCap cap) {
@@ -705,7 +737,8 @@ void cf_rt_cap_list(FILE *out) {
                         e->param_ptr[p] ? " *" : "");
         }
         fprintf(out, ")");
-        if (!e->verilog_ok) fprintf(out, "  [native only]");
+        if (e->kind == CF_RT_KIND_CORE)      fprintf(out, "  [native only: compiled C]");
+        else if (!e->verilog_ok)             fprintf(out, "  [native only]");
         if (e->summary) fprintf(out, "  -- %s", e->summary);
         fputc('\n', out);
     }

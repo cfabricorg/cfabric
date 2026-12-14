@@ -103,10 +103,11 @@ Micro-languages preserve explicit `i8`–`u64` widths, hardware attributes (`#[h
 
 ## 4. Synthesized Runtime Capabilities
 
-A program calls a `cfrt_*` name and the compiler emits the implementation. No
-header, no runtime library, no link step — and the same body reaches native
-targets and the generated RTL, because a capability is a netlist core rather
-than a C function.
+A program calls a `cfrt_*` name and the compiler provides the implementation.
+Most capabilities are netlist nodes, so there is no header, no runtime library
+and no link step — and the same body reaches native targets and the generated
+RTL. A capability that cannot be a circuit is `CORE`: C source the compiler
+compiles itself, which binds on the host JIT only.
 
 | Capability | What it is | Native | RTL |
 | :--- | :--- | :---: | :---: |
@@ -115,8 +116,14 @@ than a C function.
 | `cfrt_ring_*` | Caller-owned ring buffer: init/push/pop/count | ✅ | ✅ |
 | `cfrt_pool_*` | Caller-owned bump allocator: init/alloc/used/reset | ✅ | ✅ |
 | `cfrt_fifo_*` | Channel between two FSMDs: init/push/pop/count | ✅ SPSC | ✅ module |
+| `cfrt_mix32` | 32-bit hash combine | ✅ | — |
 
 - `cfrt_` is a reserved namespace; an unknown name is a compile error that names `--rt-list`.
+- `cfrt_mix32` is the one capability realized as `CORE` rather than nodes: the
+  catalog holds C source, the compiler compiles it with its own frontend, and
+  binds it into the image. That path is native-only, so it is refused (by name)
+  on `--verilog`, `-c` and `--exe`; a capability a hardware kernel can call must
+  stay a node.
 - The caller owns the storage for the ring, arena and channel, so the frontend
   can state a bound the hardware can size.
 - A channel is the one capability that is not a circuit: it becomes handshake

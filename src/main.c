@@ -13,6 +13,7 @@
  * ============================================================================ */
 #include "cfabric_ir.h"
 #include "rt_caps.h"
+#include "rt_core.h"
 #include "frontend/frontend.h"
 #include "arch/object.h"
 #include "arch/i8086_enc.h"
@@ -2498,6 +2499,12 @@ int main(int argc, char **argv) {
 #endif
         vala_compile_files(vala_inputs, vala_input_count);
     } else
+#endif
+#if CF_FRONTEND_C
+    /* CORE capabilities are C source in the catalog: compile and bind them
+     * before this program, because its call sites resolve by address. */
+    if (lang == CF_LANG_C)
+        cf_rt_core_prepare(source, (g_cf.cli_flags & CLI_INLINE_CODE) ? "<inline>" : input_arg);
 #endif
     cf_frontend_compile(lang, source, (g_cf.cli_flags & CLI_INLINE_CODE) ? NULL : input_arg);
     cf_set_par_threads(g_cf.par_threads);

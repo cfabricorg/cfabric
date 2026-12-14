@@ -13,6 +13,7 @@
 #include "c_synth_internal.h"
 #include "c_virtual_decls.h"
 #include "rt_caps.h"
+#include "rt_core.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -2297,6 +2298,25 @@ static void define_runtime_capability(CfRtCap cap, CfStr name) {
     if (!cf_rt_cap_signature(cap, &ret_type, params, &nparams))
         cf_die(0, "runtime capability '%s' has no signature", cf_rt_cap_name(cap));
 
+    /* CORE has no body here. Its C source is compiled as its own translation
+     * unit by cf_rt_core_prepare() and bound by address before this program is
+     * compiled, so the frontend only needs the signature: the call is an
+     * ordinary call to a symbol that already exists. */
+    if (cf_rt_cap_kind(cap) == CF_RT_KIND_CORE) {
+        FnSig sig = {
+            .ret_type     = ret_type,
+            .param_offset = cf_reserve_param_types(nparams),
+            .num_params   = nparams,
+            .is_variadic  = 0,
+        };
+        if (nparams)
+            memcpy(g_cf.param_types + sig.param_offset, params, nparams * sizeof(CType));
+        DeclAttributes attrs;
+        memset(&attrs, 0, sizeof attrs);
+        register_function_prototype(name, sig, attrs, 0);
+        return;
+    }
+
     int cid = (int)g_cf.core_count++;
     IPCore *c = &g_cf.cores[cid];
     cf_reset_core(c);
@@ -2321,7 +2341,6 @@ static void define_runtime_capability(CfRtCap cap, CfStr name) {
     /* A port capability must survive as a call: the Verilog emitter turns the
      * call into handshake port drives, which inlining would erase. */
     c->no_inline  = cf_rt_cap_kind(cap) == CF_RT_KIND_PORT;
-
     {
         uint8_t bits = 64;
         bool uns = false;
@@ -2359,6 +2378,13 @@ static void define_runtime_capabilities(void) {
         if (cap == CF_RT_CAP_NONE)
             cf_die((int)t->line, "unknown runtime capability '%.*s' (see --rt-list)",
                    CF_STR_FMT(name));
+        /* A CORE capability is compiled C, so it needs machine code and a link
+         * step. Say so at the call site instead of letting the symbol go
+         * unresolved in the backend. */
+        if (cf_rt_cap_kind(cap) == CF_RT_KIND_CORE && !cf_rt_core_available())
+            cf_die((int)t->line,
+                   "runtime capability '%.*s' is CORE: it is compiled to native code, so it "
+                   "is available on the host JIT only", CF_STR_FMT(name));
         if ((unsigned)cap >= 32u) continue;
         if (seen & (1u << (unsigned)cap)) continue;
         seen |= 1u << (unsigned)cap;

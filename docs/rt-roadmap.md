@@ -110,11 +110,28 @@ link set*, plus registering the entry points. That is the missing middle.
 
 | Slice | Work | Acceptance |
 | :--- | :--- | :--- |
-| **E1** | `CORE` capability carrying C source; emitted into one synthesized TU, compiled in-process, linked into the same image. Proven on a trivial shim. | The shim resolves **in a `--exe` build with no archive and no `-l`** (the JIT path never staged the archive, so it cannot demonstrate this), and `test_ts.py` is unchanged. |
+| **E1** ✅ | `CORE` capability carrying C source, compiled into the slab by the compiler's own frontend and bound by address. Proven on `cfrt_mix32`. | Bound in the host JIT, with a trace line and values checked against a Python reference (`make test-rt`). **Not** `--exe`: see E1b. |
+| **E1b** | Bind a CORE unit where the host toolchain links (`--exe`, `-c`) and in the multi-TU `--link` path, which resolves through its own symbol table. Today all three refuse the call by name. | The `--exe` build links with no archive and no `-l`, and an `--exe` TS case runs unconditionally rather than under `platform.machine()`. |
 | **E2** | `--rt=embedded\|synth` (embedded default); port `__cf_ts_*` string retain/release. | TS suite green on both paths; bytes reported per the metric below. |
 | **E3** | Boxed `CfTsAny` constructors and the number/bool paths. | As above. |
 | **E4** | Collections (`CfTsCollection`, reference-counted). | As above. |
 | **E5** | JSON (`ts_json.c`). | As above, then remove the archive from the default build. |
+
+### State of E1
+
+The mechanism landed in the host JIT and is measured, not asserted:
+`cfrt_mix32` — 5 lines of C in the catalog — compiles to **96 bytes** of
+machine code, registers itself with `cf_add_symbol()`, and the resolver consults
+that table before libc. There is no archive, no `-l`, and no resolver entry
+anywhere in the compiler; `CF_RT_CORE_TRACE=1` prints the binding, and
+`make test-rt` compares the values with an independent Python reference (16/16,
+including a case that asserts `--verilog` and `-c` refuse the call by name).
+
+`--exe` was in E1's original acceptance and moved to E1b on contact with the
+tree: object output hands the symbol to the host toolchain, so binding there is a
+different piece of work than binding in the slab. The gate's check 2 is only
+observable in `--exe`, which is why E1b now precedes E2's A/B rather than
+following it.
 
 ### Preconditions, decided here so E1 does not stall
 
@@ -125,10 +142,10 @@ link set*, plus registering the entry points. That is the missing middle.
   the staged archive, against the synthesized TU's object size; and, per target,
   the `--exe` image delta and the JIT's emitted text length. Whichever numbers
   are reported, the test that produced them is named.
-- **Path coverage.** The only path where the archive is staged is the AOT one
+- **Path coverage.** The only path where an archive is staged is the AOT one
   (`--exe`); the JIT never touches it. The TS suite does exercise it — but every
   such block is guarded by `platform.machine()`, so on any host that is not
-  ARM64 the one path that can witness check 2 goes untested. E1 makes at least
+  ARM64 the one path that can witness check 2 goes untested. E1b makes at least
   one `--exe` case unconditional, or the gate states the host it was verified
   on.
 - **The flag.** `--rt-list` already exists and prints the catalog; `--rt=` does

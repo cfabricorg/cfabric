@@ -42,7 +42,7 @@ endif
 CORE_SRCS := src/runtime.c src/util.c src/link_api.c src/pkgconfig/pkgconfig.c $(FRONTEND_SRCS) \
              src/link/link_core.c src/link/link_elf.c src/link/link_image.c src/link/link_targets.c \
              src/ir/builder.c src/ir/codegen.c src/ir/function_gc.c src/ir/types.c \
-             src/ir/rt_caps.c \
+             src/ir/rt_caps.c src/rt_core.c \
              $(if $(filter 1,$(CHECKED_C)),src/ir/checked.c) \
              src/ir/opt.c \
              src/ir/timing.c \

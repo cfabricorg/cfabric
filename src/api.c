@@ -5,6 +5,7 @@
 #include "cfabric.h"
 #include "cfabric_ir.h"
 #include "frontend/frontend.h"
+#include "rt_core.h"
 
 #include <string.h>
 
@@ -38,6 +39,10 @@ static int compile_jit(const char *source, CfLanguage language, uint32_t flags) 
         return -1;
     }
     g_cf.jit_buf = g_cf.jit_slab_cur;
+
+    /* CORE capabilities bind by address, so they must be compiled into the slab
+     * before the unit that calls them. */
+    if (language == CF_LANG_C) cf_rt_core_prepare(source, "<cf_compile>");
 
     cf_frontend_compile(language, source, NULL);
 
@@ -104,21 +109,6 @@ void *cf_get_fn(const char *name) {
             return (void *)(g_cf.jit_buf + core->jit_offset);
     }
     return NULL;
-}
-
-int cf_add_symbol(const char *name, void *addr) {
-    if (!name || !addr || strlen(name) >= CF_IDENT_SIZE) return -1;
-    for (uint32_t i = 0; i < g_cf.user_sym_count; i++) {
-        if (strcmp(g_cf.user_syms[i].name, name) == 0) {
-            g_cf.user_syms[i].addr = addr;
-            return 0;
-        }
-    }
-    if (g_cf.user_sym_count >= MAX_USER_SYMS) return -1;
-    strcpy(g_cf.user_syms[g_cf.user_sym_count].name, name);
-    g_cf.user_syms[g_cf.user_sym_count].addr = addr;
-    g_cf.user_sym_count++;
-    return 0;
 }
 
 /* Text buffers are static by default. Opt into heap growth before the first

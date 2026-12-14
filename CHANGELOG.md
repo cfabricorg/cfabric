@@ -20,6 +20,30 @@ All notable changes to CFabric are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`RT_CORE`: capabilities the netlist cannot carry** (`src/rt_core.c`,
+  `src/ir/rt_caps.c`, `src/frontend/c/c_synth.c`): a third realization besides
+  `INLINE` nodes and `PORT` handshakes. The catalog now holds C source, and
+  `cf_rt_core_prepare()` compiles it with the compiler's own C frontend into a
+  fresh slice of the JIT slab before the program is compiled, then binds each
+  entry point with `cf_add_symbol()` — which the resolver already consults
+  first. The first capability on the path is `cfrt_mix32` (a 32-bit hash
+  combine): 5 lines of C, **96 bytes** of machine code, no archive, no `-l`, no
+  resolver table entry. `CF_RT_CORE_TRACE=1` prints the binding.
+- **`CORE` is refused wherever it cannot work** (`src/frontend/c/c_synth.c`):
+  it needs machine code and a link step, so `--verilog`, `-c`, `--exe` and
+  `--link` report the capability by name at the call site instead of leaving an
+  unresolved symbol for a backend to trip over. The rule this protects is
+  documented in `docs/rt-runtime.md`: a capability a hardware kernel can call
+  must be `INLINE` or `PORT`.
+- `cf_add_symbol()` moved from `src/api.c` to `src/runtime.c`, next to the
+  resolver that reads its table, so the compiler binary can bind a CORE
+  capability without linking the embeddable API object.
+- `tests/rt/test_rt_caps.py` grew two cases: the CORE values against an
+  independent Python reference with the binding trace asserted, and the refusal
+  on a non-JIT target. 16/16 pass.
+
 ## [1.3.0] - 2026-12-14
 
 ### Added

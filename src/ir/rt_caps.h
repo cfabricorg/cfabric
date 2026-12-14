@@ -55,6 +55,7 @@ typedef enum {
     CF_RT_CAP_FIFO_PUSH,  /* enqueue one word */
     CF_RT_CAP_FIFO_POP,   /* dequeue one word */
     CF_RT_CAP_FIFO_COUNT, /* occupancy */
+    CF_RT_CAP_MIX32,      /* 32-bit hash combine, the first CORE capability */
     CF_RT_CAP_COUNT
 } CfRtCap;
 
@@ -75,6 +76,10 @@ void cf_rt_cap_emit(IPCore *core, CfRtCap cap);
 
 /* One line per capability, in catalog order: "name(type, ...) -> type". */
 void cf_rt_cap_list(FILE *out);
+
+/* The C source of a CF_RT_KIND_CORE capability, or NULL for any other kind.
+ * The catalog owns the text; the caller compiles it, never edits it. */
+const char *cf_rt_cap_source(CfRtCap cap);
 
 /* How the capability is realized, and whether that needs a channel module. */
 CfRtKind cf_rt_cap_kind(CfRtCap cap);

@@ -168,6 +168,11 @@ instead means:
 - there is no ABI boundary and no symbol to resolve, so the same code works on
   bare metal and in the JIT.
 
+`CORE` is the deliberate exception, and the three objections above are its
+price: it *is* a second translation unit, a second pipeline run and a symbol
+resolved through the host. That is acceptable only because it is native-only —
+a capability that a hardware kernel could call may never take that path.
+
 ## The catalog
 
 | Capability | Signature | Notes |
@@ -186,6 +191,7 @@ instead means:
 | `cfrt_fifo_push` | `u32(u32 *chan, u32 value)` | Enqueues one word; `1` stored, `0` when full. |
 | `cfrt_fifo_pop` | `u32(u32 *chan)` | Dequeues one word; check `cfrt_fifo_count` first. |
 | `cfrt_fifo_count` | `u32(u32 *chan)` | Words currently buffered. |
+| `cfrt_mix32` | `u32(u32 a, u32 b)` | 32-bit hash combine. **CORE**: implemented as C in the catalog, compiled and bound by the compiler. |
 
 `--rt-list` prints them.
 
@@ -226,6 +232,11 @@ Three edits, all in one place plus its callers' expectations:
    `rt_const(v)`, `rt_bin(op, a, b, bits, unsigned)` and finish with `OP_RET` on
    the result wire.
 
+A `CORE` capability replaces step 3: the entry sets `kind = CF_RT_KIND_CORE` and
+carries the C source in `.source`, and nothing is emitted. The frontend registers
+the signature as an ordinary prototype and the unit's code is bound to it by
+address.
+
 The registration in `src/frontend/c/c_synth.c` is generic: it reads the
 signature, allocates one Flip-Flop per parameter (parameters occupy slots
 `0..n-1`, the same convention every frontend uses), sets the HLS widths, and
@@ -246,6 +257,52 @@ A capability declares whether it has an RTL form. A capability without one is
 reported rather than silently miscompiled when a Verilog kernel requests it, and
 the same rule keeps a tracing collector off the retro targets. Nothing in the
 catalog so far is native-only.
+
+## CORE: capabilities the netlist cannot carry
+
+Everything above is `INLINE` or `PORT`: netlist nodes, one body, every backend.
+Some runtimes cannot be nodes at all — the TypeScript runtime is 821 lines of C
+that allocates, reference-counts and builds hash tables. `CORE` is the third
+realization: **the catalog holds C source, the compiler compiles it with its own
+frontend, and the result is bound into the image.**
+
+```c
+printf("%u\n", cfrt_mix32(1u, 2u));   /* still no header and no library */
+```
+
+```sh
+CF_RT_CORE_TRACE=1 ./cfabric program.c
+[rt-core] cfrt_mix32 @ slab+0
+[rt-core] unit program.c: 96 bytes
+```
+
+`cf_rt_core_prepare()` runs before the program is compiled: it finds the CORE
+capabilities the source names, compiles their concatenated source as one
+translation unit into a fresh slice of the JIT slab, and registers each entry
+point with `cf_add_symbol()`. That table is consulted first by the resolver, so
+the program's call sites bind to it by address and need no relocation machinery.
+The scan reads the source, not the preprocessed text: a call produced by a macro
+in an included header is reported as an unresolved symbol rather than guessed at.
+
+It is **native-only by construction**, and that is the rule to keep:
+
+> A capability that a hardware kernel can call must be `INLINE` or `PORT`.
+> `CORE` is for what has no circuit.
+
+There is no link step on `--verilog`, so a CORE capability is a diagnostic at
+the call site rather than a silently unresolved symbol. The same applies to `-c`
+and `--exe`, where the symbol would be handed to the host toolchain, and to
+`--link`, which resolves through its own table:
+
+```
+cfabric: line 3: runtime capability 'cfrt_mix32' is CORE: it is compiled to
+native code, so it is available on the host JIT only
+```
+
+`cfrt_mix32` is the first capability on this path. It is deliberately small: the
+mechanism is what is being proven, and the bytes are the measurement — 96 bytes
+of machine code for the unit, with no archive staged and no `-l` on any link
+line. The TypeScript runtime is next; see [`rt-roadmap.md`](rt-roadmap.md).
 
 ## Values that cross state boundaries
 
