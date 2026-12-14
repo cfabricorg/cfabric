@@ -376,6 +376,22 @@ tagged words in the VM. What that leaves is exactly capture: a lambda that close
 over a frame needs an environment, which needs a heap and a value that can be
 either a number or a closure — the redesign the roadmap has been deferring.
 
+The join happened next: cfabric now reads `.lisp` directly. The reader and
+compiler run inside the compiler, at compile time, and emit the words as a
+generated C program whose only runtime dependency is `cfrt_lisp_vm`; the
+capability scan appends the LOWERED body, so `cfabric -o fact fact.lisp` and
+`cfabric --verilog --tb fact.lisp` are the same program. `(fact 5)` is 120 on the
+host and `RESULT=120` in Verilator, and the frontend added no hardware. A form
+outside the bytecode subset is now a diagnostic that names the form and its
+line, not a zero.
+
+The price is measured too. `make rt-area` synthesizes one complete kernel per
+capability and prints the table in [`rt-runtime.md`](rt-runtime.md): 4,534 LUTs
+for the VM with a two-word program, 4,565 for `(fib 8)`, against 103 for an
+empty harness and 90 for the scheduler. That is ~86% of an iCE40 UP5K. It is the
+number to read before deciding that the next language feature belongs in the
+interpreter rather than in the compiler.
+
 Division is the first feature that cost real hardware — about 800 LUTs for the
 divider, paid by every program because the opcodes live in the interpreter — and
 the first that found a defect in the emitter underneath it: the width of a

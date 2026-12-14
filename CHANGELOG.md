@@ -22,6 +22,25 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **The `.lisp` frontend** (`src/frontend/lisp/`, `CF_LANG_LISP`): cfabric now
+  accepts Lisp source directly. The reader and bytecode compiler are the same
+  ordinary C the catalog carries, included in the compiler under renamed entry
+  points and run **at compile time**; the emitted program is C whose only
+  runtime dependency is `cfrt_lisp_vm`, a `LOWERED` capability. So
+  `cfabric examples/lisp/fact.lisp` prints 120 and
+  `cfabric --verilog --tb examples/lisp/fact.lisp` reports `PRINTF=120` and
+  `RESULT=120` in Verilator, from one source, with no new hardware. A form
+  outside the bytecode subset fails the compile with its line and text instead
+  of returning zero, and `;` comments are now part of the reader. New
+  `make test-lisp` (native at both optimization modes, inline `--lang=lisp`,
+  Verilog, and the refusal), in `test-portable`.
+- **A measured price for every capability** (`tools/rt_area.py`, `make
+  rt-area`): one small complete kernel per capability, synthesized with Yosys
+  `synth_ice40`, with an empty harness as the baseline. The table in
+  `docs/rt-runtime.md` shows `cfrt_crc32` at +49 LUTs, the scheduler at +90, the
+  Lisp VM at +4,431 for a two-word program and +4,462 for `(fib 8)` — ~86% of
+  an iCE40 UP5K — and the PORT channel cheaper than the inlined ring because
+  the queue moves into BRAM.
 - **Functions as values** (`src/runtime/lisp/lisp_core.c`, `lisp_isa.h`): a
   function's name in value position now emits its *index*, and a call whose
   operator is a parameter or a variable becomes a dispatch — the compiler tests

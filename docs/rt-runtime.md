@@ -345,6 +345,41 @@ exactly "a closure over a frame", rather than "functions as values". A dispatch
 needs one spare frame slot to hold the callee; a program that has none falls back
 to the `CORE` evaluator like any other out-of-subset form.
 
+### The `.lisp` frontend
+
+The machine was there; what was missing was the join. cfabric now reads Lisp
+directly:
+
+```sh
+cfabric examples/lisp/fact.lisp                  # 120, through the JIT
+cfabric --verilog --tb examples/lisp/fact.lisp   # PRINTF=120, RESULT=120 in Verilator
+```
+
+The reader and the bytecode compiler run **inside cfabric, at compile time**:
+`src/frontend/lisp/lisp_frontend.c` includes `src/runtime/lisp/lisp_core.c` under
+renamed entry points, compiles the forms into words, and emits a C program whose
+only runtime dependency is `cfrt_lisp_vm`. The capability scan sees that call and
+appends the LOWERED body, so `--verilog` synthesizes exactly the evaluator the
+native run used. No new capability, no new opcode, and no change to the VM: the
+frontend is host code.
+
+The words are emitted as assignments, not as a static initializer. A C array
+with an initializer does not become an initialized memory in the netlist, so the
+VM reads zeroes -- a plausible-looking wrong answer, which is the one kind to
+refuse. The generated program prints its value and returns it, so the host's
+stdout and the testbench's `RESULT=` say the same number.
+
+A form outside the bytecode subset is a compile error that names the form,
+rather than a zero at run time:
+
+```
+cfabric: examples/lisp/capture.lisp:1: lisp: form '(define make-adder (lambda (x) (lambda (y) (+ x y))))' is outside the bytecode subset
+```
+
+Comments (`;` to the end of the line) are the reader's. `make test-lisp` runs
+`fact`, a call through a value, an inline program, the Verilog path and the
+refusal above; it is part of `make test-portable`.
+
 `let` and `set!` cost no opcode at all. A `let` binding is a frame slot the
 compiler allocates — inits are emitted in the enclosing scope and the names enter
 the slot table only afterwards, so bindings are parallel and an inner `let`
@@ -354,11 +389,48 @@ frame from four slots to eight, which is what gives `let` room, measured **one
 LUT** more on the same design — the arrays are register files, and the address
 width was already there.
 
-**4,516 LUTs and 0 BRAM** on iCE40 for the largest program in the suite, against
-2,586 for the expression evaluator it grew from. The `(fib 8)` design alone
-measured 3,524 before the divider and 4,397 after it, so the interpreter's
-arithmetic — division, the exact width of products, and one more opcode — is
-about **870 LUTs** of the total, paid by every program whether it divides or not.
+### The price of each capability
+
+Choosing a capability should be an informed decision, so the price is measured
+rather than described. `make rt-area` (`tools/rt_area.py`) compiles one small
+complete kernel per capability with `--verilog` and synthesizes it with Yosys
+`synth_ice40`; the `empty` row is the harness itself, a loop with no capability,
+and the last column subtracts it from the single-kernel rows. The Lisp rows are a
+whole `.lisp` program, including the array of words and the loop that loads them.
+
+| capability | kind | LUTs | BRAM | over empty |
+| :--- | :--- | ---: | ---: | ---: |
+| `empty` | the harness: a loop, no capability | 103 | 0 | +0 |
+| `cfrt_crc32` | INLINE | 152 | 0 | +49 |
+| `cfrt_sat_add_i16` | INLINE | 180 | 0 | +77 |
+| `cfrt_ring_*` | INLINE, four entry points | 700 | 0 | +597 |
+| `cfrt_pool_*` | INLINE, four entry points | 287 | 0 | +184 |
+| `cfrt_sched_next` | LOWERED | 193 | 0 | +90 |
+| `cfrt_fifo_*` | PORT: two kernels + one module | 283 | 2 | n/a |
+| `cfrt_lisp_vm (2 words)` | LOWERED, a literal | 4,534 | 0 | +4,431 |
+| `cfrt_lisp_vm (fact 5)` | LOWERED, recursion | 4,618 | 0 | +4,515 |
+| `cfrt_lisp_vm (fib 8)` | LOWERED, the largest suite program | 4,565 | 0 | +4,462 |
+
+Measured with Yosys 0.71+post on the kernels in `tools/rt_area.py`; the last
+digit moves with the tool, the shape does not. Three readings matter:
+
+- **The Lisp VM is 4.5k LUTs**, about 86% of an iCE40 UP5K (5,280). A user who
+  only needs a hash or a channel should see that before choosing it; `--rt-list`
+  says what a capability does, this table says what it costs.
+- **The machine is mostly not the arithmetic.** The `(fib 8)` design measured
+  3,524 LUTs before the divider existed, so the divider and the exact-width
+  multipliers are roughly 1,000 LUTs of the total -- paid by every program,
+  because the opcodes live in the interpreter. The three Lisp rows differ by
+  address width and constant folding, not by a different machine; `test-rt`, which
+  embeds the words in its own `code[64]` driver, reports 4,516 for its largest
+  program, inside the same band.
+- **A channel is cheaper than a ring in the same kernel** (283 LUTs and 2 BRAM
+  for two kernels and the module, against 597 LUTs for the inlined ring). The
+  PORT kind moves the queue out of the caller's logic into a block RAM module;
+  that is what a port is for.
+
+`CORE` capabilities have no RTL form and no row: `--rt-list` marks them
+`[native only: compiled C]`.
 
 `make test-rt` compiles eleven expressions and ten programs — `fact`, `fib`, a
 global read from inside a function, `let` with shadowing, `set!` on a global

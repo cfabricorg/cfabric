@@ -4,7 +4,7 @@ CFabric lowers its flat 16-byte Circuit Netlist IR directly into Verilator- and 
 
 ## First-Class & Tier-1 Frontends
 
-- **First-class Verilog frontends**: **C99**, **Fab**, **Vala**, and **V**. C and Fab share the C frontend (`c_lexer.c` / `c_synth.c`), while Vala and V lower directly to `cf_ir_append()` and populate parameter/return types and narrow integer ops.
+- **First-class Verilog frontends**: **C99**, **Fab**, **Vala**, **V**, and **Lisp**. C, Fab and Lisp share the C frontend (`c_lexer.c` / `c_synth.c`) — Lisp compiles its source to `cfrt_lisp_vm` words at compile time and emits C — while Vala and V lower directly to `cf_ir_append()` and populate parameter/return types and narrow integer ops.
 - **Tier-1 FPGA Micro-Languages** (`src/micro/`): **MicroRust** (`.rs`), **MicroZig** (`.zig`), **MicroMATLAB** (`.m`), and **MicroPython** (`.py`) preserve explicit `i8`–`u64` widths and translate hardware attributes into `#pragma cf hls` directives.
 
 ## HLS Pragmas & Frontend Attributes

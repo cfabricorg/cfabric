@@ -81,10 +81,17 @@ static unsigned lisp_cdr(unsigned *heap, unsigned cell) {
 
 static int lisp_is_digit(char c) { return c >= '0' && c <= '9'; }
 
+/* Whitespace and `;` comments, which run to the end of the line. A comment is
+ * not a form, so the reader must consume it here rather than let the symbol
+ * reader turn `; note` into a name. */
 static void lisp_skip_space(const char *text, int *pos) {
-    while (text[*pos] == ' ' || text[*pos] == '\t' || text[*pos] == '\n' ||
-           text[*pos] == '\r')
-        (*pos)++;
+    for (;;) {
+        while (text[*pos] == ' ' || text[*pos] == '\t' || text[*pos] == '\n' ||
+               text[*pos] == '\r')
+            (*pos)++;
+        if (text[*pos] != ';') return;
+        while (text[*pos] != 0 && text[*pos] != '\n') (*pos)++;
+    }
 }
 
 /* The symbol table is a fixed enum: no interning and no names in the heap. */
@@ -468,6 +475,27 @@ static void lisp_print_value(unsigned *heap, unsigned value, LispOut *o, int dep
 #define LISP_MAX_FUNCS 8
 #define LISP_MAX_CALLS 32
 
+/* The last compile failure, for a host frontend that wants to name the form it
+ * could not compile instead of reporting a bare zero. The runtime never reads
+ * it and nothing is allocated: a form index, two offsets into the source, and a
+ * reason. `lisp_failed_form` is an index plus one, so zero means "the last
+ * compile worked". */
+static unsigned lisp_failed_form;
+static unsigned lisp_failed_start;
+static unsigned lisp_failed_end;
+static const char *lisp_failed_why;
+static unsigned lisp_form_start[LISP_MAX_FORMS];
+static unsigned lisp_form_end[LISP_MAX_FORMS];
+
+static unsigned lisp_failed(unsigned form, unsigned start, unsigned end,
+                            const char *why) {
+    lisp_failed_form = form + 1u;
+    lisp_failed_start = start;
+    lisp_failed_end = end;
+    lisp_failed_why = why;
+    return 0;
+}
+
 typedef struct {
     unsigned *code;
     unsigned  capacity;
@@ -483,6 +511,7 @@ typedef struct {
     unsigned body;
     unsigned entry;
     unsigned arity;
+    unsigned form;      /* the top-level define that introduced it */
 } LispFunction;
 
 /* One name at the top level: a function, or a variable with a global slot. */
@@ -506,6 +535,7 @@ typedef struct {
 } LispCompiler;
 
 static int lisp_compile(LispCompiler *c, unsigned form, int depth);
+static int lisp_compile_body(LispCompiler *c, unsigned body);
 
 static int lisp_emit(LispCode *out, unsigned word) {
     if (out->count >= out->capacity) return 0;
@@ -589,7 +619,7 @@ static int lisp_function_index(LispCompiler *c, unsigned name) {
 
 /* First pass: every top-level `(define ...)` claims a global slot, and a lambda
  * also claims a function entry. Everything else is compiled later. */
-static int lisp_scan(LispCompiler *c, unsigned form) {
+static int lisp_scan(LispCompiler *c, unsigned form, unsigned form_index) {
     unsigned name, value, params, body, scratch[LISP_FRAME_SLOTS];
     int existing, arity;
     if (!lisp_define_parts(c->heap, form, &name, &value)) return 1;
@@ -609,6 +639,7 @@ static int lisp_scan(LispCompiler *c, unsigned form) {
         c->funcs[c->func_count].body = body;
         c->funcs[c->func_count].entry = 0;
         c->funcs[c->func_count].arity = (unsigned)arity;
+        c->funcs[c->func_count].form = form_index;
         c->func_count++;
         return 1;
     }
@@ -880,14 +911,22 @@ unsigned cfrt_lisp_compile(unsigned *heap, void *text, unsigned *code,
     unsigned count = 0, i, jump = 0;
     int pos = 0, value_on_stack = 0;
 
+    lisp_failed_form = 0;
+    lisp_failed_why = 0;
     for (;;) {
         lisp_skip_space(source, &pos);
         if (source[pos] == 0) break;
-        if (count == LISP_MAX_FORMS) return 0;
+        if (count == LISP_MAX_FORMS)
+            return lisp_failed(count, (unsigned)pos, (unsigned)pos,
+                               "starts a program with more forms than the machine has room for");
+        lisp_form_start[count] = (unsigned)pos;
         {
             int ok = 1;
             unsigned form = lisp_read(heap, source, &pos, 0, &ok);
-            if (!ok || form == LISP_NIL) return 0;  /* a syntax error, not a program */
+            if (!ok || form == LISP_NIL)  /* a syntax error, not a program */
+                return lisp_failed(count, lisp_form_start[count], (unsigned)pos,
+                                   "cannot be read");
+            lisp_form_end[count] = (unsigned)pos;
             forms[count++] = form;
         }
     }
@@ -903,7 +942,9 @@ unsigned cfrt_lisp_compile(unsigned *heap, void *text, unsigned *code,
     c.call_count = 0;
 
     for (i = 0; i < count; i++)
-        if (!lisp_scan(&c, forms[i])) return 0;
+        if (!lisp_scan(&c, forms[i], i))
+            return lisp_failed(i, lisp_form_start[i], lisp_form_end[i],
+                               "is outside the bytecode subset");
 
     if (c.func_count) {
         jump = c.out.count;
@@ -911,7 +952,10 @@ unsigned cfrt_lisp_compile(unsigned *heap, void *text, unsigned *code,
     }
     for (i = 0; i < c.func_count; i++) {
         c.funcs[i].entry = c.out.count;
-        if (!lisp_compile_function(&c, i)) return 0;
+        if (!lisp_compile_function(&c, i))
+            return lisp_failed(c.funcs[i].form, lisp_form_start[c.funcs[i].form],
+                               lisp_form_end[c.funcs[i].form],
+                               "is outside the bytecode subset");
     }
     if (c.func_count) lisp_patch(&c.out, jump, c.out.count);
 
@@ -920,13 +964,17 @@ unsigned cfrt_lisp_compile(unsigned *heap, void *text, unsigned *code,
         if (lisp_define_parts(heap, forms[i], &name, &value)) {
             int slot = lisp_global_index(&c, name);
             if (slot < 0 || c.globals[slot].func >= 0) continue;  /* a function */
-            if (!lisp_compile(&c, value, 0)) return 0;
+            if (!lisp_compile(&c, value, 0))
+                return lisp_failed(i, lisp_form_start[i], lisp_form_end[i],
+                                   "is outside the bytecode subset");
             if (!lisp_emit(&c.out, LISP_WORD(LISP_OP_STORE, LISP_SLOT_GLOBAL(slot))))
                 return 0;
             value_on_stack = 0;
             continue;
         }
-        if (!lisp_compile(&c, forms[i], 0)) return 0;
+        if (!lisp_compile(&c, forms[i], 0))
+            return lisp_failed(i, lisp_form_start[i], lisp_form_end[i],
+                               "is outside the bytecode subset");
         value_on_stack = 1;
     }
     if (!value_on_stack && !lisp_emit(&c.out, LISP_NUM_WORD(0))) return 0;

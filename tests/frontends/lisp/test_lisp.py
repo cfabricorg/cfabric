@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""The Lisp frontend, end to end: source in, native and Verilog out.
+
+The reader and bytecode compiler run inside cfabric, at compile time; the
+evaluator is cfrt_lisp_vm, a LOWERED capability. So the program that prints 120
+on the host is the same words that print 120 in Verilator, and the test checks
+both. A program outside the bytecode subset must fail the compile and name the
+form -- a silent zero would be worse than a diagnostic.
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+CFABRIC = ROOT / "cfabric"
+
+FACT = """\
+; Factorial, recursively. Comments are the reader's, not the VM's; the value of
+; the last form is the program's result.
+(define fact (lambda (n) (if (< n 2) 1 (* n (fact (- n 1))))))
+(fact 5)
+"""
+
+TWICE = """\
+; A function is its index, and a call through a parameter dispatches on it.
+(define sq (lambda (n) (* n n)))
+(define twice (lambda (f x) (f (f x))))
+(twice sq 3)
+"""
+
+CAPTURE = """\
+; A lambda over a frame needs an environment, which the bytecode subset does
+; not have yet: this must fail and name the form, not return zero.
+(define make-adder (lambda (x) (lambda (y) (+ x y))))
+(define add3 (make-adder 3))
+(add3 4)
+"""
+
+
+def compiler(*args, no_opt=False, timeout=180):
+    env = os.environ.copy()
+    if no_opt:
+        env["CF_NO_OPT"] = "1"
+    return subprocess.run([str(CFABRIC), *args], env=env, capture_output=True,
+                          text=True, timeout=timeout)
+
+
+def write(directory, name, text):
+    path = Path(directory) / name
+    path.write_text(text)
+    return str(path)
+
+
+def check_native(tmp):
+    path = write(tmp, "fact.lisp", FACT)
+    for no_opt in (False, True):
+        result = compiler(path, no_opt=no_opt)
+        mode = "unoptimized" if no_opt else "optimized"
+        assert result.returncode == 120 and result.stdout == "120\n", \
+            f"{mode}: {result.returncode} {result.stdout!r} {result.stderr!r}"
+
+    result = compiler(write(tmp, "twice.lisp", TWICE))
+    assert result.returncode == 81 and result.stdout == "81\n", result
+
+    result = compiler("--lang=lisp", "-e",
+                      "(define fib (lambda (n) (if (< n 2) n "
+                      "(+ (fib (- n 1)) (fib (- n 2)))))) (fib 8)")
+    assert result.returncode == 21 and result.stdout == "21\n", result
+    return 4
+
+
+def check_verilog(tmp):
+    if not shutil.which("verilator"):
+        print("SKIP verilog (verilator not installed)")
+        return 0
+    path = write(tmp, "fact.lisp", FACT)
+    out = Path(tmp) / "fact.v"
+    result = compiler("--verilog", "--tb", "-o", str(out), path)
+    assert result.returncode == 0, result.stderr
+    rtl = out.read_text()
+    assert "module cfrt_lisp_vm" in rtl, "the VM capability was not synthesized"
+    assert "UNSUPPORTED" not in rtl, "the RTL still has a hole in it"
+
+    obj = Path(tmp) / "obj"
+    build = subprocess.run(
+        ["verilator", "--binary", "--Wno-lint", "--top-module", "tb_main",
+         "--Mdir", str(obj), "-o", "sim", str(out)],
+        capture_output=True, text=True, timeout=600,
+    )
+    assert build.returncode == 0, build.stderr
+    sim = subprocess.run([str(obj / "sim")], capture_output=True, text=True,
+                         timeout=120)
+    assert "PRINTF=120" in sim.stdout, sim.stdout
+    assert "RESULT=120" in sim.stdout, sim.stdout
+    return 1
+
+
+def check_unsupported(tmp):
+    path = write(tmp, "capture.lisp", CAPTURE)
+    result = compiler(path)
+    assert result.returncode != 0, "a capturing lambda must not compile"
+    assert "outside the bytecode subset" in result.stderr, result.stderr
+    assert "make-adder" in result.stderr, \
+        f"the diagnostic does not name the form: {result.stderr!r}"
+    assert result.stdout == "", result.stdout
+    return 1
+
+
+def main():
+    if not CFABRIC.exists():
+        sys.exit(f"missing {CFABRIC}; run make first")
+    passed = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, case in (("native", check_native), ("verilog", check_verilog),
+                           ("unsupported", check_unsupported)):
+            try:
+                passed += case(tmp)
+                print(f"PASS {name}")
+            except AssertionError as error:
+                print(f"FAIL {name}: {error}")
+                return 1
+    print(f"{passed} lisp frontend checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

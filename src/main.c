@@ -301,7 +301,8 @@ static void configure_packages(void) {
  * executable", which hides the actual mistake. */
 static bool prog_arg_is_input_file(const char *arg) {
     return is_link_artifact(arg) || source_suffix(arg, ".c") || source_suffix(arg, ".i") ||
-           source_suffix(arg, ".vala") || source_suffix(arg, ".v") || source_suffix(arg, ".s");
+           source_suffix(arg, ".vala") || source_suffix(arg, ".v") ||
+           source_suffix(arg, ".lisp") || source_suffix(arg, ".s");
 }
 
 static void die_trailing_args(int argc, char **argv, int start) {
