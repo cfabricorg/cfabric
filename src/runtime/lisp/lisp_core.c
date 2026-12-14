@@ -248,9 +248,11 @@ static int lisp_fold(unsigned *heap, unsigned args, int sym, unsigned env,
         else if (sym == LISP_SYM_SUB) acc -= n;
         else if (sym == LISP_SYM_MUL) acc *= n;
         /* Division by zero is defined as zero: the VM has no trap to raise, and
-         * the two implementations have to answer the same thing. */
-        else if (sym == LISP_SYM_DIV) acc = n == 0 ? 0 : acc / n;
-        else if (sym == LISP_SYM_MOD) acc = n == 0 ? 0 : acc % n;
+         * the two implementations have to answer the same thing. Written as a
+         * statement rather than a ternary so the division sits inside a branch:
+         * a speculative divide traps on x86. */
+        else if (sym == LISP_SYM_DIV) { if (n != 0) acc = acc / n; else acc = 0; }
+        else if (sym == LISP_SYM_MOD) { if (n != 0) acc = acc % n; else acc = 0; }
         else if (sym == LISP_SYM_LT) { *ok = acc < n; return 0; }
         args = lisp_cdr(heap, args);
     }

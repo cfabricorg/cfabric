@@ -3198,6 +3198,14 @@ static bool expr_tokens_are_pure(uint32_t start, uint32_t end) {
             k == TOK_KW_VOLATILE || (k == TOK_DOT && has_volatile_types)) {
             return false;
         }
+        /* `/` and `%` are not harmless to evaluate on the path not taken: a
+         * ternary lowers both arms and selects (`c ? a / d : k` became a MUX
+         * over an unconditional divide), x86's divide traps when the divisor is
+         * zero, and ARM's returns zero -- so `d ? a / d : 7` crashed the JIT on
+         * x86-64 and quietly worked on arm64. The IR-level if-conversion already
+         * refuses to speculate a division; this is the same rule, at the frontend
+         * where the branchless ternary is chosen. */
+        if (k == TOK_SLASH || k == TOK_PERCENT) return false;
         if (k == TOK_STAR) {
             /* Allow binary multiply (preceded by value), reject unary pointer dereference *p */
             if (i == start) return false;

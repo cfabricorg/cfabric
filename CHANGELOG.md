@@ -62,6 +62,14 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Fixed
 
+- **A ternary speculated a division, and x86-64 traps on that**
+  (`src/frontend/c/c_synth_expr.inc`): `d ? a / d : 7` lowered both arms and
+  selected, so the divide ran even when `d` was zero. Arm64's `sdiv` returns 0 and
+  the program worked; x86-64's `idiv` raises SIGFPE and the process dies with no
+  message. That is what failed the Linux CI job in `test-rt`: the `CORE` evaluator
+  answers `(/ 5 0)` through a ternary. `expr_tokens_are_pure` now rejects `/` and
+  `%`, so the ternary takes the branching path (`BRNZ` before `SDIV`). The IR-level
+  if-conversion already had the rule; the frontend did not.
 - **Negative literals were not negative** (`src/runtime/lisp/lisp_vm.c`): a `NUM`
   payload is 28 bits and was pushed unextended, so `-7` arrived as 2^28 - 7 —
   `(quote -7)` returned 268435449 from the circuit while the `CORE` evaluator

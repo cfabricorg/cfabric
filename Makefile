@@ -140,7 +140,7 @@ else
     LIB_LDFLAGS    := -shared -Wl,-Bsymbolic -Wl,--no-as-needed -ldl -lm
 endif
 
-.PHONY: all lib x64 clean test test-gpu test-par test-portable test-vala test-v test-v-upstream test-ts test-tforth test-checked check asan size fuzz install uninstall test-jvm test-jvm-diff bench-jvm \
+.PHONY: all lib x64 clean test test-gpu test-par test-portable test-vala test-v test-v-upstream test-ts test-tforth test-checked check asan size fuzz install uninstall test-jvm test-jvm-diff bench-jvm test-fifo test-sched test-fpga-hls \
         bench-gpu-objects \
         test-xtensa-enc test-xtensa-qemu test-rv64-enc test-oracles density-report \
         test-arm32 test-arm32-enc test-arm32-thumb-enc test-arm32-qemu test-arm32-object \
@@ -599,6 +599,14 @@ test-rt: all
 test-fifo: all
 	python3 tests/backends/fpga/test_fifo.py
 
+# Phase G: the scheduler's decision over three queues, four native threads and RTL.
+test-sched: all
+	python3 tests/backends/fpga/test_sched.py
+
+# Kernel-level HLS: C through --verilog and Verilator, plus synthesis numbers.
+test-fpga-hls: all
+	python3 tests/backends/fpga/test_fpga_hls.py
+
 test-tforth: all
 	python3 tests/frontends/tforth/test_tforth.py
 
@@ -630,6 +638,7 @@ bench-jvm: all
 test-portable: all
 	$(MAKE) test-checked
 	$(MAKE) test-rt
+	$(MAKE) test-sched
 	python3 tests/test_jvm_target.py
 	python3 tests/jvm_diff.py
 	python3 tests/frontends/vala/test_vala.py

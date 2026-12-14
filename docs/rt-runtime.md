@@ -730,17 +730,48 @@ synthesis report): the cap leaves 32-bit code exactly where it was.
 `tests/backends/fpga/test_fpga_hls.py` covers both shapes — a division folded
 through an inlined callee, and a product that needs nine bits.
 
+### Speculation and the divide
+
+The other defect the runtime found is a *host* one, and it stayed hidden for the
+same reason a lot of things hide: two architectures disagree about what a bad
+divide does.
+
+```c
+int f(int a, int d) { return d ? a / d : 7; }
+```
+
+A ternary whose arms are side-effect free is lowered as **both arms, then a
+select** — good for hardware, where a branch costs states. So the division is
+evaluated even when `d` is zero. On arm64 `sdiv` by zero yields 0 and the select
+throws it away, so the program works; on x86-64 `idiv` raises **SIGFPE**, and the
+process dies with no diagnostic at all. The same source, two answers, and the
+difference is invisible on the machine the code was written on.
+
+The IR-level if-conversion already refused to speculate a division. The
+frontend's branchless ternary did not. `expr_tokens_are_pure` now rejects `/` and
+`%`, so such a ternary takes the branching path: the netlist shows `BRNZ` before
+`SDIV`, and the divide only runs when the divisor allows it. The runtime writes
+its own divide as a statement for the same reason, as belt and braces.
+
+This is the bug that failed the Linux CI job on `test-rt`: the `CORE` evaluator
+answers `(/ 5 0)` through a ternary, and the job died compiling the driver — no
+message, exit 2, which is what a signal looks like from a test harness.
+
 ## Tests
 
 ```sh
-make test-rt
+make test-rt            # the catalog, native JIT and Verilator
+make test-fifo          # channels: SPSC, fan-in, fan-out, synthesis
+make test-sched         # the scheduler over three queues, four threads
+make test-fpga-hls      # kernels, including the two width regressions
 ```
 
-The suite checks the arithmetic against an independent Python reference, the
+`test-rt` checks the arithmetic against an independent Python reference, the
 reserved-namespace error path, determinism of the synthesized netlist, that a
 program using no capability is unchanged, the ring's wrap-around and full/empty
-behaviour, and — when `verilator` is installed — that the same nodes produce the
-same values in RTL as in the JIT.
+behaviour, the Lisp differential (eleven expressions and eight programs, three
+ways each), the scheduler's decision, and — when `verilator` is installed — that
+the same code produces the same values in RTL as in the JIT.
 
 ## Where this is going
 
