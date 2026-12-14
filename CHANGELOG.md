@@ -20,6 +20,8 @@ All notable changes to CFabric are recorded here. The format follows
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-14
+
 ### Added
 
 - **Fan-in: several kernels may push one channel** (`src/fpga/verilog.c`,

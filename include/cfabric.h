@@ -10,7 +10,7 @@
 
 /* Compiler/library version. Keep in sync with the VERSION file; the release
  * workflow asserts that the built binary matches the tag. */
-#define CFABRIC_VERSION "1.4.0"
+#define CFABRIC_VERSION "1.5.0"
 
 #ifdef __cplusplus
 extern "C" {
