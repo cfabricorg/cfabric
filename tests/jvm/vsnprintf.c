@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
+#include <math.h>
 
 static char g_buf[160];
 
@@ -16,13 +17,13 @@ static int vfmt(unsigned long size, const char *fmt, ...) {
 }
 
 static long digest(const char *s) {
-    long h = 5381;
+    unsigned long h = 5381;
     while (*s) h = h * 33 + (unsigned char)*s++;
     return h & 0x7FFFFFFF;
 }
 
 long run(void) {
-    long acc = 0;
+    unsigned long acc = 0;
     int n;
     n = vfmt(sizeof g_buf, "d=%d i=%i u=%u x=%x X=%X o=%o c=%c s=%s",
              -42, 7, 3000000000u, 255u, 255u, 8u, 'Q', "ok");
@@ -65,7 +66,7 @@ long run(void) {
     acc = acc * 31 + n + digest(g_buf);
 
     n = vfmt(sizeof g_buf, "i=%f N=%f e=%e g=%g",
-             1.0 / 0.0, 0.0 / 0.0, -1.0 / 0.0, 1.0 / 0.0);
+             INFINITY, (double)NAN, -INFINITY, INFINITY);
     acc = acc * 31 + n + digest(g_buf);
 
     return acc & 0x7FFFFFFF;
