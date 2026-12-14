@@ -37,6 +37,7 @@
  * catalog is ours, so a real overflow is a compiler bug and not a user error. */
 #define RT_CORE_SOURCE_MAX (256 * 1024)
 
+#ifndef CF_EMBED
 /* -1 = decide from the target alone; the driver sets 0 or 1 when it knows the
  * output kind, because on Mach-O --exe is compiled as an object and the flags
  * no longer distinguish it from -c. */
@@ -59,6 +60,8 @@ int cf_rt_core_available(void) {
     if (s_core_supported >= 0) return s_core_supported;
     return 1;
 }
+
+#endif
 
 /* A capability counts as used when its name appears as an identifier. A false
  * positive only compiles a unit nobody calls, so the scan stays deliberately
@@ -89,6 +92,7 @@ static size_t append_text(char *text, size_t used, const char *body) {
     return used;
 }
 
+#ifndef CF_EMBED
 /* The unit is one translation unit, so a group's shared prelude goes in once,
  * before its first capability. */
 static size_t append_cap(char *text, size_t used, CfRtCap cap, bool *prelude_done) {
@@ -99,6 +103,8 @@ static size_t append_cap(char *text, size_t used, CfRtCap cap, bool *prelude_don
     }
     return append_text(text, used, cf_rt_cap_source(cap));
 }
+
+#endif
 
 /* LOWERED bodies are appended to the program's own translation unit, so each
  * must be self-contained: no includes, and static helpers named per capability. */
@@ -122,6 +128,7 @@ char *cf_rt_cap_lowered_text(const char *source) {
     return text;
 }
 
+#ifndef CF_EMBED
 char *cf_rt_core_unit_text(const char *source) {
     if (!source) return NULL;
     char *text = malloc(RT_CORE_SOURCE_MAX);
@@ -307,3 +314,4 @@ int cf_rt_core_prepare_group(int group, const char *unit_name) {
     char *text = cf_rt_core_group_text(group);
     return text ? compile_unit(text, unit_name) : 0;
 }
+#endif
