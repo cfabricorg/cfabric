@@ -1656,6 +1656,29 @@ static ExprVal synth_va_call(CfStr name, uint32_t line) {
 #ifdef CF_EMBED
         if (cf_abi_is_aggregate(type)) return embed_va_arg_aggregate(list, type, line);
 #endif
+        /* A struct value is an address, and a variadic argument is one 8-byte
+         * slot, so the slot holds the address of the caller's object.  Copy
+         * the object into a frame temp: C says the va_arg result may be
+         * modified without touching the argument the caller passed. */
+        if (ty_is_struct(type) && g_cf.target_arch == ARCH_JVM) {
+            uint32_t al = cf_type_align(type);
+            uint32_t bytes = cf_type_size(type);
+            CType    pt = cf_ptr_to(type);
+            uint16_t cursor = lval_to_rval(list).wire;
+            uint16_t next;
+            uint16_t slot = cf_ir_va_arg(cursor, pt, &next, line);
+            if (next != WIRE_NONE) write_va_cursor(list, next);
+            LVal slot_lv = {LV_MEM, 0, slot, WIRE_NONE, 0, 0, pt};
+            uint16_t src = emit_mem_load(slot_lv);
+            s_cur_core->local_mem_bytes = (s_cur_core->local_mem_bytes + al - 1) & ~(al - 1);
+            int32_t off = (int32_t)s_cur_core->local_mem_bytes;
+            s_cur_core->local_mem_bytes += bytes;
+            cf_record_local_object(s_cur_core, (uint32_t)off, bytes);
+            uint16_t dst = emit_node(OP_STACK_ADDR, FLAG_PURE, 0,
+                                     WIRE_NONE, WIRE_NONE, WIRE_NONE, off);
+            emit_struct_copy(dst, src, bytes);
+            return (ExprVal){ dst, type };
+        }
         if (type.is_array || ty_is_struct(type) || (!type.ptr_depth && type.base == TY_VOID))
             cf_die((int)line, "va_arg requires a scalar type");
         uint16_t next;

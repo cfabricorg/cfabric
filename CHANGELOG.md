@@ -265,6 +265,16 @@ All notable changes to CFabric are recorded here. The format follows
   brace-initialised local struct array in `tests/jvm/qsort.c` is the
   regression.
 
+- **JVM target: `va_arg` of a struct.** A variadic aggregate argument occupies
+  one 8-byte slot holding the address of the caller's object, so
+  `va_arg(ap, struct S)` now loads that pointer and copies the object into a
+  frame temp instead of diagnosing "va_arg requires a scalar type"; writing
+  through the result does not modify the caller's argument. `tests/
+  test_jvm_target.py` gains an `ORACLE: clang` header for files whose feature
+  the host targets do not implement, and `tests/jvm/va_aggregate.c` covers
+  16-, 12- and 16-byte structs (including a leading `double`) and a scalar
+  interleaved with aggregates.
+
 - **JVM target: split methods merge basic blocks into regions.** The method
   splitter used to cut at every label, so a 64 KiB-forced method became one
   part per basic block and every loop that crossed a block boundary paid a

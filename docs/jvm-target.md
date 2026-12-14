@@ -453,7 +453,11 @@ save area or argument stack to point into, so the target defines one:
   slots `[0, N)` and the unnamed ones after them. `va_list` is a plain
   `char *`; `va_arg` loads the requested width from the cursor and advances
   by 8 (all promoted scalars occupy one slot), `va_copy` copies the cursor,
-  and `va_end` is a no-op. `va_arg` of a type wider than 8 bytes is still a
+  and `va_end` is a no-op. A struct argument also occupies one slot, holding
+  the address of the caller's object (struct values are addresses on this
+  target), so `va_arg(ap, struct S)` reads that pointer and copies the object
+  into a frame temp: the `va_arg` result can be written without modifying the
+  caller's argument, as C requires. 128-bit `long double` remains a
   diagnostic.
 - **Indirect and tail calls.** An indirect call whose signature is variadic
   packs an area when any candidate core is variadic; each such case pushes the
@@ -810,7 +814,7 @@ localised change, M needs a design decision, L is a project of its own.
 | :--- | :--- | :--- | :--- |
 | Codegen | Lower the `V*` ops natively | Vectorised C currently runs as its scalar loop. Emitting 128-bit values (two `long`s or an arena-backed temp) for `VLOAD`/`VADD`/`VMAX`/`VMIN`/`VSPLAT`/`VSTORE` would speed up the SIMD templates without changing results. | L |
 | Threads | `VarHandle` atomics | Only relevant if a host ever calls the class from several threads; today the target has no threading model, so plain operations are exactly atomic. | L |
-| Types | 128-bit `long double` | `long double` is f64; `va_arg` and aggregates wider than 8 bytes are diagnosed. | L |
+| Types | 128-bit `long double` | `long double` is f64, so a program that needs binary128 precision silently gets double. A true 128-bit value needs a pair or an arena temp through arithmetic, `printf`, `strtod` and `va_arg`. | L |
 
 Deliberately out of scope unless a host demands it: a threaded runtime (the
 generated class cannot start threads), IEEE-754 binary128, and libc surface
@@ -906,11 +910,12 @@ out to beat the scalar loop (see its row).
 - Atomic builtins are plain operations: the target cannot start threads, so
   there is no concurrently observable reordering. They are not a substitute
   for `VarHandle` if the class is ever called from foreign threads.
-- Variadic definitions are complete except for `va_arg` of a type wider than
-  8 bytes (128-bit long double, by-value structs). `vsnprintf`/`vsprintf`
-  accept a runtime format. A variadic call allocates one area from the same
-  bump arena as stack frames; the caller releases it on return, so only calls
-  in progress hold memory.
+- Variadic definitions are complete except for `va_arg` of a 128-bit `long
+  double` (which is f64 here anyway). `va_arg` of a struct copies the
+  caller's object into the callee's frame, so the result is a fresh object as
+  C specifies. `vsnprintf`/`vsprintf` accept a runtime format. A variadic
+  call allocates one area from the same bump arena as stack frames; the
+  caller releases it on return, so only calls in progress hold memory.
 - Vectorised C is compiled as its scalar loop; the `V*` netlist ops are not
   lowered by this backend (the target's design is scalar stack code).
 - Recursion depth is bounded by the JVM thread stack (`-Xss`), not by the C

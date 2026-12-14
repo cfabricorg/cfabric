@@ -91,7 +91,14 @@ def main():
     def native_value(src, outdir):
         os.makedirs(outdir, exist_ok=True)
         out = os.path.join(outdir, "native")
-        r = run([CF, "-DCF_NATIVE_MAIN", "-o", out, src])
+        # A file that needs a feature the host targets do not implement says
+        # `ORACLE: clang` in its header and is checked against clang instead.
+        text = open(src).read()
+        if "ORACLE: clang" in text:
+            cmd = ["clang", "-O2", "-std=c99", "-DCF_NATIVE_MAIN", "-o", out, src]
+        else:
+            cmd = [CF, "-DCF_NATIVE_MAIN", "-o", out, src]
+        r = run(cmd)
         if r.returncode != 0:
             raise RuntimeError("native build: %s" % (r.stderr or r.stdout).strip())
         r = run([out])
