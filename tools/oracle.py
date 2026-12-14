@@ -125,6 +125,15 @@ def main():
         return [str(CFABRIC), str(path)]
     hosts.append(("lisp IR", lisp_build, lisp_base))
 
+    if need("swiftc"):
+        def swift_ir_build(kernel):
+            return [str(CFABRIC), str(ROOT / f"bench/swift/{kernel}.swift")]
+        def swift_ir_base():
+            path = tmp / "empty.swift"
+            path.write_text("print(0)\n")
+            return [str(CFABRIC), str(path)]
+        hosts.append(("swift IR", swift_ir_build, swift_ir_base))
+
     baselines = {}
     for name, _, baseline in hosts:
         cmd = baseline()

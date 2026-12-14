@@ -22,6 +22,14 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift frontend S1** (`src/frontend/swift/swift.c`, `--lang=swift`): a minimal
+  Swift subset lowered directly to CFabric IR -- no C and no VM. `func` becomes
+  a core, locals/parameters are flop slots, `if`/`while` are labels, calls are
+  `OP_CORE_CALL`/`OP_ARG`; `Int` is 64-bit like swiftc. Supports functions,
+  `let`/`var`, `if`/`else`, `while`, `return`, arithmetic/comparisons and
+  `print`, including recursion. The five kernels in `bench/swift/` match swiftc
+  and the Lisp/Scheme/C checksums through `tools/oracle.py`, which now has a
+  `swift IR` row. `make test-swift` covers it; `FRONTENDS` gains `swift`.
 - **Tail calls in the Lisp VM and IR lowering** (`LISP_OP_TAILCALL`, `OP_CORE_TAIL`):
   a call in tail position (function body, `if` arm, `let` body) reuses the
   current frame and return address instead of pushing one, so a loop written as

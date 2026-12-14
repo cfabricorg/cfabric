@@ -1,2 +1,5 @@
-func fact(_ n: Int) -> Int { return n < 2 ? 1 : n * fact(n - 1) }
+func fact(_ n: Int) -> Int {
+    if n < 2 { return 1 }
+    return n * fact(n - 1)
+}
 print(fact(12))
