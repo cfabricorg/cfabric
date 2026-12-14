@@ -15,7 +15,9 @@
 typedef struct {
     const char *name;
     uint16_t    ret_base;
+    uint8_t     ret_ptr;
     uint16_t    param_base[CF_RT_MAX_PARAMS];
+    uint8_t     param_ptr[CF_RT_MAX_PARAMS];
     uint8_t     nparams;
     /* One-line description for --rt-list. */
     const char *summary;
@@ -40,6 +42,48 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .summary    = "saturating 16-bit add, clamped to [-32768, 32767]",
         .verilog_ok = true,
     },
+    /* A ring buffer over a caller-supplied array of unsigned words. The array
+     * owns both the header and the storage, so the capability has no static
+     * state of its own and a kernel that declares the array keeps it in local
+     * BRAM. Layout (unsigned words):
+     *   ring[0] = capacity, ring[1] = write index, ring[2] = read index,
+     *   ring[3 .. 3+capacity-1] = data. */
+    [CF_RT_CAP_RING_INIT] = {
+        .name       = "cfrt_ring_init",
+        .ret_base   = TY_U32,
+        .param_base = { TY_U32, TY_U32 },
+        .param_ptr  = { 1, 0 },
+        .nparams    = 2,
+        .summary    = "reset a ring over ring[0..] and return its capacity",
+        .verilog_ok = true,
+    },
+    [CF_RT_CAP_RING_PUSH] = {
+        .name       = "cfrt_ring_push",
+        .ret_base   = TY_U32,
+        .param_base = { TY_U32, TY_U32 },
+        .param_ptr  = { 1, 0 },
+        .nparams    = 2,
+        .summary    = "append one word; 1 stored, 0 when full",
+        .verilog_ok = true,
+    },
+    [CF_RT_CAP_RING_POP] = {
+        .name       = "cfrt_ring_pop",
+        .ret_base   = TY_U32,
+        .param_base = { TY_U32 },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "remove one word; 0 when empty, so check cfrt_ring_count first",
+        .verilog_ok = true,
+    },
+    [CF_RT_CAP_RING_COUNT] = {
+        .name       = "cfrt_ring_count",
+        .ret_base   = TY_U32,
+        .param_base = { TY_U32 },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "words currently buffered",
+        .verilog_ok = true,
+    },
 };
 
 const char *cf_rt_cap_name(CfRtCap cap) {
@@ -61,9 +105,9 @@ bool cf_rt_cap_signature(CfRtCap cap, CType *ret, CType *params, uint8_t *nparam
     if (cap <= CF_RT_CAP_NONE || cap >= CF_RT_CAP_COUNT) return false;
     const CfRtCapEntry *e = &s_caps[cap];
     if (!e->name) return false;
-    *ret = (CType){ .base = e->ret_base };
+    *ret = (CType){ .base = e->ret_base, .ptr_depth = e->ret_ptr };
     for (uint8_t i = 0; i < e->nparams; i++)
-        params[i] = (CType){ .base = e->param_base[i] };
+        params[i] = (CType){ .base = e->param_base[i], .ptr_depth = e->param_ptr[i] };
     *nparams = e->nparams;
     return true;
 }
@@ -166,10 +210,166 @@ static void emit_sat_add_i16(IPCore *core) {
     rt_node(OP_RET, 0, 0, clamped, WIRE_NONE, WIRE_NONE, 0);
 }
 
+/* --- ring buffer ---------------------------------------------------------- */
+
+/* Caller-owned layout, in 32-bit words. Keeping the header inside the array is
+ * what makes this synthesizable: no static state, no allocator, and a kernel
+ * that declares the array keeps the whole thing in local BRAM. The explicit
+ * count is what lets the ring hold exactly `ring[0]` words; head/tail alone can
+ * only distinguish full from empty by wasting a slot. */
+enum {
+    RT_RING_CAP_OFF   = 0,
+    RT_RING_HEAD_OFF  = 4,
+    RT_RING_TAIL_OFF  = 8,
+    RT_RING_LEN_OFF   = 12,
+    RT_RING_DATA_OFF  = 16,
+};
+
+static uint16_t rt_u32_load(uint16_t base, int32_t off) {
+    uint16_t w = rt_node(OP_MEM_LD, FLAG_PURE, MEM_AUX(MEM_U32, 0),
+                         base, WIRE_NONE, WIRE_NONE, off);
+    cf_ir_set_node_bits(w, 32, true);
+    return w;
+}
+
+static uint16_t rt_u32_load_idx(uint16_t base, uint16_t index, int32_t off) {
+    /* aux scale = 2, so the address is base + (index << 2) + off. */
+    uint16_t w = rt_node(OP_MEM_LD, FLAG_PURE, MEM_AUX(MEM_U32, 2),
+                         base, index, WIRE_NONE, off);
+    cf_ir_set_node_bits(w, 32, true);
+    return w;
+}
+
+static void rt_u32_store(uint16_t base, int32_t off, uint16_t value) {
+    rt_node(OP_MEM_ST, 0, MEM_AUX(MEM_U32, 0), base, WIRE_NONE, value, off);
+}
+
+static void rt_u32_store_idx(uint16_t base, uint16_t index, int32_t off, uint16_t value) {
+    rt_node(OP_MEM_ST, 0, MEM_AUX(MEM_U32, 2), base, index, value, off);
+}
+
+static uint16_t rt_add(uint16_t a, uint16_t b) {
+    return rt_bin(OP_ADD, a, b, 32, true);
+}
+
+static uint16_t rt_eq(uint16_t a, uint16_t b) {
+    return rt_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, a, b, WIRE_NONE, 0);
+}
+
+/* choose(cond, when_true, when_false) — OP_MUX computes in2 ? in0 : in1. */
+static uint16_t rt_choose(uint16_t cond, uint16_t when_true, uint16_t when_false) {
+    uint16_t w = rt_node(OP_MUX, FLAG_PURE, 0, when_true, when_false, cond, 0);
+    cf_ir_set_node_bits(w, 32, true);
+    return w;
+}
+
+static void rt_branch(uint8_t op, uint16_t condition, uint32_t target) {
+    rt_node(op, 0, 0, condition, WIRE_NONE, WIRE_NONE, (int32_t)target);
+}
+
+static void rt_label(uint32_t label) {
+    rt_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)label);
+}
+
+/* Compiler-side view of the ring header, read once per call. */
+typedef struct {
+    uint16_t cap, head, tail, len;
+} RtRing;
+
+static RtRing rt_ring_open(uint16_t ring) {
+    RtRing r;
+    r.cap  = rt_u32_load(ring, RT_RING_CAP_OFF);
+    r.head = rt_u32_load(ring, RT_RING_HEAD_OFF);
+    r.tail = rt_u32_load(ring, RT_RING_TAIL_OFF);
+    r.len  = rt_u32_load(ring, RT_RING_LEN_OFF);
+    return r;
+}
+
+static void emit_ring_init(IPCore *core) {
+    (void)core;
+    uint16_t ring = rt_param(0);
+    uint16_t cap  = rt_param(1);
+    rt_u32_store(ring, RT_RING_CAP_OFF,  cap);
+    rt_u32_store(ring, RT_RING_HEAD_OFF, rt_const(0));
+    rt_u32_store(ring, RT_RING_TAIL_OFF, rt_const(0));
+    rt_u32_store(ring, RT_RING_LEN_OFF,  rt_const(0));
+    rt_node(OP_RET, 0, 0, cap, WIRE_NONE, WIRE_NONE, 0);
+}
+
+/* unsigned cfrt_ring_push(unsigned *ring, unsigned value) {
+ *     unsigned cap = ring[0], head = ring[1], len = ring[3];
+ *     if (len == cap) return 0;              // full
+ *     unsigned next = head + 1; if (next == cap) next = 0;
+ *     ring[4 + head] = value;
+ *     ring[1] = next;
+ *     ring[3] = len + 1;
+ *     return 1;
+ * } */
+static void emit_ring_push(IPCore *core) {
+    (void)core;
+    uint16_t ring = rt_param(0);
+    uint16_t value = rt_param(1);
+    RtRing r = rt_ring_open(ring);
+
+    uint32_t over = cf_new_label(0);
+    rt_branch(OP_BRNZ, rt_eq(r.len, r.cap), over);
+
+    uint16_t next  = rt_add(r.head, rt_const(1));
+    uint16_t wraps = rt_eq(next, r.cap);
+    next = rt_choose(wraps, rt_const(0), next);
+
+    rt_u32_store_idx(ring, r.head, RT_RING_DATA_OFF, value);
+    rt_u32_store(ring, RT_RING_HEAD_OFF, next);
+    rt_u32_store(ring, RT_RING_LEN_OFF, rt_add(r.len, rt_const(1)));
+    rt_node(OP_RET, 0, 0, rt_const(1), WIRE_NONE, WIRE_NONE, 0);
+
+    rt_label(over);
+    rt_node(OP_RET, 0, 0, rt_const(0), WIRE_NONE, WIRE_NONE, 0);
+}
+
+/* unsigned cfrt_ring_pop(unsigned *ring) {
+ *     unsigned cap = ring[0], tail = ring[2], len = ring[3];
+ *     if (len == 0) return 0;                // empty
+ *     unsigned v = ring[4 + tail];
+ *     unsigned next = tail + 1; if (next == cap) next = 0;
+ *     ring[2] = next;
+ *     ring[3] = len - 1;
+ *     return v;
+ * } */
+static void emit_ring_pop(IPCore *core) {
+    (void)core;
+    uint16_t ring = rt_param(0);
+    RtRing r = rt_ring_open(ring);
+
+    uint32_t empty = cf_new_label(0);
+    rt_branch(OP_BRNZ, rt_eq(r.len, rt_const(0)), empty);
+
+    uint16_t value = rt_u32_load_idx(ring, r.tail, RT_RING_DATA_OFF);
+    uint16_t next  = rt_add(r.tail, rt_const(1));
+    uint16_t wraps = rt_eq(next, r.cap);
+    next = rt_choose(wraps, rt_const(0), next);
+    rt_u32_store(ring, RT_RING_TAIL_OFF, next);
+    rt_u32_store(ring, RT_RING_LEN_OFF, rt_bin(OP_SUB, r.len, rt_const(1), 32, true));
+    rt_node(OP_RET, 0, 0, value, WIRE_NONE, WIRE_NONE, 0);
+
+    rt_label(empty);
+    rt_node(OP_RET, 0, 0, rt_const(0), WIRE_NONE, WIRE_NONE, 0);
+}
+
+static void emit_ring_count(IPCore *core) {
+    (void)core;
+    rt_node(OP_RET, 0, 0, rt_u32_load(rt_param(0), RT_RING_LEN_OFF),
+            WIRE_NONE, WIRE_NONE, 0);
+}
+
 void cf_rt_cap_emit(IPCore *core, CfRtCap cap) {
     switch (cap) {
     case CF_RT_CAP_CRC32:       emit_crc32(core); break;
     case CF_RT_CAP_SAT_ADD_I16: emit_sat_add_i16(core); break;
+    case CF_RT_CAP_RING_INIT:   emit_ring_init(core); break;
+    case CF_RT_CAP_RING_PUSH:   emit_ring_push(core); break;
+    case CF_RT_CAP_RING_POP:    emit_ring_pop(core); break;
+    case CF_RT_CAP_RING_COUNT:  emit_ring_count(core); break;
     default:
         cf_die(0, "runtime capability '%s' has no emitter", cf_rt_cap_name(cap));
     }
@@ -198,12 +398,13 @@ void cf_rt_cap_list(FILE *out) {
     for (int i = CF_RT_CAP_NONE + 1; i < CF_RT_CAP_COUNT; i++) {
         const CfRtCapEntry *e = &s_caps[i];
         if (!e->name) continue;
-        fprintf(out, "%-18s %s(", e->name, ty_name(e->ret_base));
+        fprintf(out, "%-18s %s%s(", e->name, ty_name(e->ret_base), e->ret_ptr ? " *" : "");
         if (e->nparams == 0) {
             fprintf(out, "void");
         } else {
             for (uint8_t p = 0; p < e->nparams; p++)
-                fprintf(out, "%s%s", p ? ", " : "", ty_name(e->param_base[p]));
+                fprintf(out, "%s%s%s", p ? ", " : "", ty_name(e->param_base[p]),
+                        e->param_ptr[p] ? " *" : "");
         }
         fprintf(out, ")");
         if (!e->verilog_ok) fprintf(out, "  [native only]");

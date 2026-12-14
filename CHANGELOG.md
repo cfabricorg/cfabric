@@ -22,6 +22,14 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **`cfrt_ring_*`: a caller-owned ring buffer capability** (`src/ir/rt_caps.c`):
+  `init`, `push`, `pop` and `count` over an array of 32-bit words whose first
+  four entries are capacity, write index, read index and occupancy, with the
+  data following. The explicit occupancy lets the ring hold exactly `cap` words
+  instead of wasting a slot, and keeping the header in the caller's array means
+  the capability owns no static state — a kernel that declares the array keeps
+  the whole ring in local BRAM. Verified natively for wrap-around, full, empty
+  and refill, and in Verilator for a single call per kernel.
 - **Synthesized runtime capabilities (`src/ir/rt_caps.c`, `docs/rt-runtime.md`)**:
   a `cfrt_*` call is no longer an extern. After Pass A the C frontend scans the
   token stream, registers each catalogued name as a defined core with the
@@ -401,6 +409,13 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Fixed
 
+- **`--verilog`: signed immediates in `OP_MUX_CMP_IMM`** (`src/fpga/verilog.c`):
+  the emitter printed two width prefixes on one literal (`64'sd64'd100`), which
+  is not valid Verilog, so any kernel whose control flow was if-converted into a
+  signed compare-against-immediate — a clamp, a saturating add, a branchless
+  wrap-around — could not be simulated at all. Now emits a single correct
+  prefix; `tests/backends/fpga/test_fpga_hls.py` gains a `clamp_signed_imm`
+  kernel.
 - **`long` is still 16-bit at run time on the PDP-11** (and on the Z80, 6502
   and 8086): the type system says four bytes and storage/layout follow that,
   but the IR carries values in 16-bit wires, so arithmetic above 65535 is not

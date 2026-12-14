@@ -59,8 +59,38 @@ instead means:
 | :--- | :--- | :--- |
 | `cfrt_crc32` | `u32(u32 crc, u32 word)` | Incremental CRC-32 over one byte, zlib-compatible: `cfrt_crc32(0, 'a')` is `0xE8B7BE43` and results chain. Eight rounds unrolled, no memory, no state. |
 | `cfrt_sat_add_i16` | `i32(i32 a, i32 b)` | Saturating 16-bit add clamped to `[-32768, 32767]`, branch-free (`OP_MUX`). |
+| `cfrt_ring_init` | `u32(u32 *ring, u32 cap)` | Resets a ring over `ring[0..]` and returns `cap`. |
+| `cfrt_ring_push` | `u32(u32 *ring, u32 value)` | Appends one word; `1` stored, `0` when full. |
+| `cfrt_ring_pop` | `u32(u32 *ring)` | Removes one word; `0` when empty, so check `cfrt_ring_count` first. |
+| `cfrt_ring_count` | `u32(u32 *ring)` | Words currently buffered. |
 
 `--rt-list` prints them.
+
+### The ring buffer
+
+`cfrt_ring_*` is the first capability with state, and it takes the state from
+the caller: an array of 32-bit words that the program declares.
+
+```c
+unsigned ring[16];                     /* 4 header words + 12 slots */
+cfrt_ring_init(ring, 12);
+cfrt_ring_push(ring, packet);
+while (cfrt_ring_count(ring)) use(cfrt_ring_pop(ring));
+```
+
+| Word | Meaning |
+| :--- | :--- |
+| `ring[0]` | capacity |
+| `ring[1]` | write index |
+| `ring[2]` | read index |
+| `ring[3]` | occupancy |
+| `ring[4..]` | data |
+
+The explicit occupancy word is why the ring holds exactly `cap` words; a
+head/tail-only ring can distinguish full from empty only by wasting a slot.
+Keeping the header in the array is also what makes it synthesizable: the
+capability owns no static state, so a kernel that declares the array keeps the
+whole ring in local BRAM.
 
 ## Adding a capability
 
@@ -94,14 +124,31 @@ reported rather than silently miscompiled when a Verilog kernel requests it, and
 the same rule keeps a tracing collector off the retro targets. Nothing in the
 catalog so far is native-only.
 
-## Known limitation
+## Known limitation: repeated calls in one Verilog kernel
 
-Consecutive inlined copies of a multi-state body are not yet schedulable by the
-Verilog emitter: a kernel that chains one capability call into another produces
-a divergence from the native build. The plain-C equivalent of the same
-computation diverges identically, so this is an existing HLS scheduling
-limitation rather than a property of synthesized capabilities. One capability
-call per kernel is unaffected and is covered by `tests/rt/test_rt_caps.py`.
+One capability call per hardware kernel is verified in Verilator. **Two or more
+consecutive calls to the same capability in one kernel do not currently
+simulate correctly**, and the same is true of the plain C equivalent, so this is
+an existing limitation of the HLS state scheduler rather than of synthesized
+capabilities. `tests/rt/test_rt_caps.py` covers the supported shape; the
+uncovered shape is recorded here rather than papered over.
+
+What makes it visible is that a capability is memory-touching and often called
+in a loop. The first divergence appears as a second store sequence reusing a
+base register and index computed for the first, and as load elimination across a
+store through the same pointer, so the second call observes stale header words.
+
+Fixing this belongs to the Verilog memory/state model, not to the catalog.
+
+## Related fix
+
+`OP_MUX_CMP_IMM` used to emit `64'sd64'd100` — two width prefixes on one
+literal — which is not valid Verilog, so any kernel whose control flow was
+if-converted into a signed compare-against-immediate could not even be
+simulated. The ring was the first caller to hit it (the branchless wrap-around
+compare). `src/fpga/verilog.c` now emits a single correct prefix, and
+`tests/backends/fpga/test_fpga_hls.py` has a `clamp_signed_imm` kernel covering
+it.
 
 ## Tests
 
@@ -111,5 +158,6 @@ make test-rt
 
 The suite checks the arithmetic against an independent Python reference, the
 reserved-namespace error path, determinism of the synthesized netlist, that a
-program using no capability is unchanged, and — when `verilator` is installed —
-that the same nodes produce the same values in RTL as in the JIT.
+program using no capability is unchanged, the ring's wrap-around and full/empty
+behaviour, and — when `verilator` is installed — that the same nodes produce the
+same values in RTL as in the JIT.

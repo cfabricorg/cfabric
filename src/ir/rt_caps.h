@@ -22,6 +22,10 @@ typedef enum {
     CF_RT_CAP_NONE = 0,
     CF_RT_CAP_CRC32,      /* reflected CRC-32 over the low byte of `word` */
     CF_RT_CAP_SAT_ADD_I16,/* saturating int16 add, for DSP accumulators */
+    CF_RT_CAP_RING_INIT,  /* reset a caller-owned ring buffer */
+    CF_RT_CAP_RING_PUSH,  /* append a word, reporting whether it fit */
+    CF_RT_CAP_RING_POP,   /* remove a word */
+    CF_RT_CAP_RING_COUNT, /* occupancy */
     CF_RT_CAP_COUNT
 } CfRtCap;
 

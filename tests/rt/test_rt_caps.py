@@ -145,6 +145,77 @@ int main(void) {
     return out, "verilator"
 
 
+def case_ring_native(tmp):
+    """Fill to capacity, overflow, drain part-way, wrap, refill, drain all."""
+    src = """
+#include <stdio.h>
+int main(void) {
+    unsigned ring[16];
+    unsigned i, ok = 1;
+    if (cfrt_ring_init(ring, 5) != 5) ok = 0;
+    if (cfrt_ring_count(ring) != 0) ok = 0;
+    for (i = 1; i <= 5; i++)
+        if (cfrt_ring_push(ring, i * 10 + i) != 1) ok = 0;
+    if (cfrt_ring_count(ring) != 5) ok = 0;
+    if (cfrt_ring_push(ring, 999) != 0) ok = 0;          /* full */
+    printf("%u %u\\n", cfrt_ring_pop(ring), cfrt_ring_pop(ring));
+    printf("%u\\n", cfrt_ring_count(ring));
+    if (cfrt_ring_push(ring, 66) != 1) ok = 0;
+    if (cfrt_ring_push(ring, 77) != 1) ok = 0;
+    if (cfrt_ring_push(ring, 88) != 0) ok = 0;           /* full again */
+    printf("%u\\n", cfrt_ring_count(ring));
+    while (cfrt_ring_count(ring) != 0)
+        printf("%u\\n", cfrt_ring_pop(ring));
+    printf("%u\\n", ok);
+    return 0;
+}
+"""
+    rc, out = build(src, tmp, "ring_native")
+    want = "11 22\n3\n5\n33\n44\n55\n66\n77\n1"
+    assert rc == 0 and out == want, f"ring native: got {out!r}, want {want!r}"
+    return out.splitlines()[0], "native"
+
+
+def case_ring_rtl(tmp):
+    """One capability call per kernel is what the HLS scheduler handles today."""
+    src = """
+#include <stdio.h>
+int main(void) {
+    unsigned ring[16];
+    cfrt_ring_init(ring, 5);
+    printf("%u\\n", cfrt_ring_push(ring, 42));
+    return 0;
+}
+"""
+    rc, out = build(src, tmp, "ring_push_native")
+    assert rc == 0 and out == "1", f"ring push native: got {out!r}"
+    v = build(src, tmp, "ring_push", mode="--verilog")
+    sim = run_verilator(v, tmp, "ring_push")
+    if sim is not None:
+        assert 1 in sim, f"ring push RTL: got {sim}, want 1"
+    return out, ("verilator" if sim is not None else "skipped")
+
+
+def case_ring_roundtrip_rtl(tmp):
+    src = """
+#include <stdio.h>
+int main(void) {
+    unsigned ring[16];
+    cfrt_ring_init(ring, 5);
+    cfrt_ring_push(ring, 42);
+    printf("%u\\n", cfrt_ring_pop(ring));
+    return 0;
+}
+"""
+    rc, out = build(src, tmp, "ring_rt_native")
+    assert rc == 0 and out == "42", f"ring roundtrip native: got {out!r}"
+    v = build(src, tmp, "ring_rt", mode="--verilog")
+    sim = run_verilator(v, tmp, "ring_rt")
+    if sim is not None:
+        assert 42 in sim, f"ring roundtrip RTL: got {sim}, want 42"
+    return out, ("verilator" if sim is not None else "skipped")
+
+
 def case_unknown(tmp):
     src = """
 int main(void) {
@@ -204,6 +275,9 @@ CASES = [
     ("crc32", case_crc32),
     ("sat_add", case_sat_add),
     ("rtl_sat", case_rtl_sat),
+    ("ring_native", case_ring_native),
+    ("ring_rtl", case_ring_rtl),
+    ("ring_roundtrip_rtl", case_ring_roundtrip_rtl),
     ("unknown_capability", case_unknown),
     ("deterministic", case_deterministic),
     ("rt_list", case_list),

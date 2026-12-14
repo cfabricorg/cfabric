@@ -13,7 +13,7 @@ CFabric compiles C99 (plus Fab, Vala, V, and FPGA-focused micro-languages) throu
 - **Real-world C99**: Compiles `doomgeneric` (82 TUs), a Game Boy emulator, and the unmodified 9.8 MB **SQLite 3.55 amalgamation + `shell.c`** ([`docs/sqlite.md`](docs/sqlite.md)).
 - **Embeddable**: Ship the C99 JIT as `libcfabric` or a position-independent image library via [`meson.build`](meson.build) ([`include/cf_image.h`](include/cf_image.h)).
 - **FPGA HLS (`--verilog`)**: Emits exact-width `[W-1:0]` 2-process FSMD Verilog-2001 with multi-cycle `ST_DIV` division, verified in Verilator, Lattice iCE40UP5K (`nextpnr-ice40`), and Spartan-6 (`XC6SLX9` Numato Mimas V2 VGA).
-- **Synthesized runtime**: `cfrt_*` capabilities (CRC-32, saturating DSP add, …) are emitted into the netlist on demand, so a program that calls one needs no header, no runtime library and no link step — on native targets *and* in the generated RTL ([`docs/rt-runtime.md`](docs/rt-runtime.md), `--rt-list`).
+- **Synthesized runtime**: `cfrt_*` capabilities (CRC-32, saturating DSP add, a caller-owned ring buffer, …) are emitted into the netlist on demand, so a program that calls one needs no header, no runtime library and no link step — on native targets *and* in the generated RTL ([`docs/rt-runtime.md`](docs/rt-runtime.md), `--rt-list`).
 
 ---
 
