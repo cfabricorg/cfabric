@@ -83,7 +83,7 @@ static void array_runtime(void) {
         "    a->length = n; a->data = a + 1; return a;\n"
         "}\n"
         "static JArray *jmatrix(int *dims, int count, size_t width) {\n");
-    OUT("    for (int i = 0; i < count; i++) if (dims[i] < 0) { je = %d; jmessage = \"negative array size\"; return 0; }\n", J_NEGATIVE_SIZE);
+    OUT("    for (int i = 0; i < count; i++) if (dims[i] < 0) { jfail(%d, \"negative array size\"); return 0; }\n", exception_tag(EX_NegativeArraySizeException));
     mb_puts(j.out,
         "    int n = dims[0];\n"
         "    if (count == 1) return jarray(n, width);\n"
@@ -92,9 +92,9 @@ static void array_runtime(void) {
         "    return a;\n"
         "}\n"
         "static int jlength(JArray *a) {\n");
-    OUT("    if (!a) { je = %d; jmessage = \"null array\"; return 0; } return a->length; }\n", J_NULL);
+    OUT("    if (!a) { jfail(%d, \"null array\"); return 0; } return a->length; }\n", exception_tag(EX_NullPointerException));
     OUT("static void *jat(JArray *a, int i, size_t width) {\n"
         "    int n = jlength(a); if (je) return 0;\n"
-        "    if (i < 0 || i >= n) { je = %d; jmessage = \"array index out of bounds\"; return 0; }\n"
-        "    return (char *)a->data + i * width; }\n", J_ARRAY_BOUNDS);
+        "    if (i < 0 || i >= n) { jfail(%d, \"array index out of bounds\"); return 0; }\n"
+        "    return (char *)a->data + i * width; }\n", exception_tag(EX_ArrayIndexOutOfBoundsException));
 }

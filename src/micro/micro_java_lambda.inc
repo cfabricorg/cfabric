@@ -58,7 +58,7 @@ static JValue target_expression(int type) {
         for (int k = l->first; k < j.ncapture; k++) if (captures[k].name == v->name) seen = true;
         if (seen) continue;
         if (v->written) JERR(p, "captured Java local must be effectively final");
-        if (v->type <= J_EXCEPTION && !is_array(v->type)) JERR(p, "unsupported Java lambda capture");
+        if (v->type <= J_LINKER && !is_array(v->type)) JERR(p, "unsupported Java lambda capture");
         if (j.ncapture == J_TOKENS) JERR(p, "too many Java lambda captures");
         v->fixed = true;
         captures[j.ncapture++] = *v;

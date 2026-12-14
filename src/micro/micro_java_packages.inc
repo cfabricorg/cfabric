@@ -14,6 +14,7 @@ static JImport imports[J_IMPORTS];
 static char packages[J_PACKAGES][512], source_bytes[SRC_BUF_INITIAL_SIZE];
 static struct {
     int count, nimports, npackages, ndefined;
+    bool exceptions;
     size_t used;
     char root[J_PATH], dir[J_PATH];
 } files;
@@ -89,6 +90,33 @@ static bool source_known(int pkg, int token) {
     return false;
 }
 
+/* Load the exception hierarchy as one unit. Explicit throws and runtime
+ * faults then have the same object layout and use normal virtual dispatch. */
+#define JAVA_EXCEPTIONS(X) \
+    X(Exception, Throwable) X(RuntimeException, Exception) \
+    X(IllegalArgumentException, RuntimeException) X(IllegalStateException, RuntimeException) \
+    X(ArithmeticException, RuntimeException) X(NullPointerException, RuntimeException) \
+    X(IndexOutOfBoundsException, RuntimeException) X(UnsupportedOperationException, RuntimeException) \
+    X(ArrayIndexOutOfBoundsException, IndexOutOfBoundsException) X(NegativeArraySizeException, RuntimeException) \
+    X(Error, Throwable) X(AssertionError, Error)
+#define EX_CLASS(T, B) "class " #T " extends " #B " { " #T "() {} " #T "(String s) { super(s); } } "
+static const char exception_source[] =
+    "package java.lang; class Throwable { String detailMessage; Throwable() {} "
+    "Throwable(String s) { detailMessage = s; } String getMessage() { return detailMessage; } } "
+    JAVA_EXCEPTIONS(EX_CLASS);
+#undef EX_CLASS
+#define EX_INDEX(T, B) EX_##T,
+enum { EX_Throwable, JAVA_EXCEPTIONS(EX_INDEX) EX_COUNT };
+#undef EX_INDEX
+#define EX_NAME(T, B) #T,
+static bool exception_name(int token) {
+    static const char *const names[] = {"Throwable", JAVA_EXCEPTIONS(EX_NAME)};
+    for (int i = 0; i < EX_COUNT; i++) if (named(token, names[i])) return true;
+    return false;
+}
+#undef EX_NAME
+#undef JAVA_EXCEPTIONS
+
 /* Declare supported JDK functional interfaces in Java itself so ordinary
  * signature checks and virtual dispatch apply equally to user classes. */
 static const char *standard_interface(int pkg, int token) {
@@ -119,6 +147,11 @@ static void queue_source(int pkg, int token, const char *source) {
 
 static bool load_type(int pkg, int token, bool inline_code) {
     if (source_known(pkg, token)) return true;
+    if (!strcmp(packages[pkg], "java/lang") && exception_name(token)) {
+        if (!files.exceptions) queue_source(pkg, token, exception_source);
+        files.exceptions = true;
+        return true;
+    }
     const char *builtin = standard_interface(pkg, token);
     if (builtin) {
         queue_source(pkg, token, builtin);
@@ -234,7 +267,8 @@ static void load_sources(const char *src, const char *path) {
                     for (int k = u->imports; k < u->end_imports; k++)
                         if (imports[k].name && same(imports[k].name, i)) explicit = true;
                     if (!explicit && !load_type(u->package, i, !path)) {
-                        if (named(i, "Runnable") || named(i, "Object")) load_type(intern_package("java/lang", i), i, !path);
+                        if (named(i, "Runnable") || named(i, "Object") || exception_name(i))
+                            load_type(intern_package("java/lang", i), i, !path);
                         for (int k = u->imports; k < u->end_imports; k++)
                             if (!imports[k].name) load_type(imports[k].package, i, !path);
                     }

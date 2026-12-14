@@ -114,7 +114,7 @@ static JValue parse_switch(bool as_value) {
     OUT("goto jbreak%d; jtest%d: ;\n", id, id);
     if (null_arm) OUT("if (!js%d) goto jcase%d;\n", id, null_arm);
     else if (reference_type(key.type))
-        OUT("if (!js%d) { je = %d; jmessage = \"null switch selector\"; %s }\n", id, J_NULL, propagate());
+        OUT("if (!js%d) { jfail(%d, \"null switch selector\"); %s }\n", id, exception_tag(EX_NullPointerException), propagate());
     if (total && fallback) JERR(id, "unconditional Java pattern conflicts with default");
     if (is_enum(key.type) && constants == classes[key.type].constants) total = true;
     if (patterned && !total && !fallback) JERR(id, "non-exhaustive Java pattern switch");

@@ -462,6 +462,8 @@ class Child extends Parent {
 
         verify(EXAMPLES / "Enums.java", "PENNY 0 1\nDIME 1 10\nPENNY\ntrue\nstart\nmissing\n")
 
+        verify(EXAMPLES / "Exceptions.java", "404\ncleanup\ntrue\nnot found\n")
+
         def program(body):
             return "class Main { public static void main(String[] args) {" + body + "} }"
 
@@ -474,6 +476,8 @@ class Child extends Parent {
         run(CF, "--lang=java", "--verilog", "--tb", "-o", tmp / "sum.v", "-e", numeric)
         foreign = (EXAMPLES / "Foreign.java").read_text()
         errors = [
+            (program("throw new Main();"), "expected a Java throwable"),
+            (program("try {} catch (Main e) {}"), "expected a Java throwable"),
             ("enum E { A, A }", "duplicate enum"),
             ("enum E { A; static void main(){ new E(); } }", "instantiate Java enum"),
             ("enum E { A; static void main(){ switch(A){case B: break;} } }", "expected enum constant"),

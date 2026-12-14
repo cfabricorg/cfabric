@@ -10,7 +10,7 @@ enum { J_CLASSES = 128, J_MEMBERS = 1024, J_PARAMS = 16, J_ARGS = 128, J_TOKENS 
 enum {
     J_VOID = 0, J_INT = -1, J_LONG = -2, J_BOOL = -3, J_CHAR = -4,
     J_FLOAT = -5, J_DOUBLE = -6, J_STRING = -7, J_BYTE = -8, J_SHORT = -9,
-    J_EXCEPTION = -10, J_LINKER = -11, J_LOOKUP = -12, J_HANDLE = -13,
+    J_LINKER = -11, J_LOOKUP = -12, J_HANDLE = -13,
     J_ARENA = -14, J_ADDRESS = -15, J_UNKNOWN = -16, J_NULLREF = -17
 }; /* Positive types index classes. */
 
@@ -55,7 +55,7 @@ static struct {
     MicroBuf *out, *preamble, body;
     int pos, nclass, nmember, nlocal, entry, owner, method, handler;
     int depth, temp, argv, targets, ntokens, nlambda, ncapture;
-    int ncase, object, npattern;
+    int ncase, object, npattern, throwable, message;
     bool arrows, case_label, abrupt, static_init, enums;
     JCleanup *cleanup;
     JTarget target[J_DEPTH + 1];
@@ -246,7 +246,7 @@ static const char *ctype(int type) {
         "const char *", "signed char", "short"
     };
     if (is_array(type)) return "JArray *";
-    if (type == J_ADDRESS || type == J_EXCEPTION) return "const char *";
+    if (type == J_ADDRESS) return "const char *";
     return type <= 0 && type >= J_SHORT ? scalar[-type] : "JObject *";
 }
 
@@ -376,11 +376,11 @@ static void index_class(int c) {
         *m = (JMember){.owner = c};
         bool abstract = false, default_method = classes[c].iface && take(K_DEFAULT);
         modifiers(&m->shared, &m->fixed, &m->override, &abstract);
-        if (take(K_ENUM)) {
-            /* Member enums were indexed with their enclosing class. */
+        if (take(K_ENUM) || (m->shared && take(K_CLASS))) {
+            /* Member types were indexed with their enclosing class. */
             int nested = 1;
             while (nested <= j.nclass && classes[nested].name != j.pos) nested++;
-            if (nested > j.nclass) JERR(j.pos, "invalid member enum");
+            if (nested > j.nclass) JERR(j.pos, "invalid member type");
             j.pos = after_group(classes[nested].body, '{');
             j.nmember--;
             continue;
@@ -397,6 +397,7 @@ static void index_class(int c) {
             constructor = j.objects = true;
         }
         if (!m->method) {
+            if (c == j.throwable && named(m->name, "detailMessage")) j.message = j.nmember;
             if (lookup(c, m->name, 0, false) != j.nmember)
                 JERR(m->name, "duplicate Java field '%.*s'", NAME(m->name));
             if (classes[c].iface) m->shared = m->fixed = true;
@@ -478,7 +479,7 @@ static void index_unit(int last, int enclosing) {
         if (named(c.name, "Object") && !strcmp(packages[package_of(c.name)], "java/lang")) j.object = owner;
         for (int p = c.body + 1; p < end - 1; p++) {
             if (tokens[p].match > p) p = tokens[p].match;
-            else if (at(p, K_ENUM)) {
+            else if (at(p, K_ENUM) || (at(p, K_CLASS) && !at(p - 1, '.'))) {
                 j.pos = p;
                 index_unit(p, owner);
                 p = j.pos - 1;
@@ -491,6 +492,7 @@ static void index_unit(int last, int enclosing) {
 static void index_program(void) {
     for (int i = 0; i < files.count; i++) {
         j.pos = units[i].first;
+        if (units[i].source == exception_source) j.throwable = j.nclass + 1;
         index_unit(units[i].last, 0);
     }
     for (int c = 1; c <= j.nclass; c++) {
@@ -619,11 +621,10 @@ static const char *propagate(void) {
     return members[j.method].type == J_VOID ? "return;" : "return 0;";
 }
 
-enum {
-    J_THROWABLE = 1, J_CHECKED, J_RUNTIME, J_ARGUMENT, J_STATE, J_ARITHMETIC,
-    J_NULL, J_BOUNDS, J_UNSUPPORTED, J_ARRAY_BOUNDS, J_NEGATIVE_SIZE,
-    J_ERROR, J_ASSERTION
-};
+static int exception_tag(int kind) {
+    /* Without a catch or named throwable only the uncaught diagnostic uses the tag. */
+    return j.throwable ? j.throwable + kind : -kind;
+}
 
 #include "micro_java_lambda.inc"
 #include "micro_java_arrays.inc"
@@ -716,10 +717,6 @@ static JValue primary(void) {
         if (j.case_label && !v->fixed) JERR(t, "expected constant case label");
         if (v->type == J_HANDLE) return invoke(v->extra);
         if (v->type == J_ARENA) return arena_string();
-        if (v->type == J_EXCEPTION) {
-            expect('.'); expect_name("getMessage"); expect('('); expect(')');
-            return (JValue){.type = J_STRING, .code = format("v%d", v->name), .statement_expr = true};
-        }
         if (v->type == J_LOOKUP || v->type == J_LINKER) JERR(t, "unsupported Java foreign operation");
         JValue result = value(v->type, format("v%d", v->name));
         result.binding = (int)(v - locals) + 1;
@@ -834,20 +831,11 @@ static JValue expression(int prec) {
     return a;
 }
 
-/* An exception carries a kind and a message. The order groups all supported
- * RuntimeException subclasses together for a catch on the base type. */
-static int exception_kind(void) {
-    static const char *const kinds[] = {
-        "Throwable", "Exception", "RuntimeException", "IllegalArgumentException",
-        "IllegalStateException", "ArithmeticException", "NullPointerException",
-        "IndexOutOfBoundsException", "UnsupportedOperationException",
-        "ArrayIndexOutOfBoundsException", "NegativeArraySizeException",
-        "Error", "AssertionError"
-    };
-    int t = name();
-    for (size_t i = 0; i < sizeof(kinds) / sizeof(*kinds); i++)
-        if (named(t, kinds[i])) return (int)i + 1;
-    JERR(t, "unsupported Java exception '%.*s'", NAME(t));
+static int catch_type(void) {
+    int pos = j.pos, type = read_type();
+    if (!derives(type, j.throwable)) JERR(pos, "expected a Java throwable type");
+    classes[type].matched = true;
+    return type;
 }
 
 static void assertion_statement(void) {
@@ -866,26 +854,16 @@ static void assertion_statement(void) {
     }
     expect(';');
     if (g_cf.java_assertions)
-        OUT("{ if (!(%s)) { jmessage = %s; je = %d; %s } }\n", cond.code, msg, J_ASSERTION, propagate());
+        OUT("{ if (!(%s)) { jfail(%d, %s); %s } }\n", cond.code, exception_tag(EX_AssertionError), msg, propagate());
     else OUT(";\n");
 }
 
 static void throw_statement(void) {
-    if (take(K_NULL)) {
-        OUT("{ je = %d; jmessage = \"throw null\"; %s }\n", J_NULL, propagate());
-    } else if (take(K_NEW)) {
-        int kind = exception_kind();
-        expect('(');
-        JValue msg = at(j.pos, ')') ? value(J_STRING, "\"null\"") : expression(1);
-        check_type(J_STRING, msg.type, j.pos);
-        expect(')');
-        OUT("{ jmessage = %s; je = %d; %s }\n", msg.code, kind, propagate());
-    } else {
-        JVar *v = local(name());
-        if (!v || v->type != J_EXCEPTION) JERR(j.pos, "expected a caught Java exception");
-        OUT("{ jmessage = v%d; je = jk%d; %s }\n", v->name, v->name, propagate());
-    }
+    JValue v = expression(1);
+    if (v.type != J_NULLREF && !derives(v.type, j.throwable)) JERR(j.pos, "expected a Java throwable");
     expect(';');
+    OUT("{ je = %s; if (!je) jfail(%d, \"throw null\"); %s }\n",
+        v.code, exception_tag(EX_NullPointerException), propagate());
 }
 
 enum { J_RETURN = 1, J_BREAK, J_CONTINUE };
@@ -947,16 +925,12 @@ static void try_statement(void) {
         OUT("goto done%d; catch%d: ;\n", id, id);
         while (take(K_CATCH)) {
             expect('(');
-            int kind = exception_kind();
-            int var = name();
+            bool fixed = take(K_FINAL);
+            int kind = catch_type(), var = name();
             expect(')');
             int saved = j.nlocal;
-            bind((JVar){.name = var, .type = J_EXCEPTION, .fixed = true});
-            if (kind == J_CHECKED || kind == J_RUNTIME)
-                OUT("if (je >= %d && je < %d", kind, J_ERROR);
-            else OUT("if (je %s %d", kind == J_THROWABLE || kind == J_ERROR ? ">=" : "==", kind);
-            if (kind == J_BOUNDS) OUT(" || je == %d", J_ARRAY_BOUNDS);
-            OUT(") { int jk%d = je; const char *v%d = jmessage; je = 0;\n", var, var);
+            bind((JVar){.name = var, .type = kind, .fixed = fixed});
+            OUT("if (jis%d(je)) { JObject *v%d = je; je = 0;\n", kind, var);
             block();
             OUT("} else ");
             j.nlocal = saved;
@@ -968,11 +942,9 @@ static void try_statement(void) {
         expect(K_FINALLY);
         j.cleanup = frame.outer;
         /* A new exception or return in finally supersedes the pending one. */
-        OUT("catch%d: ; int jpending%d = je; const char *jmsg%d = jmessage; je = 0;\n",
-            fin, fin, fin);
+        OUT("catch%d: ; JObject *jpending%d = je; je = 0;\n", fin, fin);
         block();
-        OUT("if (jpending%d) { je = jpending%d; jmessage = jmsg%d; %s }\n",
-            fin, fin, fin, propagate());
+        OUT("if (jpending%d) { je = jpending%d; %s }\n", fin, fin, propagate());
         for (int target = 0; target <= frame.targets; target++) {
             for (int reason = J_RETURN; reason <= J_CONTINUE; reason++) {
                 if (!(frame.exits[target] & (1u << reason))) continue;
@@ -1204,11 +1176,13 @@ static void emit_runtime(void) {
     if (j.ffm) OUT("#include <ctype.h>\n#include <math.h>\n");
     if (j.objects || j.arrays || j.strings || j.ffm || j.exceptions) OUT("#include <stdlib.h>\n#include <string.h>\n");
     OUT("static const char *jtext(const char *s) { return s ? s : \"null\"; }\n");
-    if (j.exceptions) OUT("static int je; static const char *jmessage;\n");
-    if (j.objects || j.arrays || j.strings) OUT("static void *jalloc(size_t); static void jfree(void);\n");
+    OUT("typedef struct JObject JObject;\n");
+    if (j.exceptions) OUT("static JObject *je; static void jfail(int, const char *);\n");
+    if (j.exceptions || j.strings) OUT("static void *jalloc(size_t); static void jfree(void);\n");
     if (j.arrays || j.strings) OUT("static const char *jcat(const char *, const char *); static const char *jnum(long long);\n");
     if (j.arrays) array_runtime();
-    OUT("typedef struct JObject JObject;\nstruct JObject { int tag;\n");
+    OUT("struct JObject { int tag;\n");
+    if (j.exceptions && !j.message) OUT("const char *jf0;\n");
     if (j.arrows) OUT("JObject *outer;\n");
     if (j.enums) OUT("const char *ename; int ordinal;\n");
     if (j.object) OUT("void *payload;\n");
@@ -1217,8 +1191,12 @@ static void emit_runtime(void) {
         if (!m->method && !m->shared) OUT("%s jf%d;\n", ctype(m->type), i);
     }
     OUT("};\n");
-    if (j.exceptions) OUT("static JObject *jnonnull(JObject *o) { if (!o) { je = %d; "
-                          "jmessage = \"null receiver\"; } return o; }\n", J_NULL);
+    if (j.exceptions) {
+        OUT("static void jfail(int tag, const char *msg) { je = jalloc(sizeof(JObject)); "
+            "je->tag = tag; je->jf%d = msg; }\n", j.message);
+        OUT("static JObject *jnonnull(JObject *o) { if (!o) jfail(%d, \"null receiver\"); return o; }\n",
+            exception_tag(EX_NullPointerException));
+    }
     if (j.object) OUT("static JObject *jbox(void *p, int type) { if (!p) return 0;\n"
                       "JObject *o = jalloc(sizeof(JObject)); o->tag = type; o->payload = p; return o; }\n");
     for (int c = 1; c <= j.nclass; c++) OUT("static bool jis%d(JObject *o);\n", c);
@@ -1232,7 +1210,7 @@ static void emit_runtime(void) {
 /* Only emit allocation code when a new object or a real concatenation
  * was lowered. A numeric '+' must remain synthesizable for --verilog. */
 static void emit_heap(void) {
-    if (j.objects || j.arrays || j.concat) {
+    if (j.exceptions || j.concat) {
         mb_puts(j.out,
             "typedef struct JMem { struct JMem *next; } JMem;\n"
             "static JMem *jheap;\n"
@@ -1440,8 +1418,9 @@ void micro_java_to_c(const char *src, const char *path, MicroBuf *out) {
         }
         OUT("status = jm%d(%s);\n", j.entry, j.argv ? "args" : "");
         if (j.exceptions) OUT("failed: if (je) { fprintf(stderr, \"%%s: %%s\\n\", "
-                              "je == %d ? \"AssertionError\" : \"Uncaught exception\", jtext(jmessage)); status = 1; }\n", J_ASSERTION);
-        if (j.objects || j.arrays || j.concat) OUT("jfree();\n");
+                              "je->tag == %d ? \"AssertionError\" : \"Uncaught exception\", jtext(je->jf%d)); status = 1; }\n",
+                              exception_tag(EX_AssertionError), j.message);
+        if (j.exceptions || j.concat) OUT("jfree();\n");
         OUT("return status; }\n");
     }
     for (int i = 0; i < j.nlambda; i++) emit_lambda(i);

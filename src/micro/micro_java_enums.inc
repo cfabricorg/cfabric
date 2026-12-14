@@ -52,11 +52,11 @@ static void enum_runtime(void) {
         for (int i = 0; i < cl->constants; i++)
             OUT("((JObject **)a->data)[%d] = jf%d;\n", i, cl->first_constant + i);
         OUT("return a; }\nstatic JObject *jvalue%d(const char *s) {\n", c);
-        OUT("if (!s) { je = %d; jmessage = \"null enum name\"; return 0; }\n", J_NULL);
+        OUT("if (!s) { jfail(%d, \"null enum name\"); return 0; }\n", exception_tag(EX_NullPointerException));
         for (int i = 0; i < cl->constants; i++) {
             int id = cl->first_constant + i;
             OUT("if (!strcmp(s, \"%.*s\")) return jf%d;\n", NAME(members[id].name), id);
         }
-        OUT("je = %d; jmessage = \"unknown enum constant\"; return 0; }\n", J_ARGUMENT);
+        OUT("jfail(%d, \"unknown enum constant\"); return 0; }\n", exception_tag(EX_IllegalArgumentException));
     }
 }

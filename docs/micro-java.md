@@ -198,12 +198,17 @@ and exceptional exits. A `finally` block runs when control leaves the try or
 catch body, including a return, break or continue. A return or exception from
 the finalizer replaces the pending result or exception.
 
-Supported types are `Throwable`, `Exception`, `RuntimeException`,
+[Exceptions.java](../examples/micro/java/Exceptions.java) defines an exception
+with a message and a numeric field. Extend `Exception`, `RuntimeException`,
+a supported subclass or another custom exception. Throw an instance and
+catch it by its own type or an ancestor. Rethrowing preserves identity.
+
+The built-in hierarchy includes `Throwable`, `Exception`, `RuntimeException`,
 `IllegalArgumentException`, `IllegalStateException`, `ArithmeticException`,
-`NullPointerException`, `IndexOutOfBoundsException` and
-`UnsupportedOperationException`. There is no automatic conversion of native
-faults to exceptions. Custom exception classes, checked-exception analysis,
-multi-catch with `|` and stack traces are unsupported.
+`NullPointerException`, `IndexOutOfBoundsException`,
+`ArrayIndexOutOfBoundsException`, `NegativeArraySizeException`,
+`UnsupportedOperationException`, `Error` and `AssertionError`.
+Checked-exception analysis, multi-catch and stack traces are unsupported.
 
 ## Calling C
 
@@ -250,7 +255,7 @@ python3 tests/frontends/micro/test_micro_java.py
 
 ## Remaining gaps
 
-- Class files as input, nested classes, records,
+- Class files as input, non-static inner classes, records,
   and generics are unsupported.
 - Collections, boxing and most library APIs are missing.
 - Access modifiers are parsed without enforcement. Type checking and
