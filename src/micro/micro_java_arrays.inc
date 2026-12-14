@@ -62,6 +62,7 @@ static JValue new_array(int type) {
 static void enhanced_for(int type, int var, bool fixed) {
     JValue a = expression(1);
     if (!is_array(a.type)) JERR(var, "enhanced for requires a Java array");
+    if (type == J_UNKNOWN) type = a.type + J_DIM;
     check_type(type, a.type + J_DIM, var);
     expect(')');
     bind((JVar){.name = var, .type = type, .fixed = fixed});

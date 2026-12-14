@@ -68,6 +68,13 @@ assertion evaluates the detail and throws `AssertionError`, catchable as
 `AssertionError`, `Error` or `Throwable`. Use a string or scalar detail.
 With `-da` neither expression runs.
 
+## Local type inference
+
+[Inference.java](../examples/micro/java/Inference.java) uses `var` and
+`final var` for initialized locals, loop variables and lambda parameters.
+Each inferred local needs one initializer with a known type. A bare
+`null`, array literal or lambda supplies no type on its own.
+
 ## Constants
 
 Use `final int limit = 10;` for a local and `static final int LIMIT = 10;`

@@ -450,6 +450,8 @@ class Child extends Parent {
 
         verify(EXAMPLES / "Nulls.java", "null\nvalue=null\ntrue\nmethod\nfield\nthrow\n")
 
+        verify(EXAMPLES / "Inference.java", "result=20\n")
+
         def program(body):
             return "class Main { public static void main(String[] args) {" + body + "} }"
 
@@ -462,6 +464,10 @@ class Child extends Parent {
         run(CF, "--lang=java", "--verilog", "--tb", "-o", tmp / "sum.v", "-e", numeric)
         foreign = (EXAMPLES / "Foreign.java").read_text()
         errors = [
+            (program("var x;"), "var requires"),
+            (program("var x = null;"), "var requires"),
+            (program("var x = 1, y = 2;"), "var requires"),
+            (program("final var x=1; x++;"), "final"),
             (program("int i = null;"), "incompatible"),
             (program("boolean b = 1 == null;"), "null operation"),
             ("class A { static A a; int f(){return 1;} static void main(){ a.f(); } }", "null receiver"),

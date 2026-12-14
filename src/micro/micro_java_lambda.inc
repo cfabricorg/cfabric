@@ -24,13 +24,14 @@ static JValue target_expression(int type) {
     *l = (JLambda){.iface = type, .sam = sam, .method = J_MEMBERS - id, .first = j.ncapture};
     JMember *m = &members[l->method], *sig = &members[sam];
     *m = (JMember){.type = sig->type, .owner = j.owner, .shared = members[j.method].shared};
-    bool parens = take('(');
+    bool parens = take('('), inferred = parens && named(j.pos, "var") && at(j.pos + 1, ID);
     if (!parens || !at(j.pos, ')')) {
         do {
             if (m->count >= sig->count) JERR(j.pos, "too many Java lambda parameters");
             JVar *v = &m->params[m->count];
             v->type = sig->params[m->count++].type;
-            if (parens && type_at(j.pos) != J_UNKNOWN && !at(j.pos + 1, ',') && !at(j.pos + 1, ')')) {
+            if (inferred) expect_name("var");
+            else if (parens && type_at(j.pos) != J_UNKNOWN && !at(j.pos + 1, ',') && !at(j.pos + 1, ')')) {
                 if (read_type() != v->type) JERR(j.pos, "wrong Java lambda parameter type");
             }
             v->name = name();

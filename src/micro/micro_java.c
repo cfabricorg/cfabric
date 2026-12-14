@@ -992,15 +992,25 @@ static void expression_list(bool list) {
 static bool simple_statement(bool for_init) {
     bool fixed = take(K_FINAL);
     if (j.ffm && foreign_declaration()) return false;
-    if (!fixed && !at(j.pos, K_CONST) && (type_at(j.pos) == J_UNKNOWN || at(j.pos + 1, '.'))) {
+    bool infer = at(j.pos + 1, ID) && take_name("var");
+    if (!infer && !fixed && !at(j.pos, K_CONST) && (type_at(j.pos) == J_UNKNOWN || at(j.pos + 1, '.'))) {
         expression_list(for_init);
         return false;
     }
-    int type = read_type();
+    int type = infer ? J_UNKNOWN : read_type();
     int token = name();
     if (for_init && take(':')) {
         enhanced_for(type, token, fixed);
         return true;
+    }
+    if (infer) {
+        if (!take('=') || at(j.pos, '{')) JERR(token, "var requires a typed initializer");
+        JValue init = expression(1);
+        if (init.type == J_VOID || init.type == J_NULLREF || at(j.pos, ','))
+            JERR(token, "var requires one non-null typed initializer");
+        bind((JVar){.name = token, .type = init.type, .fixed = fixed});
+        OUT("%s v%d = %s", ctype(init.type), token, init.code);
+        return false;
     }
     for (;;) {
         OUT("%s v%d", ctype(type), token);
