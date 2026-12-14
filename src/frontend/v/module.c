@@ -674,15 +674,6 @@ static bool matching_builtin_function(VLexer lex, CfStr name, CfStr receiver) {
            take(&lex, V_NAME) && lex.token.kind == '(';
 }
 
-static void skip_builtin_group(VLexer *lex, int open, int close) {
-    unsigned depth = 0;
-    do {
-        if (lex->token.kind == open) depth++;
-        if (lex->token.kind == close) depth--;
-        v_advance(lex);
-    } while (depth && lex->token.kind);
-}
-
 typedef struct {
     CfStr name, receiver;
     int kind;
@@ -700,7 +691,7 @@ static bool builtin_branch(VLexer *branch, VLexer *body, VLexer *condition) {
     if (keyword == V_CT_IF || take(branch, V_CT_IF)) {
         *condition = *branch;
         while (branch->token.kind && branch->token.kind != '{') {
-            if (branch->token.kind == '(') skip_builtin_group(branch, '(', ')');
+            if (branch->token.kind == '(') v_skip_group(branch, '(');
             else v_advance(branch);
         }
     } else {
@@ -709,7 +700,7 @@ static bool builtin_branch(VLexer *branch, VLexer *body, VLexer *condition) {
     if (branch->token.kind != '{') return false;
     *body = *branch;
     v_advance(body);
-    skip_builtin_group(branch, '{', '}');
+    v_skip_group(branch, '{');
     return true;
 }
 
@@ -774,11 +765,11 @@ static bool search_builtin_scope(VLexer lex, const VBuiltinSearch *search, VLexe
             continue;
         }
         if (lex.token.kind == '{') {
-            skip_builtin_group(&lex, '{', '}');
+            v_skip_group(&lex, '{');
             continue;
         }
         VLexer start = lex;
-        while (take(&lex, '@') && lex.token.kind == '[') skip_builtin_group(&lex, '[', ']');
+        while (take(&lex, '@') && lex.token.kind == '[') v_skip_group(&lex, '[');
         bool public = take(&lex, V_PUB);
         VLexer head = lex;
         int kind = search->kind;

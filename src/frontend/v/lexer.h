@@ -28,6 +28,7 @@ typedef struct {
 } VLexer;
 
 void v_advance(VLexer *lex);
+bool v_skip_group(VLexer *lex, int open);
 uint32_t v_store_string(VToken token);
 uint32_t v_store_string_text(CfStr text, int line);
 uint32_t v_store_sized_string(CfStr text, int line, uint32_t *embedded_size);

@@ -498,7 +498,7 @@ static VType inference_call_result(VParser *p, uint16_t module, VToken name, VTy
 
 static VType inference_named_literal(VParser *p, uint16_t module, VToken name, VLexer *argument) {
     VType type = named_type(p, module, name);
-    if (!type || !skip_group(argument, '{', '}')) return VT_VOID;
+    if (!type || !v_skip_group(argument, '{')) return VT_VOID;
     return path_value_type(p, type, argument, true);
 }
 
@@ -544,7 +544,7 @@ static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, 
             return enum_type(type) && lookup_enum_member(type, member.text) ? type : VT_VOID;
         }
         VLexer args = *argument;
-        if (!skip_group(argument, '(', ')')) return VT_VOID;
+        if (!v_skip_group(argument, '(')) return VT_VOID;
         VType result = module >= 0
             ? inference_call_result(p, (uint16_t)module, member, receiver, args, depth + 1)
             : VT_VOID;
@@ -570,7 +570,7 @@ static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, 
     }
     if (argument->token.kind == '(') {
         VLexer args = *argument;
-        if (!skip_group(argument, '(', ')')) return VT_VOID;
+        if (!v_skip_group(argument, '(')) return VT_VOID;
         if (callback_type(type)) return path_value_type(p, callback_of(type)->result, argument, true);
         if (type) return VT_VOID;
         uint16_t module = current_module(p);
@@ -591,7 +591,7 @@ static VType inference_typed_literal(VParser *p, VLexer start, VLexer *argument)
     VLexer after = p->lex;
     p->lex = saved;
     int open = after.token.kind;
-    if ((open != '{' && open != '(') || !skip_group(&after, open, open == '{' ? '}' : ')'))
+    if ((open != '{' && open != '(') || !v_skip_group(&after, open))
         return VT_VOID;
     *argument = after;
     return path_value_type(p, type, argument, true);
@@ -608,7 +608,7 @@ static VType inference_array_literal(VParser *p, VLexer start, VLexer *argument,
         return inference_typed_literal(p, start, argument);
 
     VLexer after = start;
-    if (!skip_group(&after, '[', ']')) return VT_VOID;
+    if (!v_skip_group(&after, '[')) return VT_VOID;
     bool fixed = after.token.kind == '!';
     uint32_t count = 0;
     VType element = VT_VOID;
@@ -637,7 +637,7 @@ static VType inference_map_literal(VParser *p, VLexer start, VLexer *argument, u
     if (!key || argument->token.kind != ':') return VT_VOID;
     v_advance(argument);
     VType value = inference_expression(p, argument, 1, depth + 1).type;
-    if (!value || !skip_group(&start, '{', '}')) return VT_VOID;
+    if (!value || !v_skip_group(&start, '{')) return VT_VOID;
     *argument = start;
     return path_value_type(p, map_tag(key, value, start.token.line), argument, true);
 }
@@ -729,7 +729,7 @@ static VNumericOperand infer_argument(VParser *p, VLexer argument, unsigned dept
 
 static int optional_return_parameter(const VGenericFunction *generic) {
     VLexer result = generic->parameters;
-    if (!skip_group(&result, '(', ')') || result.token.kind != '?') return -1;
+    if (!v_skip_group(&result, '(') || result.token.kind != '?') return -1;
     v_advance(&result);
     if (result.token.kind != V_NAME) return -1;
     VToken payload = result.token;
@@ -777,15 +777,15 @@ static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLe
         }
         unsigned arrays = 0;
         while (parameter.token.kind == '[') {
-            if (!skip_group(&parameter, '[', ']')) return false;
+            if (!v_skip_group(&parameter, '[')) return false;
             arrays++;
         }
         int index = parameter.token.kind == V_NAME ? parameter_index(&bindings->params, parameter.token.text) : -1;
         v_advance(&parameter);
         if (parameter.token.kind != ',' && parameter.token.kind != ')') index = -1;
         while (parameter.token.kind && parameter.token.kind != ',' && parameter.token.kind != ')') {
-            if (parameter.token.kind == '[') skip_group(&parameter, '[', ']');
-            else if (parameter.token.kind == '(') skip_group(&parameter, '(', ')');
+            if (parameter.token.kind == '[') v_skip_group(&parameter, '[');
+            else if (parameter.token.kind == '(') v_skip_group(&parameter, '(');
             else v_advance(&parameter);
         }
         for (unsigned i = 0; (variadic || i < count) && argument.token.kind != ')'; i++) {
@@ -814,9 +814,8 @@ static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLe
                 }
             }
             while (argument.token.kind && argument.token.kind != ',' && argument.token.kind != ')') {
-                if (argument.token.kind == '[') skip_group(&argument, '[', ']');
-                else if (argument.token.kind == '(') skip_group(&argument, '(', ')');
-                else if (argument.token.kind == '{') skip_group(&argument, '{', '}');
+                int k = argument.token.kind;
+                if (k == '[' || k == '(' || k == '{') v_skip_group(&argument, k);
                 else v_advance(&argument);
             }
             if (argument.token.kind != ',') break;
@@ -867,7 +866,7 @@ static VType inference_call_result(VParser *p, uint16_t module, VToken name, VTy
     VGenericFunction generic = generic_functions.data[id];
     if (!generic.public && module != current_module(p)) return VT_VOID;
     VLexer result = generic.parameters;
-    if (!skip_group(&result, '(', ')') || result.token.kind == '{') return VT_VOID;
+    if (!v_skip_group(&result, '(') || result.token.kind == '{') return VT_VOID;
     VTypeBindings bindings = {.params = generic.type_params};
     if (result.token.kind == V_NAME && parameter_index(&bindings.params, result.token.text) < 0) {
         VType builtin = builtin_type(result.token);
@@ -967,11 +966,11 @@ static void register_global_array_initializer(VParser *p, VGlobal *global) {
         }
         if (kind(p) != '{') cf_die(line(p), "V: expected '{' after global array type");
         bool empty = peek(p) == '}';
-        if (!skip_group(&p->lex, '{', '}'))
+        if (!v_skip_group(&p->lex, '{'))
             cf_die(global->line, "V: unterminated global array initializer");
         if (empty) return;
     } else {
-        if (!skip_group(&p->lex, '[', ']'))
+        if (!v_skip_group(&p->lex, '['))
             cf_die(global->line, "V: unterminated global array literal");
         take(p, '!');
     }

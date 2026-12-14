@@ -7,7 +7,7 @@ static bool uses_record_fields(VLexer path, VType type) {
     if (path.token.kind != '.') return false;
     while (path.token.kind == '.' || path.token.kind == '[') {
         if (path.token.kind == '[') {
-            if (!skip_group(&path, '[', ']')) return false;
+            if (!v_skip_group(&path, '[')) return false;
             if (array_type(type)) type = array_of(type).element;
             else if (type != VT_STRING) type = VT_VOID;
             continue;

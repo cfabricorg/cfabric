@@ -685,16 +685,7 @@ static int peek(const VParser *p) {
 
 static void skip_block(VLexer *lex) {
     int start = lex->token.line;
-    unsigned depth = 1;
-    do {
-        v_advance(lex);
-        switch (lex->token.kind) {
-        case '{': depth++; break;
-        case '}': depth--; break;
-        case 0: cf_die(start, "V: unterminated block");
-        }
-    } while (depth);
-    v_advance(lex);
+    if (!v_skip_group(lex, '{')) cf_die(start, "V: unterminated block");
 }
 
 static void enter(VParser *p) {
@@ -2323,7 +2314,6 @@ static VType tuple_tag(VParser *p, const VType *items, uint8_t count, int at);
 static VValue map_literal(VParser *p, VType expected);
 static VValue empty_array(VParser *p, VType type);
 static bool type_starts(int k);
-static bool skip_group(VLexer *lex, int open, int close);
 static VValue array_literal(VParser *p, VType expected);
 
 static bool ends_expression(int next) {
@@ -2353,7 +2343,7 @@ static VValue typed_expression(VParser *p, int min_prec, VType expected) {
     }
     if (kind(p) == '[' && alias_type(expected) && array_type(expected) && array_of(expected).length) {
         VLexer after = p->lex;
-        if (skip_group(&after, '[', ']') && after.token.kind == '!') {
+        if (v_skip_group(&after, '[') && after.token.kind == '!') {
             v_advance(&after);
             if (ends_expression(after.token.kind)) {
                 enter(p);
@@ -3107,7 +3097,7 @@ static VArrayInitializer scan_array_initializer(VParser *p) {
     VArrayInitializer init = {.expression = p->lex};
     for (int kind; (kind = token(p).kind) && kind != ',' && kind != '}';) {
         if (kind == '(' || kind == '[' || kind == '{') {
-            if (!skip_group(&p->lex, kind, kind == '(' ? ')' : kind == '[' ? ']' : '}'))
+            if (!v_skip_group(&p->lex, kind))
                 cf_die(line(p), "V: unterminated array initializer");
         } else {
             if (kind == V_NAME && peek(p) == ':') break;
@@ -4908,7 +4898,7 @@ static bool take_wide_integer_literal(VParser *p, VType type, int64_t *value);
 static VValue cast_operand(VParser *p, VType type) {
     if (array_type(type) && kind(p) == '[' && peek(p) != ']') {
         VLexer after = p->lex;
-        if (skip_group(&after, '[', ']')) {
+        if (v_skip_group(&after, '[')) {
             if (after.token.kind == '!') v_advance(&after);
             if (after.token.kind == ')') return array_literal(p, type);
         }
@@ -5474,7 +5464,7 @@ static VValue operand(VParser *p) {
         VType expected = p->expected_branch_depth == p->depth ? p->expected_branch : VT_VOID;
         if (option_type(expected)) {
             VLexer after = p->lex;
-            if (skip_group(&after, '(', ')') && !ends_expression(after.token.kind)) expected = VT_VOID;
+            if (v_skip_group(&after, '(') && !ends_expression(after.token.kind)) expected = VT_VOID;
         }
         v_advance(&p->lex);
         VValue value = expected ? typed_expression(p, 1, expected) : expression(p, 1);
@@ -6022,19 +6012,19 @@ static bool scan_address_path(VLexer *lex, VToken *root, bool *field, unsigned d
         if (lex->token.kind != V_NAME) return false;
         *root = lex->token;
         v_advance(lex);
-        if (lex->token.kind == '(' && lex->token.line == root->line && !skip_group(lex, '(', ')'))
+        if (lex->token.kind == '(' && lex->token.line == root->line && !v_skip_group(lex, '('))
             return false;
     }
     while (lex->token.kind == '.' || lex->token.kind == '[') {
         *field = lex->token.kind == '.';
         if (!*field) {
-            if (!skip_group(lex, '[', ']')) return false;
+            if (!v_skip_group(lex, '[')) return false;
             continue;
         }
         v_advance(lex);
         if (lex->token.kind == '$') {
             v_advance(lex);
-            if (lex->token.kind != '(' || !skip_group(lex, '(', ')')) return false;
+            if (lex->token.kind != '(' || !v_skip_group(lex, '(')) return false;
         } else {
             if (!word_token(lex->token)) return false;
             v_advance(lex);
@@ -7419,7 +7409,7 @@ static VType enum_operand_hint(VParser *p, int min_prec) {
         do v_advance(&inner); while (inner.token.kind == '(');
         if (inner.token.kind != '.' && inner.token.kind != V_IF && inner.token.kind != V_MATCH)
             return VT_VOID;
-        if (!skip_group(&after, '(', ')')) return VT_VOID;
+        if (!v_skip_group(&after, '(')) return VT_VOID;
     } else return VT_VOID;
 
     int operation = after.token.kind;
@@ -7626,22 +7616,10 @@ static VValue expression(VParser *p, int min_prec) {
     return lhs;
 }
 
-static bool skip_group(VLexer *lex, int open, int close) {
-    unsigned depth = 1;
-    v_advance(lex);
-    while (depth) {
-        if (!lex->token.kind) return false;
-        if (lex->token.kind == open) depth++;
-        if (lex->token.kind == close) depth--;
-        v_advance(lex);
-    }
-    return true;
-}
-
 static void check_sort_order(VLexer lex, int at) {
     while (lex.token.kind == '(') {
         VLexer after = lex;
-        if (!skip_group(&after, '(', ')') || after.token.kind != ')') break;
+        if (!v_skip_group(&after, '(') || after.token.kind != ')') break;
         v_advance(&lex);
     }
     bool comparison = false;
@@ -7845,12 +7823,12 @@ static bool assignment_path(VLexer *lex) {
             v_advance(lex);
             if (lex->token.kind == '$') {
                 v_advance(lex);
-                if (lex->token.kind != '(' || !skip_group(lex, '(', ')')) return false;
+                if (lex->token.kind != '(' || !v_skip_group(lex, '(')) return false;
             } else {
                 if (!word_token(lex->token)) return false;
                 v_advance(lex);
             }
-        } else if (!skip_group(lex, '[', ']')) return false;
+        } else if (!v_skip_group(lex, '[')) return false;
     }
     return true;
 }
@@ -7867,7 +7845,7 @@ static bool slice_path(VLexer path) {
         int kind = path.token.kind;
         if (kind == V_RANGE) return true;
         if (kind == '(' || kind == '[' || kind == '{') {
-            if (!skip_group(&path, kind, kind == '(' ? ')' : kind == '[' ? ']' : '}')) return false;
+            if (!v_skip_group(&path, kind)) return false;
         } else {
             v_advance(&path);
         }
@@ -7884,7 +7862,7 @@ static VType path_value_type(const VParser *p, VType type, VLexer *path, bool re
             if (map_type(type)) {
                 if (!read) break;
                 type = array_of(record_of(type)->fields[1].type).element;
-                if (!skip_group(path, '[', ']')) return VT_VOID;
+                if (!v_skip_group(path, '[')) return VT_VOID;
                 continue;
             }
             VType element = array_type(type) ? array_of(type).element : scalar_pointer_target(type);
@@ -7893,7 +7871,7 @@ static VType path_value_type(const VParser *p, VType type, VLexer *path, bool re
             } else if (read && underlying(type) == VT_STRING) {
                 element = slice_path(*path) ? VT_STRING : VT_BYTE;
             }
-            if (!element || !skip_group(path, '[', ']')) return VT_VOID;
+            if (!element || !v_skip_group(path, '[')) return VT_VOID;
             type = element;
         } else {
             VLexer after = *path;
@@ -7951,7 +7929,7 @@ static bool assignment_start(const VParser *p) {
         else if (after.token.kind != '(') return false;
         while (assignment_path(&after)) {
             if (after.token.kind != '(') return after.token.kind == '=';
-            if (!skip_group(&after, '(', ')')) break;
+            if (!v_skip_group(&after, '(')) break;
         }
         return false;
     }
@@ -8425,7 +8403,7 @@ static bool parenthesized_map_update(VParser *p, bool lower) {
         return true;
     }
     VLexer after = p->lex;
-    if (!skip_group(&after, '(', ')') || after.token.kind != '[' || !assignment_path(&after)) return false;
+    if (!v_skip_group(&after, '(') || after.token.kind != '[' || !assignment_path(&after)) return false;
     VToken oper = after.token;
     if (!map_update_operator(oper.kind)) return false;
     if (!lower) return true;
@@ -8743,7 +8721,7 @@ static VValue borrow_local_array_element(VParser *p) {
     VType element = array_of(p->locals[local].type).element;
     if (!vlib_scalar_receiver(underlying(element))) return (VValue){0};
     v_advance(&after);
-    if (after.token.kind != '[' || !skip_group(&after, '[', ']')) return (VValue){0};
+    if (after.token.kind != '[' || !v_skip_group(&after, '[')) return (VValue){0};
     int next = after.token.kind;
     if (next && next != '}' && next != ';' &&
         (after.token.line == at || precedence(next) || next == '[' || next == '.' ||
@@ -9549,7 +9527,7 @@ static bool match_starts_with_type(const VParser *p) {
     while (arm.token.kind == '[' || arm.token.kind == '&' || arm.token.kind == V_AND ||
            arm.token.kind == '?' || arm.token.kind == V_CHAN) {
         if (arm.token.kind == '[') {
-            if (!skip_group(&arm, '[', ']')) return false;
+            if (!v_skip_group(&arm, '[')) return false;
         } else {
             v_advance(&arm);
         }
@@ -9805,7 +9783,7 @@ static bool c_for_header(VLexer lex) {
         case ';': if (!parens && !brackets) return true; break;
         case V_UNSAFE:
             v_advance(&lex);
-            if (lex.token.kind == '{' && !skip_group(&lex, '{', '}')) return false;
+            if (lex.token.kind == '{' && !v_skip_group(&lex, '{')) return false;
             continue;
         case '{': if (!parens && !brackets) return false; break;
         }
@@ -11248,7 +11226,7 @@ static void register_array_field_default(VParser *p, VField *field, int at) {
     bool dynamic_constructor = kind(p) == '[' && peek(p) == ']';
     if (kind(p) == '[' && !dynamic_constructor && !fixed_array_type_followed_by(start, '{')) {
         save_field_default(field, start);
-        if (!skip_group(&p->lex, '[', ']')) cf_die(at, "V: unterminated array default");
+        if (!v_skip_group(&p->lex, '[')) cf_die(at, "V: unterminated array default");
         take(p, '!');
         return;
     }

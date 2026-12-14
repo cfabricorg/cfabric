@@ -317,7 +317,7 @@ static bool fixed_array_type_followed_by(VLexer lex, int delimiter) {
             int kind = lex.token.kind;
             if (!kind || kind == ',') return false;
             if (kind == '(' || kind == '[' || kind == '{') {
-                if (!skip_group(&lex, kind, kind == '(' ? ')' : kind == '[' ? ']' : '}')) return false;
+                if (!v_skip_group(&lex, kind)) return false;
             } else {
                 v_advance(&lex);
             }

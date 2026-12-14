@@ -206,6 +206,19 @@ void v_advance(VLexer *lex) {
     scan_token(lex, 0);
 }
 
+bool v_skip_group(VLexer *lex, int open) {
+    int close = open == '(' ? ')' : open == '[' ? ']' : '}';
+    unsigned depth = 1;
+    while (depth) {
+        v_advance(lex);
+        if (!lex->token.kind) return false;
+        if (lex->token.kind == open) depth++;
+        if (lex->token.kind == close) depth--;
+    }
+    v_advance(lex);
+    return true;
+}
+
 static int digit_value(char ch) {
     if (ch >= '0' && ch <= '9') return ch - '0';
     if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
