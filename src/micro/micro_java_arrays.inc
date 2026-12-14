@@ -26,14 +26,14 @@ static JValue array_literal(int type) {
     if (!is_array(type)) JERR(j.pos, "unexpected Java array initializer");
     int elem = type + J_DIM, t = ++j.temp, n = 0;
     const char *body = "";
-    expect("{");
-    while (!at(j.pos, "}")) {
-        JValue v = at(j.pos, "{") ? array_literal(elem) : target_expression(elem);
+    expect('{');
+    while (!at(j.pos, '}')) {
+        JValue v = at(j.pos, '{') ? array_literal(elem) : target_expression(elem);
         check_type(elem, v.type, j.pos);
         body = format("%s ((%s *)ja%d->data)[%d] = %s;", body, ctype(elem), t, n++, v.code);
-        if (!take(",")) break;
+        if (!take(',')) break;
     }
-    expect("}");
+    expect('}');
     return value(type, format("({ JArray *ja%d = jarray(%d, sizeof(%s)); %s ja%d; })",
                               t, n, ctype(elem), body, t));
 }
@@ -41,16 +41,16 @@ static JValue array_literal(int type) {
 static JValue new_array(int type) {
     int dims = 0, t = ++j.temp, leaf = type;
     const char *sizes = "";
-    while (take("[")) {
+    while (take('[')) {
         type = array_type(type);
-        if (take("]")) {
+        if (take(']')) {
             leaf = array_type(leaf);
         } else {
             if (is_array(leaf)) JERR(j.pos, "missing outer array size");
             JValue size = expression(1);
             index_type(size.type);
             sizes = format("%s jd%d[%d] = %s;", sizes, t, dims++, size.code);
-            expect("]");
+            expect(']');
         }
     }
     if (!dims) return array_literal(type);
@@ -59,31 +59,19 @@ static JValue new_array(int type) {
     return checked(type, code);
 }
 
-static bool enhanced_for(void) {
-    int start = j.pos;
-    bool fixed = take("final");
-    if (type_at(j.pos) != J_UNKNOWN && !at(j.pos + 1, ".")) {
-        int type = read_type();
-        if (identifier(j.pos) && at(j.pos + 1, ":")) {
-            int var = name();
-            expect(":");
-            JValue a = expression(1);
-            if (!is_array(a.type)) JERR(var, "enhanced for requires a Java array");
-            check_type(type, a.type + J_DIM, var);
-            expect(")");
-            bind((JVar){.name = var, .type = type, .fixed = fixed});
-            OUT("{ JArray *ja%d = %s; int jl%d = jlength(ja%d); if (je) %s\n",
-                var, a.code, var, var, propagate());
-            OUT("for (int ji%d = 0; ji%d < jl%d; ji%d++) {\n", var, var, var, var);
-            OUT("%s v%d = ((%s *)ja%d->data)[ji%d];\n", ctype(type), var,
-                ctype(a.type + J_DIM), var, var);
-            loop_body();
-            OUT("} }\n");
-            return true;
-        }
-    }
-    j.pos = start;
-    return false;
+static void enhanced_for(int type, int var, bool fixed) {
+    JValue a = expression(1);
+    if (!is_array(a.type)) JERR(var, "enhanced for requires a Java array");
+    check_type(type, a.type + J_DIM, var);
+    expect(')');
+    bind((JVar){.name = var, .type = type, .fixed = fixed});
+    OUT("JArray *ja%d = %s; int jl%d = jlength(ja%d); if (je) %s\n",
+        var, a.code, var, var, propagate());
+    OUT("for (int ji%d = 0; ji%d < jl%d; ji%d++) {\n", var, var, var, var);
+    OUT("%s v%d = ((%s *)ja%d->data)[ji%d];\n", ctype(type), var,
+        ctype(a.type + J_DIM), var, var);
+    loop_body();
+    OUT("}\n");
 }
 
 static void array_runtime(void) {

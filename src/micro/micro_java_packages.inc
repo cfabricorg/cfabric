@@ -58,7 +58,7 @@ static int package_path(int start, int end) {
     char text[sizeof(*packages)];
     int len = 0;
     for (int p = start; p < end; p += 2) {
-        if (!identifier(p) || (p > start && !at(p - 1, "."))) JERR(p, "invalid Java package");
+        if (!at(p, ID) || (p > start && !at(p - 1, '.'))) JERR(p, "invalid Java package");
         int n = snprintf(text + len, sizeof(text) - len, "%s%.*s", len ? "/" : "", NAME(p));
         if (n < 0 || (size_t)n >= sizeof(text) - len) JERR(p, "Java package name too long");
         len += n;
@@ -90,11 +90,11 @@ static bool source_known(int pkg, int token) {
 /* Declare supported JDK functional interfaces in Java itself so ordinary
  * signature checks and virtual dispatch apply equally to user classes. */
 static const char *standard_interface(int pkg, int token) {
-    if (!strcmp(packages[pkg], "java/lang") && at(token, "Runnable"))
+    if (!strcmp(packages[pkg], "java/lang") && named(token, "Runnable"))
         return "package java.lang; public interface Runnable { void run(); }";
     if (strcmp(packages[pkg], "java/util/function")) return NULL;
 #define FUNCTIONAL(name, signature) \
-    if (at(token, #name)) return "package java.util.function; public interface " #name " { " signature "; }"
+    if (named(token, #name)) return "package java.util.function; public interface " #name " { " signature "; }"
     FUNCTIONAL(IntUnaryOperator, "int applyAsInt(int x)");
     FUNCTIONAL(IntBinaryOperator, "int applyAsInt(int x, int y)");
     FUNCTIONAL(IntPredicate, "boolean test(int x)");
@@ -146,28 +146,28 @@ static bool load_type(int pkg, int token, bool inline_code) {
 
 static void unit_header(JUnit *u, const char *path) {
     int pkg = 0;
-    if (take("package")) {
+    if (take(K_PACKAGE)) {
         int start = name();
-        while (take(".")) name();
+        while (take('.')) name();
         pkg = package_path(start, j.pos);
-        expect(";");
+        expect(';');
     }
     if (u->requested && pkg != u->package)
         JERR(u->requested, "Java package mismatch for '%.*s'", CF_STR_FMT(u->type_name));
     u->package = pkg;
     if (!u->requested) source_root(path, pkg);
     u->imports = files.nimports;
-    while (take("import")) {
-        bool shared = take("static");
+    while (take(K_IMPORT)) {
+        bool shared = take(K_STATIC);
         int start = name(), last = start;
-        while (take(".")) {
-            if (take("*")) { last = 0; break; }
+        while (take('.')) {
+            if (take('*')) { last = 0; break; }
             last = name();
         }
         int end = j.pos;
-        expect(";");
-        if (end - start >= 5 && at(start, "java") && at(start + 2, "lang") &&
-            (at(start + 4, "foreign") || at(start + 4, "invoke"))) continue;
+        expect(';');
+        if (end - start >= 5 && named(start, "java") && named(start + 2, "lang") &&
+            (named(start + 4, "foreign") || named(start + 4, "invoke"))) continue;
         if (shared) JERR(start, "unsupported Java static import");
         if (files.nimports == J_IMPORTS) JERR(start, "too many Java imports");
         int from = package_path(start, end - 2);
@@ -181,8 +181,8 @@ static void unit_header(JUnit *u, const char *path) {
     u->last = j.ntokens;
     bool declared = !u->requested;
     for (int i = u->first; i < u->last; i++) {
-        if (at(i, "{")) i = tokens[i].match;
-        else if (at(i, "class") || at(i, "interface")) {
+        if (at(i, '{')) i = tokens[i].match;
+        else if (at(i, K_CLASS) || at(i, K_INTERFACE)) {
             if (files.ndefined == J_CLASSES) JERR(i, "too many Java classes");
             defined[files.ndefined].package = pkg;
             defined[files.ndefined++].name = tokens[i + 1].text;
@@ -210,10 +210,10 @@ static void load_sources(const char *src, const char *path) {
         int dst = u->first, open = 0;
         for (int i = u->first; i <= u->last; i++) {
             JToken t = tokens[i];
-            if (identifier(i) && !at(i - 1, ".")) {
+            if (at(i, ID) && !at(i - 1, '.')) {
                 if (islower((unsigned char)*t.text.ptr)) {
                     int last = i;
-                    while (at(last + 1, ".") && identifier(last + 2)) {
+                    while (at(last + 1, '.') && at(last + 2, ID)) {
                         last += 2;
                         if (!isupper((unsigned char)*tokens[last].text.ptr)) continue;
                         int pkg = package_path(i, last - 1);
@@ -224,13 +224,13 @@ static void load_sources(const char *src, const char *path) {
                         }
                         break;
                     }
-                } else if (isupper((unsigned char)*t.text.ptr) && !at(i - 1, "class") &&
-                           !at(i - 1, "interface") && !at(i, "String") && !at(i, "System")) {
+                } else if (isupper((unsigned char)*t.text.ptr) && !at(i - 1, K_CLASS) &&
+                           !at(i - 1, K_INTERFACE) && !named(i, "String") && !named(i, "System")) {
                     bool explicit = false;
                     for (int k = u->imports; k < u->end_imports; k++)
                         if (imports[k].name && same(imports[k].name, i)) explicit = true;
                     if (!explicit && !load_type(u->package, i, !path)) {
-                        if (at(i, "Runnable")) load_type(intern_package("java/lang", i), i, !path);
+                        if (named(i, "Runnable")) load_type(intern_package("java/lang", i), i, !path);
                         for (int k = u->imports; k < u->end_imports; k++)
                             if (!imports[k].name) load_type(imports[k].package, i, !path);
                     }

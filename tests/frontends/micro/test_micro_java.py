@@ -363,11 +363,17 @@ class Child extends Parent {
         def program(body):
             return "class Main { public static void main(String[] args) {" + body + "} }"
 
+        check("if /* } //\n25\n", CF, "--lang=java", "-e", program(
+            'double className = 2.5e+1; /* { */ System.out.println("if /* } //"); System.out.println(className);'))
         numeric = program("int n = 1; for (int i=0; i<3; i++) n = n+i; System.out.println(n);")
         check("4\n", CF, "--lang=java", "-e", numeric)
         run(CF, "--lang=java", "--verilog", "--tb", "-o", tmp / "sum.v", "-e", numeric)
         foreign = (EXAMPLES / "Foreign.java").read_text()
         errors = [
+            (program("int while = 1;"), "expected a name"),
+            (program("double d = 2e+;"), "missing Java exponent"),
+            (program("if (42) {}"), "incompatible Java types"),
+            (program("int a = (2 + 3];"), "unmatched"),
             (program("assert 42;"), "incompatible Java types"),
             (program("foo: { continue foo; }"), "requires a loop label"),
             (program("while (true) break missing;"), "unknown Java label"),

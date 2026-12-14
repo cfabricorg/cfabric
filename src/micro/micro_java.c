@@ -14,7 +14,7 @@ enum {
     J_ARENA = -14, J_ADDRESS = -15, J_UNKNOWN = -16
 }; /* Positive types index classes. */
 
-typedef struct { CfStr text; int line, match, unit, package; } JToken;
+typedef struct { CfStr text; int kind, line, match, unit, package; } JToken;
 typedef struct { int name, type, extra; bool fixed, written; } JVar;
 typedef struct {
     int name, parent, body, ctor, interfaces;
@@ -80,105 +80,149 @@ static const char *format(const char *fmt, ...) {
     return start;
 }
 
-static bool at(int pos, const char *s) {
-    return cf_str_eq(tokens[pos].text, cf_str_cstr(s));
-}
+/* Single punctuation tokens use their character code. Literal tokens carry
+ * their (negative) Java type, so later passes never rescan their spelling. */
+enum {
+    ID = 256, K_VOID, K_INT, K_LONG, K_BOOLEAN, K_CHAR, K_FLOAT, K_DOUBLE, K_BYTE, K_SHORT,
+    K_ABSTRACT, K_ASSERT, K_BREAK, K_CASE, K_CATCH, K_CLASS, K_CONST, K_CONTINUE, K_DEFAULT,
+    K_DO, K_ELSE, K_ENUM, K_EXTENDS, K_FALSE, K_FINAL, K_FINALLY, K_FOR, K_GOTO, K_IF,
+    K_IMPLEMENTS, K_IMPORT, K_INSTANCEOF, K_INTERFACE, K_NATIVE, K_NEW, K_NULL, K_PACKAGE,
+    K_PRIVATE, K_PROTECTED, K_PUBLIC, K_RETURN, K_STATIC, K_STRICTFP, K_SUPER, K_SWITCH,
+    K_SYNCHRONIZED, K_THIS, K_THROW, K_THROWS, K_TRANSIENT, K_TRUE, K_TRY, K_VOLATILE, K_WHILE,
+    ARROW, INC, DEC, EQ, NE, LE, GE, AND, OR, SHL_ASSIGN, SHR_ASSIGN, SHL, SHR,
+    ADD_ASSIGN, SUB_ASSIGN, MUL_ASSIGN, DIV_ASSIGN, REM_ASSIGN, AND_ASSIGN, OR_ASSIGN, XOR_ASSIGN
+};
+static const char *const spelling[] = {
+    [K_VOID] = "void", "int", "long", "boolean", "char", "float", "double", "byte", "short",
+    "abstract", "assert", "break", "case", "catch", "class", "const", "continue", "default",
+    "do", "else", "enum", "extends", "false", "final", "finally", "for", "goto", "if",
+    "implements", "import", "instanceof", "interface", "native", "new", "null", "package",
+    "private", "protected", "public", "return", "static", "strictfp", "super", "switch",
+    "synchronized", "this", "throw", "throws", "transient", "true", "try", "volatile", "while",
+    [ARROW] = "->", "++", "--", "==", "!=", "<=", ">=", "&&", "||", "<<=", ">>=", "<<", ">>",
+    "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^="
+};
 
-static bool same(int a, int b) {
-    return cf_str_eq(tokens[a].text, tokens[b].text);
-}
+static bool at(int pos, int k) { return tokens[pos].kind == k; }
+static bool same(int a, int b) { return cf_str_eq(tokens[a].text, tokens[b].text); }
+static bool named(int pos, const char *s) { return at(pos, ID) && cf_str_eq(tokens[pos].text, cf_str_cstr(s)); }
+static bool take(int k) { if (!at(j.pos, k)) return false; j.pos++; return true; }
+static bool take_name(const char *s) { return named(j.pos, s) && take(ID); }
 
-static bool take(const char *s) {
-    if (!at(j.pos, s)) return false;
-    j.pos++;
-    return true;
-}
-
-static void expect(const char *s) {
-    if (!take(s)) JERR(j.pos, "Java: expected '%s', got '%.*s'", s, NAME(j.pos));
-}
-
-static bool identifier(int pos) {
-    unsigned char c = (unsigned char)*tokens[pos].text.ptr;
-    return isalpha(c) || c == '_' || c == '$';
+static void expect(int k) {
+    if (!take(k)) JERR(j.pos, "Java: expected '%s', got '%.*s'",
+                       k < ID ? (char[]){(char)k, 0} : spelling[k], NAME(j.pos));
 }
 
 static int name(void) {
-    if (!identifier(j.pos)) JERR(j.pos, "Java: expected a name, got '%.*s'", NAME(j.pos));
-    return j.pos++;
+    if (!take(ID)) JERR(j.pos, "Java: expected a name, got '%.*s'", NAME(j.pos));
+    return j.pos - 1;
+}
+
+static void expect_name(const char *s) {
+    if (!take_name(s)) JERR(j.pos, "Java: expected '%s', got '%.*s'", s, NAME(j.pos));
+}
+
+static bool letter(unsigned char c) { return isalpha(c) || c == '_' || c == '$'; }
+
+static int number(const char **cursor, int line) {
+    const char *p = *cursor;
+    bool hex = *p == '0' && (p[1] == 'x' || p[1] == 'X'), real = false;
+    bool binary = *p == '0' && (p[1] == 'b' || p[1] == 'B');
+    if (hex || binary) p += 2;
+    const char *digits = p;
+    if (binary) { while (*p == '0' || *p == '1') p++; }
+    else while (hex ? isxdigit((unsigned char)*p) : isdigit((unsigned char)*p)) p++;
+    if (!binary && *p == '.') {
+        real = true;
+        p++;
+        while (hex ? isxdigit((unsigned char)*p) : isdigit((unsigned char)*p)) p++;
+    }
+    if (p == digits || (binary && isdigit((unsigned char)*p))) cf_die(line, "invalid Java number");
+    if (!binary && tolower((unsigned char)*p) == (hex ? 'p' : 'e')) {
+        real = true;
+        p++;
+        if (*p == '+' || *p == '-') p++;
+        if (!isdigit((unsigned char)*p)) cf_die(line, "missing Java exponent");
+        while (isdigit((unsigned char)*p)) p++;
+    }
+    int type = real ? J_DOUBLE : J_INT;
+    if (!binary && (*p == 'f' || *p == 'F')) { type = J_FLOAT; p++; }
+    else if (!binary && (*p == 'd' || *p == 'D')) { type = J_DOUBLE; p++; }
+    else if (!real && (*p == 'l' || *p == 'L')) { type = J_LONG; p++; }
+    if (letter(*p)) cf_die(line, "invalid Java number");
+    *cursor = p;
+    return type;
 }
 
 static void tokenize(const char *p, int unit) {
     int n = j.ntokens, line = 1, open = 0;
-    bool plus = false, strings = false;
     while (*p) {
-        if (isspace((unsigned char)*p)) { line += *p++ == '\n'; continue; }
-        if (*p == '/' && p[1] == '/') {
+        const char *start = p;
+        int k = (unsigned char)*p++;
+        if (isspace(k)) { line += k == '\n'; continue; }
+        if (k == '/' && *p == '/') {
             while (*p && *p != '\n') p++;
             continue;
         }
-        if (*p == '/' && p[1] == '*') {
-            p += 2;
+        if (k == '/' && *p == '*') {
+            p++;
             while (*p && !(*p == '*' && p[1] == '/')) line += *p++ == '\n';
             if (!*p) cf_die(line, "unclosed Java comment");
             p += 2;
             continue;
         }
-        const char *start = p;
-        char c = *p++;
-        if (isalpha((unsigned char)c) || c == '_' || c == '$') {
-            while (isalnum((unsigned char)*p) || *p == '_' || *p == '$') p++;
-        } else if (isdigit((unsigned char)c)) {
-            while (isalnum((unsigned char)*p) || *p == '.' || *p == '_') p++;
-        } else if (c == '"' || c == '\'') {
-            while (*p && *p != c && *p != '\n') {
-                if (*p == '\\' && p[1]) p++;
+        if (letter(k)) {
+            while (letter(*p) || isdigit((unsigned char)*p)) p++;
+            k = ID;
+            for (int i = K_VOID; i < ARROW; i++)
+                if (*start == *spelling[i] && cf_str_eq(cf_str_between(start, p), cf_str_cstr(spelling[i]))) { k = i; break; }
+        } else if (isdigit(k) || (k == '.' && isdigit((unsigned char)*p))) {
+            p = start;
+            k = number(&p, line);
+        } else if (k == '"' || k == '\'') {
+            while (*p && *p != k && *p != '\n' && *p != '\r') {
+                if (*p == '\\' && p[1] && p[1] != '\n' && p[1] != '\r') p++;
                 p++;
             }
-            if (*p != c) cf_die(line, "unclosed Java literal");
+            if (*p != k) cf_die(line, "unclosed Java literal");
             p++;
-        } else if (c == '-' && *p == '>') {
-            p++;
-            j.arrows = j.objects = true;
-        } else if ((*p == '=' && strchr("=!-+*/%<>&|^", c)) ||
-                   (*p == c && strchr("+-&|<>", c))) {
-            p++;
-            if ((c == '<' || c == '>') && p[-1] == c && *p == '=') p++;
+            k = k == '"' ? J_STRING : J_CHAR;
+        } else {
+            for (int i = ARROW; i <= XOR_ASSIGN; i++) {
+                const char *op = spelling[i];
+                if (k != op[0] || *p != op[1] || (op[2] && p[1] != op[2])) continue;
+                k = i;
+                p += strlen(op) - 1;
+                break;
+            }
         }
         if (++n > J_TOKENS) cf_die(line, "too many Java tokens");
-        tokens[n] = (JToken){cf_str_between(start, p), line, 0, unit, 0};
-        if (strchr("([{", c)) {
+        tokens[n] = (JToken){cf_str_between(start, p), k, line, 0, unit, 0};
+        if (k == '(' || k == '[' || k == '{') {
             tokens[n].match = open;
             open = n;
-        } else if (strchr(")]}", c)) {
-            if (!open || *tokens[open].text.ptr != (c == ')' ? '(' : c - 2))
-                cf_die(line, "unmatched '%c' in Java source", c);
-            int prev = tokens[open].match;
-            tokens[open].match = n;
+        } else if (k == ')' || k == ']' || k == '}') {
+            if (!open || !at(open, k == ')' ? '(' : k == ']' ? '[' : '{'))
+                cf_die(line, "unmatched '%c' in Java source", k);
             tokens[n].match = open;
-            open = prev;
+            open = tokens[open].match;
+            tokens[tokens[n].match].match = n;
         }
-        if (at(n, "new") && !at(n - 1, "throw")) j.objects = true;
-        if (at(n, "throw") || at(n, "catch") || at(n, "finally")) j.exceptions = true;
-        if (at(n, "assert") && g_cf.java_assertions) j.exceptions = j.strings = true;
-        if (at(n, "Linker")) j.ffm = true;
-        if (at(n, "+")) plus = true;
-        if (c == '"' || (at(n - 1, "String") && c != '[')) strings = true;
     }
     if (open) JERR(open, "unclosed '%.*s' in Java source", NAME(open));
-    j.strings |= plus && strings;
-    for (int i = 1; i <= 3; i++) tokens[n + i] = (JToken){cf_str(p, 0), line, 0, unit, 0};
+    for (int i = 1; i <= 3; i++) tokens[n + i] = (JToken){cf_str(p, 0), 0, line, 0, unit, 0};
     j.ntokens = n;
 }
 
 #include "micro_java_packages.inc"
 
 static int type_at(int token) {
-    static const char *const types[] = {
-        "void", "int", "long", "boolean", "char", "float", "double", "String", "byte", "short"
-    };
-    for (size_t i = 0; i < sizeof(types) / sizeof(*types); i++)
-        if (at(token, types[i])) return -(int)i;
+    static const int primitives[] = {J_VOID, J_INT, J_LONG, J_BOOL, J_CHAR, J_FLOAT, J_DOUBLE, J_BYTE, J_SHORT};
+    int k = tokens[token].kind;
+    if (k >= K_VOID && k <= K_SHORT) return primitives[k - K_VOID];
+    if (k != ID) return J_UNKNOWN;
+    if (named(token, "String")) return J_STRING;
     int c = class_id(token);
     return c ? c : J_UNKNOWN;
 }
@@ -194,28 +238,21 @@ static int array_type(int type) {
 }
 
 static const char *ctype(int type) {
+    static const char *const scalar[] = {
+        "void", "int", "long long", "bool", "unsigned short", "float", "double",
+        "const char *", "signed char", "short"
+    };
     if (is_array(type)) return "JArray *";
-    switch (type) {
-    case J_VOID: return "void";
-    case J_BOOL: return "bool";
-    case J_LONG: return "long long";
-    case J_BYTE: return "signed char";
-    case J_SHORT: return "short";
-    case J_CHAR: return "unsigned short";
-    case J_DOUBLE: return "double";
-    case J_FLOAT: return "float";
-    case J_ADDRESS: case J_STRING: case J_EXCEPTION: return "const char *";
-    case J_INT: return "int";
-    default: return "JObject *";
-    }
+    if (type == J_ADDRESS || type == J_EXCEPTION) return "const char *";
+    return type <= 0 && type >= J_SHORT ? scalar[-type] : "JObject *";
 }
 
 static int read_type(void) {
-    if (at(j.pos, "const")) JERR(j.pos, "Java uses 'final' for constants");
+    if (at(j.pos, K_CONST)) JERR(j.pos, "Java uses 'final' for constants");
     int type = type_at(j.pos);
     if (type == J_UNKNOWN) JERR(j.pos, "unsupported Java type '%.*s'", NAME(j.pos));
     j.pos++;
-    while (at(j.pos, "[") && at(j.pos + 1, "]")) {
+    while (at(j.pos, '[') && at(j.pos + 1, ']')) {
         type = array_type(type);
         j.pos += 2;
     }
@@ -287,31 +324,45 @@ static void check_signature(int id, int base) {
 
 static void modifiers(bool *shared, bool *fixed, bool *override) {
     while (true) {
-        if (take("public") || take("private") || take("protected")) continue;
-        if (take("static")) *shared = true;
-        else if (take("final")) *fixed = true;
-        else if (take("@")) { expect("Override"); *override = true; }
+        if (take(K_PUBLIC) || take(K_PRIVATE) || take(K_PROTECTED)) continue;
+        if (take(K_STATIC)) *shared = true;
+        else if (take(K_FINAL)) *fixed = true;
+        else if (take('@')) { expect_name("Override"); *override = true; }
         else break;
     }
 }
 
+/* Defer initializer and lambda bodies until their enclosing scope is known. */
+static void skip_expression(void) {
+    while (tokens[j.pos].kind && !at(j.pos, ';') && !at(j.pos, ',')) {
+        int end = tokens[j.pos].match;
+        if (end && end < j.pos) break;
+        j.pos = (end ? end : j.pos) + 1;
+    }
+}
+
+static int after_group(int pos, int kind) {
+    if (!at(pos, kind)) JERR(pos, "expected '%c' in Java source", kind);
+    return tokens[pos].match + 1;
+}
+
 static void index_class(int c) {
     j.pos = classes[c].body + 1;
-    while (!take("}")) {
-        if (take(";")) continue;
+    while (!take('}')) {
+        if (take(';')) continue;
         if (j.nmember == J_MEMBERS) JERR(j.pos, "too many Java members");
         JMember *m = &members[++j.nmember];
         *m = (JMember){.owner = c};
-        bool default_method = classes[c].iface && take("default");
+        bool default_method = classes[c].iface && take(K_DEFAULT);
         modifiers(&m->shared, &m->fixed, &m->override);
         if (classes[c].iface) {
-            if (take("default")) default_method = true;
-            take("abstract");
+            if (take(K_DEFAULT)) default_method = true;
+            take(K_ABSTRACT);
         }
-        m->ctor = same(j.pos, classes[c].name) && at(j.pos + 1, "(");
+        m->ctor = same(j.pos, classes[c].name) && at(j.pos + 1, '(');
         if (!m->ctor) m->type = read_type();
         m->name = name();
-        m->method = take("(");
+        m->method = take('(');
         if (m->ctor) {
             if (classes[c].iface) JERR(m->name, "interface cannot have a constructor");
             if (classes[c].ctor) JERR(m->name, "overloaded Java constructors are not supported");
@@ -324,74 +375,61 @@ static void index_class(int c) {
         }
         if (!m->method) {
             if (classes[c].iface) m->shared = m->fixed = true;
-            if (take("=")) {
-                m->body = j.pos;
-                while (tokens[j.pos].text.len && !at(j.pos, ";") && !at(j.pos, "}")) {
-                    if (at(j.pos, "{")) j.pos = tokens[j.pos].match;
-                    j.pos++;
-                }
-            }
+            if (take('=')) { m->body = j.pos; skip_expression(); }
             if (m->shared) j.wrapper = true;
             if (m->shared && m->fixed && !m->body) JERR(m->name, "static final field needs an initializer");
-            expect(";");
+            expect(';');
             continue;
         }
-        bool entry = m->shared && at(m->name, "main") && !tokens[m->name].unit;
-        if (entry) {
-            if (j.entry) JERR(m->name, "multiple Java entry points");
-            j.entry = j.nmember;
-            m->type = J_INT; /* Preserve legacy int main and return 0 examples. */
-            if (!at(j.pos, ")")) {
-                take("final");
-                expect("String"); expect("["); expect("]"); j.argv = name();
-            }
-        } else if (!at(j.pos, ")")) {
+        if (!at(j.pos, ')')) {
             do {
                 if (m->count == J_PARAMS) JERR(j.pos, "too many Java parameters");
                 JVar *v = &m->params[m->count++];
-                v->fixed = take("final");
+                v->fixed = take(K_FINAL);
                 v->type = read_type();
                 v->name = name();
-            } while (take(","));
+            } while (take(','));
         }
-        expect(")");
-        if (take("throws")) { do { name(); } while (take(",")); }
-        if (classes[c].iface && !m->shared && !default_method) {
-            expect(";");
-            continue;
+        expect(')');
+        if (m->shared && named(m->name, "main") && !tokens[m->name].unit) {
+            if (j.entry) JERR(m->name, "multiple Java entry points");
+            if (m->count && (m->count != 1 || m->params[0].type != array_type(J_STRING)))
+                JERR(m->name, "Java main expects a String[] parameter");
+            j.entry = j.nmember;
+            j.argv = m->params[0].name;
+            m->type = J_INT; /* Preserve legacy int main and return 0 examples. */
         }
-        m->body = j.pos;
-        expect("{");
-        j.pos = tokens[m->body].match + 1;
+        if (take(K_THROWS)) { do { name(); } while (take(',')); }
+        if (classes[c].iface && !m->shared && !default_method) expect(';');
+        else { m->body = j.pos; j.pos = after_group(j.pos, '{'); }
     }
 }
 
 static void index_unit(JUnit *u) {
     j.pos = u->first;
     while (j.pos <= u->last) {
-        if (take(";")) continue;
+        if (take(';')) continue;
         if (j.nclass == J_CLASSES) JERR(j.pos, "too many Java classes");
         JClass c = {0};
         bool shared = false, override = false;
-        if (at(j.pos, "@") && at(j.pos + 1, "FunctionalInterface")) {
+        if (at(j.pos, '@') && named(j.pos + 1, "FunctionalInterface")) {
             j.pos += 2;
             c.functional = true;
         }
         modifiers(&shared, &c.fixed, &override);
-        c.iface = take("interface");
-        if (!c.iface) expect("class");
+        c.iface = take(K_INTERFACE);
+        if (!c.iface) expect(K_CLASS);
         c.name = name();
         for (int k = 1; k <= j.nclass; k++)
             if (same(classes[k].name, c.name) && package_of(classes[k].name) == package_of(c.name))
                 JERR(c.name, "duplicate Java class");
-        if (!c.iface && take("extends")) c.parent = name();
-        if (take(c.iface ? "extends" : "implements")) {
+        if (!c.iface && take(K_EXTENDS)) c.parent = name();
+        if (take(c.iface ? K_EXTENDS : K_IMPLEMENTS)) {
             c.interfaces = j.pos;
-            do { name(); } while (take(","));
+            do { name(); } while (take(','));
         }
         c.body = j.pos;
-        expect("{");
-        j.pos = tokens[c.body].match + 1;
+        j.pos = after_group(j.pos, '{');
         classes[++j.nclass] = c;
     }
 }
@@ -442,17 +480,22 @@ static void index_program(void) {
             JERR(classes[c].name, "expected a functional Java interface");
     }
     /* An unused String[] parameter must not add heap code to HLS kernels. */
-    bool used = false;
-    for (int i = 1; tokens[i].text.len; i++) {
-        if (at(i, "[") && i != j.argv - 2) j.arrays = true;
+    bool used = false, plus = false, strings = false;
+    for (int i = 1; tokens[i].kind; i++) {
+        int k = tokens[i].kind;
+        if (k == '[' && i != j.argv - 2) j.arrays = true;
+        if (k == ARROW) j.arrows = j.objects = true;
+        if (k == K_NEW && !at(i - 1, K_THROW)) j.objects = true;
+        if (k == K_THROW || k == K_CATCH || k == K_FINALLY) j.exceptions = true;
+        if (k == K_ASSERT && g_cf.java_assertions) j.exceptions = j.strings = true;
+        if (named(i, "Linker")) j.ffm = true;
+        plus |= k == '+';
+        strings |= k == J_STRING || (named(i, "String") && !at(i + 1, '['));
         if (j.argv && i != j.argv && same(j.argv, i)) used = true;
     }
-    if (!used) j.argv = 0;
-    else {
-        members[j.entry].params[0] = (JVar){.name = j.argv, .type = array_type(J_STRING)};
-        members[j.entry].count = 1;
-        j.arrays = true;
-    }
+    if (!used && j.entry) j.argv = members[j.entry].count = 0;
+    j.arrays |= used;
+    j.strings |= plus && strings;
     j.exceptions |= j.arrays;
     j.wrapper |= j.objects || j.exceptions || j.strings;
 }
@@ -511,16 +554,16 @@ static JValue call(int id, int construct, const char *receiver, bool direct) {
     int type = construct ? construct : m->type;
     const char *args = receiver ? receiver : "";
     int n = 0;
-    expect("(");
-    if (!at(j.pos, ")")) {
+    expect('(');
+    if (!at(j.pos, ')')) {
         do {
             if (n >= m->count) JERR(j.pos, "too many Java arguments");
             JValue arg = target_expression(m->params[n].type);
             check_type(m->params[n++].type, arg.type, j.pos);
             args = format("%s%s%s", args, *args ? ", " : "", arg.code);
-        } while (take(","));
+        } while (take(','));
     }
-    expect(")");
+    expect(')');
     if (n != m->count) JERR(j.pos, "missing Java argument");
     const char *code;
     if (construct) code = format("jn%d(%s)", construct, args);
@@ -534,7 +577,7 @@ static JValue call(int id, int construct, const char *receiver, bool direct) {
 }
 
 static JValue member(int c, int token, const char *receiver, bool direct) {
-    bool method = at(j.pos, "(");
+    bool method = at(j.pos, '(');
     int id = lookup(c, token, method);
     if (!id) JERR(token, "unknown Java member '%.*s'", NAME(token));
     JMember *m = &members[id];
@@ -550,7 +593,7 @@ static JValue member(int c, int token, const char *receiver, bool direct) {
 }
 
 static void writable(JValue v, int pos) {
-    if (v.blank && at(pos, "=")) { members[v.blank].assigned = true; return; }
+    if (v.blank && at(pos, '=')) { members[v.blank].assigned = true; return; }
     if (v.binding) locals[v.binding - 1].written = true;
     if (!v.writable) JERR(pos, "cannot modify a final variable or non-variable expression");
 }
@@ -558,10 +601,9 @@ static void writable(JValue v, int pos) {
 static JValue primary(void) {
     int t = j.pos;
     const char *self = members[j.method].shared ? NULL : "self";
-    unsigned char first = (unsigned char)*tokens[t].text.ptr;
-    if (take("(")) {
+    if (take('(')) {
         int type = type_at(j.pos);
-        if (type < J_VOID && type >= J_SHORT && at(j.pos + 1, ")")) {
+        if (type < J_VOID && type >= J_SHORT && at(j.pos + 1, ')')) {
             j.pos += 2;
             JValue v = expression(13);
             if (v.exact && type != v.type) JERR(t, "wrong invokeExact return type");
@@ -569,49 +611,39 @@ static JValue primary(void) {
             return value(type, format("((%s)(%s))", ctype(type), v.code));
         }
         JValue v = expression(1);
-        expect(")");
+        expect(')');
         return v;
     }
-    if (take("!") || take("-") || take("+") || take("~") || take("++") || take("--")) {
+    if (take('!') || take('-') || take('+') || take('~') || take(INC) || take(DEC)) {
         JValue v = expression(13);
         if (is_array(v.type)) JERR(t, "invalid Java array operation");
-        if (tokens[t].text.len == 2) writable(v, t);
-        return value(at(t, "!") ? J_BOOL : v.type, format("(%.*s%s)", NAME(t), v.code));
+        if (at(t, INC) || at(t, DEC)) writable(v, t);
+        return value(at(t, '!') ? J_BOOL : v.type, format("(%.*s%s)", NAME(t), v.code));
     }
-    if (take("new")) {
-        int token = name();
-        int c = type_at(token);
-        if (c != J_UNKNOWN && at(j.pos, "[")) return new_array(c);
+    if (take(K_NEW)) {
+        int c = type_at(j.pos++);
+        if (c != J_UNKNOWN && at(j.pos, '[')) return new_array(c);
         if (c <= 0) JERR(t, "unknown Java class '%.*s'", NAME(t + 1));
         if (classes[c].iface) JERR(t, "cannot instantiate Java interface");
         return call(classes[c].ctor, c, NULL, true);
     }
-    if (take("true") || take("false")) return value(J_BOOL, at(t, "true") ? "1" : "0");
-    if (first == '"' || first == '\'' || isdigit(first)) {
-        CfStr s = tokens[j.pos++].text;
-        int type = first == '"' ? J_STRING : first == '\'' ? J_CHAR : J_INT;
-        if (type == J_INT) {
-            char last = s.ptr[s.len - 1];
-            if (last == 'L' || last == 'l') type = J_LONG;
-            else if (memchr(s.ptr, '.', s.len)) type = last == 'f' || last == 'F' ? J_FLOAT : J_DOUBLE;
-        }
-        return value(type, format("%.*s", NAME(t)));
-    }
-    if (take("this") || take("super")) {
+    if (take(K_TRUE) || take(K_FALSE)) return value(J_BOOL, at(t, K_TRUE) ? "1" : "0");
+    if (tokens[t].kind < 0) return value(tokens[j.pos++].kind, format("%.*s", NAME(t)));
+    if (take(K_THIS) || take(K_SUPER)) {
         if (!self) JERR(t, "no 'this' or 'super' in a static method");
-        if (at(t, "this")) return value(j.owner, self);
+        if (at(t, K_THIS)) return value(j.owner, self);
         int base = classes[j.owner].parent;
         if (!base) JERR(t, "no Java superclass");
-        expect(".");
+        expect('.');
         return member(base, name(), self, true);
     }
     name();
     JVar *v = local(t);
-    if (v && !at(j.pos, "(")) {
+    if (v && !at(j.pos, '(')) {
         if (v->type == J_HANDLE) return invoke(v->extra);
         if (v->type == J_ARENA) return arena_string();
         if (v->type == J_EXCEPTION) {
-            expect("."); expect("getMessage"); expect("("); expect(")");
+            expect('.'); expect_name("getMessage"); expect('('); expect(')');
             return value(J_STRING, format("v%d", v->name));
         }
         if (v->type == J_LOOKUP || v->type == J_LINKER) JERR(t, "unsupported Java foreign operation");
@@ -621,26 +653,17 @@ static JValue primary(void) {
         return result;
     }
     int c = class_id(t);
-    if (c && take(".")) return member(c, name(), NULL, true);
+    if (c && take('.')) return member(c, name(), NULL, true);
     return member(j.owner, t, self, false);
 }
 
-static int precedence(int t) {
-    if (at(t, "=") || at(t, "+=") || at(t, "-=") || at(t, "*=") || at(t, "/=") ||
-        at(t, "%=") || at(t, "&=") || at(t, "|=") || at(t, "^=") || at(t, "<<=") || at(t, ">>=")) return 1;
-    if (at(t, "?")) return 2;
-    if (at(t, "||")) return 3;
-    if (at(t, "&&")) return 4;
-    if (at(t, "|")) return 5;
-    if (at(t, "^")) return 6;
-    if (at(t, "&")) return 7;
-    if (at(t, "==") || at(t, "!=")) return 8;
-    if (at(t, "<") || at(t, ">") || at(t, "<=") || at(t, ">=")) return 9;
-    if (at(t, "<<") || at(t, ">>")) return 10;
-    if (at(t, "+") || at(t, "-")) return 11;
-    if (at(t, "*") || at(t, "/") || at(t, "%")) return 12;
-    return 0;
-}
+static const unsigned char precedence[] = {
+    ['='] = 1, [ADD_ASSIGN] = 1, [SUB_ASSIGN] = 1, [MUL_ASSIGN] = 1, [DIV_ASSIGN] = 1,
+    [REM_ASSIGN] = 1, [AND_ASSIGN] = 1, [OR_ASSIGN] = 1, [XOR_ASSIGN] = 1, [SHL_ASSIGN] = 1, [SHR_ASSIGN] = 1,
+    ['?'] = 2, [OR] = 3, [AND] = 4, ['|'] = 5, ['^'] = 6, ['&'] = 7, [EQ] = 8, [NE] = 8,
+    ['<'] = 9, ['>'] = 9, [LE] = 9, [GE] = 9, [SHL] = 10, [SHR] = 10,
+    ['+'] = 11, ['-'] = 11, ['*'] = 12, ['/'] = 12, ['%'] = 12
+};
 
 static const char *as_string(JValue v) {
     switch (v.type) {
@@ -652,38 +675,38 @@ static const char *as_string(JValue v) {
 }
 
 static JValue expression(int prec) {
-    if (++j.depth > 128) JERR(j.pos, "Java expression nested too deeply");
+    if (++j.depth > J_DEPTH) JERR(j.pos, "Java expression nested too deeply");
     JValue a = primary();
-    while (at(j.pos, "[") || at(j.pos, ".")) {
-        if (take("[")) {
+    while (at(j.pos, '[') || at(j.pos, '.')) {
+        if (take('[')) {
             if (!is_array(a.type)) JERR(j.pos, "expected a Java array");
             JValue index = expression(1);
-            expect("]");
+            expect(']');
             a = subscript(a, index);
             continue;
         }
-        expect(".");
+        expect('.');
         if (is_array(a.type)) {
-            expect("length");
+            expect_name("length");
             a = checked(J_INT, format("jlength(%s)", a.code));
             continue;
         }
         if (a.type <= 0) JERR(j.pos, "unsupported Java receiver");
         a = member(a.type, name(), a.code, false);
     }
-    if (take("++") || take("--")) {
+    if (take(INC) || take(DEC)) {
         if (is_array(a.type)) JERR(j.pos, "invalid Java array operation");
         writable(a, j.pos - 1);
         a = value(a.type, format("(%s%.*s)", a.code, NAME(j.pos - 1)));
     }
-    while (precedence(j.pos) >= prec) {
-        int op = j.pos++, p = precedence(op);
+    while (tokens[j.pos].kind > 0 && precedence[tokens[j.pos].kind] >= prec) {
+        int op = j.pos++, p = precedence[tokens[op].kind];
         if (p == 1) writable(a, op);
-        if (is_array(a.type) && !at(op, "=") && !at(op, "==") && !at(op, "!="))
+        if (is_array(a.type) && !at(op, '=') && !at(op, EQ) && !at(op, NE))
             JERR(op, "invalid Java array operation");
         if (p == 2) {
             JValue yes = expression(1);
-            expect(":");
+            expect(':');
             JValue no = expression(2);
             check_type(yes.type, no.type, op);
             a = value(yes.type, format("(%s ? %s : %s)", a.code, yes.code, no.code));
@@ -691,14 +714,14 @@ static JValue expression(int prec) {
         }
         JValue b = p == 1 ? target_expression(a.type) : expression(p + 1);
         if (is_array(b.type) && !is_array(a.type)) JERR(op, "incompatible Java array types");
-        if (at(op, "+") && (a.type == J_STRING || b.type == J_STRING)) {
+        if (at(op, '+') && (a.type == J_STRING || b.type == J_STRING)) {
             j.concat = true;
             a = value(J_STRING, format("jcat(%s, %s)", as_string(a), as_string(b)));
             continue;
         }
         int type = a.type;
         if (p == 1) {
-            if (!at(op, "=") && (a.type > 0 || a.type == J_STRING))
+            if (!at(op, '=') && (a.type > 0 || a.type == J_STRING))
                 JERR(op, "unsupported Java compound assignment");
             check_type(a.type, b.type, op);
         } else if (p == 3 || p == 4 || p == 8 || p == 9) type = J_BOOL;
@@ -726,7 +749,7 @@ static int exception_kind(void) {
     };
     int t = name();
     for (size_t i = 0; i < sizeof(kinds) / sizeof(*kinds); i++)
-        if (at(t, kinds[i])) return (int)i + 1;
+        if (named(t, kinds[i])) return (int)i + 1;
     JERR(t, "unsupported Java exception '%.*s'", NAME(t));
 }
 
@@ -734,7 +757,7 @@ static void assertion_statement(void) {
     JValue cond = expression(1);
     check_type(J_BOOL, cond.type, j.pos);
     const char *msg = "\"null\"";
-    if (take(":")) {
+    if (take(':')) {
         JValue detail = expression(1);
         if (detail.type == J_CHAR || detail.type == J_FLOAT || detail.type == J_DOUBLE) {
             const char *fmt = detail.type == J_CHAR ? "%c" : "%g";
@@ -744,26 +767,26 @@ static void assertion_statement(void) {
         } else msg = as_string(detail);
         if (g_cf.java_assertions && detail.type != J_BOOL && detail.type != J_STRING) j.concat = true;
     }
-    expect(";");
+    expect(';');
     if (g_cf.java_assertions)
         OUT("{ if (!(%s)) { jmessage = %s; je = %d; %s } }\n", cond.code, msg, J_ASSERTION, propagate());
     else OUT(";\n");
 }
 
 static void throw_statement(void) {
-    if (take("new")) {
+    if (take(K_NEW)) {
         int kind = exception_kind();
-        expect("(");
-        JValue msg = at(j.pos, ")") ? value(J_STRING, "\"null\"") : expression(1);
+        expect('(');
+        JValue msg = at(j.pos, ')') ? value(J_STRING, "\"null\"") : expression(1);
         check_type(J_STRING, msg.type, j.pos);
-        expect(")");
+        expect(')');
         OUT("{ jmessage = %s; je = %d; %s }\n", msg.code, kind, propagate());
     } else {
         JVar *v = local(name());
         if (!v || v->type != J_EXCEPTION) JERR(j.pos, "expected a caught Java exception");
         OUT("{ jmessage = v%d; je = jk%d; %s }\n", v->name, v->name, propagate());
     }
-    expect(";");
+    expect(';');
 }
 
 enum { J_RETURN = 1, J_BREAK, J_CONTINUE };
@@ -803,23 +826,12 @@ static void transfer(int reason, int target, const char *result) {
 
 static void try_statement(void) {
     int outer = j.handler, id = j.pos;
-    bool resource = at(id, "(");
-    int body = resource ? tokens[id].match + 1 : id;
-    if (!at(body, "{")) JERR(body, "expected Java try block");
-    int next = tokens[body].match + 1;
-    bool catches = at(next, "catch");
-    while (at(next, "catch")) {
-        if (!at(next + 1, "(")) JERR(next, "expected catch parameter");
-        int block_start = tokens[next + 1].match + 1;
-        if (!at(block_start, "{")) JERR(block_start, "expected Java catch block");
-        next = tokens[block_start].match + 1;
-    }
-    int fin = at(next, "finally") ? next : 0;
-    if (!catches && !fin) {
-        if (!resource) JERR(next, "expected catch or finally after Java try block");
-        arena_block();
-        return;
-    }
+    bool resource = at(id, '(');
+    int next = after_group(resource ? after_group(id, '(') : id, '{');
+    bool catches = at(next, K_CATCH);
+    while (at(next, K_CATCH)) next = after_group(after_group(next + 1, '('), '{');
+    int fin = at(next, K_FINALLY) ? next : 0;
+    if (!catches && !fin && !resource) JERR(next, "expected catch or finally after Java try block");
     JCleanup frame = {.outer = j.cleanup, .id = fin, .targets = j.targets};
     int type = members[j.method].type;
     OUT("{\n");
@@ -828,17 +840,17 @@ static void try_statement(void) {
         OUT("int jexit%d = 0;\n", fin);
         if (type != J_VOID) OUT("%s jresult%d = 0;\n", ctype(type), fin);
     }
-    j.handler = catches ? id : fin;
+    j.handler = catches ? id : fin ? fin : outer;
     if (resource) arena_block();
     else block();
     if (catches) {
         j.handler = fin ? fin : outer;
         OUT("goto done%d; catch%d: ;\n", id, id);
-        while (take("catch")) {
-            expect("(");
+        while (take(K_CATCH)) {
+            expect('(');
             int kind = exception_kind();
             int var = name();
-            expect(")");
+            expect(')');
             int saved = j.nlocal;
             bind((JVar){.name = var, .type = J_EXCEPTION, .fixed = true});
             if (kind == J_CHECKED || kind == J_RUNTIME)
@@ -854,7 +866,7 @@ static void try_statement(void) {
     }
     j.handler = outer;
     if (fin) {
-        expect("finally");
+        expect(K_FINALLY);
         j.cleanup = frame.outer;
         /* A new exception or return in finally supersedes the pending one. */
         OUT("catch%d: ; int jpending%d = je; const char *jmsg%d = jmessage; je = 0;\n",
@@ -875,11 +887,11 @@ static void try_statement(void) {
 }
 
 static void print_statement(void) {
-    expect("System"); expect("."); expect("out"); expect(".");
-    bool newline = take("println");
-    if (!newline) expect("print");
-    expect("(");
-    if (at(j.pos, ")") && newline) {
+    expect_name("System"); expect('.'); expect_name("out"); expect('.');
+    bool newline = take_name("println");
+    if (!newline) expect_name("print");
+    expect('(');
+    if (at(j.pos, ')') && newline) {
         OUT("printf(\"\\n\");\n");
     } else {
         JValue v = expression(1);
@@ -894,51 +906,49 @@ static void print_statement(void) {
         }
         OUT("printf(\"%s%s\", %s);\n", fmt, newline ? "\\n" : "", arg);
     }
-    expect(")");
+    expect(')');
 }
 
-static void expression_list(void) {
-    do {
-        JValue v = expression(1);
-        OUT("%s", v.code);
-        if (!take(",")) break;
-        OUT(", ");
-    } while (true);
+static void expression_list(bool list) {
+    OUT("%s", expression(1).code);
+    while (list && take(',')) OUT(", %s", expression(1).code);
 }
 
-static void simple_statement(bool for_init) {
-    bool fixed = take("final");
-    if (j.ffm && foreign_declaration()) return;
-    if (at(j.pos, "const")) JERR(j.pos, "Java uses 'final' for constants");
-    if (type_at(j.pos) != J_UNKNOWN && !at(j.pos + 1, ".")) {
-        int type = read_type();
-        do {
-            int token = name();
-            OUT("%s v%d", ctype(type), token);
-            if (take("=")) {
-                JValue init = at(j.pos, "{") ? array_literal(type) : target_expression(type);
-                check_type(type, init.type, token);
-                OUT(" = %s", init.code);
-            } else if (fixed) JERR(token, "final local needs an initializer");
-            bind((JVar){.name = token, .type = type, .fixed = fixed});
-            if (!take(",")) break;
-            OUT("; ");
-        } while (true);
-    } else {
-        if (fixed) JERR(j.pos, "expected a type after final");
-        if (for_init) expression_list();
-        else {
-            JValue v = expression(1);
-            OUT("%s", v.code);
-        }
+/* Both forms of for share the local declaration prefix. Only an enhanced
+ * loop consumes its body here. */
+static bool simple_statement(bool for_init) {
+    bool fixed = take(K_FINAL);
+    if (j.ffm && foreign_declaration()) return false;
+    if (!fixed && !at(j.pos, K_CONST) && (type_at(j.pos) == J_UNKNOWN || at(j.pos + 1, '.'))) {
+        expression_list(for_init);
+        return false;
+    }
+    int type = read_type();
+    int token = name();
+    if (for_init && take(':')) {
+        enhanced_for(type, token, fixed);
+        return true;
+    }
+    for (;;) {
+        OUT("%s v%d", ctype(type), token);
+        if (take('=')) {
+            JValue init = at(j.pos, '{') ? array_literal(type) : target_expression(type);
+            check_type(type, init.type, token);
+            OUT(" = %s", init.code);
+        } else if (fixed) JERR(token, "final local needs an initializer");
+        bind((JVar){.name = token, .type = type, .fixed = fixed});
+        if (!take(',')) return false;
+        OUT("; ");
+        token = name();
     }
 }
 
 static void block(void) {
-    int saved = j.nlocal;
-    expect("{");
+    int start = j.pos, saved = j.nlocal;
+    expect('{');
     OUT("{\n");
-    while (!take("}")) statement();
+    while (!take('}')) statement();
+    if (j.method == j.entry && start == members[j.entry].body) OUT("return 0;\n");
     OUT("}\n");
     j.nlocal = saved;
 }
@@ -950,54 +960,58 @@ static void loop_body(void) {
     if (t->label) OUT("jcontinue%d: ; }\n", t->start);
 }
 
+static const char *condition(void) {
+    JValue cond = expression(1);
+    check_type(J_BOOL, cond.type, j.pos);
+    return cond.code;
+}
+
 static void statement_body(void) {
     int start = j.pos;
-    if (at(j.pos, "{")) {
-        block();
-    } else if (take("do")) {
+    switch (tokens[start].kind) {
+    case '{': block(); return;
+    case K_DO:
+        j.pos++;
         OUT("do ");
         loop_body();
-        expect("while");
-        expect("(");
-        JValue cond = expression(1);
-        check_type(J_BOOL, cond.type, start);
-        expect(")");
-        expect(";");
-        OUT("while (%s);\n", cond.code);
-    } else if (take("if") || take("while")) {
-        expect("(");
-        JValue cond = expression(1);
-        expect(")");
-        OUT("%.*s (%s) ", NAME(start), cond.code);
-        if (at(start, "while")) loop_body();
-        else statement();
-        if (at(start, "if") && take("else")) { OUT("else "); statement(); }
-    } else if (take("for")) {
-        int saved = j.nlocal;
-        expect("(");
-        if (enhanced_for()) {
-            j.nlocal = saved;
-            return;
+        expect(K_WHILE); expect('(');
+        OUT("while (%s);\n", condition());
+        expect(')');
+        break;
+    case K_IF: case K_WHILE:
+        j.pos++;
+        expect('(');
+        OUT("%.*s (%s) ", NAME(start), condition());
+        expect(')');
+        if (at(start, K_WHILE)) loop_body();
+        else {
+            statement();
+            if (take(K_ELSE)) { OUT("else "); statement(); }
         }
-        /* Separate declarations keep the full type of each pointer local. */
+        return;
+    case K_FOR: {
+        int saved = j.nlocal;
+        j.pos++;
+        expect('(');
         OUT("{ ");
-        if (!at(j.pos, ";")) simple_statement(true);
-        expect(";"); OUT("; for (; ");
-        if (!at(j.pos, ";")) { JValue cond = expression(1); OUT("%s", cond.code); }
-        expect(";"); OUT("; ");
-        if (!at(j.pos, ")")) expression_list();
-        expect(")"); OUT(") ");
-        loop_body();
+        if (at(j.pos, ';') || !simple_statement(true)) {
+            expect(';'); OUT("; for (; ");
+            if (!at(j.pos, ';')) OUT("%s", condition());
+            expect(';'); OUT("; ");
+            if (!at(j.pos, ')')) expression_list(true);
+            expect(')'); OUT(") ");
+            loop_body();
+        }
         OUT("}\n");
         j.nlocal = saved;
-    } else if (take("assert")) {
-        assertion_statement();
-    } else if (take("try")) {
-        try_statement();
-    } else if (take("throw")) {
-        throw_statement();
-    } else if (take("return")) {
-        if (at(j.pos, ";")) {
+        return;
+    }
+    case K_ASSERT: j.pos++; assertion_statement(); return;
+    case K_TRY: j.pos++; try_statement(); return;
+    case K_THROW: j.pos++; throw_statement(); return;
+    case K_RETURN:
+        j.pos++;
+        if (at(j.pos, ';')) {
             if (j.method != j.entry && members[j.method].type != J_VOID)
                 JERR(start, "missing Java return value");
             transfer(J_RETURN, 0, j.method == j.entry ? "0" : NULL);
@@ -1006,38 +1020,38 @@ static void statement_body(void) {
             check_type(members[j.method].type, result.type, start);
             transfer(J_RETURN, 0, result.code);
         }
-        expect(";");
-    } else if (take("break") || take("continue")) {
-        int reason = at(start, "break") ? J_BREAK : J_CONTINUE;
-        int label = at(j.pos, ";") ? 0 : name();
-        transfer(reason, jump_target(reason, label), NULL);
-        expect(";");
-    } else if (at(j.pos, "System")) {
-        print_statement();
-        expect(";");
-    } else {
-        if (!at(j.pos, ";")) simple_statement(false);
-        expect(";");
-        OUT(";\n");
+        break;
+    case K_BREAK: case K_CONTINUE: {
+        int reason = at(j.pos++, K_BREAK) ? J_BREAK : J_CONTINUE;
+        transfer(reason, jump_target(reason, at(j.pos, ID) ? name() : 0), NULL);
+        break;
     }
+    default:
+        if (named(j.pos, "System")) print_statement();
+        else {
+            if (!at(j.pos, ';')) simple_statement(false);
+            OUT(";\n");
+        }
+    }
+    expect(';');
 }
 
 static void statement(void) {
     if (++j.depth > J_DEPTH) JERR(j.pos, "Java statements nested too deeply");
     j.used = 0;
     int label = 0;
-    if (identifier(j.pos) && at(j.pos + 1, ":")) {
+    if (at(j.pos, ID) && at(j.pos + 1, ':')) {
         label = name();
-        expect(":");
+        expect(':');
         for (int i = 1; i <= j.targets; i++)
             if (j.target[i].label && same(j.target[i].label, label))
                 JERR(label, "duplicate Java label '%.*s'", NAME(label));
         OUT("{ ");
     }
-    bool loop = at(j.pos, "for") || at(j.pos, "while") || at(j.pos, "do");
+    bool loop = at(j.pos, K_FOR) || at(j.pos, K_WHILE) || at(j.pos, K_DO);
     bool target = label || loop;
     if (target) j.target[++j.targets] = (JTarget){j.pos, label, loop};
-    if (label && identifier(j.pos) && at(j.pos + 1, ":")) statement();
+    if (label && at(j.pos, ID) && at(j.pos + 1, ':')) statement();
     else statement_body();
     if (label) OUT("jbreak%d: ; }\n", j.target[j.targets].start);
     if (target) j.targets--;
@@ -1152,9 +1166,9 @@ static void initialize_field(int id) {
     size_t used = j.used;
     j.pos = m->body;
     j.owner = m->owner;
-    JValue init = at(j.pos, "{") ? array_literal(m->type) : target_expression(m->type);
+    JValue init = at(j.pos, '{') ? array_literal(m->type) : target_expression(m->type);
     check_type(m->type, init.type, m->name);
-    expect(";");
+    expect(';');
     OUT("%sjf%d = %s;\n", m->shared ? "" : "self->", id, init.code);
     j.pos = pos;
     j.owner = owner;
@@ -1177,16 +1191,16 @@ static void constructor(int c) {
     OUT("static void jc%d(", c); parameters(m, true); OUT(" {\n");
     int first = m->body + 1;
     j.pos = first;
-    if (id && at(first, "super") && at(first + 1, "(")) {
+    if (id && at(first, K_SUPER) && at(first + 1, '(')) {
         j.pos++;
         if (!base || !classes[base].ctor) {
-            expect("("); expect(")");
+            expect('('); expect(')');
             if (base) OUT("jc%d(self);\n", base);
         } else {
             JValue init = call(classes[base].ctor, 0, "self", true);
             OUT("%s;\n", init.code);
         }
-        expect(";");
+        expect(';');
     } else if (base) {
         if (members[classes[base].ctor].count)
             JERR(classes[c].name, "superclass constructor needs arguments");
@@ -1199,7 +1213,7 @@ static void constructor(int c) {
     if (id) {
         begin_method(c, id);
         j.pos = first;
-        while (!take("}")) statement();
+        while (!take('}')) statement();
     }
     for (int i = 1; i <= j.nmember; i++) {
         JMember *field = &members[i];
@@ -1221,16 +1235,11 @@ static void dispatch_call(int id, int target) {
 
 static void emit_method(int id) {
     JMember *m = &members[id];
+    if (!m->body) return;
     begin_method(m->owner, id);
-    if (m->body) {
-        signature(id, false);
-        j.pos = m->body;
-        expect("{");
-        OUT(" {\n");
-        while (!take("}")) statement();
-        if (id == j.entry) OUT("return 0;\n");
-        OUT("}\n");
-    }
+    signature(id, false);
+    j.pos = m->body;
+    block();
 }
 
 static void emit_dispatch(int id) {

@@ -7,13 +7,9 @@ typedef struct {
 static JLambda lambdas[J_MEMBERS];
 static JVar captures[J_TOKENS];
 
-static bool arrow(int start) {
-    if (at(start, "(")) return at(tokens[start].match + 1, "->");
-    return identifier(start) && at(start + 1, "->");
-}
-
 static JValue target_expression(int type) {
-    if (!arrow(j.pos)) return expression(1);
+    int end = at(j.pos, '(') ? tokens[j.pos].match : j.pos;
+    if (!at(end + 1, ARROW) || (end == j.pos && !at(end, ID))) return expression(1);
     int sam = functional_method(type);
     if (!sam) JERR(j.pos, "lambda requires a functional Java interface");
     if (j.nmember + j.nlambda >= J_MEMBERS) JERR(j.pos, "too many Java lambdas");
@@ -22,35 +18,29 @@ static JValue target_expression(int type) {
     *l = (JLambda){.iface = type, .sam = sam, .method = J_MEMBERS - id, .first = j.ncapture};
     JMember *m = &members[l->method], *sig = &members[sam];
     *m = (JMember){.type = sig->type, .owner = j.owner, .shared = members[j.method].shared};
-    bool parens = take("(");
-    if (!parens || !at(j.pos, ")")) {
+    bool parens = take('(');
+    if (!parens || !at(j.pos, ')')) {
         do {
             if (m->count >= sig->count) JERR(j.pos, "too many Java lambda parameters");
             JVar *v = &m->params[m->count];
             v->type = sig->params[m->count++].type;
-            if (parens && type_at(j.pos) != J_UNKNOWN && !at(j.pos + 1, ",") && !at(j.pos + 1, ")")) {
+            if (parens && type_at(j.pos) != J_UNKNOWN && !at(j.pos + 1, ',') && !at(j.pos + 1, ')')) {
                 if (read_type() != v->type) JERR(j.pos, "wrong Java lambda parameter type");
             }
             v->name = name();
             if (local(v->name)) JERR(v->name, "Java lambda parameter shadows a local");
-        } while (parens && take(","));
+        } while (parens && take(','));
     }
-    if (parens) expect(")");
+    if (parens) expect(')');
     if (m->count != sig->count) JERR(j.pos, "wrong number of Java lambda parameters");
-    expect("->");
+    expect(ARROW);
     m->body = j.pos;
-    if (at(j.pos, "{")) j.pos = tokens[j.pos].match + 1;
-    else {
-        while (tokens[j.pos].text.len && !at(j.pos, ";") && !at(j.pos, ",") &&
-               !at(j.pos, ")") && !at(j.pos, "]") && !at(j.pos, "}")) {
-            if (tokens[j.pos].match > j.pos) j.pos = tokens[j.pos].match;
-            j.pos++;
-        }
-    }
+    if (at(j.pos, '{')) j.pos = tokens[j.pos].match + 1;
+    else skip_expression();
     l->end = j.pos;
     const char *save = "";
     for (int p = m->body; p < l->end; p++) {
-        if (!identifier(p) || at(p - 1, ".")) continue;
+        if (!at(p, ID) || at(p - 1, '.')) continue;
         JVar *v = local(p);
         if (!v) continue;
         bool seen = false;
@@ -87,8 +77,8 @@ static void emit_lambda(int id) {
             ctype(v.type), v.name, ctype(v.type), k);
     }
     j.pos = m->body;
-    if (at(j.pos, "{")) block();
-    else if (m->type == J_VOID && at(j.pos, "System")) print_statement();
+    if (at(j.pos, '{')) block();
+    else if (m->type == J_VOID && named(j.pos, "System")) print_statement();
     else {
         JValue result = target_expression(m->type);
         if (m->type != J_VOID) check_type(m->type, result.type, m->body);
