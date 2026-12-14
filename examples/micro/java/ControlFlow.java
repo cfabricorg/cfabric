@@ -6,6 +6,7 @@ public class ControlFlow {
             if (n == 2) continue;
             System.out.println(n);
         } while (n < 3);
+        assert n == 3 : "unexpected loop count";
 
         for (int lo = 1, hi = 4; lo < hi; lo++, hi--) {
             System.out.println(hi - lo);

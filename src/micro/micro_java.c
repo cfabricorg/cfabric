@@ -160,6 +160,7 @@ static void tokenize(const char *p, int unit) {
         }
         if (at(n, "new") && !at(n - 1, "throw")) j.objects = true;
         if (at(n, "throw") || at(n, "catch") || at(n, "finally")) j.exceptions = true;
+        if (at(n, "assert") && g_cf.java_assertions) j.exceptions = j.strings = true;
         if (at(n, "Linker")) j.ffm = true;
         if (at(n, "+")) plus = true;
         if (c == '"' || (at(n - 1, "String") && c != '[')) strings = true;
@@ -496,7 +497,8 @@ static const char *propagate(void) {
 
 enum {
     J_THROWABLE = 1, J_CHECKED, J_RUNTIME, J_ARGUMENT, J_STATE, J_ARITHMETIC,
-    J_NULL, J_BOUNDS, J_UNSUPPORTED, J_ARRAY_BOUNDS, J_NEGATIVE_SIZE
+    J_NULL, J_BOUNDS, J_UNSUPPORTED, J_ARRAY_BOUNDS, J_NEGATIVE_SIZE,
+    J_ERROR, J_ASSERTION
 };
 
 #include "micro_java_lambda.inc"
@@ -719,12 +721,33 @@ static int exception_kind(void) {
         "Throwable", "Exception", "RuntimeException", "IllegalArgumentException",
         "IllegalStateException", "ArithmeticException", "NullPointerException",
         "IndexOutOfBoundsException", "UnsupportedOperationException",
-        "ArrayIndexOutOfBoundsException", "NegativeArraySizeException"
+        "ArrayIndexOutOfBoundsException", "NegativeArraySizeException",
+        "Error", "AssertionError"
     };
     int t = name();
     for (size_t i = 0; i < sizeof(kinds) / sizeof(*kinds); i++)
         if (at(t, kinds[i])) return (int)i + 1;
     JERR(t, "unsupported Java exception '%.*s'", NAME(t));
+}
+
+static void assertion_statement(void) {
+    JValue cond = expression(1);
+    check_type(J_BOOL, cond.type, j.pos);
+    const char *msg = "\"null\"";
+    if (take(":")) {
+        JValue detail = expression(1);
+        if (detail.type == J_CHAR || detail.type == J_FLOAT || detail.type == J_DOUBLE) {
+            const char *fmt = detail.type == J_CHAR ? "%c" : "%g";
+            const char *cast = detail.type == J_CHAR ? "int" : "double";
+            msg = format("({ char *s = jalloc(48); snprintf(s, 48, \"%s\", (%s)(%s)); s; })",
+                         fmt, cast, detail.code);
+        } else msg = as_string(detail);
+        if (g_cf.java_assertions && detail.type != J_BOOL && detail.type != J_STRING) j.concat = true;
+    }
+    expect(";");
+    if (g_cf.java_assertions)
+        OUT("{ if (!(%s)) { jmessage = %s; je = %d; %s } }\n", cond.code, msg, J_ASSERTION, propagate());
+    else OUT(";\n");
 }
 
 static void throw_statement(void) {
@@ -818,7 +841,9 @@ static void try_statement(void) {
             expect(")");
             int saved = j.nlocal;
             bind((JVar){.name = var, .type = J_EXCEPTION, .fixed = true});
-            OUT("if (je %s %d", kind <= J_RUNTIME ? ">=" : "==", kind);
+            if (kind == J_CHECKED || kind == J_RUNTIME)
+                OUT("if (je >= %d && je < %d", kind, J_ERROR);
+            else OUT("if (je %s %d", kind == J_THROWABLE || kind == J_ERROR ? ">=" : "==", kind);
             if (kind == J_BOUNDS) OUT(" || je == %d", J_ARRAY_BOUNDS);
             OUT(") { int jk%d = je; const char *v%d = jmessage; je = 0;\n", var, var);
             block();
@@ -965,6 +990,8 @@ static void statement_body(void) {
         loop_body();
         OUT("}\n");
         j.nlocal = saved;
+    } else if (take("assert")) {
+        assertion_statement();
     } else if (take("try")) {
         try_statement();
     } else if (take("throw")) {
@@ -1263,7 +1290,8 @@ void micro_java_to_c(const char *src, const char *path, MicroBuf *out) {
                 "for (int i = 1; i < argc; i++) ((char **)args->data)[i-1] = argv[i];\n");
         }
         OUT("status = jm%d(%s);\n", j.entry, j.argv ? "args" : "");
-        if (j.exceptions) OUT("failed: if (je) { fprintf(stderr, \"Uncaught exception: %%s\\n\", jmessage); status = 1; }\n");
+        if (j.exceptions) OUT("failed: if (je) { fprintf(stderr, \"%%s: %%s\\n\", "
+                              "je == %d ? \"AssertionError\" : \"Uncaught exception\", jmessage); status = 1; }\n", J_ASSERTION);
         if (j.objects || j.arrays || j.concat) OUT("jfree();\n");
         OUT("return status; }\n");
     }

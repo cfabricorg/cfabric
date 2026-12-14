@@ -164,6 +164,9 @@ static void print_usage(void) {
         "  --gpu-auto-loop         Rewrite simple counted loops as per-thread GPU work\n"
         "  --gpu-kernel=<name>     Emit only that kernel function (skip host main)\n"
         "  --lang=<name>          Select frontend (auto by extension, asm for assembly)\n"
+#if CF_LEGACY_MICRO
+        "  -ea / -da              Enable / disable Java assertions (default disabled)\n"
+#endif
         "  --pkg <name>           Resolve compiler and linker flags from a .pc package\n"
         "  --version              Print the CFabric version and host ISA\n"
         "  --zbb                  RV64: use Zbb (cpop/ctz) instead of SWAR sequences\n"
@@ -1795,6 +1798,10 @@ int main(int argc, char **argv) {
                 cf_die(0, "unknown --lang=%s", a + 7);
             continue;
         }
+#if CF_LEGACY_MICRO
+        if (!strcmp(a, "-ea") || !strcmp(a, "-enableassertions")) { g_cf.java_assertions = true; continue; }
+        if (!strcmp(a, "-da") || !strcmp(a, "-disableassertions")) { g_cf.java_assertions = false; continue; }
+#endif
         if (strcmp(a, "--verilog") == 0)          { g_cf.cli_flags |= CLI_VERILOG;          continue; }
         if (strcmp(a, "--verilog-comb-div") == 0) { g_cf.cli_flags |= CLI_VERILOG_COMB_DIV; continue; }
         if (strcmp(a, "--verilog-stream") == 0)   { g_cf.cli_flags |= CLI_VERILOG_STREAM;   continue; }

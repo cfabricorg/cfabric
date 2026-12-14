@@ -118,6 +118,33 @@ def main():
             }
         """)
         verify(EXAMPLES / "ControlFlow.java", "1\n3\n3\n1\n4\n5\n")
+        assertions = tmp / "Assertions.java"
+        assertions.write_text("""
+            class Assertions {
+                public static void main(String[] args) {
+                    int n = 0;
+                    assert ++n == 1 : ++n;
+                    try { assert false : ++n; }
+                    catch (Exception e) { System.out.println("wrong"); }
+                    catch (AssertionError e) { System.out.println(e.getMessage()); }
+                    finally { System.out.println(n); }
+                    try { assert false; }
+                    catch (Error e) { System.out.println("error"); }
+                }
+            }
+        """)
+        verify(assertions, "0\n")
+        check("0\n", CF, "-ea", "-da", assertions)
+        enabled = "2\n2\nerror\n"
+        check(enabled, CF, "-ea", assertions)
+        run(CF, "-ea", "-o", exe, assertions)
+        check(enabled, exe)
+        if java:
+            check(enabled, java, "-ea", assertions)
+        failed = run(CF, "-ea", "--lang=java", "-e",
+                     'class Main { static void main() { assert false : "broken"; } }', success=False)
+        if "AssertionError: broken" not in failed.stderr:
+            raise AssertionError(failed.stderr)
         check("1\n2\n3\n4\n5\n6\n", CF, "--lang=java", "-e", """
             class Main { public static void main(String[] args) {
                 int n = 0;
@@ -341,6 +368,7 @@ class Child extends Parent {
         run(CF, "--lang=java", "--verilog", "--tb", "-o", tmp / "sum.v", "-e", numeric)
         foreign = (EXAMPLES / "Foreign.java").read_text()
         errors = [
+            (program("assert 42;"), "incompatible Java types"),
             (program("foo: { continue foo; }"), "requires a loop label"),
             (program("while (true) break missing;"), "unknown Java label"),
             (program("a: { a: {} }"), "duplicate Java label"),

@@ -53,6 +53,12 @@ Use `break label;` to leave a labeled statement or block, and
 `continue label;` to advance an enclosing loop. Both run the `finally`
 blocks they exit.
 
+Assertions are disabled by default. Compile or run with `cfabric -ea File.java`
+to enable `assert condition;` and `assert condition : detail;`. A failed
+assertion evaluates the detail and throws `AssertionError`, catchable as
+`AssertionError`, `Error` or `Throwable`. Use a string or scalar detail.
+With `-da` neither expression runs.
+
 ## Constants
 
 Use `final int limit = 10;` for a local and `static final int LIMIT = 10;`
