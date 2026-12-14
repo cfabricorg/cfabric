@@ -845,24 +845,40 @@ static void print_statement(void) {
     expect(")");
 }
 
-static void simple_statement(void) {
+static void expression_list(void) {
+    do {
+        JValue v = expression(1);
+        OUT("%s", v.code);
+        if (!take(",")) break;
+        OUT(", ");
+    } while (true);
+}
+
+static void simple_statement(bool for_init) {
     bool fixed = take("final");
     if (j.ffm && foreign_declaration()) return;
     if (at(j.pos, "const")) JERR(j.pos, "Java uses 'final' for constants");
     if (type_at(j.pos) != J_UNKNOWN && !at(j.pos + 1, ".")) {
         int type = read_type();
-        int token = name();
-        OUT("%s v%d", ctype(type), token);
-        if (take("=")) {
-            JValue init = at(j.pos, "{") ? array_literal(type) : target_expression(type);
-            check_type(type, init.type, token);
-            OUT(" = %s", init.code);
-        } else if (fixed) JERR(token, "final local needs an initializer");
-        bind((JVar){.name = token, .type = type, .fixed = fixed});
+        do {
+            int token = name();
+            OUT("%s v%d", ctype(type), token);
+            if (take("=")) {
+                JValue init = at(j.pos, "{") ? array_literal(type) : target_expression(type);
+                check_type(type, init.type, token);
+                OUT(" = %s", init.code);
+            } else if (fixed) JERR(token, "final local needs an initializer");
+            bind((JVar){.name = token, .type = type, .fixed = fixed});
+            if (!take(",")) break;
+            OUT("; ");
+        } while (true);
     } else {
         if (fixed) JERR(j.pos, "expected a type after final");
-        JValue v = expression(1);
-        OUT("%s", v.code);
+        if (for_init) expression_list();
+        else {
+            JValue v = expression(1);
+            OUT("%s", v.code);
+        }
     }
 }
 
@@ -912,14 +928,16 @@ static void statement(void) {
             j.depth--;
             return;
         }
-        OUT("for (");
-        if (!at(j.pos, ";")) simple_statement();
-        expect(";"); OUT("; ");
+        /* Separate declarations keep the full type of each pointer local. */
+        OUT("{ ");
+        if (!at(j.pos, ";")) simple_statement(true);
+        expect(";"); OUT("; for (; ");
         if (!at(j.pos, ";")) { JValue cond = expression(1); OUT("%s", cond.code); }
         expect(";"); OUT("; ");
-        if (!at(j.pos, ")")) { JValue inc = expression(1); OUT("%s", inc.code); }
+        if (!at(j.pos, ")")) expression_list();
         expect(")"); OUT(") ");
         statement();
+        OUT("}\n");
         j.loops--;
         j.nlocal = saved;
     } else if (take("try")) {
@@ -945,7 +963,7 @@ static void statement(void) {
         print_statement();
         expect(";");
     } else {
-        if (!at(j.pos, ";")) simple_statement();
+        if (!at(j.pos, ";")) simple_statement(false);
         expect(";");
         OUT(";\n");
     }

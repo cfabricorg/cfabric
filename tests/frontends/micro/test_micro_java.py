@@ -117,7 +117,17 @@ def main():
                 }
             }
         """)
-        verify(EXAMPLES / "ControlFlow.java", "1\n3\n")
+        verify(EXAMPLES / "ControlFlow.java", "1\n3\n3\n1\n")
+        check("6\n4\n", CF, "--lang=java", "-e", """
+            class Main { public static void main(String[] args) {
+                int i, j;
+                for (i = 1, j = i; i < 4; i++, j += i) {
+                    if (i < 3) continue;
+                    System.out.println(j);
+                }
+                for (int[] a = {4}, b = a; i == 4; i++) System.out.println(b[0]);
+            } }
+        """)
         check("1\n3\n", CF, "--lang=java", "-e", """
             class Main { public static void main(String[] args) {
                 int n = 0;
@@ -313,6 +323,7 @@ class Child extends Parent {
         foreign = (EXAMPLES / "Foreign.java").read_text()
         errors = [
             (program("do {} while (1);"), "incompatible Java types"),
+            (program("for (int i=0, j=i; i<1; i++, j++) {} j++;"), "unknown Java member"),
             ("import unknown.Missing; class Empty {}", "cannot find Java import"),
             ("interface I { int f(); } class A implements I {}", "missing implementation"),
             ("interface I { int f(); } class A implements I { void f() {} }", "incompatible"),

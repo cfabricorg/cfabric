@@ -45,7 +45,9 @@ Array covariance and array library methods are unsupported.
 
 [ControlFlow.java](../examples/micro/java/ControlFlow.java) demonstrates
 loops. A `do ... while` loop runs the body at least once. A `continue`
-in the body jumps to the condition.
+in the body jumps to the condition. A `for` loop accepts several initializers
+and updates, as in `for (int i = 0, j = 9; i < j; i++, j--)`. Updates run
+left to right, including after `continue`.
 
 ## Constants
 
