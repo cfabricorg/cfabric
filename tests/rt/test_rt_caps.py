@@ -510,6 +510,50 @@ def case_lisp_vm_rtl(tmp):
     return f"{len(VM_SOURCES)} expressions + {len(VM_PROGRAMS)} programs", how
 
 
+def case_sched(tmp):
+    """The scheduler's decision: round-robin over a readiness mask.
+
+    No channels here -- the decision is a function of the mask and the cursor,
+    so the sequence is checkable exactly. The actor loop that uses it is in
+    tests/backends/fpga/test_sched.py, where the readiness comes from real
+    queues and the answer is checked in Verilator.
+    """
+    src = """
+#include <stdio.h>
+int main(void) {
+    printf("%u\\n", cfrt_sched_next(0u, 0u));            /* nobody ready */
+    printf("%u\\n", cfrt_sched_next(7u, 0u));            /* 0 */
+    printf("%u\\n", cfrt_sched_next(7u, 1u));            /* 1 */
+    printf("%u\\n", cfrt_sched_next(7u, 2u));            /* 2 */
+    printf("%u\\n", cfrt_sched_next(7u, 3u));            /* 0, wraps */
+    printf("%u\\n", cfrt_sched_next(10u, 0u));           /* 1 (0b1010) */
+    printf("%u\\n", cfrt_sched_next(10u, 2u));           /* 3 */
+    printf("%u\\n", cfrt_sched_next(10u, 31u));          /* 1, wraps */
+    printf("%u\\n", cfrt_sched_next(0x80000000u, 0u));   /* 31, wraparound */
+    return 0;
+}
+"""
+    rc, out = build(src, tmp, "sched")
+    want = "4294967295\n0\n1\n2\n0\n1\n3\n1\n31"
+    assert rc == 0 and out == want, f"sched: got {out!r}, want {want!r}"
+    return "round-robin sequence", "compiled C"
+
+
+def case_sched_fresh(tmp):
+    """The generated scheduler unit must match src/runtime/sched.c."""
+    tool = os.path.join(ROOT, "tools", "gen_core_unit.py")
+    source = os.path.join(ROOT, "src", "runtime", "sched.c")
+    out = os.path.join(tmp, "sched_unit.inc")
+    r = subprocess.run([sys.executable, tool, out, source], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    generated = open(out).read()
+    committed = open(os.path.join(ROOT, "src", "ir", "sched_unit.inc")).read()
+    assert generated == committed, (
+        "src/ir/sched_unit.inc is stale: python3 tools/gen_core_unit.py "
+        "src/ir/sched_unit.inc src/runtime/sched.c")
+    return "matches sched.c", "native"
+
+
 def case_core_native(tmp):
     """A CORE capability is C the compiler compiles itself and binds by address.
 
@@ -811,7 +855,7 @@ int main(void) {
 def case_list(tmp):
     r = subprocess.run([CFABRIC, "--rt-list"], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
-    for name in ("cfrt_crc32", "cfrt_sat_add_i16", "cfrt_mix32"):
+    for name in ("cfrt_crc32", "cfrt_sat_add_i16", "cfrt_mix32", "cfrt_sched_next"):
         assert name in r.stdout, f"{name} missing from --rt-list: {r.stdout}"
     assert "[native only: compiled C]" in r.stdout, f"CORE not marked in --rt-list: {r.stdout}"
     return "listed", "native"
@@ -838,6 +882,8 @@ CASES = [
     ("pool_native", case_pool_native),
     ("pool_rtl", case_pool_rtl),
     ("u32_array_rtl", case_u32_array_rtl),
+    ("sched", case_sched),
+    ("sched_fresh", case_sched_fresh),
     ("core_native", case_core_native),
     ("core_targets", case_core_targets),
     ("core_exe", case_core_exe),

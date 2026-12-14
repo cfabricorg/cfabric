@@ -116,6 +116,7 @@ compiles itself and binds into the image, on the native targets only.
 | `cfrt_ring_*` | Caller-owned ring buffer: init/push/pop/count | ✅ | ✅ |
 | `cfrt_pool_*` | Caller-owned bump allocator: init/alloc/used/reset | ✅ | ✅ |
 | `cfrt_fifo_*` | Channel between FSMDs: init/push/pop/count | ✅ ≤4 producers | ✅ module |
+| `cfrt_sched_next` | Which ready actor runs next: round-robin over a mask | ✅ | ✅ |
 | `cfrt_mix32` | 32-bit hash combine | ✅ | — |
 | `cfrt_ts_*` | The TypeScript runtime (26 helpers) | ✅ | — |
 | `cfrt_lisp_*` | A Lisp reader/evaluator over a caller-owned heap | ✅ | — |

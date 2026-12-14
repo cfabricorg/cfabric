@@ -410,8 +410,15 @@ producer writes each, so the delivery guarantee is the storage and backpressure
 is per subscriber — 507 LUTs and 4 BRAM for a two-subscriber pair, verified
 natively and in Verilator.
 
-What an actor layer still needs is the **scheduler**: an FSMD that decides what
-each actor does next, and a place to keep the pending-message bookkeeping.
+What an actor layer still needed was the **scheduler**: an FSMD that decides
+what each actor does next, and a place to keep the pending-message bookkeeping.
+That landed as `cfrt_sched_next` — the decision, round-robin over a readiness
+mask, with the queues themselves as the bookkeeping. Three producers and one
+scheduler drain twenty-four items and report eight grants each in Verilator
+(888), at 790 LUTs and 0 BRAM for the three-actor design. It is policy, not a
+kernel: the FSMD is the program's loop, and each actor is a `case`, so there is
+no context to switch. Preemption and time slices would need a stack per actor
+and a switch, and nothing needs them yet.
 
 - **Synthesizable**: mailbox, arbiter, per-actor FSMD, message word in and out.
 - **CORE**: the scheduler's bookkeeping, if it needs any at all.

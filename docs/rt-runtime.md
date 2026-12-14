@@ -159,6 +159,52 @@ One producer, two subscribers, verified natively and in Verilator (64 items each
 507 LUTs and 4 BRAM for the pair). A kernel already supports several channels,
 so this is a pattern rather than a new kind.
 
+### The scheduler: which actor next
+
+An actor is a queue plus a piece of code, and a queue that is not empty is an
+actor that is ready. What was missing was the *decision*: with several ready,
+which one runs? That is `cfrt_sched_next`, and it is a `LOWERED` capability
+rather than a new kind — a loop and a shift, which the HLS subset covers exactly:
+
+```c
+unsigned cfrt_sched_next(unsigned ready, unsigned start);
+```
+
+It returns the first ready bit at or after `start`, wrapping once, and
+`0xFFFFFFFF` when nothing is ready. The caller advances `start` past each grant,
+and that is the whole of round-robin: no actor is starved by a busier neighbour,
+and no priority has to be configured to prove it.
+
+```c
+unsigned cursor = 0, done = 0;
+while (done < 24u) {
+    unsigned ready = (cfrt_fifo_count(q0) > 0u ? 1u : 0u) |
+                     (cfrt_fifo_count(q1) > 0u ? 2u : 0u) |
+                     (cfrt_fifo_count(q2) > 0u ? 4u : 0u);
+    if (ready != 0u) {
+        unsigned i = cfrt_sched_next(ready, cursor);
+        cursor = (i + 1u) & 31u;
+        handle(i);              /* pop one message, do the actor's work */
+        done = done + 1u;
+    }
+}
+```
+
+That loop **is** the scheduler: the FSMD is the program's own `while`, and there
+is no context to save because each actor is a `case`, not a separate machine.
+What it is not: preemptive, time-sliced, or a place where two actors share a
+datapath. Those need a stack per actor and a switch, and nothing in the runtime
+needs them yet.
+
+`tests/backends/fpga/test_sched.py` runs three producers and one scheduler:
+twenty-four items over three queues, eight each. The scheduler returns the grants
+per queue as digits — **888** — which is fairness checked as a number, natively
+with four pthreads and in Verilator, and the three-actor design synthesizes to
+**790 LUTs and 0 BRAM** including the channels.
+
+`tests/rt/test_rt_caps.py` checks the decision itself, without channels: the
+wraparound, the sparse mask, and the idle answer.
+
 `--verilog` emits a `cf_top` for a design that uses channels: one
 `cf_fifo_<name>` module per channel, every participating kernel instantiated,
 and the sides wired together. All kernels start together and `done` is latched

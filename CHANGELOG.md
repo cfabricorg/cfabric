@@ -22,6 +22,16 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **The scheduler's decision** (`src/runtime/sched.c`, `cfrt_sched_next`):
+  Phase G's missing mechanism, as a `LOWERED` capability rather than a new kind.
+  It returns the first ready bit at or after `start`, wrapping once —
+  `0xFFFFFFFF` when nothing is ready — and the caller advances `start` past each
+  grant, which is the whole of round-robin. The readiness mask comes from the
+  channels, so the queues are also the bookkeeping. Three producers and one
+  scheduler drain twenty-four items over three queues and report eight grants
+  each (**888**) natively with four pthreads and in Verilator, at **790 LUTs and
+  0 BRAM** for the three-actor design. It is policy, not a kernel: the FSMD is
+  the program's loop and each actor is a `case`, so there is no context to save.
 - **Division, and two bugs it exposed** (`src/runtime/lisp/lisp_isa.h`,
   `lisp_vm.c`, `lisp_core.c`): `DIV` and `MOD` complete the arithmetic, so
   `(/ 100 7)`, `(% 100 7)`, `(/ -7 2)` = -3 and `(gcd 1071 462)` = 21 all run on

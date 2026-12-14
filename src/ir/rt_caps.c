@@ -59,6 +59,12 @@ static const char s_lisp_vm_unit[] =
 #include "lisp_vm_unit.inc"
 ;
 
+/* The scheduler's decision: ordinary C too, because it is a loop and a shift,
+ * which the HLS subset covers exactly. See src/runtime/sched.c. */
+static const char s_sched_unit[] =
+#include "sched_unit.inc"
+;
+
 static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
     [CF_RT_CAP_NONE] = { .name = 0 },
     [CF_RT_CAP_CRC32] = {
@@ -951,6 +957,18 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .kind       = CF_RT_KIND_LOWERED,
         .group      = CF_RT_GROUP_LISP,
         .source     = s_lisp_vm_unit,
+    },
+    [CF_RT_CAP_SCHED_NEXT] = {
+        .name       = "cfrt_sched_next",
+        .ret_base   = TY_U32,
+        .param_base = { TY_U32, TY_U32 },
+        .param_ptr  = { 0, 0 },
+        .nparams    = 2,
+        .summary    = "Scheduler: the next ready actor, round-robin (LOWERED)",
+        .verilog_ok = true,
+        .kind       = CF_RT_KIND_LOWERED,
+        .group      = CF_RT_GROUP_C,
+        .source     = s_sched_unit,
     },
     [CF_RT_CAP_LISP_COMPILE] = {
         .name       = "cfrt_lisp_compile",
