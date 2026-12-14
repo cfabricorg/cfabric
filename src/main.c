@@ -1216,7 +1216,7 @@ static int write_hosted(const char *input, const char *output, bool object,
             } else
 #endif
             {
-                char *args[12];
+                char *args[13];
                 int n = 0;
                 args[n++] = "cc";
                 if (par_rt_path[0]) args[n++] = "-O2";
@@ -2535,17 +2535,15 @@ int main(int argc, char **argv) {
         vala_compile_files(vala_inputs, vala_input_count);
     } else
 #endif
+    {
 #if CF_FRONTEND_C
-    /* One object is one unit: -c cannot carry a CORE capability, while --exe
-     * gives it a second object and --link a second translation unit. */
-    cf_rt_core_set_supported(!object);
-    /* CORE capabilities are C source in the catalog: compile and bind them
-     * before this program, because its call sites resolve by address. Object,
-     * executable and link outputs bind them themselves further down. */
-    if (lang == CF_LANG_C && !(g_cf.cli_flags & CLI_HOSTED))
-        cf_rt_core_prepare(source, (g_cf.cli_flags & CLI_INLINE_CODE) ? "<inline>" : input_arg);
+        /* Executables bind a second object, while the JIT binds by address. */
+        cf_rt_core_set_supported(!object);
+        if (lang == CF_LANG_C && !(g_cf.cli_flags & CLI_HOSTED))
+            cf_rt_core_prepare(source, (g_cf.cli_flags & CLI_INLINE_CODE) ? "<inline>" : input_arg);
 #endif
-    cf_frontend_compile(lang, source, (g_cf.cli_flags & CLI_INLINE_CODE) ? NULL : input_arg);
+        cf_frontend_compile(lang, source, (g_cf.cli_flags & CLI_INLINE_CODE) ? NULL : input_arg);
+    }
     cf_set_par_threads(g_cf.par_threads);
 
     bool batched_object = g_cf.object_ir_batched;

@@ -40,7 +40,11 @@ int cf_rt_core_prepare(const char *source, const char *unit_name);
 
 /* True when the current target can host a CORE capability: it needs machine
  * code and a link step, so the native targets qualify and nothing else does. */
+#ifdef CF_EMBED
+static inline int cf_rt_core_available(void) { return 0; }
+#else
 int cf_rt_core_available(void);
+#endif
 
 /* The driver's verdict, for the cases the target alone cannot decide: `-c`
  * writes one object and a CORE capability is a second one, while on Mach-O an
