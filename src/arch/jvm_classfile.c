@@ -3327,6 +3327,7 @@ static void emit_helper_libmem(Emit *e, uint32_t helper) {
         h_branch(e, J_OP_IFEQ, 2, 2);
         c_local(e, ST_TYPE_I64, 4, false);
         c_invokestatic(e, e_helper(e, H_LD64));
+        c_lconst(e, 0x7FFFFFFFFFFFFFFFull); c1(e, J_OP_LAND);
         c_local(e, ST_TYPE_I64, 8, true);
         c_local(e, ST_TYPE_I64, 8, false);
         c_local(e, ST_TYPE_I64, 2, false); c1(e, J_OP_LCMP);
