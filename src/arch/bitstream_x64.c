@@ -709,23 +709,18 @@ static void x87_copy80(int dst_base, int32_t dst_disp, int src_base, int32_t src
     rex(true, X_RCX, 0, dst_base); eb(0x89); modrm_mem(X_RCX, dst_base, -1, 0, dst_disp + 8);
 }
 
-/* fucomip leaves ZF/PF/CF.  C comparisons are ordered except !=, which is
+/* UCOMIS and FUCOMIP leave ZF/PF/CF. C comparisons are ordered except !=, which is
  * true for NaN; combine the setcc result with the parity flag accordingly. */
-static void x87_compare_flags(uint8_t sub) {
-    uint8_t first, second = 0;
-    bool mask_and = true;
-    switch (sub) {
-    case X87_CMP_EQ: first = 0x94; second = 0x9B; break;              /* sete  & setnp */
-    case X87_CMP_NE: first = 0x95; second = 0x9A; mask_and = false; break; /* setne | setp */
-    case X87_CMP_LT: first = 0x92; second = 0x9B; break;              /* setb  & setnp */
-    case X87_CMP_LE: first = 0x96; second = 0x9B; break;              /* setbe & setnp */
-    case X87_CMP_GT: first = 0x97; break;                             /* seta */
-    default:         first = 0x93; break;                             /* setae */
-    }
-    eb(0x0F); eb(first); eb(0xC0);                    /* setcc al */
-    if (second) {
-        eb(0x0F); eb(second); eb(0xC1);               /* setcc cl */
-        eb(mask_and ? 0x20 : 0x08); eb(0xC8);         /* and/or al, cl */
+static bool x_fp_needs_ordered(uint8_t cc) {
+    return cc == 0x4 || cc == 0x2 || cc == 0x6; /* E, B, BE */
+}
+
+static void x_fp_compare_flags(uint8_t cc) {
+    eb(0x0F); eb((uint8_t)(0x90 + cc)); eb(0xC0);    /* setcc al */
+    if (x_fp_needs_ordered(cc) || cc == 0x5) {
+        bool ne = cc == 0x5;
+        eb(0x0F); eb(ne ? 0x9A : 0x9B); eb(0xC1);    /* setp/setnp cl */
+        eb(ne ? 0x08 : 0x20); eb(0xC8);             /* or/and al, cl */
     }
 }
 
@@ -767,7 +762,7 @@ static void emit_x64_x87(const Node *n) {
         x87_fldt(ra, 0);                /* st0 = a, st1 = b */
         eb(0xDF); eb(0xE9);             /* fucomip st, st(1) */
         eb(0xDD); eb(0xD8);             /* fstp st(0) */
-        x87_compare_flags(n->aux);
+        x_fp_compare_flags(x64_fp_cc(n->aux - X87_CMP_EQ));
         int rd = dst_xint(n, X_RAX);
         rex(false, rd, 0, X_RAX); eb(0x0F); eb(0xB6); modrm_rr(rd, X_RAX); /* movzx rd, al */
         store_xint(n, rd);
@@ -2309,14 +2304,15 @@ static void emit_one_core_x64(IPCore *core) {
             int xn = load_xfp(n->in0, 0);
             int rd = dst_xint(n, X_RAX);
             int32_t sdisp;
-            if (!is_f32) eb(0x66);
             if (spill_disp(n->in1, &sdisp)) {
+                if (!is_f32) eb(0x66);
                 rex(false, xn, 0, 0); eb(0x0F); eb(0x2E); modrm_mem(xn, X_RBP, -1, 0, sdisp);
             } else {
                 int xm = load_xfp(n->in1, 1);
+                if (!is_f32) eb(0x66);
                 rex(false, xn, 0, xm); eb(0x0F); eb(0x2E); modrm_rr(xn, xm); /* ucomisd / ucomiss */
             }
-            eb(0x0F); eb((uint8_t)(0x90 + x64_fp_cc(n->aux))); modrm_rr(0, X_RAX);
+            x_fp_compare_flags(x64_fp_cc(n->aux));
             rex(false, rd, 0, X_RAX); eb(0x0F); eb(0xB6); modrm_rr(rd, X_RAX);
             store_xint(n, rd);
             break;
@@ -2734,17 +2730,27 @@ static void emit_one_core_x64(IPCore *core) {
         case OP_BR_FCMP: {
             int xn = load_xfp(n->in0, 0);
             int32_t sdisp;
-            if (!is_f32) eb(0x66);
             if (spill_disp(n->in1, &sdisp)) {
+                if (!is_f32) eb(0x66);
                 rex(false, xn, 0, 0); eb(0x0F); eb(0x2E); modrm_mem(xn, X_RBP, -1, 0, sdisp); /* ucomis xn, [mem] */
             } else {
                 int xm = load_xfp(n->in1, 1);
+                if (!is_f32) eb(0x66);
                 rex(false, xn, 0, xm); eb(0x0F); eb(0x2E); modrm_rr(xn, xm);
             }
-            if (!try_rel8((uint8_t)(0x70 + x64_fp_cc(n->aux)), (uint32_t)n->imm)) {
-                eb(0x0F); eb((uint8_t)(0x80 + x64_fp_cc(n->aux)));
+            uint8_t cc = x64_fp_cc(n->aux);
+            uint32_t unordered_skip = 0;
+            if (x_fp_needs_ordered(cc)) {
+                eb(0x7A); unordered_skip = s_off; eb(0);             /* jp skip */
+            } else if (cc == 0x5 && !try_rel8(0x7A, (uint32_t)n->imm)) {
+                eb(0x0F); eb(0x8A);                                /* jp target */
                 add_xfix(XFIX_LBL_REL32, (uint32_t)n->imm);
             }
+            if (!try_rel8((uint8_t)(0x70 + cc), (uint32_t)n->imm)) {
+                eb(0x0F); eb((uint8_t)(0x80 + cc));
+                add_xfix(XFIX_LBL_REL32, (uint32_t)n->imm);
+            }
+            if (unordered_skip) x64_patch_rel8(unordered_skip, s_off);
             break;
         }
 
