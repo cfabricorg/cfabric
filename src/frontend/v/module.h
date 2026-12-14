@@ -51,11 +51,9 @@ typedef struct {
 } VBuiltinMatch;
 
 typedef struct {
-    char *directory;
-    char **paths;
-    size_t path_count;
     VBuiltinEntry *entries;
-    size_t entry_count, entry_capacity;
+    size_t entry_count;
+    VBuiltinEntry c_functions;
     VBuiltinMatch *matches;
     size_t match_count, match_capacity;
 } VBuiltinCache;

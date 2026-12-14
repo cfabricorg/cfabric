@@ -787,25 +787,28 @@ static bool search_builtin_scope(VLexer lex, const VBuiltinSearch *search, VLexe
     return false;
 }
 
-static int find_builtin_in_file(VProgram *program, const char *path, const char *symbol,
+static int find_builtin_in_file(VProgram *program, VBuiltinEntry *entry, const char *symbol,
                                 const VBuiltinSearch *search, VLexer *declaration) {
-    VBuiltinCache *cache = &program->builtin;
-    VBuiltinEntry *entry = NULL;
-    for (size_t i = 0; i < cache->entry_count; i++)
-        if (!strcmp(cache->entries[i].path, path)) { entry = &cache->entries[i]; break; }
-    if (!entry) {
-        VBuiltinEntry *entries = cf_vec_reserve(cache->entries, &cache->entry_capacity,
-                                                cache->entry_count + 1, sizeof(*entries));
-        if (!entries) cf_die(0, "V: cannot allocate builtin source cache");
-        cache->entries = entries;
-        entry = &entries[cache->entry_count++];
-        *entry = (VBuiltinEntry){.path = duplicate(path), .source = cf_load_source_owned(path), .file = -1};
+    const char *path = entry->path;
+    if (entry->file == -2) {
+        entry->source = cf_load_source_owned(path);
+        entry->file = -1;
     }
     int id = entry->file;
     bool loaded = id >= 0;
     char *source = loaded ? program->files[id].owned_source : entry->source;
     if (!source) return -1;
-    if (!strstr(source, symbol)) return -1;
+    /* A substring of a longer identifier cannot name a declaration. */
+    if (!search->name.len) return -1;
+    const char *match = source;
+    size_t len = search->name.len;
+    for (;;) {
+        match = strstr(match, symbol);
+        if (!match) return -1;
+        if ((match == source || !v_name_char((unsigned char)match[-1])) &&
+            !v_name_char((unsigned char)match[len])) break;
+        match++;
+    }
 
     const char *saved = g_cf.diagnostic_file;
     g_cf.diagnostic_file = path;
@@ -886,18 +889,22 @@ static int find_builtin_declaration(VProgram *program, CfStr name, CfStr receive
     cf_str_terminate(symbol, name);
     discover_vlib(program);
     if (!program->vlib[0]) return -1;
-    char directory[PATH_MAX];
-    join_path(directory, program->vlib, "builtin");
     VBuiltinCache *cache = &program->builtin;
-    if (!cache->directory) {
+    if (!cache->entries) {
+        char directory[PATH_MAX];
+        join_path(directory, program->vlib, "builtin");
         DIR *dir = opendir(directory);
         if (!dir) return -1;
         VSourceFiles files = list_sources(directory, dir);
-        cache->directory = duplicate(directory);
-        cache->paths = files.data;
-        cache->path_count = files.count;
+        cache->entries = calloc(files.count + 1, sizeof(*cache->entries));
+        if (!cache->entries) cf_die(0, "V: cannot allocate builtin source cache");
+        for (size_t i = 0; i < files.count; i++) {
+            if (overridden_default(files.data[i], files.data, files.count)) continue;
+            cache->entries[cache->entry_count++] = (VBuiltinEntry){.path = duplicate(files.data[i]), .file = -2};
+        }
+        free_source_list(files);
     }
-    if (!cache->path_count) return -1;
+    if (!cache->entry_count) return -1;
 
     for (size_t i = 0; i < cache->match_count; i++) {
         const VBuiltinMatch *match = &cache->matches[i];
@@ -911,9 +918,11 @@ static int find_builtin_declaration(VProgram *program, CfStr name, CfStr receive
     VBuiltinSearch search = {.name = name, .receiver = receiver, .local = local, .kind = kind};
     int found = -1;
     /* More specialized source files override their common counterparts. */
-    for (size_t i = cache->path_count; i && found < 0; i--) {
-        if (!overridden_default(cache->paths[i - 1], cache->paths, cache->path_count))
-            found = find_builtin_in_file(program, cache->paths[i - 1], symbol, &search, declaration);
+    for (size_t i = cache->entry_count; i && found < 0; i--) {
+        VBuiltinEntry *entry = &cache->entries[i - 1];
+        if (cache->c_functions.path && !strcmp(entry->path, cache->c_functions.path))
+            entry = &cache->c_functions;
+        found = find_builtin_in_file(program, entry, symbol, &search, declaration);
     }
     if (declaration) {
         VBuiltinMatch *matches = cf_vec_reserve(cache->matches, &cache->match_capacity,
@@ -958,7 +967,15 @@ int v_find_builtin_c_function(VProgram *program, CfStr name, VCondition test_con
     if (!regular_file(path)) return -1;
     VBuiltinSearch search = {.name = name, .receiver = CF_STR_LIT("C"), .kind = V_FN,
                             .local = true, .test_condition = test_condition, .context = context};
-    return find_builtin_in_file(program, path, symbol, &search, declaration);
+    VBuiltinCache *cache = &program->builtin;
+    VBuiltinEntry *entry = &cache->c_functions;
+    if (!entry->path) {
+        for (size_t i = 0; i < cache->entry_count; i++)
+            if (!strcmp(cache->entries[i].path, path))
+                return find_builtin_in_file(program, &cache->entries[i], symbol, &search, declaration);
+        *entry = (VBuiltinEntry){.path = duplicate(path), .file = -2};
+    }
+    return find_builtin_in_file(program, entry, symbol, &search, declaration);
 }
 
 static void load_directory(VProgram *program, uint16_t id, bool portable_bits, bool same_module_only) {
@@ -1033,8 +1050,7 @@ void v_free_program(VProgram *program) {
     }
     free(builtin->entries);
     free(builtin->matches);
-    for (size_t i = 0; i < builtin->path_count; i++) free(builtin->paths[i]);
-    free(builtin->paths);
-    free(builtin->directory);
+    free(builtin->c_functions.path);
+    free(builtin->c_functions.source);
     *program = (VProgram){0};
 }

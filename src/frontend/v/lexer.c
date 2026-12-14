@@ -37,8 +37,6 @@ static void v_skip_trivia(VLexer *p) {
     }
 }
 
-static bool v_name_char(unsigned char ch) { return isalnum(ch) || ch == '_'; }
-
 static void scan_token(VLexer *lex, unsigned depth);
 
 static const char *scan_interpolation(const char *start, int *line, unsigned depth) {

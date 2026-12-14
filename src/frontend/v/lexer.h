@@ -2,6 +2,9 @@
 #define CF_V_LEXER_H
 
 #include "cf_str.h"
+#include <ctype.h>
+
+static inline bool v_name_char(unsigned char ch) { return isalnum(ch) || ch == '_'; }
 
 enum {
     V_NAME = 256, V_INTEGER, V_FLOAT, V_STRING, V_INTERPOLATED_STRING, V_CSTRING, V_RAWSTRING, V_RUNE,
