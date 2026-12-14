@@ -149,7 +149,8 @@ static int lir_recursive(LirProgram *p) {
 static int lir_supported(unsigned word) {
     unsigned op = lir_op(word);
     return op <= LISP_OP_MOD || op == LISP_OP_POP || op == LISP_OP_HALT ||
-           op == LISP_OP_TAILCALL;
+           op == LISP_OP_TAILCALL ||
+           (op >= LISP_OP_AND && op <= LISP_OP_SHR);
 }
 
 /* Walk one region [start, end) and compute the bytecode-stack depth at every
@@ -185,6 +186,8 @@ static int lir_depths(LirProgram *p, unsigned start, unsigned end,
             break;
         case LISP_OP_ADD: case LISP_OP_SUB: case LISP_OP_MUL:
         case LISP_OP_LT: case LISP_OP_DIV: case LISP_OP_MOD:
+        case LISP_OP_AND: case LISP_OP_OR: case LISP_OP_XOR:
+        case LISP_OP_SHL: case LISP_OP_SHR:
             if (d < 2) { free(queue); return 0; }
             out = d - 1;
             break;
@@ -451,6 +454,30 @@ static void lir_emit_region(LirProgram *p, unsigned start, unsigned end,
             uint16_t b = stk[--sp], a = stk[--sp];
             stk[sp] = lir_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, a, b,
                                WIRE_NONE, 0);
+            dirty[sp] = 1;
+            sp++;
+            break;
+        }
+        case LISP_OP_AND: case LISP_OP_OR: case LISP_OP_XOR: {
+            uint16_t b = stk[--sp], a = stk[--sp];
+            uint8_t irop = op == LISP_OP_AND ? OP_AND : op == LISP_OP_OR ? OP_OR : OP_XOR;
+            uint16_t r = lir_node(irop, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
+            stk[sp] = lir_sxtw(r);
+            dirty[sp] = 1;
+            sp++;
+            break;
+        }
+        case LISP_OP_SHL: case LISP_OP_SHR: {
+            uint16_t b = stk[--sp], a = stk[--sp];
+            uint16_t mask = lir_const32(31);
+            uint16_t count = lir_node(OP_AND, FLAG_PURE, 0, b, mask, WIRE_NONE, 0);
+            uint16_t left = a;
+            if (op == LISP_OP_SHR)
+                left = lir_node(OP_UXTW, FLAG_PURE | FLAG_NONNEG, 0, a, WIRE_NONE,
+                                WIRE_NONE, 0);
+            uint16_t r = lir_node(op == LISP_OP_SHL ? OP_SHL : OP_LSR, FLAG_PURE, 0,
+                                  left, count, WIRE_NONE, 0);
+            stk[sp] = lir_sxtw(r);
             dirty[sp] = 1;
             sp++;
             break;

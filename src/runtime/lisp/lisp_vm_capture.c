@@ -107,6 +107,18 @@ unsigned cfrt_lisp_vm_capture(unsigned *code, unsigned count) {
             } else {
                 done = 1;         /* the call depth is the program's bound */
             }
+        } else if (op == LISP_OP_AND || op == LISP_OP_OR || op == LISP_OP_XOR ||
+                   op == LISP_OP_SHL || op == LISP_OP_SHR) {
+            unsigned b = (unsigned)lisp_untag(stack[sp - 1]);
+            unsigned a = (unsigned)lisp_untag(stack[sp - 2]);
+            unsigned r;
+            if (op == LISP_OP_AND) r = a & b;
+            else if (op == LISP_OP_OR) r = a | b;
+            else if (op == LISP_OP_XOR) r = a ^ b;
+            else if (op == LISP_OP_SHL) r = a << (b & 31u);
+            else r = a >> (b & 31u);
+            stack[sp - 2] = lisp_tag((int)r);
+            sp = sp - 1;
         } else if (op == LISP_OP_DIV || op == LISP_OP_MOD) {
             /* One divide serves both opcodes: the remainder is the dividend
              * minus the quotient times the divisor, so a program that uses both

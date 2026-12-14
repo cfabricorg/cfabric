@@ -146,7 +146,9 @@ def check_ir(tmp):
     for source, want in ((FACT, 120), (TWICE, 81), (loop, 500500),
                          ("(define q (lambda (a b) (/ a b))) (define r (lambda (a b) (% a b))) (+ (q 7 2) (r 7 2))", 4),
                          ("(define gcd (lambda (a b) (if (< b 1) a (gcd b (% a b))))) (gcd 1071 462)", 21),
-                         ("(/ 5 0)", 0)):
+                         ("(/ 5 0)", 0),
+                         ("(+ (& 12 10) (| 1 2) (^ 12 10) (<< 3 4) (>> 48 2))", 77),
+                         ("(>> -1 1)", 2147483647)):
         direct = compiler("--lang=lisp", "-e", source)
         vm_env = os.environ.copy()
         vm_env["CF_LISP_VM"] = "1"

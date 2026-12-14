@@ -39,7 +39,7 @@
 
 /* Fixed ids name the special forms; anything else is a heap object holding its
  * own name, so user symbols need no table outside the caller's heap. */
-#define LISP_NAME_BASE  16u
+#define LISP_NAME_BASE  24u
 
 enum {
     LISP_SYM_NONE = 0,
@@ -55,6 +55,11 @@ enum {
     LISP_SYM_SET,
     LISP_SYM_DIV,
     LISP_SYM_MOD,
+    LISP_SYM_AND,
+    LISP_SYM_OR,
+    LISP_SYM_XOR,
+    LISP_SYM_SHL,
+    LISP_SYM_SHR,
 };
 
 static unsigned lisp_num(int value) { return (unsigned)value * 4u; }
@@ -117,6 +122,11 @@ static unsigned lisp_symbol(const char *text, int length) {
         return LISP_SYM(LISP_SYM_SET);
     if (length == 1 && text[0] == '/') return LISP_SYM(LISP_SYM_DIV);
     if (length == 1 && text[0] == '%') return LISP_SYM(LISP_SYM_MOD);
+    if (length == 1 && text[0] == '&') return LISP_SYM(LISP_SYM_AND);
+    if (length == 1 && text[0] == '|') return LISP_SYM(LISP_SYM_OR);
+    if (length == 1 && text[0] == '^') return LISP_SYM(LISP_SYM_XOR);
+    if (length == 2 && text[0] == '<' && text[1] == '<') return LISP_SYM(LISP_SYM_SHL);
+    if (length == 2 && text[0] == '>' && text[1] == '>') return LISP_SYM(LISP_SYM_SHR);
     return LISP_SYM(LISP_SYM_NONE);
 }
 
@@ -260,6 +270,11 @@ static int lisp_fold(unsigned *heap, unsigned args, int sym, unsigned env,
          * a speculative divide traps on x86. */
         else if (sym == LISP_SYM_DIV) { if (n != 0) acc = acc / n; else acc = 0; }
         else if (sym == LISP_SYM_MOD) { if (n != 0) acc = acc % n; else acc = 0; }
+        else if (sym == LISP_SYM_AND) acc = acc & n;
+        else if (sym == LISP_SYM_OR) acc = acc | n;
+        else if (sym == LISP_SYM_XOR) acc = acc ^ n;
+        else if (sym == LISP_SYM_SHL) acc = (int)((unsigned)acc << ((unsigned)n & 31u));
+        else if (sym == LISP_SYM_SHR) acc = (int)((unsigned)acc >> ((unsigned)n & 31u));
         else if (sym == LISP_SYM_LT) { *ok = acc < n; return 0; }
         args = lisp_cdr(heap, args);
     }
@@ -314,7 +329,9 @@ static unsigned lisp_eval(unsigned *heap, unsigned form, unsigned env, int depth
                              env, depth + 1);
         }
         if (sym == LISP_SYM_ADD || sym == LISP_SYM_SUB || sym == LISP_SYM_MUL ||
-            sym == LISP_SYM_DIV || sym == LISP_SYM_MOD) {
+            sym == LISP_SYM_DIV || sym == LISP_SYM_MOD ||
+            sym == LISP_SYM_AND || sym == LISP_SYM_OR || sym == LISP_SYM_XOR ||
+            sym == LISP_SYM_SHL || sym == LISP_SYM_SHR) {
             int ok = 1;
             int value = lisp_fold(heap, args, sym, env, &ok, depth);
             return ok ? lisp_num(value) : LISP_NIL;
@@ -1075,7 +1092,9 @@ static int lisp_compile(LispCompiler *c, unsigned form, int depth, int is_tail) 
     }
     if (sym == LISP_SYM_ADD || sym == LISP_SYM_SUB || sym == LISP_SYM_MUL ||
         sym == LISP_SYM_LT ||
-        sym == LISP_SYM_DIV || sym == LISP_SYM_MOD) {
+        sym == LISP_SYM_DIV || sym == LISP_SYM_MOD ||
+        sym == LISP_SYM_AND || sym == LISP_SYM_OR || sym == LISP_SYM_XOR ||
+        sym == LISP_SYM_SHL || sym == LISP_SYM_SHR) {
         int count = 0;
         if (sym == LISP_SYM_SUB && LISP_TAG(lisp_cdr(c->heap, args)) != 1u) {
             /* Unary minus has no operand to subtract from. */
@@ -1089,7 +1108,12 @@ static int lisp_compile(LispCompiler *c, unsigned form, int depth, int is_tail) 
                                           sym == LISP_SYM_SUB ? LISP_OP_SUB :
                                           sym == LISP_SYM_MUL ? LISP_OP_MUL :
                                           sym == LISP_SYM_DIV ? LISP_OP_DIV :
-                                          sym == LISP_SYM_MOD ? LISP_OP_MOD
+                                          sym == LISP_SYM_MOD ? LISP_OP_MOD :
+                                          sym == LISP_SYM_AND ? LISP_OP_AND :
+                                          sym == LISP_SYM_OR ? LISP_OP_OR :
+                                          sym == LISP_SYM_XOR ? LISP_OP_XOR :
+                                          sym == LISP_SYM_SHL ? LISP_OP_SHL :
+                                          sym == LISP_SYM_SHR ? LISP_OP_SHR
                                                               : LISP_OP_LT, 0);
                 if (!lisp_emit(&c->out, word)) return 0;
             }

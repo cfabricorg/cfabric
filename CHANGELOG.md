@@ -22,6 +22,12 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Lisp bitwise operations** (`&`, `|`, `^`, `<<`, `>>`): new opcodes 21–25 in
+  the VM and capture evaluator, compiled by `lisp_core.c` and lowered directly
+  by `lisp_ir.c` (`OP_AND/OR/XOR/SHL/LSR`, shifts masked to 5 bits, `>>` logical
+  on the 32-bit word). `LISP_NAME_BASE` moved to 24 so the fixed-symbol table
+  has room for the new names. Cost: base VM 4,588 -> 5,144 LUTs, capture VM
+  6,666 -> 7,330; facts/fib rows updated in `docs/rt-runtime.md`.
 - **Swift frontend S1** (`src/frontend/swift/swift.c`, `--lang=swift`): a minimal
   Swift subset lowered directly to CFabric IR -- no C and no VM. `func` becomes
   a core, locals/parameters are flop slots, `if`/`while` are labels, calls are

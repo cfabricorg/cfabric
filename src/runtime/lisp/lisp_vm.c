@@ -88,6 +88,16 @@ unsigned cfrt_lisp_vm(unsigned *code, unsigned count) {
              * stores them over this frame, so a tail-recursive loop keeps one
              * frame and one slot of call depth. */
             pc = payload;
+        } else if (op == LISP_OP_AND || op == LISP_OP_OR || op == LISP_OP_XOR ||
+                   op == LISP_OP_SHL || op == LISP_OP_SHR) {
+            unsigned b = stack[sp - 1], a = stack[sp - 2], r;
+            if (op == LISP_OP_AND) r = a & b;
+            else if (op == LISP_OP_OR) r = a | b;
+            else if (op == LISP_OP_XOR) r = a ^ b;
+            else if (op == LISP_OP_SHL) r = a << (b & 31u);
+            else r = a >> (b & 31u);
+            stack[sp - 2] = r;
+            sp = sp - 1;
         } else if (op == LISP_OP_DIV || op == LISP_OP_MOD) {
             /* One divide serves both opcodes: the remainder is the dividend
              * minus the quotient times the divisor, so a program that uses both
