@@ -275,6 +275,11 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
     function.noreturn = attrs.noreturn;
     function.markused = attrs.markused;
     functions[id] = function;
+    if (replaced < 0 && !generic) {
+        uint32_t bucket = cf_str_hash(name.text) % MAX_CORES;
+        function_next[id] = function_heads[bucket];
+        function_heads[bucket] = (uint16_t)(id + 1);
+    }
     skip_block(&p->lex);
     return (uint16_t)id;
 }

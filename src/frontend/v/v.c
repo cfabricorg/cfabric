@@ -350,6 +350,8 @@ typedef struct {
 
 static VProgram program;
 static VFunction functions[MAX_CORES];
+/* IDs plus one. Replacing a platform override retains its original slot. */
+static uint16_t function_heads[MAX_CORES], function_next[MAX_CORES];
 static VForeign foreign_functions[MAX_EXTERNS];
 static CF_VEC(VType) foreign_params;
 static unsigned foreign_count;
@@ -1925,12 +1927,14 @@ static VConstant *constant_reference(VParser *p, CfStr qualifier, VToken name) {
 }
 
 static int find_qualified_function(const VParser *p, uint16_t module, CfStr name, VType receiver, CfStr owner) {
-    for (uint32_t i = 0; i < g_cf.core_count; i++)
-        if (!functions[i].generic && functions[i].receiver == receiver &&
+    for (uint16_t link = function_heads[cf_str_hash(name) % MAX_CORES]; link; link = function_next[link - 1]) {
+        uint32_t i = link - 1;
+        if (functions[i].receiver == receiver &&
             p->program->files[functions[i].file].module == module &&
             cf_str_eq(owner, functions[i].owner) &&
             cf_str_eq(name, functions[i].name))
             return (int)i;
+    }
     return -1;
 }
 
@@ -12190,6 +12194,7 @@ void v_compile_pipeline(const char *source, const char *path) {
     cf_reset_ir();
     reset_native_batches();
     memset(native_bodies, 0, sizeof(native_bodies));
+    memset(function_heads, 0, sizeof(function_heads));
     g_cf.str_used = 0;
     g_cf.diagnostic_file = path;
     if ((g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64) ||
