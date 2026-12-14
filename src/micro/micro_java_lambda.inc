@@ -13,9 +13,13 @@ static JValue as_target(int type, JValue v) {
     return v;
 }
 
-static JValue target_expression(int type) {
+static bool lambda_start(void) {
     int end = at(j.pos, '(') ? tokens[j.pos].match : j.pos;
-    if (!at(end + 1, ARROW) || (end == j.pos && !at(end, ID))) return as_target(type, expression(1));
+    return at(end + 1, ARROW) && (end != j.pos || at(end, ID));
+}
+
+static JValue target_expression(int type) {
+    if (!lambda_start()) return as_target(type, expression(1));
     int sam = functional_method(type);
     if (!sam) JERR(j.pos, "lambda requires a functional Java interface");
     if (j.nmember + j.nlambda >= J_MEMBERS) JERR(j.pos, "too many Java lambdas");

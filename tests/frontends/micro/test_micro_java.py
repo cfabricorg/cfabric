@@ -454,6 +454,8 @@ class Child extends Parent {
 
         verify(EXAMPLES / "Shapes.java", "square 36\n")
 
+        verify(EXAMPLES / "Overloads.java", "5\n9\nstring\nlong\ndouble\nobject\n")
+
         def program(body):
             return "class Main { public static void main(String[] args) {" + body + "} }"
 
@@ -466,6 +468,8 @@ class Child extends Parent {
         run(CF, "--lang=java", "--verilog", "--tb", "-o", tmp / "sum.v", "-e", numeric)
         foreign = (EXAMPLES / "Foreign.java").read_text()
         errors = [
+            ("class A { static void f(int x) {} static void main() { f(2.0); } }", "no matching Java overload"),
+            ("class A { static void f(int[] a){} static void f(String s){} static void main(){ f(null); } }", "ambiguous Java overload"),
             ("abstract class A {} class Main { static void main(){ A a = new A(); } }", "instantiate"),
             ("abstract class A { abstract int n(); } class B extends A {}", "missing implementation"),
             ("class C { abstract int n(); }", "invalid abstract"),
@@ -521,7 +525,7 @@ class Child extends Parent {
             ("class A { static final int N=1; }" + program("A.N=4;"), "final"),
             ("class A extends B {} class B extends A {}", "cyclic"),
             ("class A { final int f(){return 1;} } class B extends A { int f(){return 2;} }", "final"),
-            ("class A { static void f() {} static void f(int n) {} }", "overloaded"),
+            ("class A { static void f(int x) {} static int f(int y) { return y; } }", "duplicate Java signature"),
             (program("int[] a = {1, 2}; a.length = 5;"), "non-variable"),
             (program("int[] a = new int[true];"), "integer"),
             (program("int[] a = {1}; System.out.println(a[-1]);"), "array index out of bounds"),

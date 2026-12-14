@@ -15,6 +15,12 @@ another recursively, by name or through a class qualifier. Parameters and
 locals support the scalar numeric types, `boolean` and `String`. Use
 `System.out.print` or `System.out.println` for output.
 
+[Overloads.java](../examples/micro/java/Overloads.java) shows how the
+compiler picks a method signature from the declared argument types.
+Overloads support primitive widening and reference conversions. The
+receiver's runtime class then selects the override of that signature.
+Ambiguous calls are rejected.
+
 ## Packages
 
 Run `cfabric examples/micro/java/packages/demo/app/Main.java` to compile

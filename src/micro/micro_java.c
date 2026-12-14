@@ -266,39 +266,39 @@ static bool derives(int child, int parent) {
     return child > 0 && parent > 0 && (child == parent || classes[child].bases[parent]);
 }
 
-static int declared(int c, int token, bool method) {
-    for (int i = 1; i <= j.nmember; i++) {
-        JMember *m = &members[i];
-        if (m->owner == c && !m->ctor && m->method == method && same(m->name, token)) return i;
-    }
-    return 0;
+static bool same_parameters(const JMember *a, const JMember *b) {
+    if (a->count != b->count) return false;
+    for (int k = 0; k < a->count; k++)
+        if (a->params[k].type != b->params[k].type) return false;
+    return true;
 }
 
-/* Class methods take precedence over interface defaults. Among inherited
- * declarations, prefer the one from the most specific interface. */
-static int inherited(int c, int token, bool method) {
-    for (int p = classes[c].parent; p; p = classes[p].parent) {
-        int id = declared(p, token, method);
-        if (id) return id;
-    }
+/* Signature zero selects a field. For methods, only an exact parameter
+ * match can override an inherited declaration. Class methods win over
+ * interface defaults, then the most specific interface wins. */
+static int lookup(int c, int token, int sig, bool inherited) {
     int best = 0;
     for (int i = 1; i <= j.nmember; i++) {
         JMember *m = &members[i];
-        if (m->method != method || (method && m->shared) || !classes[m->owner].iface ||
-            !classes[c].bases[m->owner] || !same(m->name, token)) continue;
-        if (!best || derives(m->owner, members[best].owner)) best = i;
-        else if (!derives(members[best].owner, m->owner)) {
-            if (m->body && members[best].body)
-                JERR(token, "conflicting Java interface defaults for '%.*s'", NAME(token));
+        if (m->ctor || m->method != !!sig || !same(m->name, token) ||
+            !derives(c, m->owner) || (sig && !same_parameters(m, &members[sig]))) continue;
+        if (m->owner == c) {
+            if (!inherited) return i;
+            continue;
+        }
+        bool iface = classes[m->owner].iface;
+        if (iface && sig && m->shared) continue;
+        if (!best) { best = i; continue; }
+        JMember *b = &members[best];
+        if (iface != classes[b->owner].iface) {
+            if (!iface) best = i;
+        } else if (derives(m->owner, b->owner)) best = i;
+        else if (!derives(b->owner, m->owner)) {
+            if (m->body && b->body) JERR(token, "conflicting Java interface defaults for '%.*s'", NAME(token));
             if (m->body) best = i;
         }
     }
     return best;
-}
-
-static int lookup(int c, int token, bool method) {
-    int id = declared(c, token, method);
-    return id ? id : inherited(c, token, method);
 }
 
 /* A functional interface has exactly one distinct abstract method, after
@@ -309,7 +309,7 @@ static int functional_method(int c) {
     for (int i = 1; i <= j.nmember; i++) {
         JMember *m = &members[i];
         if (!m->method || m->shared || m->body || !derives(c, m->owner)) continue;
-        if (lookup(c, m->name, true) != i) continue;
+        if (lookup(c, m->name, i, false) != i) continue;
         if (result) return 0;
         result = i;
     }
@@ -319,10 +319,7 @@ static int functional_method(int c) {
 static void check_signature(int id, int base) {
     JMember *m = &members[id], *b = &members[base];
     if (b->fixed) JERR(m->name, "cannot override final method '%.*s'", NAME(m->name));
-    if (b->shared != m->shared || b->type != m->type || b->count != m->count)
-        JERR(m->name, "incompatible Java override");
-    for (int k = 0; k < m->count; k++)
-        if (b->params[k].type != m->params[k].type) JERR(m->name, "incompatible Java override");
+    if (b->shared != m->shared || b->type != m->type) JERR(m->name, "incompatible Java override");
 }
 
 static void modifiers(bool *shared, bool *fixed, bool *override, bool *abstract) {
@@ -371,12 +368,9 @@ static void index_class(int c) {
             if (classes[c].ctor) JERR(m->name, "overloaded Java constructors are not supported");
             classes[c].ctor = j.nmember;
         }
-        for (int k = 1; k < j.nmember; k++) {
-            JMember *prev = &members[k];
-            if (prev->owner == c && prev->method == m->method && same(prev->name, m->name))
-                JERR(m->name, "duplicate or overloaded Java member '%.*s'", NAME(m->name));
-        }
         if (!m->method) {
+            if (lookup(c, m->name, 0, false) != j.nmember)
+                JERR(m->name, "duplicate Java field '%.*s'", NAME(m->name));
             if (classes[c].iface) m->shared = m->fixed = true;
             if (take('=')) { m->body = j.pos; skip_expression(); }
             if (m->shared) j.wrapper = true;
@@ -395,10 +389,15 @@ static void index_class(int c) {
             } while (take(','));
         }
         expect(')');
-        if (m->shared && named(m->name, "main") && !tokens[m->name].unit) {
+        for (int k = 1; k < j.nmember; k++) {
+            JMember *prev = &members[k];
+            if (prev->owner == c && prev->method && prev->ctor == m->ctor &&
+                same(prev->name, m->name) && same_parameters(prev, m))
+                JERR(m->name, "duplicate Java signature '%.*s'", NAME(m->name));
+        }
+        if (m->shared && named(m->name, "main") && !tokens[m->name].unit &&
+            (!m->count || (m->count == 1 && m->params[0].type == array_type(J_STRING)))) {
             if (j.entry) JERR(m->name, "multiple Java entry points");
-            if (m->count && (m->count != 1 || m->params[0].type != array_type(J_STRING)))
-                JERR(m->name, "Java main expects a String[] parameter");
             j.entry = j.nmember;
             j.argv = m->params[0].name;
             m->type = J_INT; /* Preserve legacy int main and return 0 examples. */
@@ -471,13 +470,13 @@ static void index_program(void) {
     for (int i = 1; i <= j.nmember; i++) {
         JMember *m = &members[i];
         if (!m->method || m->ctor) continue;
-        int base = inherited(m->owner, m->name, true);
+        int base = lookup(m->owner, m->name, i, true);
         if (base) check_signature(i, base);
         else if (m->override) JERR(m->name, "no inherited method to override");
         if (m->body || m->shared) continue;
         for (int c = 1; c <= j.nclass; c++) {
             if (classes[c].abstract || !derives(c, m->owner)) continue;
-            int impl = lookup(c, m->name, true);
+            int impl = lookup(c, m->name, i, false);
             if (!impl || !members[impl].body)
                 JERR(classes[c].name, "missing implementation of '%.*s'", NAME(m->name));
             check_signature(impl, i);
@@ -575,46 +574,18 @@ enum {
 #include "micro_java_lambda.inc"
 #include "micro_java_arrays.inc"
 
-/* A throw is an abrupt completion. Check it at the call itself, including
- * inside a return, a larger expression, or a short-circuited condition. */
-static JValue call(int id, int construct, const char *receiver, bool direct) {
-    JMember *m = &members[id];
-    int type = construct ? construct : m->type;
-    const char *args = receiver ? receiver : "";
-    int n = 0;
-    expect('(');
-    if (!at(j.pos, ')')) {
-        do {
-            if (n >= m->count) JERR(j.pos, "too many Java arguments");
-            JValue arg = target_expression(m->params[n].type);
-            check_type(m->params[n++].type, arg.type, j.pos);
-            args = format("%s%s%s", args, *args ? ", " : "", arg.code);
-        } while (take(','));
-    }
-    expect(')');
-    if (n != m->count) JERR(j.pos, "missing Java argument");
-    const char *code;
-    if (construct) code = format("jn%d(%s)", construct, args);
-    else if (m->ctor) code = format("jc%d(%s)", m->owner, args);
-    else code = format("j%c%d(%s)", direct || m->shared ? 'm' : 'v', id, args);
-    if (j.exceptions) {
-        if (type != J_VOID) code = checked(type, code).code;
-        else code = format("({ %s; if (je) %s (void)0; })", code, propagate());
-    }
-    return (JValue){.type = type, .code = code, .statement_expr = true};
-}
+#include "micro_java_calls.inc"
 
 static JValue member(int c, int token, const char *receiver, bool direct) {
-    bool method = at(j.pos, '(');
-    int id = lookup(c, token, method);
+    if (at(j.pos, '(')) {
+        if (j.case_label) JERR(token, "expected constant case label");
+        return call(c, token, receiver, direct);
+    }
+    int id = lookup(c, token, 0, false);
     if (!id) JERR(token, "unknown Java member '%.*s'", NAME(token));
     JMember *m = &members[id];
-    if (!m->shared && !receiver) JERR(token, "instance member '%.*s' requires an object", NAME(token));
-    if (j.case_label && (method || !m->fixed || !m->shared)) JERR(token, "expected constant case label");
-    if (!m->shared && j.exceptions && strcmp(receiver, "self"))
-        receiver = checked(c, format("jnonnull(%s)", receiver)).code;
-    if (direct && receiver && method && !m->body) JERR(token, "cannot call abstract Java method via super");
-    if (method) return call(id, 0, m->shared ? NULL : receiver, direct);
+    if (j.case_label && (!m->fixed || !m->shared)) JERR(token, "expected constant case label");
+    if (!m->shared) receiver = require_receiver(c, token, receiver);
     if (j.static_init && m->shared && m->body) initialize_field(id);
     const char *code = m->shared ? format("jf%d", id) : format("(%s)->jf%d", receiver, id);
     JValue v = value(m->type, code);
@@ -665,7 +636,7 @@ static JValue primary(void) {
         if (c != J_UNKNOWN && at(j.pos, '[')) return new_array(c);
         if (c <= 0) JERR(t, "unknown Java class '%.*s'", NAME(t + 1));
         if (classes[c].abstract) JERR(t, "cannot instantiate abstract Java type");
-        return call(classes[c].ctor, c, NULL, true);
+        return call(c, 0, NULL, true);
     }
     if (take(K_NULL)) return value(J_NULLREF, "0");
     if (take(K_TRUE) || take(K_FALSE)) return value(J_BOOL, at(t, K_TRUE) ? "1" : "0");
@@ -1313,7 +1284,7 @@ static void constructor(int c) {
             expect('('); expect(')');
             if (base) OUT("jc%d(self);\n", base);
         } else {
-            JValue init = call(classes[base].ctor, 0, "self", true);
+            JValue init = call(base, 0, "self", true);
             OUT("%s;\n", init.code);
         }
         expect(';');
@@ -1365,7 +1336,7 @@ static void emit_dispatch(int id) {
         JLambda *l = tag > j.nclass ? &lambdas[tag - j.nclass - 1] : NULL;
         int c = l ? l->iface : tag;
         if ((!l && classes[c].abstract) || !derives(c, m->owner)) continue;
-        int target = lookup(c, m->name, true);
+        int target = lookup(c, m->name, id, false);
         bool lambda = l && target == l->sam;
         if (!lambda && target == id) continue;
         OUT("if (self->tag == %d) { %s%s%d(self", tag, m->type == J_VOID ? "" : "return ",
