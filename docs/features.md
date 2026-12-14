@@ -1,0 +1,187 @@
+# CFabric — Complete Feature Overview
+
+**Version 1.2.0 · MIT licensed**
+
+CFabric is a zero-dependency C99 compiler, embeddable micro-JIT, WebAssembly emitter, and Verilog-2001 FPGA HLS toolchain. It compiles C99 (plus Fab, Vala, V, TypeScript, Typed Forth, and a family of experimental micro-languages) through a flat 16-byte circuit-netlist IR into native machine code, WebAssembly, bare-metal images, JVM bytecode, GPU kernels, or synthesizable Verilog RTL.
+
+Its defining design choice is a **zero-`malloc` compiler**: the pipeline runs in linear passes over static tables, with optional heap-grown text buffers (`--grow-buffers`). Compilation is fast enough that CFabric deliberately has **no interpreter, no profiling tier, and no deoptimisation path** — it is "JIT-delivered AOT": one pass, one code quality, executed immediately.
+
+---
+
+## 1. Compiler Core
+
+### Pipeline
+A 6-stage HLS-style pipeline: preprocessor/lexer → C99 type & HLS synthesiser → logic optimiser → dual-bank place-and-route → target bitstream → execute/link. Frontends other than C (Vala, V, micro-languages) lower directly into the netlist.
+
+### IR
+- Flat **16-byte `Node` netlist IR** with `uint16_t` wires.
+- Static tables, `CFState`/`CFCoreState` lifecycle tracking.
+- Hard capacity limits (e.g. 131,072 tokens, 65,534 nodes, 512 scalar locals per function, 1,024 functions/globals, 512 switch cases per translation unit).
+- Explicit overflow diagnostics rather than silent truncation.
+
+### Optimiser (multi-round)
+Copy bypass, constant folding, unsigned power-of-two and odd-multiplier strength reduction, known-bits width-extension elimination, LVN and dominating load-CSE, store-to-load forwarding with alias analysis, static BSS grouping and `addr_taken` analysis, SROA, LICM, DSP FMA/LEA fusion, selective multi-round inlining with register-pressure guards, dead static-core pruning, sibling tail-call optimisation, global-address hoisting, cold-exit outlining, CFG peepholes, and backwards worklist DCE.
+
+### Register allocation / PnR
+- ISA-parameterised **dual-bank linear-scan allocator** with exact-CFG liveness.
+- Caller-saved leaf flip-flop pools, zero-copy ABI coalescing, 3-address register pinning, cross-call callee-saved pinning, spill-slot recycling.
+- Register allocation is implemented across ARM64, x86-64, RV64, ARM32, RV32, PPC32, MIPS32, OpenRISC and Thumb; `CF_NO_REGALLOC=1` restores spill-all for debugging.
+
+### Front-end semantics
+- Full C99 with libc FFI: typedefs, enums, aggregates, bitfields, unions, variadics, atomics (`__atomic_*`/`__sync_*`), computed `goto`, `alloca`, `setjmp`/`longjmp`, function pointers, `_Static_assert`, block scoping and shadowing diagnostics.
+- Binary-search `switch` dispatch for disjoint case intervals; linear chain otherwise.
+- Bulk struct copies and large aggregate zero-fill lowered to `OP_MEM_BLOCK` (register loops on native targets).
+- Tentative definitions and file-scope statics linked through a replacement chain.
+
+### Diagnostics & safety modes
+- `--checked` verifies a restricted C subset before codegen.
+- `--overflow-checks` instruments integer arithmetic and conversions.
+- `--grow-buffers` / `CF_GROW_BUFFERS=1` lifts static text-buffer limits.
+- Loud errors for unresolved externals, out-of-range branches, capacity overflows and unsupported operations.
+
+---
+
+## 2. Language Frontends
+
+| Frontend | Status | Notes |
+|---|---|---|
+| **C99 + libc FFI** | Mature / primary | Full compiler, JIT, HLS frontend |
+| **Fab** (`.fab`) | Stable | Indentation-based systems/HLS language: slices, `\|` pipelines, `Result[T,E]`, pattern matching, enums, closures, modules, inline tests |
+| **Vala** (`.vala`) | Experimental | Direct netlist frontend: typed inference, structs/classes, native ABI, `--verilog` |
+| **V** (`.v`) | Experimental | Direct netlist frontend: scalar functions, control flow, JIT/objects, `--verilog` |
+| **TypeScript** (`.ts`) | Experimental | Native functions plus `JSON.parse`/`JSON.stringify` |
+| **Typed Forth** (`.tforth`) | Experimental | Stack-effect-checked, with unsafe/direct lowering options |
+| **Micro-language family** | Experimental | Numeric/HLS subsets: Python, Rust, Go, JavaScript, Java, PHP, BASIC, Forth, Julia, Lua, R, Fortran, Pascal, C++, C#, Zig, Nim, MATLAB, Chapel, Odin, D, Ada, Mojo |
+| **Assembly** (`.s`) | Supported | In-process encoder for ARM64, x86-64 and RV64; standalone files and C inline `asm` |
+
+Micro-languages preserve explicit `i8`–`u64` widths, hardware attributes (`#[hw]`, `@hw`, `@hls`, `// @hls`), and opt-in fixed-point helpers (`cf_q8_8_mul`, `cf_q16_16_mul`, `cf_q15_sat_add`).
+
+---
+
+## 3. Target Backends
+
+### Native & hosted
+- **ARM64 (AArch64)**: direct encoder, native FP, `ldp`/`stp` pairing, `madd`/`fmadd`/`csel`/`ccmp`, shrink-wrapping, frameless returns, `adrp+add` addressing, inline pools, Darwin and Linux AAPCS64 FFI.
+- **x86-64 (SysV AMD64)**: direct encoder, `cmovcc` MUX, `lea` shifted-adds, frameless returns, tail jumps, Win64 mode.
+- **RV64IMAFD (LP64D)**: R/I/S/B/U/J/R4 formats, RVC compression under `--density`, `auipc` pools, native FP, `--zbb` (`cpop`/`ctz`).
+- **x86-32 (i686/i386)**: 32-bit IA-32, with optional `--cpu` instruction level.
+- **WebAssembly (`wasm32`)**: differential-fuzzer-verified emitter, optional `name` section.
+- **Windows x64**: PE32+/COFF objects, `ucrtbase.dll`/`kernel32.dll` imports, Win64 ABI, shadow space, stack probes.
+
+### Bare metal
+- ARM64 EL1, x86-64 Multiboot1/Long Mode, RV64 M-mode, ARM32, RV32, PPC32, MIPS32, OpenRISC 1000, Xtensa (ESP32/S2/S3).
+- Bootable kernels for `--bare-metal`, QEMU-verified.
+
+### Embedded & retro
+- **Xtensa LX6/LX7** (ESP32 family), integer C only.
+- **Z80**: CP/M `.COM`, ZX Spectrum `.SNA`, MSX1 `.ROM`.
+- **6502**: C64 `.prg`, Apple II, Apple I.
+- **68000**: Atari ST, Amiga.
+- **8086**: MS-DOS real-mode `.COM`/`.EXE`.
+- **PDP-11**: raw image with DL11 console.
+
+### JVM
+`--jvm` emits one verifiable `CFProgram.class` (classfile v52): typed stack IR, `StackMapTable`, >64 KiB method splitting, libc shim (`printf`, `snprintf`, `malloc`, strings, `strto*`, math), function pointers, atomics, variadic definitions, computed `goto`, `alloca`, `qsort`, `vsnprintf`, typed memory, address-taken locals, and self tail calls. The differential corpus is at 49/49 against `clang -O2`.
+
+### GPU
+`--gpu=cuda|hip|metal` emits PTX, HIP C, or Metal Shading Language from the netlist and can launch kernels in-process via lazily `dlopen`ed vendor runtimes:
+- Device calls, recursion, indirect calls, SIMD lanes, FP64, atomics, string literals.
+- `--gpu-run`, `--gpu-arg`, `--gpu-threads`, `--gpu-kernel`, `--gpu-auto-loop`, persistent-kernel mode.
+- Metal and HIP validated end-to-end on real hardware.
+
+### FPGA HLS
+`--verilog` emits Verilator-clean, synthesizable Verilog-2001 2-process FSMD:
+- Exact-width `[W-1:0]` ports, registers and wires (1–64 bits).
+- Shared multi-cycle restoring `ST_DIV` divider (`--verilog-comb-div` for single-cycle).
+- `II=1` streaming handoff (`--verilog-stream`).
+- `#pragma cf hls kernel|pipeline|unroll|stream` and frontend attributes.
+- Testbench generation (`--tb`), `#ifndef SYNTHESIS` guards.
+- Analytical HLS timing (`--timing`), auto-selecting fast division when a narrow core clears 100 MHz.
+- Verified in Verilator, Lattice iCE40UP5K (`nextpnr-ice40`) and Spartan-6 (`yosys synth_xilinx`).
+
+---
+
+## 4. Execution, Linking & Build Integration
+
+- **In-process JIT** with W^X executable slabs (`MAP_JIT` on Apple silicon, `mprotect` elsewhere), including a correct nested-JIT strategy.
+- **AOT/object output**: `-c` emits ELF, Mach-O, COFF or wasm objects; `--exe`, `-shared`, `-dynamiclib` produce executables and shared libraries.
+- **Separate compilation and linking**: `--link`, `--jobs[=N]`, parallel translation-unit compilation, symbol relocation finalisation, ARM64 `bl rel26` veneers, GC of unreachable functions (`--gc-functions`, `--keep-function`).
+- **Universal linker** (`--linker=cfabric`): in-process ELF32/ELF64/`ar` linking with lazy archive extraction, weak/strong/common ranking, `--defsym`, `--keep-section`, `--gc-sections`, and relocation appliers for IA-32, AArch64 and RV64.
+- **Build integration**: pkg-config (`--pkg`), dependency generation (`-M`), `-I`, `-D`, `-fPIC`, `-o`, pass-through linker flags.
+- **Meson support** for position-independent mapped image libraries (`include/cf_image.h`).
+- **Embeddable C ABI** (`libcfabric` / `cfabric.h`): `cf_compile`, `cf_compile_fab`, `cf_fn`, FFI symbol registration, buffer-growth control, parallel-run API and GPU launch API.
+  - Documented constraint: single compiler instance per process, not thread-safe; serialize calls or use separate processes.
+
+---
+
+## 5. Automatic Parallelism
+
+- `--parallel[=N]` automatically splits eligible `for` loops across threads: capture analysis, reduction classification, pure-callee validation, outlined cores, runtime thread pool.
+- Verified byte-identical output, deterministic runs, and measured speedups (Mandelbrot ~4.65×, raytracer ~4.66× on 8 threads; raytracer parallelises unmodified at 4.61×).
+- Ineligible loops (shared stores, impure calls, floating-point reductions, aliasing risks) are left serial rather than miscompiled.
+- `--par-unroll[=N]` forces spatial unrolling for testing; `--verilog --parallel=N` produces N datapath lanes.
+- **Compiler parallelism**: parallel `--link` forks workers over shared mappings for large multi-TU builds (Doom's 82 TUs: 157.7 ms → 71.0 ms at 4 workers), with a sequential fallback on any surprise.
+
+---
+
+## 6. Tooling, Profiling & Introspection
+
+- `--netlist` dumps the synthesised circuit netlist (DOT/SVG viewers via `make netlist-graph`, `make doom-graph`).
+- `--disasm` dumps emitted machine-code bytes/words.
+- `--stats` prints synthesis, optimisation, compile and execution telemetry.
+- `--timing[=ns]` reports per-core static timing (longest/shortest path, estimated Fmax).
+- **Heat maps and PGO**: `--heatmap`, `--profile-gen=<file>`, `--profile-use=<file>` for execution-frequency-guided inlining and register pinning; per-wire fanout and thermal-circuit SVG visualisations.
+- `--density` selects compact encodings: Xtensa `.n` forms (~22% smaller), RV64 RVC (~12%), x86-64 rel8/imm8 (~3%), ARM64 alignment-only (~2%).
+- `--wasm-names`, `-M` dependency output, `--pkg`, `--version`.
+
+---
+
+## 7. Real-World Validation
+
+CFabric compiles and runs production-scale C:
+- **Doom** (`doomgeneric`, 82 translation units), playable via the shareware IWAD.
+- **Unmodified SQLite 3.55** 9.8 MB amalgamation plus `shell.c`.
+- A **Game Boy emulator**, **TIGR** rasteriser, and Eric Graham's 1987 **Juggler** raytracer.
+- Retro Mandelbrot demos on Z80, Game Boy, 6502, 68000 and PDP-11.
+- **Self-hosting**: all 16 compiler translation units compile, link and run through CFabric itself.
+
+---
+
+## 8. Performance Snapshot
+
+Across 20 C99 benchmarks on Apple Silicon ARM64:
+- **5.46 ms** geometric-mean wall-clock compile (vs 9.2 ms TinyCC, 35.0 ms Clang `-O0`, 64.2 ms Clang `-O3`).
+- **99.5% of `clang -O3`** runtime; **3.18× faster than TinyCC** at runtime.
+- **~6.4× faster compile** than `clang -O3` and **1.7× faster than TinyCC**.
+- Pipelined compile of the 20 sources: **0.288 ms**; wall time **3.55 ms**.
+
+---
+
+## 9. Testing & Verification
+
+- Clean `-Wall -Wextra -Werror` builds (`make CC=clang check`).
+- C99 differential suite against `clang` as oracle, plus an IR-invariant suite and `-O0` vs `-O2` optimiser A/B correctness suite.
+- Golden corpus checks (`make golden-check`) for IR, Verilog and Wasm.
+- Differential fuzzing across native and wasm targets.
+- ASan/UBSan CI, QEMU oracles for RV64, RV32, Xtensa, OpenRISC, ARM32, PPC32 and MIPS32, Wine/`llvm-readobj` for Windows, Verilator/Yosys/nextpnr for FPGA.
+- Micro-language sample and conformance suites (reported 55/55 native + Verilator), Fab suite, JVM differential suite (49/49), GPU launch probes.
+
+---
+
+## 10. Known Limitations
+
+- **Not thread-safe / single instance** as an embedded library.
+- **No tiered JIT, no speculative optimisation**: every optimisation must be sound for all inputs, so some profile-guided wins are out of reach.
+- **Computed `goto`** requires hosted ARM64 or x86-64.
+- **Xtensa** backend is 32-bit integer only (no FP, i64, ESP-IDF ABI).
+- **GPU** target supports a documented netlist subset; PTX rejects some FP/narrow loads and internal calls.
+- **Universal linker** lacks shared-object/dynamic linking, GOT/PLT, TLS, Mach-O/COFF/wasm object inputs, and full linker-script parsing.
+- **Foreign aggregate returns** do not follow the platform ABI; use an out-parameter or keep the callee CFabric-compiled.
+- **Capacity ceilings** are static (65,534 nodes, 512 locals/function, etc.).
+- Micro-languages and several retro/embedded backends are explicitly experimental.
+
+---
+
+## 11. License
+
+MIT.
