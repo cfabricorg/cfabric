@@ -20,7 +20,7 @@ static void initialize_constant(int id) {
 
 static bool enum_builtin(int token) {
     return named(token, "values") || named(token, "valueOf") || named(token, "name") ||
-           named(token, "ordinal") || named(token, "toString");
+           named(token, "ordinal");
 }
 
 static JValue enum_method(int c, int token, const char *receiver) {

@@ -450,6 +450,43 @@ class Child extends Parent {
 
         verify(EXAMPLES / "Nulls.java", "null\nvalue=null\ntrue\nnull\narray=null, object=null\nmethod\nfield\nthrow\n")
 
+        verify(EXAMPLES / "ToString.java", "2 x coffee\nOrder: 2 x coffee\n2 x coffee\nReady for pickup (READY)\n")
+        conversions = tmp / "Conversions.java"
+        conversions.write_text("""
+            public class Conversions {
+                public static void main(String[] args) {
+                    Display d = new Child();
+                    System.out.print(d);
+                    System.out.println(" " + d + " " + d.toString());
+                    System.out.println(d.toString() == null);
+                    try { System.out.println("fail=" + d); }
+                    catch (IllegalStateException ex) { System.out.println(ex.getMessage()); }
+                    d = null;
+                    System.out.println(d);
+                    try { d.toString(); }
+                    catch (NullPointerException ex) { System.out.println("null receiver"); }
+                    Display fn = () -> 42;
+                    System.out.println(fn.number());
+                }
+            }
+            @FunctionalInterface interface Display {
+                String toString();
+                int number();
+            }
+            class DisplayBase implements Display {
+                int calls;
+                public int number() { return calls; }
+                public String toString(int n) { return "call" + n; }
+                @Override public String toString() {
+                    calls++;
+                    if (calls == 5) throw new IllegalStateException("caught");
+                    return calls >= 3 ? null : toString(calls);
+                }
+            }
+            class Child extends DisplayBase {}
+        """)
+        verify(conversions, "call1 call2 null\ntrue\ncaught\nnull\nnull receiver\n42\n")
+
         verify(EXAMPLES / "Inference.java", "result=20\n")
 
         verify(EXAMPLES / "Shapes.java", "square 36\n")
@@ -478,6 +515,9 @@ class Child extends Parent {
         run(CF, "--lang=java", "--verilog", "--tb", "-o", tmp / "sum.v", "-e", numeric)
         foreign = (EXAMPLES / "Foreign.java").read_text()
         errors = [
+            ("class C { public int toString() { return 1; } }", "incompatible Java override"),
+            ('class C { public static String toString() { return ""; } }', "incompatible Java override"),
+            ('interface I { default String toString() { return ""; } }', "default toString"),
             (program("try {} catch (Exception | RuntimeException e) {}"), "related Java multi-catch"),
             (program("try {} catch (IllegalStateException | IllegalArgumentException e) {e = null;}"), "final"),
             (program("try {} catch (RuntimeException e) {} catch (NullPointerException e) {}"), "already caught"),

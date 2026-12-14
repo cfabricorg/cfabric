@@ -14,7 +14,7 @@ static JImport imports[J_IMPORTS];
 static char packages[J_PACKAGES][512], source_bytes[SRC_BUF_INITIAL_SIZE];
 static struct {
     int count, nimports, npackages, ndefined;
-    bool exceptions;
+    bool exceptions, object;
     size_t used;
     char root[J_PATH], dir[J_PATH];
 } files;
@@ -120,8 +120,6 @@ static bool exception_name(int token) {
 /* Declare supported JDK functional interfaces in Java itself so ordinary
  * signature checks and virtual dispatch apply equally to user classes. */
 static const char *standard_interface(int pkg, int token) {
-    if (!strcmp(packages[pkg], "java/lang") && named(token, "Object"))
-        return "package java.lang; public class Object {}";
     if (!strcmp(packages[pkg], "java/lang") && named(token, "Runnable"))
         return "package java.lang; public interface Runnable { void run(); }";
     if (strcmp(packages[pkg], "java/util/function")) return NULL;
@@ -145,8 +143,21 @@ static void queue_source(int pkg, int token, const char *source) {
                                    .type_name = tokens[token].text};
 }
 
+/* The inherited signature is needed even if the program never spells Object. */
+static void load_object(int token) {
+    if (files.object) return;
+    files.object = true;
+    queue_source(intern_package("java/lang", token), token,
+                 "package java.lang; public class Object { public String toString() {} }");
+    units[files.count - 1].type_name = CF_STR_LIT("Object");
+}
+
 static bool load_type(int pkg, int token, bool inline_code) {
     if (source_known(pkg, token)) return true;
+    if (!strcmp(packages[pkg], "java/lang") && named(token, "Object")) {
+        load_object(token);
+        return true;
+    }
     if (!strcmp(packages[pkg], "java/lang") && exception_name(token)) {
         if (!files.exceptions) queue_source(pkg, token, exception_source);
         files.exceptions = true;
@@ -247,6 +258,7 @@ static void load_sources(const char *src, const char *path) {
         int dst = u->first, open = 0;
         for (int i = u->first; i <= u->last; i++) {
             JToken t = tokens[i];
+            if (named(i, "toString") && at(i + 1, '(')) load_object(i);
             if (at(i, ID) && !at(i - 1, '.')) {
                 if (islower((unsigned char)*t.text.ptr)) {
                     int last = i;

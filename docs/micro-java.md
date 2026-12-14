@@ -129,9 +129,16 @@ matches a type. Primitive boxing is unsupported.
 [Nulls.java](../examples/micro/java/Nulls.java) uses `null` with objects,
 arrays and strings. Accessing a field or calling an instance method on a
 null receiver throws a catchable `NullPointerException`. Null references print
-as `null`, including in string concatenations. Objects and arrays use a
-simple type name and identity hash by default. User-defined `toString()`
-overrides are not used for conversion.
+as `null`, including in string concatenations. Calling `toString()` directly
+on a null reference throws `NullPointerException`.
+
+[ToString.java](../examples/micro/java/ToString.java) overrides
+`public String toString()` in a class, a subclass and an enum.
+Direct calls, printing and string concatenation use the runtime class's
+implementation, even through an interface or `Object` reference.
+Use `super.toString()` to call the parent implementation. By default,
+objects and arrays use a simple type name and identity hash, and enum
+constants use their declared name.
 
 [Patterns.java](../examples/micro/java/Patterns.java) demonstrates pattern
 variables in conditions and ternaries. In `x instanceof Point p && p.x > 0`,

@@ -55,7 +55,7 @@ static struct {
     MicroBuf *out, *preamble, body;
     int pos, nclass, nmember, nlocal, entry, owner, method, handler;
     int depth, temp, argv, targets, ntokens, nlambda, ncapture;
-    int ncase, object, npattern, throwable, message;
+    int ncase, object, tostring, npattern, throwable, message;
     bool arrows, case_label, abrupt, static_init, enums;
     JCleanup *cleanup;
     JTarget target[J_DEPTH + 1];
@@ -277,6 +277,8 @@ static bool same_parameters(const JMember *a, const JMember *b) {
  * match can override an inherited declaration. Class methods win over
  * interface defaults, then the most specific interface wins. */
 static int lookup(int c, int token, int sig, bool inherited) {
+    /* Redeclaring Object.toString in an interface adds no abstract method. */
+    if (sig && classes[c].iface && !members[sig].count && named(token, "toString")) return j.tostring;
     int best = 0;
     for (int i = 1; i <= j.nmember; i++) {
         JMember *m = &members[i];
@@ -429,6 +431,7 @@ static void index_class(int c) {
                 same(prev->name, m->name) && same_parameters(prev, m))
                 JERR(m->name, "duplicate Java signature '%.*s'", NAME(m->name));
         }
+        if (c == j.object && named(m->name, "toString") && !m->count) j.tostring = j.nmember;
         if (m->shared && named(m->name, "main") && !tokens[m->name].unit &&
             (!m->count || (m->count == 1 && m->params[0].type == array_type(J_STRING)))) {
             if (j.entry) JERR(m->name, "multiple Java entry points");
@@ -524,6 +527,8 @@ static void index_program(void) {
         JMember *m = &members[i];
         if (!m->method || m->ctor) continue;
         int base = lookup(m->owner, m->name, i, true);
+        if (base && base == j.tostring && classes[m->owner].iface && m->body)
+            JERR(m->name, "interface cannot provide a default toString method");
         if (base) check_signature(i, base);
         else if (m->override) JERR(m->name, "no inherited method to override");
         if (m->body || m->shared) continue;
@@ -707,6 +712,7 @@ static JValue primary(void) {
         if (!self) JERR(t, "no 'this' or 'super' in a static method");
         if (at(t, K_THIS)) return value(j.owner, self);
         int base = classes[j.owner].parent;
+        if (!base && !classes[j.owner].iface) base = j.object;
         if (!base) JERR(t, "no Java superclass");
         expect('.');
         return member(base, name(), self, true);
@@ -737,6 +743,10 @@ static const unsigned char precedence[] = {
 };
 
 static const char *as_string(JValue v) {
+    if (v.type > 0 && j.tostring) {
+        JValue text = checked(J_STRING, format("jv%d(%s)", j.tostring, v.code));
+        return format("jtext(%s)", text.code);
+    }
     if (v.type > 0 || is_array(v.type)) {
         j.reftext = true;
         return format("jreftext(%s, %d)", v.code, v.type);
@@ -762,6 +772,7 @@ static JValue expression(int prec) {
             continue;
         }
         expect('.');
+        if (named(j.pos, "toString") && at(j.pos + 1, '(')) a = as_target(j.object, a);
         if (is_array(a.type)) {
             expect_name("length");
             a = checked(J_INT, format("jlength(%s)", a.code));
@@ -1396,6 +1407,11 @@ static void emit_method(int id) {
     if (!m->body) return;
     begin_method(m->owner, id);
     signature(id, false);
+    if (id == j.tostring) {
+        j.reftext = true;
+        OUT(" { return jreftext(self, %d); }\n", j.object);
+        return;
+    }
     j.pos = m->body + 1;
     OUT(" {\n");
     begin_body();
@@ -1409,6 +1425,8 @@ static void emit_dispatch(int id) {
     JMember *m = &members[id];
     signature(id, true);
     OUT(" {\n");
+    /* Implicit conversions accept null. Explicit calls check the receiver first. */
+    if (id == j.tostring) OUT("if (!self) return 0;\n");
     for (int tag = 1; tag <= j.nclass + j.nlambda; tag++) {
         JLambda *l = tag > j.nclass ? &lambdas[tag - j.nclass - 1] : NULL;
         int c = l ? l->iface : tag;
