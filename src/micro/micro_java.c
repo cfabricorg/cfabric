@@ -61,7 +61,8 @@ static struct {
     JCleanup *cleanup;
     JTarget target[J_DEPTH + 1];
     bool arrays;
-    bool objects, exceptions, strings, ffm, wrapper, concat, static_init;
+    bool objects, exceptions, strings, ffm, wrapper, concat;
+    MicroBuf *static_init;
     size_t used;
 } j;
 
@@ -1234,7 +1235,9 @@ static void initialize_field(int id) {
     JValue init = at(j.pos, '{') ? array_literal(m->type) : target_expression(m->type);
     check_type(m->type, init.type, m->name);
     expect(';');
-    OUT("%sjf%d = %s;\n", m->shared ? "" : "self->", id, init.code);
+    /* A dependency discovered in a switch arm still initializes before the
+     * enclosing field, even when execution skips that arm. */
+    mb_printf(j.static_init ? j.static_init : j.out, "%sjf%d = %s;\n", m->shared ? "" : "self->", id, init.code);
     j.pos = pos;
     j.owner = owner;
     j.used = used;
@@ -1355,14 +1358,18 @@ void micro_java_to_c(const char *src, const char *path, MicroBuf *out) {
     if (j.wrapper && j.entry) {
         OUT("int main(%s) { int status = 0;\n", j.argv ? "int argc, char **argv" : "void");
         size_t mark = j.out->len;
-        j.static_init = true;
+        MicroBuf init;
+        mb_init(&init);
+        j.static_init = &init;
         for (int c = 1; c <= j.nclass; c++) {
             begin_method(c, j.entry);
             j.nlocal = 0;
             initialize_fields(c, true);
         }
         declare_patterns(mark);
-        j.static_init = false;
+        mb_putn(out, init.data, init.len);
+        mb_free(&init);
+        j.static_init = NULL;
         if (j.argv) {
             OUT("JArray *args = jarray(argc - 1, sizeof(char *));\n"
                 "for (int i = 1; i < argc; i++) ((char **)args->data)[i-1] = argv[i];\n");

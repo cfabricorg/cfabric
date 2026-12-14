@@ -119,6 +119,13 @@ def main():
         """)
         verify(EXAMPLES / "ControlFlow.java", "1\n3\n3\n1\n4\n5\n")
         verify(EXAMPLES / "Switch.java", "one, two\ntwo\nfive\n42\nout of range\nhello\nbye\n", "hey", "bye")
+        check("0\n42\n", CF, "--lang=java", "-e", """
+            class Main {
+                static int n = switch (1) { case 2 -> Later.K; default -> 0; };
+                static void main() { System.out.println(n); System.out.println(Later.K); }
+            }
+            class Later { static final int K = 42; }
+        """)
         check("11\nok\n2\n", CF, "--lang=java", "-e", """
             class Main { static void main() {
                 int n = 1;
