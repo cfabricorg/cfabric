@@ -403,13 +403,34 @@ cfrt_lisp_init(heap, 30);
 printf("%d\n", cfrt_lisp_to_int(cfrt_lisp_eval(heap, "(+ 1 (* 2 3))")));  /* 7 */
 ```
 
-A value is one 32-bit tagged word: fixnum, cons cell index, symbol id, or
-nil/true. The heap is the program's array (`heap[0]` capacity, `heap[1]` used,
-then car/cdr pairs), so nothing is allocated and nothing needs freeing;
-`cfrt_lisp_init` is the reset point. The reader and evaluator are recursion over
-those words with a depth limit, the operator set is `+ - * < if quote`, and a
-symbol that is not an operator evaluates to nil — the environment is the next
-slice.
+A value is one 32-bit tagged word: fixnum, cons cell index, symbol, or nil/true.
+The heap is the program's array (`heap[0]` capacity, `heap[1]` used, `heap[2]`
+the global environment, then car/cdr pairs), so nothing is allocated and nothing
+needs freeing; `cfrt_lisp_init` is the reset point.
+
+The language is `+ - * <`, `if`, `quote`, `define` and `lambda`, with closures
+and recursion:
+
+```c
+(def("(define sq (lambda (n) (* n n)))");   /* 49 */
+ev("(define fact (lambda (n) (if (< n 2) 1 (* n (fact (- n 1))))))");
+ev("(fact 5)");                             /* 120 */
+ev("(define twice (lambda (f x) (f (f x))))");
+ev("(twice sq 3)");                         /* 81 */
+```
+
+An environment is an association list of `(symbol . value)` conses, and a
+closure is a cons whose car is its defining environment and whose cdr is
+`(params . body)` — no extra tag needed. A symbol resolves lexically first and
+then in the global list, which is what lets a recursive `define` see its own
+name without a mutation pass.
+
+**User symbols live in the heap.** The fixed operators have small ids, but any
+other name is a cell holding `(length . characters)`, and lookup compares names
+structurally. There is no interning table and no state outside the caller's
+cells — the price is that reading a name allocates a few cells per occurrence,
+and lookup costs a walk. For a runtime that must stay pointer-free, that is the
+right trade; a printer will need the same representation.
 
 Three things follow from that shape, and they are why it was chosen:
 

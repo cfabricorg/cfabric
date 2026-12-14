@@ -315,15 +315,21 @@ symbol id, nil/true — over a caller-declared cell array (`heap[0]` capacity,
 whole runtime is integer arithmetic over the caller's words, which is what keeps
 a synthesizable evaluator open.
 
-The subset is deliberate: integers, `+ - * <`, `if`, `quote`, and a fixed symbol
-enum. No environment yet — a symbol evaluates to nil, which is the next slice.
-Everything lives in the caller's heap, so cells accumulate across forms and
-`cfrt_lisp_init` is the reset point; that is the arena lifetime the pool was
-written for, applied per form.
+The subset is deliberate: integers, `+ - * <`, `if`, `quote`, `define` and
+`lambda`, with an association-list environment, closures (a cons of environment
+and `(params . body)`) and recursion. Everything lives in the caller's heap, so
+cells accumulate across forms and `cfrt_lisp_init` is the reset point; that is
+the arena lifetime the pool was written for, applied per form.
 
-Next: `define`/`lambda` with an alist environment, a printer, and then the
-question this phase exists to answer — whether the evaluator itself can be
-synthesisable (values are already pointers-free, so the netlist can carry them).
+User symbols are heap cells holding their name as a character list, compared
+structurally: no interning table, no state outside the caller's cells. That cost
+two bugs to get right — an unknown name hashed to the same fixed id as every
+other unknown name, which made `(addz 1)` return 2 — and it is the design a
+printer and a synthesizable evaluator both need.
+
+Next: a printer, and then the question this phase exists to answer — whether the
+evaluator itself can be synthesisable (values are already pointer-free, so the
+netlist can carry them).
 
 ## Phase G — Swift actors
 

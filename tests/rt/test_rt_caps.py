@@ -472,6 +472,32 @@ int main(void) {
     want = "7\n10\n7\n7\n15\n-5\n0\n0"
     assert rc == 0 and out == want, f"lisp: got {out!r}, want {want!r}"
 
+    # A persistent heap: define, lambda, recursion and a closure over a global.
+    # Values live in the caller's cells, so `init` is the reset point.
+    env_src = """
+#include <stdio.h>
+static unsigned heap[1024];
+static void ev(char *text) { printf("%d\\n", cfrt_lisp_to_int(cfrt_lisp_eval(heap, text))); }
+static void def(char *text) { (void)cfrt_lisp_eval(heap, text); }
+int main(void) {
+    cfrt_lisp_init(heap, 400);
+    def("(define x 42)");
+    ev("(+ x 1)");
+    def("(define sq (lambda (n) (* n n)))");
+    ev("(sq 7)");
+    def("(define fact (lambda (n) (if (< n 2) 1 (* n (fact (- n 1))))))");
+    ev("(fact 5)");
+    def("(define twice (lambda (f x) (f (f x))))");
+    ev("(twice sq 3)");
+    def("(define addx (lambda (y) (+ x y)))");
+    ev("(addx 8)");
+    return 0;
+}
+"""
+    rc, out = build(env_src, tmp, "lisp_env")
+    want_env = "43\n49\n120\n81\n50"
+    assert rc == 0 and out == want_env, f"lisp env: got {out!r}, want {want_env!r}"
+
     # CORE is native-only: a Verilog kernel that calls Lisp must be told so.
     c_path = os.path.join(tmp, "lisp_targets.c")
     with open(c_path, "w") as f:

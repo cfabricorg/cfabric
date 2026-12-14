@@ -2,8 +2,7 @@
  *
  * No libc and no allocation: the program declares the heap and everything lives
  * there, so the whole runtime is integer arithmetic over caller-owned words.
- * That is what makes a synthesizable evaluator possible later; this slice is
- * native only.
+ * That is what keeps a synthesizable evaluator possible; this slice is native.
  *
  * A value is one 32-bit tagged word:
  *
@@ -17,22 +16,30 @@
  *
  *   heap[0]        capacity, in cells
  *   heap[1]        cells used
- *   heap[2 + 2i]   car of cell i
- *   heap[3 + 2i]   cdr of cell i
+ *   heap[2]        global environment (an association list)
+ *   heap[3 + 2i]   car of cell i
+ *   heap[4 + 2i]   cdr of cell i
  *
- * The reader accepts integers, the symbols + - * < if quote, and lists. There
- * is no environment yet: a symbol evaluates to nil, which is the next slice.
+ * A closure is a cons whose car is its defining environment and whose cdr is
+ * (parameters . body); no new tag is needed for one. The environment is an
+ * association list of (symbol . value) conses, and a symbol that is not found
+ * lexically falls back to the global list -- which is what makes a recursive
+ * `define` work without a mutation pass.
  */
 
-#define LISP_NIL      3u
-#define LISP_TRUE     7u
+#define LISP_NIL       3u
+#define LISP_TRUE      7u
 #define LISP_MAX_DEPTH 64
 
-#define LISP_TAG(v)    ((v) & 3u)
+#define LISP_TAG(v)     ((v) & 3u)
 #define LISP_PAYLOAD(v) ((v) >> 2)
-#define LISP_CONS(i)   ((unsigned)(i) * 4u + 1u)
-#define LISP_SYM(id)   ((unsigned)(id) * 4u + 2u)
-#define LISP_INDEX(v)  ((v) >> 2)
+#define LISP_CONS(i)    ((unsigned)(i) * 4u + 1u)
+#define LISP_SYM(id)    ((unsigned)(id) * 4u + 2u)
+#define LISP_INDEX(v)   ((v) >> 2)
+
+/* Fixed ids name the special forms; anything else is a heap object holding its
+ * own name, so user symbols need no table outside the caller's heap. */
+#define LISP_NAME_BASE  16u
 
 enum {
     LISP_SYM_NONE = 0,
@@ -42,33 +49,30 @@ enum {
     LISP_SYM_LT,
     LISP_SYM_IF,
     LISP_SYM_QUOTE,
+    LISP_SYM_DEFINE,
+    LISP_SYM_LAMBDA,
 };
 
-static unsigned lisp_num(int value) {
-    return (unsigned)value * 4u;
-}
-
-static int lisp_int(unsigned value) {
-    return (int)value / 4;
-}
+static unsigned lisp_num(int value) { return (unsigned)value * 4u; }
+static int lisp_int(unsigned value) { return (int)value / 4; }
 
 static unsigned lisp_alloc(unsigned *heap, unsigned car, unsigned cdr) {
     unsigned index = heap[1];
     if (index >= heap[0]) return LISP_NIL;
     heap[1] = index + 1u;
-    heap[2u + 2u * index] = car;
-    heap[3u + 2u * index] = cdr;
+    heap[3u + 2u * index] = car;
+    heap[4u + 2u * index] = cdr;
     return LISP_CONS(index);
 }
 
 static unsigned lisp_car(unsigned *heap, unsigned cell) {
     if (LISP_TAG(cell) != 1u) return LISP_NIL;
-    return heap[2u + 2u * LISP_INDEX(cell)];
+    return heap[3u + 2u * LISP_INDEX(cell)];
 }
 
 static unsigned lisp_cdr(unsigned *heap, unsigned cell) {
     if (LISP_TAG(cell) != 1u) return LISP_NIL;
-    return heap[3u + 2u * LISP_INDEX(cell)];
+    return heap[4u + 2u * LISP_INDEX(cell)];
 }
 
 static int lisp_is_digit(char c) { return c >= '0' && c <= '9'; }
@@ -79,7 +83,7 @@ static void lisp_skip_space(const char *text, int *pos) {
         (*pos)++;
 }
 
-/* The symbol table is a fixed enum: no interning, no names in the heap. */
+/* The symbol table is a fixed enum: no interning and no names in the heap. */
 static unsigned lisp_symbol(const char *text, int length) {
     if (length == 1 && text[0] == '+') return LISP_SYM(LISP_SYM_ADD);
     if (length == 1 && text[0] == '-') return LISP_SYM(LISP_SYM_SUB);
@@ -89,11 +93,49 @@ static unsigned lisp_symbol(const char *text, int length) {
     if (length == 5 && text[0] == 'q' && text[1] == 'u' && text[2] == 'o' &&
         text[3] == 't' && text[4] == 'e')
         return LISP_SYM(LISP_SYM_QUOTE);
+    if (length == 6 && text[0] == 'd' && text[1] == 'e' && text[2] == 'f' &&
+        text[3] == 'i' && text[4] == 'n' && text[5] == 'e')
+        return LISP_SYM(LISP_SYM_DEFINE);
+    if (length == 6 && text[0] == 'l' && text[1] == 'a' && text[2] == 'm' &&
+        text[3] == 'b' && text[4] == 'd' && text[5] == 'a')
+        return LISP_SYM(LISP_SYM_LAMBDA);
     return LISP_SYM(LISP_SYM_NONE);
 }
 
 /* Reads one form. Returns nil on a syntax error, or on a symbol the reader does
  * not know -- a small, honest subset rather than a half-interned one. */
+/* A user symbol is a cell holding (length . chars), so two occurrences of the
+ * same name compare equal without any interning table. */
+static unsigned lisp_user_symbol(unsigned *heap, const char *text, int length) {
+    unsigned chars = LISP_NIL;
+    int i;
+    for (i = length - 1; i >= 0; i--) {
+        chars = lisp_alloc(heap, lisp_num((unsigned char)text[i]), chars);
+        if (chars == LISP_NIL) return LISP_NIL;
+    }
+    unsigned cell = lisp_alloc(heap, lisp_num(length), chars);
+    if (cell == LISP_NIL) return LISP_NIL;
+    return ((LISP_INDEX(cell) + LISP_NAME_BASE) << 2) | 2u;
+}
+
+static int lisp_symbol_equal(unsigned *heap, unsigned left, unsigned right) {
+    if (left == right) return 1;
+    if (LISP_TAG(left) != 2u || LISP_TAG(right) != 2u) return 0;
+    unsigned pl = LISP_PAYLOAD(left), pr = LISP_PAYLOAD(right);
+    if (pl < LISP_NAME_BASE || pr < LISP_NAME_BASE) return 0;   /* fixed ids */
+    unsigned a = LISP_CONS(pl - LISP_NAME_BASE);
+    unsigned b = LISP_CONS(pr - LISP_NAME_BASE);
+    int length = lisp_int(lisp_car(heap, a));
+    if (length != lisp_int(lisp_car(heap, b))) return 0;
+    unsigned x = lisp_cdr(heap, a), y = lisp_cdr(heap, b);
+    while (length-- > 0) {
+        if (lisp_car(heap, x) != lisp_car(heap, y)) return 0;
+        x = lisp_cdr(heap, x);
+        y = lisp_cdr(heap, y);
+    }
+    return 1;
+}
+
 static unsigned lisp_read(unsigned *heap, const char *text, int *pos, int depth) {
     if (depth > LISP_MAX_DEPTH) return LISP_NIL;
     lisp_skip_space(text, pos);
@@ -112,7 +154,7 @@ static unsigned lisp_read(unsigned *heap, const char *text, int *pos, int depth)
             unsigned cell = lisp_alloc(heap, item, LISP_NIL);
             if (cell == LISP_NIL) return LISP_NIL;
             if (head == LISP_NIL) head = cell;
-            else heap[3u + 2u * LISP_INDEX(tail)] = cell;
+            else heap[4u + 2u * LISP_INDEX(tail)] = cell;
             tail = cell;
         }
         return head;
@@ -140,18 +182,33 @@ static unsigned lisp_read(unsigned *heap, const char *text, int *pos, int depth)
         while (text[*pos] != 0 && text[*pos] != ' ' && text[*pos] != '(' &&
                text[*pos] != ')' && text[*pos] != '\t' && text[*pos] != '\n')
             (*pos)++;
-        return lisp_symbol(text + start, *pos - start);
+        {
+            unsigned fixed = lisp_symbol(text + start, *pos - start);
+            if (fixed != LISP_SYM(LISP_SYM_NONE)) return fixed;
+            return lisp_user_symbol(heap, text + start, *pos - start);
+        }
     }
 }
 
-static unsigned lisp_eval(unsigned *heap, unsigned form, int depth);
+static unsigned lisp_eval(unsigned *heap, unsigned form, unsigned env, int depth);
+
+static unsigned lisp_lookup(unsigned *heap, unsigned env, unsigned symbol) {
+    while (LISP_TAG(env) == 1u) {
+        unsigned binding = lisp_car(heap, env);
+        if (lisp_symbol_equal(heap, lisp_car(heap, binding), symbol))
+            return lisp_cdr(heap, binding);
+        env = lisp_cdr(heap, env);
+    }
+    return LISP_NIL;
+}
 
 /* Folds a list of evaluated arguments. */
-static int lisp_fold(unsigned *heap, unsigned args, int sym, int *ok, int depth) {
+static int lisp_fold(unsigned *heap, unsigned args, int sym, unsigned env,
+                     int *ok, int depth) {
     int acc = 0, first = 1, count = 0;
     while (LISP_TAG(args) == 1u) {
         count++;
-        unsigned value = lisp_eval(heap, lisp_car(heap, args), depth + 1);
+        unsigned value = lisp_eval(heap, lisp_car(heap, args), env, depth + 1);
         if (LISP_TAG(value) != 0u) { *ok = 0; return 0; }
         int n = lisp_int(value);
         if (first) { acc = n; first = 0; }
@@ -166,34 +223,87 @@ static int lisp_fold(unsigned *heap, unsigned args, int sym, int *ok, int depth)
     return acc;
 }
 
-static unsigned lisp_eval(unsigned *heap, unsigned form, int depth) {
+/* A closure is a cons: car = defining environment, cdr = (params . body). */
+static unsigned lisp_apply(unsigned *heap, unsigned fn, unsigned args, unsigned env,
+                           int depth) {
+    unsigned frame = lisp_car(heap, fn);
+    unsigned spec = lisp_cdr(heap, fn);
+    unsigned params = lisp_car(heap, spec);
+    unsigned body = lisp_cdr(heap, spec);
+
+    while (LISP_TAG(params) == 1u) {
+        if (LISP_TAG(args) != 1u) return LISP_NIL;         /* too few arguments */
+        unsigned arg = lisp_eval(heap, lisp_car(heap, args), env, depth + 1);
+        unsigned binding = lisp_alloc(heap, lisp_car(heap, params), arg);
+        if (binding == LISP_NIL) return LISP_NIL;
+        frame = lisp_alloc(heap, binding, frame);
+        if (frame == LISP_NIL) return LISP_NIL;
+        params = lisp_cdr(heap, params);
+        args = lisp_cdr(heap, args);
+    }
+    if (args != LISP_NIL) return LISP_NIL;                  /* too many arguments */
+
+    unsigned result = LISP_NIL;
+    while (LISP_TAG(body) == 1u) {
+        result = lisp_eval(heap, lisp_car(heap, body), frame, depth + 1);
+        body = lisp_cdr(heap, body);
+    }
+    return result;
+}
+
+static unsigned lisp_eval(unsigned *heap, unsigned form, unsigned env, int depth) {
     if (depth > LISP_MAX_DEPTH) return LISP_NIL;
-    if (LISP_TAG(form) != 1u) return form;          /* number, symbol, immediates */
+    if (LISP_TAG(form) == 2u) {
+        unsigned value = lisp_lookup(heap, env, form);
+        if (value == LISP_NIL) value = lisp_lookup(heap, heap[2], form);
+        return value;
+    }
+    if (LISP_TAG(form) != 1u) return form;          /* numbers and immediates */
 
     unsigned op = lisp_car(heap, form);
     unsigned args = lisp_cdr(heap, form);
-    if (LISP_TAG(op) != 2u) return LISP_NIL;        /* not an operator */
+    if (LISP_TAG(op) == 2u && LISP_PAYLOAD(op) < LISP_NAME_BASE) {
+        int sym = (int)LISP_PAYLOAD(op);
+        if (sym == LISP_SYM_QUOTE) return lisp_car(heap, args);
+        if (sym == LISP_SYM_IF) {
+            unsigned cond = lisp_eval(heap, lisp_car(heap, args), env, depth + 1);
+            if (cond != LISP_NIL)
+                return lisp_eval(heap, lisp_car(heap, lisp_cdr(heap, args)), env,
+                                 depth + 1);
+            return lisp_eval(heap, lisp_car(heap, lisp_cdr(heap, lisp_cdr(heap, args))),
+                             env, depth + 1);
+        }
+        if (sym == LISP_SYM_ADD || sym == LISP_SYM_SUB || sym == LISP_SYM_MUL) {
+            int ok = 1;
+            int value = lisp_fold(heap, args, sym, env, &ok, depth);
+            return ok ? lisp_num(value) : LISP_NIL;
+        }
+        if (sym == LISP_SYM_LT) {
+            int ok = 1;
+            (void)lisp_fold(heap, args, sym, env, &ok, depth);
+            return ok ? LISP_TRUE : LISP_NIL;
+        }
+        if (sym == LISP_SYM_DEFINE) {
+            unsigned name = lisp_car(heap, args);
+            unsigned value = lisp_eval(heap, lisp_car(heap, lisp_cdr(heap, args)),
+                                       env, depth + 1);
+            unsigned binding = lisp_alloc(heap, name, value);
+            if (binding == LISP_NIL) return LISP_NIL;
+            heap[2] = lisp_alloc(heap, binding, heap[2]);
+            return heap[2] == LISP_NIL ? LISP_NIL : value;
+        }
+        if (sym == LISP_SYM_LAMBDA) {
+            unsigned params = lisp_car(heap, args);
+            unsigned spec = lisp_alloc(heap, params, lisp_cdr(heap, args));
+            if (spec == LISP_NIL) return LISP_NIL;
+            return lisp_alloc(heap, env, spec);
+        }
+    }
 
-    int sym = (int)LISP_PAYLOAD(op);
-    if (sym == LISP_SYM_QUOTE) return lisp_car(heap, args);
-    if (sym == LISP_SYM_IF) {
-        unsigned cond = lisp_eval(heap, lisp_car(heap, args), depth + 1);
-        if (cond != LISP_NIL)
-            return lisp_eval(heap, lisp_car(heap, lisp_cdr(heap, args)), depth + 1);
-        return lisp_eval(heap, lisp_car(heap, lisp_cdr(heap, lisp_cdr(heap, args))),
-                         depth + 1);
-    }
-    if (sym == LISP_SYM_ADD || sym == LISP_SYM_SUB || sym == LISP_SYM_MUL) {
-        int ok = 1;
-        int value = lisp_fold(heap, args, sym, &ok, depth);
-        return ok ? lisp_num(value) : LISP_NIL;
-    }
-    if (sym == LISP_SYM_LT) {
-        int ok = 1;
-        (void)lisp_fold(heap, args, sym, &ok, depth);
-        return ok ? LISP_TRUE : LISP_NIL;
-    }
-    return LISP_NIL;
+    /* Application: evaluate the operator, then the arguments, then bind. */
+    unsigned fn = lisp_eval(heap, op, env, depth + 1);
+    if (LISP_TAG(fn) != 1u) return LISP_NIL;
+    return lisp_apply(heap, fn, args, env, depth + 1);
 }
 
 /* --- the capabilities ---------------------------------------------------- */
@@ -201,6 +311,7 @@ static unsigned lisp_eval(unsigned *heap, unsigned form, int depth) {
 unsigned cfrt_lisp_init(unsigned *heap, unsigned cells) {
     heap[0] = cells;
     heap[1] = 0;
+    heap[2] = LISP_NIL;
     return cells;
 }
 
@@ -210,7 +321,7 @@ unsigned cfrt_lisp_eval(unsigned *heap, void *text) {
     int pos = 0;
     unsigned form = lisp_read(heap, (const char *)text, &pos, 0);
     if (form == LISP_NIL) return LISP_NIL;
-    return lisp_eval(heap, form, 0);
+    return lisp_eval(heap, form, heap[2], 0);
 }
 
 int cfrt_lisp_to_int(unsigned value) {

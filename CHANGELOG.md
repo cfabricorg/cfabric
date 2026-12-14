@@ -31,6 +31,12 @@ All notable changes to CFabric are recorded here. The format follows
   allocation, no libc and no prelude — 2,768 bytes, 1.4 ms. The subset is
   integers, `+ - * <`, `if`, `quote`; a symbol that is not an operator evaluates
   to nil until the environment lands.
+  `define` and `lambda` then landed on top: an association-list environment,
+  closures (a cons of environment and `(params . body)`), recursion through the
+  global list, and user symbols stored in the heap as `(length . chars)` and
+  compared structurally — no interning table, no state outside the caller's
+  cells. Getting there needed one fix: every unknown name mapped to the same
+  fixed symbol id, so `(addz 1)` bound `y` instead of `z`.
   Runtimes are now **written as C**, not escaped into strings:
   `tools/gen_core_unit.py` turns a source file into committed unit text, the
   same shape as the JSON and prelude generators, and `make test-rt` fails when
