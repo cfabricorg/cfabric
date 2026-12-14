@@ -9,7 +9,8 @@ static bool switch_integer(int type) {
 
 static int switch_type(int a, int b, int pos) {
     if (b == J_VOID) JERR(pos, "expected a Java switch value");
-    if (a == J_UNKNOWN || derives(a, b)) return b;
+    if (a == J_UNKNOWN || derives(a, b) || (a == J_NULLREF && reference_type(b))) return b;
+    if (b == J_NULLREF && reference_type(a)) return a;
     check_type(a, b, pos);
     if (a == b || a > 0) return a;
     if (a == J_DOUBLE || b == J_DOUBLE) return J_DOUBLE;

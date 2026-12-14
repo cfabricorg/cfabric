@@ -54,7 +54,8 @@ static JValue type_pattern(JValue v, int pos, bool required) {
     if (local(var)) JERR(var, "duplicate Java pattern variable");
     const char *tmp = format("jp%d", var);
     JValue test = instance_test(value(v.type, tmp), type, pos);
-    const char *get = v.type == j.object && type < 0 ? format("(%s)%s->payload", ctype(type), tmp) : tmp;
+    const char *get = v.type == j.object && type < 0 ? format("(%s)%s->payload", ctype(type), tmp)
+                                                     : as_target(type, value(v.type, tmp)).code;
     if (j.npattern == MAX_LOCALS) JERR(pos, "too many Java patterns");
     patterns[++j.npattern] = (JVar){.name = var, .type = type, .fixed = fixed};
     mb_printf(j.preamble, "%s v%d;\n", ctype(type), var);

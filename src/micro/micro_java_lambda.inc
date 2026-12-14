@@ -7,14 +7,15 @@ typedef struct {
 static JLambda lambdas[J_MEMBERS];
 static JVar captures[J_TOKENS];
 
+static JValue as_target(int type, JValue v) {
+    if (j.object && type == j.object && (v.type == J_STRING || is_array(v.type)))
+        return value(type, format("jbox((void *)(%s), %d)", v.code, v.type));
+    return v;
+}
+
 static JValue target_expression(int type) {
     int end = at(j.pos, '(') ? tokens[j.pos].match : j.pos;
-    if (!at(end + 1, ARROW) || (end == j.pos && !at(end, ID))) {
-        JValue v = expression(1);
-        if (j.object && type == j.object && (v.type == J_STRING || is_array(v.type)))
-            return value(type, format("jbox((void *)(%s), %d)", v.code, v.type));
-        return v;
-    }
+    if (!at(end + 1, ARROW) || (end == j.pos && !at(end, ID))) return as_target(type, expression(1));
     int sam = functional_method(type);
     if (!sam) JERR(j.pos, "lambda requires a functional Java interface");
     if (j.nmember + j.nlambda >= J_MEMBERS) JERR(j.pos, "too many Java lambdas");

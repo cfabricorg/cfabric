@@ -169,6 +169,14 @@ def main():
             } }
         """)
         verify(EXAMPLES / "Patterns.java", "positive\n7\n7\ntext\ntext\n-1\nlength 2\n2\nnothing\n-1\n")
+        check("yes\ntrue\n", CF, "--lang=java", "-e", """
+            class Main { static void main() {
+                Object v = "yes";
+                String s = switch (v) { case String t -> t; default -> null; };
+                System.out.println(s);
+                switch (s) { case Object o -> System.out.println(o instanceof String); }
+            } }
+        """)
         check("1\nfallback\nnull\n1\ncaught\n", CF, "--lang=java", "-e", """
             class Main {
                 static int calls;
