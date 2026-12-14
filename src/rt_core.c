@@ -107,19 +107,29 @@ static size_t append_cap(char *text, size_t used, CfRtCap cap, bool *prelude_don
 #endif
 
 /* LOWERED bodies are appended to the program's own translation unit, so each
- * must be self-contained: no includes, and static helpers named per capability. */
-char *cf_rt_cap_lowered_text(const char *source) {
+ * must be self-contained: no includes, and static helpers named per capability.
+ * `start_line` is where the appended text begins in the translation unit the
+ * frontend will lex; each body's range is registered so a diagnostic inside one
+ * names the capability rather than a line past the user's file. */
+char *cf_rt_cap_lowered_text(const char *source, int start_line) {
     if (!source) return NULL;
     char *text = malloc(RT_CORE_SOURCE_MAX);
     if (!text) cf_die(0, "cannot allocate lowered capability source");
     size_t used = 0;
+    int line = start_line;
     text[0] = '\0';
+    cf_diag_region_reset();
     for (int i = CF_RT_CAP_NONE + 1; i < CF_RT_CAP_COUNT; i++) {
         CfRtCap cap = (CfRtCap)i;
         if (cf_rt_cap_kind(cap) != CF_RT_KIND_LOWERED) continue;
         const char *name = cf_rt_cap_name(cap);
         if (!name || !source_mentions(source, name)) continue;
-        used = append_text(text, used, cf_rt_cap_source(cap));
+        const char *body = cf_rt_cap_source(cap);
+        int lines = 0;
+        for (const char *p = body; *p; p++) if (*p == '\n') lines++;
+        if (lines > 0) cf_diag_region_add(name, line, line + lines - 1);
+        line += lines;
+        used = append_text(text, used, body);
     }
     if (used == 0) {
         free(text);

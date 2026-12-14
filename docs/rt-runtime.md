@@ -221,23 +221,59 @@ libc, static helpers named per capability (everything is one TU). What it costs
 on native is a real number, not an adverb: the Lisp VM is 476 nodes and compiles
 in about half a millisecond, against one call for the `CORE` version.
 
-`cfrt_lisp_vm` is the first capability on this path: `NUM/ADD/SUB/MUL/LT/JZ/JMP/
-HALT` over a caller-declared stack, **2,586 LUTs and 0 BRAM** on iCE40.
+`cfrt_lisp_vm` is the first capability on this path. Its instruction set is
+`src/runtime/lisp/lisp_isa.h`, which `tools/gen_core_unit.py` inlines into *both*
+generated units — the compiler in `lisp_core.c` writes these words and the
+evaluator reads them, one table and no convention to drift:
+
+| opcode | meaning | opcode | meaning |
+| :--- | :--- | :--- | :--- |
+| 0 `NUM` | push a constant | 6 `JMP` | jump |
+| 1 `ADD` | pop two, push one | 7 `HALT` | stop; result is the top |
+| 2 `SUB` | | 8 `LOAD` | push a slot |
+| 3 `MUL` | | 9 `STORE` | pop into a slot |
+| 4 `LT` | | 10 `CALL` | push a return address, open a frame |
+| 5 `JZ` | jump if the popped value is zero | 11 `RET` | return, leaving the result |
+
+A slot below four names the current call's frame — its parameters, stored by the
+prologue — and a slot at or above it names a program global. A call pushes its
+arguments on the value stack; the callee's prologue pops them into slots, so the
+convention needs no register ABI. Every bound is a compile-time number the arrays
+are declared from: 4 parameter slots, 16 globals, call depth 8, 16 values. The
+compiler's own limits are 16 forms and 8 functions per program; a program outside
+them returns zero instructions and the `CORE` evaluator answers instead.
 
 The split is the honest one for hardware: **reading needs text and recursion, so
 the reader and the compiler stay on the host** (`cfrt_lisp_compile`, a `CORE`
-capability, emits bytecode from a source form), and **the evaluator is the
-circuit**. A program can therefore do the whole thing:
+capability, emits bytecode from a program), and **the evaluator is the circuit**.
+A program can therefore do the whole thing, with bindings and calls:
 
 ```c
-n = cfrt_lisp_compile(heap, "(if (< (* 2 3) (+ 2 5)) (* 6 7) (- 100 1))", code, 32);
-printf("%u\n", cfrt_lisp_vm(code, n));      /* 42, natively and in Verilator */
+define fact (lambda (n) (if (< n 2) 1 (* n (fact (- n 1)))))
+n = cfrt_lisp_compile(heap, text, code, 64);
+printf("%u\n", cfrt_lisp_vm(code, n));      /* 120 for (fact 5), natively and in Verilator */
 ```
 
-`make test-rt` checks that chain seven ways: it compiles each expression with
-`cfrt_lisp_compile`, embeds the emitted words in a program that *only* calls the
-lowered VM, and compares three answers — the `CORE` evaluator on the source, the
-lowered VM natively, and the lowered VM in Verilator.
+`define` of a lambda becomes a global slot and a `JMP` over the body; parameters
+become frame slots; a call is an address with a compile-time arity check.
+Recursion works because the name is a binding rather than a value, which is also
+why closures are out: a lambda that captures an enclosing frame needs a heap
+environment, and that is a language design rather than this slice. The `CORE`
+evaluator still implements them and remains the oracle.
+
+**3,520 LUTs and 0 BRAM** on iCE40 for the recursive VM, against 2,586 for the
+expression evaluator it grew from: the difference is the frame array, the return
+stack and the four new opcodes. `make test-rt` compiles seven expressions and
+three programs — `(fact 5)`, `(fib 8)`, and a global read from inside a function
+— embeds the emitted words in a program that *only* calls the lowered VM, and
+compares three answers: the `CORE` evaluator on the source, the lowered VM
+natively, and the lowered VM in Verilator.
+
+A body's text is appended after the user's file, so a diagnostic inside one would
+otherwise name a line the user cannot find. The pipeline registers each body's
+line range as it appends it, and `cf_die` names the capability instead:
+`cfabric: cfrt_lisp_vm:82: unexpected token in expression`. The number counts
+into the capability's generated text, header included.
 
 ## Why netlist, not generated C
 
@@ -521,16 +557,18 @@ CORE Lisp (native) == bytecode VM (native) == bytecode VM (Verilator)
 ```
 
 Six expressions including `if` with a jump, at **2,529 LUTs and 0 BRAM** on
-iCE40. The BRAM count is zero because the instruction and stack arrays are small
-enough that Yosys maps them to LUTs and muxes; a larger program would infer
+iCE40 — the measurement that motivated `LOWERED`, taken while the VM was still a
+test program. The BRAM count is zero because the instruction and stack arrays are
+small enough that Yosys maps them to LUTs and muxes; a larger program would infer
 BRAM.
 
-What this does **not** claim: the VM is a *program*, not a capability. A
-capability today is either native compiled C (`CORE`, no circuit) or netlist
-nodes (`INLINE`) hand-written as `rt_*` emitters. Making the VM the third thing —
-a C body the compiler lowers into an `INLINE` core — is a compiler feature, and
-this slice exists to decide whether that feature is worth building: the algorithm
-and its hardware shape are now known and measured.
+What that measurement could not claim, and what `LOWERED` then built: the VM was
+a *program*, not a capability. A capability was either native compiled C
+(`CORE`, no circuit) or netlist nodes (`INLINE`) hand-written as `rt_*` emitters.
+Making the VM the third thing — a C body the compiler lowers into the netlist —
+is the feature described at the top of this section, and it now ships:
+`cfrt_lisp_vm` with frames, calls and recursion measures **3,520 LUTs and
+0 BRAM**, and `cfrt_lisp_compile` puts source in front of it.
 
 Three things follow from that shape, and they are why it was chosen:
 

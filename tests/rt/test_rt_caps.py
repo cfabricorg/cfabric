@@ -354,7 +354,7 @@ int main(void) {
 VM_PROGRAM = """
 #include <stdio.h>
 int main(void) {
-    unsigned code[24];
+    unsigned code[64];
 
 __CODE__
 
@@ -373,6 +373,20 @@ VM_SOURCES = [
     "(if (< 2 1) 10 20)",
     "(+ 1 (* 2 (- 9 4)))",
     "(if (< (* 2 3) (+ 2 5)) (* 6 7) (- 100 1))",
+]
+
+# A program is a sequence of forms: the defines bind names, the last form is the
+# value. Parameters are frame slots, the call is a jump and a return address, and
+# `fact` recurses because its name is a compile-time binding, not a value.
+VM_PROGRAMS = [
+    (["(define fact (lambda (n) (if (< n 2) 1 (* n (fact (- n 1))))))",
+      "(fact 5)"], 120),
+    (["(define fib (lambda (n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2))))))",
+      "(fib 8)"], 21),
+    (["(define k 10)",
+      "(define sq (lambda (n) (* n n)))",
+      "(define scale (lambda (x) (* x k)))",
+      "(scale (sq 4))"], 160),
 ]
 
 
@@ -399,42 +413,66 @@ def case_lisp_vm_rtl(tmp):
     """Source -> bytecode (native) -> the lowered VM (Verilog).
 
     The reader and compiler are host code; the evaluator is the circuit. The
-    test compiles each expression with the CORE Lisp, embeds the emitted words
-    into a program that only calls the LOWERED VM, and simulates it. The CORE
-    evaluator evaluates the same source, so the chain is checked end to end:
-    one source, two execution models, one answer.
+    test compiles each expression or program with the CORE Lisp, embeds the
+    emitted words into a program that only calls the LOWERED VM, and simulates
+    it. The CORE evaluator evaluates the same source, so the chain is checked
+    end to end: one source, two execution models, one answer.
     """
-    driver = "#include <stdio.h>\nstatic unsigned heap[2048];\nstatic unsigned code[32];\n"
-    driver += "int main(void) {\n    unsigned n, i;\n"
+    driver = ("#include <stdio.h>\nstatic unsigned heap[2048];\n"
+              "static unsigned code[64];\nint main(void) {\n"
+              "    unsigned n, i, oracle;\n")
+    # Expressions: one form, so the oracle is one evaluation.
     for source in VM_SOURCES:
         driver += ("    cfrt_lisp_init(heap, 900);\n"
-                   '    n = cfrt_lisp_compile(heap, "%s", code, 32);\n'
+                   '    n = cfrt_lisp_compile(heap, "%s", code, 64);\n'
                    "    cfrt_lisp_init(heap, 900);\n"
-                   '    printf("%%u %%u %%u", cfrt_lisp_to_int(cfrt_lisp_eval(heap, "%s")),\n'
-                   "           n ? cfrt_lisp_vm(code, n) : 0u, n);\n"
+                   '    oracle = (unsigned)cfrt_lisp_to_int(cfrt_lisp_eval(heap, "%s"));\n'
+                   '    printf("%%u %%u %%u", oracle, n ? cfrt_lisp_vm(code, n) : 0u, n);\n'
                    "    for (i = 0; i < n; i++) printf(\" %%08X\", code[i]);\n"
-                   '    printf(\"\\n\");\n') % (source, source)
+                   '    printf("\\n");\n') % (source, source)
+    # Programs: every form but the last binds a name; the last is the value.
+    for forms, want in VM_PROGRAMS:
+        text = " ".join(forms)
+        driver += "    cfrt_lisp_init(heap, 900);\n"
+        for form in forms[:-1]:
+            driver += '    (void)cfrt_lisp_eval(heap, "%s");\n' % form
+        driver += ('    oracle = (unsigned)cfrt_lisp_to_int(cfrt_lisp_eval(heap, "%s"));\n'
+                   '    if (oracle != %du) printf("oracle %%u for %s\\n", oracle);\n'
+                   % (forms[-1], want, text))
+        driver += ("    cfrt_lisp_init(heap, 1500);\n"
+                   '    n = cfrt_lisp_compile(heap, "%s", code, 64);\n'
+                   % text)
+        driver += ('    printf("%u %u %u", oracle, n ? cfrt_lisp_vm(code, n) : 0u, n);\n'
+                   "    for (i = 0; i < n; i++) printf(\" %08X\", code[i]);\n"
+                   '    printf("\\n");\n')
     driver += "    return 0;\n}\n"
+
     rc, out = build(driver, tmp, "lisp_compile")
     lines = [line.split() for line in out.splitlines()]
-    assert rc == 0 and len(lines) == len(VM_SOURCES), f"compile driver: {out!r}"
-    for source, fields in zip(VM_SOURCES, lines):
+    total = len(VM_SOURCES) + len(VM_PROGRAMS)
+    assert rc == 0 and len(lines) == total, f"compile driver: {out!r}"
+
+    cases = [(s, None) for s in VM_SOURCES] + [(p[0][-1], p) for p in VM_PROGRAMS]
+    for index, ((label, program), fields) in enumerate(zip(cases, lines)):
         oracle, native, count = int(fields[0]), int(fields[1]), int(fields[2])
         words = fields[3:]
-        assert len(words) == count, f"{source}: {count} words, got {len(words)}"
-        assert oracle == native, f"{source}: core evaluator {oracle} != lowered vm {native}"
+        if program:
+            assert oracle == program[1], f"{label}: core evaluator {oracle} != {program[1]}"
+        assert len(words) == count, f"{label}: {count} words, got {len(words)}"
+        assert oracle == native, f"{label}: core evaluator {oracle} != lowered vm {native}"
 
         stores = "\n".join("    code[%d] = 0x%su;" % (i, word) for i, word in enumerate(words))
         src = VM_PROGRAM.replace("__CODE__", stores).replace("__COUNT__", str(count))
-        name = "lisp_vm_%d" % VM_SOURCES.index(source)
+        name = "lisp_vm_%d" % index
         rc, out = build(src, tmp, name + "_native")
-        assert rc == 0 and out == str(oracle), f"{source}: lowered native {out!r} != {oracle}"
+        assert rc == 0 and out == str(oracle), f"{label}: lowered native {out!r} != {oracle}"
         v = build(src, tmp, name, mode="--verilog")
         sim = run_verilator(v, tmp, name)
         if sim is not None:
-            assert oracle in sim, f"{source}: rtl {sim} != {oracle}"
+            assert oracle in sim, f"{label}: rtl {sim} != {oracle}"
 
-    # The design alone (the testbench has an initial block) and its cost.
+    # The cost is reported for a program that calls itself: frames, a return
+    # stack and the call itself are what the numbers move.
     fields = lines[-1]
     words = fields[3:]
     stores = "\n".join("    code[%d] = 0x%su;" % (i, word) for i, word in enumerate(words))
@@ -449,7 +487,7 @@ def case_lisp_vm_rtl(tmp):
     how = "verilator" if shutil.which("verilator") else "skipped"
     if stats:
         how += f", luts={stats[0]} bram={stats[1]}"
-    return f"{len(VM_SOURCES)} expressions", how
+    return f"{len(VM_SOURCES)} expressions + {len(VM_PROGRAMS)} programs", how
 
 
 def case_core_native(tmp):
@@ -623,6 +661,35 @@ int main(void) {
     rc, out = build(print_src, tmp, "lisp_print")
     want_print = "(a (b c))\n(1 . 2)\nnil\nx\n42\n-7"
     assert rc == 0 and out == want_print, f"lisp print: got {out!r}, want {want_print!r}"
+
+    # Outside the bytecode subset the compiler answers zero and the CORE
+    # evaluator stays the answer: a closure needs a heap environment, five
+    # parameters do not fit a frame, and an unknown name has no target.
+    limit_src = """
+#include <stdio.h>
+static unsigned heap[2048];
+static unsigned code[64];
+static unsigned compiled(char *text) {
+    cfrt_lisp_init(heap, 1500);
+    return cfrt_lisp_compile(heap, text, code, 64);
+}
+static int closure(void) {
+    cfrt_lisp_init(heap, 1500);
+    (void)cfrt_lisp_eval(heap, "(define adder (lambda (a) (lambda (b) (+ a b))))");
+    return cfrt_lisp_to_int(cfrt_lisp_eval(heap, "((adder 2) 3)"));
+}
+int main(void) {
+    printf("%u\\n", compiled("(define five (lambda () 5)) (five)"));
+    printf("%u\\n", compiled("(define f (lambda (a b c d e) a))"));
+    printf("%u\\n", compiled("(define adder (lambda (a) (lambda (b) (+ a b))))"));
+    printf("%u\\n", compiled("(define f (lambda (n) (g n)))"));
+    printf("%d\\n", closure());
+    return 0;
+}
+"""
+    rc, out = build(limit_src, tmp, "lisp_limits")
+    want_limits = "5\n0\n0\n0\n5"     # and the CORE evaluator still closes over a
+    assert rc == 0 and out == want_limits, f"lisp limits: got {out!r}, want {want_limits!r}"
 
     # CORE is native-only: a Verilog kernel that calls Lisp must be told so.
     c_path = os.path.join(tmp, "lisp_targets.c")

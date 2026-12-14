@@ -9,8 +9,11 @@ C and generated into the unit, the way the TypeScript JSON half already is.
 
 The unit is compiled without headers, so the file has to be self-contained: no
 `#include`, no libc, and any libc entry point it needs must come from the
-group's prelude. `#include` lines are dropped for that reason; macros and
-conditionals are kept, because a runtime written in C is allowed to use them.
+group's prelude. `#include "name.h"` naming a file beside the source is inlined
+instead of dropped -- that is how two runtimes share one table without a linker
+-- and any other `#include` is dropped. Macros and conditionals are kept,
+because a runtime written in C is allowed to use them; a shared header guards
+itself so the inline can happen twice in one unit.
 
 Usage:
   python3 tools/gen_core_unit.py OUT.INC SRC.c [SRC2.c ...]
@@ -21,15 +24,38 @@ tests/rt/test_rt_caps.py regenerates it and fails when it is stale.
 import pathlib
 import sys
 
+INLINE_DEPTH = 8
+
+
+def local_header(line):
+    """The name a `#include "x.h"` asks for, or None for anything else."""
+    if not line.startswith('#include "') or not line.endswith('"'):
+        return None
+    name = line[len('#include "'):-1]
+    # A bare name beside the source only: no directories, no search paths.
+    if "/" in name or name.startswith("."):
+        return None
+    return name
+
+
+def expand(path, depth, out):
+    if depth > INLINE_DEPTH:
+        sys.exit(f"{path}: #include nested deeper than {INLINE_DEPTH}")
+    for line in pathlib.Path(path).read_text().splitlines():
+        if line.startswith("#include"):
+            name = local_header(line)
+            header = path.parent / name if name else None
+            if header and header.is_file():
+                expand(header, depth + 1, out)
+            continue
+        out.append(line.rstrip())
+
 
 def unit_text(paths):
     out = []
     for path in paths:
-        text = pathlib.Path(path).read_text()
-        for line in text.splitlines():
-            if line.startswith("#include"):
-                continue
-            out.append(line.rstrip())
+        path = pathlib.Path(path)
+        expand(path, 0, out)
         out.append("")
     # Collapse the runs of blank lines the dropped directives leave behind.
     collapsed, blank = [], False

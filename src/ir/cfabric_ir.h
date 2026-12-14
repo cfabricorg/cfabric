@@ -1490,6 +1490,15 @@ void     cf_link_reloc_get(uint32_t i, uint32_t *patch_off, char *name, size_t c
 void    *cf_resolve_extern_quiet(const char *name);
 int64_t  cf_now_ns(void);
 void     cf_die(int line, const char *fmt, ...) __attribute__((noreturn));
+
+/* Source regions that are not the user's file: a LOWERED capability is appended
+ * to the translation unit the frontend lexes, so a diagnostic inside it would
+ * otherwise name a line past the end of what the user wrote. The pipeline
+ * registers the range each body occupies and cf_die names it. */
+void     cf_diag_region_reset(void);
+void     cf_diag_region_add(const char *name, int first, int last);
+/* The region containing `line`, and its first line, or NULL. */
+const char *cf_diag_region_find(int line, int *first);
 static inline uint32_t cf_label_limit(void) {
     return g_cf.allow_buffer_growth ? MAX_LABELS : STATIC_LABELS;
 }

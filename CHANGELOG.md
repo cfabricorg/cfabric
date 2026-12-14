@@ -18,10 +18,26 @@ All notable changes to CFabric are recorded here. The format follows
 ### Fixed
 - **`src/frontend/c_synth.c` (`OP_MUX` ARM64 miscompilation)**: Disabled `can_mux_branch` on ARM64 (matching `ARCH_RV64` and `ARCH_XTENSA`), fixing `while` + `else if` + `break` (`binary_search`) miscompilation at both `-O0` and `-O2`.
 
-## [Unreleased]
+## [1.6.0] - 2026-12-14
 
 ### Added
 
+- **A Lisp program on a circuit: variables, calls and recursion**
+  (`src/runtime/lisp/lisp_isa.h`, `lisp_vm.c`, `lisp_core.c`): the evaluator
+  gained a frame, a return stack and four opcodes (`LOAD`, `STORE`, `CALL`,
+  `RET`), and the compiler gained what a *program* needs — a sequence of forms,
+  `define` of a lambda into a global slot with a jump over the body, parameters
+  as frame slots, calls by address with a compile-time arity check.
+  `(fact 5)` returns 120 and `(fib 8)` returns 21 **in Verilator**, from source,
+  and recursion works because a function's name is a binding rather than a
+  value: closures stay out, and the `CORE` evaluator remains the oracle.
+  The opcode table is now one header inlined into both generated units by
+  `tools/gen_core_unit.py`, so the compiler and the machine cannot drift.
+  Bounds are static — 4 parameter slots, 16 globals, call depth 8, 16 values —
+  and every array is declared from them. Cost: **3,520 LUTs and 0 BRAM** for the
+  recursive VM, against 2,586 for the expression evaluator it grew from.
+  `make test-rt` runs the differential over seven expressions and three programs
+  (`fact`, `fib`, and a global read from inside a function) three ways each.
 - **Fan-out is a pattern, not a mechanism** (`tests/backends/fpga/test_fifo.py`,
   `docs/rt-runtime.md`): a subscriber gets its own channel and the producer
   writes each, so the delivery guarantee is the storage — no consumer can take a
@@ -29,8 +45,6 @@ All notable changes to CFabric are recorded here. The format follows
   and two subscribers, 64 items each, verified natively with three pthreads and
   in Verilator, **507 LUTs and 4 BRAM** for the pair. A kernel already supported
   several channels; what was missing was the statement and the test.
-
-
 - **`LOWERED` capabilities: a C body that becomes netlist**
   (`src/frontend/c/c_pipeline.c`, `src/rt_core.c`, `src/ir/rt_caps.c`): the
   fourth realization, and the one the whole runtime story was for. Before lexing,
@@ -39,10 +53,7 @@ All notable changes to CFabric are recorded here. The format follows
   sees ordinary functions and the HLS emitter sees one netlist. No new call
   convention, no IR merge, no second unit.
   `cfrt_lisp_vm` is the first capability on the path: the F4 bytecode evaluator
-  (`NUM/ADD/SUB/MUL/LT/JZ/JMP/HALT` over a caller-declared stack) moved from a
-  hand-written test program into `src/runtime/lisp/lisp_vm.c`. `make test-rt`
-  checks six expressions three ways — the `CORE` Lisp runtime, the lowered body
-  natively, and the lowered body in Verilator — at **2,553 LUTs and 0 BRAM**.
+  moved from a hand-written test program into `src/runtime/lisp/lisp_vm.c`.
   The rules are the HLS subset (pointer-free, recursion-free, no libc), and the
   emitters already report violations; what it costs on native is measured: 476
   nodes, about half a millisecond, instead of one `CORE` call.
@@ -50,42 +61,70 @@ All notable changes to CFabric are recorded here. The format follows
   the reader and compiler are a `CORE` capability — they need text and recursion —
   while the evaluator is the lowered circuit. `if` compiles to `JZ`/`JMP` with
   backpatched targets, `quote` of a number is a constant, and unary minus gets a
-  zero. `make test-rt` now compiles seven expressions and compares three answers:
-  the `CORE` evaluator on the source, the lowered VM natively, and the lowered VM
-  in Verilator. One source, two execution models, one answer.
-
-
+  zero. One source, two execution models, one answer.
 - **The Lisp runtime, and a generator for runtimes written in C**
   (`src/runtime/lisp/lisp_core.c`, `tools/gen_core_unit.py`): `cfrt_lisp_init`,
   `cfrt_lisp_eval`, `cfrt_lisp_to_int` — a reader, evaluator and result decoder
   over a caller-owned cell heap. Values are 32-bit tagged words (fixnum, cons
   index, symbol id, nil/true) because `cfrt_pool_alloc` rounds to 4 bytes and
   pointer tagging needs more; the heap is the program's array, so there is no
-  allocation, no libc and no prelude — 2,768 bytes, 1.4 ms. The subset is
-  integers, `+ - * <`, `if`, `quote`; a symbol that is not an operator evaluates
-  to nil until the environment lands.
+  allocation, no libc and no prelude — 2,768 bytes, 1.4 ms.
   `define` and `lambda` then landed on top: an association-list environment,
   closures (a cons of environment and `(params . body)`), recursion through the
   global list, and user symbols stored in the heap as `(length . chars)` and
   compared structurally — no interning table, no state outside the caller's
-  cells. Getting there needed one fix: every unknown name mapped to the same
-  fixed symbol id, so `(addz 1)` bound `y` instead of `z`.
+  cells.
   A printer finished the language slice: `cfrt_lisp_print` formats into the
   caller's buffer (snprintf-like) rather than calling `write`, so the unit stays
   freestanding and the caller owns output; lists, dotted pairs, symbols and
   negative numbers all print from the heap alone.
-  The hardware shape was measured too: a bytecode VM (program counter, stack
-  array, `NUM/ADD/SUB/MUL/LT/JZ/JMP/HALT`) in the HLS-safe C subset compiles
-  with `--verilog` and runs in Verilator, checked three ways against the CORE
-  runtime and itself natively — six expressions, `if` included, **2,529 LUTs and
-  0 BRAM**. It is a program, not a capability: a capability is native `CORE` or
-  hand-written netlist nodes, and there is no route yet from a C body to an
-  `INLINE` core. That is the decision this measurement sets up.
   Runtimes are now **written as C**, not escaped into strings:
   `tools/gen_core_unit.py` turns a source file into committed unit text, the
   same shape as the JSON and prelude generators, and `make test-rt` fails when
-  it is stale. The scan and unit builders are group-aware, so naming one
-  capability of a runtime brings its whole unit.
+  it is stale. A local `#include "name.h"` is inlined rather than dropped, which
+  is how two runtimes share one table without a linker. The scan and unit
+  builders are group-aware, so naming one capability of a runtime brings its
+  whole unit.
+
+### Fixed
+
+- **A non-inlined call did not pass its arguments** (`src/fpga/verilog.c`): the
+  emitter pulsed `call_N_start` but never drove `call_N_arg0..`, so a callee too
+  large to inline ran on zeroes. Found by growing the VM past the inlining
+  budget: `cfrt_lisp_vm` became a module and the RTL returned 0 where native
+  returned 120. The arguments are now taken from the `OP_ARG` nodes of the call
+  site, as the printf path already did.
+- **A callee's frame overlapped its caller's** (`src/fpga/verilog.c`): every
+  core's local frame and every global started at the same low addresses, so a
+  module-level call wrote into its caller's arrays — and a global array beside a
+  local array in one function aliased (`l[3] * 100 + g[3]` returned
+  `13 * 100 + 13` in Verilator). Each core now gets a region above the data
+  segment, sized by the frame the frontend laid out for it, with no run-time
+  cost because the base is a constant. Recursion inside a lowered body is
+  unaffected: it is a loop, not a nested module.
+- **The reader could not tell an empty list from a syntax error**
+  (`src/runtime/lisp/lisp_core.c`): `()` was treated as a failure whenever it was
+  followed by anything but `)`, so `(lambda () ...)` did not read at all. The
+  reader now reports success separately from its value.
+- **`if` compiled to nothing** (`src/runtime/lisp/lisp_core.c`): the arity check
+  tested the third form's tag instead of the list's, so every `if` produced zero
+  instructions and a numeric else-branch was rejected.
+- **Every unknown name bound the same symbol** (`src/runtime/lisp/lisp_core.c`):
+  an unknown identifier hashed to the fixed id of every other unknown one, so
+  `(addz 1)` bound `y`.
+
+### Changed
+
+- **A diagnostic inside a lowered body names the capability** (`src/runtime.c`,
+  `src/rt_core.c`, `src/frontend/c/c_pipeline.c`): the appended body's line range
+  is registered when the body is appended, so `cfabric: cfrt_lisp_vm:82:
+  unexpected token in expression` replaces a line number past the end of the
+  user's file. The number counts into the capability's generated text, header
+  included.
+- **`--rt`, the README and `docs/rt-runtime.md` describe four capability kinds**
+  rather than two, and "Why netlist, not generated C" answers `LOWERED`: the
+  objections there are about a *separate* translation unit, and `LOWERED`
+  appends to the program's own.
 
 ## [1.5.0] - 2026-12-14
 

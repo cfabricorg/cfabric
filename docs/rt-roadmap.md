@@ -333,10 +333,11 @@ than writing, so the unit stays freestanding and the caller owns output.
 **The synthesis question is answered, in the shape of a bytecode VM.** A
 tree-walk recurses, an FSMD cannot, so the hardware evaluator is a program
 counter, a stack array and jumps (`NUM/ADD/SUB/MUL/LT/JZ/JMP/HALT`), written in
-the HLS-safe C subset and compiled with `--verilog`. `make test-rt` checks it
+the HLS-safe C subset and compiled with `--verilog`. `make test-rt` checked it
 against the CORE runtime and against itself natively — six expressions, `if`
-included, **2,529 LUTs and 0 BRAM**. The arrays are small enough that Yosys maps
-them to LUTs; a larger program would infer BRAM.
+included, **2,529 LUTs and 0 BRAM** (the measurement as it stood before the
+capability existed). The arrays are small enough that Yosys maps them to LUTs; a
+larger program would infer BRAM.
 
 It was a **program** at the time, not a capability, and that was the finding:
 there was no route from a C body to a netlist core. 1.6.0 built it —
@@ -349,12 +350,33 @@ LUTs, 0 BRAM.
 The chain closed with `cfrt_lisp_compile`: reading needs text and recursion, so
 the reader and compiler stay on the host (`CORE`) while the evaluator is the
 circuit (`LOWERED`). A program now writes source in, bytecode out, and evaluates
-on hardware; `make test-rt` compiles seven expressions and compares the CORE
-evaluator, the lowered VM natively, and the lowered VM in Verilator.
+on hardware.
 
-The language phase is complete in the sense that matters: a Lisp runs natively
-and on a circuit from one body in the catalog, and the evidence is a differential
-and a synthesis number.
+**Then the evaluator learned to call.** Opcodes 8–11 are `LOAD`, `STORE`, `CALL`
+and `RET`: a frame pointer, a return stack, and slots that name either a call's
+parameters or a program global. The compiler learned what a program needs — a
+sequence of forms, `define` of a lambda into a global slot with a jump over the
+body, parameters as frame slots, calls by address with a compile-time arity
+check. `(fact 5)` is 120 and `(fib 8)` is 21 in Verilator, from source; closures
+stay out and the `CORE` evaluator stays the oracle. Bounds are static (4
+parameters, 16 globals, call depth 8, 16 values), the ISA is one header inlined
+into both runtimes by the generator, and the cost is **3,520 LUTs and 0 BRAM**
+against 2,586 for the expression evaluator.
+
+The language phase is complete in the sense that matters: a Lisp *program* runs
+natively and on a circuit from one body in the catalog, and the evidence is a
+three-way differential over ten cases and a synthesis number.
+
+Two backend bugs surfaced the moment the VM grew past the inlining budget, and
+both were older than this phase. A module-level call never drove its instance's
+argument ports, so a callee too large to inline ran on zeroes; and every core's
+frame started at offset zero in the shared memory, so a callee wrote over its
+caller's arrays — a global array beside a local array aliased in one function
+too. Both are fixed (the second by giving each core a region above the data
+segment, a constant add), and the reason they were invisible is the reason to
+distrust a code generator that is only ever shown small callees: inlining hid
+them. A hardware target is not verified until something too big to inline has
+run through it.
 
 ## Phase G — Swift actors
 

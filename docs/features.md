@@ -1,6 +1,6 @@
 # CFabric — Complete Feature Overview
 
-**Version 1.5.0 · MIT licensed**
+**Version 1.6.0 · MIT licensed**
 
 CFabric is a zero-dependency C99 compiler, embeddable micro-JIT, WebAssembly emitter, and Verilog-2001 FPGA HLS toolchain. It compiles C99 (plus Fab, Vala, V, TypeScript, Typed Forth, and a family of experimental micro-languages) through a flat 16-byte circuit-netlist IR into native machine code, WebAssembly, bare-metal images, JVM bytecode, GPU kernels, or synthesizable Verilog RTL.
 
@@ -119,7 +119,8 @@ compiles itself and binds into the image, on the native targets only.
 | `cfrt_mix32` | 32-bit hash combine | ✅ | — |
 | `cfrt_ts_*` | The TypeScript runtime (26 helpers) | ✅ | — |
 | `cfrt_lisp_*` | A Lisp reader/evaluator over a caller-owned heap | ✅ | — |
-| `cfrt_lisp_vm` | The evaluator as a bytecode VM, from a C body (`LOWERED`) | ✅ | ✅ |
+| `cfrt_lisp_compile` | Source in, bytecode out: the reader and compiler, on the host | ✅ | — |
+| `cfrt_lisp_vm` | The evaluator as a bytecode VM (variables, calls, recursion), from a C body (`LOWERED`) | ✅ | ✅ |
 
 - `cfrt_` is a reserved namespace; an unknown name is a compile error that names `--rt-list`.
 - `CORE` capabilities are C source the catalog carries: the compiler compiles it
