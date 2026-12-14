@@ -487,6 +487,55 @@ class Child extends Parent {
         """)
         verify(conversions, "call1 call2 null\ntrue\ncaught\nnull\nnull receiver\n42\n")
 
+        verify(EXAMPLES / "Threads.java", "worker\n42\nfalse\nalready started\n")
+        workers = tmp / "Workers.java"
+        workers.write_text("""
+            public class Workers {
+                public static void main(String[] args) throws InterruptedException {
+                    Thread[] threads = new Thread[8];
+                    int[] counts = new int[8];
+                    for (int i = 0; i < threads.length; i++) {
+                        int k = i;
+                        threads[i] = new Thread(() -> {
+                            for (int j = 0; j < 200; j++) {
+                                try {
+                                    throw new IllegalStateException("task" + k);
+                                } catch (IllegalStateException e) {
+                                    counts[k]++;
+                                }
+                            }
+                        });
+                        threads[i].start();
+                    }
+                    Thread waiter = new Thread(() -> {
+                        try { threads[0].join(); } catch (InterruptedException ex) { System.out.println("interrupted"); }
+                    });
+                    waiter.start();
+                    int total = 0;
+                    for (int i = 0; i < threads.length; i++) {
+                        threads[i].join();
+                        total += counts[i];
+                    }
+                    waiter.join();
+                    System.out.println(total);
+                    Thread parent = Thread.currentThread();
+                    var last = new Thread(() -> {
+                        try { parent.join(); Thread.sleep(2); } catch (InterruptedException e) {}
+                        System.out.println("end");
+                    });
+                    last.start();
+                    System.out.println("main");
+                }
+            }
+        """)
+        verify(workers, "1600\nmain\nend\n")
+        check("negative\n", CF, "--lang=java", "-e", """
+            class Main { static void main() {
+                try { Thread.sleep(-1); }
+                catch (IllegalArgumentException ex) { System.out.println("negative"); }
+            } }
+        """)
+
         verify(EXAMPLES / "Inference.java", "result=20\n")
 
         verify(EXAMPLES / "Shapes.java", "square 36\n")

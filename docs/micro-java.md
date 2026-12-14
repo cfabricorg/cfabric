@@ -177,6 +177,21 @@ or block bodies. Supported targets include user-defined interfaces,
 Method references, generic targets such as `Function<T,R>` and the Streams
 API are unsupported.
 
+## Threads
+
+[Threads.java](../examples/micro/java/Threads.java) runs a lambda and a
+`Thread` subclass on separate POSIX threads. Use `start()` to launch a
+worker and `join()` before reading its results. Calling `run()` directly
+runs the task on the caller's thread. A second `start()` throws
+`IllegalThreadStateException`.
+
+The hosted JIT and native executables also support `Thread.sleep(millis)`,
+`Thread.currentThread()`, `isAlive()`, `getName()` and `setName()`.
+Each worker has its own pending exception. The process waits for started
+workers when main returns. Use separate output slots per worker and join
+before sharing results. Interrupts, daemon and virtual threads, monitors,
+`volatile` and the full Java memory model are unsupported.
+
 ## Strings
 
 String literals, variables, parameters and method results can be printed
@@ -273,6 +288,6 @@ python3 tests/frontends/micro/test_micro_java.py
 - Access modifiers are parsed without enforcement. Type checking and
   definite assignment checks are partial. Numeric operations and
   floating-point formatting follow the underlying C implementation.
-- No garbage collector, reflection, concurrency or JVM runtime checks.
+- No garbage collector, reflection or full JVM runtime checks.
   Use the hosted native targets for the object, exception and foreign
   examples. The simple numeric subset also supports Verilog generation.

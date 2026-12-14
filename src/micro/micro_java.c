@@ -23,7 +23,7 @@ typedef struct {
 } JClass;
 typedef struct {
     int owner, name, type, body, count, delegates;
-    bool shared, fixed, method, ctor, override, varargs, assigned, initialized, initializing;
+    bool shared, fixed, method, ctor, override, varargs, assigned, initialized, initializing, intrinsic;
     JVar params[J_PARAMS];
 } JMember;
 typedef struct {
@@ -55,7 +55,7 @@ static struct {
     MicroBuf *out, *preamble, body;
     int pos, nclass, nmember, nlocal, entry, owner, method, handler;
     int depth, temp, argv, targets, ntokens, nlambda, ncapture;
-    int ncase, object, tostring, npattern, throwable, message;
+    int ncase, object, tostring, npattern, throwable, message, thread;
     bool arrows, case_label, abrupt, static_init, enums;
     JCleanup *cleanup;
     JTarget target[J_DEPTH + 1];
@@ -388,6 +388,7 @@ static void index_class(int c) {
             continue;
         }
         if (classes[c].iface && take(K_DEFAULT)) default_method = true;
+        m->intrinsic = c == j.thread && take(K_NATIVE);
         m->ctor = same(j.pos, classes[c].name) && at(j.pos + 1, '(');
         if (!m->ctor) m->type = read_type();
         m->name = name();
@@ -440,7 +441,8 @@ static void index_class(int c) {
             m->type = J_INT; /* Preserve legacy int main and return 0 examples. */
         }
         if (take(K_THROWS)) { do { name(); } while (take(',')); }
-        if (abstract || (classes[c].iface && !m->shared && !default_method)) expect(';');
+        if (m->intrinsic) { m->body = j.pos; expect(';'); }
+        else if (abstract || (classes[c].iface && !m->shared && !default_method)) expect(';');
         else { m->body = j.pos; j.pos = after_group(j.pos, '{'); }
     }
     if (!classes[c].iface && !constructor) {
@@ -495,6 +497,7 @@ static void index_unit(int last, int enclosing) {
 static void index_program(void) {
     for (int i = 0; i < files.count; i++) {
         j.pos = units[i].first;
+        if (units[i].source == thread_source) j.thread = j.nclass + 1;
         if (units[i].source == exception_source) j.throwable = j.nclass + 1;
         index_unit(units[i].last, 0);
     }
@@ -1199,6 +1202,8 @@ static void statement(void) {
     j.depth--;
 }
 
+#include "micro_java_threads.inc"
+
 /* Generated objects share a layout. Field IDs belong to their declaring
  * class, so inherited and hidden fields never alias one another. */
 static void emit_runtime(void) {
@@ -1208,12 +1213,15 @@ static void emit_runtime(void) {
     OUT("static const char *jtext(const char *s) { return s ? s : \"null\"; }\n");
     OUT("static const char *jreftext(void *, int);\n");
     OUT("typedef struct JObject JObject;\n");
-    if (j.exceptions) OUT("static JObject *je; static void jfail(int, const char *);\n");
+    if (j.thread) thread_prelude();
+    else if (j.exceptions) OUT("static JObject *je;\n");
+    if (j.exceptions) OUT("static void jfail(int, const char *);\n");
     if (j.exceptions || j.strings) OUT("static void *jalloc(size_t); static void jfree(void);\n");
     if (j.arrays || j.strings) OUT("static const char *jcat(const char *, const char *); static const char *jnum(long long);\n");
     if (j.arrays) array_runtime();
     OUT("struct JObject { int tag;\n");
     if (j.exceptions && !j.message) OUT("const char *jf0;\n");
+    if (j.thread) OUT("pthread_t tid; int state; JObject *pending, *nextThread;\n");
     if (j.arrows) OUT("JObject *outer;\n");
     if (j.enums) OUT("const char *ename; int ordinal;\n");
     if (j.object) OUT("void *payload;\n");
@@ -1268,8 +1276,12 @@ static void emit_heap(void) {
             "static JMem *jheap;\n"
             "static void *jalloc(size_t size) {\n"
             "    JMem *b = calloc(1, sizeof(JMem) + size);\n"
-            "    if (!b) abort();\n"
-            "    b->next = jheap; jheap = b; return b + 1;\n"
+            "    if (!b) abort();\n");
+        if (j.thread) OUT("    pthread_mutex_lock(&jlock);\n");
+        OUT("    b->next = jheap; jheap = b;\n");
+        if (j.thread) OUT("    pthread_mutex_unlock(&jlock);\n");
+        mb_puts(j.out,
+            "    return b + 1;\n"
             "}\n"
             "static void jfree(void) {\n"
             "    while (jheap) { JMem *b = jheap; jheap = b->next; free(b); }\n"
@@ -1319,6 +1331,7 @@ static void forward_declarations(void) {
             OUT("static JObject *jn%d(", i); parameters(m, false); OUT(";\n");
             continue;
         }
+        if (m->intrinsic) OUT("#define jm%d j%.*s_%.*s\n", i, NAME(classes[m->owner].name), NAME(m->name));
         if (m->body) { signature(i, false); OUT(";\n"); }
         if (!m->shared) { signature(i, true); OUT(";\n"); }
     }
@@ -1404,7 +1417,7 @@ static void constructor(int id) {
 
 static void emit_method(int id) {
     JMember *m = &members[id];
-    if (!m->body) return;
+    if (!m->body || m->intrinsic) return;
     begin_method(m->owner, id);
     signature(id, false);
     if (id == j.tostring) {
@@ -1454,6 +1467,7 @@ void micro_java_to_c(const char *src, const char *path, MicroBuf *out) {
     index_program();
     emit_runtime();
     forward_declarations();
+    if (j.thread) thread_runtime();
     mb_init(&j.body);
     if (j.objects) {
         for (int i = 1; i <= j.nmember; i++) if (members[i].ctor) constructor(i);
@@ -1463,6 +1477,7 @@ void micro_java_to_c(const char *src, const char *path, MicroBuf *out) {
     }
     if (j.wrapper && j.entry) {
         OUT("int main(%s) { int status = 0;\n", j.argv ? "int argc, char **argv" : "void");
+        if (j.thread) OUT("jthreads_init();\n");
         begin_body();
         j.static_init = true;
         for (int c = 1; c <= j.nclass; c++) {
@@ -1480,6 +1495,7 @@ void micro_java_to_c(const char *src, const char *path, MicroBuf *out) {
         if (j.exceptions) OUT("failed: if (je) { fprintf(stderr, \"%%s: %%s\\n\", "
                               "je->tag == %d ? \"AssertionError\" : \"Uncaught exception\", jtext(je->jf%d)); status = 1; }\n",
                               exception_tag(EX_AssertionError), j.message);
+        if (j.thread) OUT("jthreads_finish();\n");
         if (j.exceptions || j.concat) OUT("jfree();\n");
         OUT("return status; }\n");
     }

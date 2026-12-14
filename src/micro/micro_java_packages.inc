@@ -95,6 +95,7 @@ static bool source_known(int pkg, int token) {
 #define JAVA_EXCEPTIONS(X) \
     X(Exception, Throwable) X(RuntimeException, Exception) \
     X(IllegalArgumentException, RuntimeException) X(IllegalStateException, RuntimeException) \
+    X(IllegalThreadStateException, IllegalArgumentException) X(InterruptedException, Exception) \
     X(ArithmeticException, RuntimeException) X(NullPointerException, RuntimeException) \
     X(IndexOutOfBoundsException, RuntimeException) X(UnsupportedOperationException, RuntimeException) \
     X(ArrayIndexOutOfBoundsException, IndexOutOfBoundsException) X(NegativeArraySizeException, RuntimeException) \
@@ -117,9 +118,25 @@ static bool exception_name(int token) {
 #undef EX_NAME
 #undef JAVA_EXCEPTIONS
 
+static const char thread_source[] =
+    "package java.lang; public class Thread implements Runnable { "
+    "private Runnable task; private String threadName; "
+    "public Thread() { this(null, nextName()); } "
+    "public Thread(String name) { this(null, name); } "
+    "public Thread(Runnable target) { this(target, nextName()); } "
+    "public Thread(Runnable target, String name) { task = target; setName(name); } "
+    "public void run() { if (task != null) task.run(); } "
+    "public final String getName() { return threadName; } "
+    "public final void setName(String name) { if (name == null) throw new NullPointerException(); threadName = name; } "
+    "private static native String nextName(); "
+    "public static native Thread currentThread(); "
+    "public native void start(); public final native void join() throws InterruptedException; "
+    "public final native boolean isAlive(); public static native void sleep(long millis) throws InterruptedException; }";
+
 /* Declare supported JDK functional interfaces in Java itself so ordinary
  * signature checks and virtual dispatch apply equally to user classes. */
 static const char *standard_interface(int pkg, int token) {
+    if (!strcmp(packages[pkg], "java/lang") && named(token, "Thread")) return thread_source;
     if (!strcmp(packages[pkg], "java/lang") && named(token, "Runnable"))
         return "package java.lang; public interface Runnable { void run(); }";
     if (strcmp(packages[pkg], "java/util/function")) return NULL;
@@ -279,7 +296,7 @@ static void load_sources(const char *src, const char *path) {
                     for (int k = u->imports; k < u->end_imports; k++)
                         if (imports[k].name && same(imports[k].name, i)) explicit = true;
                     if (!explicit && !load_type(u->package, i, !path)) {
-                        if (named(i, "Runnable") || named(i, "Object") || exception_name(i))
+                        if (named(i, "Runnable") || named(i, "Thread") || named(i, "Object") || exception_name(i))
                             load_type(intern_package("java/lang", i), i, !path);
                         for (int k = u->imports; k < u->end_imports; k++)
                             if (!imports[k].name) load_type(imports[k].package, i, !path);
