@@ -58,6 +58,7 @@ enum {
     LISP_OP_DIV, LISP_OP_MOD, LISP_OP_POP,
     LISP_OP_CALLABLE, LISP_OP_ENV_OF, LISP_OP_CAPTURE, LISP_OP_CLOSURE,
     LISP_OP_ENV_LOAD,
+    LISP_OP_TAILCALL,
 };
 
 #define LISP_FRAME_SLOTS  8    /* parameters per call */

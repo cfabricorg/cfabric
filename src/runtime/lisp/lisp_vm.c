@@ -82,6 +82,12 @@ unsigned cfrt_lisp_vm(unsigned *code, unsigned count) {
             } else {
                 done = 1;         /* the call depth is the program's bound */
             }
+        } else if (op == LISP_OP_TAILCALL) {
+            /* A tail call reuses the current frame and return address: the
+             * arguments are already on the stack and the callee's prologue
+             * stores them over this frame, so a tail-recursive loop keeps one
+             * frame and one slot of call depth. */
+            pc = payload;
         } else if (op == LISP_OP_DIV || op == LISP_OP_MOD) {
             /* One divide serves both opcodes: the remainder is the dividend
              * minus the quotient times the divisor, so a program that uses both

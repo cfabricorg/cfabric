@@ -288,10 +288,14 @@ evaluator reads them, one table and no convention to drift:
 | | | 17 `CAPTURE` | pop one value into the environment |
 | | | 18 `CLOSURE` | build the value naming the environment just captured |
 | | | 19 `ENV_LOAD` | push an environment word |
+| | | 20 `TAILCALL` | reuse the frame and return address; jump to the entry |
 
 The instruction word is five opcode bits and a 27-bit payload. Opcodes 15–19
-exist only in the capture evaluator described below; the base evaluator stops at
-14, which is part of why it is cheaper.
+exist only in the capture evaluator described below; the base evaluator uses
+0–14 plus 20 `TAILCALL`, which costs about 90 LUTs of extra decode and is what
+makes a loop written as tail recursion constant depth (`(loop 100000 0)` is one
+frame in the VM, where a non-tail call of depth 8 is still the bound). The
+direct IR lowering emits `OP_CORE_TAIL` for the same position.
 
 The base evaluator's values are raw 32-bit fixnums, so its comparisons and
 division are **signed**: `(< -1 0)` has to be true, and `(/ -7 2)` has to be `-3`.
@@ -404,7 +408,7 @@ RTL target, where a Verilog module cannot instantiate itself) falls back to
 emitting C around `cfrt_lisp_vm` — or `cfrt_lisp_vm_capture` when the program
 closes over a frame. `CF_LISP_VM=1` forces the VM; it stays the oracle for the
 direct path. A non-recursive program synthesizes with no VM module at all:
-`(sq 7)` is folded by the IR optimizer to 5 LUTs, against 4,499 for the VM. The capability scan sees which call it made and
+`(sq 7)` is folded by the IR optimizer to 5 LUTs, against 4,588 for the VM. The capability scan sees which call it made and
 appends that LOWERED body, so `--verilog` synthesizes exactly the evaluator the
 native run used, and a program without closures does not carry the capture
 machinery. The frontend itself is host code and spends no LUTs.
@@ -455,9 +459,9 @@ whole `.lisp` program, including the array of words and the loop that loads them
 | `cfrt_sched_next` | LOWERED | 193 | 0 | +90 |
 | `cfrt_fifo_*` | PORT: two kernels + one module | 283 | 2 | n/a |
 | `lisp IR (sq 7)` | direct IR, constant-folded | 5 | 0 | -98 |
-| `cfrt_lisp_vm (2 words)` | LOWERED, a literal | 4,499 | 0 | +4,396 |
-| `cfrt_lisp_vm (fact 5)` | LOWERED, recursion | 4,584 | 0 | +4,481 |
-| `cfrt_lisp_vm (fib 8)` | LOWERED, the largest base program | 4,555 | 0 | +4,452 |
+| `cfrt_lisp_vm (2 words)` | LOWERED, a literal | 4,588 | 0 | +4,485 |
+| `cfrt_lisp_vm (fact 5)` | LOWERED, recursion | 4,583 | 0 | +4,480 |
+| `cfrt_lisp_vm (fib 8)` | LOWERED, the largest base program | 4,585 | 0 | +4,482 |
 | `cfrt_lisp_vm_capture (two adders)` | LOWERED, tagged + environments | 6,666 | 0 | +6,563 |
 
 Measured with Yosys 0.71+post on the kernels in `tools/rt_area.py`; the last
@@ -802,7 +806,7 @@ Making the VM the third thing — a C body the compiler lowers into the netlist 
 is the feature described at the top of this section, and it now ships:
 `cfrt_lisp_vm` with frames, calls and recursion measured **3,520 LUTs and
 0 BRAM** before the divider and the capture split; the base evaluator now
-measures **4,499 LUTs** for a two-word program and **4,555** for `(fib 8)`
+measures **4,588 LUTs** for a two-word program and **4,585** for `(fib 8)`
 (the price table above is the current number), and `cfrt_lisp_compile` puts
 source in front of it.
 

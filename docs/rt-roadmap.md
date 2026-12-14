@@ -389,8 +389,8 @@ outside the bytecode subset is now a diagnostic that names the form and its
 line, not a zero.
 
 The price is measured too. `make rt-area` synthesizes one complete kernel per
-capability and prints the table in [`rt-runtime.md`](rt-runtime.md): 4,499 LUTs
-for the base VM with a two-word program, 4,555 for `(fib 8)`, and 6,666 for the
+capability and prints the table in [`rt-runtime.md`](rt-runtime.md): 4,588 LUTs
+for the base VM with a two-word program (4,585 for `(fib 8)`), and 6,666 for the
 capture machine on two live closures — against 103 for an empty harness and 90
 for the scheduler. The base is ~85% of an iCE40 UP5K; capture is over the 5k
 part and belongs on an 8k one. That is the number to read before deciding that

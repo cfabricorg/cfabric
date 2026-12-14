@@ -139,7 +139,11 @@ def check_ir(tmp):
     assert result.returncode == 0 and result.stdout == "3628800\n", result
 
     # The VM stays the oracle for the same source.
-    for source, want in ((FACT, 120), (TWICE, 81),
+    # Tail calls reuse the frame: a loop of 1000 iterations is depth 1 in the
+    # VM and must not be confused with recursion of depth 1000.
+    loop = ("(define loop (lambda (n acc) (if (< n 1) acc (loop (- n 1) (+ acc n))))) "
+            "(loop 1000 0)")
+    for source, want in ((FACT, 120), (TWICE, 81), (loop, 500500),
                          ("(define q (lambda (a b) (/ a b))) (define r (lambda (a b) (% a b))) (+ (q 7 2) (r 7 2))", 4),
                          ("(define gcd (lambda (a b) (if (< b 1) a (gcd b (% a b))))) (gcd 1071 462)", 21),
                          ("(/ 5 0)", 0)):
@@ -148,8 +152,8 @@ def check_ir(tmp):
         vm_env["CF_LISP_VM"] = "1"
         vm = subprocess.run([str(CFABRIC), "--lang=lisp", "-e", source], env=vm_env,
                             capture_output=True, text=True, timeout=180)
-        assert direct.stdout == f"{want}\n" and direct.returncode == want, (source, direct)
-        assert vm.stdout == f"{want}\n" and vm.returncode == want, (source, vm)
+        assert direct.stdout == f"{want}\n" and direct.returncode == (want & 0xFF), (source, direct)
+        assert vm.stdout == f"{want}\n" and vm.returncode == (want & 0xFF), (source, vm)
 
     if not shutil.which("verilator"):
         print("SKIP ir verilog (verilator not installed)")

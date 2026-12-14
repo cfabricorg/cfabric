@@ -66,7 +66,8 @@ static LirFunc *lir_find_func(LirProgram *p, unsigned entry) {
  * leading JMP jumps over the function bodies to the top-level program. */
 static int lir_layout(LirProgram *p) {
     for (unsigned pc = 0; pc < p->count; pc++) {
-        if (lir_op(p->code[pc]) != LISP_OP_CALL) continue;
+        if (lir_op(p->code[pc]) != LISP_OP_CALL &&
+            lir_op(p->code[pc]) != LISP_OP_TAILCALL) continue;
         unsigned target = lir_payload(p->code[pc]);
         if (target >= p->count) return 0;
         if (lir_find_func(p, target)) continue;
@@ -120,7 +121,8 @@ static int lir_reaches(LirProgram *p, unsigned from, unsigned to, uint8_t *seen)
     seen[from] = 1;
     LirFunc *f = &p->funcs[from];
     for (unsigned pc = f->entry; pc < f->end; pc++) {
-        if (lir_op(p->code[pc]) != LISP_OP_CALL) continue;
+        if (lir_op(p->code[pc]) != LISP_OP_CALL &&
+            lir_op(p->code[pc]) != LISP_OP_TAILCALL) continue;
         unsigned target = lir_payload(p->code[pc]);
         for (unsigned i = 0; i < p->func_count; i++)
             if (p->funcs[i].entry == target && lir_reaches(p, i, to, seen)) return 1;
@@ -134,7 +136,8 @@ static int lir_recursive(LirProgram *p) {
         memset(seen, 0, sizeof(seen));
         LirFunc *f = &p->funcs[i];
         for (unsigned pc = f->entry; pc < f->end; pc++) {
-            if (lir_op(p->code[pc]) != LISP_OP_CALL) continue;
+            if (lir_op(p->code[pc]) != LISP_OP_CALL &&
+                lir_op(p->code[pc]) != LISP_OP_TAILCALL) continue;
             unsigned target = lir_payload(p->code[pc]);
             for (unsigned j = 0; j < p->func_count; j++)
                 if (p->funcs[j].entry == target && lir_reaches(p, j, i, seen)) return 1;
@@ -145,7 +148,8 @@ static int lir_recursive(LirProgram *p) {
 
 static int lir_supported(unsigned word) {
     unsigned op = lir_op(word);
-    return op <= LISP_OP_MOD || op == LISP_OP_POP || op == LISP_OP_HALT;
+    return op <= LISP_OP_MOD || op == LISP_OP_POP || op == LISP_OP_HALT ||
+           op == LISP_OP_TAILCALL;
 }
 
 /* Walk one region [start, end) and compute the bytecode-stack depth at every
@@ -207,6 +211,13 @@ static int lir_depths(LirProgram *p, unsigned start, unsigned end,
             if (d < f->arity) { free(queue); return 0; }
             out = d - f->arity + 1;
             if (out > LISP_VALUE_DEPTH) { free(queue); return 0; }
+            break;
+        }
+        case LISP_OP_TAILCALL: {
+            LirFunc *f = lir_find_func(p, payload);
+            if (!f) { free(queue); return 0; }
+            if (d < f->arity) { free(queue); return 0; }
+            fallthrough = 0;
             break;
         }
         case LISP_OP_RET:
@@ -486,6 +497,25 @@ static void lir_emit_region(LirProgram *p, unsigned start, unsigned end,
             stk[sp] = lir_call(core, callee, args);
             dirty[sp] = 1;
             sp++;
+            break;
+        }
+        case LISP_OP_TAILCALL: {
+            LirFunc *callee = lir_find_func(p, payload);
+            uint16_t args[LISP_FRAME_SLOTS];
+            if (!callee) cf_die(0, "lisp: tail call to an unknown function");
+            sp -= callee->arity;
+            memcpy(args, stk + sp, callee->arity * sizeof(uint16_t));
+            for (unsigned i = 0; i < callee->arity; i++) {
+                uint16_t arg = lir_node(OP_ARG, 0, (uint8_t)i, args[i], WIRE_NONE,
+                                        WIRE_NONE, 4);
+                g_cf.nodes[arg].next = UINT16_MAX;
+            }
+            (void)lir_node(OP_CORE_TAIL, 0, (uint8_t)callee->arity, WIRE_NONE,
+                           WIRE_NONE, WIRE_NONE, (int32_t)callee->core);
+            core->has_calls = true;
+            core->has_tail_call = 1;
+            g_cf.stat_tail_calls++;
+            in_block = 0;
             break;
         }
         case LISP_OP_JZ: {

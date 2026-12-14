@@ -93,6 +93,7 @@
 "    LISP_OP_DIV, LISP_OP_MOD, LISP_OP_POP,\n"
 "    LISP_OP_CALLABLE, LISP_OP_ENV_OF, LISP_OP_CAPTURE, LISP_OP_CLOSURE,\n"
 "    LISP_OP_ENV_LOAD,\n"
+"    LISP_OP_TAILCALL,\n"
 "};\n"
 "\n"
 "#define LISP_FRAME_SLOTS  8    /* parameters per call */\n"

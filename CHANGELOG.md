@@ -22,6 +22,14 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Tail calls in the Lisp VM and IR lowering** (`LISP_OP_TAILCALL`, `OP_CORE_TAIL`):
+  a call in tail position (function body, `if` arm, `let` body) reuses the
+  current frame and return address instead of pushing one, so a loop written as
+  tail recursion runs at depth 1 in the VM (`(loop 100000 0)` returns the sum)
+  and as a self jump in the lowered native core. Non-tail recursion keeps its
+  existing bound in the VM; the capture dialect does not tail-call. Cost in the
+  base VM: about 90 LUTs (4,499 -> 4,588 for a two-word program); the capture
+  evaluator is unchanged.
 - **Lisp lowers directly to IR** (`src/frontend/lisp/lisp_ir.c`): the bytecode
   compiler's words are now translated to the compiler's own IR instead of
   emitting C around the interpreter. One CFabric core per Lisp function plus
@@ -33,7 +41,7 @@ All notable changes to CFabric are recorded here. The format follows
   recursive RTL calls fall back to the bytecode VM, which remains the oracle and
   the fallback; `CF_LISP_VM=1` forces it. A non-recursive program no longer
   mentions `cfrt_lisp_vm` in its RTL: `(sq 7)` synthesizes to 5 LUTs against
-  4,499 for the VM (the IR optimizer folds the closed program), and native
+  4,588 for the VM (the IR optimizer folds the closed program), and native
   `(fib 30)` runs within a small factor of clang in `tools/oracle.py`, which
   compares the five benchmark kernels against clang, gcc, swiftc and Chez with
   identical checksums.
@@ -78,7 +86,8 @@ All notable changes to CFabric are recorded here. The format follows
   VM; a call carries an environment word; two live closures from the same
   creation site keep two frames, a closure passed to another function finds its
   own environment, and nested closures work. `(twice (addn 3) 4)` is 10 in
-  Verilator. The base evaluator stayed at **4,499 LUTs** for a two-word program;
+  Verilator. The base evaluator measured **4,499 LUTs** for a two-word program at
+  the time (4,588 after tail calls);
   the capture one is **6,666 LUTs** for two live closures, so it is a separate
   LOWERED capability: `cfrt_lisp_captures` (a new CORE query) reports the dialect
   and the frontend names only the machine it needs. `set!` through a captured

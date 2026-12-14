@@ -148,6 +148,11 @@ static unsigned compile_source(const char *source, unsigned **code_out,
             cf_die(line, "lisp: form %u %s", lisp_failed_form, lisp_failed_why);
         cf_die(0, "lisp: the program is outside the bytecode subset");
     }
+    if (getenv("CF_LISP_DUMP")) {
+        for (unsigned pc = 0; pc < count; pc++)
+            fprintf(stderr, "%3u: op %2u payload %u (0x%08X)\n", pc,
+                    code[pc] >> 27, code[pc] & 0x07FFFFFFu, code[pc]);
+    }
     *code_out = code;
     *capture_out = (int)lisp_last_capture;
     return count;
