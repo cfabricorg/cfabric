@@ -514,5 +514,7 @@ void cf_embed_builder_release(void) {
     s_array_capacity = 0;
     s_param_type_count = s_body_param_count = 0;
     s_param_type_capacity = s_body_param_capacity = 0;
+    s_local_object_count = 0;
+    s_local_object_capacity = 0;
 }
 #endif
