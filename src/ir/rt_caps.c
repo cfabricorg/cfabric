@@ -539,6 +539,119 @@ static void emit_pool_reset(IPCore *core) {
     rt_node(OP_RET, 0, 0, rt_u32_load(pool, RT_POOL_CAP_OFF), WIRE_NONE, WIRE_NONE, 0);
 }
 
+/* --- channel: single-producer single-consumer, lock-free ------------------ */
+
+/* The ring above keeps an explicit occupancy word, which is fine inside one
+ * FSMD but unsafe between threads: both sides would write it. The channel
+ * instead uses two monotonic counters that each side owns outright, so the
+ * occupancy is derived (head - tail, wrap-safe) and no word is ever written by
+ * both ends. The address is `counter % depth`, which costs one divide and keeps
+ * the capacity exact (a head/tail-only ring would waste a slot).
+ *
+ * Ordering is the textbook SPSC pattern: the data write happens before the
+ * index is published with release, and a consumer reads the index with acquire
+ * before touching the data. */
+enum {
+    RT_CH_CAP_OFF   = 0,    /* depth */
+    RT_CH_HEAD_OFF  = 4,    /* producer-owned, monotonic */
+    RT_CH_TAIL_OFF  = 8,    /* consumer-owned, monotonic */
+    RT_CH_DATA_OFF  = 16,   /* 4 header words, then the slots */
+};
+
+static uint16_t rt_addr(uint16_t base, int32_t off) {
+    return rt_add64(base, rt_const(off));
+}
+
+static uint16_t rt_ld_atomic(uint16_t base, int32_t off, int order) {
+    uint16_t w = rt_node(OP_ATOMIC_LD, 0, MEM_U32, rt_addr(base, off), WIRE_NONE, WIRE_NONE, order);
+    cf_ir_set_node_bits(w, 32, true);
+    return w;
+}
+
+static void rt_st_atomic(uint16_t base, int32_t off, uint16_t value, int order) {
+    rt_node(OP_ATOMIC_ST, 0, MEM_U32, rt_addr(base, off), value, WIRE_NONE, order);
+}
+
+static uint16_t rt_ld_plain(uint16_t base, int32_t off) {
+    return rt_u32_load(base, off);
+}
+
+static void emit_fifo_native_init(IPCore *core) {
+    (void)core;
+    uint16_t chan  = rt_param(0);
+    uint16_t depth = rt_param(1);
+    rt_u32_store(chan, RT_CH_CAP_OFF,  depth);
+    rt_u32_store(chan, RT_CH_HEAD_OFF, rt_const(0));
+    rt_u32_store(chan, RT_CH_TAIL_OFF, rt_const(0));
+    rt_node(OP_RET, 0, 0, depth, WIRE_NONE, WIRE_NONE, 0);
+}
+
+/* unsigned cfrt_fifo_push(unsigned *chan, unsigned v) {
+ *     unsigned cap = atomic_load(&chan[0]), head = chan[1];
+ *     unsigned tail = atomic_load_acquire(&chan[2]);
+ *     if (head - tail >= cap) return 0;              // full
+ *     chan[4 + head % cap] = v;
+ *     atomic_store_release(&chan[1], head + 1);
+ *     return 1;
+ * } */
+static void emit_fifo_native_push(IPCore *core) {
+    (void)core;
+    uint16_t chan = rt_param(0);
+    uint16_t v    = rt_param(1);
+
+    uint16_t cap   = rt_ld_atomic(chan, RT_CH_CAP_OFF, ATOMIC_ACQUIRE);
+    uint16_t head  = rt_ld_plain(chan, RT_CH_HEAD_OFF);
+    uint16_t tail  = rt_ld_atomic(chan, RT_CH_TAIL_OFF, ATOMIC_ACQUIRE);
+    uint16_t used  = rt_bin(OP_SUB, head, tail, 32, true);
+
+    uint32_t full = cf_new_label(0);
+    rt_branch(OP_BRNZ, rt_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_HS, used, cap, WIRE_NONE, 0), full);
+
+    uint16_t idx = rt_bin(OP_UMOD, head, cap, 32, true);
+    rt_u32_store_idx(chan, idx, RT_CH_DATA_OFF, v);
+    rt_st_atomic(chan, RT_CH_HEAD_OFF, rt_add(head, rt_const(1)), ATOMIC_RELEASE);
+    rt_node(OP_RET, 0, 0, rt_const(1), WIRE_NONE, WIRE_NONE, 0);
+
+    rt_label(full);
+    rt_node(OP_RET, 0, 0, rt_const(0), WIRE_NONE, WIRE_NONE, 0);
+}
+
+/* unsigned cfrt_fifo_pop(unsigned *chan) {
+ *     unsigned cap = atomic_load(&chan[0]), tail = chan[2];
+ *     unsigned head = atomic_load_acquire(&chan[1]);
+ *     if (head == tail) return 0;                    // empty
+ *     unsigned v = chan[4 + tail % cap];
+ *     atomic_store_release(&chan[2], tail + 1);
+ *     return v;
+ * } */
+static void emit_fifo_native_pop(IPCore *core) {
+    (void)core;
+    uint16_t chan = rt_param(0);
+
+    uint16_t cap  = rt_ld_atomic(chan, RT_CH_CAP_OFF, ATOMIC_ACQUIRE);
+    uint16_t tail = rt_ld_plain(chan, RT_CH_TAIL_OFF);
+    uint16_t head = rt_ld_atomic(chan, RT_CH_HEAD_OFF, ATOMIC_ACQUIRE);
+
+    uint32_t empty = cf_new_label(0);
+    rt_branch(OP_BRNZ, rt_eq(head, tail), empty);
+
+    uint16_t idx = rt_bin(OP_UMOD, tail, cap, 32, true);
+    uint16_t v   = rt_u32_load_idx(chan, idx, RT_CH_DATA_OFF);
+    rt_st_atomic(chan, RT_CH_TAIL_OFF, rt_add(tail, rt_const(1)), ATOMIC_RELEASE);
+    rt_node(OP_RET, 0, 0, v, WIRE_NONE, WIRE_NONE, 0);
+
+    rt_label(empty);
+    rt_node(OP_RET, 0, 0, rt_const(0), WIRE_NONE, WIRE_NONE, 0);
+}
+
+static void emit_fifo_native_count(IPCore *core) {
+    (void)core;
+    uint16_t chan = rt_param(0);
+    uint16_t head = rt_ld_atomic(chan, RT_CH_HEAD_OFF, ATOMIC_ACQUIRE);
+    uint16_t tail = rt_ld_plain(chan, RT_CH_TAIL_OFF);
+    rt_node(OP_RET, 0, 0, rt_bin(OP_SUB, head, tail, 32, true), WIRE_NONE, WIRE_NONE, 0);
+}
+
 void cf_rt_cap_emit(IPCore *core, CfRtCap cap) {
     switch (cap) {
     case CF_RT_CAP_CRC32:       emit_crc32(core); break;
@@ -551,11 +664,10 @@ void cf_rt_cap_emit(IPCore *core, CfRtCap cap) {
     case CF_RT_CAP_POOL_ALLOC:  emit_pool_alloc(core); break;
     case CF_RT_CAP_POOL_USED:   emit_pool_used(core); break;
     case CF_RT_CAP_POOL_RESET:  emit_pool_reset(core); break;
-    /* A channel is a ring natively; only its RTL lowering differs. */
-    case CF_RT_CAP_FIFO_INIT:   emit_ring_init(core); break;
-    case CF_RT_CAP_FIFO_PUSH:   emit_ring_push(core); break;
-    case CF_RT_CAP_FIFO_POP:    emit_ring_pop(core); break;
-    case CF_RT_CAP_FIFO_COUNT:  emit_ring_count(core); break;
+    case CF_RT_CAP_FIFO_INIT:   emit_fifo_native_init(core); break;
+    case CF_RT_CAP_FIFO_PUSH:   emit_fifo_native_push(core); break;
+    case CF_RT_CAP_FIFO_POP:    emit_fifo_native_pop(core); break;
+    case CF_RT_CAP_FIFO_COUNT:  emit_fifo_native_count(core); break;
     default:
         cf_die(0, "runtime capability '%s' has no emitter", cf_rt_cap_name(cap));
     }

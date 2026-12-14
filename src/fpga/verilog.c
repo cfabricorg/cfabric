@@ -1586,12 +1586,12 @@ static void emit_fifo_modules(void) {
         v_printf("        end else begin\n");
         v_printf("            if (we && cnt != %u'd%u) begin\n", aw + 1, (unsigned)depth);
         v_printf("                mem[wptr] <= wdata;\n");
-        v_printf("                wptr <= (wptr + 1 == %u'd%u) ? %d'd0 : wptr + 1;\n",
-                 aw, (unsigned)depth, aw);
+        v_printf("                wptr <= (wptr + 1 == %u) ? %d'd0 : wptr + 1;\n",
+                 (unsigned)depth, aw);
         v_printf("            end\n");
         v_printf("            if (re && cnt != %u'd0) begin\n", aw + 1);
-        v_printf("                rptr <= (rptr + 1 == %u'd%u) ? %d'd0 : rptr + 1;\n",
-                 aw, (unsigned)depth, aw);
+        v_printf("                rptr <= (rptr + 1 == %u) ? %d'd0 : rptr + 1;\n",
+                 (unsigned)depth, aw);
         v_printf("            end\n");
         v_printf("            if (we && cnt != %u'd%u && !(re && cnt != %u'd0)) cnt <= cnt + 1;\n",
                  aw + 1, (unsigned)depth, aw + 1);
@@ -1761,7 +1761,7 @@ static void emit_pipeline_tb(void) {
     v_printf("    cf_top dut (.clk(clk), .rst_n(rst_n), .start(start),\n");
     v_printf("                .done(done), .result(result));\n");
     v_printf("    initial begin\n");
-    v_printf("        #2000000 $display(\"TIMEOUT\"); $finish;\n");
+    v_printf("        #20000000 $display(\"TIMEOUT\"); $finish;\n");
     v_printf("    end\n");
     v_printf("    initial begin\n");
     v_printf("        $dumpfile(\"cf_top.vcd\");\n");

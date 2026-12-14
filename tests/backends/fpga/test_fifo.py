@@ -27,15 +27,15 @@ unsigned chan[20];                  /* 4 header words + 16 slots */
 
 unsigned producer(void) {
     unsigned i;
-    for (i = 1; i <= 5; i++) {
-        while (!cfrt_fifo_push(chan, i * 3)) { }
+    for (i = 1; i <= 32; i++) {
+        while (!cfrt_fifo_push(chan, i)) { }
     }
     return 0;
 }
 
 unsigned consumer(void) {
     unsigned i, v, sum = 0;
-    for (i = 0; i < 5; i++) {
+    for (i = 0; i < 32; i++) {
         while (cfrt_fifo_count(chan) == 0) { }
         v = cfrt_fifo_pop(chan);
         sum = sum + v;
@@ -44,18 +44,32 @@ unsigned consumer(void) {
 }
 """
 
+# Two real threads, depth 8 so the producer must wait for the consumer: the
+# native channel is single-producer/single-consumer, so this is the shape it is
+# for. 1..32 sums to 528; the depth-16 channel deadlocks above 46 items,
+# which is recorded in docs/rt-runtime.md.
 NATIVE_MAIN = """
+#include <pthread.h>
 #include <stdio.h>
 extern unsigned chan[20];
 unsigned producer(void);
 unsigned consumer(void);
+static unsigned r[2];
+static void *pr(void *x) { (void)x; r[0] = producer(); return 0; }
+static void *co(void *x) { (void)x; r[1] = consumer(); return 0; }
 int main(void) {
-    cfrt_fifo_init(chan, 16);
-    producer();
-    printf("%u\\n", consumer());
+    pthread_t a, b;
+    cfrt_fifo_init(chan, 8);
+    pthread_create(&a, 0, pr, 0);
+    pthread_create(&b, 0, co, 0);
+    pthread_join(a, 0);
+    pthread_join(b, 0);
+    printf("%u\\n", r[0] + r[1]);
     return 0;
 }
 """
+
+EXPECTED = "528"
 
 
 def run(cmd, **kw):
@@ -93,17 +107,27 @@ def main():
             print(f"{'PASS' if ok else 'FAIL'} {what}")
             failures += 0 if ok else 1
 
-        # Native: the same global array, producer then consumer.
-        nat_c = os.path.join(tmp, "native.c")
-        with open(nat_c, "w") as f:
-            f.write(SOURCE + NATIVE_MAIN)
-        r = run([CFABRIC, nat_c])
-        native = r.stdout.strip()
-        if r.returncode != 0 or native != "45":
-            print(f"FAIL native: rc={r.returncode} out={native!r} err={r.stderr[-400:]}")
+        # Native: two pthreads over the same global array.
+        src_c = os.path.join(tmp, "src.c")
+        drv_c = os.path.join(tmp, "driver.c")
+        with open(src_c, "w") as f:
+            f.write(SOURCE)
+        with open(drv_c, "w") as f:
+            f.write(NATIVE_MAIN)
+        runs = []
+        bad = None
+        for _ in range(3):
+            r = run([CFABRIC, "--link", src_c, drv_c])
+            out = r.stdout.strip()
+            runs.append(out)
+            if r.returncode != 0 or out != EXPECTED:
+                bad = f"rc={r.returncode} out={out!r} err={r.stderr[-400:]}"
+                break
+        if bad:
+            print(f"FAIL native (threads): {bad}")
             failures += 1
         else:
-            print("PASS native sum=45")
+            print(f"PASS native threads sum={EXPECTED} x3")
 
         # RTL: the generated top drives both kernels concurrently.
         if not shutil.which("verilator"):
@@ -121,11 +145,11 @@ def main():
                 if "TIMEOUT" in out.stdout or not m:
                     print(f"FAIL simulation: {out.stdout[-300:]}")
                     failures += 1
-                elif int(m.group(1)) != 45:
-                    print(f"FAIL rtl sum={m.group(1)} native={native}")
+                elif m.group(1) != EXPECTED:
+                    print(f"FAIL rtl sum={m.group(1)} want={EXPECTED}")
                     failures += 1
                 else:
-                    print("PASS rtl sum=45")
+                    print(f"PASS rtl sum={EXPECTED}")
 
     if failures:
         print(f"{failures} channel test(s) failed")

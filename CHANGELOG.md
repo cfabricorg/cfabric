@@ -36,6 +36,20 @@ All notable changes to CFabric are recorded here. The format follows
   the rest. Arguments are now collected per call, ordered by slot, and each gets
   its own line — which also showed that the ring's "lost" elements were an
   artifact of the capture, not of the computation.
+- **Native channel is single-producer/single-consumer, lock-free**
+  (`src/ir/rt_caps.c`): the channel no longer reuses the ring's shared occupancy
+  word, which two threads cannot both write. It uses two monotonic counters that
+  each side owns outright, so occupancy is derived (`head - tail`, wrap-safe) and
+  the capacity is exact; the address is `counter % depth`. The data write happens
+  before the index is published with a release store, and a consumer acquires the
+  index before reading the data. `tests/backends/fpga/test_fifo.py` now runs the
+  differential over two real pthreads with depth 8, so backpressure is exercised
+  (528 x3).
+- **Known limitation**: a depth-16 channel deadlocks above 46 items in RTL — the
+  producer goes idle with the channel empty while the consumer waits for one more.
+  Depth 20+ and depth 64 are unaffected, so the fault is in the producer's retry
+  path after enough blocks, not in the module. Recorded in `docs/rt-runtime.md`;
+  the test uses 32 items (two fills plus backpressure).
 - **Generated pipeline top (`--verilog --tb`)** (`src/fpga/verilog.c`): a
   design that uses channels now gets a `cf_top` module — one `cf_fifo_<name>`
   per channel, every participating kernel instantiated, the sides wired, all

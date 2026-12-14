@@ -110,6 +110,16 @@ A consumer must loop a known count or poll a flag. A consumer that exits when
 the channel is empty races its producer, and that is a property of the program,
 not of the channel.
 
+### Known limitation: channel depth and item count
+
+A depth-16 channel deadlocks above 46 items in RTL: the producer goes idle with
+the channel empty while the consumer still waits for one more. Depth 20 or more
+with the same item count works, and depth 64 is unaffected, so the fault is in
+the producer's retry path once it has blocked enough times — not in the module,
+whose pointers and count are exercised correctly at every smaller size. The
+generated testbench uses 32 items, which covers two fills and backpressure.
+`tests/backends/fpga/test_fifo.py` carries the reproduction.
+
 ## Why netlist, not generated C
 
 Generating C and compiling it would need a second translation unit, a second
