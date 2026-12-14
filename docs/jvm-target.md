@@ -3,13 +3,14 @@
 Status: **milestone 5 complete** — scalar integer/FP and vectorised C (compiled
 as scalar loops), typed-array + shadow-heap memory model, expression fusion and
 block-local temp reuse, classfile v52 with a verifier-derived `StackMapTable`,
->64 KiB methods split into parts (frames included), a libc shim (output,
-formatted output into a buffer and into a runtime format, strings, memory,
-math, `strto*`, `qsort`), heap stack frames for address-taken locals and
-`alloca`, self tail-call loops, function pointers, atomics, variadic
-definitions, computed goto and the full C formatter. **50/50** differential
-programs run under `java` with `clang`-identical stdout, measured against
-OpenJDK 27, `javac` and `clang`.
+>64 KiB methods split into single-entry regions of blocks (frames included),
+a libc shim (output, formatted output into a buffer and into a runtime format,
+strings, memory, math, `strto*`, `qsort`), heap stack frames for
+address-taken locals and `alloca`, self tail-call loops, function pointers,
+atomics, variadic definitions (including `va_arg` of a struct), computed goto
+and the full C formatter. **50/50** differential programs run under `java`
+with `clang`-identical stdout, measured against OpenJDK 27, `javac` and
+`clang`.
 
 This document is both the plan and the working todo. Numbers are only reported
 when they come from a run; the measurement protocol is in
@@ -112,7 +113,7 @@ Invariants the verifier enforces:
 | Code shape | fuse single-use same-block expressions | Removes the `store`/`load` pair per expression; see the M2 delta below. |
 | Memory | typed Java arrays where provable, shadow heap otherwise | `?aload`/`?astore` is one opcode in the interpreter and vectorizable under C2; see the M3 delta below. |
 | Method size | split into single-entry regions of basic blocks; the public `f_<core>` becomes a `tableswitch` dispatcher | A 64 KiB JVM method cannot be emitted at all. A part is entered at its first instruction, so a label joins a part only when every edge into it is internal; consecutive blocks merge until the budget or such a label. Parts cross only at control transfers, so the cost is paid per boundary (measured below), not per instruction. |
-| SIMD | every frontend vectorizer entry point disabled for this target | Scalar lowering only; vectorised C runs as its scalar loop. Native `V*` lowering is in the backlog. |
+| SIMD | every frontend vectorizer entry point disabled for this target | Scalar lowering only; vectorised C runs as its scalar loop, which is what C2 optimizes. Native `V*` lowering is in the backlog, gated on the netlist actually carrying `V*` ops (see Pending work). |
 
 ## Milestones
 
@@ -515,14 +516,23 @@ on this target and the program only uses values that are exact in both. Program
       comparison had already been materialised as a 0/1 flag, so every
       `CC_EQ`/`CC_LT`/`CC_LE`/`CC_GE` branch inside a merged region went the
       wrong way. `c_branch_flag` is the 0/1 test now, and
-      `tests/jvm/region_cond.c` pins every condition code to it.
+      `tests/jvm/region_cond.c` pins every condition code to it. Merging also
+      exposed a second latent bug: a part that ended in a `jmp` to the very
+      next instruction emitted nothing at all (the jump is a no-op inside a
+      part), so the method fell off its end and failed verification. It now
+      hands control to the next part explicitly.
 - [x] **Force-split switch** `CF_JVM_FORCE_SPLIT=<bytes>` so the splitter runs
       on every existing workload; `CF_JVM_FLAT_BOOL=1` selects the branchless
       comparison materialisation.
 - [x] **Tests**: every corpus program is also re-emitted with a 64-byte part
-      budget and must produce the native result; a generated function whose
-      monolithic body is >64 KiB is compiled with no env var at all (which
-      forces the automatic path) and compared with the native JIT.
+      budget and must produce the native result; the whole differential corpus
+      runs the same way (`python3 tests/jvm_diff.py --split=64`, part of
+      `make test-jvm-diff`); a generated function whose monolithic body is
+      >64 KiB is compiled with no env var at all (which forces the automatic
+      path) and compared with the native JIT. A test file whose feature the
+      host targets do not implement starts with `ORACLE: clang` and is checked
+      against clang instead of the native backend (`tests/jvm/va_aggregate.c`
+      is the first one).
 - [ ] **`VarHandle` re-test.** Deferred, with the reasoning below: the expected
       win is confined to heap-bound programs and the interpreter penalty that
       made `ByteBuffer` opt-in applies to any library-call accessor. Typed
@@ -800,8 +810,11 @@ on every construct in the corpus.
 ```sh
 make
 make test-jvm                       # correctness, skips without a JDK
+make test-jvm-diff                  # the corpus vs clang, then through the splitter
 make bench-jvm                      # the table above
 python3 bench/jvm/run.py --quick --modes all
+python3 bench/jvm/run.py --quick --split 256   # cost of the state trampoline
+python3 tests/jvm_diff.py --split=64           # the corpus at 64 bytes/part
 ```
 
 ## Pending work
@@ -812,17 +825,34 @@ localised change, M needs a design decision, L is a project of its own.
 
 | Area | Task | Why it matters | Size |
 | :--- | :--- | :--- | :--- |
-| Codegen | Lower the `V*` ops natively | Vectorised C currently runs as its scalar loop. Emitting 128-bit values (two `long`s or an arena-backed temp) for `VLOAD`/`VADD`/`VMAX`/`VMIN`/`VSPLAT`/`VSTORE` would speed up the SIMD templates without changing results. | L |
+| Codegen | Lower the `V*` ops natively | It is the only code-generation gap left, and the array benchmarks are the ones that lose: `scale_i32` is 6.8× and `copy_i64` 2.6× behind `javac` under C2, which SuperWord-vectorizes `int[]`/`long[]` loops. Emitting 128-bit values (two `long`s or an arena-backed temp) for `VLOAD`/`VADD`/`VMAX`/`VMIN`/`VSPLAT`/`VSTORE` would let the JVM run the frontend's vector templates instead of their scalar fallback. | L |
 | Threads | `VarHandle` atomics | Only relevant if a host ever calls the class from several threads; today the target has no threading model, so plain operations are exactly atomic. | L |
 | Types | 128-bit `long double` | `long double` is f64, so a program that needs binary128 precision silently gets double. A true 128-bit value needs a pair or an arena temp through arithmetic, `printf`, `strtod` and `va_arg`. | L |
+
+Each is gated on a prerequisite, not on effort alone:
+
+- **`V*`.** The spike has to show that the *netlist* carries `V*` ops for a
+  benchmark kernel, and today it does not: the native backend *does* lower
+  `V*` and `scale_i32` is still 6.2 ms there against clang's 0.81 ms, so the
+  template matcher produces no vector code for these loops at all.
+  Re-enabling the frontend vectorizer for this target is the real
+  prerequisite, and that is a shared IR project; even then, lane emulation on
+  the JVM has to beat the scalar loop C2 already optimizes. Native `V*`
+  lowering is **not** the next cheap win it looks like.
+- **`VarHandle`.** A `VarHandle` accessor would also cost the interpreter
+  (the reason `CF_JVM_BYTEBUF_HEAP` stays opt-in) and needs classfile 53 or an
+  `Atomic*Array` stand-in for the shadow heap. Without a host that calls the
+  class concurrently it is dead weight.
+- **binary128.** Needs a precision contract: exact binary128 means
+  `BigInteger`-based soft float, double-double is faster and gives ~106 bits.
+  No corpus program needs more than 53 bits of mantissa.
 
 Deliberately out of scope unless a host demands it: a threaded runtime (the
 generated class cannot start threads), IEEE-754 binary128, and libc surface
 beyond what C programs commonly compile against.
 
-Nothing left in the table blocks the corpus. Native `V*` lowering is the only
-code-generation item, and it can only help if lane emulation on the JVM turns
-out to beat the scalar loop (see its row).
+None of the three is a conformance gap — the corpus is 50/50 — and if nothing
+in the table is wanted, the target is done.
 
 ## Known limitations (after M5)
 
@@ -917,7 +947,11 @@ out to beat the scalar loop (see its row).
   call allocates one area from the same bump arena as stack frames; the
   caller releases it on return, so only calls in progress hold memory.
 - Vectorised C is compiled as its scalar loop; the `V*` netlist ops are not
-  lowered by this backend (the target's design is scalar stack code).
+  lowered by this backend (the target's design is scalar stack code). The
+  frontend vectorizer is disabled for this target, and lowering `V*` here
+  would not close the array gap on its own: the native backend does lower it
+  and `scale_i32` is still 6.2 ms against clang's 0.81 ms, so the missing
+  vector code is a netlist/IR issue (see Pending work).
 - Recursion depth is bounded by the JVM thread stack (`-Xss`), not by the C
   stack; non-tail deep recursion surfaces as `StackOverflowError`.
 - Division by zero throws `ArithmeticException` where C has undefined
