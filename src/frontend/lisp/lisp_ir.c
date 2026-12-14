@@ -150,7 +150,7 @@ static int lir_supported(unsigned word) {
     unsigned op = lir_op(word);
     return op <= LISP_OP_MOD || op == LISP_OP_POP || op == LISP_OP_HALT ||
            op == LISP_OP_TAILCALL ||
-           (op >= LISP_OP_AND && op <= LISP_OP_SHR);
+           (op >= LISP_OP_AND && op <= LISP_OP_VSET);
 }
 
 /* Walk one region [start, end) and compute the bytecode-stack depth at every
@@ -187,9 +187,17 @@ static int lir_depths(LirProgram *p, unsigned start, unsigned end,
         case LISP_OP_ADD: case LISP_OP_SUB: case LISP_OP_MUL:
         case LISP_OP_LT: case LISP_OP_DIV: case LISP_OP_MOD:
         case LISP_OP_AND: case LISP_OP_OR: case LISP_OP_XOR:
-        case LISP_OP_SHL: case LISP_OP_SHR:
+        case LISP_OP_SHL: case LISP_OP_SHR: case LISP_OP_VGET:
             if (d < 2) { free(queue); return 0; }
             out = d - 1;
+            break;
+        case LISP_OP_VNEW:
+            if (d < 1) { free(queue); return 0; }
+            out = d;
+            break;
+        case LISP_OP_VSET:
+            if (d < 3) { free(queue); return 0; }
+            out = d - 2;
             break;
         case LISP_OP_JZ:
             if (d < 1) { free(queue); return 0; }
@@ -286,8 +294,11 @@ static void lir_ensure_slots(IPCore *core, unsigned count) {
     while (core->num_locals < count) (void)lir_new_slot(core);
 }
 
+#define LIR_HEAP_USED_OFF(p) ((p)->globals_off + LISP_GLOBAL_SLOTS * 4u + LISP_HEAP_WORDS * 4u)
+#define LIR_HEAP_OFF(p)      ((p)->globals_off + LISP_GLOBAL_SLOTS * 4u)
+
 static uint32_t lir_globals(LirProgram *p) {
-    unsigned size = LISP_GLOBAL_SLOTS * 4u;
+    unsigned size = LISP_GLOBAL_SLOTS * 4u + LISP_HEAP_WORDS * 4u + 4u;
     g_cf.data_used = (g_cf.data_used + 3u) & ~3u;
     if (g_cf.global_count == MAX_GLOBALS || size > DATA_ARENA_SIZE - g_cf.data_used)
         cf_die(0, "lisp: global storage limit exceeded");
@@ -349,6 +360,73 @@ static void lir_print_result(IPCore *core, uint16_t value) {
     uint16_t call = lir_node(OP_EXTERN_CALL, 0, 2, WIRE_NONE, WIRE_NONE, WIRE_NONE, id);
     g_cf.nodes[call].next = 1;                 /* one variadic argument */
     core->has_calls = true;
+}
+
+static uint16_t lir_global_word_load(LirProgram *p, uint32_t address) {
+    uint16_t addr = lir_node(OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
+                             WIRE_NONE, (int32_t)address);
+    return lir_node(OP_MEM_LD, FLAG_PURE, MEM_I32, addr, WIRE_NONE, WIRE_NONE, 0);
+}
+
+static void lir_global_word_store(LirProgram *p, uint32_t address, uint16_t value) {
+    uint16_t addr = lir_node(OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
+                             WIRE_NONE, (int32_t)address);
+    lir_node(OP_MEM_ST, 0, MEM_I32, addr, WIRE_NONE, value, 0);
+    (void)p;
+}
+
+/* make-vector: bump-allocate words from the fixed heap; returns the base. */
+static uint16_t lir_vnew(IPCore *core, LirProgram *p, uint16_t n) {
+    uint32_t used_off = LIR_HEAP_USED_OFF(p);
+    uint16_t base = lir_sxtw(lir_global_word_load(p, used_off));
+    uint16_t sum = lir_node(OP_ADD, FLAG_PURE, 0, base, n, WIRE_NONE, 0);
+    uint16_t limit = lir_const32(LISP_HEAP_WORDS);
+    uint16_t over = lir_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_HI, sum, limit,
+                             WIRE_NONE, 0);
+    uint16_t clamped = lir_node(OP_MUX, FLAG_PURE, 0, limit, sum, over, 0);
+    lir_global_word_store(p, used_off, clamped);
+    (void)core;
+    return base;
+}
+
+/* vector-ref/set! with an unsigned bounds check against the heap size. */
+static uint16_t lir_vget(IPCore *core, LirProgram *p, uint16_t base, uint16_t index) {
+    uint16_t offset = lir_node(OP_ADD, FLAG_PURE, 0, base, index, WIRE_NONE, 0);
+    uint16_t limit = lir_const32(LISP_HEAP_WORDS);
+    uint16_t out = lir_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_HS, offset, limit,
+                            WIRE_NONE, 0);
+    uint16_t zero = lir_const32(0);
+    uint16_t slot = lir_new_slot(core);
+    lir_node(OP_FFLOP_WR, 0, 0, zero, WIRE_NONE, WIRE_NONE, slot);
+    uint32_t done = cf_new_label(0);
+    lir_node(OP_BRNZ, 0, 0, out, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    uint16_t bytes = lir_node(OP_SHL, FLAG_PURE, 0, offset, lir_const32(2),
+                              WIRE_NONE, 0);
+    uint16_t addr = lir_node(OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
+                             WIRE_NONE, (int32_t)LIR_HEAP_OFF(p));
+    addr = lir_node(OP_ADD, FLAG_PURE, 0, addr, bytes, WIRE_NONE, 0);
+    uint16_t value = lir_node(OP_MEM_LD, FLAG_PURE, MEM_I32, addr, WIRE_NONE,
+                              WIRE_NONE, 0);
+    lir_node(OP_FFLOP_WR, 0, 0, lir_sxtw(value), WIRE_NONE, WIRE_NONE, slot);
+    lir_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    return lir_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, slot);
+}
+
+static uint16_t lir_vset(LirProgram *p, uint16_t base, uint16_t index, uint16_t value) {
+    uint16_t offset = lir_node(OP_ADD, FLAG_PURE, 0, base, index, WIRE_NONE, 0);
+    uint16_t limit = lir_const32(LISP_HEAP_WORDS);
+    uint16_t out = lir_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_HS, offset, limit,
+                            WIRE_NONE, 0);
+    uint32_t done = cf_new_label(0);
+    lir_node(OP_BRNZ, 0, 0, out, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    uint16_t bytes = lir_node(OP_SHL, FLAG_PURE, 0, offset, lir_const32(2),
+                              WIRE_NONE, 0);
+    uint16_t addr = lir_node(OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
+                             WIRE_NONE, (int32_t)LIR_HEAP_OFF(p));
+    addr = lir_node(OP_ADD, FLAG_PURE, 0, addr, bytes, WIRE_NONE, 0);
+    lir_node(OP_MEM_ST, 0, MEM_I32, addr, WIRE_NONE, value, 0);
+    lir_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    return value;
 }
 
 /* Signed 32-bit divide/remainder with the VM's zero-divisor rule. The divisor
@@ -478,6 +556,27 @@ static void lir_emit_region(LirProgram *p, unsigned start, unsigned end,
             uint16_t r = lir_node(op == LISP_OP_SHL ? OP_SHL : OP_LSR, FLAG_PURE, 0,
                                   left, count, WIRE_NONE, 0);
             stk[sp] = lir_sxtw(r);
+            dirty[sp] = 1;
+            sp++;
+            break;
+        }
+        case LISP_OP_VNEW: {
+            uint16_t n = stk[--sp];
+            stk[sp] = lir_vnew(core, p, n);
+            dirty[sp] = 1;
+            sp++;
+            break;
+        }
+        case LISP_OP_VGET: {
+            uint16_t index = stk[--sp], base = stk[--sp];
+            stk[sp] = lir_vget(core, p, base, index);
+            dirty[sp] = 1;
+            sp++;
+            break;
+        }
+        case LISP_OP_VSET: {
+            uint16_t value = stk[--sp], index = stk[--sp], base = stk[--sp];
+            stk[sp] = lir_vset(p, base, index, value);
             dirty[sp] = 1;
             sp++;
             break;

@@ -22,6 +22,14 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Lisp vectors** (`make-vector`, `vector-ref`, `vector-set!`; opcodes 26–28):
+  a caller-owned 64-word bump-allocated heap inside the VM (out-of-range reads
+  zero, writes are ignored), the same primitives in the capture VM, the CORE
+  evaluator (lists of fixnums) and the direct IR lowering (a global data-arena
+  heap plus a bump counter, bounds-checked with branches). Cost: base VM
+  5,144 -> 5,951 LUTs and capture 7,330 -> 8,223, because the 64-word heap is
+  synthesized as registers; getting it into BRAM is the next measured target.
+  The direct IR program still folds to a few LUTs.
 - **Lisp bitwise operations** (`&`, `|`, `^`, `<<`, `>>`): new opcodes 21–25 in
   the VM and capture evaluator, compiled by `lisp_core.c` and lowered directly
   by `lisp_ir.c` (`OP_AND/OR/XOR/SHL/LSR`, shifts masked to 5 bits, `>>` logical

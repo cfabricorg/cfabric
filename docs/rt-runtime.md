@@ -291,11 +291,14 @@ evaluator reads them, one table and no convention to drift:
 | | | 20 `TAILCALL` | reuse the frame and return address; jump to the entry |
 | | | 21 `AND` 22 `OR` 23 `XOR` | bitwise operations |
 | | | 24 `SHL` 25 `SHR` | shift; `SHR` is logical and the count is masked to 5 bits |
+| | | 26 `VNEW` 27 `VGET` 28 `VSET` | bump-allocated fixed vector heap (64 words; out of range reads 0) |
 
 The instruction word is five opcode bits and a 27-bit payload. Opcodes 15–19
 exist only in the capture evaluator described below; the base evaluator uses
-0–14 plus 20 `TAILCALL` and 21–25 bitwise, which cost about 650 LUTs of extra
-decode (4,588 -> 5,144 for a two-word program) and are what make a loop written
+0–14 plus 20 `TAILCALL`, 21–25 bitwise and 26–28 vectors, which cost extra
+decode (4,588 -> 5,144 -> 5,951 LUTs for a two-word program; the 64-word heap is
+registers, so it pushes the base VM over an iCE40 UP5K and is the first target
+for a BRAM/port heap) and are what make a loop written
 as tail recursion constant depth (`(loop 100000 0)` is one frame in the VM,
 where a non-tail call of depth 8 is still the bound). The direct IR lowering
 emits `OP_CORE_TAIL` and the ordinary bitwise IR ops for the same positions.
@@ -413,7 +416,7 @@ RTL target, where a Verilog module cannot instantiate itself) falls back to
 emitting C around `cfrt_lisp_vm` — or `cfrt_lisp_vm_capture` when the program
 closes over a frame. `CF_LISP_VM=1` forces the VM; it stays the oracle for the
 direct path. A non-recursive program synthesizes with no VM module at all:
-`(sq 7)` is folded by the IR optimizer to 5 LUTs, against 5,144 for the VM. The capability scan sees which call it made and
+`(sq 7)` is folded by the IR optimizer to 5 LUTs, against 5,951 for the VM. The capability scan sees which call it made and
 appends that LOWERED body, so `--verilog` synthesizes exactly the evaluator the
 native run used, and a program without closures does not carry the capture
 machinery. The frontend itself is host code and spends no LUTs.
@@ -811,7 +814,7 @@ Making the VM the third thing — a C body the compiler lowers into the netlist 
 is the feature described at the top of this section, and it now ships:
 `cfrt_lisp_vm` with frames, calls and recursion measured **3,520 LUTs and
 0 BRAM** before the divider and the capture split; the base evaluator now
-measures **5,144 LUTs** for a two-word program and **5,137** for `(fib 8)`
+measures **5,951 LUTs** for a two-word program and **5,946** for `(fib 8)`
 (the price table above is the current number), and `cfrt_lisp_compile` puts
 source in front of it.
 

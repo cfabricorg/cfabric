@@ -148,7 +148,9 @@ def check_ir(tmp):
                          ("(define gcd (lambda (a b) (if (< b 1) a (gcd b (% a b))))) (gcd 1071 462)", 21),
                          ("(/ 5 0)", 0),
                          ("(+ (& 12 10) (| 1 2) (^ 12 10) (<< 3 4) (>> 48 2))", 77),
-                         ("(>> -1 1)", 2147483647)):
+                         ("(>> -1 1)", 2147483647),
+                         ("(define v (make-vector 4)) (vector-set! v 0 10) (vector-set! v 3 7) (+ (vector-ref v 0) (vector-ref v 3))", 17),
+                         ("(vector-ref (make-vector 3) 9)", 0)):
         direct = compiler("--lang=lisp", "-e", source)
         vm_env = os.environ.copy()
         vm_env["CF_LISP_VM"] = "1"

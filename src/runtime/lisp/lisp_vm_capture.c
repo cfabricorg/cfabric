@@ -45,6 +45,8 @@ unsigned cfrt_lisp_vm_capture(unsigned *code, unsigned count) {
     unsigned saved_env[LISP_CALL_DEPTH];
     unsigned env[LISP_ENV_WORDS];
     unsigned sp = 0, fp = 0, depth = 0, pc = 0, result = 0, done = 0;
+    unsigned heap[LISP_HEAP_WORDS];
+    unsigned heap_used = 0;
     unsigned env_base = 0, env_used = 0;
 
     while (!done && pc < count) {
@@ -160,6 +162,25 @@ unsigned cfrt_lisp_vm_capture(unsigned *code, unsigned count) {
         } else if (op == LISP_OP_ENV_LOAD) {
             stack[sp] = env[env_base + payload];
             sp = sp + 1;
+        } else if (op == LISP_OP_VNEW) {
+            unsigned n = (unsigned)lisp_untag(stack[sp - 1]);
+            stack[sp - 1] = lisp_tag((int)heap_used);
+            heap_used = heap_used + n;
+            if (heap_used > LISP_HEAP_WORDS) heap_used = LISP_HEAP_WORDS;
+        } else if (op == LISP_OP_VGET) {
+            unsigned index = (unsigned)lisp_untag(stack[sp - 1]);
+            unsigned base = (unsigned)lisp_untag(stack[sp - 2]);
+            unsigned offset = base + index;
+            stack[sp - 2] = offset < LISP_HEAP_WORDS ? heap[offset] : 0u;
+            sp = sp - 1;
+        } else if (op == LISP_OP_VSET) {
+            unsigned value = stack[sp - 1];
+            unsigned index = (unsigned)lisp_untag(stack[sp - 2]);
+            unsigned base = (unsigned)lisp_untag(stack[sp - 3]);
+            unsigned offset = base + index;
+            if (offset < LISP_HEAP_WORDS) heap[offset] = value;
+            stack[sp - 3] = value;
+            sp = sp - 2;
         } else if (op == LISP_OP_RET) {
             if (depth == 0) {
                 done = 1;

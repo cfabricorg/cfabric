@@ -31,6 +31,8 @@ unsigned cfrt_lisp_vm(unsigned *code, unsigned count) {
     unsigned frame[LISP_CALL_DEPTH * LISP_FRAME_SLOTS];
     unsigned globals[LISP_GLOBAL_SLOTS];
     unsigned calls[LISP_CALL_DEPTH];
+    unsigned heap[LISP_HEAP_WORDS];
+    unsigned heap_used = 0;
     unsigned sp = 0, fp = 0, depth = 0, pc = 0, result = 0, done = 0;
 
     while (!done && pc < count) {
@@ -82,6 +84,22 @@ unsigned cfrt_lisp_vm(unsigned *code, unsigned count) {
             } else {
                 done = 1;         /* the call depth is the program's bound */
             }
+        } else if (op == LISP_OP_VNEW) {
+            unsigned n = stack[sp - 1];
+            stack[sp - 1] = heap_used;
+            heap_used = heap_used + n;
+            if (heap_used > LISP_HEAP_WORDS) heap_used = LISP_HEAP_WORDS;
+        } else if (op == LISP_OP_VGET) {
+            unsigned index = stack[sp - 1], base = stack[sp - 2];
+            unsigned offset = base + index;
+            stack[sp - 2] = offset < LISP_HEAP_WORDS ? heap[offset] : 0u;
+            sp = sp - 1;
+        } else if (op == LISP_OP_VSET) {
+            unsigned value = stack[sp - 1], index = stack[sp - 2], base = stack[sp - 3];
+            unsigned offset = base + index;
+            if (offset < LISP_HEAP_WORDS) heap[offset] = value;
+            stack[sp - 3] = value;
+            sp = sp - 2;
         } else if (op == LISP_OP_TAILCALL) {
             /* A tail call reuses the current frame and return address: the
              * arguments are already on the stack and the callee's prologue

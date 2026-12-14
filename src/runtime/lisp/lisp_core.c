@@ -60,6 +60,9 @@ enum {
     LISP_SYM_XOR,
     LISP_SYM_SHL,
     LISP_SYM_SHR,
+    LISP_SYM_VNEW,
+    LISP_SYM_VGET,
+    LISP_SYM_VSET,
 };
 
 static unsigned lisp_num(int value) { return (unsigned)value * 4u; }
@@ -127,6 +130,18 @@ static unsigned lisp_symbol(const char *text, int length) {
     if (length == 1 && text[0] == '^') return LISP_SYM(LISP_SYM_XOR);
     if (length == 2 && text[0] == '<' && text[1] == '<') return LISP_SYM(LISP_SYM_SHL);
     if (length == 2 && text[0] == '>' && text[1] == '>') return LISP_SYM(LISP_SYM_SHR);
+    if (length == 11 && text[0] == 'm' && text[1] == 'a' && text[2] == 'k' &&
+        text[3] == 'e' && text[4] == '-' && text[5] == 'v' && text[6] == 'e' &&
+        text[7] == 'c' && text[8] == 't' && text[9] == 'o' && text[10] == 'r')
+        return LISP_SYM(LISP_SYM_VNEW);
+    if (length == 10 && text[0] == 'v' && text[1] == 'e' && text[2] == 'c' &&
+        text[3] == 't' && text[4] == 'o' && text[5] == 'r' && text[6] == '-' &&
+        text[7] == 'r' && text[8] == 'e' && text[9] == 'f')
+        return LISP_SYM(LISP_SYM_VGET);
+    if (length == 11 && text[0] == 'v' && text[1] == 'e' && text[2] == 'c' &&
+        text[3] == 't' && text[4] == 'o' && text[5] == 'r' && text[6] == '-' &&
+        text[7] == 's' && text[8] == 'e' && text[9] == 't' && text[10] == '!')
+        return LISP_SYM(LISP_SYM_VSET);
     return LISP_SYM(LISP_SYM_NONE);
 }
 
@@ -371,6 +386,29 @@ static unsigned lisp_eval(unsigned *heap, unsigned form, unsigned env, int depth
                 bindings = lisp_cdr(heap, bindings);
             }
             return lisp_eval_body(heap, body, frame, depth + 1);
+        }
+        if (sym == LISP_SYM_VNEW || sym == LISP_SYM_VGET || sym == LISP_SYM_VSET) {
+            /* Vectors in the tree-walker are lists of fixnums, so the CORE
+             * oracle can check array programs without a second allocator. */
+            if (sym == LISP_SYM_VNEW) {
+                unsigned n = lisp_eval(heap, lisp_car(heap, args), env, depth + 1);
+                unsigned list = LISP_NIL, i;
+                if (LISP_TAG(n) != 0u) return LISP_NIL;
+                for (i = 0; i < (unsigned)lisp_int(n); i++)
+                    list = lisp_alloc(heap, lisp_num(0), list);
+                return list;
+            }
+            unsigned vec = lisp_eval(heap, lisp_car(heap, args), env, depth + 1);
+            unsigned idx = lisp_eval(heap, lisp_car(heap, lisp_cdr(heap, args)), env, depth + 1);
+            unsigned cell = vec, i;
+            if (LISP_TAG(vec) != 1u || LISP_TAG(idx) != 0u) return LISP_NIL;
+            for (i = 0; i < (unsigned)lisp_int(idx) && LISP_TAG(cell) == 1u; i++)
+                cell = lisp_cdr(heap, cell);
+            if (LISP_TAG(cell) != 1u) return LISP_NIL;
+            if (sym == LISP_SYM_VGET) return lisp_car(heap, cell);
+            unsigned value = lisp_eval(heap, lisp_car(heap, lisp_cdr(heap, lisp_cdr(heap, args))), env, depth + 1);
+            heap[3u + 2u * LISP_INDEX(cell)] = value;
+            return value;
         }
         if (sym == LISP_SYM_SET) {
             /* Mutation, not rebinding: the cell that holds the name is written
@@ -1072,6 +1110,18 @@ static int lisp_compile(LispCompiler *c, unsigned form, int depth, int is_tail) 
             !lisp_emit(&c->out, LISP_WORD(LISP_OP_LOAD, LISP_SLOT_GLOBAL(slot))))
             return 0;
         return 1;
+    }
+    if (sym == LISP_SYM_VNEW || sym == LISP_SYM_VGET || sym == LISP_SYM_VSET) {
+        int need = sym == LISP_SYM_VSET ? 3 : sym == LISP_SYM_VNEW ? 1 : 2, count = 0;
+        while (LISP_TAG(args) == 1u) {
+            if (!lisp_compile(c, lisp_car(c->heap, args), depth + 1, 0)) return 0;
+            count++;
+            args = lisp_cdr(c->heap, args);
+        }
+        if (count != need) return 0;
+        return lisp_emit(&c->out, LISP_WORD(sym == LISP_SYM_VNEW ? LISP_OP_VNEW :
+                                           sym == LISP_SYM_VGET ? LISP_OP_VGET
+                                                                : LISP_OP_VSET, 0));
     }
     if (sym == LISP_SYM_IF) {
         unsigned tail = lisp_cdr(c->heap, args);
