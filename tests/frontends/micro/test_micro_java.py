@@ -118,7 +118,20 @@ def main():
             }
         """)
         verify(EXAMPLES / "ControlFlow.java", "1\n3\n3\n1\n4\n5\n")
-        verify(EXAMPLES / "Switch.java", "one, two\ntwo\nfive\nhello\nbye\n", "hey", "bye")
+        verify(EXAMPLES / "Switch.java", "one, two\ntwo\nfive\n42\nout of range\nhello\nbye\n", "hey", "bye")
+        check("11\nok\n2\n", CF, "--lang=java", "-e", """
+            class Main { static void main() {
+                int n = 1;
+                int x = 1 + switch (++n) {
+                    case 2 -> switch (n-1) { case 1 -> 10; default -> 2; };
+                    default -> ++n;
+                };
+                System.out.println(x);
+                System.out.println(switch ("key") { default -> "no"; case "key" -> "ok"; });
+                if (false && switch (++n) { default -> true; }) n++;
+                System.out.println(n);
+            } }
+        """)
         check("1\n2\n3\n", CF, "--lang=java", "-e", """
             class Main { static void main() {
                 int i = 0;
@@ -384,6 +397,9 @@ class Child extends Parent {
         run(CF, "--lang=java", "--verilog", "--tb", "-o", tmp / "sum.v", "-e", numeric)
         foreign = (EXAMPLES / "Foreign.java").read_text()
         errors = [
+            (program("int x = switch (1) { case 1 -> 1; };"), "needs a default"),
+            (program("int x = switch (1) { default -> { yield 1; } };"), "requires a value"),
+            (program('int x = switch (1) { case 1 -> 1; default -> "x"; };'), "incompatible"),
             (program("switch (1) { case 1: case 1: }"), "duplicate Java case"),
             (program("switch (1) { default: default: }"), "duplicate Java default"),
             (program("switch (1) { case 1: default -> {} }"), "expected ':'"),

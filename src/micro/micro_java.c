@@ -518,6 +518,7 @@ static JValue value(int type, const char *code) {
 }
 
 static JValue expression(int prec);
+static JValue parse_switch(bool as_value);
 static void statement(void);
 static void loop_body(void);
 static void block(void);
@@ -622,6 +623,7 @@ static JValue primary(void) {
         if (at(t, INC) || at(t, DEC)) writable(v, t);
         return value(at(t, '!') ? J_BOOL : v.type, format("(%.*s%s)", NAME(t), v.code));
     }
+    if (at(t, K_SWITCH) && !j.case_label) return parse_switch(true);
     if (take(K_NEW)) {
         if (j.case_label) JERR(t, "expected constant case label");
         int c = type_at(j.pos++);
@@ -1012,7 +1014,7 @@ static void statement_body(void) {
         j.nlocal = saved;
         return;
     }
-    case K_SWITCH: switch_statement(); return;
+    case K_SWITCH: parse_switch(false); return;
     case K_ASSERT: j.pos++; assertion_statement(); return;
     case K_TRY: j.pos++; try_statement(); return;
     case K_THROW: j.pos++; throw_statement(); return;

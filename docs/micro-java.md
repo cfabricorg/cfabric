@@ -58,6 +58,10 @@ integers, characters and strings. Colon labels fall through, and arrow rules
 select one arm. Both forms accept comma-separated cases. A plain `break`
 leaves the nearest loop or switch. A `continue` targets a loop.
 
+A switch expression accepts arrow rules with a value or a `throw`, as in
+`int n = switch (key) { case "a" -> 1; default -> 0; };`. Include a default
+rule. Only the selected arm runs. Blocks that use `yield` are unsupported.
+
 Assertions are disabled by default. Compile or run with `cfabric -ea File.java`
 to enable `assert condition;` and `assert condition : detail;`. A failed
 assertion evaluates the detail and throws `AssertionError`, catchable as
