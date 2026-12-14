@@ -42,6 +42,7 @@ endif
 CORE_SRCS := src/runtime.c src/util.c src/link_api.c src/pkgconfig/pkgconfig.c $(FRONTEND_SRCS) \
              src/link/link_core.c src/link/link_elf.c src/link/link_image.c src/link/link_targets.c \
              src/ir/builder.c src/ir/codegen.c src/ir/function_gc.c src/ir/types.c \
+             src/ir/rt_caps.c \
              $(if $(filter 1,$(CHECKED_C)),src/ir/checked.c) \
              src/ir/opt.c \
              src/ir/timing.c \
@@ -624,6 +625,11 @@ test-v-upstream: $(TARGET)
 test-ts: all
 	python3 tests/frontends/ts/test_ts.py
 
+# Synthesized runtime capabilities (src/ir/rt_caps.c): catalog, native JIT, and
+# the same nodes through Verilator when it is installed.
+test-rt: all
+	python3 tests/rt/test_rt_caps.py
+
 test-tforth: all
 	python3 tests/frontends/tforth/test_tforth.py
 
@@ -654,6 +660,7 @@ bench-jvm: all
 
 test-portable: all
 	$(MAKE) test-checked
+	$(MAKE) test-rt
 	python3 tests/test_jvm_target.py
 	python3 tests/jvm_diff.py
 	python3 tests/frontends/vala/test_vala.py

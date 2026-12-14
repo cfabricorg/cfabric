@@ -12,6 +12,7 @@
  *   --bare-metal      Emit bootable bare-metal kernel (-o kernel.bin / kernel.elf)
  * ============================================================================ */
 #include "cfabric_ir.h"
+#include "rt_caps.h"
 #include "frontend/frontend.h"
 #include "arch/object.h"
 #include "arch/i8086_enc.h"
@@ -176,6 +177,7 @@ static void print_usage(void) {
         "  --timing[=<ns>]        Print static timing (longest/shortest path) per IP core\n"
         "  --disasm               Dump emitted machine-code hex bitstream\n"
         "  --stats                Print compile/run telemetry\n"
+        "  --rt-list              List the runtime capabilities the compiler can synthesize\n"
         "  --checked              Verify the restricted C subset before emitting code\n"
         "  --overflow-checks      Check C integer arithmetic and conversions\n"
         "  --tforth-unsafe        Allow raw extern declarations in Typed Forth\n"
@@ -1665,6 +1667,10 @@ int main(int argc, char **argv) {
         const char *a = argv[i];
         if (strcmp(a, "--version") == 0) {
             printf("cfabric %s (%s)\n", CFABRIC_VERSION, arch_label(HOST_ARCH));
+            return 0;
+        }
+        if (strcmp(a, "--rt-list") == 0) {
+            cf_rt_cap_list(stdout);
             return 0;
         }
         if (link_mode && strcmp(a, "--") == 0) { prog_arg_start = i + 1; break; }

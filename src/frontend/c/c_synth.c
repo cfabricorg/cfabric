@@ -12,6 +12,7 @@
  * ============================================================================ */
 #include "c_synth_internal.h"
 #include "c_virtual_decls.h"
+#include "rt_caps.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -2269,6 +2270,99 @@ static CF_NOINLINE bool synth_object_source_spans(void) {
 }
 #endif
 
+/* ============================================================================
+ * Runtime capability registration (src/ir/rt_caps.h)
+ *
+ * A program calls `cfrt_*` without a declaration. After Pass A has collected the
+ * program's own symbols, every such name in the token stream becomes a *defined*
+ * core: the catalog supplies the signature, `cf_rt_cap_emit()` writes the body
+ * as netlist nodes, and the call site is an ordinary OP_CORE_CALL. The optimizer,
+ * the register allocator and every backend therefore treat the synthesized
+ * runtime exactly like hand-written code -- and the same body reaches ARM64, x64,
+ * WebAssembly, the JVM target and the Verilog FSMD emitter with no per-target
+ * work and no runtime library to link.
+ *
+ * Ids are assigned after Pass A so the program's own cores keep their ids and
+ * `main` stays where the pipeline expects it.
+ * ============================================================================ */
+static void define_runtime_capability(CfRtCap cap, CfStr name) {
+    if (cf_synth_find_symbol(SYM_CORE, name) >= 0) return;   /* the program won */
+    if (cf_synth_find_symbol(SYM_GLOBAL, name) >= 0) return;
+    if (g_cf.core_count >= MAX_CORES)
+        cf_die(0, "too many functions for a runtime capability");
+
+    CType ret_type;
+    CType params[CF_RT_MAX_PARAMS];
+    uint8_t nparams = 0;
+    if (!cf_rt_cap_signature(cap, &ret_type, params, &nparams))
+        cf_die(0, "runtime capability '%s' has no signature", cf_rt_cap_name(cap));
+
+    int cid = (int)g_cf.core_count++;
+    IPCore *c = &g_cf.cores[cid];
+    cf_reset_core(c);
+    cf_str_terminate(c->name, name);
+    sym_index_add(SYM_CORE, cid, name);
+
+    c->ret_type     = ret_type;
+    c->num_params   = nparams;
+    c->param_offset = cf_reserve_param_types(nparams);
+    if (nparams) memcpy(g_cf.param_types + c->param_offset, params, nparams * sizeof(CType));
+
+    static const char *const arg_names[CF_RT_MAX_PARAMS] = { "a0", "a1", "a2", "a3" };
+    CfStr names[CF_RT_MAX_PARAMS];
+    for (uint8_t p = 0; p < nparams; p++) names[p] = cf_str_cstr(arg_names[p]);
+    c->body_param_offset = cf_save_body_params(names, nparams);
+
+    c->is_defined = 1;
+    c->state      = CF_CORE_SYNTHESIZED;
+    /* Internal linkage: every translation unit that calls a capability carries
+     * its own copy, so a multi-TU link never sees two definitions of it. */
+    c->is_static  = 1;
+
+    {
+        uint8_t bits = 64;
+        bool uns = false;
+        c_type_hls_info(ret_type, &bits, &uns);
+        c->hls_ret_bits     = bits;
+        c->hls_ret_unsigned = uns ? 1u : 0u;
+    }
+    for (uint8_t p = 0; p < nparams; p++) {
+        uint8_t bits = 64;
+        bool uns = false;
+        c_type_hls_info(params[p], &bits, &uns);
+        if (p < 16) {
+            c->hls_param_bits[p]     = bits;
+            c->hls_param_unsigned[p] = uns ? 1u : 0u;
+        }
+        bool fp = params[p].base == TY_F32 || params[p].base == TY_F64;
+        cf_add_core_slot(c, (FlopSlot){ .is_fp = fp, .is_f32 = params[p].base == TY_F32 });
+        cf_flop_count(c, params[p].base == TY_F64);
+    }
+
+    c->start_node = g_cf.node_count;
+    cf_rt_cap_emit(c, cap);
+    c->end_node = g_cf.node_count;
+}
+
+static void define_runtime_capabilities(void) {
+    uint32_t seen = 0;
+    for (uint32_t i = 0; i < g_cf.tok_count; i++) {
+        const Token *t = &g_cf.tokens[i];
+        if (t->kind != TOK_IDENT || t->len < 5) continue;
+        const char *text = g_cf.pp_buf + t->val;
+        if (memcmp(text, "cfrt_", 5) != 0) continue;
+        CfStr name = cf_str(text, t->len);
+        CfRtCap cap = cf_rt_cap_lookup(name);
+        if (cap == CF_RT_CAP_NONE)
+            cf_die((int)t->line, "unknown runtime capability '%.*s' (see --rt-list)",
+                   CF_STR_FMT(name));
+        if ((unsigned)cap >= 32u) continue;
+        if (seen & (1u << (unsigned)cap)) continue;
+        seen |= 1u << (unsigned)cap;
+        define_runtime_capability(cap, name);
+    }
+}
+
 void cf_synth_program(bool check_overflow, bool generated_source) {
     s_check_overflow = check_overflow;
     s_generated_source = generated_source;
@@ -2604,6 +2698,11 @@ void cf_synth_program(bool check_overflow, bool generated_source) {
             cf_die((int)cur_line(), "global data arena overflow");
         g_cf.data_used = var->data_off + var->byte_size;
     }
+
+    /* Synthesize the runtime the program actually calls. Must run before Pass B
+     * (expression synthesis resolves the call to a core) and before undefined
+     * declarations are turned into externs (these cores are defined). */
+    define_runtime_capabilities();
 
     /* Register undefined function declarations as externs before Pass B. */
     for (uint32_t i = 0; i < g_cf.core_count; i++) {

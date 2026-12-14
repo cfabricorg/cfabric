@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""Runtime capability synthesis (src/ir/rt_caps.c).
+
+A capability is a function the compiler emits on demand. A program calls a
+`cfrt_*` name without declaring it; the C frontend registers the catalog
+signature after Pass A, `cf_rt_cap_emit()` writes the body as netlist nodes, and
+the call site becomes an ordinary OP_CORE_CALL. Nothing is linked and no runtime
+library is searched for.
+
+These tests cover the four things that can break independently:
+
+  1. the emitted arithmetic, against an independent Python reference;
+  2. the reserved-namespace error path for a name the catalog does not know;
+  3. determinism of the synthesized netlist;
+  4. RTL agreement -- the same nodes through Verilator must produce the same
+     values as the native JIT.
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+CFABRIC = os.path.join(ROOT, "cfabric")
+
+M32 = 0xFFFFFFFF
+
+
+# --- independent references ------------------------------------------------
+
+def ref_crc32(crc, byte):
+    """Incremental CRC-32 over one byte, zlib semantics."""
+    c = (crc ^ M32) ^ (byte & 0xFF)
+    for _ in range(8):
+        m = (-(c & 1)) & M32
+        c = ((c >> 1) ^ (0xEDB88320 & m)) & M32
+    return c ^ M32
+
+
+def ref_sat_add_i16(a, b):
+    s = a + b
+    if s > 32767:
+        return 32767
+    if s < -32768:
+        return -32768
+    return s
+
+
+# --- harness ---------------------------------------------------------------
+
+def build(src, tmp, name, extra=None, mode=None):
+    """Compile `src`. mode None -> run it, else pass mode (e.g. '--verilog')."""
+    c_path = os.path.join(tmp, name + ".c")
+    with open(c_path, "w") as f:
+        f.write(src)
+    if mode:
+        out = os.path.join(tmp, name + ".v")
+        cmd = [CFABRIC, mode, "--tb", "-o", out] + (extra or []) + [c_path]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode != 0:
+            raise AssertionError(f"{name}: cfabric failed: {r.stderr}")
+        return out
+    # Default path: compile and JIT-run in process, which is how cfabric is used.
+    cmd = [CFABRIC] + (extra or []) + [c_path]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise AssertionError(f"{name}: cfabric failed: {r.stderr}")
+    if "[cfabric IR error]" in r.stderr:
+        raise AssertionError(f"{name}: IR error: {r.stderr}")
+    return r.returncode, r.stdout.strip()
+
+
+def run_verilator(v_path, tmp, name):
+    if not shutil.which("verilator"):
+        return None
+    obj = os.path.join(tmp, "obj_" + name)
+    sim = subprocess.run(
+        ["verilator", "--binary", "-Wno-lint", "-Wno-MULTITOP",
+         "--top-module", "tb_main", "--Mdir", obj, "-o", "sim_" + name, v_path],
+        capture_output=True, text=True,
+    )
+    if sim.returncode != 0:
+        raise AssertionError(f"{name}: verilator failed:\n{sim.stderr[-2000:]}")
+    r = subprocess.run([os.path.join(obj, "sim_" + name)], capture_output=True, text=True)
+    vals = re.findall(r"PRINTF=(-?\d+)", r.stdout)
+    return [int(v) for v in vals]
+
+
+# --- cases -----------------------------------------------------------------
+
+def case_crc32(tmp):
+    # One capability call per kernel: consecutive inlined copies of the same
+    # multi-state body trip an existing HLS scheduling limitation (the plain-C
+    # equivalent fails the same way), so the differential below stays at one.
+    src = """
+#include <stdio.h>
+int main(void) {
+    unsigned w = 0;
+    int i;
+    for (i = 0; i < 0x61; i++) w = w + 1;
+    printf("%u\\n", cfrt_crc32(0u, w));
+    return 0;
+}
+"""
+    rc, out = build(src, tmp, "crc_native")
+    want = ref_crc32(0, 0x61)
+    assert rc == 0 and out == str(want), f"crc native: got {out}, want {want}"
+
+    v = build(src, tmp, "crc", mode="--verilog")
+    sim = run_verilator(v, tmp, "crc")
+    if sim is not None:
+        assert want in sim, f"crc RTL: got {sim}, want {want}"
+    return out, ("verilator" if sim is not None else "skipped")
+
+
+def case_sat_add(tmp):
+    pairs = [(30000, 10000), (-30000, -10000), (100, 200), (-1, -2), (0, 0)]
+    body = "".join(f'    printf("%d\\n", cfrt_sat_add_i16({a}, {b}));\n' for a, b in pairs)
+    src = "#include <stdio.h>\nint main(void) {\n" + body + "    return 0;\n}\n"
+    rc, out = build(src, tmp, "sat_native")
+    want = "\n".join(str(ref_sat_add_i16(a, b)) for a, b in pairs)
+    assert rc == 0 and out == want, f"sat native: got {out!r}, want {want!r}"
+    return out, "native"
+
+
+def case_rtl_sat(tmp):
+    src = """
+#include <stdio.h>
+int main(void) {
+    int s = cfrt_sat_add_i16(30000, 10000);
+    s = s + cfrt_sat_add_i16(-30000, -10000);
+    s = s + cfrt_sat_add_i16(100, 200);
+    printf("%d\\n", s);
+    return 0;
+}
+"""
+    rc, out = build(src, tmp, "sat_sum_native")
+    v = build(src, tmp, "sat_sum", mode="--verilog")
+    sim = run_verilator(v, tmp, "sat_sum")
+    if sim is None:
+        return out, "skipped"
+    assert int(out) in sim, f"sat RTL: got {sim}, want {out}"
+    return out, "verilator"
+
+
+def case_unknown(tmp):
+    src = """
+int main(void) {
+    return cfrt_does_not_exist(1);
+}
+"""
+    c_path = os.path.join(tmp, "unknown.c")
+    with open(c_path, "w") as f:
+        f.write(src)
+    r = subprocess.run([CFABRIC, "-o", os.path.join(tmp, "unknown"), c_path],
+                       capture_output=True, text=True)
+    assert r.returncode != 0, "unknown capability compiled"
+    assert "unknown runtime capability" in r.stderr, r.stderr
+    assert "cfrt_does_not_exist" in r.stderr, r.stderr
+    return "rejected", "native"
+
+
+def case_deterministic(tmp):
+    src = """
+int main(void) {
+    return (int)(cfrt_crc32(0u, 0x61u) ^ (unsigned)cfrt_sat_add_i16(1, 2));
+}
+"""
+    c_path = os.path.join(tmp, "det.c")
+    with open(c_path, "w") as f:
+        f.write(src)
+    outs = []
+    for _ in range(2):
+        # The netlist is dumped on stderr and the process then runs main, so the
+        # exit status is the program's own; only the dump is compared.
+        r = subprocess.run([CFABRIC, "--netlist", c_path], capture_output=True, text=True)
+        assert "IP Core:" in r.stderr, r.stderr[-500:]
+        outs.append(r.stderr)
+    assert outs[0] == outs[1], "synthesized netlist is not deterministic"
+    return "stable", "native"
+
+
+def case_list(tmp):
+    r = subprocess.run([CFABRIC, "--rt-list"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    for name in ("cfrt_crc32", "cfrt_sat_add_i16"):
+        assert name in r.stdout, f"{name} missing from --rt-list: {r.stdout}"
+    return "listed", "native"
+
+
+def case_no_capability(tmp):
+    src = """
+#include <stdio.h>
+int main(void) { printf("%d\\n", 6 * 7); return 0; }
+"""
+    rc, out = build(src, tmp, "plain")
+    assert rc == 0 and out == "42", f"plain program changed: {out}"
+    return out, "native"
+
+
+CASES = [
+    ("crc32", case_crc32),
+    ("sat_add", case_sat_add),
+    ("rtl_sat", case_rtl_sat),
+    ("unknown_capability", case_unknown),
+    ("deterministic", case_deterministic),
+    ("rt_list", case_list),
+    ("no_capability", case_no_capability),
+]
+
+
+def main():
+    if not os.path.exists(CFABRIC):
+        sys.exit(f"missing {CFABRIC}; run make first")
+    failed = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, fn in CASES:
+            try:
+                _, how = fn(tmp)
+                print(f"PASS {name:<22} {how}")
+            except AssertionError as e:
+                failed += 1
+                print(f"FAIL {name}: {e}")
+    if failed:
+        sys.exit(f"{failed} runtime capability test(s) failed")
+    print(f"{len(CASES)}/{len(CASES)} runtime capability tests passed")
+
+
+if __name__ == "__main__":
+    main()

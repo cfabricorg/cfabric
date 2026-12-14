@@ -22,6 +22,19 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Synthesized runtime capabilities (`src/ir/rt_caps.c`, `docs/rt-runtime.md`)**:
+  a `cfrt_*` call is no longer an extern. After Pass A the C frontend scans the
+  token stream, registers each catalogued name as a defined core with the
+  catalog's signature, and `cf_rt_cap_emit()` writes the body as netlist nodes.
+  The call site becomes an ordinary `OP_CORE_CALL`, so the optimizer,
+  register allocator and every backend treat the synthesized runtime like
+  hand-written code — and the identical nodes reach the Verilog FSMD emitter,
+  with no runtime library, header or link step. Names beginning with `cfrt_`
+  are reserved; an unknown one is a compile error naming `--rt-list`. Initial
+  catalog: `cfrt_crc32` (incremental, zlib-compatible) and
+  `cfrt_sat_add_i16` (branch-free saturating add). `make test-rt` checks the
+  arithmetic against an independent reference, determinism of the netlist, the
+  error path, and RTL agreement under Verilator.
 - **Bare-metal `printf` and cross-target coverage matrix**: the C frontend
   expands `printf` into a fixed-arity runtime call on 32-bit bare-metal
   targets (which cannot compile variadic definitions),

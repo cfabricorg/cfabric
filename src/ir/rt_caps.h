@@ -1,0 +1,46 @@
+#ifndef CF_RT_CAPS_H
+#define CF_RT_CAPS_H
+
+#include "cfabric_ir.h"
+
+/* Runtime capabilities.
+ *
+ * A capability is a function the compiler synthesizes into the circuit netlist
+ * on demand. Source never defines it: the frontend registers the symbol when it
+ * sees the name, the catalog supplies the signature, and `cf_rt_cap_emit()`
+ * writes the body. Because the body is netlist nodes rather than C text, the
+ * same implementation reaches every backend -- native emitters, WebAssembly,
+ * the JVM target and the Verilog FSMD emitter -- with no per-target code and no
+ * runtime library to link.
+ *
+ * The namespace is reserved: any identifier beginning with `cfrt_` that is not
+ * in this catalog is a compile error, never a lookup failure at run time. */
+
+#define CF_RT_MAX_PARAMS 4
+
+typedef enum {
+    CF_RT_CAP_NONE = 0,
+    CF_RT_CAP_CRC32,      /* reflected CRC-32 over the low byte of `word` */
+    CF_RT_CAP_SAT_ADD_I16,/* saturating int16 add, for DSP accumulators */
+    CF_RT_CAP_COUNT
+} CfRtCap;
+
+/* The exact identifier a program calls, e.g. "cfrt_crc32". */
+const char *cf_rt_cap_name(CfRtCap cap);
+
+/* Exact identifier match. Returns CF_RT_CAP_NONE when `name` is not a
+ * capability (the caller decides whether that is an error). */
+CfRtCap cf_rt_cap_lookup(CfStr name);
+
+/* The ABI the catalog promises. Fills `ret`, `params` and `nparams`. */
+bool cf_rt_cap_signature(CfRtCap cap, CType *ret, CType *params, uint8_t *nparams);
+
+/* Emit the body into `core`, whose parameter slots 0..num_params-1 already
+ * exist and whose start_node is `g_cf.node_count`. Leaves the core ended with
+ * OP_RET. */
+void cf_rt_cap_emit(IPCore *core, CfRtCap cap);
+
+/* One line per capability, in catalog order: "name(type, ...) -> type". */
+void cf_rt_cap_list(FILE *out);
+
+#endif
