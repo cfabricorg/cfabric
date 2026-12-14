@@ -450,15 +450,29 @@ def test_rt_mode():
     run("--rt=synth-and-bogus", ROOT / "examples" / "ts" / "hello.ts", expected=1,
         error="--rt expects 'synth' or 'embedded'")
 
-    # The A/B: the same program through both runtimes, byte for byte.
-    for name in ("strings.ts", "json.ts", "numbers.ts"):
-        program = ROOT / "examples" / "ts" / name
+    # The A/B: every example through both runtimes. Output, status and
+    # diagnostic must agree -- an example without a driver exits non-zero in
+    # both modes, and that is agreement too.
+    comparable = 0
+    for program in sorted((ROOT / "examples" / "ts").glob("*.ts")):
         embedded = subprocess.run([str(COMPILER), str(program)], capture_output=True, text=True)
         synth = subprocess.run([str(COMPILER), "--rt=synth", str(program)],
                                capture_output=True, text=True)
-        assert embedded.returncode == 0, embedded.stderr
-        assert synth.returncode == 0, synth.stderr
-        assert synth.stdout == embedded.stdout, f"{name}: {synth.stdout!r} != {embedded.stdout!r}"
+        assert (synth.returncode, synth.stdout, synth.stderr) == \
+               (embedded.returncode, embedded.stdout, embedded.stderr), \
+            f"{program.name}: synth {(synth.returncode, synth.stdout)!r} != " \
+            f"embedded {(embedded.returncode, embedded.stdout)!r}"
+        if embedded.stdout and embedded.returncode == 0:
+            comparable += 1
+    assert comparable >= 6, f"only {comparable} examples produced output; A/B is weak"
+
+    # The typed boundary is the ported `expect_number`: same message, same status.
+    run("--rt=synth", "--lang=ts", "-e", """
+        function main(): void {
+            const dynamic: any = "text";
+            const number: number = dynamic;
+        }
+    """, expected=1, error="expected number at typed value boundary")
 
 
 if __name__ == "__main__":

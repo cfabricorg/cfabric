@@ -58,6 +58,12 @@ typedef enum {
     CF_RT_CAP_MIX32,      /* 32-bit hash combine, the first CORE capability */
     CF_RT_CAP_TS_STRING_RETAIN,  /* TypeScript string reference count */
     CF_RT_CAP_TS_STRING_RELEASE,
+    CF_RT_CAP_TS_ANY_EMPTY,      /* boxed undefined / null */
+    CF_RT_CAP_TS_ANY_FROM_NUMBER,
+    CF_RT_CAP_TS_ANY_FROM_BOOL,
+    CF_RT_CAP_TS_ANY_EXPECT_NUMBER,
+    CF_RT_CAP_TS_ANY_EXPECT_BOOL,
+    CF_RT_CAP_TS_ANY_TRUTHY,
     CF_RT_CAP_COUNT
 } CfRtCap;
 

@@ -246,6 +246,120 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "    if (string->refs && --string->refs == 0) free(string);\n"
             "}\n",
     },
+    [CF_RT_CAP_TS_ANY_EMPTY] = {
+        .name       = "cfrt_ts_any_empty",
+        .ret_base   = TY_U32,
+        .ret_ptr    = 1,
+        .param_base = { TY_BOOL },
+        .nparams    = 1,
+        .summary    = "TypeScript boxed undefined / null (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_any_empty",
+        .source =
+            "CfTsAny *__cf_ts_any_empty(bool is_null) {\n"
+            "    CfTsAny *value = &cf_ts_core_empty[is_null ? 1 : 0];\n"
+            "    value->lifetime.refs = 0;\n"
+            "    value->tag = is_null ? CF_TS_NULL : CF_TS_UNDEFINED;\n"
+            "    return value;\n"
+            "}\n",
+    },
+    [CF_RT_CAP_TS_ANY_FROM_NUMBER] = {
+        .name       = "cfrt_ts_any_from_number",
+        .ret_base   = TY_U32,
+        .ret_ptr    = 1,
+        .param_base = { TY_F64 },
+        .nparams    = 1,
+        .summary    = "TypeScript boxed number (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_any_from_number",
+        .source =
+            "CfTsAny *__cf_ts_any_from_number(double number) {\n"
+            "    CfTsAny *value = malloc(sizeof(CfTsAny));\n"
+            "    value->lifetime.refs = 1;\n"
+            "    value->tag = CF_TS_NUMBER;\n"
+            "    value->as.number = number;\n"
+            "    return value;\n"
+            "}\n",
+    },
+    [CF_RT_CAP_TS_ANY_FROM_BOOL] = {
+        .name       = "cfrt_ts_any_from_bool",
+        .ret_base   = TY_U32,
+        .ret_ptr    = 1,
+        .param_base = { TY_BOOL },
+        .nparams    = 1,
+        .summary    = "TypeScript boxed boolean (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_any_from_bool",
+        .source =
+            "CfTsAny *__cf_ts_any_from_bool(bool boolean) {\n"
+            "    CfTsAny *value = &cf_ts_core_boolean[boolean ? 1 : 0];\n"
+            "    value->lifetime.refs = 0;\n"
+            "    value->tag = CF_TS_BOOLEAN;\n"
+            "    value->as.boolean = boolean;\n"
+            "    return value;\n"
+            "}\n",
+    },
+    [CF_RT_CAP_TS_ANY_EXPECT_NUMBER] = {
+        .name       = "cfrt_ts_any_expect_number",
+        .ret_base   = TY_F64,
+        .param_base = { TY_U32 },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "TypeScript typed boundary: expect a number (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_any_expect_number",
+        .source =
+            "double __cf_ts_any_expect_number(const CfTsAny *value) {\n"
+            "    cf_ts_core_expect_tag(value, CF_TS_NUMBER, \"number\");\n"
+            "    return value->as.number;\n"
+            "}\n",
+    },
+    [CF_RT_CAP_TS_ANY_EXPECT_BOOL] = {
+        .name       = "cfrt_ts_any_expect_bool",
+        .ret_base   = TY_BOOL,
+        .param_base = { TY_U32 },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "TypeScript typed boundary: expect a boolean (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_any_expect_bool",
+        .source =
+            "bool __cf_ts_any_expect_bool(const CfTsAny *value) {\n"
+            "    cf_ts_core_expect_tag(value, CF_TS_BOOLEAN, \"boolean\");\n"
+            "    return value->as.boolean;\n"
+            "}\n",
+    },
+    [CF_RT_CAP_TS_ANY_TRUTHY] = {
+        .name       = "cfrt_ts_any_truthy",
+        .ret_base   = TY_BOOL,
+        .param_base = { TY_U32 },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "TypeScript truthiness of a boxed value (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_any_truthy",
+        .source =
+            "bool __cf_ts_any_truthy(const CfTsAny *value) {\n"
+            "    if (value->tag == CF_TS_UNDEFINED || value->tag == CF_TS_NULL) return false;\n"
+            "    if (value->tag == CF_TS_BOOLEAN) return value->as.boolean;\n"
+            "    if (value->tag == CF_TS_NUMBER)\n"
+            "        return value->as.number != 0 && value->as.number == value->as.number;\n"
+            "    if (value->tag == CF_TS_STRING) return value->as.string->length != 0;\n"
+            "    return true;\n"
+            "}\n",
+    },
 };
 
 /* Declarations shared by every capability in a group. Each capability's own
@@ -253,15 +367,49 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
 static const char *const s_group_prelude[] = {
     [CF_RT_GROUP_C] = NULL,
     [CF_RT_GROUP_TS] =
-        "/* TypeScript runtime CORE prelude. These are the leading fields of\n"
-        "   CfTsString in src/frontend/ts/ts_runtime.h (refs, length, then the\n"
-        "   UTF-16 text); the helpers below touch refs only. Keep the two in\n"
-        "   step. */\n"
-        "typedef struct CfTsString {\n"
-        "    unsigned long long refs;\n"
-        "    unsigned long long length;\n"
-        "} CfTsString;\n"
-        "void free(void *pointer);\n",
+            "/* TypeScript runtime CORE prelude. These are the layouts in\n"
+            "   src/frontend/ts/ts_value.h and the libc entry points the ported helpers\n"
+            "   use; the unit is compiled without headers, so this text is the contract.\n"
+            "   The A/B in make test-ts runs the same programs through both runtimes, which\n"
+            "   is what holds it to the archive's behaviour. */\n"
+            "typedef struct CfTsString {\n"
+            "    unsigned long long refs;\n"
+            "    unsigned long long length;\n"
+            "} CfTsString;\n"
+            "\n"
+            "enum CfTsTag {\n"
+            "    CF_TS_UNDEFINED, CF_TS_NULL, CF_TS_BOOLEAN, CF_TS_NUMBER,\n"
+            "    CF_TS_STRING, CF_TS_ARRAY, CF_TS_OBJECT,\n"
+            "};\n"
+            "\n"
+            "typedef struct CfTsCollection CfTsCollection;\n"
+            "typedef struct CfTsAny CfTsAny;\n"
+            "\n"
+            "struct CfTsAny {\n"
+            "    union { unsigned long long refs; CfTsAny *pending_release; } lifetime;\n"
+            "    enum CfTsTag tag;\n"
+            "    union {\n"
+            "        bool boolean;\n"
+            "        double number;\n"
+            "        CfTsString *string;\n"
+            "        CfTsCollection *collection;\n"
+            "    } as;\n"
+            "};\n"
+            "\n"
+            "void *malloc(unsigned long bytes);\n"
+            "void free(void *pointer);\n"
+            "int fprintf(void *stream, const char *format, ...);\n"
+            "void exit(int status);\n"
+            "extern void *stderr;\n"
+            "\n"
+            "static CfTsAny cf_ts_core_empty[2];\n"
+            "static CfTsAny cf_ts_core_boolean[2];\n"
+            "\n"
+            "static void cf_ts_core_expect_tag(const CfTsAny *value, int tag, const char *name) {\n"
+            "    if (value->tag == tag) return;\n"
+            "    fprintf(stderr, \"cfabric: TypeScript: expected %s at typed value boundary\\n\", name);\n"
+            "    exit(1);\n"
+            "}\n",
 };
 
 const char *cf_rt_cap_group_prelude(int group) {

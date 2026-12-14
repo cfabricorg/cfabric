@@ -115,7 +115,7 @@ link set*, plus registering the entry points. That is the missing middle.
 | **E1** ✅ | `CORE` capability carrying C source, compiled into the slab by the compiler's own frontend and bound by address. Proven on `cfrt_mix32`. | Bound in the host JIT, with a trace line and values checked against a Python reference (`make test-rt`). **Not** `--exe`: see E1b. |
 | **E1b** ✅ | Bind a CORE unit where the host toolchain links (`--exe`) and in the multi-TU `--link` path, which resolves through its own symbol table. | `--exe` links two compiler-emitted objects with no archive and no `-l`; `--link` resolves the unit as one more TU. Both added to `make test-rt`. `-c` stays refused: one object is one unit. |
 | **E2** ✅ | `--rt=embedded\|synth` (embedded default); port `__cf_ts_*` string retain/release. | TS suite green on both paths; the ported unit is **100 bytes** for 8 lines of runtime, against the 110,088-byte embedded archive it has not yet replaced. |
-| **E3** | Boxed `CfTsAny` constructors and the number/bool paths. | As above. |
+| **E3** ✅ | Boxed `CfTsAny` constructors and the number/bool paths. | 6 more helpers; the unit is **720 bytes** for 8 of them, and every example's stdout, status and diagnostics match through both modes. |
 | **E4** | Collections (`CfTsCollection`, reference-counted). | As above. |
 | **E5** | JSON (`ts_json.c`). | As above, then remove the archive from the default build. |
 
@@ -163,6 +163,27 @@ Two things that only showed up in contact:
   so partial synthesis works there; `--rt=synth` therefore refuses `--exe` and
   `--link` until the archive is gone (E5). This is why the gate's "no library"
   check is last: it cannot be true while an archive is still in the link.
+
+### State of E3
+
+The boxed constructors, the typed boundaries and truthiness are ported, so a
+`--rt=synth` program can create and inspect values without touching the archive
+for any of those. Eight helpers now compile to 720 bytes.
+
+The unit is compiled **without headers**, so the layouts (`CfTsString`,
+`CfTsAny`, the tag enum) and the libc prototypes it uses are catalog text — a
+contract with `ts_value.h` that nothing enforces at compile time. The A/B is the
+enforcement: every example, both modes, identical stdout, status and
+diagnostics. That caught nothing this slice, which is worth saying plainly: the
+layout and the ported semantics agreed first time, and the boundary test proves
+the message and the exit status are the archive's.
+
+The remaining drift risk is the coupling itself — one field added to `CfTsAny`
+would silently shift every offset the unit uses. E4 (collections) touches
+`CfTsCollection` and `CfTsProperty`, which makes the prelude bigger; if the
+prelude grows past a screen, it should be generated from the headers at build
+time rather than maintained as text. That is the decision to take at E4, not
+later.
 
 ### Preconditions, decided here so E1 does not stall
 

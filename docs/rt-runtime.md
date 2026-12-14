@@ -319,20 +319,27 @@ the same program can be run both ways:
 ./cfabric --rt=synth    program.ts
 ```
 
-The TypeScript runtime is the first consumer, and the port is incremental:
-eight lines of it (string reference counting) are in the catalog, and
-`--rt=synth` uses them while the remaining helpers still come from the embedded
-archive. That unit compiles to **100 bytes**:
+The TypeScript runtime is the first consumer, and the port is incremental.
+Eight helpers are in the catalog — the string reference count, the boxed value
+constructors, the typed boundaries and truthiness — and `--rt=synth` uses them
+while the remaining helpers still come from the embedded archive. That unit
+compiles to **720 bytes**:
 
 ```
 CF_RT_CORE_TRACE=1 ./cfabric --rt=synth program.ts
 [rt-core] __cf_ts_string_retain @ slab+0
 [rt-core] __cf_ts_string_release @ slab+28
-[rt-core] unit <ts runtime>: 100 bytes
+[rt-core] __cf_ts_any_empty @ slab+100
+...
+[rt-core] unit <ts runtime>: 720 bytes
 ```
 
-`make test-ts` holds the A/B: `strings.ts`, `json.ts` and `numbers.ts` must
-produce identical bytes through both modes.
+A unit is compiled without headers, so the layouts it needs (`CfTsString`,
+`CfTsAny`, the tag enum) live in the catalog's group prelude and the libc entry
+points it calls are declared there. That is a contract with
+`src/frontend/ts/ts_value.h`, and the A/B is what holds it: `make test-ts` runs
+every example through both modes and requires identical stdout, status and
+diagnostics, plus the typed-boundary message and exit code.
 
 A partial port can only coexist with the embedded runtime in the **JIT**, where
 a bound symbol shadows the resolver. A static archive defines the same names, so

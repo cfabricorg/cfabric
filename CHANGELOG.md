@@ -56,6 +56,16 @@ All notable changes to CFabric are recorded here. The format follows
   of `ts_runtime.c` — and `--rt=synth` compiles them into a **100-byte** unit
   that is bound ahead of the program. `make test-ts` holds the A/B: three
   programs must produce identical bytes through both modes.
+- **Boxed TypeScript values in the catalog** (`src/ir/rt_caps.c`): six more
+  helpers — `__cf_ts_any_empty`, `from_number`, `from_bool`, `expect_number`,
+  `expect_bool`, `truthy` — alongside the string reference count, for **eight
+  helpers in 720 bytes** of machine code. The unit is compiled without headers,
+  so the layouts (`CfTsString`, `CfTsAny`, the tag enum) and the libc prototypes
+  live in the group prelude and are a contract with `ts_runtime.h`; `make
+  test-ts` holds it by running every example through both modes and requiring
+  identical stdout, status and diagnostics, including the typed-boundary message
+  and exit code.
+
 - **Each module group gets a prelude; a failing CORE unit no longer unwinds into
   its caller** (`src/ir/rt_caps.c`, `src/rt_core.c`): every capability's source
   must stand alone, so both TypeScript helpers carried the `CfTsString` typedef
