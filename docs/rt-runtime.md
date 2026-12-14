@@ -110,15 +110,18 @@ A consumer must loop a known count or poll a flag. A consumer that exits when
 the channel is empty races its producer, and that is a property of the program,
 not of the channel.
 
-### Known limitation: channel depth and item count
+### A boolean in a wide context
 
-A depth-16 channel deadlocks above 46 items in RTL: the producer goes idle with
-the channel empty while the consumer still waits for one more. Depth 20 or more
-with the same item count works, and depth 64 is unaffected, so the fault is in
-the producer's retry path once it has blocked enough times — not in the module,
-whose pointers and count are exercised correctly at every smaller size. The
-generated testbench uses 32 items, which covers two fills and backpressure.
-`tests/backends/fpga/test_fifo.py` carries the reproduction.
+The push result is `!full`, and it was first emitted as `~full`. On a 1-bit wire
+inside a wide assignment, `~` yields `0xFFFFFFFE` — truthy — so a full channel
+looked writable, one item was dropped per full-channel pass, and the consumer
+waited for it forever. The failure looked size-dependent (a depth-16 channel
+deadlocked above 46 items, depth 20 was fine) only because it needs the producer
+to evaluate a push on a cycle where the channel happens to be full; with a
+deeper channel the timing rarely lines up.
+
+`tests/backends/fpga/test_fifo.py` now pushes 128 items through a depth-16
+channel, so it is full most of the time.
 
 ## Why netlist, not generated C
 

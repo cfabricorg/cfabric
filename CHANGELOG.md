@@ -45,11 +45,13 @@ All notable changes to CFabric are recorded here. The format follows
   index before reading the data. `tests/backends/fpga/test_fifo.py` now runs the
   differential over two real pthreads with depth 8, so backpressure is exercised
   (528 x3).
-- **Known limitation**: a depth-16 channel deadlocks above 46 items in RTL — the
-  producer goes idle with the channel empty while the consumer waits for one more.
-  Depth 20+ and depth 64 are unaffected, so the fault is in the producer's retry
-  path after enough blocks, not in the module. Recorded in `docs/rt-runtime.md`;
-  the test uses 32 items (two fills plus backpressure).
+- **Channel push emitted bitwise instead of logical not**: the push result is
+  `!full` and was written as `~full`. On a 1-bit wire inside a wide assignment
+  that is `0xFFFFFFFE`, which is truthy, so a full channel looked writable, one
+  item was dropped per full-channel pass and the consumer waited for it forever.
+  The failure only *looked* size-dependent (a depth-16 channel deadlocked above
+  46 items, depth 20 was fine) because it needs a push evaluated on a cycle where
+  the channel is full. The test now drives 128 items through a depth-16 channel.
 - **Generated pipeline top (`--verilog --tb`)** (`src/fpga/verilog.c`): a
   design that uses channels now gets a `cf_top` module — one `cf_fifo_<name>`
   per channel, every participating kernel instantiated, the sides wired, all

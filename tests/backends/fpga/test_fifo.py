@@ -27,7 +27,7 @@ unsigned chan[20];                  /* 4 header words + 16 slots */
 
 unsigned producer(void) {
     unsigned i;
-    for (i = 1; i <= 32; i++) {
+    for (i = 1; i <= 128; i++) {
         while (!cfrt_fifo_push(chan, i)) { }
     }
     return 0;
@@ -35,7 +35,7 @@ unsigned producer(void) {
 
 unsigned consumer(void) {
     unsigned i, v, sum = 0;
-    for (i = 0; i < 32; i++) {
+    for (i = 0; i < 128; i++) {
         while (cfrt_fifo_count(chan) == 0) { }
         v = cfrt_fifo_pop(chan);
         sum = sum + v;
@@ -46,8 +46,7 @@ unsigned consumer(void) {
 
 # Two real threads, depth 8 so the producer must wait for the consumer: the
 # native channel is single-producer/single-consumer, so this is the shape it is
-# for. 1..32 sums to 528; the depth-16 channel deadlocks above 46 items,
-# which is recorded in docs/rt-runtime.md.
+# for. 1..128 sums to 8256, with the channel full most of the time.
 NATIVE_MAIN = """
 #include <pthread.h>
 #include <stdio.h>
@@ -69,7 +68,7 @@ int main(void) {
 }
 """
 
-EXPECTED = "528"
+EXPECTED = "8256"
 
 
 def run(cmd, **kw):

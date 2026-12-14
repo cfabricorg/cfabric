@@ -1295,7 +1295,10 @@ static void emit_verilog_core(const IPCore *core) {
                         v_printf("                %s_wdata = ", cn);
                         if (val == WIRE_NONE) v_printf("32'd0"); else emit_verilog_wire_ref(val, b);
                         v_printf(";\n");
-                        v_printf("                w%u = ~%s_full;\n", i, cn);
+                        /* Logical not: `~` on a 1-bit wire inside a wide
+                         * context yields 0xFFFFFFFE, which is truthy and made a
+                         * full channel look writable. */
+                        v_printf("                w%u = !%s_full;\n", i, cn);
                     } else if (cap == CF_RT_CAP_FIFO_POP) {
                         v_printf("                %s_re = 1'b1;\n", cn);
                         v_printf("                w%u = %s_rdata;\n", i, cn);
