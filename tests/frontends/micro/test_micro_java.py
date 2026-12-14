@@ -117,6 +117,19 @@ def main():
                 }
             }
         """)
+        verify(EXAMPLES / "ControlFlow.java", "1\n3\n")
+        check("1\n3\n", CF, "--lang=java", "-e", """
+            class Main { public static void main(String[] args) {
+                int n = 0;
+                do n++; while (false);
+                System.out.println(n);
+                do {
+                    try { if (n == 1) continue; break; }
+                    finally { n++; }
+                } while (n < 10);
+                System.out.println(n);
+            } }
+        """)
         verify(EXAMPLES / "Finally.java", "cleanup\n8\nnegative\ncleanup\n0\ninner\npropagated\nouter\n")
         check("1\n2\n3\n9\n10\n20\n", CF, "--lang=java", "-e", """
             class Main {
@@ -299,6 +312,7 @@ class Child extends Parent {
         run(CF, "--lang=java", "--verilog", "--tb", "-o", tmp / "sum.v", "-e", numeric)
         foreign = (EXAMPLES / "Foreign.java").read_text()
         errors = [
+            (program("do {} while (1);"), "incompatible Java types"),
             ("import unknown.Missing; class Empty {}", "cannot find Java import"),
             ("interface I { int f(); } class A implements I {}", "missing implementation"),
             ("interface I { int f(); } class A implements I { void f() {} }", "incompatible"),

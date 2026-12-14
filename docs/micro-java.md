@@ -41,6 +41,12 @@ and nested up to eight dimensions. Declare the brackets on the type, as in
 `ArrayIndexOutOfBoundsException` and `NegativeArraySizeException` errors.
 Array covariance and array library methods are unsupported.
 
+## Control flow
+
+[ControlFlow.java](../examples/micro/java/ControlFlow.java) demonstrates
+loops. A `do ... while` loop runs the body at least once. A `continue`
+in the body jumps to the condition.
+
 ## Constants
 
 Use `final int limit = 10;` for a local and `static final int LIMIT = 10;`

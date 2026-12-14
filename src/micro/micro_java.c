@@ -881,6 +881,18 @@ static void statement(void) {
     int start = j.pos;
     if (at(j.pos, "{")) {
         block();
+    } else if (take("do")) {
+        OUT("do ");
+        j.loops++;
+        statement();
+        j.loops--;
+        expect("while");
+        expect("(");
+        JValue cond = expression(1);
+        check_type(J_BOOL, cond.type, start);
+        expect(")");
+        expect(";");
+        OUT("while (%s);\n", cond.code);
     } else if (take("if") || take("while")) {
         expect("(");
         JValue cond = expression(1);
