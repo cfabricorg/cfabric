@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""What each runtime capability costs in a real design, on iCE40.
+"""What each runtime capability costs in a real design, on iCE40 and Spartan-6 LX9.
 
 `--rt-list` says what a capability is; this says what choosing it costs. Each
 row is a small, complete kernel that calls that capability and nothing else,
-compiled with `--verilog` and synthesized by Yosys with `synth_ice40`. The
-`empty` row is the harness itself -- an FSMD loop with no capability -- so a
-reader can subtract it and see the capability's own price.
+compiled with `--verilog` and synthesized by Yosys twice: `synth_ice40` and
+`synth_xilinx -family xc6s` (the XC6SLX9 used by the Mimas V2). The `empty` row
+is the harness itself -- an FSMD loop with no capability -- so a reader can
+subtract it and see the capability's own price.
 
 The numbers are tool- and Yosys-version dependent. The point is the shape (an
 INLINE capability is cheap, the Lisp VM is most of an FPGA), not the last digit;
@@ -13,6 +14,7 @@ INLINE capability is cheap, the Lisp VM is most of an FPGA), not the last digit;
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -26,6 +28,16 @@ int main(void) {
     unsigned x = 0, i;
     for (i = 0; i < 8u; i = i + 1u) x = x + i;
     return (int)x;
+}
+"""
+
+LOCAL_ARRAY = """
+int main(void) {
+    unsigned a[64];
+    unsigned s = 0, i;
+    for (i = 0; i < 64u; i = i + 1u) a[i] = i;
+    for (i = 0; i < 64u; i = i + 1u) s = s + a[i];
+    return (int)s;
 }
 """
 
@@ -126,6 +138,7 @@ LISP_CLOSURE = """
 
 CASES = [
     ("empty", "c", EMPTY, "main", "the harness: a loop, no capability"),
+    ("local array (64 x u32)", "c", LOCAL_ARRAY, "main", "core-local BRAM, sync read + wait state"),
     ("cfrt_crc32", "c", CRC32, "main", "INLINE"),
     ("cfrt_sat_add_i16", "c", SAT_ADD, "main", "INLINE"),
     ("cfrt_ring_*", "c", RING, "main", "INLINE, four entry points"),
@@ -163,6 +176,32 @@ def synthesize(verilog, top, workdir, tag):
     return kinds.get("SB_LUT4", 0), bram
 
 
+def synthesize_xc6s(verilog, top, workdir, tag):
+    """Spartan-6 (XC6SLX9 / Mimas V2) LUT and block-RAM count."""
+    yosys = shutil.which("yosys")
+    if not yosys:
+        sys.exit("rt-area: yosys is not installed")
+    netlist = os.path.join(workdir, tag + "_xc6s.json")
+    result = run([yosys, "-q", "-p",
+                  f"read_verilog {verilog}; synth_xilinx -family xc6s -flatten "
+                  f"-top {top} -json {netlist}"], timeout=1800)
+    if result.returncode != 0:
+        sys.exit(f"rt-area: yosys xc6s failed for {tag}:\n{result.stderr[-1500:]}")
+    modules = json.load(open(netlist)).get("modules", {})
+    cells = modules.get(top, {}).get("cells", {})
+    kinds = {}
+    for cell in cells.values():
+        kinds[cell["type"]] = kinds.get(cell["type"], 0) + 1
+    luts = sum(n for t, n in kinds.items() if re.fullmatch(r"LUT[1-6]", t))
+    bram = sum(n for t, n in kinds.items() if t.startswith("RAMB"))
+    # Small memories (the 64-entry local array and the tiny channel) map to
+    # distributed RAM32M on Spartan-6 rather than a block RAMB; report them
+    # separately so "RAMB 0" is not read as "no inferred memory".
+    lutram = sum(n for t, n in kinds.items()
+                 if t.startswith("RAM") and not t.startswith("RAMB"))
+    return luts, bram, lutram
+
+
 def main():
     if not os.path.exists(CFABRIC):
         sys.exit(f"rt-area: missing {CFABRIC}; run make first")
@@ -184,15 +223,20 @@ def main():
             if compiled.returncode != 0:
                 sys.exit(f"rt-area: cfabric failed for {name}:\n{compiled.stderr}")
             luts, bram = synthesize(verilog, top, tmp, f"case{index}")
-            rows.append((name, note, luts, bram))
+            lx9_luts, lx9_bram, lx9_lutram = synthesize_xc6s(
+                verilog, top, tmp, f"case{index}")
+            rows.append((name, note, luts, bram, lx9_luts, lx9_bram, lx9_lutram))
 
     empty = rows[0][2]
+    empty_lx9 = rows[0][4]
     print(f"Yosys {run(['yosys', '-V']).stdout.strip().splitlines()[0]}")
-    print("| capability | kind | LUTs | BRAM | over empty |")
-    print("| :--- | :--- | ---: | ---: | ---: |")
-    for name, note, luts, bram in rows:
-        over = "n/a" if name.startswith("cfrt_fifo") else f"{luts - empty:+d}"
-        print(f"| `{name}` | {note} | {luts} | {bram} | {over} |")
+    print("| capability | kind | iCE40 LUTs | iCE40 BRAM | LX9 LUTs | LX9 RAMB | LX9 LUTRAM | LX9 over empty |")
+    print("| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |")
+    for name, note, luts, bram, lx9_luts, lx9_bram, lx9_lutram in rows:
+        over = "n/a" if name.startswith("cfrt_fifo") else f"{lx9_luts - empty_lx9:+d}"
+        print(f"| `{name}` | {note} | {luts} | {bram} | {lx9_luts} | {lx9_bram} | {lx9_lutram} | {over} |")
+    print(f"\nXC6SLX9 (Mimas V2): 5,720 slice LUTs, 11,440 FFs, 32 x 18Kb block RAM; "
+          f"page reference samples are ~30-80 LUTs (LED, debouncer, UART).")
     return 0
 
 

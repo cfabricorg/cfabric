@@ -442,32 +442,43 @@ static void emit_verilog_wire_ref(uint16_t w, uint32_t cur_bb) {
     }
 }
 
-/* Emit `wire` widened or narrowed to exactly `bits`, so a sub-word value can go
- * into a wide concatenation without an out-of-range slice. `w38[31:0]` on an
- * 8-bit wire is legal reading but Verilator reports it, and this emitter
- * generates such stores whenever a narrow constant or a u8/u16 value is written
- * into a 32-bit BRAM cell. */
-static void emit_verilog_wire_bits(uint16_t w, int bits, uint32_t cur_bb) {
-    int have = (w < MAX_NODES) ? (int)s_v_bits[w] : bits;
-    if (have <= 0) have = 64;
-    if (w == WIRE_NONE) { v_printf("%d'd0", bits); return; }
-    if (have == bits) { emit_verilog_wire_ref(w, cur_bb); return; }
-    if (have > bits) {
-        emit_verilog_wire_ref(w, cur_bb);
-        v_printf("[%d:0]", bits - 1);
-        return;
+/* A core can keep its private stack frame in local BRAM while still reading
+ * through pointer parameters or globals on the external memory port. That is
+ * safe only when every OP_STACK_ADDR is used directly as the base of a local
+ * load or store: if the address escapes (passed to a call, returned, stored),
+ * the stack frame must stay in the shared memory so the other core sees it. */
+static bool core_stack_localizable(const IPCore *core) {
+    if (core->local_mem_bytes == 0) return false;
+    bool has_stack = false;
+    for (uint32_t i = core->start_node; i < core->end_node; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if (n->flags & FLAG_DEAD) continue;
+        if (n->op == OP_STACK_ADDR) has_stack = true;
     }
-    if (s_v_uns[w]) {
-        v_printf("{{%d{1'b0}}, ", bits - have);
-        emit_verilog_wire_ref(w, cur_bb);
-        v_printf("}");
-    } else {
-        v_printf("{{%d{", bits - have);
-        emit_verilog_wire_ref(w, cur_bb);
-        v_printf("[%d]}}, ", have - 1);
-        emit_verilog_wire_ref(w, cur_bb);
-        v_printf("}");
+    if (!has_stack) return false;
+    for (uint32_t i = core->start_node; i < core->end_node; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if (n->flags & FLAG_DEAD) continue;
+        uint16_t ins[3] = { n->in0, n->in1, n->in2 };
+        for (int k = 0; k < 3; k++) {
+            uint16_t w = ins[k];
+            if (w == WIRE_NONE || w >= g_cf.node_count) continue;
+            if (g_cf.nodes[w].op != OP_STACK_ADDR) continue;
+            bool own_base = (k == 0) && (n->op == OP_MEM_LD || n->op == OP_MEM_ST);
+            if (!own_base) return false;
+        }
     }
+    return true;
+}
+
+static bool core_mem_node_local(const IPCore *core, const Node *n,
+                                bool pure_local, bool mixed_local) {
+    (void)core;
+    if (n->op != OP_MEM_LD && n->op != OP_MEM_ST) return false;
+    if (pure_local) return true;
+    if (!mixed_local) return false;
+    return n->in0 != WIRE_NONE && n->in0 < g_cf.node_count &&
+           g_cf.nodes[n->in0].op == OP_STACK_ADDR;
 }
 
 static bool core_uses_ext_mem(uint32_t core_id) {
@@ -490,7 +501,21 @@ static bool core_uses_ext_mem(uint32_t core_id) {
         }
     }
     if (!has_mem_op) return false;
-    return has_ext_base || !has_stack_op || c->local_mem_bytes == 0;
+    bool pure_local = !has_ext_base && has_stack_op && c->local_mem_bytes > 0 &&
+                      core_stack_localizable(c);
+    if (pure_local) return false;
+    bool mixed_local = core_stack_localizable(c);
+    if (mixed_local) {
+        for (uint32_t i = c->start_node; i < c->end_node; i++) {
+            const Node *n = &g_cf.nodes[i];
+            if (n->flags & FLAG_DEAD) continue;
+            if ((n->op == OP_MEM_LD || n->op == OP_MEM_ST) &&
+                !core_mem_node_local(c, n, false, true))
+                return true;
+        }
+        return false;
+    }
+    return true;
 }
 
 static bool core_uses_mem(uint32_t core_id) {
@@ -502,8 +527,9 @@ static bool core_uses_mem(uint32_t core_id) {
  * put a callee's arrays on top of its caller's -- main's program buffer and the
  * VM's stack, for instance -- and the call would silently corrupt the caller.
  * Each core therefore gets a region of its own, sized by the frame the frontend
- * laid out for it. A core whose memory is entirely private (a local BRAM) is
- * addressed inside that memory and takes no base. */
+ * laid out for it. A core whose stack is localized to local BRAM is addressed
+ * inside that memory (zero-based) and uses no shared-frame base; a core that
+ * also has pointer/global accesses still uses the shared memory port for them. */
 static uint32_t s_core_frame_base[MAX_CORES];
 static uint32_t s_frame_end;
 static bool     s_frame_ready;
@@ -550,7 +576,8 @@ static void emit_verilog_core(const IPCore *core) {
     /* Pass 1: Partition live nodes into FSM basic blocks (1..num_bb) */
     uint32_t num_bb = 0;
     bool cur_has_nodes = false;
-    bool has_mem = false;
+    bool has_mem_op = false;
+    bool has_callee_mem = false;
     bool has_stack_addr = false;
     bool has_ext_base = false;
     bool has_tail = false;
@@ -574,7 +601,7 @@ static void emit_verilog_core(const IPCore *core) {
                        g_cf.externs[n->imm].name);
             }
         }
-        if (n->op == OP_MEM_LD || n->op == OP_MEM_ST) has_mem = true;
+        if (n->op == OP_MEM_LD || n->op == OP_MEM_ST) has_mem_op = true;
         if (n->op == OP_STACK_ADDR) has_stack_addr = true;
         if (n->op == OP_GLOB_ADDR || n->op == OP_STR_ADDR) has_ext_base = true;
         if (n->op == OP_CORE_TAIL) has_tail = true;
@@ -590,7 +617,7 @@ static void emit_verilog_core(const IPCore *core) {
              * node's block, and skipping it leaves a stale block id that makes
              * the call's result look cross-block. */
             if (!is_port) {
-                if (core_uses_mem(cid)) has_mem = true;
+                if (core_uses_mem(cid)) has_callee_mem = true;
                 bool seen = false;
                 for (uint32_t k = 0; k < num_call_cores; k++) {
                     if (call_cores[k] == cid) { seen = true; break; }
@@ -645,8 +672,20 @@ static void emit_verilog_core(const IPCore *core) {
     if (cur_has_nodes) s_bb_end[num_bb++] = end;
     if (num_bb == 0) return;
 
-    bool use_local_bram = has_mem && has_stack_addr && !has_ext_base && core->local_mem_bytes > 0;
-    if (use_local_bram) has_mem = false;
+    bool pure_local = has_mem_op && has_stack_addr && !has_ext_base &&
+                      core->local_mem_bytes > 0 && core_stack_localizable(core);
+    bool mixed_local = !pure_local && has_mem_op && core_stack_localizable(core);
+    bool use_local_bram = pure_local || mixed_local;
+    bool has_mem_port = has_callee_mem;
+    if (has_mem_op && !pure_local) {
+        for (uint32_t i = start; i < end; i++) {
+            const Node *n = &g_cf.nodes[i];
+            if (n->flags & FLAG_DEAD) continue;
+            if ((n->op == OP_MEM_LD || n->op == OP_MEM_ST) &&
+                !core_mem_node_local(core, n, pure_local, mixed_local))
+                has_mem_port = true;
+        }
+    }
     uint32_t frame_base = 0;
     if (!use_local_bram) {
         build_core_frame_bases();
@@ -657,6 +696,24 @@ static void emit_verilog_core(const IPCore *core) {
         lmem_words = (core->local_mem_bytes + 7u) / 8u;
         if (lmem_words < 2u) lmem_words = 2u;
         while ((1u << lmem_aw) < lmem_words && lmem_aw < 16u) lmem_aw++;
+    }
+    /* Local memory is a synchronous single-port RAM, so every load or store
+     * gets one wait state: the read state presents the address, the wait state
+     * consumes the registered read data (and, for a sub-word store, writes back
+     * the merged word). Each memory node already ends its basic block, so the
+     * wait state is the only extra state per access. */
+    uint32_t wait_nodes[MAX_VERILOG_BLOCKS];
+    uint32_t num_wait_nodes = 0;
+    if (use_local_bram) {
+        for (uint32_t b = 0; b < num_bb; b++) {
+            uint32_t i = s_bb_end[b];
+            while (i > s_bb_start[b] && (g_cf.nodes[i - 1].flags & FLAG_DEAD)) i--;
+            if (i > s_bb_start[b]) {
+                const Node *last = &g_cf.nodes[i - 1];
+                if (core_mem_node_local(core, last, pure_local, mixed_local))
+                    wait_nodes[num_wait_nodes++] = i - 1;
+            }
+        }
     }
 
     /* Detect cross-block SSA wires */
@@ -757,7 +814,7 @@ static void emit_verilog_core(const IPCore *core) {
                        core->name, cn, VFIFO_MAX_PRODUCERS);
         }
     }
-    if (has_mem) {
+    if (has_mem_port) {
         v_printf("    output reg  [63:0] mem_addr,\n");
         v_printf("    output reg  [63:0] mem_wdata,\n");
         v_printf("    output reg         mem_we,\n");
@@ -790,6 +847,13 @@ static void emit_verilog_core(const IPCore *core) {
     if (num_div_nodes > 0) {
         v_printf("    localparam [15:0] ST_DIV = 16'd%u;\n", num_bb + 2 + num_call_nodes);
     }
+    {
+        uint32_t base = num_bb + 2 + num_call_nodes + (num_div_nodes > 0 ? 1u : 0u);
+        for (uint32_t k = 0; k < num_wait_nodes; k++) {
+            v_printf("    localparam [15:0] ST_LM_%u = 16'd%u;\n",
+                     wait_nodes[k], base + k);
+        }
+    }
     v_printf("\n");
 
     v_printf("    reg [15:0] state, next_state;\n");
@@ -806,11 +870,14 @@ static void emit_verilog_core(const IPCore *core) {
         v_printf("    assign out_valid = (state == ST_DONE);\n");
     }
     if (use_local_bram) {
-        v_printf("    reg  [63:0] lmem [0:%u];\n", (unsigned)(lmem_words - 1));
+        uint32_t lmem_slots = (1u << lmem_aw);
+        if (lmem_slots < lmem_words) lmem_slots = lmem_words;
+        v_printf("    reg  [63:0] lmem [0:%u];\n", (unsigned)(lmem_slots - 1));
         v_printf("    reg  [63:0] lmem_addr;\n");
         v_printf("    reg  [63:0] lmem_wdata;\n");
         v_printf("    reg         lmem_we;\n");
-        v_printf("    wire [63:0] lmem_rdata = lmem[lmem_addr[%u:3]];\n", (unsigned)(lmem_aw + 2));
+        v_printf("    reg  [63:0] lmem_rdata;\n");
+        v_printf("    reg  [63:0] lmem_addr_q, lmem_val_q;\n");
     }
     for (uint16_t f = 0; f < core->num_locals; f++) {
         v_printf("    reg ");
@@ -931,7 +998,7 @@ static void emit_verilog_core(const IPCore *core) {
             if (f_pop[k])  v_printf("        %s_re    = 1'b0;\n", s_fifos[k].name);
         }
     }
-    if (has_mem) {
+    if (has_mem_port) {
         v_printf("        mem_addr    = 64'd0;\n");
         v_printf("        mem_wdata   = 64'd0;\n");
         v_printf("        mem_we      = 1'b0;\n");
@@ -1276,8 +1343,10 @@ static void emit_verilog_core(const IPCore *core) {
                          (int)(n->imm + (int32_t)frame_base));
                 break;
             case OP_MEM_LD: {
-                const char *abus = use_local_bram ? "lmem_addr" : "mem_addr";
-                const char *rbus = use_local_bram ? "lmem_rdata" : "mem_rdata";
+                bool local_mem = use_local_bram &&
+                    core_mem_node_local(core, n, pure_local, mixed_local);
+                const char *abus = local_mem ? "lmem_addr" : "mem_addr";
+                const char *rbus = local_mem ? "lmem_rdata" : "mem_rdata";
                 v_printf("                %s = ", abus); emit_verilog_wire_ref(n->in0, b);
                 if (n->in1 != WIRE_NONE) {
                     v_printf(" + ("); emit_verilog_wire_ref(n->in1, b);
@@ -1285,25 +1354,18 @@ static void emit_verilog_core(const IPCore *core) {
                 }
                 if (n->imm != 0) v_printf(" + 64'sd%d", n->imm);
                 v_printf(";\n");
-                uint8_t mk = MEM_AUX_KIND(n->aux);
-                if (use_local_bram && (mk == MEM_I32 || mk == MEM_U32)) {
-                    v_printf("                w%u = %s(%s[2] ? %s[63:32] : %s[31:0]);\n",
-                             i, mk == MEM_I32 ? "$signed" : "", abus, rbus, rbus);
-                } else if (use_local_bram && (mk == MEM_I16 || mk == MEM_U16)) {
-                    v_printf("                w%u = %s((%s[2:1] == 2'd0) ? %s[15:0] : (%s[2:1] == 2'd1) ? %s[31:16] : (%s[2:1] == 2'd2) ? %s[47:32] : %s[63:48]);\n",
-                             i, mk == MEM_I16 ? "$signed" : "", abus, rbus, abus, rbus, abus, rbus, rbus);
-                } else if (use_local_bram && (mk == MEM_I8 || mk == MEM_U8)) {
-                    v_printf("                w%u = %s(%s[(%s[2:0] * 8) +: 8]);\n",
-                             i, mk == MEM_I8 ? "$signed" : "", rbus, abus);
-                } else {
-                    v_printf("                w%u = $signed(%s);\n", i, rbus);
+                if (local_mem) {
+                    v_printf("                next_state = ST_LM_%u;\n", i);
+                    explicit_jump = true;
+                    break;
                 }
+                v_printf("                w%u = $signed(%s);\n", i, rbus);
                 break;
             }
             case OP_MEM_ST: {
-                const char *abus = use_local_bram ? "lmem_addr" : "mem_addr";
-                const char *wbus = use_local_bram ? "lmem_wdata" : "mem_wdata";
-                const char *ebus = use_local_bram ? "lmem_we" : "mem_we";
+                bool local_mem = use_local_bram &&
+                    core_mem_node_local(core, n, pure_local, mixed_local);
+                const char *abus = local_mem ? "lmem_addr" : "mem_addr";
                 v_printf("                %s  = ", abus); emit_verilog_wire_ref(n->in0, b);
                 if (n->in1 != WIRE_NONE) {
                     v_printf(" + ("); emit_verilog_wire_ref(n->in1, b);
@@ -1311,31 +1373,18 @@ static void emit_verilog_core(const IPCore *core) {
                 }
                 if (n->imm != 0) v_printf(" + 64'sd%d", n->imm);
                 v_printf(";\n");
+                if (local_mem) {
+                    v_printf("                next_state = ST_LM_%u;\n", i);
+                    explicit_jump = true;
+                    break;
+                }
                 uint8_t mk = MEM_AUX_KIND(n->aux);
-                if (use_local_bram && (mk == MEM_I32 || mk == MEM_U32)) {
-                    v_printf("                %s = %s[2] ? {", wbus, abus);
-                    emit_verilog_wire_bits(n->in2, 32, b);
-                    v_printf(", lmem_rdata[31:0]} : {lmem_rdata[63:32], ");
-                    emit_verilog_wire_bits(n->in2, 32, b);
-                    v_printf("};\n");
-                } else if (use_local_bram && (mk == MEM_I16 || mk == MEM_U16)) {
-                    v_printf("                %s = (lmem_rdata & ~(64'hFFFF << (%s[2:1] * 16))) | ({48'd0, ", wbus, abus);
-                    emit_verilog_wire_bits(n->in2, 16, b);
-                    v_printf("} << (%s[2:1] * 16));\n", abus);
-                } else if (use_local_bram && (mk == MEM_I8 || mk == MEM_U8)) {
-                    v_printf("                %s = (lmem_rdata & ~(64'hFF << (%s[2:0] * 8))) | ({56'd0, ", wbus, abus);
-                    emit_verilog_wire_bits(n->in2, 8, b);
-                    v_printf("} << (%s[2:0] * 8));\n", abus);
-                } else {
-                    v_printf("                %s = ", wbus); emit_verilog_wire_ref(n->in2, b); v_printf(";\n");
-                }
-                v_printf("                %s    = 1'b1;\n", ebus);
-                if (!use_local_bram) {
-                    uint8_t sz = (mk == MEM_I8 || mk == MEM_U8) ? 0u
-                               : (mk == MEM_I16 || mk == MEM_U16) ? 1u
-                               : (mk == MEM_I32 || mk == MEM_U32) ? 2u : 3u;
-                    v_printf("                mem_size  = 2'd%u;\n", (unsigned)sz);
-                }
+                v_printf("                mem_wdata = "); emit_verilog_wire_ref(n->in2, b); v_printf(";\n");
+                v_printf("                mem_we    = 1'b1;\n");
+                uint8_t sz = (mk == MEM_I8 || mk == MEM_U8) ? 0u
+                           : (mk == MEM_I16 || mk == MEM_U16) ? 1u
+                           : (mk == MEM_I32 || mk == MEM_U32) ? 2u : 3u;
+                v_printf("                mem_size  = 2'd%u;\n", (unsigned)sz);
                 break;
             }
             case OP_GLOB_ADDR:
@@ -1478,6 +1527,43 @@ static void emit_verilog_core(const IPCore *core) {
         v_printf("            end\n");
     }
 
+    for (uint32_t k = 0; k < num_wait_nodes; k++) {
+        uint32_t i = wait_nodes[k];
+        const Node *n = &g_cf.nodes[i];
+        uint32_t b = s_node_bb[i];
+        uint8_t mk = MEM_AUX_KIND(n->aux);
+        v_printf("            ST_LM_%u: begin\n", i);
+        if (n->op == OP_MEM_LD) {
+            if (mk == MEM_I32 || mk == MEM_U32) {
+                v_printf("                w%u = %s(lmem_addr_q[2] ? lmem_rdata[63:32] : lmem_rdata[31:0]);\n",
+                         i, mk == MEM_I32 ? "$signed" : "");
+            } else if (mk == MEM_I16 || mk == MEM_U16) {
+                v_printf("                w%u = %s((lmem_addr_q[2:1] == 2'd0) ? lmem_rdata[15:0] : (lmem_addr_q[2:1] == 2'd1) ? lmem_rdata[31:16] : (lmem_addr_q[2:1] == 2'd2) ? lmem_rdata[47:32] : lmem_rdata[63:48]);\n",
+                         i, mk == MEM_I16 ? "$signed" : "");
+            } else if (mk == MEM_I8 || mk == MEM_U8) {
+                v_printf("                w%u = %s(lmem_rdata[(lmem_addr_q[2:0] * 8) +: 8]);\n",
+                         i, mk == MEM_I8 ? "$signed" : "");
+            } else {
+                v_printf("                w%u = $signed(lmem_rdata);\n", i);
+            }
+        } else {
+            v_printf("                lmem_addr = lmem_addr_q;\n");
+            if (mk == MEM_I32 || mk == MEM_U32) {
+                v_printf("                lmem_wdata = lmem_addr_q[2] ? {lmem_val_q[31:0], lmem_rdata[31:0]} : {lmem_rdata[63:32], lmem_val_q[31:0]};\n");
+            } else if (mk == MEM_I16 || mk == MEM_U16) {
+                v_printf("                lmem_wdata = (lmem_rdata & ~(64'hFFFF << (lmem_addr_q[2:1] * 16))) | ({48'd0, lmem_val_q[15:0]} << (lmem_addr_q[2:1] * 16));\n");
+            } else if (mk == MEM_I8 || mk == MEM_U8) {
+                v_printf("                lmem_wdata = (lmem_rdata & ~(64'hFF << (lmem_addr_q[2:0] * 8))) | ({56'd0, lmem_val_q[7:0]} << (lmem_addr_q[2:0] * 8));\n");
+            } else {
+                v_printf("                lmem_wdata = lmem_val_q;\n");
+            }
+            v_printf("                lmem_we    = 1'b1;\n");
+        }
+        if (b + 1 < num_bb) v_printf("                next_state = ST_BB%u;\n", b + 2);
+        else                v_printf("                next_state = ST_DONE;\n");
+        v_printf("            end\n");
+    }
+
     for (uint32_t k = 0; k < num_call_nodes; k++) {
         uint32_t ci = call_nodes[k];
         uint32_t cb = call_node_bb[k];
@@ -1556,6 +1642,10 @@ static void emit_verilog_core(const IPCore *core) {
         v_emit_zero_lit(s_ff_bits[f], s_ff_uns[f]);
         v_printf(";\n");
     }
+    if (use_local_bram) {
+        v_printf("            lmem_addr_q <= 64'd0;\n");
+        v_printf("            lmem_val_q  <= 64'd0;\n");
+    }
     if (num_div_nodes > 0) {
         v_printf("            div_cnt       <= 7'd0;\n");
         v_printf("            div_q         <= %u'd0;\n", (unsigned)max_div_bits);
@@ -1579,8 +1669,19 @@ static void emit_verilog_core(const IPCore *core) {
     v_printf("            result <= next_result;\n");
     if (!use_stream) v_printf("            done   <= (next_state == ST_DONE);\n");
     if (use_local_bram) {
-        v_printf("            if (lmem_we) lmem[lmem_addr[%u:3]] <= lmem_wdata;\n",
-                 (unsigned)(lmem_aw + 2));
+        for (uint32_t k = 0; k < num_wait_nodes; k++) {
+            uint32_t i = wait_nodes[k];
+            const Node *n = &g_cf.nodes[i];
+            uint32_t b = s_node_bb[i];
+            v_printf("            if (state == ST_BB%u) begin\n", b + 1);
+            v_printf("                lmem_addr_q <= lmem_addr;\n");
+            if (n->op == OP_MEM_ST) {
+                v_printf("                lmem_val_q <= ");
+                emit_verilog_wire_ref(n->in2, b);
+                v_printf(";\n");
+            }
+            v_printf("            end\n");
+        }
     }
     for (uint16_t f = 0; f < core->num_locals; f++) {
         v_printf("            ff_%u <= next_ff_%u;\n", (unsigned)f, (unsigned)f);
@@ -1608,7 +1709,12 @@ static void emit_verilog_core(const IPCore *core) {
     }
     for (uint32_t i = start; i < end; i++) {
         if (s_cross_bb[i]) {
-            v_printf("            if (state == ST_BB%u) r_w%u <= w%u;\n", s_node_bb[i] + 1, i, i);
+            bool local_load = use_local_bram && g_cf.nodes[i].op == OP_MEM_LD &&
+                core_mem_node_local(core, &g_cf.nodes[i], pure_local, mixed_local);
+            if (local_load)
+                v_printf("            if (state == ST_LM_%u) r_w%u <= w%u;\n", i, i, i);
+            else
+                v_printf("            if (state == ST_BB%u) r_w%u <= w%u;\n", s_node_bb[i] + 1, i, i);
         }
         const Node *pn = &g_cf.nodes[i];
         if (!(pn->flags & FLAG_DEAD) && pn->op == OP_EXTERN_CALL &&
@@ -1665,6 +1771,15 @@ static void emit_verilog_core(const IPCore *core) {
     }
     v_printf("        end\n");
     v_printf("    end\n");
+    if (use_local_bram) {
+        v_printf("\n    // Synchronous single-port local memory (inferred as block RAM).\n");
+        v_printf("    always @(posedge clk) begin\n");
+        v_printf("        if (lmem_we) lmem[lmem_addr[%u:3]] <= lmem_wdata;\n",
+                 (unsigned)(lmem_aw + 2));
+        v_printf("        lmem_rdata <= lmem[lmem_addr[%u:3]];\n",
+                 (unsigned)(lmem_aw + 2));
+        v_printf("    end\n");
+    }
     v_printf("endmodule\n\n");
 }
 

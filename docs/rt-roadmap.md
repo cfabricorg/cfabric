@@ -389,13 +389,15 @@ outside the bytecode subset is now a diagnostic that names the form and its
 line, not a zero.
 
 The price is measured too. `make rt-area` synthesizes one complete kernel per
-capability and prints the table in [`rt-runtime.md`](rt-runtime.md): 6,323 LUTs
-for the base VM with a two-word program (6,325 for `(fib 8)`), and 8,470 for the
-capture machine on two live closures — against 103 for an empty harness and 90
-for the scheduler. The base is ~85% of an iCE40 UP5K; capture is over the 5k
-part and belongs on an 8k one. That is the number to read before deciding that
-the next language feature belongs in the interpreter rather than in the
-compiler.
+capability and prints the table in [`rt-runtime.md`](rt-runtime.md), now for both
+iCE40 and the Mimas V2's XC6SLX9: the base VM is 4,623 LUTs and 4 BRAM for a
+two-word program (4,692 LUTs and 4 BRAM for `(fib 8)`), and 6,544 LUTs and 4 BRAM
+for the capture machine on two live closures — against 103 for an empty harness
+and 90 for the scheduler on iCE40 (2,339 LX9 LUTs over empty for the base VM,
+3,049 for capture). The base fits a 5k iCE40 part again and the LX9's 5,720 LUTs
+with room to spare; capture belongs on the LX9 or an 8k iCE40. That is the
+number to read before deciding that the next language feature belongs in the
+interpreter rather than in the compiler.
 
 Division is the first feature that cost real hardware — about 800 LUTs for the
 divider, paid by every program because the opcodes live in the interpreter — and

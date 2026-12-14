@@ -22,6 +22,22 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Core-local memory in block RAM, mixed local/external memory, and XC6SLX9
+  (Mimas V2) area rows**: `src/fpga/verilog.c` now emits a core's local memory
+  as a synchronous single-port RAM with one wait state per load/store (a
+  sub-word store reads and merges in the wait state), so Yosys infers
+  `SB_RAM40_4K` on iCE40 and `RAMB8BWER` on Spartan-6 instead of registers.
+  A core can keep its private stack frame in local BRAM while pointer
+  parameters/globals still use the external memory port; escaped stack
+  addresses fall back to shared memory. The Lisp VM's frame/call stack/globals/
+  heap now land in 4 BRAM: base VM 6,323 -> 4,623 LUTs (fits iCE40 UP5K and
+  LX9), capture 8,470 -> 6,544 LUTs; the 64 x u32 local-array probe is 316 LUTs
+  and 4 BRAM (was 1,727 LUTs and 0 BRAM with the asynchronous read).
+  `tools/rt_area.py` adds `synth_xilinx -family xc6s -flatten` and prints LX9
+  LUTs/RAMB/LUTRAM next to iCE40 per row, plus the 5,720-LUT/11,440-FF/32x18Kb
+  budget and the page's ~30-80 LUT calibration examples. `mixed_local_bram`
+  exercises a pointer parameter and a private local array at once in
+  `test-fpga-hls`, and `test-rt` asserts the VM's frame infers block RAM.
 - **`bench/lisp/rule110.lisp`**: a 16-cell, 8-generation Rule 110 tape using
   vectors, bitwise ops and tail loops; its checksum (49282) matches
   `bench/c/rule110.c` in both the IR path and the VM oracle. `make-vector` now
@@ -31,10 +47,11 @@ All notable changes to CFabric are recorded here. The format follows
   a caller-owned 64-word bump-allocated heap inside the VM (out-of-range reads
   zero, writes are ignored), the same primitives in the capture VM, the CORE
   evaluator (lists of fixnums) and the direct IR lowering (a global data-arena
-  heap plus a bump counter, bounds-checked with branches). Cost: base VM
-  5,144 -> 6,323 LUTs and capture 7,330 -> 8,470 (the zeroing loop is included), because the 64-word heap is
-  synthesized as registers; getting it into BRAM is the next measured target.
-  The direct IR program still folds to a few LUTs. `bench/lisp/rule110.lisp`
+  heap plus a bump counter, bounds-checked with branches). The first lowering
+  cost base VM 5,144 -> 6,323 LUTs and capture 7,330 -> 8,470 (the zeroing loop
+  included) because the frames/heap were register-backed; the block-RAM entry
+  below brings them to 4,623 / 6,544 LUTs with 4 BRAM. The direct IR program
+  still folds to a few LUTs. `bench/lisp/rule110.lisp`
   matches `bench/c/rule110.c` at 49282 in the IR path and the VM oracle; the
   VM zeroes vector words on allocation (and its area table row records that).
 - **Lisp bitwise operations** (`&`, `|`, `^`, `<<`, `>>`): new opcodes 21–25 in
@@ -70,7 +87,8 @@ All notable changes to CFabric are recorded here. The format follows
   recursive RTL calls fall back to the bytecode VM, which remains the oracle and
   the fallback; `CF_LISP_VM=1` forces it. A non-recursive program no longer
   mentions `cfrt_lisp_vm` in its RTL: `(sq 7)` synthesizes to 5 LUTs against
-  4,588 for the VM (the IR optimizer folds the closed program), and native
+  4,588 for the VM at the time (4,623 with the block-RAM frame; see the price
+  table), and native
   `(fib 30)` runs within a small factor of clang in `tools/oracle.py`, which
   compares the five benchmark kernels against clang, gcc, swiftc and Chez with
   identical checksums.

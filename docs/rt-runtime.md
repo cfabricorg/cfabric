@@ -295,10 +295,11 @@ evaluator reads them, one table and no convention to drift:
 
 The instruction word is five opcode bits and a 27-bit payload. Opcodes 15–19
 exist only in the capture evaluator described below; the base evaluator uses
-0–14 plus 20 `TAILCALL`, 21–25 bitwise and 26–28 vectors, which cost extra
-decode (4,588 -> 5,144 -> 6,323 LUTs for a two-word program; the 64-word heap is
-registers, so it pushes the base VM over an iCE40 UP5K and is the first target
-for a BRAM/port heap) and are what make a loop written
+0–14 plus 20 `TAILCALL`, 21–25 bitwise and 26–28 vectors. The extra decode
+pushed the two-word program from 4,588 to 5,144 and 6,323 LUTs while the VM's
+frame and heap were register-backed; with synchronous core-local BRAM (see the
+price table) it is 4,623 LUTs and four `SB_RAM40_4K` blocks. Those opcodes are
+what make a loop written
 as tail recursion constant depth (`(loop 100000 0)` is one frame in the VM,
 where a non-tail call of depth 8 is still the bound). The direct IR lowering
 emits `OP_CORE_TAIL` and the ordinary bitwise IR ops for the same positions.
@@ -416,7 +417,8 @@ RTL target, where a Verilog module cannot instantiate itself) falls back to
 emitting C around `cfrt_lisp_vm` — or `cfrt_lisp_vm_capture` when the program
 closes over a frame. `CF_LISP_VM=1` forces the VM; it stays the oracle for the
 direct path. A non-recursive program synthesizes with no VM module at all:
-`(sq 7)` is folded by the IR optimizer to 5 LUTs, against 6,323 for the VM. The capability scan sees which call it made and
+`(sq 7)` is folded by the IR optimizer to 5 LUTs, against 4,623 for the VM
+(with 4 BRAM). The capability scan sees which call it made and
 appends that LOWERED body, so `--verilog` synthesizes exactly the evaluator the
 native run used, and a program without closures does not carry the capture
 machinery. The frontend itself is host code and spends no LUTs.
@@ -445,45 +447,51 @@ the slot table only afterwards, so bindings are parallel and an inner `let`
 shadows a parameter; the slot ends with the body. Assignment is a `STORE`
 followed by the `LOAD` that makes the expression worth its value. Widening the
 frame from four slots to eight, which is what gives `let` room, measured **one
-LUT** more on the same design — the arrays are register files, and the address
-width was already there.
+LUT** more on the same design at the time — the arrays were register files then
+and the address width was already there; the VM's frame is now a local BRAM.
 
 ### The price of each capability
 
 Choosing a capability should be an informed decision, so the price is measured
 rather than described. `make rt-area` (`tools/rt_area.py`) compiles one small
-complete kernel per capability with `--verilog` and synthesizes it with Yosys
-`synth_ice40`; the `empty` row is the harness itself, a loop with no capability,
-and the last column subtracts it from the single-kernel rows. The Lisp rows are a
-whole `.lisp` program, including the array of words and the loop that loads them.
+complete kernel per capability with `--verilog` and synthesizes each one twice:
+Yosys `synth_ice40` and `synth_xilinx -family xc6s -flatten` for the XC6SLX9 on
+the Mimas V2. The `empty` row is the harness itself, a loop with no capability;
+the last column subtracts it from the LX9 single-kernel rows. The Lisp rows are
+whole `.lisp` programs, including the array of words and the loop that loads
+them. `LX9 LUTs` counts Yosys `LUT1`-`LUT6` primitives, `LX9 RAMB` counts
+`RAMB*` block-RAM cells and `LX9 LUTRAM` counts distributed `RAM*` cells.
 
-| capability | kind | LUTs | BRAM | over empty |
-| :--- | :--- | ---: | ---: | ---: |
-| `empty` | the harness: a loop, no capability | 103 | 0 | +0 |
-| `cfrt_crc32` | INLINE | 152 | 0 | +49 |
-| `cfrt_sat_add_i16` | INLINE | 180 | 0 | +77 |
-| `cfrt_ring_*` | INLINE, four entry points | 700 | 0 | +597 |
-| `cfrt_pool_*` | INLINE, four entry points | 287 | 0 | +184 |
-| `cfrt_sched_next` | LOWERED | 193 | 0 | +90 |
-| `cfrt_fifo_*` | PORT: two kernels + one module | 283 | 2 | n/a |
-| `lisp IR (sq 7)` | direct IR, constant-folded | 5 | 0 | -98 |
-| `cfrt_lisp_vm (2 words)` | LOWERED, a literal | 4,588 | 0 | +4,485 |
-| `cfrt_lisp_vm (fact 5)` | LOWERED, recursion | 4,583 | 0 | +4,480 |
-| `cfrt_lisp_vm (fib 8)` | LOWERED, the largest base program | 4,585 | 0 | +4,482 |
-| `cfrt_lisp_vm_capture (two adders)` | LOWERED, tagged + environments | 6,666 | 0 | +6,563 |
+| capability | kind | iCE40 LUTs | iCE40 BRAM | LX9 LUTs | LX9 RAMB | LX9 LUTRAM | LX9 over empty |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `empty` | the harness: a loop, no capability | 103 | 0 | 110 | 0 | 0 | +0 |
+| `local array (64 x u32)` | core-local BRAM, sync read + wait state | 316 | 4 | 224 | 0 | 8 | +114 |
+| `cfrt_crc32` | INLINE | 152 | 0 | 128 | 0 | 0 | +18 |
+| `cfrt_sat_add_i16` | INLINE | 180 | 0 | 141 | 0 | 0 | +31 |
+| `cfrt_ring_*` | INLINE, four entry points | 700 | 0 | 477 | 0 | 0 | +367 |
+| `cfrt_pool_*` | INLINE, four entry points | 287 | 0 | 124 | 0 | 0 | +14 |
+| `cfrt_sched_next` | LOWERED | 193 | 0 | 177 | 0 | 0 | +67 |
+| `cfrt_fifo_*` | PORT: two kernels + one module | 283 | 2 | 207 | 0 | 6 | n/a |
+| `lisp IR (sq 7)` | direct IR, folded | 5 | 0 | 4 | 0 | 0 | -106 |
+| `cfrt_lisp_vm (2 words)` | LOWERED, a literal | 4,623 | 4 | 2,449 | 2 | 0 | +2,339 |
+| `cfrt_lisp_vm (fact 5)` | LOWERED, recursion | 4,661 | 4 | 2,460 | 2 | 0 | +2,350 |
+| `cfrt_lisp_vm (fib 8)` | LOWERED, the largest base program | 4,692 | 4 | 2,446 | 2 | 0 | +2,336 |
+| `cfrt_lisp_vm_capture (two adders)` | LOWERED, tagged + environments | 6,544 | 4 | 3,159 | 2 | 0 | +3,049 |
 
 Measured with Yosys 0.71+post on the kernels in `tools/rt_area.py`; the last
-digit moves with the tool, the shape does not. Four readings matter:
+digit moves with the tool, the shape does not. Five readings matter:
 
-- **The base Lisp VM is 4.5k LUTs**, about 85% of an iCE40 UP5K (5,280). A user
-  who only needs a hash or a channel should see that before choosing it;
-  `--rt-list` says what a capability does, this table says what it costs.
+- **The base Lisp VM fits a 5k part again.** Its frame, call stack, globals and
+  64-word vector heap now live in four `SB_RAM40_4K` blocks, and the two-word
+  program is **4,623 LUTs** (down from 6,323 when that storage was registers),
+  about 88% of an iCE40 UP5K (5,280) and comfortably under the LX9's 5,720.
 - **Capture is a second capability, not a tax on the first.** The tagged
-  evaluator is **6,666 LUTs**, about 2,100 more than the base one, and it is
-  synthesized only when the program closes over a frame. On a 5k part that is the
-  difference between fitting and not; on an 8k part it is a choice. This is why
-  `cfrt_lisp_captures` exists: the compiler reports the dialect, so the program
-  names the machine it actually needs.
+  evaluator is **6,544 LUTs and 4 BRAM** on iCE40, about 1,900 more than the
+  base one, and 3,159 LX9 LUTs plus 2 `RAMB8BWER`; it is synthesized only when
+  the program closes over a frame. On a 5k part that is the difference between
+  fitting and not; on the LX9 it fits. This is why `cfrt_lisp_captures` exists:
+  the compiler reports the dialect, so the program names the machine it actually
+  needs.
 - **The machine is mostly not the arithmetic.** The `(fib 8)` design measured
   3,524 LUTs before the divider existed, so the divider and the exact-width
   multipliers are roughly 1,000 LUTs of the total -- paid by every program,
@@ -491,7 +499,24 @@ digit moves with the tool, the shape does not. Four readings matter:
 - **A channel is cheaper than a ring in the same kernel** (283 LUTs and 2 BRAM
   for two kernels and the module, against 597 LUTs for the inlined ring). The
   PORT kind moves the queue out of the caller's logic into a block RAM module;
-  that is what a port is for.
+  on Spartan-6 Yosys maps the same depth-8 queue to six distributed `RAM32M`
+  cells because it is too small for a block RAM, which is why that row shows
+  `0 RAMB, 6 LUTRAM` rather than no memory.
+- **The Mimas V2 budget is the XC6SLX9**: 5,720 slice LUTs, 11,440 flip-flops,
+  32 x 18 Kb = 576 Kb block RAM, 16 DSP48A1 and 200 I/O. The page's sample
+  projects calibrate "small" as roughly 30-80 LUTs (LED blinker ~30, button
+  debouncer ~50, UART transmitter ~80); the INLINE capabilities here sit in that
+  range, while the interpreter only earns its keep when the program itself
+  would be much larger. The LX9 column is conservative: Yosys emits a mix of
+  LUT1-LUT6 primitives and does not pack pairs into one LUT6.
+
+The `local array (64 x u32)` row is the memory proof: 316 LUTs and four
+`SB_RAM40_4K` on iCE40, down from 1,727 LUTs and zero BRAM when the local read
+was asynchronous; on LX9 the same 256-byte array is eight distributed `RAM32M`
+cells, while the VM's larger frame crosses Yosys's threshold and becomes two
+`RAMB8BWER`. A core can keep its private stack frame in local BRAM while pointer
+parameters and globals still use the external memory port; if a stack address
+escapes to another core or a global, that core falls back to shared memory.
 
 `CORE` capabilities have no RTL form and no row: `--rt-list` marks them
 `[native only: compiled C]`.
@@ -813,8 +838,9 @@ a *program*, not a capability. A capability was either native compiled C
 Making the VM the third thing — a C body the compiler lowers into the netlist —
 is the feature described at the top of this section, and it now ships:
 `cfrt_lisp_vm` with frames, calls and recursion measured **3,520 LUTs and
-0 BRAM** before the divider and the capture split; the base evaluator now
-measures **6,323 LUTs** for a two-word program and **6,325** for `(fib 8)`
+0 BRAM** before the divider and the capture split; after vectors and the
+synchronous local-BRAM frame the base evaluator now measures **4,623 LUTs and
+4 BRAM** for a two-word program and **4,692 LUTs and 4 BRAM** for `(fib 8)`
 (the price table above is the current number), and `cfrt_lisp_compile` puts
 source in front of it.
 
@@ -848,10 +874,12 @@ budget, so the shared IR keeps its program-order form.
 
 ## The testbench memory model
 
-A kernel that mentions a global or a string (a `printf` format, for instance)
-gets the external memory port instead of local BRAM, and until recently the
-generated testbench modelled that memory as 1024 64-bit words addressed by
-`mem_addr[12:3]`. Two 32-bit elements at byte offsets 0 and 4 therefore aliased
+A core with only private stack storage keeps its frame in synchronous local BRAM
+and has no external memory port. A core that also reads a global, a string or a
+pointer parameter gets both: stack accesses go through the BRAM wait-state path
+and pointer/global accesses go out the external port. Until recently every core
+that mentioned a global or string got only the external port, and the generated
+testbench modelled that memory as 1024 64-bit words addressed by `mem_addr[12:3]`. Two 32-bit elements at byte offsets 0 and 4 therefore aliased
 to the same word, and any u32 or u8 array in such a kernel produced wrong
 results in simulation while being correct natively — which is what made the
 first ring tests look like a scheduler bug.
@@ -864,8 +892,9 @@ The data arena is preloaded byte by byte.
 
 Back-to-back memory operations also had to become width-correct: a narrow value
 stored into a 32-bit local BRAM cell used to be sliced as `w38[31:0]` on an
-8-bit wire, which Verilator rejects. `emit_verilog_wire_bits()` now widens or
-narrows a wire to an exact width before it enters a concatenation.
+8-bit wire, which Verilator rejects. The synchronous local-BRAM wait-state path
+now captures the raw store value and slices it at its exact width (`[7:0]`,
+`[15:0]` or `[31:0]`) before merging it into the 64-bit word.
 
 ## Related fix
 

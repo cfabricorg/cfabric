@@ -540,6 +540,7 @@ def case_lisp_vm_rtl(tmp):
     stats = synth_main(design_v, tmp, "lisp_vm")
     how = "verilator" if shutil.which("verilator") else "skipped"
     if stats:
+        assert stats[1] > 0, "the Lisp VM's local frame should infer block RAM"
         how += f", luts={stats[0]} bram={stats[1]}"
     return f"{len(VM_SOURCES)} expressions + {len(VM_PROGRAMS)} programs", how
 

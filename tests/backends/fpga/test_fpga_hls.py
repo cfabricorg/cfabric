@@ -228,6 +228,30 @@ KERNELS = [
         """,
         "891568578",
     ),
+    # A core with a pointer parameter and a private local array uses both
+    # memories at once: the pointer walks the external memory port, the array
+    # lives in the synchronous core-local BRAM with a wait state per access.
+    (
+        "mixed_local_bram",
+        """
+        #include <stdio.h>
+        static int work(unsigned *p) {
+            unsigned a[64];
+            unsigned s = 0, i;
+            for (i = 0; i < 64; i++) a[i] = p[i] + i;
+            for (i = 0; i < 64; i++) s = s + a[i];
+            return (int)s;
+        }
+        static unsigned data[64];
+        int main(void) {
+            unsigned i;
+            for (i = 0; i < 64; i++) data[i] = i;
+            printf("%d\\n", work(data));
+            return 0;
+        }
+        """,
+        "4032",
+    ),
     # OP_MUX_CMP_IMM: a signed compare against an immediate. The emitter used to
     # print "64'sd64'd100", which is not valid Verilog, so this kernel could not
     # even be simulated.
