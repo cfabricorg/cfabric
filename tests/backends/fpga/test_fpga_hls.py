@@ -144,6 +144,23 @@ KERNELS = [
         """,
         "2646700",
     ),
+    # OP_MUX_CMP_IMM: a signed compare against an immediate. The emitter used to
+    # print "64'sd64'd100", which is not valid Verilog, so this kernel could not
+    # even be simulated.
+    (
+        "clamp_signed_imm",
+        """
+        #include <stdio.h>
+        int main(void) {
+            int v = 0;
+            for (int i = 0; i < 137; i++) v = v + 1;
+            int hi = (v > 100) ? 100 : v;
+            printf("%d\\n", hi);
+            return 0;
+        }
+        """,
+        "100",
+    ),
 ]
 
 

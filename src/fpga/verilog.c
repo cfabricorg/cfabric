@@ -914,7 +914,7 @@ static void emit_verilog_core(const IPCore *core) {
                 const char *cc = v_cc_op(n->aux, &uns);
                 v_printf("                w%u = (%s(", i, uns ? "$unsigned" : "");
                 emit_verilog_wire_ref(n->in2, b);
-                v_printf(") %s %s64'd%d) ? ", cc, uns ? "" : "64'sd", n->imm);
+                v_printf(") %s %s%d) ? ", cc, uns ? "64'd" : "64'sd", n->imm);
                 emit_verilog_wire_ref(n->in0, b);
                 v_printf(" : "); emit_verilog_wire_ref(n->in1, b); v_printf(";\n");
                 break;
