@@ -59,7 +59,7 @@ static struct {
     bool arrows, case_label, abrupt, static_init, enums;
     JCleanup *cleanup;
     JTarget target[J_DEPTH + 1];
-    bool arrays, objects, exceptions, strings, ffm, wrapper, concat;
+    bool arrays, objects, exceptions, strings, ffm, wrapper, concat, reftext;
     size_t used;
 } j;
 
@@ -737,7 +737,10 @@ static const unsigned char precedence[] = {
 };
 
 static const char *as_string(JValue v) {
-    if (is_enum(v.type)) return format("jenumtext(%s)", v.code);
+    if (v.type > 0 || is_array(v.type)) {
+        j.reftext = true;
+        return format("jreftext(%s, %d)", v.code, v.type);
+    }
     switch (v.type) {
     case J_NULLREF: return "\"null\"";
     case J_STRING: return format("jtext(%s)", v.code);
@@ -780,10 +783,9 @@ static JValue expression(int prec) {
             continue;
         }
         if (p == 1) writable(a, op);
-        if (is_array(a.type) && !at(op, '=') && !at(op, EQ) && !at(op, NE))
-            JERR(op, "invalid Java array operation");
         int saved = j.nlocal;
         if (p == 2) {
+            check_type(J_BOOL, a.type, op);
             bind_patterns(a.pattern);
             JValue yes = expression(1);
             expect(':');
@@ -801,12 +803,14 @@ static JValue expression(int prec) {
         JValue b = p == 1 ? target_expression(a.type) : expression(p + 1);
         j.nlocal = saved;
         int pattern = sign * join_patterns(sign * a.pattern, sign * b.pattern);
-        if (is_array(b.type) && !is_array(a.type) && a.type != J_NULLREF) JERR(op, "incompatible Java array types");
         if (at(op, '+') && (a.type == J_STRING || b.type == J_STRING)) {
             j.concat = true;
             a = value(J_STRING, format("jcat(%s, %s)", as_string(a), as_string(b)));
             continue;
         }
+        if (is_array(a.type) && !at(op, '=') && !at(op, EQ) && !at(op, NE))
+            JERR(op, "invalid Java array operation");
+        if (is_array(b.type) && !is_array(a.type) && a.type != J_NULLREF) JERR(op, "incompatible Java array types");
         if (p != 1 && (a.type == J_NULLREF || b.type == J_NULLREF)) {
             int other = a.type == J_NULLREF ? b.type : a.type;
             if (p != 8 || (!reference_type(other) && other != J_NULLREF)) JERR(op, "invalid Java null operation");
@@ -986,14 +990,11 @@ static void print_statement(void) {
         JValue v = expression(1);
         const char *fmt, *arg = v.code;
         switch (v.type) {
-        case J_NULLREF: case J_BOOL: case J_STRING: fmt = "%s"; arg = as_string(v); break;
         case J_CHAR: fmt = "%c"; break;
         case J_FLOAT: case J_DOUBLE: fmt = "%g"; arg = format("(double)(%s)", arg); break;
         case J_INT: case J_SHORT: case J_BYTE: case J_LONG:
             fmt = "%lld"; arg = format("(long long)(%s)", arg); break;
-        default:
-            if (!is_enum(v.type)) JERR(j.pos, "unsupported Java print argument");
-            fmt = "%s"; arg = as_string(v);
+        default: fmt = "%s"; arg = as_string(v);
         }
         OUT("printf(\"%s%s\", %s);\n", fmt, newline ? "\\n" : "", arg);
     }
@@ -1194,6 +1195,7 @@ static void emit_runtime(void) {
     if (j.ffm) OUT("#include <ctype.h>\n#include <math.h>\n");
     if (j.objects || j.arrays || j.strings || j.ffm || j.exceptions) OUT("#include <stdlib.h>\n#include <string.h>\n");
     OUT("static const char *jtext(const char *s) { return s ? s : \"null\"; }\n");
+    OUT("static const char *jreftext(void *, int);\n");
     OUT("typedef struct JObject JObject;\n");
     if (j.exceptions) OUT("static JObject *je; static void jfail(int, const char *);\n");
     if (j.exceptions || j.strings) OUT("static void *jalloc(size_t); static void jfree(void);\n");
@@ -1225,10 +1227,31 @@ static void emit_runtime(void) {
     if (j.enums) enum_runtime();
 }
 
-/* Only emit allocation code when a new object or a real concatenation
- * was lowered. A numeric '+' must remain synthesizable for --verilog. */
+/* Object and array references can be null even when their static type is
+ * known. Unwrap strings and arrays passed as Object before formatting. */
+static void emit_reference_text(void) {
+    OUT("static const char *jreftext(void *p, int t) {\n"
+        "if (!p) return \"null\";\n"
+        "if (t > 0) { JObject *o = p; t = o->tag;\n");
+    if (j.object) OUT("if (t == %d) return o->payload; if (t < 0) p = o->payload;\n", J_STRING);
+    if (j.enums) OUT("if (o->ename) return o->ename;\n");
+    OUT("}\nint rank = 0; while (t <= %d) { rank++; t += %d; }\n"
+        "const char *name = \"java.lang.Object\";\n", -J_DIM + J_CLASSES, J_DIM);
+    for (int c = 1; c <= j.nclass; c++)
+        if (c != j.object) OUT("if (t == %d) name = \"%.*s\";\n", c, NAME(classes[c].name));
+    OUT("if (t == %d) name = \"java.lang.String\";\n"
+        "size_t len = strlen(name) + rank + 16; char *s = jalloc(len);\n"
+        "for (int i = 0; i < rank; i++) s[i] = '[';\n"
+        "unsigned hash = (unsigned)((unsigned long long)p >> 3) * 2654435761u;\n"
+        "if (t < 0 && t != %d) snprintf(s+rank, len-rank, \"%%c@%%x\", \" IJZCFD BS\"[-t], hash);\n"
+        "else snprintf(s+rank, len-rank, rank ? \"L%%s;@%%x\" : \"%%s@%%x\", name, hash);\n"
+        "return s; }\n", J_STRING, J_STRING);
+}
+
+/* A numeric '+' must remain synthesizable for --verilog. */
 static void emit_heap(void) {
-    if (j.exceptions || j.concat) {
+    if (j.reftext && !j.exceptions && !j.strings) OUT("#include <stdlib.h>\n#include <string.h>\n");
+    if (j.exceptions || j.concat || j.reftext) {
         mb_puts(j.out,
             "typedef struct JMem { struct JMem *next; } JMem;\n"
             "static JMem *jheap;\n"
@@ -1241,6 +1264,7 @@ static void emit_heap(void) {
             "    while (jheap) { JMem *b = jheap; jheap = b->next; free(b); }\n"
             "}\n");
     }
+    if (j.reftext) emit_reference_text();
     if (j.concat) {
         mb_puts(j.out,
             "static const char *jcat(const char *a, const char *b) {\n"

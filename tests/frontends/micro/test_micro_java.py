@@ -448,7 +448,7 @@ class Child extends Parent {
 ''')
         verify(more, "pc7\np2\ntrue\n13\nzero\nnormal\n")
 
-        verify(EXAMPLES / "Nulls.java", "null\nvalue=null\ntrue\nmethod\nfield\nthrow\n")
+        verify(EXAMPLES / "Nulls.java", "null\nvalue=null\ntrue\nnull\narray=null, object=null\nmethod\nfield\nthrow\n")
 
         verify(EXAMPLES / "Inference.java", "result=20\n")
 

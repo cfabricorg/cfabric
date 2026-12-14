@@ -9,6 +9,9 @@ public class Nulls {
         System.out.println("value=" + s);
         int[] data = null;
         System.out.println(null == data);
+        Object other = obj;
+        System.out.println(other);
+        System.out.println("array=" + data + ", object=" + obj);
         try { obj.read(); } catch (NullPointerException e) { System.out.println("method"); }
         try { obj.value = 3; } catch (NullPointerException e) { System.out.println("field"); }
         try { throw null; } catch (NullPointerException e) { System.out.println("throw"); }

@@ -128,8 +128,10 @@ matches a type. Primitive boxing is unsupported.
 
 [Nulls.java](../examples/micro/java/Nulls.java) uses `null` with objects,
 arrays and strings. Accessing a field or calling an instance method on a
-null receiver throws a catchable `NullPointerException`. A null string
-prints as `null`.
+null receiver throws a catchable `NullPointerException`. Null references print
+as `null`, including in string concatenations. Objects and arrays use a
+simple type name and identity hash by default. User-defined `toString()`
+overrides are not used for conversion.
 
 [Patterns.java](../examples/micro/java/Patterns.java) demonstrates pattern
 variables in conditions and ternaries. In `x instanceof Point p && p.x > 0`,

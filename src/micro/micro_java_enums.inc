@@ -44,7 +44,6 @@ static JValue enum_method(int c, int token, const char *receiver) {
 }
 
 static void enum_runtime(void) {
-    OUT("static const char *jenumtext(JObject *o) { return o ? o->ename : \"null\"; }\n");
     for (int c = 1; c <= j.nclass; c++) {
         JClass *cl = &classes[c];
         if (!cl->enumeration) continue;
