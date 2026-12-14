@@ -136,9 +136,57 @@ static const char thread_source[] =
     "public final native void join(long millis) throws InterruptedException; "
     "public final native boolean isAlive(); public static native void sleep(long millis) throws InterruptedException; }";
 
-/* Declare supported JDK functional interfaces in Java itself so ordinary
- * signature checks and virtual dispatch apply equally to user classes. */
-static const char *standard_interface(int pkg, int token) {
+static const char io_exception_source[] =
+    "package java.io; public class IOException extends Exception { "
+    "public IOException() {} public IOException(String message) { super(message); } }";
+
+static const char stream_source[] =
+    "package java.io; import java.net.Socket; "
+    "public abstract class InputStream { "
+    "public native int read(); "
+    "public int read(byte[] b) { return read(b, 0, b.length); } "
+    "public int read(byte[] b, int off, int len) { return receive(b, off, len); } "
+    "private native int receive(byte[] b, int off, int len); public native void close(); } "
+    "public abstract class OutputStream { "
+    "public native void write(int b); "
+    "public void write(byte[] b) { write(b, 0, b.length); } "
+    "public void write(byte[] b, int off, int len) { sendBytes(b, off, len); } "
+    "private native void sendBytes(byte[] b, int off, int len); "
+    "public void flush() {} public native void close(); }";
+
+static const char socket_source[] =
+    "package java.net; import java.io.InputStream; import java.io.OutputStream; import java.io.IOException; "
+    "public class Socket { "
+    "public Socket(String host, int port) { open(host, port); } "
+    "public Socket(InetAddress addr, int port) { this(addr.getHostAddress(), port); } "
+    "private native void open(String host, int port); "
+    "public native InputStream getInputStream(); public native OutputStream getOutputStream(); "
+    "public native void shutdownOutput(); public native int getLocalPort(); public native int getPort(); "
+    "public native void close(); public native boolean isClosed(); } "
+    "public class ServerSocket { "
+    "public ServerSocket(int port) { this(port, 50, null); } "
+    "public ServerSocket(int port, int backlog) { this(port, backlog, null); } "
+    "public ServerSocket(int port, int backlog, InetAddress addr) { listen(port, backlog, addr); } "
+    "private native void listen(int port, int backlog, InetAddress addr); "
+    "public native Socket accept(); public native int getLocalPort(); "
+    "public native void close(); public native boolean isClosed(); } "
+    "public class InetAddress { "
+    "public static InetAddress getLoopbackAddress() { return new InetAddress(); } "
+    "public String getHostAddress() { return \"127.0.0.1\"; } } "
+    "public class SocketException extends IOException { "
+    "public SocketException() {} public SocketException(String message) { super(message); } } "
+    "public class UnknownHostException extends IOException { "
+    "public UnknownHostException() {} public UnknownHostException(String message) { super(message); } }";
+
+/* Parse built-in classes as Java so ordinary type checks and dispatch apply. */
+static const char *standard_class(int pkg, int token) {
+    if (!strcmp(packages[pkg], "java/io")) {
+        if (named(token, "IOException")) return io_exception_source;
+        if (named(token, "InputStream") || named(token, "OutputStream")) return stream_source;
+    }
+    if (!strcmp(packages[pkg], "java/net") && (named(token, "Socket") || named(token, "ServerSocket") ||
+        named(token, "InetAddress") || named(token, "SocketException") || named(token, "UnknownHostException")))
+        return socket_source;
     if (!strcmp(packages[pkg], "java/lang") && named(token, "Thread")) return thread_source;
     if (!strcmp(packages[pkg], "java/lang") && named(token, "Runnable"))
         return "package java.lang; public interface Runnable { void run(); }";
@@ -183,8 +231,10 @@ static bool load_type(int pkg, int token, bool inline_code) {
         files.exceptions = true;
         return true;
     }
-    const char *builtin = standard_interface(pkg, token);
+    const char *builtin = standard_class(pkg, token);
     if (builtin) {
+        /* Multiple imports can name different classes in the same built-in unit. */
+        for (int i = 1; i < files.count; i++) if (units[i].source == builtin) return true;
         queue_source(pkg, token, builtin);
         return true;
     }

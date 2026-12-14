@@ -56,7 +56,7 @@ static struct {
     int pos, nclass, nmember, nlocal, entry, owner, method, handler;
     int depth, temp, argv, targets, ntokens, nlambda, ncapture;
     int ncase, object, tostring, npattern, throwable, message, thread;
-    bool arrows, case_label, abrupt, static_init, enums;
+    bool arrows, case_label, abrupt, static_init, enums, net;
     JCleanup *cleanup;
     JTarget target[J_DEPTH + 1];
     bool arrays, objects, exceptions, strings, ffm, wrapper, concat, reftext;
@@ -388,7 +388,8 @@ static void index_class(int c) {
             continue;
         }
         if (classes[c].iface && take(K_DEFAULT)) default_method = true;
-        m->intrinsic = c == j.thread && take(K_NATIVE);
+        const char *src = units[tokens[classes[c].name].unit].source;
+        m->intrinsic = (src == thread_source || src == socket_source || src == stream_source) && take(K_NATIVE);
         m->ctor = same(j.pos, classes[c].name) && at(j.pos + 1, '(');
         if (!m->ctor) m->type = read_type();
         m->name = name();
@@ -497,6 +498,7 @@ static void index_unit(int last, int enclosing) {
 static void index_program(void) {
     for (int i = 0; i < files.count; i++) {
         j.pos = units[i].first;
+        if (units[i].source == socket_source) j.net = true;
         if (units[i].source == thread_source) j.thread = j.nclass + 1;
         if (units[i].source == exception_source) j.throwable = j.nclass + 1;
         index_unit(units[i].last, 0);
@@ -1203,6 +1205,7 @@ static void statement(void) {
 }
 
 #include "micro_java_threads.inc"
+#include "micro_java_net.inc"
 
 /* Generated objects share a layout. Field IDs belong to their declaring
  * class, so inherited and hidden fields never alias one another. */
@@ -1221,6 +1224,7 @@ static void emit_runtime(void) {
     if (j.arrays) array_runtime();
     OUT("struct JObject { int tag;\n");
     if (j.exceptions && !j.message) OUT("const char *jf0;\n");
+    if (j.net) OUT("struct JEndpoint *net;\n");
     if (j.thread) OUT("pthread_t tid; int state; bool interrupted; JObject *pending, *nextThread;\n");
     if (j.arrows) OUT("JObject *outer;\n");
     if (j.enums) OUT("const char *ename; int ordinal;\n");
@@ -1468,6 +1472,7 @@ void micro_java_to_c(const char *src, const char *path, MicroBuf *out) {
     emit_runtime();
     forward_declarations();
     if (j.thread) thread_runtime();
+    if (j.net) network_runtime();
     mb_init(&j.body);
     if (j.objects) {
         for (int i = 1; i <= j.nmember; i++) if (members[i].ctor) constructor(i);
@@ -1496,6 +1501,7 @@ void micro_java_to_c(const char *src, const char *path, MicroBuf *out) {
                               "je->tag == %d ? \"AssertionError\" : \"Uncaught exception\", jtext(je->jf%d)); status = 1; }\n",
                               exception_tag(EX_AssertionError), j.message);
         if (j.thread) OUT("jthreads_finish();\n");
+        if (j.net) OUT("jnet_finish();\n");
         if (j.exceptions || j.concat) OUT("jfree();\n");
         OUT("return status; }\n");
     }

@@ -537,6 +537,97 @@ class Child extends Parent {
             } }
         """)
 
+        verify(EXAMPLES / "TcpEcho.java", "42\n255\n-1\n")
+        streams = tmp / "SocketStreams.java"
+        streams.write_text("""
+            import java.net.*;
+            import java.io.*;
+
+            public class SocketStreams {
+                public static void main(String[] args) throws IOException {
+                    var local = InetAddress.getLoopbackAddress();
+                    var server = new ServerSocket(0, 1, local);
+                    var client = new Socket("127.0.0.1", server.getLocalPort());
+                    var peer = server.accept();
+                    server.close();
+                    System.out.println(client.getPort() == server.getLocalPort());
+                    System.out.println(peer.getPort() == client.getLocalPort());
+                    try { server.accept(); }
+                    catch (IOException e) { System.out.println("closed listener"); }
+
+                    OutputStream out = client.getOutputStream();
+                    InputStream in = peer.getInputStream();
+                    byte[] bytes = {1, 0, -1, 4};
+                    try { out.write(bytes, 2, 3); }
+                    catch (IndexOutOfBoundsException e) { System.out.println("bounds"); }
+                    out.write(bytes);
+                    out.flush();
+                    client.shutdownOutput();
+                    byte[] copy = new byte[6];
+                    int offset = 1;
+                    while (offset < 5) {
+                        int n = in.read(copy, offset, 5 - offset);
+                        if (n < 0) break;
+                        offset += n;
+                    }
+                    for (byte b : copy) System.out.print(b + " ");
+                    System.out.println(in.read());
+                    in.close();
+                    System.out.println(peer.isClosed());
+                    client.close();
+                    client.close();
+                    try { out.write(42); }
+                    catch (IOException e) { System.out.println("closed output"); }
+                }
+            }
+        """)
+        verify(streams, "true\ntrue\nclosed listener\nbounds\n0 1 0 -1 4 0 -1\ntrue\nclosed output\n")
+        check("invalid\n", CF, "--lang=java", "-e", """
+            import java.net.ServerSocket;
+            class Main { static void main() {
+                try { new ServerSocket(65536); }
+                catch (IllegalArgumentException ex) { System.out.println("invalid"); }
+            } }
+        """)
+
+        closing = tmp / "SocketClose.java"
+        closing.write_text("""
+            import java.net.*;
+            import java.io.IOException;
+
+            public class SocketClose {
+                static Thread closeLater(ServerSocket server, Socket client) {
+                    Thread t = new Thread(() -> {
+                        try {
+                            Thread.sleep(25);
+                            if (client == null) server.close();
+                            else client.close();
+                        } catch (Exception e) { System.out.println("close failed"); }
+                    });
+                    t.start();
+                    return t;
+                }
+
+                public static void main(String[] args) throws Exception {
+                    var local = InetAddress.getLoopbackAddress();
+                    var server = new ServerSocket(0, 1, local);
+                    var client = new Socket(local, server.getLocalPort());
+                    var peer = server.accept();
+                    var in = client.getInputStream();
+                    var reader = closeLater(server, client);
+                    try { in.read(); }
+                    catch (IOException e) { System.out.println("read closed"); }
+                    reader.join();
+                    peer.close();
+                    var listener = closeLater(server, null);
+                    try { server.accept(); }
+                    catch (IOException e) { System.out.println("accept closed"); }
+                    listener.join();
+                }
+            }
+        """)
+        verify(closing, "read closed\naccept closed\n")
+
         verify(EXAMPLES / "Inference.java", "result=20\n")
 
         verify(EXAMPLES / "Shapes.java", "square 36\n")

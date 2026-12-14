@@ -201,6 +201,27 @@ the flag after catching it. `isInterrupted()` reads the flag, while
 Daemon and virtual threads, monitors,
 `volatile` and the full Java memory model are unsupported.
 
+## TCP networking
+
+Run `cfabric examples/micro/java/TcpEcho.java` to start a local server
+and client in one process. [TcpEcho.java](../examples/micro/java/TcpEcho.java)
+uses `InetAddress.getLoopbackAddress()` and port zero, so the OS picks a
+free port on the loopback interface. `new ServerSocket(port)` listens on
+all IPv4 interfaces. Use the three-argument constructor to restrict it to
+loopback. Get the bound port with `getLocalPort()` and wait for a client
+with `accept()`.
+
+Connect with `new Socket(host, port)` using an IPv4 address or host name.
+`getInputStream()` and `getOutputStream()` provide blocking byte streams.
+`read()` returns a byte from 0 to 255 or -1 at end of stream. Reads into
+a `byte[]` can return fewer bytes than requested. Both streams support
+offset and length arguments. Use `shutdownOutput()` to finish sending
+while continuing to read. Closing either stream closes the socket.
+Use `finally` for cleanup and catch `java.io.IOException` for I/O failures.
+
+This subset uses POSIX TCP sockets on hosted targets. IPv6, UDP, TLS,
+HTTP client classes, socket timeouts and nonblocking channels are unsupported.
+
 ## Strings
 
 String literals, variables, parameters and method results can be printed
