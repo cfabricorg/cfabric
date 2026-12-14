@@ -129,14 +129,6 @@ static int keyword(CfStr word) {
 }
 
 static void scan_token(VLexer *lex, unsigned depth) {
-    static const struct { const char *text; int kind; } operators[] = {
-        {">>>=", V_USHR_ASSIGN}, {">>>", V_USHR}, {">>=", V_SHR_ASSIGN}, {"<<=", V_SHL_ASSIGN},
-        {"...", V_INCLUSIVE}, {"..", V_RANGE}, {":=", V_DECLARE}, {"==", V_EQ}, {"!=", V_NE},
-        {"<-", V_ARROW},
-        {"<=", V_LE}, {">=", V_GE}, {"&&", V_AND}, {"||", V_OR}, {"++", V_INC}, {"--", V_DEC},
-        {"<<", V_SHL}, {">>", V_SHR}, {"+=", V_ADD_ASSIGN}, {"-=", V_SUB_ASSIGN}, {"*=", V_MUL_ASSIGN},
-        {"/=", V_DIV_ASSIGN}, {"%=", V_MOD_ASSIGN}, {"&=", V_AND_ASSIGN}, {"|=", V_OR_ASSIGN}, {"^=", V_XOR_ASSIGN},
-    };
     lex->token.line += lex->trailing_lines;
     lex->trailing_lines = 0;
     v_skip_trivia(lex);
@@ -157,56 +149,53 @@ static void scan_token(VLexer *lex, unsigned depth) {
     } else if (v_name_char((unsigned char)*start)) {
         do { end++; } while (v_name_char((unsigned char)*end));
         kind = keyword(cf_str_between(start, end));
-    } else if (*start == '@' && !strncmp(start, "@VMOD_FILE", sizeof("@VMOD_FILE") - 1) &&
-               !v_name_char((unsigned char)start[sizeof("@VMOD_FILE") - 1])) {
-        end = start + sizeof("@VMOD_FILE") - 1;
-        kind = V_CT_VMOD_FILE;
-    } else if (*start == '@' && !strncmp(start, "@VMODROOT", sizeof("@VMODROOT") - 1) &&
-               !v_name_char((unsigned char)start[sizeof("@VMODROOT") - 1])) {
-        end = start + sizeof("@VMODROOT") - 1;
-        kind = V_CT_VMODROOT;
-    } else if (*start == '@' && !strncmp(start, "@VEXEROOT", sizeof("@VEXEROOT") - 1) &&
-               !v_name_char((unsigned char)start[sizeof("@VEXEROOT") - 1])) {
-        end = start + sizeof("@VEXEROOT") - 1;
-        kind = V_CT_VEXEROOT;
-    } else if (*start == '@' && !strncmp(start, "@VEXE", sizeof("@VEXE") - 1) &&
-               !v_name_char((unsigned char)start[sizeof("@VEXE") - 1])) {
-        end = start + sizeof("@VEXE") - 1;
-        kind = V_CT_VEXE;
-    } else if (*start == '@' && !strncmp(start, "@FN", 3) && !v_name_char((unsigned char)start[3])) {
-        end = start + 3;
-        kind = V_CT_FN;
-    } else if (*start == '@' && !strncmp(start, "@METHOD", sizeof("@METHOD") - 1) &&
-               !v_name_char((unsigned char)start[sizeof("@METHOD") - 1])) {
-        end = start + sizeof("@METHOD") - 1;
-        kind = V_CT_METHOD;
-    } else if (*start == '$' && v_name_char((unsigned char)start[1])) {
+    } else if ((*start == '@' || *start == '$') && v_name_char((unsigned char)start[1])) {
+        static const struct { CfStr text; int kind; } directives[] = {
+            {CF_STR_INIT("@VMOD_FILE"), V_CT_VMOD_FILE}, {CF_STR_INIT("@VMODROOT"), V_CT_VMODROOT},
+            {CF_STR_INIT("@VEXEROOT"), V_CT_VEXEROOT}, {CF_STR_INIT("@VEXE"), V_CT_VEXE},
+            {CF_STR_INIT("@FN"), V_CT_FN}, {CF_STR_INIT("@METHOD"), V_CT_METHOD},
+            {CF_STR_INIT("$if"), V_CT_IF}, {CF_STR_INIT("$else"), V_CT_ELSE},
+            {CF_STR_INIT("$for"), V_CT_FOR}, {CF_STR_INIT("$match"), V_CT_MATCH},
+            {CF_STR_INIT("$pkgconfig"), V_CT_PKGCONFIG}, {CF_STR_INIT("$d"), V_CT_DEFINE},
+            {CF_STR_INIT("$zero"), V_CT_ZERO},
+        };
         end = start + 2;
         while (v_name_char((unsigned char)*end)) end++;
         CfStr text = cf_str_between(start, end);
-        if (cf_str_eq(text, CF_STR_LIT("$if"))) kind = V_CT_IF;
-        else if (cf_str_eq(text, CF_STR_LIT("$else"))) kind = V_CT_ELSE;
-        else if (cf_str_eq(text, CF_STR_LIT("$for"))) kind = V_CT_FOR;
-        else if (cf_str_eq(text, CF_STR_LIT("$match"))) kind = V_CT_MATCH;
-        else if (cf_str_eq(text, CF_STR_LIT("$pkgconfig"))) kind = V_CT_PKGCONFIG;
-        else if (cf_str_eq(text, CF_STR_LIT("$d"))) kind = V_CT_DEFINE;
-        else if (cf_str_eq(text, CF_STR_LIT("$zero"))) kind = V_CT_ZERO;
+        for (size_t i = 0; i < sizeof(directives) / sizeof(*directives); i++) {
+            if (cf_str_eq(text, directives[i].text)) { kind = directives[i].kind; break; }
+        }
+        if (kind == '@') end = start + 1;
     } else if (*start) {
+        static const uint16_t equals[256] = {
+            [':'] = V_DECLARE, ['='] = V_EQ, ['!'] = V_NE, ['<'] = V_LE, ['>'] = V_GE,
+            ['+'] = V_ADD_ASSIGN, ['-'] = V_SUB_ASSIGN, ['*'] = V_MUL_ASSIGN, ['/'] = V_DIV_ASSIGN,
+            ['%'] = V_MOD_ASSIGN, ['&'] = V_AND_ASSIGN, ['|'] = V_OR_ASSIGN, ['^'] = V_XOR_ASSIGN,
+        };
+        static const uint16_t doubled[256] = {
+            ['&'] = V_AND, ['|'] = V_OR, ['+'] = V_INC, ['-'] = V_DEC,
+            ['<'] = V_SHL, ['>'] = V_SHR, ['.'] = V_RANGE,
+        };
         end++;
-        if (strncmp(start, "!in", 3) == 0 && !v_name_char((unsigned char)start[3])) {
-            kind = V_NOT_IN;
-            end = start + 3;
-        } else if (strncmp(start, "!is", 3) == 0 && !v_name_char((unsigned char)start[3])) {
-            kind = V_NOT_IS;
-            end = start + 3;
-        } else {
-            for (size_t i = 0; i < sizeof(operators) / sizeof(*operators); i++) {
-                size_t len = strlen(operators[i].text);
-                if (strncmp(start, operators[i].text, len) != 0) continue;
-                kind = operators[i].kind;
-                end = start + len;
-                break;
+        if (*end == '=' && equals[kind]) {
+            kind = equals[kind];
+            end++;
+        } else if (*end == *start && doubled[kind]) {
+            kind = doubled[kind];
+            end++;
+            if (kind == V_RANGE && *end == '.') { kind = V_INCLUSIVE; end++; }
+            if (kind == V_SHR && *end == '>') { kind = V_USHR; end++; }
+            if (*end == '=' && kind >= V_SHL && kind <= V_USHR) {
+                kind = kind == V_SHL ? V_SHL_ASSIGN : kind == V_SHR ? V_SHR_ASSIGN : V_USHR_ASSIGN;
+                end++;
             }
+        } else if (*start == '<' && *end == '-') {
+            kind = V_ARROW;
+            end++;
+        } else if (*start == '!' && *end == 'i' && (end[1] == 'n' || end[1] == 's') &&
+                   !v_name_char((unsigned char)end[2])) {
+            kind = end[1] == 'n' ? V_NOT_IN : V_NOT_IS;
+            end += 2;
         }
     }
     lex->next = end;
