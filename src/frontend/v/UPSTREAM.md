@@ -85,10 +85,11 @@ Replacing `T{}` with `$zero(T)` applies declared defaults without checking
 required fields and prints `0`. The updated `json2` decoder uses this form
 to preserve lenient decoding of nested `null` values.
 
-## Addressing an option field differs between named and reflected fields
+## An option field's address points to the whole option
 
-Reference V 0.5.3 (`3845720`) on macOS ARM64 accepts this program with
-`v -gc none run main.v`.
+**Upstream fix in https://github.com/vlang/v/pull/34180**
+
+Reference V from `ea0ce81ca8` and CFabric accept this program and print `é`.
 
 ```v
 struct Token {
@@ -100,25 +101,27 @@ fn set(field &?rune) {
 	unsafe { *field = `é` }
 }
 
-fn set_reflected[T](mut token T) {
-	$for field in T.fields {
-		$if field.typ is ?rune {
-			set(&token.$(field.name))
-		}
-	}
-}
-
 fn main() {
 	mut token := Token{}
-	set_reflected(mut token)
-	println(token.letter or { `X` })
+	field := &token.letter
+	assert *field == none
+	set(field)
+	if letter := *field {
+		println(letter)
+	}
 }
 ```
 
-It prints `é`. Replacing the reflective call with
-`set(unsafe { &token.letter })` rejects the named field address and reports
-`?&rune` where `&?rune` is required. CFabric's unsafe field address points
-to the whole option.
+The pointer has type `&?rune` and observes later assignments to the field.
+Use `*field` in an option guard. Assignments through the pointer require
+`unsafe`. The explicit unwrap in `&token.letter?` yields an `&rune`.
+Take the whole-option address before a smartcast narrows the field.
+The usual restrictions for map values and movable array storage also apply
+to their fields.
+
+Reference V 0.5.3 (`3845720`) accepted the reflected selector
+`&token.$(field.name)` in a `$for field in T.fields` loop. It rejected the
+named selector in safe code and inferred `?&rune` for it inside `unsafe`.
 
 ## Comparison methods can return a value whose type differs from the expression
 

@@ -35,7 +35,7 @@ static bool same_value_address(uint16_t first, uint16_t second, unsigned depth) 
     case OP_MEM_LD:
         return a->imm == b->imm && same_value_address(a->in0, b->in0, depth + 1) &&
                same_value_address(a->in1, b->in1, depth + 1);
-    case OP_ADD:
+    case OP_ADD: case OP_MUL:
         return same_value_address(a->in0, b->in0, depth + 1) &&
                same_value_address(a->in1, b->in1, depth + 1);
     default:

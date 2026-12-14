@@ -2193,18 +2193,42 @@ def test_option_pointers():
         run(CFABRIC, "-o", exe, EXAMPLES / "option_pointers_test.v")
         run(exe)
 
-    failed = run(
-        CFABRIC, "--lang=v", "-e",
-        "fn reset(field &?rune) { *field = none }\nfn main() {}",
-        check=False,
+    declarations = """\
+struct Token { letter ?rune }
+struct Holder {
+mut:
+    items []Token
+}
+fn whole(field &?rune) {}
+fn payload(field &rune) {}
+fn absent() ?&rune { return none }
+"""
+    cases = (
+        ("field := &token.letter\n*field = none", "assignment through a pointer requires unsafe"),
+        ("whole(absent())", "expected &?rune, got ?&rune"),
+        ("whole(&token.letter?)", "expected &?rune, got &rune"),
+        ("field := &token.letter?\nwhole(field)", "expected &?rune, got &rune"),
+        ("whole(token.letter)", "expected &?rune, got ?rune"),
+        ("payload(&token.letter)", "expected &rune, got &?rune"),
+        ("if _ := &(token.letter) {}", "an if guard requires an option or result"),
+        ("if token.letter != none { _ = &token.letter }", "cannot take the address of a narrowed option field"),
+        ("items := [token]\nif items[0].letter != none { _ = &items[0].letter }",
+         "cannot take the address of a narrowed option field"),
+        ("mut items := [&Token{letter: `é`}]\nif items[0].letter != none { _ = &items[0].letter }",
+         "cannot take the address of a narrowed option field"),
+        ("mut items := [token]\n_ = &items[0].letter", "address of mutable array elements requires unsafe"),
+        ("mut items := [token]\n_ = &(items)[0].letter", "address of mutable array elements requires unsafe"),
+        ("mut holder := Holder{items: [token]}\n_ = &holder.items[0].letter",
+         "address of mutable array elements requires unsafe"),
+        ("mut holder := Holder{items: [token]}\n_ = &(holder.items)[0].letter",
+         "address of mutable array elements requires unsafe"),
+        ("fixed := [token]!\n_ = &fixed[0].letter", "address of fixed array elements requires unsafe"),
+        ("entries := {'key': token}\n_ = &entries['key'].letter", "address of map values requires unsafe"),
     )
-    assert failed.returncode and "assignment through a pointer requires unsafe" in failed.stderr, failed
-    failed = run(
-        CFABRIC, "--lang=v", "-e",
-        "fn reset(field &?rune) {}\nfn absent() ?&rune { return none }\nfn main() { reset(absent()) }",
-        check=False,
-    )
-    assert failed.returncode and "expected &?rune, got ?&rune" in failed.stderr, failed
+    for body, diagnostic in cases:
+        source = f"{declarations}\nfn main() {{\ntoken := Token{{letter: `é`}}\n{body}\n}}\n"
+        failed = run(CFABRIC, "--lang=v", "-e", source, check=False)
+        assert failed.returncode and diagnostic in failed.stderr, failed
 
 
 def test_wide_calls():

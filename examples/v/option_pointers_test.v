@@ -21,9 +21,10 @@ fn clear_rune(field &?rune) {
 
 fn test_pointer_to_option() ! {
 	mut field := RuneField{}
-	reference := unsafe { &field.value }
+	reference := &(field.value)
+	assert typeof(reference).name == '&?rune'
 	assert read_rune(reference) == none
-	update_rune(reference, `é`, false)!
+	update_rune(&field.value, `é`, false)!
 	assert (field.value or { panic('missing rune') }) == `é`
 	assert (read_rune(reference) or { panic('missing rune') }) == `é`
 
@@ -49,11 +50,69 @@ fn replace_rows(field &?[][]int) {
 
 fn test_store_array_through_option_pointer() {
 	mut table := OptionalRows{}
-	reference := unsafe { &table.rows }
+	reference := &table.rows
 	replace_rows(reference)
 	assert (table.rows or { panic('missing rows') }) == [[1, 2], [3]]
 	unsafe { *reference = none }
 	assert table.rows == none
+}
+
+fn read_payload(value &rune) rune {
+	return *value
+}
+
+fn test_address_of_option_payload() {
+	field := RuneField{value: `é`}
+	assert read_payload(&field.value?) == `é`
+}
+
+struct RuneFields {
+mut:
+	values []RuneField
+	pointers []&RuneField
+}
+
+fn test_option_field_in_array_of_pointers() {
+	mut fields := RuneFields{pointers: [&RuneField{}]}
+	reference := &(fields.pointers)[0].value
+	fields.pointers << &RuneField{}
+	fields.pointers[0].value = `é`
+	if letter := *reference {
+		assert letter == `é`
+	} else {
+		assert false
+	}
+	fields.pointers[0].value = none
+	assert *reference == none
+}
+
+fn test_option_field_in_immutable_array() {
+	fields := RuneFields{values: [RuneField{value: `é`}]}
+	reference := &fields.values[0].value
+	assert ((*reference) or { `X` }) == `é`
+}
+
+fn borrowed_option() &?rune {
+	values := [RuneField{value: `é`}]
+	return &values[0].value
+}
+
+fn test_return_option_field_pointer() {
+	reference := borrowed_option()
+	assert (read_rune(reference) or { `X` }) == `é`
+}
+
+const preset_rune = RuneField{value: `é`}
+
+fn new_rune() &RuneField {
+	return &RuneField{value: `é`}
+}
+
+fn test_address_of_option_in_stable_storage() {
+	assert (read_rune(&preset_rune.value) or { `X` }) == `é`
+	assert (read_rune(&new_rune().value) or { `X` }) == `é`
+	rune_field := new_rune()
+	assert (read_rune(&(*rune_field).value) or { `X` }) == `é`
 }
 
 struct Counter {

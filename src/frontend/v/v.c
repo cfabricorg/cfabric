@@ -79,6 +79,7 @@ typedef struct {
     uint16_t string_address; /* Address of a string binding, plus one. */
     uint16_t enum_slot, enum_address; /* Writable enum slot or address wire, plus one. */
     uint16_t array_binding; /* Wire to a writable array header, plus one. */
+    uint16_t snapshot_data; /* Data pointer saved when copying an array header, plus one. */
     uint16_t array_slot, element_owner; /* Indexed array's slot and allocation owner, plus one. */
     uint16_t buffer_storage; /* Optional wire to the allocating frame's buffer metadata, plus one. */
     uint16_t buffer_capacity; /* Remaining capacity of a byte array address, plus one. */
@@ -1259,7 +1260,7 @@ static uint32_t element_stride(VType element);
 static uint16_t array_data(VParser *p, VValue array);
 static void init_array(VParser *p, VValue array, uint16_t data, VValue length);
 static VValue snapshot_array(VParser *p, VValue array);
-static void store_array_binding(VParser *p, VValue binding, VValue array, VValue owner);
+static uint16_t store_array_binding(VParser *p, VValue binding, VValue array, VValue owner);
 static void replace_array_binding(VParser *p, VValue binding, VValue value);
 static VValue native_call(VParser *p, const char *name, VType result,
                           const VValue *args, uint8_t count, uint8_t fixed);
@@ -1690,6 +1691,9 @@ static void store_local(VParser *p, VToken name, bool mutable, VValue value) {
         value = binding;
     } else if (array_type(value.type)) {
         value = snapshot_array_value(p, value);
+        VArrayType array = array_of(value.type);
+        if (addressed && addressed->field && !array.length && !pointer_type(array.element))
+            value = transfer_array_value(p, value, application_allocations(p, name.line));
     } else if (record_type(value.type)) {
         bool retain = retain_local_record(value.type, addressed);
         if (retain) value = retain_record_storage(p, value, name.line);
@@ -2401,6 +2405,7 @@ static bool if_control(VParser *p, VJoin *join);
 static bool match_control(VParser *p, VJoin *join);
 static bool comptime_control(VParser *p, VJoin *join, bool file_scope);
 static bool comptime_match(VParser *p, VJoin *join);
+static bool assignment_start(const VParser *p);
 static bool statement(VParser *p);
 static void register_declarations(VParser *p);
 static VType builtin_type(VToken name);
@@ -2729,15 +2734,17 @@ static void init_array(VParser *p, VValue array, uint16_t data, VValue length) {
 
 static VValue snapshot_array(VParser *p, VValue array) {
     VValue copy = stack_value(p, array.type, reserve_stack(p, V_ARRAY_HEADER, 8));
-    store_array_binding(p, copy, array, constant(p, VT_POINTER, 0));
+    copy.snapshot_data = store_array_binding(p, copy, array, constant(p, VT_POINTER, 0)) + 1;
     return copy;
 }
 
-static void store_array_binding(VParser *p, VValue binding, VValue array, VValue owner) {
-    init_array_capacity(p, binding, array_data(p, array), array_length(p, array), array_capacity(p, array),
+static uint16_t store_array_binding(VParser *p, VValue binding, VValue array, VValue owner) {
+    uint16_t data = array.snapshot_data ? array.snapshot_data - 1 : array_data(p, array);
+    init_array_capacity(p, binding, data, array_length(p, array), array_capacity(p, array),
                         load_field(p, array, &array_offset_field), array_flags(p, array));
     init_array_owner(p, binding, owner);
     share_array_backing(p, binding, array);
+    return data;
 }
 
 static VValue new_array_binding(VParser *p, VValue array, VValue owner) {
@@ -2930,8 +2937,9 @@ static VValue lower_static_value(VParser *p, VStaticValue value) {
 
 static VValue element_address(VParser *p, VValue array, VValue index) {
     VType element = array_of(array.type).element;
+    uint16_t data = array.snapshot_data ? array.snapshot_data - 1 : array_data(p, array);
     VValue address = {.type = VT_POINTER, .writable = array.writable,
-                      .wire = offset_elements(p, array_data(p, array), index, element)};
+                      .wire = offset_elements(p, data, index, element)};
     if (array_type(element) && !array_of(element).length) {
         address.element_owner = array.element_owner;
         if (array.array_binding) {
@@ -4564,6 +4572,7 @@ static VValue parse_variadic_args(VParser *p, VType type) {
 
 static VValue mutable_argument(VParser *p, VValue value) {
     if (!array_type(value.type)) return value;
+    value.snapshot_data = 0;
     if (value.array_binding) value.wire = value.array_binding - 1;
     if (!value.array_slot) return value;
     /* Elements can share a descriptor (notably the empty array). Give the
@@ -4673,7 +4682,7 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
         } else if (underlying(type) == VT_STRING && string_reference(value.type) && argument.kind != '&') {
             guard_or_panic(p, value.wire, "cannot pass a nil string reference as a string");
             value = read_string_reference(p, value, type);
-        } else if (!mutable && record_type(value.type) &&
+        } else if (!mutable && record_type(value.type) && !option_type(value.type) &&
                    underlying(single_pointer_target(type)) == underlying(value.type)) {
             if (!value.stable_record && !short_record_borrow(p, function, i, 0))
                 value = retain_record_storage(p, value, at);
@@ -5999,7 +6008,185 @@ static VValue array_element_reference(VParser *p, VValue array, int at) {
     }
 }
 
+#include "narrowing.inc"
+
+/* Find selector addresses before lowering and identify locals that need stable storage. */
+static bool scan_address_path(VLexer *lex, VToken *root, bool *field, unsigned depth) {
+    if (depth == V_MAX_DEPTH) return false;
+    if (lex->token.kind == '(') {
+        v_advance(lex);
+        if (!scan_address_path(lex, root, field, depth + 1) || lex->token.kind != ')') return false;
+        v_advance(lex);
+    } else {
+        if (depth && lex->token.kind == '*') v_advance(lex);
+        if (lex->token.kind != V_NAME) return false;
+        *root = lex->token;
+        v_advance(lex);
+        if (lex->token.kind == '(' && lex->token.line == root->line && !skip_group(lex, '(', ')'))
+            return false;
+    }
+    while (lex->token.kind == '.' || lex->token.kind == '[') {
+        *field = lex->token.kind == '.';
+        if (!*field) {
+            if (!skip_group(lex, '[', ']')) return false;
+            continue;
+        }
+        v_advance(lex);
+        if (lex->token.kind == '$') {
+            v_advance(lex);
+            if (lex->token.kind != '(' || !skip_group(lex, '(', ')')) return false;
+        } else {
+            if (!word_token(lex->token)) return false;
+            v_advance(lex);
+        }
+    }
+    if (*field && lex->token.kind == '?') v_advance(lex);
+    return true;
+}
+
+typedef struct {
+    VValue base;
+    VField field;
+    const char *storage_error;
+    bool fixed_array_on_stack;
+} VAddressPath;
+
+static VValue map_entry_address(VParser *p, VValue map, VValue key, bool insert);
+static VValue checked_option(VParser *p, VValue value, int at, bool fallback, bool discard);
+
+static VAddressPath address_path(VParser *p, bool indexed_fields, int at) {
+    VAddressPath path = {0};
+    if (take(p, '(')) {
+        enter(p);
+        path = address_path(p, indexed_fields, at);
+        expect(p, ')', "')' after addressed expression");
+        p->depth--;
+    } else {
+        bool dereference = take(p, '*');
+        if (kind(p) == V_NAME && peek(p) == '(') {
+            path.base = operand(p);
+            if (!accessible_pointer_target(p, path.base.type, at))
+                cf_die(at, "V: taking the address of a field returned by a call requires a reference");
+        } else {
+            VToken name = expect(p, V_NAME, "a variable name");
+            int local = find_local(p, name.text);
+            const VGlobal *global = local < 0 ? find_global(current_module(p), name.text) : NULL;
+            const VConstant *preset = local < 0 && !global ? unqualified_constant(p, name, -1) : NULL;
+            if (local >= 0) {
+                path.base = local_value(p, local);
+                path.fixed_array_on_stack = true;
+            } else if (global && !global->c_initializer.kind) {
+                path.base = array_type(global->type) || !record_type(global->type)
+                    ? global_value(p, global) : global_address(p, global);
+                path.base.type = global->type;
+                path.base.writable = true;
+            } else if (preset && record_type(preset->type) && runtime_constant(preset)) {
+                path.base = call(p, OP_CORE_CALL, preset->getter, preset->type, NULL, 0, 0);
+            } else {
+                cf_die(at, "V: taking a field address requires a variable or a stored constant");
+            }
+        }
+        if (dereference) {
+            VType target = accessible_pointer_target(p, path.base.type, at);
+            if (!record_type(target) && !array_type(target))
+                cf_die(at, "V: taking a field address through a pointer requires a struct or array reference");
+            guard_or_panic(p, path.base.wire, "cannot dereference a nil reference");
+            path.base.type = target;
+            path.base.writable = true;
+        }
+    }
+    while (kind(p) == '.' || (indexed_fields && kind(p) == '[')) {
+        if (path.field.type) path.base = load_field(p, path.base, &path.field);
+        path.field = (VField){0};
+        path.base = narrow_option_member(p, path.base);
+        VType target = accessible_pointer_target(p, path.base.type, at);
+        if (target) {
+            guard_or_panic(p, path.base.wire, "cannot dereference a nil reference");
+            path.base.type = target;
+            path.base.writable = true;
+            path.storage_error = NULL;
+        }
+        if (take(p, '[')) {
+            VType type = path.base.type;
+            if (map_type(type)) {
+                if (!p->unsafe) cf_die(at, "V: taking the address of map values requires unsafe");
+                const VRecord *map = record_of(type);
+                VType key_type = array_of(map->fields[0].type).element;
+                VValue key = coerce(p, key_type, typed_expression(p, 1, key_type), at, false);
+                expect(p, ']', "']' after map key");
+                VValue address = map_entry_address(p, path.base, key, false);
+                path.base = load_field(p, address, &(VField){.type = array_of(map->fields[1].type).element,
+                                                             .mutable = true});
+                continue;
+            }
+            if (!array_type(type)) cf_die(at, "V: taking an indexed field address requires an array or map");
+            VArrayType array = array_of(type);
+            if (!path.storage_error && !pointer_type(array.element)) {
+                if (array.length && path.fixed_array_on_stack)
+                    path.storage_error = "taking the address of fixed array elements requires unsafe";
+                else if (!array.length && path.base.writable)
+                    path.storage_error = "taking the address of mutable array elements requires unsafe";
+            }
+            VValue index = subscript_expression(p, at);
+            expect(p, ']', "']' after array index");
+            check_index_bounds(p, path.base, index, at);
+            path.base = load_element(p, path.base, index);
+            continue;
+        }
+        expect(p, '.', "'.' before field");
+        path.fixed_array_on_stack = false;
+        const VField *reflected = NULL;
+        VToken member = field_selector(p, "a field name after '.'", &reflected);
+        if (underlying(path.base.type) == VT_STRING && cf_str_eq(member.text, CF_STR_LIT("str")) && take(p, '[')) {
+            path.base.type = typed_pointer_tag(VT_BYTE, 1, at);
+            path.base = scalar_pointer_index(p, path.base, member.line);
+            path.field.type = VT_BYTE;
+            break;
+        }
+        if (!record_type(path.base.type))
+            cf_die(member.line, "V: address-taking requires an inline struct field");
+        const VRecord *owner = select_field(record_of(path.base.type), member, &path.field);
+        if (!owner) cf_die(member.line, "V: unknown field '%.*s'", CF_STR_FMT(member.text));
+        check_reflected_field_access(p, owner, &path.field, reflected, member.line);
+    }
+    if (option_type(path.field.type)) {
+        VValue option = record_at(p, path.base, path.field.type, path.field.offset);
+        if (find_narrowing(p->narrowing, option.wire, false))
+            cf_die(at, "V: cannot take the address of a narrowed option field");
+        if (take(p, '?')) {
+            (void)checked_option(p, option, at, false, false);
+            path.field = record_of(option.type)->fields[0];
+            path.base = option;
+        }
+    }
+    return path;
+}
+
+static VValue field_address(VParser *p, bool indexed_fields, int at) {
+    VAddressPath path = address_path(p, indexed_fields, at);
+    VField field = path.field;
+    if (!p->unsafe && path.storage_error) cf_die(at, "V: %s", path.storage_error);
+    VValue value = array_type(field.type) && !field.array_binding ? load_field(p, path.base, &field)
+                                                                : record_at(p, path.base, field.type, field.offset);
+    if (!indexed_fields && take(p, '[')) return array_element_reference(p, value, at);
+    if (field.inline_array && g_cf.main_core_id >= 0) {
+        VValue size = constant(p, VT_USIZE, V_ARRAY_HEADER);
+        VValue storage = allocate_application(p, size, "array field references", at);
+        copy_bytes(p, storage, value, V_ARRAY_HEADER);
+        value.wire = storage.wire;
+    }
+    value.type = typed_pointer_tag(value.type, 1, at);
+    value.writable = false;
+    return value;
+}
+
 static VValue variable_address(VParser *p, int at) {
+    VLexer after = p->lex;
+    VToken root;
+    bool field = false;
+    if (scan_address_path(&after, &root, &field, 0) && field)
+        return field_address(p, true, at);
+    VLexer begin = p->lex;
     VToken name = expect(p, V_NAME, "a variable name");
     int local = find_local(p, name.text);
     if (local >= 0) {
@@ -6027,52 +6214,11 @@ static VValue variable_address(VParser *p, int at) {
             address.buffer_capacity = constant(p, VT_INT, cf_type_size(abi_type(p->locals[local].type))).wire + 1;
             return address;
         }
-        VValue value = local_value(p, local);
         if (kind(p) == '.') {
-            VType referenced = accessible_pointer_target(p, value.type, at);
-            if (!record_type(referenced) && !p->unsafe && !p->locals[local].addressable_record &&
-                underlying(value.type) != VT_STRING) {
-                cf_die(at, "V: taking a local struct or array address requires unsafe");
-            }
-            bool inline_array = false;
-            bool selected_field = false;
-            while (take(p, '.')) {
-                const VField *reflected = NULL;
-                VToken member = field_selector(p, "a field name after '.'", &reflected);
-                referenced = accessible_pointer_target(p, value.type, member.line);
-                if (record_type(referenced)) {
-                    if (selected_field) value = load_field(p, value, &(VField){.type = value.type});
-                    guard_or_panic(p, value.wire, "cannot dereference a nil struct reference");
-                    value.type = referenced;
-                }
-                if (underlying(value.type) == VT_STRING && cf_str_eq(member.text, CF_STR_LIT("str")) && take(p, '[')) {
-                    if (selected_field) value = load_field(p, value, &(VField){.type = value.type});
-                    value.type = typed_pointer_tag(VT_BYTE, 1, at);
-                    return scalar_pointer_index(p, value, member.line);
-                }
-                if (!record_type(value.type))
-                    cf_die(member.line, "V: address-taking requires an inline struct field");
-                VField field;
-                const VRecord *owner = select_field(record_of(value.type), member, &field);
-                if (!owner) cf_die(member.line, "V: unknown field '%.*s'", CF_STR_FMT(member.text));
-                check_reflected_field_access(p, owner, &field, reflected, member.line);
-                inline_array = field.inline_array;
-                if (field.array_binding) value = record_at(p, value, field.type, field.offset);
-                else if (array_type(field.type)) value = load_field(p, value, &field);
-                else value = record_at(p, value, field.type, field.offset);
-                selected_field = true;
-            }
-            if (take(p, '[')) return array_element_reference(p, value, at);
-            if (inline_array && g_cf.main_core_id >= 0) {
-                VValue size = constant(p, VT_USIZE, V_ARRAY_HEADER);
-                VValue storage = allocate_application(p, size, "array field references", at);
-                copy_bytes(p, storage, value, V_ARRAY_HEADER);
-                value.wire = storage.wire;
-            }
-            value.type = typed_pointer_tag(value.type, 1, at);
-            value.writable = false;
-            return value;
+            p->lex = begin;
+            return field_address(p, false, at);
         }
+        VValue value = local_value(p, local);
         if (scalar_pointer_target(value.type) && take(p, '[')) return scalar_pointer_index(p, value, at);
         bool indexed = kind(p) == '[';
         bool fixed_argument = indexed && p->pointer_argument_depth == p->depth && array_type(value.type) &&
@@ -6429,8 +6575,6 @@ static VValue array_flags_member(VParser *p, VValue array) {
     store_array_flags(p, array, flags);
     return (VValue){.type = VT_VOID, .wire = WIRE_NONE};
 }
-
-#include "narrowing.inc"
 
 typedef enum {
     V_FLAG_NONE, V_FLAG_HAS, V_FLAG_ALL, V_FLAG_IS_EMPTY,
@@ -7015,7 +7159,8 @@ static VValue prefix(VParser *p) {
             VType type = parse_type(p);
             return postfix(p, new_literal_reference(p, type, tok.line), start, false);
         }
-        if (reference_type_followed_by(p, '(')) return postfix(p, cast_reference(p, 1, tok.line), start, false);
+        if (reference_type_followed_by(p, '(') && find_function(p, current_module(p), token(p).text, VT_VOID) < 0)
+            return postfix(p, cast_reference(p, 1, tok.line), start, false);
         return variable_address(p, tok.line);
     }
     if (take(p, V_AND)) return postfix(p, cast_reference(p, 2, tok.line), start, false);
@@ -7029,7 +7174,10 @@ static VValue prefix(VParser *p) {
         }
         VValue address = prefix(p);
         VType target = single_pointer_target(address.type);
-        if (option_type(target)) return record_at(p, address, target, 0);
+        if (option_type(target)) {
+            if (!p->unsafe) guard_or_panic(p, address.wire, "cannot dereference a nil option reference");
+            return record_at(p, address, target, 0);
+        }
         if (underlying(target) == VT_STRING) return read_string_reference(p, address, target);
         VType pointee = scalar_pointer_target(address.type);
         if (pointee) {
@@ -7294,6 +7442,7 @@ static VType enum_operand_hint(VParser *p, int min_prec) {
 }
 
 static VValue expression(VParser *p, int min_prec) {
+    int start_line = line(p);
     enter(p);
     VType expected = p->expected_enum;
     VType hint = enum_operand_hint(p, min_prec);
@@ -7302,6 +7451,7 @@ static VValue expression(VParser *p, int min_prec) {
     p->expected_enum = expected;
     for (int prec; (prec = precedence(kind(p))) >= min_prec;) {
         if (word_token(token(p)) && peek(p) == ':') break;
+        if (kind(p) == '*' && line(p) > start_line && assignment_start(p)) break;
         VToken tok = token(p);
         v_advance(&p->lex);
         if (tok.kind == V_ARROW) {
@@ -11289,12 +11439,18 @@ static unsigned inspect_function_body(VLexer lex) {
         bool address = lex.token.kind == '&', mut_argument = lex.token.kind == V_MUT;
         v_advance(&lex);
         if (defer && lex.token.kind == '(') count++;
-        if ((address || mut_argument) && lex.token.kind == V_NAME) {
+        if (address || (mut_argument && lex.token.kind == V_NAME)) {
             VLexer after = lex;
-            v_advance(&after);
-            if (mut_argument && after.token.kind != ')' && after.token.kind != ',') continue;
-            bool field = after.token.kind == '.';
-            VAddressedName *known = addressed_name(lex.token.text);
+            VToken name = lex.token;
+            bool field = false;
+            if (address) {
+                if (!scan_address_path(&after, &name, &field, 0)) continue;
+                if (!field && lex.token.kind == '(') continue;
+            } else {
+                v_advance(&after);
+                if (after.token.kind != ')' && after.token.kind != ',') continue;
+            }
+            VAddressedName *known = addressed_name(name.text);
             if (known) {
                 known->field |= field;
                 known->explicit_address |= address;
@@ -11304,7 +11460,7 @@ static unsigned inspect_function_body(VLexer lex) {
                                                   addressed_names.count + 1, sizeof(*names));
             if (!names) cf_die(lex.token.line, "V: cannot collect address-taken locals");
             addressed_names.data = names;
-            names[addressed_names.count++] = (VAddressedName){.name = lex.token.text, .field = field,
+            names[addressed_names.count++] = (VAddressedName){.name = name.text, .field = field,
                 .explicit_address = address};
         }
     } while (depth);
