@@ -70,13 +70,26 @@ static uint8_t  s_v_uns[MAX_NODES];
  * cfrt_fifo_*, and each becomes one cf_fifo_<name> module instantiated by the
  * top-level design. Collected once per translation unit. */
 #define VFIFO_MAX 8
+/* Several kernels may push one channel: the write side arbitrates between them
+ * and a producer that loses sees the channel as full, so its existing retry
+ * loop backs off. Four is the emitted arbiter's limit. */
+#define VFIFO_MAX_PRODUCERS 4
 typedef struct {
     const char *name;
     uint32_t    depth;
     bool        producer, consumer;   /* sides actually used */
+    uint32_t    producer_core[VFIFO_MAX_PRODUCERS];
+    int         nproducers;
 } VFifo;
 static VFifo s_fifos[VFIFO_MAX];
 static int   s_fifo_count;
+
+/* This kernel's write-port index on a channel, or -1 when it does not push. */
+static int vfifo_producer_index(int ch, uint32_t core_id) {
+    for (int i = 0; i < s_fifos[ch].nproducers; i++)
+        if (s_fifos[ch].producer_core[i] == core_id) return i;
+    return -1;
+}
 
 static CfRtCap vfifo_cap_of(uint32_t core_id) {
     if (core_id >= g_cf.core_count) return CF_RT_CAP_NONE;
@@ -102,6 +115,7 @@ static int vfifo_intern(uint32_t gid) {
     s_fifos[k].depth    = bytes / 4u - 4u;
     s_fifos[k].producer = false;
     s_fifos[k].consumer = false;
+    s_fifos[k].nproducers = 0;
     return k;
 }
 
@@ -141,8 +155,17 @@ static void vfifo_discover(void) {
             int ch = vfifo_call_chan(core, n);
             if (ch < 0) continue;
             CfRtCap cap = vfifo_cap_of((uint32_t)n->imm);
-            if (cap == CF_RT_CAP_FIFO_PUSH) s_fifos[ch].producer = true;
-            else if (cap == CF_RT_CAP_FIFO_POP) s_fifos[ch].consumer = true;
+            if (cap == CF_RT_CAP_FIFO_PUSH) {
+                if (vfifo_producer_index(ch, c) < 0) {
+                    if (s_fifos[ch].nproducers == VFIFO_MAX_PRODUCERS)
+                        cf_die(0, "--verilog: channel '%s' has more than %d producers",
+                               s_fifos[ch].name, VFIFO_MAX_PRODUCERS);
+                    s_fifos[ch].producer_core[s_fifos[ch].nproducers++] = c;
+                }
+                s_fifos[ch].producer = true;
+            } else if (cap == CF_RT_CAP_FIFO_POP) {
+                s_fifos[ch].consumer = true;
+            }
         }
     }
 }
@@ -678,7 +701,8 @@ static void emit_verilog_core(const IPCore *core) {
             (void)f_init;
             if (f_push[k] && f_pop[k])
                 cf_die(0, "--verilog: kernel '%s' both pushes and pops channel '%s'; "
-                          "one producer and one consumer per channel", core->name, cn);
+                          "a channel has one consumer and up to %d producers",
+                       core->name, cn, VFIFO_MAX_PRODUCERS);
         }
     }
     if (has_mem) {
@@ -1569,15 +1593,25 @@ static void emit_fifo_modules(void) {
     for (int k = 0; k < s_fifo_count; k++) {
         const char *cn = s_fifos[k].name;
         uint32_t depth = s_fifos[k].depth;
+        int np = s_fifos[k].nproducers ? s_fifos[k].nproducers : 1;
         int aw = 1;
         while ((1u << aw) < depth && aw < 16) aw++;
-        v_printf("// Channel '%s': depth %u, 32-bit words\n", cn, (unsigned)depth);
+        v_printf("// Channel '%s': depth %u, 32-bit words, %d producer%s\n",
+                 cn, (unsigned)depth, np, np == 1 ? "" : "s");
         v_printf("module cf_fifo_%s (\n", cn);
         v_printf("    input  wire        clk,\n");
         v_printf("    input  wire        rst_n,\n");
-        v_printf("    input  wire        we,\n");
-        v_printf("    input  wire [31:0] wdata,\n");
-        v_printf("    output wire        full,\n");
+        if (np == 1) {
+            v_printf("    input  wire        we,\n");
+            v_printf("    input  wire [31:0] wdata,\n");
+            v_printf("    output wire        full,\n");
+        } else {
+            for (int p = 0; p < np; p++) {
+                v_printf("    input  wire        we_%d,\n", p);
+                v_printf("    input  wire [31:0] wdata_%d,\n", p);
+                v_printf("    output wire        full_%d,\n", p);
+            }
+        }
         v_printf("    input  wire        re,\n");
         v_printf("    output wire [31:0] rdata,\n");
         v_printf("    output wire [%d:0] count\n", aw);
@@ -1585,26 +1619,69 @@ static void emit_fifo_modules(void) {
         v_printf("    reg  [31:0] mem [0:%u];\n", (unsigned)(depth - 1u));
         v_printf("    reg  [%d:0] wptr, rptr;\n", aw - 1);
         v_printf("    reg  [%d:0] cnt;\n", aw);
-        v_printf("    assign full  = (cnt == %u'd%u);\n", aw + 1, (unsigned)depth);
+
+        if (np == 1) {
+            v_printf("    assign full  = (cnt == %u'd%u);\n", aw + 1, (unsigned)depth);
+        } else {
+            /* Fan-in: one writer per cycle, chosen by scanning one-hot masks from
+             * the last winner, so the grants rotate. A producer that asked and
+             * did not win sees `full` and retries -- the same contract a full
+             * channel already has, which is why the kernels need no change. */
+            v_printf("    reg  [%d:0] prio;\n", np - 1);
+            for (int p = 0; p < np; p++)
+                v_printf("    wire req_%d = we_%d & (cnt != %u'd%u);\n",
+                         p, p, aw + 1, (unsigned)depth);
+            v_printf("    wire [%d:0] reqv = {", np - 1);
+            for (int p = np - 1; p >= 0; p--)
+                v_printf("%sreq_%d", p == np - 1 ? "" : ", ", p);
+            v_printf("};\n");
+            v_printf("    wire [%d:0] m0 = prio;\n", np - 1);
+            for (int p = 1; p < np; p++)
+                v_printf("    wire [%d:0] m%d = {m%d[%d:0], m%d[%d]};\n",
+                         np - 1, p, p - 1, np - 2, p - 1, np - 1);
+            for (int p = 0; p < np; p++)
+                v_printf("    wire [%d:0] hit_%d = reqv & m%d;\n", np - 1, p, p);
+            v_printf("    wire [%d:0] pick_0 = hit_0;\n", np - 1);
+            for (int p = 1; p < np; p++)
+                v_printf("    wire [%d:0] pick_%d = (%s) ? 1'b0 : hit_%d;\n",
+                         np - 1, p,
+                         p == 1 ? "|hit_0" : "|{hit_0, hit_1}", p);
+            v_printf("    wire [%d:0] grant = pick_0 | pick_1", np - 1);
+            if (np > 2) v_printf(" | pick_2");
+            if (np > 3) v_printf(" | pick_3");
+            v_printf(";\n");
+            for (int p = 0; p < np; p++)
+                v_printf("    assign full_%d = (cnt == %u'd%u) | (we_%d & ~grant[%d]);\n",
+                         p, aw + 1, (unsigned)depth, p, p);
+            v_printf("    wire [31:0] wd = ");
+            for (int p = 0; p < np; p++)
+                v_printf("grant[%d] ? wdata_%d : ", p, p);
+            v_printf("32'd0;\n");
+        }
+
         v_printf("    assign rdata = mem[rptr];\n");
         v_printf("    assign count = cnt;\n");
         v_printf("    always @(posedge clk) begin\n");
         v_printf("        if (!rst_n) begin\n");
         v_printf("            wptr <= %d'd0; rptr <= %d'd0; cnt <= %d'd0;\n", aw, aw, aw + 1);
+        if (np > 1) v_printf("            prio <= %d'd1;\n", np);
         v_printf("        end else begin\n");
-        v_printf("            if (we && cnt != %u'd%u) begin\n", aw + 1, (unsigned)depth);
-        v_printf("                mem[wptr] <= wdata;\n");
+        v_printf("            if (%s && cnt != %u'd%u) begin\n",
+                 np == 1 ? "we" : "|grant", aw + 1, (unsigned)depth);
+        v_printf("                mem[wptr] <= %s;\n", np == 1 ? "wdata" : "wd");
         v_printf("                wptr <= (wptr + 1 == %u) ? %d'd0 : wptr + 1;\n",
                  (unsigned)depth, aw);
+        if (np > 1) v_printf("                prio <= {grant[%d:0], grant[%d]};\n",
+                             np - 2, np - 1);
         v_printf("            end\n");
         v_printf("            if (re && cnt != %u'd0) begin\n", aw + 1);
         v_printf("                rptr <= (rptr + 1 == %u) ? %d'd0 : rptr + 1;\n",
                  (unsigned)depth, aw);
         v_printf("            end\n");
-        v_printf("            if (we && cnt != %u'd%u && !(re && cnt != %u'd0)) cnt <= cnt + 1;\n",
-                 aw + 1, (unsigned)depth, aw + 1);
-        v_printf("            else if (re && cnt != %u'd0 && !(we && cnt != %u'd%u)) cnt <= cnt - 1;\n",
-                 aw + 1, aw + 1, (unsigned)depth);
+        v_printf("            if (%s && cnt != %u'd%u && !(re && cnt != %u'd0)) cnt <= cnt + 1;\n",
+                 np == 1 ? "we" : "|grant", aw + 1, (unsigned)depth, aw + 1);
+        v_printf("            else if (re && cnt != %u'd0 && !(%s && cnt != %u'd%u)) cnt <= cnt - 1;\n",
+                 aw + 1, np == 1 ? "we" : "|grant", aw + 1, (unsigned)depth);
         v_printf("        end\n");
         v_printf("    end\n");
         v_printf("endmodule\n\n");
@@ -1677,15 +1754,30 @@ static void emit_pipeline_top(void) {
         int aw = 1;
         while ((1u << aw) < s_fifos[k].depth && aw < 16) aw++;
         const char *cn = s_fifos[k].name;
-        v_printf("    wire        %s_we;\n", cn);
-        v_printf("    wire [31:0] %s_wdata;\n", cn);
-        v_printf("    wire        %s_full;\n", cn);
+        int np = s_fifos[k].nproducers ? s_fifos[k].nproducers : 1;
+        if (np == 1) {
+            v_printf("    wire        %s_we;\n", cn);
+            v_printf("    wire [31:0] %s_wdata;\n", cn);
+            v_printf("    wire        %s_full;\n", cn);
+        } else {
+            for (int p = 0; p < np; p++) {
+                v_printf("    wire        %s_we_%d;\n", cn, p);
+                v_printf("    wire [31:0] %s_wdata_%d;\n", cn, p);
+                v_printf("    wire        %s_full_%d;\n", cn, p);
+            }
+        }
         v_printf("    wire        %s_re;\n", cn);
         v_printf("    wire [31:0] %s_rdata;\n", cn);
         v_printf("    wire [%d:0] %s_count;\n", aw, cn);
         v_printf("    cf_fifo_%s u_%s (\n", cn, cn);
         v_printf("        .clk(clk), .rst_n(rst_n),\n");
-        v_printf("        .we(%s_we), .wdata(%s_wdata), .full(%s_full),\n", cn, cn, cn);
+        if (np == 1) {
+            v_printf("        .we(%s_we), .wdata(%s_wdata), .full(%s_full),\n", cn, cn, cn);
+        } else {
+            for (int p = 0; p < np; p++)
+                v_printf("        .we_%d(%s_we_%d), .wdata_%d(%s_wdata_%d), .full_%d(%s_full_%d),\n",
+                         p, cn, p, p, cn, p, p, cn, p);
+        }
         v_printf("        .re(%s_re), .rdata(%s_rdata), .count(%s_count)\n", cn, cn, cn);
         v_printf("    );\n");
     }
@@ -1701,8 +1793,16 @@ static void emit_pipeline_top(void) {
         for (int k = 0; k < s_fifo_count; k++) {
             const char *cn = s_fifos[k].name;
             if (f_push[k]) {
-                v_printf("        .%s_we(%s_we), .%s_wdata(%s_wdata), .%s_full(%s_full),\n",
-                         cn, cn, cn, cn, cn, cn);
+                int np = s_fifos[k].nproducers ? s_fifos[k].nproducers : 1;
+                if (np == 1) {
+                    v_printf("        .%s_we(%s_we), .%s_wdata(%s_wdata), .%s_full(%s_full),\n",
+                             cn, cn, cn, cn, cn, cn);
+                } else {
+                    int pi = vfifo_producer_index(k, kernels[i]);
+                    v_printf("        .%s_we(%s_we_%d), .%s_wdata(%s_wdata_%d), "
+                             ".%s_full(%s_full_%d),\n",
+                             cn, cn, pi, cn, cn, pi, cn, cn, pi);
+                }
             }
             if (f_pop[k]) {
                 v_printf("        .%s_re(%s_re), .%s_rdata(%s_rdata), .%s_count(%s_count),\n",

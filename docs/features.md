@@ -115,7 +115,7 @@ compiles itself and binds into the image, on the native targets only.
 | `cfrt_sat_add_i16` | Branch-free saturating 16-bit add | ✅ | ✅ |
 | `cfrt_ring_*` | Caller-owned ring buffer: init/push/pop/count | ✅ | ✅ |
 | `cfrt_pool_*` | Caller-owned bump allocator: init/alloc/used/reset | ✅ | ✅ |
-| `cfrt_fifo_*` | Channel between two FSMDs: init/push/pop/count | ✅ SPSC | ✅ module |
+| `cfrt_fifo_*` | Channel between FSMDs: init/push/pop/count | ✅ ≤4 producers | ✅ module |
 | `cfrt_mix32` | 32-bit hash combine | ✅ | — |
 | `cfrt_ts_*` | The TypeScript runtime (26 helpers) | ✅ | — |
 
@@ -221,8 +221,9 @@ Across 20 C99 benchmarks on Apple Silicon ARM64:
 - **Foreign aggregate returns** do not follow the platform ABI; use an out-parameter or keep the callee CFabric-compiled.
 - **Capacity ceilings** are static (65,534 nodes, 512 locals/function, etc.).
 - Micro-languages and several retro/embedded backends are explicitly experimental.
-- A channel is single-producer, single-consumer; fan-in and fan-out need an
-  arbiter that does not exist yet. Pipeline kernels take no parameters and use
+- A channel has one consumer and up to four producers (the RTL arbiter grants
+  one writer per cycle). Fan-out — one producer, several consumers — still
+  needs a delivery guarantee and does not exist. Pipeline kernels take no parameters and use
   no external memory, since concurrent machines share no memory bus.
 
 ---

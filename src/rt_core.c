@@ -42,6 +42,11 @@
  * no longer distinguish it from -c. */
 static int s_core_supported = -1;
 
+/* Time spent compiling runtime units in this invocation. --stats adds it to the
+ * program's own compile time, which is otherwise a flattering number. */
+static int64_t s_unit_ns;
+int64_t cf_rt_core_ns(void) { return s_unit_ns; }
+
 void cf_rt_core_set_supported(int on) { s_core_supported = on ? 1 : 0; }
 
 int cf_rt_core_available(void) {
@@ -233,12 +238,18 @@ static int compile_unit(char *text, const char *unit_name) {
     int64_t unit_t0 = cf_now_ns();
     cf_frontend_compile(CF_LANG_C, text, unit_name);
     int64_t unit_ms = cf_now_ns() - unit_t0;
+    s_unit_ns += unit_ms;
     free(text);
     cf_fabric_flush_icache(g_cf.jit_buf, g_cf.jit_len);
     bind_unit_symbols(g_cf.jit_buf);
 
     if (getenv("CF_RT_CORE_TRACE"))
         fprintf(stderr, "[rt-core] unit %s: %u bytes, %.2f ms\n",
+                unit_name ? unit_name : "<program>", (unsigned)g_cf.jit_len,
+                (double)unit_ms / 1e6);
+    else if (g_cf.cli_flags & CLI_DUMP_STATS)
+        /* --stats is the number a reader has without setting an env var. */
+        fprintf(stderr, "[CFabric runtime] unit %s: %u bytes, %.2f ms\n",
                 unit_name ? unit_name : "<program>", (unsigned)g_cf.jit_len,
                 (double)unit_ms / 1e6);
 

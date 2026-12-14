@@ -1292,6 +1292,7 @@ enum {
     RT_CH_CAP_OFF   = 0,    /* depth */
     RT_CH_HEAD_OFF  = 4,    /* producer-owned, monotonic */
     RT_CH_TAIL_OFF  = 8,    /* consumer-owned, monotonic */
+    RT_CH_LOCK_OFF  = 12,   /* producer try-lock; several producers share a channel */
     RT_CH_DATA_OFF  = 16,   /* 4 header words, then the slots */
 };
 
@@ -1307,6 +1308,14 @@ static uint16_t rt_ld_atomic(uint16_t base, int32_t off, int order) {
 
 static void rt_st_atomic(uint16_t base, int32_t off, uint16_t value, int order) {
     rt_node(OP_ATOMIC_ST, 0, MEM_U32, rt_addr(base, off), value, WIRE_NONE, order);
+}
+
+/* Atomic exchange, returning the previous value: the channel's try-lock. */
+static uint16_t rt_xchg(uint16_t base, int32_t off, uint16_t value, int order) {
+    uint16_t w = rt_node(OP_ATOMIC_RMW, 0, MEM_U32, rt_addr(base, off), value, WIRE_NONE,
+                         order | (ATOMIC_RMW_EXCHANGE << ATOMIC_ORDER_BITS));
+    cf_ir_set_node_bits(w, 32, true);
+    return w;
 }
 
 static uint16_t rt_ld_plain(uint16_t base, int32_t off) {
@@ -1336,6 +1345,16 @@ static void emit_fifo_native_push(IPCore *core) {
     uint16_t chan = rt_param(0);
     uint16_t v    = rt_param(1);
 
+    /* Several producers may share a channel, and the head update is a
+     * read-modify-write, so it runs under a try-lock in the otherwise unused
+     * fourth header word. Losing the lock is reported exactly like a full
+     * channel: the caller's retry loop is the backpressure contract, and a
+     * single-producer program never sees contention. */
+    uint16_t busy = rt_xchg(chan, RT_CH_LOCK_OFF, rt_const(1), ATOMIC_ACQUIRE);
+    uint32_t contended = cf_new_label(0);
+    rt_branch(OP_BRNZ, rt_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                               busy, rt_const(0), WIRE_NONE, 0), contended);
+
     uint16_t cap   = rt_ld_atomic(chan, RT_CH_CAP_OFF, ATOMIC_ACQUIRE);
     uint16_t head  = rt_ld_plain(chan, RT_CH_HEAD_OFF);
     uint16_t tail  = rt_ld_atomic(chan, RT_CH_TAIL_OFF, ATOMIC_ACQUIRE);
@@ -1347,9 +1366,14 @@ static void emit_fifo_native_push(IPCore *core) {
     uint16_t idx = rt_bin(OP_UMOD, head, cap, 32, true);
     rt_u32_store_idx(chan, idx, RT_CH_DATA_OFF, v);
     rt_st_atomic(chan, RT_CH_HEAD_OFF, rt_add(head, rt_const(1)), ATOMIC_RELEASE);
+    rt_st_atomic(chan, RT_CH_LOCK_OFF, rt_const(0), ATOMIC_RELEASE);
     rt_node(OP_RET, 0, 0, rt_const(1), WIRE_NONE, WIRE_NONE, 0);
 
     rt_label(full);
+    rt_st_atomic(chan, RT_CH_LOCK_OFF, rt_const(0), ATOMIC_RELEASE);
+    rt_node(OP_RET, 0, 0, rt_const(0), WIRE_NONE, WIRE_NONE, 0);
+
+    rt_label(contended);
     rt_node(OP_RET, 0, 0, rt_const(0), WIRE_NONE, WIRE_NONE, 0);
 }
 

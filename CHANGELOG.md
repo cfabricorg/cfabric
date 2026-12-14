@@ -20,6 +20,21 @@ All notable changes to CFabric are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Fan-in: several kernels may push one channel** (`src/fpga/verilog.c`,
+  `src/ir/rt_caps.c`): up to four producers, one consumer. Natively `push` takes
+  a try-lock in the channel's unused fourth header word, because the head update
+  is a read-modify-write; a caller that loses reports what a full channel
+  reports, so the existing `while (!push)` loop is the whole protocol and the
+  kernels needed no change. In RTL the `cf_fifo_<name>` module grows one write
+  port per producer and grants one writer per cycle, scanning one-hot masks from
+  the last winner so grants rotate; a producer that asked and lost also sees
+  `full`. Measured: 280 LUTs / 2 BRAM for one producer, **355 / 2** for two,
+  **511 / 2** for three — the storage is one ring, the growth is the arbiter.
+  Verified natively with three pthreads and in Verilator for two and three
+  producers (8256 items each), plus latch-free synthesis.
+
 ## [1.4.0] - 2026-12-14
 
 ### Added

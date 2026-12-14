@@ -2600,7 +2600,8 @@ int main(int argc, char **argv) {
         int rc = write_hosted(input_arg, out_path, object, &pending);
         if (rc == 0 && (g_cf.cli_flags & CLI_DUMP_STATS))
             fprintf(stderr, "[CFabric %s] compile=%.1f us (parse=%.1f ir=%.1f opt=%.1f codegen=%.1f) | code=%u B | out=%s\n",
-                    object ? "object" : "executable", (double)g_cf.compile_ns / 1000.0,
+                    object ? "object" : "executable",
+                    (double)(g_cf.compile_ns + cf_rt_core_ns()) / 1000.0,
                     (double)g_cf.parse_ns / 1000.0, (double)g_cf.ir_gen_ns / 1000.0,
                     (double)g_cf.opt_ns / 1000.0, (double)g_cf.codegen_ns / 1000.0,
                     g_cf.jit_len, out_path);
@@ -2850,7 +2851,7 @@ int main(int argc, char **argv) {
                 "[CFabric %s] compile=%.1f us (parse=%.1f ir=%.1f opt=%.1f codegen=%.1f) | exec=%.3f ms | code=%u B | "
                 "nodes=%u live=%u dead=%u fold=%u dsp=%u mux=%u tail=%u\n",
                 arch_label(g_cf.target_arch),
-                (double)g_cf.compile_ns / 1000.0,
+                (double)(g_cf.compile_ns + cf_rt_core_ns()) / 1000.0,
                 (double)g_cf.parse_ns / 1000.0,
                 (double)g_cf.ir_gen_ns / 1000.0,
                 (double)g_cf.opt_ns / 1000.0,

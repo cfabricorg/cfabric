@@ -70,6 +70,93 @@ int main(void) {
 
 EXPECTED = "8256"
 
+# Fan-in: several kernels push one channel, so the write side arbitrates and a
+# producer that loses sees `full` and retries. Producers own disjoint ranges and
+# the consumer waits for exactly 128 items, so a starved producer would hang
+# rather than sum short -- the simulation is a liveness test as well as a sum.
+FANIN_SOURCE = """
+unsigned chan[12];                  /* 4 header words + 8 slots */
+
+unsigned producer_a(void) {
+    unsigned i;
+    for (i = 1; i <= 64; i++) while (!cfrt_fifo_push(chan, i)) { }
+    return 0;
+}
+
+unsigned producer_b(void) {
+    unsigned i;
+    for (i = 65; i <= 128; i++) while (!cfrt_fifo_push(chan, i)) { }
+    return 0;
+}
+
+unsigned consumer(void) {
+    unsigned i, v, sum = 0;
+    for (i = 0; i < 128; i++) {
+        while (cfrt_fifo_count(chan) == 0) { }
+        v = cfrt_fifo_pop(chan);
+        sum = sum + v;
+    }
+    return sum;
+}
+"""
+
+FANIN3_SOURCE = """
+unsigned chan[12];
+
+unsigned producer_a(void) {
+    unsigned i;
+    for (i = 1; i <= 48; i++) while (!cfrt_fifo_push(chan, i)) { }
+    return 0;
+}
+
+unsigned producer_b(void) {
+    unsigned i;
+    for (i = 49; i <= 96; i++) while (!cfrt_fifo_push(chan, i)) { }
+    return 0;
+}
+
+unsigned producer_c(void) {
+    unsigned i;
+    for (i = 97; i <= 128; i++) while (!cfrt_fifo_push(chan, i)) { }
+    return 0;
+}
+
+unsigned consumer(void) {
+    unsigned i, v, sum = 0;
+    for (i = 0; i < 128; i++) {
+        while (cfrt_fifo_count(chan) == 0) { }
+        v = cfrt_fifo_pop(chan);
+        sum = sum + v;
+    }
+    return sum;
+}
+"""
+
+FANIN_NATIVE_MAIN = """
+#include <pthread.h>
+#include <stdio.h>
+extern unsigned chan[12];
+unsigned producer_a(void);
+unsigned producer_b(void);
+unsigned consumer(void);
+static unsigned r[3];
+static void *pa(void *x) { (void)x; r[0] = producer_a(); return 0; }
+static void *pb(void *x) { (void)x; r[1] = producer_b(); return 0; }
+static void *co(void *x) { (void)x; r[2] = consumer(); return 0; }
+int main(void) {
+    pthread_t a, b, c;
+    cfrt_fifo_init(chan, 8);
+    pthread_create(&a, 0, pa, 0);
+    pthread_create(&b, 0, pb, 0);
+    pthread_create(&c, 0, co, 0);
+    pthread_join(a, 0);
+    pthread_join(b, 0);
+    pthread_join(c, 0);
+    printf("%u\\n", r[0] + r[1] + r[2]);
+    return 0;
+}
+"""
+
 
 def run(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, text=True, **kw)
@@ -95,6 +182,93 @@ def synth(v_path, tmp, name):
     sb = kinds.get("SB_LUT4", 0)
     bram = sum(n for k, n in kinds.items() if k.startswith("SB_RAM"))
     return f"luts={sb} bram={bram}"
+
+
+def simulate(v_path, tmp, tag, want):
+    """Run the generated top under Verilator; returns None on success."""
+    if not shutil.which("verilator"):
+        return "verilator not installed"
+    obj = os.path.join(tmp, "obj_" + tag)
+    sim = run(["verilator", "--binary", "-Wno-lint", "-Wno-MULTITOP",
+               "--top-module", "tb_cf_top", "--Mdir", obj, "-o", "sim", v_path])
+    if sim.returncode != 0:
+        return f"verilator: {sim.stderr[-800:]}"
+    out = run([os.path.join(obj, "sim")])
+    m = re.search(r"RESULT=(-?\d+)", out.stdout)
+    if "TIMEOUT" in out.stdout or not m:
+        return f"simulation: {out.stdout[-200:]}"
+    if m.group(1) != want:
+        return f"sum={m.group(1)} want={want}"
+    return None
+
+
+def fanin_case(tmp):
+    """Multi-producer channels: native threads, RTL, synthesis, fairness."""
+    failures = 0
+    src_c = os.path.join(tmp, "fanin.c")
+    drv_c = os.path.join(tmp, "fanin_driver.c")
+    with open(src_c, "w") as f:
+        f.write(FANIN_SOURCE)
+    with open(drv_c, "w") as f:
+        f.write(FANIN_NATIVE_MAIN)
+
+    # Native: three pthreads over one channel; the producers race for the lock.
+    bad = None
+    for _ in range(3):
+        r = run([CFABRIC, "--link", src_c, drv_c])
+        if r.returncode != 0 or r.stdout.strip() != EXPECTED:
+            bad = f"rc={r.returncode} out={r.stdout.strip()!r} err={r.stderr[-400:]}"
+            break
+    if bad:
+        print(f"FAIL fan-in native: {bad}")
+        failures += 1
+    else:
+        print(f"PASS fan-in native threads sum={EXPECTED} x3")
+
+    # RTL: two and three producers, same sum, and a starved producer hangs.
+    for tag, source in (("fanin2", FANIN_SOURCE), ("fanin3", FANIN3_SOURCE)):
+        c_path = os.path.join(tmp, tag + ".c")
+        v_path = os.path.join(tmp, tag + ".v")
+        with open(c_path, "w") as f:
+            f.write(source)
+        r = run([CFABRIC, "--verilog", "--tb", "-o", v_path, c_path])
+        if r.returncode != 0:
+            print(f"FAIL fan-in {tag}: {r.stderr[-500:]}")
+            failures += 1
+            continue
+        text = open(v_path).read()
+        np = 2 if tag == "fanin2" else 3
+        ok = all(f"we_{p}" in text and f"full_{p}" in text for p in range(np))
+        print(f"{'PASS' if ok else 'FAIL'} fan-in {tag} ports ({np} producers)")
+        failures += 0 if ok else 1
+        err = simulate(v_path, tmp, tag, EXPECTED)
+        if err:
+            print(f"FAIL fan-in {tag} rtl: {err}")
+            failures += 1
+        else:
+            print(f"PASS fan-in {tag} rtl sum={EXPECTED}")
+
+    # Synthesis: the design alone, latch-free, measured against the SPSC baseline.
+    if shutil.which("yosys"):
+        for tag, source in (("fanin2", FANIN_SOURCE), ("fanin3", FANIN3_SOURCE)):
+            c_path = os.path.join(tmp, tag + ".c")
+            dv = os.path.join(tmp, tag + "_design.v")
+            with open(c_path, "w") as f:
+                f.write(source)
+            r = run([CFABRIC, "--verilog", "-o", dv, c_path])
+            if r.returncode != 0:
+                print(f"FAIL fan-in {tag} synthesis input: {r.stderr[-300:]}")
+                failures += 1
+                continue
+            try:
+                st = synth(dv, tmp, tag)
+                print(f"PASS fan-in {tag} synthesis {st}")
+            except AssertionError as e:
+                print(f"FAIL fan-in {tag} synthesis: {e}")
+                failures += 1
+    else:
+        print("SKIP fan-in synthesis (yosys not installed)")
+    return failures
 
 
 def main():
@@ -218,6 +392,8 @@ def main():
             except AssertionError as e:
                 print(f"FAIL synthesis: {e}")
                 failures += 1
+
+        failures += fanin_case(tmp)
 
     if failures:
         print(f"{failures} channel test(s) failed")

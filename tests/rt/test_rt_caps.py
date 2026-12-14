@@ -441,6 +441,20 @@ int main(void) {
     return want, "link"
 
 
+def case_json_fresh(tmp):
+    """The generated JSON unit must match ts_json.c."""
+    tool = os.path.join(ROOT, "tools", "gen_ts_json_unit.py")
+    generated = subprocess.run([sys.executable, tool], capture_output=True, text=True)
+    assert generated.returncode == 0, generated.stderr
+    path = os.path.join(ROOT, "src", "ir", "ts_json_unit.inc")
+    with open(path) as f:
+        committed = f.read()
+    assert generated.stdout == committed, (
+        "src/ir/ts_json_unit.inc is stale: "
+        "python3 tools/gen_ts_json_unit.py > src/ir/ts_json_unit.inc")
+    return "matches ts_json.c", "native"
+
+
 def case_prelude_fresh(tmp):
     """The generated TypeScript prelude must match its headers.
 
@@ -514,6 +528,7 @@ CASES = [
     ("core_exe", case_core_exe),
     ("core_link", case_core_link),
     ("prelude_fresh", case_prelude_fresh),
+    ("json_fresh", case_json_fresh),
     ("unknown_capability", case_unknown),
     ("deterministic", case_deterministic),
     ("rt_list", case_list),

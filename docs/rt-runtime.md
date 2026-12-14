@@ -74,9 +74,9 @@ than a trap.
 
 `cfrt_fifo_*` is the one capability that is **not** a circuit. Waiting on another
 state machine's ready line is not something the netlist can express, so a
-channel is a `RT_PORT` capability: natively it is a lock-free single-producer,
-single-consumer queue, and in RTL the kernel that pushes it grows handshake
-ports instead of a body.
+channel is a `RT_PORT` capability: natively it is a bounded queue over the
+caller's array, and in RTL the kernel that pushes it grows handshake ports
+instead of a body. Up to four kernels may push one channel; one consumes it.
 
 ```c
 unsigned chan[20];                  /* 4 header words + 16 slots: a global */
@@ -106,6 +106,14 @@ wrap-safe) and no word is ever written by both ends; the address is
 power-of-two depth. The data write happens before the index is published with a
 **release** store, and a consumer **acquires** the index before reading the data.
 
+The fourth header word is the **producer lock**. With more than one producer the
+head update is a read-modify-write, so `push` takes a try-lock there first; a
+caller that loses reports exactly what a full channel reports, and its retry loop
+is the same backpressure contract. A single-producer program never observes
+contention, but the exchange is still executed — this is why the channel is no
+longer described as lock-free on the write side. The consumer side is unchanged
+and never locks.
+
 The **global array is the declaration**. Its name becomes the channel name, the
 port prefix and the instance name; its size (`4 + depth` words) gives the depth.
 A port capability is never inlined, because inlining would erase the call that
@@ -113,8 +121,23 @@ the emitter turns into port drives.
 
 | Side | Ports |
 | :--- | :--- |
-| producer | `chan_we`, `chan_wdata[31:0]`, `chan_full` |
+| producer (each) | `chan_we`, `chan_wdata[31:0]`, `chan_full` |
 | consumer | `chan_re`, `chan_rdata[31:0]`, `chan_count` |
+
+In RTL the `cf_fifo_<name>` module grows one write port per producer (`we_0`,
+`wdata_0`, `full_0`, …). It grants one writer per cycle, scanning one-hot masks
+from the last winner so the grants rotate; a producer that asked and did not win
+sees `full`, which is the same signal a full channel gives. The kernels need no
+change: their existing `while (!push)` loop is the arbitration protocol.
+
+| Design | LUTs | BRAM |
+| :--- | ---: | ---: |
+| one producer (SPSC) | 280 | 2 |
+| two producers | 355 | 2 |
+| three producers | 511 | 2 |
+
+The storage is one ring in every case; the growth is the arbiter and the wider
+write mux, which is why BRAM stays flat while LUTs climb.
 
 `--verilog` emits a `cf_top` for a design that uses channels: one
 `cf_fifo_<name>` module per channel, every participating kernel instantiated,
@@ -124,7 +147,9 @@ completion only after it has seen all of them. `--tb` then emits `tb_cf_top`,
 which starts the design and prints the sum of the kernels' return values.
 
 A kernel may be producer or consumer of a channel, not both, and the channel
-global may not be touched directly. Pipeline kernels take no parameters and use
+global may not be touched directly. A channel has **one consumer and up to four
+producers**; more producers is a compile error rather than a silently starved
+kernel. Pipeline kernels take no parameters and use
 no external memory: concurrent machines sharing one memory bus would have no
 defined arbitration, so that is a hard error rather than a silent race.
 

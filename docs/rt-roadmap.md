@@ -327,11 +327,13 @@ Not scheduled. The natural landing is one FSMD per actor, message passing over
 [`rt-runtime.md`](rt-runtime.md) already force: kernels take no parameters, use
 no external memory, and loop a known count.
 
-The blocker is stated plainly there: **a channel is single-producer,
-single-consumer.** An actor with two senders needs fan-in, and fan-in does not
-exist. So the interesting first slice is not `actor` syntax; it is a mailbox or
-arbiter, and it has to be designed for hardware: an arbiter that grants one
-producer per cycle, or a mailbox that owns its own queue.
+The blocker used to be stated plainly there: **a channel was single-producer,
+single-consumer.** 1.5.0 removed it — a channel takes up to four producers, the
+RTL arbiter grants one writer per cycle with rotating priority, and a producer
+that loses sees `full` and retries. Two and three producers sum correctly in
+Verilator (8256 items) and synthesize latch-free (355 and 511 LUTs against the
+280 baseline). What an actor layer still needs is the *scheduler* and fan-out,
+not fan-in.
 
 - **Synthesizable**: mailbox, arbiter, per-actor FSMD, message word in and out.
 - **CORE**: the scheduler's bookkeeping, if it needs any at all.
@@ -364,8 +366,8 @@ Falsifiers, so the plan can be revised rather than defended:
   shape the frontend cannot bound, and would put `CORE` in the path of every
   allocation.
 - **No dynamic linking.** `CORE` produces code in the image; there is no loader.
-- **No multi-producer channel** without a designed arbiter. The current
-  single-producer rule is a guarantee, not an oversight.
+- **No fan-out.** One producer, several consumers needs a delivery guarantee
+  (who gets the message) that the current shared-ring design does not express.
 - **No promise of syntax.** F and G commit to cost and to a mechanism, not to a
   grammar.
 - **No synthesizable `CORE`.** If it needs a circuit, it belongs in the netlist.

@@ -50,6 +50,9 @@ int cf_rt_core_prepare_group(int group, const char *unit_name);
  * code and a link step, so the native targets qualify and nothing else does. */
 int cf_rt_core_available(void);
 
+/* Nanoseconds spent compiling runtime units in this invocation. */
+long long cf_rt_core_ns(void);
+
 /* The driver's verdict, for the cases the target alone cannot decide: `-c`
  * writes one object and a CORE capability is a second one, while on Mach-O an
  * --exe is compiled as an object and looks identical in the flags. Call before
