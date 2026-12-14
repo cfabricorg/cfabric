@@ -130,20 +130,38 @@ The RTL below is verified in Verilator: one capability call, two sequential
 pushes, a push loop, a round trip, and u32 arrays with conditional stores in a
 kernel that also prints.
 
-Two shapes still diverge from the native build:
+Three shapes still diverge from the native build. Each is a plain C program
+first, so the capability layer is not the cause — it only made the shape easy to
+hit. `tests/backends/fpga/hls_known_issues.py` runs them and reports `KNOWN`; a
+case that starts matching exits non-zero so a fix cannot land silently.
 
-- **A value that has to survive more than one memory loop in the same kernel.**
-  A push loop followed by a pop loop loses one element (native 15, RTL 10); the
-  reads and stores are individually correct, so the value is being carried
-  across a state boundary in a wire that is not preserved.
-- **Chained calls whose argument is a variable.** `c = cfrt_crc32(c, ..)` twice
-  computes the second CRC from the *original* `c`, so the second inlined body
-  reads a stale copy of the argument. The plain-C equivalent diverges the same
-  way, so this is the HLS state scheduler, not the catalog.
+| Case | Native | RTL |
+| :--- | ---: | ---: |
+| push loop through a memory array, then a drain loop | 15 | 0 |
+| `cfrt_ring` push loop followed by a pop loop | 15 | 10 |
+| three chained `cfrt_crc32` calls over a variable | 891568578 | 112844655 |
 
-Both are the same class of defect — a wire defined in one basic block and
-consumed in a later one — and both need work in the cross-block value
-preservation of `src/fpga/verilog.c`, not in the capability emitters.
+What is known so far:
+
+- **It is not the scheduler splitting at memory.** A single loop that updates a
+  memory location is correct (`a[0] = a[0] + 1` five times → 5), as is a loop
+  with a computed index, and two sequential loops that touch the same location
+  without a helper call.
+- **It is not SROA and not the inliner alone.** `CF_SKIP_PASS=sroa` changes
+  nothing. `CF_SKIP_PASS=inline` and `CF_NO_OPT=1` change the *symptom* rather
+  than fixing it (the chained CRC then returns one wrong value three times),
+  which points at state/value preservation rather than at a single pass.
+- **The netlist keeps two copies of one array element.** In the first case the
+  dump shows `FFLOP_RD slot=2` feeding a store next to `MEM_LD`/`MEM_ST` at
+  offset 0 for the same `a[0]`. Native keeps the pair in step; the emitted FSMD
+  does not once the body spans states.
+- **The chained-call case needs no memory at all**, so there are at least two
+  distinct defects behind the table.
+
+Both classes live in `src/fpga/verilog.c` and its interaction with the post-opt
+netlist: a wire defined in one basic block and consumed in a later one, and a
+value that has both a register and a memory home. `docs/fpga-hls.md` carries the
+same note for readers who start from the HLS side.
 
 ## The testbench memory model
 

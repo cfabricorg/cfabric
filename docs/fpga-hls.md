@@ -33,4 +33,25 @@ CFabric lowers its flat 16-byte Circuit Netlist IR directly into Verilator- and 
 python3 tests/backends/fpga/test_fpga_hls.py           # 8/8 C + 5/5 Micro + 1/1 Mimas V2 in Verilator/Yosys
 python3 tests/frontends/micro/test_micro_conformance.py --sim  # 55/55 native + Verilator conformance
 python3 tests/backends/fpga/test_fpga_synth.py         # Yosys synth_ice40 + nextpnr-ice40 --up5k
+python3 tests/backends/fpga/hls_known_issues.py        # reproduce the known divergences
 ```
+
+## Known divergences (characterization tests)
+
+Three shapes produce different results natively and in Verilator today. All three
+are plain C programs first, so they are properties of the Verilog lowering and its
+interaction with the post-opt netlist, not of any frontend. `hls_known_issues.py`
+runs them and reports `KNOWN`; a case that starts matching exits non-zero so the
+fix cannot land silently.
+
+| Case | Native | RTL |
+| :--- | ---: | ---: |
+| push loop through a memory array, then a drain loop | 15 | 0 |
+| `cfrt_ring` push loop followed by a pop loop | 15 | 10 |
+| three chained `cfrt_crc32` calls over a variable | 891568578 | 112844655 |
+
+Ruled out so far: block splitting at memory operations (a single loop that
+updates memory is correct), `sroa` (`CF_SKIP_PASS=sroa` changes nothing), and a
+single bad pass (`CF_NO_OPT=1` changes the symptom rather than removing it). The
+first case's netlist carries both a Flip-Flop copy and a memory copy of the same
+array element, which is the strongest lead. See [`rt-runtime.md`](rt-runtime.md#known-limitation-values-that-cross-several-state-boundaries).
