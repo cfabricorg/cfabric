@@ -363,6 +363,7 @@ static void lir_print_result(IPCore *core, uint16_t value) {
 }
 
 static uint16_t lir_global_word_load(LirProgram *p, uint32_t address) {
+    (void)p;
     uint16_t addr = lir_node(OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
                              WIRE_NONE, (int32_t)address);
     return lir_node(OP_MEM_LD, FLAG_PURE, MEM_I32, addr, WIRE_NONE, WIRE_NONE, 0);
