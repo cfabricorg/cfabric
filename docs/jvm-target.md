@@ -111,7 +111,7 @@ Invariants the verifier enforces:
 | Control flow | direct `goto`/`if` for the netlist CFG | JVM allows irreducible control flow; a `tableswitch` is only needed for computed goto (`OP_JMP_IND`), which milestone 5 implements. |
 | Code shape | fuse single-use same-block expressions | Removes the `store`/`load` pair per expression; see the M2 delta below. |
 | Memory | typed Java arrays where provable, shadow heap otherwise | `?aload`/`?astore` is one opcode in the interpreter and vectorizable under C2; see the M3 delta below. |
-| Method size | split at labels into state-array parts; the public `f_<core>` becomes a `tableswitch` dispatcher | A 64 KiB JVM method cannot be emitted at all. Parts cross only at control transfers, so the cost is paid per boundary (measured below), not per instruction. |
+| Method size | split into single-entry regions of basic blocks; the public `f_<core>` becomes a `tableswitch` dispatcher | A 64 KiB JVM method cannot be emitted at all. A part is entered at its first instruction, so a label joins a part only when every edge into it is internal; consecutive blocks merge until the budget or such a label. Parts cross only at control transfers, so the cost is paid per boundary (measured below), not per instruction. |
 | SIMD | every frontend vectorizer entry point disabled for this target | Scalar lowering only; vectorised C runs as its scalar loop. Native `V*` lowering is in the backlog. |
 
 ## Milestones
@@ -152,8 +152,8 @@ Invariants the verifier enforces:
    tail-call rewriting, computed goto, `alloca`, `qsort` and split methods
    that carry a frame.
    *Exit met*: every program in the differential corpus matches `clang -O2`
-   (50/50), including a self-hosting compiler whose initializer core splits
-   into 200+ parts.
+   (50/50), including a self-hosting compiler whose initializer core is
+   104 KiB of bytecode and splits in two.
 6. **M6 — measurement.** ✅ (first version)
    Harness across native JIT / clang / javac / JVM with `-Xint`, C1-only and
    C2-only modes.
@@ -496,17 +496,22 @@ on this target and the program only uses values that are exact in both. Program
       with internal branches (`cf_lnot`, `cf_d2ul`) get a frame each.
 - [x] **Method splitting for >64 KiB methods.** Monolithic emission is tried
       first and its instruction offsets are recorded. If the body is too large,
-      the IR is cut at **every label**, so a part contains no branch target of
-      its own; a block that is still larger than the budget is cut at
-      stack-depth-0 points inside it. Each part is
-      `static int f_<core>_p<k>(long[] sl, double[] sd)`: the prologue loads
-      the entry state, every control transfer stores the exit state and returns
-      the next part index, `-1` means done (the value is left in
-      `sl[max_locals]`). The public `f_<core>` allocates the arrays and
-      `tableswitch`es until a part reports done. A label-aligned partition is
-      the conservative choice: a previously attempted "group several blocks per
-      part" version had a boundary-dependent state bug, so correctness won over
-      part count (see the limitations).
+      the IR is cut into **single-entry regions**: consecutive basic blocks are
+      merged while the region fits the budget, and a label starts a part unless
+      every edge into it starts inside the region (a backward edge into it from
+      further on counts as outside, because it may leave the region). A block
+      that is still larger than the budget is cut at stack-depth-0 points
+      inside it. Each part is `static int f_<core>_p<k>(long[] sl, double[]
+      sd)`: the prologue loads the entry state, every control transfer stores
+      the exit state and returns the next part index, `-1` means done (the
+      value is left in `sl[max_locals]`). The public `f_<core>` allocates the
+      arrays and `tableswitch`es until a part reports done.
+      An earlier "group several blocks per part" attempt was reverted: it
+      branched inside a part with the `-1/0/1` comparison shape while the
+      comparison had already been materialised as a 0/1 flag, so every
+      `CC_EQ`/`CC_LT`/`CC_LE`/`CC_GE` branch inside a merged region went the
+      wrong way. `c_branch_flag` is the 0/1 test now, and
+      `tests/jvm/region_cond.c` pins every condition code to it.
 - [x] **Force-split switch** `CF_JVM_FORCE_SPLIT=<bytes>` so the splitter runs
       on every existing workload; `CF_JVM_FLAT_BOOL=1` selects the branchless
       comparison materialisation.
@@ -727,31 +732,33 @@ blamed on the frames: the flat form was accidentally forced, and the sieve gap
 disappeared once the comparison fed the branch again.
 
 **(3) What does splitting cost?** Forced part budgets, same run, monolithic vs
-split:
+split, C2 (`python3 bench/jvm/run.py --quick --split=<bytes>`, two runs; the
+benchmark already reports the median of three calls per workload):
 
-| Workload | mode | 500 B/part | 2000 B/part |
-| :--- | :--- | ---: | ---: |
-| `sieve` | C2 | **2.23×** | 0.97× |
-| `sieve` | C1 | **3.13×** | 1.00× |
-| `sieve` | interp | **2.91×** | 1.00× |
-| `mandelbrot` | C2 | 1.12× | 0.99× |
-| `mandelbrot` | C1 | 1.21× | 1.00× |
-| `scale_i32` | C2 | 1.11× | 0.99× |
-| `copy_i64` | C2 | 1.29× | 1.00× |
-| `fib` | C2 | 1.00× | 1.00× |
-| `collatz` | C2 | 1.00× | 1.00× |
+| Workload | 256 B/part | 1000 B/part |
+| :--- | ---: | ---: |
+| `sieve` | **3.05×** | 1.00× |
+| `collatz` | **1.73×** | 1.00× |
+| `scale_i32` | 1.10× | 0.94× |
+| `copy_i64` | 1.09× | 1.08× |
+| `mandelbrot` | 1.02× | 1.00× |
+| `fib` | 1.05× | 1.00× |
+| `sum_f64` | 0.88× | 0.88× |
 
-At 2000 bytes per part these methods do not split at all (their bodies fit, and
-splitting is label-aligned rather than size-sliced), so the columns are
-identical — the 500-byte case is the adversarial one: every block becomes a
-part. The cost is per *boundary crossing*: a part exit stores every live local
-into the state arrays and returns through the dispatcher, so a hot loop that
-straddles a block boundary pays 3–5×. That is expected and acceptable for a
-fallback that only runs when a method cannot exist otherwise; the automatic
-budget (56 KiB) is larger than any normal block, so in practice a >64 KiB
-method splits per loop/branch region, not per statement. Making the splitter
-region-aware (bundle a whole loop into one part) would remove the crossing
-cost and is the natural next step.
+At 1000 bytes per part only `copy_i64` and `sum_f64` still split (38 and 58
+parts under the old label-aligned rule, 2 and 4 now), and both land within
+10 % of their monolithic form. At 256 bytes `sieve`'s 641-byte body is cut
+inside its hot loop, and a loop that genuinely straddles a part boundary pays
+the state-array round trip per iteration — inherent to the state-passing model
+and what the 56 KiB automatic budget exists to avoid. `collatz` (275 bytes,
+three parts) keeps its whole loop in one part and still costs 1.73×, but its
+interpreter cost is only 1.18×, so the residue is JIT code layout around the
+part method rather than a crossing. Every other workload merges its whole loop
+into one part and is indistinguishable from monolithic.
+
+Measured against the label-aligned splitter this replaced, at 256 B/part:
+`sieve` 5.64× → 3.05×, `collatz` 3.63× → 1.73×, `mandelbrot` 1.95× → 1.02×,
+`copy_i64` 3.56× → 1.09×, `sum_f64` 1.60× → 0.88×.
 
 **Exit criteria.** The generated >64 KiB function (`tests/test_jvm_target.py`)
 compiles with no env var, runs, and returns the native value; every corpus
@@ -802,7 +809,6 @@ localised change, M needs a design decision, L is a project of its own.
 | Area | Task | Why it matters | Size |
 | :--- | :--- | :--- | :--- |
 | Codegen | Lower the `V*` ops natively | Vectorised C currently runs as its scalar loop. Emitting 128-bit values (two `long`s or an arena-backed temp) for `VLOAD`/`VADD`/`VMAX`/`VMIN`/`VSPLAT`/`VSTORE` would speed up the SIMD templates without changing results. | L |
-| Performance | Region-aware split parts | Every basic block is a part, so a hot loop that crosses a boundary pays a state-array round trip (measured 3–5×). An attempt merged consecutive blocks into single-entry regions and passed every differential test with no size limit, but broke under the tiny-budget path the tests use: a part is entered only at its first instruction, so (a) a label may join a region only when every edge into it starts inside the region, and (b) a budget cut must leave no label after it that is entered from before it or from after the region. Both were enforced, and `tests/jvm/{floating,computed_goto,printf_rt}.c` still disagreed with clang, so the local state at a cut inside a merged region has a further boundary-dependent problem to isolate (a minimal failing shape is a float `if/else` in a loop with `CF_JVM_FORCE_SPLIT=64`). | M |
 | Threads | `VarHandle` atomics | Only relevant if a host ever calls the class from several threads; today the target has no threading model, so plain operations are exactly atomic. | L |
 | Types | 128-bit `long double` | `long double` is f64; `va_arg` and aggregates wider than 8 bytes are diagnosed. | L |
 
@@ -810,9 +816,9 @@ Deliberately out of scope unless a host demands it: a threaded runtime (the
 generated class cannot start threads), IEEE-754 binary128, and libc surface
 beyond what C programs commonly compile against.
 
-Suggested order for what is left: native `V*` lowering last (it is the
-largest piece and buys speed, never conformance), after another attempt at
-region-aware parts that starts from the drawdown in its `Pending work` row.
+Nothing left in the table blocks the corpus. Native `V*` lowering is the only
+code-generation item, and it can only help if lane emulation on the JVM turns
+out to beat the scalar loop (see its row).
 
 ## Known limitations (after M5)
 
@@ -820,15 +826,14 @@ region-aware parts that starts from the drawdown in its `Pending work` row.
   whole method. Functions with tens of thousands of live cross-block values
   can still approach the 65535-slot limit, and are rejected with a diagnostic
   rather than silently miscompiled.
-- Method splitting is label-aligned: every basic block starts a part, so a
-  >64 KiB method with many branches becomes many parts, and any loop that
-  crosses a block boundary pays a state-array round trip per iteration
-  (measured above). A grouping of blocks into larger parts was implemented and
-  reverted twice: a part is entered only at its first instruction, and the
-  state at a cut inside a merged region still disagrees with clang in one
-  float `if/else` shape (the `Pending work` row records the constraints that
-  are already known). Region-aware part selection is the next step if large
-  methods ever matter.
+- Method splitting bundles consecutive blocks into single-entry regions, so a
+  small loop normally sits entirely inside one part. Two shapes still cost: a
+  loop whose body alone exceeds the budget is cut inside the loop and pays a
+  state-array round trip per iteration (measured above), and a label entered
+  from another region or by a computed goto has to start a part. Because a
+  part is entered only at its first instruction, the region rule is what keeps
+  that sound: a label joins a region only when every edge into it starts
+  inside the region.
 - Split parts allocate two arrays per call to the split core (one `long[]`,
   one `double[]`, sized by the local high-water mark) and copy every live local
   at each boundary. That is the price of keeping one state model instead of a

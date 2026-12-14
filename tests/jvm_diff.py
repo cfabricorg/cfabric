@@ -13,6 +13,11 @@ work: libc, stack frames, indirect calls, varargs, atomics, SIMD.
 
     python3 tests/jvm_diff.py            # summary + failures
     python3 tests/jvm_diff.py -v         # also list every supported program
+    python3 tests/jvm_diff.py --split=64 # emit every method through the
+                                         # splitter at a tiny budget, so the
+                                         # state trampoline runs on the whole
+                                         # corpus and not only on >64 KiB
+                                         # methods
 """
 import glob
 import os
@@ -63,6 +68,13 @@ def main():
         return 77
     java = os.path.join(jdk, "java")
     verbose = "-v" in sys.argv[1:]
+    split = None
+    for arg in sys.argv[1:]:
+        if arg.startswith("--split="):
+            split = arg.split("=", 1)[1]
+    emit_env = {"CF_JVM_PLAIN_MAIN": "1"}
+    if split:
+        emit_env["CF_JVM_FORCE_SPLIT"] = split
 
     programs = sorted(glob.glob(os.path.join(PROG_DIR, "*.c")))
     td = tempfile.mkdtemp(prefix="cf-jvm-diff-")
@@ -80,7 +92,7 @@ def main():
             outdir = os.path.join(td, name + ".cls")
             os.makedirs(outdir, exist_ok=True)
             emit = run([CF, "--jvm", "-o", os.path.join(outdir, "CFProgram.class"), path],
-                       env={"CF_JVM_PLAIN_MAIN": "1"})
+                       env=emit_env)
             if emit.returncode != 0:
                 text = (emit.stderr or emit.stdout).strip().splitlines()
                 reason = text[0] if text else "emit failed"

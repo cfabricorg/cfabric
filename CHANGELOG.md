@@ -265,6 +265,22 @@ All notable changes to CFabric are recorded here. The format follows
   brace-initialised local struct array in `tests/jvm/qsort.c` is the
   regression.
 
+- **JVM target: split methods merge basic blocks into regions.** The method
+  splitter used to cut at every label, so a 64 KiB-forced method became one
+  part per basic block and every loop that crossed a block boundary paid a
+  state-array round trip (measured 3.6x on `copy_i64`). Consecutive blocks now
+  merge into a single-entry region as long as the region fits the budget and
+  every label it absorbs is only entered from inside it (address-taken labels
+  always start a part, and a backward edge into a label keeps it a part start).
+  `copy_i64` drops from 38 parts to 2 and from 3.6x to 1.1x at a 1000-byte
+  budget, `sum_f64` from 58 to 4. Two related fixes: an in-part conditional
+  branch used the `-1/0/1` comparison test on the `0/1` flag the comparison
+  produces (wrong direction for every condition except `!=` and `>`), and a
+  part that ended in a `jmp` to the following instruction emitted no return at
+  all. `tests/jvm/region_cond.c` covers every condition code plus a float
+  `if/else` inside a loop, and `tests/jvm_diff.py --split=64` now runs the
+  whole differential corpus through the splitter.
+
 - **JVM target: malloc/free with a real free list.** The shim's allocator was
   a pure bump pointer: `free` was a no-op, so any long-running loop leaked the
   fixed 8 MiB region.  Blocks now carry an 8-byte boundary tag (size with a

@@ -640,9 +640,12 @@ test-jvm: all
 	python3 tests/test_jvm_target.py
 
 # The differential corpus through --jvm vs clang.  Prints the supported count
-# and groups the unsupported programs by the feature they need.
+# and groups the unsupported programs by the feature they need.  The same
+# corpus then runs again through the method splitter at a tiny budget, which
+# is the only way the state-array trampoline sees every construct.
 test-jvm-diff: all
 	python3 tests/jvm_diff.py
+	python3 tests/jvm_diff.py --split=64
 
 # JVM target benchmark: CFabric --jvm vs javac vs the native JIT vs clang.
 # Needs a JDK (JAVA_HOME or a Homebrew openjdk); see bench/jvm/run.py.
