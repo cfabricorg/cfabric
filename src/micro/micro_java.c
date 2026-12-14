@@ -30,6 +30,7 @@ typedef struct {
     int type;
     const char *code;
     bool writable;
+    int pattern;
     int binding; /* local slot + 1 for effective-final checks */
     int blank; /* blank final field assignable in its constructor */
     bool exact; /* MethodHandle.invokeExact has a fixed result carrier */
@@ -55,7 +56,8 @@ static struct {
     int pos, nclass, nmember, nlocal, entry, owner, method, handler;
     int depth, temp, argv, targets, ntokens, nlambda, ncapture;
     bool arrows, case_label;
-    int ncase, object;
+    int ncase, object, npattern;
+    bool abrupt;
     JCleanup *cleanup;
     JTarget target[J_DEPTH + 1];
     bool arrays;
@@ -526,6 +528,7 @@ static void statement(void);
 static void loop_body(void);
 static void block(void);
 static void initialize_field(int id);
+static void declare_patterns(size_t start);
 
 #include "micro_java_ffm.inc"
 
@@ -631,7 +634,9 @@ static JValue primary(void) {
         JValue v = expression(13);
         if (is_array(v.type)) JERR(t, "invalid Java array operation");
         if (at(t, INC) || at(t, DEC)) writable(v, t);
-        return value(at(t, '!') ? J_BOOL : v.type, format("(%.*s%s)", NAME(t), v.code));
+        JValue result = value(at(t, '!') ? J_BOOL : v.type, format("(%.*s%s)", NAME(t), v.code));
+        if (at(t, '!')) result.pattern = -v.pattern;
+        return result;
     }
     if (at(t, K_SWITCH) && !j.case_label) return parse_switch(true);
     if (take(K_NEW)) {
@@ -719,21 +724,30 @@ static JValue expression(int prec) {
     while (tokens[j.pos].kind > 0 && precedence[tokens[j.pos].kind] >= prec) {
         int op = j.pos++, p = precedence[tokens[op].kind];
         if (at(op, K_INSTANCEOF)) {
-            a = instance_test(a, read_type(), op);
+            a = type_pattern(a, op, false);
             continue;
         }
         if (p == 1) writable(a, op);
         if (is_array(a.type) && !at(op, '=') && !at(op, EQ) && !at(op, NE))
             JERR(op, "invalid Java array operation");
+        int saved = j.nlocal;
         if (p == 2) {
+            bind_patterns(a.pattern);
             JValue yes = expression(1);
             expect(':');
+            j.nlocal = saved;
+            bind_patterns(-a.pattern);
             JValue no = expression(2);
+            j.nlocal = saved;
             check_type(yes.type, no.type, op);
             a = value(yes.type, format("(%s ? %s : %s)", a.code, yes.code, no.code));
             continue;
         }
+        int sign = at(op, AND) ? 1 : at(op, OR) ? -1 : 0;
+        bind_patterns(sign * a.pattern);
         JValue b = p == 1 ? target_expression(a.type) : expression(p + 1);
+        j.nlocal = saved;
+        int pattern = sign * join_patterns(sign * a.pattern, sign * b.pattern);
         if (is_array(b.type) && !is_array(a.type) && a.type != J_NULLREF) JERR(op, "incompatible Java array types");
         if (at(op, '+') && (a.type == J_STRING || b.type == J_STRING)) {
             j.concat = true;
@@ -753,6 +767,7 @@ static JValue expression(int prec) {
         else if (a.type == J_LONG || b.type == J_LONG) type = J_LONG;
         else if (a.type != J_BOOL) type = J_INT;
         a = value(type, format("(%s %.*s %s)", a.code, NAME(op), b.code));
+        a.pattern = pattern;
     }
     j.depth--;
     return a;
@@ -968,7 +983,9 @@ static void block(void) {
     int start = j.pos, saved = j.nlocal;
     expect('{');
     OUT("{\n");
+    size_t mark = j.out->len;
     while (!take('}')) statement();
+    if (start == members[j.method].body) declare_patterns(mark);
     if (j.method == j.entry && start == members[j.entry].body) OUT("return 0;\n");
     OUT("}\n");
     j.nlocal = saved;
@@ -981,10 +998,10 @@ static void loop_body(void) {
     if (t->label) OUT("jcontinue%d: ; }\n", t->start);
 }
 
-static const char *condition(void) {
+static JValue condition(void) {
     JValue cond = expression(1);
     check_type(J_BOOL, cond.type, j.pos);
-    return cond.code;
+    return cond;
 }
 
 #include "micro_java_switch.inc"
@@ -998,20 +1015,31 @@ static void statement_body(void) {
         OUT("do ");
         loop_body();
         expect(K_WHILE); expect('(');
-        OUT("while (%s);\n", condition());
+        OUT("while (%s);\n", condition().code);
         expect(')');
         break;
-    case K_IF: case K_WHILE:
+    case K_IF: case K_WHILE: {
+        int saved = j.nlocal;
         j.pos++;
         expect('(');
-        OUT("%.*s (%s) ", NAME(start), condition());
+        JValue cond = condition();
         expect(')');
+        OUT("%.*s (%s) ", NAME(start), cond.code);
+        bind_patterns(cond.pattern);
         if (at(start, K_WHILE)) loop_body();
-        else {
+        else statement();
+        j.nlocal = saved;
+        bool exits = j.abrupt;
+        if (at(start, K_IF) && take(K_ELSE)) {
+            OUT("else ");
+            bind_patterns(-cond.pattern);
             statement();
-            if (take(K_ELSE)) { OUT("else "); statement(); }
+            j.nlocal = saved;
+            if (j.abrupt) bind_patterns(cond.pattern);
         }
+        if (at(start, K_IF) && exits) bind_patterns(-cond.pattern);
         return;
+    }
     case K_FOR: {
         int saved = j.nlocal;
         j.pos++;
@@ -1019,7 +1047,11 @@ static void statement_body(void) {
         OUT("{ ");
         if (at(j.pos, ';') || !simple_statement(true)) {
             expect(';'); OUT("; for (; ");
-            if (!at(j.pos, ';')) OUT("%s", condition());
+            if (!at(j.pos, ';')) {
+                JValue cond = condition();
+                bind_patterns(cond.pattern);
+                OUT("%s", cond.code);
+            }
             expect(';'); OUT("; ");
             if (!at(j.pos, ')')) expression_list(true);
             expect(')'); OUT(") ");
@@ -1063,6 +1095,7 @@ static void statement_body(void) {
 static void statement(void) {
     if (++j.depth > J_DEPTH) JERR(j.pos, "Java statements nested too deeply");
     size_t used = j.used;
+    j.abrupt = false;
     int label = 0;
     if (at(j.pos, ID) && at(j.pos + 1, ':')) {
         label = name();
@@ -1074,11 +1107,14 @@ static void statement(void) {
     bool loop = at(j.pos, K_FOR) || at(j.pos, K_WHILE) || at(j.pos, K_DO);
     bool wrap = label || at(j.pos, K_SWITCH), target = wrap || loop;
     if (wrap) OUT("{ ");
+    int kind = tokens[j.pos].kind;
     if (target) j.target[++j.targets] = (JTarget){j.pos, label, loop};
     if (label && at(j.pos, ID) && at(j.pos + 1, ':')) statement();
     else statement_body();
     if (wrap) OUT("jbreak%d: ; }\n", j.target[j.targets].start);
     if (target) j.targets--;
+    if (kind != '{' || label)
+        j.abrupt = kind == K_RETURN || kind == K_THROW || kind == K_BREAK || kind == K_CONTINUE;
     j.used = used;
     j.depth--;
 }
@@ -1218,6 +1254,7 @@ static void constructor(int c) {
     JMember *m = &members[id];
     begin_method(c, id);
     OUT("static void jc%d(", c); parameters(m, true); OUT(" {\n");
+    size_t mark = j.out->len;
     int first = m->body + 1;
     j.pos = first;
     if (id && at(first, K_SUPER) && at(first + 1, '(')) {
@@ -1249,6 +1286,7 @@ static void constructor(int c) {
         if (field->owner == c && !field->method && field->fixed && !field->body && !field->assigned)
             JERR(field->name, "final field '%.*s' needs an initializer", NAME(field->name));
     }
+    declare_patterns(mark);
     OUT("}\nstatic JObject *jn%d(", c); parameters(m, false);
     OUT(" { JObject *self = jalloc(sizeof(JObject)); self->tag = %d; jc%d(self", c, c);
     arguments(m);
@@ -1316,12 +1354,14 @@ void micro_java_to_c(const char *src, const char *path, MicroBuf *out) {
     }
     if (j.wrapper && j.entry) {
         OUT("int main(%s) { int status = 0;\n", j.argv ? "int argc, char **argv" : "void");
+        size_t mark = j.out->len;
         j.static_init = true;
         for (int c = 1; c <= j.nclass; c++) {
             begin_method(c, j.entry);
             j.nlocal = 0;
             initialize_fields(c, true);
         }
+        declare_patterns(mark);
         j.static_init = false;
         if (j.argv) {
             OUT("JArray *args = jarray(argc - 1, sizeof(char *));\n"

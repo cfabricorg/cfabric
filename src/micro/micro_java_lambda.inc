@@ -82,6 +82,7 @@ static void emit_lambda(int id) {
             ctype(v.type), v.name, ctype(v.type), k);
     }
     j.pos = m->body;
+    size_t mark = j.out->len;
     if (at(j.pos, '{')) block();
     else if (m->type == J_VOID && named(j.pos, "System")) print_statement();
     else {
@@ -89,6 +90,7 @@ static void emit_lambda(int id) {
         if (m->type != J_VOID) check_type(m->type, result.type, m->body);
         OUT("%s%s;\n", m->type == J_VOID ? "" : "return ", result.code);
     }
+    declare_patterns(mark);
     if (j.pos != l->end) JERR(j.pos, "invalid Java lambda body");
     OUT("}\n");
 }

@@ -161,6 +161,15 @@ def main():
                 System.out.println(values[3] instanceof Object);
             } }
         """)
+        verify(EXAMPLES / "Patterns.java", "7\n7\ntext\n-1\n2\n-1\n")
+        check("yes\nno\n", CF, "--lang=java", "-e", """
+            class Main { static void main() {
+                Object a = "yes", b = "no";
+                if (a instanceof String x && b instanceof String y) System.out.println(x);
+                if (!(b instanceof String x) || x == null) return;
+                System.out.println(x);
+            } }
+        """)
         assertions = tmp / "Assertions.java"
         assertions.write_text("""
             class Assertions {
@@ -413,6 +422,8 @@ class Child extends Parent {
         run(CF, "--lang=java", "--verilog", "--tb", "-o", tmp / "sum.v", "-e", numeric)
         foreign = (EXAMPLES / "Foreign.java").read_text()
         errors = [
+            (program('Object v="x"; if (v instanceof String s) {} System.out.println(s);'), "unknown Java member"),
+            (program('Object v="x"; if (v instanceof String s || s == null) {}'), "unknown Java member"),
             (program("boolean bad = 1 instanceof Main;"), "requires reference types"),
             (program("int x = switch (1) { case 1 -> 1; };"), "needs a default"),
             (program("int x = switch (1) { default -> { yield 1; } };"), "requires a value"),

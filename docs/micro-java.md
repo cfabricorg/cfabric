@@ -95,6 +95,11 @@ Use `instanceof` to test classes, interfaces, strings and exact array types.
 An `Object` variable can hold these references. A null reference never
 matches a type. Primitive boxing is unsupported.
 
+[Patterns.java](../examples/micro/java/Patterns.java) demonstrates pattern
+variables in conditions and ternaries. In `x instanceof Point p && p.x > 0`,
+the right side can use `p`. A negated guard such as
+`if (!(x instanceof Point p)) return;` makes `p` available afterward.
+
 ## Interfaces
 
 [Interfaces.java](../examples/micro/java/Interfaces.java) calls methods on two
