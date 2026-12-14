@@ -20,6 +20,8 @@ All notable changes to CFabric are recorded here. The format follows
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-14
+
 ### Added
 
 - **`cfrt_ring_*`: a caller-owned ring buffer capability** (`src/ir/rt_caps.c`):
