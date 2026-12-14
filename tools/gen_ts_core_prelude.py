@@ -28,6 +28,10 @@ HEADERS = [
     ROOT / "src/frontend/ts/ts_value.h",
 ]
 
+# The number formatter is a frontend function too (constant folding), so it lives
+# in a header and the unit embeds the same text.
+NUMBER_HEADER = ROOT / "src/frontend/ts/ts_number.h"
+
 TYPEDEFS = """\
 typedef unsigned long size_t;
 typedef _Bool bool;
@@ -56,7 +60,7 @@ static CfTsAny cf_ts_core_boolean[2];
 CfTsAny *__cf_ts_any_retain(CfTsAny *value);
 void __cf_ts_any_release(CfTsAny *value);
 CfTsString *cf_ts_new_string(size_t length);
-size_t cf_ts_format_number(double number, char *text);
+void __cf_ts_log_parts(CfTsStringPart *parts, size_t count);
 CfTsAny *cf_ts_box_owned_string(CfTsString *string);
 CfTsAny *__cf_ts_any_empty(bool is_null);
 CfTsAny *__cf_ts_any_from_number(double number);
@@ -109,7 +113,136 @@ static uint32_t cf_ts_core_array_index(const CfTsString *key) {
     return n < 0xffffffffu ? (uint32_t)n : 0xffffffffu;
 }
 
-static void *cf_ts_core_grow(void *data, size_t *capacity, size_t unit_size) {
+/* Console output. A CORE unit cannot name `stdout`: on Mach-O the symbol is
+ * __stdoutp, reached through a macro in <stdio.h> that a unit compiling without
+ * headers does not have. So output goes to fd 1, and fflush(0) first keeps
+ * anything a native import printed in order. */
+#if defined(_WIN32)
+int _write(int fd, const void *buf, unsigned int size);
+#define cf_ts_core_write _write
+#else
+long write(int fd, const void *buf, unsigned long count);
+#define cf_ts_core_write write
+#endif
+int fflush(void *stream);
+void qsort(void *base, size_t count, size_t size,
+           int (*compare)(const void *, const void *));
+double strtod(const char *text, char **end);
+void *memcpy(void *dest, const void *source, size_t count);
+int memcmp(const void *left, const void *right, size_t count);
+
+static void cf_ts_core_error(const char *message) {
+    fprintf(stderr, "cfabric: TypeScript: %s\\n", message);
+    exit(1);
+}
+
+static size_t cf_ts_core_utf8(char *out, uint32_t c) {
+    if (c < 0x80) {
+        out[0] = (char)c;
+        return 1;
+    }
+    if (c < 0x800) {
+        out[0] = (char)(0xc0 | (c >> 6));
+        out[1] = (char)(0x80 | (c & 63));
+        return 2;
+    }
+    if (c < 0x10000) {
+        out[0] = (char)(0xe0 | (c >> 12));
+        out[1] = (char)(0x80 | ((c >> 6) & 63));
+        out[2] = (char)(0x80 | (c & 63));
+        return 3;
+    }
+    out[0] = (char)(0xf0 | (c >> 18));
+    out[1] = (char)(0x80 | ((c >> 12) & 63));
+    out[2] = (char)(0x80 | ((c >> 6) & 63));
+    out[3] = (char)(0x80 | (c & 63));
+    return 4;
+}
+
+typedef struct {
+    char buffer[256];
+    size_t used;
+    uint32_t high;
+} TsOutput;
+
+static void cf_ts_core_flush(TsOutput *out) {
+    if (out->used) {
+        cf_ts_core_write(1, out->buffer, (unsigned)out->used);
+        out->used = 0;
+    }
+}
+
+static void cf_ts_core_put(TsOutput *out, uint32_t c) {
+    out->used += cf_ts_core_utf8(out->buffer + out->used, c);
+    if (out->used > sizeof(out->buffer) - 4) cf_ts_core_flush(out);
+}
+
+/* A UTF-16 code unit at a time, pairing surrogates and replacing a lone one. */
+static void cf_ts_core_put_unit(TsOutput *out, uint32_t c) {
+    if (out->high) {
+        uint32_t high = out->high;
+        out->high = 0;
+        if (c >= 0xdc00 && c <= 0xdfff) {
+            cf_ts_core_put(out, 0x10000 + ((high - 0xd800) << 10) + (c - 0xdc00));
+            return;
+        }
+        cf_ts_core_put(out, 0xfffd);
+    }
+    if (c >= 0xd800 && c < 0xdc00) out->high = c;
+    else cf_ts_core_put(out, (c >= 0xdc00 && c <= 0xdfff) ? 0xfffd : c);
+}
+
+/* Part formatting, shared by the joiner and the logger. */
+static void cf_ts_core_part_ascii(CfTsStringPart *part, const char *text, size_t length) {
+    size_t i;
+    for (i = 0; i < length; i++) part->ascii[i] = text[i];
+    part->length = length;
+}
+
+static void cf_ts_core_part_boolean(CfTsStringPart *part, bool value) {
+    if (value) cf_ts_core_part_ascii(part, "true", 4);
+    else cf_ts_core_part_ascii(part, "false", 5);
+}
+
+static void cf_ts_core_part_any(CfTsStringPart *part, const CfTsAny *value) {
+    if (value->tag == CF_TS_UNDEFINED) { cf_ts_core_part_ascii(part, "undefined", 9); return; }
+    if (value->tag == CF_TS_NULL) { cf_ts_core_part_ascii(part, "null", 4); return; }
+    if (value->tag == CF_TS_BOOLEAN) { cf_ts_core_part_boolean(part, value->as.boolean); return; }
+    if (value->tag == CF_TS_NUMBER) {
+        part->length = cf_ts_format_number(value->as.number, part->ascii);
+        return;
+    }
+    if (value->tag == CF_TS_STRING) {
+        part->kind = CF_TS_PART_STRING;
+        part->value.string = value->as.string;
+        part->length = value->as.string->length;
+        return;
+    }
+    if (value->tag == CF_TS_OBJECT) { cf_ts_core_part_ascii(part, "[object Object]", 15); return; }
+    cf_ts_core_error("use JSON.stringify() to convert an array to text");
+}
+
+static void cf_ts_core_part_to_string(CfTsStringPart *part) {
+    if (part->kind == CF_TS_PART_STRING) { part->length = part->value.string->length; return; }
+    if (part->kind == CF_TS_PART_NUMBER) {
+        part->length = cf_ts_format_number(part->value.number, part->ascii);
+        return;
+    }
+    if (part->kind == CF_TS_PART_BOOLEAN) { cf_ts_core_part_boolean(part, part->value.boolean != 0); return; }
+    if (part->kind == CF_TS_PART_ANY) { cf_ts_core_part_any(part, part->value.any); return; }
+    abort();
+}
+
+#define UINT32_MAX 0xffffffffu
+
+/* ts_json.c is generated from its own source, so it keeps calling these names. */
+static void cf_ts_runtime_error(const char *message) { cf_ts_core_error(message); }
+static int cf_ts_core_isfinite(double value) {
+    return value == value && value < 1.7976931348623158e308 && value > -1.7976931348623158e308;
+}
+#define isfinite(value) cf_ts_core_isfinite(value)
+
+static void *cf_ts_grow_buffer(void *data, size_t *capacity, size_t unit_size) {
     size_t next = *capacity ? *capacity * 2 : 8;
     if (next < *capacity || next > (size_t)-1 / unit_size) abort();
     void *result = realloc(data, next * unit_size);
@@ -152,8 +285,14 @@ def c_string(text):
                    for line in text.splitlines())
 
 
+def number_text():
+    text = NUMBER_HEADER.read_text()
+    return "\n".join(line for line in text.splitlines()
+                     if not line.startswith("#") and line.strip())
+
+
 def main():
-    body = TYPEDEFS + "\n" + layout_text() + "\n\n" + GLUE
+    body = TYPEDEFS + "\n" + layout_text() + "\n\n" + GLUE + "\n" + number_text() + "\n"
     sys.stdout.write(
         "/* Generated by tools/gen_ts_core_prelude.py from ts_runtime.h and\n"
         " * ts_value.h -- do not edit. Regenerate with that script; make test-rt\n"

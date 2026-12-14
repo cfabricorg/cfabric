@@ -997,21 +997,6 @@ static void require_native_package(const char *name) {
     cf_pkg_config_resolve(g_cf.packages);
 }
 
-#if CF_FRONTEND_TS
-static int stage_ts_runtime(const char *dir, char *path, size_t capacity) {
-    static const unsigned char archive[] = {
-#include "cf_ts_runtime.inc"
-    };
-    snprintf(path, capacity, "%s/libcf_ts_runtime.a", dir);
-    FILE *file = fopen(path, "wb");
-    if (file) {
-        size_t bytes = fwrite(archive, 1, sizeof(archive), file);
-        if (fclose(file) == 0 && bytes == sizeof(archive)) return 0;
-    }
-    fprintf(stderr, "cfabric: cannot stage TypeScript runtime '%s'\n", path);
-    return 1;
-}
-#endif
 
 static int link_hosted(char *const base[], const char *dir) {
     if (g_cf.required_libraries & CF_RUNTIME_GOBJECT) require_native_package("gobject-2.0");
@@ -1026,18 +1011,9 @@ static int link_hosted(char *const base[], const char *dir) {
     v_inputs = v_link_artifacts(&artifacts);
     v_flags = v_cflags_for_link(v_inputs, artifacts, &cflags);
 #endif
-    char ts_archive[PATH_MAX + sizeof("/libcf_ts_runtime.a")] = "";
-#if CF_FRONTEND_TS
-    if ((g_cf.required_libraries & CF_RUNTIME_TS) &&
-        stage_ts_runtime(dir, ts_archive, sizeof(ts_archive)) != 0) {
-        unlink(ts_archive);
-        return 1;
-    }
-#else
     (void)dir;
-#endif
     unsigned roots = native_root_count();
-    if (!count && !roots && !artifacts && !ts_archive[0]) return run_cc(base, "link executable");
+    if (!count && !roots && !artifacts) return run_cc(base, "link executable");
     size_t argc = 0;
     while (base[argc]) argc++;
     char **args = calloc(argc + artifacts + cflags + count + roots + 2, sizeof(*args));
@@ -1056,12 +1032,10 @@ static int link_hosted(char *const base[], const char *dir) {
     argc += cflags + artifacts;
     native_root_flags(args + argc, roots);
     if (count) memcpy(args + argc + roots, libs, count * sizeof(*args));
-    if (ts_archive[0]) args[argc + roots + count] = ts_archive;
     int rc = run_cc(args, "link executable");
 #if CF_FRONTEND_V
     v_cleanup_link_source_compiles();
 #endif
-    if (ts_archive[0]) unlink(ts_archive);
     for (unsigned i = 0; i < roots; i++) free(args[argc + i]);
     free(args);
     return rc;
@@ -1077,6 +1051,7 @@ typedef struct {
     /* A CORE capability adds a second object to the link, which the early link
      * below cannot know about; its presence also disables that early start. */
     bool rt_core;
+    CfLanguage lang;
     char temp_dir[PATH_MAX];
     char object_path[PATH_MAX + sizeof("/program.o")];
     char binary[PATH_MAX + sizeof("/program")];
@@ -1091,6 +1066,7 @@ static void hosted_pending_begin(HostedPending *p, const char *input, const char
                                  CfLanguage lang, bool object, bool rt_core) {
     memset(p, 0, sizeof(*p));
     p->rt_core = rt_core;
+    p->lang = lang;
 #ifdef __APPLE__
     if (object || !output || lang != CF_LANG_C) return;
     if (rt_core) return;   /* the CORE unit is a second object, unknown here */
@@ -1121,17 +1097,32 @@ static void hosted_pending_begin(HostedPending *p, const char *input, const char
  * second object: bound by the host linker rather than by cf_add_symbol(), which
  * is what --link and the JIT do. Returns 1 on failure and leaves `path` empty
  * when the program names no CORE capability. */
-static int write_core_object(const char *input, const char *dir, char *path, size_t capacity) {
-    const char *source = (g_cf.cli_flags & CLI_INLINE_CODE) ? input : cf_load_source(input);
-    if (!source) return 1;
-    char *unit = cf_rt_core_unit_text(source);
+static int write_core_object(const char *input, CfLanguage lang, const char *dir,
+                             char *path, size_t capacity) {
+    /* The object writer re-emits through the same bitstream, which needs the
+     * fabric slab; a multi-input link never initialised it. */
+    if (cf_fabric_init() != 0) return 1;
+    char *unit = NULL;
+    if (lang == CF_LANG_TS) {
+        unit = cf_rt_core_group_text(CF_RT_GROUP_TS);
+    } else {
+        const char *source = (g_cf.cli_flags & CLI_INLINE_CODE) ? input : cf_load_source(input);
+        if (!source) return 1;
+        unit = cf_rt_core_unit_text(source);
+    }
     if (!unit) return 0;
     snprintf(path, capacity, "%s/cf_rt_core.o", dir);
     int saved_main = g_cf.main_core_id;
     /* The link below chooses the archive/objects from what the *program* needs,
      * and compiling the unit resets that set. */
     uint32_t saved_libs = g_cf.required_libraries;
+    /* Compiled as a relocatable object, whatever the final output is: the unit
+     * is one more -c input on the link line, so the emitter must produce
+     * relocations rather than an executable layout or absolute addresses. */
+    uint32_t saved_flags = g_cf.cli_flags;
+    g_cf.cli_flags = (g_cf.cli_flags & ~CLI_HOSTED_EXE) | CLI_HOSTED_OBJ;
     cf_frontend_compile(CF_LANG_C, unit, "<cfrt core>");
+    g_cf.cli_flags = saved_flags;
     free(unit);
     int rc = write_hosted_object(path);
     g_cf.main_core_id = saved_main;   /* the program's entry, for anything later */
@@ -1202,7 +1193,8 @@ static int write_hosted(const char *input, const char *output, bool object,
         rc = write_hosted_object(object_path);
         char core_object[PATH_MAX + sizeof("/cf_rt_core.o")] = "";
         if (rc == 0 && pending && pending->rt_core)
-            rc = write_core_object(input, temp_dir, core_object, sizeof core_object);
+            rc = write_core_object(input, pending->lang, temp_dir,
+                                   core_object, sizeof core_object);
         if (rc == 0 && want_par) {
             snprintf(par_rt_path, sizeof(par_rt_path), "%s/cf_par_rt.c", temp_dir);
             rc = write_par_runtime_c(par_rt_path, g_cf.par_threads);
@@ -1427,20 +1419,8 @@ static int link_native(char *const inputs[], int count, const char *output, bool
     args[arg_end++] = binary;
     if (pkg_count) memcpy(args + arg_end, pkg_libs, pkg_count * sizeof(*args));
     int link_arg_count = arg_end + (int)pkg_count;
-    char ts_archive[PATH_MAX + sizeof("/libcf_ts_runtime.a")] = "";
-#if CF_FRONTEND_TS
-    for (int i = 0; i < count && rc == 0; i++) {
-        const char *input = inputs[i];
-        if (link_option_has_arg(input)) { i++; continue; }
-        if (input[0] == '-') continue;
-        if (is_link_artifact(input) || input_language(input) == CF_LANG_TS) {
-            rc = stage_ts_runtime(temp_dir, ts_archive, sizeof(ts_archive));
-            if (rc == 0) args[link_arg_count++] = ts_archive;
-            break;
-        }
-    }
-#endif
     int source_count = 0, vala_count = 0, first_vala = -1;
+    bool ts_input = false;
     const char **vala_paths = calloc((size_t)count, sizeof(*vala_paths));
     if (!vala_paths) cf_die(0, "cannot allocate Vala linker inputs");
 #ifdef __APPLE__
@@ -1464,6 +1444,7 @@ static int link_native(char *const inputs[], int count, const char *output, bool
         const char *suffix = strrchr(inputs[i], '.');
         bool c_source = suffix && (!strcmp(suffix, ".c") || !strcmp(suffix, ".i"));
         CfLanguage language = input_language(inputs[i]);
+        if (language == CF_LANG_TS) ts_input = true;
 #if defined(__APPLE__) && CF_FRONTEND_V
         if (language == CF_LANG_V) can_overlap = false;
 #endif
@@ -1492,9 +1473,16 @@ static int link_native(char *const inputs[], int count, const char *output, bool
         source_index = i + first;
 #endif
     }
+    /* The TypeScript runtime is one more object on this link line. */
+    char core_object[PATH_MAX + sizeof("/cf_rt_core.o")] = "";
+    if (rc == 0 && ts_input) {
+        rc = write_core_object(NULL, CF_LANG_TS, temp_dir, core_object, sizeof core_object);
+        if (rc == 0 && core_object[0]) args[link_arg_count++] = core_object;
+    }
 #ifdef __APPLE__
     NativeLink link = {0};
-    if (rc == 0 && can_overlap && vala_count <= 1 && source_count == 1 && !(g_cf.par_threads > 0 && !g_cf.par_unroll))
+    if (rc == 0 && can_overlap && vala_count <= 1 && source_count == 1 && !ts_input &&
+        !(g_cf.par_threads > 0 && !g_cf.par_unroll))
         link = start_native_link(args, &args[source_index], inputs[source_index - first]);
 #endif
     if (jobs < 1) jobs = 1;
@@ -1577,8 +1565,8 @@ static int link_native(char *const inputs[], int count, const char *output, bool
 #endif
     free(vala_paths);
     unlink(binary);
+    if (core_object[0]) unlink(core_object);
     if (par_rt_path[0]) unlink(par_rt_path);
-    if (ts_archive[0]) unlink(ts_archive);
     rmdir(temp_dir);
     for (unsigned i = 0; i < roots; i++) free(args[root_start + i]);
     free(args);
@@ -1711,9 +1699,15 @@ int main(int argc, char **argv) {
             return 0;
         }
         if (strncmp(a, "--rt=", 5) == 0) {
-            if (strcmp(a + 5, "synth") == 0)         g_cf.cli_flags |= CLI_RT_SYNTH;
-            else if (strcmp(a + 5, "embedded") == 0) g_cf.cli_flags &= ~CLI_RT_SYNTH;
-            else cf_die(0, "--rt expects 'synth' or 'embedded' (got '%s')", a + 5);
+            if (strcmp(a + 5, "synth") == 0) {
+                g_cf.cli_flags |= CLI_RT_SYNTH;
+                g_cf.cli_flags &= ~CLI_RT_EMBEDDED;
+            } else if (strcmp(a + 5, "embedded") == 0) {
+                g_cf.cli_flags |= CLI_RT_EMBEDDED;
+                g_cf.cli_flags &= ~CLI_RT_SYNTH;
+            } else {
+                cf_die(0, "--rt expects 'synth' or 'embedded' (got '%s')", a + 5);
+            }
             continue;
         }
         if (strcmp(a, "--rt-list") == 0) {
@@ -2382,17 +2376,15 @@ int main(int argc, char **argv) {
         prog_arg_start = argc;
         if (gpu_mode) g_cf.cli_flags |= CLI_GPU_DUMP;
     }
-    /* A partial synthesized runtime can only co-exist with the embedded one in
-     * the JIT, where a bound symbol shadows the resolver. A static archive
-     * defines the same names, so the host linker reports duplicates. Until the
-     * port is complete (E5) the archive is the AOT runtime. */
     CfLanguage rt_lang = (g_cf.cli_flags & CLI_INLINE_CODE) ? g_language
                        : (input_arg ? input_language(input_arg) : CF_LANG_AUTO);
-    if ((g_cf.cli_flags & CLI_RT_SYNTH) && (g_cf.cli_flags & CLI_HOSTED) &&
-        rt_lang == CF_LANG_TS)
-        cf_die(0, "--rt=synth is JIT-only while the TypeScript runtime is partially "
-                  "synthesized: the embedded archive defines the same helpers "
-                  "(see docs/rt-roadmap.md)");
+    /* The TypeScript runtime has one form now: the catalog's. */
+    if (rt_lang == CF_LANG_TS && (g_cf.cli_flags & CLI_RT_EMBEDDED))
+        cf_die(0, "this build has no embedded TypeScript runtime: it is compiled "
+                  "from the catalog (see docs/rt-runtime.md)");
+    if (rt_lang == CF_LANG_TS && (g_cf.cli_flags & CLI_HOSTED_OBJ))
+        cf_die(0, "TypeScript needs two objects (the program and its compiled "
+                  "runtime); use --exe rather than -c");
     if (link_mode && g_cf.target_os == CF_OS_WINDOWS)
         g_cf.cli_flags &= ~CLI_HOSTED_EXE;
     if (link_mode && (g_cf.cli_flags & CLI_HOSTED)) {
@@ -2542,7 +2534,8 @@ int main(int argc, char **argv) {
         memset(g_cf_pgo_lbl_counts,  0, sizeof(g_cf_pgo_lbl_counts));
     }
     HostedPending pending;
-    bool rt_core_used = lang == CF_LANG_C && source && cf_rt_core_used(source);
+    bool rt_core_used = (lang == CF_LANG_C && source && cf_rt_core_used(source)) ||
+                        lang == CF_LANG_TS;
     hosted_pending_begin(&pending, input_arg, out_path, lang, object, rt_core_used);
 #if CF_FRONTEND_V
     if (lang == CF_LANG_V) v_set_output_path(out_path, object);
@@ -2572,8 +2565,7 @@ int main(int argc, char **argv) {
     /* The TypeScript runtime is selected by language, not by a token: under
      * --rt=synth the ported helpers come from the catalog, the rest still from
      * the embedded archive. */
-    if (lang == CF_LANG_TS && (g_cf.cli_flags & CLI_RT_SYNTH) &&
-        !(g_cf.cli_flags & CLI_HOSTED))
+    if (lang == CF_LANG_TS && !(g_cf.cli_flags & CLI_HOSTED))
         cf_rt_core_prepare_group(CF_RT_GROUP_TS, "<ts runtime>");
 #endif
     cf_frontend_compile(lang, source, (g_cf.cli_flags & CLI_INLINE_CODE) ? NULL : input_arg);

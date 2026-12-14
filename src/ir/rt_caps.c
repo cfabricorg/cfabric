@@ -32,6 +32,20 @@ typedef struct {
     uint8_t     group;        /* CF_RT_GROUP_C or CF_RT_GROUP_TS */
 } CfRtCapEntry;
 
+/* The TypeScript prelude is generated from the runtime's own headers by
+ * tools/gen_ts_core_prelude.py and committed, so the layouts a CORE unit sees
+ * cannot drift from the ones the linked runtime uses. `make test-rt` fails when
+ * the committed file is stale. */
+static const char s_ts_core_prelude[] =
+#include "ts_core_prelude.inc"
+;
+
+/* JSON is embedded whole: one unit defines both entry points, and binding by
+ * symbol picks up both. Generated from ts_json.c (see tools/gen_ts_json_unit.py). */
+static const char s_ts_json_unit[] =
+#include "ts_json_unit.inc"
+;
+
 static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
     [CF_RT_CAP_NONE] = { .name = 0 },
     [CF_RT_CAP_CRC32] = {
@@ -468,7 +482,7 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "void __cf_ts_array_push(CfTsAny *array, CfTsAny *value) {\n"
             "    CfTsCollection *collection = array->as.collection;\n"
             "    if (collection->length == collection->capacity)\n"
-            "        collection->entries = cf_ts_core_grow(collection->entries,\n"
+            "        collection->entries = cf_ts_grow_buffer(collection->entries,\n"
             "            &collection->capacity, sizeof(CfTsProperty));\n"
             "    collection->entries[collection->length].key = 0;\n"
             "    collection->entries[collection->length].value = __cf_ts_any_retain(value);\n"
@@ -543,7 +557,7 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "    }\n"
             "    if (collection->length == collection->capacity) {\n"
             "        size_t i;\n"
-            "        collection->entries = cf_ts_core_grow(collection->entries,\n"
+            "        collection->entries = cf_ts_grow_buffer(collection->entries,\n"
             "            &collection->capacity, sizeof(CfTsProperty));\n"
             "        free(collection->lookup);\n"
             "        collection->lookup = calloc(collection->capacity * 2, sizeof(size_t));\n"
@@ -579,107 +593,6 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "}\n"
 ,
     },
-    [CF_RT_CAP_TS_FORMAT_NUMBER] = {
-        .name       = "cfrt_ts_format_number",
-        .ret_base   = TY_U32,
-        .param_base = { TY_F64, TY_U32 },
-        .param_ptr  = { 0, 1 },
-        .nparams    = 2,
-        .summary    = "TypeScript number to text, ECMAScript rules (CORE, TS runtime)",
-        .verilog_ok = false,
-        .kind       = CF_RT_KIND_CORE,
-        .group      = CF_RT_GROUP_TS,
-        .symbol     = "cf_ts_format_number",
-        .source =
-            "size_t cf_ts_format_number(double number, char *text) {\n"
-            "    char buffer[40];\n"
-            "    char shortest[32];\n"
-            "    int precision, exp = 0, whole, size = 0, i, mantissa = 0, last;\n"
-            "    int negative_exp = 0;\n"
-            "    const char *src;\n"
-            "    const char *end;\n"
-            "    const char *exponent;\n"
-            "    const char *digits;\n"
-            "    char *out = text;\n"
-            "    size_t length;\n"
-            "    if (number != number) {\n"
-            "        text[0] = 'N'; text[1] = 'a'; text[2] = 'N';\n"
-            "        return 3;\n"
-            "    }\n"
-            "    if (number > 1.7976931348623158e308) {\n"
-            "        text[0] = 'I'; text[1] = 'n'; text[2] = 'f'; text[3] = 'i';\n"
-            "        text[4] = 'n'; text[5] = 'i'; text[6] = 't'; text[7] = 'y';\n"
-            "        return 8;\n"
-            "    }\n"
-            "    if (number < -1.7976931348623158e308) {\n"
-            "        text[0] = '-'; text[1] = 'I'; text[2] = 'n'; text[3] = 'f';\n"
-            "        text[4] = 'i'; text[5] = 'n'; text[6] = 'i'; text[7] = 't';\n"
-            "        text[8] = 'y';\n"
-            "        return 9;\n"
-            "    }\n"
-            "    if (number == 0) { text[0] = '0'; return 1; }\n"
-            "    /* Shortest round-trip digits, without a dedicated float printer: raise\n"
-            "     * the precision until the decimal text parses back to the same double.\n"
-            "     * This is what ryu computes in one pass; 17 attempts is the whole cost. */\n"
-            "    for (precision = 0; precision < 17; precision++) {\n"
-            "        snprintf(buffer, sizeof buffer, \"%.*e\", precision, number);\n"
-            "        if (strtod(buffer, 0) == number) break;\n"
-            "    }\n"
-            "    src = buffer;\n"
-            "    while (*src && *src != 'e') {\n"
-            "        if (mantissa < 24) shortest[mantissa++] = *src;\n"
-            "        src++;\n"
-            "    }\n"
-            "    last = mantissa;\n"
-            "    while (last > 1 && shortest[last - 1] == '0') last--;\n"
-            "    if (last > 1 && shortest[last - 1] == '.') last--;\n"
-            "    for (i = 0; i < last; i++) shortest[size + i] = shortest[i];\n"
-            "    size = last;\n"
-            "    shortest[size++] = 'E';\n"
-            "    if (*src == 'e') src++;\n"
-            "    if (*src == '+') src++;\n"
-            "    if (*src == '-') { negative_exp = 1; src++; }\n"
-            "    while (src[0] == '0' && src[1] != 0) src++;\n"
-            "    while (*src) shortest[size++] = *src++;\n"
-            "    shortest[size] = 0;\n"
-            "    end = shortest + size;\n"
-            "    exponent = 0;\n"
-            "    for (src = shortest; src < end; src++)\n"
-            "        if (*src == 'E') { exponent = src; break; }\n"
-            "    if (!exponent) {\n"
-            "        for (i = 0; i < size; i++) text[i] = shortest[i];\n"
-            "        return (size_t)size;\n"
-            "    }\n"
-            "    for (src = exponent + 1; src < end; src++) exp = 10 * exp + (*src - '0');\n"
-            "    if (negative_exp) exp = -exp;\n"
-            "    digits = shortest;\n"
-            "    if (*digits == '-') *out++ = *digits++;\n"
-            "    if (exp < -6 || exp >= 21) {\n"
-            "        length = (size_t)(exponent - digits);\n"
-            "        for (i = 0; i < (int)length; i++) out[i] = digits[i];\n"
-            "        out += length;\n"
-            "        *out++ = 'e';\n"
-            "        *out++ = negative_exp ? '-' : '+';\n"
-            "        length = (size_t)(end - (exponent + 1));\n"
-            "        for (i = 0; i < (int)length; i++) out[i] = exponent[1 + i];\n"
-            "        return (size_t)(out - text) + length;\n"
-            "    }\n"
-            "    whole = exp + 1;\n"
-            "    if (whole <= 0) {\n"
-            "        *out++ = '0';\n"
-            "        *out++ = '.';\n"
-            "        while (whole < 0) { *out++ = '0'; whole++; }\n"
-            "    }\n"
-            "    for (; digits < exponent; digits++) {\n"
-            "        if (*digits == '.') continue;\n"
-            "        *out++ = *digits;\n"
-            "        if (exp >= 0 && --whole == 0 && digits + 1 < exponent) *out++ = '.';\n"
-            "    }\n"
-            "    while (whole > 0) { *out++ = '0'; whole--; }\n"
-            "    return (size_t)(out - text);\n"
-            "}\n"
-,
-    },
     [CF_RT_CAP_TS_JOIN_PARTS] = {
         .name       = "cfrt_ts_join_parts",
         .ret_base   = TY_U32,
@@ -693,43 +606,6 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .group      = CF_RT_GROUP_TS,
         .symbol     = "__cf_ts_join_parts",
         .source =
-            "static void cf_ts_core_part_ascii(CfTsStringPart *part, const char *text, size_t length) {\n"
-            "    size_t i;\n"
-            "    for (i = 0; i < length; i++) part->ascii[i] = text[i];\n"
-            "    part->length = length;\n"
-            "}\n"
-            "static void cf_ts_core_part_boolean(CfTsStringPart *part, bool value) {\n"
-            "    if (value) cf_ts_core_part_ascii(part, \"true\", 4);\n"
-            "    else cf_ts_core_part_ascii(part, \"false\", 5);\n"
-            "}\n"
-            "static void cf_ts_core_part_any(CfTsStringPart *part, const CfTsAny *value) {\n"
-            "    if (value->tag == CF_TS_UNDEFINED) { cf_ts_core_part_ascii(part, \"undefined\", 9); return; }\n"
-            "    if (value->tag == CF_TS_NULL) { cf_ts_core_part_ascii(part, \"null\", 4); return; }\n"
-            "    if (value->tag == CF_TS_BOOLEAN) { cf_ts_core_part_boolean(part, value->as.boolean); return; }\n"
-            "    if (value->tag == CF_TS_NUMBER) {\n"
-            "        part->length = cf_ts_format_number(value->as.number, part->ascii);\n"
-            "        return;\n"
-            "    }\n"
-            "    if (value->tag == CF_TS_STRING) {\n"
-            "        part->kind = CF_TS_PART_STRING;\n"
-            "        part->value.string = value->as.string;\n"
-            "        part->length = value->as.string->length;\n"
-            "        return;\n"
-            "    }\n"
-            "    if (value->tag == CF_TS_OBJECT) { cf_ts_core_part_ascii(part, \"[object Object]\", 15); return; }\n"
-            "    fprintf(stderr, \"cfabric: TypeScript: use JSON.stringify() to convert an array to text\\n\");\n"
-            "    exit(1);\n"
-            "}\n"
-            "static void cf_ts_core_part_to_string(CfTsStringPart *part) {\n"
-            "    switch (part->kind) {\n"
-            "    case CF_TS_PART_STRING: part->length = part->value.string->length; break;\n"
-            "    case CF_TS_PART_NUMBER:\n"
-            "        part->length = cf_ts_format_number(part->value.number, part->ascii);\n"
-            "        break;\n"
-            "    case CF_TS_PART_BOOLEAN: cf_ts_core_part_boolean(part, part->value.boolean != 0); break;\n"
-            "    case CF_TS_PART_ANY: cf_ts_core_part_any(part, part->value.any); break;\n"
-            "    }\n"
-            "}\n"
             "CfTsString *__cf_ts_join_parts(CfTsStringPart *parts, size_t count) {\n"
             "    size_t i, j, length = 0;\n"
             "    CfTsString *string;\n"
@@ -751,8 +627,7 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "        out += parts[i].length;\n"
             "    }\n"
             "    return string;\n"
-            "}\n"
-,
+            "}\n",
     },
     [CF_RT_CAP_TS_ANY_FROM_STRING] = {
         .name       = "cfrt_ts_any_from_string",
@@ -938,19 +813,77 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "}\n"
 ,
     },
+    [CF_RT_CAP_TS_LOG_PARTS] = {
+        .name       = "cfrt_ts_log_parts",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_U32, TY_U32 },
+        .param_ptr  = { 1, 0 },
+        .nparams    = 2,
+        .summary    = "TypeScript console output of parts (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_log_parts",
+        .source =
+            "void __cf_ts_log_parts(CfTsStringPart *parts, size_t count) {\n"
+            "    TsOutput out;\n"
+            "    size_t i, j;\n"
+            "    out.used = 0;\n"
+            "    out.high = 0;\n"
+            "    fflush(0);\n"
+            "    for (i = 0; i < count; i++) {\n"
+            "        cf_ts_core_part_to_string(&parts[i]);\n"
+            "        if (parts[i].kind == CF_TS_PART_STRING) {\n"
+            "            for (j = 0; j < parts[i].length; j++)\n"
+            "                cf_ts_core_put_unit(&out, parts[i].value.string->text[j]);\n"
+            "        } else {\n"
+            "            for (j = 0; j < parts[i].length; j++)\n"
+            "                cf_ts_core_put_unit(&out, (unsigned char)parts[i].ascii[j]);\n"
+            "        }\n"
+            "    }\n"
+            "    cf_ts_core_put_unit(&out, '\\n');\n"
+            "    cf_ts_core_flush(&out);\n"
+            "}\n"
+,
+    },
+    [CF_RT_CAP_TS_STRING_LOG] = {
+        .name       = "cfrt_ts_string_log",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_U32 },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "TypeScript console output of one string (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_string_log",
+        .source =
+            "void __cf_ts_string_log(const CfTsString *string) {\n"
+            "    CfTsStringPart part;\n"
+            "    part.kind = CF_TS_PART_STRING;\n"
+            "    part.value.string = string;\n"
+            "    __cf_ts_log_parts(&part, 1);\n"
+            "}\n"
+,
+    },
+    [CF_RT_CAP_TS_JSON] = {
+        .name       = "cfrt_ts_json",
+        .ret_base   = TY_U32,
+        .ret_ptr    = 1,
+        .param_base = { TY_U32 },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "TypeScript JSON.parse and JSON.stringify (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_json_parse",
+        .source     = s_ts_json_unit,
+    },
 };
 
 /* Declarations shared by every capability in a group. Each capability's own
- * source stays self-contained -- it is the unit that must not repeat a typedef.
- *
- * The TypeScript prelude is generated from the runtime's own headers by
- * tools/gen_ts_core_prelude.py and committed, so the layouts a CORE unit sees
- * cannot drift from the ones the linked runtime uses. `make test-rt` fails when
- * the committed file is stale. */
-static const char s_ts_core_prelude[] =
-#include "ts_core_prelude.inc"
-;
-
+ * source stays self-contained -- it is the unit that must not repeat a typedef. */
 static const char *const s_group_prelude[] = {
     [CF_RT_GROUP_C] = NULL,
     [CF_RT_GROUP_TS] = s_ts_core_prelude,

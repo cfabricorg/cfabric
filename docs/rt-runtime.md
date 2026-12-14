@@ -308,67 +308,62 @@ mechanism is what is being proven, and the bytes are the measurement — 96 byte
 of machine code for the unit, with no archive staged and no `-l` on any link
 line. The TypeScript runtime is next; see [`rt-roadmap.md`](rt-roadmap.md).
 
-### Switching runtimes: `--rt`
+### One runtime, compiled on demand
 
-`--rt=embedded` (the default) links the runtime; `--rt=synth` compiles the
-capabilities the catalog carries and uses those. The mode is per invocation, so
-the same program can be run both ways:
+The TypeScript runtime is entirely catalog text now. There is no archive, no
+`.inc` of object bytes, and no resolver table: a TS program's runtime is
+compiled by the compiler, for that program, before the program is compiled.
 
-```sh
-./cfabric --rt=embedded program.ts
-./cfabric --rt=synth    program.ts
-```
-
-The TypeScript runtime is the first consumer, and the port is incremental.
-Twenty-four helpers are in the catalog — the string reference count, equality and
-allocation, the boxed value constructors, the typed boundaries, truthiness, the
-collection cluster (`CfTsCollection`: create, append, set a property, release,
-all reference-counted), the value protocol (`add`, strict `equal`, property read
-including `length` and indexing), and the string joiner with its number
-formatter. `--rt=synth` uses them while the remaining four helpers — the two
-JSON entry points and the two logging ones — still come from the embedded
-archive. That unit compiles to **8720 bytes**:
+26 capabilities, **17,816 bytes** of machine code, **4.7 ms** to compile:
 
 ```
-CF_RT_CORE_TRACE=1 ./cfabric --rt=synth program.ts
+CF_RT_CORE_TRACE=1 ./cfabric program.ts
 [rt-core] __cf_ts_string_retain @ slab+0
 [rt-core] __cf_ts_string_release @ slab+28
 [rt-core] __cf_ts_any_empty @ slab+100
 ...
-[rt-core] unit <ts runtime>: 8720 bytes
+[rt-core] unit <ts runtime>: 17816 bytes, 4.71 ms
 ```
 
 `CF_RT_CORE_DUMP=<path>` writes the exact unit the compiler compiled, which is
 what a diagnostic inside it refers to.
 
-**The formatter has no library behind it.** `cf_ts_format_number` used ryu for
-shortest round-trip digits. A CORE unit cannot link ryu, so the ported version
-raises `%.*e` precision until `strtod` returns the same double — at most 17
-attempts — and then applies the same ECMAScript rules (fixed point below
-`1e21`, exponent form below `1e-7`, `Infinity`, `NaN`, negative zero) with the
-archive's own formatting tail. `make test-ts` pins the values where that choice
-shows: `0.1`, `1/3`, `1.7976931348623157e+308`, `123456789012345680000`, `1e+21`,
-`2.220446049250313e-16`.
+The unit reaches every host that links:
 
-A unit is compiled without headers, so the layouts it shares with the linked
-runtime (`CfTsString`, `CfTsAny`, `CfTsProperty`, `CfTsCollection`, the tag enum)
-have to be text in the unit. That text is **generated from the headers** by
-`tools/gen_ts_core_prelude.py` and committed as `src/ir/ts_core_prelude.inc`:
-deriving it by hand drifts silently, because one added field shifts every offset
-the unit uses and nothing fails to compile. `make test-rt` regenerates and
-compares, so the file cannot lag its headers.
+| Output | How the unit is bound |
+| :--- | :--- |
+| JIT | compiled into a fresh slice at the top of the slab, entry points bound by address |
+| `--exe` | a second object (`cf_rt_core.o`) on the host link line — `cc program.o cf_rt_core.o`, no archive and no `-l` |
+| `--link` | one more translation unit; its references are recorded as relocations and the finalizer resolves them |
+| `-c` | refused, by design: one object is one unit, and the runtime is a second one |
 
-Two checks hold the behaviour, and they are separate on purpose: the prelude
-check proves the *shape* is the header's, and the A/B in `make test-ts` proves
-the *semantics* are the archive's — every example through both modes, identical
-stdout, status and diagnostics, plus the typed-boundary message and exit code.
+`--rt` still exists and still names the two forms, but only one exists for
+TypeScript: `--rt=synth` is the path, and `--rt=embedded` says *this build has no
+embedded TypeScript runtime*. C programs and the micro-language frontends are
+unaffected: their capabilities are `INLINE` (netlist nodes) or compiled `CORE`
+by name, and they never had an archive to embed.
 
-A partial port can only coexist with the embedded runtime in the **JIT**, where
-a bound symbol shadows the resolver. A static archive defines the same names, so
-the host linker reports duplicate symbols; `--rt=synth` therefore refuses
-`--exe` and `--link` until the archive is gone. That is a property of archives,
-not a temporary bug, and it is why "the synthesized path carries no library" is
-the last gate check rather than the first.
+Three things the port found, each of which only a real program could expose:
+
+- **`? :` did not apply the integer promotions** (C99 6.5.15). The branching
+  form stored the true arm at its own type, so `at < n ? table[at] : -1` with a
+  `uint16_t` table produced 65535 for the `-1`. The JSON parser is built on that
+  idiom. Fixed in `c_synth_expr.inc` and pinned by
+  `tests/programs/51_ternary_integer_promotion.c`.
+- **A unit cannot name `stdout`.** On Mach-O the symbol is `__stdoutp`, reached
+  through a macro in `<stdio.h>`. Output goes through `fflush(0)` and fd 1
+  (`write`, or `_write` guarded for a Windows host), which also keeps a native
+  import's `printf` in order with `console.log`.
+- **The formatter is shared with the compiler.** `ts.c` folds constant string
+  conversions at compile time, so `cf_ts_format_number` lives in
+  `src/frontend/ts/ts_number.h`; the generator embeds the same text in the unit.
+  One implementation, two hosts.
+
+JSON is embedded whole rather than ported function by function:
+`tools/gen_ts_json_unit.py` turns `ts_json.c` into the unit text, applying the
+one edit that compiling without a locale requires — `strtod_l` with a
+`newlocale` C locale becomes plain `strtod`, which is the C locale unless a
+program calls `setlocale` (this runtime never does).
 
 ## Values that cross state boundaries
 

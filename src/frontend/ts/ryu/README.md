@@ -1,1 +1,0 @@
-The double-to-decimal converter is from [Ryu](https://github.com/ulfjack/ryu/tree/4c0618b0e44f7ef027ebae05d2cc7812048f7c8f), used under the Boost Software License. The include paths are local to this directory. CFabric selects the compact tables.

@@ -50,6 +50,7 @@ looking hard enough, and that needs its own explanation.
 | `cfrt_ring_*`, `cfrt_pool_*` | `INLINE` | ✅ | ✅ | caller's array |
 | `cfrt_fifo_*` | `PORT` | ✅ SPSC | ✅ module | 280 LUTs / 2 BRAM (depth 16) |
 | `cfrt_mix32` | `CORE` | ✅ JIT, `--exe`, `--link` | — | 96 B, no archive |
+| `cfrt_ts_*` (26) | `CORE` | ✅ JIT, `--exe`, `--link` | — | 17,816 B, 4.7 ms |
 
 The first three rows are `INLINE` or `PORT`: netlist nodes, one body, every
 backend. That is the property [`rt-runtime.md`](rt-runtime.md) defends, and it
@@ -60,12 +61,11 @@ escape hatch, and it is native-only on purpose.
 
 ### Why `CORE` exists at all
 
-The TypeScript runtime is **821 lines of C** (`src/frontend/ts/ts_runtime.c` 499,
-`src/frontend/ts/ts_json.c` 322). It allocates, reference-counts, and builds hash
-tables. None of that is expressible as behavior the netlist can carry. Today it
-reaches a program as an archive: embedded in the compiler as a 110,088-byte
-`build/cf_ts_runtime.inc`, staged to `libcf_ts_runtime.a` for the host linker,
-and bound by name through `cf_ts_resolve_runtime()` for the JIT.
+The TypeScript runtime **was 821 lines of C** (`ts_runtime.c` 499,
+`ts_json.c` 322). It allocates, reference-counts, and builds hash tables. None of
+that is expressible as behavior the netlist can carry, so it became the reason
+`CORE` exists: it reaches a program as catalog text the compiler compiles, with
+no archive and no resolver (E5c, below).
 
 `CORE` is the third realization: **the catalog supplies C source, the compiler
 compiles it with its own frontend, and the result is linked into the same
@@ -119,7 +119,7 @@ link set*, plus registering the entry points. That is the missing middle.
 | **E4** ✅ | Collections (`CfTsCollection`, reference-counted). | 7 more helpers (`any_retain`, `string_equal`, `any_array`, `any_object`, `array_push`, `any_release`, `object_set`); **15 helpers, 3312 bytes**. |
 | **E5a** ✅ | The string side: allocation, the joiner, and a formatter with no ryu. | 5 more helpers (**20, 6976 bytes**); every example and the pinned number spellings match through both modes. |
 | **E5b** ✅ | The value protocol: `box_owned_string`, `add` (concatenation and numeric), strict `equal`, `get` (property, `length`, indexing). | 4 helpers (**24, 8720 bytes**); property reads, indexing and the null-read diagnostic match through both modes. |
-| **E5c** | The two logging helpers and JSON (`ts_json.c`), then remove the archive from the default build. | The gate's check 2, end to end: no archive staged, no `-l`, `--rt=synth` for `--exe` too. |
+| **E5c** ✅ | The two logging helpers and JSON (`ts_json.c`), then the archive and its resolver leave the build. | Gate check 2 end to end: **26 capabilities, 17,816 bytes, 4.7 ms**; no archive staged, no `-l`, `--exe` links two compiler-emitted objects, `--link` compiles the unit as a TU, `-c` refuses by design. |
 
 ### State of E1
 
@@ -242,6 +242,30 @@ or parse the number into a canonical spelling and use plain `strtod` (which is
 the C locale unless the program calls `setlocale`, and the TypeScript runtime
 never does). The second is smaller and has a test: the JSON corpus already pins
 `1.25e-2` and `5e-324`.
+
+### State of E5c — the archive is gone
+
+`cfabric` no longer carries a TypeScript runtime: no `libcf_ts_runtime.a`, no
+`cf_ts_runtime.inc`, no `cf_ts_resolve_runtime()`, no `CF_RUNTIME_TS`. What is
+left is 26 capabilities (17,816 bytes, 4.7 ms to compile) that reach the JIT by
+address, `--exe` as a second object, and `--link` as one more translation unit.
+`ts_runtime.c` and the vendored ryu are deleted; `ts_json.c` remains as the
+generator's input, and the headers remain as the layouts the prelude is derived
+from. `-c` refuses, because one object is one unit.
+
+Three defects were found by the port, all invisible in the archive:
+
+- **`? :` skipped the integer promotions** (`c_synth_expr.inc`): the branching
+  form stored the true arm at its own narrow type, so
+  `at < n ? table[at] : -1` returned 65535 instead of -1 with a `uint16_t`
+  table. Pinned by `tests/programs/51_ternary_integer_promotion.c`.
+- **A unit cannot name `stdout`** on Mach-O (it is `__stdoutp`, through a
+  `<stdio.h>` macro). Output went to `fflush(0)` + fd 1 instead.
+- **The multi-input link compiled the unit in executable mode**, which emits an
+  absolute-address layout; it has to be a relocatable object on the link line.
+
+The gate's check 2 is now measurable and measured: the `--exe` path links
+`program.o` and `cf_rt_core.o` with no archive and no `-l`.
 
 ### Preconditions, decided here so E1 does not stall
 

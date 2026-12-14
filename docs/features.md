@@ -117,25 +117,25 @@ compiles itself and binds into the image, on the native targets only.
 | `cfrt_pool_*` | Caller-owned bump allocator: init/alloc/used/reset | ✅ | ✅ |
 | `cfrt_fifo_*` | Channel between two FSMDs: init/push/pop/count | ✅ SPSC | ✅ module |
 | `cfrt_mix32` | 32-bit hash combine | ✅ | — |
+| `cfrt_ts_*` | The TypeScript runtime (26 helpers) | ✅ | — |
 
 - `cfrt_` is a reserved namespace; an unknown name is a compile error that names `--rt-list`.
-- `cfrt_mix32` is the one capability realized as `CORE` rather than nodes: the
-  catalog holds C source, the compiler compiles it with its own frontend, and
-  binds it into the image — by address in the JIT, as a second object under
-  `--exe`, as one more translation unit under `--link`. That path is native-only,
-  so `--verilog` and `-c` refuse it by name; a capability a hardware kernel can
-  call must stay a node.
+- `CORE` capabilities are C source the catalog carries: the compiler compiles it
+  with its own frontend and binds it into the image — by address in the JIT, as
+  a second object under `--exe`, as one more translation unit under `--link`.
+  `cfrt_mix32` and the whole TypeScript runtime are `CORE`; that path is
+  native-only, so `--verilog` refuses it by name, and `-c` refuses it too (one
+  object is one unit). A capability a hardware kernel can call must stay a node.
 - The caller owns the storage for the ring, arena and channel, so the frontend
   can state a bound the hardware can size.
 - A channel is the one capability that is not a circuit: it becomes handshake
   ports on each kernel plus a `cf_fifo_<name>` module, and `--verilog` emits a
   `cf_top` that instantiates every kernel and wires the sides together.
-- `--rt=synth` compiles the capabilities the catalog carries instead of linking
-  them; `--rt=embedded` (the default) keeps the linked runtime. Twenty-four
-  TypeScript runtime helpers — string reference counting and equality, boxed
-  values, typed boundaries, truthiness, the collection cluster, the value
-  protocol and the string/number formatter — have been ported this way, and `make test-ts` holds the two modes to identical output,
-  status and diagnostics.
+- The TypeScript runtime is those 26 helpers, and it is **only** catalog text:
+  there is no `libcf_ts_runtime.a` and no resolver. `--rt=synth` names that path
+  and `--rt=embedded` reports that this build has no embedded TypeScript
+  runtime. The micro-language frontends are unaffected — their capabilities are
+  netlist nodes emitted as C.
 - `--rt-list` prints the catalog. See [`rt-runtime.md`](rt-runtime.md), and
   [`rt-roadmap.md`](rt-roadmap.md) for what comes next and the gate a port must
   pass.

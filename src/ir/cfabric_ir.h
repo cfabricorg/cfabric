@@ -280,6 +280,7 @@ enum CfTargetOs {
 #define CLI_TFORTH_UNSAFE (1u << 26) /* allow raw TForth extern declarations */
 #define CLI_TFORTH_DIRECT (1u << 27) /* lower supported TForth words directly */
 #define CLI_RT_SYNTH      (1u << 28) /* --rt=synth: use synthesized CORE units where they exist */
+#define CLI_RT_EMBEDDED   (1u << 29) /* --rt=embedded was asked for explicitly */
 #define CF_TFORTH_RESULT_LENGTH "__tf_result_len" /* first parameter of a private owned result */
 
 /* ============================================================================
@@ -1549,7 +1550,7 @@ uint16_t cf_ir_va_copy(IPCore *core, uint16_t storage, uint16_t source, int line
 uint16_t cf_ir_va_arg(uint16_t list, CType type, uint16_t *next_list, int line);
 uint32_t cf_store_literal(const void *data, size_t length);
 uint32_t cf_reserve_literal(size_t length);
-enum CfRuntimeLibrary { CF_RUNTIME_GLIB = 1u, CF_RUNTIME_GOBJECT = 2u, CF_RUNTIME_TS = 4u };
+enum CfRuntimeLibrary { CF_RUNTIME_GLIB = 1u, CF_RUNTIME_GOBJECT = 2u };
 void     cf_load_host_runtime_libraries(uint32_t libraries, int line);
 void     cf_load_runtime_libraries(uint32_t libraries, int line);
 void    *cf_resolve_extern(const char *name);

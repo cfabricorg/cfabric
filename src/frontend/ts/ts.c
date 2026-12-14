@@ -1,6 +1,7 @@
 #include "frontend/frontend.h"
 #include "cfabric_ir.h"
 #include "ts_runtime.h"
+#include "ts_number.h"
 
 #include <ctype.h>
 #include <limits.h>
@@ -401,7 +402,6 @@ static TsValue runtime_call(TsParser *p, CfStr name, uint8_t result, const TsVal
     CType types[TS_MAX_PARAMS];
     for (uint8_t i = 0; i < count; i++) types[i] = abi_type(args[i].type);
     int id = register_extern(name, abi_type(result), types, count, p->lex.token.line);
-    g_cf.required_libraries |= CF_RUNTIME_TS;
     return emit_call(p, OP_EXTERN_CALL, id, call_signature(OP_EXTERN_CALL, id), args);
 }
 

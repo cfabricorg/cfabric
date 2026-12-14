@@ -32,9 +32,12 @@ FRONTEND_FLAGS := -DCF_FRONTEND_C=$(if $(filter c,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_TYPED_FORTH=$(if $(filter tforth,$(FRONTENDS)),1,0) \
                   -DCF_LEGACY_MICRO=$(if $(filter 1,$(LEGACY_MICRO)),1,0) \
                   -DCF_FRONTEND_CHECKED_C=$(if $(filter 1,$(CHECKED_C)),1,0)
+# ts_json.c is the input of tools/gen_ts_json_unit.py: JSON reaches programs as
+# catalog text, not as a linked object.
 FRONTEND_SRCS := src/frontend/frontend.c src/frontend/assembly.c \
                  $(foreach lang,$(sort $(FRONTENDS)),$(wildcard src/frontend/$(lang)/*.c)) \
                  $(if $(filter 1,$(LEGACY_MICRO)),$(wildcard src/micro/micro_*.c))
+FRONTEND_SRCS := $(filter-out src/frontend/ts/ts_json.c,$(FRONTEND_SRCS))
 ifneq ($(CHECKED_C),1)
     FRONTEND_SRCS := $(filter-out src/frontend/c/c_checked.c,$(FRONTEND_SRCS))
 endif
@@ -177,44 +180,6 @@ build/%.o: src/%.c src/ir/cfabric_ir.h include/cfabric.h build/.cflags | build
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(FRONTEND_FLAGS) $(CFLAGS) -Ibuild -c -o $@ $<
 
-ifneq ($(filter ts,$(FRONTENDS)),)
-TS_RUNTIME := build/libcf_ts_runtime.a
-TS_RUNTIME_OBJS := build/ts_runtime_standalone.o build/ts_json_standalone.o
-TS_ARCHIVE_BYTES = LC_ALL=C od -An -v -tu1 $< | awk '{for (i=1; i<=NF; i++) printf "%s,", $$i; print ""}'
-
-$(TS_RUNTIME_OBJS): build/%_standalone.o: src/frontend/ts/%.c build/.cflags | build
-	$(CC) $(CPPFLAGS) $(filter-out -fsanitize% -fprofile% -fcoverage% -flto%,$(CFLAGS)) -c -o $@ $<
-
--include $(TS_RUNTIME_OBJS:.o=.d)
-
-$(TS_RUNTIME): $(TS_RUNTIME_OBJS)
-	$(AR) rcs $@.tmp $^
-	mv $@.tmp $@
-
-# The CLI ships its small standalone runtime inside the compiler binary.
-build/cf_ts_runtime.inc: $(TS_RUNTIME)
-	$(TS_ARCHIVE_BYTES) > $@.tmp
-	mv $@.tmp $@
-
-build/main.o: build/cf_ts_runtime.inc
-ifeq ($(UNAME_S),Darwin)
-X64_TS_RUNTIME_OBJS := $(patsubst build/%,build_x64/%,$(TS_RUNTIME_OBJS))
-$(X64_TS_RUNTIME_OBJS): build_x64/%_standalone.o: src/frontend/ts/%.c build_x64/.cflags | build_x64
-	$(CC) $(CPPFLAGS) $(filter-out -fsanitize% -fprofile% -fcoverage% -flto%,$(X64_CFLAGS)) -c -o $@ $<
-
--include $(X64_TS_RUNTIME_OBJS:.o=.d)
-
-build_x64/libcf_ts_runtime.a: $(X64_TS_RUNTIME_OBJS)
-	$(AR) rcs $@.tmp $^
-	mv $@.tmp $@
-
-build_x64/cf_ts_runtime.inc: build_x64/libcf_ts_runtime.a
-	$(TS_ARCHIVE_BYTES) > $@.tmp
-	mv $@.tmp $@
-
-build_x64/main.o: build_x64/cf_ts_runtime.inc
-endif
-endif
 
 # -MMD -MP (see CFLAGS) keeps a .d beside every .o, so a header edit rebuilds
 # whatever includes it -- including headers added later, which the previous
@@ -984,13 +949,11 @@ install: all
 	$(INSTALL) -m 644 include/cfabric-native.d.ts $(DESTDIR)$(PREFIX)/include/cfabric-native.d.ts
 	$(INSTALL) -m 644 $(LIB_TARGET) $(DESTDIR)$(PREFIX)/lib/$(LIB_TARGET)
 ifneq ($(TS_RUNTIME),)
-	$(INSTALL) -m 644 $(TS_RUNTIME) $(DESTDIR)$(PREFIX)/lib/libcf_ts_runtime.a
 endif
 	@printf 'prefix=%s\nexec_prefix=$${prefix}\nlibdir=$${exec_prefix}/lib\nincludedir=$${prefix}/include\n\nName: cfabric\nDescription: CFabric C99 compiler and embeddable micro-JIT\nVersion: %s\nLibs: -L$${libdir} -lcfabric\nCflags: -I$${includedir}\n' \
 	  '$(PREFIX)' '$(CFABRIC_VERSION)' > $(DESTDIR)$(PREFIX)/lib/pkgconfig/cfabric.pc
 
 uninstall:
-	rm -f $(DESTDIR)$(PREFIX)/lib/libcf_ts_runtime.a
 	rm -f $(DESTDIR)$(PREFIX)/bin/$(TARGET) \
 	      $(DESTDIR)$(PREFIX)/include/cfabric.h \
 	      $(DESTDIR)$(PREFIX)/include/cfabric-native.d.ts \

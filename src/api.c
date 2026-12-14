@@ -6,6 +6,7 @@
 #include "cfabric_ir.h"
 #include "frontend/frontend.h"
 #include "rt_core.h"
+#include "ir/rt_caps.h"
 
 #include <string.h>
 
@@ -43,6 +44,7 @@ static int compile_jit(const char *source, CfLanguage language, uint32_t flags) 
     /* CORE capabilities bind by address, so they must be compiled into the slab
      * before the unit that calls them. */
     if (language == CF_LANG_C) cf_rt_core_prepare(source, "<cf_compile>");
+    if (language == CF_LANG_TS) cf_rt_core_prepare_group(CF_RT_GROUP_TS, "<ts runtime>");
 
     cf_frontend_compile(language, source, NULL);
 

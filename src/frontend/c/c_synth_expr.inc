@@ -3312,6 +3312,13 @@ static ExprVal synth_cond_tail(ExprVal first) {
 
     if (s_cur_core->num_locals == MAX_LOCALS)
         cf_die((int)cur_line(), "too many locals for ternary");
+    /* C99 6.5.15: integer promotion applies to both arms before the common type
+     * is chosen. Without it a narrow unsigned true arm made the false arm's -1
+     * store as 0xFFFF, so `at < n ? table[at] : -1` returned 65535. */
+    if (!ty_is_float(tv.type) && !ty_is_ptr_or_arr(tv.type) && cf_type_size(tv.type) < 4) {
+        tv.wire = coerce_wire(tv.wire, tv.type, make_type(TY_I32));
+        tv.type = make_type(TY_I32);
+    }
     bool is_fp = ty_is_float(tv.type);
     uint16_t tmp_slot = cf_add_core_slot(s_cur_core, (FlopSlot){
         .is_fp = is_fp, .is_f32 = ty_is_f32(tv.type),
@@ -3327,8 +3334,12 @@ static ExprVal synth_cond_tail(ExprVal first) {
     uint16_t fw = coerce_wire(fv.wire, fv.type, tv.type);
     emit_node(OP_FFLOP_WR, type_wire_flags(tv.type), 0, fw, WIRE_NONE, WIRE_NONE, tmp_slot);
     emit_block_label(lbl_end);
-    ExprVal r = { emit_node(OP_FFLOP_RD, FLAG_PURE | type_wire_flags(tv.type), 0,
-                            WIRE_NONE, WIRE_NONE, WIRE_NONE, tmp_slot), merge_volatile_pointee(tv.type, fv.type) };
+    CType rt = ty_is_ptr_or_arr(tv.type) ? merge_volatile_pointee(tv.type, fv.type)
+                                         : usual_arith_type(tv.type, fv.type);
+    uint16_t rw = emit_node(OP_FFLOP_RD, FLAG_PURE | type_wire_flags(tv.type), 0,
+                            WIRE_NONE, WIRE_NONE, WIRE_NONE, tmp_slot);
+    rw = coerce_wire(rw, tv.type, rt);
+    ExprVal r = { rw, rt };
     return r;
 }
 

@@ -117,6 +117,21 @@ char *cf_rt_core_unit_text(const char *source) {
 }
 
 char *cf_rt_core_link_text(void) {
+    /* One unit per group: if anything in a group is still unresolved, the whole
+     * group goes in. A capability is a fragment of one runtime, and its
+     * functions call each other -- the JSON unit alone defines two entry
+     * points, and including one by name would leave the other undefined. */
+    bool need[2] = { false, false };
+    for (int i = CF_RT_CAP_NONE + 1; i < CF_RT_CAP_COUNT; i++) {
+        CfRtCap cap = (CfRtCap)i;
+        if (cf_rt_cap_kind(cap) != CF_RT_KIND_CORE) continue;
+        const char *symbol = cf_rt_cap_symbol(cap);
+        if (!symbol) continue;
+        if (cf_link_lookup(symbol)) continue;          /* the program defines it */
+        if (cf_link_reloc_pending(symbol)) need[cf_rt_cap_group(cap)] = true;
+    }
+    if (!need[CF_RT_GROUP_C] && !need[CF_RT_GROUP_TS]) return NULL;
+
     char *text = malloc(RT_CORE_SOURCE_MAX);
     if (!text) cf_die(0, "cannot allocate CORE runtime source");
     size_t used = 0;
@@ -125,16 +140,10 @@ char *cf_rt_core_link_text(void) {
     for (int i = CF_RT_CAP_NONE + 1; i < CF_RT_CAP_COUNT; i++) {
         CfRtCap cap = (CfRtCap)i;
         if (cf_rt_cap_kind(cap) != CF_RT_KIND_CORE) continue;
+        int group = cf_rt_cap_group(cap);
+        if (!need[group]) continue;
         const char *symbol = cf_rt_cap_symbol(cap);
-        if (!symbol) continue;
-        /* The TypeScript runtime is only substituted on request: the embedded
-         * archive still provides the helpers that have not been ported. */
-        if (cf_rt_cap_group(cap) == CF_RT_GROUP_TS && !(g_cf.cli_flags & CLI_RT_SYNTH)) continue;
-        /* The program may define the name itself; then it wins, exactly as it
-         * does in the single-TU path. Otherwise a recorded relocation is the
-         * proof that something calls the capability. */
-        if (cf_link_lookup(symbol)) continue;
-        if (!cf_link_reloc_pending(symbol)) continue;
+        if (symbol && cf_link_lookup(symbol)) continue;
         used = append_cap(text, used, cap, prelude_done);
     }
     if (used == 0) {
@@ -221,14 +230,17 @@ static int compile_unit(char *text, const char *unit_name) {
         FILE *dump = fopen(getenv("CF_RT_CORE_DUMP"), "w");
         if (dump) { fputs(text, dump); fclose(dump); }
     }
+    int64_t unit_t0 = cf_now_ns();
     cf_frontend_compile(CF_LANG_C, text, unit_name);
+    int64_t unit_ms = cf_now_ns() - unit_t0;
     free(text);
     cf_fabric_flush_icache(g_cf.jit_buf, g_cf.jit_len);
     bind_unit_symbols(g_cf.jit_buf);
 
     if (getenv("CF_RT_CORE_TRACE"))
-        fprintf(stderr, "[rt-core] unit %s: %u bytes\n",
-                unit_name ? unit_name : "<program>", (unsigned)g_cf.jit_len);
+        fprintf(stderr, "[rt-core] unit %s: %u bytes, %.2f ms\n",
+                unit_name ? unit_name : "<program>", (unsigned)g_cf.jit_len,
+                (double)unit_ms / 1e6);
 
     /* Advance the slab past the unit: the program compiles there next. */
     uint32_t adv = (g_cf.jit_len + 15u) & ~15u;

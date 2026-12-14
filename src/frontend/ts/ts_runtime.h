@@ -1,6 +1,11 @@
 #ifndef CF_TS_RUNTIME_H
 #define CF_TS_RUNTIME_H
 
+/* The runtime's types and the ABI the frontend emits calls against. The
+ * implementation is catalog text now (src/ir/rt_caps.c): this header is what
+ * tools/gen_ts_core_prelude.py reads for the layouts, and what ts.c includes
+ * for its own values. Nothing here is linked. */
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -13,7 +18,6 @@ typedef struct {
 } CfTsString;
 
 enum { CF_TS_NUMBER_TEXT = 32 };
-size_t cf_ts_format_number(double number, char *text);
 
 CfTsString *__cf_ts_string_retain(CfTsString *string);
 void __cf_ts_string_release(CfTsString *string);
@@ -57,6 +61,5 @@ CfTsAny *__cf_ts_any_get(const CfTsAny *value, const CfTsAny *key);
 CfTsAny *__cf_ts_json_parse(const CfTsString *text);
 CfTsAny *__cf_ts_json_stringify(const CfTsAny *value);
 
-void *cf_ts_resolve_runtime(const char *name);
 
 #endif

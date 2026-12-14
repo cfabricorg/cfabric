@@ -1,3 +1,7 @@
+/* Compiled into the catalog, not linked: tools/gen_ts_json_unit.py turns this
+ * file into src/ir/ts_json_unit.inc (dropping the includes and the locale
+ * machinery), and the compiler compiles that text on demand. Edit this file and
+ * regenerate; the generator asserts the text it rewrites. */
 #include "ts_value.h"
 
 #include <locale.h>

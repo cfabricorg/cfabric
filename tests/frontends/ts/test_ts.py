@@ -130,9 +130,9 @@ def test_strings():
             object_file = output.with_suffix(".o")
             run("--exe", "-o", output, source)
             run(program=output, stdout=STRING_OUTPUT)
-            run("-c", "-o", object_file, source)
-            run("-o", output, object_file)
-            run(program=output, stdout=STRING_OUTPUT)
+            # One object is one unit, and the runtime is a second one: -c says so.
+            run("-c", "-o", object_file, source, expected=1,
+                error="TypeScript needs two objects")
 
 
 def test_dynamic_values():
@@ -220,6 +220,8 @@ def test_json():
     )
     for no_opt in (False, True):
         run("--lang=ts", "-e", source, stdout=output, no_opt=no_opt)
+    # The whole corpus through the catalog's JSON, not just the archive's.
+    run("--rt=synth", "--lang=ts", "-e", source, stdout=output)
     if platform.machine().lower() in ("arm64", "aarch64") and sys.platform in ("darwin", "linux"):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "json.ts"
@@ -228,15 +230,19 @@ def test_json():
             object_file = path.with_suffix(".o")
             run("--exe", "-o", output_path, path)
             run(program=output_path, stdout=output)
-            run("-c", "-o", object_file, path)
-            run("-o", output_path, object_file)
-            run(program=output_path, stdout=output)
+            run("-c", "-o", object_file, path, expected=1,
+                error="TypeScript needs two objects")
 
     for malformed in ("", "01", ".5", "1.", "1e+", "NaN", "[,]", "[1,]", "[1 2]", "{} []",
                       '{"a":1,}', '{a:1}', '"\\x41"', '"\\u12"', '"\n"', '"\0"', '\u00a0null'):
         arg = json.dumps(malformed)
         run("--lang=ts", "-e", f"console.log(JSON.parse({arg}));", expected=1,
             error="JSON.parse: invalid JSON at UTF-16 offset")
+    run("--rt=synth", "--lang=ts", "-e", 'console.log(JSON.parse("[,]"));', expected=1,
+        error="JSON.parse: invalid JSON at UTF-16 offset")
+    run("--rt=synth", "--lang=ts", "-e",
+        f"console.log(JSON.stringify(JSON.parse({json.dumps(many := '{\"a\":1,\"b\":[true,null,1.25e-2]}')})));",
+        stdout='{"a":1,"b":[true,null,0.0125]}\n')
     nested = "[" * 257 + "0" + "]" * 257
     run("--lang=ts", "-e", f"console.log(JSON.parse({json.dumps(nested)}));", expected=1,
         error="JSON.parse: nesting limit exceeded")
@@ -438,33 +444,33 @@ def test_library():
 
 
 def test_rt_mode():
-    """--rt=synth: the ported helpers come from the catalog, not the archive.
+    """TypeScript has one runtime form now: the catalog's.
 
-    Same programs, same output. The unit is compiled by the compiler itself, so
-    this is the A/B the roadmap defines -- and it stays green while the port is
-    partial because the embedded archive still provides the rest.
+    The flag still selects it explicitly, and still refuses the form this build
+    does not carry, so the diagnostic is part of the contract rather than an
+    accident of a deleted archive.
     """
     run("--rt=synth", "--lang=ts", "-e", STRING_SOURCE, stdout=STRING_OUTPUT)
     run("--rt=synth", ROOT / "examples" / "ts" / "hello.ts", stdout="Hello, world!\n")
-    run("--rt=embedded", "--lang=ts", "-e", STRING_SOURCE, stdout=STRING_OUTPUT)
+    run("--rt=embedded", "--lang=ts", "-e", STRING_SOURCE, expected=1,
+        error="no embedded TypeScript runtime")
     run("--rt=synth-and-bogus", ROOT / "examples" / "ts" / "hello.ts", expected=1,
         error="--rt expects 'synth' or 'embedded'")
 
-    # The A/B: every example through both runtimes. Output, status and
-    # diagnostic must agree -- an example without a driver exits non-zero in
-    # both modes, and that is agreement too.
+    # Every example through the default path and the explicit one: with a single
+    # runtime they must agree byte for byte, including diagnostics.
     comparable = 0
     for program in sorted((ROOT / "examples" / "ts").glob("*.ts")):
-        embedded = subprocess.run([str(COMPILER), str(program)], capture_output=True, text=True)
+        default = subprocess.run([str(COMPILER), str(program)], capture_output=True, text=True)
         synth = subprocess.run([str(COMPILER), "--rt=synth", str(program)],
                                capture_output=True, text=True)
         assert (synth.returncode, synth.stdout, synth.stderr) == \
-               (embedded.returncode, embedded.stdout, embedded.stderr), \
-            f"{program.name}: synth {(synth.returncode, synth.stdout)!r} != " \
-            f"embedded {(embedded.returncode, embedded.stdout)!r}"
-        if embedded.stdout and embedded.returncode == 0:
+               (default.returncode, default.stdout, default.stderr), \
+            f"{program.name}: {(synth.returncode, synth.stdout)!r} != " \
+            f"{(default.returncode, default.stdout)!r}"
+        if default.stdout and default.returncode == 0:
             comparable += 1
-    assert comparable >= 6, f"only {comparable} examples produced output; A/B is weak"
+    assert comparable >= 6, f"only {comparable} examples produced output; the run is weak"
 
     # The formatter has no library behind it in synth mode: the ported
     # cf_ts_format_number replaces ryu with a shortest-round-trip precision

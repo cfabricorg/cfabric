@@ -66,6 +66,30 @@ All notable changes to CFabric are recorded here. The format follows
   identical stdout, status and diagnostics, including the typed-boundary message
   and exit code.
 
+- **The TypeScript runtime is catalog text, and the archive is gone**
+  (`src/ir/rt_caps.c`, `tools/gen_ts_json_unit.py`, `src/frontend/ts/`): the
+  logging helpers and JSON are ported, so all 26 helpers now come from the
+  catalog — **17,816 bytes compiled in 4.7 ms**. `libcf_ts_runtime.a`,
+  `cf_ts_runtime.inc`, `cf_ts_resolve_runtime()`, `CF_RUNTIME_TS`, `ts_runtime.c`
+  and the vendored ryu are deleted. The JIT binds the unit by address, `--exe`
+  links it as a second object (`cc program.o cf_rt_core.o`, no archive and no
+  `-l`), and `--link` compiles it as one more translation unit. `-c` refuses:
+  one object is one unit, and the runtime is a second one. `--rt=embedded` with a
+  TypeScript input now says this build has no embedded runtime; C and the
+  micro-language frontends are unchanged.
+- **JSON is generated from its own source** (`tools/gen_ts_json_unit.py`): the
+  322 lines are embedded whole rather than transcribed, with the single edit
+  that compiling without a locale requires (`strtod_l` with a `newlocale` C
+  locale becomes plain `strtod`). `make test-rt` fails when the generated file
+  is stale.
+- **The console path cannot name `stdout`** (`tools/gen_ts_core_prelude.py`): on
+  Mach-O the symbol is `__stdoutp`, reached through a `<stdio.h>` macro a headerless
+  unit does not have. Output goes through `fflush(0)` and fd 1, which also keeps
+  a native import's `printf` ordered with `console.log`.
+- **The number formatter is shared with the compiler** (`src/frontend/ts/ts_number.h`):
+  `ts.c` folds constant string conversions at compile time, so the formatter
+  moved into a header the generator embeds; one implementation, two hosts.
+
 - **The TypeScript value protocol** (`src/ir/rt_caps.c`,
   `tools/gen_ts_core_prelude.py`): `box_owned_string`, `any_add` (concatenation
   and numeric, with the undefined→NaN and null→0 rules), strict `any_equal`, and
@@ -112,11 +136,24 @@ All notable changes to CFabric are recorded here. The format follows
   caller's before reporting. The same crash also hid that `--exe` needed
   `required_libraries` restored after the unit was emitted, or the TypeScript
   archive was not staged at all.
-- **`--rt=synth` is JIT-only while the port is partial** (`src/main.c`): a static
-  archive defines the same helper symbols, so the host linker reports duplicates
-  when a synthesized object is linked next to it. In the JIT the bound symbol
-  shadows the resolver and both implementations coexist. `--exe` and `--link`
-  say so instead of failing in `ld`.
+- **`--rt=synth` was JIT-only while the port was partial** (`src/main.c`): a
+  static archive defines the same helper symbols, so the host linker reports
+  duplicates when a synthesized object is linked next to it. In the JIT the bound
+  symbol shadows the resolver and both implementations coexist; `--exe` and
+  `--link` said so instead of failing in `ld`. Superseded by the archive's
+  removal above, which is what made `--exe` and `--link` carry the unit.
+
+### Fixed
+
+- **`? :` did not apply the integer promotions** (`src/frontend/c/c_synth_expr.inc`,
+  C99 6.5.15): the branching form stored the true arm at its own type, so
+  `at < n ? table[at] : -1` with a `uint16_t` table returned 65535 instead of
+  -1. Found by the TypeScript JSON parser, which is built on that idiom; pinned
+  by `tests/programs/51_ternary_integer_promotion.c`.
+- **A multi-input hosted link compiled the CORE unit in executable mode**
+  (`src/main.c`): the unit has to be a relocatable object on the link line, and
+  the multi-input path never initialised the fabric the object writer re-emits
+  through.
 
 ## [1.3.0] - 2026-12-14
 
