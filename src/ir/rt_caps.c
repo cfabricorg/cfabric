@@ -46,6 +46,13 @@ static const char s_ts_json_unit[] =
 #include "ts_json_unit.inc"
 ;
 
+/* The Lisp runtime: written as ordinary C in src/runtime/lisp/lisp_core.c and
+ * generated into this unit by tools/gen_core_unit.py. It needs no prelude --
+ * no libc, no allocation, only the caller's cells. */
+static const char s_lisp_unit[] =
+#include "lisp_core_unit.inc"
+;
+
 static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
     [CF_RT_CAP_NONE] = { .name = 0 },
     [CF_RT_CAP_CRC32] = {
@@ -880,6 +887,42 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .symbol     = "__cf_ts_json_parse",
         .source     = s_ts_json_unit,
     },
+    /* A unit defines more than one entry point; the source hangs off one entry
+     * so it is included once, and the others exist for --rt-list and for the
+     * prototype a C program is registered against. */
+    [CF_RT_CAP_LISP_INIT] = {
+        .name       = "cfrt_lisp_init",
+        .ret_base   = TY_U32,
+        .param_base = { TY_U32, TY_U32 },
+        .param_ptr  = { 1, 0 },
+        .nparams    = 2,
+        .summary    = "Lisp: reset a caller-owned cell heap (CORE, Lisp runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_LISP,
+    },
+    [CF_RT_CAP_LISP_EVAL] = {
+        .name       = "cfrt_lisp_eval",
+        .ret_base   = TY_U32,
+        .param_base = { TY_U32, TY_VOID },
+        .param_ptr  = { 1, 1 },
+        .nparams    = 2,
+        .summary    = "Lisp: read and evaluate one form in the heap (CORE, Lisp runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_LISP,
+        .source     = s_lisp_unit,
+    },
+    [CF_RT_CAP_LISP_TO_INT] = {
+        .name       = "cfrt_lisp_to_int",
+        .ret_base   = TY_I32,
+        .param_base = { TY_U32 },
+        .nparams    = 1,
+        .summary    = "Lisp: decode a fixnum result, 0 for any other value (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_LISP,
+    },
 };
 
 /* Declarations shared by every capability in a group. Each capability's own
@@ -887,6 +930,7 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
 static const char *const s_group_prelude[] = {
     [CF_RT_GROUP_C] = NULL,
     [CF_RT_GROUP_TS] = s_ts_core_prelude,
+    [CF_RT_GROUP_LISP] = NULL,
 };
 
 const char *cf_rt_cap_group_prelude(int group) {

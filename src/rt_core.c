@@ -105,13 +105,21 @@ char *cf_rt_core_unit_text(const char *source) {
     char *text = malloc(RT_CORE_SOURCE_MAX);
     if (!text) cf_die(0, "cannot allocate CORE runtime source");
     size_t used = 0;
-    bool prelude_done[2] = { false, false };
+    bool prelude_done[CF_RT_GROUP_COUNT] = { false };
+    bool group_used[CF_RT_GROUP_COUNT] = { false };
     text[0] = '\0';
+    /* A unit is a group: naming one capability of a runtime brings its unit, the
+     * same way the TypeScript and Lisp groups are selected by language. */
     for (int i = CF_RT_CAP_NONE + 1; i < CF_RT_CAP_COUNT; i++) {
         CfRtCap cap = (CfRtCap)i;
         if (cf_rt_cap_kind(cap) != CF_RT_KIND_CORE) continue;
         const char *name = cf_rt_cap_name(cap);
-        if (!name || !source_mentions(source, name)) continue;
+        if (name && source_mentions(source, name)) group_used[cf_rt_cap_group(cap)] = true;
+    }
+    for (int i = CF_RT_CAP_NONE + 1; i < CF_RT_CAP_COUNT; i++) {
+        CfRtCap cap = (CfRtCap)i;
+        if (cf_rt_cap_kind(cap) != CF_RT_KIND_CORE) continue;
+        if (!group_used[cf_rt_cap_group(cap)]) continue;
         used = append_cap(text, used, cap, prelude_done);
     }
     if (used == 0) {
@@ -126,7 +134,7 @@ char *cf_rt_core_link_text(void) {
      * group goes in. A capability is a fragment of one runtime, and its
      * functions call each other -- the JSON unit alone defines two entry
      * points, and including one by name would leave the other undefined. */
-    bool need[2] = { false, false };
+    bool need[CF_RT_GROUP_COUNT] = { false };
     for (int i = CF_RT_CAP_NONE + 1; i < CF_RT_CAP_COUNT; i++) {
         CfRtCap cap = (CfRtCap)i;
         if (cf_rt_cap_kind(cap) != CF_RT_KIND_CORE) continue;
@@ -140,7 +148,7 @@ char *cf_rt_core_link_text(void) {
     char *text = malloc(RT_CORE_SOURCE_MAX);
     if (!text) cf_die(0, "cannot allocate CORE runtime source");
     size_t used = 0;
-    bool prelude_done[2] = { false, false };
+    bool prelude_done[CF_RT_GROUP_COUNT] = { false };
     text[0] = '\0';
     for (int i = CF_RT_CAP_NONE + 1; i < CF_RT_CAP_COUNT; i++) {
         CfRtCap cap = (CfRtCap)i;
@@ -184,7 +192,7 @@ char *cf_rt_core_group_text(int group) {
     char *text = malloc(RT_CORE_SOURCE_MAX);
     if (!text) cf_die(0, "cannot allocate CORE runtime source");
     size_t used = 0;
-    bool prelude_done[2] = { false, false };
+    bool prelude_done[CF_RT_GROUP_COUNT] = { false };
     text[0] = '\0';
     for (int i = CF_RT_CAP_NONE + 1; i < CF_RT_CAP_COUNT; i++) {
         CfRtCap cap = (CfRtCap)i;
@@ -213,6 +221,8 @@ static int compile_unit(char *text, const char *unit_name) {
     /* The unit is catalog text, so a diagnostic here means a compiler bug. It
      * must still not longjmp into the caller with this frame's state live. */
     if (setjmp(g_cf.err_jmpbuf) != 0) {
+        if (getenv("CF_RT_CORE_TRACE"))
+            fprintf(stderr, "[rt-core] unit error: '%s'\n", g_cf.last_err);
         g_cf.jit_buf       = saved_buf;
         g_cf.jit_unit_data = saved_unit;
         g_cf.lib_mode      = saved_lib;

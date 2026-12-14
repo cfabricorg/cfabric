@@ -390,6 +390,36 @@ one edit that compiling without a locale requires — `strtod_l` with a
 `newlocale` C locale becomes plain `strtod`, which is the C locale unless a
 program calls `setlocale` (this runtime never does).
 
+### A second runtime: Lisp
+
+The TypeScript runtime is ported; Lisp is *authored*. It is ordinary C in
+`src/runtime/lisp/lisp_core.c`, generated into the unit by
+`tools/gen_core_unit.py`, and it needs no prelude at all — no libc, no
+allocation, only the caller's cells:
+
+```c
+unsigned heap[64];
+cfrt_lisp_init(heap, 30);
+printf("%d\n", cfrt_lisp_to_int(cfrt_lisp_eval(heap, "(+ 1 (* 2 3))")));  /* 7 */
+```
+
+A value is one 32-bit tagged word: fixnum, cons cell index, symbol id, or
+nil/true. The heap is the program's array (`heap[0]` capacity, `heap[1]` used,
+then car/cdr pairs), so nothing is allocated and nothing needs freeing;
+`cfrt_lisp_init` is the reset point. The reader and evaluator are recursion over
+those words with a depth limit, the operator set is `+ - * < if quote`, and a
+symbol that is not an operator evaluates to nil — the environment is the next
+slice.
+
+Three things follow from that shape, and they are why it was chosen:
+
+- the runtime is **portable integer arithmetic**, so it runs wherever the
+  compiler does and a synthesizable evaluator remains possible;
+- it is **3 capabilities, 2,768 bytes, 1.4 ms** — smaller than any single
+  TypeScript slice, because there is nothing to port;
+- it proves the authoring path: writing a runtime is now writing C, and the
+  generated unit is checked for staleness by `make test-rt`.
+
 ## Values that cross state boundaries
 
 The RTL below is verified in Verilator: one capability call, two sequential

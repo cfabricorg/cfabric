@@ -297,28 +297,33 @@ copies the archive, with its meson counterpart. E5 is only done when
 
 ## Phase F — Lisp
 
-Not scheduled. The shape follows from what already exists: `cfrt_pool` has **no
-`free`** by design, so a Lisp here is *arena lifetime* — allocate until the form
-(or request) is done, then reset. That is a real lifetime, and it is the one the
-pool was written for.
+**Started, as a runtime.** A Lisp runtime in the catalog (`cfrt_lisp_*`), called
+from C, not a `--lang=lisp` frontend: a frontend is a language project and this
+is the cheapest test of whether a runtime can be *authored* as catalog text.
 
-What is CORE and what is not is the whole design question:
+That test already changed one thing. Hand-escaping C into `rt_caps.c` is how the
+TypeScript port started and it is not workable at this size, so the Lisp runtime
+is written as ordinary C in `src/runtime/lisp/lisp_core.c` and generated into the
+unit by `tools/gen_core_unit.py` (committed, with a staleness test, the same
+shape as the JSON and prelude generators).
 
-- **Synthesizable subset**: cons cells out of the arena, arithmetic, `if`, and
-  procedures — everything the netlist can carry, so a hardware kernel can run a
-  Lisp program.
-- **CORE**: the reader, symbol interning, environments with hashing, printing.
-  None of it has a circuit, and none of it needs one.
+The representation is the other decision, and it follows from a measured fact:
+`cfrt_pool_alloc` rounds to **4 bytes** (data at offset 12), so pointer tagging
+is impossible. Values are therefore 32-bit tagged words — fixnum, cons index,
+symbol id, nil/true — over a caller-declared cell array (`heap[0]` capacity,
+`heap[1]` used, then car/cdr pairs). No pointers, no libc, no allocation: the
+whole runtime is integer arithmetic over the caller's words, which is what keeps
+a synthesizable evaluator open.
 
-**Open decision**: a `--lang=lisp` frontend (reader, symbols, environments,
-netlist emission for the pure subset) or a Lisp **runtime** (cons/reader as
-`CORE`, called from C)? Recommendation is runtime first: it reuses E and is a
-fraction of the work. The frontend is a language project that deserves its own
-gate.
+The subset is deliberate: integers, `+ - * <`, `if`, `quote`, and a fixed symbol
+enum. No environment yet — a symbol evaluates to nil, which is the next slice.
+Everything lives in the caller's heap, so cells accumulate across forms and
+`cfrt_lisp_init` is the reset point; that is the arena lifetime the pool was
+written for, applied per form.
 
-First slice, whichever way it goes: cons allocation and traversal from
-`cfrt_pool` in a kernel that runs under Verilator, with the arena exhausted on
-purpose to check the failure is a compare rather than a trap.
+Next: `define`/`lambda` with an alist environment, a printer, and then the
+question this phase exists to answer — whether the evaluator itself can be
+synthesisable (values are already pointers-free, so the netlist can carry them).
 
 ## Phase G — Swift actors
 

@@ -82,6 +82,9 @@ typedef enum {
     CF_RT_CAP_TS_LOG_PARTS,
     CF_RT_CAP_TS_STRING_LOG,
     CF_RT_CAP_TS_JSON,
+    CF_RT_CAP_LISP_INIT,   /* caller-owned cell heap */
+    CF_RT_CAP_LISP_EVAL,   /* read and evaluate one form */
+    CF_RT_CAP_LISP_TO_INT, /* decode a fixnum result */
     CF_RT_CAP_COUNT
 } CfRtCap;
 
@@ -114,7 +117,8 @@ CfRtKind cf_rt_cap_kind(CfRtCap cap);
  * program addresses by name; CF_RT_GROUP_TS is the TypeScript runtime, whose
  * helpers a TS program calls by their own names, so the unit is selected by
  * language rather than by a token in the source. */
-enum { CF_RT_GROUP_C = 0, CF_RT_GROUP_TS = 1 };
+enum { CF_RT_GROUP_C = 0, CF_RT_GROUP_TS = 1, CF_RT_GROUP_LISP = 2,
+       CF_RT_GROUP_COUNT = 3 };
 
 /* The C symbol a CORE capability's unit defines. Equals the capability name
  * unless the runtime already owns the symbol (the TypeScript runtime's helpers

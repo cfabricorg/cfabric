@@ -2367,7 +2367,7 @@ static void define_runtime_capability(CfRtCap cap, CfStr name) {
 }
 
 static void define_runtime_capabilities(void) {
-    uint32_t seen = 0;
+    uint64_t seen = 0;
     for (uint32_t i = 0; i < g_cf.tok_count; i++) {
         const Token *t = &g_cf.tokens[i];
         if (t->kind != TOK_IDENT || t->len < 5) continue;
@@ -2386,9 +2386,9 @@ static void define_runtime_capabilities(void) {
                    "runtime capability '%.*s' is CORE: it is compiled C with no netlist body, "
                    "so it needs a native link step (JIT, --exe or --link); not -c or --verilog",
                    CF_STR_FMT(name));
-        if ((unsigned)cap >= 32u) continue;
-        if (seen & (1u << (unsigned)cap)) continue;
-        seen |= 1u << (unsigned)cap;
+        if ((unsigned)cap >= 64u) continue;
+        if (seen & (1ull << (unsigned)cap)) continue;
+        seen |= 1ull << (unsigned)cap;
         define_runtime_capability(cap, name);
     }
 }

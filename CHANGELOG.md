@@ -20,6 +20,23 @@ All notable changes to CFabric are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **The Lisp runtime, and a generator for runtimes written in C**
+  (`src/runtime/lisp/lisp_core.c`, `tools/gen_core_unit.py`): `cfrt_lisp_init`,
+  `cfrt_lisp_eval`, `cfrt_lisp_to_int` — a reader, evaluator and result decoder
+  over a caller-owned cell heap. Values are 32-bit tagged words (fixnum, cons
+  index, symbol id, nil/true) because `cfrt_pool_alloc` rounds to 4 bytes and
+  pointer tagging needs more; the heap is the program's array, so there is no
+  allocation, no libc and no prelude — 2,768 bytes, 1.4 ms. The subset is
+  integers, `+ - * <`, `if`, `quote`; a symbol that is not an operator evaluates
+  to nil until the environment lands.
+  Runtimes are now **written as C**, not escaped into strings:
+  `tools/gen_core_unit.py` turns a source file into committed unit text, the
+  same shape as the JSON and prelude generators, and `make test-rt` fails when
+  it is stale. The scan and unit builders are group-aware, so naming one
+  capability of a runtime brings its whole unit.
+
 ## [1.5.0] - 2026-12-14
 
 ### Added

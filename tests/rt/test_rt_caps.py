@@ -441,6 +441,64 @@ int main(void) {
     return want, "link"
 
 
+def case_lisp(tmp):
+    """A runtime written as ordinary C and generated into the catalog.
+
+    Lisp is the second CORE runtime and the first one authored in C rather than
+    transcribed: tools/gen_core_unit.py turns src/runtime/lisp/lisp_core.c into
+    the unit text. The program supplies the heap, so the same cells serve the
+    reader, the evaluator and the result.
+    """
+    src = """
+#include <stdio.h>
+static int eval_str(char *text, unsigned cells) {
+    unsigned heap[128];
+    cfrt_lisp_init(heap, cells);
+    return cfrt_lisp_to_int(cfrt_lisp_eval(heap, text));
+}
+int main(void) {
+    printf("%d\\n", eval_str("(+ 1 (* 2 3))", 60));
+    printf("%d\\n", eval_str("(if (< 1 2) 10 20)", 60));
+    printf("%d\\n", eval_str("(+ 1 (- 10 4))", 60));
+    printf("%d\\n", eval_str("(quote 7)", 60));
+    printf("%d\\n", eval_str("(* (+ 1 2) (- 9 4))", 60));
+    printf("%d\\n", eval_str("(- 5)", 60));
+    printf("%d\\n", eval_str("(+ 1 2", 60));            /* unbalanced: nil */
+    printf("%d\\n", eval_str("(+ 1 (* 2 3))", 2));      /* out of cells: nil */
+    return 0;
+}
+"""
+    rc, out = build(src, tmp, "lisp_native")
+    want = "7\n10\n7\n7\n15\n-5\n0\n0"
+    assert rc == 0 and out == want, f"lisp: got {out!r}, want {want!r}"
+
+    # CORE is native-only: a Verilog kernel that calls Lisp must be told so.
+    c_path = os.path.join(tmp, "lisp_targets.c")
+    with open(c_path, "w") as f:
+        f.write(src)
+    r = subprocess.run([CFABRIC, "--verilog", "-o", os.path.join(tmp, "lisp.v"), c_path],
+                       capture_output=True, text=True)
+    assert r.returncode != 0 and "is CORE" in r.stderr, r.stderr
+    return out.splitlines()[0], "compiled C"
+
+
+def case_lisp_fresh(tmp):
+    """The generated Lisp unit must match src/runtime/lisp/lisp_core.c."""
+    tool = os.path.join(ROOT, "tools", "gen_core_unit.py")
+    source = os.path.join(ROOT, "src", "runtime", "lisp", "lisp_core.c")
+    out = os.path.join(tmp, "lisp_core_unit.inc")
+    r = subprocess.run([sys.executable, tool, out, source], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    with open(out) as f:
+        generated = f.read()
+    with open(os.path.join(ROOT, "src", "ir", "lisp_core_unit.inc")) as f:
+        committed = f.read()
+    assert generated == committed, (
+        "src/ir/lisp_core_unit.inc is stale: python3 tools/gen_core_unit.py "
+        "src/ir/lisp_core_unit.inc src/runtime/lisp/lisp_core.c")
+    return "matches lisp_core.c", "native"
+
+
 def case_json_fresh(tmp):
     """The generated JSON unit must match ts_json.c."""
     tool = os.path.join(ROOT, "tools", "gen_ts_json_unit.py")
@@ -529,6 +587,8 @@ CASES = [
     ("core_link", case_core_link),
     ("prelude_fresh", case_prelude_fresh),
     ("json_fresh", case_json_fresh),
+    ("lisp", case_lisp),
+    ("lisp_fresh", case_lisp_fresh),
     ("unknown_capability", case_unknown),
     ("deterministic", case_deterministic),
     ("rt_list", case_list),
