@@ -21,7 +21,10 @@
 /* How a backend realizes a capability.
  *
  *   RT_INLINE  nodes in the caller (both targets)
- *   RT_CORE    a generated function body, own frame (native)
+ *   RT_CORE    a generated function body, own frame (native only; declared but
+ *              not implemented -- no emitter or lowering yet, see
+ *              docs/rt-roadmap.md). Native-only by construction, so a
+ *              capability an HDL kernel can call must never be given this kind.
  *   RT_PORT    a handshake port set on every caller, plus an HDL module that
  *              the top-level design instantiates once (RTL only; the native
  *              implementation is still a real function)

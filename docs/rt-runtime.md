@@ -308,3 +308,10 @@ reserved-namespace error path, determinism of the synthesized netlist, that a
 program using no capability is unchanged, the ring's wrap-around and full/empty
 behaviour, and — when `verilator` is installed — that the same nodes produce the
 same values in RTL as in the JIT.
+
+## Where this is going
+
+This page is the record. What comes next — `RT_CORE` for runtimes that are too
+large and too pointer-shaped to be nodes, and the languages that need it — is
+[`rt-roadmap.md`](rt-roadmap.md), which also defines the gate a port has to pass
+before anyone calls it done.

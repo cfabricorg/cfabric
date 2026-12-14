@@ -1,0 +1,221 @@
+# Runtime roadmap
+
+This file is **intent**. [`rt-runtime.md`](rt-runtime.md) is the **record**: what
+a capability is, what ships, and what it costs. Read that first if you want to
+know what the compiler does today; read this if you want to know what it is
+supposed to do next, and what has to be true before anyone calls it done.
+
+Two rules govern this file:
+
+- **Nothing is done by assertion.** A phase is complete only when it passes the
+  gate below, with numbers a reader can reproduce from a named test.
+- **A claim with no test behind it is marked unmeasured.** This document may say
+  "unscheduled" or "not measured"; it may not say "fast" or "small".
+
+## The gate
+
+Every runtime port — one capability, one language runtime, a scheduler — is held
+to the same six checks. They exist because Phase D found three defects that were
+invisible natively and two that appeared only under simulation or synthesis. A
+path that finds nothing is not a path that is clean; it is a path that is not
+looking hard enough, and that needs its own explanation.
+
+1. **Two paths, one corpus.** Identical stdout, exit code and diagnostics under
+   `--rt=embedded` and `--rt=synth` for every program in the corpus, including
+   the error cases. Not "equivalent output" — identical.
+2. **The synthesized path carries no library.** No archive staged, no `-l` on
+   the link line, and a call to something not yet ported **fails loudly with its
+   name**. A partial port is legible, never silently satisfied by the old
+   implementation.
+3. **A number, not an adjective.** Bytes of runtime in the image before and
+   after, compile-time delta, and LUTs/BRAM from Yosys wherever the capability
+   has an RTL form. The precedent is the channel: 280 LUTs and 2 BRAMs, because
+   `tests/backends/fpga/test_fifo.py` measures them.
+4. **The reserved namespace survives.** An unknown `cfrt_*` name is still a
+   compile error naming `--rt-list`, and a capability with no RTL form requested
+   by a Verilog kernel is still a diagnostic rather than a miscompile. Adding a
+   language must not weaken either.
+5. **Determinism.** Same source in, byte-identical netlist out. `make test-rt`
+   already asserts this for the catalog; a ported runtime inherits the
+   requirement.
+6. **A stated defect budget.** What the new path found, or why finding nothing is
+   plausible. A port that reports "clean" without saying what it exercised has
+   not been verified.
+
+## What ships today
+
+| Capability | Form | Native | RTL | Cost |
+| :--- | :--- | :---: | :---: | :--- |
+| `cfrt_crc32`, `cfrt_sat_add_i16` | `INLINE` | ✅ | ✅ | nodes in the caller |
+| `cfrt_ring_*`, `cfrt_pool_*` | `INLINE` | ✅ | ✅ | caller's array |
+| `cfrt_fifo_*` | `PORT` | ✅ SPSC | ✅ module | 280 LUTs / 2 BRAM (depth 16) |
+
+All of it is `INLINE` or `PORT`: netlist nodes, one body, every backend. That is
+the property [`rt-runtime.md`](rt-runtime.md) defends, and it is what the next
+phase has to preserve rather than replace.
+
+## Phase E — `RT_CORE`, and the TypeScript port
+
+### Why `CORE` exists at all
+
+The TypeScript runtime is **821 lines of C** (`src/frontend/ts/ts_runtime.c` 499,
+`src/frontend/ts/ts_json.c` 322). It allocates, reference-counts, and builds hash
+tables. None of that is expressible as behavior the netlist can carry. Today it
+reaches a program as an archive: embedded in the compiler as a 110,088-byte
+`build/cf_ts_runtime.inc`, staged to `libcf_ts_runtime.a` for the host linker,
+and bound by name through `cf_ts_resolve_runtime()` for the JIT.
+
+`CORE` is the third realization: **the catalog supplies C source, the compiler
+compiles it with its own frontend, and the result is linked into the same
+image.** It is the path for runtimes that are too large and too pointer-shaped to
+be nodes.
+
+### The rule that keeps it safe
+
+> A capability that a hardware kernel can call must be `INLINE` or `PORT`.
+> `CORE` is for what has no circuit: reference counting, hash tables, parsing.
+
+This is not a style preference. `CORE` is **native-only by definition** — it
+produces machine code and a link step, neither of which exists on `--verilog`. If
+`cfrt_pool` were ever "simplified" into a `CORE` capability, the arena would
+vanish from every HLS kernel that uses it, silently. The frontend already knows
+the kind at parse time (`cf_rt_cap_kind()`); the rule is enforced by check 4 of
+the gate.
+
+It also reconciles `CORE` with "Why netlist, not generated C" in
+[`rt-runtime.md`](rt-runtime.md). That section's three objections — a second TU,
+a second pipeline run, a link step — are real. For `CORE` they are the **price**,
+paid deliberately for functionality the netlist cannot express, and paid only on
+targets where a link step exists.
+
+### State of the mechanism
+
+`CF_RT_KIND_CORE` is declared in `src/ir/rt_caps.h` and **implemented nowhere**:
+no emitter returns it, no lowering reads it, no test covers it. The header
+therefore describes behavior the compiler does not have. E1's first job is to
+make that comment true.
+
+The two halves of "compile and bind" already exist; the middle does not:
+
+| Step | Existing machinery | Gap |
+| :--- | :--- | :--- |
+| Source text → code | `-e` / `CLI_INLINE_CODE` (`src/main.c`) | JIT only |
+| Bind name → address | `cf_add_symbol()` in `src/api.c`, checked **first** by the resolver in `src/runtime.c`, `MAX_USER_SYMS` = 256 | exists |
+| Object → link set | `cf_link_sources()` | takes **paths**, not source text |
+
+So E1 is smaller than "a mechanism": it is *string → translation unit → in the
+link set*, plus registering the entry points. That is the missing middle.
+
+### Slices
+
+| Slice | Work | Acceptance |
+| :--- | :--- | :--- |
+| **E1** | `CORE` capability carrying C source; emitted into one synthesized TU, compiled in-process, linked into the same image. Proven on a trivial shim. | The shim resolves **in a `--exe` build with no archive and no `-l`** (the JIT path never staged the archive, so it cannot demonstrate this), and `test_ts.py` is unchanged. |
+| **E2** | `--rt=embedded\|synth` (embedded default); port `__cf_ts_*` string retain/release. | TS suite green on both paths; bytes reported per the metric below. |
+| **E3** | Boxed `CfTsAny` constructors and the number/bool paths. | As above. |
+| **E4** | Collections (`CfTsCollection`, reference-counted). | As above. |
+| **E5** | JSON (`ts_json.c`). | As above, then remove the archive from the default build. |
+
+### Preconditions, decided here so E1 does not stall
+
+- **Naming.** `__cf_ts_*` is a linker detail, not the contract; the contract is
+  `cfrt_`. The emitter is renamed to `cfrt_ts_*` and `__cf_ts_*` survives as an
+  alias while the port is incremental. One contract, no flag day.
+- **The metric.** "Runtime bytes" means: the 110,088-byte embedded `.inc` plus
+  the staged archive, against the synthesized TU's object size; and, per target,
+  the `--exe` image delta and the JIT's emitted text length. Whichever numbers
+  are reported, the test that produced them is named.
+- **Path coverage.** The only path where the archive is staged is the AOT one
+  (`--exe`); the JIT never touches it. The TS suite does exercise it — but every
+  such block is guarded by `platform.machine()`, so on any host that is not
+  ARM64 the one path that can witness check 2 goes untested. E1 makes at least
+  one `--exe` case unconditional, or the gate states the host it was verified
+  on.
+- **The flag.** `--rt-list` already exists and prints the catalog; `--rt=` does
+  not exist. The new flag takes that name, and the help text must separate "list
+  the catalog" from "choose how capabilities are realized".
+- **The symbol ceiling.** `MAX_USER_SYMS` is 256. Adequate for TypeScript's ~25
+  helpers; it is a hard limit for a language runtime, and E1 should either raise
+  it or record it as one.
+
+### What E deletes
+
+Not just the `.inc`: the resolver table in `ts_runtime.c` (25 entries), the
+`CF_RUNTIME_TS` staging branches in `src/main.c`, and the `install` rule that
+copies the archive, with its meson counterpart. E5 is only done when
+`grep -r cf_ts_runtime.a` finds nothing but the changelog.
+
+## Phase F — Lisp
+
+Not scheduled. The shape follows from what already exists: `cfrt_pool` has **no
+`free`** by design, so a Lisp here is *arena lifetime* — allocate until the form
+(or request) is done, then reset. That is a real lifetime, and it is the one the
+pool was written for.
+
+What is CORE and what is not is the whole design question:
+
+- **Synthesizable subset**: cons cells out of the arena, arithmetic, `if`, and
+  procedures — everything the netlist can carry, so a hardware kernel can run a
+  Lisp program.
+- **CORE**: the reader, symbol interning, environments with hashing, printing.
+  None of it has a circuit, and none of it needs one.
+
+**Open decision**: a `--lang=lisp` frontend (reader, symbols, environments,
+netlist emission for the pure subset) or a Lisp **runtime** (cons/reader as
+`CORE`, called from C)? Recommendation is runtime first: it reuses E and is a
+fraction of the work. The frontend is a language project that deserves its own
+gate.
+
+First slice, whichever way it goes: cons allocation and traversal from
+`cfrt_pool` in a kernel that runs under Verilator, with the arena exhausted on
+purpose to check the failure is a compare rather than a trap.
+
+## Phase G — Swift actors
+
+Not scheduled. The natural landing is one FSMD per actor, message passing over
+`RT_PORT` channels, no shared memory — which is exactly what the channel rules in
+[`rt-runtime.md`](rt-runtime.md) already force: kernels take no parameters, use
+no external memory, and loop a known count.
+
+The blocker is stated plainly there: **a channel is single-producer,
+single-consumer.** An actor with two senders needs fan-in, and fan-in does not
+exist. So the interesting first slice is not `actor` syntax; it is a mailbox or
+arbiter, and it has to be designed for hardware: an arbiter that grants one
+producer per cycle, or a mailbox that owns its own queue.
+
+- **Synthesizable**: mailbox, arbiter, per-actor FSMD, message word in and out.
+- **CORE**: the scheduler's bookkeeping, if it needs any at all.
+
+**Open decision**: Swift-the-frontend (parse `actor`, isolation rules,
+send/receive) or an actor **runtime** any frontend can target. Recommendation is
+runtime first, for the same reason as F: the arbiter is the research, the syntax
+is bookkeeping.
+
+The cost of an arbiter is the number that decides whether G is worth it: a second
+producer should not cost a second BRAM.
+
+## What would make this plan wrong
+
+Falsifiers, so the plan can be revised rather than defended:
+
+- If compiling a runtime TU in-process costs more than a few milliseconds, `CORE`
+  is a build-time step, not an on-demand one, and the "synthesized" framing goes.
+- If a `CORE` capability cannot produce a clean diagnostic under `--verilog`, the
+  target policy needs a fourth kind instead of reusing the existing one.
+- If the TypeScript port needs more than roughly one `CORE` unit per slice, the
+  per-capability model is the wrong granularity and `CORE` should be per-language
+  from the start.
+- If arbitration in G costs a BRAM per additional producer, that phase's cost
+  premise fails and the design should be a shared mailbox instead.
+
+## Non-goals
+
+- **No garbage collector.** The pool is reset-based. A tracing collector needs a
+  shape the frontend cannot bound, and would put `CORE` in the path of every
+  allocation.
+- **No dynamic linking.** `CORE` produces code in the image; there is no loader.
+- **No multi-producer channel** without a designed arbiter. The current
+  single-producer rule is a guarantee, not an oversight.
+- **No promise of syntax.** F and G commit to cost and to a mechanism, not to a
+  grammar.
+- **No synthesizable `CORE`.** If it needs a circuit, it belongs in the netlist.
