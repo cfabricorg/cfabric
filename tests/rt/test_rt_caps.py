@@ -354,11 +354,11 @@ int main(void) {
 VM_PROGRAM = """
 #include <stdio.h>
 int main(void) {
-    unsigned code[64];
+    unsigned code[128];
 
 __CODE__
 
-    printf("%d\\n", (int)cfrt_lisp_vm(code, __COUNT__));
+    printf("%d\\n", (int)__VM__(code, __COUNT__));
     return 0;
 }
 """
@@ -417,6 +417,21 @@ VM_PROGRAMS = [
       "(define dbl (lambda (n) (* n 2)))",
       "(define apply1 (lambda (g v) (g v)))",
       "(+ (apply1 inc 41) (apply1 dbl 21))"], 84),
+    # Capture: the environment is the VM's own bump-allocated array and the
+    # closure value carries its offset, so two live closures keep different
+    # frames -- the second `make-adder` must not overwrite the first.
+    (["(define make-adder (lambda (x) (lambda (y) (+ x y))))",
+      "(define add3 (make-adder 3))",
+      "(define add4 (make-adder 4))",
+      "(+ (add3 1) (add4 1))"], 9),
+    # A closure passed as an argument travels through another function's frame
+    # and still finds its own environment when it is finally called.
+    (["(define twice (lambda (f x) (f (f x))))",
+      "(define addn (lambda (n) (lambda (x) (+ x n))))",
+      "(twice (addn 3) 4)"], 10),
+    # A capture of a `let` binding, not just a parameter.
+    (["(define make (lambda (n) (let ((k (* n 2))) (lambda (x) (+ x k)))))",
+      "(define f (make 5))", "(f 1)"], 11),
 ]
 
 
@@ -449,15 +464,17 @@ def case_lisp_vm_rtl(tmp):
     end to end: one source, two execution models, one answer.
     """
     driver = ("#include <stdio.h>\nstatic unsigned heap[2048];\n"
-              "static unsigned code[64];\nint main(void) {\n"
+              "static unsigned code[128];\nint main(void) {\n"
               "    unsigned n, i;\n    int oracle;\n")
     # Expressions: one form, so the oracle is one evaluation.
     for source in VM_SOURCES:
         driver += ("    cfrt_lisp_init(heap, 900);\n"
-                   '    n = cfrt_lisp_compile(heap, "%s", code, 64);\n'
+                   '    n = cfrt_lisp_compile(heap, "%s", code, 128);\n'
                    "    cfrt_lisp_init(heap, 900);\n"
                    '    oracle = cfrt_lisp_to_int(cfrt_lisp_eval(heap, "%s"));\n'
-                   '    printf("%%d %%d %%u", oracle, n ? (int)cfrt_lisp_vm(code, n) : 0, n);\n'
+                   '    printf("%%d %%d %%u %%u", oracle,'
+                   ' n ? (int)(cfrt_lisp_captures() ? cfrt_lisp_vm_capture(code, n)'
+                   ' : cfrt_lisp_vm(code, n)) : 0, n, cfrt_lisp_captures());\n'
                    "    for (i = 0; i < n; i++) printf(\" %%08X\", code[i]);\n"
                    '    printf("\\n");\n') % (source, source)
     # Programs: every form but the last binds a name; the last is the value.
@@ -470,9 +487,11 @@ def case_lisp_vm_rtl(tmp):
                    '    if (oracle != %d) printf("oracle %%d for %s\\n", oracle);\n'
                    % (forms[-1], want, text))
         driver += ("    cfrt_lisp_init(heap, 1500);\n"
-                   '    n = cfrt_lisp_compile(heap, "%s", code, 64);\n'
+                   '    n = cfrt_lisp_compile(heap, "%s", code, 128);\n'
                    % text)
-        driver += ('    printf("%d %d %u", oracle, n ? (int)cfrt_lisp_vm(code, n) : 0, n);\n'
+        driver += ('    printf("%d %d %u %u", oracle,'
+                   ' n ? (int)(cfrt_lisp_captures() ? cfrt_lisp_vm_capture(code, n)'
+                   ' : cfrt_lisp_vm(code, n)) : 0, n, cfrt_lisp_captures());\n'
                    "    for (i = 0; i < n; i++) printf(\" %08X\", code[i]);\n"
                    '    printf("\\n");\n')
     driver += "    return 0;\n}\n"
@@ -485,14 +504,17 @@ def case_lisp_vm_rtl(tmp):
     cases = [(s, None) for s in VM_SOURCES] + [(p[0][-1], p) for p in VM_PROGRAMS]
     for index, ((label, program), fields) in enumerate(zip(cases, lines)):
         oracle, native, count = int(fields[0]), int(fields[1]), int(fields[2])
-        words = fields[3:]
+        capture = int(fields[3])
+        words = fields[4:]
+        vm = "cfrt_lisp_vm_capture" if capture else "cfrt_lisp_vm"
         if program:
             assert oracle == program[1], f"{label}: core evaluator {oracle} != {program[1]}"
         assert len(words) == count, f"{label}: {count} words, got {len(words)}"
         assert oracle == native, f"{label}: core evaluator {oracle} != lowered vm {native}"
 
         stores = "\n".join("    code[%d] = 0x%su;" % (i, word) for i, word in enumerate(words))
-        src = VM_PROGRAM.replace("__CODE__", stores).replace("__COUNT__", str(count))
+        src = (VM_PROGRAM.replace("__CODE__", stores)
+               .replace("__COUNT__", str(count)).replace("__VM__", vm))
         name = "lisp_vm_%d" % index
         rc, out = build(src, tmp, name + "_native")
         assert rc == 0 and out == str(oracle), f"{label}: lowered native {out!r} != {oracle}"
@@ -504,11 +526,13 @@ def case_lisp_vm_rtl(tmp):
     # The cost is reported for the largest program, so the number describes the
     # machine rather than whichever case happened to be written last.
     fields = max(lines[len(VM_SOURCES):], key=lambda f: int(f[2]))
-    words = fields[3:]
+    words = fields[4:]
+    vm = "cfrt_lisp_vm_capture" if int(fields[3]) else "cfrt_lisp_vm"
     stores = "\n".join("    code[%d] = 0x%su;" % (i, word) for i, word in enumerate(words))
     design_c = os.path.join(tmp, "lisp_vm_design.c")
     with open(design_c, "w") as f:
-        f.write(VM_PROGRAM.replace("__CODE__", stores).replace("__COUNT__", fields[2]))
+        f.write(VM_PROGRAM.replace("__CODE__", stores)
+                .replace("__COUNT__", fields[2]).replace("__VM__", vm))
     design_v = os.path.join(tmp, "lisp_vm_design.v")
     r = subprocess.run([CFABRIC, "--verilog", "-o", design_v, design_c],
                        capture_output=True, text=True)
@@ -810,6 +834,21 @@ def case_lisp_vm_fresh(tmp):
     return "matches lisp_vm.c", "native"
 
 
+def case_lisp_vm_capture_fresh(tmp):
+    """The generated capture-evaluator unit must match lisp_vm_capture.c."""
+    tool = os.path.join(ROOT, "tools", "gen_core_unit.py")
+    source = os.path.join(ROOT, "src", "runtime", "lisp", "lisp_vm_capture.c")
+    out = os.path.join(tmp, "lisp_vm_capture_unit.inc")
+    r = subprocess.run([sys.executable, tool, out, source], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    generated = open(out).read()
+    committed = open(os.path.join(ROOT, "src", "ir", "lisp_vm_capture_unit.inc")).read()
+    assert generated == committed, (
+        "src/ir/lisp_vm_capture_unit.inc is stale: python3 tools/gen_core_unit.py "
+        "src/ir/lisp_vm_capture_unit.inc src/runtime/lisp/lisp_vm_capture.c")
+    return "matches lisp_vm_capture.c", "native"
+
+
 def case_json_fresh(tmp):
     """The generated JSON unit must match ts_json.c."""
     tool = os.path.join(ROOT, "tools", "gen_ts_json_unit.py")
@@ -904,6 +943,7 @@ CASES = [
     ("lisp_vm_rtl", case_lisp_vm_rtl),
     ("lisp_fresh", case_lisp_fresh),
     ("lisp_vm_fresh", case_lisp_vm_fresh),
+    ("lisp_vm_capture_fresh", case_lisp_vm_capture_fresh),
     ("unknown_capability", case_unknown),
     ("deterministic", case_deterministic),
     ("rt_list", case_list),

@@ -31,12 +31,27 @@ TWICE = """\
 (twice sq 3)
 """
 
-CAPTURE = """\
-; A lambda over a frame needs an environment, which the bytecode subset does
-; not have yet: this must fail and name the form, not return zero.
+# A lambda over a frame is an environment: the CLOSURE opcodes copy the captured
+# words into the VM's own array, and the value carries the offset. Two live
+# closures from the same creation site must keep two frames.
+CLOSURES = """\
 (define make-adder (lambda (x) (lambda (y) (+ x y))))
 (define add3 (make-adder 3))
-(add3 4)
+(define add4 (make-adder 4))
+(+ (add3 1) (add4 1))
+"""
+
+NESTED = """\
+(define outer (lambda (x) (lambda (y) (lambda (z) (+ (+ x y) z)))))
+(define f ((outer 1) 2))
+(f 3)
+"""
+
+# Still out: quoted data. The reader knows it; the bytecode subset carries only
+# numbers. This must fail and name the form.
+UNSUPPORTED = """\
+(define pair (lambda (x) (quote (1 2))))
+(pair 7)
 """
 
 
@@ -65,45 +80,57 @@ def check_native(tmp):
     result = compiler(write(tmp, "twice.lisp", TWICE))
     assert result.returncode == 81 and result.stdout == "81\n", result
 
+    result = compiler(write(tmp, "closures.lisp", CLOSURES))
+    assert result.returncode == 9 and result.stdout == "9\n", result
+
+    result = compiler(write(tmp, "nested.lisp", NESTED))
+    assert result.returncode == 6 and result.stdout == "6\n", result
+
     result = compiler("--lang=lisp", "-e",
                       "(define fib (lambda (n) (if (< n 2) n "
                       "(+ (fib (- n 1)) (fib (- n 2)))))) (fib 8)")
     assert result.returncode == 21 and result.stdout == "21\n", result
-    return 4
+    return 6
 
 
 def check_verilog(tmp):
     if not shutil.which("verilator"):
         print("SKIP verilog (verilator not installed)")
         return 0
-    path = write(tmp, "fact.lisp", FACT)
-    out = Path(tmp) / "fact.v"
-    result = compiler("--verilog", "--tb", "-o", str(out), path)
-    assert result.returncode == 0, result.stderr
-    rtl = out.read_text()
-    assert "module cfrt_lisp_vm" in rtl, "the VM capability was not synthesized"
-    assert "UNSUPPORTED" not in rtl, "the RTL still has a hole in it"
+    for name, source, want, vm in (("fact", FACT, 120, "cfrt_lisp_vm"),
+                                   ("closures", CLOSURES, 9, "cfrt_lisp_vm_capture")):
+        path = write(tmp, name + ".lisp", source)
+        out = Path(tmp) / (name + ".v")
+        result = compiler("--verilog", "--tb", "-o", str(out), path)
+        assert result.returncode == 0, result.stderr
+        rtl = out.read_text()
+        assert f"module {vm} (" in rtl, f"the {vm} capability was not synthesized"
+        assert "UNSUPPORTED" not in rtl, "the RTL still has a hole in it"
+        # The frontend picks the dialect, so the other evaluator must be absent:
+        # a program without closures does not synthesize the capture machinery.
+        other = "cfrt_lisp_vm_capture" if vm == "cfrt_lisp_vm" else "cfrt_lisp_vm"
+        assert f"module {other} (" not in rtl, f"unused {other} was synthesized"
 
-    obj = Path(tmp) / "obj"
-    build = subprocess.run(
-        ["verilator", "--binary", "--Wno-lint", "--top-module", "tb_main",
-         "--Mdir", str(obj), "-o", "sim", str(out)],
-        capture_output=True, text=True, timeout=600,
-    )
-    assert build.returncode == 0, build.stderr
-    sim = subprocess.run([str(obj / "sim")], capture_output=True, text=True,
-                         timeout=120)
-    assert "PRINTF=120" in sim.stdout, sim.stdout
-    assert "RESULT=120" in sim.stdout, sim.stdout
-    return 1
+        obj = Path(tmp) / ("obj_" + name)
+        build = subprocess.run(
+            ["verilator", "--binary", "--Wno-lint", "--top-module", "tb_main",
+             "--Mdir", str(obj), "-o", "sim", str(out)],
+            capture_output=True, text=True, timeout=600,
+        )
+        assert build.returncode == 0, build.stderr
+        sim = subprocess.run([str(obj / "sim")], capture_output=True, text=True,
+                             timeout=120)
+        assert f"PRINTF={want}" in sim.stdout, sim.stdout
+        assert f"RESULT={want}" in sim.stdout, sim.stdout
+    return 2
 
 
 def check_unsupported(tmp):
-    path = write(tmp, "capture.lisp", CAPTURE)
+    path = write(tmp, "unsupported.lisp", UNSUPPORTED)
     result = compiler(path)
-    assert result.returncode != 0, "a capturing lambda must not compile"
+    assert result.returncode != 0, "quoted data must not compile"
     assert "outside the bytecode subset" in result.stderr, result.stderr
-    assert "make-adder" in result.stderr, \
+    assert "quote" in result.stderr, \
         f"the diagnostic does not name the form: {result.stderr!r}"
     assert result.stdout == "", result.stdout
     return 1

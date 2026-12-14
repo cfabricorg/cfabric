@@ -480,6 +480,7 @@ static void lisp_print_value(unsigned *heap, unsigned value, LispOut *o, int dep
  * it and nothing is allocated: a form index, two offsets into the source, and a
  * reason. `lisp_failed_form` is an index plus one, so zero means "the last
  * compile worked". */
+static unsigned lisp_last_capture;   /* did the last compile need the capture VM? */
 static unsigned lisp_failed_form;
 static unsigned lisp_failed_start;
 static unsigned lisp_failed_end;
@@ -506,12 +507,15 @@ typedef struct {
  * compile-time binding rather than a value: that is what keeps closures out and
  * recursion in -- `fact` inside the body resolves to this same entry. */
 typedef struct {
-    unsigned name;
+    unsigned name;      /* LISP_NIL for an anonymous lambda */
     unsigned params;
     unsigned body;
+    unsigned lambda;    /* the (lambda ...) form, the creation site */
     unsigned entry;
     unsigned arity;
     unsigned form;      /* the top-level define that introduced it */
+    unsigned captures[LISP_MAX_CAPTURES];   /* names read from the environment */
+    unsigned capture_count;
 } LispFunction;
 
 /* One name at the top level: a function, or a variable with a global slot. */
@@ -532,10 +536,15 @@ typedef struct {
     unsigned      call_at[LISP_MAX_CALLS];
     unsigned      call_to[LISP_MAX_CALLS];
     unsigned      call_count;
+    unsigned      capture_names[LISP_MAX_CAPTURES];   /* the function being compiled */
+    unsigned      capture_count;
+    int           capture;    /* the program closes over a frame: tagged dialect */
 } LispCompiler;
 
 static int lisp_compile(LispCompiler *c, unsigned form, int depth);
 static int lisp_compile_body(LispCompiler *c, unsigned body);
+static int lisp_compile_closure(LispCompiler *c, unsigned index, int depth);
+static int lisp_scan_nested(LispCompiler *c, unsigned form, unsigned form_index);
 
 static int lisp_emit(LispCode *out, unsigned word) {
     if (out->count >= out->capacity) return 0;
@@ -609,38 +618,71 @@ static int lisp_frame_index(LispCompiler *c, unsigned name) {
     return -1;
 }
 
-/* The function a name calls, or -1. A variable holding a lambda would need a
- * heap environment, which is exactly what this slice leaves out. */
+/* The function a name calls, or -1. A top-level define of a lambda is the only
+ * named function; a lambda that was bound to a variable is a value, and a call
+ * through it dispatches. */
 static int lisp_function_index(LispCompiler *c, unsigned name) {
     int index = lisp_global_index(c, name);
     if (index < 0) return -1;
     return c->globals[index].func;
 }
 
-/* First pass: every top-level `(define ...)` claims a global slot, and a lambda
- * also claims a function entry. Everything else is compiled later. */
+/* The captured name read from the environment of the function being compiled. */
+static int lisp_capture_index(LispCompiler *c, unsigned name) {
+    unsigned i;
+    for (i = 0; i < c->capture_count; i++)
+        if (lisp_symbol_equal(c->heap, c->capture_names[i], name)) return (int)i;
+    return -1;
+}
+
+static int lisp_function_by_lambda(LispCompiler *c, unsigned lambda) {
+    unsigned i;
+    for (i = 0; i < c->func_count; i++)
+        if (c->funcs[i].lambda == lambda) return (int)i;
+    return -1;
+}
+
+/* First pass: every `(lambda ...)` claims a function entry, and a top-level
+ * `(define name (lambda ...))` also claims a global slot under that name. */
+static int lisp_register_function(LispCompiler *c, unsigned lambda, unsigned name,
+                                  unsigned form_index) {
+    unsigned params, body, scratch[LISP_FRAME_SLOTS];
+    int arity;
+    if (lisp_function_by_lambda(c, lambda) >= 0) return 1;
+    if (c->func_count >= LISP_MAX_FUNCS) return 0;
+    if (!lisp_lambda_parts(c->heap, lambda, &params, &body)) return 0;
+    arity = lisp_count_params(c->heap, params, scratch);
+    if (arity < 0) return 0;
+    c->funcs[c->func_count].name = name;
+    c->funcs[c->func_count].params = params;
+    c->funcs[c->func_count].body = body;
+    c->funcs[c->func_count].lambda = lambda;
+    c->funcs[c->func_count].entry = 0;
+    c->funcs[c->func_count].arity = (unsigned)arity;
+    c->funcs[c->func_count].form = form_index;
+    c->funcs[c->func_count].capture_count = 0;
+    c->func_count++;
+    return 1;
+}
+
+/* Every top-level `(define ...)` claims a global slot. A lambda definition is
+ * also a function entry; anything else is a variable. */
 static int lisp_scan(LispCompiler *c, unsigned form, unsigned form_index) {
-    unsigned name, value, params, body, scratch[LISP_FRAME_SLOTS];
-    int existing, arity;
+    unsigned name, value, params, body;
+    int existing;
     if (!lisp_define_parts(c->heap, form, &name, &value)) return 1;
 
     existing = lisp_global_index(c, name);
     if (lisp_lambda_parts(c->heap, value, &params, &body)) {
+        int index;
         if (existing >= 0) return 0;                 /* one definition per name */
-        if (c->func_count >= LISP_MAX_FUNCS) return 0;
         if (c->global_count >= LISP_GLOBAL_SLOTS) return 0;
-        arity = lisp_count_params(c->heap, params, scratch);
-        if (arity < 0) return 0;
+        if (!lisp_register_function(c, value, name, form_index)) return 0;
+        index = lisp_function_by_lambda(c, value);
+        if (index < 0) return 0;
         c->globals[c->global_count].name = name;
-        c->globals[c->global_count].func = (int)c->func_count;
+        c->globals[c->global_count].func = index;
         c->global_count++;
-        c->funcs[c->func_count].name = name;
-        c->funcs[c->func_count].params = params;
-        c->funcs[c->func_count].body = body;
-        c->funcs[c->func_count].entry = 0;
-        c->funcs[c->func_count].arity = (unsigned)arity;
-        c->funcs[c->func_count].form = form_index;
-        c->func_count++;
         return 1;
     }
 
@@ -653,16 +695,169 @@ static int lisp_scan(LispCompiler *c, unsigned form, unsigned form_index) {
     return 1;
 }
 
-#define LISP_NUM_WORD(value) \
-    LISP_WORD(LISP_OP_NUM, (value) < 0 ? (unsigned)((value) + (1 << 28)) : (unsigned)(value))
+/* Every lambda that is not the direct value of a top-level define is anonymous
+ * and is registered here, wherever it appears in an expression. The body of a
+ * registered function is scanned when the worklist reaches it, so a lambda in a
+ * lambda is found without a special case. */
+static int lisp_scan_nested(LispCompiler *c, unsigned form, unsigned form_index) {
+    unsigned op, list;
+    if (LISP_TAG(form) != 1u) return 1;
+    op = lisp_car(c->heap, form);
+    if (LISP_TAG(op) == 2u && LISP_PAYLOAD(op) < LISP_NAME_BASE) {
+        int sym = (int)LISP_PAYLOAD(op);
+        if (sym == LISP_SYM_QUOTE) return 1;
+        if (sym == LISP_SYM_LAMBDA) {
+            if (lisp_function_by_lambda(c, form) >= 0) return 1;
+            return lisp_register_function(c, form, LISP_NIL, form_index);
+        }
+    }
+    for (list = form; LISP_TAG(list) == 1u; list = lisp_cdr(c->heap, list))
+        if (!lisp_scan_nested(c, lisp_car(c->heap, list), form_index)) return 0;
+    return list == LISP_NIL;
+}
 
-static int lisp_emit_call(LispCompiler *c, unsigned func) {
+/* Free names of a body: what a closure has to carry. A name bound by a
+ * parameter or a `let` is not free; a top-level global or function is not free,
+ * because the body can name it directly. Nested lambdas are walked with their
+ * parameters bound, so a name that an inner lambda reads from an outer frame is
+ * also free in the outer function -- which is what makes a closure in a closure
+ * work with one level of environment per function. */
+#define LISP_MAX_BOUND 24
+
+static int lisp_name_in(unsigned *heap, const unsigned *names, int count,
+                        unsigned name) {
+    int i;
+    for (i = 0; i < count; i++)
+        if (lisp_symbol_equal(heap, names[i], name)) return 1;
+    return 0;
+}
+
+static int lisp_free_walk(LispCompiler *c, unsigned form, unsigned *bound,
+                          int nbound, unsigned *free, int *nfree, int depth) {
+    unsigned op, args, list;
+    if (depth > LISP_MAX_DEPTH) return 0;
+    if (LISP_TAG(form) == 2u) {
+        if (LISP_PAYLOAD(form) < LISP_NAME_BASE) return 1;   /* a special form */
+        if (lisp_name_in(c->heap, bound, nbound, form)) return 1;
+        if (lisp_global_index(c, form) >= 0) return 1;       /* a global or a function */
+        if (lisp_name_in(c->heap, free, *nfree, form)) return 1;
+        if (*nfree >= LISP_MAX_CAPTURES) return 0;
+        free[(*nfree)++] = form;
+        return 1;
+    }
+    if (LISP_TAG(form) != 1u) return 1;
+    op = lisp_car(c->heap, form);
+    args = lisp_cdr(c->heap, form);
+    if (LISP_TAG(op) == 2u && LISP_PAYLOAD(op) < LISP_NAME_BASE) {
+        int sym = (int)LISP_PAYLOAD(op);
+        if (sym == LISP_SYM_QUOTE) return 1;
+        if (sym == LISP_SYM_LAMBDA) {
+            unsigned params, body, inner[LISP_MAX_BOUND];
+            int count = 0, i;
+            if (!lisp_lambda_parts(c->heap, form, &params, &body)) return 0;
+            for (i = 0; i < nbound; i++) inner[count++] = bound[i];
+            while (LISP_TAG(params) == 1u) {
+                if (count >= LISP_MAX_BOUND) return 0;
+                inner[count++] = lisp_car(c->heap, params);
+                params = lisp_cdr(c->heap, params);
+            }
+            if (params != LISP_NIL) return 0;
+            while (LISP_TAG(body) == 1u) {
+                if (!lisp_free_walk(c, lisp_car(c->heap, body), inner, count,
+                                    free, nfree, depth + 1)) return 0;
+                body = lisp_cdr(c->heap, body);
+            }
+            return body == LISP_NIL;
+        }
+        if (sym == LISP_SYM_LET) {
+            unsigned bindings = lisp_car(c->heap, args);
+            unsigned body = lisp_cdr(c->heap, args);
+            unsigned inner[LISP_MAX_BOUND], b;
+            int count = 0, i;
+            for (i = 0; i < nbound; i++) inner[count++] = bound[i];
+            for (b = bindings; LISP_TAG(b) == 1u; b = lisp_cdr(c->heap, b)) {
+                unsigned binding = lisp_car(c->heap, b);
+                unsigned name, init;
+                if (LISP_TAG(binding) != 1u) return 0;
+                name = lisp_car(c->heap, binding);
+                init = lisp_cdr(c->heap, binding);
+                if (LISP_TAG(name) != 2u || LISP_TAG(init) != 1u ||
+                    lisp_cdr(c->heap, init) != LISP_NIL)
+                    return 0;
+                if (!lisp_free_walk(c, lisp_car(c->heap, init), inner, count,
+                                    free, nfree, depth + 1)) return 0;
+                if (count >= LISP_MAX_BOUND) return 0;
+                inner[count++] = name;
+            }
+            if (b != LISP_NIL) return 0;
+            while (LISP_TAG(body) == 1u) {
+                if (!lisp_free_walk(c, lisp_car(c->heap, body), inner, count,
+                                    free, nfree, depth + 1)) return 0;
+                body = lisp_cdr(c->heap, body);
+            }
+            return body == LISP_NIL;
+        }
+        if (sym == LISP_SYM_DEFINE) {
+            unsigned rest = lisp_cdr(c->heap, args);
+            rest = LISP_TAG(rest) == 1u ? lisp_cdr(c->heap, rest) : rest;
+            while (LISP_TAG(rest) == 1u) {
+                if (!lisp_free_walk(c, lisp_car(c->heap, rest), bound, nbound,
+                                    free, nfree, depth + 1)) return 0;
+                rest = lisp_cdr(c->heap, rest);
+            }
+            return rest == LISP_NIL;
+        }
+    }
+    for (list = form; LISP_TAG(list) == 1u; list = lisp_cdr(c->heap, list))
+        if (!lisp_free_walk(c, lisp_car(c->heap, list), bound, nbound,
+                            free, nfree, depth + 1)) return 0;
+    return list == LISP_NIL;
+}
+
+static int lisp_collect_captures(LispCompiler *c, LispFunction *fn) {
+    unsigned bound[LISP_MAX_BOUND], free[LISP_MAX_CAPTURES];
+    unsigned params = fn->params, body = fn->body;
+    int nbound = 0, nfree = 0, i;
+    fn->capture_count = 0;
+    /* A named top-level function has no enclosing frame: every name it reads is
+     * a global, a function, or an error the compiler will report. */
+    if (fn->name != LISP_NIL) return 1;
+    while (LISP_TAG(params) == 1u) {
+        if (nbound >= LISP_MAX_BOUND) return 0;
+        bound[nbound++] = lisp_car(c->heap, params);
+        params = lisp_cdr(c->heap, params);
+    }
+    if (params != LISP_NIL) return 0;
+    while (LISP_TAG(body) == 1u) {
+        if (!lisp_free_walk(c, lisp_car(c->heap, body), bound, nbound,
+                            free, &nfree, 0)) return 0;
+        body = lisp_cdr(c->heap, body);
+    }
+    if (body != LISP_NIL) return 0;
+    for (i = 0; i < nfree; i++) fn->captures[i] = free[i];
+    fn->capture_count = (unsigned)nfree;
+    return 1;
+}
+
+#define LISP_NUM_WORD(value) \
+    LISP_WORD(LISP_OP_NUM, (value) < 0 ? (unsigned)((value) + (1 << 27)) : (unsigned)(value))
+
+/* In the capture dialect a call always carries an environment word on the
+ * stack: a direct call pushes zero, a call through a closure shifts the offset
+ * out of its value first. One CALL opcode then serves both, and the callee never
+ * asks which it was. The untagged dialect has no environment word at all. */
+static int lisp_emit_call_env(LispCompiler *c, unsigned func, int environment) {
     if (c->call_count >= LISP_MAX_CALLS) return 0;
+    if (environment && c->capture && !lisp_emit(&c->out, LISP_NUM_WORD(0))) return 0;
     if (!lisp_emit(&c->out, LISP_WORD(LISP_OP_CALL, 0))) return 0;
     c->call_at[c->call_count] = c->out.count - 1;
     c->call_to[c->call_count] = func;
     c->call_count++;
     return 1;
+}
+
+static int lisp_emit_call(LispCompiler *c, unsigned func) {
+    return lisp_emit_call_env(c, func, 1);
 }
 
 /* A call through a value. The machine has no indirect call and does not need
@@ -686,7 +881,12 @@ static int lisp_compile_dispatch(LispCompiler *c, unsigned callee, unsigned args
     for (i = 0; i < (int)c->func_count; i++) {
         if (c->funcs[i].arity != (unsigned)arity) continue;
         func_id[arms] = (unsigned)i;
+        /* A value names a function in bits 1..8 whether it is a plain function
+         * (`index << 1`) or a closure (`environment << 9 | index << 1 | 1`), so
+         * one mask clears the marker and one compare selects the arm. */
         if (!lisp_emit(&c->out, LISP_WORD(LISP_OP_LOAD, LISP_SLOT_FRAME(slot)))) return 0;
+        if (c->capture &&
+            !lisp_emit(&c->out, LISP_WORD(LISP_OP_CALLABLE, 0))) return 0;
         if (!lisp_emit(&c->out, LISP_NUM_WORD(i))) return 0;
         if (!lisp_emit(&c->out, LISP_WORD(LISP_OP_SUB, 0))) return 0;
         jz_at[arms] = c->out.count;
@@ -698,7 +898,13 @@ static int lisp_compile_dispatch(LispCompiler *c, unsigned callee, unsigned args
     if (!lisp_emit(&c->out, LISP_WORD(LISP_OP_JMP, 0))) return 0;
     for (i = 0; i < arms; i++) {
         lisp_patch(&c->out, jz_at[i], c->out.count);
-        if (!lisp_emit_call(c, func_id[i])) return 0;
+        /* The environment is the top of the closure's value; a plain function's
+         * value shifts to zero. */
+        if (c->capture) {
+            if (!lisp_emit(&c->out, LISP_WORD(LISP_OP_LOAD, LISP_SLOT_FRAME(slot)))) return 0;
+            if (!lisp_emit(&c->out, LISP_WORD(LISP_OP_ENV_OF, 0))) return 0;
+        }
+        if (!lisp_emit_call_env(c, func_id[i], 0)) return 0;
         jmp_at[i] = c->out.count;
         if (!lisp_emit(&c->out, LISP_WORD(LISP_OP_JMP, 0))) return 0;
     }
@@ -710,12 +916,31 @@ static int lisp_compile_dispatch(LispCompiler *c, unsigned callee, unsigned args
     return 1;
 }
 
+/* A lambda in value position is a creation site: evaluate the captured names in
+ * the enclosing scope, then build the value that points at them. A lambda with
+ * no free names is an ordinary function value, so no environment is created. */
+static int lisp_compile_closure(LispCompiler *c, unsigned index, int depth) {
+    LispFunction *fn = &c->funcs[index];
+    unsigned i;
+    if (fn->capture_count == 0)
+        return lisp_emit(&c->out, LISP_NUM_WORD(index));
+    /* Compile the captures in reverse so the first name is the first word: the
+     * CAPTURE opcode pops the top of the stack, and the values are pushed right
+     * to left. References have no side effects, so the order is unobservable. */
+    for (i = fn->capture_count; i > 0; i--)
+        if (!lisp_compile(c, fn->captures[i - 1], depth + 1)) return 0;
+    for (i = 0; i < fn->capture_count; i++)
+        if (!lisp_emit(&c->out, LISP_WORD(LISP_OP_CAPTURE, 0))) return 0;
+    return lisp_emit(&c->out, LISP_WORD(LISP_OP_CLOSURE,
+                                        index | (fn->capture_count << 8)));
+}
+
 static int lisp_compile(LispCompiler *c, unsigned form, int depth) {
     if (depth > LISP_MAX_DEPTH) return 0;
 
     if (LISP_TAG(form) == 0u) {
         int value = lisp_int(form);
-        if (value < -(1 << 27) || value >= (1 << 27)) return 0;
+        if (value < -(1 << 26) || value >= (1 << 26)) return 0;
         return lisp_emit(&c->out, LISP_NUM_WORD(value));
     }
 
@@ -723,6 +948,9 @@ static int lisp_compile(LispCompiler *c, unsigned form, int depth) {
         int index = lisp_frame_index(c, form);
         if (index >= 0)
             return lisp_emit(&c->out, LISP_WORD(LISP_OP_LOAD, LISP_SLOT_FRAME(index)));
+        index = lisp_capture_index(c, form);
+        if (index >= 0)
+            return lisp_emit(&c->out, LISP_WORD(LISP_OP_ENV_LOAD, (unsigned)index));
         index = lisp_function_index(c, form);
         if (index >= 0) return lisp_emit(&c->out, LISP_NUM_WORD(index));
         index = lisp_global_index(c, form);
@@ -735,9 +963,18 @@ static int lisp_compile(LispCompiler *c, unsigned form, int depth) {
 
     unsigned op = lisp_car(c->heap, form);
     unsigned args = lisp_cdr(c->heap, form);
-    if (LISP_TAG(op) != 2u) return 0;
-    int sym = LISP_PAYLOAD(op) < LISP_NAME_BASE ? (int)LISP_PAYLOAD(op) : -1;
+    /* The operator of an application may itself be an expression -- a lambda or
+     * a call that returns a closure -- so only a symbol can name a special form
+     * here; anything else falls through to the application at the bottom. */
+    int sym = LISP_TAG(op) == 2u && LISP_PAYLOAD(op) < LISP_NAME_BASE
+                  ? (int)LISP_PAYLOAD(op)
+                  : -1;
 
+    if (sym == LISP_SYM_LAMBDA) {
+        int index = lisp_function_by_lambda(c, form);
+        if (index < 0) return 0;
+        return lisp_compile_closure(c, (unsigned)index, depth);
+    }
     if (sym == LISP_SYM_QUOTE) {
         unsigned value = lisp_car(c->heap, args);
         if (LISP_TAG(value) != 0u) return 0;        /* only numbers are data here */
@@ -796,6 +1033,9 @@ static int lisp_compile(LispCompiler *c, unsigned form, int depth) {
                 return 0;
             return 1;
         }
+        /* A captured binding is in an environment, which is read-only for now:
+         * writing through it would need a STORE into the callee's env_base. */
+        if (lisp_capture_index(c, name) >= 0) return 0;
         slot = lisp_global_index(c, name);
         if (slot < 0 || c->globals[slot].func >= 0) return 0;
         if (!lisp_emit(&c->out, LISP_WORD(LISP_OP_STORE, LISP_SLOT_GLOBAL(slot))) ||
@@ -891,11 +1131,14 @@ static int lisp_compile_function(LispCompiler *c, unsigned index) {
         c->slots[c->slot_count++] = lisp_car(c->heap, params);
         params = lisp_cdr(c->heap, params);
     }
+    c->capture_count = fn->capture_count;
+    for (i = 0; i < fn->capture_count; i++) c->capture_names[i] = fn->captures[i];
     for (i = fn->arity; i > 0; i--)
         if (!lisp_emit(&c->out, LISP_WORD(LISP_OP_STORE, LISP_SLOT_FRAME(i - 1))))
             return 0;
     if (!lisp_compile_body(c, fn->body)) return 0;
     c->slot_count = 0;
+    c->capture_count = 0;
     return lisp_emit(&c->out, LISP_WORD(LISP_OP_RET, 0));
 }
 
@@ -940,11 +1183,32 @@ unsigned cfrt_lisp_compile(unsigned *heap, void *text, unsigned *code,
     c.global_count = 0;
     c.slot_count = 0;
     c.call_count = 0;
+    c.capture_count = 0;
+    c.capture = 0;
 
+    /* Every top-level define first, so a body may name a global that is defined
+     * later; then the lambdas in expressions; then each function's free names,
+     * and the lambdas inside it, which may add functions to the worklist. */
     for (i = 0; i < count; i++)
         if (!lisp_scan(&c, forms[i], i))
             return lisp_failed(i, lisp_form_start[i], lisp_form_end[i],
                                "is outside the bytecode subset");
+    for (i = 0; i < count; i++)
+        if (!lisp_scan_nested(&c, forms[i], i))
+            return lisp_failed(i, lisp_form_start[i], lisp_form_end[i],
+                               "is outside the bytecode subset");
+    for (i = 0; i < c.func_count; i++) {
+        if (!lisp_collect_captures(&c, &c.funcs[i]) ||
+            !lisp_scan_nested(&c, c.funcs[i].body, c.funcs[i].form))
+            return lisp_failed(c.funcs[i].form, lisp_form_start[c.funcs[i].form],
+                               lisp_form_end[c.funcs[i].form],
+                               "is outside the bytecode subset");
+    }
+    /* One capturing lambda selects the tagged dialect for the whole program:
+     * the value representation is a property of the machine, not of a call site. */
+    for (i = 0; i < c.func_count; i++)
+        if (c.funcs[i].capture_count > 0) c.capture = 1;
+    lisp_last_capture = (unsigned)c.capture;
 
     if (c.func_count) {
         jump = c.out.count;
@@ -1022,3 +1286,8 @@ int cfrt_lisp_to_int(unsigned value) {
     if (LISP_TAG(value) != 0u) return 0;
     return lisp_int(value);
 }
+
+/* Whether the last cfrt_lisp_compile needs cfrt_lisp_vm_capture instead of
+ * cfrt_lisp_vm. A program cannot see the compiler's worklist, so the compiler
+ * reports the dialect it chose. */
+unsigned cfrt_lisp_captures(void) { return lisp_last_capture; }

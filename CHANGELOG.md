@@ -26,10 +26,11 @@ All notable changes to CFabric are recorded here. The format follows
   accepts Lisp source directly. The reader and bytecode compiler are the same
   ordinary C the catalog carries, included in the compiler under renamed entry
   points and run **at compile time**; the emitted program is C whose only
-  runtime dependency is `cfrt_lisp_vm`, a `LOWERED` capability. So
+  runtime dependency is `cfrt_lisp_vm` (or `cfrt_lisp_vm_capture` when it
+  closes over a frame), a `LOWERED` capability. So
   `cfabric examples/lisp/fact.lisp` prints 120 and
   `cfabric --verilog --tb examples/lisp/fact.lisp` reports `PRINTF=120` and
-  `RESULT=120` in Verilator, from one source, with no new hardware. A form
+  `RESULT=120` in Verilator, from one source. A form
   outside the bytecode subset fails the compile with its line and text instead
   of returning zero, and `;` comments are now part of the reader. New
   `make test-lisp` (native at both optimization modes, inline `--lang=lisp`,
@@ -38,23 +39,37 @@ All notable changes to CFabric are recorded here. The format follows
   rt-area`): one small complete kernel per capability, synthesized with Yosys
   `synth_ice40`, with an empty harness as the baseline. The table in
   `docs/rt-runtime.md` shows `cfrt_crc32` at +49 LUTs, the scheduler at +90, the
-  Lisp VM at +4,431 for a two-word program and +4,462 for `(fib 8)` — ~86% of
-  an iCE40 UP5K — and the PORT channel cheaper than the inlined ring because
-  the queue moves into BRAM.
+  base Lisp VM at +4,396 for a two-word program and +4,452 for `(fib 8)` —
+  ~85% of an iCE40 UP5K — the capture evaluator at +6,563, and the PORT channel
+  cheaper than the inlined ring because the queue moves into BRAM.
 - **Functions as values** (`src/runtime/lisp/lisp_core.c`, `lisp_isa.h`): a
   function's name in value position now emits its *index*, and a call whose
   operator is a parameter or a variable becomes a dispatch — the compiler tests
   the value against each function of the right arity and puts a direct `CALL` in
   each arm, with `POP`s and a zero when nothing matches. So `(define twice
   (lambda (f x) (f (f x))))` and `(twice sq 3)` = 81 run **in Verilator**, on a
-  machine that still has no indirect call and no tagged words: eight functions is
-  a short enough list to test, and the tests are bytecode. `POP` (opcode 14) is
+  base machine, which still has no indirect call and no tagged words: eight
+  functions is a short enough list to test, and the tests are bytecode. `POP` (opcode 14) is
   the one new instruction, for the path where nothing matches.
-  Capture is still out — `(lambda (y) (+ x y))` needs an environment and still
-  returns zero instructions — so the gap to the `CORE` evaluator is now exactly
-  "a closure over a frame". Cost: 4,516 LUTs for the largest program in the
-  suite, against 4,335 before; the same `(fib 8)` design measured 3,524 before the
-  divider and 4,397 now.
+  Cost: 4,516 LUTs for the largest program in the suite, against 4,335 before;
+  the same `(fib 8)` design measured 3,524 before the divider and 4,397 then.
+  Capture followed as a separate capability (above), so this price belongs to a
+  program that does not close over a frame.
+- **Captured closures, as a second evaluator** (`src/runtime/lisp/lisp_vm_capture.c`,
+  `cfrt_lisp_vm_capture`): a lambda that reads an enclosing frame now compiles to
+  `CAPTURE`/`CLOSURE` opcodes and a tagged value (`n << 1` for a fixnum,
+  `environment << 9 | function << 1 | 1` for a closure), so a number can never be
+  mistaken for a captured frame. The environments are a 16-word bump array in the
+  VM; a call carries an environment word; two live closures from the same
+  creation site keep two frames, a closure passed to another function finds its
+  own environment, and nested closures work. `(twice (addn 3) 4)` is 10 in
+  Verilator. The base evaluator stayed at **4,499 LUTs** for a two-word program;
+  the capture one is **6,666 LUTs** for two live closures, so it is a separate
+  LOWERED capability: `cfrt_lisp_captures` (a new CORE query) reports the dialect
+  and the frontend names only the machine it needs. `set!` through a captured
+  binding is out and is reported, not guessed at. The instruction word is now
+  five opcode bits and a 27-bit payload, because opcode 15 is `CALLABLE` and a
+  four-bit field could not name it.
 - **The scheduler's decision** (`src/runtime/sched.c`, `cfrt_sched_next`):
   Phase G's missing mechanism, as a `LOWERED` capability rather than a new kind.
   It returns the first ready bit at or after `start`, wrapping once —

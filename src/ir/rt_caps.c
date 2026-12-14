@@ -59,6 +59,12 @@ static const char s_lisp_vm_unit[] =
 #include "lisp_vm_unit.inc"
 ;
 
+/* The same evaluator with captured environments. A program that does not close
+ * over a frame never names it and never pays its ~1,900 LUTs. */
+static const char s_lisp_vm_capture_unit[] =
+#include "lisp_vm_capture_unit.inc"
+;
+
 /* The scheduler's decision: ordinary C too, because it is a loop and a shift,
  * which the HLS subset covers exactly. See src/runtime/sched.c. */
 static const char s_sched_unit[] =
@@ -957,6 +963,28 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .kind       = CF_RT_KIND_LOWERED,
         .group      = CF_RT_GROUP_LISP,
         .source     = s_lisp_vm_unit,
+    },
+    [CF_RT_CAP_LISP_VM_CAPTURE] = {
+        .name       = "cfrt_lisp_vm_capture",
+        .ret_base   = TY_U32,
+        .param_base = { TY_U32, TY_U32 },
+        .param_ptr  = { 1, 0 },
+        .nparams    = 2,
+        .summary    = "Lisp: evaluate bytecode that closes over frames (LOWERED, tagged)",
+        .verilog_ok = true,
+        .kind       = CF_RT_KIND_LOWERED,
+        .group      = CF_RT_GROUP_LISP,
+        .source     = s_lisp_vm_capture_unit,
+    },
+    [CF_RT_CAP_LISP_CAPTURES] = {
+        .name       = "cfrt_lisp_captures",
+        .ret_base   = TY_U32,
+        .param_base = { 0 },
+        .nparams    = 0,
+        .summary    = "Lisp: whether the last compile needs the capture VM (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_LISP,
     },
     [CF_RT_CAP_SCHED_NEXT] = {
         .name       = "cfrt_sched_next",

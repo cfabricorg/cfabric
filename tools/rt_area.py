@@ -112,6 +112,13 @@ LISP_FIB = """
 (fib 8)
 """
 
+LISP_CLOSURE = """
+(define make-adder (lambda (x) (lambda (y) (+ x y))))
+(define add3 (make-adder 3))
+(define add4 (make-adder 4))
+(+ (add3 1) (add4 1))
+"""
+
 CASES = [
     ("empty", "c", EMPTY, "main", "the harness: a loop, no capability"),
     ("cfrt_crc32", "c", CRC32, "main", "INLINE"),
@@ -122,7 +129,9 @@ CASES = [
     ("cfrt_fifo_*", "c", FIFO, "cf_top", "PORT: two kernels + one module"),
     ("cfrt_lisp_vm (2 words)", "lisp", LISP_MIN, "main", "LOWERED, a literal"),
     ("cfrt_lisp_vm (fact 5)", "lisp", LISP_FACT, "main", "LOWERED, recursion"),
-    ("cfrt_lisp_vm (fib 8)", "lisp", LISP_FIB, "main", "LOWERED, the largest suite program"),
+    ("cfrt_lisp_vm (fib 8)", "lisp", LISP_FIB, "main", "LOWERED, the largest base program"),
+    ("cfrt_lisp_vm_capture (two adders)", "lisp", LISP_CLOSURE, "main",
+     "LOWERED, tagged values + environments"),
 ]
 
 

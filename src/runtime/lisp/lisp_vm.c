@@ -1,5 +1,10 @@
 /* The Lisp evaluator's hardware-safe shape, as a capability.
  *
+ * This is the base evaluator: numbers are raw words and a function value is its
+ * index. A program that closes over a frame needs the tagged dialect, which is
+ * src/runtime/lisp/lisp_vm_capture.c -- a second capability, so a program that
+ * does not capture does not pay for the machinery.
+ *
  * A tree-walk recurses and an FSMD cannot, so the evaluator becomes a bytecode
  * VM: a program counter, frames addressed by a frame pointer, and jumps. This is
  * the body F4 proved in simulation, now in the catalog: tools/gen_core_unit.py

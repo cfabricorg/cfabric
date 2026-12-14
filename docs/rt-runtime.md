@@ -283,12 +283,22 @@ evaluator reads them, one table and no convention to drift:
 | | | 12 `DIV` | quotient; zero when the divisor is zero |
 | | | 13 `MOD` | remainder |
 | | | 14 `POP` | drop the top value |
+| | | 15 `CALLABLE` | clear a value's closure marker |
+| | | 16 `ENV_OF` | shift a closure value down to its environment |
+| | | 17 `CAPTURE` | pop one value into the environment |
+| | | 18 `CLOSURE` | build the value naming the environment just captured |
+| | | 19 `ENV_LOAD` | push an environment word |
 
-Values are fixnums, so the machine's comparisons and division are **signed**:
-`(< -1 0)` has to be true, and `(/ -7 2)` has to be `-3`. Two details follow from
-that and from the 28-bit payload: `NUM` sign-extends what it pushes, and `LT`
-compares signed. Division by zero is defined as zero rather than left to whatever
-the hardware does, so the host evaluator and the circuit answer the same thing.
+The instruction word is five opcode bits and a 27-bit payload. Opcodes 15–19
+exist only in the capture evaluator described below; the base evaluator stops at
+14, which is part of why it is cheaper.
+
+The base evaluator's values are raw 32-bit fixnums, so its comparisons and
+division are **signed**: `(< -1 0)` has to be true, and `(/ -7 2)` has to be `-3`.
+Two details follow from that and from the 27-bit payload: `NUM` sign-extends what
+it pushes, and `LT` compares signed. Division by zero is defined as zero rather
+than left to whatever the hardware does, so the host evaluator and the circuit
+answer the same thing.
 
 `DIV` and `MOD` share **one** divide: the remainder is the dividend minus the
 quotient times the divisor, so both opcodes cost one pass through the sequential
@@ -320,10 +330,7 @@ printf("%u\n", cfrt_lisp_vm(code, n));      /* 120 for (fact 5), natively and in
 
 `define` of a lambda becomes a global slot and a `JMP` over the body; parameters
 become frame slots; a call is an address with a compile-time arity check.
-Recursion works because the name is a binding rather than a value, which is also
-why closures are out: a lambda that captures an enclosing frame needs a heap
-environment, and that is a language design rather than this slice. The `CORE`
-evaluator still implements them and remains the oracle.
+Recursion works because the name is a binding rather than a value.
 
 **A function is a value: its index.** Writing a function's name where a value was
 expected emits `NUM <index>` instead of failing, and a call whose operator is a
@@ -337,13 +344,44 @@ with `POP`s and a zero when nothing matches.
 (twice sq 3)                                    ; 81, native and in Verilator
 ```
 
-That is why the machine has no indirect call and no tagged words: eight functions
-is a short enough list to test, and the tests are bytecode, not hardware. What it
-does **not** do is capture — `(lambda (y) (+ x y))` still needs an environment and
-still returns zero instructions — so the gap to the `CORE` evaluator is now
-exactly "a closure over a frame", rather than "functions as values". A dispatch
-needs one spare frame slot to hold the callee; a program that has none falls back
-to the `CORE` evaluator like any other out-of-subset form.
+That is why the machine has no indirect call: eight functions is a short enough
+list to test, and the tests are bytecode, not hardware. A dispatch needs one spare
+frame slot to hold the callee; a program that has none falls back to the `CORE`
+evaluator like any other out-of-subset form.
+
+**A closure is a value with an environment.** A lambda that reads an enclosing
+frame becomes a second evaluator, because capture needs a representation that
+numbers do not have. The capture machine tags the low bit of every value: a
+fixnum is `n << 1`, so it is even, and a closure is
+`(environment << 9) | (function << 1) | 1`, so it is odd. A number can never be
+mistaken for a captured frame. Constant shifts are wiring on the circuit, but the
+tags and the environment are not free — the price table below is why capture is a
+separate capability:
+
+```lisp
+(define make-adder (lambda (x) (lambda (y) (+ x y))))
+(define add3 (make-adder 3))
+(define add4 (make-adder 4))
+(+ (add3 1) (add4 1))                           ; 9: two environments, not 8
+```
+
+The environments live in a 16-word bump-allocated array inside the VM. At a
+creation site the compiler pushes each captured name and emits one `CAPTURE` per
+value; `CLOSURE` then pushes the word that names the start of the record. A call
+carries an environment word, `CALL` saves it with the return address, and
+`ENV_LOAD` reads the callee's frame. So two live closures from the same creation
+site keep two different frames, a closure passed to another function still finds
+its own environment, and a closure in a closure works. Running out of the 16
+words yields `0`, which dispatches to nothing, rather than a truncated
+environment. `set!` through a captured binding is not in the subset and is
+reported as such.
+
+The compiler picks the dialect after it has collected every lambda's free names:
+one capturing lambda selects the tagged machine for the whole program.
+`cfrt_lisp_captures` reports that choice, and the `.lisp` frontend — or a C
+program driving the compiler — calls `cfrt_lisp_vm_capture` instead of
+`cfrt_lisp_vm`. A program that never closes over a frame never mentions the
+capture capability, so it never synthesizes it.
 
 ### The `.lisp` frontend
 
@@ -358,10 +396,11 @@ cfabric --verilog --tb examples/lisp/fact.lisp   # PRINTF=120, RESULT=120 in Ver
 The reader and the bytecode compiler run **inside cfabric, at compile time**:
 `src/frontend/lisp/lisp_frontend.c` includes `src/runtime/lisp/lisp_core.c` under
 renamed entry points, compiles the forms into words, and emits a C program whose
-only runtime dependency is `cfrt_lisp_vm`. The capability scan sees that call and
-appends the LOWERED body, so `--verilog` synthesizes exactly the evaluator the
-native run used. No new capability, no new opcode, and no change to the VM: the
-frontend is host code.
+only runtime dependency is `cfrt_lisp_vm` — or `cfrt_lisp_vm_capture` when the
+program closes over a frame. The capability scan sees which call it made and
+appends that LOWERED body, so `--verilog` synthesizes exactly the evaluator the
+native run used, and a program without closures does not carry the capture
+machinery. The frontend itself is host code and spends no LUTs.
 
 The words are emitted as assignments, not as a static initializer. A C array
 with an initializer does not become an initialized memory in the netlist, so the
@@ -373,12 +412,13 @@ A form outside the bytecode subset is a compile error that names the form,
 rather than a zero at run time:
 
 ```
-cfabric: examples/lisp/capture.lisp:1: lisp: form '(define make-adder (lambda (x) (lambda (y) (+ x y))))' is outside the bytecode subset
+cfabric: examples/lisp/unsupported.lisp:1: lisp: form '(define pair (lambda (x) (quote (1 2))))' is outside the bytecode subset
 ```
 
 Comments (`;` to the end of the line) are the reader's. `make test-lisp` runs
-`fact`, a call through a value, an inline program, the Verilog path and the
-refusal above; it is part of `make test-portable`.
+`fact`, a call through a value, two live closures, a nested closure, an inline
+program, one Verilog design per dialect, and the refusal above; it is part of
+`make test-portable`.
 
 `let` and `set!` cost no opcode at all. A `let` binding is a frame slot the
 compiler allocates — inits are emitted in the enclosing scope and the names enter
@@ -407,23 +447,27 @@ whole `.lisp` program, including the array of words and the loop that loads them
 | `cfrt_pool_*` | INLINE, four entry points | 287 | 0 | +184 |
 | `cfrt_sched_next` | LOWERED | 193 | 0 | +90 |
 | `cfrt_fifo_*` | PORT: two kernels + one module | 283 | 2 | n/a |
-| `cfrt_lisp_vm (2 words)` | LOWERED, a literal | 4,534 | 0 | +4,431 |
-| `cfrt_lisp_vm (fact 5)` | LOWERED, recursion | 4,618 | 0 | +4,515 |
-| `cfrt_lisp_vm (fib 8)` | LOWERED, the largest suite program | 4,565 | 0 | +4,462 |
+| `cfrt_lisp_vm (2 words)` | LOWERED, a literal | 4,499 | 0 | +4,396 |
+| `cfrt_lisp_vm (fact 5)` | LOWERED, recursion | 4,584 | 0 | +4,481 |
+| `cfrt_lisp_vm (fib 8)` | LOWERED, the largest base program | 4,555 | 0 | +4,452 |
+| `cfrt_lisp_vm_capture (two adders)` | LOWERED, tagged + environments | 6,666 | 0 | +6,563 |
 
 Measured with Yosys 0.71+post on the kernels in `tools/rt_area.py`; the last
-digit moves with the tool, the shape does not. Three readings matter:
+digit moves with the tool, the shape does not. Four readings matter:
 
-- **The Lisp VM is 4.5k LUTs**, about 86% of an iCE40 UP5K (5,280). A user who
-  only needs a hash or a channel should see that before choosing it; `--rt-list`
-  says what a capability does, this table says what it costs.
+- **The base Lisp VM is 4.5k LUTs**, about 85% of an iCE40 UP5K (5,280). A user
+  who only needs a hash or a channel should see that before choosing it;
+  `--rt-list` says what a capability does, this table says what it costs.
+- **Capture is a second capability, not a tax on the first.** The tagged
+  evaluator is **6,666 LUTs**, about 2,100 more than the base one, and it is
+  synthesized only when the program closes over a frame. On a 5k part that is the
+  difference between fitting and not; on an 8k part it is a choice. This is why
+  `cfrt_lisp_captures` exists: the compiler reports the dialect, so the program
+  names the machine it actually needs.
 - **The machine is mostly not the arithmetic.** The `(fib 8)` design measured
   3,524 LUTs before the divider existed, so the divider and the exact-width
   multipliers are roughly 1,000 LUTs of the total -- paid by every program,
-  because the opcodes live in the interpreter. The three Lisp rows differ by
-  address width and constant folding, not by a different machine; `test-rt`, which
-  embeds the words in its own `code[64]` driver, reports 4,516 for its largest
-  program, inside the same band.
+  because the opcodes live in the interpreter.
 - **A channel is cheaper than a ring in the same kernel** (283 LUTs and 2 BRAM
   for two kernels and the module, against 597 LUTs for the inlined ring). The
   PORT kind moves the queue out of the caller's logic into a block RAM module;
@@ -432,12 +476,14 @@ digit moves with the tool, the shape does not. Three readings matter:
 `CORE` capabilities have no RTL form and no row: `--rt-list` marks them
 `[native only: compiled C]`.
 
-`make test-rt` compiles eleven expressions and ten programs — `fact`, `fib`, a
-global read from inside a function, `let` with shadowing, `set!` on a global
-across calls, `set!` on a local, `gcd`, a negative division, and two calls
-through a value — embeds the emitted words in a program that *only* calls the
-lowered VM, and compares three answers: the `CORE` evaluator on the source, the
-lowered VM natively, and the lowered VM in Verilator.
+`make test-rt` compiles eleven expressions and thirteen programs — `fact`, `fib`,
+a global read from inside a function, `let` with shadowing, `set!` on a global
+across calls, `set!` on a local, `gcd`, a negative division, two calls through a
+value, two live closures, a closure passed to another function, and a capture of
+a `let` binding — embeds the emitted words in a program that *only* calls the
+lowered VM for the dialect the compiler chose, and compares three answers: the
+`CORE` evaluator on the source, the lowered VM natively, and the lowered VM in
+Verilator.
 
 A body's text is appended after the user's file, so a diagnostic inside one would
 otherwise name a line the user cannot find. The pipeline registers each body's
@@ -488,6 +534,15 @@ program rather than ahead of time.
 | `cfrt_fifo_push` | `u32(u32 *chan, u32 value)` | Enqueues one word; `1` stored, `0` when full. |
 | `cfrt_fifo_pop` | `u32(u32 *chan)` | Dequeues one word; check `cfrt_fifo_count` first. |
 | `cfrt_fifo_count` | `u32(u32 *chan)` | Words currently buffered. |
+| `cfrt_sched_next` | `u32(u32 ready, u32 start)` | Round-robin: the first ready bit at or after `start`, wrapping once; `0xFFFFFFFF` when nothing is ready. **LOWERED** (`src/runtime/sched.c`). |
+| `cfrt_lisp_init` | `u32(u32 *heap, u32 cells)` | Resets a caller-owned Lisp cell heap. **CORE**. |
+| `cfrt_lisp_eval` | `u32(u32 *heap, void *text)` | Reads and evaluates one form in the heap. **CORE**. |
+| `cfrt_lisp_compile` | `u32(u32 *heap, void *text, u32 *code, u32 cap)` | Reads a program and emits bytecode; returns the word count, or 0 outside the subset. **CORE**. |
+| `cfrt_lisp_captures` | `u32(void)` | Whether the last `cfrt_lisp_compile` needs the capture evaluator. **CORE**. |
+| `cfrt_lisp_to_int` | `i32(u32 value)` | Decodes a fixnum result; `0` for any other value. **CORE**. |
+| `cfrt_lisp_print` | `u32(u32 *heap, u32 value, void *out, u32 cap)` | Formats a value into the caller's buffer. **CORE**. |
+| `cfrt_lisp_vm` | `u32(u32 *code, u32 count)` | Evaluates a bytecode program in the untagged dialect. **LOWERED**. |
+| `cfrt_lisp_vm_capture` | `u32(u32 *code, u32 count)` | The same, with tagged values and 16 captured words. **LOWERED**. |
 | `cfrt_mix32` | `u32(u32 a, u32 b)` | 32-bit hash combine. **CORE**: implemented as C in the catalog, compiled and bound by the compiler. |
 
 `--rt-list` prints them.
@@ -737,8 +792,11 @@ a *program*, not a capability. A capability was either native compiled C
 (`CORE`, no circuit) or netlist nodes (`INLINE`) hand-written as `rt_*` emitters.
 Making the VM the third thing — a C body the compiler lowers into the netlist —
 is the feature described at the top of this section, and it now ships:
-`cfrt_lisp_vm` with frames, calls and recursion measures **3,520 LUTs and
-0 BRAM**, and `cfrt_lisp_compile` puts source in front of it.
+`cfrt_lisp_vm` with frames, calls and recursion measured **3,520 LUTs and
+0 BRAM** before the divider and the capture split; the base evaluator now
+measures **4,499 LUTs** for a two-word program and **4,555** for `(fib 8)`
+(the price table above is the current number), and `cfrt_lisp_compile` puts
+source in front of it.
 
 Three things follow from that shape, and they are why it was chosen:
 

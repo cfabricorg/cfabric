@@ -372,25 +372,30 @@ Functions became values the same way — the compiler's work, not the machine's.
 function's name is its index, and a call through a parameter dispatches on it,
 one test per candidate of the right arity with a direct call in each arm.
 `(twice sq 3)` is 81 on the circuit with no indirect call in the emitter and no
-tagged words in the VM. What that leaves is exactly capture: a lambda that closes
-over a frame needs an environment, which needs a heap and a value that can be
-either a number or a closure — the redesign the roadmap has been deferring.
+tagged words in the void. What was left was capture, and it became a second
+capability rather than a tax: a lambda that closes over a frame selects a tagged
+dialect with a 16-word environment, while a program that never captures keeps the
+untagged machine. The compiler reports the choice with `cfrt_lisp_captures` and
+the frontend calls `cfrt_lisp_vm_capture` only when it has to.
 
 The join happened next: cfabric now reads `.lisp` directly. The reader and
 compiler run inside the compiler, at compile time, and emit the words as a
-generated C program whose only runtime dependency is `cfrt_lisp_vm`; the
-capability scan appends the LOWERED body, so `cfabric -o fact fact.lisp` and
-`cfabric --verilog --tb fact.lisp` are the same program. `(fact 5)` is 120 on the
+generated C program whose only runtime dependency is `cfrt_lisp_vm` (or
+`cfrt_lisp_vm_capture`); the capability scan appends the LOWERED body, so
+`cfabric -o fact fact.lisp` and `cfabric --verilog --tb fact.lisp` are the same
+program. `(fact 5)` is 120 on the
 host and `RESULT=120` in Verilator, and the frontend added no hardware. A form
 outside the bytecode subset is now a diagnostic that names the form and its
 line, not a zero.
 
 The price is measured too. `make rt-area` synthesizes one complete kernel per
-capability and prints the table in [`rt-runtime.md`](rt-runtime.md): 4,534 LUTs
-for the VM with a two-word program, 4,565 for `(fib 8)`, against 103 for an
-empty harness and 90 for the scheduler. That is ~86% of an iCE40 UP5K. It is the
-number to read before deciding that the next language feature belongs in the
-interpreter rather than in the compiler.
+capability and prints the table in [`rt-runtime.md`](rt-runtime.md): 4,499 LUTs
+for the base VM with a two-word program, 4,555 for `(fib 8)`, and 6,666 for the
+capture machine on two live closures — against 103 for an empty harness and 90
+for the scheduler. The base is ~85% of an iCE40 UP5K; capture is over the 5k
+part and belongs on an 8k one. That is the number to read before deciding that
+the next language feature belongs in the interpreter rather than in the
+compiler.
 
 Division is the first feature that cost real hardware — about 800 LUTs for the
 divider, paid by every program because the opcodes live in the interpreter — and
@@ -400,13 +405,14 @@ back as a negative number. That is fixed, with two kernels covering it, and the
 record of *how* it was found is in [`rt-runtime.md`](rt-runtime.md) — including
 the first diagnosis, which was wrong. Values are fixnums, so the comparison and
 the division are signed, and division by zero is defined as zero rather than
-inherited from whatever the hardware does. What the machine still cannot do is a closure — a captured
-frame needs a heap environment — and the compiler says so by returning zero
-instructions rather than by guessing.
+inherited from whatever the hardware does. What the machine still does not do is
+mutation through a captured binding (`set!` on a captured name is reported), and
+quoted data is still just numbers; both are outside the subset rather than a
+silent zero.
 
 The language phase is complete in the sense that matters: a Lisp *program* runs
 natively and on a circuit from one body in the catalog, and the evidence is a
-three-way differential over twenty-one cases and a synthesis number.
+three-way differential over twenty-four cases and a synthesis number.
 
 Two backend bugs surfaced the moment the VM grew past the inlining budget, and
 both were older than this phase. A module-level call never drove its instance's
