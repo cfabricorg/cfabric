@@ -18,6 +18,30 @@ All notable changes to CFabric are recorded here. The format follows
 ### Fixed
 - **`src/frontend/c_synth.c` (`OP_MUX` ARM64 miscompilation)**: Disabled `can_mux_branch` on ARM64 (matching `ARCH_RV64` and `ARCH_XTENSA`), fixing `while` + `else if` + `break` (`binary_search`) miscompilation at both `-O0` and `-O2`.
 
+## [Unreleased]
+
+### Added
+
+- **`let` and `set!`, on the same frames** (`src/runtime/lisp/lisp_core.c`): a
+  `let` binding is a frame slot the compiler allocates — inits are emitted in the
+  enclosing scope and the names enter the slot table only afterwards, so bindings
+  are parallel and an inner `let` shadows a parameter of the same name; the slot
+  ends with the body. `set!` is a `STORE` followed by the `LOAD` that makes the
+  expression worth the assigned value, and it writes through the binding cell, so
+  a global changed inside a function stays changed — `(bump)` twice moves `g`
+  from 5 to 7 in Verilator. The `CORE` evaluator implements both (mutation in
+  place, parallel binding) and remains the oracle. No new opcode, and the
+  differential grew from three programs to six, each checked three ways.
+
+### Changed
+
+- **The frame is eight slots per call, not four** (`src/runtime/lisp/lisp_isa.h`):
+  `let` needed the room, and the array is a register file whose address width was
+  already there — one LUT more on the same design, measured A/B.
+- `test-rt` reports the synthesis number of the *largest* program in the suite
+  rather than whichever case happened to be written last, so the number describes
+  the machine and not the test's order.
+
 ## [1.6.0] - 2026-12-14
 
 ### Added

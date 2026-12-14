@@ -363,9 +363,16 @@ parameters, 16 globals, call depth 8, 16 values), the ISA is one header inlined
 into both runtimes by the generator, and the cost is **3,520 LUTs and 0 BRAM**
 against 2,586 for the expression evaluator.
 
+`let` and `set!` then cost nothing at all: a binding is a frame slot the
+compiler allocates, assignment is a `STORE` and the `LOAD` that gives the
+expression a value, and widening the frame to eight slots to give `let` room
+measured one LUT. What the machine still cannot do is a closure — a captured
+frame needs a heap environment — and the compiler says so by returning zero
+instructions rather than by guessing.
+
 The language phase is complete in the sense that matters: a Lisp *program* runs
 natively and on a circuit from one body in the catalog, and the evidence is a
-three-way differential over ten cases and a synthesis number.
+three-way differential over thirteen cases and a synthesis number.
 
 Two backend bugs surfaced the moment the VM grew past the inlining budget, and
 both were older than this phase. A module-level call never drove its instance's

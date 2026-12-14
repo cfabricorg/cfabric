@@ -41,7 +41,7 @@ enum {
     LISP_OP_LOAD, LISP_OP_STORE, LISP_OP_CALL, LISP_OP_RET,
 };
 
-#define LISP_FRAME_SLOTS  4    /* parameters per call */
+#define LISP_FRAME_SLOTS  8    /* parameters per call */
 #define LISP_GLOBAL_SLOTS 16   /* top-level defines */
 #define LISP_CALL_DEPTH   8    /* nested calls, so recursion is bounded */
 #define LISP_VALUE_DEPTH  16   /* operands on the value stack */

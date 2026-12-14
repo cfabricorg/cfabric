@@ -387,6 +387,14 @@ VM_PROGRAMS = [
       "(define sq (lambda (n) (* n n)))",
       "(define scale (lambda (x) (* x k)))",
       "(scale (sq 4))"], 160),
+    # let and set! need no new opcode: a binding is a frame slot the compiler
+    # allocates, and assignment is a STORE followed by the LOAD that makes the
+    # expression worth its value.
+    (["(define f (lambda (x) (let ((x (* x 2)) (y 3)) (+ x y))))", "(f 4)"], 11),
+    (["(define g 5)",
+      "(define bump (lambda () (set! g (+ g 1))))",
+      "(bump)", "(bump)", "g"], 7),
+    (["(define acc (lambda (n) (let ((s 0)) (set! s (* n n)) s)))", "(acc 9)"], 81),
 ]
 
 
@@ -471,9 +479,9 @@ def case_lisp_vm_rtl(tmp):
         if sim is not None:
             assert oracle in sim, f"{label}: rtl {sim} != {oracle}"
 
-    # The cost is reported for a program that calls itself: frames, a return
-    # stack and the call itself are what the numbers move.
-    fields = lines[-1]
+    # The cost is reported for the largest program, so the number describes the
+    # machine rather than whichever case happened to be written last.
+    fields = max(lines[len(VM_SOURCES):], key=lambda f: int(f[2]))
     words = fields[3:]
     stores = "\n".join("    code[%d] = 0x%su;" % (i, word) for i, word in enumerate(words))
     design_c = os.path.join(tmp, "lisp_vm_design.c")
@@ -670,8 +678,10 @@ int main(void) {
 static unsigned heap[2048];
 static unsigned code[64];
 static unsigned compiled(char *text) {
+    unsigned n;
     cfrt_lisp_init(heap, 1500);
-    return cfrt_lisp_compile(heap, text, code, 64);
+    n = cfrt_lisp_compile(heap, text, code, 64);
+    return n ? cfrt_lisp_vm(code, n) : 0u;      /* 0 when out of the subset */
 }
 static int closure(void) {
     cfrt_lisp_init(heap, 1500);
@@ -680,7 +690,8 @@ static int closure(void) {
 }
 int main(void) {
     printf("%u\\n", compiled("(define five (lambda () 5)) (five)"));
-    printf("%u\\n", compiled("(define f (lambda (a b c d e) a))"));
+    printf("%u\\n", compiled("(define sum5 (lambda (a b c d e) (+ a e))) (sum5 1 2 3 4 5)"));
+    printf("%u\\n", compiled("(define f (lambda (a b c d e g h i j) a))"));
     printf("%u\\n", compiled("(define adder (lambda (a) (lambda (b) (+ a b))))"));
     printf("%u\\n", compiled("(define f (lambda (n) (g n)))"));
     printf("%d\\n", closure());
@@ -688,7 +699,7 @@ int main(void) {
 }
 """
     rc, out = build(limit_src, tmp, "lisp_limits")
-    want_limits = "5\n0\n0\n0\n5"     # and the CORE evaluator still closes over a
+    want_limits = "5\n6\n0\n0\n0\n5"   # and the CORE evaluator still closes over a
     assert rc == 0 and out == want_limits, f"lisp limits: got {out!r}, want {want_limits!r}"
 
     # CORE is native-only: a Verilog kernel that calls Lisp must be told so.

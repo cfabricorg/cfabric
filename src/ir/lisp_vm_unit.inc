@@ -65,7 +65,7 @@
 "    LISP_OP_LOAD, LISP_OP_STORE, LISP_OP_CALL, LISP_OP_RET,\n"
 "};\n"
 "\n"
-"#define LISP_FRAME_SLOTS  4    /* parameters per call */\n"
+"#define LISP_FRAME_SLOTS  8    /* parameters per call */\n"
 "#define LISP_GLOBAL_SLOTS 16   /* top-level defines */\n"
 "#define LISP_CALL_DEPTH   8    /* nested calls, so recursion is bounded */\n"
 "#define LISP_VALUE_DEPTH  16   /* operands on the value stack */\n"

@@ -239,7 +239,7 @@ A slot below four names the current call's frame — its parameters, stored by t
 prologue — and a slot at or above it names a program global. A call pushes its
 arguments on the value stack; the callee's prologue pops them into slots, so the
 convention needs no register ABI. Every bound is a compile-time number the arrays
-are declared from: 4 parameter slots, 16 globals, call depth 8, 16 values. The
+are declared from: 8 parameter slots, 16 globals, call depth 8, 16 values. The
 compiler's own limits are 16 forms and 8 functions per program; a program outside
 them returns zero instructions and the `CORE` evaluator answers instead.
 
@@ -261,13 +261,23 @@ why closures are out: a lambda that captures an enclosing frame needs a heap
 environment, and that is a language design rather than this slice. The `CORE`
 evaluator still implements them and remains the oracle.
 
-**3,520 LUTs and 0 BRAM** on iCE40 for the recursive VM, against 2,586 for the
-expression evaluator it grew from: the difference is the frame array, the return
-stack and the four new opcodes. `make test-rt` compiles seven expressions and
-three programs — `(fact 5)`, `(fib 8)`, and a global read from inside a function
-— embeds the emitted words in a program that *only* calls the lowered VM, and
-compares three answers: the `CORE` evaluator on the source, the lowered VM
-natively, and the lowered VM in Verilator.
+`let` and `set!` cost no opcode at all. A `let` binding is a frame slot the
+compiler allocates — inits are emitted in the enclosing scope and the names enter
+the slot table only afterwards, so bindings are parallel and an inner `let`
+shadows a parameter; the slot ends with the body. Assignment is a `STORE`
+followed by the `LOAD` that makes the expression worth its value. Widening the
+frame from four slots to eight, which is what gives `let` room, measured **one
+LUT** more on the same design — the arrays are register files, and the address
+width was already there.
+
+**3,536 LUTs and 0 BRAM** on iCE40 for the largest program in the suite
+(`(fib 8)`), against 2,586 for the expression evaluator it grew from: the
+difference is the frame array, the return stack and the four new opcodes.
+`make test-rt` compiles seven expressions and six programs — `fact`, `fib`, a
+global read from inside a function, `let` with shadowing, `set!` on a global
+across calls, and `set!` on a local — embeds the emitted words in a program that
+*only* calls the lowered VM, and compares three answers: the `CORE` evaluator on
+the source, the lowered VM natively, and the lowered VM in Verilator.
 
 A body's text is appended after the user's file, so a diagnostic inside one would
 otherwise name a line the user cannot find. The pipeline registers each body's
