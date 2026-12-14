@@ -370,12 +370,13 @@ measured one LUT.
 
 Division is the first feature that cost real hardware — about 800 LUTs for the
 divider, paid by every program because the opcodes live in the interpreter — and
-the first that had to be *designed around* a backend defect. The VM keeps one
-division site and derives the remainder from the quotient, because two divisions
-in one function are miscompiled; the two defects are written down in
-[`rt-runtime.md`](rt-runtime.md) with reproductions. Values are fixnums, so the
-comparison and the division are signed, and division by zero is defined as zero
-rather than inherited from whatever the hardware does. What the machine still cannot do is a closure — a captured
+the first that found a defect in the emitter underneath it: the width of a
+product was the width of its widest operand, so a small folded computation came
+back as a negative number. That is fixed, with two kernels covering it, and the
+record of *how* it was found is in [`rt-runtime.md`](rt-runtime.md) — including
+the first diagnosis, which was wrong. Values are fixnums, so the comparison and
+the division are signed, and division by zero is defined as zero rather than
+inherited from whatever the hardware does. What the machine still cannot do is a closure — a captured
 frame needs a heap environment — and the compiler says so by returning zero
 instructions rather than by guessing.
 

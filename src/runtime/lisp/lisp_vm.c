@@ -78,11 +78,12 @@ unsigned cfrt_lisp_vm(unsigned *code, unsigned count) {
                 done = 1;         /* the call depth is the program's bound */
             }
         } else if (op == LISP_OP_DIV || op == LISP_OP_MOD) {
-            /* One division site serves both opcodes: the emitter builds a single
-             * sequential divider per function, and the remainder is cheaper to
-             * derive from the quotient than to build a second one. Division by
-             * zero is defined as zero, which is what the host's CORE evaluator
-             * answers as well -- an interpreter has to pick something. */
+            /* One divide serves both opcodes: the remainder is the dividend
+             * minus the quotient times the divisor, so a program that uses both
+             * still costs one sequential divider's worth of cycles per element.
+             * Division by zero is defined as zero, which is what the host's
+             * CORE evaluator answers as well -- an interpreter has to pick
+             * something. */
             unsigned divisor = stack[sp - 1];
             unsigned dividend = stack[sp - 2];
             unsigned quotient = 0, remainder = 0;

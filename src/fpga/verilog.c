@@ -324,7 +324,23 @@ static void compute_core_widths(const IPCore *core, uint8_t *param_bits, uint8_t
                 case OP_SMOD: case OP_UMOD: case OP_AND: case OP_OR: case OP_XOR:
                 case OP_SHL: case OP_LSR: case OP_ASR:
                     if (n->in0 != WIRE_NONE && n->in1 != WIRE_NONE) {
-                        w = (s_v_bits[n->in0] > s_v_bits[n->in1]) ? s_v_bits[n->in0] : s_v_bits[n->in1];
+                        uint8_t a = s_v_bits[n->in0], b = s_v_bits[n->in1];
+                        uint8_t m = a > b ? a : b;
+                        /* The operands' width is *not* the result's: a product of
+                         * two 8-bit values needs 16 bits even when it came out of
+                         * two constants, and an 8-bit 140 reads back as -116.
+                         * Widths used to be max(a, b), which is Verilog's truncating
+                         * rule and not C's; the result is now the exact width for
+                         * the operation, capped where C would truncate anyway --
+                         * the operand type's natural size, wide types keeping
+                         * their width. */
+                        uint32_t exact = m;
+                        if (n->op == OP_ADD || n->op == OP_SUB) exact = (uint32_t)m + 1u;
+                        else if (n->op == OP_MUL) exact = (uint32_t)a + (uint32_t)b;
+                        uint32_t cap = m > 32u ? 64u : 32u;
+                        if (exact > cap) exact = cap;
+                        if (exact < m) exact = m;
+                        w = (uint8_t)exact;
                         u = (n->op == OP_UDIV || n->op == OP_UMOD || n->op == OP_LSR) ? 1u
                             : (s_v_uns[n->in0] && s_v_uns[n->in1]);
                     }
@@ -335,10 +351,22 @@ static void compute_core_widths(const IPCore *core, uint8_t *param_bits, uint8_t
                         u = s_v_uns[n->in0] && s_v_uns[n->in1];
                     }
                     break;
-                case OP_DSP_MADD: case OP_DSP_MSUB:
-                    w = (s_v_bits[n->in0] > s_v_bits[n->in1]) ? s_v_bits[n->in0] : s_v_bits[n->in1];
-                    if (n->in2 != WIRE_NONE && s_v_bits[n->in2] > w) w = s_v_bits[n->in2];
+                case OP_DSP_MADD: case OP_DSP_MSUB: {
+                    /* A fused multiply-add is a product, so its exact width is the
+                     * sum of the factors' widths plus one for the addend -- not the
+                     * widest operand, which truncated 14 * 10 + 2 into eight bits
+                     * and produced -114 where C says 142. */
+                    uint8_t a = s_v_bits[n->in0], b = s_v_bits[n->in1];
+                    uint8_t c = n->in2 != WIRE_NONE ? s_v_bits[n->in2] : 0;
+                    uint8_t m = a > b ? a : b;
+                    if (c > m) m = c;
+                    uint32_t exact = (uint32_t)a + (uint32_t)b + 1u;
+                    uint32_t cap = m > 32u ? 64u : 32u;
+                    if (exact > cap) exact = cap;
+                    if (exact < m) exact = m;
+                    w = (uint8_t)exact;
                     break;
+                }
                 case OP_DSP_ADD_SHL: case OP_DSP_ADD_ASR:
                     w = (s_v_bits[n->in0] > s_v_bits[n->in1]) ? s_v_bits[n->in0] : s_v_bits[n->in1];
                     break;

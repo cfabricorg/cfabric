@@ -243,11 +243,10 @@ that and from the 28-bit payload: `NUM` sign-extends what it pushes, and `LT`
 compares signed. Division by zero is defined as zero rather than left to whatever
 the hardware does, so the host evaluator and the circuit answer the same thing.
 
-`DIV` and `MOD` share **one** division site: the emitter builds a single
-sequential divider per function, and a second one is miscompiled (see the
-limitations at the end of this document), so the remainder is derived from the
-quotient — one `ST_DIV` state, two opcodes, and a program that never divides pays
-for it anyway, because the opcodes are in the interpreter.
+`DIV` and `MOD` share **one** divide: the remainder is the dividend minus the
+quotient times the divisor, so both opcodes cost one pass through the sequential
+divider. A program that never divides still pays for the divider, because the
+opcodes are in the interpreter.
 
 A slot below eight names the current call's frame — its parameters, stored by the
 prologue — and a slot at or above it names a program global. A call pushes its
@@ -657,34 +656,33 @@ compare). `src/fpga/verilog.c` now emits a single correct prefix, and
 `tests/backends/fpga/test_fpga_hls.py` has a `clamp_signed_imm` kernel covering
 it.
 
-## Divider limits in the RTL backend
+## The width of a product
 
-Two defects in `src/fpga/verilog.c` predate the runtime, and they are why the VM
-keeps exactly one division site. Both reproduce in plain C, with no capability
-involved.
+One backend defect came out of the division work, and it is fixed. The Verilog
+emitter infers each wire's width from the widths of its operands, which is
+Verilog's own truncating rule — for `*`, the result is `max(a, b)` bits wide. C
+says the product of two `int`s is an `int`. Those disagree as soon as small
+constants are involved:
 
-- **Two divisions in one function are miscompiled.**
+```c
+static int pack(int a, int b) {
+    int q = a / b, r = a % b;
+    return q * 10 + r;          /* 14 * 10 + 2, folded to constants */
+}
+pack(100, 7)                    /* 142 natively, -114 in Verilator */
+```
 
-  ```c
-  int f(int a, int b) { int q = a / b; int r = a % b; return q * 10 + r; }
-  ```
+The frontend folds the division into constants, inlining turns them into
+constant wires, and `q * 10` at eight bits cannot hold 140: the result read back
+as `$signed(8'h8c)` = -116. `compute_core_widths` now computes the *exact* width
+of a product (the sum of the factors' widths, plus one for a fused addend) and
+caps it at the width C would truncate to anyway — 32 bits for `int`, 64 once an
+operand is wider. A sum gets one extra bit, for the same reason. The existing
+kernels measured identically (672 LUTs for `control_gcd`, no change in the
+synthesis report): the cap leaves 32-bit code exactly where it was.
 
-  `f(100, 7)` is **142** natively and **-114** in Verilator. The emitter has one
-  sequential divider state shared by every division node; with two nodes the
-  result of one lands where the other expects it.
-- **A division whose operands arrive narrow is narrowed with them.** When a
-  callee is inlined, its parameters become the caller's operand wires, and a
-  division of two small constants is inferred at their width — 8 bits — so the
-  product after it overflows. The same `f(100, 7)` shows it: the inlined copy
-  truncates 142 to an 8-bit signed value. A call that is *not* inlined is
-  unaffected, which is why the VM (32-bit operands from its stack) does not hit
-  it.
-
-`cfrt_lisp_vm` therefore divides once and derives the remainder from the
-quotient, on full-width values. `make test-rt` proves `(gcd 1071 462)` = 21 in
-Verilator and `(half -7)` = -3, so the path that ships is verified; the two
-defects above are recorded so that the next division in a kernel is not a
-surprise.
+`tests/backends/fpga/test_fpga_hls.py` covers both shapes — a division folded
+through an inlined callee, and a product that needs nine bits.
 
 ## Tests
 

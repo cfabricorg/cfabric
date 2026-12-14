@@ -114,6 +114,38 @@ KERNELS = [
         "-82",
     ),
     (
+        # The operands of a product are not the width of its result. When the
+        # frontend folds a division into a constant and inlines the callee,
+        # `q * 10 + r` used to be inferred at eight bits: 142 read back as -114.
+        "inlined_div_pack",
+        """
+        #include <stdio.h>
+        static int pack(int a, int b) {
+            int q = a / b;
+            int r = a % b;
+            return q * 10 + r;
+        }
+        int main(void) {
+            printf("%d\\n", pack(100, 7));
+            return 0;
+        }
+        """,
+        "142",
+    ),
+    (
+        # 5 * 33 needs nine bits; an eight-bit product reads back negative.
+        "narrow_product",
+        """
+        #include <stdio.h>
+        static int scale(int v) { return v * 33; }
+        int main(void) {
+            printf("%d\\n", scale(5));
+            return 0;
+        }
+        """,
+        "165",
+    ),
+    (
         "local_bram_fir",
         """
         #include <stdio.h>

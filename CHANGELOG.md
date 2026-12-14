@@ -26,10 +26,10 @@ All notable changes to CFabric are recorded here. The format follows
   `lisp_vm.c`, `lisp_core.c`): `DIV` and `MOD` complete the arithmetic, so
   `(/ 100 7)`, `(% 100 7)`, `(/ -7 2)` = -3 and `(gcd 1071 462)` = 21 all run on
   the circuit. The VM keeps **one** division site and derives the remainder from
-  the quotient, because the emitter builds a single sequential divider per
-  function; the divider costs about 800 LUTs (4,335 against 3,536 for the largest
-  program), paid whether a program divides or not. Division by zero is defined as
-  zero on both sides rather than inherited from the hardware.
+  the quotient, so both cost one pass through the sequential divider; the divider
+  costs about 800 LUTs (4,335 against 3,536 for the largest program), paid whether
+  a program divides or not. Division by zero is defined as zero on both sides
+  rather than inherited from the hardware.
 - **`let` and `set!`, on the same frames** (`src/runtime/lisp/lisp_core.c`): a
   `let` binding is a frame slot the compiler allocates — inits are emitted in the
   enclosing scope and the names enter the slot table only afterwards, so bindings
@@ -59,12 +59,14 @@ All notable changes to CFabric are recorded here. The format follows
 - **`<` compared unsigned** (`src/runtime/lisp/lisp_vm.c`): `(< -1 0)` was false
   on the circuit and true in the evaluator, because the compare was unsigned.
   Values are fixnums, so the compare is signed.
-- **A division whose operands arrive narrow is narrowed with them**, and **two
-  divisions in one function are miscompiled** (`src/fpga/verilog.c`): both are
-  older than the runtime, both reproduce in plain C, and both are written down in
-  `docs/rt-runtime.md` with their reproductions. `int f(int a, int b) { int q =
-  a / b; int r = a % b; return q * 10 + r; }` returns 142 natively and -114 in
-  Verilator. The VM avoids both by construction; the backend fix is still open.
+- **The width of a product was the width of its widest operand**
+  (`src/fpga/verilog.c`): Verilog's truncating rule, not C's. With the division
+  folded into constants and the callee inlined, `q * 10 + r` was computed at
+  eight bits, so `pack(100, 7)` returned 142 natively and **-114** in Verilator.
+  The emitter now computes the exact width of a product (sum of the factors, plus
+  one for a fused addend) and caps it where C would truncate — 32 bits for `int`,
+  64 for wider operands; sums get one extra bit for the same reason. Existing
+  kernels measure identically, and two FPGA HLS kernels cover the shapes.
 
 ## [1.6.0] - 2026-12-14
 
