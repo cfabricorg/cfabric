@@ -5,27 +5,34 @@
 #include <string.h>
 
 static long digest(const char *s) {
-    long h = 5381;
+    unsigned long h = 5381;
     while (*s) h = h * 33 + (unsigned char)*s++;
     return h & 0x7FFFFFFF;
 }
 
-static long dbits(double d) { long b; memcpy(&b, &d, 8); return b; }
+static unsigned long dbits(double d) {
+    unsigned long bits;
+    memcpy(&bits, &d, sizeof bits);
+    /* NaN sign and payload may differ across libcs. */
+    if ((bits & 0x7fffffffffffffffUL) > 0x7ff0000000000000UL)
+        return 0x7ff8000000000000UL;
+    return bits;
+}
 
 static char line[128];
 
 static void probe(const char *s, int base) {
     char *e = 0;
     long a = strtol(s, &e, base); int ao = (int)(e - s);
-    long b = strtoul(s, &e, base); int bo = (int)(e - s);
+    unsigned long b = strtoul(s, &e, base); int bo = (int)(e - s);
     long long c = strtoll(s, &e, base); int co = (int)(e - s);
     unsigned long long d = strtoull(s, &e, base); int dof = (int)(e - s);
-    snprintf(line, sizeof line, "%s|%d|%ld,%d|%ld,%d|%lld,%d|%llu,%d",
+    snprintf(line, sizeof line, "%s|%d|%ld,%d|%lu,%d|%lld,%d|%llu,%d",
              s, base, a, ao, b, bo, c, co, d, dof);
 }
 
 long run(void) {
-    long acc = 0;
+    unsigned long acc = 0;
     probe("123", 10);          acc = acc * 31 + digest(line);
     probe("  -42xyz", 10);     acc = acc * 31 + digest(line);
     probe("0x1f", 0);          acc = acc * 31 + digest(line);
@@ -47,8 +54,8 @@ long run(void) {
         int off = (int)(e - nums[i]);
         float f = strtof(nums[i], &e);
         int foff = (int)(e - nums[i]);
-        snprintf(line, sizeof line, "%s|%ld,%d|%ld,%d", nums[i],
-                 dbits(d), off, (long)(f * 1000), foff);
+        snprintf(line, sizeof line, "%s|%lx,%d|%lx,%d", nums[i],
+                 dbits(d), off, dbits(f), foff);
         acc = acc * 31 + digest(line);
     }
     return acc & 0x7FFFFFFF;
