@@ -125,6 +125,54 @@ def check_verilog(tmp):
     return 2
 
 
+IR_SEVEN = """\
+(define sq (lambda (n) (* n n)))
+(sq 7)
+"""
+
+
+def check_ir(tmp):
+    # Recursion is lowered to ordinary cores: a depth of 10 exceeds the VM's
+    # bound of 8, so a value here proves the direct path ran.
+    deep = "(define fact (lambda (n) (if (< n 2) 1 (* n (fact (- n 1)))))) (fact 10)"
+    result = compiler("--lang=lisp", "-e", deep)
+    assert result.returncode == 0 and result.stdout == "3628800\n", result
+
+    # The VM stays the oracle for the same source.
+    for source, want in ((FACT, 120), (TWICE, 81),
+                         ("(define q (lambda (a b) (/ a b))) (define r (lambda (a b) (% a b))) (+ (q 7 2) (r 7 2))", 4),
+                         ("(define gcd (lambda (a b) (if (< b 1) a (gcd b (% a b))))) (gcd 1071 462)", 21),
+                         ("(/ 5 0)", 0)):
+        direct = compiler("--lang=lisp", "-e", source)
+        vm_env = os.environ.copy()
+        vm_env["CF_LISP_VM"] = "1"
+        vm = subprocess.run([str(CFABRIC), "--lang=lisp", "-e", source], env=vm_env,
+                            capture_output=True, text=True, timeout=180)
+        assert direct.stdout == f"{want}\n" and direct.returncode == want, (source, direct)
+        assert vm.stdout == f"{want}\n" and vm.returncode == want, (source, vm)
+
+    if not shutil.which("verilator"):
+        print("SKIP ir verilog (verilator not installed)")
+        return 1
+    path = write(tmp, "sq.lisp", IR_SEVEN)
+    out = Path(tmp) / "sq.v"
+    result = compiler("--verilog", "--tb", "-o", str(out), path)
+    assert result.returncode == 0, result.stderr
+    rtl = out.read_text()
+    assert "cfrt_lisp_vm" not in rtl, "a non-recursive program still pulled in the VM"
+    assert "module main (" in rtl, "the lowered program has no main core"
+    obj = Path(tmp) / "obj_sq"
+    build = subprocess.run(
+        ["verilator", "--binary", "--Wno-lint", "--top-module", "tb_main",
+         "--Mdir", str(obj), "-o", "sim", str(out)],
+        capture_output=True, text=True, timeout=600,
+    )
+    assert build.returncode == 0, build.stderr
+    sim = subprocess.run([str(obj / "sim")], capture_output=True, text=True, timeout=120)
+    assert "PRINTF=49" in sim.stdout and "RESULT=49" in sim.stdout, sim.stdout
+    return 1
+
+
 def check_unsupported(tmp):
     path = write(tmp, "unsupported.lisp", UNSUPPORTED)
     result = compiler(path)
@@ -142,7 +190,7 @@ def main():
     passed = 0
     with tempfile.TemporaryDirectory() as tmp:
         for name, case in (("native", check_native), ("verilog", check_verilog),
-                           ("unsupported", check_unsupported)):
+                           ("ir", check_ir), ("unsupported", check_unsupported)):
             try:
                 passed += case(tmp)
                 print(f"PASS {name}")

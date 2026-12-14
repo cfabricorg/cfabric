@@ -102,6 +102,11 @@ unsigned consumer(void) {
 }
 """
 
+LISP_IR = """
+(define sq (lambda (n) (* n n)))
+(sq 7)
+"""
+
 LISP_MIN = "5\n"
 LISP_FACT = """
 (define fact (lambda (n) (if (< n 2) 1 (* n (fact (- n 1))))))
@@ -127,6 +132,7 @@ CASES = [
     ("cfrt_pool_*", "c", POOL, "main", "INLINE, four entry points"),
     ("cfrt_sched_next", "c", SCHED, "main", "LOWERED"),
     ("cfrt_fifo_*", "c", FIFO, "cf_top", "PORT: two kernels + one module"),
+    ("lisp IR (sq 7)", "lisp", LISP_IR, "main", "direct IR, folded"),
     ("cfrt_lisp_vm (2 words)", "lisp", LISP_MIN, "main", "LOWERED, a literal"),
     ("cfrt_lisp_vm (fact 5)", "lisp", LISP_FACT, "main", "LOWERED, recursion"),
     ("cfrt_lisp_vm (fib 8)", "lisp", LISP_FIB, "main", "LOWERED, the largest base program"),
@@ -168,8 +174,13 @@ def main():
             verilog = os.path.join(tmp, f"case{index}.v")
             with open(source_path, "w") as handle:
                 handle.write(source)
+            env = os.environ.copy()
+            # The VM rows measure the interpreter's price; the IR path would
+            # take these programs away from it.
+            if name.startswith("cfrt_lisp_vm"):
+                env["CF_LISP_VM"] = "1"
             compiled = run([CFABRIC, "--verilog", "-o", verilog, source_path],
-                           timeout=1200)
+                           timeout=1200, env=env)
             if compiled.returncode != 0:
                 sys.exit(f"rt-area: cfabric failed for {name}:\n{compiled.stderr}")
             luts, bram = synthesize(verilog, top, tmp, f"case{index}")

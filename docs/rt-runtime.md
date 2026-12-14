@@ -395,9 +395,16 @@ cfabric --verilog --tb examples/lisp/fact.lisp   # PRINTF=120, RESULT=120 in Ver
 
 The reader and the bytecode compiler run **inside cfabric, at compile time**:
 `src/frontend/lisp/lisp_frontend.c` includes `src/runtime/lisp/lisp_core.c` under
-renamed entry points, compiles the forms into words, and emits a C program whose
-only runtime dependency is `cfrt_lisp_vm` — or `cfrt_lisp_vm_capture` when the
-program closes over a frame. The capability scan sees which call it made and
+renamed entry points and compiles the forms into words. The words are then
+lowered **directly to CFabric IR** (`src/frontend/lisp/lisp_ir.c`): one core per
+Lisp function plus `main`, a flop slot per frame slot and per live bytecode-stack
+position, ordinary labels and branches, signed 32-bit arithmetic and guarded
+division. A program outside that lowered subset (closures, or recursion on the
+RTL target, where a Verilog module cannot instantiate itself) falls back to
+emitting C around `cfrt_lisp_vm` — or `cfrt_lisp_vm_capture` when the program
+closes over a frame. `CF_LISP_VM=1` forces the VM; it stays the oracle for the
+direct path. A non-recursive program synthesizes with no VM module at all:
+`(sq 7)` is folded by the IR optimizer to 5 LUTs, against 4,499 for the VM. The capability scan sees which call it made and
 appends that LOWERED body, so `--verilog` synthesizes exactly the evaluator the
 native run used, and a program without closures does not carry the capture
 machinery. The frontend itself is host code and spends no LUTs.
@@ -447,6 +454,7 @@ whole `.lisp` program, including the array of words and the loop that loads them
 | `cfrt_pool_*` | INLINE, four entry points | 287 | 0 | +184 |
 | `cfrt_sched_next` | LOWERED | 193 | 0 | +90 |
 | `cfrt_fifo_*` | PORT: two kernels + one module | 283 | 2 | n/a |
+| `lisp IR (sq 7)` | direct IR, constant-folded | 5 | 0 | -98 |
 | `cfrt_lisp_vm (2 words)` | LOWERED, a literal | 4,499 | 0 | +4,396 |
 | `cfrt_lisp_vm (fact 5)` | LOWERED, recursion | 4,584 | 0 | +4,481 |
 | `cfrt_lisp_vm (fib 8)` | LOWERED, the largest base program | 4,555 | 0 | +4,452 |

@@ -22,6 +22,21 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Lisp lowers directly to IR** (`src/frontend/lisp/lisp_ir.c`): the bytecode
+  compiler's words are now translated to the compiler's own IR instead of
+  emitting C around the interpreter. One CFabric core per Lisp function plus
+  `main`; the bytecode stack is symbolic inside a block and materialized into
+  flop slots at block boundaries, with a stack-depth pass that refuses a join
+  with two different depths. The lowering handles numbers, arithmetic,
+  comparisons, `if`, `let`, `set!`, calls/recursion and guarded division
+  (zero divisor yields zero without speculating the divide). Closures and
+  recursive RTL calls fall back to the bytecode VM, which remains the oracle and
+  the fallback; `CF_LISP_VM=1` forces it. A non-recursive program no longer
+  mentions `cfrt_lisp_vm` in its RTL: `(sq 7)` synthesizes to 5 LUTs against
+  4,499 for the VM (the IR optimizer folds the closed program), and native
+  `(fib 30)` runs within a small factor of clang in `tools/oracle.py`, which
+  compares the five benchmark kernels against clang, gcc, swiftc and Chez with
+  identical checksums.
 - **The `.lisp` frontend** (`src/frontend/lisp/`, `CF_LANG_LISP`): cfabric now
   accepts Lisp source directly. The reader and bytecode compiler are the same
   ordinary C the catalog carries, included in the compiler under renamed entry

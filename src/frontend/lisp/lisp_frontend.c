@@ -182,12 +182,16 @@ static void emit_program(const unsigned *code, unsigned count, int capture) {
     free(text.text);
 }
 
+int lisp_ir_compile(const unsigned *code, unsigned count, int capture,
+                    const char *path);
+
 void lisp_compile_pipeline(const char *source, const char *path) {
     unsigned *code = NULL;
     unsigned count;
     int capture = 0;
     g_cf.diagnostic_file = path;
     count = compile_source(source, &code, &capture);
-    emit_program(code, count, capture);
+    if (!lisp_ir_compile(code, count, capture, path))
+        emit_program(code, count, capture);
     free(code);
 }
