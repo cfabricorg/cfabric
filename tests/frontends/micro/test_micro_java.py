@@ -452,6 +452,8 @@ class Child extends Parent {
 
         verify(EXAMPLES / "Inference.java", "result=20\n")
 
+        verify(EXAMPLES / "Shapes.java", "square 36\n")
+
         def program(body):
             return "class Main { public static void main(String[] args) {" + body + "} }"
 
@@ -464,6 +466,10 @@ class Child extends Parent {
         run(CF, "--lang=java", "--verilog", "--tb", "-o", tmp / "sum.v", "-e", numeric)
         foreign = (EXAMPLES / "Foreign.java").read_text()
         errors = [
+            ("abstract class A {} class Main { static void main(){ A a = new A(); } }", "instantiate"),
+            ("abstract class A { abstract int n(); } class B extends A {}", "missing implementation"),
+            ("class C { abstract int n(); }", "invalid abstract"),
+            ("abstract final class C {}", "cannot be final"),
             (program("var x;"), "var requires"),
             (program("var x = null;"), "var requires"),
             (program("var x = 1, y = 2;"), "var requires"),

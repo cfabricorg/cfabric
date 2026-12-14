@@ -18,7 +18,7 @@ typedef struct { CfStr text; int kind, line, match, unit, package; } JToken;
 typedef struct { int name, type, extra; bool fixed, written; } JVar;
 typedef struct {
     int name, parent, body, ctor, interfaces;
-    bool fixed, iface, functional, matched;
+    bool fixed, iface, abstract, functional, matched;
     bool bases[J_CLASSES + 1];
 } JClass;
 typedef struct {
@@ -325,11 +325,12 @@ static void check_signature(int id, int base) {
         if (b->params[k].type != m->params[k].type) JERR(m->name, "incompatible Java override");
 }
 
-static void modifiers(bool *shared, bool *fixed, bool *override) {
+static void modifiers(bool *shared, bool *fixed, bool *override, bool *abstract) {
     while (true) {
         if (take(K_PUBLIC) || take(K_PRIVATE) || take(K_PROTECTED)) continue;
         if (take(K_STATIC)) *shared = true;
         else if (take(K_FINAL)) *fixed = true;
+        else if (take(K_ABSTRACT)) *abstract = true;
         else if (take('@')) { expect_name("Override"); *override = true; }
         else break;
     }
@@ -356,16 +357,15 @@ static void index_class(int c) {
         if (j.nmember == J_MEMBERS) JERR(j.pos, "too many Java members");
         JMember *m = &members[++j.nmember];
         *m = (JMember){.owner = c};
-        bool default_method = classes[c].iface && take(K_DEFAULT);
-        modifiers(&m->shared, &m->fixed, &m->override);
-        if (classes[c].iface) {
-            if (take(K_DEFAULT)) default_method = true;
-            take(K_ABSTRACT);
-        }
+        bool abstract = false, default_method = classes[c].iface && take(K_DEFAULT);
+        modifiers(&m->shared, &m->fixed, &m->override, &abstract);
+        if (classes[c].iface && take(K_DEFAULT)) default_method = true;
         m->ctor = same(j.pos, classes[c].name) && at(j.pos + 1, '(');
         if (!m->ctor) m->type = read_type();
         m->name = name();
         m->method = take('(');
+        if (abstract && (!classes[c].abstract || m->ctor || !m->method || m->shared || m->fixed || default_method))
+            JERR(m->name, "invalid abstract Java method");
         if (m->ctor) {
             if (classes[c].iface) JERR(m->name, "interface cannot have a constructor");
             if (classes[c].ctor) JERR(m->name, "overloaded Java constructors are not supported");
@@ -404,7 +404,7 @@ static void index_class(int c) {
             m->type = J_INT; /* Preserve legacy int main and return 0 examples. */
         }
         if (take(K_THROWS)) { do { name(); } while (take(',')); }
-        if (classes[c].iface && !m->shared && !default_method) expect(';');
+        if (abstract || (classes[c].iface && !m->shared && !default_method)) expect(';');
         else { m->body = j.pos; j.pos = after_group(j.pos, '{'); }
     }
 }
@@ -420,9 +420,11 @@ static void index_unit(JUnit *u) {
             j.pos += 2;
             c.functional = true;
         }
-        modifiers(&shared, &c.fixed, &override);
+        modifiers(&shared, &c.fixed, &override, &c.abstract);
         c.iface = take(K_INTERFACE);
         if (!c.iface) expect(K_CLASS);
+        c.abstract |= c.iface;
+        if (c.abstract && c.fixed) JERR(j.pos, "abstract Java type cannot be final");
         c.name = name();
         for (int k = 1; k <= j.nclass; k++)
             if (same(classes[k].name, c.name) && package_of(classes[k].name) == package_of(c.name))
@@ -472,9 +474,9 @@ static void index_program(void) {
         int base = inherited(m->owner, m->name, true);
         if (base) check_signature(i, base);
         else if (m->override) JERR(m->name, "no inherited method to override");
-        if (!classes[m->owner].iface || m->shared) continue;
+        if (m->body || m->shared) continue;
         for (int c = 1; c <= j.nclass; c++) {
-            if (classes[c].iface || !derives(c, m->owner)) continue;
+            if (classes[c].abstract || !derives(c, m->owner)) continue;
             int impl = lookup(c, m->name, true);
             if (!impl || !members[impl].body)
                 JERR(classes[c].name, "missing implementation of '%.*s'", NAME(m->name));
@@ -611,6 +613,7 @@ static JValue member(int c, int token, const char *receiver, bool direct) {
     if (j.case_label && (method || !m->fixed || !m->shared)) JERR(token, "expected constant case label");
     if (!m->shared && j.exceptions && strcmp(receiver, "self"))
         receiver = checked(c, format("jnonnull(%s)", receiver)).code;
+    if (direct && receiver && method && !m->body) JERR(token, "cannot call abstract Java method via super");
     if (method) return call(id, 0, m->shared ? NULL : receiver, direct);
     if (j.static_init && m->shared && m->body) initialize_field(id);
     const char *code = m->shared ? format("jf%d", id) : format("(%s)->jf%d", receiver, id);
@@ -661,7 +664,7 @@ static JValue primary(void) {
         int c = type_at(j.pos++);
         if (c != J_UNKNOWN && at(j.pos, '[')) return new_array(c);
         if (c <= 0) JERR(t, "unknown Java class '%.*s'", NAME(t + 1));
-        if (classes[c].iface) JERR(t, "cannot instantiate Java interface");
+        if (classes[c].abstract) JERR(t, "cannot instantiate abstract Java type");
         return call(classes[c].ctor, c, NULL, true);
     }
     if (take(K_NULL)) return value(J_NULLREF, "0");
@@ -1361,7 +1364,7 @@ static void emit_dispatch(int id) {
     for (int tag = 1; tag <= j.nclass + j.nlambda; tag++) {
         JLambda *l = tag > j.nclass ? &lambdas[tag - j.nclass - 1] : NULL;
         int c = l ? l->iface : tag;
-        if ((!l && classes[c].iface) || !derives(c, m->owner)) continue;
+        if ((!l && classes[c].abstract) || !derives(c, m->owner)) continue;
         int target = lookup(c, m->name, true);
         bool lambda = l && target == l->sam;
         if (!lambda && target == id) continue;

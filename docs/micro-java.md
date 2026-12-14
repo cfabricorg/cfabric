@@ -98,6 +98,10 @@ Single inheritance supports `extends`, `super(...)`, `super.method()` and
 the implementation on the actual object. A final class cannot be extended,
 and a final method cannot be overridden.
 
+[Shapes.java](../examples/micro/java/Shapes.java) shows an abstract base
+class with a constructor, a concrete method and an abstract method.
+Concrete subclasses must implement inherited abstract methods.
+
 Use `instanceof` to test classes, interfaces, strings and exact array types.
 An `Object` variable can hold these references. A null reference never
 matches a type. Primitive boxing is unsupported.
@@ -226,7 +230,7 @@ python3 tests/frontends/micro/test_micro_java.py
 
 ## Remaining gaps
 
-- Class files as input, nested classes, abstract classes, overloading, enums, records,
+- Class files as input, nested classes, overloading, enums, records,
   and generics are unsupported.
 - Collections, boxing and most library APIs are missing.
 - Access modifiers are parsed without enforcement. Type checking and
