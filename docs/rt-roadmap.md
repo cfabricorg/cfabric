@@ -328,12 +328,21 @@ other unknown name, which made `(addz 1)` return 2 — and it is the design a
 printer and a synthesizable evaluator both need.
 
 A printer followed: `cfrt_lisp_print` formats into the caller's buffer rather
-than writing, so the unit stays freestanding and the caller owns output. What is
-left is the question this phase exists to answer — whether the evaluator itself
-can be synthesisable. The values are already pointer-free and the runtime has no
-libc, no allocation and no hidden state, so what remains is the *shape*: the
-netlist has no recursion, so an evaluator for hardware needs an explicit stack
-and a heap cursor in the caller's array.
+than writing, so the unit stays freestanding and the caller owns output.
+
+**The synthesis question is answered, in the shape of a bytecode VM.** A
+tree-walk recurses, an FSMD cannot, so the hardware evaluator is a program
+counter, a stack array and jumps (`NUM/ADD/SUB/MUL/LT/JZ/JMP/HALT`), written in
+the HLS-safe C subset and compiled with `--verilog`. `make test-rt` checks it
+against the CORE runtime and against itself natively — six expressions, `if`
+included, **2,529 LUTs and 0 BRAM**. The arrays are small enough that Yosys maps
+them to LUTs; a larger program would infer BRAM.
+
+It is a **program**, not a capability, and that is the real finding: a
+capability is native compiled C or hand-written netlist nodes, and there is no
+route today from "C body" to "INLINE core". Whether to build one is the next
+decision — the algorithm and its measured hardware shape now exist, so the
+question is about the compiler, not the language.
 
 ## Phase G — Swift actors
 

@@ -351,6 +351,136 @@ int main(void) {
     return "rejected", "native"
 
 
+VM_PROGRAM = """
+#include <stdio.h>
+int main(void) {
+    unsigned code[24];
+    unsigned stack[16];
+    unsigned sp = 0, pc = 0, result = 0, done = 0;
+
+__CODE__
+
+    while (!done) {
+        unsigned ins = code[pc];
+        unsigned op = ins >> 28;
+        pc = pc + 1;
+        if (op == 0) {
+            stack[sp] = ins & 0x0FFFFFFFu;
+            sp = sp + 1;
+        } else if (op == 1) {
+            sp = sp - 1;
+            stack[sp - 1] = stack[sp - 1] + stack[sp];
+        } else if (op == 2) {
+            sp = sp - 1;
+            stack[sp - 1] = stack[sp - 1] - stack[sp];
+        } else if (op == 3) {
+            sp = sp - 1;
+            stack[sp - 1] = stack[sp - 1] * stack[sp];
+        } else if (op == 4) {
+            sp = sp - 1;
+            if (stack[sp - 1] < stack[sp]) stack[sp - 1] = 1u;
+            else stack[sp - 1] = 0u;
+        } else if (op == 5) {
+            sp = sp - 1;
+            if (stack[sp] == 0u) pc = ins & 0x0FFFFFFFu;
+        } else if (op == 6) {
+            pc = ins & 0x0FFFFFFFu;
+        } else {
+            result = stack[sp - 1];
+            done = 1;
+        }
+    }
+    printf("%u\\n", result);
+    return 0;
+}
+"""
+
+# NUM=0, ADD=1, SUB=2, MUL=3, LT=4, JZ=5, JMP=6, HALT=7, payload in the low 28 bits.
+def vm_num(v):  return v
+def vm_op(kind, payload=0): return (kind << 28) | payload
+
+# source, bytecode, expected. The expressions are the subset the CORE runtime
+# already evaluates, so it is the oracle for both the native and the RTL VM.
+VM_CASES = [
+    ("(+ 1 (* 2 3))", [vm_num(1), vm_num(2), vm_num(3), vm_op(3), vm_op(1), vm_op(7)], 7),
+    ("(- 10 4)", [vm_num(10), vm_num(4), vm_op(2), vm_op(7)], 6),
+    ("(* (+ 1 2) (- 9 4))",
+     [vm_num(1), vm_num(2), vm_op(1), vm_num(9), vm_num(4), vm_op(2), vm_op(3), vm_op(7)], 15),
+    ("(if (< 1 2) 10 20)",
+     [vm_num(1), vm_num(2), vm_op(4), vm_op(5, 6), vm_num(10), vm_op(6, 7), vm_num(20), vm_op(7)], 10),
+    ("(if (< 2 1) 10 20)",
+     [vm_num(2), vm_num(1), vm_op(4), vm_op(5, 6), vm_num(10), vm_op(6, 7), vm_num(20), vm_op(7)], 20),
+    ("(+ 1 (* 2 (- 9 4)))",
+     [vm_num(1), vm_num(2), vm_num(9), vm_num(4), vm_op(2), vm_op(3), vm_op(1), vm_op(7)], 11),
+]
+
+
+def synth_main(v_path, tmp, name):
+    """Synthesize the generated design; returns (luts, bram) or None."""
+    yosys = shutil.which("yosys")
+    if not yosys:
+        return None
+    js = os.path.join(tmp, name + ".json")
+    r = subprocess.run([yosys, "-q", "-p",
+                        f"read_verilog {v_path}; synth_ice40 -top main -json {js}"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, f"yosys failed:\n{r.stderr[-1000:]}"
+    import json
+    cells = json.load(open(js))["modules"]["main"]["cells"]
+    kinds = {}
+    for cell in cells.values():
+        kinds[cell["type"]] = kinds.get(cell["type"], 0) + 1
+    bram = sum(n for t, n in kinds.items() if t.startswith("SB_RAM"))
+    return kinds.get("SB_LUT4", 0), bram
+
+
+def case_lisp_vm_rtl(tmp):
+    """The Lisp evaluator's hardware-safe shape: a bytecode VM, in Verilator.
+
+    A tree-walk recurses; an FSMD cannot. The shape that fits is explicit: a
+    stack in a program array, a program counter, and jumps. The CORE Lisp
+    runtime evaluates the same sources, so both the native and the simulated VM
+    are checked against a second implementation, not against a constant.
+    """
+    oracle_src = "#include <stdio.h>\nstatic unsigned heap[2048];\n"
+    oracle_src += "static int ev(char *t) { cfrt_lisp_init(heap, 900); return cfrt_lisp_to_int(cfrt_lisp_eval(heap, t)); }\n"
+    oracle_src += "int main(void) {\n"
+    for source, _, _ in VM_CASES:
+        oracle_src += '    printf("%d\\n", ev("' + source + '"));\n'
+    oracle_src += "    return 0;\n}\n"
+    rc, oracle_out = build(oracle_src, tmp, "lisp_oracle")
+    oracle = [int(v) for v in oracle_out.split()]
+    assert rc == 0 and len(oracle) == len(VM_CASES), f"oracle: {oracle_out!r}"
+    for (source, _, want), got in zip(VM_CASES, oracle):
+        assert got == want, f"oracle disagrees for {source}: {got} != {want}"
+
+    for index, (source, code, want) in enumerate(VM_CASES):
+        stores = "\n".join("    code[%d] = 0x%08Xu;" % (i, word) for i, word in enumerate(code))
+        src = VM_PROGRAM.replace("__CODE__", stores)
+        name = "lisp_vm_%d" % index
+        rc, out = build(src, tmp, name + "_native")
+        assert rc == 0 and out == str(want), f"{source}: native vm got {out!r}, want {want}"
+        v = build(src, tmp, name, mode="--verilog")
+        sim = run_verilator(v, tmp, name)
+        if sim is not None:
+            assert want in sim, f"{source}: rtl vm got {sim}, want {want}"
+    # The design alone (the testbench has an initial block) and its cost.
+    source, code, _ = VM_CASES[3]
+    stores = "\n".join("    code[%d] = 0x%08Xu;" % (i, word) for i, word in enumerate(code))
+    design_c = os.path.join(tmp, "lisp_vm_design.c")
+    with open(design_c, "w") as f:
+        f.write(VM_PROGRAM.replace("__CODE__", stores))
+    design_v = os.path.join(tmp, "lisp_vm_design.v")
+    r = subprocess.run([CFABRIC, "--verilog", "-o", design_v, design_c],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, f"design: {r.stderr[-500:]}"
+    stats = synth_main(design_v, tmp, "lisp_vm")
+    how = "verilator" if shutil.which("verilator") else "skipped"
+    if stats:
+        how += f", luts={stats[0]} bram={stats[1]}"
+    return f"{len(VM_CASES)} expressions", how
+
+
 def case_core_native(tmp):
     """A CORE capability is C the compiler compiles itself and binds by address.
 
@@ -639,6 +769,7 @@ CASES = [
     ("prelude_fresh", case_prelude_fresh),
     ("json_fresh", case_json_fresh),
     ("lisp", case_lisp),
+    ("lisp_vm_rtl", case_lisp_vm_rtl),
     ("lisp_fresh", case_lisp_fresh),
     ("unknown_capability", case_unknown),
     ("deterministic", case_deterministic),

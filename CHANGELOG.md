@@ -41,6 +41,13 @@ All notable changes to CFabric are recorded here. The format follows
   caller's buffer (snprintf-like) rather than calling `write`, so the unit stays
   freestanding and the caller owns output; lists, dotted pairs, symbols and
   negative numbers all print from the heap alone.
+  The hardware shape was measured too: a bytecode VM (program counter, stack
+  array, `NUM/ADD/SUB/MUL/LT/JZ/JMP/HALT`) in the HLS-safe C subset compiles
+  with `--verilog` and runs in Verilator, checked three ways against the CORE
+  runtime and itself natively — six expressions, `if` included, **2,529 LUTs and
+  0 BRAM**. It is a program, not a capability: a capability is native `CORE` or
+  hand-written netlist nodes, and there is no route yet from a C body to an
+  `INLINE` core. That is the decision this measurement sets up.
   Runtimes are now **written as C**, not escaped into strings:
   `tools/gen_core_unit.py` turns a source file into committed unit text, the
   same shape as the JSON and prelude generators, and `make test-rt` fails when

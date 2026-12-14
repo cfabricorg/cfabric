@@ -437,6 +437,34 @@ buf, cap)`, snprintf-like) instead of calling `write`: the unit stays
 freestanding, and the caller decides where characters go. Lists, dotted pairs,
 symbols and negative numbers all print from the heap alone.
 
+### The shape a circuit can run
+
+A tree-walk recurses and an FSMD cannot, so the hardware-safe shape of the
+evaluator is a **bytecode VM**: a program counter, a stack in a program array,
+and jumps. `NUM/ADD/SUB/MUL/LT/JZ/JMP/HALT` is enough for the same expressions the
+CORE runtime evaluates, and it is written in the HLS-safe C subset — no
+recursion, no pointers, no external memory — so `--verilog` turns it into an
+FSMD.
+
+`make test-rt` checks it three ways, because two implementations agreeing is a
+port and three is a differential:
+
+```
+CORE Lisp (native) == bytecode VM (native) == bytecode VM (Verilator)
+```
+
+Six expressions including `if` with a jump, at **2,529 LUTs and 0 BRAM** on
+iCE40. The BRAM count is zero because the instruction and stack arrays are small
+enough that Yosys maps them to LUTs and muxes; a larger program would infer
+BRAM.
+
+What this does **not** claim: the VM is a *program*, not a capability. A
+capability today is either native compiled C (`CORE`, no circuit) or netlist
+nodes (`INLINE`) hand-written as `rt_*` emitters. Making the VM the third thing —
+a C body the compiler lowers into an `INLINE` core — is a compiler feature, and
+this slice exists to decide whether that feature is worth building: the algorithm
+and its hardware shape are now known and measured.
+
 Three things follow from that shape, and they are why it was chosen:
 
 - the runtime is **portable integer arithmetic**, so it runs wherever the
