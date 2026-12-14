@@ -363,23 +363,16 @@ __CODE__
 }
 """
 
-# NUM=0, ADD=1, SUB=2, MUL=3, LT=4, JZ=5, JMP=6, HALT=7, payload in the low 28 bits.
-def vm_num(v):  return v
-def vm_op(kind, payload=0): return (kind << 28) | payload
-
-# source, bytecode, expected. The expressions are the subset the CORE runtime
-# already evaluates, so it is the oracle for both the native and the RTL VM.
-VM_CASES = [
-    ("(+ 1 (* 2 3))", [vm_num(1), vm_num(2), vm_num(3), vm_op(3), vm_op(1), vm_op(7)], 7),
-    ("(- 10 4)", [vm_num(10), vm_num(4), vm_op(2), vm_op(7)], 6),
-    ("(* (+ 1 2) (- 9 4))",
-     [vm_num(1), vm_num(2), vm_op(1), vm_num(9), vm_num(4), vm_op(2), vm_op(3), vm_op(7)], 15),
-    ("(if (< 1 2) 10 20)",
-     [vm_num(1), vm_num(2), vm_op(4), vm_op(5, 6), vm_num(10), vm_op(6, 7), vm_num(20), vm_op(7)], 10),
-    ("(if (< 2 1) 10 20)",
-     [vm_num(2), vm_num(1), vm_op(4), vm_op(5, 6), vm_num(10), vm_op(6, 7), vm_num(20), vm_op(7)], 20),
-    ("(+ 1 (* 2 (- 9 4)))",
-     [vm_num(1), vm_num(2), vm_num(9), vm_num(4), vm_op(2), vm_op(3), vm_op(1), vm_op(7)], 11),
+# The expressions the compiler must handle. Bytecode is no longer written by
+# hand: cfrt_lisp_compile produces it, and the lowered VM executes it.
+VM_SOURCES = [
+    "(+ 1 (* 2 3))",
+    "(- 10 4)",
+    "(* (+ 1 2) (- 9 4))",
+    "(if (< 1 2) 10 20)",
+    "(if (< 2 1) 10 20)",
+    "(+ 1 (* 2 (- 9 4)))",
+    "(if (< (* 2 3) (+ 2 5)) (* 6 7) (- 100 1))",
 ]
 
 
@@ -403,41 +396,51 @@ def synth_main(v_path, tmp, name):
 
 
 def case_lisp_vm_rtl(tmp):
-    """The Lisp evaluator's hardware-safe shape: a bytecode VM, in Verilator.
+    """Source -> bytecode (native) -> the lowered VM (Verilog).
 
-    A tree-walk recurses; an FSMD cannot. The shape that fits is explicit: a
-    stack in a program array, a program counter, and jumps. The CORE Lisp
-    runtime evaluates the same sources, so both the native and the simulated VM
-    are checked against a second implementation, not against a constant.
+    The reader and compiler are host code; the evaluator is the circuit. The
+    test compiles each expression with the CORE Lisp, embeds the emitted words
+    into a program that only calls the LOWERED VM, and simulates it. The CORE
+    evaluator evaluates the same source, so the chain is checked end to end:
+    one source, two execution models, one answer.
     """
-    oracle_src = "#include <stdio.h>\nstatic unsigned heap[2048];\n"
-    oracle_src += "static int ev(char *t) { cfrt_lisp_init(heap, 900); return cfrt_lisp_to_int(cfrt_lisp_eval(heap, t)); }\n"
-    oracle_src += "int main(void) {\n"
-    for source, _, _ in VM_CASES:
-        oracle_src += '    printf("%d\\n", ev("' + source + '"));\n'
-    oracle_src += "    return 0;\n}\n"
-    rc, oracle_out = build(oracle_src, tmp, "lisp_oracle")
-    oracle = [int(v) for v in oracle_out.split()]
-    assert rc == 0 and len(oracle) == len(VM_CASES), f"oracle: {oracle_out!r}"
-    for (source, _, want), got in zip(VM_CASES, oracle):
-        assert got == want, f"oracle disagrees for {source}: {got} != {want}"
+    driver = "#include <stdio.h>\nstatic unsigned heap[2048];\nstatic unsigned code[32];\n"
+    driver += "int main(void) {\n    unsigned n, i;\n"
+    for source in VM_SOURCES:
+        driver += ("    cfrt_lisp_init(heap, 900);\n"
+                   '    n = cfrt_lisp_compile(heap, "%s", code, 32);\n'
+                   "    cfrt_lisp_init(heap, 900);\n"
+                   '    printf("%%u %%u %%u", cfrt_lisp_to_int(cfrt_lisp_eval(heap, "%s")),\n'
+                   "           n ? cfrt_lisp_vm(code, n) : 0u, n);\n"
+                   "    for (i = 0; i < n; i++) printf(\" %%08X\", code[i]);\n"
+                   '    printf(\"\\n\");\n') % (source, source)
+    driver += "    return 0;\n}\n"
+    rc, out = build(driver, tmp, "lisp_compile")
+    lines = [line.split() for line in out.splitlines()]
+    assert rc == 0 and len(lines) == len(VM_SOURCES), f"compile driver: {out!r}"
+    for source, fields in zip(VM_SOURCES, lines):
+        oracle, native, count = int(fields[0]), int(fields[1]), int(fields[2])
+        words = fields[3:]
+        assert len(words) == count, f"{source}: {count} words, got {len(words)}"
+        assert oracle == native, f"{source}: core evaluator {oracle} != lowered vm {native}"
 
-    for index, (source, code, want) in enumerate(VM_CASES):
-        stores = "\n".join("    code[%d] = 0x%08Xu;" % (i, word) for i, word in enumerate(code))
-        src = VM_PROGRAM.replace("__CODE__", stores).replace("__COUNT__", str(len(code)))
-        name = "lisp_vm_%d" % index
+        stores = "\n".join("    code[%d] = 0x%su;" % (i, word) for i, word in enumerate(words))
+        src = VM_PROGRAM.replace("__CODE__", stores).replace("__COUNT__", str(count))
+        name = "lisp_vm_%d" % VM_SOURCES.index(source)
         rc, out = build(src, tmp, name + "_native")
-        assert rc == 0 and out == str(want), f"{source}: native vm got {out!r}, want {want}"
+        assert rc == 0 and out == str(oracle), f"{source}: lowered native {out!r} != {oracle}"
         v = build(src, tmp, name, mode="--verilog")
         sim = run_verilator(v, tmp, name)
         if sim is not None:
-            assert want in sim, f"{source}: rtl vm got {sim}, want {want}"
+            assert oracle in sim, f"{source}: rtl {sim} != {oracle}"
+
     # The design alone (the testbench has an initial block) and its cost.
-    source, code, _ = VM_CASES[3]
-    stores = "\n".join("    code[%d] = 0x%08Xu;" % (i, word) for i, word in enumerate(code))
+    fields = lines[-1]
+    words = fields[3:]
+    stores = "\n".join("    code[%d] = 0x%su;" % (i, word) for i, word in enumerate(words))
     design_c = os.path.join(tmp, "lisp_vm_design.c")
     with open(design_c, "w") as f:
-        f.write(VM_PROGRAM.replace("__CODE__", stores).replace("__COUNT__", str(len(code))))
+        f.write(VM_PROGRAM.replace("__CODE__", stores).replace("__COUNT__", fields[2]))
     design_v = os.path.join(tmp, "lisp_vm_design.v")
     r = subprocess.run([CFABRIC, "--verilog", "-o", design_v, design_c],
                        capture_output=True, text=True)
@@ -446,7 +449,7 @@ def case_lisp_vm_rtl(tmp):
     how = "verilator" if shutil.which("verilator") else "skipped"
     if stats:
         how += f", luts={stats[0]} bram={stats[1]}"
-    return f"{len(VM_CASES)} expressions", how
+    return f"{len(VM_SOURCES)} expressions", how
 
 
 def case_core_native(tmp):

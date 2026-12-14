@@ -952,6 +952,17 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .group      = CF_RT_GROUP_LISP,
         .source     = s_lisp_vm_unit,
     },
+    [CF_RT_CAP_LISP_COMPILE] = {
+        .name       = "cfrt_lisp_compile",
+        .ret_base   = TY_U32,
+        .param_base = { TY_U32, TY_VOID, TY_U32, TY_U32 },
+        .param_ptr  = { 1, 1, 1, 0 },
+        .nparams    = 4,
+        .summary    = "Lisp: read a form and emit bytecode for cfrt_lisp_vm (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_LISP,
+    },
 };
 
 /* Declarations shared by every capability in a group. Each capability's own

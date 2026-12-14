@@ -37,6 +37,13 @@ All notable changes to CFabric are recorded here. The format follows
   The rules are the HLS subset (pointer-free, recursion-free, no libc), and the
   emitters already report violations; what it costs on native is measured: 476
   nodes, about half a millisecond, instead of one `CORE` call.
+- **`cfrt_lisp_compile`: source in, bytecode out** (`src/runtime/lisp/lisp_core.c`):
+  the reader and compiler are a `CORE` capability — they need text and recursion —
+  while the evaluator is the lowered circuit. `if` compiles to `JZ`/`JMP` with
+  backpatched targets, `quote` of a number is a constant, and unary minus gets a
+  zero. `make test-rt` now compiles seven expressions and compares three answers:
+  the `CORE` evaluator on the source, the lowered VM natively, and the lowered VM
+  in Verilator. One source, two execution models, one answer.
 
 
 - **The Lisp runtime, and a generator for runtimes written in C**

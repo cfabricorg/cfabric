@@ -346,6 +346,12 @@ reaches native and RTL. `cfrt_lisp_vm` is the first one: identical answers on
 three implementations (CORE Lisp, lowered native, lowered Verilator), 2,553
 LUTs, 0 BRAM.
 
+The chain closed with `cfrt_lisp_compile`: reading needs text and recursion, so
+the reader and compiler stay on the host (`CORE`) while the evaluator is the
+circuit (`LOWERED`). A program now writes source in, bytecode out, and evaluates
+on hardware; `make test-rt` compiles seven expressions and compares the CORE
+evaluator, the lowered VM natively, and the lowered VM in Verilator.
+
 The language phase is complete in the sense that matters: a Lisp runs natively
 and on a circuit from one body in the catalog, and the evidence is a differential
 and a synthesis number.

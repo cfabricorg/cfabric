@@ -91,6 +91,7 @@ typedef enum {
     CF_RT_CAP_LISP_EVAL,   /* read and evaluate one form */
     CF_RT_CAP_LISP_TO_INT, /* decode a fixnum result */
     CF_RT_CAP_LISP_PRINT,  /* format a value into the caller's buffer */
+    CF_RT_CAP_LISP_COMPILE, /* CORE: read a form and emit bytecode for the VM */
     CF_RT_CAP_LISP_VM,     /* the evaluator as netlist: bytecode VM */
 
     CF_RT_CAP_COUNT

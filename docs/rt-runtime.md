@@ -202,9 +202,22 @@ on native is a real number, not an adverb: the Lisp VM is 476 nodes and compiles
 in about half a millisecond, against one call for the `CORE` version.
 
 `cfrt_lisp_vm` is the first capability on this path: `NUM/ADD/SUB/MUL/LT/JZ/JMP/
-HALT` over a caller-declared stack, **2,553 LUTs and 0 BRAM** on iCE40, and
-`make test-rt` checks the same six expressions three ways — the `CORE` Lisp
-runtime, the lowered body natively, and the lowered body in Verilator.
+HALT` over a caller-declared stack, **2,586 LUTs and 0 BRAM** on iCE40.
+
+The split is the honest one for hardware: **reading needs text and recursion, so
+the reader and the compiler stay on the host** (`cfrt_lisp_compile`, a `CORE`
+capability, emits bytecode from a source form), and **the evaluator is the
+circuit**. A program can therefore do the whole thing:
+
+```c
+n = cfrt_lisp_compile(heap, "(if (< (* 2 3) (+ 2 5)) (* 6 7) (- 100 1))", code, 32);
+printf("%u\n", cfrt_lisp_vm(code, n));      /* 42, natively and in Verilator */
+```
+
+`make test-rt` checks that chain seven ways: it compiles each expression with
+`cfrt_lisp_compile`, embeds the emitted words in a program that *only* calls the
+lowered VM, and compares three answers — the `CORE` evaluator on the source, the
+lowered VM natively, and the lowered VM in Verilator.
 
 ## Why netlist, not generated C
 

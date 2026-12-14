@@ -383,6 +383,114 @@ static void lisp_print_value(unsigned *heap, unsigned value, LispOut *o, int dep
     lisp_put(o, ')');
 }
 
+/* --- the compiler: source form -> the bytecode the lowered VM runs -------- */
+
+/* Instruction: bits 31..28 opcode, low 28 payload; the same encoding as
+ * src/runtime/lisp/lisp_vm.c. The reader lives here, on the host, because
+ * reading needs text and recursion; the evaluator is the part that becomes a
+ * circuit. */
+enum {
+    LISP_OP_NUM = 0, LISP_OP_ADD, LISP_OP_SUB, LISP_OP_MUL,
+    LISP_OP_LT, LISP_OP_JZ, LISP_OP_JMP, LISP_OP_HALT,
+};
+
+typedef struct {
+    unsigned *code;
+    unsigned  capacity;
+    unsigned  count;
+} LispCode;
+
+#define LISP_WORD(op, payload) (((unsigned)(op) << 28) | ((unsigned)(payload) & 0x0FFFFFFFu))
+
+static int lisp_emit(LispCode *out, unsigned word) {
+    if (out->count >= out->capacity) return 0;
+    out->code[out->count++] = word;
+    return 1;
+}
+
+static void lisp_patch(LispCode *out, unsigned at, unsigned target) {
+    out->code[at] = LISP_WORD(out->code[at] >> 28, target);
+}
+
+static int lisp_compile(unsigned *heap, unsigned form, LispCode *out, int depth) {
+    if (depth > LISP_MAX_DEPTH) return 0;
+    if (LISP_TAG(form) == 0u) {
+        int value = lisp_int(form);
+        if (value < -(1 << 27) || value >= (1 << 27)) return 0;
+        return lisp_emit(out, LISP_WORD(LISP_OP_NUM, value < 0 ? (unsigned)(value + (1 << 28)) : (unsigned)value));
+    }
+    if (LISP_TAG(form) != 1u) return 0;             /* symbols have no constant */
+
+    unsigned op = lisp_car(heap, form);
+    unsigned args = lisp_cdr(heap, form);
+    if (LISP_TAG(op) != 2u || LISP_PAYLOAD(op) >= LISP_NAME_BASE) return 0;
+    int sym = (int)LISP_PAYLOAD(op);
+
+    if (sym == LISP_SYM_QUOTE) {
+        unsigned value = lisp_car(heap, args);
+        if (LISP_TAG(value) != 0u) return 0;        /* only numbers are data here */
+        return lisp_compile(heap, value, out, depth + 1);
+    }
+    if (sym == LISP_SYM_IF) {
+        unsigned cond = lisp_car(heap, args);
+        unsigned tail = lisp_cdr(heap, args);
+        unsigned rest = lisp_cdr(heap, tail);
+        unsigned jz, jmp, target;
+        if (LISP_TAG(tail) != 1u || LISP_TAG(rest) != 1u) return 0;   /* two arms */
+        unsigned then_form = lisp_car(heap, tail);
+        unsigned else_form = lisp_car(heap, rest);
+        if (!lisp_compile(heap, cond, out, depth + 1)) return 0;
+        jz = out->count;
+        if (!lisp_emit(out, LISP_WORD(LISP_OP_JZ, 0))) return 0;
+        if (!lisp_compile(heap, then_form, out, depth + 1)) return 0;
+        jmp = out->count;
+        if (!lisp_emit(out, LISP_WORD(LISP_OP_JMP, 0))) return 0;
+        target = out->count;
+        lisp_patch(out, jz, target);
+        if (!lisp_compile(heap, else_form, out, depth + 1)) return 0;
+        lisp_patch(out, jmp, out->count);
+        return 1;
+    }
+    if (sym == LISP_SYM_ADD || sym == LISP_SYM_SUB || sym == LISP_SYM_MUL ||
+        sym == LISP_SYM_LT) {
+        unsigned word;
+        int count = 0;
+        if (sym == LISP_SYM_SUB && LISP_TAG(lisp_cdr(heap, args)) != 1u) {
+            /* Unary minus has no operand to subtract from. */
+            if (!lisp_emit(out, LISP_WORD(LISP_OP_NUM, 0))) return 0;
+        }
+        while (LISP_TAG(args) == 1u) {
+            if (!lisp_compile(heap, lisp_car(heap, args), out, depth + 1)) return 0;
+            count++;
+            if (count > 1) {
+                word = LISP_WORD(sym == LISP_SYM_ADD ? LISP_OP_ADD :
+                                 sym == LISP_SYM_SUB ? LISP_OP_SUB :
+                                 sym == LISP_SYM_MUL ? LISP_OP_MUL : LISP_OP_LT, 0);
+                if (!lisp_emit(out, word)) return 0;
+            }
+            args = lisp_cdr(heap, args);
+        }
+        return count > 0;
+    }
+    return 0;
+}
+
+/* Compiles one source form into `code`. Returns the instruction count, or 0 when
+ * the form is outside the bytecode subset (the CORE evaluator is the fallback).
+ * The trailing HALT leaves one result on the stack. */
+unsigned cfrt_lisp_compile(unsigned *heap, void *text, unsigned *code, unsigned capacity) {
+    LispCode out;
+    int pos = 0;
+    unsigned form = lisp_read(heap, (const char *)text, &pos, 0);
+    if (form == LISP_NIL) return 0;
+    out.code = code;
+    out.capacity = capacity;
+    out.count = 0;
+    if (!lisp_compile(heap, form, &out, 0)) return 0;
+    if (!lisp_emit(&out, LISP_WORD(LISP_OP_HALT, 0))) return 0;
+    return out.count;
+}
+
 /* --- the capabilities ---------------------------------------------------- */
 
 unsigned cfrt_lisp_init(unsigned *heap, unsigned cells) {
