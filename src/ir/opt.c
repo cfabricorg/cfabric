@@ -1535,7 +1535,9 @@ static void pass_const_and_sr(uint32_t start, uint32_t end, uint8_t num_params, 
                     n->in1  = WIRE_NONE;
                     n->next = (uint16_t)cn->imm;
                     op = n->op;
-                } else if (cn->op == OP_FCMP) {
+                } else if (cn->op == OP_FCMP &&
+                           (op == OP_BRNZ || cn->aux == CC_EQ || cn->aux == CC_NE)) {
+                    /* Inverting an ordered comparison must also match NaNs. */
                     n->op    = OP_BR_FCMP;
                     n->aux   = (op == OP_BRZ) ? invert_cc(cn->aux) : cn->aux;
                     n->flags = (cn->flags & FLAG_F32);
