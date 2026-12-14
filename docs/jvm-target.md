@@ -242,8 +242,9 @@ Plan, in measured increments:
       runs under `java` and its stdout matches `clang -O2`.
 - [x] **M5.2 — libc shim: memory, strings, math.** `memcpy`/`memmove`/`memset`
       (`System.arraycopy` / `Arrays.fill`), `strlen`/`strcmp` (small loops),
-      `malloc`/`calloc`/`free` (an 8 MiB bump region in the shadow heap; `free`
-      is a no-op), `atoi`/`atol`/`atoll` (a digit loop), `sin`/`cos`
+      `malloc`/`calloc`/`free` (an 8 MiB region in the shadow heap with an
+      address-ordered free list, splitting and coalescing), `atoi`/`atol`/
+      `atoll` (a digit loop), `sin`/`cos`
       (`Math.*`) and `getenv` (`NULL`, except `PATH` so non-nullness checks
       behave). Unlocks 12, 16, 29, 31, 37, 46, 47.
 - [x] **M5.3 — stack frames.** `STACK_ADDR` lowers to `frame_base + imm`.
@@ -800,7 +801,6 @@ localised change, M needs a design decision, L is a project of its own.
 | :--- | :--- | :--- | :--- |
 | Codegen | Lower the `V*` ops natively | Vectorised C currently runs as its scalar loop. Emitting 128-bit values (two `long`s or an arena-backed temp) for `VLOAD`/`VADD`/`VMAX`/`VMIN`/`VSPLAT`/`VSTORE` would speed up the SIMD templates without changing results. | L |
 | Performance | Region-aware split parts | Every basic block is a part, so a hot loop that crosses a boundary pays a state-array round trip (measured 3–5×). An attempt merged consecutive blocks into single-entry regions and passed every differential test with no size limit, but broke under the tiny-budget path the tests use: a part is entered only at its first instruction, so (a) a label may join a region only when every edge into it starts inside the region, and (b) a budget cut must leave no label after it that is entered from before it or from after the region. Both were enforced, and `tests/jvm/{floating,computed_goto,printf_rt}.c` still disagreed with clang, so the local state at a cut inside a merged region has a further boundary-dependent problem to isolate (a minimal failing shape is a float `if/else` in a loop with `CF_JVM_FORCE_SPLIT=64`). | M |
-| Memory | `malloc` with real reuse | The bump allocator never reuses memory and is fixed at 8 MiB. A simple free-list or a Java-side allocator would lift both limits. | M |
 | Threads | `VarHandle` atomics | Only relevant if a host ever calls the class from several threads; today the target has no threading model, so plain operations are exactly atomic. | L |
 | Types | 128-bit `long double` | `long double` is f64; `va_arg` and aggregates wider than 8 bytes are diagnosed. | L |
 
@@ -869,14 +869,15 @@ region-aware parts that starts from the drawdown in its `Pending work` row.
   `memcpy`/`memmove`/`memset`, `strlen`/`strcmp`,
   `strtol`/`strtoll`/`strtoul`/`strtoull`/`strtod`/`atof`, `memchr`,
   `strcspn`/`strspn`/`strpbrk`, `strncat`/`strcat`, `qsort`,
-  `malloc`/`calloc`/`free` (bump allocation, `free` is a no-op),
+  `malloc`/`calloc`/`free` (8-byte boundary tags, first fit over an
+  address-ordered free list, splitting and neighbour coalescing),
   `atoi`/`atol`/`atoll`, `sin`/`cos` and `getenv` (NULL except `PATH`).
-  `strtof`, `strtol` saturation at the type limits, `strtod`'s
-  `inf`/`nan`/hex forms and the rest are diagnostics or approximations:
-  `strtod` scans a decimal prefix and lets `Double.parseDouble` round it, so
-  ordinary input is exact. `qsort` is an insertion sort (fine for the sizes
-  the corpus uses; a large array would be quadratic). `malloc` never reuses
-  memory and the region is fixed at 8 MiB.
+  `strtol`/`strtoul` saturate at the type limits, both `strtod` and `strtof`
+  understand `inf`/`infinity`/`nan(...)` and hexadecimal floats, `%g`,
+  integer precision and `-0.0` match C, `printf`/`snprintf` accept a runtime
+  format, and `qsort` is a heapsort. The allocator never returns memory to
+  the host and its region is fixed at 8 MiB, so the peak live set still has
+  to fit; `free` returns blocks to the list for reuse.
 - A framed core (address-taken locals or `alloca`) can be split: the frame
   base travels in the splitter's state arrays and the dispatcher owns its
   allocation and release. A computed-goto core still cannot split, because its

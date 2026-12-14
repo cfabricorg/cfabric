@@ -265,6 +265,15 @@ All notable changes to CFabric are recorded here. The format follows
   brace-initialised local struct array in `tests/jvm/qsort.c` is the
   regression.
 
+- **JVM target: malloc/free with a real free list.** The shim's allocator was
+  a pure bump pointer: `free` was a no-op, so any long-running loop leaked the
+  fixed 8 MiB region.  Blocks now carry an 8-byte boundary tag (size with a
+  free bit), allocation is first fit over an address-ordered free list with
+  splitting, and `free` reinserts the block and coalesces with its physical
+  neighbours.  `tests/jvm/malloc_reuse.c` runs 20k alloc/free cycles, checks
+  that live blocks survive the reuse of their neighbours, and that freeing
+  everything coalesces into one 100 KiB block.
+
 - **SROA: scope a leaked stack address to its object.** The conservative fix
   above disabled promotion for the whole core when any stack base escaped.
   The C frontend now records every local object's extent in the frame
