@@ -321,6 +321,7 @@ def main():
             ]
             env = dict(os.environ)
             env["CF_ROCM_LIB_DIR"] = libdir
+            arch = env.get("CF_HIP_ARCH", "gfx900")
             allok = cc.returncode == 0
             detail = cc.stderr[:200]
             for extra, name in kernels:
@@ -330,7 +331,7 @@ def main():
                     allok = False
                     detail = f"{name}: emit {e.stderr[:120]}"
                     break
-                got = subprocess.run([cexe, path], capture_output=True, text=True,
+                got = subprocess.run([cexe, path, arch], capture_output=True, text=True,
                                      env=env, timeout=300)
                 if got.returncode != 0 or not got.stdout.startswith("OK code="):
                     allok = False
