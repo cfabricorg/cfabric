@@ -320,11 +320,12 @@ the same program can be run both ways:
 ```
 
 The TypeScript runtime is the first consumer, and the port is incremental.
-Fifteen helpers are in the catalog — the string reference count and equality, the
-boxed value constructors, the typed boundaries, truthiness, and the collection
-cluster (`CfTsCollection`: create, append, set a property, release, all
-reference-counted) — and `--rt=synth` uses them while the remaining helpers still
-come from the embedded archive. That unit compiles to **3312 bytes**:
+Twenty helpers are in the catalog — the string reference count, equality and
+allocation, the boxed value constructors, the typed boundaries, truthiness, the
+collection cluster (`CfTsCollection`: create, append, set a property, release,
+all reference-counted), and the string joiner with its number formatter — and
+`--rt=synth` uses them while the remaining helpers still come from the embedded
+archive. That unit compiles to **6976 bytes**:
 
 ```
 CF_RT_CORE_TRACE=1 ./cfabric --rt=synth program.ts
@@ -332,9 +333,20 @@ CF_RT_CORE_TRACE=1 ./cfabric --rt=synth program.ts
 [rt-core] __cf_ts_string_release @ slab+28
 [rt-core] __cf_ts_any_empty @ slab+100
 ...
-[rt-core] __cf_ts_object_set @ slab+2164
-[rt-core] unit <ts runtime>: 3312 bytes
+[rt-core] unit <ts runtime>: 6976 bytes
 ```
+
+`CF_RT_CORE_DUMP=<path>` writes the exact unit the compiler compiled, which is
+what a diagnostic inside it refers to.
+
+**The formatter has no library behind it.** `cf_ts_format_number` used ryu for
+shortest round-trip digits. A CORE unit cannot link ryu, so the ported version
+raises `%.*e` precision until `strtod` returns the same double — at most 17
+attempts — and then applies the same ECMAScript rules (fixed point below
+`1e21`, exponent form below `1e-7`, `Infinity`, `NaN`, negative zero) with the
+archive's own formatting tail. `make test-ts` pins the values where that choice
+shows: `0.1`, `1/3`, `1.7976931348623157e+308`, `123456789012345680000`, `1e+21`,
+`2.220446049250313e-16`.
 
 A unit is compiled without headers, so the layouts it shares with the linked
 runtime (`CfTsString`, `CfTsAny`, `CfTsProperty`, `CfTsCollection`, the tag enum)

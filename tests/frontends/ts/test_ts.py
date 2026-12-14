@@ -466,6 +466,25 @@ def test_rt_mode():
             comparable += 1
     assert comparable >= 6, f"only {comparable} examples produced output; A/B is weak"
 
+    # The formatter has no library behind it in synth mode: the ported
+    # cf_ts_format_number replaces ryu with a shortest-round-trip precision
+    # loop, so pin the values where that decision is visible.
+    fmt = """
+        function main(): void {
+            console.log(0.1);
+            console.log(1 / 3);
+            console.log(1.7976931348623157e308);
+            console.log(123456789012345680000);
+            console.log(1e21);
+            console.log(2.220446049250313e-16);
+            console.log("x" + 0.1 + "y");
+        }
+    """
+    fmt_out = ("0.1\n0.3333333333333333\n1.7976931348623157e+308\n"
+               "123456789012345680000\n1e+21\n2.220446049250313e-16\nx0.1y\n")
+    run("--lang=ts", "-e", fmt, stdout=fmt_out)
+    run("--rt=synth", "--lang=ts", "-e", fmt, stdout=fmt_out)
+
     # The typed boundary is the ported `expect_number`: same message, same status.
     run("--rt=synth", "--lang=ts", "-e", """
         function main(): void {

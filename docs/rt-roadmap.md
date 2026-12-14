@@ -117,7 +117,8 @@ link set*, plus registering the entry points. That is the missing middle.
 | **E2** ✅ | `--rt=embedded\|synth` (embedded default); port `__cf_ts_*` string retain/release. | TS suite green on both paths; the ported unit is **100 bytes** for 8 lines of runtime, against the 110,088-byte embedded archive it has not yet replaced. |
 | **E3** ✅ | Boxed `CfTsAny` constructors and the number/bool paths. | 6 more helpers; the unit is **720 bytes** for 8 of them, and every example's stdout, status and diagnostics match through both modes. |
 | **E4** ✅ | Collections (`CfTsCollection`, reference-counted). | 7 more helpers (`any_retain`, `string_equal`, `any_array`, `any_object`, `array_push`, `any_release`, `object_set`); **15 helpers, 3312 bytes**. |
-| **E5** | JSON (`ts_json.c`). | As above, then remove the archive from the default build. |
+| **E5a** ✅ | The string side: allocation, the joiner, and a formatter with no ryu. | 5 more helpers (**20, 6976 bytes**); every example and the pinned number spellings match through both modes. |
+| **E5b** | `any_add`, `any_equal`, `any_get`, the log helpers, and JSON (`ts_json.c`). | As above, then remove the archive from the default build. |
 
 ### State of E1
 
@@ -203,6 +204,21 @@ bytes, and a stale file is a test failure with the command to fix it.
 
 That leaves the behaviour check doing what it should — proving the ported
 semantics match — instead of doubling as a layout assertion.
+
+### State of E5a
+
+The string side is ported: allocation, the part joiner, and
+`cf_ts_format_number`. The last one is the slice's real finding — it used **ryu**
+for shortest round-trip digits, and a CORE unit cannot link a library. The ported
+version raises `%.*e` precision until `strtod` returns the same double (at most
+17 attempts) and then applies the archive's own ECMAScript formatting tail, so
+the digits are the shortest that round-trip and the spelling rules are unchanged.
+`make test-ts` pins the values where that decision is visible, including
+`1.7976931348623157e+308` and `2.220446049250313e-16`.
+
+That leaves E5b as the last slice: `any_add`, `any_equal`, `any_get`, the log
+helpers and the 322 lines of JSON. Only then can the archive go, and only then
+does the gate's "no library" check become observable end to end.
 
 ### Preconditions, decided here so E1 does not stall
 

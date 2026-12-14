@@ -66,6 +66,19 @@ All notable changes to CFabric are recorded here. The format follows
   identical stdout, status and diagnostics, including the typed-boundary message
   and exit code.
 
+- **The TypeScript string side, and a formatter without ryu**
+  (`src/ir/rt_caps.c`, `tools/gen_ts_core_prelude.py`): `cf_ts_new_string`,
+  `__cf_ts_join_parts`, `any_from_string`, `any_expect_string` and
+  `cf_ts_format_number` — twenty helpers, **6976 bytes**. The formatter is the
+  interesting one: it used ryu for shortest round-trip digits, which a CORE unit
+  cannot link. The ported version raises `%.*e` precision until `strtod` returns
+  the same double (at most 17 attempts) and reuses the archive's ECMAScript
+  formatting tail, so the digits are still the shortest that round-trip.
+  `make test-ts` pins `0.1`, `1/3`, `1.7976931348623157e+308`,
+  `123456789012345680000`, `1e+21` and `2.220446049250313e-16` in both modes.
+  `CF_RT_CORE_DUMP=<path>` writes the unit the compiler compiled, which is what
+  a diagnostic inside it refers to.
+
 - **The TypeScript collection cluster, and a generated prelude**
   (`src/ir/rt_caps.c`, `tools/gen_ts_core_prelude.py`): `any_retain`,
   `string_equal`, `any_array`, `any_object`, `array_push`, `any_release` and

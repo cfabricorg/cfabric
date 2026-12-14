@@ -217,6 +217,10 @@ static int compile_unit(char *text, const char *unit_name) {
     g_cf.cli_flags    &= ~(CLI_VERILOG | CLI_BARE_METAL | CLI_HOSTED |
                            CLI_EMIT_ONLY | CLI_GPU_DUMP);
 
+    if (getenv("CF_RT_CORE_DUMP")) {
+        FILE *dump = fopen(getenv("CF_RT_CORE_DUMP"), "w");
+        if (dump) { fputs(text, dump); fclose(dump); }
+    }
     cf_frontend_compile(CF_LANG_C, text, unit_name);
     free(text);
     cf_fabric_flush_icache(g_cf.jit_buf, g_cf.jit_len);

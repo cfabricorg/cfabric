@@ -584,6 +584,244 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "    *slot = ++collection->length;\n"
             "}\n",
     },
+    [CF_RT_CAP_TS_NEW_STRING] = {
+        .name       = "cfrt_ts_new_string",
+        .ret_base   = TY_U32,
+        .ret_ptr    = 1,
+        .param_base = { TY_U32 },
+        .nparams    = 1,
+        .summary    = "TypeScript string allocation (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "cf_ts_new_string",
+        .source =
+            "CfTsString *cf_ts_new_string(size_t length) {\n"
+            "    CfTsString *string = malloc(sizeof(CfTsString) + length * sizeof(uint16_t));\n"
+            "    if (!string) abort();\n"
+            "    string->refs = 1;\n"
+            "    string->length = length;\n"
+            "    return string;\n"
+            "}\n"
+,
+    },
+    [CF_RT_CAP_TS_FORMAT_NUMBER] = {
+        .name       = "cfrt_ts_format_number",
+        .ret_base   = TY_U32,
+        .param_base = { TY_F64, TY_U32 },
+        .param_ptr  = { 0, 1 },
+        .nparams    = 2,
+        .summary    = "TypeScript number to text, ECMAScript rules (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "cf_ts_format_number",
+        .source =
+            "size_t cf_ts_format_number(double number, char *text) {\n"
+            "    char buffer[40];\n"
+            "    char shortest[32];\n"
+            "    int precision, exp = 0, whole, size = 0, i, mantissa = 0, last;\n"
+            "    int negative_exp = 0;\n"
+            "    const char *src;\n"
+            "    const char *end;\n"
+            "    const char *exponent;\n"
+            "    const char *digits;\n"
+            "    char *out = text;\n"
+            "    size_t length;\n"
+            "    if (number != number) {\n"
+            "        text[0] = 'N'; text[1] = 'a'; text[2] = 'N';\n"
+            "        return 3;\n"
+            "    }\n"
+            "    if (number > 1.7976931348623158e308) {\n"
+            "        text[0] = 'I'; text[1] = 'n'; text[2] = 'f'; text[3] = 'i';\n"
+            "        text[4] = 'n'; text[5] = 'i'; text[6] = 't'; text[7] = 'y';\n"
+            "        return 8;\n"
+            "    }\n"
+            "    if (number < -1.7976931348623158e308) {\n"
+            "        text[0] = '-'; text[1] = 'I'; text[2] = 'n'; text[3] = 'f';\n"
+            "        text[4] = 'i'; text[5] = 'n'; text[6] = 'i'; text[7] = 't';\n"
+            "        text[8] = 'y';\n"
+            "        return 9;\n"
+            "    }\n"
+            "    if (number == 0) { text[0] = '0'; return 1; }\n"
+            "    /* Shortest round-trip digits, without a dedicated float printer: raise\n"
+            "     * the precision until the decimal text parses back to the same double.\n"
+            "     * This is what ryu computes in one pass; 17 attempts is the whole cost. */\n"
+            "    for (precision = 0; precision < 17; precision++) {\n"
+            "        snprintf(buffer, sizeof buffer, \"%.*e\", precision, number);\n"
+            "        if (strtod(buffer, 0) == number) break;\n"
+            "    }\n"
+            "    src = buffer;\n"
+            "    while (*src && *src != 'e') {\n"
+            "        if (mantissa < 24) shortest[mantissa++] = *src;\n"
+            "        src++;\n"
+            "    }\n"
+            "    last = mantissa;\n"
+            "    while (last > 1 && shortest[last - 1] == '0') last--;\n"
+            "    if (last > 1 && shortest[last - 1] == '.') last--;\n"
+            "    for (i = 0; i < last; i++) shortest[size + i] = shortest[i];\n"
+            "    size = last;\n"
+            "    shortest[size++] = 'E';\n"
+            "    if (*src == 'e') src++;\n"
+            "    if (*src == '+') src++;\n"
+            "    if (*src == '-') { negative_exp = 1; src++; }\n"
+            "    while (src[0] == '0' && src[1] != 0) src++;\n"
+            "    while (*src) shortest[size++] = *src++;\n"
+            "    shortest[size] = 0;\n"
+            "    end = shortest + size;\n"
+            "    exponent = 0;\n"
+            "    for (src = shortest; src < end; src++)\n"
+            "        if (*src == 'E') { exponent = src; break; }\n"
+            "    if (!exponent) {\n"
+            "        for (i = 0; i < size; i++) text[i] = shortest[i];\n"
+            "        return (size_t)size;\n"
+            "    }\n"
+            "    for (src = exponent + 1; src < end; src++) exp = 10 * exp + (*src - '0');\n"
+            "    if (negative_exp) exp = -exp;\n"
+            "    digits = shortest;\n"
+            "    if (*digits == '-') *out++ = *digits++;\n"
+            "    if (exp < -6 || exp >= 21) {\n"
+            "        length = (size_t)(exponent - digits);\n"
+            "        for (i = 0; i < (int)length; i++) out[i] = digits[i];\n"
+            "        out += length;\n"
+            "        *out++ = 'e';\n"
+            "        *out++ = negative_exp ? '-' : '+';\n"
+            "        length = (size_t)(end - (exponent + 1));\n"
+            "        for (i = 0; i < (int)length; i++) out[i] = exponent[1 + i];\n"
+            "        return (size_t)(out - text) + length;\n"
+            "    }\n"
+            "    whole = exp + 1;\n"
+            "    if (whole <= 0) {\n"
+            "        *out++ = '0';\n"
+            "        *out++ = '.';\n"
+            "        while (whole < 0) { *out++ = '0'; whole++; }\n"
+            "    }\n"
+            "    for (; digits < exponent; digits++) {\n"
+            "        if (*digits == '.') continue;\n"
+            "        *out++ = *digits;\n"
+            "        if (exp >= 0 && --whole == 0 && digits + 1 < exponent) *out++ = '.';\n"
+            "    }\n"
+            "    while (whole > 0) { *out++ = '0'; whole--; }\n"
+            "    return (size_t)(out - text);\n"
+            "}\n"
+,
+    },
+    [CF_RT_CAP_TS_JOIN_PARTS] = {
+        .name       = "cfrt_ts_join_parts",
+        .ret_base   = TY_U32,
+        .ret_ptr    = 1,
+        .param_base = { TY_U32, TY_U32 },
+        .param_ptr  = { 1, 0 },
+        .nparams    = 2,
+        .summary    = "TypeScript string concatenation of parts (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_join_parts",
+        .source =
+            "static void cf_ts_core_part_ascii(CfTsStringPart *part, const char *text, size_t length) {\n"
+            "    size_t i;\n"
+            "    for (i = 0; i < length; i++) part->ascii[i] = text[i];\n"
+            "    part->length = length;\n"
+            "}\n"
+            "static void cf_ts_core_part_boolean(CfTsStringPart *part, bool value) {\n"
+            "    if (value) cf_ts_core_part_ascii(part, \"true\", 4);\n"
+            "    else cf_ts_core_part_ascii(part, \"false\", 5);\n"
+            "}\n"
+            "static void cf_ts_core_part_any(CfTsStringPart *part, const CfTsAny *value) {\n"
+            "    if (value->tag == CF_TS_UNDEFINED) { cf_ts_core_part_ascii(part, \"undefined\", 9); return; }\n"
+            "    if (value->tag == CF_TS_NULL) { cf_ts_core_part_ascii(part, \"null\", 4); return; }\n"
+            "    if (value->tag == CF_TS_BOOLEAN) { cf_ts_core_part_boolean(part, value->as.boolean); return; }\n"
+            "    if (value->tag == CF_TS_NUMBER) {\n"
+            "        part->length = cf_ts_format_number(value->as.number, part->ascii);\n"
+            "        return;\n"
+            "    }\n"
+            "    if (value->tag == CF_TS_STRING) {\n"
+            "        part->kind = CF_TS_PART_STRING;\n"
+            "        part->value.string = value->as.string;\n"
+            "        part->length = value->as.string->length;\n"
+            "        return;\n"
+            "    }\n"
+            "    if (value->tag == CF_TS_OBJECT) { cf_ts_core_part_ascii(part, \"[object Object]\", 15); return; }\n"
+            "    fprintf(stderr, \"cfabric: TypeScript: use JSON.stringify() to convert an array to text\\n\");\n"
+            "    exit(1);\n"
+            "}\n"
+            "static void cf_ts_core_part_to_string(CfTsStringPart *part) {\n"
+            "    switch (part->kind) {\n"
+            "    case CF_TS_PART_STRING: part->length = part->value.string->length; break;\n"
+            "    case CF_TS_PART_NUMBER:\n"
+            "        part->length = cf_ts_format_number(part->value.number, part->ascii);\n"
+            "        break;\n"
+            "    case CF_TS_PART_BOOLEAN: cf_ts_core_part_boolean(part, part->value.boolean != 0); break;\n"
+            "    case CF_TS_PART_ANY: cf_ts_core_part_any(part, part->value.any); break;\n"
+            "    }\n"
+            "}\n"
+            "CfTsString *__cf_ts_join_parts(CfTsStringPart *parts, size_t count) {\n"
+            "    size_t i, j, length = 0;\n"
+            "    CfTsString *string;\n"
+            "    uint16_t *out;\n"
+            "    for (i = 0; i < count; i++) {\n"
+            "        cf_ts_core_part_to_string(&parts[i]);\n"
+            "        length += parts[i].length;\n"
+            "    }\n"
+            "    string = cf_ts_new_string(length);\n"
+            "    out = string->text;\n"
+            "    for (i = 0; i < count; i++) {\n"
+            "        if (parts[i].kind == CF_TS_PART_STRING) {\n"
+            "            for (j = 0; j < parts[i].length; j++)\n"
+            "                out[j] = parts[i].value.string->text[j];\n"
+            "        } else {\n"
+            "            for (j = 0; j < parts[i].length; j++)\n"
+            "                out[j] = (unsigned char)parts[i].ascii[j];\n"
+            "        }\n"
+            "        out += parts[i].length;\n"
+            "    }\n"
+            "    return string;\n"
+            "}\n"
+,
+    },
+    [CF_RT_CAP_TS_ANY_FROM_STRING] = {
+        .name       = "cfrt_ts_any_from_string",
+        .ret_base   = TY_U32,
+        .ret_ptr    = 1,
+        .param_base = { TY_U32 },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "TypeScript boxed string (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_any_from_string",
+        .source =
+            "CfTsAny *__cf_ts_any_from_string(CfTsString *string) {\n"
+            "    CfTsAny *value = malloc(sizeof(CfTsAny));\n"
+            "    if (!value) abort();\n"
+            "    value->lifetime.refs = 1;\n"
+            "    value->tag = CF_TS_STRING;\n"
+            "    value->as.string = __cf_ts_string_retain(string);\n"
+            "    return value;\n"
+            "}\n"
+,
+    },
+    [CF_RT_CAP_TS_ANY_EXPECT_STRING] = {
+        .name       = "cfrt_ts_any_expect_string",
+        .ret_base   = TY_U32,
+        .ret_ptr    = 1,
+        .param_base = { TY_U32 },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "TypeScript typed boundary: expect a string (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_any_expect_string",
+        .source =
+            "CfTsString *__cf_ts_any_expect_string(const CfTsAny *value) {\n"
+            "    cf_ts_core_expect_tag(value, CF_TS_STRING, \"string\");\n"
+            "    return __cf_ts_string_retain(value->as.string);\n"
+            "}\n"
+,
+    },
 };
 
 /* Declarations shared by every capability in a group. Each capability's own

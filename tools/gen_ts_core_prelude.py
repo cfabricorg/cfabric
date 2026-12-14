@@ -42,6 +42,8 @@ void free(void *pointer);
 void *realloc(void *pointer, unsigned long bytes);
 void *calloc(unsigned long count, unsigned long size);
 int fprintf(void *stream, const char *format, ...);
+int snprintf(char *text, unsigned long size, const char *format, ...);
+double strtod(const char *text, char **end);
 void exit(int status);
 void abort(void);
 extern void *stderr;
@@ -53,6 +55,8 @@ static CfTsAny cf_ts_core_boolean[2];
  * linked runtime instead of the unit, so the unit declares them all up front. */
 CfTsAny *__cf_ts_any_retain(CfTsAny *value);
 void __cf_ts_any_release(CfTsAny *value);
+CfTsString *cf_ts_new_string(size_t length);
+size_t cf_ts_format_number(double number, char *text);
 CfTsString *__cf_ts_string_retain(CfTsString *string);
 void __cf_ts_string_release(CfTsString *string);
 bool __cf_ts_string_equal(const CfTsString *left, const CfTsString *right);
