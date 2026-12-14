@@ -118,6 +118,20 @@ def main():
             }
         """)
         verify(EXAMPLES / "ControlFlow.java", "1\n3\n3\n1\n4\n5\n")
+        verify(EXAMPLES / "Switch.java", "one, two\ntwo\nfive\nhello\nbye\n", "hey", "bye")
+        check("1\n2\n3\n", CF, "--lang=java", "-e", """
+            class Main { static void main() {
+                int i = 0;
+                outer: while (true) {
+                    switch (++i) {
+                        case 1: try { break; } finally { System.out.println(i); }
+                        case 2: try { continue outer; } finally { System.out.println(i); }
+                        default: break outer;
+                    }
+                }
+                switch ('x') { case 'x': switch (i) { case 3: System.out.println(i); } }
+            } }
+        """)
         assertions = tmp / "Assertions.java"
         assertions.write_text("""
             class Assertions {
@@ -370,6 +384,12 @@ class Child extends Parent {
         run(CF, "--lang=java", "--verilog", "--tb", "-o", tmp / "sum.v", "-e", numeric)
         foreign = (EXAMPLES / "Foreign.java").read_text()
         errors = [
+            (program("switch (1) { case 1: case 1: }"), "duplicate Java case"),
+            (program("switch (1) { default: default: }"), "duplicate Java default"),
+            (program("switch (1) { case 1: default -> {} }"), "expected ':'"),
+            (program("switch (1) { case 1: continue; }"), "outside Java loop"),
+            (program("int n=1; switch (1) { case n: }"), "constant case label"),
+            (program('switch (1) { case "a": }'), "incompatible Java case label"),
             (program("int while = 1;"), "expected a name"),
             (program("double d = 2e+;"), "missing Java exponent"),
             (program("if (42) {}"), "incompatible Java types"),

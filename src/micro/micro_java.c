@@ -54,7 +54,8 @@ static struct {
     MicroBuf *out;
     int pos, nclass, nmember, nlocal, entry, owner, method, handler;
     int depth, temp, argv, targets, ntokens, nlambda, ncapture;
-    bool arrows;
+    bool arrows, case_label;
+    int ncase;
     JCleanup *cleanup;
     JTarget target[J_DEPTH + 1];
     bool arrays;
@@ -486,7 +487,7 @@ static void index_program(void) {
         if (k == '[' && i != j.argv - 2) j.arrays = true;
         if (k == ARROW) j.arrows = j.objects = true;
         if (k == K_NEW && !at(i - 1, K_THROW)) j.objects = true;
-        if (k == K_THROW || k == K_CATCH || k == K_FINALLY) j.exceptions = true;
+        if (k == K_SWITCH || k == K_THROW || k == K_CATCH || k == K_FINALLY) j.exceptions = true;
         if (k == K_ASSERT && g_cf.java_assertions) j.exceptions = j.strings = true;
         if (named(i, "Linker")) j.ffm = true;
         plus |= k == '+';
@@ -582,6 +583,7 @@ static JValue member(int c, int token, const char *receiver, bool direct) {
     if (!id) JERR(token, "unknown Java member '%.*s'", NAME(token));
     JMember *m = &members[id];
     if (!m->shared && !receiver) JERR(token, "instance member '%.*s' requires an object", NAME(token));
+    if (j.case_label && (method || !m->fixed || !m->shared)) JERR(token, "expected constant case label");
     if (method) return call(id, 0, m->shared ? NULL : receiver, direct);
     if (j.static_init && m->shared && m->body) initialize_field(id);
     const char *code = m->shared ? format("jf%d", id) : format("(%s)->jf%d", receiver, id);
@@ -621,6 +623,7 @@ static JValue primary(void) {
         return value(at(t, '!') ? J_BOOL : v.type, format("(%.*s%s)", NAME(t), v.code));
     }
     if (take(K_NEW)) {
+        if (j.case_label) JERR(t, "expected constant case label");
         int c = type_at(j.pos++);
         if (c != J_UNKNOWN && at(j.pos, '[')) return new_array(c);
         if (c <= 0) JERR(t, "unknown Java class '%.*s'", NAME(t + 1));
@@ -640,6 +643,7 @@ static JValue primary(void) {
     name();
     JVar *v = local(t);
     if (v && !at(j.pos, '(')) {
+        if (j.case_label && !v->fixed) JERR(t, "expected constant case label");
         if (v->type == J_HANDLE) return invoke(v->extra);
         if (v->type == J_ARENA) return arena_string();
         if (v->type == J_EXCEPTION) {
@@ -799,7 +803,7 @@ static int jump_target(int reason, int label) {
             if (reason == J_CONTINUE && !t->loop) JERR(label, "continue requires a loop label");
             return i;
         }
-        if (t->loop) return i;
+        if (t->loop || (reason == J_BREAK && at(t->start, K_SWITCH))) return i;
     }
     if (label) JERR(label, "unknown Java label '%.*s'", NAME(label));
     JERR(j.pos, "loop transfer outside Java loop");
@@ -817,7 +821,7 @@ static void transfer(int reason, int target, const char *result) {
         OUT("jexit%d = %d; goto catch%d; }\n", f->id, target * 4 + reason, f->id);
     } else if (reason == J_RETURN) {
         OUT("return %s;\n", result ? result : "");
-    } else if (t->label) {
+    } else if (t->label || at(t->start, K_SWITCH)) {
         OUT("goto j%s%d;\n", reason == J_BREAK ? "break" : "continue", t->start);
     } else {
         OUT("%s;\n", reason == J_BREAK ? "break" : "continue");
@@ -966,6 +970,8 @@ static const char *condition(void) {
     return cond.code;
 }
 
+#include "micro_java_switch.inc"
+
 static void statement_body(void) {
     int start = j.pos;
     switch (tokens[start].kind) {
@@ -1006,6 +1012,7 @@ static void statement_body(void) {
         j.nlocal = saved;
         return;
     }
+    case K_SWITCH: switch_statement(); return;
     case K_ASSERT: j.pos++; assertion_statement(); return;
     case K_TRY: j.pos++; try_statement(); return;
     case K_THROW: j.pos++; throw_statement(); return;
@@ -1038,7 +1045,7 @@ static void statement_body(void) {
 
 static void statement(void) {
     if (++j.depth > J_DEPTH) JERR(j.pos, "Java statements nested too deeply");
-    j.used = 0;
+    size_t used = j.used;
     int label = 0;
     if (at(j.pos, ID) && at(j.pos + 1, ':')) {
         label = name();
@@ -1046,15 +1053,16 @@ static void statement(void) {
         for (int i = 1; i <= j.targets; i++)
             if (j.target[i].label && same(j.target[i].label, label))
                 JERR(label, "duplicate Java label '%.*s'", NAME(label));
-        OUT("{ ");
     }
     bool loop = at(j.pos, K_FOR) || at(j.pos, K_WHILE) || at(j.pos, K_DO);
-    bool target = label || loop;
+    bool wrap = label || at(j.pos, K_SWITCH), target = wrap || loop;
+    if (wrap) OUT("{ ");
     if (target) j.target[++j.targets] = (JTarget){j.pos, label, loop};
     if (label && at(j.pos, ID) && at(j.pos + 1, ':')) statement();
     else statement_body();
-    if (label) OUT("jbreak%d: ; }\n", j.target[j.targets].start);
+    if (wrap) OUT("jbreak%d: ; }\n", j.target[j.targets].start);
     if (target) j.targets--;
+    j.used = used;
     j.depth--;
 }
 
@@ -1063,7 +1071,7 @@ static void statement(void) {
 static void emit_runtime(void) {
     mb_emit_prelude(j.out);
     if (j.ffm) OUT("#include <ctype.h>\n#include <math.h>\n");
-    if (j.objects || j.arrays || j.strings || j.ffm) OUT("#include <stdlib.h>\n#include <string.h>\n");
+    if (j.objects || j.arrays || j.strings || j.ffm || j.exceptions) OUT("#include <stdlib.h>\n#include <string.h>\n");
     if (j.exceptions) OUT("static int je; static const char *jmessage;\n");
     if (j.objects || j.arrays || j.strings) OUT("static void *jalloc(size_t); static void jfree(void);\n");
     if (j.arrays || j.strings) OUT("static const char *jcat(const char *, const char *); static const char *jnum(long long);\n");

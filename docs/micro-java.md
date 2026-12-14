@@ -53,6 +53,11 @@ Use `break label;` to leave a labeled statement or block, and
 `continue label;` to advance an enclosing loop. Both run the `finally`
 blocks they exit.
 
+[Switch.java](../examples/micro/java/Switch.java) shows how to switch on
+integers, characters and strings. Colon labels fall through, and arrow rules
+select one arm. Both forms accept comma-separated cases. A plain `break`
+leaves the nearest loop or switch. A `continue` targets a loop.
+
 Assertions are disabled by default. Compile or run with `cfabric -ea File.java`
 to enable `assert condition;` and `assert condition : detail;`. A failed
 assertion evaluates the detail and throws `AssertionError`, catchable as
