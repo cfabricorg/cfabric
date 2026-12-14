@@ -846,7 +846,12 @@ static void emit_verilog_core(const IPCore *core) {
         bool f_push[VFIFO_MAX], f_pop[VFIFO_MAX], f_cnt[VFIFO_MAX], f_init[VFIFO_MAX];
         vfifo_usage(core, f_push, f_pop, f_cnt, f_init);
         for (int k = 0; k < s_fifo_count; k++) {
-            if (f_push[k]) v_printf("        %s_we    = 1'b0;\n", s_fifos[k].name);
+            /* Drive every output in the combinational default: a signal assigned
+             * only inside one state infers a latch, which Yosys rejects. */
+            if (f_push[k]) {
+                v_printf("        %s_we    = 1'b0;\n", s_fifos[k].name);
+                v_printf("        %s_wdata = 32'd0;\n", s_fifos[k].name);
+            }
             if (f_pop[k])  v_printf("        %s_re    = 1'b0;\n", s_fifos[k].name);
         }
     }

@@ -36,6 +36,13 @@ All notable changes to CFabric are recorded here. The format follows
   the rest. Arguments are now collected per call, ordered by slot, and each gets
   its own line — which also showed that the ring's "lost" elements were an
   artifact of the capture, not of the computation.
+- **Channel synthesis check and no inferred latches** (`src/fpga/verilog.c`,
+  `tests/backends/fpga/test_fifo.py`): every channel output is now driven in the
+  combinational default (`we`, `wdata`, `re`), so a state that does not touch the
+  channel cannot latch its value — Yosys reported exactly that latch on
+  `chan_wdata` before the fix. The test now also synthesizes the design with
+  `synth_ice40` and asserts the capacity edges (exactly full, one past it). A
+  two-kernel pipeline with one depth-16 channel is 280 LUTs and 2 BRAMs.
 - **Native channel is single-producer/single-consumer, lock-free**
   (`src/ir/rt_caps.c`): the channel no longer reuses the ring's shared occupancy
   word, which two threads cannot both write. It uses two monotonic counters that

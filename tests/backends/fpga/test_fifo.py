@@ -75,6 +75,28 @@ def run(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, text=True, **kw)
 
 
+def synth(v_path, tmp, name):
+    """Yosys synthesis of the generated top; returns a stat line or None."""
+    yosys = shutil.which("yosys")
+    if not yosys:
+        return None
+    js = os.path.join(tmp, name + ".json")
+    r = run([yosys, "-q", "-p",
+             f"read_verilog {v_path}; synth_ice40 -top cf_top -json {js}"])
+    if r.returncode != 0:
+        raise AssertionError(f"yosys failed:\n{r.stderr[-1200:]}")
+    # Count cells by type from the netlist model.
+    import json
+    model = json.load(open(js))
+    cells = model.get("modules", {}).get("cf_top", {}).get("cells", {})
+    kinds = {}
+    for c in cells.values():
+        kinds[c["type"]] = kinds.get(c["type"], 0) + 1
+    sb = kinds.get("SB_LUT4", 0)
+    bram = sum(n for k, n in kinds.items() if k.startswith("SB_RAM"))
+    return f"luts={sb} bram={bram}"
+
+
 def main():
     if not os.path.exists(CFABRIC):
         sys.exit(f"missing {CFABRIC}; run make first")
@@ -149,6 +171,53 @@ def main():
                     failures += 1
                 else:
                     print(f"PASS rtl sum={EXPECTED}")
+
+        # Capacity edges: exactly full, and one past it.
+        for n, want in ((16, 136), (17, 153)):
+            edge = SOURCE.replace("i <= 128", f"i <= {n}").replace("i < 128", f"i < {n}")
+            ec = os.path.join(tmp, f"edge{n}.c")
+            ev = os.path.join(tmp, f"edge{n}.v")
+            with open(ec, "w") as f:
+                f.write(edge)
+            r = run([CFABRIC, "--verilog", "--tb", "-o", ev, ec])
+            if r.returncode != 0:
+                print(f"FAIL edge {n}: {r.stderr[-400:]}")
+                failures += 1
+                continue
+            if not shutil.which("verilator"):
+                continue
+            eobj = os.path.join(tmp, f"edge{n}_obj")
+            sim = run(["verilator", "--binary", "-Wno-lint", "-Wno-MULTITOP",
+                       "--top-module", "tb_cf_top", "--Mdir", eobj,
+                       "-o", "sim", ev])
+            if sim.returncode != 0:
+                print(f"FAIL edge {n}: verilator: {sim.stderr[-600:]}")
+                failures += 1
+                continue
+            out = run([os.path.join(eobj, "sim")])
+            m = re.search(r"RESULT=(-?\d+)", out.stdout)
+            if not m or int(m.group(1)) != want:
+                got = m.group(1) if m else "TIMEOUT"
+                print(f"FAIL edge {n}: got {got}, want {want}")
+                failures += 1
+            else:
+                print(f"PASS edge N={n} sum={want}")
+
+        # Synthesis: the design alone (the testbench has an initial block).
+        dv_path = os.path.join(tmp, "pipeline_design.v")
+        r = run([CFABRIC, "--verilog", "-o", dv_path, c_path])
+        if r.returncode != 0:
+            print(f"FAIL synthesis input: {r.stderr[-400:]}")
+            failures += 1
+        elif not shutil.which("yosys"):
+            print("SKIP synthesis (yosys not installed)")
+        else:
+            try:
+                st = synth(dv_path, tmp, "cf_top")
+                print(f"PASS synthesis cf_top {st}")
+            except AssertionError as e:
+                print(f"FAIL synthesis: {e}")
+                failures += 1
 
     if failures:
         print(f"{failures} channel test(s) failed")

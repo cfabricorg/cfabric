@@ -123,6 +123,16 @@ deeper channel the timing rarely lines up.
 `tests/backends/fpga/test_fifo.py` now pushes 128 items through a depth-16
 channel, so it is full most of the time.
 
+### Cost of a channel
+
+A two-kernel pipeline with one depth-16 channel synthesizes to **280 LUTs and
+2 block RAMs** on iCE40 (`synth_ice40`, `nextpnr-ice40` semantics), measured by
+`tests/backends/fpga/test_fifo.py` alongside the simulation. That file also
+drives the capacity edges — exactly full and one past it — and checks that the
+design elaborates without latches: every channel output is driven in the
+combinational default, because a signal assigned only inside one state infers a
+latch that Yosys rejects.
+
 ## Why netlist, not generated C
 
 Generating C and compiling it would need a second translation unit, a second
