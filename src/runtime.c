@@ -565,35 +565,6 @@ void cf_run_parallel(cf_par_fn fn, int nchunks, void *ctx, int64_t trips) {
     pthread_mutex_unlock(&s_par_lock);
 }
 
-/* Appended capability bodies, so a diagnostic inside one names the capability
- * instead of a line number the user cannot find. */
-#define CF_DIAG_REGIONS 16
-static struct {
-    const char *name;
-    int first, last;
-} s_diag_regions[CF_DIAG_REGIONS];
-static int s_diag_region_count;
-
-void cf_diag_region_reset(void) { s_diag_region_count = 0; }
-
-void cf_diag_region_add(const char *name, int first, int last) {
-    if (!name || s_diag_region_count >= CF_DIAG_REGIONS) return;
-    s_diag_regions[s_diag_region_count].name  = name;
-    s_diag_regions[s_diag_region_count].first = first;
-    s_diag_regions[s_diag_region_count].last  = last;
-    s_diag_region_count++;
-}
-
-const char *cf_diag_region_find(int line, int *first) {
-    for (int i = 0; i < s_diag_region_count; i++) {
-        if (line >= s_diag_regions[i].first && line <= s_diag_regions[i].last) {
-            if (first) *first = s_diag_regions[i].first;
-            return s_diag_regions[i].name;
-        }
-    }
-    return NULL;
-}
-
 void cf_die(int line, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);

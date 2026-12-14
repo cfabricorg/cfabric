@@ -106,6 +106,35 @@ static size_t append_cap(char *text, size_t used, CfRtCap cap, bool *prelude_don
 
 #endif
 
+/* Appended capability bodies, so a diagnostic inside one names the capability
+ * instead of a line number the user cannot find. */
+#define CF_DIAG_REGIONS 16
+static struct {
+    const char *name;
+    int first, last;
+} s_diag_regions[CF_DIAG_REGIONS];
+static int s_diag_region_count;
+
+void cf_diag_region_reset(void) { s_diag_region_count = 0; }
+
+void cf_diag_region_add(const char *name, int first, int last) {
+    if (!name || s_diag_region_count >= CF_DIAG_REGIONS) return;
+    s_diag_regions[s_diag_region_count].name  = name;
+    s_diag_regions[s_diag_region_count].first = first;
+    s_diag_regions[s_diag_region_count].last  = last;
+    s_diag_region_count++;
+}
+
+const char *cf_diag_region_find(int line, int *first) {
+    for (int i = 0; i < s_diag_region_count; i++) {
+        if (line >= s_diag_regions[i].first && line <= s_diag_regions[i].last) {
+            if (first) *first = s_diag_regions[i].first;
+            return s_diag_regions[i].name;
+        }
+    }
+    return NULL;
+}
+
 /* LOWERED bodies are appended to the program's own translation unit, so each
  * must be self-contained: no includes, and static helpers named per capability.
  * `start_line` is where the appended text begins in the translation unit the

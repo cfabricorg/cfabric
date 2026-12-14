@@ -182,7 +182,14 @@ void cf_run_parallel(cf_par_fn fn, int nchunks, void *ctx, int64_t trips) {
 void cf_die(int line, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    cf_embed_format_location(g_cf.last_err, sizeof(g_cf.last_err), line);
+    int first = 0;
+    const char *region = line > 0 ? cf_diag_region_find(line, &first) : NULL;
+    if (region) {
+        snprintf(g_cf.last_err, sizeof(g_cf.last_err), "cfabric: %s:%d: ",
+                 region, line - first + 1);
+    } else {
+        cf_embed_format_location(g_cf.last_err, sizeof(g_cf.last_err), line);
+    }
     size_t n = strlen(g_cf.last_err);
     if (n < sizeof(g_cf.last_err))
         vsnprintf(g_cf.last_err + n, sizeof(g_cf.last_err) - n, fmt, ap);
