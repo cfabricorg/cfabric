@@ -94,16 +94,41 @@ static const char *scan_number(const char *s, int *kind) {
     return s;
 }
 
+static int keyword(CfStr word) {
+#define WORD(s, k) if (cf_str_eq(word, CF_STR_LIT(s))) return k
+    switch (word.len) {
+    case 2:
+        WORD("fn", V_FN); WORD("is", V_IS); WORD("as", V_AS);
+        WORD("if", V_IF); WORD("in", V_IN); WORD("or", V_OR_BLOCK);
+        break;
+    case 3:
+        WORD("pub", V_PUB); WORD("mut", V_MUT); WORD("for", V_FOR);
+        break;
+    case 4:
+        WORD("type", V_TYPE); WORD("enum", V_ENUM); WORD("chan", V_CHAN);
+        WORD("else", V_ELSE); WORD("goto", V_GOTO); WORD("true", V_TRUE);
+        break;
+    case 5:
+        WORD("union", V_UNION); WORD("const", V_CONST); WORD("match", V_MATCH);
+        WORD("break", V_BREAK); WORD("defer", V_DEFER); WORD("spawn", V_SPAWN);
+        WORD("false", V_FALSE);
+        break;
+    case 6:
+        WORD("module", V_MODULE); WORD("import", V_IMPORT); WORD("struct", V_STRUCT);
+        WORD("return", V_RETURN); WORD("unsafe", V_UNSAFE); WORD("assert", V_ASSERT);
+        break;
+    case 8:
+        WORD("continue", V_CONTINUE);
+        break;
+    case 9:
+        WORD("interface", V_INTERFACE);
+        break;
+    }
+#undef WORD
+    return V_NAME;
+}
+
 static void scan_token(VLexer *lex, unsigned depth) {
-    static const struct { const char *text; int kind; } words[] = {
-        {"module", V_MODULE}, {"import", V_IMPORT}, {"pub", V_PUB}, {"fn", V_FN},
-        {"struct", V_STRUCT}, {"union", V_UNION}, {"type", V_TYPE}, {"enum", V_ENUM},
-        {"interface", V_INTERFACE}, {"is", V_IS}, {"as", V_AS}, {"chan", V_CHAN},
-        {"const", V_CONST}, {"mut", V_MUT},
-        {"if", V_IF}, {"else", V_ELSE}, {"match", V_MATCH}, {"for", V_FOR}, {"in", V_IN}, {"or", V_OR_BLOCK},
-        {"return", V_RETURN}, {"break", V_BREAK}, {"continue", V_CONTINUE}, {"defer", V_DEFER},
-        {"spawn", V_SPAWN}, {"unsafe", V_UNSAFE}, {"goto", V_GOTO}, {"assert", V_ASSERT}, {"true", V_TRUE}, {"false", V_FALSE},
-    };
     static const struct { const char *text; int kind; } operators[] = {
         {">>>=", V_USHR_ASSIGN}, {">>>", V_USHR}, {">>=", V_SHR_ASSIGN}, {"<<=", V_SHL_ASSIGN},
         {"...", V_INCLUSIVE}, {"..", V_RANGE}, {":=", V_DECLARE}, {"==", V_EQ}, {"!=", V_NE},
@@ -130,14 +155,8 @@ static void scan_token(VLexer *lex, unsigned depth) {
         if (interpolated) kind = V_INTERPOLATED_STRING;
         lex->trailing_lines = end_line - lex->token.line;
     } else if (v_name_char((unsigned char)*start)) {
-        kind = V_NAME;
         do { end++; } while (v_name_char((unsigned char)*end));
-        CfStr text = cf_str_between(start, end);
-        for (size_t i = 0; i < sizeof(words) / sizeof(*words); i++) {
-            if (!cf_str_eq(text, cf_str_cstr(words[i].text))) continue;
-            kind = words[i].kind;
-            break;
-        }
+        kind = keyword(cf_str_between(start, end));
     } else if (*start == '@' && !strncmp(start, "@VMOD_FILE", sizeof("@VMOD_FILE") - 1) &&
                !v_name_char((unsigned char)start[sizeof("@VMOD_FILE") - 1])) {
         end = start + sizeof("@VMOD_FILE") - 1;
