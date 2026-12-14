@@ -19,6 +19,11 @@ cfabric --lang=swift -e 'var i = 0; var s = 0; while i < 10 { s = s + i; i = i +
 - top-level statements, `print(expr)` (prints with `%lld`)
 - recursive calls (on the host stack)
 
+Non-recursive functions also reach `--verilog`: `sq(7)` synthesizes `main` and
+`sq` with no `cfrt_*` module and Verilator prints `PRINTF=49` (`RESULT=0`,
+because the script entry returns 0). Recursive functions on RTL wait for the
+explicit stack work, the same as Lisp.
+
 Not in S1: structs, enums, optionals, arrays, strings, protocols, generics,
 closures, `&&`/`||` (diagnosed), ARC, and RTL lowering of recursive calls.
 Division by zero is the hardware semantics, unlike Swift's trap; the benchmark

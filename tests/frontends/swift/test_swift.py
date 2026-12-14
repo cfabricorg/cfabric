@@ -7,8 +7,10 @@ printed checksum must match the one swiftc produces and the other hosts agree
 on (tools/oracle.py checks that comparison); this test keeps the frontend
 itself covered without requiring swiftc.
 """
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -40,6 +42,25 @@ def main():
 
     r = compiler("--lang=swift", "-e", "print(nope)")
     assert r.returncode != 0 and "unknown variable" in r.stderr, r.stderr
+
+    if shutil.which("verilator"):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "sq.v"
+            r = compiler("--verilog", "--tb", "--lang=swift", "-e",
+                         "func sq(_ n: Int) -> Int { return n * n }\nprint(sq(7))",
+                         "-o", str(out))
+            assert r.returncode == 0, r.stderr
+            rtl = out.read_text()
+            assert "module main (" in rtl and "cfrt_" not in rtl
+            obj = Path(tmp) / "obj"
+            b = subprocess.run(["verilator", "--binary", "--Wno-lint",
+                                "--top-module", "tb_main", "--Mdir", str(obj),
+                                "-o", "sim", str(out)], capture_output=True,
+                               text=True, timeout=600)
+            assert b.returncode == 0, b.stderr
+            sim = subprocess.run([str(obj / "sim")], capture_output=True, text=True,
+                                 timeout=120)
+            assert "PRINTF=49" in sim.stdout, sim.stdout
 
     print("swift frontend tests passed")
     return 0
