@@ -22,14 +22,21 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **`bench/lisp/rule110.lisp`**: a 16-cell, 8-generation Rule 110 tape using
+  vectors, bitwise ops and tail loops; its checksum (49282) matches
+  `bench/c/rule110.c` in both the IR path and the VM oracle. `make-vector` now
+  zeroes the allocated words in both VMs (the first version read uninitialized
+  C locals in the VM, which the IR path's zeroed data arena did not).
 - **Lisp vectors** (`make-vector`, `vector-ref`, `vector-set!`; opcodes 26–28):
   a caller-owned 64-word bump-allocated heap inside the VM (out-of-range reads
   zero, writes are ignored), the same primitives in the capture VM, the CORE
   evaluator (lists of fixnums) and the direct IR lowering (a global data-arena
   heap plus a bump counter, bounds-checked with branches). Cost: base VM
-  5,144 -> 5,951 LUTs and capture 7,330 -> 8,223, because the 64-word heap is
+  5,144 -> 6,323 LUTs and capture 7,330 -> 8,470 (the zeroing loop is included), because the 64-word heap is
   synthesized as registers; getting it into BRAM is the next measured target.
-  The direct IR program still folds to a few LUTs.
+  The direct IR program still folds to a few LUTs. `bench/lisp/rule110.lisp`
+  matches `bench/c/rule110.c` at 49282 in the IR path and the VM oracle; the
+  VM zeroes vector words on allocation (and its area table row records that).
 - **Lisp bitwise operations** (`&`, `|`, `^`, `<<`, `>>`): new opcodes 21–25 in
   the VM and capture evaluator, compiled by `lisp_core.c` and lowered directly
   by `lisp_ir.c` (`OP_AND/OR/XOR/SHL/LSR`, shifts masked to 5 bits, `>>` logical

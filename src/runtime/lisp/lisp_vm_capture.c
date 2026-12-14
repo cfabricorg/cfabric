@@ -163,8 +163,10 @@ unsigned cfrt_lisp_vm_capture(unsigned *code, unsigned count) {
             stack[sp] = env[env_base + payload];
             sp = sp + 1;
         } else if (op == LISP_OP_VNEW) {
-            unsigned n = (unsigned)lisp_untag(stack[sp - 1]);
+            unsigned n = (unsigned)lisp_untag(stack[sp - 1]), i;
             stack[sp - 1] = lisp_tag((int)heap_used);
+            for (i = 0; i < n && heap_used + i < LISP_HEAP_WORDS; i++)
+                heap[heap_used + i] = 0u;
             heap_used = heap_used + n;
             if (heap_used > LISP_HEAP_WORDS) heap_used = LISP_HEAP_WORDS;
         } else if (op == LISP_OP_VGET) {

@@ -85,8 +85,11 @@ unsigned cfrt_lisp_vm(unsigned *code, unsigned count) {
                 done = 1;         /* the call depth is the program's bound */
             }
         } else if (op == LISP_OP_VNEW) {
-            unsigned n = stack[sp - 1];
+            /* A fresh vector is zeroed, like the IR heap and the C fixture. */
+            unsigned n = stack[sp - 1], i;
             stack[sp - 1] = heap_used;
+            for (i = 0; i < n && heap_used + i < LISP_HEAP_WORDS; i++)
+                heap[heap_used + i] = 0u;
             heap_used = heap_used + n;
             if (heap_used > LISP_HEAP_WORDS) heap_used = LISP_HEAP_WORDS;
         } else if (op == LISP_OP_VGET) {

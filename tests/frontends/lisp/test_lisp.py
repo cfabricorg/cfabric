@@ -94,6 +94,15 @@ def check_native(tmp):
 
 
 def check_verilog(tmp):
+    # The rule110 benchmark exercises vectors, bitwise ops and tail loops
+    # together; its checksum matches bench/c/rule110.c (49282).
+    rule = ROOT / "bench" / "lisp" / "rule110.lisp"
+    direct = compiler(str(rule))
+    vm_env = os.environ.copy(); vm_env["CF_LISP_VM"] = "1"
+    vm = subprocess.run([str(CFABRIC), str(rule)], env=vm_env, capture_output=True,
+                        text=True, timeout=180)
+    assert direct.stdout == "49282\n" and vm.stdout == "49282\n", (direct, vm)
+
     if not shutil.which("verilator"):
         print("SKIP verilog (verilator not installed)")
         return 0
