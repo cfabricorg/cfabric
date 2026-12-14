@@ -23,9 +23,7 @@ static void save_native_batch(VParser *p, bool final) {
     if (!g_cf.node_count || (!final && g_cf.node_count < MAX_NODES / 8)) return;
     if ((g_cf.cli_flags & CLI_GC_FUNCTIONS) && !(g_cf.cli_flags & CLI_HOSTED_OBJ)) return;
     size_t index = native_batches.count;
-    VNativeBatch *data = cf_vec_reserve(native_batches.data, &native_batches.capacity, index + 1, sizeof(*data));
-    if (!data) cf_die(line(p), "V: cannot reserve native code batches");
-    native_batches.data = data;
+    VNativeBatch *data = V_RESERVE(native_batches, index + 1, line(p), "V: cannot reserve native code batches");
     Node *nodes = malloc(g_cf.node_count * sizeof(*nodes));
     if (!nodes) cf_die(line(p), "V: cannot store native code batch");
     memcpy(nodes, g_cf.nodes, g_cf.node_count * sizeof(*nodes));

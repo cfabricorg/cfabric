@@ -39,10 +39,7 @@ static uint16_t bind_header_callbacks(VParser *p, const VForeign *function, VVal
     if (size < 0 || (size_t)size >= sizeof(name)) cf_die(at, "V: C callback bridge name is too long");
     const VType *params = foreign_params.data + function->param_offset;
     binding.external = declare_external(p, cf_str_cstr(name), function->result, params, function->count, false);
-    VBoundHeaderCall *data = cf_vec_reserve(bound_header_calls.data, &bound_header_calls.capacity,
-                                            bound_header_calls.count + 1, sizeof(*data));
-    if (!data) cf_die(at, "V: cannot collect C callback bridges");
-    bound_header_calls.data = data;
+    VBoundHeaderCall *data = V_RESERVE(bound_header_calls, bound_header_calls.count + 1, at, "V: cannot collect C callback bridges");
     data[bound_header_calls.count++] = binding;
     return binding.external;
 }

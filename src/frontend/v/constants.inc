@@ -1,9 +1,6 @@
 static void save_field_default(VField *field, VLexer expression) {
     if (field_defaults.count == UINT32_MAX) cf_die(expression.token.line, "V: too many field initializers");
-    VFieldDefault *data = cf_vec_reserve(field_defaults.data, &field_defaults.capacity,
-                                       field_defaults.count + 1, sizeof(*data));
-    if (!data) cf_die(expression.token.line, "V: out of memory for struct field defaults");
-    field_defaults.data = data;
+    VFieldDefault *data = V_RESERVE(field_defaults, field_defaults.count + 1, expression.token.line, "V: out of memory for struct field defaults");
     data[field_defaults.count++] = (VFieldDefault){.expression = expression, .function = WIRE_NONE};
     field->default_expression = (uint32_t)field_defaults.count;
 }
@@ -280,10 +277,7 @@ static VStaticValue coerce_static_element(VStaticValue value, VType type, int at
 static size_t reserve_static_items(size_t count, int at) {
     size_t base = static_array_items.count;
     if (!count) return base;
-    VStaticValue *data = cf_vec_reserve(static_array_items.data, &static_array_items.capacity,
-                                       base + count, sizeof(*data));
-    if (!data) cf_die(at, "V: cannot collect constant collection elements");
-    static_array_items.data = data;
+    V_RESERVE(static_array_items, base + count, at, "V: cannot collect constant collection elements");
     static_array_items.count += count;
     return base;
 }
@@ -299,10 +293,7 @@ static uint32_t finish_static_items(size_t base, bool save, int at) {
     size_t first = array_constants.count;
     if (save && count) {
         if (count > UINT32_MAX - first) cf_die(at, "V: too many constant collection elements");
-        VStaticValue *data = cf_vec_reserve(array_constants.data, &array_constants.capacity,
-                                            first + count, sizeof(*data));
-        if (!data) cf_die(at, "V: cannot allocate constant collection literal");
-        array_constants.data = data;
+        VStaticValue *data = V_RESERVE(array_constants, first + count, at, "V: cannot allocate constant collection literal");
         memcpy(data + first, static_array_items.data + base, count * sizeof(*data));
         array_constants.count += count;
     }

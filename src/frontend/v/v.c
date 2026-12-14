@@ -348,6 +348,15 @@ typedef struct {
     uint16_t function;
 } VFieldDefault;
 
+static void *v_reserve(void *old, size_t *capacity, size_t count, size_t size, int at, const char *message) {
+    void *data = cf_vec_reserve(old, capacity, count, size);
+    if (!data) cf_die(at, "%s", message);
+    return data;
+}
+
+#define V_RESERVE(vec, n, at, msg) \
+    ((vec).data = v_reserve((vec).data, &(vec).capacity, n, sizeof(*(vec).data), at, msg))
+
 static VProgram program;
 static VFunction functions[MAX_CORES];
 /* IDs plus one. Replacing a platform override retains its original slot. */
@@ -490,9 +499,7 @@ static size_t begin_field_set(const VRecord *record, int at) {
     size_t base = initialized_fields.count;
     if (!record->field_count) return base;
     size_t end = base + record->field_count;
-    bool *data = cf_vec_reserve(initialized_fields.data, &initialized_fields.capacity, end, sizeof(*data));
-    if (!data) cf_die(at, "V: cannot track initialized fields");
-    initialized_fields.data = data;
+    bool *data = V_RESERVE(initialized_fields, end, at, "V: cannot track initialized fields");
     initialized_fields.count = end;
     memset(data + base, 0, (end - base) * sizeof(*data));
     return base;
@@ -613,10 +620,7 @@ static VType bound_type(const VParser *p, CfStr name) {
 
 static uint16_t save_type_bindings(const VTypeBindings *bindings, int at) {
     if (type_bindings.count == UINT16_MAX) cf_die(at, "V: too many generic instances");
-    VTypeBindings *data = cf_vec_reserve(type_bindings.data, &type_bindings.capacity,
-                                          type_bindings.count + 1, sizeof(*data));
-    if (!data) cf_die(at, "V: cannot allocate generic type arguments");
-    type_bindings.data = data;
+    VTypeBindings *data = V_RESERVE(type_bindings, type_bindings.count + 1, at, "V: cannot allocate generic type arguments");
     data[type_bindings.count++] = *bindings;
     return (uint16_t)type_bindings.count;
 }
@@ -642,9 +646,7 @@ static VType callback_tag(VType result, const VType *params, uint8_t count, VPar
             return (VType)(VT_CALLBACK_BASE + i);
     }
     if (callbacks.count >= VT_ARRAY_BASE - VT_CALLBACK_BASE) cf_die(at, "V: too many callback types");
-    VCallback *data = cf_vec_reserve(callbacks.data, &callbacks.capacity, callbacks.count + 1, sizeof(*data));
-    if (!data) cf_die(at, "V: cannot allocate callback types");
-    callbacks.data = data;
+    VCallback *data = V_RESERVE(callbacks, callbacks.count + 1, at, "V: cannot allocate callback types");
     VCallback *type = &data[callbacks.count];
     *type = (VCallback){.result = result, .count = count, .mutable_params = mutable_params, .variadic = variadic};
     if (count) memcpy(type->params, params, count * sizeof(*params));
@@ -865,9 +867,7 @@ static VType result_tag(VType payload, int at) {
     for (size_t i = 0; i < results.count; i++)
         if (results.data[i].payload == payload) return (VType)(VT_RESULT_BASE + i);
     if (results.count == VT_POINTER_BASE - VT_RESULT_BASE) cf_die(at, "V: too many result types");
-    VResultType *data = cf_vec_reserve(results.data, &results.capacity, results.count + 1, sizeof(*data));
-    if (!data) cf_die(at, "V: cannot allocate result types");
-    results.data = data;
+    VResultType *data = V_RESERVE(results, results.count + 1, at, "V: cannot allocate result types");
     VResultType *result = &data[results.count];
     result->payload = payload;
     snprintf(result->name, sizeof(result->name), "!%s", payload == VT_VOID ? "" : type_name(payload));
@@ -878,9 +878,7 @@ static VType channel_tag(VType element, int at) {
     for (size_t i = 0; i < channels.count; i++)
         if (channels.data[i].element == element) return (VType)(VT_CHANNEL_BASE + i);
     if (channels.count == VT_RESULT_BASE - VT_CHANNEL_BASE) cf_die(at, "V: too many channel types");
-    VChannelType *data = cf_vec_reserve(channels.data, &channels.capacity, channels.count + 1, sizeof(*data));
-    if (!data) cf_die(at, "V: cannot allocate channel types");
-    channels.data = data;
+    VChannelType *data = V_RESERVE(channels, channels.count + 1, at, "V: cannot allocate channel types");
     VChannelType *channel = &data[channels.count];
     channel->element = element;
     int n = snprintf(channel->name, sizeof(channel->name), "chan %s", type_name(element));
@@ -904,10 +902,7 @@ static VType pointer_tag(VToken name_token, unsigned depth, bool opaque, VType t
         pointee = c_string ? VT_C_STRING : pointer_tag(name_token, 1, opaque, target);
     }
     if (pointer_types.count >= VT_CALLBACK_BASE - VT_POINTER_BASE) cf_die(name_token.line, "V: too many pointer types");
-    VPointerType *data = cf_vec_reserve(pointer_types.data, &pointer_types.capacity, pointer_types.count + 1,
-                                       sizeof(*data));
-    if (!data) cf_die(name_token.line, "V: cannot allocate pointer types");
-    pointer_types.data = data;
+    VPointerType *data = V_RESERVE(pointer_types, pointer_types.count + 1, name_token.line, "V: cannot allocate pointer types");
     data[pointer_types.count] = (VPointerType){.target = target, .pointee = pointee, .depth = (uint8_t)depth};
     strcpy(data[pointer_types.count].name, name);
     return (VType)(VT_POINTER_BASE + pointer_types.count++);
@@ -931,9 +926,7 @@ static VType array_tag(VType element, uint32_t length, int at) {
     for (size_t i = 0; i < arrays.count; i++)
         if (arrays.data[i].element == element && arrays.data[i].length == length) return (VType)(VT_ARRAY_BASE + i);
     if (arrays.count > UINT32_MAX - VT_ARRAY_BASE) cf_die(at, "V: too many array types");
-    VArrayType *data = cf_vec_reserve(arrays.data, &arrays.capacity, arrays.count + 1, sizeof(*data));
-    if (!data) cf_die(at, "V: cannot allocate array types");
-    arrays.data = data;
+    VArrayType *data = V_RESERVE(arrays, arrays.count + 1, at, "V: cannot allocate array types");
     const char *element_name = type_name(element);
     char prefix[sizeof("[4294967295]")] = "[]";
     if (length) snprintf(prefix, sizeof(prefix), "[%u]", length);
@@ -1853,10 +1846,7 @@ static VStaticValue c_integer_constant(VParser *p, VToken name) {
             if (is_unsigned && bits > INT32_MAX) type = bits <= UINT32_MAX ? VT_RUNE : VT_USIZE;
             if (!is_unsigned && (integer < INT32_MIN || integer > INT32_MAX)) type = VT_I64;
             VStaticValue value = {.type = type, .value.integer = integer};
-            VCIntegerConstant *data = cf_vec_reserve(c_integer_constants.data, &c_integer_constants.capacity,
-                                                     c_integer_constants.count + 1, sizeof(*data));
-            if (!data) cf_die(name.line, "V: cannot collect C integer constants");
-            c_integer_constants.data = data;
+            VCIntegerConstant *data = V_RESERVE(c_integer_constants, c_integer_constants.count + 1, name.line, "V: cannot collect C integer constants");
             data[c_integer_constants.count++] = (VCIntegerConstant){name.text, module, value};
             return value;
         }
@@ -1866,9 +1856,7 @@ static VStaticValue c_integer_constant(VParser *p, VToken name) {
 }
 
 static void save_constant(VConstant value, int at) {
-    VConstant *data = cf_vec_reserve(constants.data, &constants.capacity, constants.count + 1, sizeof(*data));
-    if (!data) cf_die(at, "V: cannot allocate constants");
-    constants.data = data;
+    VConstant *data = V_RESERVE(constants, constants.count + 1, at, "V: cannot allocate constants");
     data[constants.count++] = value;
 }
 
@@ -3163,9 +3151,7 @@ static void collect_array_item(VParser *p, VValue value, VType element, int at) 
     value = snapshot_array_value(p, coerce(p, element, value, at, false));
     /* A later expression can call a function that changes a mutable record. */
     if (record_type(value.type) && value.writable) value = snapshot_record(p, value);
-    VValue *data = cf_vec_reserve(array_items.data, &array_items.capacity, array_items.count + 1, sizeof(*data));
-    if (!data) cf_die(at, "V: cannot collect array elements");
-    array_items.data = data;
+    VValue *data = V_RESERVE(array_items, array_items.count + 1, at, "V: cannot collect array elements");
     data[array_items.count++] = value;
 }
 
@@ -3739,10 +3725,7 @@ static void record_literal_field(const VRecord *record, size_t first, const VFie
         if (field->offset < old.offset + old.size && old.offset < field->offset + size)
             cf_die(at, "V: duplicate field in '%s' literal", record->name);
     }
-    VLiteralField *data = cf_vec_reserve(literal_fields.data, &literal_fields.capacity,
-                                         literal_fields.count + 1, sizeof(*data));
-    if (!data) cf_die(at, "V: cannot track initialized fields");
-    literal_fields.data = data;
+    VLiteralField *data = V_RESERVE(literal_fields, literal_fields.count + 1, at, "V: cannot track initialized fields");
     data[literal_fields.count++] = (VLiteralField){field->offset, size, field->type};
 }
 
@@ -9278,10 +9261,7 @@ static bool lower_untyped_enum_branch(VParser *p, VJoin *join) {
     if (join->slot == WIRE_NONE) join->slot = slot(p);
     VValue value = constant(p, VT_I64, 0);
     write_slot(p, join->slot, value);
-    VPendingEnum *data = cf_vec_reserve(pending_enums.data, &pending_enums.capacity,
-                                       pending_enums.count + 1, sizeof(*data));
-    if (!data) cf_die(member.line, "V: cannot record an inferred enum member");
-    pending_enums.data = data;
+    VPendingEnum *data = V_RESERVE(pending_enums, pending_enums.count + 1, member.line, "V: cannot record an inferred enum member");
     data[pending_enums.count++] = (VPendingEnum){member, join->pending_enum, value.wire};
     join->pending_enum = (uint32_t)pending_enums.count;
     return true;
@@ -10081,10 +10061,7 @@ static uint32_t static_local_storage(VParser *p, VToken name, VStaticValue initi
         const VStaticLocal *entry = &static_locals.data[i];
         if (entry->core == core && entry->site == name.text.ptr && entry->field == field) return entry->offset;
     }
-    VStaticLocal *data = cf_vec_reserve(static_locals.data, &static_locals.capacity,
-                                        static_locals.count + 1, sizeof(*data));
-    if (!data) cf_die(name.line, "V: cannot collect static locals");
-    static_locals.data = data;
+    VStaticLocal *data = V_RESERVE(static_locals, static_locals.count + 1, name.line, "V: cannot collect static locals");
     bool record = record_type(initial.type);
     uint32_t size = record ? record_of(initial.type)->size : cf_type_size(abi_type(initial.type));
     uint32_t offset = reserve_global_storage(initial.type, size, name.line);
@@ -10553,9 +10530,7 @@ static void save_foreign(VParser *p, VForeign signature, const VType *params) {
         signature.param_offset = (uint32_t)foreign_params.count;
         if (signature.count) {
             size_t end = foreign_params.count + signature.count;
-            VType *data = cf_vec_reserve(foreign_params.data, &foreign_params.capacity, end, sizeof(*data));
-            if (!data) cf_die(symbol.line, "V: cannot allocate C function parameters");
-            foreign_params.data = data;
+            VType *data = V_RESERVE(foreign_params, end, symbol.line, "V: cannot allocate C function parameters");
             memcpy(data + foreign_params.count, params, signature.count * sizeof(*params));
             foreign_params.count = end;
         }
@@ -10687,9 +10662,7 @@ static VNamedType *register_named_type(VParser *p, VToken name, bool public, uin
     if (find_alias(module, name.text) || (module != V_C_NAMESPACE &&
         (builtin_type(name) || find_record(module, name.text) || find_generic_record(module, name.text) >= 0)))
         cf_die(name.line, "V: duplicate type '%.*s'", CF_STR_FMT(name.text));
-    VNamedType *data = cf_vec_reserve(named_types.data, &named_types.capacity, named_types.count + 1, sizeof(*data));
-    if (!data) cf_die(name.line, "V: cannot allocate named types");
-    named_types.data = data;
+    VNamedType *data = V_RESERVE(named_types, named_types.count + 1, name.line, "V: cannot allocate named types");
     VNamedType *type = &data[named_types.count++];
     *type = (VNamedType){.module = module, .file = p->file, .public = public};
     cf_str_terminate(type->name, name.text);
@@ -10908,10 +10881,7 @@ static VStaticValue enum_initializer(VParser *p, CfStr name) {
 }
 
 static void add_enum_member(VEnumMember member, int at) {
-    VEnumMember *data = cf_vec_reserve(enum_members.data, &enum_members.capacity, enum_members.count + 1,
-                                       sizeof(*data));
-    if (!data) cf_die(at, "V: cannot allocate enum members");
-    enum_members.data = data;
+    VEnumMember *data = V_RESERVE(enum_members, enum_members.count + 1, at, "V: cannot allocate enum members");
     data[enum_members.count++] = member;
 }
 
@@ -11063,10 +11033,7 @@ static void register_record(VParser *p, bool public, bool params, bool noinit, b
         if (is_union) cf_die(name.line, "V: generic unions are unsupported");
         VTypeParams type_params = type_parameter_names(p);
         if (generic_records.count == UINT16_MAX) cf_die(name.line, "V: too many generic structs");
-        VGenericRecord *data = cf_vec_reserve(generic_records.data, &generic_records.capacity,
-                                               generic_records.count + 1, sizeof(*data));
-        if (!data) cf_die(name.line, "V: cannot allocate generic structs");
-        generic_records.data = data;
+        VGenericRecord *data = V_RESERVE(generic_records, generic_records.count + 1, name.line, "V: cannot allocate generic structs");
         data[generic_records.count++] = (VGenericRecord){.name = name.text, .type_params = type_params,
             .body = p->lex, .module = module, .file = p->file, .pack = pack,
             .public = public, .params = params, .noinit = noinit, .heap = heap};
@@ -11102,10 +11069,7 @@ static void register_foreign_record(VParser *p, bool c_typedef) {
             VType pointer = pointer_tag(name, 1, true, VT_VOID);
             pointer_types.data[pointer - VT_POINTER_BASE].c_typedef = true;
         }
-        VCRecordDeclaration *data = cf_vec_reserve(c_records.data, &c_records.capacity,
-                                                  c_records.count + 1, sizeof(*data));
-        if (!data) cf_die(name.line, "V: cannot collect C record declarations");
-        c_records.data = data;
+        VCRecordDeclaration *data = V_RESERVE(c_records, c_records.count + 1, name.line, "V: cannot collect C record declarations");
         data[c_records.count++] = (VCRecordDeclaration){.name = name.text, .body = p->lex,
                                                         .file = p->file, .c_typedef = c_typedef};
     }
@@ -11213,10 +11177,7 @@ static VMemberAttributes parse_member_attributes(VParser *p, bool *required) {
                     cf_die(argument.line, "V: expected a field attribute value");
             }
             if (field_attributes.count == UINT32_MAX) cf_die(attr.line, "V: too many field attributes");
-            VFieldAttribute *data = cf_vec_reserve(field_attributes.data, &field_attributes.capacity,
-                                                  field_attributes.count + 1, sizeof(*data));
-            if (!data) cf_die(attr.line, "V: cannot collect field attributes");
-            field_attributes.data = data;
+            VFieldAttribute *data = V_RESERVE(field_attributes, field_attributes.count + 1, attr.line, "V: cannot collect field attributes");
             data[field_attributes.count++] = (VFieldAttribute){.name = attr.text, .argument = argument};
             attributes.count++;
         } while (take(p, ';') && kind(p) != ']');

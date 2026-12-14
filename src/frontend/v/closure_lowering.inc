@@ -59,10 +59,7 @@ static uint32_t read_closure_captures(VParser *p, uint32_t start) {
             record_type(type) && !borrowed_record ? record_of(type)->size : cf_type_size(abi_type(type));
         if (bytes > INT32_MAX - size - 7u) cf_die(name.line, "V: closure storage is too large");
         if (closure_captures.count == UINT32_MAX) cf_die(name.line, "V: too many closure captures");
-        VField *data = cf_vec_reserve(closure_captures.data, &closure_captures.capacity,
-                                     closure_captures.count + 1, sizeof(*data));
-        if (!data) cf_die(name.line, "V: cannot allocate closure captures");
-        closure_captures.data = data;
+        VField *data = V_RESERVE(closure_captures, closure_captures.count + 1, name.line, "V: cannot allocate closure captures");
         data[closure_captures.count++] = (VField){.name = name.text, .type = type, .offset = size,
             .mutable = mutable, .array_binding = binding, .borrowed_record = borrowed_record};
         size += bytes;

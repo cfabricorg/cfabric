@@ -7,10 +7,7 @@ typedef struct {
 static CF_VEC(VNarrowing) narrowing;
 
 static uint32_t save_narrowing(VNarrowing fact, int at) {
-    VNarrowing *data = cf_vec_reserve(narrowing.data, &narrowing.capacity,
-                                     narrowing.count + 1, sizeof(*data));
-    if (!data) cf_die(at, "V: cannot record checked types");
-    narrowing.data = data;
+    VNarrowing *data = V_RESERVE(narrowing, narrowing.count + 1, at, "V: cannot record checked types");
     data[narrowing.count++] = fact;
     return (uint32_t)narrowing.count;
 }

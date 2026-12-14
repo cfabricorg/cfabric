@@ -19,10 +19,7 @@ static uint16_t spawn_entry(int callee, int at) {
     for (size_t i = 0; i < spawn_entries.count; i++)
         if (spawn_entries.data[i].callee == callee) return spawn_entries.data[i].thunk;
     if (g_cf.core_count == MAX_CORES) cf_die(at, "V: too many functions for spawn");
-    VSpawnEntry *data = cf_vec_reserve(spawn_entries.data, &spawn_entries.capacity,
-                                      spawn_entries.count + 1, sizeof(*data));
-    if (!data) cf_die(at, "V: cannot collect spawn entry points");
-    spawn_entries.data = data;
+    VSpawnEntry *data = V_RESERVE(spawn_entries, spawn_entries.count + 1, at, "V: cannot collect spawn entry points");
     uint16_t thunk = (uint16_t)g_cf.core_count++;
     data[spawn_entries.count++] = (VSpawnEntry){.callee = (uint16_t)callee, .thunk = thunk};
     functions[thunk] = (VFunction){0};

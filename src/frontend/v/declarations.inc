@@ -484,10 +484,7 @@ static bool register_generic_function(VParser *p, bool public, VAttributes attrs
     }
     if (i == generic_functions.count) {
         if (generic_functions.count == UINT16_MAX) cf_die(name.line, "V: too many generic functions");
-        VGenericFunction *data = cf_vec_reserve(generic_functions.data, &generic_functions.capacity,
-                                               i + 1, sizeof(*data));
-        if (!data) cf_die(name.line, "V: cannot allocate generic functions");
-        generic_functions.data = data;
+        V_RESERVE(generic_functions, i + 1, name.line, "V: cannot allocate generic functions");
         generic_functions.count++;
     }
     generic_functions.data[i] = generic;
@@ -1044,9 +1041,7 @@ static void register_global(VParser *p, bool cinit) {
     if (p->declaring_records) return;
     if (find_global(global.module, name.text))
         cf_die(name.line, "V: duplicate global '%.*s'", CF_STR_FMT(name.text));
-    VGlobal *data = cf_vec_reserve(globals.data, &globals.capacity, globals.count + 1, sizeof(*data));
-    if (!data) cf_die(name.line, "V: cannot allocate global variables");
-    globals.data = data;
+    VGlobal *data = V_RESERVE(globals, globals.count + 1, name.line, "V: cannot allocate global variables");
     data[globals.count++] = global;
 }
 
