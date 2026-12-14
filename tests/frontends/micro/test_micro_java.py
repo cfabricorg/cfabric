@@ -117,7 +117,26 @@ def main():
                 }
             }
         """)
-        verify(EXAMPLES / "ControlFlow.java", "1\n3\n3\n1\n")
+        verify(EXAMPLES / "ControlFlow.java", "1\n3\n3\n1\n4\n5\n")
+        check("1\n2\n3\n4\n5\n6\n", CF, "--lang=java", "-e", """
+            class Main { public static void main(String[] args) {
+                int n = 0;
+                exit: {
+                    outer: for (int i = 0; i < 5; i++) {
+                        try {
+                            while (true) {
+                                try {
+                                    if (i == 0) continue outer;
+                                    if (i == 1) break;
+                                    break exit;
+                                } finally { System.out.println(++n); }
+                            }
+                        } finally { System.out.println(++n); }
+                    }
+                    System.out.println(99);
+                }
+            } }
+        """)
         check("6\n4\n", CF, "--lang=java", "-e", """
             class Main { public static void main(String[] args) {
                 int i, j;
@@ -322,6 +341,9 @@ class Child extends Parent {
         run(CF, "--lang=java", "--verilog", "--tb", "-o", tmp / "sum.v", "-e", numeric)
         foreign = (EXAMPLES / "Foreign.java").read_text()
         errors = [
+            (program("foo: { continue foo; }"), "requires a loop label"),
+            (program("while (true) break missing;"), "unknown Java label"),
+            (program("a: { a: {} }"), "duplicate Java label"),
             (program("do {} while (1);"), "incompatible Java types"),
             (program("for (int i=0, j=i; i<1; i++, j++) {} j++;"), "unknown Java member"),
             ("import unknown.Missing; class Empty {}", "cannot find Java import"),

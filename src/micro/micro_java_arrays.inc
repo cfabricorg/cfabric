@@ -77,7 +77,7 @@ static bool enhanced_for(void) {
             OUT("for (int ji%d = 0; ji%d < jl%d; ji%d++) {\n", var, var, var, var);
             OUT("%s v%d = ((%s *)ja%d->data)[ji%d];\n", ctype(type), var,
                 ctype(a.type + J_DIM), var, var);
-            statement();
+            loop_body();
             OUT("} }\n");
             return true;
         }

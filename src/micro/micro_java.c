@@ -6,7 +6,7 @@
 /* MicroJava -> C. Index the classes and signatures before emitting any bodies:
  * a receiver's declared type determines which members are visible, while its
  * runtime class selects the implementation of an overridden method. */
-enum { J_CLASSES = 128, J_MEMBERS = 1024, J_PARAMS = 16, J_TOKENS = 65536 };
+enum { J_CLASSES = 128, J_MEMBERS = 1024, J_PARAMS = 16, J_TOKENS = 65536, J_DEPTH = 128 };
 enum {
     J_VOID = 0, J_INT = -1, J_LONG = -2, J_BOOL = -3, J_CHAR = -4,
     J_FLOAT = -5, J_DOUBLE = -6, J_STRING = -7, J_BYTE = -8, J_SHORT = -9,
@@ -35,10 +35,15 @@ typedef struct {
     bool exact; /* MethodHandle.invokeExact has a fixed result carrier */
 } JValue;
 
+typedef struct {
+    int start, label;
+    bool loop;
+} JTarget;
+
 typedef struct JCleanup {
     struct JCleanup *outer;
-    int id, loops;
-    unsigned exits;
+    int id, targets;
+    unsigned char exits[J_DEPTH + 1];
 } JCleanup;
 
 static JToken tokens[J_TOKENS + 4];
@@ -48,9 +53,10 @@ static JVar locals[MAX_LOCALS];
 static struct {
     MicroBuf *out;
     int pos, nclass, nmember, nlocal, entry, owner, method, handler;
-    int depth, temp, argv, loops, ntokens, nlambda, ncapture;
+    int depth, temp, argv, targets, ntokens, nlambda, ncapture;
     bool arrows;
     JCleanup *cleanup;
+    JTarget target[J_DEPTH + 1];
     bool arrays;
     bool objects, exceptions, strings, ffm, wrapper, concat, static_init;
     size_t used;
@@ -468,6 +474,7 @@ static JValue value(int type, const char *code) {
 
 static JValue expression(int prec);
 static void statement(void);
+static void loop_body(void);
 static void block(void);
 static void initialize_field(int id);
 
@@ -738,17 +745,34 @@ static void throw_statement(void) {
 
 enum { J_RETURN = 1, J_BREAK, J_CONTINUE };
 
-/* Run only those finalizers whose scope the transfer leaves. A return
- * expression can itself throw, so save its value before setting the reason. */
-static void transfer(int reason, const char *result) {
+static int jump_target(int reason, int label) {
+    for (int i = j.targets; i; i--) {
+        JTarget *t = &j.target[i];
+        if (label) {
+            if (!t->label || !same(t->label, label)) continue;
+            if (reason == J_CONTINUE && !t->loop) JERR(label, "continue requires a loop label");
+            return i;
+        }
+        if (t->loop) return i;
+    }
+    if (label) JERR(label, "unknown Java label '%.*s'", NAME(label));
+    JERR(j.pos, "loop transfer outside Java loop");
+}
+
+/* Targets active at try entry outlive the finalizer. Remember both the
+ * destination and the kind of jump, as several can leave the same try. */
+static void transfer(int reason, int target, const char *result) {
     JCleanup *f = j.cleanup;
-    if (f && (reason == J_RETURN || f->loops == j.loops)) {
-        f->exits |= 1u << reason;
+    JTarget *t = &j.target[target];
+    if (f && target <= f->targets) {
+        f->exits[target] |= 1u << reason;
         OUT("{ ");
         if (result) OUT("jresult%d = %s; ", f->id, result);
-        OUT("jexit%d = %d; goto catch%d; }\n", f->id, reason, f->id);
+        OUT("jexit%d = %d; goto catch%d; }\n", f->id, target * 4 + reason, f->id);
     } else if (reason == J_RETURN) {
         OUT("return %s;\n", result ? result : "");
+    } else if (t->label) {
+        OUT("goto j%s%d;\n", reason == J_BREAK ? "break" : "continue", t->start);
     } else {
         OUT("%s;\n", reason == J_BREAK ? "break" : "continue");
     }
@@ -773,7 +797,7 @@ static void try_statement(void) {
         arena_block();
         return;
     }
-    JCleanup frame = {.outer = j.cleanup, .id = fin, .loops = j.loops};
+    JCleanup frame = {.outer = j.cleanup, .id = fin, .targets = j.targets};
     int type = members[j.method].type;
     OUT("{\n");
     if (fin) {
@@ -813,10 +837,13 @@ static void try_statement(void) {
         block();
         OUT("if (jpending%d) { je = jpending%d; jmessage = jmsg%d; %s }\n",
             fin, fin, fin, propagate());
-        for (int reason = J_RETURN; reason <= J_CONTINUE; reason++) {
-            if (!(frame.exits & (1u << reason))) continue;
-            OUT("if (jexit%d == %d) ", fin, reason);
-            transfer(reason, reason == J_RETURN && type != J_VOID ? format("jresult%d", fin) : NULL);
+        for (int target = 0; target <= frame.targets; target++) {
+            for (int reason = J_RETURN; reason <= J_CONTINUE; reason++) {
+                if (!(frame.exits[target] & (1u << reason))) continue;
+                OUT("if (jexit%d == %d) ", fin, target * 4 + reason);
+                const char *result = reason == J_RETURN && type != J_VOID ? format("jresult%d", fin) : NULL;
+                transfer(reason, target, result);
+            }
         }
     }
     OUT("}\n");
@@ -891,17 +918,20 @@ static void block(void) {
     j.nlocal = saved;
 }
 
-static void statement(void) {
-    if (++j.depth > 128) JERR(j.pos, "Java statements nested too deeply");
-    j.used = 0;
+static void loop_body(void) {
+    JTarget *t = &j.target[j.targets];
+    if (t->label) OUT("{ ");
+    statement();
+    if (t->label) OUT("jcontinue%d: ; }\n", t->start);
+}
+
+static void statement_body(void) {
     int start = j.pos;
     if (at(j.pos, "{")) {
         block();
     } else if (take("do")) {
         OUT("do ");
-        j.loops++;
-        statement();
-        j.loops--;
+        loop_body();
         expect("while");
         expect("(");
         JValue cond = expression(1);
@@ -914,18 +944,14 @@ static void statement(void) {
         JValue cond = expression(1);
         expect(")");
         OUT("%.*s (%s) ", NAME(start), cond.code);
-        if (at(start, "while")) j.loops++;
-        statement();
-        if (at(start, "while")) j.loops--;
+        if (at(start, "while")) loop_body();
+        else statement();
         if (at(start, "if") && take("else")) { OUT("else "); statement(); }
     } else if (take("for")) {
         int saved = j.nlocal;
         expect("(");
-        j.loops++;
         if (enhanced_for()) {
-            j.loops--;
             j.nlocal = saved;
-            j.depth--;
             return;
         }
         /* Separate declarations keep the full type of each pointer local. */
@@ -936,9 +962,8 @@ static void statement(void) {
         expect(";"); OUT("; ");
         if (!at(j.pos, ")")) expression_list();
         expect(")"); OUT(") ");
-        statement();
+        loop_body();
         OUT("}\n");
-        j.loops--;
         j.nlocal = saved;
     } else if (take("try")) {
         try_statement();
@@ -948,16 +973,17 @@ static void statement(void) {
         if (at(j.pos, ";")) {
             if (j.method != j.entry && members[j.method].type != J_VOID)
                 JERR(start, "missing Java return value");
-            transfer(J_RETURN, j.method == j.entry ? "0" : NULL);
+            transfer(J_RETURN, 0, j.method == j.entry ? "0" : NULL);
         } else {
             JValue result = target_expression(members[j.method].type);
             check_type(members[j.method].type, result.type, start);
-            transfer(J_RETURN, result.code);
+            transfer(J_RETURN, 0, result.code);
         }
         expect(";");
     } else if (take("break") || take("continue")) {
-        if (!j.loops) JERR(start, "loop transfer outside Java loop");
-        transfer(at(start, "break") ? J_BREAK : J_CONTINUE, NULL);
+        int reason = at(start, "break") ? J_BREAK : J_CONTINUE;
+        int label = at(j.pos, ";") ? 0 : name();
+        transfer(reason, jump_target(reason, label), NULL);
         expect(";");
     } else if (at(j.pos, "System")) {
         print_statement();
@@ -967,6 +993,27 @@ static void statement(void) {
         expect(";");
         OUT(";\n");
     }
+}
+
+static void statement(void) {
+    if (++j.depth > J_DEPTH) JERR(j.pos, "Java statements nested too deeply");
+    j.used = 0;
+    int label = 0;
+    if (identifier(j.pos) && at(j.pos + 1, ":")) {
+        label = name();
+        expect(":");
+        for (int i = 1; i <= j.targets; i++)
+            if (j.target[i].label && same(j.target[i].label, label))
+                JERR(label, "duplicate Java label '%.*s'", NAME(label));
+        OUT("{ ");
+    }
+    bool loop = at(j.pos, "for") || at(j.pos, "while") || at(j.pos, "do");
+    bool target = label || loop;
+    if (target) j.target[++j.targets] = (JTarget){j.pos, label, loop};
+    if (label && identifier(j.pos) && at(j.pos + 1, ":")) statement();
+    else statement_body();
+    if (label) OUT("jbreak%d: ; }\n", j.target[j.targets].start);
+    if (target) j.targets--;
     j.depth--;
 }
 

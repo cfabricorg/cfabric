@@ -49,6 +49,10 @@ in the body jumps to the condition. A `for` loop accepts several initializers
 and updates, as in `for (int i = 0, j = 9; i < j; i++, j--)`. Updates run
 left to right, including after `continue`.
 
+Use `break label;` to leave a labeled statement or block, and
+`continue label;` to advance an enclosing loop. Both run the `finally`
+blocks they exit.
+
 ## Constants
 
 Use `final int limit = 10;` for a local and `static final int LIMIT = 10;`

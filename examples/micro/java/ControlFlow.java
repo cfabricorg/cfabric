@@ -10,5 +10,14 @@ public class ControlFlow {
         for (int lo = 1, hi = 4; lo < hi; lo++, hi--) {
             System.out.println(hi - lo);
         }
+
+        int[][] rows = {{0, 9}, {4, 5}, {6}};
+        outer: for (int[] row : rows) {
+            for (int value : row) {
+                if (value == 0) continue outer;
+                System.out.println(value);
+                if (value == 5) break outer;
+            }
+        }
     }
 }
