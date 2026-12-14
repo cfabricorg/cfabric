@@ -66,6 +66,17 @@ All notable changes to CFabric are recorded here. The format follows
   identical stdout, status and diagnostics, including the typed-boundary message
   and exit code.
 
+- **The TypeScript value protocol** (`src/ir/rt_caps.c`,
+  `tools/gen_ts_core_prelude.py`): `box_owned_string`, `any_add` (concatenation
+  and numeric, with the undefined→NaN and null→0 rules), strict `any_equal`, and
+  `any_get` (object property, `length`, index, the `[object Object]` path). Four
+  helpers, **24 in total, 8720 bytes**. The property lookup moved into the
+  prelude so `object_set` and `get` share one implementation. Under `--rt=synth`
+  a program now routinely mixes the two runtimes — `JSON.parse` from the archive,
+  the read on its result from the unit — and the A/B agrees on values and on the
+  null-read diagnostic. Four names remain embedded: the two JSON entry points and
+  the two logging ones.
+
 - **The TypeScript string side, and a formatter without ryu**
   (`src/ir/rt_caps.c`, `tools/gen_ts_core_prelude.py`): `cf_ts_new_string`,
   `__cf_ts_join_parts`, `any_from_string`, `any_expect_string` and

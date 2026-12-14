@@ -320,12 +320,14 @@ the same program can be run both ways:
 ```
 
 The TypeScript runtime is the first consumer, and the port is incremental.
-Twenty helpers are in the catalog — the string reference count, equality and
+Twenty-four helpers are in the catalog — the string reference count, equality and
 allocation, the boxed value constructors, the typed boundaries, truthiness, the
 collection cluster (`CfTsCollection`: create, append, set a property, release,
-all reference-counted), and the string joiner with its number formatter — and
-`--rt=synth` uses them while the remaining helpers still come from the embedded
-archive. That unit compiles to **6976 bytes**:
+all reference-counted), the value protocol (`add`, strict `equal`, property read
+including `length` and indexing), and the string joiner with its number
+formatter. `--rt=synth` uses them while the remaining four helpers — the two
+JSON entry points and the two logging ones — still come from the embedded
+archive. That unit compiles to **8720 bytes**:
 
 ```
 CF_RT_CORE_TRACE=1 ./cfabric --rt=synth program.ts
@@ -333,7 +335,7 @@ CF_RT_CORE_TRACE=1 ./cfabric --rt=synth program.ts
 [rt-core] __cf_ts_string_release @ slab+28
 [rt-core] __cf_ts_any_empty @ slab+100
 ...
-[rt-core] unit <ts runtime>: 6976 bytes
+[rt-core] unit <ts runtime>: 8720 bytes
 ```
 
 `CF_RT_CORE_DUMP=<path>` writes the exact unit the compiler compiled, which is

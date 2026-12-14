@@ -531,32 +531,6 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .group      = CF_RT_GROUP_TS,
         .symbol     = "__cf_ts_object_set",
         .source =
-            "static size_t *cf_ts_core_find_property(const CfTsCollection *collection, const CfTsString *key) {\n"
-            "    uint64_t hash = 0xCBF29CE484222325ULL;\n"
-            "    size_t i, mask, slot, entry;\n"
-            "    for (i = 0; i < key->length; i++)\n"
-            "        hash = (hash ^ key->text[i]) * 0x100000001B3ULL;\n"
-            "    mask = collection->capacity * 2 - 1;\n"
-            "    slot = (size_t)hash & mask;\n"
-            "    while (collection->lookup[slot]) {\n"
-            "        entry = collection->lookup[slot] - 1;\n"
-            "        if (__cf_ts_string_equal(collection->entries[entry].key, key)) break;\n"
-            "        slot = (slot + 1) & mask;\n"
-            "    }\n"
-            "    return &collection->lookup[slot];\n"
-            "}\n"
-            "static uint32_t cf_ts_core_array_index(const CfTsString *key) {\n"
-            "    uint64_t n = 0;\n"
-            "    size_t i;\n"
-            "    if (!key->length || key->length > 10) return 0xffffffffu;\n"
-            "    if (key->length > 1 && key->text[0] == '0') return 0xffffffffu;\n"
-            "    for (i = 0; i < key->length; i++) {\n"
-            "        uint16_t c = key->text[i];\n"
-            "        if (c < '0' || c > '9') return 0xffffffffu;\n"
-            "        n = 10 * n + (c - '0');\n"
-            "    }\n"
-            "    return n < 0xffffffffu ? (uint32_t)n : 0xffffffffu;\n"
-            "}\n"
             "void __cf_ts_object_set(CfTsAny *object, CfTsString *key, CfTsAny *value) {\n"
             "    CfTsCollection *collection = object->as.collection;\n"
             "    size_t *slot = collection->capacity ? cf_ts_core_find_property(collection, key) : 0;\n"
@@ -819,6 +793,148 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "CfTsString *__cf_ts_any_expect_string(const CfTsAny *value) {\n"
             "    cf_ts_core_expect_tag(value, CF_TS_STRING, \"string\");\n"
             "    return __cf_ts_string_retain(value->as.string);\n"
+            "}\n"
+,
+    },
+    [CF_RT_CAP_TS_BOX_OWNED_STRING] = {
+        .name       = "cfrt_ts_box_owned_string",
+        .ret_base   = TY_U32,
+        .ret_ptr    = 1,
+        .param_base = { TY_U32 },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "TypeScript box an owned string (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "cf_ts_box_owned_string",
+        .source =
+            "CfTsAny *cf_ts_box_owned_string(CfTsString *string) {\n"
+            "    CfTsAny *value = malloc(sizeof(CfTsAny));\n"
+            "    if (!value) abort();\n"
+            "    value->lifetime.refs = 1;\n"
+            "    value->tag = CF_TS_STRING;\n"
+            "    value->as.string = string;\n"
+            "    return value;\n"
+            "}\n"
+,
+    },
+    [CF_RT_CAP_TS_ANY_ADD] = {
+        .name       = "cfrt_ts_any_add",
+        .ret_base   = TY_U32,
+        .ret_ptr    = 1,
+        .param_base = { TY_U32, TY_U32 },
+        .param_ptr  = { 1, 1 },
+        .nparams    = 2,
+        .summary    = "TypeScript addition and concatenation (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_any_add",
+        .source =
+            "static double cf_ts_core_numeric(const CfTsAny *value) {\n"
+            "    if (value->tag == CF_TS_UNDEFINED) return 0.0 / 0.0;\n"
+            "    if (value->tag == CF_TS_NULL) return 0;\n"
+            "    if (value->tag == CF_TS_BOOLEAN) return value->as.boolean;\n"
+            "    if (value->tag == CF_TS_NUMBER) return value->as.number;\n"
+            "    abort();\n"
+            "}\n"
+            "CfTsAny *__cf_ts_any_add(const CfTsAny *left, const CfTsAny *right) {\n"
+            "    CfTsStringPart parts[2];\n"
+            "    if (left->tag == CF_TS_ARRAY || right->tag == CF_TS_ARRAY) {\n"
+            "        fprintf(stderr, \"cfabric: TypeScript: array coercion in addition is unsupported\\n\");\n"
+            "        exit(1);\n"
+            "    }\n"
+            "    if (left->tag == CF_TS_STRING || right->tag == CF_TS_STRING ||\n"
+            "        left->tag == CF_TS_OBJECT || right->tag == CF_TS_OBJECT) {\n"
+            "        parts[0].kind = CF_TS_PART_ANY;\n"
+            "        parts[0].value.any = left;\n"
+            "        parts[1].kind = CF_TS_PART_ANY;\n"
+            "        parts[1].value.any = right;\n"
+            "        return cf_ts_box_owned_string(__cf_ts_join_parts(parts, 2));\n"
+            "    }\n"
+            "    return __cf_ts_any_from_number(cf_ts_core_numeric(left) + cf_ts_core_numeric(right));\n"
+            "}\n"
+,
+    },
+    [CF_RT_CAP_TS_ANY_EQUAL] = {
+        .name       = "cfrt_ts_any_equal",
+        .ret_base   = TY_BOOL,
+        .param_base = { TY_U32, TY_U32 },
+        .param_ptr  = { 1, 1 },
+        .nparams    = 2,
+        .summary    = "TypeScript strict equality (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_any_equal",
+        .source =
+            "bool __cf_ts_any_equal(const CfTsAny *left, const CfTsAny *right) {\n"
+            "    if (left->tag != right->tag) return false;\n"
+            "    if (left->tag == CF_TS_UNDEFINED || left->tag == CF_TS_NULL) return true;\n"
+            "    if (left->tag == CF_TS_BOOLEAN) return left->as.boolean == right->as.boolean;\n"
+            "    if (left->tag == CF_TS_NUMBER) return left->as.number == right->as.number;\n"
+            "    if (left->tag == CF_TS_STRING)\n"
+            "        return __cf_ts_string_equal(left->as.string, right->as.string);\n"
+            "    return left == right;\n"
+            "}\n"
+,
+    },
+    [CF_RT_CAP_TS_ANY_GET] = {
+        .name       = "cfrt_ts_any_get",
+        .ret_base   = TY_U32,
+        .ret_ptr    = 1,
+        .param_base = { TY_U32, TY_U32 },
+        .param_ptr  = { 1, 1 },
+        .nparams    = 2,
+        .summary    = "TypeScript property read, including length (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_any_get",
+        .source =
+            "static CfTsAny *cf_ts_core_get_property(const CfTsAny *value, const CfTsString *key) {\n"
+            "    if (value->tag == CF_TS_OBJECT) {\n"
+            "        const CfTsCollection *object = value->as.collection;\n"
+            "        size_t property = object->capacity ? *cf_ts_core_find_property(object, key) : 0;\n"
+            "        if (property) return __cf_ts_any_retain(object->entries[property - 1].value);\n"
+            "    } else if (value->tag == CF_TS_ARRAY || value->tag == CF_TS_STRING) {\n"
+            "        size_t length = value->tag == CF_TS_ARRAY\n"
+            "            ? value->as.collection->length : value->as.string->length;\n"
+            "        if (key->length == 6 && key->text[0] == 'l' && key->text[1] == 'e' &&\n"
+            "            key->text[2] == 'n' && key->text[3] == 'g' && key->text[4] == 't' &&\n"
+            "            key->text[5] == 'h')\n"
+            "            return __cf_ts_any_from_number((double)length);\n"
+            "        {\n"
+            "            uint32_t index = cf_ts_core_array_index(key);\n"
+            "            if (index != 0xffffffffu && index < length) {\n"
+            "                if (value->tag == CF_TS_ARRAY)\n"
+            "                    return __cf_ts_any_retain(value->as.collection->entries[index].value);\n"
+            "                {\n"
+            "                    CfTsString *unit = cf_ts_new_string(1);\n"
+            "                    unit->text[0] = value->as.string->text[index];\n"
+            "                    return cf_ts_box_owned_string(unit);\n"
+            "                }\n"
+            "            }\n"
+            "        }\n"
+            "    }\n"
+            "    return __cf_ts_any_empty(false);\n"
+            "}\n"
+            "CfTsAny *__cf_ts_any_get(const CfTsAny *value, const CfTsAny *key) {\n"
+            "    CfTsStringPart part;\n"
+            "    CfTsString *name;\n"
+            "    CfTsAny *property;\n"
+            "    if (value->tag == CF_TS_NULL || value->tag == CF_TS_UNDEFINED) {\n"
+            "        fprintf(stderr, \"cfabric: TypeScript: cannot read a property of null or undefined\\n\");\n"
+            "        exit(1);\n"
+            "    }\n"
+            "    if (key->tag == CF_TS_STRING) return cf_ts_core_get_property(value, key->as.string);\n"
+            "    part.kind = CF_TS_PART_ANY;\n"
+            "    part.value.any = key;\n"
+            "    name = __cf_ts_join_parts(&part, 1);\n"
+            "    property = cf_ts_core_get_property(value, name);\n"
+            "    __cf_ts_string_release(name);\n"
+            "    return property;\n"
             "}\n"
 ,
     },

@@ -57,6 +57,9 @@ CfTsAny *__cf_ts_any_retain(CfTsAny *value);
 void __cf_ts_any_release(CfTsAny *value);
 CfTsString *cf_ts_new_string(size_t length);
 size_t cf_ts_format_number(double number, char *text);
+CfTsAny *cf_ts_box_owned_string(CfTsString *string);
+CfTsAny *__cf_ts_any_empty(bool is_null);
+CfTsAny *__cf_ts_any_from_number(double number);
 CfTsString *__cf_ts_string_retain(CfTsString *string);
 void __cf_ts_string_release(CfTsString *string);
 bool __cf_ts_string_equal(const CfTsString *left, const CfTsString *right);
@@ -73,6 +76,38 @@ typedef struct {
     CfTsAny value;
     CfTsCollection collection;
 } TsAggregate;
+
+/* The property lookup both object_set and any_get use: open addressing over a
+ * table twice the capacity, FNV-1a on the UTF-16 code units. */
+static size_t *cf_ts_core_find_property(const CfTsCollection *collection, const CfTsString *key) {
+    uint64_t hash = 0xCBF29CE484222325ULL;
+    size_t i, mask, slot, entry;
+    for (i = 0; i < key->length; i++)
+        hash = (hash ^ key->text[i]) * 0x100000001B3ULL;
+    mask = collection->capacity * 2 - 1;
+    slot = (size_t)hash & mask;
+    while (collection->lookup[slot]) {
+        entry = collection->lookup[slot] - 1;
+        if (__cf_ts_string_equal(collection->entries[entry].key, key)) break;
+        slot = (slot + 1) & mask;
+    }
+    return &collection->lookup[slot];
+}
+
+/* An array index is a canonical decimal string: no leading zero, at most ten
+ * digits, and it must fit a uint32. */
+static uint32_t cf_ts_core_array_index(const CfTsString *key) {
+    uint64_t n = 0;
+    size_t i;
+    if (!key->length || key->length > 10) return 0xffffffffu;
+    if (key->length > 1 && key->text[0] == '0') return 0xffffffffu;
+    for (i = 0; i < key->length; i++) {
+        uint16_t c = key->text[i];
+        if (c < '0' || c > '9') return 0xffffffffu;
+        n = 10 * n + (c - '0');
+    }
+    return n < 0xffffffffu ? (uint32_t)n : 0xffffffffu;
+}
 
 static void *cf_ts_core_grow(void *data, size_t *capacity, size_t unit_size) {
     size_t next = *capacity ? *capacity * 2 : 8;

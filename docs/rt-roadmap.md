@@ -118,7 +118,8 @@ link set*, plus registering the entry points. That is the missing middle.
 | **E3** ✅ | Boxed `CfTsAny` constructors and the number/bool paths. | 6 more helpers; the unit is **720 bytes** for 8 of them, and every example's stdout, status and diagnostics match through both modes. |
 | **E4** ✅ | Collections (`CfTsCollection`, reference-counted). | 7 more helpers (`any_retain`, `string_equal`, `any_array`, `any_object`, `array_push`, `any_release`, `object_set`); **15 helpers, 3312 bytes**. |
 | **E5a** ✅ | The string side: allocation, the joiner, and a formatter with no ryu. | 5 more helpers (**20, 6976 bytes**); every example and the pinned number spellings match through both modes. |
-| **E5b** | `any_add`, `any_equal`, `any_get`, the log helpers, and JSON (`ts_json.c`). | As above, then remove the archive from the default build. |
+| **E5b** ✅ | The value protocol: `box_owned_string`, `add` (concatenation and numeric), strict `equal`, `get` (property, `length`, indexing). | 4 helpers (**24, 8720 bytes**); property reads, indexing and the null-read diagnostic match through both modes. |
+| **E5c** | The two logging helpers and JSON (`ts_json.c`), then remove the archive from the default build. | The gate's check 2, end to end: no archive staged, no `-l`, `--rt=synth` for `--exe` too. |
 
 ### State of E1
 
@@ -219,6 +220,28 @@ the digits are the shortest that round-trip and the spelling rules are unchanged
 That leaves E5b as the last slice: `any_add`, `any_equal`, `any_get`, the log
 helpers and the 322 lines of JSON. Only then can the archive go, and only then
 does the gate's "no library" check become observable end to end.
+
+### State of E5b
+
+The value protocol is ported, and the property lookup moved into the prelude so
+`object_set` and `get` share one implementation instead of two copies. Twenty-four
+helpers, 8720 bytes. Only four names remain in the resolver table: the two JSON
+entry points and the two logging ones.
+
+Interoperability is now the normal case rather than the edge: under `--rt=synth`
+a program's `JSON.parse` still comes from the archive while the property read on
+the result comes from the unit, and the A/B agrees on the value and on the
+diagnostic (`cannot read a property of null or undefined`).
+
+E5c has one design question waiting in it, found by reading rather than by
+failing: `ts_json.c` parses numbers with `strtod_l` and a C locale created by
+`newlocale`, because a program's locale could otherwise use a comma as the
+decimal separator. A CORE unit cannot link that decision away, so E5c has to
+choose — declare the locale entry points and their platform masks in the prelude,
+or parse the number into a canonical spelling and use plain `strtod` (which is
+the C locale unless the program calls `setlocale`, and the TypeScript runtime
+never does). The second is smaller and has a test: the JSON corpus already pins
+`1.25e-2` and `5e-324`.
 
 ### Preconditions, decided here so E1 does not stall
 
