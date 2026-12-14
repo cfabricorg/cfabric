@@ -4,6 +4,17 @@ import java.net.ServerSocket;
 import java.net.Socket;
 
 public class TcpEcho {
+    // Artificial latency so overlapping clients and partial reads are exercised.
+    static final long DELAY_MS = 50;
+
+    static void pause() {
+        try {
+            Thread.sleep(DELAY_MS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     static void echo(ServerSocket listener) {
         try {
             Socket peer = listener.accept();
@@ -12,7 +23,10 @@ public class TcpEcho {
                 var out = peer.getOutputStream();
                 byte[] buffer = new byte[64];
                 int n;
-                while ((n = in.read(buffer)) != -1) out.write(buffer, 0, n);
+                while ((n = in.read(buffer)) != -1) {
+                    pause();
+                    out.write(buffer, 0, n);
+                }
             } finally {
                 peer.close();
             }
@@ -31,6 +45,7 @@ public class TcpEcho {
             try {
                 var out = client.getOutputStream();
                 out.write(42);
+                Thread.sleep(DELAY_MS);
                 out.write(255);
                 client.shutdownOutput();
                 var in = client.getInputStream();
