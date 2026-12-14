@@ -366,13 +366,22 @@ against 2,586 for the expression evaluator.
 `let` and `set!` then cost nothing at all: a binding is a frame slot the
 compiler allocates, assignment is a `STORE` and the `LOAD` that gives the
 expression a value, and widening the frame to eight slots to give `let` room
-measured one LUT. What the machine still cannot do is a closure — a captured
+measured one LUT.
+
+Division is the first feature that cost real hardware — about 800 LUTs for the
+divider, paid by every program because the opcodes live in the interpreter — and
+the first that had to be *designed around* a backend defect. The VM keeps one
+division site and derives the remainder from the quotient, because two divisions
+in one function are miscompiled; the two defects are written down in
+[`rt-runtime.md`](rt-runtime.md) with reproductions. Values are fixnums, so the
+comparison and the division are signed, and division by zero is defined as zero
+rather than inherited from whatever the hardware does. What the machine still cannot do is a closure — a captured
 frame needs a heap environment — and the compiler says so by returning zero
 instructions rather than by guessing.
 
 The language phase is complete in the sense that matters: a Lisp *program* runs
 natively and on a circuit from one body in the catalog, and the evidence is a
-three-way differential over thirteen cases and a synthesis number.
+three-way differential over nineteen cases and a synthesis number.
 
 Two backend bugs surfaced the moment the VM grew past the inlining budget, and
 both were older than this phase. A module-level call never drove its instance's

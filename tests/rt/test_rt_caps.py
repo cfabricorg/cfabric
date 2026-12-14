@@ -358,7 +358,7 @@ int main(void) {
 
 __CODE__
 
-    printf("%u\\n", cfrt_lisp_vm(code, __COUNT__));
+    printf("%d\\n", (int)cfrt_lisp_vm(code, __COUNT__));
     return 0;
 }
 """
@@ -373,6 +373,12 @@ VM_SOURCES = [
     "(if (< 2 1) 10 20)",
     "(+ 1 (* 2 (- 9 4)))",
     "(if (< (* 2 3) (+ 2 5)) (* 6 7) (- 100 1))",
+    # Negatives: a 28-bit payload has to be sign-extended and `<` has to be a
+    # signed compare, or a literal -1 arrives as 2^28 - 1 and compares as huge.
+    "(if (< -1 0) 1 2)",
+    "(/ -7 2)",
+    "(/ 5 0)",
+    "(% 100 7)",
 ]
 
 # A program is a sequence of forms: the defines bind names, the last form is the
@@ -395,6 +401,12 @@ VM_PROGRAMS = [
       "(define bump (lambda () (set! g (+ g 1))))",
       "(bump)", "(bump)", "g"], 7),
     (["(define acc (lambda (n) (let ((s 0)) (set! s (* n n)) s)))", "(acc 9)"], 81),
+    # Division in a recursive program: the VM keeps one divider site and derives
+    # the remainder from the quotient, because the emitter builds one sequential
+    # divider per function (see docs/rt-runtime.md).
+    (["(define gcd (lambda (a b) (if (< b 1) a (gcd b (% a b)))))",
+      "(gcd 1071 462)"], 21),
+    (["(define half (lambda (x) (/ x 2)))", "(half -7)"], -3),
 ]
 
 
@@ -428,14 +440,14 @@ def case_lisp_vm_rtl(tmp):
     """
     driver = ("#include <stdio.h>\nstatic unsigned heap[2048];\n"
               "static unsigned code[64];\nint main(void) {\n"
-              "    unsigned n, i, oracle;\n")
+              "    unsigned n, i;\n    int oracle;\n")
     # Expressions: one form, so the oracle is one evaluation.
     for source in VM_SOURCES:
         driver += ("    cfrt_lisp_init(heap, 900);\n"
                    '    n = cfrt_lisp_compile(heap, "%s", code, 64);\n'
                    "    cfrt_lisp_init(heap, 900);\n"
-                   '    oracle = (unsigned)cfrt_lisp_to_int(cfrt_lisp_eval(heap, "%s"));\n'
-                   '    printf("%%u %%u %%u", oracle, n ? cfrt_lisp_vm(code, n) : 0u, n);\n'
+                   '    oracle = cfrt_lisp_to_int(cfrt_lisp_eval(heap, "%s"));\n'
+                   '    printf("%%d %%d %%u", oracle, n ? (int)cfrt_lisp_vm(code, n) : 0, n);\n'
                    "    for (i = 0; i < n; i++) printf(\" %%08X\", code[i]);\n"
                    '    printf("\\n");\n') % (source, source)
     # Programs: every form but the last binds a name; the last is the value.
@@ -444,13 +456,13 @@ def case_lisp_vm_rtl(tmp):
         driver += "    cfrt_lisp_init(heap, 900);\n"
         for form in forms[:-1]:
             driver += '    (void)cfrt_lisp_eval(heap, "%s");\n' % form
-        driver += ('    oracle = (unsigned)cfrt_lisp_to_int(cfrt_lisp_eval(heap, "%s"));\n'
-                   '    if (oracle != %du) printf("oracle %%u for %s\\n", oracle);\n'
+        driver += ('    oracle = cfrt_lisp_to_int(cfrt_lisp_eval(heap, "%s"));\n'
+                   '    if (oracle != %d) printf("oracle %%d for %s\\n", oracle);\n'
                    % (forms[-1], want, text))
         driver += ("    cfrt_lisp_init(heap, 1500);\n"
                    '    n = cfrt_lisp_compile(heap, "%s", code, 64);\n'
                    % text)
-        driver += ('    printf("%u %u %u", oracle, n ? cfrt_lisp_vm(code, n) : 0u, n);\n'
+        driver += ('    printf("%d %d %u", oracle, n ? (int)cfrt_lisp_vm(code, n) : 0, n);\n'
                    "    for (i = 0; i < n; i++) printf(\" %08X\", code[i]);\n"
                    '    printf("\\n");\n')
     driver += "    return 0;\n}\n"

@@ -22,6 +22,14 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Division, and two bugs it exposed** (`src/runtime/lisp/lisp_isa.h`,
+  `lisp_vm.c`, `lisp_core.c`): `DIV` and `MOD` complete the arithmetic, so
+  `(/ 100 7)`, `(% 100 7)`, `(/ -7 2)` = -3 and `(gcd 1071 462)` = 21 all run on
+  the circuit. The VM keeps **one** division site and derives the remainder from
+  the quotient, because the emitter builds a single sequential divider per
+  function; the divider costs about 800 LUTs (4,335 against 3,536 for the largest
+  program), paid whether a program divides or not. Division by zero is defined as
+  zero on both sides rather than inherited from the hardware.
 - **`let` and `set!`, on the same frames** (`src/runtime/lisp/lisp_core.c`): a
   `let` binding is a frame slot the compiler allocates — inits are emitted in the
   enclosing scope and the names enter the slot table only afterwards, so bindings
@@ -31,7 +39,7 @@ All notable changes to CFabric are recorded here. The format follows
   a global changed inside a function stays changed — `(bump)` twice moves `g`
   from 5 to 7 in Verilator. The `CORE` evaluator implements both (mutation in
   place, parallel binding) and remains the oracle. No new opcode, and the
-  differential grew from three programs to six, each checked three ways.
+  differential grew from three programs to eight, each checked three ways.
 
 ### Changed
 
@@ -41,6 +49,22 @@ All notable changes to CFabric are recorded here. The format follows
 - `test-rt` reports the synthesis number of the *largest* program in the suite
   rather than whichever case happened to be written last, so the number describes
   the machine and not the test's order.
+
+### Fixed
+
+- **Negative literals were not negative** (`src/runtime/lisp/lisp_vm.c`): a `NUM`
+  payload is 28 bits and was pushed unextended, so `-7` arrived as 2^28 - 7 —
+  `(quote -7)` returned 268435449 from the circuit while the `CORE` evaluator
+  said -7. `NUM` now sign-extends.
+- **`<` compared unsigned** (`src/runtime/lisp/lisp_vm.c`): `(< -1 0)` was false
+  on the circuit and true in the evaluator, because the compare was unsigned.
+  Values are fixnums, so the compare is signed.
+- **A division whose operands arrive narrow is narrowed with them**, and **two
+  divisions in one function are miscompiled** (`src/fpga/verilog.c`): both are
+  older than the runtime, both reproduce in plain C, and both are written down in
+  `docs/rt-runtime.md` with their reproductions. `int f(int a, int b) { int q =
+  a / b; int r = a % b; return q * 10 + r; }` returns 142 natively and -114 in
+  Verilator. The VM avoids both by construction; the backend fix is still open.
 
 ## [1.6.0] - 2026-12-14
 

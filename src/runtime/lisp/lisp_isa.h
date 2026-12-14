@@ -17,6 +17,8 @@
  *   9  STORE  payload: slot; pop into it
  *  10  CALL   payload: entry pc; push a return address, open a frame
  *  11  RET    return to the caller, leaving the result on the stack
+ *  12  DIV    pop two, push the quotient (zero when the divisor is zero)
+ *  13  MOD    pop two, push the remainder
  *
  * A slot below LISP_FRAME_SLOTS names the current call's frame -- its
  * parameters, stored by the prologue -- and a slot at or above it names a
@@ -32,6 +34,7 @@
 
 #define LISP_OP_SHIFT     28
 #define LISP_PAYLOAD_MASK 0x0FFFFFFFu
+#define LISP_SIGN_BIT     0x08000000u   /* bit 27 of a 28-bit signed payload */
 #define LISP_WORD(op, payload) \
     (((unsigned)(op) << LISP_OP_SHIFT) | ((unsigned)(payload) & LISP_PAYLOAD_MASK))
 
@@ -39,6 +42,7 @@ enum {
     LISP_OP_NUM = 0, LISP_OP_ADD, LISP_OP_SUB, LISP_OP_MUL,
     LISP_OP_LT, LISP_OP_JZ, LISP_OP_JMP, LISP_OP_HALT,
     LISP_OP_LOAD, LISP_OP_STORE, LISP_OP_CALL, LISP_OP_RET,
+    LISP_OP_DIV, LISP_OP_MOD,
 };
 
 #define LISP_FRAME_SLOTS  8    /* parameters per call */

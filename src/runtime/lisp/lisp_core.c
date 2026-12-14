@@ -53,6 +53,8 @@ enum {
     LISP_SYM_LAMBDA,
     LISP_SYM_LET,
     LISP_SYM_SET,
+    LISP_SYM_DIV,
+    LISP_SYM_MOD,
 };
 
 static unsigned lisp_num(int value) { return (unsigned)value * 4u; }
@@ -106,6 +108,8 @@ static unsigned lisp_symbol(const char *text, int length) {
     if (length == 4 && text[0] == 's' && text[1] == 'e' && text[2] == 't' &&
         text[3] == '!')
         return LISP_SYM(LISP_SYM_SET);
+    if (length == 1 && text[0] == '/') return LISP_SYM(LISP_SYM_DIV);
+    if (length == 1 && text[0] == '%') return LISP_SYM(LISP_SYM_MOD);
     return LISP_SYM(LISP_SYM_NONE);
 }
 
@@ -243,6 +247,10 @@ static int lisp_fold(unsigned *heap, unsigned args, int sym, unsigned env,
         else if (sym == LISP_SYM_ADD) acc += n;
         else if (sym == LISP_SYM_SUB) acc -= n;
         else if (sym == LISP_SYM_MUL) acc *= n;
+        /* Division by zero is defined as zero: the VM has no trap to raise, and
+         * the two implementations have to answer the same thing. */
+        else if (sym == LISP_SYM_DIV) acc = n == 0 ? 0 : acc / n;
+        else if (sym == LISP_SYM_MOD) acc = n == 0 ? 0 : acc % n;
         else if (sym == LISP_SYM_LT) { *ok = acc < n; return 0; }
         args = lisp_cdr(heap, args);
     }
@@ -296,7 +304,8 @@ static unsigned lisp_eval(unsigned *heap, unsigned form, unsigned env, int depth
             return lisp_eval(heap, lisp_car(heap, lisp_cdr(heap, lisp_cdr(heap, args))),
                              env, depth + 1);
         }
-        if (sym == LISP_SYM_ADD || sym == LISP_SYM_SUB || sym == LISP_SYM_MUL) {
+        if (sym == LISP_SYM_ADD || sym == LISP_SYM_SUB || sym == LISP_SYM_MUL ||
+            sym == LISP_SYM_DIV || sym == LISP_SYM_MOD) {
             int ok = 1;
             int value = lisp_fold(heap, args, sym, env, &ok, depth);
             return ok ? lisp_num(value) : LISP_NIL;
@@ -407,6 +416,8 @@ static void lisp_print_symbol(unsigned *heap, unsigned value, LispOut *o) {
         case LISP_SYM_LAMBDA: lisp_puts(o, "lambda"); break;
         case LISP_SYM_LET:    lisp_puts(o, "let"); break;
         case LISP_SYM_SET:    lisp_puts(o, "set!"); break;
+        case LISP_SYM_DIV:    lisp_put(o, '/'); break;
+        case LISP_SYM_MOD:    lisp_put(o, '%'); break;
         default:              lisp_puts(o, "?"); break;
         }
         return;
@@ -732,7 +743,8 @@ static int lisp_compile(LispCompiler *c, unsigned form, int depth) {
         return 1;
     }
     if (sym == LISP_SYM_ADD || sym == LISP_SYM_SUB || sym == LISP_SYM_MUL ||
-        sym == LISP_SYM_LT) {
+        sym == LISP_SYM_LT ||
+        sym == LISP_SYM_DIV || sym == LISP_SYM_MOD) {
         int count = 0;
         if (sym == LISP_SYM_SUB && LISP_TAG(lisp_cdr(c->heap, args)) != 1u) {
             /* Unary minus has no operand to subtract from. */
@@ -744,7 +756,9 @@ static int lisp_compile(LispCompiler *c, unsigned form, int depth) {
             if (count > 1) {
                 unsigned word = LISP_WORD(sym == LISP_SYM_ADD ? LISP_OP_ADD :
                                           sym == LISP_SYM_SUB ? LISP_OP_SUB :
-                                          sym == LISP_SYM_MUL ? LISP_OP_MUL
+                                          sym == LISP_SYM_MUL ? LISP_OP_MUL :
+                                          sym == LISP_SYM_DIV ? LISP_OP_DIV :
+                                          sym == LISP_SYM_MOD ? LISP_OP_MOD
                                                               : LISP_OP_LT, 0);
                 if (!lisp_emit(&c->out, word)) return 0;
             }

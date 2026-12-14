@@ -234,8 +234,22 @@ evaluator reads them, one table and no convention to drift:
 | 3 `MUL` | | 9 `STORE` | pop into a slot |
 | 4 `LT` | | 10 `CALL` | push a return address, open a frame |
 | 5 `JZ` | jump if the popped value is zero | 11 `RET` | return, leaving the result |
+| | | 12 `DIV` | quotient; zero when the divisor is zero |
+| | | 13 `MOD` | remainder |
 
-A slot below four names the current call's frame — its parameters, stored by the
+Values are fixnums, so the machine's comparisons and division are **signed**:
+`(< -1 0)` has to be true, and `(/ -7 2)` has to be `-3`. Two details follow from
+that and from the 28-bit payload: `NUM` sign-extends what it pushes, and `LT`
+compares signed. Division by zero is defined as zero rather than left to whatever
+the hardware does, so the host evaluator and the circuit answer the same thing.
+
+`DIV` and `MOD` share **one** division site: the emitter builds a single
+sequential divider per function, and a second one is miscompiled (see the
+limitations at the end of this document), so the remainder is derived from the
+quotient — one `ST_DIV` state, two opcodes, and a program that never divides pays
+for it anyway, because the opcodes are in the interpreter.
+
+A slot below eight names the current call's frame — its parameters, stored by the
 prologue — and a slot at or above it names a program global. A call pushes its
 arguments on the value stack; the callee's prologue pops them into slots, so the
 convention needs no register ABI. Every bound is a compile-time number the arrays
@@ -270,14 +284,18 @@ frame from four slots to eight, which is what gives `let` room, measured **one
 LUT** more on the same design — the arrays are register files, and the address
 width was already there.
 
-**3,536 LUTs and 0 BRAM** on iCE40 for the largest program in the suite
-(`(fib 8)`), against 2,586 for the expression evaluator it grew from: the
-difference is the frame array, the return stack and the four new opcodes.
-`make test-rt` compiles seven expressions and six programs — `fact`, `fib`, a
+**4,335 LUTs and 0 BRAM** on iCE40 for the largest program in the suite
+(`(fib 8)`), against 2,586 for the expression evaluator it grew from. The
+difference is the frame array, the return stack, the call opcodes and the
+divider: the last one alone is about **800 LUTs**, paid by every program whether
+it divides or not.
+
+`make test-rt` compiles eleven expressions and eight programs — `fact`, `fib`, a
 global read from inside a function, `let` with shadowing, `set!` on a global
-across calls, and `set!` on a local — embeds the emitted words in a program that
-*only* calls the lowered VM, and compares three answers: the `CORE` evaluator on
-the source, the lowered VM natively, and the lowered VM in Verilator.
+across calls, `set!` on a local, `gcd`, and a negative division — embeds the
+emitted words in a program that *only* calls the lowered VM, and compares three
+answers: the `CORE` evaluator on the source, the lowered VM natively, and the
+lowered VM in Verilator.
 
 A body's text is appended after the user's file, so a diagnostic inside one would
 otherwise name a line the user cannot find. The pipeline registers each body's
@@ -638,6 +656,35 @@ simulated. The ring was the first caller to hit it (the branchless wrap-around
 compare). `src/fpga/verilog.c` now emits a single correct prefix, and
 `tests/backends/fpga/test_fpga_hls.py` has a `clamp_signed_imm` kernel covering
 it.
+
+## Divider limits in the RTL backend
+
+Two defects in `src/fpga/verilog.c` predate the runtime, and they are why the VM
+keeps exactly one division site. Both reproduce in plain C, with no capability
+involved.
+
+- **Two divisions in one function are miscompiled.**
+
+  ```c
+  int f(int a, int b) { int q = a / b; int r = a % b; return q * 10 + r; }
+  ```
+
+  `f(100, 7)` is **142** natively and **-114** in Verilator. The emitter has one
+  sequential divider state shared by every division node; with two nodes the
+  result of one lands where the other expects it.
+- **A division whose operands arrive narrow is narrowed with them.** When a
+  callee is inlined, its parameters become the caller's operand wires, and a
+  division of two small constants is inferred at their width — 8 bits — so the
+  product after it overflows. The same `f(100, 7)` shows it: the inlined copy
+  truncates 142 to an 8-bit signed value. A call that is *not* inlined is
+  unaffected, which is why the VM (32-bit operands from its stack) does not hit
+  it.
+
+`cfrt_lisp_vm` therefore divides once and derives the remainder from the
+quotient, on full-width values. `make test-rt` proves `(gcd 1071 462)` = 21 in
+Verilator and `(half -7)` = -3, so the path that ships is verified; the two
+defects above are recorded so that the next division in a kernel is not a
+surprise.
 
 ## Tests
 

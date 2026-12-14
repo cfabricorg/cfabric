@@ -34,7 +34,11 @@ unsigned cfrt_lisp_vm(unsigned *code, unsigned count) {
         unsigned payload = ins & LISP_PAYLOAD_MASK;
         pc = pc + 1;
         if (op == LISP_OP_NUM) {
-            stack[sp] = payload;
+            /* The payload is 28 bits, so a negative literal has to be
+             * sign-extended: without this, -7 arrives as 2^28 - 7 and every
+             * comparison against it is wrong. */
+            stack[sp] = (payload & LISP_SIGN_BIT) ? (payload | ~LISP_PAYLOAD_MASK)
+                                                  : payload;
             sp = sp + 1;
         } else if (op == LISP_OP_ADD) {
             sp = sp - 1;
@@ -46,8 +50,10 @@ unsigned cfrt_lisp_vm(unsigned *code, unsigned count) {
             sp = sp - 1;
             stack[sp - 1] = stack[sp - 1] * stack[sp];
         } else if (op == LISP_OP_LT) {
+            /* Signed, because the values are fixnums: an unsigned compare makes
+             * (-1 < 0) false and every loop bound with a negative fails. */
             sp = sp - 1;
-            if (stack[sp - 1] < stack[sp]) stack[sp - 1] = 1u;
+            if ((int)stack[sp - 1] < (int)stack[sp]) stack[sp - 1] = 1u;
             else stack[sp - 1] = 0u;
         } else if (op == LISP_OP_JZ) {
             sp = sp - 1;
@@ -71,6 +77,21 @@ unsigned cfrt_lisp_vm(unsigned *code, unsigned count) {
             } else {
                 done = 1;         /* the call depth is the program's bound */
             }
+        } else if (op == LISP_OP_DIV || op == LISP_OP_MOD) {
+            /* One division site serves both opcodes: the emitter builds a single
+             * sequential divider per function, and the remainder is cheaper to
+             * derive from the quotient than to build a second one. Division by
+             * zero is defined as zero, which is what the host's CORE evaluator
+             * answers as well -- an interpreter has to pick something. */
+            unsigned divisor = stack[sp - 1];
+            unsigned dividend = stack[sp - 2];
+            unsigned quotient = 0, remainder = 0;
+            if (divisor != 0u) {
+                quotient = (unsigned)((int)dividend / (int)divisor);
+                remainder = dividend - quotient * divisor;
+            }
+            stack[sp - 2] = (op == LISP_OP_DIV) ? quotient : remainder;
+            sp = sp - 1;
         } else if (op == LISP_OP_RET) {
             if (depth == 0) {
                 done = 1;
