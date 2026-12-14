@@ -6,7 +6,7 @@
 /* MicroJava -> C. Index the classes and signatures before emitting any bodies:
  * a receiver's declared type determines which members are visible, while its
  * runtime class selects the implementation of an overridden method. */
-enum { J_CLASSES = 128, J_MEMBERS = 1024, J_PARAMS = 16, J_TOKENS = 65536, J_DEPTH = 128 };
+enum { J_CLASSES = 128, J_MEMBERS = 1024, J_PARAMS = 16, J_ARGS = 128, J_TOKENS = 65536, J_DEPTH = 128 };
 enum {
     J_VOID = 0, J_INT = -1, J_LONG = -2, J_BOOL = -3, J_CHAR = -4,
     J_FLOAT = -5, J_DOUBLE = -6, J_STRING = -7, J_BYTE = -8, J_SHORT = -9,
@@ -23,7 +23,7 @@ typedef struct {
 } JClass;
 typedef struct {
     int owner, name, type, body, count, delegates;
-    bool shared, fixed, method, ctor, override, assigned, initialized, initializing;
+    bool shared, fixed, method, ctor, override, varargs, assigned, initialized, initializing;
     JVar params[J_PARAMS];
 } JMember;
 typedef struct {
@@ -90,7 +90,7 @@ enum {
     K_IMPLEMENTS, K_IMPORT, K_INSTANCEOF, K_INTERFACE, K_NATIVE, K_NEW, K_NULL, K_PACKAGE,
     K_PRIVATE, K_PROTECTED, K_PUBLIC, K_RETURN, K_STATIC, K_STRICTFP, K_SUPER, K_SWITCH,
     K_SYNCHRONIZED, K_THIS, K_THROW, K_THROWS, K_TRANSIENT, K_TRUE, K_TRY, K_VOLATILE, K_WHILE,
-    ARROW, INC, DEC, EQ, NE, LE, GE, AND, OR, SHL_ASSIGN, SHR_ASSIGN, SHL, SHR,
+    ARROW, ELLIPSIS, INC, DEC, EQ, NE, LE, GE, AND, OR, SHL_ASSIGN, SHR_ASSIGN, SHL, SHR,
     ADD_ASSIGN, SUB_ASSIGN, MUL_ASSIGN, DIV_ASSIGN, REM_ASSIGN, AND_ASSIGN, OR_ASSIGN, XOR_ASSIGN
 };
 static const char *const spelling[] = {
@@ -100,7 +100,7 @@ static const char *const spelling[] = {
     "implements", "import", "instanceof", "interface", "native", "new", "null", "package",
     "private", "protected", "public", "return", "static", "strictfp", "super", "switch",
     "synchronized", "this", "throw", "throws", "transient", "true", "try", "volatile", "while",
-    [ARROW] = "->", "++", "--", "==", "!=", "<=", ">=", "&&", "||", "<<=", ">>=", "<<", ">>",
+    [ARROW] = "->", "...", "++", "--", "==", "!=", "<=", ">=", "&&", "||", "<<=", ">>=", "<<", ">>",
     "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^="
 };
 
@@ -385,7 +385,12 @@ static void index_class(int c) {
                 JVar *v = &m->params[m->count++];
                 v->fixed = take(K_FINAL);
                 v->type = read_type();
+                if (take(ELLIPSIS)) {
+                    v->type = array_type(v->type);
+                    m->varargs = j.arrays = true;
+                }
                 v->name = name();
+                if (m->varargs && !at(j.pos, ')')) JERR(v->name, "varargs parameter must be last");
             } while (take(','));
         }
         expect(')');
@@ -504,7 +509,10 @@ static void index_program(void) {
         strings |= k == J_STRING || (named(i, "String") && !at(i + 1, '['));
         if (j.argv && i != j.argv && same(j.argv, i)) used = true;
     }
-    if (!used && j.entry) j.argv = members[j.entry].count = 0;
+    if (!used && j.entry) {
+        j.argv = members[j.entry].count = 0;
+        members[j.entry].varargs = false;
+    }
     j.arrays |= used;
     j.objects |= j.object != 0;
     j.strings |= plus && strings;
@@ -1287,7 +1295,7 @@ static void constructor(int id) {
         else { expect('('); expect(')'); }
         expect(';');
     } else if (base) {
-        OUT("jc%d(self); if (je) return;\n", resolve(base, 0, NULL, 0));
+        OUT("%s;\n", invoke_java(base, 0, "self", true, NULL, 0).code);
     }
     for (int i = 1; i <= j.nmember; i++)
         if (members[i].owner == c && !members[i].shared) members[i].assigned = delegate;

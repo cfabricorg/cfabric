@@ -74,6 +74,10 @@ assertion evaluates the detail and throws `AssertionError`, catchable as
 `AssertionError`, `Error` or `Throwable`. Use a string or scalar detail.
 With `-da` neither expression runs.
 
+[Varargs.java](../examples/micro/java/Varargs.java) uses a final
+`T... values` parameter in constructors and methods. Callers can pass
+an array or zero or more elements. Fixed-arity matches take precedence.
+
 ## Local type inference
 
 [Inference.java](../examples/micro/java/Inference.java) uses `var` and
