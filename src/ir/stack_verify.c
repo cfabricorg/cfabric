@@ -75,7 +75,6 @@ static bool v_expect(V *v, uint32_t index, uint8_t got, uint8_t want, const char
 
 static void v_note_local(V *v, uint32_t index, uint16_t local, uint8_t type, bool write) {
     StProgram *p = v->p;
-    if (local > ST_MAX_LOCALS) { v_fail(v, index, "local index out of range"); return; }
     uint32_t width = cf_jvm_stack_type_width(type);
     uint32_t end = (uint32_t)local + width;
     if (end > ST_MAX_LOCALS) { v_fail(v, index, "local extends past the slot limit"); return; }
@@ -350,7 +349,7 @@ static bool v_linear(V *v) {
             break;
 
         case ST_LABEL_ADDR:
-            if ((uint32_t)in->a >= ST_MAX_LABELS) {
+            if (in->a >= p->label_count) {
                 v_fail(v, i, "label address out of range");
                 break;
             }

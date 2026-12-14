@@ -296,7 +296,7 @@ static void pnr_mark_remat(uint32_t i) {
 static bool pnr_reg_callee_saved(const IPCore *core, int target_arch, uint8_t reg) {
     if (REG_IS_FP(reg)) {
         if (target_arch == ARCH_X64)
-            return cf_target_windows() && REG_FP_NUM(reg) >= 6u;
+            return cf_target_windows() && REG_FP_NUM(reg) >= 6;
         return (core->used_callee_fp_mask & (1u << REG_FP_NUM(reg))) != 0;
     }
     return reg < 32u && (core->used_callee_mask & (1u << reg)) != 0;

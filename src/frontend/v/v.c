@@ -635,7 +635,7 @@ static VType callback_tag(VType result, const VType *params, uint8_t count, VPar
         const VCallback *type = &callbacks.data[i];
         if (type->result == result && type->count == count && same_parameter_mask(type->mutable_params, mutable_params) &&
             type->variadic == variadic &&
-            !memcmp(type->params, params, count * sizeof(*params)))
+            (!count || !memcmp(type->params, params, count * sizeof(*params))))
             return (VType)(VT_CALLBACK_BASE + i);
     }
     if (callbacks.count >= VT_ARRAY_BASE - VT_CALLBACK_BASE) cf_die(at, "V: too many callback types");
@@ -644,7 +644,7 @@ static VType callback_tag(VType result, const VType *params, uint8_t count, VPar
     callbacks.data = data;
     VCallback *type = &data[callbacks.count];
     *type = (VCallback){.result = result, .count = count, .mutable_params = mutable_params, .variadic = variadic};
-    memcpy(type->params, params, count * sizeof(*params));
+    if (count) memcpy(type->params, params, count * sizeof(*params));
     return (VType)(VT_CALLBACK_BASE + callbacks.count++);
 }
 
@@ -2054,7 +2054,7 @@ static VValue native_call(VParser *p, const char *name, VType result,
                           const VValue *args, uint8_t count, uint8_t fixed) {
     VType params[MAX_CALL_ARGS];
     for (uint8_t i = 0; i < fixed; i++) params[i] = args[i].type;
-    uint16_t id = declare_external(p, cf_str_cstr(name), result, params, fixed, fixed != count);
+    uint16_t id = declare_external(p, cf_str_cstr(name), result, fixed ? params : NULL, fixed, fixed != count);
     return call(p, OP_EXTERN_CALL, id, result, args, count, fixed);
 }
 

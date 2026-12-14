@@ -2418,7 +2418,7 @@ static void emit_atom(ForthBody *body, ForthToken token) {
     case FORTH_PAIR_DROP:
         (void)peek(stack, 1, token);
         discard(body, token);
-        /* Fall through to drop the remaining item. */
+        /* fall through */
     case FORTH_DROP:
         discard(body, token);
         break;
@@ -2954,7 +2954,8 @@ static void emit_do(ForthBody *body, ForthToken token, unsigned depth, bool cond
     ForthDoLoop loop = {.outer = active_do(body), .exit.label = flow_label(body, token), .depth = outer_depth + 1};
     ForthStack entry, return_entry;
     ForthValue limit;
-    if (body->reachable) {
+    bool incoming = body->reachable;
+    if (incoming) {
         ForthValue start = pop_type(&body->stack, FORTH_I64, token);
         limit = pop_type(&body->stack, FORTH_I64, token);
         loop.index = copy_value(body, start, token);
@@ -2977,7 +2978,7 @@ static void emit_do(ForthBody *body, ForthToken token, unsigned depth, bool cond
     body->do_loop = lexical_outer;
     bool stepped = delimiter.kind == FORTH_PLUS_LOOP;
     if (!stepped && delimiter.kind != FORTH_LOOP) cf_die(delimiter.line, "tforth: expected 'loop' or '+loop'");
-    if (body->reachable) {
+    if (incoming && body->reachable) {
         if (body->loop_depth != loop.depth)
             cf_die(delimiter.line, "tforth: counted loop removed by UNLOOP before its end");
         /* Counted loop indices advance modulo one i64 cell. */

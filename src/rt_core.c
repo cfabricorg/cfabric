@@ -209,8 +209,8 @@ int cf_rt_core_used(const char *source) {
 static void bind_unit_symbols(const uint8_t *base) {
     for (uint32_t c = 0; c < g_cf.core_count; c++) {
         const IPCore *core = &g_cf.cores[c];
-        if (!core->is_defined || core->is_static || core->jit_offset < 0) continue;
-        if (cf_add_symbol(core->name, (void *)(uintptr_t)(base + (uint32_t)core->jit_offset)) != 0)
+        if (!core->is_defined || core->is_static || core->jit_offset == UINT32_MAX) continue;
+        if (cf_add_symbol(core->name, (void *)(uintptr_t)(base + core->jit_offset)) != 0)
             cf_die(0, "too many bound symbols for CORE capability '%s'", core->name);
         if (getenv("CF_RT_CORE_TRACE"))
             fprintf(stderr, "[rt-core] %s @ slab+%u\n", core->name, (unsigned)core->jit_offset);

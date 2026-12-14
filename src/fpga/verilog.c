@@ -494,7 +494,6 @@ static void emit_verilog_core(const IPCore *core) {
     }
     bool use_stream  = core->hls_stream || (g_cf.cli_flags & CLI_VERILOG_STREAM);
     uint32_t div_nodes[64];
-    uint32_t div_node_bb[64];
     uint32_t num_div_nodes = 0;
     uint8_t  max_div_bits = 8;
 
@@ -573,9 +572,7 @@ static void emit_verilog_core(const IPCore *core) {
         bool is_seq_div = use_seq_div &&
             (n->op == OP_SDIV || n->op == OP_UDIV || n->op == OP_SMOD || n->op == OP_UMOD);
         if (is_seq_div && num_div_nodes < 64) {
-            div_nodes[num_div_nodes] = i;
-            div_node_bb[num_div_nodes] = num_bb;
-            num_div_nodes++;
+            div_nodes[num_div_nodes++] = i;
             if (s_v_bits[i] > max_div_bits) max_div_bits = s_v_bits[i];
         }
         /* A port capability has no state of its own: the drive and the value it

@@ -1376,7 +1376,7 @@ static int link_native(char *const inputs[], int count, const char *output, bool
     for (unsigned i = 0; i < VALA_OUTPUT_COUNT; i++) {
         if (!destinations[i]) continue;
         stage_output(destinations[i], stages[i]);
-        snprintf(staged[i], sizeof(staged[i]), "%s/output", stages[i]);
+        snprintf(staged[i], sizeof(staged[i]), "%.*s/output", PATH_MAX - 1, stages[i]);
         vala_cli.api_output[i] = staged[i];
     }
     vala_cli.library_file = strrchr(output, '/');

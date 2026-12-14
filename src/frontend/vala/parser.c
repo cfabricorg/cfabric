@@ -3789,6 +3789,9 @@ static void lower_function(VParser *p, VFunction *fn, bool wrapper) {
     core->start_node = g_cf.node_count;
     VAsyncState async = {0};
     VExpr result = {0}, self = {0};
+    VExpr contract_result;
+    bool has_contract_result = fn->external && fn->ensures && !fn->ctor &&
+                               !vala_types_equal(fn->result, VT(TY_VOID));
     if (fn->async && !fn->external) {
         vala_async_enter(p, &async);
         for (uint8_t i = 0; i < fn->count; i++) {
@@ -3858,9 +3861,6 @@ static void lower_function(VParser *p, VFunction *fn, bool wrapper) {
     VType error_pointer = {.base = TY_VOID, .stars = 2};
     uint16_t context = fn->closure_context ? vala_read_parameter(p, VP(TY_VOID)) : V_NONE;
     p->error_out = fn->error_count ? vala_read_parameter(p, error_pointer) : V_NONE;
-    VExpr contract_result;
-    bool has_contract_result = fn->external && fn->ensures && !fn->ctor &&
-                               !vala_types_equal(fn->result, VT(TY_VOID));
     if (has_contract_result) {
         contract_result = parameter(p, fn->result);
         for (unsigned i = 0; i < fn->result.array; i++)
@@ -4048,7 +4048,8 @@ body:;
         }
         p->self = construction_type;
         vala_chain_constructor(p);
-        if (generic_count) vala_store_generic_metadata(p, fn->record, p->self, generic_metadata);
+        if (p->constructor_generics)
+            vala_store_generic_metadata(p, fn->record, p->self, p->constructor_generics);
         p->constructor_object = true;
         bool body_flows = block_body(p);
         flows = flows && body_flows;

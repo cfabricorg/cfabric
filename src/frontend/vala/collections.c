@@ -555,7 +555,7 @@ static VExpr gee_method(VParser *p, VExpr receiver, CfStr name, VExpr *args, uin
         .result = method->result.base == TY_BOOL ? VT(TY_I32) : method->result,
         .count = count + 1 + method->discard_output, .params = {PTR, PTR, PTR}, .flags = V_BIND_GLIB,
     };
-    VExpr params[] = {vala_value(VP(TY_VOID), vala_rvalue(p, receiver).wire), {0}, {0}};
+    VExpr params[3] = {vala_value(VP(TY_VOID), vala_rvalue(p, receiver).wire)};
     for (uint8_t i = 0; i < count; i++) {
         if (args[i].argument_mode != V_IN)
             cf_die(vala_line(p), "Vala: Gee methods expect value arguments");
@@ -633,7 +633,7 @@ static VExpr hash_method(VParser *p, VExpr receiver, CfStr name, VExpr *args, ui
         .path = method->name, .symbol = method->symbol, .result = result_type,
         .params = {PTR, PTR, PTR}, .count = count + 1, .flags = V_BIND_GLIB,
     };
-    VExpr params[] = {vala_value(VP(TY_VOID), receiver.wire), {0}, {0}};
+    VExpr params[3] = {vala_value(VP(TY_VOID), receiver.wire)};
     for (uint8_t i = 0; i < count; i++) {
         if (args[i].argument_mode != V_IN)
             cf_die(vala_line(p), "Vala: hash collection methods expect value arguments");
@@ -971,7 +971,7 @@ static VExpr sequence_method(VParser *p, VExpr storage, VExpr receiver, CfStr na
     };
     VBinding binding = {.path = method->name, .symbol = symbol, .result = results[method->result],
                         .params = {PTR, PTR, PTR}, .count = count + 1, .flags = V_BIND_GLIB};
-    VExpr params[] = {vala_value(VP(TY_VOID), receiver.wire), {0}, {0}};
+    VExpr params[3] = {vala_value(VP(TY_VOID), receiver.wire)};
     for (uint8_t i = 0; i < count; i++) {
         if (args[i].argument_mode != V_IN) cf_die(vala_line(p), "Vala: collection methods expect value arguments");
         enum SequenceParam param = method->params[i];
@@ -1042,7 +1042,7 @@ static VExpr hash_iter_next(VParser *p, const VRecord *iter, VExpr receiver, VEx
     if (count != 2) cf_die(vala_line(p), "Vala: HashTableIter.next expects key and value outputs");
     VType element[] = {iter->key_type, iter->element_type};
     VType pointer = VP(TY_VOID);
-    VExpr values[] = {receiver, {0}, {0}};
+    VExpr values[3] = {receiver};
     for (uint8_t i = 0; i < 2; i++) {
         if (args[i].type.base == V_NULL) {
             values[i + 1] = args[i];

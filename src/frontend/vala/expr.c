@@ -820,7 +820,7 @@ static bool string_search(VParser *p, VExpr receiver, CfStr name, VExpr *result)
                        .flags = character || last ? V_BIND_GLIB : 0};
     VExpr needle = args[1];
     needle.owned_reference = false;
-    VExpr inputs[] = {vala_value(pointer, start), needle, {0}};
+    VExpr inputs[3] = {vala_value(pointer, start), needle};
     if (character) {
         search.params[1] = VT(cf_ptr_size() == 4 ? TY_I32 : TY_I64);
         search.params[2] = VT(TY_U32);

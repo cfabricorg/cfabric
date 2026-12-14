@@ -184,7 +184,9 @@ static void ppc_lwsync(void){ emit32(0x7C2004ACu); }
 
 static void fp_lfs(uint32_t fd, uint32_t ra, int32_t d)  { emit32(enc_d(48, fd, ra, d)); }
 static void fp_lfd(uint32_t fd, uint32_t ra, int32_t d)  { emit32(enc_d(50, fd, ra, d)); }
-static void fp_mr(uint32_t fd, uint32_t fs) { emit32((63u << 26) | (fd << 21) | (fs << 11) | (72u << 1)); }
+static void fp_mr(uint32_t fd, uint32_t fs) {
+    if (fd != fs) emit32((63u << 26) | (fd << 21) | (fs << 11) | (72u << 1));
+}
 static void fp_stfs(uint32_t fs, uint32_t ra, int32_t d) { emit32(enc_d(52, fs, ra, d)); }
 static void fp_stfd(uint32_t fs, uint32_t ra, int32_t d) { emit32(enc_d(54, fs, ra, d)); }
 /* X-form FP op: fd, fa, fb. */
@@ -253,11 +255,11 @@ static void fp_store(uint16_t slot, uint32_t fs, bool f32) {
 /* A floating-point Flip-Flop either lives in a callee-saved FPR or in a frame
  * slot.  (FP wires still always spill, so only locals need this.) */
 static void fp_load_local(uint32_t fd, const FlopSlot *f, bool f32) {
-    if (REG_IS_FP(f->phys)) { if (REG_FP_NUM(f->phys) != fd) fp_mr(fd, REG_FP_NUM(f->phys)); }
+    if (REG_IS_FP(f->phys)) fp_mr(fd, REG_FP_NUM(f->phys));
     else fp_load(fd, f->spill_idx, f32);
 }
 static void fp_store_local(const FlopSlot *f, uint32_t fs, bool f32) {
-    if (REG_IS_FP(f->phys)) { if (REG_FP_NUM(f->phys) != fs) fp_mr(REG_FP_NUM(f->phys), fs); }
+    if (REG_IS_FP(f->phys)) fp_mr(REG_FP_NUM(f->phys), fs);
     else fp_store(f->spill_idx, fs, f32);
 }
 
@@ -288,12 +290,12 @@ static uint16_t expr_slot(const IPCore *core, uint16_t node_id) {
 }
 static void fp_load_wire(const IPCore *core, uint32_t fd, uint16_t id, bool f32) {
     const Node *w = &g_cf.nodes[id];
-    if (REG_IS_FP(w->reg)) { if (REG_FP_NUM(w->reg) != fd) fp_mr(fd, REG_FP_NUM(w->reg)); }
+    if (REG_IS_FP(w->reg)) fp_mr(fd, REG_FP_NUM(w->reg));
     else fp_load(fd, expr_slot(core, id), f32);
 }
 static void fp_store_wire(const IPCore *core, uint16_t id, uint32_t fs, bool f32) {
     const Node *w = &g_cf.nodes[id];
-    if (REG_IS_FP(w->reg)) { if (REG_FP_NUM(w->reg) != fs) fp_mr(REG_FP_NUM(w->reg), fs); }
+    if (REG_IS_FP(w->reg)) fp_mr(REG_FP_NUM(w->reg), fs);
     else fp_store(expr_slot(core, id), fs, f32);
 }
 static void load_slot(uint32_t rd, uint16_t slot) { lw_at(rd, slot_disp(slot)); }

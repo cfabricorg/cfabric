@@ -195,7 +195,7 @@ void vala_generic_arguments(VParser *p, VType type, VExpr *arguments) {
 
 VExpr vala_generic_reference(VParser *p, VExpr value, bool copy) {
     value = vala_rvalue(p, value);
-    uint16_t instance = value.generic_receiver ? value.generic_receiver - 1 : V_NONE;
+    uint16_t instance = value.generic_receiver ? value.generic_receiver - 1u : V_NONE;
     uint32_t done = cf_new_label(vala_line(p));
     VType pointer = VP(TY_VOID);
     VExpr storage = {0};

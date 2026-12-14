@@ -724,7 +724,7 @@ static void st_analyze(Lower *L) {
         if (i != start && (n->op == OP_LABEL || term)) blk++;
         if (blk > 0xFFFF) blk = 0xFFFF;
         s_block[i - start] = (uint16_t)blk;
-        term = st_is_terminator(n->op) || n->op == OP_LABEL == false ? st_is_terminator(n->op) : true;
+        term = st_is_terminator(n->op) || n->op == OP_LABEL;
     }
 
     /* Fusion, in definition order: the depth of a fused chain is final before
