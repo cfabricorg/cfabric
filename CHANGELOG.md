@@ -30,6 +30,12 @@ All notable changes to CFabric are recorded here. The format follows
   the capability owns no static state — a kernel that declares the array keeps
   the whole ring in local BRAM. Verified natively for wrap-around, full, empty
   and refill, and in Verilator for a single call per kernel.
+- **`--verilog` testbench prints every `printf` argument** (`src/fpga/verilog.c`):
+  it emitted a `$display` for the first formatted argument only, so a kernel that
+  printed five values produced one `PRINTF` line and a differential could not see
+  the rest. Arguments are now collected per call, ordered by slot, and each gets
+  its own line — which also showed that the ring's "lost" elements were an
+  artifact of the capture, not of the computation.
 - **`cfrt_pool_*`: a caller-owned bump allocator** (`src/ir/rt_caps.c`):
   `init`, `alloc`, `used` and `reset` over an array of 32-bit words whose first
   two entries are the byte capacity and the bytes used. The caller owns the

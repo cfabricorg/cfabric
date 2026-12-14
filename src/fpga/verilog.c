@@ -1319,19 +1319,44 @@ static void emit_verilog_core(const IPCore *core) {
         const Node *pn = &g_cf.nodes[i];
         if (!(pn->flags & FLAG_DEAD) && pn->op == OP_EXTERN_CALL &&
             strcmp(g_cf.externs[pn->imm].name, "printf") == 0) {
-            /* Emit simulation-only $display for the first formatted argument (aux == 1). */
-            for (uint32_t j = i; j > start; j--) {
-                const Node *an = &g_cf.nodes[j - 1];
-                if (s_node_bb[j - 1] != s_node_bb[i]) break;
-                if (!(an->flags & FLAG_DEAD) && an->op == OP_ARG && (an->aux & 0x3Fu) == 1) {
+            /* Simulation-only $display for every formatted argument, in call
+             * order. aux is the argument's slot (0 is the format string), so a
+             * printf with three values yields three PRINTF lines instead of one:
+             * enough for a differential to compare each, and harmless for the
+             * single-argument kernels the suites mostly use. */
+            {
+                uint32_t arg_at[16];
+                uint8_t  arg_slot[16];
+                int n_args = 0;
+                uint32_t bstart = s_bb_start[s_node_bb[i]];
+                for (uint32_t j = bstart; j < i; j++) {
+                    const Node *an = &g_cf.nodes[j];
+                    if (an->flags & FLAG_DEAD) continue;
+                    if (an->op == OP_CORE_CALL || an->op == OP_CORE_TAIL ||
+                        an->op == OP_EXTERN_CALL || an->op == OP_CALL_IND) {
+                        n_args = 0;   /* arguments of a previous call */
+                        continue;
+                    }
+                    if (an->op != OP_ARG) continue;
+                    uint8_t slot = (uint8_t)(an->aux & 0x3Fu);
+                    if (slot == 0 || n_args == 16) continue;
+                    int k = n_args++;
+                    while (k > 0 && arg_slot[k - 1] > slot) {
+                        arg_slot[k] = arg_slot[k - 1];
+                        arg_at[k]   = arg_at[k - 1];
+                        k--;
+                    }
+                    arg_slot[k] = slot;
+                    arg_at[k]   = j;
+                }
+                for (int a = 0; a < n_args; a++) {
                     v_printf("`ifndef SYNTHESIS\n");
                     v_printf("            // synthesis translate_off\n");
                     v_printf("            if (state == ST_BB%u) $display(\"PRINTF=%%0d\", ", s_node_bb[i] + 1);
-                    emit_verilog_wire_ref(an->in0, s_node_bb[i]);
+                    emit_verilog_wire_ref(g_cf.nodes[arg_at[a]].in0, s_node_bb[i]);
                     v_printf(");\n");
                     v_printf("            // synthesis translate_on\n");
                     v_printf("`endif\n");
-                    break;
                 }
             }
         }
