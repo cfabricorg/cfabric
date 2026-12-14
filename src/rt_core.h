@@ -58,10 +58,10 @@ int cf_rt_core_prepare_group(int group, const char *unit_name);
 static inline int cf_rt_core_available(void) { return 0; }
 #else
 int cf_rt_core_available(void);
-#endif
 
 /* Nanoseconds spent compiling runtime units in this invocation. */
 int64_t cf_rt_core_ns(void);
+#endif
 
 /* The driver's verdict, for the cases the target alone cannot decide: `-c`
  * writes one object and a CORE capability is a second one, while on Mach-O an
