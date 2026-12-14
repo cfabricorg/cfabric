@@ -91,6 +91,10 @@ Single inheritance supports `extends`, `super(...)`, `super.method()` and
 the implementation on the actual object. A final class cannot be extended,
 and a final method cannot be overridden.
 
+Use `instanceof` to test classes, interfaces, strings and exact array types.
+An `Object` variable can hold these references. A null reference never
+matches a type. Primitive boxing is unsupported.
+
 ## Interfaces
 
 [Interfaces.java](../examples/micro/java/Interfaces.java) calls methods on two

@@ -11,14 +11,14 @@ enum {
     J_VOID = 0, J_INT = -1, J_LONG = -2, J_BOOL = -3, J_CHAR = -4,
     J_FLOAT = -5, J_DOUBLE = -6, J_STRING = -7, J_BYTE = -8, J_SHORT = -9,
     J_EXCEPTION = -10, J_LINKER = -11, J_LOOKUP = -12, J_HANDLE = -13,
-    J_ARENA = -14, J_ADDRESS = -15, J_UNKNOWN = -16
+    J_ARENA = -14, J_ADDRESS = -15, J_UNKNOWN = -16, J_NULLREF = -17
 }; /* Positive types index classes. */
 
 typedef struct { CfStr text; int kind, line, match, unit, package; } JToken;
 typedef struct { int name, type, extra; bool fixed, written; } JVar;
 typedef struct {
     int name, parent, body, ctor, interfaces;
-    bool fixed, iface, functional;
+    bool fixed, iface, functional, matched;
     bool bases[J_CLASSES + 1];
 } JClass;
 typedef struct {
@@ -55,7 +55,7 @@ static struct {
     int pos, nclass, nmember, nlocal, entry, owner, method, handler;
     int depth, temp, argv, targets, ntokens, nlambda, ncapture;
     bool arrows, case_label;
-    int ncase;
+    int ncase, object;
     JCleanup *cleanup;
     JTarget target[J_DEPTH + 1];
     bool arrays;
@@ -432,6 +432,7 @@ static void index_unit(JUnit *u) {
         c.body = j.pos;
         j.pos = after_group(j.pos, '{');
         classes[++j.nclass] = c;
+        if (named(c.name, "Object") && !strcmp(packages[u->package], "java/lang")) j.object = j.nclass;
     }
 }
 
@@ -439,6 +440,7 @@ static void index_program(void) {
     for (int i = 0; i < files.count; i++) index_unit(&units[i]);
     for (int c = 1; c <= j.nclass; c++) {
         JClass *cl = &classes[c];
+        if (j.object && c != j.object) cl->bases[j.object] = true;
         if (cl->parent) {
             int base = class_id(cl->parent);
             if (!base || classes[base].fixed || classes[base].iface)
@@ -496,6 +498,7 @@ static void index_program(void) {
     }
     if (!used && j.entry) j.argv = members[j.entry].count = 0;
     j.arrays |= used;
+    j.objects |= j.object != 0;
     j.strings |= plus && strings;
     j.exceptions |= j.arrays;
     j.wrapper |= j.objects || j.exceptions || j.strings;
@@ -526,7 +529,12 @@ static void initialize_field(int id);
 
 #include "micro_java_ffm.inc"
 
+static bool reference_type(int type) {
+    return type > 0 || type == J_STRING || is_array(type);
+}
+
 static void check_type(int expected, int actual, int pos) {
+    if (actual == J_NULLREF && reference_type(expected)) return;
     if (expected == actual || derives(actual, expected)) return;
     if (expected <= J_INT && expected >= J_SHORT && expected != J_STRING &&
         actual <= J_INT && actual >= J_SHORT && actual != J_STRING &&
@@ -601,6 +609,8 @@ static void writable(JValue v, int pos) {
     if (!v.writable) JERR(pos, "cannot modify a final variable or non-variable expression");
 }
 
+#include "micro_java_patterns.inc"
+
 static JValue primary(void) {
     int t = j.pos;
     const char *self = members[j.method].shared ? NULL : "self";
@@ -632,6 +642,7 @@ static JValue primary(void) {
         if (classes[c].iface) JERR(t, "cannot instantiate Java interface");
         return call(classes[c].ctor, c, NULL, true);
     }
+    if (take(K_NULL)) return value(J_NULLREF, "0");
     if (take(K_TRUE) || take(K_FALSE)) return value(J_BOOL, at(t, K_TRUE) ? "1" : "0");
     if (tokens[t].kind < 0) return value(tokens[j.pos++].kind, format("%.*s", NAME(t)));
     if (take(K_THIS) || take(K_SUPER)) {
@@ -667,7 +678,7 @@ static const unsigned char precedence[] = {
     ['='] = 1, [ADD_ASSIGN] = 1, [SUB_ASSIGN] = 1, [MUL_ASSIGN] = 1, [DIV_ASSIGN] = 1,
     [REM_ASSIGN] = 1, [AND_ASSIGN] = 1, [OR_ASSIGN] = 1, [XOR_ASSIGN] = 1, [SHL_ASSIGN] = 1, [SHR_ASSIGN] = 1,
     ['?'] = 2, [OR] = 3, [AND] = 4, ['|'] = 5, ['^'] = 6, ['&'] = 7, [EQ] = 8, [NE] = 8,
-    ['<'] = 9, ['>'] = 9, [LE] = 9, [GE] = 9, [SHL] = 10, [SHR] = 10,
+    [K_INSTANCEOF] = 9, ['<'] = 9, ['>'] = 9, [LE] = 9, [GE] = 9, [SHL] = 10, [SHR] = 10,
     ['+'] = 11, ['-'] = 11, ['*'] = 12, ['/'] = 12, ['%'] = 12
 };
 
@@ -707,6 +718,10 @@ static JValue expression(int prec) {
     }
     while (tokens[j.pos].kind > 0 && precedence[tokens[j.pos].kind] >= prec) {
         int op = j.pos++, p = precedence[tokens[op].kind];
+        if (at(op, K_INSTANCEOF)) {
+            a = instance_test(a, read_type(), op);
+            continue;
+        }
         if (p == 1) writable(a, op);
         if (is_array(a.type) && !at(op, '=') && !at(op, EQ) && !at(op, NE))
             JERR(op, "invalid Java array operation");
@@ -719,7 +734,7 @@ static JValue expression(int prec) {
             continue;
         }
         JValue b = p == 1 ? target_expression(a.type) : expression(p + 1);
-        if (is_array(b.type) && !is_array(a.type)) JERR(op, "incompatible Java array types");
+        if (is_array(b.type) && !is_array(a.type) && a.type != J_NULLREF) JERR(op, "incompatible Java array types");
         if (at(op, '+') && (a.type == J_STRING || b.type == J_STRING)) {
             j.concat = true;
             a = value(J_STRING, format("jcat(%s, %s)", as_string(a), as_string(b)));
@@ -1080,11 +1095,15 @@ static void emit_runtime(void) {
     if (j.arrays) array_runtime();
     OUT("typedef struct JObject JObject;\nstruct JObject { int tag;\n");
     if (j.arrows) OUT("JObject *outer;\n");
+    if (j.object) OUT("void *payload;\n");
     for (int i = 1; i <= j.nmember; i++) {
         JMember *m = &members[i];
         if (!m->method && !m->shared) OUT("%s jf%d;\n", ctype(m->type), i);
     }
     OUT("};\n");
+    if (j.object) OUT("static JObject *jbox(void *p, int type) { if (!p) return 0;\n"
+                      "JObject *o = jalloc(sizeof(JObject)); o->tag = type; o->payload = p; return o; }\n");
+    for (int c = 1; c <= j.nclass; c++) OUT("static bool jis%d(JObject *o);\n", c);
     for (int i = 1; i <= j.nmember; i++) {
         JMember *m = &members[i];
         if (!m->method && m->shared) OUT("static %s jf%d;\n", ctype(m->type), i);
@@ -1317,5 +1336,6 @@ void micro_java_to_c(const char *src, const char *path, MicroBuf *out) {
     for (int i = 0; i < j.nlambda; i++) emit_lambda(i);
     for (int i = 1; i <= j.nmember; i++)
         if (members[i].method && !members[i].shared && !members[i].ctor) emit_dispatch(i);
+    emit_type_tests();
     emit_heap();
 }

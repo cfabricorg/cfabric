@@ -145,6 +145,22 @@ def main():
                 switch ('x') { case 'x': switch (i) { case 3: System.out.println(i); } }
             } }
         """)
+        check("true\nfalse\ntrue\ntrue\ntrue\nfalse\n", CF, "--lang=java", "-e", """
+            interface Action { void run(); }
+            class Base {}
+            class Child extends Base implements Action { public void run() {} }
+            class Main { static void main() {
+                Base ref = new Child();
+                System.out.println(ref instanceof Action);
+                System.out.println(new Base() instanceof Child);
+                Action a = () -> {};
+                Object[] values = {a, "text", new int[1], null};
+                System.out.println(values[0] instanceof Action);
+                System.out.println(values[1] instanceof String);
+                System.out.println(values[2] instanceof int[]);
+                System.out.println(values[3] instanceof Object);
+            } }
+        """)
         assertions = tmp / "Assertions.java"
         assertions.write_text("""
             class Assertions {
@@ -397,6 +413,7 @@ class Child extends Parent {
         run(CF, "--lang=java", "--verilog", "--tb", "-o", tmp / "sum.v", "-e", numeric)
         foreign = (EXAMPLES / "Foreign.java").read_text()
         errors = [
+            (program("boolean bad = 1 instanceof Main;"), "requires reference types"),
             (program("int x = switch (1) { case 1 -> 1; };"), "needs a default"),
             (program("int x = switch (1) { default -> { yield 1; } };"), "requires a value"),
             (program('int x = switch (1) { case 1 -> 1; default -> "x"; };'), "incompatible"),

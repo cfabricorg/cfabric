@@ -90,6 +90,8 @@ static bool source_known(int pkg, int token) {
 /* Declare supported JDK functional interfaces in Java itself so ordinary
  * signature checks and virtual dispatch apply equally to user classes. */
 static const char *standard_interface(int pkg, int token) {
+    if (!strcmp(packages[pkg], "java/lang") && named(token, "Object"))
+        return "package java.lang; public class Object {}";
     if (!strcmp(packages[pkg], "java/lang") && named(token, "Runnable"))
         return "package java.lang; public interface Runnable { void run(); }";
     if (strcmp(packages[pkg], "java/util/function")) return NULL;
@@ -230,7 +232,7 @@ static void load_sources(const char *src, const char *path) {
                     for (int k = u->imports; k < u->end_imports; k++)
                         if (imports[k].name && same(imports[k].name, i)) explicit = true;
                     if (!explicit && !load_type(u->package, i, !path)) {
-                        if (named(i, "Runnable")) load_type(intern_package("java/lang", i), i, !path);
+                        if (named(i, "Runnable") || named(i, "Object")) load_type(intern_package("java/lang", i), i, !path);
                         for (int k = u->imports; k < u->end_imports; k++)
                             if (!imports[k].name) load_type(imports[k].package, i, !path);
                     }
