@@ -139,14 +139,14 @@ static int number(const char **cursor, int line) {
         p++;
         while (hex ? isxdigit((unsigned char)*p) : isdigit((unsigned char)*p)) p++;
     }
-    if (p == digits || (binary && isdigit((unsigned char)*p))) cf_die(line, "invalid Java number");
+    if (p == digits || (real && p == digits + 1) || (binary && isdigit((unsigned char)*p))) cf_die(line, "invalid Java number");
     if (!binary && tolower((unsigned char)*p) == (hex ? 'p' : 'e')) {
         real = true;
         p++;
         if (*p == '+' || *p == '-') p++;
         if (!isdigit((unsigned char)*p)) cf_die(line, "missing Java exponent");
         while (isdigit((unsigned char)*p)) p++;
-    }
+    } else if (real && hex) cf_die(line, "missing Java exponent");
     int type = real ? J_DOUBLE : J_INT;
     if (!binary && (*p == 'f' || *p == 'F')) { type = J_FLOAT; p++; }
     else if (!binary && (*p == 'd' || *p == 'D')) { type = J_DOUBLE; p++; }
@@ -200,6 +200,8 @@ static void tokenize(const char *p, int unit) {
         }
         if (++n > J_TOKENS) cf_die(line, "too many Java tokens");
         tokens[n] = (JToken){cf_str_between(start, p), k, line, 0, unit, 0};
+        if (k == J_FLOAT || (k == J_DOUBLE && tolower((unsigned char)p[-1]) == 'd'))
+            tokens[n].text.len--; /* Java suffixes are represented by the token type. */
         if (k == '(' || k == '[' || k == '{') {
             tokens[n].match = open;
             open = n;
@@ -659,7 +661,11 @@ static JValue primary(void) {
     }
     if (take(K_NULL)) return value(J_NULLREF, "0");
     if (take(K_TRUE) || take(K_FALSE)) return value(J_BOOL, at(t, K_TRUE) ? "1" : "0");
-    if (tokens[t].kind < 0) return value(tokens[j.pos++].kind, format("%.*s", NAME(t)));
+    if (tokens[t].kind < 0) {
+        int type = tokens[j.pos++].kind;
+        if (type == J_FLOAT || type == J_DOUBLE) return value(type, format("((%s)%.*s)", ctype(type), NAME(t)));
+        return value(type, format("%.*s", NAME(t)));
+    }
     if (take(K_THIS) || take(K_SUPER)) {
         if (!self) JERR(t, "no 'this' or 'super' in a static method");
         if (at(t, K_THIS)) return value(j.owner, self);

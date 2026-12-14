@@ -443,6 +443,8 @@ class Child extends Parent {
         def program(body):
             return "class Main { public static void main(String[] args) {" + body + "} }"
 
+        check("1\n2.5\n10\n", CF, "--lang=java", "-e", program(
+            "System.out.println(1f); System.out.println(2.5D); System.out.println(0x1.4p3);"))
         check("if /* } //\n25\n", CF, "--lang=java", "-e", program(
             'double className = 2.5e+1; /* { */ System.out.println("if /* } //"); System.out.println(className);'))
         numeric = program("int n = 1; for (int i=0; i<3; i++) n = n+i; System.out.println(n);")
