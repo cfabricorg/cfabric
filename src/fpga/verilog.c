@@ -65,6 +65,7 @@ static uint8_t  s_cross_bb[MAX_NODES];
 static uint32_t s_node_bb[MAX_NODES];
 static uint8_t  s_v_bits[MAX_NODES];
 static uint8_t  s_v_uns[MAX_NODES];
+static uint16_t s_ff_fwd[MAX_NODES];   /* FFLOP_RD forwarded to this wire, or WIRE_NONE */
 static uint8_t  s_ff_bits[MAX_LOCALS];
 static uint8_t  s_ff_uns[MAX_LOCALS];
 
@@ -483,6 +484,36 @@ static void emit_verilog_core(const IPCore *core) {
         s_cross_bb[div_nodes[k]] = 1;
     }
 
+    /* Slot store-to-load forwarding, per state.
+     *
+     * FFLOP_WR becomes `next_ff_N`, which takes effect at the clock edge, so a
+     * FFLOP_RD of the same slot later in the same state would read the previous
+     * value. Native emitters execute the two in program order and need no such
+     * rule; this is only a property of the FSMD split. An inlined call produces
+     * exactly this shape: the caller stores an argument into the callee's
+     * parameter slot and the body reads it immediately. */
+    {
+        uint16_t blk_val[MAX_LOCALS];
+        for (int k = 0; k < MAX_LOCALS; k++) blk_val[k] = WIRE_NONE;
+        uint32_t blk = UINT32_MAX;
+        for (uint32_t i = start; i < end; i++) {
+            const Node *n = &g_cf.nodes[i];
+            if (n->flags & FLAG_DEAD) { s_ff_fwd[i] = WIRE_NONE; continue; }
+            if (s_node_bb[i] != blk) {
+                blk = s_node_bb[i];
+                for (int k = 0; k < MAX_LOCALS; k++) blk_val[k] = WIRE_NONE;
+            }
+            if (n->op == OP_FFLOP_WR) {
+                if (n->imm >= 0 && n->imm < MAX_LOCALS) blk_val[n->imm] = n->in0;
+                s_ff_fwd[i] = WIRE_NONE;
+            } else if (n->op == OP_FFLOP_RD) {
+                s_ff_fwd[i] = (n->imm >= 0 && n->imm < MAX_LOCALS) ? blk_val[n->imm] : WIRE_NONE;
+            } else {
+                s_ff_fwd[i] = WIRE_NONE;
+            }
+        }
+    }
+
     /* Module Header */
     if (core->hls_pipeline_ii > 0) {
         v_printf("// CFabric HLS: pipeline II=%u\n", (unsigned)core->hls_pipeline_ii);
@@ -726,7 +757,20 @@ static void emit_verilog_core(const IPCore *core) {
                 v_printf("                w%u = ", i); emit_verilog_wire_ref(n->in0, b); v_printf(";\n");
                 break;
             case OP_FFLOP_RD:
-                v_printf("                w%u = ff_%d;\n", i, n->imm);
+                /* A write earlier in this state has not taken effect yet: the
+                 * register only updates at the clock edge, so `slot = v; ...;
+                 * slot` in one state would read the previous value. Forward the
+                 * value that is being written. Native emitters execute the two
+                 * in program order and need no such rule; an inlined call makes
+                 * exactly this shape when it stores an argument into the
+                 * callee's parameter slot and reads it back. */
+                if (s_ff_fwd[i] != WIRE_NONE) {
+                    v_printf("                w%u = ", i);
+                    emit_verilog_wire_ref(s_ff_fwd[i], b);
+                    v_printf(";\n");
+                } else {
+                    v_printf("                w%u = ff_%d;\n", i, n->imm);
+                }
                 break;
             case OP_FFLOP_WR:
                 v_printf("                next_ff_%d = ", n->imm); emit_verilog_wire_ref(n->in0, b); v_printf(";\n");

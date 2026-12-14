@@ -124,44 +124,24 @@ reported rather than silently miscompiled when a Verilog kernel requests it, and
 the same rule keeps a tracing collector off the retro targets. Nothing in the
 catalog so far is native-only.
 
-## Known limitation: values that cross several state boundaries
+## Values that cross state boundaries
 
 The RTL below is verified in Verilator: one capability call, two sequential
-pushes, a push loop, a round trip, and u32 arrays with conditional stores in a
-kernel that also prints.
+pushes, a push loop, a round trip, a push loop followed by a pop loop, chained
+calls over a variable, and u32 arrays with conditional stores in a kernel that
+also prints.
 
-Three shapes still diverge from the native build. Each is a plain C program
-first, so the capability layer is not the cause — it only made the shape easy to
-hit. `tests/backends/fpga/hls_known_issues.py` runs them and reports `KNOWN`; a
-case that starts matching exits non-zero so a fix cannot land silently.
-
-| Case | Native | RTL |
-| :--- | ---: | ---: |
-| push loop through a memory array, then a drain loop | 15 | 0 |
-| `cfrt_ring` push loop followed by a pop loop | 15 | 10 |
-| three chained `cfrt_crc32` calls over a variable | 891568578 | 112844655 |
-
-What is known so far:
-
-- **It is not the scheduler splitting at memory.** A single loop that updates a
-  memory location is correct (`a[0] = a[0] + 1` five times → 5), as is a loop
-  with a computed index, and two sequential loops that touch the same location
-  without a helper call.
-- **It is not SROA and not the inliner alone.** `CF_SKIP_PASS=sroa` changes
-  nothing. `CF_SKIP_PASS=inline` and `CF_NO_OPT=1` change the *symptom* rather
-  than fixing it (the chained CRC then returns one wrong value three times),
-  which points at state/value preservation rather than at a single pass.
-- **The netlist keeps two copies of one array element.** In the first case the
-  dump shows `FFLOP_RD slot=2` feeding a store next to `MEM_LD`/`MEM_ST` at
-  offset 0 for the same `a[0]`. Native keeps the pair in step; the emitted FSMD
-  does not once the body spans states.
-- **The chained-call case needs no memory at all**, so there are at least two
-  distinct defects behind the table.
-
-Both classes live in `src/fpga/verilog.c` and its interaction with the post-opt
-netlist: a wire defined in one basic block and consumed in a later one, and a
-value that has both a register and a memory home. `docs/fpga-hls.md` carries the
-same note for readers who start from the HLS side.
+Getting there needed one compiler fix. `slot = v; ...; slot` inside one basic
+block must yield `v`; the native emitters execute the two in order, but the
+Verilog emitter clocks the write (`next_ff_N`) and reads the current register, so
+a read in the same state observed the *previous* value. An inlined call produces
+exactly that shape — the caller writes an argument into the callee's parameter
+slot and the body reads it immediately — which is why every stateful capability
+was affected and why the same programs failed in plain C. `verilog.c` now emits
+such a read as the value being written earlier in the same state. The rule lives
+in the backend that needs it: doing the same forwarding in `opt.c` fixed these
+programs too, but grew a >64 KiB computed-goto method past the JVM splitter's
+budget, so the shared IR keeps its program-order form.
 
 ## The testbench memory model
 

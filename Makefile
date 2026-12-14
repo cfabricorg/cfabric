@@ -630,12 +630,6 @@ test-ts: all
 test-rt: all
 	python3 tests/rt/test_rt_caps.py
 
-# Characterization tests for the known --verilog divergences. Reports KNOWN for
-# a documented difference and exits non-zero if one of them starts matching, so
-# a fix cannot land silently.
-test-hls-known: all
-	python3 tests/backends/fpga/hls_known_issues.py
-
 test-tforth: all
 	python3 tests/frontends/tforth/test_tforth.py
 

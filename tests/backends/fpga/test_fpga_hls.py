@@ -144,6 +144,58 @@ KERNELS = [
         """,
         "2646700",
     ),
+    # Store-to-load forwarding: an inlined call writes its argument into the
+    # callee's parameter slot and reads it back in the same basic block. The
+    # native emitters execute the two in order; the Verilog emitter clocks the
+    # write, so the read used to observe the previous value.
+    (
+        "slot_forward_helper_loops",
+        """
+        #include <stdio.h>
+        static void push(unsigned *a, unsigned v) { a[a[0] + 1] = v; a[0] = a[0] + 1; }
+        int main(void) {
+            unsigned a[16];
+            unsigned i, s = 0;
+            a[0] = 0;
+            for (i = 0; i < 5; i++) push(a, i + 1);
+            for (i = 0; i < 5; i++) { s = s + a[a[0]]; a[0] = a[0] - 1; }
+            printf("%u\\n", s);
+            return 0;
+        }
+        """,
+        "15",
+    ),
+    (
+        "slot_forward_ring",
+        """
+        #include <stdio.h>
+        int main(void) {
+            unsigned ring[16];
+            unsigned i, sum = 0;
+            cfrt_ring_init(ring, 5);
+            for (i = 0; i < 5; i++) cfrt_ring_push(ring, i + 1);
+            while (cfrt_ring_count(ring) != 0) sum = sum + cfrt_ring_pop(ring);
+            printf("%u\\n", sum);
+            return 0;
+        }
+        """,
+        "15",
+    ),
+    (
+        "slot_forward_chained_crc",
+        """
+        #include <stdio.h>
+        int main(void) {
+            unsigned c = 0;
+            c = cfrt_crc32(c, 0x61u);
+            c = cfrt_crc32(c, 0x62u);
+            c = cfrt_crc32(c, 0x63u);
+            printf("%u\\n", c);
+            return 0;
+        }
+        """,
+        "891568578",
+    ),
     # OP_MUX_CMP_IMM: a signed compare against an immediate. The emitter used to
     # print "64'sd64'd100", which is not valid Verilog, so this kernel could not
     # even be simulated.
@@ -194,6 +246,10 @@ def main():
                     "verilator",
                     "--binary",
                     "--Wno-lint",
+                    # A kernel that pulls in a synthesized capability also emits
+                    # that capability's module; the testbench is the real top.
+                    "--top-module",
+                    "tb_main",
                     "--Mdir",
                     obj_dir,
                     "-o",

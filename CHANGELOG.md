@@ -43,18 +43,22 @@ All notable changes to CFabric are recorded here. The format follows
   `cfrt_sat_add_i16` (branch-free saturating add). `make test-rt` checks the
   arithmetic against an independent reference, determinism of the netlist, the
   error path, and RTL agreement under Verilator.
-- **`--verilog` known-divergence characterization suite**
-  (`tests/backends/fpga/hls_known_issues.py`, `make test-hls-known`): three
-  shapes still differ natively and in Verilator — a push loop through a memory
-  array followed by a drain loop (native 15, RTL 0), the same through
-  `cfrt_ring` (15 vs 10), and three chained `cfrt_crc32` calls over a variable
-  (891568578 vs 112844655). All three are plain C programs first, so this is the
-  Verilog lowering, not the capabilities. The suite reports `KNOWN` for each and
-  exits non-zero if one starts matching, so a fix cannot land silently. Ruled
-  out: block splitting at memory operations, `sroa` (`CF_SKIP_PASS=sroa`), and a
-  single bad pass (`CF_NO_OPT=1` changes the symptom but not the outcome). The
-  first case's netlist keeps both a Flip-Flop copy and a memory copy of the same
-  array element, which is the current lead.
+- **`--verilog`: three shapes that diverged from native are fixed** — a push
+  loop through a memory array followed by a drain loop (was 0), the same through
+  `cfrt_ring` (was 10), and chained `cfrt_crc32` calls over a variable (was
+  112844655). All three were plain C programs first, so the cause was not the
+  capabilities. `slot = v; ...; slot` inside one basic block must yield `v`; the
+  native emitters execute the two in order, but the Verilog emitter lowers
+  `OP_FFLOP_WR` to `next_ff_N` (clocked) and `OP_FFLOP_RD` to the current
+  register, so a read in the same state observed the previous value. An inlined
+  call produces exactly that shape. `verilog.c` now emits such a read as the
+  value being written earlier in the same state; a slot only lives in a Flip-Flop
+  when its address is not taken, so no aliasing store can intervene. The rule is
+  local to this backend on purpose: the same forwarding in `opt.c` fixed these
+  programs but grew a >64 KiB computed-goto method past the JVM splitter's
+  budget. Covered by
+  `slot_forward_helper_loops`, `slot_forward_ring` and `slot_forward_chained_crc`
+  in `tests/backends/fpga/test_fpga_hls.py` (12/12).
 - **Bare-metal `printf` and cross-target coverage matrix**: the C frontend
   expands `printf` into a fixed-arity runtime call on 32-bit bare-metal
   targets (which cannot compile variadic definitions),
