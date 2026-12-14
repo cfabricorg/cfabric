@@ -1,5 +1,6 @@
 typedef struct {
     CfStr export_name;
+    uint32_t alignment;
     uint8_t pack;
     bool inline_hint, no_inline, direct_array_access, unsafe_call, manualfree, params, heap, c_typedef;
     bool markused, noinit, c_extern, no_profile, no_trace, conditional, inactive, noreturn, trusted, ignore_overflow;
@@ -93,6 +94,15 @@ static VAttributes declaration_attributes(VParser *p) {
                 attrs.flag = true;
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("json_as_number"))) {
                 attrs.json_as_number = true;
+            } else if (cf_str_eq(attribute.text, CF_STR_LIT("aligned"))) {
+                uint32_t alignment = 16;
+                if (take(p, ':')) {
+                    VToken size = expect(p, V_INTEGER, "an alignment in bytes");
+                    alignment = (uint32_t)signed_integer_literal(size, false, VT_INT);
+                }
+                if (!alignment || alignment > 4096 || (alignment & (alignment - 1)))
+                    cf_die(attribute.line, "V: alignment must be a power of two from 1 to 4096");
+                if (alignment > attrs.alignment) attrs.alignment = alignment;
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("packed")) || cf_str_eq(attribute.text, CF_STR_LIT("_packed"))) {
                 attrs.pack = 1;
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("_pack"))) {
@@ -300,7 +310,8 @@ static int register_builtin_declaration(VParser *p, int file, VLexer declaration
     if (attrs.noalloc && !foreign) cf_die(line(p), "V: noalloc is currently supported on C declarations");
     int function = -1;
     if (foreign) register_foreign(p, true, attrs.noreturn);
-    else if (kind(p) == V_STRUCT) register_record(p, public, attrs.params, attrs.noinit, attrs.heap, attrs.pack);
+    else if (kind(p) == V_STRUCT)
+        register_record(p, public, attrs.params, attrs.noinit, attrs.heap, attrs.pack, attrs.alignment);
     else if (take(p, V_ENUM)) {
         bool declaring = p->declaring_records;
         p->declaring_records = true;
@@ -1071,6 +1082,8 @@ static void register_declarations(VParser *p) {
             cf_die(line(p), "V: noinit attribute requires a struct");
         if (attrs.pack && kind(p) != V_STRUCT && kind(p) != V_UNION)
             cf_die(line(p), "V: pack attribute requires a struct or union");
+        if (attrs.alignment && (foreign_record || (kind(p) != V_STRUCT && kind(p) != V_UNION)))
+            cf_die(line(p), "V: aligned attribute requires a V struct or union");
         if (attrs.heap && kind(p) != V_STRUCT)
             cf_die(line(p), "V: heap attribute requires a struct");
         if (attrs.flag && kind(p) != V_ENUM)
@@ -1113,7 +1126,7 @@ static void register_declarations(VParser *p) {
             }
         }
         else if ((kind(p) == V_STRUCT || kind(p) == V_UNION) && p->declaring_records)
-            register_record(p, public, attrs.params, attrs.noinit, attrs.heap, attrs.pack);
+            register_record(p, public, attrs.params, attrs.noinit, attrs.heap, attrs.pack, attrs.alignment);
         else if (kind(p) == V_FN && !p->declaring_records) {
             if (!register_generic_function(p, public, attrs)) register_function(p, public, attrs, 0);
         }
@@ -1129,7 +1142,8 @@ static void register_declarations(VParser *p) {
 
 static uint16_t register_function_literal(VParser *p, int at) {
     uint32_t capture_start = (uint32_t)closure_captures.count;
-    uint32_t capture_size = read_closure_captures(p, capture_start);
+    uint32_t capture_alignment = 8;
+    uint32_t capture_size = read_closure_captures(p, capture_start, &capture_alignment);
     uint16_t capture_count = (uint16_t)(closure_captures.count - capture_start);
     CfStr names[MAX_CALL_ARGS + 1] = {0};
     VCallback signature = parse_callback_signature(p, names + 1, false);
@@ -1160,6 +1174,7 @@ static uint16_t register_function_literal(VParser *p, int at) {
     *function = (VFunction){.name = cf_str_cstr(core->name), .body = p->lex, .file = p->file,
                             .result = signature.result, .param_count = signature.count,
                             .capture_start = capture_start, .capture_size = capture_size,
+                            .capture_alignment = capture_alignment,
                             .capture_count = capture_count,
                             .mutable_params = signature.mutable_params, .variadic = signature.variadic,
                             .bindings = p->bindings};

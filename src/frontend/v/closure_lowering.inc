@@ -38,7 +38,7 @@ static VValue invoke_v_callback(VParser *p, VValue callback, VType type, const V
     return result != WIRE_NONE ? read_slot(p, type, result) : (VValue){.type = VT_VOID, .wire = WIRE_NONE};
 }
 
-static uint32_t read_closure_captures(VParser *p, uint32_t start) {
+static uint32_t read_closure_captures(VParser *p, uint32_t start, uint32_t *alignment) {
     uint32_t size = 8; /* Code pointer at offset zero. */
     if (!take(p, '[')) return size;
     while (!take(p, ']')) {
@@ -54,10 +54,13 @@ static uint32_t read_closure_captures(VParser *p, uint32_t start) {
         VType type = p->locals[local].type;
         bool binding = mutable && array_type(type) && !array_of(type).length;
         bool borrowed_record = mutable && p->locals[local].borrowed_record && record_of(type)->heap;
-        size = (size + 7u) & ~7u;
+        uint32_t align = record_type(type) && !borrowed_record ? storage_alignment(type) : 8;
+        if (align < 8) align = 8;
+        if (align > *alignment) *alignment = align;
+        size = align_size(size, align);
         uint32_t bytes = binding ? V_ARRAY_HEADER :
             record_type(type) && !borrowed_record ? record_of(type)->size : cf_type_size(abi_type(type));
-        if (bytes > INT32_MAX - size - 7u) cf_die(name.line, "V: closure storage is too large");
+        if ((uint64_t)size + bytes > INT32_MAX) cf_die(name.line, "V: closure storage is too large");
         if (closure_captures.count == UINT32_MAX) cf_die(name.line, "V: too many closure captures");
         VField *data = V_RESERVE(closure_captures, closure_captures.count + 1, name.line, "V: cannot allocate closure captures");
         data[closure_captures.count++] = (VField){.name = name.text, .type = type, .offset = size,
@@ -71,7 +74,7 @@ static uint32_t read_closure_captures(VParser *p, uint32_t start) {
 static VValue capture_closure(VParser *p, const VFunction *function, VValue code, int at) {
     if (!function->capture_count) return code;
     VValue size = constant(p, VT_USIZE, function->capture_size);
-    VValue context = allocate_application(p, size, "closures", at);
+    VValue context = allocate_application(p, size, function->capture_alignment, "closures", at);
     store_field(p, context, &closure_code, code);
     for (uint16_t i = 0; i < function->capture_count; i++) {
         const VField *capture = &closure_captures.data[function->capture_start + i];

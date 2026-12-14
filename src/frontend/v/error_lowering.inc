@@ -29,7 +29,7 @@ static VValue static_error(VParser *p, VType tag, int32_t code, const char *text
 
 static VValue new_error(VParser *p, VType tag, VValue data, VValue message, VValue code,
                         VValue msg_fn, VValue code_fn, int at) {
-    VValue error = allocate_application(p, constant(p, VT_USIZE, V_ERROR_HEADER), "error values", at);
+    VValue error = allocate_application(p, constant(p, VT_USIZE, V_ERROR_HEADER), 8, "error values", at);
     error.type = VT_ERROR;
     store_field(p, error, &sum_tag_field, constant(p, VT_INT, tag));
     store_field(p, error, &interface_data_field, data);
@@ -76,11 +76,13 @@ static VValue pack_record_error(VParser *p, VValue value, int at) {
     if (!error_method(p, tag, CF_STR_LIT("msg"), VT_STRING, inherited, &msg) ||
         !error_method(p, tag, CF_STR_LIT("code"), VT_INT, inherited, &code)) return (VValue){0};
     if (record_type(value.type)) {
-        if (msg < 0 && code < 0 && empty_error_record(tag))
+        uint32_t alignment = storage_alignment(tag);
+        if (msg < 0 && code < 0 && alignment <= 8 && empty_error_record(tag))
             return static_error(p, tag, 0, NULL, record_of(tag)->size, at);
         if (borrows_array(value.type))
             value = transfer_array_value(p, value, application_allocations(p, at));
-        VValue storage = allocate_application(p, constant(p, VT_USIZE, record_of(tag)->size), "error values", at);
+        VValue size = constant(p, VT_USIZE, record_of(tag)->size);
+        VValue storage = allocate_application(p, size, alignment, "error values", at);
         copy_record(p, record_at(p, storage, tag, 0), value);
         value = storage;
     } else {

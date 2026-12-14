@@ -196,7 +196,7 @@ typedef struct {
     CfStr name, owner;
     VLexer body;
     uint16_t file, generic, bindings;
-    uint32_t capture_start, capture_size;
+    uint32_t capture_start, capture_size, capture_alignment;
     uint16_t capture_count;
     VType result, receiver, params[MAX_CALL_ARGS];
     VParameterMask mutable_params;
@@ -283,6 +283,7 @@ typedef struct {
     CfStr name;
     VTypeParams type_params;
     VLexer body;
+    uint32_t alignment;
     uint16_t module, file;
     uint8_t pack;
     bool public, params, noinit, heap;
@@ -1207,10 +1208,23 @@ static VValue normalize_register(VParser *p, VValue value) {
 }
 
 static uint32_t reserve_stack(VParser *p, uint32_t size, uint32_t alignment) {
+    /* A stack offset alone cannot increase the alignment of the frame base. */
+    if (alignment > 8) {
+        size += alignment - 1;
+        alignment = 8;
+    }
     uint32_t offset = (p->core->local_mem_bytes + alignment - 1) & ~(alignment - 1);
     if ((uint64_t)offset + size > INT32_MAX - 16u) cf_die(line(p), "V: local frame too large");
     p->core->local_mem_bytes = offset + size;
     return offset;
+}
+
+static uint32_t storage_alignment(VType type) {
+    return record_type(type) ? record_of(type)->alignment : cf_type_align(abi_type(type));
+}
+
+static uint32_t align_size(uint32_t size, uint32_t alignment) {
+    return (size + alignment - 1) & ~(alignment - 1);
 }
 
 static VValue stack_value(VParser *p, VType type, uint32_t offset) {
@@ -1218,9 +1232,22 @@ static VValue stack_value(VParser *p, VType type, uint32_t offset) {
                                               WIRE_NONE, WIRE_NONE, (int32_t)offset)};
 }
 
+static VValue align_address(VParser *p, VValue address, uint32_t alignment) {
+    if (alignment > 8) {
+        address.wire = op(p, OP_ADD, address.wire, constant(p, VT_USIZE, alignment - 1).wire);
+        address.wire = emit(p, OP_AND_IMM, FLAG_PURE, 0,
+                            address.wire, WIRE_NONE, WIRE_NONE, cf_add_const(-(int64_t)alignment));
+    }
+    return address;
+}
+
+static VValue stack_record(VParser *p, VType type, uint32_t offset) {
+    return align_address(p, stack_value(p, type, offset), record_of(type)->alignment);
+}
+
 static VValue new_record(VParser *p, VType type) {
     const VRecord *record = record_of(type);
-    return stack_value(p, type, reserve_stack(p, record->size, record->alignment));
+    return stack_record(p, type, reserve_stack(p, record->size, record->alignment));
 }
 
 static uint8_t field_memory(VType type) {
@@ -1496,7 +1523,7 @@ static VField result_payload_field(VType payload) {
 }
 
 static VValue result_record_payload(VParser *p, VValue result, VType payload) {
-    return record_at(p, result, payload, 8);
+    return record_at(p, result, payload, align_size(8, storage_alignment(payload)));
 }
 
 static VValue load_result_payload(VParser *p, VValue result) {
@@ -1520,7 +1547,10 @@ static void store_result_payload(VParser *p, VValue result, VValue payload) {
 static VValue new_result(VParser *p, VType type) {
     VType payload = result_payload_type(type);
     uint32_t size = record_type(payload) ? record_of(payload)->size : cf_type_size(abi_type(payload));
-    return stack_value(p, type, reserve_stack(p, 8 + size, 8));
+    uint32_t alignment = storage_alignment(payload);
+    if (alignment < 8) alignment = 8;
+    uint32_t offset = reserve_stack(p, alignment + size, alignment);
+    return align_address(p, stack_value(p, type, offset), alignment);
 }
 
 static VValue snapshot_record(VParser *p, VValue from) {
@@ -2439,8 +2469,9 @@ static VValue allocate_bytes(VParser *p, VValue size, const char *failure) {
     return allocation;
 }
 
-static VValue allocate_linked(VParser *p, VValue head, VValue capacity, const char *failure) {
-    VValue size = int_op(p, OP_ADD, capacity, constant(p, VT_USIZE, 8));
+static VValue allocate_linked(VParser *p, VValue head, VValue capacity, uint32_t alignment, const char *failure) {
+    uint32_t overhead = 8 + (alignment > 8 ? alignment - 1 : 0);
+    VValue size = int_op(p, OP_ADD, capacity, constant(p, VT_USIZE, overhead));
     VValue allocation = allocate_bytes(p, size, failure);
     if (head.shared_owner) {
         /* Application storage can be allocated by callbacks on different threads. */
@@ -2458,13 +2489,13 @@ static VValue allocate_linked(VParser *p, VValue head, VValue capacity, const ch
         store_field(p, allocation, &allocation_link, load_field(p, head, &allocation_link));
         store_field(p, head, &allocation_link, allocation);
     }
-    return record_at(p, allocation, VT_POINTER, 8);
+    return align_address(p, record_at(p, allocation, VT_POINTER, 8), alignment);
 }
 
 /* Buffers that can escape their creating function live until application exit. */
-static VValue allocate_application(VParser *p, VValue capacity, const char *what, int at) {
+static VValue allocate_application(VParser *p, VValue capacity, uint32_t alignment, const char *what, int at) {
     if (g_cf.main_core_id < 0) cf_die(at, "V: runtime %s require a V application or test entry point", what);
-    return allocate_linked(p, application_allocations(p, at), capacity, "cannot allocate V application storage");
+    return allocate_linked(p, application_allocations(p, at), capacity, alignment, "cannot allocate V application storage");
 }
 
 static VValue retain_record_storage(VParser *p, VValue value, int at) {
@@ -2472,7 +2503,7 @@ static VValue retain_record_storage(VParser *p, VValue value, int at) {
     if (borrows_array(type))
         value = transfer_array_value(p, value, application_allocations(p, at));
     VValue size = constant(p, VT_USIZE, record_of(type)->size);
-    VValue storage = allocate_application(p, size, "struct references", at);
+    VValue storage = allocate_application(p, size, storage_alignment(type), "struct references", at);
     storage.type = type;
     copy_record(p, storage, value);
     return storage;
@@ -2513,7 +2544,7 @@ static void adopt_raw_buffer(VParser *p, VValue buffer, VValue storage, int at) 
 }
 
 static VValue allocate_string_reference(VParser *p, VValue value, VType type, int at) {
-    VValue storage = allocate_application(p, constant(p, VT_USIZE, 8), "string references", at);
+    VValue storage = allocate_application(p, constant(p, VT_USIZE, 8), 8, "string references", at);
     store_field(p, storage, &(VField){.type = value.type}, value);
     storage.type = type;
     storage.string_size = value.string_size;
@@ -2554,7 +2585,7 @@ static VValue address_scalar_local(VParser *p, const VLocal *local, int at) {
     uint32_t ready = label(p);
     branch(p, OP_BRNZ, compare(p, CC_NE, address, initial).wire, ready);
     VValue size = constant(p, VT_USIZE, cf_type_size(abi_type(local->type)));
-    VValue retained = allocate_application(p, size, "scalar references", at);
+    VValue retained = allocate_application(p, size, 8, "scalar references", at);
     VField field = {.type = local->type};
     store_field(p, retained, &field, load_field(p, address, &field));
     write_slot(p, slot, retained);
@@ -2730,7 +2761,7 @@ static uint16_t store_array_binding(VParser *p, VValue binding, VValue array, VV
 }
 
 static VValue new_array_binding(VParser *p, VValue array, VValue owner) {
-    VValue binding = allocate_linked(p, owner, constant(p, VT_USIZE, V_ARRAY_HEADER),
+    VValue binding = allocate_linked(p, owner, constant(p, VT_USIZE, V_ARRAY_HEADER), 8,
                                      "cannot allocate V array header");
     binding.type = array.type;
     store_array_binding(p, binding, array, owner);
@@ -2788,11 +2819,14 @@ static uint32_t element_stride(VType element) {
 }
 
 static VValue allocate_array(VParser *p, VType type, VValue length, VValue capacity, VValue owner) {
-    uint16_t stride = constant(p, VT_USIZE, element_stride(array_of(type).element)).wire;
+    VType element = array_of(type).element;
+    uint32_t alignment = storage_alignment(element);
+    uint32_t header = align_size(V_ARRAY_HEADER, alignment);
+    uint16_t stride = constant(p, VT_USIZE, element_stride(element)).wire;
     VValue bytes = {.type = VT_USIZE, .wire = op(p, OP_MUL, capacity.wire, stride)};
-    VValue size = int_op(p, OP_ADD, bytes, constant(p, VT_USIZE, V_ARRAY_HEADER));
-    VValue array = allocate_linked(p, owner, size, "cannot allocate V array");
-    VValue data = record_at(p, array, VT_POINTER, V_ARRAY_HEADER);
+    VValue size = int_op(p, OP_ADD, bytes, constant(p, VT_USIZE, header));
+    VValue array = allocate_linked(p, owner, size, alignment, "cannot allocate V array");
+    VValue data = record_at(p, array, VT_POINTER, header);
     array.type = type;
     init_array_capacity(p, array, data.wire, length, capacity, constant(p, VT_USIZE, 0), constant(p, array_flags_type, 0));
     init_array_owner(p, array, constant(p, VT_POINTER, 0));
@@ -2801,18 +2835,23 @@ static VValue allocate_array(VParser *p, VType type, VValue length, VValue capac
 }
 
 static VValue reserve_array_literal(VParser *p, VType type, uint32_t count) {
-    uint32_t stride = element_stride(array_of(type).element);
-    if (count > (INT32_MAX - V_ARRAY_HEADER) / stride)
+    VType element = array_of(type).element;
+    uint32_t stride = element_stride(element);
+    uint32_t alignment = storage_alignment(element);
+    if (alignment < 8) alignment = 8;
+    uint32_t header = align_size(V_ARRAY_HEADER, alignment);
+    if (count > (INT32_MAX - header) / stride)
         cf_die(line(p), "V: array literal is too large");
-    uint32_t size = V_ARRAY_HEADER + count * stride;
-    VValue array = stack_value(p, type, reserve_stack(p, size, 8));
-    uint16_t data = op(p, OP_ADD, array.wire, constant(p, VT_INT, V_ARRAY_HEADER).wire);
+    uint32_t size = header + count * stride;
+    VValue array = align_address(p, stack_value(p, type, reserve_stack(p, size, alignment)), alignment);
+    uint16_t data = record_at(p, array, VT_POINTER, header).wire;
     init_array(p, array, data, constant(p, VT_INT, count));
     return array;
 }
 
 static void store_array_literal_element(VParser *p, VValue array, uint32_t index, VValue value) {
-    uint32_t offset = V_ARRAY_HEADER + index * element_stride(value.type);
+    uint32_t offset = align_size(V_ARRAY_HEADER, storage_alignment(array_of(array.type).element)) +
+                      index * element_stride(value.type);
     store_field(p, array, &(VField){.type = value.type, .offset = offset}, value);
 }
 
@@ -2965,7 +3004,7 @@ static VValue transfer_array(VParser *p, VValue source, VValue owner, bool retai
     VValue array = allocate_array(p, source.type, length, capacity, owner);
     if (binding) store_field(p, array, &array_field_owner, owner);
     store_array_flags(p, array, flags);
-    VValue data = record_at(p, array, VT_POINTER, V_ARRAY_HEADER);
+    VValue data = {.type = VT_POINTER, .wire = array_data(p, array)};
     if (!borrows_array(element)) {
         uint32_t copied = label(p);
         branch(p, OP_BRZ, length.wire, copied);
@@ -3240,7 +3279,7 @@ static VValue join_value(VParser *p, VJoin join) {
     if (join.pending_enum)
         cf_die(pending_enums.data[join.pending_enum - 1].member.line, "V: shorthand enum member needs a known enum type");
     if (join.type == VT_VOID) cf_die(line(p), "V: expression has no value-producing branch");
-    if (record_type(join.type)) return stack_value(p, join.type, join.offset);
+    if (record_type(join.type)) return stack_record(p, join.type, join.offset);
     VValue value = read_slot(p, join.type, join.slot);
     if (join.buffer_slot) value.buffer_storage = read_slot(p, VT_POINTER, join.buffer_slot - 1).wire + 1;
     if (join.has_string_size) value.string_size = read_slot(p, VT_INT, join.string_size_slot - 1).wire + 1;
@@ -3273,7 +3312,7 @@ static void store_join_value(VParser *p, VJoin *join, VValue value, int at) {
         }
     }
     value = snapshot_array_value(p, coerce(p, join->type, value, at, false));
-    if (record_type(value.type)) copy_record(p, stack_value(p, value.type, join->offset), value);
+    if (record_type(value.type)) copy_record(p, stack_record(p, value.type, join->offset), value);
     else write_slot(p, join->slot, value);
     if (join->buffer_slot) write_buffer_storage(p, join->buffer_slot, value);
     if (join->string_size_slot) {
@@ -3306,8 +3345,9 @@ static VValue new_channel(VParser *p, VType type, VValue cap, int at) {
     VValue slots = channel_slots(p, cap);
     VValue bytes = {.type = VT_USIZE, .wire = op(p, OP_MUL, slots.wire,
                                                constant(p, VT_USIZE, element_stride(element)).wire)};
-    VValue size = int_op(p, OP_ADD, bytes, constant(p, VT_USIZE, V_CHANNEL_HEADER));
-    VValue channel = allocate_application(p, size, "channels", at);
+    uint32_t alignment = storage_alignment(element);
+    VValue size = int_op(p, OP_ADD, bytes, constant(p, VT_USIZE, align_size(V_CHANNEL_HEADER, alignment)));
+    VValue channel = allocate_application(p, size, alignment, "channels", at);
     VValue args[] = {channel, constant(p, VT_INT, 0), constant(p, VT_USIZE, V_CHANNEL_HEADER)};
     native_call(p, "memset", VT_POINTER, args, 3, 3);
     store_field(p, channel, &channel_cap, cap);
@@ -3349,7 +3389,7 @@ static VValue channel_element_slot(VParser *p, VValue channel, const VField *cur
     VValue count = channel_slots(p, load_field(p, channel, &channel_cap));
     VValue next = int_op(p, OP_ADD, index, constant(p, VT_INT, 1));
     store_field(p, channel, cursor, int_op(p, OP_SMOD, next, count));
-    VValue data = record_at(p, channel, VT_POINTER, V_CHANNEL_HEADER);
+    VValue data = record_at(p, channel, VT_POINTER, align_size(V_CHANNEL_HEADER, storage_alignment(element)));
     data.wire = offset_elements(p, data.wire, index, element);
     return data;
 }
@@ -3947,7 +3987,7 @@ static VRecord *specialize_record(VParser *p, int id, VToken name, bool layout) 
                         .public = generic->public, .params = generic->params, .noinit = generic->noinit,
                         .heap = generic->heap,
                         .pack = generic->pack,
-                        .alignment = 1, .body = generic->body, .generic = (uint16_t)(id + 1),
+                        .alignment = generic->alignment, .body = generic->body, .generic = (uint16_t)(id + 1),
                         .bindings = binding_id};
     cf_str_terminate(record->name, generic->name);
     size_t length = generic->name.len;
@@ -6148,7 +6188,7 @@ static VValue field_address(VParser *p, bool indexed_fields, int at) {
     if (!indexed_fields && take(p, '[')) return array_element_reference(p, value, at);
     if (field.inline_array && g_cf.main_core_id >= 0) {
         VValue size = constant(p, VT_USIZE, V_ARRAY_HEADER);
-        VValue storage = allocate_application(p, size, "array field references", at);
+        VValue storage = allocate_application(p, size, 8, "array field references", at);
         copy_bytes(p, storage, value, V_ARRAY_HEADER);
         value.wire = storage.wire;
     }
@@ -7956,7 +7996,7 @@ static VValue snapshot_map_key(VParser *p, VValue key) {
         return copy_array_value(p, key, p->array_scope, false);
     }
     VValue copy = reserve_array_literal(p, key.type, array.length);
-    store_field(p, record_at(p, copy, VT_POINTER, V_ARRAY_HEADER),
+    store_field(p, (VValue){.type = VT_POINTER, .wire = array_data(p, copy)},
                 &(VField){.type = key.type, .inline_array = true}, key);
     return copy;
 }
@@ -11020,7 +11060,8 @@ static VTypeParams type_parameter_names(VParser *p) {
     return params;
 }
 
-static void register_record(VParser *p, bool public, bool params, bool noinit, bool heap, uint8_t pack) {
+static void register_record(VParser *p, bool public, bool params, bool noinit, bool heap,
+                            uint8_t pack, uint32_t alignment) {
     bool is_union = take(p, V_UNION);
     if (!is_union) expect(p, V_STRUCT, "'struct'");
     VToken name = expect(p, V_NAME, is_union ? "a union name" : "a struct name");
@@ -11029,13 +11070,14 @@ static void register_record(VParser *p, bool public, bool params, bool noinit, b
     if (find_record(module, name.text) || find_alias(module, name.text) ||
         find_generic_record(module, name.text) >= 0)
         cf_die(name.line, "V: duplicate struct '%.*s'", CF_STR_FMT(name.text));
+    if (!alignment) alignment = 1;
     if (take(p, '[')) {
         if (is_union) cf_die(name.line, "V: generic unions are unsupported");
         VTypeParams type_params = type_parameter_names(p);
         if (generic_records.count == UINT16_MAX) cf_die(name.line, "V: too many generic structs");
         VGenericRecord *data = V_RESERVE(generic_records, generic_records.count + 1, name.line, "V: cannot allocate generic structs");
         data[generic_records.count++] = (VGenericRecord){.name = name.text, .type_params = type_params,
-            .body = p->lex, .module = module, .file = p->file, .pack = pack,
+            .body = p->lex, .module = module, .file = p->file, .pack = pack, .alignment = alignment,
             .public = public, .params = params, .noinit = noinit, .heap = heap};
     } else {
         VRecord *record = register_concrete_record(p, name, p->lex, public);
@@ -11044,6 +11086,7 @@ static void register_record(VParser *p, bool public, bool params, bool noinit, b
         record->heap = heap;
         record->is_union = is_union;
         record->pack = pack;
+        record->alignment = alignment;
     }
     if (kind(p) != '{') cf_die(line(p), "V: expected '{' after struct name");
     skip_block(&p->lex);
@@ -11076,7 +11119,7 @@ static void register_foreign_record(VParser *p, bool c_typedef) {
     skip_block(&p->lex);
 }
 
-/* The tag occupies the first word. Each variant starts at the next word. */
+/* The tag occupies the first word, followed by space for one variant. */
 static void layout_sum(VParser *p, VRecord *sum) {
     sum->alignment = 8;
     do {
@@ -11099,11 +11142,17 @@ static void layout_sum(VParser *p, VRecord *sum) {
         } else {
             size = cf_type_size(abi_type(type));
         }
-        if (size > INT32_MAX - 15u) cf_die(variant.line, "V: sum type layout is too large");
+        uint32_t alignment = storage_alignment(type);
+        if (alignment > sum->alignment) sum->alignment = alignment;
         sum->has_array |= borrows_array(type);
-        add_field(sum, (VField){.name = variant.text, .offset = 8, .type = type}, variant.line);
-        if (size + 8 > sum->size) sum->size = size + 8;
+        add_field(sum, (VField){.name = variant.text, .type = type}, variant.line);
+        if (size > sum->size) sum->size = size;
     } while (take(p, '|'));
+    if (sum->size > INT32_MAX - 2 * sum->alignment + 1)
+        cf_die(line(p), "V: sum type layout is too large");
+    for (uint32_t i = 0; i < sum->field_count; i++)
+        sum->fields[i].offset = sum->alignment;
+    sum->size += sum->alignment;
 }
 
 static void add_interface_method(VRecord *record, VField method, int at) {
@@ -11335,7 +11384,8 @@ static void layout_record(VParser *p, VRecord *record) {
     if (record->is_sum) layout_sum(p, record);
     else if (record->is_interface) layout_interface(p, record);
     else layout_fields(p, record);
-    record->size = record->size ? (record->size + record->alignment - 1) & ~(record->alignment - 1) : 1;
+    if (!record->size) record->size = 1;
+    record->size = align_size(record->size, record->alignment);
     record->laid_out = true;
     record->laying_out = false;
     p->lex = after;
@@ -11358,15 +11408,18 @@ static VType option_tag(VParser *p, VType payload, int at) {
     } else {
         size = cf_type_size(abi_type(payload));
     }
-    if (size > INT32_MAX - 15u)
+    uint32_t alignment = storage_alignment(payload);
+    if (alignment < 8) alignment = 8;
+    if (size > INT32_MAX - 2 * alignment + 1)
         cf_die(at, "V: option type layout limit exceeded");
     VRecord *option = add_record(at);
-    *option = (VRecord){.type = option->type, .size = 8 + ((size + 7) & ~7u), .alignment = 8, .module = V_MAX_MODULES,
+    *option = (VRecord){.type = option->type, .size = alignment + align_size(size, alignment),
+                        .alignment = alignment, .module = V_MAX_MODULES,
                         .public = true, .has_array = borrows_array(payload),
                         .laid_out = true, .is_sum = true, .is_option = true};
     int n = snprintf(option->name, sizeof(option->name), "?%s", type_name(payload));
     if (n < 0 || (size_t)n >= sizeof(option->name)) cf_die(at, "V: option type name is too long");
-    add_field(option, (VField){.type = payload, .offset = 8, .mutable = true}, at);
+    add_field(option, (VField){.type = payload, .offset = alignment, .mutable = true}, at);
     return record_tag(option);
 }
 
@@ -11437,12 +11490,13 @@ static void lower_function_defer_exit(VParser *p) {
 static uint32_t reserve_global_storage(VType type, uint32_t size, int at) {
     if (g_cf.global_count >= MAX_GLOBALS) cf_die(at, "V: too many constants requiring storage");
     CType abi = abi_type(type);
-    uint32_t alignment = cf_type_align(abi);
-    uint32_t offset = (g_cf.data_used + alignment - 1) & ~(alignment - 1);
+    uint32_t alignment = storage_alignment(type);
+    uint32_t offset = align_size(g_cf.data_used, alignment);
     if ((uint64_t)offset + size > DATA_ARENA_SIZE) cf_die(at, "V: constant storage is full");
     uint32_t id = g_cf.global_count++;
     GlobalVar *global = &g_cf.globals[id];
-    *global = (GlobalVar){.type = abi, .data_off = offset, .byte_size = size, .is_static = true};
+    *global = (GlobalVar){.type = abi, .data_off = offset, .byte_size = size, .is_static = true,
+                          .alignment = alignment};
     snprintf(global->name, sizeof(global->name), ".Lcf_v_const_%u", id);
     memset(g_cf.data_arena + g_cf.data_used, 0, offset + size - g_cf.data_used);
     g_cf.data_used = offset + size;

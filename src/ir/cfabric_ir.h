@@ -793,7 +793,7 @@ typedef struct {
     uint8_t  in_static_bss;
     uint8_t  addr_taken;
     uint16_t replacement; /* object mode: canonical definition index + 1 */
-    uint8_t  alignment;   /* zero uses the natural type alignment */
+    uint16_t alignment;   /* zero uses the natural type alignment */
     uint8_t  visibility;
     bool     weak;
     bool     thread_local;

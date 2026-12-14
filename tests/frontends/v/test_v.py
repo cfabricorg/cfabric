@@ -1559,6 +1559,73 @@ fn main() { assert make_outer().inner.values[0] == 42 }
 """)
 
 
+def test_aligned_records():
+    source = """
+module main
+
+@[aligned: 512]
+struct Slot {
+    value u64
+}
+
+@[aligned: 64]
+struct Box[T] {
+    value T
+}
+
+const slots = 2
+struct Table {
+    tag u8
+    items [slots]Slot
+}
+
+__global shared_slots [slots]Slot
+
+fn make_slot() &Slot {
+    slot := Slot{value: 42}
+    return &slot
+}
+
+fn address(slot &Slot) u64 {
+    return u64(voidptr(slot))
+}
+
+fn main() {
+    assert sizeof(Slot) == 512
+    assert sizeof(Box[int]) == 64
+    assert __offsetof(Table, items) == 512
+    assert sizeof(Table) == 1536
+    local := Slot{value: 7}
+    assert address(&local) % 512 == 0
+    heap := make_slot()
+    assert heap.value == 42 && address(heap) % 512 == 0
+    table := Table{}
+    assert address(&table.items[0]) % 512 == 0
+    assert address(&table.items[1]) - address(&table.items[0]) == 512
+    assert unsafe { u64(voidptr(&shared_slots[0])) } % 512 == 0
+    mut items := []Slot{len: 1, cap: 1}
+    items << Slot{value: 9}
+    assert items[1].value == 9
+    unsafe {
+        assert address(&items[0]) % 512 == 0
+        assert address(&items[1]) - address(&items[0]) == 512
+    }
+}
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "aligned.v"
+        path.write_text(source)
+        run(CFABRIC, path)
+        run(CFABRIC, path, env={**os.environ, "CF_NO_OPT": "1"})
+        exe = Path(tmp) / "aligned"
+        run(CFABRIC, "-o", exe, path)
+        run(exe)
+    for alignment in (0, 3, 8192):
+        source = f"@[aligned: {alignment}]\nstruct Slot {{ value u64 }}\nfn main() {{}}"
+        failed = run(CFABRIC, "--lang=v", "-e", source, check=False)
+        assert failed.returncode and "alignment must be a power of two" in failed.stderr, failed
+
+
 def test_sum_types():
     cases = (
         ("fn main() { value := Answer(false) }", "'bool' is not a variant of 'Answer'"),
@@ -3965,6 +4032,7 @@ def main():
     test_vroot()
     test_floats()
     test_records()
+    test_aligned_records()
     test_sum_types()
     test_interpolation()
     test_record_display()
