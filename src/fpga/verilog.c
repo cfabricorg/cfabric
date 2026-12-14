@@ -4,6 +4,7 @@
  * Verilog-2001 hardware modules (combinational LUT/DSP/MUX + clocked Flip-Flops).
  * ============================================================================ */
 #include "cfabric_ir.h"
+#include "rt_caps.h"
 
 #include <stdio.h>
 #include <stdarg.h>
@@ -65,6 +66,105 @@ static uint8_t  s_cross_bb[MAX_NODES];
 static uint32_t s_node_bb[MAX_NODES];
 static uint8_t  s_v_bits[MAX_NODES];
 static uint8_t  s_v_uns[MAX_NODES];
+/* Channels: a FIFO capability is a global array referenced only through
+ * cfrt_fifo_*, and each becomes one cf_fifo_<name> module instantiated by the
+ * top-level design. Collected once per translation unit. */
+#define VFIFO_MAX 8
+typedef struct {
+    const char *name;
+    uint32_t    depth;
+    bool        producer, consumer;   /* sides actually used */
+} VFifo;
+static VFifo s_fifos[VFIFO_MAX];
+static int   s_fifo_count;
+
+static CfRtCap vfifo_cap_of(uint32_t core_id) {
+    if (core_id >= g_cf.core_count) return CF_RT_CAP_NONE;
+    return cf_rt_cap_lookup(cf_str_cstr(g_cf.cores[core_id].name));
+}
+
+static int vfifo_find(uint32_t gid) {
+    for (int k = 0; k < s_fifo_count; k++)
+        if (s_fifos[k].name && strcmp(s_fifos[k].name, g_cf.globals[gid].name) == 0) return k;
+    return -1;
+}
+
+static int vfifo_intern(uint32_t gid) {
+    int k = vfifo_find(gid);
+    if (k >= 0) return k;
+    if (s_fifo_count == VFIFO_MAX) cf_die(0, "--verilog: too many channels (max %d)", VFIFO_MAX);
+    uint32_t bytes = g_cf.globals[gid].byte_size;
+    if (bytes < 5u * 4u)
+        cf_die(0, "--verilog: channel '%s' needs 4 header words plus at least one slot",
+               g_cf.globals[gid].name);
+    k = s_fifo_count++;
+    s_fifos[k].name     = g_cf.globals[gid].name;
+    s_fifos[k].depth    = bytes / 4u - 4u;
+    s_fifos[k].producer = false;
+    s_fifos[k].consumer = false;
+    return k;
+}
+
+/* The channel a FIFO call names, or -1. The channel is the call's first
+ * argument, which the frontend emits as OP_ARG slot 0 holding an OP_GLOB_ADDR
+ * (possibly through copies). */
+static int vfifo_call_chan(const IPCore *core, const Node *call) {
+    CfRtCap cap = vfifo_cap_of((uint32_t)call->imm);
+    if (cap == CF_RT_CAP_NONE || cf_rt_cap_kind(cap) != CF_RT_KIND_PORT) return -1;
+    uint32_t ci = (uint32_t)(call - g_cf.nodes);
+    for (uint32_t j = ci; j > core->start_node; j--) {
+        const Node *an = &g_cf.nodes[j - 1];
+        if (an->flags & FLAG_DEAD) continue;
+        if (an->op == OP_CORE_CALL || an->op == OP_EXTERN_CALL || an->op == OP_LABEL) break;
+        if (an->op != OP_ARG || (an->aux & 0x3Fu) != 0) continue;
+        uint16_t w = an->in0;
+        for (int hops = 0; w != WIRE_NONE && hops < 4 && g_cf.nodes[w].op == OP_COPY; hops++)
+            w = g_cf.nodes[w].in0;
+        if (w == WIRE_NONE || g_cf.nodes[w].op != OP_GLOB_ADDR) return -1;
+        uint32_t off = (uint32_t)g_cf.nodes[w].imm;
+        for (uint32_t gi = 0; gi < g_cf.global_count; gi++)
+            if (g_cf.globals[gi].data_off == off) return vfifo_intern(gi);
+        return -1;
+    }
+    return -1;
+}
+
+static void vfifo_discover(void) {
+    s_fifo_count = 0;
+    for (uint32_t c = 0; c < g_cf.core_count; c++) {
+        const IPCore *core = &g_cf.cores[c];
+        if (!core->is_defined || cf_core_has_body(core) == false) continue;
+        for (uint32_t i = core->start_node; i < core->end_node; i++) {
+            const Node *n = &g_cf.nodes[i];
+            if (n->flags & FLAG_DEAD) continue;
+            if (n->op != OP_CORE_CALL) continue;
+            int ch = vfifo_call_chan(core, n);
+            if (ch < 0) continue;
+            CfRtCap cap = vfifo_cap_of((uint32_t)n->imm);
+            if (cap == CF_RT_CAP_FIFO_PUSH) s_fifos[ch].producer = true;
+            else if (cap == CF_RT_CAP_FIFO_POP) s_fifos[ch].consumer = true;
+        }
+    }
+}
+
+static void vfifo_usage(const IPCore *core, bool *push, bool *pop, bool *count, bool *init) {
+    for (int k = 0; k < VFIFO_MAX; k++) push[k] = pop[k] = count[k] = init[k] = false;
+    for (uint32_t i = core->start_node; i < core->end_node; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if (n->flags & FLAG_DEAD) continue;
+        if (n->op != OP_CORE_CALL) continue;
+        int ch = vfifo_call_chan(core, n);
+        if (ch < 0) continue;
+        switch (vfifo_cap_of((uint32_t)n->imm)) {
+        case CF_RT_CAP_FIFO_PUSH:  push[ch]  = true; break;
+        case CF_RT_CAP_FIFO_POP:   pop[ch]   = true; break;
+        case CF_RT_CAP_FIFO_COUNT: count[ch] = true; break;
+        case CF_RT_CAP_FIFO_INIT:  init[ch]  = true; break;
+        default: break;
+        }
+    }
+}
+
 static uint16_t s_ff_fwd[MAX_NODES];   /* FFLOP_RD forwarded to this wire, or WIRE_NONE */
 static uint8_t  s_ff_bits[MAX_LOCALS];
 static uint8_t  s_ff_uns[MAX_LOCALS];
@@ -411,16 +511,24 @@ static void emit_verilog_core(const IPCore *core) {
             if (cid == (uint32_t)(core - g_cf.cores)) {
                 cf_die(0, "--verilog: recursive call in '%s' is not synthesizable", core->name);
             }
-            if (core_uses_mem(cid)) has_mem = true;
-            bool seen = false;
-            for (uint32_t k = 0; k < num_call_cores; k++) {
-                if (call_cores[k] == cid) { seen = true; break; }
-            }
-            if (!seen && num_call_cores < 64) call_cores[num_call_cores++] = cid;
-            if (num_call_nodes < 128) {
-                call_nodes[num_call_nodes] = i;
-                call_node_bb[num_call_nodes] = num_bb;
-                num_call_nodes++;
+            CfRtCap ccap = vfifo_cap_of(cid);
+            bool is_port = (ccap != CF_RT_CAP_NONE && cf_rt_cap_kind(ccap) == CF_RT_KIND_PORT);
+            /* A channel is a port drive: no submodule state to schedule. Note
+             * this must not `continue` -- the rest of the loop body assigns the
+             * node's block, and skipping it leaves a stale block id that makes
+             * the call's result look cross-block. */
+            if (!is_port) {
+                if (core_uses_mem(cid)) has_mem = true;
+                bool seen = false;
+                for (uint32_t k = 0; k < num_call_cores; k++) {
+                    if (call_cores[k] == cid) { seen = true; break; }
+                }
+                if (!seen && num_call_cores < 64) call_cores[num_call_cores++] = cid;
+                if (num_call_nodes < 128) {
+                    call_nodes[num_call_nodes] = i;
+                    call_node_bb[num_call_nodes] = num_bb;
+                    num_call_nodes++;
+                }
             }
         }
 
@@ -447,9 +555,18 @@ static void emit_verilog_core(const IPCore *core) {
             num_div_nodes++;
             if (s_v_bits[i] > max_div_bits) max_div_bits = s_v_bits[i];
         }
+        /* A port capability has no state of its own: the drive and the value it
+         * returns belong to the caller's state, so it must not end the block. A
+         * call that did would leave the result wire "cross-block" and the
+         * emitter would read its latch from the previous cycle. */
+        bool port_call = false;
+        if (n->op == OP_CORE_CALL) {
+            CfRtCap ccap = vfifo_cap_of((uint32_t)n->imm);
+            port_call = (ccap != CF_RT_CAP_NONE && cf_rt_cap_kind(ccap) == CF_RT_KIND_PORT);
+        }
         if (n->op == OP_JMP || n->op == OP_BRZ || n->op == OP_BRNZ ||
             n->op == OP_BR_CMP || n->op == OP_BR_CMP_IMM || n->op == OP_RET ||
-            n->op == OP_CORE_TAIL || n->op == OP_CORE_CALL ||
+            n->op == OP_CORE_TAIL || (n->op == OP_CORE_CALL && !port_call) ||
             n->op == OP_MEM_LD || n->op == OP_MEM_ST || is_seq_div) {
             s_bb_end[num_bb++] = i + 1;
             cur_has_nodes = false;
@@ -537,6 +654,32 @@ static void emit_verilog_core(const IPCore *core) {
         v_printf("    input  wire ");
         v_emit_decl_type(param_bits[p], param_uns[p]);
         v_printf(" arg%u,\n", (unsigned)p);
+    }
+    {
+        bool f_push[VFIFO_MAX], f_pop[VFIFO_MAX], f_cnt[VFIFO_MAX], f_init[VFIFO_MAX];
+        vfifo_usage(core, f_push, f_pop, f_cnt, f_init);
+        for (int k = 0; k < s_fifo_count; k++) {
+            const char *cn = s_fifos[k].name;
+            int aw = 1;
+            while ((1u << aw) < s_fifos[k].depth && aw < 16) aw++;
+            if (f_push[k]) {
+                if (f_pop[k] || f_cnt[k])
+                    v_printf("    // channel %s is read and written by one kernel\n", cn);
+                v_printf("    output reg         %s_we,\n", cn);
+                v_printf("    output reg  [31:0] %s_wdata,\n", cn);
+                v_printf("    input  wire        %s_full,\n", cn);
+            }
+            if (f_pop[k]) {
+                v_printf("    output reg         %s_re,\n", cn);
+                v_printf("    input  wire [31:0] %s_rdata,\n", cn);
+            }
+            if (f_pop[k] || f_cnt[k])
+                v_printf("    input  wire [%d:0] %s_count,\n", aw, cn);
+            (void)f_init;
+            if (f_push[k] && f_pop[k])
+                cf_die(0, "--verilog: kernel '%s' both pushes and pops channel '%s'; "
+                          "one producer and one consumer per channel", core->name, cn);
+        }
     }
     if (has_mem) {
         v_printf("    output reg  [63:0] mem_addr,\n");
@@ -698,6 +841,14 @@ static void emit_verilog_core(const IPCore *core) {
         v_printf("        div_abs_b          = %u'd0;\n", (unsigned)max_div_bits);
         v_printf("        div_trial          = %u'd0;\n", (unsigned)(max_div_bits + 1));
         v_printf("        div_final          = %u'd0;\n", (unsigned)max_div_bits);
+    }
+    {
+        bool f_push[VFIFO_MAX], f_pop[VFIFO_MAX], f_cnt[VFIFO_MAX], f_init[VFIFO_MAX];
+        vfifo_usage(core, f_push, f_pop, f_cnt, f_init);
+        for (int k = 0; k < s_fifo_count; k++) {
+            if (f_push[k]) v_printf("        %s_we    = 1'b0;\n", s_fifos[k].name);
+            if (f_pop[k])  v_printf("        %s_re    = 1'b0;\n", s_fifos[k].name);
+        }
     }
     if (has_mem) {
         v_printf("        mem_addr    = 64'd0;\n");
@@ -1125,11 +1276,41 @@ static void emit_verilog_core(const IPCore *core) {
                 v_printf("                next_state = ST_BB1;\n");
                 explicit_jump = true;
                 break;
-            case OP_CORE_CALL:
+            case OP_CORE_CALL: {
+                /* A port capability is a handshake drive, not a submodule. */
+                int ch = vfifo_call_chan(core, n);
+                if (ch >= 0) {
+                    const char *cn = s_fifos[ch].name;
+                    CfRtCap cap = vfifo_cap_of((uint32_t)n->imm);
+                    if (cap == CF_RT_CAP_FIFO_PUSH) {
+                        /* arg1 carries the value; find it like arg0. */
+                        uint16_t val = WIRE_NONE;
+                        for (uint32_t j = i; j > core->start_node; j--) {
+                            const Node *an = &g_cf.nodes[j - 1];
+                            if (an->flags & FLAG_DEAD) continue;
+                            if (an->op == OP_CORE_CALL || an->op == OP_LABEL) break;
+                            if (an->op == OP_ARG && (an->aux & 0x3Fu) == 1) { val = an->in0; break; }
+                        }
+                        v_printf("                %s_we    = 1'b1;\n", cn);
+                        v_printf("                %s_wdata = ", cn);
+                        if (val == WIRE_NONE) v_printf("32'd0"); else emit_verilog_wire_ref(val, b);
+                        v_printf(";\n");
+                        v_printf("                w%u = ~%s_full;\n", i, cn);
+                    } else if (cap == CF_RT_CAP_FIFO_POP) {
+                        v_printf("                %s_re = 1'b1;\n", cn);
+                        v_printf("                w%u = %s_rdata;\n", i, cn);
+                    } else if (cap == CF_RT_CAP_FIFO_COUNT) {
+                        v_printf("                w%u = %s_count;\n", i, cn);
+                    } else if (cap == CF_RT_CAP_FIFO_INIT) {
+                        v_printf("                w%u = 32'd%u;\n", i, (unsigned)s_fifos[ch].depth);
+                    }
+                    break;
+                }
                 v_printf("                call_%u_start = 1'b1;\n", (unsigned)n->imm);
                 v_printf("                next_state = ST_CALL_%u;\n", i);
                 explicit_jump = true;
                 break;
+            }
             case OP_JMP:
                 v_printf("                next_state = ST_BB%u;\n", s_lbl_to_bb[n->imm]);
                 explicit_jump = true;
@@ -1374,19 +1555,71 @@ static void emit_verilog_core(const IPCore *core) {
     v_printf("endmodule\n\n");
 }
 
+/* One module per channel, with its depth baked in so the output stays
+ * Verilog-2001 (no $clog2) and each instance is readable. */
+static void emit_fifo_modules(void) {
+    for (int k = 0; k < s_fifo_count; k++) {
+        const char *cn = s_fifos[k].name;
+        uint32_t depth = s_fifos[k].depth;
+        int aw = 1;
+        while ((1u << aw) < depth && aw < 16) aw++;
+        v_printf("// Channel '%s': depth %u, 32-bit words\n", cn, (unsigned)depth);
+        v_printf("module cf_fifo_%s (\n", cn);
+        v_printf("    input  wire        clk,\n");
+        v_printf("    input  wire        rst_n,\n");
+        v_printf("    input  wire        we,\n");
+        v_printf("    input  wire [31:0] wdata,\n");
+        v_printf("    output wire        full,\n");
+        v_printf("    input  wire        re,\n");
+        v_printf("    output wire [31:0] rdata,\n");
+        v_printf("    output wire [%d:0] count\n", aw);
+        v_printf(");\n");
+        v_printf("    reg  [31:0] mem [0:%u];\n", (unsigned)(depth - 1u));
+        v_printf("    reg  [%d:0] wptr, rptr;\n", aw - 1);
+        v_printf("    reg  [%d:0] cnt;\n", aw);
+        v_printf("    assign full  = (cnt == %u'd%u);\n", aw + 1, (unsigned)depth);
+        v_printf("    assign rdata = mem[rptr];\n");
+        v_printf("    assign count = cnt;\n");
+        v_printf("    always @(posedge clk) begin\n");
+        v_printf("        if (!rst_n) begin\n");
+        v_printf("            wptr <= %d'd0; rptr <= %d'd0; cnt <= %d'd0;\n", aw, aw, aw + 1);
+        v_printf("        end else begin\n");
+        v_printf("            if (we && cnt != %u'd%u) begin\n", aw + 1, (unsigned)depth);
+        v_printf("                mem[wptr] <= wdata;\n");
+        v_printf("                wptr <= (wptr + 1 == %u'd%u) ? %d'd0 : wptr + 1;\n",
+                 aw, (unsigned)depth, aw);
+        v_printf("            end\n");
+        v_printf("            if (re && cnt != %u'd0) begin\n", aw + 1);
+        v_printf("                rptr <= (rptr + 1 == %u'd%u) ? %d'd0 : rptr + 1;\n",
+                 aw, (unsigned)depth, aw);
+        v_printf("            end\n");
+        v_printf("            if (we && cnt != %u'd%u && !(re && cnt != %u'd0)) cnt <= cnt + 1;\n",
+                 aw + 1, (unsigned)depth, aw + 1);
+        v_printf("            else if (re && cnt != %u'd0 && !(we && cnt != %u'd%u)) cnt <= cnt - 1;\n",
+                 aw + 1, aw + 1, (unsigned)depth);
+        v_printf("        end\n");
+        v_printf("    end\n");
+        v_printf("endmodule\n\n");
+    }
+}
+
 void cf_verilog_emit(int out_fd) {
     s_vfd  = out_fd;
     s_vlen = 0;
     v_printf("// Generated by CFabric HLS Verilog-2001 Backend\n");
     v_printf("// 2-Process Verilator-Clean FSMD (Combinational LUT/DSP/MUX + Clocked Flip-Flops)\n\n");
 
+    vfifo_discover();
     for (uint32_t c = 0; c < g_cf.core_count; c++) {
         IPCore *core = &g_cf.cores[c];
         if (!core->is_defined || core->state == CF_CORE_PRUNED) continue;
         if (strcmp(core->name, "__cf_init_globals") == 0) continue;
+        CfRtCap cap = vfifo_cap_of(c);
+        if (cap != CF_RT_CAP_NONE && cf_rt_cap_kind(cap) == CF_RT_KIND_PORT) continue;
         emit_verilog_core(core);
         core->state = CF_CORE_EMITTED;
     }
+    emit_fifo_modules();
     cf_unit_transition(CF_UNIT_EMITTED);
     v_flush();
 }

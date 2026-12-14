@@ -70,6 +70,36 @@ rounded up, so `init(pool, 7)` yields 4 usable bytes.
 base arithmetic, and returns `0` on exhaustion so a failure is a compare rather
 than a trap.
 
+### The channel
+
+`cfrt_fifo_*` is the one capability that is **not** a circuit. Waiting on another
+state machine's ready line is not something the netlist can express, so a
+channel is a `RT_PORT` capability: natively it is the same ring as `cfrt_ring_*`,
+and in RTL the kernel that pushes it grows handshake ports instead of a body.
+
+```c
+unsigned chan[20];                  /* 4 header words + 16 slots: a global */
+
+unsigned producer(void) { while (!cfrt_fifo_push(chan, v)) { } }
+unsigned consumer(void) { while (cfrt_fifo_count(chan)) use(cfrt_fifo_pop(chan)); }
+```
+
+The **global array is the declaration**. Its name becomes the channel name, the
+port prefix and the instance name; its size (`4 + depth` words) gives the depth.
+A port capability is never inlined, because inlining would erase the call that
+the emitter turns into port drives.
+
+| Side | Ports |
+| :--- | :--- |
+| producer | `chan_we`, `chan_wdata[31:0]`, `chan_full` |
+| consumer | `chan_re`, `chan_rdata[31:0]`, `chan_count` |
+
+The top-level design instantiates one `cf_fifo_chan` module and connects the two
+sides; `tests/backends/fpga/test_fifo.py` (`make test-fifo`) does that wiring by
+hand today, which is what proves the port contract. A kernel may be producer or
+consumer of a channel, not both, and the channel global may not be touched
+directly. Generating that top for a multi-kernel design is the next slice.
+
 ## Why netlist, not generated C
 
 Generating C and compiling it would need a second translation unit, a second
@@ -97,6 +127,10 @@ instead means:
 | `cfrt_pool_alloc` | `u32 *(u32 *pool, u32 bytes)` | Bump-allocates `bytes`, four-byte aligned; `0` when full. |
 | `cfrt_pool_used` | `u32(u32 *pool)` | Bytes handed out since `init`/`reset`. |
 | `cfrt_pool_reset` | `u32(u32 *pool)` | Hands every allocation back; returns the capacity. |
+| `cfrt_fifo_init` | `u32(u32 *chan, u32 depth)` | Resets a channel; returns its depth. |
+| `cfrt_fifo_push` | `u32(u32 *chan, u32 value)` | Enqueues one word; `1` stored, `0` when full. |
+| `cfrt_fifo_pop` | `u32(u32 *chan)` | Dequeues one word; check `cfrt_fifo_count` first. |
+| `cfrt_fifo_count` | `u32(u32 *chan)` | Words currently buffered. |
 
 `--rt-list` prints them.
 

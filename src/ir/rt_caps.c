@@ -22,6 +22,7 @@ typedef struct {
     /* One-line description for --rt-list. */
     const char *summary;
     bool        verilog_ok;   /* false = the capability has no RTL form */
+    CfRtKind    kind;
 } CfRtCapEntry;
 
 static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
@@ -126,7 +127,56 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .summary    = "hand every allocation back; returns the capacity",
         .verilog_ok = true,
     },
+    /* A channel between two FSMDs. Same header as cfrt_ring_* natively (so the
+     * two share an implementation), but in RTL it becomes a port set on each
+     * kernel and one cf_fifo module in the top. The channel is a global array
+     * so both kernels can name it; its size is 4 header words + the depth. */
+    [CF_RT_CAP_FIFO_INIT] = {
+        .name       = "cfrt_fifo_init",
+        .ret_base   = TY_U32,
+        .param_base = { TY_U32, TY_U32 },
+        .param_ptr  = { 1, 0 },
+        .nparams    = 2,
+        .summary    = "reset a channel over chan[0..]; returns its depth",
+        .verilog_ok = true,
+        .kind       = CF_RT_KIND_PORT,
+    },
+    [CF_RT_CAP_FIFO_PUSH] = {
+        .name       = "cfrt_fifo_push",
+        .ret_base   = TY_U32,
+        .param_base = { TY_U32, TY_U32 },
+        .param_ptr  = { 1, 0 },
+        .nparams    = 2,
+        .summary    = "enqueue one word; 1 stored, 0 when full",
+        .verilog_ok = true,
+        .kind       = CF_RT_KIND_PORT,
+    },
+    [CF_RT_CAP_FIFO_POP] = {
+        .name       = "cfrt_fifo_pop",
+        .ret_base   = TY_U32,
+        .param_base = { TY_U32 },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "dequeue one word; check cfrt_fifo_count first",
+        .verilog_ok = true,
+        .kind       = CF_RT_KIND_PORT,
+    },
+    [CF_RT_CAP_FIFO_COUNT] = {
+        .name       = "cfrt_fifo_count",
+        .ret_base   = TY_U32,
+        .param_base = { TY_U32 },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "words currently buffered",
+        .verilog_ok = true,
+        .kind       = CF_RT_KIND_PORT,
+    },
 };
+
+CfRtKind cf_rt_cap_kind(CfRtCap cap) {
+    if (cap <= CF_RT_CAP_NONE || cap >= CF_RT_CAP_COUNT) return CF_RT_KIND_INLINE;
+    return s_caps[cap].kind;
+}
 
 const char *cf_rt_cap_name(CfRtCap cap) {
     if (cap <= CF_RT_CAP_NONE || cap >= CF_RT_CAP_COUNT) return NULL;
@@ -501,6 +551,11 @@ void cf_rt_cap_emit(IPCore *core, CfRtCap cap) {
     case CF_RT_CAP_POOL_ALLOC:  emit_pool_alloc(core); break;
     case CF_RT_CAP_POOL_USED:   emit_pool_used(core); break;
     case CF_RT_CAP_POOL_RESET:  emit_pool_reset(core); break;
+    /* A channel is a ring natively; only its RTL lowering differs. */
+    case CF_RT_CAP_FIFO_INIT:   emit_ring_init(core); break;
+    case CF_RT_CAP_FIFO_PUSH:   emit_ring_push(core); break;
+    case CF_RT_CAP_FIFO_POP:    emit_ring_pop(core); break;
+    case CF_RT_CAP_FIFO_COUNT:  emit_ring_count(core); break;
     default:
         cf_die(0, "runtime capability '%s' has no emitter", cf_rt_cap_name(cap));
     }

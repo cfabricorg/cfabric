@@ -2318,6 +2318,9 @@ static void define_runtime_capability(CfRtCap cap, CfStr name) {
     /* Internal linkage: every translation unit that calls a capability carries
      * its own copy, so a multi-TU link never sees two definitions of it. */
     c->is_static  = 1;
+    /* A port capability must survive as a call: the Verilog emitter turns the
+     * call into handshake port drives, which inlining would erase. */
+    c->no_inline  = cf_rt_cap_kind(cap) == CF_RT_KIND_PORT;
 
     {
         uint8_t bits = 64;

@@ -630,6 +630,10 @@ test-ts: all
 test-rt: all
 	python3 tests/rt/test_rt_caps.py
 
+# Phase D: a channel between two FSMDs (port capability + cf_fifo module).
+test-fifo: all
+	python3 tests/backends/fpga/test_fifo.py
+
 test-tforth: all
 	python3 tests/frontends/tforth/test_tforth.py
 

@@ -36,6 +36,18 @@ All notable changes to CFabric are recorded here. The format follows
   the rest. Arguments are now collected per call, ordered by slot, and each gets
   its own line — which also showed that the ring's "lost" elements were an
   artifact of the capture, not of the computation.
+- **`cfrt_fifo_*`: a channel between two FSMDs** (`src/ir/rt_caps.c`,
+  `src/fpga/verilog.c`): the first `RT_PORT` capability. Natively a channel is
+  the ring implementation over a global array; in RTL a kernel that pushes grows
+  `chan_we/chan_wdata/chan_full`, a kernel that pops grows
+  `chan_re/chan_rdata/chan_count`, and the top instantiates one `cf_fifo_<name>`
+  module. The global array is the declaration — its name names the channel and
+  its size (`4 + depth` words) gives the depth. A port capability is never
+  inlined, and its call no longer ends a basic block: doing so left the result
+  wire "cross-block" and the emitter read its latch from the previous cycle.
+  `tests/backends/fpga/test_fifo.py` (`make test-fifo`) wires a producer and a
+  consumer to one channel and checks that the drained sum matches natively and
+  in Verilator (45 both). Generating the top automatically is the next slice.
 - **`cfrt_pool_*`: a caller-owned bump allocator** (`src/ir/rt_caps.c`):
   `init`, `alloc`, `used` and `reset` over an array of 32-bit words whose first
   two entries are the byte capacity and the bytes used. The caller owns the

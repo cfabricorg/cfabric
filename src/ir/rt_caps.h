@@ -18,6 +18,24 @@
 
 #define CF_RT_MAX_PARAMS 4
 
+/* How a backend realizes a capability.
+ *
+ *   RT_INLINE  nodes in the caller (both targets)
+ *   RT_CORE    a generated function body, own frame (native)
+ *   RT_PORT    a handshake port set on every caller, plus an HDL module that
+ *              the top-level design instantiates once (RTL only; the native
+ *              implementation is still a real function)
+ *
+ * A channel is RT_PORT because waiting on another state machine's ready line is
+ * not something the netlist can express.
+ */
+typedef enum {
+    CF_RT_KIND_INLINE = 0,
+    CF_RT_KIND_CORE,
+    CF_RT_KIND_PORT
+} CfRtKind;
+
+
 typedef enum {
     CF_RT_CAP_NONE = 0,
     CF_RT_CAP_CRC32,      /* reflected CRC-32 over the low byte of `word` */
@@ -30,6 +48,10 @@ typedef enum {
     CF_RT_CAP_POOL_ALLOC, /* bump-allocate, 0 when exhausted */
     CF_RT_CAP_POOL_USED,  /* bytes handed out */
     CF_RT_CAP_POOL_RESET, /* hand it all back */
+    CF_RT_CAP_FIFO_INIT,  /* reset a channel */
+    CF_RT_CAP_FIFO_PUSH,  /* enqueue one word */
+    CF_RT_CAP_FIFO_POP,   /* dequeue one word */
+    CF_RT_CAP_FIFO_COUNT, /* occupancy */
     CF_RT_CAP_COUNT
 } CfRtCap;
 
@@ -50,5 +72,8 @@ void cf_rt_cap_emit(IPCore *core, CfRtCap cap);
 
 /* One line per capability, in catalog order: "name(type, ...) -> type". */
 void cf_rt_cap_list(FILE *out);
+
+/* How the capability is realized, and whether that needs a channel module. */
+CfRtKind cf_rt_cap_kind(CfRtCap cap);
 
 #endif
