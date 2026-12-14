@@ -320,10 +320,11 @@ the same program can be run both ways:
 ```
 
 The TypeScript runtime is the first consumer, and the port is incremental.
-Eight helpers are in the catalog — the string reference count, the boxed value
-constructors, the typed boundaries and truthiness — and `--rt=synth` uses them
-while the remaining helpers still come from the embedded archive. That unit
-compiles to **720 bytes**:
+Fifteen helpers are in the catalog — the string reference count and equality, the
+boxed value constructors, the typed boundaries, truthiness, and the collection
+cluster (`CfTsCollection`: create, append, set a property, release, all
+reference-counted) — and `--rt=synth` uses them while the remaining helpers still
+come from the embedded archive. That unit compiles to **3312 bytes**:
 
 ```
 CF_RT_CORE_TRACE=1 ./cfabric --rt=synth program.ts
@@ -331,15 +332,22 @@ CF_RT_CORE_TRACE=1 ./cfabric --rt=synth program.ts
 [rt-core] __cf_ts_string_release @ slab+28
 [rt-core] __cf_ts_any_empty @ slab+100
 ...
-[rt-core] unit <ts runtime>: 720 bytes
+[rt-core] __cf_ts_object_set @ slab+2164
+[rt-core] unit <ts runtime>: 3312 bytes
 ```
 
-A unit is compiled without headers, so the layouts it needs (`CfTsString`,
-`CfTsAny`, the tag enum) live in the catalog's group prelude and the libc entry
-points it calls are declared there. That is a contract with
-`src/frontend/ts/ts_value.h`, and the A/B is what holds it: `make test-ts` runs
-every example through both modes and requires identical stdout, status and
-diagnostics, plus the typed-boundary message and exit code.
+A unit is compiled without headers, so the layouts it shares with the linked
+runtime (`CfTsString`, `CfTsAny`, `CfTsProperty`, `CfTsCollection`, the tag enum)
+have to be text in the unit. That text is **generated from the headers** by
+`tools/gen_ts_core_prelude.py` and committed as `src/ir/ts_core_prelude.inc`:
+deriving it by hand drifts silently, because one added field shifts every offset
+the unit uses and nothing fails to compile. `make test-rt` regenerates and
+compares, so the file cannot lag its headers.
+
+Two checks hold the behaviour, and they are separate on purpose: the prelude
+check proves the *shape* is the header's, and the A/B in `make test-ts` proves
+the *semantics* are the archive's — every example through both modes, identical
+stdout, status and diagnostics, plus the typed-boundary message and exit code.
 
 A partial port can only coexist with the embedded runtime in the **JIT**, where
 a bound symbol shadows the resolver. A static archive defines the same names, so

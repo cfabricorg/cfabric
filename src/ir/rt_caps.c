@@ -360,56 +360,246 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "    return true;\n"
             "}\n",
     },
+    [CF_RT_CAP_TS_ANY_RETAIN] = {
+        .name       = "cfrt_ts_any_retain",
+        .ret_base   = TY_U32,
+        .ret_ptr    = 1,
+        .param_base = { TY_U32 },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "TypeScript boxed value: retain (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_any_retain",
+        .source =
+            "CfTsAny *__cf_ts_any_retain(CfTsAny *value) {\n"
+            "    if (value->lifetime.refs) value->lifetime.refs++;\n"
+            "    return value;\n"
+            "}\n"
+,
+    },
+    [CF_RT_CAP_TS_STRING_EQUAL] = {
+        .name       = "cfrt_ts_string_equal",
+        .ret_base   = TY_BOOL,
+        .param_base = { TY_U32, TY_U32 },
+        .param_ptr  = { 1, 1 },
+        .nparams    = 2,
+        .summary    = "TypeScript string equality by code unit (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_string_equal",
+        .source =
+            "bool __cf_ts_string_equal(const CfTsString *left, const CfTsString *right) {\n"
+            "    size_t i;\n"
+            "    if (left == right) return true;\n"
+            "    if (left->length != right->length) return false;\n"
+            "    for (i = 0; i < left->length; i++)\n"
+            "        if (left->text[i] != right->text[i]) return false;\n"
+            "    return true;\n"
+            "}\n"
+,
+    },
+    [CF_RT_CAP_TS_ANY_ARRAY] = {
+        .name       = "cfrt_ts_any_array",
+        .ret_base   = TY_U32,
+        .ret_ptr    = 1,
+        .param_base = {  },
+        .nparams    = 0,
+        .summary    = "TypeScript boxed array (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_any_array",
+        .source =
+            "CfTsAny *__cf_ts_any_array(void) {\n"
+            "    TsAggregate *aggregate = malloc(sizeof(TsAggregate));\n"
+            "    if (!aggregate) abort();\n"
+            "    aggregate->value.lifetime.refs = 1;\n"
+            "    aggregate->value.tag = CF_TS_ARRAY;\n"
+            "    aggregate->value.as.collection = &aggregate->collection;\n"
+            "    aggregate->collection.length = 0;\n"
+            "    aggregate->collection.capacity = 0;\n"
+            "    aggregate->collection.entries = 0;\n"
+            "    aggregate->collection.lookup = 0;\n"
+            "    return &aggregate->value;\n"
+            "}\n"
+,
+    },
+    [CF_RT_CAP_TS_ANY_OBJECT] = {
+        .name       = "cfrt_ts_any_object",
+        .ret_base   = TY_U32,
+        .ret_ptr    = 1,
+        .param_base = {  },
+        .nparams    = 0,
+        .summary    = "TypeScript boxed object (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_any_object",
+        .source =
+            "CfTsAny *__cf_ts_any_object(void) {\n"
+            "    TsAggregate *aggregate = malloc(sizeof(TsAggregate));\n"
+            "    if (!aggregate) abort();\n"
+            "    aggregate->value.lifetime.refs = 1;\n"
+            "    aggregate->value.tag = CF_TS_OBJECT;\n"
+            "    aggregate->value.as.collection = &aggregate->collection;\n"
+            "    aggregate->collection.length = 0;\n"
+            "    aggregate->collection.capacity = 0;\n"
+            "    aggregate->collection.entries = 0;\n"
+            "    aggregate->collection.lookup = 0;\n"
+            "    return &aggregate->value;\n"
+            "}\n"
+,
+    },
+    [CF_RT_CAP_TS_ARRAY_PUSH] = {
+        .name       = "cfrt_ts_array_push",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_U32, TY_U32 },
+        .param_ptr  = { 1, 1 },
+        .nparams    = 2,
+        .summary    = "TypeScript array append (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_array_push",
+        .source =
+            "void __cf_ts_array_push(CfTsAny *array, CfTsAny *value) {\n"
+            "    CfTsCollection *collection = array->as.collection;\n"
+            "    if (collection->length == collection->capacity)\n"
+            "        collection->entries = cf_ts_core_grow(collection->entries,\n"
+            "            &collection->capacity, sizeof(CfTsProperty));\n"
+            "    collection->entries[collection->length].key = 0;\n"
+            "    collection->entries[collection->length].value = __cf_ts_any_retain(value);\n"
+            "    collection->entries[collection->length].index = 0;\n"
+            "    collection->length++;\n"
+            "}\n"
+,
+    },
+    [CF_RT_CAP_TS_ANY_RELEASE] = {
+        .name       = "cfrt_ts_any_release",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_U32 },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "TypeScript boxed value: release, iterative (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_any_release",
+        .source =
+            "static void cf_ts_core_queue_release(CfTsAny **pending, CfTsAny *value) {\n"
+            "    if (!value->lifetime.refs || --value->lifetime.refs) return;\n"
+            "    value->lifetime.pending_release = *pending;\n"
+            "    *pending = value;\n"
+            "}\n"
+            "void __cf_ts_any_release(CfTsAny *value) {\n"
+            "    CfTsAny *pending = 0;\n"
+            "    CfTsAny *current;\n"
+            "    cf_ts_core_queue_release(&pending, value);\n"
+            "    while (pending) {\n"
+            "        current = pending;\n"
+            "        pending = current->lifetime.pending_release;\n"
+            "        if (current->tag == CF_TS_STRING)\n"
+            "            __cf_ts_string_release(current->as.string);\n"
+            "        if (current->tag == CF_TS_ARRAY || current->tag == CF_TS_OBJECT) {\n"
+            "            CfTsCollection *collection = current->as.collection;\n"
+            "            size_t i;\n"
+            "            for (i = 0; i < collection->length; i++) {\n"
+            "                if (collection->entries[i].key)\n"
+            "                    __cf_ts_string_release(collection->entries[i].key);\n"
+            "                cf_ts_core_queue_release(&pending, collection->entries[i].value);\n"
+            "            }\n"
+            "            free(collection->entries);\n"
+            "            free(collection->lookup);\n"
+            "        }\n"
+            "        free(current);\n"
+            "    }\n"
+            "}\n"
+,
+    },
+    [CF_RT_CAP_TS_OBJECT_SET] = {
+        .name       = "cfrt_ts_object_set",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_U32, TY_U32, TY_U32 },
+        .param_ptr  = { 1, 1, 1 },
+        .nparams    = 3,
+        .summary    = "TypeScript object property set (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_object_set",
+        .source =
+            "static size_t *cf_ts_core_find_property(const CfTsCollection *collection, const CfTsString *key) {\n"
+            "    uint64_t hash = 0xCBF29CE484222325ULL;\n"
+            "    size_t i, mask, slot, entry;\n"
+            "    for (i = 0; i < key->length; i++)\n"
+            "        hash = (hash ^ key->text[i]) * 0x100000001B3ULL;\n"
+            "    mask = collection->capacity * 2 - 1;\n"
+            "    slot = (size_t)hash & mask;\n"
+            "    while (collection->lookup[slot]) {\n"
+            "        entry = collection->lookup[slot] - 1;\n"
+            "        if (__cf_ts_string_equal(collection->entries[entry].key, key)) break;\n"
+            "        slot = (slot + 1) & mask;\n"
+            "    }\n"
+            "    return &collection->lookup[slot];\n"
+            "}\n"
+            "static uint32_t cf_ts_core_array_index(const CfTsString *key) {\n"
+            "    uint64_t n = 0;\n"
+            "    size_t i;\n"
+            "    if (!key->length || key->length > 10) return 0xffffffffu;\n"
+            "    if (key->length > 1 && key->text[0] == '0') return 0xffffffffu;\n"
+            "    for (i = 0; i < key->length; i++) {\n"
+            "        uint16_t c = key->text[i];\n"
+            "        if (c < '0' || c > '9') return 0xffffffffu;\n"
+            "        n = 10 * n + (c - '0');\n"
+            "    }\n"
+            "    return n < 0xffffffffu ? (uint32_t)n : 0xffffffffu;\n"
+            "}\n"
+            "void __cf_ts_object_set(CfTsAny *object, CfTsString *key, CfTsAny *value) {\n"
+            "    CfTsCollection *collection = object->as.collection;\n"
+            "    size_t *slot = collection->capacity ? cf_ts_core_find_property(collection, key) : 0;\n"
+            "    if (slot && *slot) {\n"
+            "        CfTsProperty *entry = &collection->entries[*slot - 1];\n"
+            "        CfTsAny *previous = entry->value;\n"
+            "        entry->value = __cf_ts_any_retain(value);\n"
+            "        __cf_ts_any_release(previous);\n"
+            "        return;\n"
+            "    }\n"
+            "    if (collection->length == collection->capacity) {\n"
+            "        size_t i;\n"
+            "        collection->entries = cf_ts_core_grow(collection->entries,\n"
+            "            &collection->capacity, sizeof(CfTsProperty));\n"
+            "        free(collection->lookup);\n"
+            "        collection->lookup = calloc(collection->capacity * 2, sizeof(size_t));\n"
+            "        if (!collection->lookup) abort();\n"
+            "        for (i = 0; i < collection->length; i++)\n"
+            "            *cf_ts_core_find_property(collection, collection->entries[i].key) = i + 1;\n"
+            "        slot = cf_ts_core_find_property(collection, key);\n"
+            "    }\n"
+            "    collection->entries[collection->length].key = __cf_ts_string_retain(key);\n"
+            "    collection->entries[collection->length].value = __cf_ts_any_retain(value);\n"
+            "    collection->entries[collection->length].index = cf_ts_core_array_index(key);\n"
+            "    *slot = ++collection->length;\n"
+            "}\n",
+    },
 };
 
 /* Declarations shared by every capability in a group. Each capability's own
- * source stays self-contained -- it is the unit that must not repeat a typedef. */
+ * source stays self-contained -- it is the unit that must not repeat a typedef.
+ *
+ * The TypeScript prelude is generated from the runtime's own headers by
+ * tools/gen_ts_core_prelude.py and committed, so the layouts a CORE unit sees
+ * cannot drift from the ones the linked runtime uses. `make test-rt` fails when
+ * the committed file is stale. */
+static const char s_ts_core_prelude[] =
+#include "ts_core_prelude.inc"
+;
+
 static const char *const s_group_prelude[] = {
     [CF_RT_GROUP_C] = NULL,
-    [CF_RT_GROUP_TS] =
-            "/* TypeScript runtime CORE prelude. These are the layouts in\n"
-            "   src/frontend/ts/ts_value.h and the libc entry points the ported helpers\n"
-            "   use; the unit is compiled without headers, so this text is the contract.\n"
-            "   The A/B in make test-ts runs the same programs through both runtimes, which\n"
-            "   is what holds it to the archive's behaviour. */\n"
-            "typedef struct CfTsString {\n"
-            "    unsigned long long refs;\n"
-            "    unsigned long long length;\n"
-            "} CfTsString;\n"
-            "\n"
-            "enum CfTsTag {\n"
-            "    CF_TS_UNDEFINED, CF_TS_NULL, CF_TS_BOOLEAN, CF_TS_NUMBER,\n"
-            "    CF_TS_STRING, CF_TS_ARRAY, CF_TS_OBJECT,\n"
-            "};\n"
-            "\n"
-            "typedef struct CfTsCollection CfTsCollection;\n"
-            "typedef struct CfTsAny CfTsAny;\n"
-            "\n"
-            "struct CfTsAny {\n"
-            "    union { unsigned long long refs; CfTsAny *pending_release; } lifetime;\n"
-            "    enum CfTsTag tag;\n"
-            "    union {\n"
-            "        bool boolean;\n"
-            "        double number;\n"
-            "        CfTsString *string;\n"
-            "        CfTsCollection *collection;\n"
-            "    } as;\n"
-            "};\n"
-            "\n"
-            "void *malloc(unsigned long bytes);\n"
-            "void free(void *pointer);\n"
-            "int fprintf(void *stream, const char *format, ...);\n"
-            "void exit(int status);\n"
-            "extern void *stderr;\n"
-            "\n"
-            "static CfTsAny cf_ts_core_empty[2];\n"
-            "static CfTsAny cf_ts_core_boolean[2];\n"
-            "\n"
-            "static void cf_ts_core_expect_tag(const CfTsAny *value, int tag, const char *name) {\n"
-            "    if (value->tag == tag) return;\n"
-            "    fprintf(stderr, \"cfabric: TypeScript: expected %s at typed value boundary\\n\", name);\n"
-            "    exit(1);\n"
-            "}\n",
+    [CF_RT_GROUP_TS] = s_ts_core_prelude,
 };
 
 const char *cf_rt_cap_group_prelude(int group) {

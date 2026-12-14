@@ -66,6 +66,18 @@ All notable changes to CFabric are recorded here. The format follows
   identical stdout, status and diagnostics, including the typed-boundary message
   and exit code.
 
+- **The TypeScript collection cluster, and a generated prelude**
+  (`src/ir/rt_caps.c`, `tools/gen_ts_core_prelude.py`): `any_retain`,
+  `string_equal`, `any_array`, `any_object`, `array_push`, `any_release` and
+  `object_set` join the catalog — a `--rt=synth` program can now build the data
+  `JSON.stringify` walks, with the same FNV lookup table and `array_index` rule
+  as the linked runtime. Fifteen helpers, **3312 bytes**.
+  The layouts a unit needs are no longer mirrored by hand: the script derives
+  them from `ts_runtime.h` and `ts_value.h` into `src/ir/ts_core_prelude.inc`,
+  which is committed so every build system sees the same bytes.
+  `make test-rt` regenerates and compares it, because one added field would
+  otherwise shift every offset the unit uses without failing to compile.
+
 - **Each module group gets a prelude; a failing CORE unit no longer unwinds into
   its caller** (`src/ir/rt_caps.c`, `src/rt_core.c`): every capability's source
   must stand alone, so both TypeScript helpers carried the `CfTsString` typedef

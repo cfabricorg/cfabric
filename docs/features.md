@@ -131,10 +131,11 @@ compiles itself and binds into the image, on the native targets only.
   ports on each kernel plus a `cf_fifo_<name>` module, and `--verilog` emits a
   `cf_top` that instantiates every kernel and wires the sides together.
 - `--rt=synth` compiles the capabilities the catalog carries instead of linking
-  them; `--rt=embedded` (the default) keeps the linked runtime. Eight TypeScript
-  runtime helpers — string reference counting, boxed values, typed boundaries,
-  truthiness — have been ported this way, and `make test-ts` holds the two modes
-  to identical output, status and diagnostics.
+  them; `--rt=embedded` (the default) keeps the linked runtime. Fifteen
+  TypeScript runtime helpers — string reference counting and equality, boxed
+  values, typed boundaries, truthiness, and the collection cluster — have been
+  ported this way, and `make test-ts` holds the two modes to identical output,
+  status and diagnostics.
 - `--rt-list` prints the catalog. See [`rt-runtime.md`](rt-runtime.md), and
   [`rt-roadmap.md`](rt-roadmap.md) for what comes next and the gate a port must
   pass.

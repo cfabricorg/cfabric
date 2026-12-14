@@ -441,6 +441,24 @@ int main(void) {
     return want, "link"
 
 
+def case_prelude_fresh(tmp):
+    """The generated TypeScript prelude must match its headers.
+
+    A CORE unit is compiled without headers, so its layouts are text. Deriving
+    that text by hand drifts silently; this is the check that it does not.
+    """
+    tool = os.path.join(ROOT, "tools", "gen_ts_core_prelude.py")
+    generated = subprocess.run([sys.executable, tool], capture_output=True, text=True)
+    assert generated.returncode == 0, generated.stderr
+    path = os.path.join(ROOT, "src", "ir", "ts_core_prelude.inc")
+    with open(path) as f:
+        committed = f.read()
+    assert generated.stdout == committed, (
+        "src/ir/ts_core_prelude.inc is stale: "
+        "python3 tools/gen_ts_core_prelude.py > src/ir/ts_core_prelude.inc")
+    return "matches headers", "native"
+
+
 def case_deterministic(tmp):
     src = """
 int main(void) {
@@ -495,6 +513,7 @@ CASES = [
     ("core_targets", case_core_targets),
     ("core_exe", case_core_exe),
     ("core_link", case_core_link),
+    ("prelude_fresh", case_prelude_fresh),
     ("unknown_capability", case_unknown),
     ("deterministic", case_deterministic),
     ("rt_list", case_list),

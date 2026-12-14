@@ -116,7 +116,7 @@ link set*, plus registering the entry points. That is the missing middle.
 | **E1b** ✅ | Bind a CORE unit where the host toolchain links (`--exe`) and in the multi-TU `--link` path, which resolves through its own symbol table. | `--exe` links two compiler-emitted objects with no archive and no `-l`; `--link` resolves the unit as one more TU. Both added to `make test-rt`. `-c` stays refused: one object is one unit. |
 | **E2** ✅ | `--rt=embedded\|synth` (embedded default); port `__cf_ts_*` string retain/release. | TS suite green on both paths; the ported unit is **100 bytes** for 8 lines of runtime, against the 110,088-byte embedded archive it has not yet replaced. |
 | **E3** ✅ | Boxed `CfTsAny` constructors and the number/bool paths. | 6 more helpers; the unit is **720 bytes** for 8 of them, and every example's stdout, status and diagnostics match through both modes. |
-| **E4** | Collections (`CfTsCollection`, reference-counted). | As above. |
+| **E4** ✅ | Collections (`CfTsCollection`, reference-counted). | 7 more helpers (`any_retain`, `string_equal`, `any_array`, `any_object`, `array_push`, `any_release`, `object_set`); **15 helpers, 3312 bytes**. |
 | **E5** | JSON (`ts_json.c`). | As above, then remove the archive from the default build. |
 
 ### State of E1
@@ -184,6 +184,25 @@ would silently shift every offset the unit uses. E4 (collections) touches
 prelude grows past a screen, it should be generated from the headers at build
 time rather than maintained as text. That is the decision to take at E4, not
 later.
+
+### State of E4
+
+The collection cluster is ported: create an array or object, append, set a
+property, release — all reference-counted, with the same FNV lookup table and
+the same `array_index` rule as the archive. A `--rt=synth` program can now build
+the data `JSON.stringify` walks; only the JSON reader/writer and the string
+formatter (`any_get`, `join_parts`) still come from the archive, which is E5.
+
+**The prelude is now generated.** E4 added two structs and a layout that would
+have been the fourth hand-mirrored copy, so the decision the roadmap deferred to
+this slice was taken here: `tools/gen_ts_core_prelude.py` derives the layout text
+from `ts_runtime.h` and `ts_value.h`, the result is committed as
+`src/ir/ts_core_prelude.inc`, and `make test-rt` regenerates and compares it. No
+build-system change: every build (Makefile, meson, `build_x64`) sees the same
+bytes, and a stale file is a test failure with the command to fix it.
+
+That leaves the behaviour check doing what it should — proving the ported
+semantics match — instead of doubling as a layout assertion.
 
 ### Preconditions, decided here so E1 does not stall
 
