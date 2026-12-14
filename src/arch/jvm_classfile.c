@@ -909,6 +909,15 @@ static void c_branch(Emit *e, uint8_t cc, uint32_t label) {
     c_fixup(e, label);
 }
 
+/* Branch to `label` when the 0/1 flag on the stack is 1.  A conditional at
+ * the end of a basic block goes through c_bool, which materializes a 0/1
+ * value rather than the -1/0/1 c_branch tests, so it needs its own test. */
+static void c_branch_flag(Emit *e, uint32_t label) {
+    c2(e, J_OP_IFEQ, 8);   /* 0: skip the 5-byte goto_w */
+    c1(e, J_OP_GOTO_W);
+    c_fixup(e, label);
+}
+
 static void c_zero_init(Emit *e) {
     StProgram *p = &e->prog;
     uint32_t slot = 2u * p->num_params;
@@ -1177,7 +1186,7 @@ static void e_part_exit(Emit *e, const StProgram *p, uint32_t i, uint32_t next) 
  * materialized as 0/1 on the stack.  Both edges are real branch targets, so
  * each gets a locals-only frame; the false edge stays in this part. */
 static void e_part_cond_exit(Emit *e, const StProgram *p, const Split *sp,
-                             uint32_t i, uint32_t target_label, uint8_t cc) {
+                             uint32_t i, uint32_t target_label) {
     if (p->frame_at[i] == ST_NO_FRAME) { e_fail(e, "no stack map frame after ins %u", i); return; }
     uint32_t tins = sp->label_ins[target_label];
     if (tins == 0xFFFFFFFFu) { e_fail(e, "branch to unknown label %u", target_label); return; }
@@ -1188,9 +1197,13 @@ static void e_part_cond_exit(Emit *e, const StProgram *p, const Split *sp,
         c1(e, 0x57);                /* pop the condition */
         return;
     }
-    if (tgt == sp->ins_part[i] && i + 1 < sp->end) {
-        /* Both edges stay in this part: an ordinary branch to the label. */
-        c_branch(e, cc, target_label);
+    if (tgt == sp->ins_part[i]) {
+        /* The taken edge stays in this part, so it can jump straight to the
+         * label: the JVM locals already hold the state the label's frame
+         * describes, exactly as a monolithic method would.  A flag of 0 skips
+         * the goto and falls through to this part's exit, which is either the
+         * rest of the part or its state save. */
+        c_branch_flag(e, target_label);
         e_frame_push(e, (uint32_t)e->code.len, st, p->max_locals, SPLIT_LOCAL_BASE, 0);
         return;
     }
@@ -1464,7 +1477,14 @@ static void emit_one(Emit *e, const StProgram *p, uint32_t i, const Split *sp) {
             return;
         case ST_JMP: {
             uint32_t tins = sp->label_ins[in->a];
-            if (tins == i + 1) return;          /* falls through anyway */
+            if (tins == i + 1) {
+                /* Falls through anyway.  That is a no-op inside the part, but
+                 * at the last instruction it still has to hand control to the
+                 * next part instead of leaving the method without a return. */
+                if (i + 1 < sp->end) return;
+                e_part_exit(e, p, i, sp->ins_part[i + 1]);
+                return;
+            }
             if (sp->ins_part[tins] == sp->ins_part[i]) {
                 c1(e, J_OP_GOTO_W);             /* stays in this part */
                 c_fixup(e, in->a);
@@ -1477,12 +1497,12 @@ static void emit_one(Emit *e, const StProgram *p, uint32_t i, const Split *sp) {
             c1(e, J_OP_LCONST_0);
             c1(e, J_OP_LCMP);
             c_bool(e, in->b ? CC_NE : CC_EQ, p, i, SPLIT_LOCAL_BASE);
-            e_part_cond_exit(e, p, sp, i, in->a, in->b ? CC_NE : CC_EQ);
+            e_part_cond_exit(e, p, sp, i, in->a);
             return;
         case ST_BRCMP:
             c_compare(e, in->type, (uint8_t)in->b);
             c_bool(e, (uint8_t)in->b, p, i, SPLIT_LOCAL_BASE);
-            e_part_cond_exit(e, p, sp, i, in->a, in->b ? CC_NE : CC_EQ);
+            e_part_cond_exit(e, p, sp, i, in->a);
             return;
         case ST_RET: {
             if (p->frame_at[i] == ST_NO_FRAME) { e_fail(e, "no stack map frame after ins %u", i); break; }
@@ -1793,33 +1813,118 @@ static void emit_one(Emit *e, const StProgram *p, uint32_t i, const Split *sp) {
 }
 
 /* Partition the IR into parts.  `off[]` are the monolithic bytecode offsets,
- * used as a size proxy.  Every IR label starts a part, so no part contains a
- * branch target of its own; a single block that is still too large is cut at
- * points where the operand stack is empty. */
+ * used as a size proxy.
+ *
+ * A part is entered at its first instruction only, so a label may live inside
+ * a part only when every edge into it starts inside that part as well; such a
+ * label is "absorbed".  Any other label starts a part.  Address-taken labels
+ * always start a part because a computed goto resumes a part by index.
+ *
+ * Consecutive blocks are therefore merged into single-entry regions as long
+ * as the region stays below the budget and every label it would absorb is
+ * only reachable from inside it.  A single block that does not fit is still
+ * cut at points where the operand stack is empty. */
+static uint32_t next_part_boundary(const StProgram *p, uint32_t x) {
+    uint32_t b = x + 1;
+    while (b < p->count) {
+        if (p->ins[b].op == ST_LABEL) break;
+        if (p->ins[b - 1].op == ST_JMP_IND) break;
+        b++;
+    }
+    return b;
+}
+
+static bool parts_push(uint32_t **parts, uint32_t *cap, uint32_t *nparts,
+                       uint32_t v) {
+    if (*nparts == *cap) {
+        uint32_t ncap = *cap * 2;
+        uint32_t *np = realloc(*parts, (size_t)ncap * sizeof(uint32_t));
+        if (!np) return false;
+        *parts = np;
+        *cap = ncap;
+    }
+    (*parts)[(*nparts)++] = v;
+    return true;
+}
+
 static bool build_parts(Emit *e, const StProgram *p, const uint32_t *off,
                         uint32_t budget, const uint32_t *label_ins,
                         uint32_t **parts_out, uint32_t *nparts_out,
                         uint32_t **ins_part_out) {
     (void)label_ins;
+    uint32_t nl = p->label_count ? p->label_count : 1;
+    uint32_t *min_src = malloc((size_t)nl * sizeof(uint32_t));
+    uint32_t *max_src = malloc((size_t)nl * sizeof(uint32_t));
+    if (!min_src || !max_src) {
+        free(min_src); free(max_src);
+        e_fail(e, "out of memory splitting a method");
+        return false;
+    }
+    /* Range of instruction indices that branch to each label.  A computed
+     * goto is conservatively an edge to every address-taken label. */
+    for (uint32_t a = 0; a < nl; a++) { min_src[a] = 0xFFFFFFFFu; max_src[a] = 0; }
+    for (uint32_t i = 0; i < p->count; i++) {
+        const StIns *in = &p->ins[i];
+        if (in->op == ST_JMP || in->op == ST_BRZ || in->op == ST_BRCMP) {
+            if (in->a >= nl) continue;
+            if (i < min_src[in->a]) min_src[in->a] = i;
+            if (i > max_src[in->a]) max_src[in->a] = i;
+        } else if (in->op == ST_JMP_IND) {
+            for (uint32_t a = 0; a < nl && a < p->addr_max; a++) {
+                if (!p->label_addr[a]) continue;
+                if (i < min_src[a]) min_src[a] = i;
+                if (i > max_src[a]) max_src[a] = i;
+            }
+        }
+    }
+
     uint32_t nparts = 0, cap = 16;
     uint32_t *parts = malloc(cap * sizeof(uint32_t));
-    if (!parts) { e_fail(e, "out of memory splitting a method"); return false; }
+    bool ok = parts != NULL;
+    if (!ok) e_fail(e, "out of memory splitting a method");
+    if (ok && !parts_push(&parts, &cap, &nparts, 0)) {
+        ok = false;
+        e_fail(e, "out of memory splitting a method");
+    }
 
-    parts[nparts++] = 0;
-    uint32_t cur = 0;
-    for (uint32_t i = 1; i <= p->count; i++) {
-        /* A computed goto ends its part: its tableswitch traps and returns,
-         * so the instructions after it cannot be reached by falling through. */
-        bool boundary = (i == p->count) || (p->ins[i].op == ST_LABEL) ||
-                        (i > 0 && p->ins[i - 1].op == ST_JMP_IND);
-        if (!boundary) continue;
+    uint32_t pos = 0;
+    while (ok && pos < p->count) {
+        uint32_t s = pos, end = s;
 
-        /* Split the range [cur, i) if it does not fit, cutting only at
-         * operand-stack-depth-0 points inside the block. */
-        uint32_t s = cur;
-        while (s < i && off[i] - off[s] > budget) {
+        /* Grow the region to the largest boundary that fits, then move the
+         * end back to the first label that cannot be absorbed: one entered
+         * from before the region, or from after it (a backward edge, which
+         * may leave the region entirely).  Cutting there may expose another
+         * such label, so the check repeats. */
+        for (;;) {
+            uint32_t b = next_part_boundary(p, end);
+            if (b <= end) break;
+            if (off[b] - off[s] > budget) break;
+            end = b;
+            if (b == p->count) break;
+        }
+        while (end > s) {
+            uint32_t cut = 0;
+            for (uint32_t k = s + 1; k < end; k++) {
+                if (p->ins[k].op != ST_LABEL) continue;
+                uint32_t a = p->ins[k].a;
+                if (a >= nl) continue;
+                if (p->label_addr[a] || min_src[a] < s || max_src[a] >= end) {
+                    cut = k;
+                    break;
+                }
+            }
+            if (!cut) break;
+            end = cut;
+        }
+
+        if (end == s) {
+            /* One block is larger than the budget on its own: cut it at an
+             * operand-stack empty point inside, or keep it whole when it has
+             * none (the budget is a soft target). */
+            uint32_t bnd = next_part_boundary(p, s);
             uint32_t best = 0, first = 0;
-            for (uint32_t k = s + 1; k < i; k++) {
+            for (uint32_t k = s + 1; k < bnd; k++) {
                 if (p->frame_at[k - 1] == ST_NO_FRAME || st_depth_at(k - 1) != 0) continue;
                 if (!first) first = k;
                 if (off[k] - off[s] > budget) break;
@@ -1827,47 +1932,30 @@ static bool build_parts(Emit *e, const StProgram *p, const uint32_t *off,
             }
             if (!best) best = first;
             if (!best) {
-                /* No stack-empty cut point inside the block.  The budget is a
-                 * soft target (small values exercise the splitter); only a
-                 * block that cannot fit a JVM method is an error. */
-                if (off[i] - off[s] > 65535) {
+                if (off[bnd] - off[s] > 65535) {
                     e_fail(e, "cannot split a %u-byte basic block below the 64 KiB limit",
-                           off[i] - off[s]);
-                    free(parts);
-                    return false;
+                           off[bnd] - off[s]);
+                    ok = false;
+                    break;
                 }
-                break;
+                end = bnd;
+            } else {
+                end = best;
             }
-            if (nparts == cap) {
-                cap *= 2;
-                uint32_t *np = realloc(parts, cap * sizeof(uint32_t));
-                if (!np) { e_fail(e, "out of memory splitting a method"); free(parts); return false; }
-                parts = np;
-            }
-            if (parts[nparts - 1] != s) parts[nparts++] = s;
-            s = best;
         }
-        /* The segment that fits ends the block; its start is a part too. */
-        if (s != cur && parts[nparts - 1] != s) {
-            if (nparts == cap) {
-                cap *= 2;
-                uint32_t *np = realloc(parts, cap * sizeof(uint32_t));
-                if (!np) { e_fail(e, "out of memory splitting a method"); free(parts); return false; }
-                parts = np;
-            }
-            parts[nparts++] = s;
+
+        if (end >= p->count) break;
+        if (parts[nparts - 1] != end && !parts_push(&parts, &cap, &nparts, end)) {
+            e_fail(e, "out of memory splitting a method");
+            ok = false;
+            break;
         }
-        if (i < p->count) {
-            if (nparts == cap) {
-                cap *= 2;
-                uint32_t *np = realloc(parts, cap * sizeof(uint32_t));
-                if (!np) { e_fail(e, "out of memory splitting a method"); free(parts); return false; }
-                parts = np;
-            }
-            parts[nparts++] = i;
-            cur = i;
-        }
+        pos = end;
     }
+
+    free(min_src);
+    free(max_src);
+    if (!ok) { free(parts); return false; }
 
     uint32_t *ins_part = malloc((size_t)p->count * sizeof(uint32_t));
     if (!ins_part) { free(parts); e_fail(e, "out of memory splitting a method"); return false; }
