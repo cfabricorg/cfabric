@@ -1,5 +1,7 @@
 # CFabric
 
+[![CI](https://github.com/lasarux/cfabric/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/lasarux/cfabric/actions/workflows/ci.yml)
+
 **A zero-dependency C99 compiler, embeddable micro-JIT, WebAssembly emitter, and Verilog-2001 FPGA HLS toolchain.**
 
 CFabric compiles C99 (plus Fab, Vala, V, and FPGA-focused micro-languages) through a **zero-`malloc` flat 16-byte circuit netlist IR** into native machine code (ARM64, x86-64, RISC-V 64, x86-32, Windows PE32+/COFF), WebAssembly (`wasm32`), bare-metal images (including ARM32, RISC-V 32, PowerPC 32, MIPS32 and OpenRISC), or synthesizable Verilog-2001 RTL.
