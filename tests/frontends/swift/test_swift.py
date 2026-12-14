@@ -43,24 +43,113 @@ def main():
     r = compiler("--lang=swift", "-e", "print(nope)")
     assert r.returncode != 0 and "unknown variable" in r.stderr, r.stderr
 
+    # S2: switch, payload-free enums, optionals and flattened structs.
+    s2_cases = {
+        "switch": ("""func classify(_ n: Int) -> Int {
+    switch n {
+    case 0:
+        return 100
+    case 1, 2:
+        return 200
+    case -1:
+        return 300
+    default:
+        return 400
+    }
+}
+print(classify(0) + classify(2) + classify(-1) + classify(9))
+""", 1000),
+        "enum": ("""enum Color { case red, green, blue }
+func code(_ c: Color) -> Int {
+    switch c {
+    case .red:
+        return 1
+    case .green:
+        return 2
+    default:
+        return 3
+    }
+}
+let c: Color = Color.green
+let d: Color = .blue
+print(code(c) + code(.blue) + code(d) + code(.red))
+""", 9),
+        "optional": ("""func maybe(_ n: Int) -> Int? {
+    if n < 0 { return nil }
+    return n * 2
+}
+func value(_ n: Int) -> Int {
+    if let v = maybe(n) {
+        return v
+    } else {
+        return -1
+    }
+}
+let x: Int? = maybe(5)
+let y: Int? = nil
+print(value(5) + value(-3) + (x ?? 0) + (y ?? 7) + (x! - 10))
+""", 26),
+        "struct": ("""struct Point {
+    var x: Int
+    var y: Int
+}
+func sum(_ p: Point) -> Int {
+    return p.x + p.y
+}
+var p = Point(x: 3, y: 4)
+let q = p
+p.x = 10
+print(sum(p) + sum(q) + p.x + q.y)
+""", 35),
+    }
+    if shutil.which("swiftc"):
+        with tempfile.TemporaryDirectory() as s2tmp:
+            for name, (source, want) in s2_cases.items():
+                path = Path(s2tmp) / f"{name}.swift"
+                path.write_text(source)
+                oracle = subprocess.run(["swiftc", "-O", str(path), "-o",
+                                         str(Path(s2tmp) / name)],
+                                        capture_output=True, text=True, timeout=180)
+                assert oracle.returncode == 0, oracle.stderr
+                got = subprocess.run([str(Path(s2tmp) / name)], capture_output=True,
+                                     text=True, timeout=30)
+                assert got.stdout == f"{want}\n", (name, got.stdout, got.stderr)
+    for name, (source, want) in s2_cases.items():
+        r = compiler("--lang=swift", "-e", source)
+        assert r.returncode == 0 and r.stdout == f"{want}\n", \
+            (name, r.returncode, r.stdout, r.stderr)
+
     if shutil.which("verilator"):
         with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp) / "sq.v"
-            r = compiler("--verilog", "--tb", "--lang=swift", "-e",
-                         "func sq(_ n: Int) -> Int { return n * n }\nprint(sq(7))",
-                         "-o", str(out))
-            assert r.returncode == 0, r.stderr
-            rtl = out.read_text()
-            assert "module main (" in rtl and "cfrt_" not in rtl
-            obj = Path(tmp) / "obj"
-            b = subprocess.run(["verilator", "--binary", "--Wno-lint",
-                                "--top-module", "tb_main", "--Mdir", str(obj),
-                                "-o", "sim", str(out)], capture_output=True,
-                               text=True, timeout=600)
-            assert b.returncode == 0, b.stderr
-            sim = subprocess.run([str(obj / "sim")], capture_output=True, text=True,
-                                 timeout=120)
-            assert "PRINTF=49" in sim.stdout, sim.stdout
+            def run_rtl(name, source, want, recursive=False):
+                out = Path(tmp) / f"{name}.v"
+                r = compiler("--verilog", "--tb", "--lang=swift", "-e", source,
+                             "-o", str(out))
+                assert r.returncode == 0, r.stderr
+                rtl = out.read_text()
+                assert "module main (" in rtl and "cfrt_" not in rtl
+                if recursive:
+                    assert "rec_mem" in rtl, "the recursive call stack was not emitted"
+                obj = Path(tmp) / f"obj_{name}"
+                b = subprocess.run(["verilator", "--binary", "--Wno-lint",
+                                    "--top-module", "tb_main", "--Mdir", str(obj),
+                                    "-o", "sim", str(out)], capture_output=True,
+                                   text=True, timeout=600)
+                assert b.returncode == 0, b.stderr
+                sim = subprocess.run([str(obj / "sim")], capture_output=True,
+                                     text=True, timeout=120)
+                assert f"PRINTF={want}" in sim.stdout, sim.stdout
+
+            run_rtl("s1", "func sq(_ n: Int) -> Int { return n * n }\nprint(sq(7))", 49)
+            run_rtl("fact10", "func fact(_ n: Int) -> Int {\n"
+                              "    if n < 2 { return 1 }\n"
+                              "    return n * fact(n - 1)\n}\nprint(fact(10))",
+                    3628800, True)
+            run_rtl("fib2", "func fib(_ n: Int) -> Int {\n"
+                            "    if n < 2 { return n }\n"
+                            "    let a: Int = fib(n - 1)\n"
+                            "    let b: Int = fib(n - 2)\n"
+                            "    return a + b\n}\nprint(fib(8))", 21, True)
 
     print("swift frontend tests passed")
     return 0

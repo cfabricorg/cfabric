@@ -412,15 +412,21 @@ renamed entry points and compiles the forms into words. The words are then
 lowered **directly to CFabric IR** (`src/frontend/lisp/lisp_ir.c`): one core per
 Lisp function plus `main`, a flop slot per frame slot and per live bytecode-stack
 position, ordinary labels and branches, signed 32-bit arithmetic and guarded
-division. A program outside that lowered subset (closures, or recursion on the
-RTL target, where a Verilog module cannot instantiate itself) falls back to
-emitting C around `cfrt_lisp_vm` — or `cfrt_lisp_vm_capture` when the program
-closes over a frame. `CF_LISP_VM=1` forces the VM; it stays the oracle for the
-direct path. A non-recursive program synthesizes with no VM module at all:
-`(sq 7)` is folded by the IR optimizer to 5 LUTs, against 4,623 for the VM
-(with 4 BRAM). The capability scan sees which call it made and
-appends that LOWERED body, so `--verilog` synthesizes exactly the evaluator the
-native run used, and a program without closures does not carry the capture
+division. Recursive programs on RTL use an **explicit hardware stack** instead
+of falling back to the VM: when the call graph has a cycle, all functions are
+emitted into one core with an activation-record stack in core-local BRAM, an
+`fp` flop slot, calls that advance `fp` and jump to the callee entry, returns
+that pop the saved call id and dispatch to the continuation, and tail calls
+that copy arguments down and reuse the current record (32 frames; stack
+accesses are volatile so the optimizer preserves their ordering). Closures
+still fall back to emitting C around `cfrt_lisp_vm_capture`; `CF_LISP_VM=1`
+forces the VM, which stays the oracle. A non-recursive program synthesizes with
+no VM module at all; a recursive one synthesizes with no VM module either:
+`(sq 7)` folds to 5 LUTs, while `(fact 10)`, `(fib 8)`, mutual `even`/`odd`, a
+1000-iteration tail loop and `bench/lisp/rule110.lisp` match native in
+Verilator on the explicit stack. The capability scan sees which call it made
+and appends that LOWERED body, so `--verilog` synthesizes exactly the evaluator
+the native run used, and a program without closures does not carry the capture
 machinery. The frontend itself is host code and spends no LUTs.
 
 The words are emitted as assignments, not as a static initializer. A C array

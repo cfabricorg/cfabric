@@ -399,6 +399,17 @@ with room to spare; capture belongs on the LX9 or an 8k iCE40. That is the
 number to read before deciding that the next language feature belongs in the
 interpreter rather than in the compiler.
 
+**Recursion left the VM fallback.** On RTL a recursive Lisp program now lowers
+to one core with an explicit activation-record stack in local BRAM: `fp`, the
+value stack in fixed record slots, call push/jump, return pop/dispatch and
+tail-call frame reuse. `fact 10`, `fib 8`, mutual recursion, a 1000-iteration
+tail loop and `rule110` match native and the VM in Verilator with no
+`cfrt_lisp_vm` module. Swift recursive functions use a synchronous explicit
+call stack in the Verilog backend (saving flop slots and live cross-block wires,
+with a return-id dispatcher), so recursive Swift also reaches RTL without a
+VM; the Swift S2 frontend adds `switch`, payload-free enums, optionals and
+flattened structs, compared against `swiftc -O`.
+
 Division is the first feature that cost real hardware — about 800 LUTs for the
 divider, paid by every program because the opcodes live in the interpreter — and
 the first that found a defect in the emitter underneath it: the width of a

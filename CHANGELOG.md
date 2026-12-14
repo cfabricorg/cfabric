@@ -22,6 +22,41 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Explicit hardware stack for recursive Lisp and Swift on RTL**:
+  - Lisp (`src/frontend/lisp/lisp_ir.c`): when the call graph has a cycle on
+    `--verilog`, the whole function set lowers into one core with a 32-frame
+    activation-record stack in core-local BRAM. Each record holds the 8 frame
+    slots, the statically sized value stack and a return call id; `fp` is a
+    32-bit flop slot, calls advance it and jump to the callee entry, returns pop
+    and dispatch through a call-id chain, and tail calls copy arguments down
+    and reuse the record. Stack accesses are volatile so the optimizer preserves
+    ordering. The native/object direct cores are unchanged. Verified in
+    Verilator against native with no `cfrt_lisp_vm` module for `(fact 10)`
+    (deeper than the VM's 8-frame bound), `(fib 8)`, mutual `even`/`odd`, a
+    1000-iteration tail loop and `bench/lisp/rule110.lisp` (vectors + tails).
+  - Swift (`src/fpga/verilog.c`): self-recursive cores emit a synchronous
+    single-port `rec_mem` call stack (32 frames) with FSMD push/pop/dispatch
+    states; each frame saves every flop slot, every cross-block wire register
+    and the return call id, and the return state restores the caller before
+    writing the call result. `fact(10)` and two-call `fib(8)` match native in
+    Verilator. `tests/frontends/lisp/test_lisp.py` and `test_swift.py` now cover
+    these RTL paths.
+- **Swift S2 frontend** (`src/frontend/swift/swift.c`):
+  - `switch` on `Int` or a payload-free enum, with `case` lists (`case 1, 2:`),
+    `.enumCase` patterns, `default` (must be last), `break` (also in `while`)
+    and no fallthrough;
+  - payload-free `enum` declarations with sequential case values;
+  - optionals: `Int?`/enum optionals, `nil`, `if let`/`if var`, postfix `!`,
+    `??`, `== nil`/`!= nil`, optional parameters and returns. Represented as a
+    single scalar wire with `INT64_MIN` as the nil sentinel;
+  - flattened value-semantics `struct`s: fields, memberwise initializers with
+    labels or positional values, field read/write, whole-struct copy/assignment
+    and flattening into function parameters. Returning a struct, nested struct
+    fields, optional structs, payload enum cases and struct printing remain
+    outside the subset.
+  - The four S2 snippets are compared against `swiftc -O` in `test_swift`, the
+    five benchmark kernels keep the oracle checksums, and recursive Swift now
+    synthesizes to RTL (`rec_mem`) instead of being refused.
 - **Core-local memory in block RAM, mixed local/external memory, and XC6SLX9
   (Mimas V2) area rows**: `src/fpga/verilog.c` now emits a core's local memory
   as a synchronous single-port RAM with one wait state per load/store (a
@@ -83,9 +118,10 @@ All notable changes to CFabric are recorded here. The format follows
   flop slots at block boundaries, with a stack-depth pass that refuses a join
   with two different depths. The lowering handles numbers, arithmetic,
   comparisons, `if`, `let`, `set!`, calls/recursion and guarded division
-  (zero divisor yields zero without speculating the divide). Closures and
-  recursive RTL calls fall back to the bytecode VM, which remains the oracle and
-  the fallback; `CF_LISP_VM=1` forces it. A non-recursive program no longer
+  (zero divisor yields zero without speculating the divide). Closures fall back
+  to the bytecode VM, which remains the oracle and the fallback; recursive RTL
+  calls now use the explicit hardware stack above; `CF_LISP_VM=1` forces the
+  VM. A non-recursive program no longer
   mentions `cfrt_lisp_vm` in its RTL: `(sq 7)` synthesizes to 5 LUTs against
   4,588 for the VM at the time (4,623 with the block-RAM frame; see the price
   table), and native

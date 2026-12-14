@@ -106,20 +106,21 @@ def check_verilog(tmp):
     if not shutil.which("verilator"):
         print("SKIP verilog (verilator not installed)")
         return 0
-    for name, source, want, vm in (("fact", FACT, 120, "cfrt_lisp_vm"),
-                                   ("closures", CLOSURES, 9, "cfrt_lisp_vm_capture")):
+
+    def run_rtl(name, source, want, vm=None):
         path = write(tmp, name + ".lisp", source)
         out = Path(tmp) / (name + ".v")
         result = compiler("--verilog", "--tb", "-o", str(out), path)
         assert result.returncode == 0, result.stderr
         rtl = out.read_text()
-        assert f"module {vm} (" in rtl, f"the {vm} capability was not synthesized"
+        if vm:
+            assert f"module {vm} (" in rtl, f"the {vm} capability was not synthesized"
+            other = "cfrt_lisp_vm_capture" if vm == "cfrt_lisp_vm" else "cfrt_lisp_vm"
+            assert f"module {other} (" not in rtl, f"unused {other} was synthesized"
+        else:
+            assert "cfrt_lisp_vm" not in rtl, "a recursive program still pulled in the VM"
+            assert "lmem [" in rtl, "the explicit stack did not use core-local memory"
         assert "UNSUPPORTED" not in rtl, "the RTL still has a hole in it"
-        # The frontend picks the dialect, so the other evaluator must be absent:
-        # a program without closures does not synthesize the capture machinery.
-        other = "cfrt_lisp_vm_capture" if vm == "cfrt_lisp_vm" else "cfrt_lisp_vm"
-        assert f"module {other} (" not in rtl, f"unused {other} was synthesized"
-
         obj = Path(tmp) / ("obj_" + name)
         build = subprocess.run(
             ["verilator", "--binary", "--Wno-lint", "--top-module", "tb_main",
@@ -131,7 +132,18 @@ def check_verilog(tmp):
                              timeout=120)
         assert f"PRINTF={want}" in sim.stdout, sim.stdout
         assert f"RESULT={want}" in sim.stdout, sim.stdout
-    return 2
+
+    # Closures still select the capture VM; recursion now uses the explicit
+    # hardware stack and must not mention either VM module.
+    run_rtl("closures", CLOSURES, 9, "cfrt_lisp_vm_capture")
+    run_rtl("fact10", FACT.replace("(fact 5)", "(fact 10)"), 3628800)
+    run_rtl("fib", "(define fib (lambda (n) (if (< n 2) n "
+                    "(+ (fib (- n 1)) (fib (- n 2)))))) (fib 8)", 21)
+    run_rtl("loop", "(define loop (lambda (n acc) "
+                    "(if (< n 1) acc (loop (- n 1) (+ acc n))))) "
+                    "(loop 1000 0)", 500500)
+    run_rtl("rule110", (ROOT / "bench" / "lisp" / "rule110.lisp").read_text(), 49282)
+    return 5
 
 
 IR_SEVEN = """\

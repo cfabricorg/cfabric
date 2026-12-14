@@ -30,6 +30,7 @@
 #define LIR_MAX_FUNCS   64
 #define LIR_NOT_REACHED 0xFFFFu
 #define LIR_STACK_BASE  LISP_FRAME_SLOTS
+#define LIR_STACK_FRAMES 32
 
 typedef struct {
     unsigned entry;
@@ -158,13 +159,13 @@ static int lir_supported(unsigned word) {
  * opcode, a malformed branch, an underflow, overflow of the value stack, or two
  * predecessors that disagree about the depth. */
 static int lir_depths(LirProgram *p, unsigned start, unsigned end,
-                      unsigned start_pc, unsigned *depth) {
+                      unsigned start_pc, unsigned start_depth, unsigned *depth) {
     unsigned *queue = malloc((size_t)(end - start + 1) * sizeof(unsigned));
     unsigned head = 0, tail = 0;
     if (!queue) return 0;
     for (unsigned i = start; i < end; i++) depth[i] = LIR_NOT_REACHED;
 
-    depth[start_pc] = 0;
+    depth[start_pc] = start_depth;
     queue[tail++] = start_pc;
     while (head < tail) {
         unsigned pc = queue[head++];
@@ -456,6 +457,323 @@ static uint16_t lir_divide(IPCore *core, uint16_t left, uint16_t right, int is_m
     return lir_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, slot);
 }
 
+/* --- explicit-stack (recursive) lowering -------------------------------- */
+
+/* A recursive function cannot become a self-instantiating Verilog module. The
+ * RTL backend instead lowers the whole program into one core with an explicit
+ * activation-record stack in core-local memory: `fp` is a flop slot, each
+ * activation holds the function's 8 frame slots, its statically-sized value
+ * stack, and a return-point id. Calls advance fp and jump to the callee's
+ * entry label; RET decrements fp and dispatches on the return id. Tail calls
+ * copy their arguments down and reuse the current record. Stack memory ops are
+ * volatile so the optimizer preserves their ordering around branches and the
+ * backend maps them to synchronous local BRAM. */
+static uint16_t lir_sm_fp_read(unsigned slot) {
+    return lir_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                    (int32_t)slot);
+}
+static void lir_sm_fp_write(unsigned slot, uint16_t value) {
+    lir_node(OP_FFLOP_WR, 0, 0, value, WIRE_NONE, WIRE_NONE, (int32_t)slot);
+}
+static uint16_t lir_sm_ld(uint16_t fp, unsigned word) {
+    uint16_t base = lir_node(OP_STACK_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
+                             WIRE_NONE, 0);
+    uint16_t off = fp;
+    if (word)
+        off = lir_node(OP_ADD_IMM, FLAG_PURE, 0, fp, WIRE_NONE, WIRE_NONE,
+                       (int32_t)(word * 4u));
+    uint8_t aux = (uint8_t)(MEM_AUX(MEM_I32, 0) | MEM_AUX_VOLATILE);
+    uint16_t v = lir_node(OP_MEM_LD, FLAG_PURE, aux, base, off, WIRE_NONE, 0);
+    return lir_sxtw(v);
+}
+static void lir_sm_st(uint16_t fp, unsigned word, uint16_t value) {
+    uint16_t base = lir_node(OP_STACK_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
+                             WIRE_NONE, 0);
+    uint16_t off = fp;
+    if (word)
+        off = lir_node(OP_ADD_IMM, FLAG_PURE, 0, fp, WIRE_NONE, WIRE_NONE,
+                       (int32_t)(word * 4u));
+    uint8_t aux = (uint8_t)(MEM_AUX(MEM_I32, 0) | MEM_AUX_VOLATILE);
+    lir_node(OP_MEM_ST, 0, aux, base, off, value, 0);
+}
+
+static void lir_emit_stack_program(LirProgram *p, unsigned *depth,
+                                   unsigned max_depth) {
+    IPCore *core = &g_cf.cores[p->main_core];
+    unsigned record_words = LISP_FRAME_SLOTS + max_depth + 1u;
+    unsigned record_bytes = record_words * 4u;
+    unsigned ret_word = LISP_FRAME_SLOTS + max_depth;
+    core->local_mem_bytes = LIR_STACK_FRAMES * record_bytes;
+    core->start_node = g_cf.node_count;
+
+    unsigned fp_slot = lir_new_slot(core);
+    unsigned retval_slot = lir_new_slot(core);
+    unsigned retid_slot = lir_new_slot(core);
+
+    uint32_t *pc_label = malloc(p->count * sizeof(uint32_t));
+    uint32_t *ret_id = malloc(p->count * sizeof(uint32_t));
+    uint32_t *call_ret = malloc(p->count * sizeof(uint32_t));
+    uint32_t *ret_store = malloc(p->count * sizeof(uint32_t));
+    uint32_t *ret_slot = malloc(p->count * sizeof(uint32_t));
+    if (!pc_label || !ret_id || !call_ret || !ret_store || !ret_slot)
+        cf_die(0, "lisp: cannot allocate the explicit stack lowering");
+    for (unsigned i = 0; i < p->count; i++) {
+        pc_label[i] = depth[i] != LIR_NOT_REACHED ? cf_new_label(0) : UINT32_MAX;
+        ret_id[i] = UINT32_MAX;
+        call_ret[i] = UINT32_MAX;
+        ret_store[i] = ret_id[i];
+        ret_slot[i] = 0;
+    }
+    unsigned ret_count = 0;
+    for (unsigned pc = 0; pc < p->count; pc++) {
+        if (depth[pc] == LIR_NOT_REACHED) continue;
+        if (lir_op(p->code[pc]) != LISP_OP_CALL) continue;
+        LirFunc *callee = lir_find_func(p, lir_payload(p->code[pc]));
+        if (!callee) cf_die(0, "lisp: call to an unknown function");
+        if (depth[pc] < callee->arity)
+            cf_die(0, "lisp: malformed call stack in explicit-stack lowering");
+        unsigned rid = ret_count++;
+        ret_id[pc] = rid;
+        call_ret[pc] = rid;
+        ret_store[rid] = cf_new_label(0);
+        ret_slot[rid] = depth[pc] - callee->arity;
+    }
+    uint32_t ret_dispatch = cf_new_label(0);
+
+    /* The 32-bit SXTW pins fp's flop width even when the first frame is 0;
+     * otherwise width inference sees only small constants and wraps the stack
+     * at 8 bits after a few frames. */
+    lir_sm_fp_write(fp_slot, lir_sxtw(lir_const32(0)));
+    lir_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+             (int32_t)pc_label[p->main_start]);
+
+    for (unsigned pc = 0; pc < p->count; pc++) {
+        if (depth[pc] == LIR_NOT_REACHED) continue;
+        unsigned d = depth[pc];
+        /* Returning from a CALL: the dispatcher jumps here with the result in
+         * the return-value slot and fp already back at the caller. */
+        if (pc > 0 && call_ret[pc - 1] != UINT32_MAX) {
+            unsigned rid = call_ret[pc - 1];
+            lir_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                     (int32_t)ret_store[rid]);
+            uint16_t rv = lir_sm_fp_read(retval_slot);
+            uint16_t fp = lir_sm_fp_read(fp_slot);
+            lir_sm_st(fp, LISP_FRAME_SLOTS + ret_slot[rid], rv);
+        }
+        lir_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                 (int32_t)pc_label[pc]);
+        unsigned word = p->code[pc];
+        unsigned op = lir_op(word);
+        unsigned payload = lir_payload(word);
+        int in_main = pc >= p->main_start;
+        switch (op) {
+        case LISP_OP_NUM: {
+            uint16_t fp = lir_sm_fp_read(fp_slot);
+            lir_sm_st(fp, LISP_FRAME_SLOTS + d, lir_const32(lir_signed_num(word)));
+            break;
+        }
+        case LISP_OP_LOAD: {
+            uint16_t fp = lir_sm_fp_read(fp_slot);
+            uint16_t value;
+            if (payload < LISP_FRAME_SLOTS)
+                value = lir_sm_ld(fp, payload);
+            else {
+                if (payload - LISP_FRAME_SLOTS >= LISP_GLOBAL_SLOTS)
+                    cf_die(0, "lisp: bad global slot");
+                value = lir_global_load(p, payload - LISP_FRAME_SLOTS);
+            }
+            lir_sm_st(fp, LISP_FRAME_SLOTS + d, value);
+            break;
+        }
+        case LISP_OP_STORE: {
+            uint16_t fp = lir_sm_fp_read(fp_slot);
+            uint16_t value = lir_sm_ld(fp, LISP_FRAME_SLOTS + d - 1u);
+            if (payload < LISP_FRAME_SLOTS)
+                lir_sm_st(fp, payload, value);
+            else {
+                if (payload - LISP_FRAME_SLOTS >= LISP_GLOBAL_SLOTS)
+                    cf_die(0, "lisp: bad global slot");
+                lir_global_store(p, payload - LISP_FRAME_SLOTS, value);
+            }
+            break;
+        }
+        case LISP_OP_ADD: case LISP_OP_SUB: case LISP_OP_MUL: {
+            uint16_t fp = lir_sm_fp_read(fp_slot);
+            uint16_t b = lir_sm_ld(fp, LISP_FRAME_SLOTS + d - 1u);
+            uint16_t a = lir_sm_ld(fp, LISP_FRAME_SLOTS + d - 2u);
+            uint8_t irop = op == LISP_OP_ADD ? OP_ADD : op == LISP_OP_SUB ? OP_SUB : OP_MUL;
+            uint16_t r = lir_sxtw(lir_node(irop, FLAG_PURE, 0, a, b, WIRE_NONE, 0));
+            lir_sm_st(fp, LISP_FRAME_SLOTS + d - 2u, r);
+            break;
+        }
+        case LISP_OP_LT: {
+            uint16_t fp = lir_sm_fp_read(fp_slot);
+            uint16_t b = lir_sm_ld(fp, LISP_FRAME_SLOTS + d - 1u);
+            uint16_t a = lir_sm_ld(fp, LISP_FRAME_SLOTS + d - 2u);
+            uint16_t r = lir_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, a, b,
+                                  WIRE_NONE, 0);
+            lir_sm_st(fp, LISP_FRAME_SLOTS + d - 2u, r);
+            break;
+        }
+        case LISP_OP_AND: case LISP_OP_OR: case LISP_OP_XOR: {
+            uint16_t fp = lir_sm_fp_read(fp_slot);
+            uint16_t b = lir_sm_ld(fp, LISP_FRAME_SLOTS + d - 1u);
+            uint16_t a = lir_sm_ld(fp, LISP_FRAME_SLOTS + d - 2u);
+            uint8_t irop = op == LISP_OP_AND ? OP_AND : op == LISP_OP_OR ? OP_OR : OP_XOR;
+            uint16_t r = lir_sxtw(lir_node(irop, FLAG_PURE, 0, a, b, WIRE_NONE, 0));
+            lir_sm_st(fp, LISP_FRAME_SLOTS + d - 2u, r);
+            break;
+        }
+        case LISP_OP_SHL: case LISP_OP_SHR: {
+            uint16_t fp = lir_sm_fp_read(fp_slot);
+            uint16_t b = lir_sm_ld(fp, LISP_FRAME_SLOTS + d - 1u);
+            uint16_t a = lir_sm_ld(fp, LISP_FRAME_SLOTS + d - 2u);
+            uint16_t mask = lir_const32(31);
+            uint16_t count = lir_node(OP_AND, FLAG_PURE, 0, b, mask, WIRE_NONE, 0);
+            uint16_t left = a;
+            if (op == LISP_OP_SHR)
+                left = lir_node(OP_UXTW, FLAG_PURE | FLAG_NONNEG, 0, a, WIRE_NONE,
+                                WIRE_NONE, 0);
+            uint16_t r = lir_sxtw(lir_node(op == LISP_OP_SHL ? OP_SHL : OP_LSR,
+                                           FLAG_PURE, 0, left, count, WIRE_NONE, 0));
+            lir_sm_st(fp, LISP_FRAME_SLOTS + d - 2u, r);
+            break;
+        }
+        case LISP_OP_DIV: case LISP_OP_MOD: {
+            uint16_t fp = lir_sm_fp_read(fp_slot);
+            uint16_t b = lir_sm_ld(fp, LISP_FRAME_SLOTS + d - 1u);
+            uint16_t a = lir_sm_ld(fp, LISP_FRAME_SLOTS + d - 2u);
+            uint16_t r = lir_divide(core, a, b, op == LISP_OP_MOD);
+            lir_sm_st(fp, LISP_FRAME_SLOTS + d - 2u, r);
+            break;
+        }
+        case LISP_OP_VNEW: {
+            uint16_t fp = lir_sm_fp_read(fp_slot);
+            uint16_t n = lir_sm_ld(fp, LISP_FRAME_SLOTS + d - 1u);
+            uint16_t r = lir_vnew(core, p, n);
+            lir_sm_st(fp, LISP_FRAME_SLOTS + d - 1u, r);
+            break;
+        }
+        case LISP_OP_VGET: {
+            uint16_t fp = lir_sm_fp_read(fp_slot);
+            uint16_t index = lir_sm_ld(fp, LISP_FRAME_SLOTS + d - 1u);
+            uint16_t base = lir_sm_ld(fp, LISP_FRAME_SLOTS + d - 2u);
+            uint16_t r = lir_vget(core, p, base, index);
+            lir_sm_st(fp, LISP_FRAME_SLOTS + d - 2u, r);
+            break;
+        }
+        case LISP_OP_VSET: {
+            uint16_t fp = lir_sm_fp_read(fp_slot);
+            uint16_t value = lir_sm_ld(fp, LISP_FRAME_SLOTS + d - 1u);
+            uint16_t index = lir_sm_ld(fp, LISP_FRAME_SLOTS + d - 2u);
+            uint16_t base = lir_sm_ld(fp, LISP_FRAME_SLOTS + d - 3u);
+            uint16_t r = lir_vset(p, base, index, value);
+            lir_sm_st(fp, LISP_FRAME_SLOTS + d - 3u, r);
+            break;
+        }
+        case LISP_OP_POP:
+            break;
+        case LISP_OP_JZ: {
+            uint16_t fp = lir_sm_fp_read(fp_slot);
+            uint16_t cond = lir_sm_ld(fp, LISP_FRAME_SLOTS + d - 1u);
+            lir_node(OP_BRZ, 0, 0, cond, WIRE_NONE, WIRE_NONE,
+                     (int32_t)pc_label[payload]);
+            break;
+        }
+        case LISP_OP_JMP:
+            lir_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                     (int32_t)pc_label[payload]);
+            break;
+        case LISP_OP_CALL: {
+            LirFunc *callee = lir_find_func(p, payload);
+            if (!callee) cf_die(0, "lisp: call to an unknown function");
+            uint16_t old_fp = lir_sm_fp_read(fp_slot);
+            uint16_t new_fp = lir_node(OP_ADD_IMM, FLAG_PURE, 0, old_fp,
+                                       WIRE_NONE, WIRE_NONE, (int32_t)record_bytes);
+            for (unsigned i = 0; i < callee->arity; i++) {
+                uint16_t arg = lir_sm_ld(old_fp, LISP_FRAME_SLOTS + d - callee->arity + i);
+                lir_sm_st(new_fp, LISP_FRAME_SLOTS + i, arg);
+            }
+            lir_sm_st(new_fp, ret_word, lir_const32((int32_t)ret_id[pc]));
+            lir_sm_fp_write(fp_slot, new_fp);
+            lir_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                     (int32_t)pc_label[callee->entry]);
+            break;
+        }
+        case LISP_OP_TAILCALL: {
+            LirFunc *callee = lir_find_func(p, payload);
+            if (!callee) cf_die(0, "lisp: tail call to an unknown function");
+            if (in_main) {
+                /* Top-level tail position: do not inherit a return record. */
+                uint16_t old_fp = lir_sm_fp_read(fp_slot);
+                uint16_t new_fp = lir_node(OP_ADD_IMM, FLAG_PURE, 0, old_fp,
+                                           WIRE_NONE, WIRE_NONE, (int32_t)record_bytes);
+                for (unsigned i = 0; i < callee->arity; i++) {
+                    uint16_t arg = lir_sm_ld(old_fp, LISP_FRAME_SLOTS + d - callee->arity + i);
+                    lir_sm_st(new_fp, LISP_FRAME_SLOTS + i, arg);
+                }
+                unsigned rid = ret_count++;
+                if (rid >= p->count) cf_die(0, "lisp: too many call sites");
+                ret_store[rid] = cf_new_label(0);
+                ret_slot[rid] = d - callee->arity;
+                call_ret[pc] = rid;
+                lir_sm_st(new_fp, ret_word, lir_const32((int32_t)rid));
+                lir_sm_fp_write(fp_slot, new_fp);
+                lir_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                         (int32_t)pc_label[callee->entry]);
+                break;
+            }
+            uint16_t fp = lir_sm_fp_read(fp_slot);
+            for (unsigned i = 0; i < callee->arity; i++) {
+                uint16_t arg = lir_sm_ld(fp, LISP_FRAME_SLOTS + d - callee->arity + i);
+                lir_sm_st(fp, LISP_FRAME_SLOTS + i, arg);
+            }
+            lir_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                     (int32_t)pc_label[callee->entry]);
+            break;
+        }
+        case LISP_OP_RET: case LISP_OP_HALT: {
+            uint16_t fp = lir_sm_fp_read(fp_slot);
+            uint16_t res = lir_sm_ld(fp, LISP_FRAME_SLOTS + d - 1u);
+            if (op == LISP_OP_HALT || in_main) {
+                lir_print_result(core, res);
+                lir_node(OP_RET, 0, 0, res, WIRE_NONE, WIRE_NONE, 0);
+                break;
+            }
+            lir_sm_fp_write(retval_slot, res);
+            uint16_t rid = lir_sm_ld(fp, ret_word);
+            lir_sm_fp_write(retid_slot, rid);
+            uint16_t new_fp = lir_node(OP_SUB_IMM, FLAG_PURE, 0, fp, WIRE_NONE,
+                                       WIRE_NONE, (int32_t)record_bytes);
+            lir_sm_fp_write(fp_slot, new_fp);
+            lir_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                     (int32_t)ret_dispatch);
+            break;
+        }
+        default:
+            cf_die(0, "lisp: opcode not supported by the explicit-stack lowering");
+        }
+    }
+
+    lir_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+             (int32_t)ret_dispatch);
+    uint16_t rid = lir_sm_fp_read(retid_slot);
+    for (unsigned r = 0; r < ret_count; r++) {
+        if (!ret_store[r]) continue;
+        uint16_t br = lir_node(OP_BR_CMP_IMM, 0, CC_EQ, rid, WIRE_NONE, WIRE_NONE,
+                               (int32_t)ret_store[r]);
+        g_cf.nodes[br].next = (uint16_t)r;
+    }
+    lir_node(OP_RET, 0, 0, lir_const32(0), WIRE_NONE, WIRE_NONE, 0);
+
+    free(pc_label);
+    free(ret_id);
+    free(call_ret);
+    free(ret_store);
+    free(ret_slot);
+    core->end_node = g_cf.node_count;
+}
+
 static uint16_t lir_call(IPCore *core, LirFunc *callee, const uint16_t *args) {
     for (unsigned i = 0; i < callee->arity; i++) {
         uint16_t arg = lir_node(OP_ARG, 0, (uint8_t)i, args[i], WIRE_NONE,
@@ -720,7 +1038,7 @@ int lisp_ir_compile(const unsigned *code, unsigned count, int capture,
     prog.code = code;
     prog.count = count;
     if (!lir_layout(&prog)) return 0;
-    if ((g_cf.cli_flags & CLI_VERILOG) && lir_recursive(&prog)) return 0;
+    int stack_mode = (g_cf.cli_flags & CLI_VERILOG) && lir_recursive(&prog);
 
     /* Validate every region before touching the IR, so a refused lowering
      * leaves the compiler state exactly as it was. */
@@ -731,9 +1049,11 @@ int lisp_ir_compile(const unsigned *code, unsigned count, int capture,
     for (unsigned i = 0; i < count; i++) labels[i] = UINT16_MAX;
     for (unsigned i = 0; i < prog.func_count; i++) {
         LirFunc *f = &prog.funcs[i];
-        if (!lir_depths(&prog, f->entry, f->end, f->entry + f->arity, depth))
+        unsigned fstart = stack_mode ? f->entry : f->entry + f->arity;
+        unsigned fdepth = stack_mode ? f->arity : 0;
+        if (!lir_depths(&prog, f->entry, f->end, fstart, fdepth, depth))
             goto done;
-        for (unsigned pc = f->entry + f->arity; pc < f->end; pc++) {
+        for (unsigned pc = fstart; pc < f->end; pc++) {
             if (depth[pc] == LIR_NOT_REACHED) continue;
             if (depth[pc] > max_depth) max_depth = depth[pc];
             unsigned op = lir_op(code[pc]);
@@ -741,7 +1061,7 @@ int lisp_ir_compile(const unsigned *code, unsigned count, int capture,
                 needs_label[lir_payload(code[pc])] = 1;
         }
     }
-    if (!lir_depths(&prog, prog.main_start, count, prog.main_start, depth))
+    if (!lir_depths(&prog, prog.main_start, count, prog.main_start, 0, depth))
         goto done;
     for (unsigned pc = prog.main_start; pc < count; pc++) {
         if (depth[pc] == LIR_NOT_REACHED) continue;
@@ -758,23 +1078,30 @@ int lisp_ir_compile(const unsigned *code, unsigned count, int capture,
         if (needs_label[i]) labels[i] = (uint16_t)cf_new_label(0);
     prog.globals_off = lir_globals(&prog);
 
-    for (unsigned i = 0; i < prog.func_count; i++) {
-        char name[32];
-        snprintf(name, sizeof(name), "__cf_lisp_fn_%u", i);
-        prog.funcs[i].core = g_cf.core_count++;
-        lir_setup_core(&prog, prog.funcs[i].core, name, prog.funcs[i].arity, 0);
-    }
-    prog.main_core = g_cf.core_count++;
-    lir_setup_core(&prog, prog.main_core, "main", 0, 1);
+    if (stack_mode) {
+        prog.main_core = g_cf.core_count++;
+        lir_setup_core(&prog, prog.main_core, "main", 0, 1);
+        lir_emit_stack_program(&prog, depth, max_depth);
+        handled = 1;
+    } else {
+        for (unsigned i = 0; i < prog.func_count; i++) {
+            char name[32];
+            snprintf(name, sizeof(name), "__cf_lisp_fn_%u", i);
+            prog.funcs[i].core = g_cf.core_count++;
+            lir_setup_core(&prog, prog.funcs[i].core, name, prog.funcs[i].arity, 0);
+        }
+        prog.main_core = g_cf.core_count++;
+        lir_setup_core(&prog, prog.main_core, "main", 0, 1);
 
-    for (unsigned i = 0; i < prog.func_count; i++) {
-        LirFunc *f = &prog.funcs[i];
-        lir_emit_region(&prog, f->entry, f->end, f->entry + f->arity, f->core,
-                        depth, labels, max_depth);
+        for (unsigned i = 0; i < prog.func_count; i++) {
+            LirFunc *f = &prog.funcs[i];
+            lir_emit_region(&prog, f->entry, f->end, f->entry + f->arity, f->core,
+                            depth, labels, max_depth);
+        }
+        lir_emit_region(&prog, prog.main_start, count, prog.main_start,
+                        prog.main_core, depth, labels, max_depth);
+        handled = 1;
     }
-    lir_emit_region(&prog, prog.main_start, count, prog.main_start,
-                    prog.main_core, depth, labels, max_depth);
-    handled = 1;
 
 done:
     free(depth);

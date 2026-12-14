@@ -534,6 +534,28 @@ static uint32_t s_core_frame_base[MAX_CORES];
 static uint32_t s_frame_end;
 static bool     s_frame_ready;
 
+/* Collect the latest OP_ARG for each parameter of a call in the same basic
+ * block (the shape both the submodule-call path and the recursive stack path
+ * consume). */
+static void verilog_collect_call_args(const IPCore *core, uint32_t call_index,
+                                      uint16_t *args, uint8_t nargs) {
+    (void)core;
+    for (uint8_t p = 0; p < nargs; p++) args[p] = WIRE_NONE;
+    uint32_t bstart = s_bb_start[s_node_bb[call_index]];
+    for (uint32_t j = call_index; j > bstart; j--) {
+        const Node *an = &g_cf.nodes[j - 1];
+        if (an->flags & FLAG_DEAD) continue;
+        if (an->op == OP_CORE_CALL || an->op == OP_CORE_TAIL ||
+            an->op == OP_EXTERN_CALL || an->op == OP_CALL_IND) break;
+        if (an->op != OP_ARG || an->in0 == WIRE_NONE) continue;
+        uint8_t slot = (uint8_t)(an->aux & 0x3Fu);
+        if (slot >= nargs || args[slot] != WIRE_NONE) continue;
+        args[slot] = an->in0;
+    }
+}
+
+#define VERILOG_REC_FRAMES 32u
+
 static void build_core_frame_bases(void) {
     if (s_frame_ready) return;
     uint32_t at = (g_cf.data_used + 15u) & ~15u;
@@ -589,6 +611,8 @@ static void emit_verilog_core(const IPCore *core) {
     uint32_t call_nodes[128];
     uint32_t call_node_bb[128];
     uint32_t num_call_nodes = 0;
+    uint32_t self_call_nodes[128];
+    uint32_t num_self_calls = 0;
 
     for (uint32_t i = start; i < end; i++) s_cross_bb[i] = 0;
 
@@ -608,25 +632,30 @@ static void emit_verilog_core(const IPCore *core) {
         if (n->op == OP_CORE_CALL) {
             uint32_t cid = (uint32_t)n->imm;
             if (cid == (uint32_t)(core - g_cf.cores)) {
-                cf_die(0, "--verilog: recursive call in '%s' is not synthesizable", core->name);
-            }
-            CfRtCap ccap = vfifo_cap_of(cid);
-            bool is_port = (ccap != CF_RT_CAP_NONE && cf_rt_cap_kind(ccap) == CF_RT_KIND_PORT);
-            /* A channel is a port drive: no submodule state to schedule. Note
-             * this must not `continue` -- the rest of the loop body assigns the
-             * node's block, and skipping it leaves a stale block id that makes
-             * the call's result look cross-block. */
-            if (!is_port) {
-                if (core_uses_mem(cid)) has_callee_mem = true;
-                bool seen = false;
-                for (uint32_t k = 0; k < num_call_cores; k++) {
-                    if (call_cores[k] == cid) { seen = true; break; }
-                }
-                if (!seen && num_call_cores < 64) call_cores[num_call_cores++] = cid;
-                if (num_call_nodes < 128) {
-                    call_nodes[num_call_nodes] = i;
-                    call_node_bb[num_call_nodes] = num_bb;
-                    num_call_nodes++;
+                /* A self-recursive call is lowered onto this core's explicit
+                 * call stack instead of instantiating the module in itself. */
+                if (num_self_calls == 128)
+                    cf_die(0, "--verilog: too many recursive calls in '%s'", core->name);
+                self_call_nodes[num_self_calls++] = i;
+            } else {
+                CfRtCap ccap = vfifo_cap_of(cid);
+                bool is_port = (ccap != CF_RT_CAP_NONE && cf_rt_cap_kind(ccap) == CF_RT_KIND_PORT);
+                /* A channel is a port drive: no submodule state to schedule. Note
+                 * this must not `continue` -- the rest of the loop body assigns the
+                 * node's block, and skipping it leaves a stale block id that makes
+                 * the call's result look cross-block. */
+                if (!is_port) {
+                    if (core_uses_mem(cid)) has_callee_mem = true;
+                    bool seen = false;
+                    for (uint32_t k = 0; k < num_call_cores; k++) {
+                        if (call_cores[k] == cid) { seen = true; break; }
+                    }
+                    if (!seen && num_call_cores < 64) call_cores[num_call_cores++] = cid;
+                    if (num_call_nodes < 128) {
+                        call_nodes[num_call_nodes] = i;
+                        call_node_bb[num_call_nodes] = num_bb;
+                        num_call_nodes++;
+                    }
                 }
             }
         }
@@ -731,6 +760,34 @@ static void emit_verilog_core(const IPCore *core) {
     }
     for (uint32_t k = 0; k < num_div_nodes; k++) {
         s_cross_bb[div_nodes[k]] = 1;
+    }
+
+    /* Layout of the explicit recursive call stack. Each saved frame holds all
+     * flop slots, all cross-block wire registers, and the return-call id. */
+    uint32_t rec_cross[MAX_VERILOG_BLOCKS];
+    uint32_t num_rec_cross = 0;
+    uint32_t rec_saved_count = 0, rec_frame_words = 0, rec_frame_bytes = 0;
+    uint32_t rec_aw = 1, rec_slots = 2;
+    uint32_t rec_push_base = 0, rec_pop_base = 0, rec_dispatch_id = 0, rec_ret_base = 0;
+    if (num_self_calls > 0) {
+        for (uint32_t i = start; i < end; i++) {
+            if (!s_cross_bb[i]) continue;
+            if (num_rec_cross == MAX_VERILOG_BLOCKS)
+                cf_die(0, "--verilog: too many live values across recursion in '%s'", core->name);
+            rec_cross[num_rec_cross++] = i;
+        }
+        rec_saved_count = (uint32_t)core->num_locals + num_rec_cross + 1u;
+        rec_frame_words = rec_saved_count;
+        rec_frame_bytes = rec_frame_words * 8u;
+        uint32_t words = VERILOG_REC_FRAMES * rec_frame_words;
+        if (words < 2u) words = 2u;
+        while ((1u << rec_aw) < words && rec_aw < 16u) rec_aw++;
+        rec_slots = 1u << rec_aw;
+        if (rec_slots < words) rec_slots = words;
+        rec_push_base = num_bb + 2u + num_call_nodes + (num_div_nodes > 0 ? 1u : 0u) + num_wait_nodes;
+        rec_pop_base = rec_push_base + num_self_calls * rec_saved_count;
+        rec_dispatch_id = rec_pop_base + rec_saved_count;
+        rec_ret_base = rec_dispatch_id + 1u;
     }
 
     /* Slot store-to-load forwarding, per state.
@@ -854,6 +911,21 @@ static void emit_verilog_core(const IPCore *core) {
                      wait_nodes[k], base + k);
         }
     }
+    if (num_self_calls > 0) {
+        for (uint32_t c = 0; c < num_self_calls; c++) {
+            uint32_t ci = self_call_nodes[c];
+            for (uint32_t k = 0; k < rec_saved_count; k++)
+                v_printf("    localparam [15:0] ST_REC_PUSH_%u_%u = 16'd%u;\n",
+                         ci, k, rec_push_base + c * rec_saved_count + k);
+        }
+        for (uint32_t k = 0; k < rec_saved_count; k++)
+            v_printf("    localparam [15:0] ST_REC_POP_%u = 16'd%u;\n",
+                     k, rec_pop_base + k);
+        v_printf("    localparam [15:0] ST_REC_DISPATCH = 16'd%u;\n", rec_dispatch_id);
+        for (uint32_t c = 0; c < num_self_calls; c++)
+            v_printf("    localparam [15:0] ST_REC_RET_%u = 16'd%u;\n",
+                     self_call_nodes[c], rec_ret_base + c);
+    }
     v_printf("\n");
 
     v_printf("    reg [15:0] state, next_state;\n");
@@ -878,6 +950,20 @@ static void emit_verilog_core(const IPCore *core) {
         v_printf("    reg         lmem_we;\n");
         v_printf("    reg  [63:0] lmem_rdata;\n");
         v_printf("    reg  [63:0] lmem_addr_q, lmem_val_q;\n");
+    }
+    if (num_self_calls > 0) {
+        v_printf("    reg  [63:0] rec_mem [0:%u];\n", (unsigned)(rec_slots - 1u));
+        v_printf("    reg  [63:0] rec_addr, rec_wdata;\n");
+        v_printf("    reg         rec_we;\n");
+        v_printf("    reg  [63:0] rec_rdata;\n");
+        v_printf("    reg  [31:0] rec_base, next_rec_base;\n");
+        v_printf("    reg  [63:0] rec_retval, next_rec_retval;\n");
+        v_printf("    reg  [15:0] rec_retid, next_rec_retid;\n");
+        for (uint8_t p = 0; p < core->num_params; p++) {
+            v_printf("    reg ");
+            v_emit_decl_type(param_bits[p], param_uns[p]);
+            v_printf(" rec_arg_%u;\n", (unsigned)p);
+        }
     }
     for (uint16_t f = 0; f < core->num_locals; f++) {
         v_printf("    reg ");
@@ -1008,6 +1094,14 @@ static void emit_verilog_core(const IPCore *core) {
         v_printf("        lmem_addr   = 64'd0;\n");
         v_printf("        lmem_wdata  = 64'd0;\n");
         v_printf("        lmem_we     = 1'b0;\n");
+    }
+    if (num_self_calls > 0) {
+        v_printf("        next_rec_base   = rec_base;\n");
+        v_printf("        next_rec_retval = rec_retval;\n");
+        v_printf("        next_rec_retid  = rec_retid;\n");
+        v_printf("        rec_addr  = 64'd0;\n");
+        v_printf("        rec_wdata = 64'd0;\n");
+        v_printf("        rec_we    = 1'b0;\n");
     }
     for (uint16_t f = 0; f < core->num_locals; f++) {
         v_printf("        next_ff_%u = ff_%u;\n", (unsigned)f, (unsigned)f);
@@ -1408,6 +1502,11 @@ static void emit_verilog_core(const IPCore *core) {
                 explicit_jump = true;
                 break;
             case OP_CORE_CALL: {
+                if ((uint32_t)n->imm == (uint32_t)(core - g_cf.cores)) {
+                    v_printf("                next_state = ST_REC_PUSH_%u_0;\n", i);
+                    explicit_jump = true;
+                    break;
+                }
                 /* A port capability is a handshake drive, not a submodule. */
                 int ch = vfifo_call_chan(core, n);
                 if (ch >= 0) {
@@ -1503,10 +1602,31 @@ static void emit_verilog_core(const IPCore *core) {
                 break;
             }
             case OP_RET:
-                if (n->in0 != WIRE_NONE) {
-                    v_printf("                next_result = "); emit_verilog_wire_ref(n->in0, b); v_printf(";\n");
+                if (num_self_calls > 0) {
+                    v_printf("                if (rec_base == 32'd0) begin\n");
+                    if (n->in0 != WIRE_NONE) {
+                        v_printf("                    next_result = ");
+                        emit_verilog_wire_ref(n->in0, b);
+                        v_printf(";\n");
+                    }
+                    v_printf("                    next_state = ST_DONE;\n");
+                    v_printf("                end else begin\n");
+                    v_printf("                    next_rec_retval = ");
+                    if (n->in0 != WIRE_NONE) emit_verilog_wire_ref(n->in0, b);
+                    else v_printf("64'd0");
+                    v_printf(";\n");
+                    v_printf("                    next_rec_base = rec_base - 32'd%u;\n",
+                             rec_frame_bytes);
+                    v_printf("                    rec_addr = rec_base - 32'd%u;\n",
+                             rec_frame_bytes);
+                    v_printf("                    next_state = ST_REC_POP_0;\n");
+                    v_printf("                end\n");
+                } else {
+                    if (n->in0 != WIRE_NONE) {
+                        v_printf("                next_result = "); emit_verilog_wire_ref(n->in0, b); v_printf(";\n");
+                    }
+                    v_printf("                next_state = ST_DONE;\n");
                 }
-                v_printf("                next_state = ST_DONE;\n");
                 explicit_jump = true;
                 break;
             default:
@@ -1562,6 +1682,71 @@ static void emit_verilog_core(const IPCore *core) {
         if (b + 1 < num_bb) v_printf("                next_state = ST_BB%u;\n", b + 2);
         else                v_printf("                next_state = ST_DONE;\n");
         v_printf("            end\n");
+    }
+
+    for (uint32_t c = 0; c < num_self_calls; c++) {
+        uint32_t ci = self_call_nodes[c];
+        uint32_t cb = s_node_bb[ci];
+        for (uint32_t k = 0; k < rec_saved_count; k++) {
+            v_printf("            ST_REC_PUSH_%u_%u: begin\n", ci, k);
+            v_printf("                rec_addr = rec_base + 64'd%u;\n", k * 8u);
+            v_printf("                rec_wdata = ");
+            if (k < core->num_locals) {
+                v_printf("ff_%u", (unsigned)k);
+            } else if (k < core->num_locals + num_rec_cross) {
+                v_printf("r_w%u", rec_cross[k - core->num_locals]);
+            } else {
+                v_printf("64'd%u", (unsigned)c);
+            }
+            v_printf(";\n");
+            v_printf("                rec_we = 1'b1;\n");
+            if (k + 1 < rec_saved_count) {
+                v_printf("                next_state = ST_REC_PUSH_%u_%u;\n", ci, k + 1);
+            } else {
+                v_printf("                next_rec_base = rec_base + 32'd%u;\n",
+                         rec_frame_bytes);
+                for (uint8_t p = 0; p < core->num_params; p++)
+                    v_printf("                next_ff_%u = rec_arg_%u;\n",
+                             (unsigned)p, (unsigned)p);
+                v_printf("                next_state = ST_BB1;\n");
+            }
+            v_printf("            end\n");
+        }
+        (void)cb;
+    }
+    for (uint32_t k = 0; k < rec_saved_count; k++) {
+        v_printf("            ST_REC_POP_%u: begin\n", k);
+        if (k < core->num_locals) {
+            v_printf("                next_ff_%u = rec_rdata;\n", (unsigned)k);
+        } else if (k == rec_saved_count - 1) {
+            v_printf("                next_rec_retid = rec_rdata[15:0];\n");
+        }
+        if (k + 1 < rec_saved_count) {
+            v_printf("                rec_addr = rec_base + 64'd%u;\n", (k + 1) * 8u);
+            v_printf("                next_state = ST_REC_POP_%u;\n", k + 1);
+        } else {
+            v_printf("                next_state = ST_REC_DISPATCH;\n");
+        }
+        v_printf("            end\n");
+    }
+    if (num_self_calls > 0) {
+        v_printf("            ST_REC_DISPATCH: begin\n");
+        for (uint32_t c = 0; c < num_self_calls; c++) {
+            v_printf("                %sif (rec_retid == 16'd%u) next_state = ST_REC_RET_%u;\n",
+                     c ? "else " : "", c, self_call_nodes[c]);
+        }
+        v_printf("                else next_state = ST_DONE;\n");
+        v_printf("            end\n");
+        for (uint32_t c = 0; c < num_self_calls; c++) {
+            uint32_t ci = self_call_nodes[c];
+            uint32_t cb = s_node_bb[ci];
+            v_printf("            ST_REC_RET_%u: begin\n", ci);
+            if (cb + 1 < num_bb)
+                v_printf("                next_state = ST_BB%u;\n", cb + 2);
+            else
+                v_printf("                next_state = ST_DONE;\n");
+            v_printf("            end\n");
+        }
     }
 
     for (uint32_t k = 0; k < num_call_nodes; k++) {
@@ -1646,6 +1831,16 @@ static void emit_verilog_core(const IPCore *core) {
         v_printf("            lmem_addr_q <= 64'd0;\n");
         v_printf("            lmem_val_q  <= 64'd0;\n");
     }
+    if (num_self_calls > 0) {
+        v_printf("            rec_base   <= 32'd0;\n");
+        v_printf("            rec_retval <= 64'd0;\n");
+        v_printf("            rec_retid  <= 16'd0;\n");
+        for (uint8_t p = 0; p < core->num_params; p++) {
+            v_printf("            rec_arg_%u <= ", (unsigned)p);
+            v_emit_zero_lit(param_bits[p], param_uns[p]);
+            v_printf(";\n");
+        }
+    }
     if (num_div_nodes > 0) {
         v_printf("            div_cnt       <= 7'd0;\n");
         v_printf("            div_q         <= %u'd0;\n", (unsigned)max_div_bits);
@@ -1681,6 +1876,37 @@ static void emit_verilog_core(const IPCore *core) {
                 v_printf(";\n");
             }
             v_printf("            end\n");
+        }
+    }
+    if (num_self_calls > 0) {
+        v_printf("            rec_base   <= next_rec_base;\n");
+        v_printf("            rec_retval <= next_rec_retval;\n");
+        v_printf("            rec_retid  <= next_rec_retid;\n");
+        for (uint32_t c = 0; c < num_self_calls; c++) {
+            uint32_t ci = self_call_nodes[c];
+            uint32_t b = s_node_bb[ci];
+            uint16_t args[MAX_CALL_ARGS];
+            verilog_collect_call_args(core, ci, args, core->num_params);
+            v_printf("            if (state == ST_BB%u) begin\n", b + 1);
+            for (uint8_t p = 0; p < core->num_params; p++) {
+                v_printf("                rec_arg_%u <= ", (unsigned)p);
+                if (args[p] != WIRE_NONE) emit_verilog_wire_ref(args[p], b);
+                else v_emit_zero_lit(param_bits[p], param_uns[p]);
+                v_printf(";\n");
+            }
+            v_printf("            end\n");
+        }
+        for (uint32_t k = core->num_locals;
+             k < core->num_locals + num_rec_cross; k++) {
+            v_printf("            if (state == ST_REC_POP_%u) r_w%u <= rec_rdata;\n",
+                     k, rec_cross[k - core->num_locals]);
+        }
+        for (uint32_t c = 0; c < num_self_calls; c++) {
+            uint32_t ci = self_call_nodes[c];
+            if (s_cross_bb[ci]) {
+                v_printf("            if (state == ST_REC_RET_%u) r_w%u <= rec_retval;\n",
+                         ci, ci);
+            }
         }
     }
     for (uint16_t f = 0; f < core->num_locals; f++) {
@@ -1778,6 +2004,15 @@ static void emit_verilog_core(const IPCore *core) {
                  (unsigned)(lmem_aw + 2));
         v_printf("        lmem_rdata <= lmem[lmem_addr[%u:3]];\n",
                  (unsigned)(lmem_aw + 2));
+        v_printf("    end\n");
+    }
+    if (num_self_calls > 0) {
+        v_printf("\n    // Explicit recursive call stack (synchronous single-port RAM).\n");
+        v_printf("    always @(posedge clk) begin\n");
+        v_printf("        if (rec_we) rec_mem[rec_addr[%u:3]] <= rec_wdata;\n",
+                 (unsigned)(rec_aw + 2));
+        v_printf("        rec_rdata <= rec_mem[rec_addr[%u:3]];\n",
+                 (unsigned)(rec_aw + 2));
         v_printf("    end\n");
     }
     v_printf("endmodule\n\n");
