@@ -1461,10 +1461,14 @@ static void emit_verilog_core(const IPCore *core) {
                 explicit_jump = true;
                 break;
             default:
-                fprintf(stderr, "cfabric: verilog HLS: unsupported IR opcode %u in core '%s' (node %u)\n",
-                        (unsigned)n->op, core->name, i);
-                v_printf("                /* UNSUPPORTED IR opcode %u (node %u) */\n", (unsigned)n->op, i);
-                break;
+                /* A design with a hole in it is worse than no design: the file
+                 * would elaborate, simulate, and compute something else. This
+                 * used to warn and leave an UNSUPPORTED marker in the RTL, and a
+                 * kernel with a function pointer produced a plausible-looking
+                 * wrong answer. Failing the compile is the only honest option
+                 * until the mechanism exists. */
+                cf_die(0, "verilog HLS: unsupported IR opcode %u in core '%s' (node %u)",
+                       (unsigned)n->op, core->name, i);
             }
         }
         if (!explicit_jump) {

@@ -368,6 +368,14 @@ compiler allocates, assignment is a `STORE` and the `LOAD` that gives the
 expression a value, and widening the frame to eight slots to give `let` room
 measured one LUT.
 
+Functions became values the same way — the compiler's work, not the machine's. A
+function's name is its index, and a call through a parameter dispatches on it,
+one test per candidate of the right arity with a direct call in each arm.
+`(twice sq 3)` is 81 on the circuit with no indirect call in the emitter and no
+tagged words in the VM. What that leaves is exactly capture: a lambda that closes
+over a frame needs an environment, which needs a heap and a value that can be
+either a number or a closure — the redesign the roadmap has been deferring.
+
 Division is the first feature that cost real hardware — about 800 LUTs for the
 divider, paid by every program because the opcodes live in the interpreter — and
 the first that found a defect in the emitter underneath it: the width of a
@@ -382,7 +390,7 @@ instructions rather than by guessing.
 
 The language phase is complete in the sense that matters: a Lisp *program* runs
 natively and on a circuit from one body in the catalog, and the evidence is a
-three-way differential over nineteen cases and a synthesis number.
+three-way differential over twenty-one cases and a synthesis number.
 
 Two backend bugs surfaced the moment the VM grew past the inlining budget, and
 both were older than this phase. A module-level call never drove its instance's

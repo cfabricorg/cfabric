@@ -407,6 +407,16 @@ VM_PROGRAMS = [
     (["(define gcd (lambda (a b) (if (< b 1) a (gcd b (% a b)))))",
       "(gcd 1071 462)"], 21),
     (["(define half (lambda (x) (/ x 2)))", "(half -7)"], -3),
+    # A function is a value: its index. A call through a parameter tests the
+    # value against each candidate of the right arity and calls directly in each
+    # arm, so the machine needs no indirect call and no tagged words.
+    (["(define sq (lambda (n) (* n n)))",
+      "(define twice (lambda (f x) (f (f x))))",
+      "(twice sq 3)"], 81),
+    (["(define inc (lambda (n) (+ n 1)))",
+      "(define dbl (lambda (n) (* n 2)))",
+      "(define apply1 (lambda (g v) (g v)))",
+      "(+ (apply1 inc 41) (apply1 dbl 21))"], 84),
 ]
 
 

@@ -22,6 +22,20 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Functions as values** (`src/runtime/lisp/lisp_core.c`, `lisp_isa.h`): a
+  function's name in value position now emits its *index*, and a call whose
+  operator is a parameter or a variable becomes a dispatch — the compiler tests
+  the value against each function of the right arity and puts a direct `CALL` in
+  each arm, with `POP`s and a zero when nothing matches. So `(define twice
+  (lambda (f x) (f (f x))))` and `(twice sq 3)` = 81 run **in Verilator**, on a
+  machine that still has no indirect call and no tagged words: eight functions is
+  a short enough list to test, and the tests are bytecode. `POP` (opcode 14) is
+  the one new instruction, for the path where nothing matches.
+  Capture is still out — `(lambda (y) (+ x y))` needs an environment and still
+  returns zero instructions — so the gap to the `CORE` evaluator is now exactly
+  "a closure over a frame". Cost: 4,516 LUTs for the largest program in the
+  suite, against 4,335 before; the same `(fib 8)` design measured 3,524 before the
+  divider and 4,397 now.
 - **The scheduler's decision** (`src/runtime/sched.c`, `cfrt_sched_next`):
   Phase G's missing mechanism, as a `LOWERED` capability rather than a new kind.
   It returns the first ready bit at or after `start`, wrapping once —
@@ -53,6 +67,11 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Changed
 
+- **`--verilog` refuses an opcode it cannot emit** (`src/fpga/verilog.c`): it used
+  to warn and leave `/* UNSUPPORTED */` in the RTL, so a kernel with a function
+  pointer elaborates, simulates, and computes something else. A design with a
+  hole is worse than no design; the compile fails now, and a must-fail kernel in
+  `test_fpga_hls.py` pins it.
 - **The frame is eight slots per call, not four** (`src/runtime/lisp/lisp_isa.h`):
   `let` needed the room, and the array is a register file whose address width was
   already there — one LUT more on the same design, measured A/B.

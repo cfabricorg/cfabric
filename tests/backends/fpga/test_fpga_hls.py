@@ -248,6 +248,27 @@ KERNELS = [
 ]
 
 
+# Shapes the emitter must refuse rather than miscompile. A hole in a design
+# elaborates, simulates, and computes something else -- which is worse than a
+# failed compile, and is what a function pointer used to get.
+MUST_FAIL = [
+    (
+        "function_pointer",
+        """
+        #include <stdio.h>
+        typedef int (*op)(int);
+        static int add1(int x) { return x + 1; }
+        int main(void) {
+            op f = add1;
+            printf("%d\\n", f(41));
+            return 0;
+        }
+        """,
+        "unsupported IR opcode",
+    ),
+]
+
+
 def main():
     if not shutil.which("verilator"):
         print("SKIP: verilator not found")
@@ -307,6 +328,23 @@ def main():
                 failed += 1
             else:
                 print(f"PASS {name:20s} -> PRINTF={expected}")
+                passed += 1
+
+        for name, src, want in MUST_FAIL:
+            c_path = os.path.join(tmpdir, f"{name}.c")
+            v_path = os.path.join(tmpdir, f"{name}.v")
+            with open(c_path, "w") as f:
+                f.write(src)
+            res = subprocess.run(
+                [CFABRIC, "--verilog", "--tb", "-o", v_path, c_path],
+                capture_output=True, text=True,
+            )
+            if res.returncode == 0 or want not in res.stderr:
+                print(f"FAIL {name}: expected a refusal mentioning {want!r}, "
+                      f"got rc={res.returncode}")
+                failed += 1
+            else:
+                print(f"PASS {name:20s} -> refused")
                 passed += 1
 
     print(f"\nFPGA HLS Summary: {passed}/{passed + failed} passed")

@@ -282,6 +282,7 @@ evaluator reads them, one table and no convention to drift:
 | 5 `JZ` | jump if the popped value is zero | 11 `RET` | return, leaving the result |
 | | | 12 `DIV` | quotient; zero when the divisor is zero |
 | | | 13 `MOD` | remainder |
+| | | 14 `POP` | drop the top value |
 
 Values are fixnums, so the machine's comparisons and division are **signed**:
 `(< -1 0)` has to be true, and `(/ -7 2)` has to be `-3`. Two details follow from
@@ -293,6 +294,10 @@ the hardware does, so the host evaluator and the circuit answer the same thing.
 quotient times the divisor, so both opcodes cost one pass through the sequential
 divider. A program that never divides still pays for the divider, because the
 opcodes are in the interpreter.
+
+`POP` exists for one case: a call through a value where the value names no
+function, so the arguments it pushed have to go before the expression answers
+zero.
 
 A slot below eight names the current call's frame — its parameters, stored by the
 prologue — and a slot at or above it names a program global. A call pushes its
@@ -320,6 +325,26 @@ why closures are out: a lambda that captures an enclosing frame needs a heap
 environment, and that is a language design rather than this slice. The `CORE`
 evaluator still implements them and remains the oracle.
 
+**A function is a value: its index.** Writing a function's name where a value was
+expected emits `NUM <index>` instead of failing, and a call whose operator is a
+parameter or a variable becomes a **dispatch**: the compiler tests the value
+against each function of the right arity and puts a direct `CALL` in each arm,
+with `POP`s and a zero when nothing matches.
+
+```lisp
+(define sq    (lambda (n) (* n n)))
+(define twice (lambda (f x) (f (f x))))
+(twice sq 3)                                    ; 81, native and in Verilator
+```
+
+That is why the machine has no indirect call and no tagged words: eight functions
+is a short enough list to test, and the tests are bytecode, not hardware. What it
+does **not** do is capture — `(lambda (y) (+ x y))` still needs an environment and
+still returns zero instructions — so the gap to the `CORE` evaluator is now
+exactly "a closure over a frame", rather than "functions as values". A dispatch
+needs one spare frame slot to hold the callee; a program that has none falls back
+to the `CORE` evaluator like any other out-of-subset form.
+
 `let` and `set!` cost no opcode at all. A `let` binding is a frame slot the
 compiler allocates — inits are emitted in the enclosing scope and the names enter
 the slot table only afterwards, so bindings are parallel and an inner `let`
@@ -329,18 +354,18 @@ frame from four slots to eight, which is what gives `let` room, measured **one
 LUT** more on the same design — the arrays are register files, and the address
 width was already there.
 
-**4,335 LUTs and 0 BRAM** on iCE40 for the largest program in the suite
-(`(fib 8)`), against 2,586 for the expression evaluator it grew from. The
-difference is the frame array, the return stack, the call opcodes and the
-divider: the last one alone is about **800 LUTs**, paid by every program whether
-it divides or not.
+**4,516 LUTs and 0 BRAM** on iCE40 for the largest program in the suite, against
+2,586 for the expression evaluator it grew from. The `(fib 8)` design alone
+measured 3,524 before the divider and 4,397 after it, so the interpreter's
+arithmetic — division, the exact width of products, and one more opcode — is
+about **870 LUTs** of the total, paid by every program whether it divides or not.
 
-`make test-rt` compiles eleven expressions and eight programs — `fact`, `fib`, a
+`make test-rt` compiles eleven expressions and ten programs — `fact`, `fib`, a
 global read from inside a function, `let` with shadowing, `set!` on a global
-across calls, `set!` on a local, `gcd`, and a negative division — embeds the
-emitted words in a program that *only* calls the lowered VM, and compares three
-answers: the `CORE` evaluator on the source, the lowered VM natively, and the
-lowered VM in Verilator.
+across calls, `set!` on a local, `gcd`, a negative division, and two calls
+through a value — embeds the emitted words in a program that *only* calls the
+lowered VM, and compares three answers: the `CORE` evaluator on the source, the
+lowered VM natively, and the lowered VM in Verilator.
 
 A body's text is appended after the user's file, so a diagnostic inside one would
 otherwise name a line the user cannot find. The pipeline registers each body's

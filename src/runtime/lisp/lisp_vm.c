@@ -93,6 +93,8 @@ unsigned cfrt_lisp_vm(unsigned *code, unsigned count) {
             }
             stack[sp - 2] = (op == LISP_OP_DIV) ? quotient : remainder;
             sp = sp - 1;
+        } else if (op == LISP_OP_POP) {
+            sp = sp - 1;              /* discard: the no-such-function path */
         } else if (op == LISP_OP_RET) {
             if (depth == 0) {
                 done = 1;

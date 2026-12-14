@@ -634,6 +634,51 @@ static int lisp_emit_call(LispCompiler *c, unsigned func) {
     return 1;
 }
 
+/* A call through a value. The machine has no indirect call and does not need
+ * one: a program has at most eight functions, so the compiler tests the value
+ * against each candidate of the right arity and emits a direct call in each arm.
+ * The arms take the arguments from the stack, which is why they are pushed once,
+ * before the tests; when nothing matches the arguments are discarded and the
+ * expression is zero, which is the same answer the `CORE` evaluator gives a
+ * number where a function was expected. */
+static int lisp_compile_dispatch(LispCompiler *c, unsigned callee, unsigned args,
+                                 int arity, int depth) {
+    unsigned jz_at[LISP_MAX_FUNCS], jmp_at[LISP_MAX_FUNCS], func_id[LISP_MAX_FUNCS];
+    unsigned slot, list, skip;
+    int arms = 0, i;
+    if (c->slot_count >= LISP_FRAME_SLOTS) return 0;   /* no room to hold it */
+    slot = c->slot_count;                              /* scratch, not a binding */
+    for (list = args; LISP_TAG(list) == 1u; list = lisp_cdr(c->heap, list))
+        if (!lisp_compile(c, lisp_car(c->heap, list), depth + 1)) return 0;
+    if (!lisp_compile(c, callee, depth + 1)) return 0;
+    if (!lisp_emit(&c->out, LISP_WORD(LISP_OP_STORE, LISP_SLOT_FRAME(slot)))) return 0;
+    for (i = 0; i < (int)c->func_count; i++) {
+        if (c->funcs[i].arity != (unsigned)arity) continue;
+        func_id[arms] = (unsigned)i;
+        if (!lisp_emit(&c->out, LISP_WORD(LISP_OP_LOAD, LISP_SLOT_FRAME(slot)))) return 0;
+        if (!lisp_emit(&c->out, LISP_NUM_WORD(i))) return 0;
+        if (!lisp_emit(&c->out, LISP_WORD(LISP_OP_SUB, 0))) return 0;
+        jz_at[arms] = c->out.count;
+        if (!lisp_emit(&c->out, LISP_WORD(LISP_OP_JZ, 0))) return 0;
+        arms++;
+    }
+    if (arms == 0) return 0;                    /* nothing takes that many */
+    skip = c->out.count;                        /* the value named no function */
+    if (!lisp_emit(&c->out, LISP_WORD(LISP_OP_JMP, 0))) return 0;
+    for (i = 0; i < arms; i++) {
+        lisp_patch(&c->out, jz_at[i], c->out.count);
+        if (!lisp_emit_call(c, func_id[i])) return 0;
+        jmp_at[i] = c->out.count;
+        if (!lisp_emit(&c->out, LISP_WORD(LISP_OP_JMP, 0))) return 0;
+    }
+    lisp_patch(&c->out, skip, c->out.count);
+    for (i = 0; i < arity; i++)
+        if (!lisp_emit(&c->out, LISP_WORD(LISP_OP_POP, 0))) return 0;
+    if (!lisp_emit(&c->out, LISP_NUM_WORD(0))) return 0;
+    for (i = 0; i < arms; i++) lisp_patch(&c->out, jmp_at[i], c->out.count);
+    return 1;
+}
+
 static int lisp_compile(LispCompiler *c, unsigned form, int depth) {
     if (depth > LISP_MAX_DEPTH) return 0;
 
@@ -648,7 +693,7 @@ static int lisp_compile(LispCompiler *c, unsigned form, int depth) {
         if (index >= 0)
             return lisp_emit(&c->out, LISP_WORD(LISP_OP_LOAD, LISP_SLOT_FRAME(index)));
         index = lisp_function_index(c, form);
-        if (index >= 0) return 0;          /* a function name is not a value */
+        if (index >= 0) return lisp_emit(&c->out, LISP_NUM_WORD(index));
         index = lisp_global_index(c, form);
         if (index >= 0)
             return lisp_emit(&c->out, LISP_WORD(LISP_OP_LOAD, LISP_SLOT_GLOBAL(index)));
@@ -769,23 +814,26 @@ static int lisp_compile(LispCompiler *c, unsigned form, int depth) {
         return count > 0;
     }
 
-    /* Application of a top-level function: evaluate the arguments left to right,
-     * then call by address. Arity is checked here, not at run time. */
+    /* Application. A named function is a direct call with a compile-time arity
+     * check; anything else is a value, and the call dispatches on it. */
     {
         int func = lisp_function_index(c, op);
         unsigned rest = args;
         int arity = 0;
-        if (func < 0) return 0;
         while (LISP_TAG(rest) == 1u) {
             arity++;
             rest = lisp_cdr(c->heap, rest);
         }
-        if (rest != LISP_NIL || (unsigned)arity != c->funcs[func].arity) return 0;
-        while (LISP_TAG(args) == 1u) {
-            if (!lisp_compile(c, lisp_car(c->heap, args), depth + 1)) return 0;
-            args = lisp_cdr(c->heap, args);
+        if (rest != LISP_NIL) return 0;              /* not a proper argument list */
+        if (func >= 0) {
+            if ((unsigned)arity != c->funcs[func].arity) return 0;
+            while (LISP_TAG(args) == 1u) {
+                if (!lisp_compile(c, lisp_car(c->heap, args), depth + 1)) return 0;
+                args = lisp_cdr(c->heap, args);
+            }
+            return lisp_emit_call(c, (unsigned)func);
         }
-        return lisp_emit_call(c, (unsigned)func);
+        return lisp_compile_dispatch(c, op, args, arity, depth);
     }
 }
 

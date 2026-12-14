@@ -19,6 +19,11 @@
  *  11  RET    return to the caller, leaving the result on the stack
  *  12  DIV    pop two, push the quotient (zero when the divisor is zero)
  *  13  MOD    pop two, push the remainder
+ *  14  POP    drop the top value
+ *
+ * A function name evaluates to its index, so a call through a parameter is a
+ * value the compiler can test against each candidate function -- no indirect
+ * call, and no representation a fixnum does not already have.
  *
  * A slot below LISP_FRAME_SLOTS names the current call's frame -- its
  * parameters, stored by the prologue -- and a slot at or above it names a
@@ -42,7 +47,7 @@ enum {
     LISP_OP_NUM = 0, LISP_OP_ADD, LISP_OP_SUB, LISP_OP_MUL,
     LISP_OP_LT, LISP_OP_JZ, LISP_OP_JMP, LISP_OP_HALT,
     LISP_OP_LOAD, LISP_OP_STORE, LISP_OP_CALL, LISP_OP_RET,
-    LISP_OP_DIV, LISP_OP_MOD,
+    LISP_OP_DIV, LISP_OP_MOD, LISP_OP_POP,
 };
 
 #define LISP_FRAME_SLOTS  8    /* parameters per call */
