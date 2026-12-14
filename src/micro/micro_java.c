@@ -52,17 +52,14 @@ static JClass classes[J_CLASSES + 1];
 static JMember members[J_MEMBERS + 1];
 static JVar locals[MAX_LOCALS];
 static struct {
-    MicroBuf *out;
+    MicroBuf *out, *preamble, body;
     int pos, nclass, nmember, nlocal, entry, owner, method, handler;
     int depth, temp, argv, targets, ntokens, nlambda, ncapture;
-    bool arrows, case_label;
     int ncase, object, npattern;
-    bool abrupt;
+    bool arrows, case_label, abrupt, static_init;
     JCleanup *cleanup;
     JTarget target[J_DEPTH + 1];
-    bool arrays;
-    bool objects, exceptions, strings, ffm, wrapper, concat;
-    MicroBuf *static_init;
+    bool arrays, objects, exceptions, strings, ffm, wrapper, concat;
     size_t used;
 } j;
 
@@ -529,7 +526,19 @@ static void statement(void);
 static void loop_body(void);
 static void block(void);
 static void initialize_field(int id);
-static void declare_patterns(size_t start);
+
+/* Emit declarations and static dependencies before executable statements,
+ * even when discovered inside a nested expression. Reuse one body buffer. */
+static void begin_body(void) {
+    j.npattern = 0;
+    j.body.len = 0;
+    j.out = &j.body;
+}
+
+static void end_body(void) {
+    j.out = j.preamble;
+    mb_putn(j.out, j.body.data, j.body.len);
+}
 
 #include "micro_java_ffm.inc"
 
@@ -981,13 +990,10 @@ static bool simple_statement(bool for_init) {
 }
 
 static void block(void) {
-    int start = j.pos, saved = j.nlocal;
+    int saved = j.nlocal;
     expect('{');
     OUT("{\n");
-    size_t mark = j.out->len;
     while (!take('}')) statement();
-    if (start == members[j.method].body) declare_patterns(mark);
-    if (j.method == j.entry && start == members[j.entry].body) OUT("return 0;\n");
     OUT("}\n");
     j.nlocal = saved;
 }
@@ -1235,9 +1241,7 @@ static void initialize_field(int id) {
     JValue init = at(j.pos, '{') ? array_literal(m->type) : target_expression(m->type);
     check_type(m->type, init.type, m->name);
     expect(';');
-    /* A dependency discovered in a switch arm still initializes before the
-     * enclosing field, even when execution skips that arm. */
-    mb_printf(j.static_init ? j.static_init : j.out, "%sjf%d = %s;\n", m->shared ? "" : "self->", id, init.code);
+    mb_printf(j.static_init ? j.preamble : j.out, "%sjf%d = %s;\n", m->shared ? "" : "self->", id, init.code);
     j.pos = pos;
     j.owner = owner;
     j.used = used;
@@ -1257,7 +1261,7 @@ static void constructor(int c) {
     JMember *m = &members[id];
     begin_method(c, id);
     OUT("static void jc%d(", c); parameters(m, true); OUT(" {\n");
-    size_t mark = j.out->len;
+    begin_body();
     int first = m->body + 1;
     j.pos = first;
     if (id && at(first, K_SUPER) && at(first + 1, '(')) {
@@ -1289,18 +1293,11 @@ static void constructor(int c) {
         if (field->owner == c && !field->method && field->fixed && !field->body && !field->assigned)
             JERR(field->name, "final field '%.*s' needs an initializer", NAME(field->name));
     }
-    declare_patterns(mark);
+    end_body();
     OUT("}\nstatic JObject *jn%d(", c); parameters(m, false);
     OUT(" { JObject *self = jalloc(sizeof(JObject)); self->tag = %d; jc%d(self", c, c);
     arguments(m);
     OUT("); return self; }\n");
-}
-
-static void dispatch_call(int id, int target) {
-    JMember *m = &members[id];
-    OUT("%sjm%d(self", m->type == J_VOID ? "" : "return ", target);
-    arguments(m);
-    OUT(");%s\n", m->type == J_VOID ? " return;" : "");
 }
 
 static void emit_method(int id) {
@@ -1308,47 +1305,47 @@ static void emit_method(int id) {
     if (!m->body) return;
     begin_method(m->owner, id);
     signature(id, false);
-    j.pos = m->body;
-    block();
+    j.pos = m->body + 1;
+    OUT(" {\n");
+    begin_body();
+    while (!take('}')) statement();
+    end_body();
+    if (id == j.entry) OUT("return 0;\n");
+    OUT("}\n");
 }
 
 static void emit_dispatch(int id) {
     JMember *m = &members[id];
     signature(id, true);
     OUT(" {\n");
-    for (int c = 1; c <= j.nclass; c++) {
-        if (classes[c].iface || !derives(c, m->owner)) continue;
+    for (int tag = 1; tag <= j.nclass + j.nlambda; tag++) {
+        JLambda *l = tag > j.nclass ? &lambdas[tag - j.nclass - 1] : NULL;
+        int c = l ? l->iface : tag;
+        if ((!l && classes[c].iface) || !derives(c, m->owner)) continue;
         int target = lookup(c, m->name, true);
-        if (target == id) continue;
-        OUT("if (self->tag == %d) { ", c);
-        dispatch_call(id, target);
-        OUT("}\n");
+        bool lambda = l && target == l->sam;
+        if (!lambda && target == id) continue;
+        OUT("if (self->tag == %d) { %s%s%d(self", tag, m->type == J_VOID ? "" : "return ",
+            lambda ? "jlambda" : "jm", lambda ? tag - j.nclass - 1 : target);
+        arguments(m);
+        OUT(");%s }\n", m->type == J_VOID ? " return;" : "");
     }
-    for (int k = 0; k < j.nlambda; k++) {
-        JLambda *l = &lambdas[k];
-        if (!derives(l->iface, m->owner)) continue;
-        int target = lookup(l->iface, m->name, true);
-        if (target == id && target != l->sam) continue;
-        OUT("if (self->tag == %d) { ", j.nclass + k + 1);
-        if (target == l->sam) {
-            OUT("%sjlambda%d(self", m->type == J_VOID ? "" : "return ", k);
-            arguments(m);
-            OUT(");%s", m->type == J_VOID ? " return;" : "");
-        } else dispatch_call(id, target);
-        OUT("}\n");
-    }
-    if (m->body) dispatch_call(id, id);
-    else if (m->type != J_VOID) OUT("return 0;\n");
+    if (m->body) {
+        OUT("%sjm%d(self", m->type == J_VOID ? "" : "return ", id);
+        arguments(m);
+        OUT(");\n");
+    } else if (m->type != J_VOID) OUT("return 0;\n");
     OUT("}\n");
 }
 
 void micro_java_to_c(const char *src, const char *path, MicroBuf *out) {
     memset(&j, 0, sizeof(j));
-    j.out = out;
+    j.out = j.preamble = out;
     load_sources(src, path);
     index_program();
     emit_runtime();
     forward_declarations();
+    mb_init(&j.body);
     if (j.objects) {
         for (int c = 1; c <= j.nclass; c++) if (!classes[c].iface) constructor(c);
     }
@@ -1357,19 +1354,15 @@ void micro_java_to_c(const char *src, const char *path, MicroBuf *out) {
     }
     if (j.wrapper && j.entry) {
         OUT("int main(%s) { int status = 0;\n", j.argv ? "int argc, char **argv" : "void");
-        size_t mark = j.out->len;
-        MicroBuf init;
-        mb_init(&init);
-        j.static_init = &init;
+        begin_body();
+        j.static_init = true;
         for (int c = 1; c <= j.nclass; c++) {
             begin_method(c, j.entry);
             j.nlocal = 0;
             initialize_fields(c, true);
         }
-        declare_patterns(mark);
-        mb_putn(out, init.data, init.len);
-        mb_free(&init);
-        j.static_init = NULL;
+        j.static_init = false;
+        end_body();
         if (j.argv) {
             OUT("JArray *args = jarray(argc - 1, sizeof(char *));\n"
                 "for (int i = 1; i < argc; i++) ((char **)args->data)[i-1] = argv[i];\n");
@@ -1381,6 +1374,7 @@ void micro_java_to_c(const char *src, const char *path, MicroBuf *out) {
         OUT("return status; }\n");
     }
     for (int i = 0; i < j.nlambda; i++) emit_lambda(i);
+    mb_free(&j.body);
     for (int i = 1; i <= j.nmember; i++)
         if (members[i].method && !members[i].shared && !members[i].ctor) emit_dispatch(i);
     emit_type_tests();

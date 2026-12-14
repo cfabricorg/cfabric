@@ -57,23 +57,9 @@ static JValue type_pattern(JValue v, int pos, bool required) {
     const char *get = v.type == j.object && type < 0 ? format("(%s)%s->payload", ctype(type), tmp) : tmp;
     if (j.npattern == MAX_LOCALS) JERR(pos, "too many Java patterns");
     patterns[++j.npattern] = (JVar){.name = var, .type = type, .fixed = fixed};
+    mb_printf(j.preamble, "%s v%d;\n", ctype(type), var);
     test.pattern = j.npattern;
     test.code = format("({ %s %s = %s; (%s) && ((v%d = %s) != 0); })",
                        ctype(v.type), tmp, v.code, test.code, var, get);
     return test;
-}
-
-static void declare_patterns(size_t start) {
-    if (!j.npattern) return;
-    MicroBuf decl;
-    mb_init(&decl);
-    for (int i = 1; i <= j.npattern; i++)
-        mb_printf(&decl, "%s v%d;\n", ctype(patterns[i].type), patterns[i].name);
-    size_t len = j.out->len - start;
-    mb_putn(j.out, decl.data, decl.len);
-    char *body = j.out->data + start;
-    memmove(body + decl.len, body, len);
-    memcpy(body, decl.data, decl.len);
-    mb_free(&decl);
-    j.npattern = 0;
 }
