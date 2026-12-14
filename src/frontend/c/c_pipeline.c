@@ -1,13 +1,36 @@
 #include "c_synth_internal.h"
+#include "rt_core.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 static bool load_object_batch(void *context) {
     (void)context;
     return cf_load_object_batch();
 }
 
+static int compile_c_impl(const char *src, bool generated_source, bool check_overflow);
+
+/* A LOWERED capability is C in the catalog, appended to the program before it is
+ * lexed so both become one translation unit: the frontend then compiles the body
+ * into ordinary netlist cores, and the same body reaches native and RTL. */
 static int compile_c(const char *src, bool generated_source, bool check_overflow) {
+    if (generated_source) return compile_c_impl(src, true, check_overflow);
+    char *bodies = cf_rt_cap_lowered_text(src);
+    if (!bodies) return compile_c_impl(src, false, check_overflow);
+    size_t length = strlen(src), extra = strlen(bodies);
+    char *combined = malloc(length + extra + 2);
+    if (!combined) cf_die(0, "cannot allocate the lowered capability source");
+    memcpy(combined, src, length);
+    combined[length] = '\n';
+    memcpy(combined + length + 1, bodies, extra + 1);
+    int rc = compile_c_impl(combined, false, check_overflow);
+    free(combined);
+    free(bodies);
+    return rc;
+}
+
+static int compile_c_impl(const char *src, bool generated_source, bool check_overflow) {
     int64_t t0 = cf_now_ns();
     int trace_phase = getenv("CF_LINK_TRACE") != NULL;
     int trace_step  = getenv("CF_JIT_TRACE") != NULL;

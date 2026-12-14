@@ -355,42 +355,10 @@ VM_PROGRAM = """
 #include <stdio.h>
 int main(void) {
     unsigned code[24];
-    unsigned stack[16];
-    unsigned sp = 0, pc = 0, result = 0, done = 0;
 
 __CODE__
 
-    while (!done) {
-        unsigned ins = code[pc];
-        unsigned op = ins >> 28;
-        pc = pc + 1;
-        if (op == 0) {
-            stack[sp] = ins & 0x0FFFFFFFu;
-            sp = sp + 1;
-        } else if (op == 1) {
-            sp = sp - 1;
-            stack[sp - 1] = stack[sp - 1] + stack[sp];
-        } else if (op == 2) {
-            sp = sp - 1;
-            stack[sp - 1] = stack[sp - 1] - stack[sp];
-        } else if (op == 3) {
-            sp = sp - 1;
-            stack[sp - 1] = stack[sp - 1] * stack[sp];
-        } else if (op == 4) {
-            sp = sp - 1;
-            if (stack[sp - 1] < stack[sp]) stack[sp - 1] = 1u;
-            else stack[sp - 1] = 0u;
-        } else if (op == 5) {
-            sp = sp - 1;
-            if (stack[sp] == 0u) pc = ins & 0x0FFFFFFFu;
-        } else if (op == 6) {
-            pc = ins & 0x0FFFFFFFu;
-        } else {
-            result = stack[sp - 1];
-            done = 1;
-        }
-    }
-    printf("%u\\n", result);
+    printf("%u\\n", cfrt_lisp_vm(code, __COUNT__));
     return 0;
 }
 """
@@ -456,7 +424,7 @@ def case_lisp_vm_rtl(tmp):
 
     for index, (source, code, want) in enumerate(VM_CASES):
         stores = "\n".join("    code[%d] = 0x%08Xu;" % (i, word) for i, word in enumerate(code))
-        src = VM_PROGRAM.replace("__CODE__", stores)
+        src = VM_PROGRAM.replace("__CODE__", stores).replace("__COUNT__", str(len(code)))
         name = "lisp_vm_%d" % index
         rc, out = build(src, tmp, name + "_native")
         assert rc == 0 and out == str(want), f"{source}: native vm got {out!r}, want {want}"
@@ -469,7 +437,7 @@ def case_lisp_vm_rtl(tmp):
     stores = "\n".join("    code[%d] = 0x%08Xu;" % (i, word) for i, word in enumerate(code))
     design_c = os.path.join(tmp, "lisp_vm_design.c")
     with open(design_c, "w") as f:
-        f.write(VM_PROGRAM.replace("__CODE__", stores))
+        f.write(VM_PROGRAM.replace("__CODE__", stores).replace("__COUNT__", str(len(code))))
     design_v = os.path.join(tmp, "lisp_vm_design.v")
     r = subprocess.run([CFABRIC, "--verilog", "-o", design_v, design_c],
                        capture_output=True, text=True)
@@ -680,6 +648,21 @@ def case_lisp_fresh(tmp):
     return "matches lisp_core.c", "native"
 
 
+def case_lisp_vm_fresh(tmp):
+    """The generated hardware-evaluator unit must match lisp_vm.c."""
+    tool = os.path.join(ROOT, "tools", "gen_core_unit.py")
+    source = os.path.join(ROOT, "src", "runtime", "lisp", "lisp_vm.c")
+    out = os.path.join(tmp, "lisp_vm_unit.inc")
+    r = subprocess.run([sys.executable, tool, out, source], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    generated = open(out).read()
+    committed = open(os.path.join(ROOT, "src", "ir", "lisp_vm_unit.inc")).read()
+    assert generated == committed, (
+        "src/ir/lisp_vm_unit.inc is stale: python3 tools/gen_core_unit.py "
+        "src/ir/lisp_vm_unit.inc src/runtime/lisp/lisp_vm.c")
+    return "matches lisp_vm.c", "native"
+
+
 def case_json_fresh(tmp):
     """The generated JSON unit must match ts_json.c."""
     tool = os.path.join(ROOT, "tools", "gen_ts_json_unit.py")
@@ -771,6 +754,7 @@ CASES = [
     ("lisp", case_lisp),
     ("lisp_vm_rtl", case_lisp_vm_rtl),
     ("lisp_fresh", case_lisp_fresh),
+    ("lisp_vm_fresh", case_lisp_vm_fresh),
     ("unknown_capability", case_unknown),
     ("deterministic", case_deterministic),
     ("rt_list", case_list),

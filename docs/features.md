@@ -119,6 +119,7 @@ compiles itself and binds into the image, on the native targets only.
 | `cfrt_mix32` | 32-bit hash combine | ✅ | — |
 | `cfrt_ts_*` | The TypeScript runtime (26 helpers) | ✅ | — |
 | `cfrt_lisp_*` | A Lisp reader/evaluator over a caller-owned heap | ✅ | — |
+| `cfrt_lisp_vm` | The evaluator as a bytecode VM, from a C body (`LOWERED`) | ✅ | ✅ |
 
 - `cfrt_` is a reserved namespace; an unknown name is a compile error that names `--rt-list`.
 - `CORE` capabilities are C source the catalog carries: the compiler compiles it

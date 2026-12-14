@@ -338,11 +338,17 @@ against the CORE runtime and against itself natively — six expressions, `if`
 included, **2,529 LUTs and 0 BRAM**. The arrays are small enough that Yosys maps
 them to LUTs; a larger program would infer BRAM.
 
-It is a **program**, not a capability, and that is the real finding: a
-capability is native compiled C or hand-written netlist nodes, and there is no
-route today from "C body" to "INLINE core". Whether to build one is the next
-decision — the algorithm and its measured hardware shape now exist, so the
-question is about the compiler, not the language.
+It was a **program** at the time, not a capability, and that was the finding:
+there was no route from a C body to a netlist core. 1.6.0 built it —
+`CF_RT_KIND_LOWERED` appends a body to the program's translation unit before it
+is lexed, so the frontend compiles it into ordinary cores and the same body
+reaches native and RTL. `cfrt_lisp_vm` is the first one: identical answers on
+three implementations (CORE Lisp, lowered native, lowered Verilator), 2,553
+LUTs, 0 BRAM.
+
+The language phase is complete in the sense that matters: a Lisp runs natively
+and on a circuit from one body in the catalog, and the evidence is a differential
+and a synthesis number.
 
 ## Phase G — Swift actors
 

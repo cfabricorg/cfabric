@@ -21,10 +21,14 @@
 /* How a backend realizes a capability.
  *
  *   RT_INLINE  nodes in the caller (both targets)
- *   RT_CORE    a generated function body, own frame (native only; declared but
- *              not implemented -- no emitter or lowering yet, see
- *              docs/rt-roadmap.md). Native-only by construction, so a
- *              capability an HDL kernel can call must never be given this kind.
+ *   RT_CORE    a generated function body, own frame, compiled C (native only).
+ *              Native-only by construction, so a capability an HDL kernel can
+ *              call must never be given this kind.
+ *   RT_LOWERED C source appended to the translation unit before it is parsed,
+ *              so the frontend compiles it into ordinary netlist cores: the
+ *              same body reaches native and RTL, like INLINE, but written in C
+ *              rather than as emitters. Restricted to the HLS-safe subset --
+ *              pointer-free, recursion-free, no libc.
  *   RT_PORT    a handshake port set on every caller, plus an HDL module that
  *              the top-level design instantiates once (RTL only; the native
  *              implementation is still a real function)
@@ -35,6 +39,7 @@
 typedef enum {
     CF_RT_KIND_INLINE = 0,
     CF_RT_KIND_CORE,
+    CF_RT_KIND_LOWERED,
     CF_RT_KIND_PORT
 } CfRtKind;
 
@@ -86,6 +91,8 @@ typedef enum {
     CF_RT_CAP_LISP_EVAL,   /* read and evaluate one form */
     CF_RT_CAP_LISP_TO_INT, /* decode a fixnum result */
     CF_RT_CAP_LISP_PRINT,  /* format a value into the caller's buffer */
+    CF_RT_CAP_LISP_VM,     /* the evaluator as netlist: bytecode VM */
+
     CF_RT_CAP_COUNT
 } CfRtCap;
 

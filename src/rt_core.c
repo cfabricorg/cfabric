@@ -100,6 +100,28 @@ static size_t append_cap(char *text, size_t used, CfRtCap cap, bool *prelude_don
     return append_text(text, used, cf_rt_cap_source(cap));
 }
 
+/* LOWERED bodies are appended to the program's own translation unit, so each
+ * must be self-contained: no includes, and static helpers named per capability. */
+char *cf_rt_cap_lowered_text(const char *source) {
+    if (!source) return NULL;
+    char *text = malloc(RT_CORE_SOURCE_MAX);
+    if (!text) cf_die(0, "cannot allocate lowered capability source");
+    size_t used = 0;
+    text[0] = '\0';
+    for (int i = CF_RT_CAP_NONE + 1; i < CF_RT_CAP_COUNT; i++) {
+        CfRtCap cap = (CfRtCap)i;
+        if (cf_rt_cap_kind(cap) != CF_RT_KIND_LOWERED) continue;
+        const char *name = cf_rt_cap_name(cap);
+        if (!name || !source_mentions(source, name)) continue;
+        used = append_text(text, used, cf_rt_cap_source(cap));
+    }
+    if (used == 0) {
+        free(text);
+        return NULL;
+    }
+    return text;
+}
+
 char *cf_rt_core_unit_text(const char *source) {
     if (!source) return NULL;
     char *text = malloc(RT_CORE_SOURCE_MAX);

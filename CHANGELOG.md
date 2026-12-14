@@ -22,6 +22,23 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **`LOWERED` capabilities: a C body that becomes netlist**
+  (`src/frontend/c/c_pipeline.c`, `src/rt_core.c`, `src/ir/rt_caps.c`): the
+  fourth realization, and the one the whole runtime story was for. Before lexing,
+  the pipeline scans the program for `cfrt_` names, appends the matching bodies
+  to the program's own translation unit, and compiles one TU — so the frontend
+  sees ordinary functions and the HLS emitter sees one netlist. No new call
+  convention, no IR merge, no second unit.
+  `cfrt_lisp_vm` is the first capability on the path: the F4 bytecode evaluator
+  (`NUM/ADD/SUB/MUL/LT/JZ/JMP/HALT` over a caller-declared stack) moved from a
+  hand-written test program into `src/runtime/lisp/lisp_vm.c`. `make test-rt`
+  checks six expressions three ways — the `CORE` Lisp runtime, the lowered body
+  natively, and the lowered body in Verilator — at **2,553 LUTs and 0 BRAM**.
+  The rules are the HLS subset (pointer-free, recursion-free, no libc), and the
+  emitters already report violations; what it costs on native is measured: 476
+  nodes, about half a millisecond, instead of one `CORE` call.
+
+
 - **The Lisp runtime, and a generator for runtimes written in C**
   (`src/runtime/lisp/lisp_core.c`, `tools/gen_core_unit.py`): `cfrt_lisp_init`,
   `cfrt_lisp_eval`, `cfrt_lisp_to_int` — a reader, evaluator and result decoder

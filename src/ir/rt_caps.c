@@ -53,6 +53,12 @@ static const char s_lisp_unit[] =
 #include "lisp_core_unit.inc"
 ;
 
+/* The hardware-safe evaluator: ordinary C, appended to the program and compiled
+ * into netlist cores. See src/runtime/lisp/lisp_vm.c. */
+static const char s_lisp_vm_unit[] =
+#include "lisp_vm_unit.inc"
+;
+
 static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
     [CF_RT_CAP_NONE] = { .name = 0 },
     [CF_RT_CAP_CRC32] = {
@@ -934,6 +940,18 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .kind       = CF_RT_KIND_CORE,
         .group      = CF_RT_GROUP_LISP,
     },
+    [CF_RT_CAP_LISP_VM] = {
+        .name       = "cfrt_lisp_vm",
+        .ret_base   = TY_U32,
+        .param_base = { TY_U32, TY_U32 },
+        .param_ptr  = { 1, 0 },
+        .nparams    = 2,
+        .summary    = "Lisp: evaluate a bytecode program, as netlist (LOWERED)",
+        .verilog_ok = true,
+        .kind       = CF_RT_KIND_LOWERED,
+        .group      = CF_RT_GROUP_LISP,
+        .source     = s_lisp_vm_unit,
+    },
 };
 
 /* Declarations shared by every capability in a group. Each capability's own
@@ -956,7 +974,8 @@ CfRtKind cf_rt_cap_kind(CfRtCap cap) {
 
 const char *cf_rt_cap_source(CfRtCap cap) {
     if (cap <= CF_RT_CAP_NONE || cap >= CF_RT_CAP_COUNT) return NULL;
-    return s_caps[cap].kind == CF_RT_KIND_CORE ? s_caps[cap].source : NULL;
+    CfRtKind kind = s_caps[cap].kind;
+    return (kind == CF_RT_KIND_CORE || kind == CF_RT_KIND_LOWERED) ? s_caps[cap].source : NULL;
 }
 
 const char *cf_rt_cap_symbol(CfRtCap cap) {
@@ -1522,6 +1541,7 @@ void cf_rt_cap_list(FILE *out) {
         }
         fprintf(out, ")");
         if (e->kind == CF_RT_KIND_CORE)      fprintf(out, "  [native only: compiled C]");
+        else if (e->kind == CF_RT_KIND_LOWERED) fprintf(out, "  [netlist: C body]");
         else if (!e->verilog_ok)             fprintf(out, "  [native only]");
         if (e->summary) fprintf(out, "  -- %s", e->summary);
         fputc('\n', out);

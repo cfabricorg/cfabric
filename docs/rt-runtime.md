@@ -180,6 +180,32 @@ design elaborates without latches: every channel output is driven in the
 combinational default, because a signal assigned only inside one state infers a
 latch that Yosys rejects.
 
+### LOWERED: a C body that becomes a circuit
+
+`CORE` compiles C for the host; `INLINE` is hand-written emitters. Between them
+there was a gap: a body that is *C* and also *a circuit*. `LOWERED` closes it, and
+it needs no new emission machinery — only a different place to put the source.
+
+The pipeline scans the program for `cfrt_` names *before lexing*, appends the
+bodies it finds to the end of the program's own translation unit, and compiles
+one TU. The frontend then sees ordinary functions, so calls resolve with no new
+call convention, and the HLS emitter sees one netlist.
+
+```c
+printf("%u\n", cfrt_lisp_vm(code, 6));   /* 7 natively, 7 in Verilator */
+```
+
+The rules a body must follow are the HLS subset, and the emitters already report
+violations: pointer-free arithmetic on the caller's words, no recursion, no
+libc, static helpers named per capability (everything is one TU). What it costs
+on native is a real number, not an adverb: the Lisp VM is 476 nodes and compiles
+in about half a millisecond, against one call for the `CORE` version.
+
+`cfrt_lisp_vm` is the first capability on this path: `NUM/ADD/SUB/MUL/LT/JZ/JMP/
+HALT` over a caller-declared stack, **2,553 LUTs and 0 BRAM** on iCE40, and
+`make test-rt` checks the same six expressions three ways — the `CORE` Lisp
+runtime, the lowered body natively, and the lowered body in Verilator.
+
 ## Why netlist, not generated C
 
 Generating C and compiling it would need a second translation unit, a second
@@ -285,7 +311,8 @@ catalog so far is native-only.
 
 ## CORE: capabilities the netlist cannot carry
 
-Everything above is `INLINE` or `PORT`: netlist nodes, one body, every backend.
+Everything above is `INLINE`, `LOWERED` or `PORT`: netlist, one body, every
+backend.
 Some runtimes cannot be nodes at all — the TypeScript runtime is 821 lines of C
 that allocates, reference-counts and builds hash tables. `CORE` is the third
 realization: **the catalog holds C source, the compiler compiles it with its own
@@ -315,8 +342,8 @@ in an included header is reported as an unresolved symbol rather than guessed at
 
 It is **native-only by construction**, and that is the rule to keep:
 
-> A capability that a hardware kernel can call must be `INLINE` or `PORT`.
-> `CORE` is for what has no circuit.
+> A capability that a hardware kernel can call must be `INLINE`, `LOWERED` or
+> `PORT`. `CORE` is for what has no circuit.
 
 `-c` is the one native mode that cannot carry it — one object is one unit, and a
 CORE capability is a second one — and `--verilog` has no link step at all. Both

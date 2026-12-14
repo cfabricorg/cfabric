@@ -2302,6 +2302,12 @@ static void define_runtime_capability(CfRtCap cap, CfStr name) {
      * unit by cf_rt_core_prepare() and bound by address before this program is
      * compiled, so the frontend only needs the signature: the call is an
      * ordinary call to a symbol that already exists. */
+    if (cf_rt_cap_kind(cap) == CF_RT_KIND_LOWERED) {
+        /* The body was appended to this translation unit before it was parsed,
+         * so Pass A must already have defined it. */
+        cf_die(0, "internal: lowered capability '%s' has no body in this unit",
+               cf_rt_cap_name(cap));
+    }
     if (cf_rt_cap_kind(cap) == CF_RT_KIND_CORE) {
         FnSig sig = {
             .ret_type     = ret_type,
