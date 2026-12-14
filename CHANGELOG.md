@@ -36,6 +36,16 @@ All notable changes to CFabric are recorded here. The format follows
   the rest. Arguments are now collected per call, ordered by slot, and each gets
   its own line — which also showed that the ring's "lost" elements were an
   artifact of the capture, not of the computation.
+- **Generated pipeline top (`--verilog --tb`)** (`src/fpga/verilog.c`): a
+  design that uses channels now gets a `cf_top` module — one `cf_fifo_<name>`
+  per channel, every participating kernel instantiated, the sides wired, all
+  kernels started together — plus a `tb_cf_top` testbench that prints the sum of
+  the kernels' return values. Each kernel's `done` is a one-cycle pulse, so the
+  top latches completion per kernel and asserts `done` once it has seen all of
+  them. Pipeline kernels must take no parameters and use no external memory
+  (concurrent machines sharing one memory bus have no defined arbitration), which
+  is diagnosed rather than left to race. `tests/backends/fpga/test_fifo.py`
+  checks the generated top end to end: 45 natively, 45 in Verilator.
 - **`cfrt_fifo_*`: a channel between two FSMDs** (`src/ir/rt_caps.c`,
   `src/fpga/verilog.c`): the first `RT_PORT` capability. Natively a channel is
   the ring implementation over a global array; in RTL a kernel that pushes grows

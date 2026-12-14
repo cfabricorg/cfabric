@@ -94,11 +94,21 @@ the emitter turns into port drives.
 | producer | `chan_we`, `chan_wdata[31:0]`, `chan_full` |
 | consumer | `chan_re`, `chan_rdata[31:0]`, `chan_count` |
 
-The top-level design instantiates one `cf_fifo_chan` module and connects the two
-sides; `tests/backends/fpga/test_fifo.py` (`make test-fifo`) does that wiring by
-hand today, which is what proves the port contract. A kernel may be producer or
-consumer of a channel, not both, and the channel global may not be touched
-directly. Generating that top for a multi-kernel design is the next slice.
+`--verilog` emits a `cf_top` for a design that uses channels: one
+`cf_fifo_<name>` module per channel, every participating kernel instantiated,
+and the sides wired together. All kernels start together and `done` is latched
+per kernel — each kernel's own `done` is a one-cycle pulse, so the top reports
+completion only after it has seen all of them. `--tb` then emits `tb_cf_top`,
+which starts the design and prints the sum of the kernels' return values.
+
+A kernel may be producer or consumer of a channel, not both, and the channel
+global may not be touched directly. Pipeline kernels take no parameters and use
+no external memory: concurrent machines sharing one memory bus would have no
+defined arbitration, so that is a hard error rather than a silent race.
+
+A consumer must loop a known count or poll a flag. A consumer that exits when
+the channel is empty races its producer, and that is a property of the program,
+not of the channel.
 
 ## Why netlist, not generated C
 

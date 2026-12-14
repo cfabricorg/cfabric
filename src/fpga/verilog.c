@@ -1603,6 +1603,127 @@ static void emit_fifo_modules(void) {
     }
 }
 
+/* The design top for a multi-kernel program.
+ *
+ * Every kernel that touches a channel is instantiated, one cf_fifo module is
+ * instantiated per channel, and the sides are wired together. All kernels start
+ * together and the top reports done when every one of them is done; `result` is
+ * the sum of their return values, which is what a differential compares.
+ *
+ * A pipeline kernel may not use external memory: its interface is its ports, and
+ * sharing one memory bus between concurrent machines has no defined arbitration.
+ */
+/* Memory use that matters for a pipeline kernel: its own loads and stores and
+ * those of callees that are not ports. The channel argument is a GLOB_ADDR but
+ * the storage lives in the module, so it does not count. */
+static bool pipeline_kernel_uses_mem(const IPCore *core) {
+    for (uint32_t i = core->start_node; i < core->end_node; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if (n->flags & FLAG_DEAD) continue;
+        if (n->op == OP_MEM_LD || n->op == OP_MEM_ST) return true;
+        if (n->op != OP_CORE_CALL) continue;
+        CfRtCap cap = vfifo_cap_of((uint32_t)n->imm);
+        if (cap != CF_RT_CAP_NONE && cf_rt_cap_kind(cap) == CF_RT_KIND_PORT) continue;
+        if (core_uses_mem((uint32_t)n->imm)) return true;
+    }
+    return false;
+}
+
+static void emit_pipeline_top(void) {
+    if (s_fifo_count == 0) return;
+    uint32_t kernels[16];
+    int nk = 0;
+    for (uint32_t c = 0; c < g_cf.core_count; c++) {
+        const IPCore *core = &g_cf.cores[c];
+        if (!core->is_defined || core->state == CF_CORE_PRUNED) continue;
+        if (!cf_core_has_body(core)) continue;
+        CfRtCap cap = vfifo_cap_of(c);
+        if (cap != CF_RT_CAP_NONE && cf_rt_cap_kind(cap) == CF_RT_KIND_PORT) continue;
+        bool f_push[VFIFO_MAX], f_pop[VFIFO_MAX], f_cnt[VFIFO_MAX], f_init[VFIFO_MAX];
+        vfifo_usage(core, f_push, f_pop, f_cnt, f_init);
+        bool any = false;
+        for (int k = 0; k < s_fifo_count; k++)
+            any = any || f_push[k] || f_pop[k] || f_cnt[k] || f_init[k];
+        if (!any) continue;
+        if (core->num_params)
+            cf_die(0, "--verilog: pipeline kernel '%s' takes parameters; a channel "
+                      "kernel's interface is its ports", core->name);
+        if (pipeline_kernel_uses_mem(core))
+            cf_die(0, "--verilog: pipeline kernel '%s' uses external memory; "
+                      "concurrent kernels share no memory bus", core->name);
+        if (nk == 16) cf_die(0, "--verilog: too many pipeline kernels (max 16)");
+        kernels[nk++] = c;
+    }
+    if (nk == 0) return;
+
+    v_printf("// Pipeline top: %d kernel(s), %d channel(s)\n", nk, s_fifo_count);
+    v_printf("module cf_top (\n");
+    v_printf("    input  wire        clk,\n");
+    v_printf("    input  wire        rst_n,\n");
+    v_printf("    input  wire        start,\n");
+    v_printf("    output wire        done,\n");
+    v_printf("    output wire [31:0] result\n");
+    v_printf(");\n");
+
+    for (int k = 0; k < s_fifo_count; k++) {
+        int aw = 1;
+        while ((1u << aw) < s_fifos[k].depth && aw < 16) aw++;
+        const char *cn = s_fifos[k].name;
+        v_printf("    wire        %s_we;\n", cn);
+        v_printf("    wire [31:0] %s_wdata;\n", cn);
+        v_printf("    wire        %s_full;\n", cn);
+        v_printf("    wire        %s_re;\n", cn);
+        v_printf("    wire [31:0] %s_rdata;\n", cn);
+        v_printf("    wire [%d:0] %s_count;\n", aw, cn);
+        v_printf("    cf_fifo_%s u_%s (\n", cn, cn);
+        v_printf("        .clk(clk), .rst_n(rst_n),\n");
+        v_printf("        .we(%s_we), .wdata(%s_wdata), .full(%s_full),\n", cn, cn, cn);
+        v_printf("        .re(%s_re), .rdata(%s_rdata), .count(%s_count)\n", cn, cn, cn);
+        v_printf("    );\n");
+    }
+
+    for (int i = 0; i < nk; i++) {
+        const IPCore *core = &g_cf.cores[kernels[i]];
+        bool f_push[VFIFO_MAX], f_pop[VFIFO_MAX], f_cnt[VFIFO_MAX], f_init[VFIFO_MAX];
+        vfifo_usage(core, f_push, f_pop, f_cnt, f_init);
+        v_printf("    wire        k%d_done;\n", i);
+        v_printf("    wire [31:0] k%d_result;\n", i);
+        v_printf("    %s u_k%d (\n", core->name, i);
+        v_printf("        .clk(clk), .rst_n(rst_n), .start(start),\n");
+        for (int k = 0; k < s_fifo_count; k++) {
+            const char *cn = s_fifos[k].name;
+            if (f_push[k]) {
+                v_printf("        .%s_we(%s_we), .%s_wdata(%s_wdata), .%s_full(%s_full),\n",
+                         cn, cn, cn, cn, cn, cn);
+            }
+            if (f_pop[k]) {
+                v_printf("        .%s_re(%s_re), .%s_rdata(%s_rdata), .%s_count(%s_count),\n",
+                         cn, cn, cn, cn, cn, cn);
+            } else if (f_cnt[k]) {
+                v_printf("        .%s_count(%s_count),\n", cn, cn);
+            }
+        }
+        v_printf("        .done(k%d_done), .result(k%d_result)\n", i, i);
+        v_printf("    );\n");
+    }
+
+    /* Each kernel's done is a one-cycle pulse (it returns to idle when start
+     * drops), so the top latches completion per kernel and reports done when all
+     * have been seen at least once. */
+    v_printf("    reg [%d:0] seen;\n", nk - 1);
+    v_printf("    always @(posedge clk) begin\n");
+    v_printf("        if (!rst_n) seen <= %d'd0;\n", nk);
+    v_printf("        else seen <= seen | {");
+    for (int i = nk - 1; i >= 0; i--) v_printf("%sk%d_done", i != nk - 1 ? ", " : "", i);
+    v_printf("};\n");
+    v_printf("    end\n");
+    v_printf("    assign done = &seen;\n");
+    v_printf("    assign result = ");
+    for (int i = 0; i < nk; i++) v_printf("%sk%d_result", i ? " + " : "", i);
+    v_printf(";\n");
+    v_printf("endmodule\n\n");
+}
+
 void cf_verilog_emit(int out_fd) {
     s_vfd  = out_fd;
     s_vlen = 0;
@@ -1620,13 +1741,44 @@ void cf_verilog_emit(int out_fd) {
         core->state = CF_CORE_EMITTED;
     }
     emit_fifo_modules();
+    emit_pipeline_top();
     cf_unit_transition(CF_UNIT_EMITTED);
     v_flush();
+}
+
+/* Testbench for the generated pipeline top: start everything together and wait
+ * for the last kernel. Kernels that consume must loop a known count (or poll a
+ * flag), because a consumer that exits on an empty channel races its producer. */
+static void emit_pipeline_tb(void) {
+    v_printf("// Auto-generated Verilator-clean Testbench for cf_top\n");
+    v_printf("module tb_cf_top;\n");
+    v_printf("    reg  clk = 0;\n");
+    v_printf("    reg  rst_n = 0;\n");
+    v_printf("    reg  start = 0;\n");
+    v_printf("    wire done;\n");
+    v_printf("    wire [31:0] result;\n");
+    v_printf("    always #5 clk = ~clk;\n");
+    v_printf("    cf_top dut (.clk(clk), .rst_n(rst_n), .start(start),\n");
+    v_printf("                .done(done), .result(result));\n");
+    v_printf("    initial begin\n");
+    v_printf("        #2000000 $display(\"TIMEOUT\"); $finish;\n");
+    v_printf("    end\n");
+    v_printf("    initial begin\n");
+    v_printf("        $dumpfile(\"cf_top.vcd\");\n");
+    v_printf("        $dumpvars(0, tb_cf_top);\n");
+    v_printf("        #12 rst_n = 1; start = 1;\n");
+    v_printf("        #10 start = 0;\n");
+    v_printf("        wait(done);\n");
+    v_printf("        #10 $display(\"RESULT=%%0d\", result);\n");
+    v_printf("        $finish;\n");
+    v_printf("    end\n");
+    v_printf("endmodule\n");
 }
 
 void cf_verilog_emit_tb(int out_fd) {
     s_vfd  = out_fd;
     s_vlen = 0;
+    if (s_fifo_count > 0) { emit_pipeline_tb(); v_flush(); return; }
     const IPCore *top = NULL;
     for (uint32_t c = 0; c < g_cf.core_count; c++) {
         const IPCore *core = &g_cf.cores[c];
