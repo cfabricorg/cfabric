@@ -386,6 +386,54 @@ def case_core_targets(tmp):
     return "rejected twice", "native"
 
 
+def case_core_exe(tmp):
+    """--exe: the unit becomes a second object, bound by the host linker.
+
+    This is the path where "no archive, no -l" is observable: the binary is
+    linked from two objects the compiler emitted, and the capability resolves
+    through the second one.
+    """
+    if not shutil.which("cc"):
+        return "skipped", "no cc"
+    pairs = [(1, 2), (0xDEADBEEF, 7)]
+    body = "".join(f'    printf("%u\\n", cfrt_mix32({a}u, {b}u));\n' for a, b in pairs)
+    src = "#include <stdio.h>\nint main(void) {\n" + body + "    return 0;\n}\n"
+    c_path = os.path.join(tmp, "core_exe.c")
+    with open(c_path, "w") as f:
+        f.write(src)
+    exe = os.path.join(tmp, "core_exe")
+    r = subprocess.run([CFABRIC, "--exe", "-o", exe, c_path], capture_output=True, text=True)
+    assert r.returncode == 0, f"core --exe failed: {r.stderr[-800:]}"
+    want = "\n".join(str(ref_mix32(a, b)) for a, b in pairs)
+    run = subprocess.run([exe], capture_output=True, text=True)
+    assert run.returncode == 0 and run.stdout.strip() == want, \
+        f"core --exe: got {run.stdout!r}, want {want!r}"
+    return "linked", "cc"
+
+
+def case_core_link(tmp):
+    """--link: the unit is one more translation unit, resolved by the finalizer."""
+    a_src = """
+#include <stdio.h>
+unsigned helper(unsigned v);
+int main(void) {
+    printf("%u\\n", cfrt_mix32(helper(3u), 9u));
+    return 0;
+}
+"""
+    b_src = "unsigned helper(unsigned v) { return v * 7u + 1u; }\n"
+    a = os.path.join(tmp, "core_link_a.c")
+    b = os.path.join(tmp, "core_link_b.c")
+    for path, text in ((a, a_src), (b, b_src)):
+        with open(path, "w") as f:
+            f.write(text)
+    r = subprocess.run([CFABRIC, "--link", a, b], capture_output=True, text=True)
+    assert r.returncode == 0, f"core --link failed: {r.stderr[-800:]}"
+    want = str(ref_mix32(22, 9))
+    assert r.stdout.strip() == want, f"core --link: got {r.stdout!r}, want {want!r}"
+    return want, "link"
+
+
 def case_deterministic(tmp):
     src = """
 int main(void) {
@@ -438,6 +486,8 @@ CASES = [
     ("u32_array_rtl", case_u32_array_rtl),
     ("core_native", case_core_native),
     ("core_targets", case_core_targets),
+    ("core_exe", case_core_exe),
+    ("core_link", case_core_link),
     ("unknown_capability", case_unknown),
     ("deterministic", case_deterministic),
     ("rt_list", case_list),

@@ -1072,6 +1072,9 @@ static int link_hosted(char *const base[], const char *dir) {
  * not known until after compilation, so those keep the serial path. */
 typedef struct {
     bool active;
+    /* A CORE capability adds a second object to the link, which the early link
+     * below cannot know about; its presence also disables that early start. */
+    bool rt_core;
     char temp_dir[PATH_MAX];
     char object_path[PATH_MAX + sizeof("/program.o")];
     char binary[PATH_MAX + sizeof("/program")];
@@ -1083,10 +1086,12 @@ typedef struct {
 } HostedPending;
 
 static void hosted_pending_begin(HostedPending *p, const char *input, const char *output,
-                                 CfLanguage lang, bool object) {
+                                 CfLanguage lang, bool object, bool rt_core) {
     memset(p, 0, sizeof(*p));
+    p->rt_core = rt_core;
 #ifdef __APPLE__
     if (object || !output || lang != CF_LANG_C) return;
+    if (rt_core) return;   /* the CORE unit is a second object, unknown here */
     /* --exe is demoted to CLI_HOSTED_OBJ above on Mach-O, so gate on the
      * resolved output kind (object==false) plus CLI_HOSTED instead. */
     if (!(g_cf.cli_flags & CLI_HOSTED) || (g_cf.cli_flags & CLI_EMIT_ONLY)) return;
@@ -1106,8 +1111,26 @@ static void hosted_pending_begin(HostedPending *p, const char *input, const char
     p->active = true;
     p->link = start_native_link(p->args, &p->args[1], input);
 #else
-    (void)input; (void)output; (void)lang; (void)object;
+    (void)input; (void)output; (void)lang; (void)object; (void)rt_core;
 #endif
+}
+
+/* A CORE capability is compiled C with no netlist body. For --exe it becomes a
+ * second object: bound by the host linker rather than by cf_add_symbol(), which
+ * is what --link and the JIT do. Returns 1 on failure and leaves `path` empty
+ * when the program names no CORE capability. */
+static int write_core_object(const char *input, const char *dir, char *path, size_t capacity) {
+    const char *source = (g_cf.cli_flags & CLI_INLINE_CODE) ? input : cf_load_source(input);
+    if (!source) return 1;
+    char *unit = cf_rt_core_unit_text(source);
+    if (!unit) return 0;
+    snprintf(path, capacity, "%s/cf_rt_core.o", dir);
+    int saved_main = g_cf.main_core_id;
+    cf_frontend_compile(CF_LANG_C, unit, "<cfrt core>");
+    free(unit);
+    int rc = write_hosted_object(path);
+    g_cf.main_core_id = saved_main;   /* the program's entry, for anything later */
+    return rc;
 }
 
 static int write_hosted(const char *input, const char *output, bool object,
@@ -1171,38 +1194,48 @@ static int write_hosted(const char *input, const char *output, bool object,
         bool link_done = false;
 #endif
         rc = write_hosted_object(object_path);
+        char core_object[PATH_MAX + sizeof("/cf_rt_core.o")] = "";
+        if (rc == 0 && pending && pending->rt_core)
+            rc = write_core_object(input, temp_dir, core_object, sizeof core_object);
         if (rc == 0 && want_par) {
             snprintf(par_rt_path, sizeof(par_rt_path), "%s/cf_par_rt.c", temp_dir);
             rc = write_par_runtime_c(par_rt_path, g_cf.par_threads);
         }
         if (rc == 0) {
-            if (par_rt_path[0]) {
 #ifdef __APPLE__
-                char *args[] = {"cc", "-O2", object_path, par_rt_path,
-                                "-o", binary, "-lm", "-lpthread", gc_flag, NULL};
-#else
-                char *args[] = {"cc", "-O2", "-pie", object_path, par_rt_path,
-                                "-o", binary, "-lm", "-ldl", "-lpthread", gc_flag, NULL};
-#endif
-                rc = link_hosted(args, temp_dir);
-            } else {
-#ifdef __APPLE__
-                if (pre) {
-                    /* The link was started before compilation; feed it the
-                     * object path now and wait for it. */
-                    if (pending->link.pid) {
-                        rc = wait_native_link(pending->link, object_path, true) ? 0 : 1;
-                        link_done = true;
-                    }
-                    if (!link_done) rc = link_hosted(pending->args, temp_dir);
-                } else {
-                    char *args[] = {"cc", object_path, "-o", binary, "-lm", gc_flag, NULL};
-                    rc = link_hosted(args, temp_dir);
+            if (pre) {
+                /* The link was started before compilation; feed it the object
+                 * path now and wait for it. A CORE unit adds a second object,
+                 * so hosted_pending_begin() refuses to start the early link
+                 * when one is in play and this branch cannot see core_object. */
+                if (pending->link.pid) {
+                    rc = wait_native_link(pending->link, object_path, true) ? 0 : 1;
+                    link_done = true;
                 }
-#else
-                char *args[] = {"cc", "-pie", object_path, "-o", binary, "-lm", "-ldl", gc_flag, NULL};
-                rc = link_hosted(args, temp_dir);
+                if (!link_done) rc = link_hosted(pending->args, temp_dir);
+            } else
 #endif
+            {
+                char *args[12];
+                int n = 0;
+                args[n++] = "cc";
+                if (par_rt_path[0]) args[n++] = "-O2";
+#ifndef __APPLE__
+                args[n++] = "-pie";
+#endif
+                args[n++] = object_path;
+                if (par_rt_path[0]) args[n++] = par_rt_path;
+                if (core_object[0]) args[n++] = core_object;
+                args[n++] = "-o";
+                args[n++] = binary;
+                args[n++] = "-lm";
+#ifndef __APPLE__
+                args[n++] = "-ldl";
+#endif
+                if (par_rt_path[0]) args[n++] = "-lpthread";
+                args[n++] = gc_flag;
+                args[n] = NULL;
+                rc = link_hosted(args, temp_dir);
             }
         }
 #ifdef __APPLE__
@@ -1210,6 +1243,7 @@ static int write_hosted(const char *input, const char *output, bool object,
             (void)wait_native_link(pending->link, object_path, false);
 #endif
         if (par_rt_path[0]) unlink(par_rt_path);
+        if (core_object[0]) unlink(core_object);
         unlink(object_path);
     }
     rc = publish_output(rc, binary, output);
@@ -2485,7 +2519,8 @@ int main(int argc, char **argv) {
         memset(g_cf_pgo_lbl_counts,  0, sizeof(g_cf_pgo_lbl_counts));
     }
     HostedPending pending;
-    hosted_pending_begin(&pending, input_arg, out_path, lang, object);
+    bool rt_core_used = lang == CF_LANG_C && source && cf_rt_core_used(source);
+    hosted_pending_begin(&pending, input_arg, out_path, lang, object, rt_core_used);
 #if CF_FRONTEND_V
     if (lang == CF_LANG_V) v_set_output_path(out_path, object);
 #endif
@@ -2501,9 +2536,13 @@ int main(int argc, char **argv) {
     } else
 #endif
 #if CF_FRONTEND_C
+    /* One object is one unit: -c cannot carry a CORE capability, while --exe
+     * gives it a second object and --link a second translation unit. */
+    cf_rt_core_set_supported(!object);
     /* CORE capabilities are C source in the catalog: compile and bind them
-     * before this program, because its call sites resolve by address. */
-    if (lang == CF_LANG_C)
+     * before this program, because its call sites resolve by address. Object,
+     * executable and link outputs bind them themselves further down. */
+    if (lang == CF_LANG_C && !(g_cf.cli_flags & CLI_HOSTED))
         cf_rt_core_prepare(source, (g_cf.cli_flags & CLI_INLINE_CODE) ? "<inline>" : input_arg);
 #endif
     cf_frontend_compile(lang, source, (g_cf.cli_flags & CLI_INLINE_CODE) ? NULL : input_arg);

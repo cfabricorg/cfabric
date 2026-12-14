@@ -10,19 +10,42 @@
  * hash tables, parsing) and it is native-only by construction: there is no link
  * step on --verilog.
  *
- * `cf_rt_core_prepare()` runs before a program is compiled. It finds the CORE
- * capabilities the source names, compiles their concatenated source as one
- * translation unit, and registers each entry point so the program's calls
- * resolve to it. The capability text is fixed and lives in the catalog, so a
- * failure here is a compiler bug, never a user's syntax error. */
+ * Two hosts compile the unit:
+ *   - the single-TU JIT, where cf_rt_core_prepare() compiles it into the slab
+ *     ahead of the program and binds it with cf_add_symbol();
+ *   - --exe, where it becomes one more object on the host link line, and
+ *     --link, where it becomes one more translation unit in the in-process
+ *     link and the finalizer resolves the recorded relocations.
+ *
+ * The capability text is fixed and lives in the catalog, so a failure here is a
+ * compiler bug, never a user's syntax error. */
 
-/* Compile and bind every CORE capability `source` uses. Returns the number of
- * capabilities bound (0 when the program uses none). `unit_name` names the
- * source in diagnostics. */
+/* 1 when `source` names any CORE capability. */
+int cf_rt_core_used(const char *source);
+
+/* One translation unit holding the source of every CORE capability `source`
+ * names, or NULL when it names none. Caller frees. */
+char *cf_rt_core_unit_text(const char *source);
+
+/* The same unit, built from what the in-process link still has unresolved
+ * rather than from source text: a capability with a pending relocation and no
+ * definition. NULL when the link needs nothing (or the program defined it
+ * itself). Caller frees. */
+char *cf_rt_core_link_text(void);
+
+/* Compile and bind every CORE capability `source` uses, for the single-TU JIT.
+ * Returns the number of capabilities bound (0 when the program uses none).
+ * `unit_name` names the unit in diagnostics. */
 int cf_rt_core_prepare(const char *source, const char *unit_name);
 
 /* True when the current target can host a CORE capability: it needs machine
- * code and a link step, so only the native hosted JIT qualifies today. */
+ * code and a link step, so the native targets qualify and nothing else does. */
 int cf_rt_core_available(void);
+
+/* The driver's verdict, for the cases the target alone cannot decide: `-c`
+ * writes one object and a CORE capability is a second one, while on Mach-O an
+ * --exe is compiled as an object and looks identical in the flags. Call before
+ * compiling. */
+void cf_rt_core_set_supported(int on);
 
 #endif

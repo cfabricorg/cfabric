@@ -881,6 +881,15 @@ static int link_find(const char *name, int code_only) {
     return found;
 }
 
+/* 1 when a recorded relocation still names `name`: the multi-TU link has a
+ * reference to a symbol that nothing has defined yet. CORE capabilities are
+ * compiled from that signal, so they cost nothing when unused. */
+int cf_link_reloc_pending(const char *name) {
+    for (uint32_t i = 0; i < s_link.reloc_count; i++)
+        if (strcmp(s_link.relocs[i].name, name) == 0) return 1;
+    return 0;
+}
+
 void *cf_link_lookup(const char *name) {
     int i = link_find(name, 0);
     if (i < 0) return NULL;

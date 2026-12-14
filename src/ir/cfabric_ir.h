@@ -1462,6 +1462,7 @@ uint32_t cf_link_relocation_count(void);
 void    *cf_link_lookup(const char *name);
 void    *cf_link_lookup_body(const char *name);
 void     cf_link_record_reloc(uint32_t patch_off, const char *name);
+int      cf_link_reloc_pending(const char *name);
 void     cf_link_note_init(uint32_t jit_off);
 int      cf_link_finalize(void);
 void     cf_link_run_inits(void);

@@ -111,7 +111,7 @@ link set*, plus registering the entry points. That is the missing middle.
 | Slice | Work | Acceptance |
 | :--- | :--- | :--- |
 | **E1** ✅ | `CORE` capability carrying C source, compiled into the slab by the compiler's own frontend and bound by address. Proven on `cfrt_mix32`. | Bound in the host JIT, with a trace line and values checked against a Python reference (`make test-rt`). **Not** `--exe`: see E1b. |
-| **E1b** | Bind a CORE unit where the host toolchain links (`--exe`, `-c`) and in the multi-TU `--link` path, which resolves through its own symbol table. Today all three refuse the call by name. | The `--exe` build links with no archive and no `-l`, and an `--exe` TS case runs unconditionally rather than under `platform.machine()`. |
+| **E1b** ✅ | Bind a CORE unit where the host toolchain links (`--exe`) and in the multi-TU `--link` path, which resolves through its own symbol table. | `--exe` links two compiler-emitted objects with no archive and no `-l`; `--link` resolves the unit as one more TU. Both added to `make test-rt`. `-c` stays refused: one object is one unit. |
 | **E2** | `--rt=embedded\|synth` (embedded default); port `__cf_ts_*` string retain/release. | TS suite green on both paths; bytes reported per the metric below. |
 | **E3** | Boxed `CfTsAny` constructors and the number/bool paths. | As above. |
 | **E4** | Collections (`CfTsCollection`, reference-counted). | As above. |
@@ -128,10 +128,16 @@ anywhere in the compiler; `CF_RT_CORE_TRACE=1` prints the binding, and
 including a case that asserts `--verilog` and `-c` refuse the call by name).
 
 `--exe` was in E1's original acceptance and moved to E1b on contact with the
-tree: object output hands the symbol to the host toolchain, so binding there is a
-different piece of work than binding in the slab. The gate's check 2 is only
-observable in `--exe`, which is why E1b now precedes E2's A/B rather than
-following it.
+tree; it landed there. The unit becomes `cf_rt_core.o`, a second object emitted
+by the same frontend, and the host linker binds it — which is where check 2 of
+the gate is finally observable: `cc program.o cf_rt_core.o`, no archive, no `-l`.
+`--link` needed no new mechanism at all, only the decision to compile the unit
+last: its references are already relocations, so the finalizer resolves it with
+everything else.
+
+`-c` keeps refusing, and that is not a gap to close: one object is one unit, and
+a CORE capability is a second one. A build that needs both writes two objects
+and links them, which is exactly what `--exe` does.
 
 ### Preconditions, decided here so E1 does not stall
 
@@ -143,11 +149,10 @@ following it.
   the `--exe` image delta and the JIT's emitted text length. Whichever numbers
   are reported, the test that produced them is named.
 - **Path coverage.** The only path where an archive is staged is the AOT one
-  (`--exe`); the JIT never touches it. The TS suite does exercise it — but every
-  such block is guarded by `platform.machine()`, so on any host that is not
-  ARM64 the one path that can witness check 2 goes untested. E1b makes at least
-  one `--exe` case unconditional, or the gate states the host it was verified
-  on.
+  (`--exe`); the JIT never touches it. `make test-rt` now builds and runs an
+  `--exe` program unconditionally (when a host `cc` exists), so check 2 has a
+  witness on every host. The TS suite's own `--exe` blocks are still guarded by
+  `platform.machine()`, and E2 must lift that for the A/B to count.
 - **The flag.** `--rt-list` already exists and prints the catalog; `--rt=` does
   not exist. The new flag takes that name, and the help text must separate "list
   the catalog" from "choose how capabilities are realized".

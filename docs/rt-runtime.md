@@ -276,11 +276,15 @@ CF_RT_CORE_TRACE=1 ./cfabric program.c
 [rt-core] unit program.c: 96 bytes
 ```
 
-`cf_rt_core_prepare()` runs before the program is compiled: it finds the CORE
-capabilities the source names, compiles their concatenated source as one
-translation unit into a fresh slice of the JIT slab, and registers each entry
-point with `cf_add_symbol()`. That table is consulted first by the resolver, so
-the program's call sites bind to it by address and need no relocation machinery.
+Three hosts compile that unit, because all three already have somewhere to put
+the code:
+
+| Output | How the unit is bound |
+| :--- | :--- |
+| JIT | `cf_rt_core_prepare()` compiles it into a fresh slice at the top of the slab, advances the cursor, and registers each entry point with `cf_add_symbol()` — the table the resolver consults first. |
+| `--exe` | it is a second object on the host link line (`cf_rt_core.o`), so the linker binds it. |
+| `--link` | it is one more translation unit in the in-process link; the references are already recorded as relocations, so the unit can be compiled last and `cf_link_finalize()` resolves it. |
+
 The scan reads the source, not the preprocessed text: a call produced by a macro
 in an included header is reported as an unresolved symbol rather than guessed at.
 
@@ -289,14 +293,14 @@ It is **native-only by construction**, and that is the rule to keep:
 > A capability that a hardware kernel can call must be `INLINE` or `PORT`.
 > `CORE` is for what has no circuit.
 
-There is no link step on `--verilog`, so a CORE capability is a diagnostic at
-the call site rather than a silently unresolved symbol. The same applies to `-c`
-and `--exe`, where the symbol would be handed to the host toolchain, and to
-`--link`, which resolves through its own table:
+`-c` is the one native mode that cannot carry it — one object is one unit, and a
+CORE capability is a second one — and `--verilog` has no link step at all. Both
+say so at the call site rather than leaving a symbol for a backend to trip over:
 
 ```
-cfabric: line 3: runtime capability 'cfrt_mix32' is CORE: it is compiled to
-native code, so it is available on the host JIT only
+cfabric: line 3: runtime capability 'cfrt_mix32' is CORE: it is compiled C with
+no netlist body, so it needs a native link step (JIT, --exe or --link); not -c
+or --verilog
 ```
 
 `cfrt_mix32` is the first capability on this path. It is deliberately small: the

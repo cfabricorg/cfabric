@@ -2,16 +2,25 @@
  * CFabric - CORE runtime capabilities
  *
  * A CORE capability is C source in the catalog (src/ir/rt_caps.c) that the
- * compiler compiles with its own frontend and binds into the image, instead of
- * emitting netlist nodes. It is the path for runtimes that are too large and
- * too pointer-shaped for nodes, and it is native-only: without a link step
- * (--verilog) there is nowhere for the body to go.
+ * compiler compiles with its own frontend, instead of emitting netlist nodes. It
+ * is the path for runtimes that are too large and too pointer-shaped for nodes,
+ * and it is native-only: without a link step (--verilog) there is nowhere for
+ * the body to go.
  *
- * The runtime unit is compiled into a fresh slice at the top of the JIT slab and
- * the cursor is advanced past it, so the program's own code -- which the CLI
- * emits from offset 0 -- cannot overwrite it. Binding is by address through
- * cf_add_symbol(), which the resolver consults before anything else, so a call
- * site needs no relocation machinery.
+ * Three hosts compile the unit:
+ *
+ *   JIT     cf_rt_core_prepare() compiles the unit into a fresh slice at the top
+ *           of the JIT slab, advances the cursor past it, and registers each
+ *           entry point with cf_add_symbol(), which the resolver consults before
+ *           anything else. The program's own code -- emitted from offset 0 --
+ *           cannot overwrite it.
+ *
+ *   --exe   the unit is one more object on the host toolchain's link line, so
+ *           binding stays the linker's job.
+ *
+ *   --link  the unit is one more translation unit in the in-process link. Its
+ *           references are already recorded as relocations, so it can be
+ *           compiled last and cf_link_finalize() resolves it.
  * ============================================================================ */
 #include "cfabric_ir.h"
 #include "frontend/frontend.h"
@@ -27,18 +36,22 @@
  * catalog is ours, so a real overflow is a compiler bug and not a user error. */
 #define RT_CORE_SOURCE_MAX (256 * 1024)
 
+/* -1 = decide from the target alone; the driver sets 0 or 1 when it knows the
+ * output kind, because on Mach-O --exe is compiled as an object and the flags
+ * no longer distinguish it from -c. */
+static int s_core_supported = -1;
+
+void cf_rt_core_set_supported(int on) { s_core_supported = on ? 1 : 0; }
+
 int cf_rt_core_available(void) {
     /* Compiling CORE source needs the native pipeline and a host to run on:
      * the RTL, bare-metal and bytecode targets have no link step to bind a
-     * compiled function into, and neither does object output (the link happens
-     * later, in the host toolchain). */
-    if (g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL | CLI_EMIT_ONLY | CLI_HOSTED))
+     * compiled function into. */
+    if (g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL | CLI_EMIT_ONLY))
         return 0;
-    /* The multi-TU link compiles each unit into a shared slab and resolves
-     * symbols through its own table; a CORE unit would have to be added there
-     * first. Until it is, the answer is no rather than an unresolved symbol. */
-    if (cf_link_active()) return 0;
-    return g_cf.target_arch == HOST_ARCH && g_cf.target_os == HOST_OS;
+    if (g_cf.target_arch != HOST_ARCH || g_cf.target_os != HOST_OS) return 0;
+    if (s_core_supported >= 0) return s_core_supported;
+    return 1;
 }
 
 /* A capability counts as used when its name appears as an identifier. A false
@@ -58,6 +71,74 @@ static bool source_mentions(const char *source, const char *name) {
     return false;
 }
 
+static size_t append_source(char *text, size_t used, CfRtCap cap) {
+    const char *body = cf_rt_cap_source(cap);
+    size_t len = body ? strlen(body) : 0;
+    if (!len) return used;
+    if (used + len + 2 > RT_CORE_SOURCE_MAX)
+        cf_die(0, "CORE runtime source exceeds %u bytes", (unsigned)RT_CORE_SOURCE_MAX);
+    memcpy(text + used, body, len);
+    used += len;
+    text[used++] = '\n';
+    text[used]   = '\0';
+    return used;
+}
+
+char *cf_rt_core_unit_text(const char *source) {
+    if (!source) return NULL;
+    char *text = malloc(RT_CORE_SOURCE_MAX);
+    if (!text) cf_die(0, "cannot allocate CORE runtime source");
+    size_t used = 0;
+    text[0] = '\0';
+    for (int i = CF_RT_CAP_NONE + 1; i < CF_RT_CAP_COUNT; i++) {
+        CfRtCap cap = (CfRtCap)i;
+        if (cf_rt_cap_kind(cap) != CF_RT_KIND_CORE) continue;
+        const char *name = cf_rt_cap_name(cap);
+        if (!name || !source_mentions(source, name)) continue;
+        used = append_source(text, used, cap);
+    }
+    if (used == 0) {
+        free(text);
+        return NULL;
+    }
+    return text;
+}
+
+char *cf_rt_core_link_text(void) {
+    char *text = malloc(RT_CORE_SOURCE_MAX);
+    if (!text) cf_die(0, "cannot allocate CORE runtime source");
+    size_t used = 0;
+    text[0] = '\0';
+    for (int i = CF_RT_CAP_NONE + 1; i < CF_RT_CAP_COUNT; i++) {
+        CfRtCap cap = (CfRtCap)i;
+        if (cf_rt_cap_kind(cap) != CF_RT_KIND_CORE) continue;
+        const char *name = cf_rt_cap_name(cap);
+        if (!name) continue;
+        /* The program may define the name itself; then it wins, exactly as it
+         * does in the single-TU path. Otherwise a recorded relocation is the
+         * proof that something calls the capability. */
+        if (cf_link_lookup(name)) continue;
+        if (!cf_link_reloc_pending(name)) continue;
+        used = append_source(text, used, cap);
+    }
+    if (used == 0) {
+        free(text);
+        return NULL;
+    }
+    return text;
+}
+
+int cf_rt_core_used(const char *source) {
+    if (!source) return 0;
+    for (int i = CF_RT_CAP_NONE + 1; i < CF_RT_CAP_COUNT; i++) {
+        CfRtCap cap = (CfRtCap)i;
+        if (cf_rt_cap_kind(cap) != CF_RT_KIND_CORE) continue;
+        const char *name = cf_rt_cap_name(cap);
+        if (name && source_mentions(source, name)) return 1;
+    }
+    return 0;
+}
+
 static void bind_unit_symbols(const uint8_t *base) {
     for (uint32_t c = 0; c < g_cf.core_count; c++) {
         const IPCore *core = &g_cf.cores[c];
@@ -70,28 +151,8 @@ static void bind_unit_symbols(const uint8_t *base) {
 }
 
 int cf_rt_core_prepare(const char *source, const char *unit_name) {
-    if (!source) return 0;
-
-    char text[RT_CORE_SOURCE_MAX];
-    size_t used = 0;
-    int bound = 0;
-
-    text[0] = '\0';
-    for (int i = CF_RT_CAP_NONE + 1; i < CF_RT_CAP_COUNT; i++) {
-        CfRtCap cap = (CfRtCap)i;
-        if (cf_rt_cap_kind(cap) != CF_RT_KIND_CORE) continue;
-        const char *name = cf_rt_cap_name(cap);
-        const char *body = cf_rt_cap_source(cap);
-        if (!name || !body || !source_mentions(source, name)) continue;
-        size_t len = strlen(body);
-        if (used + len + 2 > sizeof text)
-            cf_die(0, "CORE runtime source exceeds %u bytes", (unsigned)sizeof text);
-        memcpy(text + used, body, len);
-        used += len;
-        text[used++] = '\n';
-        text[used]   = '\0';
-    }
-    if (used == 0) return 0;
+    char *text = cf_rt_core_unit_text(source);
+    if (!text) return 0;
 
     if (cf_fabric_init() != 0) cf_die(0, "failed to initialize JIT fabric for a CORE capability");
 
@@ -110,6 +171,7 @@ int cf_rt_core_prepare(const char *source, const char *unit_name) {
                            CLI_EMIT_ONLY | CLI_GPU_DUMP);
 
     cf_frontend_compile(CF_LANG_C, text, unit_name);
+    free(text);
     cf_fabric_flush_icache(g_cf.jit_buf, g_cf.jit_len);
     bind_unit_symbols(g_cf.jit_buf);
 
@@ -126,6 +188,5 @@ int cf_rt_core_prepare(const char *source, const char *unit_name) {
     g_cf.lib_mode      = saved_lib;
     g_cf.cli_flags     = saved_flags;
     g_cf.data_base     = saved_data0;
-    bound = 1;
-    return bound;
+    return 1;
 }

@@ -2383,8 +2383,9 @@ static void define_runtime_capabilities(void) {
          * unresolved in the backend. */
         if (cf_rt_cap_kind(cap) == CF_RT_KIND_CORE && !cf_rt_core_available())
             cf_die((int)t->line,
-                   "runtime capability '%.*s' is CORE: it is compiled to native code, so it "
-                   "is available on the host JIT only", CF_STR_FMT(name));
+                   "runtime capability '%.*s' is CORE: it is compiled C with no netlist body, "
+                   "so it needs a native link step (JIT, --exe or --link); not -c or --verilog",
+                   CF_STR_FMT(name));
         if ((unsigned)cap >= 32u) continue;
         if (seen & (1u << (unsigned)cap)) continue;
         seen |= 1u << (unsigned)cap;

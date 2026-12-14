@@ -107,7 +107,7 @@ A program calls a `cfrt_*` name and the compiler provides the implementation.
 Most capabilities are netlist nodes, so there is no header, no runtime library
 and no link step — and the same body reaches native targets and the generated
 RTL. A capability that cannot be a circuit is `CORE`: C source the compiler
-compiles itself, which binds on the host JIT only.
+compiles itself and binds into the image, on the native targets only.
 
 | Capability | What it is | Native | RTL |
 | :--- | :--- | :---: | :---: |
@@ -121,9 +121,10 @@ compiles itself, which binds on the host JIT only.
 - `cfrt_` is a reserved namespace; an unknown name is a compile error that names `--rt-list`.
 - `cfrt_mix32` is the one capability realized as `CORE` rather than nodes: the
   catalog holds C source, the compiler compiles it with its own frontend, and
-  binds it into the image. That path is native-only, so it is refused (by name)
-  on `--verilog`, `-c` and `--exe`; a capability a hardware kernel can call must
-  stay a node.
+  binds it into the image — by address in the JIT, as a second object under
+  `--exe`, as one more translation unit under `--link`. That path is native-only,
+  so `--verilog` and `-c` refuse it by name; a capability a hardware kernel can
+  call must stay a node.
 - The caller owns the storage for the ring, arena and channel, so the frontend
   can state a bound the hardware can size.
 - A channel is the one capability that is not a circuit: it becomes handshake

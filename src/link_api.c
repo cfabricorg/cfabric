@@ -10,6 +10,7 @@
  * ============================================================================ */
 #include "cfabric_ir.h"
 #include "frontend/frontend.h"
+#include "rt_core.h"
 #include "util.h"
 
 #include <fcntl.h>
@@ -501,6 +502,48 @@ int cf_link_sources(CfLanguage language, const char *const *paths, int n,
                 fprintf(stderr, "[tu] %8.3f ms %8u B  %s\n",
                         (double)(cf_now_ns() - tu_t0) / 1e6,
                         (unsigned)(landed.code_end - code_base), paths[i]);
+            }
+        }
+    }
+
+    /* A CORE capability has no netlist body, so it is one more translation unit.
+     * Its references are already recorded as relocations, so compiling the unit
+     * last is enough: the finalizer below resolves it with everything else. The
+     * unit is self-contained (it is catalog text, not a user file), so it needs
+     * no include paths or defines. */
+    {
+        char *core_src = cf_rt_core_link_text();
+        if (core_src) {
+            char core_path[] = "/tmp/cfabric-core-XXXXXX.c";
+            int fd = mkstemps(core_path, 2);
+            size_t core_len = strlen(core_src);
+            bool written = fd >= 0 &&
+                write(fd, core_src, core_len) == (ssize_t)core_len;
+            if (fd >= 0) close(fd);
+            free(core_src);
+            TuLanded core_landed;
+            uint32_t core_base = g_cf.jit_len;
+            uint32_t core_data_base = cf_link_data_end();
+            if (!written ||
+                link_compile_tu(CF_LANG_C, core_path, core_base, core_data_base,
+                                &core_landed, 0, NULL, 0) != 0) {
+                unlink(core_path);
+                snprintf(g_cf.last_err, sizeof(g_cf.last_err),
+                         "cfabric: link: cannot compile the CORE runtime unit");
+                cf_function_gc_end();
+                free(vala_paths);
+                cf_link_end();
+                g_cf.cli_flags = saved_cli_flags;
+                return -1;
+            }
+            unlink(core_path);
+            libraries |= g_cf.required_libraries;
+            cf_link_set_data_end(core_landed.data_end);
+            /* A parallel link reports per-TU bytes, so fold the unit in rather
+             * than letting it vanish from --stats. */
+            if (s_parallel_linked) {
+                s_parallel_code_used += core_landed.code_end - core_base;
+                s_parallel_data_used += core_landed.data_end - core_data_base;
             }
         }
     }

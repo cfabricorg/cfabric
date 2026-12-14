@@ -31,18 +31,23 @@ All notable changes to CFabric are recorded here. The format follows
   first. The first capability on the path is `cfrt_mix32` (a 32-bit hash
   combine): 5 lines of C, **96 bytes** of machine code, no archive, no `-l`, no
   resolver table entry. `CF_RT_CORE_TRACE=1` prints the binding.
-- **`CORE` is refused wherever it cannot work** (`src/frontend/c/c_synth.c`):
-  it needs machine code and a link step, so `--verilog`, `-c`, `--exe` and
-  `--link` report the capability by name at the call site instead of leaving an
-  unresolved symbol for a backend to trip over. The rule this protects is
-  documented in `docs/rt-runtime.md`: a capability a hardware kernel can call
-  must be `INLINE` or `PORT`.
+- **A CORE unit is bound by whichever linker the output uses** (`src/main.c`,
+  `src/link_api.c`): `--exe` emits it as a second object (`cf_rt_core.o`) for the
+  host linker, which is the first place "no archive, no `-l`" is directly
+  observable; `--link` compiles it as one more translation unit and lets the
+  finalizer resolve the relocations the references already recorded. `-c` cannot
+  carry it — one object is one unit — and `--verilog` has no link step, so those
+  two report the capability by name at the call site instead of leaving an
+  unresolved symbol for a backend to trip over. The rule this protects is in
+  `docs/rt-runtime.md`: a capability a hardware kernel can call must be `INLINE`
+  or `PORT`.
 - `cf_add_symbol()` moved from `src/api.c` to `src/runtime.c`, next to the
   resolver that reads its table, so the compiler binary can bind a CORE
   capability without linking the embeddable API object.
-- `tests/rt/test_rt_caps.py` grew two cases: the CORE values against an
-  independent Python reference with the binding trace asserted, and the refusal
-  on a non-JIT target. 16/16 pass.
+- `tests/rt/test_rt_caps.py` grew four cases: the CORE values against an
+  independent Python reference with the binding trace asserted, the refusal on a
+  target without a link step, an `--exe` build that links two objects and runs,
+  and a `--link` build across two translation units. 18/18 pass.
 
 ## [1.3.0] - 2026-12-14
 
