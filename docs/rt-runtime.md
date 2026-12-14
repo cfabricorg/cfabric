@@ -124,21 +124,47 @@ reported rather than silently miscompiled when a Verilog kernel requests it, and
 the same rule keeps a tracing collector off the retro targets. Nothing in the
 catalog so far is native-only.
 
-## Known limitation: repeated calls in one Verilog kernel
+## Known limitation: values that cross several state boundaries
 
-One capability call per hardware kernel is verified in Verilator. **Two or more
-consecutive calls to the same capability in one kernel do not currently
-simulate correctly**, and the same is true of the plain C equivalent, so this is
-an existing limitation of the HLS state scheduler rather than of synthesized
-capabilities. `tests/rt/test_rt_caps.py` covers the supported shape; the
-uncovered shape is recorded here rather than papered over.
+The RTL below is verified in Verilator: one capability call, two sequential
+pushes, a push loop, a round trip, and u32 arrays with conditional stores in a
+kernel that also prints.
 
-What makes it visible is that a capability is memory-touching and often called
-in a loop. The first divergence appears as a second store sequence reusing a
-base register and index computed for the first, and as load elimination across a
-store through the same pointer, so the second call observes stale header words.
+Two shapes still diverge from the native build:
 
-Fixing this belongs to the Verilog memory/state model, not to the catalog.
+- **A value that has to survive more than one memory loop in the same kernel.**
+  A push loop followed by a pop loop loses one element (native 15, RTL 10); the
+  reads and stores are individually correct, so the value is being carried
+  across a state boundary in a wire that is not preserved.
+- **Chained calls whose argument is a variable.** `c = cfrt_crc32(c, ..)` twice
+  computes the second CRC from the *original* `c`, so the second inlined body
+  reads a stale copy of the argument. The plain-C equivalent diverges the same
+  way, so this is the HLS state scheduler, not the catalog.
+
+Both are the same class of defect — a wire defined in one basic block and
+consumed in a later one — and both need work in the cross-block value
+preservation of `src/fpga/verilog.c`, not in the capability emitters.
+
+## The testbench memory model
+
+A kernel that mentions a global or a string (a `printf` format, for instance)
+gets the external memory port instead of local BRAM, and until recently the
+generated testbench modelled that memory as 1024 64-bit words addressed by
+`mem_addr[12:3]`. Two 32-bit elements at byte offsets 0 and 4 therefore aliased
+to the same word, and any u32 or u8 array in such a kernel produced wrong
+results in simulation while being correct natively — which is what made the
+first ring tests look like a scheduler bug.
+
+The model is now byte-addressed (`reg [7:0] mem [0:8191]`) and the module
+publishes `mem_size` (0 = 8, 1 = 16, 2 = 32, 3 = 64 bits) on every store so the
+testbench writes exactly the addressed bytes. Reads are assembled from the
+eight-byte little-endian window at `mem_addr`, so sub-word reads need no width.
+The data arena is preloaded byte by byte.
+
+Back-to-back memory operations also had to become width-correct: a narrow value
+stored into a 32-bit local BRAM cell used to be sliced as `w38[31:0]` on an
+8-bit wire, which Verilator rejects. `emit_verilog_wire_bits()` now widens or
+narrows a wire to an exact width before it enters a concatenation.
 
 ## Related fix
 

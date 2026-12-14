@@ -216,6 +216,56 @@ int main(void) {
     return out, ("verilator" if sim is not None else "skipped")
 
 
+def case_u32_array_rtl(tmp):
+    """A u32 array with conditional stores, in a kernel that also prints.
+
+    This is the shape that used to fail: the testbench modelled external memory
+    as 64-bit words, so `a[0]` and `a[1]` aliased. It also covers the local-BRAM
+    store path, whose narrow-value slices Verilator used to reject.
+    """
+    src = """
+#include <stdio.h>
+int main(void) {
+    unsigned a[4];
+    a[0] = 5;
+    a[1] = 0;
+    if (a[1] >= a[0]) a[1] = 0; else a[1] = a[1] + 1;
+    if (a[1] >= a[0]) a[1] = 0; else a[1] = a[1] + 1;
+    printf("%u\\n", a[1]);
+    return 0;
+}
+"""
+    rc, out = build(src, tmp, "u32_native")
+    assert rc == 0 and out == "2", f"u32 native: got {out!r}"
+    v = build(src, tmp, "u32", mode="--verilog")
+    sim = run_verilator(v, tmp, "u32")
+    if sim is not None:
+        assert 2 in sim, f"u32 RTL: got {sim}, want 2"
+    return out, ("verilator" if sim is not None else "skipped")
+
+
+def case_ring_multi_rtl(tmp):
+    """Two pushes and a count, in one kernel."""
+    src = """
+#include <stdio.h>
+int main(void) {
+    unsigned ring[16];
+    cfrt_ring_init(ring, 5);
+    cfrt_ring_push(ring, 1);
+    cfrt_ring_push(ring, 2);
+    printf("%u\\n", cfrt_ring_count(ring));
+    return 0;
+}
+"""
+    rc, out = build(src, tmp, "ring_multi_native")
+    assert rc == 0 and out == "2", f"ring multi native: got {out!r}"
+    v = build(src, tmp, "ring_multi", mode="--verilog")
+    sim = run_verilator(v, tmp, "ring_multi")
+    if sim is not None:
+        assert 2 in sim, f"ring multi RTL: got {sim}, want 2"
+    return out, ("verilator" if sim is not None else "skipped")
+
+
 def case_unknown(tmp):
     src = """
 int main(void) {
@@ -278,6 +328,8 @@ CASES = [
     ("ring_native", case_ring_native),
     ("ring_rtl", case_ring_rtl),
     ("ring_roundtrip_rtl", case_ring_roundtrip_rtl),
+    ("ring_multi_rtl", case_ring_multi_rtl),
+    ("u32_array_rtl", case_u32_array_rtl),
     ("unknown_capability", case_unknown),
     ("deterministic", case_deterministic),
     ("rt_list", case_list),

@@ -290,6 +290,34 @@ static void emit_verilog_wire_ref(uint16_t w, uint32_t cur_bb) {
     }
 }
 
+/* Emit `wire` widened or narrowed to exactly `bits`, so a sub-word value can go
+ * into a wide concatenation without an out-of-range slice. `w38[31:0]` on an
+ * 8-bit wire is legal reading but Verilator reports it, and this emitter
+ * generates such stores whenever a narrow constant or a u8/u16 value is written
+ * into a 32-bit BRAM cell. */
+static void emit_verilog_wire_bits(uint16_t w, int bits, uint32_t cur_bb) {
+    int have = (w < MAX_NODES) ? (int)s_v_bits[w] : bits;
+    if (have <= 0) have = 64;
+    if (w == WIRE_NONE) { v_printf("%d'd0", bits); return; }
+    if (have == bits) { emit_verilog_wire_ref(w, cur_bb); return; }
+    if (have > bits) {
+        emit_verilog_wire_ref(w, cur_bb);
+        v_printf("[%d:0]", bits - 1);
+        return;
+    }
+    if (s_v_uns[w]) {
+        v_printf("{{%d{1'b0}}, ", bits - have);
+        emit_verilog_wire_ref(w, cur_bb);
+        v_printf("}");
+    } else {
+        v_printf("{{%d{", bits - have);
+        emit_verilog_wire_ref(w, cur_bb);
+        v_printf("[%d]}}, ", have - 1);
+        emit_verilog_wire_ref(w, cur_bb);
+        v_printf("}");
+    }
+}
+
 static bool core_uses_ext_mem(uint32_t core_id) {
     if (core_id >= g_cf.core_count) return false;
     const IPCore *c = &g_cf.cores[core_id];
@@ -483,6 +511,10 @@ static void emit_verilog_core(const IPCore *core) {
         v_printf("    output reg  [63:0] mem_addr,\n");
         v_printf("    output reg  [63:0] mem_wdata,\n");
         v_printf("    output reg         mem_we,\n");
+        /* Byte width of the store: 0 = 8, 1 = 16, 2 = 32, 3 = 64. The testbench
+         * needs it to write only the addressed bytes; without it a byte-
+         * addressed model has no way to tell a u32 store from a u64 store. */
+        v_printf("    output reg  [1:0]  mem_size,\n");
         v_printf("    input  wire [63:0] mem_rdata,\n");
     }
     v_printf("    output reg  ");
@@ -588,6 +620,7 @@ static void emit_verilog_core(const IPCore *core) {
         if (c_mem) {
             v_printf("    wire [63:0] call_%u_mem_addr, call_%u_mem_wdata;\n", cid, cid);
             v_printf("    wire call_%u_mem_we;\n", cid);
+            v_printf("    wire [1:0]  call_%u_mem_size;\n", cid);
         }
         uint8_t crb = callee->hls_ret_bits > 0 ? callee->hls_ret_bits : 64;
         v_printf("    wire "); v_emit_decl_type(crb, callee->hls_ret_unsigned); v_printf(" call_%u_result;\n", cid);
@@ -599,7 +632,7 @@ static void emit_verilog_core(const IPCore *core) {
         }
         if (c_mem) {
             v_printf("        .mem_addr(call_%u_mem_addr), .mem_wdata(call_%u_mem_wdata),\n", cid, cid);
-            v_printf("        .mem_we(call_%u_mem_we), .mem_rdata(mem_rdata),\n", cid);
+            v_printf("        .mem_we(call_%u_mem_we), .mem_size(call_%u_mem_size), .mem_rdata(mem_rdata),\n", cid, cid);
         }
         v_printf("        .result(call_%u_result), .done(call_%u_done)\n", cid, cid);
         v_printf("    );\n");
@@ -639,6 +672,7 @@ static void emit_verilog_core(const IPCore *core) {
         v_printf("        mem_addr    = 64'd0;\n");
         v_printf("        mem_wdata   = 64'd0;\n");
         v_printf("        mem_we      = 1'b0;\n");
+        v_printf("        mem_size    = 2'd3;\n");
     }
     if (use_local_bram) {
         v_printf("        lmem_addr   = 64'd0;\n");
@@ -1003,22 +1037,28 @@ static void emit_verilog_core(const IPCore *core) {
                 uint8_t mk = MEM_AUX_KIND(n->aux);
                 if (use_local_bram && (mk == MEM_I32 || mk == MEM_U32)) {
                     v_printf("                %s = %s[2] ? {", wbus, abus);
-                    emit_verilog_wire_ref(n->in2, b);
-                    v_printf("[31:0], lmem_rdata[31:0]} : {lmem_rdata[63:32], ");
-                    emit_verilog_wire_ref(n->in2, b);
-                    v_printf("[31:0]};\n");
+                    emit_verilog_wire_bits(n->in2, 32, b);
+                    v_printf(", lmem_rdata[31:0]} : {lmem_rdata[63:32], ");
+                    emit_verilog_wire_bits(n->in2, 32, b);
+                    v_printf("};\n");
                 } else if (use_local_bram && (mk == MEM_I16 || mk == MEM_U16)) {
                     v_printf("                %s = (lmem_rdata & ~(64'hFFFF << (%s[2:1] * 16))) | ({48'd0, ", wbus, abus);
-                    emit_verilog_wire_ref(n->in2, b);
-                    v_printf("[15:0]} << (%s[2:1] * 16));\n", abus);
+                    emit_verilog_wire_bits(n->in2, 16, b);
+                    v_printf("} << (%s[2:1] * 16));\n", abus);
                 } else if (use_local_bram && (mk == MEM_I8 || mk == MEM_U8)) {
                     v_printf("                %s = (lmem_rdata & ~(64'hFF << (%s[2:0] * 8))) | ({56'd0, ", wbus, abus);
-                    emit_verilog_wire_ref(n->in2, b);
-                    v_printf("[7:0]} << (%s[2:0] * 8));\n", abus);
+                    emit_verilog_wire_bits(n->in2, 8, b);
+                    v_printf("} << (%s[2:0] * 8));\n", abus);
                 } else {
                     v_printf("                %s = ", wbus); emit_verilog_wire_ref(n->in2, b); v_printf(";\n");
                 }
                 v_printf("                %s    = 1'b1;\n", ebus);
+                if (!use_local_bram) {
+                    uint8_t sz = (mk == MEM_I8 || mk == MEM_U8) ? 0u
+                               : (mk == MEM_I16 || mk == MEM_U16) ? 1u
+                               : (mk == MEM_I32 || mk == MEM_U32) ? 2u : 3u;
+                    v_printf("                mem_size  = 2'd%u;\n", (unsigned)sz);
+                }
                 break;
             }
             case OP_GLOB_ADDR:
@@ -1109,6 +1149,7 @@ static void emit_verilog_core(const IPCore *core) {
             v_printf("                mem_addr  = call_%u_mem_addr;\n", cid);
             v_printf("                mem_wdata = call_%u_mem_wdata;\n", cid);
             v_printf("                mem_we    = call_%u_mem_we;\n", cid);
+            v_printf("                mem_size  = call_%u_mem_size;\n", cid);
         }
         v_printf("                if (call_%u_done) begin\n", cid);
         v_printf("                    w%u = call_%u_result;\n", ci, cid);
@@ -1320,10 +1361,30 @@ void cf_verilog_emit_tb(int out_fd) {
         v_printf("    wire [63:0] mem_addr;\n");
         v_printf("    wire [63:0] mem_wdata;\n");
         v_printf("    wire        mem_we;\n");
+        v_printf("    wire [1:0]  mem_size;\n");
         v_printf("    wire [63:0] mem_rdata;\n");
-        v_printf("    reg  [63:0] mem [0:1023];\n");
-        v_printf("    assign mem_rdata = mem[mem_addr[12:3]];\n");
-        v_printf("    always @(posedge clk) if (mem_we) mem[mem_addr[12:3]] <= mem_wdata;\n");
+        /* Byte-addressed: a u32 array element and its neighbour must not alias,
+         * and sub-word reads take the low bytes of an eight-byte little-endian
+         * window, which is what the emitter expects. */
+        v_printf("    reg  [7:0] mem [0:8191];\n");
+        v_printf("    assign mem_rdata = { mem[mem_addr + 7], mem[mem_addr + 6],\n");
+        v_printf("                        mem[mem_addr + 5], mem[mem_addr + 4],\n");
+        v_printf("                        mem[mem_addr + 3], mem[mem_addr + 2],\n");
+        v_printf("                        mem[mem_addr + 1], mem[mem_addr] };\n");
+        v_printf("    always @(posedge clk) if (mem_we) begin\n");
+        v_printf("        mem[mem_addr] <= mem_wdata[7:0];\n");
+        v_printf("        if (mem_size >= 2'd1) mem[mem_addr + 1] <= mem_wdata[15:8];\n");
+        v_printf("        if (mem_size >= 2'd2) begin\n");
+        v_printf("            mem[mem_addr + 2] <= mem_wdata[23:16];\n");
+        v_printf("            mem[mem_addr + 3] <= mem_wdata[31:24];\n");
+        v_printf("        end\n");
+        v_printf("        if (mem_size >= 2'd3) begin\n");
+        v_printf("            mem[mem_addr + 4] <= mem_wdata[39:32];\n");
+        v_printf("            mem[mem_addr + 5] <= mem_wdata[47:40];\n");
+        v_printf("            mem[mem_addr + 6] <= mem_wdata[55:48];\n");
+        v_printf("            mem[mem_addr + 7] <= mem_wdata[63:56];\n");
+        v_printf("        end\n");
+        v_printf("    end\n");
     }
     if (top_stream) {
         v_printf("    wire out_valid;\n");
@@ -1347,7 +1408,8 @@ void cf_verilog_emit_tb(int out_fd) {
     }
     if (top_has_mem) {
         v_printf("        .mem_addr(mem_addr),\n        .mem_wdata(mem_wdata),\n");
-        v_printf("        .mem_we(mem_we),\n        .mem_rdata(mem_rdata),\n");
+        v_printf("        .mem_we(mem_we),\n        .mem_size(mem_size),\n");
+        v_printf("        .mem_rdata(mem_rdata),\n");
     }
     if (top_stream) {
         v_printf("        .out_valid(out_valid),\n        .out_ready(out_ready),\n");
@@ -1358,14 +1420,10 @@ void cf_verilog_emit_tb(int out_fd) {
     v_printf("    initial begin\n");
     if (top_has_mem) {
         v_printf("        integer mi;\n");
-        v_printf("        for (mi = 0; mi < 1024; mi = mi + 1) mem[mi] = 64'd0;\n");
-        for (uint32_t off = 0; off < g_cf.data_used && (off >> 3) < 1024; off += 8) {
-            uint64_t val = 0;
-            uint32_t rem = g_cf.data_used - off;
-            memcpy(&val, &g_cf.data_arena[off], rem < 8 ? rem : 8);
-            if (val != 0) {
-                v_printf("        mem[%u] = 64'h%016llx;\n", off >> 3, (unsigned long long)val);
-            }
+        v_printf("        for (mi = 0; mi < 8192; mi = mi + 1) mem[mi] = 8'd0;\n");
+        for (uint32_t off = 0; off < g_cf.data_used && off < 8192; off++) {
+            uint8_t byte = (uint8_t)g_cf.data_arena[off];
+            if (byte) v_printf("        mem[%u] = 8'h%02x;\n", off, (unsigned)byte);
         }
     }
     v_printf("        clk = 0; rst_n = 0; %s = 0;%s\n",

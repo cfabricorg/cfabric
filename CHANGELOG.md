@@ -409,6 +409,20 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Fixed
 
+- **`--verilog` testbench memory aliased sub-word data** (`src/fpga/verilog.c`):
+  a kernel that mentions a global or a string gets the external memory port, and
+  the generated testbench modelled that memory as 1024 64-bit words addressed by
+  `mem_addr[12:3]`. Two 32-bit elements at byte offsets 0 and 4 therefore hit the
+  same word, so any u32 or u8 array in such a kernel simulated incorrectly while
+  being correct natively — which made the first ring tests look like a state
+  scheduler bug. Memory is now byte-addressed, modules publish `mem_size`
+  (8/16/32/64) on every store so the testbench writes exactly the addressed
+  bytes, reads are assembled from an eight-byte little-endian window, and the
+  data arena is preloaded byte by byte.
+- **`--verilog` narrow stores into local BRAM** (`src/fpga/verilog.c`): a value
+  narrower than the cell was sliced as `w38[31:0]` on an 8-bit wire, which
+  Verilator rejects. `emit_verilog_wire_bits()` widens or narrows a wire to an
+  exact width before it enters a concatenation.
 - **`--verilog`: signed immediates in `OP_MUX_CMP_IMM`** (`src/fpga/verilog.c`):
   the emitter printed two width prefixes on one literal (`64'sd64'd100`), which
   is not valid Verilog, so any kernel whose control flow was if-converted into a
