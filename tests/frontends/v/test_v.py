@@ -2258,6 +2258,66 @@ fn main() {{
     assert failed.returncode and "too many parameters with implicit return storage" in failed.stderr, failed
 
 
+def test_generic_struct_literals():
+    declarations = """
+struct Config {
+    name string @[required]
+    count int = 42
+}
+type ConfigAlias = Config
+struct User { count int }
+struct Holder[T] { value T }
+struct Reference { value &int }
+struct Wrong { name int }
+fn make[T]() T { return T{} }
+fn optional[T]() ?T { return ?T{} }
+fn wrap[T]() Holder[T] { return Holder[T]{} }
+"""
+    required = "field 'Config.name' must be initialized"
+    reference = "reference field 'Reference.value' must be initialized"
+    for expr, message in (
+        ("make[Config]()", required),
+        ("make[ConfigAlias]()", required),
+        ("optional[Config]()", required),
+        ("?Config{}", required),
+        ("wrap[Config]()", required),
+        ("make[Reference]()", reference),
+        ("optional[Reference]()", reference),
+        ("Reference{}", reference),
+    ):
+        source = declarations + f"fn main() {{ _ = make[User]()\n_ = {expr} }}"
+        failed = run(CFABRIC, "--lang=v", "-e", source, check=False)
+        assert failed.returncode == 1 and message in failed.stderr, failed
+
+    run(CFABRIC, "--lang=v", "-e", declarations + """
+struct Pointers {
+    bytes byteptr
+    text charptr
+    value &int = unsafe { nil }
+}
+fn main() {
+    _ = make[Pointers]()
+    _ = wrap[&int]()
+    _ = $zero(Reference)
+}
+""")
+
+    for fields, message in (
+        ("count: 9", required),
+        ("name: 'a', name: 'b'", "duplicate field"),
+        ("name: 1", "expected string, got int"),
+        ("...base, missing: 1", "unknown field 'missing'"),
+        ("...base, count: 'bad'", "expected int, got string"),
+        ("...Wrong{}, count: 3", "expected Config, got Wrong"),
+    ):
+        source = declarations + f"""
+fn update[T](base T) T {{ return T{{{fields}}} }}
+fn main() {{ _ = update(Config{{name: 'ok'}}) }}
+"""
+        failed = run(CFABRIC, "--lang=v", "-e", source, check=False)
+        assert failed.returncode == 1 and message in failed.stderr, failed
+
+
 def test_generic_constraints():
     declarations = """
 type Number = int | f64
@@ -3892,6 +3952,7 @@ def main():
     test_variadic_functions()
     test_option_pointers()
     test_wide_calls()
+    test_generic_struct_literals()
     test_generic_constraints()
     test_comparison_methods()
     test_match_evaluation_order()

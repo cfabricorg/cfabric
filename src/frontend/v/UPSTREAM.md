@@ -60,12 +60,12 @@ interface. A safe implementation can satisfy either interface declaration.
 The PR also marks the `free()` methods of `hash.Hash`, `log.Logger`, and
 `rand.PRNG` unsafe.
 
-## Empty generic literals bypass required-field checks
+## Generic struct literals check fields after specialization
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/34061**
+**Fixed in https://github.com/vlang/v/pull/34061**
 
-Reference V 0.5.3 (`3845720`) on macOS ARM64 prints `0` for this program
-with `v -gc none run main.v`.
+Reference V (`4215ed6`) and CFabric reject this program because the
+specialized literal omits `Config.name`.
 
 ```v
 struct Config {
@@ -81,15 +81,9 @@ fn main() {
 }
 ```
 
-Changing the expression to `Config{}.name.len` gives a compile-time error
-because `Config.name` must be initialized. The installed `json2` decoder
-uses the generic form when decoding a nested `null` into a struct. CFabric
-follows reference V for the empty generic literal and checks required fields
-on the named struct literal.
-
-The upstream PR applies the required-field check to `T{}` after generic
-specialization. It updates `json2` to use `$zero(T)` for struct defaults,
-preserving lenient decoding of nested `null` values.
+Replacing `T{}` with `$zero(T)` applies declared defaults without checking
+required fields and prints `0`. The updated `json2` decoder uses this form
+to preserve lenient decoding of nested `null` values.
 
 ## Addressing an option field differs between named and reflected fields
 

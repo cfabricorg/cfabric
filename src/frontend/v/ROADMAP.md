@@ -391,7 +391,10 @@ names, types, attributes, and embedding.
 addressed field can use application storage so that a returned reference
 remains valid. References to fields of borrowed records follow the
 referenced record's lifetime.
-`T{}` and `$zero(T)` use the bound type's default values.
+When `T` resolves to a struct, `T{}` and `?T{}` check required and reference
+fields just like concrete literals. A valid `?T{}` yields `none`.
+`$zero(T)` applies field defaults without those checks. Returning it as
+`?T` wraps the default value in a present option.
 `static` locals in unsafe code support scalar constants and nil typed
 references. Each generic specialization keeps its own storage.
 Static structs with scalar fields and constant defaults also use persistent

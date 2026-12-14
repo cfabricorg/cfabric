@@ -255,7 +255,7 @@ typedef struct {
     VMemberAttributes attributes;
     VType type;
     bool public, mutable, embedded, inline_array, array_binding, required, borrowed_record;
-    bool has_default;
+    bool has_default, reference;
     VScalar initial;
 } VField;
 
@@ -3622,10 +3622,17 @@ static VValue initialize_field_default(VParser *p, const VRecord *owner, const V
     return value;
 }
 
-static void check_required_fields(VParser *p, VType type, size_t initialized, int at) {
+static void check_omitted_field(const VRecord *record, const VField *field, bool references, int at) {
+    if (field->required)
+        cf_die(at, "V: field '%s.%.*s' must be initialized", record->name, CF_STR_FMT(field->name));
+    if (references && field->reference && !field->has_default && !field->default_expression)
+        cf_die(at, "V: reference field '%s.%.*s' must be initialized", record->name, CF_STR_FMT(field->name));
+}
+
+static void check_required_fields(VParser *p, VType type, size_t initialized, bool references, int at) {
     if (array_type(type)) {
         VArrayType array = array_of(type);
-        if (array.length) check_required_fields(p, array.element, SIZE_MAX, at);
+        if (array.length) check_required_fields(p, array.element, SIZE_MAX, false, at);
         return;
     }
     if (!record_type(type) || option_type(type)) return;
@@ -3636,11 +3643,16 @@ static void check_required_fields(VParser *p, VType type, size_t initialized, in
     for (uint32_t i = 0; i < count; i++) {
         if (initialized != SIZE_MAX && initialized_fields.data[initialized + i]) continue;
         const VField *field = &record->fields[i];
-        if (field->required)
-            cf_die(at, "V: field '%s.%.*s' must be initialized", record->name, CF_STR_FMT(field->name));
-        if (!field->default_expression) check_required_fields(p, field->type, SIZE_MAX, at);
+        check_omitted_field(record, field, references, at);
+        if (!field->default_expression)
+            check_required_fields(p, field->type, SIZE_MAX, references && !record->is_sum, at);
     }
     p->depth--;
+}
+
+static void check_literal_fields(VParser *p, const VRecord *record, size_t initialized, int at) {
+    /* V allows implicit reference defaults in parameterized literals such as Box[&int]{}. */
+    check_required_fields(p, record->type, initialized, !record->generic, at);
 }
 
 static void initialize_field(VParser *p, const VRecord *record, VValue value, const VField *field) {
@@ -3733,7 +3745,7 @@ static void record_literal_field(const VRecord *record, size_t first, const VFie
 }
 
 static void complete_record_literal(VParser *p, const VRecord *record, VValue result,
-                                    size_t first, uint32_t offset, int at) {
+                                    size_t first, uint32_t offset, bool references, int at) {
     enter(p);
     for (uint32_t i = 0; i < record->field_count; i++) {
         const VField *field = &record->fields[i];
@@ -3747,13 +3759,12 @@ static void complete_record_literal(VParser *p, const VRecord *record, VValue re
             }
         }
         if (initialized) continue;
-        if (field->required)
-            cf_die(at, "V: field '%s.%.*s' must be initialized", record->name, CF_STR_FMT(field->name));
+        check_omitted_field(record, field, references, at);
         if (field->embedded) {
             VValue nested = record_at(p, result, field->type, field->offset);
-            complete_record_literal(p, record_of(field->type), nested, first, address, at);
+            complete_record_literal(p, record_of(field->type), nested, first, address, references, at);
         } else {
-            if (!field->default_expression) check_required_fields(p, field->type, SIZE_MAX, at);
+            if (!field->default_expression) check_required_fields(p, field->type, SIZE_MAX, references, at);
             initialize_field(p, record, result, field);
         }
     }
@@ -3822,9 +3833,9 @@ static VValue record_init(VParser *p, VRecord *record, int end, int opening_line
     if (position && position != record->field_count)
         cf_die(line(p), "V: positional '%s' literal requires all fields", record->name);
     if (!spread && !record->is_union) {
-        if (embedded) complete_record_literal(p, record, value, initialized, 0, opening_line);
+        if (embedded) complete_record_literal(p, record, value, initialized, 0, !record->generic, opening_line);
         else {
-            check_required_fields(p, value.type, initialized, opening_line);
+            check_literal_fields(p, record, initialized, opening_line);
             initialize_fields(p, record, value, initialized);
         }
     }
@@ -5378,6 +5389,7 @@ static double float_literal(VToken tok) {
 
 static VValue interpolate_string(VParser *p, VToken text);
 static bool parenthesized_map_update(VParser *p, bool lower);
+static bool comptime_struct_type(VType type);
 
 static VValue named_initializer(VParser *p, VType type, int at) {
     if (array_type(type)) return sized_array_literal(p, type);
@@ -5401,6 +5413,8 @@ static VValue operand(VParser *p) {
         VType item = record_of(type)->fields[0].type;
         if (kind(p) == '{') {
             if (peek(p) == '}') {
+                if (comptime_struct_type(item))
+                    check_literal_fields(p, record_of(item), SIZE_MAX, tok.line);
                 v_advance(&p->lex);
                 v_advance(&p->lex);
                 return default_value(p, type);
@@ -5583,7 +5597,7 @@ static VValue operand(VParser *p) {
         if (index < 0 && kind(p) == '{') {
             if (cf_str_eq(tok.text, CF_STR_LIT("string"))) return raw_string_literal(p, tok.line);
             VType type = bound_type(p, tok.text);
-            if (type && peek(p) == '}') {
+            if (type && !comptime_struct_type(type) && peek(p) == '}') {
                 v_advance(&p->lex);
                 v_advance(&p->lex);
                 return default_value(p, type);
@@ -11117,6 +11131,7 @@ static void layout_fields(VParser *p, VRecord *record) {
         bool embedded = kind(p) == '.' || (isupper((unsigned char)field.text.ptr[0]) &&
             (line(p) != field.line || kind(p) == '}' || kind(p) == ';' || kind(p) == '['));
         if (embedded) p->lex = start;
+        CfStr spelling = token(p).text;
         VType type = parse_type(p);
         VRecord *nested = record_type(type) ? record_of(type) : NULL;
         if (embedded) {
@@ -11202,6 +11217,9 @@ static void layout_fields(VParser *p, VRecord *record) {
                 }
             }
         }
+        /* byteptr and charptr share storage types with &u8 and &char but allow implicit nil. */
+        member->reference = record->module != V_C_NAMESPACE && (pointer_type(type) || underlying(type) == VT_C_STRING) &&
+                            !cf_str_eq(spelling, CF_STR_LIT("byteptr")) && !cf_str_eq(spelling, CF_STR_LIT("charptr"));
         member->attributes = parse_member_attributes(p, &member->required);
         size += (uint32_t)offset;
         if (size > record->size) record->size = size;

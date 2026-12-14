@@ -547,7 +547,7 @@ static VStaticValue parse_static_record(VParser *p, CfStr constant_name, VLexer 
     p->depth--;
     if (position && position != record->field_count)
         cf_die(at, "V: positional '%s' literal requires all fields", record->name);
-    check_required_fields(p, type, initialized, at);
+    check_literal_fields(p, record, initialized, at);
     initialized_fields.count = initialized;
     uint32_t first = finish_static_items(base, true, at);
     return (VStaticValue){.type = type, .first = first, .count = record->field_count};

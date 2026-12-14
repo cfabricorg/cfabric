@@ -239,6 +239,7 @@ struct Defaults {
 
 struct RequiredValue {
 	name string @[required]
+	count int = 42
 }
 
 fn default_literal[T]() T {
@@ -247,6 +248,32 @@ fn default_literal[T]() T {
 
 fn zero_value[T]() T {
 	return $zero(T)
+}
+
+fn absent_value[T]() ?T {
+	return ?T{}
+}
+
+fn present_default[T]() ?T {
+	return $zero(T)
+}
+
+fn named_value[T](name string) T {
+	return T{name: name}
+}
+
+fn with_count[T](base T, count int) T {
+	return T{...base, count: count}
+}
+
+fn test_generic_struct_literals() {
+	base := named_value[RequiredValue]('example')
+	assert base.count == 42
+	updated := with_count(base, 9)
+	assert updated.name == base.name && updated.count == 9
+	assert absent_value[Defaults]() == none
+	present := present_default[RequiredValue]() or { panic('missing default') }
+	assert present.name == '' && present.count == 42
 }
 
 fn cast_value[T](value T) T {
@@ -267,7 +294,7 @@ fn test_generic_default_values() {
 	assert default_literal[Defaults]().value == 5
 	assert default_literal[int]() == 0
 	assert default_literal[[]int]().len == 0
-	assert default_literal[RequiredValue]().name == ''
+	assert zero_value[RequiredValue]().name == ''
 	assert zero_value[Defaults]().value == 5
 	assert zero_value[string]() == ''
 	assert cast_value[string]('text') == 'text'
