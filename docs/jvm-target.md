@@ -7,9 +7,9 @@ block-local temp reuse, classfile v52 with a verifier-derived `StackMapTable`,
 formatted output into a buffer and into a runtime format, strings, memory,
 math, `strto*`, `qsort`), heap stack frames for address-taken locals and
 `alloca`, self tail-call loops, function pointers, atomics, variadic
-definitions and computed goto. **49/49** differential programs run under
-`java` with `clang`-identical stdout, measured against OpenJDK 27, `javac` and
-`clang`.
+definitions, computed goto and the full C formatter. **50/50** differential
+programs run under `java` with `clang`-identical stdout, measured against
+OpenJDK 27, `javac` and `clang`.
 
 This document is both the plan and the working todo. Numbers are only reported
 when they come from a run; the measurement protocol is in
@@ -152,7 +152,7 @@ Invariants the verifier enforces:
    tail-call rewriting, computed goto, `alloca`, `qsort` and split methods
    that carry a frame.
    *Exit met*: every program in the differential corpus matches `clang -O2`
-   (49/49), including a self-hosting compiler whose initializer core splits
+   (50/50), including a self-hosting compiler whose initializer core splits
    into 200+ parts.
 6. **M6 — measurement.** ✅ (first version)
    Harness across native JIT / clang / javac / JVM with `-Xint`, C1-only and
@@ -295,10 +295,11 @@ Plan, in measured increments:
       whose address is taken in the function, with a trap (throw) for a value
       the switch does not name. The verifier gives `ST_JMP_IND` one CFG edge
       per address-taken label, so frames and reachability come from the same
-      dataflow as static branches. A computed-goto core stays monolithic (the
-      label set cannot travel through the splitter's state arrays). Unlocks 36;
-      `tests/jvm/computed_goto.c` covers forward/backward dispatch, a local
-      table and address identity.
+      dataflow as static branches. In a split core each case stores the live
+      locals and returns the target part's index, so the label set crosses
+      parts as data. Unlocks 36; `tests/jvm/computed_goto.c` covers
+      forward/backward dispatch, a local table and address identity, and a
+      generated >64 KiB dispatcher runs through the automatic split.
 - [x] **M5.9 — alloca.** `__builtin_alloca` is accepted for this target. The
       size is evaluated once, the frame arena is bumped by
       `((size + 15) & ~15) + 16`, and the returned address is rounded up to 16
@@ -358,7 +359,8 @@ whose stdout and exit code are diffed against `clang -O2`.
 | after computed goto | 44/49 |
 | after `alloca` | 45/49 |
 | after `qsort` and `vsnprintf` | 47/49 |
-| after scalar SIMD and framed split methods | **49/49** |
+| after scalar SIMD and framed split methods | 49/49 |
+| after the formatter, runtime formats, strto*, heapsort and malloc reuse | **50/50** |
 
 **The first M5 increments found seven real backend bugs**, all now fixed and
 covered by the suite:
@@ -880,19 +882,18 @@ region-aware parts that starts from the drawdown in its `Pending work` row.
   to fit; `free` returns blocks to the list for reuse.
 - A framed core (address-taken locals or `alloca`) can be split: the frame
   base travels in the splitter's state arrays and the dispatcher owns its
-  allocation and release. A computed-goto core still cannot split, because its
-  address-taken label set is function-local and cannot cross part methods.
+  allocation and release. A computed-goto core splits too: the address-taken
+  labels always start parts and the tableswitch returns a part index.
 - `alloca` memory comes from the frame arena and is freed by the return that
   ends the activation, exactly like C. A loop that allocates keeps growing the
   arena until the function returns (also like C); the region is 16 MiB.
 - Only *self* tail calls become loops; mutual tail recursion still consumes the
   JVM stack.
-- A computed-goto core is emitted as one method: the set of address-taken
-  labels has to share one bytecode range, so the splitter leaves such a core
-  monolithic (and a >64 KiB one would be rejected). Label addresses are the
-  core's dense ids plus one, so they can be stored and compared but mean
-  nothing outside the function; a static initializer cannot hold one (the
-  frontend diagnoses it; use a local array).
+- Label addresses are the core's dense ids plus one, so they can be stored
+  and compared but mean nothing outside the function; a static initializer
+  cannot hold one (the frontend diagnoses it; use a local array). A
+  computed-goto core used to be kept monolithic; it now splits like any
+  other, with the label set carried as part indices.
 - `printf`/`snprintf` `%f` on a negative zero prints `0.0000` without the sign:
   the exact formatter goes through `BigDecimal`, which has no signed zero. The
   value keeps its sign in arithmetic; only the printed sign is lost (the
