@@ -2578,6 +2578,7 @@ static CF_NOINLINE ExprVal finish_call_by_name(CfStr name, uint32_t line, uint32
             s_cur_core->local_mem_bytes = (s_cur_core->local_mem_bytes + al - 1) & ~(al - 1);
             int32_t off = (int32_t)s_cur_core->local_mem_bytes;
             s_cur_core->local_mem_bytes += sz;
+            cf_record_local_object(s_cur_core, (uint32_t)off, sz);
             uint16_t dst = emit_node(OP_STACK_ADDR, FLAG_PURE, 0,
                                      WIRE_NONE, WIRE_NONE, WIRE_NONE, off);
             emit_struct_copy(dst, call_w, sz);
@@ -3254,6 +3255,7 @@ static ExprVal synth_cond_tail(ExprVal first) {
             uint16_t tmp = emit_node(OP_STACK_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
                                      WIRE_NONE, (int32_t)s_cur_core->local_mem_bytes);
             s_cur_core->local_mem_bytes += bytes;
+            cf_record_local_object(s_cur_core, (uint32_t)g_cf.nodes[tmp].imm, bytes);
 
             uint32_t lbl_else = alloc_label();
             uint32_t lbl_end  = alloc_label();

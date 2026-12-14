@@ -274,6 +274,9 @@ static ArrayDimension *s_array_shape;
 static uint32_t s_array_shapes;
 static size_t s_array_capacity;
 
+static uint32_t s_local_object_count;
+static size_t   s_local_object_capacity;
+
 void cf_reset_ir(void) {
     g_cf.node_count = 0;
     g_cf.const_count = 0;
@@ -298,6 +301,7 @@ void cf_reset_ir(void) {
     g_cf.partial_object_ir = false;
     cf_unit_transition(CF_UNIT_RESET);
     s_param_type_count = 0;
+    s_local_object_count = 0;
     s_body_param_count = 0;
     s_array_shapes = 0;
 }
@@ -404,6 +408,29 @@ static void *grow_param_pool(void *entries, size_t *capacity, size_t needed, siz
     if (!grown) cf_die(0, "cannot grow function parameter table");
     *capacity = next;
     return grown;
+}
+
+/* Local objects of the core being synthesized, appended to one translation
+ * unit pool.  Recording is in core creation order; a frontend that appends to
+ * an older core after starting another marks its extent list unusable so SROA
+ * falls back to the whole-frame rule. */
+void cf_record_local_object(IPCore *core, uint32_t off, uint32_t size) {
+    if (!core || core->local_objs_lost) return;
+    if (core->local_obj_count == 0) core->local_obj_offset = s_local_object_count;
+    else if (core->local_obj_offset + core->local_obj_count != s_local_object_count) {
+        core->local_objs_lost = 1;
+        return;
+    }
+    if (s_local_object_count >= s_local_object_capacity) {
+        g_cf.local_objects = grow_param_pool(g_cf.local_objects, &s_local_object_capacity,
+                                             s_local_object_count + 1,
+                                             sizeof(*g_cf.local_objects));
+    }
+    g_cf.local_objects[s_local_object_count].off = off;
+    g_cf.local_objects[s_local_object_count].size = size;
+    s_local_object_count++;
+    g_cf.local_object_count = s_local_object_count;
+    core->local_obj_count++;
 }
 
 uint32_t cf_reserve_param_types(uint8_t count) {

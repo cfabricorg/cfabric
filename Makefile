@@ -277,6 +277,7 @@ test: all x64
 	python3 tests/integration/test_hosted.py
 	python3 tests/frontends/c/test_boundaries.py
 	python3 tests/core/test_correctness_fixes.py
+	python3 tests/core/test_sroa_objects.py
 	python3 tests/core/test_timing.py
 	python3 tests/frontends/c/test_redeclarations.py
 	python3 tests/core/test_switch_dispatch.py
@@ -662,6 +663,7 @@ test-portable: all
 	python3 tests/differential/run_tests.py
 	python3 tests/frontends/c/test_boundaries.py
 	python3 tests/core/test_correctness_fixes.py
+	python3 tests/core/test_sroa_objects.py
 	python3 tests/core/test_timing.py
 	python3 tests/frontends/c/test_redeclarations.py
 	python3 tests/core/test_switch_dispatch.py

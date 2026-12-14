@@ -833,6 +833,12 @@ typedef struct {
     void    *resolved_addr;     /* dlsym(name); for a var, the object's address */
 } ExternFn;
 
+/* One local object's extent inside a core's stack frame. */
+typedef struct {
+    uint32_t off;
+    uint32_t size;
+} CfLocalObject;
+
 typedef struct {
     char     name[CF_IDENT_SIZE];
     void    *addr;
@@ -871,6 +877,11 @@ typedef struct {
     bool     private_abi;     /* Skip public JIT lookup for an internal calling convention. */
     uint32_t start_node;
     uint32_t end_node;
+    /* Extents of the C local objects in this core's stack frame, recorded by
+     * the frontend so SROA can confine a leaked address to its object. */
+    uint32_t local_obj_offset;
+    uint16_t local_obj_count;
+    uint16_t local_objs_lost;
     uint32_t cold_start;       /* Start of outlined cold loop-exit blocks (0 if none) */
     uint16_t num_int_flops;    /* Integer Flip-Flop slots used */
     uint16_t num_fp_flops;     /* FP Flip-Flop slots used */
@@ -973,6 +984,8 @@ typedef struct {
     uint32_t  fn_sig_count;
     /* Translation-unit pools. Offsets survive growth while parsing. */
     CType         *param_types;
+    CfLocalObject *local_objects;
+    uint32_t  local_object_count;
     FunctionParam *body_params;
     GlobalInit    *global_inits;
     uint32_t  global_init_count;
@@ -1486,6 +1499,7 @@ static inline uint32_t cf_new_label(int line) {
 void     cf_add_include_dir(const char *dir);
 void     cf_reset_ir(void);
 void     cf_reset_core(IPCore *core);
+void     cf_record_local_object(IPCore *core, uint32_t off, uint32_t size);
 uint32_t cf_reserve_param_types(uint8_t count);
 uint16_t cf_append_fn_sig(FnSig sig, int line);
 uint32_t cf_save_body_params(const CfStr *names, uint8_t count);

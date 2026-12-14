@@ -347,7 +347,9 @@ static uint32_t reserve_local_storage(CType type, uint8_t requested) {
      * doublewords), so even a char array must start at a word boundary. */
     if (align < 4) align = 4;
     uint32_t off = (s_cur_core->local_mem_bytes + align - 1) & ~(align - 1);
-    s_cur_core->local_mem_bytes = off + cf_type_size(type);
+    uint32_t size = cf_type_size(type);
+    s_cur_core->local_mem_bytes = off + size;
+    cf_record_local_object(s_cur_core, off, size);
     return off;
 }
 

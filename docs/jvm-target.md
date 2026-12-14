@@ -336,9 +336,9 @@ Plan, in measured increments:
       every part start except the last one, so a single-block method could
       claim "1 part" and still exceed 64 KiB. The generated >64 KiB test now
       has a framed variant. Unlocks 38 — the differential corpus is complete.
-- [ ] **Beyond the corpus:** see [Pending work](#pending-work). The two
-      JVM-specific items are native `V*` lowering and splitting a computed-goto
-      core; both are improvements, not conformance gaps.
+- [ ] **Beyond the corpus:** see [Pending work](#pending-work). The
+      JVM-specific item left is native `V*` lowering; it is an improvement,
+      not a conformance gap.
 
 ### M5 delta (libc, frames, tail calls)
 
@@ -397,8 +397,10 @@ Later increments found more, each pinned by a test: an argument temp retired
 at the `ARG` node instead of the call that reads it (function pointers), the
 atomic store operand order, `alloca`'s result missing a temp (it overwrote
 another value's slot), SROA promoting one element of an escaping struct array
-(see [Pending work](#pending-work) for the conservative follow-up), and the
-splitter never recording the last mid-block segment start.
+(the taint is now scoped to the local object since the C frontend records each
+object's frame extent, so one escaping struct no longer disables promotion for
+the whole function), and the splitter never recording the last mid-block
+segment start.
 
 **What the shim is not.** It is not a general runtime library: only the
 functions listed above exist, and each format conversion must be one the shim
@@ -790,19 +792,13 @@ python3 bench/jvm/run.py --quick --modes all
 
 ## Pending work
 
-The differential corpus is complete (49/49), so everything below is an
+The differential corpus is complete (50/50), so everything below is an
 improvement beyond it rather than a conformance gap. Sizes are rough: S is a
 localised change, M needs a design decision, L is a project of its own.
 
 | Area | Task | Why it matters | Size |
 | :--- | :--- | :--- | :--- |
 | Codegen | Lower the `V*` ops natively | Vectorised C currently runs as its scalar loop. Emitting 128-bit values (two `long`s or an arena-backed temp) for `VLOAD`/`VADD`/`VMAX`/`VMIN`/`VSPLAT`/`VSTORE` would speed up the SIMD templates without changing results. | L |
-| Splitting | Carry a computed-goto label set through the splitter | A >64 KiB computed-goto core is still emitted monolithic (and rejected if too big). The part dispatcher would have to return a label id alongside the part index. | M |
-| Formatter | Match C for `%g`, integer precision and `-0.0` | Java's `Formatter` keeps trailing zeros (`%g`) and rejects a precision on integers (`%.3d` is stripped); the exact `%f` path loses a negative zero's sign. A small post-processing layer on the `vsnprintf` helper and the `%f` helper would close all three. | M |
-| libc | `printf` with a runtime format | `printf` still requires a literal format. With the `vsnprintf` formatter in place, formatting into a scratch buffer and then writing it is mostly wiring; it would also let `fprintf`-style calls share one path. | S |
-| libc | `strtof`, `strtol` saturation, `strtod` `inf`/`nan`/hex | The current parsers cover ordinary input; these are small extensions for the type limits and the non-decimal spellings. | S |
-| Performance | `qsort` beyond insertion sort | O(n²) is fine for the corpus's arrays; a heapsort/quicksort over the same comparator dispatch keeps large sorts practical. | S |
-| Performance | Per-object SROA taint | SROA is disabled for a whole core when any stack base escapes (the correctness fix above). Knowing the frame's object boundaries would recover promotion for the non-escaping objects. | M |
 | Performance | Region-aware split parts | Every basic block is a part, so a hot loop that crosses a boundary pays a state-array round trip (measured 3–5×). An attempt merged consecutive blocks into single-entry regions and passed every differential test with no size limit, but broke under the tiny-budget path the tests use: a part is entered only at its first instruction, so (a) a label may join a region only when every edge into it starts inside the region, and (b) a budget cut must leave no label after it that is entered from before it or from after the region. Both were enforced, and `tests/jvm/{floating,computed_goto,printf_rt}.c` still disagreed with clang, so the local state at a cut inside a merged region has a further boundary-dependent problem to isolate (a minimal failing shape is a float `if/else` in a loop with `CF_JVM_FORCE_SPLIT=64`). | M |
 | Memory | `malloc` with real reuse | The bump allocator never reuses memory and is fixed at 8 MiB. A simple free-list or a Java-side allocator would lift both limits. | M |
 | Threads | `VarHandle` atomics | Only relevant if a host ever calls the class from several threads; today the target has no threading model, so plain operations are exactly atomic. | L |
@@ -812,11 +808,9 @@ Deliberately out of scope unless a host demands it: a threaded runtime (the
 generated class cannot start threads), IEEE-754 binary128, and libc surface
 beyond what C programs commonly compile against.
 
-Suggested order if they are picked up: the formatter differences first (the
-only correctness-adjacent items), then runtime `printf` (small, and it reuses
-the `vsnprintf` formatter), then the `qsort`/`strto*` extensions, then
-computed-goto splitting and per-object SROA. Native `V*` lowering is last: it
-is the largest piece and buys speed, never conformance.
+Suggested order for what is left: native `V*` lowering last (it is the
+largest piece and buys speed, never conformance), after another attempt at
+region-aware parts that starts from the drawdown in its `Pending work` row.
 
 ## Known limitations (after M5)
 
@@ -828,9 +822,11 @@ is the largest piece and buys speed, never conformance.
   >64 KiB method with many branches becomes many parts, and any loop that
   crosses a block boundary pays a state-array round trip per iteration
   (measured above). A grouping of blocks into larger parts was implemented and
-  reverted: it exposed a boundary-dependent state bug that the label-aligned
-  partition does not have. Region-aware part selection is the next step if
-  large methods ever matter.
+  reverted twice: a part is entered only at its first instruction, and the
+  state at a cut inside a merged region still disagrees with clang in one
+  float `if/else` shape (the `Pending work` row records the constraints that
+  are already known). Region-aware part selection is the next step if large
+  methods ever matter.
 - Split parts allocate two arrays per call to the split core (one `long[]`,
   one `double[]`, sized by the local high-water mark) and copy every live local
   at each boundary. That is the price of keeping one state model instead of a

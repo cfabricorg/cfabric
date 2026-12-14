@@ -1022,6 +1022,40 @@ static bool pass_sroa(IPCore *core) {
         }
     }
 
+    /* Local objects recorded by the frontend: a leaked pointer can only
+     * reach the object it points into, so taint stops at that object's
+     * extent.  Without the extents the pass keeps the whole-frame rule. */
+    CfLocalObject objs[SROA_MAX_BASES];
+    int n_objs = 0;
+    bool per_object = false;
+    if (!core->local_objs_lost && core->local_obj_count > 0 &&
+        core->local_obj_count <= SROA_MAX_BASES && g_cf.local_objects &&
+        (uint64_t)core->local_obj_offset + core->local_obj_count <= g_cf.local_object_count) {
+        memcpy(objs, &g_cf.local_objects[core->local_obj_offset],
+               core->local_obj_count * sizeof(*objs));
+        n_objs = core->local_obj_count;
+        per_object = true;
+    }
+    int  base_obj[SROA_MAX_BASES];
+    uint8_t base_ambig[SROA_MAX_BASES];
+    uint8_t obj_tainted[SROA_MAX_BASES];
+    for (int o = 0; o < n_objs; o++) obj_tainted[o] = 0;
+    for (int b = 0; b < n_bases; b++) {
+        base_obj[b] = -1;
+        base_ambig[b] = 0;
+        if (!per_object) continue;
+        int match = 0, first = -1;
+        for (int o = 0; o < n_objs; o++) {
+            if ((int64_t)bases[b] >= (int64_t)objs[o].off &&
+                (int64_t)bases[b] < (int64_t)objs[o].off + (int64_t)objs[o].size) {
+                if (first < 0) first = o;
+                match++;
+            }
+        }
+        if (match == 1) base_obj[b] = first;
+        else if (match > 1) { base_obj[b] = first; base_ambig[b] = 1; }
+    }
+
     /* Any non-direct use of an OP_STACK_ADDR taints that stack base offset. */
     for (uint32_t i = start; i < end; i++) {
         const Node *n = &g_cf.nodes[i];
@@ -1091,8 +1125,19 @@ static bool pass_sroa(IPCore *core) {
         int64_t abs_off = (int64_t)bn->imm + (int64_t)n->imm;
         int64_t next_bound = (b_idx + 1 < n_bases) ? (int64_t)bases[b_idx + 1]
                                                    : (int64_t)core->local_mem_bytes;
-        if (abs_off < 0 || abs_off + (int64_t)width > next_bound ||
-            abs_off + (int64_t)width > (int64_t)core->local_mem_bytes) {
+        if (abs_off < 0 || abs_off + (int64_t)width > (int64_t)core->local_mem_bytes) {
+            base_tainted[b_idx] = 1;
+            continue;
+        }
+        if (per_object) {
+            /* Only accesses that stay inside the base's own object can be
+             * promoted; anything else (an unscoped temporary or pointer
+             * arithmetic past the object) is left in memory. */
+            if (base_obj[b_idx] < 0) continue;
+            int64_t olo = (int64_t)objs[base_obj[b_idx]].off;
+            int64_t ohi = olo + (int64_t)objs[base_obj[b_idx]].size;
+            if (abs_off < olo || abs_off + (int64_t)width > ohi) continue;
+        } else if (abs_off + (int64_t)width > next_bound) {
             base_tainted[b_idx] = 1;
             continue;
         }
@@ -1123,39 +1168,47 @@ static bool pass_sroa(IPCore *core) {
         }
     }
 
-    /* A tainted base is used through pointer arithmetic, so its accesses are
-     * not confined to [base, next base): they can alias any slice of the same
-     * frame.  Promoting a slice while such an access still reads memory would
-     * turn the promoted store into a dead memory store (ps[1].x read back as
-     * zero while the flat view still saw the old value). */
-    for (int b = 0; b < n_bases; b++)
-        if (base_tainted[b]) { SROA_LOG("skip: base %d tainted\n", b); return false; }
+    /* Taint the object each escaping base points into.  Without recorded
+     * extents (or with an ambiguous one) the leaked pointer could cover any
+     * part of the frame, so fall back to disabling the whole core. */
+    for (int b = 0; b < n_bases; b++) {
+        if (!base_tainted[b]) continue;
+        if (!per_object) {
+            SROA_LOG("skip: a stack base escapes (no object extents)\n");
+            return false;
+        }
+        if (base_obj[b] < 0) {
+            SROA_LOG("skip: escaping base %d is outside every object\n", b);
+            return false;
+        }
+        if (base_ambig[b]) {
+            for (int o = 0; o < n_objs; o++)
+                if ((int64_t)bases[b] >= (int64_t)objs[o].off &&
+                    (int64_t)bases[b] < (int64_t)objs[o].off + (int64_t)objs[o].size)
+                    obj_tainted[o] = 1;
+        } else {
+            obj_tainted[base_obj[b]] = 1;
+        }
+        SROA_LOG("taint object %d for base %d (off=%d)\n", base_obj[b], b, bases[b]);
+    }
 
     if (n_slices == 0) { SROA_LOG("no slices (bases=%d)\n", n_bases); return false; }
 
-    /* A frame is one object: a pointer into any part of it can reach every
-     * slice, so promoting slices while another part escapes is unsound.  The
-     * old per-extent check missed this when the escaping base covered only the
-     * first member of the object (the unrolled object copy on targets without
-     * bulk memory built the other members from separate STACK_ADDR bases). */
-    for (int b = 0; b < n_bases; b++) {
-        if (base_tainted[b]) {
-            SROA_LOG("skip: a stack base escapes\n");
-            return false;
-        }
-    }
-
-    /* Reject any overlapping slices or slices owned by a tainted base. */
+    /* A slice is promotable only when it sits inside exactly one untainted
+     * object: a pointer into another object can never reach it (objects in
+     * disjoint scopes may reuse the same storage, but their lifetimes do not
+     * overlap).  Anything ambiguous stays in memory. */
     for (int a = 0; a < n_slices; a++) {
-        for (int b = 0; b < n_bases; b++) {
-            if (!base_tainted[b]) continue;
-            int64_t lo = (int64_t)bases[b];
-            int64_t hi = (b + 1 < n_bases) ? (int64_t)bases[b + 1] : (int64_t)core->local_mem_bytes;
-            if (slices[a].off < hi && lo < slices[a].off + slices[a].width) {
-                slices[a].bad = 1;
-                break;
+        int owner = -1, matches = 0;
+        for (int o = 0; o < n_objs; o++) {
+            if ((int64_t)slices[a].off >= (int64_t)objs[o].off &&
+                (int64_t)slices[a].off + (int64_t)slices[a].width <=
+                    (int64_t)objs[o].off + (int64_t)objs[o].size) {
+                if (owner < 0) owner = o;
+                matches++;
             }
         }
+        if (matches == 1 && obj_tainted[owner]) slices[a].bad = 1;
         for (int c = a + 1; c < n_slices; c++) {
             if (slices[a].off < slices[c].off + slices[c].width &&
                 slices[c].off < slices[a].off + slices[a].width) {

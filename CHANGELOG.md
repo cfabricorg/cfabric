@@ -265,6 +265,17 @@ All notable changes to CFabric are recorded here. The format follows
   brace-initialised local struct array in `tests/jvm/qsort.c` is the
   regression.
 
+- **SROA: scope a leaked stack address to its object.** The conservative fix
+  above disabled promotion for the whole core when any stack base escaped.
+  The C frontend now records every local object's extent in the frame
+  (`CfLocalObject`, one pool per translation unit), so an escaping pointer
+  taints only the object it points into: independent locals keep their
+  promoted flip-flops, and every element of the escaping object (including
+  the separately-based stores of an unrolled struct initializer) stays in
+  memory.  Cores without extents (other frontends, `va_list` storage, scopes
+  whose extents overlap ambiguously) keep the whole-frame rule.
+  `tests/core/test_sroa_objects.py` checks both directions.
+
 - **JVM target: scalar vectorised C and framed split methods.** Every frontend
   vectorisation entry point now excludes the JVM target (the min/max and
   shifted-max templates were missing the gate and emitted `V*` ops the backend
