@@ -13,7 +13,7 @@ CFabric compiles C99 (plus Fab, Vala, V, and FPGA-focused micro-languages) throu
 - **Real-world C99**: Compiles `doomgeneric` (82 TUs), a Game Boy emulator, and the unmodified 9.8 MB **SQLite 3.55 amalgamation + `shell.c`** ([`docs/sqlite.md`](docs/sqlite.md)).
 - **Embeddable**: Ship the C99 JIT as `libcfabric` or a position-independent image library via [`meson.build`](meson.build) ([`include/cf_image.h`](include/cf_image.h)).
 - **FPGA HLS (`--verilog`)**: Emits exact-width `[W-1:0]` 2-process FSMD Verilog-2001 with multi-cycle `ST_DIV` division, verified in Verilator, Lattice iCE40UP5K (`nextpnr-ice40`), and Spartan-6 (`XC6SLX9` Numato Mimas V2 VGA).
-- **Synthesized runtime**: `cfrt_*` capabilities (CRC-32, saturating DSP add, a caller-owned ring buffer and arena, a single-producer channel) are emitted as netlist nodes on demand, so a program that calls one needs no header and no runtime library — on native targets *and* in the generated RTL. A capability that cannot be a circuit is compiled from C source the catalog carries and bound into the native image ([`docs/rt-runtime.md`](docs/rt-runtime.md), `--rt-list`).
+- **Synthesized runtime**: `cfrt_*` capabilities (CRC-32, saturating DSP add, a caller-owned ring buffer and arena, a multi-producer channel, a Lisp, and a bytecode evaluator that synthesizes) are emitted on demand — as netlist nodes, as a C body appended to the program and compiled into the netlist, or as compiled C bound into the native image — so a program that calls one needs no header, no runtime library and no link step ([`docs/rt-runtime.md`](docs/rt-runtime.md), `--rt-list`).
 
 ---
 

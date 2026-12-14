@@ -132,6 +132,71 @@ unsigned consumer(void) {
 }
 """
 
+# Fan-out is not a mechanism: each subscriber has its own channel, and the
+# producer writes every one. The delivery guarantee is the storage -- no
+# consumer can take a message meant for another -- and backpressure is per
+# subscriber, which is what a slow queue should do.
+FANOUT_SOURCE = """
+unsigned chan_a[12];
+unsigned chan_b[12];
+
+unsigned producer(void) {
+    unsigned i, v;
+    for (i = 1; i <= 64; i++) {
+        v = i * 2u;
+        while (!cfrt_fifo_push(chan_a, v)) { }
+        while (!cfrt_fifo_push(chan_b, v)) { }
+    }
+    return 0;
+}
+
+unsigned consumer_a(void) {
+    unsigned i, v, sum = 0;
+    for (i = 0; i < 64; i++) {
+        while (cfrt_fifo_count(chan_a) == 0) { }
+        v = cfrt_fifo_pop(chan_a);
+        sum = sum + v;
+    }
+    return sum;
+}
+
+unsigned consumer_b(void) {
+    unsigned i, v, sum = 0;
+    for (i = 0; i < 64; i++) {
+        while (cfrt_fifo_count(chan_b) == 0) { }
+        v = cfrt_fifo_pop(chan_b);
+        sum = sum + v;
+    }
+    return sum;
+}
+"""
+
+FANOUT_NATIVE_MAIN = """
+#include <pthread.h>
+#include <stdio.h>
+extern unsigned chan_a[12], chan_b[12];
+unsigned producer(void);
+unsigned consumer_a(void);
+unsigned consumer_b(void);
+static unsigned r[3];
+static void *pr(void *x) { (void)x; r[0] = producer(); return 0; }
+static void *ca(void *x) { (void)x; r[1] = consumer_a(); return 0; }
+static void *cb(void *x) { (void)x; r[2] = consumer_b(); return 0; }
+int main(void) {
+    pthread_t a, b, c;
+    cfrt_fifo_init(chan_a, 8);
+    cfrt_fifo_init(chan_b, 8);
+    pthread_create(&a, 0, pr, 0);
+    pthread_create(&b, 0, ca, 0);
+    pthread_create(&c, 0, cb, 0);
+    pthread_join(a, 0);
+    pthread_join(b, 0);
+    pthread_join(c, 0);
+    printf("%u\\n", r[0] + r[1] + r[2]);
+    return 0;
+}
+"""
+
 FANIN_NATIVE_MAIN = """
 #include <pthread.h>
 #include <stdio.h>
@@ -271,6 +336,57 @@ def fanin_case(tmp):
     return failures
 
 
+def fanout_case(tmp):
+    """One producer, two subscribers: two channels, no new mechanism."""
+    failures = 0
+    src = os.path.join(tmp, "fanout.c")
+    drv = os.path.join(tmp, "fanout_driver.c")
+    with open(src, "w") as f:
+        f.write(FANOUT_SOURCE)
+    with open(drv, "w") as f:
+        f.write(FANOUT_NATIVE_MAIN)
+    want = "8320"
+    bad = None
+    for _ in range(3):
+        r = run([CFABRIC, "--link", src, drv])
+        if r.returncode != 0 or r.stdout.strip() != want:
+            bad = f"rc={r.returncode} out={r.stdout.strip()!r} err={r.stderr[-400:]}"
+            break
+    if bad:
+        print(f"FAIL fan-out native: {bad}")
+        failures += 1
+    else:
+        print(f"PASS fan-out native threads sum={want} x3")
+
+    v_path = os.path.join(tmp, "fanout.v")
+    r = run([CFABRIC, "--verilog", "--tb", "-o", v_path, src])
+    if r.returncode != 0:
+        print(f"FAIL fan-out generation: {r.stderr[-500:]}")
+        return failures + 1
+    text = open(v_path).read()
+    ok = "module cf_fifo_chan_a (" in text and "module cf_fifo_chan_b (" in text
+    print(f"{'PASS' if ok else 'FAIL'} fan-out has two channel modules")
+    failures += 0 if ok else 1
+    err = simulate(v_path, tmp, "fanout", want)
+    if err:
+        print(f"FAIL fan-out rtl: {err}")
+        failures += 1
+    else:
+        print(f"PASS fan-out rtl sum={want}")
+
+    if shutil.which("yosys"):
+        dv = os.path.join(tmp, "fanout_design.v")
+        r = run([CFABRIC, "--verilog", "-o", dv, src])
+        if r.returncode == 0:
+            try:
+                st = synth(dv, tmp, "fanout")
+                print(f"PASS fan-out synthesis {st}")
+            except AssertionError as e:
+                print(f"FAIL fan-out synthesis: {e}")
+                failures += 1
+    return failures
+
+
 def main():
     if not os.path.exists(CFABRIC):
         sys.exit(f"missing {CFABRIC}; run make first")
@@ -394,6 +510,7 @@ def main():
                 failures += 1
 
         failures += fanin_case(tmp)
+        failures += fanout_case(tmp)
 
     if failures:
         print(f"{failures} channel test(s) failed")

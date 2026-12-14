@@ -139,6 +139,26 @@ change: their existing `while (!push)` loop is the arbitration protocol.
 The storage is one ring in every case; the growth is the arbiter and the wider
 write mux, which is why BRAM stays flat while LUTs climb.
 
+**Fan-out needs no mechanism.** A subscriber gets its own channel and the
+producer writes each one, so the delivery guarantee is the storage — no consumer
+can take a message meant for another — and backpressure is per subscriber, which
+is what a slow queue should do:
+
+```c
+unsigned chan_a[12], chan_b[12];
+
+unsigned producer(void) {
+    for (i = 1; i <= 64; i++) {
+        while (!cfrt_fifo_push(chan_a, v)) { }
+        while (!cfrt_fifo_push(chan_b, v)) { }
+    }
+}
+```
+
+One producer, two subscribers, verified natively and in Verilator (64 items each,
+507 LUTs and 4 BRAM for the pair). A kernel already supports several channels,
+so this is a pattern rather than a new kind.
+
 `--verilog` emits a `cf_top` for a design that uses channels: one
 `cf_fifo_<name>` module per channel, every participating kernel instantiated,
 and the sides wired together. All kernels start together and `done` is latched
@@ -221,9 +241,9 @@ lowered VM natively, and the lowered VM in Verilator.
 
 ## Why netlist, not generated C
 
-Generating C and compiling it would need a second translation unit, a second
-pipeline run, and a link step that does not exist on `--verilog`. Emitting nodes
-instead means:
+Generating C and compiling it as a **separate** translation unit would need a
+second pipeline run and a link step that does not exist on `--verilog`. Emitting
+nodes instead means:
 
 - the optimizer sees the runtime like any other code, so it is scheduled,
   inlined and register-allocated with the program;
@@ -232,10 +252,17 @@ instead means:
 - there is no ABI boundary and no symbol to resolve, so the same code works on
   bare metal and in the JIT.
 
-`CORE` is the deliberate exception, and the three objections above are its
-price: it *is* a second translation unit, a second pipeline run and a symbol
-resolved through the host. That is acceptable only because it is native-only —
-a capability that a hardware kernel could call may never take that path.
+`CORE` is the deliberate exception, and the objections above are its price: it
+*is* a second translation unit, a second pipeline run and a symbol resolved
+through the host. That is acceptable only because it is native-only — a
+capability that a hardware kernel could call may never take that path.
+
+`LOWERED` takes the third route: the source is *appended to the program's own
+translation unit* before it is lexed, so there is no second unit and no link
+step. The objections above do not apply, which is why the same body reaches
+every backend. The cost moves instead to the subset — pointer-free,
+recursion-free, no libc — and to the fact that the body is compiled with the
+program rather than ahead of time.
 
 ## The catalog
 

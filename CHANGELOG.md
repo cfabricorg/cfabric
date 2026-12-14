@@ -22,6 +22,15 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Fan-out is a pattern, not a mechanism** (`tests/backends/fpga/test_fifo.py`,
+  `docs/rt-runtime.md`): a subscriber gets its own channel and the producer
+  writes each, so the delivery guarantee is the storage — no consumer can take a
+  message meant for another — and backpressure is per subscriber. One producer
+  and two subscribers, 64 items each, verified natively with three pthreads and
+  in Verilator, **507 LUTs and 4 BRAM** for the pair. A kernel already supported
+  several channels; what was missing was the statement and the test.
+
+
 - **`LOWERED` capabilities: a C body that becomes netlist**
   (`src/frontend/c/c_pipeline.c`, `src/rt_core.c`, `src/ir/rt_caps.c`): the
   fourth realization, and the one the whole runtime story was for. Before lexing,

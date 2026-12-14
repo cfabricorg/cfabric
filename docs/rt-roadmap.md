@@ -343,7 +343,7 @@ there was no route from a C body to a netlist core. 1.6.0 built it —
 `CF_RT_KIND_LOWERED` appends a body to the program's translation unit before it
 is lexed, so the frontend compiles it into ordinary cores and the same body
 reaches native and RTL. `cfrt_lisp_vm` is the first one: identical answers on
-three implementations (CORE Lisp, lowered native, lowered Verilator), 2,553
+three implementations (CORE Lisp, lowered native, lowered Verilator), 2,586
 LUTs, 0 BRAM.
 
 The chain closed with `cfrt_lisp_compile`: reading needs text and recursion, so
@@ -363,13 +363,16 @@ Not scheduled. The natural landing is one FSMD per actor, message passing over
 [`rt-runtime.md`](rt-runtime.md) already force: kernels take no parameters, use
 no external memory, and loop a known count.
 
-The blocker used to be stated plainly there: **a channel was single-producer,
-single-consumer.** 1.5.0 removed it — a channel takes up to four producers, the
-RTL arbiter grants one writer per cycle with rotating priority, and a producer
-that loses sees `full` and retries. Two and three producers sum correctly in
-Verilator (8256 items) and synthesize latch-free (355 and 511 LUTs against the
-280 baseline). What an actor layer still needs is the *scheduler* and fan-out,
-not fan-in.
+Both halves of the old blocker are gone. **Fan-in** is a mechanism (1.5.0): a
+channel takes up to four producers, the RTL arbiter grants one writer per cycle
+with rotating priority, and a producer that loses sees `full` and retries.
+**Fan-out** turned out not to need one: a subscriber gets its own channel and the
+producer writes each, so the delivery guarantee is the storage and backpressure
+is per subscriber — 507 LUTs and 4 BRAM for a two-subscriber pair, verified
+natively and in Verilator.
+
+What an actor layer still needs is the **scheduler**: an FSMD that decides what
+each actor does next, and a place to keep the pending-message bookkeeping.
 
 - **Synthesizable**: mailbox, arbiter, per-actor FSMD, message word in and out.
 - **CORE**: the scheduler's bookkeeping, if it needs any at all.
@@ -402,8 +405,10 @@ Falsifiers, so the plan can be revised rather than defended:
   shape the frontend cannot bound, and would put `CORE` in the path of every
   allocation.
 - **No dynamic linking.** `CORE` produces code in the image; there is no loader.
-- **No fan-out.** One producer, several consumers needs a delivery guarantee
-  (who gets the message) that the current shared-ring design does not express.
+- **No shared-queue fan-out.** Subscribers each own a channel and receive every
+  message (`rt-runtime.md` shows the pattern); a *work queue* where one message
+  goes to exactly one of several consumers has no arbitration yet, and would
+  need a success signal the port contract does not have.
 - **No promise of syntax.** F and G commit to cost and to a mechanism, not to a
   grammar.
 - **No synthesizable `CORE`.** If it needs a circuit, it belongs in the netlist.
