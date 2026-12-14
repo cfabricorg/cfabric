@@ -11,10 +11,10 @@ long run(void) {
 
     /* Must not exhaust the 8 MiB region: every block is freed again. */
     for (int i = 0; i < 20000; i++) {
-        unsigned char *p = (unsigned char *)malloc(64);
+        unsigned char *p = (unsigned char *)malloc(512);
         if (!p) return -1;
-        memset(p, pat(i), 64);
-        acc += p[0] + p[63];
+        memset(p, pat(i), 512);
+        acc += p[0] + p[511];
         free(p);
     }
 
@@ -28,7 +28,9 @@ long run(void) {
     for (int i = 0; i < 100; i += 2) free(blk[i]);
     for (int i = 0; i < 50; i++) {
         unsigned char *q = (unsigned char *)malloc(1024);
-        acc += q[0];
+        if (!q) return -5;
+        memset(q, pat(i), 1024);
+        acc += q[0] + q[1023];
         free(q);
     }
     for (int i = 1; i < 100; i += 2) {
