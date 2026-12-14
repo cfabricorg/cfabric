@@ -327,9 +327,13 @@ two bugs to get right — an unknown name hashed to the same fixed id as every
 other unknown name, which made `(addz 1)` return 2 — and it is the design a
 printer and a synthesizable evaluator both need.
 
-Next: a printer, and then the question this phase exists to answer — whether the
-evaluator itself can be synthesisable (values are already pointer-free, so the
-netlist can carry them).
+A printer followed: `cfrt_lisp_print` formats into the caller's buffer rather
+than writing, so the unit stays freestanding and the caller owns output. What is
+left is the question this phase exists to answer — whether the evaluator itself
+can be synthesisable. The values are already pointer-free and the runtime has no
+libc, no allocation and no hidden state, so what remains is the *shape*: the
+netlist has no recursion, so an evaluator for hardware needs an explicit stack
+and a heap cursor in the caller's array.
 
 ## Phase G — Swift actors
 

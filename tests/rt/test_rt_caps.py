@@ -498,6 +498,31 @@ int main(void) {
     want_env = "43\n49\n120\n81\n50"
     assert rc == 0 and out == want_env, f"lisp env: got {out!r}, want {want_env!r}"
 
+    # The printer formats into the caller's buffer, so the unit stays libc-free.
+    print_src = """
+#include <stdio.h>
+static unsigned heap[1024];
+static void show(char *text) {
+    unsigned value = cfrt_lisp_eval(heap, text);
+    char buffer[128];
+    cfrt_lisp_print(heap, value, buffer, sizeof buffer);
+    printf("%s\\n", buffer);
+}
+int main(void) {
+    cfrt_lisp_init(heap, 400);
+    show("(quote (a (b c)))");
+    show("(quote (1 . 2))");
+    show("(quote ())");
+    show("(quote x)");
+    show("(+ 40 2)");
+    show("(quote -7)");
+    return 0;
+}
+"""
+    rc, out = build(print_src, tmp, "lisp_print")
+    want_print = "(a (b c))\n(1 . 2)\nnil\nx\n42\n-7"
+    assert rc == 0 and out == want_print, f"lisp print: got {out!r}, want {want_print!r}"
+
     # CORE is native-only: a Verilog kernel that calls Lisp must be told so.
     c_path = os.path.join(tmp, "lisp_targets.c")
     with open(c_path, "w") as f:

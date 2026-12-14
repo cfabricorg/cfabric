@@ -306,6 +306,83 @@ static unsigned lisp_eval(unsigned *heap, unsigned form, unsigned env, int depth
     return lisp_apply(heap, fn, args, env, depth + 1);
 }
 
+/* --- the printer --------------------------------------------------------- */
+
+/* The printer formats into the caller's buffer rather than calling write(), so
+ * the unit stays freestanding: the caller decides where characters go. */
+typedef struct {
+    char     *out;
+    unsigned  cap;
+    unsigned  used;
+} LispOut;
+
+static void lisp_put(LispOut *o, char c) {
+    if (o->used + 1u < o->cap) o->out[o->used] = c;
+    o->used++;
+}
+
+static void lisp_puts(LispOut *o, const char *text) {
+    while (*text) lisp_put(o, *text++);
+}
+
+static void lisp_print_num(LispOut *o, int value) {
+    char digits[16];
+    int n = 0, negative = value < 0;
+    unsigned v = negative ? (unsigned)(-value) : (unsigned)value;
+    if (v == 0) digits[n++] = '0';
+    while (v) { digits[n++] = (char)('0' + v % 10u); v /= 10u; }
+    if (negative) lisp_put(o, '-');
+    while (n) lisp_put(o, digits[--n]);
+}
+
+static void lisp_print_symbol(unsigned *heap, unsigned value, LispOut *o) {
+    unsigned payload = LISP_PAYLOAD(value);
+    if (payload < LISP_NAME_BASE) {
+        switch (payload) {
+        case LISP_SYM_ADD:    lisp_put(o, '+'); break;
+        case LISP_SYM_SUB:    lisp_put(o, '-'); break;
+        case LISP_SYM_MUL:    lisp_put(o, '*'); break;
+        case LISP_SYM_LT:     lisp_put(o, '<'); break;
+        case LISP_SYM_IF:     lisp_puts(o, "if"); break;
+        case LISP_SYM_QUOTE:  lisp_puts(o, "quote"); break;
+        case LISP_SYM_DEFINE: lisp_puts(o, "define"); break;
+        case LISP_SYM_LAMBDA: lisp_puts(o, "lambda"); break;
+        default:              lisp_puts(o, "?"); break;
+        }
+        return;
+    }
+    {
+        unsigned cell = LISP_CONS(payload - LISP_NAME_BASE);
+        int length = lisp_int(lisp_car(heap, cell));
+        unsigned chars = lisp_cdr(heap, cell);
+        while (length-- > 0) {
+            lisp_put(o, (char)lisp_int(lisp_car(heap, chars)));
+            chars = lisp_cdr(heap, chars);
+        }
+    }
+}
+
+static void lisp_print_value(unsigned *heap, unsigned value, LispOut *o, int depth) {
+    if (depth > LISP_MAX_DEPTH) { lisp_puts(o, "..."); return; }
+    if (value == LISP_NIL) { lisp_puts(o, "nil"); return; }
+    if (value == LISP_TRUE) { lisp_puts(o, "t"); return; }
+    if (LISP_TAG(value) == 0u) { lisp_print_num(o, lisp_int(value)); return; }
+    if (LISP_TAG(value) == 2u) { lisp_print_symbol(heap, value, o); return; }
+    lisp_put(o, '(');
+    while (LISP_TAG(value) == 1u) {
+        lisp_print_value(heap, lisp_car(heap, value), o, depth + 1);
+        value = lisp_cdr(heap, value);
+        if (LISP_TAG(value) == 1u) {
+            lisp_put(o, ' ');
+        } else if (value != LISP_NIL) {
+            lisp_puts(o, " . ");
+            lisp_print_value(heap, value, o, depth + 1);
+            break;
+        }
+    }
+    lisp_put(o, ')');
+}
+
 /* --- the capabilities ---------------------------------------------------- */
 
 unsigned cfrt_lisp_init(unsigned *heap, unsigned cells) {
@@ -322,6 +399,21 @@ unsigned cfrt_lisp_eval(unsigned *heap, void *text) {
     unsigned form = lisp_read(heap, (const char *)text, &pos, 0);
     if (form == LISP_NIL) return LISP_NIL;
     return lisp_eval(heap, form, heap[2], 0);
+}
+
+/* snprintf-like: formats into the caller's buffer, always terminates when there
+ * is room, and returns the length that was needed. */
+unsigned cfrt_lisp_print(unsigned *heap, unsigned value, void *out, unsigned capacity) {
+    LispOut o;
+    o.out = (char *)out;
+    o.cap = capacity;
+    o.used = 0;
+    lisp_print_value(heap, value, &o, 0);
+    if (capacity) {
+        unsigned end = o.used < capacity - 1u ? o.used : capacity - 1u;
+        o.out[end] = 0;
+    }
+    return o.used;
 }
 
 int cfrt_lisp_to_int(unsigned value) {

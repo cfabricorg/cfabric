@@ -923,6 +923,17 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .kind       = CF_RT_KIND_CORE,
         .group      = CF_RT_GROUP_LISP,
     },
+    [CF_RT_CAP_LISP_PRINT] = {
+        .name       = "cfrt_lisp_print",
+        .ret_base   = TY_U32,
+        .param_base = { TY_U32, TY_U32, TY_VOID, TY_U32 },
+        .param_ptr  = { 1, 0, 1, 0 },
+        .nparams    = 4,
+        .summary    = "Lisp: format a value into a buffer, returning its length (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_LISP,
+    },
 };
 
 /* Declarations shared by every capability in a group. Each capability's own

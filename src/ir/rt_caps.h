@@ -85,6 +85,7 @@ typedef enum {
     CF_RT_CAP_LISP_INIT,   /* caller-owned cell heap */
     CF_RT_CAP_LISP_EVAL,   /* read and evaluate one form */
     CF_RT_CAP_LISP_TO_INT, /* decode a fixnum result */
+    CF_RT_CAP_LISP_PRINT,  /* format a value into the caller's buffer */
     CF_RT_CAP_COUNT
 } CfRtCap;
 

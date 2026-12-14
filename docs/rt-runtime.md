@@ -430,7 +430,12 @@ other name is a cell holding `(length . characters)`, and lookup compares names
 structurally. There is no interning table and no state outside the caller's
 cells — the price is that reading a name allocates a few cells per occurrence,
 and lookup costs a walk. For a runtime that must stay pointer-free, that is the
-right trade; a printer will need the same representation.
+right trade, and the printer uses the same representation.
+
+The printer **formats into the caller's buffer** (`cfrt_lisp_print(heap, value,
+buf, cap)`, snprintf-like) instead of calling `write`: the unit stays
+freestanding, and the caller decides where characters go. Lists, dotted pairs,
+symbols and negative numbers all print from the heap alone.
 
 Three things follow from that shape, and they are why it was chosen:
 

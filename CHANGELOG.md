@@ -37,6 +37,10 @@ All notable changes to CFabric are recorded here. The format follows
   compared structurally — no interning table, no state outside the caller's
   cells. Getting there needed one fix: every unknown name mapped to the same
   fixed symbol id, so `(addz 1)` bound `y` instead of `z`.
+  A printer finished the language slice: `cfrt_lisp_print` formats into the
+  caller's buffer (snprintf-like) rather than calling `write`, so the unit stays
+  freestanding and the caller owns output; lists, dotted pairs, symbols and
+  negative numbers all print from the heap alone.
   Runtimes are now **written as C**, not escaped into strings:
   `tools/gen_core_unit.py` turns a source file into committed unit text, the
   same shape as the JSON and prelude generators, and `make test-rt` fails when
