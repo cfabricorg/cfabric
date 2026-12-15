@@ -1755,6 +1755,18 @@ def test_commonjs_placeholders():
         """)
         src.write_text('import {x, get} from "./module.js"; console.log(x); console.log(get());')
         run(src, stdout="undefined\n1\n")
+        (root / "dependency.js").write_text("""
+            exports.read = function (options = {}) { return options.count ?? 42; };
+        """)
+        module.write_text("""
+            exports.answer = void 0;
+            var dep = require("./dependency");
+            Object.defineProperty(exports, "answer", {
+                enumerable: true, get: function () { return dep.read; }
+            });
+        """)
+        src.write_text('import {answer} from "./module.js"; console.log(answer());')
+        run(src, stdout="42\n")
         module.write_text("exports.x = void 0; exports.x = 1; exports.x = 2;")
         run(src, expected=1, error="duplicate")
 
@@ -2071,6 +2083,32 @@ def test_spread_and_destructure():
         run(program=exe, stdout=want)
     run("--lang=ts", "-e", "function f(){const {x} = {x: 1}; x = 2;}",
         expected=1, error="cannot assign to const")
+
+
+def test_collection_helpers():
+    run("--lang=ts", "-e", """
+        const keys = ["a","b"];
+        console.log(JSON.stringify(Object.fromEntries(keys.map((key) => [key, []]))));
+        console.log(JSON.stringify(Object.fromEntries(new Map([["x",1]]))));
+        const xs = [1,[2,[3]],4].flat(2);
+        console.log(xs.filter(x=>![2,3].includes(x)).join());
+        console.log([1,0/0].includes(0/0));
+    """, stdout='{"a":[],"b":[]}\n{"x":1}\n1,4\ntrue\n')
+    run("--lang=ts", "-e", """
+        class Settings {
+            config;
+            constructor(options = {}) { this.config = options; }
+        }
+        function defaults(a = [], b = {}) {
+            a.push(2);
+            b.n = (b.n ?? 0) + 1;
+            console.log(a.length,b.n);
+        }
+        defaults(); defaults(undefined, undefined); defaults([1],{n:2});
+        const first = new Settings();
+        const second = new Settings(undefined);
+        console.log(first.config === second.config);
+    """, stdout="1 1\n1 1\n2 3\nfalse\n")
 
 
 def test_collections():
@@ -2514,6 +2552,7 @@ if __name__ == "__main__":
         test_spread_and_destructure()
         test_native_callbacks()
         test_collections()
+        test_collection_helpers()
         test_node_util()
         test_node_url()
         test_node_crypto()

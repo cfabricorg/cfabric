@@ -197,15 +197,46 @@ static bool export_descriptor(TsParser *p) {
         cf_die(name.line, "TypeScript: escaped CommonJS export names are unsupported");
     expect(p, ',', "',' before export descriptor");
     expect(p, '{', "'{' before export descriptor");
-    expect_word(p, "value");
-    expect(p, ':', "':' before export value");
-    TsToken local = {cf_str_between(saved.token.text.ptr, p->lex.token.text.ptr), TS_DEFAULT, name.line};
-    register_global(p, local, false, false, false);
+    if (take_word(p, CF_STR_LIT("enumerable"))) {
+        expect(p, ':', "':' after enumerable");
+        expect(p, TS_TRUE, "true after enumerable");
+        expect(p, ',', "',' before export descriptor");
+    }
+    uint32_t source = p->file;
+    TsToken local;
+    if (take_word(p, CF_STR_LIT("get"))) {
+        /* A transpiled re-export getter must read the live binding. Only
+         * a single return of a name or namespace member qualifies. */
+        expect(p, ':', "':' before export getter");
+        expect(p, TS_FUNCTION, "function in export getter");
+        expect(p, '(', "'(' before getter parameters");
+        expect(p, ')', "')' after getter parameters");
+        expect(p, '{', "'{' before export getter");
+        expect(p, TS_RETURN, "return in export getter");
+        int line = p->lex.previous_line;
+        local = name_token(p);
+        if (line != local.line) cf_die(line, "TypeScript: line break in export getter");
+        if (take(p, '.')) {
+            const TsBinding *ns = find_binding(p->file, local.text);
+            if (!ns || ns->kind != TS_NAMESPACE)
+                cf_die(local.line, "TypeScript: export getter requires a module namespace");
+            source = ns->id;
+            local = cjs_key(p);
+        }
+        take(p, ';');
+        expect(p, '}', "'}' after export getter");
+    } else {
+        expect_word(p, "value");
+        expect(p, ':', "':' before export value");
+        local = (TsToken){cf_str_between(saved.token.text.ptr, p->lex.token.text.ptr), TS_DEFAULT, name.line};
+        register_global(p, local, false, false, false);
+    }
+    take(p, ',');
     expect(p, '}', "'}' after export descriptor");
     expect(p, ')', "')' after export descriptor");
     syntax_end(p);
     files[p->file].commonjs = true;
-    publish_commonjs(p, p->file, local, name);
+    publish_commonjs(p, source, local, name);
     return true;
 }
 

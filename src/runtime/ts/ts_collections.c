@@ -414,3 +414,35 @@ CfTsAny *__cf_ts_object_items(CfTsAny *source, long long mode) {
     free(ordered);
     return out;
 }
+
+CfTsAny *__cf_ts_from_entries(CfTsAny *source) {
+    CfTsAny *it = __cf_ts_iterator(source);
+    if (!it) return 0;
+    CfTsAny *result = __cf_ts_any_object();
+    CfTsAny *item;
+    while ((item = __cf_ts_advance(it))) {
+        if (item->tag != CF_TS_ARRAY && item->tag != CF_TS_OBJECT) {
+            __cf_ts_any_release(item);
+            __cf_ts_any_release(it);
+            __cf_ts_any_release(result);
+            return cf_ts_type_error("expected a key-value entry");
+        }
+        CfTsAny *zero = __cf_ts_any_from_number(0);
+        CfTsAny *one = __cf_ts_any_from_number(1);
+        CfTsAny *key = __cf_ts_any_get(item, zero);
+        CfTsAny *value = __cf_ts_any_get(item, one);
+        CfTsStringPart part;
+        part.kind = CF_TS_PART_ANY;
+        part.value.any = key;
+        CfTsString *name = __cf_ts_join_parts(&part, 1);
+        __cf_ts_object_set(result, name, value);
+        __cf_ts_string_release(name);
+        __cf_ts_any_release(key);
+        __cf_ts_any_release(value);
+        __cf_ts_any_release(zero);
+        __cf_ts_any_release(one);
+        __cf_ts_any_release(item);
+    }
+    __cf_ts_any_release(it);
+    return result;
+}

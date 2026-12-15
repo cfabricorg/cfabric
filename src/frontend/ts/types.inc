@@ -197,10 +197,18 @@ static uint8_t parse_signature(TsParser *p, TsToken name, CfStr *names, CType *p
                 } else {
                     fallback = p->lex.token;
                     uint8_t inferred = literal_type(fallback.kind);
-                    if (inferred == TY_VOID) cf_die(fallback.line, "TypeScript: expected a literal default");
+                    if (take(p, '{')) {
+                        expect(p, '}', "'}' in empty object default");
+                        inferred = TS_TYPE_ANY;
+                    } else if (take(p, '[')) {
+                        expect(p, ']', "']' in empty array default");
+                        inferred = TS_TYPE_ANY;
+                    } else {
+                        if (inferred == TY_VOID) cf_die(fallback.line, "TypeScript: expected a literal default");
+                        advance(&p->lex);
+                    }
                     if (type == TY_VOID) type = inferred;
                     else if (type != TS_TYPE_ANY) require_type(fallback.line, type, inferred);
-                    advance(&p->lex);
                 }
                 defaults[default_count++] = fallback;
             } else if (default_count != first_default) {

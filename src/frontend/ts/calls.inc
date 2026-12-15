@@ -43,7 +43,20 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
         expect(p, ')', "')' after radix");
         return throwing_builtin(p, CF_STR_LIT("__cf_ts_bigint_text"), TS_TYPE_STRING, args, 2);
     }
-    if (cf_str_eq(method.text, CF_STR_LIT("indexOf"))) {
+    if (cf_str_eq(method.text, CF_STR_LIT("flat"))) {
+        args[0] = coerce(p, method.line, TS_TYPE_ANY, receiver);
+        args[count++] = p->lex.token.kind == ')' ? number_value(p, 1)
+            : coerce(p, method.line, TY_F64, expression(p, 1));
+        helper = CF_STR_LIT("__cf_ts_flat");
+        result = TS_TYPE_ANY;
+    } else if (receiver.type == TS_TYPE_ANY && cf_str_eq(method.text, CF_STR_LIT("includes"))) {
+        args[0] = receiver;
+        args[count++] = coerce(p, method.line, TS_TYPE_ANY, expression(p, 1));
+        args[count++] = take(p, ',') && p->lex.token.kind != ')'
+            ? coerce(p, method.line, TY_F64, expression(p, 1)) : number_value(p, 0);
+        helper = CF_STR_LIT("__cf_ts_includes");
+        result = TY_BOOL;
+    } else if (cf_str_eq(method.text, CF_STR_LIT("indexOf"))) {
         args[0] = coerce(p, method.line, TS_TYPE_ANY, receiver);
         args[count++] = coerce(p, method.line, TS_TYPE_ANY, expression(p, 1));
         args[count++] = take(p, ',') && p->lex.token.kind != ')'
@@ -307,13 +320,15 @@ static TsValue object_method(TsParser *p) {
     int mode = cf_str_eq(method.text, CF_STR_LIT("keys")) ? 1 :
                cf_str_eq(method.text, CF_STR_LIT("values")) ? 2 :
                cf_str_eq(method.text, CF_STR_LIT("entries")) ? 3 : 0;
-    if (mode) {
+    bool from = cf_str_eq(method.text, CF_STR_LIT("fromEntries"));
+    if (mode || from) {
         expect(p, '(', "'(' after Object method");
         TsValue args[2];
         args[0] = coerce(p, method.line, TS_TYPE_ANY, expression(p, 1));
         args[1] = ts_value(TY_I64, constant(p, FLAG_NONNEG, mode));
         take(p, ',');
         expect(p, ')', "')' after Object argument");
+        if (from) return throwing_builtin(p, CF_STR_LIT("__cf_ts_from_entries"), TS_TYPE_ANY, args, 1);
         return throwing_builtin(p, CF_STR_LIT("__cf_ts_object_items"), TS_TYPE_ANY, args, 2);
     }
     if (cf_str_eq(method.text, CF_STR_LIT("assign"))) {

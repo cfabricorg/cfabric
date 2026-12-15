@@ -77,7 +77,7 @@ Native `Map` and `Set` preserve insertion order and support `size`, `has`,
 and other collections. Spread, `Array.from`, iterator `next()` and `for...of`
 work with these collections. Loops can bind a single variable or unpack an
 entry, as in `for (const [key, value] of Object.entries(obj))`. The frontend
-also supports `Object.keys`, `Object.values` and `Array.isArray`.
+also supports `Object.fromEntries`, `Object.keys`, `Object.values` and `Array.isArray`.
 
 `WeakMap` and `WeakSet` accept object keys and expose no enumeration or
 size. The runtime drops an entry when its key's last strong reference goes
@@ -94,7 +94,7 @@ Use `on`, `addListener`, `once`, `prependListener`, `prependOnceListener`,
 An unhandled `error` event throws. Meta-events and listener limits are
 unsupported.
 
-Arrays support `map`, `flatMap`, `filter`, `some`, `every`, `forEach`,
+Arrays support `flat`, `includes`, `map`, `flatMap`, `filter`, `some`, `every`, `forEach`,
 `find`, `findIndex`, `findLast`, `findLastIndex`, `reduce`, `reduceRight`,
 `sort` and `toSorted`. Sorting is stable, uses UTF-16 string order by default
 and accepts numeric comparators. Synchronous callbacks can be named functions,

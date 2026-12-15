@@ -142,3 +142,44 @@ CfTsAny *__cf_ts_sort(CfTsAny *array, CfTsAny *fn, bool copy) {
 bool __cf_ts_is_array(const CfTsAny *value) {
     return value->tag == CF_TS_ARRAY;
 }
+
+/* Use an explicit stack so deep arrays do not consume the native stack. */
+CfTsAny *__cf_ts_flat(CfTsAny *array, double depth) {
+    cf_ts_core_expect_tag(array, CF_TS_ARRAY, "array");
+    typedef struct { CfTsCollection *items; size_t next; } Frame;
+    size_t capacity = 0, level = 0;
+    Frame *stack = cf_ts_grow_buffer(0, &capacity, sizeof(Frame));
+    stack[0].items = array->as.collection;
+    stack[0].next = 0;
+    CfTsAny *out = __cf_ts_any_array();
+    for (;;) {
+        Frame *top = &stack[level];
+        if (top->next == top->items->length) {
+            if (!level) break;
+            level--;
+            continue;
+        }
+        CfTsAny *value = top->items->entries[top->next++].value;
+        if (value->tag == CF_TS_ARRAY && level + 1 <= depth) {
+            if (++level == capacity) stack = cf_ts_grow_buffer(stack, &capacity, sizeof(Frame));
+            stack[level].items = value->as.collection;
+            stack[level].next = 0;
+        } else __cf_ts_array_push(out, value);
+    }
+    free(stack);
+    return out;
+}
+
+bool __cf_ts_includes(CfTsAny *array, CfTsAny *value, double start) {
+    if (array->tag != CF_TS_ARRAY || value->tag != CF_TS_NUMBER || value->as.number == value->as.number)
+        return __cf_ts_index_of(array, value, start) >= 0;
+    size_t length = array->as.collection->length;
+    if (start >= (double)length) return false;
+    size_t i = start > 0 ? (size_t)start : 0;
+    if (start <= -1 && start > -(double)length) i = length - (size_t)(-start);
+    for (; i < length; i++) {
+        CfTsAny *item = cf_ts_at(array, i);
+        if (item->tag == CF_TS_NUMBER && item->as.number != item->as.number) return true;
+    }
+    return false;
+}

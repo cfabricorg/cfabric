@@ -165,6 +165,9 @@ static TsValue folded_bigint(TsParser *p, const CfTsBigInt *b) {
 
 static TsValue literal_value(TsParser *p, TsToken tok) {
     switch (tok.kind) {
+    /* Allocate mutable defaults only on the missing-argument path. */
+    case '{': return runtime_call(p, CF_STR_LIT("__cf_ts_any_object"), TS_TYPE_ANY, NULL, 0);
+    case '[': return runtime_call(p, CF_STR_LIT("__cf_ts_any_array"), TS_TYPE_ANY, NULL, 0);
     case TS_NUM: return number_value(p, decimal_literal(tok));
     case TS_BIGINT: return bigint_literal(p, tok);
     case TS_TRUE: case TS_FALSE:
