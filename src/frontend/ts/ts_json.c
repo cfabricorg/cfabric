@@ -298,6 +298,18 @@ static void stringify_value(JsonText *out, const CfTsAny *value, unsigned depth)
     case CF_TS_STRING:
         append_quoted(out, value->as.string);
         break;
+    case CF_TS_BUFFER: {
+        const unsigned char *bytes = (const unsigned char *)(value + 1);
+        append_ascii(out, "{\"type\":\"Buffer\",\"data\":[", 25);
+        for (size_t i = 0; i < value->as.byte_length; i++) {
+            char number[CF_TS_NUMBER_TEXT];
+            size_t length = cf_ts_format_number(bytes[i], number);
+            if (i) append_unit(out, ',');
+            append_ascii(out, number, length);
+        }
+        append_ascii(out, "]}", 2);
+        break;
+    }
     case CF_TS_ARRAY: case CF_TS_OBJECT: {
         if (depth == JSON_MAX_DEPTH) cf_ts_runtime_error("JSON.stringify: nesting limit exceeded");
         const CfTsCollection *collection = value->as.collection;

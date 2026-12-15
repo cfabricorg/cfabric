@@ -103,7 +103,7 @@ typedef struct {
     bool loading, declaration;
 } TsFile;
 
-enum TsBindingKind { TS_TYPE, TS_FUNC, TS_NATIVE, TS_GLOBAL, TS_ENUM_OBJECT, TS_AMBIENT, TS_NAMESPACE };
+enum TsBindingKind { TS_TYPE, TS_FUNC, TS_NATIVE, TS_GLOBAL, TS_ENUM_OBJECT, TS_AMBIENT, TS_NAMESPACE, TS_BUILTIN };
 typedef struct {
     CfStr name;
     uint32_t file, id;
@@ -415,7 +415,8 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
                 p->depth--;
                 return TS_TYPE_ANY;
             }
-            if (cf_str_eq(tok.text, CF_STR_LIT("any")) || cf_str_eq(tok.text, CF_STR_LIT("unknown")) ||
+            if (cf_str_eq(tok.text, CF_STR_LIT("Buffer")) ||
+                cf_str_eq(tok.text, CF_STR_LIT("any")) || cf_str_eq(tok.text, CF_STR_LIT("unknown")) ||
                 (binding && (binding->kind == TS_TYPE || binding->kind == TS_ENUM_OBJECT))) return TS_TYPE_ANY;
         }
         if (allow_int32 && cf_str_eq(tok.text, CF_STR_LIT("Int32"))) return TY_I32;
@@ -906,11 +907,25 @@ static TsValue call_builtin(TsParser *p, CfStr helper, uint8_t result_type, TsVa
     return result;
 }
 
+static CfStr string_text(TsParser *p, const char *what);
+
+static void utf8_encoding(TsParser *p) {
+    int line = p->lex.token.line;
+    CfStr enc = string_text(p, "a literal UTF-8 encoding");
+    if (!cf_str_eq(enc, CF_STR_LIT("utf8")) && !cf_str_eq(enc, CF_STR_LIT("utf-8")))
+        cf_die(line, "TypeScript: only 'utf8' and 'utf-8' encodings are supported");
+    take(p, ',');
+}
+
 static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
     TsValue args[3];
     CfStr helper;
     uint8_t count = 1, result = TS_TYPE_STRING;
-    if (cf_str_eq(method.text, CF_STR_LIT("push"))) {
+    if (cf_str_eq(method.text, CF_STR_LIT("toString"))) {
+        if (p->lex.token.kind != ')') utf8_encoding(p);
+        args[0] = coerce(p, method.line, TS_TYPE_ANY, receiver);
+        helper = CF_STR_LIT("__cf_ts_buffer_text");
+    } else if (cf_str_eq(method.text, CF_STR_LIT("push"))) {
         args[0] = coerce(p, method.line, TS_TYPE_ANY, receiver);
         args[count++] = coerce(p, method.line, TS_TYPE_ANY, expression(p, 1));
         helper = CF_STR_LIT("__cf_ts_array_push");
@@ -1091,17 +1106,52 @@ static TsValue parse_math_call(TsParser *p) {
     return call_builtin(p, CF_STR_LIT("__cf_ts_math_extreme"), TY_F64, args, 3);
 }
 
+/* Built-in modules use the same export lookup as source files, including
+ * aliases and re-exports. Only a call creates a runtime dependency. */
+enum TsFsMethod { FS_EXISTS, FS_READ, FS_WRITE, FS_RENAME, FS_UNLINK };
+static const char *const fs_methods[] = {
+    [FS_EXISTS] = "existsSync", [FS_READ] = "readFileSync", [FS_WRITE] = "writeFileSync",
+    [FS_RENAME] = "renameSync", [FS_UNLINK] = "unlinkSync",
+};
+
+static TsValue parse_fs_call(TsParser *p, uint32_t method, int line) {
+    TsValue args[2];
+    bool text = false;
+    expect(p, '(', "'(' before node:fs arguments");
+    args[0] = coerce(p, line, TS_TYPE_STRING, expression(p, 1));
+    if (method == FS_WRITE || method == FS_RENAME) {
+        expect(p, ',', "',' before second node:fs argument");
+        args[1] = coerce(p, line, method == FS_WRITE ? TS_TYPE_ANY : TS_TYPE_STRING, expression(p, 1));
+    }
+    if (take(p, ',') && p->lex.token.kind != ')' && (method == FS_READ || method == FS_WRITE)) {
+        utf8_encoding(p);
+        text = true;
+    }
+    expect(p, ')', "')' after node:fs arguments");
+    switch (method) {
+    case FS_EXISTS: return call_builtin(p, CF_STR_LIT("__cf_ts_fs_exists"), TY_BOOL, args, 1);
+    case FS_UNLINK: return call_builtin(p, CF_STR_LIT("__cf_ts_fs_unlink"), TY_VOID, args, 1);
+    case FS_RENAME: return call_builtin(p, CF_STR_LIT("__cf_ts_fs_rename"), TY_VOID, args, 2);
+    case FS_WRITE: return call_builtin(p, CF_STR_LIT("__cf_ts_fs_write"), TY_VOID, args, 2);
+    default:
+        args[0] = call_builtin(p, CF_STR_LIT("__cf_ts_fs_read"), TS_TYPE_ANY, args, 1);
+        return text ? call_builtin(p, CF_STR_LIT("__cf_ts_buffer_text"), TS_TYPE_STRING, args, 1) : args[0];
+    }
+}
+
 static TsValue parse_call(TsParser *p, TsToken name) {
     check_runtime_binding(p, name);
     uint8_t kind = OP_CORE_CALL;
     int id;
     const TsBinding *binding = find_binding(p->file, name.text);
+    if (binding && binding->kind == TS_BUILTIN) return parse_fs_call(p, binding->id, name.line);
     if (binding && binding->kind == TS_NAMESPACE && take(p, '.')) {
         TsToken member = p->lex.token;
         if (!take(p, TS_DEFAULT)) member = name_token(p);
         const TsBinding *item = find_export(binding->id, member.text);
         if (!item) cf_die(member.line, "TypeScript: '%.*s' is not exported by '%.*s'",
                           CF_STR_FMT(member.text), CF_STR_FMT(name.text));
+        if (item->kind == TS_BUILTIN) return parse_fs_call(p, item->id, member.line);
         if (item->kind == TS_GLOBAL || item->kind == TS_ENUM_OBJECT)
             return retain_value(p, global_value(p, item->id));
         if (item->kind != TS_FUNC) cf_die(member.line, "TypeScript: expected an exported function or constant");
@@ -2096,6 +2146,21 @@ static void register_file(TsParser *p, const char *source, uint32_t file);
  * and bodies remain valid even after another file has been read. */
 static uint32_t load_module(TsParser *p, CfStr spec, int line) {
     char relative[PATH_MAX], path[PATH_MAX];
+    if (cf_str_eq(spec, CF_STR_LIT("node:fs")) || cf_str_eq(spec, CF_STR_LIT("fs"))) {
+        for (uint32_t i = 1; i < file_count; i++)
+            if (!strcmp(files[i].path, "node:fs")) return i;
+        if (file_count == TS_MAX_FILES) cf_die(line, "TypeScript: too many imported files");
+        uint32_t parent = p->file, id = file_count++;
+        files[id] = (TsFile){.path = "node:fs"};
+        p->file = id;
+        bind_name(p, (TsToken){CF_STR_LIT("default"), TS_DEFAULT, line}, TS_NAMESPACE, id, true);
+        for (uint32_t i = 0; i < sizeof(fs_methods) / sizeof(*fs_methods); i++) {
+            TsToken name = {cf_str_cstr(fs_methods[i]), TS_NAME, line};
+            bind_name(p, name, TS_BUILTIN, i, true);
+        }
+        p->file = parent;
+        return id;
+    }
     module_path(files[p->file].path, spec, line, relative, sizeof(relative));
     if (!realpath(relative, path)) cf_die(line, "TypeScript: cannot resolve module '%s'", relative);
     for (uint32_t i = 0; i < file_count; i++) {

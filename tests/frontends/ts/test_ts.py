@@ -918,6 +918,54 @@ def test_library():
         assert function(b"next", number, number)(-41) == -42
 
 
+def test_node_fs():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        raw, copy, text = (root / name for name in ("π ⚡", "copy", "text"))
+        raw.write_bytes(bytes(range(256)) * 65)
+        src = root / "fs.ts"
+        src.write_text(f'''
+            import fs, {{ readFileSync as read }} from "node:fs";
+            import * as files from "fs";
+            function main(): void {{
+                const raw: Buffer = read("{raw}");
+                console.log(raw.length);
+                console.log(raw[255]);
+                console.log(raw[16640]);
+                files.writeFileSync("{copy}", raw);
+                fs.writeFileSync("{text}", "🌐\\0家", "utf8");
+                console.log(fs.readFileSync("{text}", "utf-8"));
+                console.log(read("{text}").toString("utf8"));
+                console.log(JSON.stringify(read("{text}")));
+                fs.renameSync("{text}", "{text}.new");
+                console.log(files.existsSync("{text}.new"));
+                files.unlinkSync("{text}.new");
+                console.log(fs.existsSync("{text}.new"));
+            }}
+        ''')
+        want = ('16640\n255\nundefined\n🌐\0家\n🌐\0家\n'
+                '{"type":"Buffer","data":[240,159,140,144,0,229,174,182]}\ntrue\nfalse\n')
+        for no_opt in (False, True):
+            run(src, no_opt=no_opt, stdout=want)
+            assert copy.read_bytes() == raw.read_bytes()
+            copy.unlink()
+        exe = root / "fs"
+        run("--exe", "--gc-functions", "-o", exe, src)
+        run(program=exe, stdout=want)
+        assert copy.read_bytes() == raw.read_bytes()
+
+        read = 'import fs from "node:fs"; console.log(fs.readFileSync("' + str(text) + '", "utf8"));'
+        run("--lang=ts", "-e", read, expected=1, error="node:fs readFileSync failed")
+        for payload in (b"", b"\xe2\x82!", b"\xed\xa0\x80", b"\xf0\x80\x80\x80", b"\xf4\x8f\xbf\xbf"):
+            text.write_bytes(payload)
+            run("--lang=ts", "-e", read, stdout=payload.decode("utf8", errors="replace") + "\n")
+        run("--lang=ts", "-e", read.replace("utf8", "base64"), expected=1, error="encodings")
+        run("--lang=ts", "-e", 'import { missing } from "node:fs";', expected=1, error="not exported")
+        run("--lang=ts", "-e", f'import fs from "node:fs"; fs.writeFileSync("{text}\\0x", "bad");',
+            expected=1, error="null byte")
+        assert text.read_bytes() == payload
+
+
 def test_rt_mode():
     """TypeScript has one runtime form now: the catalog's.
 
@@ -998,6 +1046,7 @@ if __name__ == "__main__":
         test_native_imports()
         test_mixed_link()
         test_library()
+        test_node_fs()
         test_rt_mode()
         print("TypeScript frontend tests passed")
     else:

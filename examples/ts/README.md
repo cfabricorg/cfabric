@@ -41,6 +41,32 @@ expression literals, `for...of` and `try` statements. It does not implement the
 entire TypeScript grammar. Use `--emit-only` to check the native compilation
 path, which still requires supported operations and resolvable imports.
 
+## Files and buffers
+
+The built-in `node:fs` module (also `fs`) accepts default, namespace and named
+imports. Build a small executable with `./cfabric --gc-functions --exe -o copy copy.ts`.
+The host linker drops unreferenced helpers. No Node installation is needed.
+
+```ts
+import fs, { readFileSync as read } from "node:fs";
+
+function main(): void {
+    if (fs.existsSync("input.dat")) {
+        const bytes: Buffer = read("input.dat");
+        console.log(bytes.length);
+        fs.writeFileSync("output.dat", bytes);
+    }
+}
+```
+
+`readFileSync(path)` returns a byte buffer with read-only indexing, `length`
+and `toString()`. To read text directly use `readFileSync(path, "utf8")`.
+`writeFileSync(path, data)` accepts strings and buffers. Text encodings are
+limited to the literal names `"utf8"` and `"utf-8"`. The other operations are
+`existsSync(path)`, `renameSync(from, to)` and `unlinkSync(path)`. Paths are
+strings. File errors other than a failed existence check terminate execution
+with a diagnostic. Options objects, streams and `fs.promises` are unsupported.
+
 ## Native execution
 
 Use the built-in `console.log("text");` at the top level or inside a function.

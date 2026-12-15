@@ -96,6 +96,7 @@ typedef enum {
     CF_RT_CAP_TS_ARRAY_JOIN,
     CF_RT_CAP_TS_THROW_ERROR,
     CF_RT_CAP_TS_JSON,
+    CF_RT_CAP_TS_FS,
     CF_RT_CAP_LISP_INIT,   /* caller-owned cell heap */
     CF_RT_CAP_LISP_EVAL,   /* read and evaluate one form */
     CF_RT_CAP_LISP_TO_INT, /* decode a fixnum result */

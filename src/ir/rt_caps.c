@@ -46,6 +46,10 @@ static const char s_ts_json_unit[] =
 #include "ts_json_unit.inc"
 ;
 
+static const char s_ts_fs_unit[] =
+#include "ts_fs_unit.inc"
+;
+
 /* The Lisp runtime: written as ordinary C in src/runtime/lisp/lisp_core.c and
  * generated into this unit by tools/gen_core_unit.py. It needs no prelude --
  * no libc, no allocation, only the caller's cells. */
@@ -744,6 +748,8 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "}\n"
             "CfTsAny *__cf_ts_any_add(const CfTsAny *left, const CfTsAny *right) {\n"
             "    CfTsStringPart parts[2];\n"
+            "    if (left->tag == CF_TS_BUFFER || right->tag == CF_TS_BUFFER)\n"
+            "        cf_ts_core_error(\"use Buffer.toString() before addition\");\n"
             "    if (left->tag == CF_TS_ARRAY || right->tag == CF_TS_ARRAY) {\n"
             "        fprintf(stderr, \"cfabric: TypeScript: array coercion in addition is unsupported\\n\");\n"
             "        exit(1);\n"
@@ -801,9 +807,10 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "        const CfTsCollection *object = value->as.collection;\n"
             "        size_t property = object->capacity ? *cf_ts_core_find_property(object, key) : 0;\n"
             "        if (property) return __cf_ts_any_retain(object->entries[property - 1].value);\n"
-            "    } else if (value->tag == CF_TS_ARRAY || value->tag == CF_TS_STRING) {\n"
+            "    } else if (value->tag == CF_TS_ARRAY || value->tag == CF_TS_STRING || value->tag == CF_TS_BUFFER) {\n"
             "        size_t length = value->tag == CF_TS_ARRAY\n"
-            "            ? value->as.collection->length : value->as.string->length;\n"
+            "            ? value->as.collection->length\n"
+            "            : (value->tag == CF_TS_BUFFER ? value->as.byte_length : value->as.string->length);\n"
             "        if (key->length == 6 && key->text[0] == 'l' && key->text[1] == 'e' &&\n"
             "            key->text[2] == 'n' && key->text[3] == 'g' && key->text[4] == 't' &&\n"
             "            key->text[5] == 'h')\n"
@@ -811,6 +818,8 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "        {\n"
             "            uint32_t index = cf_ts_core_array_index(key);\n"
             "            if (index != 0xffffffffu && index < length) {\n"
+            "                if (value->tag == CF_TS_BUFFER)\n"
+            "                    return __cf_ts_any_from_number(((const unsigned char *)(value + 1))[index]);\n"
             "                if (value->tag == CF_TS_ARRAY)\n"
             "                    return __cf_ts_any_retain(value->as.collection->entries[index].value);\n"
             "                {\n"
@@ -1127,6 +1136,19 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "    fprintf(stderr, \"\\n\");\n"
             "    exit(1);\n"
             "}\n",
+    },
+    [CF_RT_CAP_TS_FS] = {
+        .name       = "cfrt_ts_fs",
+        .ret_base   = TY_U32,
+        .ret_ptr    = 1,
+        .param_base = { TY_U32 },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "TypeScript synchronous node:fs and Buffer (CORE, TS runtime)",
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_fs_read",
+        .source     = s_ts_fs_unit,
     },
     [CF_RT_CAP_TS_JSON] = {
         .name       = "cfrt_ts_json",

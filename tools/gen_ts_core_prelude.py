@@ -219,6 +219,7 @@ static void cf_ts_core_part_any(CfTsStringPart *part, const CfTsAny *value) {
         return;
     }
     if (value->tag == CF_TS_OBJECT) { cf_ts_core_part_ascii(part, "[object Object]", 15); return; }
+    if (value->tag == CF_TS_BUFFER) cf_ts_core_error("use Buffer.toString() to convert bytes to text");
     cf_ts_core_error("use JSON.stringify() to convert an array to text");
 }
 
