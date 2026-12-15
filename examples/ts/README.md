@@ -230,6 +230,8 @@ Export lists can refer to later declarations and rename bindings, for example
 
 Functions, initialized module-level `const`, `let` and `var` declarations, enums,
 interfaces and type aliases can be exported. Imported bindings are read-only.
+Comma-separated declaration lists may mix initialized and uninitialized
+`let` or `var` bindings. Uninitialized variables start as `undefined`.
 Local `var` uses block scope and does not support hoisting or redeclaration. Enums accept string and numeric literals, including
 hexadecimal numbers. Numeric members support
 automatic numbering and reverse lookup.

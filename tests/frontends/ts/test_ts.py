@@ -1282,6 +1282,33 @@ def test_module_expressions():
         run(program=exe, stdout="6\n")
 
 
+def test_declaration_lists():
+    source = """
+        var first, count = 1, pair = [count, 2], total = pair[0] + pair[1];
+        const path = require("node:path"), base = path.basename("a/b");
+        let text: string, word = base + total;
+        const make = function() { return word; }, tail = "!";
+        function main(): void {
+            var a, b = 3, c;
+            console.log(a);
+            a = b;
+            c = a + 1;
+            console.log(c);
+            console.log(first);
+            console.log(text);
+            console.log(make() + tail);
+        }
+    """
+    want = "undefined\n4\nundefined\nundefined\nb3!\n"
+    run("--lang=ts", "-e", source, stdout=want)
+    with tempfile.TemporaryDirectory() as directory:
+        exe = Path(directory) / "vars"
+        run("--exe", "--gc-functions", "--lang=ts", "-o", exe, "-e", source)
+        run(program=exe, stdout=want)
+    run("--lang=ts", "-e", "const a = 1, b;", expected=1, error="constant declaration")
+    run("--lang=ts", "-e", "var a = 2, ;", expected=1, error="expected an identifier")
+
+
 def test_wrapped_modules():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -1639,6 +1666,7 @@ if __name__ == "__main__":
         test_packages()
         test_commonjs()
         test_wrapped_modules()
+        test_declaration_lists()
         test_module_expressions()
         test_node_path()
         test_node_os()

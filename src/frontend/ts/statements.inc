@@ -84,10 +84,14 @@ static void declaration(TsParser *p, bool loop) {
     do {
         TsToken name = name_token(p);
         uint8_t type = take(p, ':') ? parse_type(p, false, false, false) : TY_VOID;
-        expect(p, '=', "'=' in local declaration");
-        TsValue value = expression(p, 1);
-        if (value.type == TY_VOID) cf_die(name.line, "TypeScript: a local requires a value");
-        value = type == TY_VOID ? materialize(p, value) : coerce(p, name.line, type, value);
+        TsValue value;
+        if (!read_only && p->lex.token.kind != '=') value = empty_value(p, false);
+        else {
+            expect(p, '=', "'=' in local declaration");
+            value = expression(p, 1);
+            if (value.type == TY_VOID) cf_die(name.line, "TypeScript: a local requires a value");
+            value = type == TY_VOID ? materialize(p, value) : coerce(p, name.line, type, value);
+        }
         add_local(p, name, value.type, read_only);
         p->locals[p->local_count - 1].class_id = value.class_id;
         write_slot(p, value, p->locals[p->local_count - 1].slot);

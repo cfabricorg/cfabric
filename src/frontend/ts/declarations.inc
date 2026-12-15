@@ -94,7 +94,14 @@ static void lower_function(TsParser *p, uint32_t id) {
 
 static bool register_static_value(TsParser *p, TsToken name, bool exported, TsBinding *target);
 
-/* Return true after a comma separating bare variable declarations. */
+/* Expression parsers stop at a separator. The enclosing declaration owns
+ * the comma or semicolon, whether a binding is static or initialized by IR. */
+static bool end_declarator(TsParser *p, TsToken name) {
+    if (name.kind != TS_DEFAULT && take(p, ',')) return true;
+    syntax_end(p);
+    return false;
+}
+
 static bool register_global(TsParser *p, TsToken name, bool exported, bool is_enum, bool writable) {
     if (initializer_count == MAX_CORES)
         cf_die(name.line, "TypeScript: too many module initializers");
@@ -105,7 +112,8 @@ static bool register_global(TsParser *p, TsToken name, bool exported, bool is_en
         empty = writable && p->lex.token.kind != '=';
         if (!empty) {
             expect(p, '=', "'=' in constant declaration");
-            if (type == TY_VOID && register_static_value(p, name, exported, NULL)) return false;
+            if (type == TY_VOID && register_static_value(p, name, exported, NULL))
+                return end_declarator(p, name);
         }
     }
     if (g_cf.global_count >= MAX_GLOBALS || g_cf.data_used > DATA_ARENA_SIZE - 8)
@@ -121,7 +129,7 @@ static bool register_global(TsParser *p, TsToken name, bool exported, bool is_en
         advance(&p->lex);
         if (item && item->kind == TS_CLASS_DECL && take(p, '(')) {
             skip_to_closing(p, '(', ')');
-            if (take(p, ')') && (!p->lex.token.kind || p->lex.token.kind == ';' ||
+            if (take(p, ')') && (!p->lex.token.kind || p->lex.token.kind == ';' || p->lex.token.kind == ',' ||
                                  p->lex.previous_line != p->lex.token.line))
                 global_classes[id] = item->id;
         }
@@ -137,11 +145,7 @@ static bool register_global(TsParser *p, TsToken name, bool exported, bool is_en
     TsBinding *binding = bind_name(p, name, kind, id, exported);
     binding->deferred = empty && type == TY_VOID;
     initializers[initializer_count++] = (TsInitializer){p->lex, p->file, (int)id, type, is_enum, empty};
-    if (empty) {
-        if (take(p, ',')) return true;
-        syntax_end(p);
-        return false;
-    }
+    if (empty) return end_declarator(p, name);
     if (is_enum) {
         skip_body(p);
         return false;
@@ -150,9 +154,8 @@ static bool register_global(TsParser *p, TsToken name, bool exported, bool is_en
      * including semicolon-free JavaScript. Lower it after name resolution. */
     p->syntax_only = true;
     syntax_expr(p, 1);
-    syntax_end(p);
     p->syntax_only = false;
-    return false;
+    return end_declarator(p, name);
 }
 
 #include "commonjs.inc"
@@ -346,7 +349,7 @@ static void lower_initializers(TsParser *p) {
             } else {
                 int line = p->lex.token.line;
                 TsValue value = init.empty ? empty_value(p, false) : init.is_enum ? enum_object(p) : expression(p, 1);
-                if (!init.empty && !init.is_enum) syntax_end(p);
+                if (!init.empty && !init.is_enum && p->lex.token.kind != ',') syntax_end(p);
                 if (!init.empty && init.type != TY_VOID) value = coerce(p, line, init.type, value);
                 value = coerce(p, line, TS_TYPE_ANY, value);
                 global_classes[init.global] = value.class_id;

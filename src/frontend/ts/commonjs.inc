@@ -24,11 +24,11 @@ static void end_invocation(TsParser *p) {
         expect(p, TS_THIS, "'this' in module wrapper");
     } else expect(p, '(', "'(' invoking module wrapper");
     expect(p, ')', "')' after module invocation");
-    syntax_end(p);
 }
 
 static void end_module_wrapper(TsParser *p) {
     end_invocation(p);
+    syntax_end(p);
     if (p->lex.token.kind) cf_die(p->lex.token.line, "TypeScript: expected end of wrapped module");
 }
 
@@ -49,9 +49,8 @@ static void require_alias(TsParser *p, TsToken name, bool exported, TsBinding *t
 static bool register_require(TsParser *p, TsToken name, bool exported, TsBinding *target) {
     TsLexer saved = p->lex;
     if (!find_binding(p->file, CF_STR_LIT("exports")) && take_word(p, CF_STR_LIT("exports"))) {
-        if (cjs_end(p)) {
+        if (cjs_end(p) || p->lex.token.kind == ',') {
             require_alias(p, name, exported, target, p->file, NULL);
-            syntax_end(p);
             return true;
         }
         p->lex = saved;
@@ -67,7 +66,6 @@ static bool register_require(TsParser *p, TsToken name, bool exported, TsBinding
     CfStr key = CF_STR_LIT("default");
     bool member = take(p, '.');
     if (member) key = name_token(p).text;
-    syntax_end(p);
     const TsBinding *item = find_export(file, key);
     if (!item && member)
         cf_die(name.line, "TypeScript: '%.*s' is not exported by '%.*s'", CF_STR_FMT(key), CF_STR_FMT(spec));
@@ -92,7 +90,6 @@ static bool register_static_value(TsParser *p, TsToken name, bool exported, TsBi
         target->id = register_callable(p, inner, 0, true);
         target->deferred = false;
     }
-    syntax_end(p);
     return true;
 }
 
@@ -128,6 +125,7 @@ static bool register_commonjs_export(TsParser *p) {
                     cf_die(local.line, "TypeScript: chained export of '%.*s' requires a class, function or literal require()",
                            CF_STR_FMT(local.text));
                 add_export(p, source, local, name);
+                syntax_end(p);
                 return true;
             }
             if (binding && binding->kind == TS_NAMESPACE && take(p, '.')) {
@@ -144,7 +142,7 @@ static bool register_commonjs_export(TsParser *p) {
         p->lex = rhs;
         /* Keep an expression's private binding separate from the public key. */
         register_global(p, hidden, false, false, false);
-    }
+    } else syntax_end(p);
     add_export(p, p->file, hidden, name);
     return true;
 
@@ -199,7 +197,10 @@ static bool register_deferred(TsParser *p) {
     if (!target || !target->deferred) return false;
     TsToken name = name_token(p);
     if (take(p, '=')) {
-        if (register_static_value(p, name, false, target)) return true;
+        if (register_static_value(p, name, false, target)) {
+            syntax_end(p);
+            return true;
+        }
         target->deferred = false;
     }
     p->lex = saved;
