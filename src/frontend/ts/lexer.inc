@@ -216,7 +216,8 @@ static void enter(TsParser *p) {
 
 /* Only an operand can start a regexp. Scan from the slash itself so quotes,
  * comment markers and braces inside the pattern never become source tokens. */
-static void syntax_regexp(TsLexer *lex) {
+static CfStr syntax_regexp(TsLexer *lex) {
+    const char *start = lex->token.text.ptr;
     bool in_class = false;
     const char *s = lex->next;
     while (*s && *s != '\r' && *s != '\n') {
@@ -232,7 +233,7 @@ static void syntax_regexp(TsLexer *lex) {
             while (name_start(*s)) s++;
             lex->next = s;
             advance(lex);
-            return;
+            return cf_str_between(start, s);
         }
         s++;
     }

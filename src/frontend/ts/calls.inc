@@ -10,6 +10,7 @@ static TsValue throwing_builtin(TsParser *p, CfStr helper, uint8_t type, TsValue
 
 #include "array_callbacks.inc"
 #include "collections.inc"
+#include "regexp.inc"
 
 static TsValue call_property(TsParser *p, TsValue receiver, TsToken method) {
     TsValue key = coerce(p, method.line, TS_TYPE_ANY, ascii_literal(p, method.text));
@@ -50,6 +51,7 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
         args[2] = argument_array(p);
         return throwing_builtin(p, CF_STR_LIT("__cf_ts_invoke"), TS_TYPE_ANY, args, 3);
     }
+    if (text_method(p, receiver, method, &event)) return event;
     if (dirent_class && file_type_method(p, receiver, method, &event)) return event;
     if (collection_method(p, receiver, method, &event)) return event;
     if (array_callback(p, receiver, method, &event)) return event;

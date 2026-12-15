@@ -2169,6 +2169,39 @@ def test_collections():
         run(program=exe, stdout=want)
 
 
+def test_regexp():
+    source = r"""
+        const r = /([a-z]+)(\d+)/gi;
+        const m = r.exec("🪐 FoO123");
+        console.log(m[0],m[1],m[2],m.index,r.lastIndex);
+        console.log(r.test("x1"),r.lastIndex);
+        const C = RegExp;
+        console.log(new C('\u{1d306}','u').exec('𝌆')[0].length);
+        console.log(new RegExp("[\\u{10000}-\\u{10ffff}]","u").test("🪐"));
+        console.log("foo.bar.baz".split(".").join());
+        console.log("abc".split("").join());
+        console.log("testABC123".replace(/([a-z]+)(\d+)/i,"$2-$1"));
+        console.log("a1b2".replace(/\d/g, c=>c+c));
+        console.log("Apple App".match(/App/g).join());
+        console.log("yea!".search(/[!]/));
+        console.log("APP".replace("P","e"));
+        console.log("hiho".lastIndexOf("h"));
+        console.log("hey".substring(2,0));
+        console.log("hi".startsWith("h"),"hi".endsWith("i"));
+        console.log("hello".charCodeAt(1));
+        console.log([1].concat([2],3,[4]).join());
+        try { const invalid = new RegExp("("); } catch (e) { console.log(e.name); }
+    """
+    want = ("FoO123 FoO 123 3 9\nfalse 0\n2\ntrue\nfoo,bar,baz\na,b,c\n123-testABC\na11b22\n"
+            "App,App\n3\nAeP\n2\nhe\ntrue true\n101\n1,2,3,4\nSyntaxError\n")
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
+    with tempfile.TemporaryDirectory() as directory:
+        exe = Path(directory) / "regexp"
+        run("--exe", "--gc-functions", "--lang=ts", "-o", exe, "-e", source)
+        run(program=exe, stdout=want)
+
+
 def test_js_descriptors():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -2675,6 +2708,7 @@ if __name__ == "__main__":
         test_node_path()
         test_spread_and_destructure()
         test_native_callbacks()
+        test_regexp()
         test_js_descriptors()
         test_callback_receivers()
         test_collections()

@@ -69,6 +69,7 @@ static TsValue operand(TsParser *p) {
     }
     if (take(p, '{')) return object_literal(p);
     if (take(p, '[')) return array_literal(p);
+    if (tok.kind == '/') return regexp_literal(p);
     if (take(p, TS_AWAIT)) {
         if (!p->async_body && (g_cf.main_core_id < 0 || p->core != &g_cf.cores[g_cf.main_core_id]))
             cf_die(tok.line, "TypeScript: await requires an async function or module scope");
@@ -118,6 +119,10 @@ static TsValue operand(TsParser *p) {
         }
         if (binding && binding->kind == TS_FUNC && !find_local(p, name.text) &&
             p->lex.token.kind != '(') return function_value(p, binding->id);
+        if (!binding && !find_local(p, name.text) && cf_str_eq(name.text, CF_STR_LIT("RegExp"))) {
+            if (p->lex.token.kind == '(') return regexp_new(p);
+            return runtime_call(p, CF_STR_LIT("__cf_ts_regexp_constructor"), TS_TYPE_ANY, NULL, 0);
+        }
         if (!binding && !find_local(p, name.text) && error_name(name.text) && p->lex.token.kind != '(') {
             TsValue kind_name = ascii_literal(p, name.text);
             return call_builtin(p, CF_STR_LIT("__cf_ts_error_constructor"), TS_TYPE_ANY, &kind_name, 1);

@@ -60,7 +60,7 @@ static size_t decode_literal(TsToken token, uint16_t *text) {
     const char *at = token.text.ptr + 1, *end = at + token.text.len - 2;
     while (at < end) {
         uint32_t c = (unsigned char)*at++;
-        if (c == '\\') {
+        if (c == '\\' && token.kind != '/') {
             c = (unsigned char)*at++;
             switch (c) {
             case '\r': if (at < end && *at == '\n') at++; continue;

@@ -98,6 +98,7 @@ typedef struct {
     TsCallback callback;
     TsTable *table;
     unsigned char file_type;
+    unsigned char regexp;
     bool file_url;
     bool frozen;
 } TsAggregate;

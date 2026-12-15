@@ -140,6 +140,7 @@
 "    TsCallback callback;\n"
 "    TsTable *table;\n"
 "    unsigned char file_type;\n"
+"    unsigned char regexp;\n"
 "    bool file_url;\n"
 "    bool frozen;\n"
 "} TsAggregate;\n"

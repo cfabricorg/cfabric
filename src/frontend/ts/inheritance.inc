@@ -88,6 +88,7 @@ static const TsBinding *constructor_binding(TsParser *p, TsToken name) {
 static TsValue construct_instance(TsParser *p) {
     TsToken name = name_token(p);
     const TsBinding *binding = constructor_binding(p, name);
+    if (!binding && cf_str_eq(name.text, CF_STR_LIT("RegExp"))) return regexp_new(p);
     if (!binding && error_name(name.text)) return error_value(p, name);
     int kind = collection_kind(name.text);
     if (!binding && kind >= 0) return collection_constructor(p, name, kind);

@@ -42,6 +42,20 @@ expression literals, `for...of` and `try` statements. It does not implement the
 entire TypeScript grammar. Use `--emit-only` to check the native compilation
 path, which still requires supported operations and resolvable imports.
 
+## Regular expressions
+
+RegExp literals and dynamic `new RegExp(pattern, flags)` use the system ICU
+regular expression library at run time. The compiler emits native calls with
+UTF-16 offsets. On macOS this uses the system libicucore. Linux targets need
+libicui18n. The supported flags are `gimsuy`. ICU syntax and Unicode behavior
+can differ from ECMAScript, especially for character classes and non-Unicode
+matches of surrogate pairs.
+
+Use `exec`, `test`, `match`, `search`, `split`, `replace` and `replaceAll`.
+Replacements can use capture references or a callback. Strings also support
+`substring`, `substr`, `lastIndexOf`, `charAt`, `charCodeAt`, `startsWith`,
+`endsWith` and `concat`.
+
 ## File URLs
 
 `node:url` and `url` provide POSIX `pathToFileURL(path)` and
