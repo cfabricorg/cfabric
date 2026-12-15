@@ -277,7 +277,10 @@ Literals, subscripts, parameter copies, slices and copies use the existing
 64-bit memory operations; array returns use the aggregate return buffer.
 `for-in` over ranges/arrays lowers to ordinary loops. Non-actor RTL reaches the
 shared memory port; actor programs reject arrays because their kernels cannot
-share that bus.
+share that bus. Protocol-extension defaults add no capability either: each
+default body is one ordinary core taking the protocol tag/pointer plus method
+arguments, and type-tag dispatch falls back to it when a conformer omits the
+requirement.
 
 ### A boolean in a wide context
 

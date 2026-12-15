@@ -78,7 +78,7 @@ S2 additions:
   access through the existing volatile 64-bit memory path; there is no
   deallocation or ARC. Inheritance, protocols, static/class methods and
   default field values are not in the S4a subset and are diagnosed.
-- protocols (S4b/S4c, class/struct/enum conformers): `protocol P { func f(...) -> T
+- protocols (S4b/S4c/S4d, class/struct/enum conformers): `protocol P { func f(...) -> T
   ... }` declarations with method requirements; `class C: P, Q { ... }`,
   `struct S: P { ... }` and `enum E: P { ... }` conformance validation (all
   requirements must match signatures); methods on structs and enums
@@ -96,9 +96,16 @@ S2 additions:
   Mutating struct/enum concrete methods return updated `self` plus the result
   through the return buffer; mutating protocol calls and protocol property
   setters rebox struct/enum existentials so copies keep their old value, while
-  class conformers update in place. `mutating` on class methods, protocol
-  `let` properties/initializers, protocol extensions, associated types, and
-  nested protocol property assignment are outside this slice and diagnosed.
+  class conformers update in place. S4d adds protocol extensions
+  `extension P { func f(...) -> T { ... } }` whose non-mutating bodies are
+  default implementations for existing requirements. A conformer may omit a
+  defaulted requirement; dispatch selects its concrete method when present and
+  otherwise calls the extension body with a protocol receiver, including
+  concrete-value calls and defaults that call other requirements on `self`.
+  `mutating` default methods, extension constraints, non-requirement extension
+  methods, `mutating` on class methods, protocol `let` properties/initializers,
+  associated types, and nested protocol property assignment are outside this
+  slice and diagnosed.
 - actors (S5b/S5c/S5d, runtime-first on the Phase G actor layer): `actor Name {
   var field: Type; init(...) { ... }; func method(...) -> Int { ... } }`,
   flattened stored state that persists across messages, actor-isolated fields
@@ -226,6 +233,13 @@ protocol-property tests cover nested struct receivers, enum `.off`/`.on`
 toggling, protocol get/get-set properties, mutating protocol requirements and
 mixed class/struct conformers against `swiftc -O` and Verilator.
 
+Protocol extension defaults also reach RTL. Each default body is emitted once
+as a `__proto_default_<Protocol>_<Method>` FSMD taking the protocol tag and
+pointer alongside the method arguments; tag dispatch calls the concrete
+implementation when a conformer has one and falls back to that default core
+otherwise. The protocol-default tests cover class, struct and enum conformers,
+concrete default calls and defaults that call other requirements.
+
 Bounded arrays also reach RTL when the program has no actors. An array value
 is a pointer plus live count over fixed per-declaration storage in the data
 arena; literal initialization, subscript loads/stores, parameter copies and
@@ -276,8 +290,9 @@ lowering side by side and requires identical checksums.
 cases (including tuple assignment, short-circuit operators, optional switch,
 optional binding destructuring, nested optional patterns, optional `.some`/
 `.none` constructors, Bool semantics, multi-clause `if`/`while let`, reference
-classes, class/struct/enum protocols, mutating value methods and protocol
-properties, actors with state/init/mailbox calls, multiple instances/aliases,
+classes, class/struct/enum protocols, protocol extensions/default methods,
+mutating value methods and protocol properties, actors with state/init/mailbox
+calls, multiple instances/aliases,
 `async let` queued/out-of-order replies and loop-reused pending sites, bounded
 `[Int]` arrays with indexed mutation, local copies, array parameters, array
 returns, helper-function arrays, ranges, `for-in`, array iteration and slices,
@@ -286,8 +301,8 @@ mutual recursion, non-scalar/multi-argument printing, compared against
 self-recursive, struct-return, SCC-mutual, short-circuit, optional-switch,
 nested-pattern, boolean-condition, multi-clause, optional-constructor,
 Verilog-keyword-name, reference-class, protocol, mutating-value, multi-instance
-actor, queued actor, bounded-array, array-parameter/return and range/slice RTL
-with Yosys synthesis when installed.
+actor, queued actor, protocol-default, bounded-array, array-parameter/return and
+range/slice RTL with Yosys synthesis when installed.
 The frontend is enabled in the Makefile build with `MICRO` containing
 `swift` (`CF_MICRO_SWIFT`); the embeddable meson build sets it to 0.
 
@@ -295,5 +310,5 @@ The frontend is enabled in the Makefile build with `MICRO` containing
 
 Next: S6d collection growth (mutating array parameters/`inout`, dynamic
 collection APIs and live slice views) or the remaining Swift features (strings,
-generics, closures and ARC, protocol extensions/associated types), keeping the
-micro Q2 conformance gate in sync.
+generics, closures and ARC, associated types), keeping the micro Q2 conformance
+gate in sync.

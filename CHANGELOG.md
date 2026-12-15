@@ -22,6 +22,15 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift S4d protocol extensions and default methods**: added
+  `extension P { func ... { ... } }` default implementations for existing
+  protocol requirements, with tag-dispatch fallback when a class, struct or
+  enum conformer omits the method. Defaults may call other requirements on
+  `self`, and concrete-value calls resolve through the same fallback. Added
+  diagnostics for non-requirement extension methods, duplicate defaults,
+  signature mismatches, constraints and mutating defaults; added swiftc-oracle,
+  diagnostic, native, Verilator and Yosys tests and updated Swift/runtime/
+  roadmap/M10 docs.
 - **Swift S6c ranges, for-in and array slices**: added `a..<b` / `a...b`
   ranges, `for i in range`, `for x in array`, and `a[lo..<hi]` /
   `a[lo...hi]` bounded zero-based slice copies. Range loops lower to the

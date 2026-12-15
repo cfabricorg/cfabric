@@ -209,6 +209,19 @@ def main():
          "for loop requires a range or array value"),
         ("print(0..<3)",
          "print of a range is not in the S6c subset"),
+        ("protocol P { func f() -> Int }\n"
+         "extension P { func g() -> Int { return 1 } }\nprint(1)",
+         "has no requirement 'g'"),
+        ("protocol P { func f() -> Int }\n"
+         "extension P { func f(_ x: Int) -> Int { return x } }\nprint(1)",
+         "does not match the requirement"),
+        ("protocol P { func f() -> Int }\n"
+         "extension P { mutating func f() -> Int { return 1 } }\nprint(1)",
+         "mutating protocol extension methods are not in the S4d subset"),
+        ("extension Q { func f() -> Int { return 1 } }\nprint(1)",
+         "unknown protocol 'Q' in extension"),
+        ("struct S {}; extension S { func f() -> Int { return 1 } }; print(1)",
+         "extensions on concrete types are not in the S4d subset"),
     ):
         r = compiler("--lang=swift", "-e", source)
         assert r.returncode != 0 and needle in r.stderr, (source, r.stderr)
@@ -1407,6 +1420,126 @@ for x in b {
 }
 print(s * 1000 + bs * 10 + b.count + total(a))
 """, 15108),
+        "protocol_defaults": ("""protocol P {
+    func base() -> Int
+    func add(_ x: Int) -> Int
+    func twice() -> Int
+}
+extension P {
+    func add(_ x: Int) -> Int {
+        return self.base() + x
+    }
+    func twice() -> Int {
+        return self.add(0) * 2
+    }
+}
+struct S: P {
+    var v: Int
+    func base() -> Int { return self.v }
+}
+enum E: P {
+    case low
+    case high
+    func base() -> Int {
+        switch self {
+        case .low: return 1
+        case .high: return 10
+        }
+    }
+}
+class C: P {
+    var v: Int
+    init(_ v: Int) { self.v = v }
+    func base() -> Int { return self.v + 100 }
+}
+let s = S(v: 5)
+print(s.add(3))
+print(s.twice())
+let e: P = E.high
+print(e.add(4))
+print(e.twice())
+let c: P = C(7)
+print(c.add(1))
+print(c.twice())
+print(E.high.twice())
+print(C(9).twice())
+""", """8
+10
+14
+20
+108
+214
+20
+218
+"""),
+        "protocol_default_after": ("""protocol P {
+    func base() -> Int
+    func twice() -> Int
+}
+struct S: P {
+    var v: Int
+    func base() -> Int { return self.v }
+}
+extension P {
+    func twice() -> Int { return self.base() * 2 }
+}
+let s: P = S(v: 6)
+print(s.twice())
+""", 12),
+        "protocol_default_property": ("""protocol P {
+    var v: Int { get }
+    func bump() -> Int
+}
+extension P {
+    func bump() -> Int { return self.v + 1 }
+}
+struct S: P {
+    var v: Int
+}
+class C: P {
+    var v: Int
+    init(_ v: Int) { self.v = v }
+}
+let s: P = S(v: 4)
+print(s.bump())
+let c: P = C(9)
+print(c.bump())
+""", """5
+10
+"""),
+        "protocol_defaults_rtl": ("""protocol P {
+    func area() -> Int
+    func describe() -> Int
+}
+extension P {
+    func describe() -> Int {
+        return self.area() * 10
+    }
+}
+struct S: P {
+    var v: Int
+    func area() -> Int { return self.v }
+}
+enum E: P {
+    case low
+    case high
+    func area() -> Int {
+        switch self {
+        case .low: return 2
+        case .high: return 3
+        }
+    }
+}
+class C: P {
+    var v: Int
+    init(_ v: Int) { self.v = v }
+    func area() -> Int { return self.v * 2 }
+}
+let s: P = S(v: 4)
+let e: P = E.high
+let c: P = C(5)
+print(s.describe() * 1000 + e.describe() * 100 + c.describe())
+""", 43100),
         "array_params_rtl": ("""func sum(_ a: [Int]) -> Int {
     var i = 0
     var total = 0
@@ -1914,6 +2047,8 @@ print(sum(a) * 1000 + sum(r) * 10 + r.count + bumped(a) - a[0] + q.count + q[1])
             run_rtl("arrays_rtl", s2_cases["arrays_rtl"][0], 3369)
             run_rtl("array_params_rtl", s2_cases["array_params_rtl"][0], 6351)
             run_rtl("ranges_rtl", s2_cases["ranges_rtl"][0], 15108)
+            run_rtl("protocol_defaults_rtl",
+                    s2_cases["protocol_defaults_rtl"][0], 43100)
             run_actor_rtl("actor_async_queue",
                     s2_cases["actor_async_queue"][0], 10020, 2)
             run_actor_rtl("actor_async_loop",
