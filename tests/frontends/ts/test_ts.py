@@ -1492,6 +1492,35 @@ def test_packages():
         run("--parse-only", "--lang=ts", "-e", 'export {default as foo} from "./missing.js";')
 
 
+def test_commonjs_namespace_cycle():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / "constants.js").write_text('exports.label = "ok";')
+        (root / "lib.js").write_text("""
+            var lib = exports;
+            lib.constants = require("./constants");
+            lib.reader = require("./reader");
+        """)
+        reader = root / "reader.js"
+        src = root / "app.ts"
+        src.write_text('import lib from "./lib"; console.log(lib.reader.read());')
+        for get in (
+            'const lib = require("./lib"); const data = lib.constants;',
+            'const data = require("./lib").constants;',
+            'const {constants: data} = require("./lib");',
+        ):
+            reader.write_text(get + ' exports.read = function() { return data.label; };')
+            run(src, stdout="ok\n")
+        exe = root / "cycle"
+        run("--exe", "--gc-functions", "-o", exe, src)
+        run(program=exe, stdout="ok\n")
+        reader.write_text('const data = require("./lib").reader;')
+        run(src, expected=1, error="circular require before export")
+        (root / "lib.js").write_text('exports.state = {x: 1}; exports.reader = require("./reader");')
+        reader.write_text('const data = require("./lib").state;')
+        run(src, expected=1, error="circular require of uninitialized export")
+
+
 def test_commonjs_placeholders():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -2026,6 +2055,7 @@ if __name__ == "__main__":
         test_node_buffer()
         test_child_process()
         test_packages()
+        test_commonjs_namespace_cycle()
         test_commonjs_placeholders()
         test_commonjs()
         test_wrapped_modules()

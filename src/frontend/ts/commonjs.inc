@@ -32,15 +32,34 @@ static void end_module_wrapper(TsParser *p) {
     if (p->lex.token.kind) cf_die(p->lex.token.line, "TypeScript: expected end of wrapped module");
 }
 
+/* A CommonJS dependency can require its still-loading parent and take
+ * a snapshot of an already published namespace. Only completed modules
+ * are safe here: the parent has not run its own initializers yet. */
+static const TsBinding *require_export(uint32_t file, CfStr key, int line) {
+    if (!files[file].loading) return find_export(file, key);
+    for (uint32_t i = 0; i < export_count; i++) {
+        const TsExport *item = &exports[i];
+        if (item->file != file || !cf_str_eq(item->name.text, key)) continue;
+        const TsBinding *value = item->source == file ? find_binding(file, item->local.text)
+                                                      : find_export(item->source, item->local.text);
+        if (value && value->kind == TS_NAMESPACE && !files[value->id].loading) return value;
+        cf_die(line, "TypeScript: circular require of uninitialized export '%.*s'", CF_STR_FMT(key));
+    }
+    if (!cf_str_eq(key, CF_STR_LIT("default")))
+        cf_die(line, "TypeScript: circular require before export '%.*s' is available", CF_STR_FMT(key));
+    return NULL;
+}
+
 static void require_alias(TsParser *p, TsToken name, bool exported, TsBinding *target,
                           uint32_t file, const TsBinding *item) {
+    enum TsBindingKind space = file != p->file && files[file].loading ? TS_CJS_PARTIAL : TS_NAMESPACE;
     if (!target) {
         if (item) bind_alias(p, name, item, exported);
-        else bind_name(p, name, TS_NAMESPACE, file, exported);
+        else bind_name(p, name, space, file, exported);
         return;
     }
     if (!target->deferred) cf_die(name.line, "TypeScript: expected an uninitialized module variable");
-    target->kind = !item ? TS_NAMESPACE : item->kind == TS_MUTABLE ? TS_GLOBAL : item->kind;
+    target->kind = !item ? space : item->kind == TS_MUTABLE ? TS_GLOBAL : item->kind;
     target->id = item ? item->id : file;
     target->lower = item ? item->lower : NULL;
     target->deferred = false;
@@ -66,7 +85,7 @@ static bool register_require(TsParser *p, TsToken name, bool exported, TsBinding
     CfStr key = CF_STR_LIT("default");
     bool member = take(p, '.');
     if (member) key = name_token(p).text;
-    const TsBinding *item = find_export(file, key);
+    const TsBinding *item = require_export(file, key, name.line);
     if (!item && member)
         cf_die(name.line, "TypeScript: '%.*s' is not exported by '%.*s'", CF_STR_FMT(key), CF_STR_FMT(spec));
     require_alias(p, name, exported, target, file, item);
@@ -79,6 +98,25 @@ static bool register_require(TsParser *p, TsToken name, bool exported, TsBinding
  * scope. Give it the same private core or class table as a declaration. */
 static bool register_static_value(TsParser *p, TsToken name, bool exported, TsBinding *target) {
     if (register_require(p, name, exported, target)) return true;
+    if (p->lex.token.kind == TS_NAME) {
+        const TsBinding *source = find_binding(p->file, p->lex.token.text);
+        if (source && (source->kind == TS_CJS_PARTIAL ||
+                       (source->kind == TS_NAMESPACE && source->id != p->file))) {
+            TsLexer saved = p->lex;
+            advance(&p->lex);
+            if (take(p, '.') && p->lex.token.kind == TS_NAME) {
+                TsToken key = name_token(p);
+                if (cjs_end(p) || p->lex.token.kind == ',') {
+                    const TsBinding *item = require_export(source->id, key.text, key.line);
+                    if (item && item->kind == TS_NAMESPACE) {
+                        require_alias(p, name, exported, target, source->id, item);
+                        return true;
+                    }
+                }
+            }
+            p->lex = saved;
+        }
+    }
     if (p->lex.token.kind == '(' && register_class_factory(p, name, exported, target)) return true;
     bool class_value = take(p, TS_CLASS);
     if (!class_value && !take(p, TS_FUNCTION)) return false;
@@ -251,7 +289,7 @@ static void destructure_require(TsParser *p, bool assignment, bool exported) {
     while (p->lex.token.kind != '}') {
         TsToken key = name_token(p);
         TsToken local = take(p, ':') ? name_token(p) : key;
-        const TsBinding *item = find_export(file, key.text);
+        const TsBinding *item = require_export(file, key.text, key.line);
         if (!item) cf_die(key.line, "TypeScript: '%.*s' is not exported by '%.*s'",
                           CF_STR_FMT(key.text), CF_STR_FMT(spec));
         TsBinding *target = assignment ? find_binding(p->file, local.text) : NULL;

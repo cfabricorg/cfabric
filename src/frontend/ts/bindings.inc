@@ -51,6 +51,8 @@ static TsLocal *find_local(TsParser *p, CfStr name) {
 
 static void check_runtime_binding(TsParser *p, TsToken name) {
     const TsBinding *binding = find_binding(p->file, name.text);
+    if (binding && binding->kind == TS_CJS_PARTIAL)
+        cf_die(name.line, "TypeScript: circular require needs a static namespace alias");
     if (binding && binding->kind == TS_AMBIENT)
         cf_die(name.line, "TypeScript: ambient '%.*s' requires a host implementation", CF_STR_FMT(name.text));
 }

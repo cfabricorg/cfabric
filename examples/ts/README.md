@@ -234,8 +234,11 @@ import. The compiler resolves these bindings ahead of time. CommonJS
 modules can predeclare names with `exports.a = exports.b = void 0;`
 and define each once. Unfilled declarations stay `undefined`. A data
 descriptor such as `Object.defineProperty(exports, "__esModule", {value: true})`
-also exposes a named value. Dynamic loading, circular dependencies and
-further reassignments of an export are unsupported.
+also exposes a named value. In a CommonJS cycle, a child may bind a module
+namespace already published by its parent, such as
+`const data = require("./lib").constants;` after the parent has assigned
+`exports.constants = require("./constants");`. Reading uninitialized values,
+ES module cycles, dynamic loading and further reassignments are unsupported.
 
 A single parameterless function wrapping a module may be invoked with
 `()` or `.call(this)`. A destructured require such as

@@ -24,7 +24,8 @@ static uint32_t load_module(TsParser *p, CfStr spec, int line, CfStr condition) 
     resolve_module(p, spec, line, path, condition);
     for (uint32_t i = 0; i < file_count; i++) {
         if (!files[i].path || strcmp(files[i].path, path)) continue;
-        if (files[i].loading) cf_die(line, "TypeScript: circular import of '%s'", path);
+        if (files[i].loading && !(i != p->file && files[i].commonjs && cf_str_eq(condition, CF_STR_LIT("require"))))
+            cf_die(line, "TypeScript: circular import of '%s'", path);
         return i;
     }
     if (file_count == TS_MAX_FILES) cf_die(line, "TypeScript: too many imported files");
