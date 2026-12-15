@@ -409,9 +409,10 @@ call stack in the Verilog backend (saving flop slots and live cross-block wires,
 with a return-id dispatcher), so recursive Swift also reaches RTL without a
 VM; mutual recursion is merged per SCC into one synthetic core with per-entry
 wrappers and the same explicit stack. The Swift S2 frontend adds `switch`,
-enums (including payload cases), optionals with optional switch, flattened
-structs, tuples with destructuring assignment, short-circuit `&&`/`||` and
-non-scalar `print`, compared against `swiftc -O`.
+enums (including payload cases), optionals with optional switch and nested
+payload patterns, flattened structs, tuples with destructuring assignment and
+if-let destructuring, short-circuit `&&`/`||` and non-scalar `print`, compared
+against `swiftc -O`.
 
 Division is the first feature that cost real hardware — about 800 LUTs for the
 divider, paid by every program because the opcodes live in the interpreter — and

@@ -266,11 +266,22 @@ static SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
     }
     if (v.type == want) return v;
     if (wt->kind == SW_T_OPTIONAL) {
+        int inner_n = sw_type_nvals(p, wt->inner);
         if (sw_is_optional(p, v.type)) {
             if (p->types[v.type].inner == wt->inner) { v.type = want; return v; }
+            if (v.type == wt->inner) {
+                if (v.n != inner_n)
+                    cf_die(line, "swift: optional payload has the wrong shape");
+                SwVal r;
+                memset(&r, 0, sizeof(r));
+                r.type = want;
+                r.n = 1 + inner_n;
+                r.w[0] = sw_const(1);
+                for (int i = 0; i < inner_n; i++) r.w[1 + i] = v.w[i];
+                return r;
+            }
         } else {
             SwVal inner = sw_convert(p, v, wt->inner, line);
-            int inner_n = sw_type_nvals(p, wt->inner);
             if (inner.n != inner_n)
                 cf_die(line, "swift: optional payload has the wrong shape");
             SwVal r;
@@ -430,9 +441,12 @@ static int sw_parse_type(SwiftParser *p) {
         t = sw_type_lookup(p, name, line);
     }
     while (p->lex.t.kind == SW_SYM &&
-           (!strcmp(p->lex.t.text, "?") || !strcmp(p->lex.t.text, "!"))) {
+           (!strcmp(p->lex.t.text, "?") || !strcmp(p->lex.t.text, "!") ||
+            !strcmp(p->lex.t.text, "??"))) {
+        int twice = !strcmp(p->lex.t.text, "??");
         sw_next(&p->lex);
         t = sw_type_intern(p, SW_T_OPTIONAL, 0, t);
+        if (twice) t = sw_type_intern(p, SW_T_OPTIONAL, 0, t);
     }
     return t;
 }
@@ -1357,14 +1371,13 @@ static void sw_assign_pattern(SwiftParser *p, const SwPat *pat, int node,
 
 static void sw_if(SwiftParser *p) {
     int line = p->lex.t.line;
-    /* if let x = optional { ... } else { ... } */
+    /* if let pattern = optional { ... } else { ... } */
     if (p->lex.t.kind == SW_ID &&
         (!strcmp(p->lex.t.text, "let") || !strcmp(p->lex.t.text, "var"))) {
         sw_next(&p->lex);
-        if (p->lex.t.kind != SW_ID) cf_die(line, "swift: expected a binding name");
-        char name[48];
-        snprintf(name, sizeof(name), "%s", p->lex.t.text);
-        sw_next(&p->lex);
+        SwPat pat;
+        memset(&pat, 0, sizeof(pat));
+        int root = sw_parse_pattern(p, &pat);
         int annotated = -1;
         if (sw_accept_sym(p, ":")) annotated = sw_parse_type(p);
         sw_expect_sym(p, "=");
@@ -1377,6 +1390,8 @@ static void sw_if(SwiftParser *p) {
         } else if (val.type >= 0 && sw_is_optional(p, val.type)) {
             optval = val;
             inner = p->types[val.type].inner;
+            if (annotated >= 0 && annotated != inner)
+                cf_die(line, "swift: 'if let' type annotation does not match the optional payload");
         } else {
             cf_die(line, "swift: 'if let' requires an optional value");
         }
@@ -1392,7 +1407,7 @@ static void sw_if(SwiftParser *p) {
         bound.type = inner;
         bound.n = inner_n;
         for (int i = 0; i < inner_n; i++) bound.w[i] = optval.w[1 + i];
-        sw_add_local(p, name, inner, bound, line);
+        sw_bind_pattern(p, &pat, root, bound, inner, line);
         sw_block(p);
         p->var_count = saved;
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end_label);
@@ -1431,59 +1446,86 @@ static void sw_if(SwiftParser *p) {
     }
 }
 
-typedef struct {
-    long long value;
-    int is_enum;
-    int case_idx;
-    int is_optional;        /* optional pattern: nil/none, some, or some literal */
-    int optional_some;      /* 1 for .some/let x?/literal?, 0 for nil/.none */
-    int optional_literal;   /* 1 when value must match the payload scalar */
-    int has_binding;
-    char bind_names[SW_MAX_FIELDS][48];
-    int bind_ignore[SW_MAX_FIELDS];
-} SwCasePattern;
+typedef enum {
+    SW_SK_WILD,
+    SW_SK_BIND,
+    SW_SK_INT,
+    SW_SK_ENUM,
+    SW_SK_NIL,
+    SW_SK_SOME,
+    SW_SK_TUPLE
+} SwSKind;
 
-static SwCasePattern sw_case_pattern(SwiftParser *p, int scrut_type) {
-    SwCasePattern pat;
-    memset(&pat, 0, sizeof(pat));
+#define SW_SWPAT_MAX 64
+#define SW_MAX_BINDS 64
+
+typedef struct {
+    SwSKind kind;
+    int line;
+    int case_idx;
+    long long value;
+    char name[48];
+    int child_count;
+    int child[SW_MAX_FIELDS];
+} SwSPatNode;
+
+typedef struct {
+    SwSPatNode nodes[SW_SWPAT_MAX];
+    int count;
+} SwSPat;
+
+typedef struct {
+    char name[48];
+    int type;
+    SwVal val;
+} SwBinding;
+
+typedef struct {
+    SwBinding items[SW_MAX_BINDS];
+    int count;
+} SwBindings;
+
+static int sw_spat_add(SwSPat *sp, SwSKind kind, int line) {
+    if (sp->count >= SW_SWPAT_MAX)
+        cf_die(line, "swift: switch pattern too large");
+    int id = sp->count++;
+    memset(&sp->nodes[id], 0, sizeof(sp->nodes[id]));
+    sp->nodes[id].kind = kind;
+    sp->nodes[id].line = line;
+    return id;
+}
+
+static int sw_switch_pattern(SwiftParser *p, SwSPat *sp, int type, int bind_mode) {
+    int line = p->lex.t.line;
     if (p->lex.t.kind == SW_ID &&
-        (!strcmp(p->lex.t.text, "let") || !strcmp(p->lex.t.text, "var")))
+        (!strcmp(p->lex.t.text, "let") || !strcmp(p->lex.t.text, "var"))) {
         sw_next(&p->lex);
-    if (sw_is_optional(p, scrut_type)) {
+        bind_mode = 1;
+    }
+    if (sw_is_optional(p, type)) {
+        int inner = p->types[type].inner;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nil")) {
             sw_next(&p->lex);
-            pat.is_optional = 1;
-            pat.optional_some = 0;
-            return pat;
+            return sw_spat_add(sp, SW_SK_NIL, line);
         }
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
             sw_next(&p->lex);
             if (p->lex.t.kind != SW_ID)
-                cf_die(p->lex.t.line, "swift: expected .none or .some in optional case");
+                cf_die(p->lex.t.line, "swift: expected .none or .some in optional pattern");
             char name[48];
             int ln = p->lex.t.line;
             snprintf(name, sizeof(name), "%s", p->lex.t.text);
             sw_next(&p->lex);
-            if (!strcmp(name, "none")) {
-                pat.is_optional = 1;
-                pat.optional_some = 0;
-                return pat;
-            }
+            if (!strcmp(name, "none"))
+                return sw_spat_add(sp, SW_SK_NIL, ln);
             if (!strcmp(name, "some")) {
-                pat.is_optional = 1;
-                pat.optional_some = 1;
                 sw_expect_sym(p, "(");
-                if (p->lex.t.kind == SW_ID &&
-                    (!strcmp(p->lex.t.text, "let") || !strcmp(p->lex.t.text, "var")))
-                    sw_next(&p->lex);
-                if (p->lex.t.kind != SW_ID)
-                    cf_die(p->lex.t.line, "swift: expected a binding in '.some(...)'");
-                snprintf(pat.bind_names[0], sizeof(pat.bind_names[0]), "%s", p->lex.t.text);
-                pat.bind_ignore[0] = !strcmp(p->lex.t.text, "_");
-                pat.has_binding = 1;
-                sw_next(&p->lex);
+                int child = sw_switch_pattern(p, sp, inner, bind_mode);
                 sw_expect_sym(p, ")");
-                return pat;
+                int id = sw_spat_add(sp, SW_SK_SOME, ln);
+                sp->nodes[id].child[0] = child;
+                sp->nodes[id].child_count = 1;
+                return id;
             }
             cf_die(ln, "swift: optional switch only supports .none and .some patterns");
         }
@@ -1494,12 +1536,17 @@ static SwCasePattern sw_case_pattern(SwiftParser *p, int scrut_type) {
             sw_next(&p->lex);
             if (!sw_accept_sym(p, "?"))
                 cf_die(ln, "swift: optional binding pattern '%s' must be followed by '?'", name);
-            pat.is_optional = 1;
-            pat.optional_some = 1;
-            snprintf(pat.bind_names[0], sizeof(pat.bind_names[0]), "%s", name);
-            pat.bind_ignore[0] = !strcmp(name, "_");
-            pat.has_binding = 1;
-            return pat;
+            int child;
+            if (!strcmp(name, "_"))
+                child = sw_spat_add(sp, SW_SK_WILD, ln);
+            else {
+                child = sw_spat_add(sp, SW_SK_BIND, ln);
+                snprintf(sp->nodes[child].name, sizeof(sp->nodes[child].name), "%s", name);
+            }
+            int id = sw_spat_add(sp, SW_SK_SOME, ln);
+            sp->nodes[id].child[0] = child;
+            sp->nodes[id].child_count = 1;
+            return id;
         }
         int neg = 0;
         if (sw_accept_sym(p, "-")) neg = 1;
@@ -1509,46 +1556,31 @@ static SwCasePattern sw_case_pattern(SwiftParser *p, int scrut_type) {
             sw_next(&p->lex);
             if (!sw_accept_sym(p, "?"))
                 cf_die(ln, "swift: optional literal pattern must end with '?'");
-            int inner = p->types[scrut_type].inner;
-            if (p->types[inner].kind != SW_T_INT)
-                cf_die(ln, "swift: optional literal patterns require an Int payload");
-            pat.is_optional = 1;
-            pat.optional_some = 1;
-            pat.optional_literal = 1;
-            pat.value = neg ? -value : value;
-            return pat;
+            int child = sw_spat_add(sp, SW_SK_INT, ln);
+            sp->nodes[child].value = neg ? -value : value;
+            int id = sw_spat_add(sp, SW_SK_SOME, ln);
+            sp->nodes[id].child[0] = child;
+            sp->nodes[id].child_count = 1;
+            return id;
         }
         cf_die(p->lex.t.line, "swift: expected nil, .none, .some(...), let x? or an integer? pattern");
     }
-    if (sw_accept_sym(p, ".")) {
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
+        if (!sw_is_enum(p, type))
+            cf_die(line, "swift: enum case pattern requires an enum value");
+        sw_next(&p->lex);
         if (p->lex.t.kind != SW_ID)
             cf_die(p->lex.t.line, "swift: expected an enum case after '.'");
         char name[48];
-        snprintf(name, sizeof(name), "%s", p->lex.t.text);
         int ln = p->lex.t.line;
+        snprintf(name, sizeof(name), "%s", p->lex.t.text);
         sw_next(&p->lex);
-        SwEnum *en = NULL;
-        int ci = -1;
-        if (sw_is_enum(p, scrut_type)) {
-            en = &p->enums[p->types[scrut_type].ref];
-            ci = sw_enum_case_index(p, en, name, ln);
-        } else {
-            int found = -1;
-            for (int i = 0; i < p->enum_count; i++)
-                for (int j = 0; j < p->enums[i].ncases; j++)
-                    if (!strcmp(p->enums[i].cases[j].name, name)) {
-                        if (found >= 0)
-                            cf_die(ln, "swift: ambiguous enum case '.%s'", name);
-                        found = i;
-                        ci = j;
-                    }
-            if (found < 0) cf_die(ln, "swift: unknown enum case '.%s'", name);
-            en = &p->enums[found];
-        }
-        pat.is_enum = 1;
-        pat.case_idx = ci;
+        SwEnum *en = &p->enums[p->types[type].ref];
+        int ci = sw_enum_case_index(p, en, name, ln);
         SwEnumCase *ec = &en->cases[ci];
-        pat.value = ec->value;
+        int id = sw_spat_add(sp, SW_SK_ENUM, ln);
+        sp->nodes[id].case_idx = ci;
+        sp->nodes[id].value = ec->value;
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
             if (ec->nfields == 0)
                 cf_die(ln, "swift: enum case '%s' has no associated values", ec->name);
@@ -1558,15 +1590,8 @@ static SwCasePattern sw_case_pattern(SwiftParser *p, int scrut_type) {
                 for (;;) {
                     if (fi >= ec->nfields)
                         cf_die(p->lex.t.line, "swift: too many associated values for '%s'", ec->name);
-                    if (p->lex.t.kind == SW_ID &&
-                        (!strcmp(p->lex.t.text, "let") || !strcmp(p->lex.t.text, "var")))
-                        sw_next(&p->lex);
-                    if (p->lex.t.kind != SW_ID)
-                        cf_die(p->lex.t.line, "swift: expected an associated value binding");
-                    snprintf(pat.bind_names[fi], sizeof(pat.bind_names[fi]), "%s", p->lex.t.text);
-                    pat.bind_ignore[fi] = !strcmp(p->lex.t.text, "_");
-                    pat.has_binding = 1;
-                    sw_next(&p->lex);
+                    sp->nodes[id].child[fi] =
+                        sw_switch_pattern(p, sp, ec->field_types[fi], bind_mode);
                     fi++;
                     if (!sw_accept_sym(p, ",")) break;
                 }
@@ -1574,19 +1599,157 @@ static SwCasePattern sw_case_pattern(SwiftParser *p, int scrut_type) {
             sw_expect_sym(p, ")");
             if (fi != ec->nfields)
                 cf_die(ln, "swift: case '%s' expects %d associated value(s)", ec->name, ec->nfields);
+            sp->nodes[id].child_count = fi;
         } else if (ec->nfields > 0) {
             cf_die(ln, "swift: case '%s' needs associated value bindings", ec->name);
         }
-        return pat;
+        return id;
     }
-    int neg = 0;
-    if (sw_accept_sym(p, "-")) neg = 1;
-    if (p->lex.t.kind != SW_INT)
-        cf_die(p->lex.t.line, "swift: expected an integer or enum pattern in case");
-    long long value = p->lex.t.value;
-    sw_next(&p->lex);
-    pat.value = neg ? -value : value;
-    return pat;
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+        if (!sw_is_struct(p, type))
+            cf_die(line, "swift: tuple pattern requires a tuple value");
+        SwStruct *sd = &p->structs[p->types[type].ref];
+        if (!sd->is_tuple)
+            cf_die(line, "swift: tuple pattern requires a tuple value");
+        sw_next(&p->lex);
+        int id = sw_spat_add(sp, SW_SK_TUPLE, line);
+        int fi = 0;
+        if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")"))) {
+            for (;;) {
+                if (fi >= sd->nfields)
+                    cf_die(p->lex.t.line, "swift: too many tuple pattern elements");
+                sp->nodes[id].child[fi] =
+                    sw_switch_pattern(p, sp, sd->fields[fi].type, bind_mode);
+                fi++;
+                if (!sw_accept_sym(p, ",")) break;
+            }
+        }
+        sw_expect_sym(p, ")");
+        if (fi != sd->nfields)
+            cf_die(line, "swift: tuple pattern does not match the value shape");
+        sp->nodes[id].child_count = fi;
+        return id;
+    }
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "_")) {
+        sw_next(&p->lex);
+        return sw_spat_add(sp, SW_SK_WILD, line);
+    }
+    if (p->lex.t.kind == SW_ID && bind_mode) {
+        int id = sw_spat_add(sp, SW_SK_BIND, line);
+        snprintf(sp->nodes[id].name, sizeof(sp->nodes[id].name), "%s", p->lex.t.text);
+        sw_next(&p->lex);
+        return id;
+    }
+    if (type == 0) {
+        int neg = 0;
+        if (sw_accept_sym(p, "-")) neg = 1;
+        if (p->lex.t.kind != SW_INT)
+            cf_die(p->lex.t.line, "swift: expected an integer pattern in case");
+        long long value = p->lex.t.value;
+        int ln = p->lex.t.line;
+        sw_next(&p->lex);
+        int id = sw_spat_add(sp, SW_SK_INT, ln);
+        sp->nodes[id].value = neg ? -value : value;
+        return id;
+    }
+    cf_die(p->lex.t.line, "swift: expected a pattern in case");
+    return 0;
+}
+
+static uint16_t sw_match_pattern(SwiftParser *p, const SwSPat *sp, int idx,
+                                 int type, SwVal value, SwBindings *binds) {
+    const SwSPatNode *n = &sp->nodes[idx];
+    switch (n->kind) {
+    case SW_SK_WILD:
+        return sw_const(1);
+    case SW_SK_BIND: {
+        if (binds->count >= SW_MAX_BINDS)
+            cf_die(n->line, "swift: too many bindings in a switch case");
+        SwBinding *b = &binds->items[binds->count++];
+        snprintf(b->name, sizeof(b->name), "%s", n->name);
+        b->type = type;
+        b->val = value;
+        return sw_const(1);
+    }
+    case SW_SK_INT:
+        if (type != 0)
+            cf_die(n->line, "swift: integer pattern requires an Int value");
+        if (value.n != 1)
+            cf_die(n->line, "swift: malformed integer pattern value");
+        return sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, value.w[0],
+                       sw_const(n->value), WIRE_NONE, 0);
+    case SW_SK_NIL:
+    case SW_SK_SOME: {
+        if (!sw_is_optional(p, type))
+            cf_die(n->line, "swift: optional pattern requires an optional value");
+        int inner = p->types[type].inner;
+        int inner_n = sw_type_nvals(p, inner);
+        if (value.n != 1 + inner_n)
+            cf_die(n->line, "swift: malformed optional value in switch");
+        if (n->kind == SW_SK_NIL)
+            return sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, value.w[0],
+                           sw_const(0), WIRE_NONE, 0);
+        uint16_t tag = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, value.w[0],
+                               sw_const(1), WIRE_NONE, 0);
+        SwVal iv;
+        memset(&iv, 0, sizeof(iv));
+        iv.type = inner;
+        iv.n = inner_n;
+        for (int i = 0; i < inner_n; i++) iv.w[i] = value.w[1 + i];
+        uint16_t sub = sw_match_pattern(p, sp, n->child[0], inner, iv, binds);
+        return sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, tag, sub, WIRE_NONE, 0);
+    }
+    case SW_SK_TUPLE: {
+        if (!sw_is_struct(p, type))
+            cf_die(n->line, "swift: tuple pattern requires a tuple value");
+        SwStruct *sd = &p->structs[p->types[type].ref];
+        if (!sd->is_tuple || n->child_count != sd->nfields)
+            cf_die(n->line, "swift: tuple pattern does not match the value shape");
+        uint16_t cond = sw_const(1);
+        for (int i = 0; i < sd->nfields; i++) {
+            int ft = sd->fields[i].type;
+            int fn = sw_type_nvals(p, ft);
+            SwVal fv;
+            memset(&fv, 0, sizeof(fv));
+            fv.type = ft;
+            fv.n = fn;
+            for (int j = 0; j < fn; j++)
+                fv.w[j] = value.w[sd->field_off[i] + j];
+            uint16_t sub = sw_match_pattern(p, sp, n->child[i], ft, fv, binds);
+            cond = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, cond, sub, WIRE_NONE, 0);
+        }
+        return cond;
+    }
+    case SW_SK_ENUM: {
+        if (!sw_is_enum(p, type))
+            cf_die(n->line, "swift: enum case pattern requires an enum value");
+        SwEnum *en = &p->enums[p->types[type].ref];
+        if (n->case_idx < 0 || n->case_idx >= en->ncases)
+            cf_die(n->line, "swift: bad enum case in switch");
+        SwEnumCase *ec = &en->cases[n->case_idx];
+        if (value.n != 1 + en->payload_nvals)
+            cf_die(n->line, "swift: malformed payload enum value in switch");
+        if (n->child_count != ec->nfields)
+            cf_die(n->line, "swift: enum payload pattern arity mismatch");
+        uint16_t cond = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, value.w[0],
+                                sw_const(ec->value), WIRE_NONE, 0);
+        for (int fi = 0; fi < ec->nfields; fi++) {
+            int ft = ec->field_types[fi];
+            int fn = sw_type_nvals(p, ft);
+            SwVal fv;
+            memset(&fv, 0, sizeof(fv));
+            fv.type = ft;
+            fv.n = fn;
+            for (int j = 0; j < fn; j++)
+                fv.w[j] = value.w[1 + ec->field_off[fi] + j];
+            uint16_t sub = sw_match_pattern(p, sp, n->child[fi], ft, fv, binds);
+            cond = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, cond, sub, WIRE_NONE, 0);
+        }
+        return cond;
+    }
+    }
+    cf_die(n->line, "swift: invalid switch pattern node");
+    return sw_const(0);
 }
 
 static void sw_switch(SwiftParser *p) {
@@ -1612,44 +1775,24 @@ static void sw_switch(SwiftParser *p) {
             sw_next(&p->lex);
             uint32_t body = cf_new_label(cline);
             uint32_t next = cf_new_label(cline);
-            SwCasePattern pats[SW_MAX_FIELDS];
+            SwSPat spat;
+            memset(&spat, 0, sizeof(spat));
             int npats = 0, bind_pat = -1;
+            SwBindings binds;
+            memset(&binds, 0, sizeof(binds));
             for (;;) {
                 if (npats == SW_MAX_FIELDS)
                     cf_die(cline, "swift: too many patterns in one case");
-                pats[npats] = sw_case_pattern(p, scrut.type);
-                if (pats[npats].has_binding) {
+                int root = sw_switch_pattern(p, &spat, scrut.type, 0);
+                SwBindings pb;
+                memset(&pb, 0, sizeof(pb));
+                uint16_t cond = sw_match_pattern(p, &spat, root, scrut.type,
+                                                 scrut, &pb);
+                if (pb.count > 0) {
                     if (bind_pat >= 0)
                         cf_die(cline, "swift: only one pattern with bindings per case");
                     bind_pat = npats;
-                }
-                uint16_t cond;
-                if (pats[npats].is_optional) {
-                    if (!sw_is_optional(p, scrut.type))
-                        cf_die(cline, "swift: optional pattern requires an optional switch value");
-                    int inner = p->types[scrut.type].inner;
-                    int inner_n = sw_type_nvals(p, inner);
-                    if (scrut.n != 1 + inner_n)
-                        cf_die(cline, "swift: malformed optional switch value");
-                    if (!pats[npats].optional_some) {
-                        cond = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
-                                       scrut.w[0], sw_const(0), WIRE_NONE, 0);
-                    } else if (pats[npats].optional_literal) {
-                        uint16_t tag = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
-                                               scrut.w[0], sw_const(1), WIRE_NONE, 0);
-                        uint16_t val = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
-                                               scrut.w[1], sw_const(pats[npats].value),
-                                               WIRE_NONE, 0);
-                        cond = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0,
-                                       tag, val, WIRE_NONE, 0);
-                    } else {
-                        cond = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
-                                       scrut.w[0], sw_const(1), WIRE_NONE, 0);
-                    }
-                } else {
-                    uint16_t cv = sw_const(pats[npats].value);
-                    cond = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
-                                   scrut.w[0], cv, WIRE_NONE, 0);
+                    binds = pb;
                 }
                 sw_node(OP_BRNZ, 0, 0, cond, WIRE_NONE, WIRE_NONE, (int32_t)body);
                 npats++;
@@ -1660,41 +1803,9 @@ static void sw_switch(SwiftParser *p) {
             sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)body);
             unsigned saved_vars = p->var_count;
             if (bind_pat >= 0) {
-                if (pats[bind_pat].is_optional) {
-                    if (!pats[bind_pat].optional_some ||
-                        !sw_is_optional(p, scrut.type))
-                        cf_die(cline, "swift: invalid optional binding pattern");
-                    int inner = p->types[scrut.type].inner;
-                    int fn = sw_type_nvals(p, inner);
-                    if (scrut.n != 1 + fn)
-                        cf_die(cline, "swift: malformed optional value");
-                    if (!pats[bind_pat].bind_ignore[0]) {
-                        SwVal bv;
-                        memset(&bv, 0, sizeof(bv));
-                        bv.type = inner;
-                        bv.n = fn;
-                        for (int j = 0; j < fn; j++) bv.w[j] = scrut.w[1 + j];
-                        sw_add_local(p, pats[bind_pat].bind_names[0], inner, bv, cline);
-                    }
-                } else {
-                    if (!sw_is_enum(p, scrut.type))
-                        cf_die(cline, "swift: associated value binding requires an enum");
-                    SwEnum *en = &p->enums[p->types[scrut.type].ref];
-                    SwEnumCase *ec = &en->cases[pats[bind_pat].case_idx];
-                    if (scrut.n != 1 + en->payload_nvals)
-                        cf_die(cline, "swift: malformed payload enum value");
-                    for (int fi = 0; fi < ec->nfields; fi++) {
-                        if (pats[bind_pat].bind_ignore[fi]) continue;
-                        int ft = ec->field_types[fi];
-                        int fn = sw_type_nvals(p, ft);
-                        SwVal bv;
-                        memset(&bv, 0, sizeof(bv));
-                        bv.type = ft;
-                        bv.n = fn;
-                        for (int j = 0; j < fn; j++)
-                            bv.w[j] = scrut.w[1 + ec->field_off[fi] + j];
-                        sw_add_local(p, pats[bind_pat].bind_names[fi], ft, bv, cline);
-                    }
+                for (int bi = 0; bi < binds.count; bi++) {
+                    SwBinding *b = &binds.items[bi];
+                    sw_add_local(p, b->name, b->type, b->val, cline);
                 }
             }
             while (!(p->lex.t.kind == SW_ID &&

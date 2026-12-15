@@ -344,6 +344,85 @@ let one: Int? = 1
 let two: Int? = 2
 print(describe(a) + describe(b) + alt(a) + alt(b) + lit(one) + lit(two) + lit(b) + lit(a) + optstruct(P(x: 3, y: 4)) + optstruct(nil))
 """, 1030),
+        "optional_binding_destructuring": ("""func pairOpt(_ n: Int) -> (Int, Int)? {
+    if n < 0 { return nil }
+    return (n, n + 1)
+}
+func sumPair(_ n: Int) -> Int {
+    if let (a, b): (Int, Int) = pairOpt(n) {
+        return a + b
+    }
+    return -1
+}
+func deep(_ n: Int) -> ((Int, Int), Int)? {
+    if n < 0 { return nil }
+    return ((n, n + 1), n + 2)
+}
+func deepSum(_ n: Int) -> Int {
+    if var ((a, b), c) = deep(n) {
+        a = a + 1
+        return a + b + c
+    }
+    return -1
+}
+print(sumPair(3) + sumPair(-2))
+print(deepSum(4) + deepSum(-1))
+""", """6
+15
+"""),
+        "nested_optional_patterns": ("""enum Maybe { case nothing; case just(Int) }
+func optEnum(_ n: Int) -> Maybe? {
+    if n < 0 { return nil }
+    if n == 0 { return .nothing }
+    return .just(n)
+}
+func classify(_ n: Int) -> Int {
+    switch optEnum(n) {
+    case nil: return -1
+    case .some(.nothing): return 0
+    case .some(.just(let v)): return v * 2
+    }
+}
+func innerOpt(_ n: Int) -> Int? {
+    if n < 0 { return nil }
+    return n
+}
+func doubleOpt(_ n: Int) -> Int?? {
+    if n < -10 { return nil }
+    return innerOpt(n)
+}
+func classify2(_ n: Int) -> Int {
+    switch doubleOpt(n) {
+    case nil: return -2
+    case .some(nil): return -1
+    case .some(.some(let v)): return v + 10
+    }
+}
+func pairOpt(_ n: Int) -> (Int, Int)? {
+    if n < 0 { return nil }
+    return (n, n + 1)
+}
+func classifyTuple(_ n: Int) -> Int {
+    switch pairOpt(n) {
+    case nil: return -100
+    case .some((let a, let b)): return a * 10 + b
+    }
+}
+func classifyLit(_ n: Int) -> Int {
+    switch doubleOpt(n) {
+    case .some(.some(1)): return 111
+    default: return 7
+    }
+}
+print(classify(5) + classify(0) + classify(-1))
+print(classify2(6) + classify2(-5) + classify2(-20))
+print(classifyTuple(3) + classifyTuple(-1))
+print(classifyLit(3) + classifyLit(1))
+""", """9
+13
+-66
+118
+"""),
     }
     def expected_text(want):
         return want if isinstance(want, str) else f"{want}\n"
@@ -463,6 +542,64 @@ print(describe(a) + describe(b) + alt(a) + alt(b) + lit(one) + lit(two) + lit(b)
                     "let a: Int? = 5\nlet b: Int? = nil\nlet one: Int? = 1\n"
                     "print(describe(a) + describe(b) + alt(a) + alt(b) + "
                     "lit(one) + optstruct(P(x: 3, y: 4)) + optstruct(nil))", 142)
+            run_rtl("optional_destructuring",
+                    "func pairOpt(_ n: Int) -> (Int, Int)? {\n"
+                    "    if n < 0 { return nil }\n"
+                    "    return (n, n + 1)\n}\n"
+                    "func sumPair(_ n: Int) -> Int {\n"
+                    "    if let (a, b) = pairOpt(n) { return a + b }\n"
+                    "    return -1\n}\n"
+                    "func deep(_ n: Int) -> ((Int, Int), Int)? {\n"
+                    "    if n < 0 { return nil }\n"
+                    "    return ((n, n + 1), n + 2)\n}\n"
+                    "func deepSum(_ n: Int) -> Int {\n"
+                    "    if var ((a, b), c) = deep(n) {\n"
+                    "        a = a + 1\n"
+                    "        return a + b + c\n"
+                    "    }\n"
+                    "    return -1\n}\n"
+                    "print(sumPair(3) + sumPair(-2) + deepSum(4) + deepSum(-1))", 21)
+            run_rtl("nested_optional_patterns",
+                    "enum Maybe { case nothing; case just(Int) }\n"
+                    "func optEnum(_ n: Int) -> Maybe? {\n"
+                    "    if n < 0 { return nil }\n"
+                    "    if n == 0 { return .nothing }\n"
+                    "    return .just(n)\n}\n"
+                    "func classify(_ n: Int) -> Int {\n"
+                    "    switch optEnum(n) {\n"
+                    "    case nil: return -1\n"
+                    "    case .some(.nothing): return 0\n"
+                    "    case .some(.just(let v)): return v * 2\n"
+                    "    }\n}\n"
+                    "func innerOpt(_ n: Int) -> Int? {\n"
+                    "    if n < 0 { return nil }\n"
+                    "    return n\n}\n"
+                    "func doubleOpt(_ n: Int) -> Int?? {\n"
+                    "    if n < -10 { return nil }\n"
+                    "    return innerOpt(n)\n}\n"
+                    "func classify2(_ n: Int) -> Int {\n"
+                    "    switch doubleOpt(n) {\n"
+                    "    case nil: return -2\n"
+                    "    case .some(nil): return -1\n"
+                    "    case .some(.some(let v)): return v + 10\n"
+                    "    }\n}\n"
+                    "func pairOpt(_ n: Int) -> (Int, Int)? {\n"
+                    "    if n < 0 { return nil }\n"
+                    "    return (n, n + 1)\n}\n"
+                    "func classifyTuple(_ n: Int) -> Int {\n"
+                    "    switch pairOpt(n) {\n"
+                    "    case nil: return -100\n"
+                    "    case .some((let a, let b)): return a * 10 + b\n"
+                    "    }\n}\n"
+                    "func classifyLit(_ n: Int) -> Int {\n"
+                    "    switch doubleOpt(n) {\n"
+                    "    case .some(.some(1)): return 111\n"
+                    "    default: return 7\n"
+                    "    }\n}\n"
+                    "print(classify(5) + classify(0) + classify(-1) + "
+                    "classify2(6) + classify2(-5) + classify2(-20) + "
+                    "classifyTuple(3) + classifyTuple(-1) + "
+                    "classifyLit(3) + classifyLit(1))", 74)
 
     print("swift frontend tests passed")
     return 0

@@ -31,7 +31,9 @@ S2 additions:
   `default:` (must be last), `break` (also breaks `while`). There is no
   implicit fallthrough. Optional payload patterns bind the unwrapped value
   (including struct/tuple payloads); optional literal patterns match a scalar
-  `Int` payload.
+  `Int` payload. Pattern matching is recursive, so nested payloads such as
+  `.some(.just(let v))`, `.some(nil)`, `.some(.some(let v))` and
+  `.some((let a, let b))` work through nested enums, optionals and tuples.
 - short-circuit `&&` and `||`: lowered through control-flow blocks so the
   right-hand operand is evaluated only when needed, including chained and
   nested expressions.
@@ -43,11 +45,13 @@ S2 additions:
   labeled fields). A payload enum is laid out as a tag wire plus the largest
   case payload, so the discriminant and payload cross calls/returns/fields like
   any other flattened aggregate.
-- optionals: `Int?`, enum/struct optionals, `nil`, `if let x = ... { ... }
-  else { ... }` / `if var`, postfix `!` force-unwrap, `x ?? fallback`,
-  `== nil`/`!= nil` and optional equality, optional function parameters and
-  returns. An optional is a tag wire plus the flattened payload wires, so
-  `Int.min` is a normal value; force-unwrapping nil does not trap.
+- optionals: `Int?`, nested `Int??`, enum/struct/tuple optionals, `nil`,
+  `if let pattern = ... { ... } else { ... }` / `if var` including tuple
+  destructuring (`if let (a, b) = pairOpt(n)`, nested patterns and `_`),
+  postfix `!` force-unwrap, `x ?? fallback`, `== nil`/`!= nil` and optional
+  equality, optional function parameters and returns. An optional is a tag wire
+  plus the flattened payload wires, so `Int.min` is a normal value;
+  force-unwrapping nil does not trap.
 - flattened value-semantics structs: `struct Point { var x: Int; var y: Int }`,
   memberwise initializer `Point(x: 1, y: 2)` (labels or positional),
   field read and nested field assignment (`p.x = 5`, `r.a.x = 7`),
@@ -115,14 +119,13 @@ Lisp, Scheme and C suites; `tools/oracle.py` runs `swiftc -O` and the direct IR
 lowering side by side and requires identical checksums.
 `tests/micro/swift/test_swift.py` (`make test-swift`) covers S1, the S2
 cases (including tuple assignment, short-circuit operators, optional switch,
-mutual recursion, non-scalar/multi-argument printing, compared against
-`swiftc -O` when it is installed), and Verilator runs of non-recursive,
-self-recursive, struct-return, SCC-mutual, short-circuit and optional-switch
-RTL. The frontend is enabled in the Makefile build with `MICRO` containing
+optional binding destructuring, nested optional patterns, mutual recursion,
+non-scalar/multi-argument printing, compared against `swiftc -O` when it is
+installed), and Verilator runs of non-recursive, self-recursive, struct-return,
+SCC-mutual, short-circuit, optional-switch and nested-pattern RTL. The frontend is enabled in the Makefile build with `MICRO` containing
 `swift` (`CF_MICRO_SWIFT`); the embeddable meson build sets it to 0.
 
 ## Next
 
-Next: optional binding destructuring and nested optional payload patterns,
-then the micro-frontend Q2 conformance pass and S4/S5 (classes/protocols and
-actors) on the Phase G runtime.
+Next: the micro-frontend Q2 conformance pass, then S4/S5 (classes/protocols
+and actors) on the Phase G runtime.

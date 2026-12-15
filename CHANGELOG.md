@@ -22,6 +22,15 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift optional binding destructuring and nested optional patterns**:
+  `if let` / `if var` now accept patterns, including nested tuple
+  destructuring and type annotations (e.g. `if var ((a, b), c) = ...`).
+  Switch pattern matching is now recursive across optionals, enums and tuples,
+  supporting `.some(.just(let v))`, `.some(.nothing)`, `.some(nil)`,
+  `.some(.some(let v))`, `.some((let a, let b))` and `.some(.some(1))`, in
+  addition to the existing flat patterns. Nested optional types (`Int??`) are
+  parsed and optional promotion wraps inner optionals correctly. Added
+  swiftc-oracle and Verilator tests and updated Swift docs/roadmap.
 - **Micro frontend test layout**: the direct-IR micro frontend tests moved
   alongside their sources under `tests/micro/{lisp,swift,ts}/`, and the legacy
   micro tests now live directly under `tests/micro/`. `test_micro_layout.py`
