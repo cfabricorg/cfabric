@@ -101,6 +101,20 @@ let q = p
 p.x = 10
 print(sum(p) + sum(q) + p.x + q.y)
 """, 35),
+        "struct_return": ("""struct Point {
+    var x: Int
+    var y: Int
+}
+func make(_ x: Int, _ y: Int) -> Point {
+    return Point(x: x, y: y)
+}
+func addp(_ a: Point, _ b: Point) -> Point {
+    return Point(x: a.x + b.x, y: a.y + b.y)
+}
+let a = make(3, 4)
+let b = addp(a, make(10, 20))
+print(b.x + b.y + a.x + a.y)
+""", 44),
     }
     if shutil.which("swiftc"):
         with tempfile.TemporaryDirectory() as s2tmp:
@@ -150,6 +164,11 @@ print(sum(p) + sum(q) + p.x + q.y)
                             "    let a: Int = fib(n - 1)\n"
                             "    let b: Int = fib(n - 2)\n"
                             "    return a + b\n}\nprint(fib(8))", 21, True)
+            run_rtl("struct_ret", "struct Point { var x: Int; var y: Int }\n"
+                                  "func make(_ x: Int, _ y: Int) -> Point {\n"
+                                  "    return Point(x: x, y: y)\n}\n"
+                                  "func sum(_ p: Point) -> Int { return p.x + p.y }\n"
+                                  "print(sum(make(3, 4)))", 7)
 
     print("swift frontend tests passed")
     return 0

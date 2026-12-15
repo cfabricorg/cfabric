@@ -50,13 +50,18 @@ All notable changes to CFabric are recorded here. The format follows
     `??`, `== nil`/`!= nil`, optional parameters and returns. Represented as a
     single scalar wire with `INT64_MIN` as the nil sentinel;
   - flattened value-semantics `struct`s: fields, memberwise initializers with
-    labels or positional values, field read/write, whole-struct copy/assignment
-    and flattening into function parameters. Returning a struct, nested struct
-    fields, optional structs, payload enum cases and struct printing remain
-    outside the subset.
+    labels or positional values, field read/write, whole-struct copy/assignment,
+    flattening into function parameters and returning a struct by value (through
+    a transient global return buffer loaded into SSA wires by the caller).
+    Nested struct fields, optional structs, payload enum cases, struct printing,
+    tuples and mutual recursion remain outside the subset.
   - The four S2 snippets are compared against `swiftc -O` in `test_swift`, the
     five benchmark kernels keep the oracle checksums, and recursive Swift now
     synthesizes to RTL (`rec_mem`) instead of being refused.
+- **Recursive RTL area rows**: `tools/rt_area.py` now synthesizes recursive
+  direct-IR designs too: Lisp `fact 10` at 2,369 LUTs / 4 BRAM on iCE40 (803
+  LUTs / 2 RAMB on LX9) and Swift `fib 8` at 1,246 LUTs / 4 BRAM (903 / 2 on
+  LX9), both from the explicit call stacks.
 - **Core-local memory in block RAM, mixed local/external memory, and XC6SLX9
   (Mimas V2) area rows**: `src/fpga/verilog.c` now emits a core's local memory
   as a synchronous single-port RAM with one wait state per load/store (a

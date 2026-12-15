@@ -479,13 +479,15 @@ them. `LX9 LUTs` counts Yosys `LUT1`-`LUT6` primitives, `LX9 RAMB` counts
 | `cfrt_sched_next` | LOWERED | 193 | 0 | 177 | 0 | 0 | +67 |
 | `cfrt_fifo_*` | PORT: two kernels + one module | 283 | 2 | 207 | 0 | 6 | n/a |
 | `lisp IR (sq 7)` | direct IR, folded | 5 | 0 | 4 | 0 | 0 | -106 |
+| `lisp IR (fact 10)` | direct IR, explicit stack | 2,369 | 4 | 803 | 2 | 0 | +693 |
+| `swift IR (fib 8)` | direct IR, explicit stack | 1,246 | 4 | 903 | 2 | 0 | +793 |
 | `cfrt_lisp_vm (2 words)` | LOWERED, a literal | 4,623 | 4 | 2,449 | 2 | 0 | +2,339 |
 | `cfrt_lisp_vm (fact 5)` | LOWERED, recursion | 4,661 | 4 | 2,460 | 2 | 0 | +2,350 |
 | `cfrt_lisp_vm (fib 8)` | LOWERED, the largest base program | 4,692 | 4 | 2,446 | 2 | 0 | +2,336 |
 | `cfrt_lisp_vm_capture (two adders)` | LOWERED, tagged + environments | 6,544 | 4 | 3,159 | 2 | 0 | +3,049 |
 
 Measured with Yosys 0.71+post on the kernels in `tools/rt_area.py`; the last
-digit moves with the tool, the shape does not. Five readings matter:
+digit moves with the tool, the shape does not. Six readings matter:
 
 - **The base Lisp VM fits a 5k part again.** Its frame, call stack, globals and
   64-word vector heap now live in four `SB_RAM40_4K` blocks, and the two-word
@@ -508,6 +510,10 @@ digit moves with the tool, the shape does not. Five readings matter:
   on Spartan-6 Yosys maps the same depth-8 queue to six distributed `RAM32M`
   cells because it is too small for a block RAM, which is why that row shows
   `0 RAMB, 6 LUTRAM` rather than no memory.
+- **Recursive RTL has a measured price too.** The explicit-stack Lisp
+  `fact 10` design is 2,369 LUTs and 4 BRAM on iCE40 (803 LUTs and 2 RAMB on
+  LX9), and recursive Swift `fib 8` is 1,246 LUTs and 4 BRAM (903 and 2 on LX9);
+  both fit the LX9 budget, and the Lisp stack core also fits an iCE40 UP5K.
 - **The Mimas V2 budget is the XC6SLX9**: 5,720 slice LUTs, 11,440 flip-flops,
   32 x 18 Kb = 576 Kb block RAM, 16 DSP48A1 and 200 I/O. The page's sample
   projects calibrate "small" as roughly 30-80 LUTs (LED blinker ~30, button

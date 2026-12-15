@@ -119,6 +119,8 @@ typedef struct {
     uint32_t break_labels[SW_MAX_BREAK];
     int break_depth;
     int cur_ret_type;
+    int retbuf_ready;
+    uint32_t retbuf_off;
     const char *path;
 } SwiftParser;
 
@@ -132,6 +134,29 @@ static uint16_t sw_node(uint8_t op, uint8_t flags, uint8_t aux,
 static uint16_t sw_const(int64_t value) {
     return sw_node(OP_CONST, FLAG_PURE | (value >= 0 ? FLAG_NONNEG : 0), 0,
                    WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)cf_add_const(value));
+}
+
+static void sw_ensure_retbuf(SwiftParser *p) {
+    if (p->retbuf_ready) return;
+    g_cf.data_used = (g_cf.data_used + 7u) & ~7u;
+    uint32_t size = SW_MAX_FIELDS * 8u;
+    if (g_cf.global_count == MAX_GLOBALS || size > DATA_ARENA_SIZE - g_cf.data_used)
+        cf_die(0, "swift: return buffer exceeds the data arena");
+    uint32_t off = g_cf.data_used;
+    GlobalVar *g = &g_cf.globals[g_cf.global_count++];
+    *g = (GlobalVar){.type = (CType){.base = TY_I64}, .data_off = off,
+                     .byte_size = size, .is_static = true, .alignment = 8,
+                     .has_init = true};
+    snprintf(g->name, sizeof(g->name), "__cf_swift_retbuf");
+    g_cf.data_used += size;
+    p->retbuf_off = off;
+    p->retbuf_ready = 1;
+}
+
+static uint16_t sw_retbuf_addr(SwiftParser *p) {
+    sw_ensure_retbuf(p);
+    return sw_node(OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
+                   WIRE_NONE, (int32_t)p->retbuf_off);
 }
 
 static unsigned sw_new_slot(IPCore *core) {
@@ -416,8 +441,19 @@ static SwVal sw_call(SwiftParser *p, SwFunc *f, SwVal *args, unsigned nargs,
     SwVal r;
     memset(&r, 0, sizeof(r));
     r.type = f->ret_type;
-    r.n = 1;
-    r.w[0] = call;
+    if (sw_is_struct(p, f->ret_type)) {
+        int nf = sw_type_nvals(p, f->ret_type);
+        r.n = nf;
+        sw_ensure_retbuf(p);
+        for (int i = 0; i < nf; i++) {
+            uint8_t aux = (uint8_t)(MEM_AUX(MEM_I64, 0) | MEM_AUX_VOLATILE);
+            r.w[i] = sw_node(OP_MEM_LD, FLAG_PURE, aux, call, WIRE_NONE,
+                             WIRE_NONE, (int32_t)(i * 8));
+        }
+    } else {
+        r.n = 1;
+        r.w[0] = call;
+    }
     return r;
 }
 
@@ -776,6 +812,45 @@ static SwVal sw_expr(SwiftParser *p, int minprec) {
 
 static void sw_stmt(SwiftParser *p);
 
+/* Struct returns use a transient global return buffer: the callee stores the
+ * flattened fields and returns its address; the caller immediately loads them
+ * into SSA wires, so a later call can reuse the buffer safely. */
+static void sw_emit_return(SwiftParser *p, int has_value, SwVal value, int line) {
+    if (sw_is_struct(p, p->cur_ret_type)) {
+        sw_ensure_retbuf(p);
+        int nf = sw_type_nvals(p, p->cur_ret_type);
+        SwVal v;
+        memset(&v, 0, sizeof(v));
+        if (has_value) {
+            v = sw_convert(p, value, p->cur_ret_type, line);
+            if (v.n != nf) cf_die(line, "swift: struct return has the wrong field count");
+        } else {
+            v.type = p->cur_ret_type;
+            v.n = nf;
+            for (int i = 0; i < nf; i++) v.w[i] = sw_const(0);
+        }
+        uint8_t aux = (uint8_t)(MEM_AUX(MEM_I64, 0) | MEM_AUX_VOLATILE);
+        for (int i = 0; i < nf; i++) {
+            uint16_t base = sw_retbuf_addr(p);
+            sw_node(OP_MEM_ST, 0, aux, base, WIRE_NONE, v.w[i], (int32_t)(i * 8));
+        }
+        uint16_t base = sw_retbuf_addr(p);
+        sw_node(OP_RET, 0, 0, base, WIRE_NONE, WIRE_NONE, 0);
+        return;
+    }
+    SwVal v;
+    memset(&v, 0, sizeof(v));
+    if (has_value) {
+        v = sw_convert(p, value, p->cur_ret_type, line);
+        if (v.n != 1) cf_die(line, "swift: scalar return has the wrong shape");
+    } else {
+        v.type = p->cur_ret_type;
+        v.n = 1;
+        v.w[0] = sw_const(0);
+    }
+    sw_node(OP_RET, 0, 0, v.w[0], WIRE_NONE, WIRE_NONE, 0);
+}
+
 static void sw_block(SwiftParser *p) {
     sw_expect_sym(p, "{");
     unsigned saved = p->var_count;
@@ -991,11 +1066,8 @@ static void sw_stmt(SwiftParser *p) {
     if (tok.kind == SW_ID && !strcmp(tok.text, "return")) {
         sw_next(&p->lex);
         SwVal value = sw_expr(p, 1);
-        value = sw_convert(p, value, p->cur_ret_type, tok.line);
-        if (value.n != 1)
-            cf_die(tok.line, "swift: returning a struct is not in the S2 subset yet");
         (void)sw_accept_sym(p, ";");
-        sw_node(OP_RET, 0, 0, value.w[0], WIRE_NONE, WIRE_NONE, 0);
+        sw_emit_return(p, 1, value, tok.line);
         return;
     }
     if (tok.kind == SW_ID && !strcmp(tok.text, "if")) {
@@ -1236,11 +1308,8 @@ static void sw_function(SwiftParser *p) {
     }
     sw_expect_sym(p, ")");
     int ret_type = 0;
-    if (sw_accept_sym(p, "->")) {
-        ret_type = sw_parse_type(p);
-        if (sw_is_struct(p, ret_type))
-            cf_die(line, "swift: returning a struct by value is not in the S2 subset yet");
-    }
+    if (sw_accept_sym(p, "->")) ret_type = sw_parse_type(p);
+    if (sw_is_struct(p, ret_type)) sw_ensure_retbuf(p);
     int flat = 0;
     for (unsigned i = 0; i < nparams; i++)
         flat += sw_type_nvals(p, ptypes[i]);
@@ -1285,9 +1354,7 @@ static void sw_function(SwiftParser *p) {
         for (int j = 0; j < v->n; j++) v->slots[j] = (unsigned)slot++;
     }
     sw_block(p);
-    sw_node(OP_CONST, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
-            (int32_t)cf_add_const(0));
-    sw_node(OP_RET, 0, 0, (uint16_t)(g_cf.node_count - 1), WIRE_NONE, WIRE_NONE, 0);
+    sw_emit_return(p, 0, (SwVal){0}, line);
     core->end_node = g_cf.node_count;
     p->core = saved_core;
     p->var_count = saved_vars;

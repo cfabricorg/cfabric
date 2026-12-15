@@ -37,11 +37,14 @@ S2 additions:
   and force-unwrapping nil does not trap.
 - flattened value-semantics structs: `struct Point { var x: Int; var y: Int }`,
   memberwise initializer `Point(x: 1, y: 2)` (labels or positional),
-  field read and field assignment (`p.x = 5`), whole-struct copy/assignment and
-  passing a struct by value to a function (fields flatten into parameters).
-  Struct fields may be `Int`, enum or optional scalars. Not yet in S2:
-  returning a struct by value, nested struct fields, optional structs, struct
-  printing.
+  field read and field assignment (`p.x = 5`), whole-struct copy/assignment,
+  passing a struct by value to a function (fields flatten into parameters) and
+  returning a struct by value. Struct returns use a transient global return
+  buffer: the callee stores its flattened fields and returns the buffer address,
+  and the caller immediately loads them into SSA wires, so nested/recursive
+  calls are safe in the single-threaded hardware model. Struct fields may be
+  `Int`, enum or optional scalars. Not yet in S2: nested struct fields,
+  optional structs, struct printing, tuples and mutual recursion.
 
 ## RTL lowering
 
@@ -74,6 +77,5 @@ meson build sets it to 0.
 
 ## Next
 
-S2 extras: struct returns (flattened ABI or an out parameter), optional
-structs/nested structs, tuples, then S4/S5 (classes/protocols and actors) on
-the Phase G runtime.
+S2 extras: nested/optional structs, tuples, mutual recursion, then S4/S5
+(classes/protocols and actors) on the Phase G runtime.

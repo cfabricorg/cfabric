@@ -124,6 +124,19 @@ LISP_FACT = """
 (define fact (lambda (n) (if (< n 2) 1 (* n (fact (- n 1))))))
 (fact 5)
 """
+LISP_FACT10 = """
+(define fact (lambda (n) (if (< n 2) 1 (* n (fact (- n 1))))))
+(fact 10)
+"""
+SWIFT_FIB8 = """
+func fib(_ n: Int) -> Int {
+    if n < 2 { return n }
+    let a: Int = fib(n - 1)
+    let b: Int = fib(n - 2)
+    return a + b
+}
+print(fib(8))
+"""
 LISP_FIB = """
 (define fib (lambda (n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2))))))
 (fib 8)
@@ -146,6 +159,8 @@ CASES = [
     ("cfrt_sched_next", "c", SCHED, "main", "LOWERED"),
     ("cfrt_fifo_*", "c", FIFO, "cf_top", "PORT: two kernels + one module"),
     ("lisp IR (sq 7)", "lisp", LISP_IR, "main", "direct IR, folded"),
+    ("lisp IR (fact 10)", "lisp", LISP_FACT10, "main", "direct IR, explicit stack"),
+    ("swift IR (fib 8)", "swift", SWIFT_FIB8, "main", "direct IR, explicit stack"),
     ("cfrt_lisp_vm (2 words)", "lisp", LISP_MIN, "main", "LOWERED, a literal"),
     ("cfrt_lisp_vm (fact 5)", "lisp", LISP_FACT, "main", "LOWERED, recursion"),
     ("cfrt_lisp_vm (fib 8)", "lisp", LISP_FIB, "main", "LOWERED, the largest base program"),
@@ -208,7 +223,7 @@ def main():
     rows = []
     with tempfile.TemporaryDirectory() as tmp:
         for index, (name, language, source, top, note) in enumerate(CASES):
-            suffix = ".lisp" if language == "lisp" else ".c"
+            suffix = ".lisp" if language == "lisp" else ".swift" if language == "swift" else ".c"
             source_path = os.path.join(tmp, f"case{index}{suffix}")
             verilog = os.path.join(tmp, f"case{index}.v")
             with open(source_path, "w") as handle:
