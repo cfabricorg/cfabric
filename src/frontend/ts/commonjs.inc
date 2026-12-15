@@ -81,7 +81,7 @@ static bool register_require(TsParser *p, TsToken name, bool exported, TsBinding
     }
     CfStr spec = string_text(p, "a literal module name in require()");
     expect(p, ')', "')' after require argument");
-    uint32_t file = load_module(p, spec, name.line, CF_STR_LIT("require"));
+    uint32_t file = load_module(p, spec, name.line, TS_REQUIRE);
     CfStr key = CF_STR_LIT("default");
     bool member = take(p, '.');
     if (member) key = name_token(p).text;
@@ -283,7 +283,7 @@ static void destructure_require(TsParser *p, bool assignment, bool exported) {
     expect(p, ')', "')' after require argument");
     if (assignment) expect(p, ')', "')' after destructuring assignment");
     syntax_end(p);
-    uint32_t file = load_module(p, spec, names.token.line, CF_STR_LIT("require"));
+    uint32_t file = load_module(p, spec, names.token.line, TS_REQUIRE);
     TsLexer after = p->lex;
     p->lex = names;
     while (p->lex.token.kind != '}') {

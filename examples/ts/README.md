@@ -246,8 +246,10 @@ descriptor such as `Object.defineProperty(exports, "__esModule", {value: true})`
 also exposes a named value. In a CommonJS cycle, a child may bind a module
 namespace already published by its parent, such as
 `const data = require("./lib").constants;` after the parent has assigned
-`exports.constants = require("./constants");`. Reading uninitialized values,
-ES module cycles, dynamic loading and further reassignments are unsupported.
+`exports.constants = require("./constants");`. An ES namespace import can refer
+back to a module still being registered for calls to its exported functions
+from function bodies. Cyclic value reads, named ES import cycles, dynamic
+loading and further reassignments are unsupported.
 
 A single parameterless function wrapping a module may be invoked with
 `()` or `.call(this)`. A destructured require such as

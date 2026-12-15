@@ -342,13 +342,19 @@ static TsValue parse_call(TsParser *p, TsToken name) {
     if (binding && binding->kind == TS_BUILTIN) return binding->lower(p, binding->id, name.line);
     if (binding && binding->kind == TS_CLASS_DECL && take(p, '.'))
         return base_constructor_call(p, name, binding->id);
-    if (binding && binding->kind == TS_NAMESPACE && take(p, '.')) {
+    if (binding && (binding->kind == TS_NAMESPACE || binding->kind == TS_FORWARD_NAMESPACE) && take(p, '.')) {
         TsToken member;
         const TsBinding *item = binding;
         do {
             member = p->lex.token;
             if (!take(p, TS_DEFAULT)) member = name_token(p);
+            bool forward = item->kind == TS_FORWARD_NAMESPACE;
             item = find_export(item->id, member.text);
+            /* Function declarations are available after registration. Values
+             * and calls in module initializers need runtime cycle handling. */
+            if (forward && item && (item->kind != TS_FUNC ||
+                (g_cf.main_core_id >= 0 && p->core == &g_cf.cores[g_cf.main_core_id])))
+                cf_die(member.line, "TypeScript: circular namespace import requires a deferred function call");
             if (!item) cf_die(member.line, "TypeScript: '%.*s' is not exported by '%.*s'",
                               CF_STR_FMT(member.text), CF_STR_FMT(name.text));
         } while (item->kind == TS_NAMESPACE && take(p, '.'));

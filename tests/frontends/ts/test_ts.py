@@ -1548,6 +1548,29 @@ def test_packages():
         run("--parse-only", "--lang=ts", "-e", 'export {default as foo} from "./missing.js";')
 
 
+def test_namespace_cycle():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        src = root / "start.ts"
+        src.write_text("""
+            import {go} from "./other";
+            export const text = "ready";
+            function read() { return text; }
+            export {read};
+            console.log(go());
+        """)
+        other = root / "other.ts"
+        other.write_text('import * as app from "./start"; export function go() { return app.read(); }')
+        run(src, stdout="ready\n")
+        exe = root / "cycle"
+        run("--exe", "--gc-functions", "-o", exe, src)
+        run(program=exe, stdout="ready\n")
+        for code in ("const x = app.read(); export function go() { return x; }",
+                     "export function go() { return app.text; }"):
+            other.write_text('import * as app from "./start"; ' + code)
+            run(src, expected=1, error="circular namespace import")
+
+
 def test_commonjs_namespace_cycle():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -2146,6 +2169,7 @@ if __name__ == "__main__":
         test_node_buffer()
         test_child_process()
         test_packages()
+        test_namespace_cycle()
         test_commonjs_namespace_cycle()
         test_commonjs_placeholders()
         test_commonjs()

@@ -141,7 +141,7 @@ typedef TsValue (*TsBuiltinCall)(TsParser *, uint32_t method, int line);
 
 enum TsBindingKind {
     TS_TYPE, TS_FUNC, TS_NATIVE, TS_GLOBAL, TS_MUTABLE, TS_ENUM_OBJECT,
-    TS_CLASS_DECL, TS_AMBIENT, TS_NAMESPACE, TS_CJS_PARTIAL, TS_BUILTIN
+    TS_CLASS_DECL, TS_AMBIENT, TS_NAMESPACE, TS_FORWARD_NAMESPACE, TS_CJS_PARTIAL, TS_BUILTIN
 };
 typedef struct {
     CfStr name;
