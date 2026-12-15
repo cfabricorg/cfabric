@@ -22,6 +22,16 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift S6d `inout [Int]` array parameters**: free functions can declare
+  `inout [Int]` parameters and callers pass `&array`; the callee borrows the
+  caller's pointer and live count instead of copying, so element writes,
+  `.count`, `for-in` and slices see and update the caller's storage, and a
+  borrowed parameter can be forwarded to another inout callee. Added diagnostics
+  for missing/extra `&`, non-array and element borrows, whole-array
+  reassignment of an inout parameter, overlapping inout arguments, and `inout`
+  on methods, protocol requirements, actors or non-array types; added
+  swiftc-oracle, diagnostic, native, Verilator and Yosys tests and updated
+  Swift/runtime/roadmap/M10 docs.
 - **Swift S4d protocol extensions and default methods**: added
   `extension P { func ... { ... } }` default implementations for existing
   protocol requirements, with tag-dispatch fallback when a class, struct or

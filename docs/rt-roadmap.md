@@ -416,8 +416,9 @@ multi-clause `if`/`while let` conditions, `.some(...)`/`.none` optional
 constructors, short-circuit `&&`/`||`, distinct `Bool` semantics, non-scalar
 `print`, S4a reference classes with a bounded global object arena, S4b/S4c/S4d
 class/struct/enum protocol conformers with tag dispatch, mutating value methods,
-protocol properties and protocol-extension default methods, compared against
-`swiftc -O`.
+protocol properties and protocol-extension default methods, S6a/S6b/S6c/S6d
+bounded `[Int]` arrays with parameters, returns, ranges, slices and `inout`
+element mutation, compared against `swiftc -O`.
 
 Division is the first feature that cost real hardware — about 800 LUTs for the
 divider, paid by every program because the opcodes live in the interpreter — and
@@ -527,7 +528,12 @@ collection APIs, live slice views and array signatures on methods remain
 outside the slice. S6c adds range expressions, `for-in` over ranges/arrays and
 bounded zero-based slice copies; loops lower to the existing branch machinery
 and slices reuse the array copy path, so no new runtime capability or memory
-model is introduced.
+model is introduced. S6d adds `inout [Int]` parameters: the callee borrows the
+caller's pointer and live count instead of allocating a private parameter
+buffer, so element writes are visible to the caller and forwarding the borrow
+is just another call. Whole-array reassignment and length changes inside an
+inout parameter stay out of the slice, and no runtime capability or memory
+model changes.
 
 ## What would make this plan wrong
 

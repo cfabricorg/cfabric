@@ -104,6 +104,8 @@ typedef struct {
     int flat_arity;
     int is_mutating;
     int has_default;
+    /* Bit i is set when parameter i is an `inout [Int]` borrow (S6d). */
+    unsigned inout_mask;
     /* Actor methods keep the lexer position of their body `{` so the
      * dispatcher can replay the body once per actor instance. */
     int body_pos;
@@ -160,6 +162,7 @@ typedef struct {
     int some_base;
     SwVar *lv_var;          /* originating variable for mutating calls, or NULL */
     int lv_off;             /* flattened slot offset within lv_var */
+    int is_borrow;          /* '&variable' argument: storage is not copied */
 } SwVal;
 
 struct SwVar {
@@ -168,6 +171,7 @@ struct SwVar {
     int n;
     int is_pending;
     int pending_id;
+    int is_inout;           /* borrowed inout [Int] parameter of this core */
     unsigned slots[SW_MAX_WIRES];
 };
 
@@ -279,6 +283,11 @@ typedef struct {
     unsigned pending_token_slot[SW_MAX_PENDING];
     unsigned pending_ready_slot[SW_MAX_PENDING];
     unsigned pending_result_slot[SW_MAX_PENDING];
+    /* Out-parameters of sw_parse_signature for the signature just parsed.
+     * Only free functions allow `inout`; other declaration sites leave
+     * inout_allowed clear and reject the keyword with a diagnostic. */
+    unsigned sig_inout_mask;
+    int inout_allowed;
     int cap_cores[CF_RT_CAP_COUNT];
     int arena_ready;
     uint32_t arena_off;
@@ -977,6 +986,9 @@ static SwVal sw_convert_some(SwiftParser *p, SwVal v, int want, int line) {
 
 static SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
     if (want < 0) return v;
+    if (v.is_borrow)
+        cf_die(line, "swift: '&' is only supported for 'inout [Int]' parameters of "
+               "free functions in the S6d subset");
     SwType *wt = &p->types[want];
     if (v.type == SW_TYPE_NIL) {
         if (wt->kind == SW_T_OPTIONAL)
@@ -1610,7 +1622,32 @@ static SwVal sw_call(SwiftParser *p, SwFunc *f, SwVal *args, unsigned nargs,
                f->nparams, nargs);
     uint16_t flat[MAX_CALL_ARGS];
     unsigned nf = 0;
+    SwVar *borrowed[16];
+    unsigned nborrow = 0;
     for (unsigned i = 0; i < nargs; i++) {
+        if ((f->inout_mask >> i) & 1u) {
+            if (!args[i].is_borrow)
+                cf_die(line, "swift: parameter %u of '%s' is inout; pass '&variable'",
+                       i, f->name);
+            if (!args[i].lv_var || !sw_is_array(p, args[i].type) || args[i].n != 2)
+                cf_die(line, "swift: inout parameter %u of '%s' requires an array variable",
+                       i, f->name);
+            for (unsigned k = 0; k < nborrow; k++)
+                if (borrowed[k] == args[i].lv_var)
+                    cf_die(line, "swift: overlapping inout access to '%s' is not in "
+                           "the S6d subset", args[i].lv_var->name);
+            borrowed[nborrow++] = args[i].lv_var;
+            /* Borrow: pass the caller's pointer and live count unchanged. */
+            for (int j = 0; j < 2; j++) {
+                if (nf == MAX_CALL_ARGS)
+                    cf_die(line, "swift: too many flattened arguments");
+                flat[nf++] = args[i].w[j];
+            }
+            continue;
+        }
+        if (args[i].is_borrow)
+            cf_die(line, "swift: argument %u of '%s' is not an inout parameter",
+                   i, f->name);
         SwVal a = sw_convert(p, args[i], f->ptypes[i], line);
         if (a.n != sw_type_nvals(p, f->ptypes[i]))
             cf_die(line, "swift: argument %u of '%s' has the wrong shape", i, f->name);
@@ -1655,7 +1692,31 @@ static void sw_parse_call_args(SwiftParser *p, SwVal *args, unsigned *out_n,
                     p->lex.t = save.t;
                 }
             }
-            args[n++] = sw_expr(p, 1);
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "&")) {
+                int aline = p->lex.t.line;
+                sw_next(&p->lex);
+                if (p->lex.t.kind != SW_ID)
+                    cf_die(aline, "swift: '&' requires an array variable name in the "
+                           "S6d subset");
+                SwToken vname = p->lex.t;
+                sw_next(&p->lex);
+                SwVar *bv = sw_find_var(p, vname.text);
+                if (!bv)
+                    cf_die(aline, "swift: unknown variable '%s'", vname.text);
+                if (bv->is_pending)
+                    cf_die(aline, "swift: cannot pass async let value '%s' inout", vname.text);
+                if (!sw_is_array(p, bv->type))
+                    cf_die(aline, "swift: '&' requires an array variable in the S6d subset");
+                if (p->lex.t.kind == SW_SYM &&
+                    (!strcmp(p->lex.t.text, "[") || !strcmp(p->lex.t.text, ".")))
+                    cf_die(aline, "swift: only whole 'inout [Int]' variables are "
+                           "supported in the S6d subset");
+                args[n] = sw_read_var(p, bv);
+                args[n].is_borrow = 1;
+                n++;
+            } else {
+                args[n++] = sw_expr(p, 1);
+            }
             if (!sw_accept_sym(p, ",")) break;
         }
     }
@@ -2775,26 +2836,9 @@ static SwVal sw_primary(SwiftParser *p) {
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
             SwFunc *f = sw_func(p, tok.text);
             if (!f) cf_die(tok.line, "swift: unknown function '%s'", tok.text);
-            sw_next(&p->lex);
             SwVal args[64];
             unsigned nargs = 0;
-            if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")"))) {
-                for (;;) {
-                    if (nargs == 64) cf_die(tok.line, "swift: too many arguments");
-                    SwSave save = {p->lex.pos, p->lex.line, p->lex.t};
-                    if (p->lex.t.kind == SW_ID) {
-                        sw_next(&p->lex);
-                        if (!sw_accept_sym(p, ":")) {
-                            p->lex.pos = save.pos;
-                            p->lex.line = save.line;
-                            p->lex.t = save.t;
-                        }
-                    }
-                    args[nargs++] = sw_expr(p, 1);
-                    if (!sw_accept_sym(p, ",")) break;
-                }
-            }
-            sw_expect_sym(p, ")");
+            sw_parse_call_args(p, args, &nargs, tok.line);
             return sw_call(p, f, args, nargs, tok.line);
         }
         SwVar *plain = sw_var(p, tok.text, tok.line);
@@ -4388,6 +4432,9 @@ static void sw_stmt(SwiftParser *p) {
             if (sw_is_array(p, v->type)) {
                 if (path_n != 0)
                     cf_die(path_line, "swift: array members are not assignable in S6a");
+                if (v->is_inout)
+                    cf_die(path_line, "swift: cannot reassign inout array parameter '%s' "
+                           "in the S6d subset", v->name);
                 value = sw_convert(p, value, v->type, path_line);
                 sw_array_store(p, v, value, path_line);
                 return;
@@ -4918,6 +4965,8 @@ static void sw_skip_definition(SwiftParser *p) {
 static int sw_parse_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                               unsigned *out_nparams, int *out_ret, int line) {
     unsigned nparams = 0;
+    unsigned inout_mask = 0;
+    p->sig_inout_mask = 0;
     sw_expect_sym(p, "(");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")"))) {
         if (p->lex.t.kind != SW_ID && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "_")))
@@ -4931,9 +4980,24 @@ static int sw_parse_signature(SwiftParser *p, char params[16][48], int ptypes[16
             sw_next(&p->lex);
         }
         sw_expect_sym(p, ":");
+        int is_inout = 0;
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "inout")) {
+            int iline = p->lex.t.line;
+            is_inout = 1;
+            sw_next(&p->lex);
+            if (!p->inout_allowed)
+                cf_die(iline, "swift: 'inout' parameters are only supported on free "
+                       "functions in the S6d subset");
+        }
         if (nparams == 16) cf_die(line, "swift: too many parameters");
         snprintf(params[nparams], sizeof(params[0]), "%s", pname.text);
         ptypes[nparams] = sw_parse_type(p);
+        if (is_inout) {
+            if (!sw_is_array(p, ptypes[nparams]))
+                cf_die(line, "swift: only 'inout [Int]' parameters are supported in "
+                       "the S6d subset");
+            inout_mask |= 1u << nparams;
+        }
         nparams++;
         if (!sw_accept_sym(p, ",")) break;
     }
@@ -4946,6 +5010,7 @@ static int sw_parse_signature(SwiftParser *p, char params[16][48], int ptypes[16
     if (flat > MAX_CALL_ARGS) cf_die(line, "swift: too many flattened parameters");
     *out_nparams = nparams;
     *out_ret = ret_type;
+    p->sig_inout_mask = inout_mask;
     return flat;
 }
 
@@ -5386,7 +5451,9 @@ static void sw_declare_function(SwiftParser *p) {
     int ptypes[16];
     unsigned nparams = 0;
     int ret_type = 0;
+    p->inout_allowed = 1;
     int flat = sw_parse_signature(p, params, ptypes, &nparams, &ret_type, line);
+    p->inout_allowed = 0;
     f->core = g_cf.core_count++;
     f->nparams = (int)nparams;
     for (unsigned i = 0; i < nparams; i++) {
@@ -5395,6 +5462,7 @@ static void sw_declare_function(SwiftParser *p) {
     }
     f->ret_type = ret_type;
     f->flat_arity = flat;
+    f->inout_mask = p->sig_inout_mask;
     p->func_count++;
     sw_skip_block(p);
     (void)sw_accept_sym(p, ";");
@@ -5412,7 +5480,9 @@ static void sw_function(SwiftParser *p) {
     int ptypes[16];
     unsigned nparams = 0;
     int ret_type = 0;
+    p->inout_allowed = 1;
     int flat = sw_parse_signature(p, params, ptypes, &nparams, &ret_type, line);
+    p->inout_allowed = 0;
     if (sw_type_nvals(p, ret_type) > 1) sw_ensure_retbuf(p);
     f->nparams = (int)nparams;
     for (unsigned i = 0; i < nparams; i++) {
@@ -5421,6 +5491,7 @@ static void sw_function(SwiftParser *p) {
     }
     f->ret_type = ret_type;
     f->flat_arity = flat;
+    f->inout_mask = p->sig_inout_mask;
 
     IPCore *core = &g_cf.cores[f->core];
     cf_reset_core(core);
@@ -5454,6 +5525,12 @@ static void sw_function(SwiftParser *p) {
         v->n = sw_type_nvals(p, ptypes[i]);
         for (int j = 0; j < v->n; j++) v->slots[j] = (unsigned)slot++;
         if (sw_is_array(p, ptypes[i])) {
+            if ((f->inout_mask >> i) & 1u) {
+                /* S6d: borrow the caller's pointer/count so element writes
+                 * land in the caller's storage; no private copy is made. */
+                v->is_inout = 1;
+                continue;
+            }
             uint32_t off = sw_array_alloc_site(p, SW_MAX_ARRAY,
                                                "array parameter", line);
             uint16_t src = sw_read_slot(v->slots[0]);

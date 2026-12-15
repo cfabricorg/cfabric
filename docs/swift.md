@@ -144,14 +144,15 @@ S2 additions:
   default field values and construction beyond the instance bounds are
   diagnosed. There is no preemption, no shared-memory access to actor fields,
   and no async task spawning beyond these serialized/correlated mailbox calls.
-- arrays (S6a/S6b): bounded `[Int]` values, array literals such as
+- arrays (S6a/S6b/S6c/S6d): bounded `[Int]` values, array literals such as
   `[1, 2, 3]`, explicit `[Int]` annotations, `.count`, dynamic subscript reads
   and writes (`a[i]`, `a[i] = value`), and value-semantics copies
   (`var b = a`, `a = b`). An array value is a pointer plus a live count;
   literals fix a capacity up to 64 elements, while `.count` is the runtime
   count and is not necessarily a compile-time constant. Copies materialize
   immediately (there is no copy-on-write). Free functions can take `[Int]`
-  parameters and return `[Int]`; the callee receives a private bounded copy of
+  parameters and return `[Int]`; unless the parameter is declared `inout`
+  (S6d, below), the callee receives a private bounded copy of
   each array parameter, return values carry pointer plus count through the
   return buffer, and callers copy returned arrays into their own storage.
   Per-declaration storage lives in the data arena, so arrays work at top level
@@ -167,7 +168,16 @@ S2 additions:
   view, so they can be passed to `[Int]` functions but do not keep the original
   indices. `for-in` lowers to an index plus the existing branch/loop machinery;
   `break` works there. Per-site storage is reused across calls, so arrays in
-  recursive functions are not part of this slice.
+  recursive functions are not part of this slice. S6d adds `inout [Int]`
+  parameters on free functions: `func f(_ a: inout [Int])` called as
+  `f(&values)`. The callee borrows the caller's pointer and live count instead
+  of taking a private copy, so element reads and writes, `.count`, `for-in`
+  and slices over the parameter observe and update the caller's storage. An
+  inout parameter can be forwarded again (`g(&a)`), and `var b = a` inside the
+  callee still makes a value copy. Whole-array reassignment of an inout
+  parameter, element borrows (`&a[i]`), overlapping `&a, &a` in one call, and
+  `inout` on methods, protocol requirements, actors or non-array types are
+  diagnosed in S6d.
 - tuples: `(Int, Int)` types, `(a, b)` literals, `.0`/`.1` field access and
   assignment, tuple parameters and returns, declaration destructuring
   (`let (a, b) = ...`) and assignment destructuring to existing variables
@@ -272,8 +282,9 @@ use the shared return buffer are rejected for RTL pipeline kernels because
 concurrent FSMDs do not share external memory.
 
 Not in the subset: dynamic array APIs (`append`, `insert`, `remove`), live
-index-preserving `ArraySlice` views, mutating array parameters (`inout`), array
-fields/enum payloads/tuples/optionals, array parameters or returns on
+index-preserving `ArraySlice` views, whole-array `inout` replacement (S6d
+supports element mutation only), array fields/enum payloads/tuples/optionals,
+array parameters or returns on
 class/struct/protocol methods, arrays in actor programs, strings, generics,
 closures, ARC, throwing functions, and the full Swift standard library. Actor
 calls are the restricted S5b/S5c/S5d subset above rather than general Swift
@@ -295,20 +306,21 @@ mutating value methods and protocol properties, actors with state/init/mailbox
 calls, multiple instances/aliases,
 `async let` queued/out-of-order replies and loop-reused pending sites, bounded
 `[Int]` arrays with indexed mutation, local copies, array parameters, array
-returns, helper-function arrays, ranges, `for-in`, array iteration and slices,
+returns, helper-function arrays, `inout` array element mutation and forwarding,
+ranges, `for-in`, array iteration and slices,
 mutual recursion, non-scalar/multi-argument printing, compared against
 `swiftc -O` when it is installed), and Verilator runs of non-recursive,
 self-recursive, struct-return, SCC-mutual, short-circuit, optional-switch,
 nested-pattern, boolean-condition, multi-clause, optional-constructor,
 Verilog-keyword-name, reference-class, protocol, mutating-value, multi-instance
-actor, queued actor, protocol-default, bounded-array, array-parameter/return and
-range/slice RTL with Yosys synthesis when installed.
+actor, queued actor, protocol-default, bounded-array, array-parameter/return,
+`inout`-array and range/slice RTL with Yosys synthesis when installed.
 The frontend is enabled in the Makefile build with `MICRO` containing
 `swift` (`CF_MICRO_SWIFT`); the embeddable meson build sets it to 0.
 
 ## Next
 
-Next: S6d collection growth (mutating array parameters/`inout`, dynamic
-collection APIs and live slice views) or the remaining Swift features (strings,
-generics, closures and ARC, associated types), keeping the micro Q2 conformance
-gate in sync.
+Next: whole-array `inout` replacement with count write-back, dynamic collection
+APIs and live slice views, or the remaining Swift features (strings, generics,
+closures and ARC, associated types), keeping the micro Q2 conformance gate in
+sync.

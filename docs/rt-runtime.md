@@ -271,10 +271,13 @@ ready mailboxes from a rotating cursor, matching the `cfrt_actor_next`
 round-robin policy. The restricted subset is documented in
 [`swift.md`](swift.md).
 
-Swift S6a/S6b/S6c arrays add no capability. A bounded `[Int]` value is a
+Swift S6a/S6b/S6c/S6d arrays add no capability. A bounded `[Int]` value is a
 pointer plus live count over fixed per-declaration storage in the data arena.
 Literals, subscripts, parameter copies, slices and copies use the existing
 64-bit memory operations; array returns use the aggregate return buffer.
+`inout [Int]` parameters pass the caller's pointer and count with no private
+buffer, so element stores from the callee reach the caller's storage through
+the same memory port.
 `for-in` over ranges/arrays lowers to ordinary loops. Non-actor RTL reaches the
 shared memory port; actor programs reject arrays because their kernels cannot
 share that bus. Protocol-extension defaults add no capability either: each

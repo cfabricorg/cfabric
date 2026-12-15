@@ -222,6 +222,29 @@ def main():
          "unknown protocol 'Q' in extension"),
         ("struct S {}; extension S { func f() -> Int { return 1 } }; print(1)",
          "extensions on concrete types are not in the S4d subset"),
+        ("struct S { func f(_ a: inout [Int]) { } }; print(1)",
+         "'inout' parameters are only supported on free functions"),
+        ("protocol P { func f(_ a: inout [Int]) }; print(1)",
+         "'inout' parameters are only supported on free functions"),
+        ("actor A { init() {}; func f(_ a: inout [Int]) { } }; print(1)",
+         "'inout' parameters are only supported on free functions"),
+        ("func f(_ n: inout Int) { }; print(1)",
+         "only 'inout [Int]' parameters are supported"),
+        ("func f(_ a: inout [Int]) { }; var n = 1; f(&n)",
+         "'&' requires an array variable"),
+        ("func f(_ a: inout [Int]) { }; var a = [1, 2]; f(a)",
+         "is inout; pass '&variable'"),
+        ("func f(_ a: [Int]) { }; var a = [1, 2]; f(&a)",
+         "is not an inout parameter"),
+        ("func f(_ a: inout [Int]) { a = [9] }; var a = [1, 2]; f(&a)",
+         "cannot reassign inout array parameter 'a'"),
+        ("func f(_ a: inout [Int]) { }; var a = [1, 2]; f(&a[0])",
+         "only whole 'inout [Int]' variables"),
+        ("func f(_ a: inout [Int], _ b: inout [Int]) { }; "
+         "var a = [1, 2]; f(&a, &a)",
+         "overlapping inout access to 'a'"),
+        ("func f(_ a: inout [Int]) { }; f(&[1, 2])",
+         "'&' requires an array variable name"),
     ):
         r = compiler("--lang=swift", "-e", source)
         assert r.returncode != 0 and needle in r.stderr, (source, r.stderr)
@@ -1565,6 +1588,76 @@ var r = doubled(4)
 var q = identity([9, 8])
 print(sum(a) * 1000 + sum(r) * 10 + r.count + bumped(a) - a[0] + q.count + q[1])
 """, 6351),
+        "inout_arrays": ("""func bump(_ a: inout [Int]) {
+    var i = 0
+    while i < a.count {
+        a[i] = a[i] * 2
+        i = i + 1
+    }
+}
+func addOne(_ a: inout [Int]) {
+    bump(&a)
+    for i in 0..<a.count {
+        a[i] = a[i] + 1
+    }
+}
+func total(_ a: [Int]) -> Int {
+    var s = 0
+    for x in a {
+        s = s + x
+    }
+    return s
+}
+func peek(_ a: inout [Int]) -> Int {
+    var b = a
+    b[0] = 1000
+    return b[0] - a[0]
+}
+var a = [1, 2, 3]
+var b = [10, 20]
+addOne(&a)
+addOne(&b)
+print(a[0] * 100 + a[1] * 10 + a[2])
+print(b[0] * 100 + b[1] * 10 + b.count)
+print(total(a) + total(b))
+print(peek(&a))
+print(a[0])
+var sliceSum = 0
+for x in a[1..<3] {
+    sliceSum = sliceSum + x
+}
+print(sliceSum)
+""", """357
+2512
+77
+997
+3
+12
+"""),
+        "inout_arrays_rtl": ("""func bump(_ a: inout [Int]) {
+    var i = 0
+    while i < a.count {
+        a[i] = a[i] + i * 10
+        i = i + 1
+    }
+}
+func twice(_ a: inout [Int]) {
+    bump(&a)
+    bump(&a)
+}
+func total(_ a: [Int]) -> Int {
+    var s = 0
+    for x in a {
+        s = s + x
+    }
+    return s
+}
+var a = [1, 2, 3]
+twice(&a)
+var b = [5, 6]
+bump(&b)
+print(total(a) * 100 + total(b))
+""", 6621),
     }
     def expected_text(want):
         return want if isinstance(want, str) else f"{want}\n"
@@ -2049,6 +2142,19 @@ print(sum(a) * 1000 + sum(r) * 10 + r.count + bumped(a) - a[0] + q.count + q[1])
             run_rtl("ranges_rtl", s2_cases["ranges_rtl"][0], 15108)
             run_rtl("protocol_defaults_rtl",
                     s2_cases["protocol_defaults_rtl"][0], 43100)
+            run_rtl("inout_arrays_rtl",
+                    s2_cases["inout_arrays_rtl"][0], 6621)
+            if shutil.which("yosys"):
+                design = Path(tmp) / "inout_arrays_design.v"
+                d = compiler("--verilog", "--lang=swift", "-e",
+                             s2_cases["inout_arrays_rtl"][0], "-o", str(design))
+                assert d.returncode == 0, d.stderr
+                js = Path(tmp) / "inout_arrays.json"
+                syn = subprocess.run(
+                    ["yosys", "-q", "-p",
+                     f"read_verilog {design}; synth_ice40 -top main -json {js}"],
+                    capture_output=True, text=True, timeout=600)
+                assert syn.returncode == 0, syn.stderr[-1200:]
             run_actor_rtl("actor_async_queue",
                     s2_cases["actor_async_queue"][0], 10020, 2)
             run_actor_rtl("actor_async_loop",
