@@ -494,7 +494,7 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
     },
     [CF_RT_CAP_TS_ARRAY_PUSH] = {
         .name       = "cfrt_ts_array_push",
-        .ret_base   = TY_VOID,
+        .ret_base   = TY_F64,
         .param_base = { TY_U32, TY_U32 },
         .param_ptr  = { 1, 1 },
         .nparams    = 2,
@@ -504,7 +504,8 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .group      = CF_RT_GROUP_TS,
         .symbol     = "__cf_ts_array_push",
         .source =
-            "void __cf_ts_array_push(CfTsAny *array, CfTsAny *value) {\n"
+            "double __cf_ts_array_push(CfTsAny *array, CfTsAny *value) {\n"
+            "    cf_ts_core_expect_tag(array, CF_TS_ARRAY, \"array\");\n"
             "    CfTsCollection *collection = array->as.collection;\n"
             "    if (collection->length == collection->capacity)\n"
             "        collection->entries = cf_ts_grow_buffer(collection->entries,\n"
@@ -513,6 +514,7 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "    collection->entries[collection->length].value = __cf_ts_any_retain(value);\n"
             "    collection->entries[collection->length].index = 0;\n"
             "    collection->length++;\n"
+            "    return (double)collection->length;\n"
             "}\n"
 ,
     },
@@ -890,6 +892,168 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "    __cf_ts_log_parts(&part, 1);\n"
             "}\n"
 ,
+    },
+    [CF_RT_CAP_TS_ARRAY_FILTER_BOOLEAN] = {
+        .name       = "cfrt_ts_array_filter_boolean",
+        .ret_base   = TY_U32,
+        .ret_ptr    = 1,
+        .param_base = { TY_U32 },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "TypeScript filter array by truthiness (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_array_filter_boolean",
+        .source =
+            "CfTsAny *__cf_ts_array_filter_boolean(const CfTsAny *array) {\n"
+            "    CfTsAny *out;\n"
+            "    size_t i;\n"
+            "    cf_ts_core_expect_tag(array, CF_TS_ARRAY, \"array\");\n"
+            "    out = __cf_ts_any_array();\n"
+            "    for (i = 0; i < array->as.collection->length; i++) {\n"
+            "        CfTsAny *item = array->as.collection->entries[i].value;\n"
+            "        if (__cf_ts_any_truthy(item)) __cf_ts_array_push(out, item);\n"
+            "    }\n"
+            "    return out;\n"
+            "}\n",
+    },
+    [CF_RT_CAP_TS_STRING_INCLUDES] = {
+        .name       = "cfrt_ts_string_includes",
+        .ret_base   = TY_BOOL,
+        .param_base = { TY_U32, TY_U32 },
+        .param_ptr  = { 1, 1 },
+        .nparams    = 2,
+        .summary    = "TypeScript UTF-16 substring search (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_string_includes",
+        .source =
+            "bool __cf_ts_string_includes(const CfTsString *text, const CfTsString *needle) {\n"
+            "    size_t i;\n"
+            "    if (!needle->length) return true;\n"
+            "    if (needle->length > text->length) return false;\n"
+            "    for (i = 0; i <= text->length - needle->length; i++)\n"
+            "        if (!memcmp(text->text + i, needle->text, needle->length * sizeof(uint16_t))) return true;\n"
+            "    return false;\n"
+            "}\n",
+    },
+    [CF_RT_CAP_TS_STRING_SLICE] = {
+        .name       = "cfrt_ts_string_slice",
+        .ret_base   = TY_U32,
+        .ret_ptr    = 1,
+        .param_base = { TY_U32, TY_F64, TY_F64 },
+        .param_ptr  = { 1, 0, 0 },
+        .nparams    = 3,
+        .summary    = "TypeScript UTF-16 slice (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_string_slice",
+        .source =
+            "static size_t cf_ts_slice_index(double index, size_t length) {\n"
+            "    if (index != index || index <= -(double)length) return 0;\n"
+            "    if (index >= (double)length) return length;\n"
+            "    if (index <= -1) return length - (size_t)(-index);\n"
+            "    return index > 0 ? (size_t)index : 0;\n"
+            "}\n"
+            "static CfTsString *cf_ts_substring(const CfTsString *text, size_t first, size_t last) {\n"
+            "    size_t count = first < last ? last - first : 0;\n"
+            "    CfTsString *out = cf_ts_new_string(count);\n"
+            "    if (count) memcpy(out->text, text->text + first, count * sizeof(uint16_t));\n"
+            "    return out;\n"
+            "}\n"
+            "CfTsString *__cf_ts_string_slice(const CfTsString *text, double start, double end) {\n"
+            "    return cf_ts_substring(text, cf_ts_slice_index(start, text->length),\n"
+            "                           cf_ts_slice_index(end, text->length));\n"
+            "}\n",
+    },
+    [CF_RT_CAP_TS_STRING_TRIM] = {
+        .name       = "cfrt_ts_string_trim",
+        .ret_base   = TY_U32,
+        .ret_ptr    = 1,
+        .param_base = { TY_U32 },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "TypeScript strip ECMAScript whitespace (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_string_trim",
+        .source =
+            "static bool cf_ts_trim_space(uint16_t c) {\n"
+            "    return (c >= 9 && c <= 13) || c == 32 || c == 0xa0 || c == 0x1680 ||\n"
+            "           (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 ||\n"
+            "           c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff;\n"
+            "}\n"
+            "CfTsString *__cf_ts_string_trim(const CfTsString *text) {\n"
+            "    size_t first = 0, last = text->length;\n"
+            "    while (first < last && cf_ts_trim_space(text->text[first])) first++;\n"
+            "    while (first < last && cf_ts_trim_space(text->text[last - 1])) last--;\n"
+            "    return cf_ts_substring(text, first, last);\n"
+            "}\n",
+    },
+    [CF_RT_CAP_TS_MATH_EXTREME] = {
+        .name       = "cfrt_ts_math_extreme",
+        .ret_base   = TY_F64,
+        .param_base = { TY_F64, TY_F64, TY_BOOL },
+        .nparams    = 3,
+        .summary    = "TypeScript two-argument Math.min and Math.max (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_math_extreme",
+        .source =
+            "double __cf_ts_math_extreme(double a, double b, bool maximum) {\n"
+            "    if (a != a) return a;\n"
+            "    if (b != b) return b;\n"
+            "    if (a == 0 && b == 0) return (1.0 / a > 0) == maximum ? a : b;\n"
+            "    return (a > b) == maximum ? a : b;\n"
+            "}\n",
+    },
+    [CF_RT_CAP_TS_TYPEOF] = {
+        .name       = "cfrt_ts_typeof",
+        .ret_base   = TY_U32,
+        .ret_ptr    = 1,
+        .param_base = { TY_U32 },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "TypeScript typeof (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_typeof",
+        .source =
+            "CfTsString *__cf_ts_typeof(const CfTsAny *value) {\n"
+            "    const char *name = \"object\";\n"
+            "    size_t n = 0, i;\n"
+            "    CfTsString *out;\n"
+            "    if (value->tag == CF_TS_UNDEFINED) name = \"undefined\";\n"
+            "    if (value->tag == CF_TS_BOOLEAN) name = \"boolean\";\n"
+            "    if (value->tag == CF_TS_NUMBER) name = \"number\";\n"
+            "    if (value->tag == CF_TS_STRING) name = \"string\";\n"
+            "    while (name[n]) n++;\n"
+            "    out = cf_ts_new_string(n);\n"
+            "    for (i = 0; i < n; i++) out->text[i] = name[i];\n"
+            "    return out;\n"
+            "}\n",
+    },
+    [CF_RT_CAP_TS_NULLISH] = {
+        .name       = "cfrt_ts_nullish",
+        .ret_base   = TY_BOOL,
+        .param_base = { TY_U32 },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "TypeScript null or undefined check (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_nullish",
+        .source =
+            "bool __cf_ts_nullish(const CfTsAny *value) {\n"
+            "    return value->tag == CF_TS_NULL || value->tag == CF_TS_UNDEFINED;\n"
+            "}\n",
     },
     [CF_RT_CAP_TS_JSON] = {
         .name       = "cfrt_ts_json",

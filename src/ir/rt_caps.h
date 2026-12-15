@@ -86,6 +86,13 @@ typedef enum {
     CF_RT_CAP_TS_ANY_GET,
     CF_RT_CAP_TS_LOG_PARTS,
     CF_RT_CAP_TS_STRING_LOG,
+    CF_RT_CAP_TS_ARRAY_FILTER_BOOLEAN,
+    CF_RT_CAP_TS_STRING_INCLUDES,
+    CF_RT_CAP_TS_STRING_SLICE,
+    CF_RT_CAP_TS_STRING_TRIM,
+    CF_RT_CAP_TS_MATH_EXTREME,
+    CF_RT_CAP_TS_TYPEOF,
+    CF_RT_CAP_TS_NULLISH,
     CF_RT_CAP_TS_JSON,
     CF_RT_CAP_LISP_INIT,   /* caller-owned cell heap */
     CF_RT_CAP_LISP_EVAL,   /* read and evaluate one form */

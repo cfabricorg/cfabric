@@ -645,7 +645,7 @@ static TsValue array_literal(TsParser *p) {
         TsToken item = p->lex.token;
         TsValue value = item.kind == ',' ? empty_value(p, false) : expression(p, 1);
         TsValue args[] = {array, coerce(p, item.line, TS_TYPE_ANY, value)};
-        runtime_call(p, CF_STR_LIT("__cf_ts_array_push"), TY_VOID, args, 2);
+        runtime_call(p, CF_STR_LIT("__cf_ts_array_push"), TY_F64, args, 2);
         release_value(p, args[1]);
         if (!take(p, ',')) break;
     }
