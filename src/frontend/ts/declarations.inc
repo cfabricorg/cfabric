@@ -38,6 +38,7 @@ static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, 
     core->body_param_offset = cf_save_body_params(names, count);
     functions[id] = (TsFunction){.name = name.text, .body = p->lex, .file = p->file,
                                  .first_default = first_default, .class_id = class_id,
+                                 .receiver_class = class_id,
                                  .rest = rest,
                                  .required = (uint8_t)(count - rest - (default_count - first_default))};
     skip_body(p);
@@ -74,6 +75,8 @@ static void lower_function(TsParser *p, uint32_t id) {
     p->concat_count = 0;
     p->lex = functions[id].body;
     p->file = functions[id].file;
+    p->method_class = functions[id].class_id;
+    p->needs_super = classes[p->method_class].base && cf_str_eq(functions[id].name, CF_STR_LIT("constructor"));
     g_cf.diagnostic_file = files[p->file].path;
     IPCore *core = p->core = &g_cf.cores[id];
     core->start_node = g_cf.node_count;
@@ -82,7 +85,7 @@ static void lower_function(TsParser *p, uint32_t id) {
         uint8_t type = g_cf.param_types[core->param_offset + i].base;
         add_local(p, (TsToken){name, TS_NAME, p->lex.token.line}, type, false);
         if (i == 0 && functions[id].class_id) {
-            p->locals[0].class_id = functions[id].class_id;
+            p->locals[0].class_id = functions[id].receiver_class;
             p->locals[0].read_only = true;
         }
         if (type == TY_BOOL) {
@@ -102,6 +105,8 @@ static void lower_function(TsParser *p, uint32_t id) {
         uint16_t result = core->ret_type.base == TS_TYPE_ANY ? empty_value(p, false).wire : WIRE_NONE;
         emit(p, OP_RET, value_flags(core->ret_type.base), 0, result, WIRE_NONE, 0);
     }
+    if (p->needs_super) cf_die(p->lex.token.line, "TypeScript: derived constructor must call super()");
+    p->method_class = 0;
     core->end_node = g_cf.node_count;
     p->local_count = 0;
 }
@@ -372,7 +377,8 @@ static void lower_entry(TsParser *p, int id) {
     p->concat_count = 0;
     if (g_cf.core_count >= MAX_CORES) cf_die(0, "TypeScript: too many functions for a native entry point");
     if (find_extern(CF_STR_LIT("main")) >= 0) cf_die(0, "TypeScript: native symbol 'main' conflicts with the entry point");
-    IPCore *core = p->core = &g_cf.cores[g_cf.core_count];
+    g_cf.main_core_id = (int32_t)g_cf.core_count++;
+    IPCore *core = p->core = &g_cf.cores[g_cf.main_core_id];
     cf_reset_core(core);
     strcpy(core->name, "main");
     core->no_fp_contract = true;
@@ -388,5 +394,4 @@ static void lower_entry(TsParser *p, int id) {
     uint16_t status = value.type == TY_VOID ? constant(p, FLAG_NONNEG, 0) : op(p, OP_FTOI, 0, value.wire, WIRE_NONE);
     emit(p, OP_RET, 0, 0, status, WIRE_NONE, 0);
     core->end_node = g_cf.node_count;
-    g_cf.main_core_id = (int32_t)g_cf.core_count++;
 }

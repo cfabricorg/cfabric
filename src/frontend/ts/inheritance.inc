@@ -1,0 +1,90 @@
+/* Specialize an inherited method only for receiver classes that call it.
+ * The lexical owner still determines super, while calls through this use
+ * the derived receiver. No runtime method table is needed. */
+static int method_for_receiver(TsParser *p, int id, uint32_t receiver) {
+    TsFunction *source = &functions[id];
+    if (source->receiver_class == receiver) return id;
+    for (uint32_t i = source->next_variant; i; i = functions[i].next_variant)
+        if (functions[i].receiver_class == receiver) return (int)i;
+    if (g_cf.core_count == MAX_CORES)
+        cf_die(p->lex.token.line, "TypeScript: too many inherited methods");
+    uint32_t variant = g_cf.core_count++;
+    functions[variant] = *source;
+    functions[variant].receiver_class = receiver;
+    source->next_variant = variant;
+
+    /* Only share immutable signature and source data. The ordinary lowering
+     * pass will allocate fresh local slots and emit the method body. */
+    const IPCore *original = &g_cf.cores[id];
+    IPCore *core = &g_cf.cores[variant];
+    cf_reset_core(core);
+    snprintf(core->name, sizeof(core->name), ".Lcf_ts_fn_%u", variant);
+    core->is_static = true;
+    core->no_fp_contract = true;
+    core->ret_type = original->ret_type;
+    core->num_params = original->num_params;
+    core->param_offset = original->param_offset;
+    core->body_param_offset = original->body_param_offset;
+    return (int)variant;
+}
+
+static void initialize_fields(TsParser *p, TsValue instance, uint32_t id) {
+    const TsClass *info = &classes[id];
+    for (uint32_t i = info->first_field; i < info->end_field; i++) {
+        TsField field = fields[i];
+        TsValue key = ascii_literal(p, field.key.text);
+        set_property(p, instance, key, literal_value(p, field.initial), field.key.line);
+    }
+}
+
+/* A default derived constructor forwards all arguments to the nearest
+ * explicit constructor. Its own fields are initialized on the way back. */
+static void invoke_constructor(TsParser *p, TsToken name, TsValue instance, uint32_t id) {
+    int ctor = own_member(id, CF_STR_LIT("constructor"), TS_METHOD);
+    uint32_t parent = classes[id].base;
+    if (!parent) initialize_fields(p, instance, id);
+    if (ctor >= 0) {
+        call_arguments(p, name, OP_CORE_CALL, ctor, &instance);
+    } else if (parent) {
+        enter(p);
+        invoke_constructor(p, name, instance, parent);
+        p->depth--;
+        initialize_fields(p, instance, id);
+    } else expect(p, ')', "')' for default constructor");
+}
+
+static TsValue construct_instance(TsParser *p) {
+    TsToken name = name_token(p);
+    const TsBinding *binding = find_binding(p->file, name.text);
+    if (!binding || binding->kind != TS_CLASS_DECL)
+        cf_die(name.line, "TypeScript: unknown class '%.*s'", CF_STR_FMT(name.text));
+    expect(p, '(', "'(' after class name");
+    TsValue instance = object_with_prototype(p, binding->id);
+    instance.class_id = binding->id;
+    invoke_constructor(p, name, instance, binding->id);
+    return instance;
+}
+
+static TsValue super_call(TsParser *p, TsToken token, bool statement) {
+    uint32_t base = classes[p->method_class].base;
+    if (!base) cf_die(token.line, "TypeScript: super requires a derived class");
+    if (take(p, '(')) {
+        if (!statement || !p->needs_super || p->callback)
+            cf_die(token.line, "TypeScript: super() must initialize a derived constructor exactly once");
+        TsValue instance = {TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, p->locals[0].slot), p->locals[0].class_id};
+        invoke_constructor(p, token, instance, base);
+        p->needs_super = false;
+        initialize_fields(p, instance, p->method_class);
+        return ts_value(TY_VOID, WIRE_NONE);
+    }
+    if (p->needs_super) cf_die(token.line, "TypeScript: expected super() before a superclass method");
+    expect(p, '.', "'.' before superclass method");
+    TsToken method = name_token(p);
+    int id = class_method(base, method.text);
+    if (id < 0 || cf_str_eq(method.text, CF_STR_LIT("constructor")))
+        cf_die(method.line, "TypeScript: unknown superclass method '%.*s'", CF_STR_FMT(method.text));
+    expect(p, '(', "'(' after superclass method");
+    TsToken self = {CF_STR_LIT("this"), TS_THIS, token.line};
+    TsValue instance = local_value(p, self);
+    return call_arguments(p, method, OP_CORE_CALL, id, &instance);
+}

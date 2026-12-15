@@ -207,6 +207,8 @@ static TsValue global_value(TsParser *p, uint32_t id) {
 }
 
 static TsValue local_value(TsParser *p, TsToken name) {
+    if (p->needs_super && name.kind == TS_THIS)
+        cf_die(name.line, "TypeScript: cannot access this before super()");
     check_runtime_binding(p, name);
     TsLocal *local = find_local(p, name.text);
     if (local) {

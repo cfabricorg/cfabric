@@ -79,6 +79,7 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
 /* Accessors take the same hidden receiver as methods. Consume the receiver
  * and, for a setter, the assigned value before propagating a thrown error. */
 static TsValue call_accessor(TsParser *p, int id, TsValue receiver, TsValue value, int line) {
+    id = method_for_receiver(p, id, receiver.class_id);
     TsSignature sig = call_signature(OP_CORE_CALL, id);
     TsValue args[] = {receiver, value};
     if (sig.count == 2)
@@ -204,6 +205,7 @@ static TsValue parse_math_call(TsParser *p) {
 /* For a class method the first ABI argument is the instance. The caller
  * keeps it for a constructor. Only explicit arguments consume expressions. */
 static TsValue call_arguments(TsParser *p, TsToken name, uint8_t kind, int id, const TsValue *receiver) {
+    if (receiver) id = method_for_receiver(p, id, receiver->class_id);
     TsSignature sig = call_signature(kind, id);
     const TsFunction *fn = kind == OP_CORE_CALL ? &functions[id] : NULL;
     unsigned required = fn ? fn->required : sig.count;

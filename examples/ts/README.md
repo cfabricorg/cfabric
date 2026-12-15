@@ -172,8 +172,13 @@ including `this`, `new C()` and locals initialized from an instance. Fields
 use ordinary object properties. Direct property assignments and updates
 such as `this.pos++` are supported. Getter and setter bodies are compiled
 as methods and invoked for direct property reads and updates.
-Inheritance, static members, dynamic
-method lookup and general constructor functions are unsupported.
+Use `extends` with a previously declared or imported base class. A derived
+constructor must call `super(...)` once before using `this` or executing
+statements other than local declarations. An omitted constructor forwards
+arguments to its base. Inherited methods dispatch calls on `this` to overrides
+on the known receiver. Use `super.method(...)` to call the base implementation.
+Static members, dynamic method lookup and general constructor functions
+are unsupported.
 
 Use `try { ... } catch (e) { ... }` or `catch { ... }` for explicit throws
 and failed `execSync` commands. Errors propagate through synchronous TypeScript

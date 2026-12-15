@@ -4,6 +4,7 @@
 typedef struct {
     uint32_t first_method, end_method, first_field, end_field;
     uint32_t first_property, end_property;
+    uint32_t base;
     int prototype; /* shared module global, or -1 if no data properties */
 } TsClass;
 
@@ -14,7 +15,7 @@ typedef struct {
 static TsClass classes[MAX_CORES + 1]; /* zero means no known receiver */
 static TsField fields[MAX_CORES];
 
-static int class_member(uint32_t class_id, CfStr name, enum TsMemberKind kind) {
+static int own_member(uint32_t class_id, CfStr name, enum TsMemberKind kind) {
     if (!class_id) return -1;
     const TsClass *info = &classes[class_id];
     for (uint32_t i = info->first_method; i < info->end_method; i++)
@@ -22,8 +23,16 @@ static int class_member(uint32_t class_id, CfStr name, enum TsMemberKind kind) {
     return -1;
 }
 
+static int class_member(uint32_t id, CfStr name, enum TsMemberKind kind) {
+    for (; id; id = classes[id].base) {
+        int member = own_member(id, name, kind);
+        if (member >= 0) return member;
+    }
+    return -1;
+}
+
 static void register_accessor(TsParser *p, uint32_t id, TsToken key, enum TsMemberKind kind) {
-    if (class_member(id, key.text, kind) >= 0 || class_method(id, key.text) >= 0 ||
+    if (own_member(id, key.text, kind) >= 0 || own_member(id, key.text, TS_METHOD) >= 0 ||
         cf_str_eq(key.text, CF_STR_LIT("constructor")))
         cf_die(key.line, "TypeScript: conflicting accessor '%.*s'", CF_STR_FMT(key.text));
     uint32_t method = register_callable(p, key, id, true);
@@ -46,6 +55,13 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
     binding->kind = TS_CLASS_DECL;
     binding->id = id;
     binding->deferred = false;
+    if (take(p, TS_EXTENDS)) {
+        TsToken base = name_token(p);
+        const TsBinding *parent = find_binding(p->file, base.text);
+        if (!parent || parent->kind != TS_CLASS_DECL || !parent->id || parent->id >= id)
+            cf_die(base.line, "TypeScript: expected a previously declared base class '%.*s'", CF_STR_FMT(base.text));
+        info->base = parent->id;
+    }
     expect(p, '{', "'{' before class members");
     while (!take(p, '}')) {
         if (take(p, ';')) continue;
@@ -55,8 +71,8 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
             enum TsMemberKind kind = cf_str_eq(key.text, CF_STR_LIT("get")) ? TS_GETTER : TS_SETTER;
             register_accessor(p, id, name_token(p), kind);
         } else if (p->lex.token.kind == '(') {
-            if (class_method(id, key.text) >= 0 || class_member(id, key.text, TS_GETTER) >= 0 ||
-                class_member(id, key.text, TS_SETTER) >= 0)
+            if (own_member(id, key.text, TS_METHOD) >= 0 || own_member(id, key.text, TS_GETTER) >= 0 ||
+                own_member(id, key.text, TS_SETTER) >= 0)
                 cf_die(key.line, "TypeScript: duplicate method '%.*s'", CF_STR_FMT(key.text));
             register_callable(p, key, id, true);
             info->end_method = g_cf.core_count;
@@ -88,26 +104,28 @@ static void register_class(TsParser *p, bool exported, bool is_default) {
 }
 
 static bool class_read_only(uint32_t class_id, CfStr key) {
-    if (!class_id) return false;
-    const TsClass *info = &classes[class_id];
-    for (uint32_t i = info->first_property; i < info->end_property; i++) {
-        const TsInitializer *init = &initializers[i];
-        if (cf_str_eq(init->key.text, key)) return init->read_only;
+    for (; class_id; class_id = classes[class_id].base) {
+        const TsClass *info = &classes[class_id];
+        for (uint32_t i = info->first_property; i < info->end_property; i++) {
+            const TsInitializer *init = &initializers[i];
+            if (cf_str_eq(init->key.text, key)) return init->read_only;
+        }
     }
     return false;
 }
 
-static TsValue object_with_prototype(TsParser *p, int prototype) {
-    if (prototype < 0)
+static TsValue object_with_prototype(TsParser *p, uint32_t class_id) {
+    while (class_id && classes[class_id].prototype < 0) class_id = classes[class_id].base;
+    if (!class_id)
         return runtime_call(p, CF_STR_LIT("__cf_ts_any_object"), TS_TYPE_ANY, NULL, 0);
-    TsValue parent = global_value(p, (uint32_t)prototype);
+    TsValue parent = global_value(p, (uint32_t)classes[class_id].prototype);
     return runtime_call(p, CF_STR_LIT("__cf_ts_object_create"), TS_TYPE_ANY, &parent, 1);
 }
 
 static void initialize_prototype(TsParser *p, uint32_t index, const TsInitializer *init) {
     const TsClass *info = &classes[init->prototype_of];
     if (index == info->first_property) {
-        TsValue prototype = object_with_prototype(p, -1);
+        TsValue prototype = object_with_prototype(p, info->base);
         store_part_word(p, global_address(p, init->global), 0, prototype.wire, false);
     }
     TsValue object = global_value(p, init->global);
@@ -116,22 +134,4 @@ static void initialize_prototype(TsParser *p, uint32_t index, const TsInitialize
     set_property(p, object, key, value, init->key.line);
 }
 
-static TsValue construct_instance(TsParser *p) {
-    TsToken name = name_token(p);
-    const TsBinding *binding = find_binding(p->file, name.text);
-    if (!binding || binding->kind != TS_CLASS_DECL)
-        cf_die(name.line, "TypeScript: unknown class '%.*s'", CF_STR_FMT(name.text));
-    expect(p, '(', "'(' after class name");
-    const TsClass *info = &classes[binding->id];
-    TsValue instance = object_with_prototype(p, info->prototype);
-    instance.class_id = binding->id;
-    for (uint32_t i = info->first_field; i < info->end_field; i++) {
-        TsField field = fields[i];
-        TsValue key = ascii_literal(p, field.key.text);
-        set_property(p, instance, key, literal_value(p, field.initial), name.line);
-    }
-    int ctor = class_method(binding->id, CF_STR_LIT("constructor"));
-    if (ctor < 0) expect(p, ')', "')' for default constructor");
-    else call_arguments(p, name, OP_CORE_CALL, ctor, &instance);
-    return instance;
-}
+#include "inheritance.inc"

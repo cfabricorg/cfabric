@@ -23,7 +23,7 @@ static int keyword(CfStr name) {
         {CF_STR_INIT("enum"), TS_ENUM},
         {CF_STR_INIT("switch"), TS_SWITCH}, {CF_STR_INIT("case"), TS_CASE},
         {CF_STR_INIT("var"), TS_VAR}, {CF_STR_INIT("class"), TS_CLASS},
-        {CF_STR_INIT("this"), TS_THIS}, {CF_STR_INIT("try"), TS_TRY},
+        {CF_STR_INIT("this"), TS_THIS}, {CF_STR_INIT("super"), TS_SUPER}, {CF_STR_INIT("try"), TS_TRY},
         {CF_STR_INIT("catch"), TS_CATCH}, {CF_STR_INIT("finally"), TS_FINALLY},
         {CF_STR_INIT("do"), TS_DO}, {CF_STR_INIT("await"), TS_AWAIT},
         {CF_STR_INIT("delete"), TS_DELETE}, {CF_STR_INIT("instanceof"), TS_INSTANCEOF},
@@ -31,7 +31,7 @@ static int keyword(CfStr name) {
     };
     static const char *const reserved[] = {
         "debugger", "implements", "package", "private",
-        "protected", "public", "static", "super", "with", "yield",
+        "protected", "public", "static", "with", "yield",
     };
     for (size_t i = 0; i < sizeof(words) / sizeof(*words); i++)
         if (cf_str_eq(name, words[i].text)) return words[i].kind;

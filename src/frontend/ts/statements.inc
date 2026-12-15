@@ -304,6 +304,13 @@ static bool lower_switch(TsParser *p) {
 
 static bool lower_statement(TsParser *p) {
     TsToken tok = p->lex.token;
+    if (p->needs_super && tok.kind != '{' && tok.kind != ';' && tok.kind != TS_SUPER)
+        cf_die(tok.line, "TypeScript: expected super() before derived constructor statements");
+    if (take(p, TS_SUPER)) {
+        release_value(p, super_call(p, tok, true));
+        syntax_end(p);
+        return false;
+    }
     if (tok.kind == '{') return block(p);
     if (take(p, ';')) return false;
     if (tok.kind == TS_CONSOLE) {

@@ -16,7 +16,7 @@ enum {
     TS_IMPORT, TS_INTERFACE, TS_EXTENDS, TS_DEFAULT,
     TS_FOR, TS_BREAK, TS_CONTINUE, TS_INC, TS_DEC, TS_ADD_ASSIGN, TS_SUB_ASSIGN,
     TS_TYPEOF, TS_OPTIONAL, TS_NULLISH, TS_THROW, TS_NEW, TS_ENUM,
-    TS_SWITCH, TS_CASE, TS_VAR, TS_CLASS, TS_THIS, TS_TRY, TS_CATCH, TS_FINALLY, TS_DO,
+    TS_SWITCH, TS_CASE, TS_VAR, TS_CLASS, TS_THIS, TS_SUPER, TS_TRY, TS_CATCH, TS_FINALLY, TS_DO,
     TS_AWAIT, TS_DELETE, TS_INSTANCEOF, TS_IN, TS_ARROW, TS_SPREAD, TS_NULLISH_ASSIGN,
     TS_TEMPLATE_HEAD, TS_TEMPLATE_MIDDLE, TS_TEMPLATE_END,
     TS_EQ, TS_NE, TS_LOOSE_EQ, TS_LOOSE_NE, TS_LE, TS_GE, TS_AND, TS_OR, TS_UNSUPPORTED,
@@ -49,6 +49,7 @@ typedef struct {
     enum TsMemberKind member_kind;
     uint32_t file;
     uint32_t first_default, class_id;
+    uint32_t receiver_class, next_variant;
     uint8_t required;
     bool rest;
 } TsFunction;
@@ -102,7 +103,8 @@ typedef struct {
     TsLocal locals[MAX_LOCALS];
     unsigned local_count;
     unsigned depth;
-    bool syntax_only, has_handlers;
+    bool syntax_only, has_handlers, needs_super;
+    uint32_t method_class; /* lexical owner used by super */
     uint32_t concat_count;
 } TsParser;
 
@@ -193,7 +195,9 @@ static int class_member(uint32_t class_id, CfStr name, enum TsMemberKind kind);
 static int class_method(uint32_t class_id, CfStr name) {
     return class_member(class_id, name, TS_METHOD);
 }
+static int method_for_receiver(TsParser *p, int id, uint32_t receiver);
 static TsValue construct_instance(TsParser *p);
+static TsValue super_call(TsParser *p, TsToken token, bool statement);
 static bool class_read_only(uint32_t class_id, CfStr key);
 #include "calls.inc"
 #include "expressions.inc"
@@ -225,8 +229,13 @@ void ts_compile_pipeline(const char *source, const char *path) {
     int entry = files[0].wrapped ? -1 : find_function(0, CF_STR_LIT("main"));
     if (entry >= 0 && functions[entry].file) entry = -1;
     int64_t parsed = cf_now_ns();
-    for (uint32_t id = 0; id < g_cf.core_count; id++) lower_function(&p, id);
-    if (entry >= 0 || initializer_count) lower_entry(&p, entry);
+    uint32_t next = 0;
+    while (next < g_cf.core_count) lower_function(&p, next++);
+    if (entry >= 0 || initializer_count) {
+        lower_entry(&p, entry);
+        next++; /* The entry itself may have requested inherited methods. */
+        while (next < g_cf.core_count) lower_function(&p, next++);
+    }
     for (uint32_t id = 0; id < g_cf.core_count; id++) g_cf.cores[id].is_defined = true;
     cf_codegen(start, parsed, cf_now_ns());
     g_cf.diagnostic_file = NULL;

@@ -517,6 +517,59 @@ def test_index_of():
     run("--lang=ts", "-e", source, stdout="3\n2\n3\n-1\n4\n0\n-1\n3\n2\n3\n-1\n")
 
 
+def test_inheritance():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / "base.js").write_text("""
+            module.exports = (function() {
+                class Base {
+                    x = 1;
+                    constructor(n) { this.x += n; }
+                    describe() { return this.name() + this.x; }
+                    name() { return this.prefix; }
+                    add(n) { this.x += n; }
+                    get count() { return this.x; }
+                }
+                Base.prototype.prefix = "B";
+                return Base;
+            })();
+        """)
+        src = root / "app.ts"
+        src.write_text("""
+            import Base from "./base.js";
+            class Middle extends Base { label = "ok"; }
+            class Child extends Middle {
+                constructor(n: number) { var t = n; super(t); this.add(2); }
+                name(): string { return super.name() + "C"; }
+                add(n: number): void { super.add(n + 1); }
+            }
+            const c = new Child(5);
+            console.log(c.describe());
+            console.log(c.count);
+            console.log(c.label);
+            console.log(new Base(3).describe());
+            console.log(new Middle(2).describe());
+            console.log(new Child(1).describe());
+        """)
+        want = "BC9\n9\nok\nB4\nB3\nBC5\n"
+        run("--parse-only", src)
+        for no_opt in (False, True):
+            run(src, no_opt=no_opt, stdout=want)
+        exe = root / "derived"
+        run("--exe", "--gc-functions", "-o", exe, src)
+        run(program=exe, stdout=want)
+    for code, error in (
+        ("class A extends A {}", "previously declared base"),
+        ("class A { f(){ super.f(); } }", "requires a derived class"),
+        ("class B extends A { constructor() {} }", "must call super()"),
+        ("class B extends A { constructor() {super();super();} }", "exactly once"),
+        ("class B extends A { constructor() {this.x = 1; super();} }", "expected super()"),
+        ("class B extends A { f() {super.g();} }", "unknown superclass method"),
+    ):
+        prefix = "class A {} " if code.startswith("class B") else ""
+        run("--lang=ts", "-e", prefix + code, expected=1, error=error)
+
+
 def test_classes():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -1678,6 +1731,7 @@ if __name__ == "__main__":
         test_templates()
         test_exceptions()
         test_classes()
+        test_inheritance()
         test_class_factories()
         test_prototype_data()
         test_index_of()

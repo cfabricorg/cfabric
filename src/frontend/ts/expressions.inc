@@ -46,6 +46,7 @@ static TsValue operand(TsParser *p) {
         return literal_value(p, tok);
     }
     if (take(p, TS_THIS)) return local_value(p, tok);
+    if (take(p, TS_SUPER)) return super_call(p, tok, false);
     if (take(p, TS_NEW)) return construct_instance(p);
     if (tok.kind == TS_NAME) {
         TsToken name = name_token(p);
