@@ -13,7 +13,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[4]
 CFABRIC = ROOT / "cfabric"
 EXPECTED = {"fact": 479001600, "fib": 832040, "gcd": 37476,
             "sumsq": 333833500, "primes": 24133}

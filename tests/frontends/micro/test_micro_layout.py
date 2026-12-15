@@ -24,6 +24,10 @@ def main():
         assert (ROOT / "src" / "micro" / name).is_dir(), f"missing micro/{name}"
         assert not (ROOT / "src" / "frontend" / name).exists(), \
             f"micro/{name} still under src/frontend"
+        test = ROOT / "tests" / "frontends" / "micro" / name / f"test_{name}.py"
+        assert test.is_file(), f"missing tests/frontends/micro/{name}/test_{name}.py"
+        assert not (ROOT / "tests" / "frontends" / name).exists(), \
+            f"micro/{name} tests still under tests/frontends"
 
     result = subprocess.run([str(CFABRIC), "--frontends"], capture_output=True,
                             text=True, timeout=30)

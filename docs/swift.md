@@ -113,7 +113,7 @@ divisors nonzero.
 `bench/swift/{fact,fib,gcd,sumsq,primes}.swift` are the same five kernels as the
 Lisp, Scheme and C suites; `tools/oracle.py` runs `swiftc -O` and the direct IR
 lowering side by side and requires identical checksums.
-`tests/frontends/swift/test_swift.py` (`make test-swift`) covers S1, the S2
+`tests/frontends/micro/swift/test_swift.py` (`make test-swift`) covers S1, the S2
 cases (including tuple assignment, short-circuit operators, optional switch,
 mutual recursion, non-scalar/multi-argument printing, compared against
 `swiftc -O` when it is installed), and Verilator runs of non-recursive,

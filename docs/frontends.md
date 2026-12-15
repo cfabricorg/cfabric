@@ -48,3 +48,6 @@ IR micro tier with Q1/Q2 tests and native-compiler or oracle checks.
 - `src/micro/swift/` — S1/S2 direct-IR Swift frontend and recursive RTL stack.
 - `src/micro/ts/` — direct-IR TypeScript frontend, its runtime headers and the
   generated JSON/core prelude inputs (`tools/gen_ts_*.py`).
+- `tests/frontends/micro/{lisp,swift,ts}/` — the direct-IR micro frontend test
+  suites, mirrored alongside `tests/frontends/micro/test_micro_*.py` for the
+  legacy translators.

@@ -22,6 +22,11 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Micro frontend test layout**: the direct-IR micro frontend tests moved
+  alongside their sources and the legacy micro tests under
+  `tests/frontends/micro/{lisp,swift,ts}/`. `test_micro_layout.py` now checks
+  the test layout too; Makefile targets, `tools/run_suites.py` (which also runs
+  the Lisp and Swift suites) and docs use the new paths.
 - **Swift short-circuit operators and optional switch**: `&&` and `||` now
   lower through control-flow blocks, evaluating the RHS only when required
   (including chained/nested conditions and side-effectful calls). `switch` now
@@ -72,7 +77,7 @@ All notable changes to CFabric are recorded here. The format follows
     states; each frame saves every flop slot, every cross-block wire register
     and the return call id, and the return state restores the caller before
     writing the call result. `fact(10)` and two-call `fib(8)` match native in
-    Verilator. `tests/frontends/lisp/test_lisp.py` and `test_swift.py` now cover
+    Verilator. `tests/frontends/micro/lisp/test_lisp.py` and `tests/frontends/micro/swift/test_swift.py` now cover
     these RTL paths.
 - **Swift S2 frontend** (`src/micro/swift/swift.c`):
   - `switch` on `Int` or a payload-free enum, with `case` lists (`case 1, 2:`),

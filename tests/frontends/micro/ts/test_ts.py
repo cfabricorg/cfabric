@@ -9,7 +9,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[4]
 COMPILER = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / "cfabric"
 LIBRARY = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else ROOT / (
     "libcfabric.dylib" if sys.platform == "darwin" else "libcfabric.so"

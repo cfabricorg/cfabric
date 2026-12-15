@@ -239,11 +239,11 @@ test: all x64
 	$(MAKE) test-checked
 	python3 tests/frontends/vala/test_vala.py
 	$(if $(filter v,$(FRONTENDS)),python3 tests/frontends/v/test_v.py)
-	$(if $(filter ts,$(MICRO)),python3 tests/frontends/ts/test_ts.py,@:)
+	$(if $(filter ts,$(MICRO)),python3 tests/frontends/micro/ts/test_ts.py,@:)
 	$(if $(filter 1,$(LEGACY_MICRO)),python3 tests/frontends/micro/test_micro_java.py)
 	$(if $(filter tforth,$(FRONTENDS)),python3 tests/frontends/tforth/test_tforth.py)
-	$(if $(filter lisp,$(MICRO)),python3 tests/frontends/lisp/test_lisp.py,@:)
-	$(if $(filter swift,$(MICRO)),python3 tests/frontends/swift/test_swift.py,@:)
+	$(if $(filter lisp,$(MICRO)),python3 tests/frontends/micro/lisp/test_lisp.py,@:)
+	$(if $(filter swift,$(MICRO)),python3 tests/frontends/micro/swift/test_swift.py,@:)
 	python3 tests/integration/test_pkgconfig.py
 	python3 tests/backends/fpga/test_verilog_and_bm.py
 	python3 tests/backends/rv64/test_rv64_qemu.py
@@ -605,7 +605,7 @@ test-v-upstream: $(TARGET)
 		--timeout "$(V_TEST_TIMEOUT)" --report "$(V_TEST_REPORT)"
 
 test-ts: all
-	python3 tests/frontends/ts/test_ts.py
+	python3 tests/frontends/micro/ts/test_ts.py
 
 # Synthesized runtime capabilities (src/ir/rt_caps.c): catalog, native JIT, and
 # the same nodes through Verilator when it is installed.
@@ -629,11 +629,11 @@ test-tforth: all
 
 # Lisp source through the compiler: compile-time reader, native JIT, Verilog HLS.
 test-lisp: all
-	python3 tests/frontends/lisp/test_lisp.py
+	python3 tests/frontends/micro/lisp/test_lisp.py
 
 # Swift source through the compiler: direct IR lowering, native checksums.
 test-swift: all
-	python3 tests/frontends/swift/test_swift.py
+	python3 tests/frontends/micro/swift/test_swift.py
 
 CHECKED_TEST_OBJS := $(if $(filter 1,$(CHECKED_C)),,build/ir/checked.o)
 build/test_checked_ir build/test_checked_cleanup build/test_checked_borrows build/test_checked_heap: build/%: tests/core/checked/%.c $(CHECKED_TEST_OBJS) $(LIB_TARGET)
@@ -670,11 +670,11 @@ test-portable: all
 	python3 tests/jvm_diff.py
 	python3 tests/frontends/vala/test_vala.py
 	$(if $(filter v,$(FRONTENDS)),python3 tests/frontends/v/test_v.py)
-	$(if $(filter ts,$(MICRO)),python3 tests/frontends/ts/test_ts.py,@:)
+	$(if $(filter ts,$(MICRO)),python3 tests/frontends/micro/ts/test_ts.py,@:)
 	$(if $(filter 1,$(LEGACY_MICRO)),python3 tests/frontends/micro/test_micro_java.py)
 	$(if $(filter tforth,$(FRONTENDS)),python3 tests/frontends/tforth/test_tforth.py)
-	$(if $(filter lisp,$(MICRO)),python3 tests/frontends/lisp/test_lisp.py,@:)
-	$(if $(filter swift,$(MICRO)),python3 tests/frontends/swift/test_swift.py,@:)
+	$(if $(filter lisp,$(MICRO)),python3 tests/frontends/micro/lisp/test_lisp.py,@:)
+	$(if $(filter swift,$(MICRO)),python3 tests/frontends/micro/swift/test_swift.py,@:)
 	python3 tests/integration/test_pkgconfig.py
 	python3 tests/backends/gpu/test_gpu_targets.py
 	python3 tests/differential/run_tests.py
