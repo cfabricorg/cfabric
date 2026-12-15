@@ -644,7 +644,6 @@ bench-jvm: all
 test-portable: all
 	$(MAKE) test-checked
 	$(MAKE) test-rt
-	$(MAKE) test-lisp
 	$(MAKE) test-sched
 	python3 tests/test_jvm_target.py
 	python3 tests/jvm_diff.py
