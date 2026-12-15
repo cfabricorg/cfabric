@@ -265,7 +265,7 @@ static void register_ambient(TsParser *p, bool exported) {
         return;
     }
     if (!exported && take_word(p, CF_STR_LIT("global"))) {
-        skip_body(p);
+        skip_type_group(p, '{', '}');
         return;
     }
     bool function = take(p, TS_FUNCTION);
@@ -273,9 +273,7 @@ static void register_ambient(TsParser *p, bool exported) {
         cf_die(p->lex.token.line, "TypeScript: unsupported ambient declaration");
     TsToken name = name_token(p);
     if (function) {
-        expect(p, '(', "'(' after ambient function name");
-        skip_to_closing(p, '(', ')');
-        expect(p, ')', "')' after ambient function parameters");
+        skip_type_group(p, '(', ')');
     }
     expect(p, ':', "':' before ambient type");
     parse_type(p, function, false, false);
@@ -336,7 +334,7 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
             if (take(p, TS_EXTENDS)) {
                 do { name_token(p); } while (take(p, ','));
             }
-            skip_body(p);
+            skip_type_group(p, '{', '}');
         } else if (take_word(p, CF_STR_LIT("type"))) {
             bind_name(p, name_token(p), TS_TYPE, 0, exported);
             expect(p, '=', "'=' in type alias");

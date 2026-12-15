@@ -1432,6 +1432,15 @@ def test_default_imports():
         run(app, expected=1, error="ambient 'external' requires a host implementation")
         app.write_text('declare global { const value: number; } export {};')
         run("--emit-only", app)
+        app.write_text("""
+            interface Device { fields(): import("./missing.ts").Field[]; }
+            type Item = { type: import("./missing.ts").Kind };
+            declare function host(item: import("./missing.ts").Item): void;
+            type Kind = import("./missing.ts").Kind;
+            console.log("erased");
+        """)
+        run("--parse-only", app)
+        run(app, stdout="erased\n")
 
 
 def test_native_imports():

@@ -1,6 +1,20 @@
 /* Type annotations and native ABI types. */
 static uint8_t parse_type(TsParser *p, bool allow_void, bool native_spec, bool allow_int32);
 
+/* An import("path").Name in an erased declaration has no runtime edge.
+ * Skip delimiters without the executable body's reference discovery. */
+static void skip_type_group(TsParser *p, int open, int close) {
+    expect(p, open, open == '{' ? "'{' before members" : "'(' before parameters");
+    unsigned depth = 1;
+    while (p->lex.token.kind) {
+        int kind = p->lex.token.kind;
+        if (kind == open) depth++;
+        if (kind == close && !--depth) break;
+        advance(&p->lex);
+    }
+    expect(p, close, close == '}' ? "'}' after members" : "')' after parameters");
+}
+
 /* A declaration like Array<Array<bigint>>=[] ends its type immediately
  * before '='. Consume just one '>' and lex the suffix in its own context. */
 static void close_type_arguments(TsParser *p) {
@@ -60,7 +74,14 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
     }
     if (!native_spec && tok.kind == '{') {
         if (p->syntax_only) syntax_members(p);
-        else skip_body(p);
+        else skip_type_group(p, '{', '}');
+        return TS_TYPE_ANY;
+    }
+    if (!native_spec && take(p, TS_IMPORT)) {
+        expect(p, '(', "'(' after import in type");
+        expect(p, TS_STRING, "module path in import type");
+        expect(p, ')', "')' after import type");
+        while (take(p, '.')) name_token(p);
         return TS_TYPE_ANY;
     }
     if (!native_spec && (take(p, TS_UNDEFINED) || take(p, TS_NULL) || take(p, TS_STRING) ||
