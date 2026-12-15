@@ -1,4 +1,4 @@
-/* NativeModuleRegistry specs declare external functions with scalar signatures. */
+/* NativeModuleRegistry specs declare external functions with fixed C signatures. */
 static int find_method(const TsModule *module, TsToken method) {
     for (uint32_t i = 0; i < module->method_count; i++) {
         int id = native_methods[module->first_method + i];
@@ -48,6 +48,8 @@ static bool spec_imports(TsParser *p) {
             TsToken binding = name_token(p);
             if (is_type && cf_str_eq(binding.text, CF_STR_LIT("NativeModule")) && !module) module = true;
             else if (is_type && cf_str_eq(binding.text, CF_STR_LIT("Int32")) && !int32) int32 = true;
+            else if (is_type && cf_str_eq(binding.text, CF_STR_LIT("NativeHandle")))
+                bind_name(p, binding, TS_HANDLE_TYPE, 0, false);
             else if (!is_type && cf_str_eq(binding.text, CF_STR_LIT("NativeModuleRegistry")) && !registry)
                 registry = true;
             else cf_die(binding.line, "TypeScript: invalid or duplicate cfabric:native import '%.*s'",

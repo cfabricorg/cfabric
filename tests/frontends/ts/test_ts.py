@@ -1496,6 +1496,76 @@ def test_shared_lifetime():
         run("-shared", "-o", root / "duplicate.so", src, expected=1, error="reserved shared library symbol")
 
 
+def test_native_strings_and_handles():
+    if sys.platform not in ("darwin", "linux"):
+        return
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / "NativeSession.ts").write_text("""
+            import type { NativeHandle, NativeModule } from "cfabric:native";
+            import { NativeModuleRegistry } from "cfabric:native";
+            export interface Spec extends NativeModule {
+                echo(session: NativeHandle, text: string): string;
+                owner(session: NativeHandle): NativeHandle;
+            }
+            export default NativeModuleRegistry.getEnforcing<Spec>("test_");
+        """)
+        src = root / "plugin.ts"
+        src.write_text("""
+            import type {NativeHandle as Session} from "cfabric:native";
+            import Native from "./NativeSession.js";
+            const prefix = "π/";
+            export function echo(session: Session, value: string): string {
+                return Native.echo(Native.owner(session), prefix + value) + "!";
+            }
+        """)
+        shim = root / "host.c"
+        shim.write_text("""
+            #include <cfabric-ts.h>
+            #include <stdlib.h>
+            static int token;
+            CfTsNativeHandle test_owner(CfTsNativeHandle session) { return session; }
+            CfTsString *test_echo(CfTsNativeHandle session, CfTsString *text) {
+                if (session != &token) return cf_ts_string_from_utf8("wrong", 5);
+                token++;
+                return cf_ts_string_retain(text);
+            }
+            extern CfTsString *echo(CfTsNativeHandle, CfTsString *);
+            int check(const char *input, size_t length, const char *expected, size_t size) {
+                cf_ts_init();
+                CfTsString *arg = cf_ts_string_from_utf8(input, length);
+                CfTsString *out = echo(&token, arg);
+                cf_ts_string_release(arg);
+                size_t n;
+                char *s = cf_ts_string_to_utf8(out, &n);
+                char *z = cf_ts_string_to_utf8(out, NULL);
+                int ok = n == size && !s[n] && !z;
+                for (size_t i = 0; ok && i < n; i++) ok = s[i] == expected[i];
+                free(s);
+                free(z);
+                cf_ts_string_release(out);
+                cf_ts_fini();
+                return ok ? token : -1;
+            }
+        """)
+        obj = root / "host.o"
+        subprocess.run(["cc", "-fPIC", "-I", ROOT / "include", "-c", shim, "-o", obj], check=True)
+        for no_opt in (False, True):
+            output = root / ("plain.so" if no_opt else "optimized.so")
+            run("-shared", "-o", output, obj, src, no_opt=no_opt)
+            lib = ctypes.CDLL(str(output))
+            lib.check.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t]
+            arg = "你好\0🍕".encode()
+            expected = "π/你好\0🍕!".encode()
+            for i in range(1, 4):
+                assert lib.check(arg, len(arg), expected, len(expected)) == i
+        src.write_text("""
+            import type { NativeHandle } from "cfabric:native";
+            function forge(): NativeHandle { return 1; }
+        """)
+        run("--emit-only", src, expected=1, error="expected NativeHandle, got number")
+
+
 def test_mixed_link():
     for language, args, source in (
         ("c", [], "int noop(void) { return 0; }"),
@@ -2923,6 +2993,7 @@ if __name__ == "__main__":
         test_parse_only()
         test_native_imports()
         test_shared_lifetime()
+        test_native_strings_and_handles()
         test_mixed_link()
         test_library()
         test_node_buffer()

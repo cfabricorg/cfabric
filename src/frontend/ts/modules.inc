@@ -56,7 +56,9 @@ static uint32_t load_module(TsParser *p, CfStr spec, int line, enum TsImportKind
 
 static void import_binding(TsParser *p, uint32_t module, CfStr spec, TsToken original, TsToken local) {
     if (!module) {
-        bind_name(p, local, TS_TYPE, 0, false);
+        bool handle = cf_str_eq(spec, CF_STR_LIT("cfabric:native")) &&
+                      cf_str_eq(original.text, CF_STR_LIT("NativeHandle"));
+        bind_name(p, local, handle ? TS_HANDLE_TYPE : TS_TYPE, 0, false);
         return;
     }
     const TsBinding *binding = find_export(module, original.text);

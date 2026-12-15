@@ -962,6 +962,7 @@ install: all
 	$(INSTALL) -d $(DESTDIR)$(PREFIX)/lib/pkgconfig
 	$(INSTALL) -m 755 $(TARGET) $(DESTDIR)$(PREFIX)/bin/$(TARGET)
 	$(INSTALL) -m 644 include/cfabric.h $(DESTDIR)$(PREFIX)/include/cfabric.h
+	$(INSTALL) -m 644 include/cfabric-ts.h $(DESTDIR)$(PREFIX)/include/cfabric-ts.h
 	$(INSTALL) -m 644 include/cfabric-native.d.ts $(DESTDIR)$(PREFIX)/include/cfabric-native.d.ts
 	$(INSTALL) -m 644 $(LIB_TARGET) $(DESTDIR)$(PREFIX)/lib/$(LIB_TARGET)
 ifneq ($(TS_RUNTIME),)
@@ -972,6 +973,7 @@ endif
 uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/$(TARGET) \
 	      $(DESTDIR)$(PREFIX)/include/cfabric.h \
+	      $(DESTDIR)$(PREFIX)/include/cfabric-ts.h \
 	      $(DESTDIR)$(PREFIX)/include/cfabric-native.d.ts \
 	      $(DESTDIR)$(PREFIX)/lib/$(LIB_TARGET) \
 	      $(DESTDIR)$(PREFIX)/lib/pkgconfig/cfabric.pc

@@ -65,6 +65,23 @@ static CfTsString *cf_ts_decode_utf8(const unsigned char *bytes, size_t length) 
     return text;
 }
 
+/* Public C boundary for TypeScript libraries and native modules. */
+CfTsString *cf_ts_string_from_utf8(const char *bytes, size_t length) {
+    return cf_ts_decode_utf8((const unsigned char *)bytes, length);
+}
+
+char *cf_ts_string_to_utf8(const CfTsString *text, size_t *length) {
+    return cf_ts_encode_utf8(text, length);
+}
+
+CfTsString *cf_ts_string_retain(CfTsString *text) {
+    return __cf_ts_string_retain(text);
+}
+
+void cf_ts_string_release(CfTsString *text) {
+    __cf_ts_string_release(text);
+}
+
 static CfTsString *cf_ts_node_text(const char *s) {
     size_t n = 0;
     while (s[n]) n++;

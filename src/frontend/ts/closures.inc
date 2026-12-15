@@ -16,7 +16,7 @@ static TsValue callback_item(TsParser *p, uint16_t index, unsigned i) {
 /* Box mutable lexical bindings before branching, so sibling callbacks and
  * the enclosing function always see the same value. */
 static void share_local(TsParser *p, TsLocal *local) {
-    if (!p->has_closures || local->read_only || local->cell) return;
+    if (!p->has_closures || local->read_only || local->cell || local->type == TS_TYPE_HANDLE) return;
     TsValue value = ts_value(local->type, read_slot(p, local->type, local->slot));
     TsValue cell = runtime_call(p, CF_STR_LIT("__cf_ts_any_array"), TS_TYPE_ANY, NULL, 0);
     append_array_item(p, cell, value, p->lex.token.line);
@@ -108,6 +108,8 @@ static TsValue inline_closure(TsParser *p) {
     for (unsigned i = 0; i < p->local_count; i++) {
         if (!used[i]) continue;
         TsLocal local = p->locals[i];
+        if (local.type == TS_TYPE_HANDLE)
+            cf_die(start.token.line, "TypeScript: cannot capture a borrowed NativeHandle");
         if (capture_count == sizeof(captures)/sizeof(*captures))
             cf_die(start.token.line, "TypeScript: too many captured bindings");
         uint8_t type = local.cell ? TS_TYPE_ANY : local.type;

@@ -12,7 +12,7 @@
 
 /* A reference count of zero marks an immortal literal. Length counts UTF-16
  * code units, including any embedded zeroes or unpaired surrogates. */
-typedef struct {
+typedef struct CfTsString {
     uint64_t refs, length;
     uint16_t text[];
 } CfTsString;

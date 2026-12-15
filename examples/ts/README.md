@@ -334,6 +334,19 @@ share one module graph, so serialize calls and balance each init with a fini.
 Initialization after the last close starts with fresh module globals.
 Shared libraries skip the CLI entry function and start with empty process.argv.
 
+Include `<cfabric-ts.h>` from the host. A TypeScript `string` argument is
+a borrowed `CfTsString *` valid for the duration of a call. Returning a
+string transfers one reference to the caller. Use `cf_ts_string_from_utf8`
+to copy bytes, `cf_ts_string_retain` to return an existing argument and
+`cf_ts_string_release` when done. Free the copy from `cf_ts_string_to_utf8`
+with `free()`. Pass a length pointer to preserve embedded NUL bytes or
+`NULL` to reject them.
+
+Import `NativeHandle` with `import type { NativeHandle } from "cfabric:native"`
+in the entry module and the native spec. This borrows a host pointer without
+converting it to a number. Pass it directly between typed functions within
+the host call. Boxes, closures and optional arguments cannot hold a handle.
+
 ## Exact integers
 
 Use an `n` suffix on decimal, hexadecimal, binary or octal integers, or
@@ -470,6 +483,8 @@ register functions with `cf_add_symbol()`.
 | `number` | `double` | `f64` | `double` |
 | `boolean` | `bool` | `bool` | `bool` |
 | `Int32` | `int32_t` | `i32` | `int` |
+| `string` | `CfTsString *` | — | — |
+| `NativeHandle` | `void *` | — | — |
 | `void` | `void` return | `void` return | `void` return |
 
 Pass numbers within the signed 32-bit range to `Int32` parameters. CFabric

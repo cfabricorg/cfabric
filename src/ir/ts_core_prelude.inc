@@ -14,7 +14,7 @@
 "\n"
 "/* A reference count of zero marks an immortal literal. Length counts UTF-16\n"
 " * code units, including any embedded zeroes or unpaired surrogates. */\n"
-"typedef struct {\n"
+"typedef struct CfTsString {\n"
 "    uint64_t refs, length;\n"
 "    uint16_t text[];\n"
 "} CfTsString;\n"

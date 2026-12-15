@@ -79,10 +79,11 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
         }
         if (cf_str_eq(tok.text, CF_STR_LIT("number"))) return TY_F64;
         if (cf_str_eq(tok.text, CF_STR_LIT("boolean"))) return TY_BOOL;
-        if (!native_spec && cf_str_eq(tok.text, CF_STR_LIT("string"))) return TS_TYPE_STRING;
+        if (cf_str_eq(tok.text, CF_STR_LIT("string"))) return TS_TYPE_STRING;
         if (!native_spec && cf_str_eq(tok.text, CF_STR_LIT("bigint"))) return TS_TYPE_BIGINT;
+        const TsBinding *binding = find_binding(p->file, tok.text);
+        if (binding && binding->kind == TS_HANDLE_TYPE) return TS_TYPE_HANDLE;
         if (!native_spec) {
-            const TsBinding *binding = find_binding(p->file, tok.text);
             if (binding && binding->kind == TS_NAMESPACE && take(p, '.')) {
                 TsToken key = name_token(p);
                 const TsBinding *item = find_export(binding->id, key.text);
@@ -123,7 +124,7 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
 }
 
 /* Structural types share the boxed representation of objects and JSON.
- * The native module ABI continues to accept only its scalar types. */
+ * The native module ABI requires a single concrete type. */
 static uint8_t parse_type(TsParser *p, bool allow_void, bool native_spec, bool allow_int32) {
     if (native_spec) return type_atom(p, allow_void, true, allow_int32);
     uint8_t result = TY_VOID;
@@ -131,6 +132,8 @@ static uint8_t parse_type(TsParser *p, bool allow_void, bool native_spec, bool a
     do {
         bool readonly = take_word(p, CF_STR_LIT("readonly"));
         uint8_t type = type_atom(p, allow_void, false, false);
+        if (type == TS_TYPE_HANDLE && (compound || p->lex.token.kind == '|' || p->lex.token.kind == '['))
+            cf_die(p->lex.token.line, "TypeScript: NativeHandle requires a direct binding");
         if (readonly && p->lex.token.kind != '[')
             cf_die(p->lex.token.line, "TypeScript: expected an array type after readonly");
         while (take(p, '[')) {
@@ -150,6 +153,7 @@ static const char *type_name(uint8_t type) {
     case TS_TYPE_STRING: case TS_TYPE_CONCAT: return "string";
     case TS_TYPE_ANY: return "any";
     case TS_TYPE_BIGINT: return "bigint";
+    case TS_TYPE_HANDLE: return "NativeHandle";
     default: return "void";
     }
 }
@@ -164,7 +168,7 @@ static bool managed_type(uint8_t type) {
 }
 
 static CType abi_type(uint8_t type) {
-    return (CType){.base = type, .ptr_depth = managed_type(type) || type == TS_TYPE_PARTS};
+    return (CType){.base = type, .ptr_depth = managed_type(type) || type == TS_TYPE_PARTS || type == TS_TYPE_HANDLE};
 }
 
 static uint8_t literal_type(int kind) {
@@ -199,6 +203,8 @@ static uint8_t parse_signature(TsParser *p, TsToken name, CfStr *names, CType *p
             else if (native_spec)
                 cf_die(param.line, "TypeScript: expected ':' before parameter type");
             else if (p->lex.token.kind != '=') type = TS_TYPE_ANY;
+            if (type == TS_TYPE_HANDLE && (optional || p->lex.token.kind == '='))
+                cf_die(param.line, "TypeScript: NativeHandle requires an explicit argument");
             if (spread) {
                 if (optional || type != TS_TYPE_ANY || p->lex.token.kind != ')')
                     cf_die(param.line, "TypeScript: rest parameter must be a final array parameter");

@@ -48,7 +48,7 @@ enum {
  * compact stack slots for small C parameters once those registers fill up. */
 enum { TS_MAX_PARAMS = 8 };
 enum { TS_TYPE_STRING = TY_U16, TS_TYPE_ANY = TY_U64, TS_TYPE_BIGINT = TY_U32,
-       TS_TYPE_PARTS = TY_I8, TS_TYPE_CONCAT = 255 };
+       TS_TYPE_PARTS = TY_I8, TS_TYPE_HANDLE = TY_U8, TS_TYPE_CONCAT = 255 };
 
 typedef struct {
     CfStr text;
@@ -150,7 +150,7 @@ typedef struct {
 typedef TsValue (*TsBuiltinCall)(TsParser *, uint32_t method, int line);
 
 enum TsBindingKind {
-    TS_TYPE, TS_FUNC, TS_NATIVE, TS_GLOBAL, TS_MUTABLE, TS_ENUM_OBJECT,
+    TS_TYPE, TS_HANDLE_TYPE, TS_FUNC, TS_NATIVE, TS_GLOBAL, TS_MUTABLE, TS_ENUM_OBJECT,
     TS_CLASS_DECL, TS_AMBIENT, TS_NAMESPACE, TS_FORWARD_NAMESPACE, TS_CJS_PARTIAL, TS_BUILTIN
 };
 typedef struct {
