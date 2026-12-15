@@ -14,6 +14,7 @@ enum {
     TS_NAME = 256, TS_NUM, TS_STRING, TS_CONSOLE, TS_FUNCTION, TS_EXPORT, TS_LET, TS_CONST, TS_RETURN,
     TS_IF, TS_ELSE, TS_WHILE, TS_TRUE, TS_FALSE, TS_NULL, TS_UNDEFINED, TS_VOID,
     TS_IMPORT, TS_INTERFACE, TS_EXTENDS, TS_DEFAULT,
+    TS_FOR, TS_BREAK, TS_CONTINUE, TS_INC, TS_DEC, TS_ADD_ASSIGN, TS_SUB_ASSIGN,
     TS_EQ, TS_NE, TS_LE, TS_GE, TS_AND, TS_OR, TS_UNSUPPORTED,
 };
 
@@ -70,9 +71,15 @@ typedef struct {
 } TsLocal;
 
 typedef struct {
+    unsigned first_local;
+    uint32_t step, end;
+} TsLoop;
+
+typedef struct {
     TsLexer lex;
     IPCore *core;
     uint32_t file;
+    const TsLoop *loop;
     TsLocal locals[MAX_LOCALS];
     unsigned local_count;
     unsigned depth;
@@ -137,10 +144,12 @@ static int keyword(CfStr name) {
         {CF_STR_INIT("void"), TS_VOID}, {CF_STR_INIT("console"), TS_CONSOLE},
         {CF_STR_INIT("import"), TS_IMPORT}, {CF_STR_INIT("interface"), TS_INTERFACE},
         {CF_STR_INIT("extends"), TS_EXTENDS}, {CF_STR_INIT("default"), TS_DEFAULT},
+        {CF_STR_INIT("for"), TS_FOR}, {CF_STR_INIT("break"), TS_BREAK},
+        {CF_STR_INIT("continue"), TS_CONTINUE},
     };
     static const char *const reserved[] = {
-        "await", "break", "case", "catch", "class", "continue", "debugger",
-        "delete", "do", "enum", "finally", "for", "implements",
+        "await", "case", "catch", "class", "debugger",
+        "delete", "do", "enum", "finally", "implements",
         "in", "instanceof", "new", "package", "private",
         "protected", "public", "static", "super", "switch", "this", "throw",
         "try", "typeof", "var", "with", "yield",
@@ -157,7 +166,8 @@ static void advance(TsLexer *lex) {
         {CF_STR_INIT("==="), TS_EQ}, {CF_STR_INIT("!=="), TS_NE},
         {CF_STR_INIT("<="), TS_LE}, {CF_STR_INIT(">="), TS_GE},
         {CF_STR_INIT("&&"), TS_AND}, {CF_STR_INIT("||"), TS_OR},
-        {CF_STR_INIT("++"), TS_UNSUPPORTED}, {CF_STR_INIT("--"), TS_UNSUPPORTED},
+        {CF_STR_INIT("++"), TS_INC}, {CF_STR_INIT("--"), TS_DEC},
+        {CF_STR_INIT("+="), TS_ADD_ASSIGN}, {CF_STR_INIT("-="), TS_SUB_ASSIGN},
     };
     const char *s = lex->next;
     int line = lex->token.line;
@@ -906,7 +916,7 @@ static TsValue operand(TsParser *p) {
         TsValue value = expression(p, 7);
         uint8_t type = tok.kind == '!' ? TY_BOOL : TY_F64;
         if (tok.kind == '!') value = to_condition(p, value, tok.line);
-        else require_type(tok.line, type, value.type);
+        else value = coerce(p, tok.line, type, value);
         if (tok.kind != '+') value.wire = op(p, tok.kind == '!' ? OP_LNOT : OP_FNEG,
                                             value_flags(type), value.wire, WIRE_NONE);
         return value;
@@ -1089,6 +1099,18 @@ static TsValue dynamic_binary(TsParser *p, TsToken token, TsValue lhs, TsValue r
     return result;
 }
 
+static TsValue arithmetic(TsParser *p, TsToken token, TsValue lhs, TsValue rhs) {
+    if (token.kind == '+') {
+        if (string_like(lhs) || string_like(rhs)) return concatenate(p, lhs, rhs, token.line);
+        if (lhs.type == TS_TYPE_ANY || rhs.type == TS_TYPE_ANY) return dynamic_binary(p, token, lhs, rhs);
+    }
+    lhs = coerce(p, token.line, TY_F64, lhs);
+    rhs = coerce(p, token.line, TY_F64, rhs);
+    uint8_t kind = token.kind == '+' ? OP_FADD : token.kind == '-' ? OP_FSUB :
+                   token.kind == '*' ? OP_FMUL : OP_FDIV;
+    return (TsValue){TY_F64, op(p, kind, FLAG_FLOAT, lhs.wire, rhs.wire)};
+}
+
 static TsValue expression(TsParser *p, int min_precedence) {
     enter(p);
     TsValue lhs = member_access(p, operand(p));
@@ -1110,9 +1132,9 @@ static TsValue expression(TsParser *p, int min_precedence) {
         }
 
         TsValue rhs = expression(p, prec + 1);
-        if (tok.kind == '+' && (string_like(lhs) || string_like(rhs))) {
-            lhs = concatenate(p, lhs, rhs, tok.line);
-        } else if ((tok.kind == '+' || prec == 3) && (lhs.type == TS_TYPE_ANY || rhs.type == TS_TYPE_ANY)) {
+        if (prec > 4) {
+            lhs = arithmetic(p, tok, lhs, rhs);
+        } else if (prec == 3 && (lhs.type == TS_TYPE_ANY || rhs.type == TS_TYPE_ANY)) {
             lhs = dynamic_binary(p, tok, lhs, rhs);
         } else if (prec == 3 && string_like(lhs) && string_like(rhs)) {
             TsValue args[2];
@@ -1122,17 +1144,11 @@ static TsValue expression(TsParser *p, int min_precedence) {
             release_value(p, args[1]);
             release_value(p, args[0]);
             if (tok.kind == TS_NE) lhs.wire = op(p, OP_LNOT, FLAG_BOOL, lhs.wire, WIRE_NONE);
-        } else if (prec <= 4) {
-            uint8_t type = prec == 3 && lhs.type == TY_BOOL ? TY_BOOL : TY_F64;
-            require_type(tok.line, type, lhs.type);
-            require_type(tok.line, type, rhs.type);
-            lhs = (TsValue){TY_BOOL, compare(p, tok.kind, lhs, rhs)};
         } else {
-            require_type(tok.line, TY_F64, lhs.type);
-            require_type(tok.line, TY_F64, rhs.type);
-            uint8_t kind = tok.kind == '+' ? OP_FADD : tok.kind == '-' ? OP_FSUB :
-                           tok.kind == '*' ? OP_FMUL : OP_FDIV;
-            lhs.wire = op(p, kind, FLAG_FLOAT, lhs.wire, rhs.wire);
+            uint8_t type = prec == 3 && lhs.type == TY_BOOL ? TY_BOOL : TY_F64;
+            lhs = coerce(p, tok.line, type, lhs);
+            rhs = coerce(p, tok.line, type, rhs);
+            lhs = (TsValue){TY_BOOL, compare(p, tok.kind, lhs, rhs)};
         }
     }
     p->depth--;
@@ -1266,6 +1282,75 @@ static TsValue condition(TsParser *p) {
     return value;
 }
 
+static void update_local(TsParser *p, TsToken name) {
+    TsLocal *local = find_local(p, name.text);
+    if (!local) cf_die(name.line, "TypeScript: unknown variable '%.*s'", CF_STR_FMT(name.text));
+    if (local->read_only)
+        cf_die(name.line, "TypeScript: cannot assign to const '%.*s'", CF_STR_FMT(name.text));
+    TsToken update = p->lex.token;
+    TsValue value;
+    if (take(p, '=')) {
+        value = expression(p, 1);
+    } else {
+        bool unit = update.kind == TS_INC || update.kind == TS_DEC;
+        if ((!unit && update.kind != TS_ADD_ASSIGN && update.kind != TS_SUB_ASSIGN) ||
+            (unit && name.line != update.line))
+            cf_die(update.line, "TypeScript: expected a local assignment or update");
+        advance(&p->lex);
+        TsValue lhs = local_value(p, name);
+        TsValue rhs = unit ? number_value(p, 1) : expression(p, 1);
+        if (unit) lhs = coerce(p, update.line, TY_F64, lhs);
+        update.kind = update.kind == TS_INC || update.kind == TS_ADD_ASSIGN ? '+' : '-';
+        value = arithmetic(p, update, lhs, rhs);
+    }
+    value = coerce(p, name.line, local->type, value);
+    if (managed_type(local->type))
+        release_value(p, (TsValue){local->type, read_slot(p, local->type, local->slot)});
+    write_slot(p, value, local->slot);
+}
+
+static void lower_loop(TsParser *p, bool counted) {
+    unsigned first = p->local_count;
+    if (counted) {
+        expect(p, '(', "'(' after for");
+        if (p->lex.token.kind == TS_LET || p->lex.token.kind == TS_CONST) declaration(p);
+        else if (!take(p, ';')) {
+            update_local(p, name_token(p));
+            expect(p, ';', "';' after for initializer");
+        }
+    }
+    uint32_t head = label(p);
+    TsLoop loop = {p->local_count, head, label(p)};
+    branch(p, OP_LABEL, WIRE_NONE, head);
+    if (!counted || p->lex.token.kind != ';') {
+        int line = p->lex.token.line;
+        TsValue test = counted ? to_condition(p, expression(p, 1), line) : condition(p);
+        branch(p, OP_BRZ, test.wire, loop.end);
+    }
+    if (counted) {
+        expect(p, ';', "';' after for condition");
+        /* Lay out the increment before the body to parse the header once.
+         * Only fallthrough and continue execute it, never the first test. */
+        if (!take(p, ')')) {
+            uint32_t body = label(p);
+            loop.step = label(p);
+            branch(p, OP_JMP, WIRE_NONE, body);
+            branch(p, OP_LABEL, WIRE_NONE, loop.step);
+            update_local(p, name_token(p));
+            expect(p, ')', "')' after for increment");
+            branch(p, OP_JMP, WIRE_NONE, head);
+            branch(p, OP_LABEL, WIRE_NONE, body);
+        }
+    }
+    const TsLoop *outer = p->loop;
+    p->loop = &loop;
+    if (!statement(p)) branch(p, OP_JMP, WIRE_NONE, loop.step);
+    p->loop = outer;
+    branch(p, OP_LABEL, WIRE_NONE, loop.end);
+    release_locals(p, first);
+    p->local_count = first;
+}
+
 static bool lower_statement(TsParser *p) {
     TsToken tok = p->lex.token;
     if (tok.kind == '{') return block(p);
@@ -1304,29 +1389,23 @@ static bool lower_statement(TsParser *p) {
         if (!then_returns) branch(p, OP_LABEL, WIRE_NONE, end);
         return then_returns && else_returns;
     }
-    if (take(p, TS_WHILE)) {
-        uint32_t head = label(p), end = label(p);
-        branch(p, OP_LABEL, WIRE_NONE, head);
-        TsValue test = condition(p);
-        branch(p, OP_BRZ, test.wire, end);
-        if (!statement(p)) branch(p, OP_JMP, WIRE_NONE, head);
-        branch(p, OP_LABEL, WIRE_NONE, end);
+    if (take(p, TS_WHILE) || take(p, TS_FOR)) {
+        lower_loop(p, tok.kind == TS_FOR);
         return false;
+    }
+    if (take(p, TS_BREAK) || take(p, TS_CONTINUE)) {
+        if (!p->loop) cf_die(tok.line, "TypeScript: '%.*s' outside loop", CF_STR_FMT(tok.text));
+        expect(p, ';', "';' after loop control");
+        release_locals(p, p->loop->first_local);
+        branch(p, OP_JMP, WIRE_NONE, tok.kind == TS_BREAK ? p->loop->end : p->loop->step);
+        return true;
     }
     if (tok.kind == TS_NAME) {
         TsToken name = name_token(p);
         if (p->lex.token.kind == '(' || p->lex.token.kind == '.') {
             release_value(p, parse_call(p, name));
         } else {
-            TsLocal *local = find_local(p, name.text);
-            if (!local) cf_die(name.line, "TypeScript: unknown variable '%.*s'", CF_STR_FMT(name.text));
-            if (local->read_only)
-                cf_die(name.line, "TypeScript: cannot assign to const '%.*s'", CF_STR_FMT(name.text));
-            expect(p, '=', "'=' in assignment");
-            TsValue value = coerce(p, name.line, local->type, expression(p, 1));
-            if (managed_type(local->type))
-                release_value(p, (TsValue){local->type, read_slot(p, local->type, local->slot)});
-            write_slot(p, value, local->slot);
+            update_local(p, name);
         }
         expect(p, ';', "';' after statement");
         return false;

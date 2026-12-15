@@ -307,6 +307,44 @@ def test_examples():
             run(examples / name, stdout=output, no_opt=no_opt)
 
 
+def test_loops():
+    source = """
+        function main(): void {
+            const text = "abcde";
+            let result = "";
+            for (let i = 0; i < text.length; i++) {
+                const part = "[" + text[i] + "]";
+                if (i === 1) continue;
+                for (let j = 3; j > 0; j--) {
+                    if (j === 1) break;
+                    result += part;
+                }
+                if (i === 2) break;
+            }
+            let i = 0;
+            for (; i < 4; i += 2) result += i;
+            while (i > 0) {
+                i--;
+                if (i === 3) continue;
+                result += i;
+                break;
+            }
+            for (;;) { i -= 1; if (i === 0) break; }
+            console.log(result + i);
+        }
+    """
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, no_opt=no_opt, stdout="[a][a][c][c]0220\n")
+    for statement, error in (
+        ("for (let i = 0; i < 1; i++) {} i++;", "unknown variable"),
+        ("const i = 1; i++;", "cannot assign to const"),
+        ("let s = 'x'; s--;", "expected number"),
+        ("continue;", "outside loop"),
+        ("break;", "outside loop"),
+    ):
+        run("--lang=ts", "-e", "function main(): void {" + statement + "}", expected=1, error=error)
+
+
 def test_default_parameters():
     source = """
         function main(): void {
@@ -592,6 +630,7 @@ if __name__ == "__main__":
         test_json()
         test_concat_lowering()
         test_examples()
+        test_loops()
         test_default_parameters()
         test_source_imports()
         test_native_imports()

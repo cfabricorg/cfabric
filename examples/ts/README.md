@@ -41,7 +41,9 @@ String concatenation folds constants at compile time. Runtime chains with a
 known string result use a single allocation when materialized. When such a chain
 goes straight to `console.log`, the runtime writes its parts directly.
 Inside functions, use initialized `let` and `const` locals with optional type
-annotations, assignment, blocks, `if`/`else`, `while`, and `return`. Expressions
+annotations, assignment, blocks, `if`/`else`, `while`, classic `for` loops,
+`break`, `continue` and `return`. Local updates include `+=`, `-=`, `i++` and
+`i--` as statements or loop increments. Expressions
 support `+`, `-`, `*`, `/`, numeric comparisons, `===`, `!==`, and boolean
 `!`, `&&`, and `||`. Conditions require `boolean`. Local names must be distinct
 from active locals and functions. End declarations, assignments, call
