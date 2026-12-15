@@ -33,14 +33,16 @@ static TsValue numeric_op(TsParser *p, int line, int kind, TsValue lhs, TsValue 
         /* Invalid operations in a dead branch must stay runtime checks. */
         if (r) return folded_bigint(p, r);
     }
-    bool unary = kind == 'N' || kind == 'I' || kind == 'D' || kind == '~';
+    bool unary = kind == 'N' || kind == 'A' || kind == 'I' || kind == 'D' || kind == '~';
     TsValue args[3];
     args[0] = coerce(p, line, TS_TYPE_ANY, lhs);
     args[1] = unary ? args[0] : coerce(p, line, TS_TYPE_ANY, rhs);
     args[2] = ts_value(TY_I64, constant(p, FLAG_NONNEG, kind));
+    begin_throwing_call(p);
     TsValue result = runtime_call(p, CF_STR_LIT("__cf_ts_arithmetic"), TS_TYPE_ANY, args, 3);
     if (!unary) release_value(p, args[1]);
     release_value(p, args[0]);
+    end_throwing_call(p);
     if (lhs.type == TS_TYPE_BIGINT && rhs.type == TS_TYPE_BIGINT) result.type = TS_TYPE_BIGINT;
     return result;
 }
@@ -81,6 +83,8 @@ static TsValue operand(TsParser *p) {
         if (tok.kind == '~') return bitwise_op(p, tok, value, value);
         if (tok.kind == '-' && boxed_numeric(value))
             return numeric_op(p, tok.line, 'N', value, value);
+        if (tok.kind == '+' && boxed_numeric(value))
+            return numeric_op(p, tok.line, 'A', value, value);
         uint8_t type = tok.kind == '!' ? TY_BOOL : TY_F64;
         if (tok.kind == '!') value = to_condition(p, value, tok.line);
         else value = coerce(p, tok.line, type, value);
@@ -286,10 +290,8 @@ static TsValue dynamic_binary(TsParser *p, TsToken token, TsValue lhs, TsValue r
     args[0] = coerce(p, token.line, TS_TYPE_ANY, lhs);
     args[1] = coerce(p, token.line, TS_TYPE_ANY, rhs);
     bool add = token.kind == '+';
-    CfStr name = add ? CF_STR_LIT("__cf_ts_any_add") : CF_STR_LIT("__cf_ts_any_equal");
-    TsValue result = runtime_call(p, name, add ? TS_TYPE_ANY : TY_BOOL, args, 2);
-    release_value(p, args[1]);
-    release_value(p, args[0]);
+    if (add) return throwing_builtin(p, CF_STR_LIT("__cf_ts_any_add"), TS_TYPE_ANY, args, 2);
+    TsValue result = call_builtin(p, CF_STR_LIT("__cf_ts_any_equal"), TY_BOOL, args, 2);
     if (token.kind == TS_NE) result.wire = op(p, OP_LNOT, FLAG_BOOL, result.wire, WIRE_NONE);
     return result;
 }

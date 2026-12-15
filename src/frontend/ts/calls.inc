@@ -1,6 +1,13 @@
 /* Member access, function calls and argument defaults. */
 static TsValue call_arguments(TsParser *p, TsToken name, uint8_t kind, int id, const TsValue *receiver);
 
+static TsValue throwing_builtin(TsParser *p, CfStr helper, uint8_t type, TsValue *args, uint8_t count) {
+    begin_throwing_call(p);
+    TsValue result = call_builtin(p, helper, type, args, count);
+    end_throwing_call(p);
+    return result;
+}
+
 static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
     if (receiver.class_id) {
         int id = class_method(receiver.class_id, method.text);
@@ -25,7 +32,7 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
         args[1] = coerce(p, method.line, TY_F64, expression(p, 1));
         take(p, ',');
         expect(p, ')', "')' after radix");
-        return call_builtin(p, CF_STR_LIT("__cf_ts_bigint_text"), TS_TYPE_STRING, args, 2);
+        return throwing_builtin(p, CF_STR_LIT("__cf_ts_bigint_text"), TS_TYPE_STRING, args, 2);
     }
     if (cf_str_eq(method.text, CF_STR_LIT("indexOf"))) {
         args[0] = coerce(p, method.line, TS_TYPE_ANY, receiver);
@@ -306,7 +313,8 @@ static TsValue bigint_width(TsParser *p) {
     TsValue args[3];
     args[0] = coerce(p, method.line, TY_F64, expression(p, 1));
     expect(p, ',', "',' after bit width");
-    args[1] = coerce(p, method.line, TS_TYPE_BIGINT, expression(p, 1));
+    args[1] = expression(p, 1);
+    if (args[1].type != TS_TYPE_BIGINT) args[1] = coerce(p, method.line, TS_TYPE_ANY, args[1]);
     take(p, ',');
     expect(p, ')', "')' after BigInt value");
     const CfTsBigInt *b = bigint_constant(args[1]);
@@ -319,7 +327,7 @@ static TsValue bigint_width(TsParser *p) {
         }
     }
     args[2] = ts_value(TY_BOOL, constant(p, FLAG_NONNEG | FLAG_BOOL, is_signed));
-    return call_builtin(p, CF_STR_LIT("__cf_ts_bigint_width"), TS_TYPE_BIGINT, args, 3);
+    return throwing_builtin(p, CF_STR_LIT("__cf_ts_bigint_width"), TS_TYPE_BIGINT, args, 3);
 }
 
 static TsValue parse_call(TsParser *p, TsToken name) {
@@ -333,11 +341,11 @@ static TsValue parse_call(TsParser *p, TsToken name) {
         bool big = cf_str_eq(name.text, CF_STR_LIT("BigInt"));
         advance(&p->lex);
         if (!big && take(p, ')')) return number_value(p, 0);
-        TsValue arg = coerce(p, name.line, TS_TYPE_ANY, expression(p, 1));
+        TsValue arg = p->lex.token.kind == ')' ? empty_value(p, false) : coerce(p, name.line, TS_TYPE_ANY, expression(p, 1));
         take(p, ',');
         expect(p, ')', "')' after conversion argument");
-        return call_builtin(p, big ? CF_STR_LIT("__cf_ts_bigint") : CF_STR_LIT("__cf_ts_number"),
-                            big ? TS_TYPE_BIGINT : TY_F64, &arg, 1);
+        if (big) return throwing_builtin(p, CF_STR_LIT("__cf_ts_bigint"), TS_TYPE_BIGINT, &arg, 1);
+        return call_builtin(p, CF_STR_LIT("__cf_ts_number"), TY_F64, &arg, 1);
     }
     if (binding && binding->kind == TS_BUILTIN) return binding->lower(p, binding->id, name.line);
     if (binding && binding->kind == TS_CLASS_DECL && take(p, '.'))

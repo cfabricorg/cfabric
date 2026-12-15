@@ -13,6 +13,18 @@ static void bi_drop(CfTsBigInt *b) { free(b); }
 
 #include "bigint.h"
 
+/* Numeric helpers return a null placeholder on the exceptional edge. The
+ * frontend releases the arguments before branching to the nearest catch. */
+static void *bi_error(const char *name, const char *message) {
+    CfTsAny *error;
+    if (!cf_ts_guard_depth) cf_ts_core_error(message);
+    error = __cf_ts_any_object();
+    cf_ts_node_field(error, "name", cf_ts_box_owned_string(cf_ts_node_text(name)));
+    cf_ts_node_field(error, "message", cf_ts_box_owned_string(cf_ts_node_text(message)));
+    __cf_ts_raise(error, false);
+    return 0;
+}
+
 void __cf_ts_expect_bigint(const CfTsAny *value) {
     cf_ts_core_expect_tag(value, CF_TS_BIGINT, "bigint");
 }
@@ -31,11 +43,14 @@ static CfTsBigInt *bi_parse(const CfTsString *s) {
         radix = bi_prefix(s->text[i + 1]);
         i += 2;
     }
-    if (i == end) cf_ts_core_error("invalid BigInt string");
+    if (i == end) return bi_error("SyntaxError", "invalid BigInt string");
     b = bi_new((end - i + 7) / 8);
     while (i < end) {
         unsigned digit = bi_digit(s->text[i++]);
-        if (digit >= radix) cf_ts_core_error("invalid BigInt string");
+        if (digit >= radix) {
+            bi_drop(b);
+            return bi_error("SyntaxError", "invalid BigInt string");
+        }
         bi_append(b, radix, digit);
     }
     if (b->length) b->negative = negative;
@@ -53,7 +68,7 @@ static CfTsBigInt *bi_from_double(double n) {
     significand = (bits & 0xfffffffffffffULL) | 0x10000000000000ULL;
     if (exponent < 0 || exponent > 1023 ||
         (exponent < 52 && (significand & ((1ULL << (52 - exponent)) - 1))))
-        cf_ts_core_error("BigInt requires an integer");
+        return bi_error("RangeError", "BigInt requires an integer");
     if (exponent <= 63) return bi_small(exponent <= 52 ? significand >> (52 - exponent) :
                                        significand << (exponent - 52), (uint32_t)(bits >> 63));
     b = bi_new(1 + exponent / 32);
@@ -72,8 +87,7 @@ CfTsAny *__cf_ts_bigint(CfTsAny *value) {
     if (value->tag == CF_TS_NUMBER) return (CfTsAny *)bi_from_double(value->as.number);
     if (value->tag == CF_TS_BOOLEAN) return (CfTsAny *)bi_from_double(value->as.boolean ? 1.0 : 0.0);
     if (value->tag == CF_TS_STRING) return (CfTsAny *)bi_parse(value->as.string);
-    cf_ts_core_error("cannot convert value to BigInt");
-    return 0;
+    return bi_error("TypeError", "cannot convert value to BigInt");
 }
 
 CfTsString *__cf_ts_bigint_text(const CfTsAny *value, double radix) {
@@ -83,7 +97,8 @@ CfTsString *__cf_ts_bigint_text(const CfTsAny *value, double radix) {
     size_t i, n = 0;
     uint32_t length;
     __cf_ts_expect_bigint(value);
-    if (!(radix >= 2 && radix < 37)) cf_ts_core_error("BigInt radix must be between 2 and 36");
+    if (!(radix >= 2 && radix < 37))
+        return bi_error("RangeError", "BigInt radix must be between 2 and 36");
     length = b->length;
     if (!length) {
         s = cf_ts_new_string(1);
@@ -183,18 +198,20 @@ CfTsAny *__cf_ts_arithmetic(const CfTsAny *left, const CfTsAny *right, long long
     double x, y;
     if (left->tag == CF_TS_BIGINT || right->tag == CF_TS_BIGINT) {
         CfTsBigInt *r;
-        if (left->tag != right->tag) cf_ts_core_error("cannot mix BigInt and number");
-        if (op == 'U') cf_ts_core_error("BigInt does not support unsigned right shift");
+        if (left->tag != right->tag) return bi_error("TypeError", "cannot mix BigInt and number");
+        if (op == 'A') return bi_error("TypeError", "BigInt does not support unary plus");
+        if (op == 'U') return bi_error("TypeError", "BigInt does not support unsigned right shift");
         if (op == 'I' || op == 'D') {
             CfTsBigInt *one = bi_small(1, 0);
             r = bi_add((const CfTsBigInt *)left, one, op == 'D');
             bi_drop(one);
         } else r = bi_calc((int)op, (const CfTsBigInt *)left, (const CfTsBigInt *)right);
-        if (!r && op == 'P') cf_ts_core_error("BigInt exponent is negative or too large");
-        if (!r && (op == 'L' || op == 'R')) cf_ts_core_error("BigInt shift is too large");
-        if (!r) cf_ts_core_error("BigInt division by zero");
+        if (!r && op == 'P') return bi_error("RangeError", "BigInt exponent is negative or too large");
+        if (!r && (op == 'L' || op == 'R')) return bi_error("RangeError", "BigInt shift is too large");
+        if (!r) return bi_error("RangeError", "BigInt division by zero");
         return (CfTsAny *)r;
     }
+    if (op == 'A') return __cf_ts_any_from_number(__cf_ts_number(left));
     x = __cf_ts_any_expect_number(left);
     y = __cf_ts_any_expect_number(right);
     if (op == 'N') return __cf_ts_any_from_number(-x);
@@ -240,9 +257,9 @@ double __cf_ts_numeric_compare(const CfTsAny *left, const CfTsAny *right) {
 }
 
 CfTsAny *__cf_ts_bigint_width(double width, const CfTsAny *value, bool is_signed) {
-    __cf_ts_expect_bigint(value);
     if (width != width) width = 0;
-    if (width <= -1 || width >= 9007199254740992.0) cf_ts_core_error("invalid BigInt width");
+    if (width <= -1 || width >= 9007199254740992.0) return bi_error("RangeError", "invalid BigInt width");
+    if (value->tag != CF_TS_BIGINT) return bi_error("TypeError", "expected bigint");
     return (CfTsAny *)bi_width((const CfTsBigInt *)value, (uint64_t)(long long)width, is_signed);
 }
 

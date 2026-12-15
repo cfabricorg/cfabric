@@ -312,6 +312,30 @@ def test_exponentiation():
         run("--lang=ts", "-e", f"console.log({expr});", expected=1, error=error)
 
 
+def test_bigint_exceptions():
+    source = """
+        function divide(n: bigint): bigint { return 7n / n; }
+        function main(): void {
+            const x: any = BigInt("4294967296");
+            try { console.log(divide(0n)); } catch (e) { console.log(e.name + "/" + e.message); }
+            try { BigInt("12xyz"); } catch (e) { console.log(e.name); }
+            try { BigInt(1.5); } catch (e) { console.log(e.name); }
+            try { BigInt(); } catch (e) { console.log(e.name); }
+            try { console.log(x + 2); } catch (e) { console.log(e.name); }
+            try { console.log(+x); } catch (e) { console.log(e.name); }
+            try { x.toString(1); } catch (e) { console.log(e.name); }
+            try { BigInt.asIntN(-1, x); } catch (e) { console.log(e.name); }
+            try { BigInt.asUintN(8, 2); } catch (e) { console.log(e.name); }
+            try { console.log(2n ** -1n); } catch (e) { console.log(e.name); }
+            console.log(x + divide(2n));
+        }
+    """
+    expected = ("RangeError/BigInt division by zero\nSyntaxError\nRangeError\nTypeError\n"
+                "TypeError\nTypeError\nRangeError\nRangeError\nTypeError\nRangeError\n4294967299\n")
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=expected, no_opt=no_opt)
+
+
 def test_integer_guards_and_freeze():
     source = """
         function main(): void {
@@ -2219,6 +2243,7 @@ if __name__ == "__main__":
         test_bigint_bits()
         test_compound_operators()
         test_exponentiation()
+        test_bigint_exceptions()
         test_integer_guards_and_freeze()
         test_dynamic_values()
         test_json()
