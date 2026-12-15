@@ -1132,6 +1132,55 @@ def test_commonjs():
             "const obj = {get x() { return this.y == null; }, set x(v) { this.y = v; }, get: 1};")
 
 
+def test_wrapped_modules():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / "ops.js").write_text("""
+            (function() {
+                var inc, dec;
+                inc = function (x) { return x + 1; };
+                dec = function (x) { return x - 1; };
+                module.exports.inc = inc;
+                module.exports.dec = dec;
+            }).call(this);
+        """)
+        (root / "lib.js").write_text("""
+            (function() {
+                'use strict';
+                var up, dec, path, value = 40;
+                ({inc: up, dec} = require("./ops"));
+                path = require("node:path");
+                const {basename: base} = require("path");
+                exports.answer = up(up(value));
+                exports.toPath = function (name) { return path.join(base(name), "file"); };
+                exports.previous = dec;
+            })();
+        """)
+        app = root / "app.ts"
+        app.write_text("""
+            const { answer, toPath, previous: prev } = require("./lib");
+            var first, second;
+            console.log(first);
+            first = answer;
+            second = prev(first);
+            console.log(second);
+            console.log(toPath("/a/b"));
+        """)
+        run(app, stdout="undefined\n41\nb/file\n")
+        exe = root / "wrapped"
+        run("--exe", "--gc-functions", "-o", exe, app)
+        run(program=exe, stdout="undefined\n41\nb/file\n")
+        for code, error in (
+            ('(function() { console.log(1); });', "invoking module wrapper"),
+            ('(function() { var x = 1; })(); console.log(x);', "end of wrapped module"),
+            ('const {bad} = require("./ops");', "is not exported"),
+            ('({inc} = require("./ops"));', "unknown variable"),
+            ('const inc = 4; ({inc} = require("./ops"));', "uninitialized module variable"),
+        ):
+            app.write_text(code)
+            run(app, expected=1, error=error)
+
+
 def test_node_buffer():
     source = r'''
         import {Buffer as Bytes} from "node:buffer";
@@ -1436,6 +1485,7 @@ if __name__ == "__main__":
         test_child_process()
         test_packages()
         test_commonjs()
+        test_wrapped_modules()
         test_node_path()
         test_node_os()
         test_node_fs()

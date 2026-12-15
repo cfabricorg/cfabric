@@ -1,5 +1,5 @@
 /* File-local bindings, exports and local variable lookup. */
-static const TsBinding *find_binding(uint32_t file, CfStr name) {
+static TsBinding *find_binding(uint32_t file, CfStr name) {
     for (uint32_t i = 0; i < binding_count; i++)
         if (bindings[i].file == file && cf_str_eq(bindings[i].name, name)) return &bindings[i];
     return NULL;
@@ -19,7 +19,7 @@ static TsBinding *bind_name(TsParser *p, TsToken name, enum TsBindingKind kind, 
     if (binding_count == sizeof(bindings) / sizeof(*bindings))
         cf_die(name.line, "TypeScript: too many module bindings");
     TsBinding *binding = &bindings[binding_count++];
-    *binding = (TsBinding){name.text, p->file, id, kind, exported, NULL};
+    *binding = (TsBinding){name.text, p->file, id, kind, exported, NULL, false};
     return binding;
 }
 

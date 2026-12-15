@@ -202,6 +202,12 @@ Named CommonJS exports can also be accessed through a default namespace
 import. The compiler resolves these bindings ahead of time. Dynamic loading,
 circular dependencies and reassigning an export are unsupported.
 
+A single parameterless function wrapping a module may be invoked with
+`()` or `.call(this)`. A destructured require such as
+`const {readFileSync: read} = require("fs")` uses the named exports.
+A file-scope `var a, b;` can be followed by a static import or function
+assignment. These bindings must be established before use and stay fixed.
+
 A relative namespace import such as `import * as tools from "./tools.js";`
 supports direct calls to exported functions and reads of exported constants.
 Export lists can refer to later declarations and rename bindings, for example

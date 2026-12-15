@@ -48,7 +48,7 @@ static void register_function(TsParser *p, bool exported, bool is_default, const
     if (alias) fallback = *alias;
     bool anonymous = is_default && p->lex.token.kind == '(';
     TsToken name = anonymous ? fallback : name_token(p);
-    uint32_t id = register_callable(p, name, 0, p->file || alias);
+    uint32_t id = register_callable(p, name, 0, p->file || alias || files[p->file].wrapped);
     if (!anonymous && !alias) bind_name(p, name, TS_FUNC, id, exported && !is_default);
     if (is_default) bind_name(p, fallback, TS_FUNC, id, exported);
 }
@@ -91,14 +91,21 @@ static void lower_function(TsParser *p, uint32_t id) {
     p->local_count = 0;
 }
 
-static bool register_require(TsParser *p, TsToken name, bool exported);
+static bool register_require(TsParser *p, TsToken name, bool exported, TsBinding *target);
 
-static void register_global(TsParser *p, TsToken name, bool exported, bool is_enum, bool writable) {
+/* Return true after a comma separating bare variable declarations. */
+static bool register_global(TsParser *p, TsToken name, bool exported, bool is_enum, bool writable) {
+    if (initializer_count == MAX_CORES)
+        cf_die(name.line, "TypeScript: too many module initializers");
     uint8_t type = TY_VOID;
+    bool empty = false;
     if (!is_enum && name.kind != TS_DEFAULT) {
         if (take(p, ':')) type = parse_type(p, false, false, false);
-        expect(p, '=', "'=' in constant declaration");
-        if (type == TY_VOID && register_require(p, name, exported)) return;
+        empty = writable && p->lex.token.kind != '=';
+        if (!empty) {
+            expect(p, '=', "'=' in constant declaration");
+            if (type == TY_VOID && register_require(p, name, exported, NULL)) return false;
+        }
     }
     if (g_cf.global_count >= MAX_GLOBALS || g_cf.data_used > DATA_ARENA_SIZE - 8)
         cf_die(name.line, "TypeScript: too many module constants");
@@ -125,11 +132,18 @@ static void register_global(TsParser *p, TsToken name, bool exported, bool is_en
     snprintf(global->name, sizeof(global->name), ".Lcf_ts_const_%u", id);
     memset(g_cf.data_arena + g_cf.data_used, 0, 8);
     g_cf.data_used += 8;
-    bind_name(p, name, is_enum ? TS_ENUM_OBJECT : writable ? TS_MUTABLE : TS_GLOBAL, id, exported);
-    initializers[initializer_count++] = (TsInitializer){p->lex, p->file, (int)id, type, is_enum};
+    enum TsBindingKind kind = is_enum ? TS_ENUM_OBJECT : writable ? TS_MUTABLE : TS_GLOBAL;
+    TsBinding *binding = bind_name(p, name, kind, id, exported);
+    binding->deferred = empty && type == TY_VOID;
+    initializers[initializer_count++] = (TsInitializer){p->lex, p->file, (int)id, type, is_enum, empty};
+    if (empty) {
+        if (take(p, ',')) return true;
+        syntax_end(p);
+        return false;
+    }
     if (is_enum) {
         skip_body(p);
-        return;
+        return false;
     }
     /* Use the shared expression parser to locate the initializer boundary,
      * including semicolon-free JavaScript. Lower it after name resolution. */
@@ -137,6 +151,7 @@ static void register_global(TsParser *p, TsToken name, bool exported, bool is_en
     syntax_expr(p, 1);
     syntax_end(p);
     p->syntax_only = false;
+    return false;
 }
 
 #include "commonjs.inc"
@@ -184,8 +199,10 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
         else take(p, ';');
         files[file].declaration = true;
     }
+    files[file].wrapped = begin_module_wrapper(p);
+    if (files[file].wrapped) files[file].declaration = true;
     if (file && native_spec_imports(p)) register_native_spec(p);
-    while (p->lex.token.kind) {
+    while (p->lex.token.kind && !(files[file].wrapped && p->lex.token.kind == '}')) {
         if (take(p, ';')) continue;
         if (take(p, TS_IMPORT)) {
             register_import(p);
@@ -199,8 +216,6 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
         } else if (take(p, TS_CLASS)) {
             register_class(p, exported, is_default);
         } else if (is_default) {
-            if (initializer_count == MAX_CORES)
-                cf_die(start.line, "TypeScript: too many module initializers");
             register_global(p, start, true, false, false);
         } else if (exported && take(p, '{')) {
             export_list(p);
@@ -222,16 +237,23 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
         } else {
             if (initializer_count == MAX_CORES)
                 cf_die(p->lex.token.line, "TypeScript: too many module initializers");
-            if (!exported && register_commonjs_export(p)) continue;
+            if (!exported && (register_commonjs_export(p) || register_deferred(p))) continue;
             int kind = p->lex.token.kind;
             if (kind == TS_ENUM || kind == TS_CONST || kind == TS_LET || kind == TS_VAR) {
                 advance(&p->lex);
-                TsToken name = name_token(p);
-                register_global(p, name, exported, kind == TS_ENUM, kind == TS_LET || kind == TS_VAR);
+                if (kind != TS_ENUM && take(p, '{')) {
+                    destructure_require(p, false, exported);
+                    continue;
+                }
+                bool writable = kind == TS_LET || kind == TS_VAR;
+                do {
+                    TsToken name = name_token(p);
+                    if (!register_global(p, name, exported, kind == TS_ENUM, writable)) break;
+                } while (true);
             } else if (!exported && (kind == TS_CONSOLE || kind == TS_NAME || kind == TS_IF ||
                                      kind == TS_FOR || kind == TS_WHILE || kind == TS_SWITCH ||
                                      kind == TS_TRY || kind == TS_THROW || kind == TS_STRING || kind == '[')) {
-                initializers[initializer_count++] = (TsInitializer){p->lex, file, -1, TY_VOID, false};
+                initializers[initializer_count++] = (TsInitializer){.lex = p->lex, .file = file, .global = -1};
                 if (kind == TS_CONSOLE) {
                     console_log_start(p);
                     skip_to_closing(p, '(', ')');
@@ -248,6 +270,7 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
             }
         }
     }
+    if (files[file].wrapped) end_module_wrapper(p);
     for (uint32_t i = 0; i < export_count; i++) {
         TsExport *item = &exports[i];
         if (item->file != file) continue;
@@ -321,9 +344,9 @@ static void lower_initializers(TsParser *p) {
                 statement(p);
             } else {
                 int line = p->lex.token.line;
-                TsValue value = init.is_enum ? enum_object(p) : expression(p, 1);
-                if (!init.is_enum) syntax_end(p);
-                if (init.type != TY_VOID) value = coerce(p, line, init.type, value);
+                TsValue value = init.empty ? empty_value(p, false) : init.is_enum ? enum_object(p) : expression(p, 1);
+                if (!init.empty && !init.is_enum) syntax_end(p);
+                if (!init.empty && init.type != TY_VOID) value = coerce(p, line, init.type, value);
                 value = coerce(p, line, TS_TYPE_ANY, value);
                 global_classes[init.global] = value.class_id;
                 store_part_word(p, global_address(p, init.global), 0, value.wire, false);

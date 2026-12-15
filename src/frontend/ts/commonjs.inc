@@ -1,15 +1,52 @@
 /* Static CommonJS declarations share ES module bindings. A require with a
  * computed specifier, or a reassigned module object, needs a dynamic loader. */
 static bool cjs_end(const TsParser *p) {
-    return p->lex.token.kind == ';' || !p->lex.token.kind ||
+    return p->lex.token.kind == ';' || p->lex.token.kind == '}' || !p->lex.token.kind ||
            p->lex.previous_line != p->lex.token.line;
 }
 
-static bool register_require(TsParser *p, TsToken name, bool exported) {
+/* The wrapper must enclose the entire module and run exactly once. Its
+ * private declarations can use the normal per-file binding table. */
+static bool begin_module_wrapper(TsParser *p) {
+    TsLexer saved = p->lex;
+    if (take(p, '(') && take(p, TS_FUNCTION) && take(p, '(') && take(p, ')') && take(p, '{'))
+        return true;
+    p->lex = saved;
+    return false;
+}
+
+static void end_module_wrapper(TsParser *p) {
+    expect(p, '}', "'}' after module body");
+    expect(p, ')', "')' after module function");
+    if (take(p, '.')) {
+        expect_word(p, "call");
+        expect(p, '(', "'(' after call");
+        expect(p, TS_THIS, "'this' in module wrapper");
+    } else expect(p, '(', "'(' invoking module wrapper");
+    expect(p, ')', "')' after module invocation");
+    take(p, ';');
+    if (p->lex.token.kind) cf_die(p->lex.token.line, "TypeScript: expected end of wrapped module");
+}
+
+static void require_alias(TsParser *p, TsToken name, bool exported, TsBinding *target,
+                          uint32_t file, const TsBinding *item) {
+    if (!target) {
+        if (item) bind_alias(p, name, item, exported);
+        else bind_name(p, name, TS_NAMESPACE, file, exported);
+        return;
+    }
+    if (!target->deferred) cf_die(name.line, "TypeScript: expected an uninitialized module variable");
+    target->kind = !item ? TS_NAMESPACE : item->kind == TS_MUTABLE ? TS_GLOBAL : item->kind;
+    target->id = item ? item->id : file;
+    target->lower = item ? item->lower : NULL;
+    target->deferred = false;
+}
+
+static bool register_require(TsParser *p, TsToken name, bool exported, TsBinding *target) {
     TsLexer saved = p->lex;
     if (!find_binding(p->file, CF_STR_LIT("exports")) && take_word(p, CF_STR_LIT("exports"))) {
         if (cjs_end(p)) {
-            bind_name(p, name, TS_NAMESPACE, p->file, exported);
+            require_alias(p, name, exported, target, p->file, NULL);
             syntax_end(p);
             return true;
         }
@@ -28,9 +65,9 @@ static bool register_require(TsParser *p, TsToken name, bool exported) {
     if (member) key = name_token(p).text;
     syntax_end(p);
     const TsBinding *item = find_export(file, key);
-    if (item) bind_alias(p, name, item, exported);
-    else if (!member) bind_name(p, name, TS_NAMESPACE, file, exported);
-    else cf_die(name.line, "TypeScript: '%.*s' is not exported by '%.*s'", CF_STR_FMT(key), CF_STR_FMT(spec));
+    if (!item && member)
+        cf_die(name.line, "TypeScript: '%.*s' is not exported by '%.*s'", CF_STR_FMT(key), CF_STR_FMT(spec));
+    require_alias(p, name, exported, target, file, item);
     return true;
 }
 
@@ -56,7 +93,7 @@ static bool register_commonjs_export(TsParser *p) {
     files[p->file].commonjs = true;
     TsLexer rhs = p->lex;
     TsToken hidden = {cf_str_between(start.text.ptr, rhs.token.text.ptr), TS_DEFAULT, name.line};
-    if (!register_require(p, hidden, false)) {
+    if (!register_require(p, hidden, false, NULL)) {
         if (p->lex.token.kind == TS_NAME) {
             TsToken local = name_token(p);
             uint32_t source = p->file;
@@ -83,6 +120,66 @@ static bool register_commonjs_export(TsParser *p) {
     return true;
 
 ordinary:
+    p->lex = saved;
+    return false;
+}
+
+/* A destructured require uses the same static exports as a named import. */
+static void destructure_require(TsParser *p, bool assignment, bool exported) {
+    TsLexer names = p->lex;
+    skip_to_closing(p, '{', '}');
+    expect(p, '}', "'}' after require bindings");
+    expect(p, '=', "'=' after require bindings");
+    if (find_binding(p->file, CF_STR_LIT("require")))
+        cf_die(p->lex.token.line, "TypeScript: shadowed require");
+    expect_word(p, "require");
+    expect(p, '(', "'(' after require");
+    CfStr spec = string_text(p, "a literal module name in require()");
+    expect(p, ')', "')' after require argument");
+    if (assignment) expect(p, ')', "')' after destructuring assignment");
+    syntax_end(p);
+    uint32_t file = load_module(p, spec, names.token.line, CF_STR_LIT("require"));
+    TsLexer after = p->lex;
+    p->lex = names;
+    while (p->lex.token.kind != '}') {
+        TsToken key = name_token(p);
+        TsToken local = take(p, ':') ? name_token(p) : key;
+        const TsBinding *item = find_export(file, key.text);
+        if (!item) cf_die(key.line, "TypeScript: '%.*s' is not exported by '%.*s'",
+                          CF_STR_FMT(key.text), CF_STR_FMT(spec));
+        TsBinding *target = assignment ? find_binding(p->file, local.text) : NULL;
+        if (assignment && !target) cf_die(local.line, "TypeScript: unknown variable '%.*s'", CF_STR_FMT(local.text));
+        require_alias(p, local, exported, target, file, item);
+        if (!take(p, ',')) break;
+    }
+    expect(p, '}', "'}' after require bindings");
+    p->lex = after;
+}
+
+static bool register_deferred(TsParser *p) {
+    TsLexer saved = p->lex;
+    if (take(p, '(')) {
+        if (take(p, '{')) {
+            destructure_require(p, true, false);
+            return true;
+        }
+        p->lex = saved;
+    }
+    if (p->lex.token.kind != TS_NAME) return false;
+    TsBinding *target = find_binding(p->file, p->lex.token.text);
+    if (!target || !target->deferred) return false;
+    TsToken name = name_token(p);
+    if (take(p, '=')) {
+        if (register_require(p, name, false, target)) return true;
+        target->deferred = false;
+        if (take(p, TS_FUNCTION)) {
+            if (p->lex.token.kind == TS_NAME) name = name_token(p);
+            target->kind = TS_FUNC;
+            target->id = register_callable(p, name, 0, true);
+            syntax_end(p);
+            return true;
+        }
+    }
     p->lex = saved;
     return false;
 }

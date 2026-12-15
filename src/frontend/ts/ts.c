@@ -106,7 +106,7 @@ typedef struct {
 enum { TS_MAX_FILES = 512, TS_IMPORT_BYTES = 4 * SRC_BUF_INITIAL_SIZE };
 typedef struct {
     const char *path;
-    bool loading, declaration, commonjs;
+    bool loading, declaration, commonjs, wrapped;
 } TsFile;
 
 typedef TsValue (*TsBuiltinCall)(TsParser *, uint32_t method, int line);
@@ -121,6 +121,7 @@ typedef struct {
     enum TsBindingKind kind;
     bool exported;
     TsBuiltinCall lower; /* TS_BUILTIN only. id selects the method. */
+    bool deferred; /* A bare var can receive a static require or function. */
 } TsBinding;
 
 typedef struct {
@@ -128,7 +129,7 @@ typedef struct {
     uint32_t file;
     int global; /* -1 for a statement */
     uint8_t type;
-    bool is_enum;
+    bool is_enum, empty;
 } TsInitializer;
 
 static TsFile files[TS_MAX_FILES];
@@ -210,7 +211,7 @@ void ts_compile_pipeline(const char *source, const char *path) {
     register_file(&p, source, 0);
     if (!g_cf.core_count && !initializer_count && !binding_count && !files[0].declaration)
         cf_die(1, "TypeScript: expected a declaration or console.log statement");
-    int entry = find_function(0, CF_STR_LIT("main"));
+    int entry = files[0].wrapped ? -1 : find_function(0, CF_STR_LIT("main"));
     if (entry >= 0 && functions[entry].file) entry = -1;
     int64_t parsed = cf_now_ns();
     for (uint32_t id = 0; id < g_cf.core_count; id++) lower_function(&p, id);
