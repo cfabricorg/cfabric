@@ -1861,6 +1861,39 @@ def test_child_process():
         expected=1, error="null byte")
 
 
+def test_node_crypto():
+    import hashlib
+    import uuid
+
+    source = """
+        import {createHash} from "node:crypto";
+        const crypto = require("crypto");
+        console.log(crypto.randomUUID());
+        console.log(crypto.randomUUID());
+        console.log(createHash("sha1").update("abc").digest("hex").toUpperCase());
+        console.log(createHash("sha1").update("abc").digest()[0]);
+        console.log(crypto.createHash("SHA1").update("🌐", "utf8").digest("hex"));
+    """
+    want = [hashlib.sha1(b"abc").hexdigest().upper(), "169", hashlib.sha1("🌐".encode()).hexdigest()]
+    for length in (0, 1, 55, 56, 63, 64, 65, 119, 120, 128, 4097):
+        source += f'console.log(createHash("sha1").update(Buffer.alloc({length}, 255)).digest("hex"));\n'
+        want.append(hashlib.sha1(bytes([255]) * length).hexdigest())
+    with tempfile.TemporaryDirectory() as directory:
+        exe = Path(directory) / "crypto"
+        run("--exe", "--gc-functions", "--lang=ts", "-o", exe, "-e", source)
+        for command in ([COMPILER, "--lang=ts", "-e", source], [exe]):
+            for no_opt in ("0", "1"):
+                lines = subprocess.check_output(command, text=True, timeout=10,
+                                                env=dict(os.environ, CF_NO_OPT=no_opt)).splitlines()
+                assert lines[2:] == want, (lines[2:], want)
+                assert lines[0] != lines[1]
+                for text in lines[:2]:
+                    value = uuid.UUID(text)
+                    assert value.version == 4 and str(value) == text
+    run("--lang=ts", "-e", 'import {createHash} from "crypto"; createHash("md5");',
+        expected=1, error="supports only sha1")
+
+
 def test_node_os():
     if os.name != "posix":
         return
@@ -2088,6 +2121,7 @@ if __name__ == "__main__":
         test_declaration_lists()
         test_module_expressions()
         test_node_path()
+        test_node_crypto()
         test_node_os()
         test_node_fs()
         test_rt_mode()

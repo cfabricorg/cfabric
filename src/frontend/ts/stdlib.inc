@@ -1,6 +1,7 @@
 /* Standard modules use ordinary file bindings. Aliases and re-exports
  * retain the lowering callback, and only calls introduce runtime references. */
 #include "node_buffer.inc"
+#include "node_crypto.inc"
 #include "node_fs.inc"
 #include "node_path.inc"
 #include "node_os.inc"
@@ -22,6 +23,7 @@ typedef struct {
 } TsBuiltinModule;
 
 static const TsBuiltinModule stdlib_modules[] = {
+    {"node:crypto", "crypto", crypto_methods, sizeof(crypto_methods) / sizeof(*crypto_methods), parse_crypto_call},
     {"node:util", "util", util_methods, 1, parse_util_call},
     {"node:buffer", "buffer", buffer_exports, 1, parse_buffer_export},
     {"node:child_process", "child_process", child_methods,

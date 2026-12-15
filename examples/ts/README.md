@@ -59,6 +59,15 @@ the `close` status. Listeners can be inline arrows capturing locals or
 declared functions. Interactive input, live streaming and event-loop
 scheduling are unsupported.
 
+## UUIDs and fingerprints
+
+`node:crypto` (or `crypto`) provides `randomUUID()` using the host's
+`getentropy` and one-shot SHA-1 fingerprints for compatibility with existing
+certificate identifiers. Use `createHash("sha1").update(data).digest("hex")`
+on a UTF-8 string or Buffer. An immediate `.toUpperCase()` formats the hex
+in uppercase. Without an encoding, `.digest()` returns a 20-byte Buffer.
+Storing a Hash object and streaming multiple updates are unsupported.
+
 ## POSIX paths
 
 `node:os` (or `os`) provides `tmpdir()` and `homedir()`. These read the
