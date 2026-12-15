@@ -15,6 +15,7 @@ enum {
     TS_IF, TS_ELSE, TS_WHILE, TS_TRUE, TS_FALSE, TS_NULL, TS_UNDEFINED, TS_VOID,
     TS_IMPORT, TS_INTERFACE, TS_EXTENDS, TS_DEFAULT,
     TS_FOR, TS_BREAK, TS_CONTINUE, TS_INC, TS_DEC, TS_ADD_ASSIGN, TS_SUB_ASSIGN,
+    TS_TYPEOF, TS_OPTIONAL, TS_NULLISH,
     TS_EQ, TS_NE, TS_LE, TS_GE, TS_AND, TS_OR, TS_UNSUPPORTED,
 };
 
@@ -146,13 +147,14 @@ static int keyword(CfStr name) {
         {CF_STR_INIT("extends"), TS_EXTENDS}, {CF_STR_INIT("default"), TS_DEFAULT},
         {CF_STR_INIT("for"), TS_FOR}, {CF_STR_INIT("break"), TS_BREAK},
         {CF_STR_INIT("continue"), TS_CONTINUE},
+        {CF_STR_INIT("typeof"), TS_TYPEOF},
     };
     static const char *const reserved[] = {
         "await", "case", "catch", "class", "debugger",
         "delete", "do", "enum", "finally", "implements",
         "in", "instanceof", "new", "package", "private",
         "protected", "public", "static", "super", "switch", "this", "throw",
-        "try", "typeof", "var", "with", "yield",
+        "try", "var", "with", "yield",
     };
     for (size_t i = 0; i < sizeof(words) / sizeof(*words); i++)
         if (cf_str_eq(name, words[i].text)) return words[i].kind;
@@ -168,6 +170,7 @@ static void advance(TsLexer *lex) {
         {CF_STR_INIT("&&"), TS_AND}, {CF_STR_INIT("||"), TS_OR},
         {CF_STR_INIT("++"), TS_INC}, {CF_STR_INIT("--"), TS_DEC},
         {CF_STR_INIT("+="), TS_ADD_ASSIGN}, {CF_STR_INIT("-="), TS_SUB_ASSIGN},
+        {CF_STR_INIT("?."), TS_OPTIONAL}, {CF_STR_INIT("??"), TS_NULLISH},
     };
     const char *s = lex->next;
     int line = lex->token.line;
@@ -554,10 +557,8 @@ static TsValue coerce(TsParser *p, int line, uint8_t expected, TsValue value) {
 }
 
 static TsValue to_condition(TsParser *p, TsValue value, int line) {
-    if (value.type != TS_TYPE_ANY) {
-        require_type(line, TY_BOOL, value.type);
-        return value;
-    }
+    if (value.type == TY_BOOL) return value;
+    value = coerce(p, line, TS_TYPE_ANY, value);
     TsValue result = runtime_call(p, CF_STR_LIT("__cf_ts_any_truthy"), TY_BOOL, &value, 1);
     release_value(p, value);
     return result;
@@ -806,10 +807,33 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
 }
 
 static TsValue member_access(TsParser *p, TsValue value) {
-    while (p->lex.token.kind == '.' || p->lex.token.kind == '[') {
+    uint16_t result = WIRE_NONE;
+    uint32_t end = 0;
+    for (;;) {
+        if (take(p, '!')) continue; /* non-null assertion */
         TsToken access = p->lex.token;
+        bool optional = take(p, TS_OPTIONAL);
+        if (optional) {
+            /* A nullish receiver skips the entire remaining chain, including
+             * computed keys and method arguments. Parentheses start a new one. */
+            if (result == WIRE_NONE) {
+                result = slot(p, TS_TYPE_ANY);
+                end = label(p);
+            }
+            value = coerce(p, access.line, TS_TYPE_ANY, value);
+            TsValue missing = runtime_call(p, CF_STR_LIT("__cf_ts_nullish"), TY_BOOL, &value, 1);
+            uint32_t present = label(p);
+            branch(p, OP_BRZ, missing.wire, present);
+            release_value(p, value);
+            write_slot(p, empty_value(p, false), result);
+            branch(p, OP_JMP, WIRE_NONE, end);
+            branch(p, OP_LABEL, WIRE_NONE, present);
+        }
         TsValue key;
-        if (take(p, '.')) {
+        if (take(p, '[')) {
+            key = expression(p, 1);
+            expect(p, ']', "']' after property index");
+        } else if (optional || take(p, '.')) {
             TsToken name = p->lex.token;
             if (!name_start(*name.text.ptr))
                 cf_die(name.line, "TypeScript: expected a property name after '.'");
@@ -819,15 +843,16 @@ static TsValue member_access(TsParser *p, TsValue value) {
                 continue;
             }
             key = ascii_literal(p, name.text);
-        } else {
-            advance(&p->lex);
-            key = expression(p, 1);
-            expect(p, ']', "']' after property index");
-        }
+        } else break;
         TsValue args[2];
         args[0] = coerce(p, access.line, TS_TYPE_ANY, value);
         args[1] = coerce(p, access.line, TS_TYPE_ANY, key);
         value = call_builtin(p, CF_STR_LIT("__cf_ts_any_get"), TS_TYPE_ANY, args, 2);
+    }
+    if (result != WIRE_NONE) {
+        write_slot(p, coerce(p, p->lex.token.line, TS_TYPE_ANY, value), result);
+        branch(p, OP_LABEL, WIRE_NONE, end);
+        return (TsValue){TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, result)};
     }
     return value;
 }
@@ -978,6 +1003,10 @@ static TsValue operand(TsParser *p) {
     }
     if (take(p, '{')) return object_literal(p);
     if (take(p, '[')) return array_literal(p);
+    if (take(p, TS_TYPEOF)) {
+        TsValue arg = coerce(p, tok.line, TS_TYPE_ANY, expression(p, 7));
+        return call_builtin(p, CF_STR_LIT("__cf_ts_typeof"), TS_TYPE_STRING, &arg, 1);
+    }
     if (take(p, '-') || take(p, '+') || take(p, '!')) {
         /* Unary operators bind tighter than every binary operator. */
         TsValue value = expression(p, 7);
@@ -1003,7 +1032,7 @@ static TsValue operand(TsParser *p) {
 
 static int precedence(int kind) {
     switch (kind) {
-    case TS_OR: return 1;
+    case TS_NULLISH: case TS_OR: return 1;
     case TS_AND: return 2;
     case TS_EQ: case TS_NE: return 3;
     case '<': case '>': case TS_LE: case TS_GE: return 4;
@@ -1178,23 +1207,48 @@ static TsValue arithmetic(TsParser *p, TsToken token, TsValue lhs, TsValue rhs) 
     return (TsValue){TY_F64, op(p, kind, FLAG_FLOAT, lhs.wire, rhs.wire)};
 }
 
+/* Logical operators return the selected operand. Each arm transfers one
+ * owned value into the result slot, including when its operands differ in type. */
+static TsValue short_circuit(TsParser *p, TsToken token, TsValue lhs, int prec) {
+    bool nullish = token.kind == TS_NULLISH;
+    TsValue test = lhs;
+    if (nullish || lhs.type != TY_BOOL) {
+        lhs = coerce(p, token.line, TS_TYPE_ANY, lhs);
+        CfStr helper = nullish ? CF_STR_LIT("__cf_ts_nullish") : CF_STR_LIT("__cf_ts_any_truthy");
+        test = runtime_call(p, helper, TY_BOOL, &lhs, 1);
+    }
+    uint32_t keep = label(p), end = label(p);
+    branch(p, token.kind == TS_OR ? OP_BRNZ : OP_BRZ, test.wire, keep);
+    release_value(p, lhs);
+    TsValue rhs = expression(p, nullish ? 3 : prec + 1);
+    uint8_t type = lhs.type == TY_BOOL && rhs.type == TY_BOOL ? TY_BOOL : TS_TYPE_ANY;
+    uint16_t index = slot(p, type);
+    write_slot(p, coerce(p, token.line, type, rhs), index);
+    branch(p, OP_JMP, WIRE_NONE, end);
+    branch(p, OP_LABEL, WIRE_NONE, keep);
+    write_slot(p, coerce(p, token.line, type, lhs), index);
+    branch(p, OP_LABEL, WIRE_NONE, end);
+    return (TsValue){type, read_slot(p, type, index)};
+}
+
 static TsValue expression(TsParser *p, int min_precedence) {
     enter(p);
     TsValue lhs = member_access(p, operand(p));
-    for (int prec; (prec = precedence(p->lex.token.kind)) >= min_precedence;) {
+    int logical = 0;
+    for (;;) {
+        if (min_precedence <= 4 && take_word(p, CF_STR_LIT("as"))) {
+            if (!take(p, TS_CONST)) parse_type(p, false, false, false);
+            continue;
+        }
         TsToken tok = p->lex.token;
+        int prec = precedence(tok.kind);
+        if (prec < min_precedence) break;
         advance(&p->lex);
-        if (tok.kind == TS_AND || tok.kind == TS_OR) {
-            require_type(tok.line, TY_BOOL, lhs.type);
-            uint16_t index = slot(p, TY_BOOL);
-            uint32_t end = label(p);
-            write_slot(p, lhs, index);
-            branch(p, tok.kind == TS_AND ? OP_BRZ : OP_BRNZ, lhs.wire, end);
-            TsValue rhs = expression(p, prec + 1);
-            require_type(tok.line, TY_BOOL, rhs.type);
-            write_slot(p, rhs, index);
-            branch(p, OP_LABEL, WIRE_NONE, end);
-            lhs.wire = read_slot(p, TY_BOOL, index);
+        if (prec <= 2) {
+            if (logical && (logical == TS_NULLISH) != (tok.kind == TS_NULLISH))
+                cf_die(tok.line, "TypeScript: parenthesize mixed nullish and logical operators");
+            logical = tok.kind;
+            lhs = short_circuit(p, tok, lhs, prec);
             continue;
         }
 
@@ -1217,6 +1271,20 @@ static TsValue expression(TsParser *p, int min_precedence) {
             rhs = coerce(p, tok.line, type, rhs);
             lhs = (TsValue){TY_BOOL, compare(p, tok.kind, lhs, rhs)};
         }
+    }
+    if (min_precedence == 1 && take(p, '?')) {
+        int line = p->lex.token.line;
+        TsValue test = to_condition(p, lhs, line);
+        uint32_t otherwise = label(p), end = label(p);
+        uint16_t index = slot(p, TS_TYPE_ANY);
+        branch(p, OP_BRZ, test.wire, otherwise);
+        write_slot(p, coerce(p, line, TS_TYPE_ANY, expression(p, 1)), index);
+        expect(p, ':', "':' in conditional expression");
+        branch(p, OP_JMP, WIRE_NONE, end);
+        branch(p, OP_LABEL, WIRE_NONE, otherwise);
+        write_slot(p, coerce(p, line, TS_TYPE_ANY, expression(p, 1)), index);
+        branch(p, OP_LABEL, WIRE_NONE, end);
+        lhs = (TsValue){TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, index)};
     }
     p->depth--;
     return lhs;
@@ -1469,7 +1537,7 @@ static bool lower_statement(TsParser *p) {
     }
     if (tok.kind == TS_NAME) {
         TsToken name = name_token(p);
-        if (p->lex.token.kind == '.' && variable(p, name.text)) {
+        if ((p->lex.token.kind == '.' || p->lex.token.kind == TS_OPTIONAL) && variable(p, name.text)) {
             release_value(p, member_access(p, local_value(p, name)));
         } else if (p->lex.token.kind == '(' || p->lex.token.kind == '.') {
             release_value(p, parse_call(p, name));

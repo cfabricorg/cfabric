@@ -44,8 +44,11 @@ Inside functions, use initialized `let` and `const` locals with optional type
 annotations, assignment, blocks, `if`/`else`, `while`, classic `for` loops,
 `break`, `continue` and `return`. Local updates include `+=`, `-=`, `i++` and
 `i--` as statements or loop increments. Expressions
-support `+`, `-`, `*`, `/`, numeric comparisons, `===`, `!==`, and boolean
-`!`, `&&`, and `||`. Conditions require `boolean`. Local names must be distinct
+support `+`, `-`, `*`, `/`, numeric comparisons, `===`, `!==`, `typeof`, `!`,
+`&&`, `||`, `??`, and `condition ? yes : no`. Conditions use value truthiness.
+Optional property and index access (`obj?.field`, `arr?.[i]`) skip the rest of
+the chain on null or undefined. Type assertions (`as`) and postfix non-null
+assertions are erased. Local names must be distinct
 from active locals and functions. End declarations, assignments, call
 statements, and returns with semicolons.
 

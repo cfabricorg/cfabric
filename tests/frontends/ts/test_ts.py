@@ -307,6 +307,47 @@ def test_examples():
             run(examples / name, stdout=output, no_opt=no_opt)
 
 
+def test_conditional_expressions():
+    source = """
+        function unexpected(): any { console.log("unexpected"); return 0; }
+        function read(o?: {nested?: {field: string}}): string {
+            return o?.nested?.field.trim() ?? "missing";
+        }
+        function label(input: unknown): string {
+            const text = typeof input === "string" ? input : "other";
+            return text.includes("!") ? "urgent" : text;
+        }
+        function main(): void {
+            console.log(false ? unexpected() : true ? "chosen" : unexpected());
+            console.log((0 ?? unexpected()) + 2);
+            console.log(false ?? unexpected());
+            console.log(read());
+            console.log(read({}));
+            console.log(read({nested: {field: " yes "}}));
+            console.log(null?.[unexpected()].x);
+            console.log((null ?? "fallback") || unexpected());
+            console.log("" || "other");
+            console.log("nonempty" && 7);
+            console.log(({} as {x?: string} | undefined)?.x ?? "default");
+            console.log(["item"]?.[0]!.slice(1));
+            console.log(label("!"));
+            console.log(label(null));
+            console.log(typeof null + typeof 0 + typeof "a" + typeof true + typeof [] + typeof undefined);
+        }
+    """
+    output = ("chosen\n2\nfalse\nmissing\nmissing\nyes\nundefined\nfallback\nother\n7\n"
+              "default\ntem\nurgent\nother\nobjectnumberstringbooleanobjectundefined\n")
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, no_opt=no_opt, stdout=output)
+    for expr, error in (
+        ("(null?.x).y", "cannot read a property"),
+        ("true ? 1", "conditional expression"),
+        ("null ?? 1 && 2", "parenthesize"),
+        ("false || 1 ?? 2", "parenthesize"),
+    ):
+        run("--lang=ts", "-e", f"console.log({expr});", expected=1, error=error)
+
+
 def test_builtin_methods():
     source = r"""
         function fields(text: string, separator = ","): string[] {
@@ -677,6 +718,7 @@ if __name__ == "__main__":
         test_json()
         test_concat_lowering()
         test_examples()
+        test_conditional_expressions()
         test_builtin_methods()
         test_loops()
         test_default_parameters()
