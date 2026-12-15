@@ -210,3 +210,10 @@ double __cf_ts_numeric_compare(const CfTsAny *left, const CfTsAny *right) {
     b = __cf_ts_any_expect_number(right);
     return a == b ? 0.0 : a - b;
 }
+
+CfTsAny *__cf_ts_bigint_width(double width, const CfTsAny *value, bool is_signed) {
+    __cf_ts_expect_bigint(value);
+    if (width != width) width = 0;
+    if (width <= -1 || width >= 9007199254740992.0) cf_ts_core_error("invalid BigInt width");
+    return (CfTsAny *)bi_width((const CfTsBigInt *)value, (uint64_t)(long long)width, is_signed);
+}

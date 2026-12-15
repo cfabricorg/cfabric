@@ -214,6 +214,28 @@ def test_bigint_arithmetic():
     assert "STR_ADDR" in netlist and "extern=__cf_ts_arithmetic" not in netlist
 
 
+def test_bigint_width():
+    source = """
+        function main(): void {
+            const values = {negative: -1n, bits: 128};
+            const v = BigInt("0xffffffffffffffff");
+            console.log(BigInt.asUintN(values.bits, values.negative));
+            console.log([BigInt.asIntN(64, v), BigInt.asIntN(65, v), BigInt.asIntN(0, v),
+                         BigInt.asUintN(32, -v), BigInt.asIntN(1, v)].join("/"));
+            console.log([BigInt.asIntN(33, 4294967296n), BigInt.asUintN(33, -1n),
+                         BigInt.asIntN(32, 0x80000000n), BigInt.asUintN(0, -42n)].join("/"));
+            console.log(BigInt.asIntN(9007199254740991, values.negative));
+            console.log(BigInt.asUintN(7.9, values.negative));
+        }
+    """
+    expected = ("340282366920938463463374607431768211455\n-1/18446744073709551615/0/1/-1\n"
+                "-4294967296/8589934591/-2147483648/0\n-1\n127\n")
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=expected, no_opt=no_opt)
+    for width in ("-1", "9007199254740992"):
+        run("--lang=ts", "-e", f"BigInt.asUintN({width}, 1n);", expected=1, error="invalid BigInt width")
+
+
 def test_dynamic_values():
     source = """
         function add(left: any, right: any): any {
@@ -1971,6 +1993,7 @@ if __name__ == "__main__":
         test_strings()
         test_bigint_values()
         test_bigint_arithmetic()
+        test_bigint_width()
         test_dynamic_values()
         test_json()
         test_concat_lowering()

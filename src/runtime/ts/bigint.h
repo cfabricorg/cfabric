@@ -180,3 +180,40 @@ static CfTsBigInt *bi_calc(int op, const CfTsBigInt *a, const CfTsBigInt *b) {
     }
     return 0;
 }
+
+/* Read successive low words as if sign-extended to infinite width. */
+static uint32_t bi_twos_word(const CfTsBigInt *b, uint32_t i, uint32_t *carry) {
+    uint32_t word = i < b->length ? b->words[i] : 0;
+    uint64_t value;
+    if (!b->negative) return word;
+    value = (uint64_t)(uint32_t)~word + *carry;
+    *carry = (uint32_t)(value >> 32);
+    return (uint32_t)value;
+}
+
+static CfTsBigInt *bi_from_twos(CfTsBigInt *r, unsigned negative) {
+    if (negative) {
+        uint32_t i, carry = 1;
+        r->negative = 1;
+        for (i = 0; i < r->length; i++) r->words[i] = bi_twos_word(r, i, &carry);
+    }
+    return bi_normalize(r);
+}
+
+static CfTsBigInt *bi_width(const CfTsBigInt *a, uint64_t bits, bool is_signed) {
+    uint32_t i, carry = 1, sign, mask;
+    CfTsBigInt *r;
+    if (!bits) return bi_new(0);
+    if (bits > (uint64_t)a->length * 32 && (is_signed || !a->negative)) return bi_copy(a);
+    r = bi_new((bits + 31) / 32);
+    r->length = (uint32_t)((bits + 31) / 32);
+    for (i = 0; i < r->length; i++) r->words[i] = bi_twos_word(a, i, &carry);
+    sign = 1u << ((bits - 1) % 32);
+    mask = sign | (sign - 1);
+    if (is_signed && (r->words[i - 1] & sign)) {
+        r->words[i - 1] |= ~mask;
+        return bi_from_twos(r, 1);
+    }
+    r->words[i - 1] &= mask;
+    return bi_normalize(r);
+}

@@ -264,11 +264,37 @@ static TsValue call_arguments(TsParser *p, TsToken name, uint8_t kind, int id, c
     return result;
 }
 
+static TsValue bigint_width(TsParser *p) {
+    TsToken method = name_token(p);
+    bool is_signed = cf_str_eq(method.text, CF_STR_LIT("asIntN"));
+    if (!is_signed && !cf_str_eq(method.text, CF_STR_LIT("asUintN")))
+        cf_die(method.line, "TypeScript: expected BigInt.asIntN or BigInt.asUintN");
+    expect(p, '(', "'(' after BigInt method");
+    TsValue args[3];
+    args[0] = coerce(p, method.line, TY_F64, expression(p, 1));
+    expect(p, ',', "',' after bit width");
+    args[1] = coerce(p, method.line, TS_TYPE_BIGINT, expression(p, 1));
+    take(p, ',');
+    expect(p, ')', "')' after BigInt value");
+    const CfTsBigInt *b = bigint_constant(args[1]);
+    if (b && g_cf.nodes[args[0].wire].op == OP_CONST) {
+        double width;
+        memcpy(&width, &g_cf.consts[g_cf.nodes[args[0].wire].imm], sizeof(width));
+        if (width >= 0 && width <= TS_FOLD_WORDS * 32) {
+            fold_used = 0;
+            return folded_bigint(p, bi_width(b, (uint64_t)width, is_signed));
+        }
+    }
+    args[2] = ts_value(TY_BOOL, constant(p, FLAG_NONNEG | FLAG_BOOL, is_signed));
+    return call_builtin(p, CF_STR_LIT("__cf_ts_bigint_width"), TS_TYPE_BIGINT, args, 3);
+}
+
 static TsValue parse_call(TsParser *p, TsToken name) {
     check_runtime_binding(p, name);
     uint8_t kind = OP_CORE_CALL;
     int id;
     const TsBinding *binding = find_binding(p->file, name.text);
+    if (!binding && cf_str_eq(name.text, CF_STR_LIT("BigInt")) && take(p, '.')) return bigint_width(p);
     if (!binding && p->lex.token.kind == '(' &&
         (cf_str_eq(name.text, CF_STR_LIT("BigInt")) || cf_str_eq(name.text, CF_STR_LIT("Number")))) {
         bool big = cf_str_eq(name.text, CF_STR_LIT("BigInt"));
