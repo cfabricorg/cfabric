@@ -294,6 +294,16 @@ CfTsAny *__cf_ts_advance(CfTsAny *iterator) {
 }
 
 CfTsAny *__cf_ts_collection_op(CfTsAny *self, const CfTsString *op, CfTsAny *key, CfTsAny *value) {
+    if (self->tag == CF_TS_BUFFER && cf_ts_node_equal(op, "set")) {
+        double offset = value->tag == CF_TS_UNDEFINED ? 0 : __cf_ts_number(value);
+        if (!(offset >= 0 && offset <= self->as.byte_length)) return cf_ts_type_error("invalid byte offset");
+        CfTsAny *bytes = __cf_ts_buffer_from(key);
+        bool fits = bytes->as.byte_length <= self->as.byte_length-(size_t)offset;
+        if (fits) memcpy((unsigned char *)(self+1) + (size_t)offset, bytes+1, bytes->as.byte_length);
+        __cf_ts_any_release(bytes);
+        if (!fits) return cf_ts_type_error("byte array does not fit");
+        return __cf_ts_any_empty(false);
+    }
     if (cf_ts_node_equal(op, "next")) {
         cf_ts_core_expect_tag(self, CF_TS_OBJECT, "iterator");
         TsTable *it = ((TsAggregate *)self)->table;

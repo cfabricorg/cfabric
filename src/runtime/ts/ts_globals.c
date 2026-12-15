@@ -1,5 +1,12 @@
 /* First-class ECMAScript builtins use the same ABI as compiled closures. */
 static CfTsAny *cf_ts_intrinsics;
+static CfTsAny *cf_ts_date_proto;
+static CfTsAny *cf_ts_new_date(CfTsAny *args);
+static CfTsAny *cf_ts_date_method(CfTsAny *name, CfTsAny *self, CfTsAny *args);
+static CfTsAny *cf_ts_wrap_buffer(CfTsAny *bytes);
+static CfTsAny *cf_ts_dataview_prototype(void);
+static CfTsAny *cf_ts_new_view(const CfTsString *op, CfTsAny *args);
+static CfTsAny *cf_ts_view_proto, *cf_ts_array_buffer_proto;
 static size_t cf_ts_symbol_id;
 
 static double cf_ts_parse_number(CfTsAny *arg, CfTsAny *base, bool integer) {
@@ -124,6 +131,12 @@ static CfTsAny *cf_ts_global_call(CfTsAny *name, CfTsAny *self, CfTsAny *args) {
         __cf_ts_string_release(text);
         return value;
     }
+    if (cf_ts_node_equal(op, "Date")) return cf_ts_new_date(args);
+    if (cf_ts_node_equal(op, "Uint8Array") || cf_ts_node_equal(op, "ArrayBuffer") || cf_ts_node_equal(op, "DataView"))
+        return cf_ts_new_view(op, args);
+    if (cf_ts_node_equal(op, "isView"))
+        return __cf_ts_any_from_bool(arg->tag == CF_TS_BUFFER || (arg->tag == CF_TS_OBJECT &&
+            cf_ts_view_proto && ((TsAggregate *)arg)->prototype == cf_ts_view_proto));
     if (cf_ts_node_equal(op, "isArray")) return __cf_ts_any_from_bool(arg->tag == CF_TS_ARRAY);
     if (cf_ts_node_equal(op, "Array")) {
         if (n != 1 || arg->tag != CF_TS_NUMBER) return __cf_ts_any_retain(args);
@@ -168,7 +181,20 @@ CfTsAny *__cf_ts_intrinsic(CfTsString *name) {
     CfTsAny *key = __cf_ts_any_from_string(name);
     CfTsAny *fn = __cf_ts_closure(cf_ts_global_call, key);
     cf_ts_hidden_field(fn, "name", key);
-    if (cf_ts_node_equal(name, "Array")) {
+    if (cf_ts_node_equal(name, "Date")) {
+        cf_ts_date_proto = __cf_ts_any_object();
+        cf_ts_builtin_method(cf_ts_date_proto, "getTime", cf_ts_date_method);
+        cf_ts_builtin_method(cf_ts_date_proto, "valueOf", cf_ts_date_method);
+        cf_ts_builtin_method(cf_ts_date_proto, "toISOString", cf_ts_date_method);
+        cf_ts_hidden_field(fn, "prototype", cf_ts_date_proto);
+        cf_ts_builtin_method(fn, "now", cf_ts_date_method);
+    } else if (cf_ts_node_equal(name, "DataView")) {
+        cf_ts_hidden_field(fn, "prototype", cf_ts_dataview_prototype());
+    } else if (cf_ts_node_equal(name, "ArrayBuffer")) {
+        if (!cf_ts_array_buffer_proto) cf_ts_array_buffer_proto = __cf_ts_any_object();
+        cf_ts_hidden_field(fn, "prototype", __cf_ts_any_retain(cf_ts_array_buffer_proto));
+        cf_ts_builtin_method(fn, "isView", cf_ts_global_call);
+    } else if (cf_ts_node_equal(name, "Array")) {
         cf_ts_hidden_field(fn, "prototype", __cf_ts_array_prototype());
         cf_ts_builtin_method(fn, "isArray", cf_ts_global_call);
     } else if (cf_ts_node_equal(name, "Symbol")) {

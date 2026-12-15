@@ -2168,6 +2168,22 @@ def test_collections():
         run(program=exe, stdout=want)
 
 
+def test_views_dates():
+    run("--lang=ts", "-e", """
+        const bytes = new Uint8Array(16);
+        const view = new DataView(bytes.buffer, 1, 15);
+        view.setUint32(0, 0x12345678);
+        view.setFloat64(4, -5.25);
+        bytes[0] = 2;
+        bytes.set([3,4], 13);
+        console.log(view.getUint16(0),view.getUint16(0,true),view.getFloat64(4),bytes[0],bytes[14]);
+        console.log(bytes instanceof Uint8Array, view instanceof DataView, bytes.buffer instanceof ArrayBuffer, ArrayBuffer.isView(bytes));
+        console.log(Buffer.from([128,0,0,0,0,0,0,1]).readBigUInt64BE(0));
+        console.log(new Date(-1).toISOString(), new Date("1970-01-02T00:00:00.123Z").getTime(),new Date() instanceof Date);
+    """, stdout="4660 13330 -5.25 2 4\ntrue true true true\n9223372036854775809\n"
+                "1969-12-31T23:59:59.999Z 86400123 true\n")
+
+
 def test_global_functions():
     run("--lang=ts", "-e", """
         console.log(String(123), Boolean(1), isNaN("x"), parseInt("0xf"), parseFloat("4.25px"));
@@ -2768,6 +2784,7 @@ if __name__ == "__main__":
         test_node_path()
         test_spread_and_destructure()
         test_native_callbacks()
+        test_views_dates()
         test_global_functions()
         test_nested_bindings()
         test_native_batches()

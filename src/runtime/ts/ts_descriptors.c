@@ -178,6 +178,13 @@ bool __cf_ts_instanceof(CfTsAny *object, CfTsAny *fn) {
         cf_ts_type_error("expected a constructor");
         return false;
     }
+    if (((TsAggregate *)fn)->callback == cf_ts_global_call) {
+        CfTsAny *name = ((TsAggregate *)fn)->events;
+        if (cf_ts_node_equal(name->as.string, "Uint8Array")) return object->tag == CF_TS_BUFFER;
+        if (cf_ts_node_equal(name->as.string, "Array")) return object->tag == CF_TS_ARRAY;
+        if (cf_ts_node_equal(name->as.string, "Function"))
+            return object->tag == CF_TS_OBJECT && ((TsAggregate *)object)->callback != 0;
+    }
     CfTsAny *proto = cf_ts_node_get(fn, "prototype");
     while (object && (object->tag == CF_TS_OBJECT || object->tag == CF_TS_ARRAY)) {
         object = ((TsAggregate *)object)->prototype;

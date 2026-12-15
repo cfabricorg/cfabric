@@ -118,6 +118,8 @@
 "    exit(1);\n"
 "}\n"
 "\n"
+"static CfTsAny *cf_ts_byte_field(const CfTsAny *bytes, const CfTsString *key);\n"
+"static unsigned char cf_ts_buffer_byte(double n);\n"
 "static CfTsAny *cf_ts_property_value(const CfTsAny *receiver, const CfTsProperty *field);\n"
 "static bool cf_ts_property_write(CfTsAny *receiver, const CfTsString *key, CfTsAny *value);\n"
 "static CfTsAny *cf_ts_node_get(const CfTsAny *object, const char *name);\n"

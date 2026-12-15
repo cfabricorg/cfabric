@@ -1,7 +1,7 @@
 static bool intrinsic_name(CfStr name) {
     static const char *const names[] = {
         "String", "Boolean", "Symbol", "isNaN", "parseInt", "parseFloat", "atob", "btoa",
-        "Array", "Reflect", "Function"
+        "Array", "Reflect", "Function", "Uint8Array", "ArrayBuffer", "DataView", "Date"
     };
     for (unsigned i = 0; i < sizeof(names)/sizeof(*names); i++)
         if (cf_str_eq(name, cf_str_cstr(names[i]))) return true;

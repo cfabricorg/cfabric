@@ -3,6 +3,11 @@
  * stale. */
 "/* Own-property updates and shallow copies for native TypeScript objects. */\n"
 "static void cf_ts_object_put(CfTsAny *object, CfTsString *key, CfTsAny *value) {\n"
+"    if (object->tag == CF_TS_BUFFER) {\n"
+"        uint32_t i = cf_ts_core_array_index(key);\n"
+"        if (i < object->as.byte_length) ((unsigned char *)(object+1))[i] = cf_ts_buffer_byte(__cf_ts_number(value));\n"
+"        return;\n"
+"    }\n"
 "    cf_ts_check_writable(object);\n"
 "    if (object->tag == CF_TS_ARRAY) {\n"
 "        uint32_t index = cf_ts_core_array_index(key);\n"
