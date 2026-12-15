@@ -129,8 +129,6 @@ def synth(v_path, tmp, name):
 
 
 def simulate(v_path, tmp, tag, want):
-    if not shutil.which("verilator"):
-        return "verilator not installed"
     obj = os.path.join(tmp, "obj_" + tag)
     sim = run(["verilator", "--binary", "-Wno-lint", "-Wno-MULTITOP",
                "--top-module", "tb_cf_top", "--Mdir", obj, "-o", "sim", v_path])
@@ -181,12 +179,15 @@ def main():
         print(f"{'PASS' if ok else 'FAIL'} scheduler has three queues")
         failures += 0 if ok else 1
 
-        err = simulate(v_path, tmp, "sched", EXPECTED)
-        if err:
-            print(f"FAIL scheduler rtl: {err}")
-            failures += 1
+        if shutil.which("verilator"):
+            err = simulate(v_path, tmp, "sched", EXPECTED)
+            if err:
+                print(f"FAIL scheduler rtl: {err}")
+                failures += 1
+            else:
+                print(f"PASS scheduler rtl grants={EXPECTED}")
         else:
-            print(f"PASS scheduler rtl grants={EXPECTED}")
+            print("SKIP scheduler rtl (verilator not installed)")
 
         if shutil.which("yosys"):
             design = os.path.join(tmp, "sched_design.v")
