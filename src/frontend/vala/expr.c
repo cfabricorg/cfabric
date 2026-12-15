@@ -3066,9 +3066,15 @@ static VExpr coalesce(VParser *p, VExpr left) {
     VType type = left.type.base == V_NULL ? right.type : left.type;
     if (!vala_is_pointer(type) || type.array || vala_is_struct(p, type))
         cf_die(vala_line(p), "Vala: fallback of ?? must be a compatible reference");
-    bool string = vala_types_equal(type, VT(V_STRING)) && (left.owned_reference || right.owned_reference);
+    bool owns = left.owned_reference || right.owned_reference;
+    bool string = vala_types_equal(type, VT(V_STRING)) && owns;
     bool delegate = vala_delegate_has_target(p, type);
-    VExpr result = {.type = type, .place = V_SLOT, .wire = vala_slot(p, type), .managed_string = string};
+    VType storage = type;
+    bool borrow = !owns && (vala_is_class(p, type) || delegate ||
+                            vala_types_equal(type, VT(V_STRING)));
+    if (borrow) storage.unowned = true;
+    VExpr result = {.type = storage, .place = V_SLOT, .wire = vala_slot(p, storage),
+                    .managed_string = string};
     if (delegate) result.length = vala_slot(p, VP(TY_VOID));
     vala_assign(p, result, right, true);
     vala_branch(p, OP_JMP, V_NONE, end);
@@ -3076,7 +3082,9 @@ static VExpr coalesce(VParser *p, VExpr left) {
     vala_assign(p, result, left, true);
     vala_branch(p, OP_LABEL, V_NONE, end);
     result = vala_rvalue(p, result);
-    result.owned_reference = string || vala_owns_class(p, type) || vala_owns_value_box(type) || delegate;
+    result.type = type;
+    result.owned_reference = owns && (string || vala_owns_class(p, type) ||
+                                       vala_owns_value_box(type) || delegate);
     merge_string_lifetime(&result, left, right);
     return result;
 }
