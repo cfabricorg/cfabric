@@ -41,6 +41,15 @@ expression literals, `for...of` and `try` statements. It does not implement the
 entire TypeScript grammar. Use `--emit-only` to check the native compilation
 path, which still requires supported operations and resolvable imports.
 
+## POSIX paths
+
+Import `node:path` (or `path`) as a default, namespace or named import.
+`join` and `resolve` take any number of string arguments. The one-argument
+operations are `normalize`, `basename`, `dirname`, `extname`, `isAbsolute` and
+`parse`. Use `relative(from, to)` for a path between two locations and
+`sep` or `delimiter` for the POSIX separators. Resolution uses the working
+directory of the running executable.
+
 ## Files and buffers
 
 The built-in `node:fs` module (also `fs`) accepts default, namespace and named

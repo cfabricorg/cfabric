@@ -34,6 +34,8 @@ static uint32_t load_module(TsParser *p, CfStr spec, int line) {
     char relative[PATH_MAX], path[PATH_MAX];
     uint32_t builtin = load_builtin(p, spec, line);
     if (builtin) return builtin;
+    if (spec.len >= 5 && !memcmp(spec.ptr, "node:", 5))
+        cf_die(line, "TypeScript: unsupported built-in module '%.*s'", CF_STR_FMT(spec));
     module_path(files[p->file].path, spec, line, relative, sizeof(relative));
     if (!realpath(relative, path)) cf_die(line, "TypeScript: cannot resolve module '%s'", relative);
     for (uint32_t i = 0; i < file_count; i++) {

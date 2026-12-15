@@ -681,10 +681,10 @@ def test_parse_only():
     with tempfile.TemporaryDirectory() as directory:
         first = Path(directory) / "first.ts"
         second = Path(directory) / "second.ts"
-        first.write_text('#!/usr/bin/env node\n"use strict";\nimport * as p from "node:path";\n')
+        first.write_text('#!/usr/bin/env node\n"use strict";\nimport * as p from "node:unavailable";\n')
         second.write_text('declare module "vendor";\nexport const f = () => {\n  const o = ;\n};\n')
         run("--parse-only", first, second, expected=1, error="second.ts:3: TypeScript: expected an expression")
-        run("--emit-only", first, expected=1, error="first.ts:3: TypeScript: imports require a plain relative path")
+        run("--emit-only", first, expected=1, error="first.ts:3: TypeScript: unsupported built-in module 'node:unavailable'")
         run("--parse-only", first, ROOT / "src/main.c", expected=1, error="requires TypeScript")
         run("--parse-only", "--exe", first, expected=1, error="without output")
     for source, error in (
@@ -918,6 +918,42 @@ def test_library():
         assert function(b"next", number, number)(-41) == -42
 
 
+def test_node_path():
+    src = r'''
+        import path, { join as combine, sep } from "node:path";
+        import * as p from "path";
+        console.log(combine("Payload", "", ".//dir", "..", "🌐.app", "Info.plist"));
+        console.log(path.sep + sep + p.delimiter);
+        console.log(p.isAbsolute("/tmp"));
+        console.log(p.isAbsolute("tmp"));
+        console.log(path.normalize("a/../../b/./"));
+        console.log(path.normalize("/../../a/b//.."));
+        console.log(path.basename("/a/.name.ext/"));
+        console.log(path.dirname("//file"));
+        console.log(path.extname(".hidden"));
+        console.log(path.resolve("ignored", "/a", "../b"));
+        console.log(path.resolve() === path.resolve("."));
+        console.log(path.relative(".", "./file"));
+        console.log(path.relative("/a/first", "/a/file"));
+        console.log(path.relative("/a/b", "/a"));
+        console.log(path.relative("/", "/"));
+        console.log(path.parse("/..").name);
+        console.log(JSON.stringify(path.parse("/tmp/file.tar.gz")));
+    '''
+    want = ('Payload/🌐.app/Info.plist\n//:\ntrue\nfalse\n../b/\n/a\n.name.ext\n//\n\n/b\n'
+            'true\nfile\n../file\n..\n\n.\n'
+            '{"root":"/","dir":"/tmp","base":"file.tar.gz","ext":".gz","name":"file.tar"}\n')
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", src, stdout=want, no_opt=no_opt)
+    with tempfile.TemporaryDirectory() as directory:
+        exe = Path(directory) / "path"
+        run("--exe", "--gc-functions", "--lang=ts", "-o", exe, "-e", src)
+        run(program=exe, stdout=want)
+    run("--lang=ts", "-e", 'import {join} from "node:path"; console.log(join("a", 1));',
+        expected=1, error="expected string")
+    run("--lang=ts", "-e", 'import {win32} from "node:path";', expected=1, error="not exported")
+
+
 def test_node_fs():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -1049,6 +1085,7 @@ if __name__ == "__main__":
         test_native_imports()
         test_mixed_link()
         test_library()
+        test_node_path()
         test_node_fs()
         test_rt_mode()
         print("TypeScript frontend tests passed")

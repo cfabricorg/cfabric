@@ -47,6 +47,9 @@ static TsValue operand(TsParser *p) {
     }
     if (tok.kind == TS_NAME) {
         TsToken name = name_token(p);
+        const TsBinding *binding = find_binding(p->file, name.text);
+        if (binding && binding->kind == TS_BUILTIN && !find_local(p, name.text))
+            return binding->lower(p, binding->id, name.line);
         if (p->lex.token.kind == '(' ||
             (p->lex.token.kind == '.' && !variable(p, name.text))) return parse_call(p, name);
         return local_value(p, name);

@@ -46,8 +46,8 @@ static const char s_ts_json_unit[] =
 #include "ts_json_unit.inc"
 ;
 
-static const char s_ts_fs_unit[] =
-#include "ts_fs_unit.inc"
+static const char s_ts_node_unit[] =
+#include "ts_node_unit.inc"
 ;
 
 /* The Lisp runtime: written as ordinary C in src/runtime/lisp/lisp_core.c and
@@ -1144,11 +1144,11 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .param_base = { TY_U32 },
         .param_ptr  = { 1 },
         .nparams    = 1,
-        .summary    = "TypeScript synchronous node:fs and Buffer (CORE, TS runtime)",
+        .summary    = "TypeScript node:fs, node:path and Buffer (CORE, TS runtime)",
         .kind       = CF_RT_KIND_CORE,
         .group      = CF_RT_GROUP_TS,
         .symbol     = "__cf_ts_fs_read",
-        .source     = s_ts_fs_unit,
+        .source     = s_ts_node_unit,
     },
     [CF_RT_CAP_TS_JSON] = {
         .name       = "cfrt_ts_json",

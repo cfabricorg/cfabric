@@ -15,33 +15,6 @@ static void cf_ts_fs_error(const char *operation, const char *path) {
     exit(1);
 }
 
-static char *cf_ts_encode_utf8(const CfTsString *text, size_t *length) {
-    size_t i, n = 0;
-    char *bytes;
-    if (text->length > (((size_t)-1) - 1) / 3) abort();
-    bytes = malloc(3 * text->length + 1);
-    if (!bytes) abort();
-    for (i = 0; i < text->length; i++) {
-        uint32_t c = text->text[i];
-        if (!c && !length) {
-            free(bytes);
-            return 0;
-        }
-        if (c >= 0xd800 && c < 0xdc00 && i + 1 < text->length) {
-            uint32_t low = text->text[i + 1];
-            if (low >= 0xdc00 && low < 0xe000) {
-                c = 0x10000 + ((c - 0xd800) << 10) + low - 0xdc00;
-                i++;
-            }
-        }
-        if (c >= 0xd800 && c < 0xe000) c = 0xfffd;
-        n += cf_ts_core_utf8(bytes + n, c);
-    }
-    bytes[n] = 0;
-    if (length) *length = n;
-    return bytes;
-}
-
 static char *cf_ts_fs_path(const CfTsString *name) {
     char *path = cf_ts_encode_utf8(name, 0);
     if (!path) cf_ts_core_error("node:fs path contains a null byte");
@@ -98,46 +71,10 @@ CfTsAny *__cf_ts_fs_read(const CfTsString *name) {
     return data;
 }
 
-/* Consume a maximal valid prefix of a malformed sequence per replacement
- * character. Enforce the scalar range in the first continuation byte. */
 CfTsString *__cf_ts_buffer_text(const CfTsAny *data) {
-    const unsigned char *bytes = (const unsigned char *)(data + 1);
-    size_t i = 0, n = 0, length;
-    CfTsString *text;
     if (data->tag == CF_TS_STRING) return __cf_ts_string_retain(data->as.string);
     cf_ts_core_expect_tag(data, CF_TS_BUFFER, "Buffer");
-    length = data->as.byte_length;
-    if (length > (((size_t)-1) - sizeof(CfTsString)) / 2) abort();
-    text = cf_ts_new_string(length);
-    while (i < length) {
-        uint32_t c = bytes[i++];
-        if (c >= 0x80) {
-            if (c < 0xc2 || c > 0xf4) c = 0xfffd;
-            else {
-                int extra = c < 0xe0 ? 1 : (c < 0xf0 ? 2 : 3);
-                uint32_t lo = c == 0xe0 ? 0xa0 : (c == 0xf0 ? 0x90 : 0x80);
-                uint32_t hi = c == 0xed ? 0x9f : (c == 0xf4 ? 0x8f : 0xbf);
-                c &= 63 >> extra;
-                while (extra--) {
-                    if (i == length || bytes[i] < lo || bytes[i] > hi) {
-                        c = 0xfffd;
-                        break;
-                    }
-                    c = (c << 6) | (bytes[i++] & 63);
-                    lo = 0x80;
-                    hi = 0xbf;
-                }
-            }
-        }
-        if (c >= 0x10000) {
-            c -= 0x10000;
-            text->text[n++] = 0xd800 + (c >> 10);
-            c = 0xdc00 + (c & 1023);
-        }
-        text->text[n++] = c;
-    }
-    text->length = n;
-    return text;
+    return cf_ts_decode_utf8((const unsigned char *)(data + 1), data->as.byte_length);
 }
 
 void __cf_ts_fs_write(const CfTsString *name, const CfTsAny *data) {

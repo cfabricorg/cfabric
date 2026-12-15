@@ -1,6 +1,7 @@
 /* Standard modules use ordinary file bindings. Aliases and re-exports
  * retain the lowering callback, and only calls introduce runtime references. */
 #include "node_fs.inc"
+#include "node_path.inc"
 
 typedef struct {
     const char *name, *alias;
@@ -10,6 +11,7 @@ typedef struct {
 } TsBuiltinModule;
 
 static const TsBuiltinModule stdlib_modules[] = {
+    {"node:path", "path", path_methods, sizeof(path_methods) / sizeof(*path_methods), parse_path_call},
     {"node:fs", "fs", fs_methods, sizeof(fs_methods) / sizeof(*fs_methods), parse_fs_call},
 };
 

@@ -849,17 +849,17 @@ def case_lisp_vm_capture_fresh(tmp):
     return "matches lisp_vm_capture.c", "native"
 
 
-def case_ts_fs_fresh(tmp):
-    """The node:fs unit must match the runtime source."""
+def case_ts_node_fresh(tmp):
+    """The Node compatibility unit must match the runtime sources."""
     tool = os.path.join(ROOT, "tools", "gen_core_unit.py")
-    source = os.path.join(ROOT, "src", "runtime", "ts", "ts_fs.c")
-    out = os.path.join(tmp, "ts_fs_unit.inc")
-    subprocess.run([sys.executable, tool, out, source], check=True)
-    with open(out) as generated, open(os.path.join(ROOT, "src", "ir", "ts_fs_unit.inc")) as committed:
+    sources = [f"src/runtime/ts/ts_{name}.c" for name in ("utf8", "fs", "path")]
+    out = os.path.join(tmp, "ts_node_unit.inc")
+    subprocess.run([sys.executable, tool, out, *sources], cwd=ROOT, check=True)
+    with open(out) as generated, open(os.path.join(ROOT, "src", "ir", "ts_node_unit.inc")) as committed:
         assert generated.read() == committed.read(), (
-            "src/ir/ts_fs_unit.inc is stale: python3 tools/gen_core_unit.py "
-            "src/ir/ts_fs_unit.inc src/runtime/ts/ts_fs.c")
-    return "matches ts_fs.c", "native"
+            "src/ir/ts_node_unit.inc is stale: python3 tools/gen_core_unit.py "
+            "src/ir/ts_node_unit.inc " + " ".join(sources))
+    return "matches TypeScript Node runtime sources", "native"
 
 
 def case_json_fresh(tmp):
@@ -951,7 +951,7 @@ CASES = [
     ("core_exe", case_core_exe),
     ("core_link", case_core_link),
     ("prelude_fresh", case_prelude_fresh),
-    ("ts_fs_fresh", case_ts_fs_fresh),
+    ("ts_node_fresh", case_ts_node_fresh),
     ("json_fresh", case_json_fresh),
     ("lisp", case_lisp),
     ("lisp_vm_rtl", case_lisp_vm_rtl),
