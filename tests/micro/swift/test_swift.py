@@ -53,6 +53,14 @@ def main():
         ("print(1 && true)", "requires a Bool value"),
         ("switch true { case true: print(1) }",
          "switch on Bool is not in the subset"),
+        ("if let x = 1 { print(1) }",
+         "optional binding requires an optional value"),
+        ("let o: Int? = 1; if let x = o, x { print(1) }",
+         "condition must be a Bool value"),
+        ("while let x = 1 { break }",
+         "optional binding requires an optional value"),
+        ("let o: Int? = 1; while let x = o, x { break }",
+         "condition must be a Bool value"),
     ):
         r = compiler("--lang=swift", "-e", source)
         assert r.returncode != 0 and needle in r.stderr, (source, r.stderr)
@@ -483,6 +491,55 @@ nil
 6
 1
 """),
+        "multi_conditions": ("""func maybe(_ n: Int) -> Int? {
+    if n < 0 { return nil }
+    return n
+}
+func noisy(_ n: Int) -> Int {
+    print(n)
+    return n
+}
+func pairOpt(_ n: Int) -> (Int, Int)? {
+    if n < 0 { return nil }
+    return (n, n + 1)
+}
+func score(_ a: Int, _ b: Int) -> Int {
+    if let x = maybe(a), let y = maybe(noisy(b)), x > 0, y > 0 {
+        return x + y
+    } else {
+        return -1
+    }
+}
+func pairScore(_ n: Int) -> Int {
+    if let (a, b) = pairOpt(n), a > 0 {
+        return a * 10 + b
+    }
+    return -1
+}
+print(score(2, 3))
+print(score(-1, 9))
+print(pairScore(4))
+print(pairScore(-2))
+var i = 5
+var s = 0
+while let v = maybe(i), v > 2 {
+    s = s + v
+    i = i - 1
+}
+print(s)
+var flag = 0
+if true, 2 > 1, 1 < 2 {
+    flag = 7
+}
+print(flag)
+""", """3
+5
+-1
+45
+-1
+12
+7
+"""),
     }
     def expected_text(want):
         return want if isinstance(want, str) else f"{want}\n"
@@ -669,6 +726,25 @@ nil
                     "var i = 0\nvar s = 0\n"
                     "while i < 5 && !(i == 2) { s = s + i; i = i + 1 }\n"
                     "print(s + check(4) + check(-3) + check(1))", 7)
+            run_rtl("multi_conditions",
+                    "func maybe(_ n: Int) -> Int? {\n"
+                    "    if n < 0 { return nil }\n"
+                    "    return n\n}\n"
+                    "func pairOpt(_ n: Int) -> (Int, Int)? {\n"
+                    "    if n < 0 { return nil }\n"
+                    "    return (n, n + 1)\n}\n"
+                    "func score(_ a: Int, _ b: Int) -> Int {\n"
+                    "    if let x = maybe(a), let y = maybe(b), x > 0, y > 0 {\n"
+                    "        return x + y\n"
+                    "    }\n"
+                    "    return -1\n}\n"
+                    "func pairScore(_ n: Int) -> Int {\n"
+                    "    if let (a, b) = pairOpt(n), a > 0 { return a * 10 + b }\n"
+                    "    return -1\n}\n"
+                    "var i = 5\nvar s = 0\n"
+                    "while let v = maybe(i), v > 2 { s = s + v; i = i - 1 }\n"
+                    "print(score(2, 3) + score(-1, 9) + pairScore(4) + "
+                    "pairScore(-2) + s)", 60)
 
     print("swift frontend tests passed")
     return 0

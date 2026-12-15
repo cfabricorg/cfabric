@@ -22,6 +22,14 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift multi-clause conditions and `while let`**: `if` and `while`
+  conditions now parse comma-separated clauses combining optional binding
+  (`let`/`var`, tuple patterns and type annotations) and boolean conditions,
+  evaluating left to right and stopping on the first failure. Later clauses can
+  use earlier bindings; `while let` rebinds and rechecks each iteration and
+  keeps `break` working. Added swiftc-oracle, negative-diagnostic and Verilator
+  tests for multi-clause `if let` and `while let`, and updated Swift
+  docs/roadmap/CHANGELOG.
 - **Swift Bool type and boolean formatting**: added a distinct `Bool` type with
   `Bool` type syntax (including `Bool?`/`Bool??`), boolean-typed `true`/`false`
   literals, comparisons, unary `!`, `&&`/`||` and function parameters/returns.

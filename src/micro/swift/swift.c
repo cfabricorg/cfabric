@@ -1423,67 +1423,60 @@ static void sw_assign_pattern(SwiftParser *p, const SwPat *pat, int node,
     }
 }
 
+static void sw_condition_clauses(SwiftParser *p, uint32_t fail_label) {
+    for (;;) {
+        int line = p->lex.t.line;
+        if (p->lex.t.kind == SW_ID &&
+            (!strcmp(p->lex.t.text, "let") || !strcmp(p->lex.t.text, "var"))) {
+            sw_next(&p->lex);
+            SwPat pat;
+            memset(&pat, 0, sizeof(pat));
+            int root = sw_parse_pattern(p, &pat);
+            int annotated = -1;
+            if (sw_accept_sym(p, ":")) annotated = sw_parse_type(p);
+            sw_expect_sym(p, "=");
+            SwVal val = sw_expr(p, 1);
+            SwVal optval;
+            int inner = -1;
+            if (annotated >= 0 && sw_is_optional(p, annotated)) {
+                optval = sw_convert(p, val, annotated, line);
+                inner = p->types[annotated].inner;
+            } else if (val.type >= 0 && sw_is_optional(p, val.type)) {
+                optval = val;
+                inner = p->types[val.type].inner;
+                if (annotated >= 0 && annotated != inner)
+                    cf_die(line, "swift: optional binding type annotation does not match the optional payload");
+            } else {
+                cf_die(line, "swift: optional binding requires an optional value");
+            }
+            int inner_n = sw_type_nvals(p, inner);
+            if (optval.n != 1 + inner_n)
+                cf_die(line, "swift: optional value has the wrong shape");
+            sw_node(OP_BRZ, 0, 0, optval.w[0], WIRE_NONE, WIRE_NONE,
+                    (int32_t)fail_label);
+            SwVal bound;
+            memset(&bound, 0, sizeof(bound));
+            bound.type = inner;
+            bound.n = inner_n;
+            for (int i = 0; i < inner_n; i++) bound.w[i] = optval.w[1 + i];
+            sw_bind_pattern(p, &pat, root, bound, inner, line);
+        } else {
+            SwVal cond = sw_expr(p, 1);
+            uint16_t cw = sw_cond(p, cond, line);
+            sw_node(OP_BRZ, 0, 0, cw, WIRE_NONE, WIRE_NONE, (int32_t)fail_label);
+        }
+        if (!sw_accept_sym(p, ",")) break;
+    }
+}
+
 static void sw_if(SwiftParser *p) {
     int line = p->lex.t.line;
-    /* if let pattern = optional { ... } else { ... } */
-    if (p->lex.t.kind == SW_ID &&
-        (!strcmp(p->lex.t.text, "let") || !strcmp(p->lex.t.text, "var"))) {
-        sw_next(&p->lex);
-        SwPat pat;
-        memset(&pat, 0, sizeof(pat));
-        int root = sw_parse_pattern(p, &pat);
-        int annotated = -1;
-        if (sw_accept_sym(p, ":")) annotated = sw_parse_type(p);
-        sw_expect_sym(p, "=");
-        SwVal val = sw_expr(p, 1);
-        SwVal optval;
-        int inner = -1;
-        if (annotated >= 0 && sw_is_optional(p, annotated)) {
-            optval = sw_convert(p, val, annotated, line);
-            inner = p->types[annotated].inner;
-        } else if (val.type >= 0 && sw_is_optional(p, val.type)) {
-            optval = val;
-            inner = p->types[val.type].inner;
-            if (annotated >= 0 && annotated != inner)
-                cf_die(line, "swift: 'if let' type annotation does not match the optional payload");
-        } else {
-            cf_die(line, "swift: 'if let' requires an optional value");
-        }
-        int inner_n = sw_type_nvals(p, inner);
-        if (optval.n != 1 + inner_n)
-            cf_die(line, "swift: optional value has the wrong shape");
-        uint32_t else_label = cf_new_label(line);
-        uint32_t end_label = cf_new_label(line);
-        sw_node(OP_BRZ, 0, 0, optval.w[0], WIRE_NONE, WIRE_NONE, (int32_t)else_label);
-        unsigned saved = p->var_count;
-        SwVal bound;
-        memset(&bound, 0, sizeof(bound));
-        bound.type = inner;
-        bound.n = inner_n;
-        for (int i = 0; i < inner_n; i++) bound.w[i] = optval.w[1 + i];
-        sw_bind_pattern(p, &pat, root, bound, inner, line);
-        sw_block(p);
-        p->var_count = saved;
-        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end_label);
-        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)else_label);
-        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "else")) {
-            sw_next(&p->lex);
-            if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "if")) {
-                sw_next(&p->lex);
-                sw_if(p);
-            } else {
-                sw_block(p);
-            }
-        }
-        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end_label);
-        return;
-    }
-    SwVal cond = sw_expr(p, 1);
-    uint16_t cw = sw_cond(p, cond, line);
     uint32_t else_label = cf_new_label(line);
     uint32_t end_label = cf_new_label(line);
-    sw_node(OP_BRZ, 0, 0, cw, WIRE_NONE, WIRE_NONE, (int32_t)else_label);
+    unsigned saved = p->var_count;
+    sw_condition_clauses(p, else_label);
     sw_block(p);
+    p->var_count = saved;
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "else")) {
         sw_next(&p->lex);
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end_label);
@@ -1933,14 +1926,14 @@ static void sw_stmt(SwiftParser *p) {
         uint32_t start = cf_new_label(tok.line);
         uint32_t end = cf_new_label(tok.line);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)start);
-        SwVal cond = sw_expr(p, 1);
-        uint16_t cw = sw_cond(p, cond, tok.line);
-        sw_node(OP_BRZ, 0, 0, cw, WIRE_NONE, WIRE_NONE, (int32_t)end);
+        unsigned saved = p->var_count;
+        sw_condition_clauses(p, end);
         if (p->break_depth == SW_MAX_BREAK)
             cf_die(tok.line, "swift: nested switch/while too deep");
         p->break_labels[p->break_depth++] = end;
         sw_block(p);
         p->break_depth--;
+        p->var_count = saved;
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)start);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
         return;
