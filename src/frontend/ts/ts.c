@@ -15,7 +15,7 @@ enum {
     TS_IF, TS_ELSE, TS_WHILE, TS_TRUE, TS_FALSE, TS_NULL, TS_UNDEFINED, TS_VOID,
     TS_IMPORT, TS_INTERFACE, TS_EXTENDS, TS_DEFAULT,
     TS_FOR, TS_BREAK, TS_CONTINUE, TS_INC, TS_DEC, TS_ADD_ASSIGN, TS_SUB_ASSIGN,
-    TS_TYPEOF, TS_OPTIONAL, TS_NULLISH, TS_THROW, TS_NEW,
+    TS_TYPEOF, TS_OPTIONAL, TS_NULLISH, TS_THROW, TS_NEW, TS_ENUM,
     TS_TEMPLATE_HEAD, TS_TEMPLATE_MIDDLE, TS_TEMPLATE_END,
     TS_EQ, TS_NE, TS_LE, TS_GE, TS_AND, TS_OR, TS_UNSUPPORTED,
 };
@@ -98,7 +98,7 @@ typedef struct {
     bool loading;
 } TsFile;
 
-enum TsBindingKind { TS_TYPE, TS_FUNC, TS_NATIVE, TS_GLOBAL };
+enum TsBindingKind { TS_TYPE, TS_FUNC, TS_NATIVE, TS_GLOBAL, TS_ENUM_OBJECT };
 typedef struct {
     CfStr name;
     uint32_t file, id;
@@ -111,6 +111,7 @@ typedef struct {
     uint32_t file;
     int global; /* -1 for a call statement */
     uint8_t type;
+    bool is_enum;
 } TsInitializer;
 
 static TsFile files[TS_MAX_FILES];
@@ -153,10 +154,11 @@ static int keyword(CfStr name) {
         {CF_STR_INIT("continue"), TS_CONTINUE},
         {CF_STR_INIT("typeof"), TS_TYPEOF},
         {CF_STR_INIT("throw"), TS_THROW}, {CF_STR_INIT("new"), TS_NEW},
+        {CF_STR_INIT("enum"), TS_ENUM},
     };
     static const char *const reserved[] = {
         "await", "case", "catch", "class", "debugger",
-        "delete", "do", "enum", "finally", "implements",
+        "delete", "do", "finally", "implements",
         "in", "instanceof", "package", "private",
         "protected", "public", "static", "super", "switch", "this",
         "try", "var", "with", "yield",
@@ -310,6 +312,8 @@ static void bind_name(TsParser *p, TsToken name, enum TsBindingKind kind, uint32
 }
 
 static void skip_body(TsParser *p);
+static void enter(TsParser *p);
+static uint8_t parse_type(TsParser *p, bool allow_void, bool native_spec, bool allow_int32);
 
 static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool allow_int32) {
     TsToken tok = p->lex.token;
@@ -318,7 +322,8 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
         skip_body(p);
         return TS_TYPE_ANY;
     }
-    if (!native_spec && (take(p, TS_UNDEFINED) || take(p, TS_NULL) || take(p, TS_STRING)))
+    if (!native_spec && (take(p, TS_UNDEFINED) || take(p, TS_NULL) || take(p, TS_STRING) ||
+                         take(p, TS_NUM) || take(p, TS_TRUE) || take(p, TS_FALSE)))
         return TS_TYPE_ANY;
     if (take(p, TS_NAME)) {
         if (cf_str_eq(tok.text, CF_STR_LIT("number"))) return TY_F64;
@@ -326,8 +331,22 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
         if (!native_spec && cf_str_eq(tok.text, CF_STR_LIT("string"))) return TS_TYPE_STRING;
         if (!native_spec) {
             const TsBinding *binding = find_binding(p->file, tok.text);
+            bool record = cf_str_eq(tok.text, CF_STR_LIT("Record"));
+            if (record || cf_str_eq(tok.text, CF_STR_LIT("Array")) ||
+                cf_str_eq(tok.text, CF_STR_LIT("ReadonlyArray"))) {
+                enter(p);
+                expect(p, '<', "'<' before type arguments");
+                parse_type(p, false, false, false);
+                if (record) {
+                    expect(p, ',', "',' before Record value type");
+                    parse_type(p, false, false, false);
+                }
+                expect(p, '>', "'>' after type arguments");
+                p->depth--;
+                return TS_TYPE_ANY;
+            }
             if (cf_str_eq(tok.text, CF_STR_LIT("any")) || cf_str_eq(tok.text, CF_STR_LIT("unknown")) ||
-                (binding && binding->kind == TS_TYPE)) return TS_TYPE_ANY;
+                (binding && (binding->kind == TS_TYPE || binding->kind == TS_ENUM_OBJECT))) return TS_TYPE_ANY;
         }
         if (allow_int32 && cf_str_eq(tok.text, CF_STR_LIT("Int32"))) return TY_I32;
     }
@@ -339,7 +358,7 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
 static uint8_t parse_type(TsParser *p, bool allow_void, bool native_spec, bool allow_int32) {
     if (native_spec) return type_atom(p, allow_void, true, allow_int32);
     uint8_t result = TY_VOID;
-    bool compound = false;
+    bool compound = take(p, '|'); /* a multiline union can start with '|' */
     do {
         bool readonly = take_word(p, CF_STR_LIT("readonly"));
         uint8_t type = type_atom(p, allow_void, false, false);
@@ -735,14 +754,15 @@ static TsValue global_value(TsParser *p, uint32_t id) {
 
 static bool variable(TsParser *p, CfStr name) {
     const TsBinding *binding = find_binding(p->file, name);
-    return find_local(p, name) || (binding && binding->kind == TS_GLOBAL);
+    return find_local(p, name) || (binding && (binding->kind == TS_GLOBAL || binding->kind == TS_ENUM_OBJECT));
 }
 
 static TsValue local_value(TsParser *p, TsToken name) {
     TsLocal *local = find_local(p, name.text);
     if (local) return retain_value(p, (TsValue){local->type, read_slot(p, local->type, local->slot)});
     const TsBinding *binding = find_binding(p->file, name.text);
-    if (binding && binding->kind == TS_GLOBAL) return retain_value(p, global_value(p, binding->id));
+    if (binding && (binding->kind == TS_GLOBAL || binding->kind == TS_ENUM_OBJECT))
+        return retain_value(p, global_value(p, binding->id));
     cf_die(name.line, "TypeScript: unknown variable '%.*s'", CF_STR_FMT(name.text));
 }
 
@@ -765,6 +785,12 @@ static TsValue object_key(TsParser *p) {
     return ascii_literal(p, token.text);
 }
 
+static void set_property(TsParser *p, TsValue object, TsValue key, TsValue value, int line) {
+    TsValue args[] = {object, key, coerce(p, line, TS_TYPE_ANY, value)};
+    runtime_call(p, CF_STR_LIT("__cf_ts_object_set"), TY_VOID, args, 3);
+    release_value(p, args[2]);
+}
+
 static TsValue object_literal(TsParser *p) {
     TsValue object = runtime_call(p, CF_STR_LIT("__cf_ts_any_object"), TS_TYPE_ANY, NULL, 0);
     while (p->lex.token.kind != '}') {
@@ -774,9 +800,7 @@ static TsValue object_literal(TsParser *p) {
         if (take(p, ':')) value = expression(p, 1);
         else if (property.kind == TS_NAME) value = local_value(p, property);
         else cf_die(p->lex.token.line, "TypeScript: expected ':' after object property name");
-        TsValue args[] = {object, key, coerce(p, property.line, TS_TYPE_ANY, value)};
-        runtime_call(p, CF_STR_LIT("__cf_ts_object_set"), TY_VOID, args, 3);
-        release_value(p, args[2]);
+        set_property(p, object, key, value, property.line);
         if (!take(p, ',')) break;
     }
     expect(p, '}', "'}' after object literal");
@@ -1983,10 +2007,10 @@ static void register_import(TsParser *p) {
     p->lex = after;
 }
 
-static void register_constant(TsParser *p, bool exported) {
+static void register_constant(TsParser *p, bool exported, bool is_enum) {
     TsToken name = name_token(p);
-    uint8_t type = take(p, ':') ? parse_type(p, false, false, false) : TY_VOID;
-    expect(p, '=', "'=' in constant declaration");
+    uint8_t type = !is_enum && take(p, ':') ? parse_type(p, false, false, false) : TY_VOID;
+    if (!is_enum) expect(p, '=', "'=' in constant declaration");
     if (g_cf.global_count >= MAX_GLOBALS || g_cf.data_used > DATA_ARENA_SIZE - 8)
         cf_die(name.line, "TypeScript: too many module constants");
     uint32_t id = g_cf.global_count++;
@@ -1996,8 +2020,12 @@ static void register_constant(TsParser *p, bool exported) {
     snprintf(global->name, sizeof(global->name), ".Lcf_ts_const_%u", id);
     memset(g_cf.data_arena + g_cf.data_used, 0, 8);
     g_cf.data_used += 8;
-    bind_name(p, name, TS_GLOBAL, id, exported);
-    initializers[initializer_count++] = (TsInitializer){p->lex, p->file, (int)id, type};
+    bind_name(p, name, is_enum ? TS_ENUM_OBJECT : TS_GLOBAL, id, exported);
+    initializers[initializer_count++] = (TsInitializer){p->lex, p->file, (int)id, type, is_enum};
+    if (is_enum) {
+        skip_body(p);
+        return;
+    }
     while (p->lex.token.kind && p->lex.token.kind != ';') advance(&p->lex);
     expect(p, ';', "';' after constant");
 }
@@ -2033,10 +2061,12 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
         } else {
             if (initializer_count == MAX_CORES)
                 cf_die(p->lex.token.line, "TypeScript: too many module initializers");
-            if (take(p, TS_CONST)) {
-                register_constant(p, exported);
+            if (p->lex.token.kind == TS_ENUM || p->lex.token.kind == TS_CONST) {
+                bool is_enum = p->lex.token.kind == TS_ENUM;
+                advance(&p->lex);
+                register_constant(p, exported, is_enum);
             } else if (!exported && (p->lex.token.kind == TS_CONSOLE || p->lex.token.kind == TS_NAME)) {
-                initializers[initializer_count++] = (TsInitializer){p->lex, file, -1, TY_VOID};
+                initializers[initializer_count++] = (TsInitializer){p->lex, file, -1, TY_VOID, false};
                 if (p->lex.token.kind == TS_CONSOLE) console_log_start(p);
                 else {
                     name_token(p);
@@ -2059,6 +2089,44 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
     g_cf.diagnostic_file = files[importer].path;
 }
 
+/* Numeric members install both directions. String members only map the
+ * identifier to its value and cannot seed an implicit numeric successor. */
+static TsValue enum_object(TsParser *p) {
+    expect(p, '{', "'{' before enum members");
+    TsValue object = runtime_call(p, CF_STR_LIT("__cf_ts_any_object"), TS_TYPE_ANY, NULL, 0);
+    double next = 0;
+    bool automatic = true;
+    while (p->lex.token.kind != '}') {
+        TsToken name = name_token(p);
+        TsValue key = ascii_literal(p, name.text);
+        bool explicit = take(p, '=');
+        if (explicit && p->lex.token.kind == TS_STRING) {
+            set_property(p, object, key, string_literal(p, p->lex.token), name.line);
+            advance(&p->lex);
+            automatic = false;
+        } else {
+            if (explicit) {
+                bool negative = take(p, '-');
+                TsToken number = p->lex.token;
+                expect(p, TS_NUM, "a string or numeric enum literal");
+                next = decimal_literal(number);
+                if (negative) next = -next;
+                automatic = true;
+            } else if (!automatic) {
+                cf_die(name.line, "TypeScript: enum member after string requires an initializer");
+            }
+            set_property(p, object, key, number_value(p, next), name.line);
+            char text[CF_TS_NUMBER_TEXT];
+            size_t length = cf_ts_format_number(next, text);
+            set_property(p, object, ascii_literal(p, cf_str(text, length)), key, name.line);
+            next++;
+        }
+        if (!take(p, ',')) break;
+    }
+    expect(p, '}', "'}' after enum members");
+    return object;
+}
+
 static void lower_initializers(TsParser *p) {
     /* Dependencies run before their importers, even for an import appearing
      * after the first executable statement of the importing file. */
@@ -2073,8 +2141,8 @@ static void lower_initializers(TsParser *p) {
                 statement(p);
             } else {
                 int line = p->lex.token.line;
-                TsValue value = expression(p, 1);
-                expect(p, ';', "';' after constant");
+                TsValue value = init.is_enum ? enum_object(p) : expression(p, 1);
+                if (!init.is_enum) expect(p, ';', "';' after constant");
                 if (init.type != TY_VOID) value = coerce(p, line, init.type, value);
                 value = coerce(p, line, TS_TYPE_ANY, value);
                 store_part_word(p, global_address(p, init.global), 0, value.wire, false);

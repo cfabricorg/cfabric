@@ -307,6 +307,30 @@ def test_examples():
             run(examples / name, stdout=output, no_opt=no_opt)
 
 
+def test_enums():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / "ops.ts").write_text("""
+            export enum Op { Add = "+", Sub = "-", }
+            export enum Width { Default, Byte = 8, Next, Signed = -1 }
+            export type Name = | "plus" | "minus";
+            export const ops: Record<Name, Op> = {plus: Op.Add, minus: Op.Sub};
+            export function get(list: ReadonlyArray<Op>): Op {return list[0];}
+        """)
+        src = root / "main.ts"
+        src.write_text("""
+            import {Op, Width as Size, get, ops} from "./ops";
+            console.log(JSON.stringify(Op));
+            console.log(get([ops.plus]));
+            console.log(JSON.stringify([Size.Default, Size.Next, Size[8], Size[-1]]));
+            console.log(Op["+"]);
+        """)
+        for no_opt in (False, True):
+            run(src, no_opt=no_opt, stdout='{"Add":"+","Sub":"-"}\n+\n[0,9,"Byte","Signed"]\nundefined\n')
+    run("--lang=ts", "-e", 'enum E {A="a", B}', expected=1, error="requires an initializer")
+    run("--lang=ts", "-e", 'enum E {A=fn()}', expected=1, error="enum literal")
+
+
 def test_call_statements():
     source = """
         function check(label: string, ok: boolean): void {
@@ -761,6 +785,7 @@ if __name__ == "__main__":
         test_json()
         test_concat_lowering()
         test_examples()
+        test_enums()
         test_call_statements()
         test_templates()
         test_conditional_expressions()

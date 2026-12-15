@@ -83,14 +83,17 @@ file. An explicit `import type` needs no runtime file. Each dependency runs
 once before its importer. Cyclic imports are diagnosed. Default imports are
 reserved for native modules.
 
-Functions, module-level `const` declarations, interfaces and type aliases can
-be exported. The generated entry point initializes module constants, runs
+Functions, module-level `const` declarations, enums, interfaces and type aliases
+can be exported. Enums accept string and decimal number literals, including
+automatic numbering and reverse lookup for numeric members.
+The generated entry point initializes module constants, runs
 top-level logs, calls the root file's `main`, then releases the constants.
 Use that entry point for programs with module constants. Functions called
 directly through the embedding API have no initialized module state.
 
-Interfaces, inline object types, unions, `unknown`, arrays such as `string[]`
-and `readonly Item[]`, and type aliases use the boxed representation. These
+Interfaces, inline object types, unions, `unknown`, `Record<K, V>`, arrays
+(`string[]`, `readonly Item[]`, `Array<T>`, `ReadonlyArray<T>`) and type
+aliases use the boxed representation. These
 annotations do not perform structural type checking. Primitive annotations on
 function boundaries still select the native ABI.
 
