@@ -19,8 +19,11 @@ S1 (the five benchmark kernels use only this):
 
 - top-level `func name(_ a: Int, ...) -> Int { ... }` (or unlabeled `a: Int`)
 - `let` / `var` with reassignment, `if`/`else` (and `else if`), `while`, `return`
-- integer literals, `+ - * / %`, comparisons, unary `-`/`!`, parentheses
-- top-level statements, `print(expr)` (prints with `%lld`)
+- integer literals, `true`/`false`, `+ - * / %`, comparisons, unary `-`/`!`,
+  parentheses; comparisons and logical `!` produce `Bool`, arithmetic requires
+  `Int`, and conditions require `Bool`
+- top-level statements, `print(expr)` (`Int` with `%lld`, `Bool` as
+  `true`/`false`)
 - recursive calls
 
 S2 additions:
@@ -71,13 +74,19 @@ S2 additions:
   called before its definition and mutually recursive functions work natively
   (for example `even`/`odd`). Self-recursive and mutually recursive functions
   also work on RTL (see below).
+- `Bool`: `true` / `false`, function parameters/returns, struct fields,
+  `Bool?`/`Bool??`, equality and ordering comparisons, `!`, `&&`/`||`.
+  Conditions (`if`, `while`) require `Bool`; arithmetic requires `Int`.
+  Optional comparisons (`== nil`, `!= nil`, optional equality) return `Bool`.
+  `switch` on `Bool` is diagnosed; optional Bool switch via
+  `case nil` / `.some(let b)` works.
 - `print` with multiple arguments and non-scalar values: structs print as
   `Point(x: 3, y: 4)`, tuples as `(1, (2, 3))`, payload-free enums as the case
   name (`green`), payload enums with values and declared labels
-  (`circle(4)`, `box(x: 1, y: 2)`), optionals as `Optional(5)` / `nil`, and
-  multiple arguments are space-separated. Nested struct values use CFabric's
-  canonical `Point(...)` spelling without Swift's module-qualified reflection
-  prefix.
+  (`circle(4)`, `box(x: 1, y: 2)`), booleans as `true` / `false`, optionals as
+  `Optional(5)` / `Optional(true)` / `nil`, and multiple arguments are
+  space-separated. Nested struct values use CFabric's canonical `Point(...)`
+  spelling without Swift's module-qualified reflection prefix.
 
 Struct/tuple/optional flattening is capped at 16 fields / 32 wires.
 
@@ -103,9 +112,9 @@ frames, non-64-bit signatures, tail-call lowering or other unsupported shapes
 still get a clear mutual-recursion diagnostic instead of cyclic module
 instantiation.
 
-Non-scalar `print` on RTL emits the scalar leaves as `PRINTF=` lines in order
-(and prints nothing for case names or `nil`), while native output matches
-Swift's textual formatting.
+Non-scalar `print` on RTL emits the scalar integer leaves as `PRINTF=` lines
+in order (and prints nothing for case names, booleans or `nil`), while native
+output matches Swift's textual formatting.
 
 Not in the subset: arrays, strings, protocols, generics, closures, ARC,
 throwing/async functions, and the full Swift standard library. Division by
@@ -119,13 +128,15 @@ Lisp, Scheme and C suites; `tools/oracle.py` runs `swiftc -O` and the direct IR
 lowering side by side and requires identical checksums.
 `tests/micro/swift/test_swift.py` (`make test-swift`) covers S1, the S2
 cases (including tuple assignment, short-circuit operators, optional switch,
-optional binding destructuring, nested optional patterns, mutual recursion,
-non-scalar/multi-argument printing, compared against `swiftc -O` when it is
-installed), and Verilator runs of non-recursive, self-recursive, struct-return,
-SCC-mutual, short-circuit, optional-switch and nested-pattern RTL. The frontend is enabled in the Makefile build with `MICRO` containing
+optional binding destructuring, nested optional patterns, Bool semantics,
+mutual recursion, non-scalar/multi-argument printing, compared against
+`swiftc -O` when it is installed), and Verilator runs of non-recursive,
+self-recursive, struct-return, SCC-mutual, short-circuit, optional-switch,
+nested-pattern and boolean-condition RTL. The frontend is enabled in the Makefile build with `MICRO` containing
 `swift` (`CF_MICRO_SWIFT`); the embeddable meson build sets it to 0.
 
 ## Next
 
-Next: the micro-frontend Q2 conformance pass, then S4/S5 (classes/protocols
-and actors) on the Phase G runtime.
+Next: multi-clause conditions (`if let a = optA, let b = optB`, `while let`)
+and optional constructor expressions (`.some(...)`, `.none`), then S4/S5
+(classes/protocols and actors) on the Phase G runtime.

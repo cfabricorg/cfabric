@@ -49,7 +49,9 @@ typedef struct {
 #define SW_MAX_VARS 128
 #define SW_MAX_BREAK 16
 
-typedef enum { SW_T_INT, SW_T_ENUM, SW_T_OPTIONAL, SW_T_STRUCT } SwTKind;
+typedef enum { SW_T_INT, SW_T_BOOL, SW_T_ENUM, SW_T_OPTIONAL, SW_T_STRUCT } SwTKind;
+
+enum { SW_TYPE_INT = 0, SW_TYPE_BOOL = 1 };
 
 typedef struct {
     SwTKind kind;
@@ -215,7 +217,8 @@ static int sw_type_intern(SwiftParser *p, SwTKind kind, int ref, int inner) {
 }
 
 static int sw_type_lookup(SwiftParser *p, const char *name, int line) {
-    if (!strcmp(name, "Int")) return 0;
+    if (!strcmp(name, "Int")) return SW_TYPE_INT;
+    if (!strcmp(name, "Bool")) return SW_TYPE_BOOL;
     for (int i = 0; i < p->enum_count; i++)
         if (!strcmp(p->enums[i].name, name)) return p->enums[i].type_id;
     for (int i = 0; i < p->struct_count; i++)
@@ -238,6 +241,10 @@ static int sw_type_nvals(SwiftParser *p, int type) {
 
 static int sw_is_struct(SwiftParser *p, int type) {
     return type >= 0 && p->types[type].kind == SW_T_STRUCT;
+}
+
+static int sw_is_bool(SwiftParser *p, int type) {
+    return type >= 0 && p->types[type].kind == SW_T_BOOL;
 }
 
 static int sw_is_optional(SwiftParser *p, int type) {
@@ -551,6 +558,17 @@ static void sw_print_value(SwiftParser *p, int type, SwVal value, int line) {
         sw_emit_printf(p, "", 1, value.w[0]);
         return;
     }
+    if (t->kind == SW_T_BOOL) {
+        uint32_t true_lbl = cf_new_label(line);
+        uint32_t done = cf_new_label(line);
+        sw_node(OP_BRNZ, 0, 0, value.w[0], WIRE_NONE, WIRE_NONE, (int32_t)true_lbl);
+        sw_print_text(p, "false");
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)true_lbl);
+        sw_print_text(p, "true");
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+        return;
+    }
     if (t->kind == SW_T_STRUCT) {
         SwStruct *sd = &p->structs[t->ref];
         char head[96];
@@ -715,11 +733,33 @@ static uint16_t sw_scalar(SwiftParser *p, SwVal v, const char *where, int line) 
     return v.w[0];
 }
 
+static uint16_t sw_int_wire(SwiftParser *p, SwVal v, const char *where, int line) {
+    if (v.n != 1 || sw_is_struct(p, v.type))
+        cf_die(line, "swift: %s requires a scalar value", where);
+    if (sw_is_optional(p, v.type))
+        cf_die(line, "swift: %s cannot use an optional value; unwrap it with ! or ??", where);
+    if (sw_is_bool(p, v.type))
+        cf_die(line, "swift: %s requires an Int value", where);
+    return v.w[0];
+}
+
+static uint16_t sw_bool_wire(SwiftParser *p, SwVal v, const char *where, int line) {
+    if (v.n != 1 || sw_is_struct(p, v.type))
+        cf_die(line, "swift: %s requires a Bool value", where);
+    if (sw_is_optional(p, v.type))
+        cf_die(line, "swift: %s cannot use an optional value; unwrap it with ! or ??", where);
+    if (!sw_is_bool(p, v.type))
+        cf_die(line, "swift: %s requires a Bool value", where);
+    return v.w[0];
+}
+
 static uint16_t sw_cond(SwiftParser *p, SwVal v, int line) {
     if (v.n != 1 || sw_is_struct(p, v.type))
-        cf_die(line, "swift: condition must be a scalar");
+        cf_die(line, "swift: condition must be a Bool value");
     if (sw_is_optional(p, v.type))
         cf_die(line, "swift: condition cannot be an optional; use 'if let' or unwrap it");
+    if (!sw_is_bool(p, v.type))
+        cf_die(line, "swift: condition must be a Bool value");
     return v.w[0];
 }
 
@@ -858,7 +898,7 @@ static SwVal sw_primary(SwiftParser *p) {
             sw_next(&p->lex);
             SwVal v;
             memset(&v, 0, sizeof(v));
-            v.type = 0;
+            v.type = SW_TYPE_BOOL;
             v.n = 1;
             v.w[0] = sw_const(!strcmp(tok.text, "true") ? 1 : 0);
             return v;
@@ -1022,11 +1062,11 @@ static SwVal sw_unary(SwiftParser *p) {
         int line = p->lex.t.line;
         sw_next(&p->lex);
         SwVal value = sw_unary(p);
-        uint16_t w = sw_scalar(p, value, "unary '-'", line);
+        uint16_t w = sw_int_wire(p, value, "unary '-'", line);
         uint16_t zero = sw_const(0);
         SwVal r;
         memset(&r, 0, sizeof(r));
-        r.type = 0;
+        r.type = SW_TYPE_INT;
         r.n = 1;
         r.w[0] = sw_node(OP_SUB, FLAG_PURE, 0, zero, w, WIRE_NONE, 0);
         return r;
@@ -1045,11 +1085,11 @@ static SwVal sw_unary(SwiftParser *p) {
             for (int i = 0; i < n; i++) r.w[i] = value.w[1 + i];
             return r;
         }
-        uint16_t w = sw_scalar(p, value, "unary '!'", line);
+        uint16_t w = sw_bool_wire(p, value, "unary '!'", line);
         uint16_t zero = sw_const(0);
         SwVal r;
         memset(&r, 0, sizeof(r));
-        r.type = 0;
+        r.type = SW_TYPE_BOOL;
         r.n = 1;
         r.w[0] = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, w, zero,
                          WIRE_NONE, 0);
@@ -1084,7 +1124,7 @@ static SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
         if (!is_eq) cf_die(line, "swift: optional values only support == and != comparison");
         SwVal r;
         memset(&r, 0, sizeof(r));
-        r.type = 0;
+        r.type = SW_TYPE_BOOL;
         r.n = 1;
         if (left.type == -1 && right.type == -1) {
             r.w[0] = sw_const(!strcmp(op, "==") ? 1 : 0);
@@ -1119,11 +1159,25 @@ static SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
         }
         cf_die(line, "swift: invalid comparison between optional and non-optional");
     }
-    uint16_t lw = sw_scalar(p, left, op, line);
-    uint16_t rw = sw_scalar(p, right, op, line);
+    int is_arith = !strcmp(op, "+") || !strcmp(op, "-") || !strcmp(op, "*") ||
+                   !strcmp(op, "/") || !strcmp(op, "%");
+    int is_order = !strcmp(op, "<") || !strcmp(op, "<=") ||
+                   !strcmp(op, ">") || !strcmp(op, ">=");
+    uint16_t lw, rw;
+    if (is_arith) {
+        lw = sw_int_wire(p, left, op, line);
+        rw = sw_int_wire(p, right, op, line);
+    } else {
+        if (is_eq && sw_is_bool(p, left.type) != sw_is_bool(p, right.type))
+            cf_die(line, "swift: cannot compare a Bool with an Int");
+        lw = sw_scalar(p, left, op, line);
+        rw = sw_scalar(p, right, op, line);
+        if (is_order && (sw_is_bool(p, left.type) || sw_is_bool(p, right.type)))
+            cf_die(line, "swift: ordering comparison requires Int values");
+    }
     SwVal r;
     memset(&r, 0, sizeof(r));
-    r.type = 0;
+    r.type = is_arith ? SW_TYPE_INT : SW_TYPE_BOOL;
     r.n = 1;
     if (!strcmp(op, "+")) r.w[0] = sw_node(OP_ADD, FLAG_PURE, 0, lw, rw, WIRE_NONE, 0);
     else if (!strcmp(op, "-")) r.w[0] = sw_node(OP_SUB, FLAG_PURE, 0, lw, rw, WIRE_NONE, 0);
@@ -1147,23 +1201,23 @@ static SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
 static SwVal sw_short_circuit(SwiftParser *p, SwVal left, const char *op,
                               int prec, int line) {
     int is_and = !strcmp(op, "&&");
-    uint16_t lw = sw_scalar(p, left, is_and ? "left operand of '&&'"
-                                            : "left operand of '||'", line);
+    uint16_t lw = sw_bool_wire(p, left, is_and ? "left operand of '&&'"
+                                               : "left operand of '||'", line);
     uint16_t result_slot = sw_new_slot(p->core);
     sw_write_slot(result_slot, sw_const(is_and ? 0 : 1));
     uint32_t end = cf_new_label(line);
     sw_node(is_and ? OP_BRZ : OP_BRNZ, 0, 0, lw, WIRE_NONE, WIRE_NONE,
             (int32_t)end);
     SwVal right = sw_expr(p, prec + 1);
-    uint16_t rw = sw_scalar(p, right, is_and ? "right operand of '&&'"
-                                             : "right operand of '||'", line);
+    uint16_t rw = sw_bool_wire(p, right, is_and ? "right operand of '&&'"
+                                                : "right operand of '||'", line);
     uint16_t truth = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, rw,
                              sw_const(0), WIRE_NONE, 0);
     sw_write_slot(result_slot, truth);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
     SwVal out;
     memset(&out, 0, sizeof(out));
-    out.type = 0;
+    out.type = SW_TYPE_BOOL;
     out.n = 1;
     out.w[0] = sw_read_slot(result_slot);
     return out;
@@ -1760,6 +1814,8 @@ static void sw_switch(SwiftParser *p) {
         cf_die(line, "swift: switch value has no type");
     if (scrut.n < 1 || sw_is_struct(p, scrut.type))
         cf_die(line, "swift: switch requires a scalar, enum or optional value");
+    if (sw_is_bool(p, scrut.type))
+        cf_die(line, "swift: switch on Bool is not in the subset");
     uint32_t end_label = cf_new_label(line);
     if (p->break_depth == SW_MAX_BREAK)
         cf_die(line, "swift: nested switch/while too deep");
@@ -2292,9 +2348,10 @@ void swift_compile_pipeline(const char *source, const char *path) {
     g_cf.str_used = 0;
     g_cf.diagnostic_file = path;
 
-    /* Type 0 is Int. */
-    p.types[0] = (SwType){SW_T_INT, 0, 0};
-    p.type_count = 1;
+    /* Types 0 and 1 are Int and Bool. */
+    p.types[SW_TYPE_INT] = (SwType){SW_T_INT, 0, 0};
+    p.types[SW_TYPE_BOOL] = (SwType){SW_T_BOOL, 0, 0};
+    p.type_count = 2;
 
     p.main_core = g_cf.core_count++;
     IPCore *main = &g_cf.cores[p.main_core];

@@ -73,7 +73,7 @@ SOURCES = {"swift": SWIFT_Q2, "lisp": LISP_Q2, "ts": TS_Q2}
 DIAGNOSTICS = (
     ("swift", "print(nope)", 1, "unknown variable 'nope'"),
     ("swift", "let x: Int? = 1\nif x && true { print(1) }", 2,
-     "requires a scalar value"),
+     "requires a Bool value"),
     ("lisp", "\n(+ 1 2", 2, "cannot be read"),
     ("lisp", "\n(define pair (lambda (x) (quote (1 2))))", 2,
      "outside the bytecode subset"),

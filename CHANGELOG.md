@@ -22,6 +22,14 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift Bool type and boolean formatting**: added a distinct `Bool` type with
+  `Bool` type syntax (including `Bool?`/`Bool??`), boolean-typed `true`/`false`
+  literals, comparisons, unary `!`, `&&`/`||` and function parameters/returns.
+  Conditions now require `Bool` and arithmetic requires `Int` with explicit
+  diagnostics, while `print` formats booleans as `true`/`false` (and
+  `Optional(true)`/`Optional(false)`/`nil`). Switch on `Bool` is diagnosed;
+  optional Bool switch patterns work. Added swiftc-oracle, negative-diagnostic
+  and Verilator boolean-condition tests; updated Swift docs/roadmap/CHANGELOG.
 - **Micro direct-IR Q2 conformance gate**: added
   `tests/micro/test_micro_q2.py` (`make test-micro-q2`) covering Lisp, Swift
   and TypeScript. It verifies source/line diagnostics with empty stdout on

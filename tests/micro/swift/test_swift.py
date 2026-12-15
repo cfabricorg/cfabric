@@ -47,6 +47,16 @@ def main():
                  "let x: Int? = 1\nswitch x { case .bogus: print(1) }")
     assert r.returncode != 0 and "optional switch only supports" in r.stderr, r.stderr
 
+    for source, needle in (
+        ("if 1 { print(1) }", "condition must be a Bool value"),
+        ("print(true + 1)", "requires an Int value"),
+        ("print(1 && true)", "requires a Bool value"),
+        ("switch true { case true: print(1) }",
+         "switch on Bool is not in the subset"),
+    ):
+        r = compiler("--lang=swift", "-e", source)
+        assert r.returncode != 0 and needle in r.stderr, (source, r.stderr)
+
     # S2: switch, payload-free enums, optionals and flattened structs.
     s2_cases = {
         "switch": ("""func classify(_ n: Int) -> Int {
@@ -423,6 +433,56 @@ print(classifyLit(3) + classifyLit(1))
 -66
 118
 """),
+        "bool_semantics": ("""func isEven(_ n: Int) -> Bool {
+    return n % 2 == 0
+}
+func check(_ n: Int) -> Int {
+    if isEven(n) && n > 0 {
+        return 1
+    }
+    if isEven(n) || n < 0 {
+        return 2
+    }
+    return 3
+}
+let a: Bool = true
+let b: Bool = false
+let c: Bool? = a
+let d: Bool? = nil
+let e: Bool? = true
+print(a)
+print(b)
+print(!a)
+print(a && b)
+print(a || b)
+print(1 < 2, 2 < 1, 3 == 3, 3 != 3, true == false, true != false)
+print(c)
+print(d)
+var extra = 0
+if c == e { extra = extra + 10 }
+if d == nil { extra = extra + 20 }
+if a != b { extra = extra + 30 }
+print(extra)
+print(check(4) + check(-3) + check(1))
+var i = 0
+var s = 0
+while i < 5 && !(i == 2) {
+    s = s + i
+    i = i + 1
+}
+print(s)
+""", """true
+false
+false
+false
+true
+true false true false false true
+Optional(true)
+nil
+60
+6
+1
+"""),
     }
     def expected_text(want):
         return want if isinstance(want, str) else f"{want}\n"
@@ -600,6 +660,15 @@ print(classifyLit(3) + classifyLit(1))
                     "classify2(6) + classify2(-5) + classify2(-20) + "
                     "classifyTuple(3) + classifyTuple(-1) + "
                     "classifyLit(3) + classifyLit(1))", 74)
+            run_rtl("bool_ops",
+                    "func isEven(_ n: Int) -> Bool { return n % 2 == 0 }\n"
+                    "func check(_ n: Int) -> Int {\n"
+                    "    if isEven(n) && n > 0 { return 1 }\n"
+                    "    if isEven(n) || n < 0 { return 2 }\n"
+                    "    return 3\n}\n"
+                    "var i = 0\nvar s = 0\n"
+                    "while i < 5 && !(i == 2) { s = s + i; i = i + 1 }\n"
+                    "print(s + check(4) + check(-3) + check(1))", 7)
 
     print("swift frontend tests passed")
     return 0
