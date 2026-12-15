@@ -75,12 +75,6 @@ CfTsAny *__cf_ts_fs_read(const CfTsString *name) {
     return data;
 }
 
-CfTsString *__cf_ts_buffer_text(const CfTsAny *data) {
-    if (data->tag == CF_TS_STRING) return __cf_ts_string_retain(data->as.string);
-    cf_ts_core_expect_tag(data, CF_TS_BUFFER, "Buffer");
-    return cf_ts_decode_utf8((const unsigned char *)(data + 1), data->as.byte_length);
-}
-
 void __cf_ts_fs_write(const CfTsString *name, const CfTsAny *data) {
     char *path = cf_ts_fs_path(name);
     void *file;

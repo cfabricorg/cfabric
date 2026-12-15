@@ -85,6 +85,12 @@ function main(): void {
 }
 ```
 
+Use the global `Buffer` or import `{Buffer}` from `node:buffer`. Construct
+buffers with `Buffer.alloc(size, numericFill?)`, `Buffer.from(source)` (UTF-8
+string, numeric array or buffer), or `Buffer.concat(list)`. Test values with
+`Buffer.isBuffer(value)`. Buffers support `compare(other)`, `slice(start, end)`
+and `subarray(start, end)`. The current read-only implementation copies slices.
+
 `readFileSync(path)` returns a byte buffer with read-only indexing, `length`
 and `toString()`. To read text directly use `readFileSync(path, "utf8")`.
 `writeFileSync(path, data)` accepts strings and buffers. Text encodings are

@@ -1025,6 +1025,50 @@ def test_commonjs():
             "const obj = {get x() { return this.y == null; }, set x(v) { this.y = v; }, get: 1};")
 
 
+def test_node_buffer():
+    source = r'''
+        import {Buffer as Bytes} from "node:buffer";
+        import buf from "buffer";
+        function main(): void {
+            const data = Bytes.from([0xca, 0xfe, 0xba, 0xbe, -1, 257, 99.9]);
+            console.log(data[4] + ":" + data[5] + ":" + data[6]);
+            console.log(Buffer.alloc(2, 65).toString());
+            console.log(Buffer.alloc(2)[1]);
+            const msg = buf.Buffer.from("Àççêñt🌐", "utf8");
+            console.log(Buffer.isBuffer(Buffer.from(msg)));
+            console.log(Buffer.isBuffer("text"));
+            console.log(msg.slice(-4).toString());
+            console.log(msg.subarray(0, 2).toString("utf-8"));
+            console.log(msg.compare(Buffer.from(msg)));
+            console.log(Buffer.from("ab").compare(Buffer.from("a")));
+            console.log(Buffer.from([127]).compare(Buffer.from([128])));
+            const parts = [Buffer.from("a\0"), Buffer.alloc(0), Buffer.from("b")];
+            const joined = Buffer.concat(parts);
+            console.log(joined.length);
+            console.log(joined[1]);
+            console.log(joined.slice(2).toString());
+            console.log(joined.subarray(9, -5).length);
+            console.log(Buffer.concat([]).length);
+            const boxed: any = "test";
+            console.log(boxed.slice(1, 3));
+        }
+    '''
+    want = "255:1:99\nAA\n0\ntrue\nfalse\n🌐\nÀ\n0\n1\n-1\n3\n0\nb\n0\n0\nes\n"
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
+    with tempfile.TemporaryDirectory() as directory:
+        exe = Path(directory) / "buf"
+        run("--exe", "--gc-functions", "--lang=ts", "-o", exe, "-e", source)
+        run(program=exe, stdout=want)
+    for code, error in (
+        ('Buffer.alloc(-1);', "invalid Buffer size"),
+        ('Buffer.concat(["bad"]);', "expected Buffer"),
+        ('Buffer.from("a", "hex");', "encodings"),
+        ('Buffer.from([true]);', "expected number"),
+    ):
+        run("--lang=ts", "-e", code, expected=1, error=error)
+
+
 def test_child_process():
     if os.name != "posix":
         return
@@ -1041,17 +1085,17 @@ def test_child_process():
             console.log(result.stdout + ":" + result.stderr + ":" + result.status);
             const many = child.spawnSync("sh", ["-c", "head -c 100000 /dev/zero; head -c 90000 /dev/zero >&2"]);
             console.log(many.stdout.length + many.stderr.length);
-            let output = "";
+            let output = Buffer.alloc(0);
             let status = -1;
             const proc = spawn("sh", ["-c", "printf first; printf second >&2; exit 8"]);
-            proc.stdout.on("data", (chunk: Buffer) => { output = chunk.toString(); });
+            proc.stdout.on("data", (chunk: Buffer) => { output = Buffer.concat([output, chunk]); });
             proc.stderr.on("data", chunk => console.log(chunk.toString()));
             proc.stdin.end();
             proc.on("error", onError).on("close", (code: number) => {
                 if (code > 0) { status = code; return; }
                 status = 0;
             });
-            console.log(output + ":" + status);
+            console.log(output.toString("utf8") + ":" + status);
             const normalExit = cp.spawnSync("sh", ["-c", "exit 127"]);
             console.log(normalExit.status);
             const badCwd = cp.spawnSync("sh", ["-c", "exit 0"], {cwd:"/no-such-dir/ts-test"});
@@ -1241,6 +1285,7 @@ if __name__ == "__main__":
         test_native_imports()
         test_mixed_link()
         test_library()
+        test_node_buffer()
         test_child_process()
         test_packages()
         test_commonjs()

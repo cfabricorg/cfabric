@@ -1,19 +1,4 @@
 /* node:fs exports and call lowering. The runtime lives in src/runtime/ts/ts_fs.c. */
-static void utf8_encoding(TsParser *p) {
-    int line = p->lex.token.line;
-    CfStr enc = string_text(p, "a literal UTF-8 encoding");
-    if (!cf_str_eq(enc, CF_STR_LIT("utf8")) && !cf_str_eq(enc, CF_STR_LIT("utf-8")))
-        cf_die(line, "TypeScript: only 'utf8' and 'utf-8' encodings are supported");
-    take(p, ',');
-}
-
-static TsValue buffer_to_string(TsParser *p, TsValue receiver, int line) {
-    if (p->lex.token.kind != ')') utf8_encoding(p);
-    expect(p, ')', "')' after method arguments");
-    TsValue arg = coerce(p, line, TS_TYPE_ANY, receiver);
-    return call_builtin(p, CF_STR_LIT("__cf_ts_buffer_text"), TS_TYPE_STRING, &arg, 1);
-}
-
 enum TsFsMethod { FS_EXISTS, FS_READ, FS_WRITE, FS_RENAME, FS_UNLINK };
 static const char *const fs_methods[] = {
     [FS_EXISTS] = "existsSync", [FS_READ] = "readFileSync", [FS_WRITE] = "writeFileSync",

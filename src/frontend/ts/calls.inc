@@ -10,7 +10,23 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
         return call_builtin(p, CF_STR_LIT("__cf_ts_child_end"), TY_VOID, args, 1);
     }
     if (cf_str_eq(method.text, CF_STR_LIT("toString"))) return buffer_to_string(p, receiver, method.line);
-    if (cf_str_eq(method.text, CF_STR_LIT("push"))) {
+    if (cf_str_eq(method.text, CF_STR_LIT("compare"))) {
+        args[0] = coerce(p, method.line, TS_TYPE_ANY, receiver);
+        args[count++] = coerce(p, method.line, TS_TYPE_ANY, expression(p, 1));
+        helper = CF_STR_LIT("__cf_ts_buffer_compare");
+        result = TY_F64;
+    } else if (cf_str_eq(method.text, CF_STR_LIT("slice")) ||
+               cf_str_eq(method.text, CF_STR_LIT("subarray"))) {
+        bool subarray = cf_str_eq(method.text, CF_STR_LIT("subarray"));
+        if (subarray || receiver.type == TS_TYPE_ANY) result = TS_TYPE_ANY;
+        args[0] = coerce(p, method.line, result, receiver);
+        args[count++] = p->lex.token.kind == ')' ? number_value(p, 0)
+            : coerce(p, method.line, TY_F64, expression(p, 1));
+        args[count++] = take(p, ',') && p->lex.token.kind != ')'
+            ? coerce(p, method.line, TY_F64, expression(p, 1)) : number_value(p, DBL_MAX);
+        helper = subarray ? CF_STR_LIT("__cf_ts_buffer_subarray") :
+                 result == TS_TYPE_ANY ? CF_STR_LIT("__cf_ts_any_slice") : CF_STR_LIT("__cf_ts_string_slice");
+    } else if (cf_str_eq(method.text, CF_STR_LIT("push"))) {
         args[0] = coerce(p, method.line, TS_TYPE_ANY, receiver);
         args[count++] = coerce(p, method.line, TS_TYPE_ANY, expression(p, 1));
         helper = CF_STR_LIT("__cf_ts_array_push");
@@ -33,12 +49,6 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
             args[count++] = coerce(p, method.line, TS_TYPE_STRING, expression(p, 1));
             helper = CF_STR_LIT("__cf_ts_string_includes");
             result = TY_BOOL;
-        } else if (cf_str_eq(method.text, CF_STR_LIT("slice"))) {
-            args[count++] = p->lex.token.kind == ')' ? number_value(p, 0)
-                : coerce(p, method.line, TY_F64, expression(p, 1));
-            args[count++] = take(p, ',') && p->lex.token.kind != ')'
-                ? coerce(p, method.line, TY_F64, expression(p, 1)) : number_value(p, DBL_MAX);
-            helper = CF_STR_LIT("__cf_ts_string_slice");
         } else if (cf_str_eq(method.text, CF_STR_LIT("trim"))) {
             helper = CF_STR_LIT("__cf_ts_string_trim");
         } else {
@@ -176,6 +186,7 @@ static TsValue parse_call(TsParser *p, TsToken name) {
         id = (int)item->id;
     } else if (take(p, '.')) {
         const TsModule *module = find_module(p->file, name.text);
+        if (!binding && cf_str_eq(name.text, CF_STR_LIT("Buffer"))) return parse_buffer_call(p);
         if (!module && cf_str_eq(name.text, CF_STR_LIT("JSON"))) return parse_json_call(p);
         if (!module && cf_str_eq(name.text, CF_STR_LIT("Math"))) return parse_math_call(p);
         if (!module) cf_die(name.line, "TypeScript: unknown native module '%.*s'", CF_STR_FMT(name.text));
