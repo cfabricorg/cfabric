@@ -236,6 +236,32 @@ def test_bigint_width():
         run("--lang=ts", "-e", f"BigInt.asUintN({width}, 1n);", expected=1, error="invalid BigInt width")
 
 
+def test_bigint_bits():
+    source = """
+        function main(): void {
+            const mask = (1n << 128n) - 1n;
+            const a: any = BigInt("-4294967297");
+            const nested: Array<Array<bigint>> = [[a]];
+            console.log((mask & a).toString(16));
+            console.log([~a, a ^ -1n, a | 0xffffffffn, nested[0][0] >> 32n,
+                         a >> 1000000000000000000000000n, 0n << 0x100000000n].join("/"));
+            console.log([1n << 127n, 1n >> -65n, -5n >> 1n, a << -1n, a >> -1n,
+                         1n | 2n ^ 3n & 6n, 1n << 1n + 2n, -1n ^ -1n].join("/"));
+            console.log([-1 >>> 0, 1 << 31, -12 >> 1, 0x80000000 >> 31, ~0,
+                         0x100000001 & 3, 5 << 33, 1.5 ^ 3, (0/0) | 2].join("/"));
+        }
+    """
+    expected = ("fffffffffffffffffffffffeffffffff\n4294967296/4294967296/-4294967297/-2/-1/0\n"
+                "170141183460469231731687303715884105728/36893488147419103232/-3/"
+                "-2147483649/-8589934594/1/8/0\n4294967295/-2147483648/-6/-1/-1/1/10/2/2\n")
+    run("--parse-only", "--lang=ts", "-e", source)
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=expected, no_opt=no_opt)
+    for expr, error in (("2n >>> 1n", "unsigned right shift"), ("2n << 3", "cannot mix"),
+                        ("1n << 0x100000000n", "shift is too large"), ("1 & 2n", "cannot mix")):
+        run("--lang=ts", "-e", f"console.log({expr});", expected=1, error=error)
+
+
 def test_integer_guards_and_freeze():
     source = """
         function main(): void {
@@ -2081,6 +2107,7 @@ if __name__ == "__main__":
         test_bigint_values()
         test_bigint_arithmetic()
         test_bigint_width()
+        test_bigint_bits()
         test_integer_guards_and_freeze()
         test_dynamic_values()
         test_json()

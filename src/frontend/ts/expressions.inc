@@ -1,6 +1,8 @@
 /* Expression parsing, operator lowering and string concatenation. */
 static TsValue concatenate(TsParser *p, TsValue lhs, TsValue rhs, int line);
 
+enum { PREC_EQUAL = 6, PREC_RELATION, PREC_SHIFT, PREC_ADD, PREC_MULTIPLY, PREC_UNARY };
+
 static TsValue template_literal(TsParser *p) {
     TsToken part = p->lex.token;
     TsValue value = string_literal(p, part);
@@ -22,13 +24,15 @@ static bool boxed_numeric(TsValue v) {
 
 static TsValue numeric_op(TsParser *p, int line, int kind, TsValue lhs, TsValue rhs) {
     const CfTsBigInt *a = bigint_constant(lhs), *b = bigint_constant(rhs);
-    if (a && b && a->length <= TS_FOLD_WORDS && b->length <= TS_FOLD_WORDS) {
+    bool shift = kind == 'L' || kind == 'R';
+    if (a && b && a->length <= TS_FOLD_WORDS && b->length <= TS_FOLD_WORDS &&
+        (!shift || !b->length || (b->length == 1 && b->words[0] <= TS_FOLD_WORDS * 32))) {
         fold_used = 0;
         const CfTsBigInt *r = bi_calc(kind, a, b);
-        /* Division by zero in a dead branch must stay a runtime check. */
+        /* Invalid operations in a dead branch must stay runtime checks. */
         if (r) return folded_bigint(p, r);
     }
-    bool unary = kind == 'N' || kind == 'I' || kind == 'D';
+    bool unary = kind == 'N' || kind == 'I' || kind == 'D' || kind == '~';
     TsValue args[3];
     args[0] = coerce(p, line, TS_TYPE_ANY, lhs);
     args[1] = unary ? args[0] : coerce(p, line, TS_TYPE_ANY, rhs);
@@ -38,6 +42,17 @@ static TsValue numeric_op(TsParser *p, int line, int kind, TsValue lhs, TsValue 
     release_value(p, args[0]);
     if (lhs.type == TS_TYPE_BIGINT && rhs.type == TS_TYPE_BIGINT) result.type = TS_TYPE_BIGINT;
     return result;
+}
+
+static TsValue bitwise_op(TsParser *p, TsToken token, TsValue lhs, TsValue rhs) {
+    int kind = token.kind == TS_SHL ? 'L' : token.kind == TS_SHR ? 'R' :
+               token.kind == TS_USHR ? 'U' : token.kind;
+    if (boxed_numeric(lhs) || boxed_numeric(rhs)) return numeric_op(p, token.line, kind, lhs, rhs);
+    TsValue args[3];
+    args[0] = coerce(p, token.line, TY_F64, lhs);
+    args[1] = coerce(p, token.line, TY_F64, rhs);
+    args[2] = ts_value(TY_I64, constant(p, FLAG_NONNEG, kind));
+    return runtime_call(p, CF_STR_LIT("__cf_ts_bitwise"), TY_F64, args, 3);
 }
 
 static TsValue operand(TsParser *p) {
@@ -52,16 +67,17 @@ static TsValue operand(TsParser *p) {
     if (take(p, '{')) return object_literal(p);
     if (take(p, '[')) return array_literal(p);
     if (take(p, TS_VOID)) {
-        release_value(p, materialize(p, expression(p, 7)));
+        release_value(p, materialize(p, expression(p, PREC_UNARY)));
         return empty_value(p, false);
     }
     if (take(p, TS_TYPEOF)) {
-        TsValue arg = coerce(p, tok.line, TS_TYPE_ANY, expression(p, 7));
+        TsValue arg = coerce(p, tok.line, TS_TYPE_ANY, expression(p, PREC_UNARY));
         return call_builtin(p, CF_STR_LIT("__cf_ts_typeof"), TS_TYPE_STRING, &arg, 1);
     }
-    if (take(p, '-') || take(p, '+') || take(p, '!')) {
+    if (take(p, '-') || take(p, '+') || take(p, '!') || take(p, '~')) {
         /* Unary operators bind tighter than every binary operator. */
-        TsValue value = expression(p, 7);
+        TsValue value = expression(p, PREC_UNARY);
+        if (tok.kind == '~') return bitwise_op(p, tok, value, value);
         if (tok.kind == '-' && boxed_numeric(value))
             return numeric_op(p, tok.line, 'N', value, value);
         uint8_t type = tok.kind == '!' ? TY_BOOL : TY_F64;
@@ -91,14 +107,34 @@ static TsValue operand(TsParser *p) {
     cf_die(tok.line, "TypeScript: expected an expression");
 }
 
+/* Combine shifts only in operator position. Nested types such as
+ * Array<Array<bigint>> must still see two separate closing tokens. */
+static int binary_kind(TsParser *p) {
+    int kind = p->lex.token.kind;
+    const char *s = p->lex.next;
+    if (kind == '<' && *s == '<') return TS_SHL;
+    if (kind == '>' && *s == '>') return s[1] == '>' ? TS_USHR : TS_SHR;
+    return kind;
+}
+
+static void advance_binary(TsParser *p, int kind) {
+    if (kind == TS_SHL || kind == TS_SHR) p->lex.next++;
+    if (kind == TS_USHR) p->lex.next += 2;
+    advance(&p->lex);
+}
+
 static int precedence(int kind) {
     switch (kind) {
     case TS_NULLISH: case TS_OR: return 1;
     case TS_AND: return 2;
-    case TS_EQ: case TS_NE: return 3;
-    case '<': case '>': case TS_LE: case TS_GE: return 4;
-    case '+': case '-': return 5;
-    case '*': case '/': case '%': return 6;
+    case '|': return 3;
+    case '^': return 4;
+    case '&': return 5;
+    case TS_EQ: case TS_NE: return PREC_EQUAL;
+    case '<': case '>': case TS_LE: case TS_GE: return PREC_RELATION;
+    case TS_SHL: case TS_SHR: case TS_USHR: return PREC_SHIFT;
+    case '+': case '-': return PREC_ADD;
+    case '*': case '/': case '%': return PREC_MULTIPLY;
     default: return 0;
     }
 }
@@ -313,14 +349,15 @@ static TsValue expression(TsParser *p, int min_precedence) {
     }
     int logical = 0;
     for (;;) {
-        if (min_precedence <= 4 && take_word(p, CF_STR_LIT("as"))) {
+        if (min_precedence <= PREC_RELATION && take_word(p, CF_STR_LIT("as"))) {
             if (!take(p, TS_CONST)) parse_type(p, false, false, false);
             continue;
         }
         TsToken tok = p->lex.token;
+        tok.kind = binary_kind(p);
         int prec = precedence(tok.kind);
         if (prec < min_precedence) break;
-        advance(&p->lex);
+        advance_binary(p, tok.kind);
         if (prec <= 2) {
             if (logical && (logical == TS_NULLISH) != (tok.kind == TS_NULLISH))
                 cf_die(tok.line, "TypeScript: parenthesize mixed nullish and logical operators");
@@ -330,7 +367,9 @@ static TsValue expression(TsParser *p, int min_precedence) {
         }
 
         TsValue rhs = expression(p, prec + 1);
-        if (prec > 4) {
+        if (prec < PREC_EQUAL || prec == PREC_SHIFT) {
+            lhs = bitwise_op(p, tok, lhs, rhs);
+        } else if (prec >= PREC_ADD) {
             lhs = arithmetic(p, tok, lhs, rhs);
         } else if (bigint_constant(lhs) && bigint_constant(rhs)) {
             int order = bi_compare(bigint_constant(lhs), bigint_constant(rhs));
@@ -338,15 +377,15 @@ static TsValue expression(TsParser *p, int min_precedence) {
                         tok.kind == '<' ? order < 0 : tok.kind == '>' ? order > 0 :
                         tok.kind == TS_LE ? order <= 0 : order >= 0;
             lhs = ts_value(TY_BOOL, constant(p, FLAG_BOOL | FLAG_NONNEG, test));
-        } else if (prec == 4 && (boxed_numeric(lhs) || boxed_numeric(rhs))) {
+        } else if (prec == PREC_RELATION && (boxed_numeric(lhs) || boxed_numeric(rhs))) {
             TsValue args[2];
             args[0] = coerce(p, tok.line, TS_TYPE_ANY, lhs);
             args[1] = coerce(p, tok.line, TS_TYPE_ANY, rhs);
             TsValue order = call_builtin(p, CF_STR_LIT("__cf_ts_numeric_compare"), TY_F64, args, 2);
             lhs = ts_value(TY_BOOL, compare(p, tok.kind, order, number_value(p, 0)));
-        } else if (prec == 3 && (boxed_numeric(lhs) || boxed_numeric(rhs))) {
+        } else if (prec == PREC_EQUAL && (boxed_numeric(lhs) || boxed_numeric(rhs))) {
             lhs = dynamic_binary(p, tok, lhs, rhs);
-        } else if (prec == 3 && string_like(lhs) && string_like(rhs)) {
+        } else if (prec == PREC_EQUAL && string_like(lhs) && string_like(rhs)) {
             TsValue args[2];
             args[0] = materialize(p, lhs);
             args[1] = materialize(p, rhs);
@@ -355,7 +394,7 @@ static TsValue expression(TsParser *p, int min_precedence) {
             release_value(p, args[0]);
             if (tok.kind == TS_NE) lhs.wire = op(p, OP_LNOT, FLAG_BOOL, lhs.wire, WIRE_NONE);
         } else {
-            uint8_t type = prec == 3 && lhs.type == TY_BOOL ? TY_BOOL : TY_F64;
+            uint8_t type = prec == PREC_EQUAL && lhs.type == TY_BOOL ? TY_BOOL : TY_F64;
             lhs = coerce(p, tok.line, type, lhs);
             rhs = coerce(p, tok.line, type, rhs);
             lhs = ts_value(TY_BOOL, compare(p, tok.kind, lhs, rhs));

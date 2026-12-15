@@ -254,8 +254,8 @@ static bool syntax_primary(TsParser *p, int min_prec) {
     } else if (take(p, TS_TEMPLATE_END)) {
         if (*start.text.ptr == '}') cf_die(start.line, "TypeScript: expected a template expression");
     } else if (take(p, TS_NEW) || take(p, TS_AWAIT) || take(p, TS_DELETE) || take(p, TS_TYPEOF) ||
-               take(p, TS_VOID) || take(p, '!') || take(p, '-') || take(p, '+')) {
-        syntax_expr(p, 7);
+               take(p, TS_VOID) || take(p, '!') || take(p, '-') || take(p, '+') || take(p, '~')) {
+        syntax_expr(p, PREC_UNARY);
     } else {
         cf_die(start.line, "TypeScript: expected an expression, got '%.*s'", CF_STR_FMT(start.text));
     }
@@ -290,22 +290,21 @@ static bool syntax_expr(TsParser *p, int min_prec) {
     }
     int logical = 0;
     for (;;) {
-        if (min_prec <= 4 && take_word(p, CF_STR_LIT("as"))) {
+        if (min_prec <= PREC_RELATION && take_word(p, CF_STR_LIT("as"))) {
             if (!take(p, TS_CONST)) parse_type(p, false, false, false);
             target = false;
             continue;
         }
-        int op = p->lex.token.kind;
-        int prec = op == '|' || op == '&' || op == '^' ? 3 :
-                   op == TS_INSTANCEOF || op == TS_IN ? 4 : op == '%' ? 6 :
-                   op == TS_LOOSE_EQ || op == TS_LOOSE_NE ? 3 : precedence(op);
+        int op = binary_kind(p);
+        int prec = op == TS_INSTANCEOF || op == TS_IN ? PREC_RELATION :
+                   op == TS_LOOSE_EQ || op == TS_LOOSE_NE ? PREC_EQUAL : precedence(op);
         if (prec < min_prec) break;
         if (prec <= 2) {
             if (logical && (logical == TS_NULLISH) != (op == TS_NULLISH))
                 cf_die(p->lex.token.line, "TypeScript: parenthesize mixed nullish and logical operators");
             logical = op;
         }
-        advance(&p->lex);
+        advance_binary(p, op);
         syntax_expr(p, op == TS_NULLISH ? 3 : prec + 1);
         target = false;
     }

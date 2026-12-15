@@ -156,16 +156,38 @@ CfTsString *__cf_ts_value_text(const CfTsAny *value) {
 
 double fmod(double x, double y);
 
+static uint32_t bi_uint32(double x) {
+    uint64_t bits;
+    memcpy(&bits, &x, 8);
+    if (((bits >> 52) & 2047) == 2047) return 0;
+    return (uint32_t)(long long)fmod(x, 4294967296.0);
+}
+
+/* Number shifts use a masked 5-bit count and a single 32-bit word. */
+double __cf_ts_bitwise(double left, double right, long long op) {
+    uint32_t x = bi_uint32(left), y = bi_uint32(right), n = y & 31;
+    if (op == 'U') return (double)(x >> n);
+    if (op == 'R') return (double)((int32_t)x >> n);
+    if (op == 'L') x <<= n;
+    else if (op == '&') x &= y;
+    else if (op == '|') x |= y;
+    else if (op == '^') x ^= y;
+    else x = ~x;
+    return (double)(int32_t)x;
+}
+
 CfTsAny *__cf_ts_arithmetic(const CfTsAny *left, const CfTsAny *right, long long op) {
     double x, y;
     if (left->tag == CF_TS_BIGINT || right->tag == CF_TS_BIGINT) {
         CfTsBigInt *r;
         if (left->tag != right->tag) cf_ts_core_error("cannot mix BigInt and number");
+        if (op == 'U') cf_ts_core_error("BigInt does not support unsigned right shift");
         if (op == 'I' || op == 'D') {
             CfTsBigInt *one = bi_from_double(1);
             r = bi_add((const CfTsBigInt *)left, one, op == 'D');
             bi_drop(one);
         } else r = bi_calc((int)op, (const CfTsBigInt *)left, (const CfTsBigInt *)right);
+        if (!r && (op == 'L' || op == 'R')) cf_ts_core_error("BigInt shift is too large");
         if (!r) cf_ts_core_error("BigInt division by zero");
         return (CfTsAny *)r;
     }
@@ -177,7 +199,8 @@ CfTsAny *__cf_ts_arithmetic(const CfTsAny *left, const CfTsAny *right, long long
     if (op == '-') return __cf_ts_any_from_number(x - y);
     if (op == '*') return __cf_ts_any_from_number(x * y);
     if (op == '/') return __cf_ts_any_from_number(x / y);
-    return __cf_ts_any_from_number(fmod(x, y));
+    if (op == '%') return __cf_ts_any_from_number(fmod(x, y));
+    return __cf_ts_any_from_number(__cf_ts_bitwise(x, y, op));
 }
 
 /* Compare the integer part exactly. Only doubles below 2^52 can have

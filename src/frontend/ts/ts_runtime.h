@@ -49,6 +49,7 @@ CfTsAny *__cf_ts_any_from_number(double number);
 CfTsAny *__cf_ts_bigint(CfTsAny *value);
 CfTsAny *__cf_ts_arithmetic(const CfTsAny *left, const CfTsAny *right, long long op);
 double __cf_ts_numeric_compare(const CfTsAny *left, const CfTsAny *right);
+double __cf_ts_bitwise(double left, double right, long long op);
 CfTsAny *__cf_ts_bigint_width(double width, const CfTsAny *value, bool is_signed);
 void __cf_ts_expect_bigint(const CfTsAny *value);
 double __cf_ts_number(const CfTsAny *value);
