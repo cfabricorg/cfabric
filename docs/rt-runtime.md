@@ -256,6 +256,14 @@ consumed message payloads). `make test-rt` additionally checks mailbox
 full/empty/wraparound edges, send backpressure and both scheduler spellings in
 one translation unit.
 
+The Swift frontend targets this layer in S5b: `actor` calls send a method header
+plus two 32-bit words for each `Int` argument, wait for `ready`, receive the
+two-word reply, and execute the matching method case in a shared dispatcher
+FSMD that keeps each actor's flattened fields in slots. RTL connects `main` and
+`__actor_dispatch` through one mailbox channel per actor declaration and a
+reply channel; native starts the same dispatcher core in a pthread. The
+restricted subset is documented in [`swift.md`](swift.md).
+
 ### A boolean in a wide context
 
 The push result is `!full`, and it was first emitted as `~full`. On a 1-bit wire

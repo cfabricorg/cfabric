@@ -94,6 +94,33 @@ def main():
          "mutating protocol methods are not in the S4b.2 subset"),
         ("struct S { var x: Int; func f() -> Int { self.x = 1; return 1 } }\nlet s = S(x: 1); print(s.f())",
          "mutating self in struct/enum methods is not in the S4b.2 subset"),
+        ("actor A { init() {} }; actor A { init() {} }; print(1)",
+         "duplicate type 'A'"),
+        ("actor A: P { init() {} }; print(1)",
+         "actor inheritance/protocol conformance is not in the S5b subset"),
+        ("actor A { var x: Int = 1; init() {} }; print(1)",
+         "actor field default values are not in the S5b subset"),
+        ("actor A { var x: Int }; print(1)",
+         "requires an explicit init"),
+        ("actor A { func f(_ x: Bool) -> Int { return 1 } }; print(1)",
+         "actor 'A' method parameters must be Int"),
+        ("actor A { func f() -> Bool { return true } }; print(1)",
+         "actor 'A' method return type must be Int"),
+        ("actor A { var x: Int; init() { self.x = 1 } }; let a = A(); print(a.x)",
+         "field 'x' is isolated"),
+        ("actor A { func f() -> Int { return 1 } }; "
+         "func g(_ a: A) -> Int { return a.f() }; print(1)",
+         "actor calls are only supported at top level"),
+        ("actor A { init() {} }; func g() -> Int { let a = A(); return 0 }; print(1)",
+         "actor construction is only supported at top level"),
+        ("actor A { init() {} }; let a = A(); let b = A(); print(1)",
+         "can be constructed once in the S5b subset"),
+        ("actor A { var x: Int; init() { self.x = 0 }; "
+         "func f() -> Int { return self.g() }; func g() -> Int { return 1 } }; "
+         "let a = A(); print(a.f())",
+         "calling an actor method on self is not in the S5b subset"),
+        ("actor A { init() {} }; let a = A(); print(a)",
+         "print of an actor is not in the S5b subset"),
     ):
         r = compiler("--lang=swift", "-e", source)
         assert r.returncode != 0 and needle in r.stderr, (source, r.stderr)
@@ -819,6 +846,80 @@ print(p.area(), p.describe())
 62
 14 15
 """),
+        "actors": ("""func twice(_ x: Int) -> Int { return x * 2 }
+actor Counter {
+    var value: Int
+    var calls: Int
+    init(_ start: Int) {
+        self.value = start
+        self.calls = 0
+    }
+    func add(_ n: Int) -> Int {
+        self.value = self.value + twice(n)
+        self.calls = self.calls + 1
+        return self.value
+    }
+    func state() -> Int { return self.calls * 1000 + self.value }
+}
+actor Ledger {
+    var total: Int
+    init(_ start: Int) { self.total = start }
+    func put(_ x: Int) -> Int {
+        self.total = self.total + x
+        return self.total
+    }
+    func reset() { self.total = 0 }
+}
+let c = Counter(10)
+let l = Ledger(-100)
+var i = 1
+var sum = 0
+while i <= 3 {
+    sum = sum + (await c.add(i))
+    sum = sum + (await l.put(-i))
+    i = i + 1
+}
+await c.add(10000000000)
+await l.reset()
+print(sum)
+print(await c.state())
+print(await l.put(7))
+""", """-260
+20000004022
+7
+"""),
+        "actor_values": ("""struct Point { var x: Int; var y: Int }
+actor Box {
+    var p: Point
+    var flag: Bool
+    var maybe: Int?
+    init(_ x: Int) {
+        self.p = Point(x: x, y: 2)
+        self.flag = true
+        self.maybe = nil
+    }
+    func move(_ d: Int) -> Int {
+        self.p.x = self.p.x + d
+        if self.flag {
+            self.flag = false
+            return self.p.x * 10 + self.p.y
+        }
+        return self.p.x
+    }
+    func set(_ v: Int) -> Int {
+        self.maybe = .some(v)
+        if let m = self.maybe { return m }
+        return -1
+    }
+}
+let b = Box(3)
+print(await b.move(4))
+print(await b.move(1))
+print(await b.set(9))
+""", """72
+8
+9
+"""),
     }
     def expected_text(want):
         return want if isinstance(want, str) else f"{want}\n"
@@ -862,6 +963,27 @@ print(p.area(), p.describe())
                 assert f"PRINTF={want}" in sim.stdout, sim.stdout
                 if forbid is not None:
                     assert forbid not in sim.stdout, sim.stdout
+
+            def run_actor_rtl(name, source, want, channels):
+                out = Path(tmp) / f"{name}.v"
+                r = compiler("--verilog", "--tb", "--lang=swift", "-e", source,
+                             "-o", str(out))
+                assert r.returncode == 0, r.stderr
+                rtl = out.read_text()
+                assert "module main (" in rtl and "module __actor_dispatch (" in rtl
+                assert "module cf_top (" in rtl
+                assert rtl.count("module cf_fifo_") == channels, rtl[:400]
+                for wrapper in ("init", "send", "recv", "ready"):
+                    assert f"module cfrt_actor_{wrapper} (" not in rtl
+                obj = Path(tmp) / f"obj_{name}"
+                b = subprocess.run(["verilator", "--binary", "--Wno-lint",
+                                    "--Wno-MULTITOP", "--top-module", "tb_cf_top",
+                                    "--Mdir", str(obj), "-o", "sim", str(out)],
+                                   capture_output=True, text=True, timeout=600)
+                assert b.returncode == 0, b.stderr
+                sim = subprocess.run([str(obj / "sim")], capture_output=True,
+                                     text=True, timeout=120)
+                assert f"PRINTF={want}" in sim.stdout, sim.stdout
 
             run_rtl("s1", "func sq(_ n: Int) -> Int { return n * n }\nprint(sq(7))", 49)
             run_rtl("fact10", "func fact(_ n: Int) -> Int {\n"
@@ -1192,6 +1314,60 @@ print(p.area(), p.describe())
                     "let p = Rect(w: 7, h: 2)\n"
                     "total = total + p.area() + p.describe()\n"
                     "print(total)", 248)
+            run_actor_rtl("actors",
+                    "struct Point { var x: Int; var y: Int }\n"
+                    "func twice(_ x: Int) -> Int { return x * 2 }\n"
+                    "actor Counter {\n"
+                    "    var value: Int\n    var calls: Int\n"
+                    "    init(_ start: Int) { self.value = start; self.calls = 0 }\n"
+                    "    func add(_ n: Int) -> Int {\n"
+                    "        self.value = self.value + twice(n)\n"
+                    "        self.calls = self.calls + 1\n"
+                    "        return self.value\n"
+                    "    }\n"
+                    "    func state() -> Int { return self.calls * 1000 + self.value }\n"
+                    "}\n"
+                    "actor Ledger {\n"
+                    "    var total: Int\n"
+                    "    init(_ start: Int) { self.total = start }\n"
+                    "    func put(_ x: Int) -> Int {\n"
+                    "        self.total = self.total + x\n"
+                    "        return self.total\n"
+                    "    }\n"
+                    "    func reset() { self.total = 0 }\n"
+                    "}\n"
+                    "actor Box {\n"
+                    "    var p: Point\n    var flag: Bool\n    var maybe: Int?\n"
+                    "    init(_ x: Int) {\n"
+                    "        self.p = Point(x: x, y: 2)\n"
+                    "        self.flag = true\n"
+                    "        self.maybe = nil\n"
+                    "    }\n"
+                    "    func move(_ d: Int) -> Int {\n"
+                    "        self.p.x = self.p.x + d\n"
+                    "        if self.flag { self.flag = false; return self.p.x * 10 + self.p.y }\n"
+                    "        return self.p.x\n"
+                    "    }\n"
+                    "    func set(_ v: Int) -> Int {\n"
+                    "        self.maybe = .some(v)\n"
+                    "        if let m = self.maybe { return m }\n"
+                    "        return -1\n"
+                    "    }\n"
+                    "}\n"
+                    "let c = Counter(10)\n"
+                    "let l = Ledger(-100)\n"
+                    "let b = Box(3)\n"
+                    "var i = 1\nvar total = 0\n"
+                    "while i <= 3 {\n"
+                    "    total = total + (await c.add(i))\n"
+                    "    total = total + (await l.put(-i))\n"
+                    "    i = i + 1\n"
+                    "}\n"
+                    "await c.add(10000000000)\n"
+                    "await l.reset()\n"
+                    "total = total + (await c.state()) + (await l.put(7))\n"
+                    "total = total + (await b.move(4)) + (await b.move(1)) + (await b.set(9))\n"
+                    "print(total)", 20000003858, 4)
 
     print("swift frontend tests passed")
     return 0

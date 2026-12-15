@@ -470,7 +470,7 @@ bookkeeping.
 | Slice | Work | Acceptance |
 | :--- | :--- | :--- |
 | **S5a** ✅ | Runtime-first actor layer: `cfrt_actor_init/send/recv/ready/next` over the existing channel ports and lowered scheduler body. | `tests/backends/fpga/test_actor.py` runs backpressure and stateful round-robin scheduling natively and in Verilator (**8256** and **88802508**), checks one `cf_fifo_*` module per mailbox with no duplicate BRAM, and `make test-rt` checks mailbox edges plus both scheduler spellings sharing one lowered body. One-mailbox design: 311 LUTs / 2 BRAM; three actors + scheduler: 1,472 LUTs / 6 BRAM on iCE40. |
-| **S5b** | Swift `actor` syntax lowered onto S5a: stored state, `init`, actor-isolated methods, serialized mailbox calls, state retained across messages. | Native + Verilator tests for actors with state and backpressure; documented subset (no preemption, no shared-memory access to actor fields, and initially no `async`/`await` beyond the serialized send/receive model). |
+| **S5b** ✅ | Swift `actor` syntax lowered onto S5a: stored state, `init`, actor-isolated methods, serialized mailbox calls, state retained across messages. | `test_swift` compares actor state/init/mailboxes with `swiftc -O` when installed and runs native plus Verilator actor designs with two-way request/reply mailboxes, a shared dispatcher FSMD, helper calls, negative/large Int payloads and flattened struct/Bool/optional fields. One declaration is one hardware instance; actor calls are top-level and await is synchronous; fields are isolated, and actor/self-call/protocol/non-Int cases are diagnosed. No preemption, async task spawning or shared-memory access to actor fields. |
 
 S5a's contract is in [`rt-runtime.md`](rt-runtime.md): `send` is nonblocking and
 reports `0` when full, `ready` is `count != 0`, and `next` is the same
@@ -480,10 +480,16 @@ and in RTL they drive the same `cf_fifo_<name>` ports. The scheduler keeps its
 state in the program's own FSMD, so preemption and time slices still need a
 stack per actor and nothing needs them yet.
 
-S5b is now the frontend slice: parse `actor`, enforce isolation, and lower each
-actor mailbox operation onto this runtime rather than inventing new hardware.
-The cost premise held: an extra producer does not cost a second BRAM; the
-measured mailbox payload is two BRAM per depth-8 channel on iCE40.
+S5b landed the frontend slice: Swift `actor` declarations compile to a shared
+`__actor_dispatch` FSMD with flattened per-actor state slots, one
+`cf_fifo___cf_sw_actor_<Name>` request mailbox per actor declaration and a reply
+mailbox. On RTL `main` and `__actor_dispatch` are pipeline kernels wired by
+`cf_top`; natively the dispatcher runs in a pthread so the same mailbox code
+matches the circuit. Actor calls `send` the method header and low/high Int
+words, wait on `ready`, `recv` the reply, and execute the method case in the
+dispatcher, so state persists across messages and no direct cross-actor call is
+emitted. The cost premise held: an extra producer does not cost a second BRAM;
+the measured mailbox payload is two BRAM per depth-8 channel on iCE40.
 
 ## What would make this plan wrong
 

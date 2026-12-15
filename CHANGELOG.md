@@ -22,6 +22,17 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift S5b actors**: added `actor` declarations with flattened stored state,
+  explicit `init`, actor-isolated methods, top-level construction/`await`
+  method calls and helper calls. Calls serialize through `cfrt_actor_*`
+  mailboxes (method header plus low/high 32-bit `Int` words), with a shared
+  `__actor_dispatch` FSMD keeping per-actor state slots and a reply mailbox.
+  Native runs the dispatcher in a pthread; RTL lowers `main` plus the
+  dispatcher as pipeline kernels with one `cf_fifo_*` mailbox per actor and a
+  reply channel. Field isolation, top-level call rules, single instance per
+  declaration, self-calls and non-Int message signatures are diagnosed.
+  Added swiftc-oracle, negative-diagnostic and native/Verilator actor tests;
+  updated Swift/runtime docs, roadmap and CHANGELOG.
 - **Actor runtime (S5a)**: added `cfrt_actor_init`, `cfrt_actor_send`,
   `cfrt_actor_recv`, `cfrt_actor_ready` and `cfrt_actor_next` as actor-facing
   capabilities over the existing channel ports and lowered scheduler body.
