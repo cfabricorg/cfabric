@@ -126,6 +126,7 @@ typedef struct {
     IPCore *core;
     uint32_t file;
     TsControl *control, *callback, *handler;
+    struct TsHoists *hoists;
     TsLocal locals[MAX_LOCALS];
     unsigned local_count;
     unsigned depth;
@@ -223,6 +224,7 @@ static TsValue materialize(TsParser *p, TsValue value);
 static void begin_throwing_call(TsParser *p);
 static void end_throwing_call(TsParser *p);
 static bool arrow_head(TsLexer lex);
+static void syntax_function(TsParser *p, bool optional_name);
 static int peek_kind(TsParser *p);
 #include "closures.inc"
 static TsValue throwing_builtin(TsParser *p, CfStr helper, uint8_t type, TsValue *args, uint8_t count);
@@ -240,8 +242,10 @@ static TsValue super_call(TsParser *p, TsToken token, bool statement);
 static bool class_read_only(uint32_t class_id, CfStr key);
 static TsValue sequence_expression(TsParser *p);
 static bool is_update(TsToken token, int line, bool assign);
-static TsValue update_property(TsParser *p, TsValue object, TsToken name, TsValue key);
-static TsValue update_local(TsParser *p, TsToken name);
+static TsValue update_property(TsParser *p, TsValue object, TsToken name, TsValue key, int prefix);
+static TsValue update_local(TsParser *p, TsToken name, int prefix);
+static void assign_local(TsParser *p, TsToken name, TsValue value);
+#include "patterns.inc"
 #include "promises.inc"
 #include "calls.inc"
 #include "expressions.inc"

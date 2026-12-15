@@ -78,8 +78,7 @@ static void branch(TsParser *p, uint8_t kind, uint16_t condition, uint32_t targe
 }
 
 static void add_local(TsParser *p, TsToken name, uint8_t type, bool read_only) {
-    const TsBinding *binding = find_binding(p->file, name.text);
-    if (find_local(p, name.text) || (!p->in_closure && binding && binding->kind != TS_TYPE))
+    if (find_local(p, name.text))
         cf_die(name.line, "TypeScript: duplicate or shadowing name '%.*s'", CF_STR_FMT(name.text));
     uint16_t index = slot(p, type);
     p->locals[p->local_count++] = (TsLocal){name.text, index, type, read_only, 0, false};
@@ -214,6 +213,8 @@ static TsValue global_value(TsParser *p, uint32_t id) {
     return (TsValue){TS_TYPE_ANY, wire, global_classes[id]};
 }
 
+static TsValue function_value(TsParser *p, uint32_t fn);
+
 static TsValue local_value(TsParser *p, TsToken name) {
     if (p->needs_super && name.kind == TS_THIS)
         cf_die(name.line, "TypeScript: cannot access this before super()");
@@ -231,6 +232,7 @@ static TsValue local_value(TsParser *p, TsToken name) {
         return retain_value(p, (TsValue){local->type, wire, local->class_id});
     }
     const TsBinding *binding = find_binding(p->file, name.text);
+    if (binding && binding->kind == TS_FUNC) return function_value(p, binding->id);
     if (global_binding(binding))
         return retain_value(p, global_value(p, binding->id));
     cf_die(name.line, "TypeScript: unknown variable '%.*s'", CF_STR_FMT(name.text));

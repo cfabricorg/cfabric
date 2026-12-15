@@ -65,7 +65,8 @@ static TsValue inline_closure(TsParser *p) {
     TsLexer start = p->lex;
     bool ordinary = start.token.kind == TS_FUNCTION;
     p->syntax_only = true;
-    syntax_expr(p, 1);
+    if (take(p, TS_FUNCTION)) syntax_function(p, true);
+    else syntax_expr(p, 1);
     p->syntax_only = false;
     uint32_t id = callback_core(p, start, 0);
     TsValue context = runtime_call(p, CF_STR_LIT("__cf_ts_any_array"), TS_TYPE_ANY, NULL, 0);
@@ -88,6 +89,12 @@ static TsValue inline_closure(TsParser *p) {
     int prev = 0;
     bool body = ordinary;
     while (lex.token.kind && lex.token.text.ptr < p->lex.token.text.ptr) {
+        if (lex.token.kind == '/' && (!prev || prev == '(' || prev == '=' || prev == ',' ||
+                                      prev == ':' || prev == TS_RETURN || prev == TS_ARROW)) {
+            syntax_regexp(&lex);
+            prev = TS_STRING;
+            continue;
+        }
         if (lex.token.kind == TS_ARROW || lex.token.kind == TS_FUNCTION) {
             if (body) functions[id].has_closures = true;
             body = true;

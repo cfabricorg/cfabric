@@ -86,8 +86,9 @@ static const TsBinding *constructor_binding(TsParser *p, TsToken name) {
 }
 
 static TsValue construct_instance(TsParser *p) {
-    TsToken name = name_token(p);
-    const TsBinding *binding = constructor_binding(p, name);
+    TsToken name = p->lex.token;
+    if (!take(p, TS_THIS)) name = name_token(p);
+    const TsBinding *binding = find_local(p, name.text) ? NULL : constructor_binding(p, name);
     if (!binding && cf_str_eq(name.text, CF_STR_LIT("RegExp"))) return regexp_new(p);
     if (!binding && error_name(name.text)) return error_value(p, name);
     int kind = collection_kind(name.text);
@@ -95,6 +96,12 @@ static TsValue construct_instance(TsParser *p) {
     if ((binding && (binding->kind == TS_FUNC || global_binding(binding))) || find_local(p, name.text)) {
         TsValue fn = binding && binding->kind == TS_FUNC && !find_local(p, name.text)
             ? function_value(p, binding->id) : local_value(p, name);
+        while (take(p, '.')) {
+            TsToken field = name_token(p);
+            TsValue args[] = {coerce(p, name.line, TS_TYPE_ANY, fn),
+                              coerce(p, name.line, TS_TYPE_ANY, ascii_literal(p, field.text))};
+            fn = call_builtin(p, CF_STR_LIT("__cf_ts_any_get"), TS_TYPE_ANY, args, 2);
+        }
         expect(p, '(', "'(' before constructor arguments");
         TsValue args[] = {coerce(p, name.line, TS_TYPE_ANY, fn), argument_array(p)};
         return throwing_builtin(p, CF_STR_LIT("__cf_ts_construct"), TS_TYPE_ANY, args, 2);

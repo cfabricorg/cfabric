@@ -163,7 +163,7 @@ static int precedence(int kind) {
     case '|': return 3;
     case '^': return 4;
     case '&': return 5;
-    case TS_EQ: case TS_NE: return PREC_EQUAL;
+    case TS_EQ: case TS_NE: case TS_LOOSE_EQ: case TS_LOOSE_NE: return PREC_EQUAL;
     case TS_IN: case TS_INSTANCEOF:
     case '<': case '>': case TS_LE: case TS_GE: return PREC_RELATION;
     case TS_SHL: case TS_SHR: case TS_USHR: return PREC_SHIFT;
@@ -380,16 +380,24 @@ static TsValue expression(TsParser *p, int min_precedence) {
     enter(p);
     TsToken first = p->lex.token;
     bool assign = min_precedence == 1;
+    int prefix = 0;
+    if (take(p, TS_INC) || take(p, TS_DEC) || take(p, TS_DELETE)) {
+        prefix = first.kind;
+        first = p->lex.token;
+    }
     TsLexer after = p->lex;
     if (first.kind == TS_NAME) advance(&after);
     TsValue lhs;
-    if (assign && (first.kind == TS_FUNCTION || arrow_head(p->lex))) {
+    if (assign && assignment_pattern(p->lex)) {
+        lhs = pattern_value(p, false, false);
+    } else if (first.kind == TS_FUNCTION || (assign && arrow_head(p->lex))) {
         lhs = inline_closure(p);
-    } else if (first.kind == TS_NAME && is_update(after.token, first.line, assign)) {
+    } else if (first.kind == TS_NAME && (is_update(after.token, first.line, assign) ||
+               ((prefix == TS_INC || prefix == TS_DEC) && after.token.kind != '.' && after.token.kind != '['))) {
         p->lex = after;
-        lhs = update_local(p, first);
+        lhs = update_local(p, first, prefix);
     } else {
-        lhs = member_access(p, operand(p), assign);
+        lhs = member_access(p, operand(p), assign, prefix);
     }
     int logical = 0;
     for (;;) {
@@ -411,7 +419,11 @@ static TsValue expression(TsParser *p, int min_precedence) {
         }
 
         TsValue rhs = expression(p, right_precedence(prec, first.kind, tok.line));
-        if (tok.kind == TS_INSTANCEOF || tok.kind == TS_IN) {
+        if (tok.kind == TS_LOOSE_EQ || tok.kind == TS_LOOSE_NE) {
+            TsValue args[] = {coerce(p, tok.line, TS_TYPE_ANY, lhs), coerce(p, tok.line, TS_TYPE_ANY, rhs)};
+            lhs = call_builtin(p, CF_STR_LIT("__cf_ts_loose_equal"), TY_BOOL, args, 2);
+            if (tok.kind == TS_LOOSE_NE) lhs.wire = op(p, OP_LNOT, FLAG_BOOL, lhs.wire, WIRE_NONE);
+        } else if (tok.kind == TS_INSTANCEOF || tok.kind == TS_IN) {
             TsValue args[] = {coerce(p, tok.line, TS_TYPE_ANY, lhs), coerce(p, tok.line, TS_TYPE_ANY, rhs)};
             CfStr helper = tok.kind == TS_IN ? CF_STR_LIT("__cf_ts_in") : CF_STR_LIT("__cf_ts_instanceof");
             lhs = throwing_builtin(p, helper, TY_BOOL, args, 2);

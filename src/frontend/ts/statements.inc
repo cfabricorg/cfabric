@@ -90,42 +90,23 @@ static void console_log(TsParser *p) {
     release_value(p, value);
 }
 
-/* Parse a flat binding list after evaluating its source exactly once. */
-static void object_declaration(TsParser *p, bool read_only) {
-    TsLexer names = p->lex;
-    skip_to_closing(p, '{', '}');
-    expect(p, '}', "'}' after object bindings");
-    expect(p, '=', "'=' after object bindings");
-    TsValue object = coerce(p, names.token.line, TS_TYPE_ANY, expression(p, 1));
-    TsLexer after = p->lex;
-    p->lex = names;
-    while (p->lex.token.kind != '}') {
-        TsToken property = name_token(p);
-        TsToken name = take(p, ':') ? name_token(p) : property;
-        TsValue key = coerce(p, name.line, TS_TYPE_ANY, ascii_literal(p, property.text));
-        TsValue args[] = {object, key};
-        TsValue value = runtime_call(p, CF_STR_LIT("__cf_ts_any_get"), TS_TYPE_ANY, args, 2);
-        release_value(p, key);
-        add_local(p, name, TS_TYPE_ANY, read_only);
-        write_slot(p, value, p->locals[p->local_count - 1].slot);
-        share_local(p, &p->locals[p->local_count - 1]);
-        if (!take(p, ',')) break;
-    }
-    expect(p, '}', "'}' after object bindings");
-    p->lex = after;
-    release_value(p, object);
-}
+#include "hoisting.inc"
 
 static void declaration(TsParser *p, bool loop) {
+    bool hoisted = p->lex.token.kind == TS_VAR && js_class_file(files[p->file].path);
     bool read_only = take(p, TS_CONST);
     if (!read_only && !take(p, TS_VAR)) expect(p, TS_LET, "'let'");
     do {
-        if (take(p, '{')) {
-            object_declaration(p, read_only);
+        if (p->lex.token.kind == '{' || p->lex.token.kind == '[') {
+            release_value(p, pattern_value(p, true, read_only));
             continue;
         }
         TsToken name = name_token(p);
         uint8_t type = take(p, ':') ? parse_type(p, false, false, false) : TY_VOID;
+        if (hoisted && find_local(p, name.text)) {
+            if (take(p, '=')) assign_local(p, name, expression(p, 1));
+            continue;
+        }
         TsValue value;
         if (!read_only && p->lex.token.kind != '=') value = empty_value(p, false);
         else {
@@ -281,6 +262,22 @@ static bool lower_statement(TsParser *p) {
         syntax_end(p);
         return false;
     }
+    if (tok.kind == TS_FUNCTION) {
+        TsLexer start = p->lex;
+        advance(&p->lex);
+        TsToken name = name_token(p);
+        if (js_class_file(files[p->file].path) && find_local(p, name.text)) {
+            skip_parameters_and_body(p);
+        } else {
+            p->lex = start;
+            declare_local_function(p, name);
+        }
+        return false;
+    }
+    if (tok.kind == TS_VAR) {
+        declaration(p, false);
+        return false;
+    }
     if (tok.kind == '{') return block(p);
     if (take(p, ';')) return false;
     if (tok.kind == TS_CONSOLE) {
@@ -333,6 +330,21 @@ static bool lower_statement(TsParser *p) {
         return then_returns && else_returns;
     }
     if (take(p, TS_SWITCH)) return lower_switch(p);
+    if (take(p, TS_DO)) {
+        uint32_t head = label(p);
+        TsControl loop = {.first_local = p->local_count, .step = label(p), .end = label(p), .outer = p->control};
+        branch(p, OP_LABEL, WIRE_NONE, head);
+        p->control = &loop;
+        statement(p);
+        p->control = loop.outer;
+        branch(p, OP_LABEL, WIRE_NONE, loop.step);
+        expect(p, TS_WHILE, "'while' after do body");
+        TsValue test = condition(p);
+        branch(p, OP_BRNZ, test.wire, head);
+        branch(p, OP_LABEL, WIRE_NONE, loop.end);
+        syntax_end(p);
+        return false;
+    }
     if (take(p, TS_WHILE) || take(p, TS_FOR)) {
         lower_loop(p, tok.kind == TS_FOR);
         return false;
@@ -348,7 +360,8 @@ static bool lower_statement(TsParser *p) {
         branch(p, OP_JMP, WIRE_NONE, tok.kind == TS_BREAK ? target->end : target->step);
         return true;
     }
-    if (tok.kind == TS_NAME || tok.kind == TS_THIS || tok.kind == TS_STRING || tok.kind == '[' ||
+    if (tok.kind == TS_DELETE || tok.kind == TS_INC || tok.kind == TS_DEC || tok.kind == TS_NEW ||
+        tok.kind == TS_NAME || tok.kind == TS_THIS || tok.kind == TS_STRING || tok.kind == '[' ||
         tok.kind == '(' || tok.kind == TS_VOID || tok.kind == TS_AWAIT) {
         release_value(p, materialize(p, sequence_expression(p)));
         syntax_end(p);

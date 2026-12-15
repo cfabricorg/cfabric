@@ -7,9 +7,16 @@ static bool is_update(TsToken token, int line, bool assign) {
     return assign && (op == '=' || op == TS_COMPOUND);
 }
 
-static TsValue updated_value(TsParser *p, TsValue old, TsValue *result) {
+static TsValue updated_value(TsParser *p, TsValue old, TsValue *result, int prefix) {
     TsValue value;
-    if (old.type == TY_VOID) {
+    if (prefix) {
+        int line = p->lex.token.line;
+        if (boxed_numeric(old)) value = numeric_op(p, line, prefix == TS_INC ? 'I' : 'D', old, old);
+        else {
+            TsToken op = {.line = line, .kind = prefix == TS_INC ? '+' : '-'};
+            value = arithmetic(p, op, coerce(p, line, TY_F64, old), number_value(p, 1));
+        }
+    } else if (old.type == TY_VOID) {
         value = expression(p, 1);
     } else {
         TsToken op = p->lex.token;
@@ -34,7 +41,7 @@ static TsValue updated_value(TsParser *p, TsValue old, TsValue *result) {
     return value;
 }
 
-static TsValue update_property(TsParser *p, TsValue object, TsToken name, TsValue key) {
+static TsValue update_property(TsParser *p, TsValue object, TsToken name, TsValue key, int prefix) {
     object = coerce(p, name.line, TS_TYPE_ANY, object);
     int getter = -1, setter = -1;
     if (name.text.ptr) {
@@ -48,7 +55,7 @@ static TsValue update_property(TsParser *p, TsValue object, TsToken name, TsValu
         key = materialize(p, concatenate(p, ascii_literal(p, CF_STR_LIT("")), key, name.line));
     }
     TsValue result, old = ts_value(TY_VOID, WIRE_NONE);
-    if (!take(p, '=')) {
+    if (prefix || !take(p, '=')) {
         if (getter >= 0) {
             old = call_accessor(p, getter, retain_value(p, object), old, name.line);
         } else {
@@ -57,7 +64,7 @@ static TsValue update_property(TsParser *p, TsValue object, TsToken name, TsValu
             release_value(p, args[1]);
         }
     }
-    TsValue value = updated_value(p, old, &result);
+    TsValue value = updated_value(p, old, &result, prefix);
     if (setter >= 0) release_value(p, call_accessor(p, setter, object, value, name.line));
     else {
         set_property(p, object, key, value, name.line);
@@ -67,22 +74,21 @@ static TsValue update_property(TsParser *p, TsValue object, TsToken name, TsValu
     return result;
 }
 
-static TsValue update_local(TsParser *p, TsToken name) {
+static void assign_local(TsParser *p, TsToken name, TsValue value) {
     TsLocal *local = find_local(p, name.text);
     const TsBinding *global = local ? NULL : find_binding(p->file, name.text);
     if (!local && !global_binding(global))
         cf_die(name.line, "TypeScript: unknown variable '%.*s'", CF_STR_FMT(name.text));
     if (local ? local->read_only : global->kind != TS_MUTABLE)
         cf_die(name.line, "TypeScript: cannot assign to const '%.*s'", CF_STR_FMT(name.text));
-    TsValue result;
-    TsValue value = updated_value(p, take(p, '=') ? ts_value(TY_VOID, WIRE_NONE) : local_value(p, name), &result);
-    if (value.class_id != (global ? global_classes[global->id] : local->class_id))
+    if (!js_class_file(files[p->file].path) &&
+        value.class_id != (global ? global_classes[global->id] : local->class_id))
         cf_die(name.line, "TypeScript: assignment changes the instance type");
     if (global) {
         value = coerce(p, name.line, TS_TYPE_ANY, value);
         release_value(p, global_value(p, global->id));
         store_part_word(p, global_address(p, global->id), 0, value.wire, false);
-        return result;
+        return;
     }
     value = coerce(p, name.line, local->type, value);
     if (local->cell) {
@@ -90,10 +96,17 @@ static TsValue update_local(TsParser *p, TsToken name) {
                           coerce(p, name.line, TS_TYPE_ANY, value)};
         runtime_call(p, CF_STR_LIT("__cf_ts_write_cell"), TY_VOID, args, 2);
         release_value(p, args[1]);
-        return result;
+        return;
     }
     if (managed_type(local->type))
         release_value(p, ts_value(local->type, read_slot(p, local->type, local->slot)));
     write_slot(p, value, local->slot);
+}
+
+static TsValue update_local(TsParser *p, TsToken name, int prefix) {
+    TsValue result;
+    TsValue old = !prefix && take(p, '=') ? ts_value(TY_VOID, WIRE_NONE) : local_value(p, name);
+    TsValue value = updated_value(p, old, &result, prefix);
+    assign_local(p, name, value);
     return result;
 }

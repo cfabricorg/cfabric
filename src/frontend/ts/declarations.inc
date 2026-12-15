@@ -162,6 +162,7 @@ static void lower_function(TsParser *p, uint32_t id) {
         }
     }
     for (unsigned i = 0; i < p->local_count; i++) share_local(p, &p->locals[i]);
+    if (functions[id].member_kind != TS_FIELD_INIT) hoist_js_locals(p);
     if (functions[id].member_kind == TS_FIELD_INIT) {
         TsValue value = coerce(p, p->lex.token.line, TS_TYPE_ANY, expression(p, 1));
         release_locals(p, 0);

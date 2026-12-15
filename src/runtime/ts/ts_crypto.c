@@ -107,3 +107,9 @@ CfTsString *__cf_ts_sha1_hex(const CfTsAny *input, bool upper) {
     __cf_ts_any_release(digest);
     return out;
 }
+
+double __cf_ts_random(void) {
+    uint64_t bits;
+    if (getentropy(&bits, sizeof(bits)) != 0) cf_ts_core_error("Math.random failed");
+    return (double)(long long)(bits >> 11) / 9007199254740992.0;
+}

@@ -10,13 +10,11 @@ static void iteration_binding(TsParser *p, TsToken name, TsValue item, bool read
 static bool lower_iteration(TsParser *p) {
     TsLexer start = p->lex;
     bool read_only = take(p, TS_CONST);
-    if (!read_only && !take(p, TS_LET) && !take(p, TS_VAR)) return false;
+    bool declare = read_only || take(p, TS_LET) || take(p, TS_VAR);
+    if (!declare && p->lex.token.kind != TS_NAME) return false;
     TsLexer names = p->lex;
-    bool unpack = take(p, '[');
-    if (unpack) {
-        skip_to_closing(p, '[', ']');
-        expect(p, ']', "']' after loop bindings");
-    } else take(p, TS_NAME);
+    if (p->lex.token.kind == '[' || p->lex.token.kind == '{') skip_pattern(p);
+    else take(p, TS_NAME);
     bool keys = take(p, TS_IN);
     if (!keys && !take_word(p, CF_STR_LIT("of"))) {
         p->lex = start;
@@ -38,22 +36,12 @@ static bool lower_iteration(TsParser *p) {
 
     TsLexer body = p->lex;
     p->lex = names;
-    if (take(p, '[')) {
-        unsigned i = 0;
-        while (!take(p, ']')) {
-            if (take(p, ',')) { i++; continue; }
-            TsToken name = name_token(p);
-            TsValue args[] = {item, coerce(p, name.line, TS_TYPE_ANY, number_value(p, i++))};
-            TsValue value = runtime_call(p, CF_STR_LIT("__cf_ts_any_get"), TS_TYPE_ANY, args, 2);
-            release_value(p, args[1]);
-            iteration_binding(p, name, value, read_only);
-            if (!take(p, ',')) {
-                expect(p, ']', "']' after loop bindings");
-                break;
-            }
-        }
+    if (p->lex.token.kind == '[' || p->lex.token.kind == '{') {
+        bind_pattern(p, item, declare, read_only);
         release_value(p, item);
-    } else iteration_binding(p, name_token(p), item, read_only);
+    } else if (start.token.kind == TS_VAR && find_local(p, names.token.text)) assign_local(p, names.token, item);
+    else if (declare) iteration_binding(p, name_token(p), item, read_only);
+    else assign_local(p, name_token(p), item);
     p->lex = body;
     p->control = &loop;
     if (!statement(p)) {

@@ -154,6 +154,10 @@ static void syntax_object(TsParser *p) {
 
 static void syntax_function(TsParser *p, bool optional_name) {
     if (!optional_name || p->lex.token.kind == TS_NAME) name_token(p);
+    if (p->hoists) {
+        skip_parameters_and_body(p);
+        return;
+    }
     syntax_parameters(p);
     syntax_block(p);
 }
@@ -161,7 +165,8 @@ static void syntax_function(TsParser *p, bool optional_name) {
 static void syntax_arrow_body(TsParser *p) {
     if (line_break(p)) cf_die(p->lex.token.line, "TypeScript: line break before arrow");
     expect(p, TS_ARROW, "'=>' after arrow parameters");
-    if (p->lex.token.kind == '{') syntax_block(p);
+    if (p->lex.token.kind == '{' && p->hoists) skip_body(p);
+    else if (p->lex.token.kind == '{') syntax_block(p);
     else syntax_expr(p, 1);
 }
 
@@ -259,6 +264,8 @@ static bool syntax_primary(TsParser *p, int min_prec) {
             name_token(p);
             collection_type_arguments(p, kind);
         } else syntax_expr(p, PREC_UNARY);
+    } else if (take(p, TS_INC) || take(p, TS_DEC)) {
+        if (!syntax_expr(p, PREC_UNARY)) cf_die(start.line, "TypeScript: invalid update target");
     } else if (take(p, TS_AWAIT) || take(p, TS_DELETE) || take(p, TS_TYPEOF) ||
                take(p, TS_VOID) || take(p, '!') || take(p, '-') || take(p, '+') || take(p, '~')) {
         syntax_expr(p, PREC_UNARY);
@@ -273,7 +280,8 @@ static bool syntax_primary(TsParser *p, int min_prec) {
 static bool syntax_expr(TsParser *p, int min_prec) {
     enter(p);
     int first = p->lex.token.kind;
-    bool target = syntax_primary(p, min_prec), chain = false;
+    bool pattern = min_prec == 1 && assignment_pattern(p->lex);
+    bool target = syntax_primary(p, min_prec) || pattern, chain = false;
     for (;;) {
         bool optional = take(p, TS_OPTIONAL);
         chain |= optional;
@@ -346,11 +354,13 @@ static void syntax_condition(TsParser *p) {
 }
 
 static bool syntax_variables(TsParser *p, bool loop) {
+    bool hoist = p->hoists && p->lex.token.kind == TS_VAR;
     bool constant = take(p, TS_CONST);
     if (!constant && !take(p, TS_LET) && !take(p, TS_VAR)) return false;
     bool first = true;
     do {
         bool pattern = p->lex.token.kind == '{' || p->lex.token.kind == '[';
+        if (hoist && !pattern) hoist_variable(p, p->lex.token);
         syntax_binding(p);
         syntax_annotation(p, false);
         if (loop && first && (take_word(p, CF_STR_LIT("of")) || take(p, TS_IN))) {
@@ -371,6 +381,11 @@ static void syntax_for(TsParser *p) {
     if (p->lex.token.kind == TS_CONST || p->lex.token.kind == TS_LET || p->lex.token.kind == TS_VAR) {
         if (syntax_variables(p, true)) return;
     } else if (p->lex.token.kind != ';') {
+        if (p->lex.token.kind == TS_NAME && peek_kind(p) == TS_IN) {
+            syntax_sequence(p);
+            expect(p, ')', "')' after iteration source");
+            return;
+        }
         syntax_sequence(p);
     }
     expect(p, ';', "';' after for initializer");
@@ -508,7 +523,14 @@ static void syntax_statement(TsParser *p) {
     enter(p);
     int kind = p->lex.token.kind;
     if (kind == '{') syntax_block(p);
-    else if (take(p, TS_IF)) {
+    else if (kind == TS_FUNCTION && p->hoists) {
+        TsLexer start = p->lex;
+        advance(&p->lex);
+        TsToken name = name_token(p);
+        hoist_variable(p, name);
+        record_local_function(p, start);
+        skip_parameters_and_body(p);
+    } else if (take(p, TS_IF)) {
         syntax_condition(p);
         syntax_statement(p);
         if (take(p, TS_ELSE)) syntax_statement(p);

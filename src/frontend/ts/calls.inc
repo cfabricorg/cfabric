@@ -25,7 +25,7 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
     if (receiver.class_id) {
         int id = class_method(receiver.class_id, method.text);
         TsValue event;
-        if (id < 0 && has_field(receiver.class_id, method.text)) return call_property(p, receiver, method);
+        if (id < 0 && (has_field(receiver.class_id, method.text) || js_class_file(files[p->file].path))) return call_property(p, receiver, method);
         if (id < 0 && is_dirent_class(receiver.class_id) && file_type_method(p, receiver, method, &event)) return event;
         if (id < 0 && is_emitter_class(receiver.class_id) && event_method(p, receiver, method, &event)) return event;
         if (id < 0) cf_die(method.line, "TypeScript: unknown instance method '%.*s'", CF_STR_FMT(method.text));
@@ -57,7 +57,7 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
     if (array_callback(p, receiver, method, &event)) return event;
     if (emitter_class && event_method(p, receiver, method, &event)) return event;
     if (cf_str_eq(method.text, CF_STR_LIT("on"))) return child_listener(p, receiver, method.line);
-    if (cf_str_eq(method.text, CF_STR_LIT("end"))) {
+    if (cf_str_eq(method.text, CF_STR_LIT("end")) && p->lex.token.kind == ')') {
         expect(p, ')', "')' after child stdin.end");
         args[0] = coerce(p, method.line, TS_TYPE_ANY, receiver);
         return call_builtin(p, CF_STR_LIT("__cf_ts_child_end"), TY_VOID, args, 1);
@@ -109,9 +109,8 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
                  result == TS_TYPE_ANY ? CF_STR_LIT("__cf_ts_any_slice") : CF_STR_LIT("__cf_ts_string_slice");
     } else if (cf_str_eq(method.text, CF_STR_LIT("push"))) {
         args[0] = coerce(p, method.line, TS_TYPE_ANY, receiver);
-        args[count++] = coerce(p, method.line, TS_TYPE_ANY, expression(p, 1));
-        helper = CF_STR_LIT("__cf_ts_array_push");
-        result = TY_F64;
+        args[1] = argument_array(p);
+        return call_builtin(p, CF_STR_LIT("__cf_ts_push_items"), TY_F64, args, 2);
     } else if (cf_str_eq(method.text, CF_STR_LIT("join"))) {
         args[0] = coerce(p, method.line, TS_TYPE_ANY, receiver);
         args[count++] = p->lex.token.kind == ')' ? ascii_literal(p, CF_STR_LIT(","))
@@ -164,7 +163,12 @@ static TsValue call_accessor(TsParser *p, int id, TsValue receiver, TsValue valu
     return result;
 }
 
-static TsValue member_access(TsParser *p, TsValue value, bool assign) {
+static bool last_member(TsParser *p, int prefix) {
+    int k = p->lex.token.kind;
+    return prefix && k != '.' && k != '[' && k != TS_OPTIONAL && k != '(';
+}
+
+static TsValue member_access(TsParser *p, TsValue value, bool assign, int prefix) {
     uint16_t result = WIRE_NONE;
     uint32_t end = 0;
     for (;;) {
@@ -205,8 +209,9 @@ static TsValue member_access(TsParser *p, TsValue value, bool assign) {
                 value = throwing_builtin(p, CF_STR_LIT("__cf_ts_invoke"), TS_TYPE_ANY, invoke, 3);
                 continue;
             }
-            if (result == WIRE_NONE && is_update(p->lex.token, line, assign))
-                return update_property(p, value, (TsToken){.line = line}, key);
+            if (result == WIRE_NONE && (is_update(p->lex.token, line, assign) ||
+                (prefix != TS_DELETE && last_member(p, prefix))))
+                return update_property(p, value, (TsToken){.line = line}, key, prefix);
         } else if (optional || take(p, '.')) {
             TsToken name = p->lex.token;
             if (!name_start(*name.text.ptr))
@@ -216,8 +221,9 @@ static TsValue member_access(TsParser *p, TsValue value, bool assign) {
                 value = call_method(p, value, name);
                 continue;
             }
-            if (result == WIRE_NONE && is_update(p->lex.token, name.line, assign))
-                return update_property(p, value, name, ascii_literal(p, name.text));
+            if (result == WIRE_NONE && (is_update(p->lex.token, name.line, assign) ||
+                (prefix != TS_DELETE && last_member(p, prefix))))
+                return update_property(p, value, name, ascii_literal(p, name.text), prefix);
             int getter = class_member(value.class_id, name.text, TS_GETTER);
             if (getter >= 0) {
                 value = call_accessor(p, getter, value, ts_value(TY_VOID, WIRE_NONE), name.line);
@@ -228,8 +234,14 @@ static TsValue member_access(TsParser *p, TsValue value, bool assign) {
         TsValue args[2];
         args[0] = coerce(p, access.line, TS_TYPE_ANY, value);
         args[1] = coerce(p, access.line, TS_TYPE_ANY, key);
+        if (prefix == TS_DELETE && last_member(p, prefix)) {
+            value = throwing_builtin(p, CF_STR_LIT("__cf_ts_delete"), TY_BOOL, args, 2);
+            prefix = 0;
+            break;
+        }
         value = call_builtin(p, CF_STR_LIT("__cf_ts_any_get"), TS_TYPE_ANY, args, 2);
     }
+    if (prefix) cf_die(p->lex.token.line, "TypeScript: invalid update target");
     if (result != WIRE_NONE) {
         write_slot(p, coerce(p, p->lex.token.line, TS_TYPE_ANY, value), result);
         branch(p, OP_LABEL, WIRE_NONE, end);
@@ -284,9 +296,14 @@ static TsValue apply_default(TsParser *p, TsValue arg, TsDefault fallback, const
 
 static TsValue parse_math_call(TsParser *p) {
     TsToken method = name_token(p);
+    if (cf_str_eq(method.text, CF_STR_LIT("random"))) {
+        expect(p, '(', "'(' after Math.random");
+        expect(p, ')', "')' after Math.random(");
+        return runtime_call(p, CF_STR_LIT("__cf_ts_random"), TY_F64, NULL, 0);
+    }
     bool maximum = cf_str_eq(method.text, CF_STR_LIT("max"));
     if (!maximum && !cf_str_eq(method.text, CF_STR_LIT("min")))
-        cf_die(method.line, "TypeScript: Math supports min() and max()");
+        cf_die(method.line, "TypeScript: unsupported Math method");
     TsValue args[3];
     expect(p, '(', "'(' after Math method");
     args[0] = coerce(p, method.line, TY_F64, expression(p, 1));

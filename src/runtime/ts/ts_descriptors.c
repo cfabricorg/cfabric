@@ -202,3 +202,41 @@ bool __cf_ts_in(CfTsAny *key, CfTsAny *obj) {
     __cf_ts_string_release(name);
     return found;
 }
+
+bool __cf_ts_delete(CfTsAny *obj, CfTsAny *key) {
+    if (__cf_ts_nullish(obj)) {
+        cf_ts_type_error("cannot delete property of null or undefined");
+        return false;
+    }
+    if (obj->tag != CF_TS_ARRAY && obj->tag != CF_TS_OBJECT) return true;
+    CfTsString *name = cf_ts_property_key(key);
+    CfTsCollection *fields = obj->as.collection;
+    CfTsProperty *field = cf_ts_own_field(obj, name);
+    uint32_t index = cf_ts_core_array_index(name);
+    __cf_ts_string_release(name);
+    if (obj->tag == CF_TS_ARRAY && index < fields->length) {
+        if (((TsAggregate *)obj)->frozen) return false;
+        __cf_ts_any_release(fields->entries[index].value);
+        fields->entries[index].value = __cf_ts_any_empty(false);
+    }
+    if (!field) return true;
+    if ((field->flags & CF_TS_FIXED) || ((TsAggregate *)obj)->frozen) return false;
+    __cf_ts_string_release(field->key);
+    __cf_ts_any_release(field->value);
+    fields->length--;
+    for (; field < fields->entries + fields->length; field++) *field = field[1];
+    for (size_t i = 0; i < fields->capacity * 2; i++) fields->lookup[i] = 0;
+    for (size_t i = 0; i < fields->length; i++)
+        *cf_ts_core_find_property(fields, fields->entries[i].key) = i + 1;
+    return true;
+}
+
+bool __cf_ts_loose_equal(CfTsAny *a, CfTsAny *b) {
+    if (a->tag == b->tag) return __cf_ts_any_equal(a, b);
+    if (__cf_ts_nullish(a) || __cf_ts_nullish(b)) return __cf_ts_nullish(a) && __cf_ts_nullish(b);
+    if (cf_ts_weak_key(a) || cf_ts_weak_key(b)) return false;
+    if ((a->tag == CF_TS_BIGINT && b->tag == CF_TS_NUMBER) ||
+        (b->tag == CF_TS_BIGINT && a->tag == CF_TS_NUMBER))
+        return __cf_ts_numeric_compare(a, b) == 0;
+    return __cf_ts_number(a) == __cf_ts_number(b);
+}

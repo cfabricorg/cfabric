@@ -185,3 +185,8 @@ bool __cf_ts_includes(CfTsAny *array, CfTsAny *value, double start) {
     }
     return false;
 }
+
+double __cf_ts_push_items(CfTsAny *array, CfTsAny *items) {
+    __cf_ts_array_extend(array, items);
+    return array->as.collection->length;
+}

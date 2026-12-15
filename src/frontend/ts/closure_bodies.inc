@@ -47,6 +47,13 @@ static void lower_closure(TsParser *p, uint32_t id) {
         if (!parens || p->lex.token.kind != ')') {
             do {
                 bool rest = take(p, TS_SPREAD);
+                if (p->lex.token.kind == '{' || p->lex.token.kind == '[') {
+                    TsValue arg = callback_argument(p, count++, false);
+                    bind_pattern(p, arg, true, false);
+                    release_value(p, arg);
+                    if (take(p, ':')) parse_type(p, false, false, false);
+                    continue;
+                }
                 TsToken param = name_token(p);
                 uint8_t type = take(p, ':') ? parse_type(p, false, false, false) : TS_TYPE_ANY;
                 TsValue arg = callback_argument(p, count++, rest);
@@ -69,7 +76,10 @@ static void lower_closure(TsParser *p, uint32_t id) {
             p->locals[p->local_count-1] = local;
             write_slot(p, coerce(p, p->lex.token.line, type, callback_item(p, 0, i)), local.slot);
         }
-        if (p->lex.token.kind == '{') returns = block(p);
+        if (p->lex.token.kind == '{') {
+            hoist_js_locals(p);
+            returns = block(p);
+        }
         else if (p->lex.token.kind == TS_CONSOLE) console_log(p);
         else result = expression(p, 1);
     }

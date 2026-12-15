@@ -54,7 +54,6 @@ def test_cli():
         ("function main(): void { { let x = 1; } x = 2; }", "unknown variable 'x'"),
         ("function main(): number { return f(1); } function f(): number { return 1; }",
          "too many arguments"),
-        ("function main(): void { let x = 2; let y = --x; }", "expected an expression"),
         ("function main(): number {\n/* never closed", "line 2: TypeScript: unterminated"),
         ('console.warn("oops");', "console supports only log()"),
         ('console.log("unterminated);', "unterminated string literal"),
@@ -2169,6 +2168,34 @@ def test_collections():
         run(program=exe, stdout=want)
 
 
+def test_nested_bindings():
+    with tempfile.TemporaryDirectory() as tmp:
+        js = Path(tmp) / "nested.js"
+        js.write_text("""
+            function run(flag) {
+                function odd(n) { return n ? even(n - 1) : false; }
+                function even(n) { return n ? odd(n - 1) : true; }
+                if (flag) { var tmp = 4; }
+                var i = 0, k, obj = {a:1, b:2, c:3}, out = [];
+                delete obj.b;
+                for (k in obj) out.push(k, ++obj[k]);
+                do { ++i; if (i < 3) continue; --tmp; } while (i < 4);
+                [tmp, i] = [i, tmp];
+                console.log(odd(3), tmp, i, JSON.stringify(out), null == undefined, 0 != "0");
+            }
+            run(true);
+        """)
+        run("--lang=ts", js, stdout='true 4 2 ["a",2,"c",4] true false\n')
+    run("--lang=ts", "-e", """
+        function main(): void {
+            const [first, ,third] = [1,2,3];
+            const list = [{path:"a", name:"b"}];
+            for (const {path:p, name} of list) console.log(p,name);
+            list.forEach(({path:x}) => console.log(x,first,third));
+        }
+    """, stdout="a b\na 1 3\n")
+
+
 def test_native_batches():
     with tempfile.TemporaryDirectory() as tmp:
         source, binary = Path(tmp) / "many.ts", Path(tmp) / "many"
@@ -2722,6 +2749,7 @@ if __name__ == "__main__":
         test_node_path()
         test_spread_and_destructure()
         test_native_callbacks()
+        test_nested_bindings()
         test_native_batches()
         test_regexp()
         test_js_descriptors()
