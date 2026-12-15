@@ -278,11 +278,15 @@ static TsValue parse_call(TsParser *p, TsToken name) {
     }
     if (binding && binding->kind == TS_BUILTIN) return binding->lower(p, binding->id, name.line);
     if (binding && binding->kind == TS_NAMESPACE && take(p, '.')) {
-        TsToken member = p->lex.token;
-        if (!take(p, TS_DEFAULT)) member = name_token(p);
-        const TsBinding *item = find_export(binding->id, member.text);
-        if (!item) cf_die(member.line, "TypeScript: '%.*s' is not exported by '%.*s'",
-                          CF_STR_FMT(member.text), CF_STR_FMT(name.text));
+        TsToken member;
+        const TsBinding *item = binding;
+        do {
+            member = p->lex.token;
+            if (!take(p, TS_DEFAULT)) member = name_token(p);
+            item = find_export(item->id, member.text);
+            if (!item) cf_die(member.line, "TypeScript: '%.*s' is not exported by '%.*s'",
+                              CF_STR_FMT(member.text), CF_STR_FMT(name.text));
+        } while (item->kind == TS_NAMESPACE && take(p, '.'));
         if (item->kind == TS_BUILTIN) return item->lower(p, item->id, member.line);
         if (global_binding(item))
             return retain_value(p, global_value(p, item->id));

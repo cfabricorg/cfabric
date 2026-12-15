@@ -1724,6 +1724,15 @@ def test_node_os():
 
 
 def test_node_path():
+    run("--lang=ts", "-e", """
+        import path, {posix as unix} from "node:path";
+        import {join} from "node:path/posix";
+        const {posix} = require("path");
+        const p = require("path/posix");
+        console.log(path.posix.join("x", "y"));
+        console.log(join("a", "b"));
+        console.log(unix.sep + posix.delimiter + p.sep);
+    """, stdout="x/y\na/b\n/:/\n")
     src = r'''
         import path, { join as combine, sep } from "node:path";
         import * as p from "path";

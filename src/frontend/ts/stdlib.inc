@@ -23,6 +23,8 @@ static const TsBuiltinModule stdlib_modules[] = {
 };
 
 static uint32_t load_builtin(TsParser *p, CfStr spec, int line) {
+    if (cf_str_eq(spec, CF_STR_LIT("path/posix")) || cf_str_eq(spec, CF_STR_LIT("node:path/posix")))
+        spec = CF_STR_LIT("node:path");
     for (size_t i = 0; i < sizeof(stdlib_modules) / sizeof(*stdlib_modules); i++) {
         const TsBuiltinModule *module = &stdlib_modules[i];
         if (!cf_str_eq(spec, cf_str_cstr(module->name)) &&
@@ -34,6 +36,8 @@ static uint32_t load_builtin(TsParser *p, CfStr spec, int line) {
         files[id] = (TsFile){.path = module->name};
         p->file = id;
         bind_name(p, (TsToken){CF_STR_LIT("default"), TS_DEFAULT, line}, TS_NAMESPACE, id, true);
+        if (module->lower == parse_path_call)
+            bind_name(p, (TsToken){CF_STR_LIT("posix"), TS_NAME, line}, TS_NAMESPACE, id, true);
         for (uint32_t j = 0; j < module->count; j++) {
             TsToken name = {cf_str_cstr(module->methods[j]), TS_NAME, line};
             bind_name(p, name, TS_BUILTIN, j, true)->lower = module->lower;

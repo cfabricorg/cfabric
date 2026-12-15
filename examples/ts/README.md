@@ -65,6 +65,8 @@ scheduling are unsupported.
 running process's environment, with fallbacks to `/tmp` and the user database.
 
 Import `node:path` (or `path`) as a default, namespace or named import.
+The same POSIX operations are available on `path.posix`, through the named
+`posix` export and from `node:path/posix` or `path/posix`.
 `join` and `resolve` take any number of string arguments. The one-argument
 operations are `normalize`, `basename`, `dirname`, `extname`, `isAbsolute` and
 `parse`. Use `relative(from, to)` for a path between two locations and
