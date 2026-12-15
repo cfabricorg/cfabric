@@ -13,6 +13,7 @@ echo $?  # 120
 ./cfabric examples/ts/strings.ts  # typed strings, grouping, and Unicode
 ./cfabric examples/ts/dynamic.ts  # numeric + and string + through any
 ./cfabric examples/ts/numbers.ts  # JavaScript number-to-string conversion
+./cfabric examples/ts/bigint.ts  # pack two 64-bit halves and square the result
 ```
 
 The frontend compiles an experimental subset directly to CFabric's netlist and
@@ -130,7 +131,7 @@ with a diagnostic. Options objects, streams and `fs.promises` are unsupported.
 
 Use the built-in `console.log("text");` at the top level or inside a function.
 It prints one value followed by a newline. Use `+` to concatenate strings
-with strings, numbers, or booleans. A numeric sum on the right can be grouped
+with strings, numbers, BigInts, or booleans. A numeric sum on the right can be grouped
 as in `console.log("Result = " + (a + b));`. Untagged template literals
 support interpolation, nesting, and multiline text. They use the same
 UTF-16 conversion and concatenation as `+`.
@@ -149,7 +150,7 @@ unannotated parameters use `any`. Native module spec signatures remain required.
 `string` stores immutable UTF-16 text. Functions can return `void`. Calls can
 refer to later functions or recurse.
 For `any` values, `+` checks the runtime types and selects concatenation or
-numeric addition. Dynamic values can hold numbers, booleans, strings, `null`,
+numeric addition. Dynamic values can hold numbers, BigInts, booleans, strings, `null`,
 or `undefined`. Assignment from `any` to an explicitly typed value checks the
 runtime type before using the native typed representation.
 String concatenation folds constants at compile time. Runtime chains with a
@@ -161,7 +162,7 @@ annotations, assignment, blocks, `if`/`else`, `while`, classic `for` loops,
 fall through unless control leaves the case. Wrap case-local declarations
 in braces. Local updates include `+=`, `-=`, `i++` and
 `i--` as statements or loop increments. Expressions
-support `+`, `-`, `*`, `/`, numeric comparisons, `===`, `!==`, `typeof`, `!`,
+support `+`, `-`, `*`, `/`, `%`, `**`, bitwise operators, shifts, numeric comparisons, `===`, `!==`, `typeof`, `!`,
 `&&`, `||`, `??`, and `condition ? yes : no`. Conditions use value truthiness.
 Optional property and index access (`obj?.field`, `arr?.[i]`) skip the rest of
 the chain on null or undefined. Type assertions (`as`) and postfix non-null
@@ -188,8 +189,9 @@ single-item `.push(item)` returning the new length, `.filter(Boolean)` and
 `.join(separator)` on flat arrays with an optional string separator.
 Use `Math.min(a, b)` and `Math.max(a, b)` with two numbers.
 
-Assignment expressions (`=`, `+=`, `-=`) return the assigned value. Postfix
-`++` and `--` return the previous number. Targets may be variables, named
+Assignment expressions including arithmetic, bitwise and shift assignments
+return the assigned value. Postfix `++` and `--` return the previous numeric
+value. Targets may be variables, named
 properties or computed keys on plain objects and dense arrays. An array
 write can replace an item or append at `array.length`. Sparse writes are
 unsupported. Comma expressions evaluate left to right and return the final
@@ -217,11 +219,35 @@ inside the child constructor. In JavaScript files, omitted untyped arguments
 receive `undefined`. Static members, dynamic method lookup and using the
 same function as both a constructor and a plain function are unsupported.
 
-Use `try { ... } catch (e) { ... }` or `catch { ... }` for explicit throws
-and failed `execSync` commands. Errors propagate through synchronous TypeScript
+Use `try { ... } catch (e) { ... }` or `catch { ... }` for explicit throws,
+BigInt conversion and operator errors, and failed `execSync` commands.
+Errors propagate through synchronous TypeScript
 calls. `throw new Error(message)` and `throw Error(message)` expose `name` and
 `message` to the handler. An uncaught error reports its message on stderr and
 exits with status 1. `finally` and catching other runtime diagnostics are unsupported.
+
+## Exact integers
+
+Use an `n` suffix on decimal, hexadecimal, binary or octal integers, or
+pass a string to `BigInt` to preserve every digit. `BigInt(number)` converts
+the integer already represented by the double. Use `Number.isSafeInteger`
+before conversion when the original digits matter. `Number(bigint)` can
+round large values. Use `value.toString(radix)` for exact output in bases
+2 through 36. Convert BigInts to strings before calling `JSON.stringify`.
+
+Arithmetic requires two BigInts or two numbers. Ordered numeric comparisons
+can mix them. Division truncates toward zero. Negative shift counts reverse
+the direction and `>>` extends the sign. Use `BigInt.asUintN(bits, x)` before
+shifting a fixed-width unsigned value. BigInts have no `>>>` operator.
+`BigInt.asIntN(bits, x)` interprets the low bits as a signed integer.
+See [bigint.ts](bigint.ts) for a 128-bit example.
+
+CFabric compiles the C source in `src/runtime/ts/ts_bigint.c` into the native
+runtime for both JIT execution and `--exe`. Values are immutable boxes
+with a sign and a variable number of 32-bit words. Small values use native
+word arithmetic. The compiler shares the arithmetic in `bigint.h` with the
+runtime and folds bounded literal expressions into the read-only pool.
+Runtime results use the same reference counting as other boxed values.
 
 ## TypeScript modules
 
