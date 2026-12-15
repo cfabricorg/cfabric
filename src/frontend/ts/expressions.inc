@@ -21,12 +21,16 @@ static TsValue operand(TsParser *p) {
     if (tok.kind == TS_TEMPLATE_HEAD || (tok.kind == TS_TEMPLATE_END && *tok.text.ptr == '`'))
         return template_literal(p);
     if (take(p, '(')) {
-        TsValue value = expression(p, 1);
+        TsValue value = sequence_expression(p);
         expect(p, ')', "')'");
         return value;
     }
     if (take(p, '{')) return object_literal(p);
     if (take(p, '[')) return array_literal(p);
+    if (take(p, TS_VOID)) {
+        release_value(p, materialize(p, expression(p, 7)));
+        return empty_value(p, false);
+    }
     if (take(p, TS_TYPEOF)) {
         TsValue arg = coerce(p, tok.line, TS_TYPE_ANY, expression(p, 7));
         return call_builtin(p, CF_STR_LIT("__cf_ts_typeof"), TS_TYPE_STRING, &arg, 1);
@@ -264,7 +268,17 @@ static TsValue short_circuit(TsParser *p, TsToken token, TsValue lhs, int prec) 
 
 static TsValue expression(TsParser *p, int min_precedence) {
     enter(p);
-    TsValue lhs = member_access(p, operand(p));
+    TsToken first = p->lex.token;
+    bool assign = min_precedence == 1;
+    TsLexer after = p->lex;
+    if (first.kind == TS_NAME) advance(&after);
+    TsValue lhs;
+    if (first.kind == TS_NAME && is_update(after.token, first.line, assign)) {
+        p->lex = after;
+        lhs = update_local(p, first);
+    } else {
+        lhs = member_access(p, operand(p), assign);
+    }
     int logical = 0;
     for (;;) {
         if (min_precedence <= 4 && take_word(p, CF_STR_LIT("as"))) {
@@ -320,4 +334,14 @@ static TsValue expression(TsParser *p, int min_precedence) {
     }
     p->depth--;
     return lhs;
+}
+
+/* Consume commas only where the grammar permits a full Expression. */
+static TsValue sequence_expression(TsParser *p) {
+    TsValue value = expression(p, 1);
+    while (take(p, ',')) {
+        release_value(p, materialize(p, value));
+        value = expression(p, 1);
+    }
+    return value;
 }

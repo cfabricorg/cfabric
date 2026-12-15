@@ -99,7 +99,7 @@ static TsValue call_accessor(TsParser *p, int id, TsValue receiver, TsValue valu
     return result;
 }
 
-static TsValue member_access(TsParser *p, TsValue value) {
+static TsValue member_access(TsParser *p, TsValue value, bool assign) {
     uint16_t result = WIRE_NONE;
     uint32_t end = 0;
     for (;;) {
@@ -124,8 +124,11 @@ static TsValue member_access(TsParser *p, TsValue value) {
         }
         TsValue key;
         if (take(p, '[')) {
-            key = expression(p, 1);
+            key = sequence_expression(p);
+            int line = p->lex.token.line;
             expect(p, ']', "']' after property index");
+            if (result == WIRE_NONE && is_update(p->lex.token, line, assign))
+                return update_property(p, value, (TsToken){.line = line}, key);
         } else if (optional || take(p, '.')) {
             TsToken name = p->lex.token;
             if (!name_start(*name.text.ptr))
@@ -135,6 +138,8 @@ static TsValue member_access(TsParser *p, TsValue value) {
                 value = call_method(p, value, name);
                 continue;
             }
+            if (result == WIRE_NONE && is_update(p->lex.token, name.line, assign))
+                return update_property(p, value, name, ascii_literal(p, name.text));
             int getter = class_member(value.class_id, name.text, TS_GETTER);
             if (getter >= 0) {
                 value = call_accessor(p, getter, value, ts_value(TY_VOID, WIRE_NONE), name.line);

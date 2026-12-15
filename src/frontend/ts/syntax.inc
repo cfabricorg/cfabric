@@ -206,6 +206,16 @@ static bool arrow_head(TsLexer lex) {
     return false;
 }
 
+/* Separators in argument and declarator lists must stay with their caller. */
+static bool syntax_sequence(TsParser *p) {
+    bool target = syntax_expr(p, 1);
+    while (take(p, ',')) {
+        syntax_expr(p, 1);
+        target = false;
+    }
+    return target;
+}
+
 static bool syntax_primary(TsParser *p, int min_prec) {
     TsToken start = p->lex.token;
     if (min_prec == 1 && start.kind == TS_NAME && cf_str_eq(start.text, CF_STR_LIT("async"))) {
@@ -224,7 +234,7 @@ static bool syntax_primary(TsParser *p, int min_prec) {
         take(p, TS_BIGINT) || take(p, TS_NULL) ||
         take(p, TS_UNDEFINED) || take(p, TS_TRUE) || take(p, TS_FALSE)) return false;
     if (take(p, '(')) {
-        bool target = syntax_expr(p, 1);
+        bool target = syntax_sequence(p);
         expect(p, ')', "')' after expression");
         return target;
     }
@@ -264,7 +274,7 @@ static bool syntax_expr(TsParser *p, int min_prec) {
             syntax_list(p, ')');
             target = false;
         } else if (take(p, '[')) {
-            syntax_expr(p, 1);
+            syntax_sequence(p);
             expect(p, ']', "']' after index");
             target = !chain;
         } else if (optional || take(p, '.')) {
@@ -286,7 +296,8 @@ static bool syntax_expr(TsParser *p, int min_prec) {
             continue;
         }
         int op = p->lex.token.kind;
-        int prec = op == TS_INSTANCEOF || op == TS_IN ? 4 : op == '%' ? 6 :
+        int prec = op == '|' || op == '&' || op == '^' ? 3 :
+                   op == TS_INSTANCEOF || op == TS_IN ? 4 : op == '%' ? 6 :
                    op == TS_LOOSE_EQ || op == TS_LOOSE_NE ? 3 : precedence(op);
         if (prec < min_prec) break;
         if (prec <= 2) {
@@ -325,7 +336,7 @@ static void syntax_block(TsParser *p) {
 
 static void syntax_condition(TsParser *p) {
     expect(p, '(', "'(' before condition");
-    syntax_expr(p, 1);
+    syntax_sequence(p);
     expect(p, ')', "')' after condition");
 }
 
@@ -355,14 +366,12 @@ static void syntax_for(TsParser *p) {
     if (p->lex.token.kind == TS_CONST || p->lex.token.kind == TS_LET || p->lex.token.kind == TS_VAR) {
         if (syntax_variables(p, true)) return;
     } else if (p->lex.token.kind != ';') {
-        syntax_expr(p, 1);
+        syntax_sequence(p);
     }
     expect(p, ';', "';' after for initializer");
-    if (p->lex.token.kind != ';') syntax_expr(p, 1);
+    if (p->lex.token.kind != ';') syntax_sequence(p);
     expect(p, ';', "';' after for condition");
-    if (p->lex.token.kind != ')') {
-        do { syntax_expr(p, 1); } while (take(p, ','));
-    }
+    if (p->lex.token.kind != ')') syntax_sequence(p);
     expect(p, ')', "')' after for loop");
 }
 
@@ -485,7 +494,7 @@ static void syntax_declaration(TsParser *p, bool exported, bool ambient) {
         syntax_variables(p, false);
     } else {
         if (exported) cf_die(p->lex.token.line, "TypeScript: expected an export declaration");
-        syntax_expr(p, 1);
+        syntax_sequence(p);
         syntax_end(p);
     }
 }
@@ -515,7 +524,7 @@ static void syntax_statement(TsParser *p) {
         if (kind == TS_THROW && line_break(p))
             cf_die(p->lex.previous_line, "TypeScript: line break after throw");
         if (kind == TS_THROW || (!line_break(p) && p->lex.token.kind &&
-            p->lex.token.kind != ';' && p->lex.token.kind != '}')) syntax_expr(p, 1);
+            p->lex.token.kind != ';' && p->lex.token.kind != '}')) syntax_sequence(p);
         syntax_end(p);
     } else if (take(p, TS_BREAK) || take(p, TS_CONTINUE)) syntax_end(p);
     else if (!take(p, ';')) syntax_declaration(p, false, false);

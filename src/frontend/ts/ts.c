@@ -201,9 +201,14 @@ static int method_for_receiver(TsParser *p, int id, uint32_t receiver);
 static TsValue construct_instance(TsParser *p);
 static TsValue super_call(TsParser *p, TsToken token, bool statement);
 static bool class_read_only(uint32_t class_id, CfStr key);
+static TsValue sequence_expression(TsParser *p);
+static bool is_update(TsToken token, int line, bool assign);
+static TsValue update_property(TsParser *p, TsValue object, TsToken name, TsValue key);
+static TsValue update_local(TsParser *p, TsToken name);
 #include "calls.inc"
 #include "expressions.inc"
 #include "exceptions.inc"
+#include "updates.inc"
 #include "statements.inc"
 #include "callbacks.inc"
 #include "modules.inc"

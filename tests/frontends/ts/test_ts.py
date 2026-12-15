@@ -559,6 +559,51 @@ def test_index_of():
     run("--lang=ts", "-e", source, stdout="3\n2\n3\n-1\n4\n0\n-1\n3\n2\n3\n-1\n")
 
 
+def test_update_expressions():
+    source = """
+        let count = 0;
+        const obj = {a: {b: 1}};
+        function key() { count++; return "b"; }
+        function test() {
+            let x = 0;
+            console.log(x = obj.a[key()] += 5);
+            console.log(obj.a.b++);
+            console.log(obj.a.b);
+            console.log((x = 2, x++, x + 3));
+            const arr = [3];
+            arr[arr.length] = 4;
+            console.log(arr[0]++);
+            console.log(arr.join("/"));
+            return x += 2, x;
+        }
+        console.log(test());
+        console.log(count);
+        console.log(void count++);
+        console.log(count);
+        class Box {
+            set name(v) { this.label = v + "!"; }
+            get name() { return this.label; }
+        }
+        const b = new Box();
+        console.log(b.name = "x" + count);
+        console.log(b.name);
+    """
+    want = "6\n6\n7\n6\n3\n4/4\n5\n1\nundefined\n2\nx2\nx2!\n"
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
+    with tempfile.TemporaryDirectory() as directory:
+        exe = Path(directory) / "updates"
+        run("--exe", "--gc-functions", "--lang=ts", "-o", exe, "-e", source)
+        run(program=exe, stdout=want)
+    run("--lang=ts", "--parse-only", "-e", """
+        var wrap = (t,e) => () => (e || t((e={exports:{}}).exports,e), e.exports);
+        var mode = (a,b) => !!(a & b || a | b);
+    """)
+    run("--lang=ts", "--parse-only", "-e", "(a,b) = 1;", expected=1, error="invalid assignment")
+    run("--lang=ts", "-e", "const a = []; a[3] = 0;", expected=1, error="dense array index")
+    run("--lang=ts", "-e", "const a = null; a.x = 0;", expected=1, error="expected object")
+
+
 def test_js_methods():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -1796,6 +1841,7 @@ if __name__ == "__main__":
         test_templates()
         test_exceptions()
         test_classes()
+        test_update_expressions()
         test_js_methods()
         test_inheritance()
         test_class_factories()

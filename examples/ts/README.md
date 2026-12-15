@@ -165,6 +165,13 @@ single-item `.push(item)` returning the new length, `.filter(Boolean)` and
 `.join(separator)` on flat arrays with an optional string separator.
 Use `Math.min(a, b)` and `Math.max(a, b)` with two numbers.
 
+Assignment expressions (`=`, `+=`, `-=`) return the assigned value. Postfix
+`++` and `--` return the previous number. Targets may be variables, named
+properties or computed keys on plain objects and dense arrays. An array
+write can replace an item or append at `array.length`. Sparse writes are
+unsupported. Comma expressions evaluate left to right and return the final
+value. `void expr` evaluates its operand and returns `undefined`.
+
 Classes support instance fields with optional literal initializers, constructors,
 `new`, and synchronous instance methods. The receiver occupies one of the
 eight argument slots. Method selection uses the class known at compile time,

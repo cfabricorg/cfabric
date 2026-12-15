@@ -1,0 +1,84 @@
+/* Updates share the same evaluation order in statements and expressions.
+ * A postfix update returns the old number. Assignments return the RHS even
+ * when a setter changes the value it stores. */
+static bool is_update(TsToken token, int line, bool assign) {
+    int op = token.kind;
+    if (op == TS_INC || op == TS_DEC) return token.line == line;
+    return assign && (op == '=' || op == TS_ADD_ASSIGN || op == TS_SUB_ASSIGN);
+}
+
+static TsValue updated_value(TsParser *p, TsValue old, TsValue *result) {
+    TsValue value;
+    if (old.type == TY_VOID) {
+        value = expression(p, 1);
+    } else {
+        TsToken op = p->lex.token;
+        advance(&p->lex);
+        bool postfix = op.kind == TS_INC || op.kind == TS_DEC;
+        if (postfix) *result = old = coerce(p, op.line, TY_F64, old);
+        TsValue rhs = postfix ? number_value(p, 1) : expression(p, 1);
+        op.kind = op.kind == TS_INC || op.kind == TS_ADD_ASSIGN ? '+' : '-';
+        value = arithmetic(p, op, old, rhs);
+        if (postfix) return value;
+    }
+    value = materialize(p, value);
+    *result = retain_value(p, value);
+    return value;
+}
+
+static TsValue update_property(TsParser *p, TsValue object, TsToken name, TsValue key) {
+    object = coerce(p, name.line, TS_TYPE_ANY, object);
+    int getter = -1, setter = -1;
+    if (name.text.ptr) {
+        if (class_read_only(object.class_id, name.text))
+            cf_die(name.line, "TypeScript: read-only prototype property '%.*s'", CF_STR_FMT(name.text));
+        getter = class_member(object.class_id, name.text, TS_GETTER);
+        setter = class_member(object.class_id, name.text, TS_SETTER);
+        if (getter >= 0 && setter < 0)
+            cf_die(name.line, "TypeScript: cannot assign to getter '%.*s'", CF_STR_FMT(name.text));
+    } else if (key.type != TS_TYPE_STRING) {
+        key = materialize(p, concatenate(p, ascii_literal(p, CF_STR_LIT("")), key, name.line));
+    }
+    TsValue result, old = ts_value(TY_VOID, WIRE_NONE);
+    if (!take(p, '=')) {
+        if (getter >= 0) {
+            old = call_accessor(p, getter, retain_value(p, object), old, name.line);
+        } else {
+            TsValue args[] = {object, coerce(p, name.line, TS_TYPE_ANY, retain_value(p, key))};
+            old = runtime_call(p, CF_STR_LIT("__cf_ts_any_get"), TS_TYPE_ANY, args, 2);
+            release_value(p, args[1]);
+        }
+    }
+    TsValue value = updated_value(p, old, &result);
+    if (setter >= 0) release_value(p, call_accessor(p, setter, object, value, name.line));
+    else {
+        set_property(p, object, key, value, name.line);
+        release_value(p, object);
+    }
+    release_value(p, key);
+    return result;
+}
+
+static TsValue update_local(TsParser *p, TsToken name) {
+    TsLocal *local = find_local(p, name.text);
+    const TsBinding *global = local ? NULL : find_binding(p->file, name.text);
+    if (!local && !global_binding(global))
+        cf_die(name.line, "TypeScript: unknown variable '%.*s'", CF_STR_FMT(name.text));
+    if (local ? local->read_only : global->kind != TS_MUTABLE)
+        cf_die(name.line, "TypeScript: cannot assign to const '%.*s'", CF_STR_FMT(name.text));
+    TsValue result;
+    TsValue value = updated_value(p, take(p, '=') ? ts_value(TY_VOID, WIRE_NONE) : local_value(p, name), &result);
+    if (value.class_id != (global ? global_classes[global->id] : local->class_id))
+        cf_die(name.line, "TypeScript: assignment changes the instance type");
+    if (global) {
+        value = coerce(p, name.line, TS_TYPE_ANY, value);
+        release_value(p, global_value(p, global->id));
+        store_part_word(p, global_address(p, global->id), 0, value.wire, false);
+        return result;
+    }
+    value = coerce(p, name.line, local->type, value);
+    if (managed_type(local->type))
+        release_value(p, ts_value(local->type, read_slot(p, local->type, local->slot)));
+    write_slot(p, value, local->slot);
+    return result;
+}

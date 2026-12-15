@@ -119,85 +119,9 @@ static bool block(TsParser *p) {
 static TsValue condition(TsParser *p) {
     int line = p->lex.token.line;
     expect(p, '(', "'(' before condition");
-    TsValue value = to_condition(p, expression(p, 1), line);
+    TsValue value = to_condition(p, sequence_expression(p), line);
     expect(p, ')', "')' after condition");
     return value;
-}
-
-static TsValue compound_update(TsParser *p, TsToken name, TsValue lhs) {
-    TsToken update = p->lex.token;
-    bool unit = update.kind == TS_INC || update.kind == TS_DEC;
-    if ((!unit && update.kind != TS_ADD_ASSIGN && update.kind != TS_SUB_ASSIGN) ||
-        (unit && name.line != update.line))
-        cf_die(update.line, "TypeScript: expected a local assignment or update");
-    advance(&p->lex);
-    TsValue rhs = unit ? number_value(p, 1) : expression(p, 1);
-    if (unit) lhs = coerce(p, update.line, TY_F64, lhs);
-    update.kind = update.kind == TS_INC || update.kind == TS_ADD_ASSIGN ? '+' : '-';
-    return arithmetic(p, update, lhs, rhs);
-}
-
-static bool update_property(TsParser *p, TsToken receiver) {
-    TsLexer saved = p->lex;
-    if (!take(p, '.')) return false;
-    TsToken name = p->lex.token;
-    if (!name_start(*name.text.ptr)) {
-        p->lex = saved;
-        return false;
-    }
-    advance(&p->lex);
-    int kind = p->lex.token.kind;
-    if (kind != '=' && kind != TS_INC && kind != TS_DEC && kind != TS_ADD_ASSIGN && kind != TS_SUB_ASSIGN) {
-        p->lex = saved;
-        return false;
-    }
-    TsValue object = coerce(p, receiver.line, TS_TYPE_ANY, local_value(p, receiver));
-    if (class_read_only(object.class_id, name.text))
-        cf_die(name.line, "TypeScript: read-only prototype property '%.*s'", CF_STR_FMT(name.text));
-    int getter = class_member(object.class_id, name.text, TS_GETTER);
-    int setter = class_member(object.class_id, name.text, TS_SETTER);
-    if (getter >= 0 && setter < 0)
-        cf_die(name.line, "TypeScript: cannot assign to getter '%.*s'", CF_STR_FMT(name.text));
-    TsValue key = ascii_literal(p, name.text);
-    TsValue value;
-    if (take(p, '=')) value = expression(p, 1);
-    else if (getter >= 0) {
-        TsValue lhs = call_accessor(p, getter, retain_value(p, object), ts_value(TY_VOID, WIRE_NONE), name.line);
-        value = compound_update(p, name, lhs);
-    } else {
-        TsValue args[] = {object, coerce(p, name.line, TS_TYPE_ANY, key)};
-        TsValue lhs = runtime_call(p, CF_STR_LIT("__cf_ts_any_get"), TS_TYPE_ANY, args, 2);
-        release_value(p, args[1]);
-        value = compound_update(p, name, lhs);
-    }
-    if (setter >= 0) release_value(p, call_accessor(p, setter, object, value, name.line));
-    else {
-        set_property(p, object, key, value, name.line);
-        release_value(p, object);
-    }
-    return true;
-}
-
-static void update_local(TsParser *p, TsToken name) {
-    TsLocal *local = find_local(p, name.text);
-    const TsBinding *global = local ? NULL : find_binding(p->file, name.text);
-    if (!local && !global_binding(global))
-        cf_die(name.line, "TypeScript: unknown variable '%.*s'", CF_STR_FMT(name.text));
-    if (local ? local->read_only : global->kind != TS_MUTABLE)
-        cf_die(name.line, "TypeScript: cannot assign to const '%.*s'", CF_STR_FMT(name.text));
-    TsValue value = take(p, '=') ? expression(p, 1) : compound_update(p, name, local_value(p, name));
-    if (value.class_id != (global ? global_classes[global->id] : local->class_id))
-        cf_die(name.line, "TypeScript: assignment changes the instance type");
-    if (global) {
-        value = coerce(p, name.line, TS_TYPE_ANY, value);
-        release_value(p, global_value(p, global->id));
-        store_part_word(p, global_address(p, global->id), 0, value.wire, false);
-        return;
-    }
-    value = coerce(p, name.line, local->type, value);
-    if (managed_type(local->type))
-        release_value(p, ts_value(local->type, read_slot(p, local->type, local->slot)));
-    write_slot(p, value, local->slot);
 }
 
 static void lower_loop(TsParser *p, bool counted) {
@@ -207,7 +131,7 @@ static void lower_loop(TsParser *p, bool counted) {
         if (p->lex.token.kind == TS_LET || p->lex.token.kind == TS_CONST ||
             p->lex.token.kind == TS_VAR) declaration(p, true);
         else if (!take(p, ';')) {
-            do { update_local(p, name_token(p)); } while (take(p, ','));
+            release_value(p, materialize(p, sequence_expression(p)));
             expect(p, ';', "';' after for initializer");
         }
     }
@@ -216,7 +140,7 @@ static void lower_loop(TsParser *p, bool counted) {
     branch(p, OP_LABEL, WIRE_NONE, head);
     if (!counted || p->lex.token.kind != ';') {
         int line = p->lex.token.line;
-        TsValue test = counted ? to_condition(p, expression(p, 1), line) : condition(p);
+        TsValue test = counted ? to_condition(p, sequence_expression(p), line) : condition(p);
         branch(p, OP_BRZ, test.wire, loop.end);
     }
     if (counted) {
@@ -228,7 +152,7 @@ static void lower_loop(TsParser *p, bool counted) {
             loop.step = label(p);
             branch(p, OP_JMP, WIRE_NONE, body);
             branch(p, OP_LABEL, WIRE_NONE, loop.step);
-            do { update_local(p, name_token(p)); } while (take(p, ','));
+            release_value(p, materialize(p, sequence_expression(p)));
             expect(p, ')', "')' after for increment");
             branch(p, OP_JMP, WIRE_NONE, head);
             branch(p, OP_LABEL, WIRE_NONE, body);
@@ -328,7 +252,7 @@ static bool lower_statement(TsParser *p) {
         if (p->lex.token.kind && p->lex.token.kind != ';' && p->lex.token.kind != '}') {
             if (tok.line != p->lex.token.line)
                 cf_die(tok.line, "TypeScript: a return value must start on the same line as 'return'");
-            value = expression(p, 1);
+            value = sequence_expression(p);
         }
         if (p->callback) {
             syntax_end(p);
@@ -378,21 +302,9 @@ static bool lower_statement(TsParser *p) {
         branch(p, OP_JMP, WIRE_NONE, tok.kind == TS_BREAK ? target->end : target->step);
         return true;
     }
-    if (tok.kind == TS_STRING || tok.kind == '[') {
-        release_value(p, materialize(p, expression(p, 1)));
-        syntax_end(p);
-        return false;
-    }
-    if (tok.kind == TS_NAME || tok.kind == TS_THIS) {
-        TsToken name = tok;
-        advance(&p->lex);
-        if ((p->lex.token.kind == '.' || p->lex.token.kind == TS_OPTIONAL) && variable(p, name.text)) {
-            if (!update_property(p, name)) release_value(p, member_access(p, local_value(p, name)));
-        } else if (p->lex.token.kind == '(' || p->lex.token.kind == '.') {
-            release_value(p, parse_call(p, name));
-        } else {
-            update_local(p, name);
-        }
+    if (tok.kind == TS_NAME || tok.kind == TS_THIS || tok.kind == TS_STRING || tok.kind == '[' ||
+        tok.kind == '(' || tok.kind == TS_VOID) {
+        release_value(p, materialize(p, sequence_expression(p)));
         syntax_end(p);
         return false;
     }
