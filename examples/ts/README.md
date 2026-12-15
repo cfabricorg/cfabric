@@ -210,6 +210,9 @@ A single parameterless function wrapping a module may be invoked with
 `const {readFileSync: read} = require("fs")` uses the named exports.
 A file-scope `var a, b;` can be followed by a static import or function
 assignment. These bindings must be established before use and stay fixed.
+Module-level functions and classes may also be assigned directly, including
+`const C = class { ... };` and `module.exports = C = class C { ... };`.
+Expressions that compute an export by invoking a class factory are unsupported.
 
 A relative namespace import such as `import * as tools from "./tools.js";`
 supports direct calls to exported functions and reads of exported constants.

@@ -44,14 +44,13 @@ static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, 
     return id;
 }
 
-static void register_function(TsParser *p, bool exported, bool is_default, const TsToken *alias) {
+static void register_function(TsParser *p, bool exported, bool is_default) {
     expect(p, TS_FUNCTION, "a top-level function declaration");
     TsToken fallback = {CF_STR_LIT("default"), TS_DEFAULT, p->lex.token.line};
-    if (alias) fallback = *alias;
     bool anonymous = is_default && p->lex.token.kind == '(';
     TsToken name = anonymous ? fallback : name_token(p);
-    uint32_t id = register_callable(p, name, 0, p->file || alias || files[p->file].wrapped);
-    if (!anonymous && !alias) bind_name(p, name, TS_FUNC, id, exported && !is_default);
+    uint32_t id = register_callable(p, name, 0, p->file || files[p->file].wrapped);
+    if (!anonymous) bind_name(p, name, TS_FUNC, id, exported && !is_default);
     if (is_default) bind_name(p, fallback, TS_FUNC, id, exported);
 }
 
@@ -93,7 +92,7 @@ static void lower_function(TsParser *p, uint32_t id) {
     p->local_count = 0;
 }
 
-static bool register_require(TsParser *p, TsToken name, bool exported, TsBinding *target);
+static bool register_static_value(TsParser *p, TsToken name, bool exported, TsBinding *target);
 
 /* Return true after a comma separating bare variable declarations. */
 static bool register_global(TsParser *p, TsToken name, bool exported, bool is_enum, bool writable) {
@@ -106,7 +105,7 @@ static bool register_global(TsParser *p, TsToken name, bool exported, bool is_en
         empty = writable && p->lex.token.kind != '=';
         if (!empty) {
             expect(p, '=', "'=' in constant declaration");
-            if (type == TY_VOID && register_require(p, name, exported, NULL)) return false;
+            if (type == TY_VOID && register_static_value(p, name, exported, NULL)) return false;
         }
     }
     if (g_cf.global_count >= MAX_GLOBALS || g_cf.data_used > DATA_ARENA_SIZE - 8)
@@ -214,7 +213,7 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
         TsToken start = p->lex.token;
         bool is_default = exported && take(p, TS_DEFAULT);
         if (p->lex.token.kind == TS_FUNCTION) {
-            register_function(p, exported, is_default, NULL);
+            register_function(p, exported, is_default);
         } else if (take(p, TS_CLASS)) {
             register_class(p, exported, is_default);
         } else if (is_default) {

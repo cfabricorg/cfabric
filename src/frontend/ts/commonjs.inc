@@ -71,6 +71,24 @@ static bool register_require(TsParser *p, TsToken name, bool exported, TsBinding
     return true;
 }
 
+/* A module-scope function or class expression has no dynamic enclosing
+ * scope. Give it the same private core or class table as a declaration. */
+static bool register_static_value(TsParser *p, TsToken name, bool exported, TsBinding *target) {
+    if (register_require(p, name, exported, target)) return true;
+    bool class_value = take(p, TS_CLASS);
+    if (!class_value && !take(p, TS_FUNCTION)) return false;
+    TsToken inner = p->lex.token.kind == TS_NAME ? name_token(p) : name;
+    if (!target) target = bind_name(p, name, TS_FUNC, 0, exported);
+    if (class_value) register_class_body(p, inner, target);
+    else {
+        target->kind = TS_FUNC;
+        target->id = register_callable(p, inner, 0, true);
+        target->deferred = false;
+    }
+    syntax_end(p);
+    return true;
+}
+
 /* exports.name = local; module.exports = local; exports.name = lib.member;
  * Keep aliases out of the local scope, just like an ES export list. */
 static bool register_commonjs_export(TsParser *p) {
@@ -93,11 +111,18 @@ static bool register_commonjs_export(TsParser *p) {
     files[p->file].commonjs = true;
     TsLexer rhs = p->lex;
     TsToken hidden = {cf_str_between(start.text.ptr, rhs.token.text.ptr), TS_DEFAULT, name.line};
-    if (!register_require(p, hidden, false, NULL)) {
+    if (!register_static_value(p, hidden, false, NULL)) {
         if (p->lex.token.kind == TS_NAME) {
             TsToken local = name_token(p);
             uint32_t source = p->file;
-            const TsBinding *binding = find_binding(p->file, local.text);
+            TsBinding *binding = find_binding(p->file, local.text);
+            if (binding && binding->deferred && take(p, '=')) {
+                if (!register_static_value(p, local, false, binding))
+                    cf_die(local.line, "TypeScript: chained export of '%.*s' requires a class, function or literal require()",
+                           CF_STR_FMT(local.text));
+                add_export(p, source, local, name);
+                return true;
+            }
             if (binding && binding->kind == TS_NAMESPACE && take(p, '.')) {
                 source = binding->id;
                 local = name_token(p);
@@ -111,10 +136,7 @@ static bool register_commonjs_export(TsParser *p) {
         }
         p->lex = rhs;
         /* Keep an expression's private binding separate from the public key. */
-        if (p->lex.token.kind == TS_FUNCTION) {
-            register_function(p, false, true, &hidden);
-            syntax_end(p);
-        } else register_global(p, hidden, false, false, false);
+        register_global(p, hidden, false, false, false);
     }
     add_export(p, p->file, hidden, name);
     return true;
@@ -170,15 +192,8 @@ static bool register_deferred(TsParser *p) {
     if (!target || !target->deferred) return false;
     TsToken name = name_token(p);
     if (take(p, '=')) {
-        if (register_require(p, name, false, target)) return true;
+        if (register_static_value(p, name, false, target)) return true;
         target->deferred = false;
-        if (take(p, TS_FUNCTION)) {
-            if (p->lex.token.kind == TS_NAME) name = name_token(p);
-            target->kind = TS_FUNC;
-            target->id = register_callable(p, name, 0, true);
-            syntax_end(p);
-            return true;
-        }
     }
     p->lex = saved;
     return false;

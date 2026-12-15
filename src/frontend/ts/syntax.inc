@@ -2,6 +2,7 @@
  * Syntax checking uses the same lexer, types, module clauses and precedence
  * table, but walks every body without creating bindings or runtime values. */
 static void syntax_statement(TsParser *p);
+static void syntax_class(TsParser *p, bool optional_name);
 static void syntax_block(TsParser *p);
 static bool syntax_expr(TsParser *p, int min_prec);
 
@@ -226,7 +227,8 @@ static bool syntax_primary(TsParser *p, int min_prec) {
         expect(p, ')', "')' after expression");
         return target;
     }
-    if (take(p, TS_FUNCTION)) syntax_function(p, true);
+    if (take(p, TS_CLASS)) syntax_class(p, true);
+    else if (take(p, TS_FUNCTION)) syntax_function(p, true);
     else if (take(p, '{')) syntax_object(p);
     else if (take(p, '[')) syntax_list(p, ']');
     else if (take(p, TS_IMPORT)) {

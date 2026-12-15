@@ -1162,6 +1162,39 @@ def test_commonjs():
             "const obj = {get x() { return this.y == null; }, set x(v) { this.y = v; }, get: 1};")
 
 
+def test_module_expressions():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / "sum.js").write_text("""
+            (function() {
+                var Sum;
+                module.exports = Sum = class Sum {
+                    constructor(first) { this.n = first; }
+                    add(...args) {
+                        for (let i = 0; i < args.length; i++) this.n += args[i];
+                        return this.n;
+                    }
+                };
+            }).call(this);
+        """)
+        (root / "lib.ts").write_text("""
+            export const Cell = class { value = 2; };
+            export const inc = function (x: number): number { return x + 1; };
+        """)
+        src = root / "app.ts"
+        src.write_text("""
+            import Sum from "./sum";
+            import { Cell, inc } from "./lib";
+            const a = new Cell();
+            console.log(new Sum(1).add(a.value, inc(2)));
+        """)
+        run("--parse-only", src, root / "lib.ts")
+        run(src, stdout="6\n")
+        exe = root / "expressions"
+        run("--exe", "--gc-functions", "-o", exe, src)
+        run(program=exe, stdout="6\n")
+
+
 def test_wrapped_modules():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -1517,6 +1550,7 @@ if __name__ == "__main__":
         test_packages()
         test_commonjs()
         test_wrapped_modules()
+        test_module_expressions()
         test_node_path()
         test_node_os()
         test_node_fs()

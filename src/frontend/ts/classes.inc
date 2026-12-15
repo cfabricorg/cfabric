@@ -19,18 +19,15 @@ static int class_method(uint32_t class_id, CfStr name) {
     return -1;
 }
 
-static void register_class(TsParser *p, bool exported, bool is_default) {
-    TsToken name = name_token(p);
+static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
     if (class_count == MAX_CORES) cf_die(name.line, "TypeScript: too many classes");
     uint32_t id = ++class_count;
     TsClass *info = &classes[id];
     info->first_method = info->end_method = g_cf.core_count;
     info->first_field = info->end_field = field_count;
-    bind_name(p, name, TS_CLASS_DECL, id, exported && !is_default);
-    if (is_default) {
-        TsToken alias = {CF_STR_LIT("default"), TS_DEFAULT, name.line};
-        bind_name(p, alias, TS_CLASS_DECL, id, true);
-    }
+    binding->kind = TS_CLASS_DECL;
+    binding->id = id;
+    binding->deferred = false;
     expect(p, '{', "'{' before class members");
     while (!take(p, '}')) {
         if (take(p, ';')) continue;
@@ -54,6 +51,16 @@ static void register_class(TsParser *p, bool exported, bool is_default) {
             info->end_field = field_count;
             syntax_end(p);
         }
+    }
+}
+
+static void register_class(TsParser *p, bool exported, bool is_default) {
+    TsToken name = name_token(p);
+    TsBinding *binding = bind_name(p, name, TS_CLASS_DECL, 0, exported && !is_default);
+    register_class_body(p, name, binding);
+    if (is_default) {
+        TsToken alias = {CF_STR_LIT("default"), TS_DEFAULT, name.line};
+        bind_alias(p, alias, binding, true);
     }
 }
 
