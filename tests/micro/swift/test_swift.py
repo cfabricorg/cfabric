@@ -80,12 +80,20 @@ def main():
          "print of a class is not in the subset"),
         ("protocol P { func f() -> Int }\nclass C: P { init() {} }\nprint(1)",
          "does not implement protocol"),
-        ("protocol P { func f() -> Int }\nstruct S: P { var x: Int }\nprint(1)",
-         "protocol conformance for struct is not in the S4b subset"),
         ("protocol P { func f() -> Int }\nclass C: P { func f(_ x: Int) -> Int { return x } }\nprint(1)",
          "does not match protocol"),
         ("protocol P { var x: Int }\nprint(1)",
          "protocol properties/initializers are not in the S4b subset"),
+        ("protocol P { func f() -> Int }\nstruct S: P { var x: Int }\nprint(1)",
+         "does not implement protocol"),
+        ("protocol P { func f() -> Int }\nstruct S: P { func f(_ x: Int) -> Int { return x } }\nprint(1)",
+         "does not match protocol"),
+        ("struct S { mutating func f() -> Int { return 1 } }\nprint(1)",
+         "mutating methods are not in the S4b.2 subset"),
+        ("protocol P { mutating func f() -> Int }\nprint(1)",
+         "mutating protocol methods are not in the S4b.2 subset"),
+        ("struct S { var x: Int; func f() -> Int { self.x = 1; return 1 } }\nlet s = S(x: 1); print(s.f())",
+         "mutating self in struct/enum methods is not in the S4b.2 subset"),
     ):
         r = compiler("--lang=swift", "-e", source)
         assert r.returncode != 0 and needle in r.stderr, (source, r.stderr)
@@ -765,6 +773,52 @@ func use(_ m: Maker) -> Int {
 print(use(MakerImpl(4)))
 """, """18
 """),
+        "protocols_value_types": ("""protocol Shape {
+    func area() -> Int
+    func describe() -> Int
+}
+struct Rect: Shape {
+    var w: Int
+    var h: Int
+    func area() -> Int { return self.w * self.h }
+    func describe() -> Int { return self.area() + 1 }
+}
+enum Kind: Shape {
+    case none
+    case small(Int)
+    case big(Int, Int)
+    func area() -> Int {
+        switch self {
+        case .none: return 0
+        case .small(let n): return n * n
+        case .big(let a, let b): return a * b
+        }
+    }
+    func describe() -> Int { return self.area() * 2 }
+}
+class Circle: Shape {
+    var r: Int
+    init(_ r: Int) { self.r = r }
+    func area() -> Int { return self.r * self.r * 3 }
+    func describe() -> Int { return self.area() + 5 }
+}
+func use(_ shape: Shape) -> Int { return shape.area() + shape.describe() }
+let r: Shape = Rect(w: 3, h: 4)
+let k1: Shape = Kind.small(5)
+let k2: Shape = Kind.big(2, 3)
+let k0: Shape = Kind.none
+let c: Shape = Circle(2)
+print(use(r) + use(k1) + use(k2) + use(k0) + use(c))
+let maybe: Shape? = .some(Rect(w: 2, h: 5))
+if let s = maybe { print(s.area()) }
+print(r.area() + k1.describe())
+let p = Rect(w: 7, h: 2)
+print(p.area(), p.describe())
+""", """147
+10
+62
+14 15
+"""),
     }
     def expected_text(want):
         return want if isinstance(want, str) else f"{want}\n"
@@ -1098,6 +1152,46 @@ print(use(MakerImpl(4)))
                     "let h = Holder(Square(7))\n"
                     "total = total + h.area()\n"
                     "print(total)", 198)
+            run_rtl("protocols_values",
+                    "protocol Shape {\n"
+                    "    func area() -> Int\n"
+                    "    func describe() -> Int\n"
+                    "}\n"
+                    "struct Rect: Shape {\n"
+                    "    var w: Int\n    var h: Int\n"
+                    "    func area() -> Int { return self.w * self.h }\n"
+                    "    func describe() -> Int { return self.area() + 1 }\n"
+                    "}\n"
+                    "enum Kind: Shape {\n"
+                    "    case none\n    case small(Int)\n    case big(Int, Int)\n"
+                    "    func area() -> Int {\n"
+                    "        switch self {\n"
+                    "        case .none: return 0\n"
+                    "        case .small(let n): return n * n\n"
+                    "        case .big(let a, let b): return a * b\n"
+                    "        }\n"
+                    "    }\n"
+                    "    func describe() -> Int { return self.area() * 2 }\n"
+                    "}\n"
+                    "class Circle: Shape {\n"
+                    "    var r: Int\n"
+                    "    init(_ r: Int) { self.r = r }\n"
+                    "    func area() -> Int { return self.r * self.r * 3 }\n"
+                    "    func describe() -> Int { return self.area() + 5 }\n"
+                    "}\n"
+                    "func use(_ shape: Shape) -> Int { return shape.area() + shape.describe() }\n"
+                    "let r: Shape = Rect(w: 3, h: 4)\n"
+                    "let k1: Shape = Kind.small(5)\n"
+                    "let k2: Shape = Kind.big(2, 3)\n"
+                    "let k0: Shape = Kind.none\n"
+                    "let c: Shape = Circle(2)\n"
+                    "var total = use(r) + use(k1) + use(k2) + use(k0) + use(c)\n"
+                    "let maybe: Shape? = .some(Rect(w: 2, h: 5))\n"
+                    "if let s = maybe { total = total + s.area() }\n"
+                    "total = total + r.area() + k1.describe()\n"
+                    "let p = Rect(w: 7, h: 2)\n"
+                    "total = total + p.area() + p.describe()\n"
+                    "print(total)", 248)
 
     print("swift frontend tests passed")
     return 0

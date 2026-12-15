@@ -22,6 +22,14 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift S4b.2 struct/enum protocol conformers**: struct and enum declarations
+  can now carry conformance lists and non-mutating methods with an implicit
+  flattened `self`; method calls work on concrete values and protocol dispatch
+  handles class, struct and enum tags. Struct/enum protocol conversions box the
+  flattened value in the bounded object arena and load it back for dispatch;
+  mutating methods/self assignments and protocol properties are diagnosed.
+  Added swiftc-oracle, negative-diagnostic and Verilator/Yosys tests and updated
+  Swift docs/roadmap/CHANGELOG.
 - **Swift S4b protocols**: added protocol declarations with method
   requirements, class conformance lists (`class C: P, Q`), signature
   validation, and protocol-typed locals, fields, parameters, returns and

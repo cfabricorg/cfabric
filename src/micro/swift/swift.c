@@ -53,6 +53,9 @@ typedef struct {
 #define SW_MAX_VARS 128
 #define SW_MAX_BREAK 16
 #define SW_ARENA_WORDS 512
+#define SW_TAG_CLASS_BASE  1
+#define SW_TAG_STRUCT_BASE (SW_TAG_CLASS_BASE + SW_MAX_CLASSES)
+#define SW_TAG_ENUM_BASE   (SW_TAG_STRUCT_BASE + SW_MAX_STRUCTS)
 
 typedef enum { SW_T_INT, SW_T_BOOL, SW_T_ENUM, SW_T_OPTIONAL, SW_T_STRUCT, SW_T_CLASS, SW_T_PROTOCOL } SwTKind;
 
@@ -75,12 +78,26 @@ typedef struct {
 
 typedef struct {
     char name[48];
+    unsigned core;
+    int nparams;
+    char pnames[16][48];
+    int ptypes[16];
+    int ret_type;
+    int flat_arity;
+} SwFunc;
+
+typedef struct {
+    char name[48];
     int type_id;
     int nfields;
     int is_tuple;
     int total_nvals;
     int field_off[SW_MAX_FIELDS];
     SwField fields[SW_MAX_FIELDS];
+    int nmethods;
+    SwFunc methods[SW_MAX_METHODS];
+    int nproto;
+    int protos[SW_MAX_PROTOCOLS];
 } SwStruct;
 
 typedef struct {
@@ -100,6 +117,10 @@ typedef struct {
     int has_payload;
     int payload_nvals;
     SwEnumCase cases[SW_MAX_ENUM_CASES];
+    int nmethods;
+    SwFunc methods[SW_MAX_METHODS];
+    int nproto;
+    int protos[SW_MAX_PROTOCOLS];
 } SwEnum;
 
 typedef struct {
@@ -118,16 +139,6 @@ typedef struct {
     int n;
     unsigned slots[SW_MAX_WIRES];
 } SwVar;
-
-typedef struct {
-    char name[48];
-    unsigned core;
-    int nparams;
-    char pnames[16][48];
-    int ptypes[16];
-    int ret_type;
-    int flat_arity;
-} SwFunc;
 
 typedef struct {
     char name[48];
@@ -187,6 +198,7 @@ typedef struct {
     uint32_t break_labels[SW_MAX_BREAK];
     int break_depth;
     int cur_ret_type;
+    int in_value_method;
     int retbuf_ready;
     uint32_t retbuf_off;
     const char *path;
@@ -222,6 +234,7 @@ static void sw_ensure_retbuf(SwiftParser *p) {
 }
 
 static int sw_type_nvals(SwiftParser *p, int type);
+static int sw_type_tag(SwiftParser *p, int type);
 
 static uint16_t sw_retbuf_addr(SwiftParser *p) {
     sw_ensure_retbuf(p);
@@ -250,11 +263,11 @@ static uint8_t sw_mem_aux_i64(void) {
     return (uint8_t)(MEM_AUX(MEM_I64, 0) | MEM_AUX_VOLATILE);
 }
 
-static uint16_t sw_alloc_object(SwiftParser *p, SwClass *cd, int line) {
+static uint16_t sw_alloc_words(SwiftParser *p, int words, const char *what, int line) {
     sw_ensure_arena(p);
-    int words = cd->total_nvals > 0 ? cd->total_nvals : 1;
+    if (words < 1) words = 1;
     if (words > SW_ARENA_WORDS)
-        cf_die(line, "swift: class '%s' is larger than the object arena", cd->name);
+        cf_die(line, "swift: %s is larger than the object arena", what);
     uint8_t aux = sw_mem_aux_i64();
     uint16_t counter = sw_node(OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE,
                                WIRE_NONE, WIRE_NONE, (int32_t)p->arena_off);
@@ -269,6 +282,10 @@ static uint16_t sw_alloc_object(SwiftParser *p, SwClass *cd, int line) {
     for (int j = 0; j < words; j++)
         sw_node(OP_MEM_ST, 0, aux, obj, WIRE_NONE, sw_const(0), j * 8);
     return obj;
+}
+
+static uint16_t sw_alloc_object(SwiftParser *p, SwClass *cd, int line) {
+    return sw_alloc_words(p, cd->total_nvals, cd->name, line);
 }
 
 static SwVal sw_call_flat(SwiftParser *p, unsigned core, const uint16_t *flat,
@@ -473,23 +490,58 @@ static SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
         cf_die(line, "swift: invalid initializer");
     if (v.type == want) return v;
     if (wt->kind == SW_T_PROTOCOL) {
-        if (!sw_is_class(p, v.type))
-            cf_die(line, "swift: protocol '%s' requires a conforming class value",
-                   p->protocols[wt->ref].name);
-        SwClass *cd = &p->classes[p->types[v.type].ref];
+        SwiftParser *pp = p;
+        int proto_ref = wt->ref;
+        SwType *st = &pp->types[v.type];
         bool ok = false;
-        for (int i = 0; i < cd->nproto; i++)
-            if (cd->protos[i] == wt->ref) { ok = true; break; }
+        const char *kind = "value";
+        char tname[48] = "";
+        int *protos = NULL;
+        int nproto = 0;
+        if (st->kind == SW_T_CLASS) {
+            SwClass *cd = &pp->classes[st->ref];
+            kind = "class";
+            snprintf(tname, sizeof(tname), "%s", cd->name);
+            protos = cd->protos;
+            nproto = cd->nproto;
+        } else if (st->kind == SW_T_STRUCT) {
+            SwStruct *sd = &pp->structs[st->ref];
+            kind = "struct";
+            snprintf(tname, sizeof(tname), "%s", sd->name);
+            protos = sd->protos;
+            nproto = sd->nproto;
+        } else if (st->kind == SW_T_ENUM) {
+            SwEnum *en = &pp->enums[st->ref];
+            kind = "enum";
+            snprintf(tname, sizeof(tname), "%s", en->name);
+            protos = en->protos;
+            nproto = en->nproto;
+        } else {
+            cf_die(line, "swift: protocol '%s' requires a conforming class, struct or enum value",
+                   pp->protocols[proto_ref].name);
+        }
+        for (int i = 0; i < nproto; i++)
+            if (protos[i] == proto_ref) { ok = true; break; }
         if (!ok)
-            cf_die(line, "swift: class '%s' does not conform to protocol '%s'",
-                   cd->name, p->protocols[wt->ref].name);
-        if (v.n != 1) cf_die(line, "swift: malformed class value");
+            cf_die(line, "swift: %s '%s' does not conform to protocol '%s'",
+                   kind, tname, pp->protocols[proto_ref].name);
         SwVal r;
         memset(&r, 0, sizeof(r));
         r.type = want;
         r.n = 2;
-        r.w[0] = sw_const(p->types[v.type].ref + 1);
-        r.w[1] = v.w[0];
+        r.w[0] = sw_const(sw_type_tag(pp, v.type));
+        if (st->kind == SW_T_CLASS) {
+            if (v.n != 1) cf_die(line, "swift: malformed class value");
+            r.w[1] = v.w[0];
+        } else {
+            int n = sw_type_nvals(pp, v.type);
+            if (v.n != n) cf_die(line, "swift: malformed %s value", kind);
+            uint16_t box = sw_alloc_words(pp, n, tname, line);
+            uint8_t aux = sw_mem_aux_i64();
+            for (int j = 0; j < n; j++)
+                sw_node(OP_MEM_ST, 0, aux, box, WIRE_NONE, v.w[j], j * 8);
+            r.w[1] = box;
+        }
         return r;
     }
     if (wt->kind == SW_T_OPTIONAL) {
@@ -780,6 +832,27 @@ static int sw_protocol_method_index(SwProtocol *pr, const char *name) {
     for (int i = 0; i < pr->nmethods; i++)
         if (!strcmp(pr->methods[i].name, name)) return i;
     return -1;
+}
+
+static int sw_struct_method_index(SwStruct *sd, const char *name) {
+    for (int i = 0; i < sd->nmethods; i++)
+        if (!strcmp(sd->methods[i].name, name)) return i;
+    return -1;
+}
+
+static int sw_enum_method_index(SwEnum *en, const char *name) {
+    for (int i = 0; i < en->nmethods; i++)
+        if (!strcmp(en->methods[i].name, name)) return i;
+    return -1;
+}
+
+static int sw_type_tag(SwiftParser *p, int type) {
+    if (type < 0) return 0;
+    SwType *t = &p->types[type];
+    if (t->kind == SW_T_CLASS) return SW_TAG_CLASS_BASE + t->ref;
+    if (t->kind == SW_T_STRUCT) return SW_TAG_STRUCT_BASE + t->ref;
+    if (t->kind == SW_T_ENUM) return SW_TAG_ENUM_BASE + t->ref;
+    return 0;
 }
 
 /* --- IR helpers ---------------------------------------------------------- */
@@ -1073,6 +1146,36 @@ static SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m,
     return sw_call_flat(p, m->core, flat, nf, m->ret_type, line);
 }
 
+static SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
+                                   SwFunc *m, SwVal self, int line) {
+    int self_n = sw_type_nvals(p, type_id);
+    if (self.n != self_n)
+        cf_die(line, "swift: malformed %s self value", type_name);
+    SwVal args[64];
+    unsigned nargs = 0;
+    sw_parse_call_args(p, args, &nargs, line);
+    if ((int)nargs != m->nparams)
+        cf_die(line, "swift: method '%s.%s' expects %d arguments, got %u",
+               type_name, m->name, m->nparams, nargs);
+    uint16_t flat[MAX_CALL_ARGS];
+    unsigned nf = 0;
+    for (int j = 0; j < self_n; j++) {
+        if (nf == MAX_CALL_ARGS) cf_die(line, "swift: too many flattened arguments");
+        flat[nf++] = self.w[j];
+    }
+    for (unsigned i = 0; i < nargs; i++) {
+        SwVal a = sw_convert(p, args[i], m->ptypes[i], line);
+        if (a.n != sw_type_nvals(p, m->ptypes[i]))
+            cf_die(line, "swift: argument %u of method '%s.%s' has the wrong shape",
+                   i, type_name, m->name);
+        for (int j = 0; j < a.n; j++) {
+            if (nf == MAX_CALL_ARGS) cf_die(line, "swift: too many flattened arguments");
+            flat[nf++] = a.w[j];
+        }
+    }
+    return sw_call_flat(p, m->core, flat, nf, m->ret_type, line);
+}
+
 static SwVal sw_class_load_field(SwiftParser *p, SwClass *cd, int fi,
                                  uint16_t ptr, int line) {
     int ft = cd->fields[fi].type;
@@ -1087,6 +1190,39 @@ static SwVal sw_class_load_field(SwiftParser *p, SwClass *cd, int fi,
         out.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, aux, ptr, WIRE_NONE,
                            WIRE_NONE, (cd->field_off[fi] + j) * 8);
     return out;
+}
+
+static void sw_proto_case(SwiftParser *p, uint16_t tag_wire, int tag,
+                          SwFunc *impl, int ret_type, uint16_t ptr,
+                          int boxed_words, const uint16_t *argflat, unsigned narg,
+                          unsigned *result_slots, int nret, uint32_t end, int line) {
+    uint32_t match = cf_new_label(line);
+    uint32_t next = cf_new_label(line);
+    uint16_t cmp = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                           tag_wire, sw_const(tag), WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, cmp, WIRE_NONE, WIRE_NONE, (int32_t)match);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)match);
+    uint16_t flat[MAX_CALL_ARGS];
+    unsigned nf = 0;
+    if (boxed_words > 0) {
+        uint8_t aux = sw_mem_aux_i64();
+        for (int j = 0; j < boxed_words; j++) {
+            if (nf == MAX_CALL_ARGS) cf_die(line, "swift: too many flattened arguments");
+            flat[nf++] = sw_node(OP_MEM_LD, FLAG_PURE, aux, ptr, WIRE_NONE,
+                                 WIRE_NONE, j * 8);
+        }
+    } else {
+        flat[nf++] = ptr;
+    }
+    for (unsigned k = 0; k < narg; k++) {
+        if (nf == MAX_CALL_ARGS) cf_die(line, "swift: too many flattened arguments");
+        flat[nf++] = argflat[k];
+    }
+    SwVal res = sw_call_flat(p, impl->core, flat, nf, ret_type, line);
+    for (int j = 0; j < nret; j++) sw_write_slot(result_slots[j], res.w[j]);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
 }
 
 static SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
@@ -1128,25 +1264,46 @@ static SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
         if (mi < 0)
             cf_die(line, "swift: class '%s' does not implement '%s.%s'",
                    c->name, pr->name, req->name);
-        SwFunc *impl = &c->methods[mi];
-        uint32_t match = cf_new_label(line);
-        uint32_t next = cf_new_label(line);
-        uint16_t cmp = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
-                               receiver.w[0], sw_const(ci + 1), WIRE_NONE, 0);
-        sw_node(OP_BRNZ, 0, 0, cmp, WIRE_NONE, WIRE_NONE, (int32_t)match);
-        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
-        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)match);
-        uint16_t flat[MAX_CALL_ARGS];
-        flat[0] = receiver.w[1];
-        for (unsigned k = 0; k < narg; k++) flat[1 + k] = argflat[k];
-        SwVal res = sw_call_flat(p, impl->core, flat, 1 + narg, req->ret_type, line);
-        for (int j = 0; j < nret; j++) sw_write_slot(result_slots[j], res.w[j]);
-        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
-        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
+        sw_proto_case(p, receiver.w[0], SW_TAG_CLASS_BASE + ci,
+                      &c->methods[mi], req->ret_type, receiver.w[1], 0,
+                      argflat, narg, result_slots, nret, end, line);
+        found++;
+    }
+    for (int si = 0; si < p->struct_count; si++) {
+        SwStruct *sd = &p->structs[si];
+        if (sd->is_tuple) continue;
+        bool conforms = false;
+        for (int k = 0; k < sd->nproto; k++)
+            if (sd->protos[k] == pr_idx) { conforms = true; break; }
+        if (!conforms) continue;
+        int mi = sw_struct_method_index(sd, req->name);
+        if (mi < 0)
+            cf_die(line, "swift: struct '%s' does not implement '%s.%s'",
+                   sd->name, pr->name, req->name);
+        sw_proto_case(p, receiver.w[0], SW_TAG_STRUCT_BASE + si,
+                      &sd->methods[mi], req->ret_type, receiver.w[1],
+                      sw_type_nvals(p, sd->type_id),
+                      argflat, narg, result_slots, nret, end, line);
+        found++;
+    }
+    for (int ei = 0; ei < p->enum_count; ei++) {
+        SwEnum *en = &p->enums[ei];
+        bool conforms = false;
+        for (int k = 0; k < en->nproto; k++)
+            if (en->protos[k] == pr_idx) { conforms = true; break; }
+        if (!conforms) continue;
+        int mi = sw_enum_method_index(en, req->name);
+        if (mi < 0)
+            cf_die(line, "swift: enum '%s' does not implement '%s.%s'",
+                   en->name, pr->name, req->name);
+        sw_proto_case(p, receiver.w[0], SW_TAG_ENUM_BASE + ei,
+                      &en->methods[mi], req->ret_type, receiver.w[1],
+                      sw_type_nvals(p, en->type_id),
+                      argflat, narg, result_slots, nret, end, line);
         found++;
     }
     if (!found)
-        cf_die(line, "swift: protocol '%s' has no conforming class", pr->name);
+        cf_die(line, "swift: protocol '%s' has no conforming type", pr->name);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
     SwVal out;
     memset(&out, 0, sizeof(out));
@@ -1546,22 +1703,44 @@ static SwVal sw_postfix(SwiftParser *p) {
                 cf_die(line, "swift: class field '%s.%s' is not callable", cd->name, field);
             cf_die(line, "swift: class '%s' has no member '%s'", cd->name, field);
         }
+        if (sw_is_enum(p, v.type)) {
+            SwEnum *en = &p->enums[p->types[v.type].ref];
+            int mi = sw_enum_method_index(en, field);
+            if (mi >= 0 && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+                v = sw_value_call_method(p, v.type, en->name, &en->methods[mi], v, line);
+                continue;
+            }
+            if (mi >= 0)
+                cf_die(line, "swift: method '%s.%s' must be called", en->name, field);
+            cf_die(line, "swift: enum '%s' has no member '%s'", en->name, field);
+        }
         if (!sw_is_struct(p, v.type))
             cf_die(line, "swift: member access on a non-struct value");
         SwStruct *sd = &p->structs[p->types[v.type].ref];
         int fi = -1;
         for (int i = 0; i < sd->nfields; i++)
             if (!strcmp(sd->fields[i].name, field)) { fi = i; break; }
-        if (fi < 0)
-            cf_die(line, "swift: struct '%s' has no field '%s'", sd->name, field);
-        int fn = sw_type_nvals(p, sd->fields[fi].type);
-        SwVal out;
-        memset(&out, 0, sizeof(out));
-        out.type = sd->fields[fi].type;
-        out.n = fn;
-        for (int j = 0; j < fn; j++)
-            out.w[j] = v.w[sd->field_off[fi] + j];
-        v = out;
+        if (fi >= 0 && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))) {
+            int fn = sw_type_nvals(p, sd->fields[fi].type);
+            SwVal out;
+            memset(&out, 0, sizeof(out));
+            out.type = sd->fields[fi].type;
+            out.n = fn;
+            for (int j = 0; j < fn; j++)
+                out.w[j] = v.w[sd->field_off[fi] + j];
+            v = out;
+            continue;
+        }
+        int mi = sw_struct_method_index(sd, field);
+        if (mi >= 0 && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+            v = sw_value_call_method(p, v.type, sd->name, &sd->methods[mi], v, line);
+            continue;
+        }
+        if (fi >= 0)
+            cf_die(line, "swift: struct field '%s.%s' is not callable", sd->name, field);
+        if (mi >= 0)
+            cf_die(line, "swift: method '%s.%s' must be called", sd->name, field);
+        cf_die(line, "swift: struct '%s' has no member '%s'", sd->name, field);
     }
     return v;
 }
@@ -2543,6 +2722,9 @@ static void sw_stmt(SwiftParser *p) {
             SwVal value = sw_expr(p, 1);
             (void)sw_accept_sym(p, ";");
             SwVar *v = sw_var(p, name.text, name.line);
+            if (p->in_value_method && !strcmp(name.text, "self") &&
+                (sw_is_struct(p, v->type) || sw_is_enum(p, v->type)))
+                cf_die(path_line, "swift: mutating self in struct/enum methods is not in the S4b.2 subset");
             if (sw_is_class(p, v->type) && path_n > 0) {
                 uint16_t base = sw_read_slot(v->slots[0]);
                 int byte_off = 0;
@@ -2624,6 +2806,72 @@ static void sw_stmt(SwiftParser *p) {
 
 /* --- definitions and top level ------------------------------------------ */
 
+static int sw_parse_signature(SwiftParser *p, char params[16][48], int ptypes[16],
+                              unsigned *out_nparams, int *out_ret, int line);
+static void sw_skip_block(SwiftParser *p);
+static void sw_store_callable(SwFunc *f, const char *name, unsigned core,
+                              char params[16][48], int ptypes[16],
+                              unsigned nparams, int ret_type, int flat);
+
+static void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto,
+                                const char *kind, const char *name, int line) {
+    for (;;) {
+        if (p->lex.t.kind != SW_ID)
+            cf_die(p->lex.t.line, "swift: expected a protocol name after ':'");
+        char pname[48];
+        int pline = p->lex.t.line;
+        snprintf(pname, sizeof(pname), "%s", p->lex.t.text);
+        sw_next(&p->lex);
+        SwProtocol *pr = sw_protocol_find(p, pname);
+        if (!pr) {
+            if (!strcmp(kind, "class") &&
+                (sw_class_find(p, pname) || sw_struct_find(p, pname) ||
+                 sw_enum_find(p, pname)))
+                cf_die(pline, "swift: class inheritance is not in the subset");
+            cf_die(pline, "swift: unknown protocol '%s'", pname);
+        }
+        int pi = (int)(pr - p->protocols);
+        for (int i = 0; i < *nproto; i++)
+            if (protos[i] == pi)
+                cf_die(pline, "swift: duplicate conformance to '%s'", pname);
+        if (*nproto == SW_MAX_PROTOCOLS)
+            cf_die(pline, "swift: too many protocol conformances in %s '%s'", kind, name);
+        protos[(*nproto)++] = pi;
+        if (!sw_accept_sym(p, ",")) break;
+    }
+    (void)line;
+}
+
+static int sw_methods_find(SwFunc *methods, int nmethods, const char *name) {
+    for (int i = 0; i < nmethods; i++)
+        if (!strcmp(methods[i].name, name)) return i;
+    return -1;
+}
+
+static void sw_validate_conformance(SwiftParser *p, const char *kind,
+                                    const char *name, SwFunc *methods, int nmethods,
+                                    int *protos, int nproto, int line) {
+    for (int pi = 0; pi < nproto; pi++) {
+        SwProtocol *pr = &p->protocols[protos[pi]];
+        for (int ri = 0; ri < pr->nmethods; ri++) {
+            SwFunc *req = &pr->methods[ri];
+            int mi = sw_methods_find(methods, nmethods, req->name);
+            if (mi < 0)
+                cf_die(line, "swift: %s '%s' does not implement protocol '%s' method '%s'",
+                       kind, name, pr->name, req->name);
+            SwFunc *got = &methods[mi];
+            bool ok = got->nparams == req->nparams &&
+                      got->ret_type == req->ret_type &&
+                      got->flat_arity == req->flat_arity;
+            for (int k = 0; ok && k < req->nparams; k++)
+                if (got->ptypes[k] != req->ptypes[k]) ok = false;
+            if (!ok)
+                cf_die(line, "swift: %s '%s' method '%s' does not match protocol '%s'",
+                       kind, name, req->name, pr->name);
+        }
+    }
+}
+
 static void sw_enum_def(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* enum */
@@ -2632,17 +2880,46 @@ static void sw_enum_def(SwiftParser *p) {
     SwEnum *en = &p->enums[p->enum_count];
     memset(en, 0, sizeof(*en));
     snprintf(en->name, sizeof(en->name), "%s", p->lex.t.text);
-    if (sw_enum_find(p, en->name))
-        cf_die(line, "swift: duplicate enum '%s'", en->name);
+    if (sw_enum_find(p, en->name) || sw_struct_find(p, en->name) ||
+        sw_class_find(p, en->name) || sw_protocol_find(p, en->name))
+        cf_die(line, "swift: duplicate type '%s'", en->name);
     en->type_id = sw_type_intern(p, SW_T_ENUM, p->enum_count, 0);
     p->enum_count++;
     sw_next(&p->lex);
-    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ":"))
-        cf_die(p->lex.t.line, "swift: protocol conformance for enum is not in the S4b subset");
+    if (sw_accept_sym(p, ":"))
+        sw_parse_proto_list(p, en->protos, &en->nproto, "enum", en->name, line);
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
+        if (p->lex.t.kind == SW_EOF)
+            cf_die(line, "swift: unterminated enum '%s'", en->name);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating"))
+            cf_die(p->lex.t.line, "swift: mutating methods are not in the S4b.2 subset");
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
+            int mline = p->lex.t.line;
+            sw_next(&p->lex);
+            if (p->lex.t.kind != SW_ID)
+                cf_die(mline, "swift: expected an enum method name");
+            char mname[48];
+            snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
+            sw_next(&p->lex);
+            if (sw_enum_method_index(en, mname) >= 0)
+                cf_die(mline, "swift: duplicate method '%s'", mname);
+            if (en->nmethods == SW_MAX_METHODS)
+                cf_die(mline, "swift: too many methods in enum '%s'", en->name);
+            char params[16][48];
+            int ptypes[16];
+            unsigned nparams = 0;
+            int ret_type = 0;
+            int flat = sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
+            SwFunc *m = &en->methods[en->nmethods++];
+            sw_store_callable(m, mname, g_cf.core_count++, params, ptypes,
+                              nparams, ret_type, flat);
+            sw_skip_block(p);
+            (void)sw_accept_sym(p, ";");
+            continue;
+        }
         if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "case"))
-            cf_die(p->lex.t.line, "swift: expected 'case' in enum");
+            cf_die(p->lex.t.line, "swift: expected 'case' or 'func' in enum");
         sw_next(&p->lex);
         for (;;) {
             if (p->lex.t.kind != SW_ID)
@@ -2703,6 +2980,8 @@ static void sw_enum_def(SwiftParser *p) {
     }
     sw_expect_sym(p, "}");
     (void)sw_accept_sym(p, ";");
+    sw_validate_conformance(p, "enum", en->name, en->methods, en->nmethods,
+                            en->protos, en->nproto, line);
 }
 
 static void sw_struct_def(SwiftParser *p) {
@@ -2714,18 +2993,50 @@ static void sw_struct_def(SwiftParser *p) {
     SwStruct *sd = &p->structs[idx];
     memset(sd, 0, sizeof(*sd));
     snprintf(sd->name, sizeof(sd->name), "%s", p->lex.t.text);
-    if (sw_struct_find(p, sd->name) != NULL)
-        cf_die(line, "swift: duplicate struct '%s'", sd->name);
+    if (sw_struct_find(p, sd->name) || sw_enum_find(p, sd->name) ||
+        sw_class_find(p, sd->name) || sw_protocol_find(p, sd->name))
+        cf_die(line, "swift: duplicate type '%s'", sd->name);
     sd->type_id = sw_type_intern(p, SW_T_STRUCT, idx, 0);
     p->struct_count++;
     sw_next(&p->lex);
-    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ":"))
-        cf_die(p->lex.t.line, "swift: protocol conformance for struct is not in the S4b subset");
+    if (sw_accept_sym(p, ":"))
+        sw_parse_proto_list(p, sd->protos, &sd->nproto, "struct", sd->name, line);
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
+        if (p->lex.t.kind == SW_EOF)
+            cf_die(line, "swift: unterminated struct '%s'", sd->name);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating"))
+            cf_die(p->lex.t.line, "swift: mutating methods are not in the S4b.2 subset");
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
+            int mline = p->lex.t.line;
+            sw_next(&p->lex);
+            if (p->lex.t.kind != SW_ID)
+                cf_die(mline, "swift: expected a struct method name");
+            char mname[48];
+            snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
+            sw_next(&p->lex);
+            if (sw_struct_method_index(sd, mname) >= 0)
+                cf_die(mline, "swift: duplicate method '%s'", mname);
+            if (sd->nmethods == SW_MAX_METHODS)
+                cf_die(mline, "swift: too many methods in struct '%s'", sd->name);
+            char params[16][48];
+            int ptypes[16];
+            unsigned nparams = 0;
+            int ret_type = 0;
+            int flat = sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
+            int self_n = sw_type_nvals(p, sd->type_id);
+            if (self_n + flat > MAX_CALL_ARGS)
+                cf_die(mline, "swift: too many flattened parameters in method '%s'", mname);
+            SwFunc *m = &sd->methods[sd->nmethods++];
+            sw_store_callable(m, mname, g_cf.core_count++, params, ptypes,
+                              nparams, ret_type, flat);
+            sw_skip_block(p);
+            (void)sw_accept_sym(p, ";");
+            continue;
+        }
         if (p->lex.t.kind != SW_ID ||
             (strcmp(p->lex.t.text, "var") && strcmp(p->lex.t.text, "let")))
-            cf_die(p->lex.t.line, "swift: expected 'var' or 'let' in struct");
+            cf_die(p->lex.t.line, "swift: expected 'var', 'let' or 'func' in struct");
         sw_next(&p->lex);
         if (p->lex.t.kind != SW_ID) cf_die(p->lex.t.line, "swift: expected a field name");
         if (sd->nfields == SW_MAX_FIELDS)
@@ -2749,6 +3060,8 @@ static void sw_struct_def(SwiftParser *p) {
     }
     sw_expect_sym(p, "}");
     (void)sw_accept_sym(p, ";");
+    sw_validate_conformance(p, "struct", sd->name, sd->methods, sd->nmethods,
+                            sd->protos, sd->nproto, line);
 }
 
 static void sw_skip_block(SwiftParser *p) {
@@ -2851,6 +3164,8 @@ static void sw_protocol_def(SwiftParser *p) {
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         if (p->lex.t.kind == SW_EOF)
             cf_die(line, "swift: unterminated protocol '%s'", pr->name);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating"))
+            cf_die(p->lex.t.line, "swift: mutating protocol methods are not in the S4b.2 subset");
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
             int mline = p->lex.t.line;
             sw_next(&p->lex);
@@ -2900,31 +3215,8 @@ static void sw_class_def(SwiftParser *p) {
     cd->type_id = sw_type_intern(p, SW_T_CLASS, idx, 0);
     p->class_count++;
     sw_next(&p->lex);
-    if (sw_accept_sym(p, ":")) {
-        for (;;) {
-            if (p->lex.t.kind != SW_ID)
-                cf_die(p->lex.t.line, "swift: expected a protocol name after ':'");
-            char pname[48];
-            int pline = p->lex.t.line;
-            snprintf(pname, sizeof(pname), "%s", p->lex.t.text);
-            sw_next(&p->lex);
-            SwProtocol *pr = sw_protocol_find(p, pname);
-            if (!pr) {
-                if (sw_class_find(p, pname) || sw_struct_find(p, pname) ||
-                    sw_enum_find(p, pname))
-                    cf_die(pline, "swift: class inheritance is not in the subset");
-                cf_die(pline, "swift: unknown protocol '%s'", pname);
-            }
-            int pi = (int)(pr - p->protocols);
-            for (int i = 0; i < cd->nproto; i++)
-                if (cd->protos[i] == pi)
-                    cf_die(pline, "swift: duplicate conformance to '%s'", pname);
-            if (cd->nproto == SW_MAX_PROTOCOLS)
-                cf_die(pline, "swift: too many protocol conformances in class '%s'", cd->name);
-            cd->protos[cd->nproto++] = pi;
-            if (!sw_accept_sym(p, ",")) break;
-        }
-    }
+    if (sw_accept_sym(p, ":"))
+        sw_parse_proto_list(p, cd->protos, &cd->nproto, "class", cd->name, line);
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         if (p->lex.t.kind == SW_EOF)
@@ -3006,25 +3298,8 @@ static void sw_class_def(SwiftParser *p) {
     (void)sw_accept_sym(p, ";");
     if (cd->nfields > 0 && !cd->has_init)
         cf_die(line, "swift: class '%s' requires an explicit init", cd->name);
-    for (int pi = 0; pi < cd->nproto; pi++) {
-        SwProtocol *pr = &p->protocols[cd->protos[pi]];
-        for (int ri = 0; ri < pr->nmethods; ri++) {
-            SwFunc *req = &pr->methods[ri];
-            int mi = sw_class_method_index(cd, req->name);
-            if (mi < 0)
-                cf_die(line, "swift: class '%s' does not implement protocol '%s' method '%s'",
-                       cd->name, pr->name, req->name);
-            SwFunc *got = &cd->methods[mi];
-            bool ok = got->nparams == req->nparams &&
-                      got->ret_type == req->ret_type &&
-                      got->flat_arity == req->flat_arity;
-            for (int k = 0; ok && k < req->nparams; k++)
-                if (got->ptypes[k] != req->ptypes[k]) ok = false;
-            if (!ok)
-                cf_die(line, "swift: class '%s' method '%s' does not match protocol '%s'",
-                       cd->name, req->name, pr->name);
-        }
-    }
+    sw_validate_conformance(p, "class", cd->name, cd->methods, cd->nmethods,
+                            cd->protos, cd->nproto, line);
 }
 
 static void sw_declare_function(SwiftParser *p) {
@@ -3239,6 +3514,165 @@ static void sw_class_functions(SwiftParser *p) {
     (void)sw_accept_sym(p, ";");
 }
 
+static void sw_emit_value_callable(SwiftParser *p, const char *type_name,
+                                   int type_id, SwFunc *f, char params[16][48],
+                                   int ptypes[16], unsigned nparams, int line) {
+    IPCore *core = &g_cf.cores[f->core];
+    cf_reset_core(core);
+    snprintf(core->name, sizeof(core->name), "%s_%s", type_name, f->name);
+    core->is_defined = true;
+    core->is_static = true;
+    core->ret_type = (CType){.base = TY_I64};
+    int self_n = sw_type_nvals(p, type_id);
+    int flat = 0;
+    for (unsigned i = 0; i < nparams; i++) flat += sw_type_nvals(p, ptypes[i]);
+    int total = self_n + flat;
+    if (total > MAX_CALL_ARGS)
+        cf_die(line, "swift: too many flattened parameters in '%s'", core->name);
+    core->num_params = (uint8_t)total;
+    core->param_offset = cf_reserve_param_types(core->num_params);
+    for (int i = 0; i < total; i++)
+        g_cf.param_types[core->param_offset + (unsigned)i] = (CType){.base = TY_I64};
+    for (int i = 0; i < total; i++) (void)sw_new_slot(core);
+
+    IPCore *saved_core = p->core;
+    unsigned saved_vars = p->var_count;
+    int saved_ret = p->cur_ret_type;
+    int saved_val = p->in_value_method;
+    p->core = core;
+    p->var_count = 0;
+    p->cur_ret_type = f->ret_type;
+    core->start_node = g_cf.node_count;
+    SwVar *selfv = &p->vars[p->var_count++];
+    memset(selfv, 0, sizeof(*selfv));
+    snprintf(selfv->name, sizeof(selfv->name), "self");
+    selfv->type = type_id;
+    selfv->n = self_n;
+    for (int j = 0; j < self_n; j++) selfv->slots[j] = (unsigned)j;
+    int slot = self_n;
+    for (unsigned i = 0; i < nparams; i++) {
+        SwVar *v = &p->vars[p->var_count++];
+        memset(v, 0, sizeof(*v));
+        snprintf(v->name, sizeof(v->name), "%s", params[i]);
+        v->type = ptypes[i];
+        v->n = sw_type_nvals(p, ptypes[i]);
+        for (int j = 0; j < v->n; j++) v->slots[j] = (unsigned)slot++;
+    }
+    p->in_value_method = 1;
+    sw_block(p);
+    p->in_value_method = saved_val;
+    sw_emit_return(p, 0, (SwVal){0}, line);
+    core->end_node = g_cf.node_count;
+    p->core = saved_core;
+    p->var_count = saved_vars;
+    p->cur_ret_type = saved_ret;
+}
+
+static void sw_struct_functions(SwiftParser *p) {
+    int line = p->lex.t.line;
+    sw_next(&p->lex);
+    if (p->lex.t.kind != SW_ID) cf_die(line, "swift: expected a struct name");
+    char sname[48];
+    snprintf(sname, sizeof(sname), "%s", p->lex.t.text);
+    SwStruct *sd = sw_struct_find(p, sname);
+    if (!sd) cf_die(line, "swift: undeclared struct '%s'", sname);
+    sw_next(&p->lex);
+    if (sw_accept_sym(p, ":")) {
+        while (p->lex.t.kind != SW_EOF &&
+               !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")))
+            sw_next(&p->lex);
+    }
+    sw_expect_sym(p, "{");
+    while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
+        if (p->lex.t.kind == SW_EOF)
+            cf_die(line, "swift: unterminated struct '%s'", sd->name);
+        if (p->lex.t.kind == SW_ID &&
+            (!strcmp(p->lex.t.text, "var") || !strcmp(p->lex.t.text, "let"))) {
+            sw_next(&p->lex);
+            if (p->lex.t.kind != SW_ID) cf_die(p->lex.t.line, "swift: expected a field name");
+            sw_next(&p->lex);
+            sw_expect_sym(p, ":");
+            (void)sw_parse_type(p);
+            (void)sw_accept_sym(p, ";");
+        } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
+            int mline = p->lex.t.line;
+            sw_next(&p->lex);
+            if (p->lex.t.kind != SW_ID) cf_die(mline, "swift: expected a struct method name");
+            char mname[48];
+            snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
+            sw_next(&p->lex);
+            int mi = sw_struct_method_index(sd, mname);
+            if (mi < 0) cf_die(mline, "swift: undeclared method '%s'", mname);
+            char params[16][48];
+            int ptypes[16];
+            unsigned nparams = 0;
+            int ret_type = 0;
+            (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
+            SwFunc *m = &sd->methods[mi];
+            sw_check_callable_sig(m, ptypes, nparams, ret_type, mline);
+            sw_emit_value_callable(p, sd->name, sd->type_id, m, params, ptypes,
+                                   nparams, mline);
+            (void)sw_accept_sym(p, ";");
+        } else {
+            cf_die(p->lex.t.line, "swift: expected a field or func in struct '%s'", sd->name);
+        }
+    }
+    sw_expect_sym(p, "}");
+    (void)sw_accept_sym(p, ";");
+}
+
+static void sw_enum_functions(SwiftParser *p) {
+    int line = p->lex.t.line;
+    sw_next(&p->lex);
+    if (p->lex.t.kind != SW_ID) cf_die(line, "swift: expected an enum name");
+    char ename[48];
+    snprintf(ename, sizeof(ename), "%s", p->lex.t.text);
+    SwEnum *en = sw_enum_find(p, ename);
+    if (!en) cf_die(line, "swift: undeclared enum '%s'", ename);
+    sw_next(&p->lex);
+    if (sw_accept_sym(p, ":")) {
+        while (p->lex.t.kind != SW_EOF &&
+               !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")))
+            sw_next(&p->lex);
+    }
+    sw_expect_sym(p, "{");
+    while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
+        if (p->lex.t.kind == SW_EOF)
+            cf_die(line, "swift: unterminated enum '%s'", en->name);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "case")) {
+            sw_next(&p->lex);
+            while (p->lex.t.kind != SW_EOF &&
+                   !(p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "case") ||
+                                                !strcmp(p->lex.t.text, "func"))) &&
+                   !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}")))
+                sw_next(&p->lex);
+        } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
+            int mline = p->lex.t.line;
+            sw_next(&p->lex);
+            if (p->lex.t.kind != SW_ID) cf_die(mline, "swift: expected an enum method name");
+            char mname[48];
+            snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
+            sw_next(&p->lex);
+            int mi = sw_enum_method_index(en, mname);
+            if (mi < 0) cf_die(mline, "swift: undeclared method '%s'", mname);
+            char params[16][48];
+            int ptypes[16];
+            unsigned nparams = 0;
+            int ret_type = 0;
+            (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
+            SwFunc *m = &en->methods[mi];
+            sw_check_callable_sig(m, ptypes, nparams, ret_type, mline);
+            sw_emit_value_callable(p, en->name, en->type_id, m, params, ptypes,
+                                   nparams, mline);
+            (void)sw_accept_sym(p, ";");
+        } else {
+            cf_die(p->lex.t.line, "swift: expected case or func in enum '%s'", en->name);
+        }
+    }
+    sw_expect_sym(p, "}");
+    (void)sw_accept_sym(p, ";");
+}
+
 void swift_compile_pipeline(const char *source, const char *path) {
     int64_t start = cf_now_ns();
     SwiftParser p;
@@ -3301,9 +3735,15 @@ void swift_compile_pipeline(const char *source, const char *path) {
     p.var_count = 0;
     p.break_depth = 0;
     while (p.lex.t.kind != SW_EOF) {
-        if (p.lex.t.kind == SW_ID &&
-            (!strcmp(p.lex.t.text, "enum") || !strcmp(p.lex.t.text, "struct") ||
-             !strcmp(p.lex.t.text, "protocol"))) {
+        if (p.lex.t.kind == SW_ID && !strcmp(p.lex.t.text, "enum")) {
+            sw_enum_functions(&p);
+            continue;
+        }
+        if (p.lex.t.kind == SW_ID && !strcmp(p.lex.t.text, "struct")) {
+            sw_struct_functions(&p);
+            continue;
+        }
+        if (p.lex.t.kind == SW_ID && !strcmp(p.lex.t.text, "protocol")) {
             sw_skip_definition(&p);
             continue;
         }

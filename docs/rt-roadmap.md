@@ -414,7 +414,8 @@ payload patterns, flattened structs, tuples with destructuring assignment,
 multi-clause `if`/`while let` conditions, `.some(...)`/`.none` optional
 constructors, short-circuit `&&`/`||`, distinct `Bool` semantics, non-scalar
 `print`, S4a reference classes with a bounded global object arena and S4b
-class-conformer protocols with tag dispatch, compared against `swiftc -O`.
+class/struct/enum protocol conformers with tag dispatch, compared against
+`swiftc -O`.
 
 Division is the first feature that cost real hardware — about 800 LUTs for the
 divider, paid by every program because the opcodes live in the interpreter — and

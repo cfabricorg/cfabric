@@ -78,14 +78,18 @@ S2 additions:
   access through the existing volatile 64-bit memory path; there is no
   deallocation or ARC. Inheritance, protocols, static/class methods and
   default field values are not in the S4a subset and are diagnosed.
-- protocols (S4b, class conformers): `protocol P { func f(...) -> T ... }`
-  declarations with method requirements; `class C: P, Q { ... }` conformance
-  validation (all requirements must match signatures); protocol-typed local
-  variables, fields, parameters, returns, optionals and `.some(...)`/nil values;
-  dynamic dispatch through a type tag plus class pointer, selecting the
-  conforming class method at runtime. Struct/enum conformances, protocol
-  properties/initializers, protocol extensions and associated types are outside
-  this slice and diagnosed.
+- protocols (S4b, class/struct/enum conformers): `protocol P { func f(...) -> T
+  ... }` declarations with method requirements; `class C: P, Q { ... }`,
+  `struct S: P { ... }` and `enum E: P { ... }` conformance validation (all
+  requirements must match signatures); non-mutating methods on structs and
+  enums (`p.area()`, `k.describe()`, implicit flattened `self`); protocol-typed
+  local variables, fields, parameters, returns, optionals and `.some(...)`/nil
+  values; dynamic dispatch through a type tag plus pointer, selecting the
+  conforming method at runtime. Class values carry their object pointer;
+  struct/enum protocol values are boxed in the bounded object arena when
+  converted, then loaded back for dispatch. Mutating methods, mutating `self`
+  assignments, protocol properties/initializers, protocol extensions and
+  associated types are outside this slice and diagnosed.
 - tuples: `(Int, Int)` types, `(a, b)` literals, `.0`/`.1` field access and
   assignment, tuple parameters and returns, declaration destructuring
   (`let (a, b) = ...`) and assignment destructuring to existing variables
@@ -154,10 +158,10 @@ lowering side by side and requires identical checksums.
 cases (including tuple assignment, short-circuit operators, optional switch,
 optional binding destructuring, nested optional patterns, optional `.some`/
 `.none` constructors, Bool semantics, multi-clause `if`/`while let`, reference
-classes, protocols, mutual recursion, non-scalar/multi-argument printing,
-compared against `swiftc -O` when it is installed), and Verilator runs of
-non-recursive, self-recursive, struct-return, SCC-mutual, short-circuit,
-optional-switch, nested-pattern, boolean-condition, multi-clause,
+classes, class/struct/enum protocols, mutual recursion, non-scalar/
+multi-argument printing, compared against `swiftc -O` when it is installed),
+and Verilator runs of non-recursive, self-recursive, struct-return, SCC-mutual,
+short-circuit, optional-switch, nested-pattern, boolean-condition, multi-clause,
 optional-constructor, Verilog-keyword-name, reference-class and protocol RTL.
 The frontend is enabled in the Makefile build with `MICRO` containing
 `swift` (`CF_MICRO_SWIFT`); the embeddable meson build sets it to 0.
