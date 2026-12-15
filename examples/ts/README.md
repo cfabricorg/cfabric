@@ -112,7 +112,10 @@ as in `console.log("Result = " + (a + b));`. Untagged template literals
 support interpolation, nesting, and multiline text. They use the same
 UTF-16 conversion and concatenation as `+`.
 
-Functions accept up to eight parameters. Unannotated parameters and results
+Functions accept up to eight parameters. A final rest parameter such as
+`...items: string[]` occupies one parameter slot and collects all remaining
+arguments into a new array, including an empty array when none remain.
+Unannotated parameters and results
 use the boxed `any` representation. The native `main` entry needs an explicit
 result type.
 Trailing parameters may be optional (`name?: string`) or have a literal default

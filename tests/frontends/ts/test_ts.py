@@ -655,6 +655,36 @@ def test_loops():
         run("--lang=ts", "-e", "function main(): void {" + statement + "}", expected=1, error=error)
 
 
+def test_rest_parameters():
+    source = """
+        function parts(first: string = "none", ...rest: string[]): string {
+            return first + ":" + rest.join("-");
+        }
+        function many(...items) { return items.length; }
+        class Message {
+            text: string;
+            constructor(...words: string[]) { this.text = words.join(" "); }
+            add(...words) { return this.text + words.join(""); }
+        }
+        console.log(parts());
+        console.log(parts("a"));
+        console.log(parts(undefined, "a"));
+        console.log(parts("a", "b", "c"));
+        console.log(many());
+        console.log(many(1,2,3,4,5,6,7,8,9,10));
+        console.log(new Message("hello", "world").add("!", "!"));
+    """
+    want = "none:\na:\nnone:a\na:b-c\n0\n10\nhello world!!\n"
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
+    with tempfile.TemporaryDirectory() as directory:
+        exe = Path(directory) / "rest"
+        run("--exe", "--gc-functions", "--lang=ts", "-o", exe, "-e", source)
+        run(program=exe, stdout=want)
+    for params in ("...args, extra", "...args: number", "...args?", "...args = 1", "...args,"):
+        run("--lang=ts", "-e", f"function f({params}) {{}}", expected=1, error="rest parameter")
+
+
 def test_default_parameters():
     source = """
         function main(): void {
@@ -1474,6 +1504,7 @@ if __name__ == "__main__":
         test_builtin_methods()
         test_loops()
         test_default_parameters()
+        test_rest_parameters()
         test_source_imports()
         test_default_imports()
         test_namespace_imports()

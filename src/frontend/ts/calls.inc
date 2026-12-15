@@ -181,11 +181,18 @@ static TsValue call_arguments(TsParser *p, TsToken name, uint8_t kind, int id, c
     TsSignature sig = call_signature(kind, id);
     const TsFunction *fn = kind == OP_CORE_CALL ? &functions[id] : NULL;
     unsigned required = fn ? fn->required : sig.count;
+    bool rest = fn && fn->rest;
+    unsigned fixed = sig.count - rest;
     TsValue args[TS_MAX_PARAMS] = {0};
     unsigned count = 0;
     if (receiver) args[count++] = *receiver;
+    if (rest) args[fixed] = runtime_call(p, CF_STR_LIT("__cf_ts_any_array"), TS_TYPE_ANY, NULL, 0);
     if (!take(p, ')')) {
         do {
+            if (rest && count == fixed) {
+                append_array_item(p, args[fixed], expression(p, 1), name.line);
+                continue;
+            }
             if (count == sig.count)
                 cf_die(name.line, "TypeScript: too many arguments to '%.*s'", CF_STR_FMT(name.text));
             TsValue arg = expression(p, 1);
@@ -199,7 +206,7 @@ static TsValue call_arguments(TsParser *p, TsToken name, uint8_t kind, int id, c
     }
     if (count < required)
         cf_die(name.line, "TypeScript: too few arguments to '%.*s'", CF_STR_FMT(name.text));
-    for (; count < sig.count; count++) {
+    for (; count < fixed; count++) {
         TsToken fallback = defaults[fn->first_default + count - required];
         uint8_t type = g_cf.param_types[sig.param_offset + count].base;
         args[count] = coerce(p, name.line, type, literal_value(p, fallback));
@@ -207,7 +214,7 @@ static TsValue call_arguments(TsParser *p, TsToken name, uint8_t kind, int id, c
     if (kind == OP_CORE_CALL) begin_throwing_call(p);
     TsValue result = emit_call(p, kind, id, sig, args);
     bool constructor = receiver && cf_str_eq(fn->name, CF_STR_LIT("constructor"));
-    for (unsigned i = constructor ? 1 : 0; i < count; i++) release_value(p, args[i]);
+    for (unsigned i = constructor ? 1 : 0; i < sig.count; i++) release_value(p, args[i]);
     if (kind == OP_CORE_CALL) end_throwing_call(p);
     return result;
 }

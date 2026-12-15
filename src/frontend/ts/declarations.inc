@@ -9,7 +9,8 @@ static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, 
     CType params[TS_MAX_PARAMS];
     uint8_t count;
     uint32_t first_default = default_count;
-    uint8_t result = parse_signature(p, name, names, params, &count, false, false);
+    bool rest = false;
+    uint8_t result = parse_signature(p, name, names, params, &count, false, false, &rest);
     if (class_id) {
         if (count == TS_MAX_PARAMS) cf_die(name.line, "TypeScript: too many method parameters");
         memmove(names + 1, names, count * sizeof(*names));
@@ -37,7 +38,8 @@ static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, 
     core->body_param_offset = cf_save_body_params(names, count);
     functions[id] = (TsFunction){.name = name.text, .body = p->lex, .file = p->file,
                                  .first_default = first_default, .class_id = class_id,
-                                 .required = (uint8_t)(count - (default_count - first_default))};
+                                 .rest = rest,
+                                 .required = (uint8_t)(count - rest - (default_count - first_default))};
     skip_body(p);
     return id;
 }

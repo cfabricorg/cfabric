@@ -47,6 +47,7 @@ typedef struct {
     uint32_t file;
     uint32_t first_default, class_id;
     uint8_t required;
+    bool rest;
 } TsFunction;
 
 typedef struct {

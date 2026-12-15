@@ -125,7 +125,7 @@ static uint8_t literal_type(int kind) {
 }
 
 static uint8_t parse_signature(TsParser *p, TsToken name, CfStr *names, CType *params,
-                               uint8_t *count_out, bool native_spec, bool allow_int32) {
+                               uint8_t *count_out, bool native_spec, bool allow_int32, bool *rest) {
     uint8_t count = 0;
     uint32_t first_default = default_count;
     expect(p, '(', "'(' after function name");
@@ -133,6 +133,7 @@ static uint8_t parse_signature(TsParser *p, TsToken name, CfStr *names, CType *p
         do {
             if (count >= TS_MAX_PARAMS)
                 cf_die(name.line, "TypeScript: a function can have at most %d parameters", TS_MAX_PARAMS);
+            bool spread = !native_spec && take(p, TS_SPREAD);
             TsToken param = name_token(p);
             for (uint8_t i = 0; i < count; i++)
                 if (cf_str_eq(names[i], param.text))
@@ -144,7 +145,11 @@ static uint8_t parse_signature(TsParser *p, TsToken name, CfStr *names, CType *p
             else if (native_spec)
                 cf_die(param.line, "TypeScript: expected ':' before parameter type");
             else if (p->lex.token.kind != '=') type = TS_TYPE_ANY;
-            if (optional || (!native_spec && take(p, '='))) {
+            if (spread) {
+                if (optional || type != TS_TYPE_ANY || p->lex.token.kind != ')')
+                    cf_die(param.line, "TypeScript: rest parameter must be a final array parameter");
+                *rest = true;
+            } else if (optional || (!native_spec && take(p, '='))) {
                 if (default_count == MAX_CORES)
                     cf_die(param.line, "TypeScript: too many parameter defaults");
                 TsToken fallback = {.kind = TS_UNDEFINED, .line = param.line};

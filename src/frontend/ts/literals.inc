@@ -180,14 +180,18 @@ static TsValue object_literal(TsParser *p) {
     return object;
 }
 
+static void append_array_item(TsParser *p, TsValue array, TsValue value, int line) {
+    TsValue args[] = {array, coerce(p, line, TS_TYPE_ANY, value)};
+    runtime_call(p, CF_STR_LIT("__cf_ts_array_push"), TY_F64, args, 2);
+    release_value(p, args[1]);
+}
+
 static TsValue array_literal(TsParser *p) {
     TsValue array = runtime_call(p, CF_STR_LIT("__cf_ts_any_array"), TS_TYPE_ANY, NULL, 0);
     while (p->lex.token.kind != ']') {
         TsToken item = p->lex.token;
         TsValue value = item.kind == ',' ? empty_value(p, false) : expression(p, 1);
-        TsValue args[] = {array, coerce(p, item.line, TS_TYPE_ANY, value)};
-        runtime_call(p, CF_STR_LIT("__cf_ts_array_push"), TY_F64, args, 2);
-        release_value(p, args[1]);
+        append_array_item(p, array, value, item.line);
         if (!take(p, ',')) break;
     }
     expect(p, ']', "']' after array literal");

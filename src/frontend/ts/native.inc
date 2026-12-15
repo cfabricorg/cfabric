@@ -113,7 +113,7 @@ static void register_native_spec(TsParser *p) {
         CfStr names[TS_MAX_PARAMS];
         CType params[TS_MAX_PARAMS];
         uint8_t count;
-        uint8_t result = parse_signature(p, method, names, params, &count, true, allow_int32);
+        uint8_t result = parse_signature(p, method, names, params, &count, true, allow_int32, NULL);
         expect(p, ';', "';' after native method signature");
         if (method_count == MAX_EXTERNS) cf_die(method.line, "TypeScript: too many native methods");
         char symbol[CF_IDENT_SIZE];

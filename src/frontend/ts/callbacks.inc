@@ -19,7 +19,11 @@ static void emit_listener(TsParser *p, TsValue arg) {
             if (id < 0) cf_die(param.line, "TypeScript: expected a function or arrow callback");
             TsSignature sig = call_signature(OP_CORE_CALL, id);
             if (sig.count > 1) cf_die(param.line, "TypeScript: listener takes at most one argument");
-            if (sig.count) arg = coerce(p, param.line, g_cf.param_types[sig.param_offset].base, arg);
+            if (functions[id].rest) {
+                TsValue list = runtime_call(p, CF_STR_LIT("__cf_ts_any_array"), TS_TYPE_ANY, NULL, 0);
+                append_array_item(p, list, arg, param.line);
+                arg = list;
+            } else if (sig.count) arg = coerce(p, param.line, g_cf.param_types[sig.param_offset].base, arg);
             begin_throwing_call(p);
             TsValue result = emit_call(p, OP_CORE_CALL, id, sig, &arg);
             release_value(p, arg);
