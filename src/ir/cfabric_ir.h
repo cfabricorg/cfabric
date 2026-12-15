@@ -281,6 +281,7 @@ enum CfTargetOs {
 #define CLI_TFORTH_DIRECT (1u << 27) /* lower supported TForth words directly */
 #define CLI_RT_SYNTH      (1u << 28) /* --rt=synth: use synthesized CORE units where they exist */
 #define CLI_RT_EMBEDDED   (1u << 29) /* --rt=embedded was asked for explicitly */
+#define CLI_SHARED        (1u << 30) /* shared library with host-controlled lifetime */
 #define CF_TFORTH_RESULT_LENGTH "__tf_result_len" /* first parameter of a private owned result */
 
 /* ============================================================================

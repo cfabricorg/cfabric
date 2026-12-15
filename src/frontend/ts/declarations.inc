@@ -523,6 +523,60 @@ static void lower_initializers(TsParser *p) {
     }
 }
 
+static void release_globals(TsParser *p, uint32_t count) {
+    while (count) {
+        uint32_t id = --count;
+        release_value(p, global_value(p, id));
+        store_part_word(p, global_address(p, id), 0, constant(p, 0, 0), false);
+    }
+}
+
+/* A host can own several sessions in one loaded library. Their lifetimes
+ * overlap, so initialize the module graph once and release it on final close.
+ * The host serializes calls just as it does for other JS module state. */
+static void library_hook(TsParser *p, CfStr name, uint32_t users, int initializer) {
+    if (find_function(0, name) >= 0 || find_extern(name) >= 0)
+        cf_die(0, "TypeScript: reserved shared library symbol '%.*s'", CF_STR_FMT(name));
+    IPCore *core = begin_entry(p);
+    cf_str_terminate(core->name, name);
+    core->ret_type = abi_type(TY_VOID);
+    uint32_t done = label(p);
+    uint16_t address = global_address(p, users);
+    uint16_t count = emit(p, OP_MEM_LD, 0, MEM_I64, address, WIRE_NONE, 0);
+    if (initializer < 0) branch(p, OP_BRZ, count, done);
+    uint16_t next = op(p, initializer >= 0 ? OP_ADD : OP_SUB, 0, count, constant(p, 0, 1));
+    store_part_word(p, address, 0, next, false);
+    branch(p, OP_BRNZ, initializer >= 0 ? count : next, done);
+    if (initializer >= 0) {
+        emit_call(p, OP_CORE_CALL, initializer, call_signature(OP_CORE_CALL, initializer), NULL);
+    } else {
+        if (uses_process) runtime_call(p, CF_STR_LIT("__cf_ts_process_exit"), TY_F64, NULL, 0);
+        release_globals(p, users);
+    }
+    branch(p, OP_LABEL, WIRE_NONE, done);
+    emit(p, OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, 0);
+    core->end_node = g_cf.node_count;
+    save_batch(false);
+}
+
+static void lower_library(TsParser *p) {
+    begin_entry(p);
+    initialize_process(p);
+    lower_initializers(p);
+    int initializer = g_cf.main_core_id;
+    strcpy(p->core->name, ".Lcf_ts_library_init");
+    p->core->is_static = true;
+    p->core->ret_type = abi_type(TY_VOID);
+    emit(p, OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, 0);
+    p->core->end_node = g_cf.node_count;
+    save_batch(false);
+    uint32_t users = allocate_global(0);
+    g_cf.globals[users].type = abi_type(TY_I64);
+    library_hook(p, CF_STR_LIT("cf_ts_init"), users, initializer);
+    library_hook(p, CF_STR_LIT("cf_ts_fini"), users, -1);
+    g_cf.main_core_id = -1;
+}
+
 static void lower_entry(TsParser *p, int id) {
     if (find_extern(CF_STR_LIT("main")) >= 0) cf_die(0, "TypeScript: native symbol 'main' conflicts with the entry point");
     begin_entry(p);
@@ -535,10 +589,7 @@ static void lower_entry(TsParser *p, int id) {
         TsValue code = runtime_call(p, CF_STR_LIT("__cf_ts_process_exit"), TY_F64, NULL, 0);
         if (value.type == TY_VOID) value = code;
     }
-    for (uint32_t i = g_cf.global_count; i > 0; i--) {
-        release_value(p, global_value(p, i - 1));
-        store_part_word(p, global_address(p, i - 1), 0, constant(p, 0, 0), false);
-    }
+    release_globals(p, g_cf.global_count);
     uint16_t status = value.type == TY_VOID ? constant(p, FLAG_NONNEG, 0) : op(p, OP_FTOI, 0, value.wire, WIRE_NONE);
     emit(p, OP_RET, 0, 0, status, WIRE_NONE, 0);
     core->end_node = g_cf.node_count;

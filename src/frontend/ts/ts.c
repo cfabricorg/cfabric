@@ -307,8 +307,9 @@ void ts_compile_pipeline(const char *source, const char *path) {
         lower_function(&p, next++);
         save_batch(false);
     }
-    if (entry >= 0 || initializer_count) {
-        lower_entry(&p, entry);
+    if ((g_cf.cli_flags & CLI_SHARED) || entry >= 0 || initializer_count) {
+        if (g_cf.cli_flags & CLI_SHARED) lower_library(&p);
+        else lower_entry(&p, entry);
         save_batch(false);
         while (next < g_cf.core_count) {
             uint32_t id = next++;

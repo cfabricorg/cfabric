@@ -322,6 +322,18 @@ calls. `throw new Error(message)` and `throw Error(message)` expose `name` and
 exits with status 1. A `finally` block runs on normal completion, return,
 loop exits and exceptions.
 
+## Shared libraries
+
+Build a single TypeScript entry module and its imports with
+`./cfabric -shared -o plugin.so plugin.ts` or `-dynamiclib` on macOS.
+Load the library and call `void cf_ts_init(void)` before calling its exported
+functions. Call `void cf_ts_fini(void)` when the host is done, before unloading.
+The first initialization runs top-level statements in dependency order.
+The final matching close releases module globals. Multiple host sessions
+share one module graph, so serialize calls and balance each init with a fini.
+Initialization after the last close starts with fresh module globals.
+Shared libraries skip the CLI entry function and start with empty process.argv.
+
 ## Exact integers
 
 Use an `n` suffix on decimal, hexadecimal, binary or octal integers, or

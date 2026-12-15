@@ -6,7 +6,7 @@ static bool process_name(CfStr name) {
 }
 
 static void entry_arguments(TsParser *p, IPCore *core) {
-    if (!uses_process) return;
+    if (!uses_process || (g_cf.cli_flags & CLI_SHARED)) return;
     core->num_params = 2;
     core->param_offset = cf_reserve_param_types(2);
     for (uint32_t i = 0; i < 2; i++) {
@@ -17,6 +17,10 @@ static void entry_arguments(TsParser *p, IPCore *core) {
 
 static void load_arguments(TsParser *p, TsValue *args) {
     if (!uses_process) return;
+    if (g_cf.cli_flags & CLI_SHARED) {
+        args[0] = args[1] = ts_value(TY_I64, constant(p, 0, 0));
+        return;
+    }
     for (unsigned i = 0; i < 2; i++) args[i] = ts_value(TY_I64, read_slot(p, TY_I64, i));
 }
 

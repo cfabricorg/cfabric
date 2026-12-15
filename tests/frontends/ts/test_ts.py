@@ -1459,6 +1459,43 @@ def test_native_imports():
         run(source, expected=1, error="registry must use interface 'Spec'")
 
 
+def test_shared_lifetime():
+    if sys.platform not in ("darwin", "linux"):
+        return
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / "store.ts").write_text("""
+            const state = {count: 41};
+            export function next(): number { state.count += 1; return state.count; }
+        """)
+        src = root / "plugin.ts"
+        src.write_text("""
+            import {next} from "./store.ts";
+            const first = next();
+            function main(): void { next(); }
+            export function tick(): number { return first + next(); }
+            export function argc(): number { return process.argv.length; }
+        """)
+        for no_opt in (False, True):
+            output = root / ("plain.so" if no_opt else "optimized.so")
+            run("-shared", "-o", output, src, no_opt=no_opt)
+            lib = ctypes.CDLL(str(output))
+            lib.cf_ts_init.restype = lib.cf_ts_fini.restype = None
+            lib.tick.restype = lib.argc.restype = ctypes.c_double
+            lib.cf_ts_fini()
+            for _ in range(2):
+                lib.cf_ts_init()
+                assert lib.argc() == 0
+                assert lib.tick() == 85
+                lib.cf_ts_init()
+                assert lib.tick() == 86
+                lib.cf_ts_fini()
+                assert lib.tick() == 87
+                lib.cf_ts_fini()
+        src.write_text("export function cf_ts_init(): void {}")
+        run("-shared", "-o", root / "duplicate.so", src, expected=1, error="reserved shared library symbol")
+
+
 def test_mixed_link():
     for language, args, source in (
         ("c", [], "int noop(void) { return 0; }"),
@@ -2885,6 +2922,7 @@ if __name__ == "__main__":
         test_namespace_imports()
         test_parse_only()
         test_native_imports()
+        test_shared_lifetime()
         test_mixed_link()
         test_library()
         test_node_buffer()

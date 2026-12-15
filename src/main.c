@@ -2397,7 +2397,7 @@ int main(int argc, char **argv) {
         if (!native_link_target()) cf_die(0, "native linking requires the host architecture and object format");
         /* A shared library's C sources must be compiled position-independent,
          * whether the serial system-cc path or the --jobs worker compiles them. */
-        if (shared) g_cf.cli_flags |= CLI_PIC;
+        if (shared) g_cf.cli_flags |= CLI_PIC | CLI_SHARED;
         int rc = link_native(native_inputs, native_count, out_path ? out_path : "a.out", shared, link_jobs);
         free(native_inputs);
         return rc;
