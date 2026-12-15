@@ -480,7 +480,9 @@ them. `LX9 LUTs` counts Yosys `LUT1`-`LUT6` primitives, `LX9 RAMB` counts
 | `cfrt_fifo_*` | PORT: two kernels + one module | 283 | 2 | 207 | 0 | 6 | n/a |
 | `lisp IR (sq 7)` | direct IR, folded | 5 | 0 | 4 | 0 | 0 | -106 |
 | `lisp IR (fact 10)` | direct IR, explicit stack | 2,369 | 4 | 803 | 2 | 0 | +693 |
-| `swift IR (fib 8)` | direct IR, explicit stack | 1,246 | 4 | 903 | 2 | 0 | +793 |
+| `swift IR (fib 8)` | direct IR, explicit stack | 1,253 | 4 | 903 | 2 | 0 | +793 |
+| `swift IR (mutual even/odd 10)` | direct IR, SCC stack + wrappers | 2,557 | 8 | 1,936 | 4 | 0 | +1,826 |
+| `swift IR (mutual locals 4)` | direct IR, SCC stack, live locals | 1,928 | 8 | 1,506 | 2 | 0 | +1,396 |
 | `cfrt_lisp_vm (2 words)` | LOWERED, a literal | 4,623 | 4 | 2,449 | 2 | 0 | +2,339 |
 | `cfrt_lisp_vm (fact 5)` | LOWERED, recursion | 4,661 | 4 | 2,460 | 2 | 0 | +2,350 |
 | `cfrt_lisp_vm (fib 8)` | LOWERED, the largest base program | 4,692 | 4 | 2,446 | 2 | 0 | +2,336 |
@@ -512,8 +514,14 @@ digit moves with the tool, the shape does not. Six readings matter:
   `0 RAMB, 6 LUTRAM` rather than no memory.
 - **Recursive RTL has a measured price too.** The explicit-stack Lisp
   `fact 10` design is 2,369 LUTs and 4 BRAM on iCE40 (803 LUTs and 2 RAMB on
-  LX9), and recursive Swift `fib 8` is 1,246 LUTs and 4 BRAM (903 and 2 on LX9);
-  both fit the LX9 budget, and the Lisp stack core also fits an iCE40 UP5K.
+  LX9), and recursive Swift `fib 8` is 1,253 LUTs and 4 BRAM (903 and 2 on LX9).
+  SCC-lowered Swift mutual `even`/`odd` is 2,557 LUTs and 8 BRAM (1,936 LUTs and
+  4 RAMB on LX9, +1,826 over empty), while the non-tail mutual pair with live
+  locals is 1,928 LUTs and 8 BRAM (1,506 LUTs and 2 RAMB, +1,396). The merged
+  SCC core saves both functions' slots and live wires per activation, which
+  doubles the iCE40 activation-stack BRAM count relative to single-function
+  `fib`; all three Swift recursive designs fit the LX9 budget, and the Lisp
+  stack core plus both mutual designs fit an iCE40 UP5K's 5,280 LUTs.
 - **The Mimas V2 budget is the XC6SLX9**: 5,720 slice LUTs, 11,440 flip-flops,
   32 x 18 Kb = 576 Kb block RAM, 16 DSP48A1 and 200 I/O. The page's sample
   projects calibrate "small" as roughly 30-80 LUTs (LED blinker ~30, button

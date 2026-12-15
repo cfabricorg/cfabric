@@ -22,6 +22,13 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **SCC mutual-recursion RTL area rows**: `tools/rt_area.py` now synthesizes
+  Swift mutual-recursion designs alongside self-recursion. On iCE40,
+  `swift IR (mutual even/odd 10)` measures 2,557 LUTs / 8 BRAM and
+  `swift IR (mutual locals 4)` measures 1,928 LUTs / 8 BRAM; on Spartan-6 LX9
+  they are 1,936 LUTs / 4 RAMB (+1,826 over empty) and 1,506 LUTs / 2 RAMB
+  (+1,396). `docs/rt-runtime.md` and `docs/rt-roadmap.md` record the rows and
+  the wider merged-core activation-frame cost.
 - **Swift optional constructor expressions**: added `.some(...)` and `.none`
   expressions, including nested `.some(nil)`, `.some(.none)` and
   `.some(.some(v))` context conversion, typed `.some(5)` inference, function

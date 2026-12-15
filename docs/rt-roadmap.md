@@ -430,7 +430,11 @@ silent zero.
 
 The language phase is complete in the sense that matters: a Lisp *program* runs
 natively and on a circuit from one body in the catalog, and the evidence is a
-three-way differential over twenty-four cases and a synthesis number.
+three-way differential over twenty-four cases and a synthesis number. The
+Swift mutual-recursion SCC forms are measured too: `even`/`odd` is 2,557 LUTs
+and 8 BRAM on iCE40 (1,936 LUTs / 4 RAMB on LX9), and the non-tail pair with
+live locals is 1,928 LUTs and 8 BRAM (1,506 / 2 on LX9), in
+[`rt-runtime.md`](rt-runtime.md).
 
 Two backend bugs surfaced the moment the VM grew past the inlining budget, and
 both were older than this phase. A module-level call never drove its instance's

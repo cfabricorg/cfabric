@@ -137,6 +137,33 @@ func fib(_ n: Int) -> Int {
 }
 print(fib(8))
 """
+
+SWIFT_MUTUAL = """
+func even(_ n: Int) -> Int {
+    if n < 1 { return 1 }
+    return odd(n - 1)
+}
+func odd(_ n: Int) -> Int {
+    if n < 1 { return 0 }
+    return even(n - 1)
+}
+print(even(10) * 10 + odd(9) + even(7))
+"""
+
+SWIFT_MUTUAL_LOCALS = """
+func f(_ n: Int) -> Int {
+    if n < 1 { return 1 }
+    let x: Int = n * 2
+    let y: Int = g(n - 1)
+    return x + y
+}
+func g(_ n: Int) -> Int {
+    if n < 1 { return 3 }
+    let z: Int = n
+    return z + f(n - 1)
+}
+print(f(4))
+"""
 LISP_FIB = """
 (define fib (lambda (n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2))))))
 (fib 8)
@@ -161,6 +188,10 @@ CASES = [
     ("lisp IR (sq 7)", "lisp", LISP_IR, "main", "direct IR, folded"),
     ("lisp IR (fact 10)", "lisp", LISP_FACT10, "main", "direct IR, explicit stack"),
     ("swift IR (fib 8)", "swift", SWIFT_FIB8, "main", "direct IR, explicit stack"),
+    ("swift IR (mutual even/odd 10)", "swift", SWIFT_MUTUAL, "main",
+     "direct IR, SCC stack + wrappers"),
+    ("swift IR (mutual locals 4)", "swift", SWIFT_MUTUAL_LOCALS, "main",
+     "direct IR, SCC stack, live locals"),
     ("cfrt_lisp_vm (2 words)", "lisp", LISP_MIN, "main", "LOWERED, a literal"),
     ("cfrt_lisp_vm (fact 5)", "lisp", LISP_FACT, "main", "LOWERED, recursion"),
     ("cfrt_lisp_vm (fib 8)", "lisp", LISP_FIB, "main", "LOWERED, the largest base program"),
