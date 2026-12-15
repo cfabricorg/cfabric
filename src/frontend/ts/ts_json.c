@@ -109,6 +109,22 @@ static uint16_t parse_escape(JsonParser *p) {
 
 static CfTsString *parse_string(JsonParser *p) {
     expect(p, '"');
+    /* Most object keys and values need no unescaping. Copy a plain span
+     * once, without growing or filling the escape scratch buffer. */
+    const uint16_t *units = p->source->text;
+    size_t start = p->at;
+    size_t end = start;
+    while (end < p->source->length) {
+        uint16_t c = units[end];
+        if (c == '"') {
+            CfTsString *text = cf_ts_new_string(end - start);
+            if (end != start) memcpy(text->text, units + start, (end - start) * sizeof(*units));
+            p->at = end + 1;
+            return text;
+        }
+        if (c == '\\' || c < 0x20) break;
+        end++;
+    }
     p->scratch.length = 0;
     while (!take(p, '"')) {
         int c = peek(p);
@@ -126,8 +142,22 @@ static void parse_digits(JsonParser *p) {
 
 static CfTsAny *parse_number(JsonParser *p) {
     size_t start = p->at;
-    take(p, '-');
-    if (!take(p, '0')) parse_digits(p);
+    bool negative = take(p, '-');
+    size_t digits = p->at;
+    /* Up to 15 digits always fit exactly in a double. Keep strtod for
+     * fractions, exponents and long integers, including rounding ties. */
+    uint64_t integer = 0;
+    if (!take(p, '0')) {
+        if (!digit(peek(p))) invalid_json(p);
+        do {
+            integer = integer * 10 + (p->source->text[p->at++] - '0');
+        } while (digit(peek(p)));
+    }
+    int next = peek(p);
+    if (p->at - digits <= 15 && next != '.' && next != 'e' && next != 'E') {
+        double n = (double)integer;
+        return __cf_ts_any_from_number(negative ? -n : n);
+    }
     if (take(p, '.')) parse_digits(p);
     if (take(p, 'e') || take(p, 'E')) {
         if (!take(p, '+')) take(p, '-');
@@ -242,24 +272,37 @@ static void append_quoted(JsonText *out, const CfTsString *string) {
 static void stringify_value(JsonText *out, const CfTsAny *value, unsigned depth);
 
 static void stringify_object(JsonText *out, const CfTsAny *object, unsigned depth) {
-    CfTsAny *keys = __cf_ts_object_items((CfTsAny *)object, 1);
+    /* Scalar data properties cannot run getters that mutate the object.
+     * Nested objects still need a snapshot, as do sorted integer keys. */
+    const CfTsCollection *fields = object->as.collection;
+    size_t count = fields->length;
+    CfTsAny *keys = NULL;
+    for (size_t i = 0; i < count; i++) {
+        const CfTsProperty *field = &fields->entries[i];
+        if (field->flags || field->index != 0xffffffffu ||
+            field->value->tag >= CF_TS_ARRAY || ((const TsAggregate *)object)->table) {
+            keys = __cf_ts_object_items((CfTsAny *)object, 1);
+            count = keys->as.collection->length;
+            break;
+        }
+    }
     bool first = true;
     append_unit(out, '{');
-    for (size_t i = 0; i < keys->as.collection->length; i++) {
-        CfTsAny *key = keys->as.collection->entries[i].value;
-        CfTsAny *value = __cf_ts_any_get(object, key);
+    for (size_t i = 0; i < count; i++) {
+        CfTsAny *key = keys ? keys->as.collection->entries[i].value : NULL;
+        CfTsAny *value = keys ? __cf_ts_any_get(object, key) : fields->entries[i].value;
         if (!value) break;
         if (value->tag != CF_TS_UNDEFINED &&
             !(value->tag == CF_TS_OBJECT && ((TsAggregate *)value)->callback)) {
             if (!first) append_unit(out, ',');
             first = false;
-            append_quoted(out, key->as.string);
+            append_quoted(out, keys ? key->as.string : fields->entries[i].key);
             append_unit(out, ':');
             stringify_value(out, value, depth);
         }
-        __cf_ts_any_release(value);
+        if (keys) __cf_ts_any_release(value);
     }
-    __cf_ts_any_release(keys);
+    if (keys) __cf_ts_any_release(keys);
     append_unit(out, '}');
 }
 

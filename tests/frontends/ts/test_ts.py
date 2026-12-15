@@ -421,6 +421,10 @@ def test_json():
             console.log(JSON.stringify(JSON.parse(' \r\n [] \t')));
             console.log(JSON.stringify([{}, [], , undefined, 0 / 0, 1 / 0, -0]));
             console.log(JSON.stringify(JSON.parse('[-0,1e400,1.25e-2,5e-324,true,false,null]')));
+            console.log(1 / JSON.parse('-0'));
+            console.log(JSON.stringify(JSON.parse('[-999999999999999,9007199254740993,3e-1,4.5]')));
+            console.log(JSON.stringify(JSON.parse('{"plain":"π","escaped":"a\\tb","empty":""}')));
+            console.log(JSON.stringify({first: true, skip: undefined, last: null}));
             console.log(JSON.stringify(JSON.parse('"\\b\\f\\n\\r\\t\\u0000\\u001F\\ud800\\\\\\"\\/"')));
             console.log(JSON.stringify(undefined));
             const data = {reply, default: 42, nested: {a: 1}};
@@ -440,6 +444,10 @@ def test_json():
         '[]\n'
         '[{},[],null,null,null,null,0]\n'
         '[0,null,0.0125,5e-324,true,false,null]\n'
+        '-Infinity\n'
+        '[-999999999999999,9007199254740992,0.3,4.5]\n'
+        '{"plain":"π","escaped":"a\\tb","empty":""}\n'
+        '{"first":true,"last":null}\n'
         '"\\b\\f\\n\\r\\t\\u0000\\u001f\\ud800\\\\\\"/"\n'
         'undefined\n42\nundefined\n-Infinity\n'
     )
