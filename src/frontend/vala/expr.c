@@ -661,7 +661,9 @@ static VExpr indexed(VParser *p, VExpr value) {
     if (!collection && (vala_is_class(p, value.type) || vala_is_struct(p, value.type)))
         return custom_index(p, value);
     bool temporary = value.owned_reference;
-    if (string_index || collection) value = hold_reference(p, value);
+    /* String bytes are already stable for the whole expression; copying with
+     * g_strdup would truncate binary data at the first embedded NUL. */
+    if (collection) value = hold_reference(p, value);
     VTemporary retained;
     track_temporary(p, &retained, &value);
     VExpr index = vala_kind(p) == ':' ? vala_value(VT(TY_I32), vala_int(p, 0)) : vala_expr(p);
