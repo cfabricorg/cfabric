@@ -632,6 +632,43 @@ def test_source_imports():
         run(app, expected=1, error="items.ts:2: TypeScript: expected number")
 
 
+def test_namespace_imports():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        lib = root / "items.ts"
+        lib.write_text("""
+            'use strict';
+            export { make as default, make, answer as value, };
+            const answer = 0x2a;
+            function make(n: number): [number, number] { return [n, answer]; }
+        """)
+        app = root / "app.ts"
+        app.write_text('''#!/usr/bin/env node
+            import pick, * as lib from "./items.js";
+            import {make as pair, value} from "./items";
+            console.log(lib.make(0X10)[0]);
+            console.log(lib.default(3)[1]);
+            console.log(lib.value);
+            console.log(pair(value)[1]);
+            console.log(pick(123)[0]);
+        ''')
+        for no_opt in (False, True):
+            run(app, no_opt=no_opt, stdout="16\n42\n42\n42\n123\n")
+        app.write_text('import * as lib from "./items"; console.log(lib.answer);')
+        run(app, expected=1, error="'answer' is not exported")
+        app.write_text('declare module "vendor"; declare module "other";')
+        run("--emit-only", app)
+    for code, error in (
+        ("const a = 0x;", "expected hexadecimal digits"),
+        ("const a = 0x0g;", "invalid hexadecimal literal"),
+        ("export { missing };", "unknown export"),
+        ("const a = 1; export { a, a };", "duplicate export"),
+        ("export const a = 1; export { a };", "duplicate export"),
+        ("const a = 1; export {a as b}; console.log(b);", "unknown variable"),
+    ):
+        run("--lang=ts", "-e", code, expected=1, error=error)
+
+
 def test_default_imports():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -882,6 +919,7 @@ if __name__ == "__main__":
         test_default_parameters()
         test_source_imports()
         test_default_imports()
+        test_namespace_imports()
         test_native_imports()
         test_mixed_link()
         test_library()

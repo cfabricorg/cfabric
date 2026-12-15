@@ -101,7 +101,7 @@ typedef struct {
     bool loading, declaration;
 } TsFile;
 
-enum TsBindingKind { TS_TYPE, TS_FUNC, TS_NATIVE, TS_GLOBAL, TS_ENUM_OBJECT, TS_AMBIENT };
+enum TsBindingKind { TS_TYPE, TS_FUNC, TS_NATIVE, TS_GLOBAL, TS_ENUM_OBJECT, TS_AMBIENT, TS_NAMESPACE };
 typedef struct {
     CfStr name;
     uint32_t file, id;
@@ -120,6 +120,15 @@ typedef struct {
 static TsFile files[TS_MAX_FILES];
 static char import_text[TS_IMPORT_BYTES];
 static TsBinding bindings[MAX_CORES * 2];
+/* An export alias neither creates a local name nor requires the declaration
+ * to precede the export list. Resolve it once the file has been registered. */
+typedef struct {
+    uint32_t file;
+    TsToken local, name;
+    const TsBinding *binding;
+} TsExport;
+static TsExport exports[MAX_CORES * 2];
+static uint32_t export_count;
 static TsInitializer initializers[MAX_CORES];
 static uint32_t file_count, import_used, binding_count, initializer_count;
 
@@ -186,6 +195,8 @@ static void advance(TsLexer *lex) {
     };
     const char *s = lex->next;
     int line = lex->next_line ? lex->next_line : lex->token.line;
+    if (!lex->token.text.ptr && s[0] == '#' && s[1] == '!')
+        while (*s && *s != '\n' && *s != '\r') s++;
     for (;;) {
         if (isspace((unsigned char)*s)) {
             line += *s == '\n' || (*s == '\r' && s[1] != '\n');
@@ -240,6 +251,12 @@ static void advance(TsLexer *lex) {
         if (*s != quote) cf_die(line, "TypeScript: unterminated string literal");
         s++;
         kind = TS_STRING;
+    } else if (*s == '0' && (s[1] == 'x' || s[1] == 'X')) {
+        s += 2;
+        if (!isxdigit((unsigned char)*s)) cf_die(line, "TypeScript: expected hexadecimal digits");
+        while (isxdigit((unsigned char)*s)) s++;
+        if (name_start(*s)) cf_die(line, "TypeScript: invalid hexadecimal literal");
+        kind = TS_NUM;
     } else if (digit(*s) || (*s == '.' && digit(s[1]))) {
         if (*s == '0' && digit(s[1])) cf_die(line, "TypeScript: leading zero in decimal literal");
         while (digit(*s)) s++;
@@ -308,6 +325,14 @@ static const TsBinding *find_binding(uint32_t file, CfStr name) {
     return NULL;
 }
 
+static const TsBinding *find_export(uint32_t file, CfStr name) {
+    const TsBinding *binding = find_binding(file, name);
+    if (binding && binding->exported) return binding;
+    for (uint32_t i = 0; i < export_count; i++)
+        if (exports[i].file == file && cf_str_eq(exports[i].name.text, name)) return exports[i].binding;
+    return NULL;
+}
+
 static void bind_name(TsParser *p, TsToken name, enum TsBindingKind kind, uint32_t id, bool exported) {
     if (find_binding(p->file, name.text))
         cf_die(name.line, "TypeScript: duplicate binding '%.*s'", CF_STR_FMT(name.text));
@@ -323,6 +348,16 @@ static uint8_t parse_type(TsParser *p, bool allow_void, bool native_spec, bool a
 static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool allow_int32) {
     TsToken tok = p->lex.token;
     if (allow_void && take(p, TS_VOID)) return TY_VOID;
+    if (!native_spec && take(p, '[')) {
+        enter(p);
+        while (p->lex.token.kind != ']') {
+            parse_type(p, false, false, false);
+            if (!take(p, ',')) break;
+        }
+        expect(p, ']', "']' after tuple type");
+        p->depth--;
+        return TS_TYPE_ANY;
+    }
     if (!native_spec && tok.kind == '{') {
         skip_body(p);
         return TS_TYPE_ANY;
@@ -1030,7 +1065,19 @@ static TsValue parse_call(TsParser *p, TsToken name) {
     check_runtime_binding(p, name);
     uint8_t kind = OP_CORE_CALL;
     int id;
-    if (take(p, '.')) {
+    const TsBinding *binding = find_binding(p->file, name.text);
+    if (binding && binding->kind == TS_NAMESPACE && take(p, '.')) {
+        TsToken member = p->lex.token;
+        if (!take(p, TS_DEFAULT)) member = name_token(p);
+        const TsBinding *item = find_export(binding->id, member.text);
+        if (!item) cf_die(member.line, "TypeScript: '%.*s' is not exported by '%.*s'",
+                          CF_STR_FMT(member.text), CF_STR_FMT(name.text));
+        if (item->kind == TS_GLOBAL || item->kind == TS_ENUM_OBJECT)
+            return retain_value(p, global_value(p, item->id));
+        if (item->kind != TS_FUNC) cf_die(member.line, "TypeScript: expected an exported function or constant");
+        name = member;
+        id = (int)item->id;
+    } else if (take(p, '.')) {
         const TsModule *module = find_module(p->file, name.text);
         if (!module && cf_str_eq(name.text, CF_STR_LIT("JSON"))) return parse_json_call(p);
         if (!module && cf_str_eq(name.text, CF_STR_LIT("Math"))) return parse_math_call(p);
@@ -2053,8 +2100,8 @@ static void import_binding(TsParser *p, uint32_t module, CfStr spec, TsToken ori
         bind_name(p, local, TS_TYPE, 0, false);
         return;
     }
-    const TsBinding *binding = find_binding(module, original.text);
-    if (!binding || !binding->exported)
+    const TsBinding *binding = find_export(module, original.text);
+    if (!binding)
         cf_die(original.line, "TypeScript: '%.*s' is not exported by '%.*s'",
                CF_STR_FMT(original.text), CF_STR_FMT(spec));
     bind_name(p, local, binding->kind, binding->id, false);
@@ -2065,6 +2112,12 @@ static void register_import(TsParser *p) {
     TsToken local = {0};
     if (p->lex.token.kind == TS_NAME) local = name_token(p);
     bool named = !local.kind || take(p, ',');
+    TsToken space = {0};
+    if (named && take(p, '*')) {
+        expect_word(p, "as");
+        space = name_token(p);
+        named = false;
+    }
     TsLexer names = p->lex;
     if (named) {
         expect(p, '{', "'{' before imports");
@@ -2074,8 +2127,11 @@ static void register_import(TsParser *p) {
     }
     CfStr spec = import_path(p);
     uint32_t module = 0;
+    if (!type_only && (local.kind || space.kind))
+        module = load_module(p, spec, local.kind ? local.line : space.line);
+    if (space.kind)
+        bind_name(p, space, type_only ? TS_TYPE : TS_NAMESPACE, module, false);
     if (local.kind) {
-        if (!type_only) module = load_module(p, spec, local.line);
         TsToken original = {CF_STR_LIT("default"), TS_DEFAULT, local.line};
         import_binding(p, module, spec, original, local);
     }
@@ -2096,6 +2152,22 @@ static void register_import(TsParser *p) {
     }
     expect(p, '}', "'}' after imports");
     p->lex = after;
+}
+
+static void export_list(TsParser *p) {
+    while (p->lex.token.kind != '}') {
+        TsToken local = name_token(p), name = local;
+        if (take_word(p, CF_STR_LIT("as"))) {
+            name = p->lex.token;
+            if (!take(p, TS_DEFAULT)) name_token(p);
+        }
+        if (export_count == sizeof(exports) / sizeof(*exports))
+            cf_die(local.line, "TypeScript: too many exports");
+        exports[export_count++] = (TsExport){p->file, local, name, NULL};
+        if (!take(p, ',')) break;
+    }
+    expect(p, '}', "'}' after exports");
+    expect(p, ';', "';' after exports");
 }
 
 static void register_constant(TsParser *p, TsToken name, bool exported, bool is_enum) {
@@ -2132,6 +2204,11 @@ static void register_constant(TsParser *p, TsToken name, bool exported, bool is_
 }
 
 static void register_ambient(TsParser *p, bool exported) {
+    if (!exported && take_word(p, CF_STR_LIT("module"))) {
+        string_text(p, "an ambient module name");
+        expect(p, ';', "';' after ambient module declaration");
+        return;
+    }
     if (!exported && take_word(p, CF_STR_LIT("global"))) {
         skip_body(p);
         return;
@@ -2160,6 +2237,13 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
     p->file = file;
     p->lex = (TsLexer){.token.line = 1, .next = source};
     advance(&p->lex);
+    if (p->lex.token.kind == TS_STRING &&
+        (cf_str_eq(p->lex.token.text, CF_STR_LIT("\"use strict\"")) ||
+         cf_str_eq(p->lex.token.text, CF_STR_LIT("'use strict'")))) {
+        advance(&p->lex);
+        expect(p, ';', "';' after directive");
+        files[file].declaration = true;
+    }
     if (file && native_spec_imports(p)) register_native_spec(p);
     while (p->lex.token.kind) {
         if (take(p, ';')) continue;
@@ -2177,8 +2261,7 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
                 cf_die(start.line, "TypeScript: too many module initializers");
             register_constant(p, start, true, false);
         } else if (exported && take(p, '{')) {
-            expect(p, '}', "'}' in empty export");
-            expect(p, ';', "';' after empty export");
+            export_list(p);
             files[file].declaration = true;
         } else if (take_word(p, CF_STR_LIT("declare"))) {
             register_ambient(p, exported);
@@ -2217,6 +2300,15 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
                        CF_STR_FMT(p->lex.token.text));
             }
         }
+    }
+    for (uint32_t i = 0; i < export_count; i++) {
+        TsExport *item = &exports[i];
+        if (item->file != file) continue;
+        if (find_export(file, item->name.text))
+            cf_die(item->name.line, "TypeScript: duplicate export '%.*s'", CF_STR_FMT(item->name.text));
+        item->binding = find_binding(file, item->local.text);
+        if (!item->binding)
+            cf_die(item->local.line, "TypeScript: unknown export '%.*s'", CF_STR_FMT(item->local.text));
     }
     files[file].loading = false;
     file_order[file_order_count++] = file;
@@ -2316,7 +2408,7 @@ void ts_compile_pipeline(const char *source, const char *path) {
     g_cf.str_used = 0;
     module_count = method_count = default_count = 0;
     file_count = 1;
-    import_used = binding_count = initializer_count = file_order_count = 0;
+    import_used = binding_count = export_count = initializer_count = file_order_count = 0;
     g_cf.diagnostic_file = path;
     if ((g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64) ||
         (g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL)))
