@@ -118,6 +118,10 @@ static TsValue operand(TsParser *p) {
         }
         if (binding && binding->kind == TS_FUNC && !find_local(p, name.text) &&
             p->lex.token.kind != '(') return function_value(p, binding->id);
+        if (!binding && !find_local(p, name.text) && error_name(name.text) && p->lex.token.kind != '(') {
+            TsValue kind_name = ascii_literal(p, name.text);
+            return call_builtin(p, CF_STR_LIT("__cf_ts_error_constructor"), TS_TYPE_ANY, &kind_name, 1);
+        }
         if (!binding && !find_local(p, name.text) && p->lex.token.kind != '.' && p->lex.token.kind != '(' &&
             cf_str_eq(name.text, CF_STR_LIT("Object")))
             return runtime_call(p, CF_STR_LIT("__cf_ts_object_constructor"), TS_TYPE_ANY, NULL, 0);
@@ -155,6 +159,7 @@ static int precedence(int kind) {
     case '^': return 4;
     case '&': return 5;
     case TS_EQ: case TS_NE: return PREC_EQUAL;
+    case TS_IN: case TS_INSTANCEOF:
     case '<': case '>': case TS_LE: case TS_GE: return PREC_RELATION;
     case TS_SHL: case TS_SHR: case TS_USHR: return PREC_SHIFT;
     case '+': case '-': return PREC_ADD;
@@ -401,7 +406,11 @@ static TsValue expression(TsParser *p, int min_precedence) {
         }
 
         TsValue rhs = expression(p, right_precedence(prec, first.kind, tok.line));
-        if (prec < PREC_EQUAL || prec == PREC_SHIFT) {
+        if (tok.kind == TS_INSTANCEOF || tok.kind == TS_IN) {
+            TsValue args[] = {coerce(p, tok.line, TS_TYPE_ANY, lhs), coerce(p, tok.line, TS_TYPE_ANY, rhs)};
+            CfStr helper = tok.kind == TS_IN ? CF_STR_LIT("__cf_ts_in") : CF_STR_LIT("__cf_ts_instanceof");
+            lhs = throwing_builtin(p, helper, TY_BOOL, args, 2);
+        } else if (prec < PREC_EQUAL || prec == PREC_SHIFT) {
             lhs = bitwise_op(p, tok, lhs, rhs);
         } else if (prec >= PREC_ADD) {
             lhs = arithmetic(p, tok, lhs, rhs);

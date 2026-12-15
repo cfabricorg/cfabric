@@ -21,6 +21,15 @@ static TsValue invoke_named_callback(TsParser *p, uint32_t id) {
     return result;
 }
 
+static void bind_receiver(TsParser *p, bool arguments) {
+    for (unsigned i = 1; i <= (arguments ? 2 : 1); i++) {
+        TsToken name = {i == 1 ? CF_STR_LIT("this") : CF_STR_LIT("arguments"), TS_NAME, p->lex.token.line};
+        add_local(p, name, TS_TYPE_ANY, true);
+        TsValue value = ts_value(TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, i));
+        write_slot(p, retain_value(p, value), p->locals[p->local_count-1].slot);
+    }
+}
+
 static void lower_closure(TsParser *p, uint32_t id) {
     TsClosure info = closures[id];
     for (unsigned i = 0; i < 3; i++) slot(p, TS_TYPE_ANY);
@@ -31,9 +40,7 @@ static void lower_closure(TsParser *p, uint32_t id) {
         bool ordinary = take(p, TS_FUNCTION);
         if (ordinary) {
             if (p->lex.token.kind == TS_NAME) name_token(p);
-            add_local(p, (TsToken){CF_STR_LIT("this"), TS_THIS, p->lex.token.line}, TS_TYPE_ANY, true);
-            TsValue self = ts_value(TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, 1));
-            write_slot(p, retain_value(p, self), p->locals[0].slot);
+            bind_receiver(p, true);
         }
         bool parens = take(p, '(');
         unsigned count = 0;

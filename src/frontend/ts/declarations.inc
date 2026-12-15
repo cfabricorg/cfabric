@@ -43,8 +43,10 @@ static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, 
                                  .receiver_class = class_id,
                                  .rest = rest,
                                  .required = (uint8_t)(count - rest - (default_count - first_default))};
-    p->saw_await = p->saw_closure = false;
+    p->saw_receiver = p->saw_await = p->saw_closure = false;
     skip_body(p);
+    functions[id].dynamic = !class_id && p->saw_receiver && result == TS_TYPE_ANY &&
+                            js_class_file(files[p->file].path);
     functions[id].has_closures = p->saw_closure;
     functions[id].contains_await = p->saw_await;
     return id;
@@ -84,6 +86,45 @@ static uint32_t allocate_global(int line) {
 
 #include "classes.inc"
 
+/* Calls to JS functions that inspect this or arguments keep the complete
+ * argument list. Decide after registration, once static constructors have
+ * been assigned a class and their own receiver convention. */
+static void prepare_js_functions(void) {
+    for (uint32_t id = 0; id < g_cf.core_count; id++) {
+        TsFunction *fn = &functions[id];
+        if (!fn->dynamic) continue;
+        if (fn->class_id || fn->async) {
+            fn->dynamic = false;
+            continue;
+        }
+        IPCore *core = &g_cf.cores[id];
+        fn->original_params = core->param_offset;
+        fn->original_names = core->body_param_offset;
+        fn->original_count = core->num_params;
+        core->num_params = 3;
+        core->param_offset = cf_reserve_param_types(3);
+        for (unsigned i = 0; i < 3; i++)
+            g_cf.param_types[core->param_offset+i] = abi_type(TS_TYPE_ANY);
+    }
+}
+
+static void bind_js_arguments(TsParser *p, const TsFunction *fn) {
+    for (unsigned i = 0; i < 3; i++) slot(p, TS_TYPE_ANY);
+    bind_receiver(p, true);
+    TsValue args[TS_MAX_PARAMS];
+    for (unsigned i = 0; i < fn->original_count; i++) {
+        CfStr name = g_cf.body_params[fn->original_names+i].name;
+        uint8_t type = g_cf.param_types[fn->original_params+i].base;
+        bool rest = fn->rest && i+1 == fn->original_count;
+        TsValue arg = callback_argument(p, i, rest);
+        if (!rest && i >= fn->required)
+            arg = apply_default(p, arg, defaults[fn->first_default+i-fn->required], args);
+        args[i] = coerce(p, p->lex.token.line, type, arg);
+        add_local(p, (TsToken){name, TS_NAME, p->lex.token.line}, type, false);
+        write_slot(p, args[i], p->locals[p->local_count-1].slot);
+    }
+}
+
 static void lower_function(TsParser *p, uint32_t id) {
     p->concat_count = 0;
     p->lex = functions[id].body;
@@ -102,7 +143,8 @@ static void lower_function(TsParser *p, uint32_t id) {
         p->in_closure = false;
         return;
     }
-    for (uint8_t i = 0; i < core->num_params; i++) {
+    if (functions[id].dynamic) bind_js_arguments(p, &functions[id]);
+    else for (uint8_t i = 0; i < core->num_params; i++) {
         CfStr name = g_cf.body_params[core->body_param_offset + i].name;
         uint8_t type = g_cf.param_types[core->param_offset + i].base;
         add_local(p, (TsToken){name, TS_NAME, p->lex.token.line}, type, false);

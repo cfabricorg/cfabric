@@ -2169,6 +2169,37 @@ def test_collections():
         run(program=exe, stdout=want)
 
 
+def test_js_descriptors():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / "error.js").write_text("""
+            function Fault(message) { this.message = message; this.count = arguments.length; }
+            Fault.prototype = Object.create(Error.prototype, {name:{value:Fault.name}});
+            Object.defineProperties(Fault.prototype, {
+                code:{get:function(){return this.message.length;}},
+                text:{set:function(s){this.message = s;}}
+            });
+            exports.Fault = Fault;
+        """)
+        src = root / "example.ts"
+        src.write_text("""
+            import {Fault} from "./error.js";
+            const err = new Fault("hello", 2);
+            console.log(err.name, err.code, err.count, err instanceof Fault, err instanceof Error);
+            err.text = "done";
+            console.log(err.code, "code" in err, Object.keys(err).join());
+            Object.defineProperty(err, "label", {get:function(){return this.message;}, enumerable:true});
+            console.log(JSON.stringify(err));
+            console.log(Object.getOwnPropertyDescriptor(Fault.prototype,"name").enumerable);
+        """)
+        want = 'Fault 5 2 true true\n4 true message,count\n{"message":"done","count":2,"label":"done"}\nfalse\n'
+        for no_opt in (False, True):
+            run(src, stdout=want, no_opt=no_opt)
+        exe = root / "descriptors"
+        run("--exe", "--gc-functions", "-o", exe, src)
+        run(program=exe, stdout=want)
+
+
 def test_callback_receivers():
     source = """
         function pick(list,predicate,ac=undefined) {
@@ -2644,6 +2675,7 @@ if __name__ == "__main__":
         test_node_path()
         test_spread_and_destructure()
         test_native_callbacks()
+        test_js_descriptors()
         test_callback_receivers()
         test_collections()
         test_collection_helpers()

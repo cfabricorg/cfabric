@@ -76,6 +76,8 @@ static void cf_ts_core_expect_tag(const CfTsAny *value, int tag, const char *nam
     exit(1);
 }
 
+static CfTsAny *cf_ts_property_value(const CfTsAny *receiver, const CfTsProperty *field);
+static bool cf_ts_property_write(CfTsAny *receiver, const CfTsString *key, CfTsAny *value);
 static CfTsAny *cf_ts_node_get(const CfTsAny *object, const char *name);
 
 typedef struct TsTable TsTable;

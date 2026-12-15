@@ -9,10 +9,15 @@ enum CfTsTag {
     CF_TS_BIGINT, CF_TS_PROMISE,
 };
 
+enum {
+    CF_TS_HIDDEN = 1, CF_TS_READONLY = 2, CF_TS_FIXED = 4, CF_TS_ACCESSOR = 8
+};
+
 typedef struct {
     CfTsString *key;
     CfTsAny *value;
     uint32_t index; /* UINT32_MAX for a property that is not an array index. */
+    uint32_t flags; /* zero for ordinary enumerable, writable properties */
 } CfTsProperty;
 
 typedef struct {

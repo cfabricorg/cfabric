@@ -1,5 +1,5 @@
 /* Own-property updates and shallow copies for native TypeScript objects. */
-void __cf_ts_object_set(CfTsAny *object, CfTsString *key, CfTsAny *value) {
+static void cf_ts_object_put(CfTsAny *object, CfTsString *key, CfTsAny *value) {
     cf_ts_check_writable(object);
     if (object->tag == CF_TS_ARRAY) {
         uint32_t index = cf_ts_core_array_index(key);
@@ -39,8 +39,14 @@ void __cf_ts_object_set(CfTsAny *object, CfTsString *key, CfTsAny *value) {
     }
     collection->entries[collection->length].key = __cf_ts_string_retain(key);
     collection->entries[collection->length].value = __cf_ts_any_retain(value);
+    collection->entries[collection->length].flags = 0;
     collection->entries[collection->length].index = cf_ts_core_array_index(key);
     *slot = ++collection->length;
+}
+
+void __cf_ts_object_set(CfTsAny *object, CfTsString *key, CfTsAny *value) {
+    if (object->tag == CF_TS_OBJECT && cf_ts_property_write(object, key, value)) return;
+    cf_ts_object_put(object, key, value);
 }
 
 void __cf_ts_object_copy(CfTsAny *target, const CfTsAny *source) {
@@ -51,7 +57,11 @@ void __cf_ts_object_copy(CfTsAny *target, const CfTsAny *source) {
     const CfTsCollection *props = source->as.collection;
     for (size_t i = 0; i < props->length; i++) {
         const CfTsProperty *field = &props->entries[i];
-        __cf_ts_object_set(target, field->key, field->value);
+        if (field->flags & CF_TS_HIDDEN) continue;
+        CfTsAny *value = cf_ts_property_value(source, field);
+        if (!value) return;
+        __cf_ts_object_set(target, field->key, value);
+        __cf_ts_any_release(value);
     }
 }
 

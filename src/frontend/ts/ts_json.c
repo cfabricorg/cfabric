@@ -241,39 +241,25 @@ static void append_quoted(JsonText *out, const CfTsString *string) {
 
 static void stringify_value(JsonText *out, const CfTsAny *value, unsigned depth);
 
-static void stringify_property(JsonText *out, const CfTsProperty *entry, unsigned depth, bool *first) {
-    if (entry->value->tag == CF_TS_UNDEFINED) return;
-    if (!*first) append_unit(out, ',');
-    *first = false;
-    append_quoted(out, entry->key);
-    append_unit(out, ':');
-    stringify_value(out, entry->value, depth);
-}
-
-static int compare_indices(const void *a, const void *b) {
-    uint32_t left = (*(const CfTsProperty *const *)a)->index;
-    uint32_t right = (*(const CfTsProperty *const *)b)->index;
-    return (left > right) - (left < right);
-}
-
-static void stringify_object(JsonText *out, const CfTsCollection *object, unsigned depth) {
-    size_t indexed_count = 0;
-    for (size_t i = 0; i < object->length; i++)
-        if (object->entries[i].index != UINT32_MAX) indexed_count++;
+static void stringify_object(JsonText *out, const CfTsAny *object, unsigned depth) {
+    CfTsAny *keys = __cf_ts_object_items((CfTsAny *)object, 1);
     bool first = true;
     append_unit(out, '{');
-    if (indexed_count) {
-        const CfTsProperty **indexed = malloc(indexed_count * sizeof(*indexed));
-        if (!indexed) abort();
-        size_t used = 0;
-        for (size_t i = 0; i < object->length; i++)
-            if (object->entries[i].index != UINT32_MAX) indexed[used++] = &object->entries[i];
-        qsort(indexed, indexed_count, sizeof(*indexed), compare_indices);
-        for (size_t i = 0; i < indexed_count; i++) stringify_property(out, indexed[i], depth, &first);
-        free(indexed);
+    for (size_t i = 0; i < keys->as.collection->length; i++) {
+        CfTsAny *key = keys->as.collection->entries[i].value;
+        CfTsAny *value = __cf_ts_any_get(object, key);
+        if (!value) break;
+        if (value->tag != CF_TS_UNDEFINED &&
+            !(value->tag == CF_TS_OBJECT && ((TsAggregate *)value)->callback)) {
+            if (!first) append_unit(out, ',');
+            first = false;
+            append_quoted(out, key->as.string);
+            append_unit(out, ':');
+            stringify_value(out, value, depth);
+        }
+        __cf_ts_any_release(value);
     }
-    for (size_t i = 0; i < object->length; i++)
-        if (object->entries[i].index == UINT32_MAX) stringify_property(out, &object->entries[i], depth, &first);
+    __cf_ts_any_release(keys);
     append_unit(out, '}');
 }
 
@@ -320,7 +306,7 @@ static void stringify_value(JsonText *out, const CfTsAny *value, unsigned depth)
         if (depth == JSON_MAX_DEPTH) cf_ts_runtime_error("JSON.stringify: nesting limit exceeded");
         const CfTsCollection *collection = value->as.collection;
         if (value->tag == CF_TS_OBJECT) {
-            stringify_object(out, collection, depth + 1);
+            stringify_object(out, value, depth + 1);
             break;
         }
         append_unit(out, '[');

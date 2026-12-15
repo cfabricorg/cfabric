@@ -91,6 +91,13 @@ static TsValue construct_instance(TsParser *p) {
     if (!binding && error_name(name.text)) return error_value(p, name);
     int kind = collection_kind(name.text);
     if (!binding && kind >= 0) return collection_constructor(p, name, kind);
+    if ((binding && (binding->kind == TS_FUNC || global_binding(binding))) || find_local(p, name.text)) {
+        TsValue fn = binding && binding->kind == TS_FUNC && !find_local(p, name.text)
+            ? function_value(p, binding->id) : local_value(p, name);
+        expect(p, '(', "'(' before constructor arguments");
+        TsValue args[] = {coerce(p, name.line, TS_TYPE_ANY, fn), argument_array(p)};
+        return throwing_builtin(p, CF_STR_LIT("__cf_ts_construct"), TS_TYPE_ANY, args, 2);
+    }
     if (!binding || binding->kind != TS_CLASS_DECL)
         cf_die(name.line, "TypeScript: unknown class '%.*s'", CF_STR_FMT(name.text));
     expect(p, '(', "'(' after class name");

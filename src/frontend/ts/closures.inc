@@ -52,8 +52,13 @@ static TsValue closure_value(TsParser *p, uint32_t id, TsValue context) {
 
 static TsValue function_value(TsParser *p, uint32_t fn) {
     if (functions[fn].async) cf_die(p->lex.token.line, "TypeScript: async callbacks are unsupported");
-    if (!functions[fn].wrapper) functions[fn].wrapper = callback_core(p, p->lex, fn + 1);
-    return closure_value(p, functions[fn].wrapper, empty_value(p, false));
+    uint32_t id = fn;
+    if (!functions[fn].dynamic) {
+        if (!functions[fn].wrapper) functions[fn].wrapper = callback_core(p, p->lex, fn + 1);
+        id = functions[fn].wrapper;
+    }
+    TsValue args[] = {closure_value(p, id, empty_value(p, false)), ascii_literal(p, functions[fn].name)};
+    return call_builtin(p, CF_STR_LIT("__cf_ts_named_function"), TS_TYPE_ANY, args, 2);
 }
 
 static TsValue inline_closure(TsParser *p) {

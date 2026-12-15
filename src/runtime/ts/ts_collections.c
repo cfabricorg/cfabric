@@ -376,6 +376,7 @@ CfTsAny *__cf_ts_object_items(CfTsAny *source, long long mode) {
         return cf_ts_type_error("cannot enumerate null or undefined");
     CfTsAny *out = __cf_ts_any_array();
     const CfTsProperty **ordered = 0;
+    CfTsAny *keys = 0;
     size_t count = 0;
     if (source->tag == CF_TS_OBJECT) {
         const CfTsCollection *props = source->as.collection;
@@ -384,26 +385,41 @@ CfTsAny *__cf_ts_object_items(CfTsAny *source, long long mode) {
         ordered = malloc(count * sizeof(*ordered));
         if (!ordered) abort();
         bool indexed = false;
-        for (size_t i = 0; i < count; i++) {
-            ordered[i] = &props->entries[i];
-            if (ordered[i]->index != 0xffffffffu) indexed = true;
+        count = 0;
+        for (size_t i = 0; i < props->length; i++) {
+            if (props->entries[i].flags & CF_TS_HIDDEN) continue;
+            if (props->entries[i].index != 0xffffffffu) indexed = true;
+            ordered[count++] = &props->entries[i];
         }
         if (indexed) qsort(ordered, count, sizeof(*ordered), cf_ts_key_order);
+        /* Snapshot the keys before invoking a getter that may resize the object. */
+        keys = mode == 1 ? out : __cf_ts_any_array();
+        for (size_t i = 0; i < count; i++) {
+            CfTsAny *key = __cf_ts_any_from_string(ordered[i]->key);
+            __cf_ts_array_push(keys, key);
+            __cf_ts_any_release(key);
+        }
+        free(ordered);
+        if (mode == 1) return keys;
     } else if (source->tag == CF_TS_ARRAY) count = source->as.collection->length;
     else if (source->tag == CF_TS_STRING) count = source->as.string->length;
     else if (source->tag == CF_TS_BUFFER) count = source->as.byte_length;
 
     for (size_t i = 0; i < count; i++) {
         TsEntry item;
-        if (ordered) {
-            item.key = __cf_ts_any_from_string(ordered[i]->key);
-            item.value = __cf_ts_any_retain(ordered[i]->value);
-        } else {
+        if (keys) item.key = __cf_ts_item(keys, i);
+        else {
             CfTsStringPart part;
             part.kind = CF_TS_PART_NUMBER;
             part.value.number = i;
             item.key = cf_ts_box_owned_string(__cf_ts_join_parts(&part, 1));
-            item.value = __cf_ts_any_get(source, item.key);
+        }
+        item.value = __cf_ts_any_get(source, item.key);
+        if (!item.value) {
+            __cf_ts_any_release(item.key);
+            __cf_ts_any_release(out);
+            if (keys) __cf_ts_any_release(keys);
+            return 0;
         }
         CfTsAny *value = cf_ts_entry_value(&item, mode);
         __cf_ts_array_push(out, value);
@@ -411,7 +427,7 @@ CfTsAny *__cf_ts_object_items(CfTsAny *source, long long mode) {
         __cf_ts_any_release(item.key);
         __cf_ts_any_release(item.value);
     }
-    free(ordered);
+    if (keys) __cf_ts_any_release(keys);
     return out;
 }
 

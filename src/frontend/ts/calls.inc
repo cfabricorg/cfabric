@@ -185,11 +185,24 @@ static TsValue member_access(TsParser *p, TsValue value, bool assign) {
             branch(p, OP_JMP, WIRE_NONE, end);
             branch(p, OP_LABEL, WIRE_NONE, present);
         }
+        if (take(p, '(')) {
+            TsValue invoke[] = {coerce(p, access.line, TS_TYPE_ANY, value), empty_value(p, false), argument_array(p)};
+            value = throwing_builtin(p, CF_STR_LIT("__cf_ts_invoke"), TS_TYPE_ANY, invoke, 3);
+            continue;
+        }
         TsValue key;
         if (take(p, '[')) {
             key = sequence_expression(p);
             int line = p->lex.token.line;
             expect(p, ']', "']' after property index");
+            if (take(p, '(')) {
+                TsValue self = coerce(p, line, TS_TYPE_ANY, value);
+                TsValue lookup[] = {retain_value(p, self), coerce(p, line, TS_TYPE_ANY, key)};
+                TsValue fn = call_builtin(p, CF_STR_LIT("__cf_ts_any_get"), TS_TYPE_ANY, lookup, 2);
+                TsValue invoke[] = {fn, self, argument_array(p)};
+                value = throwing_builtin(p, CF_STR_LIT("__cf_ts_invoke"), TS_TYPE_ANY, invoke, 3);
+                continue;
+            }
             if (result == WIRE_NONE && is_update(p->lex.token, line, assign))
                 return update_property(p, value, (TsToken){.line = line}, key);
         } else if (optional || take(p, '.')) {
@@ -358,6 +371,34 @@ static TsValue object_method(TsParser *p) {
     TsToken method = name_token(p);
     if (cf_str_eq(method.text, CF_STR_LIT("prototype")))
         return runtime_call(p, CF_STR_LIT("__cf_ts_object_prototype"), TS_TYPE_ANY, NULL, 0);
+    bool create = cf_str_eq(method.text, CF_STR_LIT("create"));
+    bool define = cf_str_eq(method.text, CF_STR_LIT("defineProperty"));
+    bool define_many = cf_str_eq(method.text, CF_STR_LIT("defineProperties"));
+    bool descriptor = cf_str_eq(method.text, CF_STR_LIT("getOwnPropertyDescriptor"));
+    bool parent = cf_str_eq(method.text, CF_STR_LIT("getPrototypeOf"));
+    if (create || define || define_many || descriptor || parent) {
+        expect(p, '(', "'(' after Object method");
+        TsValue args[3];
+        args[0] = coerce(p, method.line, TS_TYPE_ANY, expression(p, 1));
+        if (!parent) {
+            if (create && (p->lex.token.kind == ')' || (p->lex.token.kind == ',' && peek_kind(p) == ')'))) {
+                args[1] = empty_value(p, false);
+            } else {
+                expect(p, ',', "',' before Object argument");
+                args[1] = coerce(p, method.line, TS_TYPE_ANY, expression(p, 1));
+            }
+        }
+        if (define) {
+            expect(p, ',', "',' before property descriptor");
+            args[2] = coerce(p, method.line, TS_TYPE_ANY, expression(p, 1));
+        }
+        take(p, ',');
+        expect(p, ')', "')' after Object arguments");
+        CfStr helper = create ? CF_STR_LIT("__cf_ts_create") : define ? CF_STR_LIT("__cf_ts_define") :
+            descriptor ? CF_STR_LIT("__cf_ts_descriptor") : parent ? CF_STR_LIT("__cf_ts_prototype_of") :
+            CF_STR_LIT("__cf_ts_define_many");
+        return throwing_builtin(p, helper, TS_TYPE_ANY, args, parent ? 1 : define ? 3 : 2);
+    }
     int mode = cf_str_eq(method.text, CF_STR_LIT("keys")) ? 1 :
                cf_str_eq(method.text, CF_STR_LIT("values")) ? 2 :
                cf_str_eq(method.text, CF_STR_LIT("entries")) ? 3 : 0;
@@ -495,5 +536,9 @@ static TsValue parse_call(TsParser *p, TsToken name) {
         if (id < 0) cf_die(name.line, "TypeScript: unknown function '%.*s'", CF_STR_FMT(name.text));
     }
     expect(p, '(', "'(' before arguments");
+    if (kind == OP_CORE_CALL && functions[id].dynamic) {
+        TsValue args[] = {function_value(p, id), empty_value(p, false), argument_array(p)};
+        return throwing_builtin(p, CF_STR_LIT("__cf_ts_invoke"), TS_TYPE_ANY, args, 3);
+    }
     return call_arguments(p, name, kind, id, NULL);
 }

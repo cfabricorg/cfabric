@@ -73,7 +73,9 @@ typedef struct {
     uint32_t first_default, class_id;
     uint32_t receiver_class, next_variant;
     uint8_t required;
-    bool rest, async, contains_await, has_closures;
+    bool rest, async, contains_await, has_closures, dynamic;
+    uint32_t original_params, original_names;
+    uint8_t original_count;
     uint32_t wrapper;
 } TsFunction;
 
@@ -128,7 +130,7 @@ typedef struct {
     unsigned local_count;
     unsigned depth;
     bool syntax_only, has_handlers, needs_super;
-    bool async_body, saw_await, saw_closure, has_closures, in_closure;
+    bool async_body, saw_await, saw_closure, saw_receiver, has_closures, in_closure;
     unsigned await_depth;
     uint32_t method_class; /* lexical owner used by super */
     uint32_t concat_count;
@@ -270,6 +272,7 @@ void ts_compile_pipeline(const char *source, const char *path) {
     files[0].path = path && realpath(path, canonical) ? canonical : path;
     TsParser p = {0};
     register_file(&p, source, 0);
+    prepare_js_functions();
     if (!g_cf.core_count && !initializer_count && !binding_count && !files[0].declaration)
         cf_die(1, "TypeScript: expected a declaration or console.log statement");
     int entry = files[0].wrapped ? -1 : find_function(0, CF_STR_LIT("main"));
