@@ -31,27 +31,7 @@ static void end_throwing_call(TsParser *p) {
 
 static void lower_throw(TsParser *p, TsToken tok) {
     if (p->lex.token.line != tok.line) cf_die(tok.line, "TypeScript: line break after throw");
-    TsValue value;
-    bool construct = take(p, TS_NEW);
-    if (construct || (cf_str_eq(p->lex.token.text, CF_STR_LIT("Error")) &&
-                      !variable(p, CF_STR_LIT("Error")) && !find_binding(p->file, CF_STR_LIT("Error")))) {
-        if (variable(p, CF_STR_LIT("Error")) || find_function(p->file, CF_STR_LIT("Error")) >= 0)
-            cf_die(tok.line, "TypeScript: throw requires the built-in Error");
-        expect_word(p, "Error");
-        expect(p, '(', "'(' after Error");
-        TsValue message = p->lex.token.kind == ')' ? ascii_literal(p, CF_STR_LIT("")) :
-                          coerce(p, tok.line, TS_TYPE_STRING, expression(p, 1));
-        take(p, ',');
-        expect(p, ')', "')' after error message");
-        if (!p->has_handlers) {
-            syntax_end(p);
-            runtime_call(p, CF_STR_LIT("__cf_ts_throw_error"), TY_VOID, &message, 1);
-            return;
-        }
-        value = runtime_call(p, CF_STR_LIT("__cf_ts_any_object"), TS_TYPE_ANY, NULL, 0);
-        set_property(p, value, ascii_literal(p, CF_STR_LIT("name")), ascii_literal(p, CF_STR_LIT("Error")), tok.line);
-        set_property(p, value, ascii_literal(p, CF_STR_LIT("message")), message, tok.line);
-    } else value = coerce(p, tok.line, TS_TYPE_ANY, expression(p, 1));
+    TsValue value = coerce(p, tok.line, TS_TYPE_ANY, expression(p, 1));
     syntax_end(p);
     TsValue args[] = {value, ts_value(TY_BOOL, constant(p, FLAG_BOOL, p->handler != NULL))};
     runtime_call(p, CF_STR_LIT("__cf_ts_raise"), TY_VOID, args, 2);

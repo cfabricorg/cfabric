@@ -11,18 +11,20 @@ static TsValue throwing_builtin(TsParser *p, CfStr helper, uint8_t type, TsValue
 #include "array_callbacks.inc"
 #include "collections.inc"
 
+static TsValue call_property(TsParser *p, TsValue receiver, TsToken method) {
+    TsValue key = coerce(p, method.line, TS_TYPE_ANY, ascii_literal(p, method.text));
+    TsValue lookup[] = {receiver, key};
+    TsValue fn = runtime_call(p, CF_STR_LIT("__cf_ts_any_get"), TS_TYPE_ANY, lookup, 2);
+    release_value(p, key);
+    TsValue invoke[] = {fn, receiver, argument_array(p)};
+    return throwing_builtin(p, CF_STR_LIT("__cf_ts_invoke"), TS_TYPE_ANY, invoke, 3);
+}
+
 static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
     if (receiver.class_id) {
         int id = class_method(receiver.class_id, method.text);
         TsValue event;
-        if (id < 0 && has_field(receiver.class_id, method.text)) {
-            TsValue key = coerce(p, method.line, TS_TYPE_ANY, ascii_literal(p, method.text));
-            TsValue lookup[] = {receiver, key};
-            TsValue fn = runtime_call(p, CF_STR_LIT("__cf_ts_any_get"), TS_TYPE_ANY, lookup, 2);
-            release_value(p, key);
-            TsValue invoke[] = {fn, receiver, argument_array(p)};
-            return throwing_builtin(p, CF_STR_LIT("__cf_ts_invoke"), TS_TYPE_ANY, invoke, 3);
-        }
+        if (id < 0 && has_field(receiver.class_id, method.text)) return call_property(p, receiver, method);
         if (id < 0 && is_dirent_class(receiver.class_id) && file_type_method(p, receiver, method, &event)) return event;
         if (id < 0 && is_emitter_class(receiver.class_id) && event_method(p, receiver, method, &event)) return event;
         if (id < 0) cf_die(method.line, "TypeScript: unknown instance method '%.*s'", CF_STR_FMT(method.text));
@@ -34,6 +36,20 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
     CfStr helper;
     uint8_t count = 1, result = TS_TYPE_STRING;
     TsValue event;
+    bool apply = cf_str_eq(method.text, CF_STR_LIT("apply"));
+    if (receiver.type == TS_TYPE_ANY && (apply || cf_str_eq(method.text, CF_STR_LIT("call")))) {
+        args[0] = receiver;
+        args[1] = p->lex.token.kind == ')' ? empty_value(p, false) : coerce(p, method.line, TS_TYPE_ANY, expression(p, 1));
+        if (p->lex.token.kind != ')') expect(p, ',', "',' after this argument");
+        if (apply && p->lex.token.kind != ')') {
+            args[2] = coerce(p, method.line, TS_TYPE_ANY, expression(p, 1));
+            take(p, ',');
+            expect(p, ')', "')' after apply arguments");
+            return throwing_builtin(p, CF_STR_LIT("__cf_ts_apply_arguments"), TS_TYPE_ANY, args, 3);
+        }
+        args[2] = argument_array(p);
+        return throwing_builtin(p, CF_STR_LIT("__cf_ts_invoke"), TS_TYPE_ANY, args, 3);
+    }
     if (dirent_class && file_type_method(p, receiver, method, &event)) return event;
     if (collection_method(p, receiver, method, &event)) return event;
     if (array_callback(p, receiver, method, &event)) return event;
@@ -106,6 +122,14 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
             cf_die(method.line, "TypeScript: only filter(Boolean) is supported");
         helper = CF_STR_LIT("__cf_ts_array_filter_boolean");
         result = TS_TYPE_ANY;
+    } else if (cf_str_eq(method.text, CF_STR_LIT("toLowerCase")) ||
+               cf_str_eq(method.text, CF_STR_LIT("toUpperCase"))) {
+        args[0] = coerce(p, method.line, TS_TYPE_STRING, receiver);
+        args[count++] = ts_value(TY_BOOL, constant(p, FLAG_NONNEG | FLAG_BOOL,
+            cf_str_eq(method.text, CF_STR_LIT("toUpperCase"))));
+        helper = CF_STR_LIT("__cf_ts_ascii_case");
+    } else if (receiver.type == TS_TYPE_ANY && !cf_str_eq(method.text, CF_STR_LIT("trim"))) {
+        return call_property(p, receiver, method);
     } else {
         args[0] = coerce(p, method.line, TS_TYPE_STRING, receiver);
         if (cf_str_eq(method.text, CF_STR_LIT("includes"))) {
@@ -332,6 +356,8 @@ static TsValue number_member(TsParser *p) {
 
 static TsValue object_method(TsParser *p) {
     TsToken method = name_token(p);
+    if (cf_str_eq(method.text, CF_STR_LIT("prototype")))
+        return runtime_call(p, CF_STR_LIT("__cf_ts_object_prototype"), TS_TYPE_ANY, NULL, 0);
     int mode = cf_str_eq(method.text, CF_STR_LIT("keys")) ? 1 :
                cf_str_eq(method.text, CF_STR_LIT("values")) ? 2 :
                cf_str_eq(method.text, CF_STR_LIT("entries")) ? 3 : 0;
@@ -394,11 +420,24 @@ static TsValue bigint_width(TsParser *p) {
     return throwing_builtin(p, CF_STR_LIT("__cf_ts_bigint_width"), TS_TYPE_BIGINT, args, 3);
 }
 
+static TsValue error_value(TsParser *p, TsToken name) {
+    expect(p, '(', "'(' after error constructor");
+    TsValue message = p->lex.token.kind == ')' ? ascii_literal(p, CF_STR_LIT("")) :
+        coerce(p, name.line, TS_TYPE_STRING, expression(p, 1));
+    take(p, ',');
+    expect(p, ')', "')' after error message");
+    TsValue out = runtime_call(p, CF_STR_LIT("__cf_ts_any_object"), TS_TYPE_ANY, NULL, 0);
+    set_property(p, out, ascii_literal(p, CF_STR_LIT("name")), ascii_literal(p, name.text), name.line);
+    set_property(p, out, ascii_literal(p, CF_STR_LIT("message")), message, name.line);
+    return out;
+}
+
 static TsValue parse_call(TsParser *p, TsToken name) {
     check_runtime_binding(p, name);
     uint8_t kind = OP_CORE_CALL;
     int id;
     const TsBinding *binding = find_binding(p->file, name.text);
+    if (!binding && error_name(name.text)) return error_value(p, name);
     if (!binding && cf_str_eq(name.text, CF_STR_LIT("BigInt")) && take(p, '.')) return bigint_width(p);
     if (!binding && p->lex.token.kind == '(' &&
         (cf_str_eq(name.text, CF_STR_LIT("BigInt")) || cf_str_eq(name.text, CF_STR_LIT("Number")))) {

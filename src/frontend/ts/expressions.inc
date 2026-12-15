@@ -117,7 +117,10 @@ static TsValue operand(TsParser *p) {
             return throwing_builtin(p, CF_STR_LIT("__cf_ts_invoke"), TS_TYPE_ANY, args, 3);
         }
         if (binding && binding->kind == TS_FUNC && !find_local(p, name.text) &&
-            p->lex.token.kind != '(' && p->lex.token.kind != '.') return function_value(p, binding->id);
+            p->lex.token.kind != '(') return function_value(p, binding->id);
+        if (!binding && !find_local(p, name.text) && p->lex.token.kind != '.' && p->lex.token.kind != '(' &&
+            cf_str_eq(name.text, CF_STR_LIT("Object")))
+            return runtime_call(p, CF_STR_LIT("__cf_ts_object_constructor"), TS_TYPE_ANY, NULL, 0);
         if (binding && binding->kind == TS_BUILTIN && !find_local(p, name.text))
             return binding->lower(p, binding->id, name.line);
         if (p->lex.token.kind == '(' ||

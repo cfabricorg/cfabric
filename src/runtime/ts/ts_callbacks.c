@@ -2,6 +2,7 @@
  * and an owned result. A null result propagates an exception. */
 /* Function declarations have module lifetime and stable object identity.
  * Closures, including arrows without free variables, always carry an array. */
+static CfTsAny *cf_ts_type_error(const char *message);
 static CfTsAny *cf_ts_named_functions;
 
 CfTsAny *__cf_ts_closure(TsCallback code, CfTsAny *captures) {
@@ -28,7 +29,9 @@ static TsAggregate *cf_ts_callable(CfTsAny *box) {
 }
 
 CfTsAny *__cf_ts_invoke(CfTsAny *box, CfTsAny *self, CfTsAny *args) {
-    TsAggregate *fn = cf_ts_callable(box);
+    if (box->tag != CF_TS_OBJECT || !((TsAggregate *)box)->callback)
+        return cf_ts_type_error("value is not callable");
+    TsAggregate *fn = (TsAggregate *)box;
     TsCallback code = fn->callback;
     return code(fn->events, self, args);
 }

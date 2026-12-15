@@ -876,6 +876,8 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "                }\n"
             "            }\n"
             "        }\n"
+            "        if (value->tag == CF_TS_ARRAY && ((const TsAggregate *)value)->prototype)\n"
+            "            return cf_ts_core_get_property(((const TsAggregate *)value)->prototype, key);\n"
             "    }\n"
             "    return __cf_ts_any_empty(false);\n"
             "}\n"

@@ -7,7 +7,7 @@ static void iteration_binding(TsParser *p, TsToken name, TsValue item, bool read
     share_local(p, local);
 }
 
-static bool lower_for_of(TsParser *p) {
+static bool lower_iteration(TsParser *p) {
     TsLexer start = p->lex;
     bool read_only = take(p, TS_CONST);
     if (!read_only && !take(p, TS_LET) && !take(p, TS_VAR)) return false;
@@ -17,12 +17,14 @@ static bool lower_for_of(TsParser *p) {
         skip_to_closing(p, '[', ']');
         expect(p, ']', "']' after loop bindings");
     } else take(p, TS_NAME);
-    if (!take_word(p, CF_STR_LIT("of"))) {
+    bool keys = take(p, TS_IN);
+    if (!keys && !take_word(p, CF_STR_LIT("of"))) {
         p->lex = start;
         return false;
     }
     TsValue source = coerce(p, names.token.line, TS_TYPE_ANY, expression(p, 1));
     expect(p, ')', "')' after iterable");
+    if (keys) source = call_builtin(p, CF_STR_LIT("__cf_ts_for_keys"), TS_TYPE_ANY, &source, 1);
     TsValue iterator = throwing_builtin(p, CF_STR_LIT("__cf_ts_iterator"), TS_TYPE_ANY, &source, 1);
     unsigned first = p->local_count;
     uint16_t index = slot(p, TS_TYPE_ANY);

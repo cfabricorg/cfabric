@@ -446,3 +446,24 @@ CfTsAny *__cf_ts_from_entries(CfTsAny *source) {
     __cf_ts_any_release(it);
     return result;
 }
+
+/* Gather enumerable keys from each prototype once, suppressing shadowed keys. */
+CfTsAny *__cf_ts_for_keys(CfTsAny *source) {
+    if (__cf_ts_nullish(source)) return __cf_ts_any_array();
+    CfTsAny *keys = __cf_ts_object_items(source, 1);
+    if (source->tag != CF_TS_OBJECT || !((TsAggregate *)source)->prototype) return keys;
+    CfTsAny *seen = __cf_ts_collection(1, keys);
+    TsTable *set = cf_ts_table(seen);
+    while ((source = ((TsAggregate *)source)->prototype)) {
+        CfTsAny *inherited = __cf_ts_object_items(source, 1);
+        for (size_t i = 0; i < inherited->as.collection->length; i++) {
+            CfTsAny *key = cf_ts_at(inherited, i);
+            size_t before = set->size;
+            cf_ts_table_put(set, key, 0);
+            if (before != set->size) __cf_ts_array_push(keys, key);
+        }
+        __cf_ts_any_release(inherited);
+    }
+    __cf_ts_any_release(seen);
+    return keys;
+}

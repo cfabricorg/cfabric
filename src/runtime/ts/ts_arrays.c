@@ -9,11 +9,12 @@ static CfTsAny *cf_ts_type_error(const char *message) {
     return 0;
 }
 
+static size_t cf_ts_array_like_length(CfTsAny *source);
+
 CfTsAny *__cf_ts_array_visit(CfTsAny *array, CfTsAny *fn, CfTsAny *self, const CfTsString *op) {
     cf_ts_callable(fn);
     if (array->tag == CF_TS_OBJECT && ((TsAggregate *)array)->table && cf_ts_node_equal(op, "forEach"))
         return cf_ts_table_each(array, fn, self);
-    cf_ts_core_expect_tag(array, CF_TS_ARRAY, "array");
     bool map = cf_ts_node_equal(op, "map");
     bool flat = cf_ts_node_equal(op, "flatMap");
     bool filter = cf_ts_node_equal(op, "filter");
@@ -23,11 +24,12 @@ CfTsAny *__cf_ts_array_visit(CfTsAny *array, CfTsAny *fn, CfTsAny *self, const C
     bool index = cf_ts_node_equal(op, "findIndex") || cf_ts_node_equal(op, "findLastIndex");
     bool reverse = cf_ts_node_equal(op, "findLast") || cf_ts_node_equal(op, "findLastIndex");
     CfTsAny *out = map || flat || filter ? __cf_ts_any_array() : __cf_ts_any_empty(false);
-    size_t length = array->as.collection->length;
+    size_t length = cf_ts_array_like_length(array);
     for (size_t j = 0; j < length; j++) {
         size_t i = reverse ? length-1-j : j;
         CfTsAny *key = __cf_ts_any_from_number(i);
-        CfTsAny *item = __cf_ts_any_retain(cf_ts_at(array, i));
+        CfTsAny *item = array->tag == CF_TS_ARRAY ? __cf_ts_any_retain(cf_ts_at(array, i))
+                                                 : __cf_ts_any_get(array, key);
         CfTsAny *value = cf_ts_apply(fn, self, item, key, array, 0);
         __cf_ts_any_release(key);
         if (!value) {

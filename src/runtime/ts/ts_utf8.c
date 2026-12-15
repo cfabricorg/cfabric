@@ -70,3 +70,14 @@ static CfTsString *cf_ts_node_text(const char *s) {
     while (s[n]) n++;
     return cf_ts_decode_utf8((const unsigned char *)s, n);
 }
+
+CfTsString *__cf_ts_ascii_case(const CfTsString *s, bool upper) {
+    CfTsString *text = cf_ts_new_string(s->length);
+    for (size_t i = 0; i < s->length; i++) {
+        uint16_t c = s->text[i];
+        if (upper && c >= 'a' && c <= 'z') c -= 32;
+        else if (!upper && c >= 'A' && c <= 'Z') c += 32;
+        text->text[i] = c;
+    }
+    return text;
+}

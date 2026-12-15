@@ -2169,6 +2169,34 @@ def test_collections():
         run(program=exe, stdout=want)
 
 
+def test_callback_receivers():
+    source = """
+        function pick(list,predicate,ac=undefined) {
+            if(ac === undefined) ac = Array.prototype;
+            if (list && typeof ac.find === 'function') return ac.find.call(list, predicate);
+        }
+        console.log(pick([3,5],x=>x>4));
+        const like = {"0":6,"1":9,length:2};
+        console.log(Array.prototype.filter.call(like,(x,i,a)=>a===like && x>7).join());
+        console.log(Array.prototype.map.apply([5,6],[x=>x+5]).join());
+        console.log(Object.prototype.hasOwnProperty.call(like,1));
+        const oc = Object;
+        console.log(oc.isFrozen(oc.freeze({})));
+        function sum(a,b){return a+b;}
+        console.log(sum.call(null,2,3));
+        for(const k in {a:1,b:2}) console.log(k);
+        try { throw new TypeError("test"); } catch (e) {console.log(e.name,e.message);}
+        console.log("Abc".toLowerCase(), "Abc".toUpperCase());
+    """
+    want = "5\n9\n10,11\ntrue\ntrue\n5\na\nb\nTypeError test\nabc ABC\n"
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
+    with tempfile.TemporaryDirectory() as directory:
+        exe = Path(directory) / "prototype"
+        run("--exe", "--gc-functions", "--lang=ts", "-o", exe, "-e", source)
+        run(program=exe, stdout=want)
+
+
 def test_native_callbacks():
     source = """
         import {EventEmitter} from "node:events";
@@ -2616,6 +2644,7 @@ if __name__ == "__main__":
         test_node_path()
         test_spread_and_destructure()
         test_native_callbacks()
+        test_callback_receivers()
         test_collections()
         test_collection_helpers()
         test_node_util()

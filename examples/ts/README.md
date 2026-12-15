@@ -99,6 +99,14 @@ Arrays support `flat`, `includes`, `map`, `flatMap`, `filter`, `some`, `every`, 
 `sort` and `toSorted`. Sorting is stable, uses UTF-16 string order by default
 and accepts numeric comparators. Synchronous callbacks can be named functions,
 function expressions or arrows. Captured mutable locals use shared storage.
+Use `call` or `apply` to pass an explicit receiver. The callback methods
+on `Array.prototype` are also available as function values. For example,
+`Array.prototype.find.call(list, predicate)` accepts a dense array-like
+object and passes the original list as the third callback argument.
+`Object.prototype.hasOwnProperty.call` tests own properties and `for...in`
+enumerates keys from a snapshot. `toUpperCase` and `toLowerCase` currently
+convert ASCII letters only.
+
 Reference cycles need explicit cleanup, for example by removing a listener
 that captures its own emitter.
 

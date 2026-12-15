@@ -221,6 +221,7 @@ static TsValue materialize(TsParser *p, TsValue value);
 static void begin_throwing_call(TsParser *p);
 static void end_throwing_call(TsParser *p);
 static bool arrow_head(TsLexer lex);
+static int peek_kind(TsParser *p);
 #include "closures.inc"
 static TsValue throwing_builtin(TsParser *p, CfStr helper, uint8_t type, TsValue *args, uint8_t count);
 #include "stdlib.inc"

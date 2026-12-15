@@ -31,6 +31,12 @@ static void collection_type_arguments(TsParser *p, int kind) {
     p->depth--;
 }
 
+static bool error_name(CfStr name) {
+    return cf_str_eq(name, CF_STR_LIT("Error")) || cf_str_eq(name, CF_STR_LIT("TypeError")) ||
+           cf_str_eq(name, CF_STR_LIT("ReferenceError")) || cf_str_eq(name, CF_STR_LIT("RangeError")) ||
+           cf_str_eq(name, CF_STR_LIT("SyntaxError")) || cf_str_eq(name, CF_STR_LIT("URIError"));
+}
+
 static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool allow_int32) {
     TsToken tok = p->lex.token;
     if (allow_void && take(p, TS_VOID)) return TY_VOID;
@@ -105,7 +111,7 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
                 return TS_TYPE_ANY;
             }
             if (cf_str_eq(tok.text, CF_STR_LIT("URL")) || cf_str_eq(tok.text, CF_STR_LIT("Buffer")) ||
-                cf_str_eq(tok.text, CF_STR_LIT("Function")) || cf_str_eq(tok.text, CF_STR_LIT("Error")) ||
+                cf_str_eq(tok.text, CF_STR_LIT("Function")) || error_name(tok.text) ||
                 cf_str_eq(tok.text, CF_STR_LIT("Uint8Array")) ||
                 cf_str_eq(tok.text, CF_STR_LIT("any")) || cf_str_eq(tok.text, CF_STR_LIT("unknown")) ||
                 (binding && (binding->kind == TS_TYPE || binding->kind == TS_CLASS_DECL ||

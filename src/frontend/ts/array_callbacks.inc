@@ -9,7 +9,7 @@ static bool array_callback(TsParser *p, TsValue receiver, TsToken method, TsValu
     bool filter = cf_str_eq(method.text, CF_STR_LIT("filter"));
     if (filter && !find_binding(p->file, CF_STR_LIT("Boolean")) && !find_local(p, CF_STR_LIT("Boolean")) &&
         cf_str_eq(p->lex.token.text, CF_STR_LIT("Boolean"))) return false;
-    if (filter && p->lex.token.kind == TS_FALSE)
+    if (filter && literal_type(p->lex.token.kind) != TY_VOID && peek_kind(p) == ')')
         cf_die(method.line, "TypeScript: only filter(Boolean) or filter(callback) is supported");
     bool copy = cf_str_eq(method.text, CF_STR_LIT("toSorted"));
     bool sort = copy || cf_str_eq(method.text, CF_STR_LIT("sort"));
@@ -40,6 +40,8 @@ static bool array_callback(TsParser *p, TsValue receiver, TsToken method, TsValu
 
 static TsValue array_static_method(TsParser *p) {
     TsToken method = name_token(p);
+    if (cf_str_eq(method.text, CF_STR_LIT("prototype")))
+        return runtime_call(p, CF_STR_LIT("__cf_ts_array_prototype"), TS_TYPE_ANY, NULL, 0);
     expect(p, '(', "'(' after Array method");
     if (cf_str_eq(method.text, CF_STR_LIT("isArray"))) {
         TsValue arg = coerce(p, method.line, TS_TYPE_ANY, expression(p, 1));
