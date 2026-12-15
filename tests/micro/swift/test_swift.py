@@ -78,6 +78,14 @@ def main():
          "class field default values are not in the subset"),
         ("class C { var x: Int; init() { self.x = 1 } }; print(C())",
          "print of a class is not in the subset"),
+        ("protocol P { func f() -> Int }\nclass C: P { init() {} }\nprint(1)",
+         "does not implement protocol"),
+        ("protocol P { func f() -> Int }\nstruct S: P { var x: Int }\nprint(1)",
+         "protocol conformance for struct is not in the S4b subset"),
+        ("protocol P { func f() -> Int }\nclass C: P { func f(_ x: Int) -> Int { return x } }\nprint(1)",
+         "does not match protocol"),
+        ("protocol P { var x: Int }\nprint(1)",
+         "protocol properties/initializers are not in the S4b subset"),
     ):
         r = compiler("--lang=swift", "-e", source)
         assert r.returncode != 0 and needle in r.stderr, (source, r.stderr)
@@ -689,6 +697,74 @@ if none == nil { print(1) }
 8
 1
 """),
+        "protocols": ("""protocol Shape {
+    func area() -> Int
+    func scaled(_ k: Int) -> Int
+}
+class Rect: Shape {
+    var w: Int
+    var h: Int
+    init(_ w: Int, _ h: Int) {
+        self.w = w
+        self.h = h
+    }
+    func area() -> Int { return self.w * self.h }
+    func scaled(_ k: Int) -> Int { return self.area() * k }
+}
+class Square: Shape {
+    var s: Int
+    init(_ s: Int) {
+        self.s = s
+    }
+    func area() -> Int { return self.s * self.s }
+    func scaled(_ k: Int) -> Int { return self.area() * k }
+}
+func areaOf(_ shape: Shape) -> Int {
+    return shape.area()
+}
+class Holder {
+    var shape: Shape
+    init(_ shape: Shape) {
+        self.shape = shape
+    }
+    func area() -> Int {
+        return self.shape.area()
+    }
+}
+let r: Shape = Rect(3, 4)
+let s: Shape = Square(5)
+print(areaOf(r) + areaOf(s) + r.scaled(2) + s.scaled(3))
+let maybe: Shape? = .some(Rect(2, 6))
+if let q = maybe {
+    print(q.area())
+}
+let none: Shape? = nil
+if none == nil { print(1) }
+let h = Holder(Square(7))
+print(h.area())
+""", """136
+12
+1
+49
+"""),
+        "protocols_aggregate": ("""struct Pair { var x: Int; var y: Int }
+protocol Maker {
+    func make(_ n: Int) -> Pair
+    func sum(_ p: Pair) -> Int
+}
+class MakerImpl: Maker {
+    var base: Int
+    init(_ base: Int) { self.base = base }
+    func make(_ n: Int) -> Pair { return Pair(x: n, y: self.base) }
+    func sum(_ p: Pair) -> Int { return p.x + p.y + self.base }
+}
+func use(_ m: Maker) -> Int {
+    let p = m.make(3)
+    return p.x + p.y + m.sum(p)
+}
+print(use(MakerImpl(4)))
+""", """18
+"""),
     }
     def expected_text(want):
         return want if isinstance(want, str) else f"{want}\n"
@@ -989,6 +1065,39 @@ if none == nil { print(1) }
                     "if let p = maybe { print(p.add(1)) }\n"
                     "let none: Node? = nil\n"
                     "if none == nil { print(1) }\n", 56)
+            run_rtl("protocols",
+                    "protocol Shape {\n"
+                    "    func area() -> Int\n"
+                    "    func scaled(_ k: Int) -> Int\n"
+                    "}\n"
+                    "class Rect: Shape {\n"
+                    "    var w: Int\n    var h: Int\n"
+                    "    init(_ w: Int, _ h: Int) { self.w = w; self.h = h }\n"
+                    "    func area() -> Int { return self.w * self.h }\n"
+                    "    func scaled(_ k: Int) -> Int { return self.area() * k }\n"
+                    "}\n"
+                    "class Square: Shape {\n"
+                    "    var s: Int\n"
+                    "    init(_ s: Int) { self.s = s }\n"
+                    "    func area() -> Int { return self.s * self.s }\n"
+                    "    func scaled(_ k: Int) -> Int { return self.area() * k }\n"
+                    "}\n"
+                    "func areaOf(_ shape: Shape) -> Int { return shape.area() }\n"
+                    "class Holder {\n"
+                    "    var shape: Shape\n"
+                    "    init(_ shape: Shape) { self.shape = shape }\n"
+                    "    func area() -> Int { return self.shape.area() }\n"
+                    "}\n"
+                    "let r: Shape = Rect(3, 4)\n"
+                    "let s: Shape = Square(5)\n"
+                    "var total = areaOf(r) + areaOf(s) + r.scaled(2) + s.scaled(3)\n"
+                    "let maybe: Shape? = .some(Rect(2, 6))\n"
+                    "if let q = maybe { total = total + q.area() }\n"
+                    "let none: Shape? = nil\n"
+                    "if none == nil { total = total + 1 }\n"
+                    "let h = Holder(Square(7))\n"
+                    "total = total + h.area()\n"
+                    "print(total)", 198)
 
     print("swift frontend tests passed")
     return 0

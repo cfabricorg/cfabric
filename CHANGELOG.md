@@ -22,6 +22,15 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift S4b protocols**: added protocol declarations with method
+  requirements, class conformance lists (`class C: P, Q`), signature
+  validation, and protocol-typed locals, fields, parameters, returns and
+  optionals. Protocol values carry a class tag and pointer; method calls
+  dispatch dynamically across conforming classes and support aggregate returns
+  through result slots. `.some(Rect(...))` optional conversion to a protocol
+  optional is supported. Added swiftc-oracle, negative-diagnostic and
+  Verilator/Yosys protocol tests; updated Swift docs, roadmap, M10 and
+  CHANGELOG.
 - **Swift S4a reference classes**: added `class` declarations with stored
   fields, explicit `init`, methods with an implicit `self`, field reads/writes,
   method calls, nested class/struct field paths, class optionals, and `===` /
