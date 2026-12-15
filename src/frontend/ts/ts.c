@@ -16,6 +16,7 @@ enum {
     TS_IMPORT, TS_INTERFACE, TS_EXTENDS, TS_DEFAULT,
     TS_FOR, TS_BREAK, TS_CONTINUE, TS_INC, TS_DEC, TS_ADD_ASSIGN, TS_SUB_ASSIGN,
     TS_TYPEOF, TS_OPTIONAL, TS_NULLISH,
+    TS_TEMPLATE_HEAD, TS_TEMPLATE_MIDDLE, TS_TEMPLATE_END,
     TS_EQ, TS_NE, TS_LE, TS_GE, TS_AND, TS_OR, TS_UNSUPPORTED,
 };
 
@@ -33,6 +34,9 @@ typedef struct {
 typedef struct {
     TsToken token;
     const char *next;
+    int next_line;
+    uint8_t template_count;
+    uint16_t braces[16]; /* unmatched object/block braces per interpolation */
 } TsLexer;
 
 typedef struct {
@@ -173,7 +177,7 @@ static void advance(TsLexer *lex) {
         {CF_STR_INIT("?."), TS_OPTIONAL}, {CF_STR_INIT("??"), TS_NULLISH},
     };
     const char *s = lex->next;
-    int line = lex->token.line;
+    int line = lex->next_line ? lex->next_line : lex->token.line;
     for (;;) {
         if (isspace((unsigned char)*s)) {
             line += *s == '\n' || (*s == '\r' && s[1] != '\n');
@@ -196,7 +200,27 @@ static void advance(TsLexer *lex) {
 
     const char *start = s;
     int kind = (unsigned char)*s;
-    if (name_start(*s)) {
+    int start_line = line;
+    bool resume = *s == '}' && lex->template_count && !lex->braces[lex->template_count - 1];
+    if (*s == '`' || resume) {
+        /* Each fragment has one delimiter at either end for decode_literal.
+         * Keep interpolation braces out of the function-body scanner. */
+        s++;
+        if (resume) lex->template_count--;
+        while (*s && *s != '`' && !(s[0] == '$' && s[1] == '{')) {
+            if (*s == '\\' && s[1]) s++;
+            line += *s == '\n' || (*s == '\r' && s[1] != '\n');
+            s++;
+        }
+        if (!*s) cf_die(start_line, "TypeScript: unterminated template literal");
+        kind = TS_TEMPLATE_END;
+        if (*s++ == '$') {
+            if (lex->template_count == sizeof(lex->braces) / sizeof(*lex->braces))
+                cf_die(line, "TypeScript: template nesting limit exceeded");
+            lex->braces[lex->template_count++] = 0;
+            kind = resume ? TS_TEMPLATE_MIDDLE : TS_TEMPLATE_HEAD;
+        }
+    } else if (name_start(*s)) {
         do { s++; } while (name_start(*s) || digit(*s));
         kind = keyword(cf_str_between(start, s));
     } else if (*s == '\'' || *s == '"') {
@@ -232,7 +256,15 @@ static void advance(TsLexer *lex) {
             break;
         }
     }
-    lex->token = (TsToken){cf_str_between(start, s), kind, line};
+    if (lex->template_count) {
+        uint16_t *depth = &lex->braces[lex->template_count - 1];
+        if (!kind) cf_die(line, "TypeScript: unterminated template interpolation");
+        if (kind == '{' && ++*depth == 0) cf_die(line, "TypeScript: too many nested braces");
+        if (kind == '}') (*depth)--;
+    }
+    lex->token = (TsToken){cf_str_between(start, s), kind, start_line};
+    if (kind == TS_TEMPLATE_HEAD || kind == TS_TEMPLATE_MIDDLE) s++; /* opening brace */
+    lex->next_line = line;
     lex->next = s;
 }
 
@@ -624,6 +656,8 @@ static size_t decode_literal(TsToken token, uint16_t *text) {
         if (c == '\\') {
             c = (unsigned char)*at++;
             switch (c) {
+            case '\r': if (at < end && *at == '\n') at++; continue;
+            case '\n': continue;
             case 'b': c = '\b'; break;
             case 'f': c = '\f'; break;
             case 'n': c = '\n'; break;
@@ -649,6 +683,9 @@ static size_t decode_literal(TsToken token, uint16_t *text) {
                 cf_die(token.line, "TypeScript: invalid decimal escape in string literal");
             default: c = utf8_character(token, c, &at, end); break;
             }
+        } else if (c == '\r') {
+            if (at < end && *at == '\n') at++;
+            c = '\n';
         } else {
             c = utf8_character(token, c, &at, end);
         }
@@ -994,8 +1031,27 @@ static TsValue parse_call(TsParser *p, TsToken name) {
     return result;
 }
 
+static TsValue concatenate(TsParser *p, TsValue lhs, TsValue rhs, int line);
+
+static TsValue template_literal(TsParser *p) {
+    TsToken part = p->lex.token;
+    TsValue value = string_literal(p, part);
+    advance(&p->lex);
+    while (part.kind != TS_TEMPLATE_END) {
+        value = concatenate(p, value, expression(p, 1), part.line);
+        part = p->lex.token;
+        if (part.kind != TS_TEMPLATE_END && part.kind != TS_TEMPLATE_MIDDLE)
+            cf_die(part.line, "TypeScript: expected '}' in template literal");
+        if (part.text.len > 2) value = concatenate(p, value, string_literal(p, part), part.line);
+        advance(&p->lex);
+    }
+    return value;
+}
+
 static TsValue operand(TsParser *p) {
     TsToken tok = p->lex.token;
+    if (tok.kind == TS_TEMPLATE_HEAD || (tok.kind == TS_TEMPLATE_END && *tok.text.ptr == '`'))
+        return template_literal(p);
     if (take(p, '(')) {
         TsValue value = expression(p, 1);
         expect(p, ')', "')'");

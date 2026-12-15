@@ -307,6 +307,30 @@ def test_examples():
             run(examples / name, stdout=output, no_opt=no_opt)
 
 
+def test_templates():
+    source = r"""
+        const label = `first
+second`;
+        function part(n: number): number { console.log(n); return n; }
+        function main(): void {
+            const s = `a${part(1) + 2}${part(2)}`;
+            console.log(`${s} ${{key: "}"}.key} ${`nested ${true}`}`);
+            console.log(`escaped \` \${x} 🍕`);
+            console.log(`${label} ${undefined} ${null}`);
+        }
+    """
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, no_opt=no_opt,
+            stdout="1\n2\na32 } nested true\nescaped ` ${x} 🍕\nfirst\nsecond undefined null\n")
+    for source, error in (
+        ("console.log(`missing", "unterminated template literal"),
+        ("console.log(`missing ${1", "unterminated template interpolation"),
+        ("console.log(`${}`);", "expected an expression"),
+        ("console.log(`a\nb`);\nconsole.log(missing);", "line 3: TypeScript: unknown variable"),
+    ):
+        run("--lang=ts", "-e", source, expected=1, error=error)
+
+
 def test_conditional_expressions():
     source = """
         function unexpected(): any { console.log("unexpected"); return 0; }
@@ -718,6 +742,7 @@ if __name__ == "__main__":
         test_json()
         test_concat_lowering()
         test_examples()
+        test_templates()
         test_conditional_expressions()
         test_builtin_methods()
         test_loops()

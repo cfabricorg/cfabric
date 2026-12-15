@@ -23,7 +23,9 @@ including for inline source. Use `--lang=microjs` for the legacy translator.
 Use the built-in `console.log("text");` at the top level or inside a function.
 It prints one value followed by a newline. Use `+` to concatenate strings
 with strings, numbers, or booleans. A numeric sum on the right can be grouped
-as in `console.log("Result = " + (a + b));`.
+as in `console.log("Result = " + (a + b));`. Untagged template literals
+support interpolation, nesting, and multiline text. They use the same
+UTF-16 conversion and concatenation as `+`.
 
 Functions accept up to eight parameters and have explicit return types.
 Trailing parameters may be optional (`name?: string`) or have a literal default
