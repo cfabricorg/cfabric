@@ -7,22 +7,7 @@ static CfStr import_path(TsParser *p) {
     return path;
 }
 
-static void module_path(const char *source_path, CfStr spec, int line, char *path, size_t capacity) {
-    if (!((spec.len >= 2 && !memcmp(spec.ptr, "./", 2)) ||
-          (spec.len >= 3 && !memcmp(spec.ptr, "../", 3))) || memchr(spec.ptr, '\\', spec.len))
-        cf_die(line, "TypeScript: imports require a plain relative path");
-    if (spec.len >= capacity) cf_die(line, "TypeScript: module path is too long");
-
-    const char *slash = source_path ? strrchr(source_path, '/') : NULL;
-    size_t dir_len = slash ? (size_t)(slash - source_path + 1) : 0;
-    if (dir_len >= capacity) cf_die(line, "TypeScript: module path is too long");
-    bool js = spec.len >= 3 && !memcmp(spec.ptr + spec.len - 3, ".js", 3);
-    bool ts = spec.len >= 3 && !memcmp(spec.ptr + spec.len - 3, ".ts", 3);
-    if (js) spec.len -= 3;
-    int n = snprintf(path, capacity, "%.*s%.*s%s", (int)dir_len, dir_len ? source_path : "",
-                     CF_STR_FMT(spec), ts ? "" : ".ts");
-    if (n < 0 || (size_t)n >= capacity) cf_die(line, "TypeScript: module path is too long");
-}
+#include "packages.inc"
 
 static uint32_t file_order[TS_MAX_FILES], file_order_count;
 
@@ -31,13 +16,12 @@ static void register_file(TsParser *p, const char *source, uint32_t file);
 /* Parse each dependency once. Source pointers stored in signatures, defaults
  * and bodies remain valid even after another file has been read. */
 static uint32_t load_module(TsParser *p, CfStr spec, int line) {
-    char relative[PATH_MAX], path[PATH_MAX];
+    char path[PATH_MAX];
     uint32_t builtin = load_builtin(p, spec, line);
     if (builtin) return builtin;
     if (spec.len >= 5 && !memcmp(spec.ptr, "node:", 5))
         cf_die(line, "TypeScript: unsupported built-in module '%.*s'", CF_STR_FMT(spec));
-    module_path(files[p->file].path, spec, line, relative, sizeof(relative));
-    if (!realpath(relative, path)) cf_die(line, "TypeScript: cannot resolve module '%s'", relative);
+    resolve_module(p, spec, line, path);
     for (uint32_t i = 0; i < file_count; i++) {
         if (!files[i].path || strcmp(files[i].path, path)) continue;
         if (files[i].loading) cf_die(line, "TypeScript: circular import of '%s'", path);
@@ -128,8 +112,11 @@ static void register_import(TsParser *p) {
 }
 
 static void export_list(TsParser *p) {
+    uint32_t first = export_count;
     while (p->lex.token.kind != '}') {
-        TsToken local = name_token(p), name = local;
+        TsToken local = p->lex.token;
+        if (!take(p, TS_DEFAULT)) local = name_token(p);
+        TsToken name = local;
         if (take_word(p, CF_STR_LIT("as"))) {
             name = p->lex.token;
             if (!take(p, TS_DEFAULT)) name_token(p);
@@ -137,11 +124,20 @@ static void export_list(TsParser *p) {
         if (!p->syntax_only) {
             if (export_count == sizeof(exports) / sizeof(*exports))
                 cf_die(local.line, "TypeScript: too many exports");
-            exports[export_count++] = (TsExport){p->file, local, name, NULL};
+            exports[export_count++] = (TsExport){p->file, p->file, local, name, NULL};
         }
         if (!take(p, ',')) break;
     }
     expect(p, '}', "'}' after exports");
+    if (take_word(p, CF_STR_LIT("from"))) {
+        int line = p->lex.token.line;
+        CfStr spec = string_text(p, "a module path");
+        if (!p->syntax_only) {
+            uint32_t last = export_count;
+            uint32_t source = load_module(p, spec, line);
+            for (uint32_t i = first; i < last; i++) exports[i].source = source;
+        }
+    }
     if (p->syntax_only) syntax_end(p);
     else expect(p, ';', "';' after exports");
 }

@@ -274,6 +274,8 @@ static bool lower_statement(TsParser *p) {
                 cf_die(tok.line, "TypeScript: a return value must start on the same line as 'return'");
             value = expression(p, 1);
         }
+        if (value.type == TY_VOID && p->core->ret_type.base == TS_TYPE_ANY)
+            value = empty_value(p, false);
         value = coerce(p, tok.line, p->core->ret_type.base, value);
         expect(p, ';', "';' after return");
         release_locals(p, 0);

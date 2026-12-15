@@ -918,6 +918,52 @@ def test_library():
         assert function(b"next", number, number)(-41) == -42
 
 
+def test_packages():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        pkg = root / "node_modules" / "@example" / "math"
+        (pkg / "lib").mkdir(parents=True)
+        (pkg / "package.json").write_text(json.dumps({
+            "exports": {".": {"types": "./unused.d.ts", "import": {"default": "./lib/main.js"}},
+                        "./text": "./lib/text.js"},
+            "main": "./unused.js", "metadata": [{"main": "ignored"}],
+        }))
+        (pkg / "lib/main.ts").write_text('export {sum as default} from "./add.js";')
+        (pkg / "lib/add.js").write_text('export function sum(x, y) { return x + y; }')
+        (pkg / "lib/text.js").write_text('export const prefix = "result: ";')
+        nested = root / "src"
+        nested.mkdir()
+        for parent, result in ((root, 50), (nested, 40)):
+            legacy = parent / "node_modules" / "legacy"
+            legacy.mkdir(parents=True)
+            (legacy / "package.json").write_text('{"main":"start.js"}')
+            (legacy / "start.js").write_text(f'export default {result};')
+        plain = root / "node_modules" / "plain"
+        plain.mkdir()
+        (plain / "index.ts").write_text('export const num = 2;')
+        app = nested / "app.ts"
+        app.write_text('''
+            import sum from "@example/math";
+            import { prefix } from "@example/math/text";
+            import forty from "legacy";
+            import { num } from "plain";
+            console.log(prefix + sum(forty, num));
+        ''')
+        run(app, stdout="result: 42\n")
+        exe = root / "result"
+        run("--exe", "--gc-functions", "-o", exe, app)
+        run(program=exe, stdout="result: 42\n")
+        for spec, error in (("@example/math/lib/add", "no matching package export"),
+                            ("legacy/../private", "invalid package name"),
+                            ("missing-package", "cannot resolve package")):
+            app.write_text(f'import thing from "{spec}";')
+            run(app, expected=1, error=error)
+        (pkg / "package.json").write_text('{"exports":"./../outside.ts"}')
+        app.write_text('import value from "@example/math";')
+        run(app, expected=1, error="invalid package entry")
+        run("--parse-only", "--lang=ts", "-e", 'export {default as foo} from "./missing.js";')
+
+
 def test_node_path():
     src = r'''
         import path, { join as combine, sep } from "node:path";
@@ -1085,6 +1131,7 @@ if __name__ == "__main__":
         test_native_imports()
         test_mixed_link()
         test_library()
+        test_packages()
         test_node_path()
         test_node_fs()
         test_rt_mode()

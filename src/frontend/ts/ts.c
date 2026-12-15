@@ -129,6 +129,7 @@ static TsBinding bindings[MAX_CORES * 2];
  * to precede the export list. Resolve it once the file has been registered. */
 typedef struct {
     uint32_t file;
+    uint32_t source; /* file providing the binding, for export ... from */
     TsToken local, name;
     const TsBinding *binding;
 } TsExport;

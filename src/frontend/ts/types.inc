@@ -140,8 +140,9 @@ static uint8_t parse_signature(TsParser *p, TsToken name, CfStr *names, CType *p
             bool optional = !native_spec && take(p, '?');
             uint8_t type = TY_VOID;
             if (take(p, ':')) type = parse_type(p, false, native_spec, allow_int32);
-            else if (native_spec || optional || p->lex.token.kind != '=')
+            else if (native_spec)
                 cf_die(param.line, "TypeScript: expected ':' before parameter type");
+            else if (p->lex.token.kind != '=') type = TS_TYPE_ANY;
             if (optional || (!native_spec && take(p, '='))) {
                 if (default_count == MAX_CORES)
                     cf_die(param.line, "TypeScript: too many parameter defaults");
@@ -164,7 +165,8 @@ static uint8_t parse_signature(TsParser *p, TsToken name, CfStr *names, CType *p
         } while (take(p, ',') && p->lex.token.kind != ')');
         expect(p, ')', "')' after parameters");
     }
-    expect(p, ':', "':' before return type");
     *count_out = count;
+    if (!native_spec && p->lex.token.kind == '{') return TS_TYPE_ANY;
+    expect(p, ':', "':' before return type");
     return parse_type(p, true, native_spec, allow_int32);
 }

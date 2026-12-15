@@ -59,11 +59,12 @@ static void lower_function(TsParser *p, uint32_t id) {
         }
     }
     if (!statement(p)) {
-        if (core->ret_type.base != TY_VOID)
+        if (core->ret_type.base != TY_VOID && core->ret_type.base != TS_TYPE_ANY)
             cf_die(functions[id].body.token.line, "TypeScript: '%.*s' can reach the end without returning a value",
                    CF_STR_FMT(functions[id].name));
         release_locals(p, 0);
-        emit(p, OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, 0);
+        uint16_t result = core->ret_type.base == TS_TYPE_ANY ? empty_value(p, false).wire : WIRE_NONE;
+        emit(p, OP_RET, value_flags(core->ret_type.base), 0, result, WIRE_NONE, 0);
     }
     core->end_node = g_cf.node_count;
     p->local_count = 0;
@@ -140,7 +141,9 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
         (cf_str_eq(p->lex.token.text, CF_STR_LIT("\"use strict\"")) ||
          cf_str_eq(p->lex.token.text, CF_STR_LIT("'use strict'")))) {
         advance(&p->lex);
-        expect(p, ';', "';' after directive");
+        if (p->lex.token.line == p->lex.previous_line && p->lex.token.kind)
+            expect(p, ';', "';' after directive");
+        else take(p, ';');
         files[file].declaration = true;
     }
     if (file && native_spec_imports(p)) register_native_spec(p);
@@ -205,7 +208,8 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
         if (item->file != file) continue;
         if (find_export(file, item->name.text))
             cf_die(item->name.line, "TypeScript: duplicate export '%.*s'", CF_STR_FMT(item->name.text));
-        item->binding = find_binding(file, item->local.text);
+        item->binding = item->source == file ? find_binding(file, item->local.text)
+                                             : find_export(item->source, item->local.text);
         if (!item->binding)
             cf_die(item->local.line, "TypeScript: unknown export '%.*s'", CF_STR_FMT(item->local.text));
     }

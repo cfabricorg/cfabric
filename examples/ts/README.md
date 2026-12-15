@@ -85,11 +85,13 @@ as in `console.log("Result = " + (a + b));`. Untagged template literals
 support interpolation, nesting, and multiline text. They use the same
 UTF-16 conversion and concatenation as `+`.
 
-Functions accept up to eight parameters and have explicit return types.
+Functions accept up to eight parameters. Unannotated parameters and results
+use the boxed `any` representation. The native `main` entry needs an explicit
+result type.
 Trailing parameters may be optional (`name?: string`) or have a literal default
 (`delimiter = ","`). A default supplies the parameter type when omitted, and
 applies when the argument is missing or evaluates to `undefined`. Other
-parameters need explicit types. Native module spec signatures remain required.
+unannotated parameters use `any`. Native module spec signatures remain required.
 `number` uses binary64 floating point, `boolean` uses `true` and `false`, and
 `string` stores immutable UTF-16 text. Functions can return `void`. Calls can
 refer to later functions or recurse.
@@ -145,6 +147,15 @@ use a default import. Ambient variable and function declarations and
 `declare global` blocks provide no runtime implementation. References to
 ambient bindings need an implementation from the host. A shorthand ambient
 module declaration such as `declare module "vendor";` supplies no runtime code.
+
+Bare imports search ancestor `node_modules` directories, including scoped
+packages. The resolver handles exact package exports with `import`, `node`
+and `default` conditions, then `main` or `index` when `exports` is absent.
+It checks for a TypeScript sibling before loading a `.js` file. Packages
+must use the compiler's supported source subset. CommonJS, wildcard exports
+and declaration files alone do not provide executable implementations.
+Named re-exports such as `export {default as read} from "./reader.js";`
+share the original binding.
 
 A relative namespace import such as `import * as tools from "./tools.js";`
 supports direct calls to exported functions and reads of exported constants.
