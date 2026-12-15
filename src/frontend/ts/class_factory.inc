@@ -1,10 +1,34 @@
 /* A class factory has a statically identifiable result only when its body
- * defines a class, optionally installs accessors, then returns that class.
+ * defines a class, optionally installs properties, then returns that class.
  * Reject any other statements instead of dropping their side effects. */
 static void expect_class_name(TsParser *p, TsToken inner) {
     TsToken name = name_token(p);
     if (!cf_str_eq(name.text, inner.text))
         cf_die(name.line, "TypeScript: expected factory class '%.*s'", CF_STR_FMT(inner.text));
+}
+
+/* Data initializers run in source order once per class. Keep the prototype
+ * separate from instances so mutations shadow inherited values and JSON only
+ * enumerates own properties. */
+static void register_prototype_data(TsParser *p, uint32_t id, TsToken key, bool read_only) {
+    TsClass *info = &classes[id];
+    if (initializer_count == MAX_CORES)
+        cf_die(key.line, "TypeScript: too many module initializers");
+    if (info->prototype < 0) {
+        info->prototype = (int)allocate_global(key.line);
+        info->first_property = initializer_count;
+    }
+    if (class_method(id, key.text) >= 0 || class_member(id, key.text, TS_GETTER) >= 0 ||
+        class_member(id, key.text, TS_SETTER) >= 0 || class_read_only(id, key.text))
+        cf_die(key.line, "TypeScript: conflicting prototype property '%.*s'", CF_STR_FMT(key.text));
+    initializers[initializer_count++] = (TsInitializer){
+        .lex = p->lex, .file = p->file, .global = info->prototype,
+        .prototype_of = id, .key = key, .read_only = read_only,
+    };
+    info->end_property = initializer_count;
+    p->syntax_only = true;
+    syntax_expr(p, 1);
+    p->syntax_only = false;
 }
 
 static void register_prototype_descriptor(TsParser *p, TsToken inner, uint32_t id) {
@@ -24,7 +48,11 @@ static void register_prototype_descriptor(TsParser *p, TsToken inner, uint32_t i
         cf_die(key.line, "TypeScript: escaped accessor names are unsupported");
     expect(p, ',', "',' before property descriptor");
     expect(p, '{', "'{' before property descriptor");
-    do {
+    if (take_word(p, CF_STR_LIT("value"))) {
+        expect(p, ':', "':' before descriptor value");
+        register_prototype_data(p, id, key, true);
+        take(p, ',');
+    } else do {
         enum TsMemberKind kind;
         if (take_word(p, CF_STR_LIT("get"))) kind = TS_GETTER;
         else if (take_word(p, CF_STR_LIT("set"))) kind = TS_SETTER;
@@ -50,7 +78,16 @@ static bool register_class_factory(TsParser *p, TsToken name, bool exported, TsB
     register_class_body(p, inner, target);
     while (!take(p, TS_RETURN)) {
         if (take(p, ';')) continue;
-        register_prototype_descriptor(p, inner, target->id);
+        if (cf_str_eq(p->lex.token.text, inner.text)) {
+            advance(&p->lex);
+            expect(p, '.', "'.' before prototype");
+            expect_word(p, "prototype");
+            expect(p, '.', "'.' before prototype property");
+            TsToken key = name_token(p);
+            expect(p, '=', "'=' in prototype assignment");
+            register_prototype_data(p, target->id, key, false);
+            syntax_end(p);
+        } else register_prototype_descriptor(p, inner, target->id);
     }
     if (p->lex.previous_line != p->lex.token.line)
         cf_die(p->lex.token.line, "TypeScript: expected factory result on the return line");

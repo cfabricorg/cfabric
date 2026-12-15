@@ -3,6 +3,8 @@
  * unrelated classes can use the same method names. */
 typedef struct {
     uint32_t first_method, end_method, first_field, end_field;
+    uint32_t first_property, end_property;
+    int prototype; /* shared module global, or -1 if no data properties */
 } TsClass;
 
 typedef struct {
@@ -38,6 +40,7 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
     if (class_count == MAX_CORES) cf_die(name.line, "TypeScript: too many classes");
     uint32_t id = ++class_count;
     TsClass *info = &classes[id];
+    *info = (TsClass){.prototype = -1};
     info->first_method = info->end_method = g_cf.core_count;
     info->first_field = info->end_field = field_count;
     binding->kind = TS_CLASS_DECL;
@@ -84,15 +87,44 @@ static void register_class(TsParser *p, bool exported, bool is_default) {
     }
 }
 
+static bool class_read_only(uint32_t class_id, CfStr key) {
+    if (!class_id) return false;
+    const TsClass *info = &classes[class_id];
+    for (uint32_t i = info->first_property; i < info->end_property; i++) {
+        const TsInitializer *init = &initializers[i];
+        if (cf_str_eq(init->key.text, key)) return init->read_only;
+    }
+    return false;
+}
+
+static TsValue object_with_prototype(TsParser *p, int prototype) {
+    if (prototype < 0)
+        return runtime_call(p, CF_STR_LIT("__cf_ts_any_object"), TS_TYPE_ANY, NULL, 0);
+    TsValue parent = global_value(p, (uint32_t)prototype);
+    return runtime_call(p, CF_STR_LIT("__cf_ts_object_create"), TS_TYPE_ANY, &parent, 1);
+}
+
+static void initialize_prototype(TsParser *p, uint32_t index, const TsInitializer *init) {
+    const TsClass *info = &classes[init->prototype_of];
+    if (index == info->first_property) {
+        TsValue prototype = object_with_prototype(p, -1);
+        store_part_word(p, global_address(p, init->global), 0, prototype.wire, false);
+    }
+    TsValue object = global_value(p, init->global);
+    TsValue key = ascii_literal(p, init->key.text);
+    TsValue value = expression(p, 1);
+    set_property(p, object, key, value, init->key.line);
+}
+
 static TsValue construct_instance(TsParser *p) {
     TsToken name = name_token(p);
     const TsBinding *binding = find_binding(p->file, name.text);
     if (!binding || binding->kind != TS_CLASS_DECL)
         cf_die(name.line, "TypeScript: unknown class '%.*s'", CF_STR_FMT(name.text));
     expect(p, '(', "'(' after class name");
-    TsValue instance = runtime_call(p, CF_STR_LIT("__cf_ts_any_object"), TS_TYPE_ANY, NULL, 0);
-    instance.class_id = binding->id;
     const TsClass *info = &classes[binding->id];
+    TsValue instance = object_with_prototype(p, info->prototype);
+    instance.class_id = binding->id;
     for (uint32_t i = info->first_field; i < info->end_field; i++) {
         TsField field = fields[i];
         TsValue key = ascii_literal(p, field.key.text);

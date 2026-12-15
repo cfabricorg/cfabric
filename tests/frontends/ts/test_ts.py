@@ -467,6 +467,37 @@ def test_class_factories():
         run("--lang=ts", "-e", code, expected=1, error=error)
 
 
+def test_prototype_data():
+    source = """
+        let calls = 0;
+        function shared() { calls++; return {n: 7}; }
+        const Box = (function() {
+            class C { label() { return this.prefix + this.n; } }
+            C.prototype.prefix = "#";
+            C.prototype.n = 1;
+            Object.defineProperty(C.prototype, "shared", {value: shared()});
+            return C;
+        })();
+        const a = new Box();
+        const b = new Box();
+        console.log(calls);
+        console.log(a.shared === b.shared);
+        console.log(JSON.stringify(a));
+        a.n++;
+        console.log(a.label());
+        console.log(b.label());
+        console.log(JSON.stringify(a));
+    """
+    want = '1\ntrue\n{}\n#2\n#1\n{"n":2}\n'
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, no_opt=no_opt, stdout=want)
+    with tempfile.TemporaryDirectory() as directory:
+        exe = Path(directory) / "prototype"
+        run("--exe", "--gc-functions", "--lang=ts", "-o", exe, "-e", source)
+        run(program=exe, stdout=want)
+    run("--lang=ts", "-e", source + "a.shared = 9;", expected=1, error="read-only prototype")
+
+
 def test_index_of():
     source = """
         const item = {};
@@ -1648,6 +1679,7 @@ if __name__ == "__main__":
         test_exceptions()
         test_classes()
         test_class_factories()
+        test_prototype_data()
         test_index_of()
         test_conditional_expressions()
         test_builtin_methods()

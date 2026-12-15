@@ -196,7 +196,9 @@ module declaration such as `declare module "vendor";` supplies no runtime code.
 Bare imports search ancestor `node_modules` directories, including scoped
 packages. The resolver handles exact package exports with `import`, `node`
 and `default` conditions, then `main` or `index` when `exports` is absent.
-It checks for a TypeScript sibling before loading a `.js` file. Packages
+It checks for a TypeScript sibling before loading a `.js` file. JavaScript
+dependencies use this same native frontend. For a JavaScript entry file
+select it explicitly with `./cfabric --lang=ts path/to/entry.js`. Packages
 must use the compiler's supported source subset. Wildcard exports and
 declaration files alone do not provide executable implementations.
 Named re-exports such as `export {default as read} from "./reader.js";`
@@ -220,7 +222,10 @@ Module-level functions and classes may also be assigned directly, including
 A parameterless immediately invoked function can declare a class, install
 getters and setters using `Object.defineProperty(C.prototype, "name", ...)`
 and return that same class. The compiler checks the complete factory body.
-Other factory statements and dynamic property descriptors are unsupported.
+Prototype assignments such as `C.prototype.prefix = "#"` and data descriptors
+such as `{ value: shared }` initialize shared data once. Instances can shadow
+writable prototype properties with their own values. Other factory statements
+and dynamic property descriptors are unsupported.
 
 A relative namespace import such as `import * as tools from "./tools.js";`
 supports direct calls to exported functions and reads of exported constants.

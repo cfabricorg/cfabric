@@ -134,6 +134,9 @@ typedef struct {
     int global; /* -1 for a statement */
     uint8_t type;
     bool is_enum, empty;
+    uint32_t prototype_of; /* nonzero for shared class data */
+    TsToken key;
+    bool read_only;
 } TsInitializer;
 
 static TsFile files[TS_MAX_FILES];
@@ -191,6 +194,7 @@ static int class_method(uint32_t class_id, CfStr name) {
     return class_member(class_id, name, TS_METHOD);
 }
 static TsValue construct_instance(TsParser *p);
+static bool class_read_only(uint32_t class_id, CfStr key);
 #include "calls.inc"
 #include "expressions.inc"
 #include "exceptions.inc"

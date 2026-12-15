@@ -54,6 +54,20 @@ static void register_function(TsParser *p, bool exported, bool is_default) {
     if (is_default) bind_name(p, fallback, TS_FUNC, id, exported);
 }
 
+static uint32_t allocate_global(int line) {
+    if (g_cf.global_count >= MAX_GLOBALS || g_cf.data_used > DATA_ARENA_SIZE - 8)
+        cf_die(line, "TypeScript: too many module constants");
+    uint32_t id = g_cf.global_count++;
+    global_classes[id] = 0;
+    GlobalVar *global = &g_cf.globals[id];
+    *global = (GlobalVar){.type = abi_type(TS_TYPE_ANY), .data_off = g_cf.data_used,
+                          .byte_size = 8, .alignment = 8, .is_static = true};
+    snprintf(global->name, sizeof(global->name), ".Lcf_ts_const_%u", id);
+    memset(g_cf.data_arena + g_cf.data_used, 0, 8);
+    g_cf.data_used += 8;
+    return id;
+}
+
 #include "classes.inc"
 
 static void lower_function(TsParser *p, uint32_t id) {
@@ -116,10 +130,7 @@ static bool register_global(TsParser *p, TsToken name, bool exported, bool is_en
                 return end_declarator(p, name);
         }
     }
-    if (g_cf.global_count >= MAX_GLOBALS || g_cf.data_used > DATA_ARENA_SIZE - 8)
-        cf_die(name.line, "TypeScript: too many module constants");
-    uint32_t id = g_cf.global_count++;
-    global_classes[id] = 0;
+    uint32_t id = allocate_global(name.line);
     /* Function bodies are lowered before module initializers. Remember the
      * type only for a complete new expression, never for a chained call. */
     if (p->lex.token.kind == TS_NEW) {
@@ -135,16 +146,12 @@ static bool register_global(TsParser *p, TsToken name, bool exported, bool is_en
         }
         p->lex = saved;
     }
-    GlobalVar *global = &g_cf.globals[id];
-    *global = (GlobalVar){.type = abi_type(TS_TYPE_ANY), .data_off = g_cf.data_used,
-                          .byte_size = 8, .alignment = 8, .is_static = true};
-    snprintf(global->name, sizeof(global->name), ".Lcf_ts_const_%u", id);
-    memset(g_cf.data_arena + g_cf.data_used, 0, 8);
-    g_cf.data_used += 8;
     enum TsBindingKind kind = is_enum ? TS_ENUM_OBJECT : writable ? TS_MUTABLE : TS_GLOBAL;
     TsBinding *binding = bind_name(p, name, kind, id, exported);
     binding->deferred = empty && type == TY_VOID;
-    initializers[initializer_count++] = (TsInitializer){p->lex, p->file, (int)id, type, is_enum, empty};
+    initializers[initializer_count++] = (TsInitializer){
+        .lex = p->lex, .file = p->file, .global = (int)id, .type = type, .is_enum = is_enum, .empty = empty,
+    };
     if (empty) return end_declarator(p, name);
     if (is_enum) {
         skip_body(p);
@@ -346,6 +353,8 @@ static void lower_initializers(TsParser *p) {
             p->lex = init.lex;
             if (init.global < 0) {
                 statement(p);
+            } else if (init.prototype_of) {
+                initialize_prototype(p, i, &init);
             } else {
                 int line = p->lex.token.line;
                 TsValue value = init.empty ? empty_value(p, false) : init.is_enum ? enum_object(p) : expression(p, 1);

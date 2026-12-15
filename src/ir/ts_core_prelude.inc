@@ -107,6 +107,7 @@
 "    CfTsAny value;\n"
 "    CfTsCollection collection;\n"
 "    CfTsAny *events; /* private, owned by a buffered event source */\n"
+"    CfTsAny *prototype; /* inherited data properties, excluded from own keys */\n"
 "} TsAggregate;\n"
 "\n"
 "/* The property lookup both object_set and any_get use: open addressing over a\n"

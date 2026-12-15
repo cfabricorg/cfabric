@@ -152,6 +152,8 @@ static bool update_property(TsParser *p, TsToken receiver) {
         return false;
     }
     TsValue object = coerce(p, receiver.line, TS_TYPE_ANY, local_value(p, receiver));
+    if (class_read_only(object.class_id, name.text))
+        cf_die(name.line, "TypeScript: read-only prototype property '%.*s'", CF_STR_FMT(name.text));
     int getter = class_member(object.class_id, name.text, TS_GETTER);
     int setter = class_member(object.class_id, name.text, TS_SETTER);
     if (getter >= 0 && setter < 0)
