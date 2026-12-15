@@ -1,16 +1,16 @@
 /* The first child_process subset is blocking. Capture both descriptors in
  * anonymous files so neither stream can stall a child while the other drains.
- * execSync invokes sh. spawn and spawnSync pass literal arguments to execvp. */
+ * execSync invokes sh. spawn and spawnSync pass literal arguments to posix_spawnp. */
 void *tmpfile(void);
 void rewind(void *file);
 int fileno(void *file);
-int fork(void);
-int close(int fd);
-int dup2(int from, int to);
-int chdir(const char *dir);
-int execvp(const char *file, char **args);
 int waitpid(int pid, int *status, int options);
-void _exit(int status);
+int posix_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t *actions, const char *path);
+#ifdef __APPLE__
+char ***_NSGetEnviron(void);
+#else
+extern char **environ;
+#endif
 char *strerror(int error);
 static char *cf_ts_child_argument(const CfTsString *s) {
     char *text = cf_ts_encode_utf8(s, 0);
@@ -61,39 +61,40 @@ static void cf_ts_child_options(const CfTsAny *options, char **cwd, bool *text) 
     }
 }
 
-/* Record exec failures separately from a program that actually exits 127.
- * No allocation or stdio in the child between fork and exec. */
+/* Keep all child setup in libc. After fork a JIT mapping may not be
+ * executable in the new process. A launch error is distinct from exit 127. */
 static int cf_ts_run_program(char **argv, const char *cwd, void *out, void *err, int *status, int *failure) {
-    void *launch = tmpfile();
+    posix_spawn_file_actions_t actions;
+    int pid = -1, result, i;
+    int fds[3];
     void *input = fopen("/dev/null", "rb");
-    if (!launch || !input) cf_ts_core_error("cannot set up child descriptors");
-    int in_fd = fileno(input), out_fd = fileno(out), err_fd = fileno(err), launch_fd = fileno(launch);
-    if (fcntl(launch_fd, F_SETFD, FD_CLOEXEC) < 0) cf_ts_core_error("cannot mark launch descriptor close-on-exec");
-    int pid = fork();
-    if (pid == 0) {
-        if (dup2(in_fd, 0) >= 0 && dup2(out_fd, 1) >= 0 && dup2(err_fd, 2) >= 0 &&
-            (!cwd || !chdir(cwd))) {
-            if (in_fd > 2) close(in_fd);
-            if (out_fd > 2) close(out_fd);
-            if (err_fd > 2) close(err_fd);
-            execvp(argv[0], argv);
+    if (!input) cf_ts_core_error("cannot set up child stdin");
+    fds[0] = fileno(input);
+    fds[1] = fileno(out);
+    fds[2] = fileno(err);
+    int error = posix_spawn_file_actions_init(&actions);
+    if (!error) {
+        for (i = 0; i < 3 && !error; i++)
+            error = posix_spawn_file_actions_adddup2(&actions, fds[i], i);
+        for (i = 0; i < 3 && !error; i++) {
+            if (fds[i] > 2) error = posix_spawn_file_actions_addclose(&actions, fds[i]);
         }
-        int error = errno;
-        write(launch_fd, &error, sizeof(error));
-        _exit(127);
+        if (!error && cwd) error = posix_spawn_file_actions_addchdir_np(&actions, cwd);
+#ifdef __APPLE__
+        char **environ = *_NSGetEnviron();
+#endif
+        if (!error) error = posix_spawnp(&pid, argv[0], &actions, 0, argv, environ);
+        posix_spawn_file_actions_destroy(&actions);
     }
-    if (pid < 0) *failure = errno;
     fclose(input);
-    if (pid > 0) {
-        int result;
-        do {
-            result = waitpid(pid, status, 0);
-        } while (result < 0 && errno == EINTR);
-        if (result < 0) cf_ts_core_error("child_process waitpid failed");
-        rewind(launch);
-        fread(failure, 1, sizeof(int), launch);
+    if (error) {
+        *failure = error;
+        return -1;
     }
-    fclose(launch);
+    do {
+        result = waitpid(pid, status, 0);
+    } while (result < 0 && errno == EINTR);
+    if (result < 0) cf_ts_core_error("child_process waitpid failed");
     return pid;
 }
 

@@ -1052,12 +1052,16 @@ def test_child_process():
                 status = 0;
             });
             console.log(output + ":" + status);
+            const normalExit = cp.spawnSync("sh", ["-c", "exit 127"]);
+            console.log(normalExit.status);
+            const badCwd = cp.spawnSync("sh", ["-c", "exit 0"], {cwd:"/no-such-dir/ts-test"});
+            console.log(badCwd.error.errno);
             const bad = spawn("/no-such-command/ts-test");
             bad.on("error", onError);
             bad.stdout.on("data", () => { console.log("unexpected empty stream event"); });
         }
     '''
-    want = "hello\n/\n🌐 * $PATH;\nout:err:7\n190000\nsecond\nfirst:8\n-2\n"
+    want = "hello\n/\n🌐 * $PATH;\nout:err:7\n190000\nsecond\nfirst:8\n127\n-2\n-2\n"
     for no_opt in (False, True):
         run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
     with tempfile.TemporaryDirectory() as directory:

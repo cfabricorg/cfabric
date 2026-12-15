@@ -47,7 +47,7 @@ static const char s_ts_json_unit[] =
 ;
 
 static const char s_ts_node_unit[] =
-    "#include <errno.h>\n#include <fcntl.h>\n"
+    "#include <errno.h>\n#include <spawn.h>\n"
 #include "ts_node_unit.inc"
 ;
 
