@@ -22,6 +22,14 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift optional constructor expressions**: added `.some(...)` and `.none`
+  expressions, including nested `.some(nil)`, `.some(.none)` and
+  `.some(.some(v))` context conversion, typed `.some(5)` inference, function
+  arguments/returns, struct fields, assignments and `??`. Unqualified `.none`
+  resolves either to optional nil or to a payload-free enum `none` case based
+  on target type; qualified enum cases remain available. Added swiftc-oracle,
+  negative-diagnostic and Verilator tests, and updated Swift
+  docs/roadmap/CHANGELOG.
 - **Swift multi-clause conditions and `while let`**: `if` and `while`
   conditions now parse comma-separated clauses combining optional binding
   (`let`/`var`, tuple patterns and type annotations) and boolean conditions,

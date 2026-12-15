@@ -52,6 +52,10 @@ typedef struct {
 typedef enum { SW_T_INT, SW_T_BOOL, SW_T_ENUM, SW_T_OPTIONAL, SW_T_STRUCT } SwTKind;
 
 enum { SW_TYPE_INT = 0, SW_TYPE_BOOL = 1 };
+#define SW_TYPE_NIL       (-1)
+#define SW_TYPE_INVALID   (-2)
+#define SW_TYPE_SOME      (-3)
+#define SW_TYPE_DOT_NONE  (-4)
 
 typedef struct {
     SwTKind kind;
@@ -97,6 +101,10 @@ typedef struct {
     int type;
     int n;
     uint16_t w[SW_MAX_WIRES];
+    /* Unresolved .some(nil)/.some(.none) chains carry depth and base kind
+     * until sw_convert knows the target optional type. */
+    int some_depth;
+    int some_base;
 } SwVal;
 
 typedef struct {
@@ -255,22 +263,95 @@ static int sw_is_enum(SwiftParser *p, int type) {
     return type >= 0 && p->types[type].kind == SW_T_ENUM;
 }
 
+static SwVal sw_optional_none(SwiftParser *p, int want, int line) {
+    SwType *wt = &p->types[want];
+    int inner_n = sw_type_nvals(p, wt->inner);
+    SwVal r;
+    memset(&r, 0, sizeof(r));
+    r.type = want;
+    r.n = 1 + inner_n;
+    r.w[0] = sw_const(0);
+    for (int i = 0; i < inner_n; i++) r.w[1 + i] = sw_const(0);
+    (void)line;
+    return r;
+}
+
+static SwVal sw_dot_none_value(SwiftParser *p, int want, int line) {
+    SwType *wt = &p->types[want];
+    if (wt->kind != SW_T_ENUM)
+        cf_die(line, "swift: '.none' requires an optional or enum type");
+    SwEnum *en = &p->enums[wt->ref];
+    for (int ci = 0; ci < en->ncases; ci++) {
+        SwEnumCase *ec = &en->cases[ci];
+        if (strcmp(ec->name, "none") != 0) continue;
+        if (ec->nfields != 0)
+            cf_die(line, "swift: enum case '.none' has an associated value");
+        SwVal r;
+        memset(&r, 0, sizeof(r));
+        r.type = want;
+        if (!en->has_payload) {
+            r.n = 1;
+            r.w[0] = sw_const(ec->value);
+        } else {
+            r.n = 1 + en->payload_nvals;
+            r.w[0] = sw_const(ec->value);
+            for (int i = 0; i < en->payload_nvals; i++) r.w[1 + i] = sw_const(0);
+        }
+        return r;
+    }
+    cf_die(line, "swift: '.none' requires an optional type or an enum with a payload-free 'none' case");
+    return (SwVal){0};
+}
+
+static SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line);
+
+static SwVal sw_convert_some(SwiftParser *p, SwVal v, int want, int line) {
+    SwType *wt = &p->types[want];
+    if (wt->kind != SW_T_OPTIONAL)
+        cf_die(line, "swift: '.some(...)' requires an optional type");
+    int inner = wt->inner;
+    int inner_n = sw_type_nvals(p, inner);
+    SwVal payload;
+    if (v.some_depth <= 1) {
+        SwVal base;
+        memset(&base, 0, sizeof(base));
+        base.type = v.some_base;
+        base.n = 1;
+        base.w[0] = sw_const(0);
+        payload = sw_convert(p, base, inner, line);
+    } else {
+        SwVal deeper = v;
+        deeper.some_depth--;
+        payload = sw_convert(p, deeper, inner, line);
+    }
+    if (payload.n != inner_n)
+        cf_die(line, "swift: optional payload has the wrong shape");
+    SwVal r;
+    memset(&r, 0, sizeof(r));
+    r.type = want;
+    r.n = 1 + inner_n;
+    r.w[0] = sw_const(1);
+    for (int i = 0; i < inner_n; i++) r.w[1 + i] = payload.w[i];
+    return r;
+}
+
 static SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
     if (want < 0) return v;
     SwType *wt = &p->types[want];
-    if (v.type == -1) {
-        if (wt->kind == SW_T_OPTIONAL) {
-            int inner_n = sw_type_nvals(p, wt->inner);
-            SwVal r;
-            memset(&r, 0, sizeof(r));
-            r.type = want;
-            r.n = 1 + inner_n;
-            r.w[0] = sw_const(0);
-            for (int i = 0; i < inner_n; i++) r.w[1 + i] = sw_const(0);
-            return r;
-        }
+    if (v.type == SW_TYPE_NIL) {
+        if (wt->kind == SW_T_OPTIONAL)
+            return sw_optional_none(p, want, line);
         cf_die(line, "swift: 'nil' requires an optional type");
     }
+    if (v.type == SW_TYPE_DOT_NONE) {
+        if (wt->kind == SW_T_OPTIONAL)
+            return sw_optional_none(p, want, line);
+        return sw_dot_none_value(p, want, line);
+    }
+    if (v.type == SW_TYPE_SOME)
+        return sw_convert_some(p, v, want, line);
+    if (v.type == SW_TYPE_INVALID)
+        cf_die(line, "swift: invalid initializer");
     if (v.type == want) return v;
     if (wt->kind == SW_T_OPTIONAL) {
         int inner_n = sw_type_nvals(p, wt->inner);
@@ -549,7 +630,7 @@ static void sw_print_text(SwiftParser *p, const char *text) {
 
 static void sw_print_value(SwiftParser *p, int type, SwVal value, int line) {
     if (type < 0)
-        cf_die(line, "swift: cannot print 'nil' without an optional type");
+        cf_die(line, "swift: cannot print an untyped optional value");
     int want = sw_type_nvals(p, type);
     if (value.n != want)
         cf_die(line, "swift: print value has the wrong shape");
@@ -877,11 +958,54 @@ static SwVal sw_primary(SwiftParser *p) {
     if (tok.kind == SW_SYM && strcmp(tok.text, ".") == 0) {
         sw_next(&p->lex);
         if (p->lex.t.kind != SW_ID)
-            cf_die(tok.line, "swift: expected an enum case after '.'");
+            cf_die(tok.line, "swift: expected an enum case or optional constructor after '.'");
         char name[48];
         snprintf(name, sizeof(name), "%s", p->lex.t.text);
         int ln = p->lex.t.line;
         sw_next(&p->lex);
+        if (!strcmp(name, "none")) {
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))
+                cf_die(ln, "swift: '.none' does not take an argument");
+            SwVal v;
+            memset(&v, 0, sizeof(v));
+            v.type = SW_TYPE_DOT_NONE;
+            v.n = 1;
+            v.w[0] = sw_const(0);
+            return v;
+        }
+        if (!strcmp(name, "some")) {
+            sw_expect_sym(p, "(");
+            SwVal inner = sw_expr(p, 1);
+            sw_expect_sym(p, ")");
+            if (inner.type == SW_TYPE_NIL || inner.type == SW_TYPE_DOT_NONE) {
+                SwVal v;
+                memset(&v, 0, sizeof(v));
+                v.type = SW_TYPE_SOME;
+                v.n = 1;
+                v.w[0] = sw_const(0);
+                v.some_depth = 1;
+                v.some_base = inner.type;
+                return v;
+            }
+            if (inner.type == SW_TYPE_SOME) {
+                SwVal v = inner;
+                v.some_depth++;
+                return v;
+            }
+            if (inner.type < 0)
+                cf_die(ln, "swift: invalid value in '.some(...)'");
+            int inner_n = sw_type_nvals(p, inner.type);
+            if (inner.n != inner_n)
+                cf_die(ln, "swift: '.some(...)' payload has the wrong shape");
+            int opt = sw_type_intern(p, SW_T_OPTIONAL, 0, inner.type);
+            SwVal v;
+            memset(&v, 0, sizeof(v));
+            v.type = opt;
+            v.n = 1 + inner_n;
+            v.w[0] = sw_const(1);
+            for (int i = 0; i < inner_n; i++) v.w[1 + i] = inner.w[i];
+            return v;
+        }
         int found = -1, found_ci = -1;
         for (int i = 0; i < p->enum_count; i++)
             for (int j = 0; j < p->enums[i].ncases; j++)
@@ -1952,7 +2076,7 @@ static void sw_stmt(SwiftParser *p) {
             value = sw_convert(p, value, declared, line);
         } else {
             if (value.type < 0)
-                cf_die(line, "swift: cannot infer the type of 'nil'");
+                cf_die(line, "swift: cannot infer the type of 'nil'/'.none'/'.some(nil)'");
             if (pat.nodes[root].kind == 1 && !sw_is_struct(p, value.type))
                 cf_die(line, "swift: tuple pattern requires a tuple value");
             declared = value.type;
@@ -1992,7 +2116,7 @@ static void sw_stmt(SwiftParser *p) {
         SwVal value = sw_expr(p, 1);
         (void)sw_accept_sym(p, ";");
         if (value.type < 0)
-            cf_die(tok.line, "swift: cannot assign 'nil' without an optional type");
+            cf_die(tok.line, "swift: cannot assign an untyped optional value");
         sw_assign_pattern(p, &pat, root, value, value.type, tok.line);
         return;
     }

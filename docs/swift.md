@@ -49,14 +49,18 @@ S2 additions:
   case payload, so the discriminant and payload cross calls/returns/fields like
   any other flattened aggregate.
 - optionals: `Int?`, nested `Int??`, enum/struct/tuple optionals, `nil`,
-  single or comma-separated `if let`/`if var` clauses (`if let x = a, let y = b,
-  x > 0 { ... }`) with tuple destructuring (`if let (a, b) = pairOpt(n)`,
-  nested patterns and `_`), `while let` / `while var` clauses with the same
-  bindings and boolean conditions, postfix `!` force-unwrap, `x ?? fallback`,
-  `== nil`/`!= nil` and optional equality, optional function parameters and
-  returns. Clauses evaluate left to right and stop on the first failure. An
-  optional is a tag wire plus the flattened payload wires, so `Int.min` is a
-  normal value; force-unwrapping nil does not trap.
+  `.some(expr)` / `.none` constructors (including `.some(nil)`,
+  `.some(.none)` and nested `.some(.some(v))`), single or comma-separated
+  `if let`/`if var` clauses (`if let x = a, let y = b, x > 0 { ... }`) with
+  tuple destructuring (`if let (a, b) = pairOpt(n)`, nested patterns and `_`),
+  `while let` / `while var` clauses with the same bindings and boolean
+  conditions, postfix `!` force-unwrap, `x ?? fallback`, `== nil`/`!= nil` and
+  optional equality, optional function parameters and returns. Unqualified
+  `.none` resolves to optional nil, or to a payload-free enum `none` case when
+  the target is that enum; enum cases named `some`/`none` can always be
+  qualified (`Enum.some` / `Enum.none`). Clauses evaluate left to right and stop
+  on the first failure. An optional is a tag wire plus the flattened payload
+  wires, so `Int.min` is a normal value; force-unwrapping nil does not trap.
 - flattened value-semantics structs: `struct Point { var x: Int; var y: Int }`,
   memberwise initializer `Point(x: 1, y: 2)` (labels or positional),
   field read and nested field assignment (`p.x = 5`, `r.a.x = 7`),
@@ -130,15 +134,15 @@ Lisp, Scheme and C suites; `tools/oracle.py` runs `swiftc -O` and the direct IR
 lowering side by side and requires identical checksums.
 `tests/micro/swift/test_swift.py` (`make test-swift`) covers S1, the S2
 cases (including tuple assignment, short-circuit operators, optional switch,
-optional binding destructuring, nested optional patterns, Bool semantics,
-multi-clause `if`/`while let`, mutual recursion, non-scalar/multi-argument
-printing, compared against `swiftc -O` when it is installed), and Verilator
-runs of non-recursive, self-recursive, struct-return, SCC-mutual,
-short-circuit, optional-switch, nested-pattern, boolean-condition and
-multi-clause RTL. The frontend is enabled in the Makefile build with `MICRO` containing
+optional binding destructuring, nested optional patterns, optional `.some`/
+`.none` constructors, Bool semantics, multi-clause `if`/`while let`, mutual
+recursion, non-scalar/multi-argument printing, compared against `swiftc -O`
+when it is installed), and Verilator runs of non-recursive, self-recursive,
+struct-return, SCC-mutual, short-circuit, optional-switch, nested-pattern,
+boolean-condition, multi-clause and optional-constructor RTL. The frontend is enabled in the Makefile build with `MICRO` containing
 `swift` (`CF_MICRO_SWIFT`); the embeddable meson build sets it to 0.
 
 ## Next
 
-Next: optional constructor expressions (`.some(...)`, `.none`), then S4/S5
-(classes/protocols and actors) on the Phase G runtime.
+Next: S4/S5 (classes/protocols and actors) on the Phase G runtime, keeping
+the micro Q2 conformance gate in sync.

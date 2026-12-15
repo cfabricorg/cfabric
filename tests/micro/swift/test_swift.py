@@ -61,6 +61,13 @@ def main():
          "optional binding requires an optional value"),
         ("let o: Int? = 1; while let x = o, x { break }",
          "condition must be a Bool value"),
+        ("let x: Int = .some(nil)",
+         "'.some(...)' requires an optional type"),
+        ("let x: Int? = .some(nil)",
+         "'nil' requires an optional type"),
+        ("let x: Int = .none",
+         "'.none' requires an optional or enum type"),
+        ("let x = .none", "cannot infer the type"),
     ):
         r = compiler("--lang=swift", "-e", source)
         assert r.returncode != 0 and needle in r.stderr, (source, r.stderr)
@@ -540,6 +547,73 @@ print(flag)
 12
 7
 """),
+        "optional_constructors": ("""enum Shape { case none; case circle(Int); case rect(Int, Int) }
+struct Box { var value: Int?; var flag: Bool? }
+func mk(_ n: Int) -> Int? {
+    if n < 0 { return .none }
+    return .some(n * 2)
+}
+func wrapNil() -> Int?? {
+    return .some(nil)
+}
+func wrapNone() -> Int?? {
+    return .some(.none)
+}
+func use(_ value: Int?) -> Int {
+    if let v = value { return v }
+    return -1
+}
+let x: Int? = .some(5)
+let y: Int? = .none
+let z: Int?? = .some(nil)
+let w: Int?? = .some(.some(7))
+let v: Int?? = .some(.none)
+print(x)
+print(y)
+print(z)
+print(w)
+print(v)
+print(wrapNil())
+print(wrapNone())
+print(use(.some(9)) + use(.none))
+print(.some(4) ?? 0)
+print(mk(3) ?? 0)
+print(mk(-1) ?? 100)
+let box = Box(value: .some(11), flag: .some(true))
+print(box.value)
+print(box.flag)
+let s1: Shape = .none
+let s2: Shape = Shape.circle(4)
+let s3: Shape = .rect(5, 6)
+func area(_ s: Shape) -> Int {
+    switch s {
+    case .none: return 0
+    case .circle(let r): return r * r
+    case .rect(let a, let b): return a * b
+    }
+}
+print(area(s1) + area(s2) + area(s3))
+switch w {
+case .some(.some(let n)): print(n)
+case .some(nil): print(-1)
+case nil: print(-2)
+}
+""", """Optional(5)
+nil
+Optional(nil)
+Optional(Optional(7))
+Optional(nil)
+Optional(nil)
+Optional(nil)
+8
+4
+6
+100
+Optional(11)
+Optional(true)
+46
+7
+"""),
     }
     def expected_text(want):
         return want if isinstance(want, str) else f"{want}\n"
@@ -745,6 +819,44 @@ print(flag)
                     "while let v = maybe(i), v > 2 { s = s + v; i = i - 1 }\n"
                     "print(score(2, 3) + score(-1, 9) + pairScore(4) + "
                     "pairScore(-2) + s)", 60)
+            run_rtl("optional_constructors",
+                    "enum Shape { case none; case circle(Int); case rect(Int, Int) }\n"
+                    "struct Box { var value: Int?; var flag: Bool? }\n"
+                    "func mk(_ n: Int) -> Int? {\n"
+                    "    if n < 0 { return .none }\n"
+                    "    return .some(n * 2)\n}\n"
+                    "func wrapNil() -> Int?? { return .some(nil) }\n"
+                    "func unwrapOr(_ value: Int?) -> Int {\n"
+                    "    if let v = value { return v }\n"
+                    "    return -1\n}\n"
+                    "func area(_ s: Shape) -> Int {\n"
+                    "    switch s {\n"
+                    "    case .none: return 0\n"
+                    "    case .circle(let r): return r * r\n"
+                    "    case .rect(let a, let b): return a * b\n"
+                    "    }\n}\n"
+                    "let box = Box(value: .some(11), flag: .some(true))\n"
+                    "let w: Int?? = .some(.some(7))\n"
+                    "var total = 0\n"
+                    "total = total + unwrapOr(.some(9)) + unwrapOr(.none)\n"
+                    "total = total + (mk(3) ?? 0) + (mk(-1) ?? 100)\n"
+                    "let s1: Shape = .none\n"
+                    "let s2: Shape = Shape.circle(4)\n"
+                    "let s3: Shape = .rect(5, 6)\n"
+                    "total = total + area(s1) + area(s2) + area(s3)\n"
+                    "if let b = box.value { total = total + b }\n"
+                    "if let f = box.flag { if f { total = total + 5 } }\n"
+                    "switch w {\n"
+                    "case .some(.some(let n)): total = total + n\n"
+                    "case .some(nil): total = total - 1\n"
+                    "case nil: total = total - 2\n"
+                    "}\n"
+                    "switch wrapNil() {\n"
+                    "case .some(nil): total = total + 20\n"
+                    "case .some(.some(let n)): total = total + n\n"
+                    "case nil: total = total - 1\n"
+                    "}\n"
+                    "print(total)", 203)
 
     print("swift frontend tests passed")
     return 0
