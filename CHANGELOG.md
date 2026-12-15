@@ -22,6 +22,17 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift S7a ASCII String values**: added the `String` type with ASCII
+  literals and `\n`/`\t`/`\r`/`\0`/`\\`/`\"`/`\'` escapes, value-semantics
+  locals and copies, `+` concatenation (clamped to the 64-character storage,
+  with constant overflow diagnosed), lexicographic `==`, `!=`, `<`, `<=`, `>`
+  and `>=`, plus `.count`, `.isEmpty` and `hasPrefix`/`hasSuffix`. All
+  operations are bounded memory loops, so no runtime capability was added.
+  Diagnosed print of a String, interpolation, `\u{...}` escapes, non-ASCII
+  literals, optional strings, string parameters/returns, string fields/enum
+  payloads/tuples/protocol properties, unsupported methods and `+=`. Added
+  swiftc-oracle, diagnostic, native, Verilator and Yosys tests and updated
+  Swift/runtime/roadmap/M10 docs.
 - **Swift S6e dynamic array members and methods**: added `isEmpty`,
   `first`/`last` (`Int?`) and `contains(_:)`, plus the mutating methods
   `append(_:)`, `insert(_:at:)`, `removeLast()`, `remove(at:)` and

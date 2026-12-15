@@ -53,6 +53,13 @@ def main():
                  "print(a.remove(at: 0))\nprint(a.count)")
     assert r.returncode == 0 and r.stdout == "0\n0\n0\n", (r.returncode, r.stdout, r.stderr)
 
+    # S7a string concatenation clamps to the 64-character storage (Swift grows).
+    forty = "a" * 40
+    r = compiler("--lang=swift", "-e",
+                 f'let a = "{forty}"\nlet b = "{forty}"\nlet c = a + b\n'
+                 f'print(c.count)\nprint(c.hasPrefix(a))')
+    assert r.returncode == 0 and r.stdout == "64\ntrue\n", (r.returncode, r.stdout, r.stderr)
+
     r = compiler("--lang=swift", "-e", "print(nope)")
     assert r.returncode != 0 and "unknown variable" in r.stderr, r.stderr
 
@@ -269,6 +276,49 @@ def main():
          "requires an array variable"),
         ("[1, 2].append(3)", "requires an array variable"),
         ("var a = [1]; a.sort()", "array method 'sort' is not in the S6e subset"),
+        ("let s = \"a\"; print(s)", "print of a String is not in the S7a subset"),
+        ("func f(_ s: String) {}; print(1)",
+         "string parameters are not in the S7a subset"),
+        ("func f() -> String { return \"a\" }; print(1)",
+         "string return values are not in the S7a subset"),
+        ("var s: String? = nil; print(1)",
+         "optional strings are not in the S7a subset"),
+        ("struct S { var s: String }; print(1)",
+         "string fields are not in the S7a subset"),
+        ("class C { var s: String; init() { self.s = \"a\" } }; print(1)",
+         "string fields are not in the S7a subset"),
+        ("actor A { var s: String; init() { self.s = \"a\" } }; print(1)",
+         "string fields are not in the S7a subset"),
+        ("enum E { case a(String) }; print(1)",
+         "strings in enum payloads are not in the S7a subset"),
+        ("protocol P { var s: String { get } }; print(1)",
+         "string protocol properties are not in the S7a subset"),
+        ("let t = (\"a\", 1); print(1)",
+         "strings in tuples are not in the S7a subset"),
+        ("print(\"a\\(1)\")", "string interpolation is not in the S7a subset"),
+        ("print(\"\\u{41}\")", "'\\u{...}' escapes are not in the S7a subset"),
+        ("print(\"é\")", "non-ASCII string literals are not in the S7a subset"),
+        ("let s = \"\\q\"; print(1)", "unknown escape"),
+        ("let s = \"abc\nprint(1)", "unterminated string literal"),
+        ("let s = \"" + "a" * 65 + "\"; print(1)",
+         "string literal exceeds the 64-character limit"),
+        ("let s = \"a\" * \"b\"; print(1)",
+         "operator '*' is not supported for String"),
+        ("let s = \"a\" + 1; print(1)",
+         "string operators require two String values"),
+        ("let s = \"a\"; print(s.uppercased())",
+         "String method 'uppercased' is not in the S7a subset"),
+        ("let s = \"a\"; print(s.isEmpty())",
+         "String 'isEmpty' is a property, not a method"),
+        ("let s = \"a\"; print(s.count())",
+         "String count is a property, not a method"),
+        ("let s = \"a\"; print(s[0])", "subscript requires an array value"),
+        ("let s = \"a\"; switch s { default: print(1) }",
+         "switch on a String is not in the S7a subset"),
+        ("var s = \"a\"; s += \"b\"; print(1)",
+         "string '+=' is not in the S7a subset"),
+        ("let c = \"" + "x" * 40 + "\" + \"" + "y" * 40 + "\"; print(1)",
+         "constant string concatenation exceeds"),
         ("var a = [1]; a.append(true)", "type mismatch"),
         ("var a = [1]; a.removeLast(1, 2)", "expects no arguments"),
         ("func f(_ a: inout [Int]) { }; var a = [1, 2]; f(&a[0])",
@@ -1951,6 +2001,130 @@ if a.contains(7) {
 }
 print(t * 1000 + total(a) + a.count * 10 + gone + (a.first ?? 0) + bonus)
 """, 306114),
+        "strings": ("""let a = "hello"
+print(a.count)
+print(a.isEmpty)
+let b = ""
+print(b.count)
+print(b.isEmpty)
+let c = "hello, " + "world"
+print(c.count)
+print(c == "hello, world")
+print(c != "hello")
+print(c < "hello, xyz")
+print(c <= "hello, world")
+print(c > "abc")
+print(c >= "hello, world")
+print(a.hasPrefix("he"))
+print(a.hasPrefix("lo"))
+print(a.hasSuffix("lo"))
+print(a.hasSuffix("he"))
+var d = a
+d = d + "!"
+print(d.count)
+print(d == "hello!")
+var e = "abc"
+e = "x"
+print(e.count)
+print(e == "x")
+""", """5
+false
+0
+true
+12
+true
+true
+true
+true
+true
+true
+true
+false
+true
+false
+6
+true
+1
+true
+"""),
+        "strings_ops": (r"""func score() -> Int {
+    let x = "abc"
+    let y = "abd"
+    var s = 0
+    if x < y { s = s + 1 }
+    if y > x { s = s + 10 }
+    if x != y { s = s + 100 }
+    if x == x { s = s + 1000 }
+    if x.hasPrefix("ab") { s = s + 10000 }
+    if y.hasSuffix("bd") { s = s + 100000 }
+    return s
+}
+print(score())
+let esc = "a\tb\nc\\d\"e"
+print(esc.count)
+print(esc == "a\tb\nc\\d\"e")
+print("".isEmpty)
+print("x".isEmpty)
+print("" == "")
+print("a" < "aa")
+print("aa" > "a")
+print("ab" < "b")
+print("b" < "ab")
+print("".hasPrefix(""))
+print("abc".hasSuffix(""))
+var v = "start"
+v = v + "-middle"
+v = "end"
+print(v.count)
+print(v == "end")
+print(v >= "end")
+print(v <= "end")
+print("a" < "")
+""", """111111
+9
+true
+true
+false
+true
+true
+true
+true
+false
+true
+true
+3
+true
+true
+true
+false
+"""),
+        "strings_rtl": ("""func score() -> Int {
+    var s = 0
+    let a = "cfabric"
+    let b = "swift"
+    if a != b {
+        s = s + 1
+    }
+    if a.hasPrefix("cf") {
+        s = s + 10
+    }
+    if b.hasSuffix("ft") {
+        s = s + 100
+    }
+    let c = a + "-" + b
+    if c == "cfabric-swift" {
+        s = s + 1000
+    }
+    s = s + c.count * 10000
+    return s
+}
+var t = score()
+var u = "abc" < "abd"
+if u {
+    t = t + 100000
+}
+print(t)
+""", 231111),
     }
     def expected_text(want):
         return want if isinstance(want, str) else f"{want}\n"
@@ -2443,9 +2617,10 @@ print(t * 1000 + total(a) + a.count * 10 + gone + (a.first ?? 0) + bonus)
                     s2_cases["inout_recursive"][0], 105, recursive=True)
             run_rtl("array_methods_rtl",
                     s2_cases["array_methods_rtl"][0], 306114)
+            run_rtl("strings_rtl", s2_cases["strings_rtl"][0], 231111)
             if shutil.which("yosys"):
                 for name in ("inout_arrays_rtl", "inout_replace_rtl",
-                             "array_methods_rtl"):
+                             "array_methods_rtl", "strings_rtl"):
                     design = Path(tmp) / f"{name}_design.v"
                     d = compiler("--verilog", "--lang=swift", "-e",
                                  s2_cases[name][0], "-o", str(design))

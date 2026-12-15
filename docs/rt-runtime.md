@@ -283,7 +283,11 @@ return buffer, and the caller writes those counts back into its own count
 flops. No capability, port or memory region is added. S6e's array members
 (`isEmpty`, `first`/`last`, `contains`, `append`, `insert`, `remove`,
 `removeAll`) are ordinary memory loops plus count-slot updates guarded by the
-64-element storage; they add no capability either.
+64-element storage; they add no capability either. S7a `String` values are a
+pointer plus a character count over one-character words, and literals,
+concatenation, comparison and `hasPrefix`/`hasSuffix` are bounded memory loops
+as well, so they add no capability. String output needs a new character-output
+capability and is deferred.
 `for-in` over ranges/arrays lowers to ordinary loops. Non-actor RTL reaches the
 shared memory port; actor programs reject arrays because their kernels cannot
 share that bus. Protocol-extension defaults add no capability either: each

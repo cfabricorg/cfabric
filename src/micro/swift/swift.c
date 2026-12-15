@@ -20,12 +20,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef enum { SW_EOF, SW_ID, SW_INT, SW_SYM } SwKind;
+typedef enum { SW_EOF, SW_ID, SW_INT, SW_STR, SW_SYM } SwKind;
 
 typedef struct {
     SwKind kind;
-    char text[64];
-    long long value;
+    char text[96];
+    long long value;      /* integer value, or the character count for SW_STR */
     int line;
 } SwToken;
 
@@ -56,6 +56,7 @@ typedef struct {
 #define SW_MAX_ACTOR_TOTAL 8
 #define SW_MAX_PROTO_PROPS 8
 #define SW_MAX_ARRAY 64
+#define SW_MAX_STRING 64
 #define SW_RETBUF_WORDS (SW_MAX_WIRES * 2)
 #define SW_ACTOR_DEPTH 8
 /* Eight async-let sites plus one synchronous wait can have nine 3-word
@@ -73,10 +74,10 @@ typedef struct {
 
 typedef enum {
     SW_T_INT, SW_T_BOOL, SW_T_ENUM, SW_T_OPTIONAL, SW_T_STRUCT, SW_T_CLASS,
-    SW_T_PROTOCOL, SW_T_ACTOR, SW_T_ARRAY, SW_T_RANGE
+    SW_T_PROTOCOL, SW_T_ACTOR, SW_T_ARRAY, SW_T_RANGE, SW_T_STRING
 } SwTKind;
 
-enum { SW_TYPE_INT = 0, SW_TYPE_BOOL = 1 };
+enum { SW_TYPE_INT = 0, SW_TYPE_BOOL = 1, SW_TYPE_STRING = 2 };
 #define SW_TYPE_NIL       (-1)
 #define SW_TYPE_INVALID   (-2)
 #define SW_TYPE_SOME      (-3)
@@ -281,6 +282,7 @@ typedef struct {
     unsigned actor_token_slot;
     int pending_count;
     int array_site_count;
+    int string_site_count;
     unsigned pending_token_slot[SW_MAX_PENDING];
     unsigned pending_ready_slot[SW_MAX_PENDING];
     unsigned pending_result_slot[SW_MAX_PENDING];
@@ -528,6 +530,8 @@ static uint16_t sw_call_raw(SwiftParser *p, unsigned core, const uint16_t *flat,
 static unsigned sw_new_slot(IPCore *core);
 static uint16_t sw_read_slot(unsigned slot);
 static void sw_write_slot(unsigned slot, uint16_t value);
+static void sw_array_copy_dynamic(SwiftParser *p, uint16_t dest, uint16_t src,
+                                  uint16_t count, int line);
 
 static uint16_t sw_glob_addr(uint32_t off) {
     return sw_node(OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
@@ -866,6 +870,7 @@ static int sw_type_intern(SwiftParser *p, SwTKind kind, int ref, int inner) {
 static int sw_type_lookup(SwiftParser *p, const char *name, int line) {
     if (!strcmp(name, "Int")) return SW_TYPE_INT;
     if (!strcmp(name, "Bool")) return SW_TYPE_BOOL;
+    if (!strcmp(name, "String")) return SW_TYPE_STRING;
     for (int i = 0; i < p->enum_count; i++)
         if (!strcmp(p->enums[i].name, name)) return p->enums[i].type_id;
     for (int i = 0; i < p->struct_count; i++)
@@ -891,6 +896,7 @@ static int sw_type_nvals(SwiftParser *p, int type) {
         return en->has_payload ? 1 + en->payload_nvals : 1;
     }
     if (t->kind == SW_T_ARRAY || t->kind == SW_T_RANGE) return 2;
+    if (t->kind == SW_T_STRING) return 2;
     return 1;
 }
 
@@ -928,6 +934,10 @@ static int sw_is_array(SwiftParser *p, int type) {
 
 static int sw_is_range(SwiftParser *p, int type) {
     return type >= 0 && p->types[type].kind == SW_T_RANGE;
+}
+
+static int sw_is_string(SwiftParser *p, int type) {
+    return type >= 0 && p->types[type].kind == SW_T_STRING;
 }
 
 static SwVal sw_optional_none(SwiftParser *p, int want, int line) {
@@ -1025,6 +1035,11 @@ static SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
     if (v.type == SW_TYPE_INVALID)
         cf_die(line, "swift: invalid initializer");
     if (v.type == want) return v;
+    if (wt->kind == SW_T_STRING) {
+        if (!sw_is_string(p, v.type))
+            cf_die(line, "swift: type mismatch: expected a String");
+        return v;
+    }
     if (wt->kind == SW_T_ARRAY) {
         if (!sw_is_array(p, v.type))
             cf_die(line, "swift: type mismatch: expected an array");
@@ -1201,6 +1216,47 @@ static void sw_next(SwLexer *l) {
         t->kind = SW_INT;
         return;
     }
+    if (c == '"') {
+        l->pos++;
+        int n = 0;
+        for (;;) {
+            char ch = l->src[l->pos];
+            if (!ch || ch == '\n')
+                cf_die(l->line, "swift: unterminated string literal");
+            if (ch == '"') { l->pos++; break; }
+            l->pos++;
+            if (ch == '\\') {
+                char e = l->src[l->pos];
+                if (!e) cf_die(l->line, "swift: unterminated string literal");
+                if (e == '(')
+                    cf_die(l->line, "swift: string interpolation is not in the S7a subset");
+                if (e == 'u')
+                    cf_die(l->line, "swift: '\\u{...}' escapes are not in the S7a subset");
+                switch (e) {
+                case 'n': ch = '\n'; break;
+                case 't': ch = '\t'; break;
+                case 'r': ch = '\r'; break;
+                case '0': ch = '\0'; break;
+                case '\\': ch = '\\'; break;
+                case '"': ch = '"'; break;
+                case '\'': ch = '\''; break;
+                default:
+                    cf_die(l->line, "swift: unknown escape '\\%c' in string literal", e);
+                }
+                l->pos++;
+            }
+            if ((unsigned char)ch > 0x7f)
+                cf_die(l->line, "swift: non-ASCII string literals are not in the S7a subset");
+            if (n == SW_MAX_STRING)
+                cf_die(l->line, "swift: string literal exceeds the %d-character limit",
+                       SW_MAX_STRING);
+            t->text[n++] = ch;
+        }
+        t->text[n] = 0;
+        t->value = n;
+        t->kind = SW_STR;
+        return;
+    }
     static const char *three[] = {"===", "!==", "..<", "...", NULL};
     for (int i = 0; three[i]; i++) {
         if (l->src[l->pos] == three[i][0] && l->src[l->pos + 1] == three[i][1] &&
@@ -1211,7 +1267,8 @@ static void sw_next(SwLexer *l) {
             return;
         }
     }
-    static const char *two[] = {"->", "==", "!=", "<=", ">=", "&&", "||", "??", NULL};
+    static const char *two[] = {"->", "==", "!=", "<=", ">=", "&&", "||", "??",
+                                "+=", "-=", "*=", "/=", NULL};
     for (int i = 0; two[i]; i++) {
         if (l->src[l->pos] == two[i][0] && l->src[l->pos + 1] == two[i][1]) {
             t->text[0] = two[i][0]; t->text[1] = two[i][1]; t->text[2] = 0;
@@ -1245,9 +1302,12 @@ static int sw_accept_sym(SwiftParser *p, const char *text) {
 static int sw_tuple_type(SwiftParser *p, const int *types, int n, int line) {
     if (n < 1 || n > SW_MAX_FIELDS)
         cf_die(line, "swift: tuple arity out of range");
-    for (int i = 0; i < n; i++)
+    for (int i = 0; i < n; i++) {
         if (sw_is_array(p, types[i]))
             cf_die(line, "swift: arrays in tuples are not in the S6a subset");
+        if (sw_is_string(p, types[i]))
+            cf_die(line, "swift: strings in tuples are not in the S7a subset");
+    }
     for (int i = 0; i < p->struct_count; i++) {
         SwStruct *sd = &p->structs[i];
         if (!sd->is_tuple || sd->nfields != n) continue;
@@ -1314,6 +1374,8 @@ static int sw_parse_type(SwiftParser *p) {
             !strcmp(p->lex.t.text, "??"))) {
         if (sw_is_array(p, t))
             cf_die(line, "swift: optional arrays are not in the S6a subset");
+        if (sw_is_string(p, t))
+            cf_die(line, "swift: optional strings are not in the S7a subset");
         int twice = !strcmp(p->lex.t.text, "??");
         sw_next(&p->lex);
         t = sw_type_intern(p, SW_T_OPTIONAL, 0, t);
@@ -1526,6 +1588,8 @@ static void sw_print_value(SwiftParser *p, int type, SwVal value, int line) {
         cf_die(line, "swift: print of an array is not in the S6a subset");
     if (t->kind == SW_T_RANGE)
         cf_die(line, "swift: print of a range is not in the S6c subset");
+    if (t->kind == SW_T_STRING)
+        cf_die(line, "swift: print of a String is not in the S7a subset");
     if (t->kind == SW_T_PROTOCOL)
         cf_die(line, "swift: print of a protocol value is not in the subset");
     if (t->kind == SW_T_BOOL) {
@@ -2977,9 +3041,224 @@ static SwVal sw_array_method_call(SwiftParser *p, SwVal v, const char *name,
     return (SwVal){0};
 }
 
+/* --- S7a: bounded String values ------------------------------------------ */
+
+static uint32_t sw_string_alloc_site(SwiftParser *p, int capacity,
+                                     const char *what, int line) {
+    if (capacity < 1) capacity = 1;
+    if (capacity > SW_MAX_STRING)
+        cf_die(line, "swift: %s exceeds the %d-character limit", what,
+               SW_MAX_STRING);
+    char name[64];
+    snprintf(name, sizeof(name), "__cf_swift_string_%d", p->string_site_count++);
+    return sw_global_alloc(p, name, (uint32_t)capacity * 8u, 8,
+                           (CType){.base = TY_I64});
+}
+
+/* One character per 64-bit word, like the bounded array representation. */
+static SwVal sw_string_value(SwiftParser *p, const char *text, int len,
+                             int line) {
+    uint32_t off = sw_string_alloc_site(p, len, "string literal", line);
+    uint16_t base = sw_glob_addr(off);
+    uint8_t aux = sw_mem_aux_i64();
+    for (int i = 0; i < len; i++)
+        sw_node(OP_MEM_ST, 0, aux, base, WIRE_NONE,
+                sw_const((unsigned char)text[i]), i * 8);
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = SW_TYPE_STRING;
+    out.n = 2;
+    out.w[0] = base;
+    out.w[1] = sw_const(len);
+    return out;
+}
+
+static void sw_string_store(SwiftParser *p, SwVar *v, SwVal value, int line) {
+    uint16_t dest = sw_read_slot(v->slots[0]);
+    sw_write_slot(v->slots[1], value.w[1]);
+    sw_array_copy_dynamic(p, dest, value.w[0], value.w[1], line);
+}
+
+/* Concatenation clamps to the physical 64-character storage; a constant
+ * overflow is diagnosed instead. */
+static SwVal sw_string_concat(SwiftParser *p, SwVal a, SwVal b, int line) {
+    if (a.n != 2 || b.n != 2) cf_die(line, "swift: malformed String value");
+    long long alen, blen;
+    if (sw_const_eval(a.w[1], &alen, 0) && sw_const_eval(b.w[1], &blen, 0) &&
+        alen + blen > SW_MAX_STRING)
+        cf_die(line, "swift: constant string concatenation exceeds the "
+               "%d-character limit", SW_MAX_STRING);
+    uint32_t off = sw_string_alloc_site(p, SW_MAX_STRING,
+                                        "string concatenation", line);
+    uint16_t dst = sw_glob_addr(off);
+    sw_array_copy_dynamic(p, dst, a.w[0], a.w[1], line);
+    uint16_t room = sw_node(OP_SUB, FLAG_PURE, 0, sw_const(SW_MAX_STRING),
+                            a.w[1], WIRE_NONE, 0);
+    unsigned take_slot = sw_new_slot(p->core);
+    sw_write_slot(take_slot, b.w[1]);
+    uint32_t fit = cf_new_label(line);
+    uint32_t after = cf_new_label(line);
+    uint16_t over = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GT, b.w[1],
+                            room, WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, over, WIRE_NONE, WIRE_NONE, (int32_t)fit);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)after);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)fit);
+    sw_write_slot(take_slot, room);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)after);
+    uint16_t take = sw_read_slot(take_slot);
+    uint16_t dst2 = sw_array_elem_addr(p, dst, a.w[1], line);
+    sw_array_copy_dynamic(p, dst2, b.w[0], take, line);
+    uint16_t len = sw_node(OP_ADD, FLAG_PURE, 0, a.w[1], take, WIRE_NONE, 0);
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = SW_TYPE_STRING;
+    out.n = 2;
+    out.w[0] = dst;
+    out.w[1] = len;
+    return out;
+}
+
+/* Lexicographic comparison (ASCII bytes): -1, 0 or 1. */
+static uint16_t sw_string_cmp(SwiftParser *p, SwVal a, SwVal b, int line) {
+    unsigned i_slot = sw_new_slot(p->core);
+    unsigned cmp_slot = sw_new_slot(p->core);
+    sw_write_slot(i_slot, sw_const(0));
+    sw_write_slot(cmp_slot, sw_const(0));
+    uint32_t loop = cf_new_label(line);
+    uint32_t next = cf_new_label(line);
+    uint32_t differ = cf_new_label(line);
+    uint32_t lens = cf_new_label(line);
+    uint32_t neg = cf_new_label(line);
+    uint32_t pos = cf_new_label(line);
+    uint32_t done = cf_new_label(line);
+    uint8_t aux = sw_mem_aux_i64();
+
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+    uint16_t i = sw_read_slot(i_slot);
+    uint16_t in_a = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, a.w[1],
+                            WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, in_a, WIRE_NONE, WIRE_NONE, (int32_t)lens);
+    uint16_t in_b = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, b.w[1],
+                            WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, in_b, WIRE_NONE, WIRE_NONE, (int32_t)lens);
+    uint16_t a_addr = sw_array_elem_addr(p, a.w[0], i, line);
+    uint16_t ca = sw_node(OP_MEM_LD, FLAG_PURE, aux, a_addr, WIRE_NONE,
+                          WIRE_NONE, 0);
+    uint16_t b_addr = sw_array_elem_addr(p, b.w[0], i, line);
+    uint16_t cb = sw_node(OP_MEM_LD, FLAG_PURE, aux, b_addr, WIRE_NONE,
+                          WIRE_NONE, 0);
+    uint16_t eq = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, ca, cb,
+                          WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, eq, WIRE_NONE, WIRE_NONE, (int32_t)next);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)differ);
+
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
+    uint16_t inc = sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0);
+    sw_write_slot(i_slot, inc);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)differ);
+    uint16_t lt = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, ca, cb,
+                          WIRE_NONE, 0);
+    sw_write_slot(cmp_slot, sw_node(OP_MUX, FLAG_PURE, 0, sw_const(-1),
+                                    sw_const(1), lt, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)lens);
+    uint16_t a_shorter = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT,
+                                 a.w[1], b.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, a_shorter, WIRE_NONE, WIRE_NONE, (int32_t)neg);
+    uint16_t a_longer = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GT,
+                                a.w[1], b.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, a_longer, WIRE_NONE, WIRE_NONE, (int32_t)pos);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)neg);
+    sw_write_slot(cmp_slot, sw_const(-1));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)pos);
+    sw_write_slot(cmp_slot, sw_const(1));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    return sw_read_slot(cmp_slot);
+}
+
+static SwVal sw_string_compare(SwiftParser *p, SwVal a, SwVal b,
+                               const char *op, int line) {
+    uint16_t cmp = sw_string_cmp(p, a, b, line);
+    uint8_t cc = CC_EQ;
+    if (!strcmp(op, "==")) cc = CC_EQ;
+    else if (!strcmp(op, "!=")) cc = CC_NE;
+    else if (!strcmp(op, "<")) cc = CC_LT;
+    else if (!strcmp(op, "<=")) cc = CC_LE;
+    else if (!strcmp(op, ">")) cc = CC_GT;
+    else if (!strcmp(op, ">=")) cc = CC_GE;
+    else cf_die(line, "swift: operator '%s' is not supported for String in the "
+                 "S7a subset", op);
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = SW_TYPE_BOOL;
+    out.n = 1;
+    out.w[0] = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, cc, cmp, sw_const(0),
+                       WIRE_NONE, 0);
+    return out;
+}
+
+static SwVal sw_string_has_affix(SwiftParser *p, SwVal s, SwVal affix,
+                                 int suffix, int line) {
+    if (s.n != 2 || affix.n != 2) cf_die(line, "swift: malformed String value");
+    unsigned res_slot = sw_new_slot(p->core);
+    sw_write_slot(res_slot, sw_const(0));
+    uint32_t loop = cf_new_label(line);
+    uint32_t next = cf_new_label(line);
+    uint32_t hit = cf_new_label(line);
+    uint32_t done = cf_new_label(line);
+    uint16_t too_long = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GT,
+                                affix.w[1], s.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, too_long, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    uint16_t start = suffix
+        ? sw_node(OP_SUB, FLAG_PURE, 0, s.w[1], affix.w[1], WIRE_NONE, 0)
+        : sw_const(0);
+    unsigned i_slot = sw_new_slot(p->core);
+    sw_write_slot(i_slot, sw_const(0));
+    uint8_t aux = sw_mem_aux_i64();
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+    uint16_t i = sw_read_slot(i_slot);
+    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i,
+                            affix.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, (int32_t)hit);
+    uint16_t s_idx = sw_node(OP_ADD, FLAG_PURE, 0, start, i, WIRE_NONE, 0);
+    uint16_t s_addr = sw_array_elem_addr(p, s.w[0], s_idx, line);
+    uint16_t cs = sw_node(OP_MEM_LD, FLAG_PURE, aux, s_addr, WIRE_NONE,
+                          WIRE_NONE, 0);
+    uint16_t f_addr = sw_array_elem_addr(p, affix.w[0], i, line);
+    uint16_t cf = sw_node(OP_MEM_LD, FLAG_PURE, aux, f_addr, WIRE_NONE,
+                          WIRE_NONE, 0);
+    uint16_t eq = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, cs, cf,
+                          WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, eq, WIRE_NONE, WIRE_NONE, (int32_t)next);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
+    sw_write_slot(i_slot, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1),
+                                  WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)hit);
+    sw_write_slot(res_slot, sw_const(1));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = SW_TYPE_BOOL;
+    out.n = 1;
+    out.w[0] = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                       sw_read_slot(res_slot), sw_const(0), WIRE_NONE, 0);
+    return out;
+}
+
 static SwVal sw_primary(SwiftParser *p) {
     SwToken tok = p->lex.t;
     int line = tok.line;
+    if (tok.kind == SW_STR) {
+        sw_next(&p->lex);
+        return sw_string_value(p, tok.text, (int)tok.value, line);
+    }
     if (tok.kind == SW_INT) {
         sw_next(&p->lex);
         SwVal v;
@@ -3257,6 +3536,50 @@ static SwVal sw_postfix(SwiftParser *p) {
         char field[48];
         snprintf(field, sizeof(field), "%s", p->lex.t.text);
         sw_next(&p->lex);
+        if (sw_is_string(p, v.type)) {
+            int is_call = p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(");
+            if (!strcmp(field, "count")) {
+                if (is_call)
+                    cf_die(line, "swift: String count is a property, not a method");
+                SwVal out;
+                memset(&out, 0, sizeof(out));
+                out.type = SW_TYPE_INT;
+                out.n = 1;
+                out.w[0] = v.w[1];
+                v = out;
+                continue;
+            }
+            if (!strcmp(field, "isEmpty")) {
+                if (is_call)
+                    cf_die(line, "swift: String 'isEmpty' is a property, not a method");
+                SwVal out;
+                memset(&out, 0, sizeof(out));
+                out.type = SW_TYPE_BOOL;
+                out.n = 1;
+                out.w[0] = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                                   v.w[1], sw_const(0), WIRE_NONE, 0);
+                v = out;
+                continue;
+            }
+            if (!strcmp(field, "hasPrefix") || !strcmp(field, "hasSuffix")) {
+                if (!is_call)
+                    cf_die(line, "swift: String method '%s' must be called", field);
+                SwVal args[64];
+                unsigned nargs = 0;
+                sw_parse_call_args(p, args, &nargs, line);
+                if (nargs != 1)
+                    cf_die(line, "swift: '%s' expects 1 argument, got %u",
+                           field, nargs);
+                SwVal affix = sw_convert(p, args[0], SW_TYPE_STRING, line);
+                v = sw_string_has_affix(p, v, affix,
+                                        !strcmp(field, "hasSuffix"), line);
+                continue;
+            }
+            if (is_call)
+                cf_die(line, "swift: String method '%s' is not in the S7a subset",
+                       field);
+            cf_die(line, "swift: String has no member '%s'", field);
+        }
         if (sw_is_array(p, v.type)) {
             int is_call = p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(");
             if (!strcmp(field, "count")) {
@@ -3490,6 +3813,15 @@ static SwVal sw_unary(SwiftParser *p) {
 
 static SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
                        int line) {
+    if (sw_is_string(p, left.type) || sw_is_string(p, right.type)) {
+        if (!sw_is_string(p, left.type) || !sw_is_string(p, right.type))
+            cf_die(line, "swift: string operators require two String values");
+        if (left.n != 2 || right.n != 2)
+            cf_die(line, "swift: malformed String value");
+        if (!strcmp(op, "+"))
+            return sw_string_concat(p, left, right, line);
+        return sw_string_compare(p, left, right, op, line);
+    }
     if (!strcmp(op, "..<") || !strcmp(op, "...")) {
         uint16_t lo = sw_int_wire(p, left, "range start", line);
         uint16_t hi = sw_int_wire(p, right, "range end", line);
@@ -3837,6 +4169,14 @@ static void sw_add_local(SwiftParser *p, const char *name, int type, SwVal value
         sw_write_slot(v->slots[1], value.w[1]);
         sw_array_copy_count(p, sw_read_slot(v->slots[0]), value.w[0],
                             value.w[1], SW_MAX_ARRAY, line);
+        return;
+    }
+    if (sw_is_string(p, type)) {
+        uint32_t off = sw_string_alloc_site(p, SW_MAX_STRING, "string local", line);
+        value = sw_convert(p, value, type, line);
+        if (value.n != 2) cf_die(line, "swift: malformed String value");
+        sw_write_slot(v->slots[0], sw_glob_addr(off));
+        sw_string_store(p, v, value, line);
         return;
     }
     sw_write_var(p, v, value);
@@ -4350,6 +4690,8 @@ static void sw_switch(SwiftParser *p) {
         cf_die(line, "swift: switch on a range is not in the S6c subset");
     if (sw_is_bool(p, scrut.type))
         cf_die(line, "swift: switch on Bool is not in the subset");
+    if (sw_is_string(p, scrut.type))
+        cf_die(line, "swift: switch on a String is not in the S7a subset");
     uint32_t end_label = cf_new_label(line);
     if (p->break_depth == SW_MAX_BREAK)
         cf_die(line, "swift: nested switch/while too deep");
@@ -4811,6 +5153,15 @@ static void sw_stmt(SwiftParser *p) {
             SwVar *v = sw_var(p, name.text, name.line);
             if (v->is_pending)
                 cf_die(name.line, "swift: cannot assign to async let value '%s'", v->name);
+            if (sw_is_string(p, v->type)) {
+                if (path_n != 0)
+                    cf_die(path_line, "swift: String members are not assignable in S7a");
+                value = sw_convert(p, value, v->type, path_line);
+                if (value.n != 2)
+                    cf_die(path_line, "swift: malformed String value");
+                sw_string_store(p, v, value, path_line);
+                return;
+            }
             if (sw_is_array(p, v->type)) {
                 if (path_n != 0)
                     cf_die(path_line, "swift: array members are not assignable in S6a");
@@ -4968,6 +5319,13 @@ static void sw_stmt(SwiftParser *p) {
             for (int j = 0; j < vn; j++)
                 sw_write_slot(v->slots[off + j], value.w[j]);
             return;
+        }
+        if (ok && p->lex.t.kind == SW_SYM &&
+            !strcmp(p->lex.t.text, "+=")) {
+            SwVar *sv = sw_find_var(p, name.text);
+            if (sv && sw_is_string(p, sv->type))
+                cf_die(p->lex.t.line,
+                       "swift: string '+=' is not in the S7a subset; use 's = s + ...'");
         }
         p->lex.pos = save.pos;
         p->lex.line = save.line;
@@ -5197,6 +5555,8 @@ static void sw_enum_def(SwiftParser *p) {
                     int ft = sw_parse_type(p);
                     if (sw_is_array(p, ft))
                         cf_die(cline, "swift: arrays in enum payloads are not in the S6a subset");
+                    if (sw_is_string(p, ft))
+                        cf_die(cline, "swift: strings in enum payloads are not in the S7a subset");
                     int fi = ec->nfields++;
                     snprintf(ec->field_names[fi], sizeof(ec->field_names[fi]), "%s", label);
                     ec->field_types[fi] = ft;
@@ -5294,6 +5654,8 @@ static void sw_struct_def(SwiftParser *p) {
         int ftype = sw_parse_type(p);
         if (sw_is_array(p, ftype))
             cf_die(p->lex.t.line, "swift: array fields are not in the S6a subset");
+        if (sw_is_string(p, ftype))
+            cf_die(p->lex.t.line, "swift: string fields are not in the S7a subset");
         for (int i = 0; i < sd->nfields; i++)
             if (!strcmp(sd->fields[i].name, fname))
                 cf_die(p->lex.t.line, "swift: duplicate field '%s'", fname);
@@ -5371,6 +5733,8 @@ static int sw_parse_signature(SwiftParser *p, char params[16][48], int ptypes[16
         if (nparams == 16) cf_die(line, "swift: too many parameters");
         snprintf(params[nparams], sizeof(params[0]), "%s", pname.text);
         ptypes[nparams] = sw_parse_type(p);
+        if (sw_is_string(p, ptypes[nparams]))
+            cf_die(line, "swift: string parameters are not in the S7a subset");
         if (is_inout) {
             if (!sw_is_array(p, ptypes[nparams]))
                 cf_die(line, "swift: only 'inout [Int]' parameters are supported in "
@@ -5383,6 +5747,8 @@ static int sw_parse_signature(SwiftParser *p, char params[16][48], int ptypes[16
     sw_expect_sym(p, ")");
     int ret_type = 0;
     if (sw_accept_sym(p, "->")) ret_type = sw_parse_type(p);
+    if (sw_is_string(p, ret_type))
+        cf_die(line, "swift: string return values are not in the S7a subset");
     int flat = 0;
     for (unsigned i = 0; i < nparams; i++)
         flat += sw_type_nvals(p, ptypes[i]);
@@ -5480,6 +5846,8 @@ static void sw_protocol_def(SwiftParser *p) {
             int ptype = sw_parse_type(p);
             if (sw_is_array(p, ptype))
                 cf_die(pline, "swift: array protocol properties are not in the S6a subset");
+            if (sw_is_string(p, ptype))
+                cf_die(pline, "swift: string protocol properties are not in the S7a subset");
             sw_expect_sym(p, "{");
             if (!(p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "get")))
                 cf_die(pline, "swift: protocol property '%s' requires { get } or { get set }",
@@ -5619,6 +5987,8 @@ static void sw_class_def(SwiftParser *p) {
             int ftype = sw_parse_type(p);
             if (sw_is_array(p, ftype))
                 cf_die(fline, "swift: array fields are not in the S6a subset");
+            if (sw_is_string(p, ftype))
+                cf_die(fline, "swift: string fields are not in the S7a subset");
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "="))
                 cf_die(fline, "swift: class field default values are not in the subset; assign in init");
             int fn = sw_type_nvals(p, ftype);
@@ -5746,6 +6116,8 @@ static void sw_actor_def(SwiftParser *p) {
             int ftype = sw_parse_type(p);
             if (sw_is_array(p, ftype))
                 cf_die(fline, "swift: array fields are not in the S6a subset");
+            if (sw_is_string(p, ftype))
+                cf_die(fline, "swift: string fields are not in the S7a subset");
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "="))
                 cf_die(fline, "swift: actor field default values are not in the S5b subset; assign in init");
             int fn = sw_type_nvals(p, ftype);
@@ -6714,7 +7086,8 @@ void swift_compile_pipeline(const char *source, const char *path) {
     /* Types 0 and 1 are Int and Bool. */
     p.types[SW_TYPE_INT] = (SwType){SW_T_INT, 0, 0};
     p.types[SW_TYPE_BOOL] = (SwType){SW_T_BOOL, 0, 0};
-    p.type_count = 2;
+    p.types[SW_TYPE_STRING] = (SwType){SW_T_STRING, 0, 0};
+    p.type_count = 3;
 
     p.main_core = g_cf.core_count++;
     IPCore *main = &g_cf.cores[p.main_core];

@@ -418,8 +418,9 @@ constructors, short-circuit `&&`/`||`, distinct `Bool` semantics, non-scalar
 class/struct/enum protocol conformers with tag dispatch, mutating value methods,
 protocol properties and protocol-extension default methods, S6a/S6b/S6c/S6d/S6e/
 S6f bounded `[Int]` arrays with parameters, returns, ranges, slices, `inout`
-element mutation, whole-array replacement and dynamic members/methods,
-compared against `swiftc -O`.
+element mutation, whole-array replacement and dynamic members/methods, S7a
+ASCII `String` values with concatenation, comparison and prefix/suffix
+queries, compared against `swiftc -O`.
 
 Division is the first feature that cost real hardware — about 800 LUTs for the
 divider, paid by every program because the opcodes live in the interpreter — and
@@ -544,6 +545,15 @@ and update the count slot, and the same S6f write-back carries the new length
 out of an inout callee. Appends and inserts are guarded by the 64-element
 storage rather than growing it, and empty or out-of-range operations are
 guarded no-ops, both documented divergences from Swift.
+
+S7a adds ASCII `String` values without a new runtime capability. A string is a
+pointer plus a character count over one-character words, so literals,
+concatenation, lexicographic comparison, `count`, `isEmpty` and
+`hasPrefix`/`hasSuffix` are bounded memory loops and slot updates like the
+array operators; concatenation clamps to the 64-character storage and constant
+overflow is a diagnostic. Printing a string needs a character-output capability
+for RTL parity and is deferred to S7b, together with string parameters/returns,
+interpolation and Unicode.
 
 ## What would make this plan wrong
 

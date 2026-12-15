@@ -196,6 +196,19 @@ S2 additions:
   diagnostics, and mutating through an `inout` parameter updates the caller's
   length through the S6f write-back. Mutating calls are statement-shaped; using
   their `Void` result as a value is diagnosed.
+- strings (S7a): the `String` type with ASCII literals and the escapes
+  `\n`, `\t`, `\r`, `\0`, `\\`, `\"` and `\'`; locals, `let`/`var`
+  bindings, value-semantics copies and reassignment; `+` concatenation;
+  lexicographic `==`, `!=`, `<`, `<=`, `>` and `>=`; `.count` (characters),
+  `.isEmpty`, `.hasPrefix(...)` and `.hasSuffix(...)`. A string value is a
+  pointer plus a character count over at most 64 one-character words, like the
+  bounded array representation. Concatenation clamps to 64 characters at
+  runtime, and a constant overflow is diagnosed. String literals are ASCII
+  only; `print` of a String, interpolation (`"\(x)"`), `\u{...}` escapes,
+  optional strings, string parameters/returns, and strings in fields, enum
+  payloads or tuples are outside S7a and diagnosed. Strings do not add a
+  runtime capability yet: all operations are bounded memory loops, so string
+  programs are observed through `Int`/`Bool` expressions rather than printed.
 - tuples: `(Int, Int)` types, `(a, b)` literals, `.0`/`.1` field access and
   assignment, tuple parameters and returns, declaration destructuring
   (`let (a, b) = ...`) and assignment destructuring to existing variables
@@ -301,8 +314,9 @@ concurrent FSMDs do not share external memory.
 
 Not in the subset: live index-preserving `ArraySlice` views, array
 fields/enum payloads/tuples/optionals, array parameters or returns on
-class/struct/protocol methods, arrays in actor programs, strings, generics,
-closures, ARC, throwing functions, and the full Swift standard library. Actor
+class/struct/protocol methods, arrays in actor programs, string
+I/O/interpolation/parameters and Unicode strings, generics, closures, ARC,
+throwing functions, and the full Swift standard library. Actor
 calls are the restricted S5b/S5c/S5d subset above rather than general Swift
 concurrency. Division by zero and dynamic out-of-bounds array/slice access use
 the hardware semantics, unlike Swift's traps; the benchmark kernels and array
@@ -325,20 +339,23 @@ calls, multiple instances/aliases,
 returns, helper-function arrays, `inout` array element mutation, forwarding,
 whole-array replacement and recursive inout fills, dynamic members and methods
 (`isEmpty`, `first`/`last`, `contains`, `append`, `insert`, `remove`,
-`removeAll`), ranges, `for-in`, array iteration and slices,
+`removeAll`), ASCII `String` literals, concatenation, comparisons, `count`,
+`isEmpty` and `hasPrefix`/`hasSuffix`, ranges, `for-in`, array iteration and
+slices,
 mutual recursion, non-scalar/multi-argument printing, compared against
 `swiftc -O` when it is installed), and Verilator runs of non-recursive,
 self-recursive, struct-return, SCC-mutual, short-circuit, optional-switch,
 nested-pattern, boolean-condition, multi-clause, optional-constructor,
 Verilog-keyword-name, reference-class, protocol, mutating-value, multi-instance
 actor, queued actor, protocol-default, bounded-array, array-parameter/return,
-`inout`-array element/replacement, array-method and range/slice RTL with Yosys
-synthesis when installed.
+`inout`-array element/replacement, array-method, string and range/slice RTL
+with Yosys synthesis when installed.
 The frontend is enabled in the Makefile build with `MICRO` containing
 `swift` (`CF_MICRO_SWIFT`); the embeddable meson build sets it to 0.
 
 ## Next
 
-Next: live slice views or the remaining Swift features (strings, generics,
+Next: S7b string parameters/returns plus a string-output capability for RTL
+parity, then live slice views or the remaining Swift features (generics,
 closures and ARC, associated types), keeping the micro Q2 conformance gate in
 sync.
