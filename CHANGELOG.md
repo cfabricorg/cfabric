@@ -22,6 +22,14 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift short-circuit operators and optional switch**: `&&` and `||` now
+  lower through control-flow blocks, evaluating the RHS only when required
+  (including chained/nested conditions and side-effectful calls). `switch` now
+  accepts optional scrutinees with `case nil`, `.none`, `.some(let x)`,
+  `let x?`, `_?` and scalar optional literal patterns like `1?`, binding
+  flattened struct/tuple/enum payloads when matched. Unsupported optional
+  patterns diagnose clearly. Added swiftc-oracle and Verilator tests for both;
+  updated Swift docs and roadmap.
 - **Swift S2 completion: tuple assignment destructuring, non-scalar `print`,
   and SCC-based RTL mutual recursion**: tuple patterns can assign existing and
   nested variables (`(a, b) = (b, a)`) with right-hand-side values captured

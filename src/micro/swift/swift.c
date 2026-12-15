@@ -1063,8 +1063,6 @@ static SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
                              left.w[0], 0);
         return r;
     }
-    if (!strcmp(op, "&&") || !strcmp(op, "||"))
-        cf_die(line, "swift: short-circuit '%s' is not in the subset", op);
     int is_eq = !strcmp(op, "==") || !strcmp(op, "!=");
     int has_opt = sw_is_optional(p, left.type) || sw_is_optional(p, right.type) ||
                   left.type == -1 || right.type == -1;
@@ -1132,6 +1130,31 @@ static SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
     return r;
 }
 
+static SwVal sw_short_circuit(SwiftParser *p, SwVal left, const char *op,
+                              int prec, int line) {
+    int is_and = !strcmp(op, "&&");
+    uint16_t lw = sw_scalar(p, left, is_and ? "left operand of '&&'"
+                                            : "left operand of '||'", line);
+    uint16_t result_slot = sw_new_slot(p->core);
+    sw_write_slot(result_slot, sw_const(is_and ? 0 : 1));
+    uint32_t end = cf_new_label(line);
+    sw_node(is_and ? OP_BRZ : OP_BRNZ, 0, 0, lw, WIRE_NONE, WIRE_NONE,
+            (int32_t)end);
+    SwVal right = sw_expr(p, prec + 1);
+    uint16_t rw = sw_scalar(p, right, is_and ? "right operand of '&&'"
+                                             : "right operand of '||'", line);
+    uint16_t truth = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, rw,
+                             sw_const(0), WIRE_NONE, 0);
+    sw_write_slot(result_slot, truth);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = 0;
+    out.n = 1;
+    out.w[0] = sw_read_slot(result_slot);
+    return out;
+}
+
 static SwVal sw_expr(SwiftParser *p, int minprec) {
     SwVal left = sw_unary(p);
     for (;;) {
@@ -1140,6 +1163,10 @@ static SwVal sw_expr(SwiftParser *p, int minprec) {
         if (prec < minprec) break;
         SwToken op = p->lex.t;
         sw_next(&p->lex);
+        if (!strcmp(op.text, "&&") || !strcmp(op.text, "||")) {
+            left = sw_short_circuit(p, left, op.text, prec, op.line);
+            continue;
+        }
         SwVal right = sw_expr(p, !strcmp(op.text, "??") ? prec : prec + 1);
         left = sw_binary(p, left, op.text, right, op.line);
     }
@@ -1408,6 +1435,9 @@ typedef struct {
     long long value;
     int is_enum;
     int case_idx;
+    int is_optional;        /* optional pattern: nil/none, some, or some literal */
+    int optional_some;      /* 1 for .some/let x?/literal?, 0 for nil/.none */
+    int optional_literal;   /* 1 when value must match the payload scalar */
     int has_binding;
     char bind_names[SW_MAX_FIELDS][48];
     int bind_ignore[SW_MAX_FIELDS];
@@ -1419,6 +1449,77 @@ static SwCasePattern sw_case_pattern(SwiftParser *p, int scrut_type) {
     if (p->lex.t.kind == SW_ID &&
         (!strcmp(p->lex.t.text, "let") || !strcmp(p->lex.t.text, "var")))
         sw_next(&p->lex);
+    if (sw_is_optional(p, scrut_type)) {
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nil")) {
+            sw_next(&p->lex);
+            pat.is_optional = 1;
+            pat.optional_some = 0;
+            return pat;
+        }
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
+            sw_next(&p->lex);
+            if (p->lex.t.kind != SW_ID)
+                cf_die(p->lex.t.line, "swift: expected .none or .some in optional case");
+            char name[48];
+            int ln = p->lex.t.line;
+            snprintf(name, sizeof(name), "%s", p->lex.t.text);
+            sw_next(&p->lex);
+            if (!strcmp(name, "none")) {
+                pat.is_optional = 1;
+                pat.optional_some = 0;
+                return pat;
+            }
+            if (!strcmp(name, "some")) {
+                pat.is_optional = 1;
+                pat.optional_some = 1;
+                sw_expect_sym(p, "(");
+                if (p->lex.t.kind == SW_ID &&
+                    (!strcmp(p->lex.t.text, "let") || !strcmp(p->lex.t.text, "var")))
+                    sw_next(&p->lex);
+                if (p->lex.t.kind != SW_ID)
+                    cf_die(p->lex.t.line, "swift: expected a binding in '.some(...)'");
+                snprintf(pat.bind_names[0], sizeof(pat.bind_names[0]), "%s", p->lex.t.text);
+                pat.bind_ignore[0] = !strcmp(p->lex.t.text, "_");
+                pat.has_binding = 1;
+                sw_next(&p->lex);
+                sw_expect_sym(p, ")");
+                return pat;
+            }
+            cf_die(ln, "swift: optional switch only supports .none and .some patterns");
+        }
+        if (p->lex.t.kind == SW_ID) {
+            char name[48];
+            int ln = p->lex.t.line;
+            snprintf(name, sizeof(name), "%s", p->lex.t.text);
+            sw_next(&p->lex);
+            if (!sw_accept_sym(p, "?"))
+                cf_die(ln, "swift: optional binding pattern '%s' must be followed by '?'", name);
+            pat.is_optional = 1;
+            pat.optional_some = 1;
+            snprintf(pat.bind_names[0], sizeof(pat.bind_names[0]), "%s", name);
+            pat.bind_ignore[0] = !strcmp(name, "_");
+            pat.has_binding = 1;
+            return pat;
+        }
+        int neg = 0;
+        if (sw_accept_sym(p, "-")) neg = 1;
+        if (p->lex.t.kind == SW_INT) {
+            int ln = p->lex.t.line;
+            long long value = p->lex.t.value;
+            sw_next(&p->lex);
+            if (!sw_accept_sym(p, "?"))
+                cf_die(ln, "swift: optional literal pattern must end with '?'");
+            int inner = p->types[scrut_type].inner;
+            if (p->types[inner].kind != SW_T_INT)
+                cf_die(ln, "swift: optional literal patterns require an Int payload");
+            pat.is_optional = 1;
+            pat.optional_some = 1;
+            pat.optional_literal = 1;
+            pat.value = neg ? -value : value;
+            return pat;
+        }
+        cf_die(p->lex.t.line, "swift: expected nil, .none, .some(...), let x? or an integer? pattern");
+    }
     if (sw_accept_sym(p, ".")) {
         if (p->lex.t.kind != SW_ID)
             cf_die(p->lex.t.line, "swift: expected an enum case after '.'");
@@ -1492,10 +1593,10 @@ static void sw_switch(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* switch */
     SwVal scrut = sw_expr(p, 1);
+    if (scrut.type < 0)
+        cf_die(line, "swift: switch value has no type");
     if (scrut.n < 1 || sw_is_struct(p, scrut.type))
-        cf_die(line, "swift: switch requires a scalar or payload enum value");
-    if (sw_is_optional(p, scrut.type))
-        cf_die(line, "swift: switch on an optional is not in the subset; unwrap it first");
+        cf_die(line, "swift: switch requires a scalar, enum or optional value");
     uint32_t end_label = cf_new_label(line);
     if (p->break_depth == SW_MAX_BREAK)
         cf_die(line, "swift: nested switch/while too deep");
@@ -1522,10 +1623,35 @@ static void sw_switch(SwiftParser *p) {
                         cf_die(cline, "swift: only one pattern with bindings per case");
                     bind_pat = npats;
                 }
-                uint16_t cv = sw_const(pats[npats].value);
-                uint16_t cmp = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
-                                       scrut.w[0], cv, WIRE_NONE, 0);
-                sw_node(OP_BRNZ, 0, 0, cmp, WIRE_NONE, WIRE_NONE, (int32_t)body);
+                uint16_t cond;
+                if (pats[npats].is_optional) {
+                    if (!sw_is_optional(p, scrut.type))
+                        cf_die(cline, "swift: optional pattern requires an optional switch value");
+                    int inner = p->types[scrut.type].inner;
+                    int inner_n = sw_type_nvals(p, inner);
+                    if (scrut.n != 1 + inner_n)
+                        cf_die(cline, "swift: malformed optional switch value");
+                    if (!pats[npats].optional_some) {
+                        cond = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                                       scrut.w[0], sw_const(0), WIRE_NONE, 0);
+                    } else if (pats[npats].optional_literal) {
+                        uint16_t tag = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                                               scrut.w[0], sw_const(1), WIRE_NONE, 0);
+                        uint16_t val = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                                               scrut.w[1], sw_const(pats[npats].value),
+                                               WIRE_NONE, 0);
+                        cond = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0,
+                                       tag, val, WIRE_NONE, 0);
+                    } else {
+                        cond = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                                       scrut.w[0], sw_const(1), WIRE_NONE, 0);
+                    }
+                } else {
+                    uint16_t cv = sw_const(pats[npats].value);
+                    cond = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                                   scrut.w[0], cv, WIRE_NONE, 0);
+                }
+                sw_node(OP_BRNZ, 0, 0, cond, WIRE_NONE, WIRE_NONE, (int32_t)body);
                 npats++;
                 if (!sw_accept_sym(p, ",")) break;
             }
@@ -1534,23 +1660,41 @@ static void sw_switch(SwiftParser *p) {
             sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)body);
             unsigned saved_vars = p->var_count;
             if (bind_pat >= 0) {
-                if (!sw_is_enum(p, scrut.type))
-                    cf_die(cline, "swift: associated value binding requires an enum");
-                SwEnum *en = &p->enums[p->types[scrut.type].ref];
-                SwEnumCase *ec = &en->cases[pats[bind_pat].case_idx];
-                if (scrut.n != 1 + en->payload_nvals)
-                    cf_die(cline, "swift: malformed payload enum value");
-                for (int fi = 0; fi < ec->nfields; fi++) {
-                    if (pats[bind_pat].bind_ignore[fi]) continue;
-                    int ft = ec->field_types[fi];
-                    int fn = sw_type_nvals(p, ft);
-                    SwVal bv;
-                    memset(&bv, 0, sizeof(bv));
-                    bv.type = ft;
-                    bv.n = fn;
-                    for (int j = 0; j < fn; j++)
-                        bv.w[j] = scrut.w[1 + ec->field_off[fi] + j];
-                    sw_add_local(p, pats[bind_pat].bind_names[fi], ft, bv, cline);
+                if (pats[bind_pat].is_optional) {
+                    if (!pats[bind_pat].optional_some ||
+                        !sw_is_optional(p, scrut.type))
+                        cf_die(cline, "swift: invalid optional binding pattern");
+                    int inner = p->types[scrut.type].inner;
+                    int fn = sw_type_nvals(p, inner);
+                    if (scrut.n != 1 + fn)
+                        cf_die(cline, "swift: malformed optional value");
+                    if (!pats[bind_pat].bind_ignore[0]) {
+                        SwVal bv;
+                        memset(&bv, 0, sizeof(bv));
+                        bv.type = inner;
+                        bv.n = fn;
+                        for (int j = 0; j < fn; j++) bv.w[j] = scrut.w[1 + j];
+                        sw_add_local(p, pats[bind_pat].bind_names[0], inner, bv, cline);
+                    }
+                } else {
+                    if (!sw_is_enum(p, scrut.type))
+                        cf_die(cline, "swift: associated value binding requires an enum");
+                    SwEnum *en = &p->enums[p->types[scrut.type].ref];
+                    SwEnumCase *ec = &en->cases[pats[bind_pat].case_idx];
+                    if (scrut.n != 1 + en->payload_nvals)
+                        cf_die(cline, "swift: malformed payload enum value");
+                    for (int fi = 0; fi < ec->nfields; fi++) {
+                        if (pats[bind_pat].bind_ignore[fi]) continue;
+                        int ft = ec->field_types[fi];
+                        int fn = sw_type_nvals(p, ft);
+                        SwVal bv;
+                        memset(&bv, 0, sizeof(bv));
+                        bv.type = ft;
+                        bv.n = fn;
+                        for (int j = 0; j < fn; j++)
+                            bv.w[j] = scrut.w[1 + ec->field_off[fi] + j];
+                        sw_add_local(p, pats[bind_pat].bind_names[fi], ft, bv, cline);
+                    }
                 }
             }
             while (!(p->lex.t.kind == SW_ID &&

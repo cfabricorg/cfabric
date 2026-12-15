@@ -43,6 +43,10 @@ def main():
     r = compiler("--lang=swift", "-e", "print(nope)")
     assert r.returncode != 0 and "unknown variable" in r.stderr, r.stderr
 
+    r = compiler("--lang=swift", "-e",
+                 "let x: Int? = 1\nswitch x { case .bogus: print(1) }")
+    assert r.returncode != 0 and "optional switch only supports" in r.stderr, r.stderr
+
     # S2: switch, payload-free enums, optionals and flattened structs.
     s2_cases = {
         "switch": ("""func classify(_ n: Int) -> Int {
@@ -273,6 +277,73 @@ nil
 (1, (2, 3))
 3 green
 """),
+        "short_circuit": ("""func chat(_ x: Int) -> Int {
+    print(x)
+    return x
+}
+var s = 0
+if chat(0) != 0 && chat(2) != 0 { s = s + 1 }
+if chat(1) != 0 || chat(3) != 0 { s = s + 10 }
+if (chat(1) != 0) && (chat(4) != 0) { s = s + 100 }
+if (chat(0) != 0) || (chat(5) != 0) { s = s + 1000 }
+if chat(1) != 0 && chat(1) != 0 && chat(0) != 0 { s = s + 10000 }
+if chat(0) != 0 || chat(0) != 0 || chat(6) != 0 { s = s + 100000 }
+print(s)
+""", """0
+1
+1
+4
+0
+5
+1
+1
+0
+0
+0
+6
+101110
+"""),
+        "optional_switch": ("""func describe(_ x: Int?) -> Int {
+    switch x {
+    case nil:
+        return -1
+    case .some(let v):
+        return v * 2
+    }
+}
+func alt(_ x: Int?) -> Int {
+    switch x {
+    case .none:
+        return 0
+    case let v?:
+        return v + 10
+    }
+}
+func lit(_ x: Int?) -> Int {
+    switch x {
+    case 1?:
+        return 111
+    case 2?:
+        return 222
+    default:
+        return 333
+    }
+}
+struct P { var x: Int; var y: Int }
+func optstruct(_ p: P?) -> Int {
+    switch p {
+    case nil:
+        return 0
+    case let q?:
+        return q.x + q.y
+    }
+}
+let a: Int? = 5
+let b: Int? = nil
+let one: Int? = 1
+let two: Int? = 2
+print(describe(a) + describe(b) + alt(a) + alt(b) + lit(one) + lit(two) + lit(b) + lit(a) + optstruct(P(x: 3, y: 4)) + optstruct(nil))
+""", 1030),
     }
     def expected_text(want):
         return want if isinstance(want, str) else f"{want}\n"
@@ -296,7 +367,7 @@ nil
 
     if shutil.which("verilator"):
         with tempfile.TemporaryDirectory() as tmp:
-            def run_rtl(name, source, want, recursive=False):
+            def run_rtl(name, source, want, recursive=False, forbid=None):
                 out = Path(tmp) / f"{name}.v"
                 r = compiler("--verilog", "--tb", "--lang=swift", "-e", source,
                              "-o", str(out))
@@ -314,6 +385,8 @@ nil
                 sim = subprocess.run([str(obj / "sim")], capture_output=True,
                                      text=True, timeout=120)
                 assert f"PRINTF={want}" in sim.stdout, sim.stdout
+                if forbid is not None:
+                    assert forbid not in sim.stdout, sim.stdout
 
             run_rtl("s1", "func sq(_ n: Int) -> Int { return n * n }\nprint(sq(7))", 49)
             run_rtl("fact10", "func fact(_ n: Int) -> Int {\n"
@@ -357,6 +430,39 @@ nil
                                      "    let p = f(n - 1)\n"
                                      "    return P(x: p.x + 1, y: p.y + 1)\n}\n"
                                      "print(f(3).x + f(3).y)", 9, True)
+            run_rtl("short_circuit",
+                    "func noisy(_ n: Int) -> Int { print(999); return n }\n"
+                    "var s = 0\n"
+                    "if false && noisy(1) != 0 { s = s + 1 }\n"
+                    "if true || noisy(1) != 0 { s = s + 7 }\n"
+                    "if (1 != 0) && (2 != 0) { s = s + 10 }\n"
+                    "if (0 != 0) || (3 != 0) { s = s + 100 }\n"
+                    "print(s)", 117, forbid="PRINTF=999")
+            run_rtl("optional_switch",
+                    "func describe(_ x: Int?) -> Int {\n"
+                    "    switch x {\n"
+                    "    case nil: return -1\n"
+                    "    case .some(let v): return v * 2\n"
+                    "    }\n}\n"
+                    "func alt(_ x: Int?) -> Int {\n"
+                    "    switch x {\n"
+                    "    case .none: return 0\n"
+                    "    case let v?: return v + 10\n"
+                    "    }\n}\n"
+                    "func lit(_ x: Int?) -> Int {\n"
+                    "    switch x {\n"
+                    "    case 1?: return 111\n"
+                    "    default: return 333\n"
+                    "    }\n}\n"
+                    "struct P { var x: Int; var y: Int }\n"
+                    "func optstruct(_ p: P?) -> Int {\n"
+                    "    switch p {\n"
+                    "    case nil: return 0\n"
+                    "    case let q?: return q.x + q.y\n"
+                    "    }\n}\n"
+                    "let a: Int? = 5\nlet b: Int? = nil\nlet one: Int? = 1\n"
+                    "print(describe(a) + describe(b) + alt(a) + alt(b) + "
+                    "lit(one) + optstruct(P(x: 3, y: 4)) + optstruct(nil))", 142)
 
     print("swift frontend tests passed")
     return 0

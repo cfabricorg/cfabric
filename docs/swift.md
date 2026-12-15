@@ -25,9 +25,16 @@ S1 (the five benchmark kernels use only this):
 
 S2 additions:
 
-- `switch` on `Int` or a payload-free enum: `case 0:`, `case 1, 2:`,
-  `case -1:`, `case .red:`, `default:` (must be last), `break` (also breaks
-  `while`). There is no implicit fallthrough.
+- `switch` on `Int`, enums and optionals: `case 0:`, `case 1, 2:`,
+  `case -1:`, `case .red:`, `case .circle(let r):`, `case nil:`,
+  `case .none:`, `case .some(let x):`, `case let x?:`, `case 1?:`,
+  `default:` (must be last), `break` (also breaks `while`). There is no
+  implicit fallthrough. Optional payload patterns bind the unwrapped value
+  (including struct/tuple payloads); optional literal patterns match a scalar
+  `Int` payload.
+- short-circuit `&&` and `||`: lowered through control-flow blocks so the
+  right-hand operand is evaluated only when needed, including chained and
+  nested expressions.
 - `enum`: payload-free cases (`enum Color { case red, green, blue }`, values
   sequential, `Color.red` / `.red` produce enum-typed scalars) and payload
   cases (`enum Shape { case none; case circle(Int); case rect(Int, Int) }`).
@@ -96,10 +103,10 @@ Non-scalar `print` on RTL emits the scalar leaves as `PRINTF=` lines in order
 (and prints nothing for case names or `nil`), while native output matches
 Swift's textual formatting.
 
-Not in the subset: arrays, strings, protocols, generics, closures,
-`&&`/`||` (diagnosed), ARC, switch on optionals, throwing/async functions, and
-the full Swift standard library. Division by zero is the hardware semantics,
-unlike Swift's trap; the benchmark kernels keep divisors nonzero.
+Not in the subset: arrays, strings, protocols, generics, closures, ARC,
+throwing/async functions, and the full Swift standard library. Division by
+zero is the hardware semantics, unlike Swift's trap; the benchmark kernels keep
+divisors nonzero.
 
 ## Verification
 
@@ -107,13 +114,15 @@ unlike Swift's trap; the benchmark kernels keep divisors nonzero.
 Lisp, Scheme and C suites; `tools/oracle.py` runs `swiftc -O` and the direct IR
 lowering side by side and requires identical checksums.
 `tests/frontends/swift/test_swift.py` (`make test-swift`) covers S1, the S2
-cases (including tuple assignment, mutual recursion, non-scalar/multi-argument
-printing, compared against `swiftc -O` when it is installed), and Verilator
-runs of non-recursive, self-recursive, struct-return and SCC-mutual RTL. The
-frontend is enabled in the Makefile build with `MICRO` containing `swift`
-(`CF_MICRO_SWIFT`); the embeddable meson build sets it to 0.
+cases (including tuple assignment, short-circuit operators, optional switch,
+mutual recursion, non-scalar/multi-argument printing, compared against
+`swiftc -O` when it is installed), and Verilator runs of non-recursive,
+self-recursive, struct-return, SCC-mutual, short-circuit and optional-switch
+RTL. The frontend is enabled in the Makefile build with `MICRO` containing
+`swift` (`CF_MICRO_SWIFT`); the embeddable meson build sets it to 0.
 
 ## Next
 
-Next: short-circuit `&&`/`||` and switch on optionals, then S4/S5
-(classes/protocols and actors) on the Phase G runtime.
+Next: optional binding destructuring and nested optional payload patterns,
+then the micro-frontend Q2 conformance pass and S4/S5 (classes/protocols and
+actors) on the Phase G runtime.
