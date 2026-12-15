@@ -1590,6 +1590,9 @@ static void emit_one_core_arm64(IPCore *core) {
     bool object = (g_cf.cli_flags & CLI_HOSTED_OBJ) != 0;
     bool jit_glob_fold = !object && !is_bm && !(g_cf.cli_flags & CLI_HOSTED);
     bool fold_glob = object || jit_glob_fold;
+    /* LDR literals have a signed 1 MiB reach. A batched JIT unit can
+     * grow far beyond that, so use the same local pools as object files. */
+    bool local_pool = object || g_cf.object_ir_batched;
     uint32_t core_fp_start  = s_fp_pool_cnt;
     uint32_t core_fix_start = s_fix_cnt;
 
@@ -1851,10 +1854,10 @@ static void emit_one_core_arm64(IPCore *core) {
                     uint32_t ft = is_f32 ? 0u : 1u;
                     emit32(0x1E201000u | (ft << 22) | (imm8 << 13) | dd);
                 } else if (getenv("CF_NO_FP_POOL") == NULL &&
-                           (!object || (s_off - core->jit_offset) < 512u * 1024u) &&
+                           (!local_pool || (s_off - core->jit_offset) < 512u * 1024u) &&
                            s_fp_pool_cnt < ARM_FP_POOL_MAX) {
                     /* 1-insn PC-relative literal pool load: ldr dd/sd, [pc, #off] */
-                    uint32_t pidx = arm64_add_fp_pool(val, object ? core_fp_start : 0u);
+                    uint32_t pidx = arm64_add_fp_pool(val, local_pool ? core_fp_start : 0u);
                     add_fixup(AFIX_FP_POOL19, pidx);
                     emit32((is_f32 ? 0x1C000000u : 0x5C000000u) | dd);
                 } else {
@@ -3445,12 +3448,12 @@ static void emit_one_core_arm64(IPCore *core) {
         }
     }
 
-    /* Flush and locally patch per-core inline FP literal pool in object mode */
-    if (object && s_fp_pool_cnt > core_fp_start) {
+    /* Place the function's literals after its return. */
+    if (local_pool && s_fp_pool_cnt > core_fp_start) {
         if (s_off & 4u) emit32(0xD503201Fu); /* nop to 8-byte align */
         uint32_t fp_base = s_off;
         uint32_t n_lit = s_fp_pool_cnt - core_fp_start;
-        arm64_reserve_output(n_lit * 8u, "ARM64 object FP pool overflow");
+        arm64_reserve_output(n_lit * 8u, "ARM64 local FP pool overflow");
         memcpy(g_cf.jit_buf + s_off, s_fp_pool + core_fp_start, (size_t)n_lit * 8u);
         s_off += n_lit * 8u;
         uint32_t out_fix = core_fix_start;
@@ -3512,6 +3515,8 @@ static void patch_arm_branch(const ArmFixup *fixup, uint32_t target) {
             cf_die(0, "ARM64 tbz/tbnz branch offset out of range (%d)", delta);
         insn |= ((uint32_t)delta & 0x3FFFu) << 5;
     } else if (fixup->kind == AFIX_LBL_COND19 || fixup->kind == AFIX_FP_POOL19) {
+        if (delta < -262144 || delta >= 262144)
+            cf_die(0, "ARM64 19-bit PC-relative offset out of range (%d)", delta);
         insn |= ((uint32_t)delta & 0x7FFFFu) << 5;
     } else {
         insn |= ((uint32_t)delta & 0x03FFFFFFu);

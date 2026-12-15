@@ -55,7 +55,12 @@ static void emit_program(int64_t start, int64_t parsed) {
     }
     save_batch(true);
     cf_function_gc_prepare_batches(false, body_nodes);
-    if (!cf_function_gc_discovering())
+    if (!cf_function_gc_discovering()) {
+        /* Relocations span all batches, unlike the per-batch wire table. */
+        bool growth = g_cf.allow_buffer_growth;
+        g_cf.allow_buffer_growth = true;
         cf_codegen_object_batches(start, parsed, cf_now_ns(), load_batch, NULL);
+        g_cf.allow_buffer_growth = growth;
+    }
     reset_batches();
 }

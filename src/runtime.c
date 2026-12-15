@@ -262,6 +262,7 @@ int cf_fabric_init(void) {
 
     int slab_shared = 0;
     size_t slab_size = cf_planned_slab_size(&slab_shared);
+    if (g_cf.jit_slab_size > slab_size) slab_size = g_cf.jit_slab_size;
 
 #if CF_ABI_DARWIN
     /* Are we ourselves JIT-compiled (a self-hosted CFabric)?
@@ -281,7 +282,7 @@ int cf_fabric_init(void) {
 #endif
 
     /* 1. Allocate the executable JIT fabric slab.  A parallel link reserves one
-     * fixed code slice per TU; every other mode keeps the 4 MB slab. */
+     * fixed code slice per TU. Other clients can specify a minimum size. */
 #if CF_ABI_DARWIN
     void *jit = mmap(NULL, slab_size,
                      s_slab_is_mapjit ? (PROT_READ | PROT_WRITE | PROT_EXEC)

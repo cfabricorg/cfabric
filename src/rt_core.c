@@ -306,8 +306,10 @@ static int compile_unit(char *text, const char *unit_name) {
     g_cf.jit_unit_data = NULL;
     g_cf.lib_mode      = 1;            /* per-unit data block, as cf_compile() does */
     g_cf.data_base     = 0;
+    /* Callers are compiled later. Keep every exported runtime symbol until
+     * those callers can bind it, even when pruning the user's own program. */
     g_cf.cli_flags    &= ~(CLI_VERILOG | CLI_BARE_METAL | CLI_HOSTED |
-                           CLI_EMIT_ONLY | CLI_GPU_DUMP);
+                           CLI_EMIT_ONLY | CLI_GPU_DUMP | CLI_GC_FUNCTIONS);
 
     if (getenv("CF_RT_CORE_DUMP")) {
         FILE *dump = fopen(getenv("CF_RT_CORE_DUMP"), "w");

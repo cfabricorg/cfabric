@@ -1697,6 +1697,12 @@ int main(int argc, char **argv) {
 
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
+        /* After a TS entry file, options belong to process.argv. */
+        if (input_arg && !(g_cf.cli_flags & (CLI_INLINE_CODE | CLI_HOSTED_OBJ)) &&
+            input_language(input_arg) == CF_LANG_TS) {
+            prog_arg_start = i;
+            break;
+        }
         if (strcmp(a, "--version") == 0) {
             printf("cfabric %s (%s)\n", CFABRIC_VERSION, arch_label(HOST_ARCH));
             return 0;
@@ -2535,6 +2541,10 @@ int main(int argc, char **argv) {
     }
 #endif
 
+    /* Batched TS programs can fill more than a single IR unit's slab.
+     * Reserve virtual address space before binding the runtime by address. */
+    if (rt_lang == CF_LANG_TS && !(g_cf.cli_flags & CLI_HOSTED))
+        g_cf.jit_slab_size = 4u * JIT_BUF_SIZE;
     if (cf_fabric_init() != 0) {
         fprintf(stderr, "cfabric: failed to initialize JIT fabric\n");
         return 1;
