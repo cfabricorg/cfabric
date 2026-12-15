@@ -15,13 +15,13 @@ static void register_file(TsParser *p, const char *source, uint32_t file);
 
 /* Parse each dependency once. Source pointers stored in signatures, defaults
  * and bodies remain valid even after another file has been read. */
-static uint32_t load_module(TsParser *p, CfStr spec, int line) {
+static uint32_t load_module(TsParser *p, CfStr spec, int line, CfStr condition) {
     char path[PATH_MAX];
     uint32_t builtin = load_builtin(p, spec, line);
     if (builtin) return builtin;
     if (spec.len >= 5 && !memcmp(spec.ptr, "node:", 5))
         cf_die(line, "TypeScript: unsupported built-in module '%.*s'", CF_STR_FMT(spec));
-    resolve_module(p, spec, line, path);
+    resolve_module(p, spec, line, path, condition);
     for (uint32_t i = 0; i < file_count; i++) {
         if (!files[i].path || strcmp(files[i].path, path)) continue;
         if (files[i].loading) cf_die(line, "TypeScript: circular import of '%s'", path);
@@ -59,7 +59,7 @@ static void import_binding(TsParser *p, uint32_t module, CfStr spec, TsToken ori
     if (!binding)
         cf_die(original.line, "TypeScript: '%.*s' is not exported by '%.*s'",
                CF_STR_FMT(original.text), CF_STR_FMT(spec));
-    bind_name(p, local, binding->kind, binding->id, false)->lower = binding->lower;
+    bind_alias(p, local, binding, false);
 }
 
 static void register_import(TsParser *p) {
@@ -83,7 +83,7 @@ static void register_import(TsParser *p) {
     CfStr spec = import_path(p);
     uint32_t module = 0;
     if (!p->syntax_only && !type_only && (local.kind || space.kind))
-        module = load_module(p, spec, local.kind ? local.line : space.line);
+        module = load_module(p, spec, local.kind ? local.line : space.line, CF_STR_LIT("import"));
     if (!p->syntax_only && space.kind)
         bind_name(p, space, type_only ? TS_TYPE : TS_NAMESPACE, module, false);
     if (!p->syntax_only && local.kind) {
@@ -102,13 +102,19 @@ static void register_import(TsParser *p) {
         else if (original.kind == TS_DEFAULT)
             cf_die(original.line, "TypeScript: default import requires a local name");
         if (!p->syntax_only) {
-            if (!erased && !module) module = load_module(p, spec, original.line);
+            if (!erased && !module) module = load_module(p, spec, original.line, CF_STR_LIT("import"));
             import_binding(p, erased ? 0 : module, spec, original, name);
         }
         if (!take(p, ',')) break;
     }
     expect(p, '}', "'}' after imports");
     p->lex = after;
+}
+
+static void add_export(TsParser *p, uint32_t source, TsToken local, TsToken name) {
+    if (export_count == sizeof(exports) / sizeof(*exports))
+        cf_die(local.line, "TypeScript: too many exports");
+    exports[export_count++] = (TsExport){p->file, source, local, name, NULL};
 }
 
 static void export_list(TsParser *p) {
@@ -121,11 +127,7 @@ static void export_list(TsParser *p) {
             name = p->lex.token;
             if (!take(p, TS_DEFAULT)) name_token(p);
         }
-        if (!p->syntax_only) {
-            if (export_count == sizeof(exports) / sizeof(*exports))
-                cf_die(local.line, "TypeScript: too many exports");
-            exports[export_count++] = (TsExport){p->file, p->file, local, name, NULL};
-        }
+        if (!p->syntax_only) add_export(p, p->file, local, name);
         if (!take(p, ',')) break;
     }
     expect(p, '}', "'}' after exports");
@@ -134,7 +136,7 @@ static void export_list(TsParser *p) {
         CfStr spec = string_text(p, "a module path");
         if (!p->syntax_only) {
             uint32_t last = export_count;
-            uint32_t source = load_module(p, spec, line);
+            uint32_t source = load_module(p, spec, line, CF_STR_LIT("import"));
             for (uint32_t i = first; i < last; i++) exports[i].source = source;
         }
     }

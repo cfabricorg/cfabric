@@ -23,6 +23,16 @@ static TsBinding *bind_name(TsParser *p, TsToken name, enum TsBindingKind kind, 
     return binding;
 }
 
+static bool global_binding(const TsBinding *binding) {
+    return binding && (binding->kind == TS_GLOBAL || binding->kind == TS_MUTABLE ||
+                       binding->kind == TS_ENUM_OBJECT);
+}
+
+static void bind_alias(TsParser *p, TsToken name, const TsBinding *item, bool exported) {
+    enum TsBindingKind kind = item->kind == TS_MUTABLE ? TS_GLOBAL : item->kind;
+    bind_name(p, name, kind, item->id, exported)->lower = item->lower;
+}
+
 static int find_function(uint32_t file, CfStr name) {
     const TsBinding *binding = find_binding(file, name);
     return binding && binding->kind == TS_FUNC ? (int)binding->id : -1;
@@ -47,5 +57,5 @@ static void check_runtime_binding(TsParser *p, TsToken name) {
 
 static bool variable(TsParser *p, CfStr name) {
     const TsBinding *binding = find_binding(p->file, name);
-    return find_local(p, name) || (binding && (binding->kind == TS_GLOBAL || binding->kind == TS_ENUM_OBJECT));
+    return find_local(p, name) || global_binding(binding);
 }

@@ -169,10 +169,18 @@ Bare imports search ancestor `node_modules` directories, including scoped
 packages. The resolver handles exact package exports with `import`, `node`
 and `default` conditions, then `main` or `index` when `exports` is absent.
 It checks for a TypeScript sibling before loading a `.js` file. Packages
-must use the compiler's supported source subset. CommonJS, wildcard exports
-and declaration files alone do not provide executable implementations.
+must use the compiler's supported source subset. Wildcard exports and
+declaration files alone do not provide executable implementations.
 Named re-exports such as `export {default as read} from "./reader.js";`
 share the original binding.
+
+Static CommonJS modules can bind a literal `require("pkg")` or
+`require("./file").name` at file scope. Package resolution selects the
+`require` condition for these imports. Assignments to `exports.name`,
+`module.exports.name` and `module.exports` expose functions and values.
+Named CommonJS exports can also be accessed through a default namespace
+import. The compiler resolves these bindings ahead of time. Dynamic loading,
+circular dependencies and reassigning an export are unsupported.
 
 A relative namespace import such as `import * as tools from "./tools.js";`
 supports direct calls to exported functions and reads of exported constants.
@@ -180,8 +188,9 @@ Export lists can refer to later declarations and rename bindings, for example
 `export {read, count as size};`. The CLI accepts an initial shebang and a
 `"use strict";` directive.
 
-Functions, module-level `const` declarations, enums, interfaces and type aliases
-can be exported. Enums accept string and numeric literals, including
+Functions, initialized module-level `const`, `let` and `var` declarations, enums,
+interfaces and type aliases can be exported. Imported bindings are read-only.
+Local `var` uses block scope and does not support hoisting or redeclaration. Enums accept string and numeric literals, including
 hexadecimal numbers. Numeric members support
 automatic numbering and reverse lookup.
 The generated entry point initializes module constants, runs

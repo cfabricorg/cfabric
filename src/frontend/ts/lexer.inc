@@ -45,6 +45,7 @@ static void advance(TsLexer *lex) {
         {CF_STR_INIT("=>"), TS_ARROW}, {CF_STR_INIT("..."), TS_SPREAD},
         {CF_STR_INIT("?" "?="), TS_NULLISH_ASSIGN},
         {CF_STR_INIT("==="), TS_EQ}, {CF_STR_INIT("!=="), TS_NE},
+        {CF_STR_INIT("=="), TS_LOOSE_EQ}, {CF_STR_INIT("!="), TS_LOOSE_NE},
         {CF_STR_INIT("<="), TS_LE}, {CF_STR_INIT(">="), TS_GE},
         {CF_STR_INIT("&&"), TS_AND}, {CF_STR_INIT("||"), TS_OR},
         {CF_STR_INIT("++"), TS_INC}, {CF_STR_INIT("--"), TS_DEC},
@@ -188,11 +189,46 @@ static void enter(TsParser *p) {
     if (++p->depth > 128) cf_die(p->lex.token.line, "TypeScript: nesting limit exceeded");
 }
 
+/* Only an operand can start a regexp. Scan from the slash itself so quotes,
+ * comment markers and braces inside the pattern never become source tokens. */
+static void syntax_regexp(TsLexer *lex) {
+    bool in_class = false;
+    const char *s = lex->next;
+    while (*s && *s != '\r' && *s != '\n') {
+        if (*s == '\\') {
+            s++;
+            if (!*s || *s == '\r' || *s == '\n') break;
+        } else if (*s == '[') {
+            in_class = true;
+        } else if (*s == ']') {
+            in_class = false;
+        } else if (*s == '/' && !in_class) {
+            s++;
+            while (name_start(*s)) s++;
+            lex->next = s;
+            advance(lex);
+            return;
+        }
+        s++;
+    }
+    cf_die(lex->token.line, "TypeScript: unterminated regular expression");
+}
+
 static void skip_to_closing(TsParser *p, int open, int close) {
     unsigned depth = 1;
+    bool operand = true;
     while (p->lex.token.kind) {
-        if (p->lex.token.kind == open) depth++;
-        if (p->lex.token.kind == close && --depth == 0) return;
+        int kind = p->lex.token.kind;
+        if (kind == '/' && operand) {
+            syntax_regexp(&p->lex);
+            operand = false;
+            continue;
+        }
+        if (kind == open) depth++;
+        if (kind == close && --depth == 0) return;
+        operand = kind == '(' || kind == '[' || kind == ',' || kind == ':' || kind == '=' ||
+                  kind == '?' || kind == '!' || kind == TS_ARROW || kind == TS_RETURN ||
+                  kind == TS_AND || kind == TS_OR || kind == TS_THROW || kind == ';';
         advance(&p->lex);
     }
 }

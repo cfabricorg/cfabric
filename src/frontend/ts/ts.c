@@ -19,7 +19,7 @@ enum {
     TS_SWITCH, TS_CASE, TS_VAR, TS_CLASS, TS_THIS, TS_TRY, TS_CATCH, TS_FINALLY, TS_DO,
     TS_AWAIT, TS_DELETE, TS_INSTANCEOF, TS_IN, TS_ARROW, TS_SPREAD, TS_NULLISH_ASSIGN,
     TS_TEMPLATE_HEAD, TS_TEMPLATE_MIDDLE, TS_TEMPLATE_END,
-    TS_EQ, TS_NE, TS_LE, TS_GE, TS_AND, TS_OR, TS_UNSUPPORTED,
+    TS_EQ, TS_NE, TS_LOOSE_EQ, TS_LOOSE_NE, TS_LE, TS_GE, TS_AND, TS_OR, TS_UNSUPPORTED,
 };
 
 /* Stay within the eight ARM64 argument registers for each type. macOS uses
@@ -100,12 +100,12 @@ typedef struct {
 enum { TS_MAX_FILES = 512, TS_IMPORT_BYTES = 4 * SRC_BUF_INITIAL_SIZE };
 typedef struct {
     const char *path;
-    bool loading, declaration;
+    bool loading, declaration, commonjs;
 } TsFile;
 
 typedef TsValue (*TsBuiltinCall)(TsParser *, uint32_t method, int line);
 
-enum TsBindingKind { TS_TYPE, TS_FUNC, TS_NATIVE, TS_GLOBAL, TS_ENUM_OBJECT, TS_AMBIENT, TS_NAMESPACE, TS_BUILTIN };
+enum TsBindingKind { TS_TYPE, TS_FUNC, TS_NATIVE, TS_GLOBAL, TS_MUTABLE, TS_ENUM_OBJECT, TS_AMBIENT, TS_NAMESPACE, TS_BUILTIN };
 typedef struct {
     CfStr name;
     uint32_t file, id;
@@ -117,7 +117,7 @@ typedef struct {
 typedef struct {
     TsLexer lex;
     uint32_t file;
-    int global; /* -1 for a call statement */
+    int global; /* -1 for a statement */
     uint8_t type;
     bool is_enum;
 } TsInitializer;
@@ -156,6 +156,8 @@ static TsValue concat_parts[MAX_NODES];
 static void syntax_members(TsParser *p);
 static void syntax_parameters(TsParser *p);
 static void syntax_end(TsParser *p);
+static void syntax_statement(TsParser *p);
+static bool syntax_expr(TsParser *p, int min_prec);
 static TsValue expression(TsParser *p, int min_precedence);
 static TsValue materialize(TsParser *p, TsValue value);
 

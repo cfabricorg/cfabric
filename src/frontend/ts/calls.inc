@@ -169,7 +169,7 @@ static TsValue parse_call(TsParser *p, TsToken name) {
         if (!item) cf_die(member.line, "TypeScript: '%.*s' is not exported by '%.*s'",
                           CF_STR_FMT(member.text), CF_STR_FMT(name.text));
         if (item->kind == TS_BUILTIN) return item->lower(p, item->id, member.line);
-        if (item->kind == TS_GLOBAL || item->kind == TS_ENUM_OBJECT)
+        if (global_binding(item))
             return retain_value(p, global_value(p, item->id));
         if (item->kind != TS_FUNC) cf_die(member.line, "TypeScript: expected an exported function or constant");
         name = member;

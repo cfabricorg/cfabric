@@ -20,7 +20,7 @@ static bool ts_source_path(const char *base, char *out, int line) {
         return ts_source_file(file, out) || ts_source_file(base, out);
     }
     if ((n >= 3 && !strcmp(base + n - 3, ".ts")) ||
-        (n >= 4 && !strcmp(base + n - 4, ".mjs"))) return ts_source_file(file, out);
+        (n >= 4 && (!strcmp(base + n - 4, ".mjs") || !strcmp(base + n - 4, ".cjs")))) return ts_source_file(file, out);
     static const char *const suffixes[] = {".ts", ".js", "/index.ts", "/index.js"};
     for (size_t i = 0; i < sizeof(suffixes) / sizeof(*suffixes); i++) {
         strcpy(file + n, suffixes[i]);
@@ -46,7 +46,7 @@ static void manifest_skip(TsParser *p) {
     }
 }
 
-static CfStr manifest_export(TsParser *p, CfStr subpath) {
+static CfStr manifest_export(TsParser *p, CfStr subpath, CfStr condition) {
     if (p->lex.token.kind == TS_STRING) {
         CfStr target = string_text(p, "package entry point");
         return subpath.len ? (CfStr){0} : target;
@@ -64,11 +64,11 @@ static CfStr manifest_export(TsParser *p, CfStr subpath) {
         bool active = subpath.len
             ? key.len == subpath.len + 2 && !memcmp(key.ptr, "./", 2) &&
               !memcmp(key.ptr + 2, subpath.ptr, subpath.len)
-            : cf_str_eq(key, CF_STR_LIT(".")) || cf_str_eq(key, CF_STR_LIT("import")) ||
+            : cf_str_eq(key, CF_STR_LIT(".")) || cf_str_eq(key, condition) ||
               cf_str_eq(key, CF_STR_LIT("node")) || cf_str_eq(key, CF_STR_LIT("default"));
         if (active && !matched) {
             matched = true;
-            selected = manifest_export(p, (CfStr){0});
+            selected = manifest_export(p, (CfStr){0}, condition);
         } else manifest_skip(p);
         if (!take(p, ',')) break;
     }
@@ -77,7 +77,7 @@ static CfStr manifest_export(TsParser *p, CfStr subpath) {
     return selected;
 }
 
-static CfStr package_entry(TsParser *p, const char *dir, CfStr spec, CfStr subpath, int line) {
+static CfStr package_entry(TsParser *p, const char *dir, CfStr spec, CfStr subpath, int line, CfStr condition) {
     char name[PATH_MAX];
     int n = snprintf(name, sizeof(name), "%s/package.json", dir);
     if (n < 0 || (size_t)n >= sizeof(name)) cf_die(line, "TypeScript: package path is too long");
@@ -106,7 +106,7 @@ static CfStr package_entry(TsParser *p, const char *dir, CfStr spec, CfStr subpa
         CfStr key = string_text(p, "a package.json key");
         expect(p, ':', "':' after package.json key");
         if (cf_str_eq(key, CF_STR_LIT("exports"))) {
-            target = manifest_export(p, subpath);
+            target = manifest_export(p, subpath, condition);
             has_exports = true;
         } else if (cf_str_eq(key, CF_STR_LIT("main")) && p->lex.token.kind == TS_STRING)
             main = string_text(p, "a package entry point");
@@ -135,7 +135,7 @@ static bool package_segments(CfStr path) {
     return true;
 }
 
-static void resolve_module(TsParser *p, CfStr spec, int line, char *out) {
+static void resolve_module(TsParser *p, CfStr spec, int line, char *out, CfStr condition) {
     const char *source = files[p->file].path;
     char dir[PATH_MAX], candidate[PATH_MAX];
     if (!spec.len || spec.len >= PATH_MAX || memchr(spec.ptr, '\\', spec.len) ||
@@ -170,7 +170,7 @@ static void resolve_module(TsParser *p, CfStr spec, int line, char *out) {
         if (n < 0 || (size_t)n >= sizeof(candidate)) cf_die(line, "TypeScript: package path is too long");
         struct stat st;
         if (!stat(candidate, &st) && S_ISDIR(st.st_mode)) {
-            CfStr entry = package_entry(p, candidate, spec, subpath, line);
+            CfStr entry = package_entry(p, candidate, spec, subpath, line, condition);
             if (entry.len >= 2 && !memcmp(entry.ptr, "./", 2)) entry = cf_str(entry.ptr + 2, entry.len - 2);
             if (!package_segments(entry) || memchr(entry.ptr, '\\', entry.len))
                 cf_die(line, "TypeScript: invalid package entry for '%.*s'", CF_STR_FMT(spec));

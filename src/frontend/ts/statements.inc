@@ -78,18 +78,21 @@ static void console_log(TsParser *p) {
     release_value(p, value);
 }
 
-static void declaration(TsParser *p) {
+static void declaration(TsParser *p, bool loop) {
     bool read_only = take(p, TS_CONST);
-    if (!read_only) expect(p, TS_LET, "'let'");
-    TsToken name = name_token(p);
-    uint8_t type = take(p, ':') ? parse_type(p, false, false, false) : TY_VOID;
-    expect(p, '=', "'=' in local declaration");
-    TsValue value = expression(p, 1);
-    if (value.type == TY_VOID) cf_die(name.line, "TypeScript: a local requires a value");
-    value = type == TY_VOID ? materialize(p, value) : coerce(p, name.line, type, value);
-    expect(p, ';', "';' after declaration");
-    add_local(p, name, value.type, read_only);
-    write_slot(p, value, p->locals[p->local_count - 1].slot);
+    if (!read_only && !take(p, TS_VAR)) expect(p, TS_LET, "'let'");
+    do {
+        TsToken name = name_token(p);
+        uint8_t type = take(p, ':') ? parse_type(p, false, false, false) : TY_VOID;
+        expect(p, '=', "'=' in local declaration");
+        TsValue value = expression(p, 1);
+        if (value.type == TY_VOID) cf_die(name.line, "TypeScript: a local requires a value");
+        value = type == TY_VOID ? materialize(p, value) : coerce(p, name.line, type, value);
+        add_local(p, name, value.type, read_only);
+        write_slot(p, value, p->locals[p->local_count - 1].slot);
+    } while (take(p, ','));
+    if (loop) expect(p, ';', "';' after for initializer");
+    else syntax_end(p);
 }
 
 static bool block(TsParser *p) {
@@ -97,8 +100,8 @@ static bool block(TsParser *p) {
     unsigned first = p->local_count;
     bool returns = false;
     while (p->lex.token.kind && p->lex.token.kind != '}') {
-        if (p->lex.token.kind == TS_CONST || p->lex.token.kind == TS_LET)
-            declaration(p);
+        if (p->lex.token.kind == TS_CONST || p->lex.token.kind == TS_LET || p->lex.token.kind == TS_VAR)
+            declaration(p, false);
         else
             returns |= statement(p);
     }
@@ -118,8 +121,10 @@ static TsValue condition(TsParser *p) {
 
 static void update_local(TsParser *p, TsToken name) {
     TsLocal *local = find_local(p, name.text);
-    if (!local) cf_die(name.line, "TypeScript: unknown variable '%.*s'", CF_STR_FMT(name.text));
-    if (local->read_only)
+    const TsBinding *global = local ? NULL : find_binding(p->file, name.text);
+    if (!local && !global_binding(global))
+        cf_die(name.line, "TypeScript: unknown variable '%.*s'", CF_STR_FMT(name.text));
+    if (local ? local->read_only : global->kind != TS_MUTABLE)
         cf_die(name.line, "TypeScript: cannot assign to const '%.*s'", CF_STR_FMT(name.text));
     TsToken update = p->lex.token;
     TsValue value;
@@ -137,6 +142,12 @@ static void update_local(TsParser *p, TsToken name) {
         update.kind = update.kind == TS_INC || update.kind == TS_ADD_ASSIGN ? '+' : '-';
         value = arithmetic(p, update, lhs, rhs);
     }
+    if (global) {
+        value = coerce(p, name.line, TS_TYPE_ANY, value);
+        release_value(p, global_value(p, global->id));
+        store_part_word(p, global_address(p, global->id), 0, value.wire, false);
+        return;
+    }
     value = coerce(p, name.line, local->type, value);
     if (managed_type(local->type))
         release_value(p, (TsValue){local->type, read_slot(p, local->type, local->slot)});
@@ -147,9 +158,10 @@ static void lower_loop(TsParser *p, bool counted) {
     unsigned first = p->local_count;
     if (counted) {
         expect(p, '(', "'(' after for");
-        if (p->lex.token.kind == TS_LET || p->lex.token.kind == TS_CONST) declaration(p);
+        if (p->lex.token.kind == TS_LET || p->lex.token.kind == TS_CONST ||
+            p->lex.token.kind == TS_VAR) declaration(p, true);
         else if (!take(p, ';')) {
-            update_local(p, name_token(p));
+            do { update_local(p, name_token(p)); } while (take(p, ','));
             expect(p, ';', "';' after for initializer");
         }
     }
@@ -170,7 +182,7 @@ static void lower_loop(TsParser *p, bool counted) {
             loop.step = label(p);
             branch(p, OP_JMP, WIRE_NONE, body);
             branch(p, OP_LABEL, WIRE_NONE, loop.step);
-            update_local(p, name_token(p));
+            do { update_local(p, name_token(p)); } while (take(p, ','));
             expect(p, ')', "')' after for increment");
             branch(p, OP_JMP, WIRE_NONE, head);
             branch(p, OP_LABEL, WIRE_NONE, body);
@@ -250,7 +262,7 @@ static bool lower_statement(TsParser *p) {
     if (take(p, ';')) return false;
     if (tok.kind == TS_CONSOLE) {
         console_log(p);
-        expect(p, ';', "';' after console.log");
+        syntax_end(p);
         return false;
     }
     if (take(p, TS_THROW)) {
@@ -263,19 +275,19 @@ static bool lower_statement(TsParser *p) {
         TsValue message = coerce(p, tok.line, TS_TYPE_STRING, expression(p, 1));
         take(p, ',');
         expect(p, ')', "')' after error message");
-        expect(p, ';', "';' after throw");
+        syntax_end(p);
         runtime_call(p, CF_STR_LIT("__cf_ts_throw_error"), TY_VOID, &message, 1);
         return true;
     }
     if (take(p, TS_RETURN)) {
         TsValue value = {TY_VOID, WIRE_NONE};
-        if (p->lex.token.kind != ';') {
+        if (p->lex.token.kind && p->lex.token.kind != ';' && p->lex.token.kind != '}') {
             if (tok.line != p->lex.token.line)
                 cf_die(tok.line, "TypeScript: a return value must start on the same line as 'return'");
             value = expression(p, 1);
         }
         if (p->callback) {
-            expect(p, ';', "';' after callback return");
+            syntax_end(p);
             release_value(p, materialize(p, value));
             release_locals(p, p->callback->first_local);
             branch(p, OP_JMP, WIRE_NONE, p->callback->end);
@@ -284,7 +296,7 @@ static bool lower_statement(TsParser *p) {
         if (value.type == TY_VOID && p->core->ret_type.base == TS_TYPE_ANY)
             value = empty_value(p, false);
         value = coerce(p, tok.line, p->core->ret_type.base, value);
-        expect(p, ';', "';' after return");
+        syntax_end(p);
         release_locals(p, 0);
         emit(p, OP_RET, value_flags(value.type), 0,
              value.type == TY_VOID ? WIRE_NONE : value.wire, WIRE_NONE, 0);
@@ -316,7 +328,7 @@ static bool lower_statement(TsParser *p) {
         if (tok.kind == TS_CONTINUE)
             while (target && target->is_switch) target = target->outer;
         if (!target) cf_die(tok.line, "TypeScript: '%.*s' outside loop or switch", CF_STR_FMT(tok.text));
-        expect(p, ';', "';' after loop control");
+        syntax_end(p);
         if (tok.kind == TS_BREAK) target->has_break = true;
         release_locals(p, target->first_local);
         branch(p, OP_JMP, WIRE_NONE, tok.kind == TS_BREAK ? target->end : target->step);
@@ -331,7 +343,7 @@ static bool lower_statement(TsParser *p) {
         } else {
             update_local(p, name);
         }
-        expect(p, ';', "';' after statement");
+        syntax_end(p);
         return false;
     }
     cf_die(tok.line, "TypeScript: unsupported statement");

@@ -114,31 +114,6 @@ static void syntax_members(TsParser *p) {
     p->depth--;
 }
 
-/* Only an operand can start a regexp. Scan from the slash itself so quotes,
- * comment markers and braces inside the pattern never become source tokens. */
-static void syntax_regexp(TsLexer *lex) {
-    bool in_class = false;
-    const char *s = lex->next;
-    while (*s && *s != '\r' && *s != '\n') {
-        if (*s == '\\') {
-            s++;
-            if (!*s || *s == '\r' || *s == '\n') break;
-        } else if (*s == '[') {
-            in_class = true;
-        } else if (*s == ']') {
-            in_class = false;
-        } else if (*s == '/' && !in_class) {
-            s++;
-            while (name_start(*s)) s++;
-            lex->next = s;
-            advance(lex);
-            return;
-        }
-        s++;
-    }
-    cf_die(lex->token.line, "TypeScript: unterminated regular expression");
-}
-
 static void syntax_list(TsParser *p, int end) {
     while (p->lex.token.kind != end) {
         if (end == ']' && take(p, ',')) continue;
@@ -155,8 +130,15 @@ static void syntax_object(TsParser *p) {
             syntax_expr(p, 1);
         } else {
             int key = p->lex.token.kind;
+            bool accessor = cf_str_eq(p->lex.token.text, CF_STR_LIT("get")) ||
+                            cf_str_eq(p->lex.token.text, CF_STR_LIT("set"));
             syntax_key(p);
-            if (take(p, ':')) syntax_expr(p, 1);
+            if (accessor && p->lex.token.kind != '(' && p->lex.token.kind != ':' &&
+                p->lex.token.kind != ',' && p->lex.token.kind != '}') {
+                syntax_key(p);
+                syntax_parameters(p);
+                syntax_block(p);
+            } else if (take(p, ':')) syntax_expr(p, 1);
             else if (p->lex.token.kind == '(') {
                 syntax_parameters(p);
                 syntax_block(p);
@@ -301,7 +283,8 @@ static bool syntax_expr(TsParser *p, int min_prec) {
             continue;
         }
         int op = p->lex.token.kind;
-        int prec = op == TS_INSTANCEOF || op == TS_IN ? 4 : op == '%' ? 6 : precedence(op);
+        int prec = op == TS_INSTANCEOF || op == TS_IN ? 4 : op == '%' ? 6 :
+                   op == TS_LOOSE_EQ || op == TS_LOOSE_NE ? 3 : precedence(op);
         if (prec < min_prec) break;
         if (prec <= 2) {
             if (logical && (logical == TS_NULLISH) != (op == TS_NULLISH))
@@ -374,7 +357,9 @@ static void syntax_for(TsParser *p) {
     expect(p, ';', "';' after for initializer");
     if (p->lex.token.kind != ';') syntax_expr(p, 1);
     expect(p, ';', "';' after for condition");
-    if (p->lex.token.kind != ')') syntax_expr(p, 1);
+    if (p->lex.token.kind != ')') {
+        do { syntax_expr(p, 1); } while (take(p, ','));
+    }
     expect(p, ')', "')' after for loop");
 }
 

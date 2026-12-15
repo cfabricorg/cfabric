@@ -208,7 +208,7 @@ static TsValue local_value(TsParser *p, TsToken name) {
     TsLocal *local = find_local(p, name.text);
     if (local) return retain_value(p, (TsValue){local->type, read_slot(p, local->type, local->slot)});
     const TsBinding *binding = find_binding(p->file, name.text);
-    if (binding && (binding->kind == TS_GLOBAL || binding->kind == TS_ENUM_OBJECT))
+    if (global_binding(binding))
         return retain_value(p, global_value(p, binding->id));
     cf_die(name.line, "TypeScript: unknown variable '%.*s'", CF_STR_FMT(name.text));
 }

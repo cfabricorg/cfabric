@@ -964,6 +964,67 @@ def test_packages():
         run("--parse-only", "--lang=ts", "-e", 'export {default as foo} from "./missing.js";')
 
 
+def test_commonjs():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        pkg = root / "node_modules" / "counter"
+        pkg.mkdir(parents=True)
+        (pkg / "package.json").write_text(json.dumps({
+            "exports": {"import": "./entry.js", "require": "./add.cjs"},
+        }))
+        (pkg / "add.cjs").write_text("""
+            'use strict'
+            var counter = 0
+            exports.initial = counter
+            counter += 1
+            function add(value) { counter += value; return counter }
+            exports.bump = add
+            exports.answer = 42
+        """)
+        (pkg / "entry.js").write_text("""
+            var lib = require('./add.cjs');
+            const api = exports;
+            api.bump = lib.bump;
+            module.exports.answer = lib.answer;
+            var twice = 0;
+            api.twice = function (x) { return x + x; };
+        """)
+        (root / "helper.js").write_text("module.exports = function (x) { return x + 1; };")
+        (root / "util.js").write_text("exports.next = require('./helper');")
+        app = root / "app.ts"
+        app.write_text("""
+            import api, { bump } from "counter";
+            var current = require("counter");
+            const answer = require("counter").answer;
+            const next = require("./util").next;
+            const path = require("node:path");
+            let sum = current.initial;
+            for (var i = 0, j = 1; i < 3; i++, j += 2) { sum += j; }
+            console.log(path.basename("folder/file"))
+            console.log(sum);
+            console.log(next(bump(sum)));
+            console.log(current.bump(1));
+            console.log(api.twice(api.answer));
+            console.log(answer);
+        """)
+        expected = "file\n9\n11\n11\n84\n42\n"
+        run(app, stdout=expected)
+        exe = root / "result"
+        run("--exe", "--gc-functions", "-o", exe, app)
+        run(program=exe, stdout=expected)
+        (root / "state.ts").write_text("export let count = 0;")
+        for code, error in (
+            ('import {count} from "./state"; count++;', "cannot assign to const"),
+            ('var a = require("counter").missing;', "is not exported"),
+            ('var a = require(name);', "a literal module name"),
+            ('exports.x = 1; exports.x = 2;', "duplicate"),
+        ):
+            app.write_text(code)
+            run(app, expected=1, error=error)
+        run("--parse-only", "--lang=ts", "-e",
+            "const obj = {get x() { return this.y == null; }, set x(v) { this.y = v; }, get: 1};")
+
+
 def test_child_process():
     if os.name != "posix":
         return
@@ -1178,6 +1239,7 @@ if __name__ == "__main__":
         test_library()
         test_child_process()
         test_packages()
+        test_commonjs()
         test_node_path()
         test_node_fs()
         test_rt_mode()
