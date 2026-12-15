@@ -218,6 +218,8 @@ static int class_method(uint32_t class_id, CfStr name) {
 }
 static int method_for_receiver(TsParser *p, int id, uint32_t receiver);
 static TsValue construct_instance(TsParser *p);
+static TsValue base_constructor_call(TsParser *p, TsToken name, uint32_t base);
+static bool js_class_file(const char *path);
 static TsValue super_call(TsParser *p, TsToken token, bool statement);
 static bool class_read_only(uint32_t class_id, CfStr key);
 static TsValue sequence_expression(TsParser *p);

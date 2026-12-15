@@ -245,6 +245,10 @@ static TsValue call_arguments(TsParser *p, TsToken name, uint8_t kind, int id, c
         } while (take(p, ',') && p->lex.token.kind != ')');
         expect(p, ')', "')' after arguments");
     }
+    if (count < required && fn && js_class_file(files[fn->file].path)) {
+        while (count < required && g_cf.param_types[sig.param_offset + count].base == TS_TYPE_ANY)
+            args[count++] = empty_value(p, false);
+    }
     if (count < required)
         cf_die(name.line, "TypeScript: too few arguments to '%.*s'", CF_STR_FMT(name.text));
     for (; count < fixed; count++) {
@@ -277,6 +281,8 @@ static TsValue parse_call(TsParser *p, TsToken name) {
                             big ? TS_TYPE_BIGINT : TY_F64, &arg, 1);
     }
     if (binding && binding->kind == TS_BUILTIN) return binding->lower(p, binding->id, name.line);
+    if (binding && binding->kind == TS_CLASS_DECL && take(p, '.'))
+        return base_constructor_call(p, name, binding->id);
     if (binding && binding->kind == TS_NAMESPACE && take(p, '.')) {
         TsToken member;
         const TsBinding *item = binding;

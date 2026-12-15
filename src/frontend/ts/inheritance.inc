@@ -53,9 +53,18 @@ static void invoke_constructor(TsParser *p, TsToken name, TsValue instance, uint
     } else expect(p, ')', "')' for default constructor");
 }
 
+static const TsBinding *constructor_binding(TsParser *p, TsToken name) {
+    const TsBinding *binding = find_binding(p->file, name.text);
+    while (binding && binding->kind == TS_NAMESPACE && take(p, '.')) {
+        name = name_token(p);
+        binding = find_export(binding->id, name.text);
+    }
+    return binding;
+}
+
 static TsValue construct_instance(TsParser *p) {
     TsToken name = name_token(p);
-    const TsBinding *binding = find_binding(p->file, name.text);
+    const TsBinding *binding = constructor_binding(p, name);
     if (!binding || binding->kind != TS_CLASS_DECL)
         cf_die(name.line, "TypeScript: unknown class '%.*s'", CF_STR_FMT(name.text));
     expect(p, '(', "'(' after class name");

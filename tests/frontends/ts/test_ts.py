@@ -641,6 +641,58 @@ def test_update_expressions():
     run("--lang=ts", "-e", "const a = null; a.x = 0;", expected=1, error="expected object")
 
 
+def test_function_constructors():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / "reader.js").write_text("""
+            function Reader(start) {
+                this.x = start || 1;
+            }
+            module.exports = Reader;
+            Reader.prototype.label = function label() { return this.name() + this.x; };
+            Reader.prototype.name = function() { return "base"; };
+        """)
+        (root / "parser.js").write_text("""
+            const util = require("util");
+            const Reader = require("./reader");
+            function Parser() { Reader.call(this); }
+            util.inherits(Parser, Reader);
+            exports.Parser = Parser;
+            Parser.prototype.name = function() { return "child"; };
+            Parser.prototype.step = function() { this.x++; };
+        """)
+        src = root / "app.ts"
+        src.write_text("""
+            import * as api from "./parser";
+            import Parent from "./reader";
+            const p = new api.Parser();
+            function runParser() { p.step(); return p.label(); }
+            console.log(runParser());
+            console.log(new Parent(4).label());
+        """)
+        for no_opt in (False, True):
+            run(src, no_opt=no_opt, stdout="child2\nbase4\n")
+        exe = root / "prototype_methods"
+        run("--exe", "--gc-functions", "-o", exe, src)
+        run(program=exe, stdout="child2\nbase4\n")
+    run("--lang=ts", "-e", """
+        import {inherits as extend} from "node:util";
+        function A(n){ this.n = n; }
+        function B(n){ A.call(this, n + 1); }
+        extend(B, A);
+        A.prototype.read = function() { return this.n; };
+        B.prototype.read = function() { return this.n + 1; };
+        A.prototype.write = function(n) { this.n = n; };
+        console.log(new B(3).read());
+        console.log(new A(3).read());
+    """, stdout="5\n3\n")
+    run("--lang=ts", "-e", """
+        const {inherits} = require("util");
+        function A(){} function B(){}
+        inherits(A, B); inherits(B, A);
+    """, expected=1, error="cyclic constructor inheritance")
+
+
 def test_js_methods():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -1930,6 +1982,7 @@ if __name__ == "__main__":
         test_exceptions()
         test_classes()
         test_update_expressions()
+        test_function_constructors()
         test_js_methods()
         test_inheritance()
         test_class_factories()

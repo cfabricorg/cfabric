@@ -6,6 +6,14 @@
 #include "node_os.inc"
 #include "node_child_process.inc"
 
+/* util.inherits changes the static class graph during module registration. */
+static const char *const util_methods[] = {"inherits"};
+static TsValue parse_util_call(TsParser *p, uint32_t method, int line) {
+    (void)p;
+    (void)method;
+    cf_die(line, "TypeScript: util.inherits requires a static module-level call");
+}
+
 typedef struct {
     const char *name, *alias;
     const char *const *methods;
@@ -14,6 +22,7 @@ typedef struct {
 } TsBuiltinModule;
 
 static const TsBuiltinModule stdlib_modules[] = {
+    {"node:util", "util", util_methods, 1, parse_util_call},
     {"node:buffer", "buffer", buffer_exports, 1, parse_buffer_export},
     {"node:child_process", "child_process", child_methods,
      sizeof(child_methods) / sizeof(*child_methods), parse_child_call},

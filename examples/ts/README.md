@@ -189,8 +189,12 @@ on the known receiver. Use `super.method(...)` to call the base implementation.
 For repeated ordinary method definitions in JavaScript files, the final
 definition determines the signature and body. TypeScript files reject
 duplicates, and each class can have only one constructor.
-Static members, dynamic method lookup and general constructor functions
-are unsupported.
+The frontend recognizes constructor functions with static module-level
+`C.prototype.method = function (...) { ... };` assignments. Use
+`util.inherits(Child, Parent)` at module level and `Parent.call(this, ...)`
+inside the child constructor. In JavaScript files, omitted untyped arguments
+receive `undefined`. Static members, dynamic method lookup and using the
+same function as both a constructor and a plain function are unsupported.
 
 Use `try { ... } catch (e) { ... }` or `catch { ... }` for explicit throws
 and failed `execSync` commands. Errors propagate through synchronous TypeScript

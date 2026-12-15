@@ -5,6 +5,7 @@ typedef struct {
     uint32_t first_method, end_method, first_field, end_field;
     uint32_t first_property, end_property;
     uint32_t base;
+    bool function_constructor;
     int prototype; /* shared module global, or -1 if no data properties */
 } TsClass;
 
@@ -19,7 +20,8 @@ static int own_member(uint32_t class_id, CfStr name, enum TsMemberKind kind) {
     if (!class_id) return -1;
     const TsClass *info = &classes[class_id];
     for (uint32_t i = info->first_method; i < info->end_method; i++)
-        if (functions[i].member_kind == kind && cf_str_eq(functions[i].name, name)) return (int)i;
+        if (functions[i].class_id == class_id && functions[i].member_kind == kind &&
+            cf_str_eq(functions[i].name, name)) return (int)i;
     return -1;
 }
 
@@ -50,8 +52,8 @@ static bool js_class_file(const char *path) {
     return ext && (!strcmp(ext, ".js") || !strcmp(ext, ".cjs") || !strcmp(ext, ".mjs"));
 }
 
-static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
-    if (class_count == MAX_CORES) cf_die(name.line, "TypeScript: too many classes");
+static uint32_t new_class(TsBinding *binding, int line) {
+    if (class_count == MAX_CORES) cf_die(line, "TypeScript: too many classes");
     uint32_t id = ++class_count;
     TsClass *info = &classes[id];
     *info = (TsClass){.prototype = -1};
@@ -60,6 +62,12 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
     binding->kind = TS_CLASS_DECL;
     binding->id = id;
     binding->deferred = false;
+    return id;
+}
+
+static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
+    uint32_t id = new_class(binding, name.line);
+    TsClass *info = &classes[id];
     if (take(p, TS_EXTENDS)) {
         TsToken base = name_token(p);
         const TsBinding *parent = find_binding(p->file, base.text);

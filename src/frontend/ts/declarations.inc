@@ -78,7 +78,8 @@ static void lower_function(TsParser *p, uint32_t id) {
     p->lex = functions[id].body;
     p->file = functions[id].file;
     p->method_class = functions[id].class_id;
-    p->needs_super = classes[p->method_class].base && cf_str_eq(functions[id].name, CF_STR_LIT("constructor"));
+    p->needs_super = classes[p->method_class].base && !classes[p->method_class].function_constructor &&
+                     cf_str_eq(functions[id].name, CF_STR_LIT("constructor"));
     g_cf.diagnostic_file = files[p->file].path;
     IPCore *core = p->core = &g_cf.cores[id];
     core->start_node = g_cf.node_count;
@@ -143,8 +144,8 @@ static bool register_global(TsParser *p, TsToken name, bool exported, bool is_en
     if (p->lex.token.kind == TS_NEW) {
         TsLexer saved = p->lex;
         advance(&p->lex);
-        const TsBinding *item = find_binding(p->file, p->lex.token.text);
-        advance(&p->lex);
+        TsToken ctor = name_token(p);
+        const TsBinding *item = constructor_binding(p, ctor);
         if (item && item->kind == TS_CLASS_DECL && take(p, '(')) {
             skip_to_closing(p, '(', ')');
             if (take(p, ')') && (!p->lex.token.kind || p->lex.token.kind == ';' || p->lex.token.kind == ',' ||
@@ -173,6 +174,7 @@ static bool register_global(TsParser *p, TsToken name, bool exported, bool is_en
 }
 
 #include "commonjs.inc"
+#include "prototype_methods.inc"
 
 static void register_ambient(TsParser *p, bool exported) {
     if (!exported && take_word(p, CF_STR_LIT("module"))) {
@@ -255,7 +257,8 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
         } else {
             if (initializer_count == MAX_CORES)
                 cf_die(p->lex.token.line, "TypeScript: too many module initializers");
-            if (!exported && (register_commonjs_export(p) || register_deferred(p))) continue;
+            if (!exported && (register_prototype_method(p) || register_inherits(p) ||
+                              register_commonjs_export(p) || register_deferred(p))) continue;
             int kind = p->lex.token.kind;
             if (kind == TS_ENUM || kind == TS_CONST || kind == TS_LET || kind == TS_VAR) {
                 advance(&p->lex);
