@@ -2168,6 +2168,21 @@ def test_collections():
         run(program=exe, stdout=want)
 
 
+def test_dynamic_classes():
+    run("--lang=ts", "-e", """
+        class A {
+          value=2;
+          constructor(x:any){this.value=x;}
+          times(n:any){return this.value*n;}
+          get twice(){return this.value*2;}
+        }
+        function dynamic(ctor:any){const a=new ctor(6);console.log(a["times"](8),a.twice,a instanceof ctor);}
+        dynamic(A);
+        const obj={get x(){return 2;}, foo(n){return this.x*n;}};
+        console.log(obj.foo(5));
+    """, stdout="48 12 true\n10\n")
+
+
 def test_views_dates():
     run("--lang=ts", "-e", """
         const bytes = new Uint8Array(16);
@@ -2784,6 +2799,7 @@ if __name__ == "__main__":
         test_node_path()
         test_spread_and_destructure()
         test_native_callbacks()
+        test_dynamic_classes()
         test_views_dates()
         test_global_functions()
         test_nested_bindings()

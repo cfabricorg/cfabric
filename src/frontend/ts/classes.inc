@@ -6,7 +6,9 @@ typedef struct {
     uint32_t first_property, end_property;
     uint32_t base;
     bool function_constructor;
-    int prototype; /* shared module global, or -1 if no data properties */
+    int prototype;
+    uint32_t constructor, file;
+    CfStr name;
 } TsClass;
 
 typedef struct {
@@ -57,7 +59,8 @@ static uint32_t new_class(TsBinding *binding, int line) {
     if (class_count == MAX_CORES) cf_die(line, "TypeScript: too many classes");
     uint32_t id = ++class_count;
     TsClass *info = &classes[id];
-    *info = (TsClass){.prototype = -1};
+    *info = (TsClass){.prototype = -1, .constructor = allocate_global(line),
+                      .file = binding->file, .name = binding->name};
     info->first_method = info->end_method = g_cf.core_count;
     info->first_field = info->end_field = field_count;
     binding->kind = TS_CLASS_DECL;
@@ -215,12 +218,7 @@ static TsValue object_with_prototype(TsParser *p, uint32_t class_id) {
     return runtime_call(p, CF_STR_LIT("__cf_ts_object_create"), TS_TYPE_ANY, &parent, 1);
 }
 
-static void initialize_prototype(TsParser *p, uint32_t index, const TsInitializer *init) {
-    const TsClass *info = &classes[init->prototype_of];
-    if (index == info->first_property) {
-        TsValue prototype = object_with_prototype(p, info->base);
-        store_part_word(p, global_address(p, init->global), 0, prototype.wire, false);
-    }
+static void initialize_prototype(TsParser *p, const TsInitializer *init) {
     TsValue object = global_value(p, init->global);
     TsValue key = ascii_literal(p, init->key.text);
     TsValue value = expression(p, 1);
@@ -228,3 +226,5 @@ static void initialize_prototype(TsParser *p, uint32_t index, const TsInitialize
 }
 
 #include "inheritance.inc"
+
+#include "class_values.inc"

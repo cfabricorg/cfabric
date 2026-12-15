@@ -43,8 +43,9 @@ static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, 
                                  .receiver_class = class_id,
                                  .rest = rest,
                                  .required = (uint8_t)(count - rest - (default_count - first_default))};
-    p->saw_receiver = p->saw_await = p->saw_closure = false;
+    p->saw_arguments = p->saw_receiver = p->saw_await = p->saw_closure = false;
     skip_body(p);
+    functions[id].arguments = class_id && p->saw_arguments && js_class_file(files[p->file].path);
     functions[id].dynamic = !class_id && p->saw_receiver && result == TS_TYPE_ANY &&
                             js_class_file(files[p->file].path);
     functions[id].has_closures = p->saw_closure;
@@ -160,6 +161,17 @@ static void lower_function(TsParser *p, uint32_t id) {
             TsValue incoming = ts_value(type, read_slot(p, type, i));
             write_slot(p, retain_value(p, incoming), i);
         }
+    }
+    if (functions[id].arguments) {
+        TsToken name = {CF_STR_LIT("arguments"), TS_NAME, p->lex.token.line};
+        TsValue args = runtime_call(p, CF_STR_LIT("__cf_ts_any_array"), TS_TYPE_ANY, NULL, 0);
+        for (unsigned i = 1; i < core->num_params; i++) {
+            TsLocal local = p->locals[i];
+            TsValue arg = ts_value(local.type, read_slot(p, local.type, local.slot));
+            append_array_item(p, args, retain_value(p, arg), name.line);
+        }
+        add_local(p, name, TS_TYPE_ANY, true);
+        write_slot(p, args, p->locals[p->local_count-1].slot);
     }
     for (unsigned i = 0; i < p->local_count; i++) share_local(p, &p->locals[i]);
     if (functions[id].member_kind != TS_FIELD_INIT) hoist_js_locals(p);
@@ -456,6 +468,10 @@ static void finish_initializers(TsParser *p, uint32_t *groups, unsigned *count) 
 static void lower_initializers(TsParser *p) {
     uint32_t groups[MAX_CORES];
     unsigned count = 0;
+    for (uint32_t id = 1; id <= class_count; id++) {
+        if (g_cf.node_count >= MAX_NODES / 3) finish_initializers(p, groups, &count);
+        initialize_class(p, id);
+    }
     /* Dependencies run before their importers, even for an import appearing
      * after the first executable statement of the importing file. */
     for (uint32_t f = 0; f < file_order_count; f++) {
@@ -470,7 +486,7 @@ static void lower_initializers(TsParser *p) {
             if (init.global < 0) {
                 statement(p);
             } else if (init.prototype_of) {
-                initialize_prototype(p, i, &init);
+                initialize_prototype(p, &init);
             } else {
                 int line = p->lex.token.line;
                 TsValue value = init.empty ? empty_value(p, false) : init.is_enum ? enum_object(p) : expression(p, 1);

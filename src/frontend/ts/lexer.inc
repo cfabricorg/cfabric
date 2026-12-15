@@ -105,7 +105,7 @@ static void advance(TsLexer *lex) {
             lex->braces[lex->template_count++] = 0;
             kind = resume ? TS_TEMPLATE_MIDDLE : TS_TEMPLATE_HEAD;
         }
-    } else if (name_start(*s)) {
+    } else if (name_start(*s) || (*s == '#' && name_start(s[1]))) {
         do { s++; } while (name_start(*s) || digit(*s));
         kind = keyword(cf_str_between(start, s));
     } else if (*s == '\'' || *s == '"') {
@@ -252,8 +252,8 @@ static void skip_to_closing(TsParser *p, int open, int close) {
         }
         if (kind == TS_TRY) p->has_handlers = true;
         if (kind == TS_AWAIT) p->saw_await = true;
-        if (kind == TS_THIS || (kind == TS_NAME && cf_str_eq(p->lex.token.text, CF_STR_LIT("arguments"))))
-            p->saw_receiver = true;
+        if (kind == TS_NAME && cf_str_eq(p->lex.token.text, CF_STR_LIT("arguments"))) p->saw_arguments = true;
+        if (kind == TS_THIS || p->saw_arguments) p->saw_receiver = true;
         if (kind == TS_ARROW || kind == TS_FUNCTION) p->saw_closure = true;
         if (kind == open) depth++;
         if (kind == close && --depth == 0) return;

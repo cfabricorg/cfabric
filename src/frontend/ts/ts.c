@@ -74,7 +74,7 @@ typedef struct {
     uint32_t first_default, class_id;
     uint32_t receiver_class, next_variant;
     uint8_t required;
-    bool rest, async, contains_await, has_closures, dynamic;
+    bool rest, async, contains_await, has_closures, dynamic, arguments;
     uint32_t original_params, original_names;
     uint8_t original_count;
     uint32_t wrapper;
@@ -132,7 +132,7 @@ typedef struct {
     unsigned local_count;
     unsigned depth;
     bool syntax_only, has_handlers, needs_super;
-    bool async_body, saw_await, saw_closure, saw_receiver, has_closures, in_closure;
+    bool async_body, saw_await, saw_closure, saw_receiver, saw_arguments, has_closures, in_closure;
     unsigned await_depth;
     uint32_t method_class; /* lexical owner used by super */
     uint32_t concat_count;
@@ -214,6 +214,11 @@ static void syntax_end(TsParser *p);
 static void syntax_statement(TsParser *p);
 static bool syntax_expr(TsParser *p, int min_prec);
 static TsValue expression(TsParser *p, int min_precedence);
+static TsValue class_value(TsParser *p, uint32_t id);
+static TsValue inline_closure(TsParser *p);
+static int peek_kind(TsParser *p);
+static void initialize_fields(TsParser *p, TsValue instance, uint32_t id);
+static TsValue dynamic_constructor(TsParser *p, uint32_t id);
 static TsValue materialize(TsParser *p, TsValue value);
 
 #include "lexer.inc"
@@ -226,7 +231,6 @@ static void begin_throwing_call(TsParser *p);
 static void end_throwing_call(TsParser *p);
 static bool arrow_head(TsLexer lex);
 static void syntax_function(TsParser *p, bool optional_name);
-static int peek_kind(TsParser *p);
 #include "closures.inc"
 static TsValue throwing_builtin(TsParser *p, CfStr helper, uint8_t type, TsValue *args, uint8_t count);
 #include "stdlib.inc"
@@ -280,6 +284,8 @@ void ts_compile_pipeline(const char *source, const char *path) {
     TsParser p = {0};
     register_file(&p, source, 0);
     prepare_js_functions();
+    for (uint32_t i = 1; i <= class_count; i++)
+        if (classes[i].prototype < 0) classes[i].prototype = (int)allocate_global(0);
     if (!g_cf.core_count && !initializer_count && !binding_count && !files[0].declaration)
         cf_die(1, "TypeScript: expected a declaration or console.log statement");
     int entry = files[0].wrapped ? -1 : find_function(0, CF_STR_LIT("main"));

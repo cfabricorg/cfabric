@@ -22,7 +22,7 @@ static void syntax_end(TsParser *p) {
 }
 
 static void syntax_property(TsParser *p) {
-    if (!name_start(*p->lex.token.text.ptr))
+    if (p->lex.token.kind != TS_NAME && !name_start(*p->lex.token.text.ptr))
         cf_die(p->lex.token.line, "TypeScript: expected a property name");
     advance(&p->lex);
 }

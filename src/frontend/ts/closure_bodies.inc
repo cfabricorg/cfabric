@@ -8,15 +8,19 @@ static TsValue invoke_named_callback(TsParser *p, uint32_t id) {
     TsFunction *fn = &functions[id];
     TsSignature sig = call_signature(OP_CORE_CALL, id);
     TsValue args[TS_MAX_PARAMS];
-    for (unsigned i = 0; i < sig.count; i++) {
+    unsigned first = fn->class_id ? 1 : 0;
+    if (first) args[0] = ts_value(TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, 1));
+    for (unsigned i = first; i < sig.count; i++) {
         bool rest = fn->rest && i + 1 == sig.count;
-        TsValue value = callback_argument(p, i, rest);
+        TsValue value = callback_argument(p, i-first, rest);
         if (!rest && i >= fn->required)
-            value = apply_default(p, value, defaults[fn->first_default+i-fn->required], args);
+            value = apply_default(p, value, defaults[fn->first_default+i-fn->required], args+first);
         args[i] = coerce(p, p->lex.token.line, g_cf.param_types[sig.param_offset+i].base, value);
     }
+    if (fn->async) runtime_call(p, CF_STR_LIT("__cf_ts_guard"), TY_VOID, NULL, 0);
     TsValue result = emit_call(p, OP_CORE_CALL, id, sig, args);
-    for (unsigned i = 0; i < sig.count; i++) release_value(p, args[i]);
+    for (unsigned i = first; i < sig.count; i++) release_value(p, args[i]);
+    if (fn->async) return runtime_call(p, CF_STR_LIT("__cf_ts_finish_async"), TS_TYPE_ANY, &result, 1);
     end_throwing_call(p);
     return result;
 }
@@ -35,7 +39,8 @@ static void lower_closure(TsParser *p, uint32_t id) {
     for (unsigned i = 0; i < 3; i++) slot(p, TS_TYPE_ANY);
     TsValue result = ts_value(TY_VOID, WIRE_NONE);
     bool returns = false;
-    if (info.named) result = invoke_named_callback(p, info.named-1);
+    if (info.constructor) result = dynamic_constructor(p, info.constructor);
+    else if (info.named) result = invoke_named_callback(p, info.named-1);
     else {
         bool ordinary = take(p, TS_FUNCTION);
         if (ordinary) {

@@ -1,7 +1,7 @@
 /* Lower each callback to an ordinary native core. The first three slots
  * borrow the capture array, receiver and argument array for this invocation. */
 typedef struct {
-    uint32_t first, count, named;
+    uint32_t first, count, named, constructor;
     bool active;
 } TsClosure;
 static TsClosure closures[MAX_CORES];
@@ -51,7 +51,6 @@ static TsValue closure_value(TsParser *p, uint32_t id, TsValue context) {
 }
 
 static TsValue function_value(TsParser *p, uint32_t fn) {
-    if (functions[fn].async) cf_die(p->lex.token.line, "TypeScript: async callbacks are unsupported");
     uint32_t id = fn;
     if (!functions[fn].dynamic) {
         if (!functions[fn].wrapper) functions[fn].wrapper = callback_core(p, p->lex, fn + 1);

@@ -32,6 +32,7 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
         if (id < 0) cf_die(method.line, "TypeScript: unknown instance method '%.*s'", CF_STR_FMT(method.text));
         if (cf_str_eq(method.text, CF_STR_LIT("constructor")))
             cf_die(method.line, "TypeScript: use new to invoke a constructor");
+        if (p->lex.token.kind == TS_SPREAD) return call_property(p, receiver, method);
         return call_arguments(p, method, OP_CORE_CALL, id, &receiver);
     }
     TsValue args[3];
@@ -215,7 +216,7 @@ static TsValue member_access(TsParser *p, TsValue value, bool assign, int prefix
                 return update_property(p, value, (TsToken){.line = line}, key, prefix);
         } else if (optional || take(p, '.')) {
             TsToken name = p->lex.token;
-            if (!name_start(*name.text.ptr))
+            if (name.kind != TS_NAME && !name_start(*name.text.ptr))
                 cf_die(name.line, "TypeScript: expected a property name after '.'");
             advance(&p->lex);
             if (take(p, '(')) {
@@ -521,8 +522,17 @@ static TsValue parse_call(TsParser *p, TsToken name) {
         return call_builtin(p, CF_STR_LIT("__cf_ts_number"), TY_F64, &arg, 1);
     }
     if (binding && binding->kind == TS_BUILTIN) return binding->lower(p, binding->id, name.line);
-    if (binding && binding->kind == TS_CLASS_DECL && take(p, '.'))
-        return base_constructor_call(p, name, binding->id);
+    if (binding && binding->kind == TS_CLASS_DECL) {
+        if (p->lex.token.kind == '.') {
+            TsLexer next = p->lex;
+            advance(&next);
+            if (cf_str_eq(next.token.text, CF_STR_LIT("call")) && p->method_class) {
+                p->lex = next;
+                return base_constructor_call(p, name, binding->id);
+            }
+        }
+        return class_value(p, binding->id);
+    }
     if (binding && (binding->kind == TS_NAMESPACE || binding->kind == TS_FORWARD_NAMESPACE) && take(p, '.')) {
         TsToken member;
         const TsBinding *item = binding;
@@ -539,6 +549,7 @@ static TsValue parse_call(TsParser *p, TsToken name) {
             if (!item) cf_die(member.line, "TypeScript: '%.*s' is not exported by '%.*s'",
                               CF_STR_FMT(member.text), CF_STR_FMT(name.text));
         } while (item->kind == TS_NAMESPACE && take(p, '.'));
+        if (item->kind == TS_CLASS_DECL) return class_value(p, item->id);
         if (item->kind == TS_BUILTIN) return item->lower(p, item->id, member.line);
         if (global_binding(item))
             return retain_value(p, global_value(p, item->id));

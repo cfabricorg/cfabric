@@ -247,3 +247,21 @@ bool __cf_ts_loose_equal(CfTsAny *a, CfTsAny *b) {
         return __cf_ts_numeric_compare(a, b) == 0;
     return __cf_ts_number(a) == __cf_ts_number(b);
 }
+
+/* Low two bits are the member kind. Object literal members are enumerable. */
+void __cf_ts_install_member(CfTsAny *target, CfTsString *key, CfTsAny *fn, long long mode) {
+    int flags = mode & 4 ? 0 : CF_TS_HIDDEN;
+    if ((mode & 3) == 0) cf_ts_object_put(target, key, fn);
+    else {
+        CfTsProperty *field = cf_ts_own_field(target, key);
+        if (!field || !(field->flags & CF_TS_ACCESSOR)) {
+            CfTsAny *pair = __cf_ts_any_object();
+            cf_ts_object_put(target, key, pair);
+            __cf_ts_any_release(pair);
+            field = cf_ts_own_field(target, key);
+        }
+        cf_ts_node_field(field->value, (mode & 3) == 1 ? "get" : "set", __cf_ts_any_retain(fn));
+        flags |= CF_TS_ACCESSOR;
+    }
+    cf_ts_own_field(target, key)->flags = flags;
+}

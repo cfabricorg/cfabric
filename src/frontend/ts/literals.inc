@@ -211,7 +211,22 @@ static TsValue object_literal(TsParser *p) {
         TsToken property = p->lex.token;
         if (take(p, TS_SPREAD)) copy_items(p, object, false, property.line);
         else {
+            bool getter = cf_str_eq(property.text, CF_STR_LIT("get"));
+            bool accessor = (getter || cf_str_eq(property.text, CF_STR_LIT("set"))) && peek_kind(p) == TS_NAME;
+            if (accessor) advance(&p->lex);
+            TsLexer start = p->lex;
             TsValue key = object_key(p);
+            if (p->lex.token.kind == '(') {
+                p->lex = start;
+                p->lex.token.kind = TS_FUNCTION;
+                int kind = accessor ? (getter ? TS_GETTER : TS_SETTER) : TS_METHOD;
+                TsValue args[] = {object, key, inline_closure(p), ts_value(TY_I64, constant(p, FLAG_NONNEG, kind+4))};
+                runtime_call(p, CF_STR_LIT("__cf_ts_install_member"), TY_VOID, args, 4);
+                release_value(p, args[2]);
+                release_value(p, key);
+                if (!take(p, ',')) break;
+                continue;
+            }
             TsValue value;
             if (take(p, ':')) value = expression(p, 1);
             else if (property.kind == TS_NAME) value = local_value(p, property);

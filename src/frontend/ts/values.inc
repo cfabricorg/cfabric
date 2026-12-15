@@ -232,6 +232,7 @@ static TsValue local_value(TsParser *p, TsToken name) {
         return retain_value(p, (TsValue){local->type, wire, local->class_id});
     }
     const TsBinding *binding = find_binding(p->file, name.text);
+    if (binding && binding->kind == TS_CLASS_DECL) return class_value(p, binding->id);
     if (binding && binding->kind == TS_FUNC) return function_value(p, binding->id);
     if (global_binding(binding))
         return retain_value(p, global_value(p, binding->id));
