@@ -1,0 +1,225 @@
+/* IR construction, call ABI, reference counting and value conversions. */
+static int find_extern(CfStr name) {
+    for (uint32_t i = 0; i < g_cf.extern_count; i++)
+        if (cf_str_eq(cf_str_cstr(g_cf.externs[i].name), name)) return (int)i;
+    return -1;
+}
+
+static int register_extern(CfStr name, CType result, const CType *params, uint8_t count, int line) {
+    if (find_function(0, name) >= 0)
+        cf_die(line, "TypeScript: native symbol '%.*s' conflicts with a function", CF_STR_FMT(name));
+    int id = find_extern(name);
+    if (id >= 0) {
+        const ExternFn *e = &g_cf.externs[id];
+        if (e->ret_type.base != result.base || e->ret_type.ptr_depth != result.ptr_depth ||
+            e->num_params != count)
+            cf_die(line, "TypeScript: conflicting signatures for '%.*s'", CF_STR_FMT(name));
+        for (uint8_t i = 0; i < count; i++) {
+            CType previous = g_cf.param_types[e->param_offset + i];
+            if (previous.base != params[i].base || previous.ptr_depth != params[i].ptr_depth)
+                cf_die(line, "TypeScript: conflicting signatures for '%.*s'", CF_STR_FMT(name));
+        }
+        return id;
+    }
+    if (g_cf.extern_count == MAX_EXTERNS) cf_die(line, "TypeScript: too many native symbols");
+    id = (int)g_cf.extern_count++;
+    ExternFn *e = &g_cf.externs[id];
+    *e = (ExternFn){.ret_type = result, .num_params = count,
+                    .param_offset = cf_reserve_param_types(count)};
+    cf_str_terminate(e->name, name);
+    if (count) memcpy(g_cf.param_types + e->param_offset, params, count * sizeof(*params));
+    return id;
+}
+
+static uint8_t value_flags(uint8_t type) {
+    return type == TY_F64 ? FLAG_FLOAT : type == TY_BOOL ? FLAG_BOOL : 0;
+}
+
+static uint16_t emit(TsParser *p, uint8_t op, uint8_t flags, uint8_t aux,
+                     uint16_t a, uint16_t b, int32_t imm) {
+    if (g_cf.node_count >= MAX_NODES) cf_die(p->lex.token.line, "TypeScript: netlist node limit exceeded");
+    return cf_ir_append(op, flags, aux, a, b, WIRE_NONE, imm);
+}
+
+static uint16_t op(TsParser *p, uint8_t kind, uint8_t flags, uint16_t a, uint16_t b) {
+    return emit(p, kind, FLAG_PURE | flags, 0, a, b, 0);
+}
+
+static uint16_t constant(TsParser *p, uint8_t flags, int64_t bits) {
+    return emit(p, OP_CONST, FLAG_PURE | flags, 0, WIRE_NONE, WIRE_NONE,
+                (int32_t)cf_add_const(bits));
+}
+
+static uint16_t boolean_bit(TsParser *p, uint16_t wire) {
+    return emit(p, OP_AND_IMM, FLAG_PURE | FLAG_BOOL, 0, wire, WIRE_NONE,
+                (int32_t)cf_add_const(1));
+}
+
+static uint16_t slot(TsParser *p, uint8_t type) {
+    if (p->core->num_locals >= MAX_LOCALS)
+        cf_die(p->lex.token.line, "TypeScript: too many local slots");
+    bool fp = type == TY_F64;
+    cf_flop_count(p->core, fp);
+    return cf_add_core_slot(p->core, (FlopSlot){.is_fp = fp});
+}
+
+static uint16_t read_slot(TsParser *p, uint8_t type, uint16_t index) {
+    return emit(p, OP_FFLOP_RD, FLAG_PURE | value_flags(type), 0, WIRE_NONE, WIRE_NONE, index);
+}
+
+static void write_slot(TsParser *p, TsValue value, uint16_t index) {
+    emit(p, OP_FFLOP_WR, value_flags(value.type), 0, value.wire, WIRE_NONE, index);
+}
+
+static uint32_t label(TsParser *p) { return cf_new_label(p->lex.token.line); }
+
+static void branch(TsParser *p, uint8_t kind, uint16_t condition, uint32_t target) {
+    emit(p, kind, 0, 0, condition, WIRE_NONE, (int32_t)target);
+}
+
+static void add_local(TsParser *p, TsToken name, uint8_t type, bool read_only) {
+    const TsBinding *binding = find_binding(p->file, name.text);
+    if (find_local(p, name.text) || (binding && binding->kind != TS_TYPE))
+        cf_die(name.line, "TypeScript: duplicate or shadowing name '%.*s'", CF_STR_FMT(name.text));
+    uint16_t index = slot(p, type);
+    p->locals[p->local_count++] = (TsLocal){name.text, index, type, read_only};
+}
+
+static TsSignature call_signature(uint8_t kind, int id) {
+    if (kind == OP_EXTERN_CALL) {
+        const ExternFn *e = &g_cf.externs[id];
+        return (TsSignature){e->param_offset, e->num_params, e->ret_type.base};
+    }
+    const IPCore *core = &g_cf.cores[id];
+    return (TsSignature){core->param_offset, core->num_params, core->ret_type.base};
+}
+
+static TsValue emit_call(TsParser *p, uint8_t kind, int id, TsSignature sig, const TsValue *args) {
+    uint16_t wires[TS_MAX_PARAMS];
+    for (uint8_t i = 0; i < sig.count; i++) {
+        wires[i] = args[i].wire;
+        if (g_cf.param_types[sig.param_offset + i].base == TY_I32) {
+            uint16_t integer = op(p, OP_FTOI, 0, wires[i], WIRE_NONE);
+            wires[i] = op(p, OP_SXTW, 0, integer, WIRE_NONE);
+        }
+    }
+    uint8_t gp = 0, fp = 0;
+    for (uint8_t i = 0; i < sig.count; i++) {
+        CType type = g_cf.param_types[sig.param_offset + i];
+        bool number = type.base == TY_F64;
+        uint16_t arg = emit(p, OP_ARG, value_flags(type.base), number ? fp++ : gp++, wires[i],
+                            WIRE_NONE, (int32_t)cf_type_size(type));
+        g_cf.nodes[arg].next = UINT16_MAX;
+    }
+    uint8_t type = sig.result;
+    bool native_bool = kind == OP_EXTERN_CALL && type == TY_BOOL;
+    uint16_t wire = emit(p, kind, native_bool ? 0 : value_flags(type), sig.count, WIRE_NONE, WIRE_NONE, id);
+    p->core->has_calls = true;
+    if (type == TY_I32) {
+        wire = op(p, OP_SXTW, 0, wire, WIRE_NONE);
+        return (TsValue){TY_F64, op(p, OP_ITOF, FLAG_FLOAT, wire, WIRE_NONE)};
+    }
+    if (native_bool) wire = boolean_bit(p, wire);
+    return (TsValue){type, wire};
+}
+
+static TsValue runtime_call(TsParser *p, CfStr name, uint8_t result, const TsValue *args, uint8_t count) {
+    CType types[TS_MAX_PARAMS];
+    for (uint8_t i = 0; i < count; i++) types[i] = abi_type(args[i].type);
+    int id = register_extern(name, abi_type(result), types, count, p->lex.token.line);
+    return emit_call(p, OP_EXTERN_CALL, id, call_signature(OP_EXTERN_CALL, id), args);
+}
+
+static uint16_t string_address(TsParser *p, uint32_t offset) {
+    return emit(p, OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, (int32_t)offset);
+}
+
+static bool string_is_literal(TsValue value) {
+    return value.type == TS_TYPE_STRING && g_cf.nodes[value.wire].op == OP_STR_ADDR;
+}
+
+static void release_value(TsParser *p, TsValue value) {
+    if (value.type == TS_TYPE_ANY)
+        runtime_call(p, CF_STR_LIT("__cf_ts_any_release"), TY_VOID, &value, 1);
+    else if (value.type == TS_TYPE_STRING && !string_is_literal(value))
+        runtime_call(p, CF_STR_LIT("__cf_ts_string_release"), TY_VOID, &value, 1);
+}
+
+static TsValue retain_value(TsParser *p, TsValue value) {
+    if (value.type == TS_TYPE_ANY)
+        return runtime_call(p, CF_STR_LIT("__cf_ts_any_retain"), TS_TYPE_ANY, &value, 1);
+    if (value.type == TS_TYPE_STRING && !string_is_literal(value))
+        return runtime_call(p, CF_STR_LIT("__cf_ts_string_retain"), TS_TYPE_STRING, &value, 1);
+    return value;
+}
+
+static void release_locals(TsParser *p, unsigned first) {
+    for (unsigned i = p->local_count; i > first; i--) {
+        const TsLocal *local = &p->locals[i - 1];
+        if (managed_type(local->type))
+            release_value(p, (TsValue){local->type, read_slot(p, local->type, local->slot)});
+    }
+}
+
+static TsValue coerce(TsParser *p, int line, uint8_t expected, TsValue value) {
+    value = materialize(p, value);
+    if (expected == value.type) return value;
+    CfStr helper = {0};
+    if (expected == TS_TYPE_ANY) {
+        switch (value.type) {
+        case TY_F64: helper = CF_STR_LIT("__cf_ts_any_from_number"); break;
+        case TY_BOOL: helper = CF_STR_LIT("__cf_ts_any_from_bool"); break;
+        case TS_TYPE_STRING: helper = CF_STR_LIT("__cf_ts_any_from_string"); break;
+        }
+    } else if (value.type == TS_TYPE_ANY) {
+        switch (expected) {
+        case TY_F64: helper = CF_STR_LIT("__cf_ts_any_expect_number"); break;
+        case TY_BOOL: helper = CF_STR_LIT("__cf_ts_any_expect_bool"); break;
+        case TS_TYPE_STRING: helper = CF_STR_LIT("__cf_ts_any_expect_string"); break;
+        }
+    }
+    if (!helper.ptr) {
+        require_type(line, expected, value.type);
+        return value;
+    }
+    TsValue converted = runtime_call(p, helper, expected, &value, 1);
+    release_value(p, value);
+    return converted;
+}
+
+static TsValue to_condition(TsParser *p, TsValue value, int line) {
+    if (value.type == TY_BOOL) return value;
+    value = coerce(p, line, TS_TYPE_ANY, value);
+    TsValue result = runtime_call(p, CF_STR_LIT("__cf_ts_any_truthy"), TY_BOOL, &value, 1);
+    release_value(p, value);
+    return result;
+}
+
+static uint16_t global_address(TsParser *p, uint32_t id) {
+    return emit(p, OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, g_cf.globals[id].data_off);
+}
+
+static TsValue global_value(TsParser *p, uint32_t id) {
+    return (TsValue){TS_TYPE_ANY, emit(p, OP_MEM_LD, 0, MEM_I64, global_address(p, id), WIRE_NONE, 0)};
+}
+
+static TsValue local_value(TsParser *p, TsToken name) {
+    check_runtime_binding(p, name);
+    TsLocal *local = find_local(p, name.text);
+    if (local) return retain_value(p, (TsValue){local->type, read_slot(p, local->type, local->slot)});
+    const TsBinding *binding = find_binding(p->file, name.text);
+    if (binding && (binding->kind == TS_GLOBAL || binding->kind == TS_ENUM_OBJECT))
+        return retain_value(p, global_value(p, binding->id));
+    cf_die(name.line, "TypeScript: unknown variable '%.*s'", CF_STR_FMT(name.text));
+}
+
+static TsValue empty_value(TsParser *p, bool is_null) {
+    TsValue arg = {TY_BOOL, constant(p, FLAG_BOOL | FLAG_NONNEG, is_null)};
+    return runtime_call(p, CF_STR_LIT("__cf_ts_any_empty"), TS_TYPE_ANY, &arg, 1);
+}
+
+static TsValue call_builtin(TsParser *p, CfStr helper, uint8_t result_type, TsValue *args, uint8_t count) {
+    TsValue result = runtime_call(p, helper, result_type, args, count);
+    for (uint8_t i = count; i; i--) release_value(p, args[i - 1]);
+    return result;
+}

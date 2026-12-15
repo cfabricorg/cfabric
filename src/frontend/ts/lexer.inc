@@ -1,0 +1,204 @@
+/* Tokenization and shared token consumers. */
+static bool digit(char c) { return c >= '0' && c <= '9'; }
+
+static bool name_start(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$';
+}
+
+static int keyword(CfStr name) {
+    static const struct { CfStr text; int kind; } words[] = {
+        {CF_STR_INIT("function"), TS_FUNCTION}, {CF_STR_INIT("export"), TS_EXPORT},
+        {CF_STR_INIT("let"), TS_LET}, {CF_STR_INIT("const"), TS_CONST},
+        {CF_STR_INIT("return"), TS_RETURN}, {CF_STR_INIT("if"), TS_IF},
+        {CF_STR_INIT("else"), TS_ELSE}, {CF_STR_INIT("while"), TS_WHILE},
+        {CF_STR_INIT("true"), TS_TRUE}, {CF_STR_INIT("false"), TS_FALSE},
+        {CF_STR_INIT("null"), TS_NULL}, {CF_STR_INIT("undefined"), TS_UNDEFINED},
+        {CF_STR_INIT("void"), TS_VOID}, {CF_STR_INIT("console"), TS_CONSOLE},
+        {CF_STR_INIT("import"), TS_IMPORT}, {CF_STR_INIT("interface"), TS_INTERFACE},
+        {CF_STR_INIT("extends"), TS_EXTENDS}, {CF_STR_INIT("default"), TS_DEFAULT},
+        {CF_STR_INIT("for"), TS_FOR}, {CF_STR_INIT("break"), TS_BREAK},
+        {CF_STR_INIT("continue"), TS_CONTINUE},
+        {CF_STR_INIT("typeof"), TS_TYPEOF},
+        {CF_STR_INIT("throw"), TS_THROW}, {CF_STR_INIT("new"), TS_NEW},
+        {CF_STR_INIT("enum"), TS_ENUM},
+        {CF_STR_INIT("switch"), TS_SWITCH}, {CF_STR_INIT("case"), TS_CASE},
+        {CF_STR_INIT("var"), TS_VAR}, {CF_STR_INIT("class"), TS_CLASS},
+        {CF_STR_INIT("this"), TS_THIS}, {CF_STR_INIT("try"), TS_TRY},
+        {CF_STR_INIT("catch"), TS_CATCH}, {CF_STR_INIT("finally"), TS_FINALLY},
+        {CF_STR_INIT("do"), TS_DO}, {CF_STR_INIT("await"), TS_AWAIT},
+        {CF_STR_INIT("delete"), TS_DELETE}, {CF_STR_INIT("instanceof"), TS_INSTANCEOF},
+        {CF_STR_INIT("in"), TS_IN},
+    };
+    static const char *const reserved[] = {
+        "debugger", "implements", "package", "private",
+        "protected", "public", "static", "super", "with", "yield",
+    };
+    for (size_t i = 0; i < sizeof(words) / sizeof(*words); i++)
+        if (cf_str_eq(name, words[i].text)) return words[i].kind;
+    for (size_t i = 0; i < sizeof(reserved) / sizeof(*reserved); i++)
+        if (cf_str_eq(name, cf_str_cstr(reserved[i]))) return TS_UNSUPPORTED;
+    return TS_NAME;
+}
+
+static void advance(TsLexer *lex) {
+    static const struct { CfStr text; int kind; } operators[] = {
+        {CF_STR_INIT("=>"), TS_ARROW}, {CF_STR_INIT("..."), TS_SPREAD},
+        {CF_STR_INIT("?" "?="), TS_NULLISH_ASSIGN},
+        {CF_STR_INIT("==="), TS_EQ}, {CF_STR_INIT("!=="), TS_NE},
+        {CF_STR_INIT("<="), TS_LE}, {CF_STR_INIT(">="), TS_GE},
+        {CF_STR_INIT("&&"), TS_AND}, {CF_STR_INIT("||"), TS_OR},
+        {CF_STR_INIT("++"), TS_INC}, {CF_STR_INIT("--"), TS_DEC},
+        {CF_STR_INIT("+="), TS_ADD_ASSIGN}, {CF_STR_INIT("-="), TS_SUB_ASSIGN},
+        {CF_STR_INIT("?."), TS_OPTIONAL}, {CF_STR_INIT("??"), TS_NULLISH},
+    };
+    const char *s = lex->next;
+    int line = lex->next_line ? lex->next_line : lex->token.line;
+    lex->previous_line = line;
+    if (!lex->token.text.ptr && s[0] == '#' && s[1] == '!')
+        while (*s && *s != '\n' && *s != '\r') s++;
+    for (;;) {
+        if (isspace((unsigned char)*s)) {
+            line += *s == '\n' || (*s == '\r' && s[1] != '\n');
+            s++;
+        } else if (s[0] == '/' && s[1] == '/') {
+            while (*s && *s != '\n' && *s != '\r') s++;
+        } else if (s[0] == '/' && s[1] == '*') {
+            int start_line = line;
+            s += 2;
+            while (*s && !(s[0] == '*' && s[1] == '/')) {
+                line += *s == '\n' || (*s == '\r' && s[1] != '\n');
+                s++;
+            }
+            if (!*s) cf_die(start_line, "TypeScript: unterminated block comment");
+            s += 2;
+        } else {
+            break;
+        }
+    }
+
+    const char *start = s;
+    int kind = (unsigned char)*s;
+    int start_line = line;
+    bool resume = *s == '}' && lex->template_count && !lex->braces[lex->template_count - 1];
+    if (*s == '`' || resume) {
+        /* Each fragment has one delimiter at either end for decode_literal.
+         * Keep interpolation braces out of the function-body scanner. */
+        s++;
+        if (resume) lex->template_count--;
+        while (*s && *s != '`' && !(s[0] == '$' && s[1] == '{')) {
+            if (*s == '\\' && s[1]) s++;
+            line += *s == '\n' || (*s == '\r' && s[1] != '\n');
+            s++;
+        }
+        if (!*s) cf_die(start_line, "TypeScript: unterminated template literal");
+        kind = TS_TEMPLATE_END;
+        if (*s++ == '$') {
+            if (lex->template_count == sizeof(lex->braces) / sizeof(*lex->braces))
+                cf_die(line, "TypeScript: template nesting limit exceeded");
+            lex->braces[lex->template_count++] = 0;
+            kind = resume ? TS_TEMPLATE_MIDDLE : TS_TEMPLATE_HEAD;
+        }
+    } else if (name_start(*s)) {
+        do { s++; } while (name_start(*s) || digit(*s));
+        kind = keyword(cf_str_between(start, s));
+    } else if (*s == '\'' || *s == '"') {
+        char quote = *s++;
+        while (*s && *s != quote && *s != '\n' && *s != '\r') {
+            if (*s == '\\' && s[1] && s[1] != '\n' && s[1] != '\r') s++;
+            s++;
+        }
+        if (*s != quote) cf_die(line, "TypeScript: unterminated string literal");
+        s++;
+        kind = TS_STRING;
+    } else if (*s == '0' && (s[1] == 'x' || s[1] == 'X')) {
+        s += 2;
+        if (!isxdigit((unsigned char)*s)) cf_die(line, "TypeScript: expected hexadecimal digits");
+        while (isxdigit((unsigned char)*s)) s++;
+        if (name_start(*s)) cf_die(line, "TypeScript: invalid hexadecimal literal");
+        kind = TS_NUM;
+    } else if (digit(*s) || (*s == '.' && digit(s[1]))) {
+        if (*s == '0' && digit(s[1])) cf_die(line, "TypeScript: leading zero in decimal literal");
+        while (digit(*s)) s++;
+        if (*s == '.') {
+            s++;
+            while (digit(*s)) s++;
+        }
+        if (*s == 'e' || *s == 'E') {
+            s++;
+            if (*s == '+' || *s == '-') s++;
+            if (!digit(*s)) cf_die(line, "TypeScript: expected digits in decimal exponent");
+            while (digit(*s)) s++;
+        }
+        kind = TS_NUM;
+    } else if (*s) {
+        s++;
+        for (size_t i = 0; i < sizeof(operators) / sizeof(*operators); i++) {
+            CfStr op = operators[i].text;
+            if (strncmp(start, op.ptr, op.len) != 0) continue;
+            s = start + op.len;
+            kind = operators[i].kind;
+            break;
+        }
+    }
+    if (lex->template_count) {
+        uint16_t *depth = &lex->braces[lex->template_count - 1];
+        if (!kind) cf_die(line, "TypeScript: unterminated template interpolation");
+        if (kind == '{' && ++*depth == 0) cf_die(line, "TypeScript: too many nested braces");
+        if (kind == '}') (*depth)--;
+    }
+    lex->token = (TsToken){cf_str_between(start, s), kind, start_line};
+    if (kind == TS_TEMPLATE_HEAD || kind == TS_TEMPLATE_MIDDLE) s++; /* opening brace */
+    lex->next_line = line;
+    lex->next = s;
+}
+
+static bool take(TsParser *p, int kind) {
+    if (p->lex.token.kind != kind) return false;
+    advance(&p->lex);
+    return true;
+}
+
+static void expect(TsParser *p, int kind, const char *what) {
+    if (!take(p, kind)) cf_die(p->lex.token.line, "TypeScript: expected %s", what);
+}
+
+static TsToken name_token(TsParser *p) {
+    TsToken name = p->lex.token;
+    expect(p, TS_NAME, "an identifier");
+    if (name.text.len >= CF_IDENT_SIZE) cf_die(name.line, "TypeScript: identifier too long");
+    return name;
+}
+
+static void expect_word(TsParser *p, const char *word) {
+    TsToken token = name_token(p);
+    if (!cf_str_eq(token.text, cf_str_cstr(word))) cf_die(token.line, "TypeScript: expected '%s'", word);
+}
+
+static bool take_word(TsParser *p, CfStr word) {
+    return p->lex.token.kind == TS_NAME && cf_str_eq(p->lex.token.text, word) && take(p, TS_NAME);
+}
+
+static CfStr string_text(TsParser *p, const char *what) {
+    TsToken token = p->lex.token;
+    expect(p, TS_STRING, what);
+    return cf_str(token.text.ptr + 1, token.text.len - 2);
+}
+
+static void enter(TsParser *p) {
+    if (++p->depth > 128) cf_die(p->lex.token.line, "TypeScript: nesting limit exceeded");
+}
+
+static void skip_to_closing(TsParser *p, int open, int close) {
+    unsigned depth = 1;
+    while (p->lex.token.kind) {
+        if (p->lex.token.kind == open) depth++;
+        if (p->lex.token.kind == close && --depth == 0) return;
+        advance(&p->lex);
+    }
+}
+
+static void skip_body(TsParser *p) {
+    expect(p, '{', "'{' at start of body");
+    skip_to_closing(p, '{', '}');
+    expect(p, '}', "'}' at end of body");
+}

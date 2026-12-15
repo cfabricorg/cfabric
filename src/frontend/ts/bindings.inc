@@ -1,0 +1,51 @@
+/* File-local bindings, exports and local variable lookup. */
+static const TsBinding *find_binding(uint32_t file, CfStr name) {
+    for (uint32_t i = 0; i < binding_count; i++)
+        if (bindings[i].file == file && cf_str_eq(bindings[i].name, name)) return &bindings[i];
+    return NULL;
+}
+
+static const TsBinding *find_export(uint32_t file, CfStr name) {
+    const TsBinding *binding = find_binding(file, name);
+    if (binding && binding->exported) return binding;
+    for (uint32_t i = 0; i < export_count; i++)
+        if (exports[i].file == file && cf_str_eq(exports[i].name.text, name)) return exports[i].binding;
+    return NULL;
+}
+
+static TsBinding *bind_name(TsParser *p, TsToken name, enum TsBindingKind kind, uint32_t id, bool exported) {
+    if (find_binding(p->file, name.text))
+        cf_die(name.line, "TypeScript: duplicate binding '%.*s'", CF_STR_FMT(name.text));
+    if (binding_count == sizeof(bindings) / sizeof(*bindings))
+        cf_die(name.line, "TypeScript: too many module bindings");
+    TsBinding *binding = &bindings[binding_count++];
+    *binding = (TsBinding){name.text, p->file, id, kind, exported, NULL};
+    return binding;
+}
+
+static int find_function(uint32_t file, CfStr name) {
+    const TsBinding *binding = find_binding(file, name);
+    return binding && binding->kind == TS_FUNC ? (int)binding->id : -1;
+}
+
+static const TsModule *find_module(uint32_t file, CfStr name) {
+    const TsBinding *binding = find_binding(file, name);
+    return binding && binding->kind == TS_NATIVE ? &modules[binding->id] : NULL;
+}
+
+static TsLocal *find_local(TsParser *p, CfStr name) {
+    for (unsigned i = p->local_count; i > 0; i--)
+        if (cf_str_eq(p->locals[i - 1].name, name)) return &p->locals[i - 1];
+    return NULL;
+}
+
+static void check_runtime_binding(TsParser *p, TsToken name) {
+    const TsBinding *binding = find_binding(p->file, name.text);
+    if (binding && binding->kind == TS_AMBIENT)
+        cf_die(name.line, "TypeScript: ambient '%.*s' requires a host implementation", CF_STR_FMT(name.text));
+}
+
+static bool variable(TsParser *p, CfStr name) {
+    const TsBinding *binding = find_binding(p->file, name);
+    return find_local(p, name) || (binding && (binding->kind == TS_GLOBAL || binding->kind == TS_ENUM_OBJECT));
+}

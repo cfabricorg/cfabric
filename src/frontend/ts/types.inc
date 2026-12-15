@@ -1,0 +1,170 @@
+/* Type annotations and native ABI types. */
+static uint8_t parse_type(TsParser *p, bool allow_void, bool native_spec, bool allow_int32);
+
+static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool allow_int32) {
+    TsToken tok = p->lex.token;
+    if (allow_void && take(p, TS_VOID)) return TY_VOID;
+    if (p->syntax_only && tok.kind == '(') {
+        enter(p);
+        syntax_parameters(p);
+        expect(p, TS_ARROW, "'=>' after function type parameters");
+        parse_type(p, true, false, false);
+        p->depth--;
+        return TS_TYPE_ANY;
+    }
+    if (!native_spec && take(p, '[')) {
+        enter(p);
+        while (p->lex.token.kind != ']') {
+            parse_type(p, false, false, false);
+            if (!take(p, ',')) break;
+        }
+        expect(p, ']', "']' after tuple type");
+        p->depth--;
+        return TS_TYPE_ANY;
+    }
+    if (!native_spec && tok.kind == '{') {
+        if (p->syntax_only) syntax_members(p);
+        else skip_body(p);
+        return TS_TYPE_ANY;
+    }
+    if (!native_spec && (take(p, TS_UNDEFINED) || take(p, TS_NULL) || take(p, TS_STRING) ||
+                         take(p, TS_NUM) || take(p, TS_TRUE) || take(p, TS_FALSE)))
+        return TS_TYPE_ANY;
+    if (take(p, TS_NAME)) {
+        if (p->syntax_only) {
+            while (take(p, '.')) name_token(p);
+            if (take(p, '<')) {
+                enter(p);
+                do { parse_type(p, true, false, false); } while (take(p, ',') && p->lex.token.kind != '>');
+                expect(p, '>', "'>' after type arguments");
+                p->depth--;
+            }
+            return TS_TYPE_ANY;
+        }
+        if (cf_str_eq(tok.text, CF_STR_LIT("number"))) return TY_F64;
+        if (cf_str_eq(tok.text, CF_STR_LIT("boolean"))) return TY_BOOL;
+        if (!native_spec && cf_str_eq(tok.text, CF_STR_LIT("string"))) return TS_TYPE_STRING;
+        if (!native_spec) {
+            const TsBinding *binding = find_binding(p->file, tok.text);
+            bool record = cf_str_eq(tok.text, CF_STR_LIT("Record"));
+            if (record || cf_str_eq(tok.text, CF_STR_LIT("Array")) ||
+                cf_str_eq(tok.text, CF_STR_LIT("ReadonlyArray"))) {
+                enter(p);
+                expect(p, '<', "'<' before type arguments");
+                parse_type(p, false, false, false);
+                if (record) {
+                    expect(p, ',', "',' before Record value type");
+                    parse_type(p, false, false, false);
+                }
+                expect(p, '>', "'>' after type arguments");
+                p->depth--;
+                return TS_TYPE_ANY;
+            }
+            if (cf_str_eq(tok.text, CF_STR_LIT("Buffer")) ||
+                cf_str_eq(tok.text, CF_STR_LIT("any")) || cf_str_eq(tok.text, CF_STR_LIT("unknown")) ||
+                (binding && (binding->kind == TS_TYPE || binding->kind == TS_ENUM_OBJECT))) return TS_TYPE_ANY;
+        }
+        if (allow_int32 && cf_str_eq(tok.text, CF_STR_LIT("Int32"))) return TY_I32;
+    }
+    cf_die(tok.line, "TypeScript: unsupported type '%.*s'", CF_STR_FMT(tok.text));
+}
+
+/* Structural types share the boxed representation of objects and JSON.
+ * The native module ABI continues to accept only its scalar types. */
+static uint8_t parse_type(TsParser *p, bool allow_void, bool native_spec, bool allow_int32) {
+    if (native_spec) return type_atom(p, allow_void, true, allow_int32);
+    uint8_t result = TY_VOID;
+    bool compound = take(p, '|'); /* a multiline union can start with '|' */
+    do {
+        bool readonly = take_word(p, CF_STR_LIT("readonly"));
+        uint8_t type = type_atom(p, allow_void, false, false);
+        if (readonly && p->lex.token.kind != '[')
+            cf_die(p->lex.token.line, "TypeScript: expected an array type after readonly");
+        while (take(p, '[')) {
+            expect(p, ']', "']' in array type");
+            type = TS_TYPE_ANY;
+        }
+        result = compound ? TS_TYPE_ANY : type;
+        compound = true;
+    } while (take(p, '|'));
+    return result;
+}
+
+static const char *type_name(uint8_t type) {
+    switch (type) {
+    case TY_BOOL: return "boolean";
+    case TY_F64: return "number";
+    case TS_TYPE_STRING: case TS_TYPE_CONCAT: return "string";
+    case TS_TYPE_ANY: return "any";
+    default: return "void";
+    }
+}
+
+static void require_type(int line, uint8_t expected, uint8_t actual) {
+    if (expected != actual)
+        cf_die(line, "TypeScript: expected %s, got %s", type_name(expected), type_name(actual));
+}
+
+static bool managed_type(uint8_t type) {
+    return type == TS_TYPE_STRING || type == TS_TYPE_ANY;
+}
+
+static CType abi_type(uint8_t type) {
+    return (CType){.base = type, .ptr_depth = managed_type(type) || type == TS_TYPE_PARTS};
+}
+
+static uint8_t literal_type(int kind) {
+    switch (kind) {
+    case TS_NUM: return TY_F64;
+    case TS_TRUE: case TS_FALSE: return TY_BOOL;
+    case TS_STRING: return TS_TYPE_STRING;
+    case TS_NULL: case TS_UNDEFINED: return TS_TYPE_ANY;
+    default: return TY_VOID;
+    }
+}
+
+static uint8_t parse_signature(TsParser *p, TsToken name, CfStr *names, CType *params,
+                               uint8_t *count_out, bool native_spec, bool allow_int32) {
+    uint8_t count = 0;
+    uint32_t first_default = default_count;
+    expect(p, '(', "'(' after function name");
+    if (!take(p, ')')) {
+        do {
+            if (count >= TS_MAX_PARAMS)
+                cf_die(name.line, "TypeScript: a function can have at most %d parameters", TS_MAX_PARAMS);
+            TsToken param = name_token(p);
+            for (uint8_t i = 0; i < count; i++)
+                if (cf_str_eq(names[i], param.text))
+                    cf_die(param.line, "TypeScript: duplicate parameter '%.*s'", CF_STR_FMT(param.text));
+            names[count] = param.text;
+            bool optional = !native_spec && take(p, '?');
+            uint8_t type = TY_VOID;
+            if (take(p, ':')) type = parse_type(p, false, native_spec, allow_int32);
+            else if (native_spec || optional || p->lex.token.kind != '=')
+                cf_die(param.line, "TypeScript: expected ':' before parameter type");
+            if (optional || (!native_spec && take(p, '='))) {
+                if (default_count == MAX_CORES)
+                    cf_die(param.line, "TypeScript: too many parameter defaults");
+                TsToken fallback = {.kind = TS_UNDEFINED, .line = param.line};
+                if (optional) {
+                    type = TS_TYPE_ANY;
+                } else {
+                    fallback = p->lex.token;
+                    uint8_t inferred = literal_type(fallback.kind);
+                    if (inferred == TY_VOID) cf_die(fallback.line, "TypeScript: expected a literal default");
+                    if (type == TY_VOID) type = inferred;
+                    else if (type != TS_TYPE_ANY) require_type(fallback.line, type, inferred);
+                    advance(&p->lex);
+                }
+                defaults[default_count++] = fallback;
+            } else if (default_count != first_default) {
+                cf_die(param.line, "TypeScript: required parameter after optional parameter");
+            }
+            params[count++] = abi_type(type);
+        } while (take(p, ',') && p->lex.token.kind != ')');
+        expect(p, ')', "')' after parameters");
+    }
+    expect(p, ':', "':' before return type");
+    *count_out = count;
+    return parse_type(p, true, native_spec, allow_int32);
+}

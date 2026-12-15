@@ -923,10 +923,13 @@ def test_node_fs():
         root = Path(directory)
         raw, copy, text = (root / name for name in ("π ⚡", "copy", "text"))
         raw.write_bytes(bytes(range(256)) * 65)
+        # A re-export keeps its builtin call target across file and name changes.
+        (root / "file.ts").write_text('import { existsSync as check } from "fs"; export { check as has };')
         src = root / "fs.ts"
         src.write_text(f'''
             import fs, {{ readFileSync as read }} from "node:fs";
             import * as files from "fs";
+            import {{ has as present }} from "./file.js";
             function main(): void {{
                 const raw: Buffer = read("{raw}");
                 console.log(raw.length);
@@ -938,7 +941,7 @@ def test_node_fs():
                 console.log(read("{text}").toString("utf8"));
                 console.log(JSON.stringify(read("{text}")));
                 fs.renameSync("{text}", "{text}.new");
-                console.log(files.existsSync("{text}.new"));
+                console.log(present("{text}.new"));
                 files.unlinkSync("{text}.new");
                 console.log(fs.existsSync("{text}.new"));
             }}

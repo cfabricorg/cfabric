@@ -1,0 +1,211 @@
+/* Member access, function calls and argument defaults. */
+static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
+    TsValue args[3];
+    CfStr helper;
+    uint8_t count = 1, result = TS_TYPE_STRING;
+    if (cf_str_eq(method.text, CF_STR_LIT("toString"))) return buffer_to_string(p, receiver, method.line);
+    if (cf_str_eq(method.text, CF_STR_LIT("push"))) {
+        args[0] = coerce(p, method.line, TS_TYPE_ANY, receiver);
+        args[count++] = coerce(p, method.line, TS_TYPE_ANY, expression(p, 1));
+        helper = CF_STR_LIT("__cf_ts_array_push");
+        result = TY_F64;
+    } else if (cf_str_eq(method.text, CF_STR_LIT("join"))) {
+        args[0] = coerce(p, method.line, TS_TYPE_ANY, receiver);
+        args[count++] = p->lex.token.kind == ')' ? ascii_literal(p, CF_STR_LIT(","))
+            : coerce(p, method.line, TS_TYPE_STRING, expression(p, 1));
+        helper = CF_STR_LIT("__cf_ts_array_join");
+    } else if (cf_str_eq(method.text, CF_STR_LIT("filter"))) {
+        args[0] = coerce(p, method.line, TS_TYPE_ANY, receiver);
+        if (variable(p, CF_STR_LIT("Boolean")) || find_binding(p->file, CF_STR_LIT("Boolean")) ||
+            !take_word(p, CF_STR_LIT("Boolean")))
+            cf_die(method.line, "TypeScript: only filter(Boolean) is supported");
+        helper = CF_STR_LIT("__cf_ts_array_filter_boolean");
+        result = TS_TYPE_ANY;
+    } else {
+        args[0] = coerce(p, method.line, TS_TYPE_STRING, receiver);
+        if (cf_str_eq(method.text, CF_STR_LIT("includes"))) {
+            args[count++] = coerce(p, method.line, TS_TYPE_STRING, expression(p, 1));
+            helper = CF_STR_LIT("__cf_ts_string_includes");
+            result = TY_BOOL;
+        } else if (cf_str_eq(method.text, CF_STR_LIT("slice"))) {
+            args[count++] = p->lex.token.kind == ')' ? number_value(p, 0)
+                : coerce(p, method.line, TY_F64, expression(p, 1));
+            args[count++] = take(p, ',') && p->lex.token.kind != ')'
+                ? coerce(p, method.line, TY_F64, expression(p, 1)) : number_value(p, DBL_MAX);
+            helper = CF_STR_LIT("__cf_ts_string_slice");
+        } else if (cf_str_eq(method.text, CF_STR_LIT("trim"))) {
+            helper = CF_STR_LIT("__cf_ts_string_trim");
+        } else {
+            cf_die(method.line, "TypeScript: unsupported method '%.*s'", CF_STR_FMT(method.text));
+        }
+    }
+    if (count > 1 || result == TS_TYPE_ANY) take(p, ',');
+    expect(p, ')', "')' after method arguments");
+    return call_builtin(p, helper, result, args, count);
+}
+
+static TsValue member_access(TsParser *p, TsValue value) {
+    uint16_t result = WIRE_NONE;
+    uint32_t end = 0;
+    for (;;) {
+        if (take(p, '!')) continue; /* non-null assertion */
+        TsToken access = p->lex.token;
+        bool optional = take(p, TS_OPTIONAL);
+        if (optional) {
+            /* A nullish receiver skips the entire remaining chain, including
+             * computed keys and method arguments. Parentheses start a new one. */
+            if (result == WIRE_NONE) {
+                result = slot(p, TS_TYPE_ANY);
+                end = label(p);
+            }
+            value = coerce(p, access.line, TS_TYPE_ANY, value);
+            TsValue missing = runtime_call(p, CF_STR_LIT("__cf_ts_nullish"), TY_BOOL, &value, 1);
+            uint32_t present = label(p);
+            branch(p, OP_BRZ, missing.wire, present);
+            release_value(p, value);
+            write_slot(p, empty_value(p, false), result);
+            branch(p, OP_JMP, WIRE_NONE, end);
+            branch(p, OP_LABEL, WIRE_NONE, present);
+        }
+        TsValue key;
+        if (take(p, '[')) {
+            key = expression(p, 1);
+            expect(p, ']', "']' after property index");
+        } else if (optional || take(p, '.')) {
+            TsToken name = p->lex.token;
+            if (!name_start(*name.text.ptr))
+                cf_die(name.line, "TypeScript: expected a property name after '.'");
+            advance(&p->lex);
+            if (take(p, '(')) {
+                value = call_method(p, value, name);
+                continue;
+            }
+            key = ascii_literal(p, name.text);
+        } else break;
+        TsValue args[2];
+        args[0] = coerce(p, access.line, TS_TYPE_ANY, value);
+        args[1] = coerce(p, access.line, TS_TYPE_ANY, key);
+        value = call_builtin(p, CF_STR_LIT("__cf_ts_any_get"), TS_TYPE_ANY, args, 2);
+    }
+    if (result != WIRE_NONE) {
+        write_slot(p, coerce(p, p->lex.token.line, TS_TYPE_ANY, value), result);
+        branch(p, OP_LABEL, WIRE_NONE, end);
+        return (TsValue){TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, result)};
+    }
+    return value;
+}
+
+static TsValue parse_json_call(TsParser *p) {
+    TsToken method = name_token(p);
+    CfStr helper;
+    uint8_t input;
+    if (cf_str_eq(method.text, CF_STR_LIT("parse"))) {
+        helper = CF_STR_LIT("__cf_ts_json_parse");
+        input = TS_TYPE_STRING;
+    } else if (cf_str_eq(method.text, CF_STR_LIT("stringify"))) {
+        helper = CF_STR_LIT("__cf_ts_json_stringify");
+        input = TS_TYPE_ANY;
+    } else {
+        cf_die(method.line, "TypeScript: JSON supports parse() and stringify()");
+    }
+    expect(p, '(', "'(' before JSON argument");
+    TsValue arg = coerce(p, method.line, input, expression(p, 1));
+    take(p, ',');
+    expect(p, ')', "')' after the JSON argument");
+    TsValue result = runtime_call(p, helper, TS_TYPE_ANY, &arg, 1);
+    release_value(p, arg);
+    return result;
+}
+
+static TsValue apply_default(TsParser *p, TsValue arg, TsToken fallback) {
+    if (arg.type != TS_TYPE_ANY || fallback.kind == TS_UNDEFINED) return arg;
+    TsValue args[] = {arg, empty_value(p, false)};
+    TsValue missing = runtime_call(p, CF_STR_LIT("__cf_ts_any_equal"), TY_BOOL, args, 2);
+    release_value(p, args[1]);
+    uint16_t index = slot(p, TS_TYPE_ANY);
+    uint32_t end = label(p);
+    write_slot(p, arg, index);
+    branch(p, OP_BRZ, missing.wire, end);
+    release_value(p, arg);
+    write_slot(p, coerce(p, fallback.line, TS_TYPE_ANY, literal_value(p, fallback)), index);
+    branch(p, OP_LABEL, WIRE_NONE, end);
+    return (TsValue){TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, index)};
+}
+
+static TsValue parse_math_call(TsParser *p) {
+    TsToken method = name_token(p);
+    bool maximum = cf_str_eq(method.text, CF_STR_LIT("max"));
+    if (!maximum && !cf_str_eq(method.text, CF_STR_LIT("min")))
+        cf_die(method.line, "TypeScript: Math supports min() and max()");
+    TsValue args[3];
+    expect(p, '(', "'(' after Math method");
+    args[0] = coerce(p, method.line, TY_F64, expression(p, 1));
+    expect(p, ',', "',' before second Math argument");
+    args[1] = coerce(p, method.line, TY_F64, expression(p, 1));
+    take(p, ',');
+    expect(p, ')', "')' after two Math arguments");
+    args[2] = (TsValue){TY_BOOL, constant(p, FLAG_BOOL | FLAG_NONNEG, maximum)};
+    return call_builtin(p, CF_STR_LIT("__cf_ts_math_extreme"), TY_F64, args, 3);
+}
+
+static TsValue parse_call(TsParser *p, TsToken name) {
+    check_runtime_binding(p, name);
+    uint8_t kind = OP_CORE_CALL;
+    int id;
+    const TsBinding *binding = find_binding(p->file, name.text);
+    if (binding && binding->kind == TS_BUILTIN) return binding->lower(p, binding->id, name.line);
+    if (binding && binding->kind == TS_NAMESPACE && take(p, '.')) {
+        TsToken member = p->lex.token;
+        if (!take(p, TS_DEFAULT)) member = name_token(p);
+        const TsBinding *item = find_export(binding->id, member.text);
+        if (!item) cf_die(member.line, "TypeScript: '%.*s' is not exported by '%.*s'",
+                          CF_STR_FMT(member.text), CF_STR_FMT(name.text));
+        if (item->kind == TS_BUILTIN) return item->lower(p, item->id, member.line);
+        if (item->kind == TS_GLOBAL || item->kind == TS_ENUM_OBJECT)
+            return retain_value(p, global_value(p, item->id));
+        if (item->kind != TS_FUNC) cf_die(member.line, "TypeScript: expected an exported function or constant");
+        name = member;
+        id = (int)item->id;
+    } else if (take(p, '.')) {
+        const TsModule *module = find_module(p->file, name.text);
+        if (!module && cf_str_eq(name.text, CF_STR_LIT("JSON"))) return parse_json_call(p);
+        if (!module && cf_str_eq(name.text, CF_STR_LIT("Math"))) return parse_math_call(p);
+        if (!module) cf_die(name.line, "TypeScript: unknown native module '%.*s'", CF_STR_FMT(name.text));
+        name = name_token(p);
+        id = find_method(module, name);
+        if (id < 0) cf_die(name.line, "TypeScript: unknown native method '%.*s'", CF_STR_FMT(name.text));
+        kind = OP_EXTERN_CALL;
+    } else {
+        id = find_function(p->file, name.text);
+        if (id < 0) cf_die(name.line, "TypeScript: unknown function '%.*s'", CF_STR_FMT(name.text));
+    }
+    expect(p, '(', "'(' before arguments");
+    TsSignature sig = call_signature(kind, id);
+    const TsFunction *fn = kind == OP_CORE_CALL ? &functions[id] : NULL;
+    unsigned required = fn ? fn->required : sig.count;
+    TsValue args[TS_MAX_PARAMS] = {0};
+    unsigned count = 0;
+    if (!take(p, ')')) {
+        do {
+            if (count == sig.count)
+                cf_die(name.line, "TypeScript: too many arguments to '%.*s'", CF_STR_FMT(name.text));
+            TsValue arg = expression(p, 1);
+            if (count >= required)
+                arg = apply_default(p, arg, defaults[fn->first_default + count - required]);
+            uint8_t type = g_cf.param_types[sig.param_offset + count].base;
+            args[count] = coerce(p, name.line, type == TY_I32 ? TY_F64 : type, arg);
+            count++;
+        } while (take(p, ',') && p->lex.token.kind != ')');
+        expect(p, ')', "')' after arguments");
+    }
+    if (count < required)
+        cf_die(name.line, "TypeScript: too few arguments to '%.*s'", CF_STR_FMT(name.text));
+    for (; count < sig.count; count++) {
+        TsToken fallback = defaults[fn->first_default + count - required];
+        uint8_t type = g_cf.param_types[sig.param_offset + count].base;
+        args[count] = coerce(p, name.line, type, literal_value(p, fallback));
+    }
+    TsValue result = emit_call(p, kind, id, sig, args);
+    for (unsigned i = 0; i < count; i++) release_value(p, args[i]);
+    return result;
+}
