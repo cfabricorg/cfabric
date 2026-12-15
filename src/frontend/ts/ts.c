@@ -41,9 +41,12 @@ typedef struct {
     uint16_t braces[16]; /* unmatched object/block braces per interpolation */
 } TsLexer;
 
+enum TsMemberKind { TS_METHOD, TS_GETTER, TS_SETTER };
+
 typedef struct {
     CfStr name;
     TsLexer body;
+    enum TsMemberKind member_kind;
     uint32_t file;
     uint32_t first_default, class_id;
     uint8_t required;
@@ -183,7 +186,10 @@ static TsValue materialize(TsParser *p, TsValue value);
 static void begin_throwing_call(TsParser *p);
 static void end_throwing_call(TsParser *p);
 #include "stdlib.inc"
-static int class_method(uint32_t class_id, CfStr name);
+static int class_member(uint32_t class_id, CfStr name, enum TsMemberKind kind);
+static int class_method(uint32_t class_id, CfStr name) {
+    return class_member(class_id, name, TS_METHOD);
+}
 static TsValue construct_instance(TsParser *p);
 #include "calls.inc"
 #include "expressions.inc"

@@ -855,6 +855,7 @@ def case_ts_node_fresh(tmp):
     units = {
         "node": ("utf8", "buffer", "os", "fs", "path", "child_process"),
         "error": ("error",),
+        "search": ("search",),
     }
     for unit, names in units.items():
         sources = [f"src/runtime/ts/ts_{name}.c" for name in names]

@@ -399,6 +399,93 @@ def test_call_statements():
         expected=1, error="Error: bad")
 
 
+def test_class_factories():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / "list.js").write_text("""
+            (function() {
+                var List;
+                module.exports = List = (function() {
+                    class List {
+                        constructor(items) { this.items = items || []; }
+                        contains(item) { return this.items.indexOf(item) !== -1; }
+                        item(i) { return this.items[i] || null; }
+                        append(item) { this.items.push(item); }
+                    };
+                    Object.defineProperty(List.prototype, 'length', {
+                        get: function() { return this.items.length; }
+                    });
+                    return List;
+                }).call(this);
+            }).call(this);
+        """)
+        src = root / "app.ts"
+        src.write_text("""
+            import List from "./list";
+            const a = new List(["one", "two"]);
+            console.log(a.length);
+            console.log(a.item(0));
+            console.log(a.contains("two"));
+            console.log(a.contains("missing"));
+            a.append("three");
+            console.log(a.length);
+            const Counter = (function() {
+                class Inner { n = 1; }
+                Object.defineProperty(Inner.prototype, "size", {
+                    get: function() { return this.n; },
+                    set: function(n) { this.n = n; },
+                });
+                return Inner;
+            })();
+            const p = new Counter();
+            p.size += 4;
+            console.log(p.size);
+            class Score {
+                n = 0;
+                get value(): number { return this.n; }
+                set value(n: number) { this.n = n; }
+            }
+            const s = new Score();
+            s.value = 6;
+            s.value++;
+            console.log(s.value);
+        """)
+        want = "2\none\ntrue\nfalse\n3\n5\n7\n"
+        run("--parse-only", src)
+        for no_opt in (False, True):
+            run(src, no_opt=no_opt, stdout=want)
+        exe = root / "classes"
+        run("--exe", "--gc-functions", "-o", exe, src)
+        run(program=exe, stdout=want)
+    for code, error in (
+        ("const C = (function(){ class A {} return B; })();", "expected factory class"),
+        ("const C = (function(){ class A {} work(); return A; })();", "expected 'Object'"),
+        ("class A { get x(a) { return a; } }", "invalid accessor signature"),
+        ("class A { set x() {} }", "invalid accessor signature"),
+        ("class A { get x() {return 1;} } const a = new A(); a.x = 2;", "cannot assign to getter"),
+    ):
+        run("--lang=ts", "-e", code, expected=1, error=error)
+
+
+def test_index_of():
+    source = """
+        const item = {};
+        const values = [item, "one", 1, "one", false];
+        console.log(values.indexOf("one", 2));
+        console.log(values.indexOf(1));
+        console.log(values.indexOf("one", -2));
+        console.log(values.indexOf("one", -1));
+        console.log(values.indexOf(false, -20));
+        console.log(values.indexOf(item));
+        console.log(values.indexOf({}));
+        console.log("a🌐a".indexOf("a", 1));
+        console.log("text".indexOf("x", -1));
+        console.log("abc".indexOf("", 10));
+        console.log("abc".indexOf("abcd"));
+    """
+    run("--lang=ts", "-e", source, stdout="3\n2\n3\n-1\n4\n0\n-1\n3\n2\n3\n-1\n")
+
+
 def test_classes():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -1533,6 +1620,8 @@ if __name__ == "__main__":
         test_templates()
         test_exceptions()
         test_classes()
+        test_class_factories()
+        test_index_of()
         test_conditional_expressions()
         test_builtin_methods()
         test_loops()

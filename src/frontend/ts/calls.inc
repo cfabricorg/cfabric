@@ -19,7 +19,14 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
         return call_builtin(p, CF_STR_LIT("__cf_ts_child_end"), TY_VOID, args, 1);
     }
     if (cf_str_eq(method.text, CF_STR_LIT("toString"))) return buffer_to_string(p, receiver, method.line);
-    if (cf_str_eq(method.text, CF_STR_LIT("compare"))) {
+    if (cf_str_eq(method.text, CF_STR_LIT("indexOf"))) {
+        args[0] = coerce(p, method.line, TS_TYPE_ANY, receiver);
+        args[count++] = coerce(p, method.line, TS_TYPE_ANY, expression(p, 1));
+        args[count++] = take(p, ',') && p->lex.token.kind != ')'
+            ? coerce(p, method.line, TY_F64, expression(p, 1)) : number_value(p, 0);
+        helper = CF_STR_LIT("__cf_ts_index_of");
+        result = TY_F64;
+    } else if (cf_str_eq(method.text, CF_STR_LIT("compare"))) {
         args[0] = coerce(p, method.line, TS_TYPE_ANY, receiver);
         args[count++] = coerce(p, method.line, TS_TYPE_ANY, expression(p, 1));
         helper = CF_STR_LIT("__cf_ts_buffer_compare");
@@ -69,6 +76,20 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
     return call_builtin(p, helper, result, args, count);
 }
 
+/* Accessors take the same hidden receiver as methods. Consume the receiver
+ * and, for a setter, the assigned value before propagating a thrown error. */
+static TsValue call_accessor(TsParser *p, int id, TsValue receiver, TsValue value, int line) {
+    TsSignature sig = call_signature(OP_CORE_CALL, id);
+    TsValue args[] = {receiver, value};
+    if (sig.count == 2)
+        args[1] = coerce(p, line, g_cf.param_types[sig.param_offset + 1].base, value);
+    begin_throwing_call(p);
+    TsValue result = emit_call(p, OP_CORE_CALL, id, sig, args);
+    for (unsigned i = 0; i < sig.count; i++) release_value(p, args[i]);
+    end_throwing_call(p);
+    return result;
+}
+
 static TsValue member_access(TsParser *p, TsValue value) {
     uint16_t result = WIRE_NONE;
     uint32_t end = 0;
@@ -103,6 +124,11 @@ static TsValue member_access(TsParser *p, TsValue value) {
             advance(&p->lex);
             if (take(p, '(')) {
                 value = call_method(p, value, name);
+                continue;
+            }
+            int getter = class_member(value.class_id, name.text, TS_GETTER);
+            if (getter >= 0) {
+                value = call_accessor(p, getter, value, ts_value(TY_VOID, WIRE_NONE), name.line);
                 continue;
             }
             key = ascii_literal(p, name.text);

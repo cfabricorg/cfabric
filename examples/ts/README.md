@@ -156,6 +156,9 @@ generated `main` entry point.
 The CLI compiles and links the TypeScript runtime from the catalog when
 building a standalone program with `--exe`.
 
+Strings and arrays support `indexOf(value, fromIndex?)`. String positions count
+UTF-16 code units. Negative array offsets count from the end.
+
 Strings support UTF-16 indexing, `.length`, `.includes(text)`, `.slice(start, end)`
 with optional numeric bounds, and `.trim()`. Arrays support indexing, `.length`,
 single-item `.push(item)` returning the new length, `.filter(Boolean)` and
@@ -167,7 +170,9 @@ Classes support instance fields with optional literal initializers, constructors
 eight argument slots. Method selection uses the class known at compile time,
 including `this`, `new C()` and locals initialized from an instance. Fields
 use ordinary object properties. Direct property assignments and updates
-such as `this.pos++` are supported. Inheritance, static members, dynamic
+such as `this.pos++` are supported. Getter and setter bodies are compiled
+as methods and invoked for direct property reads and updates.
+Inheritance, static members, dynamic
 method lookup and general constructor functions are unsupported.
 
 Use `try { ... } catch (e) { ... }` or `catch { ... }` for explicit throws
@@ -212,7 +217,10 @@ A file-scope `var a, b;` can be followed by a static import or function
 assignment. These bindings must be established before use and stay fixed.
 Module-level functions and classes may also be assigned directly, including
 `const C = class { ... };` and `module.exports = C = class C { ... };`.
-Expressions that compute an export by invoking a class factory are unsupported.
+A parameterless immediately invoked function can declare a class, install
+getters and setters using `Object.defineProperty(C.prototype, "name", ...)`
+and return that same class. The compiler checks the complete factory body.
+Other factory statements and dynamic property descriptors are unsupported.
 
 A relative namespace import such as `import * as tools from "./tools.js";`
 supports direct calls to exported functions and reads of exported constants.

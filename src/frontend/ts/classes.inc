@@ -12,11 +12,26 @@ typedef struct {
 static TsClass classes[MAX_CORES + 1]; /* zero means no known receiver */
 static TsField fields[MAX_CORES];
 
-static int class_method(uint32_t class_id, CfStr name) {
+static int class_member(uint32_t class_id, CfStr name, enum TsMemberKind kind) {
+    if (!class_id) return -1;
     const TsClass *info = &classes[class_id];
     for (uint32_t i = info->first_method; i < info->end_method; i++)
-        if (cf_str_eq(functions[i].name, name)) return (int)i;
+        if (functions[i].member_kind == kind && cf_str_eq(functions[i].name, name)) return (int)i;
     return -1;
+}
+
+static void register_accessor(TsParser *p, uint32_t id, TsToken key, enum TsMemberKind kind) {
+    if (class_member(id, key.text, kind) >= 0 || class_method(id, key.text) >= 0 ||
+        cf_str_eq(key.text, CF_STR_LIT("constructor")))
+        cf_die(key.line, "TypeScript: conflicting accessor '%.*s'", CF_STR_FMT(key.text));
+    uint32_t method = register_callable(p, key, id, true);
+    const IPCore *core = &g_cf.cores[method];
+    if (functions[method].rest || core->num_params != (kind == TS_GETTER ? 1 : 2) ||
+        functions[method].required != core->num_params ||
+        (kind == TS_GETTER && core->ret_type.base == TY_VOID))
+        cf_die(key.line, "TypeScript: invalid accessor signature for '%.*s'", CF_STR_FMT(key.text));
+    functions[method].member_kind = kind;
+    classes[id].end_method = g_cf.core_count;
 }
 
 static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
@@ -32,8 +47,13 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
     while (!take(p, '}')) {
         if (take(p, ';')) continue;
         TsToken key = name_token(p);
-        if (p->lex.token.kind == '(') {
-            if (class_method(id, key.text) >= 0)
+        if (p->lex.token.kind == TS_NAME &&
+            (cf_str_eq(key.text, CF_STR_LIT("get")) || cf_str_eq(key.text, CF_STR_LIT("set")))) {
+            enum TsMemberKind kind = cf_str_eq(key.text, CF_STR_LIT("get")) ? TS_GETTER : TS_SETTER;
+            register_accessor(p, id, name_token(p), kind);
+        } else if (p->lex.token.kind == '(') {
+            if (class_method(id, key.text) >= 0 || class_member(id, key.text, TS_GETTER) >= 0 ||
+                class_member(id, key.text, TS_SETTER) >= 0)
                 cf_die(key.line, "TypeScript: duplicate method '%.*s'", CF_STR_FMT(key.text));
             register_callable(p, key, id, true);
             info->end_method = g_cf.core_count;

@@ -404,6 +404,8 @@ static void syntax_class(TsParser *p, bool optional_name) {
         if (take(p, ';')) continue;
         if (p->lex.token.kind == TS_NAME && peek_kind(p) != '(')
             take_word(p, CF_STR_LIT("async"));
+        if (peek_kind(p) == TS_NAME && (cf_str_eq(p->lex.token.text, CF_STR_LIT("get")) ||
+                                       cf_str_eq(p->lex.token.text, CF_STR_LIT("set")))) advance(&p->lex);
         syntax_key(p);
         take(p, '?');
         if (p->lex.token.kind == '(' || p->lex.token.kind == '<') {

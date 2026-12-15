@@ -5,8 +5,8 @@ static bool cjs_end(const TsParser *p) {
            p->lex.previous_line != p->lex.token.line;
 }
 
-/* The wrapper must enclose the entire module and run exactly once. Its
- * private declarations can use the normal per-file binding table. */
+/* Module wrappers and static class factories share the same invocation
+ * syntax. Only parameterless, immediately called functions qualify. */
 static bool begin_module_wrapper(TsParser *p) {
     TsLexer saved = p->lex;
     if (take(p, '(') && take(p, TS_FUNCTION) && take(p, '(') && take(p, ')') && take(p, '{'))
@@ -15,7 +15,7 @@ static bool begin_module_wrapper(TsParser *p) {
     return false;
 }
 
-static void end_module_wrapper(TsParser *p) {
+static void end_invocation(TsParser *p) {
     expect(p, '}', "'}' after module body");
     expect(p, ')', "')' after module function");
     if (take(p, '.')) {
@@ -24,7 +24,11 @@ static void end_module_wrapper(TsParser *p) {
         expect(p, TS_THIS, "'this' in module wrapper");
     } else expect(p, '(', "'(' invoking module wrapper");
     expect(p, ')', "')' after module invocation");
-    take(p, ';');
+    syntax_end(p);
+}
+
+static void end_module_wrapper(TsParser *p) {
+    end_invocation(p);
     if (p->lex.token.kind) cf_die(p->lex.token.line, "TypeScript: expected end of wrapped module");
 }
 
@@ -71,10 +75,13 @@ static bool register_require(TsParser *p, TsToken name, bool exported, TsBinding
     return true;
 }
 
+#include "class_factory.inc"
+
 /* A module-scope function or class expression has no dynamic enclosing
  * scope. Give it the same private core or class table as a declaration. */
 static bool register_static_value(TsParser *p, TsToken name, bool exported, TsBinding *target) {
     if (register_require(p, name, exported, target)) return true;
+    if (p->lex.token.kind == '(' && register_class_factory(p, name, exported, target)) return true;
     bool class_value = take(p, TS_CLASS);
     if (!class_value && !take(p, TS_FUNCTION)) return false;
     TsToken inner = p->lex.token.kind == TS_NAME ? name_token(p) : name;

@@ -148,17 +148,27 @@ static bool update_property(TsParser *p, TsToken receiver) {
         return false;
     }
     TsValue object = coerce(p, receiver.line, TS_TYPE_ANY, local_value(p, receiver));
+    int getter = class_member(object.class_id, name.text, TS_GETTER);
+    int setter = class_member(object.class_id, name.text, TS_SETTER);
+    if (getter >= 0 && setter < 0)
+        cf_die(name.line, "TypeScript: cannot assign to getter '%.*s'", CF_STR_FMT(name.text));
     TsValue key = ascii_literal(p, name.text);
     TsValue value;
     if (take(p, '=')) value = expression(p, 1);
-    else {
+    else if (getter >= 0) {
+        TsValue lhs = call_accessor(p, getter, retain_value(p, object), ts_value(TY_VOID, WIRE_NONE), name.line);
+        value = compound_update(p, name, lhs);
+    } else {
         TsValue args[] = {object, coerce(p, name.line, TS_TYPE_ANY, key)};
         TsValue lhs = runtime_call(p, CF_STR_LIT("__cf_ts_any_get"), TS_TYPE_ANY, args, 2);
         release_value(p, args[1]);
         value = compound_update(p, name, lhs);
     }
-    set_property(p, object, key, value, name.line);
-    release_value(p, object);
+    if (setter >= 0) release_value(p, call_accessor(p, setter, object, value, name.line));
+    else {
+        set_property(p, object, key, value, name.line);
+        release_value(p, object);
+    }
     return true;
 }
 

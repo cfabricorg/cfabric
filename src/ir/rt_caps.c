@@ -46,6 +46,10 @@ static const char s_ts_json_unit[] =
 #include "ts_json_unit.inc"
 ;
 
+static const char s_ts_search_unit[] =
+#include "ts_search_unit.inc"
+;
+
 static const char s_ts_error_unit[] =
 #include "ts_error_unit.inc"
 ;
@@ -948,15 +952,7 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .kind       = CF_RT_KIND_CORE,
         .group      = CF_RT_GROUP_TS,
         .symbol     = "__cf_ts_string_includes",
-        .source =
-            "bool __cf_ts_string_includes(const CfTsString *text, const CfTsString *needle) {\n"
-            "    size_t i;\n"
-            "    if (!needle->length) return true;\n"
-            "    if (needle->length > text->length) return false;\n"
-            "    for (i = 0; i <= text->length - needle->length; i++)\n"
-            "        if (!memcmp(text->text + i, needle->text, needle->length * sizeof(uint16_t))) return true;\n"
-            "    return false;\n"
-            "}\n",
+        .source     = s_ts_search_unit,
     },
     [CF_RT_CAP_TS_STRING_SLICE] = {
         .name       = "cfrt_ts_string_slice",
