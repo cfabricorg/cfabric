@@ -53,13 +53,18 @@ All notable changes to CFabric are recorded here. The format follows
   - flattened value-semantics `struct`s, including nested structs, optional
     fields, nested field assignment, whole-struct copy, flattened parameters
     and struct returns through a transient global return buffer;
-  - tuples `(T1, T2)` with literals, `.0`/`.1` access/assignment and flattened
-    parameters/returns;
+  - tuples `(T1, T2)` with literals, `.0`/`.1` access/assignment, flattened
+    parameters/returns and declaration destructuring (`let (a, b) = ...`,
+    nested patterns, `_`);
+  - payload-carrying enum cases (`case circle(Int)`, `case rect(Int, Int)`),
+    constructors `Shape.circle(4)` / `.circle(4)`, and switch bindings
+    `case .circle(let r):` / `case let .just(x):`; payload enums flatten as a
+    tag wire plus the largest payload and work as fields/parameters/returns;
   - two-pass signature collection lets functions be called before their
     definition and supports mutually recursive functions natively; RTL refuses
     mutual recursion with a diagnostic instead of emitting cyclic modules.
-    Tuple destructuring, payload enum cases and non-scalar printing remain
-    outside the subset.
+    Tuple assignment destructuring and non-scalar printing remain outside the
+    subset.
   - The four S2 snippets are compared against `swiftc -O` in `test_swift`, the
     five benchmark kernels keep the oracle checksums, and recursive Swift now
     synthesizes to RTL (`rec_mem`) instead of being refused.

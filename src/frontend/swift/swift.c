@@ -7,9 +7,10 @@
  * Int is 64-bit, matching swiftc, so checksums compare bit for bit.
  *
  * Optionals are a tag + payload pair of wires, so every Int remains valid.
- * Structs, tuples and optionals are flattened value aggregates across slots and
- * call parameters/returns; function signatures are predeclared in a first pass
- * so calls can refer forward and mutually recursive functions work. */
+ * Structs, tuples, optionals and payload enums are flattened value aggregates
+ * across slots and call parameters/returns; function signatures are predeclared
+ * in a first pass so calls can refer forward and mutually recursive functions
+ * work. */
 #include "frontend/frontend.h"
 #include "cfabric_ir.h"
 #include "cf_str.h"
@@ -74,12 +75,18 @@ typedef struct {
 typedef struct {
     char name[48];
     long long value;
+    int nfields;
+    int field_types[SW_MAX_FIELDS];
+    int field_off[SW_MAX_FIELDS];
+    int total_nvals;
 } SwEnumCase;
 
 typedef struct {
     char name[48];
     int type_id;
     int ncases;
+    int has_payload;
+    int payload_nvals;
     SwEnumCase cases[SW_MAX_ENUM_CASES];
 } SwEnum;
 
@@ -105,6 +112,19 @@ typedef struct {
     int ret_type;
     int flat_arity;
 } SwFunc;
+
+typedef struct {
+    int kind;              /* 0 name, 1 tuple, 2 ignore */
+    char name[48];
+    int child[SW_MAX_FIELDS];
+    int child_count;
+    int line;
+} SwPatNode;
+
+typedef struct {
+    SwPatNode nodes[32];
+    int count;
+} SwPat;
 
 typedef struct {
     SwLexer lex;
@@ -208,6 +228,10 @@ static int sw_type_nvals(SwiftParser *p, int type) {
     SwType *t = &p->types[type];
     if (t->kind == SW_T_STRUCT) return p->structs[t->ref].total_nvals;
     if (t->kind == SW_T_OPTIONAL) return 1 + sw_type_nvals(p, t->inner);
+    if (t->kind == SW_T_ENUM) {
+        SwEnum *en = &p->enums[t->ref];
+        return en->has_payload ? 1 + en->payload_nvals : 1;
+    }
     return 1;
 }
 
@@ -564,12 +588,65 @@ static uint16_t sw_cond(SwiftParser *p, SwVal v, int line) {
     return v.w[0];
 }
 
-static long long sw_enum_member(SwiftParser *p, SwEnum *en, const char *name, int line) {
+static int sw_enum_case_index(SwiftParser *p, SwEnum *en, const char *name, int line) {
     (void)p;
     for (int i = 0; i < en->ncases; i++)
-        if (!strcmp(en->cases[i].name, name)) return en->cases[i].value;
+        if (!strcmp(en->cases[i].name, name)) return i;
     cf_die(line, "swift: enum '%s' has no case '%s'", en->name, name);
-    return 0;
+    return -1;
+}
+
+static SwVal sw_enum_value(SwiftParser *p, SwEnum *en, int ci, int line) {
+    SwEnumCase *ec = &en->cases[ci];
+    SwVal v;
+    memset(&v, 0, sizeof(v));
+    v.type = en->type_id;
+    if (!en->has_payload) {
+        v.n = 1;
+        v.w[0] = sw_const(ec->value);
+        return v;
+    }
+    v.n = 1 + en->payload_nvals;
+    v.w[0] = sw_const(ec->value);
+    for (int i = 0; i < en->payload_nvals; i++) v.w[1 + i] = sw_const(0);
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+        if (ec->nfields == 0)
+            cf_die(line, "swift: enum case '%s' has no payload", ec->name);
+        sw_next(&p->lex);
+        int ai = 0;
+        if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")"))) {
+            for (;;) {
+                if (ai >= ec->nfields)
+                    cf_die(line, "swift: too many payload values for '%s'", ec->name);
+                SwSave save = {p->lex.pos, p->lex.line, p->lex.t};
+                if (p->lex.t.kind == SW_ID) {
+                    sw_next(&p->lex);
+                    if (!sw_accept_sym(p, ":")) {
+                        p->lex.pos = save.pos;
+                        p->lex.line = save.line;
+                        p->lex.t = save.t;
+                    }
+                }
+                SwVal arg = sw_expr(p, 1);
+                arg = sw_convert(p, arg, ec->field_types[ai], line);
+                int fn = sw_type_nvals(p, ec->field_types[ai]);
+                if (arg.n != fn)
+                    cf_die(line, "swift: enum payload has the wrong shape");
+                for (int j = 0; j < fn; j++)
+                    v.w[1 + ec->field_off[ai] + j] = arg.w[j];
+                ai++;
+                if (!sw_accept_sym(p, ",")) break;
+            }
+        }
+        sw_expect_sym(p, ")");
+        if (ai != ec->nfields)
+            cf_die(line, "swift: case '%s' expects %d payload value(s), got %d",
+                   ec->name, ec->nfields, ai);
+    } else if (ec->nfields > 0) {
+        cf_die(line, "swift: case '%s' requires %d payload value(s)",
+               ec->name, ec->nfields);
+    }
+    return v;
 }
 
 static SwVal sw_primary(SwiftParser *p) {
@@ -630,22 +707,16 @@ static SwVal sw_primary(SwiftParser *p) {
         snprintf(name, sizeof(name), "%s", p->lex.t.text);
         int ln = p->lex.t.line;
         sw_next(&p->lex);
-        int found = -1;
-        long long value = 0;
+        int found = -1, found_ci = -1;
         for (int i = 0; i < p->enum_count; i++)
             for (int j = 0; j < p->enums[i].ncases; j++)
                 if (!strcmp(p->enums[i].cases[j].name, name)) {
                     if (found >= 0) cf_die(ln, "swift: ambiguous enum case '.%s'", name);
                     found = i;
-                    value = p->enums[i].cases[j].value;
+                    found_ci = j;
                 }
         if (found < 0) cf_die(ln, "swift: unknown enum case '.%s'", name);
-        SwVal v;
-        memset(&v, 0, sizeof(v));
-        v.type = p->enums[found].type_id;
-        v.n = 1;
-        v.w[0] = sw_const(value);
-        return v;
+        return sw_enum_value(p, &p->enums[found], found_ci, ln);
     }
     if (tok.kind == SW_ID) {
         if (!strcmp(tok.text, "true") || !strcmp(tok.text, "false")) {
@@ -673,14 +744,10 @@ static SwVal sw_primary(SwiftParser *p) {
             sw_next(&p->lex);
             if (p->lex.t.kind != SW_ID)
                 cf_die(p->lex.t.line, "swift: expected an enum case after '.'");
-            long long value = sw_enum_member(p, en, p->lex.t.text, p->lex.t.line);
+            int ln = p->lex.t.line;
+            int ci = sw_enum_case_index(p, en, p->lex.t.text, ln);
             sw_next(&p->lex);
-            SwVal v;
-            memset(&v, 0, sizeof(v));
-            v.type = en->type_id;
-            v.n = 1;
-            v.w[0] = sw_const(value);
-            return v;
+            return sw_enum_value(p, en, ci, ln);
         }
         /* Struct initializer: Point(x: 1, y: 2) */
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(") &&
@@ -1029,6 +1096,63 @@ static void sw_add_local(SwiftParser *p, const char *name, int type, SwVal value
     sw_write_var(p, v, value);
 }
 
+static int sw_parse_pattern(SwiftParser *p, SwPat *pat) {
+    int line = p->lex.t.line;
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+        sw_next(&p->lex);
+        if (pat->count >= 32) cf_die(line, "swift: pattern too large");
+        int self = pat->count++;
+        pat->nodes[self].kind = 1;
+        pat->nodes[self].line = line;
+        pat->nodes[self].child_count = 0;
+        while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")"))) {
+            if (pat->nodes[self].child_count == SW_MAX_FIELDS)
+                cf_die(line, "swift: tuple pattern has too many elements");
+            int ch = sw_parse_pattern(p, pat);
+            pat->nodes[self].child[pat->nodes[self].child_count++] = ch;
+            if (!sw_accept_sym(p, ",")) break;
+        }
+        sw_expect_sym(p, ")");
+        return self;
+    }
+    if (p->lex.t.kind != SW_ID)
+        cf_die(line, "swift: expected a binding name or tuple pattern");
+    if (pat->count >= 32) cf_die(line, "swift: pattern too large");
+    int self = pat->count++;
+    memset(&pat->nodes[self], 0, sizeof(pat->nodes[self]));
+    pat->nodes[self].line = line;
+    snprintf(pat->nodes[self].name, sizeof(pat->nodes[self].name), "%s", p->lex.t.text);
+    pat->nodes[self].kind = !strcmp(p->lex.t.text, "_") ? 2 : 0;
+    sw_next(&p->lex);
+    return self;
+}
+
+static void sw_bind_pattern(SwiftParser *p, const SwPat *pat, int node,
+                            SwVal value, int type, int line) {
+    const SwPatNode *n = &pat->nodes[node];
+    if (n->kind == 2) return;
+    if (n->kind == 0) {
+        sw_add_local(p, n->name, type, value, line);
+        return;
+    }
+    if (!sw_is_struct(p, type))
+        cf_die(n->line, "swift: tuple pattern requires a tuple value");
+    SwStruct *sd = &p->structs[p->types[type].ref];
+    if (!sd->is_tuple || n->child_count != sd->nfields)
+        cf_die(n->line, "swift: tuple pattern does not match the value shape");
+    for (int i = 0; i < n->child_count; i++) {
+        int ft = sd->fields[i].type;
+        int fn = sw_type_nvals(p, ft);
+        SwVal fv;
+        memset(&fv, 0, sizeof(fv));
+        fv.type = ft;
+        fv.n = fn;
+        for (int j = 0; j < fn; j++)
+            fv.w[j] = value.w[sd->field_off[i] + j];
+        sw_bind_pattern(p, pat, n->child[i], fv, ft, n->line);
+    }
+}
+
 static void sw_if(SwiftParser *p) {
     int line = p->lex.t.line;
     /* if let x = optional { ... } else { ... } */
@@ -1105,7 +1229,21 @@ static void sw_if(SwiftParser *p) {
     }
 }
 
-static long long sw_case_pattern(SwiftParser *p, int scrut_type) {
+typedef struct {
+    long long value;
+    int is_enum;
+    int case_idx;
+    int has_binding;
+    char bind_names[SW_MAX_FIELDS][48];
+    int bind_ignore[SW_MAX_FIELDS];
+} SwCasePattern;
+
+static SwCasePattern sw_case_pattern(SwiftParser *p, int scrut_type) {
+    SwCasePattern pat;
+    memset(&pat, 0, sizeof(pat));
+    if (p->lex.t.kind == SW_ID &&
+        (!strcmp(p->lex.t.text, "let") || !strcmp(p->lex.t.text, "var")))
+        sw_next(&p->lex);
     if (sw_accept_sym(p, ".")) {
         if (p->lex.t.kind != SW_ID)
             cf_die(p->lex.t.line, "swift: expected an enum case after '.'");
@@ -1113,24 +1251,57 @@ static long long sw_case_pattern(SwiftParser *p, int scrut_type) {
         snprintf(name, sizeof(name), "%s", p->lex.t.text);
         int ln = p->lex.t.line;
         sw_next(&p->lex);
+        SwEnum *en = NULL;
+        int ci = -1;
         if (sw_is_enum(p, scrut_type)) {
-            SwEnum *en = &p->enums[p->types[scrut_type].ref];
-            return sw_enum_member(p, en, name, ln);
+            en = &p->enums[p->types[scrut_type].ref];
+            ci = sw_enum_case_index(p, en, name, ln);
+        } else {
+            int found = -1;
+            for (int i = 0; i < p->enum_count; i++)
+                for (int j = 0; j < p->enums[i].ncases; j++)
+                    if (!strcmp(p->enums[i].cases[j].name, name)) {
+                        if (found >= 0)
+                            cf_die(ln, "swift: ambiguous enum case '.%s'", name);
+                        found = i;
+                        ci = j;
+                    }
+            if (found < 0) cf_die(ln, "swift: unknown enum case '.%s'", name);
+            en = &p->enums[found];
         }
-        int found = -1;
-        long long val = 0;
-        for (int i = 0; i < p->enum_count; i++) {
-            SwEnum *en = &p->enums[i];
-            for (int j = 0; j < en->ncases; j++)
-                if (!strcmp(en->cases[j].name, name)) {
-                    if (found >= 0)
-                        cf_die(ln, "swift: ambiguous enum case '.%s'", name);
-                    found = i;
-                    val = en->cases[j].value;
+        pat.is_enum = 1;
+        pat.case_idx = ci;
+        SwEnumCase *ec = &en->cases[ci];
+        pat.value = ec->value;
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+            if (ec->nfields == 0)
+                cf_die(ln, "swift: enum case '%s' has no associated values", ec->name);
+            sw_next(&p->lex);
+            int fi = 0;
+            if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")"))) {
+                for (;;) {
+                    if (fi >= ec->nfields)
+                        cf_die(p->lex.t.line, "swift: too many associated values for '%s'", ec->name);
+                    if (p->lex.t.kind == SW_ID &&
+                        (!strcmp(p->lex.t.text, "let") || !strcmp(p->lex.t.text, "var")))
+                        sw_next(&p->lex);
+                    if (p->lex.t.kind != SW_ID)
+                        cf_die(p->lex.t.line, "swift: expected an associated value binding");
+                    snprintf(pat.bind_names[fi], sizeof(pat.bind_names[fi]), "%s", p->lex.t.text);
+                    pat.bind_ignore[fi] = !strcmp(p->lex.t.text, "_");
+                    pat.has_binding = 1;
+                    sw_next(&p->lex);
+                    fi++;
+                    if (!sw_accept_sym(p, ",")) break;
                 }
+            }
+            sw_expect_sym(p, ")");
+            if (fi != ec->nfields)
+                cf_die(ln, "swift: case '%s' expects %d associated value(s)", ec->name, ec->nfields);
+        } else if (ec->nfields > 0) {
+            cf_die(ln, "swift: case '%s' needs associated value bindings", ec->name);
         }
-        if (found < 0) cf_die(ln, "swift: unknown enum case '.%s'", name);
-        return val;
+        return pat;
     }
     int neg = 0;
     if (sw_accept_sym(p, "-")) neg = 1;
@@ -1138,15 +1309,16 @@ static long long sw_case_pattern(SwiftParser *p, int scrut_type) {
         cf_die(p->lex.t.line, "swift: expected an integer or enum pattern in case");
     long long value = p->lex.t.value;
     sw_next(&p->lex);
-    return neg ? -value : value;
+    pat.value = neg ? -value : value;
+    return pat;
 }
 
 static void sw_switch(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* switch */
     SwVal scrut = sw_expr(p, 1);
-    if (scrut.n != 1 || sw_is_struct(p, scrut.type))
-        cf_die(line, "swift: switch requires a scalar value");
+    if (scrut.n < 1 || sw_is_struct(p, scrut.type))
+        cf_die(line, "swift: switch requires a scalar or payload enum value");
     if (sw_is_optional(p, scrut.type))
         cf_die(line, "swift: switch on an optional is not in the subset; unwrap it first");
     uint32_t end_label = cf_new_label(line);
@@ -1164,17 +1336,48 @@ static void sw_switch(SwiftParser *p) {
             sw_next(&p->lex);
             uint32_t body = cf_new_label(cline);
             uint32_t next = cf_new_label(cline);
+            SwCasePattern pats[SW_MAX_FIELDS];
+            int npats = 0, bind_pat = -1;
             for (;;) {
-                long long val = sw_case_pattern(p, scrut.type);
-                uint16_t cv = sw_const(val);
+                if (npats == SW_MAX_FIELDS)
+                    cf_die(cline, "swift: too many patterns in one case");
+                pats[npats] = sw_case_pattern(p, scrut.type);
+                if (pats[npats].has_binding) {
+                    if (bind_pat >= 0)
+                        cf_die(cline, "swift: only one pattern with bindings per case");
+                    bind_pat = npats;
+                }
+                uint16_t cv = sw_const(pats[npats].value);
                 uint16_t cmp = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
                                        scrut.w[0], cv, WIRE_NONE, 0);
                 sw_node(OP_BRNZ, 0, 0, cmp, WIRE_NONE, WIRE_NONE, (int32_t)body);
+                npats++;
                 if (!sw_accept_sym(p, ",")) break;
             }
             sw_expect_sym(p, ":");
             sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
             sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)body);
+            unsigned saved_vars = p->var_count;
+            if (bind_pat >= 0) {
+                if (!sw_is_enum(p, scrut.type))
+                    cf_die(cline, "swift: associated value binding requires an enum");
+                SwEnum *en = &p->enums[p->types[scrut.type].ref];
+                SwEnumCase *ec = &en->cases[pats[bind_pat].case_idx];
+                if (scrut.n != 1 + en->payload_nvals)
+                    cf_die(cline, "swift: malformed payload enum value");
+                for (int fi = 0; fi < ec->nfields; fi++) {
+                    if (pats[bind_pat].bind_ignore[fi]) continue;
+                    int ft = ec->field_types[fi];
+                    int fn = sw_type_nvals(p, ft);
+                    SwVal bv;
+                    memset(&bv, 0, sizeof(bv));
+                    bv.type = ft;
+                    bv.n = fn;
+                    for (int j = 0; j < fn; j++)
+                        bv.w[j] = scrut.w[1 + ec->field_off[fi] + j];
+                    sw_add_local(p, pats[bind_pat].bind_names[fi], ft, bv, cline);
+                }
+            }
             while (!(p->lex.t.kind == SW_ID &&
                      (!strcmp(p->lex.t.text, "case") || !strcmp(p->lex.t.text, "default"))) &&
                    !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
@@ -1182,6 +1385,7 @@ static void sw_switch(SwiftParser *p) {
                     cf_die(cline, "swift: unterminated case");
                 sw_stmt(p);
             }
+            p->var_count = saved_vars;
             sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end_label);
             sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
             continue;
@@ -1257,11 +1461,10 @@ static void sw_stmt(SwiftParser *p) {
     }
     if (tok.kind == SW_ID && (!strcmp(tok.text, "let") || !strcmp(tok.text, "var"))) {
         sw_next(&p->lex);
-        if (p->lex.t.kind != SW_ID) cf_die(p->lex.t.line, "swift: expected a name");
-        char name[48];
-        snprintf(name, sizeof(name), "%s", p->lex.t.text);
         int line = p->lex.t.line;
-        sw_next(&p->lex);
+        SwPat pat;
+        memset(&pat, 0, sizeof(pat));
+        int root = sw_parse_pattern(p, &pat);
         int declared = -1;
         if (sw_accept_sym(p, ":")) declared = sw_parse_type(p);
         sw_expect_sym(p, "=");
@@ -1271,11 +1474,13 @@ static void sw_stmt(SwiftParser *p) {
         } else {
             if (value.type < 0)
                 cf_die(line, "swift: cannot infer the type of 'nil'");
+            if (pat.nodes[root].kind == 1 && !sw_is_struct(p, value.type))
+                cf_die(line, "swift: tuple pattern requires a tuple value");
             declared = value.type;
         }
         (void)sw_accept_sym(p, ";");
         if (value.type == -2) cf_die(line, "swift: invalid initializer");
-        sw_add_local(p, name, declared, value, line);
+        sw_bind_pattern(p, &pat, root, value, declared, line);
         return;
     }
     if (tok.kind == SW_ID && !strcmp(tok.text, "print")) {
@@ -1367,15 +1572,45 @@ static void sw_enum_def(SwiftParser *p) {
             snprintf(cname, sizeof(cname), "%s", p->lex.t.text);
             int cline = p->lex.t.line;
             sw_next(&p->lex);
-            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))
-                cf_die(cline, "swift: enum cases with payloads are not in the subset");
             if (en->ncases == SW_MAX_ENUM_CASES)
                 cf_die(cline, "swift: too many enum cases");
             for (int i = 0; i < en->ncases; i++)
                 if (!strcmp(en->cases[i].name, cname))
                     cf_die(cline, "swift: duplicate enum case '%s'", cname);
-            en->cases[en->ncases].value = en->ncases;
-            snprintf(en->cases[en->ncases].name, sizeof(en->cases[0].name), "%s", cname);
+            SwEnumCase *ec = &en->cases[en->ncases];
+            memset(ec, 0, sizeof(*ec));
+            ec->value = en->ncases;
+            snprintf(ec->name, sizeof(ec->name), "%s", cname);
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+                sw_next(&p->lex);
+                while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")"))) {
+                    if (ec->nfields == SW_MAX_FIELDS)
+                        cf_die(cline, "swift: too many payload fields in '%s'", cname);
+                    SwSave save = {p->lex.pos, p->lex.line, p->lex.t};
+                    if (p->lex.t.kind == SW_ID) {
+                        sw_next(&p->lex);
+                        if (!sw_accept_sym(p, ":")) {
+                            p->lex.pos = save.pos;
+                            p->lex.line = save.line;
+                            p->lex.t = save.t;
+                        }
+                    }
+                    int ft = sw_parse_type(p);
+                    int fi = ec->nfields++;
+                    ec->field_types[fi] = ft;
+                    ec->field_off[fi] = ec->total_nvals;
+                    ec->total_nvals += sw_type_nvals(p, ft);
+                    if (ec->total_nvals > SW_MAX_WIRES - 1)
+                        cf_die(cline, "swift: enum payload exceeds the wire limit");
+                    if (!sw_accept_sym(p, ",")) break;
+                }
+                sw_expect_sym(p, ")");
+                if (ec->nfields > 0) {
+                    en->has_payload = 1;
+                    if (ec->total_nvals > en->payload_nvals)
+                        en->payload_nvals = ec->total_nvals;
+                }
+            }
             en->ncases++;
             if (!sw_accept_sym(p, ",")) break;
         }

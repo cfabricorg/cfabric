@@ -28,8 +28,14 @@ S2 additions:
 - `switch` on `Int` or a payload-free enum: `case 0:`, `case 1, 2:`,
   `case -1:`, `case .red:`, `default:` (must be last), `break` (also breaks
   `while`). There is no implicit fallthrough.
-- payload-free `enum Color { case red, green, blue }`; values are sequential
-  and `Color.red` / `.red` produce enum-typed scalars.
+- `enum`: payload-free cases (`enum Color { case red, green, blue }`, values
+  sequential, `Color.red` / `.red` produce enum-typed scalars) and payload
+  cases (`enum Shape { case none; case circle(Int); case rect(Int, Int) }`).
+  Construct with `Shape.circle(4)` or `.circle(4)`; switch patterns bind the
+  payload with `case .circle(let r):` or `case let .rect(w, h):` (positional or
+  labeled fields). A payload enum is laid out as a tag wire plus the largest
+  case payload, so the discriminant and payload cross calls/returns/fields like
+  any other flattened aggregate.
 - optionals: `Int?`, enum/struct optionals, `nil`, `if let x = ... { ... }
   else { ... }` / `if var`, postfix `!` force-unwrap, `x ?? fallback`,
   `== nil`/`!= nil` and optional equality, optional function parameters and
@@ -45,8 +51,9 @@ S2 additions:
   its wires and returns the buffer address, and the caller immediately loads
   them into SSA wires.
 - tuples: `(Int, Int)` types, `(a, b)` literals, `.0`/`.1` field access and
-  assignment, tuple parameters and returns. Tuple destructuring is not yet
-  supported.
+  assignment, tuple parameters and returns, and declaration destructuring
+  (`let (a, b) = ...`, nested patterns, `_` wildcards). Tuple assignment to
+  existing variables is not yet supported.
 - function signatures are collected before bodies, so a function can be
   called before its definition and mutually recursive functions work natively
   (for example `even`/`odd`). Self-recursive functions also work on RTL; mutual
@@ -70,9 +77,9 @@ backend instantiates a module per function and will not create a cyclic module
 graph); self recursion and tail/loop recursion work on RTL.
 
 Not in the subset: arrays, strings, protocols, generics, closures,
-`&&`/`||` (diagnosed), ARC, tuple destructuring, payload-carrying enum cases,
-non-scalar `print`, throwing/async functions, and the full Swift standard
-library. Division by zero is the hardware semantics, unlike
+`&&`/`||` (diagnosed), ARC, tuple assignment destructuring, non-scalar
+`print` (print an element or unwrap first), throwing/async functions, and the
+full Swift standard library. Division by zero is the hardware semantics, unlike
 Swift's trap; the benchmark kernels keep divisors nonzero.
 
 ## Verification
@@ -88,6 +95,6 @@ meson build sets it to 0.
 
 ## Next
 
-Next: tuple destructuring, SCC-based RTL lowering for mutual recursion,
-payload enums, then S4/S5 (classes/protocols and actors) on the Phase G
-runtime.
+Next: SCC-based RTL lowering for mutual recursion, non-scalar printing and
+tuple assignment destructuring, then S4/S5 (classes/protocols and actors) on
+the Phase G runtime.

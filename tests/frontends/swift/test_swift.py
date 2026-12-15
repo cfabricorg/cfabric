@@ -164,6 +164,44 @@ print(even(10) * 10 + odd(9) + even(7))
         "forward": ("""print(add(2, 3))
 func add(_ a: Int, _ b: Int) -> Int { return a + b }
 """, 5),
+        "tuple_destructuring": ("""func pair(_ x: Int, _ y: Int) -> (Int, Int) { return (x + y, x - y) }
+let (a, b): (Int, Int) = pair(10, 3)
+var (c, _) = pair(a, b)
+let ((d, e), f) = ((1, 2), 3)
+print(a + b + c + d * 100 + e * 10 + f)
+""", 163),
+        "payload_enum": ("""enum Shape {
+    case none
+    case circle(Int)
+    case rect(Int, Int)
+}
+enum Maybe {
+    case nothing
+    case just(Int)
+}
+func area(_ s: Shape) -> Int {
+    switch s {
+    case .none:
+        return 0
+    case .circle(let r):
+        return r * r * 3
+    case .rect(let w, let h):
+        return w * h
+    }
+}
+func get(_ m: Maybe) -> Int {
+    switch m {
+    case let .just(x):
+        return x
+    case .nothing:
+        return -1
+    }
+}
+let a: Shape = .none
+let b: Shape = Shape.circle(4)
+let c: Shape = .rect(5, 6)
+print(area(a) + area(b) + area(c) + get(.just(42)) + get(.nothing))
+""", 119),
     }
     if shutil.which("swiftc"):
         with tempfile.TemporaryDirectory() as s2tmp:
