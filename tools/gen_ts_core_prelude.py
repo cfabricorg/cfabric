@@ -24,13 +24,13 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 HEADERS = [
-    ROOT / "src/frontend/ts/ts_runtime.h",
-    ROOT / "src/frontend/ts/ts_value.h",
+    ROOT / "src/micro/ts/ts_runtime.h",
+    ROOT / "src/micro/ts/ts_value.h",
 ]
 
 # The number formatter is a frontend function too (constant folding), so it lives
 # in a header and the unit embeds the same text.
-NUMBER_HEADER = ROOT / "src/frontend/ts/ts_number.h"
+NUMBER_HEADER = ROOT / "src/micro/ts/ts_number.h"
 
 TYPEDEFS = """\
 typedef unsigned long size_t;

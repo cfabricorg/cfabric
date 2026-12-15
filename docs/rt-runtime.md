@@ -407,9 +407,9 @@ cfabric --verilog --tb examples/lisp/fact.lisp   # PRINTF=120, RESULT=120 in Ver
 ```
 
 The reader and the bytecode compiler run **inside cfabric, at compile time**:
-`src/frontend/lisp/lisp_frontend.c` includes `src/runtime/lisp/lisp_core.c` under
+`src/micro/lisp/lisp_frontend.c` includes `src/runtime/lisp/lisp_core.c` under
 renamed entry points and compiles the forms into words. The words are then
-lowered **directly to CFabric IR** (`src/frontend/lisp/lisp_ir.c`): one core per
+lowered **directly to CFabric IR** (`src/micro/lisp/lisp_ir.c`): one core per
 Lisp function plus `main`, a flop slot per frame slot and per live bytecode-stack
 position, ordinary labels and branches, signed 32-bit arithmetic and guarded
 division. Recursive programs on RTL use an **explicit hardware stack** instead
@@ -766,7 +766,7 @@ Three things the port found, each of which only a real program could expose:
   import's `printf` in order with `console.log`.
 - **The formatter is shared with the compiler.** `ts.c` folds constant string
   conversions at compile time, so `cf_ts_format_number` lives in
-  `src/frontend/ts/ts_number.h`; the generator embeds the same text in the unit.
+  `src/micro/ts/ts_number.h`; the generator embeds the same text in the unit.
   One implementation, two hosts.
 
 JSON is embedded whole rather than ported function by function:

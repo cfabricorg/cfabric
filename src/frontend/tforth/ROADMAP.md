@@ -297,7 +297,7 @@ vocabularies as the model for explicit file-local imports.
 - [ ] Review CFabric's existing TypeScript JSON code for test cases and
   reusable parsing logic. Its public API takes UTF-16 strings and returns
   TypeScript runtime values. Use TForth byte offsets and recoverable errors
-  in the TForth interface. [TypeScript JSON implementation](../ts/ts_json.c)
+  in the TForth interface. [TypeScript JSON implementation](../../micro/ts/ts_json.c)
 
 Illustrative stack effects use provisional word and type names. `json-get`
 borrows its key only for lookup. The result remains tied to the document.

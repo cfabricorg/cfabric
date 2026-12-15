@@ -8,18 +8,26 @@ CC      := cc
 CFABRIC_VERSION := $(shell cat VERSION 2>/dev/null || echo unknown)
 CFLAGS  := -O2 -Wall -Wextra -std=c99 -Isrc -Isrc/ir -Isrc/frontend -Isrc/arch -Isrc/gpu -Isrc/fpga -Isrc/micro -Isrc/link -Iinclude -MMD -MP
 
-FRONTENDS ?= c fab vala v ts tforth lisp swift
+# First-class frontends live in src/frontend/. The micro tier includes the
+# direct-IR frontends (TypeScript, Lisp, Swift) and the legacy line-oriented
+# C99 translators under src/micro/. MICRO defaults to the direct-IR trio when
+# the C frontend is enabled; pass MICRO= to build a frontend-only subset.
+FRONTENDS ?= c fab vala v tforth
+MICRO ?= $(if $(filter c,$(FRONTENDS)),lisp swift ts,)
 LEGACY_MICRO ?= $(if $(filter c,$(FRONTENDS)),1,0)
 CHECKED_C ?= $(if $(filter c,$(FRONTENDS)),1,0)
 
 ifeq ($(strip $(FRONTENDS)),)
-    $(error FRONTENDS must select at least one of c, fab, vala, v, ts, tforth, lisp, swift)
+    $(error FRONTENDS must select at least one of c, fab, vala, v, tforth)
 endif
-ifneq ($(filter-out c fab vala v ts tforth lisp swift,$(FRONTENDS)),)
+ifneq ($(filter-out c fab vala v tforth,$(FRONTENDS)),)
     $(error unknown frontend in FRONTENDS=$(FRONTENDS))
 endif
+ifneq ($(filter-out lisp swift ts,$(MICRO)),)
+    $(error unknown micro frontend in MICRO=$(MICRO))
+endif
 ifeq ($(filter c,$(FRONTENDS)),)
-    ifneq ($(filter fab tforth lisp,$(FRONTENDS))$(filter 1,$(LEGACY_MICRO) $(CHECKED_C)),)
+    ifneq ($(filter fab tforth,$(FRONTENDS))$(filter lisp,$(MICRO))$(filter 1,$(LEGACY_MICRO) $(CHECKED_C)),)
         $(error Fab, Typed Forth, Lisp, the legacy micro-languages, and checked C require the C frontend)
     endif
 endif
@@ -28,18 +36,23 @@ FRONTEND_FLAGS := -DCF_FRONTEND_C=$(if $(filter c,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_FAB=$(if $(filter fab,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_VALA=$(if $(filter vala,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_V=$(if $(filter v,$(FRONTENDS)),1,0) \
-                  -DCF_FRONTEND_TS=$(if $(filter ts,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_TYPED_FORTH=$(if $(filter tforth,$(FRONTENDS)),1,0) \
-                  -DCF_FRONTEND_LISP=$(if $(filter lisp,$(FRONTENDS)),1,0) \
-                  -DCF_FRONTEND_SWIFT=$(if $(filter swift,$(FRONTENDS)),1,0) \
+                  -DCF_MICRO_TS=$(if $(filter ts,$(MICRO)),1,0) \
+                  -DCF_MICRO_LISP=$(if $(filter lisp,$(MICRO)),1,0) \
+                  -DCF_MICRO_SWIFT=$(if $(filter swift,$(MICRO)),1,0) \
+                  -DCF_FRONTEND_TS=$(if $(filter ts,$(MICRO)),1,0) \
+                  -DCF_FRONTEND_LISP=$(if $(filter lisp,$(MICRO)),1,0) \
+                  -DCF_FRONTEND_SWIFT=$(if $(filter swift,$(MICRO)),1,0) \
+                  -DCF_MICRO_LEGACY=$(if $(filter 1,$(LEGACY_MICRO)),1,0) \
                   -DCF_LEGACY_MICRO=$(if $(filter 1,$(LEGACY_MICRO)),1,0) \
                   -DCF_FRONTEND_CHECKED_C=$(if $(filter 1,$(CHECKED_C)),1,0)
 # ts_json.c is the input of tools/gen_ts_json_unit.py: JSON reaches programs as
 # catalog text, not as a linked object.
-FRONTEND_SRCS := src/frontend/frontend.c src/frontend/assembly.c \
+FRONTEND_SRCS := src/frontend/frontend.c src/frontend/assembly.c src/micro/micro_common.c \
                  $(foreach lang,$(sort $(FRONTENDS)),$(wildcard src/frontend/$(lang)/*.c)) \
-                 $(if $(filter 1,$(LEGACY_MICRO)),$(wildcard src/micro/micro_*.c))
-FRONTEND_SRCS := $(filter-out src/frontend/ts/ts_json.c,$(FRONTEND_SRCS))
+                 $(foreach lang,$(sort $(MICRO)),$(wildcard src/micro/$(lang)/*.c)) \
+                 $(if $(filter 1,$(LEGACY_MICRO)),$(filter-out src/micro/micro_common.c,$(wildcard src/micro/micro_*.c)))
+FRONTEND_SRCS := $(filter-out src/micro/ts/ts_json.c,$(FRONTEND_SRCS))
 ifneq ($(CHECKED_C),1)
     FRONTEND_SRCS := $(filter-out src/frontend/c/c_checked.c,$(FRONTEND_SRCS))
 endif
@@ -226,11 +239,11 @@ test: all x64
 	$(MAKE) test-checked
 	python3 tests/frontends/vala/test_vala.py
 	$(if $(filter v,$(FRONTENDS)),python3 tests/frontends/v/test_v.py)
-	python3 tests/frontends/ts/test_ts.py
+	$(if $(filter ts,$(MICRO)),python3 tests/frontends/ts/test_ts.py,@:)
 	$(if $(filter 1,$(LEGACY_MICRO)),python3 tests/frontends/micro/test_micro_java.py)
 	$(if $(filter tforth,$(FRONTENDS)),python3 tests/frontends/tforth/test_tforth.py)
-	$(if $(filter lisp,$(FRONTENDS)),python3 tests/frontends/lisp/test_lisp.py)
-	$(if $(filter swift,$(FRONTENDS)),python3 tests/frontends/swift/test_swift.py)
+	$(if $(filter lisp,$(MICRO)),python3 tests/frontends/lisp/test_lisp.py,@:)
+	$(if $(filter swift,$(MICRO)),python3 tests/frontends/swift/test_swift.py,@:)
 	python3 tests/integration/test_pkgconfig.py
 	python3 tests/backends/fpga/test_verilog_and_bm.py
 	python3 tests/backends/rv64/test_rv64_qemu.py
@@ -650,18 +663,18 @@ bench-jvm: all
 test-portable: all
 	$(MAKE) test-checked
 	$(MAKE) test-rt
-	$(MAKE) test-lisp
-	$(MAKE) test-swift
+	$(if $(filter lisp,$(MICRO)),$(MAKE) test-lisp,@:)
+	$(if $(filter swift,$(MICRO)),$(MAKE) test-swift,@:)
 	$(MAKE) test-sched
 	python3 tests/test_jvm_target.py
 	python3 tests/jvm_diff.py
 	python3 tests/frontends/vala/test_vala.py
 	$(if $(filter v,$(FRONTENDS)),python3 tests/frontends/v/test_v.py)
-	python3 tests/frontends/ts/test_ts.py
+	$(if $(filter ts,$(MICRO)),python3 tests/frontends/ts/test_ts.py,@:)
 	$(if $(filter 1,$(LEGACY_MICRO)),python3 tests/frontends/micro/test_micro_java.py)
 	$(if $(filter tforth,$(FRONTENDS)),python3 tests/frontends/tforth/test_tforth.py)
-	$(if $(filter lisp,$(FRONTENDS)),python3 tests/frontends/lisp/test_lisp.py)
-	$(if $(filter swift,$(FRONTENDS)),python3 tests/frontends/swift/test_swift.py)
+	$(if $(filter lisp,$(MICRO)),python3 tests/frontends/lisp/test_lisp.py,@:)
+	$(if $(filter swift,$(MICRO)),python3 tests/frontends/swift/test_swift.py,@:)
 	python3 tests/integration/test_pkgconfig.py
 	python3 tests/backends/gpu/test_gpu_targets.py
 	python3 tests/differential/run_tests.py

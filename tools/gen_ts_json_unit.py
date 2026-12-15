@@ -22,7 +22,7 @@ import pathlib
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-SOURCE = ROOT / "src/frontend/ts/ts_json.c"
+SOURCE = ROOT / "src/micro/ts/ts_json.c"
 
 LOCALE_BLOCK = """\
     if (!p->locale) {

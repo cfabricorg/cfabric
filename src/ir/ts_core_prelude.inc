@@ -279,7 +279,7 @@
 "/* Included as a header by ts.c; the generator drops these lines and the CORE\n"
 " * prelude supplies the same two declarations itself. */\n"
 "/* The ECMAScript number formatter, in one place with two hosts: the compiler\n"
-" * folds constant string conversions with it (src/frontend/ts/ts.c), and the\n"
+" * folds constant string conversions with it (src/micro/ts/ts.c), and the\n"
 " * generated CORE prelude embeds this text so the same digits appear at run\n"
 " * time. It has no library behind it -- no ryu: shortest round-trip digits come\n"
 " * from raising printf precision until strtod returns the same double. */\n"

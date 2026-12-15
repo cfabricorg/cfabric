@@ -3,7 +3,7 @@
  * ============================================================================ */
 #include "cfabric_ir.h"
 #if CF_FRONTEND_TS
-#include "frontend/ts/ts_runtime.h"
+#include "micro/ts/ts_runtime.h"
 #endif
 
 #include <stdio.h>

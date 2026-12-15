@@ -3,10 +3,9 @@
 ## 1. Final Architecture Overview
 CFabric is a zero-dependency C99 compiler, micro-JIT, and FPGA-HLS toolchain built around a **flat 16-byte FPGA circuit netlist IR** (`src/ir/`).
 
-- **Frontends (`src/frontend/`, `src/micro/`)**:
-  - **C99 + `libc` FFI** (`c_lexer.c`, `c_decl.c`, `c_synth.c`, `c_virtual_headers.c`): Primary, mature frontend.
-  - **Fab** (`fab_lexer.c`, `fab_synth.c`): Stable indentation-based systems & HLS language.
-  - **24 Micro-Languages** (`src/micro/micro_*.c`, dispatched via `micro_common.c`): Experimental numeric/HLS frontends lowering to C99/netlist IR.
+- **Frontends (`src/frontend/` first-class, `src/micro/` micro tier)**:
+  - **First-class (`src/frontend/`)**: C99 + `libc` FFI, Fab, Vala, V, Typed Forth.
+  - **Micro tier (`src/micro/`)**: direct-IR frontends Lisp, Swift and TypeScript (`src/micro/{lisp,swift,ts}/`), plus the legacy line-oriented C99/HLS translators (`src/micro/micro_*.c`). `micro_common.c` dispatches both direct-IR and C-lowering paths; `./cfabric --frontends` prints the tier/kind manifest.
 - **Middle-End (`src/ir/opt.c`, `src/ir/pnr.c`)**:
   - Constant folding, CSE, DCE, LICM, load/store forwarding, alias analysis, function inlining, tail-call optimization, DSP fusion, and register allocation/PnR.
 - **Backends (`src/arch/`, `src/gpu/`, `src/fpga/`)**:
@@ -25,7 +24,11 @@ CFabric is a zero-dependency C99 compiler, micro-JIT, and FPGA-HLS toolchain bui
 | **Python (Micro)** | **Experimental** | `.py` / `--lang=python` | Static/inferred numeric & control-flow subset; no dynamic objects, GC, exceptions, or stdlib. |
 | **Rust (Micro)** | **Experimental** | `.rs` / `--lang=rust` | Numeric/HLS subset; no borrow checker, traits, enums, or Cargo/stdlib. |
 | **Go (Micro)** | **Experimental** | `.go` / `--lang=go` | Numeric/HLS subset; no goroutines, channels, interfaces, or GC. |
-| **JS / TS (Micro)** | **Experimental** | `.js`, `.ts` / `--lang=js` | Numeric/HLS subset; no closures, prototypes, async, or DOM/Node APIs. |
+| **JS (Micro)** | **Experimental** | `.js` / `--lang=js` | Numeric/HLS subset; no closures, prototypes, async, or DOM/Node APIs. |
+| **TypeScript (Micro, direct IR)** | **Experimental** | `.ts` / `--lang=ts` | Typed subset with native FFI and JSON; no full TS/Node runtime. |
+| **Lisp (Micro, direct IR)** | **Experimental** | `.lisp` / `--lang=lisp` | Reader/bytecode compiler, direct IR with explicit RTL stack; VM remains oracle/fallback for closures. |
+| **Swift (Micro, direct IR)** | **Experimental** | `.swift` / `--lang=swift` | Int subset with S2 switch/enums/optionals/structs/tuples; swiftc oracle. |
+| **Typed Forth (First-class)** | **Experimental** | `.tforth` / `--lang=tforth` | Stack/ownership-checked subset of its own language; direct IR and native paths. |
 | **Java (Micro)** | **Experimental** | `.java` / `--lang=java` | See the [Java source guide](micro-java.md) for the current subset and limitations. |
 | **PHP (Micro)** | **Experimental** | `.php` / `--lang=php` | Numeric/HLS subset; no dynamic arrays, OOP, or web runtime. |
 | **BASIC (Micro)** | **Experimental** | `.bas` / `--lang=basic` | Numeric/HLS subset; structured loops/functions only. |

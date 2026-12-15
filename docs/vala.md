@@ -14,9 +14,9 @@ translators. Select a smaller build with FRONTENDS.
     ./cfabric example.vala
     ./cfabric --lang=vala -e 'void main () { print ("hello\n"); }'
 
-Use FRONTENDS='c fab vala' LEGACY_MICRO=0 for the three first-class
-frontends without the legacy translators. Fab currently uses C for lowering,
-so a build that includes Fab also includes C.
+Use `make FRONTENDS='c fab vala v tforth' MICRO= LEGACY_MICRO=0` for a
+first-class-only build without direct-IR or legacy micro frontends. Fab
+currently uses C for lowering, so a build that includes Fab also includes C.
 
 Run `./cfabric --help-vala` for Vala-specific options. This help topic and
 its options are available in builds that include the Vala frontend.

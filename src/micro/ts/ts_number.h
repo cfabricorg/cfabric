@@ -7,7 +7,7 @@
 #include <stdlib.h>
 
 /* The ECMAScript number formatter, in one place with two hosts: the compiler
- * folds constant string conversions with it (src/frontend/ts/ts.c), and the
+ * folds constant string conversions with it (src/micro/ts/ts.c), and the
  * generated CORE prelude embeds this text so the same digits appear at run
  * time. It has no library behind it -- no ryu: shortest round-trip digits come
  * from raising printf precision until strtod returns the same double. */

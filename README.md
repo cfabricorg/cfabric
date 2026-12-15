@@ -69,19 +69,22 @@ make test-par                 # full macOS matrix run concurrently
 | :--- | :--- | :--- | :--- |
 | **C99 + `libc` FFI** | **Mature (Primary)** | `.c`, `.h` / `--lang=c` | Full C99 compiler, micro-JIT, and primary `--verilog` HLS frontend. |
 | **Fab** | **Stable** | `.fab` / `--lang=fab` | Indentation-based systems & HLS language lowering through the C frontend. |
-| **Vala** | **Experimental** | `.vala` / `--lang=vala` | Direct netlist frontend (typed inference, structs/classes, native ABI, `--verilog`). [Guide](docs/vala.md) |
-| **V** | **Experimental** | `.v` / `--lang=v` | Direct netlist frontend (scalar functions, control flow, JIT/objects, `--verilog`). [Roadmap](src/frontend/v/ROADMAP.md) |
+| **Vala** | **First-class (Experimental)** | `.vala` / `--lang=vala` | Direct netlist frontend (typed inference, structs/classes, native ABI, `--verilog`). [Guide](docs/vala.md) |
+| **V** | **First-class (Experimental)** | `.v` / `--lang=v` | Direct netlist frontend (scalar functions, control flow, JIT/objects, `--verilog`). [Roadmap](src/frontend/v/ROADMAP.md) |
+| **Typed Forth** | **First-class (Experimental)** | `.tforth` / `--lang=tforth` | Stack-effect checked, ownership-verified Forth frontend. [Guide](docs/tforth/README.md) |
+| **TypeScript (Micro)** | **Experimental** | `.ts` / `--lang=ts` | Direct netlist micro frontend; native functions + `JSON.parse`/`JSON.stringify` ([TS examples](examples/ts/)). |
+| **Lisp (Micro)** | **Experimental** | `.lisp` / `--lang=lisp` | Compile-time reader and bytecode compiler; direct IR plus `LOWERED` `cfrt_lisp_vm` / `cfrt_lisp_vm_capture` fallback, native and `--verilog` (`examples/lisp/`). |
+| **Swift (Micro)** | **Experimental** | `.swift` / `--lang=swift` | Minimal Swift S1/S2 subset lowered directly to IR; swiftc is the oracle (`bench/swift/`, `tools/oracle.py`). |
 | **Tier-1 FPGA Micro-Languages** | **Experimental** | **MicroRust** (`.rs`), **MicroZig** (`.zig`), **MicroMATLAB** (`.m`), **MicroPython** (`.py`) | FPGA-focused subsets (`src/micro/`) with explicit `i8`–`u64` widths, `#[hw]`/`@hw`/`@hls` directives, and opt-in fixed-point helpers (`cf_q8_8_mul`, `cf_q16_16_mul`, `cf_q15_sat_add`). [HLS Guide](docs/fpga-hls.md) |
-| **TypeScript & Typed Forth** | **Experimental** | `.ts` / `--lang=ts`, `.tforth` / `--lang=tforth` | Native functions + `JSON.parse`/`JSON.stringify` ([TS examples](examples/ts/)); stack-effect checked Forth ([Guide](docs/tforth/README.md)). |
-| **Lisp** | **Experimental** | `.lisp` / `--lang=lisp` | Compile-time reader and bytecode compiler; the evaluator is the `LOWERED` `cfrt_lisp_vm`, or `cfrt_lisp_vm_capture` for closures over a frame, so one program runs natively and through `--verilog` (`examples/lisp/`). |
-| **Swift** | **Experimental** | `.swift` / `--lang=swift` | Minimal Int subset (functions, let/var, if/while, recursion, print) lowered directly to IR; swiftc is the oracle (`bench/swift/`, `tools/oracle.py`). |
 | **19 Legacy Micro-Languages** | **Experimental** | `.go`, `.js`, `.java`, `.php`, `.bas`, `.fs`/`.fth`, `.jl`, `.lua`, `.r`, `.f90`, `.pas`, `.cpp`, `.cs`, `.nim`, `.chpl`, `.odin`, `.d`, `.adb`, `.mojo` | Best-effort numeric/HLS translators (`src/micro/`), verified by `tests/frontends/micro/test_micro_samples.py` and `tests/frontends/micro/test_micro_conformance.py` (55/55). [Matrix](docs/M10_RELEASE_READINESS.md) |
 
 See the [Java source guide](docs/micro-java.md) for examples and limitations,
 and [Reusing the JCL](docs/jcl-reuse.md) for what hosting or linking an
 existing Java class library would take.
 
-Build a single frontend with e.g. `make FRONTENDS=vala` or `make FRONTENDS=v`.
+Build a subset with e.g. `make FRONTENDS=vala` or `MICRO=lisp make`; see
+[`docs/frontends.md`](docs/frontends.md) for the first-class/micro tier split
+and `./cfabric --frontends` for the manifest of enabled frontends.
 
 ---
 

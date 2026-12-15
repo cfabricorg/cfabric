@@ -1,6 +1,6 @@
 # The Swift frontend (S1 + S2)
 
-`src/frontend/swift/swift.c` lowers a Swift subset directly to CFabric IR: no
+`src/micro/swift/swift.c` lowers a Swift subset directly to CFabric IR: no
 generated C and no VM. Each `func` becomes a CFabric core, each parameter or
 local is a flop slot (a struct occupies one slot per flattened field),
 `if`/`while`/`switch` become labels and branches, and calls are ordinary
@@ -90,7 +90,7 @@ lowering side by side and requires identical checksums.
 `tests/frontends/swift/test_swift.py` (`make test-swift`) covers S1, the S2
 cases (compared against `swiftc -O` when it is installed), and Verilator runs
 of non-recursive and recursive RTL. The frontend is enabled in the Makefile
-build with `FRONTENDS` containing `swift` (`CF_FRONTEND_SWIFT`); the embeddable
+build with `MICRO` containing `swift` (`CF_MICRO_SWIFT`); the embeddable
 meson build sets it to 0.
 
 ## Next

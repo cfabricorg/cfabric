@@ -22,8 +22,20 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Frontend tiers: first-class vs micro, with direct-IR micro frontends**:
+  `src/frontend/` now holds the first-class frontends C, Fab, Vala, V and Typed
+  Forth. Lisp, Swift and TypeScript moved to `src/micro/{lisp,swift,ts}/` as
+  direct-to-IR micro frontends, without routing them through generated C.
+  `src/micro/micro_common.c` dispatches both direct-IR and legacy C-lowering
+  paths; `CF_MICRO_TS/LISP/SWIFT/LEGACY` macros were added with the old
+  `CF_FRONTEND_*` names kept as aliases. Makefile selections are now separate
+  (`FRONTENDS='c fab vala v tforth'`, `MICRO='lisp swift ts'`), meson disables
+  all micro code in the embeddable build, and `./cfabric --frontends` prints
+  the tier/kind manifest. Added `docs/frontends.md`,
+  `tests/frontends/micro/test_micro_layout.py`, updated paths in tools/docs,
+  and regenerated `ts_core_prelude.inc`.
 - **Explicit hardware stack for recursive Lisp and Swift on RTL**:
-  - Lisp (`src/frontend/lisp/lisp_ir.c`): when the call graph has a cycle on
+  - Lisp (`src/micro/lisp/lisp_ir.c`): when the call graph has a cycle on
     `--verilog`, the whole function set lowers into one core with a 32-frame
     activation-record stack in core-local BRAM. Each record holds the 8 frame
     slots, the statically sized value stack and a return call id; `fp` is a
@@ -41,7 +53,7 @@ All notable changes to CFabric are recorded here. The format follows
     writing the call result. `fact(10)` and two-call `fib(8)` match native in
     Verilator. `tests/frontends/lisp/test_lisp.py` and `test_swift.py` now cover
     these RTL paths.
-- **Swift S2 frontend** (`src/frontend/swift/swift.c`):
+- **Swift S2 frontend** (`src/micro/swift/swift.c`):
   - `switch` on `Int` or a payload-free enum, with `case` lists (`case 1, 2:`),
     `.enumCase` patterns, `default` (must be last), `break` (also in `while`)
     and no fallthrough;
@@ -113,7 +125,7 @@ All notable changes to CFabric are recorded here. The format follows
   on the 32-bit word). `LISP_NAME_BASE` moved to 24 so the fixed-symbol table
   has room for the new names. Cost: base VM 4,588 -> 5,144 LUTs, capture VM
   6,666 -> 7,330; facts/fib rows updated in `docs/rt-runtime.md`.
-- **Swift frontend S1** (`src/frontend/swift/swift.c`, `--lang=swift`): a minimal
+- **Swift frontend S1** (`src/micro/swift/swift.c`, `--lang=swift`): a minimal
   Swift subset lowered directly to CFabric IR -- no C and no VM. `func` becomes
   a core, locals/parameters are flop slots, `if`/`while` are labels, calls are
   `OP_CORE_CALL`/`OP_ARG`; `Int` is 64-bit like swiftc. Supports functions,
@@ -129,7 +141,7 @@ All notable changes to CFabric are recorded here. The format follows
   existing bound in the VM; the capture dialect does not tail-call. Cost in the
   base VM: about 90 LUTs (4,499 -> 4,588 for a two-word program); the capture
   evaluator is unchanged.
-- **Lisp lowers directly to IR** (`src/frontend/lisp/lisp_ir.c`): the bytecode
+- **Lisp lowers directly to IR** (`src/micro/lisp/lisp_ir.c`): the bytecode
   compiler's words are now translated to the compiler's own IR instead of
   emitting C around the interpreter. One CFabric core per Lisp function plus
   `main`; the bytecode stack is symbolic inside a block and materialized into
@@ -146,7 +158,7 @@ All notable changes to CFabric are recorded here. The format follows
   `(fib 30)` runs within a small factor of clang in `tools/oracle.py`, which
   compares the five benchmark kernels against clang, gcc, swiftc and Chez with
   identical checksums.
-- **The `.lisp` frontend** (`src/frontend/lisp/`, `CF_LANG_LISP`): cfabric now
+- **The `.lisp` frontend** (`src/micro/lisp/`, `CF_LANG_LISP`): cfabric now
   accepts Lisp source directly. The reader and bytecode compiler are the same
   ordinary C the catalog carries, included in the compiler under renamed entry
   points and run **at compile time**; the emitted program is C whose only
@@ -438,7 +450,7 @@ All notable changes to CFabric are recorded here. The format follows
   and exit code.
 
 - **The TypeScript runtime is catalog text, and the archive is gone**
-  (`src/ir/rt_caps.c`, `tools/gen_ts_json_unit.py`, `src/frontend/ts/`): the
+  (`src/ir/rt_caps.c`, `tools/gen_ts_json_unit.py`, `src/micro/ts/`): the
   logging helpers and JSON are ported, so all 26 helpers now come from the
   catalog — **17,816 bytes compiled in 4.7 ms**. `libcf_ts_runtime.a`,
   `cf_ts_runtime.inc`, `cf_ts_resolve_runtime()`, `CF_RUNTIME_TS`, `ts_runtime.c`
@@ -457,7 +469,7 @@ All notable changes to CFabric are recorded here. The format follows
   Mach-O the symbol is `__stdoutp`, reached through a `<stdio.h>` macro a headerless
   unit does not have. Output goes through `fflush(0)` and fd 1, which also keeps
   a native import's `printf` ordered with `console.log`.
-- **The number formatter is shared with the compiler** (`src/frontend/ts/ts_number.h`):
+- **The number formatter is shared with the compiler** (`src/micro/ts/ts_number.h`):
   `ts.c` folds constant string conversions at compile time, so the formatter
   moved into a header the generator embeds; one implementation, two hosts.
 

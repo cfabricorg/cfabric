@@ -78,6 +78,7 @@ void mb_emit_prelude(MicroBuf *b) {
         "#include <stdbool.h>\n\n");
 }
 
+#if CF_MICRO_LEGACY
 static void mb_emit_hls_fixedpoint_helpers(MicroBuf *b) {
     mb_puts(b,
         "#include <stdint.h>\n"
@@ -94,6 +95,7 @@ static void mb_emit_hls_fixedpoint_helpers(MicroBuf *b) {
         "    return (int16_t)s;\n"
         "}\n\n");
 }
+#endif
 
 const char *micro_map_scalar_type(const char *t, size_t n, const char *fallback) {
     if (n == 2 && strncmp(t, "i8", 2) == 0) return "int8_t";
@@ -170,6 +172,20 @@ void micro_emit_int_params(MicroBuf *out, const char *start, const char *end,
 }
 
 void micro_compile(CfLanguage lang, const char *src, const char *path) {
+    /* Direct-to-IR micro frontends: no generated C and no MicroBuf. */
+    switch (lang) {
+#if CF_MICRO_TS
+        case CF_LANG_TS:   ts_compile_pipeline(src, path); return;
+#endif
+#if CF_MICRO_LISP
+        case CF_LANG_LISP: lisp_compile_pipeline(src, path); return;
+#endif
+#if CF_MICRO_SWIFT
+        case CF_LANG_SWIFT: swift_compile_pipeline(src, path); return;
+#endif
+        default: break;
+    }
+#if CF_MICRO_LEGACY
     MicroBuf out;
     mb_init(&out);
     if (strstr(src, "cf_q") != NULL) {
@@ -201,8 +217,14 @@ void micro_compile(CfLanguage lang, const char *src, const char *path) {
         case CF_LANG_MOJO:    micro_mojo_to_c(src, &out); break;
         default:
             mb_free(&out);
-            cf_die(0, "no legacy frontend for %s", cf_frontend_name(lang));
+            cf_die(0, "no legacy micro frontend for %s", cf_frontend_name(lang));
     }
     cf_compile_pipeline(out.data);
     mb_free(&out);
+#else
+    (void)src;
+    (void)path;
+    cf_die(0, "micro frontend '%s' is not a legacy C-lowering translator",
+           cf_frontend_name(lang));
+#endif
 }

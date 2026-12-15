@@ -53,6 +53,47 @@ static const Language languages[] = {
 
 #define LANGUAGE_COUNT (sizeof(languages) / sizeof(*languages))
 
+static const CfFrontendInfo frontend_info[LANGUAGE_COUNT] = {
+    [CF_LANG_C]       = {"frontend", "direct-ir"},
+    [CF_LANG_FAB]     = {"frontend", "c-lowering"},
+    [CF_LANG_VALA]    = {"frontend", "direct-ir"},
+    [CF_LANG_V]       = {"frontend", "direct-ir"},
+    [CF_LANG_TYPED_FORTH] = {"frontend", "direct-ir"},
+    [CF_LANG_TS]      = {"micro", "direct-ir"},
+    [CF_LANG_LISP]    = {"micro", "direct-ir"},
+    [CF_LANG_SWIFT]   = {"micro", "direct-ir"},
+    [CF_LANG_PYTHON]  = {"micro", "c-lowering"},
+    [CF_LANG_RUST]    = {"micro", "c-lowering"},
+    [CF_LANG_GO]      = {"micro", "c-lowering"},
+    [CF_LANG_JS]      = {"micro", "c-lowering"},
+    [CF_LANG_JAVA]    = {"micro", "c-lowering"},
+    [CF_LANG_PHP]     = {"micro", "c-lowering"},
+    [CF_LANG_BASIC]   = {"micro", "c-lowering"},
+    [CF_LANG_FORTH]   = {"micro", "c-lowering"},
+    [CF_LANG_JULIA]   = {"micro", "c-lowering"},
+    [CF_LANG_LUA]     = {"micro", "c-lowering"},
+    [CF_LANG_R]       = {"micro", "c-lowering"},
+    [CF_LANG_FORTRAN] = {"micro", "c-lowering"},
+    [CF_LANG_PASCAL]  = {"micro", "c-lowering"},
+    [CF_LANG_CPP]     = {"micro", "c-lowering"},
+    [CF_LANG_CSHARP]  = {"micro", "c-lowering"},
+    [CF_LANG_ZIG]     = {"micro", "c-lowering"},
+    [CF_LANG_NIM]     = {"micro", "c-lowering"},
+    [CF_LANG_MATLAB]  = {"micro", "c-lowering"},
+    [CF_LANG_CHAPEL]  = {"micro", "c-lowering"},
+    [CF_LANG_ODIN]    = {"micro", "c-lowering"},
+    [CF_LANG_D]       = {"micro", "c-lowering"},
+    [CF_LANG_ADA]     = {"micro", "c-lowering"},
+    [CF_LANG_MOJO]    = {"micro", "c-lowering"},
+    [CF_LANG_ASM]     = {"frontend", "asm"},
+};
+
+const CfFrontendInfo *cf_frontend_info(CfLanguage language) {
+    if (language <= CF_LANG_AUTO || (unsigned)language >= LANGUAGE_COUNT)
+        return NULL;
+    return &frontend_info[language];
+}
+
 bool cf_frontend_option_has_arg(const char *arg) {
 #if CF_FRONTEND_VALA
     return vala_cli_option_has_arg(arg);
@@ -108,11 +149,11 @@ bool cf_frontend_enabled(CfLanguage language) {
     case CF_LANG_FAB: return CF_FRONTEND_FAB;
     case CF_LANG_VALA: return CF_FRONTEND_VALA;
     case CF_LANG_V: return CF_FRONTEND_V;
-    case CF_LANG_TS: return CF_FRONTEND_TS;
+    case CF_LANG_TS: return CF_MICRO_TS;
     case CF_LANG_TYPED_FORTH: return CF_FRONTEND_TYPED_FORTH;
-    case CF_LANG_LISP: return CF_FRONTEND_LISP;
-    case CF_LANG_SWIFT: return CF_FRONTEND_SWIFT;
-    default: return CF_LEGACY_MICRO && (unsigned)language < LANGUAGE_COUNT;
+    case CF_LANG_LISP: return CF_MICRO_LISP;
+    case CF_LANG_SWIFT: return CF_MICRO_SWIFT;
+    default: return CF_MICRO_LEGACY && (unsigned)language < LANGUAGE_COUNT;
     }
 }
 
@@ -122,7 +163,7 @@ CfLanguage cf_frontend_detect(const char *path) {
         for (size_t i = 1; i < LANGUAGE_COUNT; i++) {
             for (size_t j = 0; languages[i].extensions[j]; j++) {
                 if (strcasecmp(suffix, languages[i].extensions[j])) continue;
-                if (i == CF_LANG_TS && !CF_FRONTEND_TS && CF_LEGACY_MICRO)
+                if (i == CF_LANG_TS && !CF_MICRO_TS && CF_MICRO_LEGACY)
                     return CF_LANG_JS;
                 return (CfLanguage)i;
             }
@@ -133,7 +174,7 @@ CfLanguage cf_frontend_detect(const char *path) {
 #endif
     if (CF_FRONTEND_C) return CF_LANG_C;
     if (CF_FRONTEND_VALA) return CF_LANG_VALA;
-    if (!CF_FRONTEND_TS && CF_FRONTEND_V) return CF_LANG_V;
+    if (!CF_MICRO_TS && CF_FRONTEND_V) return CF_LANG_V;
     return CF_LANG_TS;
 }
 
@@ -181,24 +222,13 @@ void cf_frontend_compile(CfLanguage language, const char *source, const char *pa
 #if CF_FRONTEND_V
     case CF_LANG_V: v_compile_pipeline(source, path); return;
 #endif
-#if CF_FRONTEND_TS
-    case CF_LANG_TS: ts_compile_pipeline(source, path); return;
-#endif
 #if CF_FRONTEND_TYPED_FORTH
     case CF_LANG_TYPED_FORTH: typed_forth_compile_pipeline(source, path); return;
 #endif
-#if CF_FRONTEND_LISP
-    case CF_LANG_LISP: lisp_compile_pipeline(source, path); return;
-#endif
-#if CF_FRONTEND_SWIFT
-    case CF_LANG_SWIFT: swift_compile_pipeline(source, path); return;
-#endif
     default:
-#if CF_LEGACY_MICRO
+        /* Lisp, Swift, TypeScript and the legacy translators live in the
+         * micro tier; micro_compile dispatches direct-IR or C lowering. */
         micro_compile(language, source, path);
-#else
-        cf_die(0, "no frontend for '%s'", cf_frontend_name(language));
-#endif
         return;
     }
 }

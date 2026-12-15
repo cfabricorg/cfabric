@@ -179,6 +179,7 @@ static void print_usage(void) {
         "  --disasm               Dump emitted machine-code hex bitstream\n"
         "  --stats                Print compile/run telemetry\n"
         "  --rt-list              List the runtime capabilities the compiler can synthesize\n"
+        "  --frontends            List enabled frontends with tier and lowering kind\n"
         "  --rt=embedded|synth    How a capability is provided: the frontend's own\n"
         "                         runtime, or the C the catalog carries (see --rt-list)\n"
         "  --checked              Verify the restricted C subset before emitting code\n"
@@ -1713,6 +1714,15 @@ int main(int argc, char **argv) {
         }
         if (strcmp(a, "--rt-list") == 0) {
             cf_rt_cap_list(stdout);
+            return 0;
+        }
+        if (strcmp(a, "--frontends") == 0) {
+            for (int lang = CF_LANG_C; lang <= CF_LANG_ASM; lang++) {
+                const CfFrontendInfo *info = cf_frontend_info((CfLanguage)lang);
+                if (!info || !cf_frontend_enabled((CfLanguage)lang)) continue;
+                printf("%-12s %-8s %s\n", cf_frontend_name((CfLanguage)lang),
+                       info->tier, info->kind);
+            }
             return 0;
         }
         if (link_mode && strcmp(a, "--") == 0) { prog_arg_start = i + 1; break; }

@@ -33,7 +33,7 @@ flowchart LR
 | `src/frontend/c/c_virtual_headers.c` | Virtual standard and system headers with declarations derived from the host ABI. |
 | `src/frontend/c/c_decl.c` | C declarations, typedefs, enums, and aggregate layout. |
 | `src/frontend/c/c_synth.c` | Translation-unit orchestration, symbol resolution, escape analysis, and expression and statement lowering into IR. |
-| `src/frontend/frontend.c` | Selects C, Fab, Vala, or a legacy micro-language by path or explicit option. |
+| `src/frontend/frontend.c` | Selects a first-class or micro frontend by path or explicit option, and exposes the tier/kind manifest. |
 | `src/frontend/vala/` | Tokenizes Vala and lowers typed statements, method receivers, and native calls to netlist IR. |
 | `src/ir/builder.c` `src/ir/types.c`, and `src/ir/codegen.c` | Shared IR state, pools, ABI type layout, optimization, and target dispatch. |
 | `src/ir/opt.c` | Multi-round optimizer: copy bypass, constant folding, unsigned pow2 & odd-multiplier (`*3/*5/*9`) SR, `num_locals`-bounded known-bits width-extension elimination, LVN & dominating Load-CSE, object/static non-aliasing Store-to-Load Forwarding, static BSS grouping & `addr_taken` analysis, SROA (`OP_STACK_ADDR` -> `FlopSlot`), LICM, DSP FMA/LEA fusion, selective multi-round inlining with integer + FP register-pressure guards + dead static core pruning, sibling TCO, sliding-window global-addr hoisting (JIT/static-BSS), cold-exit outlining, CFG peepholes, and backwards worklist DCE. |

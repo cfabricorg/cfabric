@@ -246,7 +246,7 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
      * names, which the frontend already emits.
      *
      * COUPLING: the struct prefixes `CfTsString` in
-     * `src/frontend/ts/ts_runtime.h` (refs, length, then the UTF-16 text). Only
+     * `src/micro/ts/ts_runtime.h` (refs, length, then the UTF-16 text). Only
      * the two leading fields are touched here, and a drift in them would corrupt
      * reference counts rather than fail to compile -- so keep this text in step
      * with that header, or replace the duplication with a generated prelude (see

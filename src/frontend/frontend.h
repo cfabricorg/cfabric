@@ -72,20 +72,27 @@ const char *v_link_source_object(const char *source);
 void v_cleanup_link_source_compiles(void);
 void v_compile_pipeline(const char *source, const char *path);
 #endif
-#if CF_FRONTEND_TS
-void ts_compile_pipeline(const char *source, const char *path);
-#endif
 #if CF_FRONTEND_TYPED_FORTH
 void typed_forth_compile_pipeline(const char *source, const char *path);
 #endif
-#if CF_FRONTEND_LISP
+/* Micro-tier frontends (direct IR or legacy C lowering). */
+#if CF_MICRO_TS
+void ts_compile_pipeline(const char *source, const char *path);
+#endif
+#if CF_MICRO_LISP
 void lisp_compile_pipeline(const char *source, const char *path);
 #endif
-#if CF_FRONTEND_SWIFT
+#if CF_MICRO_SWIFT
 void swift_compile_pipeline(const char *source, const char *path);
 #endif
-#if CF_LEGACY_MICRO
 void micro_compile(CfLanguage language, const char *source, const char *path);
-#endif
+
+/* Frontend tier metadata: first-class frontends versus the micro tier, and
+ * whether the lowering goes direct-to-IR or through the C frontend. */
+typedef struct {
+    const char *tier;   /* "frontend" or "micro" */
+    const char *kind;   /* "direct-ir", "c-lowering", "asm" */
+} CfFrontendInfo;
+const CfFrontendInfo *cf_frontend_info(CfLanguage language);
 
 #endif

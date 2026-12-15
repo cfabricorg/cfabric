@@ -15,7 +15,7 @@ make test-tforth
 Typed Forth uses `.tforth` files and the `tforth` frontend name.
 `--lang=typed-forth` also works as an alias. The legacy MicroForth mode uses `.fs`,
 `.fth`, and `.4th`. To build with just C and Typed Forth, use
-`make FRONTENDS='c tforth' LEGACY_MICRO=0`.
+`make FRONTENDS='c tforth' MICRO= LEGACY_MICRO=0`.
 
 ## Read the manual
 
