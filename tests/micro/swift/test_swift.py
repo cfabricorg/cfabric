@@ -169,6 +169,34 @@ def main():
         ("actor A { init() {}; func f() -> Int { return 1 } }; let a = A();\n" +
          "".join(f"async let r{i} = a.f()\n" for i in range(9)) + "print(1)",
          "at most 8 async let calls are supported in the S5d subset"),
+        ("var a = [1, 2, 3]; print(a[5])",
+         "constant array index 5 is out of bounds"),
+        ("var a = [1, 2, 3]; print(a[-1])",
+         "constant array index -1 is out of bounds"),
+        ("var a = [1, 2, 3]; switch a { default: print(1) }",
+         "switch on an array is not in the S6a subset"),
+        ("actor A { init() {} }; let a = A(); var x = [1, 2]; print(1)",
+         "arrays and actors in one program are not in the S6a subset"),
+        ("var a = [1, 2, 3]; a.append(4)",
+         "array method 'append' is not in the S6a subset"),
+        ("func f(_ a: [Int]) -> Int { return a[0] }; print(1)",
+         "array parameters are not in the S6a subset"),
+        ("func f() -> [Int] { return [1] }; print(1)",
+         "array returns are not in the S6a subset"),
+        ("struct S { var a: [Int] }; print(1)",
+         "array fields are not in the S6a subset"),
+        ("var a: [Bool] = [true]; print(1)",
+         "array element type must be Int"),
+        ("var a: [Int]? = nil; print(1)",
+         "optional arrays are not in the S6a subset"),
+        ("var a = [1, 2, 3]; print(a)",
+         "print of an array is not in the S6a subset"),
+        ("var a = [1, 2, 3]; print(a.count())",
+         "array count is a property, not a method"),
+        ("let p = ([1, 2], 3); print(1)",
+         "arrays in tuples are not in the S6a subset"),
+        ("var a = [1, 2]; a = [1, 2, 3]; print(a[0])",
+         "array capacity mismatch in the S6a subset"),
     ):
         r = compiler("--lang=swift", "-e", source)
         assert r.returncode != 0 and needle in r.stderr, (source, r.stderr)
@@ -1191,6 +1219,60 @@ print(await r1)
 """, """10020
 2
 """),
+        "arrays": ("""func firstPair() -> Int {
+    let pair = [9, 8]
+    return pair[0] * 10 + pair[1]
+}
+var a = [1, 2, 3]
+print(a.count)
+print(a[0] + a[2])
+a[1] = 10
+var b = a
+b[1] = 20
+a = [4, 5, 6]
+var i = 0
+var sum = 0
+while i < a.count {
+    sum = sum + a[i]
+    i = i + 1
+}
+print(sum)
+print(a[1] + b[1] + firstPair())
+var c: [Int] = [7, 8]
+print(c.count + c[1])
+var d = [1, 2, 3]
+var e = [4, 5, 6]
+d = e
+e[0] = 99
+print(d[0] + e[0])
+""", """3
+4
+15
+123
+10
+103
+"""),
+        "arrays_rtl": ("""func firstPair() -> Int {
+    let pair = [9, 8]
+    return pair[0] * 10 + pair[1]
+}
+var a = [1, 2, 3]
+a[1] = 10
+var b = a
+b[1] = 20
+var i = 0
+var sum = 0
+while i < a.count {
+    sum = sum + a[i]
+    i = i + 1
+}
+var c: [Int] = [7, 8]
+var d = [1, 2, 3]
+var e = [4, 5, 6]
+d = e
+e[0] = 99
+print(a.count * 1000 + sum * 10 + b[1] + c[1] + firstPair() + d[0] + e[0])
+""", 3369),
     }
     def expected_text(want):
         return want if isinstance(want, str) else f"{want}\n"
@@ -1670,6 +1752,7 @@ print(await r1)
                     "b.value = 20\n"
                     "total = total + b.value\n"
                     "print(total)", 409)
+            run_rtl("arrays_rtl", s2_cases["arrays_rtl"][0], 3369)
             run_actor_rtl("actor_async_queue",
                     s2_cases["actor_async_queue"][0], 10020, 2)
             run_actor_rtl("actor_async_loop",

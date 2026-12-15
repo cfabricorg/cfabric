@@ -271,6 +271,12 @@ ready mailboxes from a rotating cursor, matching the `cfrt_actor_next`
 round-robin policy. The restricted subset is documented in
 [`swift.md`](swift.md).
 
+Swift S6a arrays add no capability. A bounded `[Int]` value points at fixed
+per-declaration storage in the data arena, and literals, subscripts and copies
+use the existing 64-bit memory operations. Non-actor RTL reaches the shared
+memory port; actor programs reject arrays because their kernels cannot share
+that bus.
+
 ### A boolean in a wide context
 
 The push result is `!full`, and it was first emitted as `~full`. On a 1-bit wire

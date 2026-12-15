@@ -55,6 +55,7 @@ typedef struct {
 #define SW_MAX_ACTOR_INSTANCES 4
 #define SW_MAX_ACTOR_TOTAL 8
 #define SW_MAX_PROTO_PROPS 8
+#define SW_MAX_ARRAY 64
 #define SW_RETBUF_WORDS (SW_MAX_WIRES * 2)
 #define SW_ACTOR_DEPTH 8
 /* Eight async-let sites plus one synchronous wait can have nine 3-word
@@ -70,7 +71,10 @@ typedef struct {
 #define SW_TAG_STRUCT_BASE (SW_TAG_CLASS_BASE + SW_MAX_CLASSES)
 #define SW_TAG_ENUM_BASE   (SW_TAG_STRUCT_BASE + SW_MAX_STRUCTS)
 
-typedef enum { SW_T_INT, SW_T_BOOL, SW_T_ENUM, SW_T_OPTIONAL, SW_T_STRUCT, SW_T_CLASS, SW_T_PROTOCOL, SW_T_ACTOR } SwTKind;
+typedef enum {
+    SW_T_INT, SW_T_BOOL, SW_T_ENUM, SW_T_OPTIONAL, SW_T_STRUCT, SW_T_CLASS,
+    SW_T_PROTOCOL, SW_T_ACTOR, SW_T_ARRAY
+} SwTKind;
 
 enum { SW_TYPE_INT = 0, SW_TYPE_BOOL = 1 };
 #define SW_TYPE_NIL       (-1)
@@ -270,6 +274,7 @@ typedef struct {
     IPCore *actor_scratch_core;
     unsigned actor_token_slot;
     int pending_count;
+    int array_site_count;
     unsigned pending_token_slot[SW_MAX_PENDING];
     unsigned pending_ready_slot[SW_MAX_PENDING];
     unsigned pending_result_slot[SW_MAX_PENDING];
@@ -363,6 +368,85 @@ static uint16_t sw_alloc_words(SwiftParser *p, int words, const char *what, int 
     for (int j = 0; j < words; j++)
         sw_node(OP_MEM_ST, 0, aux, obj, WIRE_NONE, sw_const(0), j * 8);
     return obj;
+}
+
+static uint32_t sw_global_alloc(SwiftParser *p, const char *name, uint32_t size,
+                                uint32_t align, CType type);
+
+static uint32_t sw_array_alloc_site(SwiftParser *p, int capacity,
+                                    const char *what, int line) {
+    if (capacity < 1 || capacity > SW_MAX_ARRAY)
+        cf_die(line, "swift: %s exceeds the %d-element array limit", what,
+               SW_MAX_ARRAY);
+    char name[64];
+    snprintf(name, sizeof(name), "__cf_swift_array_%d", p->array_site_count++);
+    return sw_global_alloc(p, name, (uint32_t)capacity * 8u, 8,
+                           (CType){.base = TY_I64});
+}
+
+static uint16_t sw_array_elem_addr(SwiftParser *p, uint16_t base,
+                                   uint16_t index, int line) {
+    (void)p;
+    (void)line;
+    uint16_t bytes = sw_node(OP_SHL_IMM, FLAG_PURE, 3, index, WIRE_NONE,
+                             WIRE_NONE, 0);
+    cf_ir_set_node_bits(bytes, 64, true);
+    uint16_t addr = sw_node(OP_ADD, FLAG_PURE, 0, base, bytes, WIRE_NONE, 0);
+    cf_ir_set_node_bits(addr, 64, true);
+    return addr;
+}
+
+static void sw_array_copy(SwiftParser *p, uint16_t dest, uint16_t src,
+                          int capacity, int line) {
+    (void)p;
+    (void)line;
+    uint8_t aux = sw_mem_aux_i64();
+    for (int i = 0; i < capacity; i++) {
+        uint16_t word = sw_node(OP_MEM_LD, FLAG_PURE, aux, src, WIRE_NONE,
+                                WIRE_NONE, i * 8);
+        sw_node(OP_MEM_ST, 0, aux, dest, WIRE_NONE, word, i * 8);
+    }
+}
+
+static int sw_const_eval(uint16_t wire, long long *out, int depth) {
+    if (wire == WIRE_NONE || depth > 8) return 0;
+    Node *n = &g_cf.nodes[wire];
+    if (n->op == OP_CONST) {
+        *out = g_cf.consts[n->imm];
+        return 1;
+    }
+    long long a, b;
+    if (n->op == OP_ADD && sw_const_eval(n->in0, &a, depth + 1) &&
+        sw_const_eval(n->in1, &b, depth + 1)) {
+        *out = a + b;
+        return 1;
+    }
+    if (n->op == OP_SUB && sw_const_eval(n->in0, &a, depth + 1) &&
+        sw_const_eval(n->in1, &b, depth + 1)) {
+        *out = a - b;
+        return 1;
+    }
+    if (n->op == OP_MUL && sw_const_eval(n->in0, &a, depth + 1) &&
+        sw_const_eval(n->in1, &b, depth + 1)) {
+        *out = a * b;
+        return 1;
+    }
+    if (n->op == OP_SHL_IMM && sw_const_eval(n->in0, &a, depth + 1)) {
+        *out = a << (n->aux & 0x3F);
+        return 1;
+    }
+    return 0;
+}
+
+static void sw_array_check_index(SwiftParser *p, int capacity, SwVal index,
+                                 int line) {
+    (void)p;
+    long long value;
+    if (!sw_const_eval(index.w[0], &value, 0)) return;
+    if (value < 0 || value >= capacity)
+        cf_die(line,
+               "swift: constant array index %lld is out of bounds for capacity %d",
+               value, capacity);
 }
 
 static uint16_t sw_alloc_object(SwiftParser *p, SwClass *cd, int line) {
@@ -808,6 +892,10 @@ static int sw_is_actor(SwiftParser *p, int type) {
     return type >= 0 && p->types[type].kind == SW_T_ACTOR;
 }
 
+static int sw_is_array(SwiftParser *p, int type) {
+    return type >= 0 && p->types[type].kind == SW_T_ARRAY;
+}
+
 static SwVal sw_optional_none(SwiftParser *p, int want, int line) {
     SwType *wt = &p->types[want];
     int inner_n = sw_type_nvals(p, wt->inner);
@@ -898,6 +986,17 @@ static SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
     if (v.type == SW_TYPE_INVALID)
         cf_die(line, "swift: invalid initializer");
     if (v.type == want) return v;
+    if (wt->kind == SW_T_ARRAY) {
+        if (!sw_is_array(p, v.type))
+            cf_die(line, "swift: type mismatch: expected an array");
+        SwType *vt = &p->types[v.type];
+        if (vt->ref != wt->ref)
+            cf_die(line, "swift: array element type mismatch");
+        if (wt->inner != 0 && vt->inner != wt->inner)
+            cf_die(line, "swift: array capacity mismatch in the S6a subset");
+        /* A bare [Int] annotation adopts the initializer's concrete capacity. */
+        return v;
+    }
     if (wt->kind == SW_T_PROTOCOL) {
         SwiftParser *pp = p;
         int proto_ref = wt->ref;
@@ -1107,6 +1206,9 @@ static int sw_accept_sym(SwiftParser *p, const char *text) {
 static int sw_tuple_type(SwiftParser *p, const int *types, int n, int line) {
     if (n < 1 || n > SW_MAX_FIELDS)
         cf_die(line, "swift: tuple arity out of range");
+    for (int i = 0; i < n; i++)
+        if (sw_is_array(p, types[i]))
+            cf_die(line, "swift: arrays in tuples are not in the S6a subset");
     for (int i = 0; i < p->struct_count; i++) {
         SwStruct *sd = &p->structs[i];
         if (!sd->is_tuple || sd->nfields != n) continue;
@@ -1140,7 +1242,14 @@ static int sw_tuple_type(SwiftParser *p, const int *types, int n, int line) {
 static int sw_parse_type(SwiftParser *p) {
     int line = p->lex.t.line;
     int t;
-    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) {
+        sw_next(&p->lex);
+        int elem = sw_parse_type(p);
+        sw_expect_sym(p, "]");
+        if (elem != SW_TYPE_INT)
+            cf_die(line, "swift: array element type must be Int in the S6a subset");
+        t = sw_type_intern(p, SW_T_ARRAY, elem, 0);
+    } else if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
         sw_next(&p->lex);
         int parts[SW_MAX_FIELDS];
         int n = 0;
@@ -1164,6 +1273,8 @@ static int sw_parse_type(SwiftParser *p) {
     while (p->lex.t.kind == SW_SYM &&
            (!strcmp(p->lex.t.text, "?") || !strcmp(p->lex.t.text, "!") ||
             !strcmp(p->lex.t.text, "??"))) {
+        if (sw_is_array(p, t))
+            cf_die(line, "swift: optional arrays are not in the S6a subset");
         int twice = !strcmp(p->lex.t.text, "??");
         sw_next(&p->lex);
         t = sw_type_intern(p, SW_T_OPTIONAL, 0, t);
@@ -1370,6 +1481,8 @@ static void sw_print_value(SwiftParser *p, int type, SwVal value, int line) {
         cf_die(line, "swift: print of a class is not in the subset");
     if (t->kind == SW_T_ACTOR)
         cf_die(line, "swift: print of an actor is not in the S5b subset");
+    if (t->kind == SW_T_ARRAY)
+        cf_die(line, "swift: print of an array is not in the S6a subset");
     if (t->kind == SW_T_PROTOCOL)
         cf_die(line, "swift: print of a protocol value is not in the subset");
     if (t->kind == SW_T_BOOL) {
@@ -2032,6 +2145,8 @@ static uint16_t sw_proto_set_property(SwiftParser *p, SwProtocol *pr, SwProtoPro
 static uint16_t sw_scalar(SwiftParser *p, SwVal v, const char *where, int line) {
     if (v.n != 1 || sw_is_struct(p, v.type))
         cf_die(line, "swift: %s requires a scalar value", where);
+    if (sw_is_array(p, v.type))
+        cf_die(line, "swift: %s cannot use an array value", where);
     if (sw_is_optional(p, v.type))
         cf_die(line, "swift: %s cannot use an optional value; unwrap it with ! or ??", where);
     return v.w[0];
@@ -2040,6 +2155,8 @@ static uint16_t sw_scalar(SwiftParser *p, SwVal v, const char *where, int line) 
 static uint16_t sw_int_wire(SwiftParser *p, SwVal v, const char *where, int line) {
     if (v.n != 1 || sw_is_struct(p, v.type))
         cf_die(line, "swift: %s requires a scalar value", where);
+    if (sw_is_array(p, v.type))
+        cf_die(line, "swift: %s cannot use an array value", where);
     if (sw_is_optional(p, v.type))
         cf_die(line, "swift: %s cannot use an optional value; unwrap it with ! or ??", where);
     if (sw_is_bool(p, v.type))
@@ -2140,6 +2257,8 @@ static SwVal sw_actor_call_method(SwiftParser *p, SwActor *ac, SwFunc *m,
 static uint16_t sw_bool_wire(SwiftParser *p, SwVal v, const char *where, int line) {
     if (v.n != 1 || sw_is_struct(p, v.type))
         cf_die(line, "swift: %s requires a Bool value", where);
+    if (sw_is_array(p, v.type))
+        cf_die(line, "swift: %s cannot use an array value", where);
     if (sw_is_optional(p, v.type))
         cf_die(line, "swift: %s cannot use an optional value; unwrap it with ! or ??", where);
     if (!sw_is_bool(p, v.type))
@@ -2150,6 +2269,8 @@ static uint16_t sw_bool_wire(SwiftParser *p, SwVal v, const char *where, int lin
 static uint16_t sw_cond(SwiftParser *p, SwVal v, int line) {
     if (v.n != 1 || sw_is_struct(p, v.type))
         cf_die(line, "swift: condition must be a Bool value");
+    if (sw_is_array(p, v.type))
+        cf_die(line, "swift: condition cannot be an array");
     if (sw_is_optional(p, v.type))
         cf_die(line, "swift: condition cannot be an optional; use 'if let' or unwrap it");
     if (!sw_is_bool(p, v.type))
@@ -2218,6 +2339,42 @@ static SwVal sw_enum_value(SwiftParser *p, SwEnum *en, int ci, int line) {
     return v;
 }
 
+static SwVal sw_array_literal(SwiftParser *p) {
+    int line = p->lex.t.line;
+    if (p->in_actor_method)
+        cf_die(line, "swift: arrays in actor methods are not in the S6a subset");
+    if (sw_actor_total_instances(p) > 0)
+        cf_die(line, "swift: arrays and actors in one program are not in the S6a subset");
+    sw_next(&p->lex);                       /* [ */
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "]"))
+        cf_die(line, "swift: empty array literals are not in the S6a subset");
+    SwVal items[SW_MAX_ARRAY];
+    int n = 0;
+    for (;;) {
+        if (n == SW_MAX_ARRAY)
+            cf_die(line, "swift: array literal exceeds the %d-element limit",
+                   SW_MAX_ARRAY);
+        SwVal item = sw_expr(p, 1);
+        items[n++] = sw_convert(p, item, SW_TYPE_INT, line);
+        if (!sw_accept_sym(p, ",")) break;
+    }
+    sw_expect_sym(p, "]");
+    int type = sw_type_intern(p, SW_T_ARRAY, SW_TYPE_INT, n);
+    uint32_t off = sw_array_alloc_site(p, n, "array literal", line);
+    uint16_t base = sw_glob_addr(off);
+    uint8_t aux = sw_mem_aux_i64();
+    for (int i = 0; i < n; i++) {
+        uint16_t word = sw_int_wire(p, items[i], "array literal element", line);
+        sw_node(OP_MEM_ST, 0, aux, base, WIRE_NONE, word, i * 8);
+    }
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = type;
+    out.n = 1;
+    out.w[0] = base;
+    return out;
+}
+
 static SwVal sw_primary(SwiftParser *p) {
     SwToken tok = p->lex.t;
     int line = tok.line;
@@ -2230,6 +2387,8 @@ static SwVal sw_primary(SwiftParser *p) {
         v.w[0] = sw_const(tok.value);
         return v;
     }
+    if (tok.kind == SW_SYM && !strcmp(tok.text, "["))
+        return sw_array_literal(p);
     if (tok.kind == SW_SYM && strcmp(tok.text, "(") == 0) {
         sw_next(&p->lex);
         SwVal first = sw_expr(p, 1);
@@ -2461,6 +2620,29 @@ static SwVal sw_primary(SwiftParser *p) {
 static SwVal sw_postfix(SwiftParser *p) {
     SwVal v = sw_primary(p);
     for (;;) {
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) {
+            int line = p->lex.t.line;
+            if (!sw_is_array(p, v.type))
+                cf_die(line, "swift: subscript requires an array value");
+            if (v.n != 1) cf_die(line, "swift: malformed array value");
+            int capacity = p->types[v.type].inner;
+            sw_next(&p->lex);
+            SwVal index = sw_expr(p, 1);
+            sw_expect_sym(p, "]");
+            index = sw_convert(p, index, SW_TYPE_INT, line);
+            uint16_t iw = sw_int_wire(p, index, "array subscript", line);
+            sw_array_check_index(p, capacity, index, line);
+            uint8_t aux = sw_mem_aux_i64();
+            uint16_t addr = sw_array_elem_addr(p, v.w[0], iw, line);
+            SwVal out;
+            memset(&out, 0, sizeof(out));
+            out.type = SW_TYPE_INT;
+            out.n = 1;
+            out.w[0] = sw_node(OP_MEM_LD, FLAG_PURE, aux, addr, WIRE_NONE,
+                               WIRE_NONE, 0);
+            v = out;
+            continue;
+        }
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "!")) {
             int line = p->lex.t.line;
             sw_next(&p->lex);
@@ -2486,6 +2668,23 @@ static SwVal sw_postfix(SwiftParser *p) {
         char field[48];
         snprintf(field, sizeof(field), "%s", p->lex.t.text);
         sw_next(&p->lex);
+        if (sw_is_array(p, v.type)) {
+            if (!strcmp(field, "count")) {
+                if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))
+                    cf_die(line, "swift: array count is a property, not a method");
+                SwVal out;
+                memset(&out, 0, sizeof(out));
+                out.type = SW_TYPE_INT;
+                out.n = 1;
+                out.w[0] = sw_const(p->types[v.type].inner);
+                v = out;
+                continue;
+            }
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))
+                cf_die(line, "swift: array method '%s' is not in the S6a subset",
+                       field);
+            cf_die(line, "swift: array has no member '%s'", field);
+        }
         if (sw_is_actor(p, v.type)) {
             SwActor *ac = &p->actors[p->types[v.type].ref];
             int fi = sw_actor_field_index(ac, field);
@@ -2929,6 +3128,15 @@ static void sw_add_local(SwiftParser *p, const char *name, int type, SwVal value
     for (int i = 0; i < n; i++) v->slots[i] = sw_new_slot(p->core);
     p->var_count++;
     if (value.type == -2) return;
+    if (sw_is_array(p, type)) {
+        int capacity = p->types[type].inner;
+        uint32_t off = sw_array_alloc_site(p, capacity, "array local", line);
+        sw_write_slot(v->slots[0], sw_glob_addr(off));
+        value = sw_convert(p, value, type, line);
+        sw_array_copy(p, sw_read_slot(v->slots[0]), value.w[0],
+                      capacity, line);
+        return;
+    }
     sw_write_var(p, v, value);
 }
 
@@ -3021,6 +3229,12 @@ static void sw_assign_pattern(SwiftParser *p, const SwPat *pat, int node,
         if (v->is_pending)
             cf_die(n->line, "swift: cannot assign to async let value '%s'", v->name);
         SwVal cv = sw_convert(p, value, v->type, n->line);
+        if (sw_is_array(p, v->type)) {
+            sw_array_copy(p, sw_read_slot(v->slots[0]), cv.w[0],
+                          p->types[v->type].inner, n->line);
+            (void)line;
+            return;
+        }
         if (cv.n != v->n)
             cf_die(n->line, "swift: assignment pattern value has the wrong shape");
         for (int i = 0; i < v->n; i++) sw_write_slot(v->slots[i], cv.w[i]);
@@ -3429,6 +3643,8 @@ static void sw_switch(SwiftParser *p) {
         cf_die(line, "swift: switch value has no type");
     if (scrut.n < 1 || sw_is_struct(p, scrut.type))
         cf_die(line, "swift: switch requires a scalar, enum or optional value");
+    if (sw_is_array(p, scrut.type))
+        cf_die(line, "swift: switch on an array is not in the S6a subset");
     if (sw_is_bool(p, scrut.type))
         cf_die(line, "swift: switch on Bool is not in the subset");
     uint32_t end_label = cf_new_label(line);
@@ -3675,6 +3891,8 @@ static void sw_stmt(SwiftParser *p) {
         SwVal value = sw_expr(p, 1);
         if (declared >= 0) {
             value = sw_convert(p, value, declared, line);
+            if (sw_is_array(p, declared) && sw_is_array(p, value.type))
+                declared = value.type;
         } else {
             if (value.type < 0)
                 cf_die(line, "swift: cannot infer the type of 'nil'/'.none'/'.some(nil)'");
@@ -3723,6 +3941,48 @@ static void sw_stmt(SwiftParser *p) {
     }
     /* Assignment (possibly to a nested/tuple field) or expression statement. */
     if (tok.kind == SW_ID) {
+        SwSave array_save = {p->lex.pos, p->lex.line, p->lex.t};
+        SwToken array_name = p->lex.t;
+        sw_next(&p->lex);
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) {
+            SwVar *av = sw_find_var(p, array_name.text);
+            if (av) {
+                if (!sw_is_array(p, av->type))
+                    cf_die(array_name.line, "swift: subscript requires an array value");
+                int sline = p->lex.t.line;
+                sw_next(&p->lex);
+                SwVal index = sw_expr(p, 1);
+                sw_expect_sym(p, "]");
+                if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "=")) {
+                    sw_next(&p->lex);
+                    SwVal value = sw_expr(p, 1);
+                    (void)sw_accept_sym(p, ";");
+                    index = sw_convert(p, index, SW_TYPE_INT, sline);
+                    value = sw_convert(p, value, SW_TYPE_INT, sline);
+                    uint16_t iw = sw_int_wire(p, index, "array subscript", sline);
+                    uint16_t vw = sw_int_wire(p, value, "array element", sline);
+                    int capacity = p->types[av->type].inner;
+                    sw_array_check_index(p, capacity, index, sline);
+                    uint8_t aux = sw_mem_aux_i64();
+                    uint16_t base = sw_read_slot(av->slots[0]);
+                    uint16_t addr = sw_array_elem_addr(p, base, iw, sline);
+                    sw_node(OP_MEM_ST, 0, aux, addr, WIRE_NONE, vw, 0);
+                    return;
+                }
+                if (p->lex.t.kind == SW_SYM &&
+                    (!strcmp(p->lex.t.text, "+=") || !strcmp(p->lex.t.text, "-=") ||
+                     !strcmp(p->lex.t.text, "*=") || !strcmp(p->lex.t.text, "/=")))
+                    cf_die(p->lex.t.line,
+                           "swift: array element compound assignment is not in the S6a subset");
+            }
+            p->lex.pos = array_save.pos;
+            p->lex.line = array_save.line;
+            p->lex.t = array_save.t;
+        } else {
+            p->lex.pos = array_save.pos;
+            p->lex.line = array_save.line;
+            p->lex.t = array_save.t;
+        }
         SwSave save = {p->lex.pos, p->lex.line, p->lex.t};
         SwToken name = p->lex.t;
         sw_next(&p->lex);
@@ -3746,6 +4006,15 @@ static void sw_stmt(SwiftParser *p) {
             SwVar *v = sw_var(p, name.text, name.line);
             if (v->is_pending)
                 cf_die(name.line, "swift: cannot assign to async let value '%s'", v->name);
+            if (sw_is_array(p, v->type)) {
+                if (path_n != 0)
+                    cf_die(path_line, "swift: array members are not assignable in S6a");
+                value = sw_convert(p, value, v->type, path_line);
+                int capacity = p->types[v->type].inner;
+                sw_array_copy(p, sw_read_slot(v->slots[0]), value.w[0],
+                              capacity, path_line);
+                return;
+            }
             if (p->in_value_method && !p->in_mutating_method &&
                 !strcmp(name.text, "self") &&
                 (sw_is_struct(p, v->type) || sw_is_enum(p, v->type)))
@@ -4096,6 +4365,8 @@ static void sw_enum_def(SwiftParser *p) {
                         }
                     }
                     int ft = sw_parse_type(p);
+                    if (sw_is_array(p, ft))
+                        cf_die(cline, "swift: arrays in enum payloads are not in the S6a subset");
                     int fi = ec->nfields++;
                     snprintf(ec->field_names[fi], sizeof(ec->field_names[fi]), "%s", label);
                     ec->field_types[fi] = ft;
@@ -4195,6 +4466,8 @@ static void sw_struct_def(SwiftParser *p) {
         sw_next(&p->lex);
         sw_expect_sym(p, ":");
         int ftype = sw_parse_type(p);
+        if (sw_is_array(p, ftype))
+            cf_die(p->lex.t.line, "swift: array fields are not in the S6a subset");
         for (int i = 0; i < sd->nfields; i++)
             if (!strcmp(sd->fields[i].name, fname))
                 cf_die(p->lex.t.line, "swift: duplicate field '%s'", fname);
@@ -4271,6 +4544,11 @@ static int sw_parse_signature(SwiftParser *p, char params[16][48], int ptypes[16
     sw_expect_sym(p, ")");
     int ret_type = 0;
     if (sw_accept_sym(p, "->")) ret_type = sw_parse_type(p);
+    for (unsigned i = 0; i < nparams; i++)
+        if (sw_is_array(p, ptypes[i]))
+            cf_die(line, "swift: array parameters are not in the S6a subset");
+    if (sw_is_array(p, ret_type))
+        cf_die(line, "swift: array returns are not in the S6a subset");
     int flat = 0;
     for (unsigned i = 0; i < nparams; i++)
         flat += sw_type_nvals(p, ptypes[i]);
@@ -4360,6 +4638,8 @@ static void sw_protocol_def(SwiftParser *p) {
                 cf_die(pline, "swift: too many properties in protocol '%s'", pr->name);
             sw_expect_sym(p, ":");
             int ptype = sw_parse_type(p);
+            if (sw_is_array(p, ptype))
+                cf_die(pline, "swift: array protocol properties are not in the S6a subset");
             sw_expect_sym(p, "{");
             if (!(p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "get")))
                 cf_die(pline, "swift: protocol property '%s' requires { get } or { get set }",
@@ -4429,6 +4709,8 @@ static void sw_class_def(SwiftParser *p) {
                 cf_die(fline, "swift: duplicate field '%s'", fname);
             sw_expect_sym(p, ":");
             int ftype = sw_parse_type(p);
+            if (sw_is_array(p, ftype))
+                cf_die(fline, "swift: array fields are not in the S6a subset");
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "="))
                 cf_die(fline, "swift: class field default values are not in the subset; assign in init");
             int fn = sw_type_nvals(p, ftype);
@@ -4558,6 +4840,8 @@ static void sw_actor_def(SwiftParser *p) {
                 cf_die(fline, "swift: duplicate field '%s'", fname);
             sw_expect_sym(p, ":");
             int ftype = sw_parse_type(p);
+            if (sw_is_array(p, ftype))
+                cf_die(fline, "swift: array fields are not in the S6a subset");
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "="))
                 cf_die(fline, "swift: actor field default values are not in the S5b subset; assign in init");
             int fn = sw_type_nvals(p, ftype);

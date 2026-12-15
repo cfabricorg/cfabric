@@ -22,6 +22,15 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift S6a bounded arrays**: added `[Int]` literals, explicit array
+  annotations, `.count`, dynamic subscript reads/writes and value-semantics
+  copies using fixed per-declaration storage in the data arena. Constant
+  out-of-bounds indices are diagnosed; dynamic accesses use the documented
+  hardware subset semantics. Arrays lower to 64-bit memory loads/stores and
+  reach Verilator/Yosys in non-actor programs, while arrays in actor programs,
+  fields, enum payloads, tuples, optionals, parameters/returns and dynamic
+  collection APIs are diagnosed. Added swiftc-oracle, diagnostic, native,
+  Verilator and Yosys tests; updated Swift/runtime/roadmap/M10 docs.
 - **Swift S5d queued actor calls**: added correlated request/reply tokens and
   an eight-entry pending table so top-level `async let` sends without waiting
   and `await` can collect results out of order. Actor dispatcher replies now

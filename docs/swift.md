@@ -137,6 +137,19 @@ S2 additions:
   default field values and construction beyond the instance bounds are
   diagnosed. There is no preemption, no shared-memory access to actor fields,
   and no async task spawning beyond these serialized/correlated mailbox calls.
+- arrays (S6a): bounded `[Int]` values, array literals such as `[1, 2, 3]`,
+  explicit `[Int]` annotations, `.count`, dynamic subscript reads and writes
+  (`a[i]`, `a[i] = value`), and value-semantics copies (`var b = a`, `a = b`).
+  A literal fixes the capacity, up to 64 elements; `.count` is a constant and
+  copies materialize immediately (there is no copy-on-write). Per-declaration
+  storage lives in the data arena, so arrays work at top level and in ordinary
+  functions, including inside `while` loops. Constant out-of-bounds indices are
+  diagnosed; dynamic out-of-bounds access has hardware/native subset semantics
+  and tests keep indices in range. Arrays in actor programs, fields, enum
+  payloads, tuples, optionals, parameters and returns are outside this slice and
+  diagnosed, as are `append`/`insert`/`remove`, slices and ranges. Per-site
+  storage is reused across calls, so arrays in recursive functions are not part
+  of this slice.
 - tuples: `(Int, Int)` types, `(a, b)` literals, `.0`/`.1` field access and
   assignment, tuple parameters and returns, declaration destructuring
   (`let (a, b) = ...`) and assignment destructuring to existing variables
@@ -202,6 +215,16 @@ protocol-property tests cover nested struct receivers, enum `.off`/`.on`
 toggling, protocol get/get-set properties, mutating protocol requirements and
 mixed class/struct conformers against `swiftc -O` and Verilator.
 
+Bounded arrays also reach RTL when the program has no actors. An array value
+is a pointer to fixed per-declaration storage in the data arena; literal
+initialization, subscript loads/stores and value copies lower through the
+existing 64-bit `OP_MEM_LD`/`OP_MEM_ST` path and the shared memory port, while
+`.count` folds to a constant. The array tests run native, Verilator and Yosys
+with literal initialization, indexed mutation, local copies, a `while` sum and
+arrays inside an ordinary helper function. Because actor kernels are pipeline
+kernels without an external memory bus, arrays and actors in one program are
+diagnosed rather than silently sharing memory.
+
 Swift actors also reach RTL. `--verilog` emits `module main`, one
 `module __actor_dispatch` FSMD, one `cf_fifo___cf_sw_actor_<Name>_<n>` channel
 per actor instance and one `cf_fifo___cf_sw_actor_reply` channel, wired by
@@ -219,11 +242,13 @@ Actor methods can call ordinary scalar helper functions; aggregate helpers that
 use the shared return buffer are rejected for RTL pipeline kernels because
 concurrent FSMDs do not share external memory.
 
-Not in the subset: arrays, strings, generics, closures, ARC, throwing
-functions, and the full Swift standard library. Actor calls are the restricted
-S5b subset above rather than general Swift concurrency. Division by zero is the
-hardware semantics, unlike Swift's trap; the benchmark kernels keep divisors
-nonzero.
+Not in the subset: dynamic array APIs (`append`, `insert`, `remove`, slices,
+ranges), array parameters/returns/fields/enum payloads/tuples/optionals, arrays
+in actor programs, strings, generics, closures, ARC, throwing functions, and the
+full Swift standard library. Actor calls are the restricted S5b/S5c/S5d subset
+above rather than general Swift concurrency. Division by zero and dynamic
+out-of-bounds array access use the hardware semantics, unlike Swift's traps; the
+benchmark kernels and array tests keep indices nonzero and in range.
 
 ## Verification
 
@@ -236,18 +261,20 @@ optional binding destructuring, nested optional patterns, optional `.some`/
 `.none` constructors, Bool semantics, multi-clause `if`/`while let`, reference
 classes, class/struct/enum protocols, mutating value methods and protocol
 properties, actors with state/init/mailbox calls, multiple instances/aliases,
-`async let` queued/out-of-order replies and loop-reused pending sites, mutual
-recursion, non-scalar/multi-argument printing, compared against `swiftc -O` when
-it is installed), and Verilator runs of non-recursive, self-recursive,
-struct-return, SCC-mutual, short-circuit, optional-switch, nested-pattern,
-boolean-condition, multi-clause, optional-constructor, Verilog-keyword-name,
-reference-class, protocol, mutating-value, multi-instance actor and queued
-actor RTL with Yosys synthesis when installed.
+`async let` queued/out-of-order replies and loop-reused pending sites, bounded
+`[Int]` arrays with indexed mutation, local copies and helper-function arrays,
+mutual recursion, non-scalar/multi-argument printing, compared against
+`swiftc -O` when it is installed), and Verilator runs of non-recursive,
+self-recursive, struct-return, SCC-mutual, short-circuit, optional-switch,
+nested-pattern, boolean-condition, multi-clause, optional-constructor,
+Verilog-keyword-name, reference-class, protocol, mutating-value, multi-instance
+actor, queued actor and bounded-array RTL with Yosys synthesis when installed.
 The frontend is enabled in the Makefile build with `MICRO` containing
 `swift` (`CF_MICRO_SWIFT`); the embeddable meson build sets it to 0.
 
 ## Next
 
-Next: the remaining Swift features (collections/arrays with RTL memory
-lowering, generics, closures and ARC, protocol extensions/associated types),
-keeping the micro Q2 conformance gate in sync.
+Next: S6b collection growth (array parameters/returns, slices/ranges and
+mutable storage semantics) or the remaining Swift features (strings, generics,
+closures and ARC, protocol extensions/associated types), keeping the micro Q2
+conformance gate in sync.
