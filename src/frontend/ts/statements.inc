@@ -332,7 +332,7 @@ static bool lower_statement(TsParser *p) {
         return true;
     }
     if (tok.kind == TS_NAME || tok.kind == TS_THIS || tok.kind == TS_STRING || tok.kind == '[' ||
-        tok.kind == '(' || tok.kind == TS_VOID) {
+        tok.kind == '(' || tok.kind == TS_VOID || tok.kind == TS_AWAIT) {
         release_value(p, materialize(p, sequence_expression(p)));
         syntax_end(p);
         return false;

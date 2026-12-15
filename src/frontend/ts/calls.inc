@@ -263,10 +263,16 @@ static TsValue call_arguments(TsParser *p, TsToken name, uint8_t kind, int id, c
         uint8_t type = g_cf.param_types[sig.param_offset + count].base;
         args[count] = coerce(p, name.line, type, literal_value(p, fallback));
     }
-    if (kind == OP_CORE_CALL) begin_throwing_call(p);
+    if (fn && fn->async) {
+        if (fn->contains_await && !p->await_depth)
+            cf_die(name.line, "TypeScript: an async call with await must be awaited directly");
+        runtime_call(p, CF_STR_LIT("__cf_ts_guard"), TY_VOID, NULL, 0);
+    } else if (kind == OP_CORE_CALL) begin_throwing_call(p);
     TsValue result = emit_call(p, kind, id, sig, args);
     bool constructor = receiver && cf_str_eq(fn->name, CF_STR_LIT("constructor"));
     for (unsigned i = constructor ? 1 : 0; i < sig.count; i++) release_value(p, args[i]);
+    if (fn && fn->async)
+        return runtime_call(p, CF_STR_LIT("__cf_ts_finish_async"), TS_TYPE_ANY, &result, 1);
     if (kind == OP_CORE_CALL) end_throwing_call(p);
     return result;
 }
@@ -383,6 +389,7 @@ static TsValue parse_call(TsParser *p, TsToken name) {
         const TsModule *module = find_module(p->file, name.text);
         if (!binding && cf_str_eq(name.text, CF_STR_LIT("Buffer"))) return parse_buffer_call(p);
         if (!binding && cf_str_eq(name.text, CF_STR_LIT("Number"))) return number_member(p);
+        if (!binding && cf_str_eq(name.text, CF_STR_LIT("Promise"))) return promise_method(p);
         if (!binding && cf_str_eq(name.text, CF_STR_LIT("Object"))) return object_method(p);
         if (!module && cf_str_eq(name.text, CF_STR_LIT("JSON"))) return parse_json_call(p);
         if (!module && cf_str_eq(name.text, CF_STR_LIT("Math"))) return parse_math_call(p);

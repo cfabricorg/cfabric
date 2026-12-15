@@ -588,6 +588,8 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "    while (pending) {\n"
             "        current = pending;\n"
             "        pending = current->lifetime.pending_release;\n"
+            "        if (current->tag == CF_TS_PROMISE)\n"
+            "            cf_ts_core_queue_release(&pending, ((TsPromise *)current)->result);\n"
             "        if (current->tag == CF_TS_STRING)\n"
             "            __cf_ts_string_release(current->as.string);\n"
             "        if (current->tag == CF_TS_ARRAY || current->tag == CF_TS_OBJECT) {\n"

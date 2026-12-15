@@ -86,6 +86,12 @@ typedef struct {
     bool frozen;
 } TsAggregate;
 
+typedef struct {
+    CfTsAny value;
+    CfTsAny *result;
+    bool rejected;
+} TsPromise;
+
 /* The property lookup both object_set and any_get use: open addressing over a
  * table twice the capacity, FNV-1a on the UTF-16 code units. */
 static size_t *cf_ts_core_find_property(const CfTsCollection *collection, const CfTsString *key) {
@@ -230,6 +236,7 @@ static void cf_ts_core_part_any(CfTsStringPart *part, const CfTsAny *value) {
         return;
     }
     if (value->tag == CF_TS_OBJECT) { cf_ts_core_part_ascii(part, "[object Object]", 15); return; }
+    if (value->tag == CF_TS_PROMISE) { cf_ts_core_part_ascii(part, "[object Promise]", 16); return; }
     if (value->tag == CF_TS_BUFFER) cf_ts_core_error("use Buffer.toString() to convert bytes to text");
     cf_ts_core_error("use JSON.stringify() to convert an array to text");
 }

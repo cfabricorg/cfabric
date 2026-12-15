@@ -298,6 +298,9 @@ static void stringify_value(JsonText *out, const CfTsAny *value, unsigned depth)
     case CF_TS_STRING:
         append_quoted(out, value->as.string);
         break;
+    case CF_TS_PROMISE:
+        append_ascii(out, "{}", 2);
+        break;
     case CF_TS_BIGINT:
         cf_ts_runtime_error("JSON.stringify cannot serialize a BigInt");
         return;

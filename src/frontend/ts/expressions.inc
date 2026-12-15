@@ -69,6 +69,14 @@ static TsValue operand(TsParser *p) {
     }
     if (take(p, '{')) return object_literal(p);
     if (take(p, '[')) return array_literal(p);
+    if (take(p, TS_AWAIT)) {
+        if (!p->async_body && (g_cf.main_core_id < 0 || p->core != &g_cf.cores[g_cf.main_core_id]))
+            cf_die(tok.line, "TypeScript: await requires an async function or module scope");
+        p->await_depth++;
+        TsValue value = expression(p, PREC_UNARY);
+        p->await_depth--;
+        return await_value(p, value, tok.line);
+    }
     if (take(p, TS_VOID)) {
         release_value(p, materialize(p, expression(p, PREC_UNARY)));
         return empty_value(p, false);

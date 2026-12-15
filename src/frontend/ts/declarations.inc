@@ -43,16 +43,26 @@ static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, 
                                  .receiver_class = class_id,
                                  .rest = rest,
                                  .required = (uint8_t)(count - rest - (default_count - first_default))};
+    p->saw_await = false;
     skip_body(p);
+    functions[id].contains_await = p->saw_await;
     return id;
 }
 
-static void register_function(TsParser *p, bool exported, bool is_default) {
+static void mark_async(TsParser *p, uint32_t id, int line) {
+    if (g_cf.cores[id].ret_type.base != TS_TYPE_ANY)
+        cf_die(line, "TypeScript: an async function requires a Promise return type");
+    functions[id].async = true;
+    p->has_handlers = true;
+}
+
+static void register_function(TsParser *p, bool exported, bool is_default, bool async) {
     expect(p, TS_FUNCTION, "a top-level function declaration");
     TsToken fallback = {CF_STR_LIT("default"), TS_DEFAULT, p->lex.token.line};
     bool anonymous = is_default && p->lex.token.kind == '(';
     TsToken name = anonymous ? fallback : name_token(p);
-    uint32_t id = register_callable(p, name, 0, p->file || files[p->file].wrapped, -1);
+    uint32_t id = register_callable(p, name, 0, async || p->file || files[p->file].wrapped, -1);
+    if (async) mark_async(p, id, name.line);
     if (!anonymous) bind_name(p, name, TS_FUNC, id, exported && !is_default);
     if (is_default) bind_name(p, fallback, TS_FUNC, id, exported);
 }
@@ -78,6 +88,7 @@ static void lower_function(TsParser *p, uint32_t id) {
     p->lex = functions[id].body;
     p->file = functions[id].file;
     p->method_class = functions[id].class_id;
+    p->async_body = functions[id].async;
     p->needs_super = classes[p->method_class].base && !classes[p->method_class].function_constructor &&
                      cf_str_eq(functions[id].name, CF_STR_LIT("constructor"));
     g_cf.diagnostic_file = files[p->file].path;
@@ -110,6 +121,7 @@ static void lower_function(TsParser *p, uint32_t id) {
     }
     if (p->needs_super) cf_die(p->lex.token.line, "TypeScript: derived constructor must call super()");
     p->method_class = 0;
+    p->async_body = false;
     core->end_node = g_cf.node_count;
     p->local_count = 0;
 }
@@ -231,8 +243,12 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
         bool exported = take(p, TS_EXPORT);
         TsToken start = p->lex.token;
         bool is_default = exported && take(p, TS_DEFAULT);
+        TsLexer saved_name = p->lex;
+        bool async = take_word(p, CF_STR_LIT("async")) && p->lex.token.kind == TS_FUNCTION &&
+                     p->lex.token.line == saved_name.token.line;
+        if (!async) p->lex = saved_name;
         if (p->lex.token.kind == TS_FUNCTION) {
-            register_function(p, exported, is_default);
+            register_function(p, exported, is_default, async);
         } else if (take(p, TS_CLASS)) {
             register_class(p, exported, is_default);
         } else if (is_default) {
@@ -274,7 +290,7 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
             } else if (!exported && (kind == TS_CONSOLE || kind == TS_NAME || kind == TS_IF ||
                                      kind == TS_FOR || kind == TS_WHILE || kind == TS_SWITCH ||
                                      kind == TS_TRY || kind == TS_THROW || kind == TS_STRING ||
-                                     kind == TS_VOID || kind == '(' || kind == '[')) {
+                                     kind == TS_VOID || kind == TS_AWAIT || kind == '(' || kind == '[')) {
                 initializers[initializer_count++] = (TsInitializer){.lex = p->lex, .file = file, .global = -1};
                 if (kind == TS_CONSOLE) {
                     console_log_start(p);

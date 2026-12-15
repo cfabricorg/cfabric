@@ -6,7 +6,7 @@
 enum CfTsTag {
     CF_TS_UNDEFINED, CF_TS_NULL, CF_TS_BOOLEAN, CF_TS_NUMBER, CF_TS_STRING, CF_TS_ARRAY, CF_TS_OBJECT,
     CF_TS_BUFFER, /* as.byte_length bytes immediately after the box */
-    CF_TS_BIGINT,
+    CF_TS_BIGINT, CF_TS_PROMISE,
 };
 
 typedef struct {

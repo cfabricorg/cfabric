@@ -57,11 +57,12 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
         if (!native_spec) {
             const TsBinding *binding = find_binding(p->file, tok.text);
             bool record = cf_str_eq(tok.text, CF_STR_LIT("Record"));
-            if (record || cf_str_eq(tok.text, CF_STR_LIT("Array")) ||
+            bool promise = cf_str_eq(tok.text, CF_STR_LIT("Promise"));
+            if (record || promise || cf_str_eq(tok.text, CF_STR_LIT("Array")) ||
                 cf_str_eq(tok.text, CF_STR_LIT("ReadonlyArray"))) {
                 enter(p);
                 expect(p, '<', "'<' before type arguments");
-                parse_type(p, false, false, false);
+                parse_type(p, promise, false, false);
                 if (record) {
                     expect(p, ',', "',' before Record value type");
                     parse_type(p, false, false, false);

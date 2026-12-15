@@ -1617,6 +1617,55 @@ def test_packages():
         run("--parse-only", "--lang=ts", "-e", 'export {default as foo} from "./missing.js";')
 
 
+def test_settled_promises():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / "worker.ts").write_text("""
+            export async function add(x: number): Promise<number> {
+                return 1 + await Promise.resolve(x);
+            }
+            function fail() { throw new Error("boom"); }
+            export async function failed() { return fail(); }
+            export class Reader {
+                async read(value: bigint): Promise<bigint> { return await value + 1n; }
+            }
+        """)
+        src = root / "app.ts"
+        src.write_text("""
+            import {add, failed, Reader} from "./worker";
+            const pending: Record<string, Promise<string>> = {x: Promise.resolve("ready")};
+            async function adopt(x: Promise<string>): Promise<string> { return x; }
+            async function main(): Promise<void> {
+                console.log(await add(2));
+                const reason = failed();
+                console.log("before");
+                try { await reason; } catch (e) { console.log(e.message); }
+                console.log(await pending.x);
+                console.log(Promise.resolve(pending.x) === pending.x);
+                console.log(adopt(pending.x) === pending.x);
+                console.log(await adopt(pending.x));
+                console.log(await new Reader().read(0xffffffffffffffffn));
+                console.log(JSON.stringify(reason));
+            }
+            await main();
+            try { await Promise.reject("bad"); } catch (e) { console.log(e); }
+            console.log(await Promise.resolve());
+        """)
+        want = "3\nbefore\nboom\nready\ntrue\nfalse\nready\n18446744073709551616\n{}\nbad\nundefined\n"
+        for no_opt in (False, True):
+            run(src, no_opt=no_opt, stdout=want)
+        exe = root / "async"
+        run("--exe", "--gc-functions", "-o", exe, src)
+        run(program=exe, stdout=want)
+    for code, error in (
+        ('await Promise.reject("failed");', "Error: failed"),
+        ("function f(){ return await 1; }", "await requires"),
+        ("async function f(){ return await 1; } f();", "must be awaited directly"),
+        ("async function f(): number { return 1; }", "Promise return type"),
+    ):
+        run("--lang=ts", "-e", code, expected=1, error=error)
+
+
 def test_namespace_cycle():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -2317,6 +2366,7 @@ if __name__ == "__main__":
         test_node_buffer()
         test_child_process()
         test_packages()
+        test_settled_promises()
         test_namespace_cycle()
         test_commonjs_namespace_cycle()
         test_commonjs_placeholders()

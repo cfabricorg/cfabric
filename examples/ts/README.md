@@ -223,6 +223,15 @@ inside the child constructor. In JavaScript files, omitted untyped arguments
 receive `undefined`. Static members, dynamic method lookup and using the
 same function as both a constructor and a plain function are unsupported.
 
+Async function declarations and instance methods support a limited subset
+with settled promises. `Promise.resolve(value)` and `Promise.reject(reason)`
+produce settled values. `await` retrieves the value or throws the rejection
+inside an async body or at module scope. An async function that uses
+`await` must itself be called under `await`. Invoke an async `main`
+explicitly with `await main();`. The compiler runs these calls sequentially.
+Pending promises, executors, microtask scheduling, concurrent tasks,
+unhandled rejection tracking and `.then()` or `.catch()` are unsupported.
+
 Use `try { ... } catch (e) { ... }` or `catch { ... }` for explicit throws,
 BigInt conversion and operator errors, and failed `execSync` commands.
 Errors propagate through synchronous TypeScript

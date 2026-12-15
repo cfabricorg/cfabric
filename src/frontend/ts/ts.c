@@ -73,7 +73,7 @@ typedef struct {
     uint32_t first_default, class_id;
     uint32_t receiver_class, next_variant;
     uint8_t required;
-    bool rest;
+    bool rest, async, contains_await;
 } TsFunction;
 
 typedef struct {
@@ -126,6 +126,8 @@ typedef struct {
     unsigned local_count;
     unsigned depth;
     bool syntax_only, has_handlers, needs_super;
+    bool async_body, saw_await;
+    unsigned await_depth;
     uint32_t method_class; /* lexical owner used by super */
     uint32_t concat_count;
 } TsParser;
@@ -227,6 +229,7 @@ static TsValue sequence_expression(TsParser *p);
 static bool is_update(TsToken token, int line, bool assign);
 static TsValue update_property(TsParser *p, TsValue object, TsToken name, TsValue key);
 static TsValue update_local(TsParser *p, TsToken name);
+#include "promises.inc"
 #include "calls.inc"
 #include "expressions.inc"
 #include "exceptions.inc"
@@ -256,7 +259,7 @@ void ts_compile_pipeline(const char *source, const char *path) {
     if (!g_cf.core_count && !initializer_count && !binding_count && !files[0].declaration)
         cf_die(1, "TypeScript: expected a declaration or console.log statement");
     int entry = files[0].wrapped ? -1 : find_function(0, CF_STR_LIT("main"));
-    if (entry >= 0 && functions[entry].file) entry = -1;
+    if (entry >= 0 && (functions[entry].file || functions[entry].async)) entry = -1;
     int64_t parsed = cf_now_ns();
     uint32_t next = 0;
     while (next < g_cf.core_count) lower_function(&p, next++);

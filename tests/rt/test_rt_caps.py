@@ -855,7 +855,7 @@ def case_ts_node_fresh(tmp):
     units = {
         "node": ("utf8", "node", "buffer", "os", "fs", "path", "child_process", "crypto", "util"),
         "object": ("object",),
-        "error": ("error",),
+        "error": ("error", "promise"),
         "search": ("search",),
         "bigint": ("bigint",),
     }

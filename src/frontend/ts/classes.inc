@@ -79,6 +79,13 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
     while (!take(p, '}')) {
         if (take(p, ';')) continue;
         TsToken key = name_token(p);
+        bool async = cf_str_eq(key.text, CF_STR_LIT("async")) && p->lex.token.kind == TS_NAME &&
+                     p->lex.token.line == key.line;
+        if (async) {
+            key = name_token(p);
+            if (p->lex.token.kind != '(' || cf_str_eq(key.text, CF_STR_LIT("constructor")))
+                cf_die(key.line, "TypeScript: expected an async method");
+        }
         if (p->lex.token.kind == TS_NAME &&
             (cf_str_eq(key.text, CF_STR_LIT("get")) || cf_str_eq(key.text, CF_STR_LIT("set")))) {
             enum TsMemberKind kind = cf_str_eq(key.text, CF_STR_LIT("get")) ? TS_GETTER : TS_SETTER;
@@ -88,7 +95,8 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
             if ((previous >= 0 && (!js_class_file(files[p->file].path) || cf_str_eq(key.text, CF_STR_LIT("constructor")))) ||
                 own_member(id, key.text, TS_GETTER) >= 0 || own_member(id, key.text, TS_SETTER) >= 0)
                 cf_die(key.line, "TypeScript: duplicate method '%.*s'", CF_STR_FMT(key.text));
-            register_callable(p, key, id, true, previous);
+            uint32_t method = register_callable(p, key, id, true, previous);
+            if (async) mark_async(p, method, key.line);
             info->end_method = g_cf.core_count;
         } else {
             if (field_count == MAX_CORES) cf_die(key.line, "TypeScript: too many class fields");
