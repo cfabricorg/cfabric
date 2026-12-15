@@ -393,9 +393,21 @@ static TsValue number_member(TsParser *p) {
         cf_die(method.line, "TypeScript: unsupported Number member '%.*s'", CF_STR_FMT(method.text));
     expect(p, '(', "'(' after Number method");
     TsValue args[2];
-    args[0] = p->lex.token.kind == ')' ? empty_value(p, false) : coerce(p, method.line, TS_TYPE_ANY, expression(p, 1));
+    args[0] = p->lex.token.kind == ')' ? empty_value(p, false) : expression(p, 1);
     take(p, ',');
     expect(p, ')', "')' after Number method");
+    if (args[0].type == TY_F64) {
+        /* floor(x) <= x for finite doubles. Use ordered comparisons so
+         * NaN and infinities fail without an out-of-range integer cast. */
+        uint16_t x = args[0].wire;
+        uint16_t floor = op(p, OP_FFLOOR, FLAG_FLOAT, x, WIRE_NONE);
+        uint16_t magnitude = op(p, OP_FABS, FLAG_FLOAT, x, WIRE_NONE);
+        TsValue limit = number_value(p, safe ? 9007199254740991.0 : DBL_MAX);
+        uint16_t whole = emit(p, OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_GE, floor, x, 0);
+        uint16_t bounded = emit(p, OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_GE, limit.wire, magnitude, 0);
+        return ts_value(TY_BOOL, op(p, OP_AND, FLAG_BOOL, whole, bounded));
+    }
+    args[0] = coerce(p, method.line, TS_TYPE_ANY, args[0]);
     args[1] = ts_value(TY_BOOL, constant(p, FLAG_NONNEG | FLAG_BOOL, safe));
     return call_builtin(p, CF_STR_LIT("__cf_ts_is_integer"), TY_BOOL, args, 2);
 }

@@ -62,6 +62,38 @@ def test_cli():
         run("--lang=ts", "-e", source, expected=1, error=error)
 
 
+def test_scalar_object():
+    if sys.platform not in ("darwin", "linux"):
+        return
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        source = root / "range.ts"
+        source.write_text("""
+            type Addr = number;
+            export function valid(addr: Addr): boolean {
+                return Number.isSafeInteger(addr) && addr >= 0;
+            }
+            export function whole(x: number): boolean { return Number.isInteger(x); }
+        """)
+        host = root / "host.c"
+        host.write_text("""
+            #include <math.h>
+            #include <stdbool.h>
+            extern bool valid(double), whole(double);
+            int main(void) {
+                return !(valid(-0.0) && valid(9007199254740991.) && !valid(9007199254740992.)
+                         && !valid(-1) && !valid(0.25) && !valid(NAN) && !valid(INFINITY)
+                         && whole(-1) && whole(1e100) && !whole(-0.75) && !whole(NAN)
+                         && !whole(-INFINITY) && !whole(INFINITY));
+            }
+        """)
+        obj, app = root / "range.o", root / "app"
+        for no_opt in (False, True):
+            run("-c", "-o", obj, source, no_opt=no_opt)
+            run(host, obj, "-o", app, program="cc")
+            run(program=app)
+
+
 def test_executable_size():
     if sys.platform not in ("darwin", "linux"):
         return
@@ -3052,6 +3084,7 @@ def test_rt_mode():
 if __name__ == "__main__":
     if platform.machine().lower() in ("arm64", "aarch64", "x86_64", "amd64"):
         test_cli()
+        test_scalar_object()
         test_executable_size()
         test_strings()
         test_bigint_values()

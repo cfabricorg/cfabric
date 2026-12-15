@@ -260,8 +260,12 @@ can use `cf_compile_ts()` and `cf_get_fn()` to access functions through the nati
 ABI. Use `double` for `number`, C `bool` for `boolean`, and `int` for the
 generated `main` entry point.
 
-The CLI compiles and links the TypeScript runtime from the catalog when
-building a standalone program with `--exe`.
+Use `./cfabric -c -o arithmetic.o examples/ts/arithmetic.ts` to emit a native
+object for a unit that uses no TypeScript runtime helpers. Primitive aliases
+and unions of literals of the same primitive type keep the scalar ABI.
+`Number.isInteger` and `Number.isSafeInteger` on a typed number use native
+floating-point instructions. For code that needs a runtime helper, `-c`
+names the dependency and `--exe` compiles and links the runtime from the catalog.
 
 Strings and arrays support `indexOf(value, fromIndex?)`. String positions count
 UTF-16 code units. Negative array offsets count from the end.

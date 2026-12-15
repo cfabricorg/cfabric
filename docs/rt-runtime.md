@@ -686,9 +686,9 @@ The unit reaches every host that links:
 | Output | How the unit is bound |
 | :--- | :--- |
 | JIT | compiled into a fresh slice at the top of the slab, entry points bound by address |
-| `--exe` | a second object (`cf_rt_core.o`) on the host link line — `cc program.o cf_rt_core.o`, no archive and no `-l` |
+| `--exe` | a second object (`cf_rt_core.o`) on the host link line when lowering uses TypeScript runtime helpers |
 | `--link` | one more translation unit; its references are recorded as relocations and the finalizer resolves them |
-| `-c` | refused, by design: one object is one unit, and the runtime is a second one |
+| `-c` | emits a single object for units without TypeScript runtime calls. Otherwise the diagnostic names the first required helper |
 
 `--rt` still exists and still names the two forms, but only one exists for
 TypeScript: `--rt=synth` is the path, and `--rt=embedded` says *this build has no

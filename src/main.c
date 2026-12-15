@@ -2418,9 +2418,6 @@ int main(int argc, char **argv) {
     if (rt_lang == CF_LANG_TS && (g_cf.cli_flags & CLI_RT_EMBEDDED))
         cf_die(0, "this build has no embedded TypeScript runtime: it is compiled "
                   "from the catalog (see docs/rt-runtime.md)");
-    if (rt_lang == CF_LANG_TS && (g_cf.cli_flags & CLI_HOSTED_OBJ))
-        cf_die(0, "TypeScript needs two objects (the program and its compiled "
-                  "runtime); use --exe rather than -c");
     if (link_mode && g_cf.target_os == CF_OS_WINDOWS)
         g_cf.cli_flags &= ~CLI_HOSTED_EXE;
     if (link_mode && (g_cf.cli_flags & CLI_HOSTED)) {
@@ -2608,6 +2605,20 @@ int main(int argc, char **argv) {
             cf_rt_core_prepare_group(CF_RT_GROUP_TS, "<ts runtime>");
 #endif
         cf_frontend_compile(lang, source, (g_cf.cli_flags & CLI_INLINE_CODE) ? NULL : input_arg);
+    }
+    /* A typed TS unit can lower entirely to native operations. Only the
+     * runtime helpers registered during lowering require a second object. */
+    if (lang == CF_LANG_TS && (g_cf.cli_flags & CLI_HOSTED)) {
+        pending.rt_core = false;
+        for (uint32_t i = 0; i < g_cf.extern_count; i++) {
+            const char *name = g_cf.externs[i].name;
+            if (strncmp(name, "__cf_ts_", 8)) continue;
+            if (object)
+                cf_die(0, "TypeScript needs two objects for '%s' (the program and its compiled "
+                          "runtime); use --exe rather than -c", name);
+            pending.rt_core = true;
+            break;
+        }
     }
     cf_set_par_threads(g_cf.par_threads);
 
