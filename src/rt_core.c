@@ -148,12 +148,20 @@ char *cf_rt_cap_lowered_text(const char *source, int start_line) {
     int line = start_line;
     text[0] = '\0';
     cf_diag_region_reset();
+    const char *seen_sources[CF_RT_CAP_COUNT];
+    int seen_count = 0;
     for (int i = CF_RT_CAP_NONE + 1; i < CF_RT_CAP_COUNT; i++) {
         CfRtCap cap = (CfRtCap)i;
         if (cf_rt_cap_kind(cap) != CF_RT_KIND_LOWERED) continue;
         const char *name = cf_rt_cap_name(cap);
         if (!name || !source_mentions(source, name)) continue;
         const char *body = cf_rt_cap_source(cap);
+        bool duplicate = false;
+        for (int k = 0; k < seen_count; k++) {
+            if (seen_sources[k] == body) { duplicate = true; break; }
+        }
+        if (duplicate) continue;
+        seen_sources[seen_count++] = body;
         int lines = 0;
         for (const char *p = body; *p; p++) if (*p == '\n') lines++;
         if (lines > 0) cf_diag_region_add(name, line, line + lines - 1);

@@ -60,6 +60,10 @@ typedef enum {
     CF_RT_CAP_FIFO_PUSH,  /* enqueue one word */
     CF_RT_CAP_FIFO_POP,   /* dequeue one word */
     CF_RT_CAP_FIFO_COUNT, /* occupancy */
+    CF_RT_CAP_ACTOR_INIT, /* reset an actor mailbox */
+    CF_RT_CAP_ACTOR_SEND, /* nonblocking enqueue */
+    CF_RT_CAP_ACTOR_RECV, /* dequeue one message */
+    CF_RT_CAP_ACTOR_READY,/* whether the mailbox has a message */
     CF_RT_CAP_MIX32,      /* 32-bit hash combine, the first CORE capability */
     CF_RT_CAP_TS_STRING_RETAIN,  /* TypeScript string reference count */
     CF_RT_CAP_TS_STRING_RELEASE,
@@ -96,6 +100,7 @@ typedef enum {
     CF_RT_CAP_LISP_VM_CAPTURE, /* the same, plus environments (tagged dialect) */
     CF_RT_CAP_LISP_CAPTURES,   /* whether the last compile needs the capture VM */
     CF_RT_CAP_SCHED_NEXT,  /* which actor runs next: round-robin over readiness */
+    CF_RT_CAP_ACTOR_NEXT,  /* actor-facing alias of the scheduler decision */
 
     CF_RT_CAP_COUNT
 } CfRtCap;

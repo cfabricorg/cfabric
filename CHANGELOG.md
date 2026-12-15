@@ -22,6 +22,18 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Actor runtime (S5a)**: added `cfrt_actor_init`, `cfrt_actor_send`,
+  `cfrt_actor_recv`, `cfrt_actor_ready` and `cfrt_actor_next` as actor-facing
+  capabilities over the existing channel ports and lowered scheduler body.
+  Natively they reuse the concurrent mailbox ring; in RTL they lower to the same
+  `cf_fifo_<name>` ports with `ready` mapped to `count != 0`, adding no duplicate
+  BRAM or arbiter, and both scheduler spellings share one lowered body per
+  translation unit. Added `tests/backends/fpga/test_actor.py` (native threads,
+  Verilator parity, backpressure, stateful round-robin scheduling, synthesis),
+  mailbox edge tests in `tests/rt/test_rt_caps.py`, `make test-actor`, suite/docs
+  wiring, and updated runtime docs, roadmap and CHANGELOG. Measured on iCE40:
+  311 LUTs / 2 BRAM for one mailbox; 1,472 LUTs / 6 BRAM for three actors plus
+  the scheduler.
 - **Swift S4b.2 struct/enum protocol conformers**: struct and enum declarations
   can now carry conformance lists and non-mutating methods with an implicit
   flattened `self`; method calls work on concrete values and protocol dispatch

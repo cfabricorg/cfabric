@@ -574,6 +574,46 @@ int main(void) {
     return "round-robin sequence", "compiled C"
 
 
+def case_actor(tmp):
+    """Actor mailboxes are the channel storage under actor-facing names.
+
+    Checks the full/empty edges, nonblocking send backpressure, ready polling,
+    receive order and wraparound, plus both spellings of the round-robin
+    scheduler sharing one lowered body in the same translation unit.
+    """
+    src = """
+#include <stdio.h>
+int main(void) {
+    unsigned mailbox[8];             /* 4 header words + 4 slots */
+    unsigned ok = 1;
+    if (cfrt_actor_init(mailbox, 4) != 4) ok = 0;
+    if (cfrt_actor_ready(mailbox) != 0) ok = 0;
+    if (cfrt_actor_send(mailbox, 10) != 1) ok = 0;
+    if (cfrt_actor_ready(mailbox) != 1) ok = 0;
+    if (cfrt_actor_send(mailbox, 20) != 1) ok = 0;
+    if (cfrt_actor_send(mailbox, 30) != 1) ok = 0;
+    if (cfrt_actor_send(mailbox, 40) != 1) ok = 0;
+    if (cfrt_actor_send(mailbox, 50) != 0) ok = 0;      /* full */
+    printf("%u\\n", cfrt_actor_recv(mailbox));
+    if (cfrt_actor_send(mailbox, 50) != 1) ok = 0;      /* wraps */
+    printf("%u %u %u %u\\n", cfrt_actor_recv(mailbox), cfrt_actor_recv(mailbox),
+           cfrt_actor_recv(mailbox), cfrt_actor_recv(mailbox));
+    if (cfrt_actor_ready(mailbox) != 0) ok = 0;
+    if (cfrt_actor_recv(mailbox) != 0) ok = 0;
+    printf("%u\\n", ok);
+    printf("%u %u %u %u\\n", cfrt_actor_next(0u, 0u), cfrt_actor_next(7u, 1u),
+           cfrt_actor_next(10u, 2u), cfrt_actor_next(0x80000000u, 0u));
+    printf("%u\\n", cfrt_sched_next(10u, 2u) + cfrt_actor_next(10u, 2u));
+    return 0;
+}
+"""
+    rc, out = build(src, tmp, "actor")
+    want = ("10\n20 30 40 50\n1\n"
+            "4294967295 1 3 31\n6")
+    assert rc == 0 and out == want, f"actor: got {out!r}, want {want!r}"
+    return "mailbox edges + actor scheduler", "native"
+
+
 def case_sched_fresh(tmp):
     """The generated scheduler unit must match src/runtime/sched.c."""
     tool = os.path.join(ROOT, "tools", "gen_core_unit.py")
@@ -905,7 +945,9 @@ int main(void) {
 def case_list(tmp):
     r = subprocess.run([CFABRIC, "--rt-list"], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
-    for name in ("cfrt_crc32", "cfrt_sat_add_i16", "cfrt_mix32", "cfrt_sched_next"):
+    for name in ("cfrt_crc32", "cfrt_sat_add_i16", "cfrt_mix32", "cfrt_sched_next",
+                 "cfrt_actor_init", "cfrt_actor_send", "cfrt_actor_recv",
+                 "cfrt_actor_ready", "cfrt_actor_next"):
         assert name in r.stdout, f"{name} missing from --rt-list: {r.stdout}"
     assert "[native only: compiled C]" in r.stdout, f"CORE not marked in --rt-list: {r.stdout}"
     return "listed", "native"
@@ -933,6 +975,7 @@ CASES = [
     ("pool_rtl", case_pool_rtl),
     ("u32_array_rtl", case_u32_array_rtl),
     ("sched", case_sched),
+    ("actor", case_actor),
     ("sched_fresh", case_sched_fresh),
     ("core_native", case_core_native),
     ("core_targets", case_core_targets),

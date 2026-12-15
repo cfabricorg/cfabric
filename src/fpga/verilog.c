@@ -155,7 +155,7 @@ static void vfifo_discover(void) {
             int ch = vfifo_call_chan(core, n);
             if (ch < 0) continue;
             CfRtCap cap = vfifo_cap_of((uint32_t)n->imm);
-            if (cap == CF_RT_CAP_FIFO_PUSH) {
+            if (cap == CF_RT_CAP_FIFO_PUSH || cap == CF_RT_CAP_ACTOR_SEND) {
                 if (vfifo_producer_index(ch, c) < 0) {
                     if (s_fifos[ch].nproducers == VFIFO_MAX_PRODUCERS)
                         cf_die(0, "--verilog: channel '%s' has more than %d producers",
@@ -163,7 +163,7 @@ static void vfifo_discover(void) {
                     s_fifos[ch].producer_core[s_fifos[ch].nproducers++] = c;
                 }
                 s_fifos[ch].producer = true;
-            } else if (cap == CF_RT_CAP_FIFO_POP) {
+            } else if (cap == CF_RT_CAP_FIFO_POP || cap == CF_RT_CAP_ACTOR_RECV) {
                 s_fifos[ch].consumer = true;
             }
         }
@@ -179,10 +179,14 @@ static void vfifo_usage(const IPCore *core, bool *push, bool *pop, bool *count, 
         int ch = vfifo_call_chan(core, n);
         if (ch < 0) continue;
         switch (vfifo_cap_of((uint32_t)n->imm)) {
-        case CF_RT_CAP_FIFO_PUSH:  push[ch]  = true; break;
-        case CF_RT_CAP_FIFO_POP:   pop[ch]   = true; break;
-        case CF_RT_CAP_FIFO_COUNT: count[ch] = true; break;
-        case CF_RT_CAP_FIFO_INIT:  init[ch]  = true; break;
+        case CF_RT_CAP_FIFO_PUSH:   case CF_RT_CAP_ACTOR_SEND:
+            push[ch]  = true; break;
+        case CF_RT_CAP_FIFO_POP:    case CF_RT_CAP_ACTOR_RECV:
+            pop[ch]   = true; break;
+        case CF_RT_CAP_FIFO_COUNT:  case CF_RT_CAP_ACTOR_READY:
+            count[ch] = true; break;
+        case CF_RT_CAP_FIFO_INIT:   case CF_RT_CAP_ACTOR_INIT:
+            init[ch]  = true; break;
         default: break;
         }
     }
@@ -1612,7 +1616,7 @@ static void emit_verilog_core(const IPCore *core) {
                 if (ch >= 0) {
                     const char *cn = s_fifos[ch].name;
                     CfRtCap cap = vfifo_cap_of((uint32_t)n->imm);
-                    if (cap == CF_RT_CAP_FIFO_PUSH) {
+                    if (cap == CF_RT_CAP_FIFO_PUSH || cap == CF_RT_CAP_ACTOR_SEND) {
                         /* arg1 carries the value; find it like arg0. */
                         uint16_t val = WIRE_NONE;
                         for (uint32_t j = i; j > core->start_node; j--) {
@@ -1629,12 +1633,15 @@ static void emit_verilog_core(const IPCore *core) {
                          * context yields 0xFFFFFFFE, which is truthy and made a
                          * full channel look writable. */
                         v_printf("                w%u = !%s_full;\n", i, cn);
-                    } else if (cap == CF_RT_CAP_FIFO_POP) {
+                    } else if (cap == CF_RT_CAP_FIFO_POP || cap == CF_RT_CAP_ACTOR_RECV) {
                         v_printf("                %s_re = 1'b1;\n", cn);
                         v_printf("                w%u = %s_rdata;\n", i, cn);
                     } else if (cap == CF_RT_CAP_FIFO_COUNT) {
                         v_printf("                w%u = %s_count;\n", i, cn);
-                    } else if (cap == CF_RT_CAP_FIFO_INIT) {
+                    } else if (cap == CF_RT_CAP_ACTOR_READY) {
+                        v_printf("                w%u = (%s_count != 0) ? 32'd1 : 32'd0;\n",
+                                 i, cn);
+                    } else if (cap == CF_RT_CAP_FIFO_INIT || cap == CF_RT_CAP_ACTOR_INIT) {
                         v_printf("                w%u = 32'd%u;\n", i, (unsigned)s_fifos[ch].depth);
                     }
                     break;

@@ -155,7 +155,7 @@ else
     LIB_LDFLAGS    := -shared -Wl,-Bsymbolic -Wl,--no-as-needed -ldl -lm
 endif
 
-.PHONY: all lib x64 clean test test-gpu test-par test-portable test-vala test-v test-v-upstream test-ts test-tforth test-checked check asan size fuzz install uninstall test-jvm test-jvm-diff bench-jvm test-fifo test-sched test-fpga-hls test-lisp test-swift test-micro-q2 \
+.PHONY: all lib x64 clean test test-gpu test-par test-portable test-vala test-v test-v-upstream test-ts test-tforth test-checked check asan size fuzz install uninstall test-jvm test-jvm-diff bench-jvm test-fifo test-sched test-actor test-fpga-hls test-lisp test-swift test-micro-q2 \
         bench-gpu-objects \
         test-xtensa-enc test-xtensa-qemu test-rv64-enc test-oracles density-report \
         test-arm32 test-arm32-enc test-arm32-thumb-enc test-arm32-qemu test-arm32-object \
@@ -621,6 +621,10 @@ test-fifo: all
 test-sched: all
 	python3 tests/backends/fpga/test_sched.py
 
+# Phase G (S5a): actor mailboxes, backpressure and round-robin scheduling.
+test-actor: all
+	python3 tests/backends/fpga/test_actor.py
+
 # Kernel-level HLS: C through --verilog and Verilator, plus synthesis numbers.
 test-fpga-hls: all
 	python3 tests/backends/fpga/test_fpga_hls.py
@@ -671,6 +675,7 @@ test-portable: all
 	$(if $(filter lisp,$(MICRO)),$(MAKE) test-lisp,@:)
 	$(if $(filter swift,$(MICRO)),$(MAKE) test-swift,@:)
 	$(MAKE) test-sched
+	$(MAKE) test-actor
 	python3 tests/test_jvm_target.py
 	python3 tests/jvm_diff.py
 	python3 tests/frontends/vala/test_vala.py

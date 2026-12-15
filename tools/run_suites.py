@@ -38,6 +38,7 @@ SUITES = [
     ("micro_java",      ["python3", "tests/micro/test_micro_java.py"]),
     ("pkgconfig",       ["python3", "tests/integration/test_pkgconfig.py"]),
     ("verilog_bm",      ["python3", "tests/backends/fpga/test_verilog_and_bm.py"]),
+    ("actor",           ["python3", "tests/backends/fpga/test_actor.py"]),
     ("rv64_qemu",       ["python3", "tests/backends/rv64/test_rv64_qemu.py"]),
     ("tigr",            ["python3", "tests/integration/test_tigr.py"]),
     ("juggler",         ["python3", "tests/integration/test_juggler.py"]),

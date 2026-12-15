@@ -49,6 +49,7 @@ looking hard enough, and that needs its own explanation.
 | `cfrt_crc32`, `cfrt_sat_add_i16` | `INLINE` | ✅ | ✅ | nodes in the caller |
 | `cfrt_ring_*`, `cfrt_pool_*` | `INLINE` | ✅ | ✅ | caller's array |
 | `cfrt_fifo_*` | `PORT` | ✅ SPSC | ✅ module | 280 LUTs / 2 BRAM (depth 16) |
+| `cfrt_actor_*` | `PORT` + `LOWERED` | ✅ SPSC | ✅ same channel | 311 LUTs / 2 BRAM (one mailbox) |
 | `cfrt_mix32` | `CORE` | ✅ JIT, `--exe`, `--link` | — | 96 B, no archive |
 | `cfrt_ts_*` (26) | `CORE` | ✅ JIT, `--exe`, `--link` | — | 17,816 B, 4.7 ms |
 
@@ -449,12 +450,12 @@ distrust a code generator that is only ever shown small callees: inlining hid
 them. A hardware target is not verified until something too big to inline has
 run through it.
 
-## Phase G — Swift actors
+## Phase G — Actors
 
-Not scheduled. The natural landing is one FSMD per actor, message passing over
-`RT_PORT` channels, no shared memory — which is exactly what the channel rules in
-[`rt-runtime.md`](rt-runtime.md) already force: kernels take no parameters, use
-no external memory, and loop a known count.
+Runtime first, then Swift syntax. The natural landing is one FSMD per actor,
+message passing over `RT_PORT` channels, no shared memory — which is exactly what
+the channel rules in [`rt-runtime.md`](rt-runtime.md) already force: kernels take
+no parameters, use no external memory, and loop a known count.
 
 Both halves of the old blocker are gone. **Fan-in** is a mechanism (1.5.0): a
 channel takes up to four producers, the RTL arbiter grants one writer per cycle
@@ -462,28 +463,27 @@ with rotating priority, and a producer that loses sees `full` and retries.
 **Fan-out** turned out not to need one: a subscriber gets its own channel and the
 producer writes each, so the delivery guarantee is the storage and backpressure
 is per subscriber — 507 LUTs and 4 BRAM for a two-subscriber pair, verified
-natively and in Verilator.
+natively and in Verilator. The **scheduler** landed as `cfrt_sched_next` — the
+decision, round-robin over a readiness mask, with the queues themselves as the
+bookkeeping.
 
-What an actor layer still needed was the **scheduler**: an FSMD that decides
-what each actor does next, and a place to keep the pending-message bookkeeping.
-That landed as `cfrt_sched_next` — the decision, round-robin over a readiness
-mask, with the queues themselves as the bookkeeping. Three producers and one
-scheduler drain twenty-four items and report eight grants each in Verilator
-(888), at 790 LUTs and 0 BRAM for the three-actor design. It is policy, not a
-kernel: the FSMD is the program's loop, and each actor is a `case`, so there is
-no context to switch. Preemption and time slices would need a stack per actor
-and a switch, and nothing needs them yet.
+| Slice | Work | Acceptance |
+| :--- | :--- | :--- |
+| **S5a** ✅ | Runtime-first actor layer: `cfrt_actor_init/send/recv/ready/next` over the existing channel ports and lowered scheduler body. | `tests/backends/fpga/test_actor.py` runs backpressure and stateful round-robin scheduling natively and in Verilator (**8256** and **88802508**), checks one `cf_fifo_*` module per mailbox with no duplicate BRAM, and `make test-rt` checks mailbox edges plus both scheduler spellings sharing one lowered body. One-mailbox design: 311 LUTs / 2 BRAM; three actors + scheduler: 1,472 LUTs / 6 BRAM on iCE40. |
+| **S5b** | Swift `actor` syntax lowered onto S5a: stored state, `init`, actor-isolated methods, serialized mailbox calls, state retained across messages. | Native + Verilator tests for actors with state and backpressure; documented subset (no preemption, no shared-memory access to actor fields, and initially no `async`/`await` beyond the serialized send/receive model). |
 
-- **Synthesizable**: mailbox, arbiter, per-actor FSMD, message word in and out.
-- **CORE**: the scheduler's bookkeeping, if it needs any at all.
+S5a's contract is in [`rt-runtime.md`](rt-runtime.md): `send` is nonblocking and
+reports `0` when full, `ready` is `count != 0`, and `next` is the same
+round-robin policy as `cfrt_sched_next`. The actor calls are aliases, not a
+second mailbox implementation: natively they reuse the concurrent channel ring
+and in RTL they drive the same `cf_fifo_<name>` ports. The scheduler keeps its
+state in the program's own FSMD, so preemption and time slices still need a
+stack per actor and nothing needs them yet.
 
-**Open decision**: Swift-the-frontend (parse `actor`, isolation rules,
-send/receive) or an actor **runtime** any frontend can target. Recommendation is
-runtime first, for the same reason as F: the arbiter is the research, the syntax
-is bookkeeping.
-
-The cost of an arbiter is the number that decides whether G is worth it: a second
-producer should not cost a second BRAM.
+S5b is now the frontend slice: parse `actor`, enforce isolation, and lower each
+actor mailbox operation onto this runtime rather than inventing new hardware.
+The cost premise held: an extra producer does not cost a second BRAM; the
+measured mailbox payload is two BRAM per depth-8 channel on iCE40.
 
 ## What would make this plan wrong
 

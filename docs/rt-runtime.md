@@ -223,6 +223,39 @@ A consumer must loop a known count or poll a flag. A consumer that exits when
 the channel is empty races its producer, and that is a property of the program,
 not of the channel.
 
+### The actor runtime (S5a)
+
+The actor layer is the runtime-first spelling of the channel plus scheduler
+contract, so any frontend can target it before Swift grows `actor` syntax. It
+introduces no second mailbox, arbiter or block RAM:
+
+| Capability | Implementation | Contract |
+| :--- | :--- | :--- |
+| `cfrt_actor_init(chan, depth)` | same port as `cfrt_fifo_init` | Reset a mailbox; returns its depth. |
+| `cfrt_actor_send(chan, value)` | same port as `cfrt_fifo_push` | Nonblocking send; `1` stored, `0` when full. |
+| `cfrt_actor_recv(chan)` | same port as `cfrt_fifo_pop` | Dequeue one message; check `ready` first. |
+| `cfrt_actor_ready(chan)` | channel `count != 0` | `1` when a message is waiting, else `0`. |
+| `cfrt_actor_next(ready, cursor)` | same lowered body as `cfrt_sched_next` | Next ready actor, round-robin, wrapping once; `0xFFFFFFFF` when idle. |
+
+Natively the mailbox is the channel's concurrent ring; in RTL the keyword-like
+actor calls are recognized as the same `cf_fifo_<name>` port operations, with
+`ready` lowering to the channel's count output rather than a separate status
+register. A program can call either scheduler spelling, or both: they share one
+`LOWERED` body in `src/runtime/sched.c`, appended once.
+
+`tests/backends/fpga/test_actor.py` covers two shapes. A producer sends 128
+messages through a depth-8 mailbox while a stateful consumer polls `ready`,
+receives and checks that it drains empty: **8256** natively with two pthreads
+and in Verilator, one channel module, synthesizing to **311 LUTs and 2 BRAM** on
+iCE40. The second has three producer actors and one scheduler that keeps
+per-actor counts and sums across grants; it selects with `actor_next` and
+returns fairness digits combined with the received sums (**88802508**), again
+matching natively and in Verilator. It keeps exactly three `cf_fifo_*` modules
+and synthesizes to **1,472 LUTs and 6 BRAM** (3 × 2 BRAM for the actually
+consumed message payloads). `make test-rt` additionally checks mailbox
+full/empty/wraparound edges, send backpressure and both scheduler spellings in
+one translation unit.
+
 ### A boolean in a wide context
 
 The push result is `!full`, and it was first emitted as `~full`. On a 1-bit wire
@@ -600,6 +633,11 @@ program rather than ahead of time.
 | `cfrt_fifo_pop` | `u32(u32 *chan)` | Dequeues one word; check `cfrt_fifo_count` first. |
 | `cfrt_fifo_count` | `u32(u32 *chan)` | Words currently buffered. |
 | `cfrt_sched_next` | `u32(u32 ready, u32 start)` | Round-robin: the first ready bit at or after `start`, wrapping once; `0xFFFFFFFF` when nothing is ready. **LOWERED** (`src/runtime/sched.c`). |
+| `cfrt_actor_init` | `u32(u32 *chan, u32 depth)` | Resets an actor mailbox; returns its depth. **PORT** (same channel as FIFO). |
+| `cfrt_actor_send` | `u32(u32 *chan, u32 value)` | Nonblocking send; `1` stored, `0` when full. **PORT** (same channel as FIFO). |
+| `cfrt_actor_recv` | `u32(u32 *chan)` | Dequeues one message; check `cfrt_actor_ready` first. **PORT** (same channel as FIFO). |
+| `cfrt_actor_ready` | `u32(u32 *chan)` | Whether the mailbox has a message (`count != 0`). **PORT**. |
+| `cfrt_actor_next` | `u32(u32 ready, u32 cursor)` | Round-robin next ready actor; actor-facing alias of `cfrt_sched_next`. **LOWERED**. |
 | `cfrt_lisp_init` | `u32(u32 *heap, u32 cells)` | Resets a caller-owned Lisp cell heap. **CORE**. |
 | `cfrt_lisp_eval` | `u32(u32 *heap, void *text)` | Reads and evaluates one form in the heap. **CORE**. |
 | `cfrt_lisp_compile` | `u32(u32 *heap, void *text, u32 *code, u32 cap)` | Reads a program and emits bytecode; returns the word count, or 0 outside the subset. **CORE**. |
@@ -987,15 +1025,17 @@ message, exit 2, which is what a signal looks like from a test harness.
 make test-rt            # the catalog, native JIT and Verilator
 make test-fifo          # channels: SPSC, fan-in, fan-out, synthesis
 make test-sched         # the scheduler over three queues, four threads
+make test-actor         # actor mailboxes, backpressure, ready/next, synthesis
 make test-fpga-hls      # kernels, including the two width regressions
 ```
 
 `test-rt` checks the arithmetic against an independent Python reference, the
 reserved-namespace error path, determinism of the synthesized netlist, that a
 program using no capability is unchanged, the ring's wrap-around and full/empty
-behaviour, the Lisp differential (eleven expressions and eight programs, three
-ways each), the scheduler's decision, and — when `verilator` is installed — that
-the same code produces the same values in RTL as in the JIT.
+behaviour, the actor mailbox edges and both scheduler spellings, the Lisp
+differential (eleven expressions and eight programs, three ways each), the
+scheduler's decision, and — when `verilator` is installed — that the same code
+produces the same values in RTL as in the JIT.
 
 ## Where this is going
 

@@ -217,6 +217,49 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .verilog_ok = true,
         .kind       = CF_RT_KIND_PORT,
     },
+    /* Actor-facing names over the same channel storage and scheduler policy.
+     * These are aliases, not a second mailbox implementation: natively they
+     * reuse the channel ring, and in RTL they drive the same cf_fifo ports. */
+    [CF_RT_CAP_ACTOR_INIT] = {
+        .name       = "cfrt_actor_init",
+        .ret_base   = TY_U32,
+        .param_base = { TY_U32, TY_U32 },
+        .param_ptr  = { 1, 0 },
+        .nparams    = 2,
+        .summary    = "reset an actor mailbox over chan[0..]; returns its depth",
+        .verilog_ok = true,
+        .kind       = CF_RT_KIND_PORT,
+    },
+    [CF_RT_CAP_ACTOR_SEND] = {
+        .name       = "cfrt_actor_send",
+        .ret_base   = TY_U32,
+        .param_base = { TY_U32, TY_U32 },
+        .param_ptr  = { 1, 0 },
+        .nparams    = 2,
+        .summary    = "send one message; 1 stored, 0 when full (nonblocking)",
+        .verilog_ok = true,
+        .kind       = CF_RT_KIND_PORT,
+    },
+    [CF_RT_CAP_ACTOR_RECV] = {
+        .name       = "cfrt_actor_recv",
+        .ret_base   = TY_U32,
+        .param_base = { TY_U32 },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "receive one message; check cfrt_actor_ready first",
+        .verilog_ok = true,
+        .kind       = CF_RT_KIND_PORT,
+    },
+    [CF_RT_CAP_ACTOR_READY] = {
+        .name       = "cfrt_actor_ready",
+        .ret_base   = TY_U32,
+        .param_base = { TY_U32 },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "whether an actor mailbox has a message",
+        .verilog_ok = true,
+        .kind       = CF_RT_KIND_PORT,
+    },
     /* The first CORE capability: no netlist body at all. The compiler compiles
      * this text with its own frontend and binds the result into the image, so
      * the capability reaches a program without a header and without a library.
@@ -998,6 +1041,18 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .group      = CF_RT_GROUP_C,
         .source     = s_sched_unit,
     },
+    [CF_RT_CAP_ACTOR_NEXT] = {
+        .name       = "cfrt_actor_next",
+        .ret_base   = TY_U32,
+        .param_base = { TY_U32, TY_U32 },
+        .param_ptr  = { 0, 0 },
+        .nparams    = 2,
+        .summary    = "Actor scheduler: next ready actor, round-robin (LOWERED)",
+        .verilog_ok = true,
+        .kind       = CF_RT_KIND_LOWERED,
+        .group      = CF_RT_GROUP_C,
+        .source     = s_sched_unit,
+    },
     [CF_RT_CAP_LISP_COMPILE] = {
         .name       = "cfrt_lisp_compile",
         .ret_base   = TY_U32,
@@ -1544,6 +1599,20 @@ static void emit_fifo_native_count(IPCore *core) {
     rt_node(OP_RET, 0, 0, rt_bin(OP_SUB, head, tail, 32, true), WIRE_NONE, WIRE_NONE, 0);
 }
 
+/* unsigned cfrt_actor_ready(unsigned *chan) {
+ *     return cfrt_fifo_count(chan) != 0u;
+ * } */
+static void emit_actor_native_ready(IPCore *core) {
+    (void)core;
+    uint16_t chan = rt_param(0);
+    uint16_t head = rt_ld_atomic(chan, RT_CH_HEAD_OFF, ATOMIC_ACQUIRE);
+    uint16_t tail = rt_ld_plain(chan, RT_CH_TAIL_OFF);
+    uint16_t count = rt_bin(OP_SUB, head, tail, 32, true);
+    uint16_t ready = rt_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                             count, rt_const(0), WIRE_NONE, 0);
+    rt_node(OP_RET, 0, 0, ready, WIRE_NONE, WIRE_NONE, 0);
+}
+
 void cf_rt_cap_emit(IPCore *core, CfRtCap cap) {
     switch (cap) {
     case CF_RT_CAP_CRC32:       emit_crc32(core); break;
@@ -1560,6 +1629,10 @@ void cf_rt_cap_emit(IPCore *core, CfRtCap cap) {
     case CF_RT_CAP_FIFO_PUSH:   emit_fifo_native_push(core); break;
     case CF_RT_CAP_FIFO_POP:    emit_fifo_native_pop(core); break;
     case CF_RT_CAP_FIFO_COUNT:  emit_fifo_native_count(core); break;
+    case CF_RT_CAP_ACTOR_INIT:  emit_fifo_native_init(core); break;
+    case CF_RT_CAP_ACTOR_SEND:  emit_fifo_native_push(core); break;
+    case CF_RT_CAP_ACTOR_RECV:  emit_fifo_native_pop(core); break;
+    case CF_RT_CAP_ACTOR_READY: emit_actor_native_ready(core); break;
     default:
         cf_die(0, "runtime capability '%s' has no emitter", cf_rt_cap_name(cap));
     }
