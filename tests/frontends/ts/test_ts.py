@@ -1304,6 +1304,7 @@ def test_source_imports():
         (root / "nested").mkdir()
         lib = root / "items.ts"
         lib.write_text("""
+            export type Width = 8 | 16 | 32;
             export interface Item { readonly name: string; tags?: string[]; }
             export type Items = readonly Item[];
             export const item: Item = {name: helper(), tags: ["first"]};
@@ -1318,6 +1319,13 @@ def test_source_imports():
             console.log("nested");
         """)
         app = root / "app.ts"
+        app.write_text("""
+            import {type Width as Bits, item} from "./items.ts";
+            export {type Bits, item};
+            export {type External} from "./absent.ts";
+            function main(): Bits { return 16; }
+        """)
+        run(app, expected=16, stdout="loaded\n")
         app.write_text("""
             import type {External} from "./absent.ts";
             import {type Other as Unused} from "./also-absent";

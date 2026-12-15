@@ -101,6 +101,17 @@ static void register_import(TsParser *p) {
     if (!named) return;
     TsLexer after = p->lex;
     p->lex = names;
+    /* A value import later in this list can supply scalar aliases for
+     * earlier type specifiers. Never load a module solely for a type. */
+    if (!p->syntax_only && !type_only && !module) {
+        while (take_word(p, CF_STR_LIT("type"))) {
+            if (!take(p, TS_DEFAULT)) name_token(p);
+            if (take_word(p, CF_STR_LIT("as"))) name_token(p);
+            if (!take(p, ',')) break;
+        }
+        if (p->lex.token.kind != '}') module = load_module(p, spec, p->lex.token.line, TS_ES_IMPORT);
+        p->lex = names;
+    }
     while (p->lex.token.kind != '}') {
         bool erased = type_only || take_word(p, CF_STR_LIT("type"));
         TsToken original = p->lex.token;
@@ -110,8 +121,9 @@ static void register_import(TsParser *p) {
         else if (original.kind == TS_DEFAULT)
             cf_die(original.line, "TypeScript: default import requires a local name");
         if (!p->syntax_only) {
-            if (!erased && !module) module = load_module(p, spec, original.line, TS_ES_IMPORT);
-            import_binding(p, erased ? 0 : module, spec, original, name);
+            const TsBinding *type = erased && module ? find_export(module, original.text) : NULL;
+            if (type && type->kind == TS_TYPE) bind_alias(p, name, type, false);
+            else import_binding(p, erased ? 0 : module, spec, original, name);
         }
         if (!take(p, ',')) break;
     }
@@ -127,7 +139,10 @@ static void add_export(TsParser *p, uint32_t source, TsToken local, TsToken name
 
 static void export_list(TsParser *p) {
     uint32_t first = export_count;
+    bool has_types = false;
     while (p->lex.token.kind != '}') {
+        bool erased = peek_kind(p) == TS_NAME && take_word(p, CF_STR_LIT("type"));
+        has_types |= erased;
         TsToken local = p->lex.token;
         if (!take(p, TS_DEFAULT)) local = name_token(p);
         TsToken name = local;
@@ -135,14 +150,14 @@ static void export_list(TsParser *p) {
             name = p->lex.token;
             if (!take(p, TS_DEFAULT)) name_token(p);
         }
-        if (!p->syntax_only) add_export(p, p->file, local, name);
+        if (!p->syntax_only && !erased) add_export(p, p->file, local, name);
         if (!take(p, ',')) break;
     }
     expect(p, '}', "'}' after exports");
     if (take_word(p, CF_STR_LIT("from"))) {
         int line = p->lex.token.line;
         CfStr spec = string_text(p, "a module path");
-        if (!p->syntax_only) {
+        if (!p->syntax_only && (!has_types || export_count != first)) {
             uint32_t last = export_count;
             uint32_t source = load_module(p, spec, line, TS_ES_IMPORT);
             for (uint32_t i = first; i < last; i++) exports[i].source = source;
