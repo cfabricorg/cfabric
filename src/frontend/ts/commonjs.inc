@@ -93,26 +93,106 @@ static bool register_static_value(TsParser *p, TsToken name, bool exported, TsBi
     return true;
 }
 
+static TsToken cjs_key(TsParser *p) {
+    TsToken key = p->lex.token;
+    if (!take(p, TS_DEFAULT)) return name_token(p);
+    return key;
+}
+
+/* Transpilers declare exports before filling them, often in one chain:
+ * exports.read = exports.write = void 0. Keep the undefined binding for
+ * names that never receive a definition. Only this exact RHS is inert. */
+static bool export_placeholders(TsParser *p, TsToken name) {
+    TsLexer saved = p->lex;
+    uint32_t first = export_count;
+    TsToken empty = {CF_STR_LIT(".void"), TS_VOID, name.line};
+    for (;;) {
+        add_export(p, p->file, empty, name);
+        if (find_binding(p->file, CF_STR_LIT("exports")) || !take_word(p, CF_STR_LIT("exports"))) break;
+        if (!take(p, '.') || (p->lex.token.kind != TS_NAME && p->lex.token.kind != TS_DEFAULT)) goto restore;
+        name = cjs_key(p);
+        if (!take(p, '=')) goto restore;
+    }
+    if (!take(p, TS_VOID) || !cf_str_eq(p->lex.token.text, CF_STR_LIT("0")) ||
+        !take(p, TS_NUM) || !cjs_end(p)) goto restore;
+    if (!find_binding(p->file, empty.text)) {
+        uint32_t id = allocate_global(empty.line);
+        bind_name(p, empty, TS_GLOBAL, id, false);
+        initializers[initializer_count++] = (TsInitializer){
+            .lex = saved, .file = p->file, .global = (int)id, .empty = true,
+        };
+    }
+    syntax_end(p);
+    return true;
+restore:
+    export_count = first;
+    p->lex = saved;
+    return false;
+}
+
+static void publish_commonjs(TsParser *p, uint32_t source, TsToken local, TsToken name) {
+    for (uint32_t i = 0; i < export_count; i++) {
+        TsExport *item = &exports[i];
+        if (item->file == p->file && item->local.kind == TS_VOID && cf_str_eq(item->name.text, name.text)) {
+            item->source = source;
+            item->local = local;
+            return;
+        }
+    }
+    add_export(p, source, local, name);
+}
+
+/* Compile simple data descriptors, including the usual __esModule marker.
+ * The value is evaluated in module order, like an exports.key assignment. */
+static bool export_descriptor(TsParser *p) {
+    TsLexer saved = p->lex;
+    if (find_binding(p->file, CF_STR_LIT("Object")) || find_binding(p->file, CF_STR_LIT("exports")) ||
+        !take_word(p, CF_STR_LIT("Object")) || !take(p, '.') ||
+        !take_word(p, CF_STR_LIT("defineProperty")) || !take(p, '(') ||
+        !take_word(p, CF_STR_LIT("exports")) || !take(p, ',')) {
+        p->lex = saved;
+        return false;
+    }
+    TsToken name = p->lex.token;
+    name.text = string_text(p, "a literal CommonJS property name");
+    if (memchr(name.text.ptr, '\\', name.text.len))
+        cf_die(name.line, "TypeScript: escaped CommonJS export names are unsupported");
+    expect(p, ',', "',' before export descriptor");
+    expect(p, '{', "'{' before export descriptor");
+    expect_word(p, "value");
+    expect(p, ':', "':' before export value");
+    TsToken local = {cf_str_between(saved.token.text.ptr, p->lex.token.text.ptr), TS_DEFAULT, name.line};
+    register_global(p, local, false, false, false);
+    expect(p, '}', "'}' after export descriptor");
+    expect(p, ')', "')' after export descriptor");
+    syntax_end(p);
+    files[p->file].commonjs = true;
+    publish_commonjs(p, p->file, local, name);
+    return true;
+}
+
 /* exports.name = local; module.exports = local; exports.name = lib.member;
  * Keep aliases out of the local scope, just like an ES export list. */
 static bool register_commonjs_export(TsParser *p) {
     TsLexer saved = p->lex;
     TsToken start = p->lex.token;
     if (start.kind != TS_NAME) return false;
+    if (export_descriptor(p)) return true;
     const TsBinding *object = find_binding(p->file, start.text);
     TsToken name = {CF_STR_LIT("default"), TS_DEFAULT, start.line};
     if (object) {
         if (object->kind != TS_NAMESPACE || object->id != p->file) return false;
         advance(&p->lex);
         if (!take(p, '.')) goto ordinary;
-        name = name_token(p);
+        name = cjs_key(p);
     } else if (take_word(p, CF_STR_LIT("module"))) {
         if (!take(p, '.') || !take_word(p, CF_STR_LIT("exports"))) goto ordinary;
-        if (take(p, '.')) name = name_token(p);
-    } else if (take_word(p, CF_STR_LIT("exports")) && take(p, '.')) name = name_token(p);
+        if (take(p, '.')) name = cjs_key(p);
+    } else if (take_word(p, CF_STR_LIT("exports")) && take(p, '.')) name = cjs_key(p);
     else goto ordinary;
     if (!take(p, '=')) goto ordinary;
     files[p->file].commonjs = true;
+    if (export_placeholders(p, name)) return true;
     TsLexer rhs = p->lex;
     TsToken hidden = {cf_str_between(start.text.ptr, rhs.token.text.ptr), TS_DEFAULT, name.line};
     if (!register_static_value(p, hidden, false, NULL)) {
@@ -124,7 +204,7 @@ static bool register_commonjs_export(TsParser *p) {
                 if (!register_static_value(p, local, false, binding))
                     cf_die(local.line, "TypeScript: chained export of '%.*s' requires a class, function or literal require()",
                            CF_STR_FMT(local.text));
-                add_export(p, source, local, name);
+                publish_commonjs(p, source, local, name);
                 syntax_end(p);
                 return true;
             }
@@ -134,7 +214,7 @@ static bool register_commonjs_export(TsParser *p) {
             }
             /* Mutable globals need a snapshot of their current value. */
             if (cjs_end(p) && (!binding || binding->kind != TS_MUTABLE)) {
-                add_export(p, source, local, name);
+                publish_commonjs(p, source, local, name);
                 syntax_end(p);
                 return true;
             }
@@ -143,7 +223,7 @@ static bool register_commonjs_export(TsParser *p) {
         /* Keep an expression's private binding separate from the public key. */
         register_global(p, hidden, false, false, false);
     } else syntax_end(p);
-    add_export(p, p->file, hidden, name);
+    publish_commonjs(p, p->file, hidden, name);
     return true;
 
 ordinary:

@@ -224,8 +224,12 @@ Static CommonJS modules can bind a literal `require("pkg")` or
 `require` condition for these imports. Assignments to `exports.name`,
 `module.exports.name` and `module.exports` expose functions and values.
 Named CommonJS exports can also be accessed through a default namespace
-import. The compiler resolves these bindings ahead of time. Dynamic loading,
-circular dependencies and reassigning an export are unsupported.
+import. The compiler resolves these bindings ahead of time. CommonJS
+modules can predeclare names with `exports.a = exports.b = void 0;`
+and define each once. Unfilled declarations stay `undefined`. A data
+descriptor such as `Object.defineProperty(exports, "__esModule", {value: true})`
+also exposes a named value. Dynamic loading, circular dependencies and
+further reassignments of an export are unsupported.
 
 A single parameterless function wrapping a module may be invoked with
 `()` or `.call(this)`. A destructured require such as

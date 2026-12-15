@@ -1381,6 +1381,47 @@ def test_packages():
         run("--parse-only", "--lang=ts", "-e", 'export {default as foo} from "./missing.js";')
 
 
+def test_commonjs_placeholders():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        module = root / "module.js"
+        module.write_text("""
+            "use strict";
+            Object.defineProperty(exports, "__esModule", { value: !0 });
+            exports.read = exports.count = exports.unused = void 0;
+            exports.count = 42;
+            exports.read = function() { return "file"; };
+            Object.defineProperty(exports, "label", {value: "ready"});
+            exports.default = void 0;
+            exports.default = "main";
+        """)
+        src = root / "app.ts"
+        src.write_text("""
+            import entry, {read, count, unused, label, __esModule} from "./module.js";
+            console.log(__esModule);
+            console.log(count);
+            console.log(read());
+            console.log(unused);
+            console.log(label);
+            console.log(entry);
+        """)
+        want = "true\n42\nfile\nundefined\nready\nmain\n"
+        run(src, stdout=want)
+        exe = root / "commonjs"
+        run("--exe", "--gc-functions", "-o", exe, src)
+        run(program=exe, stdout=want)
+        module.write_text("""
+            let calls = 0;
+            function effect() { calls++; }
+            exports.x = void effect();
+            exports.get = function() { return calls; };
+        """)
+        src.write_text('import {x, get} from "./module.js"; console.log(x); console.log(get());')
+        run(src, stdout="undefined\n1\n")
+        module.write_text("exports.x = void 0; exports.x = 1; exports.x = 2;")
+        run(src, expected=1, error="duplicate")
+
+
 def test_commonjs():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -1862,6 +1903,7 @@ if __name__ == "__main__":
         test_node_buffer()
         test_child_process()
         test_packages()
+        test_commonjs_placeholders()
         test_commonjs()
         test_wrapped_modules()
         test_declaration_lists()
