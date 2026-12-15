@@ -21,6 +21,16 @@ the ARM64 and x86-64 native backends. Use `--lang=ts` to select it explicitly,
 including for inline source. Use `--lang=microjs` for the legacy translator.
 The default build includes the C frontend used to compile the runtime.
 
+## Building a command
+
+Use `./cfabric path/to/main.ts --help` to run a command directly. Build a
+standalone executable with `./cfabric --exe -o mytool path/to/main.ts`.
+Neither mode needs Node. Both put the program name at indices 0 and 1 of
+`process.argv`, so `process.argv.slice(2)` contains the program arguments.
+Pass compiler options before the entry path. The native process object
+also provides `cwd()`, `platform`, an environment snapshot, `exitCode`
+and synchronous exit listeners.
+
 ## Checking syntax
 
 Use `--parse-only` to check one or more TypeScript files independently, or
@@ -193,10 +203,12 @@ and `subarray(start, end)`. The current read-only implementation copies slices.
 `readFileSync(path)` returns a byte buffer with read-only indexing, `length`
 and `toString()`. To read text directly use `readFileSync(path, "utf8")`.
 `writeFileSync(path, data)` accepts strings and buffers. Text encodings are
-limited to the literal names `"utf8"` and `"utf-8"`. The other operations are
-`existsSync(path)`, `renameSync(from, to)` and `unlinkSync(path)`. Paths are
-strings. File errors other than a failed existence check terminate execution
-with a diagnostic. Options objects, streams and `fs.promises` are unsupported.
+limited to the literal names `"utf8"` and `"utf-8"`. Paths are strings.
+The filesystem adapter includes directory operations, file descriptors,
+copies and simple blocking read/write streams with `pipe()`. The
+`node:fs/promises` module and `fs.promises` provide `stat`, `lstat`,
+`readdir`, `mkdir`, `rename`, `rm`, `rmdir` and `unlink`. Some runtime
+errors still terminate execution directly.
 
 ## Native execution
 
@@ -273,7 +285,7 @@ unsupported. Comma expressions evaluate left to right and return the final
 value. `void expr` evaluates its operand and returns `undefined`.
 
 Classes support instance fields with optional literal initializers, constructors,
-`new`, and synchronous instance methods. The receiver occupies one of the
+`new`, and synchronous or async instance methods. The receiver occupies one of the
 eight argument slots. Method selection uses the class known at compile time,
 including `this`, `new C()` and locals initialized from an instance. Fields
 use ordinary object properties. Direct property assignments and updates
@@ -291,24 +303,24 @@ The frontend recognizes constructor functions with static module-level
 `C.prototype.method = function (...) { ... };` assignments. Use
 `util.inherits(Child, Parent)` at module level and `Parent.call(this, ...)`
 inside the child constructor. In JavaScript files, omitted untyped arguments
-receive `undefined`. Static members, dynamic method lookup and using the
-same function as both a constructor and a plain function are unsupported.
+receive `undefined`. Class values expose a prototype for dynamic calls
+such as `instance[method](arg)`. Static member support is limited.
 
-Async function declarations and instance methods support a limited subset
-with settled promises. `Promise.resolve(value)` and `Promise.reject(reason)`
-produce settled values. `await` retrieves the value or throws the rejection
-inside an async body or at module scope. An async function that uses
-`await` must itself be called under `await`. Invoke an async `main`
-explicitly with `await main();`. The compiler runs these calls sequentially.
-Pending promises, executors, microtask scheduling, concurrent tasks,
-unhandled rejection tracking and `.then()` or `.catch()` are unsupported.
+Async functions, arrows and instance methods return settled promises.
+Use `await` at module scope or in an async body. Invoke an async `main`
+explicitly. The runtime supports `Promise.resolve`, `Promise.reject`,
+`Promise.all`, `.then()`, `.catch()` and `.finally()`. Calls and reactions
+run sequentially with blocking I/O. A `new Promise` executor must settle
+immediately or through a queued microtask. There is no general event loop,
+concurrent scheduling or unhandled rejection tracking.
 
 Use `try { ... } catch (e) { ... }` or `catch { ... }` for explicit throws,
 BigInt conversion and operator errors, and failed `execSync` commands.
 Errors propagate through synchronous TypeScript
 calls. `throw new Error(message)` and `throw Error(message)` expose `name` and
 `message` to the handler. An uncaught error reports its message on stderr and
-exits with status 1. `finally` and catching other runtime diagnostics are unsupported.
+exits with status 1. A `finally` block runs on normal completion, return,
+loop exits and exceptions.
 
 ## Exact integers
 
@@ -370,8 +382,10 @@ namespace already published by its parent, such as
 `const data = require("./lib").constants;` after the parent has assigned
 `exports.constants = require("./constants");`. An ES namespace import can refer
 back to a module still being registered for calls to its exported functions
-from function bodies. Cyclic value reads, named ES import cycles, dynamic
-loading and further reassignments are unsupported.
+from function bodies. Literal `import("./part.js")` calls include the module
+at compile time. Computed imports can only retrieve registered modules.
+Other paths reject with `ERR_MODULE_NOT_FOUND`. Cyclic value reads and
+named ES import cycles are unsupported.
 
 A single parameterless function wrapping a module may be invoked with
 `()` or `.call(this)`. A destructured require such as

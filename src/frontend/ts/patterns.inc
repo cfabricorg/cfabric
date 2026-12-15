@@ -1,3 +1,19 @@
+/* An expression default runs only on the undefined arm. */
+static TsValue expression_default(TsParser *p, TsValue value) {
+    if (!take(p, '=')) return value;
+    TsValue args[] = {value, empty_value(p, false)};
+    TsValue missing = runtime_call(p, CF_STR_LIT("__cf_ts_any_equal"), TY_BOOL, args, 2);
+    uint16_t index = slot(p, TS_TYPE_ANY);
+    uint32_t keep = label(p);
+    write_slot(p, value, index);
+    branch(p, OP_BRZ, missing.wire, keep);
+    release_value(p, value);
+    int line = p->lex.token.line;
+    write_slot(p, coerce(p, line, TS_TYPE_ANY, expression(p, 1)), index);
+    branch(p, OP_LABEL, WIRE_NONE, keep);
+    return ts_value(TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, index));
+}
+
 /* Evaluate the source once, then bind or assign its fields left to right. */
 static bool assignment_pattern(TsLexer look) {
     int open = look.token.kind;
@@ -30,6 +46,7 @@ static void bind_pattern(TsParser *p, TsValue object, bool declare, bool read_on
         TsValue args[] = {object, coerce(p, name.line, TS_TYPE_ANY, key)};
         TsValue value = runtime_call(p, CF_STR_LIT("__cf_ts_any_get"), TS_TYPE_ANY, args, 2);
         release_value(p, args[1]);
+        value = expression_default(p, value);
         if (declare) {
             add_local(p, name, TS_TYPE_ANY, read_only);
             TsLocal *local = &p->locals[p->local_count - 1];

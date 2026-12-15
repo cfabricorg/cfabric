@@ -77,7 +77,7 @@ typedef struct {
     bool rest, async, contains_await, has_closures, dynamic, arguments;
     uint32_t original_params, original_names;
     uint8_t original_count;
-    uint32_t wrapper;
+    uint32_t wrapper, mutable_slot;
 } TsFunction;
 
 typedef struct {
@@ -129,7 +129,8 @@ typedef struct {
     TsControl *control, *callback, *handler;
     struct TsHoists *hoists;
     TsLocal locals[MAX_LOCALS];
-    unsigned local_count;
+    unsigned local_count, scope_start;
+    struct TsFinally *cleanup;
     unsigned depth;
     bool syntax_only, has_handlers, needs_super, registering;
     bool async_body, saw_await, saw_closure, saw_receiver, saw_arguments, has_closures, in_closure;
@@ -187,6 +188,7 @@ static TsExport exports[MAX_CORES * 2];
 static uint32_t export_count;
 static TsInitializer initializers[MAX_CORES];
 static uint32_t file_count, import_used, binding_count, initializer_count;
+static bool uses_import_call;
 
 /* Signatures and bodies are registered before lowering, so direct calls may
  * refer to functions declared later in the file. */
@@ -275,6 +277,7 @@ void ts_compile_pipeline(const char *source, const char *path) {
     g_cf.str_used = 0;
     dirent_class = emitter_class = capture_count = 0;
     memset(closures, 0, sizeof(closures));
+    memset(functions, 0, sizeof(functions));
     field_count = class_count = module_count = method_count = default_count = 0;
     file_count = 1;
     import_used = binding_count = export_count = initializer_count = file_order_count = 0;
@@ -287,7 +290,7 @@ void ts_compile_pipeline(const char *source, const char *path) {
     files[0].path = path && realpath(path, canonical) ? canonical : path;
     TsParser p = {.registering = true};
     nested_count = 0;
-    uses_process = false;
+    uses_process = uses_import_call = false;
     register_file(&p, source, 0);
     load_nested_modules(&p);
     p.registering = false;

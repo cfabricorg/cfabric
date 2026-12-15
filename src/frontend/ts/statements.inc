@@ -103,9 +103,24 @@ static void declaration(TsParser *p, bool loop) {
         }
         TsToken name = name_token(p);
         uint8_t type = take(p, ':') ? parse_type(p, false, false, false) : TY_VOID;
-        if (hoisted && find_local(p, name.text)) {
+        TsLocal *earlier = find_local(p, name.text);
+        if (earlier && (hoisted || (js_class_file(files[p->file].path) && earlier->cell &&
+                                    earlier->name.ptr == name.text.ptr))) {
             if (take(p, '=')) assign_local(p, name, expression(p, 1));
+            earlier->read_only |= read_only;
             continue;
+        }
+        /* A recursive arrow captures its own binding before initialization. */
+        if (p->has_closures && p->lex.token.kind == '=') {
+            TsLexer head = p->lex;
+            advance(&head);
+            if (head.token.kind == TS_FUNCTION || arrow_head(head)) {
+                hoist_variable(p, name);
+                p->lex = head;
+                assign_local(p, name, expression(p, 1));
+                find_local(p, name.text)->read_only = read_only;
+                continue;
+            }
         }
         TsValue value;
         if (!read_only && p->lex.token.kind != '=') value = empty_value(p, false);
@@ -126,7 +141,8 @@ static void declaration(TsParser *p, bool loop) {
 
 static bool block(TsParser *p) {
     expect(p, '{', "'{'");
-    unsigned first = p->local_count;
+    unsigned first = p->local_count, outer = p->scope_start;
+    p->scope_start = first;
     bool returns = false;
     while (p->lex.token.kind && p->lex.token.kind != '}') {
         if (p->lex.token.kind == TS_CONST || p->lex.token.kind == TS_LET || p->lex.token.kind == TS_VAR)
@@ -137,6 +153,7 @@ static bool block(TsParser *p) {
     expect(p, '}', "'}'");
     if (!returns) release_locals(p, first);
     p->local_count = first;
+    p->scope_start = outer;
     return returns;
 }
 
@@ -292,7 +309,8 @@ static bool lower_statement(TsParser *p) {
     }
     if (take(p, TS_RETURN)) {
         TsValue value = ts_value(TY_VOID, WIRE_NONE);
-        if (p->lex.token.kind && p->lex.token.kind != ';' && p->lex.token.kind != '}') {
+        if (p->lex.token.kind && p->lex.token.kind != ';' && p->lex.token.kind != '}' &&
+            (tok.line == p->lex.token.line || !js_class_file(files[p->file].path))) {
             if (tok.line != p->lex.token.line)
                 cf_die(tok.line, "TypeScript: a return value must start on the same line as 'return'");
             value = sequence_expression(p);
@@ -308,6 +326,7 @@ static bool lower_statement(TsParser *p) {
             value = empty_value(p, false);
         value = coerce(p, tok.line, p->core->ret_type.base, value);
         syntax_end(p);
+        if (p->cleanup && run_cleanups(p, NULL)) return true;
         release_locals(p, 0);
         emit(p, OP_RET, value_flags(value.type), 0,
              value.type == TY_VOID ? WIRE_NONE : value.wire, WIRE_NONE, 0);
@@ -355,6 +374,7 @@ static bool lower_statement(TsParser *p) {
             while (target && target->is_switch) target = target->outer;
         if (!target) cf_die(tok.line, "TypeScript: '%.*s' outside loop or switch", CF_STR_FMT(tok.text));
         syntax_end(p);
+        if (p->cleanup && run_cleanups(p, target)) return true;
         if (tok.kind == TS_BREAK) target->has_break = true;
         release_locals(p, target->first_local);
         branch(p, OP_JMP, WIRE_NONE, tok.kind == TS_BREAK ? target->end : target->step);

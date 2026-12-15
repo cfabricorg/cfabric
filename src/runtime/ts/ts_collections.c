@@ -385,6 +385,8 @@ CfTsAny *__cf_ts_object_items(CfTsAny *source, long long mode) {
     if (source->tag == CF_TS_NULL || source->tag == CF_TS_UNDEFINED)
         return cf_ts_type_error("cannot enumerate null or undefined");
     CfTsAny *out = __cf_ts_any_array();
+    bool hidden = mode == 4;
+    if (hidden) mode = 1;
     const CfTsProperty **ordered = 0;
     CfTsAny *keys = 0;
     size_t count = 0;
@@ -397,7 +399,7 @@ CfTsAny *__cf_ts_object_items(CfTsAny *source, long long mode) {
         bool indexed = false;
         count = 0;
         for (size_t i = 0; i < props->length; i++) {
-            if (props->entries[i].flags & CF_TS_HIDDEN) continue;
+            if (!hidden && (props->entries[i].flags & CF_TS_HIDDEN)) continue;
             if (props->entries[i].index != 0xffffffffu) indexed = true;
             ordered[count++] = &props->entries[i];
         }

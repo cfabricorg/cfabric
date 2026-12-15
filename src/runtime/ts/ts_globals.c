@@ -162,7 +162,12 @@ static CfTsAny *cf_ts_global_call(CfTsAny *name, CfTsAny *self, CfTsAny *args) {
     if (cf_ts_node_equal(op, "defineProperty")) return __cf_ts_define(arg, second, cf_ts_argument(args, 2));
     if (cf_ts_node_equal(op, "create")) return __cf_ts_create(arg, second);
     if (cf_ts_node_equal(op, "getOwnPropertyDescriptor")) return __cf_ts_descriptor(arg, second);
-    if (cf_ts_node_equal(op, "ownKeys")) return __cf_ts_object_items(arg, 1);
+    if (cf_ts_node_equal(op, "ownKeys") || cf_ts_node_equal(op, "getOwnPropertyNames")) {
+        CfTsAny *out = __cf_ts_object_items(arg, 4);
+        if (out && (arg->tag == CF_TS_ARRAY || arg->tag == CF_TS_STRING))
+            cf_ts_push_owned(out, cf_ts_box_owned_string(cf_ts_node_text("length")));
+        return out;
+    }
     if (cf_ts_node_equal(op, "error") || cf_ts_node_equal(op, "log")) {
         CfTsString *space = cf_ts_node_text(" ");
         CfTsString *text = __cf_ts_array_join(args, space);

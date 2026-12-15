@@ -62,6 +62,7 @@ static void lower_closure(TsParser *p, uint32_t id) {
                 TsToken param = name_token(p);
                 uint8_t type = take(p, ':') ? parse_type(p, false, false, false) : TS_TYPE_ANY;
                 TsValue arg = callback_argument(p, count++, rest);
+                arg = expression_default(p, arg);
                 add_local(p, param, type, false);
                 TsLocal *local = &p->locals[p->local_count-1];
                 write_slot(p, coerce(p, param.line, type, arg), local->slot);

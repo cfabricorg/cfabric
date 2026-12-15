@@ -142,6 +142,7 @@ static void lower_function(TsParser *p, uint32_t id) {
         p->in_closure = true;
         lower_closure(p, id);
         p->in_closure = false;
+        p->async_body = false;
         return;
     }
     if (functions[id].dynamic) bind_js_arguments(p, &functions[id]);
@@ -306,7 +307,8 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
     if (file && native_spec_imports(p)) register_native_spec(p);
     while (p->lex.token.kind && !(files[file].wrapped && p->lex.token.kind == '}')) {
         if (take(p, ';')) continue;
-        if (take(p, TS_IMPORT)) {
+        if (p->lex.token.kind == TS_IMPORT && peek_kind(p) != '(') {
+            advance(&p->lex);
             register_import(p);
             continue;
         }
@@ -360,7 +362,7 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
             } else if (!exported && (kind == TS_CONSOLE || kind == TS_NAME || kind == TS_IF ||
                                      kind == TS_FOR || kind == TS_WHILE || kind == TS_SWITCH ||
                                      kind == TS_TRY || kind == TS_THROW || kind == TS_STRING ||
-                                     kind == TS_VOID || kind == TS_AWAIT || kind == '(' || kind == '[')) {
+                                     kind == TS_NEW || kind == TS_IMPORT || kind == TS_VOID || kind == TS_AWAIT || kind == '(' || kind == '[')) {
                 initializers[initializer_count++] = (TsInitializer){.lex = p->lex, .file = file, .global = -1};
                 if (kind == TS_CONSOLE) {
                     console_log_start(p);
@@ -471,6 +473,11 @@ static void finish_initializers(TsParser *p, uint32_t *groups, unsigned *count) 
 static void lower_initializers(TsParser *p) {
     uint32_t groups[MAX_CORES];
     unsigned count = 0;
+    for (uint32_t i = 0; i < g_cf.core_count; i++) {
+        if (!functions[i].mutable_slot) continue;
+        TsValue fn = function_value(p, i);
+        store_part_word(p, global_address(p, functions[i].mutable_slot-1), 0, fn.wire, false);
+    }
     for (uint32_t f = 0; f < file_count; f++) {
         if (!files[f].exports_slot) continue;
         TsValue object = runtime_call(p, CF_STR_LIT("__cf_ts_any_object"), TS_TYPE_ANY, NULL, 0);

@@ -2,7 +2,7 @@
  * create named closures so mutually recursive functions share the cells. */
 typedef struct TsHoists {
     TsLexer functions[64];
-    unsigned count;
+    unsigned count, depth;
 } TsHoists;
 
 static void skip_parameters_and_body(TsParser *p) {

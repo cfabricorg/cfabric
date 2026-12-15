@@ -89,6 +89,17 @@ static TsValue construct_instance(TsParser *p) {
     TsToken name = p->lex.token;
     if (!take(p, TS_THIS)) name = name_token(p);
     const TsBinding *binding = find_local(p, name.text) ? NULL : constructor_binding(p, name);
+    if (!binding && cf_str_eq(name.text, CF_STR_LIT("Promise"))) {
+        if (take(p, '<')) {
+            parse_type(p, true, false, false);
+            expect(p, '>', "'>' after Promise type");
+        }
+        expect(p, '(', "'(' before Promise executor");
+        TsValue executor = coerce(p, name.line, TS_TYPE_ANY, expression(p, 1));
+        take(p, ',');
+        expect(p, ')', "')' after Promise executor");
+        return throwing_builtin(p, CF_STR_LIT("__cf_ts_promise_new"), TS_TYPE_ANY, &executor, 1);
+    }
     if (binding && binding->kind == TS_BUILTIN && binding->lower == parse_stream_call)
         return binding->lower(p, binding->id, name.line);
     if (!binding && !find_local(p, name.text) && intrinsic_name(name.text)) {

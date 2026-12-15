@@ -78,7 +78,8 @@ static void branch(TsParser *p, uint8_t kind, uint16_t condition, uint32_t targe
 }
 
 static void add_local(TsParser *p, TsToken name, uint8_t type, bool read_only) {
-    if (find_local(p, name.text))
+    TsLocal *earlier = find_local(p, name.text);
+    if (earlier && earlier >= p->locals + p->scope_start)
         cf_die(name.line, "TypeScript: duplicate or shadowing name '%.*s'", CF_STR_FMT(name.text));
     uint16_t index = slot(p, type);
     p->locals[p->local_count++] = (TsLocal){name.text, index, type, read_only, 0, false};

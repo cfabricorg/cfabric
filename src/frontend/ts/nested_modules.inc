@@ -4,6 +4,7 @@ typedef struct {
     CfStr spec;
     uint32_t importer, module;
     int line;
+    bool dynamic;
 } TsNestedModule;
 
 static TsNestedModule nested_modules[MAX_CORES];
@@ -11,17 +12,29 @@ static uint32_t nested_count;
 
 static void record_reference(TsParser *p) {
     if (process_name(p->lex.token.text)) uses_process = true;
-    if (!cf_str_eq(p->lex.token.text, CF_STR_LIT("require"))) return;
+    if (js_class_file(files[p->file].path) && peek_kind(p) == '=') {
+        TsBinding *item = find_binding(p->file, p->lex.token.text);
+        if (item && item->kind == TS_FUNC && functions[item->id].file == p->file) {
+            uint32_t slot = allocate_global(p->lex.token.line);
+            functions[item->id].mutable_slot = slot+1;
+            item->kind = TS_MUTABLE;
+            item->id = slot;
+        }
+    }
+    bool dynamic = p->lex.token.kind == TS_IMPORT;
+    if (!dynamic && !cf_str_eq(p->lex.token.text, CF_STR_LIT("require"))) return;
     TsLexer lex = p->lex;
     advance(&lex);
     if (lex.token.kind != '(') return;
+    if (dynamic) uses_import_call = true;
     advance(&lex);
     if (lex.token.kind != TS_STRING) return;
     CfStr spec = cf_str(lex.token.text.ptr+1, lex.token.text.len-2);
     for (uint32_t i = 0; i < nested_count; i++)
-        if (nested_modules[i].importer == p->file && cf_str_eq(nested_modules[i].spec, spec)) return;
+        if (nested_modules[i].importer == p->file && nested_modules[i].dynamic == dynamic &&
+            cf_str_eq(nested_modules[i].spec, spec)) return;
     if (nested_count == MAX_CORES) cf_die(lex.token.line, "TypeScript: too many literal imports");
-    nested_modules[nested_count++] = (TsNestedModule){spec, p->file, 0, lex.token.line};
+    nested_modules[nested_count++] = (TsNestedModule){spec, p->file, 0, lex.token.line, dynamic};
 }
 
 static void load_nested_modules(TsParser *p) {
@@ -29,9 +42,22 @@ static void load_nested_modules(TsParser *p) {
     for (uint32_t i = 0; i < nested_count; i++) {
         TsNestedModule *edge = &nested_modules[i];
         p->file = edge->importer;
-        if (find_binding(p->file, CF_STR_LIT("require"))) continue;
+        if (!edge->dynamic && find_binding(p->file, CF_STR_LIT("require"))) continue;
+        uint32_t previous = file_order_count;
         g_cf.diagnostic_file = files[p->file].path;
-        edge->module = load_module(p, edge->spec, edge->line, TS_REQUIRE);
+        edge->module = load_module(p, edge->spec, edge->line, edge->dynamic ? TS_ES_IMPORT : TS_REQUIRE);
+        /* A literal import can be awaited at top level. Run the new
+         * dependency group before its importer, in registration order. */
+        if (edge->dynamic && previous < file_order_count) {
+            uint32_t pos = 0, group[TS_MAX_FILES];
+            while (pos < previous && file_order[pos] != edge->importer) pos++;
+            uint32_t count = file_order_count - previous;
+            memcpy(group, file_order + previous, count * sizeof(*group));
+            memmove(file_order + pos + count, file_order + pos, (previous - pos) * sizeof(*group));
+            memcpy(file_order + pos, group, count * sizeof(*group));
+        }
+        if (edge->dynamic && !files[edge->module].exports_slot)
+            files[edge->module].exports_slot = allocate_global(edge->line)+1;
     }
     p->file = saved;
     g_cf.diagnostic_file = files[saved].path;
@@ -65,10 +91,26 @@ static void publish_namespace(TsParser *p, uint32_t file) {
     TsValue object = global_value(p, files[file].exports_slot-1);
     for (uint32_t i = 0; i < export_count; i++) {
         TsExport *item = &exports[i];
-        if (item->file != file || item->name.kind == TS_DEFAULT || !item->binding ||
+        if (item->file != file || (!uses_import_call && item->name.kind == TS_DEFAULT) || !item->binding ||
             item->binding->kind == TS_NAMESPACE || item->binding->kind == TS_BUILTIN) continue;
         TsValue value = runtime_binding(p, item->binding);
         set_property(p, object, ascii_literal(p, item->name.text), value, item->name.line);
+    }
+    if (!uses_import_call) return;
+    for (uint32_t i = 0; i < binding_count; i++) {
+        const TsBinding *item = &bindings[i];
+        if (item->file != file || !item->exported || item->kind == TS_TYPE ||
+            item->kind == TS_NAMESPACE || item->kind == TS_BUILTIN) continue;
+        set_property(p, object, ascii_literal(p, item->name), runtime_binding(p, item), 0);
+    }
+    if (files[file].path) {
+        TsValue args[] = {ascii_literal(p, cf_str_cstr(files[file].path)), object};
+        runtime_call(p, CF_STR_LIT("__cf_ts_publish_module"), TY_VOID, args, 2);
+    }
+    for (uint32_t i = 0; i < nested_count; i++) {
+        if (!nested_modules[i].dynamic || nested_modules[i].module != file) continue;
+        TsValue args[] = {ascii_literal(p, nested_modules[i].spec), object};
+        runtime_call(p, CF_STR_LIT("__cf_ts_publish_module"), TY_VOID, args, 2);
     }
 }
 
@@ -78,7 +120,7 @@ static TsValue require_value(TsParser *p) {
     expect(p, ')', "')' after require argument");
     for (uint32_t i = 0; i < nested_count; i++) {
         const TsNestedModule *edge = &nested_modules[i];
-        if (edge->importer != p->file || !cf_str_eq(edge->spec, spec)) continue;
+        if (edge->dynamic || edge->importer != p->file || !cf_str_eq(edge->spec, spec)) continue;
         const TsBinding *item = find_export(edge->module, CF_STR_LIT("default"));
         return item ? runtime_binding(p, item) : namespace_value(p, edge->module);
     }

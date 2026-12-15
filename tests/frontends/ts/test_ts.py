@@ -1015,7 +1015,7 @@ def test_exceptions():
         run(program=exe, stdout=want)
     run("--lang=ts", "-e", 'function f() { throw Error("oops"); } try { f(); } catch (e) { throw e; }',
         expected=1, error="Error: oops")
-    run("--lang=ts", "-e", 'try {} catch {} finally {}', expected=1, error="finally is unsupported")
+    run("--lang=ts", "-e", 'try {} catch {} finally { console.log(7); }', stdout="7\n")
     run("--lang=ts", "-e", 'try {} catch (e: string) {}', expected=1, error="any or unknown")
     run("--lang=ts", "-e", 'try {} catch (e) {} console.log(e);', expected=1, error="unknown variable")
 
@@ -1659,7 +1659,6 @@ def test_settled_promises():
     for code, error in (
         ('await Promise.reject("failed");', "Error: failed"),
         ("function f(){ return await 1; }", "await requires"),
-        ("async function f(){ return await 1; } f();", "must be awaited directly"),
         ("async function f(): number { return 1; }", "Promise return type"),
     ):
         run("--lang=ts", "-e", code, expected=1, error=error)
@@ -2168,6 +2167,44 @@ def test_collections():
         run(program=exe, stdout=want)
 
 
+def test_async_flows():
+    with tempfile.TemporaryDirectory() as tmp:
+        source, binary = Path(tmp) / "async.ts", Path(tmp) / "async"
+        (Path(tmp) / "part.ts").write_text("export const answer = 42;")
+        source.write_text("""
+            async function add(x: any) { return await x + 1; }
+            const go = async (x = 2) => await add(x);
+            const v = new Promise((resolve, reject) => {resolve(4); reject(7);});
+            console.log(JSON.stringify(await Promise.all([v, go(), add(4)])));
+            add(9).then(n => console.log(n));
+            new Promise((resolve, reject) => {throw new Error("failed");})
+                .catch(e => console.log(e.message)).finally(() => console.log("clean"));
+            const next = new Promise(resolve => queueMicrotask(() => resolve(12)));
+            console.log(await next);
+            function f(x: any) {
+                try { if (x) return 8; throw new Error("bad"); }
+                finally { console.log("done"); }
+            }
+            try { console.log(f(true)); f(false); }
+            catch(e) { console.log(e.message); }
+            finally { console.log("end"); }
+            let count = 0;
+            const box: any = {};
+            box.key ??= ++count;
+            box.key ??= ++count;
+            console.log(box.key, count);
+            const part = await import("./part.js");
+            console.log(part.answer);
+            const other = "./absent.js";
+            try { await import(other); } catch (err) { console.log(err.code); }
+        """)
+        want = ("[4,3,5]\n10\nfailed\nclean\n12\ndone\n8\ndone\nbad\nend\n"
+                "1 1\n42\nERR_MODULE_NOT_FOUND\n")
+        run(source, stdout=want)
+        run("--exe", "-o", binary, source)
+        run(program=binary, stdout=want)
+
+
 def test_process_args():
     with tempfile.TemporaryDirectory() as tmp:
         source, binary = Path(tmp) / "args.ts", Path(tmp) / "args"
@@ -2179,6 +2216,7 @@ def test_process_args():
         """)
         want = "foo,bar string string\ntask\n7\n"
         run(source, "foo", "bar", stdout=want, expected=7)
+        run(source, "--version", "bar", stdout=want.replace("foo", "--version"), expected=7)
         run("--exe", "--gc-functions", "-o", binary, source)
         run("foo", "bar", program=binary, stdout=want, expected=7)
 
@@ -2305,15 +2343,17 @@ def test_nested_bindings():
 def test_native_batches():
     with tempfile.TemporaryDirectory() as tmp:
         source, binary = Path(tmp) / "many.ts", Path(tmp) / "many"
+        # Force more than 1 MiB between the first function and the end
+        # of the JIT unit. The omitted slice bound needs an FP literal.
         steps = "x = x + 1;" * 18
-        source.write_text("".join(
+        source.write_text("function tail(a: any) { return a.slice(2).join(); }\n" + "".join(
             f"function step{i}(x: number): number {{ {steps} return x; }}\n"
             for i in range(830)
-        ) + "const shared = [1];\n" + "shared[0] += 1;\n" * 800 +
-            "console.log(step0(step415(step829(0))), shared[0]);")
-        run(source, stdout="54 801\n")
+        ) + "const shared = [1];\n" + "shared[0] += 1;\n" * 4450 +
+            "console.log(step0(step415(step829(0))), shared[0], tail([1,2,3]));")
+        run(source, stdout="54 4451 3\n")
         run("--gc-functions", "--exe", "-o", binary, source)
-        run(program=binary, stdout="54 801\n")
+        run(program=binary, stdout="54 4451 3\n")
 
 
 def test_regexp():
@@ -2855,6 +2895,7 @@ if __name__ == "__main__":
         test_node_path()
         test_spread_and_destructure()
         test_native_callbacks()
+        test_async_flows()
         test_process_args()
         test_js_file_modules()
         test_dynamic_classes()

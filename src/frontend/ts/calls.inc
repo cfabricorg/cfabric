@@ -39,6 +39,11 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
     CfStr helper;
     uint8_t count = 1, result = TS_TYPE_STRING;
     TsValue event;
+    if (cf_str_eq(method.text, CF_STR_LIT("then")) || cf_str_eq(method.text, CF_STR_LIT("catch")) ||
+        cf_str_eq(method.text, CF_STR_LIT("finally"))) {
+        TsValue chain[] = {coerce(p, method.line, TS_TYPE_ANY, receiver), ascii_literal(p, method.text), argument_array(p)};
+        return throwing_builtin(p, CF_STR_LIT("__cf_ts_promise_chain"), TS_TYPE_ANY, chain, 3);
+    }
     if (cf_str_eq(method.text, CF_STR_LIT("bind"))) {
         TsValue fn[] = {coerce(p, method.line, TS_TYPE_ANY, receiver), argument_array(p)};
         return call_builtin(p, CF_STR_LIT("__cf_ts_bind"), TS_TYPE_ANY, fn, 2);
@@ -365,8 +370,6 @@ static TsValue call_arguments(TsParser *p, TsToken name, uint8_t kind, int id, c
         args[count] = coerce(p, name.line, type, default_value(p, fallback, args + (receiver != NULL)));
     }
     if (fn && fn->async) {
-        if (fn->contains_await && !p->await_depth)
-            cf_die(name.line, "TypeScript: an async call with await must be awaited directly");
         runtime_call(p, CF_STR_LIT("__cf_ts_guard"), TY_VOID, NULL, 0);
     } else if (kind == OP_CORE_CALL) begin_throwing_call(p);
     TsValue result = emit_call(p, kind, id, sig, args);
@@ -405,7 +408,8 @@ static TsValue object_method(TsParser *p) {
          cf_str_eq(method.text, CF_STR_LIT("defineProperty")) ||
          cf_str_eq(method.text, CF_STR_LIT("getOwnPropertyDescriptor"))))
         return intrinsic_value(p, method.text);
-    if (cf_str_eq(method.text, CF_STR_LIT("hasOwn"))) return intrinsic_value(p, method.text);
+    if (cf_str_eq(method.text, CF_STR_LIT("hasOwn")) || cf_str_eq(method.text, CF_STR_LIT("getOwnPropertyNames")))
+        return intrinsic_value(p, method.text);
     bool create = cf_str_eq(method.text, CF_STR_LIT("create"));
     bool define = cf_str_eq(method.text, CF_STR_LIT("defineProperty"));
     bool define_many = cf_str_eq(method.text, CF_STR_LIT("defineProperties"));

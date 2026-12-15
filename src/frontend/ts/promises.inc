@@ -1,7 +1,14 @@
-/* Only settled promises are supported. A function that itself awaits must
- * be called from an await expression so it cannot suspend concurrently. */
+/* Native I/O completes synchronously. An async call always yields a boxed
+ * result or rejection, whether awaited immediately or passed to a chain. */
 static TsValue promise_method(TsParser *p) {
     TsToken method = name_token(p);
+    if (cf_str_eq(method.text, CF_STR_LIT("all"))) {
+        expect(p, '(', "'(' after Promise.all");
+        TsValue items = coerce(p, method.line, TS_TYPE_ANY, expression(p, 1));
+        take(p, ',');
+        expect(p, ')', "')' after Promise.all iterable");
+        return call_builtin(p, CF_STR_LIT("__cf_ts_promise_all"), TS_TYPE_ANY, &items, 1);
+    }
     bool reject = cf_str_eq(method.text, CF_STR_LIT("reject"));
     if (!reject && !cf_str_eq(method.text, CF_STR_LIT("resolve")))
         cf_die(method.line, "TypeScript: unsupported Promise method '%.*s'", CF_STR_FMT(method.text));

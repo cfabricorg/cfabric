@@ -68,7 +68,10 @@ void __cf_ts_process_init(long long argc, char **argv, CfTsString *platform) {
     cf_ts_node_field(cf_ts_global_object, "process", process);
 }
 
-double __cf_ts_process_exit(void) {
+static void cf_ts_drain_jobs(void) {
+    static bool draining;
+    if (draining) return;
+    draining = true;
     if (cf_ts_microtasks) {
         for (size_t i = 0; i < cf_ts_microtasks->as.collection->length; i++) {
             CfTsAny *out = cf_ts_apply(cf_ts_at(cf_ts_microtasks, i), __cf_ts_any_empty(false), 0, 0, 0, 0);
@@ -77,6 +80,11 @@ double __cf_ts_process_exit(void) {
         __cf_ts_any_release(cf_ts_microtasks);
         cf_ts_microtasks = 0;
     }
+    draining = false;
+}
+
+double __cf_ts_process_exit(void) {
+    cf_ts_drain_jobs();
     if (!cf_ts_process) return 0;
     CfTsAny *code = cf_ts_node_get(cf_ts_process, "exitCode");
     CfTsAny *status = code ? __cf_ts_any_retain(code) : __cf_ts_any_from_number(0);

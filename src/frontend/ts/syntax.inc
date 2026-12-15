@@ -234,7 +234,7 @@ static bool syntax_primary(TsParser *p, int min_prec) {
         syntax_arrow_body(p);
         return false;
     }
-    if (p->registering && p->lex.token.kind == TS_NAME) record_reference(p);
+    if (p->registering && (p->lex.token.kind == TS_NAME || p->lex.token.kind == TS_IMPORT)) record_reference(p);
     if (take(p, TS_NAME) || take(p, TS_CONSOLE)) return true;
     if (take(p, TS_THIS) || take(p, TS_SUPER) || take(p, TS_STRING) || take(p, TS_NUM) ||
         take(p, TS_BIGINT) || take(p, TS_NULL) ||
@@ -341,11 +341,13 @@ static bool syntax_expr(TsParser *p, int min_prec) {
 }
 
 static void syntax_block(TsParser *p) {
+    if (p->hoists) p->hoists->depth++;
     expect(p, '{', "'{' before block");
     while (!take(p, '}')) {
         if (!p->lex.token.kind) cf_die(p->lex.token.line, "TypeScript: expected '}' after block");
         syntax_statement(p);
     }
+    if (p->hoists) p->hoists->depth--;
 }
 
 static void syntax_condition(TsParser *p) {
@@ -355,7 +357,7 @@ static void syntax_condition(TsParser *p) {
 }
 
 static bool syntax_variables(TsParser *p, bool loop) {
-    bool hoist = p->hoists && p->lex.token.kind == TS_VAR;
+    bool hoist = p->hoists && (p->lex.token.kind == TS_VAR || (!loop && p->hoists->depth == 1 && p->has_closures));
     bool constant = take(p, TS_CONST);
     if (!constant && !take(p, TS_LET) && !take(p, TS_VAR)) return false;
     bool first = true;
