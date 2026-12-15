@@ -1005,12 +1005,10 @@ static int link_hosted(char *const base[], const char *dir) {
     size_t count;
     char *const *libs = cf_pkg_config_libs(g_cf.packages, &count);
     size_t artifacts = 0, cflags = 0;
-    char *const *v_inputs = NULL;
-    char *const *v_flags = NULL;
 #if CF_FRONTEND_V
     v_wait_link_source_compiles();
-    v_inputs = v_link_artifacts(&artifacts);
-    v_flags = v_cflags_for_link(v_inputs, artifacts, &cflags);
+    char *const *v_inputs = v_link_artifacts(&artifacts);
+    char *const *v_flags = v_cflags_for_link(v_inputs, artifacts, &cflags);
 #endif
     (void)dir;
     unsigned roots = native_root_count();
@@ -1022,6 +1020,7 @@ static int link_hosted(char *const base[], const char *dir) {
     size_t first_lib = 0;
     while (first_lib < argc && strcmp(base[first_lib], "-lm")) first_lib++;
     memcpy(args, base, first_lib * sizeof(*args));
+#if CF_FRONTEND_V
     if (cflags) memcpy(args + first_lib, v_flags, cflags * sizeof(*args));
     if (artifacts) {
         for (size_t i = 0; i < artifacts; i++) {
@@ -1029,6 +1028,7 @@ static int link_hosted(char *const base[], const char *dir) {
             args[first_lib + cflags + i] = (char *)(object ? object : v_inputs[i]);
         }
     }
+#endif
     memcpy(args + first_lib + cflags + artifacts, base + first_lib, (argc - first_lib) * sizeof(*args));
     argc += cflags + artifacts;
     native_root_flags(args + argc, roots);

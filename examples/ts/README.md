@@ -18,7 +18,7 @@ echo $?  # 120
 The frontend compiles an experimental subset directly to CFabric's netlist and
 the ARM64 and x86-64 native backends. Use `--lang=ts` to select it explicitly,
 including for inline source. Use `--lang=microjs` for the legacy translator.
-`make FRONTENDS=ts` builds the frontend independently.
+The default build includes the C frontend used to compile the runtime.
 
 Use the built-in `console.log("text");` at the top level or inside a function.
 It prints one value followed by a newline. Use `+` to concatenate strings
@@ -63,9 +63,8 @@ can use `cf_compile_ts()` and `cf_get_fn()` to access functions through the nati
 ABI. Use `double` for `number`, C `bool` for `boolean`, and `int` for the
 generated `main` entry point.
 
-The CLI adds the string runtime when linking a standalone program. When passing
-TypeScript object files directly to a system linker, include `libcf_ts_runtime.a`
-from the build or the CFabric installation's library directory.
+The CLI compiles and links the TypeScript runtime from the catalog when
+building a standalone program with `--exe`.
 
 Strings support UTF-16 indexing, `.length`, `.includes(text)`, `.slice(start, end)`
 with optional numeric bounds, and `.trim()`. Arrays support indexing, `.length`,
