@@ -481,8 +481,10 @@ static bool core_mem_node_local(const IPCore *core, const Node *n,
            g_cf.nodes[n->in0].op == OP_STACK_ADDR;
 }
 
-static bool core_uses_ext_mem(uint32_t core_id) {
+static bool core_uses_ext_mem_rec(uint32_t core_id, uint8_t *seen) {
     if (core_id >= g_cf.core_count) return false;
+    if (seen[core_id]) return false;
+    seen[core_id] = 1;
     const IPCore *c = &g_cf.cores[core_id];
     bool has_mem_op = false;
     bool has_stack_op = false;
@@ -497,7 +499,7 @@ static bool core_uses_ext_mem(uint32_t core_id) {
         if (n->op == OP_STACK_ADDR) has_stack_op = true;
         if (n->op == OP_GLOB_ADDR || n->op == OP_STR_ADDR) has_ext_base = true;
         if (n->op == OP_CORE_CALL && (uint32_t)n->imm != core_id) {
-            if (core_uses_ext_mem((uint32_t)n->imm)) return true;
+            if (core_uses_ext_mem_rec((uint32_t)n->imm, seen)) return true;
         }
     }
     if (!has_mem_op) return false;
@@ -516,6 +518,26 @@ static bool core_uses_ext_mem(uint32_t core_id) {
         return false;
     }
     return true;
+}
+
+static bool core_uses_ext_mem(uint32_t core_id) {
+    uint8_t seen[MAX_CORES];
+    memset(seen, 0, sizeof(seen));
+    return core_uses_ext_mem_rec(core_id, seen);
+}
+
+static bool core_reaches_core(uint32_t from, uint32_t target, uint8_t *seen) {
+    if (from >= g_cf.core_count || seen[from]) return false;
+    seen[from] = 1;
+    const IPCore *c = &g_cf.cores[from];
+    for (uint32_t i = c->start_node; i < c->end_node; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if ((n->flags & FLAG_DEAD) || n->op != OP_CORE_CALL) continue;
+        uint32_t cid = (uint32_t)n->imm;
+        if (cid == target) return true;
+        if (core_reaches_core(cid, target, seen)) return true;
+    }
+    return false;
 }
 
 static bool core_uses_mem(uint32_t core_id) {
@@ -2271,6 +2293,22 @@ void cf_verilog_emit(int out_fd) {
     v_printf("// 2-Process Verilator-Clean FSMD (Combinational LUT/DSP/MUX + Clocked Flip-Flops)\n\n");
 
     vfifo_discover();
+    for (uint32_t c = 0; c < g_cf.core_count; c++) {
+        const IPCore *core = &g_cf.cores[c];
+        if (!core->is_defined || core->state == CF_CORE_PRUNED) continue;
+        for (uint32_t i = core->start_node; i < core->end_node; i++) {
+            const Node *n = &g_cf.nodes[i];
+            if ((n->flags & FLAG_DEAD) || n->op != OP_CORE_CALL) continue;
+            uint32_t cid = (uint32_t)n->imm;
+            if (cid == c) continue;
+            uint8_t seen[MAX_CORES];
+            memset(seen, 0, sizeof(seen));
+            if (core_reaches_core(cid, c, seen))
+                cf_die(0, "--verilog: mutual recursion involving '%s' is not synthesizable "
+                          "(self-recursion uses an explicit stack; mutual recursion needs an SCC stack)",
+                       core->name);
+        }
+    }
     for (uint32_t c = 0; c < g_cf.core_count; c++) {
         IPCore *core = &g_cf.cores[c];
         if (!core->is_defined || core->state == CF_CORE_PRUNED) continue;

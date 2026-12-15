@@ -30,21 +30,31 @@ S2 additions:
   `while`). There is no implicit fallthrough.
 - payload-free `enum Color { case red, green, blue }`; values are sequential
   and `Color.red` / `.red` produce enum-typed scalars.
-- optionals: `Int?` (and enum optional) types, `nil`, `if let x = ... { ... }
+- optionals: `Int?`, enum/struct optionals, `nil`, `if let x = ... { ... }
   else { ... }` / `if var`, postfix `!` force-unwrap, `x ?? fallback`,
-  `== nil`/`!= nil`, optional function parameters and returns. An optional is
-  one scalar wire with `INT64_MIN` as the nil sentinel, so `Int.min` is reserved
-  and force-unwrapping nil does not trap.
+  `== nil`/`!= nil` and optional equality, optional function parameters and
+  returns. An optional is a tag wire plus the flattened payload wires, so
+  `Int.min` is a normal value; force-unwrapping nil does not trap.
 - flattened value-semantics structs: `struct Point { var x: Int; var y: Int }`,
   memberwise initializer `Point(x: 1, y: 2)` (labels or positional),
-  field read and field assignment (`p.x = 5`), whole-struct copy/assignment,
-  passing a struct by value to a function (fields flatten into parameters) and
-  returning a struct by value. Struct returns use a transient global return
-  buffer: the callee stores its flattened fields and returns the buffer address,
-  and the caller immediately loads them into SSA wires, so nested/recursive
-  calls are safe in the single-threaded hardware model. Struct fields may be
-  `Int`, enum or optional scalars. Not yet in S2: nested struct fields,
-  optional structs, struct printing, tuples and mutual recursion.
+  field read and nested field assignment (`p.x = 5`, `r.a.x = 7`),
+  whole-struct copy/assignment, passing a struct by value to a function,
+  returning a struct by value (and fields may themselves be nested structs,
+  enums or optionals). Any aggregate whose flattened shape has more than one
+  wire is returned through a transient global return buffer: the callee stores
+  its wires and returns the buffer address, and the caller immediately loads
+  them into SSA wires.
+- tuples: `(Int, Int)` types, `(a, b)` literals, `.0`/`.1` field access and
+  assignment, tuple parameters and returns. Tuple destructuring is not yet
+  supported.
+- function signatures are collected before bodies, so a function can be
+  called before its definition and mutually recursive functions work natively
+  (for example `even`/`odd`). Self-recursive functions also work on RTL; mutual
+  recursion on RTL is refused with a diagnostic rather than emitting cyclic
+  module instantiations.
+
+Struct/tuple/optional flattening is capped at 16 fields / 32 wires, and
+non-scalar printing is not in the subset (print an element or unwrap first).
 
 ## RTL lowering
 
@@ -55,13 +65,14 @@ reach RTL now: the Verilog backend detects self-recursive `OP_CORE_CALL`, emits
 a synchronous single-port `rec_mem` call stack (32 frames), saves all flop
 slots, live cross-block wires and a return call id per frame, and dispatches
 back to the call continuation on return. `fact(10)` and two-call `fib(8)` match
-native in Verilator. Mutual recursion is not accepted by the single-pass S1/S2
-function table (a function must be declared before it is called); self
-recursion and tail/loop recursion work.
+native in Verilator. Mutual recursion works natively but is diagnosed on RTL (the
+backend instantiates a module per function and will not create a cyclic module
+graph); self recursion and tail/loop recursion work on RTL.
 
 Not in the subset: arrays, strings, protocols, generics, closures,
-`&&`/`||` (diagnosed), ARC, tuples, throwing/async functions, and the full
-Swift standard library. Division by zero is the hardware semantics, unlike
+`&&`/`||` (diagnosed), ARC, tuple destructuring, payload-carrying enum cases,
+non-scalar `print`, throwing/async functions, and the full Swift standard
+library. Division by zero is the hardware semantics, unlike
 Swift's trap; the benchmark kernels keep divisors nonzero.
 
 ## Verification
@@ -77,5 +88,6 @@ meson build sets it to 0.
 
 ## Next
 
-S2 extras: nested/optional structs, tuples, mutual recursion, then S4/S5
-(classes/protocols and actors) on the Phase G runtime.
+Next: tuple destructuring, SCC-based RTL lowering for mutual recursion,
+payload enums, then S4/S5 (classes/protocols and actors) on the Phase G
+runtime.

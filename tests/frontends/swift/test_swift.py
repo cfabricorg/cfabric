@@ -115,6 +115,55 @@ let a = make(3, 4)
 let b = addp(a, make(10, 20))
 print(b.x + b.y + a.x + a.y)
 """, 44),
+        "nested_struct": ("""struct Point { var x: Int; var y: Int }
+struct Rect { var a: Point; var b: Point }
+func area(_ r: Rect) -> Int {
+    return (r.b.x - r.a.x) * (r.b.y - r.a.y)
+}
+var r = Rect(a: Point(x: 1, y: 2), b: Point(x: 5, y: 7))
+let p = r.a
+r.a.x = 10
+print(area(r) + p.x + r.a.y + r.b.x)
+""", -17),
+        "optional_struct": ("""struct Point { var x: Int; var y: Int }
+func maybe(_ n: Int) -> Point? {
+    if n < 0 { return nil }
+    return Point(x: n, y: n * 2)
+}
+func total(_ n: Int) -> Int {
+    if let p = maybe(n) { return p.x + p.y }
+    return -1
+}
+let a: Point? = maybe(4)
+let b: Point? = nil
+let c: Point = a ?? Point(x: 1, y: 2)
+let d: Point = b ?? Point(x: 3, y: 4)
+var extra = 0
+if a != nil { extra = extra + 1 }
+if b == nil { extra = extra + 1 }
+print(total(4) + total(-1) + c.x + c.y + d.x + d.y + extra)
+""", 32),
+        "tuple": ("""func pair(_ x: Int, _ y: Int) -> (Int, Int) {
+    return (x + y, x - y)
+}
+let p: (Int, Int) = pair(10, 3)
+var q = p
+q.0 = 99
+print(p.0 + p.1 + q.0 + q.1)
+""", 126),
+        "mutual": ("""func even(_ n: Int) -> Int {
+    if n < 1 { return 1 }
+    return odd(n - 1)
+}
+func odd(_ n: Int) -> Int {
+    if n < 1 { return 0 }
+    return even(n - 1)
+}
+print(even(10) * 10 + odd(9) + even(7))
+""", 11),
+        "forward": ("""print(add(2, 3))
+func add(_ a: Int, _ b: Int) -> Int { return a + b }
+""", 5),
     }
     if shutil.which("swiftc"):
         with tempfile.TemporaryDirectory() as s2tmp:

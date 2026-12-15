@@ -46,18 +46,26 @@ All notable changes to CFabric are recorded here. The format follows
     `.enumCase` patterns, `default` (must be last), `break` (also in `while`)
     and no fallthrough;
   - payload-free `enum` declarations with sequential case values;
-  - optionals: `Int?`/enum optionals, `nil`, `if let`/`if var`, postfix `!`,
-    `??`, `== nil`/`!= nil`, optional parameters and returns. Represented as a
-    single scalar wire with `INT64_MIN` as the nil sentinel;
-  - flattened value-semantics `struct`s: fields, memberwise initializers with
-    labels or positional values, field read/write, whole-struct copy/assignment,
-    flattening into function parameters and returning a struct by value (through
-    a transient global return buffer loaded into SSA wires by the caller).
-    Nested struct fields, optional structs, payload enum cases, struct printing,
-    tuples and mutual recursion remain outside the subset.
+  - optionals: `Int?`/enum/struct optionals, `nil`, `if let`/`if var`, postfix
+    `!`, `??`, `== nil`/`!= nil`, optional equality, optional parameters and
+    returns. Represented as a tag wire plus flattened payload wires, so
+    `Int.min` stays a normal value;
+  - flattened value-semantics `struct`s, including nested structs, optional
+    fields, nested field assignment, whole-struct copy, flattened parameters
+    and struct returns through a transient global return buffer;
+  - tuples `(T1, T2)` with literals, `.0`/`.1` access/assignment and flattened
+    parameters/returns;
+  - two-pass signature collection lets functions be called before their
+    definition and supports mutually recursive functions natively; RTL refuses
+    mutual recursion with a diagnostic instead of emitting cyclic modules.
+    Tuple destructuring, payload enum cases and non-scalar printing remain
+    outside the subset.
   - The four S2 snippets are compared against `swiftc -O` in `test_swift`, the
     five benchmark kernels keep the oracle checksums, and recursive Swift now
     synthesizes to RTL (`rec_mem`) instead of being refused.
+- **Backend recursion graph guard**: `src/fpga/verilog.c` now makes the
+  call-graph memory analysis cycle-safe and rejects mutual-recursion SCCs with a
+  clear diagnostic before emitting cyclic module instantiations.
 - **Recursive RTL area rows**: `tools/rt_area.py` now synthesizes recursive
   direct-IR designs too: Lisp `fact 10` at 2,369 LUTs / 4 BRAM on iCE40 (803
   LUTs / 2 RAMB on LX9) and Swift `fib 8` at 1,246 LUTs / 4 BRAM (903 / 2 on
