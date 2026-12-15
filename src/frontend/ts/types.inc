@@ -84,9 +84,13 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
         while (take(p, '.')) name_token(p);
         return TS_TYPE_ANY;
     }
-    if (!native_spec && (take(p, TS_UNDEFINED) || take(p, TS_NULL) || take(p, TS_STRING) ||
-                         take(p, TS_NUM) || take(p, TS_BIGINT) || take(p, TS_TRUE) || take(p, TS_FALSE)))
-        return TS_TYPE_ANY;
+    if (!native_spec) {
+        if (take(p, TS_UNDEFINED) || take(p, TS_NULL)) return TS_TYPE_ANY;
+        if (take(p, TS_STRING)) return TS_TYPE_STRING;
+        if (take(p, TS_NUM)) return TY_F64;
+        if (take(p, TS_BIGINT)) return TS_TYPE_BIGINT;
+        if (take(p, TS_TRUE) || take(p, TS_FALSE)) return TY_BOOL;
+    }
     if (take(p, TS_NAME)) {
         if (p->syntax_only) {
             while (take(p, '.')) name_token(p);
@@ -105,9 +109,11 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
         const TsBinding *binding = find_binding(p->file, tok.text);
         if (binding && binding->kind == TS_HANDLE_TYPE) return TS_TYPE_HANDLE;
         if (!native_spec) {
+            if (binding && binding->kind == TS_TYPE && binding->id) return binding->id;
             if (binding && binding->kind == TS_NAMESPACE && take(p, '.')) {
                 TsToken key = name_token(p);
                 const TsBinding *item = find_export(binding->id, key.text);
+                if (item && item->kind == TS_TYPE && item->id) return item->id;
                 if (item && (item->kind == TS_TYPE || item->kind == TS_CLASS_DECL || item->kind == TS_ENUM_OBJECT))
                     return TS_TYPE_ANY;
                 cf_die(key.line, "TypeScript: unknown exported type '%.*s'", CF_STR_FMT(key.text));
@@ -149,7 +155,7 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
 static uint8_t parse_type(TsParser *p, bool allow_void, bool native_spec, bool allow_int32) {
     if (native_spec) return type_atom(p, allow_void, true, allow_int32);
     uint8_t result = TY_VOID;
-    bool compound = take(p, '|'); /* a multiline union can start with '|' */
+    bool compound = take(p, '|'), first = true; /* a multiline union can start with '|' */
     do {
         bool readonly = take_word(p, CF_STR_LIT("readonly"));
         uint8_t type = type_atom(p, allow_void, false, false);
@@ -161,7 +167,9 @@ static uint8_t parse_type(TsParser *p, bool allow_void, bool native_spec, bool a
             expect(p, ']', "']' in array type");
             type = TS_TYPE_ANY;
         }
-        result = compound ? TS_TYPE_ANY : type;
+        /* Literal alternatives such as 8 | 16 | 32 have one native ABI. */
+        result = first || result == type ? type : TS_TYPE_ANY;
+        first = false;
         compound = true;
     } while (take(p, '|'));
     return result;

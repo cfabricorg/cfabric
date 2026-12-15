@@ -336,9 +336,12 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
             }
             skip_type_group(p, '{', '}');
         } else if (take_word(p, CF_STR_LIT("type"))) {
-            bind_name(p, name_token(p), TS_TYPE, 0, exported);
+            TsBinding *alias = bind_name(p, name_token(p), TS_TYPE, 0, exported);
             expect(p, '=', "'=' in type alias");
-            parse_type(p, false, false, false);
+            uint8_t type = parse_type(p, false, false, false);
+            /* Keep structural and recursive aliases erased. NativeHandle
+             * is reserved for an explicit import from cfabric:native. */
+            if (type != TS_TYPE_ANY && type != TS_TYPE_HANDLE) alias->id = type;
             expect(p, ';', "';' after type alias");
         } else {
             if (initializer_count == MAX_CORES)

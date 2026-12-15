@@ -1637,6 +1637,13 @@ def test_library():
     lib.cf_get_fn.restype = ctypes.c_void_p
     lib.cf_last_error.restype = ctypes.c_char_p
     source = b"""
+        type BitSize = 8 | 16 | 32 | 64;
+        type Addr = number;
+        type Offset = Addr;
+        type Flag = boolean;
+        export function advance(base: Addr, bits: BitSize, enabled: Flag): Offset {
+            return enabled ? base + bits / 8 : base;
+        }
         export function select(a: number, useA: boolean, b: number): number {
             if (useA) return a;
             return b;
@@ -1656,6 +1663,8 @@ def test_library():
         assert address, name
         return ctypes.CFUNCTYPE(result, *params)(address)
 
+    advance = function(b"advance", number, number, number, boolean)
+    assert advance(4294967296, 64, True) == 4294967304 and advance(1, 32, False) == 1
     select = function(b"select", number, number, boolean, number)
     assert select(1.25, True, 2.5) == 1.25 and select(1.25, False, 2.5) == 2.5
     le = function(b"le", boolean, number, number)
