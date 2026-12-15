@@ -59,6 +59,18 @@ the `close` status. Listeners can be inline arrows capturing locals or
 declared functions. Interactive input, live streaming and event-loop
 scheduling are unsupported.
 
+## Command-line utilities
+
+`node:util` (or `util`) provides strict `parseArgs({args, options, allowPositionals})`
+with an explicit array of strings. Boolean and string options can have
+`short`, `multiple` and `default` fields. Short groups, attached values,
+`--long=value` and `--` are supported. Invalid arguments end the program
+with a diagnostic. Token output and negative options are unsupported.
+
+`styleText(color, text)` handles the eight basic foreground colors. Output
+depends on the terminal and the `FORCE_COLOR`, `NO_COLOR` and
+`NODE_DISABLE_COLORS` environment variables.
+
 ## UUIDs and fingerprints
 
 `node:crypto` (or `crypto`) provides `randomUUID()` using the host's

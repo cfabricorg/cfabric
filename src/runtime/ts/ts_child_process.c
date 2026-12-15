@@ -18,23 +18,6 @@ static char *cf_ts_child_argument(const CfTsString *s) {
     return text;
 }
 
-static bool cf_ts_node_equal(const CfTsString *s, const char *name) {
-    size_t i = 0;
-    while (name[i]) {
-        if (i == s->length || s->text[i] != name[i]) return false;
-        i++;
-    }
-    return i == s->length;
-}
-
-/* Transfer the owned value into the returned object. */
-static void cf_ts_node_field(CfTsAny *object, const char *name, CfTsAny *value) {
-    CfTsString *key = cf_ts_node_text(name);
-    __cf_ts_object_set(object, key, value);
-    __cf_ts_string_release(key);
-    __cf_ts_any_release(value);
-}
-
 static void cf_ts_child_options(const CfTsAny *options, char **cwd, bool *text) {
     if (options->tag == CF_TS_UNDEFINED) return;
     cf_ts_core_expect_tag(options, CF_TS_OBJECT, "child_process options");

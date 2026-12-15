@@ -1960,6 +1960,42 @@ def test_child_process():
         expected=1, error="null byte")
 
 
+def test_node_util():
+    source = """
+        import {parseArgs} from "node:util";
+        const options = {
+            all: {type:"boolean", short:"a"},
+            help: {type:"boolean", short:"h"},
+            output: {type:"string", short:"o"},
+            tag: {type:"string", short:"t", multiple:true},
+            count: {type:"string", default:"1"}
+        };
+        const args = ["-aho🌐", "-ts", "--tag=two", "file", "-t", "3", "--", "-h"];
+        const r = parseArgs({options, args, allowPositionals:true});
+        console.log(JSON.stringify(r));
+        console.log(JSON.stringify(parseArgs({options, args:["--output=", "--help"]})));
+    """
+    want = ('{"values":{"all":true,"help":true,"output":"🌐","tag":["s","two","3"],"count":"1"},'
+            '"positionals":["file","-h"]}\n{"values":{"output":"","help":true,"count":"1"},"positionals":[]}\n')
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
+    with tempfile.TemporaryDirectory() as directory:
+        exe = Path(directory) / "args"
+        run("--exe", "--gc-functions", "--lang=ts", "-o", exe, "-e", source)
+        run(program=exe, stdout=want)
+        run("--exe", "--gc-functions", "--lang=ts", "-o", exe, "-e", """
+            const u = require("util");
+            console.log(u.styleText("yellow", "hello"));
+        """)
+        for force, text in (("0", "hello\n"), ("1", "\x1b[33mhello\x1b[39m\n")):
+            result = subprocess.check_output([exe], env=dict(os.environ, FORCE_COLOR=force), text=True, timeout=10)
+            assert result == text, result
+    for word, error in (("--foo", "unknown option"), ("-o", "missing option value"),
+                        ("--help=x", "boolean option"), ("file", "unexpected positional")):
+        bad = source.split("const args =")[0] + f'parseArgs({{options, args:["{word}"]}});'
+        run("--lang=ts", "-e", bad, expected=1, error=error)
+
+
 def test_node_crypto():
     import hashlib
     import uuid
@@ -2224,6 +2260,7 @@ if __name__ == "__main__":
         test_declaration_lists()
         test_module_expressions()
         test_node_path()
+        test_node_util()
         test_node_crypto()
         test_node_os()
         test_node_fs()

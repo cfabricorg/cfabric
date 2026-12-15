@@ -853,7 +853,7 @@ def case_ts_node_fresh(tmp):
     """The embedded TypeScript units must match their runtime sources."""
     tool = os.path.join(ROOT, "tools", "gen_core_unit.py")
     units = {
-        "node": ("utf8", "buffer", "os", "fs", "path", "child_process", "crypto"),
+        "node": ("utf8", "node", "buffer", "os", "fs", "path", "child_process", "crypto", "util"),
         "error": ("error",),
         "search": ("search",),
         "bigint": ("bigint",),

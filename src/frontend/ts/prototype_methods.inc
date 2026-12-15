@@ -68,7 +68,8 @@ static bool register_inherits(TsParser *p) {
         if (!take(p, '.') || !take_word(p, CF_STR_LIT("inherits"))) goto ordinary;
         util = find_export(util->id, CF_STR_LIT("inherits"));
     }
-    if (!util || util->kind != TS_BUILTIN || util->lower != parse_util_call || !take(p, '(')) goto ordinary;
+    if (!util || util->kind != TS_BUILTIN || util->lower != parse_util_call ||
+        util->id != UTIL_INHERITS || !take(p, '(')) goto ordinary;
     TsToken child = name_token(p);
     expect(p, ',', "',' before parent constructor");
     TsToken base = name_token(p);

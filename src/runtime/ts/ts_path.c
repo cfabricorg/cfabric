@@ -6,13 +6,6 @@ bool __cf_ts_path_absolute(const CfTsString *s) {
     return s->length && s->text[0] == '/';
 }
 
-static CfTsString *cf_ts_path_slice(const CfTsString *s, size_t start, size_t end) {
-    CfTsString *result = cf_ts_new_string(end - start);
-    size_t i;
-    for (i = start; i < end; i++) result->text[i - start] = s->text[i];
-    return result;
-}
-
 static size_t cf_ts_path_end(const CfTsString *s) {
     size_t end = s->length;
     while (end && s->text[end - 1] == '/') end--;
@@ -35,19 +28,19 @@ static size_t cf_ts_path_ext(const CfTsString *s, size_t base, size_t end) {
 
 CfTsString *__cf_ts_path_basename(const CfTsString *s) {
     size_t end = cf_ts_path_end(s);
-    return cf_ts_path_slice(s, cf_ts_path_base(s, end), end);
+    return cf_ts_node_slice(s, cf_ts_path_base(s, end), end);
 }
 
 CfTsString *__cf_ts_path_extname(const CfTsString *s) {
     size_t end = cf_ts_path_end(s);
-    return cf_ts_path_slice(s, cf_ts_path_ext(s, cf_ts_path_base(s, end), end), end);
+    return cf_ts_node_slice(s, cf_ts_path_ext(s, cf_ts_path_base(s, end), end), end);
 }
 
 CfTsString *__cf_ts_path_dirname(const CfTsString *s) {
     size_t base = cf_ts_path_base(s, cf_ts_path_end(s));
-    if (base > 2) return cf_ts_path_slice(s, 0, base - 1);
-    if (__cf_ts_path_absolute(s)) return cf_ts_path_slice(s, 0, base == 2 ? 2 : 1);
-    if (base) return cf_ts_path_slice(s, 0, base - 1);
+    if (base > 2) return cf_ts_node_slice(s, 0, base - 1);
+    if (__cf_ts_path_absolute(s)) return cf_ts_node_slice(s, 0, base == 2 ? 2 : 1);
+    if (base) return cf_ts_node_slice(s, 0, base - 1);
     CfTsString *dot = cf_ts_new_string(1);
     dot->text[0] = '.';
     return dot;
@@ -58,7 +51,7 @@ static void cf_ts_path_field(CfTsAny *out, const char *name, const CfTsString *s
     while (name[n]) n++;
     CfTsString *key = cf_ts_new_string(n);
     for (i = 0; i < n; i++) key->text[i] = name[i];
-    CfTsAny *value = cf_ts_box_owned_string(cf_ts_path_slice(s, a, b));
+    CfTsAny *value = cf_ts_box_owned_string(cf_ts_node_slice(s, a, b));
     __cf_ts_object_set(out, key, value);
     __cf_ts_string_release(key);
     __cf_ts_any_release(value);
