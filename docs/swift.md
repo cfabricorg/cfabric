@@ -196,7 +196,7 @@ S2 additions:
   diagnostics, and mutating through an `inout` parameter updates the caller's
   length through the S6f write-back. Mutating calls are statement-shaped; using
   their `Void` result as a value is diagnosed.
-- strings (S7a): the `String` type with ASCII literals and the escapes
+- strings (S7a/S7b): the `String` type with ASCII literals and the escapes
   `\n`, `\t`, `\r`, `\0`, `\\`, `\"` and `\'`; locals, `let`/`var`
   bindings, value-semantics copies and reassignment; `+` concatenation;
   lexicographic `==`, `!=`, `<`, `<=`, `>` and `>=`; `.count` (characters),
@@ -204,11 +204,17 @@ S2 additions:
   pointer plus a character count over at most 64 one-character words, like the
   bounded array representation. Concatenation clamps to 64 characters at
   runtime, and a constant overflow is diagnosed. String literals are ASCII
-  only; `print` of a String, interpolation (`"\(x)"`), `\u{...}` escapes,
-  optional strings, string parameters/returns, and strings in fields, enum
-  payloads or tuples are outside S7a and diagnosed. Strings do not add a
-  runtime capability yet: all operations are bounded memory loops, so string
-  programs are observed through `Int`/`Bool` expressions rather than printed.
+  only; interpolation (`"\(x)"`), `\u{...}` escapes, optional strings, string
+  parameters/returns, and strings in fields, enum payloads or tuples are
+  outside this slice and diagnosed. S7b adds string output: `print` of a
+  String (literal, variable, concatenation or temporary) writes each character
+  through a per-character output loop, and the separators and trailing newline
+  of a print containing a string are written the same way, so native output
+  matches `swiftc` byte for byte. Natively the characters go through libc
+  `putchar`; in RTL the Verilog backend turns each call into a simulation-only
+  `$write("%c")`, so printed text appears on the simulator's stdout while
+  synthesized hardware drops it with no LUT or BRAM cost. Numeric prints keep
+  their `PRINTF=` diagnostic form, so a mixed print differs in RTL by design.
 - tuples: `(Int, Int)` types, `(a, b)` literals, `.0`/`.1` field access and
   assignment, tuple parameters and returns, declaration destructuring
   (`let (a, b) = ...`) and assignment destructuring to existing variables
@@ -315,7 +321,7 @@ concurrent FSMDs do not share external memory.
 Not in the subset: live index-preserving `ArraySlice` views, array
 fields/enum payloads/tuples/optionals, array parameters or returns on
 class/struct/protocol methods, arrays in actor programs, string
-I/O/interpolation/parameters and Unicode strings, generics, closures, ARC,
+parameters/returns/interpolation and Unicode strings, generics, closures, ARC,
 throwing functions, and the full Swift standard library. Actor
 calls are the restricted S5b/S5c/S5d subset above rather than general Swift
 concurrency. Division by zero and dynamic out-of-bounds array/slice access use
@@ -340,22 +346,22 @@ returns, helper-function arrays, `inout` array element mutation, forwarding,
 whole-array replacement and recursive inout fills, dynamic members and methods
 (`isEmpty`, `first`/`last`, `contains`, `append`, `insert`, `remove`,
 `removeAll`), ASCII `String` literals, concatenation, comparisons, `count`,
-`isEmpty` and `hasPrefix`/`hasSuffix`, ranges, `for-in`, array iteration and
-slices,
+`isEmpty` and `hasPrefix`/`hasSuffix`, string printing (native stdout compared
+byte for byte, RTL stdout checked for the printed text), ranges, `for-in`, array
+iteration and slices,
 mutual recursion, non-scalar/multi-argument printing, compared against
 `swiftc -O` when it is installed), and Verilator runs of non-recursive,
 self-recursive, struct-return, SCC-mutual, short-circuit, optional-switch,
 nested-pattern, boolean-condition, multi-clause, optional-constructor,
 Verilog-keyword-name, reference-class, protocol, mutating-value, multi-instance
 actor, queued actor, protocol-default, bounded-array, array-parameter/return,
-`inout`-array element/replacement, array-method, string and range/slice RTL
-with Yosys synthesis when installed.
+`inout`-array element/replacement, array-method, string, string-print and
+range/slice RTL with Yosys synthesis when installed.
 The frontend is enabled in the Makefile build with `MICRO` containing
 `swift` (`CF_MICRO_SWIFT`); the embeddable meson build sets it to 0.
 
 ## Next
 
-Next: S7b string parameters/returns plus a string-output capability for RTL
-parity, then live slice views or the remaining Swift features (generics,
-closures and ARC, associated types), keeping the micro Q2 conformance gate in
-sync.
+Next: S7c string parameters/returns and interpolation, then live slice views or
+the remaining Swift features (generics, closures and ARC, associated types),
+keeping the micro Q2 conformance gate in sync.

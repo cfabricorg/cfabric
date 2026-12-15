@@ -286,8 +286,13 @@ flops. No capability, port or memory region is added. S6e's array members
 64-element storage; they add no capability either. S7a `String` values are a
 pointer plus a character count over one-character words, and literals,
 concatenation, comparison and `hasPrefix`/`hasSuffix` are bounded memory loops
-as well, so they add no capability. String output needs a new character-output
-capability and is deferred.
+as well, so they add no capability. S7b string output is the same 64-bit memory
+loop emitting one `putchar` extern call per character. Natively that is libc
+`putchar`; in RTL the Verilog backend emits a simulation-only
+`$write("%c", byte)` in the call's state, guarded by `ifndef SYNTHESIS`, and
+the call returns 0 in hardware. Output therefore costs nothing in synthesis and
+no capability, port or memory region is added. Numeric prints keep their
+`PRINTF=` diagnostic form.
 `for-in` over ranges/arrays lowers to ordinary loops. Non-actor RTL reaches the
 shared memory port; actor programs reject arrays because their kernels cannot
 share that bus. Protocol-extension defaults add no capability either: each

@@ -22,6 +22,16 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift S7b string output**: `print` of a String (literal, variable,
+  concatenation or temporary) now emits each character, with the separators
+  and trailing newline of a string-containing print written the same way, so
+  native output matches `swiftc` byte for byte. Natively the characters go
+  through libc `putchar`; in RTL the Verilog backend turns each call into a
+  simulation-only `$write("%c")` and returns 0 in synthesized hardware,
+  mirroring `printf`, so output appears in Verilator and costs no LUTs or BRAM.
+  Numeric prints keep their `PRINTF=` diagnostic form. Added swiftc-oracle
+  output tests, a raw-text Verilator check and Yosys synthesis of a printing
+  kernel; updated Swift/runtime/roadmap/M10 docs.
 - **Swift S7a ASCII String values**: added the `String` type with ASCII
   literals and `\n`/`\t`/`\r`/`\0`/`\\`/`\"`/`\'` escapes, value-semantics
   locals and copies, `+` concatenation (clamped to the 64-character storage,

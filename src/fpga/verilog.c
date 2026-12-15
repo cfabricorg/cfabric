@@ -723,9 +723,12 @@ static void emit_verilog_core(const IPCore *core) {
         const Node *n = &g_cf.nodes[i];
         if (n->flags & FLAG_DEAD) continue;
         if (n->op == OP_EXTERN_CALL) {
-            if (strcmp(g_cf.externs[n->imm].name, "printf") != 0) {
+            const char *ename = g_cf.externs[n->imm].name;
+            /* printf is simulation-only output; putchar (S7b string output)
+             * is simulation-only byte output and lowers to a no-op in RTL. */
+            if (strcmp(ename, "printf") != 0 && strcmp(ename, "putchar") != 0) {
                 cf_die(0, "--verilog: external call '%s' is not synthesizable RTL",
-                       g_cf.externs[n->imm].name);
+                       ename);
             }
         }
         if (n->op == OP_MEM_LD || n->op == OP_MEM_ST) has_mem_op = true;
@@ -2091,6 +2094,32 @@ static void emit_verilog_core(const IPCore *core) {
                     v_printf("            // synthesis translate_on\n");
                     v_printf("`endif\n");
                 }
+            }
+        }
+        if (!(pn->flags & FLAG_DEAD) && pn->op == OP_EXTERN_CALL &&
+            strcmp(g_cf.externs[pn->imm].name, "putchar") == 0) {
+            /* S7b: one simulation-only character write per call. */
+            uint32_t arg_at = UINT32_MAX;
+            uint32_t bstart = s_bb_start[s_node_bb[i]];
+            for (uint32_t j = bstart; j < i; j++) {
+                const Node *an = &g_cf.nodes[j];
+                if (an->flags & FLAG_DEAD) continue;
+                if (an->op == OP_CORE_CALL || an->op == OP_CORE_TAIL ||
+                    an->op == OP_EXTERN_CALL || an->op == OP_CALL_IND) {
+                    arg_at = UINT32_MAX;
+                    continue;
+                }
+                if (an->op == OP_ARG && (an->aux & 0x3Fu) == 0) arg_at = j;
+            }
+            if (arg_at != UINT32_MAX) {
+                v_printf("`ifndef SYNTHESIS\n");
+                v_printf("            // synthesis translate_off\n");
+                v_printf("            if (state == ST_BB%u) $write(\"%%c\", ",
+                         s_node_bb[i] + 1);
+                emit_verilog_wire_ref(g_cf.nodes[arg_at].in0, s_node_bb[i]);
+                v_printf(");\n");
+                v_printf("            // synthesis translate_on\n");
+                v_printf("`endif\n");
             }
         }
         for (uint32_t k = 0; k < num_call_nodes; k++) {

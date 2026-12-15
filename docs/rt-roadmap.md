@@ -418,9 +418,9 @@ constructors, short-circuit `&&`/`||`, distinct `Bool` semantics, non-scalar
 class/struct/enum protocol conformers with tag dispatch, mutating value methods,
 protocol properties and protocol-extension default methods, S6a/S6b/S6c/S6d/S6e/
 S6f bounded `[Int]` arrays with parameters, returns, ranges, slices, `inout`
-element mutation, whole-array replacement and dynamic members/methods, S7a
-ASCII `String` values with concatenation, comparison and prefix/suffix
-queries, compared against `swiftc -O`.
+element mutation, whole-array replacement and dynamic members/methods, S7a/S7b
+ASCII `String` values with concatenation, comparison, prefix/suffix queries and
+printing, compared against `swiftc -O`.
 
 Division is the first feature that cost real hardware — about 800 LUTs for the
 divider, paid by every program because the opcodes live in the interpreter — and
@@ -551,9 +551,15 @@ pointer plus a character count over one-character words, so literals,
 concatenation, lexicographic comparison, `count`, `isEmpty` and
 `hasPrefix`/`hasSuffix` are bounded memory loops and slot updates like the
 array operators; concatenation clamps to the 64-character storage and constant
-overflow is a diagnostic. Printing a string needs a character-output capability
-for RTL parity and is deferred to S7b, together with string parameters/returns,
-interpolation and Unicode.
+overflow is a diagnostic. S7b makes strings printable without a capability: a
+string print is the same character loop emitting one `putchar` extern call per
+byte. Natively that resolves to libc `putchar`; in RTL the backend renders the
+call as a simulation-only `$write("%c")` in its state and returns 0 in
+hardware, mirroring the existing `printf` contract. Printed text therefore
+appears on the simulator's stdout, disappears from synthesis at zero LUT/BRAM
+cost, and no port, channel or memory region is added. Numeric prints keep their
+`PRINTF=` diagnostic form. String parameters/returns, interpolation and Unicode
+remain for S7c.
 
 ## What would make this plan wrong
 

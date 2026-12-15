@@ -1567,6 +1567,15 @@ static void sw_print_text(SwiftParser *p, const char *text) {
     sw_emit_printf(p, text, 0, WIRE_NONE);
 }
 
+/* S7b: string output goes through libc putchar natively, and the Verilog
+ * backend turns the same call into a simulation-only $write("%c"). */
+static void sw_emit_putchar(SwiftParser *p, uint16_t value) {
+    CType i32 = {.base = TY_I32};
+    CType params[1];
+    params[0] = i32;
+    (void)sw_extern_call(p, "putchar", i32, &value, 1, params, 0);
+}
+
 static void sw_print_value(SwiftParser *p, int type, SwVal value, int line) {
     if (type == SW_TYPE_VOID)
         cf_die(line, "swift: cannot print a Void array method result");
@@ -1588,8 +1597,29 @@ static void sw_print_value(SwiftParser *p, int type, SwVal value, int line) {
         cf_die(line, "swift: print of an array is not in the S6a subset");
     if (t->kind == SW_T_RANGE)
         cf_die(line, "swift: print of a range is not in the S6c subset");
-    if (t->kind == SW_T_STRING)
-        cf_die(line, "swift: print of a String is not in the S7a subset");
+    if (t->kind == SW_T_STRING) {
+        unsigned i_slot = sw_new_slot(p->core);
+        sw_write_slot(i_slot, sw_const(0));
+        uint32_t loop = cf_new_label(line);
+        uint32_t body = cf_new_label(line);
+        uint32_t done = cf_new_label(line);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+        uint16_t i = sw_read_slot(i_slot);
+        uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i,
+                                value.w[1], WIRE_NONE, 0);
+        sw_node(OP_BRNZ, 0, 0, more, WIRE_NONE, WIRE_NONE, (int32_t)body);
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)body);
+        uint16_t addr = sw_array_elem_addr(p, value.w[0], i, line);
+        uint16_t ch = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr,
+                              WIRE_NONE, WIRE_NONE, 0);
+        sw_emit_putchar(p, ch);
+        sw_write_slot(i_slot, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1),
+                                      WIRE_NONE, 0));
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+        return;
+    }
     if (t->kind == SW_T_PROTOCOL)
         cf_die(line, "swift: print of a protocol value is not in the subset");
     if (t->kind == SW_T_BOOL) {
@@ -5066,11 +5096,18 @@ static void sw_stmt(SwiftParser *p) {
         }
         sw_expect_sym(p, ")");
         (void)sw_accept_sym(p, ";");
+        int has_string = 0;
+        for (int i = 0; i < nvalues; i++)
+            if (sw_is_string(p, values[i].type)) has_string = 1;
         for (int i = 0; i < nvalues; i++) {
-            if (i > 0) sw_print_text(p, " ");
+            if (i > 0) {
+                if (has_string) sw_emit_putchar(p, sw_const(' '));
+                else sw_print_text(p, " ");
+            }
             sw_print_value(p, values[i].type, values[i], tok.line);
         }
-        sw_print_text(p, "\n");
+        if (has_string) sw_emit_putchar(p, sw_const('\n'));
+        else sw_print_text(p, "\n");
         return;
     }
     if (tok.kind == SW_SYM && !strcmp(tok.text, "(") &&

@@ -276,7 +276,6 @@ def main():
          "requires an array variable"),
         ("[1, 2].append(3)", "requires an array variable"),
         ("var a = [1]; a.sort()", "array method 'sort' is not in the S6e subset"),
-        ("let s = \"a\"; print(s)", "print of a String is not in the S7a subset"),
         ("func f(_ s: String) {}; print(1)",
          "string parameters are not in the S7a subset"),
         ("func f() -> String { return \"a\" }; print(1)",
@@ -2125,6 +2124,28 @@ if u {
 }
 print(t)
 """, 231111),
+        "strings_print": (r"""let a = "hello"
+print("Hello, CFabric")
+print(a)
+var b = "cf" + "abric"
+print(b)
+print("tab\tend")
+print("line1\nline2")
+print("quote\"slash\\done")
+print("", "x")
+print(42, "mixed")
+print(b.count, b.hasPrefix("cf"))
+""", """Hello, CFabric
+hello
+cfabric
+tab	end
+line1
+line2
+quote"slash\\done
+ x
+42 mixed
+7 true
+"""),
     }
     def expected_text(want):
         return want if isinstance(want, str) else f"{want}\n"
@@ -2168,6 +2189,37 @@ print(t)
                 assert f"PRINTF={want}" in sim.stdout, sim.stdout
                 if forbid is not None:
                     assert forbid not in sim.stdout, sim.stdout
+
+            print_rtl_source = r"""func greet(_ n: Int) -> Int {
+    var s = "hi"
+    if n > 0 {
+        s = "hello"
+    }
+    print(s)
+    print(s + ", world")
+    return s.count
+}
+var n = greet(1)
+print(n)
+var t = "a\tb"
+print(t)
+"""
+
+            def run_rtl_text(name, source, want):
+                out = Path(tmp) / f"{name}.v"
+                r = compiler("--verilog", "--tb", "--lang=swift", "-e", source,
+                             "-o", str(out))
+                assert r.returncode == 0, r.stderr
+                obj = Path(tmp) / f"obj_{name}"
+                b = subprocess.run(["verilator", "--binary", "--Wno-lint",
+                                    "--top-module", "tb_main", "--Mdir", str(obj),
+                                    "-o", "sim", str(out)], capture_output=True,
+                                   text=True, timeout=600)
+                assert b.returncode == 0, b.stderr
+                sim = subprocess.run([str(obj / "sim")], capture_output=True,
+                                     text=True, timeout=120)
+                for frag in (want if isinstance(want, (list, tuple)) else [want]):
+                    assert frag in sim.stdout, sim.stdout
 
             def run_actor_rtl(name, source, want, channels):
                 out = Path(tmp) / f"{name}.v"
@@ -2618,12 +2670,17 @@ print(t)
             run_rtl("array_methods_rtl",
                     s2_cases["array_methods_rtl"][0], 306114)
             run_rtl("strings_rtl", s2_cases["strings_rtl"][0], 231111)
+            run_rtl_text("strings_print_rtl", print_rtl_source,
+                         ["hello\nhello, world\n", "a\tb\n"])
             if shutil.which("yosys"):
-                for name in ("inout_arrays_rtl", "inout_replace_rtl",
-                             "array_methods_rtl", "strings_rtl"):
+                synth_cases = [(name, s2_cases[name][0]) for name in
+                               ("inout_arrays_rtl", "inout_replace_rtl",
+                                "array_methods_rtl", "strings_rtl")]
+                synth_cases.append(("strings_print_rtl", print_rtl_source))
+                for name, source in synth_cases:
                     design = Path(tmp) / f"{name}_design.v"
-                    d = compiler("--verilog", "--lang=swift", "-e",
-                                 s2_cases[name][0], "-o", str(design))
+                    d = compiler("--verilog", "--lang=swift", "-e", source,
+                                 "-o", str(design))
                     assert d.returncode == 0, d.stderr
                     js = Path(tmp) / f"{name}.json"
                     syn = subprocess.run(
