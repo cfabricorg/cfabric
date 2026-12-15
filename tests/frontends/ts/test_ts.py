@@ -632,6 +632,45 @@ def test_source_imports():
         run(app, expected=1, error="items.ts:2: TypeScript: expected number")
 
 
+def test_default_imports():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / "values.ts").write_text("""
+            export interface Value { name: string; }
+            export declare var host: Value;
+            declare function log(text: string): void;
+            export const name = "shared";
+            export default {name};
+        """)
+        (root / "read.ts").write_text("""
+            import entry, {type Value, name} from "./values.ts";
+            export default function read(item: Value): string {
+                return entry.name + ":" + item.name + ":" + name;
+            }
+        """)
+        (root / "make.ts").write_text("""
+            export default function(s: string): unknown { return {name: s}; }
+        """)
+        app = root / "app.ts"
+        app.write_text("""
+            import read from "./read";
+            import {default as make} from "./make";
+            import item from "./values.js";
+            console.log(read(make("local")));
+            console.log(item.name);
+        """)
+        for no_opt in (False, True):
+            run(app, no_opt=no_opt, stdout="shared:local:shared\nshared\n")
+        app.write_text('import {host} from "./values"; console.log(host.name);')
+        run(app, expected=1, error="ambient 'host' requires a host implementation")
+        app.write_text('import {read} from "./read";')
+        run(app, expected=1, error="'read' is not exported")
+        app.write_text('declare function external(): void; external();')
+        run(app, expected=1, error="ambient 'external' requires a host implementation")
+        app.write_text('declare global { const value: number; } export {};')
+        run("--emit-only", app)
+
+
 def test_native_imports():
     with tempfile.TemporaryDirectory() as directory:
         directory = Path(directory)
@@ -842,6 +881,7 @@ if __name__ == "__main__":
         test_loops()
         test_default_parameters()
         test_source_imports()
+        test_default_imports()
         test_native_imports()
         test_mixed_link()
         test_library()

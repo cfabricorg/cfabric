@@ -79,11 +79,14 @@ embedded programs. Exception handlers and general constructors are unsupported.
 
 ## TypeScript modules
 
-Use relative named imports such as `import {read as load, type Item} from "./items.ts";`.
+Use relative imports such as `import items, {read as load, type Item} from "./items.ts";`.
 The compiler resolves `.ts`, `.js` and extensionless paths beside the importing
 file. An explicit `import type` needs no runtime file. Each dependency runs
-once before its importer. Cyclic imports are diagnosed. Default imports are
-reserved for native modules.
+once before its importer. Cyclic imports are diagnosed. Default exports can
+be function declarations or value expressions. Native registry specs still
+use a default import. Ambient variable and function declarations and
+`declare global` blocks provide no runtime implementation. References to
+ambient bindings need an implementation from the host.
 
 Functions, module-level `const` declarations, enums, interfaces and type aliases
 can be exported. Enums accept string and decimal number literals, including
