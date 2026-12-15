@@ -1732,6 +1732,22 @@ static bool glib_constant(VParser *p, CfStr prefix, CfStr owner, CfStr name, VEx
         }
         return false;
     }
+    if (cf_str_eq(owner, CF_STR_LIT("Math"))) {
+        static const struct { const char *name; double value; } math[] = {
+            {"E", 2.7182818284590452354}, {"PI", 3.14159265358979323846},
+            {"LN2", 0.69314718055994530942}, {"LN10", 2.30258509299404568402},
+            {"PI_2", 1.57079632679489661923}, {"PI_4", 0.78539816339744830962},
+            {"SQRT2", 1.41421356237309504880}, {"LOG_2_BASE_10", 0.30102999566398119521},
+        };
+        for (size_t i = 0; i < sizeof(math) / sizeof(*math); i++) {
+            if (!cf_str_eq(name, cf_str_cstr(math[i].name))) continue;
+            VConstant constant = {.type = VT(TY_F64)};
+            memcpy(&constant.bits, &math[i].value, sizeof(math[i].value));
+            *result = vala_constant(p, constant);
+            return true;
+        }
+        return false;
+    }
     if (!cf_str_eq(owner, CF_STR_LIT("Path"))) return false;
     bool directory = cf_str_eq(name, CF_STR_LIT("DIR_SEPARATOR")) ||
                      cf_str_eq(name, CF_STR_LIT("DIR_SEPARATOR_S"));
