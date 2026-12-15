@@ -885,7 +885,7 @@ def test_exceptions():
                     const n = recurse(4);
                     return "skipped";
                 } catch (e: unknown) {
-                    console.log(e.name);
+                    console.log((e as Error).name);
                     throw e;
                 }
             } catch (outer: any) { return outer.message; }
