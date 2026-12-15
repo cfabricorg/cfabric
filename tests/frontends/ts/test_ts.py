@@ -2527,6 +2527,12 @@ def test_node_url():
 
 
 def test_node_util():
+    run("--lang=ts", "-e", """
+        import {parseArgs} from "node:util";
+        async function parse() { return parseArgs({options: {}, args: ["--bogus"]}); }
+        parse().catch(e => console.log(e.code, e.message));
+        console.log(new Error("failed"), new TypeError(), {name:"Error", message:"ordinary"});
+    """, stdout="ERR_PARSE_ARGS_UNKNOWN_OPTION unknown option: --bogus\nError: failed TypeError [object Object]\n")
     source = """
         import {parseArgs} from "node:util";
         const options = {

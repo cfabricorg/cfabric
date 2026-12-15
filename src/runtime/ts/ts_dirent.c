@@ -30,9 +30,7 @@ static CfTsAny *cf_ts_dir_error(const CfTsString *name, const char *op, int err)
         char *path = cf_ts_fs_path(name);
         cf_ts_fs_error(op, path);
     }
-    CfTsAny *error = __cf_ts_any_object();
-    cf_ts_node_field(error, "name", cf_ts_box_owned_string(cf_ts_node_text("Error")));
-    cf_ts_node_field(error, "message", cf_ts_box_owned_string(cf_ts_node_text(strerror(err))));
+    CfTsAny *error = cf_ts_native_error("Error", strerror(err));
     cf_ts_node_field(error, "path", cf_ts_box_owned_string(__cf_ts_string_retain((CfTsString *)name)));
     cf_ts_node_field(error, "syscall", cf_ts_box_owned_string(cf_ts_node_text(op)));
     cf_ts_node_field(error, "errno", __cf_ts_any_from_number(-err));

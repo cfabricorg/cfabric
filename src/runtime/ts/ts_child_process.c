@@ -159,9 +159,7 @@ CfTsAny *__cf_ts_child_run(const CfTsString *command, const CfTsAny *args, const
             char message[96];
             snprintf(message, sizeof(message), "execSync failed with status %d", code);
             if (!cf_ts_guard_depth) cf_ts_core_error(message);
-            CfTsAny *error = __cf_ts_any_object();
-            cf_ts_node_field(error, "name", cf_ts_box_owned_string(cf_ts_node_text("Error")));
-            cf_ts_node_field(error, "message", cf_ts_box_owned_string(cf_ts_node_text(message)));
+            CfTsAny *error = cf_ts_native_error("Error", message);
             cf_ts_node_field(error, "status", __cf_ts_any_from_number(code));
             cf_ts_node_field(error, "stdout", output);
             cf_ts_node_field(error, "stderr", errors);
@@ -180,8 +178,7 @@ CfTsAny *__cf_ts_child_run(const CfTsString *command, const CfTsAny *args, const
     CfTsAny *events = sync ? result : ((TsAggregate *)result)->events;
     cf_ts_node_field(result, "pid", __cf_ts_any_from_number(pid));
     if (failure) {
-        CfTsAny *error = __cf_ts_any_object();
-        cf_ts_node_field(error, "message", cf_ts_box_owned_string(cf_ts_node_text(strerror(failure))));
+        CfTsAny *error = cf_ts_native_error("Error", strerror(failure));
         cf_ts_node_field(error, "errno", __cf_ts_any_from_number(-failure));
         if (failure == ENOENT)
             cf_ts_node_field(error, "code", cf_ts_box_owned_string(cf_ts_node_text("ENOENT")));

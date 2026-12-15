@@ -227,7 +227,7 @@ CfTsAny *__cf_ts_intrinsic(CfTsString *name) {
 }
 
 CfTsAny *__cf_ts_unbound(CfTsString *name) {
-    CfTsAny *error = __cf_ts_any_object();
+    CfTsAny *error = __cf_ts_error_object();
     cf_ts_node_field(error, "name", cf_ts_box_owned_string(cf_ts_node_text("ReferenceError")));
     cf_ts_node_field(error, "message", __cf_ts_any_from_string(name));
     __cf_ts_raise(error, false);

@@ -2,9 +2,7 @@
  * comparators. Read the element again on each step, using the initial length. */
 static CfTsAny *cf_ts_type_error(const char *message) {
     if (!cf_ts_guard_depth) cf_ts_core_error(message);
-    CfTsAny *error = __cf_ts_any_object();
-    cf_ts_node_field(error, "name", cf_ts_box_owned_string(cf_ts_node_text("TypeError")));
-    cf_ts_node_field(error, "message", cf_ts_box_owned_string(cf_ts_node_text(message)));
+    CfTsAny *error = cf_ts_native_error("TypeError", message);
     __cf_ts_raise(error, false);
     return 0;
 }

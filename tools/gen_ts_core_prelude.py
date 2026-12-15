@@ -102,6 +102,7 @@ typedef struct {
     unsigned char file_type;
     unsigned char regexp;
     bool file_url;
+    bool error;
     bool frozen;
 } TsAggregate;
 
@@ -234,6 +235,7 @@ static void cf_ts_core_part_boolean(CfTsStringPart *part, bool value) {
     else cf_ts_core_part_ascii(part, "false", 5);
 }
 
+static CfTsString *cf_ts_error_text(const CfTsAny *error);
 static void cf_ts_core_part_any(CfTsStringPart *part, const CfTsAny *value) {
     if (value->tag == CF_TS_BIGINT) {
         part->kind = CF_TS_PART_OWNED_STRING;
@@ -252,6 +254,12 @@ static void cf_ts_core_part_any(CfTsStringPart *part, const CfTsAny *value) {
         part->kind = CF_TS_PART_STRING;
         part->value.string = value->as.string;
         part->length = value->as.string->length;
+        return;
+    }
+    if (value->tag == CF_TS_OBJECT && ((const TsAggregate *)value)->error) {
+        part->kind = CF_TS_PART_OWNED_STRING;
+        part->value.string = cf_ts_error_text(value);
+        part->length = part->value.string->length;
         return;
     }
     if (value->tag == CF_TS_OBJECT && ((const TsAggregate *)value)->file_url) {

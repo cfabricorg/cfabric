@@ -506,7 +506,7 @@ static TsValue error_value(TsParser *p, TsToken name) {
         coerce(p, name.line, TS_TYPE_STRING, expression(p, 1));
     take(p, ',');
     expect(p, ')', "')' after error message");
-    TsValue out = runtime_call(p, CF_STR_LIT("__cf_ts_any_object"), TS_TYPE_ANY, NULL, 0);
+    TsValue out = runtime_call(p, CF_STR_LIT("__cf_ts_error_object"), TS_TYPE_ANY, NULL, 0);
     set_property(p, out, ascii_literal(p, CF_STR_LIT("name")), ascii_literal(p, name.text), name.line);
     set_property(p, out, ascii_literal(p, CF_STR_LIT("message")), message, name.line);
     return out;

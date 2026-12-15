@@ -65,9 +65,7 @@ static void *cf_ts_regex_open(const CfTsString *pattern, unsigned flags) {
 
 static CfTsAny *cf_ts_regex_error(const char *message) {
     if (!cf_ts_guard_depth) cf_ts_core_error(message);
-    CfTsAny *error = __cf_ts_any_object();
-    cf_ts_node_field(error, "name", cf_ts_box_owned_string(cf_ts_node_text("SyntaxError")));
-    cf_ts_node_field(error, "message", cf_ts_box_owned_string(cf_ts_node_text(message)));
+    CfTsAny *error = cf_ts_native_error("SyntaxError", message);
     __cf_ts_raise(error, false);
     return 0;
 }

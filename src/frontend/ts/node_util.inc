@@ -12,7 +12,7 @@ static TsValue parse_util_call(TsParser *p, uint32_t method, int line) {
         TsValue config = coerce(p, line, TS_TYPE_ANY, expression(p, 1));
         take(p, ',');
         expect(p, ')', "')' after parseArgs configuration");
-        return call_builtin(p, CF_STR_LIT("__cf_ts_parse_args"), TS_TYPE_ANY, &config, 1);
+        return throwing_builtin(p, CF_STR_LIT("__cf_ts_parse_args"), TS_TYPE_ANY, &config, 1);
     }
     TsValue args[2];
     args[0] = coerce(p, line, TS_TYPE_STRING, expression(p, 1));

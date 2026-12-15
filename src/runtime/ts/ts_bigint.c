@@ -18,9 +18,7 @@ static void bi_drop(CfTsBigInt *b) { free(b); }
 static void *bi_error(const char *name, const char *message) {
     CfTsAny *error;
     if (!cf_ts_guard_depth) cf_ts_core_error(message);
-    error = __cf_ts_any_object();
-    cf_ts_node_field(error, "name", cf_ts_box_owned_string(cf_ts_node_text(name)));
-    cf_ts_node_field(error, "message", cf_ts_box_owned_string(cf_ts_node_text(message)));
+    error = cf_ts_native_error(name, message);
     __cf_ts_raise(error, false);
     return 0;
 }

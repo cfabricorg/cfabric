@@ -26,7 +26,6 @@ static CfTsProperty *cf_ts_option(const CfTsAny *options, const CfTsString *word
             if (alias->as.string->text[0] == word->text[pos]) return item;
         }
     }
-    cf_ts_core_error("parseArgs unknown option");
     return 0;
 }
 
@@ -47,6 +46,21 @@ static void cf_ts_option_store(CfTsAny *values, CfTsProperty *option, CfTsAny *v
         __cf_ts_array_push(group, value);
     } else __cf_ts_object_set(values, option->key, value);
     __cf_ts_any_release(value);
+}
+
+/* Bad user input must reach the caller's catch handler. */
+static CfTsAny *cf_ts_option_error(CfTsAny *values, CfTsAny *positionals, const CfTsString *word,
+                                    const char *code, const char *message) {
+    CfTsAny *error = __cf_ts_error_object();
+    CfTsString *label = cf_ts_node_text(message);
+    cf_ts_node_field(error, "name", cf_ts_box_owned_string(cf_ts_node_text("TypeError")));
+    cf_ts_node_field(error, "message", cf_ts_box_owned_string(cf_ts_diagnostic(label, word)));
+    cf_ts_node_field(error, "code", cf_ts_box_owned_string(cf_ts_node_text(code)));
+    __cf_ts_string_release(label);
+    __cf_ts_any_release(values);
+    __cf_ts_any_release(positionals);
+    __cf_ts_raise(error, false);
+    return 0;
 }
 
 CfTsAny *__cf_ts_parse_args(const CfTsAny *config) {
@@ -71,7 +85,8 @@ CfTsAny *__cf_ts_parse_args(const CfTsAny *config) {
         CfTsString *word = arg->as.string;
         size_t length = word->length;
         if (stop || length < 2 || word->text[0] != '-') {
-            if (!allow) cf_ts_core_error("parseArgs unexpected positional argument");
+            if (!allow) return cf_ts_option_error(values, positionals, word,
+                "ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL", "unexpected positional argument");
             __cf_ts_array_push(positionals, arg);
             continue;
         }
@@ -81,21 +96,23 @@ CfTsAny *__cf_ts_parse_args(const CfTsAny *config) {
             stop = true;
             continue;
         }
-        if (!options) cf_ts_core_error("parseArgs unknown option");
         while (pos < length) {
             size_t end = 0;
             if (long_name) {
                 end = pos;
                 while (end < length && word->text[end] != '=') end++;
             }
-            CfTsProperty *option = cf_ts_option(options, word, pos, end);
+            CfTsProperty *option = options ? cf_ts_option(options, word, pos, end) : 0;
+            if (!option) return cf_ts_option_error(values, positionals, word,
+                "ERR_PARSE_ARGS_UNKNOWN_OPTION", "unknown option");
             CfTsAny *type = cf_ts_node_get(option->value, "type");
             if (!type) cf_ts_core_error("parseArgs missing option type");
             cf_ts_core_expect_tag(type, CF_TS_STRING, "option type");
             pos = long_name ? end : pos + 1;
             CfTsAny *value;
             if (cf_ts_node_equal(type->as.string, "boolean")) {
-                if (long_name && end != length) cf_ts_core_error("parseArgs boolean option takes no value");
+                if (long_name && end != length) return cf_ts_option_error(values, positionals, word,
+                    "ERR_PARSE_ARGS_INVALID_OPTION_VALUE", "boolean option takes no value");
                 value = __cf_ts_any_from_bool(true);
             } else if (cf_ts_node_equal(type->as.string, "string")) {
                 if (pos < length) {
@@ -103,11 +120,13 @@ CfTsAny *__cf_ts_parse_args(const CfTsAny *config) {
                     value = cf_ts_box_owned_string(cf_ts_node_slice(word, pos, length));
                     pos = length;
                 } else {
-                    if (++i == items->length) cf_ts_core_error("parseArgs missing option value");
+                    if (++i == items->length) return cf_ts_option_error(values, positionals, word,
+                        "ERR_PARSE_ARGS_INVALID_OPTION_VALUE", "missing option value");
                     value = items->entries[i].value;
                     cf_ts_core_expect_tag(value, CF_TS_STRING, "option value");
                     if (value->as.string->length > 1 && value->as.string->text[0] == '-')
-                        cf_ts_core_error("parseArgs ambiguous option value");
+                        return cf_ts_option_error(values, positionals, word,
+                            "ERR_PARSE_ARGS_INVALID_OPTION_VALUE", "ambiguous option value");
                     __cf_ts_any_retain(value);
                 }
             } else cf_ts_core_error("parseArgs unknown option type");
