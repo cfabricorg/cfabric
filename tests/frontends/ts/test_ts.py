@@ -135,6 +135,48 @@ def test_strings():
                 error="TypeScript needs two objects")
 
 
+def test_bigint_values():
+    source = """
+        function id(value: bigint): bigint { return value; }
+        function main(): void {
+            const value = id(12345678901234567890123456789012345678901234567890n);
+            console.log(value.toString());
+            console.log(`hex=${0xffff_ffff_ffff_ffffn.toString(16)}`);
+            console.log(typeof value + "/" + !0n);
+            console.log([0b1010n, 0o177n, BigInt(true), BigInt(" -42 ")].join("/"));
+            const boxed: any = BigInt("0xffffffffffffffff");
+            console.log(boxed === 18446744073709551615n);
+            console.log(boxed.toString(36));
+            console.log(0n !== 0);
+            console.log(BigInt(9007199254740992));
+            console.log(Number(9007199254740993n));
+            console.log(Number(9007199254740995n));
+            console.log(BigInt("0b11"));
+        }
+    """
+    expected = ("12345678901234567890123456789012345678901234567890\n"
+                "hex=ffffffffffffffff\nbigint/true\n10/127/1/-42\ntrue\n3w5e11264sgsf\n"
+                "true\n9007199254740992\n9007199254740992\n9007199254740996\n3\n")
+    run("--parse-only", "--lang=ts", "-e", source)
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=expected, no_opt=no_opt)
+    if platform.machine().lower() in ("arm64", "aarch64") and sys.platform in ("darwin", "linux"):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "big.ts"
+            path.write_text(source)
+            run("--exe", "-o", path.with_suffix(""), path)
+            run(program=path.with_suffix(""), stdout=expected)
+    for expr, error in (
+        ("1.2n", "numeric literal"), ("1e3n", "numeric literal"), ("0xff_n", "separator"),
+        ("1__2n", "separator"), ("01n", "leading zero"), ("BigInt(1.5)", "integer"),
+        ('BigInt("-0x12")', "invalid BigInt"), ("1n.toString(37)", "radix"),
+        ("JSON.stringify({x: 1n})", "serialize a BigInt"),
+    ):
+        run("--lang=ts", "-e", f"console.log({expr});", expected=1, error=error)
+    run("--lang=ts", "-e", "function main(): void { const x: any = 1; const y: bigint = x; }",
+        expected=1, error="expected bigint")
+
+
 def test_dynamic_values():
     source = """
         function add(left: any, right: any): any {
@@ -1743,6 +1785,7 @@ if __name__ == "__main__":
     if platform.machine().lower() in ("arm64", "aarch64", "x86_64", "amd64"):
         test_cli()
         test_strings()
+        test_bigint_values()
         test_dynamic_values()
         test_json()
         test_concat_lowering()

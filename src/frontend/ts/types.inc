@@ -28,7 +28,7 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
         return TS_TYPE_ANY;
     }
     if (!native_spec && (take(p, TS_UNDEFINED) || take(p, TS_NULL) || take(p, TS_STRING) ||
-                         take(p, TS_NUM) || take(p, TS_TRUE) || take(p, TS_FALSE)))
+                         take(p, TS_NUM) || take(p, TS_BIGINT) || take(p, TS_TRUE) || take(p, TS_FALSE)))
         return TS_TYPE_ANY;
     if (take(p, TS_NAME)) {
         if (p->syntax_only) {
@@ -44,6 +44,7 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
         if (cf_str_eq(tok.text, CF_STR_LIT("number"))) return TY_F64;
         if (cf_str_eq(tok.text, CF_STR_LIT("boolean"))) return TY_BOOL;
         if (!native_spec && cf_str_eq(tok.text, CF_STR_LIT("string"))) return TS_TYPE_STRING;
+        if (!native_spec && cf_str_eq(tok.text, CF_STR_LIT("bigint"))) return TS_TYPE_BIGINT;
         if (!native_spec) {
             const TsBinding *binding = find_binding(p->file, tok.text);
             bool record = cf_str_eq(tok.text, CF_STR_LIT("Record"));
@@ -97,6 +98,7 @@ static const char *type_name(uint8_t type) {
     case TY_F64: return "number";
     case TS_TYPE_STRING: case TS_TYPE_CONCAT: return "string";
     case TS_TYPE_ANY: return "any";
+    case TS_TYPE_BIGINT: return "bigint";
     default: return "void";
     }
 }
@@ -107,7 +109,7 @@ static void require_type(int line, uint8_t expected, uint8_t actual) {
 }
 
 static bool managed_type(uint8_t type) {
-    return type == TS_TYPE_STRING || type == TS_TYPE_ANY;
+    return type == TS_TYPE_STRING || type == TS_TYPE_ANY || type == TS_TYPE_BIGINT;
 }
 
 static CType abi_type(uint8_t type) {
@@ -117,6 +119,7 @@ static CType abi_type(uint8_t type) {
 static uint8_t literal_type(int kind) {
     switch (kind) {
     case TS_NUM: return TY_F64;
+    case TS_BIGINT: return TS_TYPE_BIGINT;
     case TS_TRUE: case TS_FALSE: return TY_BOOL;
     case TS_STRING: return TS_TYPE_STRING;
     case TS_NULL: case TS_UNDEFINED: return TS_TYPE_ANY;

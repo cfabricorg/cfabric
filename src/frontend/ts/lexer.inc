@@ -111,26 +111,45 @@ static void advance(TsLexer *lex) {
         if (*s != quote) cf_die(line, "TypeScript: unterminated string literal");
         s++;
         kind = TS_STRING;
-    } else if (*s == '0' && (s[1] == 'x' || s[1] == 'X')) {
-        s += 2;
-        if (!isxdigit((unsigned char)*s)) cf_die(line, "TypeScript: expected hexadecimal digits");
-        while (isxdigit((unsigned char)*s)) s++;
-        if (name_start(*s)) cf_die(line, "TypeScript: invalid hexadecimal literal");
-        kind = TS_NUM;
     } else if (digit(*s) || (*s == '.' && digit(s[1]))) {
-        if (*s == '0' && digit(s[1])) cf_die(line, "TypeScript: leading zero in decimal literal");
-        while (digit(*s)) s++;
-        if (*s == '.') {
+        unsigned radix = *s == '0' ? bi_prefix(s[1]) : 0;
+        if (radix) {
+            s += 2;
+            if (bi_digit(*s) >= radix)
+                cf_die(line, radix == 16 ? "TypeScript: expected hexadecimal digits" :
+                                          "TypeScript: expected digits after radix prefix");
+        } else {
+            if (*s == '0' && (digit(s[1]) || s[1] == '_'))
+                cf_die(line, "TypeScript: leading zero in decimal literal");
+            radix = 10;
+        }
+        bool separated = false;
+        while (bi_digit(*s) < radix) {
+            s++;
+            if (*s == '_') {
+                separated = true;
+                if (bi_digit(*++s) >= radix) cf_die(line, "TypeScript: invalid digit separator");
+            }
+        }
+        kind = TS_NUM;
+        if (*s == 'n') {
+            kind = TS_BIGINT;
+            s++;
+        } else if (separated || radix == 2 || radix == 8) {
+            cf_die(line, "TypeScript: expected 'n' after BigInt digits");
+        }
+        if (kind == TS_NUM && radix == 10 && *s == '.') {
             s++;
             while (digit(*s)) s++;
         }
-        if (*s == 'e' || *s == 'E') {
+        if (kind == TS_NUM && radix == 10 && (*s == 'e' || *s == 'E')) {
             s++;
             if (*s == '+' || *s == '-') s++;
             if (!digit(*s)) cf_die(line, "TypeScript: expected digits in decimal exponent");
             while (digit(*s)) s++;
         }
-        kind = TS_NUM;
+        if (name_start(*s) || digit(*s))
+            cf_die(line, radix == 16 ? "TypeScript: invalid hexadecimal literal" : "TypeScript: invalid numeric literal");
     } else if (*s) {
         s++;
         for (size_t i = 0; i < sizeof(operators) / sizeof(*operators); i++) {

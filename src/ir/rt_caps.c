@@ -50,6 +50,10 @@ static const char s_ts_search_unit[] =
 #include "ts_search_unit.inc"
 ;
 
+static const char s_ts_bigint_unit[] =
+#include "ts_bigint_unit.inc"
+;
+
 static const char s_ts_error_unit[] =
 #include "ts_error_unit.inc"
 ;
@@ -406,6 +410,7 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "bool __cf_ts_any_truthy(const CfTsAny *value) {\n"
             "    if (value->tag == CF_TS_UNDEFINED || value->tag == CF_TS_NULL) return false;\n"
             "    if (value->tag == CF_TS_BOOLEAN) return value->as.boolean;\n"
+            "    if (value->tag == CF_TS_BIGINT) return ((const CfTsBigInt *)value)->length != 0;\n"
             "    if (value->tag == CF_TS_NUMBER)\n"
             "        return value->as.number != 0 && value->as.number == value->as.number;\n"
             "    if (value->tag == CF_TS_STRING) return value->as.string->length != 0;\n"
@@ -671,9 +676,11 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "    string = cf_ts_new_string(length);\n"
             "    out = string->text;\n"
             "    for (i = 0; i < count; i++) {\n"
-            "        if (parts[i].kind == CF_TS_PART_STRING) {\n"
+            "        if (parts[i].kind == CF_TS_PART_STRING || parts[i].kind == CF_TS_PART_OWNED_STRING) {\n"
             "            for (j = 0; j < parts[i].length; j++)\n"
             "                out[j] = parts[i].value.string->text[j];\n"
+            "            if (parts[i].kind == CF_TS_PART_OWNED_STRING)\n"
+            "                __cf_ts_string_release((CfTsString *)parts[i].value.string);\n"
             "        } else {\n"
             "            for (j = 0; j < parts[i].length; j++)\n"
             "                out[j] = (unsigned char)parts[i].ascii[j];\n"
@@ -805,6 +812,11 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "    if (left->tag == CF_TS_UNDEFINED || left->tag == CF_TS_NULL) return true;\n"
             "    if (left->tag == CF_TS_BOOLEAN) return left->as.boolean == right->as.boolean;\n"
             "    if (left->tag == CF_TS_NUMBER) return left->as.number == right->as.number;\n"
+            "    if (left->tag == CF_TS_BIGINT) {\n"
+            "        const CfTsBigInt *a = (const CfTsBigInt *)left, *b = (const CfTsBigInt *)right;\n"
+            "        return a->negative == b->negative && a->length == b->length &&\n"
+            "               !memcmp(a->words, b->words, a->length * sizeof(uint32_t));\n"
+            "    }\n"
             "    if (left->tag == CF_TS_STRING)\n"
             "        return __cf_ts_string_equal(left->as.string, right->as.string);\n"
             "    return left == right;\n"
@@ -895,9 +907,11 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "    fflush(0);\n"
             "    for (i = 0; i < count; i++) {\n"
             "        cf_ts_core_part_to_string(&parts[i]);\n"
-            "        if (parts[i].kind == CF_TS_PART_STRING) {\n"
+            "        if (parts[i].kind == CF_TS_PART_STRING || parts[i].kind == CF_TS_PART_OWNED_STRING) {\n"
             "            for (j = 0; j < parts[i].length; j++)\n"
             "                cf_ts_core_put_unit(&out, parts[i].value.string->text[j]);\n"
+            "            if (parts[i].kind == CF_TS_PART_OWNED_STRING)\n"
+            "                __cf_ts_string_release((CfTsString *)parts[i].value.string);\n"
             "        } else {\n"
             "            for (j = 0; j < parts[i].length; j++)\n"
             "                cf_ts_core_put_unit(&out, (unsigned char)parts[i].ascii[j]);\n"
@@ -1059,6 +1073,7 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "    if (value->tag == CF_TS_UNDEFINED) name = \"undefined\";\n"
             "    if (value->tag == CF_TS_BOOLEAN) name = \"boolean\";\n"
             "    if (value->tag == CF_TS_NUMBER) name = \"number\";\n"
+            "    if (value->tag == CF_TS_BIGINT) name = \"bigint\";\n"
             "    if (value->tag == CF_TS_STRING) name = \"string\";\n"
             "    while (name[n]) n++;\n"
             "    out = cf_ts_new_string(n);\n"
@@ -1146,6 +1161,19 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .group      = CF_RT_GROUP_TS,
         .symbol     = "__cf_ts_fs_read",
         .source     = s_ts_node_unit,
+    },
+    [CF_RT_CAP_TS_BIGINT] = {
+        .name       = "cfrt_ts_bigint",
+        .ret_base   = TY_U32,
+        .ret_ptr    = 1,
+        .param_base = { TY_U32 },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "TypeScript arbitrary-precision integers (CORE, TS runtime)",
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_bigint",
+        .source     = s_ts_bigint_unit,
     },
     [CF_RT_CAP_TS_JSON] = {
         .name       = "cfrt_ts_json",

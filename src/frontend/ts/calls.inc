@@ -18,7 +18,15 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
         args[0] = coerce(p, method.line, TS_TYPE_ANY, receiver);
         return call_builtin(p, CF_STR_LIT("__cf_ts_child_end"), TY_VOID, args, 1);
     }
-    if (cf_str_eq(method.text, CF_STR_LIT("toString"))) return buffer_to_string(p, receiver, method.line);
+    if (cf_str_eq(method.text, CF_STR_LIT("toString"))) {
+        if (p->lex.token.kind == TS_STRING) return buffer_to_string(p, receiver, method.line);
+        args[0] = coerce(p, method.line, TS_TYPE_ANY, receiver);
+        if (take(p, ')')) return call_builtin(p, CF_STR_LIT("__cf_ts_value_text"), TS_TYPE_STRING, args, 1);
+        args[1] = coerce(p, method.line, TY_F64, expression(p, 1));
+        take(p, ',');
+        expect(p, ')', "')' after radix");
+        return call_builtin(p, CF_STR_LIT("__cf_ts_bigint_text"), TS_TYPE_STRING, args, 2);
+    }
     if (cf_str_eq(method.text, CF_STR_LIT("indexOf"))) {
         args[0] = coerce(p, method.line, TS_TYPE_ANY, receiver);
         args[count++] = coerce(p, method.line, TS_TYPE_ANY, expression(p, 1));
@@ -252,6 +260,17 @@ static TsValue parse_call(TsParser *p, TsToken name) {
     uint8_t kind = OP_CORE_CALL;
     int id;
     const TsBinding *binding = find_binding(p->file, name.text);
+    if (!binding && p->lex.token.kind == '(' &&
+        (cf_str_eq(name.text, CF_STR_LIT("BigInt")) || cf_str_eq(name.text, CF_STR_LIT("Number")))) {
+        bool big = cf_str_eq(name.text, CF_STR_LIT("BigInt"));
+        advance(&p->lex);
+        if (!big && take(p, ')')) return number_value(p, 0);
+        TsValue arg = coerce(p, name.line, TS_TYPE_ANY, expression(p, 1));
+        take(p, ',');
+        expect(p, ')', "')' after conversion argument");
+        return call_builtin(p, big ? CF_STR_LIT("__cf_ts_bigint") : CF_STR_LIT("__cf_ts_number"),
+                            big ? TS_TYPE_BIGINT : TY_F64, &arg, 1);
+    }
     if (binding && binding->kind == TS_BUILTIN) return binding->lower(p, binding->id, name.line);
     if (binding && binding->kind == TS_NAMESPACE && take(p, '.')) {
         TsToken member = p->lex.token;

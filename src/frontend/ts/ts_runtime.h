@@ -26,7 +26,8 @@ void __cf_ts_string_log(const CfTsString *string);
 
 typedef struct CfTsAny CfTsAny;
 
-enum CfTsPartKind { CF_TS_PART_STRING, CF_TS_PART_NUMBER, CF_TS_PART_BOOLEAN, CF_TS_PART_ANY };
+enum CfTsPartKind { CF_TS_PART_STRING, CF_TS_PART_NUMBER, CF_TS_PART_BOOLEAN, CF_TS_PART_ANY,
+                    CF_TS_PART_OWNED_STRING };
 typedef struct {
     uint64_t kind;
     union {
@@ -45,6 +46,10 @@ CfTsAny *__cf_ts_any_retain(CfTsAny *value);
 void __cf_ts_any_release(CfTsAny *value);
 CfTsAny *__cf_ts_any_empty(bool is_null);
 CfTsAny *__cf_ts_any_from_number(double number);
+CfTsAny *__cf_ts_bigint(CfTsAny *value);
+void __cf_ts_expect_bigint(const CfTsAny *value);
+double __cf_ts_number(const CfTsAny *value);
+CfTsString *__cf_ts_bigint_text(const CfTsAny *value, double radix);
 CfTsAny *__cf_ts_any_from_bool(bool boolean);
 CfTsAny *__cf_ts_any_from_string(CfTsString *string);
 double __cf_ts_any_expect_number(const CfTsAny *value);

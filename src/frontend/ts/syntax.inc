@@ -220,7 +220,8 @@ static bool syntax_primary(TsParser *p, int min_prec) {
         return false;
     }
     if (take(p, TS_NAME) || take(p, TS_CONSOLE)) return true;
-    if (take(p, TS_THIS) || take(p, TS_SUPER) || take(p, TS_STRING) || take(p, TS_NUM) || take(p, TS_NULL) ||
+    if (take(p, TS_THIS) || take(p, TS_SUPER) || take(p, TS_STRING) || take(p, TS_NUM) ||
+        take(p, TS_BIGINT) || take(p, TS_NULL) ||
         take(p, TS_UNDEFINED) || take(p, TS_TRUE) || take(p, TS_FALSE)) return false;
     if (take(p, '(')) {
         bool target = syntax_expr(p, 1);

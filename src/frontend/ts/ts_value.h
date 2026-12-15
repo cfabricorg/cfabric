@@ -6,6 +6,7 @@
 enum CfTsTag {
     CF_TS_UNDEFINED, CF_TS_NULL, CF_TS_BOOLEAN, CF_TS_NUMBER, CF_TS_STRING, CF_TS_ARRAY, CF_TS_OBJECT,
     CF_TS_BUFFER, /* as.byte_length bytes immediately after the box */
+    CF_TS_BIGINT,
 };
 
 typedef struct {
@@ -34,6 +35,14 @@ struct CfTsAny {
         size_t byte_length;
     } as;
 };
+
+/* One allocation, with little-endian magnitude limbs. A zero has no
+ * significant limbs and never carries a sign. Literal boxes have refs=0. */
+typedef struct {
+    CfTsAny box;
+    uint32_t length, negative;
+    uint32_t words[];
+} CfTsBigInt;
 
 CfTsString *cf_ts_new_string(size_t length);
 CfTsAny *cf_ts_box_owned_string(CfTsString *string);

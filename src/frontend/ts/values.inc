@@ -125,7 +125,8 @@ static TsValue emit_call(TsParser *p, uint8_t kind, int id, TsSignature sig, con
 
 static TsValue runtime_call(TsParser *p, CfStr name, uint8_t result, const TsValue *args, uint8_t count) {
     CType types[TS_MAX_PARAMS];
-    for (uint8_t i = 0; i < count; i++) types[i] = abi_type(args[i].type);
+    for (uint8_t i = 0; i < count; i++)
+        types[i] = abi_type(args[i].type == TS_TYPE_BIGINT ? TS_TYPE_ANY : args[i].type);
     int id = register_extern(name, abi_type(result), types, count, p->lex.token.line);
     return emit_call(p, OP_EXTERN_CALL, id, call_signature(OP_EXTERN_CALL, id), args);
 }
@@ -139,14 +140,15 @@ static bool string_is_literal(TsValue value) {
 }
 
 static void release_value(TsParser *p, TsValue value) {
-    if (value.type == TS_TYPE_ANY)
+    if (value.type == TS_TYPE_BIGINT && g_cf.nodes[value.wire].op == OP_STR_ADDR) return;
+    if (value.type == TS_TYPE_ANY || value.type == TS_TYPE_BIGINT)
         runtime_call(p, CF_STR_LIT("__cf_ts_any_release"), TY_VOID, &value, 1);
     else if (value.type == TS_TYPE_STRING && !string_is_literal(value))
         runtime_call(p, CF_STR_LIT("__cf_ts_string_release"), TY_VOID, &value, 1);
 }
 
 static TsValue retain_value(TsParser *p, TsValue value) {
-    if (value.type == TS_TYPE_ANY) {
+    if (value.type == TS_TYPE_ANY || value.type == TS_TYPE_BIGINT) {
         value.wire = runtime_call(p, CF_STR_LIT("__cf_ts_any_retain"), TS_TYPE_ANY, &value, 1).wire;
         return value;
     }
@@ -166,6 +168,12 @@ static void release_locals(TsParser *p, unsigned first) {
 static TsValue coerce(TsParser *p, int line, uint8_t expected, TsValue value) {
     value = materialize(p, value);
     if (expected == value.type) return value;
+    if (expected == TS_TYPE_ANY && value.type == TS_TYPE_BIGINT)
+        return ts_value(TS_TYPE_ANY, value.wire);
+    if (expected == TS_TYPE_BIGINT && value.type == TS_TYPE_ANY) {
+        runtime_call(p, CF_STR_LIT("__cf_ts_expect_bigint"), TY_VOID, &value, 1);
+        return ts_value(TS_TYPE_BIGINT, value.wire);
+    }
     CfStr helper = {0};
     if (expected == TS_TYPE_ANY) {
         switch (value.type) {

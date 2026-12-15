@@ -64,6 +64,7 @@ void __cf_ts_log_parts(CfTsStringPart *parts, size_t count);
 CfTsAny *cf_ts_box_owned_string(CfTsString *string);
 CfTsAny *__cf_ts_any_empty(bool is_null);
 CfTsAny *__cf_ts_any_from_number(double number);
+CfTsString *__cf_ts_bigint_text(const CfTsAny *value, double radix);
 CfTsString *__cf_ts_string_retain(CfTsString *string);
 void __cf_ts_string_release(CfTsString *string);
 bool __cf_ts_string_equal(const CfTsString *left, const CfTsString *right);
@@ -207,6 +208,12 @@ static void cf_ts_core_part_boolean(CfTsStringPart *part, bool value) {
 }
 
 static void cf_ts_core_part_any(CfTsStringPart *part, const CfTsAny *value) {
+    if (value->tag == CF_TS_BIGINT) {
+        part->kind = CF_TS_PART_OWNED_STRING;
+        part->value.string = __cf_ts_bigint_text(value, 10);
+        part->length = part->value.string->length;
+        return;
+    }
     if (value->tag == CF_TS_UNDEFINED) { cf_ts_core_part_ascii(part, "undefined", 9); return; }
     if (value->tag == CF_TS_NULL) { cf_ts_core_part_ascii(part, "null", 4); return; }
     if (value->tag == CF_TS_BOOLEAN) { cf_ts_core_part_boolean(part, value->as.boolean); return; }

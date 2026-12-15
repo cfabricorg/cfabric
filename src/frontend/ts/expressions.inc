@@ -175,7 +175,7 @@ static uint64_t runtime_part_kind(TsValue value) {
     case TS_TYPE_STRING: return CF_TS_PART_STRING;
     case TY_F64: return CF_TS_PART_NUMBER;
     case TY_BOOL: return CF_TS_PART_BOOLEAN;
-    case TS_TYPE_ANY: return CF_TS_PART_ANY;
+    case TS_TYPE_ANY: case TS_TYPE_BIGINT: return CF_TS_PART_ANY;
     }
     cf_die(0, "TypeScript: invalid concatenation operand");
 }
@@ -286,7 +286,8 @@ static TsValue expression(TsParser *p, int min_precedence) {
         TsValue rhs = expression(p, prec + 1);
         if (prec > 4) {
             lhs = arithmetic(p, tok, lhs, rhs);
-        } else if (prec == 3 && (lhs.type == TS_TYPE_ANY || rhs.type == TS_TYPE_ANY)) {
+        } else if (prec == 3 && (lhs.type == TS_TYPE_ANY || rhs.type == TS_TYPE_ANY ||
+                                lhs.type == TS_TYPE_BIGINT || rhs.type == TS_TYPE_BIGINT)) {
             lhs = dynamic_binary(p, tok, lhs, rhs);
         } else if (prec == 3 && string_like(lhs) && string_like(rhs)) {
             TsValue args[2];

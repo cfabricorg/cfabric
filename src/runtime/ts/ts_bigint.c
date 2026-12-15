@@ -1,0 +1,164 @@
+/* Native BigInts share the ownership convention of boxed JS values. */
+static CfTsBigInt *bi_new(size_t words) {
+    CfTsBigInt *b;
+    if (words > 0x7ffffff) cf_ts_core_error("BigInt size limit exceeded");
+    b = calloc(1, sizeof(CfTsBigInt) + words * sizeof(uint32_t));
+    if (!b) cf_ts_core_error("cannot allocate BigInt");
+    b->box.lifetime.refs = 1;
+    b->box.tag = CF_TS_BIGINT;
+    return b;
+}
+
+#include "bigint.h"
+
+void __cf_ts_expect_bigint(const CfTsAny *value) {
+    cf_ts_core_expect_tag(value, CF_TS_BIGINT, "bigint");
+}
+
+static CfTsBigInt *bi_parse(const CfTsString *s) {
+    size_t i = 0, end = s->length;
+    unsigned radix = 10, negative = 0;
+    CfTsBigInt *b;
+    while (i < end && cf_ts_trim_space(s->text[i])) i++;
+    while (end > i && cf_ts_trim_space(s->text[end - 1])) end--;
+    if (i == end) return bi_new(0);
+    if (s->text[i] == '-' || s->text[i] == '+') {
+        negative = s->text[i] == '-';
+        i++;
+    } else if (end - i >= 2 && s->text[i] == '0' && bi_prefix(s->text[i + 1])) {
+        radix = bi_prefix(s->text[i + 1]);
+        i += 2;
+    }
+    if (i == end) cf_ts_core_error("invalid BigInt string");
+    b = bi_new((end - i + 7) / 8);
+    while (i < end) {
+        unsigned digit = bi_digit(s->text[i++]);
+        if (digit >= radix) cf_ts_core_error("invalid BigInt string");
+        bi_append(b, radix, digit);
+    }
+    if (b->length) b->negative = negative;
+    return b;
+}
+
+/* Decode the exact represented integer, including doubles outside int64_t. */
+static CfTsBigInt *bi_from_double(double n) {
+    uint64_t bits, significand;
+    int exponent, i;
+    CfTsBigInt *b;
+    if (n == 0) return bi_new(0);
+    memcpy(&bits, &n, 8);
+    exponent = (int)((bits >> 52) & 2047) - 1023;
+    significand = (bits & 0xfffffffffffffULL) | 0x10000000000000ULL;
+    if (exponent < 0 || exponent > 1023 ||
+        (exponent < 52 && (significand & ((1ULL << (52 - exponent)) - 1))))
+        cf_ts_core_error("BigInt requires an integer");
+    b = bi_new(1 + exponent / 32);
+    b->negative = (uint32_t)(bits >> 63);
+    b->length = 1 + exponent / 32;
+    for (i = 0; i <= 52 && i <= exponent; i++) {
+        unsigned bit = exponent - i;
+        if ((significand >> (52 - i)) & 1)
+            b->words[bit / 32] |= 1u << (bit % 32);
+    }
+    return b;
+}
+
+CfTsAny *__cf_ts_bigint(CfTsAny *value) {
+    if (value->tag == CF_TS_BIGINT) return __cf_ts_any_retain(value);
+    if (value->tag == CF_TS_NUMBER) return (CfTsAny *)bi_from_double(value->as.number);
+    if (value->tag == CF_TS_BOOLEAN) return (CfTsAny *)bi_from_double(value->as.boolean ? 1.0 : 0.0);
+    if (value->tag == CF_TS_STRING) return (CfTsAny *)bi_parse(value->as.string);
+    cf_ts_core_error("cannot convert value to BigInt");
+    return 0;
+}
+
+static uint32_t bi_div_small(uint32_t *words, uint32_t length, uint32_t divisor) {
+    uint64_t carry = 0;
+    while (length) {
+        length--;
+        carry = (carry << 32) | words[length];
+        words[length] = (uint32_t)(carry / divisor);
+        carry %= divisor;
+    }
+    return (uint32_t)carry;
+}
+
+CfTsString *__cf_ts_bigint_text(const CfTsAny *value, double radix) {
+    const CfTsBigInt *b = (const CfTsBigInt *)value;
+    CfTsString *s;
+    uint32_t *copy;
+    size_t i, n = 0;
+    uint32_t length;
+    __cf_ts_expect_bigint(value);
+    if (!(radix >= 2 && radix < 37)) cf_ts_core_error("BigInt radix must be between 2 and 36");
+    length = b->length;
+    if (!length) {
+        s = cf_ts_new_string(1);
+        s->text[0] = '0';
+        return s;
+    }
+    copy = malloc(length * sizeof(uint32_t));
+    if (!copy) cf_ts_core_error("cannot format BigInt");
+    memcpy(copy, b->words, length * sizeof(uint32_t));
+    s = cf_ts_new_string((size_t)length * 32 + 1);
+    while (length) {
+        uint32_t d = bi_div_small(copy, length, (uint32_t)radix);
+        s->text[n++] = d < 10 ? '0' + d : 'a' + d - 10;
+        if (!copy[length - 1]) length--;
+    }
+    free(copy);
+    if (b->negative) s->text[n++] = '-';
+    for (i = 0; i < n / 2; i++) {
+        uint16_t c = s->text[i];
+        s->text[i] = s->text[n - i - 1];
+        s->text[n - i - 1] = c;
+    }
+    s->length = n;
+    return s;
+}
+
+double __cf_ts_number(const CfTsAny *value) {
+    const CfTsBigInt *b;
+    CfTsString *digits;
+    char text[315];
+    size_t i;
+    double result;
+    if (value->tag == CF_TS_STRING) {
+        CfTsString *s = __cf_ts_string_trim(value->as.string);
+        char *buf = malloc(s->length + 1), *end;
+        if (!buf) cf_ts_core_error("cannot convert string to number");
+        for (i = 0; i < s->length; i++) buf[i] = s->text[i] < 128 ? (char)s->text[i] : '?';
+        buf[i] = 0;
+        result = strtod(buf, &end);
+        if (end != buf + i) result = 0.0 / 0.0;
+        free(buf);
+        __cf_ts_string_release(s);
+        return result;
+    }
+    if (value->tag == CF_TS_OBJECT || value->tag == CF_TS_ARRAY || value->tag == CF_TS_BUFFER)
+        cf_ts_core_error("Number requires a primitive value");
+    if (value->tag != CF_TS_BIGINT) return cf_ts_core_numeric(value);
+    b = (const CfTsBigInt *)value;
+    if (!b->length) return 0;
+    if (b->length == 1) {
+        result = (double)b->words[0];
+        return b->negative ? -result : result;
+    }
+    if (b->length > 32) return b->negative ? -1.0 / 0.0 : 1.0 / 0.0;
+    /* Use strtod's single rounding for all 1024 possible significant bits. */
+    digits = __cf_ts_bigint_text(value, 10);
+    for (i = 0; i < digits->length; i++) text[i] = (char)digits->text[i];
+    text[i] = 0;
+    __cf_ts_string_release(digits);
+    return strtod(text, 0);
+}
+
+CfTsString *__cf_ts_value_text(const CfTsAny *value) {
+    CfTsStringPart part;
+    if (value->tag == CF_TS_BUFFER) return __cf_ts_buffer_text(value);
+    if (value->tag == CF_TS_BIGINT) return __cf_ts_bigint_text(value, 10);
+    if (__cf_ts_nullish(value)) cf_ts_core_error("cannot call toString on null or undefined");
+    part.kind = CF_TS_PART_ANY;
+    part.value.any = value;
+    return __cf_ts_join_parts(&part, 1);
+}

@@ -1,11 +1,15 @@
 /* UTF-16 string pool, scalar constants and collection literals. */
-static uint32_t allocate_literal(size_t length) {
-    if (length > (INT32_MAX - sizeof(CfTsString)) / sizeof(uint16_t))
-        cf_die(0, "TypeScript: string literal is too long");
+static uint32_t literal_storage(size_t bytes) {
     static const char zeroes[sizeof(uint64_t)] = {0};
     size_t padding = (0u - g_cf.str_used) % sizeof(zeroes);
     if (padding) cf_store_literal(zeroes, padding);
-    uint32_t offset = cf_reserve_literal(sizeof(CfTsString) + length * sizeof(uint16_t));
+    return cf_reserve_literal(bytes);
+}
+
+static uint32_t allocate_literal(size_t length) {
+    if (length > (INT32_MAX - sizeof(CfTsString)) / sizeof(uint16_t))
+        cf_die(0, "TypeScript: string literal is too long");
+    uint32_t offset = literal_storage(sizeof(CfTsString) + length * sizeof(uint16_t));
     CfTsString *string = (CfTsString *)(g_cf.str_pool + offset);
     string->refs = 0;
     string->length = length;
@@ -133,9 +137,24 @@ static TsValue number_value(TsParser *p, double number) {
     return ts_value(TY_F64, constant(p, FLAG_FLOAT, bits));
 }
 
+static TsValue bigint_literal(TsParser *p, TsToken tok) {
+    const char *s = tok.text.ptr, *end = s + tok.text.len - 1;
+    unsigned radix = *s == '0' ? bi_prefix(s[1]) : 0;
+    if (radix) s += 2;
+    else radix = 10;
+    size_t size = sizeof(CfTsBigInt) + ((end - s + 7) / 8) * sizeof(uint32_t);
+    uint32_t offset = literal_storage(size);
+    CfTsBigInt *b = (CfTsBigInt *)(g_cf.str_pool + offset);
+    memset(b, 0, size);
+    b->box.tag = CF_TS_BIGINT;
+    for (; s < end; s++) if (*s != '_') bi_append(b, radix, bi_digit(*s));
+    return ts_value(TS_TYPE_BIGINT, string_address(p, offset));
+}
+
 static TsValue literal_value(TsParser *p, TsToken tok) {
     switch (tok.kind) {
     case TS_NUM: return number_value(p, decimal_literal(tok));
+    case TS_BIGINT: return bigint_literal(p, tok);
     case TS_TRUE: case TS_FALSE:
         return ts_value(TY_BOOL, constant(p, FLAG_BOOL | FLAG_NONNEG, tok.kind == TS_TRUE));
     case TS_STRING: return string_literal(p, tok);

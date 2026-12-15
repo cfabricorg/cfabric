@@ -3,8 +3,9 @@
 #endif
 #include "frontend/frontend.h"
 #include "cfabric_ir.h"
-#include "ts_runtime.h"
+#include "ts_value.h"
 #include "ts_number.h"
+#include "../../runtime/ts/bigint.h"
 
 #include <ctype.h>
 #include <limits.h>
@@ -18,14 +19,15 @@ enum {
     TS_TYPEOF, TS_OPTIONAL, TS_NULLISH, TS_THROW, TS_NEW, TS_ENUM,
     TS_SWITCH, TS_CASE, TS_VAR, TS_CLASS, TS_THIS, TS_SUPER, TS_TRY, TS_CATCH, TS_FINALLY, TS_DO,
     TS_AWAIT, TS_DELETE, TS_INSTANCEOF, TS_IN, TS_ARROW, TS_SPREAD, TS_NULLISH_ASSIGN,
-    TS_TEMPLATE_HEAD, TS_TEMPLATE_MIDDLE, TS_TEMPLATE_END,
+    TS_TEMPLATE_HEAD, TS_TEMPLATE_MIDDLE, TS_TEMPLATE_END, TS_BIGINT,
     TS_EQ, TS_NE, TS_LOOSE_EQ, TS_LOOSE_NE, TS_LE, TS_GE, TS_AND, TS_OR, TS_UNSUPPORTED,
 };
 
 /* Stay within the eight ARM64 argument registers for each type. macOS uses
  * compact stack slots for small C parameters once those registers fill up. */
 enum { TS_MAX_PARAMS = 8 };
-enum { TS_TYPE_STRING = TY_U16, TS_TYPE_ANY = TY_U64, TS_TYPE_PARTS = TY_I8, TS_TYPE_CONCAT = 255 };
+enum { TS_TYPE_STRING = TY_U16, TS_TYPE_ANY = TY_U64, TS_TYPE_BIGINT = TY_U32,
+       TS_TYPE_PARTS = TY_I8, TS_TYPE_CONCAT = 255 };
 
 typedef struct {
     CfStr text;
