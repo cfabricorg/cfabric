@@ -65,6 +65,18 @@ static uint32_t new_class(TsBinding *binding, int line) {
     return id;
 }
 
+static void register_event_class(TsParser *p, int line) {
+    TsToken name = {CF_STR_LIT("EventEmitter"), TS_NAME, line};
+    TsBinding *item = bind_name(p, name, TS_CLASS_DECL, 0, true);
+    emitter_class = new_class(item, line);
+    bind_alias(p, (TsToken){CF_STR_LIT("default"), TS_DEFAULT, line}, item, true);
+}
+
+static bool is_emitter_class(uint32_t id) {
+    for (; id; id = classes[id].base) if (id == emitter_class) return true;
+    return false;
+}
+
 static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
     uint32_t id = new_class(binding, name.line);
     TsClass *info = &classes[id];

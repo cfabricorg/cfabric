@@ -1,0 +1,138 @@
+/* All array callbacks receive (value, index, array), except reducers and
+ * comparators. Read the element again on each step, using the initial length. */
+static CfTsAny *cf_ts_type_error(const char *message) {
+    if (!cf_ts_guard_depth) cf_ts_core_error(message);
+    CfTsAny *error = __cf_ts_any_object();
+    cf_ts_node_field(error, "name", cf_ts_box_owned_string(cf_ts_node_text("TypeError")));
+    cf_ts_node_field(error, "message", cf_ts_box_owned_string(cf_ts_node_text(message)));
+    __cf_ts_raise(error, false);
+    return 0;
+}
+
+CfTsAny *__cf_ts_array_visit(CfTsAny *array, CfTsAny *fn, CfTsAny *self, const CfTsString *op) {
+    cf_ts_core_expect_tag(array, CF_TS_ARRAY, "array");
+    cf_ts_callable(fn);
+    bool map = cf_ts_node_equal(op, "map");
+    bool flat = cf_ts_node_equal(op, "flatMap");
+    bool filter = cf_ts_node_equal(op, "filter");
+    bool some = cf_ts_node_equal(op, "some");
+    bool every = cf_ts_node_equal(op, "every");
+    bool find = cf_ts_node_equal(op, "find") || cf_ts_node_equal(op, "findLast");
+    bool index = cf_ts_node_equal(op, "findIndex") || cf_ts_node_equal(op, "findLastIndex");
+    bool reverse = cf_ts_node_equal(op, "findLast") || cf_ts_node_equal(op, "findLastIndex");
+    CfTsAny *out = map || flat || filter ? __cf_ts_any_array() : __cf_ts_any_empty(false);
+    size_t length = array->as.collection->length;
+    for (size_t j = 0; j < length; j++) {
+        size_t i = reverse ? length-1-j : j;
+        CfTsAny *key = __cf_ts_any_from_number(i);
+        CfTsAny *item = __cf_ts_any_retain(cf_ts_at(array, i));
+        CfTsAny *value = cf_ts_apply(fn, self, item, key, array, 0);
+        __cf_ts_any_release(key);
+        if (!value) {
+            __cf_ts_any_release(item);
+            __cf_ts_any_release(out);
+            return 0;
+        }
+        bool yes = __cf_ts_any_truthy(value);
+        if (flat && value->tag == CF_TS_ARRAY) __cf_ts_array_extend(out, value);
+        else if (flat || map) __cf_ts_array_push(out, value);
+        else if (filter && yes) __cf_ts_array_push(out, item);
+        __cf_ts_any_release(value);
+        if (find && yes) return item;
+        __cf_ts_any_release(item);
+        if (index && yes) return __cf_ts_any_from_number(i);
+        if ((some && yes) || (every && !yes)) return __cf_ts_any_from_bool(yes);
+    }
+    if (some || every) return __cf_ts_any_from_bool(every);
+    if (index) return __cf_ts_any_from_number(-1);
+    return out;
+}
+
+CfTsAny *__cf_ts_reduce(CfTsAny *array, CfTsAny *fn, CfTsAny *initial, long long flags) {
+    cf_ts_core_expect_tag(array, CF_TS_ARRAY, "array");
+    cf_ts_callable(fn);
+    size_t length = array->as.collection->length;
+    CfTsAny *acc = (flags & 1) ? __cf_ts_any_retain(initial) : 0;
+    for (size_t j = 0; j < length; j++) {
+        size_t i = (flags & 2) ? length-1-j : j;
+        CfTsAny *item = cf_ts_at(array, i);
+        if (!acc) acc = __cf_ts_any_retain(item);
+        else {
+            CfTsAny *key = __cf_ts_any_from_number(i);
+            CfTsAny *next = cf_ts_apply(fn, __cf_ts_any_empty(false), acc, item, key, array);
+            __cf_ts_any_release(key);
+            __cf_ts_any_release(acc);
+            if (!next) return 0;
+            acc = next;
+        }
+    }
+    return acc ? acc : cf_ts_type_error("reduce of empty array with no initial value");
+}
+
+static int cf_ts_sort_compare(CfTsAny *fn, CfTsAny *a, CfTsAny *b) {
+    if (a->tag == CF_TS_UNDEFINED || b->tag == CF_TS_UNDEFINED)
+        return (a->tag == CF_TS_UNDEFINED) - (b->tag == CF_TS_UNDEFINED);
+    if (fn->tag != CF_TS_UNDEFINED) {
+        CfTsAny *value = cf_ts_apply(fn, __cf_ts_any_empty(false), a, b, 0, 0);
+        if (!value) return 2;
+        double n = __cf_ts_any_expect_number(value);
+        __cf_ts_any_release(value);
+        return (n > 0) - (n < 0);
+    }
+    CfTsStringPart part;
+    part.kind = CF_TS_PART_ANY;
+    part.value.any = a;
+    CfTsString *left = __cf_ts_join_parts(&part, 1);
+    part.kind = CF_TS_PART_ANY;
+    part.value.any = b;
+    CfTsString *right = __cf_ts_join_parts(&part, 1);
+    size_t i = 0;
+    while (i < left->length && i < right->length && left->text[i] == right->text[i]) i++;
+    int result = i == left->length || i == right->length ?
+        (left->length > right->length) - (left->length < right->length) :
+        (left->text[i] > right->text[i]) - (left->text[i] < right->text[i]);
+    __cf_ts_string_release(left);
+    __cf_ts_string_release(right);
+    return result;
+}
+
+/* Stable merge sort on a snapshot. A comparator may throw or mutate the
+ * source array, so write back only after all comparisons succeeded. */
+CfTsAny *__cf_ts_sort(CfTsAny *array, CfTsAny *fn, bool copy) {
+    cf_ts_core_expect_tag(array, CF_TS_ARRAY, "array");
+    if (fn->tag != CF_TS_UNDEFINED) cf_ts_callable(fn);
+    size_t n = array->as.collection->length;
+    CfTsAny *out = __cf_ts_any_array();
+    __cf_ts_array_extend(out, array);
+    CfTsProperty *items = out->as.collection->entries;
+    CfTsProperty *temp = n > 1 ? malloc(n * sizeof(CfTsProperty)) : 0;
+    if (n > 1 && !temp) abort();
+    for (size_t width = 1; width < n; width *= 2) {
+        for (size_t start = 0; start + width < n; start += 2 * width) {
+            size_t mid = start + width;
+            size_t end = mid + width < n ? mid + width : n;
+            size_t l = start, r = mid;
+            for (size_t i = start; i < end; i++) {
+                int cmp = l == mid ? 1 : r == end ? -1 : cf_ts_sort_compare(fn, items[l].value, items[r].value);
+                if (cmp == 2) {
+                    free(temp);
+                    __cf_ts_any_release(out);
+                    return 0;
+                }
+                if (cmp <= 0) temp[i] = items[l++];
+                else temp[i] = items[r++];
+            }
+            memcpy(items + start, temp + start, (end - start) * sizeof(CfTsProperty));
+        }
+    }
+    free(temp);
+    if (copy) return out;
+    cf_ts_check_writable(array);
+    for (size_t i = 0; i < n; i++) {
+        CfTsAny *old = cf_ts_at(array, i);
+        array->as.collection->entries[i].value = __cf_ts_any_retain(items[i].value);
+        __cf_ts_any_release(old);
+    }
+    __cf_ts_any_release(out);
+    return __cf_ts_any_retain(array);
+}

@@ -7,6 +7,7 @@
 #include "node_os.inc"
 #include "node_child_process.inc"
 #include "node_util.inc"
+#include "node_events.inc"
 
 typedef struct {
     const char *name, *alias;
@@ -16,6 +17,7 @@ typedef struct {
 } TsBuiltinModule;
 
 static const TsBuiltinModule stdlib_modules[] = {
+    {"node:events", "events", NULL, 0, NULL},
     {"node:crypto", "crypto", crypto_methods, sizeof(crypto_methods) / sizeof(*crypto_methods), parse_crypto_call},
     {"node:util", "util", util_methods, sizeof(util_methods) / sizeof(*util_methods), parse_util_call},
     {"node:buffer", "buffer", buffer_exports, 1, parse_buffer_export},
@@ -39,7 +41,8 @@ static uint32_t load_builtin(TsParser *p, CfStr spec, int line) {
         uint32_t parent = p->file, id = file_count++;
         files[id] = (TsFile){.path = module->name};
         p->file = id;
-        bind_name(p, (TsToken){CF_STR_LIT("default"), TS_DEFAULT, line}, TS_NAMESPACE, id, true);
+        if (!module->lower) register_event_class(p, line);
+        else bind_name(p, (TsToken){CF_STR_LIT("default"), TS_DEFAULT, line}, TS_NAMESPACE, id, true);
         if (module->lower == parse_path_call)
             bind_name(p, (TsToken){CF_STR_LIT("posix"), TS_NAME, line}, TS_NAMESPACE, id, true);
         for (uint32_t j = 0; j < module->count; j++) {

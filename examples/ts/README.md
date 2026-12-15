@@ -60,6 +60,24 @@ the `close` status. Listeners can be inline arrows capturing locals or
 declared functions. Interactive input, live streaming and event-loop
 scheduling are unsupported.
 
+## Events and callbacks
+
+`node:events` and `events` export `EventEmitter` as both a default and a
+named class. String events dispatch synchronously in registration order.
+Use `on`, `addListener`, `once`, `prependListener`, `prependOnceListener`,
+`off`, `removeListener`, `removeAllListeners`, `emit`, `listeners`,
+`listenerCount` and `eventNames`. A dispatch snapshots its listeners.
+An unhandled `error` event throws. Meta-events and listener limits are
+unsupported.
+
+Arrays support `map`, `flatMap`, `filter`, `some`, `every`, `forEach`,
+`find`, `findIndex`, `findLast`, `findLastIndex`, `reduce`, `reduceRight`,
+`sort` and `toSorted`. Sorting is stable, uses UTF-16 string order by default
+and accepts numeric comparators. Synchronous callbacks can be named functions,
+function expressions or arrows. Captured mutable locals use shared storage.
+Reference cycles need explicit cleanup, for example by removing a listener
+that captures its own emitter.
+
 ## Command-line utilities
 
 `node:util` (or `util`) provides strict `parseArgs({args, options, allowPositionals})`
@@ -130,7 +148,7 @@ with a diagnostic. Options objects, streams and `fs.promises` are unsupported.
 ## Native execution
 
 Use the built-in `console.log("text");` at the top level or inside a function.
-It prints one value followed by a newline. Use `+` to concatenate strings
+It separates arguments with spaces and adds a newline. Use `console.error` for standard error. Use `+` to concatenate strings
 with strings, numbers, BigInts, or booleans. A numeric sum on the right can be grouped
 as in `console.log("Result = " + (a + b));`. Untagged template literals
 support interpolation, nesting, and multiline text. They use the same

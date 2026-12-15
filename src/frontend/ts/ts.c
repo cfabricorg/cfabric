@@ -73,7 +73,8 @@ typedef struct {
     uint32_t first_default, class_id;
     uint32_t receiver_class, next_variant;
     uint8_t required;
-    bool rest, async, contains_await;
+    bool rest, async, contains_await, has_closures;
+    uint32_t wrapper;
 } TsFunction;
 
 typedef struct {
@@ -108,6 +109,7 @@ typedef struct {
     uint8_t type;
     bool read_only;
     uint32_t class_id;
+    bool cell;
 } TsLocal;
 
 typedef struct TsControl {
@@ -126,7 +128,7 @@ typedef struct {
     unsigned local_count;
     unsigned depth;
     bool syntax_only, has_handlers, needs_super;
-    bool async_body, saw_await;
+    bool async_body, saw_await, saw_closure, has_closures, in_closure;
     unsigned await_depth;
     uint32_t method_class; /* lexical owner used by super */
     uint32_t concat_count;
@@ -214,6 +216,9 @@ static TsValue materialize(TsParser *p, TsValue value);
 #include "native.inc"
 static void begin_throwing_call(TsParser *p);
 static void end_throwing_call(TsParser *p);
+static bool arrow_head(TsLexer lex);
+#include "closures.inc"
+static TsValue throwing_builtin(TsParser *p, CfStr helper, uint8_t type, TsValue *args, uint8_t count);
 #include "stdlib.inc"
 static int class_member(uint32_t class_id, CfStr name, enum TsMemberKind kind);
 static int class_method(uint32_t class_id, CfStr name) {
@@ -236,6 +241,7 @@ static TsValue update_local(TsParser *p, TsToken name);
 #include "updates.inc"
 #include "statements.inc"
 #include "callbacks.inc"
+#include "closure_bodies.inc"
 #include "modules.inc"
 #include "declarations.inc"
 #include "syntax.inc"
@@ -244,6 +250,8 @@ void ts_compile_pipeline(const char *source, const char *path) {
     int64_t start = cf_now_ns();
     cf_reset_ir();
     g_cf.str_used = 0;
+    emitter_class = capture_count = 0;
+    memset(closures, 0, sizeof(closures));
     field_count = class_count = module_count = method_count = default_count = 0;
     file_count = 1;
     import_used = binding_count = export_count = initializer_count = file_order_count = 0;

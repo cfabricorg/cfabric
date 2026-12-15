@@ -2073,6 +2073,59 @@ def test_spread_and_destructure():
         expected=1, error="cannot assign to const")
 
 
+def test_native_callbacks():
+    source = """
+        import {EventEmitter} from "node:events";
+        class Driver {
+            events: EventEmitter;
+            constructor() { this.events = new EventEmitter(); }
+            notify(s: string) { this.events.emit("msg", s); }
+        }
+        function named(s: string) { console.log(s); }
+        function run() {
+            const driver = new Driver();
+            let count = 0;
+            const onMsg = (msg: string) => { count++; console.log("msg", msg); };
+            driver.events.on("msg", onMsg).once("msg", named);
+            driver.notify("one");
+            driver.notify("two");
+            driver.events.off("msg", onMsg);
+            console.log(count);
+            console.log(driver.events.emit("msg"));
+            const list = [3, 1, 2, 10];
+            console.log(list.filter(x => x > 1).map((x,i) => x+i).join());
+            console.log(list.some(x => { count++; return x === 1; }));
+            console.log(count);
+            console.log(list.sort((x,y) => x-y) === list);
+            console.log(list.join());
+            console.log(list.toSorted().join());
+            console.log(list.reduce((v,n) => v+n, 0));
+            try { list.forEach(x => { throw "stop"; }); } catch(e) { console.log(e); }
+        }
+        run();
+    """
+    want = "msg one\none\nmsg two\n2\nfalse\n3,3,12\ntrue\n4\ntrue\n1,2,3,10\n1,10,2,3\n16\nstop\n"
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
+    with tempfile.TemporaryDirectory() as directory:
+        exe = Path(directory) / "events"
+        run("--exe", "--gc-functions", "--lang=ts", "-o", exe, "-e", source)
+        run(program=exe, stdout=want)
+    run("--lang=ts", "-e", """
+        const Events = require("events");
+        class Bus extends Events {}
+        const bus = new Bus();
+        function tail() { console.log("tail"); }
+        bus.on("x", tail).prependOnceListener("x", function() {
+            this.removeListener("x", tail);
+            console.log(this.emit("x"));
+        });
+        console.log(bus.emit("x"));
+        console.log(bus.listenerCount("x"));
+        try { bus.emit("error", "bad"); } catch (e) { console.log(e); }
+    """, stdout="false\ntail\ntrue\n0\nbad\n")
+
+
 def test_node_util():
     source = """
         import {parseArgs} from "node:util";
@@ -2376,6 +2429,7 @@ if __name__ == "__main__":
         test_module_expressions()
         test_node_path()
         test_spread_and_destructure()
+        test_native_callbacks()
         test_node_util()
         test_node_crypto()
         test_node_os()

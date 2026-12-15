@@ -85,6 +85,13 @@ static TsValue update_local(TsParser *p, TsToken name) {
         return result;
     }
     value = coerce(p, name.line, local->type, value);
+    if (local->cell) {
+        TsValue args[] = {ts_value(TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, local->slot)),
+                          coerce(p, name.line, TS_TYPE_ANY, value)};
+        runtime_call(p, CF_STR_LIT("__cf_ts_write_cell"), TY_VOID, args, 2);
+        release_value(p, args[1]);
+        return result;
+    }
     if (managed_type(local->type))
         release_value(p, ts_value(local->type, read_slot(p, local->type, local->slot)));
     write_slot(p, value, local->slot);

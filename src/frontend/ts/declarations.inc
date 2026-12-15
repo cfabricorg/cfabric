@@ -43,8 +43,9 @@ static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, 
                                  .receiver_class = class_id,
                                  .rest = rest,
                                  .required = (uint8_t)(count - rest - (default_count - first_default))};
-    p->saw_await = false;
+    p->saw_await = p->saw_closure = false;
     skip_body(p);
+    functions[id].has_closures = p->saw_closure;
     functions[id].contains_await = p->saw_await;
     return id;
 }
@@ -94,6 +95,13 @@ static void lower_function(TsParser *p, uint32_t id) {
     g_cf.diagnostic_file = files[p->file].path;
     IPCore *core = p->core = &g_cf.cores[id];
     core->start_node = g_cf.node_count;
+    p->has_closures = functions[id].has_closures;
+    if (closures[id].active) {
+        p->in_closure = true;
+        lower_closure(p, id);
+        p->in_closure = false;
+        return;
+    }
     for (uint8_t i = 0; i < core->num_params; i++) {
         CfStr name = g_cf.body_params[core->body_param_offset + i].name;
         uint8_t type = g_cf.param_types[core->param_offset + i].base;
@@ -111,6 +119,7 @@ static void lower_function(TsParser *p, uint32_t id) {
             write_slot(p, retain_value(p, incoming), i);
         }
     }
+    for (unsigned i = 0; i < p->local_count; i++) share_local(p, &p->locals[i]);
     if (!statement(p)) {
         if (core->ret_type.base != TY_VOID && core->ret_type.base != TS_TYPE_ANY)
             cf_die(functions[id].body.token.line, "TypeScript: '%.*s' can reach the end without returning a value",
@@ -406,6 +415,7 @@ static void lower_entry(TsParser *p, int id) {
     core->no_fp_contract = true;
     core->ret_type = (CType){.base = TY_I32};
     core->start_node = g_cf.node_count;
+    p->has_closures = true;
     lower_initializers(p);
     TsValue value = id >= 0 ? emit_call(p, OP_CORE_CALL, id, call_signature(OP_CORE_CALL, id), NULL) :
                    ts_value(TY_VOID, WIRE_NONE);

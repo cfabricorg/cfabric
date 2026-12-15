@@ -1,13 +1,15 @@
 /* Control flow, local declarations, assignments and console output. */
 static bool statement(TsParser *p);
 
-static void console_log_start(TsParser *p) {
+static bool console_log_start(TsParser *p) {
     expect(p, TS_CONSOLE, "'console'");
     expect(p, '.', "'.' after console");
     TsToken method = name_token(p);
-    if (!cf_str_eq(method.text, CF_STR_LIT("log")))
-        cf_die(method.line, "TypeScript: console supports only log()");
-    expect(p, '(', "'(' after console.log");
+    bool error = cf_str_eq(method.text, CF_STR_LIT("error"));
+    if (!error && !cf_str_eq(method.text, CF_STR_LIT("log")))
+        cf_die(method.line, "TypeScript: console supports only log() and error()");
+    expect(p, '(', "'(' after console method");
+    return error;
 }
 
 static void console_log_end(TsParser *p) {
@@ -47,9 +49,9 @@ static bool plain_log_literal(TsToken token) {
 }
 
 static void console_log(TsParser *p) {
-    console_log_start(p);
+    bool error = console_log_start(p);
     TsToken token = p->lex.token;
-    if (token.kind == TS_STRING) {
+    if (!error && token.kind == TS_STRING) {
         TsLexer next = p->lex;
         advance(&next);
         if (next.token.kind == ')' && plain_log_literal(token)) {
@@ -65,7 +67,17 @@ static void console_log(TsParser *p) {
     }
     TsValue value = expression(p, 1);
     check_string_conversion(value, token.line);
+    while (take(p, ',') && p->lex.token.kind != ')') {
+        value = concatenate(p, value, ascii_literal(p, CF_STR_LIT(" ")), token.line);
+        value = concatenate(p, value, expression(p, 1), token.line);
+    }
     console_log_end(p);
+    if (error) {
+        if (value.type != TS_TYPE_STRING) value = concatenate(p, ascii_literal(p, CF_STR_LIT("")), value, token.line);
+        value = materialize(p, value);
+        call_builtin(p, CF_STR_LIT("__cf_ts_console_error"), TY_VOID, &value, 1);
+        return;
+    }
     if (value.type != TS_TYPE_STRING) {
         uint32_t count = flatten_parts(value);
         value = fold_parts(p, count);
@@ -96,6 +108,7 @@ static void object_declaration(TsParser *p, bool read_only) {
         release_value(p, key);
         add_local(p, name, TS_TYPE_ANY, read_only);
         write_slot(p, value, p->locals[p->local_count - 1].slot);
+        share_local(p, &p->locals[p->local_count - 1]);
         if (!take(p, ',')) break;
     }
     expect(p, '}', "'}' after object bindings");
@@ -124,6 +137,7 @@ static void declaration(TsParser *p, bool loop) {
         add_local(p, name, value.type, read_only);
         p->locals[p->local_count - 1].class_id = value.class_id;
         write_slot(p, value, p->locals[p->local_count - 1].slot);
+        share_local(p, &p->locals[p->local_count - 1]);
     } while (take(p, ','));
     if (loop) expect(p, ';', "';' after for initializer");
     else syntax_end(p);

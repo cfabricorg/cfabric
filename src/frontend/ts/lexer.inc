@@ -251,6 +251,7 @@ static void skip_to_closing(TsParser *p, int open, int close) {
         }
         if (kind == TS_TRY) p->has_handlers = true;
         if (kind == TS_AWAIT) p->saw_await = true;
+        if (kind == TS_ARROW || kind == TS_FUNCTION) p->saw_closure = true;
         if (kind == open) depth++;
         if (kind == close && --depth == 0) return;
         operand = kind == '(' || kind == '[' || kind == ',' || kind == ':' || kind == '=' ||

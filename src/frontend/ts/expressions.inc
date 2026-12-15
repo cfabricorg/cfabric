@@ -110,6 +110,14 @@ static TsValue operand(TsParser *p) {
     if (tok.kind == TS_NAME) {
         TsToken name = name_token(p);
         const TsBinding *binding = find_binding(p->file, name.text);
+        if (p->lex.token.kind == '(' && variable(p, name.text)) {
+            advance(&p->lex);
+            TsValue args[] = {local_value(p, name), empty_value(p, false), argument_array(p)};
+            args[0] = coerce(p, name.line, TS_TYPE_ANY, args[0]);
+            return throwing_builtin(p, CF_STR_LIT("__cf_ts_invoke"), TS_TYPE_ANY, args, 3);
+        }
+        if (binding && binding->kind == TS_FUNC && !find_local(p, name.text) &&
+            p->lex.token.kind != '(' && p->lex.token.kind != '.') return function_value(p, binding->id);
         if (binding && binding->kind == TS_BUILTIN && !find_local(p, name.text))
             return binding->lower(p, binding->id, name.line);
         if (p->lex.token.kind == '(' ||
@@ -362,7 +370,9 @@ static TsValue expression(TsParser *p, int min_precedence) {
     TsLexer after = p->lex;
     if (first.kind == TS_NAME) advance(&after);
     TsValue lhs;
-    if (first.kind == TS_NAME && is_update(after.token, first.line, assign)) {
+    if (assign && (first.kind == TS_FUNCTION || arrow_head(p->lex))) {
+        lhs = inline_closure(p);
+    } else if (first.kind == TS_NAME && is_update(after.token, first.line, assign)) {
         p->lex = after;
         lhs = update_local(p, first);
     } else {

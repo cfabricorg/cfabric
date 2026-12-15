@@ -79,10 +79,10 @@ static void branch(TsParser *p, uint8_t kind, uint16_t condition, uint32_t targe
 
 static void add_local(TsParser *p, TsToken name, uint8_t type, bool read_only) {
     const TsBinding *binding = find_binding(p->file, name.text);
-    if (find_local(p, name.text) || (binding && binding->kind != TS_TYPE))
+    if (find_local(p, name.text) || (!p->in_closure && binding && binding->kind != TS_TYPE))
         cf_die(name.line, "TypeScript: duplicate or shadowing name '%.*s'", CF_STR_FMT(name.text));
     uint16_t index = slot(p, type);
-    p->locals[p->local_count++] = (TsLocal){name.text, index, type, read_only, 0};
+    p->locals[p->local_count++] = (TsLocal){name.text, index, type, read_only, 0, false};
 }
 
 static TsSignature call_signature(uint8_t kind, int id) {
@@ -160,8 +160,8 @@ static TsValue retain_value(TsParser *p, TsValue value) {
 static void release_locals(TsParser *p, unsigned first) {
     for (unsigned i = p->local_count; i > first; i--) {
         const TsLocal *local = &p->locals[i - 1];
-        if (managed_type(local->type))
-            release_value(p, ts_value(local->type, read_slot(p, local->type, local->slot)));
+        uint8_t type = local->cell ? TS_TYPE_ANY : local->type;
+        if (managed_type(type)) release_value(p, ts_value(type, read_slot(p, type, local->slot)));
     }
 }
 
@@ -220,6 +220,13 @@ static TsValue local_value(TsParser *p, TsToken name) {
     check_runtime_binding(p, name);
     TsLocal *local = find_local(p, name.text);
     if (local) {
+        if (local->cell) {
+            TsValue args[] = {ts_value(TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, local->slot)),
+                              ts_value(TY_F64, constant(p, FLAG_FLOAT, 0))};
+            TsValue item = runtime_call(p, CF_STR_LIT("__cf_ts_item"), TS_TYPE_ANY, args, 2);
+            item.class_id = local->class_id;
+            return coerce(p, name.line, local->type, item);
+        }
         uint16_t wire = read_slot(p, local->type, local->slot);
         return retain_value(p, (TsValue){local->type, wire, local->class_id});
     }

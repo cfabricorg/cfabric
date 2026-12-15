@@ -8,9 +8,13 @@ static TsValue throwing_builtin(TsParser *p, CfStr helper, uint8_t type, TsValue
     return result;
 }
 
+#include "array_callbacks.inc"
+
 static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
     if (receiver.class_id) {
         int id = class_method(receiver.class_id, method.text);
+        TsValue event;
+        if (id < 0 && is_emitter_class(receiver.class_id) && event_method(p, receiver, method, &event)) return event;
         if (id < 0) cf_die(method.line, "TypeScript: unknown instance method '%.*s'", CF_STR_FMT(method.text));
         if (cf_str_eq(method.text, CF_STR_LIT("constructor")))
             cf_die(method.line, "TypeScript: use new to invoke a constructor");
@@ -19,6 +23,9 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
     TsValue args[3];
     CfStr helper;
     uint8_t count = 1, result = TS_TYPE_STRING;
+    TsValue event;
+    if (array_callback(p, receiver, method, &event)) return event;
+    if (emitter_class && event_method(p, receiver, method, &event)) return event;
     if (cf_str_eq(method.text, CF_STR_LIT("on"))) return child_listener(p, receiver, method.line);
     if (cf_str_eq(method.text, CF_STR_LIT("end"))) {
         expect(p, ')', "')' after child stdin.end");

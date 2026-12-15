@@ -1,0 +1,53 @@
+/* Each native callback has the same ABI: borrowed captures, this, arguments,
+ * and an owned result. A null result propagates an exception. */
+CfTsAny *__cf_ts_closure(TsCallback code, CfTsAny *captures) {
+    CfTsAny *box = __cf_ts_any_object();
+    TsAggregate *fn = (TsAggregate *)box;
+    fn->callback = code;
+    if (captures->tag != CF_TS_UNDEFINED) fn->events = __cf_ts_any_retain(captures);
+    return box;
+}
+
+static TsAggregate *cf_ts_callable(CfTsAny *box) {
+    if (box->tag != CF_TS_OBJECT || !((TsAggregate *)box)->callback)
+        cf_ts_core_error("expected a callback");
+    return (TsAggregate *)box;
+}
+
+CfTsAny *__cf_ts_invoke(CfTsAny *box, CfTsAny *self, CfTsAny *args) {
+    TsAggregate *fn = cf_ts_callable(box);
+    TsCallback code = fn->callback;
+    return code(fn->events, self, args);
+}
+
+CfTsAny *__cf_ts_item(CfTsAny *array, double index) {
+    size_t i = (size_t)index;
+    if (i >= array->as.collection->length) return __cf_ts_any_empty(false);
+    return __cf_ts_any_retain(array->as.collection->entries[i].value);
+}
+
+void __cf_ts_write_cell(CfTsAny *cell, CfTsAny *value) {
+    CfTsProperty *field = cell->as.collection->entries;
+    CfTsAny *old = field->value;
+    field->value = __cf_ts_any_retain(value);
+    __cf_ts_any_release(old);
+}
+
+static CfTsAny *cf_ts_apply(CfTsAny *fn, CfTsAny *self, CfTsAny *a, CfTsAny *b, CfTsAny *c, CfTsAny *d) {
+    CfTsAny *args = __cf_ts_any_array();
+    if (a) __cf_ts_array_push(args, a);
+    if (b) __cf_ts_array_push(args, b);
+    if (c) __cf_ts_array_push(args, c);
+    if (d) __cf_ts_array_push(args, d);
+    CfTsAny *result = __cf_ts_invoke(fn, self, args);
+    __cf_ts_any_release(args);
+    return result;
+}
+
+void __cf_ts_console_error(CfTsString *text) {
+    size_t n;
+    char *utf8 = cf_ts_encode_utf8(text, &n);
+    fwrite(utf8, 1, n, stderr);
+    fwrite("\n", 1, 1, stderr);
+    free(utf8);
+}

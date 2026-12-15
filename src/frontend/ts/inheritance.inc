@@ -40,6 +40,11 @@ static void initialize_fields(TsParser *p, TsValue instance, uint32_t id) {
 /* A default derived constructor forwards all arguments to the nearest
  * explicit constructor. Its own fields are initialized on the way back. */
 static void invoke_constructor(TsParser *p, TsToken name, TsValue instance, uint32_t id) {
+    if (id == emitter_class) {
+        expect(p, ')', "')' after EventEmitter constructor");
+        runtime_call(p, CF_STR_LIT("__cf_ts_events_init"), TY_VOID, &instance, 1);
+        return;
+    }
     int ctor = own_member(id, CF_STR_LIT("constructor"), TS_METHOD);
     uint32_t parent = classes[id].base;
     if (!parent) initialize_fields(p, instance, id);
@@ -59,6 +64,8 @@ static const TsBinding *constructor_binding(TsParser *p, TsToken name) {
         name = name_token(p);
         binding = find_export(binding->id, name.text);
     }
+    if (binding && binding->kind == TS_CLASS_DECL && binding->id == emitter_class && take(p, '.'))
+        expect_word(p, "EventEmitter");
     return binding;
 }
 

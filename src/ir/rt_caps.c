@@ -483,6 +483,7 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "    aggregate->collection.lookup = 0;\n"
             "    aggregate->events = 0;\n"
             "    aggregate->prototype = 0;\n"
+            "    aggregate->callback = 0;\n"
             "    aggregate->frozen = false;\n"
             "    return &aggregate->value;\n"
             "}\n"
@@ -512,6 +513,7 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "    aggregate->collection.lookup = 0;\n"
             "    aggregate->events = 0;\n"
             "    aggregate->prototype = 0;\n"
+            "    aggregate->callback = 0;\n"
             "    aggregate->frozen = false;\n"
             "    return &aggregate->value;\n"
             "}\n"
@@ -1066,6 +1068,7 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .source =
             "CfTsString *__cf_ts_typeof(const CfTsAny *value) {\n"
             "    const char *name = \"object\";\n"
+            "    if (value->tag == CF_TS_OBJECT && ((TsAggregate *)value)->callback) name = \"function\";\n"
             "    size_t n = 0, i;\n"
             "    CfTsString *out;\n"
             "    if (value->tag == CF_TS_UNDEFINED) name = \"undefined\";\n"

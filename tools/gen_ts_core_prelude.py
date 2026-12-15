@@ -76,6 +76,8 @@ static void cf_ts_core_expect_tag(const CfTsAny *value, int tag, const char *nam
     exit(1);
 }
 
+typedef CfTsAny *(*TsCallback)(CfTsAny *, CfTsAny *, CfTsAny *);
+
 /* A boxed collection and its header share one allocation, exactly as the linked
  * runtime does, so one free() releases both. */
 typedef struct {
@@ -83,6 +85,7 @@ typedef struct {
     CfTsCollection collection;
     CfTsAny *events; /* private, owned by a buffered event source */
     CfTsAny *prototype; /* inherited data properties, excluded from own keys */
+    TsCallback callback;
     bool frozen;
 } TsAggregate;
 
