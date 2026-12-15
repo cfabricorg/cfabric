@@ -199,6 +199,16 @@ def main():
          "arrays in tuples are not in the S6a subset"),
         ("var a = [1, 2]; a = [1, 2, 3]; print(a[0])",
          "array capacity mismatch in the S6a subset"),
+        ("var a = [1, 2, 3]; print(a[1..<9])",
+         "constant array slice is out of bounds"),
+        ("var a = [1, 2, 3]; print(a[0...3])",
+         "constant array slice is out of bounds"),
+        ("var a = [1, 2, 3]; print(a[2...0])",
+         "constant array slice is out of bounds"),
+        ("for x in 1 { print(x) }",
+         "for loop requires a range or array value"),
+        ("print(0..<3)",
+         "print of a range is not in the S6c subset"),
     ):
         r = compiler("--lang=swift", "-e", source)
         assert r.returncode != 0 and needle in r.stderr, (source, r.stderr)
@@ -1331,6 +1341,72 @@ print(q.count + q[1])
 143
 10
 """),
+        "ranges": ("""func total(_ a: [Int]) -> Int {
+    var s = 0
+    for x in a {
+        s = s + x
+    }
+    return s
+}
+var a = [1, 2, 3, 4, 5]
+var r = 1..<4
+var s = 0
+for i in r {
+    s = s + a[i]
+}
+print(s)
+var b = a[1..<4]
+print(b.count)
+var bs = 0
+for x in b {
+    bs = bs + x
+}
+print(bs)
+var c = a[2...4]
+print(c.count)
+var cs = 0
+for x in c {
+    cs = cs + x
+}
+print(cs)
+print(total(a))
+var lo = 1
+var hi = 4
+var d = a[lo..<hi]
+print(d.count)
+var t = 0
+for i in 1...3 {
+    t = t + i
+}
+print(t)
+""", """9
+3
+9
+3
+12
+15
+3
+6
+"""),
+        "ranges_rtl": ("""func total(_ a: [Int]) -> Int {
+    var s = 0
+    for x in a {
+        s = s + x
+    }
+    return s
+}
+var a = [1, 2, 3, 4, 5]
+var s = 0
+for i in 0..<a.count {
+    s = s + a[i]
+}
+var b = a[1..<4]
+var bs = 0
+for x in b {
+    bs = bs + x
+}
+print(s * 1000 + bs * 10 + b.count + total(a))
+""", 15108),
         "array_params_rtl": ("""func sum(_ a: [Int]) -> Int {
     var i = 0
     var total = 0
@@ -1837,6 +1913,7 @@ print(sum(a) * 1000 + sum(r) * 10 + r.count + bumped(a) - a[0] + q.count + q[1])
                     "print(total)", 409)
             run_rtl("arrays_rtl", s2_cases["arrays_rtl"][0], 3369)
             run_rtl("array_params_rtl", s2_cases["array_params_rtl"][0], 6351)
+            run_rtl("ranges_rtl", s2_cases["ranges_rtl"][0], 15108)
             run_actor_rtl("actor_async_queue",
                     s2_cases["actor_async_queue"][0], 10020, 2)
             run_actor_rtl("actor_async_loop",

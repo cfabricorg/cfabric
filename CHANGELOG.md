@@ -22,6 +22,14 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift S6c ranges, for-in and array slices**: added `a..<b` / `a...b`
+  ranges, `for i in range`, `for x in array`, and `a[lo..<hi]` /
+  `a[lo...hi]` bounded zero-based slice copies. Range loops lower to the
+  existing branch machinery; array iteration uses the pointer/count array
+  representation, and slices reuse the array copy path. Constant invalid slice
+  bounds and oversized slice results are diagnosed. Added swiftc-oracle,
+  diagnostic, native, Verilator and Yosys tests for range/array iteration and
+  slice copies; updated Swift/runtime/roadmap/M10 docs.
 - **Swift S6b array parameters and returns**: array values now carry a live
   count alongside their storage pointer, enabling `.count` at runtime and
   `[Int]` parameters/returns on free functions. Callees receive private bounded

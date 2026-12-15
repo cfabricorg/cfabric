@@ -521,9 +521,12 @@ accept arrays by value through a private parameter buffer at entry and return
 pointer/count pairs through the aggregate return buffer. RTL synthesizes the
 non-actor array designs with the shared memory port; arrays and actors in one
 program are rejected because actor kernels are pipeline kernels with no
-external-memory bus. Array fields, enum payloads, tuples, optionals, slices,
-dynamic collection APIs and array signatures on methods remain outside the
-slice.
+external-memory bus. Array fields, enum payloads, tuples, optionals, dynamic
+collection APIs, live slice views and array signatures on methods remain
+outside the slice. S6c adds range expressions, `for-in` over ranges/arrays and
+bounded zero-based slice copies; loops lower to the existing branch machinery
+and slices reuse the array copy path, so no new runtime capability or memory
+model is introduced.
 
 ## What would make this plan wrong
 
