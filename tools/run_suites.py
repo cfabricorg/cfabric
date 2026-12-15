@@ -34,6 +34,7 @@ SUITES = [
     ("lisp",            ["python3", "tests/micro/lisp/test_lisp.py"]),
     ("swift",           ["python3", "tests/micro/swift/test_swift.py"]),
     ("micro_layout",    ["python3", "tests/micro/test_micro_layout.py"]),
+    ("micro_q2",        ["python3", "tests/micro/test_micro_q2.py"]),
     ("micro_java",      ["python3", "tests/micro/test_micro_java.py"]),
     ("pkgconfig",       ["python3", "tests/integration/test_pkgconfig.py"]),
     ("verilog_bm",      ["python3", "tests/backends/fpga/test_verilog_and_bm.py"]),

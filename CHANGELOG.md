@@ -22,6 +22,15 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Micro direct-IR Q2 conformance gate**: added
+  `tests/micro/test_micro_q2.py` (`make test-micro-q2`) covering Lisp, Swift
+  and TypeScript. It verifies source/line diagnostics with empty stdout on
+  failure, compares a shared checksum kernel against `swiftc -O`,
+  `cfrt_lisp_vm`, and Node/Bun/Deno (explicit `SKIP` when a host is absent),
+  and checks native-to-RTL checksum parity for Lisp and Swift in Verilator.
+  TypeScript's lack of RTL lowering is checked as a diagnostic and reported as
+  a documented SKIP. Wired into `make test`, `test-portable`, `test-par`, the
+  FPGA CI job, docs/frontends Q2 evidence, and docs/M10.
 - **Swift optional binding destructuring and nested optional patterns**:
   `if let` / `if var` now accept patterns, including nested tuple
   destructuring and type annotations (e.g. `if var ((a, b), c) = ...`).

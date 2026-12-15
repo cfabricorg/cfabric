@@ -155,7 +155,7 @@ else
     LIB_LDFLAGS    := -shared -Wl,-Bsymbolic -Wl,--no-as-needed -ldl -lm
 endif
 
-.PHONY: all lib x64 clean test test-gpu test-par test-portable test-vala test-v test-v-upstream test-ts test-tforth test-checked check asan size fuzz install uninstall test-jvm test-jvm-diff bench-jvm test-fifo test-sched test-fpga-hls test-lisp test-swift \
+.PHONY: all lib x64 clean test test-gpu test-par test-portable test-vala test-v test-v-upstream test-ts test-tforth test-checked check asan size fuzz install uninstall test-jvm test-jvm-diff bench-jvm test-fifo test-sched test-fpga-hls test-lisp test-swift test-micro-q2 \
         bench-gpu-objects \
         test-xtensa-enc test-xtensa-qemu test-rv64-enc test-oracles density-report \
         test-arm32 test-arm32-enc test-arm32-thumb-enc test-arm32-qemu test-arm32-object \
@@ -244,6 +244,7 @@ test: all x64
 	$(if $(filter tforth,$(FRONTENDS)),python3 tests/frontends/tforth/test_tforth.py)
 	$(if $(filter lisp,$(MICRO)),python3 tests/micro/lisp/test_lisp.py,@:)
 	$(if $(filter swift,$(MICRO)),python3 tests/micro/swift/test_swift.py,@:)
+	python3 tests/micro/test_micro_q2.py
 	python3 tests/integration/test_pkgconfig.py
 	python3 tests/backends/fpga/test_verilog_and_bm.py
 	python3 tests/backends/rv64/test_rv64_qemu.py
@@ -635,6 +636,10 @@ test-lisp: all
 test-swift: all
 	python3 tests/micro/swift/test_swift.py
 
+# Micro direct-IR Q2 gate: diagnostics, oracles, and native/RTL parity.
+test-micro-q2: all
+	python3 tests/micro/test_micro_q2.py
+
 CHECKED_TEST_OBJS := $(if $(filter 1,$(CHECKED_C)),,build/ir/checked.o)
 build/test_checked_ir build/test_checked_cleanup build/test_checked_borrows build/test_checked_heap: build/%: tests/core/checked/%.c $(CHECKED_TEST_OBJS) $(LIB_TARGET)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(CHECKED_TEST_OBJS) ./$(LIB_TARGET) -Wl,-rpath,'$(CURDIR)'
@@ -675,6 +680,7 @@ test-portable: all
 	$(if $(filter tforth,$(FRONTENDS)),python3 tests/frontends/tforth/test_tforth.py)
 	$(if $(filter lisp,$(MICRO)),python3 tests/micro/lisp/test_lisp.py,@:)
 	$(if $(filter swift,$(MICRO)),python3 tests/micro/swift/test_swift.py,@:)
+	python3 tests/micro/test_micro_q2.py
 	python3 tests/integration/test_pkgconfig.py
 	python3 tests/backends/gpu/test_gpu_targets.py
 	python3 tests/differential/run_tests.py

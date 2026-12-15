@@ -40,6 +40,22 @@ an explicit coverage decision. Vala and Typed Forth are first-class exceptions
 with documented subsets; TypeScript, Lisp and Swift currently sit in the direct
 IR micro tier with Q1/Q2 tests and native-compiler or oracle checks.
 
+## Direct-IR micro Q2 evidence
+
+`tests/micro/test_micro_q2.py` (`make test-micro-q2`, also run by `make test`,
+`make test-portable`, `make test-par` and the FPGA CI job) is the shared Q2
+gate for the direct-IR micro frontends:
+
+| language | diagnostics | oracle | native ↔ RTL parity | Q2 status |
+| :--- | :--- | :--- | :--- | :--- |
+| Lisp | source/line diagnostics, no stdout on failure | direct IR vs `cfrt_lisp_vm` | shared checksum matches Verilator (`PRINTF`/`RESULT`) | Q2 |
+| Swift | source/line diagnostics, no stdout on failure | `swiftc -O` when installed, explicit `SKIP` otherwise | shared checksum matches Verilator (`PRINTF`) | Q2 for the documented S1/S2 subset |
+| TypeScript | source/line diagnostics, no stdout on failure | Node/Bun/Deno when available, explicit `SKIP` otherwise | no RTL lowering yet; `--verilog` diagnostic is checked and parity is reported as `SKIP` | Q2 native/diagnostics; RTL gap documented |
+
+The 19 legacy `micro_*.c` translators remain covered separately by
+`tests/micro/test_micro_samples.py`, `test_micro_conformance.py` and
+`test_micro_java.py`.
+
 ## Migrated layout
 
 - `src/micro/lisp/` — `lisp_frontend.c`, `lisp_ir.c` (reader/bytecode compiler
