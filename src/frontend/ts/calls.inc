@@ -224,7 +224,9 @@ static TsValue parse_call(TsParser *p, TsToken name) {
         uint8_t type = g_cf.param_types[sig.param_offset + count].base;
         args[count] = coerce(p, name.line, type, literal_value(p, fallback));
     }
+    if (kind == OP_CORE_CALL) begin_throwing_call(p);
     TsValue result = emit_call(p, kind, id, sig, args);
     for (unsigned i = 0; i < count; i++) release_value(p, args[i]);
+    if (kind == OP_CORE_CALL) end_throwing_call(p);
     return result;
 }

@@ -265,18 +265,9 @@ static bool lower_statement(TsParser *p) {
         syntax_end(p);
         return false;
     }
+    if (take(p, TS_TRY)) return lower_try(p);
     if (take(p, TS_THROW)) {
-        if (p->lex.token.line != tok.line) cf_die(tok.line, "TypeScript: line break after throw");
-        take(p, TS_NEW);
-        if (variable(p, CF_STR_LIT("Error")) || find_function(p->file, CF_STR_LIT("Error")) >= 0)
-            cf_die(tok.line, "TypeScript: throw requires the built-in Error");
-        expect_word(p, "Error");
-        expect(p, '(', "'(' after Error");
-        TsValue message = coerce(p, tok.line, TS_TYPE_STRING, expression(p, 1));
-        take(p, ',');
-        expect(p, ')', "')' after error message");
-        syntax_end(p);
-        runtime_call(p, CF_STR_LIT("__cf_ts_throw_error"), TY_VOID, &message, 1);
+        lower_throw(p, tok);
         return true;
     }
     if (take(p, TS_RETURN)) {
@@ -333,6 +324,11 @@ static bool lower_statement(TsParser *p) {
         release_locals(p, target->first_local);
         branch(p, OP_JMP, WIRE_NONE, tok.kind == TS_BREAK ? target->end : target->step);
         return true;
+    }
+    if (tok.kind == TS_STRING || tok.kind == '[') {
+        release_value(p, materialize(p, expression(p, 1)));
+        syntax_end(p);
+        return false;
     }
     if (tok.kind == TS_NAME) {
         TsToken name = name_token(p);

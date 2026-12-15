@@ -46,6 +46,10 @@ static const char s_ts_json_unit[] =
 #include "ts_json_unit.inc"
 ;
 
+static const char s_ts_error_unit[] =
+#include "ts_error_unit.inc"
+;
+
 static const char s_ts_node_unit[] =
     "#include <errno.h>\n#include <spawn.h>\n#include <pwd.h>\n"
 #include "ts_node_unit.inc"
@@ -1115,32 +1119,12 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .param_base = { TY_U32 },
         .param_ptr  = { 1 },
         .nparams    = 1,
-        .summary    = "TypeScript report uncaught Error (CORE, TS runtime)",
+        .summary    = "TypeScript exception propagation and uncaught errors (CORE, TS runtime)",
         .verilog_ok = false,
         .kind       = CF_RT_KIND_CORE,
         .group      = CF_RT_GROUP_TS,
         .symbol     = "__cf_ts_throw_error",
-        .source =
-            "void __cf_ts_throw_error(const CfTsString *message) {\n"
-            "    size_t i;\n"
-            "    char utf8[5];\n"
-            "    fprintf(stderr, \"cfabric: TypeScript: Error: \");\n"
-            "    for (i = 0; i < message->length; i++) {\n"
-            "        uint32_t c = message->text[i];\n"
-            "        if (c >= 0xd800 && c < 0xdc00 && i + 1 < message->length) {\n"
-            "            uint32_t low = message->text[i + 1];\n"
-            "            if (low >= 0xdc00 && low < 0xe000) {\n"
-            "                c = 0x10000 + ((c - 0xd800) << 10) + low - 0xdc00;\n"
-            "                i++;\n"
-            "            }\n"
-            "        }\n"
-            "        if (c >= 0xd800 && c < 0xe000) c = 0xfffd;\n"
-            "        utf8[cf_ts_core_utf8(utf8, c)] = 0;\n"
-            "        fprintf(stderr, \"%s\", utf8);\n"
-            "    }\n"
-            "    fprintf(stderr, \"\\n\");\n"
-            "    exit(1);\n"
-            "}\n",
+        .source     = s_ts_error_unit,
     },
     [CF_RT_CAP_TS_FS] = {
         .name       = "cfrt_ts_fs",

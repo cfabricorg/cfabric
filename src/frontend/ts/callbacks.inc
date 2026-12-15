@@ -20,8 +20,11 @@ static void emit_listener(TsParser *p, TsValue arg) {
             TsSignature sig = call_signature(OP_CORE_CALL, id);
             if (sig.count > 1) cf_die(param.line, "TypeScript: listener takes at most one argument");
             if (sig.count) arg = coerce(p, param.line, g_cf.param_types[sig.param_offset].base, arg);
-            release_value(p, emit_call(p, OP_CORE_CALL, id, sig, &arg));
+            begin_throwing_call(p);
+            TsValue result = emit_call(p, OP_CORE_CALL, id, sig, &arg);
             release_value(p, arg);
+            end_throwing_call(p);
+            release_value(p, result);
             return;
         }
     }

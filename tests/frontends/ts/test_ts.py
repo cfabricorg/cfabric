@@ -380,6 +380,7 @@ def test_enums():
 
 
 def test_call_statements():
+    run("--lang=ts", "-e", '"literal".trim(); [1, 2].push(3); console.log("ok");', stdout="ok\n")
     source = """
         function check(label: string, ok: boolean): void {
             if (!ok) throw new Error(`FAIL ${label}`);
@@ -396,6 +397,55 @@ def test_call_statements():
             expected=1, no_opt=no_opt, error="Error: FAIL 🍕")
     run("--lang=ts", "-e", 'function fail(): number {throw Error("bad");} fail();',
         expected=1, error="Error: bad")
+
+
+def test_exceptions():
+    source = """
+        function fail(msg: string): number { throw new Error(msg); }
+        function recurse(i: number): number {
+            if (i > 0) return recurse(i - 1);
+            return fail("deep");
+        }
+        function nested(): string {
+            try {
+                try {
+                    const n = recurse(4);
+                    return "skipped";
+                } catch (e: unknown) {
+                    console.log(e.name);
+                    throw e;
+                }
+            } catch (outer: any) { return outer.message; }
+        }
+        function test(n: number): number {
+            try { if (n > 0) throw 3; return 2; } catch (e) { return e; }
+        }
+        try {
+            console.log(nested());
+            console.log(test(1) + test(0));
+            throw "caught";
+        } catch (e) { console.log(e); }
+        try { throw "x"; } catch { console.log("ok"); }
+        try { console.log("normal"); } catch { console.log("skipped"); }
+        function main(): void {
+            for (let i = 0; i < 2; i++) {
+                try { const x: any = {k: i}; throw x; }
+                catch (e) { console.log(e.k); continue; }
+            }
+        }
+    """
+    want = "Error\ndeep\n5\ncaught\nok\nnormal\n0\n1\n"
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
+    with tempfile.TemporaryDirectory() as directory:
+        exe = Path(directory) / "exceptions"
+        run("--exe", "--gc-functions", "--lang=ts", "-o", exe, "-e", source)
+        run(program=exe, stdout=want)
+    run("--lang=ts", "-e", 'function f() { throw Error("oops"); } try { f(); } catch (e) { throw e; }',
+        expected=1, error="Error: oops")
+    run("--lang=ts", "-e", 'try {} catch {} finally {}', expected=1, error="finally is unsupported")
+    run("--lang=ts", "-e", 'try {} catch (e: string) {}', expected=1, error="any or unknown")
+    run("--lang=ts", "-e", 'try {} catch (e) {} console.log(e);', expected=1, error="unknown variable")
 
 
 def test_templates():
@@ -1076,7 +1126,18 @@ def test_child_process():
         import child, { execSync, spawn } from "node:child_process";
         import * as cp from "child_process";
         function onError(e: any): void { console.log(e.errno); }
+        function command(code: string): Buffer { return execSync("printf foo; exit " + code); }
         function main(): void {
+            try {
+                console.log(command("0").toString());
+                command("6");
+                console.log("skipped");
+            } catch (e) {
+                console.log(e.status);
+                console.log(e.stdout.toString());
+                console.log(e.stderr.length);
+                console.log(e.message);
+            }
             console.log(execSync("printf hello").toString("utf8"));
             console.log(child.execSync("pwd", {cwd: "/", encoding: "utf8"}).trim());
             const literal = cp.spawnSync("/bin/sh", ["-c", "printf '%s' \"$1\"", "_", "🌐 * $PATH;"]);
@@ -1105,7 +1166,7 @@ def test_child_process():
             bad.stdout.on("data", () => { console.log("unexpected empty stream event"); });
         }
     '''
-    want = "hello\n/\n🌐 * $PATH;\nout:err:7\n190000\nsecond\nfirst:8\n127\n-2\n-2\n"
+    want = "foo\n6\nfoo\n0\nexecSync failed with status 6\nhello\n/\n🌐 * $PATH;\nout:err:7\n190000\nsecond\nfirst:8\n127\n-2\n-2\n"
     for no_opt in (False, True):
         run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
     with tempfile.TemporaryDirectory() as directory:
@@ -1301,6 +1362,7 @@ if __name__ == "__main__":
         test_enums()
         test_call_statements()
         test_templates()
+        test_exceptions()
         test_conditional_expressions()
         test_builtin_methods()
         test_loops()

@@ -850,16 +850,21 @@ def case_lisp_vm_capture_fresh(tmp):
 
 
 def case_ts_node_fresh(tmp):
-    """The Node compatibility unit must match the runtime sources."""
+    """The embedded TypeScript units must match their runtime sources."""
     tool = os.path.join(ROOT, "tools", "gen_core_unit.py")
-    sources = [f"src/runtime/ts/ts_{name}.c" for name in ("utf8", "buffer", "os", "fs", "path", "child_process")]
-    out = os.path.join(tmp, "ts_node_unit.inc")
-    subprocess.run([sys.executable, tool, out, *sources], cwd=ROOT, check=True)
-    with open(out) as generated, open(os.path.join(ROOT, "src", "ir", "ts_node_unit.inc")) as committed:
-        assert generated.read() == committed.read(), (
-            "src/ir/ts_node_unit.inc is stale: python3 tools/gen_core_unit.py "
-            "src/ir/ts_node_unit.inc " + " ".join(sources))
-    return "matches TypeScript Node runtime sources", "native"
+    units = {
+        "node": ("utf8", "buffer", "os", "fs", "path", "child_process"),
+        "error": ("error",),
+    }
+    for unit, names in units.items():
+        sources = [f"src/runtime/ts/ts_{name}.c" for name in names]
+        out = os.path.join(tmp, f"ts_{unit}_unit.inc")
+        path = f"src/ir/ts_{unit}_unit.inc"
+        subprocess.run([sys.executable, tool, out, *sources], cwd=ROOT, check=True)
+        with open(out) as generated, open(os.path.join(ROOT, path)) as committed:
+            assert generated.read() == committed.read(), (
+                f"{path} is stale: python3 tools/gen_core_unit.py {path} " + " ".join(sources))
+    return "matches TypeScript runtime sources", "native"
 
 
 def case_json_fresh(tmp):

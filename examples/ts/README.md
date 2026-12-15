@@ -47,7 +47,8 @@ Import `execSync`, `spawnSync` or `spawn` from `node:child_process` or
 `child_process` on POSIX. Only `execSync` passes the command to a shell.
 The spawn functions take a program name and an optional string argument
 array. Supported options are `cwd` and `encoding` (`utf8`, `utf-8` or the
-default `buffer`). `execSync` returns stdout and exits on a failed command.
+default `buffer`). `execSync` returns stdout. A failed command raises a
+catchable error with `status`, `stdout`, `stderr` and `message`.
 `spawnSync` returns an object with `pid`, `stdout`, `stderr`, `status` and,
 for a launch failure, `error`.
 
@@ -158,9 +159,12 @@ single-item `.push(item)` returning the new length, `.filter(Boolean)` and
 `.join(separator)` on flat arrays with an optional string separator.
 Use `Math.min(a, b)` and `Math.max(a, b)` with two numbers.
 
-An uncaught `throw new Error(message);` or `throw Error(message);` reports the
-string message on stderr and exits the process with status 1, including in
-embedded programs. Exception handlers and general constructors are unsupported.
+Use `try { ... } catch (e) { ... }` or `catch { ... }` for explicit throws
+and failed `execSync` commands. Errors propagate through synchronous TypeScript
+calls. `throw new Error(message)` and `throw Error(message)` expose `name` and
+`message` to the handler. An uncaught error reports its message on stderr and
+exits with status 1. `finally`, general constructors and catching other
+runtime diagnostics are unsupported.
 
 ## TypeScript modules
 

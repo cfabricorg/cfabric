@@ -88,11 +88,11 @@ typedef struct {
     TsLexer lex;
     IPCore *core;
     uint32_t file;
-    TsControl *control, *callback;
+    TsControl *control, *callback, *handler;
     TsLocal locals[MAX_LOCALS];
     unsigned local_count;
     unsigned depth;
-    bool syntax_only;
+    bool syntax_only, has_handlers;
     uint32_t concat_count;
 } TsParser;
 
@@ -167,9 +167,12 @@ static TsValue materialize(TsParser *p, TsValue value);
 #include "values.inc"
 #include "literals.inc"
 #include "native.inc"
+static void begin_throwing_call(TsParser *p);
+static void end_throwing_call(TsParser *p);
 #include "stdlib.inc"
 #include "calls.inc"
 #include "expressions.inc"
+#include "exceptions.inc"
 #include "statements.inc"
 #include "callbacks.inc"
 #include "modules.inc"

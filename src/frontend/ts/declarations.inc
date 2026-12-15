@@ -191,7 +191,8 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
                 TsToken name = name_token(p);
                 register_global(p, name, exported, kind == TS_ENUM, kind == TS_LET || kind == TS_VAR);
             } else if (!exported && (kind == TS_CONSOLE || kind == TS_NAME || kind == TS_IF ||
-                                     kind == TS_FOR || kind == TS_WHILE || kind == TS_SWITCH)) {
+                                     kind == TS_FOR || kind == TS_WHILE || kind == TS_SWITCH ||
+                                     kind == TS_TRY || kind == TS_THROW || kind == TS_STRING || kind == '[')) {
                 initializers[initializer_count++] = (TsInitializer){p->lex, file, -1, TY_VOID, false};
                 if (kind == TS_CONSOLE) {
                     console_log_start(p);

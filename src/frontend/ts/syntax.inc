@@ -364,6 +364,7 @@ static void syntax_for(TsParser *p) {
 }
 
 static void syntax_try(TsParser *p) {
+    p->has_handlers = true;
     syntax_block(p);
     bool caught = take(p, TS_CATCH);
     if (caught) {
