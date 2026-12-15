@@ -1,11 +1,6 @@
 /* File registration, function bodies, module initializers and native entry point. */
-static void register_function(TsParser *p, bool exported, bool is_default, const TsToken *alias) {
-    expect(p, TS_FUNCTION, "a top-level function declaration");
-    TsToken fallback = {CF_STR_LIT("default"), TS_DEFAULT, p->lex.token.line};
-    if (alias) fallback = *alias;
-    bool anonymous = is_default && p->lex.token.kind == '(';
-    TsToken name = anonymous ? fallback : name_token(p);
-    if (!p->file && !alias && find_extern(name.text) >= 0)
+static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, bool internal) {
+    if (!internal && find_extern(name.text) >= 0)
         cf_die(name.line, "TypeScript: function '%.*s' conflicts with a native symbol", CF_STR_FMT(name.text));
     if (g_cf.core_count >= MAX_CORES)
         cf_die(name.line, "TypeScript: too many functions");
@@ -15,18 +10,25 @@ static void register_function(TsParser *p, bool exported, bool is_default, const
     uint8_t count;
     uint32_t first_default = default_count;
     uint8_t result = parse_signature(p, name, names, params, &count, false, false);
-    bool is_main = !p->file && !alias && cf_str_eq(name.text, CF_STR_LIT("main"));
+    if (class_id) {
+        if (count == TS_MAX_PARAMS) cf_die(name.line, "TypeScript: too many method parameters");
+        memmove(names + 1, names, count * sizeof(*names));
+        memmove(params + 1, params, count * sizeof(*params));
+        names[0] = CF_STR_LIT("this");
+        params[0] = abi_type(TS_TYPE_ANY);
+        count++;
+        if (cf_str_eq(name.text, CF_STR_LIT("constructor"))) result = TY_VOID;
+    }
+    bool is_main = !internal && cf_str_eq(name.text, CF_STR_LIT("main"));
     if (is_main && (count || (result != TY_F64 && result != TY_VOID)))
         cf_die(name.line, "TypeScript: main must have no parameters and return number or void");
 
     uint32_t id = g_cf.core_count++;
-    if (!anonymous && !alias) bind_name(p, name, TS_FUNC, id, exported && !is_default);
-    if (is_default) bind_name(p, fallback, TS_FUNC, id, exported);
     IPCore *core = &g_cf.cores[id];
     cf_reset_core(core);
-    if (p->file || alias) snprintf(core->name, sizeof(core->name), ".Lcf_ts_fn_%u", id);
+    if (internal) snprintf(core->name, sizeof(core->name), ".Lcf_ts_fn_%u", id);
     else cf_str_terminate(core->name, is_main ? CF_STR_LIT(".Lcf_ts_main") : name.text);
-    core->is_static = is_main || p->file || alias;
+    core->is_static = is_main || internal;
     core->no_fp_contract = true;
     core->ret_type = abi_type(result);
     core->num_params = count;
@@ -34,10 +36,24 @@ static void register_function(TsParser *p, bool exported, bool is_default, const
     if (count) memcpy(g_cf.param_types + core->param_offset, params, count * sizeof(*params));
     core->body_param_offset = cf_save_body_params(names, count);
     functions[id] = (TsFunction){.name = name.text, .body = p->lex, .file = p->file,
-                                 .first_default = first_default,
+                                 .first_default = first_default, .class_id = class_id,
                                  .required = (uint8_t)(count - (default_count - first_default))};
     skip_body(p);
+    return id;
 }
+
+static void register_function(TsParser *p, bool exported, bool is_default, const TsToken *alias) {
+    expect(p, TS_FUNCTION, "a top-level function declaration");
+    TsToken fallback = {CF_STR_LIT("default"), TS_DEFAULT, p->lex.token.line};
+    if (alias) fallback = *alias;
+    bool anonymous = is_default && p->lex.token.kind == '(';
+    TsToken name = anonymous ? fallback : name_token(p);
+    uint32_t id = register_callable(p, name, 0, p->file || alias);
+    if (!anonymous && !alias) bind_name(p, name, TS_FUNC, id, exported && !is_default);
+    if (is_default) bind_name(p, fallback, TS_FUNC, id, exported);
+}
+
+#include "classes.inc"
 
 static void lower_function(TsParser *p, uint32_t id) {
     p->concat_count = 0;
@@ -50,12 +66,16 @@ static void lower_function(TsParser *p, uint32_t id) {
         CfStr name = g_cf.body_params[core->body_param_offset + i].name;
         uint8_t type = g_cf.param_types[core->param_offset + i].base;
         add_local(p, (TsToken){name, TS_NAME, p->lex.token.line}, type, false);
+        if (i == 0 && functions[id].class_id) {
+            p->locals[0].class_id = functions[id].class_id;
+            p->locals[0].read_only = true;
+        }
         if (type == TY_BOOL) {
             /* The native ABI may leave the high bits of a bool argument unspecified. */
             uint16_t incoming = emit(p, OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, i);
-            write_slot(p, (TsValue){TY_BOOL, boolean_bit(p, incoming)}, i);
+            write_slot(p, ts_value(TY_BOOL, boolean_bit(p, incoming)), i);
         } else if (managed_type(type)) {
-            TsValue incoming = {type, read_slot(p, type, i)};
+            TsValue incoming = ts_value(type, read_slot(p, type, i));
             write_slot(p, retain_value(p, incoming), i);
         }
     }
@@ -83,6 +103,22 @@ static void register_global(TsParser *p, TsToken name, bool exported, bool is_en
     if (g_cf.global_count >= MAX_GLOBALS || g_cf.data_used > DATA_ARENA_SIZE - 8)
         cf_die(name.line, "TypeScript: too many module constants");
     uint32_t id = g_cf.global_count++;
+    global_classes[id] = 0;
+    /* Function bodies are lowered before module initializers. Remember the
+     * type only for a complete new expression, never for a chained call. */
+    if (p->lex.token.kind == TS_NEW) {
+        TsLexer saved = p->lex;
+        advance(&p->lex);
+        const TsBinding *item = find_binding(p->file, p->lex.token.text);
+        advance(&p->lex);
+        if (item && item->kind == TS_CLASS_DECL && take(p, '(')) {
+            skip_to_closing(p, '(', ')');
+            if (take(p, ')') && (!p->lex.token.kind || p->lex.token.kind == ';' ||
+                                 p->lex.previous_line != p->lex.token.line))
+                global_classes[id] = item->id;
+        }
+        p->lex = saved;
+    }
     GlobalVar *global = &g_cf.globals[id];
     *global = (GlobalVar){.type = abi_type(TS_TYPE_ANY), .data_off = g_cf.data_used,
                           .byte_size = 8, .alignment = 8, .is_static = true};
@@ -160,6 +196,8 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
         bool is_default = exported && take(p, TS_DEFAULT);
         if (p->lex.token.kind == TS_FUNCTION) {
             register_function(p, exported, is_default, NULL);
+        } else if (take(p, TS_CLASS)) {
+            register_class(p, exported, is_default);
         } else if (is_default) {
             if (initializer_count == MAX_CORES)
                 cf_die(start.line, "TypeScript: too many module initializers");
@@ -287,6 +325,7 @@ static void lower_initializers(TsParser *p) {
                 if (!init.is_enum) syntax_end(p);
                 if (init.type != TY_VOID) value = coerce(p, line, init.type, value);
                 value = coerce(p, line, TS_TYPE_ANY, value);
+                global_classes[init.global] = value.class_id;
                 store_part_word(p, global_address(p, init.global), 0, value.wire, false);
             }
         }
@@ -305,7 +344,7 @@ static void lower_entry(TsParser *p, int id) {
     core->start_node = g_cf.node_count;
     lower_initializers(p);
     TsValue value = id >= 0 ? emit_call(p, OP_CORE_CALL, id, call_signature(OP_CORE_CALL, id), NULL) :
-                   (TsValue){TY_VOID, WIRE_NONE};
+                   ts_value(TY_VOID, WIRE_NONE);
     for (uint32_t i = g_cf.global_count; i > 0; i--) {
         release_value(p, global_value(p, i - 1));
         store_part_word(p, global_address(p, i - 1), 0, constant(p, 0, 0), false);

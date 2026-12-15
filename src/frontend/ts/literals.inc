@@ -109,14 +109,14 @@ static TsValue string_literal(TsParser *p, TsToken token) {
     uint32_t offset = allocate_literal(length);
     CfTsString *string = (CfTsString *)(g_cf.str_pool + offset);
     decode_literal(token, string->text);
-    return (TsValue){TS_TYPE_STRING, string_address(p, offset)};
+    return ts_value(TS_TYPE_STRING, string_address(p, offset));
 }
 
 static TsValue ascii_literal(TsParser *p, CfStr ascii) {
     uint32_t offset = allocate_literal(ascii.len);
     CfTsString *string = (CfTsString *)(g_cf.str_pool + offset);
     for (size_t i = 0; i < ascii.len; i++) string->text[i] = (unsigned char)ascii.ptr[i];
-    return (TsValue){TS_TYPE_STRING, string_address(p, offset)};
+    return ts_value(TS_TYPE_STRING, string_address(p, offset));
 }
 
 static double decimal_literal(TsToken token) {
@@ -130,14 +130,14 @@ static double decimal_literal(TsToken token) {
 static TsValue number_value(TsParser *p, double number) {
     int64_t bits;
     memcpy(&bits, &number, sizeof(bits));
-    return (TsValue){TY_F64, constant(p, FLAG_FLOAT, bits)};
+    return ts_value(TY_F64, constant(p, FLAG_FLOAT, bits));
 }
 
 static TsValue literal_value(TsParser *p, TsToken tok) {
     switch (tok.kind) {
     case TS_NUM: return number_value(p, decimal_literal(tok));
     case TS_TRUE: case TS_FALSE:
-        return (TsValue){TY_BOOL, constant(p, FLAG_BOOL | FLAG_NONNEG, tok.kind == TS_TRUE)};
+        return ts_value(TY_BOOL, constant(p, FLAG_BOOL | FLAG_NONNEG, tok.kind == TS_TRUE));
     case TS_STRING: return string_literal(p, tok);
     case TS_NULL: case TS_UNDEFINED: return empty_value(p, tok.kind == TS_NULL);
     default: cf_die(tok.line, "TypeScript: expected a literal");

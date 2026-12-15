@@ -82,7 +82,7 @@ static void add_local(TsParser *p, TsToken name, uint8_t type, bool read_only) {
     if (find_local(p, name.text) || (binding && binding->kind != TS_TYPE))
         cf_die(name.line, "TypeScript: duplicate or shadowing name '%.*s'", CF_STR_FMT(name.text));
     uint16_t index = slot(p, type);
-    p->locals[p->local_count++] = (TsLocal){name.text, index, type, read_only};
+    p->locals[p->local_count++] = (TsLocal){name.text, index, type, read_only, 0};
 }
 
 static TsSignature call_signature(uint8_t kind, int id) {
@@ -117,10 +117,10 @@ static TsValue emit_call(TsParser *p, uint8_t kind, int id, TsSignature sig, con
     p->core->has_calls = true;
     if (type == TY_I32) {
         wire = op(p, OP_SXTW, 0, wire, WIRE_NONE);
-        return (TsValue){TY_F64, op(p, OP_ITOF, FLAG_FLOAT, wire, WIRE_NONE)};
+        return ts_value(TY_F64, op(p, OP_ITOF, FLAG_FLOAT, wire, WIRE_NONE));
     }
     if (native_bool) wire = boolean_bit(p, wire);
-    return (TsValue){type, wire};
+    return ts_value(type, wire);
 }
 
 static TsValue runtime_call(TsParser *p, CfStr name, uint8_t result, const TsValue *args, uint8_t count) {
@@ -146,8 +146,10 @@ static void release_value(TsParser *p, TsValue value) {
 }
 
 static TsValue retain_value(TsParser *p, TsValue value) {
-    if (value.type == TS_TYPE_ANY)
-        return runtime_call(p, CF_STR_LIT("__cf_ts_any_retain"), TS_TYPE_ANY, &value, 1);
+    if (value.type == TS_TYPE_ANY) {
+        value.wire = runtime_call(p, CF_STR_LIT("__cf_ts_any_retain"), TS_TYPE_ANY, &value, 1).wire;
+        return value;
+    }
     if (value.type == TS_TYPE_STRING && !string_is_literal(value))
         return runtime_call(p, CF_STR_LIT("__cf_ts_string_retain"), TS_TYPE_STRING, &value, 1);
     return value;
@@ -157,7 +159,7 @@ static void release_locals(TsParser *p, unsigned first) {
     for (unsigned i = p->local_count; i > first; i--) {
         const TsLocal *local = &p->locals[i - 1];
         if (managed_type(local->type))
-            release_value(p, (TsValue){local->type, read_slot(p, local->type, local->slot)});
+            release_value(p, ts_value(local->type, read_slot(p, local->type, local->slot)));
     }
 }
 
@@ -200,13 +202,17 @@ static uint16_t global_address(TsParser *p, uint32_t id) {
 }
 
 static TsValue global_value(TsParser *p, uint32_t id) {
-    return (TsValue){TS_TYPE_ANY, emit(p, OP_MEM_LD, 0, MEM_I64, global_address(p, id), WIRE_NONE, 0)};
+    uint16_t wire = emit(p, OP_MEM_LD, 0, MEM_I64, global_address(p, id), WIRE_NONE, 0);
+    return (TsValue){TS_TYPE_ANY, wire, global_classes[id]};
 }
 
 static TsValue local_value(TsParser *p, TsToken name) {
     check_runtime_binding(p, name);
     TsLocal *local = find_local(p, name.text);
-    if (local) return retain_value(p, (TsValue){local->type, read_slot(p, local->type, local->slot)});
+    if (local) {
+        uint16_t wire = read_slot(p, local->type, local->slot);
+        return retain_value(p, (TsValue){local->type, wire, local->class_id});
+    }
     const TsBinding *binding = find_binding(p->file, name.text);
     if (global_binding(binding))
         return retain_value(p, global_value(p, binding->id));
@@ -214,7 +220,7 @@ static TsValue local_value(TsParser *p, TsToken name) {
 }
 
 static TsValue empty_value(TsParser *p, bool is_null) {
-    TsValue arg = {TY_BOOL, constant(p, FLAG_BOOL | FLAG_NONNEG, is_null)};
+    TsValue arg = ts_value(TY_BOOL, constant(p, FLAG_BOOL | FLAG_NONNEG, is_null));
     return runtime_call(p, CF_STR_LIT("__cf_ts_any_empty"), TS_TYPE_ANY, &arg, 1);
 }
 

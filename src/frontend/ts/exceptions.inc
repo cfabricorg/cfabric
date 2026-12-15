@@ -21,7 +21,7 @@ static void begin_throwing_call(TsParser *p) {
 
 static void end_throwing_call(TsParser *p) {
     if (!p->has_handlers) return;
-    TsValue guarded = {TY_BOOL, constant(p, FLAG_BOOL, p->handler != NULL)};
+    TsValue guarded = ts_value(TY_BOOL, constant(p, FLAG_BOOL, p->handler != NULL));
     TsValue pending = runtime_call(p, CF_STR_LIT("__cf_ts_pending"), TY_BOOL, &guarded, 1);
     uint32_t ok = label(p);
     branch(p, OP_BRZ, pending.wire, ok);
@@ -53,7 +53,7 @@ static void lower_throw(TsParser *p, TsToken tok) {
         set_property(p, value, ascii_literal(p, CF_STR_LIT("message")), message, tok.line);
     } else value = coerce(p, tok.line, TS_TYPE_ANY, expression(p, 1));
     syntax_end(p);
-    TsValue args[] = {value, {TY_BOOL, constant(p, FLAG_BOOL, p->handler != NULL)}};
+    TsValue args[] = {value, ts_value(TY_BOOL, constant(p, FLAG_BOOL, p->handler != NULL))};
     runtime_call(p, CF_STR_LIT("__cf_ts_raise"), TY_VOID, args, 2);
     propagate_throw(p);
 }

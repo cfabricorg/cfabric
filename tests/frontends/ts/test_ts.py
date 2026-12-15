@@ -399,6 +399,63 @@ def test_call_statements():
         expected=1, error="Error: bad")
 
 
+def test_classes():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / "cursor.ts").write_text("""
+            export default class Cursor {
+                text: string;
+                pos: number = 0;
+                constructor(value: string) { this.text = value; }
+                next(): string {
+                    const c = this.text[this.pos];
+                    this.pos++;
+                    return c;
+                }
+                skip(n: number = 1): void { this.pos += n; }
+                pair(): string { return this.next() + this.next(); }
+            }
+            export class Other {
+                next() { return "other"; }
+            }
+        """)
+        src = root / "app.ts"
+        src.write_text("""
+            import Reader, { Other as Another } from "./cursor.js";
+            const shared = new Reader("abc");
+            const text = new Reader("sample").pair();
+            function main(): void {
+                const x: Reader = new Reader("abcdef");
+                x.skip();
+                console.log(x.pair());
+                const y = x;
+                y.pos = 0;
+                console.log(x.next());
+                console.log(shared.next());
+                console.log(shared.next());
+                console.log(new Another().next());
+                console.log(text.trim());
+                const stats = {count: 1};
+                stats.count += 2;
+                console.log(stats.count);
+            }
+        """)
+        want = "bc\na\na\nb\nother\nsa\n3\n"
+        for no_opt in (False, True):
+            run(src, stdout=want, no_opt=no_opt)
+        exe = root / "classes"
+        run("--exe", "--gc-functions", "-o", exe, src)
+        run(program=exe, stdout=want)
+    for code, error in (
+        ('class A { f(){} f(){} }', "duplicate method"),
+        ('class A {} console.log(new A().bad());', "unknown instance method"),
+        ('class A {constructor(x){}} const a = new A();', "too few arguments"),
+        ('class A {n = f();}', "literal field initializer"),
+        ('class A {} class B {} let a = new A(); a = new B();', "changes the instance type"),
+    ):
+        run("--lang=ts", "-e", code, expected=1, error=error)
+
+
 def test_exceptions():
     source = """
         function fail(msg: string): number { throw new Error(msg); }
@@ -1363,6 +1420,7 @@ if __name__ == "__main__":
         test_call_statements()
         test_templates()
         test_exceptions()
+        test_classes()
         test_conditional_expressions()
         test_builtin_methods()
         test_loops()

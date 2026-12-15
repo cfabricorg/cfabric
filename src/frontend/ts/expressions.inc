@@ -45,6 +45,8 @@ static TsValue operand(TsParser *p) {
         advance(&p->lex);
         return literal_value(p, tok);
     }
+    if (take(p, TS_THIS)) return local_value(p, tok);
+    if (take(p, TS_NEW)) return construct_instance(p);
     if (tok.kind == TS_NAME) {
         TsToken name = name_token(p);
         const TsBinding *binding = find_binding(p->file, name.text);
@@ -111,7 +113,7 @@ static TsValue concatenate(TsParser *p, TsValue lhs, TsValue rhs, int line) {
         cf_die(line, "TypeScript: too many concatenation operands");
     uint16_t index = (uint16_t)p->concat_count++;
     concats[index] = (TsConcat){lhs, rhs, count};
-    return (TsValue){TS_TYPE_CONCAT, index};
+    return ts_value(TS_TYPE_CONCAT, index);
 }
 
 static uint32_t flatten_parts(TsValue value) {
@@ -148,7 +150,7 @@ static TsValue constant_part_string(TsParser *p, TsValue part) {
 
 static TsValue fold_parts(TsParser *p, uint32_t count) {
     for (uint32_t i = 0; i < count; i++)
-        if (!constant_part(concat_parts[i])) return (TsValue){TY_VOID, WIRE_NONE};
+        if (!constant_part(concat_parts[i])) return ts_value(TY_VOID, WIRE_NONE);
     if (count == 1) return constant_part_string(p, concat_parts[0]);
     size_t length = 0;
     for (uint32_t i = 0; i < count; i++) {
@@ -164,7 +166,7 @@ static TsValue fold_parts(TsParser *p, uint32_t count) {
         memcpy(out, part->text, part->length * sizeof(*out));
         out += part->length;
     }
-    return (TsValue){TS_TYPE_STRING, string_address(p, offset)};
+    return ts_value(TS_TYPE_STRING, string_address(p, offset));
 }
 
 static uint64_t runtime_part_kind(TsValue value) {
@@ -196,7 +198,7 @@ static TsValue emit_parts(TsParser *p, uint32_t count, bool log) {
         store_part_word(p, base, at + offsetof(CfTsStringPart, kind), kind, false);
         store_part_word(p, base, at + offsetof(CfTsStringPart, value), part.wire, part.type == TY_F64);
     }
-    TsValue args[] = {{TS_TYPE_PARTS, base}, {TY_I64, constant(p, FLAG_NONNEG, count)}};
+    TsValue args[] = {ts_value(TS_TYPE_PARTS, base), ts_value(TY_I64, constant(p, FLAG_NONNEG, count))};
     CfStr name = log ? CF_STR_LIT("__cf_ts_log_parts") : CF_STR_LIT("__cf_ts_join_parts");
     TsValue result = runtime_call(p, name, log ? TY_VOID : TS_TYPE_STRING, args, 2);
     for (uint32_t i = count; i > 0; i--) release_value(p, concat_parts[i - 1]);
@@ -232,7 +234,7 @@ static TsValue arithmetic(TsParser *p, TsToken token, TsValue lhs, TsValue rhs) 
     rhs = coerce(p, token.line, TY_F64, rhs);
     uint8_t kind = token.kind == '+' ? OP_FADD : token.kind == '-' ? OP_FSUB :
                    token.kind == '*' ? OP_FMUL : OP_FDIV;
-    return (TsValue){TY_F64, op(p, kind, FLAG_FLOAT, lhs.wire, rhs.wire)};
+    return ts_value(TY_F64, op(p, kind, FLAG_FLOAT, lhs.wire, rhs.wire));
 }
 
 /* Logical operators return the selected operand. Each arm transfers one
@@ -256,7 +258,7 @@ static TsValue short_circuit(TsParser *p, TsToken token, TsValue lhs, int prec) 
     branch(p, OP_LABEL, WIRE_NONE, keep);
     write_slot(p, coerce(p, token.line, type, lhs), index);
     branch(p, OP_LABEL, WIRE_NONE, end);
-    return (TsValue){type, read_slot(p, type, index)};
+    return ts_value(type, read_slot(p, type, index));
 }
 
 static TsValue expression(TsParser *p, int min_precedence) {
@@ -297,7 +299,7 @@ static TsValue expression(TsParser *p, int min_precedence) {
             uint8_t type = prec == 3 && lhs.type == TY_BOOL ? TY_BOOL : TY_F64;
             lhs = coerce(p, tok.line, type, lhs);
             rhs = coerce(p, tok.line, type, rhs);
-            lhs = (TsValue){TY_BOOL, compare(p, tok.kind, lhs, rhs)};
+            lhs = ts_value(TY_BOOL, compare(p, tok.kind, lhs, rhs));
         }
     }
     if (min_precedence == 1 && take(p, '?')) {
@@ -312,7 +314,7 @@ static TsValue expression(TsParser *p, int min_precedence) {
         branch(p, OP_LABEL, WIRE_NONE, otherwise);
         write_slot(p, coerce(p, line, TS_TYPE_ANY, expression(p, 1)), index);
         branch(p, OP_LABEL, WIRE_NONE, end);
-        lhs = (TsValue){TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, index)};
+        lhs = ts_value(TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, index));
     }
     p->depth--;
     return lhs;

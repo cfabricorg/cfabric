@@ -45,7 +45,7 @@ typedef struct {
     CfStr name;
     TsLexer body;
     uint32_t file;
-    uint32_t first_default;
+    uint32_t first_default, class_id;
     uint8_t required;
 } TsFunction;
 
@@ -63,7 +63,12 @@ typedef struct {
 typedef struct {
     uint8_t type;
     uint16_t wire;
+    uint32_t class_id; /* Known instance type, zero for other boxed values. */
 } TsValue;
+
+static TsValue ts_value(uint8_t type, uint16_t wire) {
+    return (TsValue){.type = type, .wire = wire};
+}
 
 typedef struct {
     TsValue left, right;
@@ -75,6 +80,7 @@ typedef struct {
     uint16_t slot;
     uint8_t type;
     bool read_only;
+    uint32_t class_id;
 } TsLocal;
 
 typedef struct TsControl {
@@ -105,7 +111,10 @@ typedef struct {
 
 typedef TsValue (*TsBuiltinCall)(TsParser *, uint32_t method, int line);
 
-enum TsBindingKind { TS_TYPE, TS_FUNC, TS_NATIVE, TS_GLOBAL, TS_MUTABLE, TS_ENUM_OBJECT, TS_AMBIENT, TS_NAMESPACE, TS_BUILTIN };
+enum TsBindingKind {
+    TS_TYPE, TS_FUNC, TS_NATIVE, TS_GLOBAL, TS_MUTABLE, TS_ENUM_OBJECT,
+    TS_CLASS_DECL, TS_AMBIENT, TS_NAMESPACE, TS_BUILTIN
+};
 typedef struct {
     CfStr name;
     uint32_t file, id;
@@ -141,6 +150,8 @@ static uint32_t file_count, import_used, binding_count, initializer_count;
 /* Signatures and bodies are registered before lowering, so direct calls may
  * refer to functions declared later in the file. */
 static TsFunction functions[MAX_CORES];
+static uint32_t class_count, field_count;
+static uint32_t global_classes[MAX_GLOBALS];
 static TsToken defaults[MAX_CORES];
 static uint32_t default_count;
 static TsModule modules[MAX_CORES];
@@ -170,6 +181,8 @@ static TsValue materialize(TsParser *p, TsValue value);
 static void begin_throwing_call(TsParser *p);
 static void end_throwing_call(TsParser *p);
 #include "stdlib.inc"
+static int class_method(uint32_t class_id, CfStr name);
+static TsValue construct_instance(TsParser *p);
 #include "calls.inc"
 #include "expressions.inc"
 #include "exceptions.inc"
@@ -183,7 +196,7 @@ void ts_compile_pipeline(const char *source, const char *path) {
     int64_t start = cf_now_ns();
     cf_reset_ir();
     g_cf.str_used = 0;
-    module_count = method_count = default_count = 0;
+    field_count = class_count = module_count = method_count = default_count = 0;
     file_count = 1;
     import_used = binding_count = export_count = initializer_count = file_order_count = 0;
     g_cf.diagnostic_file = path;

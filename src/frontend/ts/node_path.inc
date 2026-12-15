@@ -21,7 +21,7 @@ static TsValue path_parts(TsParser *p, bool resolve, int line) {
         if (!take(p, ',')) break;
     }
     expect(p, ')', "')' after path components");
-    args[1] = (TsValue){TY_BOOL, constant(p, FLAG_BOOL | FLAG_NONNEG, resolve)};
+    args[1] = ts_value(TY_BOOL, constant(p, FLAG_BOOL | FLAG_NONNEG, resolve));
     return call_builtin(p, CF_STR_LIT("__cf_ts_path_join"), TS_TYPE_STRING, args, 2);
 }
 

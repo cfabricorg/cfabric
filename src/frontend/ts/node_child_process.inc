@@ -15,8 +15,8 @@ static TsValue parse_child_call(TsParser *p, uint32_t method, int line) {
     }
     take(p, ',');
     expect(p, ')', "')' after child_process arguments");
-    args[3] = (TsValue){TY_BOOL, constant(p, FLAG_BOOL | FLAG_NONNEG, method == CHILD_EXEC_SYNC)};
-    args[4] = (TsValue){TY_BOOL, constant(p, FLAG_BOOL | FLAG_NONNEG, method != CHILD_SPAWN)};
+    args[3] = ts_value(TY_BOOL, constant(p, FLAG_BOOL | FLAG_NONNEG, method == CHILD_EXEC_SYNC));
+    args[4] = ts_value(TY_BOOL, constant(p, FLAG_BOOL | FLAG_NONNEG, method != CHILD_SPAWN));
     if (method == CHILD_EXEC_SYNC) begin_throwing_call(p);
     TsValue result = call_builtin(p, CF_STR_LIT("__cf_ts_child_run"), TS_TYPE_ANY, args, 5);
     if (method == CHILD_EXEC_SYNC) end_throwing_call(p);

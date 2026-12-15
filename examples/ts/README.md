@@ -159,12 +159,19 @@ single-item `.push(item)` returning the new length, `.filter(Boolean)` and
 `.join(separator)` on flat arrays with an optional string separator.
 Use `Math.min(a, b)` and `Math.max(a, b)` with two numbers.
 
+Classes support instance fields with optional literal initializers, constructors,
+`new`, and synchronous instance methods. The receiver occupies one of the
+eight argument slots. Method selection uses the class known at compile time,
+including `this`, `new C()` and locals initialized from an instance. Fields
+use ordinary object properties. Direct property assignments and updates
+such as `this.pos++` are supported. Inheritance, static members, dynamic
+method lookup and general constructor functions are unsupported.
+
 Use `try { ... } catch (e) { ... }` or `catch { ... }` for explicit throws
 and failed `execSync` commands. Errors propagate through synchronous TypeScript
 calls. `throw new Error(message)` and `throw Error(message)` expose `name` and
 `message` to the handler. An uncaught error reports its message on stderr and
-exits with status 1. `finally`, general constructors and catching other
-runtime diagnostics are unsupported.
+exits with status 1. `finally` and catching other runtime diagnostics are unsupported.
 
 ## TypeScript modules
 

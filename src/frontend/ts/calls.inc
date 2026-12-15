@@ -1,5 +1,14 @@
 /* Member access, function calls and argument defaults. */
+static TsValue call_arguments(TsParser *p, TsToken name, uint8_t kind, int id, const TsValue *receiver);
+
 static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
+    if (receiver.class_id) {
+        int id = class_method(receiver.class_id, method.text);
+        if (id < 0) cf_die(method.line, "TypeScript: unknown instance method '%.*s'", CF_STR_FMT(method.text));
+        if (cf_str_eq(method.text, CF_STR_LIT("constructor")))
+            cf_die(method.line, "TypeScript: use new to invoke a constructor");
+        return call_arguments(p, method, OP_CORE_CALL, id, &receiver);
+    }
     TsValue args[3];
     CfStr helper;
     uint8_t count = 1, result = TS_TYPE_STRING;
@@ -106,7 +115,7 @@ static TsValue member_access(TsParser *p, TsValue value) {
     if (result != WIRE_NONE) {
         write_slot(p, coerce(p, p->lex.token.line, TS_TYPE_ANY, value), result);
         branch(p, OP_LABEL, WIRE_NONE, end);
-        return (TsValue){TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, result)};
+        return ts_value(TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, result));
     }
     return value;
 }
@@ -147,7 +156,7 @@ static TsValue apply_default(TsParser *p, TsValue arg, TsToken fallback) {
     release_value(p, arg);
     write_slot(p, coerce(p, fallback.line, TS_TYPE_ANY, literal_value(p, fallback)), index);
     branch(p, OP_LABEL, WIRE_NONE, end);
-    return (TsValue){TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, index)};
+    return ts_value(TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, index));
 }
 
 static TsValue parse_math_call(TsParser *p) {
@@ -162,8 +171,45 @@ static TsValue parse_math_call(TsParser *p) {
     args[1] = coerce(p, method.line, TY_F64, expression(p, 1));
     take(p, ',');
     expect(p, ')', "')' after two Math arguments");
-    args[2] = (TsValue){TY_BOOL, constant(p, FLAG_BOOL | FLAG_NONNEG, maximum)};
+    args[2] = ts_value(TY_BOOL, constant(p, FLAG_BOOL | FLAG_NONNEG, maximum));
     return call_builtin(p, CF_STR_LIT("__cf_ts_math_extreme"), TY_F64, args, 3);
+}
+
+/* For a class method the first ABI argument is the instance. The caller
+ * keeps it for a constructor. Only explicit arguments consume expressions. */
+static TsValue call_arguments(TsParser *p, TsToken name, uint8_t kind, int id, const TsValue *receiver) {
+    TsSignature sig = call_signature(kind, id);
+    const TsFunction *fn = kind == OP_CORE_CALL ? &functions[id] : NULL;
+    unsigned required = fn ? fn->required : sig.count;
+    TsValue args[TS_MAX_PARAMS] = {0};
+    unsigned count = 0;
+    if (receiver) args[count++] = *receiver;
+    if (!take(p, ')')) {
+        do {
+            if (count == sig.count)
+                cf_die(name.line, "TypeScript: too many arguments to '%.*s'", CF_STR_FMT(name.text));
+            TsValue arg = expression(p, 1);
+            if (count >= required)
+                arg = apply_default(p, arg, defaults[fn->first_default + count - required]);
+            uint8_t type = g_cf.param_types[sig.param_offset + count].base;
+            args[count] = coerce(p, name.line, type == TY_I32 ? TY_F64 : type, arg);
+            count++;
+        } while (take(p, ',') && p->lex.token.kind != ')');
+        expect(p, ')', "')' after arguments");
+    }
+    if (count < required)
+        cf_die(name.line, "TypeScript: too few arguments to '%.*s'", CF_STR_FMT(name.text));
+    for (; count < sig.count; count++) {
+        TsToken fallback = defaults[fn->first_default + count - required];
+        uint8_t type = g_cf.param_types[sig.param_offset + count].base;
+        args[count] = coerce(p, name.line, type, literal_value(p, fallback));
+    }
+    if (kind == OP_CORE_CALL) begin_throwing_call(p);
+    TsValue result = emit_call(p, kind, id, sig, args);
+    bool constructor = receiver && cf_str_eq(fn->name, CF_STR_LIT("constructor"));
+    for (unsigned i = constructor ? 1 : 0; i < count; i++) release_value(p, args[i]);
+    if (kind == OP_CORE_CALL) end_throwing_call(p);
+    return result;
 }
 
 static TsValue parse_call(TsParser *p, TsToken name) {
@@ -199,34 +245,5 @@ static TsValue parse_call(TsParser *p, TsToken name) {
         if (id < 0) cf_die(name.line, "TypeScript: unknown function '%.*s'", CF_STR_FMT(name.text));
     }
     expect(p, '(', "'(' before arguments");
-    TsSignature sig = call_signature(kind, id);
-    const TsFunction *fn = kind == OP_CORE_CALL ? &functions[id] : NULL;
-    unsigned required = fn ? fn->required : sig.count;
-    TsValue args[TS_MAX_PARAMS] = {0};
-    unsigned count = 0;
-    if (!take(p, ')')) {
-        do {
-            if (count == sig.count)
-                cf_die(name.line, "TypeScript: too many arguments to '%.*s'", CF_STR_FMT(name.text));
-            TsValue arg = expression(p, 1);
-            if (count >= required)
-                arg = apply_default(p, arg, defaults[fn->first_default + count - required]);
-            uint8_t type = g_cf.param_types[sig.param_offset + count].base;
-            args[count] = coerce(p, name.line, type == TY_I32 ? TY_F64 : type, arg);
-            count++;
-        } while (take(p, ',') && p->lex.token.kind != ')');
-        expect(p, ')', "')' after arguments");
-    }
-    if (count < required)
-        cf_die(name.line, "TypeScript: too few arguments to '%.*s'", CF_STR_FMT(name.text));
-    for (; count < sig.count; count++) {
-        TsToken fallback = defaults[fn->first_default + count - required];
-        uint8_t type = g_cf.param_types[sig.param_offset + count].base;
-        args[count] = coerce(p, name.line, type, literal_value(p, fallback));
-    }
-    if (kind == OP_CORE_CALL) begin_throwing_call(p);
-    TsValue result = emit_call(p, kind, id, sig, args);
-    for (unsigned i = 0; i < count; i++) release_value(p, args[i]);
-    if (kind == OP_CORE_CALL) end_throwing_call(p);
-    return result;
+    return call_arguments(p, name, kind, id, NULL);
 }
