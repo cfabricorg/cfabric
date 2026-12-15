@@ -289,6 +289,13 @@ static TsValue number_member(TsParser *p) {
 
 static TsValue object_method(TsParser *p) {
     TsToken method = name_token(p);
+    if (cf_str_eq(method.text, CF_STR_LIT("assign"))) {
+        expect(p, '(', "'(' after Object.assign");
+        TsValue target = coerce(p, method.line, TS_TYPE_ANY, expression(p, 1));
+        while (take(p, ',') && p->lex.token.kind != ')') copy_items(p, target, false, method.line);
+        expect(p, ')', "')' after Object.assign arguments");
+        return target;
+    }
     bool query = cf_str_eq(method.text, CF_STR_LIT("isFrozen"));
     if (!query && !cf_str_eq(method.text, CF_STR_LIT("freeze")))
         cf_die(method.line, "TypeScript: unsupported Object method '%.*s'", CF_STR_FMT(method.text));

@@ -195,16 +195,26 @@ static void set_property(TsParser *p, TsValue object, TsValue key, TsValue value
     release_value(p, args[2]);
 }
 
+static void copy_items(TsParser *p, TsValue target, bool array, int line) {
+    TsValue args[] = {target, coerce(p, line, TS_TYPE_ANY, expression(p, 1))};
+    runtime_call(p, array ? CF_STR_LIT("__cf_ts_array_extend") : CF_STR_LIT("__cf_ts_object_copy"),
+                 TY_VOID, args, 2);
+    release_value(p, args[1]);
+}
+
 static TsValue object_literal(TsParser *p) {
     TsValue object = runtime_call(p, CF_STR_LIT("__cf_ts_any_object"), TS_TYPE_ANY, NULL, 0);
     while (p->lex.token.kind != '}') {
         TsToken property = p->lex.token;
-        TsValue key = object_key(p);
-        TsValue value;
-        if (take(p, ':')) value = expression(p, 1);
-        else if (property.kind == TS_NAME) value = local_value(p, property);
-        else cf_die(p->lex.token.line, "TypeScript: expected ':' after object property name");
-        set_property(p, object, key, value, property.line);
+        if (take(p, TS_SPREAD)) copy_items(p, object, false, property.line);
+        else {
+            TsValue key = object_key(p);
+            TsValue value;
+            if (take(p, ':')) value = expression(p, 1);
+            else if (property.kind == TS_NAME) value = local_value(p, property);
+            else cf_die(p->lex.token.line, "TypeScript: expected ':' after object property name");
+            set_property(p, object, key, value, property.line);
+        }
         if (!take(p, ',')) break;
     }
     expect(p, '}', "'}' after object literal");
@@ -221,8 +231,11 @@ static TsValue array_literal(TsParser *p) {
     TsValue array = runtime_call(p, CF_STR_LIT("__cf_ts_any_array"), TS_TYPE_ANY, NULL, 0);
     while (p->lex.token.kind != ']') {
         TsToken item = p->lex.token;
-        TsValue value = item.kind == ',' ? empty_value(p, false) : expression(p, 1);
-        append_array_item(p, array, value, item.line);
+        if (take(p, TS_SPREAD)) copy_items(p, array, true, item.line);
+        else {
+            TsValue value = item.kind == ',' ? empty_value(p, false) : expression(p, 1);
+            append_array_item(p, array, value, item.line);
+        }
         if (!take(p, ',')) break;
     }
     expect(p, ']', "']' after array literal");

@@ -1,0 +1,63 @@
+/* Own-property updates and shallow copies for native TypeScript objects. */
+void __cf_ts_object_set(CfTsAny *object, CfTsString *key, CfTsAny *value) {
+    cf_ts_check_writable(object);
+    if (object->tag == CF_TS_ARRAY) {
+        uint32_t index = cf_ts_core_array_index(key);
+        CfTsCollection *array = object->as.collection;
+        if (index == 0xffffffffu || index > array->length) {
+            fprintf(stderr, "cfabric: TypeScript: expected a dense array index\n");
+            exit(1);
+        }
+        if (index == array->length) __cf_ts_array_push(object, value);
+        else {
+            CfTsAny *old = array->entries[index].value;
+            array->entries[index].value = __cf_ts_any_retain(value);
+            __cf_ts_any_release(old);
+        }
+        return;
+    }
+    cf_ts_core_expect_tag(object, CF_TS_OBJECT, "object");
+    CfTsCollection *collection = object->as.collection;
+    size_t *slot = collection->capacity ? cf_ts_core_find_property(collection, key) : 0;
+    if (slot && *slot) {
+        CfTsProperty *entry = &collection->entries[*slot - 1];
+        CfTsAny *previous = entry->value;
+        entry->value = __cf_ts_any_retain(value);
+        __cf_ts_any_release(previous);
+        return;
+    }
+    if (collection->length == collection->capacity) {
+        size_t i;
+        collection->entries = cf_ts_grow_buffer(collection->entries,
+            &collection->capacity, sizeof(CfTsProperty));
+        free(collection->lookup);
+        collection->lookup = calloc(collection->capacity * 2, sizeof(size_t));
+        if (!collection->lookup) abort();
+        for (i = 0; i < collection->length; i++)
+            *cf_ts_core_find_property(collection, collection->entries[i].key) = i + 1;
+        slot = cf_ts_core_find_property(collection, key);
+    }
+    collection->entries[collection->length].key = __cf_ts_string_retain(key);
+    collection->entries[collection->length].value = __cf_ts_any_retain(value);
+    collection->entries[collection->length].index = cf_ts_core_array_index(key);
+    *slot = ++collection->length;
+}
+
+void __cf_ts_object_copy(CfTsAny *target, const CfTsAny *source) {
+    cf_ts_core_expect_tag(target, CF_TS_OBJECT, "object");
+    if (source->tag == CF_TS_ARRAY || source->tag == CF_TS_STRING || source->tag == CF_TS_BUFFER)
+        cf_ts_core_error("expected a plain object for property spread");
+    if (source->tag != CF_TS_OBJECT || source == target) return;
+    const CfTsCollection *props = source->as.collection;
+    for (size_t i = 0; i < props->length; i++) {
+        const CfTsProperty *field = &props->entries[i];
+        __cf_ts_object_set(target, field->key, field->value);
+    }
+}
+
+void __cf_ts_array_extend(CfTsAny *target, const CfTsAny *source) {
+    cf_ts_core_expect_tag(source, CF_TS_ARRAY, "array");
+    const CfTsCollection *items = source->as.collection;
+    size_t length = items->length;
+    for (size_t i = 0; i < length; i++) __cf_ts_array_push(target, items->entries[i].value);
+}

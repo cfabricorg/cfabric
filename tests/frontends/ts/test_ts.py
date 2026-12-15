@@ -1984,6 +1984,46 @@ def test_child_process():
         expected=1, error="null byte")
 
 
+def test_spread_and_destructure():
+    source = """
+        import {parseArgs} from "node:util";
+        const options = {all: {type:"boolean", short:"a"}, output: {type:"string", short:"o"}};
+        function parse(argv: string[]) {
+            const {values, positionals: files} = parseArgs({
+                args: argv.slice(2), options, allowPositionals: true,
+            });
+            return {all: false, ...values, _: files};
+        }
+        let calls = 0;
+        function read() { calls++; return {x: 4, name: "value"}; }
+        function show() {
+            const {x, name: label, missing} = read();
+            console.log(x + label);
+            console.log(missing);
+        }
+        const rest = ["a", "b", "c"];
+        const args = ["host", "script", "-a", "-o", "result", ...rest.slice(-2)];
+        console.log(JSON.stringify(parse(args)));
+        console.log(args.length);
+        const dst = {n: 1};
+        console.log(Object.assign(dst, {n: 2}, null, {key: true}) === dst);
+        console.log(JSON.stringify({...dst, ...undefined, n: 3}));
+        console.log(dst.n);
+        show();
+        console.log(calls);
+    """
+    want = ('{"all":true,"output":"result","_":["b","c"]}\n7\ntrue\n'
+            '{"n":3,"key":true}\n2\n4value\nundefined\n1\n')
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
+    with tempfile.TemporaryDirectory() as directory:
+        exe = Path(directory) / "parse"
+        run("--exe", "--gc-functions", "--lang=ts", "-o", exe, "-e", source)
+        run(program=exe, stdout=want)
+    run("--lang=ts", "-e", "function f(){const {x} = {x: 1}; x = 2;}",
+        expected=1, error="cannot assign to const")
+
+
 def test_node_util():
     source = """
         import {parseArgs} from "node:util";
@@ -2285,6 +2325,7 @@ if __name__ == "__main__":
         test_declaration_lists()
         test_module_expressions()
         test_node_path()
+        test_spread_and_destructure()
         test_node_util()
         test_node_crypto()
         test_node_os()

@@ -78,10 +78,39 @@ static void console_log(TsParser *p) {
     release_value(p, value);
 }
 
+/* Parse a flat binding list after evaluating its source exactly once. */
+static void object_declaration(TsParser *p, bool read_only) {
+    TsLexer names = p->lex;
+    skip_to_closing(p, '{', '}');
+    expect(p, '}', "'}' after object bindings");
+    expect(p, '=', "'=' after object bindings");
+    TsValue object = coerce(p, names.token.line, TS_TYPE_ANY, expression(p, 1));
+    TsLexer after = p->lex;
+    p->lex = names;
+    while (p->lex.token.kind != '}') {
+        TsToken property = name_token(p);
+        TsToken name = take(p, ':') ? name_token(p) : property;
+        TsValue key = coerce(p, name.line, TS_TYPE_ANY, ascii_literal(p, property.text));
+        TsValue args[] = {object, key};
+        TsValue value = runtime_call(p, CF_STR_LIT("__cf_ts_any_get"), TS_TYPE_ANY, args, 2);
+        release_value(p, key);
+        add_local(p, name, TS_TYPE_ANY, read_only);
+        write_slot(p, value, p->locals[p->local_count - 1].slot);
+        if (!take(p, ',')) break;
+    }
+    expect(p, '}', "'}' after object bindings");
+    p->lex = after;
+    release_value(p, object);
+}
+
 static void declaration(TsParser *p, bool loop) {
     bool read_only = take(p, TS_CONST);
     if (!read_only && !take(p, TS_VAR)) expect(p, TS_LET, "'let'");
     do {
+        if (take(p, '{')) {
+            object_declaration(p, read_only);
+            continue;
+        }
         TsToken name = name_token(p);
         uint8_t type = take(p, ':') ? parse_type(p, false, false, false) : TY_VOID;
         TsValue value;

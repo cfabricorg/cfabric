@@ -107,5 +107,13 @@ CfTsAny *__cf_ts_buffer_subarray(const CfTsAny *source, double start, double end
 CfTsAny *__cf_ts_any_slice(const CfTsAny *source, double start, double end) {
     if (source->tag == CF_TS_STRING)
         return cf_ts_box_owned_string(__cf_ts_string_slice(source->as.string, start, end));
+    if (source->tag == CF_TS_ARRAY) {
+        const CfTsCollection *items = source->as.collection;
+        size_t first = cf_ts_slice_index(start, items->length);
+        size_t last = cf_ts_slice_index(end, items->length);
+        CfTsAny *out = __cf_ts_any_array();
+        for (size_t i = first; i < last; i++) __cf_ts_array_push(out, items->entries[i].value);
+        return out;
+    }
     return __cf_ts_buffer_subarray(source, start, end);
 }

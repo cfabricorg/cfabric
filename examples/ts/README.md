@@ -187,6 +187,10 @@ Strings support UTF-16 indexing, `.length`, `.includes(text)`, `.slice(start, en
 with optional numeric bounds, and `.trim()`. Arrays support indexing, `.length`,
 single-item `.push(item)` returning the new length, `.filter(Boolean)` and
 `.join(separator)` on flat arrays with an optional string separator.
+Arrays also support `.slice(start, end)` and spread in literals such as
+`[first, ...rest]`. Plain objects support shallow spread and `Object.assign`.
+Local declarations can destructure flat object properties and rename them,
+as in `const {values, positionals: files} = result;`.
 Use `Math.min(a, b)` and `Math.max(a, b)` with two numbers.
 
 Assignment expressions including arithmetic, bitwise and shift assignments
