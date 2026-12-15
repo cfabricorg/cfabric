@@ -68,6 +68,16 @@ def main():
         ("let x: Int = .none",
          "'.none' requires an optional or enum type"),
         ("let x = .none", "cannot infer the type"),
+        ("class C { var x: Int }\nprint(1)",
+         "requires an explicit init"),
+        ("class A {}; class B : A {}; print(1)",
+         "class inheritance is not in the subset"),
+        ("class C { var x: Int; init() { self.x = 1 } }\n"
+         "let c = C(); print(c.y)", "has no member 'y'"),
+        ("class C { var x: Int = 1; init() {} }; print(1)",
+         "class field default values are not in the subset"),
+        ("class C { var x: Int; init() { self.x = 1 } }; print(C())",
+         "print of a class is not in the subset"),
     ):
         r = compiler("--lang=swift", "-e", source)
         assert r.returncode != 0 and needle in r.stderr, (source, r.stderr)
@@ -614,6 +624,71 @@ Optional(true)
 46
 7
 """),
+        "classes": ("""struct Point { var x: Int; var y: Int }
+class Node {
+    var value: Int
+    var next: Node?
+    var point: Point
+    init(_ value: Int, _ point: Point) {
+        self.value = value
+        self.next = nil
+        self.point = point
+    }
+    func add(_ n: Int) -> Int {
+        self.value = self.value + n
+        return self.value
+    }
+    func bump() -> Int {
+        return self.add(2) + 1
+    }
+}
+class Pair {
+    var a: Node
+    var b: Node
+    init(_ a: Node, _ b: Node) {
+        self.a = a
+        self.b = b
+    }
+    func sum() -> Int {
+        return self.a.value + self.b.value
+    }
+}
+func run() -> Int {
+    let n = Node(3, Point(x: 4, y: 5))
+    let alias = n
+    let r = alias.bump()
+    let m = Node(10, Point(x: 1, y: 1))
+    n.next = .some(m)
+    n.point.x = 9
+    var total = r + n.value + n.point.x + n.point.y
+    if let q = n.next {
+        total = total + q.value
+    }
+    let p = Pair(n, m)
+    total = total + p.sum()
+    return total
+}
+func identityCheck() -> Int {
+    let a = Node(1, Point(x: 2, y: 3))
+    let b = Node(1, Point(x: 2, y: 3))
+    let c = a
+    var r = 0
+    if a === b { r = r + 1 }
+    if a !== b { r = r + 2 }
+    if a === c { r = r + 4 }
+    return r
+}
+print(run() + identityCheck())
+let maybe: Node? = .some(Node(7, Point(x: 1, y: 1)))
+if let p = maybe {
+    print(p.add(1))
+}
+let none: Node? = nil
+if none == nil { print(1) }
+""", """56
+8
+1
+"""),
     }
     def expected_text(want):
         return want if isinstance(want, str) else f"{want}\n"
@@ -863,6 +938,57 @@ Optional(true)
                     "func input(_ n: Int) -> Int { return cf_use(n) + 1 }\n"
                     "func wire(_ n: Int) -> Int { return input(n) + 1 }\n"
                     "print(wire(5))", 14)
+            run_rtl("classes",
+                    "struct Point { var x: Int; var y: Int }\n"
+                    "class Node {\n"
+                    "    var value: Int\n"
+                    "    var next: Node?\n"
+                    "    var point: Point\n"
+                    "    init(_ value: Int, _ point: Point) {\n"
+                    "        self.value = value\n"
+                    "        self.next = nil\n"
+                    "        self.point = point\n"
+                    "    }\n"
+                    "    func add(_ n: Int) -> Int {\n"
+                    "        self.value = self.value + n\n"
+                    "        return self.value\n"
+                    "    }\n"
+                    "    func bump() -> Int { return self.add(2) + 1 }\n"
+                    "}\n"
+                    "class Pair {\n"
+                    "    var a: Node\n"
+                    "    var b: Node\n"
+                    "    init(_ a: Node, _ b: Node) { self.a = a; self.b = b }\n"
+                    "    func sum() -> Int { return self.a.value + self.b.value }\n"
+                    "}\n"
+                    "func run() -> Int {\n"
+                    "    let n = Node(3, Point(x: 4, y: 5))\n"
+                    "    let alias = n\n"
+                    "    let r = alias.bump()\n"
+                    "    let m = Node(10, Point(x: 1, y: 1))\n"
+                    "    n.next = .some(m)\n"
+                    "    n.point.x = 9\n"
+                    "    var total = r + n.value + n.point.x + n.point.y\n"
+                    "    if let q = n.next { total = total + q.value }\n"
+                    "    let p = Pair(n, m)\n"
+                    "    total = total + p.sum()\n"
+                    "    return total\n"
+                    "}\n"
+                    "func identityCheck() -> Int {\n"
+                    "    let a = Node(1, Point(x: 2, y: 3))\n"
+                    "    let b = Node(1, Point(x: 2, y: 3))\n"
+                    "    let c = a\n"
+                    "    var r = 0\n"
+                    "    if a === b { r = r + 1 }\n"
+                    "    if a !== b { r = r + 2 }\n"
+                    "    if a === c { r = r + 4 }\n"
+                    "    return r\n"
+                    "}\n"
+                    "print(run() + identityCheck())\n"
+                    "let maybe: Node? = .some(Node(7, Point(x: 1, y: 1)))\n"
+                    "if let p = maybe { print(p.add(1)) }\n"
+                    "let none: Node? = nil\n"
+                    "if none == nil { print(1) }\n", 56)
 
     print("swift frontend tests passed")
     return 0

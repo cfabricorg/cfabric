@@ -70,6 +70,14 @@ S2 additions:
   wire is returned through a transient global return buffer: the callee stores
   its wires and returns the buffer address, and the caller immediately loads
   them into SSA wires.
+- reference classes (S4a): `class Name { var field: Type; init(...) { self.field = ... }
+  func method(...) -> T { ... } }`, implicit `self`, field reads/writes, method
+  calls, aliasing with reference mutation (`let b = a; b.field = 10` affects
+  `a.field`), class optionals, and identity `===` / `!==`. Objects are allocated
+  from a bounded 512-word bump arena in the global data segment, with field
+  access through the existing volatile 64-bit memory path; there is no
+  deallocation or ARC. Inheritance, protocols, static/class methods and
+  default field values are not in the S4a subset and are diagnosed.
 - tuples: `(Int, Int)` types, `(a, b)` literals, `.0`/`.1` field access and
   assignment, tuple parameters and returns, declaration destructuring
   (`let (a, b) = ...`) and assignment destructuring to existing variables
@@ -137,15 +145,17 @@ lowering side by side and requires identical checksums.
 `tests/micro/swift/test_swift.py` (`make test-swift`) covers S1, the S2
 cases (including tuple assignment, short-circuit operators, optional switch,
 optional binding destructuring, nested optional patterns, optional `.some`/
-`.none` constructors, Bool semantics, multi-clause `if`/`while let`, mutual
-recursion, non-scalar/multi-argument printing, compared against `swiftc -O`
-when it is installed), and Verilator runs of non-recursive, self-recursive,
-struct-return, SCC-mutual, short-circuit, optional-switch, nested-pattern,
-boolean-condition, multi-clause, optional-constructor and Verilog-keyword-name RTL.
+`.none` constructors, Bool semantics, multi-clause `if`/`while let`, reference
+classes, mutual recursion, non-scalar/multi-argument printing, compared against
+`swiftc -O` when it is installed), and Verilator runs of non-recursive,
+self-recursive, struct-return, SCC-mutual, short-circuit, optional-switch,
+nested-pattern, boolean-condition, multi-clause, optional-constructor,
+Verilog-keyword-name and reference-class RTL.
 The frontend is enabled in the Makefile build with `MICRO` containing
 `swift` (`CF_MICRO_SWIFT`); the embeddable meson build sets it to 0.
 
 ## Next
 
-Next: S4/S5 (classes/protocols and actors) on the Phase G runtime, keeping
-the micro Q2 conformance gate in sync.
+Next: S4b protocols (conformance, protocol-typed values and dispatch), then
+S5 actors on the Phase G runtime, keeping the micro Q2 conformance gate in
+sync.

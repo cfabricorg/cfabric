@@ -20,6 +20,16 @@ All notable changes to CFabric are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Swift S4a reference classes**: added `class` declarations with stored
+  fields, explicit `init`, methods with an implicit `self`, field reads/writes,
+  method calls, nested class/struct field paths, class optionals, and `===` /
+  `!==` identity comparisons. Instances are pointer values allocated from a
+  bounded 512-word bump arena in global data memory (no deallocation/ARC);
+  field access uses the existing volatile 64-bit memory path, so classes work
+  natively and in Verilator RTL. Added swiftc-oracle, negative-diagnostic and
+  Verilator/Yosys class tests; updated Swift docs, roadmap and M10.
 ### Fixed
 
 - **Verilog reserved keyword module names**: module emission now mangles
