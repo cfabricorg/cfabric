@@ -330,6 +330,7 @@ jobs:
 
       - name: Run FPGA HLS, micro-language, and iCE40 synthesis suites
         run: |
+          make test-sched
           python3 tests/frontends/micro/test_micro_samples.py
           python3 tests/backends/fpga/test_fpga_hls.py
           python3 tests/backends/fpga/test_fpga_synth.py
