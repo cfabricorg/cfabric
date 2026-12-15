@@ -8,6 +8,7 @@
 
 #include <ctype.h>
 #include <limits.h>
+#include <math.h>
 #include <stdlib.h>
 
 /* Bound the work of constant folding. Reserve room for intermediate

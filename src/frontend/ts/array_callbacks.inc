@@ -42,6 +42,8 @@ static TsValue array_static_method(TsParser *p) {
     TsToken method = name_token(p);
     if (cf_str_eq(method.text, CF_STR_LIT("prototype")))
         return runtime_call(p, CF_STR_LIT("__cf_ts_array_prototype"), TS_TYPE_ANY, NULL, 0);
+    if (p->lex.token.kind != '(' && cf_str_eq(method.text, CF_STR_LIT("isArray")))
+        return intrinsic_value(p, method.text);
     expect(p, '(', "'(' after Array method");
     if (cf_str_eq(method.text, CF_STR_LIT("isArray"))) {
         TsValue arg = coerce(p, method.line, TS_TYPE_ANY, expression(p, 1));

@@ -2168,6 +2168,25 @@ def test_collections():
         run(program=exe, stdout=want)
 
 
+def test_global_functions():
+    run("--lang=ts", "-e", """
+        console.log(String(123), Boolean(1), isNaN("x"), parseInt("0xf"), parseFloat("4.25px"));
+        console.log(String.fromCharCode(65,66), btoa("abc"), atob("YWJj"), new Array(3).join("-"));
+        console.log(Math.floor(-2.2), Math.abs(-5), Array.isArray(new Array(2)));
+        console.log(typeof Object.defineProperty, Symbol() !== Symbol());
+        const fn = Object.assign;
+        console.log(fn({}, {test: 42}).test);
+    """, stdout="123 true true 15 4.25\nAB YWJj abc --\n-3 5 true\nfunction true\n42\n")
+    with tempfile.TemporaryDirectory() as tmp:
+        js = Path(tmp) / "host.js"
+        js.write_text("""
+            function f(enabled) { if (enabled) return new missing.Type(); return 2; }
+            console.log(f(false));
+            try { f(true); } catch (e) { console.log(e.name); }
+        """)
+        run("--lang=ts", js, stdout="2\nReferenceError\n")
+
+
 def test_nested_bindings():
     with tempfile.TemporaryDirectory() as tmp:
         js = Path(tmp) / "nested.js"
@@ -2749,6 +2768,7 @@ if __name__ == "__main__":
         test_node_path()
         test_spread_and_destructure()
         test_native_callbacks()
+        test_global_functions()
         test_nested_bindings()
         test_native_batches()
         test_regexp()

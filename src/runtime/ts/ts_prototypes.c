@@ -111,6 +111,7 @@ static CfTsAny *cf_ts_object_method(CfTsAny *method, CfTsAny *self, CfTsAny *arg
     return __cf_ts_any_from_bool(own);
 }
 
+static CfTsAny *cf_ts_global_call(CfTsAny *name, CfTsAny *self, CfTsAny *args);
 static CfTsAny *cf_ts_object_proto;
 static CfTsAny *cf_ts_object_ctor;
 
@@ -118,6 +119,7 @@ CfTsAny *__cf_ts_object_prototype(void) {
     if (!cf_ts_object_proto) {
         cf_ts_object_proto = __cf_ts_any_object();
         cf_ts_builtin_method(cf_ts_object_proto, "hasOwnProperty", cf_ts_object_method);
+        cf_ts_builtin_method(cf_ts_object_proto, "toString", cf_ts_global_call);
     }
     return __cf_ts_any_retain(cf_ts_object_proto);
 }

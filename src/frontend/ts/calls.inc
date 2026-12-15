@@ -8,6 +8,7 @@ static TsValue throwing_builtin(TsParser *p, CfStr helper, uint8_t type, TsValue
     return result;
 }
 
+#include "globals.inc"
 #include "array_callbacks.inc"
 #include "collections.inc"
 #include "regexp.inc"
@@ -301,6 +302,8 @@ static TsValue parse_math_call(TsParser *p) {
         expect(p, ')', "')' after Math.random(");
         return runtime_call(p, CF_STR_LIT("__cf_ts_random"), TY_F64, NULL, 0);
     }
+    if (cf_str_eq(method.text, CF_STR_LIT("abs")) || cf_str_eq(method.text, CF_STR_LIT("floor")))
+        return intrinsic_value(p, method.text);
     bool maximum = cf_str_eq(method.text, CF_STR_LIT("max"));
     if (!maximum && !cf_str_eq(method.text, CF_STR_LIT("min")))
         cf_die(method.line, "TypeScript: unsupported Math method");
@@ -372,6 +375,8 @@ static TsValue call_arguments(TsParser *p, TsToken name, uint8_t kind, int id, c
 
 static TsValue number_member(TsParser *p) {
     TsToken method = name_token(p);
+    if (cf_str_eq(method.text, CF_STR_LIT("POSITIVE_INFINITY"))) return number_value(p, INFINITY);
+    if (cf_str_eq(method.text, CF_STR_LIT("NEGATIVE_INFINITY"))) return number_value(p, -INFINITY);
     if (cf_str_eq(method.text, CF_STR_LIT("MAX_SAFE_INTEGER"))) return number_value(p, 9007199254740991.0);
     if (cf_str_eq(method.text, CF_STR_LIT("MIN_SAFE_INTEGER"))) return number_value(p, -9007199254740991.0);
     bool safe = cf_str_eq(method.text, CF_STR_LIT("isSafeInteger"));
@@ -390,6 +395,11 @@ static TsValue object_method(TsParser *p) {
     TsToken method = name_token(p);
     if (cf_str_eq(method.text, CF_STR_LIT("prototype")))
         return runtime_call(p, CF_STR_LIT("__cf_ts_object_prototype"), TS_TYPE_ANY, NULL, 0);
+    if (p->lex.token.kind != '(' &&
+        (cf_str_eq(method.text, CF_STR_LIT("assign")) || cf_str_eq(method.text, CF_STR_LIT("create")) ||
+         cf_str_eq(method.text, CF_STR_LIT("defineProperty")) ||
+         cf_str_eq(method.text, CF_STR_LIT("getOwnPropertyDescriptor"))))
+        return intrinsic_value(p, method.text);
     bool create = cf_str_eq(method.text, CF_STR_LIT("create"));
     bool define = cf_str_eq(method.text, CF_STR_LIT("defineProperty"));
     bool define_many = cf_str_eq(method.text, CF_STR_LIT("defineProperties"));

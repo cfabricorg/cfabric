@@ -89,13 +89,20 @@ static TsValue construct_instance(TsParser *p) {
     TsToken name = p->lex.token;
     if (!take(p, TS_THIS)) name = name_token(p);
     const TsBinding *binding = find_local(p, name.text) ? NULL : constructor_binding(p, name);
+    if (!binding && !find_local(p, name.text) && intrinsic_name(name.text)) {
+        TsValue ctor = intrinsic_value(p, name.text);
+        expect(p, '(', "'(' before constructor arguments");
+        TsValue args[] = {ctor, empty_value(p, false), argument_array(p)};
+        return throwing_builtin(p, CF_STR_LIT("__cf_ts_invoke"), TS_TYPE_ANY, args, 3);
+    }
     if (!binding && cf_str_eq(name.text, CF_STR_LIT("RegExp"))) return regexp_new(p);
     if (!binding && error_name(name.text)) return error_value(p, name);
     int kind = collection_kind(name.text);
     if (!binding && kind >= 0) return collection_constructor(p, name, kind);
-    if ((binding && (binding->kind == TS_FUNC || global_binding(binding))) || find_local(p, name.text)) {
-        TsValue fn = binding && binding->kind == TS_FUNC && !find_local(p, name.text)
-            ? function_value(p, binding->id) : local_value(p, name);
+    bool unbound = !binding && !find_local(p, name.text) &&
+                   js_class_file(files[p->file].path) && !known_global(name.text);
+    if (unbound || (binding && (binding->kind == TS_FUNC || global_binding(binding))) || find_local(p, name.text)) {
+        TsValue fn = unbound ? unbound_name(p, name) : local_value(p, name);
         while (take(p, '.')) {
             TsToken field = name_token(p);
             TsValue args[] = {coerce(p, name.line, TS_TYPE_ANY, fn),
