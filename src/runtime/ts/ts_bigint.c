@@ -54,6 +54,8 @@ static CfTsBigInt *bi_from_double(double n) {
     if (exponent < 0 || exponent > 1023 ||
         (exponent < 52 && (significand & ((1ULL << (52 - exponent)) - 1))))
         cf_ts_core_error("BigInt requires an integer");
+    if (exponent <= 63) return bi_small(exponent <= 52 ? significand >> (52 - exponent) :
+                                       significand << (exponent - 52), (uint32_t)(bits >> 63));
     b = bi_new(1 + exponent / 32);
     b->negative = (uint32_t)(bits >> 63);
     b->length = 1 + exponent / 32;
@@ -131,8 +133,8 @@ double __cf_ts_number(const CfTsAny *value) {
     if (value->tag != CF_TS_BIGINT) return cf_ts_core_numeric(value);
     b = (const CfTsBigInt *)value;
     if (!b->length) return 0;
-    if (b->length == 1) {
-        result = (double)b->words[0];
+    if (b->length <= 2 && !(bi_word(b) >> 63)) {
+        result = (double)(long long)bi_word(b);
         return b->negative ? -result : result;
     }
     if (b->length > 32) return b->negative ? -1.0 / 0.0 : 1.0 / 0.0;
@@ -183,7 +185,7 @@ CfTsAny *__cf_ts_arithmetic(const CfTsAny *left, const CfTsAny *right, long long
         if (left->tag != right->tag) cf_ts_core_error("cannot mix BigInt and number");
         if (op == 'U') cf_ts_core_error("BigInt does not support unsigned right shift");
         if (op == 'I' || op == 'D') {
-            CfTsBigInt *one = bi_from_double(1);
+            CfTsBigInt *one = bi_small(1, 0);
             r = bi_add((const CfTsBigInt *)left, one, op == 'D');
             bi_drop(one);
         } else r = bi_calc((int)op, (const CfTsBigInt *)left, (const CfTsBigInt *)right);

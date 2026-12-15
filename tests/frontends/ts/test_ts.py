@@ -194,6 +194,9 @@ def test_bigint_arithmetic():
                          1n < (0 / 0), 0n >= (-1 / 0), 3n < (1 / 0)].join("/"));
             console.log([false ? 1n / 0n : 42n, -5n / 3n, -5n % 3n, -5 % 3].join("/"));
             console.log(0xffffffffffffffffn * 0xffffffffffffffffn);
+            const high = BigInt(9223372036854775808);
+            console.log([high + high, -high - high, a / high, a % high,
+                         0xffffffffn * 0xffffffffn, high - a, a - a].join("/"));
         }
     """
     expected = ("340282366920938463426481119284349108225\n18446744073709551615\n"
@@ -201,7 +204,9 @@ def test_bigint_arithmetic():
                 "18446744073709551615/18446744073709551614\n"
                 "0/18446744078004518912/-18446744069414584318/x18446744073709551615\n"
                 "false/true/true/true/true/false/true/true\n42/-1/-2/-2\n"
-                "340282366920938463426481119284349108225\n")
+                "340282366920938463426481119284349108225\n"
+                "18446744073709551616/-18446744073709551616/1/9223372036854775807/"
+                "18446744065119617025/-9223372036854775807/0\n")
     run("--parse-only", "--lang=ts", "-e", source)
     for no_opt in (False, True):
         run("--lang=ts", "-e", source, stdout=expected, no_opt=no_opt)

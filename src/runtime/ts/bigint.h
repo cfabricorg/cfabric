@@ -52,6 +52,25 @@ static CfTsBigInt *bi_copy(const CfTsBigInt *a) {
     return b;
 }
 
+/* Small values keep the same box layout. Use native unsigned operations
+ * where the result fits and fall back to limb arithmetic on overflow. */
+static uint64_t bi_word(const CfTsBigInt *a) {
+    if (!a->length) return 0;
+    if (a->length == 1) return a->words[0];
+    return ((uint64_t)a->words[1] << 32) | a->words[0];
+}
+
+static CfTsBigInt *bi_small(uint64_t magnitude, unsigned negative) {
+    CfTsBigInt *r = bi_new(2);
+    if (magnitude) {
+        r->words[0] = (uint32_t)magnitude;
+        r->words[1] = (uint32_t)(magnitude >> 32);
+        r->length = r->words[1] ? 2 : 1;
+        r->negative = negative;
+    }
+    return r;
+}
+
 static int bi_magnitude(const CfTsBigInt *a, const CfTsBigInt *b) {
     uint32_t n = a->length;
     if (n != b->length) return n < b->length ? -1 : 1;
@@ -85,6 +104,14 @@ static CfTsBigInt *bi_add(const CfTsBigInt *a, const CfTsBigInt *b, unsigned sub
     CfTsBigInt *r;
     uint32_t n, i;
     uint64_t carry = 0;
+    if (a->length <= 2 && b->length <= 2) {
+        uint64_t x = bi_word(a), y = bi_word(b);
+        if (a->negative != (b->negative ^ subtract)) {
+            if (x >= y) return bi_small(x - y, a->negative);
+            return bi_small(y - x, b->negative ^ subtract);
+        }
+        if (x + y >= x) return bi_small(x + y, a->negative);
+    }
     if (a->negative != (b->negative ^ subtract)) {
         if (bi_magnitude(a, b) >= 0) {
             r = bi_copy(a);
@@ -114,6 +141,8 @@ static CfTsBigInt *bi_multiply(const CfTsBigInt *a, const CfTsBigInt *b) {
     CfTsBigInt *r;
     uint32_t i, j;
     if (!a->length || !b->length) return bi_new(0);
+    if (a->length == 1 && b->length == 1)
+        return bi_small((uint64_t)a->words[0] * b->words[0], a->negative ^ b->negative);
     r = bi_new(a->length + b->length);
     r->length = a->length + b->length;
     r->negative = a->negative ^ b->negative;
@@ -135,6 +164,11 @@ static CfTsBigInt *bi_divide(const CfTsBigInt *a, const CfTsBigInt *b, bool rema
     CfTsBigInt *q, *r;
     size_t bit;
     if (!b->length) return 0;
+    if (a->length <= 2 && b->length <= 2) {
+        uint64_t x = bi_word(a), y = bi_word(b);
+        if (remainder) return bi_small(x % y, a->negative);
+        return bi_small(x / y, a->negative ^ b->negative);
+    }
     if (bi_magnitude(a, b) < 0) return remainder ? bi_copy(a) : bi_new(0);
     if (b->length == 1) {
         uint32_t rem;
