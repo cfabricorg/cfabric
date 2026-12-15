@@ -448,6 +448,7 @@ static IPCore *begin_entry(TsParser *p) {
     core->is_defined = true;
     core->no_fp_contract = true;
     core->ret_type = (CType){.base = TY_I32};
+    entry_arguments(p, core);
     core->start_node = g_cf.node_count;
     p->concat_count = 0;
     p->has_closures = true;
@@ -508,18 +509,25 @@ static void lower_initializers(TsParser *p) {
     }
     if (count) {
         finish_initializers(p, groups, &count);
+        TsValue args[2];
+        load_arguments(p, args);
         for (unsigned i = 0; i < count; i++)
-            emit_call(p, OP_CORE_CALL, groups[i], call_signature(OP_CORE_CALL, groups[i]), NULL);
+            emit_call(p, OP_CORE_CALL, groups[i], call_signature(OP_CORE_CALL, groups[i]), args);
     }
 }
 
 static void lower_entry(TsParser *p, int id) {
     if (find_extern(CF_STR_LIT("main")) >= 0) cf_die(0, "TypeScript: native symbol 'main' conflicts with the entry point");
     begin_entry(p);
+    initialize_process(p);
     lower_initializers(p);
     IPCore *core = p->core;
     TsValue value = id >= 0 ? emit_call(p, OP_CORE_CALL, id, call_signature(OP_CORE_CALL, id), NULL) :
                    ts_value(TY_VOID, WIRE_NONE);
+    if (uses_process) {
+        TsValue code = runtime_call(p, CF_STR_LIT("__cf_ts_process_exit"), TY_F64, NULL, 0);
+        if (value.type == TY_VOID) value = code;
+    }
     for (uint32_t i = g_cf.global_count; i > 0; i--) {
         release_value(p, global_value(p, i - 1));
         store_part_word(p, global_address(p, i - 1), 0, constant(p, 0, 0), false);

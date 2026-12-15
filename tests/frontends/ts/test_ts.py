@@ -2168,6 +2168,21 @@ def test_collections():
         run(program=exe, stdout=want)
 
 
+def test_process_args():
+    with tempfile.TemporaryDirectory() as tmp:
+        source, binary = Path(tmp) / "args.ts", Path(tmp) / "args"
+        source.write_text("""
+            console.log(process.argv.slice(2).join(","), typeof process.platform, typeof process.env.PATH);
+            process.exitCode = 7;
+            process.on("exit", (code) => console.log(code));
+            queueMicrotask(() => console.log("task"));
+        """)
+        want = "foo,bar string string\ntask\n7\n"
+        run(source, "foo", "bar", stdout=want, expected=7)
+        run("--exe", "--gc-functions", "-o", binary, source)
+        run("foo", "bar", program=binary, stdout=want, expected=7)
+
+
 def test_js_file_modules():
     run("--lang=ts", "-e", """
         import fs from "node:fs";
@@ -2840,6 +2855,7 @@ if __name__ == "__main__":
         test_node_path()
         test_spread_and_destructure()
         test_native_callbacks()
+        test_process_args()
         test_js_file_modules()
         test_dynamic_classes()
         test_views_dates()

@@ -9,7 +9,8 @@ typedef struct {
 static TsNestedModule nested_modules[MAX_CORES];
 static uint32_t nested_count;
 
-static void record_require(TsParser *p) {
+static void record_reference(TsParser *p) {
+    if (process_name(p->lex.token.text)) uses_process = true;
     if (!cf_str_eq(p->lex.token.text, CF_STR_LIT("require"))) return;
     TsLexer lex = p->lex;
     advance(&lex);

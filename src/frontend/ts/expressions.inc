@@ -83,6 +83,13 @@ static TsValue operand(TsParser *p) {
         return empty_value(p, false);
     }
     if (take(p, TS_TYPEOF)) {
+        TsToken name = p->lex.token;
+        if (name.kind == TS_NAME && js_class_file(files[p->file].path) && !find_binding(p->file, name.text) &&
+            !find_local(p, name.text) && !process_name(name.text) && !known_global(name.text) &&
+            !intrinsic_name(name.text) && peek_kind(p) != '.' && peek_kind(p) != '[' && peek_kind(p) != '(') {
+            advance(&p->lex);
+            return ascii_literal(p, CF_STR_LIT("undefined"));
+        }
         TsValue arg = coerce(p, tok.line, TS_TYPE_ANY, expression(p, PREC_UNARY));
         return call_builtin(p, CF_STR_LIT("__cf_ts_typeof"), TS_TYPE_STRING, &arg, 1);
     }
@@ -123,6 +130,10 @@ static TsValue operand(TsParser *p) {
         TsToken name = name_token(p);
         const TsBinding *binding = find_binding(p->file, name.text);
         if (!binding && !find_local(p, name.text)) {
+            if (process_name(name.text)) {
+                TsValue key = ascii_literal(p, name.text);
+                return call_builtin(p, CF_STR_LIT("__cf_ts_process_global"), TS_TYPE_ANY, &key, 1);
+            }
             if (cf_str_eq(name.text, CF_STR_LIT("require")) && take(p, '(')) return require_value(p);
             if (cf_str_eq(name.text, CF_STR_LIT("exports")) && files[p->file].exports_slot)
                 return namespace_value(p, p->file);

@@ -250,7 +250,7 @@ static void skip_to_closing(TsParser *p, int open, int close) {
             operand = false;
             continue;
         }
-        if (kind == TS_NAME && p->registering) record_require(p);
+        if (kind == TS_NAME && p->registering) record_reference(p);
         if (kind == TS_TRY) p->has_handlers = true;
         if (kind == TS_AWAIT) p->saw_await = true;
         if (kind == TS_NAME && cf_str_eq(p->lex.token.text, CF_STR_LIT("arguments"))) p->saw_arguments = true;

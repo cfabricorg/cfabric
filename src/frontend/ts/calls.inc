@@ -39,6 +39,10 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
     CfStr helper;
     uint8_t count = 1, result = TS_TYPE_STRING;
     TsValue event;
+    if (cf_str_eq(method.text, CF_STR_LIT("bind"))) {
+        TsValue fn[] = {coerce(p, method.line, TS_TYPE_ANY, receiver), argument_array(p)};
+        return call_builtin(p, CF_STR_LIT("__cf_ts_bind"), TS_TYPE_ANY, fn, 2);
+    }
     bool apply = cf_str_eq(method.text, CF_STR_LIT("apply"));
     if (receiver.type == TS_TYPE_ANY && (apply || cf_str_eq(method.text, CF_STR_LIT("call")))) {
         args[0] = receiver;
@@ -57,7 +61,7 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
     if (dirent_class && file_type_method(p, receiver, method, &event)) return event;
     if (collection_method(p, receiver, method, &event)) return event;
     if (array_callback(p, receiver, method, &event)) return event;
-    if (emitter_class && event_method(p, receiver, method, &event)) return event;
+    if ((emitter_class || uses_process) && event_method(p, receiver, method, &event)) return event;
     if (cf_str_eq(method.text, CF_STR_LIT("on"))) return child_listener(p, receiver, method.line);
     if (cf_str_eq(method.text, CF_STR_LIT("end")) && p->lex.token.kind == ')') {
         expect(p, ')', "')' after child stdin.end");

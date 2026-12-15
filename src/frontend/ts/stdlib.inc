@@ -9,6 +9,7 @@
 #include "node_child_process.inc"
 #include "node_util.inc"
 #include "node_events.inc"
+#include "node_process.inc"
 
 typedef struct {
     const char *name, *alias;

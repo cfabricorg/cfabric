@@ -222,7 +222,7 @@ static void initialize_fields(TsParser *p, TsValue instance, uint32_t id);
 static TsValue dynamic_constructor(TsParser *p, uint32_t id);
 static TsValue materialize(TsParser *p, TsValue value);
 
-static void record_require(TsParser *p);
+static void record_reference(TsParser *p);
 static TsValue require_value(TsParser *p);
 static TsValue namespace_value(TsParser *p, uint32_t file);
 #include "lexer.inc"
@@ -287,6 +287,7 @@ void ts_compile_pipeline(const char *source, const char *path) {
     files[0].path = path && realpath(path, canonical) ? canonical : path;
     TsParser p = {.registering = true};
     nested_count = 0;
+    uses_process = false;
     register_file(&p, source, 0);
     load_nested_modules(&p);
     p.registering = false;

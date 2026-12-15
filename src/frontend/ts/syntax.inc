@@ -234,7 +234,7 @@ static bool syntax_primary(TsParser *p, int min_prec) {
         syntax_arrow_body(p);
         return false;
     }
-    if (p->registering && p->lex.token.kind == TS_NAME) record_require(p);
+    if (p->registering && p->lex.token.kind == TS_NAME) record_reference(p);
     if (take(p, TS_NAME) || take(p, TS_CONSOLE)) return true;
     if (take(p, TS_THIS) || take(p, TS_SUPER) || take(p, TS_STRING) || take(p, TS_NUM) ||
         take(p, TS_BIGINT) || take(p, TS_NULL) ||
