@@ -24,12 +24,6 @@ static void cf_ts_event_remove(CfTsAny *list, size_t index) {
     __cf_ts_any_release(old);
 }
 
-static bool cf_ts_same_listener(CfTsAny *a, CfTsAny *b) {
-    if (a == b) return true;
-    TsAggregate *left = cf_ts_callable(a), *right = cf_ts_callable(b);
-    return !left->events && !right->events && left->callback == right->callback;
-}
-
 CfTsAny *__cf_ts_listen(CfTsAny *self, CfTsAny *name, CfTsAny *fn, long long mode) {
     CfTsAny *list = cf_ts_events(self);
     cf_ts_callable(fn);
@@ -66,7 +60,7 @@ CfTsAny *__cf_ts_unlisten(CfTsAny *self, CfTsAny *name, CfTsAny *fn) {
     for (size_t i = list->as.collection->length; i; i--) {
         CfTsAny *record = cf_ts_at(list, i-1);
         if (name->tag != CF_TS_UNDEFINED && !__cf_ts_any_equal(cf_ts_at(record, 0), name)) continue;
-        if (fn->tag != CF_TS_UNDEFINED && !cf_ts_same_listener(cf_ts_at(record, 1), fn)) continue;
+        if (fn->tag != CF_TS_UNDEFINED && cf_ts_at(record, 1) != fn) continue;
         cf_ts_event_remove(list, i-1);
         if (fn->tag != CF_TS_UNDEFINED) break;
     }
@@ -85,7 +79,7 @@ CfTsAny *__cf_ts_listeners(CfTsAny *self, CfTsAny *name, CfTsAny *fn, long long 
             while (j < out->as.collection->length && !__cf_ts_any_equal(cf_ts_at(out, j), event)) j++;
             if (j == out->as.collection->length) __cf_ts_array_push(out, event);
         } else if (__cf_ts_any_equal(name, event) &&
-                   (fn->tag == CF_TS_UNDEFINED || cf_ts_same_listener(cf_ts_at(record, 1), fn)))
+                   (fn->tag == CF_TS_UNDEFINED || cf_ts_at(record, 1) == fn))
             __cf_ts_array_push(out, mode == 0 ? record : cf_ts_at(record, 1));
     }
     return out;

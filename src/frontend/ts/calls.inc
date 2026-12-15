@@ -9,6 +9,7 @@ static TsValue throwing_builtin(TsParser *p, CfStr helper, uint8_t type, TsValue
 }
 
 #include "array_callbacks.inc"
+#include "collections.inc"
 
 static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
     if (receiver.class_id) {
@@ -24,6 +25,7 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
     CfStr helper;
     uint8_t count = 1, result = TS_TYPE_STRING;
     TsValue event;
+    if (collection_method(p, receiver, method, &event)) return event;
     if (array_callback(p, receiver, method, &event)) return event;
     if (emitter_class && event_method(p, receiver, method, &event)) return event;
     if (cf_str_eq(method.text, CF_STR_LIT("on"))) return child_listener(p, receiver, method.line);
@@ -302,6 +304,18 @@ static TsValue number_member(TsParser *p) {
 
 static TsValue object_method(TsParser *p) {
     TsToken method = name_token(p);
+    int mode = cf_str_eq(method.text, CF_STR_LIT("keys")) ? 1 :
+               cf_str_eq(method.text, CF_STR_LIT("values")) ? 2 :
+               cf_str_eq(method.text, CF_STR_LIT("entries")) ? 3 : 0;
+    if (mode) {
+        expect(p, '(', "'(' after Object method");
+        TsValue args[2];
+        args[0] = coerce(p, method.line, TS_TYPE_ANY, expression(p, 1));
+        args[1] = ts_value(TY_I64, constant(p, FLAG_NONNEG, mode));
+        take(p, ',');
+        expect(p, ')', "')' after Object argument");
+        return throwing_builtin(p, CF_STR_LIT("__cf_ts_object_items"), TS_TYPE_ANY, args, 2);
+    }
     if (cf_str_eq(method.text, CF_STR_LIT("assign"))) {
         expect(p, '(', "'(' after Object.assign");
         TsValue target = coerce(p, method.line, TS_TYPE_ANY, expression(p, 1));
@@ -397,6 +411,7 @@ static TsValue parse_call(TsParser *p, TsToken name) {
         if (!binding && cf_str_eq(name.text, CF_STR_LIT("Buffer"))) return parse_buffer_call(p);
         if (!binding && cf_str_eq(name.text, CF_STR_LIT("Number"))) return number_member(p);
         if (!binding && cf_str_eq(name.text, CF_STR_LIT("Promise"))) return promise_method(p);
+        if (!binding && cf_str_eq(name.text, CF_STR_LIT("Array"))) return array_static_method(p);
         if (!binding && cf_str_eq(name.text, CF_STR_LIT("Object"))) return object_method(p);
         if (!module && cf_str_eq(name.text, CF_STR_LIT("JSON"))) return parse_json_call(p);
         if (!module && cf_str_eq(name.text, CF_STR_LIT("Math"))) return parse_math_call(p);

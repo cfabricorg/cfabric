@@ -72,6 +72,8 @@ static const TsBinding *constructor_binding(TsParser *p, TsToken name) {
 static TsValue construct_instance(TsParser *p) {
     TsToken name = name_token(p);
     const TsBinding *binding = constructor_binding(p, name);
+    int kind = collection_kind(name.text);
+    if (!binding && kind >= 0) return collection_constructor(p, name, kind);
     if (!binding || binding->kind != TS_CLASS_DECL)
         cf_die(name.line, "TypeScript: unknown class '%.*s'", CF_STR_FMT(name.text));
     expect(p, '(', "'(' after class name");

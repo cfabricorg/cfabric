@@ -60,6 +60,21 @@ the `close` status. Listeners can be inline arrows capturing locals or
 declared functions. Interactive input, live streaming and event-loop
 scheduling are unsupported.
 
+## Collections and iteration
+
+Native `Map` and `Set` preserve insertion order and support `size`, `has`,
+`delete`, `clear`, `keys`, `values`, `entries` and `forEach`. Use `get` and
+`set` on maps and `add` on sets. Constructors accept iterables such as arrays
+and other collections. Spread, `Array.from`, iterator `next()` and `for...of`
+work with these collections. Loops can bind a single variable or unpack an
+entry, as in `for (const [key, value] of Object.entries(obj))`. The frontend
+also supports `Object.keys`, `Object.values` and `Array.isArray`.
+
+`WeakMap` and `WeakSet` accept object keys and expose no enumeration or
+size. The runtime drops an entry when its key's last strong reference goes
+away. Reference counting cannot collect cycles such as a weak map value
+indirectly referencing its own key.
+
 ## Events and callbacks
 
 `node:events` and `events` export `EventEmitter` as both a default and a

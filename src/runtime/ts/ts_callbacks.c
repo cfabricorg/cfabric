@@ -1,10 +1,23 @@
 /* Each native callback has the same ABI: borrowed captures, this, arguments,
  * and an owned result. A null result propagates an exception. */
+/* Function declarations have module lifetime and stable object identity.
+ * Closures, including arrows without free variables, always carry an array. */
+static CfTsAny *cf_ts_named_functions;
+
 CfTsAny *__cf_ts_closure(TsCallback code, CfTsAny *captures) {
+    if (captures->tag == CF_TS_UNDEFINED) {
+        if (!cf_ts_named_functions) cf_ts_named_functions = __cf_ts_any_array();
+        CfTsCollection *names = cf_ts_named_functions->as.collection;
+        for (size_t i = 0; i < names->length; i++) {
+            CfTsAny *fn = names->entries[i].value;
+            if (((TsAggregate *)fn)->callback == code) return __cf_ts_any_retain(fn);
+        }
+    }
     CfTsAny *box = __cf_ts_any_object();
     TsAggregate *fn = (TsAggregate *)box;
     fn->callback = code;
     if (captures->tag != CF_TS_UNDEFINED) fn->events = __cf_ts_any_retain(captures);
+    else __cf_ts_array_push(cf_ts_named_functions, box);
     return box;
 }
 

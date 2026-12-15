@@ -37,3 +37,26 @@ static bool array_callback(TsParser *p, TsValue receiver, TsToken method, TsValu
     }
     return true;
 }
+
+static TsValue array_static_method(TsParser *p) {
+    TsToken method = name_token(p);
+    expect(p, '(', "'(' after Array method");
+    if (cf_str_eq(method.text, CF_STR_LIT("isArray"))) {
+        TsValue arg = coerce(p, method.line, TS_TYPE_ANY, expression(p, 1));
+        take(p, ',');
+        expect(p, ')', "')' after Array.isArray argument");
+        return call_builtin(p, CF_STR_LIT("__cf_ts_is_array"), TY_BOOL, &arg, 1);
+    }
+    if (!cf_str_eq(method.text, CF_STR_LIT("from")))
+        cf_die(method.line, "TypeScript: unsupported Array method '%.*s'", CF_STR_FMT(method.text));
+    TsValue array = runtime_call(p, CF_STR_LIT("__cf_ts_any_array"), TS_TYPE_ANY, NULL, 0);
+    copy_items(p, array, true, method.line);
+    if (take(p, ',') && p->lex.token.kind != ')') {
+        TsValue result;
+        method.text = CF_STR_LIT("map");
+        array_callback(p, array, method, &result);
+        return result;
+    }
+    expect(p, ')', "')' after Array.from arguments");
+    return array;
+}

@@ -56,6 +56,33 @@ void __cf_ts_object_copy(CfTsAny *target, const CfTsAny *source) {
 }
 
 void __cf_ts_array_extend(CfTsAny *target, const CfTsAny *source) {
+    if (source->tag == CF_TS_OBJECT && ((const TsAggregate *)source)->table) {
+        cf_ts_table_spread(target, ((const TsAggregate *)source)->table);
+        return;
+    }
+    if (source->tag == CF_TS_BUFFER) {
+        const unsigned char *data = (const unsigned char *)(source + 1);
+        for (size_t i = 0; i < source->as.byte_length; i++) {
+            CfTsAny *byte = __cf_ts_any_from_number(data[i]);
+            __cf_ts_array_push(target, byte);
+            __cf_ts_any_release(byte);
+        }
+        return;
+    }
+    if (source->tag == CF_TS_STRING) {
+        const CfTsString *s = source->as.string;
+        for (size_t i = 0; i < s->length; i++) {
+            bool pair = s->text[i] >= 0xd800 && s->text[i] <= 0xdbff && i+1 < s->length &&
+                        s->text[i+1] >= 0xdc00 && s->text[i+1] <= 0xdfff;
+            CfTsString *unit = cf_ts_new_string(pair ? 2 : 1);
+            unit->text[0] = s->text[i];
+            if (pair) unit->text[1] = s->text[++i];
+            CfTsAny *value = cf_ts_box_owned_string(unit);
+            __cf_ts_array_push(target, value);
+            __cf_ts_any_release(value);
+        }
+        return;
+    }
     cf_ts_core_expect_tag(source, CF_TS_ARRAY, "array");
     const CfTsCollection *items = source->as.collection;
     size_t length = items->length;

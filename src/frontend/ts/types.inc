@@ -10,6 +10,27 @@ static void close_type_arguments(TsParser *p) {
     advance(&p->lex);
 }
 
+/* Bit 0 selects sets, bit 1 selects weak keys. */
+static int collection_kind(CfStr name) {
+    if (cf_str_eq(name, CF_STR_LIT("Map"))) return 0;
+    if (cf_str_eq(name, CF_STR_LIT("Set"))) return 1;
+    if (cf_str_eq(name, CF_STR_LIT("WeakMap"))) return 2;
+    if (cf_str_eq(name, CF_STR_LIT("WeakSet"))) return 3;
+    return -1;
+}
+
+static void collection_type_arguments(TsParser *p, int kind) {
+    if (!take(p, '<')) return;
+    enter(p);
+    parse_type(p, false, false, false);
+    if (!(kind & 1)) {
+        expect(p, ',', "',' before map value type");
+        parse_type(p, false, false, false);
+    }
+    close_type_arguments(p);
+    p->depth--;
+}
+
 static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool allow_int32) {
     TsToken tok = p->lex.token;
     if (allow_void && take(p, TS_VOID)) return TY_VOID;
@@ -56,6 +77,11 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
         if (!native_spec && cf_str_eq(tok.text, CF_STR_LIT("bigint"))) return TS_TYPE_BIGINT;
         if (!native_spec) {
             const TsBinding *binding = find_binding(p->file, tok.text);
+            int kind = collection_kind(tok.text);
+            if (kind >= 0) {
+                collection_type_arguments(p, kind);
+                return TS_TYPE_ANY;
+            }
             bool record = cf_str_eq(tok.text, CF_STR_LIT("Record"));
             bool promise = cf_str_eq(tok.text, CF_STR_LIT("Promise"));
             if (record || promise || cf_str_eq(tok.text, CF_STR_LIT("Array")) ||

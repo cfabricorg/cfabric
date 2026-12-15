@@ -81,7 +81,12 @@ static TsValue inline_closure(TsParser *p) {
     } else advance(&lex);
     bool used[MAX_LOCALS] = {0};
     int prev = 0;
+    bool body = ordinary;
     while (lex.token.kind && lex.token.text.ptr < p->lex.token.text.ptr) {
+        if (lex.token.kind == TS_ARROW || lex.token.kind == TS_FUNCTION) {
+            if (body) functions[id].has_closures = true;
+            body = true;
+        }
         if ((lex.token.kind == TS_NAME || (!ordinary && lex.token.kind == TS_THIS)) && prev != '.' && prev != TS_OPTIONAL) {
             TsLocal *local = find_local(p, lex.token.text);
             if (local) used[local - p->locals] = true;

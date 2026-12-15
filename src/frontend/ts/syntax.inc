@@ -253,7 +253,13 @@ static bool syntax_primary(TsParser *p, int min_prec) {
         expect(p, TS_TEMPLATE_END, "'}' after interpolation");
     } else if (take(p, TS_TEMPLATE_END)) {
         if (*start.text.ptr == '}') cf_die(start.line, "TypeScript: expected a template expression");
-    } else if (take(p, TS_NEW) || take(p, TS_AWAIT) || take(p, TS_DELETE) || take(p, TS_TYPEOF) ||
+    } else if (take(p, TS_NEW)) {
+        int kind = collection_kind(p->lex.token.text);
+        if (kind >= 0) {
+            name_token(p);
+            collection_type_arguments(p, kind);
+        } else syntax_expr(p, PREC_UNARY);
+    } else if (take(p, TS_AWAIT) || take(p, TS_DELETE) || take(p, TS_TYPEOF) ||
                take(p, TS_VOID) || take(p, '!') || take(p, '-') || take(p, '+') || take(p, '~')) {
         syntax_expr(p, PREC_UNARY);
     } else {

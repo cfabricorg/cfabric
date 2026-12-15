@@ -2073,6 +2073,64 @@ def test_spread_and_destructure():
         expected=1, error="cannot assign to const")
 
 
+def test_collections():
+    source = """
+        function run() {
+            const orig = {ids:[1, 2]};
+            for (const [k,v] of Object.entries({ids:[2, 3]})) {
+                const o = orig[k];
+                if (Array.isArray(o) && Array.isArray(v)) orig[k] = [...new Set([...o, ...v])];
+            }
+            console.log(JSON.stringify(orig));
+            console.log(Object.keys({z:false,"10":1,"2":3,a:0}).join());
+            const m: Map<string, number> = new Map<string, number>([["a",3],["b",1]]);
+            m.set("a",5).set("c",7);
+            console.log(m.size, m.get("a"), m.has("q"), m.delete("b"));
+            m.forEach((v,k) => console.log(k,v));
+            for (const [key,value] of m) {
+                if (key === "a") { m.set("d",9); continue; }
+                console.log(key,value);
+            }
+            const iter = m.keys();
+            console.log(iter.next().value);
+            m.delete("c");
+            console.log([...iter].join(), iter.next().done);
+            console.log(Array.from(m.values(), n=>n+1).join());
+            m.clear();
+            console.log(m.size, m.get("d"));
+            const s = new Set([0,-0,0/0,0/0,1n,1n,1,"1"]);
+            console.log(s.size, s.has(0/0), s.delete(1n));
+            console.log([...new Set("a🪐aa")].join(""));
+            const x = {}, y = {};
+            const w = new WeakMap([[x,"ok"]]);
+            const ws = new WeakSet([x]);
+            console.log(w.get(x), w.has(y), ws.has(x), ws.delete(x));
+            w.set(y,y);
+            console.log(w.get(y) === y, w.delete(y));
+            try { ws.add(1); } catch (e) { console.log(e.name); }
+            const nums = new Set<number>();
+            for (let i=0;i<100;i++) {
+                const ref = {};
+                if (ws.has(ref)) throw new Error("stale");
+                ws.add(ref);
+                nums.add(i);
+            }
+            for (const n of nums) if (n < 99) nums.delete(n);
+            nums.add(101);
+            console.log([...nums].join());
+        }
+        run();
+    """
+    want = ('{"ids":[1,2,3]}\n2,10,z,a\n3 5 false true\na 5\nc 7\nc 7\nd 9\na\nd true\n'
+            '6,10\n0 undefined\n5 true true\na🪐\nok false true true\ntrue true\nTypeError\n99,101\n')
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
+    with tempfile.TemporaryDirectory() as directory:
+        exe = Path(directory) / "collections"
+        run("--exe", "--gc-functions", "--lang=ts", "-o", exe, "-e", source)
+        run(program=exe, stdout=want)
+
+
 def test_native_callbacks():
     source = """
         import {EventEmitter} from "node:events";
@@ -2087,6 +2145,7 @@ def test_native_callbacks():
             let count = 0;
             const onMsg = (msg: string) => { count++; console.log("msg", msg); };
             driver.events.on("msg", onMsg).once("msg", named);
+            console.log(driver.events.listeners("msg")[1] === named);
             driver.notify("one");
             driver.notify("two");
             driver.events.off("msg", onMsg);
@@ -2104,7 +2163,7 @@ def test_native_callbacks():
         }
         run();
     """
-    want = "msg one\none\nmsg two\n2\nfalse\n3,3,12\ntrue\n4\ntrue\n1,2,3,10\n1,10,2,3\n16\nstop\n"
+    want = "true\nmsg one\none\nmsg two\n2\nfalse\n3,3,12\ntrue\n4\ntrue\n1,2,3,10\n1,10,2,3\n16\nstop\n"
     for no_opt in (False, True):
         run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
     with tempfile.TemporaryDirectory() as directory:
@@ -2430,6 +2489,7 @@ if __name__ == "__main__":
         test_node_path()
         test_spread_and_destructure()
         test_native_callbacks()
+        test_collections()
         test_node_util()
         test_node_crypto()
         test_node_os()

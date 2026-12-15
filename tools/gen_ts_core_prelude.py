@@ -76,6 +76,12 @@ static void cf_ts_core_expect_tag(const CfTsAny *value, int tag, const char *nam
     exit(1);
 }
 
+typedef struct TsTable TsTable;
+static void cf_ts_table_release(CfTsAny **pending, CfTsAny *box);
+static CfTsAny *cf_ts_table_size(TsTable *t);
+static void cf_ts_table_spread(CfTsAny *out, TsTable *t);
+static CfTsAny *cf_ts_table_each(CfTsAny *self, CfTsAny *fn, CfTsAny *receiver);
+
 typedef CfTsAny *(*TsCallback)(CfTsAny *, CfTsAny *, CfTsAny *);
 
 /* A boxed collection and its header share one allocation, exactly as the linked
@@ -86,6 +92,7 @@ typedef struct {
     CfTsAny *events; /* private, owned by a buffered event source */
     CfTsAny *prototype; /* inherited data properties, excluded from own keys */
     TsCallback callback;
+    TsTable *table;
     bool frozen;
 } TsAggregate;
 

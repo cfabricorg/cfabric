@@ -167,10 +167,13 @@ static TsValue condition(TsParser *p) {
     return value;
 }
 
+#include "iteration.inc"
+
 static void lower_loop(TsParser *p, bool counted) {
     unsigned first = p->local_count;
     if (counted) {
         expect(p, '(', "'(' after for");
+        if (lower_for_of(p)) return;
         if (p->lex.token.kind == TS_LET || p->lex.token.kind == TS_CONST ||
             p->lex.token.kind == TS_VAR) declaration(p, true);
         else if (!take(p, ';')) {

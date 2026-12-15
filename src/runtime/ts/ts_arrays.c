@@ -10,8 +10,10 @@ static CfTsAny *cf_ts_type_error(const char *message) {
 }
 
 CfTsAny *__cf_ts_array_visit(CfTsAny *array, CfTsAny *fn, CfTsAny *self, const CfTsString *op) {
-    cf_ts_core_expect_tag(array, CF_TS_ARRAY, "array");
     cf_ts_callable(fn);
+    if (array->tag == CF_TS_OBJECT && ((TsAggregate *)array)->table && cf_ts_node_equal(op, "forEach"))
+        return cf_ts_table_each(array, fn, self);
+    cf_ts_core_expect_tag(array, CF_TS_ARRAY, "array");
     bool map = cf_ts_node_equal(op, "map");
     bool flat = cf_ts_node_equal(op, "flatMap");
     bool filter = cf_ts_node_equal(op, "filter");
@@ -135,4 +137,8 @@ CfTsAny *__cf_ts_sort(CfTsAny *array, CfTsAny *fn, bool copy) {
     }
     __cf_ts_any_release(out);
     return __cf_ts_any_retain(array);
+}
+
+bool __cf_ts_is_array(const CfTsAny *value) {
+    return value->tag == CF_TS_ARRAY;
 }
