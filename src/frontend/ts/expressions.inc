@@ -112,13 +112,20 @@ static TsValue operand(TsParser *p) {
             cf_die(method.line, "TypeScript: console supports only log() and error()");
         return intrinsic_value(p, method.text);
     }
-    if (take(p, TS_THIS)) return local_value(p, tok);
+    if (take(p, TS_THIS)) {
+        if (!find_local(p, tok.text) && files[p->file].exports_slot)
+            return namespace_value(p, p->file);
+        return local_value(p, tok);
+    }
     if (take(p, TS_SUPER)) return super_call(p, tok, false);
     if (take(p, TS_NEW)) return construct_instance(p);
     if (tok.kind == TS_NAME) {
         TsToken name = name_token(p);
         const TsBinding *binding = find_binding(p->file, name.text);
         if (!binding && !find_local(p, name.text)) {
+            if (cf_str_eq(name.text, CF_STR_LIT("require")) && take(p, '(')) return require_value(p);
+            if (cf_str_eq(name.text, CF_STR_LIT("exports")) && files[p->file].exports_slot)
+                return namespace_value(p, p->file);
             if (intrinsic_name(name.text) && !(cf_str_eq(name.text, CF_STR_LIT("Array")) && p->lex.token.kind == '.'))
                 return intrinsic_value(p, name.text);
             if (js_class_file(files[p->file].path) && !known_global(name.text)) return unbound_name(p, name);

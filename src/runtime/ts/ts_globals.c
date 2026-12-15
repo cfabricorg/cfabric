@@ -147,6 +147,14 @@ static CfTsAny *cf_ts_global_call(CfTsAny *name, CfTsAny *self, CfTsAny *args) {
         for (size_t i = 0; i < (size_t)length; i++) __cf_ts_array_push(out, __cf_ts_any_empty(false));
         return out;
     }
+    if (cf_ts_node_equal(op, "hasOwn")) {
+        CfTsString *key = cf_ts_property_key(second);
+        bool has = cf_ts_own_field(arg, key) != 0;
+        if (arg->tag == CF_TS_ARRAY || arg->tag == CF_TS_STRING || arg->tag == CF_TS_BUFFER)
+            has = cf_ts_node_equal(key, "length") || cf_ts_core_array_index(key) < cf_ts_array_like_length(arg);
+        __cf_ts_string_release(key);
+        return __cf_ts_any_from_bool(has);
+    }
     if (cf_ts_node_equal(op, "assign")) {
         for (size_t i = 1; i < n; i++) __cf_ts_object_copy(arg, cf_ts_at(args, i));
         return __cf_ts_any_retain(arg);

@@ -131,7 +131,7 @@ typedef struct {
     TsLocal locals[MAX_LOCALS];
     unsigned local_count;
     unsigned depth;
-    bool syntax_only, has_handlers, needs_super;
+    bool syntax_only, has_handlers, needs_super, registering;
     bool async_body, saw_await, saw_closure, saw_receiver, saw_arguments, has_closures, in_closure;
     unsigned await_depth;
     uint32_t method_class; /* lexical owner used by super */
@@ -143,6 +143,7 @@ enum { TS_MAX_FILES = 512, TS_IMPORT_BYTES = 4 * SRC_BUF_INITIAL_SIZE };
 typedef struct {
     const char *path;
     bool loading, declaration, commonjs, wrapped;
+    uint32_t exports_slot;
 } TsFile;
 
 typedef TsValue (*TsBuiltinCall)(TsParser *, uint32_t method, int line);
@@ -221,6 +222,9 @@ static void initialize_fields(TsParser *p, TsValue instance, uint32_t id);
 static TsValue dynamic_constructor(TsParser *p, uint32_t id);
 static TsValue materialize(TsParser *p, TsValue value);
 
+static void record_require(TsParser *p);
+static TsValue require_value(TsParser *p);
+static TsValue namespace_value(TsParser *p, uint32_t file);
 #include "lexer.inc"
 #include "bindings.inc"
 #include "types.inc"
@@ -281,8 +285,11 @@ void ts_compile_pipeline(const char *source, const char *path) {
 
     char canonical[PATH_MAX];
     files[0].path = path && realpath(path, canonical) ? canonical : path;
-    TsParser p = {0};
+    TsParser p = {.registering = true};
+    nested_count = 0;
     register_file(&p, source, 0);
+    load_nested_modules(&p);
+    p.registering = false;
     prepare_js_functions();
     for (uint32_t i = 1; i <= class_count; i++)
         if (classes[i].prototype < 0) classes[i].prototype = (int)allocate_global(0);

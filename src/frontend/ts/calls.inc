@@ -401,6 +401,7 @@ static TsValue object_method(TsParser *p) {
          cf_str_eq(method.text, CF_STR_LIT("defineProperty")) ||
          cf_str_eq(method.text, CF_STR_LIT("getOwnPropertyDescriptor"))))
         return intrinsic_value(p, method.text);
+    if (cf_str_eq(method.text, CF_STR_LIT("hasOwn"))) return intrinsic_value(p, method.text);
     bool create = cf_str_eq(method.text, CF_STR_LIT("create"));
     bool define = cf_str_eq(method.text, CF_STR_LIT("defineProperty"));
     bool define_many = cf_str_eq(method.text, CF_STR_LIT("defineProperties"));

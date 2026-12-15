@@ -17,7 +17,15 @@ typedef struct {
     TsBuiltinCall lower;
 } TsBuiltinModule;
 
+static const char *const stream_methods[] = {"Readable"};
+
+static TsValue parse_stream_call(TsParser *p, uint32_t method, int line) {
+    return node_member(p, "node:stream", stream_methods[method], line);
+}
+
 static const TsBuiltinModule stdlib_modules[] = {
+    {"node:stream", "stream", stream_methods, 1, parse_stream_call},
+    {"node:fs/promises", "fs/promises", fsp_methods, sizeof(fsp_methods) / sizeof(*fsp_methods), parse_fsp_call},
     {"node:events", "events", NULL, 0, NULL},
     {"node:crypto", "crypto", crypto_methods, sizeof(crypto_methods) / sizeof(*crypto_methods), parse_crypto_call},
     {"node:util", "util", util_methods, sizeof(util_methods) / sizeof(*util_methods), parse_util_call},

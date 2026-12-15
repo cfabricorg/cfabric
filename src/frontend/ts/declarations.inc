@@ -255,6 +255,7 @@ static bool register_global(TsParser *p, TsToken name, bool exported, bool is_en
 
 #include "commonjs.inc"
 #include "prototype_methods.inc"
+#include "nested_modules.inc"
 
 static void register_ambient(TsParser *p, bool exported) {
     if (!exported && take_word(p, CF_STR_LIT("module"))) {
@@ -285,6 +286,7 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
     TsLexer saved = p->lex;
     uint32_t importer = p->file;
     files[file].loading = true;
+    files[file].exports_slot = js_class_file(files[file].path) ? allocate_global(1) + 1 : 0;
     files[file].declaration = files[file].commonjs = false;
     g_cf.diagnostic_file = files[file].path;
     p->file = file;
@@ -341,7 +343,7 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
         } else {
             if (initializer_count == MAX_CORES)
                 cf_die(p->lex.token.line, "TypeScript: too many module initializers");
-            if (!exported && (register_prototype_method(p) || register_inherits(p) ||
+            if (!exported && (register_export_star(p) || register_prototype_method(p) || register_inherits(p) ||
                               register_commonjs_export(p) || register_deferred(p))) continue;
             int kind = p->lex.token.kind;
             if (kind == TS_ENUM || kind == TS_CONST || kind == TS_LET || kind == TS_VAR) {
@@ -468,6 +470,11 @@ static void finish_initializers(TsParser *p, uint32_t *groups, unsigned *count) 
 static void lower_initializers(TsParser *p) {
     uint32_t groups[MAX_CORES];
     unsigned count = 0;
+    for (uint32_t f = 0; f < file_count; f++) {
+        if (!files[f].exports_slot) continue;
+        TsValue object = runtime_call(p, CF_STR_LIT("__cf_ts_any_object"), TS_TYPE_ANY, NULL, 0);
+        store_part_word(p, global_address(p, files[f].exports_slot-1), 0, object.wire, false);
+    }
     for (uint32_t id = 1; id <= class_count; id++) {
         if (g_cf.node_count >= MAX_NODES / 3) finish_initializers(p, groups, &count);
         initialize_class(p, id);
@@ -497,6 +504,7 @@ static void lower_initializers(TsParser *p) {
                 store_part_word(p, global_address(p, init.global), 0, value.wire, false);
             }
         }
+        if (files[p->file].exports_slot) publish_namespace(p, p->file);
     }
     if (count) {
         finish_initializers(p, groups, &count);

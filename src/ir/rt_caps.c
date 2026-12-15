@@ -59,7 +59,7 @@ static const char s_ts_error_unit[] =
 ;
 
 static const char s_ts_node_unit[] =
-    "#include <errno.h>\n#include <spawn.h>\n#include <pwd.h>\n#include <dirent.h>\n#include <sys/stat.h>\n"
+    "#include <errno.h>\n#include <spawn.h>\n#include <pwd.h>\n#include <dirent.h>\n#include <sys/stat.h>\n#include <fcntl.h>\n#include <unistd.h>\n"
 #include "ts_node_unit.inc"
 ;
 

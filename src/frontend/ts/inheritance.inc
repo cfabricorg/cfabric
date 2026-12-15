@@ -89,6 +89,8 @@ static TsValue construct_instance(TsParser *p) {
     TsToken name = p->lex.token;
     if (!take(p, TS_THIS)) name = name_token(p);
     const TsBinding *binding = find_local(p, name.text) ? NULL : constructor_binding(p, name);
+    if (binding && binding->kind == TS_BUILTIN && binding->lower == parse_stream_call)
+        return binding->lower(p, binding->id, name.line);
     if (!binding && !find_local(p, name.text) && intrinsic_name(name.text)) {
         TsValue ctor = intrinsic_value(p, name.text);
         expect(p, '(', "'(' before constructor arguments");

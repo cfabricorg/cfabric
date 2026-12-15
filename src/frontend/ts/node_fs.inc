@@ -8,9 +8,29 @@ static const char *const fs_methods[] = {
     [FS_EXISTS] = "existsSync", [FS_READ] = "readFileSync", [FS_WRITE] = "writeFileSync",
     [FS_RENAME] = "renameSync", [FS_UNLINK] = "unlinkSync",
     [FS_STAT] = "statSync", [FS_LSTAT] = "lstatSync", [FS_READDIR] = "readdirSync",
+    "promises", "openSync", "readSync", "close", "closeSync", "mkdirSync", "mkdtempSync",
+    "rmSync", "rmdirSync", "copyFileSync", "chmodSync", "realpathSync", "createReadStream", "createWriteStream",
+    "stat", "lstat", "readdir", "readlink", "readlinkSync",
 };
 
+static const char *const fsp_methods[] = {
+    "stat", "lstat", "readdir", "mkdir", "rename", "rm", "rmdir", "unlink"
+};
+
+static TsValue node_member(TsParser *p, const char *module, const char *method, int line) {
+    TsValue path = ascii_literal(p, cf_str_cstr(module));
+    TsValue ns = call_builtin(p, CF_STR_LIT("__cf_ts_node_namespace"), TS_TYPE_ANY, &path, 1);
+    TsValue args[] = {ns, coerce(p, line, TS_TYPE_ANY, ascii_literal(p, cf_str_cstr(method)))};
+    return call_builtin(p, CF_STR_LIT("__cf_ts_any_get"), TS_TYPE_ANY, args, 2);
+}
+
+static TsValue parse_fsp_call(TsParser *p, uint32_t method, int line) {
+    return node_member(p, "node:fs/promises", fsp_methods[method], line);
+}
+
 static TsValue parse_fs_call(TsParser *p, uint32_t method, int line) {
+    if (method > FS_READDIR || p->lex.token.kind != '(')
+        return node_member(p, "node:fs", fs_methods[method], line);
     TsValue args[3];
     bool text = false;
     expect(p, '(', "'(' before node:fs arguments");

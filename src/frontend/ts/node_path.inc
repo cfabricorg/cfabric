@@ -28,6 +28,7 @@ static TsValue path_parts(TsParser *p, bool resolve, int line) {
 static TsValue parse_path_call(TsParser *p, uint32_t method, int line) {
     if (method == PATH_SEP) return ascii_literal(p, CF_STR_LIT("/"));
     if (method == PATH_DELIMITER) return ascii_literal(p, CF_STR_LIT(":"));
+    if (p->lex.token.kind != '(') return node_member(p, "node:path", path_methods[method], line);
     expect(p, '(', "'(' before node:path arguments");
     if (method == PATH_JOIN || method == PATH_RESOLVE) return path_parts(p, method == PATH_RESOLVE, line);
     TsValue args[2];

@@ -2168,6 +2168,47 @@ def test_collections():
         run(program=exe, stdout=want)
 
 
+def test_js_file_modules():
+    run("--lang=ts", "-e", """
+        import fs from "node:fs";
+        import {stat} from "node:fs/promises";
+        import {EventEmitter} from "node:events";
+        const dir=fs.mkdtempSync("/tmp/cfabric-files-");
+        const path=dir+"/input";
+        fs.writeFileSync(path, "abcd");
+        const fd=fs.openSync(path,"r");
+        const data=Buffer.alloc(2);
+        console.log(fs.readSync(fd,data,{position:1,length:2}),data.toString());
+        fs.closeSync(fd);
+        fs.mkdirSync(dir+"/a/b",{recursive:true});
+        const dest=dir+"/a/b/dest";
+        const out=fs.createWriteStream(dest);
+        out.on("finish",()=>console.log("done"));
+        fs.createReadStream(path).pipe(out);
+        console.log(fs.readFileSync(dest,"utf8"),(await stat(dest)).size);
+        fs.rmSync(dir,{recursive:true});
+        console.log(fs.existsSync(dir));
+    """, stdout="2 bc\ndone\nabcd 4\nfalse\n")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp)
+        (path / "before.js").write_text("""
+            class Before {
+                value() { const Later = require('./later'); return new Later().read(); }
+            }
+            module.exports = Before;
+        """)
+        (path / "later.js").write_text("""
+            const Before = require('./before');
+            class Later extends Before { read() { return 45; } }
+            module.exports = Later;
+        """)
+        (path / "main.ts").write_text("""
+            import Before from "./before.js";
+            console.log(new Before().value());
+        """)
+        run(path / "main.ts", stdout="45\n")
+
+
 def test_dynamic_classes():
     run("--lang=ts", "-e", """
         class A {
@@ -2799,6 +2840,7 @@ if __name__ == "__main__":
         test_node_path()
         test_spread_and_destructure()
         test_native_callbacks()
+        test_js_file_modules()
         test_dynamic_classes()
         test_views_dates()
         test_global_functions()

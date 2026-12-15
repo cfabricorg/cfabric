@@ -187,6 +187,17 @@ bool __cf_ts_includes(CfTsAny *array, CfTsAny *value, double start) {
 }
 
 double __cf_ts_push_items(CfTsAny *array, CfTsAny *items) {
+    if (array->tag == CF_TS_OBJECT) {
+        CfTsAny *push = cf_ts_node_get(array, "push");
+        if (push) {
+            CfTsAny *result = __cf_ts_invoke(push, array, items);
+            if (!result) return 0;
+            double n = result->tag == CF_TS_NUMBER ? result->as.number : __cf_ts_any_truthy(result);
+            __cf_ts_any_release(result);
+            return n;
+        }
+    }
+    cf_ts_core_expect_tag(array, CF_TS_ARRAY, "array");
     __cf_ts_array_extend(array, items);
     return array->as.collection->length;
 }
