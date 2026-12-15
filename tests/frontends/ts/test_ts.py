@@ -307,6 +307,62 @@ def test_examples():
             run(examples / name, stdout=output, no_opt=no_opt)
 
 
+def test_source_imports():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / "nested").mkdir()
+        lib = root / "items.ts"
+        lib.write_text("""
+            export interface Item { readonly name: string; tags?: string[]; }
+            export type Items = readonly Item[];
+            export const item: Item = {name: helper(), tags: ["first"]};
+            function helper(): string { return "leaf"; }
+            export function name(items: Items): string { return items[0].name; }
+            console.log("loaded");
+        """)
+        (root / "nested" / "use.ts").write_text("""
+            import {item, name as read} from "../items.js";
+            export function main(x: string): string { return x; }
+            export function show(): string { return read([item]); }
+            console.log("nested");
+        """)
+        app = root / "app.ts"
+        app.write_text("""
+            import type {External} from "./absent.ts";
+            import {type Other as Unused} from "./also-absent";
+            console.log("root");
+            import {show, main as echo} from "./nested/use";
+            import {item, type Item, name,} from "./items.ts";
+            function helper(): string { return "local"; }
+            function main(): number {
+                const other: Item = {name: helper()};
+                console.log(echo(show()) + " " + name([other]) + " " + item.tags[0]);
+                return 42;
+            }
+        """)
+        expected = "loaded\nnested\nroot\nleaf local first\n"
+        for no_opt in (False, True):
+            run(app, stdout=expected, expected=42, no_opt=no_opt)
+        if platform.machine().lower() in ("arm64", "aarch64") and sys.platform in ("darwin", "linux"):
+            run("--exe", "-o", root / "app", app)
+            run(program=root / "app", stdout=expected, expected=42)
+
+        for source, error in (
+            ('import {helper} from "./items";', "is not exported"),
+            ('import {missing} from "./items";', "is not exported"),
+            ('import {item, name as item} from "./items";', "duplicate binding"),
+            ('import {item} from "./missing";', "cannot resolve module"),
+            ('import {item} from "./app";', "circular import"),
+            ('const early = late; const late = 1;', "before initialization"),
+            ('import {item} from "./items"; console.log(helper());', "unknown function 'helper'"),
+        ):
+            app.write_text(source)
+            run(app, expected=1, error=error)
+        app.write_text('import {broken} from "./items";')
+        lib.write_text('export function broken(): number {\nreturn false;\n}')
+        run(app, expected=1, error="items.ts:2: TypeScript: expected number")
+
+
 def test_native_imports():
     with tempfile.TemporaryDirectory() as directory:
         directory = Path(directory)
@@ -508,6 +564,7 @@ if __name__ == "__main__":
         test_json()
         test_concat_lowering()
         test_examples()
+        test_source_imports()
         test_native_imports()
         test_mixed_link()
         test_library()

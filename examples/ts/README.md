@@ -54,6 +54,25 @@ The CLI adds the string runtime when linking a standalone program. When passing
 TypeScript object files directly to a system linker, include `libcf_ts_runtime.a`
 from the build or the CFabric installation's library directory.
 
+## TypeScript modules
+
+Use relative named imports such as `import {read as load, type Item} from "./items.ts";`.
+The compiler resolves `.ts`, `.js` and extensionless paths beside the importing
+file. An explicit `import type` needs no runtime file. Each dependency runs
+once before its importer. Cyclic imports are diagnosed. Default imports are
+reserved for native modules.
+
+Functions, module-level `const` declarations, interfaces and type aliases can
+be exported. The generated entry point initializes module constants, runs
+top-level logs, calls the root file's `main`, then releases the constants.
+Use that entry point for programs with module constants. Functions called
+directly through the embedding API have no initialized module state.
+
+Interfaces, inline object types, unions, `unknown`, arrays such as `string[]`
+and `readonly Item[]`, and type aliases use the boxed representation. These
+annotations do not perform structural type checking. Primitive annotations on
+function boundaries still select the native ABI.
+
 ## Native modules
 
 `native.ts` imports a module with methods implemented by C, Fab, and Vala. Run it

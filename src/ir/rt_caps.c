@@ -413,6 +413,7 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .symbol     = "__cf_ts_any_retain",
         .source =
             "CfTsAny *__cf_ts_any_retain(CfTsAny *value) {\n"
+            "    if (!value) cf_ts_core_error(\"module constant read before initialization\");\n"
             "    if (value->lifetime.refs) value->lifetime.refs++;\n"
             "    return value;\n"
             "}\n"

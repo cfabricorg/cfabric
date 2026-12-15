@@ -1,3 +1,6 @@
+#if !defined(_WIN32) && !defined(_XOPEN_SOURCE)
+#define _XOPEN_SOURCE 700
+#endif
 #include "frontend/frontend.h"
 #include "cfabric_ir.h"
 #include "ts_runtime.h"
@@ -33,11 +36,10 @@ typedef struct {
 typedef struct {
     CfStr name;
     TsLexer body;
-    TsLexer after_body;
+    uint32_t file;
 } TsFunction;
 
 typedef struct {
-    CfStr binding;
     uint32_t first_method;
     size_t prefix_len;
     uint32_t method_count;
@@ -68,11 +70,40 @@ typedef struct {
 typedef struct {
     TsLexer lex;
     IPCore *core;
+    uint32_t file;
     TsLocal locals[MAX_LOCALS];
     unsigned local_count;
     unsigned depth;
     uint32_t concat_count;
 } TsParser;
+
+/* Source slices, including parameter names, must survive both passes. */
+enum { TS_MAX_FILES = 512, TS_IMPORT_BYTES = 4 * SRC_BUF_INITIAL_SIZE };
+typedef struct {
+    const char *path;
+    bool loading;
+} TsFile;
+
+enum TsBindingKind { TS_TYPE, TS_FUNC, TS_NATIVE, TS_GLOBAL };
+typedef struct {
+    CfStr name;
+    uint32_t file, id;
+    enum TsBindingKind kind;
+    bool exported;
+} TsBinding;
+
+typedef struct {
+    TsLexer lex;
+    uint32_t file;
+    int global; /* -1 for console.log */
+    uint8_t type;
+} TsInitializer;
+
+static TsFile files[TS_MAX_FILES];
+static char import_text[TS_IMPORT_BYTES];
+static TsBinding bindings[MAX_CORES * 2];
+static TsInitializer initializers[MAX_CORES];
+static uint32_t file_count, import_used, binding_count, initializer_count;
 
 /* Signatures and bodies are registered before lowering, so direct calls may
  * refer to functions declared later in the file. */
@@ -214,17 +245,64 @@ static bool take_word(TsParser *p, CfStr word) {
     return p->lex.token.kind == TS_NAME && cf_str_eq(p->lex.token.text, word) && take(p, TS_NAME);
 }
 
-static uint8_t parse_type(TsParser *p, bool allow_void, bool native_spec, bool allow_int32) {
+static const TsBinding *find_binding(uint32_t file, CfStr name) {
+    for (uint32_t i = 0; i < binding_count; i++)
+        if (bindings[i].file == file && cf_str_eq(bindings[i].name, name)) return &bindings[i];
+    return NULL;
+}
+
+static void bind_name(TsParser *p, TsToken name, enum TsBindingKind kind, uint32_t id, bool exported) {
+    if (find_binding(p->file, name.text))
+        cf_die(name.line, "TypeScript: duplicate binding '%.*s'", CF_STR_FMT(name.text));
+    if (binding_count == sizeof(bindings) / sizeof(*bindings))
+        cf_die(name.line, "TypeScript: too many module bindings");
+    bindings[binding_count++] = (TsBinding){name.text, p->file, id, kind, exported};
+}
+
+static void skip_body(TsParser *p);
+
+static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool allow_int32) {
     TsToken tok = p->lex.token;
     if (allow_void && take(p, TS_VOID)) return TY_VOID;
+    if (!native_spec && tok.kind == '{') {
+        skip_body(p);
+        return TS_TYPE_ANY;
+    }
+    if (!native_spec && (take(p, TS_UNDEFINED) || take(p, TS_NULL) || take(p, TS_STRING)))
+        return TS_TYPE_ANY;
     if (take(p, TS_NAME)) {
         if (cf_str_eq(tok.text, CF_STR_LIT("number"))) return TY_F64;
         if (cf_str_eq(tok.text, CF_STR_LIT("boolean"))) return TY_BOOL;
         if (!native_spec && cf_str_eq(tok.text, CF_STR_LIT("string"))) return TS_TYPE_STRING;
-        if (!native_spec && cf_str_eq(tok.text, CF_STR_LIT("any"))) return TS_TYPE_ANY;
+        if (!native_spec) {
+            const TsBinding *binding = find_binding(p->file, tok.text);
+            if (cf_str_eq(tok.text, CF_STR_LIT("any")) || cf_str_eq(tok.text, CF_STR_LIT("unknown")) ||
+                (binding && binding->kind == TS_TYPE)) return TS_TYPE_ANY;
+        }
         if (allow_int32 && cf_str_eq(tok.text, CF_STR_LIT("Int32"))) return TY_I32;
     }
     cf_die(tok.line, "TypeScript: unsupported type");
+}
+
+/* Structural types share the boxed representation of objects and JSON.
+ * The native module ABI continues to accept only its scalar types. */
+static uint8_t parse_type(TsParser *p, bool allow_void, bool native_spec, bool allow_int32) {
+    if (native_spec) return type_atom(p, allow_void, true, allow_int32);
+    uint8_t result = TY_VOID;
+    bool compound = false;
+    do {
+        bool readonly = take_word(p, CF_STR_LIT("readonly"));
+        uint8_t type = type_atom(p, allow_void, false, false);
+        if (readonly && p->lex.token.kind != '[')
+            cf_die(p->lex.token.line, "TypeScript: expected an array type after readonly");
+        while (take(p, '[')) {
+            expect(p, ']', "']' in array type");
+            type = TS_TYPE_ANY;
+        }
+        result = compound ? TS_TYPE_ANY : type;
+        compound = true;
+    } while (take(p, '|'));
+    return result;
 }
 
 static const char *type_name(uint8_t type) {
@@ -242,16 +320,14 @@ static void require_type(int line, uint8_t expected, uint8_t actual) {
         cf_die(line, "TypeScript: expected %s, got %s", type_name(expected), type_name(actual));
 }
 
-static int find_function(CfStr name) {
-    for (uint32_t i = 0; i < g_cf.core_count; i++)
-        if (cf_str_eq(functions[i].name, name)) return (int)i;
-    return -1;
+static int find_function(uint32_t file, CfStr name) {
+    const TsBinding *binding = find_binding(file, name);
+    return binding && binding->kind == TS_FUNC ? (int)binding->id : -1;
 }
 
-static const TsModule *find_module(CfStr binding) {
-    for (uint32_t i = 0; i < module_count; i++)
-        if (cf_str_eq(modules[i].binding, binding)) return &modules[i];
-    return NULL;
+static const TsModule *find_module(uint32_t file, CfStr name) {
+    const TsBinding *binding = find_binding(file, name);
+    return binding && binding->kind == TS_NATIVE ? &modules[binding->id] : NULL;
 }
 
 static int find_extern(CfStr name) {
@@ -269,7 +345,7 @@ static CType abi_type(uint8_t type) {
 }
 
 static int register_extern(CfStr name, CType result, const CType *params, uint8_t count, int line) {
-    if (find_function(name) >= 0)
+    if (find_function(0, name) >= 0)
         cf_die(line, "TypeScript: native symbol '%.*s' conflicts with a function", CF_STR_FMT(name));
     int id = find_extern(name);
     if (id >= 0) {
@@ -347,7 +423,8 @@ static void branch(TsParser *p, uint8_t kind, uint16_t condition, uint32_t targe
 }
 
 static void add_local(TsParser *p, TsToken name, uint8_t type, bool read_only) {
-    if (find_local(p, name.text) || find_function(name.text) >= 0 || find_module(name.text))
+    const TsBinding *binding = find_binding(p->file, name.text);
+    if (find_local(p, name.text) || (binding && binding->kind != TS_TYPE))
         cf_die(name.line, "TypeScript: duplicate or shadowing name '%.*s'", CF_STR_FMT(name.text));
     uint16_t index = slot(p, type);
     p->locals[p->local_count++] = (TsLocal){name.text, index, type, read_only};
@@ -595,11 +672,25 @@ static double decimal_literal(TsToken token) {
     return number;
 }
 
+static uint16_t global_address(TsParser *p, uint32_t id) {
+    return emit(p, OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, g_cf.globals[id].data_off);
+}
+
+static TsValue global_value(TsParser *p, uint32_t id) {
+    return (TsValue){TS_TYPE_ANY, emit(p, OP_MEM_LD, 0, MEM_I64, global_address(p, id), WIRE_NONE, 0)};
+}
+
+static bool variable(TsParser *p, CfStr name) {
+    const TsBinding *binding = find_binding(p->file, name);
+    return find_local(p, name) || (binding && binding->kind == TS_GLOBAL);
+}
+
 static TsValue local_value(TsParser *p, TsToken name) {
     TsLocal *local = find_local(p, name.text);
-    if (!local)
-        cf_die(name.line, "TypeScript: unknown variable '%.*s'", CF_STR_FMT(name.text));
-    return retain_value(p, (TsValue){local->type, read_slot(p, local->type, local->slot)});
+    if (local) return retain_value(p, (TsValue){local->type, read_slot(p, local->type, local->slot)});
+    const TsBinding *binding = find_binding(p->file, name.text);
+    if (binding && binding->kind == TS_GLOBAL) return retain_value(p, global_value(p, binding->id));
+    cf_die(name.line, "TypeScript: unknown variable '%.*s'", CF_STR_FMT(name.text));
 }
 
 static TsValue empty_value(TsParser *p, bool is_null) {
@@ -711,7 +802,7 @@ static TsValue parse_call(TsParser *p, TsToken name) {
     uint8_t kind = OP_CORE_CALL;
     int id;
     if (take(p, '.')) {
-        const TsModule *module = find_module(name.text);
+        const TsModule *module = find_module(p->file, name.text);
         if (!module && cf_str_eq(name.text, CF_STR_LIT("JSON"))) return parse_json_call(p);
         if (!module) cf_die(name.line, "TypeScript: unknown native module '%.*s'", CF_STR_FMT(name.text));
         name = name_token(p);
@@ -719,7 +810,7 @@ static TsValue parse_call(TsParser *p, TsToken name) {
         if (id < 0) cf_die(name.line, "TypeScript: unknown native method '%.*s'", CF_STR_FMT(name.text));
         kind = OP_EXTERN_CALL;
     } else {
-        id = find_function(name.text);
+        id = find_function(p->file, name.text);
         if (id < 0) cf_die(name.line, "TypeScript: unknown function '%.*s'", CF_STR_FMT(name.text));
     }
     expect(p, '(', "'(' before arguments");
@@ -776,7 +867,7 @@ static TsValue operand(TsParser *p) {
     if (tok.kind == TS_NAME) {
         TsToken name = name_token(p);
         if (p->lex.token.kind == '(' ||
-            (p->lex.token.kind == '.' && !find_local(p, name.text))) return parse_call(p, name);
+            (p->lex.token.kind == '.' && !variable(p, name.text))) return parse_call(p, name);
         return local_value(p, name);
     }
     cf_die(tok.line, "TypeScript: expected an expression");
@@ -1234,9 +1325,7 @@ static CfStr string_text(TsParser *p, const char *what) {
     return cf_str(token.text.ptr + 1, token.text.len - 2);
 }
 
-static CfStr import_path(TsParser *p, TsToken *binding) {
-    expect(p, TS_IMPORT, "'import'");
-    *binding = name_token(p);
+static CfStr import_path(TsParser *p) {
     expect_word(p, "from");
     CfStr path = string_text(p, "a module path");
     expect(p, ';', "';' after import");
@@ -1251,22 +1340,25 @@ static bool c_name(CfStr name) {
     return true;
 }
 
-static const char *read_spec(const char *source_path, CfStr spec, int line, char *path, size_t capacity) {
-    static char buffer[65536];
+static void module_path(const char *source_path, CfStr spec, int line, char *path, size_t capacity) {
     if (!((spec.len >= 2 && !memcmp(spec.ptr, "./", 2)) ||
           (spec.len >= 3 && !memcmp(spec.ptr, "../", 3))) || memchr(spec.ptr, '\\', spec.len))
-        cf_die(line, "TypeScript: native module imports require a plain relative path");
-    if (spec.len >= capacity) cf_die(line, "TypeScript: native module path is too long");
+        cf_die(line, "TypeScript: imports require a plain relative path");
+    if (spec.len >= capacity) cf_die(line, "TypeScript: module path is too long");
 
     const char *slash = source_path ? strrchr(source_path, '/') : NULL;
     size_t dir_len = slash ? (size_t)(slash - source_path + 1) : 0;
-    if (dir_len >= capacity) cf_die(line, "TypeScript: native module path is too long");
+    if (dir_len >= capacity) cf_die(line, "TypeScript: module path is too long");
     bool js = spec.len >= 3 && !memcmp(spec.ptr + spec.len - 3, ".js", 3);
     bool ts = spec.len >= 3 && !memcmp(spec.ptr + spec.len - 3, ".ts", 3);
     if (js) spec.len -= 3;
     int n = snprintf(path, capacity, "%.*s%.*s%s", (int)dir_len, dir_len ? source_path : "",
                      CF_STR_FMT(spec), ts ? "" : ".ts");
-    if (n < 0 || (size_t)n >= capacity) cf_die(line, "TypeScript: native module path is too long");
+    if (n < 0 || (size_t)n >= capacity) cf_die(line, "TypeScript: module path is too long");
+}
+
+static const char *read_spec(const char *path, int line) {
+    static char buffer[65536];
     FILE *file = fopen(path, "rb");
     if (!file) cf_die(line, "TypeScript: cannot open native module spec '%s'", path);
     size_t length = fread(buffer, 1, sizeof(buffer), file);
@@ -1291,7 +1383,8 @@ static bool spec_imports(TsParser *p) {
             else if (is_type && cf_str_eq(binding.text, CF_STR_LIT("Int32")) && !int32) int32 = true;
             else if (!is_type && cf_str_eq(binding.text, CF_STR_LIT("NativeModuleRegistry")) && !registry)
                 registry = true;
-            else cf_die(binding.line, "TypeScript: invalid or duplicate cfabric:native import '%.*s'",
+            else cf_die(binding.line, "TypeScript: default imports require a native module spec, "
+                        "invalid or duplicate cfabric:native import '%.*s'",
                         CF_STR_FMT(binding.text));
         } while (take(p, ',') && p->lex.token.kind != '}');
         expect(p, '}', "'}' after bindings");
@@ -1328,15 +1421,14 @@ static CfStr spec_export(TsParser *p, TsToken interface) {
     return prefix;
 }
 
-static void register_import(TsParser *p, const char *source_path) {
-    TsToken binding;
-    CfStr spec = import_path(p, &binding);
-    if (find_module(binding.text) || find_function(binding.text) >= 0)
-        cf_die(binding.line, "TypeScript: duplicate binding '%.*s'", CF_STR_FMT(binding.text));
+static void register_native_import(TsParser *p, const char *source_path) {
+    TsToken binding = name_token(p);
+    CfStr spec = import_path(p);
     if (module_count == MAX_CORES) cf_die(binding.line, "TypeScript: too many native imports");
 
     char path[PATH_MAX];
-    const char *source = read_spec(source_path, spec, binding.line, path, sizeof(path));
+    module_path(source_path, spec, binding.line, path, sizeof(path));
+    const char *source = read_spec(path, binding.line);
     TsLexer importer = p->lex;
     p->lex = (TsLexer){.token.line = 1, .next = source};
     g_cf.diagnostic_file = path;
@@ -1352,7 +1444,7 @@ static void register_import(TsParser *p, const char *source_path) {
     take(p, ';');
     CfStr prefix = spec_export(p, interface);
 
-    TsModule module = {.binding = binding.text, .first_method = method_count, .prefix_len = prefix.len};
+    TsModule module = {.first_method = method_count, .prefix_len = prefix.len};
     p->lex = body;
     expect(p, '{', "'{' in native module interface");
     while (!take(p, '}')) {
@@ -1375,18 +1467,16 @@ static void register_import(TsParser *p, const char *source_path) {
         native_methods[method_count++] = (uint16_t)id;
         module.method_count++;
     }
-    modules[module_count++] = module;
     p->lex = importer;
     g_cf.diagnostic_file = source_path;
+    bind_name(p, binding, TS_NATIVE, module_count, false);
+    modules[module_count++] = module;
 }
 
-static void register_function(TsParser *p) {
-    take(p, TS_EXPORT);
+static void register_function(TsParser *p, bool exported) {
     expect(p, TS_FUNCTION, "a top-level function declaration");
     TsToken name = name_token(p);
-    if (find_function(name.text) >= 0 || find_module(name.text))
-        cf_die(name.line, "TypeScript: duplicate binding '%.*s'", CF_STR_FMT(name.text));
-    if (find_extern(name.text) >= 0)
+    if (!p->file && find_extern(name.text) >= 0)
         cf_die(name.line, "TypeScript: function '%.*s' conflicts with a native symbol", CF_STR_FMT(name.text));
     if (g_cf.core_count >= MAX_CORES)
         cf_die(name.line, "TypeScript: too many functions");
@@ -1395,29 +1485,32 @@ static void register_function(TsParser *p) {
     CType params[TS_MAX_PARAMS];
     uint8_t count;
     uint8_t result = parse_signature(p, name, names, params, &count, false, false);
-    bool is_main = cf_str_eq(name.text, CF_STR_LIT("main"));
+    bool is_main = !p->file && cf_str_eq(name.text, CF_STR_LIT("main"));
     if (is_main && (count || (result != TY_F64 && result != TY_VOID)))
         cf_die(name.line, "TypeScript: main must have no parameters and return number or void");
 
     uint32_t id = g_cf.core_count++;
+    bind_name(p, name, TS_FUNC, id, exported);
     IPCore *core = &g_cf.cores[id];
     cf_reset_core(core);
-    cf_str_terminate(core->name, is_main ? CF_STR_LIT(".Lcf_ts_main") : name.text);
-    core->is_static = is_main;
+    if (p->file) snprintf(core->name, sizeof(core->name), ".Lcf_ts_fn_%u", id);
+    else cf_str_terminate(core->name, is_main ? CF_STR_LIT(".Lcf_ts_main") : name.text);
+    core->is_static = is_main || p->file;
     core->no_fp_contract = true;
     core->ret_type = abi_type(result);
     core->num_params = count;
     core->param_offset = cf_reserve_param_types(count);
     if (count) memcpy(g_cf.param_types + core->param_offset, params, count * sizeof(*params));
     core->body_param_offset = cf_save_body_params(names, count);
-    functions[id] = (TsFunction){.name = name.text, .body = p->lex};
+    functions[id] = (TsFunction){.name = name.text, .body = p->lex, .file = p->file};
     skip_body(p);
-    functions[id].after_body = p->lex;
 }
 
 static void lower_function(TsParser *p, uint32_t id) {
     p->concat_count = 0;
     p->lex = functions[id].body;
+    p->file = functions[id].file;
+    g_cf.diagnostic_file = files[p->file].path;
     IPCore *core = p->core = &g_cf.cores[id];
     core->start_node = g_cf.node_count;
     for (uint8_t i = 0; i < core->num_params; i++) {
@@ -1444,7 +1537,178 @@ static void lower_function(TsParser *p, uint32_t id) {
     p->local_count = 0;
 }
 
-static void lower_entry(TsParser *p, int id, TsLexer first) {
+static uint32_t file_order[TS_MAX_FILES], file_order_count;
+
+static void register_file(TsParser *p, const char *source, uint32_t file);
+
+/* Parse each dependency once. Source pointers stored in signatures, defaults
+ * and bodies remain valid even after another file has been read. */
+static uint32_t load_module(TsParser *p, CfStr spec, int line) {
+    char relative[PATH_MAX], path[PATH_MAX];
+    module_path(files[p->file].path, spec, line, relative, sizeof(relative));
+    if (!realpath(relative, path)) cf_die(line, "TypeScript: cannot resolve module '%s'", relative);
+    for (uint32_t i = 0; i < file_count; i++) {
+        if (!files[i].path || strcmp(files[i].path, path)) continue;
+        if (files[i].loading) cf_die(line, "TypeScript: circular import of '%s'", path);
+        return i;
+    }
+    if (file_count == TS_MAX_FILES) cf_die(line, "TypeScript: too many imported files");
+    size_t size = strlen(path) + 1;
+    if (size >= sizeof(import_text) - import_used) cf_die(line, "TypeScript: import buffer full");
+    uint32_t id = file_count++;
+    files[id].path = memcpy(import_text + import_used, path, size);
+    import_used += size;
+    FILE *input = fopen(path, "rb");
+    if (!input) cf_die(line, "TypeScript: cannot open module '%s'", path);
+    char *text = import_text + import_used;
+    size_t available = sizeof(import_text) - import_used;
+    size_t length = fread(text, 1, available, input);
+    bool failed = ferror(input);
+    fclose(input);
+    if (failed || memchr(text, 0, length)) cf_die(line, "TypeScript: cannot read module '%s'", path);
+    if (length == available) cf_die(line, "TypeScript: import buffer full at '%s'", path);
+    text[length] = 0;
+    import_used += length + 1;
+    enter(p);
+    register_file(p, text, id);
+    p->depth--;
+    return id;
+}
+
+static void register_import(TsParser *p) {
+    bool type_only = take_word(p, CF_STR_LIT("type"));
+    if (!type_only && p->lex.token.kind == TS_NAME) {
+        register_native_import(p, files[p->file].path);
+        return;
+    }
+    if (type_only && p->lex.token.kind == TS_NAME) {
+        bind_name(p, name_token(p), TS_TYPE, 0, false);
+        import_path(p);
+        return;
+    }
+    expect(p, '{', "'{' before imports");
+    TsLexer names = p->lex;
+    skip_to_closing(p, '{', '}');
+    expect(p, '}', "'}' after imports");
+    CfStr spec = import_path(p);
+    TsLexer after = p->lex;
+    p->lex = names;
+    uint32_t module = 0;
+    while (p->lex.token.kind != '}') {
+        bool erased = type_only || take_word(p, CF_STR_LIT("type"));
+        TsToken original = name_token(p);
+        TsToken name = take_word(p, CF_STR_LIT("as")) ? name_token(p) : original;
+        if (erased) {
+            bind_name(p, name, TS_TYPE, 0, false);
+        } else {
+            if (!module) module = load_module(p, spec, original.line);
+            const TsBinding *binding = find_binding(module, original.text);
+            if (!binding || !binding->exported)
+                cf_die(original.line, "TypeScript: '%.*s' is not exported by '%.*s'",
+                       CF_STR_FMT(original.text), CF_STR_FMT(spec));
+            bind_name(p, name, binding->kind, binding->id, false);
+        }
+        if (!take(p, ',')) break;
+    }
+    expect(p, '}', "'}' after imports");
+    p->lex = after;
+}
+
+static void register_constant(TsParser *p, bool exported) {
+    TsToken name = name_token(p);
+    uint8_t type = take(p, ':') ? parse_type(p, false, false, false) : TY_VOID;
+    expect(p, '=', "'=' in constant declaration");
+    if (g_cf.global_count >= MAX_GLOBALS || g_cf.data_used > DATA_ARENA_SIZE - 8)
+        cf_die(name.line, "TypeScript: too many module constants");
+    uint32_t id = g_cf.global_count++;
+    GlobalVar *global = &g_cf.globals[id];
+    *global = (GlobalVar){.type = abi_type(TS_TYPE_ANY), .data_off = g_cf.data_used,
+                          .byte_size = 8, .alignment = 8, .is_static = true};
+    snprintf(global->name, sizeof(global->name), ".Lcf_ts_const_%u", id);
+    memset(g_cf.data_arena + g_cf.data_used, 0, 8);
+    g_cf.data_used += 8;
+    bind_name(p, name, TS_GLOBAL, id, exported);
+    initializers[initializer_count++] = (TsInitializer){p->lex, p->file, (int)id, type};
+    while (p->lex.token.kind && p->lex.token.kind != ';') advance(&p->lex);
+    expect(p, ';', "';' after constant");
+}
+
+static void register_file(TsParser *p, const char *source, uint32_t file) {
+    TsLexer saved = p->lex;
+    uint32_t importer = p->file;
+    files[file].loading = true;
+    g_cf.diagnostic_file = files[file].path;
+    p->file = file;
+    p->lex = (TsLexer){.token.line = 1, .next = source};
+    advance(&p->lex);
+    while (p->lex.token.kind) {
+        if (take(p, ';')) continue;
+        if (take(p, TS_IMPORT)) {
+            register_import(p);
+            continue;
+        }
+        bool exported = take(p, TS_EXPORT);
+        if (take(p, TS_INTERFACE)) {
+            bind_name(p, name_token(p), TS_TYPE, 0, exported);
+            if (take(p, TS_EXTENDS)) {
+                do { name_token(p); } while (take(p, ','));
+            }
+            skip_body(p);
+        } else if (take_word(p, CF_STR_LIT("type"))) {
+            bind_name(p, name_token(p), TS_TYPE, 0, exported);
+            expect(p, '=', "'=' in type alias");
+            parse_type(p, false, false, false);
+            expect(p, ';', "';' after type alias");
+        } else if (p->lex.token.kind == TS_FUNCTION) {
+            register_function(p, exported);
+        } else {
+            if (initializer_count == MAX_CORES)
+                cf_die(p->lex.token.line, "TypeScript: too many module initializers");
+            if (take(p, TS_CONST)) {
+                register_constant(p, exported);
+            } else if (!exported && p->lex.token.kind == TS_CONSOLE) {
+                initializers[initializer_count++] = (TsInitializer){p->lex, file, -1, TY_VOID};
+                console_log_start(p);
+                skip_to_closing(p, '(', ')');
+                console_log_end(p);
+            } else {
+                cf_die(p->lex.token.line, "TypeScript: unsupported top-level token '%.*s'",
+                       CF_STR_FMT(p->lex.token.text));
+            }
+        }
+    }
+    files[file].loading = false;
+    file_order[file_order_count++] = file;
+    p->lex = saved;
+    p->file = importer;
+    g_cf.diagnostic_file = files[importer].path;
+}
+
+static void lower_initializers(TsParser *p) {
+    /* Dependencies run before their importers, even for an import appearing
+     * after the first executable statement of the importing file. */
+    for (uint32_t f = 0; f < file_order_count; f++) {
+        p->file = file_order[f];
+        g_cf.diagnostic_file = files[p->file].path;
+        for (uint32_t i = 0; i < initializer_count; i++) {
+            TsInitializer init = initializers[i];
+            if (init.file != p->file) continue;
+            p->lex = init.lex;
+            if (init.global < 0) {
+                console_log(p);
+            } else {
+                int line = p->lex.token.line;
+                TsValue value = expression(p, 1);
+                expect(p, ';', "';' after constant");
+                if (init.type != TY_VOID) value = coerce(p, line, init.type, value);
+                value = coerce(p, line, TS_TYPE_ANY, value);
+                store_part_word(p, global_address(p, init.global), 0, value.wire, false);
+            }
+        }
+    }
+}
+
+static void lower_entry(TsParser *p, int id) {
     p->concat_count = 0;
     if (g_cf.core_count >= MAX_CORES) cf_die(0, "TypeScript: too many functions for a native entry point");
     if (find_extern(CF_STR_LIT("main")) >= 0) cf_die(0, "TypeScript: native symbol 'main' conflicts with the entry point");
@@ -1454,19 +1718,13 @@ static void lower_entry(TsParser *p, int id, TsLexer first) {
     core->no_fp_contract = true;
     core->ret_type = (CType){.base = TY_I32};
     core->start_node = g_cf.node_count;
-    p->lex = first;
-    uint32_t function = 0;
-    while (p->lex.token.kind) {
-        if (take(p, ';')) continue;
-        if (p->lex.token.kind == TS_CONSOLE) console_log(p);
-        else if (p->lex.token.kind == TS_IMPORT) {
-            TsToken binding;
-            (void)import_path(p, &binding);
-        }
-        else p->lex = functions[function++].after_body;
-    }
+    lower_initializers(p);
     TsValue value = id >= 0 ? emit_call(p, OP_CORE_CALL, id, call_signature(OP_CORE_CALL, id), NULL) :
                    (TsValue){TY_VOID, WIRE_NONE};
+    for (uint32_t i = g_cf.global_count; i > 0; i--) {
+        release_value(p, global_value(p, i - 1));
+        store_part_word(p, global_address(p, i - 1), 0, constant(p, 0, 0), false);
+    }
     uint16_t status = value.type == TY_VOID ? constant(p, FLAG_NONNEG, 0) : op(p, OP_FTOI, 0, value.wire, WIRE_NONE);
     emit(p, OP_RET, 0, 0, status, WIRE_NONE, 0);
     core->end_node = g_cf.node_count;
@@ -1478,34 +1736,24 @@ void ts_compile_pipeline(const char *source, const char *path) {
     cf_reset_ir();
     g_cf.str_used = 0;
     module_count = method_count = 0;
+    file_count = 1;
+    import_used = binding_count = initializer_count = file_order_count = 0;
     g_cf.diagnostic_file = path;
     if ((g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64) ||
         (g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL)))
         cf_die(0, "TypeScript: the experimental frontend requires an ARM64 or x86-64 native target");
 
-    TsParser p = {.lex = {.token.line = 1, .next = source}};
-    advance(&p.lex);
-    TsLexer first = p.lex;
-    bool has_top_level_log = false;
-    while (p.lex.token.kind) {
-        if (take(&p, ';')) continue;
-        if (p.lex.token.kind == TS_CONSOLE) {
-            console_log_start(&p);
-            skip_to_closing(&p, '(', ')');
-            console_log_end(&p);
-            has_top_level_log = true;
-        } else if (p.lex.token.kind == TS_IMPORT) {
-            register_import(&p, path);
-        } else {
-            register_function(&p);
-        }
-    }
-    if (!g_cf.core_count && !has_top_level_log)
-        cf_die(1, "TypeScript: expected a function or console.log statement");
-    int entry = find_function(CF_STR_LIT("main"));
+    char canonical[PATH_MAX];
+    files[0].path = path && realpath(path, canonical) ? canonical : path;
+    TsParser p = {0};
+    register_file(&p, source, 0);
+    if (!g_cf.core_count && !initializer_count && !binding_count)
+        cf_die(1, "TypeScript: expected a declaration or console.log statement");
+    int entry = find_function(0, CF_STR_LIT("main"));
+    if (entry >= 0 && functions[entry].file) entry = -1;
     int64_t parsed = cf_now_ns();
     for (uint32_t id = 0; id < g_cf.core_count; id++) lower_function(&p, id);
-    if (entry >= 0 || has_top_level_log) lower_entry(&p, entry, first);
+    if (entry >= 0 || initializer_count) lower_entry(&p, entry);
     for (uint32_t id = 0; id < g_cf.core_count; id++) g_cf.cores[id].is_defined = true;
     cf_codegen(start, parsed, cf_now_ns());
     g_cf.diagnostic_file = NULL;
