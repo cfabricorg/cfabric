@@ -256,7 +256,7 @@ typedef struct {
     VMemberAttributes attributes;
     VType type;
     bool public, mutable, embedded, inline_array, array_binding, required, borrowed_record;
-    bool has_default, reference;
+    bool has_default, reference, unsafe_call;
     VScalar initial;
 } VField;
 
@@ -1431,7 +1431,8 @@ static VValue project_interface(VParser *p, VType type, VValue source, int at) {
             cf_die(at, "V: '%s' does not implement %s.%.*s", original->name, target->name, CF_STR_FMT(method->name));
         store_field(p, value, method, load_field(p, source, match));
         VField destination = interface_method_safety(method), source_safety = interface_method_safety(match);
-        store_field(p, value, &destination, load_field(p, source, &source_safety));
+        VValue unsafe_call = method->unsafe_call ? constant(p, VT_BOOL, true) : load_field(p, source, &source_safety);
+        store_field(p, value, &destination, unsafe_call);
     }
     value.writable = source.writable;
     return value;
@@ -1467,7 +1468,7 @@ static VValue pack_interface(VParser *p, VType type, VValue payload, int at, boo
             .wire = emit(p, OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, id)};
         store_field(p, value, method, callable);
         VField safety = interface_method_safety(method);
-        store_field(p, value, &safety, constant(p, VT_BOOL, functions[id].unsafe_call));
+        store_field(p, value, &safety, constant(p, VT_BOOL, method->unsafe_call || functions[id].unsafe_call));
     }
     return value;
 }
@@ -4786,6 +4787,8 @@ static VValue parse_interface_method(VParser *p, VValue receiver, VToken name) {
     if (index < 0) cf_die(name.line, "V: unknown method '%.*s' on '%s'", CF_STR_FMT(name.text), interface->name);
     const VField *method = &interface->fields[index];
     if (method->mutable && !receiver.writable) cf_die(name.line, "V: method requires a mutable receiver");
+    if (method->unsafe_call && !p->unsafe)
+        cf_die(name.line, "V: calling this interface method requires unsafe");
     VCallback signature = *callback_of(method->type);
     VValue args[MAX_CALL_ARGS];
     args[0] = load_field(p, receiver, &interface_data_field);
@@ -9677,7 +9680,7 @@ static bool comptime_flag(VParser *p, VToken name) {
         cf_str_eq(flag, CF_STR_LIT("freestanding")) || cf_str_eq(flag, CF_STR_LIT("syscalls")) ||
         cf_str_eq(flag, CF_STR_LIT("tinyc")) || cf_str_eq(flag, CF_STR_LIT("msvc")) ||
         cf_str_eq(flag, CF_STR_LIT("clang")) || cf_str_eq(flag, CF_STR_LIT("gcc")) ||
-        cf_str_eq(flag, CF_STR_LIT("i386"))) return false;
+        cf_str_eq(flag, CF_STR_LIT("i386")) || cf_str_eq(flag, CF_STR_LIT("wasm32"))) return false;
     if (cf_str_eq(flag, CF_STR_LIT("x64")) || cf_str_eq(flag, CF_STR_LIT("little_endian"))) return true;
     if (cf_str_eq(flag, CF_STR_LIT("x32")) || cf_str_eq(flag, CF_STR_LIT("big_endian"))) return false;
     if (cf_str_eq(flag, CF_STR_LIT("amd64"))) return g_cf.target_arch == ARCH_X64;
@@ -11164,6 +11167,7 @@ static void add_interface_method(VRecord *record, VField method, int at) {
         if (previous->type != method.type || previous->mutable != method.mutable)
             cf_die(at, "V: conflicting signatures for interface method '%.*s'", CF_STR_FMT(method.name));
         previous->embedded &= method.embedded;
+        previous->unsafe_call |= method.unsafe_call;
         return;
     }
     if (record->size > INT32_MAX - 16u) cf_die(at, "V: interface layout is too large");
@@ -11183,14 +11187,22 @@ static void layout_interface(VParser *p, VRecord *record) {
             mutable = true;
             continue;
         }
+        bool unsafe_call = take(p, '@');
+        if (unsafe_call) {
+            expect(p, '[', "'[' in interface method attribute");
+            expect(p, V_UNSAFE, "'unsafe' in interface method attribute");
+            expect(p, ']', "']' after interface method attribute");
+        }
         VLexer start = p->lex;
         VToken name = expect_member_name(p, "an interface method or embedded type name");
         if (kind(p) == '(') {
             VCallback sig = parse_callback_signature(p, NULL, true);
             VType callback = callback_tag(sig.result, sig.params, sig.count, sig.mutable_params,
                                           sig.variadic, name.line);
-            add_interface_method(record, (VField){.name = name.text, .type = callback, .mutable = mutable}, name.line);
+            add_interface_method(record, (VField){.name = name.text, .type = callback,
+                                 .mutable = mutable, .unsafe_call = unsafe_call}, name.line);
         } else {
+            if (unsafe_call) cf_die(name.line, "V: unsafe attribute requires an interface method");
             if (kind(p) != '.' && !isupper((unsigned char)name.text.ptr[0]))
                 cf_die(name.line, "V: interface fields are unsupported");
             p->lex = start;

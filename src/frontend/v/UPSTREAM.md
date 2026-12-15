@@ -25,7 +25,7 @@ distinction and passes the original storage to generic specializations.
 
 ## Interface calls can bypass an implementation's unsafe annotation
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/33891**
+**Upstream fix in https://github.com/vlang/v/pull/33891**
 
 Reference V 0.5.3 (`3845720`) on macOS ARM64 prints `7` for this program
 with `v -gc none run main.v`.
@@ -125,6 +125,8 @@ named selector in safe code and inferred `?&rune` for it inside `unsafe`.
 
 ## Comparison methods can return a value whose type differs from the expression
 
+**Fixed in 13a4b4c7dd**
+
 Reference V 0.5.3 (`3845720`) on macOS ARM64 accepts this program with
 `v -gc none run main.v`.
 
@@ -148,6 +150,8 @@ It reports the expression as `bool`, prints `-3` for its value, and takes
 the true branch. CFabric requires comparison methods to return `bool`.
 
 ## Comparing a value with its own reference can lose its address
+
+**Fixed in 3845720**
 
 Reference V 0.5.3 (`3845720`) on macOS ARM64 prints `false` for both
 comparisons in this program with `v -gc none run main.v`.
@@ -552,6 +556,8 @@ path. The negative argument falls through to the assignment to `a.len`.
 CFabric raises a runtime diagnostic before updating the array.
 
 ## `tos` is used on builder bytes without a spare terminator slot
+
+Fixed in https://github.com/vlang/v/pull/34219
 
 The comment on `tos` in `vlib/builtin/string.v` describes a zero-terminated
 input, but the function stores the pointer and explicit length without

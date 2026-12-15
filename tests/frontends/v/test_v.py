@@ -740,6 +740,8 @@ def test_platform_conditions():
 fn main() {
     $if js || js_node || js_browser || js_freestanding {
         println('js-backend')
+    } $else $if wasm32 {
+        println('wasm-backend')
     } $else $if windows && !js {
         println('windows-platform')
     } $else $if dragonfly || termux || solaris || qnx || haiku || serenity || vinix || wasm32_emscripten {
@@ -760,6 +762,7 @@ fn main() {
             assert expected + b"\0" in artifact
             assert b"other-platform\0" not in artifact
             assert b"js-backend\0" not in artifact
+            assert b"wasm-backend\0" not in artifact
 
 
 def test_arch_source_overrides():
@@ -1624,6 +1627,46 @@ fn main() {
         source = f"@[aligned: {alignment}]\nstruct Slot {{ value u64 }}\nfn main() {{}}"
         failed = run(CFABRIC, "--lang=v", "-e", source, check=False)
         assert failed.returncode and "alignment must be a power of two" in failed.stderr, failed
+
+
+def test_unsafe_interface_methods():
+    source = """
+interface Reader {
+    read() int
+}
+
+interface UnsafeReader {
+    @[unsafe]
+    read() int
+}
+
+interface EmbeddedReader {
+    UnsafeReader
+}
+
+struct Device {}
+
+fn (device &Device) read() int {
+    return 7
+}
+
+fn main() {
+    device := &Device{}
+    declared := UnsafeReader(device)
+    inherited := EmbeddedReader(device)
+    projected := Reader(declared)
+    BODY
+}
+"""
+    body = """
+    assert unsafe { declared.read() } == 7
+    assert unsafe { inherited.read() } == 7
+    assert unsafe { projected.read() } == 7
+"""
+    run(CFABRIC, "--lang=v", "-e", source.replace("BODY", body))
+    for name in ("declared", "inherited", "projected"):
+        failed = run(CFABRIC, "--lang=v", "-e", source.replace("BODY", f"println({name}.read())"), check=False)
+        assert failed.returncode and "requires unsafe" in failed.stderr, failed
 
 
 def test_sum_types():
@@ -4033,6 +4076,7 @@ def main():
     test_floats()
     test_records()
     test_aligned_records()
+    test_unsafe_interface_methods()
     test_sum_types()
     test_interpolation()
     test_record_display()
