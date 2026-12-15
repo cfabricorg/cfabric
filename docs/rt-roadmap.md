@@ -513,14 +513,17 @@ enough for synthesis. Re-executing an `async let` site waits for its previous
 token, and end-of-scope drains all still-unawaited calls before the dispatcher
 stop header. No channel or mailbox was added; only the reply queue depth grew.
 
-S6a adds bounded `[Int]` arrays to the Swift frontend without a new runtime
-capability. Literals allocate fixed per-site storage in the data arena, and
-`.count`, subscript reads/writes and value copies lower to ordinary 64-bit
-memory loads/stores. RTL synthesizes the non-actor array design with the shared
-memory port; arrays and actors in one program are rejected because actor kernels
-are pipeline kernels with no external-memory bus. Array parameters/returns,
-actor fields, enum payloads, tuples, optionals, slices and dynamic collection
-APIs remain outside the slice.
+S6a/S6b add bounded `[Int]` arrays to the Swift frontend without a new runtime
+capability. An array value is a pointer plus live count; literals allocate
+fixed per-site storage in the data arena, and `.count`, subscript reads/writes
+and value copies lower to ordinary 64-bit memory loads/stores. Free functions
+accept arrays by value through a private parameter buffer at entry and return
+pointer/count pairs through the aggregate return buffer. RTL synthesizes the
+non-actor array designs with the shared memory port; arrays and actors in one
+program are rejected because actor kernels are pipeline kernels with no
+external-memory bus. Array fields, enum payloads, tuples, optionals, slices,
+dynamic collection APIs and array signatures on methods remain outside the
+slice.
 
 ## What would make this plan wrong
 

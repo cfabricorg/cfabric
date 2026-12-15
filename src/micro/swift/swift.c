@@ -441,6 +441,7 @@ static int sw_const_eval(uint16_t wire, long long *out, int depth) {
 static void sw_array_check_index(SwiftParser *p, int capacity, SwVal index,
                                  int line) {
     (void)p;
+    if (capacity <= 0) return;
     long long value;
     if (!sw_const_eval(index.w[0], &value, 0)) return;
     if (value < 0 || value >= capacity)
@@ -861,6 +862,7 @@ static int sw_type_nvals(SwiftParser *p, int type) {
         SwEnum *en = &p->enums[t->ref];
         return en->has_payload ? 1 + en->payload_nvals : 1;
     }
+    if (t->kind == SW_T_ARRAY) return 2;
     return 1;
 }
 
@@ -992,7 +994,7 @@ static SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
         SwType *vt = &p->types[v.type];
         if (vt->ref != wt->ref)
             cf_die(line, "swift: array element type mismatch");
-        if (wt->inner != 0 && vt->inner != wt->inner)
+        if (wt->inner != 0 && vt->inner != 0 && vt->inner != wt->inner)
             cf_die(line, "swift: array capacity mismatch in the S6a subset");
         /* A bare [Int] annotation adopts the initializer's concrete capacity. */
         return v;
@@ -2370,8 +2372,9 @@ static SwVal sw_array_literal(SwiftParser *p) {
     SwVal out;
     memset(&out, 0, sizeof(out));
     out.type = type;
-    out.n = 1;
+    out.n = 2;
     out.w[0] = base;
+    out.w[1] = sw_const(n);
     return out;
 }
 
@@ -2624,7 +2627,7 @@ static SwVal sw_postfix(SwiftParser *p) {
             int line = p->lex.t.line;
             if (!sw_is_array(p, v.type))
                 cf_die(line, "swift: subscript requires an array value");
-            if (v.n != 1) cf_die(line, "swift: malformed array value");
+            if (v.n != 2) cf_die(line, "swift: malformed array value");
             int capacity = p->types[v.type].inner;
             sw_next(&p->lex);
             SwVal index = sw_expr(p, 1);
@@ -2676,7 +2679,7 @@ static SwVal sw_postfix(SwiftParser *p) {
                 memset(&out, 0, sizeof(out));
                 out.type = SW_TYPE_INT;
                 out.n = 1;
-                out.w[0] = sw_const(p->types[v.type].inner);
+                out.w[0] = v.w[1];
                 v = out;
                 continue;
             }
@@ -3115,6 +3118,52 @@ static void sw_block(SwiftParser *p) {
     p->var_count = saved;
 }
 
+static void sw_array_copy_dynamic(SwiftParser *p, uint16_t dest, uint16_t src,
+                                    uint16_t count, int line) {
+    unsigned idx_slot = sw_new_slot(p->core);
+    sw_write_slot(idx_slot, sw_const(0));
+    uint32_t loop = cf_new_label(line);
+    uint32_t done = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+    uint16_t idx = sw_read_slot(idx_slot);
+    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT,
+                            idx, count, WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    uint16_t src_addr = sw_array_elem_addr(p, src, idx, line);
+    uint16_t word = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), src_addr,
+                            WIRE_NONE, WIRE_NONE, 0);
+    uint16_t dst_addr = sw_array_elem_addr(p, dest, idx, line);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), dst_addr, WIRE_NONE, word, 0);
+    uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, idx, sw_const(1),
+                            WIRE_NONE, 0);
+    sw_write_slot(idx_slot, next);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+}
+
+static int sw_array_const_count(uint16_t count, long long *out) {
+    return sw_const_eval(count, out, 0);
+}
+
+static void sw_array_copy_count(SwiftParser *p, uint16_t dest, uint16_t src,
+                                uint16_t count, int capacity, int line) {
+    long long known;
+    if (sw_array_const_count(count, &known)) {
+        if (known < 0 || known > capacity)
+            cf_die(line, "swift: array value exceeds the %d-element capacity",
+                   capacity);
+        sw_array_copy(p, dest, src, (int)known, line);
+    } else {
+        sw_array_copy_dynamic(p, dest, src, count, line);
+    }
+}
+
+static void sw_array_store(SwiftParser *p, SwVar *v, SwVal value, int line) {
+    uint16_t dest = sw_read_slot(v->slots[0]);
+    sw_write_slot(v->slots[1], value.w[1]);
+    sw_array_copy_count(p, dest, value.w[0], value.w[1], SW_MAX_ARRAY, line);
+}
+
 static void sw_add_local(SwiftParser *p, const char *name, int type, SwVal value,
                          int line) {
     if (p->var_count == SW_MAX_VARS) cf_die(line, "swift: too many variables");
@@ -3129,12 +3178,12 @@ static void sw_add_local(SwiftParser *p, const char *name, int type, SwVal value
     p->var_count++;
     if (value.type == -2) return;
     if (sw_is_array(p, type)) {
-        int capacity = p->types[type].inner;
-        uint32_t off = sw_array_alloc_site(p, capacity, "array local", line);
-        sw_write_slot(v->slots[0], sw_glob_addr(off));
+        uint32_t off = sw_array_alloc_site(p, SW_MAX_ARRAY, "array local", line);
         value = sw_convert(p, value, type, line);
-        sw_array_copy(p, sw_read_slot(v->slots[0]), value.w[0],
-                      capacity, line);
+        sw_write_slot(v->slots[0], sw_glob_addr(off));
+        sw_write_slot(v->slots[1], value.w[1]);
+        sw_array_copy_count(p, sw_read_slot(v->slots[0]), value.w[0],
+                            value.w[1], SW_MAX_ARRAY, line);
         return;
     }
     sw_write_var(p, v, value);
@@ -3230,8 +3279,7 @@ static void sw_assign_pattern(SwiftParser *p, const SwPat *pat, int node,
             cf_die(n->line, "swift: cannot assign to async let value '%s'", v->name);
         SwVal cv = sw_convert(p, value, v->type, n->line);
         if (sw_is_array(p, v->type)) {
-            sw_array_copy(p, sw_read_slot(v->slots[0]), cv.w[0],
-                          p->types[v->type].inner, n->line);
+            sw_array_store(p, v, cv, n->line);
             (void)line;
             return;
         }
@@ -4010,9 +4058,7 @@ static void sw_stmt(SwiftParser *p) {
                 if (path_n != 0)
                     cf_die(path_line, "swift: array members are not assignable in S6a");
                 value = sw_convert(p, value, v->type, path_line);
-                int capacity = p->types[v->type].inner;
-                sw_array_copy(p, sw_read_slot(v->slots[0]), value.w[0],
-                              capacity, path_line);
+                sw_array_store(p, v, value, path_line);
                 return;
             }
             if (p->in_value_method && !p->in_mutating_method &&
@@ -4544,11 +4590,6 @@ static int sw_parse_signature(SwiftParser *p, char params[16][48], int ptypes[16
     sw_expect_sym(p, ")");
     int ret_type = 0;
     if (sw_accept_sym(p, "->")) ret_type = sw_parse_type(p);
-    for (unsigned i = 0; i < nparams; i++)
-        if (sw_is_array(p, ptypes[i]))
-            cf_die(line, "swift: array parameters are not in the S6a subset");
-    if (sw_is_array(p, ret_type))
-        cf_die(line, "swift: array returns are not in the S6a subset");
     int flat = 0;
     for (unsigned i = 0; i < nparams; i++)
         flat += sw_type_nvals(p, ptypes[i]);
@@ -4620,6 +4661,11 @@ static void sw_protocol_def(SwiftParser *p) {
             unsigned nparams = 0;
             int ret_type = 0;
             int flat = sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
+            for (unsigned pi = 0; pi < nparams; pi++)
+                if (sw_is_array(p, ptypes[pi]))
+                    cf_die(mline, "swift: array protocol method parameters are not in the S6b subset");
+            if (sw_is_array(p, ret_type))
+                cf_die(mline, "swift: array protocol method returns are not in the S6b subset");
             SwFunc *m = &pr->methods[pr->nmethods++];
             sw_store_callable(m, mname, 0, params, ptypes, nparams, ret_type, flat);
             m->is_mutating = is_mutating;
@@ -4993,6 +5039,15 @@ static void sw_function(SwiftParser *p) {
         v->type = ptypes[i];
         v->n = sw_type_nvals(p, ptypes[i]);
         for (int j = 0; j < v->n; j++) v->slots[j] = (unsigned)slot++;
+        if (sw_is_array(p, ptypes[i])) {
+            uint32_t off = sw_array_alloc_site(p, SW_MAX_ARRAY,
+                                               "array parameter", line);
+            uint16_t src = sw_read_slot(v->slots[0]);
+            uint16_t count = sw_read_slot(v->slots[1]);
+            uint16_t dst = sw_glob_addr(off);
+            sw_array_copy_dynamic(p, dst, src, count, line);
+            sw_write_slot(v->slots[0], dst);
+        }
     }
     sw_block(p);
     sw_emit_return(p, 0, (SwVal){0}, line);
@@ -5017,6 +5072,11 @@ static void sw_check_callable_sig(SwFunc *f, int ptypes[16], unsigned nparams,
 static void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
                                    char params[16][48], int ptypes[16],
                                    unsigned nparams, int line) {
+    for (unsigned i = 0; i < nparams; i++)
+        if (sw_is_array(p, ptypes[i]))
+            cf_die(line, "swift: array parameters in class methods are not in the S6b subset");
+    if (sw_is_array(p, f->ret_type))
+        cf_die(line, "swift: array returns from class methods are not in the S6b subset");
     IPCore *core = &g_cf.cores[f->core];
     cf_reset_core(core);
     snprintf(core->name, sizeof(core->name), "%s_%s", cd->name, f->name);
@@ -5132,6 +5192,11 @@ static void sw_class_functions(SwiftParser *p) {
 static void sw_emit_value_callable(SwiftParser *p, const char *type_name,
                                    int type_id, SwFunc *f, char params[16][48],
                                    int ptypes[16], unsigned nparams, int line) {
+    for (unsigned i = 0; i < nparams; i++)
+        if (sw_is_array(p, ptypes[i]))
+            cf_die(line, "swift: array parameters in methods are not in the S6b subset");
+    if (sw_is_array(p, f->ret_type))
+        cf_die(line, "swift: array returns from methods are not in the S6b subset");
     IPCore *core = &g_cf.cores[f->core];
     cf_reset_core(core);
     snprintf(core->name, sizeof(core->name), "%s_%s", type_name, f->name);

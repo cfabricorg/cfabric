@@ -179,10 +179,12 @@ def main():
          "arrays and actors in one program are not in the S6a subset"),
         ("var a = [1, 2, 3]; a.append(4)",
          "array method 'append' is not in the S6a subset"),
-        ("func f(_ a: [Int]) -> Int { return a[0] }; print(1)",
-         "array parameters are not in the S6a subset"),
-        ("func f() -> [Int] { return [1] }; print(1)",
-         "array returns are not in the S6a subset"),
+        ("struct S { func f(_ a: [Int]) -> Int { return a[0] } }; print(1)",
+         "array parameters in methods are not in the S6b subset"),
+        ("class C { init() {}; func f() -> [Int] { return [1] } }; print(1)",
+         "array returns from class methods are not in the S6b subset"),
+        ("protocol P { func f(_ a: [Int]) -> Int }; print(1)",
+         "array protocol method parameters are not in the S6b subset"),
         ("struct S { var a: [Int] }; print(1)",
          "array fields are not in the S6a subset"),
         ("var a: [Bool] = [true]; print(1)",
@@ -1273,6 +1275,87 @@ d = e
 e[0] = 99
 print(a.count * 1000 + sum * 10 + b[1] + c[1] + firstPair() + d[0] + e[0])
 """, 3369),
+        "array_params": ("""func sum(_ a: [Int]) -> Int {
+    var i = 0
+    var total = 0
+    while i < a.count {
+        total = total + a[i]
+        i = i + 1
+    }
+    return total
+}
+func bumped(_ a: [Int]) -> Int {
+    var b = a
+    b[0] = 99
+    return b[0]
+}
+func doubled(_ n: Int) -> [Int] {
+    return [n, n * 2, n * 3]
+}
+func addFirst(_ a: [Int], _ b: Int) -> Int {
+    return a[0] + b
+}
+func zip(_ a: [Int], _ b: [Int]) -> Int {
+    var i = 0
+    var total = 0
+    while i < a.count {
+        total = total + a[i] * b[i]
+        i = i + 1
+    }
+    return total
+}
+func identity(_ a: [Int]) -> [Int] {
+    return a
+}
+var a = [1, 2, 3]
+print(sum(a))
+print(sum([4, 5, 6, 7]))
+print(bumped(a))
+print(a[0])
+var r = doubled(4)
+print(r.count)
+print(r[0] + r[2])
+print(addFirst(doubled(2), 10))
+print(zip(a, [4, 5, 6]))
+print(zip([7, 8], [9, 10]))
+var q = identity([9, 8])
+print(q.count + q[1])
+""", """6
+22
+99
+1
+3
+16
+12
+32
+143
+10
+"""),
+        "array_params_rtl": ("""func sum(_ a: [Int]) -> Int {
+    var i = 0
+    var total = 0
+    while i < a.count {
+        total = total + a[i]
+        i = i + 1
+    }
+    return total
+}
+func bumped(_ a: [Int]) -> Int {
+    var b = a
+    b[0] = 99
+    return b[0]
+}
+func doubled(_ n: Int) -> [Int] {
+    return [n, n * 2, n * 3]
+}
+func identity(_ a: [Int]) -> [Int] {
+    return a
+}
+var a = [1, 2, 3]
+var r = doubled(4)
+var q = identity([9, 8])
+print(sum(a) * 1000 + sum(r) * 10 + r.count + bumped(a) - a[0] + q.count + q[1])
+""", 6351),
     }
     def expected_text(want):
         return want if isinstance(want, str) else f"{want}\n"
@@ -1753,6 +1836,7 @@ print(a.count * 1000 + sum * 10 + b[1] + c[1] + firstPair() + d[0] + e[0])
                     "total = total + b.value\n"
                     "print(total)", 409)
             run_rtl("arrays_rtl", s2_cases["arrays_rtl"][0], 3369)
+            run_rtl("array_params_rtl", s2_cases["array_params_rtl"][0], 6351)
             run_actor_rtl("actor_async_queue",
                     s2_cases["actor_async_queue"][0], 10020, 2)
             run_actor_rtl("actor_async_loop",

@@ -22,6 +22,14 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift S6b array parameters and returns**: array values now carry a live
+  count alongside their storage pointer, enabling `.count` at runtime and
+  `[Int]` parameters/returns on free functions. Callees receive private bounded
+  copies of array parameters, so mutation stays local, and array returns travel
+  as pointer/count pairs through the aggregate return buffer. Added
+  swiftc-oracle, diagnostic, native, Verilator and Yosys coverage for sums,
+  identity returns, nested array calls and parameter-copy behavior; updated
+  Swift/runtime/roadmap/M10 docs.
 - **Swift S6a bounded arrays**: added `[Int]` literals, explicit array
   annotations, `.count`, dynamic subscript reads/writes and value-semantics
   copies using fixed per-declaration storage in the data arena. Constant
