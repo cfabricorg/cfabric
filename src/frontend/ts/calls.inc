@@ -264,6 +264,39 @@ static TsValue call_arguments(TsParser *p, TsToken name, uint8_t kind, int id, c
     return result;
 }
 
+static TsValue number_member(TsParser *p) {
+    TsToken method = name_token(p);
+    if (cf_str_eq(method.text, CF_STR_LIT("MAX_SAFE_INTEGER"))) return number_value(p, 9007199254740991.0);
+    if (cf_str_eq(method.text, CF_STR_LIT("MIN_SAFE_INTEGER"))) return number_value(p, -9007199254740991.0);
+    bool safe = cf_str_eq(method.text, CF_STR_LIT("isSafeInteger"));
+    if (!safe && !cf_str_eq(method.text, CF_STR_LIT("isInteger")))
+        cf_die(method.line, "TypeScript: unsupported Number member '%.*s'", CF_STR_FMT(method.text));
+    expect(p, '(', "'(' after Number method");
+    TsValue args[2];
+    args[0] = p->lex.token.kind == ')' ? empty_value(p, false) : coerce(p, method.line, TS_TYPE_ANY, expression(p, 1));
+    take(p, ',');
+    expect(p, ')', "')' after Number method");
+    args[1] = ts_value(TY_BOOL, constant(p, FLAG_NONNEG | FLAG_BOOL, safe));
+    return call_builtin(p, CF_STR_LIT("__cf_ts_is_integer"), TY_BOOL, args, 2);
+}
+
+static TsValue object_method(TsParser *p) {
+    TsToken method = name_token(p);
+    bool query = cf_str_eq(method.text, CF_STR_LIT("isFrozen"));
+    if (!query && !cf_str_eq(method.text, CF_STR_LIT("freeze")))
+        cf_die(method.line, "TypeScript: unsupported Object method '%.*s'", CF_STR_FMT(method.text));
+    expect(p, '(', "'(' after Object method");
+    TsValue arg = p->lex.token.kind == ')' ? empty_value(p, false) : materialize(p, expression(p, 1));
+    take(p, ',');
+    expect(p, ')', "')' after Object method");
+    if (query) {
+        arg = coerce(p, method.line, TS_TYPE_ANY, arg);
+        return call_builtin(p, CF_STR_LIT("__cf_ts_is_frozen"), TY_BOOL, &arg, 1);
+    }
+    if (arg.type == TS_TYPE_ANY) runtime_call(p, CF_STR_LIT("__cf_ts_freeze"), TY_VOID, &arg, 1);
+    return arg;
+}
+
 static TsValue bigint_width(TsParser *p) {
     TsToken method = name_token(p);
     bool is_signed = cf_str_eq(method.text, CF_STR_LIT("asIntN"));
@@ -328,6 +361,8 @@ static TsValue parse_call(TsParser *p, TsToken name) {
     } else if (take(p, '.')) {
         const TsModule *module = find_module(p->file, name.text);
         if (!binding && cf_str_eq(name.text, CF_STR_LIT("Buffer"))) return parse_buffer_call(p);
+        if (!binding && cf_str_eq(name.text, CF_STR_LIT("Number"))) return number_member(p);
+        if (!binding && cf_str_eq(name.text, CF_STR_LIT("Object"))) return object_method(p);
         if (!module && cf_str_eq(name.text, CF_STR_LIT("JSON"))) return parse_json_call(p);
         if (!module && cf_str_eq(name.text, CF_STR_LIT("Math"))) return parse_math_call(p);
         if (!module) cf_die(name.line, "TypeScript: unknown native module '%.*s'", CF_STR_FMT(name.text));

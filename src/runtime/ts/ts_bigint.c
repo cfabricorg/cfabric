@@ -217,3 +217,14 @@ CfTsAny *__cf_ts_bigint_width(double width, const CfTsAny *value, bool is_signed
     if (width <= -1 || width >= 9007199254740992.0) cf_ts_core_error("invalid BigInt width");
     return (CfTsAny *)bi_width((const CfTsBigInt *)value, (uint64_t)(long long)width, is_signed);
 }
+
+bool __cf_ts_is_integer(const CfTsAny *value, bool safe) {
+    double n;
+    uint64_t bits;
+    if (value->tag != CF_TS_NUMBER) return false;
+    n = value->as.number;
+    memcpy(&bits, &n, 8);
+    if (((bits >> 52) & 2047) == 2047) return false;
+    if (n >= 9007199254740992.0 || n <= -9007199254740992.0) return !safe;
+    return (double)(long long)n == n;
+}

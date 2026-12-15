@@ -236,6 +236,31 @@ def test_bigint_width():
         run("--lang=ts", "-e", f"BigInt.asUintN({width}, 1n);", expected=1, error="invalid BigInt width")
 
 
+def test_integer_guards_and_freeze():
+    source = """
+        function main(): void {
+            const x = {width: 64, inner: [7]};
+            console.log([Object.isFrozen(x), Object.freeze(x) === x, Object.isFrozen(x),
+                         Object.isFrozen(x.inner), Object.freeze(3n) === 3n].join("/"));
+            x.inner.push(8);
+            console.log(x.inner.join("/"));
+            console.log([Number.isInteger(x.width), Number.isInteger(1n), Number.isInteger("1"),
+                         Number.isInteger(0/0), Number.isInteger(1/0), Number.isInteger(-0.2),
+                         Number.isInteger(), Number.isInteger(1e30)].join("/"));
+            console.log([Number.isSafeInteger(Number.MAX_SAFE_INTEGER),
+                         Number.isSafeInteger(Number.MIN_SAFE_INTEGER - 1),
+                         BigInt(Number.MIN_SAFE_INTEGER)].join("/"));
+        }
+    """
+    expected = ("false/true/true/false/true\n7/8\ntrue/false/false/false/false/false/false/true\n"
+                "true/false/-9007199254740991\n")
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=expected, no_opt=no_opt)
+    for init, write in (("{x: 1}", "a.x = 2"), ("[1]", "a[0] = 2"), ("[]", "a.push(1)")):
+        run("--lang=ts", "-e", f"function main(): void {{ const a = {init}; Object.freeze(a); {write}; }}",
+            expected=1, error="cannot modify frozen value")
+
+
 def test_dynamic_values():
     source = """
         function add(left: any, right: any): any {
@@ -2023,6 +2048,7 @@ if __name__ == "__main__":
         test_bigint_values()
         test_bigint_arithmetic()
         test_bigint_width()
+        test_integer_guards_and_freeze()
         test_dynamic_values()
         test_json()
         test_concat_lowering()

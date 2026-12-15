@@ -483,6 +483,7 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "    aggregate->collection.lookup = 0;\n"
             "    aggregate->events = 0;\n"
             "    aggregate->prototype = 0;\n"
+            "    aggregate->frozen = false;\n"
             "    return &aggregate->value;\n"
             "}\n"
 ,
@@ -511,12 +512,28 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "    aggregate->collection.lookup = 0;\n"
             "    aggregate->events = 0;\n"
             "    aggregate->prototype = 0;\n"
+            "    aggregate->frozen = false;\n"
             "    return &aggregate->value;\n"
             "}\n"
             "CfTsAny *__cf_ts_object_create(CfTsAny *prototype) {\n"
             "    CfTsAny *value = __cf_ts_any_object();\n"
             "    ((TsAggregate *)value)->prototype = __cf_ts_any_retain(prototype);\n"
             "    return value;\n"
+            "}\n"
+            "void __cf_ts_freeze(CfTsAny *value) {\n"
+            "    if (value->tag == CF_TS_ARRAY || value->tag == CF_TS_OBJECT)\n"
+            "        ((TsAggregate *)value)->frozen = true;\n"
+            "    if (value->tag == CF_TS_BUFFER && value->as.byte_length)\n"
+            "        cf_ts_core_error(\"cannot freeze nonempty Buffer\");\n"
+            "}\n"
+            "bool __cf_ts_is_frozen(const CfTsAny *value) {\n"
+            "    if (value->tag == CF_TS_ARRAY || value->tag == CF_TS_OBJECT)\n"
+            "        return ((const TsAggregate *)value)->frozen;\n"
+            "    return value->tag != CF_TS_BUFFER || !value->as.byte_length;\n"
+            "}\n"
+            "static void cf_ts_check_writable(const CfTsAny *value) {\n"
+            "    if ((value->tag == CF_TS_ARRAY || value->tag == CF_TS_OBJECT) &&\n"
+            "        ((const TsAggregate *)value)->frozen) cf_ts_core_error(\"cannot modify frozen value\");\n"
             "}\n"
 ,
     },
@@ -534,6 +551,7 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .source =
             "double __cf_ts_array_push(CfTsAny *array, CfTsAny *value) {\n"
             "    cf_ts_core_expect_tag(array, CF_TS_ARRAY, \"array\");\n"
+            "    cf_ts_check_writable(array);\n"
             "    CfTsCollection *collection = array->as.collection;\n"
             "    if (collection->length == collection->capacity)\n"
             "        collection->entries = cf_ts_grow_buffer(collection->entries,\n"
@@ -605,6 +623,7 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .symbol     = "__cf_ts_object_set",
         .source =
             "void __cf_ts_object_set(CfTsAny *object, CfTsString *key, CfTsAny *value) {\n"
+            "    cf_ts_check_writable(object);\n"
             "    if (object->tag == CF_TS_ARRAY) {\n"
             "        uint32_t index = cf_ts_core_array_index(key);\n"
             "        CfTsCollection *array = object->as.collection;\n"
