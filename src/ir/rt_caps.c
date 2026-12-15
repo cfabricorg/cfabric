@@ -952,12 +952,17 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .kind       = CF_RT_KIND_CORE,
         .group      = CF_RT_GROUP_TS,
         .symbol     = "__cf_ts_string_log",
+        /* Keep string-only output independent of generic value formatting. */
         .source =
             "void __cf_ts_string_log(const CfTsString *string) {\n"
-            "    CfTsStringPart part;\n"
-            "    part.kind = CF_TS_PART_STRING;\n"
-            "    part.value.string = string;\n"
-            "    __cf_ts_log_parts(&part, 1);\n"
+            "    TsOutput out;\n"
+            "    size_t i;\n"
+            "    out.used = 0;\n"
+            "    out.high = 0;\n"
+            "    fflush(0);\n"
+            "    for (i = 0; i < string->length; i++) cf_ts_core_put_unit(&out, string->text[i]);\n"
+            "    cf_ts_core_put_unit(&out, '\\n');\n"
+            "    cf_ts_core_flush(&out);\n"
             "}\n"
 ,
     },

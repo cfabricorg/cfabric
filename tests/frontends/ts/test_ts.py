@@ -62,6 +62,25 @@ def test_cli():
         run("--lang=ts", "-e", source, expected=1, error=error)
 
 
+def test_executable_size():
+    if sys.platform not in ("darwin", "linux"):
+        return
+    with tempfile.TemporaryDirectory() as directory:
+        source = Path(directory) / "hello.ts"
+        binary = Path(directory) / "hello"
+        for code, output in (
+            ('console.log("Hello");', "Hello\n"),
+            (r'console.log("🍕\0\uD800");', "🍕\0\ufffd\n"),
+        ):
+            source.write_text(code, encoding="utf-8")
+            run("--exe", source, "-o", binary)
+            run(program=binary, stdout=output)
+            if sys.platform == "darwin" and platform.machine().lower() == "arm64":
+                # Two 16 KiB Mach-O pages plus link-edit metadata.
+                size = binary.stat().st_size
+                assert size < 40 * 1024, (code, size)
+
+
 def write_spec(path, methods, prefix=""):
     path.write_text(f'''
         import {{ NativeModuleRegistry, type NativeModule, type Int32 }} from "cfabric:native";
@@ -2973,6 +2992,7 @@ def test_rt_mode():
 if __name__ == "__main__":
     if platform.machine().lower() in ("arm64", "aarch64", "x86_64", "amd64"):
         test_cli()
+        test_executable_size()
         test_strings()
         test_bigint_values()
         test_bigint_arithmetic()

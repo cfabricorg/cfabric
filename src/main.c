@@ -2532,6 +2532,11 @@ int main(int argc, char **argv) {
     }
 
 #ifdef CF_HOSTED_POSIX
+    /* The TS program and its catalog runtime are linked as separate objects.
+     * Let the host linker keep only the runtime code the executable reaches. */
+    if (rt_lang == CF_LANG_TS && (g_cf.cli_flags & CLI_HOSTED_EXE) && !cf_target_windows())
+        g_cf.cli_flags |= CLI_GC_FUNCTIONS;
+
     /* The requested output kind is still tracked by object. */
     if ((g_cf.cli_flags & CLI_HOSTED_EXE) && !cf_target_windows() &&
         (g_cf.target_arch != ARCH_ARM64 || uses_macho_objects() ||
