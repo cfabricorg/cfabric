@@ -2285,6 +2285,380 @@ static void emit_pipeline_top(void) {
     v_printf("endmodule\n\n");
 }
 
+/* --- SCC-based mutual recursion lowering --------------------------------
+ *
+ * Mutual recursion cannot be module instantiations in both directions: the
+ * Verilog module graph would have a cycle. Self recursion already lowers onto
+ * a module-local explicit call stack. For a strongly connected component of
+ * two or more cores, merge their bodies into one synthetic core with an entry
+ * selector parameter (slot 0), rewrite calls inside the component to
+ * self-calls on that core, and leave each original core id as a small wrapper
+ * that forwards its invocation to the merged core with its member selector.
+ * The backend's existing self-recursion stack then saves all member slots and
+ * live wires per activation. This path is intentionally limited to scalar
+ * 64-bit cores with no local-memory frames; anything else still gets the
+ * mutual-recursion diagnostic rather than wrong hardware. */
+static uint16_t s_scc_map[MAX_NODES];
+static uint8_t  s_scc_argshift[MAX_NODES];
+static uint32_t s_scc_lblmap[MAX_LABELS];
+static int      s_scc_num[MAX_CORES];
+static int      s_scc_low[MAX_CORES];
+static int      s_scc_on[MAX_CORES];
+static uint32_t s_scc_stack[MAX_CORES];
+static uint8_t  s_scc_valid[MAX_CORES];
+static uint32_t s_scc_members[MAX_CORES];
+static int      s_scc_comp_start[MAX_CORES];
+static int      s_scc_comp_size[MAX_CORES];
+static uint32_t s_scc_bases[MAX_CORES];
+static uint32_t s_scc_entry_lbl[MAX_CORES];
+static int      s_scc_time, s_scc_top, s_scc_ncomp, s_scc_total;
+static uint32_t s_scc_ncores;
+
+static int scc_member_index(const uint32_t *members, int n, uint32_t cid) {
+    for (int i = 0; i < n; i++)
+        if (members[i] == cid) return i;
+    return -1;
+}
+
+static void scc_tarjan(uint32_t v) {
+    s_scc_num[v] = s_scc_low[v] = ++s_scc_time;
+    s_scc_stack[s_scc_top++] = v;
+    s_scc_on[v] = 1;
+    const IPCore *c = &g_cf.cores[v];
+    for (uint32_t i = c->start_node; i < c->end_node; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if ((n->flags & FLAG_DEAD) || n->op != OP_CORE_CALL) continue;
+        uint32_t cid = (uint32_t)n->imm;
+        if (cid >= s_scc_ncores || !s_scc_valid[cid]) continue;
+        if (s_scc_num[cid] == 0) {
+            scc_tarjan(cid);
+            if (s_scc_low[cid] < s_scc_low[v]) s_scc_low[v] = s_scc_low[cid];
+        } else if (s_scc_on[cid] && s_scc_num[cid] < s_scc_low[v]) {
+            s_scc_low[v] = s_scc_num[cid];
+        }
+    }
+    if (s_scc_low[v] != s_scc_num[v]) return;
+    int start = s_scc_total;
+    uint32_t w;
+    do {
+        w = s_scc_stack[--s_scc_top];
+        s_scc_on[w] = 0;
+        s_scc_members[s_scc_total++] = w;
+    } while (w != v);
+    if (s_scc_total - start >= 2) {
+        s_scc_comp_start[s_scc_ncomp] = start;
+        s_scc_comp_size[s_scc_ncomp] = s_scc_total - start;
+        s_scc_ncomp++;
+    } else {
+        s_scc_total = start;
+    }
+}
+
+static bool scc_type_i64(CType t) {
+    return t.base == TY_I64 && t.ptr_depth == 0 && !t.is_array;
+}
+
+static uint16_t scc_add_node(const Node *n, uint8_t bits) {
+    if (g_cf.node_count >= MAX_NODES)
+        cf_die(0, "--verilog: netlist exhausted while merging a recursive component");
+    uint16_t id = (uint16_t)g_cf.node_count++;
+    g_cf.nodes[id] = *n;
+    g_cf.node_bits[id] = bits;
+    return id;
+}
+
+static uint16_t scc_emit(uint8_t op, uint8_t flags, uint8_t aux,
+                         uint16_t a, uint16_t b, uint16_t c, int32_t imm) {
+    Node n = {op, flags, REG_NONE, aux, a, b, c, 0, imm};
+    return scc_add_node(&n, 0);
+}
+
+static uint16_t scc_remap_wire(uint16_t w, uint32_t start, uint32_t end,
+                               const char *core_name) {
+    if (w == WIRE_NONE) return w;
+    if (w < start || w >= end)
+        cf_die(0, "--verilog: internal wire crosses core range in '%s'", core_name);
+    uint16_t m = s_scc_map[w];
+    if (m == UINT16_MAX)
+        cf_die(0, "--verilog: internal forward wire reference in '%s'", core_name);
+    return m;
+}
+
+static bool scc_is_branch_imm(uint8_t op) {
+    switch (op) {
+    case OP_LABEL: case OP_JMP: case OP_BRZ: case OP_BRNZ:
+    case OP_BR_CMP: case OP_BR_CMP_IMM: case OP_BR_FCMP: case OP_LABEL_ADDR:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static void scc_prepare_member(const IPCore *core, const uint32_t *members, int n) {
+    uint32_t start = core->start_node, end = core->end_node;
+    for (uint32_t i = start; i < end; i++) {
+        s_scc_map[i] = UINT16_MAX;
+        s_scc_argshift[i] = 0;
+    }
+    /* Mark OP_ARG nodes that feed a call to another member of this component;
+     * their slot indices need one added for the selector parameter. */
+    uint32_t pending[MAX_CALL_ARGS];
+    int np = 0;
+    for (uint32_t i = start; i < end; i++) {
+        const Node *nd = &g_cf.nodes[i];
+        if (nd->flags & FLAG_DEAD) continue;
+        switch (nd->op) {
+        case OP_ARG:
+            if (np < MAX_CALL_ARGS) pending[np++] = i;
+            else np = 0;
+            break;
+        case OP_LABEL:
+        case OP_JMP: case OP_BRZ: case OP_BRNZ:
+        case OP_BR_CMP: case OP_BR_CMP_IMM: case OP_BR_FCMP:
+        case OP_RET:
+            np = 0;
+            break;
+        case OP_CORE_CALL: {
+            int ti = scc_member_index(members, n, (uint32_t)nd->imm);
+            if (ti >= 0)
+                for (int k = 0; k < np; k++) s_scc_argshift[pending[k]] = 1;
+            np = 0;
+            break;
+        }
+        case OP_EXTERN_CALL:
+        case OP_CORE_TAIL:
+        case OP_CALL_IND:
+            np = 0;
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+static bool scc_component_supported(const uint32_t *members, int n) {
+    int maxP = 0;
+    uint32_t total_locals = 0;
+    for (int i = 0; i < n; i++) {
+        const IPCore *c = &g_cf.cores[members[i]];
+        if (!c->is_defined || c->state == CF_CORE_PRUNED || !cf_core_has_body(c))
+            return false;
+        if (c->local_mem_bytes != 0 || c->dynamic_stack || c->is_variadic ||
+            c->has_tail_call || c->local_obj_count != 0)
+            return false;
+        if (!scc_type_i64(c->ret_type)) return false;
+        if (c->hls_ret_bits != 0 &&
+            (c->hls_ret_bits != 64 || c->hls_ret_unsigned != 0))
+            return false;
+        if (c->num_params > MAX_CALL_ARGS - 1) return false;
+        if (c->num_locals < c->num_params) return false;
+        for (uint8_t p = 0; p < c->num_params; p++) {
+            if (!scc_type_i64(g_cf.param_types[c->param_offset + p])) return false;
+            if (p < 16 && c->hls_param_bits[p] != 0 &&
+                (c->hls_param_bits[p] != 64 || c->hls_param_unsigned[p] != 0))
+                return false;
+        }
+        if (c->num_params > maxP) maxP = c->num_params;
+        total_locals += (uint32_t)(c->num_locals - c->num_params);
+        if (total_locals > MAX_LOCALS) return false;
+        for (uint32_t j = c->start_node; j < c->end_node; j++) {
+            const Node *nd = &g_cf.nodes[j];
+            if (nd->flags & FLAG_DEAD) continue;
+            if (nd->op == OP_CORE_TAIL || nd->op == OP_ALLOCA ||
+                nd->op == OP_STACK_ADDR || nd->op == OP_CALL_IND ||
+                nd->op == OP_JMP_IND || nd->op == OP_LABEL_ADDR)
+                return false;
+        }
+    }
+    if (1 + maxP > MAX_CALL_ARGS || 1 + (uint32_t)maxP + total_locals > MAX_LOCALS)
+        return false;
+    if (g_cf.core_count >= MAX_CORES) return false;
+    return true;
+}
+
+static void scc_merge_component(const uint32_t *members, int n) {
+    if (!scc_component_supported(members, n)) return;
+    int maxP = 0;
+    for (int i = 0; i < n; i++) {
+        int p = g_cf.cores[members[i]].num_params;
+        if (p > maxP) maxP = p;
+    }
+    int Psyn = 1 + maxP;
+    uint32_t next_local = (uint32_t)Psyn;
+    for (int i = 0; i < n; i++) {
+        const IPCore *c = &g_cf.cores[members[i]];
+        s_scc_bases[i] = next_local;
+        next_local += (uint32_t)(c->num_locals - c->num_params);
+    }
+    uint32_t syn_id = g_cf.core_count++;
+    IPCore *syn = &g_cf.cores[syn_id];
+    cf_reset_core(syn);
+    snprintf(syn->name, sizeof(syn->name), "__cf_scc_%u", (unsigned)syn_id);
+    syn->is_defined = 1;
+    syn->is_static = 1;
+    syn->ret_type = (CType){.base = TY_I64};
+    syn->num_params = (uint8_t)Psyn;
+    syn->param_offset = cf_reserve_param_types((uint8_t)Psyn);
+    for (int p = 0; p < Psyn; p++)
+        g_cf.param_types[syn->param_offset + (uint32_t)p] = (CType){.base = TY_I64};
+    for (uint32_t s = 0; s < next_local; s++) {
+        cf_add_core_slot(syn, (FlopSlot){0});
+        cf_flop_count(syn, 0);
+    }
+    syn->start_node = g_cf.node_count;
+
+    /* Dispatch on selector slot 0: each member has selector index 0..n-1. */
+    uint16_t sel = scc_emit(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
+                            WIRE_NONE, 0);
+    for (int m = 0; m < n; m++) {
+        if (m < n - 1) {
+            uint16_t cv = scc_emit(OP_CONST, FLAG_PURE | FLAG_NONNEG, 0,
+                                   WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                                   (int32_t)cf_add_const(m));
+            uint16_t cmp = scc_emit(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                                    sel, cv, WIRE_NONE, 0);
+            uint16_t lbl = (uint16_t)cf_new_label(0);
+            s_scc_entry_lbl[m] = lbl;
+            scc_emit(OP_BRNZ, 0, 0, cmp, WIRE_NONE, WIRE_NONE, (int32_t)lbl);
+        } else {
+            uint16_t lbl = (uint16_t)cf_new_label(0);
+            s_scc_entry_lbl[m] = lbl;
+            scc_emit(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)lbl);
+        }
+    }
+    for (int m = 0; m < n; m++) {
+        const IPCore *c = &g_cf.cores[members[m]];
+        int P_m = c->num_params;
+        uint32_t base_m = s_scc_bases[m];
+        scc_prepare_member(c, members, n);
+        /* Allocate fresh labels for every original OP_LABEL in this member. */
+        for (uint32_t i = c->start_node; i < c->end_node; i++) {
+            const Node *nd = &g_cf.nodes[i];
+            if (nd->op == OP_LABEL) {
+                int32_t old = nd->imm;
+                if (old < 0 || old >= (int32_t)MAX_LABELS)
+                    cf_die(0, "--verilog: bad label in '%s'", c->name);
+                if (s_scc_lblmap[old] == UINT32_MAX)
+                    s_scc_lblmap[old] = cf_new_label(0);
+            }
+        }
+        scc_emit(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                 (int32_t)s_scc_entry_lbl[m]);
+        for (uint32_t i = c->start_node; i < c->end_node; i++) {
+            const Node *oldn = &g_cf.nodes[i];
+            Node cn = *oldn;
+            if (cn.op == OP_CORE_CALL) {
+                int ti = scc_member_index(members, n, (uint32_t)cn.imm);
+                if (ti >= 0) {
+                    uint16_t cv = scc_emit(OP_CONST, FLAG_PURE | FLAG_NONNEG, 0,
+                                           WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                                           (int32_t)cf_add_const(ti));
+                    scc_emit(OP_ARG, 0, 0, cv, WIRE_NONE, WIRE_NONE, 8);
+                    cn.imm = (int32_t)syn_id;
+                    if (cn.aux < 0xFF) cn.aux = (uint8_t)(cn.aux + 1);
+                }
+            }
+            cn.in0 = scc_remap_wire(cn.in0, c->start_node, c->end_node, c->name);
+            cn.in1 = scc_remap_wire(cn.in1, c->start_node, c->end_node, c->name);
+            cn.in2 = scc_remap_wire(cn.in2, c->start_node, c->end_node, c->name);
+            if (scc_is_branch_imm(cn.op)) {
+                int32_t oldlbl = cn.imm;
+                if (oldlbl < 0 || oldlbl >= (int32_t)MAX_LABELS ||
+                    s_scc_lblmap[oldlbl] == UINT32_MAX)
+                    cf_die(0, "--verilog: unresolved label in recursive component '%s'",
+                           c->name);
+                cn.imm = (int32_t)s_scc_lblmap[oldlbl];
+            }
+            if ((cn.op == OP_FFLOP_RD || cn.op == OP_FFLOP_WR)) {
+                int oldslot = cn.imm;
+                if (oldslot < 0 || oldslot >= c->num_locals)
+                    cf_die(0, "--verilog: bad slot in '%s'", c->name);
+                cn.imm = oldslot < P_m ? (1 + oldslot)
+                                       : (int32_t)(base_m + (uint32_t)(oldslot - P_m));
+            }
+            if (cn.op == OP_ARG && s_scc_argshift[i]) {
+                uint8_t slot = (uint8_t)(cn.aux & 0x3Fu);
+                cn.aux = (uint8_t)((cn.aux & 0xC0u) | ((slot + 1u) & 0x3Fu));
+            }
+            uint16_t nid = scc_add_node(&cn, g_cf.node_bits[i]);
+            s_scc_map[i] = nid;
+        }
+    }
+    syn->end_node = g_cf.node_count;
+
+    /* Replace every original member body with a wrapper that forwards to the
+     * synthetic core. Callers keep referring to the original core id/name. */
+    for (int m = 0; m < n; m++) {
+        IPCore *c = &g_cf.cores[members[m]];
+        IPCore old = *c;
+        cf_reset_core(c);
+        snprintf(c->name, sizeof(c->name), "%s", old.name);
+        c->ret_type = old.ret_type;
+        c->param_offset = old.param_offset;
+        c->num_params = old.num_params;
+        c->is_static = old.is_static;
+        c->hls_kernel = old.hls_kernel;
+        c->hls_stream = old.hls_stream;
+        c->hls_pipeline_ii = old.hls_pipeline_ii;
+        c->hls_ret_bits = old.hls_ret_bits;
+        c->hls_ret_unsigned = old.hls_ret_unsigned;
+        memcpy(c->hls_param_bits, old.hls_param_bits, sizeof(c->hls_param_bits));
+        memcpy(c->hls_param_unsigned, old.hls_param_unsigned, sizeof(c->hls_param_unsigned));
+        c->is_defined = 1;
+        c->has_calls = 1;
+        for (uint8_t p = 0; p < c->num_params; p++) {
+            cf_add_core_slot(c, (FlopSlot){0});
+            cf_flop_count(c, 0);
+        }
+        c->start_node = g_cf.node_count;
+        uint16_t rw[MAX_CALL_ARGS];
+        for (uint8_t p = 0; p < c->num_params; p++)
+            rw[p] = scc_emit(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
+                             WIRE_NONE, p);
+        uint16_t sel_c = scc_emit(OP_CONST, FLAG_PURE | FLAG_NONNEG, 0,
+                                  WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                                  (int32_t)cf_add_const(m));
+        scc_emit(OP_ARG, 0, 0, sel_c, WIRE_NONE, WIRE_NONE, 8);
+        for (uint8_t p = 0; p < c->num_params; p++)
+            scc_emit(OP_ARG, 0, (uint8_t)(p + 1), rw[p], WIRE_NONE, WIRE_NONE, 8);
+        uint16_t call = scc_emit(OP_CORE_CALL, 0,
+                                 (uint8_t)(c->num_params + 1), WIRE_NONE,
+                                 WIRE_NONE, WIRE_NONE, (int32_t)syn_id);
+        scc_emit(OP_RET, 0, 0, call, WIRE_NONE, WIRE_NONE, 0);
+        c->end_node = g_cf.node_count;
+    }
+}
+
+static void verilog_merge_recursive_sccs(void) {
+    s_scc_ncores = g_cf.core_count;
+    uint32_t orig_nodes = g_cf.node_count;
+    uint32_t orig_labels = g_cf.label_count;
+    if (s_scc_ncores == 0) return;
+    memset(s_scc_num, 0, sizeof(s_scc_num));
+    memset(s_scc_low, 0, sizeof(s_scc_low));
+    memset(s_scc_on, 0, sizeof(s_scc_on));
+    memset(s_scc_valid, 0, sizeof(s_scc_valid));
+    for (uint32_t l = 0; l < orig_labels && l < MAX_LABELS; l++)
+        s_scc_lblmap[l] = UINT32_MAX;
+    if (orig_nodes < MAX_NODES) memset(s_scc_argshift, 0, orig_nodes);
+    for (uint32_t c = 0; c < s_scc_ncores; c++) {
+        const IPCore *core = &g_cf.cores[c];
+        if (!core->is_defined || core->state == CF_CORE_PRUNED ||
+            !cf_core_has_body(core))
+            continue;
+        if (vfifo_cap_of(c) != CF_RT_CAP_NONE) continue;
+        s_scc_valid[c] = 1;
+    }
+    s_scc_time = s_scc_top = s_scc_ncomp = s_scc_total = 0;
+    for (uint32_t c = 0; c < s_scc_ncores; c++)
+        if (s_scc_valid[c] && s_scc_num[c] == 0) scc_tarjan(c);
+    for (int k = 0; k < s_scc_ncomp; k++) {
+        uint32_t *members = &s_scc_members[s_scc_comp_start[k]];
+        int n = s_scc_comp_size[k];
+        scc_merge_component(members, n);
+    }
+}
+
 void cf_verilog_emit(int out_fd) {
     s_vfd  = out_fd;
     s_vlen = 0;
@@ -2292,6 +2666,7 @@ void cf_verilog_emit(int out_fd) {
     v_printf("// Generated by CFabric HLS Verilog-2001 Backend\n");
     v_printf("// 2-Process Verilator-Clean FSMD (Combinational LUT/DSP/MUX + Clocked Flip-Flops)\n\n");
 
+    verilog_merge_recursive_sccs();
     vfifo_discover();
     for (uint32_t c = 0; c < g_cf.core_count; c++) {
         const IPCore *core = &g_cf.cores[c];
@@ -2305,7 +2680,7 @@ void cf_verilog_emit(int out_fd) {
             memset(seen, 0, sizeof(seen));
             if (core_reaches_core(cid, c, seen))
                 cf_die(0, "--verilog: mutual recursion involving '%s' is not synthesizable "
-                          "(self-recursion uses an explicit stack; mutual recursion needs an SCC stack)",
+                          "(SCC lowering supports scalar 64-bit cores without local-memory frames)",
                        core->name);
         }
     }

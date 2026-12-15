@@ -407,8 +407,10 @@ tail loop and `rule110` match native and the VM in Verilator with no
 `cfrt_lisp_vm` module. Swift recursive functions use a synchronous explicit
 call stack in the Verilog backend (saving flop slots and live cross-block wires,
 with a return-id dispatcher), so recursive Swift also reaches RTL without a
-VM; the Swift S2 frontend adds `switch`, payload-free enums, optionals and
-flattened structs, compared against `swiftc -O`.
+VM; mutual recursion is merged per SCC into one synthetic core with per-entry
+wrappers and the same explicit stack. The Swift S2 frontend adds `switch`,
+enums (including payload cases), optionals, flattened structs, tuples with
+destructuring assignment and non-scalar `print`, compared against `swiftc -O`.
 
 Division is the first feature that cost real hardware — about 800 LUTs for the
 divider, paid by every program because the opcodes live in the interpreter — and

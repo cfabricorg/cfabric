@@ -52,7 +52,7 @@ Copy bypass, constant folding, unsigned power-of-two and odd-multiplier strength
 | **TypeScript** (`.ts`) | Experimental | Native functions plus `JSON.parse`/`JSON.stringify` |
 | **Typed Forth** (`.tforth`) | Experimental | Stack-effect-checked, with unsafe/direct lowering options |
 | **Lisp** (`.lisp`) | Experimental | Compile-time reader/compiler; lowers directly to IR, with the `LOWERED` `cfrt_lisp_vm` / `cfrt_lisp_vm_capture` as fallback and oracle |
-| **Swift** (`.swift`) | Experimental | Minimal Int subset lowered directly to IR (`src/micro/swift/`, S1; see [`swift.md`](swift.md)) |
+| **Swift** (`.swift`) | Experimental | Int subset lowered directly to IR (`src/micro/swift/`, S1/S2: switch, enums, optionals, structs, tuples, SCC RTL mutual recursion; see [`swift.md`](swift.md)) |
 | **Micro-language family** | Experimental | Numeric/HLS subsets: Python, Rust, Go, JavaScript, Java, PHP, BASIC, Forth, Julia, Lua, R, Fortran, Pascal, C++, C#, Zig, Nim, MATLAB, Chapel, Odin, D, Ada, Mojo |
 | **Assembly** (`.s`) | Supported | In-process encoder for ARM64, x86-64 and RV64; standalone files and C inline `asm` |
 

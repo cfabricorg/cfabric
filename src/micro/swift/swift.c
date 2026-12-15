@@ -76,6 +76,7 @@ typedef struct {
     char name[48];
     long long value;
     int nfields;
+    char field_names[SW_MAX_FIELDS][32];
     int field_types[SW_MAX_FIELDS];
     int field_off[SW_MAX_FIELDS];
     int total_nvals;
@@ -496,22 +497,142 @@ static int sw_printf(void) {
     return (int)id;
 }
 
-static void sw_print(SwiftParser *p, SwVal value, int line) {
-    if (value.n != 1 || sw_is_struct(p, value.type))
-        cf_die(line, "swift: print expects a scalar value");
-    if (sw_is_optional(p, value.type))
-        cf_die(line, "swift: print of an optional is not in the subset; unwrap it first");
+static void sw_emit_printf(SwiftParser *p, const char *text, int has_value,
+                           uint16_t value) {
     int id = sw_printf();
-    uint32_t format = cf_store_literal("%lld\n", 6);
+    char fmt[512];
+    int n = snprintf(fmt, sizeof(fmt), "%s%s", text, has_value ? "%lld" : "");
+    if (n < 0 || (size_t)n >= sizeof(fmt))
+        cf_die(0, "swift: print format string too long");
+    uint32_t format = cf_store_literal(fmt, (size_t)n + 1);
     uint16_t address = sw_node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE,
                                WIRE_NONE, WIRE_NONE, (int32_t)format);
     uint16_t a0 = sw_node(OP_ARG, 0, 0, address, WIRE_NONE, WIRE_NONE, 8);
     g_cf.nodes[a0].next = UINT16_MAX;
-    uint16_t a1 = sw_node(OP_ARG, 0, 1, value.w[0], WIRE_NONE, WIRE_NONE, 8);
-    g_cf.nodes[a1].next = 0;
-    uint16_t call = sw_node(OP_EXTERN_CALL, 0, 2, WIRE_NONE, WIRE_NONE, WIRE_NONE, id);
-    g_cf.nodes[call].next = 1;
+    uint16_t call;
+    if (has_value) {
+        uint16_t a1 = sw_node(OP_ARG, 0, 1, value, WIRE_NONE, WIRE_NONE, 8);
+        g_cf.nodes[a1].next = 0;
+        call = sw_node(OP_EXTERN_CALL, 0, 2, WIRE_NONE, WIRE_NONE, WIRE_NONE, id);
+        g_cf.nodes[call].next = 1;
+    } else {
+        call = sw_node(OP_EXTERN_CALL, 0, 1, WIRE_NONE, WIRE_NONE, WIRE_NONE, id);
+        g_cf.nodes[call].next = 0;
+    }
     p->core->has_calls = true;
+}
+
+static void sw_print_text(SwiftParser *p, const char *text) {
+    sw_emit_printf(p, text, 0, WIRE_NONE);
+}
+
+static void sw_print_value(SwiftParser *p, int type, SwVal value, int line) {
+    if (type < 0)
+        cf_die(line, "swift: cannot print 'nil' without an optional type");
+    int want = sw_type_nvals(p, type);
+    if (value.n != want)
+        cf_die(line, "swift: print value has the wrong shape");
+    SwType *t = &p->types[type];
+    if (t->kind == SW_T_INT) {
+        sw_emit_printf(p, "", 1, value.w[0]);
+        return;
+    }
+    if (t->kind == SW_T_STRUCT) {
+        SwStruct *sd = &p->structs[t->ref];
+        char head[96];
+        if (sd->is_tuple) {
+            sw_print_text(p, "(");
+        } else {
+            snprintf(head, sizeof(head), "%s(", sd->name);
+            sw_print_text(p, head);
+        }
+        for (int i = 0; i < sd->nfields; i++) {
+            if (i > 0) sw_print_text(p, ", ");
+            if (!sd->is_tuple) {
+                char label[96];
+                snprintf(label, sizeof(label), "%s: ", sd->fields[i].name);
+                sw_print_text(p, label);
+            }
+            int ft = sd->fields[i].type;
+            int fn = sw_type_nvals(p, ft);
+            SwVal fv;
+            memset(&fv, 0, sizeof(fv));
+            fv.type = ft;
+            fv.n = fn;
+            for (int j = 0; j < fn; j++)
+                fv.w[j] = value.w[sd->field_off[i] + j];
+            sw_print_value(p, ft, fv, line);
+        }
+        sw_print_text(p, ")");
+        return;
+    }
+    if (t->kind == SW_T_OPTIONAL) {
+        int inner = t->inner;
+        int inner_n = sw_type_nvals(p, inner);
+        if (value.n != 1 + inner_n)
+            cf_die(line, "swift: malformed optional in print");
+        uint32_t some = cf_new_label(line);
+        uint32_t done = cf_new_label(line);
+        sw_node(OP_BRNZ, 0, 0, value.w[0], WIRE_NONE, WIRE_NONE, (int32_t)some);
+        sw_print_text(p, "nil");
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)some);
+        sw_print_text(p, "Optional(");
+        SwVal payload;
+        memset(&payload, 0, sizeof(payload));
+        payload.type = inner;
+        payload.n = inner_n;
+        for (int i = 0; i < inner_n; i++) payload.w[i] = value.w[1 + i];
+        sw_print_value(p, inner, payload, line);
+        sw_print_text(p, ")");
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+        return;
+    }
+    /* Payload-free and payload enums print the case name and its values. */
+    SwEnum *en = &p->enums[t->ref];
+    uint32_t done = cf_new_label(line);
+    for (int ci = 0; ci < en->ncases; ci++) {
+        SwEnumCase *ec = &en->cases[ci];
+        int last = ci == en->ncases - 1;
+        uint32_t body = 0, next = 0;
+        if (!last) {
+            body = cf_new_label(line);
+            next = cf_new_label(line);
+            uint16_t cv = sw_const(ec->value);
+            uint16_t cmp = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                                   value.w[0], cv, WIRE_NONE, 0);
+            sw_node(OP_BRNZ, 0, 0, cmp, WIRE_NONE, WIRE_NONE, (int32_t)body);
+            sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)body);
+        }
+        sw_print_text(p, ec->name);
+        if (ec->nfields > 0) {
+            sw_print_text(p, "(");
+            for (int fi = 0; fi < ec->nfields; fi++) {
+                if (fi > 0) sw_print_text(p, ", ");
+                if (ec->field_names[fi][0]) {
+                    char label[64];
+                    snprintf(label, sizeof(label), "%s: ", ec->field_names[fi]);
+                    sw_print_text(p, label);
+                }
+                int ft = ec->field_types[fi];
+                int fn = sw_type_nvals(p, ft);
+                SwVal fv;
+                memset(&fv, 0, sizeof(fv));
+                fv.type = ft;
+                fv.n = fn;
+                for (int j = 0; j < fn; j++)
+                    fv.w[j] = value.w[1 + ec->field_off[fi] + j];
+                sw_print_value(p, ft, fv, line);
+            }
+            sw_print_text(p, ")");
+        }
+        if (!last) {
+            sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
+        }
+    }
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
 }
 
 static SwVal sw_call(SwiftParser *p, SwFunc *f, SwVal *args, unsigned nargs,
@@ -1153,6 +1274,60 @@ static void sw_bind_pattern(SwiftParser *p, const SwPat *pat, int node,
     }
 }
 
+static int sw_pattern_assign_ahead(const SwLexer *lex) {
+    SwLexer tmp = *lex;
+    if (!(tmp.t.kind == SW_SYM && !strcmp(tmp.t.text, "("))) return 0;
+    int depth = 0;
+    for (;;) {
+        if (tmp.t.kind == SW_EOF) return 0;
+        if (tmp.t.kind == SW_SYM && !strcmp(tmp.t.text, "(")) {
+            depth++;
+        } else if (tmp.t.kind == SW_SYM && !strcmp(tmp.t.text, ")")) {
+            depth--;
+            if (depth == 0) {
+                sw_next(&tmp);
+                return tmp.t.kind == SW_SYM && !strcmp(tmp.t.text, "=");
+            }
+            if (depth < 0) return 0;
+        } else if (tmp.t.kind != SW_ID &&
+                   !(tmp.t.kind == SW_SYM && !strcmp(tmp.t.text, ","))) {
+            return 0;
+        }
+        sw_next(&tmp);
+    }
+}
+
+static void sw_assign_pattern(SwiftParser *p, const SwPat *pat, int node,
+                              SwVal value, int type, int line) {
+    const SwPatNode *n = &pat->nodes[node];
+    if (n->kind == 2) return;
+    if (n->kind == 0) {
+        SwVar *v = sw_var(p, n->name, n->line);
+        SwVal cv = sw_convert(p, value, v->type, n->line);
+        if (cv.n != v->n)
+            cf_die(n->line, "swift: assignment pattern value has the wrong shape");
+        for (int i = 0; i < v->n; i++) sw_write_slot(v->slots[i], cv.w[i]);
+        (void)line;
+        return;
+    }
+    if (!sw_is_struct(p, type))
+        cf_die(n->line, "swift: tuple assignment pattern requires a tuple value");
+    SwStruct *sd = &p->structs[p->types[type].ref];
+    if (!sd->is_tuple || n->child_count != sd->nfields)
+        cf_die(n->line, "swift: tuple pattern does not match the value shape");
+    for (int i = 0; i < n->child_count; i++) {
+        int ft = sd->fields[i].type;
+        int fn = sw_type_nvals(p, ft);
+        SwVal fv;
+        memset(&fv, 0, sizeof(fv));
+        fv.type = ft;
+        fv.n = fn;
+        for (int j = 0; j < fn; j++)
+            fv.w[j] = value.w[sd->field_off[i] + j];
+        sw_assign_pattern(p, pat, n->child[i], fv, ft, n->line);
+    }
+}
+
 static void sw_if(SwiftParser *p) {
     int line = p->lex.t.line;
     /* if let x = optional { ... } else { ... } */
@@ -1486,10 +1661,35 @@ static void sw_stmt(SwiftParser *p) {
     if (tok.kind == SW_ID && !strcmp(tok.text, "print")) {
         sw_next(&p->lex);
         sw_expect_sym(p, "(");
-        SwVal value = sw_expr(p, 1);
+        SwVal values[16];
+        int nvalues = 0;
+        if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")"))) {
+            for (;;) {
+                if (nvalues == 16) cf_die(tok.line, "swift: too many print arguments");
+                values[nvalues++] = sw_expr(p, 1);
+                if (!sw_accept_sym(p, ",")) break;
+            }
+        }
         sw_expect_sym(p, ")");
         (void)sw_accept_sym(p, ";");
-        sw_print(p, value, tok.line);
+        for (int i = 0; i < nvalues; i++) {
+            if (i > 0) sw_print_text(p, " ");
+            sw_print_value(p, values[i].type, values[i], tok.line);
+        }
+        sw_print_text(p, "\n");
+        return;
+    }
+    if (tok.kind == SW_SYM && !strcmp(tok.text, "(") &&
+        sw_pattern_assign_ahead(&p->lex)) {
+        SwPat pat;
+        memset(&pat, 0, sizeof(pat));
+        int root = sw_parse_pattern(p, &pat);
+        sw_expect_sym(p, "=");
+        SwVal value = sw_expr(p, 1);
+        (void)sw_accept_sym(p, ";");
+        if (value.type < 0)
+            cf_die(tok.line, "swift: cannot assign 'nil' without an optional type");
+        sw_assign_pattern(p, &pat, root, value, value.type, tok.line);
         return;
     }
     /* Assignment (possibly to a nested/tuple field) or expression statement. */
@@ -1587,9 +1787,14 @@ static void sw_enum_def(SwiftParser *p) {
                     if (ec->nfields == SW_MAX_FIELDS)
                         cf_die(cline, "swift: too many payload fields in '%s'", cname);
                     SwSave save = {p->lex.pos, p->lex.line, p->lex.t};
+                    char label[32] = "";
                     if (p->lex.t.kind == SW_ID) {
+                        SwToken lab = p->lex.t;
                         sw_next(&p->lex);
-                        if (!sw_accept_sym(p, ":")) {
+                        if (sw_accept_sym(p, ":")) {
+                            if (strcmp(lab.text, "_") != 0)
+                                snprintf(label, sizeof(label), "%s", lab.text);
+                        } else {
                             p->lex.pos = save.pos;
                             p->lex.line = save.line;
                             p->lex.t = save.t;
@@ -1597,6 +1802,7 @@ static void sw_enum_def(SwiftParser *p) {
                     }
                     int ft = sw_parse_type(p);
                     int fi = ec->nfields++;
+                    snprintf(ec->field_names[fi], sizeof(ec->field_names[fi]), "%s", label);
                     ec->field_types[fi] = ft;
                     ec->field_off[fi] = ec->total_nvals;
                     ec->total_nvals += sw_type_nvals(p, ft);

@@ -22,6 +22,19 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift S2 completion: tuple assignment destructuring, non-scalar `print`,
+  and SCC-based RTL mutual recursion**: tuple patterns can assign existing and
+  nested variables (`(a, b) = (b, a)`) with right-hand-side values captured
+  before writes. `print` now handles multiple arguments, structs, tuples,
+  payload-free and payload enums (including labeled fields), and optionals in
+  Swift's textual format; nested structs use the canonical unqualified name.
+  On RTL, each strongly connected component of scalar 64-bit cores is merged
+  into one `__cf_scc_*` core with an entry selector and per-function wrappers,
+  reusing the explicit recursive stack for `even`/`odd` and non-tail mutual
+  calls with live locals and external helper calls. Unsupported SCC shapes
+  still diagnose rather than instantiate a cyclic module graph. Tests compare
+  the new S2 cases against `swiftc -O` and run mutual RTL in Verilator (also
+  checked with Yosys).
 - **Frontend tiers: first-class vs micro, with direct-IR micro frontends**:
   `src/frontend/` now holds the first-class frontends C, Fab, Vala, V and Typed
   Forth. Lisp, Swift and TypeScript moved to `src/micro/{lisp,swift,ts}/` as

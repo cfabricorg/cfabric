@@ -202,7 +202,81 @@ let b: Shape = Shape.circle(4)
 let c: Shape = .rect(5, 6)
 print(area(a) + area(b) + area(c) + get(.just(42)) + get(.nothing))
 """, 119),
+        "tuple_assign": ("""func pair(_ x: Int, _ y: Int) -> (Int, Int) { return (x + y, x - y) }
+var a = 0
+var b = 0
+(a, b) = pair(10, 3)
+let (c, d) = pair(a, b)
+(a, b) = (b, a)
+var x = 0
+var y = 0
+((x, y), _) = ((4, 5), 6)
+print(a * 1000 + b * 100 + c * 10 + d + x + y)
+""", 8515),
+        "mutual_non_tail": ("""func f(_ n: Int) -> Int {
+    if n < 1 { return 1 }
+    let x = n * 2
+    let y = g(n - 1)
+    return x + y
+}
+func g(_ n: Int) -> Int {
+    if n < 1 { return 3 }
+    let z = n
+    return z + f(n - 1)
+}
+print(f(4))
+""", 17),
+        "mutual_external": ("""func bump(_ n: Int) -> Int { return n + 1 }
+func f(_ n: Int) -> Int {
+    if n < 1 { return 1 }
+    let x = n * 2
+    let y = g(n - 1)
+    return bump(x + y)
+}
+func g(_ n: Int) -> Int {
+    if n < 1 { return 3 }
+    let z = n
+    return z + f(n - 1)
+}
+print(f(4))
+""", 19),
+        "non_scalar_print": ("""struct Point { var x: Int; var y: Int }
+enum Color { case red, green, blue }
+enum Shape { case none; case circle(Int); case rect(Int, Int); case box(x: Int, y: Int) }
+let p = Point(x: 3, y: 4)
+let col = Color.green
+let s1: Shape = .circle(4)
+let s2: Shape = .rect(5, 6)
+let s3: Shape = .box(x: 1, y: 2)
+let s4: Shape = .none
+let o: Int? = 5
+let n: Int? = nil
+let t = (1, (2, 3))
+print(p)
+print(col)
+print(s1)
+print(s2)
+print(s3)
+print(s4)
+print(o)
+print(n)
+print(t)
+print(p.x, col)
+""", """Point(x: 3, y: 4)
+green
+circle(4)
+rect(5, 6)
+box(x: 1, y: 2)
+none
+Optional(5)
+nil
+(1, (2, 3))
+3 green
+"""),
     }
+    def expected_text(want):
+        return want if isinstance(want, str) else f"{want}\n"
+
     if shutil.which("swiftc"):
         with tempfile.TemporaryDirectory() as s2tmp:
             for name, (source, want) in s2_cases.items():
@@ -214,10 +288,10 @@ print(area(a) + area(b) + area(c) + get(.just(42)) + get(.nothing))
                 assert oracle.returncode == 0, oracle.stderr
                 got = subprocess.run([str(Path(s2tmp) / name)], capture_output=True,
                                      text=True, timeout=30)
-                assert got.stdout == f"{want}\n", (name, got.stdout, got.stderr)
+                assert got.stdout == expected_text(want), (name, got.stdout, got.stderr)
     for name, (source, want) in s2_cases.items():
         r = compiler("--lang=swift", "-e", source)
-        assert r.returncode == 0 and r.stdout == f"{want}\n", \
+        assert r.returncode == 0 and r.stdout == expected_text(want), \
             (name, r.returncode, r.stdout, r.stderr)
 
     if shutil.which("verilator"):
@@ -251,11 +325,38 @@ print(area(a) + area(b) + area(c) + get(.just(42)) + get(.nothing))
                             "    let a: Int = fib(n - 1)\n"
                             "    let b: Int = fib(n - 2)\n"
                             "    return a + b\n}\nprint(fib(8))", 21, True)
+            run_rtl("mutual", "func even(_ n: Int) -> Int {\n"
+                              "    if n < 1 { return 1 }\n"
+                              "    return odd(n - 1)\n}\n"
+                              "func odd(_ n: Int) -> Int {\n"
+                              "    if n < 1 { return 0 }\n"
+                              "    return even(n - 1)\n}\n"
+                              "print(even(10) * 10 + odd(9) + even(7))", 11, True)
+            run_rtl("mutual_helpers", "func bump(_ n: Int) -> Int { return n + 1 }\n"
+                                      "func f(_ n: Int) -> Int {\n"
+                                      "    if n < 1 { return 1 }\n"
+                                      "    let x: Int = n * 2\n"
+                                      "    let y: Int = g(n - 1)\n"
+                                      "    return bump(x + y)\n}\n"
+                                      "func g(_ n: Int) -> Int {\n"
+                                      "    if n < 1 { return 3 }\n"
+                                      "    let z: Int = n\n"
+                                      "    return z + f(n - 1)\n}\n"
+                                      "print(f(4))", 19, True)
             run_rtl("struct_ret", "struct Point { var x: Int; var y: Int }\n"
                                   "func make(_ x: Int, _ y: Int) -> Point {\n"
                                   "    return Point(x: x, y: y)\n}\n"
                                   "func sum(_ p: Point) -> Int { return p.x + p.y }\n"
                                   "print(sum(make(3, 4)))", 7)
+            run_rtl("mutual_struct", "struct P { var x: Int; var y: Int }\n"
+                                     "func f(_ n: Int) -> P {\n"
+                                     "    if n < 1 { return P(x: 1, y: 2) }\n"
+                                     "    return g(n - 1)\n}\n"
+                                     "func g(_ n: Int) -> P {\n"
+                                     "    if n < 1 { return P(x: 3, y: 4) }\n"
+                                     "    let p = f(n - 1)\n"
+                                     "    return P(x: p.x + 1, y: p.y + 1)\n}\n"
+                                     "print(f(3).x + f(3).y)", 9, True)
 
     print("swift frontend tests passed")
     return 0

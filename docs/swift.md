@@ -51,17 +51,24 @@ S2 additions:
   its wires and returns the buffer address, and the caller immediately loads
   them into SSA wires.
 - tuples: `(Int, Int)` types, `(a, b)` literals, `.0`/`.1` field access and
-  assignment, tuple parameters and returns, and declaration destructuring
-  (`let (a, b) = ...`, nested patterns, `_` wildcards). Tuple assignment to
-  existing variables is not yet supported.
+  assignment, tuple parameters and returns, declaration destructuring
+  (`let (a, b) = ...`) and assignment destructuring to existing variables
+  (`(a, b) = pair(...)`, `(a, b) = (b, a)`, nested patterns, `_` wildcards).
+  The right-hand side is evaluated before any destination slot is written, so
+  swaps work.
 - function signatures are collected before bodies, so a function can be
   called before its definition and mutually recursive functions work natively
-  (for example `even`/`odd`). Self-recursive functions also work on RTL; mutual
-  recursion on RTL is refused with a diagnostic rather than emitting cyclic
-  module instantiations.
+  (for example `even`/`odd`). Self-recursive and mutually recursive functions
+  also work on RTL (see below).
+- `print` with multiple arguments and non-scalar values: structs print as
+  `Point(x: 3, y: 4)`, tuples as `(1, (2, 3))`, payload-free enums as the case
+  name (`green`), payload enums with values and declared labels
+  (`circle(4)`, `box(x: 1, y: 2)`), optionals as `Optional(5)` / `nil`, and
+  multiple arguments are space-separated. Nested struct values use CFabric's
+  canonical `Point(...)` spelling without Swift's module-qualified reflection
+  prefix.
 
-Struct/tuple/optional flattening is capped at 16 fields / 32 wires, and
-non-scalar printing is not in the subset (print an element or unwrap first).
+Struct/tuple/optional flattening is capped at 16 fields / 32 wires.
 
 ## RTL lowering
 
@@ -72,15 +79,27 @@ reach RTL now: the Verilog backend detects self-recursive `OP_CORE_CALL`, emits
 a synchronous single-port `rec_mem` call stack (32 frames), saves all flop
 slots, live cross-block wires and a return call id per frame, and dispatches
 back to the call continuation on return. `fact(10)` and two-call `fib(8)` match
-native in Verilator. Mutual recursion works natively but is diagnosed on RTL (the
-backend instantiates a module per function and will not create a cyclic module
-graph); self recursion and tail/loop recursion work on RTL.
+native in Verilator.
+
+Mutual recursion is lowered by merging each strongly connected component of
+scalar 64-bit cores into one synthetic core with an entry-selector parameter,
+rewriting calls inside the component to self-calls on that core, and leaving
+each original function as a thin wrapper that forwards to it with its selector.
+The merged core reuses the same explicit activation stack, so `even`/`odd`,
+non-tail mutual calls with live locals, and calls from the component to external
+helpers all work on RTL (`__cf_scc_*` modules). Components with local-memory
+frames, non-64-bit signatures, tail-call lowering or other unsupported shapes
+still get a clear mutual-recursion diagnostic instead of cyclic module
+instantiation.
+
+Non-scalar `print` on RTL emits the scalar leaves as `PRINTF=` lines in order
+(and prints nothing for case names or `nil`), while native output matches
+Swift's textual formatting.
 
 Not in the subset: arrays, strings, protocols, generics, closures,
-`&&`/`||` (diagnosed), ARC, tuple assignment destructuring, non-scalar
-`print` (print an element or unwrap first), throwing/async functions, and the
-full Swift standard library. Division by zero is the hardware semantics, unlike
-Swift's trap; the benchmark kernels keep divisors nonzero.
+`&&`/`||` (diagnosed), ARC, switch on optionals, throwing/async functions, and
+the full Swift standard library. Division by zero is the hardware semantics,
+unlike Swift's trap; the benchmark kernels keep divisors nonzero.
 
 ## Verification
 
@@ -88,13 +107,13 @@ Swift's trap; the benchmark kernels keep divisors nonzero.
 Lisp, Scheme and C suites; `tools/oracle.py` runs `swiftc -O` and the direct IR
 lowering side by side and requires identical checksums.
 `tests/frontends/swift/test_swift.py` (`make test-swift`) covers S1, the S2
-cases (compared against `swiftc -O` when it is installed), and Verilator runs
-of non-recursive and recursive RTL. The frontend is enabled in the Makefile
-build with `MICRO` containing `swift` (`CF_MICRO_SWIFT`); the embeddable
-meson build sets it to 0.
+cases (including tuple assignment, mutual recursion, non-scalar/multi-argument
+printing, compared against `swiftc -O` when it is installed), and Verilator
+runs of non-recursive, self-recursive, struct-return and SCC-mutual RTL. The
+frontend is enabled in the Makefile build with `MICRO` containing `swift`
+(`CF_MICRO_SWIFT`); the embeddable meson build sets it to 0.
 
 ## Next
 
-Next: SCC-based RTL lowering for mutual recursion, non-scalar printing and
-tuple assignment destructuring, then S4/S5 (classes/protocols and actors) on
-the Phase G runtime.
+Next: short-circuit `&&`/`||` and switch on optionals, then S4/S5
+(classes/protocols and actors) on the Phase G runtime.
