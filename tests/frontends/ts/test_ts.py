@@ -307,6 +307,25 @@ def test_examples():
             run(examples / name, stdout=output, no_opt=no_opt)
 
 
+def test_call_statements():
+    source = """
+        function check(label: string, ok: boolean): void {
+            if (!ok) throw new Error(`FAIL ${label}`);
+            console.log(`PASS ${label}`);
+        }
+        check("mixed", [1, null, undefined, "a", true].join("|") === "1|||a|true",);
+        check("empty", [].join() === "");
+        check("comma", ["a", "b"].join() === "a,b");
+        check("UTF-16", ["a", "b"].join("🍕") === "a🍕b");
+    """
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, no_opt=no_opt, stdout="PASS mixed\nPASS empty\nPASS comma\nPASS UTF-16\n")
+        run("--lang=ts", "-e", source.split('check("mixed"')[0] + 'check("🍕", false);',
+            expected=1, no_opt=no_opt, error="Error: FAIL 🍕")
+    run("--lang=ts", "-e", 'function fail(): number {throw Error("bad");} fail();',
+        expected=1, error="Error: bad")
+
+
 def test_templates():
     source = r"""
         const label = `first
@@ -742,6 +761,7 @@ if __name__ == "__main__":
         test_json()
         test_concat_lowering()
         test_examples()
+        test_call_statements()
         test_templates()
         test_conditional_expressions()
         test_builtin_methods()

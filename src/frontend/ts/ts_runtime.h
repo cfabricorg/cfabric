@@ -63,6 +63,8 @@ CfTsString *__cf_ts_string_trim(const CfTsString *text);
 double __cf_ts_math_extreme(double a, double b, bool maximum);
 CfTsString *__cf_ts_typeof(const CfTsAny *value);
 bool __cf_ts_nullish(const CfTsAny *value);
+CfTsString *__cf_ts_array_join(const CfTsAny *array, const CfTsString *separator);
+void __cf_ts_throw_error(const CfTsString *message);
 void __cf_ts_object_set(CfTsAny *object, CfTsString *key, CfTsAny *value);
 CfTsAny *__cf_ts_any_get(const CfTsAny *value, const CfTsAny *key);
 CfTsAny *__cf_ts_json_parse(const CfTsString *text);

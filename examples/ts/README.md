@@ -54,7 +54,7 @@ assertions are erased. Local names must be distinct
 from active locals and functions. End declarations, assignments, call
 statements, and returns with semicolons.
 
-The CLI runs top-level `console.log` statements in source order, then calls
+The CLI runs top-level call statements in source order, then calls
 `main()` if defined. Give `main()` a `number` return type with a small whole-number
 result to set the process exit status, or `void` for status zero. Embedded callers
 can use `cf_compile_ts()` and `cf_get_fn()` to access functions through the native
@@ -67,8 +67,13 @@ from the build or the CFabric installation's library directory.
 
 Strings support UTF-16 indexing, `.length`, `.includes(text)`, `.slice(start, end)`
 with optional numeric bounds, and `.trim()`. Arrays support indexing, `.length`,
-single-item `.push(item)` returning the new length, and `.filter(Boolean)`.
+single-item `.push(item)` returning the new length, `.filter(Boolean)` and
+`.join(separator)` on flat arrays with an optional string separator.
 Use `Math.min(a, b)` and `Math.max(a, b)` with two numbers.
+
+An uncaught `throw new Error(message);` or `throw Error(message);` reports the
+string message on stderr and exits the process with status 1, including in
+embedded programs. Exception handlers and general constructors are unsupported.
 
 ## TypeScript modules
 

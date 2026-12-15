@@ -1056,6 +1056,78 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "    return value->tag == CF_TS_NULL || value->tag == CF_TS_UNDEFINED;\n"
             "}\n",
     },
+    [CF_RT_CAP_TS_ARRAY_JOIN] = {
+        .name       = "cfrt_ts_array_join",
+        .ret_base   = TY_U32,
+        .ret_ptr    = 1,
+        .param_base = { TY_U32, TY_U32 },
+        .param_ptr  = { 1, 1 },
+        .nparams    = 2,
+        .summary    = "TypeScript join flat array values (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_array_join",
+        .source =
+            "CfTsString *__cf_ts_array_join(const CfTsAny *array, const CfTsString *separator) {\n"
+            "    size_t i, n, used = 0;\n"
+            "    CfTsStringPart *parts;\n"
+            "    CfTsString *text;\n"
+            "    cf_ts_core_expect_tag(array, CF_TS_ARRAY, \"array\");\n"
+            "    n = array->as.collection->length;\n"
+            "    if (!n) return cf_ts_new_string(0);\n"
+            "    if (n > (size_t)-1 / (2 * sizeof(CfTsStringPart))) abort();\n"
+            "    parts = malloc(2 * n * sizeof(CfTsStringPart));\n"
+            "    if (!parts) abort();\n"
+            "    for (i = 0; i < n; i++) {\n"
+            "        const CfTsAny *entry = array->as.collection->entries[i].value;\n"
+            "        if (i) {\n"
+            "            parts[used].kind = CF_TS_PART_STRING;\n"
+            "            parts[used++].value.string = separator;\n"
+            "        }\n"
+            "        if (!__cf_ts_nullish(entry)) {\n"
+            "            parts[used].kind = CF_TS_PART_ANY;\n"
+            "            parts[used++].value.any = entry;\n"
+            "        }\n"
+            "    }\n"
+            "    text = __cf_ts_join_parts(parts, used);\n"
+            "    free(parts);\n"
+            "    return text;\n"
+            "}\n",
+    },
+    [CF_RT_CAP_TS_THROW_ERROR] = {
+        .name       = "cfrt_ts_throw_error",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_U32 },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "TypeScript report uncaught Error (CORE, TS runtime)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_TS,
+        .symbol     = "__cf_ts_throw_error",
+        .source =
+            "void __cf_ts_throw_error(const CfTsString *message) {\n"
+            "    size_t i;\n"
+            "    char utf8[5];\n"
+            "    fprintf(stderr, \"cfabric: TypeScript: Error: \");\n"
+            "    for (i = 0; i < message->length; i++) {\n"
+            "        uint32_t c = message->text[i];\n"
+            "        if (c >= 0xd800 && c < 0xdc00 && i + 1 < message->length) {\n"
+            "            uint32_t low = message->text[i + 1];\n"
+            "            if (low >= 0xdc00 && low < 0xe000) {\n"
+            "                c = 0x10000 + ((c - 0xd800) << 10) + low - 0xdc00;\n"
+            "                i++;\n"
+            "            }\n"
+            "        }\n"
+            "        if (c >= 0xd800 && c < 0xe000) c = 0xfffd;\n"
+            "        utf8[cf_ts_core_utf8(utf8, c)] = 0;\n"
+            "        fprintf(stderr, \"%s\", utf8);\n"
+            "    }\n"
+            "    fprintf(stderr, \"\\n\");\n"
+            "    exit(1);\n"
+            "}\n",
+    },
     [CF_RT_CAP_TS_JSON] = {
         .name       = "cfrt_ts_json",
         .ret_base   = TY_U32,

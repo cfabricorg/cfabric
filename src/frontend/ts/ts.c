@@ -15,7 +15,7 @@ enum {
     TS_IF, TS_ELSE, TS_WHILE, TS_TRUE, TS_FALSE, TS_NULL, TS_UNDEFINED, TS_VOID,
     TS_IMPORT, TS_INTERFACE, TS_EXTENDS, TS_DEFAULT,
     TS_FOR, TS_BREAK, TS_CONTINUE, TS_INC, TS_DEC, TS_ADD_ASSIGN, TS_SUB_ASSIGN,
-    TS_TYPEOF, TS_OPTIONAL, TS_NULLISH,
+    TS_TYPEOF, TS_OPTIONAL, TS_NULLISH, TS_THROW, TS_NEW,
     TS_TEMPLATE_HEAD, TS_TEMPLATE_MIDDLE, TS_TEMPLATE_END,
     TS_EQ, TS_NE, TS_LE, TS_GE, TS_AND, TS_OR, TS_UNSUPPORTED,
 };
@@ -109,7 +109,7 @@ typedef struct {
 typedef struct {
     TsLexer lex;
     uint32_t file;
-    int global; /* -1 for console.log */
+    int global; /* -1 for a call statement */
     uint8_t type;
 } TsInitializer;
 
@@ -152,12 +152,13 @@ static int keyword(CfStr name) {
         {CF_STR_INIT("for"), TS_FOR}, {CF_STR_INIT("break"), TS_BREAK},
         {CF_STR_INIT("continue"), TS_CONTINUE},
         {CF_STR_INIT("typeof"), TS_TYPEOF},
+        {CF_STR_INIT("throw"), TS_THROW}, {CF_STR_INIT("new"), TS_NEW},
     };
     static const char *const reserved[] = {
         "await", "case", "catch", "class", "debugger",
         "delete", "do", "enum", "finally", "implements",
-        "in", "instanceof", "new", "package", "private",
-        "protected", "public", "static", "super", "switch", "this", "throw",
+        "in", "instanceof", "package", "private",
+        "protected", "public", "static", "super", "switch", "this",
         "try", "var", "with", "yield",
     };
     for (size_t i = 0; i < sizeof(words) / sizeof(*words); i++)
@@ -813,6 +814,11 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
         args[count++] = coerce(p, method.line, TS_TYPE_ANY, expression(p, 1));
         helper = CF_STR_LIT("__cf_ts_array_push");
         result = TY_F64;
+    } else if (cf_str_eq(method.text, CF_STR_LIT("join"))) {
+        args[0] = coerce(p, method.line, TS_TYPE_ANY, receiver);
+        args[count++] = p->lex.token.kind == ')' ? ascii_literal(p, CF_STR_LIT(","))
+            : coerce(p, method.line, TS_TYPE_STRING, expression(p, 1));
+        helper = CF_STR_LIT("__cf_ts_array_join");
     } else if (cf_str_eq(method.text, CF_STR_LIT("filter"))) {
         args[0] = coerce(p, method.line, TS_TYPE_ANY, receiver);
         if (variable(p, CF_STR_LIT("Boolean")) || find_binding(p->file, CF_STR_LIT("Boolean")) ||
@@ -1550,6 +1556,20 @@ static bool lower_statement(TsParser *p) {
         console_log(p);
         return false;
     }
+    if (take(p, TS_THROW)) {
+        if (p->lex.token.line != tok.line) cf_die(tok.line, "TypeScript: line break after throw");
+        take(p, TS_NEW);
+        if (variable(p, CF_STR_LIT("Error")) || find_function(p->file, CF_STR_LIT("Error")) >= 0)
+            cf_die(tok.line, "TypeScript: throw requires the built-in Error");
+        expect_word(p, "Error");
+        expect(p, '(', "'(' after Error");
+        TsValue message = coerce(p, tok.line, TS_TYPE_STRING, expression(p, 1));
+        take(p, ',');
+        expect(p, ')', "')' after error message");
+        expect(p, ';', "';' after throw");
+        runtime_call(p, CF_STR_LIT("__cf_ts_throw_error"), TY_VOID, &message, 1);
+        return true;
+    }
     if (take(p, TS_RETURN)) {
         TsValue value = {TY_VOID, WIRE_NONE};
         if (p->lex.token.kind != ';') {
@@ -2015,11 +2035,17 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
                 cf_die(p->lex.token.line, "TypeScript: too many module initializers");
             if (take(p, TS_CONST)) {
                 register_constant(p, exported);
-            } else if (!exported && p->lex.token.kind == TS_CONSOLE) {
+            } else if (!exported && (p->lex.token.kind == TS_CONSOLE || p->lex.token.kind == TS_NAME)) {
                 initializers[initializer_count++] = (TsInitializer){p->lex, file, -1, TY_VOID};
-                console_log_start(p);
+                if (p->lex.token.kind == TS_CONSOLE) console_log_start(p);
+                else {
+                    name_token(p);
+                    if (take(p, '.')) name_token(p);
+                    expect(p, '(', "'(' in top-level call");
+                }
                 skip_to_closing(p, '(', ')');
-                console_log_end(p);
+                expect(p, ')', "')' after call");
+                expect(p, ';', "';' after top-level call");
             } else {
                 cf_die(p->lex.token.line, "TypeScript: unsupported top-level token '%.*s'",
                        CF_STR_FMT(p->lex.token.text));
@@ -2044,7 +2070,7 @@ static void lower_initializers(TsParser *p) {
             if (init.file != p->file) continue;
             p->lex = init.lex;
             if (init.global < 0) {
-                console_log(p);
+                statement(p);
             } else {
                 int line = p->lex.token.line;
                 TsValue value = expression(p, 1);

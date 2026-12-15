@@ -93,6 +93,8 @@ typedef enum {
     CF_RT_CAP_TS_MATH_EXTREME,
     CF_RT_CAP_TS_TYPEOF,
     CF_RT_CAP_TS_NULLISH,
+    CF_RT_CAP_TS_ARRAY_JOIN,
+    CF_RT_CAP_TS_THROW_ERROR,
     CF_RT_CAP_TS_JSON,
     CF_RT_CAP_LISP_INIT,   /* caller-owned cell heap */
     CF_RT_CAP_LISP_EVAL,   /* read and evaluate one form */
