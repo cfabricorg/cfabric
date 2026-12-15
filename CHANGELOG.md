@@ -22,6 +22,16 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift S5d queued actor calls**: added correlated request/reply tokens and
+  an eight-entry pending table so top-level `async let` sends without waiting
+  and `await` can collect results out of order. Actor dispatcher replies now
+  echo the request token; the reply mailbox is depth 32 so eight pending calls
+  plus a synchronous wait cannot deadlock against request backpressure.
+  Re-executing a looped `async let` site waits for its previous token, and
+  top-level scope completion drains unawaited calls before the dispatcher stop.
+  Added swiftc-oracle diagnostics and native/Verilator/Yosys tests for queued
+  calls, out-of-order awaits and loop-reused sites; updated Swift/runtime/
+  roadmap/M10 docs.
 - **Swift S4c mutating value methods and protocol properties**: added
   `mutating func` on structs/enums with write-back of updated `self` plus
   result through the return buffer, nested field receivers, enum whole-value

@@ -57,6 +57,11 @@ typedef struct {
 #define SW_MAX_PROTO_PROPS 8
 #define SW_RETBUF_WORDS (SW_MAX_WIRES * 2)
 #define SW_ACTOR_DEPTH 8
+/* Eight async-let sites plus one synchronous wait can have nine 3-word
+ * replies in flight; 32 words leaves room to post all of them before main
+ * starts draining, so request backpressure cannot deadlock on a full reply. */
+#define SW_REPLY_DEPTH 32
+#define SW_MAX_PENDING 8
 #define SW_ACTOR_STOP 0x7FFFFFFF
 #define SW_MAX_VARS 128
 #define SW_MAX_BREAK 16
@@ -156,6 +161,8 @@ struct SwVar {
     char name[48];
     int type;
     int n;
+    int is_pending;
+    int pending_id;
     unsigned slots[SW_MAX_WIRES];
 };
 
@@ -253,6 +260,7 @@ typedef struct {
     uint32_t actor_loop_label;
     uint32_t actor_done_label;
     int in_top_level;
+    int loop_depth;
     int in_actor_method;
     int in_mutating_method;
     int mut_self_n;
@@ -260,6 +268,11 @@ typedef struct {
     uint32_t actor_ret_label;
     unsigned actor_scratch_slot;
     IPCore *actor_scratch_core;
+    unsigned actor_token_slot;
+    int pending_count;
+    unsigned pending_token_slot[SW_MAX_PENDING];
+    unsigned pending_ready_slot[SW_MAX_PENDING];
+    unsigned pending_result_slot[SW_MAX_PENDING];
     int cap_cores[CF_RT_CAP_COUNT];
     int arena_ready;
     uint32_t arena_off;
@@ -424,8 +437,9 @@ static uint32_t sw_global_alloc(SwiftParser *p, const char *name, uint32_t size,
     return off;
 }
 
-static uint32_t sw_actor_mailbox_alloc(SwiftParser *p, const char *name) {
-    uint32_t size = (uint32_t)(4 + SW_ACTOR_DEPTH) * 4u;
+static uint32_t sw_actor_mailbox_alloc(SwiftParser *p, const char *name,
+                                       uint32_t depth) {
+    uint32_t size = (4u + depth) * 4u;
     char gname[96];
     snprintf(gname, sizeof(gname), "__cf_sw_actor_%s", name);
     return sw_global_alloc(p, gname, size, 4, (CType){.base = TY_U32});
@@ -433,7 +447,7 @@ static uint32_t sw_actor_mailbox_alloc(SwiftParser *p, const char *name) {
 
 static uint32_t sw_actor_reply_off(SwiftParser *p) {
     if (!p->actor_reply_ready) {
-        p->actor_reply_off = sw_actor_mailbox_alloc(p, "reply");
+        p->actor_reply_off = sw_actor_mailbox_alloc(p, "reply", SW_REPLY_DEPTH);
         p->actor_reply_ready = 1;
     }
     return p->actor_reply_off;
@@ -505,16 +519,11 @@ static uint16_t sw_actor_norm(uint16_t value, uint8_t bits, bool uns) {
 static void sw_actor_send_word(SwiftParser *p, uint32_t mbox_off,
                                uint16_t value, int line) {
     uint32_t again = cf_new_label(line);
-    uint32_t ok = cf_new_label(line);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)again);
     uint16_t word = sw_actor_norm(value, 32, true);
     uint16_t args[2] = { sw_glob_addr(mbox_off), word };
     uint16_t sent = sw_cap_call(p, CF_RT_CAP_ACTOR_SEND, args, 2, line);
-    uint16_t nz = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
-                          sent, sw_const(0), WIRE_NONE, 0);
-    sw_node(OP_BRNZ, 0, 0, nz, WIRE_NONE, WIRE_NONE, (int32_t)ok);
-    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)again);
-    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)ok);
+    sw_node(OP_BRZ, 0, 0, sent, WIRE_NONE, WIRE_NONE, (int32_t)again);
 }
 
 static uint16_t sw_actor_recv_word(SwiftParser *p, uint32_t mbox_off, int line) {
@@ -525,15 +534,10 @@ static uint16_t sw_actor_recv_word(SwiftParser *p, uint32_t mbox_off, int line) 
 
 static void sw_actor_wait_ready(SwiftParser *p, uint32_t mbox_off, int line) {
     uint32_t again = cf_new_label(line);
-    uint32_t ok = cf_new_label(line);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)again);
     uint16_t args[1] = { sw_glob_addr(mbox_off) };
     uint16_t ready = sw_cap_call(p, CF_RT_CAP_ACTOR_READY, args, 1, line);
-    uint16_t nz = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
-                          ready, sw_const(0), WIRE_NONE, 0);
-    sw_node(OP_BRNZ, 0, 0, nz, WIRE_NONE, WIRE_NONE, (int32_t)ok);
-    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)again);
-    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)ok);
+    sw_node(OP_BRZ, 0, 0, ready, WIRE_NONE, WIRE_NONE, (int32_t)again);
 }
 
 static uint16_t sw_actor_low32(uint16_t wire) {
@@ -583,6 +587,100 @@ static uint16_t sw_actor_recv_int(SwiftParser *p, uint32_t mbox_off, int line) {
     uint16_t out = sw_node(OP_OR, FLAG_PURE, 0, sw_actor_low32(saved_lo), shifted,
                            WIRE_NONE, 0);
     cf_ir_set_node_bits(out, 64, false);
+    return out;
+}
+
+/* S5d actor protocol: a request is method, token, low/high args..., and a
+ * reply is token, low/high result. Tokens are unique per request; the main
+ * kernel keeps an eight-entry pending table so replies may arrive and be
+ * awaited out of order. */
+static uint16_t sw_actor_next_token(SwiftParser *p) {
+    unsigned slot = p->actor_token_slot;
+    uint16_t cur = sw_actor_norm(sw_read_slot(slot), 64, false);
+    uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, cur, sw_const(1),
+                            WIRE_NONE, 0);
+    next = sw_actor_norm(next, 64, true);
+    sw_write_slot(slot, next);
+    return sw_actor_low32(next);
+}
+
+static void sw_actor_send_request(SwiftParser *p, uint32_t mbox_off,
+                                  int method_id, uint16_t token,
+                                  const uint16_t *flat, unsigned nargs,
+                                  int line) {
+    sw_actor_send_word(p, mbox_off, sw_const(method_id), line);
+    sw_actor_send_word(p, mbox_off, token, line);
+    for (unsigned i = 0; i < nargs; i++)
+        sw_actor_send_int(p, mbox_off, flat[i], line);
+}
+
+static uint16_t sw_actor_recv_token(SwiftParser *p, uint32_t mbox_off, int line) {
+    uint16_t tok = sw_actor_recv_word(p, mbox_off, line);
+    return sw_actor_norm(tok, 64, true);
+}
+
+static void sw_actor_store_reply(SwiftParser *p, uint16_t token, uint16_t value) {
+    for (int i = 0; i < p->pending_count; i++) {
+        uint16_t slot_tok = sw_read_slot(p->pending_token_slot[i]);
+        uint16_t eq = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                              token, slot_tok, WIRE_NONE, 0);
+        uint16_t old_result = sw_read_slot(p->pending_result_slot[i]);
+        uint16_t new_result = sw_node(OP_MUX, FLAG_PURE, 0, value, old_result,
+                                      eq, 0);
+        sw_write_slot(p->pending_result_slot[i], new_result);
+        uint16_t old_ready = sw_read_slot(p->pending_ready_slot[i]);
+        uint16_t new_ready = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(1),
+                                     old_ready, eq, 0);
+        sw_write_slot(p->pending_ready_slot[i], new_ready);
+    }
+}
+
+static uint16_t sw_actor_await_token(SwiftParser *p, uint16_t want_token, int line) {
+    unsigned result_slot = sw_new_slot(p->core);
+    sw_write_slot(result_slot, sw_const(0));
+    uint32_t again = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)again);
+    uint16_t tok = sw_actor_recv_token(p, sw_actor_reply_off(p), line);
+    uint16_t val = sw_actor_recv_int(p, sw_actor_reply_off(p), line);
+    sw_actor_store_reply(p, tok, val);
+    uint16_t neq = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                           tok, want_token, WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, neq, WIRE_NONE, WIRE_NONE, (int32_t)again);
+    sw_write_slot(result_slot, val);
+    return sw_read_slot(result_slot);
+}
+
+static void sw_actor_wait_slot_if_pending(SwiftParser *p, int sid, int line) {
+    uint32_t skip = cf_new_label(line);
+    uint16_t tok = sw_read_slot(p->pending_token_slot[sid]);
+    uint16_t has_tok = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                               tok, sw_const(0), WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, has_tok, WIRE_NONE, WIRE_NONE, (int32_t)skip);
+    uint16_t ready = sw_read_slot(p->pending_ready_slot[sid]);
+    uint16_t done = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                            ready, sw_const(0), WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, done, WIRE_NONE, WIRE_NONE, (int32_t)skip);
+    (void)sw_actor_await_token(p, tok, line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)skip);
+}
+
+static SwVal sw_actor_await_pending(SwiftParser *p, SwVar *v, int line) {
+    if (v->pending_id < 0 || v->pending_id >= p->pending_count)
+        cf_die(line, "swift: malformed async let value");
+    int sid = v->pending_id;
+    uint32_t skip = cf_new_label(line);
+    uint16_t ready = sw_read_slot(p->pending_ready_slot[sid]);
+    uint16_t is_ready = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                                ready, sw_const(0), WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, is_ready, WIRE_NONE, WIRE_NONE, (int32_t)skip);
+    uint16_t tok = sw_read_slot(p->pending_token_slot[sid]);
+    (void)sw_actor_await_token(p, tok, line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)skip);
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = SW_TYPE_INT;
+    out.n = 1;
+    out.w[0] = sw_read_slot(p->pending_result_slot[sid]);
     return out;
 }
 
@@ -1092,11 +1190,16 @@ static void sw_write_var(SwiftParser *p, SwVar *v, SwVal value) {
         sw_write_slot(v->slots[i], i < value.n ? value.w[i] : sw_const(0));
 }
 
-static SwVar *sw_var(SwiftParser *p, const char *name, int line) {
+static SwVar *sw_find_var(SwiftParser *p, const char *name) {
     for (unsigned i = p->var_count; i > 0; i--)
         if (strcmp(p->vars[i - 1].name, name) == 0) return &p->vars[i - 1];
-    cf_die(line, "swift: unknown variable '%s'", name);
     return NULL;
+}
+
+static SwVar *sw_var(SwiftParser *p, const char *name, int line) {
+    SwVar *v = sw_find_var(p, name);
+    if (!v) cf_die(line, "swift: unknown variable '%s'", name);
+    return v;
 }
 
 static SwFunc *sw_func(SwiftParser *p, const char *name) {
@@ -1960,11 +2063,31 @@ static void sw_actor_prepare_args(SwiftParser *p, SwActor *ac, SwFunc *f,
 static uint16_t sw_actor_roundtrip(SwiftParser *p, uint32_t mbox_off,
                                    int method_id, const uint16_t *flat,
                                    unsigned nargs, int line) {
-    sw_actor_send_word(p, mbox_off, sw_const(method_id), line);
-    for (unsigned i = 0; i < nargs; i++)
-        sw_actor_send_int(p, mbox_off, flat[i], line);
-    sw_actor_wait_ready(p, sw_actor_reply_off(p), line);
-    return sw_actor_recv_int(p, sw_actor_reply_off(p), line);
+    uint16_t token = sw_actor_next_token(p);
+    sw_actor_send_request(p, mbox_off, method_id, token, flat, nargs, line);
+    return sw_actor_await_token(p, token, line);
+}
+
+static void sw_actor_send_method(SwiftParser *p, SwActor *ac, int method_id,
+                                 uint16_t handle, const uint16_t *flat,
+                                 unsigned nargs, uint16_t token, int line) {
+    uint32_t end = cf_new_label(line);
+    for (int k = 0; k < ac->ninstances; k++) {
+        uint32_t match = cf_new_label(line);
+        uint32_t next = cf_new_label(line);
+        uint16_t hk = sw_const(k);
+        cf_ir_set_node_bits(hk, 64, false);
+        uint16_t cmp = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                               handle, hk, WIRE_NONE, 0);
+        sw_node(OP_BRNZ, 0, 0, cmp, WIRE_NONE, WIRE_NONE, (int32_t)match);
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)match);
+        sw_actor_send_request(p, ac->inst[k].mbox_off, method_id, token,
+                              flat, nargs, line);
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
+    }
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
 }
 
 static SwVal sw_actor_construct(SwiftParser *p, SwActor *ac, int line) {
@@ -2001,31 +2124,16 @@ static SwVal sw_actor_call_method(SwiftParser *p, SwActor *ac, SwFunc *m,
     uint16_t flat[64];
     sw_actor_prepare_args(p, ac, m, args, nargs, line, flat);
     uint16_t handle = sw_actor_norm(receiver.w[0], 64, false);
-    unsigned result_slot = sw_new_slot(p->core);
-    sw_write_slot(result_slot, sw_const(0));
-    uint32_t end = cf_new_label(line);
-    for (int k = 0; k < ac->ninstances; k++) {
-        uint32_t match = cf_new_label(line);
-        uint32_t next = cf_new_label(line);
-        uint16_t hk = sw_const(k);
-        cf_ir_set_node_bits(hk, 64, false);
-        uint16_t cmp = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
-                               handle, hk, WIRE_NONE, 0);
-        sw_node(OP_BRNZ, 0, 0, cmp, WIRE_NONE, WIRE_NONE, (int32_t)match);
-        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
-        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)match);
-        uint16_t ret = sw_actor_roundtrip(p, ac->inst[k].mbox_off, mi + 1,
-                                          flat, nargs, line);
-        sw_write_slot(result_slot, ret);
-        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
-        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
-    }
-    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
+    if (ac->ninstances == 0)
+        cf_die(line, "swift: actor '%s' has no constructed instances", ac->name);
+    uint16_t token = sw_actor_next_token(p);
+    sw_actor_send_method(p, ac, mi + 1, handle, flat, nargs, token, line);
+    uint16_t ret = sw_actor_await_token(p, token, line);
     SwVal out;
     memset(&out, 0, sizeof(out));
     out.type = m->ret_type;
     out.n = 1;
-    out.w[0] = sw_read_slot(result_slot);
+    out.w[0] = ret;
     return out;
 }
 
@@ -2339,7 +2447,11 @@ static SwVal sw_primary(SwiftParser *p) {
             sw_expect_sym(p, ")");
             return sw_call(p, f, args, nargs, tok.line);
         }
-        return sw_read_var(p, sw_var(p, tok.text, tok.line));
+        SwVar *plain = sw_var(p, tok.text, tok.line);
+        if (plain->is_pending)
+            cf_die(tok.line, "swift: async let value '%s' must be awaited with 'await'",
+                   plain->name);
+        return sw_read_var(p, plain);
     }
     cf_die(tok.line, "swift: expected an expression, found '%s'",
            tok.text[0] ? tok.text : "end of file");
@@ -2494,7 +2606,15 @@ static SwVal sw_postfix(SwiftParser *p) {
 
 static SwVal sw_unary(SwiftParser *p) {
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "await")) {
+        int await_line = p->lex.t.line;
         sw_next(&p->lex);
+        if (p->lex.t.kind == SW_ID) {
+            SwVar *pv = sw_find_var(p, p->lex.t.text);
+            if (pv && pv->is_pending) {
+                sw_next(&p->lex);
+                return sw_actor_await_pending(p, pv, await_line);
+            }
+        }
         return sw_unary(p);
     }
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "-")) {
@@ -2898,6 +3018,8 @@ static void sw_assign_pattern(SwiftParser *p, const SwPat *pat, int node,
     if (n->kind == 2) return;
     if (n->kind == 0) {
         SwVar *v = sw_var(p, n->name, n->line);
+        if (v->is_pending)
+            cf_die(n->line, "swift: cannot assign to async let value '%s'", v->name);
         SwVal cv = sw_convert(p, value, v->type, n->line);
         if (cv.n != v->n)
             cf_die(n->line, "swift: assignment pattern value has the wrong shape");
@@ -3390,11 +3512,105 @@ static void sw_switch(SwiftParser *p) {
     p->break_depth--;
 }
 
+static void sw_async_let_stmt(SwiftParser *p, int line) {
+    if (!p->in_top_level)
+        cf_die(line, "swift: async let is only supported at top level in the S5d subset");
+    sw_next(&p->lex);                       /* let */
+    if (p->lex.t.kind != SW_ID)
+        cf_die(p->lex.t.line, "swift: expected a name after 'async let'");
+    char name[48];
+    int nline = p->lex.t.line;
+    snprintf(name, sizeof(name), "%s", p->lex.t.text);
+    sw_next(&p->lex);
+    if (sw_accept_sym(p, ":")) {
+        int declared = sw_parse_type(p);
+        if (declared != SW_TYPE_INT)
+            cf_die(nline, "swift: async let value must be Int in the S5d subset");
+    }
+    sw_expect_sym(p, "=");
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "await"))
+        sw_next(&p->lex);
+    if (p->lex.t.kind != SW_ID)
+        cf_die(nline, "swift: async let initializer must be an actor method call");
+    SwToken recv = p->lex.t;
+    SwVar *rv = sw_find_var(p, recv.text);
+    if (!rv || !sw_is_actor(p, rv->type))
+        cf_die(recv.line, "swift: async let initializer must be an actor method call");
+    if (rv->is_pending)
+        cf_die(recv.line, "swift: async let value '%s' must be awaited with 'await'",
+               rv->name);
+    sw_next(&p->lex);
+    if (!sw_accept_sym(p, "."))
+        cf_die(recv.line, "swift: async let initializer must be an actor method call");
+    if (p->lex.t.kind != SW_ID)
+        cf_die(recv.line, "swift: expected an actor method name");
+    char mname[48];
+    int mline = p->lex.t.line;
+    snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
+    sw_next(&p->lex);
+    SwActor *ac = &p->actors[p->types[rv->type].ref];
+    int mi = sw_actor_method_index(ac, mname);
+    if (mi < 0)
+        cf_die(mline, "swift: actor '%s' has no method '%s'", ac->name, mname);
+    if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")))
+        cf_die(mline, "swift: async let initializer must be an actor method call");
+    SwVal args[64];
+    unsigned nargs = 0;
+    sw_parse_call_args(p, args, &nargs, mline);
+    SwFunc *m = &ac->methods[mi];
+    uint16_t flat[64];
+    sw_actor_prepare_args(p, ac, m, args, nargs, mline, flat);
+    if (p->lex.t.kind == SW_SYM) {
+        const char *tail = p->lex.t.text;
+        if (!strcmp(tail, ".") || !strcmp(tail, "+") || !strcmp(tail, "-") ||
+            !strcmp(tail, "*") || !strcmp(tail, "/") || !strcmp(tail, "%") ||
+            !strcmp(tail, "==") || !strcmp(tail, "!=") || !strcmp(tail, "<") ||
+            !strcmp(tail, "<=") || !strcmp(tail, ">") || !strcmp(tail, ">=") ||
+            !strcmp(tail, "&&") || !strcmp(tail, "||") || !strcmp(tail, "??"))
+            cf_die(mline, "swift: async let initializer must be a single actor method call");
+    }
+    if (p->pending_count >= SW_MAX_PENDING)
+        cf_die(line, "swift: at most %d async let calls are supported in the S5d subset",
+               SW_MAX_PENDING);
+    if (p->var_count == SW_MAX_VARS)
+        cf_die(nline, "swift: too many variables");
+    int sid = p->pending_count++;
+    if (p->loop_depth > 0)
+        sw_actor_wait_slot_if_pending(p, sid, line);
+    sw_write_slot(p->pending_token_slot[sid], sw_const(0));
+    sw_write_slot(p->pending_ready_slot[sid], sw_const(0));
+    sw_write_slot(p->pending_result_slot[sid], sw_const(0));
+    uint16_t token = sw_actor_next_token(p);
+    sw_write_slot(p->pending_token_slot[sid], token);
+    uint16_t handle = sw_actor_norm(sw_read_slot(rv->slots[0]), 64, false);
+    sw_actor_send_method(p, ac, mi + 1, handle, flat, nargs, token, mline);
+    (void)sw_accept_sym(p, ";");
+    SwVar *v = &p->vars[p->var_count++];
+    memset(v, 0, sizeof(*v));
+    snprintf(v->name, sizeof(v->name), "%s", name);
+    v->type = SW_TYPE_INT;
+    v->n = 1;
+    v->slots[0] = p->pending_result_slot[sid];
+    v->is_pending = 1;
+    v->pending_id = sid;
+}
+
 static void sw_stmt(SwiftParser *p) {
     SwToken tok = p->lex.t;
     if (tok.kind == SW_SYM && !strcmp(tok.text, ";")) {
         sw_next(&p->lex);
         return;
+    }
+    if (tok.kind == SW_ID && !strcmp(tok.text, "async")) {
+        SwSave save = {p->lex.pos, p->lex.line, p->lex.t};
+        sw_next(&p->lex);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "let")) {
+            sw_async_let_stmt(p, tok.line);
+            return;
+        }
+        p->lex.pos = save.pos;
+        p->lex.line = save.line;
+        p->lex.t = save.t;
     }
     if (tok.kind == SW_ID && !strcmp(tok.text, "return")) {
         sw_next(&p->lex);
@@ -3438,7 +3654,9 @@ static void sw_stmt(SwiftParser *p) {
         if (p->break_depth == SW_MAX_BREAK)
             cf_die(tok.line, "swift: nested switch/while too deep");
         p->break_labels[p->break_depth++] = end;
+        p->loop_depth++;
         sw_block(p);
+        p->loop_depth--;
         p->break_depth--;
         p->var_count = saved;
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)start);
@@ -3526,6 +3744,8 @@ static void sw_stmt(SwiftParser *p) {
             SwVal value = sw_expr(p, 1);
             (void)sw_accept_sym(p, ";");
             SwVar *v = sw_var(p, name.text, name.line);
+            if (v->is_pending)
+                cf_die(name.line, "swift: cannot assign to async let value '%s'", v->name);
             if (p->in_value_method && !p->in_mutating_method &&
                 !strcmp(name.text, "self") &&
                 (sw_is_struct(p, v->type) || sw_is_enum(p, v->type)))
@@ -4307,7 +4527,7 @@ static void sw_actor_def(SwiftParser *p) {
         if (g_cf.core_count >= MAX_CORES)
             cf_die(line, "swift: too many functions for actor dispatch");
         p->actor_dispatch_core = (int)g_cf.core_count++;
-        p->actor_reply_off = sw_actor_mailbox_alloc(p, "reply");
+        p->actor_reply_off = sw_actor_mailbox_alloc(p, "reply", SW_REPLY_DEPTH);
         p->actor_reply_ready = 1;
     }
     int idx = p->actor_count;
@@ -4843,7 +5063,7 @@ static void sw_actor_discover_instances(SwiftParser *p) {
                     memset(inst, 0, sizeof(*inst));
                     char gname[96];
                     snprintf(gname, sizeof(gname), "__cf_sw_actor_%s_%d", ac->name, id);
-                    uint32_t size = (uint32_t)(4 + SW_ACTOR_DEPTH) * 4u;
+                    uint32_t size = (4u + SW_ACTOR_DEPTH) * 4u;
                     inst->mbox_off = sw_global_alloc(p, gname, size, 4,
                                                      (CType){.base = TY_U32});
                     ac->ninstances++;
@@ -4859,7 +5079,9 @@ static void sw_actor_discover_instances(SwiftParser *p) {
     }
 }
 
-static void sw_actor_send_reply(SwiftParser *p, uint16_t value, int line) {
+static void sw_actor_send_reply(SwiftParser *p, uint16_t token,
+                                 uint16_t value, int line) {
+    sw_actor_send_word(p, sw_actor_reply_off(p), token, line);
     sw_actor_send_int(p, sw_actor_reply_off(p), value, line);
 }
 
@@ -4959,7 +5181,7 @@ static void sw_actor_dispatch_begin(SwiftParser *p) {
 }
 
 static void sw_actor_emit_case(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
-                               int method_id, SwFunc *f, int line) {
+                               int method_id, SwFunc *f, uint16_t token, int line) {
     IPCore *core = p->core;
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
             (int32_t)inst->method_labels[method_id]);
@@ -4999,7 +5221,7 @@ static void sw_actor_emit_case(SwiftParser *p, SwActor *ac, SwActorInstance *ins
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
             (int32_t)p->actor_ret_label);
     uint16_t result = sw_read_slot(p->actor_ret_slot);
-    sw_actor_send_reply(p, result, line);
+    sw_actor_send_reply(p, token, result, line);
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
             (int32_t)p->actor_loop_label);
     p->var_count = saved_vars;
@@ -5022,6 +5244,7 @@ static void sw_actor_dispatch_generate(SwiftParser *p) {
                                         header, sw_const(SW_ACTOR_STOP), WIRE_NONE, 0);
             sw_node(OP_BRNZ, 0, 0, stop_cmp, WIRE_NONE, WIRE_NONE,
                     (int32_t)p->actor_done_label);
+            uint16_t token = sw_actor_recv_token(p, inst->mbox_off, 0);
             for (int id = 0; id <= ac->nmethods; id++) {
                 uint16_t cmp = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
                                        header, sw_const(id), WIRE_NONE, 0);
@@ -5035,16 +5258,16 @@ static void sw_actor_dispatch_generate(SwiftParser *p) {
                 p->lex.pos = init->body_pos;
                 p->lex.line = init->body_line;
                 p->lex.t = init->body_tok;
-                sw_actor_emit_case(p, ac, inst, 0, init, init->body_line);
+                sw_actor_emit_case(p, ac, inst, 0, init, token, init->body_line);
             } else {
-                sw_actor_emit_case(p, ac, inst, 0, NULL, 0);
+                sw_actor_emit_case(p, ac, inst, 0, NULL, token, 0);
             }
             for (int mi = 0; mi < ac->nmethods; mi++) {
                 SwFunc *m = &ac->methods[mi];
                 p->lex.pos = m->body_pos;
                 p->lex.line = m->body_line;
                 p->lex.t = m->body_tok;
-                sw_actor_emit_case(p, ac, inst, mi + 1, m, m->body_line);
+                sw_actor_emit_case(p, ac, inst, mi + 1, m, token, m->body_line);
             }
         }
     }
@@ -5061,6 +5284,17 @@ static void sw_actor_dispatch_end(SwiftParser *p) {
 
 static void sw_actor_main_begin(SwiftParser *p) {
     if (sw_actor_total_instances(p) == 0) return;
+    p->actor_token_slot = sw_new_slot(p->core);
+    sw_write_slot(p->actor_token_slot, sw_const(0));
+    p->pending_count = 0;
+    for (int i = 0; i < SW_MAX_PENDING; i++) {
+        p->pending_token_slot[i] = sw_new_slot(p->core);
+        p->pending_ready_slot[i] = sw_new_slot(p->core);
+        p->pending_result_slot[i] = sw_new_slot(p->core);
+        sw_write_slot(p->pending_token_slot[i], sw_const(0));
+        sw_write_slot(p->pending_ready_slot[i], sw_const(0));
+        sw_write_slot(p->pending_result_slot[i], sw_const(0));
+    }
     for (int ai = 0; ai < p->actor_count; ai++) {
         SwActor *ac = &p->actors[ai];
         for (int k = 0; k < ac->ninstances; k++) {
@@ -5070,7 +5304,7 @@ static void sw_actor_main_begin(SwiftParser *p) {
         }
     }
     uint16_t rargs[2] = { sw_glob_addr(sw_actor_reply_off(p)),
-                          sw_const(SW_ACTOR_DEPTH) };
+                          sw_const(SW_REPLY_DEPTH) };
     (void)sw_cap_call(p, CF_RT_CAP_ACTOR_INIT, rargs, 2, 0);
     if (!(g_cf.cli_flags & CLI_VERILOG)) {
         uint32_t tid = sw_actor_tid_off(p);
@@ -5086,8 +5320,34 @@ static void sw_actor_main_begin(SwiftParser *p) {
     }
 }
 
+static void sw_actor_finish_pending(SwiftParser *p) {
+    if (p->pending_count == 0) return;
+    uint32_t again = cf_new_label(0);
+    uint32_t done = cf_new_label(0);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)again);
+    uint16_t any = sw_const(0);
+    for (int i = 0; i < p->pending_count; i++) {
+        uint16_t tok = sw_read_slot(p->pending_token_slot[i]);
+        uint16_t has_tok = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                                   tok, sw_const(0), WIRE_NONE, 0);
+        uint16_t ready = sw_read_slot(p->pending_ready_slot[i]);
+        uint16_t not_ready = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                                     ready, sw_const(0), WIRE_NONE, 0);
+        uint16_t need = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0,
+                                has_tok, not_ready, WIRE_NONE, 0);
+        any = sw_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, any, need, WIRE_NONE, 0);
+    }
+    sw_node(OP_BRZ, 0, 0, any, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    uint16_t tok = sw_actor_recv_token(p, sw_actor_reply_off(p), 0);
+    uint16_t val = sw_actor_recv_int(p, sw_actor_reply_off(p), 0);
+    sw_actor_store_reply(p, tok, val);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)again);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+}
+
 static void sw_actor_main_end(SwiftParser *p) {
     if (sw_actor_total_instances(p) == 0) return;
+    sw_actor_finish_pending(p);
     SwActorInstance *first = sw_actor_first_instance(p);
     sw_actor_send_word(p, first->mbox_off, sw_const(SW_ACTOR_STOP), 0);
     if (!(g_cf.cli_flags & CLI_VERILOG)) {

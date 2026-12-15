@@ -472,6 +472,7 @@ bookkeeping.
 | **S5a** ✅ | Runtime-first actor layer: `cfrt_actor_init/send/recv/ready/next` over the existing channel ports and lowered scheduler body. | `tests/backends/fpga/test_actor.py` runs backpressure and stateful round-robin scheduling natively and in Verilator (**8256** and **88802508**), checks one `cf_fifo_*` module per mailbox with no duplicate BRAM, and `make test-rt` checks mailbox edges plus both scheduler spellings sharing one lowered body. One-mailbox design: 311 LUTs / 2 BRAM; three actors + scheduler: 1,472 LUTs / 6 BRAM on iCE40. |
 | **S5b** ✅ | Swift `actor` syntax lowered onto S5a: stored state, `init`, actor-isolated methods, serialized mailbox calls, state retained across messages. | `test_swift` compares actor state/init/mailboxes with `swiftc -O` when installed and runs native plus Verilator actor designs with two-way request/reply mailboxes, a shared dispatcher FSMD, helper calls, negative/large Int payloads and flattened struct/Bool/optional fields. Actor calls are top-level and await is synchronous; fields are isolated, and actor/self-call/protocol/non-Int cases are diagnosed. No preemption, async task spawning or shared-memory access to actor fields. |
 | **S5c** ✅ | Multi-instance actors: one mailbox and state slot set per construction site, runtime instance handles with aliases, rotating-cursor ready scan matching `cfrt_actor_next` and a raised Verilog channel bound. | `test_swift` compares independent instances and aliases against `swiftc -O`, runs a two-instance Verilator design (three mailbox channels) plus Yosys synthesis, and diagnoses more than four instances per declaration or eight total. |
+| **S5d** ✅ | Queued/nonblocking actor calls: correlated request/reply tokens, an eight-entry main pending table, `async let` and out-of-order `await`, loop-site reuse, and a depth-32 reply mailbox sized for all outstanding replies. | `test_swift` compares queued calls, out-of-order awaits and loop-reused pending sites against `swiftc -O`, runs the same designs natively and in Verilator with request backpressure, and synthesizes the queued actor and loop designs with Yosys. |
 
 S5a's contract is in [`rt-runtime.md`](rt-runtime.md): `send` is nonblocking and
 reports `0` when full, `ready` is `count != 0`, and `next` is the same
@@ -501,6 +502,16 @@ round-robin order (matching `cfrt_actor_next`'s policy) before dispatching the
 instance/method case. The Verilog channel bound rose to 16; the Swift subset
 caps four instances per declaration and eight total. Native and Verilator
 results agree on independent state per instance, aliases and mixed actor types.
+
+S5d made actor calls queueable. Requests now carry `method, token, low/high
+args...` and replies echo `token, low/high result`; `main` keeps an eight-entry
+pending table and `async let` sends without waiting, while `await` drains the
+shared reply mailbox into matching entries until its token arrives. The reply
+mailbox is depth 32 so eight pending calls plus a synchronous wait can always
+be posted, and the retry loops use branch fallthrough to keep the FSMDs small
+enough for synthesis. Re-executing an `async let` site waits for its previous
+token, and end-of-scope drains all still-unawaited calls before the dispatcher
+stop header. No channel or mailbox was added; only the reply queue depth grew.
 
 ## What would make this plan wrong
 

@@ -149,6 +149,26 @@ def main():
          "calling an actor method on self is not in the S5b subset"),
         ("actor A { init() {} }; let a = A(); print(a)",
          "print of an actor is not in the S5b subset"),
+        ("actor A { init() {} }; let a = A(); async let r = 1; print(await r)",
+         "async let initializer must be an actor method call"),
+        ("actor A { init() {}; func f() -> Int { return 1 } }; let a = A(); "
+         "async let r: Bool = a.f(); print(await r)",
+         "async let value must be Int in the S5d subset"),
+        ("actor A { init() {}; func f() -> Int { return 1 } }; let a = A(); "
+         "async let r = a.f(); print(r)",
+         "async let value 'r' must be awaited with 'await'"),
+        ("actor A { init() {}; func f() -> Int { return 1 } }; let a = A(); "
+         "async let r = a.f(); r = 1; print(await r)",
+         "cannot assign to async let value 'r'"),
+        ("actor A { init() {}; func f() -> Int { return 1 } }; let a = A(); "
+         "async let r = a.f() + 1; print(await r)",
+         "async let initializer must be a single actor method call"),
+        ("actor A { init() {}; func f() -> Int { return 1 } }; let a = A(); "
+         "func g() { async let r = a.f(); print(await r) }; g()",
+         "async let is only supported at top level in the S5d subset"),
+        ("actor A { init() {}; func f() -> Int { return 1 } }; let a = A();\n" +
+         "".join(f"async let r{i} = a.f()\n" for i in range(9)) + "print(1)",
+         "at most 8 async let calls are supported in the S5d subset"),
     ):
         r = compiler("--lang=swift", "-e", source)
         assert r.returncode != 0 and needle in r.stderr, (source, r.stderr)
@@ -1086,6 +1106,91 @@ print(await b.set(9))
 8
 9
 """),
+        "actor_async_let": ("""actor Counter {
+    var v: Int
+    var total: Int
+    init(_ s: Int) { self.v = s; self.total = 0 }
+    func add(_ n: Int) -> Int {
+        self.v = self.v + n
+        self.total = self.total + n
+        return n * 2
+    }
+    func get() -> Int { return self.v }
+}
+actor Echo {
+    var bias: Int
+    init(_ b: Int) { self.bias = b }
+    func ping(_ n: Int) -> Int { return n + self.bias }
+}
+let a = Counter(0)
+let b = Echo(100)
+async let r1 = a.add(1)
+async let r2 = b.ping(1)
+async let r3 = a.add(2)
+async let r4 = a.add(3)
+async let r5 = a.add(4)
+async let r6 = a.add(5)
+async let r7 = a.add(6)
+async let r8 = b.ping(2)
+var s = await r8
+s = s + (await r2)
+s = s + (await r1)
+s = s + (await r3)
+s = s + (await r4)
+s = s + (await r5)
+s = s + (await r6)
+s = s + (await r7)
+print(s + (await a.get()) * 1000)
+print(await r1)
+""", """21245
+2
+"""),
+        "actor_async_loop": ("""actor Counter {
+    var v: Int
+    init(_ s: Int) { self.v = s }
+    func add(_ n: Int) -> Int {
+        self.v = self.v + n
+        return self.v
+    }
+}
+let a = Counter(10)
+var i = 1
+var sum = 0
+while i <= 3 {
+    async let r = await a.add(i)
+    sum = sum + (await r)
+    i = i + 1
+}
+print(sum)
+print(await a.add(0))
+""", """40
+16
+"""),
+        "actor_async_queue": ("""actor Counter {
+    var v: Int
+    var total: Int
+    init(_ s: Int) { self.v = s; self.total = 0 }
+    func add(_ n: Int) -> Int {
+        self.v = self.v + n
+        self.total = self.total + n
+        return n * 2
+    }
+    func get() -> Int { return self.v }
+}
+let a = Counter(0)
+async let r1 = a.add(1)
+async let r2 = a.add(2)
+async let r3 = a.add(3)
+async let r4 = a.add(4)
+var s = await r4
+s = s + (await r3)
+s = s + (await r2)
+s = s + (await r1)
+print(s + (await a.get()) * 1000)
+print(await r1)
+""", """10020
+2
+"""),
     }
     def expected_text(want):
         return want if isinstance(want, str) else f"{want}\n"
@@ -1565,6 +1670,10 @@ print(await b.set(9))
                     "b.value = 20\n"
                     "total = total + b.value\n"
                     "print(total)", 409)
+            run_actor_rtl("actor_async_queue",
+                    s2_cases["actor_async_queue"][0], 10020, 2)
+            run_actor_rtl("actor_async_loop",
+                    s2_cases["actor_async_loop"][0], 40, 2)
             run_actor_rtl("actor_instances",
                     "actor Counter {\n"
                     "    var v: Int\n"
