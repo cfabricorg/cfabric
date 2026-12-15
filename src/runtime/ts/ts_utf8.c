@@ -64,3 +64,9 @@ static CfTsString *cf_ts_decode_utf8(const unsigned char *bytes, size_t length) 
     text->length = n;
     return text;
 }
+
+static CfTsString *cf_ts_node_text(const char *s) {
+    size_t n = 0;
+    while (s[n]) n++;
+    return cf_ts_decode_utf8((const unsigned char *)s, n);
+}

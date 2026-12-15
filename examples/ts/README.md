@@ -60,6 +60,9 @@ scheduling are unsupported.
 
 ## POSIX paths
 
+`node:os` (or `os`) provides `tmpdir()` and `homedir()`. These read the
+running process's environment, with fallbacks to `/tmp` and the user database.
+
 Import `node:path` (or `path`) as a default, namespace or named import.
 `join` and `resolve` take any number of string arguments. The one-argument
 operations are `normalize`, `basename`, `dirname`, `extname`, `isAbsolute` and

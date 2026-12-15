@@ -1118,6 +1118,33 @@ def test_child_process():
         expected=1, error="null byte")
 
 
+def test_node_os():
+    if os.name != "posix":
+        return
+    import pwd
+    source = """
+        import {tmpdir as temp} from "node:os";
+        import os from "os";
+        console.log(temp());
+        console.log(os.homedir());
+    """
+    with tempfile.TemporaryDirectory() as directory:
+        exe = Path(directory) / "dirs"
+        run("--exe", "--gc-functions", "--lang=ts", "-o", exe, "-e", source)
+        env = os.environ.copy()
+        for key in ("TMPDIR", "TMP", "TEMP", "HOME"):
+            env.pop(key, None)
+        for changes, tmp, home in (
+            ({}, "/tmp", pwd.getpwuid(os.getuid()).pw_dir),
+            ({"TMPDIR": "/", "HOME": ""}, "/", ""),
+            ({"TMPDIR": "", "TMP": "/tmp/å/", "TEMP": "unused", "HOME": "/user"}, "/tmp/å", "/user"),
+            ({"TEMP": "/temp///", "HOME": "/🌐"}, "/temp//", "/🌐"),
+        ):
+            result = subprocess.run([exe], capture_output=True, text=True, timeout=10,
+                                    env={**env, **changes}, check=True)
+            assert result.stdout == f"{tmp}\n{home}\n", result
+
+
 def test_node_path():
     src = r'''
         import path, { join as combine, sep } from "node:path";
@@ -1290,6 +1317,7 @@ if __name__ == "__main__":
         test_packages()
         test_commonjs()
         test_node_path()
+        test_node_os()
         test_node_fs()
         test_rt_mode()
         print("TypeScript frontend tests passed")

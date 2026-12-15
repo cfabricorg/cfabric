@@ -3,6 +3,7 @@
 #include "node_buffer.inc"
 #include "node_fs.inc"
 #include "node_path.inc"
+#include "node_os.inc"
 #include "node_child_process.inc"
 
 typedef struct {
@@ -16,6 +17,7 @@ static const TsBuiltinModule stdlib_modules[] = {
     {"node:buffer", "buffer", buffer_exports, 1, parse_buffer_export},
     {"node:child_process", "child_process", child_methods,
      sizeof(child_methods) / sizeof(*child_methods), parse_child_call},
+    {"node:os", "os", os_methods, sizeof(os_methods) / sizeof(*os_methods), parse_os_call},
     {"node:path", "path", path_methods, sizeof(path_methods) / sizeof(*path_methods), parse_path_call},
     {"node:fs", "fs", fs_methods, sizeof(fs_methods) / sizeof(*fs_methods), parse_fs_call},
 };

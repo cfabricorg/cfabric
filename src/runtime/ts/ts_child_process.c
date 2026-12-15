@@ -18,12 +18,6 @@ static char *cf_ts_child_argument(const CfTsString *s) {
     return text;
 }
 
-static CfTsString *cf_ts_node_text(const char *s) {
-    size_t n = 0;
-    while (s[n]) n++;
-    return cf_ts_decode_utf8((const unsigned char *)s, n);
-}
-
 static bool cf_ts_node_equal(const CfTsString *s, const char *name) {
     size_t i = 0;
     while (name[i]) {

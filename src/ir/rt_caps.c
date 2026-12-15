@@ -47,7 +47,7 @@ static const char s_ts_json_unit[] =
 ;
 
 static const char s_ts_node_unit[] =
-    "#include <errno.h>\n#include <spawn.h>\n"
+    "#include <errno.h>\n#include <spawn.h>\n#include <pwd.h>\n"
 #include "ts_node_unit.inc"
 ;
 
@@ -1149,7 +1149,7 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .param_base = { TY_U32 },
         .param_ptr  = { 1 },
         .nparams    = 1,
-        .summary    = "TypeScript node:fs, node:path, node:child_process and Buffer (CORE, TS runtime)",
+        .summary    = "TypeScript node:fs, node:path, node:os, node:child_process and Buffer (CORE, TS runtime)",
         .kind       = CF_RT_KIND_CORE,
         .group      = CF_RT_GROUP_TS,
         .symbol     = "__cf_ts_fs_read",
