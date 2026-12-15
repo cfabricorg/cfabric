@@ -10,7 +10,10 @@ static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, 
     uint8_t count;
     uint32_t first_default = default_count;
     bool rest = false;
-    uint8_t result = parse_signature(p, name, names, params, &count, false, false, &rest);
+    bool constructor = class_id && cf_str_eq(name.text, CF_STR_LIT("constructor"));
+    uint8_t properties = 0;
+    uint8_t result = parse_signature(p, name, names, params, &count, false, false, &rest,
+                                     constructor ? &properties : NULL);
     if (class_id) {
         if (count == TS_MAX_PARAMS) cf_die(name.line, "TypeScript: too many method parameters");
         memmove(names + 1, names, count * sizeof(*names));
@@ -18,7 +21,7 @@ static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, 
         names[0] = CF_STR_LIT("this");
         params[0] = abi_type(TS_TYPE_ANY);
         count++;
-        if (cf_str_eq(name.text, CF_STR_LIT("constructor"))) result = TY_VOID;
+        if (constructor) result = TY_VOID;
     }
     bool is_main = !internal && cf_str_eq(name.text, CF_STR_LIT("main"));
     if (is_main && (count || (result != TY_F64 && result != TY_VOID)))
@@ -41,7 +44,7 @@ static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, 
     functions[id] = (TsFunction){.name = name.text, .body = p->lex, .file = p->file,
                                  .first_default = first_default, .class_id = class_id,
                                  .receiver_class = class_id,
-                                 .rest = rest,
+                                 .rest = rest, .parameter_properties = properties,
                                  .required = (uint8_t)(count - rest - (default_count - first_default))};
     p->saw_arguments = p->saw_receiver = p->saw_await = p->saw_closure = false;
     skip_body(p);
@@ -175,6 +178,7 @@ static void lower_function(TsParser *p, uint32_t id) {
         write_slot(p, args, p->locals[p->local_count-1].slot);
     }
     for (unsigned i = 0; i < p->local_count; i++) share_local(p, &p->locals[i]);
+    if (!p->needs_super) initialize_parameter_properties(p);
     if (functions[id].member_kind != TS_FIELD_INIT) hoist_js_locals(p);
     if (functions[id].member_kind == TS_FIELD_INIT) {
         TsValue value = coerce(p, p->lex.token.line, TS_TYPE_ANY, expression(p, 1));

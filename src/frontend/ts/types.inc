@@ -211,8 +211,31 @@ static uint8_t literal_type(int kind) {
     }
 }
 
+/* Modifier words are contextual. Keep readonly() and readonly: T as names. */
+static bool class_modifiers(TsParser *p) {
+    bool found = false;
+    while (p->lex.token.kind == TS_NAME || p->lex.token.kind == TS_UNSUPPORTED) {
+        CfStr word = p->lex.token.text;
+        if (!cf_str_eq(word, CF_STR_LIT("public")) && !cf_str_eq(word, CF_STR_LIT("private")) &&
+            !cf_str_eq(word, CF_STR_LIT("protected")) && !cf_str_eq(word, CF_STR_LIT("readonly")) &&
+            !cf_str_eq(word, CF_STR_LIT("override"))) break;
+        int next = peek_kind(p);
+        if (next != TS_NAME && next != TS_UNSUPPORTED && next != '[') break;
+        advance(&p->lex);
+        found = true;
+    }
+    return found;
+}
+
+static void class_implements(TsParser *p) {
+    if (!cf_str_eq(p->lex.token.text, CF_STR_LIT("implements"))) return;
+    advance(&p->lex);
+    do { parse_type(p, false, false, false); } while (take(p, ','));
+}
+
 static uint8_t parse_signature(TsParser *p, TsToken name, CfStr *names, CType *params,
-                               uint8_t *count_out, bool native_spec, bool allow_int32, bool *rest) {
+                               uint8_t *count_out, bool native_spec, bool allow_int32, bool *rest,
+                               uint8_t *properties) {
     uint8_t count = 0;
     uint32_t first_default = default_count;
     expect(p, '(', "'(' after function name");
@@ -221,6 +244,7 @@ static uint8_t parse_signature(TsParser *p, TsToken name, CfStr *names, CType *p
             if (count >= TS_MAX_PARAMS)
                 cf_die(name.line, "TypeScript: a function can have at most %d parameters", TS_MAX_PARAMS);
             bool spread = !native_spec && take(p, TS_SPREAD);
+            if (properties && !spread && class_modifiers(p)) *properties |= 1u << count;
             TsToken param = name_token(p);
             for (uint8_t i = 0; i < count; i++)
                 if (cf_str_eq(names[i], param.text))

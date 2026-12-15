@@ -78,11 +78,12 @@ static void syntax_type_parameters(TsParser *p) {
     expect(p, '>', "'>' after type parameters");
 }
 
-static void syntax_parameters(TsParser *p) {
+static void syntax_parameter_list(TsParser *p, bool constructor) {
     syntax_type_parameters(p);
     expect(p, '(', "'(' before parameters");
     while (p->lex.token.kind != ')') {
         bool rest = take(p, TS_SPREAD);
+        if (constructor && !rest) class_modifiers(p);
         syntax_binding(p);
         take(p, '?');
         syntax_annotation(p, false);
@@ -92,6 +93,10 @@ static void syntax_parameters(TsParser *p) {
     }
     expect(p, ')', "')' after parameters");
     syntax_annotation(p, true);
+}
+
+static void syntax_parameters(TsParser *p) {
+    syntax_parameter_list(p, false);
 }
 
 static void syntax_members(TsParser *p) {
@@ -432,17 +437,20 @@ static void syntax_class(TsParser *p, bool optional_name) {
     if (!optional_name || p->lex.token.kind == TS_NAME) name_token(p);
     syntax_type_parameters(p);
     if (take(p, TS_EXTENDS)) syntax_expr(p, 1);
+    class_implements(p);
     expect(p, '{', "'{' before class members");
     while (!take(p, '}')) {
         if (take(p, ';')) continue;
+        class_modifiers(p);
         if (p->lex.token.kind == TS_NAME && peek_kind(p) != '(')
             take_word(p, CF_STR_LIT("async"));
         if (peek_kind(p) == TS_NAME && (cf_str_eq(p->lex.token.text, CF_STR_LIT("get")) ||
                                        cf_str_eq(p->lex.token.text, CF_STR_LIT("set")))) advance(&p->lex);
+        bool constructor = cf_str_eq(p->lex.token.text, CF_STR_LIT("constructor"));
         syntax_key(p);
-        take(p, '?');
+        if (!take(p, '?')) take(p, '!');
         if (p->lex.token.kind == '(' || p->lex.token.kind == '<') {
-            syntax_parameters(p);
+            syntax_parameter_list(p, constructor);
             syntax_block(p);
         } else {
             syntax_annotation(p, false);

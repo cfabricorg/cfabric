@@ -134,9 +134,11 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
             cf_die(base.line, "TypeScript: expected a previously declared base class '%.*s'", CF_STR_FMT(base.text));
         info->base = parent->id;
     }
+    class_implements(p);
     expect(p, '{', "'{' before class members");
     while (!take(p, '}')) {
         if (take(p, ';')) continue;
+        class_modifiers(p);
         bool computed = take(p, '[');
         TsToken key = name_token(p);
         uint32_t key_global = 0;
@@ -169,6 +171,7 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
             info->end_method = g_cf.core_count;
         } else {
             if (field_count == MAX_CORES) cf_die(key.line, "TypeScript: too many class fields");
+            if (!take(p, '?')) take(p, '!');
             if (take(p, ':')) parse_type(p, false, false, false);
             TsToken initial = {.kind = TS_UNDEFINED, .line = key.line};
             uint32_t initializer = 0;

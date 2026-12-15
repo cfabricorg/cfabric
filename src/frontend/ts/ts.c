@@ -73,7 +73,7 @@ typedef struct {
     uint32_t file;
     uint32_t first_default, class_id;
     uint32_t receiver_class, next_variant;
-    uint8_t required;
+    uint8_t required, parameter_properties;
     bool rest, async, contains_await, has_closures, dynamic, arguments;
     uint32_t original_params, original_names;
     uint8_t original_count;

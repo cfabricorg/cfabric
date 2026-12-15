@@ -942,6 +942,28 @@ def test_inheritance():
 
 
 def test_classes():
+    properties = """
+        type BitSize = number;
+        interface Named { name: string; }
+        class Operand implements Named {
+            private label?: string;
+            constructor(public readonly name: string, private size: BitSize = 32) {
+                this.label = this.name + this.size;
+            }
+            protected readonly(): string { return this.label; }
+        }
+        class Register extends Operand {
+            constructor(name: string, public entry = false, readonly offset?: number) {
+                super(name);
+                console.log(this.readonly(), this.entry, this.offset);
+            }
+        }
+        new Register("a");
+        new Register("b", true, 42);
+    """
+    run("--parse-only", "--lang=ts", "-e", properties)
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", properties, stdout="a32 false undefined\nb32 true 42\n", no_opt=no_opt)
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         (root / "cursor.ts").write_text("""

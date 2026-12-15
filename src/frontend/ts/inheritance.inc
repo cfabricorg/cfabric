@@ -47,6 +47,23 @@ static void initialize_fields(TsParser *p, TsValue instance, uint32_t id) {
     }
 }
 
+/* Parameter properties are assignments at constructor entry, after field
+ * initialization and (for derived classes) after the base constructor. */
+static void initialize_parameter_properties(TsParser *p) {
+    uint8_t mask = functions[p->core - g_cf.cores].parameter_properties;
+    if (!mask) return;
+    int line = p->lex.token.line;
+    TsValue instance = local_value(p, (TsToken){CF_STR_LIT("this"), TS_THIS, line});
+    for (unsigned i = 1; mask; i++, mask >>= 1) {
+        if (!(mask & 1)) continue;
+        TsToken name = {p->locals[i].name, TS_NAME, line};
+        TsValue key = ascii_literal(p, name.text);
+        set_property(p, instance, key, local_value(p, name), line);
+        release_value(p, key);
+    }
+    release_value(p, instance);
+}
+
 /* A default derived constructor forwards all arguments to the nearest
  * explicit constructor. Its own fields are initialized on the way back. */
 static void invoke_constructor(TsParser *p, TsToken name, TsValue instance, uint32_t id) {
@@ -145,6 +162,7 @@ static TsValue super_call(TsParser *p, TsToken token, bool statement) {
         invoke_constructor(p, token, instance, base);
         p->needs_super = false;
         initialize_fields(p, instance, p->method_class);
+        initialize_parameter_properties(p);
         return ts_value(TY_VOID, WIRE_NONE);
     }
     if (p->needs_super) cf_die(token.line, "TypeScript: expected super() before a superclass method");
