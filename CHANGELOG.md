@@ -22,6 +22,18 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift S6f whole-array `inout` replacement**: assigning a new array to an
+  `inout [Int]` parameter (`a = [7, 8, 9]`, `a = src`, `a = make()`) now copies
+  into the caller's storage and writes the live count back through the
+  aggregate return buffer, so the caller sees the new length and elements after
+  the call, including through nested forwarding, multiple inout parameters,
+  early returns, self-recursive fills and functions with aggregate returns. A
+  variable that has been
+  passed `&` loses its literal capacity for later constant-index and slice
+  diagnostics, since the callee can change the length. Added swiftc-oracle,
+  native, Verilator and Yosys tests for same-length, shorter and longer
+  replacement plus a diagnostic for assigning a non-array; updated
+  Swift/runtime/roadmap/M10 docs.
 - **Swift S6d `inout [Int]` array parameters**: free functions can declare
   `inout [Int]` parameters and callers pass `&array`; the callee borrows the
   caller's pointer and live count instead of copying, so element writes,

@@ -236,8 +236,8 @@ def main():
          "is inout; pass '&variable'"),
         ("func f(_ a: [Int]) { }; var a = [1, 2]; f(&a)",
          "is not an inout parameter"),
-        ("func f(_ a: inout [Int]) { a = [9] }; var a = [1, 2]; f(&a)",
-         "cannot reassign inout array parameter 'a'"),
+        ("func f(_ a: inout [Int]) { a = 1 }; var a = [1, 2]; f(&a)",
+         "type mismatch: expected an array"),
         ("func f(_ a: inout [Int]) { }; var a = [1, 2]; f(&a[0])",
          "only whole 'inout [Int]' variables"),
         ("func f(_ a: inout [Int], _ b: inout [Int]) { }; "
@@ -1658,6 +1658,143 @@ var b = [5, 6]
 bump(&b)
 print(total(a) * 100 + total(b))
 """, 6621),
+        "inout_replace": ("""func reset(_ a: inout [Int]) {
+    a = [7, 8, 9]
+}
+func shrink(_ a: inout [Int]) {
+    a = [1]
+}
+func grow(_ a: inout [Int], _ n: Int) {
+    a = [n, n + 1, n + 2, n + 3]
+}
+func copyFrom(_ dst: inout [Int], _ src: [Int]) {
+    dst = src
+}
+func fill(_ a: inout [Int], _ n: Int) -> Int {
+    a = [n, n * 2, n * 3]
+    return a.count * 100 + a[2]
+}
+func outer(_ a: inout [Int]) {
+    grow(&a, 4)
+    shrink(&a)
+}
+func maybe(_ a: inout [Int], _ n: Int) -> Int {
+    if n < 0 {
+        a = [1, 2]
+        return 1
+    }
+    a = [3, 4, 5]
+    return 2
+}
+struct Pair {
+    var a: Int
+    var b: Int
+}
+func pair(_ a: inout [Int], _ n: Int) -> Pair {
+    a = [n, n + 1]
+    return Pair(a: a.count, b: n * 10)
+}
+func two(_ x: inout [Int], _ y: inout [Int]) {
+    x = [1, 2, 3, 4]
+    y = [9]
+}
+var a = [1, 2, 3]
+reset(&a)
+print(a.count)
+print(a[0] * 100 + a[1] * 10 + a[2])
+shrink(&a)
+print(a.count)
+print(a[0])
+grow(&a, 5)
+print(a.count)
+print(a[3])
+copyFrom(&a, [9, 9])
+print(a.count)
+print(a[0] + a[1])
+print(fill(&a, 2))
+print(a.count)
+print(a[1])
+outer(&a)
+print(a.count)
+print(a[0])
+print(maybe(&a, -1))
+print(a.count * 10 + a[1])
+print(maybe(&a, 0))
+print(a.count * 10 + a[2])
+var p = pair(&a, 6)
+print(p.a * 10 + p.b)
+print(a.count)
+var x = [0, 0]
+var y = [0]
+two(&x, &y)
+print(x.count * 100 + y.count * 10 + x[3])
+""", """3
+789
+1
+1
+4
+8
+2
+18
+306
+3
+4
+1
+1
+1
+22
+2
+35
+80
+2
+414
+"""),
+        "inout_replace_rtl": ("""struct Pair {
+    var a: Int
+    var b: Int
+}
+func reset(_ a: inout [Int]) {
+    a = [7, 8, 9]
+}
+func grow(_ a: inout [Int], _ n: Int) {
+    a = [n, n + 1, n + 2, n + 3]
+}
+func split(_ a: inout [Int], _ n: Int) -> Pair {
+    a = [n, n + 1]
+    return Pair(a: a.count, b: n)
+}
+func total(_ a: [Int]) -> Int {
+    var s = 0
+    for x in a {
+        s = s + x
+    }
+    return s
+}
+var a = [1, 2, 3]
+reset(&a)
+var t = total(a) * 10 + a.count
+grow(&a, 5)
+var p = split(&a, 2)
+print(t * 10000 + total(a) * 100 + a.count * 10 + p.a * 2 + p.b)
+""", 2430526),
+        "inout_recursive": ("""func fill(_ a: inout [Int], _ i: Int, _ n: Int) {
+    if i >= n {
+        return
+    }
+    a[i] = i * 10
+    fill(&a, i + 1, n)
+}
+func total(_ a: [Int]) -> Int {
+    var s = 0
+    for x in a {
+        s = s + x
+    }
+    return s
+}
+var a = [0, 0, 0, 0, 0]
+fill(&a, 0, 5)
+print(total(a) + a.count)
+""", 105),
     }
     def expected_text(want):
         return want if isinstance(want, str) else f"{want}\n"
@@ -2144,17 +2281,22 @@ print(total(a) * 100 + total(b))
                     s2_cases["protocol_defaults_rtl"][0], 43100)
             run_rtl("inout_arrays_rtl",
                     s2_cases["inout_arrays_rtl"][0], 6621)
+            run_rtl("inout_replace_rtl",
+                    s2_cases["inout_replace_rtl"][0], 2430526)
+            run_rtl("inout_recursive",
+                    s2_cases["inout_recursive"][0], 105, recursive=True)
             if shutil.which("yosys"):
-                design = Path(tmp) / "inout_arrays_design.v"
-                d = compiler("--verilog", "--lang=swift", "-e",
-                             s2_cases["inout_arrays_rtl"][0], "-o", str(design))
-                assert d.returncode == 0, d.stderr
-                js = Path(tmp) / "inout_arrays.json"
-                syn = subprocess.run(
-                    ["yosys", "-q", "-p",
-                     f"read_verilog {design}; synth_ice40 -top main -json {js}"],
-                    capture_output=True, text=True, timeout=600)
-                assert syn.returncode == 0, syn.stderr[-1200:]
+                for name in ("inout_arrays_rtl", "inout_replace_rtl"):
+                    design = Path(tmp) / f"{name}_design.v"
+                    d = compiler("--verilog", "--lang=swift", "-e",
+                                 s2_cases[name][0], "-o", str(design))
+                    assert d.returncode == 0, d.stderr
+                    js = Path(tmp) / f"{name}.json"
+                    syn = subprocess.run(
+                        ["yosys", "-q", "-p",
+                         f"read_verilog {design}; synth_ice40 -top main -json {js}"],
+                        capture_output=True, text=True, timeout=600)
+                    assert syn.returncode == 0, syn.stderr[-1200:]
             run_actor_rtl("actor_async_queue",
                     s2_cases["actor_async_queue"][0], 10020, 2)
             run_actor_rtl("actor_async_loop",

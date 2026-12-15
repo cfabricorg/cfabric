@@ -277,7 +277,10 @@ Literals, subscripts, parameter copies, slices and copies use the existing
 64-bit memory operations; array returns use the aggregate return buffer.
 `inout [Int]` parameters pass the caller's pointer and count with no private
 buffer, so element stores from the callee reach the caller's storage through
-the same memory port.
+the same memory port. A callee that replaces the whole array returns one extra
+live count per inout parameter after its nominal return words in the aggregate
+return buffer, and the caller writes those counts back into its own count
+flops. No capability, port or memory region is added.
 `for-in` over ranges/arrays lowers to ordinary loops. Non-actor RTL reaches the
 shared memory port; actor programs reject arrays because their kernels cannot
 share that bus. Protocol-extension defaults add no capability either: each

@@ -174,10 +174,18 @@ S2 additions:
   of taking a private copy, so element reads and writes, `.count`, `for-in`
   and slices over the parameter observe and update the caller's storage. An
   inout parameter can be forwarded again (`g(&a)`), and `var b = a` inside the
-  callee still makes a value copy. Whole-array reassignment of an inout
-  parameter, element borrows (`&a[i]`), overlapping `&a, &a` in one call, and
-  `inout` on methods, protocol requirements, actors or non-array types are
-  diagnosed in S6d.
+  callee still makes a value copy. S6f completes the borrow: assigning a new
+  array to an inout parameter (`a = [7, 8, 9]`, `a = src`, `a = make()`) copies
+  into the caller's storage and returns the live count through the aggregate
+  return buffer, so the caller observes the new length as well as the new
+  elements, including through nested forwarding and early returns. Because a
+  callee can change the length, a variable that has been passed `&` loses its
+  literal capacity for later constant-index and slice diagnostics; those checks
+  stay best-effort. Element borrows (`&a[i]`), overlapping `&a, &a` in one call,
+  non-array inout types, and `inout` on methods, protocol requirements or
+  actors remain diagnosed. Recursive functions that only borrow their array
+  through `inout` parameters work, because the callee allocates no per-site
+  storage of its own.
 - tuples: `(Int, Int)` types, `(a, b)` literals, `.0`/`.1` field access and
   assignment, tuple parameters and returns, declaration destructuring
   (`let (a, b) = ...`) and assignment destructuring to existing variables
@@ -282,9 +290,8 @@ use the shared return buffer are rejected for RTL pipeline kernels because
 concurrent FSMDs do not share external memory.
 
 Not in the subset: dynamic array APIs (`append`, `insert`, `remove`), live
-index-preserving `ArraySlice` views, whole-array `inout` replacement (S6d
-supports element mutation only), array fields/enum payloads/tuples/optionals,
-array parameters or returns on
+index-preserving `ArraySlice` views, array fields/enum payloads/tuples/
+optionals, array parameters or returns on
 class/struct/protocol methods, arrays in actor programs, strings, generics,
 closures, ARC, throwing functions, and the full Swift standard library. Actor
 calls are the restricted S5b/S5c/S5d subset above rather than general Swift
@@ -306,21 +313,23 @@ mutating value methods and protocol properties, actors with state/init/mailbox
 calls, multiple instances/aliases,
 `async let` queued/out-of-order replies and loop-reused pending sites, bounded
 `[Int]` arrays with indexed mutation, local copies, array parameters, array
-returns, helper-function arrays, `inout` array element mutation and forwarding,
-ranges, `for-in`, array iteration and slices,
+returns, helper-function arrays, `inout` array element mutation, forwarding,
+whole-array replacement and recursive inout fills, ranges, `for-in`, array
+iteration and slices,
 mutual recursion, non-scalar/multi-argument printing, compared against
 `swiftc -O` when it is installed), and Verilator runs of non-recursive,
 self-recursive, struct-return, SCC-mutual, short-circuit, optional-switch,
 nested-pattern, boolean-condition, multi-clause, optional-constructor,
 Verilog-keyword-name, reference-class, protocol, mutating-value, multi-instance
 actor, queued actor, protocol-default, bounded-array, array-parameter/return,
-`inout`-array and range/slice RTL with Yosys synthesis when installed.
+`inout`-array element/replacement and range/slice RTL with Yosys synthesis when
+installed.
 The frontend is enabled in the Makefile build with `MICRO` containing
 `swift` (`CF_MICRO_SWIFT`); the embeddable meson build sets it to 0.
 
 ## Next
 
-Next: whole-array `inout` replacement with count write-back, dynamic collection
-APIs and live slice views, or the remaining Swift features (strings, generics,
-closures and ARC, associated types), keeping the micro Q2 conformance gate in
-sync.
+Next: dynamic array APIs (S6e: `append`, `insert`, `remove`, `isEmpty`,
+`first`/`last`), live slice views, or the remaining Swift features (strings,
+generics, closures and ARC, associated types), keeping the micro Q2 conformance
+gate in sync.

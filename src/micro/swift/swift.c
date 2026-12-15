@@ -288,6 +288,10 @@ typedef struct {
      * inout_allowed clear and reject the keyword with a diagnostic. */
     unsigned sig_inout_mask;
     int inout_allowed;
+    /* S6f: count flop slots of the current function's inout [Int] parameters,
+     * in parameter order, written back after the nominal return words. */
+    unsigned inout_count_slots[16];
+    int ninout_count;
     int cap_cores[CF_RT_CAP_COUNT];
     int arena_ready;
     uint32_t arena_off;
@@ -464,8 +468,15 @@ static uint16_t sw_alloc_object(SwiftParser *p, SwClass *cd, int line) {
     return sw_alloc_words(p, cd->total_nvals, cd->name, line);
 }
 
+static void sw_write_slot(unsigned slot, uint16_t value);
+
+/* `borrowed` lists the caller variables passed as inout [Int] parameters, in
+ * parameter order. The callee returns its nominal words first, then one live
+ * count per inout parameter, so the caller writes those counts back into its
+ * own count slots (S6f). */
 static SwVal sw_call_flat(SwiftParser *p, unsigned core, const uint16_t *flat,
-                          unsigned nf, int ret_type, int line) {
+                          unsigned nf, int ret_type, SwVar **borrowed,
+                          unsigned nborrow, int line) {
     if (nf > MAX_CALL_ARGS) cf_die(line, "swift: too many flattened arguments");
     for (unsigned i = 0; i < nf; i++) {
         uint16_t arg = sw_node(OP_ARG, 0, (uint8_t)i, flat[i], WIRE_NONE,
@@ -479,13 +490,19 @@ static SwVal sw_call_flat(SwiftParser *p, unsigned core, const uint16_t *flat,
     memset(&r, 0, sizeof(r));
     r.type = ret_type;
     int nret = sw_type_nvals(p, ret_type);
-    if (nret > 1) {
+    if (nret > 1 || nborrow > 0) {
         r.n = nret;
         sw_ensure_retbuf(p);
         uint8_t aux = sw_mem_aux_i64();
         for (int i = 0; i < nret; i++)
             r.w[i] = sw_node(OP_MEM_LD, FLAG_PURE, aux, call, WIRE_NONE,
                              WIRE_NONE, (int32_t)(i * 8));
+        for (unsigned k = 0; k < nborrow; k++) {
+            uint16_t count = sw_node(OP_MEM_LD, FLAG_PURE, aux, call,
+                                     WIRE_NONE, WIRE_NONE,
+                                     (int32_t)((nret + (int)k) * 8));
+            sw_write_slot(borrowed[k]->slots[1], count);
+        }
     } else {
         r.n = 1;
         r.w[0] = call;
@@ -600,7 +617,7 @@ static uint16_t sw_cap_call(SwiftParser *p, CfRtCap cap, const uint16_t *args,
     int cid = p->cap_cores[cap];
     if (cid < 0) cf_die(line, "internal: Swift runtime capability '%s' was not prepared",
                         cf_rt_cap_name(cap));
-    SwVal r = sw_call_flat(p, (unsigned)cid, args, nargs, 0, line);
+    SwVal r = sw_call_flat(p, (unsigned)cid, args, nargs, 0, NULL, 0, line);
     return r.w[0];
 }
 
@@ -1637,6 +1654,12 @@ static SwVal sw_call(SwiftParser *p, SwFunc *f, SwVal *args, unsigned nargs,
                     cf_die(line, "swift: overlapping inout access to '%s' is not in "
                            "the S6d subset", args[i].lv_var->name);
             borrowed[nborrow++] = args[i].lv_var;
+            /* S6f: an inout callee can replace the array with one of a
+             * different length, so the caller's literal capacity is no
+             * longer a static bound for later constant indices/slices. */
+            if (p->types[args[i].lv_var->type].inner != 0)
+                args[i].lv_var->type =
+                    sw_type_intern(p, SW_T_ARRAY, SW_TYPE_INT, 0);
             /* Borrow: pass the caller's pointer and live count unchanged. */
             for (int j = 0; j < 2; j++) {
                 if (nf == MAX_CALL_ARGS)
@@ -1656,7 +1679,8 @@ static SwVal sw_call(SwiftParser *p, SwFunc *f, SwVal *args, unsigned nargs,
             flat[nf++] = a.w[j];
         }
     }
-    return sw_call_flat(p, f->core, flat, nf, f->ret_type, line);
+    return sw_call_flat(p, f->core, flat, nf, f->ret_type, borrowed,
+                        nborrow, line);
 }
 
 /* --- expressions --------------------------------------------------------- */
@@ -1750,7 +1774,7 @@ static SwVal sw_class_construct(SwiftParser *p, SwClass *cd, int line) {
                 flat[nf++] = a.w[j];
             }
         }
-        (void)sw_call_flat(p, cd->init.core, flat, nf, 0, line);
+        (void)sw_call_flat(p, cd->init.core, flat, nf, 0, NULL, 0, line);
     }
     SwVal out;
     memset(&out, 0, sizeof(out));
@@ -1781,7 +1805,7 @@ static SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m,
             flat[nf++] = a.w[j];
         }
     }
-    return sw_call_flat(p, m->core, flat, nf, m->ret_type, line);
+    return sw_call_flat(p, m->core, flat, nf, m->ret_type, NULL, 0, line);
 }
 
 static SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
@@ -1815,7 +1839,7 @@ static SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_
         }
     }
     if (!m->is_mutating)
-        return sw_call_flat(p, m->core, flat, nf, m->ret_type, line);
+        return sw_call_flat(p, m->core, flat, nf, m->ret_type, NULL, 0, line);
     if (!self.lv_var)
         cf_die(line, "swift: mutating method '%s.%s' requires a variable or field receiver",
                type_name, m->name);
@@ -1884,7 +1908,7 @@ static void sw_proto_case(SwiftParser *p, uint16_t tag_wire, int tag,
         if (nf == MAX_CALL_ARGS) cf_die(line, "swift: too many flattened arguments");
         flat[nf++] = argflat[k];
     }
-    SwVal res = sw_call_flat(p, impl->core, flat, nf, ret_type, line);
+    SwVal res = sw_call_flat(p, impl->core, flat, nf, ret_type, NULL, 0, line);
     for (int j = 0; j < nret; j++) sw_write_slot(result_slots[j], res.w[j]);
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
@@ -1952,7 +1976,7 @@ static void sw_proto_case_default(SwiftParser *p, uint16_t tag_wire, int tag,
         if (nf == MAX_CALL_ARGS) cf_die(line, "swift: too many flattened protocol arguments");
         flat[nf++] = argflat[k];
     }
-    SwVal res = sw_call_flat(p, impl->core, flat, nf, impl->ret_type, line);
+    SwVal res = sw_call_flat(p, impl->core, flat, nf, impl->ret_type, NULL, 0, line);
     for (int j = 0; j < nret; j++) sw_write_slot(result_slots[j], res.w[j]);
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
@@ -3345,7 +3369,10 @@ static void sw_emit_return(SwiftParser *p, int has_value, SwVal value, int line)
         return;
     }
     int nret = sw_type_nvals(p, p->cur_ret_type);
-    if (nret > 1) {
+    int nwb = p->ninout_count;
+    if (nret > 1 || nwb > 0) {
+        if (nret + nwb > SW_RETBUF_WORDS)
+            cf_die(line, "swift: inout count write-back exceeds the return buffer");
         sw_ensure_retbuf(p);
         SwVal v;
         memset(&v, 0, sizeof(v));
@@ -3361,6 +3388,14 @@ static void sw_emit_return(SwiftParser *p, int has_value, SwVal value, int line)
         for (int i = 0; i < nret; i++) {
             uint16_t base = sw_retbuf_addr(p);
             sw_node(OP_MEM_ST, 0, aux, base, WIRE_NONE, v.w[i], (int32_t)(i * 8));
+        }
+        /* S6f: the live count of each inout [Int] parameter follows the
+         * nominal return words so the caller can write it back. */
+        for (int k = 0; k < nwb; k++) {
+            uint16_t base = sw_retbuf_addr(p);
+            sw_node(OP_MEM_ST, 0, aux, base, WIRE_NONE,
+                    sw_read_slot(p->inout_count_slots[k]),
+                    (int32_t)((nret + k) * 8));
         }
         uint16_t base = sw_retbuf_addr(p);
         sw_node(OP_RET, 0, 0, base, WIRE_NONE, WIRE_NONE, 0);
@@ -4432,9 +4467,6 @@ static void sw_stmt(SwiftParser *p) {
             if (sw_is_array(p, v->type)) {
                 if (path_n != 0)
                     cf_die(path_line, "swift: array members are not assignable in S6a");
-                if (v->is_inout)
-                    cf_die(path_line, "swift: cannot reassign inout array parameter '%s' "
-                           "in the S6d subset", v->name);
                 value = sw_convert(p, value, v->type, path_line);
                 sw_array_store(p, v, value, path_line);
                 return;
@@ -5516,6 +5548,7 @@ static void sw_function(SwiftParser *p) {
     p->cur_ret_type = ret_type;
     p->in_top_level = 0;
     core->start_node = g_cf.node_count;
+    p->ninout_count = 0;
     int slot = 0;
     for (unsigned i = 0; i < nparams; i++) {
         SwVar *v = &p->vars[p->var_count++];
@@ -5527,8 +5560,13 @@ static void sw_function(SwiftParser *p) {
         if (sw_is_array(p, ptypes[i])) {
             if ((f->inout_mask >> i) & 1u) {
                 /* S6d: borrow the caller's pointer/count so element writes
-                 * land in the caller's storage; no private copy is made. */
+                 * land in the caller's storage; no private copy is made.
+                 * S6f: remember the count slot so the return path can send
+                 * the live count back for whole-array replacement. */
                 v->is_inout = 1;
+                if (p->ninout_count == 16)
+                    cf_die(line, "swift: too many inout parameters");
+                p->inout_count_slots[p->ninout_count++] = v->slots[1];
                 continue;
             }
             uint32_t off = sw_array_alloc_site(p, SW_MAX_ARRAY,
@@ -5587,6 +5625,7 @@ static void sw_emit_default_callable(SwiftParser *p, SwProtocol *pr, SwFunc *f,
     int saved_top = p->in_top_level;
     p->core = core;
     p->var_count = 0;
+    p->ninout_count = 0;
     p->cur_ret_type = f->ret_type;
     p->in_top_level = 0;
     core->start_node = g_cf.node_count;
@@ -5695,6 +5734,7 @@ static void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
     int saved_top = p->in_top_level;
     p->core = core;
     p->var_count = 0;
+    p->ninout_count = 0;
     p->cur_ret_type = f->ret_type;
     p->in_top_level = 0;
     core->start_node = g_cf.node_count;
@@ -5820,6 +5860,7 @@ static void sw_emit_value_callable(SwiftParser *p, const char *type_name,
     int saved_mut_self = p->mut_self_n;
     p->core = core;
     p->var_count = 0;
+    p->ninout_count = 0;
     p->cur_ret_type = f->ret_type;
     p->in_top_level = 0;
     core->start_node = g_cf.node_count;
@@ -6430,6 +6471,7 @@ void swift_compile_pipeline(const char *source, const char *path) {
     memset(&p.lex.t, 0, sizeof(p.lex.t));
     sw_next(&p.lex);
     p.var_count = 0;
+    p.ninout_count = 0;
     p.break_depth = 0;
     int main_started = 0;
     p.core = main;
