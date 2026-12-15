@@ -90,26 +90,30 @@ S2 additions:
   converted, then loaded back for dispatch. Mutating methods, mutating `self`
   assignments, protocol properties/initializers, protocol extensions and
   associated types are outside this slice and diagnosed.
-- actors (S5b, runtime-first on the Phase G actor layer): `actor Name { var
+- actors (S5b/S5c, runtime-first on the Phase G actor layer): `actor Name { var
   field: Type; init(...) { ... }; func method(...) -> Int { ... } }`,
   flattened stored state that persists across messages, actor-isolated fields
   accessed via `self` inside methods, `init` with optional Int parameters,
   methods with Int parameters returning Int (or omitting the return), and
   top-level construction/method calls. `await` is accepted before a call for
   Swift-source parity and lowers to a serialized request/reply mailbox
-  exchange. One hardware instance is created per actor declaration (a second
-  construction is diagnosed); a shared `__actor_dispatch` FSMD polls the
-  per-actor mailboxes with `cfrt_actor_ready`/`recv`, executes the matching
-  method case, and sends a two-word (low/high 32-bit) Int reply through
-  `cfrt_actor_send`. Natively the dispatcher runs in a pthread so the main
-  script and actor state machines execute concurrently; on RTL `main` and
+  exchange. Each construction site gets its own hardware instance (up to four
+  per actor declaration and eight total): actor values carry the instance id,
+  aliases (`let b = a`) share that instance, and each instance has a dedicated
+  mailbox and flattened state slots in the shared `__actor_dispatch` FSMD.
+  The dispatcher scans ready mailboxes from a rotating cursor (the same
+  round-robin policy as `cfrt_actor_next`), executes the matching
+  instance/method case, and sends a two-word (low/high 32-bit) Int reply
+  through `cfrt_actor_send`. Natively the dispatcher runs in a pthread so the
+  main script and actor state machines execute concurrently; on RTL `main` and
   `__actor_dispatch` are two pipeline kernels connected by one `cf_fifo_*`
-  mailbox per actor plus a reply mailbox. Actor construction and method calls
-  must be at top level; actor fields are isolated from the caller; calling a
-  method on `self`, actor inheritance/protocol conformance, non-Int message
-  parameters/returns, and default field values are diagnosed. There is no
-  preemption, no shared-memory access to actor fields, and no async task
-  spawning beyond the serialized mailbox call model.
+  mailbox per actor instance plus a reply mailbox. Actor construction and
+  method calls must be at top level; actor fields are isolated from the caller;
+  calling a method on `self`, actor inheritance/protocol conformance, non-Int
+  message parameters/returns, default field values and construction beyond the
+  instance bounds are diagnosed. There is no preemption, no shared-memory
+  access to actor fields, and no async task spawning beyond the serialized
+  mailbox call model.
 - tuples: `(Int, Int)` types, `(a, b)` literals, `.0`/`.1` field access and
   assignment, tuple parameters and returns, declaration destructuring
   (`let (a, b) = ...`) and assignment destructuring to existing variables
@@ -165,12 +169,13 @@ in order (and prints nothing for case names, booleans or `nil`), while native
 output matches Swift's textual formatting.
 
 Swift actors also reach RTL. `--verilog` emits `module main`, one
-`module __actor_dispatch` FSMD, one `cf_fifo___cf_sw_actor_<Name>` channel per
-actor and one `cf_fifo___cf_sw_actor_reply` channel, wired by `cf_top`; the two
-pipeline kernels start together and the script sends the dispatcher a stop
-header after the last awaited call. Native execution starts the same dispatcher
-core in a pthread before the top-level script and joins it after the stop
-header, so both paths exercise the same mailbox send/receive/ready contract.
+`module __actor_dispatch` FSMD, one `cf_fifo___cf_sw_actor_<Name>_<n>` channel
+per actor instance and one `cf_fifo___cf_sw_actor_reply` channel, wired by
+`cf_top`; the two pipeline kernels start together and the script sends the
+dispatcher a stop header after the last awaited call. Native execution starts
+the same dispatcher core in a pthread before the top-level script and joins it
+after the stop header, so both paths exercise the same mailbox
+send/receive/ready contract.
 Actor methods can call ordinary scalar helper functions; aggregate helpers that
 use the shared return buffer are rejected for RTL pipeline kernels because
 concurrent FSMDs do not share external memory.
@@ -190,18 +195,18 @@ lowering side by side and requires identical checksums.
 cases (including tuple assignment, short-circuit operators, optional switch,
 optional binding destructuring, nested optional patterns, optional `.some`/
 `.none` constructors, Bool semantics, multi-clause `if`/`while let`, reference
-classes, class/struct/enum protocols, actors with state/init/mailbox calls,
-mutual recursion, non-scalar/multi-argument printing, compared against
-`swiftc -O` when it is installed), and Verilator runs of non-recursive,
-self-recursive, struct-return, SCC-mutual, short-circuit, optional-switch,
-nested-pattern, boolean-condition, multi-clause, optional-constructor,
-Verilog-keyword-name, reference-class, protocol and actor RTL.
+classes, class/struct/enum protocols, actors with state/init/mailbox calls and
+multiple instances/aliases, mutual recursion, non-scalar/multi-argument
+printing, compared against `swiftc -O` when it is installed), and Verilator
+runs of non-recursive, self-recursive, struct-return, SCC-mutual,
+short-circuit, optional-switch, nested-pattern, boolean-condition, multi-clause,
+optional-constructor, Verilog-keyword-name, reference-class, protocol and
+multi-instance actor RTL with Yosys synthesis when installed.
 The frontend is enabled in the Makefile build with `MICRO` containing
 `swift` (`CF_MICRO_SWIFT`); the embeddable meson build sets it to 0.
 
 ## Next
 
-Next: S5 polish (multiple actor instances and queued/nonblocking sends on the
-actor runtime) or the remaining Swift features (mutating protocol/struct
-methods, protocol properties, collections, generics and ARC), keeping the micro
-Q2 conformance gate in sync.
+Next: S5d queued/nonblocking actor calls (`async let`/pending replies) or the
+remaining Swift features (mutating protocol/struct methods, protocol properties,
+collections, generics and ARC), keeping the micro Q2 conformance gate in sync.

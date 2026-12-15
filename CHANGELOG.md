@@ -22,6 +22,15 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift S5c multi-instance actors**: actor construction sites now allocate
+  independent hardware instances with per-instance request mailboxes,
+  flattened dispatcher state slots and runtime instance handles; aliases share
+  the same instance. The dispatcher scans ready mailboxes from a rotating
+  cursor matching the `cfrt_actor_next` round-robin policy; Verilog's channel
+  bound was raised to 16. The subset caps four instances per declaration and
+  eight total. Added swiftc-oracle, negative-diagnostic, Verilator and Yosys
+  tests for independent state and aliases; updated Swift/runtime docs, roadmap
+  and CHANGELOG.
 - **Swift S5b actors**: added `actor` declarations with flattened stored state,
   explicit `init`, actor-isolated methods, top-level construction/`await`
   method calls and helper calls. Calls serialize through `cfrt_actor_*`

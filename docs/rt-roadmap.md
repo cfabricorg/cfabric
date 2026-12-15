@@ -470,7 +470,8 @@ bookkeeping.
 | Slice | Work | Acceptance |
 | :--- | :--- | :--- |
 | **S5a** ✅ | Runtime-first actor layer: `cfrt_actor_init/send/recv/ready/next` over the existing channel ports and lowered scheduler body. | `tests/backends/fpga/test_actor.py` runs backpressure and stateful round-robin scheduling natively and in Verilator (**8256** and **88802508**), checks one `cf_fifo_*` module per mailbox with no duplicate BRAM, and `make test-rt` checks mailbox edges plus both scheduler spellings sharing one lowered body. One-mailbox design: 311 LUTs / 2 BRAM; three actors + scheduler: 1,472 LUTs / 6 BRAM on iCE40. |
-| **S5b** ✅ | Swift `actor` syntax lowered onto S5a: stored state, `init`, actor-isolated methods, serialized mailbox calls, state retained across messages. | `test_swift` compares actor state/init/mailboxes with `swiftc -O` when installed and runs native plus Verilator actor designs with two-way request/reply mailboxes, a shared dispatcher FSMD, helper calls, negative/large Int payloads and flattened struct/Bool/optional fields. One declaration is one hardware instance; actor calls are top-level and await is synchronous; fields are isolated, and actor/self-call/protocol/non-Int cases are diagnosed. No preemption, async task spawning or shared-memory access to actor fields. |
+| **S5b** ✅ | Swift `actor` syntax lowered onto S5a: stored state, `init`, actor-isolated methods, serialized mailbox calls, state retained across messages. | `test_swift` compares actor state/init/mailboxes with `swiftc -O` when installed and runs native plus Verilator actor designs with two-way request/reply mailboxes, a shared dispatcher FSMD, helper calls, negative/large Int payloads and flattened struct/Bool/optional fields. Actor calls are top-level and await is synchronous; fields are isolated, and actor/self-call/protocol/non-Int cases are diagnosed. No preemption, async task spawning or shared-memory access to actor fields. |
+| **S5c** ✅ | Multi-instance actors: one mailbox and state slot set per construction site, runtime instance handles with aliases, rotating-cursor ready scan matching `cfrt_actor_next` and a raised Verilog channel bound. | `test_swift` compares independent instances and aliases against `swiftc -O`, runs a two-instance Verilator design (three mailbox channels) plus Yosys synthesis, and diagnoses more than four instances per declaration or eight total. |
 
 S5a's contract is in [`rt-runtime.md`](rt-runtime.md): `send` is nonblocking and
 reports `0` when full, `ready` is `count != 0`, and `next` is the same
@@ -490,6 +491,16 @@ words, wait on `ready`, `recv` the reply, and execute the method case in the
 dispatcher, so state persists across messages and no direct cross-actor call is
 emitted. The cost premise held: an extra producer does not cost a second BRAM;
 the measured mailbox payload is two BRAM per depth-8 channel on iCE40.
+
+S5c lifted the one-instance-per-declaration limit: a discovery pass assigns
+each top-level construction site an instance id and mailbox
+(`cf_fifo___cf_sw_actor_<Name>_<n>`), actor handles carry that id through
+ordinary variables and aliases, and the dispatcher keeps separate flattened
+state slots per instance. A rotating cursor scans ready instance mailboxes in
+round-robin order (matching `cfrt_actor_next`'s policy) before dispatching the
+instance/method case. The Verilog channel bound rose to 16; the Swift subset
+caps four instances per declaration and eight total. Native and Verilator
+results agree on independent state per instance, aliases and mixed actor types.
 
 ## What would make this plan wrong
 

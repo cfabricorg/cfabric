@@ -69,7 +69,7 @@ static uint8_t  s_v_uns[MAX_NODES];
 /* Channels: a FIFO capability is a global array referenced only through
  * cfrt_fifo_*, and each becomes one cf_fifo_<name> module instantiated by the
  * top-level design. Collected once per translation unit. */
-#define VFIFO_MAX 8
+#define VFIFO_MAX 16
 /* Several kernels may push one channel: the write side arbitrates between them
  * and a producer that loses sees the channel as full, so its existing retry
  * loop backs off. Four is the emitted arbiter's limit. */

@@ -256,13 +256,16 @@ consumed message payloads). `make test-rt` additionally checks mailbox
 full/empty/wraparound edges, send backpressure and both scheduler spellings in
 one translation unit.
 
-The Swift frontend targets this layer in S5b: `actor` calls send a method header
-plus two 32-bit words for each `Int` argument, wait for `ready`, receive the
-two-word reply, and execute the matching method case in a shared dispatcher
-FSMD that keeps each actor's flattened fields in slots. RTL connects `main` and
-`__actor_dispatch` through one mailbox channel per actor declaration and a
-reply channel; native starts the same dispatcher core in a pthread. The
-restricted subset is documented in [`swift.md`](swift.md).
+The Swift frontend targets this layer in S5b/S5c: `actor` calls send a method
+header plus two 32-bit words for each `Int` argument, wait for `ready`, receive
+the two-word reply, and execute the matching instance/method case in a shared
+dispatcher FSMD that keeps each actor instance's flattened fields in slots.
+Each construction site gets a mailbox (`cf_fifo___cf_sw_actor_<Name>_<n>`);
+RTL connects `main` and `__actor_dispatch` through one mailbox channel per
+instance and a reply channel, and native starts the same dispatcher core in a
+pthread. The dispatcher scans ready mailboxes from a rotating cursor, matching
+the `cfrt_actor_next` round-robin policy. The restricted subset is documented
+in [`swift.md`](swift.md).
 
 ### A boolean in a wide context
 

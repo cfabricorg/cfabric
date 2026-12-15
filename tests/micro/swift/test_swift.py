@@ -113,8 +113,14 @@ def main():
          "actor calls are only supported at top level"),
         ("actor A { init() {} }; func g() -> Int { let a = A(); return 0 }; print(1)",
          "actor construction is only supported at top level"),
-        ("actor A { init() {} }; let a = A(); let b = A(); print(1)",
-         "can be constructed once in the S5b subset"),
+        ("actor A { init() {} }; let a = A(); let b = A(); let c = A(); "
+         "let d = A(); let e = A(); print(1)",
+         "can have at most 4 instances in the S5c subset"),
+        ("actor A { init() {} }; actor B { init() {} }; actor C { init() {} }; "
+         "let a1 = A(); let a2 = A(); let a3 = A(); "
+         "let b1 = B(); let b2 = B(); let b3 = B(); "
+         "let c1 = C(); let c2 = C(); let c3 = C(); print(1)",
+         "at most 8 actor instances are supported"),
         ("actor A { var x: Int; init() { self.x = 0 }; "
          "func f() -> Int { return self.g() }; func g() -> Int { return 1 } }; "
          "let a = A(); print(a.f())",
@@ -888,6 +894,28 @@ print(await l.put(7))
 20000004022
 7
 """),
+        "actor_instances": ("""actor Counter {
+    var v: Int
+    init(_ s: Int) { self.v = s }
+    func add(_ n: Int) -> Int {
+        self.v = self.v + n
+        return self.v
+    }
+}
+let a = Counter(10)
+let b = Counter(100)
+let alias = a
+print(await a.add(1))
+print(await b.add(2))
+print(await alias.add(3))
+print(await b.add(4))
+print(await a.add(5))
+""", """11
+102
+14
+106
+19
+"""),
         "actor_values": ("""struct Point { var x: Int; var y: Int }
 actor Box {
     var p: Point
@@ -984,6 +1012,17 @@ print(await b.set(9))
                 sim = subprocess.run([str(obj / "sim")], capture_output=True,
                                      text=True, timeout=120)
                 assert f"PRINTF={want}" in sim.stdout, sim.stdout
+                if shutil.which("yosys"):
+                    design = Path(tmp) / f"{name}_design.v"
+                    d = compiler("--verilog", "--lang=swift", "-e", source,
+                                 "-o", str(design))
+                    assert d.returncode == 0, d.stderr
+                    js = Path(tmp) / f"{name}.json"
+                    syn = subprocess.run(
+                        ["yosys", "-q", "-p",
+                         f"read_verilog {design}; synth_ice40 -top cf_top -json {js}"],
+                        capture_output=True, text=True, timeout=600)
+                    assert syn.returncode == 0, syn.stderr[-1200:]
 
             run_rtl("s1", "func sq(_ n: Int) -> Int { return n * n }\nprint(sq(7))", 49)
             run_rtl("fact10", "func fact(_ n: Int) -> Int {\n"
@@ -1314,6 +1353,22 @@ print(await b.set(9))
                     "let p = Rect(w: 7, h: 2)\n"
                     "total = total + p.area() + p.describe()\n"
                     "print(total)", 248)
+            run_actor_rtl("actor_instances",
+                    "actor Counter {\n"
+                    "    var v: Int\n"
+                    "    init(_ s: Int) { self.v = s }\n"
+                    "    func add(_ n: Int) -> Int { self.v = self.v + n; return self.v }\n"
+                    "}\n"
+                    "let a = Counter(10)\n"
+                    "let b = Counter(100)\n"
+                    "let alias = a\n"
+                    "var total = 0\n"
+                    "total = total + (await a.add(1))\n"
+                    "total = total + (await b.add(2))\n"
+                    "total = total + (await alias.add(3))\n"
+                    "total = total + (await b.add(4))\n"
+                    "total = total + (await a.add(5))\n"
+                    "print(total)", 252, 3)
             run_actor_rtl("actors",
                     "struct Point { var x: Int; var y: Int }\n"
                     "func twice(_ x: Int) -> Int { return x * 2 }\n"
