@@ -9,6 +9,8 @@ static CfTsBigInt *bi_new(size_t words) {
     return b;
 }
 
+static void bi_drop(CfTsBigInt *b) { free(b); }
+
 #include "bigint.h"
 
 void __cf_ts_expect_bigint(const CfTsAny *value) {
@@ -70,17 +72,6 @@ CfTsAny *__cf_ts_bigint(CfTsAny *value) {
     if (value->tag == CF_TS_STRING) return (CfTsAny *)bi_parse(value->as.string);
     cf_ts_core_error("cannot convert value to BigInt");
     return 0;
-}
-
-static uint32_t bi_div_small(uint32_t *words, uint32_t length, uint32_t divisor) {
-    uint64_t carry = 0;
-    while (length) {
-        length--;
-        carry = (carry << 32) | words[length];
-        words[length] = (uint32_t)(carry / divisor);
-        carry %= divisor;
-    }
-    return (uint32_t)carry;
 }
 
 CfTsString *__cf_ts_bigint_text(const CfTsAny *value, double radix) {
@@ -161,4 +152,61 @@ CfTsString *__cf_ts_value_text(const CfTsAny *value) {
     part.kind = CF_TS_PART_ANY;
     part.value.any = value;
     return __cf_ts_join_parts(&part, 1);
+}
+
+double fmod(double x, double y);
+
+CfTsAny *__cf_ts_arithmetic(const CfTsAny *left, const CfTsAny *right, long long op) {
+    double x, y;
+    if (left->tag == CF_TS_BIGINT || right->tag == CF_TS_BIGINT) {
+        CfTsBigInt *r;
+        if (left->tag != right->tag) cf_ts_core_error("cannot mix BigInt and number");
+        if (op == 'I' || op == 'D') {
+            CfTsBigInt *one = bi_from_double(1);
+            r = bi_add((const CfTsBigInt *)left, one, op == 'D');
+            bi_drop(one);
+        } else r = bi_calc((int)op, (const CfTsBigInt *)left, (const CfTsBigInt *)right);
+        if (!r) cf_ts_core_error("BigInt division by zero");
+        return (CfTsAny *)r;
+    }
+    x = __cf_ts_any_expect_number(left);
+    y = __cf_ts_any_expect_number(right);
+    if (op == 'N') return __cf_ts_any_from_number(-x);
+    if (op == 'I') return __cf_ts_any_from_number(x + 1);
+    if (op == 'D') return __cf_ts_any_from_number(x - 1);
+    if (op == '-') return __cf_ts_any_from_number(x - y);
+    if (op == '*') return __cf_ts_any_from_number(x * y);
+    if (op == '/') return __cf_ts_any_from_number(x / y);
+    return __cf_ts_any_from_number(fmod(x, y));
+}
+
+/* Compare the integer part exactly. Only doubles below 2^52 can have
+ * a fractional part, and those can be truncated safely in a native word. */
+static double bi_compare_number(const CfTsBigInt *a, double n) {
+    CfTsBigInt *b;
+    int order;
+    double whole = n;
+    if (n != n) return n;
+    if (n > 1.7976931348623157e308) return -1;
+    if (n < -1.7976931348623157e308) return 1;
+    if (n > -4503599627370496.0 && n < 4503599627370496.0) whole = (double)(long long)n;
+    b = bi_from_double(whole);
+    order = bi_compare(a, b);
+    bi_drop(b);
+    if (order) return order;
+    if (n == whole) return 0;
+    return n < whole ? 1 : -1;
+}
+
+double __cf_ts_numeric_compare(const CfTsAny *left, const CfTsAny *right) {
+    double a, b;
+    if (left->tag == CF_TS_BIGINT && right->tag == CF_TS_BIGINT)
+        return bi_compare((const CfTsBigInt *)left, (const CfTsBigInt *)right);
+    if (left->tag == CF_TS_BIGINT)
+        return bi_compare_number((const CfTsBigInt *)left, __cf_ts_any_expect_number(right));
+    if (right->tag == CF_TS_BIGINT)
+        return -bi_compare_number((const CfTsBigInt *)right, __cf_ts_any_expect_number(left));
+    a = __cf_ts_any_expect_number(left);
+    b = __cf_ts_any_expect_number(right);
+    return a == b ? 0.0 : a - b;
 }

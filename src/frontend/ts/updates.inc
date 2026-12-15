@@ -15,6 +15,10 @@ static TsValue updated_value(TsParser *p, TsValue old, TsValue *result) {
         TsToken op = p->lex.token;
         advance(&p->lex);
         bool postfix = op.kind == TS_INC || op.kind == TS_DEC;
+        if (postfix && boxed_numeric(old)) {
+            *result = retain_value(p, old);
+            return numeric_op(p, op.line, op.kind == TS_INC ? 'I' : 'D', old, old);
+        }
         if (postfix) *result = old = coerce(p, op.line, TY_F64, old);
         TsValue rhs = postfix ? number_value(p, 1) : expression(p, 1);
         op.kind = op.kind == TS_INC || op.kind == TS_ADD_ASSIGN ? '+' : '-';

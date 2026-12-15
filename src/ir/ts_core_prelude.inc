@@ -102,6 +102,7 @@
 "CfTsAny *__cf_ts_any_empty(bool is_null);\n"
 "CfTsAny *__cf_ts_any_from_number(double number);\n"
 "CfTsString *__cf_ts_bigint_text(const CfTsAny *value, double radix);\n"
+"CfTsAny *__cf_ts_arithmetic(const CfTsAny *left, const CfTsAny *right, long long op);\n"
 "CfTsString *__cf_ts_string_retain(CfTsString *string);\n"
 "void __cf_ts_string_release(CfTsString *string);\n"
 "bool __cf_ts_string_equal(const CfTsString *left, const CfTsString *right);\n"

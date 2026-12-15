@@ -807,6 +807,8 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "        parts[1].value.any = right;\n"
             "        return cf_ts_box_owned_string(__cf_ts_join_parts(parts, 2));\n"
             "    }\n"
+            "    if (left->tag == CF_TS_BIGINT || right->tag == CF_TS_BIGINT)\n"
+            "        return __cf_ts_arithmetic(left, right, '+');\n"
             "    return __cf_ts_any_from_number(cf_ts_core_numeric(left) + cf_ts_core_numeric(right));\n"
             "}\n"
 ,

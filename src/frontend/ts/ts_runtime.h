@@ -47,6 +47,8 @@ void __cf_ts_any_release(CfTsAny *value);
 CfTsAny *__cf_ts_any_empty(bool is_null);
 CfTsAny *__cf_ts_any_from_number(double number);
 CfTsAny *__cf_ts_bigint(CfTsAny *value);
+CfTsAny *__cf_ts_arithmetic(const CfTsAny *left, const CfTsAny *right, long long op);
+double __cf_ts_numeric_compare(const CfTsAny *left, const CfTsAny *right);
 void __cf_ts_expect_bigint(const CfTsAny *value);
 double __cf_ts_number(const CfTsAny *value);
 CfTsString *__cf_ts_bigint_text(const CfTsAny *value, double radix);

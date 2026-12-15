@@ -65,6 +65,7 @@ CfTsAny *cf_ts_box_owned_string(CfTsString *string);
 CfTsAny *__cf_ts_any_empty(bool is_null);
 CfTsAny *__cf_ts_any_from_number(double number);
 CfTsString *__cf_ts_bigint_text(const CfTsAny *value, double radix);
+CfTsAny *__cf_ts_arithmetic(const CfTsAny *left, const CfTsAny *right, long long op);
 CfTsString *__cf_ts_string_retain(CfTsString *string);
 void __cf_ts_string_release(CfTsString *string);
 bool __cf_ts_string_equal(const CfTsString *left, const CfTsString *right);

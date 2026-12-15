@@ -151,6 +151,18 @@ static TsValue bigint_literal(TsParser *p, TsToken tok) {
     return ts_value(TS_TYPE_BIGINT, string_address(p, offset));
 }
 
+static const CfTsBigInt *bigint_constant(TsValue value) {
+    if (value.type != TS_TYPE_BIGINT || g_cf.nodes[value.wire].op != OP_STR_ADDR) return NULL;
+    return (const CfTsBigInt *)(g_cf.str_pool + g_cf.nodes[value.wire].imm);
+}
+
+static TsValue folded_bigint(TsParser *p, const CfTsBigInt *b) {
+    size_t size = sizeof(CfTsBigInt) + b->length * sizeof(uint32_t);
+    uint32_t offset = literal_storage(size);
+    memcpy(g_cf.str_pool + offset, b, size);
+    return ts_value(TS_TYPE_BIGINT, string_address(p, offset));
+}
+
 static TsValue literal_value(TsParser *p, TsToken tok) {
     switch (tok.kind) {
     case TS_NUM: return number_value(p, decimal_literal(tok));

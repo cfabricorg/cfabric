@@ -5,11 +5,30 @@
 #include "cfabric_ir.h"
 #include "ts_value.h"
 #include "ts_number.h"
-#include "../../runtime/ts/bigint.h"
 
 #include <ctype.h>
 #include <limits.h>
 #include <stdlib.h>
+
+/* Bound the work of constant folding. Each operation uses at most two
+ * temporaries and copies the normalized result into the literal pool. */
+enum { TS_FOLD_WORDS = 256 };
+static uint64_t fold_storage[TS_FOLD_WORDS * 2];
+static size_t fold_used;
+
+static CfTsBigInt *bi_new(size_t words) {
+    size_t size = sizeof(CfTsBigInt) + words * sizeof(uint32_t);
+    CfTsBigInt *b = (CfTsBigInt *)(fold_storage + fold_used);
+    fold_used += (size + 7) / 8;
+    if (fold_used > sizeof(fold_storage) / 8) cf_die(0, "TypeScript: BigInt folder overflow");
+    memset(b, 0, size);
+    b->box.tag = CF_TS_BIGINT;
+    return b;
+}
+
+static void bi_drop(CfTsBigInt *b) { (void)b; }
+
+#include "../../runtime/ts/bigint.h"
 
 enum {
     TS_NAME = 256, TS_NUM, TS_STRING, TS_CONSOLE, TS_FUNCTION, TS_EXPORT, TS_LET, TS_CONST, TS_RETURN,

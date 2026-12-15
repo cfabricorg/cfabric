@@ -177,6 +177,43 @@ def test_bigint_values():
         expected=1, error="expected bigint")
 
 
+def test_bigint_arithmetic():
+    source = """
+        function main(): void {
+            let a = BigInt("18446744073709551615");
+            const b: any = 4294967297n;
+            const x = {value: a};
+            console.log(a * a);
+            console.log(a++);
+            console.log([a, a / b, a % b, -a / b, -a % b].join("/"));
+            console.log([x.value--, x.value].join("/"));
+            a -= 1n;
+            console.log([a + (-a), b + a, b - a, "x" + a].join("/"));
+            console.log([a > 18446744073709551616, a < 18446744073709551616,
+                         -0.5 < 0n, 9007199254740993n > 9007199254740992, b <= 4294967297n,
+                         1n < (0 / 0), 0n >= (-1 / 0), 3n < (1 / 0)].join("/"));
+            console.log([false ? 1n / 0n : 42n, -5n / 3n, -5n % 3n, -5 % 3].join("/"));
+            console.log(0xffffffffffffffffn * 0xffffffffffffffffn);
+        }
+    """
+    expected = ("340282366920938463426481119284349108225\n18446744073709551615\n"
+                "18446744073709551616/4294967295/1/-4294967295/-1\n"
+                "18446744073709551615/18446744073709551614\n"
+                "0/18446744078004518912/-18446744069414584318/x18446744073709551615\n"
+                "false/true/true/true/true/false/true/true\n42/-1/-2/-2\n"
+                "340282366920938463426481119284349108225\n")
+    run("--parse-only", "--lang=ts", "-e", source)
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=expected, no_opt=no_opt)
+    for expr, error in (("2n / 0n", "division by zero"), ("-1n % 0n", "division by zero"),
+                        ("BigInt(1) + 1", "cannot mix"), ("1 - 2n", "cannot mix")):
+        run("--lang=ts", "-e", f"console.log({expr});", expected=1, error=error)
+    netlist = subprocess.check_output(
+        [COMPILER, "--netlist", "--emit-only", "--lang=ts", "-e",
+         "console.log((-3n * 1234567890123456789n + 4n) / 5n);"], text=True, stderr=subprocess.STDOUT)
+    assert "STR_ADDR" in netlist and "extern=__cf_ts_arithmetic" not in netlist
+
+
 def test_dynamic_values():
     source = """
         function add(left: any, right: any): any {
@@ -1881,6 +1918,7 @@ if __name__ == "__main__":
         test_cli()
         test_strings()
         test_bigint_values()
+        test_bigint_arithmetic()
         test_dynamic_values()
         test_json()
         test_concat_lowering()

@@ -16,6 +16,30 @@ static TsValue template_literal(TsParser *p) {
     return value;
 }
 
+static bool boxed_numeric(TsValue v) {
+    return v.type == TS_TYPE_ANY || v.type == TS_TYPE_BIGINT;
+}
+
+static TsValue numeric_op(TsParser *p, int line, int kind, TsValue lhs, TsValue rhs) {
+    const CfTsBigInt *a = bigint_constant(lhs), *b = bigint_constant(rhs);
+    if (a && b && a->length <= TS_FOLD_WORDS && b->length <= TS_FOLD_WORDS) {
+        fold_used = 0;
+        const CfTsBigInt *r = bi_calc(kind, a, b);
+        /* Division by zero in a dead branch must stay a runtime check. */
+        if (r) return folded_bigint(p, r);
+    }
+    bool unary = kind == 'N' || kind == 'I' || kind == 'D';
+    TsValue args[3];
+    args[0] = coerce(p, line, TS_TYPE_ANY, lhs);
+    args[1] = unary ? args[0] : coerce(p, line, TS_TYPE_ANY, rhs);
+    args[2] = ts_value(TY_I64, constant(p, FLAG_NONNEG, kind));
+    TsValue result = runtime_call(p, CF_STR_LIT("__cf_ts_arithmetic"), TS_TYPE_ANY, args, 3);
+    if (!unary) release_value(p, args[1]);
+    release_value(p, args[0]);
+    if (lhs.type == TS_TYPE_BIGINT && rhs.type == TS_TYPE_BIGINT) result.type = TS_TYPE_BIGINT;
+    return result;
+}
+
 static TsValue operand(TsParser *p) {
     TsToken tok = p->lex.token;
     if (tok.kind == TS_TEMPLATE_HEAD || (tok.kind == TS_TEMPLATE_END && *tok.text.ptr == '`'))
@@ -38,6 +62,8 @@ static TsValue operand(TsParser *p) {
     if (take(p, '-') || take(p, '+') || take(p, '!')) {
         /* Unary operators bind tighter than every binary operator. */
         TsValue value = expression(p, 7);
+        if (tok.kind == '-' && boxed_numeric(value))
+            return numeric_op(p, tok.line, 'N', value, value);
         uint8_t type = tok.kind == '!' ? TY_BOOL : TY_F64;
         if (tok.kind == '!') value = to_condition(p, value, tok.line);
         else value = coerce(p, tok.line, type, value);
@@ -72,7 +98,7 @@ static int precedence(int kind) {
     case TS_EQ: case TS_NE: return 3;
     case '<': case '>': case TS_LE: case TS_GE: return 4;
     case '+': case '-': return 5;
-    case '*': case '/': return 6;
+    case '*': case '/': case '%': return 6;
     default: return 0;
     }
 }
@@ -235,8 +261,14 @@ static TsValue arithmetic(TsParser *p, TsToken token, TsValue lhs, TsValue rhs) 
         if (string_like(lhs) || string_like(rhs)) return concatenate(p, lhs, rhs, token.line);
         if (lhs.type == TS_TYPE_ANY || rhs.type == TS_TYPE_ANY) return dynamic_binary(p, token, lhs, rhs);
     }
+    if (boxed_numeric(lhs) || boxed_numeric(rhs))
+        return numeric_op(p, token.line, token.kind, lhs, rhs);
     lhs = coerce(p, token.line, TY_F64, lhs);
     rhs = coerce(p, token.line, TY_F64, rhs);
+    if (token.kind == '%') {
+        TsValue args[] = {lhs, rhs};
+        return runtime_call(p, CF_STR_LIT("fmod"), TY_F64, args, 2);
+    }
     uint8_t kind = token.kind == '+' ? OP_FADD : token.kind == '-' ? OP_FSUB :
                    token.kind == '*' ? OP_FMUL : OP_FDIV;
     return ts_value(TY_F64, op(p, kind, FLAG_FLOAT, lhs.wire, rhs.wire));
@@ -300,8 +332,19 @@ static TsValue expression(TsParser *p, int min_precedence) {
         TsValue rhs = expression(p, prec + 1);
         if (prec > 4) {
             lhs = arithmetic(p, tok, lhs, rhs);
-        } else if (prec == 3 && (lhs.type == TS_TYPE_ANY || rhs.type == TS_TYPE_ANY ||
-                                lhs.type == TS_TYPE_BIGINT || rhs.type == TS_TYPE_BIGINT)) {
+        } else if (bigint_constant(lhs) && bigint_constant(rhs)) {
+            int order = bi_compare(bigint_constant(lhs), bigint_constant(rhs));
+            bool test = tok.kind == TS_EQ ? order == 0 : tok.kind == TS_NE ? order != 0 :
+                        tok.kind == '<' ? order < 0 : tok.kind == '>' ? order > 0 :
+                        tok.kind == TS_LE ? order <= 0 : order >= 0;
+            lhs = ts_value(TY_BOOL, constant(p, FLAG_BOOL | FLAG_NONNEG, test));
+        } else if (prec == 4 && (boxed_numeric(lhs) || boxed_numeric(rhs))) {
+            TsValue args[2];
+            args[0] = coerce(p, tok.line, TS_TYPE_ANY, lhs);
+            args[1] = coerce(p, tok.line, TS_TYPE_ANY, rhs);
+            TsValue order = call_builtin(p, CF_STR_LIT("__cf_ts_numeric_compare"), TY_F64, args, 2);
+            lhs = ts_value(TY_BOOL, compare(p, tok.kind, order, number_value(p, 0)));
+        } else if (prec == 3 && (boxed_numeric(lhs) || boxed_numeric(rhs))) {
             lhs = dynamic_binary(p, tok, lhs, rhs);
         } else if (prec == 3 && string_like(lhs) && string_like(rhs)) {
             TsValue args[2];
