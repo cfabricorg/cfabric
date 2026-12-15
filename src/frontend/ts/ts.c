@@ -64,15 +64,15 @@ typedef struct {
     uint16_t braces[16]; /* unmatched object/block braces per interpolation */
 } TsLexer;
 
-enum TsMemberKind { TS_METHOD, TS_GETTER, TS_SETTER, TS_FIELD_INIT };
+enum TsMemberKind { TS_METHOD, TS_GETTER, TS_SETTER, TS_FIELD_INIT, TS_STATIC_METHOD };
 
 typedef struct {
     CfStr name;
     TsLexer body;
     enum TsMemberKind member_kind;
     uint32_t file;
-    uint32_t first_default, class_id;
-    uint32_t receiver_class, next_variant;
+    uint32_t first_default, class_id, static_owner;
+    uint32_t receiver_class, next_variant, result_class;
     uint8_t required, parameter_properties;
     bool rest, async, contains_await, has_closures, dynamic, arguments;
     uint32_t original_params, original_names;
@@ -136,6 +136,7 @@ typedef struct {
     bool async_body, saw_await, saw_closure, saw_receiver, saw_arguments, has_closures, in_closure;
     unsigned await_depth;
     uint32_t method_class; /* lexical owner used by super */
+    uint32_t result_class; /* UINT32_MAX until the first return */
     uint32_t concat_count;
 } TsParser;
 

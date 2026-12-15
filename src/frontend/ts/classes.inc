@@ -23,7 +23,8 @@ static int own_member(uint32_t class_id, CfStr name, enum TsMemberKind kind) {
     if (!class_id) return -1;
     const TsClass *info = &classes[class_id];
     for (uint32_t i = info->first_method; i < info->end_method; i++)
-        if (functions[i].class_id == class_id && functions[i].member_kind == kind &&
+        if ((kind == TS_STATIC_METHOD ? functions[i].static_owner : functions[i].class_id) == class_id &&
+            functions[i].member_kind == kind &&
             cf_str_eq(functions[i].name, name)) return (int)i;
     return -1;
 }
@@ -139,6 +140,8 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
     while (!take(p, '}')) {
         if (take(p, ';')) continue;
         class_modifiers(p);
+        bool is_static = cf_str_eq(p->lex.token.text, CF_STR_LIT("static")) && peek_kind(p) == TS_NAME;
+        if (is_static) advance(&p->lex);
         bool computed = take(p, '[');
         TsToken key = name_token(p);
         uint32_t key_global = 0;
@@ -157,7 +160,17 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
             if (p->lex.token.kind != '(' || cf_str_eq(key.text, CF_STR_LIT("constructor")))
                 cf_die(key.line, "TypeScript: expected an async method");
         }
-        if (!computed && p->lex.token.kind == TS_NAME &&
+        if (is_static) {
+            if (p->lex.token.kind != '(') cf_die(key.line, "TypeScript: expected a static method");
+            if (own_member(id, key.text, TS_STATIC_METHOD) >= 0)
+                cf_die(key.line, "TypeScript: duplicate static method '%.*s'", CF_STR_FMT(key.text));
+            /* Static calls take the plain function ABI, with no boxed receiver. */
+            uint32_t method = register_callable(p, key, 0, true, -1);
+            functions[method].member_kind = TS_STATIC_METHOD;
+            functions[method].static_owner = id;
+            if (async) mark_async(p, method, key.line);
+            info->end_method = g_cf.core_count;
+        } else if (!computed && p->lex.token.kind == TS_NAME &&
             (cf_str_eq(key.text, CF_STR_LIT("get")) || cf_str_eq(key.text, CF_STR_LIT("set")))) {
             enum TsMemberKind kind = cf_str_eq(key.text, CF_STR_LIT("get")) ? TS_GETTER : TS_SETTER;
             register_accessor(p, id, name_token(p), kind);

@@ -11,6 +11,7 @@ static int method_for_receiver(TsParser *p, int id, uint32_t receiver) {
     uint32_t variant = g_cf.core_count++;
     functions[variant] = *source;
     functions[variant].receiver_class = receiver;
+    functions[variant].result_class = 0;
     source->next_variant = variant;
 
     /* Only share immutable signature and source data. The ordinary lowering

@@ -37,11 +37,13 @@ static void initialize_class(TsParser *p, uint32_t id) {
     runtime_call(p, CF_STR_LIT("__cf_ts_install_member"), TY_VOID, args, 4);
     for (uint32_t i = info->first_method; i < info->end_method; i++) {
         const TsFunction *fn = &functions[i];
-        if (fn->class_id != id || fn->member_kind == TS_FIELD_INIT ||
-            cf_str_eq(fn->name, CF_STR_LIT("constructor"))) continue;
+        bool is_static = fn->static_owner == id;
+        if (!is_static && (fn->class_id != id || fn->member_kind == TS_FIELD_INIT ||
+                           cf_str_eq(fn->name, CF_STR_LIT("constructor")))) continue;
+        args[0] = is_static ? ctor : prototype;
         args[1] = ascii_literal(p, fn->name);
         args[2] = function_value(p, i);
-        args[3] = ts_value(TY_I64, constant(p, FLAG_NONNEG, fn->member_kind));
+        args[3] = ts_value(TY_I64, constant(p, FLAG_NONNEG, is_static ? TS_METHOD : fn->member_kind));
         runtime_call(p, CF_STR_LIT("__cf_ts_install_member"), TY_VOID, args, 4);
         release_value(p, args[2]);
     }

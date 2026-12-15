@@ -134,6 +134,7 @@ static void lower_function(TsParser *p, uint32_t id) {
     p->lex = functions[id].body;
     p->file = functions[id].file;
     p->method_class = functions[id].class_id;
+    p->result_class = UINT32_MAX;
     p->async_body = functions[id].async;
     p->needs_super = classes[p->method_class].base && !classes[p->method_class].function_constructor &&
                      cf_str_eq(functions[id].name, CF_STR_LIT("constructor"));
@@ -191,6 +192,8 @@ static void lower_function(TsParser *p, uint32_t id) {
         release_locals(p, 0);
         uint16_t result = core->ret_type.base == TS_TYPE_ANY ? empty_value(p, false).wire : WIRE_NONE;
         emit(p, OP_RET, value_flags(core->ret_type.base), 0, result, WIRE_NONE, 0);
+    } else if (p->result_class != UINT32_MAX && !functions[id].async) {
+        functions[id].result_class = p->result_class;
     }
     if (p->needs_super) cf_die(p->lex.token.line, "TypeScript: derived constructor must call super()");
     p->method_class = 0;

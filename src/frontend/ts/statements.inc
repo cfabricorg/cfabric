@@ -325,6 +325,10 @@ static bool lower_statement(TsParser *p) {
         if (value.type == TY_VOID && p->core->ret_type.base == TS_TYPE_ANY)
             value = empty_value(p, false);
         value = coerce(p, tok.line, p->core->ret_type.base, value);
+        /* An annotation can name a base class. Only specialize a caller
+         * when the actual returned values agree on an exact receiver. */
+        if (p->result_class == UINT32_MAX) p->result_class = value.class_id;
+        else if (p->result_class != value.class_id) p->result_class = 0;
         syntax_end(p);
         if (p->cleanup && run_cleanups(p, NULL)) return true;
         release_locals(p, 0);

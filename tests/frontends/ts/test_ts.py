@@ -942,6 +942,27 @@ def test_inheritance():
 
 
 def test_classes():
+    static_methods = """
+        class TypeInfo {
+            constructor(public name: string) {}
+            static float(bits: 32 | 64): TypeInfo {
+                return new TypeInfo(bits === 32 ? "float" : "double");
+            }
+            static width(bits = 32): number { return bits / 8; }
+            width(): number { return 7; }
+            toString(): string { return this.name; }
+        }
+        class Derived extends TypeInfo { width(): number { return 9; } }
+        function pick(flag: boolean): TypeInfo {
+            if (flag) return new Derived("sub");
+            return new TypeInfo("base");
+        }
+        const f = TypeInfo.width;
+        console.log(Derived.float(64).toString(), TypeInfo.width(), new TypeInfo("t").width(), f(16));
+        console.log(pick(true).width(), pick(false).width());
+    """
+    run("--parse-only", "--lang=ts", "-e", static_methods)
+    run("--lang=ts", "-e", static_methods, stdout="double 4 7 2\n9 7\n")
     properties = """
         type BitSize = number;
         interface Named { name: string; }

@@ -373,6 +373,7 @@ static TsValue call_arguments(TsParser *p, TsToken name, uint8_t kind, int id, c
         runtime_call(p, CF_STR_LIT("__cf_ts_guard"), TY_VOID, NULL, 0);
     } else if (kind == OP_CORE_CALL) begin_throwing_call(p);
     TsValue result = emit_call(p, kind, id, sig, args);
+    if (fn) result.class_id = fn->result_class;
     bool constructor = receiver && cf_str_eq(fn->name, CF_STR_LIT("constructor"));
     for (unsigned i = constructor ? 1 : 0; i < sig.count; i++) release_value(p, args[i]);
     if (fn && fn->async)
@@ -512,6 +513,22 @@ static TsValue error_value(TsParser *p, TsToken name) {
     return out;
 }
 
+static TsValue class_reference(TsParser *p, uint32_t owner) {
+    if (p->lex.token.kind == '.') {
+        TsLexer look = p->lex;
+        advance(&look);
+        TsToken key = look.token;
+        int id = class_member(owner, key.text, TS_STATIC_METHOD);
+        if (id >= 0) {
+            p->lex = look;
+            advance(&p->lex);
+            if (take(p, '(')) return call_arguments(p, key, OP_CORE_CALL, id, NULL);
+            return function_value(p, id);
+        }
+    }
+    return class_value(p, owner);
+}
+
 static TsValue parse_call(TsParser *p, TsToken name) {
     check_runtime_binding(p, name);
     uint8_t kind = OP_CORE_CALL;
@@ -540,7 +557,7 @@ static TsValue parse_call(TsParser *p, TsToken name) {
                 return base_constructor_call(p, name, binding->id);
             }
         }
-        return class_value(p, binding->id);
+        return class_reference(p, binding->id);
     }
     if (binding && (binding->kind == TS_NAMESPACE || binding->kind == TS_FORWARD_NAMESPACE) && take(p, '.')) {
         TsToken member;
@@ -558,7 +575,7 @@ static TsValue parse_call(TsParser *p, TsToken name) {
             if (!item) cf_die(member.line, "TypeScript: '%.*s' is not exported by '%.*s'",
                               CF_STR_FMT(member.text), CF_STR_FMT(name.text));
         } while (item->kind == TS_NAMESPACE && take(p, '.'));
-        if (item->kind == TS_CLASS_DECL) return class_value(p, item->id);
+        if (item->kind == TS_CLASS_DECL) return class_reference(p, item->id);
         if (item->kind == TS_BUILTIN) return item->lower(p, item->id, member.line);
         if (global_binding(item))
             return retain_value(p, global_value(p, item->id));
