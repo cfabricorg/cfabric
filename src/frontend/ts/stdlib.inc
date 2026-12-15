@@ -2,6 +2,7 @@
  * retain the lowering callback, and only calls introduce runtime references. */
 #include "node_fs.inc"
 #include "node_path.inc"
+#include "node_child_process.inc"
 
 typedef struct {
     const char *name, *alias;
@@ -11,6 +12,8 @@ typedef struct {
 } TsBuiltinModule;
 
 static const TsBuiltinModule stdlib_modules[] = {
+    {"node:child_process", "child_process", child_methods,
+     sizeof(child_methods) / sizeof(*child_methods), parse_child_call},
     {"node:path", "path", path_methods, sizeof(path_methods) / sizeof(*path_methods), parse_path_call},
     {"node:fs", "fs", fs_methods, sizeof(fs_methods) / sizeof(*fs_methods), parse_fs_call},
 };

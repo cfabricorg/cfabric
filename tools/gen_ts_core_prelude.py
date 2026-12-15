@@ -79,6 +79,7 @@ static void cf_ts_core_expect_tag(const CfTsAny *value, int tag, const char *nam
 typedef struct {
     CfTsAny value;
     CfTsCollection collection;
+    CfTsAny *events; /* private, owned by a buffered event source */
 } TsAggregate;
 
 /* The property lookup both object_set and any_get use: open addressing over a

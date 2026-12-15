@@ -144,9 +144,6 @@ static TsValue literal_value(TsParser *p, TsToken tok) {
     }
 }
 
-/* Preserve the native signature. An omitted argument is supplied by the
- * caller. An explicitly passed boxed value defaults only for undefined. */
-
 static TsValue object_key(TsParser *p) {
     TsToken token = p->lex.token;
     if (take(p, TS_STRING)) return string_literal(p, token);

@@ -41,6 +41,23 @@ expression literals, `for...of` and `try` statements. It does not implement the
 entire TypeScript grammar. Use `--emit-only` to check the native compilation
 path, which still requires supported operations and resolvable imports.
 
+## Child processes
+
+Import `execSync`, `spawnSync` or `spawn` from `node:child_process` or
+`child_process` on POSIX. Only `execSync` passes the command to a shell.
+The spawn functions take a program name and an optional string argument
+array. Supported options are `cwd` and `encoding` (`utf8`, `utf-8` or the
+default `buffer`). `execSync` returns stdout and exits on a failed command.
+`spawnSync` returns an object with `pid`, `stdout`, `stderr`, `status` and,
+for a launch failure, `error`.
+
+The supported `spawn` pattern is **blocking**. The child receives EOF on
+stdin and finishes before the call returns. Registering a listener delivers
+the buffered `stdout` or `stderr` data as one chunk, a launch `error`, or
+the `close` status. Listeners can be inline arrows capturing locals or
+declared functions. Interactive input, live streaming and event-loop
+scheduling are unsupported.
+
 ## POSIX paths
 
 Import `node:path` (or `path`) as a default, namespace or named import.

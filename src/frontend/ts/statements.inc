@@ -12,7 +12,6 @@ static void console_log_start(TsParser *p) {
 
 static void console_log_end(TsParser *p) {
     expect(p, ')', "')' after console.log argument");
-    expect(p, ';', "';' after console.log");
 }
 
 static uint32_t store_string(TsToken literal) {
@@ -251,6 +250,7 @@ static bool lower_statement(TsParser *p) {
     if (take(p, ';')) return false;
     if (tok.kind == TS_CONSOLE) {
         console_log(p);
+        expect(p, ';', "';' after console.log");
         return false;
     }
     if (take(p, TS_THROW)) {
@@ -273,6 +273,13 @@ static bool lower_statement(TsParser *p) {
             if (tok.line != p->lex.token.line)
                 cf_die(tok.line, "TypeScript: a return value must start on the same line as 'return'");
             value = expression(p, 1);
+        }
+        if (p->callback) {
+            expect(p, ';', "';' after callback return");
+            release_value(p, materialize(p, value));
+            release_locals(p, p->callback->first_local);
+            branch(p, OP_JMP, WIRE_NONE, p->callback->end);
+            return true;
         }
         if (value.type == TY_VOID && p->core->ret_type.base == TS_TYPE_ANY)
             value = empty_value(p, false);

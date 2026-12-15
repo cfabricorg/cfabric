@@ -106,6 +106,7 @@
 "typedef struct {\n"
 "    CfTsAny value;\n"
 "    CfTsCollection collection;\n"
+"    CfTsAny *events; /* private, owned by a buffered event source */\n"
 "} TsAggregate;\n"
 "\n"
 "/* The property lookup both object_set and any_get use: open addressing over a\n"

@@ -44,9 +44,7 @@ void __cf_ts_fs_rename(const CfTsString *from, const CfTsString *to) {
     free(old_path);
 }
 
-CfTsAny *__cf_ts_fs_read(const CfTsString *name) {
-    char *path = cf_ts_fs_path(name);
-    void *file = fopen(path, "rb");
+static CfTsAny *cf_ts_read_stream(void *file, const char *path) {
     size_t length = 0, capacity = 8192;
     CfTsAny *data;
     if (!file) cf_ts_fs_error("readFileSync", path);
@@ -64,10 +62,16 @@ CfTsAny *__cf_ts_fs_read(const CfTsString *name) {
         }
     }
     if (ferror(file) || fclose(file)) cf_ts_fs_error("readFileSync", path);
-    free(path);
     data->lifetime.refs = 1;
     data->tag = CF_TS_BUFFER;
     data->as.byte_length = length;
+    return data;
+}
+
+CfTsAny *__cf_ts_fs_read(const CfTsString *name) {
+    char *path = cf_ts_fs_path(name);
+    CfTsAny *data = cf_ts_read_stream(fopen(path, "rb"), path);
+    free(path);
     return data;
 }
 

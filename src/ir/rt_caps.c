@@ -47,6 +47,7 @@ static const char s_ts_json_unit[] =
 ;
 
 static const char s_ts_node_unit[] =
+    "#include <errno.h>\n#include <fcntl.h>\n"
 #include "ts_node_unit.inc"
 ;
 
@@ -467,6 +468,7 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "    aggregate->collection.capacity = 0;\n"
             "    aggregate->collection.entries = 0;\n"
             "    aggregate->collection.lookup = 0;\n"
+            "    aggregate->events = 0;\n"
             "    return &aggregate->value;\n"
             "}\n"
 ,
@@ -493,6 +495,7 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "    aggregate->collection.capacity = 0;\n"
             "    aggregate->collection.entries = 0;\n"
             "    aggregate->collection.lookup = 0;\n"
+            "    aggregate->events = 0;\n"
             "    return &aggregate->value;\n"
             "}\n"
 ,
@@ -557,6 +560,8 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "                    __cf_ts_string_release(collection->entries[i].key);\n"
             "                cf_ts_core_queue_release(&pending, collection->entries[i].value);\n"
             "            }\n"
+            "            CfTsAny *events = ((TsAggregate *)current)->events;\n"
+            "            if (events) cf_ts_core_queue_release(&pending, events);\n"
             "            free(collection->entries);\n"
             "            free(collection->lookup);\n"
             "        }\n"
@@ -1144,7 +1149,7 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .param_base = { TY_U32 },
         .param_ptr  = { 1 },
         .nparams    = 1,
-        .summary    = "TypeScript node:fs, node:path and Buffer (CORE, TS runtime)",
+        .summary    = "TypeScript node:fs, node:path, node:child_process and Buffer (CORE, TS runtime)",
         .kind       = CF_RT_KIND_CORE,
         .group      = CF_RT_GROUP_TS,
         .symbol     = "__cf_ts_fs_read",

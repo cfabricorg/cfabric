@@ -3,6 +3,12 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
     TsValue args[3];
     CfStr helper;
     uint8_t count = 1, result = TS_TYPE_STRING;
+    if (cf_str_eq(method.text, CF_STR_LIT("on"))) return child_listener(p, receiver, method.line);
+    if (cf_str_eq(method.text, CF_STR_LIT("end"))) {
+        expect(p, ')', "')' after child stdin.end");
+        args[0] = coerce(p, method.line, TS_TYPE_ANY, receiver);
+        return call_builtin(p, CF_STR_LIT("__cf_ts_child_end"), TY_VOID, args, 1);
+    }
     if (cf_str_eq(method.text, CF_STR_LIT("toString"))) return buffer_to_string(p, receiver, method.line);
     if (cf_str_eq(method.text, CF_STR_LIT("push"))) {
         args[0] = coerce(p, method.line, TS_TYPE_ANY, receiver);
@@ -117,6 +123,8 @@ static TsValue parse_json_call(TsParser *p) {
     return result;
 }
 
+/* Preserve the native signature. An omitted argument is supplied by the
+ * caller. An explicitly passed boxed value defaults only for undefined. */
 static TsValue apply_default(TsParser *p, TsValue arg, TsToken fallback) {
     if (arg.type != TS_TYPE_ANY || fallback.kind == TS_UNDEFINED) return arg;
     TsValue args[] = {arg, empty_value(p, false)};

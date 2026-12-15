@@ -964,6 +964,51 @@ def test_packages():
         run("--parse-only", "--lang=ts", "-e", 'export {default as foo} from "./missing.js";')
 
 
+def test_child_process():
+    if os.name != "posix":
+        return
+    source = r'''
+        import child, { execSync, spawn } from "node:child_process";
+        import * as cp from "child_process";
+        function onError(e: any): void { console.log(e.errno); }
+        function main(): void {
+            console.log(execSync("printf hello").toString("utf8"));
+            console.log(child.execSync("pwd", {cwd: "/", encoding: "utf8"}).trim());
+            const literal = cp.spawnSync("/bin/sh", ["-c", "printf '%s' \"$1\"", "_", "🌐 * $PATH;"]);
+            console.log(literal.stdout.toString());
+            const result = cp.spawnSync("sh", ["-c", "printf out; printf err >&2; exit 7"], {encoding:"utf8"});
+            console.log(result.stdout + ":" + result.stderr + ":" + result.status);
+            const many = child.spawnSync("sh", ["-c", "head -c 100000 /dev/zero; head -c 90000 /dev/zero >&2"]);
+            console.log(many.stdout.length + many.stderr.length);
+            let output = "";
+            let status = -1;
+            const proc = spawn("sh", ["-c", "printf first; printf second >&2; exit 8"]);
+            proc.stdout.on("data", (chunk: Buffer) => { output = chunk.toString(); });
+            proc.stderr.on("data", chunk => console.log(chunk.toString()));
+            proc.stdin.end();
+            proc.on("error", onError).on("close", (code: number) => {
+                if (code > 0) { status = code; return; }
+                status = 0;
+            });
+            console.log(output + ":" + status);
+            const bad = spawn("/no-such-command/ts-test");
+            bad.on("error", onError);
+            bad.stdout.on("data", () => { console.log("unexpected empty stream event"); });
+        }
+    '''
+    want = "hello\n/\n🌐 * $PATH;\nout:err:7\n190000\nsecond\nfirst:8\n-2\n"
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
+    with tempfile.TemporaryDirectory() as directory:
+        exe = Path(directory) / "child"
+        run("--exe", "--gc-functions", "--lang=ts", "-o", exe, "-e", source)
+        run(program=exe, stdout=want)
+    run("--lang=ts", "-e", 'import {execSync} from "child_process"; execSync("exit 6");',
+        expected=1, error="execSync failed with status 6")
+    run("--lang=ts", "-e", 'import {spawn} from "node:child_process"; spawn("sh", ["x\\0y"]);',
+        expected=1, error="null byte")
+
+
 def test_node_path():
     src = r'''
         import path, { join as combine, sep } from "node:path";
@@ -1131,6 +1176,7 @@ if __name__ == "__main__":
         test_native_imports()
         test_mixed_link()
         test_library()
+        test_child_process()
         test_packages()
         test_node_path()
         test_node_fs()

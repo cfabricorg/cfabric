@@ -852,7 +852,7 @@ def case_lisp_vm_capture_fresh(tmp):
 def case_ts_node_fresh(tmp):
     """The Node compatibility unit must match the runtime sources."""
     tool = os.path.join(ROOT, "tools", "gen_core_unit.py")
-    sources = [f"src/runtime/ts/ts_{name}.c" for name in ("utf8", "fs", "path")]
+    sources = [f"src/runtime/ts/ts_{name}.c" for name in ("utf8", "fs", "path", "child_process")]
     out = os.path.join(tmp, "ts_node_unit.inc")
     subprocess.run([sys.executable, tool, out, *sources], cwd=ROOT, check=True)
     with open(out) as generated, open(os.path.join(ROOT, "src", "ir", "ts_node_unit.inc")) as committed:

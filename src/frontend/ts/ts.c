@@ -88,7 +88,7 @@ typedef struct {
     TsLexer lex;
     IPCore *core;
     uint32_t file;
-    TsControl *control;
+    TsControl *control, *callback;
     TsLocal locals[MAX_LOCALS];
     unsigned local_count;
     unsigned depth;
@@ -169,6 +169,7 @@ static TsValue materialize(TsParser *p, TsValue value);
 #include "calls.inc"
 #include "expressions.inc"
 #include "statements.inc"
+#include "callbacks.inc"
 #include "modules.inc"
 #include "declarations.inc"
 #include "syntax.inc"
