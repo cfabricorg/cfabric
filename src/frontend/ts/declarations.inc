@@ -120,7 +120,11 @@ static void lower_function(TsParser *p, uint32_t id) {
         }
     }
     for (unsigned i = 0; i < p->local_count; i++) share_local(p, &p->locals[i]);
-    if (!statement(p)) {
+    if (functions[id].member_kind == TS_FIELD_INIT) {
+        TsValue value = coerce(p, p->lex.token.line, TS_TYPE_ANY, expression(p, 1));
+        release_locals(p, 0);
+        emit(p, OP_RET, value_flags(TS_TYPE_ANY), 0, value.wire, WIRE_NONE, 0);
+    } else if (!statement(p)) {
         if (core->ret_type.base != TY_VOID && core->ret_type.base != TS_TYPE_ANY)
             cf_die(functions[id].body.token.line, "TypeScript: '%.*s' can reach the end without returning a value",
                    CF_STR_FMT(functions[id].name));

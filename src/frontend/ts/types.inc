@@ -77,6 +77,13 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
         if (!native_spec && cf_str_eq(tok.text, CF_STR_LIT("bigint"))) return TS_TYPE_BIGINT;
         if (!native_spec) {
             const TsBinding *binding = find_binding(p->file, tok.text);
+            if (binding && binding->kind == TS_NAMESPACE && take(p, '.')) {
+                TsToken key = name_token(p);
+                const TsBinding *item = find_export(binding->id, key.text);
+                if (item && (item->kind == TS_TYPE || item->kind == TS_CLASS_DECL || item->kind == TS_ENUM_OBJECT))
+                    return TS_TYPE_ANY;
+                cf_die(key.line, "TypeScript: unknown exported type '%.*s'", CF_STR_FMT(key.text));
+            }
             int kind = collection_kind(tok.text);
             if (kind >= 0) {
                 collection_type_arguments(p, kind);
@@ -97,7 +104,9 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
                 p->depth--;
                 return TS_TYPE_ANY;
             }
-            if (cf_str_eq(tok.text, CF_STR_LIT("URL")) || cf_str_eq(tok.text, CF_STR_LIT("Buffer")) || cf_str_eq(tok.text, CF_STR_LIT("Error")) ||
+            if (cf_str_eq(tok.text, CF_STR_LIT("URL")) || cf_str_eq(tok.text, CF_STR_LIT("Buffer")) ||
+                cf_str_eq(tok.text, CF_STR_LIT("Function")) || cf_str_eq(tok.text, CF_STR_LIT("Error")) ||
+                cf_str_eq(tok.text, CF_STR_LIT("Uint8Array")) ||
                 cf_str_eq(tok.text, CF_STR_LIT("any")) || cf_str_eq(tok.text, CF_STR_LIT("unknown")) ||
                 (binding && (binding->kind == TS_TYPE || binding->kind == TS_CLASS_DECL ||
                              binding->kind == TS_ENUM_OBJECT))) return TS_TYPE_ANY;
@@ -191,13 +200,19 @@ static uint8_t parse_signature(TsParser *p, TsToken name, CfStr *names, CType *p
             } else if (optional || (!native_spec && take(p, '='))) {
                 if (default_count == MAX_CORES)
                     cf_die(param.line, "TypeScript: too many parameter defaults");
+                uint8_t parameter = 0;
                 TsToken fallback = {.kind = TS_UNDEFINED, .line = param.line};
                 if (optional) {
                     type = TS_TYPE_ANY;
                 } else {
                     fallback = p->lex.token;
                     uint8_t inferred = literal_type(fallback.kind);
-                    if (take(p, '{')) {
+                    if (take(p, TS_NAME)) {
+                        while (parameter < count && !cf_str_eq(fallback.text, names[parameter])) parameter++;
+                        if (parameter == count)
+                            cf_die(fallback.line, "TypeScript: expected a literal default or earlier parameter");
+                        inferred = params[parameter].base;
+                    } else if (take(p, '{')) {
                         expect(p, '}', "'}' in empty object default");
                         inferred = TS_TYPE_ANY;
                     } else if (take(p, '[')) {
@@ -210,7 +225,7 @@ static uint8_t parse_signature(TsParser *p, TsToken name, CfStr *names, CType *p
                     if (type == TY_VOID) type = inferred;
                     else if (type != TS_TYPE_ANY) require_type(fallback.line, type, inferred);
                 }
-                defaults[default_count++] = fallback;
+                defaults[default_count++] = (TsDefault){fallback, parameter};
             } else if (default_count != first_default) {
                 cf_die(param.line, "TypeScript: required parameter after optional parameter");
             }

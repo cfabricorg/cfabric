@@ -15,6 +15,15 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
     if (receiver.class_id) {
         int id = class_method(receiver.class_id, method.text);
         TsValue event;
+        if (id < 0 && has_field(receiver.class_id, method.text)) {
+            TsValue key = coerce(p, method.line, TS_TYPE_ANY, ascii_literal(p, method.text));
+            TsValue lookup[] = {receiver, key};
+            TsValue fn = runtime_call(p, CF_STR_LIT("__cf_ts_any_get"), TS_TYPE_ANY, lookup, 2);
+            release_value(p, key);
+            TsValue invoke[] = {fn, receiver, argument_array(p)};
+            return throwing_builtin(p, CF_STR_LIT("__cf_ts_invoke"), TS_TYPE_ANY, invoke, 3);
+        }
+        if (id < 0 && is_dirent_class(receiver.class_id) && file_type_method(p, receiver, method, &event)) return event;
         if (id < 0 && is_emitter_class(receiver.class_id) && event_method(p, receiver, method, &event)) return event;
         if (id < 0) cf_die(method.line, "TypeScript: unknown instance method '%.*s'", CF_STR_FMT(method.text));
         if (cf_str_eq(method.text, CF_STR_LIT("constructor")))
@@ -25,6 +34,7 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
     CfStr helper;
     uint8_t count = 1, result = TS_TYPE_STRING;
     TsValue event;
+    if (dirent_class && file_type_method(p, receiver, method, &event)) return event;
     if (collection_method(p, receiver, method, &event)) return event;
     if (array_callback(p, receiver, method, &event)) return event;
     if (emitter_class && event_method(p, receiver, method, &event)) return event;
@@ -213,8 +223,13 @@ static TsValue parse_json_call(TsParser *p) {
 
 /* Preserve the native signature. An omitted argument is supplied by the
  * caller. An explicitly passed boxed value defaults only for undefined. */
-static TsValue apply_default(TsParser *p, TsValue arg, TsToken fallback) {
-    if (arg.type != TS_TYPE_ANY || fallback.kind == TS_UNDEFINED) return arg;
+static TsValue default_value(TsParser *p, TsDefault fallback, const TsValue *earlier) {
+    if (fallback.token.kind == TS_NAME) return retain_value(p, earlier[fallback.parameter]);
+    return literal_value(p, fallback.token);
+}
+
+static TsValue apply_default(TsParser *p, TsValue arg, TsDefault fallback, const TsValue *earlier) {
+    if (arg.type != TS_TYPE_ANY || fallback.token.kind == TS_UNDEFINED) return arg;
     TsValue args[] = {arg, empty_value(p, false)};
     TsValue missing = runtime_call(p, CF_STR_LIT("__cf_ts_any_equal"), TY_BOOL, args, 2);
     release_value(p, args[1]);
@@ -223,7 +238,7 @@ static TsValue apply_default(TsParser *p, TsValue arg, TsToken fallback) {
     write_slot(p, arg, index);
     branch(p, OP_BRZ, missing.wire, end);
     release_value(p, arg);
-    write_slot(p, coerce(p, fallback.line, TS_TYPE_ANY, literal_value(p, fallback)), index);
+    write_slot(p, coerce(p, fallback.token.line, TS_TYPE_ANY, default_value(p, fallback, earlier)), index);
     branch(p, OP_LABEL, WIRE_NONE, end);
     return ts_value(TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, index));
 }
@@ -267,7 +282,7 @@ static TsValue call_arguments(TsParser *p, TsToken name, uint8_t kind, int id, c
                 cf_die(name.line, "TypeScript: too many arguments to '%.*s'", CF_STR_FMT(name.text));
             TsValue arg = expression(p, 1);
             if (count >= required)
-                arg = apply_default(p, arg, defaults[fn->first_default + count - required]);
+                arg = apply_default(p, arg, defaults[fn->first_default + count - required], args + (receiver != NULL));
             uint8_t type = g_cf.param_types[sig.param_offset + count].base;
             args[count] = coerce(p, name.line, type == TY_I32 ? TY_F64 : type, arg);
             count++;
@@ -281,9 +296,9 @@ static TsValue call_arguments(TsParser *p, TsToken name, uint8_t kind, int id, c
     if (count < required)
         cf_die(name.line, "TypeScript: too few arguments to '%.*s'", CF_STR_FMT(name.text));
     for (; count < fixed; count++) {
-        TsToken fallback = defaults[fn->first_default + count - required];
+        TsDefault fallback = defaults[fn->first_default + count - required];
         uint8_t type = g_cf.param_types[sig.param_offset + count].base;
-        args[count] = coerce(p, name.line, type, literal_value(p, fallback));
+        args[count] = coerce(p, name.line, type, default_value(p, fallback, args + (receiver != NULL)));
     }
     if (fn && fn->async) {
         if (fn->contains_await && !p->await_depth)
@@ -419,6 +434,7 @@ static TsValue parse_call(TsParser *p, TsToken name) {
         if (global_binding(item))
             return retain_value(p, global_value(p, item->id));
         if (item->kind != TS_FUNC) cf_die(member.line, "TypeScript: expected an exported function or constant");
+        if (p->lex.token.kind != '(') return function_value(p, item->id);
         name = member;
         id = (int)item->id;
     } else if (take(p, '.')) {

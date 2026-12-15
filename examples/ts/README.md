@@ -155,6 +155,13 @@ function main(): void {
 }
 ```
 
+`readdirSync` lists UTF-8 filenames in sorted order. Pass
+`{withFileTypes: true}` for `Dirent` objects with `name`, `parentPath` and
+file type predicates such as `isDirectory()`. `statSync` follows symlinks
+and `lstatSync` inspects the link. Both expose the same type predicates and
+numeric `size`, `mode`, `uid`, `gid`, `dev`, `ino` and `nlink` fields.
+`{throwIfNoEntry: false}` returns `undefined` for missing files.
+
 Use the global `Buffer` or import `{Buffer}` from `node:buffer`. Construct
 buffers with `Buffer.alloc(size, numericFill?)`, `Buffer.from(source)` (UTF-8
 string, numeric array or buffer), or `Buffer.concat(list)`. Test values with

@@ -32,14 +32,30 @@ static void initialize_fields(TsParser *p, TsValue instance, uint32_t id) {
     const TsClass *info = &classes[id];
     for (uint32_t i = info->first_field; i < info->end_field; i++) {
         TsField field = fields[i];
-        TsValue key = ascii_literal(p, field.key.text);
-        set_property(p, instance, key, literal_value(p, field.initial), field.key.line);
+        TsValue key = field.computed
+            ? coerce(p, field.key.line, TS_TYPE_STRING, retain_value(p, global_value(p, field.computed-1)))
+            : ascii_literal(p, field.key.text);
+        TsValue value;
+        if (field.initializer) {
+            uint32_t fn = field.initializer - 1;
+            begin_throwing_call(p);
+            value = emit_call(p, OP_CORE_CALL, fn, call_signature(OP_CORE_CALL, fn), &instance);
+            end_throwing_call(p);
+        } else value = literal_value(p, field.initial);
+        set_property(p, instance, key, value, field.key.line);
+        release_value(p, key);
     }
 }
 
 /* A default derived constructor forwards all arguments to the nearest
  * explicit constructor. Its own fields are initialized on the way back. */
 static void invoke_constructor(TsParser *p, TsToken name, TsValue instance, uint32_t id) {
+    if (id == dirent_class) {
+        TsValue args[] = {instance, argument_array(p)};
+        runtime_call(p, CF_STR_LIT("__cf_ts_dirent_init"), TY_VOID, args, 2);
+        release_value(p, args[1]);
+        return;
+    }
     if (id == emitter_class) {
         expect(p, ')', "')' after EventEmitter constructor");
         runtime_call(p, CF_STR_LIT("__cf_ts_events_init"), TY_VOID, &instance, 1);

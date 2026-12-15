@@ -59,7 +59,7 @@ static const char s_ts_error_unit[] =
 ;
 
 static const char s_ts_node_unit[] =
-    "#include <errno.h>\n#include <spawn.h>\n#include <pwd.h>\n"
+    "#include <errno.h>\n#include <spawn.h>\n#include <pwd.h>\n#include <dirent.h>\n#include <sys/stat.h>\n"
 #include "ts_node_unit.inc"
 ;
 
@@ -486,6 +486,7 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "    aggregate->callback = 0;\n"
             "    aggregate->table = 0;\n"
             "    aggregate->file_url = false;\n"
+            "    aggregate->file_type = 0;\n"
             "    aggregate->frozen = false;\n"
             "    return &aggregate->value;\n"
             "}\n"
@@ -518,6 +519,7 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "    aggregate->callback = 0;\n"
             "    aggregate->table = 0;\n"
             "    aggregate->file_url = false;\n"
+            "    aggregate->file_type = 0;\n"
             "    aggregate->frozen = false;\n"
             "    return &aggregate->value;\n"
             "}\n"

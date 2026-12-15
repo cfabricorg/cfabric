@@ -11,6 +11,7 @@ typedef struct {
 
 typedef struct {
     TsToken key, initial;
+    uint32_t computed, initializer;
 } TsField;
 
 static TsClass classes[MAX_CORES + 1]; /* zero means no known receiver */
@@ -65,6 +66,18 @@ static uint32_t new_class(TsBinding *binding, int line) {
     return id;
 }
 
+static void register_dirent_class(TsParser *p, int line) {
+    TsToken name = {CF_STR_LIT("Dirent"), TS_NAME, line};
+    dirent_class = new_class(bind_name(p, name, TS_CLASS_DECL, 0, true), line);
+}
+
+static bool is_dirent_class(uint32_t id) {
+    for (; id; id = classes[id].base) if (id == dirent_class) return true;
+    return false;
+}
+
+static const TsBinding *constructor_binding(TsParser *p, TsToken name);
+
 static void register_event_class(TsParser *p, int line) {
     TsToken name = {CF_STR_LIT("EventEmitter"), TS_NAME, line};
     TsBinding *item = bind_name(p, name, TS_CLASS_DECL, 0, true);
@@ -77,12 +90,43 @@ static bool is_emitter_class(uint32_t id) {
     return false;
 }
 
+static bool has_field(uint32_t id, CfStr name) {
+    for (; id; id = classes[id].base)
+        for (uint32_t i = classes[id].first_field; i < classes[id].end_field; i++)
+            if (!fields[i].computed && cf_str_eq(fields[i].key.text, name)) return true;
+    return false;
+}
+
+/* A field expression runs in its declaring module with a fresh receiver.
+ * Give it a private core so it cannot see locals from a constructor call. */
+static uint32_t register_field_initializer(TsParser *p, uint32_t owner) {
+    if (g_cf.core_count == MAX_CORES) cf_die(p->lex.token.line, "TypeScript: too many field initializers");
+    uint32_t id = g_cf.core_count++;
+    IPCore *core = &g_cf.cores[id];
+    cf_reset_core(core);
+    snprintf(core->name, sizeof(core->name), ".Lcf_ts_field_%u", id);
+    core->is_static = true;
+    core->no_fp_contract = true;
+    core->ret_type = abi_type(TS_TYPE_ANY);
+    core->num_params = 1;
+    core->param_offset = cf_reserve_param_types(1);
+    g_cf.param_types[core->param_offset] = abi_type(TS_TYPE_ANY);
+    CfStr receiver = CF_STR_LIT("this");
+    core->body_param_offset = cf_save_body_params(&receiver, 1);
+    functions[id] = (TsFunction){.file = p->file, .body = p->lex, .class_id = owner,
+        .member_kind = TS_FIELD_INIT, .receiver_class = owner, .required = 1};
+    p->syntax_only = true;
+    syntax_expr(p, 1);
+    p->syntax_only = false;
+    return id + 1;
+}
+
 static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
     uint32_t id = new_class(binding, name.line);
     TsClass *info = &classes[id];
     if (take(p, TS_EXTENDS)) {
         TsToken base = name_token(p);
-        const TsBinding *parent = find_binding(p->file, base.text);
+        const TsBinding *parent = constructor_binding(p, base);
         if (!parent || parent->kind != TS_CLASS_DECL || !parent->id || parent->id >= id)
             cf_die(base.line, "TypeScript: expected a previously declared base class '%.*s'", CF_STR_FMT(base.text));
         info->base = parent->id;
@@ -90,15 +134,25 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
     expect(p, '{', "'{' before class members");
     while (!take(p, '}')) {
         if (take(p, ';')) continue;
+        bool computed = take(p, '[');
         TsToken key = name_token(p);
-        bool async = cf_str_eq(key.text, CF_STR_LIT("async")) && p->lex.token.kind == TS_NAME &&
+        uint32_t key_global = 0;
+        if (computed) {
+            const TsBinding *item = find_binding(p->file, key.text);
+            if (!item || item->kind != TS_GLOBAL)
+                cf_die(key.line, "TypeScript: computed fields require a constant key");
+            key_global = item->id + 1;
+            expect(p, ']', "']' after computed field name");
+            if (p->lex.token.kind == '(') cf_die(key.line, "TypeScript: unsupported computed method");
+        }
+        bool async = !computed && cf_str_eq(key.text, CF_STR_LIT("async")) && p->lex.token.kind == TS_NAME &&
                      p->lex.token.line == key.line;
         if (async) {
             key = name_token(p);
             if (p->lex.token.kind != '(' || cf_str_eq(key.text, CF_STR_LIT("constructor")))
                 cf_die(key.line, "TypeScript: expected an async method");
         }
-        if (p->lex.token.kind == TS_NAME &&
+        if (!computed && p->lex.token.kind == TS_NAME &&
             (cf_str_eq(key.text, CF_STR_LIT("get")) || cf_str_eq(key.text, CF_STR_LIT("set")))) {
             enum TsMemberKind kind = cf_str_eq(key.text, CF_STR_LIT("get")) ? TS_GETTER : TS_SETTER;
             register_accessor(p, id, name_token(p), kind);
@@ -114,13 +168,18 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
             if (field_count == MAX_CORES) cf_die(key.line, "TypeScript: too many class fields");
             if (take(p, ':')) parse_type(p, false, false, false);
             TsToken initial = {.kind = TS_UNDEFINED, .line = key.line};
+            uint32_t initializer = 0;
             if (take(p, '=')) {
+                TsLexer start = p->lex;
                 initial = p->lex.token;
-                if (literal_type(initial.kind) == TY_VOID)
-                    cf_die(key.line, "TypeScript: expected a literal field initializer");
-                advance(&p->lex);
+                if (literal_type(initial.kind) != TY_VOID) advance(&p->lex);
+                if (literal_type(initial.kind) == TY_VOID ||
+                    (p->lex.token.kind != ';' && p->lex.token.kind != '}' && p->lex.token.line == initial.line)) {
+                    p->lex = start;
+                    initializer = register_field_initializer(p, id);
+                }
             }
-            fields[field_count++] = (TsField){key, initial};
+            fields[field_count++] = (TsField){key, initial, key_global, initializer};
             info->end_field = field_count;
             syntax_end(p);
         }

@@ -12,7 +12,7 @@ static TsValue invoke_named_callback(TsParser *p, uint32_t id) {
         bool rest = fn->rest && i + 1 == sig.count;
         TsValue value = callback_argument(p, i, rest);
         if (!rest && i >= fn->required)
-            value = apply_default(p, value, defaults[fn->first_default+i-fn->required]);
+            value = apply_default(p, value, defaults[fn->first_default+i-fn->required], args);
         args[i] = coerce(p, p->lex.token.line, g_cf.param_types[sig.param_offset+i].base, value);
     }
     TsValue result = emit_call(p, OP_CORE_CALL, id, sig, args);

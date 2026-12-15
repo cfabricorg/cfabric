@@ -95,6 +95,7 @@ typedef struct {
     CfTsAny *prototype; /* inherited data properties, excluded from own keys */
     TsCallback callback;
     TsTable *table;
+    unsigned char file_type;
     bool file_url;
     bool frozen;
 } TsAggregate;

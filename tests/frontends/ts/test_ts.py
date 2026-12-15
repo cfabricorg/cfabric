@@ -966,7 +966,7 @@ def test_classes():
         ('class A { f(){} f(){} }', "duplicate method"),
         ('class A {} console.log(new A().bad());', "unknown instance method"),
         ('class A {constructor(x){}} const a = new A();', "too few arguments"),
-        ('class A {n = f();}', "literal field initializer"),
+        ('class A {n = f();}', "unknown function 'f'"),
         ('class A {} class B {} let a = new A(); a = new B();', "changes the instance type"),
     ):
         run("--lang=ts", "-e", code, expected=1, error=error)
@@ -2388,6 +2388,71 @@ def test_node_path():
     run("--lang=ts", "-e", 'import {win32} from "node:path";', expected=1, error="not exported")
 
 
+def test_directory_entries():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        data = root / "ftest"
+        data.mkdir()
+        (data / "file").write_bytes(b"abc")
+        (data / "folder").mkdir()
+        (data / "link").symlink_to("file")
+        source = """
+            import fs from 'node:fs';
+            const extra = "ok";
+            class Entry extends fs.Dirent {
+                [extra] = 77;
+                constructor(){super("manual",1,".");}
+            }
+            const e = new Entry();
+            console.log(e.name,e.isFile(),e.ok);
+            console.log(fs.readdirSync("ftest").join());
+            for (const d of fs.readdirSync("ftest",{withFileTypes:true})) console.log(d.name,d.parentPath,d.isFile(),d.isDirectory(),d.isSymbolicLink());
+            console.log(fs.statSync("ftest/link").isFile(),fs.lstatSync("ftest/link").isSymbolicLink(),fs.statSync("ftest/file").size);
+            console.log(fs.statSync("ftest/missing",{throwIfNoEntry:false}));
+            try {fs.readdirSync("ftest/missing");} catch(err){console.log(err.code);}
+        """.replace('"ftest', '"' + str(data))
+        want = (f"manual true 77\nfile,folder,link\nfile {data} true false false\n"
+                f"folder {data} false true false\nlink {data} false false true\ntrue true 3\nundefined\nENOENT\n")
+        for no_opt in (False, True):
+            run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
+        exe = root / "directories"
+        run("--exe", "--gc-functions", "--lang=ts", "-o", exe, "-e", source)
+        run(program=exe, stdout=want)
+
+
+def test_field_expressions():
+    run("--lang=ts", "-e", """
+        import {EventEmitter} from "node:events";
+        function twice(i) {return i * 2;}
+        class Options {
+            keys = new Set<number>([1]);
+            bus = new EventEmitter();
+            array = [1,2].map(twice);
+            nested = {first:this.array[0]};
+            apply = twice;
+        }
+        const a = new Options();
+        const b = new Options();
+        a.keys.add(3);
+        a.bus.on("test", x => console.log(x));
+        a.bus.emit("test",a.nested.first);
+        console.log(a.keys.size,b.keys.size,a.array.join(),a.apply(4));
+    """, stdout="2\n2 1 2,4 8\n")
+    run("--lang=ts", "-e", """
+        function pick(base: string, dir: string = base): string {return dir;}
+        console.log(pick("a"));
+        console.log(pick("foo",undefined));
+        class Pick {
+            value;
+            constructor(base, val = base) {this.value = val;}
+            show(a, b = a) {console.log(b);}
+        }
+        const p = new Pick(12);
+        p.show(p.value);
+        console.log(p.value);
+    """, stdout="a\nfoo\n12\n12\n")
+
+
 def test_node_fs():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -2558,6 +2623,8 @@ if __name__ == "__main__":
         test_node_crypto()
         test_node_os()
         test_node_fs()
+        test_directory_entries()
+        test_field_expressions()
         test_rt_mode()
         print("TypeScript frontend tests passed")
     else:

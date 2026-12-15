@@ -45,6 +45,7 @@ static uint32_t load_builtin(TsParser *p, CfStr spec, int line) {
         p->file = id;
         if (!module->lower) register_event_class(p, line);
         else bind_name(p, (TsToken){CF_STR_LIT("default"), TS_DEFAULT, line}, TS_NAMESPACE, id, true);
+        if (module->lower == parse_fs_call) register_dirent_class(p, line);
         if (module->lower == parse_path_call)
             bind_name(p, (TsToken){CF_STR_LIT("posix"), TS_NAME, line}, TS_NAMESPACE, id, true);
         for (uint32_t j = 0; j < module->count; j++) {

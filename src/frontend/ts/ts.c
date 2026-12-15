@@ -63,7 +63,7 @@ typedef struct {
     uint16_t braces[16]; /* unmatched object/block braces per interpolation */
 } TsLexer;
 
-enum TsMemberKind { TS_METHOD, TS_GETTER, TS_SETTER };
+enum TsMemberKind { TS_METHOD, TS_GETTER, TS_SETTER, TS_FIELD_INIT };
 
 typedef struct {
     CfStr name;
@@ -188,7 +188,11 @@ static uint32_t file_count, import_used, binding_count, initializer_count;
 static TsFunction functions[MAX_CORES];
 static uint32_t class_count, field_count;
 static uint32_t global_classes[MAX_GLOBALS];
-static TsToken defaults[MAX_CORES];
+typedef struct {
+    TsToken token;
+    uint8_t parameter; /* index among the preceding explicit parameters */
+} TsDefault;
+static TsDefault defaults[MAX_CORES];
 static uint32_t default_count;
 static TsModule modules[MAX_CORES];
 static uint16_t native_methods[MAX_EXTERNS];
@@ -220,6 +224,7 @@ static bool arrow_head(TsLexer lex);
 #include "closures.inc"
 static TsValue throwing_builtin(TsParser *p, CfStr helper, uint8_t type, TsValue *args, uint8_t count);
 #include "stdlib.inc"
+static bool has_field(uint32_t id, CfStr name);
 static int class_member(uint32_t class_id, CfStr name, enum TsMemberKind kind);
 static int class_method(uint32_t class_id, CfStr name) {
     return class_member(class_id, name, TS_METHOD);
@@ -250,7 +255,7 @@ void ts_compile_pipeline(const char *source, const char *path) {
     int64_t start = cf_now_ns();
     cf_reset_ir();
     g_cf.str_used = 0;
-    emitter_class = capture_count = 0;
+    dirent_class = emitter_class = capture_count = 0;
     memset(closures, 0, sizeof(closures));
     field_count = class_count = module_count = method_count = default_count = 0;
     file_count = 1;
