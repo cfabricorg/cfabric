@@ -9,7 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[2]
 CFABRIC = ROOT / "cfabric"
 FRONTEND = {"c", "fab", "vala", "v", "tforth"}
 MICRO = {"lisp", "swift", "ts"}
@@ -24,10 +24,12 @@ def main():
         assert (ROOT / "src" / "micro" / name).is_dir(), f"missing micro/{name}"
         assert not (ROOT / "src" / "frontend" / name).exists(), \
             f"micro/{name} still under src/frontend"
-        test = ROOT / "tests" / "frontends" / "micro" / name / f"test_{name}.py"
-        assert test.is_file(), f"missing tests/frontends/micro/{name}/test_{name}.py"
+        test = ROOT / "tests" / "micro" / name / f"test_{name}.py"
+        assert test.is_file(), f"missing tests/micro/{name}/test_{name}.py"
         assert not (ROOT / "tests" / "frontends" / name).exists(), \
             f"micro/{name} tests still under tests/frontends"
+    assert not (ROOT / "tests" / "frontends" / "micro").exists(), \
+        "micro tests still under tests/micro"
 
     result = subprocess.run([str(CFABRIC), "--frontends"], capture_output=True,
                             text=True, timeout=30)

@@ -17,7 +17,7 @@ The Ada frontend (`src/micro/micro_ada.c`, `.adb`/`.ads`, `--lang ada`) targets 
 See [micro_ada_example.adb](file:///Users/lasarux/ai/projects/compilers/cfabric/tests/programs/micro_ada_example.adb).
 
 ## Verification
-Verified in `tests/frontends/micro/test_micro_conformance.py --sim` across:
+Verified in `tests/micro/test_micro_conformance.py --sim` across:
 - `ada_sum_sq` (`sum_sq(10) = 385`)
 - `ada_fib` (`fib(15) = 610`)
 - `ada_gcd` (`gcd(48, 18) = 6`)

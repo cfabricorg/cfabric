@@ -10,7 +10,7 @@ All notable changes to CFabric are recorded here. The format follows
 - **24 Micro-Language Frontends (`src/micro/`)**: Added **Odin** (`.odin` / `--lang odin`), **D** (`.d` / `--lang d`), **Ada** (`.adb`, `.ads` / `--lang ada`), and **Mojo** (`.mojo` / `--lang mojo`), bringing the experimental micro-language family to 24 frontends.
 - **Verilog-2001 FPGA HLS & Synthesis Verification**:
   - `src/fpga/verilog.c`: Split basic blocks on `OP_MEM_LD`/`OP_MEM_ST` for multi-cycle memory ordering, handled `OP_STR_ADDR` and `OP_EXTERN_CALL`, and connected testbench memory + `data_arena` preloading.
-  - Verified **55/55** micro-conformance kernels (`tests/frontends/micro/test_micro_conformance.py`) across native execution and Verilator simulation, **6/6** FPGA HLS kernels (`tests/backends/fpga/test_fpga_hls.py`), and **4/4** Yosys synthesis checks (`tests/backends/fpga/test_fpga_synth.py`).
+  - Verified **55/55** micro-conformance kernels (`tests/micro/test_micro_conformance.py`) across native execution and Verilator simulation, **6/6** FPGA HLS kernels (`tests/backends/fpga/test_fpga_hls.py`), and **4/4** Yosys synthesis checks (`tests/backends/fpga/test_fpga_synth.py`).
 - **IR & Optimization Correctness Suites**: Added `tests/core/test_ir_invariants.py` and `tests/core/test_opt_correctness.py` (A/B `-O0` vs `-O2` verification across 11 optimization categories).
 - **Reproducible Benchmark Harness (`benchmarks/run_benchmarks.py`)**: Added per-phase compiler timing (`parse`, `ir_gen`, `opt`, `codegen`) and `benchmarks/results.json`.
 - **Release Readiness Report (`docs/M10_RELEASE_READINESS.md`)**: Published final architecture overview, supported language matrix, compiler target matrix, conformance results, FPGA validation results, and known limitations.
@@ -23,10 +23,10 @@ All notable changes to CFabric are recorded here. The format follows
 ### Added
 
 - **Micro frontend test layout**: the direct-IR micro frontend tests moved
-  alongside their sources and the legacy micro tests under
-  `tests/frontends/micro/{lisp,swift,ts}/`. `test_micro_layout.py` now checks
-  the test layout too; Makefile targets, `tools/run_suites.py` (which also runs
-  the Lisp and Swift suites) and docs use the new paths.
+  alongside their sources under `tests/micro/{lisp,swift,ts}/`, and the legacy
+  micro tests now live directly under `tests/micro/`. `test_micro_layout.py`
+  checks the test layout too; Makefile targets, CI, `tools/run_suites.py`
+  (which also runs the Lisp and Swift suites) and docs use the new paths.
 - **Swift short-circuit operators and optional switch**: `&&` and `||` now
   lower through control-flow blocks, evaluating the RHS only when required
   (including chained/nested conditions and side-effectful calls). `switch` now
@@ -58,7 +58,7 @@ All notable changes to CFabric are recorded here. The format follows
   (`FRONTENDS='c fab vala v tforth'`, `MICRO='lisp swift ts'`), meson disables
   all micro code in the embeddable build, and `./cfabric --frontends` prints
   the tier/kind manifest. Added `docs/frontends.md`,
-  `tests/frontends/micro/test_micro_layout.py`, updated paths in tools/docs,
+  `tests/micro/test_micro_layout.py`, updated paths in tools/docs,
   and regenerated `ts_core_prelude.inc`.
 - **Explicit hardware stack for recursive Lisp and Swift on RTL**:
   - Lisp (`src/micro/lisp/lisp_ir.c`): when the call graph has a cycle on
@@ -77,7 +77,7 @@ All notable changes to CFabric are recorded here. The format follows
     states; each frame saves every flop slot, every cross-block wire register
     and the return call id, and the return state restores the caller before
     writing the call result. `fact(10)` and two-call `fib(8)` match native in
-    Verilator. `tests/frontends/micro/lisp/test_lisp.py` and `tests/frontends/micro/swift/test_swift.py` now cover
+    Verilator. `tests/micro/lisp/test_lisp.py` and `tests/micro/swift/test_swift.py` now cover
     these RTL paths.
 - **Swift S2 frontend** (`src/micro/swift/swift.c`):
   - `switch` on `Int` or a payload-free enum, with `case` lists (`case 1, 2:`),

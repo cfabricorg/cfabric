@@ -307,7 +307,7 @@ To compare with Java, use a JDK with
 
 ```sh
 java --enable-native-access=ALL-UNNAMED examples/micro/java/Foreign.java
-python3 tests/frontends/micro/test_micro_java.py
+python3 tests/micro/test_micro_java.py
 ```
 
 ## Remaining gaps

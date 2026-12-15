@@ -5,7 +5,7 @@ import shutil
 import subprocess
 import sys
 
-ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 CFABRIC = os.path.join(ROOT, "cfabric")
 SAMPLES_DIR = os.path.join(ROOT, "examples", "micro")
 

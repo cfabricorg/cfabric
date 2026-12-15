@@ -74,8 +74,8 @@ CFabric is a zero-dependency C99 compiler, micro-JIT, and FPGA-HLS toolchain bui
 | **Core C99 Differential** | `python3 tests/differential/run_tests.py` | **38/38 passed, 1 skipped** (`36_indirect_dispatch.c`) |
 | **IR Invariants** | `python3 tests/core/test_ir_invariants.py` | **PASS** (4/4 categories) |
 | **Optimization A/B (`-O0` vs `-O2`)** | `python3 tests/core/test_opt_correctness.py` | **PASS** (11/11 passes, 2.65x `-O2` speedup on bench) |
-| **Micro-Language Samples** | `python3 tests/frontends/micro/test_micro_samples.py` | **PASS** (20/20 native + FPGA Verilog) |
-| **Micro-Language Conformance** | `python3 tests/frontends/micro/test_micro_conformance.py` | **PASS** (55/55 native + Verilator) |
+| **Micro-Language Samples** | `python3 tests/micro/test_micro_samples.py` | **PASS** (20/20 native + FPGA Verilog) |
+| **Micro-Language Conformance** | `python3 tests/micro/test_micro_conformance.py` | **PASS** (55/55 native + Verilator) |
 | **Fab Language Suite** | `python3 tests/frontends/fab/test_fab.py` | **PASS** (14/14 checks) |
 | **FPGA HLS Suite** | `python3 tests/backends/fpga/test_fpga_hls.py` | **PASS** (6/6 kernels) |
 | **Yosys FPGA Synthesis** | `python3 tests/backends/fpga/test_fpga_synth.py` | **PASS** (4/4 Verilator lint + Yosys synth) |

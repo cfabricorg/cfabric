@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import tempfile
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[2]
 CF = ROOT / "cfabric"
 EXAMPLES = ROOT / "examples" / "micro" / "java"
 

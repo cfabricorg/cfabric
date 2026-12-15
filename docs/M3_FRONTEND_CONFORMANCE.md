@@ -1,7 +1,7 @@
 # CFabric — Milestone 3: Multi-Language Frontend Conformance
 
-## 1. Conformance Suite Coverage (`tests/frontends/micro/test_micro_conformance.py`)
-Expanded `tests/frontends/micro/test_micro_conformance.py` to cover the following reference kernels (19 passing cases across Zig, Nim, MATLAB, Chapel, and C++):
+## 1. Conformance Suite Coverage (`tests/micro/test_micro_conformance.py`)
+Expanded `tests/micro/test_micro_conformance.py` to cover the following reference kernels (19 passing cases across Zig, Nim, MATLAB, Chapel, and C++):
 1. **Sum of squares** (`sum_sq(10) = 385`): Zig, Nim, MATLAB, Chapel, C++.
 2. **Fibonacci** (`fib(15) = 610`): Zig, Nim, Chapel, C++.
 3. **Greatest common divisor** (`gcd(48, 18) = 6`): Zig, Nim, Chapel.
@@ -19,6 +19,6 @@ Expanded `tests/frontends/micro/test_micro_conformance.py` to cover the followin
 - Arrays, nested loops, and bitwise operations are most complete in `micro_cpp.c` (and C99 directly).
 
 ## 3. Verification
-- `python3 tests/frontends/micro/test_micro_conformance.py`: `19/19` passed (native + FPGA Verilog).
-- `python3 tests/frontends/micro/test_micro_samples.py`: `20/20` passed.
+- `python3 tests/micro/test_micro_conformance.py`: `19/19` passed (native + FPGA Verilog).
+- `python3 tests/micro/test_micro_samples.py`: `20/20` passed.
 - `python3 tests/core/test_ir_invariants.py`: `4/4` passed.
