@@ -8835,6 +8835,68 @@ def test_checked_multidimensional_arrays():
         assert result.returncode == 1 and "conflicts with a live unowned view" in result.stderr, result.stderr
 
 
+def test_glottie_compatibility(directory, hosted):
+    source = fixture(directory, "glottie_compat.vala", """
+        using Demo;
+
+        namespace Demo {
+            public class Json {
+                public enum Kind { NUL, BOOL }
+                public Kind kind = Kind.NUL;
+            }
+        }
+
+        class Holder {
+            public int value = 0;
+        }
+        Holder? shared = null;
+        unowned Holder get_holder () {
+            if (shared == null) shared = new Holder ();
+            return shared;
+        }
+
+        int main () {
+            var json = new Json ();
+            if (json.kind != Json.Kind.NUL) return 1;
+            double circle = 2.0 * Math.PI;
+            if (circle < 6.2831 || circle > 6.2832) return 2;
+            Holder? empty = null;
+            unowned Holder holder = empty ?? get_holder ();
+            return holder.value == 0 ? 42 : 3;
+        }
+    """)
+
+    binary = directory / "binary.dat"
+    binary.write_bytes(bytes((0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0, 0xab, 0x56)))
+    binary_source = fixture(directory, "glottie_binary.vala", f"""
+        int main () {{
+            string text;
+            size_t length = 0;
+            try {{
+                GLib.FileUtils.get_contents ("{binary}", out text, out length);
+            }} catch (GLib.FileError e) {{
+                return 1;
+            }}
+            return length == 12 && ((uint8) text[10]) == 0xab &&
+                   ((uint8) text[11]) == 0x56 ? 42 : 2;
+        }}
+    """)
+
+    args = (CFABRIC, "--pkg", "glib-2.0", "--pkg", "gobject-2.0")
+    for name, program in (("glottie_compat", source), ("glottie_binary", binary_source)):
+        expect(run(*args, program), code=42)
+        if not hosted:
+            continue
+        executable = directory / name
+        expect(run(*args, "-o", executable, program))
+        expect(run(executable), code=42)
+        valac = shutil.which("valac")
+        if valac:
+            expect(run(valac, "--disable-warnings", "--pkg", "glib-2.0", "-o",
+                       executable, program))
+            expect(run(executable), code=42)
+
+
 def test_defaults_after_outputs(directory, hosted):
     source = fixture(directory, "defaults_after_outputs.vala", """
         int stored = 20;
@@ -9050,6 +9112,7 @@ def main():
         directory = Path(tmp)
         hosted = platform.machine() in ("arm64", "aarch64")
         test_source_semantics(directory, hosted)
+        test_glottie_compatibility(directory, hosted)
         test_defaults_after_outputs(directory, hosted)
         test_constant_struct_arrays(directory, hosted)
         test_hex_escapes(directory)
