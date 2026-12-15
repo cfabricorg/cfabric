@@ -857,6 +857,12 @@ Optional(true)
                     "case nil: total = total - 1\n"
                     "}\n"
                     "print(total)", 203)
+            run_rtl("verilog_keywords",
+                    "func use(_ value: Int) -> Int { return value + 1 }\n"
+                    "func cf_use(_ n: Int) -> Int { return use(n) * 2 }\n"
+                    "func input(_ n: Int) -> Int { return cf_use(n) + 1 }\n"
+                    "func wire(_ n: Int) -> Int { return input(n) + 1 }\n"
+                    "print(wire(5))", 14)
 
     print("swift frontend tests passed")
     return 0

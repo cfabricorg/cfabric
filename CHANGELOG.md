@@ -20,6 +20,16 @@ All notable changes to CFabric are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Verilog reserved keyword module names**: module emission now mangles
+  function/core names that are Verilog keywords or illegal identifiers into
+  stable, collision-free `cf_*` names (including collisions with an existing
+  `cf_*` core), and testbench top modules/instances use the safe name. This
+  fixes Swift functions named `use`, `input`, `wire`, `module`, etc. in RTL;
+  added a Verilator regression test with keyword-named Swift functions and an
+  existing `cf_use` collision.
+
 ### Added
 
 - **SCC mutual-recursion RTL area rows**: `tools/rt_area.py` now synthesizes

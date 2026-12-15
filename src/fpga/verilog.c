@@ -578,6 +578,83 @@ static void verilog_collect_call_args(const IPCore *core, uint32_t call_index,
 
 #define VERILOG_REC_FRAMES 32u
 
+/* Verilog-2001 reserved words plus the SystemVerilog/config/synthesis words
+ * that commonly collide with user function or global names. A module name is
+ * emitted verbatim only when it is a legal identifier and not reserved;
+ * otherwise it gets a stable, collision-free cf_* spelling. */
+static bool v_is_verilog_keyword(const char *name) {
+    static const char *const kw[] = {
+        "always", "and", "assign", "automatic", "begin", "buf", "bufif0",
+        "bufif1", "case", "casex", "casez", "cell", "cmos", "config",
+        "deassign", "default", "defparam", "design", "disable", "edge",
+        "else", "end", "endcase", "endconfig", "endfunction", "endgenerate",
+        "endmodule", "endprimitive", "endspecify", "endtable", "endtask",
+        "event", "for", "force", "forever", "fork", "function", "generate",
+        "genvar", "highz0", "highz1", "if", "ifnone", "incdir", "include",
+        "initial", "inout", "input", "instance", "integer", "join", "large",
+        "liblist", "library", "localparam", "macromodule", "medium", "module",
+        "nand", "negedge", "nmos", "nor", "noshowcancelled", "not", "notif0",
+        "notif1", "or", "output", "parameter", "pmos", "posedge", "primitive",
+        "pull0", "pull1", "pulldown", "pullup", "pulsestyle_onevent",
+        "pulsestyle_ondetect", "rcmos", "real", "realtime", "reg", "release",
+        "repeat", "rnmos", "rpmos", "rtran", "rtranif0", "rtranif1", "scalared",
+        "showcancelled", "signed", "small", "specify", "specparam", "strong0",
+        "strong1", "supply0", "supply1", "table", "task", "time", "tran",
+        "tranif0", "tranif1", "tri", "tri0", "tri1", "triand", "trior",
+        "trireg", "unsigned", "use", "uwire", "vectored", "wait", "wand",
+        "weak0", "weak1", "while", "wire", "wor", "xnor", "xor", NULL
+    };
+    for (int i = 0; kw[i]; i++)
+        if (strcmp(name, kw[i]) == 0) return true;
+    return false;
+}
+
+static bool v_is_verilog_ident_char(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           (c >= '0' && c <= '9') || c == '_' || c == '$';
+}
+
+static char    s_vcore_mod[MAX_CORES][CF_IDENT_SIZE];
+static uint8_t s_vcore_mod_ready[MAX_CORES];
+
+static const char *v_core_module_name(uint32_t cid) {
+    if (cid >= g_cf.core_count || cid >= MAX_CORES) return "cf_invalid";
+    if (s_vcore_mod_ready[cid]) return s_vcore_mod[cid];
+    const char *raw = g_cf.cores[cid].name;
+    char clean[CF_IDENT_SIZE];
+    size_t n = 0;
+    for (size_t i = 0; raw[i] && n + 1u < sizeof(clean); i++) {
+        char c = raw[i];
+        if (v_is_verilog_ident_char(c)) clean[n++] = c;
+        else clean[n++] = '_';
+    }
+    clean[n] = 0;
+    if (n == 0 || (clean[0] >= '0' && clean[0] <= '9')) {
+        char pref[CF_IDENT_SIZE];
+        snprintf(pref, sizeof(pref), "cf_%s", clean);
+        snprintf(clean, sizeof(clean), "%s", pref);
+    }
+    char candidate[CF_IDENT_SIZE];
+    if (strcmp(clean, raw) != 0 || v_is_verilog_keyword(clean))
+        snprintf(candidate, sizeof(candidate), "cf_%s", clean);
+    else
+        snprintf(candidate, sizeof(candidate), "%s", clean);
+    for (uint32_t suffix = 0;; suffix++) {
+        bool conflict = false;
+        for (uint32_t j = 0; j < g_cf.core_count; j++) {
+            if (j == cid) continue;
+            const char *other = s_vcore_mod_ready[j] ? s_vcore_mod[j]
+                                                       : g_cf.cores[j].name;
+            if (strcmp(candidate, other) == 0) { conflict = true; break; }
+        }
+        if (!conflict) break;
+        snprintf(candidate, sizeof(candidate), "cf_%s_%u", clean, (unsigned)suffix);
+    }
+    snprintf(s_vcore_mod[cid], sizeof(s_vcore_mod[cid]), "%s", candidate);
+    s_vcore_mod_ready[cid] = 1;
+    return s_vcore_mod[cid];
+}
+
 static void build_core_frame_bases(void) {
     if (s_frame_ready) return;
     uint32_t at = (g_cf.data_used + 15u) & ~15u;
@@ -852,7 +929,8 @@ static void emit_verilog_core(const IPCore *core) {
                  (unsigned)hls_crit, hls_fmax, (unsigned)hls_work,
                  num_div_nodes > 0 ? "seq" : "comb");
     }
-    v_printf("module %s (\n", core->name);
+    v_printf("module %s (\n",
+             v_core_module_name((uint32_t)(core - g_cf.cores)));
     v_printf("    input  wire        clk,\n");
     v_printf("    input  wire        rst_n,\n");
     if (use_stream) {
@@ -1050,7 +1128,7 @@ static void emit_verilog_core(const IPCore *core) {
         uint8_t crb = callee->hls_ret_bits > 0 ? callee->hls_ret_bits : 64;
         v_printf("    wire "); v_emit_decl_type(crb, callee->hls_ret_unsigned); v_printf(" call_%u_result;\n", cid);
         v_printf("    wire call_%u_done;\n", cid);
-        v_printf("    %s u_call_%u (\n", callee->name, cid);
+        v_printf("    %s u_call_%u (\n", v_core_module_name(cid), cid);
         v_printf("        .clk(clk), .rst_n(rst_n), .start(call_%u_start),\n", cid);
         for (uint8_t p = 0; p < callee->num_params; p++) {
             v_printf("        .arg%u(call_%u_arg%u),\n", (unsigned)p, cid, (unsigned)p);
@@ -2241,7 +2319,7 @@ static void emit_pipeline_top(void) {
         vfifo_usage(core, f_push, f_pop, f_cnt, f_init);
         v_printf("    wire        k%d_done;\n", i);
         v_printf("    wire [31:0] k%d_result;\n", i);
-        v_printf("    %s u_k%d (\n", core->name, i);
+        v_printf("    %s u_k%d (\n", v_core_module_name(kernels[i]), i);
         v_printf("        .clk(clk), .rst_n(rst_n), .start(start),\n");
         for (int k = 0; k < s_fifo_count; k++) {
             const char *cn = s_fifos[k].name;
@@ -2663,6 +2741,7 @@ void cf_verilog_emit(int out_fd) {
     s_vfd  = out_fd;
     s_vlen = 0;
     s_frame_ready = false;      /* the layout is a property of this program */
+    memset(s_vcore_mod_ready, 0, sizeof(s_vcore_mod_ready));
     v_printf("// Generated by CFabric HLS Verilog-2001 Backend\n");
     v_printf("// 2-Process Verilator-Clean FSMD (Combinational LUT/DSP/MUX + Clocked Flip-Flops)\n\n");
 
@@ -2732,6 +2811,7 @@ void cf_verilog_emit_tb(int out_fd) {
     s_vfd  = out_fd;
     s_vlen = 0;
     s_frame_ready = false;
+    memset(s_vcore_mod_ready, 0, sizeof(s_vcore_mod_ready));
     if (s_fifo_count > 0) { emit_pipeline_tb(); v_flush(); return; }
     const IPCore *top = NULL;
     for (uint32_t c = 0; c < g_cf.core_count; c++) {
@@ -2750,8 +2830,9 @@ void cf_verilog_emit_tb(int out_fd) {
 
     bool top_has_mem = core_uses_mem((uint32_t)(top - g_cf.cores));
     bool top_stream  = top->hls_stream || (g_cf.cli_flags & CLI_VERILOG_STREAM);
-    v_printf("// Auto-generated Verilator-clean Testbench for %s\n", top->name);
-    v_printf("module tb_%s;\n", top->name);
+    const char *top_mod = v_core_module_name((uint32_t)(top - g_cf.cores));
+    v_printf("// Auto-generated Verilator-clean Testbench for %s\n", top_mod);
+    v_printf("module tb_%s;\n", top_mod);
     v_printf("    reg clk;\n");
     v_printf("    reg rst_n;\n");
     if (top_stream) {
@@ -2809,7 +2890,7 @@ void cf_verilog_emit_tb(int out_fd) {
     v_emit_decl_type(ret_bits, ret_uns);
     v_printf(" result;\n");
     v_printf("    always #5 clk = ~clk;\n\n");
-    v_printf("    %s dut (\n", top->name);
+    v_printf("    %s dut (\n", top_mod);
     v_printf("        .clk(clk),\n        .rst_n(rst_n),\n");
     if (top_stream) {
         v_printf("        .in_valid(in_valid),\n        .in_ready(in_ready),\n");
@@ -2848,8 +2929,8 @@ void cf_verilog_emit_tb(int out_fd) {
         v_emit_zero_lit(param_bits[p], param_uns[p]);
         v_printf(";\n");
     }
-    v_printf("        $dumpfile(\"%s.vcd\");\n", top->name);
-    v_printf("        $dumpvars(0, tb_%s);\n", top->name);
+    v_printf("        $dumpfile(\"%s.vcd\");\n", top_mod);
+    v_printf("        $dumpvars(0, tb_%s);\n", top_mod);
     v_printf("        #12 rst_n = 1; %s = 1;\n", top_stream ? "in_valid" : "start");
     v_printf("        #10 %s = 0;\n", top_stream ? "in_valid" : "start");
     v_printf("        wait(%s);\n", top_stream ? "out_valid" : "done");

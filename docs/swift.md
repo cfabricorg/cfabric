@@ -116,7 +116,9 @@ non-tail mutual calls with live locals, and calls from the component to external
 helpers all work on RTL (`__cf_scc_*` modules). Components with local-memory
 frames, non-64-bit signatures, tail-call lowering or other unsupported shapes
 still get a clear mutual-recursion diagnostic instead of cyclic module
-instantiation.
+instantiation. Swift function names that collide with Verilog reserved words
+(`use`, `input`, `wire`, `module`, ...) are emitted as stable collision-free
+`cf_*` module names; testbench top modules use the same safe spelling.
 
 Non-scalar `print` on RTL emits the scalar integer leaves as `PRINTF=` lines
 in order (and prints nothing for case names, booleans or `nil`), while native
@@ -139,7 +141,8 @@ optional binding destructuring, nested optional patterns, optional `.some`/
 recursion, non-scalar/multi-argument printing, compared against `swiftc -O`
 when it is installed), and Verilator runs of non-recursive, self-recursive,
 struct-return, SCC-mutual, short-circuit, optional-switch, nested-pattern,
-boolean-condition, multi-clause and optional-constructor RTL. The frontend is enabled in the Makefile build with `MICRO` containing
+boolean-condition, multi-clause, optional-constructor and Verilog-keyword-name RTL.
+The frontend is enabled in the Makefile build with `MICRO` containing
 `swift` (`CF_MICRO_SWIFT`); the embeddable meson build sets it to 0.
 
 ## Next
