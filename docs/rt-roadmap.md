@@ -416,9 +416,10 @@ multi-clause `if`/`while let` conditions, `.some(...)`/`.none` optional
 constructors, short-circuit `&&`/`||`, distinct `Bool` semantics, non-scalar
 `print`, S4a reference classes with a bounded global object arena, S4b/S4c/S4d
 class/struct/enum protocol conformers with tag dispatch, mutating value methods,
-protocol properties and protocol-extension default methods, S6a/S6b/S6c/S6d/S6f
-bounded `[Int]` arrays with parameters, returns, ranges, slices, `inout`
-element mutation and whole-array replacement, compared against `swiftc -O`.
+protocol properties and protocol-extension default methods, S6a/S6b/S6c/S6d/S6e/
+S6f bounded `[Int]` arrays with parameters, returns, ranges, slices, `inout`
+element mutation, whole-array replacement and dynamic members/methods,
+compared against `swiftc -O`.
 
 Division is the first feature that cost real hardware — about 800 LUTs for the
 divider, paid by every program because the opcodes live in the interpreter — and
@@ -523,9 +524,9 @@ accept arrays by value through a private parameter buffer at entry and return
 pointer/count pairs through the aggregate return buffer. RTL synthesizes the
 non-actor array designs with the shared memory port; arrays and actors in one
 program are rejected because actor kernels are pipeline kernels with no
-external-memory bus. Array fields, enum payloads, tuples, optionals, dynamic
-collection APIs, live slice views and array signatures on methods remain
-outside the slice. S6c adds range expressions, `for-in` over ranges/arrays and
+external-memory bus. Array fields, enum payloads, tuples, optionals, live slice
+views and array signatures on methods remain outside the slice. S6c adds range
+expressions, `for-in` over ranges/arrays and
 bounded zero-based slice copies; loops lower to the existing branch machinery
 and slices reuse the array copy path, so no new runtime capability or memory
 model is introduced. S6d adds `inout [Int]` parameters: the callee borrows the
@@ -536,7 +537,13 @@ new array copies into the caller's storage and returns one live count per inout
 parameter in the aggregate return buffer, which the caller writes back into its
 own count flops. That reuses the existing return-buffer convention, so no new
 capability, port or memory model appears; the growth limit remains the
-64-element physical storage.
+64-element physical storage. S6e adds the dynamic members and methods on top of
+that representation: `isEmpty`/`first`/`last`/`contains` are bounded memory
+loops, `append`/`insert`/`remove`/`removeLast`/`removeAll` shift the live range
+and update the count slot, and the same S6f write-back carries the new length
+out of an inout callee. Appends and inserts are guarded by the 64-element
+storage rather than growing it, and empty or out-of-range operations are
+guarded no-ops, both documented divergences from Swift.
 
 ## What would make this plan wrong
 

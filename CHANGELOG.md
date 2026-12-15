@@ -22,6 +22,19 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift S6e dynamic array members and methods**: added `isEmpty`,
+  `first`/`last` (`Int?`) and `contains(_:)`, plus the mutating methods
+  `append(_:)`, `insert(_:at:)`, `removeLast()`, `remove(at:)` and
+  `removeAll()` on array variables; count changes from a mutating call update
+  the receiver and, through an `inout` parameter, the caller's length via the
+  S6f write-back. Appends and inserts are guarded by the 64-element physical
+  storage (growth is dropped) and empty or out-of-range operations are guarded
+  no-ops returning `0`, both documented divergences from Swift. Added
+  diagnostics for property/method misuse, receiver temporaries, wrong arity
+  and types, unsupported members and use of a `Void` result; added
+  swiftc-oracle, native, Verilator and Yosys tests for growth, insertion,
+  removal, membership and empty-array edges, and updated Swift/runtime/roadmap/
+  M10 docs.
 - **Swift S6f whole-array `inout` replacement**: assigning a new array to an
   `inout [Int]` parameter (`a = [7, 8, 9]`, `a = src`, `a = make()`) now copies
   into the caller's storage and writes the live count back through the

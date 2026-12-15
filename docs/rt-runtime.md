@@ -280,7 +280,10 @@ buffer, so element stores from the callee reach the caller's storage through
 the same memory port. A callee that replaces the whole array returns one extra
 live count per inout parameter after its nominal return words in the aggregate
 return buffer, and the caller writes those counts back into its own count
-flops. No capability, port or memory region is added.
+flops. No capability, port or memory region is added. S6e's array members
+(`isEmpty`, `first`/`last`, `contains`, `append`, `insert`, `remove`,
+`removeAll`) are ordinary memory loops plus count-slot updates guarded by the
+64-element storage; they add no capability either.
 `for-in` over ranges/arrays lowers to ordinary loops. Non-actor RTL reaches the
 shared memory port; actor programs reject arrays because their kernels cannot
 share that bus. Protocol-extension defaults add no capability either: each

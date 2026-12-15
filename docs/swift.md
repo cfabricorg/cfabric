@@ -144,7 +144,7 @@ S2 additions:
   default field values and construction beyond the instance bounds are
   diagnosed. There is no preemption, no shared-memory access to actor fields,
   and no async task spawning beyond these serialized/correlated mailbox calls.
-- arrays (S6a/S6b/S6c/S6d): bounded `[Int]` values, array literals such as
+- arrays (S6a/S6b/S6c/S6d/S6e/S6f): bounded `[Int]` values, array literals such as
   `[1, 2, 3]`, explicit `[Int]` annotations, `.count`, dynamic subscript reads
   and writes (`a[i]`, `a[i] = value`), and value-semantics copies
   (`var b = a`, `a = b`). An array value is a pointer plus a live count;
@@ -161,7 +161,7 @@ S2 additions:
   out-of-bounds access has hardware/native subset semantics and tests keep
   indices in range. Arrays in actor programs, fields, enum payloads, tuples,
   optionals and class/struct/protocol method signatures are outside this slice
-  and diagnosed, as are `append`/`insert`/`remove`. S6c adds `a..<b` and
+  and diagnosed. S6c adds `a..<b` and
   `a...b` ranges, `for i in range` loops, `for x in array` iteration and
   range slices `a[lo..<hi]` / `a[lo...hi]`. Slices materialize a fresh bounded,
   zero-based `[Int]` copy rather than Swift's index-preserving `ArraySlice`
@@ -185,7 +185,17 @@ S2 additions:
   non-array inout types, and `inout` on methods, protocol requirements or
   actors remain diagnosed. Recursive functions that only borrow their array
   through `inout` parameters work, because the callee allocates no per-site
-  storage of its own.
+  storage of its own. S6e adds the dynamic members `isEmpty`, `first`/`last`
+  (`Int?`), `contains(_:)`, and the mutating methods `append(_:)`,
+  `insert(_:at:)`, `removeLast()`, `remove(at:)` and `removeAll()`, which
+  require an array variable receiver. Appends and inserts are guarded by the
+  64-element physical storage, so growth beyond it is dropped (Swift grows the
+  array); empty or out-of-range removals and inserts are guarded no-ops that
+  return `0` where a value is needed (Swift traps). A count-changing method
+  also invalidates the literal capacity for later constant-index and slice
+  diagnostics, and mutating through an `inout` parameter updates the caller's
+  length through the S6f write-back. Mutating calls are statement-shaped; using
+  their `Void` result as a value is diagnosed.
 - tuples: `(Int, Int)` types, `(a, b)` literals, `.0`/`.1` field access and
   assignment, tuple parameters and returns, declaration destructuring
   (`let (a, b) = ...`) and assignment destructuring to existing variables
@@ -289,9 +299,8 @@ Actor methods can call ordinary scalar helper functions; aggregate helpers that
 use the shared return buffer are rejected for RTL pipeline kernels because
 concurrent FSMDs do not share external memory.
 
-Not in the subset: dynamic array APIs (`append`, `insert`, `remove`), live
-index-preserving `ArraySlice` views, array fields/enum payloads/tuples/
-optionals, array parameters or returns on
+Not in the subset: live index-preserving `ArraySlice` views, array
+fields/enum payloads/tuples/optionals, array parameters or returns on
 class/struct/protocol methods, arrays in actor programs, strings, generics,
 closures, ARC, throwing functions, and the full Swift standard library. Actor
 calls are the restricted S5b/S5c/S5d subset above rather than general Swift
@@ -314,22 +323,22 @@ calls, multiple instances/aliases,
 `async let` queued/out-of-order replies and loop-reused pending sites, bounded
 `[Int]` arrays with indexed mutation, local copies, array parameters, array
 returns, helper-function arrays, `inout` array element mutation, forwarding,
-whole-array replacement and recursive inout fills, ranges, `for-in`, array
-iteration and slices,
+whole-array replacement and recursive inout fills, dynamic members and methods
+(`isEmpty`, `first`/`last`, `contains`, `append`, `insert`, `remove`,
+`removeAll`), ranges, `for-in`, array iteration and slices,
 mutual recursion, non-scalar/multi-argument printing, compared against
 `swiftc -O` when it is installed), and Verilator runs of non-recursive,
 self-recursive, struct-return, SCC-mutual, short-circuit, optional-switch,
 nested-pattern, boolean-condition, multi-clause, optional-constructor,
 Verilog-keyword-name, reference-class, protocol, mutating-value, multi-instance
 actor, queued actor, protocol-default, bounded-array, array-parameter/return,
-`inout`-array element/replacement and range/slice RTL with Yosys synthesis when
-installed.
+`inout`-array element/replacement, array-method and range/slice RTL with Yosys
+synthesis when installed.
 The frontend is enabled in the Makefile build with `MICRO` containing
 `swift` (`CF_MICRO_SWIFT`); the embeddable meson build sets it to 0.
 
 ## Next
 
-Next: dynamic array APIs (S6e: `append`, `insert`, `remove`, `isEmpty`,
-`first`/`last`), live slice views, or the remaining Swift features (strings,
-generics, closures and ARC, associated types), keeping the micro Q2 conformance
-gate in sync.
+Next: live slice views or the remaining Swift features (strings, generics,
+closures and ARC, associated types), keeping the micro Q2 conformance gate in
+sync.

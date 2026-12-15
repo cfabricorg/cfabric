@@ -40,6 +40,19 @@ def main():
                  "func add(_ a: Int, _ b: Int) -> Int { return a + b }\nprint(add(20, 22))")
     assert r.returncode == 0 and r.stdout == "42\n", (r.returncode, r.stdout, r.stderr)
 
+    # S6e growth is capped by the 64-element physical storage (Swift grows).
+    r = compiler("--lang=swift", "-e",
+                 "var a = [1]\nvar i = 0\n"
+                 "while i < 70 { a.append(i); i = i + 1 }\n"
+                 "print(a.count)\nprint(a[63])")
+    assert r.returncode == 0 and r.stdout == "64\n62\n", (r.returncode, r.stdout, r.stderr)
+
+    # S6e guarded no-ops on an empty array (Swift traps instead).
+    r = compiler("--lang=swift", "-e",
+                 "var a = [1]\na.removeAll()\nprint(a.removeLast())\n"
+                 "print(a.remove(at: 0))\nprint(a.count)")
+    assert r.returncode == 0 and r.stdout == "0\n0\n0\n", (r.returncode, r.stdout, r.stderr)
+
     r = compiler("--lang=swift", "-e", "print(nope)")
     assert r.returncode != 0 and "unknown variable" in r.stderr, r.stderr
 
@@ -177,8 +190,6 @@ def main():
          "switch on an array is not in the S6a subset"),
         ("actor A { init() {} }; let a = A(); var x = [1, 2]; print(1)",
          "arrays and actors in one program are not in the S6a subset"),
-        ("var a = [1, 2, 3]; a.append(4)",
-         "array method 'append' is not in the S6a subset"),
         ("struct S { func f(_ a: [Int]) -> Int { return a[0] } }; print(1)",
          "array parameters in methods are not in the S6b subset"),
         ("class C { init() {}; func f() -> [Int] { return [1] } }; print(1)",
@@ -238,6 +249,28 @@ def main():
          "is not an inout parameter"),
         ("func f(_ a: inout [Int]) { a = 1 }; var a = [1, 2]; f(&a)",
          "type mismatch: expected an array"),
+        ("var a = [1]; print(a.isEmpty())",
+         "array 'isEmpty' is a property, not a method"),
+        ("var a = [1]; print(a.first())",
+         "array 'first' is a property, not a method"),
+        ("var a = [1]; a.append", "array method 'append' must be called"),
+        ("var a = [1]; a.append(1, 2)", "'append' expects 1 argument, got 2"),
+        ("var a = [1]; a.insert(1)", "'insert' expects 2 arguments, got 1"),
+        ("var a = [1]; a.remove()", "'remove(at:)' expects 1 argument, got 0"),
+        ("var a = [1]; a.removeLast(1)",
+         "'removeLast' expects no arguments, got 1"),
+        ("var a = [1]; a.removeAll(1)",
+         "'removeAll' expects no arguments, got 1"),
+        ("var a = [1]; let x = a.append(2)",
+         "a Void array method result cannot be assigned"),
+        ("var a = [1]; print(a.append(2))",
+         "cannot print a Void array method result"),
+        ("func mk() -> [Int] { return [1] }; mk().append(2)",
+         "requires an array variable"),
+        ("[1, 2].append(3)", "requires an array variable"),
+        ("var a = [1]; a.sort()", "array method 'sort' is not in the S6e subset"),
+        ("var a = [1]; a.append(true)", "type mismatch"),
+        ("var a = [1]; a.removeLast(1, 2)", "expects no arguments"),
         ("func f(_ a: inout [Int]) { }; var a = [1, 2]; f(&a[0])",
          "only whole 'inout [Int]' variables"),
         ("func f(_ a: inout [Int], _ b: inout [Int]) { }; "
@@ -1795,6 +1828,129 @@ var a = [0, 0, 0, 0, 0]
 fill(&a, 0, 5)
 print(total(a) + a.count)
 """, 105),
+        "array_methods": ("""var a = [1, 2, 3]
+print(a.isEmpty)
+print(a.first ?? -1)
+print(a.last ?? -1)
+print(a.contains(2))
+print(a.contains(9))
+a.append(4)
+a.append(5)
+print(a.count)
+print(a[4])
+a.insert(9, at: 0)
+print(a[0] * 1000 + a.count)
+print(a.removeLast() * 10 + a.count)
+print(a.remove(at: 1) * 10 + a.count)
+print(a.first ?? -1)
+print(a.last ?? -1)
+a.removeAll()
+print(a.count)
+print(a.isEmpty)
+var e = [5]
+e.removeLast()
+print(e.count)
+print(e.isEmpty)
+print(e.first ?? 7)
+print(e.last ?? 8)
+""", """false
+1
+3
+true
+false
+5
+5
+9006
+55
+14
+9
+4
+0
+true
+0
+true
+7
+8
+"""),
+        "array_methods_inout": ("""func build(_ a: inout [Int], _ n: Int) {
+    a.removeAll()
+    var i = 0
+    while i < n {
+        a.append(i * i)
+        i = i + 1
+    }
+}
+func local(_ a: [Int]) -> Int {
+    var b = a
+    b.append(99)
+    return b.count * 10 + (b.last ?? 0)
+}
+func sum(_ a: [Int]) -> Int {
+    var s = 0
+    for x in a {
+        s = s + x
+    }
+    return s
+}
+var a = [7, 7, 7, 7]
+build(&a, 5)
+print(a.count * 1000 + sum(a))
+print(a.last ?? -1)
+print(a.first ?? -1)
+print(a.contains(9))
+var x = [1, 2]
+print(local(x))
+print(x.count)
+var q = [4, 5, 6]
+q.insert(0, at: q.count)
+print(q.count * 100 + (q.last ?? 0))
+var j = 0
+var found = 0
+while j < 3 {
+    if q.contains(j * 2) {
+        found = found * 10 + 1
+    } else {
+        found = found * 10 + 2
+    }
+    j = j + 1
+}
+print(found)
+""", """5030
+16
+0
+true
+129
+2
+400
+121
+"""),
+        "array_methods_rtl": ("""func squares(_ a: inout [Int], _ n: Int) {
+    a.removeAll()
+    var i = 0
+    while i < n {
+        a.append(i * 2)
+        i = i + 1
+    }
+}
+func total(_ a: [Int]) -> Int {
+    var s = 0
+    for x in a {
+        s = s + x
+    }
+    return s
+}
+var a = [9, 9, 9, 9, 9, 9]
+squares(&a, 6)
+var t = total(a) * 10 + a.count
+var gone = a.remove(at: 1) + a.removeLast()
+a.insert(7, at: 1)
+a.insert(8, at: 0)
+var bonus = 0
+if a.contains(7) {
+    bonus = 1
+}
+print(t * 1000 + total(a) + a.count * 10 + gone + (a.first ?? 0) + bonus)
+""", 306114),
     }
     def expected_text(want):
         return want if isinstance(want, str) else f"{want}\n"
@@ -2285,8 +2441,11 @@ print(total(a) + a.count)
                     s2_cases["inout_replace_rtl"][0], 2430526)
             run_rtl("inout_recursive",
                     s2_cases["inout_recursive"][0], 105, recursive=True)
+            run_rtl("array_methods_rtl",
+                    s2_cases["array_methods_rtl"][0], 306114)
             if shutil.which("yosys"):
-                for name in ("inout_arrays_rtl", "inout_replace_rtl"):
+                for name in ("inout_arrays_rtl", "inout_replace_rtl",
+                             "array_methods_rtl"):
                     design = Path(tmp) / f"{name}_design.v"
                     d = compiler("--verilog", "--lang=swift", "-e",
                                  s2_cases[name][0], "-o", str(design))
