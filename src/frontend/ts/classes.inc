@@ -35,7 +35,7 @@ static void register_accessor(TsParser *p, uint32_t id, TsToken key, enum TsMemb
     if (own_member(id, key.text, kind) >= 0 || own_member(id, key.text, TS_METHOD) >= 0 ||
         cf_str_eq(key.text, CF_STR_LIT("constructor")))
         cf_die(key.line, "TypeScript: conflicting accessor '%.*s'", CF_STR_FMT(key.text));
-    uint32_t method = register_callable(p, key, id, true);
+    uint32_t method = register_callable(p, key, id, true, -1);
     const IPCore *core = &g_cf.cores[method];
     if (functions[method].rest || core->num_params != (kind == TS_GETTER ? 1 : 2) ||
         functions[method].required != core->num_params ||
@@ -43,6 +43,11 @@ static void register_accessor(TsParser *p, uint32_t id, TsToken key, enum TsMemb
         cf_die(key.line, "TypeScript: invalid accessor signature for '%.*s'", CF_STR_FMT(key.text));
     functions[method].member_kind = kind;
     classes[id].end_method = g_cf.core_count;
+}
+
+static bool js_class_file(const char *path) {
+    const char *ext = path ? strrchr(path, '.') : NULL;
+    return ext && (!strcmp(ext, ".js") || !strcmp(ext, ".cjs") || !strcmp(ext, ".mjs"));
 }
 
 static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
@@ -71,10 +76,11 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
             enum TsMemberKind kind = cf_str_eq(key.text, CF_STR_LIT("get")) ? TS_GETTER : TS_SETTER;
             register_accessor(p, id, name_token(p), kind);
         } else if (p->lex.token.kind == '(') {
-            if (own_member(id, key.text, TS_METHOD) >= 0 || own_member(id, key.text, TS_GETTER) >= 0 ||
-                own_member(id, key.text, TS_SETTER) >= 0)
+            int previous = own_member(id, key.text, TS_METHOD);
+            if ((previous >= 0 && (!js_class_file(files[p->file].path) || cf_str_eq(key.text, CF_STR_LIT("constructor")))) ||
+                own_member(id, key.text, TS_GETTER) >= 0 || own_member(id, key.text, TS_SETTER) >= 0)
                 cf_die(key.line, "TypeScript: duplicate method '%.*s'", CF_STR_FMT(key.text));
-            register_callable(p, key, id, true);
+            register_callable(p, key, id, true, previous);
             info->end_method = g_cf.core_count;
         } else {
             if (field_count == MAX_CORES) cf_die(key.line, "TypeScript: too many class fields");

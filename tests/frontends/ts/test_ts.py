@@ -517,6 +517,28 @@ def test_index_of():
     run("--lang=ts", "-e", source, stdout="3\n2\n3\n-1\n4\n0\n-1\n3\n2\n3\n-1\n")
 
 
+def test_js_methods():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        module = root / "lib.js"
+        module.write_text("""
+            module.exports = class Example {
+                value(a, b) { return a + b; }
+                read() { return this.value(); }
+                value(a = "last") { return a; }
+            };
+        """)
+        src = root / "app.ts"
+        src.write_text("""
+            import Example from "./lib.js";
+            console.log(new Example().read());
+            console.log(new Example().value("ok"));
+        """)
+        run(src, stdout="last\nok\n")
+        module.write_text("class Bad { constructor() {} constructor() {} }")
+        run("--lang=ts", module, expected=1, error="duplicate method")
+
+
 def test_inheritance():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -1731,6 +1753,7 @@ if __name__ == "__main__":
         test_templates()
         test_exceptions()
         test_classes()
+        test_js_methods()
         test_inheritance()
         test_class_factories()
         test_prototype_data()

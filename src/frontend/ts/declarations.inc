@@ -1,8 +1,8 @@
 /* File registration, function bodies, module initializers and native entry point. */
-static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, bool internal) {
+static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, bool internal, int replace) {
     if (!internal && find_extern(name.text) >= 0)
         cf_die(name.line, "TypeScript: function '%.*s' conflicts with a native symbol", CF_STR_FMT(name.text));
-    if (g_cf.core_count >= MAX_CORES)
+    if (replace < 0 && g_cf.core_count >= MAX_CORES)
         cf_die(name.line, "TypeScript: too many functions");
 
     CfStr names[TS_MAX_PARAMS];
@@ -24,7 +24,9 @@ static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, 
     if (is_main && (count || (result != TY_F64 && result != TY_VOID)))
         cf_die(name.line, "TypeScript: main must have no parameters and return number or void");
 
-    uint32_t id = g_cf.core_count++;
+    /* JS permits a later method to replace an earlier definition. No body
+     * has been lowered yet, so reuse its slot and discard the old signature. */
+    uint32_t id = replace < 0 ? g_cf.core_count++ : (uint32_t)replace;
     IPCore *core = &g_cf.cores[id];
     cf_reset_core(core);
     if (internal) snprintf(core->name, sizeof(core->name), ".Lcf_ts_fn_%u", id);
@@ -50,7 +52,7 @@ static void register_function(TsParser *p, bool exported, bool is_default) {
     TsToken fallback = {CF_STR_LIT("default"), TS_DEFAULT, p->lex.token.line};
     bool anonymous = is_default && p->lex.token.kind == '(';
     TsToken name = anonymous ? fallback : name_token(p);
-    uint32_t id = register_callable(p, name, 0, p->file || files[p->file].wrapped);
+    uint32_t id = register_callable(p, name, 0, p->file || files[p->file].wrapped, -1);
     if (!anonymous) bind_name(p, name, TS_FUNC, id, exported && !is_default);
     if (is_default) bind_name(p, fallback, TS_FUNC, id, exported);
 }

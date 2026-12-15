@@ -87,7 +87,7 @@ static bool register_static_value(TsParser *p, TsToken name, bool exported, TsBi
     if (class_value) register_class_body(p, inner, target);
     else {
         target->kind = TS_FUNC;
-        target->id = register_callable(p, inner, 0, true);
+        target->id = register_callable(p, inner, 0, true, -1);
         target->deferred = false;
     }
     return true;

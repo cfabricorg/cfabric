@@ -177,6 +177,9 @@ constructor must call `super(...)` once before using `this` or executing
 statements other than local declarations. An omitted constructor forwards
 arguments to its base. Inherited methods dispatch calls on `this` to overrides
 on the known receiver. Use `super.method(...)` to call the base implementation.
+For repeated ordinary method definitions in JavaScript files, the final
+definition determines the signature and body. TypeScript files reject
+duplicates, and each class can have only one constructor.
 Static members, dynamic method lookup and general constructor functions
 are unsupported.
 
