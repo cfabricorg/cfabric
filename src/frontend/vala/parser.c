@@ -111,6 +111,14 @@ int vala_find_record(const VParser *p, CfStr space, CfStr name) {
             if (depth > relative) {
                 relative = depth;
                 lexical = i;
+            } else if (record->space.len > space.len + 1 &&
+                       record->space.ptr[record->space.len - space.len - 1] == '.' &&
+                       !memcmp(record->space.ptr + record->space.len - space.len,
+                               space.ptr, space.len) &&
+                       in_namespace(p, vala_parent_namespace(record->space))) {
+                /* `using Foo;` makes Foo.Json.Kind reachable as Json.Kind. */
+                ambiguous |= found >= 0;
+                found = i;
             }
         } else if (enclosed_by(p->space, record->space)) {
             if (lexical < 0 || p->unit->records[lexical].space.len < record->space.len) lexical = i;
