@@ -314,8 +314,7 @@ static bool syntax_expr(TsParser *p, int min_prec) {
             expect(p, ':', "':' after conditional arm");
             syntax_expr(p, 1);
             target = false;
-        } else if (take(p, '=') || take(p, TS_ADD_ASSIGN) || take(p, TS_SUB_ASSIGN) ||
-                   take(p, TS_NULLISH_ASSIGN)) {
+        } else if (take(p, '=') || take(p, TS_COMPOUND) || take(p, TS_NULLISH_ASSIGN)) {
             if (!target) cf_die(p->lex.token.line, "TypeScript: invalid assignment target");
             syntax_expr(p, 1);
             target = false;

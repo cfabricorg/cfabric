@@ -267,6 +267,33 @@ def test_bigint_bits():
         run("--lang=ts", "-e", f"console.log({expr});", expected=1, error=error)
 
 
+def test_compound_operators():
+    source = """
+        function main(): void {
+            let a = 1n;
+            a <<= 96n;
+            a |= 255n;
+            a >>= 8n;
+            console.log(a.toString(16));
+            const rows: Array<Array<bigint>>=[[3n]];
+            let i = 0;
+            console.log(rows[0][i++] *= 4n);
+            rows[0][0] /= 3n;
+            const o = {x: 7n};
+            o.x &= 5n;
+            o.x ^= rows[0][0];
+            console.log([i, rows[0][0], o.x].join("/"));
+            let n = -1;
+            n >>>= 24;
+            n %= 7;
+            console.log(n);
+        }
+    """
+    run("--parse-only", "--lang=ts", "-e", source)
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout="10000000000000000000000\n12\n1/4/1\n3\n", no_opt=no_opt)
+
+
 def test_integer_guards_and_freeze():
     source = """
         function main(): void {
@@ -2136,6 +2163,7 @@ if __name__ == "__main__":
         test_bigint_arithmetic()
         test_bigint_width()
         test_bigint_bits()
+        test_compound_operators()
         test_integer_guards_and_freeze()
         test_dynamic_values()
         test_json()

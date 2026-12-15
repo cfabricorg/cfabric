@@ -4,7 +4,7 @@
 static bool is_update(TsToken token, int line, bool assign) {
     int op = token.kind;
     if (op == TS_INC || op == TS_DEC) return token.line == line;
-    return assign && (op == '=' || op == TS_ADD_ASSIGN || op == TS_SUB_ASSIGN);
+    return assign && (op == '=' || op == TS_COMPOUND);
 }
 
 static TsValue updated_value(TsParser *p, TsValue old, TsValue *result) {
@@ -21,8 +21,11 @@ static TsValue updated_value(TsParser *p, TsValue old, TsValue *result) {
         }
         if (postfix) *result = old = coerce(p, op.line, TY_F64, old);
         TsValue rhs = postfix ? number_value(p, 1) : expression(p, 1);
-        op.kind = op.kind == TS_INC || op.kind == TS_ADD_ASSIGN ? '+' : '-';
-        value = arithmetic(p, op, old, rhs);
+        op.kind = op.text.ptr[0];
+        if (op.kind == '<') op.kind = TS_SHL;
+        if (op.kind == '>') op.kind = op.text.len == 4 ? TS_USHR : TS_SHR;
+        value = precedence(op.kind) >= PREC_ADD ? arithmetic(p, op, old, rhs) :
+                                                bitwise_op(p, op, old, rhs);
         if (postfix) return value;
     }
     value = materialize(p, value);

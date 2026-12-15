@@ -49,7 +49,12 @@ static void advance(TsLexer *lex) {
         {CF_STR_INIT("<="), TS_LE}, {CF_STR_INIT(">="), TS_GE},
         {CF_STR_INIT("&&"), TS_AND}, {CF_STR_INIT("||"), TS_OR},
         {CF_STR_INIT("++"), TS_INC}, {CF_STR_INIT("--"), TS_DEC},
-        {CF_STR_INIT("+="), TS_ADD_ASSIGN}, {CF_STR_INIT("-="), TS_SUB_ASSIGN},
+        {CF_STR_INIT("+="), TS_COMPOUND}, {CF_STR_INIT("-="), TS_COMPOUND},
+        {CF_STR_INIT("*="), TS_COMPOUND}, {CF_STR_INIT("/="), TS_COMPOUND},
+        {CF_STR_INIT("%="), TS_COMPOUND}, {CF_STR_INIT("&="), TS_COMPOUND},
+        {CF_STR_INIT("|="), TS_COMPOUND}, {CF_STR_INIT("^="), TS_COMPOUND},
+        {CF_STR_INIT("<<="), TS_COMPOUND}, {CF_STR_INIT(">>="), TS_COMPOUND},
+        {CF_STR_INIT(">>>="), TS_COMPOUND},
         {CF_STR_INIT("?."), TS_OPTIONAL}, {CF_STR_INIT("??"), TS_NULLISH},
     };
     const char *s = lex->next;

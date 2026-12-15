@@ -1,6 +1,15 @@
 /* Type annotations and native ABI types. */
 static uint8_t parse_type(TsParser *p, bool allow_void, bool native_spec, bool allow_int32);
 
+/* A declaration like Array<Array<bigint>>=[] ends its type immediately
+ * before '='. Consume just one '>' and lex the suffix in its own context. */
+static void close_type_arguments(TsParser *p) {
+    if (*p->lex.token.text.ptr != '>')
+        cf_die(p->lex.token.line, "TypeScript: expected '>' after type arguments");
+    p->lex.next = p->lex.token.text.ptr + 1;
+    advance(&p->lex);
+}
+
 static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool allow_int32) {
     TsToken tok = p->lex.token;
     if (allow_void && take(p, TS_VOID)) return TY_VOID;
@@ -35,8 +44,8 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
             while (take(p, '.')) name_token(p);
             if (take(p, '<')) {
                 enter(p);
-                do { parse_type(p, true, false, false); } while (take(p, ',') && p->lex.token.kind != '>');
-                expect(p, '>', "'>' after type arguments");
+                do { parse_type(p, true, false, false); } while (take(p, ',') && *p->lex.token.text.ptr != '>');
+                close_type_arguments(p);
                 p->depth--;
             }
             return TS_TYPE_ANY;
@@ -57,7 +66,7 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
                     expect(p, ',', "',' before Record value type");
                     parse_type(p, false, false, false);
                 }
-                expect(p, '>', "'>' after type arguments");
+                close_type_arguments(p);
                 p->depth--;
                 return TS_TYPE_ANY;
             }
