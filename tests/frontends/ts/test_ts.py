@@ -307,6 +307,54 @@ def test_examples():
             run(examples / name, stdout=output, no_opt=no_opt)
 
 
+def test_switch():
+    source = """
+        enum Op { Add = "+", Mul = "*", Sub = "-" }
+        function commutative(op: Op): boolean {
+            switch (op) {
+            case Op.Add:
+            case Op.Mul: return true;
+            default: return false;
+            }
+        }
+        function trace(value: string): string { console.log(value); return value; }
+        function main(): void {
+            console.log(commutative(Op.Mul));
+            console.log(commutative(Op.Sub));
+            switch (trace("item")) {
+            case trace("other"): break;
+            case trace("item"): console.log("match");
+            default: console.log("default");
+            case trace("skipped"): console.log("fallthrough"); break;
+            }
+            let result = "";
+            for (let i = 0; i < 5; i++) {
+                switch (i) {
+                case 0: continue;
+                case "1": result += "wrong"; break;
+                default: result += i; break;
+                case 2: { const part = "two" + i; result += part; continue; }
+                case 3: switch (result) {default: result += "three"; break;} break;
+                }
+                result += "!";
+            }
+            console.log(result);
+        }
+    """
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, no_opt=no_opt,
+            stdout="true\nfalse\nitem\nother\nitem\nmatch\ndefault\nfallthrough\n1!two2three!4!\n")
+    for body, error in (
+        ("case 1: return 1;", "without returning"),
+        ("default: break;", "without returning"),
+        ("default: default: return 2;", "duplicate default"),
+        ("default: continue;", "outside loop"),
+        ("case 1: const x = 1; return x;", "in a block"),
+    ):
+        run("--lang=ts", "-e", "function main(): number {switch(1) {" + body + "}}",
+            expected=1, error=error)
+
+
 def test_enums():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -785,6 +833,7 @@ if __name__ == "__main__":
         test_json()
         test_concat_lowering()
         test_examples()
+        test_switch()
         test_enums()
         test_call_statements()
         test_templates()

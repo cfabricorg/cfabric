@@ -44,7 +44,9 @@ known string result use a single allocation when materialized. When such a chain
 goes straight to `console.log`, the runtime writes its parts directly.
 Inside functions, use initialized `let` and `const` locals with optional type
 annotations, assignment, blocks, `if`/`else`, `while`, classic `for` loops,
-`break`, `continue` and `return`. Local updates include `+=`, `-=`, `i++` and
+`switch`, `break`, `continue` and `return`. Cases use strict equality and
+fall through unless control leaves the case. Wrap case-local declarations
+in braces. Local updates include `+=`, `-=`, `i++` and
 `i--` as statements or loop increments. Expressions
 support `+`, `-`, `*`, `/`, numeric comparisons, `===`, `!==`, `typeof`, `!`,
 `&&`, `||`, `??`, and `condition ? yes : no`. Conditions use value truthiness.

@@ -16,6 +16,7 @@ enum {
     TS_IMPORT, TS_INTERFACE, TS_EXTENDS, TS_DEFAULT,
     TS_FOR, TS_BREAK, TS_CONTINUE, TS_INC, TS_DEC, TS_ADD_ASSIGN, TS_SUB_ASSIGN,
     TS_TYPEOF, TS_OPTIONAL, TS_NULLISH, TS_THROW, TS_NEW, TS_ENUM,
+    TS_SWITCH, TS_CASE,
     TS_TEMPLATE_HEAD, TS_TEMPLATE_MIDDLE, TS_TEMPLATE_END,
     TS_EQ, TS_NE, TS_LE, TS_GE, TS_AND, TS_OR, TS_UNSUPPORTED,
 };
@@ -75,16 +76,18 @@ typedef struct {
     bool read_only;
 } TsLocal;
 
-typedef struct {
+typedef struct TsControl {
     unsigned first_local;
     uint32_t step, end;
-} TsLoop;
+    struct TsControl *outer;
+    bool is_switch, has_break;
+} TsControl;
 
 typedef struct {
     TsLexer lex;
     IPCore *core;
     uint32_t file;
-    const TsLoop *loop;
+    TsControl *control;
     TsLocal locals[MAX_LOCALS];
     unsigned local_count;
     unsigned depth;
@@ -155,12 +158,13 @@ static int keyword(CfStr name) {
         {CF_STR_INIT("typeof"), TS_TYPEOF},
         {CF_STR_INIT("throw"), TS_THROW}, {CF_STR_INIT("new"), TS_NEW},
         {CF_STR_INIT("enum"), TS_ENUM},
+        {CF_STR_INIT("switch"), TS_SWITCH}, {CF_STR_INIT("case"), TS_CASE},
     };
     static const char *const reserved[] = {
-        "await", "case", "catch", "class", "debugger",
+        "await", "catch", "class", "debugger",
         "delete", "do", "finally", "implements",
         "in", "instanceof", "package", "private",
-        "protected", "public", "static", "super", "switch", "this",
+        "protected", "public", "static", "super", "this",
         "try", "var", "with", "yield",
     };
     for (size_t i = 0; i < sizeof(words) / sizeof(*words); i++)
@@ -1541,7 +1545,7 @@ static void lower_loop(TsParser *p, bool counted) {
         }
     }
     uint32_t head = label(p);
-    TsLoop loop = {p->local_count, head, label(p)};
+    TsControl loop = {.first_local = p->local_count, .step = head, .end = label(p), .outer = p->control};
     branch(p, OP_LABEL, WIRE_NONE, head);
     if (!counted || p->lex.token.kind != ';') {
         int line = p->lex.token.line;
@@ -1563,13 +1567,72 @@ static void lower_loop(TsParser *p, bool counted) {
             branch(p, OP_LABEL, WIRE_NONE, body);
         }
     }
-    const TsLoop *outer = p->loop;
-    p->loop = &loop;
+    p->control = &loop;
     if (!statement(p)) branch(p, OP_JMP, WIRE_NONE, loop.step);
-    p->loop = outer;
+    p->control = loop.outer;
     branch(p, OP_LABEL, WIRE_NONE, loop.end);
     release_locals(p, first);
     p->local_count = first;
+}
+
+static bool lower_switch(TsParser *p) {
+    int line = p->lex.token.line;
+    expect(p, '(', "'(' after switch");
+    TsValue subject = coerce(p, line, TS_TYPE_ANY, expression(p, 1));
+    expect(p, ')', "')' after switch value");
+    expect(p, '{', "'{' before cases");
+
+    /* A hidden local owns the discriminant until the switch exits. Returns
+     * and continues to an enclosing loop use the normal local cleanup. */
+    unsigned first = p->local_count;
+    uint16_t index = slot(p, TS_TYPE_ANY);
+    write_slot(p, subject, index);
+    p->locals[p->local_count++] = (TsLocal){.slot = index, .type = TS_TYPE_ANY, .read_only = true};
+    TsControl control = {.first_local = p->local_count, .end = label(p), .outer = p->control,
+                         .is_switch = true};
+    p->control = &control;
+    uint32_t test = label(p), fallback = control.end;
+    branch(p, OP_JMP, WIRE_NONE, test);
+    bool terminal = true;
+    while (!take(p, '}')) {
+        TsToken clause = p->lex.token;
+        uint32_t body = label(p);
+        /* Dispatch tests are interleaved with bodies in source order. A
+         * fallthrough bypasses the next test and all of its side effects. */
+        if (!terminal) branch(p, OP_JMP, WIRE_NONE, body);
+        if (take(p, TS_CASE)) {
+            branch(p, OP_LABEL, WIRE_NONE, test);
+            TsValue key = expression(p, 1);
+            TsValue value = {TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, index)};
+            TsToken equality = {.kind = TS_EQ, .line = clause.line};
+            TsValue match = dynamic_binary(p, equality, retain_value(p, value), key);
+            test = label(p);
+            branch(p, OP_BRZ, match.wire, test);
+        } else if (take(p, TS_DEFAULT)) {
+            if (fallback != control.end) cf_die(clause.line, "TypeScript: duplicate default clause");
+            fallback = body;
+        } else {
+            cf_die(clause.line, "TypeScript: expected case or default in switch");
+        }
+        expect(p, ':', "':' after case or default");
+        branch(p, OP_LABEL, WIRE_NONE, body);
+        terminal = false;
+        while (p->lex.token.kind != TS_CASE && p->lex.token.kind != TS_DEFAULT &&
+               p->lex.token.kind != '}') {
+            if (p->lex.token.kind == TS_LET || p->lex.token.kind == TS_CONST)
+                cf_die(p->lex.token.line, "TypeScript: wrap case declarations in a block");
+            terminal |= statement(p);
+        }
+    }
+    if (!terminal) branch(p, OP_JMP, WIRE_NONE, control.end);
+    branch(p, OP_LABEL, WIRE_NONE, test);
+    branch(p, OP_JMP, WIRE_NONE, fallback);
+    branch(p, OP_LABEL, WIRE_NONE, control.end);
+    bool exits = terminal && fallback != control.end && !control.has_break;
+    if (!exits) release_locals(p, first);
+    p->local_count = first;
+    p->control = control.outer;
+    return exits;
 }
 
 static bool lower_statement(TsParser *p) {
@@ -1624,15 +1687,20 @@ static bool lower_statement(TsParser *p) {
         if (!then_returns) branch(p, OP_LABEL, WIRE_NONE, end);
         return then_returns && else_returns;
     }
+    if (take(p, TS_SWITCH)) return lower_switch(p);
     if (take(p, TS_WHILE) || take(p, TS_FOR)) {
         lower_loop(p, tok.kind == TS_FOR);
         return false;
     }
     if (take(p, TS_BREAK) || take(p, TS_CONTINUE)) {
-        if (!p->loop) cf_die(tok.line, "TypeScript: '%.*s' outside loop", CF_STR_FMT(tok.text));
+        TsControl *target = p->control;
+        if (tok.kind == TS_CONTINUE)
+            while (target && target->is_switch) target = target->outer;
+        if (!target) cf_die(tok.line, "TypeScript: '%.*s' outside loop or switch", CF_STR_FMT(tok.text));
         expect(p, ';', "';' after loop control");
-        release_locals(p, p->loop->first_local);
-        branch(p, OP_JMP, WIRE_NONE, tok.kind == TS_BREAK ? p->loop->end : p->loop->step);
+        if (tok.kind == TS_BREAK) target->has_break = true;
+        release_locals(p, target->first_local);
+        branch(p, OP_JMP, WIRE_NONE, tok.kind == TS_BREAK ? target->end : target->step);
         return true;
     }
     if (tok.kind == TS_NAME) {
