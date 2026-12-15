@@ -266,6 +266,7 @@ static bool syntax_primary(TsParser *p, int min_prec) {
  * arbitrary expressions, including a computed property or a non-null assertion. */
 static bool syntax_expr(TsParser *p, int min_prec) {
     enter(p);
+    int first = p->lex.token.kind;
     bool target = syntax_primary(p, min_prec), chain = false;
     for (;;) {
         bool optional = take(p, TS_OPTIONAL);
@@ -305,7 +306,7 @@ static bool syntax_expr(TsParser *p, int min_prec) {
             logical = op;
         }
         advance_binary(p, op);
-        syntax_expr(p, op == TS_NULLISH ? 3 : prec + 1);
+        syntax_expr(p, op == TS_NULLISH ? 3 : right_precedence(prec, first, p->lex.previous_line));
         target = false;
     }
     if (min_prec == 1) {

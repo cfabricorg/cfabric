@@ -294,6 +294,24 @@ def test_compound_operators():
         run("--lang=ts", "-e", source, stdout="10000000000000000000000\n12\n1/4/1\n3\n", no_opt=no_opt)
 
 
+def test_exponentiation():
+    source = """
+        function main(): void {
+            let x = BigInt("-3");
+            x **= 33n;
+            console.log([x, (-3n) ** 33n, 2 ** 3 ** 2, 2n ** 3n ** 2n, (-1n) ** 0x100000000n,
+                         0n ** 0n, 2 ** -3, 2n ** 128n, 2n ** 256n].join("/"));
+        }
+    """
+    expected = f"-5559060566555523/-5559060566555523/512/512/1/1/0.125/{2**128}/{2**256}\n"
+    run("--parse-only", "--lang=ts", "-e", source)
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=expected, no_opt=no_opt)
+    for expr, error in (("2n ** -1n", "exponent"), ("-1n ** 2n", "parenthesize"),
+                        ("2n ** 3", "cannot mix"), ("3n ** 0x100000000n", "exponent")):
+        run("--lang=ts", "-e", f"console.log({expr});", expected=1, error=error)
+
+
 def test_integer_guards_and_freeze():
     source = """
         function main(): void {
@@ -2164,6 +2182,7 @@ if __name__ == "__main__":
         test_bigint_width()
         test_bigint_bits()
         test_compound_operators()
+        test_exponentiation()
         test_integer_guards_and_freeze()
         test_dynamic_values()
         test_json()

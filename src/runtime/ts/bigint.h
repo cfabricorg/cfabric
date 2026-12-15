@@ -304,10 +304,36 @@ static CfTsBigInt *bi_shift(const CfTsBigInt *a, const CfTsBigInt *b, bool left)
     return bi_normalize(r);
 }
 
+/* Square and multiply from the high bit, keeping one live accumulator. */
+static CfTsBigInt *bi_power(const CfTsBigInt *a, const CfTsBigInt *b) {
+    uint32_t mask = 0x80000000u, count;
+    CfTsBigInt *r;
+    if (b->negative) return 0;
+    if (!b->length) return bi_small(1, 0);
+    if (!a->length) return bi_new(0);
+    count = b->words[0];
+    if (a->length == 1 && a->words[0] == 1) return bi_small(1, a->negative & count);
+    if (b->length > 1 || count >= 0xffffffe0u) return 0;
+    while (!(mask & count)) mask >>= 1;
+    r = bi_copy(a);
+    while ((mask >>= 1) != 0) {
+        CfTsBigInt *next = bi_multiply(r, r);
+        bi_drop(r);
+        r = next;
+        if (count & mask) {
+            next = bi_multiply(r, a);
+            bi_drop(r);
+            r = next;
+        }
+    }
+    return r;
+}
+
 static CfTsBigInt *bi_calc(int op, const CfTsBigInt *a, const CfTsBigInt *b) {
     if (op == '+') return bi_add(a, b, 0);
     if (op == '-') return bi_add(a, b, 1);
     if (op == '*') return bi_multiply(a, b);
+    if (op == 'P') return bi_power(a, b);
     if (op == '/' || op == '%') return bi_divide(a, b, op == '%');
     if (op == 'N') {
         CfTsBigInt *r = bi_copy(a);

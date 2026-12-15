@@ -55,6 +55,7 @@ static void advance(TsLexer *lex) {
         {CF_STR_INIT("|="), TS_COMPOUND}, {CF_STR_INIT("^="), TS_COMPOUND},
         {CF_STR_INIT("<<="), TS_COMPOUND}, {CF_STR_INIT(">>="), TS_COMPOUND},
         {CF_STR_INIT(">>>="), TS_COMPOUND},
+        {CF_STR_INIT("**="), TS_COMPOUND}, {CF_STR_INIT("**"), TS_POWER},
         {CF_STR_INIT("?."), TS_OPTIONAL}, {CF_STR_INIT("??"), TS_NULLISH},
     };
     const char *s = lex->next;

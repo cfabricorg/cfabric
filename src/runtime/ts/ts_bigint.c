@@ -157,6 +157,7 @@ CfTsString *__cf_ts_value_text(const CfTsAny *value) {
 }
 
 double fmod(double x, double y);
+double pow(double x, double y);
 
 static uint32_t bi_uint32(double x) {
     uint64_t bits;
@@ -189,6 +190,7 @@ CfTsAny *__cf_ts_arithmetic(const CfTsAny *left, const CfTsAny *right, long long
             r = bi_add((const CfTsBigInt *)left, one, op == 'D');
             bi_drop(one);
         } else r = bi_calc((int)op, (const CfTsBigInt *)left, (const CfTsBigInt *)right);
+        if (!r && op == 'P') cf_ts_core_error("BigInt exponent is negative or too large");
         if (!r && (op == 'L' || op == 'R')) cf_ts_core_error("BigInt shift is too large");
         if (!r) cf_ts_core_error("BigInt division by zero");
         return (CfTsAny *)r;
@@ -200,6 +202,7 @@ CfTsAny *__cf_ts_arithmetic(const CfTsAny *left, const CfTsAny *right, long long
     if (op == 'D') return __cf_ts_any_from_number(x - 1);
     if (op == '-') return __cf_ts_any_from_number(x - y);
     if (op == '*') return __cf_ts_any_from_number(x * y);
+    if (op == 'P') return __cf_ts_any_from_number(pow(x, y));
     if (op == '/') return __cf_ts_any_from_number(x / y);
     if (op == '%') return __cf_ts_any_from_number(fmod(x, y));
     return __cf_ts_any_from_number(__cf_ts_bitwise(x, y, op));

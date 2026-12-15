@@ -10,10 +10,10 @@
 #include <limits.h>
 #include <stdlib.h>
 
-/* Bound the work of constant folding. Each operation uses at most two
- * temporaries and copies the normalized result into the literal pool. */
+/* Bound the work of constant folding. Reserve room for intermediate
+ * products of repeated squaring, then copy only the normalized result. */
 enum { TS_FOLD_WORDS = 256 };
-static uint64_t fold_storage[TS_FOLD_WORDS * 2];
+static uint64_t fold_storage[TS_FOLD_WORDS * 4];
 static size_t fold_used;
 
 static CfTsBigInt *bi_new(size_t words) {
@@ -40,7 +40,7 @@ enum {
     TS_AWAIT, TS_DELETE, TS_INSTANCEOF, TS_IN, TS_ARROW, TS_SPREAD, TS_NULLISH_ASSIGN,
     TS_TEMPLATE_HEAD, TS_TEMPLATE_MIDDLE, TS_TEMPLATE_END, TS_BIGINT,
     TS_EQ, TS_NE, TS_LOOSE_EQ, TS_LOOSE_NE, TS_LE, TS_GE, TS_AND, TS_OR, TS_UNSUPPORTED,
-    TS_SHL, TS_SHR, TS_USHR,
+    TS_SHL, TS_SHR, TS_USHR, TS_POWER,
 };
 
 /* Stay within the eight ARM64 argument registers for each type. macOS uses

@@ -1,7 +1,7 @@
 /* Expression parsing, operator lowering and string concatenation. */
 static TsValue concatenate(TsParser *p, TsValue lhs, TsValue rhs, int line);
 
-enum { PREC_EQUAL = 6, PREC_RELATION, PREC_SHIFT, PREC_ADD, PREC_MULTIPLY, PREC_UNARY };
+enum { PREC_EQUAL = 6, PREC_RELATION, PREC_SHIFT, PREC_ADD, PREC_MULTIPLY, PREC_POWER, PREC_UNARY };
 
 static TsValue template_literal(TsParser *p) {
     TsToken part = p->lex.token;
@@ -26,6 +26,7 @@ static TsValue numeric_op(TsParser *p, int line, int kind, TsValue lhs, TsValue 
     const CfTsBigInt *a = bigint_constant(lhs), *b = bigint_constant(rhs);
     bool shift = kind == 'L' || kind == 'R';
     if (a && b && a->length <= TS_FOLD_WORDS && b->length <= TS_FOLD_WORDS &&
+        (kind != 'P' || !b->length || (b->length == 1 && (uint64_t)a->length * b->words[0] <= TS_FOLD_WORDS)) &&
         (!shift || !b->length || (b->length == 1 && b->words[0] <= TS_FOLD_WORDS * 32))) {
         fold_used = 0;
         const CfTsBigInt *r = bi_calc(kind, a, b);
@@ -135,6 +136,7 @@ static int precedence(int kind) {
     case TS_SHL: case TS_SHR: case TS_USHR: return PREC_SHIFT;
     case '+': case '-': return PREC_ADD;
     case '*': case '/': case '%': return PREC_MULTIPLY;
+    case TS_POWER: return PREC_POWER;
     default: return 0;
     }
 }
@@ -298,12 +300,13 @@ static TsValue arithmetic(TsParser *p, TsToken token, TsValue lhs, TsValue rhs) 
         if (lhs.type == TS_TYPE_ANY || rhs.type == TS_TYPE_ANY) return dynamic_binary(p, token, lhs, rhs);
     }
     if (boxed_numeric(lhs) || boxed_numeric(rhs))
-        return numeric_op(p, token.line, token.kind, lhs, rhs);
+        return numeric_op(p, token.line, token.kind == TS_POWER ? 'P' : token.kind, lhs, rhs);
     lhs = coerce(p, token.line, TY_F64, lhs);
     rhs = coerce(p, token.line, TY_F64, rhs);
-    if (token.kind == '%') {
+    if (token.kind == '%' || token.kind == TS_POWER) {
         TsValue args[] = {lhs, rhs};
-        return runtime_call(p, CF_STR_LIT("fmod"), TY_F64, args, 2);
+        CfStr helper = token.kind == '%' ? CF_STR_LIT("fmod") : CF_STR_LIT("pow");
+        return runtime_call(p, helper, TY_F64, args, 2);
     }
     uint8_t kind = token.kind == '+' ? OP_FADD : token.kind == '-' ? OP_FSUB :
                    token.kind == '*' ? OP_FMUL : OP_FDIV;
@@ -332,6 +335,14 @@ static TsValue short_circuit(TsParser *p, TsToken token, TsValue lhs, int prec) 
     write_slot(p, coerce(p, token.line, type, lhs), index);
     branch(p, OP_LABEL, WIRE_NONE, end);
     return ts_value(type, read_slot(p, type, index));
+}
+
+static int right_precedence(int prec, int first, int line) {
+    if (prec != PREC_POWER) return prec + 1;
+    if (first == '-' || first == '+' || first == '!' || first == '~' ||
+        first == TS_TYPEOF || first == TS_VOID || first == TS_AWAIT || first == TS_DELETE)
+        cf_die(line, "TypeScript: parenthesize unary expression before '**'");
+    return prec; /* Exponentiation is right-associative. */
 }
 
 static TsValue expression(TsParser *p, int min_precedence) {
@@ -366,7 +377,7 @@ static TsValue expression(TsParser *p, int min_precedence) {
             continue;
         }
 
-        TsValue rhs = expression(p, prec + 1);
+        TsValue rhs = expression(p, right_precedence(prec, first.kind, tok.line));
         if (prec < PREC_EQUAL || prec == PREC_SHIFT) {
             lhs = bitwise_op(p, tok, lhs, rhs);
         } else if (prec >= PREC_ADD) {

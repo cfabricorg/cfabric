@@ -22,6 +22,7 @@ static TsValue updated_value(TsParser *p, TsValue old, TsValue *result) {
         if (postfix) *result = old = coerce(p, op.line, TY_F64, old);
         TsValue rhs = postfix ? number_value(p, 1) : expression(p, 1);
         op.kind = op.text.ptr[0];
+        if (op.kind == '*' && op.text.len == 3) op.kind = TS_POWER;
         if (op.kind == '<') op.kind = TS_SHL;
         if (op.kind == '>') op.kind = op.text.len == 4 ? TS_USHR : TS_SHR;
         value = precedence(op.kind) >= PREC_ADD ? arithmetic(p, op, old, rhs) :
