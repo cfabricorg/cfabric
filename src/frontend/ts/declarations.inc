@@ -423,7 +423,38 @@ static TsValue enum_object(TsParser *p) {
     return object;
 }
 
+static IPCore *begin_entry(TsParser *p) {
+    if (g_cf.core_count >= MAX_CORES)
+        cf_die(0, "TypeScript: too many functions for a native entry point");
+    g_cf.main_core_id = (int32_t)g_cf.core_count++;
+    IPCore *core = p->core = &g_cf.cores[g_cf.main_core_id];
+    cf_reset_core(core);
+    strcpy(core->name, "main");
+    core->is_defined = true;
+    core->no_fp_contract = true;
+    core->ret_type = (CType){.base = TY_I32};
+    core->start_node = g_cf.node_count;
+    p->concat_count = 0;
+    p->has_closures = true;
+    return core;
+}
+
+static void finish_initializers(TsParser *p, uint32_t *groups, unsigned *count) {
+    IPCore *core = p->core;
+    uint32_t id = g_cf.main_core_id;
+    snprintf(core->name, sizeof(core->name), ".Lcf_ts_init_%u", id);
+    core->is_static = true;
+    core->ret_type = abi_type(TY_VOID);
+    emit(p, OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, 0);
+    core->end_node = g_cf.node_count;
+    groups[(*count)++] = id;
+    save_batch(false);
+    begin_entry(p);
+}
+
 static void lower_initializers(TsParser *p) {
+    uint32_t groups[MAX_CORES];
+    unsigned count = 0;
     /* Dependencies run before their importers, even for an import appearing
      * after the first executable statement of the importing file. */
     for (uint32_t f = 0; f < file_order_count; f++) {
@@ -432,6 +463,8 @@ static void lower_initializers(TsParser *p) {
         for (uint32_t i = 0; i < initializer_count; i++) {
             TsInitializer init = initializers[i];
             if (init.file != p->file) continue;
+            if (g_cf.node_count >= MAX_NODES / 3 || p->core->num_locals > MAX_LOCALS / 2)
+                finish_initializers(p, groups, &count);
             p->lex = init.lex;
             if (init.global < 0) {
                 statement(p);
@@ -448,21 +481,18 @@ static void lower_initializers(TsParser *p) {
             }
         }
     }
+    if (count) {
+        finish_initializers(p, groups, &count);
+        for (unsigned i = 0; i < count; i++)
+            emit_call(p, OP_CORE_CALL, groups[i], call_signature(OP_CORE_CALL, groups[i]), NULL);
+    }
 }
 
 static void lower_entry(TsParser *p, int id) {
-    p->concat_count = 0;
-    if (g_cf.core_count >= MAX_CORES) cf_die(0, "TypeScript: too many functions for a native entry point");
     if (find_extern(CF_STR_LIT("main")) >= 0) cf_die(0, "TypeScript: native symbol 'main' conflicts with the entry point");
-    g_cf.main_core_id = (int32_t)g_cf.core_count++;
-    IPCore *core = p->core = &g_cf.cores[g_cf.main_core_id];
-    cf_reset_core(core);
-    strcpy(core->name, "main");
-    core->no_fp_contract = true;
-    core->ret_type = (CType){.base = TY_I32};
-    core->start_node = g_cf.node_count;
-    p->has_closures = true;
+    begin_entry(p);
     lower_initializers(p);
+    IPCore *core = p->core;
     TsValue value = id >= 0 ? emit_call(p, OP_CORE_CALL, id, call_signature(OP_CORE_CALL, id), NULL) :
                    ts_value(TY_VOID, WIRE_NONE);
     for (uint32_t i = g_cf.global_count; i > 0; i--) {

@@ -251,11 +251,13 @@ static TsValue update_local(TsParser *p, TsToken name);
 #include "callbacks.inc"
 #include "closure_bodies.inc"
 #include "modules.inc"
+#include "native_batches.inc"
 #include "declarations.inc"
 #include "syntax.inc"
 
 void ts_compile_pipeline(const char *source, const char *path) {
     int64_t start = cf_now_ns();
+    reset_batches();
     cf_reset_ir();
     g_cf.str_used = 0;
     dirent_class = emitter_class = capture_count = 0;
@@ -279,13 +281,20 @@ void ts_compile_pipeline(const char *source, const char *path) {
     if (entry >= 0 && (functions[entry].file || functions[entry].async)) entry = -1;
     int64_t parsed = cf_now_ns();
     uint32_t next = 0;
-    while (next < g_cf.core_count) lower_function(&p, next++);
+    while (next < g_cf.core_count) {
+        lower_function(&p, next++);
+        save_batch(false);
+    }
     if (entry >= 0 || initializer_count) {
         lower_entry(&p, entry);
-        next++; /* The entry itself may have requested inherited methods. */
-        while (next < g_cf.core_count) lower_function(&p, next++);
+        save_batch(false);
+        while (next < g_cf.core_count) {
+            uint32_t id = next++;
+            if (g_cf.cores[id].is_defined) continue; /* entry or initializer group */
+            lower_function(&p, id);
+            save_batch(false);
+        }
     }
-    for (uint32_t id = 0; id < g_cf.core_count; id++) g_cf.cores[id].is_defined = true;
-    cf_codegen(start, parsed, cf_now_ns());
+    emit_program(start, parsed);
     g_cf.diagnostic_file = NULL;
 }

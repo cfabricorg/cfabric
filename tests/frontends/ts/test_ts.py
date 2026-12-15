@@ -2169,6 +2169,20 @@ def test_collections():
         run(program=exe, stdout=want)
 
 
+def test_native_batches():
+    with tempfile.TemporaryDirectory() as tmp:
+        source, binary = Path(tmp) / "many.ts", Path(tmp) / "many"
+        steps = "x = x + 1;" * 18
+        source.write_text("".join(
+            f"function step{i}(x: number): number {{ {steps} return x; }}\n"
+            for i in range(830)
+        ) + "const shared = [1];\n" + "shared[0] += 1;\n" * 800 +
+            "console.log(step0(step415(step829(0))), shared[0]);")
+        run(source, stdout="54 801\n")
+        run("--gc-functions", "--exe", "-o", binary, source)
+        run(program=binary, stdout="54 801\n")
+
+
 def test_regexp():
     source = r"""
         const r = /([a-z]+)(\d+)/gi;
@@ -2708,6 +2722,7 @@ if __name__ == "__main__":
         test_node_path()
         test_spread_and_destructure()
         test_native_callbacks()
+        test_native_batches()
         test_regexp()
         test_js_descriptors()
         test_callback_receivers()
