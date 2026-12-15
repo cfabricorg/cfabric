@@ -78,18 +78,27 @@ S2 additions:
   access through the existing volatile 64-bit memory path; there is no
   deallocation or ARC. Inheritance, protocols, static/class methods and
   default field values are not in the S4a subset and are diagnosed.
-- protocols (S4b, class/struct/enum conformers): `protocol P { func f(...) -> T
+- protocols (S4b/S4c, class/struct/enum conformers): `protocol P { func f(...) -> T
   ... }` declarations with method requirements; `class C: P, Q { ... }`,
   `struct S: P { ... }` and `enum E: P { ... }` conformance validation (all
-  requirements must match signatures); non-mutating methods on structs and
-  enums (`p.area()`, `k.describe()`, implicit flattened `self`); protocol-typed
-  local variables, fields, parameters, returns, optionals and `.some(...)`/nil
-  values; dynamic dispatch through a type tag plus pointer, selecting the
-  conforming method at runtime. Class values carry their object pointer;
-  struct/enum protocol values are boxed in the bounded object arena when
-  converted, then loaded back for dispatch. Mutating methods, mutating `self`
-  assignments, protocol properties/initializers, protocol extensions and
-  associated types are outside this slice and diagnosed.
+  requirements must match signatures); methods on structs and enums
+  (`p.area()`, `k.describe()`, implicit flattened `self`), including
+  `mutating func` value methods with value-semantics write-back and nested
+  field receivers; protocol-typed local variables, fields, parameters, returns,
+  optionals and `.some(...)`/nil values; dynamic dispatch through a type tag
+  plus pointer, selecting the conforming method at runtime. Class values carry
+  their object pointer; struct/enum protocol values are boxed in the bounded
+  object arena when converted, then loaded back for dispatch. S4c adds
+  `mutating` struct/enum methods (including enum whole-`self` reassignment and
+  struct field updates), mutating protocol method requirements, and protocol
+  property requirements `var x: T { get }` / `{ get set }` implemented by
+  stored class/struct fields and dispatched through the same tag switch.
+  Mutating struct/enum concrete methods return updated `self` plus the result
+  through the return buffer; mutating protocol calls and protocol property
+  setters rebox struct/enum existentials so copies keep their old value, while
+  class conformers update in place. `mutating` on class methods, protocol
+  `let` properties/initializers, protocol extensions, associated types, and
+  nested protocol property assignment are outside this slice and diagnosed.
 - actors (S5b/S5c, runtime-first on the Phase G actor layer): `actor Name { var
   field: Type; init(...) { ... }; func method(...) -> Int { ... } }`,
   flattened stored state that persists across messages, actor-isolated fields
@@ -168,6 +177,17 @@ Non-scalar `print` on RTL emits the scalar integer leaves as `PRINTF=` lines
 in order (and prints nothing for case names, booleans or `nil`), while native
 output matches Swift's textual formatting.
 
+Mutating value methods and protocol properties also reach RTL. A mutating
+struct/enum method returns its updated flattened `self` followed by the method
+result in the shared return buffer; the caller writes the updated words back to
+the receiver variable/field and reads the result. Protocol property gets and
+mutating calls branch on the same type tag as method dispatch: struct/enum
+existentials create a fresh boxed value on mutation, preserving copy semantics,
+while class conformers update their arena object. The mutating-value and
+protocol-property tests cover nested struct receivers, enum `.off`/`.on`
+toggling, protocol get/get-set properties, mutating protocol requirements and
+mixed class/struct conformers against `swiftc -O` and Verilator.
+
 Swift actors also reach RTL. `--verilog` emits `module main`, one
 `module __actor_dispatch` FSMD, one `cf_fifo___cf_sw_actor_<Name>_<n>` channel
 per actor instance and one `cf_fifo___cf_sw_actor_reply` channel, wired by
@@ -195,12 +215,13 @@ lowering side by side and requires identical checksums.
 cases (including tuple assignment, short-circuit operators, optional switch,
 optional binding destructuring, nested optional patterns, optional `.some`/
 `.none` constructors, Bool semantics, multi-clause `if`/`while let`, reference
-classes, class/struct/enum protocols, actors with state/init/mailbox calls and
-multiple instances/aliases, mutual recursion, non-scalar/multi-argument
-printing, compared against `swiftc -O` when it is installed), and Verilator
-runs of non-recursive, self-recursive, struct-return, SCC-mutual,
-short-circuit, optional-switch, nested-pattern, boolean-condition, multi-clause,
-optional-constructor, Verilog-keyword-name, reference-class, protocol and
+classes, class/struct/enum protocols, mutating value methods and protocol
+properties, actors with state/init/mailbox calls and multiple instances/aliases,
+mutual recursion, non-scalar/multi-argument printing, compared against
+`swiftc -O` when it is installed), and Verilator runs of non-recursive,
+self-recursive, struct-return, SCC-mutual, short-circuit, optional-switch,
+nested-pattern, boolean-condition, multi-clause, optional-constructor,
+Verilog-keyword-name, reference-class, protocol, mutating-value and
 multi-instance actor RTL with Yosys synthesis when installed.
 The frontend is enabled in the Makefile build with `MICRO` containing
 `swift` (`CF_MICRO_SWIFT`); the embeddable meson build sets it to 0.
@@ -208,5 +229,5 @@ The frontend is enabled in the Makefile build with `MICRO` containing
 ## Next
 
 Next: S5d queued/nonblocking actor calls (`async let`/pending replies) or the
-remaining Swift features (mutating protocol/struct methods, protocol properties,
-collections, generics and ARC), keeping the micro Q2 conformance gate in sync.
+remaining Swift features (collections, generics, closures and ARC, protocol
+extensions/associated types), keeping the micro Q2 conformance gate in sync.

@@ -22,6 +22,15 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift S4c mutating value methods and protocol properties**: added
+  `mutating func` on structs/enums with write-back of updated `self` plus
+  result through the return buffer, nested field receivers, enum whole-value
+  reassignment and value-semantics copies. Protocols now support `var x: T
+  { get }` / `{ get set }` requirements and `mutating func` requirements,
+  validated against stored class/struct fields and dispatched by type tag with
+  reboxing for struct/enum existential mutation and in-place class updates.
+  Added swiftc-oracle, negative-diagnostic and Verilator RTL tests; updated
+  Swift docs, roadmap, M10 and CHANGELOG.
 - **Swift S5c multi-instance actors**: actor construction sites now allocate
   independent hardware instances with per-instance request mailboxes,
   flattened dispatcher state slots and runtime instance handles; aliases share

@@ -82,18 +82,40 @@ def main():
          "does not implement protocol"),
         ("protocol P { func f() -> Int }\nclass C: P { func f(_ x: Int) -> Int { return x } }\nprint(1)",
          "does not match protocol"),
-        ("protocol P { var x: Int }\nprint(1)",
-         "protocol properties/initializers are not in the S4b subset"),
+        ("protocol P { let x: Int }\nprint(1)",
+         "protocol let properties/initializers are not in the S4c subset"),
+        ("protocol P { var x: Int { } }\nprint(1)",
+         "requires { get } or { get set }"),
+        ("protocol P { var x: Int { get } }\nstruct S: P { var y: Int }\nprint(1)",
+         "does not implement protocol 'P' property 'x'"),
+        ("protocol P { var x: Int { get } }\nstruct S: P { var x: Bool }\nprint(1)",
+         "property 'x' does not match protocol 'P' type"),
+        ("protocol P { var x: Int { get set } }\nstruct S: P { let x: Int }\nprint(1)",
+         "is read-only but protocol 'P' requires get set"),
+        ("protocol P { var x: Int { get } }\nstruct S: P { var x: Int }\n"
+         "var p: P = S(x: 1); p.x = 2; print(p.x)",
+         "protocol property 'P.x' is get-only"),
         ("protocol P { func f() -> Int }\nstruct S: P { var x: Int }\nprint(1)",
          "does not implement protocol"),
         ("protocol P { func f() -> Int }\nstruct S: P { func f(_ x: Int) -> Int { return x } }\nprint(1)",
          "does not match protocol"),
-        ("struct S { mutating func f() -> Int { return 1 } }\nprint(1)",
-         "mutating methods are not in the S4b.2 subset"),
-        ("protocol P { mutating func f() -> Int }\nprint(1)",
-         "mutating protocol methods are not in the S4b.2 subset"),
+        ("protocol P { mutating func f() -> Int }\n"
+         "struct S: P { func f() -> Int { return 1 } }\nprint(1)",
+         "does not match protocol 'P' mutating requirement"),
+        ("protocol P { mutating func f() -> Int }\n"
+         "struct S: P { var x: Int; mutating func f() -> Int { return self.x } }\n"
+         "func make() -> P { return S(x: 1) }\nprint(make().f())",
+         "requires a variable or field receiver"),
+        ("class C { mutating func f() -> Int { return 1 } }\nprint(1)",
+         "'mutating' is not allowed on class methods"),
+        ("struct S { var x: Int; mutating func f() -> Int { return 1 } }\n"
+         "print(S(x: 1).f())",
+         "requires a variable or field receiver"),
+        ("struct S { var x: Int; mutating func f() -> Int { return 1 }; "
+         "func g() -> Int { return self.f() } }\nvar s = S(x: 0); print(s.g())",
+         "cannot be called from a non-mutating method"),
         ("struct S { var x: Int; func f() -> Int { self.x = 1; return 1 } }\nlet s = S(x: 1); print(s.f())",
-         "mutating self in struct/enum methods is not in the S4b.2 subset"),
+         "mutating self in struct/enum methods requires 'mutating'"),
         ("actor A { init() {} }; actor A { init() {} }; print(1)",
          "duplicate type 'A'"),
         ("actor A: P { init() {} }; print(1)",
@@ -852,6 +874,122 @@ print(p.area(), p.describe())
 62
 14 15
 """),
+        "mutating_values": ("""struct Point { var x: Int; var y: Int }
+struct Counter {
+    var value: Int
+    var p: Point
+    mutating func add(_ n: Int) -> Int {
+        self.value = self.value + n
+        self.p.x = self.p.x + n
+        return self.value + self.p.x
+    }
+    mutating func replace(_ v: Int) -> Point {
+        self.value = v
+        return Point(x: self.value, y: self.p.y)
+    }
+}
+enum Light {
+    case off
+    case on
+    mutating func toggle() -> Int {
+        switch self {
+        case .off: self = .on; return 1
+        case .on: self = .off; return 0
+        }
+    }
+    func value() -> Int {
+        switch self {
+        case .off: return 0
+        case .on: return 1
+        }
+    }
+}
+var c = Counter(value: 3, p: Point(x: 1, y: 2))
+print(c.add(4))
+print(c.add(2))
+var d = c
+print(d.add(1))
+print(c.value)
+let q = c.replace(10)
+print(q.x + q.y)
+print(c.value)
+var l = Light.off
+print(l.toggle())
+print(l.value())
+print(l.toggle())
+print(l.value())
+""", """12
+16
+18
+9
+12
+10
+1
+1
+0
+0
+"""),
+        "protocol_properties": ("""protocol Counterish {
+    var value: Int { get set }
+    var tag: Int { get }
+    mutating func bump(_ n: Int) -> Int
+    func total() -> Int
+}
+struct Counter: Counterish {
+    var value: Int
+    let tag: Int
+    mutating func bump(_ n: Int) -> Int {
+        self.value = self.value + n
+        return self.value
+    }
+    func total() -> Int { return self.value * 2 }
+}
+class Box: Counterish {
+    var value: Int
+    let tag: Int
+    init(_ v: Int, _ t: Int) {
+        self.value = v
+        self.tag = t
+    }
+    func bump(_ n: Int) -> Int {
+        self.value = self.value + n
+        return self.value
+    }
+    func total() -> Int { return self.value * 3 }
+}
+func readTotal(_ c: Counterish) -> Int { return c.value + c.tag + c.total() }
+var c: Counterish = Counter(value: 5, tag: 1)
+print(c.value)
+print(c.tag)
+print(c.bump(2))
+print(c.value)
+print(readTotal(c))
+var c2 = c
+c.value = 100
+print(c.value)
+print(c2.value)
+print(c.bump(1))
+print(c.value)
+var b: Counterish = Box(10, 2)
+print(b.value + b.tag)
+print(b.bump(3))
+print(b.value)
+b.value = 20
+print(b.value)
+""", """5
+1
+7
+7
+22
+100
+7
+101
+101
+12
+13
+13
+20
+"""),
         "actors": ("""func twice(_ x: Int) -> Int { return x * 2 }
 actor Counter {
     var value: Int
@@ -1353,6 +1491,80 @@ print(await b.set(9))
                     "let p = Rect(w: 7, h: 2)\n"
                     "total = total + p.area() + p.describe()\n"
                     "print(total)", 248)
+            run_rtl("mutating_values",
+                    "struct Point { var x: Int; var y: Int }\n"
+                    "struct Counter {\n"
+                    "    var value: Int\n    var p: Point\n"
+                    "    mutating func add(_ n: Int) -> Int {\n"
+                    "        self.value = self.value + n\n"
+                    "        self.p.x = self.p.x + n\n"
+                    "        return self.value + self.p.x\n"
+                    "    }\n"
+                    "    mutating func replace(_ v: Int) -> Point {\n"
+                    "        self.value = v\n"
+                    "        return Point(x: self.value, y: self.p.y)\n"
+                    "    }\n"
+                    "}\n"
+                    "enum Light {\n"
+                    "    case off\n    case on\n"
+                    "    mutating func toggle() -> Int {\n"
+                    "        switch self {\n"
+                    "        case .off: self = .on; return 1\n"
+                    "        case .on: self = .off; return 0\n"
+                    "        }\n"
+                    "    }\n"
+                    "    func value() -> Int {\n"
+                    "        switch self {\n"
+                    "        case .off: return 0\n"
+                    "        case .on: return 1\n"
+                    "        }\n"
+                    "    }\n"
+                    "}\n"
+                    "var c = Counter(value: 3, p: Point(x: 1, y: 2))\n"
+                    "var total = c.add(4) + c.add(2)\n"
+                    "var d = c\n"
+                    "total = total + d.add(1) + c.value\n"
+                    "let q = c.replace(10)\n"
+                    "total = total + q.x + q.y + c.value\n"
+                    "var l = Light.off\n"
+                    "total = total + l.toggle() + l.value()\n"
+                    "total = total + l.toggle() + l.value()\n"
+                    "print(total)", 79)
+            run_rtl("protocol_properties",
+                    "protocol Counterish {\n"
+                    "    var value: Int { get set }\n"
+                    "    var tag: Int { get }\n"
+                    "    mutating func bump(_ n: Int) -> Int\n"
+                    "    func total() -> Int\n"
+                    "}\n"
+                    "struct Counter: Counterish {\n"
+                    "    var value: Int\n    let tag: Int\n"
+                    "    mutating func bump(_ n: Int) -> Int {\n"
+                    "        self.value = self.value + n\n"
+                    "        return self.value\n"
+                    "    }\n"
+                    "    func total() -> Int { return self.value * 2 }\n"
+                    "}\n"
+                    "class Box: Counterish {\n"
+                    "    var value: Int\n    let tag: Int\n"
+                    "    init(_ v: Int, _ t: Int) { self.value = v; self.tag = t }\n"
+                    "    func bump(_ n: Int) -> Int {\n"
+                    "        self.value = self.value + n\n"
+                    "        return self.value\n"
+                    "    }\n"
+                    "    func total() -> Int { return self.value * 3 }\n"
+                    "}\n"
+                    "func readTotal(_ c: Counterish) -> Int { return c.value + c.tag + c.total() }\n"
+                    "var c: Counterish = Counter(value: 5, tag: 1)\n"
+                    "var total = c.value + c.tag + c.bump(2) + c.value + readTotal(c)\n"
+                    "var c2 = c\n"
+                    "c.value = 100\n"
+                    "total = total + c.value + c2.value + c.bump(1) + c.value\n"
+                    "var b: Counterish = Box(10, 2)\n"
+                    "total = total + b.value + b.tag + b.bump(3) + b.value\n"
+                    "b.value = 20\n"
+                    "total = total + b.value\n"
+                    "print(total)", 409)
             run_actor_rtl("actor_instances",
                     "actor Counter {\n"
                     "    var v: Int\n"

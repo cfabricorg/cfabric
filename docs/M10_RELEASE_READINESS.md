@@ -27,7 +27,7 @@ CFabric is a zero-dependency C99 compiler, micro-JIT, and FPGA-HLS toolchain bui
 | **JS (Micro)** | **Experimental** | `.js` / `--lang=js` | Numeric/HLS subset; no closures, prototypes, async, or DOM/Node APIs. |
 | **TypeScript (Micro, direct IR)** | **Experimental** | `.ts` / `--lang=ts` | Typed subset with native FFI and JSON; no full TS/Node runtime. |
 | **Lisp (Micro, direct IR)** | **Experimental** | `.lisp` / `--lang=lisp` | Reader/bytecode compiler, direct IR with explicit RTL stack; VM remains oracle/fallback for closures. |
-| **Swift (Micro, direct IR)** | **Experimental** | `.swift` / `--lang=swift` | Int/Bool subset with S2 switch/enums/optionals/structs/tuples, S4a reference classes, S4b protocols, S5b/S5c multi-instance actors over the actor runtime and SCC RTL; swiftc oracle. |
+| **Swift (Micro, direct IR)** | **Experimental** | `.swift` / `--lang=swift` | Int/Bool subset with S2 switch/enums/optionals/structs/tuples, S4a reference classes, S4b/S4c protocols, protocol properties and mutating value methods, S5b/S5c multi-instance actors over the actor runtime and SCC RTL; swiftc oracle. |
 | **Typed Forth (First-class)** | **Experimental** | `.tforth` / `--lang=tforth` | Stack/ownership-checked subset of its own language; direct IR and native paths. |
 | **Java (Micro)** | **Experimental** | `.java` / `--lang=java` | See the [Java source guide](micro-java.md) for the current subset and limitations. |
 | **PHP (Micro)** | **Experimental** | `.php` / `--lang=php` | Numeric/HLS subset; no dynamic arrays, OOP, or web runtime. |
