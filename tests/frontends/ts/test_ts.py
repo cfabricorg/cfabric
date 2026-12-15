@@ -632,6 +632,80 @@ def test_source_imports():
         run(app, expected=1, error="items.ts:2: TypeScript: expected number")
 
 
+def test_parse_only():
+    check = ("--parse-only", "--lang=ts", "-e")
+    run(*check, 'console.log("not executed"); throw new Error("not thrown");')
+    run(*check, r'''
+        import * as fs from "node:fs";
+        import run, {type Flags} from "uninstalled";
+        import {missing} from "./absent.js";
+        interface Options { flags?: Flags; paths: { [key: string]: string }; }
+        let count = 0;
+        export class Reader {
+            pending: Record<string, Promise<string>> = {};
+            constructor(opt: Options) { this.opt = opt; }
+            async read(file: string, root: string = file): Promise<void> {
+                const {path: name, data} = await run(file);
+                for (const [k, v] of Object.entries(data)) {
+                    this.pending[k] ??= (async () => await v)();
+                }
+                try {
+                    const result = await import(root);
+                    result[name]!(...data);
+                } catch (e: unknown) {
+                    if (e instanceof Error) throw e;
+                } finally {
+                    delete this.pending[file];
+                }
+            }
+        }
+        async function main(argv: string[]) {
+            let item;
+            function choose(x) { return x?.name ?? "other"; }
+            const build = function (x: config.Settings) { return {...x, [x.key]: 1}; };
+            do { count++; } while (count < 3);
+            return new Reader(build(argv)).read(argv[0]);
+        }
+        main(process.argv).catch((err) => console.error("error", err));
+    ''')
+    run(*check, r'''
+        const filter = ({name: n}) => /[/\\\0]/.test(n);
+        const clean = (x: string): string => x.replace(/^"/, "").replace(/"$/, "");
+        const half = (n = 0x10) => n / 2;
+        const text = items.map(async (x) => "ok" + x).join();
+        const value = cond ? (other ? a : b) : c;
+        const first = (function() { return /^"/; })();
+        const message = 'x' + (a / 3) / 5;
+    ''')
+    run("--parse-only", *sorted((ROOT / "examples/ts").rglob("*.ts")), ROOT / "include/cfabric-native.d.ts")
+    with tempfile.TemporaryDirectory() as directory:
+        first = Path(directory) / "first.ts"
+        second = Path(directory) / "second.ts"
+        first.write_text('#!/usr/bin/env node\n"use strict";\nimport * as p from "node:path";\n')
+        second.write_text('declare module "vendor";\nexport const f = () => {\n  const o = ;\n};\n')
+        run("--parse-only", first, second, expected=1, error="second.ts:3: TypeScript: expected an expression")
+        run("--emit-only", first, expected=1, error="first.ts:3: TypeScript: imports require a plain relative path")
+        run("--parse-only", first, ROOT / "src/main.c", expected=1, error="requires TypeScript")
+        run("--parse-only", "--exe", first, expected=1, error="without output")
+    for source, error in (
+        ("import * from 'missing';", "expected 'as'"),
+        ("function f(): void { const x = ; }", "expected an expression"),
+        ("const f = (a: number) => { if (x) { return x + ; } };", "expected an expression"),
+        ("class C { async f() { await ; } }", "expected an expression"),
+        ("const t = `x${}`;", "expected a template expression"),
+        ("const pattern = /[abc/;", "unterminated regular expression"),
+        ("const a = null ?? false && true;", "parenthesize"),
+        ("const a = obj?.a = 1;", "invalid assignment target"),
+        ("for (const x of ) {}", "expected an expression"),
+        ("try {} catch (e:) {}", "unsupported type"),
+        ("try {}", "expected catch or finally"),
+        ("interface T { foo: ; }", "unsupported type"),
+        ("class C { field: Promise<string = x; }", "after type arguments"),
+        ("const n = " + "(" * 150 + "1" + ")" * 150 + ";", "nesting limit"),
+    ):
+        run(*check, source, expected=1, error=error)
+
+
 def test_namespace_imports():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -920,6 +994,7 @@ if __name__ == "__main__":
         test_source_imports()
         test_default_imports()
         test_namespace_imports()
+        test_parse_only()
         test_native_imports()
         test_mixed_link()
         test_library()

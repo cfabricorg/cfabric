@@ -20,6 +20,29 @@ the ARM64 and x86-64 native backends. Use `--lang=ts` to select it explicitly,
 including for inline source. Use `--lang=microjs` for the legacy translator.
 The default build includes the C frontend used to compile the runtime.
 
+## Checking syntax
+
+Use `--parse-only` to check one or more TypeScript files independently, or
+combine it with `--lang=ts -e` to check inline source.
+
+```sh
+./cfabric --parse-only examples/ts/*.ts examples/ts/native/*.ts
+./cfabric --parse-only --lang=ts -e 'import fs from "node:fs"; const read = path => fs.readFileSync(path);'
+```
+
+This mode parses initializers and function bodies without resolving imports,
+checking types, generating code or running the program. It stops at the first
+syntax error with a source location. Pass every file you want checked.
+A minimal `make FRONTENDS=ts` build supports this mode.
+
+The parser accepts a wider subset than native compilation, including classes,
+arrow functions, async functions, `await`, destructuring, spread, regular
+expression literals, `for...of` and `try` statements. It does not implement the
+entire TypeScript grammar. Use `--emit-only` to check the native compilation
+path, which still requires supported operations and resolvable imports.
+
+## Native execution
+
 Use the built-in `console.log("text");` at the top level or inside a function.
 It prints one value followed by a newline. Use `+` to concatenate strings
 with strings, numbers, or booleans. A numeric sum on the right can be grouped

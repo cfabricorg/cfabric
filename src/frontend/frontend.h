@@ -72,6 +72,7 @@ void v_cleanup_link_source_compiles(void);
 void v_compile_pipeline(const char *source, const char *path);
 #endif
 #if CF_FRONTEND_TS
+void ts_parse_file(const char *source, const char *path);
 void ts_compile_pipeline(const char *source, const char *path);
 #endif
 #if CF_FRONTEND_TYPED_FORTH

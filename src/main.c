@@ -185,6 +185,7 @@ static void print_usage(void) {
         "  --overflow-checks      Check C integer arithmetic and conversions\n"
         "  --tforth-unsafe        Allow raw extern declarations in Typed Forth\n"
         "  --tforth-direct        Lower the supported Typed Forth subset directly\n"
+        "  --parse-only           Check TypeScript syntax without loading imports or generating code\n"
         "  --emit-only            Compile and emit, then stop before running (native)\n"
         "  --link a.c b.s ...     Compile each file separately and link them (native or Windows x64)\n"
         "  --jobs[=N]             Compile TUs concurrently for hosted links and --link\n"
@@ -1677,6 +1678,7 @@ int main(int argc, char **argv) {
     int   native_count = 0;
     const char *dependency_target = NULL;
     bool  dependency_scan = false;
+    bool  parse_only = false;
     bool  shared = false;
     bool  compile_only = false;
     bool  checked_no_opt = false;
@@ -1821,6 +1823,7 @@ int main(int argc, char **argv) {
             }
             return cf_binopt_file(in_bin, out_bin, 1, NULL);
         }
+        if (!strcmp(a, "--parse-only")) { parse_only = true; continue; }
         if (strcmp(a, "--emit-only") == 0)  { g_cf.cli_flags |= CLI_EMIT_ONLY;    continue; }
         if (!strcmp(a, "--pkg") || !strncmp(a, "--pkg=", 6)) {
             const char *name = a[5] == '=' ? a + 6 : (i + 1 < argc ? argv[++i] : "");
@@ -2189,6 +2192,32 @@ int main(int argc, char **argv) {
     bool special_output = gpu_mode || g_cf.target_arch == ARCH_WASM ||
                           g_cf.target_arch == ARCH_JVM ||
                           (g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL));
+    if (parse_only) {
+#if CF_FRONTEND_TS
+        bool inlined = (g_cf.cli_flags & CLI_INLINE_CODE) != 0;
+        if (!input_arg || link_mode || native_inputs || special_output || out_path || vala_input_count ||
+            (g_cf.cli_flags & (CLI_HOSTED | CLI_EMIT_ONLY)) || (inlined && prog_arg_start < argc))
+            cf_die(0, "--parse-only expects TypeScript inputs without output or link options");
+        /* Ordinarily everything after the first input goes to the program.
+         * Here each argument is an independent translation unit. */
+        const char *input = input_arg;
+        for (;;) {
+            if (input_language(input) != CF_LANG_TS || (!inlined && input[0] == '-'))
+                cf_die(0, "--parse-only requires TypeScript input");
+            const char *text = inlined ? input : cf_load_source(input);
+            if (!text) {
+                fprintf(stderr, "%s\n", g_cf.last_err);
+                return 1;
+            }
+            ts_parse_file(text, inlined ? NULL : input);
+            if (prog_arg_start == argc) break;
+            input = argv[prog_arg_start++];
+        }
+        return 0;
+#else
+        cf_die(0, "--parse-only requires the TypeScript frontend");
+#endif
+    }
     if (g_cf.target_arch == ARCH_JVM &&
         (link_mode || native_inputs ||
          (g_cf.cli_flags & (CLI_HOSTED | CLI_BARE_METAL | CLI_VERILOG))))

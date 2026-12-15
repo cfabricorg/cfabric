@@ -16,7 +16,8 @@ enum {
     TS_IMPORT, TS_INTERFACE, TS_EXTENDS, TS_DEFAULT,
     TS_FOR, TS_BREAK, TS_CONTINUE, TS_INC, TS_DEC, TS_ADD_ASSIGN, TS_SUB_ASSIGN,
     TS_TYPEOF, TS_OPTIONAL, TS_NULLISH, TS_THROW, TS_NEW, TS_ENUM,
-    TS_SWITCH, TS_CASE, TS_VAR,
+    TS_SWITCH, TS_CASE, TS_VAR, TS_CLASS, TS_THIS, TS_TRY, TS_CATCH, TS_FINALLY, TS_DO,
+    TS_AWAIT, TS_DELETE, TS_INSTANCEOF, TS_IN, TS_ARROW, TS_SPREAD, TS_NULLISH_ASSIGN,
     TS_TEMPLATE_HEAD, TS_TEMPLATE_MIDDLE, TS_TEMPLATE_END,
     TS_EQ, TS_NE, TS_LE, TS_GE, TS_AND, TS_OR, TS_UNSUPPORTED,
 };
@@ -35,7 +36,7 @@ typedef struct {
 typedef struct {
     TsToken token;
     const char *next;
-    int next_line;
+    int next_line, previous_line;
     uint8_t template_count;
     uint16_t braces[16]; /* unmatched object/block braces per interpolation */
 } TsLexer;
@@ -91,6 +92,7 @@ typedef struct {
     TsLocal locals[MAX_LOCALS];
     unsigned local_count;
     unsigned depth;
+    bool syntax_only;
     uint32_t concat_count;
 } TsParser;
 
@@ -168,14 +170,16 @@ static int keyword(CfStr name) {
         {CF_STR_INIT("throw"), TS_THROW}, {CF_STR_INIT("new"), TS_NEW},
         {CF_STR_INIT("enum"), TS_ENUM},
         {CF_STR_INIT("switch"), TS_SWITCH}, {CF_STR_INIT("case"), TS_CASE},
-        {CF_STR_INIT("var"), TS_VAR},
+        {CF_STR_INIT("var"), TS_VAR}, {CF_STR_INIT("class"), TS_CLASS},
+        {CF_STR_INIT("this"), TS_THIS}, {CF_STR_INIT("try"), TS_TRY},
+        {CF_STR_INIT("catch"), TS_CATCH}, {CF_STR_INIT("finally"), TS_FINALLY},
+        {CF_STR_INIT("do"), TS_DO}, {CF_STR_INIT("await"), TS_AWAIT},
+        {CF_STR_INIT("delete"), TS_DELETE}, {CF_STR_INIT("instanceof"), TS_INSTANCEOF},
+        {CF_STR_INIT("in"), TS_IN},
     };
     static const char *const reserved[] = {
-        "await", "catch", "class", "debugger",
-        "delete", "do", "finally", "implements",
-        "in", "instanceof", "package", "private",
-        "protected", "public", "static", "super", "this",
-        "try", "with", "yield",
+        "debugger", "implements", "package", "private",
+        "protected", "public", "static", "super", "with", "yield",
     };
     for (size_t i = 0; i < sizeof(words) / sizeof(*words); i++)
         if (cf_str_eq(name, words[i].text)) return words[i].kind;
@@ -186,6 +190,8 @@ static int keyword(CfStr name) {
 
 static void advance(TsLexer *lex) {
     static const struct { CfStr text; int kind; } operators[] = {
+        {CF_STR_INIT("=>"), TS_ARROW}, {CF_STR_INIT("..."), TS_SPREAD},
+        {CF_STR_INIT("?" "?="), TS_NULLISH_ASSIGN},
         {CF_STR_INIT("==="), TS_EQ}, {CF_STR_INIT("!=="), TS_NE},
         {CF_STR_INIT("<="), TS_LE}, {CF_STR_INIT(">="), TS_GE},
         {CF_STR_INIT("&&"), TS_AND}, {CF_STR_INIT("||"), TS_OR},
@@ -195,6 +201,7 @@ static void advance(TsLexer *lex) {
     };
     const char *s = lex->next;
     int line = lex->next_line ? lex->next_line : lex->token.line;
+    lex->previous_line = line;
     if (!lex->token.text.ptr && s[0] == '#' && s[1] == '!')
         while (*s && *s != '\n' && *s != '\r') s++;
     for (;;) {
@@ -345,9 +352,21 @@ static void skip_body(TsParser *p);
 static void enter(TsParser *p);
 static uint8_t parse_type(TsParser *p, bool allow_void, bool native_spec, bool allow_int32);
 
+static void syntax_members(TsParser *p);
+static void syntax_parameters(TsParser *p);
+static void syntax_end(TsParser *p);
+
 static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool allow_int32) {
     TsToken tok = p->lex.token;
     if (allow_void && take(p, TS_VOID)) return TY_VOID;
+    if (p->syntax_only && tok.kind == '(') {
+        enter(p);
+        syntax_parameters(p);
+        expect(p, TS_ARROW, "'=>' after function type parameters");
+        parse_type(p, true, false, false);
+        p->depth--;
+        return TS_TYPE_ANY;
+    }
     if (!native_spec && take(p, '[')) {
         enter(p);
         while (p->lex.token.kind != ']') {
@@ -359,13 +378,24 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
         return TS_TYPE_ANY;
     }
     if (!native_spec && tok.kind == '{') {
-        skip_body(p);
+        if (p->syntax_only) syntax_members(p);
+        else skip_body(p);
         return TS_TYPE_ANY;
     }
     if (!native_spec && (take(p, TS_UNDEFINED) || take(p, TS_NULL) || take(p, TS_STRING) ||
                          take(p, TS_NUM) || take(p, TS_TRUE) || take(p, TS_FALSE)))
         return TS_TYPE_ANY;
     if (take(p, TS_NAME)) {
+        if (p->syntax_only) {
+            while (take(p, '.')) name_token(p);
+            if (take(p, '<')) {
+                enter(p);
+                do { parse_type(p, true, false, false); } while (take(p, ',') && p->lex.token.kind != '>');
+                expect(p, '>', "'>' after type arguments");
+                p->depth--;
+            }
+            return TS_TYPE_ANY;
+        }
         if (cf_str_eq(tok.text, CF_STR_LIT("number"))) return TY_F64;
         if (cf_str_eq(tok.text, CF_STR_LIT("boolean"))) return TY_BOOL;
         if (!native_spec && cf_str_eq(tok.text, CF_STR_LIT("string"))) return TS_TYPE_STRING;
@@ -1843,7 +1873,8 @@ static CfStr string_text(TsParser *p, const char *what) {
 static CfStr import_path(TsParser *p) {
     expect_word(p, "from");
     CfStr path = string_text(p, "a module path");
-    expect(p, ';', "';' after import");
+    if (p->syntax_only) syntax_end(p);
+    else expect(p, ';', "';' after import");
     return path;
 }
 
@@ -2127,11 +2158,11 @@ static void register_import(TsParser *p) {
     }
     CfStr spec = import_path(p);
     uint32_t module = 0;
-    if (!type_only && (local.kind || space.kind))
+    if (!p->syntax_only && !type_only && (local.kind || space.kind))
         module = load_module(p, spec, local.kind ? local.line : space.line);
-    if (space.kind)
+    if (!p->syntax_only && space.kind)
         bind_name(p, space, type_only ? TS_TYPE : TS_NAMESPACE, module, false);
-    if (local.kind) {
+    if (!p->syntax_only && local.kind) {
         TsToken original = {CF_STR_LIT("default"), TS_DEFAULT, local.line};
         import_binding(p, module, spec, original, local);
     }
@@ -2146,8 +2177,10 @@ static void register_import(TsParser *p) {
         if (take_word(p, CF_STR_LIT("as"))) name = name_token(p);
         else if (original.kind == TS_DEFAULT)
             cf_die(original.line, "TypeScript: default import requires a local name");
-        if (!erased && !module) module = load_module(p, spec, original.line);
-        import_binding(p, erased ? 0 : module, spec, original, name);
+        if (!p->syntax_only) {
+            if (!erased && !module) module = load_module(p, spec, original.line);
+            import_binding(p, erased ? 0 : module, spec, original, name);
+        }
         if (!take(p, ',')) break;
     }
     expect(p, '}', "'}' after imports");
@@ -2161,13 +2194,16 @@ static void export_list(TsParser *p) {
             name = p->lex.token;
             if (!take(p, TS_DEFAULT)) name_token(p);
         }
-        if (export_count == sizeof(exports) / sizeof(*exports))
-            cf_die(local.line, "TypeScript: too many exports");
-        exports[export_count++] = (TsExport){p->file, local, name, NULL};
+        if (!p->syntax_only) {
+            if (export_count == sizeof(exports) / sizeof(*exports))
+                cf_die(local.line, "TypeScript: too many exports");
+            exports[export_count++] = (TsExport){p->file, local, name, NULL};
+        }
         if (!take(p, ',')) break;
     }
     expect(p, '}', "'}' after exports");
-    expect(p, ';', "';' after exports");
+    if (p->syntax_only) syntax_end(p);
+    else expect(p, ';', "';' after exports");
 }
 
 static void register_constant(TsParser *p, TsToken name, bool exported, bool is_enum) {
@@ -2401,6 +2437,8 @@ static void lower_entry(TsParser *p, int id) {
     core->end_node = g_cf.node_count;
     g_cf.main_core_id = (int32_t)g_cf.core_count++;
 }
+
+#include "syntax.inc"
 
 void ts_compile_pipeline(const char *source, const char *path) {
     int64_t start = cf_now_ns();

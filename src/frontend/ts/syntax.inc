@@ -1,0 +1,550 @@
+/* The native frontend resolves names and emits IR as it consumes expressions.
+ * Syntax checking uses the same lexer, types, module clauses and precedence
+ * table, but walks every body without creating bindings or runtime values. */
+static void syntax_statement(TsParser *p);
+static void syntax_block(TsParser *p);
+static bool syntax_expr(TsParser *p, int min_prec);
+
+static int peek_kind(TsParser *p) {
+    TsLexer next = p->lex;
+    advance(&next);
+    return next.token.kind;
+}
+
+static bool line_break(TsParser *p) {
+    return p->lex.previous_line != p->lex.token.line;
+}
+
+static void syntax_end(TsParser *p) {
+    if (!take(p, ';') && p->lex.token.kind && p->lex.token.kind != '}' && !line_break(p))
+        cf_die(p->lex.token.line, "TypeScript: expected ';' after statement");
+}
+
+static void syntax_property(TsParser *p) {
+    if (!name_start(*p->lex.token.text.ptr))
+        cf_die(p->lex.token.line, "TypeScript: expected a property name");
+    advance(&p->lex);
+}
+
+static void syntax_key(TsParser *p) {
+    if (take(p, '[')) {
+        syntax_expr(p, 1);
+        expect(p, ']', "']' after property key");
+    } else if (!take(p, TS_STRING) && !take(p, TS_NUM)) {
+        syntax_property(p);
+    }
+}
+
+static void syntax_annotation(TsParser *p, bool allow_void) {
+    if (take(p, ':')) parse_type(p, allow_void, false, false);
+}
+
+/* Patterns occur in declarations, arrow heads, catch clauses and for-of. */
+static void syntax_binding(TsParser *p) {
+    bool object = take(p, '{');
+    if (!object && !take(p, '[')) {
+        name_token(p);
+        return;
+    }
+    enter(p);
+    int end = object ? '}' : ']';
+    while (p->lex.token.kind != end) {
+        if (!object && take(p, ',')) continue;
+        bool rest = take(p, TS_SPREAD);
+        if (object && !rest) {
+            int key = p->lex.token.kind;
+            syntax_key(p);
+            if (take(p, ':')) syntax_binding(p);
+            else if (key != TS_NAME) cf_die(p->lex.token.line, "TypeScript: expected a binding after property");
+        } else {
+            syntax_binding(p);
+        }
+        if (rest) break;
+        if (take(p, '=')) syntax_expr(p, 1);
+        if (!take(p, ',')) break;
+    }
+    expect(p, end, "end of binding pattern");
+    p->depth--;
+}
+
+static void syntax_type_parameters(TsParser *p) {
+    if (!take(p, '<')) return;
+    do {
+        name_token(p);
+        if (take(p, TS_EXTENDS)) parse_type(p, false, false, false);
+        if (take(p, '=')) parse_type(p, false, false, false);
+    } while (take(p, ',') && p->lex.token.kind != '>');
+    expect(p, '>', "'>' after type parameters");
+}
+
+static void syntax_parameters(TsParser *p) {
+    syntax_type_parameters(p);
+    expect(p, '(', "'(' before parameters");
+    while (p->lex.token.kind != ')') {
+        bool rest = take(p, TS_SPREAD);
+        syntax_binding(p);
+        take(p, '?');
+        syntax_annotation(p, false);
+        if (rest) break;
+        if (take(p, '=')) syntax_expr(p, 1);
+        if (!take(p, ',')) break;
+    }
+    expect(p, ')', "')' after parameters");
+    syntax_annotation(p, true);
+}
+
+static void syntax_members(TsParser *p) {
+    enter(p);
+    expect(p, '{', "'{' before type members");
+    while (!take(p, '}')) {
+        take_word(p, CF_STR_LIT("readonly"));
+        if (take(p, '[')) {
+            name_token(p);
+            expect(p, ':', "':' before index type");
+            parse_type(p, false, false, false);
+            expect(p, ']', "']' after index signature");
+        } else {
+            syntax_key(p);
+            take(p, '?');
+        }
+        if (p->lex.token.kind == '(' || p->lex.token.kind == '<') syntax_parameters(p);
+        else syntax_annotation(p, false);
+        if (!take(p, ',')) syntax_end(p);
+    }
+    p->depth--;
+}
+
+/* Only an operand can start a regexp. Scan from the slash itself so quotes,
+ * comment markers and braces inside the pattern never become source tokens. */
+static void syntax_regexp(TsLexer *lex) {
+    bool in_class = false;
+    const char *s = lex->next;
+    while (*s && *s != '\r' && *s != '\n') {
+        if (*s == '\\') {
+            s++;
+            if (!*s || *s == '\r' || *s == '\n') break;
+        } else if (*s == '[') {
+            in_class = true;
+        } else if (*s == ']') {
+            in_class = false;
+        } else if (*s == '/' && !in_class) {
+            s++;
+            while (name_start(*s)) s++;
+            lex->next = s;
+            advance(lex);
+            return;
+        }
+        s++;
+    }
+    cf_die(lex->token.line, "TypeScript: unterminated regular expression");
+}
+
+static void syntax_list(TsParser *p, int end) {
+    while (p->lex.token.kind != end) {
+        if (end == ']' && take(p, ',')) continue;
+        take(p, TS_SPREAD);
+        syntax_expr(p, 1);
+        if (!take(p, ',')) break;
+    }
+    expect(p, end, end == ')' ? "')' after arguments" : "']' after array literal");
+}
+
+static void syntax_object(TsParser *p) {
+    while (p->lex.token.kind != '}') {
+        if (take(p, TS_SPREAD)) {
+            syntax_expr(p, 1);
+        } else {
+            int key = p->lex.token.kind;
+            syntax_key(p);
+            if (take(p, ':')) syntax_expr(p, 1);
+            else if (p->lex.token.kind == '(') {
+                syntax_parameters(p);
+                syntax_block(p);
+            } else if (key != TS_NAME && key != TS_CONSOLE && key != TS_UNDEFINED) {
+                cf_die(p->lex.token.line, "TypeScript: expected ':' after property name");
+            }
+        }
+        if (!take(p, ',')) break;
+    }
+    expect(p, '}', "'}' after object literal");
+}
+
+static void syntax_function(TsParser *p, bool optional_name) {
+    if (!optional_name || p->lex.token.kind == TS_NAME) name_token(p);
+    syntax_parameters(p);
+    syntax_block(p);
+}
+
+static void syntax_arrow_body(TsParser *p) {
+    if (line_break(p)) cf_die(p->lex.token.line, "TypeScript: line break before arrow");
+    expect(p, TS_ARROW, "'=>' after arrow parameters");
+    if (p->lex.token.kind == '{') syntax_block(p);
+    else syntax_expr(p, 1);
+}
+
+/* Parenthesized expressions and arrow parameters share a prefix. Look ahead
+ * only for the closing delimiter, then parse the chosen production in full. */
+static bool arrow_head(TsLexer lex) {
+    if (lex.token.kind == TS_NAME) {
+        advance(&lex);
+        return lex.token.kind == TS_ARROW;
+    }
+    if (lex.token.kind != '(') return false;
+    unsigned depth = 1;
+    bool operand = true;
+    advance(&lex);
+    if (lex.token.kind != TS_NAME && lex.token.kind != ')' && lex.token.kind != '{' &&
+        lex.token.kind != '[' && lex.token.kind != TS_SPREAD) return false;
+    while (lex.token.kind) {
+        int kind = lex.token.kind;
+        if (kind == '/' && operand) {
+            syntax_regexp(&lex);
+            operand = false;
+            continue;
+        }
+        if (kind == '(') depth++;
+        if (kind == ')' && !--depth) {
+            advance(&lex);
+            /* A colon here may also belong to a surrounding ternary. */
+            if (lex.token.kind == ':') {
+                advance(&lex);
+                while (lex.token.kind == TS_NAME || lex.token.kind == TS_VOID || lex.token.kind == '.' ||
+                       lex.token.kind == '<' || lex.token.kind == '>' || lex.token.kind == ',' ||
+                       lex.token.kind == '[' || lex.token.kind == ']' || lex.token.kind == '|')
+                    advance(&lex);
+            }
+            return lex.token.kind == TS_ARROW;
+        }
+        operand = kind == '(' || kind == '[' || kind == ',' || kind == ':' || kind == '=' ||
+                  kind == '?' || kind == '!' || kind == TS_ARROW || kind == TS_RETURN ||
+                  kind == TS_AWAIT || kind == TS_THROW || precedence(kind);
+        advance(&lex);
+    }
+    return false;
+}
+
+static bool syntax_primary(TsParser *p, int min_prec) {
+    TsToken start = p->lex.token;
+    if (min_prec == 1 && start.kind == TS_NAME && cf_str_eq(start.text, CF_STR_LIT("async"))) {
+        TsLexer next = p->lex;
+        advance(&next);
+        if (next.token.line == start.line && (next.token.kind == TS_FUNCTION || arrow_head(next)))
+            p->lex = next;
+    }
+    if (min_prec == 1 && arrow_head(p->lex)) {
+        if (!take(p, TS_NAME)) syntax_parameters(p);
+        syntax_arrow_body(p);
+        return false;
+    }
+    if (take(p, TS_NAME) || take(p, TS_CONSOLE)) return true;
+    if (take(p, TS_THIS) || take(p, TS_STRING) || take(p, TS_NUM) || take(p, TS_NULL) ||
+        take(p, TS_UNDEFINED) || take(p, TS_TRUE) || take(p, TS_FALSE)) return false;
+    if (take(p, '(')) {
+        bool target = syntax_expr(p, 1);
+        expect(p, ')', "')' after expression");
+        return target;
+    }
+    if (take(p, TS_FUNCTION)) syntax_function(p, true);
+    else if (take(p, '{')) syntax_object(p);
+    else if (take(p, '[')) syntax_list(p, ']');
+    else if (take(p, TS_IMPORT)) {
+        expect(p, '(', "'(' after import");
+        syntax_expr(p, 1);
+        expect(p, ')', "')' after import path");
+    } else if (p->lex.token.kind == '/') {
+        syntax_regexp(&p->lex);
+    } else if (take(p, TS_TEMPLATE_HEAD)) {
+        do { syntax_expr(p, 1); } while (take(p, TS_TEMPLATE_MIDDLE));
+        expect(p, TS_TEMPLATE_END, "'}' after interpolation");
+    } else if (take(p, TS_TEMPLATE_END)) {
+        if (*start.text.ptr == '}') cf_die(start.line, "TypeScript: expected a template expression");
+    } else if (take(p, TS_NEW) || take(p, TS_AWAIT) || take(p, TS_DELETE) || take(p, TS_TYPEOF) ||
+               take(p, TS_VOID) || take(p, '!') || take(p, '-') || take(p, '+')) {
+        syntax_expr(p, 7);
+    } else {
+        cf_die(start.line, "TypeScript: expected an expression, got '%.*s'", CF_STR_FMT(start.text));
+    }
+    return false;
+}
+
+/* Return whether the expression is an assignment target. Calls may follow
+ * arbitrary expressions, including a computed property or a non-null assertion. */
+static bool syntax_expr(TsParser *p, int min_prec) {
+    enter(p);
+    bool target = syntax_primary(p, min_prec), chain = false;
+    for (;;) {
+        bool optional = take(p, TS_OPTIONAL);
+        chain |= optional;
+        if (take(p, '(')) {
+            syntax_list(p, ')');
+            target = false;
+        } else if (take(p, '[')) {
+            syntax_expr(p, 1);
+            expect(p, ']', "']' after index");
+            target = !chain;
+        } else if (optional || take(p, '.')) {
+            syntax_property(p);
+            target = !chain;
+        } else if (!line_break(p) && take(p, '!')) {
+            continue;
+        } else break;
+    }
+    if (!line_break(p) && (take(p, TS_INC) || take(p, TS_DEC))) {
+        if (!target) cf_die(p->lex.token.line, "TypeScript: invalid update target");
+        target = false;
+    }
+    int logical = 0;
+    for (;;) {
+        if (min_prec <= 4 && take_word(p, CF_STR_LIT("as"))) {
+            if (!take(p, TS_CONST)) parse_type(p, false, false, false);
+            target = false;
+            continue;
+        }
+        int op = p->lex.token.kind;
+        int prec = op == TS_INSTANCEOF || op == TS_IN ? 4 : op == '%' ? 6 : precedence(op);
+        if (prec < min_prec) break;
+        if (prec <= 2) {
+            if (logical && (logical == TS_NULLISH) != (op == TS_NULLISH))
+                cf_die(p->lex.token.line, "TypeScript: parenthesize mixed nullish and logical operators");
+            logical = op;
+        }
+        advance(&p->lex);
+        syntax_expr(p, op == TS_NULLISH ? 3 : prec + 1);
+        target = false;
+    }
+    if (min_prec == 1) {
+        if (take(p, '?')) {
+            syntax_expr(p, 1);
+            expect(p, ':', "':' after conditional arm");
+            syntax_expr(p, 1);
+            target = false;
+        } else if (take(p, '=') || take(p, TS_ADD_ASSIGN) || take(p, TS_SUB_ASSIGN) ||
+                   take(p, TS_NULLISH_ASSIGN)) {
+            if (!target) cf_die(p->lex.token.line, "TypeScript: invalid assignment target");
+            syntax_expr(p, 1);
+            target = false;
+        }
+    }
+    p->depth--;
+    return target;
+}
+
+static void syntax_block(TsParser *p) {
+    expect(p, '{', "'{' before block");
+    while (!take(p, '}')) {
+        if (!p->lex.token.kind) cf_die(p->lex.token.line, "TypeScript: expected '}' after block");
+        syntax_statement(p);
+    }
+}
+
+static void syntax_condition(TsParser *p) {
+    expect(p, '(', "'(' before condition");
+    syntax_expr(p, 1);
+    expect(p, ')', "')' after condition");
+}
+
+static bool syntax_variables(TsParser *p, bool loop) {
+    bool constant = take(p, TS_CONST);
+    if (!constant && !take(p, TS_LET) && !take(p, TS_VAR)) return false;
+    bool first = true;
+    do {
+        bool pattern = p->lex.token.kind == '{' || p->lex.token.kind == '[';
+        syntax_binding(p);
+        syntax_annotation(p, false);
+        if (loop && first && (take_word(p, CF_STR_LIT("of")) || take(p, TS_IN))) {
+            syntax_expr(p, 1);
+            expect(p, ')', "')' after iteration source");
+            return true;
+        }
+        if (take(p, '=')) syntax_expr(p, 1);
+        else if (constant || pattern) cf_die(p->lex.token.line, "TypeScript: expected an initializer");
+        first = false;
+    } while (take(p, ','));
+    if (!loop) syntax_end(p);
+    return false;
+}
+
+static void syntax_for(TsParser *p) {
+    expect(p, '(', "'(' after for");
+    if (p->lex.token.kind == TS_CONST || p->lex.token.kind == TS_LET || p->lex.token.kind == TS_VAR) {
+        if (syntax_variables(p, true)) return;
+    } else if (p->lex.token.kind != ';') {
+        syntax_expr(p, 1);
+    }
+    expect(p, ';', "';' after for initializer");
+    if (p->lex.token.kind != ';') syntax_expr(p, 1);
+    expect(p, ';', "';' after for condition");
+    if (p->lex.token.kind != ')') syntax_expr(p, 1);
+    expect(p, ')', "')' after for loop");
+}
+
+static void syntax_try(TsParser *p) {
+    syntax_block(p);
+    bool caught = take(p, TS_CATCH);
+    if (caught) {
+        if (take(p, '(')) {
+            syntax_binding(p);
+            syntax_annotation(p, false);
+            expect(p, ')', "')' after catch binding");
+        }
+        syntax_block(p);
+    }
+    if (take(p, TS_FINALLY)) syntax_block(p);
+    else if (!caught) cf_die(p->lex.token.line, "TypeScript: expected catch or finally");
+}
+
+static void syntax_switch(TsParser *p) {
+    syntax_condition(p);
+    expect(p, '{', "'{' before switch clauses");
+    bool fallback = false;
+    while (!take(p, '}')) {
+        if (take(p, TS_CASE)) syntax_expr(p, 1);
+        else if (!fallback && take(p, TS_DEFAULT)) fallback = true;
+        else cf_die(p->lex.token.line, "TypeScript: expected case or default");
+        expect(p, ':', "':' after case");
+        while (p->lex.token.kind != '}' && p->lex.token.kind != TS_CASE &&
+               p->lex.token.kind != TS_DEFAULT) syntax_statement(p);
+    }
+}
+
+static void syntax_class(TsParser *p, bool optional_name) {
+    if (!optional_name || p->lex.token.kind == TS_NAME) name_token(p);
+    syntax_type_parameters(p);
+    if (take(p, TS_EXTENDS)) syntax_expr(p, 1);
+    expect(p, '{', "'{' before class members");
+    while (!take(p, '}')) {
+        if (take(p, ';')) continue;
+        if (p->lex.token.kind == TS_NAME && peek_kind(p) != '(')
+            take_word(p, CF_STR_LIT("async"));
+        syntax_key(p);
+        take(p, '?');
+        if (p->lex.token.kind == '(' || p->lex.token.kind == '<') {
+            syntax_parameters(p);
+            syntax_block(p);
+        } else {
+            syntax_annotation(p, false);
+            if (take(p, '=')) syntax_expr(p, 1);
+            syntax_end(p);
+        }
+    }
+}
+
+static void syntax_declaration(TsParser *p, bool exported, bool ambient);
+
+static void syntax_ambient_block(TsParser *p) {
+    enter(p);
+    expect(p, '{', "'{' before ambient declarations");
+    while (!take(p, '}')) syntax_declaration(p, take(p, TS_EXPORT), true);
+    p->depth--;
+}
+
+static void syntax_declaration(TsParser *p, bool exported, bool ambient) {
+    if (exported && take(p, '{')) {
+        export_list(p);
+        return;
+    }
+    bool def = exported && take(p, TS_DEFAULT);
+    ambient = take_word(p, CF_STR_LIT("declare")) || ambient;
+    if (p->lex.token.kind == TS_NAME && peek_kind(p) == TS_FUNCTION)
+        take_word(p, CF_STR_LIT("async"));
+    if (ambient && take_word(p, CF_STR_LIT("module"))) {
+        string_text(p, "an ambient module name");
+        if (p->lex.token.kind == '{') syntax_ambient_block(p);
+        else syntax_end(p);
+    } else if (ambient && take_word(p, CF_STR_LIT("global"))) {
+        syntax_ambient_block(p);
+    } else if (take(p, TS_FUNCTION)) {
+        if (ambient) {
+            name_token(p);
+            syntax_parameters(p);
+            syntax_end(p);
+        } else syntax_function(p, def);
+    } else if (take(p, TS_CLASS)) syntax_class(p, def);
+    else if (def) {
+        syntax_expr(p, 1);
+        syntax_end(p);
+    } else if (take(p, TS_INTERFACE)) {
+        name_token(p);
+        syntax_type_parameters(p);
+        if (take(p, TS_EXTENDS)) {
+            do { parse_type(p, false, false, false); } while (take(p, ','));
+        }
+        syntax_members(p);
+    } else if (take_word(p, CF_STR_LIT("type"))) {
+        name_token(p);
+        syntax_type_parameters(p);
+        expect(p, '=', "'=' in type alias");
+        parse_type(p, true, false, false);
+        syntax_end(p);
+    } else if (take(p, TS_ENUM)) {
+        name_token(p);
+        expect(p, '{', "'{' before enum members");
+        while (p->lex.token.kind != '}') {
+            syntax_key(p);
+            if (take(p, '=')) syntax_expr(p, 1);
+            if (!take(p, ',')) break;
+        }
+        expect(p, '}', "'}' after enum members");
+    } else if (ambient) {
+        if (!take(p, TS_VAR) && !take(p, TS_CONST)) expect(p, TS_LET, "an ambient declaration");
+        name_token(p);
+        syntax_annotation(p, false);
+        syntax_end(p);
+    } else if (p->lex.token.kind == TS_CONST || p->lex.token.kind == TS_LET || p->lex.token.kind == TS_VAR) {
+        syntax_variables(p, false);
+    } else {
+        if (exported) cf_die(p->lex.token.line, "TypeScript: expected an export declaration");
+        syntax_expr(p, 1);
+        syntax_end(p);
+    }
+}
+
+static void syntax_statement(TsParser *p) {
+    enter(p);
+    int kind = p->lex.token.kind;
+    if (kind == '{') syntax_block(p);
+    else if (take(p, TS_IF)) {
+        syntax_condition(p);
+        syntax_statement(p);
+        if (take(p, TS_ELSE)) syntax_statement(p);
+    } else if (take(p, TS_FOR)) {
+        syntax_for(p);
+        syntax_statement(p);
+    } else if (take(p, TS_WHILE)) {
+        syntax_condition(p);
+        syntax_statement(p);
+    } else if (take(p, TS_DO)) {
+        syntax_statement(p);
+        expect(p, TS_WHILE, "'while' after do body");
+        syntax_condition(p);
+        syntax_end(p);
+    } else if (take(p, TS_SWITCH)) syntax_switch(p);
+    else if (take(p, TS_TRY)) syntax_try(p);
+    else if (take(p, TS_RETURN) || take(p, TS_THROW)) {
+        if (kind == TS_THROW && line_break(p))
+            cf_die(p->lex.previous_line, "TypeScript: line break after throw");
+        if (kind == TS_THROW || (!line_break(p) && p->lex.token.kind &&
+            p->lex.token.kind != ';' && p->lex.token.kind != '}')) syntax_expr(p, 1);
+        syntax_end(p);
+    } else if (take(p, TS_BREAK) || take(p, TS_CONTINUE)) syntax_end(p);
+    else if (!take(p, ';')) syntax_declaration(p, false, false);
+    p->depth--;
+}
+
+void ts_parse_file(const char *source, const char *path) {
+    TsParser p = {.syntax_only = true, .lex = {.token.line = 1, .next = source}};
+    g_cf.diagnostic_file = path;
+    advance(&p.lex);
+    while (p.lex.token.kind) {
+        if (p.lex.token.kind == TS_IMPORT && peek_kind(&p) != '(') {
+            advance(&p.lex);
+            if (take(&p, TS_STRING)) syntax_end(&p);
+            else register_import(&p);
+        } else if (take(&p, TS_EXPORT)) {
+            syntax_declaration(&p, true, false);
+        } else {
+            syntax_statement(&p);
+        }
+    }
+    g_cf.diagnostic_file = NULL;
+}
