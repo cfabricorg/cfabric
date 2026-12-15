@@ -97,7 +97,7 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
                 p->depth--;
                 return TS_TYPE_ANY;
             }
-            if (cf_str_eq(tok.text, CF_STR_LIT("Buffer")) || cf_str_eq(tok.text, CF_STR_LIT("Error")) ||
+            if (cf_str_eq(tok.text, CF_STR_LIT("URL")) || cf_str_eq(tok.text, CF_STR_LIT("Buffer")) || cf_str_eq(tok.text, CF_STR_LIT("Error")) ||
                 cf_str_eq(tok.text, CF_STR_LIT("any")) || cf_str_eq(tok.text, CF_STR_LIT("unknown")) ||
                 (binding && (binding->kind == TS_TYPE || binding->kind == TS_CLASS_DECL ||
                              binding->kind == TS_ENUM_OBJECT))) return TS_TYPE_ANY;

@@ -42,6 +42,15 @@ expression literals, `for...of` and `try` statements. It does not implement the
 entire TypeScript grammar. Use `--emit-only` to check the native compilation
 path, which still requires supported operations and resolvable imports.
 
+## File URLs
+
+`node:url` and `url` provide POSIX `pathToFileURL(path)` and
+`fileURLToPath(url)`. Relative paths resolve at run time. The returned file
+URL exposes `href`, `pathname`, `protocol` and the other string components.
+Its string conversion returns `href`. The reverse conversion accepts this
+object or a local file URL string. This subset excludes the general `URL`
+constructor, mutable URL accessors and Windows paths.
+
 ## Child processes
 
 Import `execSync`, `spawnSync` or `spawn` from `node:child_process` or

@@ -76,6 +76,8 @@ static void cf_ts_core_expect_tag(const CfTsAny *value, int tag, const char *nam
     exit(1);
 }
 
+static CfTsAny *cf_ts_node_get(const CfTsAny *object, const char *name);
+
 typedef struct TsTable TsTable;
 static void cf_ts_table_release(CfTsAny **pending, CfTsAny *box);
 static CfTsAny *cf_ts_table_size(TsTable *t);
@@ -93,6 +95,7 @@ typedef struct {
     CfTsAny *prototype; /* inherited data properties, excluded from own keys */
     TsCallback callback;
     TsTable *table;
+    bool file_url;
     bool frozen;
 } TsAggregate;
 
@@ -244,6 +247,15 @@ static void cf_ts_core_part_any(CfTsStringPart *part, const CfTsAny *value) {
         part->value.string = value->as.string;
         part->length = value->as.string->length;
         return;
+    }
+    if (value->tag == CF_TS_OBJECT && ((const TsAggregate *)value)->file_url) {
+        const CfTsAny *href = cf_ts_node_get(value, "href");
+        if (href && href->tag == CF_TS_STRING) {
+            part->kind = CF_TS_PART_STRING;
+            part->value.string = href->as.string;
+            part->length = href->as.string->length;
+            return;
+        }
     }
     if (value->tag == CF_TS_OBJECT) { cf_ts_core_part_ascii(part, "[object Object]", 15); return; }
     if (value->tag == CF_TS_PROMISE) { cf_ts_core_part_ascii(part, "[object Promise]", 16); return; }

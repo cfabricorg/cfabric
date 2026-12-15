@@ -8,6 +8,16 @@ static bool cf_ts_node_equal(const CfTsString *s, const char *name) {
     return i == s->length;
 }
 
+/* Borrow an own property for the lifetime of the input object. */
+static CfTsAny *cf_ts_node_get(const CfTsAny *object, const char *name) {
+    size_t i;
+    cf_ts_core_expect_tag(object, CF_TS_OBJECT, "object");
+    CfTsCollection *fields = object->as.collection;
+    for (i = 0; i < fields->length; i++)
+        if (cf_ts_node_equal(fields->entries[i].key, name)) return fields->entries[i].value;
+    return 0;
+}
+
 /* Transfer the owned value into the returned object. */
 static void cf_ts_node_field(CfTsAny *object, const char *name, CfTsAny *value) {
     CfTsString *key = cf_ts_node_text(name);

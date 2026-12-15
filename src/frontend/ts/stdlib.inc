@@ -4,6 +4,7 @@
 #include "node_crypto.inc"
 #include "node_fs.inc"
 #include "node_path.inc"
+#include "node_url.inc"
 #include "node_os.inc"
 #include "node_child_process.inc"
 #include "node_util.inc"
@@ -24,6 +25,7 @@ static const TsBuiltinModule stdlib_modules[] = {
     {"node:child_process", "child_process", child_methods,
      sizeof(child_methods) / sizeof(*child_methods), parse_child_call},
     {"node:os", "os", os_methods, sizeof(os_methods) / sizeof(*os_methods), parse_os_call},
+    {"node:url", "url", url_methods, sizeof(url_methods) / sizeof(*url_methods), parse_url_call},
     {"node:path", "path", path_methods, sizeof(path_methods) / sizeof(*path_methods), parse_path_call},
     {"node:fs", "fs", fs_methods, sizeof(fs_methods) / sizeof(*fs_methods), parse_fs_call},
 };

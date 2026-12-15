@@ -2185,6 +2185,30 @@ def test_native_callbacks():
     """, stdout="false\ntail\ntrue\n0\nbad\n")
 
 
+def test_node_url():
+    source = """
+        import {pathToFileURL, fileURLToPath} from 'node:url';
+        import url from "url";
+        import path from "node:path";
+        const u = pathToFileURL("/tmp/./dir/../a b#?%🪐/");
+        console.log(u.href);
+        console.log(u.pathname, u.protocol);
+        console.log(fileURLToPath(u));
+        console.log(u.toString() === u.href);
+        console.log(url.fileURLToPath("file://localhost/a%20b#frag"));
+        console.log(fileURLToPath(pathToFileURL("./test")) === path.resolve("test"));
+        try {fileURLToPath("file:///a%2fb");} catch(e){console.log(e.name);}
+    """
+    want = ("file:///tmp/a%20b%23%3F%25%F0%9F%AA%90/\n/tmp/a%20b%23%3F%25%F0%9F%AA%90/ file:\n"
+            "/tmp/a b#?%🪐/\ntrue\n/a b\ntrue\nTypeError\n")
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
+    with tempfile.TemporaryDirectory() as directory:
+        exe = Path(directory) / "url"
+        run("--exe", "--gc-functions", "--lang=ts", "-o", exe, "-e", source)
+        run(program=exe, stdout=want)
+
+
 def test_node_util():
     source = """
         import {parseArgs} from "node:util";
@@ -2491,6 +2515,7 @@ if __name__ == "__main__":
         test_native_callbacks()
         test_collections()
         test_node_util()
+        test_node_url()
         test_node_crypto()
         test_node_os()
         test_node_fs()

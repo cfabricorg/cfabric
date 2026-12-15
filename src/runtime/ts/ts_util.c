@@ -1,16 +1,7 @@
 /* Strict parseArgs with an explicit argument array and string/boolean options.
  * All lookup helpers borrow from a live options or values object. */
-static CfTsAny *cf_ts_util_get(const CfTsAny *object, const char *name) {
-    size_t i;
-    cf_ts_core_expect_tag(object, CF_TS_OBJECT, "parseArgs options object");
-    CfTsCollection *fields = object->as.collection;
-    for (i = 0; i < fields->length; i++)
-        if (cf_ts_node_equal(fields->entries[i].key, name)) return fields->entries[i].value;
-    return 0;
-}
-
 static bool cf_ts_option_flag(const CfTsAny *object, const char *name) {
-    CfTsAny *flag = cf_ts_util_get(object, name);
+    CfTsAny *flag = cf_ts_node_get(object, name);
     if (!flag) return false;
     cf_ts_core_expect_tag(flag, CF_TS_BOOLEAN, "boolean option");
     return flag->as.boolean;
@@ -28,7 +19,7 @@ static CfTsProperty *cf_ts_option(const CfTsAny *options, const CfTsString *word
             while (k < name->length && name->text[k] == word->text[pos+k]) k++;
             if (k == name->length) return item;
         } else {
-            CfTsAny *alias = cf_ts_util_get(item->value, "short");
+            CfTsAny *alias = cf_ts_node_get(item->value, "short");
             if (!alias) continue;
             cf_ts_core_expect_tag(alias, CF_TS_STRING, "option short name");
             if (alias->as.string->length != 1) cf_ts_core_error("parseArgs invalid short name");
@@ -59,9 +50,9 @@ static void cf_ts_option_store(CfTsAny *values, CfTsProperty *option, CfTsAny *v
 }
 
 CfTsAny *__cf_ts_parse_args(const CfTsAny *config) {
-    CfTsAny *args = cf_ts_util_get(config, "args");
-    CfTsAny *options = cf_ts_util_get(config, "options");
-    CfTsAny *strict = cf_ts_util_get(config, "strict");
+    CfTsAny *args = cf_ts_node_get(config, "args");
+    CfTsAny *options = cf_ts_node_get(config, "options");
+    CfTsAny *strict = cf_ts_node_get(config, "strict");
     bool allow = cf_ts_option_flag(config, "allowPositionals");
     bool stop = false;
     size_t i;
@@ -98,7 +89,7 @@ CfTsAny *__cf_ts_parse_args(const CfTsAny *config) {
                 while (end < length && word->text[end] != '=') end++;
             }
             CfTsProperty *option = cf_ts_option(options, word, pos, end);
-            CfTsAny *type = cf_ts_util_get(option->value, "type");
+            CfTsAny *type = cf_ts_node_get(option->value, "type");
             if (!type) cf_ts_core_error("parseArgs missing option type");
             cf_ts_core_expect_tag(type, CF_TS_STRING, "option type");
             pos = long_name ? end : pos + 1;
@@ -126,7 +117,7 @@ CfTsAny *__cf_ts_parse_args(const CfTsAny *config) {
     if (options) {
         for (i = 0; i < options->as.collection->length; i++) {
             CfTsProperty *option = &options->as.collection->entries[i];
-            CfTsAny *fallback = cf_ts_util_get(option->value, "default");
+            CfTsAny *fallback = cf_ts_node_get(option->value, "default");
             if (fallback && !cf_ts_util_value(values, option->key))
                 __cf_ts_object_set(values, option->key, fallback);
         }
