@@ -37,6 +37,8 @@ typedef struct {
     CfStr name;
     TsLexer body;
     uint32_t file;
+    uint32_t first_default;
+    uint8_t required;
 } TsFunction;
 
 typedef struct {
@@ -108,6 +110,8 @@ static uint32_t file_count, import_used, binding_count, initializer_count;
 /* Signatures and bodies are registered before lowering, so direct calls may
  * refer to functions declared later in the file. */
 static TsFunction functions[MAX_CORES];
+static TsToken defaults[MAX_CORES];
+static uint32_t default_count;
 static TsModule modules[MAX_CORES];
 static uint16_t native_methods[MAX_EXTERNS];
 static uint32_t module_count, method_count;
@@ -798,6 +802,50 @@ static TsValue parse_json_call(TsParser *p) {
     return result;
 }
 
+static TsValue number_value(TsParser *p, double number) {
+    int64_t bits;
+    memcpy(&bits, &number, sizeof(bits));
+    return (TsValue){TY_F64, constant(p, FLAG_FLOAT, bits)};
+}
+
+static uint8_t literal_type(int kind) {
+    switch (kind) {
+    case TS_NUM: return TY_F64;
+    case TS_TRUE: case TS_FALSE: return TY_BOOL;
+    case TS_STRING: return TS_TYPE_STRING;
+    case TS_NULL: case TS_UNDEFINED: return TS_TYPE_ANY;
+    default: return TY_VOID;
+    }
+}
+
+static TsValue literal_value(TsParser *p, TsToken tok) {
+    switch (tok.kind) {
+    case TS_NUM: return number_value(p, decimal_literal(tok));
+    case TS_TRUE: case TS_FALSE:
+        return (TsValue){TY_BOOL, constant(p, FLAG_BOOL | FLAG_NONNEG, tok.kind == TS_TRUE)};
+    case TS_STRING: return string_literal(p, tok);
+    case TS_NULL: case TS_UNDEFINED: return empty_value(p, tok.kind == TS_NULL);
+    default: cf_die(tok.line, "TypeScript: expected a literal");
+    }
+}
+
+/* Preserve the native signature. An omitted argument is supplied by the
+ * caller. An explicitly passed boxed value defaults only for undefined. */
+static TsValue apply_default(TsParser *p, TsValue arg, TsToken fallback) {
+    if (arg.type != TS_TYPE_ANY || fallback.kind == TS_UNDEFINED) return arg;
+    TsValue args[] = {arg, empty_value(p, false)};
+    TsValue missing = runtime_call(p, CF_STR_LIT("__cf_ts_any_equal"), TY_BOOL, args, 2);
+    release_value(p, args[1]);
+    uint16_t index = slot(p, TS_TYPE_ANY);
+    uint32_t end = label(p);
+    write_slot(p, arg, index);
+    branch(p, OP_BRZ, missing.wire, end);
+    release_value(p, arg);
+    write_slot(p, coerce(p, fallback.line, TS_TYPE_ANY, literal_value(p, fallback)), index);
+    branch(p, OP_LABEL, WIRE_NONE, end);
+    return (TsValue){TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, index)};
+}
+
 static TsValue parse_call(TsParser *p, TsToken name) {
     uint8_t kind = OP_CORE_CALL;
     int id;
@@ -815,6 +863,8 @@ static TsValue parse_call(TsParser *p, TsToken name) {
     }
     expect(p, '(', "'(' before arguments");
     TsSignature sig = call_signature(kind, id);
+    const TsFunction *fn = kind == OP_CORE_CALL ? &functions[id] : NULL;
+    unsigned required = fn ? fn->required : sig.count;
     TsValue args[TS_MAX_PARAMS] = {0};
     unsigned count = 0;
     if (!take(p, ')')) {
@@ -822,14 +872,21 @@ static TsValue parse_call(TsParser *p, TsToken name) {
             if (count == sig.count)
                 cf_die(name.line, "TypeScript: too many arguments to '%.*s'", CF_STR_FMT(name.text));
             TsValue arg = expression(p, 1);
+            if (count >= required)
+                arg = apply_default(p, arg, defaults[fn->first_default + count - required]);
             uint8_t type = g_cf.param_types[sig.param_offset + count].base;
             args[count] = coerce(p, name.line, type == TY_I32 ? TY_F64 : type, arg);
             count++;
         } while (take(p, ',') && p->lex.token.kind != ')');
         expect(p, ')', "')' after arguments");
     }
-    if (count != sig.count)
+    if (count < required)
         cf_die(name.line, "TypeScript: too few arguments to '%.*s'", CF_STR_FMT(name.text));
+    for (; count < sig.count; count++) {
+        TsToken fallback = defaults[fn->first_default + count - required];
+        uint8_t type = g_cf.param_types[sig.param_offset + count].base;
+        args[count] = coerce(p, name.line, type, literal_value(p, fallback));
+    }
     TsValue result = emit_call(p, kind, id, sig, args);
     for (unsigned i = 0; i < count; i++) release_value(p, args[i]);
     return result;
@@ -854,16 +911,10 @@ static TsValue operand(TsParser *p) {
                                             value_flags(type), value.wire, WIRE_NONE);
         return value;
     }
-    if (take(p, TS_NUM)) {
-        double number = decimal_literal(tok);
-        int64_t bits;
-        memcpy(&bits, &number, sizeof(bits));
-        return (TsValue){TY_F64, constant(p, FLAG_FLOAT, bits)};
+    if (literal_type(tok.kind) != TY_VOID) {
+        advance(&p->lex);
+        return literal_value(p, tok);
     }
-    if (take(p, TS_TRUE) || take(p, TS_FALSE))
-        return (TsValue){TY_BOOL, constant(p, FLAG_BOOL | FLAG_NONNEG, tok.kind == TS_TRUE)};
-    if (take(p, TS_NULL) || take(p, TS_UNDEFINED)) return empty_value(p, tok.kind == TS_NULL);
-    if (take(p, TS_STRING)) return string_literal(p, tok);
     if (tok.kind == TS_NAME) {
         TsToken name = name_token(p);
         if (p->lex.token.kind == '(' ||
@@ -1293,6 +1344,7 @@ static bool statement(TsParser *p) {
 static uint8_t parse_signature(TsParser *p, TsToken name, CfStr *names, CType *params,
                                uint8_t *count_out, bool native_spec, bool allow_int32) {
     uint8_t count = 0;
+    uint32_t first_default = default_count;
     expect(p, '(', "'(' after function name");
     if (!take(p, ')')) {
         do {
@@ -1303,8 +1355,30 @@ static uint8_t parse_signature(TsParser *p, TsToken name, CfStr *names, CType *p
                 if (cf_str_eq(names[i], param.text))
                     cf_die(param.line, "TypeScript: duplicate parameter '%.*s'", CF_STR_FMT(param.text));
             names[count] = param.text;
-            expect(p, ':', "':' before parameter type");
-            params[count++] = abi_type(parse_type(p, false, native_spec, allow_int32));
+            bool optional = !native_spec && take(p, '?');
+            uint8_t type = TY_VOID;
+            if (take(p, ':')) type = parse_type(p, false, native_spec, allow_int32);
+            else if (native_spec || optional || p->lex.token.kind != '=')
+                cf_die(param.line, "TypeScript: expected ':' before parameter type");
+            if (optional || (!native_spec && take(p, '='))) {
+                if (default_count == MAX_CORES)
+                    cf_die(param.line, "TypeScript: too many parameter defaults");
+                TsToken fallback = {.kind = TS_UNDEFINED, .line = param.line};
+                if (optional) {
+                    type = TS_TYPE_ANY;
+                } else {
+                    fallback = p->lex.token;
+                    uint8_t inferred = literal_type(fallback.kind);
+                    if (inferred == TY_VOID) cf_die(fallback.line, "TypeScript: expected a literal default");
+                    if (type == TY_VOID) type = inferred;
+                    else if (type != TS_TYPE_ANY) require_type(fallback.line, type, inferred);
+                    advance(&p->lex);
+                }
+                defaults[default_count++] = fallback;
+            } else if (default_count != first_default) {
+                cf_die(param.line, "TypeScript: required parameter after optional parameter");
+            }
+            params[count++] = abi_type(type);
         } while (take(p, ',') && p->lex.token.kind != ')');
         expect(p, ')', "')' after parameters");
     }
@@ -1484,6 +1558,7 @@ static void register_function(TsParser *p, bool exported) {
     CfStr names[TS_MAX_PARAMS];
     CType params[TS_MAX_PARAMS];
     uint8_t count;
+    uint32_t first_default = default_count;
     uint8_t result = parse_signature(p, name, names, params, &count, false, false);
     bool is_main = !p->file && cf_str_eq(name.text, CF_STR_LIT("main"));
     if (is_main && (count || (result != TY_F64 && result != TY_VOID)))
@@ -1502,7 +1577,9 @@ static void register_function(TsParser *p, bool exported) {
     core->param_offset = cf_reserve_param_types(count);
     if (count) memcpy(g_cf.param_types + core->param_offset, params, count * sizeof(*params));
     core->body_param_offset = cf_save_body_params(names, count);
-    functions[id] = (TsFunction){.name = name.text, .body = p->lex, .file = p->file};
+    functions[id] = (TsFunction){.name = name.text, .body = p->lex, .file = p->file,
+                                 .first_default = first_default,
+                                 .required = (uint8_t)(count - (default_count - first_default))};
     skip_body(p);
 }
 
@@ -1735,7 +1812,7 @@ void ts_compile_pipeline(const char *source, const char *path) {
     int64_t start = cf_now_ns();
     cf_reset_ir();
     g_cf.str_used = 0;
-    module_count = method_count = 0;
+    module_count = method_count = default_count = 0;
     file_count = 1;
     import_used = binding_count = initializer_count = file_order_count = 0;
     g_cf.diagnostic_file = path;

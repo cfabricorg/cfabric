@@ -25,7 +25,11 @@ It prints one value followed by a newline. Use `+` to concatenate strings
 with strings, numbers, or booleans. A numeric sum on the right can be grouped
 as in `console.log("Result = " + (a + b));`.
 
-Functions have explicit parameter and return types and accept up to eight parameters.
+Functions accept up to eight parameters and have explicit return types.
+Trailing parameters may be optional (`name?: string`) or have a literal default
+(`delimiter = ","`). A default supplies the parameter type when omitted, and
+applies when the argument is missing or evaluates to `undefined`. Other
+parameters need explicit types. Native module spec signatures remain required.
 `number` uses binary64 floating point, `boolean` uses `true` and `false`, and
 `string` stores immutable UTF-16 text. Functions can return `void`. Calls can
 refer to later functions or recurse.

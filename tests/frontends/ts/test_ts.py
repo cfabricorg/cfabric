@@ -307,6 +307,34 @@ def test_examples():
             run(examples / name, stdout=output, no_opt=no_opt)
 
 
+def test_default_parameters():
+    source = """
+        function main(): void {
+            console.log(format("one"));
+            const missing = {}.name;
+            console.log(format("two", missing, 3, undefined, "end"));
+            console.log(format("three", "!", 0, true));
+            console.log(box(null));
+            console.log(box(undefined));
+        }
+        function format(text: string, sep = ",", n: number = 2,
+                        flag = false, tail?: string): string {
+            return text + sep + n + sep + flag + sep + tail;
+        }
+        function box(value: unknown = "default"): unknown { return value; }
+    """
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, no_opt=no_opt,
+            stdout="one,2,false,undefined\ntwo,3,false,end\nthree!0!true!undefined\nnull\ndefault\n")
+    for source, error in (
+        ("function f(a = 1, b: string): void {}", "required parameter"),
+        ("function f(a: number = true): void {}", "expected number"),
+        ("function f(a = other()): void {}", "literal default"),
+        ("function f(a: string, b?: string): void {} function main(): void {f();}", "too few"),
+    ):
+        run("--lang=ts", "-e", source, expected=1, error=error)
+
+
 def test_source_imports():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -564,6 +592,7 @@ if __name__ == "__main__":
         test_json()
         test_concat_lowering()
         test_examples()
+        test_default_parameters()
         test_source_imports()
         test_native_imports()
         test_mixed_link()
