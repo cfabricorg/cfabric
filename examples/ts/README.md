@@ -60,6 +60,11 @@ The CLI adds the string runtime when linking a standalone program. When passing
 TypeScript object files directly to a system linker, include `libcf_ts_runtime.a`
 from the build or the CFabric installation's library directory.
 
+Strings support UTF-16 indexing, `.length`, `.includes(text)`, `.slice(start, end)`
+with optional numeric bounds, and `.trim()`. Arrays support indexing, `.length`,
+single-item `.push(item)` returning the new length, and `.filter(Boolean)`.
+Use `Math.min(a, b)` and `Math.max(a, b)` with two numbers.
+
 ## TypeScript modules
 
 Use relative named imports such as `import {read as load, type Item} from "./items.ts";`.

@@ -758,26 +758,76 @@ static TsValue array_literal(TsParser *p) {
     return array;
 }
 
+static TsValue number_value(TsParser *p, double number);
+
+static TsValue call_builtin(TsParser *p, CfStr helper, uint8_t result_type, TsValue *args, uint8_t count) {
+    TsValue result = runtime_call(p, helper, result_type, args, count);
+    for (uint8_t i = count; i; i--) release_value(p, args[i - 1]);
+    return result;
+}
+
+static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
+    TsValue args[3];
+    CfStr helper;
+    uint8_t count = 1, result = TS_TYPE_STRING;
+    if (cf_str_eq(method.text, CF_STR_LIT("push"))) {
+        args[0] = coerce(p, method.line, TS_TYPE_ANY, receiver);
+        args[count++] = coerce(p, method.line, TS_TYPE_ANY, expression(p, 1));
+        helper = CF_STR_LIT("__cf_ts_array_push");
+        result = TY_F64;
+    } else if (cf_str_eq(method.text, CF_STR_LIT("filter"))) {
+        args[0] = coerce(p, method.line, TS_TYPE_ANY, receiver);
+        if (variable(p, CF_STR_LIT("Boolean")) || find_binding(p->file, CF_STR_LIT("Boolean")) ||
+            !take_word(p, CF_STR_LIT("Boolean")))
+            cf_die(method.line, "TypeScript: only filter(Boolean) is supported");
+        helper = CF_STR_LIT("__cf_ts_array_filter_boolean");
+        result = TS_TYPE_ANY;
+    } else {
+        args[0] = coerce(p, method.line, TS_TYPE_STRING, receiver);
+        if (cf_str_eq(method.text, CF_STR_LIT("includes"))) {
+            args[count++] = coerce(p, method.line, TS_TYPE_STRING, expression(p, 1));
+            helper = CF_STR_LIT("__cf_ts_string_includes");
+            result = TY_BOOL;
+        } else if (cf_str_eq(method.text, CF_STR_LIT("slice"))) {
+            args[count++] = p->lex.token.kind == ')' ? number_value(p, 0)
+                : coerce(p, method.line, TY_F64, expression(p, 1));
+            args[count++] = take(p, ',') && p->lex.token.kind != ')'
+                ? coerce(p, method.line, TY_F64, expression(p, 1)) : number_value(p, DBL_MAX);
+            helper = CF_STR_LIT("__cf_ts_string_slice");
+        } else if (cf_str_eq(method.text, CF_STR_LIT("trim"))) {
+            helper = CF_STR_LIT("__cf_ts_string_trim");
+        } else {
+            cf_die(method.line, "TypeScript: unsupported method '%.*s'", CF_STR_FMT(method.text));
+        }
+    }
+    if (count > 1 || result == TS_TYPE_ANY) take(p, ',');
+    expect(p, ')', "')' after method arguments");
+    return call_builtin(p, helper, result, args, count);
+}
+
 static TsValue member_access(TsParser *p, TsValue value) {
     while (p->lex.token.kind == '.' || p->lex.token.kind == '[') {
         TsToken access = p->lex.token;
-        TsValue receiver = coerce(p, access.line, TS_TYPE_ANY, value);
         TsValue key;
         if (take(p, '.')) {
             TsToken name = p->lex.token;
             if (!name_start(*name.text.ptr))
                 cf_die(name.line, "TypeScript: expected a property name after '.'");
             advance(&p->lex);
+            if (take(p, '(')) {
+                value = call_method(p, value, name);
+                continue;
+            }
             key = ascii_literal(p, name.text);
         } else {
             advance(&p->lex);
             key = expression(p, 1);
             expect(p, ']', "']' after property index");
         }
-        TsValue args[] = {receiver, coerce(p, access.line, TS_TYPE_ANY, key)};
-        value = runtime_call(p, CF_STR_LIT("__cf_ts_any_get"), TS_TYPE_ANY, args, 2);
-        release_value(p, args[1]);
-        release_value(p, receiver);
+        TsValue args[2];
+        args[0] = coerce(p, access.line, TS_TYPE_ANY, value);
+        args[1] = coerce(p, access.line, TS_TYPE_ANY, key);
+        value = call_builtin(p, CF_STR_LIT("__cf_ts_any_get"), TS_TYPE_ANY, args, 2);
     }
     return value;
 }
@@ -856,12 +906,29 @@ static TsValue apply_default(TsParser *p, TsValue arg, TsToken fallback) {
     return (TsValue){TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, index)};
 }
 
+static TsValue parse_math_call(TsParser *p) {
+    TsToken method = name_token(p);
+    bool maximum = cf_str_eq(method.text, CF_STR_LIT("max"));
+    if (!maximum && !cf_str_eq(method.text, CF_STR_LIT("min")))
+        cf_die(method.line, "TypeScript: Math supports min() and max()");
+    TsValue args[3];
+    expect(p, '(', "'(' after Math method");
+    args[0] = coerce(p, method.line, TY_F64, expression(p, 1));
+    expect(p, ',', "',' before second Math argument");
+    args[1] = coerce(p, method.line, TY_F64, expression(p, 1));
+    take(p, ',');
+    expect(p, ')', "')' after two Math arguments");
+    args[2] = (TsValue){TY_BOOL, constant(p, FLAG_BOOL | FLAG_NONNEG, maximum)};
+    return call_builtin(p, CF_STR_LIT("__cf_ts_math_extreme"), TY_F64, args, 3);
+}
+
 static TsValue parse_call(TsParser *p, TsToken name) {
     uint8_t kind = OP_CORE_CALL;
     int id;
     if (take(p, '.')) {
         const TsModule *module = find_module(p->file, name.text);
         if (!module && cf_str_eq(name.text, CF_STR_LIT("JSON"))) return parse_json_call(p);
+        if (!module && cf_str_eq(name.text, CF_STR_LIT("Math"))) return parse_math_call(p);
         if (!module) cf_die(name.line, "TypeScript: unknown native module '%.*s'", CF_STR_FMT(name.text));
         name = name_token(p);
         id = find_method(module, name);
@@ -1402,7 +1469,9 @@ static bool lower_statement(TsParser *p) {
     }
     if (tok.kind == TS_NAME) {
         TsToken name = name_token(p);
-        if (p->lex.token.kind == '(' || p->lex.token.kind == '.') {
+        if (p->lex.token.kind == '.' && variable(p, name.text)) {
+            release_value(p, member_access(p, local_value(p, name)));
+        } else if (p->lex.token.kind == '(' || p->lex.token.kind == '.') {
             release_value(p, parse_call(p, name));
         } else {
             update_local(p, name);

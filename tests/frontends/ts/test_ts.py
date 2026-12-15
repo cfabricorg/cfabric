@@ -307,6 +307,53 @@ def test_examples():
             run(examples / name, stdout=output, no_opt=no_opt)
 
 
+def test_builtin_methods():
+    source = r"""
+        function fields(text: string, separator = ","): string[] {
+            const out: string[] = [];
+            let start = 0;
+            for (let i = 0; i < text.length; i++) {
+                if (separator.includes(text[i])) {
+                    out.push(text.slice(start, i).trim());
+                    start = i + 1;
+                }
+            }
+            out.push(text.slice(start).trim());
+            return out.filter(Boolean);
+        }
+        function main(): void {
+            console.log(JSON.stringify(fields("\uFEFF x ,, \t🍕 ,a\u3000")));
+            console.log(JSON.stringify(fields(" a||b;x ", "|;")));
+            const items = [0, -0, 0/0, 1, null, false, undefined, "", [], {}];
+            console.log(items.push("ok"));
+            const kept = items.filter(Boolean);
+            console.log(JSON.stringify(kept));
+            console.log(items.length);
+            console.log("x\0y".includes("\0y"));
+            console.log("abc".includes(""));
+            console.log("a🍕bc".slice(-4.5, -2));
+            console.log("abc".slice(-0.2, 1/0));
+            console.log("abc".slice(0/0, -9).length);
+            console.log(Math.max(0, -1) + Math.min(7, 9));
+            console.log(1 / Math.max(-0, 0));
+            console.log(1 / Math.min(0, -0));
+            console.log(Math.max(0/0, 2));
+        }
+    """
+    output = ('["x","🍕","a"]\n["a","b","x"]\n11\n[1,[],{},"ok"]\n11\n'
+              'true\ntrue\n🍕\nabc\n0\n7\nInfinity\n-Infinity\nNaN\n')
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, no_opt=no_opt, stdout=output)
+    for expr, error in (
+        ("{}.push(1)", "expected array"),
+        ("[1].filter(false)", "only filter(Boolean)"),
+        ('"x".includes(1)', "expected string"),
+        ('"x".trim(1)', "after method arguments"),
+        ("Math.min(1)", "second Math argument"),
+    ):
+        run("--lang=ts", "-e", f"console.log({expr});", expected=1, error=error)
+
+
 def test_loops():
     source = """
         function main(): void {
@@ -630,6 +677,7 @@ if __name__ == "__main__":
         test_json()
         test_concat_lowering()
         test_examples()
+        test_builtin_methods()
         test_loops()
         test_default_parameters()
         test_source_imports()
