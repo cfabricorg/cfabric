@@ -741,7 +741,7 @@ static VNumericOperand inference_expression(VParser *p, VLexer *argument, int mi
                  flag_bit_operation(arith_op(op))) type = lhs.type;
         else if (lhs.type == array_flags_type ||
                  ((op == V_SHL || op == V_SHR || op == V_USHR) && integer_width(lhs.type)))
-            type = lhs.type;
+            type = op == V_USHR ? unsigned_integer_type(lhs.type) : lhs.type;
         else if ((integer_width(lhs.type) || floating(lhs.type)) &&
                  (integer_width(rhs.type) || floating(rhs.type))) type = common_numeric_type(lhs, rhs);
         lhs = (VNumericOperand){.type = type};

@@ -184,6 +184,7 @@ UPSTREAM = {
     "structs/struct_field_fixed_array_init_with_default_value_test.v": (
         "GameObject{\n    transform: Mat4([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])\n}\n"
     ),
+    "shift_test.v": "",
     "structs/struct_field_named_as_c_keyword_test.v": "cool\n",
     "sub/global_fixed_array_test.v": "",
     "sumtype_cast_reserved_common_field_test.v": "",

@@ -733,6 +733,16 @@ static bool unsigned_integer(VType type) {
     return type == VT_BYTE || type == VT_U16 || type == VT_RUNE || type == VT_USIZE;
 }
 
+static VType unsigned_integer_type(VType type) {
+    switch (integer_width(type)) {
+    case 8: return VT_BYTE;
+    case 16: return VT_U16;
+    case 32: return VT_RUNE;
+    case 64: return VT_USIZE;
+    default: return VT_VOID;
+    }
+}
+
 static bool wide_integer(VType type) {
     return type == VT_I64 || type == VT_USIZE || type == VT_RUNE;
 }
@@ -2289,12 +2299,35 @@ static VValue float_op(VParser *p, uint8_t code, VValue a, uint16_t b) {
                                                 a.wire, b, WIRE_NONE, 0)};
 }
 
+static VValue shift_integer(VParser *p, uint8_t code, VValue a, VValue b, int at) {
+    unsigned width = integer_width(a.type);
+    if (!width || !integer_width(b.type)) cf_die(at, "V: shift requires integer operands");
+    if (code == OP_LSR || (code == OP_ASR && unsigned_integer(a.type))) {
+        code = OP_LSR;
+        a.type = unsigned_integer_type(a.type);
+        a = normalize_register(p, a);
+    }
+    const Node *count = &g_cf.nodes[b.wire];
+    bool immediate = count->op == OP_CONST;
+    if (immediate && (uint64_t)g_cf.consts[count->imm] >= width) return constant(p, a.type, 0);
+    VValue result = normalize_register(p, (VValue){.type = a.type, .wire = op(p, code, a.wire, b.wire)});
+    if (immediate) return result;
+
+    /* A negative count is also out of range when compared as an unsigned word. */
+    b.type = VT_USIZE;
+    VValue fits = compare(p, CC_LT, b, constant(p, VT_USIZE, width));
+    VValue zero = constant(p, a.type, 0);
+    result.wire = emit(p, OP_MUX, FLAG_PURE, 0, result.wire, zero.wire, fits.wire, 0);
+    return result;
+}
+
 static VValue numeric_op(VParser *p, uint8_t code, VValue a, VValue b, int at) {
     if (a.type == array_flags_type) {
         if (code != OP_AND && code != OP_OR && code != OP_XOR)
             cf_die(at, "V: array flags support only bitwise operations");
         return (VValue){.type = a.type, .wire = op(p, code, a.wire, b.wire)};
     }
+    if (code == OP_SHL || code == OP_ASR || code == OP_LSR) return shift_integer(p, code, a, b, at);
     if (!floating(a.type)) {
         VValue result = int_op(p, code, a, b);
         if (narrow_integer(a.type)) {
@@ -8239,6 +8272,7 @@ static VValue updated_value(VParser *p, VValue before, VValue value, uint8_t ari
     }
     VValue result = numeric_op(p, arithmetic, before, value, at);
     result.type = type;
+    if (arithmetic == OP_LSR && !unsigned_integer(before.type)) result = normalize_register(p, result);
     return result;
 }
 

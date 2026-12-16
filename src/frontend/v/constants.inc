@@ -197,7 +197,7 @@ static VStaticValue fold_integer(VStaticValue left, VStaticValue right, VToken o
         break;
     default: cf_die(op.line, "V: unsupported constant operator");
     }
-    return integer_bits(type, bits);
+    return integer_bits(op.kind == V_USHR ? unsigned_integer_type(type) : type, bits);
 }
 
 static VType constant_cast_type(VToken token) {

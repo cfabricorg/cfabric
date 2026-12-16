@@ -103,6 +103,32 @@ fn test_wrapping_unsigned_negation() {
 	assert negate_byte(5) == u8(251)
 }
 
+const shifted_i16 = i16(-5) >>> 1
+
+@[noinline]
+fn runtime_shift_count(value int) int {
+	return value
+}
+
+fn test_integer_shift_bounds_and_types() {
+	assert typeof(shifted_i16).name == 'u16' && shifted_i16 == u16(32765)
+	assert typeof(i8(-5) >>> 1).name == 'u8'
+	assert i8(-5) >>> 1 == u8(125)
+	assert i16(-5) >>> 1 == u16(32765)
+	assert i64(-5) >>> 1 == u64(9223372036854775805)
+	assert u16(3) << runtime_shift_count(16) == u16(0)
+	assert i64(-5) >> runtime_shift_count(64) == i64(0)
+	assert u64(1) >>> runtime_shift_count(64) == u64(0)
+	assert u64(1) << runtime_shift_count(-1) == u64(0)
+	mut value := i16(-5)
+	value >>>= runtime_shift_count(0)
+	assert value == i16(-5)
+	value >>>= runtime_shift_count(1)
+	assert value == i16(32765)
+	value >>= runtime_shift_count(16)
+	assert value == i16(0)
+}
+
 fn test_mixed_integer_arithmetic() {
 	assert signed_clock_millis(100, 200_000) == 100_200
 	assert signed_clock_millis(-1, -2_000) == -1002
