@@ -20,6 +20,9 @@ static int method_for_receiver(TsParser *p, int id, uint32_t receiver) {
     IPCore *core = &g_cf.cores[variant];
     cf_reset_core(core);
     snprintf(core->name, sizeof(core->name), ".Lcf_ts_fn_%u", variant);
+    cf_core_origin(core, original->origin_file, original->origin_line, "%s (copy for %.*s)",
+                   original->origin ? original->origin : original->name,
+                   CF_STR_FMT(classes[receiver].name));
     core->is_static = true;
     core->no_fp_contract = true;
     core->ret_type = original->ret_type;

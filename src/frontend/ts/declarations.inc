@@ -1,4 +1,6 @@
 /* File registration, function bodies, module initializers and native entry point. */
+static CfStr class_name(uint32_t id);
+
 static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, bool internal, int replace) {
     if (!internal && find_extern(name.text) >= 0)
         cf_die(name.line, "TypeScript: function '%.*s' conflicts with a native symbol", CF_STR_FMT(name.text));
@@ -36,6 +38,11 @@ static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, 
     cf_reset_core(core);
     if (internal) snprintf(core->name, sizeof(core->name), ".Lcf_ts_fn_%u", id);
     else cf_str_terminate(core->name, is_main ? CF_STR_LIT(".Lcf_ts_main") : name.text);
+    if (class_id)
+        cf_core_origin(core, files[p->file].path, name.line, "%.*s.%.*s",
+                       CF_STR_FMT(class_name(class_id)), CF_STR_FMT(name.text));
+    else
+        cf_core_origin(core, files[p->file].path, name.line, "%.*s", CF_STR_FMT(name.text));
     core->is_static = is_main || internal;
     core->no_fp_contract = true;
     core->ret_type = abi_type(result);
@@ -544,6 +551,7 @@ static void finish_initializers(TsParser *p, uint32_t *groups, unsigned *count) 
     IPCore *core = p->core;
     uint32_t id = g_cf.main_core_id;
     snprintf(core->name, sizeof(core->name), ".Lcf_ts_init_%u", id);
+    cf_core_origin(core, NULL, 0, "<module top-level code>");
     core->is_static = true;
     core->ret_type = abi_type(TY_VOID);
     emit(p, OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, 0);

@@ -918,6 +918,10 @@ typedef struct {
     uint8_t  hls_pipeline_ii;            /* #pragma cf hls pipeline II */
     uint8_t  hls_param_bits[16];         /* Parameter bitwidths 1..64 (0 = unspecified) */
     uint8_t  hls_param_unsigned[16];     /* 1 if unsigned parameter type */
+    /* --size-report only: what the frontend calls this core, and where. */
+    char        *origin;
+    const char  *origin_file;
+    uint32_t     origin_line;
 } IPCore;
 
 static inline bool cf_core_has_body(const IPCore *core) {
@@ -1039,6 +1043,7 @@ typedef struct {
     /* Zero-malloc (static text buffers) is the default. Set --grow-buffers,
      * CF_GROW_BUFFERS=1 or cf_set_buffer_growth(1) to allow heap growth. */
     bool      allow_buffer_growth;
+    bool      size_report;      /* --size-report: rank emitted functions by code size */
     int       target_arch;
     int       target_cpu;      /* ISA level within target_arch (CF_CPU_*) */
     int       target_os;       /* enum CfTargetOs; defaults to the host OS */
@@ -1512,6 +1517,7 @@ static inline uint32_t cf_new_label(int line) {
 void     cf_add_include_dir(const char *dir);
 void     cf_reset_ir(void);
 void     cf_reset_core(IPCore *core);
+void     cf_core_origin(IPCore *core, const char *file, uint32_t line, const char *fmt, ...);
 void     cf_record_local_object(IPCore *core, uint32_t off, uint32_t size);
 uint32_t cf_reserve_param_types(uint8_t count);
 uint16_t cf_append_fn_sig(FnSig sig, int line);

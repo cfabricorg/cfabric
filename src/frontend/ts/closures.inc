@@ -31,6 +31,7 @@ static uint32_t callback_core(TsParser *p, TsLexer start, uint32_t named) {
     IPCore *core = &g_cf.cores[id];
     cf_reset_core(core);
     snprintf(core->name, sizeof(core->name), ".Lcf_ts_cb_%u", id);
+    cf_core_origin(core, files[p->file].path, start.token.line, "<callback>");
     core->is_static = true;
     core->no_fp_contract = true;
     core->ret_type = abi_type(TS_TYPE_ANY);

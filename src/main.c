@@ -115,6 +115,76 @@ static bool is_ignored_option(const char *arg) {
     return false;
 }
 
+typedef struct { uint32_t id, offset, size; } SizeEntry;
+
+static int size_by_offset(const void *a, const void *b) {
+    const SizeEntry *x = a, *y = b;
+    return x->offset != y->offset ? (x->offset < y->offset ? -1 : 1) : (x->id < y->id ? -1 : 1);
+}
+
+static int size_by_bytes(const void *a, const void *b) {
+    const SizeEntry *x = a, *y = b;
+    return x->size != y->size ? (x->size > y->size ? -1 : 1) : (x->id < y->id ? -1 : 1);
+}
+
+static const char *size_path(const char *path) {
+    static char cwd[PATH_MAX];
+    if (!cwd[0] && !getcwd(cwd, sizeof(cwd))) cwd[0] = 0;
+    size_t len = strlen(cwd);
+    return len && !strncmp(path, cwd, len) && path[len] == '/' ? path + len + 1 : path;
+}
+
+/* Rank the emitted functions by machine-code bytes, then total them per
+ * source file. A function's size runs to the next function's prologue, so
+ * literal pools and jump tables count toward the function that owns them. */
+static void dump_size_report(void) {
+    SizeEntry *entries = malloc((g_cf.core_count + 1) * sizeof(*entries));
+    if (!entries) cf_die(0, "cannot allocate the size report");
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < g_cf.core_count; i++) {
+        const IPCore *core = &g_cf.cores[i];
+        if (core->is_defined && core->jit_offset < g_cf.jit_len)
+            entries[count++] = (SizeEntry){i, core->jit_offset, 0};
+    }
+    qsort(entries, count, sizeof(*entries), size_by_offset);
+    for (uint32_t i = 0; i < count; i++)
+        entries[i].size = (i + 1 < count ? entries[i + 1].offset : g_cf.jit_len) - entries[i].offset;
+    qsort(entries, count, sizeof(*entries), size_by_bytes);
+    while (count && !entries[count - 1].size) count--;
+
+    double total = g_cf.jit_len ? g_cf.jit_len : 1;
+    fprintf(stderr, "=== Code size by function (%u bytes, %u functions) ===\n", g_cf.jit_len, count);
+    for (uint32_t i = 0; i < count; i++) {
+        const IPCore *core = &g_cf.cores[entries[i].id];
+        fprintf(stderr, "%9u %5.1f%%  %s", entries[i].size, 100.0 * entries[i].size / total,
+                core->origin ? core->origin : core->name);
+        if (core->origin_file) fprintf(stderr, "  %s:%u", size_path(core->origin_file), core->origin_line);
+        fputc('\n', stderr);
+    }
+
+    /* Per file: reuse the entries, keyed by the first core seen from each file. */
+    uint32_t files = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        const char *file = g_cf.cores[entries[i].id].origin_file;
+        uint32_t j = 0;
+        while (j < files) {
+            const char *other = g_cf.cores[entries[j].id].origin_file;
+            if (file == other || (file && other && !strcmp(file, other))) break;
+            j++;
+        }
+        if (j == files) entries[files++] = (SizeEntry){entries[i].id, 1, entries[i].size};
+        else entries[j].size += entries[i].size, entries[j].offset++;
+    }
+    qsort(entries, files, sizeof(*entries), size_by_bytes);
+    fprintf(stderr, "=== Code size by file ===\n");
+    for (uint32_t i = 0; i < files; i++) {
+        const char *file = g_cf.cores[entries[i].id].origin_file;
+        fprintf(stderr, "%9u %5.1f%%  %5u fn  %s\n", entries[i].size, 100.0 * entries[i].size / total,
+                entries[i].offset, file ? size_path(file) : "(no source location)");
+    }
+    free(entries);
+}
+
 static void dump_disasm(void) {
     fprintf(stderr, "=== Emitted %s Bitstream (%u bytes) ===\n",
             arch_label(g_cf.target_arch), g_cf.jit_len);
@@ -178,6 +248,7 @@ static void print_usage(void) {
         "  --timing[=<ns>]        Print static timing (longest/shortest path) per IP core\n"
         "  --disasm               Dump emitted machine-code hex bitstream\n"
         "  --stats                Print compile/run telemetry\n"
+        "  --size-report          Rank emitted functions and source files by code size\n"
         "  --rt-list              List the runtime capabilities the compiler can synthesize\n"
         "  --rt=embedded|synth    How a capability is provided: the frontend's own\n"
         "                         runtime, or the C the catalog carries (see --rt-list)\n"
@@ -1816,6 +1887,7 @@ int main(int argc, char **argv) {
         }
         if (strcmp(a, "--disasm") == 0)     { g_cf.cli_flags |= CLI_DUMP_DISASM;  continue; }
         if (strcmp(a, "--stats") == 0)      { g_cf.cli_flags |= CLI_DUMP_STATS;   continue; }
+        if (strcmp(a, "--size-report") == 0) { g_cf.size_report = true;           continue; }
         if (strcmp(a, "--checked") == 0)    { g_cf.cli_flags |= CLI_CHECKED;      continue; }
         if (strcmp(a, "--overflow-checks") == 0) { g_cf.cli_flags |= CLI_OVERFLOW; continue; }
         if (strcmp(a, "--tforth-unsafe") == 0) { g_cf.cli_flags |= CLI_TFORTH_UNSAFE; continue; }
@@ -2627,6 +2699,8 @@ int main(int argc, char **argv) {
     if ((g_cf.cli_flags & CLI_TIMING) && !batched_object) cf_dump_timing();
     if ((g_cf.cli_flags & CLI_DUMP_DISASM) && !(g_cf.cli_flags & CLI_VERILOG) &&
         g_cf.target_arch != ARCH_WASM) dump_disasm();
+    if (g_cf.size_report && !(g_cf.cli_flags & CLI_VERILOG) && !gpu_mode &&
+        g_cf.target_arch != ARCH_WASM && g_cf.target_arch != ARCH_JVM) dump_size_report();
 
     if (g_cf.target_os == CF_OS_WINDOWS && (g_cf.cli_flags & CLI_HOSTED)) {
         if (g_cf.cli_flags & CLI_EMIT_ONLY) return 0;

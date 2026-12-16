@@ -132,6 +132,29 @@ def test_executable_size():
                 assert size < 40 * 1024, (code, size)
 
 
+def test_size_report():
+    with tempfile.TemporaryDirectory() as directory:
+        source = Path(directory) / "sizes.ts"
+        source.write_text("""
+class Base {
+  depth(n: number): number { return n > 0 ? this.depth(n - 1) + 1 : 0; }
+}
+class Derived extends Base {}
+function helper(values: number[], n: number): number[] {
+  return n > 0 ? helper(values.map((value) => value * 2), n - 1) : values;
+}
+console.log(new Derived().depth(3), helper([1, 2], 2).length);
+""", encoding="utf-8")
+        result = subprocess.run([COMPILER, "--size-report", "--emit-only", source],
+                                capture_output=True, text=True, timeout=10)
+        assert result.returncode == 0, result
+        report = result.stderr
+        assert "=== Code size by function" in report and "=== Code size by file ===" in report, report
+        for label in ("Base.depth (copy for Derived)", "helper  ",
+                      "<callback>  ", "sizes.ts:3", "sizes.ts:6", "sizes.ts:7"):
+            assert label in report, (label, report)
+
+
 def write_spec(path, methods, prefix=""):
     path.write_text(f'''
         import {{ NativeModuleRegistry, type NativeModule, type Int32 }} from "cfabric:native";
@@ -3555,6 +3578,7 @@ if __name__ == "__main__":
         test_cli()
         test_scalar_object()
         test_executable_size()
+        test_size_report()
         test_strings()
         test_bigint_values()
         test_bigint_arithmetic()

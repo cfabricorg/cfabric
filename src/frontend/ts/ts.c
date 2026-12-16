@@ -300,7 +300,7 @@ void ts_compile_pipeline(const char *source, const char *path) {
         (g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL)))
         cf_die(0, "TypeScript: the experimental frontend requires an ARM64 or x86-64 native target");
 
-    char canonical[PATH_MAX];
+    static char canonical[PATH_MAX]; /* --size-report reads it after lowering */
     files[0].path = path && realpath(path, canonical) ? canonical : path;
     TsParser p = {.registering = true};
     nested_count = 0;

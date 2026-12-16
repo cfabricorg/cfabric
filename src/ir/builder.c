@@ -1,5 +1,7 @@
 #include "cfabric_ir.h"
 
+#include <stdarg.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 static uint32_t     s_param_type_count, s_body_param_count;
@@ -312,6 +314,23 @@ void cf_reset_core(IPCore *core) {
         .slot_capacity = core->slot_capacity,
         .state = CF_CORE_DECLARED
     };
+}
+
+/* Label a core for --size-report. The file must outlive code generation.
+ * Labels are never freed: cores are copied by value, and this is a one-shot
+ * diagnostic. */
+void cf_core_origin(IPCore *core, const char *file, uint32_t line, const char *fmt, ...) {
+    if (!g_cf.size_report) return;
+    char text[CF_IDENT_SIZE];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(text, sizeof(text), fmt, ap);
+    va_end(ap);
+    size_t len = strlen(text) + 1;
+    core->origin = malloc(len);
+    if (core->origin) memcpy(core->origin, text, len);
+    core->origin_file = file;
+    core->origin_line = line;
 }
 
 void cf_hls_pragma_add(uint32_t line, uint8_t kind, uint16_t value) {

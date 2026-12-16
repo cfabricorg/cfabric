@@ -17,6 +17,10 @@ typedef struct {
 } TsField;
 
 static TsClass classes[MAX_CORES + 1]; /* zero means no known receiver */
+
+static CfStr class_name(uint32_t id) {
+    return classes[id].name;
+}
 static TsField fields[MAX_CORES];
 
 static int own_member(uint32_t class_id, CfStr name, enum TsMemberKind kind) {
@@ -117,6 +121,7 @@ static uint32_t register_expression_initializer(TsParser *p, uint32_t owner, CfS
     IPCore *core = &g_cf.cores[id];
     cf_reset_core(core);
     snprintf(core->name, sizeof(core->name), ".Lcf_ts_init_%u", id);
+    cf_core_origin(core, files[p->file].path, p->lex.token.line, "<initializer>");
     core->is_static = true;
     core->no_fp_contract = true;
     core->ret_type = abi_type(result);
