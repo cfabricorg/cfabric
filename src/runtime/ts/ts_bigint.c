@@ -191,21 +191,23 @@ double __cf_ts_number(const CfTsAny *value) {
     return strtod(text, 0);
 }
 
+static CfTsString *cf_ts_custom_text(CfTsAny *value, CfTsAny *method, CfTsAny *arg) {
+    CfTsAny *result = cf_ts_call_instance(value, method, arg, 0);
+    if (!result) return 0;
+    if (result->tag != CF_TS_STRING) {
+        __cf_ts_any_release(result);
+        return bi_error("TypeError", "toString must return a string");
+    }
+    CfTsString *text = __cf_ts_string_retain(result->as.string);
+    __cf_ts_any_release(result);
+    return text;
+}
+
 CfTsString *__cf_ts_value_text(CfTsAny *value) {
     CfTsStringPart part;
     if (value->tag == CF_TS_OBJECT) {
         CfTsAny *method = cf_ts_instance_method(value, "toString");
-        if (method) {
-            CfTsAny *result = cf_ts_call_instance(value, method, 0, 0);
-            if (!result) return 0;
-            if (result->tag != CF_TS_STRING) {
-                __cf_ts_any_release(result);
-                return bi_error("TypeError", "toString must return a string");
-            }
-            CfTsString *text = __cf_ts_string_retain(result->as.string);
-            __cf_ts_any_release(result);
-            return text;
-        }
+        if (method) return cf_ts_custom_text(value, method, 0);
     }
     if (value->tag == CF_TS_BUFFER) return __cf_ts_buffer_text(value);
     if (value->tag == CF_TS_BIGINT) return __cf_ts_bigint_text(value, 10);
@@ -213,6 +215,18 @@ CfTsString *__cf_ts_value_text(CfTsAny *value) {
     part.kind = CF_TS_PART_ANY;
     part.value.any = value;
     return __cf_ts_join_parts(&part, 1);
+}
+
+/* A numeric argument is a radix only on numeric receivers. */
+CfTsString *__cf_ts_value_text_arg(CfTsAny *value, double arg) {
+    if (value->tag == CF_TS_BIGINT || value->tag == CF_TS_NUMBER)
+        return __cf_ts_bigint_text(value, arg);
+    CfTsAny *method = cf_ts_instance_method(value, "toString");
+    if (!method) return __cf_ts_value_text(value);
+    CfTsAny *boxed = __cf_ts_any_from_number(arg);
+    CfTsString *text = cf_ts_custom_text(value, method, boxed);
+    __cf_ts_any_release(boxed);
+    return text;
 }
 
 double fmod(double x, double y);

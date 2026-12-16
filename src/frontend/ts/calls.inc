@@ -91,7 +91,9 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
         args[1] = coerce(p, method.line, TY_F64, expression(p, 1));
         take(p, ',');
         expect(p, ')', "')' after radix");
-        return throwing_builtin(p, CF_STR_LIT("__cf_ts_bigint_text"), TS_TYPE_STRING, args, 2);
+        CfStr text = receiver.type == TS_TYPE_ANY ? CF_STR_LIT("__cf_ts_value_text_arg") :
+                                                    CF_STR_LIT("__cf_ts_bigint_text");
+        return throwing_builtin(p, text, TS_TYPE_STRING, args, 2);
     }
     if (cf_str_eq(method.text, CF_STR_LIT("flat"))) {
         args[0] = coerce(p, method.line, TS_TYPE_ANY, receiver);

@@ -1058,6 +1058,11 @@ def test_classes():
     run("--parse-only", "--lang=ts", "-e", logger)
     run("--lang=ts", "-e", logger, stdout="info 1 msg\ndebug\ninfo debug\n")
     radix = """
+        class Statement {
+            toString(indent = 0): string { return " ".repeat(indent) + "return"; }
+        }
+        const stmts = [new Statement()];
+        console.log(stmts[0].toString(1), stmts[0].toString(0));
         class Address {
             constructor(public value: number) {}
             toString(): string { return "0x" + this.value.toString(16); }
@@ -1070,7 +1075,7 @@ def test_classes():
         console.log((18446744073709551616).toString(16));
     """
     run("--lang=ts", "-e", radix,
-        stdout="0x100000001 4294967301 4294967305\n0 -1f z\n1fffffffffffff 1.25\n10000000000000000\n")
+        stdout=" return return\n0x100000001 4294967301 4294967305\n0 -1f z\n1fffffffffffff 1.25\n10000000000000000\n")
     blocks = """
         class Block {
             constructor(public address: number) {}
