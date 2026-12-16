@@ -150,10 +150,13 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
         args[1] = ts_value(TY_BOOL, constant(p, FLAG_NONNEG | FLAG_BOOL, cf_str_eq(method.text, CF_STR_LIT("shift"))));
         take(p, ')');
         return throwing_builtin(p, CF_STR_LIT("__cf_ts_array_take"), TS_TYPE_ANY, args, 2);
-    } else if (receiver.type == TS_TYPE_ANY && cf_str_eq(method.text, CF_STR_LIT("unshift"))) {
+    } else if (receiver.type == TS_TYPE_ANY && (cf_str_eq(method.text, CF_STR_LIT("unshift")) ||
+                                                cf_str_eq(method.text, CF_STR_LIT("splice")))) {
         args[0] = receiver;
         args[1] = argument_array(p);
-        return throwing_builtin(p, CF_STR_LIT("__cf_ts_unshift_items"), TS_TYPE_ANY, args, 2);
+        CfStr insert = cf_str_eq(method.text, CF_STR_LIT("splice")) ? CF_STR_LIT("__cf_ts_splice") :
+                                                                      CF_STR_LIT("__cf_ts_unshift_items");
+        return throwing_builtin(p, insert, TS_TYPE_ANY, args, 2);
     } else if (cf_str_eq(method.text, CF_STR_LIT("push"))) {
         args[0] = coerce(p, method.line, TS_TYPE_ANY, receiver);
         args[1] = argument_array(p);

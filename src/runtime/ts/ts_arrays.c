@@ -237,6 +237,58 @@ CfTsAny *__cf_ts_array_take(CfTsAny *array, bool front) {
     return value;
 }
 
+/* The caller transfers the removed references to the result first. Move
+ * the untouched suffix in place, retaining only the fresh arguments. */
+static void cf_ts_replace_items(CfTsCollection *a, size_t start, size_t remove,
+                                CfTsCollection *items, size_t skip) {
+    size_t add = items->length - skip;
+    size_t length = a->length - remove + add;
+    while (length > a->capacity)
+        a->entries = cf_ts_grow_buffer(a->entries, &a->capacity, sizeof(CfTsProperty));
+    if (add > remove) {
+        for (size_t i = a->length; i > start + remove; i--)
+            a->entries[i-1+add-remove] = a->entries[i-1];
+    } else if (add < remove) {
+        for (size_t i = start + remove; i < a->length; i++)
+            a->entries[i-remove+add] = a->entries[i];
+    }
+    for (size_t i = 0; i < add; i++) {
+        a->entries[start+i] = items->entries[skip+i];
+        __cf_ts_any_retain(a->entries[start+i].value);
+    }
+    a->length = length;
+}
+
+CfTsAny *__cf_ts_splice(CfTsAny *array, CfTsAny *args) {
+    if (array->tag != CF_TS_ARRAY) {
+        CfTsAny *method = cf_ts_instance_method(array, "splice");
+        if (!method) return cf_ts_type_error("expected array");
+        __cf_ts_any_retain(method);
+        CfTsAny *result = __cf_ts_invoke(method, array, args);
+        __cf_ts_any_release(method);
+        return result;
+    }
+    cf_ts_check_writable(array);
+    CfTsCollection *a = array->as.collection;
+    size_t argc = args->as.collection->length;
+    CfTsAny *out = __cf_ts_any_array();
+    if (!argc) return out;
+    size_t start = cf_ts_slice_index(__cf_ts_number(cf_ts_at(args, 0)), a->length);
+    size_t remove = a->length - start;
+    if (argc > 1) {
+        double count = __cf_ts_number(cf_ts_at(args, 1));
+        if (!(count > 0)) remove = 0;
+        else if (count < remove) remove = (size_t)count;
+    }
+    for (size_t i = 0; i < remove; i++) {
+        CfTsAny *item = a->entries[start+i].value;
+        __cf_ts_array_push(out, item);
+        __cf_ts_any_release(item);
+    }
+    cf_ts_replace_items(a, start, remove, args->as.collection, argc < 2 ? argc : 2);
+    return out;
+}
+
 CfTsAny *__cf_ts_unshift_items(CfTsAny *array, CfTsAny *items) {
     if (array->tag != CF_TS_ARRAY) {
         CfTsAny *method = cf_ts_instance_method(array, "unshift");
@@ -248,18 +300,7 @@ CfTsAny *__cf_ts_unshift_items(CfTsAny *array, CfTsAny *items) {
     }
     cf_ts_check_writable(array);
     CfTsCollection *a = array->as.collection;
-    size_t n = items->as.collection->length;
-    if (n) {
-        size_t old = a->length;
-        /* Grow once per capacity change and retain the new values via extend.
-         * The argument array is separate, so its entries survive the move. */
-        __cf_ts_array_extend(array, items);
-        while (old) {
-            old--;
-            a->entries[old+n] = a->entries[old];
-        }
-        for (size_t i = 0; i < n; i++) a->entries[i] = items->as.collection->entries[i];
-    }
+    cf_ts_replace_items(a, 0, 0, items->as.collection, 0);
     return __cf_ts_any_from_number(a->length);
 }
 

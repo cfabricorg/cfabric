@@ -1355,6 +1355,16 @@ def test_conditional_expressions():
 
 
 def test_builtin_methods():
+    splice = """
+        const a = [1, 2, 3];
+        console.log(a.splice(1, 1, 4, 5, 6).join(), a.join());
+        console.log(a.splice(-4, 3, 2).join(), a.join());
+        console.log(a.splice().length, a.splice(1, undefined).length, a.splice(-2).join(), a.join());
+        const item = {n: 1};
+        const list = [item];
+        console.log(list.splice(0, 1, {n: 2})[0] === item, list[0].n);
+    """
+    run("--lang=ts", "-e", splice, stdout="2 1,4,5,6,3\n4,5,6 1,2,3\n0 0 2,3 1\ntrue 2\n")
     run("--lang=ts", "-e", """
         const values = Array.from({length: 3}, (_, i) => i + 1);
         const copy = Array.from(values);
