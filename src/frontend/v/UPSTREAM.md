@@ -1,5 +1,13 @@
 # Reference V compatibility notes
 
+## Struct updates in constant initializers
+
+**Fixed in https://github.com/vlang/v/pull/33341**
+
+Current reference V and CFabric accept `const config = Config{...defaults, height: 30}`.
+The initializer copies the fields of `defaults`, applies the explicit `height`, and
+leaves the base constant available to other initializers.
+
 ## A generic mutable parameter can specialize to a scalar
 
 **Fixed in https://github.com/vlang/v/pull/33875**
