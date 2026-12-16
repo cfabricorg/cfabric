@@ -1592,6 +1592,13 @@ def test_default_parameters():
 
 def test_source_imports():
     run("--lang=ts", "-e", """
+        type Op = {kind: "number", value: number} | {kind: "text", value: string};
+        function read(op: Extract<Op, {kind: "number"}>): Exclude<number | string, string> {
+            return op.value;
+        }
+        console.log(read({kind: "number", value: 42}));
+    """, stdout="42\n")
+    run("--lang=ts", "-e", """
         function width(): number { return 21; }
         function twice(x: ReturnType<typeof width>): ReturnType<typeof width> { return 2 * x; }
         function main(): ReturnType<typeof width> { return twice(width()); }

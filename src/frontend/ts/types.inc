@@ -216,7 +216,8 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
                 return TS_TYPE_ANY;
             }
             bool record = cf_str_eq(tok.text, CF_STR_LIT("Record"));
-            bool pair = record || cf_str_eq(tok.text, CF_STR_LIT("Pick")) || cf_str_eq(tok.text, CF_STR_LIT("Omit"));
+            bool pair = record || cf_str_eq(tok.text, CF_STR_LIT("Pick")) || cf_str_eq(tok.text, CF_STR_LIT("Omit")) ||
+                        (!binding && (cf_str_eq(tok.text, CF_STR_LIT("Extract")) || cf_str_eq(tok.text, CF_STR_LIT("Exclude"))));
             bool promise = cf_str_eq(tok.text, CF_STR_LIT("Promise"));
             if (pair || promise || cf_str_eq(tok.text, CF_STR_LIT("Array")) ||
                 cf_str_eq(tok.text, CF_STR_LIT("Partial")) || cf_str_eq(tok.text, CF_STR_LIT("Required")) ||
