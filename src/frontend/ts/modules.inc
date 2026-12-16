@@ -134,15 +134,15 @@ static void register_import(TsParser *p) {
 static void add_export(TsParser *p, uint32_t source, TsToken local, TsToken name) {
     if (export_count == sizeof(exports) / sizeof(*exports))
         cf_die(local.line, "TypeScript: too many exports");
-    exports[export_count++] = (TsExport){p->file, source, local, name, NULL};
+    exports[export_count++] = (TsExport){p->file, source, local, name, NULL, false};
 }
 
-static void export_list(TsParser *p) {
+static void export_list(TsParser *p, bool type_only) {
     uint32_t first = export_count;
-    bool has_types = false;
+    bool has_values = false;
     while (p->lex.token.kind != '}') {
-        bool erased = peek_kind(p) == TS_NAME && take_word(p, CF_STR_LIT("type"));
-        has_types |= erased;
+        bool erased = type_only || (peek_kind(p) == TS_NAME && take_word(p, CF_STR_LIT("type")));
+        has_values |= !erased;
         TsToken local = p->lex.token;
         if (!take(p, TS_DEFAULT)) local = name_token(p);
         TsToken name = local;
@@ -150,16 +150,19 @@ static void export_list(TsParser *p) {
             name = p->lex.token;
             if (!take(p, TS_DEFAULT)) name_token(p);
         }
-        if (!p->syntax_only && !erased) add_export(p, p->file, local, name);
+        if (!p->syntax_only) {
+            add_export(p, p->file, local, name);
+            exports[export_count-1].type_only = erased;
+        }
         if (!take(p, ',')) break;
     }
     expect(p, '}', "'}' after exports");
     if (take_word(p, CF_STR_LIT("from"))) {
         int line = p->lex.token.line;
         CfStr spec = string_text(p, "a module path");
-        if (!p->syntax_only && (!has_types || export_count != first)) {
+        if (!p->syntax_only) {
             uint32_t last = export_count;
-            uint32_t source = load_module(p, spec, line, TS_ES_IMPORT);
+            uint32_t source = has_values || last == first ? load_module(p, spec, line, TS_ES_IMPORT) : UINT32_MAX;
             for (uint32_t i = first; i < last; i++) exports[i].source = source;
         }
     }

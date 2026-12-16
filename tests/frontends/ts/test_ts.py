@@ -1428,6 +1428,19 @@ def test_source_imports():
             }
         """)
         app = root / "layout.ts"
+        (root / "types.ts").write_text("""
+            type Bits = number;
+            interface Visitor<T = unknown> { visit(x: T): void; }
+            export {type Bits as Width, type Visitor};
+            export type {External} from "./absent.ts";
+        """)
+        app.write_text("""
+            import {Width, Visitor, External} from "./types.ts";
+            function visit(v: Visitor<number>, x: External, rows: Iterable<readonly [string, Width]>): void {}
+            function apply(f: (n: Width) => Width, n: Width): Width { return f(n); }
+            function main(): (Width) { return apply((x) => x + 1, 31); }
+        """)
+        run(app, expected=32)
         app.write_text("""
             import {Layout} from "./math.ts";
             function align(x: number): number { return x; }

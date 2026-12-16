@@ -359,6 +359,8 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
             continue;
         }
         bool exported = take(p, TS_EXPORT);
+        bool type_only = exported && p->lex.token.kind == TS_NAME && peek_kind(p) == '{' &&
+                         take_word(p, CF_STR_LIT("type"));
         TsToken start = p->lex.token;
         bool is_default = exported && take(p, TS_DEFAULT);
         TsLexer saved_name = p->lex;
@@ -377,16 +379,19 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
         } else if (is_default) {
             register_global(p, start, true, false, false);
         } else if (exported && take(p, '{')) {
-            export_list(p);
+            export_list(p, type_only);
             files[file].declaration = true;
         } else if (take_word(p, CF_STR_LIT("declare"))) {
             register_ambient(p, exported);
             files[file].declaration = true;
         } else if (take(p, TS_INTERFACE)) {
             bind_name(p, name_token(p), TS_TYPE, 0, exported);
+            p->syntax_only = true;
+            syntax_type_parameters(p);
             if (take(p, TS_EXTENDS)) {
-                do { name_token(p); } while (take(p, ','));
+                do { parse_type(p, false, false, false); } while (take(p, ','));
             }
+            p->syntax_only = false;
             skip_type_group(p, '{', '}');
         } else if (take_word(p, CF_STR_LIT("type"))) {
             TsBinding *alias = bind_name(p, name_token(p), TS_TYPE, 0, exported);
@@ -440,8 +445,15 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
         if (item->file != file) continue;
         if (find_export(file, item->name.text))
             cf_die(item->name.line, "TypeScript: duplicate export '%.*s'", CF_STR_FMT(item->name.text));
-        item->binding = item->source == file ? find_binding(file, item->local.text)
+        item->binding = item->source == UINT32_MAX ? NULL :
+                        item->source == file ? find_binding(file, item->local.text)
                                              : find_export(item->source, item->local.text);
+        /* An ordinary named import can use a re-exported type. Preserve
+         * primitive aliases, without turning a class into a value export. */
+        if (item->type_only && (!item->binding || item->binding->kind != TS_TYPE)) {
+            static const TsBinding erased = {.kind = TS_TYPE};
+            item->binding = &erased;
+        }
         if (!item->binding)
             cf_die(item->local.line, "TypeScript: unknown export '%.*s'", CF_STR_FMT(item->local.text));
     }

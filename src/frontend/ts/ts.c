@@ -189,6 +189,7 @@ typedef struct {
     uint32_t source; /* file providing the binding, for export ... from */
     TsToken local, name;
     const TsBinding *binding;
+    bool type_only;
 } TsExport;
 static TsExport exports[MAX_CORES * 2];
 static uint32_t export_count;
@@ -219,6 +220,7 @@ static TsValue concat_parts[MAX_NODES];
 /* All fragments share the private parser state above. Registration records
  * declarations and dependencies before the second pass emits function bodies. */
 static void syntax_members(TsParser *p);
+static void syntax_type_parameters(TsParser *p);
 static void syntax_block(TsParser *p);
 static void syntax_parameters(TsParser *p);
 static void syntax_end(TsParser *p);

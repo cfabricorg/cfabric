@@ -54,13 +54,21 @@ static bool error_name(CfStr name) {
 static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool allow_int32) {
     TsToken tok = p->lex.token;
     if (allow_void && take(p, TS_VOID)) return TY_VOID;
-    if (p->syntax_only && tok.kind == '(') {
+    if (!native_spec && tok.kind == '(') {
         enter(p);
-        syntax_parameters(p);
-        expect(p, TS_ARROW, "'=>' after function type parameters");
-        parse_type(p, true, false, false);
+        TsLexer start = p->lex;
+        skip_type_group(p, '(', ')');
+        uint8_t result = TS_TYPE_ANY;
+        if (take(p, TS_ARROW)) {
+            parse_type(p, true, false, false);
+        } else {
+            p->lex = start;
+            advance(&p->lex);
+            result = parse_type(p, allow_void, false, false);
+            expect(p, ')', "')' after parenthesized type");
+        }
         p->depth--;
-        return TS_TYPE_ANY;
+        return result;
     }
     if (!native_spec && take(p, '[')) {
         enter(p);
@@ -128,6 +136,7 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
             bool record = cf_str_eq(tok.text, CF_STR_LIT("Record"));
             bool promise = cf_str_eq(tok.text, CF_STR_LIT("Promise"));
             if (record || promise || cf_str_eq(tok.text, CF_STR_LIT("Array")) ||
+                cf_str_eq(tok.text, CF_STR_LIT("Iterable")) ||
                 cf_str_eq(tok.text, CF_STR_LIT("ReadonlyArray"))) {
                 enter(p);
                 expect(p, '<', "'<' before type arguments");
@@ -140,7 +149,15 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
                 p->depth--;
                 return TS_TYPE_ANY;
             }
-            if (cf_str_eq(tok.text, CF_STR_LIT("URL")) || cf_str_eq(tok.text, CF_STR_LIT("Buffer")) ||
+            if (binding && binding->kind == TS_TYPE && take(p, '<')) {
+                enter(p);
+                do { parse_type(p, true, false, false); } while (take(p, ','));
+                close_type_arguments(p);
+                p->depth--;
+                return TS_TYPE_ANY;
+            }
+            if (cf_str_eq(tok.text, CF_STR_LIT("RegExpExecArray")) ||
+                cf_str_eq(tok.text, CF_STR_LIT("URL")) || cf_str_eq(tok.text, CF_STR_LIT("Buffer")) ||
                 cf_str_eq(tok.text, CF_STR_LIT("Function")) || error_name(tok.text) ||
                 cf_str_eq(tok.text, CF_STR_LIT("Uint8Array")) || cf_str_eq(tok.text, CF_STR_LIT("RegExp")) ||
                 cf_str_eq(tok.text, CF_STR_LIT("any")) || cf_str_eq(tok.text, CF_STR_LIT("unknown")) ||
@@ -160,11 +177,12 @@ static uint8_t parse_type(TsParser *p, bool allow_void, bool native_spec, bool a
     bool compound = take(p, '|') || take(p, '&'), first = true;
     do {
         bool readonly = take_word(p, CF_STR_LIT("readonly"));
+        bool tuple = p->lex.token.kind == '[';
         uint8_t type = type_atom(p, allow_void, false, false);
         if (type == TS_TYPE_HANDLE && (compound || p->lex.token.kind == '|' ||
                                        p->lex.token.kind == '&' || p->lex.token.kind == '['))
             cf_die(p->lex.token.line, "TypeScript: NativeHandle requires a direct binding");
-        if (readonly && p->lex.token.kind != '[')
+        if (readonly && !tuple && p->lex.token.kind != '[')
             cf_die(p->lex.token.line, "TypeScript: expected an array type after readonly");
         while (take(p, '[')) {
             expect(p, ']', "']' in array type");

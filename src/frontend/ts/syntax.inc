@@ -472,8 +472,10 @@ static void syntax_ambient_block(TsParser *p) {
 }
 
 static void syntax_declaration(TsParser *p, bool exported, bool ambient) {
+    bool type_only = exported && p->lex.token.kind == TS_NAME && peek_kind(p) == '{' &&
+                     take_word(p, CF_STR_LIT("type"));
     if (exported && take(p, '{')) {
-        export_list(p);
+        export_list(p, type_only);
         return;
     }
     bool def = exported && take(p, TS_DEFAULT);

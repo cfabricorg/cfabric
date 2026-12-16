@@ -92,7 +92,8 @@ static void publish_namespace(TsParser *p, uint32_t file) {
     for (uint32_t i = 0; i < export_count; i++) {
         TsExport *item = &exports[i];
         if (item->file != file || (!uses_import_call && item->name.kind == TS_DEFAULT) || !item->binding ||
-            item->binding->kind == TS_NAMESPACE || item->binding->kind == TS_BUILTIN) continue;
+            item->binding->kind == TS_TYPE || item->binding->kind == TS_NAMESPACE ||
+            item->binding->kind == TS_BUILTIN) continue;
         TsValue value = runtime_binding(p, item->binding);
         set_property(p, object, ascii_literal(p, item->name.text), value, item->name.line);
     }
