@@ -202,6 +202,21 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
  * The native module ABI requires a single concrete type. */
 static uint8_t parse_type(TsParser *p, bool allow_void, bool native_spec, bool allow_int32) {
     if (native_spec) return type_atom(p, allow_void, true, allow_int32);
+    /* A type predicate is a boolean return. Its narrowing target has no ABI. */
+    if (allow_void && (p->lex.token.kind == TS_NAME || p->lex.token.kind == TS_THIS)) {
+        TsLexer start = p->lex;
+        advance(&p->lex);
+        if (take_word(p, CF_STR_LIT("is"))) {
+            bool syntax = p->syntax_only;
+            p->syntax_only = true;
+            enter(p);
+            parse_type(p, false, false, false);
+            p->depth--;
+            p->syntax_only = syntax;
+            return TY_BOOL;
+        }
+        p->lex = start;
+    }
     uint8_t result = TY_VOID;
     bool compound = take(p, '|') || take(p, '&'), first = true;
     do {

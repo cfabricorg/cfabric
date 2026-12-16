@@ -1453,6 +1453,15 @@ def test_default_parameters():
 
 
 def test_source_imports():
+    predicate = """
+        type Value = number | undefined;
+        function known(x: Value): x is number { return x !== undefined; }
+        const items: Value[] = [1, undefined, 0];
+        console.log(known(0), known(undefined),
+            items.filter((x: Value): x is number => x !== undefined).join(","));
+    """
+    run("--parse-only", "--lang=ts", "-e", predicate)
+    run("--lang=ts", "-e", predicate, stdout="true false 1,0\n")
     contextual = """
         type Name = string;
         let type: Name = "x";
