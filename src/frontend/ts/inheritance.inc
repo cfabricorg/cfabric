@@ -65,14 +65,23 @@ static void initialize_parameter_properties(TsParser *p) {
     release_value(p, instance);
 }
 
+static void init_builtin_base(TsParser *p, TsValue instance, uint32_t id, TsValue values) {
+    int kind = collection_kind(classes[id].name);
+    TsValue args[] = {instance, kind < 0 ? ascii_literal(p, classes[id].name)
+                                        : ts_value(TY_I64, constant(p, FLAG_NONNEG, kind)), values};
+    CfStr helper = kind < 0 ? CF_STR_LIT("__cf_ts_error_init") : CF_STR_LIT("__cf_ts_collection_init");
+    begin_throwing_call(p);
+    runtime_call(p, helper, TY_VOID, args, 3);
+    release_value(p, args[2]);
+    release_value(p, args[1]);
+    end_throwing_call(p);
+}
+
 /* A default derived constructor forwards all arguments to the nearest
  * explicit constructor. Its own fields are initialized on the way back. */
 static void invoke_constructor(TsParser *p, TsToken name, TsValue instance, uint32_t id) {
-    if (classes[id].builtin_error) {
-        TsValue args[] = {instance, ascii_literal(p, classes[id].name), argument_array(p)};
-        runtime_call(p, CF_STR_LIT("__cf_ts_error_init"), TY_VOID, args, 3);
-        release_value(p, args[2]);
-        release_value(p, args[1]);
+    if (classes[id].builtin_base) {
+        init_builtin_base(p, instance, id, argument_array(p));
         return;
     }
     if (id == dirent_class) {
@@ -175,12 +184,15 @@ static TsValue super_call(TsParser *p, TsToken token, bool statement) {
     }
     if (p->needs_super) cf_die(token.line, "TypeScript: expected super() before a superclass method");
     expect(p, '.', "'.' before superclass method");
-    TsToken method = name_token(p);
+    TsToken method = member_token(p);
     int id = class_method(base, method.text);
-    if (id < 0 || cf_str_eq(method.text, CF_STR_LIT("constructor")))
-        cf_die(method.line, "TypeScript: unknown superclass method '%.*s'", CF_STR_FMT(method.text));
     expect(p, '(', "'(' after superclass method");
     TsToken self = {CF_STR_LIT("this"), TS_THIS, token.line};
     TsValue instance = local_value(p, self);
+    TsValue result;
+    if (id < 0 && is_collection_class(base) && collection_method(p, instance, method, &result, true))
+        return result;
+    if (id < 0 || cf_str_eq(method.text, CF_STR_LIT("constructor")))
+        cf_die(method.line, "TypeScript: unknown superclass method '%.*s'", CF_STR_FMT(method.text));
     return call_arguments(p, method, OP_CORE_CALL, id, &instance);
 }

@@ -35,7 +35,7 @@
 
 /* Every CORE capability's source, concatenated, has to fit in one buffer. The
  * catalog is ours, so a real overflow is a compiler bug and not a user error. */
-#define RT_CORE_SOURCE_MAX (256 * 1024)
+#define RT_CORE_SOURCE_MAX (512 * 1024)
 
 #ifndef CF_EMBED
 /* -1 = decide from the target alone; the driver sets 0 or 1 when it knows the

@@ -197,6 +197,11 @@ static TsToken name_token(TsParser *p) {
     return name;
 }
 
+static TsToken member_token(TsParser *p) {
+    TsToken token = p->lex.token;
+    return take(p, TS_DELETE) ? token : name_token(p);
+}
+
 static void expect_word(TsParser *p, const char *word) {
     TsToken token = name_token(p);
     if (!cf_str_eq(token.text, cf_str_cstr(word))) cf_die(token.line, "TypeScript: expected '%s'", word);

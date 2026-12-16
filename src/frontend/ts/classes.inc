@@ -5,7 +5,7 @@ typedef struct {
     uint32_t first_method, end_method, first_field, end_field;
     uint32_t first_property, end_property;
     uint32_t base;
-    bool function_constructor, builtin_error;
+    bool function_constructor, builtin_base;
     int prototype;
     uint32_t constructor, file;
     CfStr name;
@@ -127,13 +127,18 @@ static uint32_t register_expression_initializer(TsParser *p, uint32_t owner, CfS
 
 /* Share the built-in prototype across modules without creating a lexical
  * binding that would mask a local class named Error. */
-static uint32_t error_base(TsParser *p, TsToken name) {
+static uint32_t builtin_base(TsParser *p, TsToken name) {
     for (uint32_t i = 1; i <= class_count; i++)
-        if (classes[i].builtin_error && cf_str_eq(classes[i].name, name.text)) return i;
+        if (classes[i].builtin_base && cf_str_eq(classes[i].name, name.text)) return i;
     TsBinding root = {.name = name.text, .file = p->file};
     uint32_t id = new_class(&root, name.line);
-    classes[id].builtin_error = true;
+    classes[id].builtin_base = true;
     return id;
+}
+
+static bool is_collection_class(uint32_t id) {
+    while (classes[id].base) id = classes[id].base;
+    return classes[id].builtin_base && collection_kind(classes[id].name) >= 0;
 }
 
 static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
@@ -141,8 +146,11 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
     if (take(p, TS_EXTENDS)) {
         TsToken base = name_token(p);
         const TsBinding *parent = constructor_binding(p, base);
-        if (!parent && error_name(base.text)) parent_id = error_base(p, base);
-        else if (!parent || parent->kind != TS_CLASS_DECL || !parent->id || parent->id > class_count)
+        int kind = collection_kind(base.text);
+        if (!parent && (error_name(base.text) || kind >= 0)) {
+            if (kind >= 0) collection_type_arguments(p, kind);
+            parent_id = builtin_base(p, base);
+        } else if (!parent || parent->kind != TS_CLASS_DECL || !parent->id || parent->id > class_count)
             cf_die(base.line, "TypeScript: expected a previously declared base class '%.*s'", CF_STR_FMT(base.text));
         else parent_id = parent->id;
     }
@@ -161,7 +169,7 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
             class_modifiers(p);
         }
         bool computed = take(p, '[');
-        TsToken key = name_token(p);
+        TsToken key = member_token(p);
         uint32_t key_global = 0;
         if (computed) {
             const TsBinding *item = find_binding(p->file, key.text);

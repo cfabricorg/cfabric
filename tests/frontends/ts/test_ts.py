@@ -2674,6 +2674,32 @@ def test_collection_helpers():
 
 
 def test_collections():
+    derived = """
+        class Scores extends Map<string, number> {
+            override set(key: string, value: number): this {
+                return super.set(key, value + 1);
+            }
+            override delete(key: string): boolean { return super.delete(key); }
+            override clear(): void { super.clear(); }
+        }
+        const scores = new Scores([["a", 1]]);
+        const box = {scores};
+        console.log(scores instanceof Map, scores instanceof Scores, scores.get("a"));
+        console.log(box.scores.set("b", 3) === scores, scores.get("b"), scores.size);
+        console.log(scores.delete("a"), new Map(scores).get("b"));
+        scores.clear();
+        console.log(scores.size);
+        class Names extends Set<string> {
+            constructor() {super(["first"]); this.add("second");}
+        }
+        const ctor = Names;
+        const names = new ctor();
+        console.log(names instanceof Set, names.size, names.has("first"));
+    """
+    run("--parse-only", "--lang=ts", "-e", derived)
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", derived, no_opt=no_opt,
+            stdout="true true 2\ntrue 4 2\ntrue 4\n0\ntrue 2 true\n")
     run("--lang=ts", "-e", """
         const ctor = Map;
         const m = new ctor([["x", 2]]);

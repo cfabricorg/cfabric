@@ -14,7 +14,7 @@ static TsValue collection_constructor(TsParser *p, TsToken name, int kind) {
     return throwing_builtin(p, CF_STR_LIT("__cf_ts_collection"), TS_TYPE_ANY, args, 2);
 }
 
-static bool collection_method(TsParser *p, TsValue receiver, TsToken method, TsValue *result) {
+static bool collection_method(TsParser *p, TsValue receiver, TsToken method, TsValue *result, bool direct) {
     static const char *const methods[] = {
         "get", "set", "add", "delete", "has", "clear", "keys", "values", "entries", "next", NULL
     };
@@ -29,6 +29,7 @@ static bool collection_method(TsParser *p, TsValue receiver, TsToken method, TsV
                                                        : empty_value(p, false);
     take(p, ',');
     expect(p, ')', "')' after collection arguments");
-    *result = throwing_builtin(p, CF_STR_LIT("__cf_ts_collection_op"), TS_TYPE_ANY, args, 4);
+    CfStr helper = direct ? CF_STR_LIT("__cf_ts_collection_base") : CF_STR_LIT("__cf_ts_collection_op");
+    *result = throwing_builtin(p, helper, TS_TYPE_ANY, args, 4);
     return true;
 }

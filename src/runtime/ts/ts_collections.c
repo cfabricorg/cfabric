@@ -121,11 +121,15 @@ static void cf_ts_table_release(CfTsAny **pending, CfTsAny *box) {
     free(t);
 }
 
-static CfTsAny *cf_ts_table_box(void) {
-    CfTsAny *box = __cf_ts_any_object();
+static void cf_ts_table_init(CfTsAny *box) {
     TsTable *t = calloc(1, sizeof(TsTable));
     if (!t) abort();
     ((TsAggregate *)box)->table = t;
+}
+
+static CfTsAny *cf_ts_table_box(void) {
+    CfTsAny *box = __cf_ts_any_object();
+    cf_ts_table_init(box);
     return box;
 }
 
@@ -233,9 +237,10 @@ static CfTsAny *cf_ts_collection_proto(int kind) {
     return __cf_ts_any_retain(cf_ts_collection_protos[kind]);
 }
 
-CfTsAny *__cf_ts_collection(long long kind, CfTsAny *source) {
-    CfTsAny *box = cf_ts_table_box();
-    ((TsAggregate *)box)->prototype = cf_ts_collection_proto(kind);
+/* Keep the derived prototype and use its insertion method for iterable
+ * arguments, as required by Map and Set construction. */
+static CfTsAny *cf_ts_collection_build(CfTsAny *box, long long kind, CfTsAny *source) {
+    cf_ts_table_init(box);
     TsTable *table = ((TsAggregate *)box)->table;
     table->set = (kind & 1) != 0;
     table->weak = (kind & 2) != 0;
@@ -251,9 +256,26 @@ CfTsAny *__cf_ts_collection(long long kind, CfTsAny *source) {
     }
     CfTsAny *list = __cf_ts_any_array();
     __cf_ts_array_extend(list, source);
+    CfTsAny *insert = cf_ts_instance_method(box, table->set ? "add" : "set");
+    if (insert) __cf_ts_any_retain(insert);
     for (size_t i = 0; i < list->as.collection->length; i++) {
         CfTsAny *item = cf_ts_at(list, i);
         bool valid;
+        if (insert && (table->set || item->tag == CF_TS_ARRAY)) {
+            CfTsAny *key = table->set ? __cf_ts_any_retain(item) : __cf_ts_item(item, 0);
+            CfTsAny *value = table->set ? 0 : __cf_ts_item(item, 1);
+            CfTsAny *result = cf_ts_apply(insert, box, key, value, 0, 0);
+            __cf_ts_any_release(key);
+            if (value) __cf_ts_any_release(value);
+            if (!result) {
+                __cf_ts_any_release(insert);
+                __cf_ts_any_release(list);
+                __cf_ts_any_release(box);
+                return 0;
+            }
+            __cf_ts_any_release(result);
+            continue;
+        }
         if (table->set) valid = cf_ts_table_put(table, item, 0);
         else if (item->tag == CF_TS_ARRAY) {
             CfTsAny *key = __cf_ts_item(item, 0);
@@ -263,13 +285,28 @@ CfTsAny *__cf_ts_collection(long long kind, CfTsAny *source) {
             __cf_ts_any_release(value);
         } else valid = false;
         if (!valid) {
+            if (insert) __cf_ts_any_release(insert);
             __cf_ts_any_release(list);
             __cf_ts_any_release(box);
             return cf_ts_type_error("invalid collection entry or weak key");
         }
     }
+    if (insert) __cf_ts_any_release(insert);
     __cf_ts_any_release(list);
     return box;
+}
+
+CfTsAny *__cf_ts_collection(long long kind, CfTsAny *source) {
+    CfTsAny *box = __cf_ts_any_object();
+    ((TsAggregate *)box)->prototype = cf_ts_collection_proto(kind);
+    return cf_ts_collection_build(box, kind, source);
+}
+
+void __cf_ts_collection_init(CfTsAny *self, long long kind, CfTsAny *args) {
+    CfTsAny *source = __cf_ts_item(args, 0);
+    CfTsAny *result = cf_ts_collection_build(__cf_ts_any_retain(self), kind, source);
+    __cf_ts_any_release(source);
+    if (result) __cf_ts_any_release(result);
 }
 
 static CfTsAny *cf_ts_iterator(CfTsAny *source, int mode) {
@@ -301,7 +338,7 @@ CfTsAny *__cf_ts_advance(CfTsAny *iterator) {
     return cf_ts_table_step(((TsAggregate *)iterator)->table);
 }
 
-CfTsAny *__cf_ts_collection_op(CfTsAny *self, const CfTsString *op, CfTsAny *key, CfTsAny *value) {
+CfTsAny *__cf_ts_collection_base(CfTsAny *self, const CfTsString *op, CfTsAny *key, CfTsAny *value) {
     if (self->tag == CF_TS_BUFFER && cf_ts_node_equal(op, "set")) {
         double offset = value->tag == CF_TS_UNDEFINED ? 0 : __cf_ts_number(value);
         if (!(offset >= 0 && offset <= self->as.byte_length)) return cf_ts_type_error("invalid byte offset");
@@ -368,6 +405,22 @@ CfTsAny *__cf_ts_collection_op(CfTsAny *self, const CfTsString *op, CfTsAny *key
         return __cf_ts_any_empty(false);
     }
     return cf_ts_type_error("invalid collection method");
+}
+
+static CfTsProperty *cf_ts_own_field(const CfTsAny *object, const CfTsString *key);
+
+CfTsAny *__cf_ts_collection_op(CfTsAny *self, const CfTsString *op, CfTsAny *key, CfTsAny *value) {
+    if (self->tag == CF_TS_OBJECT) {
+        TsAggregate *obj = (TsAggregate *)self;
+        TsTable *t = obj->table;
+        if (!t || obj->prototype != cf_ts_collection_protos[t->set + 2*t->weak]) {
+            for (CfTsAny *p = self; p && p->tag == CF_TS_OBJECT; p = ((TsAggregate *)p)->prototype) {
+                CfTsProperty *method = cf_ts_own_field(p, op);
+                if (method) return cf_ts_call_instance(self, method->value, key, value);
+            }
+        }
+    }
+    return __cf_ts_collection_base(self, op, key, value);
 }
 
 static CfTsAny *cf_ts_table_each(CfTsAny *self, CfTsAny *fn, CfTsAny *receiver) {

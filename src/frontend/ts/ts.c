@@ -252,6 +252,7 @@ static void syntax_function(TsParser *p, bool optional_name);
 static TsValue throwing_builtin(TsParser *p, CfStr helper, uint8_t type, TsValue *args, uint8_t count);
 #include "stdlib.inc"
 static bool has_field(uint32_t id, CfStr name);
+static bool is_collection_class(uint32_t id);
 static int class_member(uint32_t class_id, CfStr name, enum TsMemberKind kind);
 static int class_method(uint32_t class_id, CfStr name) {
     return class_member(class_id, name, TS_METHOD);

@@ -83,6 +83,7 @@ static bool error_name(CfStr name) {
 static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool allow_int32) {
     TsToken tok = p->lex.token;
     if (allow_void && take(p, TS_VOID)) return TY_VOID;
+    if (!native_spec && take(p, TS_THIS)) return TS_TYPE_ANY;
     if (!native_spec && take(p, TS_TYPEOF)) {
         if (!take(p, TS_THIS)) name_token(p);
         while (take(p, '.')) name_token(p);
@@ -334,7 +335,7 @@ static bool class_modifiers(TsParser *p) {
             !cf_str_eq(word, CF_STR_LIT("protected")) && !cf_str_eq(word, CF_STR_LIT("readonly")) &&
             !cf_str_eq(word, CF_STR_LIT("override"))) break;
         int next = peek_kind(p);
-        if (next != TS_NAME && next != TS_UNSUPPORTED && next != '[') break;
+        if (next != TS_NAME && next != TS_UNSUPPORTED && next != TS_DELETE && next != '[') break;
         advance(&p->lex);
         found = true;
     }

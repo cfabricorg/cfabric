@@ -430,7 +430,13 @@ static void syntax_switch(TsParser *p) {
 static void syntax_class(TsParser *p, bool optional_name) {
     if (!optional_name || p->lex.token.kind == TS_NAME) name_token(p);
     syntax_type_parameters(p);
-    if (take(p, TS_EXTENDS)) syntax_expr(p, 1);
+    if (take(p, TS_EXTENDS)) {
+        int kind = collection_kind(p->lex.token.text);
+        if (kind >= 0 && peek_kind(p) == '<') {
+            advance(&p->lex);
+            collection_type_arguments(p, kind);
+        } else syntax_expr(p, 1);
+    }
     class_implements(p);
     expect(p, '{', "'{' before class members");
     while (!take(p, '}')) {

@@ -40,6 +40,8 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
         if (id < 0 && (has_field(receiver.class_id, method.text) || js_class_file(files[p->file].path))) return call_property(p, receiver, method);
         if (id < 0 && is_dirent_class(receiver.class_id) && file_type_method(p, receiver, method, &event)) return event;
         if (id < 0 && is_emitter_class(receiver.class_id) && event_method(p, receiver, method, &event)) return event;
+        if (id < 0 && is_collection_class(receiver.class_id) &&
+            collection_method(p, receiver, method, &event, true)) return event;
         if (id < 0) cf_die(method.line, "TypeScript: unknown instance method '%.*s'", CF_STR_FMT(method.text));
         if (cf_str_eq(method.text, CF_STR_LIT("constructor")))
             cf_die(method.line, "TypeScript: use new to invoke a constructor");
@@ -80,7 +82,7 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
     }
     if (text_method(p, receiver, method, &event)) return event;
     if (dirent_class && file_type_method(p, receiver, method, &event)) return event;
-    if (collection_method(p, receiver, method, &event)) return event;
+    if (collection_method(p, receiver, method, &event, false)) return event;
     if (array_callback(p, receiver, method, &event)) return event;
     if ((emitter_class || uses_process) && event_method(p, receiver, method, &event)) return event;
     if (cf_str_eq(method.text, CF_STR_LIT("on"))) return child_listener(p, receiver, method.line);
