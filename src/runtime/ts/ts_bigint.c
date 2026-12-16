@@ -307,6 +307,14 @@ CfTsAny *__cf_ts_bigint_width(double width, const CfTsAny *value, bool is_signed
     return (CfTsAny *)bi_width((const CfTsBigInt *)value, (uint64_t)(long long)width, is_signed);
 }
 
+bool __cf_ts_number_test(const CfTsAny *value, bool nan) {
+    if (value->tag != CF_TS_NUMBER) return false;
+    uint64_t bits;
+    memcpy(&bits, &value->as.number, 8);
+    bits &= 0x7fffffffffffffffULL;
+    return nan ? bits > 0x7ff0000000000000ULL : bits < 0x7ff0000000000000ULL;
+}
+
 bool __cf_ts_is_integer(const CfTsAny *value, bool safe) {
     double n;
     uint64_t bits;

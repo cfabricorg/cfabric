@@ -429,8 +429,11 @@ static TsValue number_member(TsParser *p) {
     if (cf_str_eq(method.text, CF_STR_LIT("NEGATIVE_INFINITY"))) return number_value(p, -INFINITY);
     if (cf_str_eq(method.text, CF_STR_LIT("MAX_SAFE_INTEGER"))) return number_value(p, 9007199254740991.0);
     if (cf_str_eq(method.text, CF_STR_LIT("MIN_SAFE_INTEGER"))) return number_value(p, -9007199254740991.0);
+    if (cf_str_eq(method.text, CF_STR_LIT("NaN"))) return number_value(p, NAN);
     bool safe = cf_str_eq(method.text, CF_STR_LIT("isSafeInteger"));
-    if (!safe && !cf_str_eq(method.text, CF_STR_LIT("isInteger")))
+    bool finite = cf_str_eq(method.text, CF_STR_LIT("isFinite"));
+    bool nan = cf_str_eq(method.text, CF_STR_LIT("isNaN"));
+    if (!safe && !finite && !nan && !cf_str_eq(method.text, CF_STR_LIT("isInteger")))
         cf_die(method.line, "TypeScript: unsupported Number member '%.*s'", CF_STR_FMT(method.text));
     expect(p, '(', "'(' after Number method");
     TsValue args[2];
@@ -441,14 +444,26 @@ static TsValue number_member(TsParser *p) {
         /* floor(x) <= x for finite doubles. Use ordered comparisons so
          * NaN and infinities fail without an out-of-range integer cast. */
         uint16_t x = args[0].wire;
-        uint16_t floor = op(p, OP_FFLOOR, FLAG_FLOAT, x, WIRE_NONE);
+        if (nan) {
+            uint16_t ordered = emit(p, OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_GE, x, x, 0);
+            return ts_value(TY_BOOL, op(p, OP_LNOT, FLAG_BOOL, ordered, WIRE_NONE));
+        }
         uint16_t magnitude = op(p, OP_FABS, FLAG_FLOAT, x, WIRE_NONE);
         TsValue limit = number_value(p, safe ? 9007199254740991.0 : DBL_MAX);
-        uint16_t whole = emit(p, OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_GE, floor, x, 0);
         uint16_t bounded = emit(p, OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_GE, limit.wire, magnitude, 0);
+        if (finite) return ts_value(TY_BOOL, boolean_bit(p, bounded));
+        uint16_t floor = op(p, OP_FFLOOR, FLAG_FLOAT, x, WIRE_NONE);
+        uint16_t whole = emit(p, OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_GE, floor, x, 0);
         return ts_value(TY_BOOL, op(p, OP_AND, FLAG_BOOL, whole, bounded));
     }
-    args[0] = coerce(p, method.line, TS_TYPE_ANY, args[0]);
+    if (args[0].type != TS_TYPE_ANY) {
+        release_value(p, args[0]);
+        return ts_value(TY_BOOL, constant(p, FLAG_NONNEG | FLAG_BOOL, 0));
+    }
+    if (finite || nan) {
+        args[1] = ts_value(TY_BOOL, constant(p, FLAG_NONNEG | FLAG_BOOL, nan));
+        return call_builtin(p, CF_STR_LIT("__cf_ts_number_test"), TY_BOOL, args, 2);
+    }
     args[1] = ts_value(TY_BOOL, constant(p, FLAG_NONNEG | FLAG_BOOL, safe));
     return call_builtin(p, CF_STR_LIT("__cf_ts_is_integer"), TY_BOOL, args, 2);
 }

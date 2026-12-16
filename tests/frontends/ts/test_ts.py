@@ -74,6 +74,8 @@ def test_scalar_object():
                 return Number.isSafeInteger(addr) && addr >= 0;
             }
             export function whole(x: number): boolean { return Number.isInteger(x); }
+            export function bounded(x: number): boolean { return Number.isFinite(x); }
+            export function unordered(x: number): boolean { return Number.isNaN(x); }
             export function bytes(bits: number, sign: -1 | 1): number {
                 return Math.ceil(Math.abs(bits) / 8) * sign + Math.floor(bits / 8);
             }
@@ -82,10 +84,12 @@ def test_scalar_object():
         host.write_text("""
             #include <math.h>
             #include <stdbool.h>
-            extern bool valid(double), whole(double);
+            extern bool valid(double), whole(double), bounded(double), unordered(double);
             extern double bytes(double, double);
             int main(void) {
                 return !(bytes(9, 1) == 3 && bytes(-9, -1) == -4
+                         && bounded(-0.25) && !bounded(-INFINITY) && !bounded(NAN)
+                         && unordered(NAN) && !unordered(INFINITY) && !unordered(0)
                          && valid(-0.0) && valid(9007199254740991.) && !valid(9007199254740992.)
                          && !valid(-1) && !valid(0.25) && !valid(NAN) && !valid(INFINITY)
                          && whole(-1) && whole(1e100) && !whole(-0.75) && !whole(NAN)
@@ -417,6 +421,12 @@ def test_integer_guards_and_freeze():
 
 
 def test_dynamic_values():
+    run("--lang=ts", "-e", """
+        for (const x of [Number.NaN, Number.NEGATIVE_INFINITY, 0.25, null, "4", 1n]) {
+            console.log(Number.isFinite(x), Number.isNaN(x));
+        }
+        console.log(Number.isFinite("0"), Number.isNaN("x"), Number.isFinite());
+    """, stdout="false true\nfalse false\ntrue false\n" + "false false\n" * 3 + "false false false\n")
     source = """
         function add(left: any, right: any): any {
             return left + right;
