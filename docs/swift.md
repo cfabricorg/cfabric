@@ -196,7 +196,7 @@ S2 additions:
   diagnostics, and mutating through an `inout` parameter updates the caller's
   length through the S6f write-back. Mutating calls are statement-shaped; using
   their `Void` result as a value is diagnosed.
-- strings (S7a/S7b/S7c/S7d): the `String` type with ASCII literals and the escapes
+- strings (S7a/S7b/S7c/S7d/S7e): the `String` type with ASCII literals and the escapes
   `\n`, `\t`, `\r`, `\0`, `\\`, `\"` and `\'`; locals, `let`/`var`
   bindings, value-semantics copies and reassignment; `+` concatenation;
   lexicographic `==`, `!=`, `<`, `<=`, `>` and `>=`; `.count` (characters),
@@ -228,6 +228,13 @@ S2 additions:
   same bounded string path, and integer formatting uses the existing unsigned
   div/mod ops, so it repeats the divider hardware cost whenever a program
   interpolates an `Int`. `Int.min` formats correctly via unsigned division.
+  S7e adds `.contains(_:)`, ASCII `.uppercased()` and `.lowercased()`,
+  `.replacingOccurrences(of:with:)` (left-to-right non-overlapping replacement;
+  an empty pattern leaves the source unchanged), and string `+=`. All are
+  bounded memory loops and clamp results to 64 characters; case conversion only
+  transforms ASCII `a`–`z` / `A`–`Z`. `replacingOccurrences` mirrors the
+  Foundation method rather than the Swift standard library, so its tests are
+  native/RTL instead of `swiftc`-oracle cases.
 - generic free functions (S8a): `func name<T>(_ x: T) -> T { ... }` with 1–4
   unconstrained type parameters, monomorphized per call-site type vector.
   Parameter and return types may be a bare type parameter or a concrete type
@@ -352,7 +359,7 @@ concurrent FSMDs do not share external memory.
 Not in the subset: live index-preserving `ArraySlice` views, array
 fields/enum payloads/tuples/optionals, array parameters or returns on
 class/struct/protocol methods, arrays in actor programs, string
-methods and Unicode strings, constrained generics, generic
+methods beyond the S7e set and Unicode strings, constrained generics, generic
 types/methods and explicit generic type arguments, closures, ARC,
 throwing functions, and the full Swift standard library. Actor
 calls are the restricted S5b/S5c/S5d subset above rather than general Swift
@@ -378,9 +385,11 @@ returns, helper-function arrays, `inout` array element mutation, forwarding,
 whole-array replacement and recursive inout fills, dynamic members and methods
 (`isEmpty`, `first`/`last`, `contains`, `append`, `insert`, `remove`,
 `removeAll`), ASCII `String` literals, concatenation, comparisons, `count`,
-`isEmpty` and `hasPrefix`/`hasSuffix`, string printing (native stdout compared
-byte for byte, RTL stdout checked for the printed text), string parameters and
-returns, interpolation and `String(Int)`, generic free functions and
+`isEmpty` and `hasPrefix`/`hasSuffix`, `contains`, ASCII `uppercased`/
+`lowercased`, `replacingOccurrences(of:with:)` and string `+=`, string printing
+(native stdout compared byte for byte, RTL stdout checked for the printed
+text), string parameters and returns, interpolation and `String(Int)`, generic
+free functions and
 monomorphized instances (including per-instantiation operators and recursive
 generics, with the generic oracle cases kept to valid unconstrained Swift),
 ranges, `for-in`, array iteration
@@ -399,6 +408,6 @@ The frontend is enabled in the Makefile build with `MICRO` containing
 
 ## Next
 
-Next: constrained generics and generic types/methods, string methods and
-Unicode, live slice views, or closures and ARC, keeping the micro Q2
+Next: constrained generics and generic types/methods, remaining string methods
+and Unicode, live slice views, or closures and ARC, keeping the micro Q2
 conformance gate in sync.

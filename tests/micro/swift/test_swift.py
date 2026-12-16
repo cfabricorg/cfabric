@@ -325,8 +325,8 @@ def main():
          "operator '*' is not supported for String"),
         ("let s = \"a\" + 1; print(1)",
          "string operators require two String values"),
-        ("let s = \"a\"; print(s.uppercased())",
-         "String method 'uppercased' is not in the S7a subset"),
+        ("let s = \"a\"; print(s.capitalized())",
+         "String method 'capitalized' is not in the S7e subset"),
         ("let s = \"a\"; print(s.isEmpty())",
          "String 'isEmpty' is a property, not a method"),
         ("let s = \"a\"; print(s.count())",
@@ -334,8 +334,28 @@ def main():
         ("let s = \"a\"; print(s[0])", "subscript requires an array value"),
         ("let s = \"a\"; switch s { default: print(1) }",
          "switch on a String is not in the S7a subset"),
-        ("var s = \"a\"; s += \"b\"; print(1)",
-         "string '+=' is not in the S7a subset"),
+        ("var s = \"a\"; s -= \"b\"; print(1)",
+         "operator '-=' is not supported for String in the S7e subset"),
+        ("var s = \"a\"; s += 1; print(1)", "type mismatch"),
+        ("let s = \"a\"; print(s.contains())",
+         "'contains' expects 1 argument, got 0"),
+        ("let s = \"a\"; print(s.contains(\"a\", \"b\"))",
+         "'contains' expects 1 argument, got 2"),
+        ("let s = \"a\"; print(s.contains(1))", "type mismatch"),
+        ("let s = \"a\"; print(s.contains)",
+         "String method 'contains' must be called"),
+        ("let s = \"a\"; print(s.uppercased(1))",
+         "'uppercased' expects no arguments, got 1"),
+        ("let s = \"a\"; print(s.uppercased)",
+         "String method 'uppercased' must be called"),
+        ("let s = \"a\"; print(s.lowercased(1))",
+         "'lowercased' expects no arguments, got 1"),
+        ("let s = \"a\"; print(s.replacingOccurrences(of: \"a\"))",
+         "'replacingOccurrences' expects 2 arguments, got 1"),
+        ("let s = \"a\"; print(s.replacingOccurrences(of: 1, with: \"b\"))",
+         "type mismatch"),
+        ("let s = \"a\"; print(s.replacingOccurrences)",
+         "String method 'replacingOccurrences' must be called"),
         ("let c = \"" + "x" * 40 + "\" + \"" + "y" * 40 + "\"; print(1)",
          "constant string concatenation exceeds"),
         ("var a = [1]; a.append(true)", "type mismatch"),
@@ -2314,6 +2334,57 @@ quote"slash\\done
 42 mixed
 7 true
 """),
+        "strings_methods": ("""let s = "Cfabric"
+print(s.contains("fab"))
+print(s.contains("xyz"))
+print(s.contains(""))
+print("".contains(""))
+print("".contains("x"))
+print("aaa".contains("aa"))
+print("abc".contains("abcd"))
+print("abc".contains("abc"))
+print(s.uppercased())
+print(s.lowercased())
+print("aBc123!".uppercased())
+print("aBc123!".lowercased())
+print("".uppercased().count)
+print("ABC".lowercased() == "abc")
+print("hello".uppercased().contains("ELL"))
+var t = "ab"
+t += "cd"
+print(t)
+t += "ef"
+print(t)
+print(t.count)
+var u = "x"
+u += t
+print(u)
+print(u.uppercased())
+if t.hasPrefix("ab") { print("prefix") }
+print("cf" + "abric".uppercased())
+""", """true
+false
+true
+true
+false
+true
+false
+true
+CFABRIC
+cfabric
+ABC123!
+abc123!
+0
+true
+true
+abcd
+abcdef
+6
+xabcdef
+XABCDEF
+prefix
+cfABRIC
+"""),
         "generics": ("""func identity<T>(_ x: T) -> T { return x }
 func choose<T>(_ c: Bool, _ a: T, _ b: T) -> T {
     if c { return a }
@@ -2434,6 +2505,27 @@ print(repeatTwice("x", 2))
     r = compiler("--lang=swift", "-e",
                  "func twice<T>(_ x: T) -> T { return x + x }\nprint(twice(true))")
     assert r.returncode != 0 and "requires an Int value" in r.stderr, r.stderr
+
+    # S7e: Foundation-style replacingOccurrences is implemented by the subset
+    # but is not part of the Swift standard library, so it is verified natively
+    # and on RTL rather than in the swiftc-oracle cases above.
+    strings_replace_source = """var s = "a-b-c"
+print(s.replacingOccurrences(of: "-", with: "+"))
+print("aaa".replacingOccurrences(of: "aa", with: "b"))
+print("abc".replacingOccurrences(of: "z", with: "!"))
+print("abc".replacingOccurrences(of: "", with: "!"))
+print("a-b-c".replacingOccurrences(of: "-", with: ""))
+print("xx".replacingOccurrences(of: "x", with: "long"))
+print("hello world".replacingOccurrences(of: "l", with: "LL"))
+var long10 = "0123456789"
+print("aaaaaaaaaa".replacingOccurrences(of: "a", with: long10).count)
+print("abcdef".replacingOccurrences(of: "cd", with: "XY").uppercased())
+print("abc".replacingOccurrences(of: "b", with: "LONG").lowercased())
+"""
+    r = compiler("--lang=swift", "-e", strings_replace_source)
+    assert r.returncode == 0 and r.stdout == \
+        ("a+b+c\nba\nabc\nabc\nabc\nlonglong\nheLLLLo worLLd\n64\n"
+         "ABXYEF\nalongc\n"), (r.returncode, r.stdout, r.stderr)
 
     if shutil.which("verilator"):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2987,6 +3079,25 @@ print(t)
             run_rtl_text("generics_rtl", generics_ops_source,
                          ["abc\n", "PRINTF=16", "PRINTF=7", "PRINTF=42",
                           "abab\n", "PRINTF=12", "xxxx\n"])
+            strings_methods_rtl_source = """func flag(_ b: Bool) -> Int {
+    if b { return 1 }
+    return 0
+}
+let s = "Cfabric"
+print(flag(s.contains("fab")))
+print(flag(s.contains("xyz")))
+print(s.uppercased())
+print(s.lowercased())
+print("a-b-c".replacingOccurrences(of: "-", with: "+"))
+var t = "ab"
+t += "cd"
+print(t)
+print(flag(t.uppercased().contains("CD")))
+print("hello".replacingOccurrences(of: "l", with: "L"))
+"""
+            run_rtl_text("strings_methods_rtl", strings_methods_rtl_source,
+                         ["PRINTF=1", "PRINTF=0", "CFABRIC\n", "cfabric\n",
+                          "a+b+c\n", "abcd\n", "heLLo\n"])
             if shutil.which("yosys"):
                 synth_cases = [(name, s2_cases[name][0]) for name in
                                ("inout_arrays_rtl", "inout_replace_rtl",
@@ -2996,6 +3107,8 @@ print(t)
                 synth_cases.append(("strings_interp_rtl",
                                     strings_interp_rtl_source))
                 synth_cases.append(("generics_rtl", generics_ops_source))
+                synth_cases.append(("strings_methods_rtl",
+                                    strings_methods_rtl_source))
                 for name, source in synth_cases:
                     design = Path(tmp) / f"{name}_design.v"
                     d = compiler("--verilog", "--lang=swift", "-e", source,

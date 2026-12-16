@@ -22,6 +22,17 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift S7e string methods round 2**: added `.contains(_:)` substring search,
+  ASCII `.uppercased()` / `.lowercased()`, Foundation-style
+  `.replacingOccurrences(of:with:)` (left-to-right non-overlapping replacement,
+  empty pattern unchanged) and string `+=`. All are bounded memory loops that
+  reuse the existing string storage/concat path and clamp to 64 characters, so
+  no runtime capability or backend change was added. Case conversion is ASCII
+  only; `replacingOccurrences` is not in the Swift standard library, so its
+  tests are native/RTL while the stdlib methods are in the swiftc oracle.
+  Diagnosed wrong arity/type/receiver uses and unsupported string compound
+  operators; added diagnostics, native, Verilator and Yosys tests; updated
+  Swift/runtime/roadmap/M10 docs.
 - **Swift S8a generic free functions**: added generic free functions with 1–4
   unconstrained type parameters, inferred type arguments at call sites and
   memoized monomorphized instances (capped at 64). Instance bodies are emitted

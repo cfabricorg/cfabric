@@ -301,6 +301,10 @@ also memory loops: integer formatting writes decimal digits backwards with the
 existing unsigned divide/modulo ops (so the divider hardware is only paid by
 programs that format integers), and interpolation concatenates the literal
 chunks and converted pieces through the bounded string concat path.
+S7e's `contains`, ASCII `uppercased`/`lowercased`, `replacingOccurrences` and
+`+=` are the same bounded memory loops and per-call-site string storage, with
+results clamped to the existing 64-character limit; no capability, port or
+memory region is added.
 S8a generic free functions are monomorphized into ordinary concrete cores: the
 frontend infers type arguments at each call site, memoizes instances per
 `(generic, type vector)` up to 64, and emits their bodies after top-level code.

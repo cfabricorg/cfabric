@@ -418,10 +418,12 @@ constructors, short-circuit `&&`/`||`, distinct `Bool` semantics, non-scalar
 class/struct/enum protocol conformers with tag dispatch, mutating value methods,
 protocol properties and protocol-extension default methods, S6a/S6b/S6c/S6d/S6e/
 S6f bounded `[Int]` arrays with parameters, returns, ranges, slices, `inout`
-element mutation, whole-array replacement and dynamic members/methods, S7a/S7b/
-S7c/S7d ASCII `String` values with concatenation, comparison, prefix/suffix
-queries, printing, free-function parameters/returns, interpolation and `String(Int)`,
-and S8a monomorphized generic free functions with inferred type arguments,
+element mutation, whole-array replacement and dynamic members/methods,
+S7a/S7b/S7c/S7d/S7e ASCII `String` values with concatenation, comparison,
+prefix/suffix queries, substring search, ASCII case conversion, replacement,
+string `+=`, printing, free-function parameters/returns, interpolation and
+`String(Int)`, and S8a monomorphized generic free functions with inferred type
+arguments,
 recursive/generic-calling-generic instances and a 64-instance cap, compared
 against `swiftc -O`.
 
@@ -574,8 +576,17 @@ existing unsigned divide/modulo ops, and interpolation concatenates literal
 chunks with converted expressions through the bounded concat path. The lexer
 keeps an interpolated literal as one token so skipped definitions stay in sync
 and the parser re-scans its chunks on demand. Programs that format integers pay
-only the existing divider hardware; methods and Unicode remain outside the
+only the existing divider hardware; methods and Unicode remained outside that
 slice.
+
+S7e adds the bounded string API round: `contains(_:)` substring search, ASCII
+`uppercased()`/`lowercased()`, `replacingOccurrences(of:with:)` and string
+`+=`. Each is a memory loop over the pointer/count representation, with
+replacement scanning left to right without overlaps and clamping to the
+64-character storage and `+=` concatenating then copying back into the
+variable; no runtime capability or backend change was needed. The replacement
+method mirrors Foundation rather than the Swift standard library, so its tests
+are native/RTL while the stdlib methods remain in the swiftc oracle.
 
 S8a adds generic free functions without a new runtime capability or backend
 change. The first pass records type-parameter names, signature patterns and the
