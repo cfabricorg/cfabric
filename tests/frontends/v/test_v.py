@@ -59,11 +59,16 @@ UPSTREAM = {
     "builtin_maps/map_reference_enum_comparison_test.v": "",
     "builtin_maps/map_selector_assign_test.v": "1\n",
     "builtin_maps/map_value_field_postfix_test.v": "",
+    "builtin_strings_and_interpolation/string_interpolation_function_test.v": (
+        "fn () (string, bool)\nfn (string) string\nInfo{\n    aa: fn () string\n    bb: 22\n}\n"
+        "[fn () string, fn () string]\n{'aaa': fn () string, 'bbb': fn () string}\n"
+    ),
     "builtin_strings_and_interpolation/string_interpolation_multi_return_test.v": "",
     "byte_as_sizeof_operand_test.v": "",
     "casts/cast_in_index_of_ref_fixed_array_test.v": "0\n",
     "casts/cast_to_array_test.v": "",
     "closure_capture_of_imported_field_type/closure_capture_of_imported_field_type_test.v": "",
+    "closures/closure_returned_by_local_closure_var_test.v": "",
     "comptime/comptime_const_def_test.v": "",
     "comptime/comptime_if_sizeof_test.v": "",
     "comptime/comptime_infix_assign_test.v": "",
@@ -89,7 +94,6 @@ UPSTREAM = {
     "consts/module_local_constants/global_registry/registry_test.v": "",
     "consts_with_complex_init/consts_should_not_conflict_test.v": "",
     "enums/enum_alias_field_str_test.v": "",
-    "enums/enum_aliases_test.v": "",
     "enums/enum_aliases_test.v": "",
     "enums/enum_append_conditional_test.v": "",
     "enums/enum_backing_type_fn_signature_test.v": "",

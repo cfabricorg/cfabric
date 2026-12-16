@@ -71,3 +71,15 @@ fn test_mutable_heap_receiver_capture() {
     get := make_getter()
     assert get() == 42
 }
+fn test_typeof_closure_signature() {
+	make_adder := fn (base int) fn (int) (int, bool) {
+		return fn [base] (value int) (int, bool) {
+			return base + value, true
+		}
+	}
+	assert typeof(make_adder).name == 'fn (int) fn (int) (int, bool)'
+	assert '${make_adder}' == 'fn (int) fn (int) (int, bool)'
+	add_three := make_adder(3)
+	value, ok := add_three(4)
+	assert value == 7 && ok
+}

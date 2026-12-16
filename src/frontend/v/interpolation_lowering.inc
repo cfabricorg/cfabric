@@ -255,6 +255,14 @@ static void function_type_text(VSignatureText *text, VType type, unsigned depth,
         append_signature(text, option_type(type) ? "?" : "!", at);
         VType payload = option_type(type) ? record_of(type)->fields[0].type : result_payload_type(type);
         if (payload) function_type_text(text, payload, depth + 1, at);
+    } else if (tuple_type(type)) {
+        const VRecord *tuple = record_of(type);
+        append_signature(text, "(", at);
+        for (uint32_t i = 0; i < tuple->field_count; i++) {
+            if (i) append_signature(text, ", ", at);
+            function_type_text(text, tuple->fields[i].type, depth + 1, at);
+        }
+        append_signature(text, ")", at);
     } else {
         append_signature(text, type_name(type), at);
     }

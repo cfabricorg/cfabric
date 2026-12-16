@@ -9825,6 +9825,7 @@ static VValue parse_typeof_name(VParser *p, int at) {
     VToken property = expect(p, V_NAME, "a typeof property");
     if (!cf_str_eq(property.text, CF_STR_LIT("name")))
         cf_die(property.line, "V: unsupported typeof property '%.*s'", CF_STR_FMT(property.text));
+    if (callback_type(type) && !alias_type(type)) return callback_string(p, type, at);
     return type_name_value(p, type, at);
 }
 
