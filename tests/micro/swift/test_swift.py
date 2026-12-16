@@ -379,8 +379,14 @@ def main():
          "cannot infer generic type parameter 'T' for 'Box'"),
         ("struct Box<T> { var value: T }\nstruct Box { var x: Int }\nprint(1)",
          "duplicate type 'Box'"),
-        ("protocol P { func f<T>(_ x: T) -> T }\nprint(1)",
-         "generic methods are only supported on concrete structs, enums and classes in the S8b subset"),
+        ("protocol P { func f<T>(_ x: T) -> T }; "
+         "struct S: P { func f(_ x: Int) -> Int { return x } }; print(1)",
+         "struct 'S' method 'f' does not match protocol 'P'"),
+        ("protocol P { func f<T>(_ x: T) -> T }; "
+         "extension P { func f<T>(_ x: T) -> String { return \"x\" } }; print(1)",
+         "default method 'P.f' does not match the requirement"),
+        ("protocol P { func f<T>() -> T }; print(1)",
+         "cannot infer generic type parameter 'T' for 'f'"),
         ("actor A { init() {}; func f<T>(_ x: T) -> T { return x } }\nprint(1)",
          "generic methods are only supported on concrete structs, enums and classes in the S8b subset"),
         ("class Box<T> { init<U>() {} }\nprint(1)",
@@ -2941,6 +2947,167 @@ tag
 9
 5
 """),
+        "generic_protocols": ("""protocol Echo {
+    func echo<T>(_ x: T) -> T
+    func label<T>(_ x: T, _ n: Int) -> String
+}
+struct S: Echo {
+    var base: Int
+    func echo<T>(_ x: T) -> T { return x }
+    func label<T>(_ x: T, _ n: Int) -> String { return "S" + String(n + self.base) }
+}
+class C: Echo {
+    var base: Int
+    init(_ b: Int) { self.base = b }
+    func echo<T>(_ x: T) -> T { return x }
+    func label<T>(_ x: T, _ n: Int) -> String { return "C" + String(n * self.base) }
+}
+enum E: Echo {
+    case small
+    case big
+    func echo<T>(_ x: T) -> T { return x }
+    func label<T>(_ x: T, _ n: Int) -> String {
+        switch self {
+        case .small: return "e" + String(n)
+        case .big: return "E" + String(n)
+        }
+    }
+}
+protocol Named {
+    func name() -> String
+}
+struct Dog: Named {
+    var n: String
+    func name() -> String { return self.n }
+}
+struct Cat: Named {
+    var n: String
+    func name() -> String { return self.n + "!" }
+}
+protocol Joiner {
+    func describe<T: Named>(_ x: T, _ k: Int) -> String
+    func join<T>(_ a: T, _ b: T) -> String where T: Named
+}
+struct J: Joiner {
+    func describe<T: Named>(_ x: T, _ k: Int) -> String {
+        return x.name() + String(k)
+    }
+    func join<T: Named>(_ a: T, _ b: T) -> String {
+        return a.name() + b.name()
+    }
+}
+protocol Defaulted {
+    func ident<T>(_ x: T) -> T
+    func base() -> Int
+}
+extension Defaulted {
+    func ident<T>(_ x: T) -> T {
+        let n = self.base()
+        return x
+    }
+}
+struct D1: Defaulted {
+    func base() -> Int { return 3 }
+}
+class D2: Defaulted {
+    var b: Int
+    init(_ b: Int) { self.b = b }
+    func base() -> Int { return self.b }
+}
+var s = S(base: 4)
+let c = C(3)
+var e = E.big
+var ep: Echo = s
+print(ep.echo(7))
+print(ep.echo("abc"))
+print(ep.label(true, 2))
+ep = c
+print(ep.echo(9))
+print(ep.label("z", 4))
+ep = e
+print(ep.label(false, 5))
+let j = J()
+let jp: Joiner = j
+let d = Dog(n: "d")
+let cat = Cat(n: "c")
+print(jp.describe(d, 2))
+print(jp.describe(cat, 5))
+print(jp.join(d, d))
+print(jp.join(cat, cat))
+let d1 = D1()
+let dp: Defaulted = d1
+let d2 = D2(6)
+let dp2: Defaulted = d2
+print(dp.ident(11))
+print(dp.ident("made"))
+print(dp2.ident(true))
+print(d1.ident(42))
+print(d2.ident("x"))
+""", """7
+abc
+S6
+9
+C12
+E5
+d2
+c!5
+dd
+c!c!
+11
+made
+true
+42
+x
+"""),
+        "generic_protocol_defaults": ("""protocol Valuable {
+    func value() -> Int
+}
+struct V1: Valuable {
+    var v: Int
+    func value() -> Int { return self.v }
+}
+struct V2: Valuable {
+    var v: Int
+    func value() -> Int { return self.v * 2 }
+}
+protocol Accumulator {
+    mutating func add<T: Valuable>(_ x: T) -> Int
+}
+struct Acc: Accumulator {
+    var total: Int
+    mutating func add<T: Valuable>(_ x: T) -> Int {
+        self.total = self.total + x.value()
+        return self.total
+    }
+}
+protocol DefaultEq {
+    func pick<A, B>(_ a: A, _ b: B) -> A where B == A
+    func mark(_ n: Int) -> Int
+}
+extension DefaultEq {
+    func pick<A, B>(_ a: A, _ b: B) -> A where B == A {
+        let k = self.mark(3)
+        return a
+    }
+}
+struct M: DefaultEq {
+    func mark(_ n: Int) -> Int { return n + 1 }
+}
+var acc = Acc(total: 10)
+var ap: Accumulator = acc
+print(ap.add(V1(v: 4)))
+print(ap.add(V2(v: 5)))
+let m = M()
+let mp: DefaultEq = m
+print(mp.pick(8, 9))
+print(mp.pick("aa", "bb"))
+print(m.pick(12, 13))
+""", """14
+24
+8
+aa
+12
+"""),
         "generic_completeness": ("""protocol Container {
     associatedtype Item
     func get() -> Item
@@ -5060,6 +5227,65 @@ print(p.a * 10 + p.b)
             run_rtl_text("generic_init_rtl", generic_init_rtl_source,
                          ["PRINTF=4\n", "PRINTF=6\n", "hi\n",
                           "PRINTF=9\n", "PRINTF=27\n", "RESULT=0"])
+            generic_protocol_rtl_source = """protocol Valuable {
+    func value() -> Int
+}
+struct V1: Valuable {
+    var v: Int
+    func value() -> Int { return self.v }
+}
+struct V2: Valuable {
+    var v: Int
+    func value() -> Int { return self.v * 2 }
+}
+protocol Echo {
+    func echo<T>(_ x: T) -> T
+    func add<T: Valuable>(_ x: T, _ n: Int) -> Int
+}
+struct S: Echo {
+    var base: Int
+    func echo<T>(_ x: T) -> T { return x }
+    func add<T: Valuable>(_ x: T, _ n: Int) -> Int { return self.base + x.value() + n }
+}
+class C: Echo {
+    var base: Int
+    init(_ b: Int) { self.base = b }
+    func echo<T>(_ x: T) -> T { return x }
+    func add<T: Valuable>(_ x: T, _ n: Int) -> Int { return self.base * x.value() + n }
+}
+protocol Defaulted {
+    func ident<T>(_ x: T) -> T
+    func base() -> Int
+}
+extension Defaulted {
+    func ident<T>(_ x: T) -> T {
+        let k = self.base()
+        return x
+    }
+}
+struct D: Defaulted {
+    var b: Int
+    func base() -> Int { return self.b }
+}
+var ep: Echo = S(base: 4)
+let e1 = ep.echo(7)
+let e2 = ep.add(V1(v: 5), 2)
+ep = C(3)
+let e3 = ep.echo(9)
+let e4 = ep.add(V2(v: 5), 1)
+let dp: Defaulted = D(b: 2)
+let d1 = dp.ident(11)
+let d2 = dp.ident("ok")
+print(e1)
+print(e2)
+print(e3)
+print(e4)
+print(d1)
+print(d2)
+"""
+            run_rtl_text("generic_protocol_rtl", generic_protocol_rtl_source,
+                         ["PRINTF=7\n", "PRINTF=11\n", "PRINTF=9\n",
+                          "PRINTF=31\n", "PRINTF=11\n", "ok\n", "RESULT=0"])
             if shutil.which("yosys"):
                 synth_cases = [(name, s2_cases[name][0]) for name in
                                ("inout_arrays_rtl", "inout_replace_rtl",
@@ -5087,6 +5313,8 @@ print(p.a * 10 + p.b)
                                     nested_lvalue_rtl_source))
                 synth_cases.append(("generic_init_rtl",
                                     generic_init_rtl_source))
+                synth_cases.append(("generic_protocol_rtl",
+                                    generic_protocol_rtl_source))
                 for name, source in synth_cases:
                     design = Path(tmp) / f"{name}_design.v"
                     d = compiler("--verilog", "--lang=swift", "-e", source,

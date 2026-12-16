@@ -278,10 +278,11 @@ S2 additions:
   per-instantiation checking as S8a. Mutating methods reuse the existing
   write-back and aggregate return buffer paths, class methods use the receiver
   pointer, and recursive generic methods work through `self.method(...)`.
-  Generic methods on protocols, actors and protocol extensions, explicit
-  method type arguments (`obj.m<Int>(...)`) and generic methods declared on
-  generic types are diagnosed (S11b adds those on generic types, and S13a adds
-  generic initializers on classes). With S9a/S9b, method instances may use
+  Generic methods on actors and protocol extensions (except concrete/default
+  protocol methods) and explicit method type arguments (`obj.m<Int>(...)`) are
+  diagnosed (S11b adds methods on generic types, S13a adds generic
+  initializers on classes, and S13b adds generic protocol requirements and
+  generic protocol-extension defaults). With S9a/S9b, method instances may use
   `String` and `[Int]` parameter and return types (including for `T = String`
   / `T = [Int]` substitutions).
 - generic types (S8c): monomorphized `struct Name<T>`, `class Name<T>` and
@@ -370,6 +371,18 @@ S2 additions:
   emitted instances are ordinary class-init cores with memoized per-instance
   bodies. Duplicate/overloaded initializers, generic initializers on structs
   and actors, and recursive generic layouts remain outside the slice.
+- generic protocol methods (S13b): protocol requirements may be generic
+  (`func f<T: P>(...) -> R`, with `where` bounds/equalities), and protocol
+  extensions may provide a matching generic default implementation. Existential
+  calls infer the requirement's type arguments, specialize the signature and
+  dispatch by conformer tag; each conformer's generic method (or generic
+  default) is instantiated and memoized per type argument vector, including
+  mutating requirements on value conformers. Conformance validation compares
+  the generic requirement and implementation signatures, constraints and
+  equalities after associated-type specialization. Generic methods on actors,
+  generic methods over protocols with associated-type existential values, and
+  standard-library protocols (`Equatable`, `Comparable`, etc.) remain outside
+  this slice.
 - tuples: `(Int, Int)` types, `(a, b)` literals, `.0`/`.1` field access and
   assignment, tuple parameters and returns, declaration destructuring
   (`let (a, b) = ...`) and assignment destructuring to existing variables
@@ -477,10 +490,11 @@ Not in the subset: live index-preserving `ArraySlice` views, tuple elements,
 optional aggregate actor fields, actor fields or arrays/non-Int values in actor
 methods, rvalue field mutation, `inout` parameters on methods or aggregate
 fields, arrays in actor programs, array element compound assignment, string
-methods beyond the S7e set and Unicode strings, generic methods on
-protocols/actors, generic initializers on structs/actors, explicit generic
-type arguments in calls, existential protocols with associated types, closures,
-ARC, throwing functions, and the full Swift standard library. Actor
+methods beyond the S7e set and Unicode strings, generic methods on actors,
+generic initializers on structs/actors, explicit generic type arguments in
+calls, standard-library protocols, existential protocols with associated
+types, closures, ARC, throwing functions, and the full Swift standard library.
+Actor
 calls are the restricted S5b/S5c/S5d subset above rather than general Swift
 concurrency. Division by zero and dynamic out-of-bounds array/slice access use
 the hardware semantics, unlike Swift's traps; the benchmark kernels and array
@@ -523,7 +537,7 @@ String/array properties, generic field substitution, array printing, optional
 String/array values with nil/binding/`??`/content equality/fields/params/
 returns and generic methods inside generic types, where same-type equalities
 and inferred associated types, generic initializers on concrete and generic
-classes,
+classes, generic protocol requirements/defaults and existential dispatch,
 nested optional `String`/`[Int]` chains, field/optional field lvalues with
 element assignment and mutating array/String field operations,
 ranges, `for-in`, array iteration
@@ -536,14 +550,15 @@ Verilog-keyword-name, reference-class, protocol, mutating-value, multi-instance
 actor, queued actor, protocol-default, bounded-array, array-parameter/return,
 `inout`-array element/replacement, array-method, string, string-print,
 string-function, interpolation, method-string, method-array, field, optional,
-nested-optional/field-lvalue, generic-initializer, generic-method,
-generic-type, constraint/associated-type and range/slice RTL with Yosys
-synthesis when installed.
+nested-optional/field-lvalue, generic-initializer, generic-protocol,
+generic-method, generic-type, constraint/associated-type and range/slice RTL
+with Yosys synthesis when installed.
 The frontend is enabled in the Makefile build with `MICRO` containing
 `swift` (`CF_MICRO_SWIFT`); the embeddable meson build sets it to 0.
 
 ## Next
 
-Next: generic methods on protocols or richer `where`/standard-protocol
-constraints, Unicode strings, live `ArraySlice` views, or closures and ARC,
-keeping the micro Q2 conformance gate in sync.
+Next: Phase 2 CFabric core work (shared dynamic block copies, RTL scaling,
+frontend diagnostics/modularization, expanded Q2 tests), or post-phase Swift
+features (standard-library protocols, Unicode strings, live `ArraySlice`,
+closures/ARC), keeping the micro Q2 conformance gate in sync.

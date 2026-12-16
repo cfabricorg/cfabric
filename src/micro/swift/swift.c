@@ -149,6 +149,9 @@ typedef struct {
     int flat_arity;
     int is_mutating;
     int has_default;
+    /* S13b: generic protocol requirement/default without its own core until
+     * instantiated, plus the generic default template index when present. */
+    int default_gen_index;
     /* S8b: generic method template flag and index into p->generics. */
     int is_generic;
     int gen_index;
@@ -3040,14 +3043,14 @@ static SwVal sw_call(SwiftParser *p, SwFunc *f, SwVal *args, unsigned nargs,
     return r;
 }
 
-/* S8a: infer type arguments from the concrete argument types and return the
- * memoized monomorphized instance, creating its core id on first use. */
-static SwFunc *sw_generic_instantiate(SwiftParser *p, SwGeneric *g, SwVal *args,
-                                      unsigned nargs, int line) {
+/* S8a/S13b: infer and validate generic arguments for a call without creating
+ * an instance (protocol requirements use this to specialize their signature,
+ * then each conformer/default instantiates its own body). */
+static void sw_generic_infer_types(SwiftParser *p, SwGeneric *g, SwVal *args,
+                                   unsigned nargs, int line, int *types) {
     if ((int)nargs != g->nparams)
         cf_die(line, "swift: '%s' expects %d arguments, got %u", g->name,
                g->nparams, nargs);
-    int types[SW_MAX_GEN_PARAMS];
     int bound[SW_MAX_GEN_PARAMS];
     for (int k = 0; k < SW_MAX_GEN_PARAMS; k++) {
         types[k] = 0;
@@ -3078,6 +3081,14 @@ static SwFunc *sw_generic_instantiate(SwiftParser *p, SwGeneric *g, SwVal *args,
                                  g->nconstraints, g->constraints, types, line);
     sw_check_generic_equalities(p, g->name, g->neq, g->eq_lhs, g->eq_rhs,
                                 types, g->ntypes, line);
+}
+
+/* S8a: infer type arguments from the concrete argument types and return the
+ * memoized monomorphized instance, creating its core id on first use. */
+static SwFunc *sw_generic_instantiate(SwiftParser *p, SwGeneric *g, SwVal *args,
+                                      unsigned nargs, int line) {
+    int types[SW_MAX_GEN_PARAMS];
+    sw_generic_infer_types(p, g, args, nargs, line, types);
     int gi = (int)(g - p->generics);
     for (int i = 0; i < p->gen_inst_count; i++) {
         if (p->gen_inst_generic[i] != gi) continue;
@@ -3434,8 +3445,35 @@ static void sw_proto_case_default(SwiftParser *p, uint16_t tag_wire, int tag,
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
 }
 
+/* S13b: instantiate a generic default implementation for the call's argument
+ * types, or return the concrete default core for a non-generic requirement. */
+static SwFunc *sw_proto_default_impl(SwiftParser *p, SwFunc *orig, SwVal *args,
+                                     unsigned nargs, int line) {
+    if (!orig->is_generic) return orig;
+    return sw_generic_instantiate(p, &p->generics[orig->default_gen_index],
+                                  args, nargs, line);
+}
+
 static SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
                            SwVal receiver, SwVal *args, unsigned nargs, int line) {
+    SwFunc *orig_req = req;
+    SwFunc spec;
+    if (req->is_generic) {
+        SwGeneric *rg = &p->generics[req->gen_index];
+        int types[SW_MAX_GEN_PARAMS];
+        sw_generic_infer_types(p, rg, args, nargs, line, types);
+        spec = *req;
+        spec.is_generic = 0;
+        int flat = 0;
+        for (int i = 0; i < rg->nparams; i++) {
+            spec.ptypes[i] = sw_subst_type(p, rg->ptypes[i], types, rg->ntypes);
+            flat += sw_type_nvals(p, spec.ptypes[i]);
+        }
+        spec.ret_type = sw_subst_type(p, rg->ret_type, types, rg->ntypes);
+        if (flat + 2 > MAX_CALL_ARGS)
+            cf_die(line, "swift: too many flattened protocol arguments");
+        req = &spec;
+    }
     if ((int)nargs != req->nparams)
         cf_die(line, "swift: protocol method '%s.%s' expects %d arguments, got %u",
                pr->name, req->name, req->nparams, nargs);
@@ -3472,6 +3510,7 @@ static SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
     uint32_t end = cf_new_label(line);
     int pr_idx = (int)(pr - p->protocols);
     int found = 0;
+    SwFunc *def_impl = NULL;
     for (int ci = 0; ci < p->class_count; ci++) {
         SwClass *c = &p->classes[ci];
         bool conforms = false;
@@ -3483,14 +3522,20 @@ static SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
             if (!req->has_default)
                 cf_die(line, "swift: class '%s' does not implement '%s.%s'",
                        c->name, pr->name, req->name);
+            if (!def_impl)
+                def_impl = sw_proto_default_impl(p, orig_req, args, nargs, line);
             sw_proto_case_default(p, receiver.w[0], SW_TAG_CLASS_BASE + ci,
-                                  req, receiver.w[1], argflat, narg,
+                                  def_impl, receiver.w[1], argflat, narg,
                                   result_slots, nret, end, line);
             found++;
             continue;
         }
+        SwFunc *impl = &c->methods[mi];
+        if (impl->is_generic)
+            impl = sw_generic_instantiate(p, &p->generics[impl->gen_index],
+                                          args, nargs, line);
         sw_proto_case(p, receiver.w[0], SW_TAG_CLASS_BASE + ci,
-                      &c->methods[mi], req->ret_type, receiver.w[1], -1,
+                      impl, req->ret_type, receiver.w[1], -1,
                       argflat, narg, result_slots, nret, end, line);
         found++;
     }
@@ -3506,13 +3551,18 @@ static SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
             if (!req->has_default)
                 cf_die(line, "swift: struct '%s' does not implement '%s.%s'",
                        sd->name, pr->name, req->name);
+            if (!def_impl)
+                def_impl = sw_proto_default_impl(p, orig_req, args, nargs, line);
             sw_proto_case_default(p, receiver.w[0], SW_TAG_STRUCT_BASE + si,
-                                  req, receiver.w[1], argflat, narg,
+                                  def_impl, receiver.w[1], argflat, narg,
                                   result_slots, nret, end, line);
             found++;
             continue;
         }
         SwFunc *impl = &sd->methods[mi];
+        if (impl->is_generic)
+            impl = sw_generic_instantiate(p, &p->generics[impl->gen_index],
+                                          args, nargs, line);
         int self_n = sw_type_nvals(p, sd->type_id);
         if (req->is_mutating) {
             if (!impl->is_mutating)
@@ -3540,13 +3590,18 @@ static SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
             if (!req->has_default)
                 cf_die(line, "swift: enum '%s' does not implement '%s.%s'",
                        en->name, pr->name, req->name);
+            if (!def_impl)
+                def_impl = sw_proto_default_impl(p, orig_req, args, nargs, line);
             sw_proto_case_default(p, receiver.w[0], SW_TAG_ENUM_BASE + ei,
-                                  req, receiver.w[1], argflat, narg,
+                                  def_impl, receiver.w[1], argflat, narg,
                                   result_slots, nret, end, line);
             found++;
             continue;
         }
         SwFunc *impl = &en->methods[mi];
+        if (impl->is_generic)
+            impl = sw_generic_instantiate(p, &p->generics[impl->gen_index],
+                                          args, nargs, line);
         int self_n = sw_type_nvals(p, en->type_id);
         if (req->is_mutating) {
             if (!impl->is_mutating)
@@ -8551,6 +8606,7 @@ static void sw_infer_conformer_associatives(SwiftParser *p, const char *kind,
             int inferred = -1;
             for (int ri = 0; ri < pr->nmethods; ri++) {
                 SwFunc *req = &pr->methods[ri];
+                if (req->is_generic) continue;
                 int mi = sw_methods_find(methods, nmethods, req->name);
                 if (mi < 0) continue;
                 SwFunc *got = &methods[mi];
@@ -8604,6 +8660,65 @@ static void sw_infer_conformer_associatives(SwiftParser *p, const char *kind,
     }
 }
 
+static int sw_generic_constraints_equal(const SwGeneric *a, const SwGeneric *b,
+                                        int k) {
+    if (a->nconstraints[k] != b->nconstraints[k]) return 0;
+    for (int i = 0; i < a->nconstraints[k]; i++) {
+        int found = 0;
+        for (int j = 0; j < b->nconstraints[k]; j++)
+            if (a->constraints[k][i] == b->constraints[k][j]) found = 1;
+        if (!found) return 0;
+    }
+    return 1;
+}
+
+/* S13b: compare a protocol extension default's generic signature directly
+ * with the generic requirement template. */
+static int sw_generic_templates_equal(const SwGeneric *a, const SwGeneric *b) {
+    if (a->ntypes != b->ntypes || a->nparams != b->nparams ||
+        a->ret_type != b->ret_type || a->inout_mask != b->inout_mask)
+        return 0;
+    for (int k = 0; k < a->nparams; k++)
+        if (a->ptypes[k] != b->ptypes[k]) return 0;
+    for (int k = 0; k < a->ntypes; k++)
+        if (!sw_generic_constraints_equal(a, b, k)) return 0;
+    if (a->neq != b->neq) return 0;
+    for (int i = 0; i < a->neq; i++)
+        if (a->eq_lhs[i] != b->eq_lhs[i] || a->eq_rhs[i] != b->eq_rhs[i])
+            return 0;
+    return 1;
+}
+
+/* S13b: check that a conformer's generic method matches a generic protocol
+ * requirement after substituting the protocol's associated-type aliases. */
+static int sw_generic_requirement_matches(SwiftParser *p, const SwGeneric *req,
+                                          const SwGeneric *got, int naliases,
+                                          char alias_names[SW_MAX_TYPEALIASES][48],
+                                          int *alias_types, int line) {
+    if (req->ntypes != got->ntypes || req->nparams != got->nparams ||
+        req->inout_mask != got->inout_mask)
+        return 0;
+    int rret = sw_subst_protocol_type(p, req->ret_type, naliases, alias_names,
+                                      alias_types, line);
+    if (got->ret_type != rret) return 0;
+    for (int k = 0; k < req->nparams; k++) {
+        int rpt = sw_subst_protocol_type(p, req->ptypes[k], naliases,
+                                         alias_names, alias_types, line);
+        if (got->ptypes[k] != rpt) return 0;
+    }
+    for (int k = 0; k < req->ntypes; k++)
+        if (!sw_generic_constraints_equal(req, got, k)) return 0;
+    if (req->neq != got->neq) return 0;
+    for (int i = 0; i < req->neq; i++) {
+        int rl = sw_subst_protocol_type(p, req->eq_lhs[i], naliases,
+                                        alias_names, alias_types, line);
+        int rr = sw_subst_protocol_type(p, req->eq_rhs[i], naliases,
+                                        alias_names, alias_types, line);
+        if (got->eq_lhs[i] != rl || got->eq_rhs[i] != rr) return 0;
+    }
+    return 1;
+}
+
 static void sw_validate_conformance(SwiftParser *p, const char *kind,
                                     const char *name, SwFunc *methods, int nmethods,
                                     int *protos, int nproto, int naliases,
@@ -8635,6 +8750,21 @@ static void sw_validate_conformance(SwiftParser *p, const char *kind,
                        kind, name, pr->name, req->name);
             }
             SwFunc *got = &methods[mi];
+            if (req->is_generic) {
+                if (!got->is_generic || !sw_generic_requirement_matches(
+                        p, &p->generics[req->gen_index],
+                        &p->generics[got->gen_index], naliases, alias_names,
+                        alias_types, line))
+                    cf_die(line,
+                           "swift: %s '%s' method '%s' does not match protocol '%s'",
+                           kind, name, req->name, pr->name);
+                if (strcmp(kind, "class") != 0 &&
+                    got->is_mutating != req->is_mutating)
+                    cf_die(line,
+                           "swift: %s '%s' method '%s' does not match protocol '%s' mutating requirement",
+                           kind, name, req->name, pr->name);
+                continue;
+            }
             int req_ptypes[16];
             int req_flat = 0;
             for (int k = 0; k < req->nparams; k++) {
@@ -9104,6 +9234,116 @@ static void sw_store_callable(SwFunc *f, const char *name, unsigned core,
     f->flat_arity = flat;
 }
 
+/* S13b: parse a generic protocol requirement (`func name<T...>(...) -> R`).
+ * The requirement keeps a SwGeneric signature pattern for argument inference;
+ * conforming implementations supply the instantiated bodies. */
+static void sw_declare_generic_protocol_requirement(
+        SwiftParser *p, SwProtocol *pr, SwFunc *req, const char *mname,
+        int method_index, int is_mutating, int line) {
+    if (p->generic_count == SW_MAX_GENERICS)
+        cf_die(line, "swift: too many generic methods");
+    int gi = p->generic_count;
+    SwGeneric *g = &p->generics[gi];
+    memset(g, 0, sizeof(*g));
+    snprintf(g->name, sizeof(g->name), "%s", mname);
+    g->line = line;
+    g->owner_kind = 5;
+    g->owner_index = (int)(pr - p->protocols);
+    g->method_index = method_index;
+    g->is_mutating = is_mutating;
+    sw_parse_type_param_list(p, g, mname, line);
+    p->generic_decl = gi;
+    p->inout_allowed = 0;
+    char params[16][48];
+    int ptypes[16];
+    unsigned nparams = 0;
+    int ret_type = 0;
+    (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, line);
+    sw_parse_where_clause(p, g->ntypes, g->tnames, g->nconstraints,
+                          g->constraints, &g->neq, g->eq_lhs, g->eq_rhs,
+                          line);
+    p->generic_decl = -1;
+    for (int k = 0; k < g->ntypes; k++) {
+        int used = 0;
+        for (unsigned i = 0; i < nparams; i++)
+            if (sw_is_param(p, ptypes[i]) && p->types[ptypes[i]].ref == k)
+                used = 1;
+        if (!used)
+            cf_die(line, "swift: cannot infer generic type parameter '%s' for '%s'",
+                   g->tnames[k], mname);
+    }
+    g->nparams = (int)nparams;
+    for (unsigned i = 0; i < nparams; i++) {
+        snprintf(g->pnames[i], sizeof(g->pnames[0]), "%s", params[i]);
+        g->ptypes[i] = ptypes[i];
+    }
+    g->ret_type = ret_type;
+    g->inout_mask = p->sig_inout_mask;
+    sw_store_callable(req, mname, 0, params, ptypes, nparams, ret_type, 0);
+    req->is_generic = 1;
+    req->gen_index = gi;
+    req->is_mutating = is_mutating;
+    req->inout_mask = g->inout_mask;
+    p->generic_count++;
+}
+
+/* S13b: parse the generic header of a protocol extension default and verify
+ * that it matches the generic requirement template. */
+static int sw_parse_generic_protocol_default(SwiftParser *p, SwProtocol *pr,
+                                             SwFunc *req, const char *mname,
+                                             int line) {
+    if (p->generic_count == SW_MAX_GENERICS)
+        cf_die(line, "swift: too many generic methods");
+    int gi = p->generic_count;
+    SwGeneric *g = &p->generics[gi];
+    memset(g, 0, sizeof(*g));
+    snprintf(g->name, sizeof(g->name), "%s", mname);
+    g->line = line;
+    g->owner_kind = 6;
+    g->owner_index = (int)(pr - p->protocols);
+    g->method_index = req->gen_index;
+    g->is_mutating = req->is_mutating;
+    sw_parse_type_param_list(p, g, mname, line);
+    int saved_pd = p->protocol_decl;
+    p->protocol_decl = (int)(pr - p->protocols);
+    p->generic_decl = gi;
+    p->inout_allowed = 0;
+    char params[16][48];
+    int ptypes[16];
+    unsigned nparams = 0;
+    int ret_type = 0;
+    (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, line);
+    sw_parse_where_clause(p, g->ntypes, g->tnames, g->nconstraints,
+                          g->constraints, &g->neq, g->eq_lhs, g->eq_rhs,
+                          line);
+    p->generic_decl = -1;
+    p->protocol_decl = saved_pd;
+    for (int k = 0; k < g->ntypes; k++) {
+        int used = 0;
+        for (unsigned i = 0; i < nparams; i++)
+            if (sw_is_param(p, ptypes[i]) && p->types[ptypes[i]].ref == k)
+                used = 1;
+        if (!used)
+            cf_die(line, "swift: cannot infer generic type parameter '%s' for '%s'",
+                   g->tnames[k], mname);
+    }
+    g->nparams = (int)nparams;
+    for (unsigned i = 0; i < nparams; i++) {
+        snprintf(g->pnames[i], sizeof(g->pnames[0]), "%s", params[i]);
+        g->ptypes[i] = ptypes[i];
+    }
+    g->ret_type = ret_type;
+    g->inout_mask = p->sig_inout_mask;
+    if (!req->is_generic ||
+        !sw_generic_templates_equal(&p->generics[req->gen_index], g))
+        cf_die(line, "swift: default method '%s.%s' does not match the requirement",
+               pr->name, mname);
+    req->has_default = 1;
+    req->default_gen_index = gi;
+    p->generic_count++;
+    return gi;
+}
+
 static void sw_protocol_def(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* protocol */
@@ -9185,6 +9425,15 @@ static void sw_protocol_def(SwiftParser *p) {
                 cf_die(mline, "swift: duplicate protocol method '%s'", mname);
             if (pr->nmethods == SW_MAX_PROTO_METHODS)
                 cf_die(mline, "swift: too many methods in protocol '%s'", pr->name);
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
+                SwFunc *m = &pr->methods[pr->nmethods];
+                sw_declare_generic_protocol_requirement(p, pr, m, mname,
+                                                        pr->nmethods, is_mutating,
+                                                        mline);
+                pr->nmethods++;
+                (void)sw_accept_sym(p, ";");
+                continue;
+            }
             char params[16][48];
             int ptypes[16];
             unsigned nparams = 0;
@@ -9278,6 +9527,23 @@ static void sw_extension_def(SwiftParser *p) {
         SwFunc *req = &pr->methods[mi];
         if (req->has_default)
             cf_die(mline, "swift: duplicate default implementation of '%s.%s'", pr->name, mname);
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
+            if (!req->is_generic)
+                cf_die(mline, "swift: default method '%s.%s' does not match the requirement",
+                       pr->name, mname);
+            int gi = sw_parse_generic_protocol_default(p, pr, req, mname, mline);
+            SwGeneric *dg = &p->generics[gi];
+            SwSave body = {p->lex.pos, p->lex.line, p->lex.t};
+            dg->body_pos = body.pos;
+            dg->body_line = body.line;
+            dg->body_tok = body.t;
+            sw_skip_block(p);
+            (void)sw_accept_sym(p, ";");
+            continue;
+        }
+        if (req->is_generic)
+            cf_die(mline, "swift: default method '%s.%s' does not match the requirement",
+                   pr->name, mname);
         char params[16][48];
         int ptypes[16];
         unsigned nparams = 0;
@@ -9727,6 +9993,9 @@ static void sw_emit_value_callable(SwiftParser *p, const char *type_name,
                                    int type_id, SwFunc *f, char params[16][48],
                                    int ptypes[16], unsigned nparams, int line,
                                    int gen_idx);
+static void sw_emit_default_callable(SwiftParser *p, SwProtocol *pr, SwFunc *f,
+                                     char params[16][48], int ptypes[16],
+                                     unsigned nparams, int line);
 
 static int sw_emit_generic_type_pending(SwiftParser *p) {
     int did = 0;
@@ -9884,6 +10153,10 @@ static void sw_emit_generic_instance(SwiftParser *p, int idx) {
         SwEnum *en = &p->enums[g->owner_index];
         sw_emit_value_callable(p, en->name, en->type_id, f, g->pnames,
                                f->ptypes, (unsigned)g->nparams, g->line, idx);
+    } else if (g->owner_kind == 6) {
+        SwProtocol *pr = &p->protocols[g->owner_index];
+        sw_emit_default_callable(p, pr, f, g->pnames, f->ptypes,
+                                 (unsigned)g->nparams, g->line);
     } else {
         SwClass *cd = &p->classes[g->owner_index];
         sw_emit_class_callable(p, cd, f, g->pnames, f->ptypes,
@@ -10041,6 +10314,10 @@ static void sw_extension_functions(SwiftParser *p) {
         if (mi < 0)
             cf_die(mline, "swift: protocol '%s' has no requirement '%s'", pr->name, mname);
         SwFunc *req = &pr->methods[mi];
+        if (req->is_generic) {
+            sw_parse_generic_skip(p);
+            continue;
+        }
         char params[16][48];
         int ptypes[16];
         unsigned nparams = 0;

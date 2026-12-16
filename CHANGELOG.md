@@ -22,6 +22,17 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift S13b generic protocol methods and defaults**: protocol requirements
+  may declare generic methods with protocol bounds, same-type equalities and
+  associated-type specialization; protocol extensions may provide matching
+  generic default implementations. Existential calls infer requirement type
+  arguments and dispatch via the existing tag switch, while each conformer's
+  generic implementation or generic default is instantiated and memoized per
+  type argument vector (including mutating requirements on value conformers).
+  Conformance validation matches generic signatures, constraints and
+  equalities; generic methods on actors, generic defaults over unresolved
+  protocol associated types, and standard-library protocols remain outside the
+  slice. Added oracle, diagnostic, native, Verilator and Yosys tests and docs.
 - **Swift S13a generic initializers**: added `init<U: P>(...) where ...` on
   concrete and generic classes, including protocol constraints, same-type
   equalities and associated-type projections. Concrete class calls infer

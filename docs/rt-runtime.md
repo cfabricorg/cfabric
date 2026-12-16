@@ -354,6 +354,10 @@ S13a generic initializers stay entirely compile-time: concrete and generic
 class initializers reuse generic method instantiation, class construction and
 existing field/aggregate lowering, with no runtime capability or backend
 feature.
+S13b generic protocol methods/defaults also stay compile-time: existential
+calls infer requirement arguments and dispatch by the existing protocol tag;
+each conformer's generic implementation/default is monomorphized into ordinary
+cores with the existing boxed-value/class/struct/enum dispatch paths.
 `for-in` over ranges/arrays lowers to ordinary loops. Non-actor RTL reaches the
 shared memory port; actor programs reject arrays because their kernels cannot
 share that bus. Protocol-extension defaults add no capability either: each

@@ -430,8 +430,8 @@ generic structs/classes/enums, S8d protocol constraints and associated
 types, S9a/S9b String and array method parameters/returns, S10a/S10b
 stored String/array fields, enum payloads and protocol properties, and
 S11a/S11b optional String/array values, generic completeness, S12a/S12b
-nested optional aggregates/mutable field lvalues, and S13a generic
-initializers, compared against `swiftc -O`.
+nested optional aggregates/mutable field lvalues, S13a generic initializers
+and S13b generic protocol requirements/defaults, compared against `swiftc -O`.
 
 Division is the first feature that cost real hardware — about 800 LUTs for the
 divider, paid by every program because the opcodes live in the interpreter — and
@@ -676,7 +676,11 @@ recursive equality. S12b adds field/optional-field String and array lvalues
 with field-arena copy-on-write and commit to struct slots/class memory. S13a
 adds generic initializers on concrete and generic classes using the existing
 generic-method instantiation/replay and class-construction paths; argument
-inference and constraint checks are compile-time only.
+inference and constraint checks are compile-time only. S13b adds generic
+protocol requirements and generic extension defaults: existential calls
+specialize the requirement signature, then instantiate each conformer's
+generic implementation or default per argument vector through existing
+protocol tag dispatch and boxed/class/value receiver conventions.
 No runtime capability or backend feature is involved.
 
 ## What would make this plan wrong
