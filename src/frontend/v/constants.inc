@@ -155,7 +155,7 @@ static VType static_integer_type(VStaticValue left, VStaticValue right, VToken o
         right = swap;
     }
     if (left.type == VT_I64 || right.type == VT_I64) return VT_I64;
-    if (right.type == VT_INT && narrow_integer(left.type) &&
+    if (right.type == VT_INT && right.untyped_integer && narrow_integer(left.type) &&
         fits_narrow_integer(left.type, right.value.integer, false)) return left.type;
     return VT_INT;
 }
@@ -197,7 +197,9 @@ static VStaticValue fold_integer(VStaticValue left, VStaticValue right, VToken o
         break;
     default: cf_die(op.line, "V: unsupported constant operator");
     }
-    return integer_bits(op.kind == V_USHR ? unsigned_integer_type(type) : type, bits);
+    VStaticValue result = integer_bits(op.kind == V_USHR ? unsigned_integer_type(type) : type, bits);
+    result.untyped_integer = op.kind != V_USHR && left.untyped_integer && right.untyped_integer;
+    return result;
 }
 
 static VType constant_cast_type(VToken token) {
@@ -579,7 +581,9 @@ static VStaticValue cast_static_value(VStaticValue value, VType type, int at) {
 static VStaticValue signed_static_value(VStaticValue value, VToken token, bool negative) {
     if (integer_width(value.type)) {
         uint64_t bits = (uint64_t)value.value.integer;
-        return integer_bits(value.type, negative ? 0 - bits : bits);
+        VStaticValue result = integer_bits(value.type, negative ? 0 - bits : bits);
+        result.untyped_integer = value.untyped_integer;
+        return result;
     }
     if (floating(value.type)) {
         if (negative) value.value.real = -value.value.real;
@@ -704,7 +708,8 @@ static VStaticValue static_constant_reference(VParser *p, VToken name) {
         return (VStaticValue){.type = infer_constant_type(p, value), .runtime = true};
     if (!value->type || runtime_constant(value) || value->process_arguments)
         cf_die(name.line, "V: '%.*s' is not a compile-time constant", CF_STR_FMT(name.text));
-    return (VStaticValue){.type = value->type, .untyped_float = value->untyped_float, .repeated = value->array_repeated,
+    return (VStaticValue){.type = value->type, .untyped_float = value->untyped_float,
+                          .untyped_integer = value->untyped_integer, .repeated = value->array_repeated,
                           .value = value->value,
                           .first = value->array_first, .count = value->array_count};
 }
@@ -974,6 +979,7 @@ static void skip_constant_fallback(VParser *p) {
 static void set_static_constant(VConstant *entry, VStaticValue value) {
     entry->type = value.type;
     entry->untyped_float = value.untyped_float;
+    entry->untyped_integer = value.untyped_integer;
     entry->value = value.value;
     entry->array_first = value.first;
     entry->array_count = value.count;

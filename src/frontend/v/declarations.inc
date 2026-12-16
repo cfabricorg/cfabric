@@ -531,18 +531,23 @@ static VType inference_named_literal(VParser *p, uint16_t module, VToken name, V
 }
 
 static VType inference_constant_operand(VParser *p, const VConstant *value, VLexer *argument,
-                                       bool *untyped_float) {
+                                       VNumericOperand *operand) {
     if (value->aliased_constant) value = &constants.data[value->aliased_constant - 1];
     VType type = value->type;
-    bool untyped = value->untyped_float;
+    bool untyped_integer = type == VT_INT && value->untyped_integer;
+    bool untyped = value->untyped_float || untyped_integer;
+    int64_t integer = untyped_integer ? value->value.integer : 0;
     const char *suffix = argument->token.text.ptr;
     type = path_value_type(p, type, argument, true);
-    *untyped_float = untyped && suffix == argument->token.text.ptr;
+    if (untyped && suffix == argument->token.text.ptr) {
+        operand->constant = true;
+        operand->integer = integer;
+    }
     return type;
 }
 
 static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, unsigned depth,
-                                     bool *untyped_float) {
+                                     VNumericOperand *operand) {
     VType type = p->comptime_frame ? comptime_local_value(p, name.text).type : VT_VOID;
     if (!type) type = local_or_global_type(p, name);
     const VFile *scope = &p->program->files[p->file];
@@ -550,7 +555,7 @@ static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, 
     if (!type && argument->token.kind != '(' &&
         (argument->token.kind != '.' || v_find_import(scope, name.text, false) < 0)) {
         const VConstant *value = unqualified_constant(p, name, imported);
-        if (value) type = inference_constant_operand(p, value, argument, untyped_float);
+        if (value) type = inference_constant_operand(p, value, argument, operand);
     } else if (type) {
         type = path_value_type(p, type, argument, true);
     }
@@ -572,7 +577,7 @@ static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, 
             return inference_named_literal(p, (uint16_t)module, member, argument);
         if (argument->token.kind != '(') {
             const VConstant *value = receiver ? NULL : accessible_constant(p, module, member);
-            if (value) return inference_constant_operand(p, value, argument, untyped_float);
+            if (value) return inference_constant_operand(p, value, argument, operand);
             if (receiver) return VT_VOID;
             if (module < 0) {
                 type = unqualified_alias(p, name);
@@ -718,9 +723,9 @@ static VNumericOperand inference_operand(VParser *p, VLexer *argument, unsigned 
         if (cf_str_eq(value.text, CF_STR_LIT("map")) && argument->token.kind == '[' &&
             !local_or_global_type(p, value))
             return (VNumericOperand){.type = inference_typed_literal(p, start, argument)};
-        bool untyped = false;
-        VType type = inference_named_operand(p, value, argument, depth, &untyped);
-        return (VNumericOperand){.type = type, .constant = untyped};
+        VNumericOperand operand = {0};
+        operand.type = inference_named_operand(p, value, argument, depth, &operand);
+        return operand;
     }
     case V_INTEGER: {
         int64_t integer = signed_integer_literal(value, false, VT_USIZE);

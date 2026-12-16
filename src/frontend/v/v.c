@@ -85,7 +85,7 @@ typedef struct {
     uint16_t buffer_capacity; /* Remaining capacity of a byte array address, plus one. */
     uint32_t narrow_if_true, narrow_if_false;
     bool writable, terminates, shared_owner, borrowed_array, addressable_record, stable_record, reference_result;
-    bool slice_view, fixed_slice, sort_reference, untyped_float;
+    bool slice_view, fixed_slice, sort_reference, untyped_float, untyped_integer;
 } VValue;
 
 typedef struct {
@@ -332,7 +332,7 @@ typedef struct {
     uint32_t value_offset, state_offset;
     uint32_t array_first, array_count, array_storage_plus_one;
     size_t aliased_constant;
-    bool public, process_arguments, resolving, markused, untyped_float, array_repeated;
+    bool public, process_arguments, resolving, markused, untyped_float, untyped_integer, array_repeated;
 } VConstant;
 
 typedef struct {
@@ -2048,6 +2048,7 @@ static VValue constant_value(VParser *p, const VConstant *value) {
                                                   .count = value->array_count, .repeated = value->array_repeated});
     VValue result = scalar_value(p, value->type, value->value);
     result.untyped_float = value->untyped_float;
+    result.untyped_integer = value->untyped_integer;
     return result;
 }
 
@@ -2293,7 +2294,9 @@ static VType common_numeric_type(VNumericOperand a, VNumericOperand b) {
 static VNumericOperand numeric_operand(VValue value) {
     if (value.wire == WIRE_NONE) return (VNumericOperand){.type = value.type};
     const Node *node = &g_cf.nodes[value.wire];
-    bool immediate = node->op == OP_CONST && (value.type != VT_F64 || value.untyped_float);
+    bool immediate = node->op == OP_CONST;
+    if (value.type == VT_F64) immediate &= value.untyped_float;
+    if (value.type == VT_INT) immediate &= value.untyped_integer;
     return (VNumericOperand){value.type, immediate,
                             immediate && value.type == VT_INT ? g_cf.consts[node->imm] : 0};
 }
@@ -5013,6 +5016,7 @@ static VValue parse_cast(VParser *p, VToken name, VType type) {
     expect(p, ')', "')' after cast operand");
     value.enum_slot = value.enum_address = 0;
     value.untyped_float = false;
+    value.untyped_integer = false;
     return coerce(p, type, value, name.line, true);
 }
 
@@ -5442,7 +5446,9 @@ static VValue runtime_integer_literal(VParser *p, VToken tok, bool negative) {
     int64_t value = signed_integer_literal(tok, negative, type);
     if (value >= INT32_MIN && value <= INT32_MAX && (!unsigned_integer(type) || value >= 0))
         type = VT_INT;
-    return constant(p, type, value);
+    VValue result = constant(p, type, value);
+    result.untyped_integer = type == VT_INT;
+    return result;
 }
 
 static bool take_wide_integer_literal(VParser *p, VType type, int64_t *value) {

@@ -88,6 +88,20 @@ fn test_mixed_integer_comparisons() {
 	assert exponent < 1023 + (64 - 11 - 1)
 }
 
+const narrow_increment = 1 + 2
+const typed_increment = int(3)
+const wrapped_byte = u8(255) + narrow_increment
+const widened_byte = u8(255) + typed_increment
+
+fn test_named_small_integer_operand_types() {
+	byte := u8(255)
+	assert byte + narrow_increment == 2
+	assert typeof(byte + narrow_increment).name == 'u8'
+	assert byte + typed_increment == 258
+	assert typeof(byte + typed_increment).name == 'int'
+	assert wrapped_byte == u8(2) && widened_byte == 258
+}
+
 fn lowest_set_bit(value u64) u64 {
 	return value & -value
 }
