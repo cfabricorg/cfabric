@@ -278,11 +278,12 @@ S2 additions:
   per-instantiation checking as S8a. Mutating methods reuse the existing
   write-back and aggregate return buffer paths, class methods use the receiver
   pointer, and recursive generic methods work through `self.method(...)`.
-  Generic methods on protocols, actors and protocol extensions, generic
-  initializers, explicit method type arguments (`obj.m<Int>(...)`) and
-  generic methods declared on generic types are diagnosed. With S9a/S9b,
-  method instances may use `String` and `[Int]` parameter and return types
-  (including for `T = String` / `T = [Int]` substitutions).
+  Generic methods on protocols, actors and protocol extensions, explicit
+  method type arguments (`obj.m<Int>(...)`) and generic methods declared on
+  generic types are diagnosed (S11b adds those on generic types, and S13a adds
+  generic initializers on classes). With S9a/S9b, method instances may use
+  `String` and `[Int]` parameter and return types (including for `T = String`
+  / `T = [Int]` substitutions).
 - generic types (S8c): monomorphized `struct Name<T>`, `class Name<T>` and
   `enum Name<T>` declarations with 1–4 unconstrained type parameters. Generic
   type applications (`Box<Int>`, `Pair<Int, Bool>`) instantiate concrete types;
@@ -295,9 +296,9 @@ S2 additions:
   instantiation (recursive generic layouts remain diagnosed; with S10a/S10b,
   substituted String/array fields and enum payloads are supported alongside
   same-type method parameters/returns and generic methods inside generic
-  types), generic type arguments containing a type parameter in
-  signatures/fields, generic initializers, and mixed generic type parameters
-  are outside this slice.
+  types; S13a adds generic initializers), generic type arguments containing a
+  type parameter in signatures/fields, and mixed generic type parameters are
+  outside this slice.
 - constrained generics and associated types (S8d): generic type parameters on
   free functions, methods and generic types may carry protocol constraints
   (`func f<T: P>(...)`, `T: P & Q`, or `where T: P`), validated against the
@@ -356,8 +357,19 @@ S2 additions:
   bounds, checked at instantiation. Associated type aliases may be inferred from
   conformers' matching method/property requirement signatures (conflicting
   candidates are diagnosed); explicit `typealias` still works. Protocols with
-  associated types cannot be existential values and generic initializers inside
-  generic types remain diagnosed (S12a adds nested optional aggregates).
+  associated types cannot be existential values (S13a adds generic
+  initializers on classes).
+- generic initializers (S13a): concrete and generic classes may declare a
+  single generic initializer (`init<U: P>(...) where ...`) with protocol
+  bounds and same-type equalities, including associated-type projections
+  (`U.Item == T`). Concrete-class calls infer initializer type arguments from
+  their arguments; generic-class calls accept explicit `Box<Int>(...)` or
+  infer both enclosing and initializer type arguments from initializer
+  parameters, with every involved parameter checked. Initializer bodies see
+  the instantiated outer parameters and their own generic parameters, and
+  emitted instances are ordinary class-init cores with memoized per-instance
+  bodies. Duplicate/overloaded initializers, generic initializers on structs
+  and actors, and recursive generic layouts remain outside the slice.
 - tuples: `(Int, Int)` types, `(a, b)` literals, `.0`/`.1` field access and
   assignment, tuple parameters and returns, declaration destructuring
   (`let (a, b) = ...`) and assignment destructuring to existing variables
@@ -466,7 +478,7 @@ optional aggregate actor fields, actor fields or arrays/non-Int values in actor
 methods, rvalue field mutation, `inout` parameters on methods or aggregate
 fields, arrays in actor programs, array element compound assignment, string
 methods beyond the S7e set and Unicode strings, generic methods on
-protocols/actors, generic initializers inside generic types, explicit generic
+protocols/actors, generic initializers on structs/actors, explicit generic
 type arguments in calls, existential protocols with associated types, closures,
 ARC, throwing functions, and the full Swift standard library. Actor
 calls are the restricted S5b/S5c/S5d subset above rather than general Swift
@@ -510,7 +522,8 @@ String/array fields and enum payloads with value-copy independence, protocol
 String/array properties, generic field substitution, array printing, optional
 String/array values with nil/binding/`??`/content equality/fields/params/
 returns and generic methods inside generic types, where same-type equalities
-and inferred associated types,
+and inferred associated types, generic initializers on concrete and generic
+classes,
 nested optional `String`/`[Int]` chains, field/optional field lvalues with
 element assignment and mutating array/String field operations,
 ranges, `for-in`, array iteration
@@ -523,14 +536,14 @@ Verilog-keyword-name, reference-class, protocol, mutating-value, multi-instance
 actor, queued actor, protocol-default, bounded-array, array-parameter/return,
 `inout`-array element/replacement, array-method, string, string-print,
 string-function, interpolation, method-string, method-array, field, optional,
-nested-optional/field-lvalue, generic-method, generic-type,
-constraint/associated-type and range/slice RTL with Yosys synthesis when installed.
+nested-optional/field-lvalue, generic-initializer, generic-method,
+generic-type, constraint/associated-type and range/slice RTL with Yosys
+synthesis when installed.
 The frontend is enabled in the Makefile build with `MICRO` containing
 `swift` (`CF_MICRO_SWIFT`); the embeddable meson build sets it to 0.
 
 ## Next
 
-Next: generic initializers inside generic types, generic methods on protocols
-or richer `where`/standard-protocol constraints, Unicode strings, live
-`ArraySlice` views, or closures and ARC, keeping the micro Q2 conformance gate
-in sync.
+Next: generic methods on protocols or richer `where`/standard-protocol
+constraints, Unicode strings, live `ArraySlice` views, or closures and ARC,
+keeping the micro Q2 conformance gate in sync.

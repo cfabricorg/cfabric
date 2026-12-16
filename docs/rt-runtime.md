@@ -350,6 +350,10 @@ copies the live count, mutates the private copy and writes its pointer/count
 back to the struct slot or class field, preserving struct copy independence
 and class alias visibility. Rvalue field mutation, actor fields and `inout`
 field borrowing remain diagnosed.
+S13a generic initializers stay entirely compile-time: concrete and generic
+class initializers reuse generic method instantiation, class construction and
+existing field/aggregate lowering, with no runtime capability or backend
+feature.
 `for-in` over ranges/arrays lowers to ordinary loops. Non-actor RTL reaches the
 shared memory port; actor programs reject arrays because their kernels cannot
 share that bus. Protocol-extension defaults add no capability either: each

@@ -188,8 +188,12 @@ typedef struct {
     SwToken body_tok;
     int line;
     /* S11b: generic methods inside generic types replay their header once
-     * the enclosing type's arguments are known. */
+     * the enclosing type's arguments are known. S13a: generic initializers
+     * also keep a template generic entry indexed by gen_index, with nouter
+     * enclosing-type parameters seeded before the initializer's own. */
     int is_generic;
+    int gen_index;
+    int nouter;
     int sig_pos;
     int sig_line;
     SwToken sig_tok;
@@ -1860,6 +1864,7 @@ static int sw_parse_type(SwiftParser *p) {
         sw_next(&p->lex);
         int resolved = 0;
         int decl_param_idx = -1;
+        int decl_outer = 0;
         int active_resolved = 0;
         if (p->type_gen_active >= 0) {
             SwGenericType *ga = &p->gen_types[p->type_gen_active];
@@ -1888,6 +1893,7 @@ static int sw_parse_type(SwiftParser *p) {
                     t = sw_type_intern(p, SW_T_PARAM, i, 0);
                     resolved = 1;
                     decl_param_idx = i;
+                    decl_outer = 1;
                     break;
                 }
         }
@@ -1922,11 +1928,11 @@ static int sw_parse_type(SwiftParser *p) {
             if (decl_param_idx >= 0) {
                 int ncon = 0;
                 const int *con = NULL;
-                if (p->generic_type_decl >= 0) {
+                if (decl_outer && p->generic_type_decl >= 0) {
                     SwGenericType *gd = &p->gen_types[p->generic_type_decl];
                     ncon = gd->nconstraints[decl_param_idx];
                     con = gd->constraints[decl_param_idx];
-                } else if (p->generic_decl >= 0) {
+                } else if (!decl_outer && p->generic_decl >= 0) {
                     SwGeneric *gd = &p->generics[p->generic_decl];
                     ncon = gd->nconstraints[decl_param_idx];
                     con = gd->constraints[decl_param_idx];
@@ -2202,6 +2208,37 @@ static void sw_instantiate_generic_type_method(SwiftParser *p, int tpl,
     p->generic_decl = saved_gen;
 }
 
+/* S13a: replay a generic class initializer header against the concrete
+ * enclosing type arguments, leaving only its own <U> parameters generic. */
+static void sw_instantiate_generic_type_init(SwiftParser *p, int tpl,
+                                             const SwGenMethod *gm,
+                                             const int *args, int nargs,
+                                             int owner_index, SwFunc *m,
+                                             int line) {
+    (void)line;
+    SwSave saved = {p->lex.pos, p->lex.line, p->lex.t};
+    int saved_tpl = p->type_gen_active;
+    int saved_gen = p->generic_decl;
+    int saved_types[SW_MAX_GEN_PARAMS];
+    for (int k = 0; k < SW_MAX_GEN_PARAMS; k++)
+        saved_types[k] = p->type_gen_active_types[k];
+    p->type_gen_active = tpl;
+    for (int k = 0; k < SW_MAX_GEN_PARAMS; k++)
+        p->type_gen_active_types[k] = k < nargs ? args[k] : 0;
+    p->lex.pos = gm->sig_pos;
+    p->lex.line = gm->sig_line;
+    p->lex.t = gm->sig_tok;
+    sw_declare_generic_method(p, m, "init", 3, owner_index, -1, 0, gm->line);
+    m->is_generic = 1;
+    p->lex.pos = saved.pos;
+    p->lex.line = saved.line;
+    p->lex.t = saved.t;
+    p->type_gen_active = saved_tpl;
+    for (int k = 0; k < SW_MAX_GEN_PARAMS; k++)
+        p->type_gen_active_types[k] = saved_types[k];
+    p->generic_decl = saved_gen;
+}
+
 /* S8c: monomorphize a generic struct/enum/class declaration for one type
  * argument vector, reusing existing concrete type/method paths. */
 static int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
@@ -2410,9 +2447,15 @@ static int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
         }
         cd->total_nvals = off;
         if (gt->has_init) {
-            sw_gen_method_to_func(p, &gt->init, args, nargs, &cd->init, line);
-            cd->init.ret_type = 0;
-            cd->has_init = 1;
+            if (gt->init.is_generic) {
+                sw_instantiate_generic_type_init(p, tpl, &gt->init, args, nargs,
+                                                 idx, &cd->init, line);
+                cd->has_init = 1;
+            } else {
+                sw_gen_method_to_func(p, &gt->init, args, nargs, &cd->init, line);
+                cd->init.ret_type = 0;
+                cd->has_init = 1;
+            }
         }
         if (gt->nmethods > SW_MAX_METHODS)
             cf_die(line, "swift: too many methods in generic type '%s'", gt->name);
@@ -3143,21 +3186,25 @@ static SwVal sw_class_construct(SwiftParser *p, SwClass *cd, int line) {
     SwVal args[64];
     unsigned nargs = 0;
     sw_parse_call_args(p, args, &nargs, line);
-    if (cd->has_init) {
-        if ((int)nargs != cd->init.nparams)
+    SwFunc *init = cd->has_init ? &cd->init : NULL;
+    if (init && init->is_generic)
+        init = sw_generic_instantiate(p, &p->generics[init->gen_index],
+                                      args, nargs, line);
+    if (init) {
+        if ((int)nargs != init->nparams)
             cf_die(line, "swift: class '%s' init expects %d arguments, got %u",
-                   cd->name, cd->init.nparams, nargs);
+                   cd->name, init->nparams, nargs);
     } else if (nargs != 0) {
         cf_die(line, "swift: class '%s' has no init taking arguments", cd->name);
     }
     uint16_t obj = sw_alloc_object(p, cd, line);
-    if (cd->has_init) {
+    if (init) {
         uint16_t flat[MAX_CALL_ARGS];
         unsigned nf = 0;
         flat[nf++] = obj;
         for (unsigned i = 0; i < nargs; i++) {
-            SwVal a = sw_convert(p, args[i], cd->init.ptypes[i], line);
-            if (a.n != sw_type_nvals(p, cd->init.ptypes[i]))
+            SwVal a = sw_convert(p, args[i], init->ptypes[i], line);
+            if (a.n != sw_type_nvals(p, init->ptypes[i]))
                 cf_die(line, "swift: argument %u of class '%s' init has the wrong shape",
                        i, cd->name);
             for (int j = 0; j < a.n; j++) {
@@ -3165,7 +3212,7 @@ static SwVal sw_class_construct(SwiftParser *p, SwClass *cd, int line) {
                 flat[nf++] = a.w[j];
             }
         }
-        (void)sw_call_flat(p, cd->init.core, flat, nf, 0, NULL, 0, line);
+        (void)sw_call_flat(p, init->core, flat, nf, 0, NULL, 0, line);
     }
     SwVal out;
     memset(&out, 0, sizeof(out));
@@ -5243,35 +5290,59 @@ static SwVal sw_generic_class_construct(SwiftParser *p, SwGenericType *gt,
         int types[SW_MAX_GEN_PARAMS];
         int bound[SW_MAX_GEN_PARAMS];
         for (int k = 0; k < SW_MAX_GEN_PARAMS; k++) { types[k] = 0; bound[k] = 0; }
-        if ((int)nargs != gt->init.nparams)
-            cf_die(line, "swift: class '%s' init expects %d arguments, got %u",
-                   gt->name, gt->init.nparams, nargs);
-        for (unsigned i = 0; i < nargs; i++)
-            sw_infer_bind(p, gt->init.ptypes[i], args[i].type, bound, types,
-                          gt->ntypes, gt->tnames, gt->name, line);
-        for (int k = 0; k < gt->ntypes; k++)
-            if (!bound[k])
-                cf_die(line,
-                       "swift: cannot infer generic type parameter '%s' for '%s'",
-                       gt->tnames[k], gt->name);
+        if (gt->init.is_generic) {
+            SwGeneric *tg = &p->generics[gt->init.gen_index];
+            if ((int)nargs != tg->nparams)
+                cf_die(line, "swift: class '%s' init expects %d arguments, got %u",
+                       gt->name, tg->nparams, nargs);
+            for (unsigned i = 0; i < nargs; i++)
+                sw_infer_bind(p, tg->ptypes[i], args[i].type, bound, types,
+                              tg->ntypes, tg->tnames, "init", line);
+            for (int k = 0; k < tg->ntypes; k++)
+                if (!bound[k])
+                    cf_die(line,
+                           "swift: cannot infer generic type parameter '%s' for '%s'",
+                           tg->tnames[k], gt->name);
+            sw_check_generic_constraints(p, "init", tg->tnames, tg->ntypes,
+                                         tg->nconstraints, tg->constraints,
+                                         types, line);
+            sw_check_generic_equalities(p, "init", tg->neq, tg->eq_lhs,
+                                        tg->eq_rhs, types, tg->ntypes, line);
+        } else {
+            if ((int)nargs != gt->init.nparams)
+                cf_die(line, "swift: class '%s' init expects %d arguments, got %u",
+                       gt->name, gt->init.nparams, nargs);
+            for (unsigned i = 0; i < nargs; i++)
+                sw_infer_bind(p, gt->init.ptypes[i], args[i].type, bound, types,
+                              gt->ntypes, gt->tnames, gt->name, line);
+            for (int k = 0; k < gt->ntypes; k++)
+                if (!bound[k])
+                    cf_die(line,
+                           "swift: cannot infer generic type parameter '%s' for '%s'",
+                           gt->tnames[k], gt->name);
+        }
         tid = sw_instantiate_generic_type(p, gt, types, gt->ntypes, line);
     }
     SwClass *cd = &p->classes[p->types[tid].ref];
-    if (cd->has_init) {
-        if ((int)nargs != cd->init.nparams)
+    SwFunc *init = cd->has_init ? &cd->init : NULL;
+    if (init && init->is_generic)
+        init = sw_generic_instantiate(p, &p->generics[init->gen_index],
+                                      args, nargs, line);
+    if (init) {
+        if ((int)nargs != init->nparams)
             cf_die(line, "swift: class '%s' init expects %d arguments, got %u",
-                   gt->name, cd->init.nparams, nargs);
+                   gt->name, init->nparams, nargs);
     } else if (nargs != 0) {
         cf_die(line, "swift: class '%s' has no init taking arguments", gt->name);
     }
     uint16_t obj = sw_alloc_object(p, cd, line);
-    if (cd->has_init) {
+    if (init) {
         uint16_t flat[MAX_CALL_ARGS];
         unsigned nf = 0;
         flat[nf++] = obj;
         for (unsigned i = 0; i < nargs; i++) {
-            SwVal a = sw_convert(p, args[i], cd->init.ptypes[i], line);
-            if (a.n != sw_type_nvals(p, cd->init.ptypes[i]))
+            SwVal a = sw_convert(p, args[i], init->ptypes[i], line);
+            if (a.n != sw_type_nvals(p, init->ptypes[i]))
                 cf_die(line, "swift: argument %u of class '%s' init has the wrong shape",
                        i, gt->name);
             for (int j = 0; j < a.n; j++) {
@@ -5280,7 +5351,7 @@ static SwVal sw_generic_class_construct(SwiftParser *p, SwGenericType *gt,
                 flat[nf++] = a.w[j];
             }
         }
-        (void)sw_call_flat(p, cd->init.core, flat, nf, 0, NULL, 0, line);
+        (void)sw_call_flat(p, init->core, flat, nf, 0, NULL, 0, line);
     }
     SwVal out;
     memset(&out, 0, sizeof(out));
@@ -8124,6 +8195,76 @@ static void sw_parse_gen_method(SwiftParser *p, SwGenMethod *gm,
     (void)sw_accept_sym(p, ";");
 }
 
+/* S13a: parse a generic initializer inside a generic class template. The
+ * initializer's own parameters are appended after the enclosing type's
+ * parameters, so constructor calls can infer both groups together before
+ * replaying the header against the concrete outer arguments. */
+static void sw_declare_generic_init_template(SwiftParser *p, SwGenericType *gt,
+                                             SwGenMethod *gm, int line) {
+    if (p->generic_count == SW_MAX_GENERICS)
+        cf_die(line, "swift: too many generic methods");
+    int gi = p->generic_count;
+    SwGeneric *g = &p->generics[gi];
+    memset(g, 0, sizeof(*g));
+    snprintf(g->name, sizeof(g->name), "init");
+    g->line = line;
+    g->owner_kind = 4;
+    g->owner_index = p->generic_type_decl;
+    g->method_index = -1;
+    g->ntypes = gt->ntypes;
+    for (int k = 0; k < gt->ntypes; k++) {
+        snprintf(g->tnames[k], sizeof(g->tnames[k]), "%s", gt->tnames[k]);
+        g->nconstraints[k] = gt->nconstraints[k];
+        for (int c = 0; c < gt->nconstraints[k]; c++)
+            g->constraints[k][c] = gt->constraints[k][c];
+    }
+    SwSave sig = {p->lex.pos, p->lex.line, p->lex.t};
+    sw_parse_type_param_list(p, g, "init", line);
+    p->generic_decl = gi;
+    p->inout_allowed = 0;
+    char params[16][48];
+    int ptypes[16];
+    unsigned nparams = 0;
+    int ret_type = 0;
+    (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, line);
+    sw_parse_where_clause(p, g->ntypes, g->tnames, g->nconstraints,
+                          g->constraints, &g->neq, g->eq_lhs, g->eq_rhs,
+                          line);
+    p->generic_decl = -1;
+    for (int k = gt->ntypes; k < g->ntypes; k++) {
+        int used = 0;
+        for (unsigned i = 0; i < nparams; i++)
+            if (sw_is_param(p, ptypes[i]) && p->types[ptypes[i]].ref == k)
+                used = 1;
+        if (!used)
+            cf_die(line, "swift: cannot infer generic type parameter '%s' for 'init'",
+                   g->tnames[k]);
+    }
+    g->nparams = (int)nparams;
+    for (unsigned i = 0; i < nparams; i++) {
+        snprintf(g->pnames[i], sizeof(g->pnames[0]), "%s", params[i]);
+        g->ptypes[i] = ptypes[i];
+    }
+    g->ret_type = ret_type;
+    g->inout_mask = p->sig_inout_mask;
+    SwSave body = {p->lex.pos, p->lex.line, p->lex.t};
+    g->body_pos = body.pos;
+    g->body_line = body.line;
+    g->body_tok = body.t;
+    sw_skip_block(p);
+    (void)sw_accept_sym(p, ";");
+    memset(gm, 0, sizeof(*gm));
+    snprintf(gm->name, sizeof(gm->name), "init");
+    gm->is_generic = 1;
+    gm->gen_index = gi;
+    gm->nouter = gt->ntypes;
+    gm->line = line;
+    gm->sig_pos = sig.pos;
+    gm->sig_line = sig.line;
+    gm->sig_tok = sig.t;
+    p->generic_count++;
+}
+
 static void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
@@ -8220,8 +8361,11 @@ static void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
             if (gt->has_init)
                 cf_die(iline, "swift: duplicate init in generic class '%s'", gt->name);
             sw_next(&p->lex);
-            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<"))
-                cf_die(iline, "swift: generic initializers are not in the S8b subset");
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
+                sw_declare_generic_init_template(p, gt, &gt->init, iline);
+                gt->has_init = 1;
+                continue;
+            }
             char params[16][48];
             int ptypes[16];
             unsigned nparams = 0;
@@ -9229,8 +9373,12 @@ static void sw_class_def(SwiftParser *p) {
             int iline = p->lex.t.line;
             if (cd->has_init) cf_die(iline, "swift: duplicate init in class '%s'", cd->name);
             sw_next(&p->lex);
-            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<"))
-                cf_die(iline, "swift: generic initializers are not in the S8b subset");
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
+                cd->has_init = 1;
+                sw_declare_generic_method(p, &cd->init, "init", 3,
+                                          (int)(cd - p->classes), -1, 0, iline);
+                continue;
+            }
             char params[16][48];
             int ptypes[16];
             unsigned nparams = 0;
@@ -9637,7 +9785,7 @@ static int sw_emit_generic_type_pending(SwiftParser *p) {
     for (int i = 0; i < p->class_count; i++) {
         SwClass *cd = &p->classes[i];
         if (!cd->from_generic) continue;
-        if (cd->has_init && !cd->init.is_emitted) {
+        if (cd->has_init && !cd->init.is_generic && !cd->init.is_emitted) {
             SwFunc *m = &cd->init;
             SwSave saved_lex = {p->lex.pos, p->lex.line, p->lex.t};
             p->type_gen_active = cd->gen_tpl;
@@ -10008,6 +10156,10 @@ static void sw_class_functions(SwiftParser *p) {
             int iline = p->lex.t.line;
             if (!cd->has_init) cf_die(iline, "swift: undeclared init");
             sw_next(&p->lex);
+            if (cd->init.is_generic) {
+                sw_parse_generic_skip(p);
+                continue;
+            }
             char params[16][48];
             int ptypes[16];
             unsigned nparams = 0;

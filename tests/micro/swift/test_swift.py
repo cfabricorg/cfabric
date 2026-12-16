@@ -363,9 +363,18 @@ def main():
         ("struct Box<T> { var value: T }\n"
          "func f<T>(_ x: Box<T>) -> T { return x.value }\nprint(1)",
          "generic type argument containing a type parameter is not in the S8c subset"),
-        ("class Box<T> { init<U>(_ u: U) {} }\n"
-         "print(1)",
-         "generic initializers are not in the S8b subset"),
+        ("class C { init<T>(_ x: Int) {} }\nprint(1)",
+         "cannot infer generic type parameter 'T' for 'init'"),
+        ("protocol P { func f() -> Int }; struct N {}; "
+         "class C { var n: Int; init<T: P>(_ x: T) { self.n = 1 } }; "
+         "let c = C(N()); print(1)",
+         "type does not conform to protocol 'P' required by generic parameter 'T' of 'init'"),
+        ("class Pair<T> { var a: T; var b: T; "
+         "init<U>(_ x: T, _ y: U) where U == T { self.a = x; self.b = y } }; "
+         "let p = Pair(1, \"x\"); print(1)",
+         "where equality constraint is not satisfied for 'init' (String == Int)"),
+        ("class C { init<T>(_ x: T) {}; init(_ y: Int) {} }\nprint(1)",
+         "duplicate init in class 'C'"),
         ("struct Box<T> { var value: T }\nlet x = Box(value: nil)",
          "cannot infer generic type parameter 'T' for 'Box'"),
         ("struct Box<T> { var value: T }\nstruct Box { var x: Int }\nprint(1)",
@@ -374,8 +383,8 @@ def main():
          "generic methods are only supported on concrete structs, enums and classes in the S8b subset"),
         ("actor A { init() {}; func f<T>(_ x: T) -> T { return x } }\nprint(1)",
          "generic methods are only supported on concrete structs, enums and classes in the S8b subset"),
-        ("class C { init<T>(_ x: T) {} }\nprint(1)",
-         "generic initializers are not in the S8b subset"),
+        ("class Box<T> { init<U>() {} }\nprint(1)",
+         "cannot infer generic type parameter 'U' for 'init'"),
         ("struct S { var x: Int; func f<T>(_ x: T) -> T { return x } }\n"
          "var s = S(x: 1); print(s.f<Int>(2))",
          "explicit generic arguments are not in the S8b subset"),
@@ -2816,6 +2825,122 @@ Optional(Optional([]))
 Optional(Optional("by!"))
 Optional(Optional([9, 2, 3]))
 """),
+        "generic_initializers": ("""protocol Scorable {
+    func score() -> Int
+}
+struct A: Scorable {
+    var v: Int
+    func score() -> Int { return self.v }
+}
+struct B: Scorable {
+    var v: Int
+    func score() -> Int { return self.v * 2 + 1 }
+}
+class Wrap {
+    var value: Int
+    init<T: Scorable>(_ x: T) {
+        self.value = x.score()
+    }
+}
+class Box<T> {
+    var item: T
+    var tag: Int
+    init<U: Scorable>(_ t: T, _ u: U) {
+        self.item = t
+        self.tag = u.score()
+    }
+}
+class Pair<T> {
+    var a: T
+    var b: T
+    init<U>(_ x: T, _ y: U) where U == T {
+        self.a = x
+        self.b = y
+    }
+}
+let wa = Wrap(A(v: 5))
+let wb = Wrap(B(v: 4))
+print(wa.value)
+print(wb.value)
+let b1 = Box<String>("hello", A(v: 7))
+print(b1.item)
+print(b1.tag)
+let b2: Box<Int> = Box<Int>(42, B(v: 3))
+print(b2.item + b2.tag)
+let b3 = Box("implicit", B(v: 6))
+print(b3.item)
+print(b3.tag)
+let p1 = Pair(1, 2)
+print(p1.a + p1.b)
+let p2 = Pair("x", "y")
+print(p2.a + p2.b)
+""", """5
+9
+hello
+7
+49
+implicit
+13
+3
+xy
+"""),
+        "generic_initializer_fields": ("""protocol Named {
+    var name: String { get }
+    func weight() -> Int
+}
+struct Dog: Named {
+    var name: String
+    var size: Int
+    func weight() -> Int { return self.size }
+}
+struct Cat: Named {
+    var name: String
+    var size: Int
+    func weight() -> Int { return self.size * 2 }
+}
+class Registry {
+    var summary: String
+    var total: Int
+    var tags: [Int]
+    var maybe: String?
+    init<T: Named>(_ x: T, _ base: Int) {
+        self.summary = x.name + ":" + String(x.weight() + base)
+        self.total = x.weight() + base
+        self.tags = [base, x.weight()]
+        self.maybe = x.name
+    }
+    func describe() -> String {
+        return self.summary + "/" + String(self.total) + "/" + String(self.tags[0] + self.tags[1]) + "/" + (self.maybe ?? "nil")
+    }
+}
+class Holder<T> {
+    var value: T
+    var count: Int
+    init<U: Named>(_ v: T, _ item: U, _ n: Int) where U: Named {
+        self.value = v
+        self.count = item.weight() * n + item.name.count
+    }
+}
+var r1 = Registry(Dog(name: "d", size: 4), 3)
+print(r1.describe())
+var r2 = Registry(Cat(name: "c", size: 5), 2)
+print(r2.describe())
+let h1 = Holder<String>("tag", Dog(name: "dd", size: 6), 2)
+print(h1.value)
+print(h1.count)
+let h2 = Holder([1, 2], Cat(name: "cc", size: 2), 3)
+print(h2.count)
+let h3: Holder<Int?> = Holder<Int?>(nil, Dog(name: "x", size: 1), 4)
+print(h3.value ?? 9)
+print(h3.count)
+""", """d:7/7/7/d
+c:12/12/12/c
+tag
+14
+14
+9
+5
+"""),
         "generic_completeness": ("""protocol Container {
     associatedtype Item
     func get() -> Item
@@ -4890,6 +5015,51 @@ print(s.nums ?? [0])
                           "PRINTF=1\nPRINTF=2\nPRINTF=3\nPRINTF=4\n"
                           "PRINTF=1\nPRINTF=2\nPRINTF=3\n",
                           "RESULT=0"])
+            generic_init_rtl_source = """protocol Score {
+    func score() -> Int
+}
+struct A: Score {
+    var v: Int
+    func score() -> Int { return self.v }
+}
+struct B: Score {
+    var v: Int
+    func score() -> Int { return self.v * 2 }
+}
+class Wrap {
+    var n: Int
+    init<T: Score>(_ x: T) { self.n = x.score() }
+}
+class Box<T> {
+    var item: T
+    var tag: Int
+    init<U: Score>(_ t: T, _ u: U) {
+        self.item = t
+        self.tag = u.score()
+    }
+}
+class Pair<T> {
+    var a: T
+    var b: T
+    init<U>(_ x: T, _ y: U) where U == T {
+        self.a = x
+        self.b = y
+    }
+}
+let w1 = Wrap(A(v: 4))
+let w2 = Wrap(B(v: 3))
+let b = Box("hi", A(v: 5))
+let b2 = Box<Int>(9, B(v: 2))
+let p = Pair(2, 7)
+print(w1.n)
+print(w2.n)
+print(b.item)
+print(b.tag + b2.tag)
+print(p.a * 10 + p.b)
+"""
+            run_rtl_text("generic_init_rtl", generic_init_rtl_source,
+                         ["PRINTF=4\n", "PRINTF=6\n", "hi\n",
+                          "PRINTF=9\n", "PRINTF=27\n", "RESULT=0"])
             if shutil.which("yosys"):
                 synth_cases = [(name, s2_cases[name][0]) for name in
                                ("inout_arrays_rtl", "inout_replace_rtl",
@@ -4915,6 +5085,8 @@ print(s.nums ?? [0])
                 synth_cases.append(("optional_rtl", optional_rtl_source))
                 synth_cases.append(("nested_lvalue_rtl",
                                     nested_lvalue_rtl_source))
+                synth_cases.append(("generic_init_rtl",
+                                    generic_init_rtl_source))
                 for name, source in synth_cases:
                     design = Path(tmp) / f"{name}_design.v"
                     d = compiler("--verilog", "--lang=swift", "-e", source,

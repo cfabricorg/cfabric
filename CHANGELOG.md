@@ -22,6 +22,16 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift S13a generic initializers**: added `init<U: P>(...) where ...` on
+  concrete and generic classes, including protocol constraints, same-type
+  equalities and associated-type projections. Concrete class calls infer
+  initializer type arguments; generic class calls accept explicit outer type
+  arguments or infer both enclosing and initializer type arguments from
+  initializer parameters; generic class initializer bodies see substituted
+  outer parameters plus their own generic parameters. Duplicate/overloaded
+  initializers, struct/actor generic initializers and recursive generic
+  layouts remain diagnosed; added oracle, diagnostic, native, Verilator and
+  Yosys tests and updated docs.
 - **Swift S12a nested optional aggregates**: added arbitrary nested optional
   chains over `String` and `[Int]` (`String??`, `[Int]??`, `.some(nil)`,
   `.some(.some(v))`) across locals, parameters, returns, methods/protocols,
