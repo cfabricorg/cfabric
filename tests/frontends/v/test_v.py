@@ -158,6 +158,7 @@ UPSTREAM = {
     "left_padding_test.v": "",
     "loops/for_c_init_with_var_assign_test.v": "2\n",
     "loops/for_c_multiple_expressions_in_increment_test.v": "",
+    "loops/for_c_unsigned_boundaries_test.v": "",
     "maps/map_pointer_len_test.v": "",
     "match_array_fixed_test.v": "",
     "nested_map_of_fn_call_test.v": "0\n",

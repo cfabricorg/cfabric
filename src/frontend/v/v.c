@@ -10140,6 +10140,63 @@ static void emit_iteration(VParser *p, VLoop *loop) {
     jump(p, head);
 }
 
+static bool for_counter_operand(VLexer operand, const char *end, CfStr name) {
+    unsigned parens = 0;
+    while (operand.token.kind == '(') {
+        parens++;
+        v_advance(&operand);
+    }
+    if (operand.token.kind != V_NAME || !cf_str_eq(operand.token.text, name)) return false;
+    v_advance(&operand);
+    while (parens) {
+        if (operand.token.kind != ')') return false;
+        v_advance(&operand);
+        parens--;
+    }
+    return operand.token.text.ptr == end;
+}
+
+static void guard_unsigned_for_step(VParser *p, VLexer condition, const char *end, uint32_t finish) {
+    if (kind(p) != V_NAME || (peek(p) != V_INC && peek(p) != V_DEC)) return;
+    VToken counter = token(p);
+    int local = find_local(p, counter.text);
+    if (local < 0 || enum_type(p->locals[local].type)) return;
+    VType type = underlying(p->locals[local].type);
+    if (!unsigned_integer(type)) return;
+    VLexer step = p->lex;
+    v_advance(&step);
+    bool increment = step.token.kind == V_INC;
+    v_advance(&step);
+    if (step.token.kind != '{') return;
+
+    /* Guard only a single top-level inclusive comparison. */
+    VToken comparison = {0};
+    VLexer right = {0};
+    for (VLexer part = condition; part.token.kind && part.token.text.ptr < end;) {
+        int k = part.token.kind;
+        if (k == '(' || k == '[' || k == '{') {
+            if (!v_skip_group(&part, k)) return;
+        } else {
+            VToken op = part.token;
+            v_advance(&part);
+            int prec = precedence(k);
+            if (!prec || prec > 3) continue;
+            if (comparison.kind || (k != V_LE && k != V_GE)) return;
+            comparison = op;
+            right = part;
+        }
+    }
+    if (!comparison.kind) return;
+    bool counter_on_left = (comparison.kind == V_LE) == increment;
+    if (!(counter_on_left ? for_counter_operand(condition, comparison.text.ptr, counter.text)
+                         : for_counter_operand(right, end, counter.text))) return;
+
+    /* Check the post clause so a continue at the boundary also exits. */
+    int64_t limit = increment ? (int64_t)(UINT64_MAX >> (64 - integer_width(type))) : 0;
+    VValue value = local_value(p, local);
+    branch(p, OP_BRNZ, compare(p, CC_EQ, value, constant(p, type, limit)).wire, finish);
+}
+
 static bool emit_for(VParser *p, CfStr name) {
     int locals = p->local;
     VLoop loop = {.outer = p->loop, .name = name, .step = label(p), .end = label(p),
@@ -10153,14 +10210,16 @@ static bool emit_for(VParser *p, CfStr name) {
         expect(p, ';', "';' after for initializer");
         uint32_t head = label(p), body = label(p);
         mark(p, head);
+        VLexer condition_start = p->lex;
         infinite = kind(p) == ';';
         if (!infinite) {
             VValue test = condition(p);
             branch(p, OP_BRZ, test.wire, loop.end);
         }
-        expect(p, ';', "';' after for condition");
+        VToken condition_end = expect(p, ';', "';' after for condition");
         jump(p, body);
         mark(p, loop.step);
+        if (!infinite) guard_unsigned_for_step(p, condition_start, condition_end.text.ptr, loop.end);
         if (kind(p) != '{') do {
             for_clause(p, V_FOR_POST);
         } while (take(p, ','));
