@@ -347,9 +347,67 @@ def main():
          "overlapping inout access to 'a'"),
         ("func f(_ a: inout [Int]) { }; f(&[1, 2])",
          "'&' requires an array variable name"),
+        ("func f<T>(_ x: T) -> T { return x }\nprint(f<Int>(1))",
+         "explicit generic arguments are not in the S8a subset"),
+        ("struct S<T> { var x: Int }\nprint(1)",
+         "generic types are not in the S8a subset"),
+        ("enum E<T> { case a }\nprint(1)",
+         "generic types are not in the S8a subset"),
+        ("class C<T> { init() {} }\nprint(1)",
+         "generic types are not in the S8a subset"),
+        ("protocol P<T> { func f() -> Int }\nprint(1)",
+         "generic types are not in the S8a subset"),
+        ("actor A<T> { init() {} }\nprint(1)",
+         "generic types are not in the S8a subset"),
+        ("struct S { var x: Int; func f<T>(_ x: T) -> T { return x } }\nprint(1)",
+         "generic methods are not in the S8a subset"),
+        ("class C { init() {}; func f<T>(_ x: T) -> T { return x } }\nprint(1)",
+         "generic methods are not in the S8a subset"),
+        ("protocol P { func f<T>(_ x: T) -> T }\nprint(1)",
+         "generic methods are not in the S8a subset"),
+        ("actor A { init() {}; func f<T>(_ x: T) -> T { return x } }\nprint(1)",
+         "generic methods are not in the S8a subset"),
+        ("enum E { case a; func f<T>(_ x: T) -> T { return x } }\nprint(1)",
+         "generic methods are not in the S8a subset"),
+        ("func make<T>() -> T { return 1 }\nprint(1)",
+         "cannot infer generic type parameter 'T' for 'make'"),
+        ("func f<T>(_ x: T) -> T { return x }\nprint(f(nil))",
+         "cannot infer generic type parameter 'T' for 'f'"),
+        ("func pair<T>(_ a: T, _ b: T) -> T { return a }\n"
+         "print(pair(1, \"x\"))",
+         "conflicting inferred types for generic parameter 'T' of 'pair'"),
+        ("func f<T>(_ a: [T]) -> T { return a[0] }\nprint(1)",
+         "array of a generic type parameter is not in the S8a subset"),
+        ("func f<T>(_ a: T?) -> Int { return 0 }\nprint(1)",
+         "optional generic type parameter is not in the S8a subset"),
+        ("func f<T>(_ a: (T, Int)) -> Int { return 0 }\nprint(1)",
+         "tuple with a generic type parameter is not in the S8a subset"),
+        ("func f<T>(_ a: inout T) { }\nprint(1)",
+         "inout generic type parameters are not in the S8a subset"),
+        ("func f<T: Equatable>(_ a: T) -> T { return a }\nprint(1)",
+         "generic constraints are not in the S8a subset"),
+        ("func f<T, T>(_ a: T) -> T { return a }\nprint(1)",
+         "duplicate generic type parameter 'T'"),
+        ("func f<T, U, V, W, X>(_ a: T) -> T { return a }\nprint(1)",
+         "at most 4 type parameters"),
+        ("func f<>() { }\nprint(1)",
+         "requires at least one type parameter"),
+        ("func f<T>(_ a: T) -> T { return a }\n"
+         "func f<T>(_ a: T) -> T { return a }\nprint(1)",
+         "duplicate function 'f'"),
     ):
         r = compiler("--lang=swift", "-e", source)
         assert r.returncode != 0 and needle in r.stderr, (source, r.stderr)
+
+    # S8a: monomorphized instances are capped at 64.
+    cap_src = [f"struct S{i} {{ var x: Int }}" for i in range(32)]
+    cap_src += [f"enum E{i} {{ case a{i} }}" for i in range(32)]
+    cap_src.append("func id<T>(_ x: T) -> T { return x }")
+    cap_src.append("let v0 = id(1)")
+    cap_src += [f"let v{i + 1} = id(S{i}(x: 1))" for i in range(32)]
+    cap_src += [f"let w{i} = id(E{i}.a{i})" for i in range(32)]
+    r = compiler("--lang=swift", "-e", "\n".join(cap_src))
+    assert r.returncode != 0 and "too many generic function instances" in r.stderr, r.stderr
 
     # S2: switch, payload-free enums, optionals and flattened structs.
     s2_cases = {
@@ -2256,6 +2314,74 @@ quote"slash\\done
 42 mixed
 7 true
 """),
+        "generics": ("""func identity<T>(_ x: T) -> T { return x }
+func choose<T>(_ c: Bool, _ a: T, _ b: T) -> T {
+    if c { return a }
+    return b
+}
+func show<T>(_ x: T) -> T {
+    print(x)
+    return x
+}
+func second<T, U>(_ a: T, _ b: U) -> U { return b }
+func countDown<T>(_ x: T, _ n: Int) -> T {
+    if n <= 0 { return x }
+    return countDown(x, n - 1)
+}
+func wrap<T>(_ x: T, _ label: String) -> T {
+    if label.isEmpty { return x }
+    return x
+}
+func head<T>(_ x: T) -> T {
+    let a: [T] = [x]
+    return a[0]
+}
+func mark<T>(_ x: T) -> T {
+    var y: T = x
+    y = x
+    return y
+}
+struct Point { var x: Int; var y: Int }
+func idp<T>(_ p: T) -> T { return p }
+var s = "abc"
+var kept = identity(s)
+s = "xyz"
+print(kept)
+var pa = [1, 2]
+var pb = pa
+print(identity(pb).count)
+let p = idp(Point(x: 3, y: 4))
+print(p.x + p.y)
+print(identity(42))
+print(identity("abc"))
+print(choose(true, 7, 9))
+print(choose(false, true, false))
+print(show(5))
+print(show("hi"))
+print(second(1, "two"))
+print(countDown(11, 3))
+print(wrap("keep", "label"))
+print(wrap("keep", ""))
+print(head(41))
+print(mark(13))
+""", """abc
+2
+7
+42
+abc
+7
+false
+5
+5
+hi
+hi
+two
+11
+keep
+keep
+41
+13
+"""),
     }
     def expected_text(want):
         return want if isinstance(want, str) else f"{want}\n"
@@ -2276,6 +2402,38 @@ quote"slash\\done
         r = compiler("--lang=swift", "-e", source)
         assert r.returncode == 0 and r.stdout == expected_text(want), \
             (name, r.returncode, r.stdout, r.stderr)
+
+    # S8a: unconstrained type parameters are checked per instantiation, so
+    # requiring no Swift constraints makes `+` usable for Int and String
+    # instances (swiftc would require a constraint on T). This is a native
+    # and RTL test, not part of the swiftc oracle cases above.
+    generics_ops_source = """func id<T>(_ x: T) -> T { return x }
+func twice<T>(_ x: T) -> T { return x + x }
+func quad<T>(_ x: T) -> T { return twice(twice(x)) }
+func repeatTwice<T>(_ x: T, _ n: Int) -> T {
+    if n <= 0 { return x }
+    return repeatTwice(x + x, n - 1)
+}
+struct Point { var x: Int; var y: Int }
+func idp<T>(_ p: T) -> T { return p }
+var s = "abc"
+var kept = id(s)
+s = "xyz"
+print(kept)
+print(quad(4))
+let p = idp(Point(x: 3, y: 4))
+print(p.x + p.y)
+print(twice(21))
+print(twice("ab"))
+print(repeatTwice(3, 2))
+print(repeatTwice("x", 2))
+"""
+    r = compiler("--lang=swift", "-e", generics_ops_source)
+    assert r.returncode == 0 and r.stdout == \
+        "abc\n16\n7\n42\nabab\n12\nxxxx\n", (r.returncode, r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e",
+                 "func twice<T>(_ x: T) -> T { return x + x }\nprint(twice(true))")
+    assert r.returncode != 0 and "requires an Int value" in r.stderr, r.stderr
 
     if shutil.which("verilator"):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2826,6 +2984,9 @@ print(t)
                          ["cf-abric\n", "cf-abric-!\n", "PRINTF=19"])
             run_rtl_text("strings_interp_rtl", strings_interp_rtl_source,
                          "n=7\nv12\nsum=7\nneg=-9\nxv1\n")
+            run_rtl_text("generics_rtl", generics_ops_source,
+                         ["abc\n", "PRINTF=16", "PRINTF=7", "PRINTF=42",
+                          "abab\n", "PRINTF=12", "xxxx\n"])
             if shutil.which("yosys"):
                 synth_cases = [(name, s2_cases[name][0]) for name in
                                ("inout_arrays_rtl", "inout_replace_rtl",
@@ -2834,6 +2995,7 @@ print(t)
                 synth_cases.append(("strings_fn_rtl", strings_fn_rtl_source))
                 synth_cases.append(("strings_interp_rtl",
                                     strings_interp_rtl_source))
+                synth_cases.append(("generics_rtl", generics_ops_source))
                 for name, source in synth_cases:
                     design = Path(tmp) / f"{name}_design.v"
                     d = compiler("--verilog", "--lang=swift", "-e", source,

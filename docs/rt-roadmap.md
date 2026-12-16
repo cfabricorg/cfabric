@@ -420,8 +420,10 @@ protocol properties and protocol-extension default methods, S6a/S6b/S6c/S6d/S6e/
 S6f bounded `[Int]` arrays with parameters, returns, ranges, slices, `inout`
 element mutation, whole-array replacement and dynamic members/methods, S7a/S7b/
 S7c/S7d ASCII `String` values with concatenation, comparison, prefix/suffix
-queries, printing, free-function parameters/returns, interpolation and
-`String(Int)`, compared against `swiftc -O`.
+queries, printing, free-function parameters/returns, interpolation and `String(Int)`,
+and S8a monomorphized generic free functions with inferred type arguments,
+recursive/generic-calling-generic instances and a 64-instance cap, compared
+against `swiftc -O`.
 
 Division is the first feature that cost real hardware — about 800 LUTs for the
 divider, paid by every program because the opcodes live in the interpreter — and
@@ -574,6 +576,18 @@ keeps an interpolated literal as one token so skipped definitions stay in sync
 and the parser re-scans its chunks on demand. Programs that format integers pay
 only the existing divider hardware; methods and Unicode remain outside the
 slice.
+
+S8a adds generic free functions without a new runtime capability or backend
+change. The first pass records type-parameter names, signature patterns and the
+body position; call sites infer type arguments from concrete argument types and
+request a memoized monomorphized instance core (at most 64, keyed by generic
+function and type vector). Instance bodies are emitted after top-level code by
+replaying the saved body with each type parameter mapped to its concrete type,
+so existing lowering handles locals, arrays, strings, structs, inout parameters
+and return buffers. Type parameters are unconstrained; operations are checked
+per instantiation (a permissive divergence from Swift, which would require
+constraints), while explicit type arguments, generic types/methods, constraints
+and unbound/conflicting inference are diagnosed.
 
 ## What would make this plan wrong
 

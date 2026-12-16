@@ -301,6 +301,13 @@ also memory loops: integer formatting writes decimal digits backwards with the
 existing unsigned divide/modulo ops (so the divider hardware is only paid by
 programs that format integers), and interpolation concatenates the literal
 chunks and converted pieces through the bounded string concat path.
+S8a generic free functions are monomorphized into ordinary concrete cores: the
+frontend infers type arguments at each call site, memoizes instances per
+`(generic, type vector)` up to 64, and emits their bodies after top-level code.
+Parameters, returns, string/array parameter copies and aggregate return
+buffers reuse the existing free-function conventions, so generics add no runtime
+capability, port, memory region or backend feature; unused generic definitions
+emit no cores.
 `for-in` over ranges/arrays lowers to ordinary loops. Non-actor RTL reaches the
 shared memory port; actor programs reject arrays because their kernels cannot
 share that bus. Protocol-extension defaults add no capability either: each

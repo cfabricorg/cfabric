@@ -22,6 +22,20 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift S8a generic free functions**: added generic free functions with 1–4
+  unconstrained type parameters, inferred type arguments at call sites and
+  memoized monomorphized instances (capped at 64). Instance bodies are emitted
+  after top-level code with each type parameter substituted into a concrete
+  type, so locals, arrays, strings, structs, `inout` parameters, recursion and
+  generic-calling-generic reuse the existing free-function lowering; each
+  instance is an ordinary core with no runtime capability or backend change.
+  Operations are checked per instantiation (`twice` works for `Int` and
+  `String`, fails for `Bool` through the existing `+` diagnostic), a documented
+  permissive divergence from Swift's generic constraints. Diagnosed explicit
+  type arguments, generic types/methods, constraints, composite type-parameter
+  signatures, `inout T`, unbound/conflicting inference and the instance cap;
+  added swiftc-oracle, diagnostic, native, Verilator and Yosys tests; updated
+  Swift/runtime/roadmap/M10 docs.
 - **Swift S7d string interpolation and `String(Int)`**: added `"\(expr)"`
   string interpolation (multiple parts, nested interpolation, calls and
   comparisons) for `Int` and `String` expressions, plus `String(Int)` decimal

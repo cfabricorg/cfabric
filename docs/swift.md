@@ -228,6 +228,24 @@ S2 additions:
   same bounded string path, and integer formatting uses the existing unsigned
   div/mod ops, so it repeats the divider hardware cost whenever a program
   interpolates an `Int`. `Int.min` formats correctly via unsigned division.
+- generic free functions (S8a): `func name<T>(_ x: T) -> T { ... }` with 1–4
+  unconstrained type parameters, monomorphized per call-site type vector.
+  Parameter and return types may be a bare type parameter or a concrete type
+  (array/optional/tuple patterns containing a type parameter, `inout T`,
+  constraints, explicit `f<Int>(...)` type arguments, generic methods and
+  generic types are diagnosed). Type arguments are inferred from the concrete
+  argument types, conflicting or unbound parameters are diagnosed, and
+  instances are memoized per `(generic function, type vector)` with a cap of
+  64 instances. Generic functions may call other generics, recurse, and use a
+  type parameter anywhere a type is allowed inside the body (`var y: T`,
+  `[T]` when `T` is `Int`, etc.), with existing per-instantiation rules applying
+  to the substituted type. Because Swift's generic constraints are not in the
+  subset, operators and members are checked per instantiation rather than at
+  the generic declaration (for example `func twice<T>(_ x: T) -> T { return x + x }`
+  works for `Int` and `String` instances and fails for `Bool` through the
+  existing `+` diagnostic; `swiftc` would require a constraint on `T`). Each
+  instance is an ordinary core in the netlist, so native and RTL need no special
+  lowering, and unused generic definitions emit nothing.
 - tuples: `(Int, Int)` types, `(a, b)` literals, `.0`/`.1` field access and
   assignment, tuple parameters and returns, declaration destructuring
   (`let (a, b) = ...`) and assignment destructuring to existing variables
@@ -334,7 +352,8 @@ concurrent FSMDs do not share external memory.
 Not in the subset: live index-preserving `ArraySlice` views, array
 fields/enum payloads/tuples/optionals, array parameters or returns on
 class/struct/protocol methods, arrays in actor programs, string
-methods and Unicode strings, generics, closures, ARC,
+methods and Unicode strings, constrained generics, generic
+types/methods and explicit generic type arguments, closures, ARC,
 throwing functions, and the full Swift standard library. Actor
 calls are the restricted S5b/S5c/S5d subset above rather than general Swift
 concurrency. Division by zero and dynamic out-of-bounds array/slice access use
@@ -361,7 +380,10 @@ whole-array replacement and recursive inout fills, dynamic members and methods
 `removeAll`), ASCII `String` literals, concatenation, comparisons, `count`,
 `isEmpty` and `hasPrefix`/`hasSuffix`, string printing (native stdout compared
 byte for byte, RTL stdout checked for the printed text), string parameters and
-returns, interpolation and `String(Int)`, ranges, `for-in`, array iteration
+returns, interpolation and `String(Int)`, generic free functions and
+monomorphized instances (including per-instantiation operators and recursive
+generics, with the generic oracle cases kept to valid unconstrained Swift),
+ranges, `for-in`, array iteration
 and slices,
 mutual recursion, non-scalar/multi-argument printing, compared against
 `swiftc -O` when it is installed), and Verilator runs of non-recursive,
@@ -370,13 +392,13 @@ nested-pattern, boolean-condition, multi-clause, optional-constructor,
 Verilog-keyword-name, reference-class, protocol, mutating-value, multi-instance
 actor, queued actor, protocol-default, bounded-array, array-parameter/return,
 `inout`-array element/replacement, array-method, string, string-print,
-string-function, interpolation and range/slice RTL with Yosys synthesis when
-installed.
+string-function, interpolation, generic and range/slice RTL with Yosys
+synthesis when installed.
 The frontend is enabled in the Makefile build with `MICRO` containing
 `swift` (`CF_MICRO_SWIFT`); the embeddable meson build sets it to 0.
 
 ## Next
 
-Next: string methods and Unicode, live slice views, or the remaining Swift
-features (generics, closures and ARC, associated types), keeping the micro Q2
+Next: constrained generics and generic types/methods, string methods and
+Unicode, live slice views, or closures and ARC, keeping the micro Q2
 conformance gate in sync.
