@@ -418,9 +418,9 @@ constructors, short-circuit `&&`/`||`, distinct `Bool` semantics, non-scalar
 class/struct/enum protocol conformers with tag dispatch, mutating value methods,
 protocol properties and protocol-extension default methods, S6a/S6b/S6c/S6d/S6e/
 S6f bounded `[Int]` arrays with parameters, returns, ranges, slices, `inout`
-element mutation, whole-array replacement and dynamic members/methods, S7a/S7b
-ASCII `String` values with concatenation, comparison, prefix/suffix queries and
-printing, compared against `swiftc -O`.
+element mutation, whole-array replacement and dynamic members/methods, S7a/S7b/
+S7c ASCII `String` values with concatenation, comparison, prefix/suffix queries,
+printing and free-function parameters/returns, compared against `swiftc -O`.
 
 Division is the first feature that cost real hardware — about 800 LUTs for the
 divider, paid by every program because the opcodes live in the interpreter — and
@@ -558,8 +558,12 @@ call as a simulation-only `$write("%c")` in its state and returns 0 in
 hardware, mirroring the existing `printf` contract. Printed text therefore
 appears on the simulator's stdout, disappears from synthesis at zero LUT/BRAM
 cost, and no port, channel or memory region is added. Numeric prints keep their
-`PRINTF=` diagnostic form. String parameters/returns, interpolation and Unicode
-remain for S7c.
+`PRINTF=` diagnostic form. S7c lets free functions take and return strings using
+the array conventions: private 64-character parameter copies at entry, pointer
+plus count through the aggregate return buffer, and a caller-side copy into
+per-call-site storage so repeated calls keep distinct values. Methods,
+interpolation and Unicode remain outside the slice, and no runtime capability
+was added.
 
 ## What would make this plan wrong
 

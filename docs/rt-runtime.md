@@ -292,7 +292,11 @@ loop emitting one `putchar` extern call per character. Natively that is libc
 `$write("%c", byte)` in the call's state, guarded by `ifndef SYNTHESIS`, and
 the call returns 0 in hardware. Output therefore costs nothing in synthesis and
 no capability, port or memory region is added. Numeric prints keep their
-`PRINTF=` diagnostic form.
+`PRINTF=` diagnostic form. S7c `String` parameters and returns reuse the array
+convention: the callee copies each string parameter into its own 64-character
+storage, a string return stores pointer and count in the aggregate return
+buffer, and the caller copies the returned bytes into per-call-site storage.
+No capability, port or region is added.
 `for-in` over ranges/arrays lowers to ordinary loops. Non-actor RTL reaches the
 shared memory port; actor programs reject arrays because their kernels cannot
 share that bus. Protocol-extension defaults add no capability either: each

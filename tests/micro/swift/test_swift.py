@@ -276,10 +276,24 @@ def main():
          "requires an array variable"),
         ("[1, 2].append(3)", "requires an array variable"),
         ("var a = [1]; a.sort()", "array method 'sort' is not in the S6e subset"),
-        ("func f(_ s: String) {}; print(1)",
-         "string parameters are not in the S7a subset"),
-        ("func f() -> String { return \"a\" }; print(1)",
-         "string return values are not in the S7a subset"),
+        ("struct S { func f(_ s: String) -> Int { return s.count } }; print(1)",
+         "string parameters in methods are not in the S7c subset"),
+        ("struct S { func f() -> String { return \"a\" } }; print(1)",
+         "string returns from methods are not in the S7c subset"),
+        ("class C { init() {}; func f(_ s: String) -> Int { return s.count } }; print(1)",
+         "string parameters in class methods are not in the S7c subset"),
+        ("class C { init(_ s: String) {} }; print(1)",
+         "string parameters in class methods are not in the S7c subset"),
+        ("class C { init() {}; func f() -> String { return \"a\" } }; print(1)",
+         "string returns from class methods are not in the S7c subset"),
+        ("enum E { case a; func f(_ s: String) -> Int { return s.count } }; print(1)",
+         "string parameters in methods are not in the S7c subset"),
+        ("protocol P { func f(_ s: String) -> Int }; print(1)",
+         "string protocol method parameters are not in the S7c subset"),
+        ("protocol P { func f() -> String }; print(1)",
+         "string protocol method returns are not in the S7c subset"),
+        ("actor A { init() {}; func f(_ s: String) -> Int { return s.count } }; print(1)",
+         "actor 'A' method parameters must be Int"),
         ("var s: String? = nil; print(1)",
          "optional strings are not in the S7a subset"),
         ("struct S { var s: String }; print(1)",
@@ -2124,6 +2138,61 @@ if u {
 }
 print(t)
 """, 231111),
+        "strings_functions": ("""func greet(_ name: String) -> String {
+    return "hello, " + name
+}
+func length(_ s: String) -> Int {
+    return s.count
+}
+func pick(_ s: String, _ n: Int) -> String {
+    if n > 0 {
+        return s + "!"
+    }
+    return s
+}
+func twice(_ s: String) -> String {
+    return s + s
+}
+func id(_ s: String) -> String {
+    return s
+}
+print(greet("world"))
+print(length(greet("cfabric")))
+print(pick("hi", 1))
+print(pick("hi", 0))
+print(twice("ab"))
+var s = greet("x")
+print(s)
+s = greet("longer")
+print(s.count)
+print(s == "hello, longer")
+var a = "a"
+print(twice(twice(a)))
+var one = "one"
+var kept = id(one)
+one = "two"
+print(kept)
+print(one)
+print(id(greet("q")))
+if greet("a") == "hello, a" {
+    print("yes")
+} else {
+    print("no")
+}
+""", """hello, world
+14
+hi!
+hi
+abab
+hello, x
+13
+true
+aaaa
+one
+two
+hello, q
+yes
+"""),
         "strings_print": (r"""let a = "hello"
 print("Hello, CFabric")
 print(a)
@@ -2189,6 +2258,26 @@ quote"slash\\done
                 assert f"PRINTF={want}" in sim.stdout, sim.stdout
                 if forbid is not None:
                     assert forbid not in sim.stdout, sim.stdout
+
+            strings_fn_rtl_source = r"""func join(_ a: String, _ b: String) -> String {
+    return a + "-" + b
+}
+func score(_ s: String) -> Int {
+    var n = 0
+    if s.hasPrefix("cf") {
+        n = n + 10
+    }
+    if s.hasSuffix("ric") {
+        n = n + 1
+    }
+    return n + s.count
+}
+var x = join("cf", "abric")
+print(x)
+print(score(x))
+print(join(x, "!"))
+print(score(join("cf", "abric")))
+"""
 
             print_rtl_source = r"""func greet(_ n: Int) -> Int {
     var s = "hi"
@@ -2672,11 +2761,14 @@ print(t)
             run_rtl("strings_rtl", s2_cases["strings_rtl"][0], 231111)
             run_rtl_text("strings_print_rtl", print_rtl_source,
                          ["hello\nhello, world\n", "a\tb\n"])
+            run_rtl_text("strings_fn_rtl", strings_fn_rtl_source,
+                         ["cf-abric\n", "cf-abric-!\n", "PRINTF=19"])
             if shutil.which("yosys"):
                 synth_cases = [(name, s2_cases[name][0]) for name in
                                ("inout_arrays_rtl", "inout_replace_rtl",
                                 "array_methods_rtl", "strings_rtl")]
                 synth_cases.append(("strings_print_rtl", print_rtl_source))
+                synth_cases.append(("strings_fn_rtl", strings_fn_rtl_source))
                 for name, source in synth_cases:
                     design = Path(tmp) / f"{name}_design.v"
                     d = compiler("--verilog", "--lang=swift", "-e", source,

@@ -22,6 +22,15 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift S7c string parameters and returns**: free functions can take and
+  return `String`; each parameter is copied into a private 64-character buffer
+  at entry, returns carry pointer plus count through the aggregate return
+  buffer, and the caller copies a returned string into per-call-site storage so
+  repeated calls in one expression stay independent. Strings in class, struct,
+  enum, protocol and actor methods, protocol requirements and string fields
+  remain diagnosed. Added swiftc-oracle and Verilator/Yosys tests for string
+  helpers, value semantics and nested calls; updated Swift/runtime/roadmap/M10
+  docs.
 - **Swift S7b string output**: `print` of a String (literal, variable,
   concatenation or temporary) now emits each character, with the separators
   and trailing newline of a string-containing print written the same way, so

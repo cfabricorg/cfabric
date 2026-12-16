@@ -532,6 +532,8 @@ static uint16_t sw_read_slot(unsigned slot);
 static void sw_write_slot(unsigned slot, uint16_t value);
 static void sw_array_copy_dynamic(SwiftParser *p, uint16_t dest, uint16_t src,
                                   uint16_t count, int line);
+static uint32_t sw_string_alloc_site(SwiftParser *p, int capacity,
+                                     const char *what, int line);
 
 static uint16_t sw_glob_addr(uint32_t off) {
     return sw_node(OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
@@ -1778,8 +1780,19 @@ static SwVal sw_call(SwiftParser *p, SwFunc *f, SwVal *args, unsigned nargs,
             flat[nf++] = a.w[j];
         }
     }
-    return sw_call_flat(p, f->core, flat, nf, f->ret_type, borrowed,
-                        nborrow, line);
+    SwVal r = sw_call_flat(p, f->core, flat, nf, f->ret_type, borrowed,
+                           nborrow, line);
+    if (sw_is_string(p, f->ret_type)) {
+        /* S7c: detach the returned string from the callee's per-site storage
+         * so repeated calls in one expression keep their own values. */
+        if (r.n != 2) cf_die(line, "swift: malformed String return");
+        uint32_t off = sw_string_alloc_site(p, SW_MAX_STRING, "string return",
+                                            line);
+        uint16_t dst = sw_glob_addr(off);
+        sw_array_copy_dynamic(p, dst, r.w[0], r.w[1], line);
+        r.w[0] = dst;
+    }
+    return r;
 }
 
 /* --- expressions --------------------------------------------------------- */
@@ -5770,8 +5783,6 @@ static int sw_parse_signature(SwiftParser *p, char params[16][48], int ptypes[16
         if (nparams == 16) cf_die(line, "swift: too many parameters");
         snprintf(params[nparams], sizeof(params[0]), "%s", pname.text);
         ptypes[nparams] = sw_parse_type(p);
-        if (sw_is_string(p, ptypes[nparams]))
-            cf_die(line, "swift: string parameters are not in the S7a subset");
         if (is_inout) {
             if (!sw_is_array(p, ptypes[nparams]))
                 cf_die(line, "swift: only 'inout [Int]' parameters are supported in "
@@ -5784,8 +5795,6 @@ static int sw_parse_signature(SwiftParser *p, char params[16][48], int ptypes[16
     sw_expect_sym(p, ")");
     int ret_type = 0;
     if (sw_accept_sym(p, "->")) ret_type = sw_parse_type(p);
-    if (sw_is_string(p, ret_type))
-        cf_die(line, "swift: string return values are not in the S7a subset");
     int flat = 0;
     for (unsigned i = 0; i < nparams; i++)
         flat += sw_type_nvals(p, ptypes[i]);
@@ -5858,11 +5867,16 @@ static void sw_protocol_def(SwiftParser *p) {
             unsigned nparams = 0;
             int ret_type = 0;
             int flat = sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
-            for (unsigned pi = 0; pi < nparams; pi++)
+            for (unsigned pi = 0; pi < nparams; pi++) {
                 if (sw_is_array(p, ptypes[pi]))
                     cf_die(mline, "swift: array protocol method parameters are not in the S6b subset");
+                if (sw_is_string(p, ptypes[pi]))
+                    cf_die(mline, "swift: string protocol method parameters are not in the S7c subset");
+            }
             if (sw_is_array(p, ret_type))
                 cf_die(mline, "swift: array protocol method returns are not in the S6b subset");
+            if (sw_is_string(p, ret_type))
+                cf_die(mline, "swift: string protocol method returns are not in the S7c subset");
             SwFunc *m = &pr->methods[pr->nmethods++];
             sw_store_callable(m, mname, 0, params, ptypes, nparams, ret_type, flat);
             m->is_mutating = is_mutating;
@@ -6332,6 +6346,16 @@ static void sw_function(SwiftParser *p) {
             uint16_t dst = sw_glob_addr(off);
             sw_array_copy_dynamic(p, dst, src, count, line);
             sw_write_slot(v->slots[0], dst);
+        } else if (sw_is_string(p, ptypes[i])) {
+            /* S7c: like arrays, a String parameter gets a private bounded
+             * copy so the callee cannot observe later caller reassignment. */
+            uint32_t off = sw_string_alloc_site(p, SW_MAX_STRING,
+                                                "string parameter", line);
+            uint16_t src = sw_read_slot(v->slots[0]);
+            uint16_t len = sw_read_slot(v->slots[1]);
+            uint16_t dst = sw_glob_addr(off);
+            sw_array_copy_dynamic(p, dst, src, len, line);
+            sw_write_slot(v->slots[0], dst);
         }
     }
     sw_block(p);
@@ -6463,11 +6487,16 @@ static void sw_extension_functions(SwiftParser *p) {
 static void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
                                    char params[16][48], int ptypes[16],
                                    unsigned nparams, int line) {
-    for (unsigned i = 0; i < nparams; i++)
+    for (unsigned i = 0; i < nparams; i++) {
         if (sw_is_array(p, ptypes[i]))
             cf_die(line, "swift: array parameters in class methods are not in the S6b subset");
+        if (sw_is_string(p, ptypes[i]))
+            cf_die(line, "swift: string parameters in class methods are not in the S7c subset");
+    }
     if (sw_is_array(p, f->ret_type))
         cf_die(line, "swift: array returns from class methods are not in the S6b subset");
+    if (sw_is_string(p, f->ret_type))
+        cf_die(line, "swift: string returns from class methods are not in the S7c subset");
     IPCore *core = &g_cf.cores[f->core];
     cf_reset_core(core);
     snprintf(core->name, sizeof(core->name), "%s_%s", cd->name, f->name);
@@ -6584,11 +6613,16 @@ static void sw_class_functions(SwiftParser *p) {
 static void sw_emit_value_callable(SwiftParser *p, const char *type_name,
                                    int type_id, SwFunc *f, char params[16][48],
                                    int ptypes[16], unsigned nparams, int line) {
-    for (unsigned i = 0; i < nparams; i++)
+    for (unsigned i = 0; i < nparams; i++) {
         if (sw_is_array(p, ptypes[i]))
             cf_die(line, "swift: array parameters in methods are not in the S6b subset");
+        if (sw_is_string(p, ptypes[i]))
+            cf_die(line, "swift: string parameters in methods are not in the S7c subset");
+    }
     if (sw_is_array(p, f->ret_type))
         cf_die(line, "swift: array returns from methods are not in the S6b subset");
+    if (sw_is_string(p, f->ret_type))
+        cf_die(line, "swift: string returns from methods are not in the S7c subset");
     IPCore *core = &g_cf.cores[f->core];
     cf_reset_core(core);
     snprintf(core->name, sizeof(core->name), "%s_%s", type_name, f->name);
