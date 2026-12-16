@@ -1550,3 +1550,27 @@ fn main() {
 
 The upstream `vlib/v/tests/bool_cast_int_test.v` also fails in the
 ARM64 backend at the assertion `v10 == true`.
+
+## The ARM64 backend misreads an element of a returned fixed array
+
+Reference V `7db554fe71` on macOS ARM64 prints an incorrect, varying
+integer on the first line and `40` on the second with
+`v -gc none -b arm64 run main.v`. The C backend with Clang and CFabric
+print `40` on both lines.
+
+```v
+@[noinline]
+fn make(count int) [2]int {
+	return [count, count + 1]!
+}
+
+fn main() {
+	println(make(40)[0])
+	values := make(40)
+	println(values[0])
+}
+```
+
+In the upstream `vlib/v/tests/builtin_arrays/fixed_array_conditional_copy_test.v`,
+the ARM64 backend also fails on the assertion that indexes the result of
+`conditional_army(&army, .town, 1)` directly.
