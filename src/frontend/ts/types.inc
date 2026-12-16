@@ -104,6 +104,11 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
         return TS_TYPE_ANY;
     }
     if (!native_spec) {
+        if (take(p, '-')) {
+            if (take(p, TS_BIGINT)) return TS_TYPE_BIGINT;
+            expect(p, TS_NUM, "a numeric literal after '-' in a type");
+            return TY_F64;
+        }
         if (take(p, TS_UNDEFINED) || take(p, TS_NULL)) return TS_TYPE_ANY;
         if (take(p, TS_STRING)) return TS_TYPE_STRING;
         if (take(p, TS_NUM)) return TY_F64;
@@ -154,15 +159,17 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
                 return TS_TYPE_ANY;
             }
             bool record = cf_str_eq(tok.text, CF_STR_LIT("Record"));
+            bool pair = record || cf_str_eq(tok.text, CF_STR_LIT("Pick")) || cf_str_eq(tok.text, CF_STR_LIT("Omit"));
             bool promise = cf_str_eq(tok.text, CF_STR_LIT("Promise"));
-            if (record || promise || cf_str_eq(tok.text, CF_STR_LIT("Array")) ||
+            if (pair || promise || cf_str_eq(tok.text, CF_STR_LIT("Array")) ||
+                cf_str_eq(tok.text, CF_STR_LIT("Partial")) || cf_str_eq(tok.text, CF_STR_LIT("Required")) ||
                 cf_str_eq(tok.text, CF_STR_LIT("Iterable")) ||
                 cf_str_eq(tok.text, CF_STR_LIT("ReadonlyArray"))) {
                 enter(p);
                 expect(p, '<', "'<' before type arguments");
                 parse_type(p, promise, false, false);
-                if (record) {
-                    expect(p, ',', "',' before Record value type");
+                if (pair) {
+                    expect(p, ',', "',' before second type argument");
                     parse_type(p, false, false, false);
                 }
                 close_type_arguments(p);

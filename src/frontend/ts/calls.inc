@@ -319,8 +319,26 @@ static TsValue parse_math_call(TsParser *p) {
         expect(p, ')', "')' after Math.random(");
         return runtime_call(p, CF_STR_LIT("__cf_ts_random"), TY_F64, NULL, 0);
     }
-    if (cf_str_eq(method.text, CF_STR_LIT("abs")) || cf_str_eq(method.text, CF_STR_LIT("floor")))
-        return intrinsic_value(p, method.text);
+    bool absolute = cf_str_eq(method.text, CF_STR_LIT("abs"));
+    bool ceil = cf_str_eq(method.text, CF_STR_LIT("ceil"));
+    if (absolute || ceil || cf_str_eq(method.text, CF_STR_LIT("floor"))) {
+        if (!ceil && (p->lex.token.kind != '(' || peek_kind(p) == TS_SPREAD))
+            return intrinsic_value(p, method.text);
+        expect(p, '(', "'(' after Math method");
+        if (take(p, ')')) return number_value(p, NAN);
+        TsValue arg = expression(p, 1);
+        while (take(p, ',') && p->lex.token.kind != ')')
+            release_value(p, materialize(p, expression(p, 1)));
+        expect(p, ')', "')' after Math argument");
+        if (arg.type != TY_F64) {
+            arg = coerce(p, method.line, TS_TYPE_ANY, arg);
+            arg = call_builtin(p, CF_STR_LIT("__cf_ts_number"), TY_F64, &arg, 1);
+        }
+        /* ceil(x) = -floor(-x), including both signs of zero. */
+        uint16_t x = ceil ? op(p, OP_FNEG, FLAG_FLOAT, arg.wire, WIRE_NONE) : arg.wire;
+        x = op(p, absolute ? OP_FABS : OP_FFLOOR, FLAG_FLOAT, x, WIRE_NONE);
+        return ts_value(TY_F64, ceil ? op(p, OP_FNEG, FLAG_FLOAT, x, WIRE_NONE) : x);
+    }
     bool maximum = cf_str_eq(method.text, CF_STR_LIT("max"));
     if (!maximum && !cf_str_eq(method.text, CF_STR_LIT("min")))
         cf_die(method.line, "TypeScript: unsupported Math method");

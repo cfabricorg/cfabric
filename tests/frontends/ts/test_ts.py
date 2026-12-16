@@ -74,14 +74,19 @@ def test_scalar_object():
                 return Number.isSafeInteger(addr) && addr >= 0;
             }
             export function whole(x: number): boolean { return Number.isInteger(x); }
+            export function bytes(bits: number, sign: -1 | 1): number {
+                return Math.ceil(Math.abs(bits) / 8) * sign + Math.floor(bits / 8);
+            }
         """)
         host = root / "host.c"
         host.write_text("""
             #include <math.h>
             #include <stdbool.h>
             extern bool valid(double), whole(double);
+            extern double bytes(double, double);
             int main(void) {
-                return !(valid(-0.0) && valid(9007199254740991.) && !valid(9007199254740992.)
+                return !(bytes(9, 1) == 3 && bytes(-9, -1) == -4
+                         && valid(-0.0) && valid(9007199254740991.) && !valid(9007199254740992.)
                          && !valid(-1) && !valid(0.25) && !valid(NAN) && !valid(INFINITY)
                          && whole(-1) && whole(1e100) && !whole(-0.75) && !whole(NAN)
                          && !whole(-INFINITY) && !whole(INFINITY));
@@ -1455,6 +1460,7 @@ def test_source_imports():
         (root / "types.ts").write_text("""
             type Bits = number;
             interface Visitor<T = unknown> { visit(x: T): void; }
+            type Fields = Partial<Pick<Visitor, "visit">>;
             export {type Bits as Width, type Visitor};
             export type {External} from "./absent.ts";
         """)
