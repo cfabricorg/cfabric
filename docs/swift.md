@@ -61,6 +61,13 @@ S2 additions:
   qualified (`Enum.some` / `Enum.none`). Clauses evaluate left to right and stop
   on the first failure. An optional is a tag wire plus the flattened payload
   wires, so `Int.min` is a normal value; force-unwrapping nil does not trap.
+  S11a adds optional `String`/`[Int]` values across locals, parameters,
+  returns, methods, protocols, generic fields and stored fields/enum payloads:
+  payloads get private bounded storage like other aggregate values, optional
+  `==`/`!=` compares String/array contents, `??` handles optional or non-optional
+  fallbacks, and printing quotes nested String payloads. Nested optional
+  aggregates (`String??`) and optional aggregate fields in actors remain
+  diagnosed.
 - flattened value-semantics structs: `struct Point { var x: Int; var y: Int }`,
   memberwise initializer `Point(x: 1, y: 2)` (labels or positional),
   field read and nested field assignment (`p.x = 5`, `r.a.x = 7`),
@@ -206,8 +213,8 @@ S2 additions:
   pointer plus a character count over at most 64 one-character words, like the
   bounded array representation. Concatenation clamps to 64 characters at
   runtime, and a constant overflow is diagnosed. String literals are ASCII
-  only; `\u{...}` escapes, optional strings and strings in tuples are
-  outside this slice and diagnosed. S10a/S10b add stored String fields,
+  only; `\u{...}` escapes and strings in tuples are outside this slice and
+  diagnosed (S11a adds optional String). S10a/S10b add stored String fields,
   enum payloads and protocol properties (see below). S7b adds string
   output: `print` of a
   String (literal, variable, concatenation or temporary) writes each character
@@ -285,24 +292,27 @@ S2 additions:
   ordinary concrete methods/cores. Existing limitations apply per
   instantiation (recursive generic layouts remain diagnosed; with S10a/S10b,
   substituted String/array fields and enum payloads are supported alongside
-  same-type method parameters/returns), generic type arguments
-  containing a type parameter in signatures/fields, generic methods inside
-  generic types, and mixed generic type parameters are outside this slice.
+  same-type method parameters/returns and generic methods inside generic
+  types), generic type arguments containing a type parameter in
+  signatures/fields, generic initializers, and mixed generic type parameters
+  are outside this slice.
 - constrained generics and associated types (S8d): generic type parameters on
   free functions, methods and generic types may carry protocol constraints
   (`func f<T: P>(...)`, `T: P & Q`, or `where T: P`), validated against the
   concrete instantiation's declared protocol conformances. Protocols may
   declare `associatedtype Item` (with an optional `: P` constraint);
-  conforming types provide `typealias Item = Type`; protocol requirements and
-  generic signatures/bodies may use `Item` / `T.Item`. Associated types are
-  substituted from the conformer's alias when a constrained generic is
-  instantiated, and conformer validation checks alias presence, alias protocol
-  constraints, method signatures and property types. Only protocols declared in
-  the source can be used as constraints (Swift standard-library protocols such
-  as `Equatable` are not available), protocols with associated types cannot be
-  used as existential types, conformers must declare their typealiases
-  explicitly, and `where` clauses support `T: P` bounds only (no associated
-  type equality or multi-protocol associatedtype constraints).
+  conforming types provide `typealias Item = Type` or have it inferred from
+  their matching property/method requirement signatures, and protocol
+  requirements and generic signatures/bodies may use `Item` / `T.Item`.
+  Associated types are substituted from the conformer's alias when a
+  constrained generic is instantiated, and conformer validation checks alias
+  presence, alias protocol constraints, method signatures and property types.
+  Only protocols declared in the source can be used as constraints (Swift
+  standard-library protocols such as `Equatable` are not available), protocols
+  with associated types cannot be used as existential types, `where` clauses
+  support `T: P` bounds and same-type equalities (`T.Assoc == Type`,
+  `T == U`), and multi-protocol associatedtype constraints remain outside the
+  slice.
 - method String and array values (S9a/S9b): concrete struct, enum and class
   methods (including `mutating` value methods, class methods and class
   initializers) may take and return `String` and `[Int]` values, and protocol
@@ -331,6 +341,17 @@ S2 additions:
   or field `+=`) remains outside this slice (copy the field to a local
   variable first), and the fixed field arena bounds total aggregate field
   allocations.
+- generic completeness (S11b): generic methods (`func f<U>(...)`) may be
+  declared inside generic structs/enums/classes, with method type parameters
+  instantiated per concrete owner instance and bodies seeing both the enclosing
+  type's substituted parameters and the method's own arguments. `where` clauses
+  support same-type equalities (`T.Assoc == Type`, `T == U`) alongside protocol
+  bounds, checked at instantiation. Associated type aliases may be inferred from
+  conformers' matching method/property requirement signatures (conflicting
+  candidates are diagnosed); explicit `typealias` still works. Protocols with
+  associated types cannot be existential values, generic initializers inside
+  generic types remain diagnosed, and nested optional String/array values are
+  outside S11a.
 - tuples: `(Int, Int)` types, `(a, b)` literals, `.0`/`.1` field access and
   assignment, tuple parameters and returns, declaration destructuring
   (`let (a, b) = ...`) and assignment destructuring to existing variables
@@ -435,12 +456,13 @@ use the shared return buffer are rejected for RTL pipeline kernels because
 concurrent FSMDs do not share external memory.
 
 Not in the subset: live index-preserving `ArraySlice` views, tuple elements,
-optionals, actor fields or arrays/non-Int values in actor methods, in-place
-field element mutation or mutating array/String compound operations on
-fields, `inout` parameters on methods, arrays in actor programs, string
-methods beyond the S7e set and Unicode strings, generic methods on protocols/actors, generic methods inside generic
-types, explicit generic type arguments in calls, existential protocols with
-associated types, associated type inference, closures, ARC,
+nested optional String/array values, optional aggregate actor fields, actor
+fields or arrays/non-Int values in actor methods, in-place field element
+mutation or mutating array/String compound operations on fields, `inout`
+parameters on methods, arrays in actor programs, string methods beyond the
+S7e set and Unicode strings, generic methods on protocols/actors, generic
+initializers inside generic types, explicit generic type arguments in calls,
+existential protocols with associated types, closures, ARC,
 throwing functions, and the full Swift standard library. Actor
 calls are the restricted S5b/S5c/S5d subset above rather than general Swift
 concurrency. Division by zero and dynamic out-of-bounds array/slice access use
@@ -480,7 +502,10 @@ explicit type arguments, protocol constraints and associated types
 (including `String`/`[Int]` associated-type conformers), String and array
 method parameters/returns with value copies and return detachment, stored
 String/array fields and enum payloads with value-copy independence, protocol
-String/array properties, generic field substitution, array printing,
+String/array properties, generic field substitution, array printing, optional
+String/array values with nil/binding/`??`/content equality/fields/params/
+returns, generic methods inside generic types, where same-type equalities and
+inferred associated types,
 ranges, `for-in`, array iteration
 and slices,
 mutual recursion, non-scalar/multi-argument printing, compared against
@@ -490,7 +515,7 @@ nested-pattern, boolean-condition, multi-clause, optional-constructor,
 Verilog-keyword-name, reference-class, protocol, mutating-value, multi-instance
 actor, queued actor, protocol-default, bounded-array, array-parameter/return,
 `inout`-array element/replacement, array-method, string, string-print,
-string-function, interpolation, method-string, method-array, field,
+string-function, interpolation, method-string, method-array, field, optional,
 generic-method, generic-type, constraint/associated-type and range/slice RTL
 with Yosys synthesis when installed.
 The frontend is enabled in the Makefile build with `MICRO` containing
@@ -498,7 +523,7 @@ The frontend is enabled in the Makefile build with `MICRO` containing
 
 ## Next
 
-Next: optional `String`/`[Int]` values, in-place field element mutation and
-field lvalues, remaining associated-type features (inference, `where`
-equalities, generic methods inside generic types), Unicode strings, live slice
-views, or closures and ARC, keeping the micro Q2 conformance gate in sync.
+Next: in-place field element mutation and field lvalues, nested optional
+aggregates, generic initializers inside generic types, Unicode strings, live
+slice views, or closures and ARC, keeping the micro Q2 conformance gate in
+sync.

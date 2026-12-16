@@ -333,6 +333,14 @@ stores pointer/count, so shallow value copies remain safe and field writes
 replace the block. Protocol String/array properties use the same field words,
 array printing uses bounded memory loops, and RTL lowers the field arena and
 copy loops through the existing memory port.
+S11a optional String/array values reuse the same bounded copy loops and
+return-buffer conventions with a leading present tag; optional fields
+materialize payloads through the field arena, and optional equality uses
+content comparisons. S11b generic completeness stays entirely compile-time:
+generic methods inside generic types replay their headers per owner instance,
+while same-type `where` equalities and inferred associated-type aliases are
+checked or added during parsing/monomorphization with no runtime capability or
+backend change.
 `for-in` over ranges/arrays lowers to ordinary loops. Non-actor RTL reaches the
 shared memory port; actor programs reject arrays because their kernels cannot
 share that bus. Protocol-extension defaults add no capability either: each

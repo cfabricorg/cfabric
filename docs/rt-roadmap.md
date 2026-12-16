@@ -427,8 +427,9 @@ arguments,
 recursive/generic-calling-generic instances and a 64-instance cap, and S8b
 generic methods on concrete structs, enums and classes, and S8c monomorphized
 generic structs/classes/enums, S8d protocol constraints and associated
-types, S9a/S9b String and array method parameters/returns, and S10a/S10b
-stored String/array fields, enum payloads and protocol properties, compared
+types, S9a/S9b String and array method parameters/returns, S10a/S10b
+stored String/array fields, enum payloads and protocol properties, and
+S11a/S11b optional String/array values plus generic completeness, compared
 against `swiftc -O`.
 
 Division is the first feature that cost real hardware — about 800 LUTs for the
@@ -624,11 +625,12 @@ type arguments from field or init parameters, explicit `Box<Int>(...)` and
 emitted after top-level code with the active type-parameter map. Type
 arguments containing type parameters, generic methods inside generic types and
 recursive generic layouts remain diagnosed; S10a/S10b later remove the
-field/payload restriction after substitution.
+field/payload restriction after substitution and S11b adds generic methods
+inside generic types.
 
 S8d adds protocol constraints (`<T: P>`, `T: P & Q`, `where T: P`) and
 protocol associated types with explicit conformer `typealias` mappings and
-`T.Item` projections. Constraints are checked against the concrete
+`T.Item` projections (S11b later infers missing aliases from requirements). Constraints are checked against the concrete
 instantiation's declared conformances; associated types substitute to the
 conformer's alias at instantiation and through protocol requirement validation.
 Protocols with associated types are rejected as existential types, and
@@ -655,6 +657,17 @@ values. Field reads, method calls, returns, protocol get/set dispatch and
 memory lowering. Field element mutation/mutating methods on fields, optional
 aggregates, tuples and actor fields remain diagnosed; field arena capacity is
 bounded.
+
+S11a adds optional `String`/`[Int]` values with locals, parameters, returns,
+methods/protocols, fields/enum payloads, nil binding, `??` and content-aware
+optional equality; payload copies use the existing bounded string/array copy
+paths while optional fields materialize through the field arena. Nested
+optional aggregates and optional aggregate actor fields remain diagnosed.
+S11b adds generic methods inside generic types (headers replayed against the
+concrete enclosing type, then instantiated like other generic methods),
+same-type `where` equalities checked at instantiation, and associated-type
+inference from conformers' matching property/method requirement signatures.
+No runtime capability or backend feature is involved.
 
 ## What would make this plan wrong
 

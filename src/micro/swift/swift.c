@@ -78,6 +78,7 @@ typedef struct {
 #define SW_MAX_VARS 128
 #define SW_MAX_BREAK 16
 #define SW_ARENA_WORDS 512
+#define SW_MAX_GEN_EQS 8
 /* S10a/S10b: immutable arena blocks for String/[Int] stored fields and enum
  * payloads. Dynamic allocation only reserves the live element count, so a
  * modest pool covers many field writes and copies within the bounded subset. */
@@ -132,6 +133,10 @@ typedef struct {
     /* S8d: protocol constraints per type parameter. */
     int nconstraints[SW_MAX_GEN_PARAMS];
     int constraints[SW_MAX_GEN_PARAMS][SW_MAX_CONSTRAINTS];
+    /* S11b: where equality constraints (T.Assoc == U or T == U). */
+    int neq;
+    int eq_lhs[SW_MAX_GEN_EQS];
+    int eq_rhs[SW_MAX_GEN_EQS];
 } SwGeneric;
 
 typedef struct {
@@ -182,6 +187,12 @@ typedef struct {
     int body_line;
     SwToken body_tok;
     int line;
+    /* S11b: generic methods inside generic types replay their header once
+     * the enclosing type's arguments are known. */
+    int is_generic;
+    int sig_pos;
+    int sig_line;
+    SwToken sig_tok;
 } SwGenMethod;
 
 typedef struct {
@@ -202,6 +213,9 @@ typedef struct {
     SwGenCase cases[SW_MAX_ENUM_CASES];
     int nconstraints[SW_MAX_GEN_PARAMS];
     int constraints[SW_MAX_GEN_PARAMS][SW_MAX_CONSTRAINTS];
+    int neq;
+    int eq_lhs[SW_MAX_GEN_EQS];
+    int eq_rhs[SW_MAX_GEN_EQS];
     int naliases;
     char alias_names[SW_MAX_TYPEALIASES][48];
     int alias_types[SW_MAX_TYPEALIASES];
@@ -1107,13 +1121,19 @@ static void sw_ensure_field_arena(SwiftParser *p) {
     p->field_arena_ready = 1;
 }
 
-/* S10a/S10b: aggregate field values live in immutable arena blocks. Every
- * construction/assignment into a String or array field materializes a fresh
- * block holding only the live count, so copied structs/enums can share the
- * block safely until a field write replaces the pointer. */
-static SwVal sw_copy_aggregate_field(SwiftParser *p, SwVal value, int type,
-                                     int line) {
-    if (!sw_is_string(p, type) && !sw_is_array(p, type)) return value;
+static SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line);
+
+static int sw_optional_aggregate_inner(SwiftParser *p, int type) {
+    if (!sw_is_optional(p, type)) return -1;
+    int inner = p->types[type].inner;
+    if (sw_is_string(p, inner) || sw_is_array(p, inner)) return inner;
+    return -1;
+}
+
+/* S11a: materialize a String/[Int] payload pair (or an optional payload) into
+ * an immutable field-arena block. */
+static SwVal sw_materialize_field_payload(SwiftParser *p, SwVal value, int type,
+                                          int line) {
     if (value.n != 2) cf_die(line, "swift: aggregate field has the wrong shape");
     sw_ensure_field_arena(p);
     uint8_t aux = sw_mem_aux_i64();
@@ -1139,6 +1159,91 @@ static SwVal sw_copy_aggregate_field(SwiftParser *p, SwVal value, int type,
     return out;
 }
 
+/* S10a/S10b/S11a: aggregate field values live in immutable arena blocks. Every
+ * construction/assignment into a String/array field (or an optional holding
+ * one) materializes a fresh block holding only the live count, so copied
+ * structs/enums can share the block safely until a field write replaces the
+ * pointer. */
+static SwVal sw_copy_aggregate_field(SwiftParser *p, SwVal value, int type,
+                                     int line) {
+    if (sw_is_string(p, type) || sw_is_array(p, type))
+        return sw_materialize_field_payload(p, value, type, line);
+    int inner = sw_optional_aggregate_inner(p, type);
+    if (inner < 0) return value;
+    if (value.n != 3) cf_die(line, "swift: optional aggregate field has the wrong shape");
+    uint16_t tag = value.w[0];
+    uint16_t count = sw_node(OP_MUX, FLAG_PURE, 0, value.w[2], sw_const(0),
+                             tag, 0);
+    SwVal payload;
+    memset(&payload, 0, sizeof(payload));
+    payload.type = inner;
+    payload.n = 2;
+    payload.w[0] = value.w[1];
+    payload.w[1] = count;
+    SwVal mat = sw_materialize_field_payload(p, payload, inner, line);
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = type;
+    out.n = 3;
+    out.w[0] = tag;
+    out.w[1] = mat.w[0];
+    out.w[2] = count;
+    return out;
+}
+
+/* S9a/S9b/S11a: String, [Int] and optional String/[Int] method parameters get
+ * private bounded copies at entry, like free-function parameters. */
+static void sw_copy_value_param(SwiftParser *p, SwVar *v, int type, int line) {
+    if (sw_is_array(p, type)) {
+        uint32_t off = sw_array_alloc_site(p, SW_MAX_ARRAY, "array parameter",
+                                           line);
+        uint16_t src = sw_read_slot(v->slots[0]);
+        uint16_t count = sw_read_slot(v->slots[1]);
+        uint16_t dst = sw_glob_addr(off);
+        sw_array_copy_dynamic(p, dst, src, count, line);
+        sw_write_slot(v->slots[0], dst);
+        return;
+    }
+    if (sw_is_string(p, type)) {
+        uint32_t off = sw_string_alloc_site(p, SW_MAX_STRING, "string parameter",
+                                            line);
+        uint16_t src = sw_read_slot(v->slots[0]);
+        uint16_t len = sw_read_slot(v->slots[1]);
+        uint16_t dst = sw_glob_addr(off);
+        sw_array_copy_dynamic(p, dst, src, len, line);
+        sw_write_slot(v->slots[0], dst);
+        return;
+    }
+    int inner = sw_optional_aggregate_inner(p, type);
+    if (inner >= 0) {
+        uint32_t off = sw_is_string(p, inner)
+            ? sw_string_alloc_site(p, SW_MAX_STRING, "string parameter", line)
+            : sw_array_alloc_site(p, SW_MAX_ARRAY, "array parameter", line);
+        uint16_t tag = sw_read_slot(v->slots[0]);
+        uint16_t src = sw_read_slot(v->slots[1]);
+        uint16_t count = sw_read_slot(v->slots[2]);
+        uint16_t safe = sw_node(OP_MUX, FLAG_PURE, 0, count, sw_const(0),
+                                tag, 0);
+        uint16_t dst = sw_glob_addr(off);
+        sw_array_copy_dynamic(p, dst, src, safe, line);
+        sw_write_slot(v->slots[1], dst);
+        sw_write_slot(v->slots[2], safe);
+    }
+}
+
+static void sw_store_optional_aggregate(SwiftParser *p, SwVar *v, SwVal value,
+                                        int line) {
+    value = sw_convert(p, value, v->type, line);
+    if (value.n != 3) cf_die(line, "swift: optional aggregate has the wrong shape");
+    uint16_t tag = value.w[0];
+    uint16_t count = sw_node(OP_MUX, FLAG_PURE, 0, value.w[2], sw_const(0),
+                             tag, 0);
+    uint16_t dst = sw_read_slot(v->slots[1]);
+    sw_array_copy_dynamic(p, dst, value.w[1], count, line);
+    sw_write_slot(v->slots[0], tag);
+    sw_write_slot(v->slots[2], count);
+}
+
 static int sw_is_param(SwiftParser *p, int type) {
     return type >= 0 && p->types[type].kind == SW_T_PARAM;
 }
@@ -1146,6 +1251,17 @@ static int sw_is_param(SwiftParser *p, int type) {
 static SwGenericType *sw_gen_type_find(SwiftParser *p, const char *name);
 static int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
                                        const int *args, int nargs, int line);
+static void sw_declare_generic_method(SwiftParser *p, SwFunc *m,
+                                      const char *name, int owner_kind,
+                                      int owner_index, int method_index,
+                                      int is_mutating, int line);
+static void sw_infer_conformer_associatives(SwiftParser *p, const char *kind,
+                                            const char *name, SwFunc *methods,
+                                            int nmethods, SwField *fields,
+                                            int nfields, int *protos,
+                                            int nproto, int *naliases,
+                                            char alias_names[SW_MAX_TYPEALIASES][48],
+                                            int *alias_types, int line);
 
 static int sw_type_has_param(SwiftParser *p, int type) {
     if (type < 0) return 0;
@@ -1829,11 +1945,11 @@ static int sw_parse_type(SwiftParser *p) {
             !strcmp(p->lex.t.text, "??"))) {
         if (p->generic_decl >= 0 && sw_is_param(p, t))
             cf_die(line, "swift: optional generic type parameter is not in the S8a subset");
-        if (sw_is_array(p, t))
-            cf_die(line, "swift: optional arrays are not in the S6a subset");
-        if (sw_is_string(p, t))
-            cf_die(line, "swift: optional strings are not in the S7a subset");
+        if (sw_is_optional(p, t) && sw_optional_aggregate_inner(p, t) >= 0)
+            cf_die(line, "swift: nested optional String/array is not in the S11a subset");
         int twice = !strcmp(p->lex.t.text, "??");
+        if (twice && (sw_is_string(p, t) || sw_is_array(p, t)))
+            cf_die(line, "swift: nested optional String/array is not in the S11a subset");
         sw_next(&p->lex);
         t = sw_type_intern(p, SW_T_OPTIONAL, 0, t);
         if (twice) t = sw_type_intern(p, SW_T_OPTIONAL, 0, t);
@@ -1921,10 +2037,8 @@ static int sw_subst_type(SwiftParser *p, int t, const int *args, int nargs) {
     }
     if (p->types[t].kind == SW_T_OPTIONAL) {
         int inner = sw_subst_type(p, p->types[t].inner, args, nargs);
-        if (sw_is_array(p, inner))
-            cf_die(0, "swift: optional arrays are not in the S6a subset");
-        if (sw_is_string(p, inner))
-            cf_die(0, "swift: optional strings are not in the S7a subset");
+        if (sw_is_optional(p, inner) && sw_optional_aggregate_inner(p, inner) >= 0)
+            cf_die(0, "swift: nested optional String/array is not in the S11a subset");
         return sw_type_intern(p, SW_T_OPTIONAL, 0, inner);
     }
     return t;
@@ -1974,6 +2088,24 @@ static void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     }
 }
 
+static void sw_check_generic_equalities(SwiftParser *p, const char *gname,
+                                        int neq, const int *eq_lhs,
+                                        const int *eq_rhs, const int *args,
+                                        int nargs, int line) {
+    for (int i = 0; i < neq; i++) {
+        int lt = sw_subst_type(p, eq_lhs[i], args, nargs);
+        int rt = sw_subst_type(p, eq_rhs[i], args, nargs);
+        if (lt != rt) {
+            char ls[48], rs[48];
+            sw_type_display(p, lt, ls, sizeof(ls));
+            sw_type_display(p, rt, rs, sizeof(rs));
+            cf_die(line,
+                   "swift: where equality constraint is not satisfied for '%s' (%s == %s)",
+                   gname, ls, rs);
+        }
+    }
+}
+
 static void sw_gen_method_to_func(SwiftParser *p, const SwGenMethod *gm,
                                   const int *args, int nargs, SwFunc *f,
                                   int line) {
@@ -2000,6 +2132,37 @@ static void sw_gen_method_to_func(SwiftParser *p, const SwGenMethod *gm,
     f->is_emitted = 0;
 }
 
+static void sw_instantiate_generic_type_method(SwiftParser *p, int tpl,
+                                               const SwGenMethod *gm,
+                                               const int *args, int nargs,
+                                               int owner_kind, int owner_index,
+                                               int method_index, SwFunc *m,
+                                               int line) {
+    (void)line;
+    SwSave saved = {p->lex.pos, p->lex.line, p->lex.t};
+    int saved_tpl = p->type_gen_active;
+    int saved_gen = p->generic_decl;
+    int saved_types[SW_MAX_GEN_PARAMS];
+    for (int k = 0; k < SW_MAX_GEN_PARAMS; k++)
+        saved_types[k] = p->type_gen_active_types[k];
+    p->type_gen_active = tpl;
+    for (int k = 0; k < SW_MAX_GEN_PARAMS; k++)
+        p->type_gen_active_types[k] = k < nargs ? args[k] : 0;
+    p->lex.pos = gm->sig_pos;
+    p->lex.line = gm->sig_line;
+    p->lex.t = gm->sig_tok;
+    sw_declare_generic_method(p, m, gm->name, owner_kind, owner_index,
+                              method_index, gm->is_mutating, gm->line);
+    m->is_emitted = 1;
+    p->lex.pos = saved.pos;
+    p->lex.line = saved.line;
+    p->lex.t = saved.t;
+    p->type_gen_active = saved_tpl;
+    for (int k = 0; k < SW_MAX_GEN_PARAMS; k++)
+        p->type_gen_active_types[k] = saved_types[k];
+    p->generic_decl = saved_gen;
+}
+
 /* S8c: monomorphize a generic struct/enum/class declaration for one type
  * argument vector, reusing existing concrete type/method paths. */
 static int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
@@ -2009,6 +2172,8 @@ static int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
                gt->name, gt->ntypes, nargs);
     sw_check_generic_constraints(p, gt->name, gt->tnames, gt->ntypes,
                                  gt->nconstraints, gt->constraints, args, line);
+    sw_check_generic_equalities(p, gt->name, gt->neq, gt->eq_lhs, gt->eq_rhs,
+                                args, nargs, line);
     int tpl = (int)(gt - p->gen_types);
     for (int i = 0; i < p->gen_type_inst_count; i++) {
         if (p->gen_type_inst_tpl[i] != tpl) continue;
@@ -2087,15 +2252,28 @@ static int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
         sd->total_nvals = off;
         if (gt->nmethods > SW_MAX_METHODS)
             cf_die(line, "swift: too many methods in generic type '%s'", gt->name);
-        for (int i = 0; i < gt->nmethods; i++)
-            sw_gen_method_to_func(p, &gt->methods[i], args, nargs,
-                                  &sd->methods[sd->nmethods++], line);
+        for (int i = 0; i < gt->nmethods; i++) {
+            if (gt->methods[i].is_generic) {
+                SwFunc *m = &sd->methods[sd->nmethods];
+                sw_instantiate_generic_type_method(p, tpl, &gt->methods[i],
+                                                   args, nargs, 1, idx,
+                                                   sd->nmethods, m, line);
+                sd->nmethods++;
+            } else {
+                sw_gen_method_to_func(p, &gt->methods[i], args, nargs,
+                                      &sd->methods[sd->nmethods++], line);
+            }
+        }
         sd->naliases = gt->naliases;
         for (int i = 0; i < gt->naliases && i < SW_MAX_TYPEALIASES; i++) {
             snprintf(sd->alias_names[i], sizeof(sd->alias_names[i]), "%s",
                      gt->alias_names[i]);
             sd->alias_types[i] = sw_subst_type(p, gt->alias_types[i], args, nargs);
         }
+        sw_infer_conformer_associatives(p, "struct", sd->name, sd->methods,
+                                        sd->nmethods, sd->fields, sd->nfields,
+                                        sd->protos, sd->nproto, &sd->naliases,
+                                        sd->alias_names, sd->alias_types, line);
         type_id = sd->type_id;
     } else if (gt->kind == 2) {
         if (p->enum_count == SW_MAX_ENUMS)
@@ -2139,15 +2317,28 @@ static int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
         }
         if (gt->nmethods > SW_MAX_METHODS)
             cf_die(line, "swift: too many methods in generic type '%s'", gt->name);
-        for (int i = 0; i < gt->nmethods; i++)
-            sw_gen_method_to_func(p, &gt->methods[i], args, nargs,
-                                  &en->methods[en->nmethods++], line);
+        for (int i = 0; i < gt->nmethods; i++) {
+            if (gt->methods[i].is_generic) {
+                SwFunc *m = &en->methods[en->nmethods];
+                sw_instantiate_generic_type_method(p, tpl, &gt->methods[i],
+                                                   args, nargs, 2, idx,
+                                                   en->nmethods, m, line);
+                en->nmethods++;
+            } else {
+                sw_gen_method_to_func(p, &gt->methods[i], args, nargs,
+                                      &en->methods[en->nmethods++], line);
+            }
+        }
         en->naliases = gt->naliases;
         for (int i = 0; i < gt->naliases && i < SW_MAX_TYPEALIASES; i++) {
             snprintf(en->alias_names[i], sizeof(en->alias_names[i]), "%s",
                      gt->alias_names[i]);
             en->alias_types[i] = sw_subst_type(p, gt->alias_types[i], args, nargs);
         }
+        sw_infer_conformer_associatives(p, "enum", en->name, en->methods,
+                                        en->nmethods, NULL, 0, en->protos,
+                                        en->nproto, &en->naliases,
+                                        en->alias_names, en->alias_types, line);
         type_id = en->type_id;
     } else if (gt->kind == 3) {
         if (p->class_count == SW_MAX_CLASSES)
@@ -2186,9 +2377,18 @@ static int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
         }
         if (gt->nmethods > SW_MAX_METHODS)
             cf_die(line, "swift: too many methods in generic type '%s'", gt->name);
-        for (int i = 0; i < gt->nmethods; i++)
-            sw_gen_method_to_func(p, &gt->methods[i], args, nargs,
-                                  &cd->methods[cd->nmethods++], line);
+        for (int i = 0; i < gt->nmethods; i++) {
+            if (gt->methods[i].is_generic) {
+                SwFunc *m = &cd->methods[cd->nmethods];
+                sw_instantiate_generic_type_method(p, tpl, &gt->methods[i],
+                                                   args, nargs, 3, idx,
+                                                   cd->nmethods, m, line);
+                cd->nmethods++;
+            } else {
+                sw_gen_method_to_func(p, &gt->methods[i], args, nargs,
+                                      &cd->methods[cd->nmethods++], line);
+            }
+        }
         if (cd->nfields > 0 && !cd->has_init)
             cf_die(line, "swift: class '%s' requires an explicit init", gt->name);
         cd->naliases = gt->naliases;
@@ -2197,6 +2397,10 @@ static int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
                      gt->alias_names[i]);
             cd->alias_types[i] = sw_subst_type(p, gt->alias_types[i], args, nargs);
         }
+        sw_infer_conformer_associatives(p, "class", cd->name, cd->methods,
+                                        cd->nmethods, cd->fields, cd->nfields,
+                                        cd->protos, cd->nproto, &cd->naliases,
+                                        cd->alias_names, cd->alias_types, line);
         type_id = cd->type_id;
     } else {
         cf_die(line, "swift: internal: unknown generic type kind");
@@ -2558,7 +2762,9 @@ static void sw_print_value(SwiftParser *p, int type, SwVal value, int line) {
         payload.type = inner;
         payload.n = inner_n;
         for (int i = 0; i < inner_n; i++) payload.w[i] = value.w[1 + i];
+        if (sw_is_string(p, inner)) sw_print_text(p, "\"");
         sw_print_value(p, inner, payload, line);
+        if (sw_is_string(p, inner)) sw_print_text(p, "\"");
         sw_print_text(p, ")");
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
         return;
@@ -2629,6 +2835,20 @@ static void sw_detach_return(SwiftParser *p, int ret_type, SwVal *r, int line) {
         uint16_t dst = sw_glob_addr(off);
         sw_array_copy_dynamic(p, dst, r->w[0], r->w[1], line);
         r->w[0] = dst;
+    } else {
+        int inner = sw_optional_aggregate_inner(p, ret_type);
+        if (inner < 0) return;
+        if (r->n != 3) cf_die(line, "swift: malformed optional aggregate return");
+        uint32_t off = sw_is_string(p, inner)
+            ? sw_string_alloc_site(p, SW_MAX_STRING, "optional string return", line)
+            : sw_array_alloc_site(p, SW_MAX_ARRAY, "optional array return", line);
+        uint16_t tag = r->w[0];
+        uint16_t count = sw_node(OP_MUX, FLAG_PURE, 0, r->w[2], sw_const(0),
+                                 tag, 0);
+        uint16_t dst = sw_glob_addr(off);
+        sw_array_copy_dynamic(p, dst, r->w[1], count, line);
+        r->w[1] = dst;
+        r->w[2] = count;
     }
 }
 
@@ -2721,6 +2941,8 @@ static SwFunc *sw_generic_instantiate(SwiftParser *p, SwGeneric *g, SwVal *args,
                    g->tnames[k], g->name);
     sw_check_generic_constraints(p, g->name, g->tnames, g->ntypes,
                                  g->nconstraints, g->constraints, types, line);
+    sw_check_generic_equalities(p, g->name, g->neq, g->eq_lhs, g->eq_rhs,
+                                types, g->ntypes, line);
     int gi = (int)(g - p->generics);
     for (int i = 0; i < p->gen_inst_count; i++) {
         if (p->gen_inst_generic[i] != gi) continue;
@@ -4347,6 +4569,43 @@ static SwVal sw_string_compare(SwiftParser *p, SwVal a, SwVal b,
     return out;
 }
 
+/* S11a: element-wise equality for optional [Int] comparisons. */
+static uint16_t sw_array_equal_wire(SwiftParser *p, SwVal a, SwVal b, int line) {
+    if (a.n != 2 || b.n != 2) cf_die(line, "swift: malformed array value");
+    unsigned res_slot = sw_new_slot(p->core);
+    unsigned i_slot = sw_new_slot(p->core);
+    sw_write_slot(res_slot, sw_const(0));
+    uint32_t loop = cf_new_label(line);
+    uint32_t differ = cf_new_label(line);
+    uint32_t done = cf_new_label(line);
+    uint16_t count_eq = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                                a.w[1], b.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, count_eq, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    sw_write_slot(res_slot, sw_const(1));
+    sw_write_slot(i_slot, sw_const(0));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+    uint16_t i = sw_read_slot(i_slot);
+    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i,
+                            a.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    uint16_t a_addr = sw_array_elem_addr(p, a.w[0], i, line);
+    uint16_t b_addr = sw_array_elem_addr(p, b.w[0], i, line);
+    uint16_t av = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), a_addr,
+                          WIRE_NONE, WIRE_NONE, 0);
+    uint16_t bv = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), b_addr,
+                          WIRE_NONE, WIRE_NONE, 0);
+    uint16_t eq = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, av, bv,
+                          WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, eq, WIRE_NONE, WIRE_NONE, (int32_t)differ);
+    sw_write_slot(i_slot, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1),
+                                  WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)differ);
+    sw_write_slot(res_slot, sw_const(0));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    return sw_read_slot(res_slot);
+}
+
 static SwVal sw_string_has_affix(SwiftParser *p, SwVal s, SwVal affix,
                                  int suffix, int line) {
     if (s.n != 2 || affix.n != 2) cf_die(line, "swift: malformed String value");
@@ -4877,6 +5136,7 @@ static SwVal sw_primary(SwiftParser *p) {
                 SwVal cv = sw_convert(p, parts[i], sd->fields[i].type, line);
                 int fn = sw_type_nvals(p, sd->fields[i].type);
                 if (cv.n != fn) cf_die(line, "swift: tuple element has the wrong shape");
+                cv = sw_copy_aggregate_field(p, cv, sd->fields[i].type, line);
                 for (int j = 0; j < fn; j++)
                     out.w[sd->field_off[i] + j] = cv.w[j];
             }
@@ -5504,7 +5764,11 @@ static SwVal sw_unary(SwiftParser *p) {
 
 static SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
                        int line) {
-    if (sw_is_string(p, left.type) || sw_is_string(p, right.type)) {
+    int has_opt_operand = sw_is_optional(p, left.type) ||
+                          sw_is_optional(p, right.type) ||
+                          left.type == -1 || right.type == -1;
+    if (!has_opt_operand &&
+        (sw_is_string(p, left.type) || sw_is_string(p, right.type))) {
         if (!sw_is_string(p, left.type) || !sw_is_string(p, right.type))
             cf_die(line, "swift: string operators require two String values");
         if (left.n != 2 || right.n != 2)
@@ -5530,6 +5794,23 @@ static SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
         if (left.type < 0 || !sw_is_optional(p, left.type))
             cf_die(line, "swift: left side of nil-coalescing must be an optional");
         int inner = p->types[left.type].inner;
+        if (sw_is_optional(p, right.type)) {
+            if (p->types[right.type].inner != inner)
+                cf_die(line, "swift: nil-coalescing optionals have different payload types");
+            int n = sw_type_nvals(p, inner);
+            if (left.n != 1 + n || right.n != 1 + n)
+                cf_die(line, "swift: nil-coalescing operands have the wrong shape");
+            SwVal r;
+            memset(&r, 0, sizeof(r));
+            r.type = left.type;
+            r.n = 1 + n;
+            r.w[0] = sw_node(OP_OR, FLAG_PURE, 0, left.w[0], right.w[0],
+                             WIRE_NONE, 0);
+            for (int i = 0; i < n; i++)
+                r.w[1 + i] = sw_node(OP_MUX, FLAG_PURE, 0, left.w[1 + i],
+                                     right.w[1 + i], left.w[0], 0);
+            return r;
+        }
         right = sw_convert(p, right, inner, line);
         int n = sw_type_nvals(p, inner);
         if (left.n != 1 + n || right.n != n)
@@ -5580,18 +5861,57 @@ static SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
                              sw_const(0), WIRE_NONE, 0);
             return r;
         }
+        if (left.type != -1 && right.type != -1 &&
+            !sw_is_optional(p, left.type) && sw_is_optional(p, right.type))
+            left = sw_convert(p, left, right.type, line);
+        else if (left.type != -1 && right.type != -1 &&
+                 sw_is_optional(p, left.type) && !sw_is_optional(p, right.type))
+            right = sw_convert(p, right, left.type, line);
         if (sw_is_optional(p, left.type) && sw_is_optional(p, right.type)) {
             if (p->types[left.type].inner != p->types[right.type].inner)
                 cf_die(line, "swift: comparing optionals of different types");
-            int n = sw_type_nvals(p, p->types[left.type].inner);
+            int inner = p->types[left.type].inner;
+            int n = sw_type_nvals(p, inner);
             if (left.n != 1 + n || right.n != 1 + n)
                 cf_die(line, "swift: malformed optional comparison");
-            uint16_t eq = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
-                                  left.w[0], right.w[0], WIRE_NONE, 0);
-            for (int i = 1; i <= n; i++) {
-                uint16_t c = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
-                                     left.w[i], right.w[i], WIRE_NONE, 0);
-                eq = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, eq, c, WIRE_NONE, 0);
+            uint16_t eq;
+            if (sw_is_string(p, inner) || sw_is_array(p, inner)) {
+                if (n != 2)
+                    cf_die(line, "swift: malformed optional aggregate comparison");
+                SwVal lp, rp;
+                memset(&lp, 0, sizeof(lp));
+                memset(&rp, 0, sizeof(rp));
+                lp.type = rp.type = inner;
+                lp.n = rp.n = 2;
+                lp.w[0] = left.w[1];
+                lp.w[1] = left.w[2];
+                rp.w[0] = right.w[1];
+                rp.w[1] = right.w[2];
+                uint16_t content = sw_is_string(p, inner)
+                    ? sw_string_compare(p, lp, rp, "==", line).w[0]
+                    : sw_array_equal_wire(p, lp, rp, line);
+                uint16_t both_nil = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0,
+                    sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, left.w[0],
+                            sw_const(0), WIRE_NONE, 0),
+                    sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, right.w[0],
+                            sw_const(0), WIRE_NONE, 0), WIRE_NONE, 0);
+                uint16_t both_some = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0,
+                    sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, left.w[0],
+                            sw_const(1), WIRE_NONE, 0),
+                    sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, right.w[0],
+                            sw_const(1), WIRE_NONE, 0), WIRE_NONE, 0);
+                eq = sw_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, both_nil,
+                             sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0,
+                                     both_some, content, WIRE_NONE, 0),
+                             WIRE_NONE, 0);
+            } else {
+                eq = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                             left.w[0], right.w[0], WIRE_NONE, 0);
+                for (int i = 1; i <= n; i++) {
+                    uint16_t c = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                                         left.w[i], right.w[i], WIRE_NONE, 0);
+                    eq = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, eq, c, WIRE_NONE, 0);
+                }
             }
             if (!strcmp(op, "==")) r.w[0] = eq;
             else r.w[0] = sw_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0, eq,
@@ -5870,6 +6190,24 @@ static void sw_add_local(SwiftParser *p, const char *name, int type, SwVal value
         sw_string_store(p, v, value, line);
         return;
     }
+    int opt_inner = sw_optional_aggregate_inner(p, type);
+    if (opt_inner >= 0) {
+        uint32_t off = sw_is_string(p, opt_inner)
+            ? sw_string_alloc_site(p, SW_MAX_STRING, "optional string local", line)
+            : sw_array_alloc_site(p, SW_MAX_ARRAY, "optional array local", line);
+        value = sw_convert(p, value, type, line);
+        if (value.n != 3)
+            cf_die(line, "swift: malformed optional aggregate value");
+        uint16_t tag = value.w[0];
+        uint16_t count = sw_node(OP_MUX, FLAG_PURE, 0, value.w[2],
+                                 sw_const(0), tag, 0);
+        uint16_t dst = sw_glob_addr(off);
+        sw_array_copy_dynamic(p, dst, value.w[1], count, line);
+        sw_write_slot(v->slots[0], tag);
+        sw_write_slot(v->slots[1], dst);
+        sw_write_slot(v->slots[2], count);
+        return;
+    }
     sw_write_var(p, v, value);
 }
 
@@ -5964,6 +6302,11 @@ static void sw_assign_pattern(SwiftParser *p, const SwPat *pat, int node,
         SwVal cv = sw_convert(p, value, v->type, n->line);
         if (sw_is_array(p, v->type)) {
             sw_array_store(p, v, cv, n->line);
+            (void)line;
+            return;
+        }
+        if (sw_optional_aggregate_inner(p, v->type) >= 0) {
+            sw_store_optional_aggregate(p, v, cv, n->line);
             (void)line;
             return;
         }
@@ -6149,8 +6492,13 @@ static int sw_switch_pattern(SwiftParser *p, SwSPat *sp, int type, int bind_mode
             int ln = p->lex.t.line;
             snprintf(name, sizeof(name), "%s", p->lex.t.text);
             sw_next(&p->lex);
-            if (!sw_accept_sym(p, "?"))
-                cf_die(ln, "swift: optional binding pattern '%s' must be followed by '?'", name);
+            if (!sw_accept_sym(p, "?")) {
+                if (!bind_mode)
+                    cf_die(ln, "swift: optional binding pattern '%s' must be followed by '?'", name);
+                int id = sw_spat_add(sp, SW_SK_BIND, ln);
+                snprintf(sp->nodes[id].name, sizeof(sp->nodes[id].name), "%s", name);
+                return id;
+            }
             int child;
             if (!strcmp(name, "_"))
                 child = sw_spat_add(sp, SW_SK_WILD, ln);
@@ -6867,6 +7215,12 @@ static void sw_stmt(SwiftParser *p) {
                 sw_array_store(p, v, value, path_line);
                 return;
             }
+            if (sw_optional_aggregate_inner(p, v->type) >= 0) {
+                if (path_n != 0)
+                    cf_die(path_line, "swift: optional members are not assignable");
+                sw_store_optional_aggregate(p, v, value, path_line);
+                return;
+            }
             if (p->in_value_method && !p->in_mutating_method &&
                 !strcmp(name.text, "self") &&
                 (sw_is_struct(p, v->type) || sw_is_enum(p, v->type)))
@@ -7131,27 +7485,35 @@ static void sw_parse_where_clause(SwiftParser *p, int ntypes,
                                   char tnames[SW_MAX_GEN_PARAMS][48],
                                   int nconstraints[SW_MAX_GEN_PARAMS],
                                   int constraints[SW_MAX_GEN_PARAMS][SW_MAX_CONSTRAINTS],
-                                  int line) {
+                                  int *neq, int *eq_lhs, int *eq_rhs, int line) {
+    (void)tnames;
     if (!(p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "where")))
         return;
     sw_next(&p->lex);
     for (;;) {
-        if (p->lex.t.kind != SW_ID)
+        if (!(p->lex.t.kind == SW_ID ||
+              (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "["))))
             cf_die(p->lex.t.line,
-                   "swift: expected a generic type parameter after 'where'");
-        char tn[48];
-        snprintf(tn, sizeof(tn), "%s", p->lex.t.text);
-        int k = -1;
-        for (int i = 0; i < ntypes; i++)
-            if (!strcmp(tnames[i], tn)) { k = i; break; }
-        if (k < 0)
-            cf_die(p->lex.t.line,
-                   "swift: unknown generic type parameter '%s' in where clause", tn);
-        sw_next(&p->lex);
-        if (!sw_accept_sym(p, ":"))
+                   "swift: expected a generic type pattern after 'where'");
+        int lhs = sw_parse_type(p);
+        if (sw_accept_sym(p, ":")) {
+            if (p->types[lhs].kind != SW_T_PARAM ||
+                p->types[lhs].ref < 0 || p->types[lhs].ref >= ntypes)
+                cf_die(line,
+                       "swift: where protocol constraints must start with a generic type parameter");
+            int k = p->types[lhs].ref;
+            sw_parse_protocol_constraints(p, &nconstraints[k], constraints[k], line);
+        } else if (sw_accept_sym(p, "==")) {
+            if (*neq == SW_MAX_GEN_EQS)
+                cf_die(line, "swift: too many where equality constraints");
+            int rhs = sw_parse_type(p);
+            eq_lhs[*neq] = lhs;
+            eq_rhs[*neq] = rhs;
+            (*neq)++;
+        } else {
             cf_die(line,
-                   "swift: where clauses support protocol constraints 'T: P' only in the S8d subset");
-        sw_parse_protocol_constraints(p, &nconstraints[k], constraints[k], line);
+                   "swift: where clauses support 'T: P' or 'T.Assoc == Type' constraints");
+        }
         if (!sw_accept_sym(p, ",")) break;
     }
 }
@@ -7179,9 +7541,10 @@ static void sw_declare_generic_method(SwiftParser *p, SwFunc *m,
     unsigned nparams = 0;
     int ret_type = 0;
     (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, line);
-    p->generic_decl = -1;
     sw_parse_where_clause(p, g->ntypes, g->tnames, g->nconstraints,
-                          g->constraints, line);
+                          g->constraints, &g->neq, g->eq_lhs, g->eq_rhs,
+                          line);
+    p->generic_decl = -1;
     for (int k = 0; k < g->ntypes; k++) {
         int used = 0;
         for (unsigned i = 0; i < nparams; i++)
@@ -7276,9 +7639,23 @@ static void sw_parse_gen_method(SwiftParser *p, SwGenMethod *gm,
     snprintf(gm->name, sizeof(gm->name), "%s", mname);
     gm->is_mutating = is_mutating;
     gm->line = line;
-    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<"))
-        cf_die(p->lex.t.line,
-               "swift: generic methods inside generic types are not in the S8c subset");
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
+        /* S11b: replay this header when the enclosing generic type is
+         * instantiated so outer parameters resolve to concrete types. */
+        gm->is_generic = 1;
+        SwSave save = {p->lex.pos, p->lex.line, p->lex.t};
+        gm->sig_pos = save.pos;
+        gm->sig_line = save.line;
+        gm->sig_tok = save.t;
+        while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{"))) {
+            if (p->lex.t.kind == SW_EOF)
+                cf_die(line, "swift: unterminated generic method '%s'", mname);
+            sw_next(&p->lex);
+        }
+        sw_skip_block(p);
+        (void)sw_accept_sym(p, ";");
+        return;
+    }
     char params[16][48];
     int ptypes[16];
     unsigned nparams = 0;
@@ -7287,7 +7664,8 @@ static void sw_parse_gen_method(SwiftParser *p, SwGenMethod *gm,
     if (p->generic_type_decl >= 0) {
         SwGenericType *gt = &p->gen_types[p->generic_type_decl];
         sw_parse_where_clause(p, gt->ntypes, gt->tnames, gt->nconstraints,
-                              gt->constraints, line);
+                              gt->constraints, &gt->neq, gt->eq_lhs, gt->eq_rhs,
+                              line);
     } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "where")) {
         cf_die(p->lex.t.line, "swift: generic constraints are not in the S8a subset");
     }
@@ -7511,8 +7889,6 @@ static void sw_declare_generic_type(SwiftParser *p, int kind, const char *name,
     const char *kind_name = kind == 1 ? "struct" : kind == 2 ? "enum" : "class";
     if (sw_accept_sym(p, ":"))
         sw_parse_proto_list(p, gt->protos, &gt->nproto, kind_name, name, line);
-    sw_parse_where_clause(p, tmp.ntypes, tmp.tnames, tmp.nconstraints,
-                          tmp.constraints, line);
     gt->ntypes = tmp.ntypes;
     for (int i = 0; i < tmp.ntypes; i++) {
         snprintf(gt->tnames[i], sizeof(gt->tnames[i]), "%s", tmp.tnames[i]);
@@ -7522,6 +7898,9 @@ static void sw_declare_generic_type(SwiftParser *p, int kind, const char *name,
     }
     p->gen_type_count++;
     p->generic_type_decl = gi;
+    sw_parse_where_clause(p, gt->ntypes, gt->tnames, gt->nconstraints,
+                          gt->constraints, &gt->neq, gt->eq_lhs, gt->eq_rhs,
+                          line);
     sw_parse_generic_type_body(p, gt);
     p->generic_type_decl = -1;
 }
@@ -7533,10 +7912,8 @@ static int sw_subst_protocol_type(SwiftParser *p, int t, int naliases,
     if (p->types[t].kind == SW_T_OPTIONAL) {
         int inner = sw_subst_protocol_type(p, p->types[t].inner, naliases,
                                            alias_names, alias_types, line);
-        if (sw_is_array(p, inner))
-            cf_die(line, "swift: optional arrays are not in the S6a subset");
-        if (sw_is_string(p, inner))
-            cf_die(line, "swift: optional strings are not in the S7a subset");
+        if (sw_is_optional(p, inner) && sw_optional_aggregate_inner(p, inner) >= 0)
+            cf_die(line, "swift: nested optional String/array is not in the S11a subset");
         return sw_type_intern(p, SW_T_OPTIONAL, 0, inner);
     }
     if (p->types[t].kind == SW_T_ASSOC) {
@@ -7550,6 +7927,98 @@ static int sw_subst_protocol_type(SwiftParser *p, int t, int naliases,
         cf_die(line, "swift: missing implementation of associated type '%s'", aname);
     }
     return t;
+}
+
+static int sw_assoc_pattern_candidate(SwiftParser *p, int pat, int proto,
+                                      int ai, int actual, int *out) {
+    if (pat < 0) return 0;
+    SwType *pt = &p->types[pat];
+    if (pt->kind == SW_T_ASSOC) {
+        if (pt->ref == proto && pt->inner == ai) {
+            *out = actual;
+            return 1;
+        }
+        return 0;
+    }
+    if (pt->kind == SW_T_OPTIONAL && actual >= 0 &&
+        p->types[actual].kind == SW_T_OPTIONAL)
+        return sw_assoc_pattern_candidate(p, pt->inner, proto, ai,
+                                          p->types[actual].inner, out);
+    return 0;
+}
+
+/* S11b: infer missing associatedtype aliases for a conformer from protocol
+ * property and method requirement signatures before conformance validation. */
+static void sw_infer_conformer_associatives(SwiftParser *p, const char *kind,
+                                            const char *name, SwFunc *methods,
+                                            int nmethods, SwField *fields,
+                                            int nfields, int *protos,
+                                            int nproto, int *naliases,
+                                            char alias_names[SW_MAX_TYPEALIASES][48],
+                                            int *alias_types, int line) {
+    for (int pi = 0; pi < nproto; pi++) {
+        int proto = protos[pi];
+        SwProtocol *pr = &p->protocols[proto];
+        for (int ai = 0; ai < pr->nassocs; ai++) {
+            const char *aname = pr->assoc_names[ai];
+            int have = 0;
+            for (int k = 0; k < *naliases; k++)
+                if (!strcmp(alias_names[k], aname)) { have = 1; break; }
+            if (have) continue;
+            int inferred = -1;
+            for (int ri = 0; ri < pr->nmethods; ri++) {
+                SwFunc *req = &pr->methods[ri];
+                int mi = sw_methods_find(methods, nmethods, req->name);
+                if (mi < 0) continue;
+                SwFunc *got = &methods[mi];
+                if (got->is_generic) continue;
+                for (int k = 0; k < req->nparams; k++) {
+                    int cand;
+                    if (sw_assoc_pattern_candidate(p, req->ptypes[k], proto,
+                                                   ai, got->ptypes[k], &cand)) {
+                        if (inferred >= 0 && inferred != cand)
+                            cf_die(line,
+                                   "swift: associated type '%s' is inferred inconsistently for %s '%s'",
+                                   aname, kind, name);
+                        inferred = cand;
+                    }
+                }
+                int cand;
+                if (sw_assoc_pattern_candidate(p, req->ret_type, proto, ai,
+                                               got->ret_type, &cand)) {
+                    if (inferred >= 0 && inferred != cand)
+                        cf_die(line,
+                               "swift: associated type '%s' is inferred inconsistently for %s '%s'",
+                               aname, kind, name);
+                    inferred = cand;
+                }
+            }
+            for (int ri = 0; ri < pr->nprops; ri++) {
+                SwProtoProp *req = &pr->props[ri];
+                int fi = -1;
+                for (int k = 0; k < nfields; k++)
+                    if (!strcmp(fields[k].name, req->name)) { fi = k; break; }
+                if (fi < 0) continue;
+                int cand;
+                if (sw_assoc_pattern_candidate(p, req->type, proto, ai,
+                                               fields[fi].type, &cand)) {
+                    if (inferred >= 0 && inferred != cand)
+                        cf_die(line,
+                               "swift: associated type '%s' is inferred inconsistently for %s '%s'",
+                               aname, kind, name);
+                    inferred = cand;
+                }
+            }
+            if (inferred >= 0) {
+                if (*naliases == SW_MAX_TYPEALIASES)
+                    cf_die(line, "swift: too many typealiases");
+                snprintf(alias_names[*naliases], sizeof(alias_names[0]), "%s",
+                         aname);
+                alias_types[*naliases] = inferred;
+                (*naliases)++;
+            }
+        }
+    }
 }
 
 static void sw_validate_conformance(SwiftParser *p, const char *kind,
@@ -7642,6 +8111,10 @@ static void sw_validate_properties(SwiftParser *p, const char *kind, const char 
 static void sw_validate_all_conformers(SwiftParser *p) {
     for (int i = 0; i < p->enum_count; i++) {
         SwEnum *en = &p->enums[i];
+        sw_infer_conformer_associatives(p, "enum", en->name, en->methods,
+                                        en->nmethods, NULL, 0, en->protos,
+                                        en->nproto, &en->naliases,
+                                        en->alias_names, en->alias_types, 0);
         sw_validate_conformance(p, "enum", en->name, en->methods, en->nmethods,
                                 en->protos, en->nproto, en->naliases,
                                 en->alias_names, en->alias_types, 0);
@@ -7652,6 +8125,10 @@ static void sw_validate_all_conformers(SwiftParser *p) {
     for (int i = 0; i < p->struct_count; i++) {
         SwStruct *sd = &p->structs[i];
         if (sd->is_tuple) continue;
+        sw_infer_conformer_associatives(p, "struct", sd->name, sd->methods,
+                                        sd->nmethods, sd->fields, sd->nfields,
+                                        sd->protos, sd->nproto, &sd->naliases,
+                                        sd->alias_names, sd->alias_types, 0);
         sw_validate_conformance(p, "struct", sd->name, sd->methods, sd->nmethods,
                                 sd->protos, sd->nproto, sd->naliases,
                                 sd->alias_names, sd->alias_types, 0);
@@ -7661,6 +8138,10 @@ static void sw_validate_all_conformers(SwiftParser *p) {
     }
     for (int i = 0; i < p->class_count; i++) {
         SwClass *cd = &p->classes[i];
+        sw_infer_conformer_associatives(p, "class", cd->name, cd->methods,
+                                        cd->nmethods, cd->fields, cd->nfields,
+                                        cd->protos, cd->nproto, &cd->naliases,
+                                        cd->alias_names, cd->alias_types, 0);
         sw_validate_conformance(p, "class", cd->name, cd->methods, cd->nmethods,
                                 cd->protos, cd->nproto, cd->naliases,
                                 cd->alias_names, cd->alias_types, 0);
@@ -8431,6 +8912,8 @@ static void sw_actor_def(SwiftParser *p) {
                 cf_die(fline, "swift: array fields are not in the S6a subset");
             if (sw_is_string(p, ftype))
                 cf_die(fline, "swift: string fields are not in the S7a subset");
+            if (sw_optional_aggregate_inner(p, ftype) >= 0)
+                cf_die(fline, "swift: optional String/array fields in actors are not in the S11a subset");
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "="))
                 cf_die(fline, "swift: actor field default values are not in the S5b subset; assign in init");
             int fn = sw_type_nvals(p, ftype);
@@ -8518,9 +9001,9 @@ static void sw_declare_generic_function(SwiftParser *p, SwToken name, int line) 
     int ret_type = 0;
     (void)sw_parse_signature(p, g->pnames, g->ptypes, &nparams, &ret_type, line);
     p->inout_allowed = 0;
-    p->generic_decl = -1;
     sw_parse_where_clause(p, g->ntypes, g->tnames, g->nconstraints,
-                          g->constraints, line);
+                          g->constraints, &g->neq, g->eq_lhs, g->eq_rhs, line);
+    p->generic_decl = -1;
     g->nparams = (int)nparams;
     g->ret_type = ret_type;
     g->inout_mask = p->sig_inout_mask;
@@ -8624,36 +9107,18 @@ static void sw_emit_free_function_body(SwiftParser *p, const char *func_name,
         v->type = ptypes[i];
         v->n = sw_type_nvals(p, ptypes[i]);
         for (int j = 0; j < v->n; j++) v->slots[j] = (unsigned)slot++;
-        if (sw_is_array(p, ptypes[i])) {
-            if ((inout_mask >> i) & 1u) {
-                /* S6d: borrow the caller's pointer/count so element writes
-                 * land in the caller's storage; no private copy is made.
-                 * S6f: remember the count slot so the return path can send
-                 * the live count back for whole-array replacement. */
-                v->is_inout = 1;
-                if (p->ninout_count == 16)
-                    cf_die(line, "swift: too many inout parameters");
-                p->inout_count_slots[p->ninout_count++] = v->slots[1];
-                continue;
-            }
-            uint32_t off = sw_array_alloc_site(p, SW_MAX_ARRAY,
-                                               "array parameter", line);
-            uint16_t src = sw_read_slot(v->slots[0]);
-            uint16_t count = sw_read_slot(v->slots[1]);
-            uint16_t dst = sw_glob_addr(off);
-            sw_array_copy_dynamic(p, dst, src, count, line);
-            sw_write_slot(v->slots[0], dst);
-        } else if (sw_is_string(p, ptypes[i])) {
-            /* S7c: like arrays, a String parameter gets a private bounded
-             * copy so the callee cannot observe later caller reassignment. */
-            uint32_t off = sw_string_alloc_site(p, SW_MAX_STRING,
-                                                "string parameter", line);
-            uint16_t src = sw_read_slot(v->slots[0]);
-            uint16_t len = sw_read_slot(v->slots[1]);
-            uint16_t dst = sw_glob_addr(off);
-            sw_array_copy_dynamic(p, dst, src, len, line);
-            sw_write_slot(v->slots[0], dst);
+        if (sw_is_array(p, ptypes[i]) && ((inout_mask >> i) & 1u)) {
+            /* S6d: borrow the caller's pointer/count so element writes
+             * land in the caller's storage; no private copy is made.
+             * S6f: remember the count slot so the return path can send
+             * the live count back for whole-array replacement. */
+            v->is_inout = 1;
+            if (p->ninout_count == 16)
+                cf_die(line, "swift: too many inout parameters");
+            p->inout_count_slots[p->ninout_count++] = v->slots[1];
+            continue;
         }
+        sw_copy_value_param(p, v, ptypes[i], line);
     }
     sw_block(p);
     sw_emit_return(p, 0, (SwVal){0}, line);
@@ -8789,6 +9254,28 @@ static void sw_emit_generic_instance(SwiftParser *p, int idx) {
     for (int k = 0; k < SW_MAX_GEN_PARAMS; k++)
         saved_tpl_types[k] = p->type_gen_active_types[k];
     p->type_gen_active = -1;
+    if (g->owner_kind == 1) {
+        SwStruct *owner = &p->structs[g->owner_index];
+        if (owner->from_generic) {
+            p->type_gen_active = owner->gen_tpl;
+            for (int k = 0; k < SW_MAX_GEN_PARAMS; k++)
+                p->type_gen_active_types[k] = owner->gen_types[k];
+        }
+    } else if (g->owner_kind == 2) {
+        SwEnum *owner = &p->enums[g->owner_index];
+        if (owner->from_generic) {
+            p->type_gen_active = owner->gen_tpl;
+            for (int k = 0; k < SW_MAX_GEN_PARAMS; k++)
+                p->type_gen_active_types[k] = owner->gen_types[k];
+        }
+    } else if (g->owner_kind == 3) {
+        SwClass *owner = &p->classes[g->owner_index];
+        if (owner->from_generic) {
+            p->type_gen_active = owner->gen_tpl;
+            for (int k = 0; k < SW_MAX_GEN_PARAMS; k++)
+                p->type_gen_active_types[k] = owner->gen_types[k];
+        }
+    }
     p->gen_active_generic = gi;
     for (int k = 0; k < SW_MAX_GEN_PARAMS; k++)
         p->gen_active_types[k] = k < g->ntypes ? p->gen_inst_types[idx][k] : 0;
@@ -8874,28 +9361,6 @@ static void sw_check_callable_sig(SwFunc *f, int ptypes[16], unsigned nparams,
             cf_die(line, "swift: method '%s' parameter type changed between passes", f->name);
     if (ret_type != f->ret_type)
         cf_die(line, "swift: method '%s' return type changed between passes", f->name);
-}
-
-/* S9a/S9b: String and [Int] method parameters get private bounded copies at
- * entry, like free-function parameters. */
-static void sw_copy_value_param(SwiftParser *p, SwVar *v, int type, int line) {
-    if (sw_is_array(p, type)) {
-        uint32_t off = sw_array_alloc_site(p, SW_MAX_ARRAY, "array parameter",
-                                           line);
-        uint16_t src = sw_read_slot(v->slots[0]);
-        uint16_t count = sw_read_slot(v->slots[1]);
-        uint16_t dst = sw_glob_addr(off);
-        sw_array_copy_dynamic(p, dst, src, count, line);
-        sw_write_slot(v->slots[0], dst);
-    } else if (sw_is_string(p, type)) {
-        uint32_t off = sw_string_alloc_site(p, SW_MAX_STRING, "string parameter",
-                                            line);
-        uint16_t src = sw_read_slot(v->slots[0]);
-        uint16_t len = sw_read_slot(v->slots[1]);
-        uint16_t dst = sw_glob_addr(off);
-        sw_array_copy_dynamic(p, dst, src, len, line);
-        sw_write_slot(v->slots[0], dst);
-    }
 }
 
 static void sw_emit_default_callable(SwiftParser *p, SwProtocol *pr, SwFunc *f,

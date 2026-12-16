@@ -22,6 +22,22 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift S11a optional String and array values**: added `String?` and
+  `[Int]?` locals, parameters, returns, methods/protocols, generic fields and
+  stored fields/enum payloads with nil, optional binding, `??`, force unwrap,
+  content-aware optional equality and quoted optional String printing. Payload
+  copies reuse bounded string/array storage; optional fields materialize
+  through the field arena. Nested optional aggregates and optional aggregate
+  actor fields remain diagnosed; added oracle, diagnostic, native, Verilator
+  and Yosys tests.
+- **Swift S11b generic completeness**: added generic methods inside generic
+  types with per-instance header replay and both enclosing/method type
+  environments, `where` same-type equality constraints (`T.Assoc == Type`,
+  `T == U`) validated at instantiation, and associated-type inference from
+  conformers' property/method requirement signatures (with conflict
+  diagnostics). Generic initializers inside generic types and existential
+  protocols with associated types remain diagnosed; added oracle, diagnostic
+  and native tests plus updated docs.
 - **Swift S10a/S10b stored String and array fields, enum payloads and protocol
   properties**: added `String` and `[Int]` stored fields to concrete and
   generic structs/classes, enum payloads, and protocol properties with tagged

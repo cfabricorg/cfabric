@@ -209,8 +209,8 @@ def main():
          "empty array literals are not in the S6a subset"),
         ("var a: [Bool] = [true]; print(1)",
          "array element type must be Int"),
-        ("var a: [Int]? = nil; print(1)",
-         "optional arrays are not in the S6a subset"),
+        ("var a: [Int]?? = nil; print(1)",
+         "nested optional String/array is not in the S11a subset"),
         ("var a = [1, 2, 3]; print(a.count())",
          "array count is a property, not a method"),
         ("let p = ([1, 2], 3); print(1)",
@@ -278,8 +278,10 @@ def main():
         ("var a = [1]; a.sort()", "array method 'sort' is not in the S6e subset"),
         ("actor A { init() {}; func f(_ s: String) -> Int { return s.count } }; print(1)",
          "actor 'A' method parameters must be Int"),
-        ("var s: String? = nil; print(1)",
-         "optional strings are not in the S7a subset"),
+        ("var s: String?? = nil; print(1)",
+         "nested optional String/array is not in the S11a subset"),
+        ("actor A { var s: String?; init() { self.s = nil } }; print(1)",
+         "optional String/array fields in actors are not in the S11a subset"),
         ("actor A { var s: String; init() { self.s = \"a\" } }; print(1)",
          "string fields are not in the S7a subset"),
         ("let t = (\"a\", 1); print(1)",
@@ -357,9 +359,9 @@ def main():
         ("struct Box<T> { var value: T }\n"
          "func f<T>(_ x: Box<T>) -> T { return x.value }\nprint(1)",
          "generic type argument containing a type parameter is not in the S8c subset"),
-        ("struct Box<T> { var value: T; func f<U>(_ u: U) -> U { return u } }\n"
+        ("class Box<T> { init<U>(_ u: U) {} }\n"
          "print(1)",
-         "generic methods inside generic types are not in the S8c subset"),
+         "generic initializers are not in the S8b subset"),
         ("struct Box<T> { var value: T }\nlet x = Box(value: nil)",
          "cannot infer generic type parameter 'T' for 'Box'"),
         ("struct Box<T> { var value: T }\nstruct Box { var x: Int }\nprint(1)",
@@ -394,8 +396,8 @@ def main():
          "struct S { func f() -> Int { return 1 } }\n"
          "func g<T: P>(_ x: T) -> T { return x }\nprint(g(S()))",
          "type does not conform to protocol 'P' required by generic parameter 'T' of 'g'"),
-        ("protocol C { associatedtype Item; func get() -> Item }\n"
-         "struct S: C { func get() -> Int { return 1 } }\nprint(1)",
+        ("protocol C { associatedtype Item }\n"
+         "struct S: C { var x: Int }\nprint(1)",
          "does not implement protocol 'C' associated type 'Item'"),
         ("protocol C { associatedtype Item; func get() -> Item }\n"
          "struct S: C { typealias Item = Int; func get() -> Bool { return true } }\n"
@@ -415,7 +417,14 @@ def main():
         ("func f<T>(_ x: T) -> T where T: Equatable { return x }\nprint(1)",
          "unknown protocol 'Equatable' in generic constraint"),
         ("func f<T>(_ x: T) -> T where T.Item == Int { return x }\nprint(1)",
-         "where clauses support protocol constraints 'T: P' only in the S8d subset"),
+         "associated type 'Item' is not declared by constraints of generic parameter 'T'"),
+        ("func same<T>(_ a: T, _ b: T) -> T where T == Int { return a + b }\n"
+         "print(same(\"a\", \"b\"))",
+         "where equality constraint is not satisfied for 'same' (String == Int)"),
+        ("protocol P { associatedtype Item; func a() -> Item; func b() -> Item }\n"
+         "struct S: P { func a() -> Int { return 1 }; "
+         "func b() -> String { return \"x\" } }\nprint(1)",
+         "associated type 'Item' is inferred inconsistently for struct 'S'"),
         ("func f<T, T>(_ a: T) -> T { return a }\nprint(1)",
          "duplicate generic type parameter 'T'"),
         ("func f<T, U, V, W, X>(_ a: T) -> T { return a }\nprint(1)",
@@ -2322,6 +2331,398 @@ two
 hello, q
 yes
 """),
+        "optional_values": ("""func show(_ s: String?) -> String {
+    if let v = s {
+        return "some:" + v
+    }
+    return "nil"
+}
+func pick(_ s: String?, _ fallback: String) -> String {
+    return s ?? fallback
+}
+func makeOpt(_ n: Int) -> String? {
+    if n < 0 { return nil }
+    return "n" + String(n)
+}
+struct S {
+    var name: String?
+    var nums: [Int]?
+}
+class C {
+    var name: String?
+    var nums: [Int]?
+    init(_ n: String?, _ a: [Int]?) { self.name = n; self.nums = a }
+}
+protocol P {
+    var tag: String? { get set }
+    var data: [Int]? { get }
+}
+struct SP: P {
+    var tag: String?
+    var data: [Int]?
+}
+class CP: P {
+    var tag: String?
+    var data: [Int]?
+    init(_ t: String?, _ d: [Int]?) { self.tag = t; self.data = d }
+}
+var a: String? = "hello"
+var b: String? = nil
+print(a)
+print(b)
+print(show(a))
+print(show(b))
+print(pick(nil, "fallback"))
+print(pick("given", "fallback"))
+print(makeOpt(5))
+print(makeOpt(-1))
+print(a == "hello")
+print(a == "no")
+print(a != nil)
+print(a == b)
+var copy = a
+a = "changed"
+print(copy)
+print(a)
+var arr: [Int]? = [1, 2, 3]
+var arrNil: [Int]? = nil
+print(arr)
+print(arrNil)
+print(arr ?? [9])
+print(arrNil ?? [4, 5])
+if let vals = arr {
+    print(vals.count * 10 + vals[1])
+}
+if let vals = arrNil {
+    print(vals.count)
+} else {
+    print("no arr")
+}
+var arrCopy = arr
+arr = [7]
+print(arrCopy)
+print(arr)
+print(arr == [7])
+print(arr == arrCopy)
+var s = S(name: "sname", nums: [8, 9])
+print(s.name)
+print(s.nums)
+s.name = nil
+s.nums = [1]
+print(s.name)
+print(s.nums)
+let c = C("cname", nil)
+print(c.name)
+print(c.nums)
+c.name = "next"
+c.nums = [5, 6]
+print(c.name)
+print(c.nums)
+var p: P = SP(tag: "stag", data: [2, 3])
+print(p.tag)
+print(p.data)
+p.tag = nil
+print(p.tag)
+let cp: P = CP(nil, [4])
+print(cp.tag)
+print(cp.data)
+struct Box<T> {
+    var value: T
+}
+let b1 = Box<String?>(value: "box")
+print(b1.value)
+var raw: String? = nil
+raw = "made"
+print(raw)
+let out = makeOpt(8)!
+print(out)
+""", """Optional("hello")
+nil
+some:hello
+nil
+fallback
+given
+Optional("n5")
+nil
+true
+false
+true
+false
+Optional("hello")
+Optional("changed")
+Optional([1, 2, 3])
+nil
+[1, 2, 3]
+[4, 5]
+32
+no arr
+Optional([1, 2, 3])
+Optional([7])
+true
+false
+Optional("sname")
+Optional([8, 9])
+nil
+Optional([1])
+Optional("cname")
+nil
+Optional("next")
+Optional([5, 6])
+Optional("stag")
+Optional([2, 3])
+nil
+nil
+Optional([4])
+Optional("box")
+Optional("made")
+n8
+"""),
+        "optional_methods_fields": ("""struct S {
+    var name: String?
+    var nums: [Int]?
+    mutating func set(_ n: String?, _ a: [Int]?) -> String? {
+        self.name = n
+        self.nums = a
+        return self.name
+    }
+    func value() -> String {
+        if let n = self.name { return n }
+        return "none"
+    }
+}
+class C {
+    var s: S
+    init(_ s: S) { self.s = s }
+    func rename(_ n: String?) -> String? {
+        self.s.name = n
+        return self.s.name
+    }
+}
+enum E {
+    case none
+    case text(String?)
+    case list([Int]?)
+    func describe() -> String {
+        switch self {
+        case .none: return "none"
+        case .text(let s):
+            if let v = s { return "t:" + v }
+            return "t:nil"
+        case .list(let a):
+            if let v = a { return "l:" + String(v.count) }
+            return "l:nil"
+        }
+    }
+}
+func id<T>(_ x: T) -> T { return x }
+func optArray(_ a: [Int]?) -> Int {
+    if let v = a { return v.count * 10 + v[0] }
+    return -1
+}
+var s = S(name: "abc", nums: [1, 2])
+var t = s
+s.name = "xyz"
+s.nums = nil
+print(s.name ?? "nil")
+print(t.name ?? "nil")
+print(t.nums ?? [9])
+print(s.value())
+var r = s.set(nil, [3, 4])
+print(r ?? "was nil")
+print(s.name ?? "nil")
+print(s.nums ?? [0])
+let c = C(S(name: "base", nums: nil))
+print(c.rename("new") ?? "nil")
+print(c.rename(nil) ?? "nil")
+print(c.s.value())
+let e1 = E.text("hello")
+let e2: E = .text(nil)
+let e3 = E.list([1, 2, 3])
+let e4: E = .list(nil)
+print(e1.describe())
+print(e2.describe())
+print(e3.describe())
+print(e4.describe())
+let so: String? = "str"
+print(id(so) ?? "x")
+var oa: [Int]? = [4, 5]
+print(optArray(oa))
+print(optArray(nil))
+let io = id(oa)
+print(io ?? [9])
+struct Wrap {
+    var value: String?
+}
+let w = Wrap(value: "w")
+print(w.value ?? "nil")
+var wv = w.value
+wv = nil
+print(w.value ?? "nil")
+print(wv ?? "nil")
+let ss: S? = S(name: "deep", nums: [7])
+if let x = ss {
+    print(x.value())
+    print(x.nums ?? [0])
+}
+""", """xyz
+abc
+[1, 2]
+xyz
+was nil
+nil
+[3, 4]
+new
+nil
+none
+t:hello
+t:nil
+l:3
+l:nil
+str
+24
+-1
+[4, 5]
+w
+w
+nil
+deep
+[7]
+"""),
+        "generic_completeness": ("""protocol Container {
+    associatedtype Item
+    func get() -> Item
+}
+protocol Named {
+    associatedtype Value
+    var val: Value { get }
+    func read() -> Value
+}
+struct IntBox: Container {
+    var v: Int
+    func get() -> Int { return self.v }
+}
+struct TextBox: Container {
+    var s: String
+    func get() -> String { return self.s }
+}
+struct Inferred: Named {
+    var val: Int
+    func read() -> Int { return self.val }
+}
+struct PropInferred: Named {
+    var val: String
+    func read() -> String { return self.val }
+}
+func readInt<C: Container>(_ c: C) -> Int where C.Item == Int {
+    return c.get()
+}
+func readItem<C: Container>(_ c: C) -> C.Item where C.Item == Int {
+    return c.get()
+}
+func sameAsInt<T>(_ a: T, _ b: T) -> T where T == Int {
+    return a + b
+}
+func showNamed<N: Named>(_ n: N) -> N.Value {
+    return n.read()
+}
+struct Pair<T: Container> where T.Item == Int {
+    var c: T
+    func value() -> Int { return self.c.get() }
+}
+struct Box<T> {
+    var value: T
+    func get() -> T { return self.value }
+    func echo<U>(_ u: U) -> U { return u }
+    func pick<U>(_ t: T, _ u: U) -> T { return t }
+    mutating func setBoth<U>(_ t: T, _ u: U) -> U {
+        self.value = t
+        return u
+    }
+    func mapOuter<U>(_ u: U) -> T {
+        return self.value
+    }
+}
+class Cell<T> {
+    var value: T
+    init(_ v: T) { self.value = v }
+    func echo<U>(_ u: U) -> U { return u }
+    func mix<U>(_ t: T, _ u: U) -> T { return t }
+}
+enum Maybe<T> {
+    case none
+    case some(T)
+    func echo<U>(_ u: U) -> U { return u }
+    func pick<U>(_ t: T, _ u: U) -> U {
+        switch self {
+        case .none: return u
+        case .some(let v): return u
+        }
+    }
+}
+struct GenBox<T>: Container {
+    var v: T
+    func get() -> T { return self.v }
+}
+struct ConstrainedBox<T: Container> {
+    var c: T
+    func id<U>(_ u: U) -> U { return u }
+    func item() -> T.Item { return self.c.get() }
+}
+print(readInt(IntBox(v: 7)))
+print(readItem(IntBox(v: 8)))
+print(sameAsInt(4, 5))
+print(showNamed(Inferred(val: 9)))
+print(showNamed(PropInferred(val: "prop")))
+print(Pair(c: IntBox(v: 10)).value())
+var b = Box(value: 3)
+print(b.get())
+print(b.echo("hello"))
+print(b.echo(12))
+print(b.pick(4, "ignored"))
+print(b.setBoth(6, true))
+print(b.value)
+print(b.mapOuter("x"))
+let c = Cell("cell")
+print(c.echo(5))
+print(c.mix("m", 6))
+var m = Maybe<Int>.some(2)
+print(m.echo("e"))
+print(m.pick(1, "u"))
+let z: Maybe<Int> = .none
+print(z.pick(1, "v"))
+func showContainer<C: Container>(_ c: C) -> C.Item { return c.get() }
+let gb = GenBox(v: "inferred")
+print(showContainer(gb))
+let gbi = GenBox(v: 21)
+print(showContainer(gbi))
+let cbox = ConstrainedBox(c: IntBox(v: 11))
+print(cbox.id("cid"))
+print(cbox.id(13))
+print(cbox.item())
+""", """7
+8
+9
+9
+prop
+10
+3
+hello
+12
+4
+true
+6
+6
+5
+m
+e
+u
+v
+inferred
+21
+cid
+13
+11
+"""),
         "fields_structs_values": ("""struct Inner {
     var s: String
     var a: [Int]
@@ -4145,6 +4546,70 @@ print(ba.get().count * 10 + ba.get()[1])
                          ["xy\n", "ab\n", "PRINTF=23", "new\n",
                           "PRINTF=28", "PRINTF=6", "PRINTF=50", "PRINTF=8",
                           "st\n", "nt\n", "PRINTF=24", "box\n"])
+            optional_rtl_source = """struct S {
+    var name: String?
+    var nums: [Int]?
+    func score() -> Int {
+        var t = 0
+        if let n = self.name { t = t + n.count * 10 }
+        if let a = self.nums { t = t + a.count }
+        return t
+    }
+}
+class C {
+    var name: String?
+    init(_ n: String?) { self.name = n }
+    func get() -> String? { return self.name }
+}
+func pick(_ s: String?, _ fallback: String) -> String {
+    return s ?? fallback
+}
+func make(_ n: Int) -> [Int]? {
+    if n < 0 { return nil }
+    return [n, n + 1]
+}
+protocol P {
+    var tag: String? { get set }
+}
+struct SP: P {
+    var tag: String?
+}
+struct Box<T> {
+    var value: T
+}
+var s = S(name: "abc", nums: [1, 2])
+var t = s
+s.name = nil
+s.nums = [9]
+var total = s.score() * 100 + t.score()
+if t.name == "abc" { total = total + 1000 }
+if s.name == nil { total = total + 100 }
+if t.nums == [1, 2] { total = total + 10 }
+if s.nums == [9] { total = total + 1 }
+print(total)
+print(t.name ?? "nil")
+print(pick(s.name, "fb"))
+let c = C("cl")
+print(c.get() ?? "none")
+let arr = make(4)
+if let a = arr {
+    print(a.count * 10 + a[1])
+}
+let arrNil = make(-1)
+print(arrNil ?? [7])
+var p: P = SP(tag: "pt")
+print(p.tag ?? "nil")
+p.tag = nil
+print(p.tag ?? "nil")
+let bx = Box<String?>(value: nil)
+print(bx.value ?? "empty")
+let by = Box<[Int]?>(value: [4, 5])
+print(by.value ?? [0])
+"""
+            run_rtl_text("optional_rtl", optional_rtl_source,
+                         ["PRINTF=1243", "abc\n", "fb\n", "cl\n",
+                          "PRINTF=25", "PRINTF=7", "pt\n", "nil\n",
+                          "empty\n", "PRINTF=4", "PRINTF=5"])
             if shutil.which("yosys"):
                 synth_cases = [(name, s2_cases[name][0]) for name in
                                ("inout_arrays_rtl", "inout_replace_rtl",
@@ -4167,6 +4632,7 @@ print(ba.get().count * 10 + ba.get()[1])
                 synth_cases.append(("method_arrays_rtl",
                                     method_arrays_rtl_source))
                 synth_cases.append(("fields_rtl", fields_rtl_source))
+                synth_cases.append(("optional_rtl", optional_rtl_source))
                 for name, source in synth_cases:
                     design = Path(tmp) / f"{name}_design.v"
                     d = compiler("--verilog", "--lang=swift", "-e", source,
