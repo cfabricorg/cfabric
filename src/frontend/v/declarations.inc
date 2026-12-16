@@ -4,7 +4,7 @@ typedef struct {
     uint8_t pack;
     bool inline_hint, no_inline, direct_array_access, unsafe_call, manualfree, params, heap, c_typedef;
     bool markused, noinit, c_extern, no_profile, no_trace, conditional, inactive, noreturn, trusted, ignore_overflow;
-    bool cinit, noalloc, flag, json_as_number, comptime;
+    bool cinit, noalloc, flag, json_as_number, allow_multiple_enum_values, comptime;
     VDeprecation deprecated;
 } VAttributes;
 
@@ -94,6 +94,8 @@ static VAttributes declaration_attributes(VParser *p) {
                 attrs.heap = true;
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("flag"))) {
                 attrs.flag = true;
+            } else if (cf_str_eq(attribute.text, CF_STR_LIT("_allow_multiple_values"))) {
+                attrs.allow_multiple_enum_values = true;
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("json_as_number"))) {
                 attrs.json_as_number = true;
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("aligned"))) {
@@ -317,7 +319,7 @@ static int register_builtin_declaration(VParser *p, int file, VLexer declaration
     else if (take(p, V_ENUM)) {
         bool declaring = p->declaring_records;
         p->declaring_records = true;
-        register_enum(p, public, attrs.flag, declaration);
+        register_enum(p, public, attrs.flag, attrs.allow_multiple_enum_values, declaration);
         p->declaring_records = declaring;
     }
     else function = register_function(p, public, attrs, 0);
@@ -1132,6 +1134,8 @@ static void register_declarations(VParser *p) {
             cf_die(line(p), "V: heap attribute requires a struct");
         if (attrs.flag && kind(p) != V_ENUM)
             cf_die(line(p), "V: flag attribute requires an enum");
+        if (attrs.allow_multiple_enum_values && kind(p) != V_ENUM)
+            cf_die(line(p), "V: _allow_multiple_values attribute requires an enum");
         if (attrs.json_as_number && kind(p) != V_ENUM)
             cf_die(line(p), "V: json_as_number attribute requires an enum");
         if (attrs.c_typedef && !foreign_record)
@@ -1158,7 +1162,7 @@ static void register_declarations(VParser *p) {
         if (foreign) register_foreign(p, attrs.c_extern, attrs.noreturn);
         else if (foreign_record) register_foreign_record(p, attrs.c_typedef);
         else if (take(p, V_TYPE)) register_alias(p, public);
-        else if (take(p, V_ENUM)) register_enum(p, public, attrs.flag, attributes);
+        else if (take(p, V_ENUM)) register_enum(p, public, attrs.flag, attrs.allow_multiple_enum_values, attributes);
         else if (take(p, V_INTERFACE)) register_interface(p, public);
         else if (take(p, V_CONST)) register_constant(p, public, attrs.markused);
         else if (global) {

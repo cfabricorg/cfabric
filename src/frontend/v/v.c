@@ -303,7 +303,7 @@ typedef struct {
     VLexer target;
     VType base, aliased, enum_base;
     uint16_t module, file;
-    size_t enum_first, enum_count;
+    size_t enum_first, enum_count, enum_values;
     VMemberAttributes attributes;
     bool public, resolving, flag_enum;
 } VNamedType;
@@ -9745,7 +9745,7 @@ static bool match_control(VParser *p, VJoin *join) {
     }
     if (take(p, V_ELSE)) {
         terminates &= block(p, join);
-    } else if (enumeration && covered == enumeration->enum_count) {
+    } else if (enumeration && covered == enumeration->enum_values) {
         failure_exit(p, "V panic: ", string_constant(p, "invalid enum value in match"));
         emit(p, OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
     } else if (bool_cases != 3) {
@@ -11046,6 +11046,7 @@ static void register_builtin_enums(VParser *p) {
     type->base = VT_INT;
     type->enum_first = enum_members.count;
     type->enum_count = sizeof(states) / sizeof(*states);
+    type->enum_values = type->enum_count;
     for (size_t i = 0; i < type->enum_count; i++) add_enum_member(states[i], 0);
 
     static const VEnumMember flags[] = {
@@ -11063,12 +11064,13 @@ static void register_builtin_enums(VParser *p) {
     type->base = VT_RUNE;
     type->enum_first = enum_members.count;
     type->enum_count = sizeof(flags) / sizeof(*flags);
+    type->enum_values = type->enum_count;
     for (size_t i = 0; i < type->enum_count; i++) add_enum_member(flags[i], 0);
 }
 
 static VMemberAttributes parse_member_attributes(VParser *p, bool *required);
 
-static void register_enum(VParser *p, bool public, bool flag, VLexer attributes) {
+static void register_enum(VParser *p, bool public, bool flag, bool allow_multiple, VLexer attributes) {
     VToken name = expect(p, V_NAME, "an enum name");
     VType base = flag ? VT_RUNE : VT_INT;
     if (take(p, V_AS)) {
@@ -11108,11 +11110,14 @@ static void register_enum(VParser *p, bool public, bool flag, VLexer attributes)
         if (overflow || (flag && next >= width))
             cf_die(member.line, "V: enum value overflows %s", type_name(base));
         int64_t value = integer_bits(base, flag ? UINT64_C(1) << next : next).value.integer;
+        bool duplicate_value = false;
         for (size_t i = type->enum_first; i < enum_members.count; i++) {
             if (cf_str_eq(member.text, enum_members.data[i].name))
                 cf_die(member.line, "V: duplicate enum member '%.*s'", CF_STR_FMT(member.text));
-            if (value == enum_members.data[i].value) cf_die(member.line, "V: duplicate enum value");
+            if (value == enum_members.data[i].value) duplicate_value = true;
         }
+        if (duplicate_value && !allow_multiple) cf_die(member.line, "V: duplicate enum value");
+        type->enum_values += !duplicate_value;
         VMemberAttributes attributes = parse_member_attributes(p, NULL);
         add_enum_member((VEnumMember){member.text, value, attributes}, member.line);
         overflow = next++ == max;

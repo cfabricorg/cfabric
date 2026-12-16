@@ -4,6 +4,28 @@ enum Mode {
     stopped = 9
 }
 
+@[_allow_multiple_values]
+enum ModeAlias {
+	idle = 4
+	paused = 4
+	running
+}
+
+fn mode_alias_name(mode ModeAlias) string {
+	return match mode {
+		.paused { 'paused' }
+		.running { 'running' }
+	}
+}
+
+fn test_enum_members_with_the_same_value() {
+	assert ModeAlias.idle == ModeAlias.paused
+	assert mode_alias_name(.idle) == 'paused'
+	assert mode_alias_name(.paused) == 'paused'
+	assert mode_alias_name(.running) == 'running'
+	assert (ModeAlias.from_string('paused') or { panic('missing alias') }) == .idle
+}
+
 struct ModeStyle {
 	mode ?Mode
 }

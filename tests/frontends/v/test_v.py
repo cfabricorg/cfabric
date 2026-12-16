@@ -90,6 +90,7 @@ UPSTREAM = {
     "consts_with_complex_init/consts_should_not_conflict_test.v": "",
     "enums/enum_alias_field_str_test.v": "",
     "enums/enum_aliases_test.v": "",
+    "enums/enum_aliases_test.v": "",
     "enums/enum_append_conditional_test.v": "",
     "enums/enum_backing_type_fn_signature_test.v": "",
     "enums/enum_bitfield_64bit_test.v": "",
