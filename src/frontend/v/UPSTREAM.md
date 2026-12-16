@@ -1,5 +1,53 @@
 # Reference V compatibility notes
 
+## The ARM64 backend rejects immediately invoked closure chains
+
+Reference V `7db554fe71` on macOS ARM64 panics during compilation with
+`v -gc none -b arm64 run main.v`. The SSA builder reports an unnamed unknown
+function in `main`. The Clang backend and CFabric print `5`.
+
+```v
+fn main() {
+	println(fn (a int) fn (int) int {
+		return fn [a] (b int) int { return a - b }
+	}(9)(4))
+}
+```
+
+## The ARM64 backend misses a write through an array data cast
+
+Reference V `7db554fe71` on macOS ARM64 prints `0` with
+`v -gc none -b arm64 run main.v`. The Clang backend and CFabric print `42`.
+The cast takes a pointer to the array's byte storage, so assigning through
+it is visible through the original array.
+
+```v
+fn main() {
+	mut bytes := []u8{len: 2}
+	address := unsafe { &u8(&bytes) }
+	unsafe { address[0] = 42 }
+	println(bytes[0])
+}
+```
+
+## The C backend loses the first optional value in an optional tuple
+
+Reference V `7db554fe71` on macOS ARM64 prints `0` and `true` with
+`v -gc none -cc clang run main.v`. The ARM64 backend and CFabric print
+`1` and `true`.
+
+```v
+fn values() ?(?int, ?int) {
+	return ?int(1), none
+}
+
+fn main() {
+	a, b := values() or { panic('missing tuple') }
+	println(a or { -1 })
+	println(b == none)
+}
+```
+
 ## The ARM64 backend compares an untyped float sum at `f64` precision
 
 Reference V `7db554fe71` on macOS ARM64 prints three `false` values with
