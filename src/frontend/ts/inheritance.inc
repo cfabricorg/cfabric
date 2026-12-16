@@ -51,7 +51,7 @@ static void initialize_fields(TsParser *p, TsValue instance, uint32_t id) {
 /* Parameter properties are assignments at constructor entry, after field
  * initialization and (for derived classes) after the base constructor. */
 static void initialize_parameter_properties(TsParser *p) {
-    uint8_t mask = functions[p->core - g_cf.cores].parameter_properties;
+    uint16_t mask = functions[p->core - g_cf.cores].parameter_properties;
     if (!mask) return;
     int line = p->lex.token.line;
     TsValue instance = local_value(p, (TsToken){CF_STR_LIT("this"), TS_THIS, line});

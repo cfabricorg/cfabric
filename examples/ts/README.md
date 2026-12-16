@@ -219,7 +219,7 @@ as in `console.log("Result = " + (a + b));`. Untagged template literals
 support interpolation, nesting, and multiline text. They use the same
 UTF-16 conversion and concatenation as `+`.
 
-Functions accept up to eight parameters. A final rest parameter such as
+Functions accept up to sixteen parameters. A final rest parameter such as
 `...items: string[]` occupies one parameter slot and collects all remaining
 arguments into a new array, including an empty array when none remain.
 Unannotated parameters and results
@@ -290,7 +290,7 @@ value. `void expr` evaluates its operand and returns `undefined`.
 
 Classes support instance fields with optional literal initializers, constructors,
 `new`, and synchronous or async instance methods. The receiver occupies one of the
-eight argument slots. Method selection uses the class known at compile time,
+sixteen argument slots. Method selection uses the class known at compile time,
 including `this`, `new C()` and locals initialized from an instance. Fields
 use ordinary object properties. Direct property assignments and updates
 such as `this.pos++` are supported. Getter and setter bodies are compiled

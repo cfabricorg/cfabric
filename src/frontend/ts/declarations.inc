@@ -11,7 +11,7 @@ static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, 
     uint32_t first_default = default_count;
     bool rest = false;
     bool constructor = class_id && cf_str_eq(name.text, CF_STR_LIT("constructor"));
-    uint8_t properties = 0;
+    uint16_t properties = 0;
     uint8_t result = parse_signature(p, name, names, params, &count, false, false, &rest,
                                      constructor ? &properties : NULL);
     if (class_id) {

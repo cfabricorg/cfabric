@@ -46,7 +46,7 @@ enum {
 
 /* Stay within the eight ARM64 argument registers for each type. macOS uses
  * compact stack slots for small C parameters once those registers fill up. */
-enum { TS_MAX_PARAMS = 8 };
+enum { TS_MAX_PARAMS = 16 };
 enum { TS_TYPE_STRING = TY_U16, TS_TYPE_ANY = TY_U64, TS_TYPE_BIGINT = TY_U32,
        TS_TYPE_PARTS = TY_I8, TS_TYPE_HANDLE = TY_U8, TS_TYPE_CONCAT = 255 };
 
@@ -73,7 +73,8 @@ typedef struct {
     uint32_t file;
     uint32_t first_default, class_id, static_owner;
     uint32_t receiver_class, next_variant, result_class;
-    uint8_t required, parameter_properties;
+    uint8_t required;
+    uint16_t parameter_properties;
     bool rest, async, contains_await, has_closures, dynamic, arguments;
     uint32_t original_params, original_names;
     uint8_t original_count;

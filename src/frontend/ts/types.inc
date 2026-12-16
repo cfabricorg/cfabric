@@ -235,7 +235,7 @@ static void class_implements(TsParser *p) {
 
 static uint8_t parse_signature(TsParser *p, TsToken name, CfStr *names, CType *params,
                                uint8_t *count_out, bool native_spec, bool allow_int32, bool *rest,
-                               uint8_t *properties) {
+                               uint16_t *properties) {
     uint8_t count = 0;
     uint32_t first_default = default_count;
     expect(p, '(', "'(' after function name");

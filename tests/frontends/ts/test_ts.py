@@ -974,6 +974,20 @@ def test_inheritance():
 
 
 def test_classes():
+    wide = """
+        class Memory {
+            constructor(public base: string, a: string, b: string, c: string, d: string,
+                        e: string, f: string, g: string, public offset: string, public end: string) {}
+        }
+        function sum(a: number, b: number, c: number, d: number, e: number,
+                     f: number, g: number, h: number, i: number, j: number): number {
+            return a + b + c + d + e + f + g + h + i + j;
+        }
+        const m = new Memory("reg", "a", "b", "c", "d", "e", "f", "g", "8", "9");
+        console.log(m.base, m.offset, m.end, sum(1,2,3,4,5,6,7,8,9,10));
+    """
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", wide, stdout="reg 8 9 55\n", no_opt=no_opt)
     static_methods = """
         class TypeInfo {
             constructor(public name: string) {}
