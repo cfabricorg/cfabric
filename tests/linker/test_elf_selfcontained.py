@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Self-contained Linux AArch64 ELF64 executable writer (structural checks)."""
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+CF = os.path.join(ROOT, "cfabric")
+
+
+def main():
+    if not os.path.exists(CF):
+        print("[SKIP] cfabric not built")
+        return 0
+    source = r'''
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+int g = 5;
+int cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
+int main(int argc, char **argv) {
+    int v[3] = {3, 1, 2};
+    qsort(v, 3, sizeof(int), cmp);
+    char *p = malloc(16);
+    strcpy(p, "elf");
+    printf("%s %d %d %d\n", p, g, v[0], argc);
+    free(p);
+    return 0;
+}
+'''
+    with tempfile.TemporaryDirectory() as td:
+        src = os.path.join(td, "main.c")
+        exe = os.path.join(td, "app")
+        with open(src, "w") as f:
+            f.write(source)
+        env = dict(os.environ, PATH="/nonexistent")
+        r = subprocess.run([CF, "--target=aarch64-linux", "--exe", "-o", exe, src],
+                           env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        b = open(exe, "rb").read()
+        assert b[:4] == b"\x7fELF" and b[4] == 2 and b[5] == 1
+        e_type, e_machine = struct.unpack_from("<HH", b, 16)
+        assert e_type == 2 and e_machine == 183, (e_type, e_machine)
+        entry = struct.unpack_from("<Q", b, 24)[0]
+        phoff = struct.unpack_from("<Q", b, 32)[0]
+        phentsize, phnum = struct.unpack_from("<HH", b, 54)
+        assert phentsize == 56 and phnum >= 4
+        loads = []
+        interp = None
+        dynamic = None
+        for i in range(phnum):
+            p_type, p_flags, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align = \
+                struct.unpack_from("<IIQQQQQQ", b, phoff + i * phentsize)
+            if p_type == 1:
+                loads.append((p_flags, p_offset, p_vaddr, p_filesz, p_memsz))
+            elif p_type == 3:
+                interp = b[p_offset:p_offset + p_filesz].rstrip(b"\0").decode()
+            elif p_type == 2:
+                dynamic = (p_offset, p_filesz)
+        assert interp == "/lib/ld-linux-aarch64.so.1", interp
+        assert dynamic and len(loads) >= 2
+        assert any(f & 1 for f, *_ in loads) and any(f & 2 for f, *_ in loads)
+        assert any(v <= entry < v + filesz for _, _, v, filesz, _ in loads)
+
+        def v2o(addr):
+            for flags, off, vaddr, filesz, memsz in loads:
+                if vaddr <= addr < vaddr + filesz:
+                    return off + (addr - vaddr)
+            raise AssertionError(f"unmapped address {addr:#x}")
+
+        dyn = {}
+        off, size = dynamic
+        for i in range(0, size, 16):
+            tag, val = struct.unpack_from("<qQ", b, off + i)
+            if tag == 0:
+                break
+            dyn[tag] = val
+        assert dyn.get(1), "missing DT_NEEDED"
+        strtab = v2o(dyn[5])
+        strsz = dyn[10]
+        symtab = v2o(dyn[6])
+        syment = dyn[11]
+        assert syment == 24
+        # Verify every dynamic relocation names an imported symbol.
+        rela = v2o(dyn[7])
+        relasz = dyn[8]
+        assert relasz % 24 == 0
+        got_relocs = []
+        for i in range(0, relasz, 24):
+            r_offset, r_info, r_addend = struct.unpack_from("<QQq", b, rela + i)
+            sym = r_info >> 32
+            rtype = r_info & 0xffffffff
+            assert rtype == 1025 and r_addend == 0, (rtype, r_addend)
+            st_name = struct.unpack_from("<I", b, symtab + sym * 24)[0]
+            end = b.index(b"\0", strtab + st_name)
+            name = b[strtab + st_name:end].decode()
+            assert name and name != "libc.so.6"
+            got_relocs.append((r_offset, name))
+        got_names = {n for _, n in got_relocs}
+        for want in ("printf", "malloc", "free", "qsort", "strcpy", "__libc_start_main"):
+            assert want in got_names, (want, got_names)
+        for addr, _ in got_relocs:
+            v2o(addr)  # GOT slots must lie in a file-backed load segment.
+    print("[PASS] self-contained Linux AArch64 ELF64 executable")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
