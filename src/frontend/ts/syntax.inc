@@ -195,6 +195,7 @@ static bool arrow_head(TsLexer lex) {
             if (lex.token.kind == ':') {
                 advance(&lex);
                 while (lex.token.kind == TS_NAME || lex.token.kind == TS_VOID || lex.token.kind == '.' ||
+                       lex.token.kind == TS_UNDEFINED || lex.token.kind == TS_NULL ||
                        lex.token.kind == '<' || lex.token.kind == '>' || lex.token.kind == ',' ||
                        lex.token.kind == '[' || lex.token.kind == ']' || lex.token.kind == '|')
                     advance(&lex);

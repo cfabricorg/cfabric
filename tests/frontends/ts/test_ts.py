@@ -1500,6 +1500,11 @@ def test_default_parameters():
 
 def test_source_imports():
     run("--lang=ts", "-e", """
+        const tag = (x: string): string | undefined => x || undefined;
+        const count = (x: number): number | null => x || null;
+        console.log(tag("ok"), tag(""), count(2), count(0));
+    """, stdout="ok undefined 2 null\n")
+    run("--lang=ts", "-e", """
         function apply(n: number, x: number = n + 1,
                        fn: (x: number) => number = twice): number { return fn(x); }
         function twice(x: number): number { return x * 2; }
