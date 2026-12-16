@@ -1341,6 +1341,13 @@ def test_conditional_expressions():
 
 def test_builtin_methods():
     run("--lang=ts", "-e", """
+        const values = Array.from({length: 3}, (_, i) => i + 1);
+        const copy = Array.from(values);
+        console.log(copy !== values, copy.join());
+        console.log(Array.from({length: 3, 0: "a", 2: "c"}).join(":"));
+        try { Array.from(null); } catch (e) { console.log(e instanceof TypeError); }
+    """, stdout="true 1,2,3\na::c\ntrue\n")
+    run("--lang=ts", "-e", """
         const list = [1, 2, 3];
         console.log(list.at(-1), list.at(-3.9), list.at(-4), list.at(3), list.at(-0.2));
         console.log(list.reverse() === list, list.join(), [].reverse().at(0));

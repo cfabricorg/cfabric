@@ -53,8 +53,8 @@ static TsValue array_static_method(TsParser *p) {
     }
     if (!cf_str_eq(method.text, CF_STR_LIT("from")))
         cf_die(method.line, "TypeScript: unsupported Array method '%.*s'", CF_STR_FMT(method.text));
-    TsValue array = runtime_call(p, CF_STR_LIT("__cf_ts_any_array"), TS_TYPE_ANY, NULL, 0);
-    copy_items(p, array, true, method.line);
+    TsValue source = coerce(p, method.line, TS_TYPE_ANY, expression(p, 1));
+    TsValue array = throwing_builtin(p, CF_STR_LIT("__cf_ts_array_from"), TS_TYPE_ANY, &source, 1);
     if (take(p, ',') && p->lex.token.kind != ')') {
         TsValue result;
         method.text = CF_STR_LIT("map");

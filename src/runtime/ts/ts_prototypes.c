@@ -24,6 +24,18 @@ static CfTsAny *cf_ts_array_like(CfTsAny *source) {
     return out;
 }
 
+/* Array.from also accepts indexed objects. Array spread still requires an
+ * iterable, and copying an actual array must produce a fresh array. */
+CfTsAny *__cf_ts_array_from(CfTsAny *source) {
+    if (__cf_ts_nullish(source)) return cf_ts_type_error("missing Array.from source");
+    if (source->tag != CF_TS_ARRAY && source->tag != CF_TS_STRING && source->tag != CF_TS_BUFFER &&
+        !(source->tag == CF_TS_OBJECT && ((TsAggregate *)source)->table))
+        return cf_ts_array_like(source);
+    CfTsAny *out = __cf_ts_any_array();
+    __cf_ts_array_extend(out, source);
+    return out;
+}
+
 CfTsAny *__cf_ts_apply_arguments(CfTsAny *fn, CfTsAny *self, CfTsAny *source) {
     CfTsAny *args = cf_ts_array_like(source);
     CfTsAny *result = __cf_ts_invoke(fn, self, args);
