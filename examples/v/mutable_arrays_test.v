@@ -370,6 +370,16 @@ fn test_array_reference_cast_to_element_pointer() {
 	assert words == [u16(1), 513]
 }
 
+fn test_array_pointer_round_trip_updates_the_original() {
+	mut values := [1, 2]
+	unsafe {
+		reference := &[]int(voidptr(&values))
+		(*reference)[0] += 4
+		(*reference)[1] = 9
+	}
+	assert values == [5, 9]
+}
+
 @[noinline]
 fn branch_header(n u8) &[]u8 {
 	return unsafe { &[]u8(if n == 0 { [u8(11)] } else { [n, 42] }) }

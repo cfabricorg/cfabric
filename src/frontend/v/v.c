@@ -5487,7 +5487,7 @@ static double float_literal(VToken tok) {
 }
 
 static VValue interpolate_string(VParser *p, VToken text);
-static bool parenthesized_map_update(VParser *p, bool lower);
+static bool parenthesized_index_update(VParser *p, bool lower);
 static bool comptime_struct_type(VType type);
 
 static VValue named_initializer(VParser *p, VType type, int at) {
@@ -5688,7 +5688,7 @@ static VValue operand(VParser *p) {
                 return type_name_value(p, bound, property.line);
             }
         }
-        if (kind(p) == '(' && (line(p) == tok.line || !parenthesized_map_update(p, false))) {
+        if (kind(p) == '(' && (line(p) == tok.line || !parenthesized_index_update(p, false))) {
             v_advance(&p->lex);
             if (index >= 0) return parse_callback_args(p, local_value(p, index), tok.line);
             return parse_call(p, tok, current_module(p));
@@ -6752,7 +6752,7 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
         /* An empty pair of brackets starts a typed array expression. */
         if (kind(p) == '[' && peek(p) == ']') break;
         if (kind(p) == '(' && enum_type(value.type)) break;
-        if (kind(p) == '(' && !callback_type(value.type) && parenthesized_map_update(p, false)) break;
+        if (kind(p) == '(' && !callback_type(value.type) && parenthesized_index_update(p, false)) break;
         int at = line(p);
         bool fallback = take(p, V_OR_BLOCK);
         if (fallback || take(p, '!') || take(p, '?')) {
@@ -7211,7 +7211,8 @@ static VValue cast_reference(VParser *p, unsigned depth, int at) {
     VValue value = cast_operand(p, reference);
     expect(p, ')', "')' after reference operand");
     VType source_array = array_pointer_target(value.type);
-    if (source_array && (scalar_pointer_target(reference) || underlying(reference) == VT_C_STRING)) {
+    bool plain_record = comptime_struct_type(target) && !borrows_array(target);
+    if (source_array && (scalar_pointer_target(reference) || underlying(reference) == VT_C_STRING || plain_record)) {
         if (!p->unsafe) cf_die(at, "V: casting an array reference to an element pointer requires unsafe");
         guard_or_panic(p, value.wire, "cannot cast a nil array reference to an element pointer");
         value.type = source_array;
@@ -7253,6 +7254,8 @@ static VValue prefix(VParser *p) {
         expect(p, '(', "'(' after array pointer type");
         VValue value = expression(p, 1);
         expect(p, ')', "')' after array pointer operand");
+        if (p->unsafe && underlying(value.type) == VT_POINTER)
+            return postfix(p, (VValue){.type = pointer, .wire = value.wire}, start, false);
         VType array = array_type(value.type) ? value.type : array_pointer_target(value.type);
         if (!array || underlying(array) != underlying(target))
             cf_die(tok.line, "V: array pointer conversion requires an array with the same type");
@@ -8517,7 +8520,42 @@ static bool map_update_operator(int kind) {
            (kind >= V_ADD_ASSIGN && kind <= V_USHR_ASSIGN);
 }
 
-static bool parenthesized_map_update(VParser *p, bool lower) {
+static void assign_indexed_array_reference(VParser *p, VValue array, VLexer rhs, VToken oper) {
+    if (!p->unsafe) cf_die(oper.line, "V: indexing an array pointer requires unsafe");
+    if (oper.kind == V_SHL) cf_die(oper.line, "V: use a mutable array for indexed append");
+    guard_or_panic(p, array.wire, "cannot dereference a nil array reference");
+    array.type = array_pointer_target(array.type);
+    expect(p, '[', "'[' before array index");
+    VValue index = subscript_expression(p, oper.line);
+    expect(p, ']', "']' after array index");
+    if (token(p).text.ptr != oper.text.ptr)
+        cf_die(oper.line, "V: expected a direct element assignment through an array pointer");
+    check_index_bounds(p, array, index, oper.line);
+    VValue address = element_address(p, array, index);
+    VField field = {.type = array_of(array.type).element};
+    p->lex = rhs;
+    VValue value = oper.kind == V_INC || oper.kind == V_DEC ? constant(p, VT_INT, 1)
+        : typed_expression(p, 1, field.type);
+    if (oper.kind == '=') {
+        value = coerce(p, field.type, value, oper.line, false);
+        if (borrows_array(field.type)) {
+            VValue owner = load_field(p, array, &array_field_owner);
+            if (g_cf.main_core_id >= 0) {
+                VValue fallback = application_allocations(p, oper.line);
+                owner.wire = emit(p, OP_MUX, FLAG_PURE, 0, owner.wire, fallback.wire, owner.wire, 0);
+            } else {
+                guard_or_panic(p, owner.wire, "array mutation requires an allocation owner");
+            }
+            owner.shared_owner = true;
+            value = transfer_array_value(p, value, owner);
+        }
+    } else {
+        value = updated_value(p, load_field(p, address, &field), value, arith_op(oper.kind), oper.line);
+    }
+    store_field(p, address, &field, value);
+}
+
+static bool parenthesized_index_update(VParser *p, bool lower) {
     if (kind(p) != '(') return false;
     if (peek(p) != '*') {
         VLexer path = p->lex;
@@ -8553,12 +8591,12 @@ static bool parenthesized_map_update(VParser *p, bool lower) {
     v_advance(&p->lex);
     v_advance(&p->lex);
     VValue reference = expression(p, 1);
-    expect(p, ')', "')' after map reference");
-    VType type = map_pointer_target(reference.type);
-    if (!type) cf_die(oper.line, "V: indexed assignment through a pointer requires a map reference");
-    VValue map = mutable_map_reference(p, reference, type);
+    expect(p, ')', "')' after collection reference");
     v_advance(&after);
-    assign_indexed_map(p, map, after, oper, arith_op(oper.kind));
+    VType type = map_pointer_target(reference.type);
+    if (type) assign_indexed_map(p, mutable_map_reference(p, reference, type), after, oper, arith_op(oper.kind));
+    else if (array_pointer_target(reference.type)) assign_indexed_array_reference(p, reference, after, oper);
+    else cf_die(oper.line, "V: indexed assignment through a pointer requires a map or array reference");
     return true;
 }
 
@@ -8990,7 +9028,9 @@ static void assignment(VParser *p, VAssignment context) {
         const VLocal *local = index < 0 ? NULL : &p->locals[index];
         const VGlobal *global = local ? NULL : find_global(current_module(p), name.text);
         if (!local && !global) cf_die(name.line, "V: unknown variable '%.*s'", CF_STR_FMT(name.text));
-        bool pointer_write = local && paths[i].token.kind == '[' && scalar_pointer_target(local->type);
+        bool pointer_write = local &&
+            ((paths[i].token.kind == '[' && scalar_pointer_target(local->type)) ||
+             (p->unsafe && paths[i].token.kind == '.' && record_type(single_pointer_target(local->type))));
         if (local && !local->mutable && !pointer_write)
             cf_die(name.line, "V: cannot assign to immutable '%.*s'", CF_STR_FMT(name.text));
         if (local && assign_string_length(p, index, paths[i], oper, arithmetic, value)) continue;
@@ -10325,7 +10365,7 @@ static bool statement(VParser *p) {
     }
     VLexer after_name = p->lex;
     if (tok.kind == V_NAME) v_advance(&after_name);
-    if (parenthesized_map_update(p, true)) return false;
+    if (parenthesized_index_update(p, true)) return false;
     if (assignment_start(p)) assignment(p, V_ASSIGN_STATEMENT);
     else if (tok.kind == V_ARROW || (tok.kind == V_NAME && (peek(p) == '(' || peek(p) == '.' || peek(p) == V_ARROW ||
              type_application_followed_by(after_name, '(') ||

@@ -46,6 +46,7 @@ UPSTREAM = {
     "assert_alias_array_test.v": "",
     "block_local_named_like_imported_const_test.v": "",
     "builtin_arrays/array_equality_test.v": "Literals(['hello', 'World'])\n",
+    "builtin_arrays/array_cast_test.v": "",
     "builtin_arrays/array_fixed_empty_struct_test.v": "",
     "builtin_arrays/array_of_ptrs_test.v": "",
     "builtin_arrays/array_to_string_test.v": "",
