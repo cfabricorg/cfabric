@@ -426,7 +426,8 @@ string `+=`, printing, free-function parameters/returns, interpolation and
 arguments,
 recursive/generic-calling-generic instances and a 64-instance cap, and S8b
 generic methods on concrete structs, enums and classes, and S8c monomorphized
-generic structs/classes/enums, compared against `swiftc -O`.
+generic structs/classes/enums, and S8d protocol constraints and associated
+types, compared against `swiftc -O`.
 
 Division is the first feature that cost real hardware — about 800 LUTs for the
 divider, paid by every program because the opcodes live in the interpreter — and
@@ -620,6 +621,15 @@ emitted after top-level code with the active type-parameter map. The existing
 field/payload/method restrictions are applied after substitution; generic type
 arguments containing type parameters, generic methods inside generic types and
 recursive generic layouts remain diagnosed.
+
+S8d adds protocol constraints (`<T: P>`, `T: P & Q`, `where T: P`) and
+protocol associated types with explicit conformer `typealias` mappings and
+`T.Item` projections. Constraints are checked against the concrete
+instantiation's declared conformances; associated types substitute to the
+conformer's alias at instantiation and through protocol requirement validation.
+Protocols with associated types are rejected as existential types, and
+associated-type inference/equality constraints remain outside the slice; no
+runtime witness table or capability is added.
 
 ## What would make this plan wrong
 

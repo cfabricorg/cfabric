@@ -316,7 +316,10 @@ emit ordinary method cores with the receiver parameter and existing mutating
 write-back/return-buffer layout, adding no capability or backend change either.
 S8c generic structs/classes/enums are monomorphized into ordinary concrete type
 instances with their fields, enum payload layouts and method/init cores; no new
-runtime capability or backend feature is involved.
+runtime capability or backend feature is involved. S8d protocol constraints and
+associated types are compile-time instantiations/alias substitutions only, with
+no runtime witness tables or capability changes; protocols with associated
+types cannot be used as existentials in this slice.
 `for-in` over ranges/arrays lowers to ordinary loops. Non-actor RTL reaches the
 shared memory port; actor programs reject arrays because their kernels cannot
 share that bus. Protocol-extension defaults add no capability either: each

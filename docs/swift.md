@@ -278,6 +278,21 @@ S2 additions:
   and recursive generic layouts remain diagnosed), generic type arguments
   containing a type parameter in signatures/fields, generic methods inside
   generic types, and mixed generic type parameters are outside this slice.
+- constrained generics and associated types (S8d): generic type parameters on
+  free functions, methods and generic types may carry protocol constraints
+  (`func f<T: P>(...)`, `T: P & Q`, or `where T: P`), validated against the
+  concrete instantiation's declared protocol conformances. Protocols may
+  declare `associatedtype Item` (with an optional `: P` constraint);
+  conforming types provide `typealias Item = Type`; protocol requirements and
+  generic signatures/bodies may use `Item` / `T.Item`. Associated types are
+  substituted from the conformer's alias when a constrained generic is
+  instantiated, and conformer validation checks alias presence, alias protocol
+  constraints, method signatures and property types. Only protocols declared in
+  the source can be used as constraints (Swift standard-library protocols such
+  as `Equatable` are not available), protocols with associated types cannot be
+  used as existential types, conformers must declare their typealiases
+  explicitly, and `where` clauses support `T: P` bounds only (no associated
+  type equality or multi-protocol associatedtype constraints).
 - tuples: `(Int, Int)` types, `(a, b)` literals, `.0`/`.1` field access and
   assignment, tuple parameters and returns, declaration destructuring
   (`let (a, b) = ...`) and assignment destructuring to existing variables
@@ -384,9 +399,10 @@ concurrent FSMDs do not share external memory.
 Not in the subset: live index-preserving `ArraySlice` views, array
 fields/enum payloads/tuples/optionals, array parameters or returns on
 class/struct/protocol methods, arrays in actor programs, string
-methods beyond the S7e set and Unicode strings, constrained generics,
+methods beyond the S7e set and Unicode strings,
 generic methods on protocols/actors, generic methods inside generic types,
-explicit generic type arguments in calls, closures, ARC,
+explicit generic type arguments in calls, existential protocols with
+associated types, associated type inference, closures, ARC,
 throwing functions, and the full Swift standard library. Actor
 calls are the restricted S5b/S5c/S5d subset above rather than general Swift
 concurrency. Division by zero and dynamic out-of-bounds array/slice access use
@@ -420,7 +436,7 @@ monomorphized instances (including per-instantiation operators and recursive
 generics, with the generic oracle cases kept to valid unconstrained Swift),
 generic methods on structs/enums/classes (including mutating and recursive
 methods), monomorphized generic structs/classes/enums with inferred and
-explicit type arguments,
+explicit type arguments, protocol constraints and associated types,
 ranges, `for-in`, array iteration
 and slices,
 mutual recursion, non-scalar/multi-argument printing, compared against
@@ -430,13 +446,14 @@ nested-pattern, boolean-condition, multi-clause, optional-constructor,
 Verilog-keyword-name, reference-class, protocol, mutating-value, multi-instance
 actor, queued actor, protocol-default, bounded-array, array-parameter/return,
 `inout`-array element/replacement, array-method, string, string-print,
-string-function, interpolation, generic, generic-method, generic-type and
-range/slice RTL with Yosys synthesis when installed.
+string-function, interpolation, generic, generic-method, generic-type,
+constraint/associated-type and range/slice RTL with Yosys synthesis when
+installed.
 The frontend is enabled in the Makefile build with `MICRO` containing
 `swift` (`CF_MICRO_SWIFT`); the embeddable meson build sets it to 0.
 
 ## Next
 
-Next: constrained generics and generic types/methods, remaining string methods
-and Unicode, live slice views, or closures and ARC, keeping the micro Q2
-conformance gate in sync.
+Next: remaining associated-type features (inference, `where` equalities,
+generic methods inside generic types), string methods and Unicode, live slice
+views, or closures and ARC, keeping the micro Q2 conformance gate in sync.

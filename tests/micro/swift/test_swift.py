@@ -419,7 +419,33 @@ def main():
         ("func f<T>(_ a: inout T) { }\nprint(1)",
          "inout generic type parameters are not in the S8a subset"),
         ("func f<T: Equatable>(_ a: T) -> T { return a }\nprint(1)",
-         "generic constraints are not in the S8a subset"),
+         "unknown protocol 'Equatable' in generic constraint"),
+        ("protocol P { func f() -> Int }\n"
+         "struct S { func f() -> Int { return 1 } }\n"
+         "func g<T: P>(_ x: T) -> T { return x }\nprint(g(S()))",
+         "type does not conform to protocol 'P' required by generic parameter 'T' of 'g'"),
+        ("protocol C { associatedtype Item; func get() -> Item }\n"
+         "struct S: C { func get() -> Int { return 1 } }\nprint(1)",
+         "does not implement protocol 'C' associated type 'Item'"),
+        ("protocol C { associatedtype Item; func get() -> Item }\n"
+         "struct S: C { typealias Item = Int; func get() -> Bool { return true } }\n"
+         "print(1)", "does not match protocol 'C'"),
+        ("protocol P { func f() -> Int }\n"
+         "protocol C { associatedtype Item: P }\n"
+         "struct S: C { typealias Item = Int }\nprint(1)",
+         "associated type 'Item' does not conform to protocol 'P'"),
+        ("protocol C { associatedtype Item; func get() -> Item }\n"
+         "struct S: C { typealias Item = Int; var v: Int; "
+         "func get() -> Int { return self.v } }\n"
+         "let x: C = S(v: 1)\nprint(1)",
+         "has associated types and cannot be used as an existential type in the S8d subset"),
+        ("protocol C { associatedtype Item; func get() -> Item }\n"
+         "func f<T: C>(_ x: T) -> T.Missing { return 1 }\nprint(1)",
+         "associated type 'Missing' is not declared by constraints of generic parameter 'T'"),
+        ("func f<T>(_ x: T) -> T where T: Equatable { return x }\nprint(1)",
+         "unknown protocol 'Equatable' in generic constraint"),
+        ("func f<T>(_ x: T) -> T where T.Item == Int { return x }\nprint(1)",
+         "where clauses support protocol constraints 'T: P' only in the S8d subset"),
         ("func f<T, T>(_ a: T) -> T { return a }\nprint(1)",
          "duplicate generic type parameter 'T'"),
         ("func f<T, U, V, W, X>(_ a: T) -> T { return a }\nprint(1)",
@@ -2399,6 +2425,78 @@ XABCDEF
 prefix
 cfABRIC
 """),
+        "associated_types": ("""protocol Container {
+    associatedtype Item
+    func get() -> Item
+}
+protocol Named {
+    var tag: Int { get }
+    func name() -> Int
+}
+struct Box<T>: Container {
+    typealias Item = T
+    var value: T
+    func get() -> T { return self.value }
+}
+struct Both: Container, Named {
+    typealias Item = Int
+    var value: Int
+    var tag: Int
+    func get() -> Int { return self.value }
+    func name() -> Int { return self.tag + 1 }
+}
+class Cell: Container {
+    typealias Item = Int
+    var value: Int
+    init(_ v: Int) { self.value = v }
+    func get() -> Int { return self.value }
+}
+func extract<C: Container>(_ c: C) -> C.Item { return c.get() }
+func echo<C: Container>(_ c: C, _ v: C.Item) -> C.Item {
+    let x: C.Item = v
+    return x
+}
+func pick<T: Container & Named>(_ x: T) -> T.Item { return x.get() }
+func addTag<T>(_ x: T) -> Int where T: Named { return x.tag + x.name() }
+struct Holder<T: Container> {
+    var value: T
+    var item: T.Item
+    func itemValue() -> T.Item { return self.item }
+    func inner() -> T.Item { return self.value.get() }
+}
+struct Wrapper<T: Container> {
+    var inner: T
+    func read() -> T.Item { return self.inner.get() }
+}
+var b = Box(value: 5)
+print(extract(b))
+print(echo(b, 7))
+print(b.get())
+let both = Both(value: 8, tag: 3)
+print(pick(both))
+print(addTag(both))
+let c = Cell(9)
+print(extract(c))
+let h = Holder(value: Box(value: 10), item: 11)
+print(h.itemValue())
+print(h.inner())
+let w = Wrapper(inner: b)
+print(w.read())
+let hb = Holder<Box<Int>>(value: Box<Int>(value: 12), item: 13)
+print(hb.itemValue())
+print(hb.inner())
+""", """5
+7
+5
+8
+7
+9
+11
+10
+5
+13
+12
+"""),
         "generic_types": ("""struct Box<T> {
     var value: T
     func get() -> T { return self.value }
@@ -3333,6 +3431,45 @@ total = total + z.getOr(4)
 print(total)
 """
             run_rtl("generic_types_rtl", generic_types_rtl_source, 33)
+            generic_constraints_rtl_source = """protocol Container {
+    associatedtype Item
+    func get() -> Item
+}
+protocol Tagged {
+    var tag: Int { get }
+}
+struct Box<T>: Container {
+    typealias Item = T
+    var value: T
+    func get() -> T { return self.value }
+}
+struct Both: Container, Tagged {
+    typealias Item = Int
+    var value: Int
+    var tag: Int
+    func get() -> Int { return self.value }
+}
+func extract<C: Container>(_ c: C) -> C.Item { return c.get() }
+func addTag<T>(_ x: T) -> Int where T: Tagged { return x.tag }
+struct Holder<T: Container> {
+    var value: T
+    var item: T.Item
+    func itemValue() -> T.Item { return self.item }
+    func inner() -> T.Item { return self.value.get() }
+}
+var total = 0
+let b = Box(value: 5)
+total = total + extract(b)
+let both = Both(value: 8, tag: 3)
+total = total + extract(both)
+total = total + addTag(both)
+let h = Holder(value: Box(value: 9), item: 10)
+total = total + h.itemValue()
+total = total + h.inner()
+print(total)
+"""
+            run_rtl("generic_constraints_rtl",
+                    generic_constraints_rtl_source, 35)
             strings_methods_rtl_source = """func flag(_ b: Bool) -> Int {
     if b { return 1 }
     return 0
@@ -3365,6 +3502,8 @@ print("hello".replacingOccurrences(of: "l", with: "L"))
                                     generic_methods_rtl_source))
                 synth_cases.append(("generic_types_rtl",
                                     generic_types_rtl_source))
+                synth_cases.append(("generic_constraints_rtl",
+                                    generic_constraints_rtl_source))
                 synth_cases.append(("strings_methods_rtl",
                                     strings_methods_rtl_source))
                 for name, source in synth_cases:

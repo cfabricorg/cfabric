@@ -22,6 +22,18 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift S8d constrained generics and associated types**: added protocol
+  constraints on generic parameters (`<T: P>`, `T: P & Q`, `where T: P`),
+  protocol `associatedtype` declarations with optional protocol constraints,
+  conformer `typealias` mappings, and `T.Item` projections in generic
+  signatures/bodies and generic types. Constraint conformance and associated
+  type aliases are validated and substituted at monomorphization, with
+  conformer method/property validation using substituted requirement types;
+  protocols with associated types are rejected as existential types. Diagnosed
+  unknown protocols, non-conforming instantiations, missing/wrong associated
+  type mappings, unsupported `where` equalities and projections of unconstrained
+  parameters; added swiftc-oracle, diagnostic, native, Verilator and Yosys tests;
+  updated docs.
 - **Swift S8c generic types**: added monomorphized generic structs, classes and
   enums with inferred constructor type arguments and explicit `Box<Int>(...)` /
   `Maybe<Int>.just(...)` forms. Type templates are parsed into skeletons and

@@ -54,6 +54,9 @@ typedef struct {
 #define SW_MAX_GEN_INSTANCES 64
 #define SW_MAX_GEN_TYPES 16
 #define SW_MAX_GEN_TYPE_INST 64
+#define SW_MAX_ASSOCS 4
+#define SW_MAX_TYPEALIASES 4
+#define SW_MAX_CONSTRAINTS 4
 #define SW_MAX_CLASSES 16
 #define SW_MAX_METHODS 16
 #define SW_MAX_PROTOCOLS 8
@@ -82,7 +85,7 @@ typedef struct {
 typedef enum {
     SW_T_INT, SW_T_BOOL, SW_T_ENUM, SW_T_OPTIONAL, SW_T_STRUCT, SW_T_CLASS,
     SW_T_PROTOCOL, SW_T_ACTOR, SW_T_ARRAY, SW_T_RANGE, SW_T_STRING,
-    SW_T_PARAM
+    SW_T_PARAM, SW_T_ASSOC, SW_T_ASSOC_PARAM
 } SwTKind;
 
 enum { SW_TYPE_INT = 0, SW_TYPE_BOOL = 1, SW_TYPE_STRING = 2 };
@@ -122,6 +125,9 @@ typedef struct {
     int owner_index;
     int method_index;
     int is_mutating;
+    /* S8d: protocol constraints per type parameter. */
+    int nconstraints[SW_MAX_GEN_PARAMS];
+    int constraints[SW_MAX_GEN_PARAMS][SW_MAX_CONSTRAINTS];
 } SwGeneric;
 
 typedef struct {
@@ -190,6 +196,11 @@ typedef struct {
     SwGenMethod methods[SW_MAX_METHODS];
     int ncases;             /* enum */
     SwGenCase cases[SW_MAX_ENUM_CASES];
+    int nconstraints[SW_MAX_GEN_PARAMS];
+    int constraints[SW_MAX_GEN_PARAMS][SW_MAX_CONSTRAINTS];
+    int naliases;
+    char alias_names[SW_MAX_TYPEALIASES][48];
+    int alias_types[SW_MAX_TYPEALIASES];
 } SwGenericType;
 
 typedef struct {
@@ -209,6 +220,9 @@ typedef struct {
     int from_generic;
     int gen_tpl;
     int gen_types[SW_MAX_GEN_PARAMS];
+    int naliases;
+    char alias_names[SW_MAX_TYPEALIASES][48];
+    int alias_types[SW_MAX_TYPEALIASES];
 } SwStruct;
 
 typedef struct {
@@ -235,6 +249,9 @@ typedef struct {
     int from_generic;
     int gen_tpl;
     int gen_types[SW_MAX_GEN_PARAMS];
+    int naliases;
+    char alias_names[SW_MAX_TYPEALIASES][48];
+    int alias_types[SW_MAX_TYPEALIASES];
 } SwEnum;
 
 typedef struct SwVar SwVar;
@@ -278,6 +295,9 @@ typedef struct {
     int from_generic;
     int gen_tpl;
     int gen_types[SW_MAX_GEN_PARAMS];
+    int naliases;
+    char alias_names[SW_MAX_TYPEALIASES][48];
+    int alias_types[SW_MAX_TYPEALIASES];
 } SwClass;
 
 typedef struct {
@@ -293,6 +313,9 @@ typedef struct {
     SwFunc methods[SW_MAX_PROTO_METHODS];
     int nprops;
     SwProtoProp props[SW_MAX_PROTO_PROPS];
+    int nassocs;
+    char assoc_names[SW_MAX_ASSOCS][48];
+    int assoc_proto[SW_MAX_ASSOCS];
 } SwProtocol;
 
 typedef struct {
@@ -365,6 +388,7 @@ typedef struct {
     int gen_type_build_tpl[SW_MAX_GEN_TYPE_INST];
     int gen_type_build_nargs[SW_MAX_GEN_TYPE_INST];
     int gen_type_build_args[SW_MAX_GEN_TYPE_INST][SW_MAX_GEN_PARAMS];
+    int protocol_decl;      /* protocol declaration being parsed, or -1 */
     unsigned main_core;
     int type_count;
     SwType types[SW_MAX_TYPES];
@@ -1005,8 +1029,9 @@ static int sw_type_lookup(SwiftParser *p, const char *name, int line) {
 static int sw_type_nvals(SwiftParser *p, int type) {
     if (type < 0) return 1;
     SwType *t = &p->types[type];
-    if (t->kind == SW_T_PARAM)
-        cf_die(0, "swift: internal: generic type parameter used before instantiation");
+    if (t->kind == SW_T_PARAM || t->kind == SW_T_ASSOC ||
+        t->kind == SW_T_ASSOC_PARAM)
+        return 1;
     if (t->kind == SW_T_STRUCT) return p->structs[t->ref].total_nvals;
     if (t->kind == SW_T_OPTIONAL) return 1 + sw_type_nvals(p, t->inner);
     if (t->kind == SW_T_PROTOCOL) return 2;
@@ -1070,10 +1095,17 @@ static int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
 static int sw_type_has_param(SwiftParser *p, int type) {
     if (type < 0) return 0;
     if (sw_is_param(p, type)) return 1;
+    if (p->types[type].kind == SW_T_ASSOC ||
+        p->types[type].kind == SW_T_ASSOC_PARAM) return 1;
     if (p->types[type].kind == SW_T_OPTIONAL)
         return sw_type_has_param(p, p->types[type].inner);
     return 0;
 }
+
+static int sw_find_alias_type(SwiftParser *p, int type_id, const char *name);
+static int sw_find_param_assoc(SwiftParser *p, int ncon,
+                               const int *constraints, const char *aname,
+                               int *out_proto, int *out_assoc);
 
 static SwVal sw_optional_none(SwiftParser *p, int want, int line) {
     SwType *wt = &p->types[want];
@@ -1611,12 +1643,15 @@ static int sw_parse_type(SwiftParser *p) {
         snprintf(name, sizeof(name), "%s", p->lex.t.text);
         sw_next(&p->lex);
         int resolved = 0;
+        int decl_param_idx = -1;
+        int active_resolved = 0;
         if (p->type_gen_active >= 0) {
             SwGenericType *ga = &p->gen_types[p->type_gen_active];
             for (int i = 0; i < ga->ntypes; i++)
                 if (!strcmp(name, ga->tnames[i])) {
                     t = p->type_gen_active_types[i];
                     resolved = 1;
+                    active_resolved = 1;
                     break;
                 }
         }
@@ -1626,6 +1661,7 @@ static int sw_parse_type(SwiftParser *p) {
                 if (!strcmp(name, ga->tnames[i])) {
                     t = p->gen_active_types[i];
                     resolved = 1;
+                    active_resolved = 1;
                     break;
                 }
         }
@@ -1635,6 +1671,7 @@ static int sw_parse_type(SwiftParser *p) {
                 if (!strcmp(name, gd->tnames[i])) {
                     t = sw_type_intern(p, SW_T_PARAM, i, 0);
                     resolved = 1;
+                    decl_param_idx = i;
                     break;
                 }
         }
@@ -1644,8 +1681,55 @@ static int sw_parse_type(SwiftParser *p) {
                 if (!strcmp(name, gd->tnames[i])) {
                     t = sw_type_intern(p, SW_T_PARAM, i, 0);
                     resolved = 1;
+                    decl_param_idx = i;
                     break;
                 }
+        }
+        if (!resolved && p->protocol_decl >= 0) {
+            SwProtocol *pr = &p->protocols[p->protocol_decl];
+            for (int i = 0; i < pr->nassocs; i++)
+                if (!strcmp(name, pr->assoc_names[i])) {
+                    t = sw_type_intern(p, SW_T_ASSOC, p->protocol_decl, i);
+                    resolved = 1;
+                    break;
+                }
+        }
+        if (resolved && p->lex.t.kind == SW_SYM &&
+            !strcmp(p->lex.t.text, ".")) {
+            sw_next(&p->lex);
+            if (p->lex.t.kind != SW_ID)
+                cf_die(p->lex.t.line, "swift: expected an associated type name after '.'");
+            char aname[48];
+            snprintf(aname, sizeof(aname), "%s", p->lex.t.text);
+            int aline = p->lex.t.line;
+            sw_next(&p->lex);
+            if (decl_param_idx >= 0) {
+                int ncon = 0;
+                const int *con = NULL;
+                if (p->generic_type_decl >= 0) {
+                    SwGenericType *gd = &p->gen_types[p->generic_type_decl];
+                    ncon = gd->nconstraints[decl_param_idx];
+                    con = gd->constraints[decl_param_idx];
+                } else if (p->generic_decl >= 0) {
+                    SwGeneric *gd = &p->generics[p->generic_decl];
+                    ncon = gd->nconstraints[decl_param_idx];
+                    con = gd->constraints[decl_param_idx];
+                }
+                int proto = -1, assoc = -1;
+                if (!sw_find_param_assoc(p, ncon, con, aname, &proto, &assoc))
+                    cf_die(aline,
+                           "swift: associated type '%s' is not declared by constraints of generic parameter '%s'",
+                           aname, name);
+                t = sw_type_intern(p, SW_T_ASSOC_PARAM, decl_param_idx,
+                                   proto * 32 + assoc);
+            } else if (active_resolved) {
+                int at = sw_find_alias_type(p, t, aname);
+                if (at < 0)
+                    cf_die(aline, "swift: type has no associated type '%s'", aname);
+                t = at;
+            } else {
+                cf_die(aline, "swift: unexpected associated type access");
+            }
         }
         if (!resolved) {
             SwGenericType *gt = sw_gen_type_find(p, name);
@@ -1677,6 +1761,11 @@ static int sw_parse_type(SwiftParser *p) {
                        name);
             } else {
                 t = sw_type_lookup(p, name, line);
+                if (p->types[t].kind == SW_T_PROTOCOL &&
+                    p->protocols[p->types[t].ref].nassocs > 0)
+                    cf_die(line,
+                           "swift: protocol '%s' has associated types and cannot be used as an existential type in the S8d subset",
+                           p->protocols[p->types[t].ref].name);
             }
         }
     }
@@ -1697,6 +1786,62 @@ static int sw_parse_type(SwiftParser *p) {
     return t;
 }
 
+static int sw_find_alias_type(SwiftParser *p, int type_id, const char *name) {
+    if (type_id < 0) return -1;
+    SwType *ty = &p->types[type_id];
+    if (ty->kind == SW_T_STRUCT) {
+        SwStruct *sd = &p->structs[ty->ref];
+        for (int i = 0; i < sd->naliases; i++)
+            if (!strcmp(sd->alias_names[i], name)) return sd->alias_types[i];
+    } else if (ty->kind == SW_T_ENUM) {
+        SwEnum *en = &p->enums[ty->ref];
+        for (int i = 0; i < en->naliases; i++)
+            if (!strcmp(en->alias_names[i], name)) return en->alias_types[i];
+    } else if (ty->kind == SW_T_CLASS) {
+        SwClass *cd = &p->classes[ty->ref];
+        for (int i = 0; i < cd->naliases; i++)
+            if (!strcmp(cd->alias_names[i], name)) return cd->alias_types[i];
+    }
+    return -1;
+}
+
+static int sw_find_param_assoc(SwiftParser *p, int ncon,
+                               const int *constraints, const char *aname,
+                               int *out_proto, int *out_assoc) {
+    for (int c = 0; c < ncon; c++) {
+        SwProtocol *pr = &p->protocols[constraints[c]];
+        for (int ai = 0; ai < pr->nassocs; ai++)
+            if (!strcmp(pr->assoc_names[ai], aname)) {
+                *out_proto = constraints[c];
+                *out_assoc = ai;
+                return 1;
+            }
+    }
+    return 0;
+}
+
+static int sw_type_conforms(SwiftParser *p, int type_id, int proto_idx) {
+    if (type_id < 0) return 0;
+    SwType *ty = &p->types[type_id];
+    int *protos = NULL;
+    int nproto = 0;
+    if (ty->kind == SW_T_STRUCT) {
+        protos = p->structs[ty->ref].protos;
+        nproto = p->structs[ty->ref].nproto;
+    } else if (ty->kind == SW_T_ENUM) {
+        protos = p->enums[ty->ref].protos;
+        nproto = p->enums[ty->ref].nproto;
+    } else if (ty->kind == SW_T_CLASS) {
+        protos = p->classes[ty->ref].protos;
+        nproto = p->classes[ty->ref].nproto;
+    } else {
+        return 0;
+    }
+    for (int i = 0; i < nproto; i++)
+        if (protos[i] == proto_idx) return 1;
+    return 0;
+}
+
 /* S8c: substitute type parameters in a generic type template pattern. */
 static int sw_subst_type(SwiftParser *p, int t, const int *args, int nargs) {
     if (t < 0) return t;
@@ -1705,6 +1850,19 @@ static int sw_subst_type(SwiftParser *p, int t, const int *args, int nargs) {
         if (k < 0 || k >= nargs)
             cf_die(0, "swift: internal: generic type parameter out of range");
         return args[k];
+    }
+    if (p->types[t].kind == SW_T_ASSOC_PARAM) {
+        int k = p->types[t].ref;
+        int packed = p->types[t].inner;
+        int proto = packed / 32;
+        int ai = packed % 32;
+        if (k < 0 || k >= nargs || proto < 0 || proto >= p->protocol_count)
+            cf_die(0, "swift: internal: associated type projection out of range");
+        const char *aname = p->protocols[proto].assoc_names[ai];
+        int at = sw_find_alias_type(p, args[k], aname);
+        if (at < 0)
+            cf_die(0, "swift: type does not provide associated type '%s'", aname);
+        return at;
     }
     if (p->types[t].kind == SW_T_OPTIONAL) {
         int inner = sw_subst_type(p, p->types[t].inner, args, nargs);
@@ -1715,6 +1873,23 @@ static int sw_subst_type(SwiftParser *p, int t, const int *args, int nargs) {
         return sw_type_intern(p, SW_T_OPTIONAL, 0, inner);
     }
     return t;
+}
+
+static void sw_check_generic_constraints(SwiftParser *p, const char *gname,
+                                         char tnames[SW_MAX_GEN_PARAMS][48],
+                                         int ntypes,
+                                         int nconstraints[SW_MAX_GEN_PARAMS],
+                                         int constraints[SW_MAX_GEN_PARAMS][SW_MAX_CONSTRAINTS],
+                                         const int *args, int line) {
+    for (int k = 0; k < ntypes; k++) {
+        for (int c = 0; c < nconstraints[k]; c++) {
+            int pi = constraints[k][c];
+            if (!sw_type_conforms(p, args[k], pi))
+                cf_die(line,
+                       "swift: type does not conform to protocol '%s' required by generic parameter '%s' of '%s'",
+                       p->protocols[pi].name, tnames[k], gname);
+        }
+    }
 }
 
 static void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
@@ -1777,6 +1952,8 @@ static int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
     if (nargs != gt->ntypes)
         cf_die(line, "swift: generic type '%s' expects %d type arguments, got %d",
                gt->name, gt->ntypes, nargs);
+    sw_check_generic_constraints(p, gt->name, gt->tnames, gt->ntypes,
+                                 gt->nconstraints, gt->constraints, args, line);
     int tpl = (int)(gt - p->gen_types);
     for (int i = 0; i < p->gen_type_inst_count; i++) {
         if (p->gen_type_inst_tpl[i] != tpl) continue;
@@ -1862,6 +2039,12 @@ static int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
         for (int i = 0; i < gt->nmethods; i++)
             sw_gen_method_to_func(p, &gt->methods[i], args, nargs,
                                   &sd->methods[sd->nmethods++], line);
+        sd->naliases = gt->naliases;
+        for (int i = 0; i < gt->naliases && i < SW_MAX_TYPEALIASES; i++) {
+            snprintf(sd->alias_names[i], sizeof(sd->alias_names[i]), "%s",
+                     gt->alias_names[i]);
+            sd->alias_types[i] = sw_subst_type(p, gt->alias_types[i], args, nargs);
+        }
         type_id = sd->type_id;
     } else if (gt->kind == 2) {
         if (p->enum_count == SW_MAX_ENUMS)
@@ -1912,6 +2095,12 @@ static int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
         for (int i = 0; i < gt->nmethods; i++)
             sw_gen_method_to_func(p, &gt->methods[i], args, nargs,
                                   &en->methods[en->nmethods++], line);
+        en->naliases = gt->naliases;
+        for (int i = 0; i < gt->naliases && i < SW_MAX_TYPEALIASES; i++) {
+            snprintf(en->alias_names[i], sizeof(en->alias_names[i]), "%s",
+                     gt->alias_names[i]);
+            en->alias_types[i] = sw_subst_type(p, gt->alias_types[i], args, nargs);
+        }
         type_id = en->type_id;
     } else if (gt->kind == 3) {
         if (p->class_count == SW_MAX_CLASSES)
@@ -1959,6 +2148,12 @@ static int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
                                   &cd->methods[cd->nmethods++], line);
         if (cd->nfields > 0 && !cd->has_init)
             cf_die(line, "swift: class '%s' requires an explicit init", gt->name);
+        cd->naliases = gt->naliases;
+        for (int i = 0; i < gt->naliases && i < SW_MAX_TYPEALIASES; i++) {
+            snprintf(cd->alias_names[i], sizeof(cd->alias_names[i]), "%s",
+                     gt->alias_names[i]);
+            cd->alias_types[i] = sw_subst_type(p, gt->alias_types[i], args, nargs);
+        }
         type_id = cd->type_id;
     } else {
         cf_die(line, "swift: internal: unknown generic type kind");
@@ -2431,6 +2626,8 @@ static SwFunc *sw_generic_instantiate(SwiftParser *p, SwGeneric *g, SwVal *args,
         if (!bound[k])
             cf_die(line, "swift: cannot infer generic type parameter '%s' for '%s'",
                    g->tnames[k], g->name);
+    sw_check_generic_constraints(p, g->name, g->tnames, g->ntypes,
+                                 g->nconstraints, g->constraints, types, line);
     int gi = (int)(g - p->generics);
     for (int i = 0; i < p->gen_inst_count; i++) {
         if (p->gen_inst_generic[i] != gi) continue;
@@ -2453,14 +2650,11 @@ static SwFunc *sw_generic_instantiate(SwiftParser *p, SwGeneric *g, SwVal *args,
     int flat = 0;
     for (int i = 0; i < g->nparams; i++) {
         snprintf(f->pnames[i], sizeof(f->pnames[0]), "%s", g->pnames[i]);
-        int t = g->ptypes[i];
-        if (sw_is_param(p, t)) t = types[p->types[t].ref];
+        int t = sw_subst_type(p, g->ptypes[i], types, g->ntypes);
         f->ptypes[i] = t;
         flat += sw_type_nvals(p, t);
     }
-    f->ret_type = g->ret_type;
-    if (sw_is_param(p, f->ret_type))
-        f->ret_type = types[p->types[f->ret_type].ref];
+    f->ret_type = sw_subst_type(p, g->ret_type, types, g->ntypes);
     f->flat_arity = flat;
     f->inout_mask = g->inout_mask;
     f->is_mutating = g->is_mutating;
@@ -6757,7 +6951,32 @@ static void sw_store_callable(SwFunc *f, const char *name, unsigned core,
                               char params[16][48], int ptypes[16],
                               unsigned nparams, int ret_type, int flat);
 
-/* S8b/S8d: parse a `<T, U, ...>` clause with p->lex.t at '<'. */
+static void sw_parse_protocol_constraints(SwiftParser *p, int *ncon,
+                                          int constraints[SW_MAX_CONSTRAINTS],
+                                          int line) {
+    (void)line;
+    for (;;) {
+        if (p->lex.t.kind != SW_ID)
+            cf_die(p->lex.t.line, "swift: expected a protocol name in generic constraint");
+        char pn[48];
+        int pline = p->lex.t.line;
+        snprintf(pn, sizeof(pn), "%s", p->lex.t.text);
+        sw_next(&p->lex);
+        SwProtocol *pr = sw_protocol_find(p, pn);
+        if (!pr)
+            cf_die(pline, "swift: unknown protocol '%s' in generic constraint", pn);
+        if (*ncon == SW_MAX_CONSTRAINTS)
+            cf_die(pline, "swift: too many protocol constraints");
+        int pi = (int)(pr - p->protocols);
+        int dup = 0;
+        for (int i = 0; i < *ncon; i++)
+            if (constraints[i] == pi) dup = 1;
+        if (!dup) constraints[(*ncon)++] = pi;
+        if (!sw_accept_sym(p, "&")) break;
+    }
+}
+
+/* S8d: parse `<T, U, ...>` with optional `: P & Q` constraints. */
 static void sw_parse_type_param_list(SwiftParser *p, SwGeneric *g,
                                      const char *name, int line) {
     (void)name;
@@ -6771,8 +6990,10 @@ static void sw_parse_type_param_list(SwiftParser *p, SwGeneric *g,
         snprintf(tn, sizeof(tn), "%s", p->lex.t.text);
         int tline = p->lex.t.line;
         sw_next(&p->lex);
-        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ":"))
-            cf_die(tline, "swift: generic constraints are not in the S8a subset");
+        int ncon = 0;
+        int con[SW_MAX_CONSTRAINTS];
+        if (sw_accept_sym(p, ":"))
+            sw_parse_protocol_constraints(p, &ncon, con, tline);
         if (g->ntypes == SW_MAX_GEN_PARAMS)
             cf_die(tline,
                    "swift: generic functions support at most %d type parameters in the S8a subset",
@@ -6780,11 +7001,42 @@ static void sw_parse_type_param_list(SwiftParser *p, SwGeneric *g,
         for (int i = 0; i < g->ntypes; i++)
             if (!strcmp(g->tnames[i], tn))
                 cf_die(tline, "swift: duplicate generic type parameter '%s'", tn);
-        snprintf(g->tnames[g->ntypes], sizeof(g->tnames[0]), "%s", tn);
-        g->ntypes++;
+        int idx = g->ntypes++;
+        snprintf(g->tnames[idx], sizeof(g->tnames[0]), "%s", tn);
+        g->nconstraints[idx] = ncon;
+        for (int i = 0; i < ncon; i++) g->constraints[idx][i] = con[i];
         if (!sw_accept_sym(p, ",")) break;
     }
     sw_expect_sym(p, ">");
+}
+
+static void sw_parse_where_clause(SwiftParser *p, int ntypes,
+                                  char tnames[SW_MAX_GEN_PARAMS][48],
+                                  int nconstraints[SW_MAX_GEN_PARAMS],
+                                  int constraints[SW_MAX_GEN_PARAMS][SW_MAX_CONSTRAINTS],
+                                  int line) {
+    if (!(p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "where")))
+        return;
+    sw_next(&p->lex);
+    for (;;) {
+        if (p->lex.t.kind != SW_ID)
+            cf_die(p->lex.t.line,
+                   "swift: expected a generic type parameter after 'where'");
+        char tn[48];
+        snprintf(tn, sizeof(tn), "%s", p->lex.t.text);
+        int k = -1;
+        for (int i = 0; i < ntypes; i++)
+            if (!strcmp(tnames[i], tn)) { k = i; break; }
+        if (k < 0)
+            cf_die(p->lex.t.line,
+                   "swift: unknown generic type parameter '%s' in where clause", tn);
+        sw_next(&p->lex);
+        if (!sw_accept_sym(p, ":"))
+            cf_die(line,
+                   "swift: where clauses support protocol constraints 'T: P' only in the S8d subset");
+        sw_parse_protocol_constraints(p, &nconstraints[k], constraints[k], line);
+        if (!sw_accept_sym(p, ",")) break;
+    }
 }
 
 static void sw_declare_generic_method(SwiftParser *p, SwFunc *m,
@@ -6811,8 +7063,8 @@ static void sw_declare_generic_method(SwiftParser *p, SwFunc *m,
     int ret_type = 0;
     (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, line);
     p->generic_decl = -1;
-    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "where"))
-        cf_die(p->lex.t.line, "swift: generic constraints are not in the S8a subset");
+    sw_parse_where_clause(p, g->ntypes, g->tnames, g->nconstraints,
+                          g->constraints, line);
     for (int k = 0; k < g->ntypes; k++) {
         int used = 0;
         for (unsigned i = 0; i < nparams; i++)
@@ -6877,6 +7129,30 @@ static int sw_methods_find(SwFunc *methods, int nmethods, const char *name) {
     return -1;
 }
 
+static void sw_parse_typealias(SwiftParser *p, int *naliases,
+                               char names[SW_MAX_TYPEALIASES][48],
+                               int types[SW_MAX_TYPEALIASES], int owner_line) {
+    int line = p->lex.t.line;
+    sw_next(&p->lex);                       /* typealias */
+    if (p->lex.t.kind != SW_ID)
+        cf_die(line, "swift: expected a type alias name");
+    char aname[48];
+    snprintf(aname, sizeof(aname), "%s", p->lex.t.text);
+    sw_next(&p->lex);
+    for (int i = 0; i < *naliases; i++)
+        if (!strcmp(names[i], aname))
+            cf_die(line, "swift: duplicate typealias '%s'", aname);
+    if (*naliases == SW_MAX_TYPEALIASES)
+        cf_die(line, "swift: too many typealiases");
+    sw_expect_sym(p, "=");
+    int at = sw_parse_type(p);
+    int idx = (*naliases)++;
+    snprintf(names[idx], sizeof(names[0]), "%s", aname);
+    types[idx] = at;
+    (void)sw_accept_sym(p, ";");
+    (void)owner_line;
+}
+
 static void sw_parse_gen_method(SwiftParser *p, SwGenMethod *gm,
                                 const char *mname, int is_mutating, int line) {
     memset(gm, 0, sizeof(*gm));
@@ -6891,8 +7167,13 @@ static void sw_parse_gen_method(SwiftParser *p, SwGenMethod *gm,
     unsigned nparams = 0;
     int ret_type = 0;
     (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, line);
-    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "where"))
+    if (p->generic_type_decl >= 0) {
+        SwGenericType *gt = &p->gen_types[p->generic_type_decl];
+        sw_parse_where_clause(p, gt->ntypes, gt->tnames, gt->nconstraints,
+                              gt->constraints, line);
+    } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "where")) {
         cf_die(p->lex.t.line, "swift: generic constraints are not in the S8a subset");
+    }
     gm->nparams = (int)nparams;
     for (unsigned i = 0; i < nparams; i++) {
         snprintf(gm->pnames[i], sizeof(gm->pnames[0]), "%s", params[i]);
@@ -6912,6 +7193,11 @@ static void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         if (p->lex.t.kind == SW_EOF)
             cf_die(gt->line, "swift: unterminated generic type '%s'", gt->name);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
+            sw_parse_typealias(p, &gt->naliases, gt->alias_names,
+                               gt->alias_types, gt->line);
+            continue;
+        }
         if (gt->kind == 2) {
             int is_mutating = 0;
             if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating")) {
@@ -7113,25 +7399,72 @@ static void sw_declare_generic_type(SwiftParser *p, int kind, const char *name,
     SwGeneric tmp;
     memset(&tmp, 0, sizeof(tmp));
     sw_parse_type_param_list(p, &tmp, name, line);
-    gt->ntypes = tmp.ntypes;
-    for (int i = 0; i < tmp.ntypes; i++)
-        snprintf(gt->tnames[i], sizeof(gt->tnames[i]), "%s", tmp.tnames[i]);
     const char *kind_name = kind == 1 ? "struct" : kind == 2 ? "enum" : "class";
     if (sw_accept_sym(p, ":"))
         sw_parse_proto_list(p, gt->protos, &gt->nproto, kind_name, name, line);
-    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "where"))
-        cf_die(p->lex.t.line, "swift: generic constraints are not in the S8a subset");
+    sw_parse_where_clause(p, tmp.ntypes, tmp.tnames, tmp.nconstraints,
+                          tmp.constraints, line);
+    gt->ntypes = tmp.ntypes;
+    for (int i = 0; i < tmp.ntypes; i++) {
+        snprintf(gt->tnames[i], sizeof(gt->tnames[i]), "%s", tmp.tnames[i]);
+        gt->nconstraints[i] = tmp.nconstraints[i];
+        for (int k = 0; k < tmp.nconstraints[i]; k++)
+            gt->constraints[i][k] = tmp.constraints[i][k];
+    }
     p->gen_type_count++;
     p->generic_type_decl = gi;
     sw_parse_generic_type_body(p, gt);
     p->generic_type_decl = -1;
 }
 
+static int sw_subst_protocol_type(SwiftParser *p, int t, int naliases,
+                                  char alias_names[SW_MAX_TYPEALIASES][48],
+                                  int *alias_types, int line) {
+    if (t < 0) return t;
+    if (p->types[t].kind == SW_T_OPTIONAL) {
+        int inner = sw_subst_protocol_type(p, p->types[t].inner, naliases,
+                                           alias_names, alias_types, line);
+        if (sw_is_array(p, inner))
+            cf_die(line, "swift: optional arrays are not in the S6a subset");
+        if (sw_is_string(p, inner))
+            cf_die(line, "swift: optional strings are not in the S7a subset");
+        return sw_type_intern(p, SW_T_OPTIONAL, 0, inner);
+    }
+    if (p->types[t].kind == SW_T_ASSOC) {
+        int proto = p->types[t].ref;
+        int ai = p->types[t].inner;
+        if (proto < 0 || proto >= p->protocol_count)
+            cf_die(line, "swift: internal: bad associated type reference");
+        const char *aname = p->protocols[proto].assoc_names[ai];
+        for (int i = 0; i < naliases; i++)
+            if (!strcmp(alias_names[i], aname)) return alias_types[i];
+        cf_die(line, "swift: missing implementation of associated type '%s'", aname);
+    }
+    return t;
+}
+
 static void sw_validate_conformance(SwiftParser *p, const char *kind,
                                     const char *name, SwFunc *methods, int nmethods,
-                                    int *protos, int nproto, int line) {
+                                    int *protos, int nproto, int naliases,
+                                    char alias_names[SW_MAX_TYPEALIASES][48],
+                                    int *alias_types, int line) {
     for (int pi = 0; pi < nproto; pi++) {
         SwProtocol *pr = &p->protocols[protos[pi]];
+        for (int ai = 0; ai < pr->nassocs; ai++) {
+            int found = -1;
+            for (int k = 0; k < naliases; k++)
+                if (!strcmp(alias_names[k], pr->assoc_names[ai])) { found = k; break; }
+            if (found < 0)
+                cf_die(line,
+                       "swift: %s '%s' does not implement protocol '%s' associated type '%s'",
+                       kind, name, pr->name, pr->assoc_names[ai]);
+            if (pr->assoc_proto[ai] >= 0 &&
+                !sw_type_conforms(p, alias_types[found], pr->assoc_proto[ai]))
+                cf_die(line,
+                       "swift: %s '%s' associated type '%s' does not conform to protocol '%s'",
+                       kind, name, pr->assoc_names[ai],
+                       p->protocols[pr->assoc_proto[ai]].name);
+        }
         for (int ri = 0; ri < pr->nmethods; ri++) {
             SwFunc *req = &pr->methods[ri];
             int mi = sw_methods_find(methods, nmethods, req->name);
@@ -7141,11 +7474,21 @@ static void sw_validate_conformance(SwiftParser *p, const char *kind,
                        kind, name, pr->name, req->name);
             }
             SwFunc *got = &methods[mi];
+            int req_ptypes[16];
+            int req_flat = 0;
+            for (int k = 0; k < req->nparams; k++) {
+                req_ptypes[k] = sw_subst_protocol_type(p, req->ptypes[k],
+                                                       naliases, alias_names,
+                                                       alias_types, line);
+                req_flat += sw_type_nvals(p, req_ptypes[k]);
+            }
+            int req_ret = sw_subst_protocol_type(p, req->ret_type, naliases,
+                                                 alias_names, alias_types, line);
             bool ok = got->nparams == req->nparams &&
-                      got->ret_type == req->ret_type &&
-                      got->flat_arity == req->flat_arity;
+                      got->ret_type == req_ret &&
+                      got->flat_arity == req_flat;
             for (int k = 0; ok && k < req->nparams; k++)
-                if (got->ptypes[k] != req->ptypes[k]) ok = false;
+                if (got->ptypes[k] != req_ptypes[k]) ok = false;
             if (!ok)
                 cf_die(line, "swift: %s '%s' method '%s' does not match protocol '%s'",
                        kind, name, req->name, pr->name);
@@ -7159,8 +7502,9 @@ static void sw_validate_conformance(SwiftParser *p, const char *kind,
 
 static void sw_validate_properties(SwiftParser *p, const char *kind, const char *name,
                                    SwField *fields, int nfields,
-                                   int *protos, int nproto, int line) {
-    (void)p;
+                                   int *protos, int nproto, int naliases,
+                                   char alias_names[SW_MAX_TYPEALIASES][48],
+                                   int *alias_types, int line) {
     for (int pi = 0; pi < nproto; pi++) {
         SwProtocol *pr = &p->protocols[protos[pi]];
         for (int ri = 0; ri < pr->nprops; ri++) {
@@ -7172,7 +7516,9 @@ static void sw_validate_properties(SwiftParser *p, const char *kind, const char 
                 cf_die(line,
                        "swift: %s '%s' does not implement protocol '%s' property '%s'",
                        kind, name, pr->name, req->name);
-            if (fields[fi].type != req->type)
+            int req_type = sw_subst_protocol_type(p, req->type, naliases,
+                                                  alias_names, alias_types, line);
+            if (fields[fi].type != req_type)
                 cf_die(line,
                        "swift: %s '%s' property '%s' does not match protocol '%s' type",
                        kind, name, req->name, pr->name);
@@ -7188,24 +7534,30 @@ static void sw_validate_all_conformers(SwiftParser *p) {
     for (int i = 0; i < p->enum_count; i++) {
         SwEnum *en = &p->enums[i];
         sw_validate_conformance(p, "enum", en->name, en->methods, en->nmethods,
-                                en->protos, en->nproto, 0);
+                                en->protos, en->nproto, en->naliases,
+                                en->alias_names, en->alias_types, 0);
         sw_validate_properties(p, "enum", en->name, NULL, 0,
-                               en->protos, en->nproto, 0);
+                               en->protos, en->nproto, en->naliases,
+                               en->alias_names, en->alias_types, 0);
     }
     for (int i = 0; i < p->struct_count; i++) {
         SwStruct *sd = &p->structs[i];
         if (sd->is_tuple) continue;
         sw_validate_conformance(p, "struct", sd->name, sd->methods, sd->nmethods,
-                                sd->protos, sd->nproto, 0);
+                                sd->protos, sd->nproto, sd->naliases,
+                                sd->alias_names, sd->alias_types, 0);
         sw_validate_properties(p, "struct", sd->name, sd->fields, sd->nfields,
-                               sd->protos, sd->nproto, 0);
+                               sd->protos, sd->nproto, sd->naliases,
+                               sd->alias_names, sd->alias_types, 0);
     }
     for (int i = 0; i < p->class_count; i++) {
         SwClass *cd = &p->classes[i];
         sw_validate_conformance(p, "class", cd->name, cd->methods, cd->nmethods,
-                                cd->protos, cd->nproto, 0);
+                                cd->protos, cd->nproto, cd->naliases,
+                                cd->alias_names, cd->alias_types, 0);
         sw_validate_properties(p, "class", cd->name, cd->fields, cd->nfields,
-                               cd->protos, cd->nproto, 0);
+                               cd->protos, cd->nproto, cd->naliases,
+                               cd->alias_names, cd->alias_types, 0);
     }
 }
 
@@ -7236,6 +7588,11 @@ static void sw_enum_def(SwiftParser *p) {
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         if (p->lex.t.kind == SW_EOF)
             cf_die(line, "swift: unterminated enum '%s'", en->name);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
+            sw_parse_typealias(p, &en->naliases, en->alias_names,
+                               en->alias_types, line);
+            continue;
+        }
         int is_mutating = 0;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating")) {
             is_mutating = 1;
@@ -7370,6 +7727,11 @@ static void sw_struct_def(SwiftParser *p) {
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         if (p->lex.t.kind == SW_EOF)
             cf_die(line, "swift: unterminated struct '%s'", sd->name);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
+            sw_parse_typealias(p, &sd->naliases, sd->alias_names,
+                               sd->alias_types, line);
+            continue;
+        }
         int is_mutating = 0;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating")) {
             is_mutating = 1;
@@ -7597,9 +7959,47 @@ static void sw_protocol_def(SwiftParser *p) {
     sw_next(&p->lex);
     sw_reject_generic_suffix(p, "types", p->lex.t.line);
     sw_expect_sym(p, "{");
+    int saved_protocol_decl = p->protocol_decl;
+    p->protocol_decl = idx;
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         if (p->lex.t.kind == SW_EOF)
             cf_die(line, "swift: unterminated protocol '%s'", pr->name);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "associatedtype")) {
+            int aline = p->lex.t.line;
+            sw_next(&p->lex);
+            if (p->lex.t.kind != SW_ID)
+                cf_die(aline, "swift: expected an associated type name");
+            char aname[48];
+            snprintf(aname, sizeof(aname), "%s", p->lex.t.text);
+            sw_next(&p->lex);
+            for (int i = 0; i < pr->nassocs; i++)
+                if (!strcmp(pr->assoc_names[i], aname))
+                    cf_die(aline, "swift: duplicate associated type '%s'", aname);
+            if (pr->nassocs == SW_MAX_ASSOCS)
+                cf_die(aline, "swift: too many associated types in protocol '%s'",
+                       pr->name);
+            int ai = pr->nassocs++;
+            snprintf(pr->assoc_names[ai], sizeof(pr->assoc_names[ai]), "%s", aname);
+            pr->assoc_proto[ai] = -1;
+            if (sw_accept_sym(p, ":")) {
+                if (p->lex.t.kind != SW_ID)
+                    cf_die(p->lex.t.line,
+                           "swift: expected a protocol name in associatedtype constraint");
+                char pn[48];
+                int pline = p->lex.t.line;
+                snprintf(pn, sizeof(pn), "%s", p->lex.t.text);
+                sw_next(&p->lex);
+                SwProtocol *apr = sw_protocol_find(p, pn);
+                if (!apr)
+                    cf_die(pline, "swift: unknown protocol '%s' in associatedtype constraint", pn);
+                pr->assoc_proto[ai] = (int)(apr - p->protocols);
+                if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "&"))
+                    cf_die(p->lex.t.line,
+                           "swift: multiple constraints on associatedtype are not in the S8d subset");
+            }
+            (void)sw_accept_sym(p, ";");
+            continue;
+        }
         int is_mutating = 0;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating")) {
             is_mutating = 1;
@@ -7681,6 +8081,7 @@ static void sw_protocol_def(SwiftParser *p) {
             cf_die(p->lex.t.line, "swift: expected 'func' or 'var' in protocol '%s'", pr->name);
         }
     }
+    p->protocol_decl = saved_protocol_decl;
     sw_expect_sym(p, "}");
     (void)sw_accept_sym(p, ";");
 }
@@ -7782,6 +8183,11 @@ static void sw_class_def(SwiftParser *p) {
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         if (p->lex.t.kind == SW_EOF)
             cf_die(line, "swift: unterminated class '%s'", cd->name);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
+            sw_parse_typealias(p, &cd->naliases, cd->alias_names,
+                               cd->alias_types, line);
+            continue;
+        }
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating"))
             cf_die(p->lex.t.line, "swift: 'mutating' is not allowed on class methods");
         if (p->lex.t.kind == SW_ID &&
@@ -8030,8 +8436,8 @@ static void sw_declare_generic_function(SwiftParser *p, SwToken name, int line) 
     (void)sw_parse_signature(p, g->pnames, g->ptypes, &nparams, &ret_type, line);
     p->inout_allowed = 0;
     p->generic_decl = -1;
-    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "where"))
-        cf_die(p->lex.t.line, "swift: generic constraints are not in the S8a subset");
+    sw_parse_where_clause(p, g->ntypes, g->tnames, g->nconstraints,
+                          g->constraints, line);
     g->nparams = (int)nparams;
     g->ret_type = ret_type;
     g->inout_mask = p->sig_inout_mask;
@@ -8582,6 +8988,13 @@ static void sw_class_functions(SwiftParser *p) {
     }
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
+            sw_next(&p->lex);
+            if (p->lex.t.kind == SW_ID) sw_next(&p->lex);
+            if (sw_accept_sym(p, "=")) (void)sw_parse_type(p);
+            (void)sw_accept_sym(p, ";");
+            continue;
+        }
         if (p->lex.t.kind == SW_ID &&
             (!strcmp(p->lex.t.text, "var") || !strcmp(p->lex.t.text, "let"))) {
             sw_next(&p->lex);
@@ -8730,6 +9143,13 @@ static void sw_struct_functions(SwiftParser *p) {
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         if (p->lex.t.kind == SW_EOF)
             cf_die(line, "swift: unterminated struct '%s'", sd->name);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
+            sw_next(&p->lex);
+            if (p->lex.t.kind == SW_ID) sw_next(&p->lex);
+            if (sw_accept_sym(p, "=")) (void)sw_parse_type(p);
+            (void)sw_accept_sym(p, ";");
+            continue;
+        }
         int is_mutating = 0;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating")) {
             is_mutating = 1;
@@ -8794,6 +9214,13 @@ static void sw_enum_functions(SwiftParser *p) {
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         if (p->lex.t.kind == SW_EOF)
             cf_die(line, "swift: unterminated enum '%s'", en->name);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
+            sw_next(&p->lex);
+            if (p->lex.t.kind == SW_ID) sw_next(&p->lex);
+            if (sw_accept_sym(p, "=")) (void)sw_parse_type(p);
+            (void)sw_accept_sym(p, ";");
+            continue;
+        }
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "case")) {
             sw_next(&p->lex);
             while (p->lex.t.kind != SW_EOF &&
@@ -9183,6 +9610,7 @@ void swift_compile_pipeline(const char *source, const char *path) {
     p.gen_active_generic = -1;
     p.generic_type_decl = -1;
     p.type_gen_active = -1;
+    p.protocol_decl = -1;
     for (int i = 0; i < CF_RT_CAP_COUNT; i++) p.cap_cores[i] = -1;
     p.lex.src = source;
     p.lex.pos = 0;
