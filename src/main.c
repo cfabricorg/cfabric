@@ -637,6 +637,11 @@ static bool self_contained_macho_exe(void) {
            !(g_cf.cli_flags & CLI_DEBUG);
 }
 
+static bool self_contained_macho_x64_exe(void) {
+    return uses_macho_objects() && g_os_sel != OS_SEL_IOS &&
+           g_cf.target_arch == ARCH_X64 && !cf_target_windows();
+}
+
 static bool native_object_target(void) {
     return g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64 ||
            g_cf.target_arch == ARCH_X86 || g_cf.target_arch == ARCH_ARM32 ||
@@ -1329,7 +1334,8 @@ static void hosted_pending_begin(HostedPending *p, const char *input, const char
      * resolved output kind (object==false) plus CLI_HOSTED instead. */
     if (!(g_cf.cli_flags & CLI_HOSTED) || (g_cf.cli_flags & CLI_EMIT_ONLY)) return;
     if (cf_target_windows()) return;
-    if (self_contained_macho_exe() && !(g_cf.par_threads > 0 && !g_cf.par_unroll)) return;
+    if ((self_contained_macho_exe() || self_contained_macho_x64_exe()) &&
+        !(g_cf.par_threads > 0 && !g_cf.par_unroll)) return;
     if (g_cf.par_threads > 0 && !g_cf.par_unroll) return;
     if (!(g_cf.cli_flags & CLI_INLINE_CODE) && same_file(input, output)) return;
     size_t pkg_n = 0;
@@ -1390,7 +1396,9 @@ static int write_hosted(const char *input, const char *output, bool object,
     check_debug_output(output);
     bool pre = (pending && pending->active && !object);
     bool shared_image = !object && self_contained_macho_exe() && g_self_contained_shared;
-    if (!object && !shared_image) {
+    bool x64_image = !object && self_contained_macho_x64_exe() && !shared_image &&
+                     !(g_cf.par_threads > 0 && !g_cf.par_unroll);
+    if (!object && !shared_image && !x64_image) {
         g_cf.main_core_id = -1;
         for (uint32_t i = 0; i < g_cf.core_count; i++) {
             const IPCore *core = &g_cf.cores[i];
@@ -1426,7 +1434,13 @@ static int write_hosted(const char *input, const char *output, bool object,
     else snprintf(binary, sizeof(binary), "%s/program", temp_dir);
 
     int rc;
-    if (!object && self_contained_macho_exe() &&
+    if (x64_image) {
+        const char *ident = strrchr(output, '/');
+        ident = ident ? ident + 1 : output;
+        if (!ident[0]) ident = "a.out";
+        rc = cf_macho_x64_write(binary, ident);
+        if (rc == 0) chmod(binary, 0755);
+    } else if (!object && self_contained_macho_exe() &&
         !(g_cf.par_threads > 0 && !g_cf.par_unroll)) {
         const char *ident = strrchr(output, '/');
         ident = ident ? ident + 1 : output;
@@ -2803,7 +2817,9 @@ int main(int argc, char **argv) {
             if (!out_path && !object) out_path = "a.exe";
         } else {
 #ifdef CF_HOSTED_POSIX
-        if (object ? !native_object_target() : !native_link_target())
+        if (object ? !native_object_target() :
+            !(native_link_target() || (!(g_cf.par_threads > 0 && !g_cf.par_unroll) &&
+                                      (self_contained_macho_exe() || self_contained_macho_x64_exe()))))
             cf_die(0, "%s is unavailable for this architecture and object format", hosted_mode);
         die_trailing_args(argc, argv, prog_arg_start);
         if (!out_path && input_arg && object) {
@@ -2881,8 +2897,13 @@ int main(int argc, char **argv) {
     if ((g_cf.cli_flags & CLI_HOSTED_EXE) && !cf_target_windows() &&
         (g_cf.target_arch != ARCH_ARM64 || uses_macho_objects() ||
          (g_cf.cli_flags & CLI_GC_FUNCTIONS))) {
-        g_cf.cli_flags &= ~CLI_HOSTED_EXE;
-        g_cf.cli_flags |= CLI_HOSTED_OBJ;
+        bool self_x64 = self_contained_macho_x64_exe() && !shared &&
+                        !(g_cf.cli_flags & CLI_GC_FUNCTIONS) &&
+                        !(g_cf.par_threads > 0 && !g_cf.par_unroll);
+        if (!self_x64) {
+            g_cf.cli_flags &= ~CLI_HOSTED_EXE;
+            g_cf.cli_flags |= CLI_HOSTED_OBJ;
+        }
     }
 #endif
 

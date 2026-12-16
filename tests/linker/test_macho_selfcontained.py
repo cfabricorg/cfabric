@@ -92,6 +92,26 @@ int main(void) { char b[8]; memset(b, 1, sizeof b); return callback(21) != 42; }
         assert r.returncode == 0, r
         assert open(obj, "rb").read()[:4] == b"\xcf\xfa\xed\xfe"
 
+        # x86-64 executable (run natively or through Rosetta 2).
+        def run_x64(cmd):
+            if platform.machine() == "x86_64":
+                return run(cmd)
+            return run(["arch", "-x86_64", *cmd])
+
+        if platform.machine() == "x86_64" or run(["arch", "-x86_64", "/usr/bin/true"]).returncode == 0:
+            x64exe = os.path.join(td, "app-x64")
+            r = run([CF, "--arch=x64", "--exe", "-o", x64exe, src], env=no_tools)
+            assert r.returncode == 0, r
+            xhdr = open(x64exe, "rb").read(32)
+            assert xhdr[:4] == b"\xcf\xfa\xed\xfe"
+            assert int.from_bytes(xhdr[4:8], "little") == 0x01000007, "not x86-64"
+            if shutil.which("codesign"):
+                r = run(["codesign", "-v", x64exe])
+                assert r.returncode == 0, r
+            r = run_x64([x64exe, "a", "b"])
+            assert r.returncode == 3, r
+            assert r.stdout.strip() == "none pistol 20 105 42 4.0 3 1", r.stdout
+
         gcs = os.path.join(td, "gc.c")
         gcexe = os.path.join(td, "gc")
         with open(gcs, "w") as f:

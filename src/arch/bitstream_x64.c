@@ -104,6 +104,7 @@ static uint8_t  s_saved_gprs[7];
 static int      s_n_int_saved;
 static uint32_t s_epi_lbl;
 static bool     s_win64;
+static bool     s_image;   /* fixed-address Mach-O image on x86-64 */
 static bool     s_dynamic_stack;   /* alloca: rsp is lowered during the body */
 static int32_t  s_x87_scratch;     /* 16-byte frame scratch for x87 <-> SSE/GPR */
 static uint32_t s_x64_fix_start;   /* first fixup owned by this emit run */
@@ -353,9 +354,9 @@ static void x_mov_extern(int dst, ExternFn *ef) {
         x_object_addr(dst, CF_OBJ_EXTERN, (uint32_t)(ef - g_cf.externs));
         return;
     }
-    if (cf_target_windows() && !(g_cf.cli_flags & CLI_BARE_METAL)) {
+    if ((cf_target_windows() || s_image) && !(g_cf.cli_flags & CLI_BARE_METAL)) {
         if (ef->is_var && !(g_cf.cli_flags & CLI_HOSTED_OBJ) && !cf_link_active())
-            cf_die(0, "Windows image: extern data symbol '%s' is not supported yet", ef->name);
+            cf_die(0, "Mach-O/PE image: extern data symbol '%s' is not supported yet", ef->name);
         x_mov_fixup64(dst, XFIX_ABS_EXTERN, (uint32_t)(ef - g_cf.externs));
         snprintf(s_fixups[s_fix_cnt - 1].extern_name,
                  sizeof(s_fixups[s_fix_cnt - 1].extern_name), "%s", ef->name);
@@ -2521,7 +2522,7 @@ static void emit_one_core_x64(IPCore *core) {
         }
         case OP_GLOB_ADDR: {
             int rd = dst_xint(n, X_RAX);
-            if (s_win64 && !x64_native_object()) {
+            if ((s_win64 || s_image) && !x64_native_object()) {
                 uint32_t off = (uint32_t)n->imm + (cf_link_active() ? g_cf.data_base : 0u);
                 x_mov_fixup64(rd, XFIX_ABS_DATA, off);
             } else if (x64_native_object()) {
@@ -2535,7 +2536,7 @@ static void emit_one_core_x64(IPCore *core) {
         }
         case OP_STR_ADDR: {
             int rd = dst_xint(n, X_RAX);
-            if (s_win64 && !x64_native_object()) {
+            if ((s_win64 || s_image) && !x64_native_object()) {
                 uint32_t off = (uint32_t)n->imm;
                 if (cf_link_active())
                     off += g_cf.data_base + ((g_cf.data_used + 15u) & ~15u);
@@ -3075,6 +3076,9 @@ void cf_x64_emit_start(void) {
     if (!link) s_fix_cnt = 0;
     s_fp_pool_cnt = 0;
     s_win64       = cf_target_windows();
+    s_image       = !s_win64 && g_cf.target_os == CF_OS_DARWIN &&
+                    g_cf.target_arch == ARCH_X64 &&
+                    (g_cf.cli_flags & (CLI_HOSTED_EXE | CLI_HOSTED_OBJ)) == CLI_HOSTED_EXE;
 #ifdef CF_EMBED
     cf_embed_x64_frames_reset();
 #endif
@@ -3137,7 +3141,7 @@ void cf_x64_emit_finish(void) {
             s_fixups[i].target_id = g_cf.cores[s_fixups[i].target_id].jit_offset;
             continue;
         }
-        if (s_win64 && !x64_native_object() && (s_fixups[i].kind == XFIX_CORE_ABS64 ||
+        if ((s_win64 || s_image) && !x64_native_object() && (s_fixups[i].kind == XFIX_CORE_ABS64 ||
                         s_fixups[i].kind == XFIX_ABS_DATA ||
                         s_fixups[i].kind == XFIX_ABS_STRING ||
                         s_fixups[i].kind == XFIX_ABS_EXTERN ||
@@ -3208,7 +3212,7 @@ void cf_x64_patch_image(uint64_t text_va, uint64_t data_va, uint64_t string_va,
             if (cf_link_lookup_off(name, &is_code, &off))
                 addr = (is_code ? text_va : data_va) + off;
             else {
-                if (!import_va) cf_die(0, "Windows image: no import resolver");
+                if (!import_va) cf_die(0, "image writer: no import resolver");
                 addr = import_va(name);
             }
             break;

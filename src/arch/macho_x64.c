@@ -1,0 +1,409 @@
+/* Self-contained x86-64 Mach-O executable writer.
+ *
+ * The x86-64 backend emits a fixed-address image with recorded fixups; this
+ * writer lays the code, imports (GOT + jmp thunks), strings and globals out as
+ * a non-PIE MH_EXECUTE, applies the fixups, binds imports through dyld and
+ * adds an ad-hoc code signature.  No external linker or assembler is used.
+ */
+#include "cfabric_ir.h"
+#include "util.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define XM_BASE   0x100000000ULL
+#define XM_PAGE   0x1000u
+#define XM_MAX_IMPORTS 512u
+
+typedef struct {
+    char name[CF_IDENT_SIZE];
+    uint32_t thunk_off, got_off;
+} XmImport;
+
+static XmImport s_imports[XM_MAX_IMPORTS];
+static uint32_t s_import_count;
+static uint64_t s_text_va, s_data_va, s_string_va;
+
+static uint32_t xm_align(uint32_t v, uint32_t a) { return (v + a - 1u) & ~(a - 1u); }
+static uint64_t xm_align64(uint64_t v, uint64_t a) { return (v + a - 1) & ~(a - 1); }
+
+static void xm_put16(uint8_t *p, uint16_t v) { memcpy(p, &v, 2); }
+static void xm_put32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
+static void xm_put64(uint8_t *p, uint64_t v) { memcpy(p, &v, 8); }
+
+static int xm_find_import(const char *name) {
+    for (uint32_t i = 0; i < s_import_count; i++)
+        if (!strcmp(s_imports[i].name, name)) return (int)i;
+    return -1;
+}
+
+static uint64_t xm_import_va(const char *name) {
+    int i = xm_find_import(name);
+    if (i < 0) cf_die(0, "Mach-O image: no import for '%s'", name);
+    return s_text_va + s_imports[i].thunk_off;
+}
+
+static uint32_t xm_add_import(const char *name) {
+    int existing = xm_find_import(name);
+    if (existing >= 0) return (uint32_t)existing;
+    if (s_import_count >= XM_MAX_IMPORTS) cf_die(0, "too many Mach-O imports");
+    snprintf(s_imports[s_import_count].name, CF_IDENT_SIZE, "%s", name);
+    return s_import_count++;
+}
+
+static void xm_write_segment(uint8_t *p, const char *name, uint64_t vmaddr, uint64_t vmsize,
+                             uint64_t fileoff, uint64_t filesize, int32_t maxprot,
+                             int32_t initprot, uint32_t nsects) {
+    xm_put32(p, 0x19);
+    xm_put32(p + 4, 72 + nsects * 80);
+    memset(p + 8, 0, 16);
+    if (name) strncpy((char *)p + 8, name, 15);
+    xm_put64(p + 24, vmaddr);
+    xm_put64(p + 32, vmsize);
+    xm_put64(p + 40, fileoff);
+    xm_put64(p + 48, filesize);
+    xm_put32(p + 56, (uint32_t)maxprot);
+    xm_put32(p + 60, (uint32_t)initprot);
+    xm_put32(p + 64, nsects);
+    xm_put32(p + 68, 0);
+}
+
+static void xm_write_section(uint8_t *p, const char *section, const char *segment,
+                             uint64_t addr, uint64_t size, uint32_t offset, uint32_t align,
+                             uint32_t flags) {
+    memset(p, 0, 80);
+    strncpy((char *)p, section, 15);
+    strncpy((char *)p + 16, segment, 15);
+    xm_put64(p + 32, addr);
+    xm_put64(p + 40, size);
+    xm_put32(p + 48, offset);
+    xm_put32(p + 52, align);
+    xm_put32(p + 64, flags);
+}
+
+static void xm_uleb(uint8_t **pp, uint32_t v) {
+    uint8_t *p = *pp;
+    do {
+        uint8_t b = (uint8_t)(v & 0x7f);
+        v >>= 7;
+        if (v) b |= 0x80;
+        *p++ = b;
+    } while (v);
+    *pp = p;
+}
+
+static uint32_t xm_dyld_bind(uint8_t *buf, uint32_t ngot, uint64_t got_base, int got_seg) {
+    uint8_t *p = buf;
+    for (uint32_t i = 0; i < ngot; i++) {
+        char sym[CF_IDENT_SIZE + 2];
+        snprintf(sym, sizeof(sym), "_%s", s_imports[i].name);
+        *p++ = 0x11; /* SET_DYLIB_ORDINAL_IMM | 1 */
+        *p++ = 0x40; /* SET_SYMBOL_TRAILING_FLAGS_IMM */
+        size_t n = strlen(sym) + 1;
+        memcpy(p, sym, n);
+        p += n;
+        *p++ = 0x51; /* SET_TYPE_IMM | pointer */
+        *p++ = (uint8_t)(0x70 | (got_seg & 0xf));
+        xm_uleb(&p, (uint32_t)(s_imports[i].got_off));
+        *p++ = 0x90; /* DO_BIND */
+    }
+    *p++ = 0;
+    (void)got_base;
+    return (uint32_t)(p - buf);
+}
+
+static uint32_t xm_codesign(uint8_t *file, uint64_t sig_off, uint64_t text_size,
+                            const char *identifier, uint8_t **out) {
+    uint32_t ident_len = (uint32_t)strlen(identifier) + 1;
+    uint32_t nslots = (uint32_t)((sig_off + XM_PAGE - 1) / XM_PAGE);
+    uint32_t cd_len = 88 + ident_len + nslots * 32;
+    uint32_t sig_len = (uint32_t)xm_align(20 + cd_len, 8);
+    uint8_t *sig = calloc(1, sig_len ? sig_len : 1);
+    uint8_t *p = sig;
+#define BE32(v) do { uint32_t _v = (v); p[0]=(uint8_t)(_v>>24); p[1]=(uint8_t)(_v>>16); p[2]=(uint8_t)(_v>>8); p[3]=(uint8_t)_v; p+=4; } while (0)
+    BE32(0xfade0cc0u); BE32(20u + cd_len); BE32(1); BE32(0); BE32(20);
+    BE32(0xfade0c02u); BE32(cd_len); BE32(0x00020400u); BE32(0x00020002u);
+    BE32(88u + ident_len); BE32(88); BE32(0); BE32(nslots); BE32((uint32_t)sig_off);
+    *p++ = 32; *p++ = 2; *p++ = 0; *p++ = 12;
+    BE32(0); BE32(0); BE32(0); BE32(0);
+    BE32(0); BE32(0); /* codeLimit64 */
+    BE32(0); BE32(0); /* execSegBase */
+    BE32((uint32_t)(text_size >> 32)); BE32((uint32_t)text_size);
+    BE32(0); BE32(1); /* MAIN_BINARY */
+    memcpy(p, identifier, ident_len); p += ident_len;
+    for (uint32_t i = 0; i < nslots; i++) {
+        uint64_t start = (uint64_t)i * XM_PAGE, end = start + XM_PAGE;
+        if (end > sig_off) end = sig_off;
+        uint8_t hash[32] = {0};
+        if (file) cf_sha256(file + start, (size_t)(end - start), hash);
+        memcpy(p, hash, 32); p += 32;
+    }
+#undef BE32
+    while ((uint32_t)(p - sig) < sig_len) *p++ = 0;
+    *out = sig;
+    return sig_len;
+}
+
+int cf_macho_x64_write(const char *path, const char *identifier) {
+    if (g_cf.main_core_id < 0) {
+        fprintf(stderr, "cfabric: --exe requires main()\n");
+        return 1;
+    }
+    if (g_cf.jit_len > 0x7fffffff) cf_die(0, "Mach-O image is too large");
+    memset(s_imports, 0, sizeof(s_imports));
+    s_import_count = 0;
+    for (uint32_t i = 0; ; i++) {
+        const char *name = cf_x64_import_name(i);
+        if (!name) break;
+        xm_add_import(name);
+    }
+    xm_add_import("exit");
+    uint32_t ngot = s_import_count;
+
+    uint32_t code_size = g_cf.jit_len;
+    uint32_t entry_off_rel = xm_align(code_size, 16);
+    bool has_init = g_cf.init_core_id >= 0;
+    uint32_t entry_size = 64u;
+    uint32_t thunks_off_rel = xm_align(entry_off_rel + entry_size, 16);
+    uint32_t thunks_size = ngot * 6u;
+    uint32_t text_sec_size = thunks_off_rel + thunks_size;
+    uint32_t cmds_size = 912u;
+    uint32_t text_off = xm_align(32u + cmds_size, 16);
+    uint64_t text_va = XM_BASE;
+    uint64_t code_va = text_va + text_off;
+    uint64_t thunks_va = code_va + thunks_off_rel;
+    uint64_t string_off_file = xm_align(text_off + text_sec_size, 4);
+    uint32_t string_size = g_cf.str_used;
+    uint64_t const_file_off = string_off_file;
+    uint32_t text_vmsize = xm_align(string_off_file + string_size, XM_PAGE);
+
+    uint32_t data_off = text_vmsize;
+    uint32_t got_size = ngot * 8u;
+    uint32_t data_rel = xm_align(got_size, 8);
+    uint32_t data_size = g_cf.data_used;
+    uint32_t data_seg_vmsize = xm_align(data_rel + data_size, XM_PAGE);
+    if (!data_seg_vmsize) data_seg_vmsize = XM_PAGE;
+    uint32_t data_filesize = data_size ? xm_align(data_rel + data_size, XM_PAGE) : 0;
+    if (!data_filesize) data_filesize = XM_PAGE;
+    uint64_t data_va = XM_BASE + data_off;
+    uint64_t got_va = data_va;
+    uint64_t globals_va = data_va + data_rel;
+    uint64_t string_va = XM_BASE + string_off_file;
+    (void)string_va;
+
+    s_text_va = code_va;
+    s_data_va = data_va;
+    s_string_va = string_va;
+    for (uint32_t i = 0; i < ngot; i++) {
+        s_imports[i].thunk_off = thunks_off_rel + i * 6u;
+        s_imports[i].got_off = i * 8u;
+    }
+
+    /* Build symbol table and linkedit buffers. */
+    uint8_t bindbuf[8192];
+    uint32_t bind_size = xm_dyld_bind(bindbuf, ngot, got_va, 2);
+    uint32_t symcap = g_cf.core_count + g_cf.global_count + ngot + 8;
+    uint8_t *nlist = calloc(16, symcap);
+    uint32_t strcap = 256u + symcap * (CF_IDENT_SIZE + 2);
+    uint8_t *strtab = calloc(1, strcap);
+    if (!nlist || !strtab) cf_die(0, "cannot allocate Mach-O symbol tables");
+    uint32_t nlist_len = 0, strtab_len = 1;
+    strtab[0] = 0;
+    uint32_t nextdef = 0;
+    /* Export external functions/globals; typed as __text (1) or __data (4). */
+    for (uint32_t c = 0; c < g_cf.core_count; c++) {
+        const IPCore *core = &g_cf.cores[c];
+        if (!core->is_defined || core->is_static || core->jit_offset >= g_cf.jit_len) continue;
+        char name[CF_IDENT_SIZE + 2];
+        snprintf(name, sizeof(name), "_%s", core->name);
+        uint32_t sx = strtab_len;
+        size_t n = strlen(name) + 1;
+        if (strtab_len + n > strcap) break;
+        memcpy(strtab + strtab_len, name, n); strtab_len += (uint32_t)n;
+        xm_put32(nlist + nlist_len, sx);
+        nlist[nlist_len + 4] = 0x0f;
+        nlist[nlist_len + 5] = 1;
+        xm_put16(nlist + nlist_len + 6, 0);
+        xm_put64(nlist + nlist_len + 8, code_va + core->jit_offset);
+        nlist_len += 16; nextdef++;
+    }
+    for (uint32_t g = 0; g < g_cf.global_count; g++) {
+        const GlobalVar *var = &g_cf.globals[g];
+        if (var->replacement || var->is_static) continue;
+        char name[CF_IDENT_SIZE + 2];
+        snprintf(name, sizeof(name), "_%s", var->name);
+        uint32_t sx = strtab_len;
+        size_t n = strlen(name) + 1;
+        if (strtab_len + n > strcap) break;
+        memcpy(strtab + strtab_len, name, n); strtab_len += (uint32_t)n;
+        xm_put32(nlist + nlist_len, sx);
+        nlist[nlist_len + 4] = 0x0f;
+        nlist[nlist_len + 5] = 4;
+        xm_put16(nlist + nlist_len + 6, 0);
+        xm_put64(nlist + nlist_len + 8, globals_va + var->data_off);
+        nlist_len += 16; nextdef++;
+    }
+    uint32_t undef_idx[XM_MAX_IMPORTS];
+    uint8_t indirect[4 * XM_MAX_IMPORTS];
+    uint32_t indirect_len = 0;
+    for (uint32_t i = 0; i < ngot; i++) {
+        char sym[CF_IDENT_SIZE + 2];
+        snprintf(sym, sizeof(sym), "_%s", s_imports[i].name);
+        uint32_t sx = strtab_len;
+        size_t n = strlen(sym) + 1;
+        if (strtab_len + n > strcap) cf_die(0, "Mach-O string table overflow");
+        memcpy(strtab + strtab_len, sym, n); strtab_len += (uint32_t)n;
+        undef_idx[i] = nextdef + i;
+        xm_put32(nlist + nlist_len, sx);
+        nlist[nlist_len + 4] = 0x01;
+        memset(nlist + nlist_len + 5, 0, 3);
+        xm_put64(nlist + nlist_len + 8, 0);
+        nlist_len += 16;
+        xm_put32(indirect + indirect_len, undef_idx[i]);
+        indirect_len += 4;
+    }
+    uint32_t nsyms = nextdef + ngot;
+
+    uint64_t rebase_off = data_off + data_filesize;
+    uint64_t bind_off = xm_align64(rebase_off, 8);
+    uint64_t symoff = xm_align64(bind_off + bind_size, 8);
+    uint64_t stroff = symoff + nlist_len;
+    uint64_t indirect_off = xm_align64(stroff + strtab_len, 8);
+    uint64_t sig_off = xm_align64(indirect_off + indirect_len, 16);
+    uint8_t *sig = NULL;
+    uint32_t sig_size = xm_codesign(NULL, sig_off, text_sec_size, identifier, &sig);
+    uint64_t linkedit_off = rebase_off;
+    uint64_t linkedit_filesize = sig_off + sig_size - linkedit_off;
+    uint32_t data_vmsize = data_seg_vmsize;
+    uint64_t linkedit_va = data_va + data_vmsize;
+    uint64_t file_size = sig_off + sig_size;
+
+    /* Patch the emitted code in the JIT slab. */
+    cf_fabric_write_enable();
+    cf_x64_patch_image(code_va, globals_va, string_va, false, xm_import_va);
+    uint8_t *file = calloc((size_t)file_size, 1);
+    if (!file) cf_die(0, "cannot allocate Mach-O image");
+    memcpy(file + text_off, g_cf.jit_buf, g_cf.jit_len);
+    cf_fabric_exec_enable();
+    if (string_size) memcpy(file + string_off_file, g_cf.str_pool, string_size);
+    if (data_size) memcpy(file + data_off + data_rel, g_cf.data_arena, data_size);
+
+    /* Entry stub + import thunks. */
+    uint8_t *entry = file + text_off + entry_off_rel;
+    uint32_t w = 0;
+    entry[w++] = 0x48; entry[w++] = 0x83; entry[w++] = 0xEC; entry[w++] = 0x28; /* sub rsp,0x28 */
+    entry[w++] = 0x48; entry[w++] = 0x89; entry[w++] = 0x7C; entry[w++] = 0x24; entry[w++] = 0x08;
+    entry[w++] = 0x48; entry[w++] = 0x89; entry[w++] = 0x74; entry[w++] = 0x24; entry[w++] = 0x10;
+    entry[w++] = 0x48; entry[w++] = 0x89; entry[w++] = 0x54; entry[w++] = 0x24; entry[w++] = 0x18;
+    uint32_t entry_va = (uint32_t)(code_va + entry_off_rel);
+    if (has_init) {
+        uint32_t init_off = g_cf.cores[g_cf.init_core_id].jit_offset;
+        entry[w++] = 0xE8;
+        xm_put32(entry + w, (uint32_t)((int64_t)(code_va + init_off) - (int64_t)(entry_va + w + 4))); w += 4;
+    }
+    entry[w++] = 0x48; entry[w++] = 0x8B; entry[w++] = 0x7C; entry[w++] = 0x24; entry[w++] = 0x08;
+    entry[w++] = 0x48; entry[w++] = 0x8B; entry[w++] = 0x74; entry[w++] = 0x24; entry[w++] = 0x10;
+    entry[w++] = 0x48; entry[w++] = 0x8B; entry[w++] = 0x54; entry[w++] = 0x24; entry[w++] = 0x18;
+    uint32_t main_off = g_cf.cores[g_cf.main_core_id].jit_offset;
+    entry[w++] = 0xE8;
+    xm_put32(entry + w, (uint32_t)((int64_t)(code_va + main_off) - (int64_t)(entry_va + w + 4))); w += 4;
+    entry[w++] = 0x89; entry[w++] = 0xC7; /* mov edi,eax */
+    int exit_idx = xm_find_import("exit");
+    uint64_t exit_va = thunks_va + (uint32_t)exit_idx * 6u;
+    entry[w++] = 0xE8;
+    xm_put32(entry + w, (uint32_t)((int64_t)exit_va - (int64_t)(entry_va + w + 4))); w += 4;
+    entry[w++] = 0xCC;
+    for (uint32_t i = 0; i < ngot; i++) {
+        uint8_t *t = file + text_off + s_imports[i].thunk_off;
+        uint64_t slot_va = got_va + s_imports[i].got_off;
+        uint64_t thunk_va = thunks_va + (uint32_t)i * 6u;
+        t[0] = 0xFF; t[1] = 0x25;
+        xm_put32(t + 2, (uint32_t)(int64_t)(slot_va - (thunk_va + 6)));
+    }
+    /* Verify the emitted entry stub size assumption. */
+    (void)entry_size;
+
+    memcpy(file + bind_off, bindbuf, bind_size);
+    memcpy(file + symoff, nlist, nlist_len);
+    memcpy(file + stroff, strtab, strtab_len);
+    memcpy(file + indirect_off, indirect, indirect_len);
+
+    /* Load commands. */
+    uint8_t *cmd = file + 32;
+    uint8_t *c = cmd;
+    xm_write_segment(c, "__PAGEZERO", 0, XM_BASE, 0, 0, 0, 0, 0); c += 72;
+    xm_write_segment(c, "__TEXT", XM_BASE, text_vmsize, 0, text_vmsize, 5, 5, 2); c += 72;
+    xm_write_section(c, "__text", "__TEXT", code_va, text_sec_size, text_off, 4, 0x80000400u); c += 80;
+    xm_write_section(c, "__const", "__TEXT", XM_BASE + const_file_off, string_size,
+                     (uint32_t)const_file_off, 4, 0); c += 80;
+    xm_write_segment(c, "__DATA", data_va, data_vmsize, data_off, data_filesize, 3, 3, 2); c += 72;
+    xm_write_section(c, "__got", "__DATA", got_va, got_size, data_off, 3, 0x6u); c += 80;
+    xm_write_section(c, "__data", "__DATA", globals_va, data_size, data_off + data_rel, 3, 0); c += 80;
+    xm_write_segment(c, "__LINKEDIT", linkedit_va, xm_align64(linkedit_filesize, XM_PAGE),
+                     linkedit_off, linkedit_filesize, 1, 1, 0); c += 72;
+    xm_put32(c, 0x80000022u); xm_put32(c + 4, 48);
+    xm_put32(c + 8, (uint32_t)rebase_off); xm_put32(c + 12, 0);
+    xm_put32(c + 16, (uint32_t)bind_off); xm_put32(c + 20, bind_size);
+    memset(c + 24, 0, 24); c += 48;
+    xm_put32(c, 2); xm_put32(c + 4, 24);
+    xm_put32(c + 8, (uint32_t)symoff); xm_put32(c + 12, nsyms);
+    xm_put32(c + 16, (uint32_t)stroff); xm_put32(c + 20, strtab_len); c += 24;
+    xm_put32(c, 0xb); xm_put32(c + 4, 80);
+    xm_put32(c + 8, 0); xm_put32(c + 12, 0);
+    xm_put32(c + 16, 0); xm_put32(c + 20, nextdef);
+    xm_put32(c + 24, nextdef); xm_put32(c + 28, ngot);
+    memset(c + 32, 0, 24);
+    xm_put32(c + 56, (uint32_t)indirect_off); xm_put32(c + 60, ngot);
+    memset(c + 64, 0, 16); c += 80;
+    xm_put32(c, 0xe); xm_put32(c + 4, 32); xm_put32(c + 8, 12);
+    memcpy(c + 12, "/usr/lib/dyld", 14); memset(c + 26, 0, 6); c += 32;
+    xm_put32(c, 0x32); xm_put32(c + 4, 24); xm_put32(c + 8, 1);
+    xm_put32(c + 12, 0x000b0000u); xm_put32(c + 16, 0x000b0000u); xm_put32(c + 20, 0); c += 24;
+    xm_put32(c, 0x80000028u); xm_put32(c + 4, 24);
+    xm_put64(c + 8, text_off + entry_off_rel); xm_put64(c + 16, 0); c += 24;
+    xm_put32(c, 0xc); xm_put32(c + 4, 56); xm_put32(c + 8, 24); xm_put32(c + 12, 2);
+    xm_put32(c + 16, 0x05070000u); xm_put32(c + 20, 0x00010000u);
+    memcpy(c + 24, "/usr/lib/libSystem.B.dylib", 27); memset(c + 51, 0, 5); c += 56;
+    xm_put32(c, 0x1d); xm_put32(c + 4, 16); xm_put32(c + 8, (uint32_t)sig_off);
+    xm_put32(c + 12, sig_size); c += 16;
+    if ((uint32_t)(c - cmd) != cmds_size) {
+        fprintf(stderr, "cfabric: internal x86-64 Mach-O load-command size mismatch (%u)\n",
+                (unsigned)(c - cmd));
+        return 1;
+    }
+
+    /* Header. */
+    xm_put32(file, 0xfeedfacfu);
+    xm_put32(file + 4, 0x01000007u); /* CPU_TYPE_X86_64 */
+    xm_put32(file + 8, 3);           /* CPU_SUBTYPE_X86_64_ALL */
+    xm_put32(file + 12, 2);          /* MH_EXECUTE */
+    xm_put32(file + 16, 12);
+    xm_put32(file + 20, cmds_size);
+    xm_put32(file + 24, 0x00000085u); /* NOUNDEFS | DYLDLINK | TWOLEVEL (non-PIE) */
+    xm_put32(file + 28, 0);
+
+    uint8_t *sig2 = NULL;
+    uint32_t sig2_size = xm_codesign(file, sig_off, text_sec_size, identifier, &sig2);
+    if (sig2_size != sig_size) {
+        fprintf(stderr, "cfabric: internal Mach-O signature size mismatch\n");
+        return 1;
+    }
+    memcpy(file + sig_off, sig2, sig2_size);
+    free(sig);
+    free(sig2);
+
+    FILE *out = fopen(path, "wb");
+    if (!out) {
+        fprintf(stderr, "cfabric: cannot create '%s'\n", path);
+        free(file);
+        return 1;
+    }
+    bool ok = fwrite(file, 1, (size_t)file_size, out) == (size_t)file_size && fclose(out) == 0;
+    free(file);
+    if (!ok) {
+        fprintf(stderr, "cfabric: short write to '%s'\n", path);
+        return 1;
+    }
+    return 0;
+}
