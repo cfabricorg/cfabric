@@ -72,7 +72,8 @@ This switch only changes the import library selected in the generated image.
 - Global initializers run from the PE entry stub before `main`.
 - `-shared -o out.dll single.c` emits a PE32+ DLL exporting every non-static
   function and global, with an export directory and base relocations so the
-  loader can relocate it. It is a single-TU, in-process build with no external
+  loader can relocate it. `--link -shared -o out.dll a.c b.c` links multiple
+  translation units into one DLL; both are in-process builds with no external
   linker.
 
 ## Limitations

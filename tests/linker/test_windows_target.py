@@ -304,6 +304,54 @@ def main():
         failures += 1
         print(f"  [FAIL] dll_exports: {e}")
 
+    try:
+        a = os.path.join(td, "md_a.c")
+        b = os.path.join(td, "md_b.c")
+        dll = os.path.join(td, "cfwin_multi.dll")
+        hostsrc = os.path.join(td, "md_host.c")
+        hostexe = os.path.join(td, "md_host.exe")
+        with open(a, "w") as f:
+            f.write("int g = 4;\nint add(int a, int b) { return a + b + g; }\n")
+        with open(b, "w") as f:
+            f.write("int twice(int x) { return 2 * x; }\n")
+        p = run([CFABRIC, "--target=x86_64-windows", "--link", "-shared",
+                 "-o", dll, a, b])
+        if p.returncode != 0:
+            raise AssertionError(p.stderr)
+        check_pe(dll, ())
+        if LLVM_READOBJ:
+            info = run([LLVM_READOBJ, "--file-headers", "--coff-exports", dll])
+            if "IMAGE_FILE_DLL" not in info.stdout or "Name: add" not in info.stdout \
+                    or "Name: twice" not in info.stdout:
+                raise AssertionError("multi-TU DLL exports missing\n" + info.stdout)
+            if "__cf_init_globals" in info.stdout:
+                raise AssertionError("internal initializer exported")
+        with open(hostsrc, "w") as f:
+            f.write(
+                'extern void *LoadLibraryA(const char *);\n'
+                'extern void *GetProcAddress(void *, const char *);\n'
+                'extern int printf(const char *, ...);\n'
+                'int main(void) {\n'
+                '    void *h = LoadLibraryA("cfwin_multi.dll");\n'
+                '    if (!h) return 1;\n'
+                '    int (*f)(int, int) = (int (*)(int, int))GetProcAddress(h, "add");\n'
+                '    int (*t)(int) = (int (*)(int))GetProcAddress(h, "twice");\n'
+                '    if (!f || !t) return 2;\n'
+                '    int r = f(2, 3), s = t(21);\n'
+                '    printf("multi=%d,%d\\n", r, s);\n'
+                '    return r != 9 || s != 42;\n'
+                '}\n')
+        p = run([CFABRIC, "--target=x86_64-windows", "--exe", "-o", hostexe, hostsrc],
+                env=COMPILE_ENV)
+        if p.returncode != 0:
+            raise AssertionError(p.stderr)
+        ran = run_wine(hostexe, "multi=9,42\n", cwd=td)
+        executed += 1 if ran else 0
+        print("  [PASS] dll_multi_tu" + ("" if ran else " (structure only)"))
+    except Exception as e:
+        failures += 1
+        print(f"  [FAIL] dll_multi_tu: {e}")
+
     print(f"\nWindows x64 target: {executed} program(s) executed under Wine")
     if failures:
         print(f"{failures} failure(s)")

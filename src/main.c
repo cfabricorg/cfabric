@@ -1877,7 +1877,7 @@ static int link_native(char *const inputs[], int count, const char *output, bool
  * the JIT slab / data arena, then the recorded cross-TU references are
  * resolved and patched.  This is what turns 80 Doom TUs into one program. */
 static int run_link(char **inputs, int n_inputs, int argc, char **argv, int prog_start,
-                    const char *out_path) {
+                    const char *out_path, bool shared) {
     int64_t t0 = cf_now_ns();
 
     if (g_cf.target_os == CF_OS_WINDOWS) {
@@ -1933,7 +1933,8 @@ static int run_link(char **inputs, int n_inputs, int argc, char **argv, int prog
     if (emit_only) return 0;
 
     if (g_cf.target_os == CF_OS_WINDOWS)
-        return cf_pe_x64_write(out_path, true);
+        return shared ? cf_pe_x64_write_dll(out_path, true)
+                      : cf_pe_x64_write(out_path, true);
 
     void *entry = cf_link_entry();
     if (!entry) {
@@ -2498,8 +2499,8 @@ int main(int argc, char **argv) {
         bool win_dll_src = shared && native_inputs && native_count == 1 && !link_mode &&
                            !(g_cf.cli_flags & (CLI_HOSTED_OBJ | CLI_INLINE_CODE | CLI_EMIT_ONLY)) &&
                            input_language(native_inputs[0]) == CF_LANG_C;
-        if ((shared || native_inputs) && !win_dll_src)
-            cf_die(0, "Windows DLL/shared-library output requires one C source");
+        if ((shared || native_inputs) && !win_dll_src && !(link_mode && shared))
+            cf_die(0, "Windows DLL/shared-library output requires one C source or --link");
         if (g_cf.cli_flags & (CLI_BARE_METAL | CLI_VERILOG) ||
             g_cf.target_arch == ARCH_WASM || g_cf.target_arch == ARCH_CUDA ||
             g_cf.target_arch == ARCH_HIP || g_cf.target_arch == ARCH_METAL ||
@@ -2805,7 +2806,7 @@ int main(int argc, char **argv) {
     if (link_mode && out_path && g_cf.target_os != CF_OS_WINDOWS && !self_macho_link)
         cf_die(0, "--link does not write an output file");
     if (link_mode && g_cf.target_os == CF_OS_WINDOWS && !out_path)
-        out_path = "a.exe";
+        out_path = shared ? "a.dll" : "a.exe";
     if (out_path && !link_mode && !special_output && !(g_cf.cli_flags & CLI_HOSTED_OBJ))
         g_cf.cli_flags |= CLI_HOSTED_EXE;
 #if CF_FRONTEND_VALA
@@ -2904,7 +2905,7 @@ int main(int argc, char **argv) {
             return cf_arm64_link_files((const char *const *)link_inputs, link_count,
                                        out_path, shared);
         return run_link(link_inputs, link_count, argc, argv,
-                        prog_arg_start < argc ? prog_arg_start : argc, out_path);
+                        prog_arg_start < argc ? prog_arg_start : argc, out_path, shared);
     }
     if (!input_arg) {
         if (object) cf_die(0, "-c requires an input file");
@@ -3027,7 +3028,7 @@ int main(int argc, char **argv) {
         if (lang == CF_LANG_ASM && !(g_cf.cli_flags & CLI_INLINE_CODE) && same_file(input_arg, out_path))
             cf_die(0, "output '%s' is the input source file", out_path);
         int rc = object ? cf_coff_x64_write(out_path) :
-                 g_windows_dll ? cf_pe_x64_write_dll(out_path) :
+                 g_windows_dll ? cf_pe_x64_write_dll(out_path, false) :
                  cf_pe_x64_write(out_path, false);
         if (rc == 0 && (g_cf.cli_flags & CLI_DUMP_STATS))
             fprintf(stderr, "[CFabric Windows x64 %s] compile=%.1f us | code=%u B | out=%s\n",

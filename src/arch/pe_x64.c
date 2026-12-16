@@ -464,11 +464,11 @@ static int pe_export_cmp(const void *ap, const void *bp) {
 }
 
 /* Windows x64 DLL: one PE image exporting every non-static function/global. */
-int cf_pe_x64_write_dll(const char *path) {
+int cf_pe_x64_write_dll(const char *path, bool linked) {
     if (g_cf.str_used > 0xFFFFFFFFu || g_cf.data_used > 0xFFFFFFFFu)
         cf_die(0, "Windows DLL sections are too large");
-    uint32_t data_used = g_cf.data_used;
-    bool has_init = g_cf.init_core_id >= 0;
+    uint32_t data_used = linked ? cf_link_data_end() : g_cf.data_used;
+    uint32_t n_inits = linked ? cf_link_init_count() : (g_cf.init_core_id >= 0 ? 1u : 0u);
     memset(&s_imports, 0, sizeof(s_imports));
     for (uint32_t i = 0; ; i++) {
         const char *name = cf_x64_import_name(i);
@@ -479,26 +479,41 @@ int cf_pe_x64_write_dll(const char *path) {
     qsort(s_imports.imports, s_imports.count, sizeof(s_imports.imports[0]), win_import_sort);
     uint32_t import_count = s_imports.count;
 
-    PeExport *exports = calloc((size_t)g_cf.core_count + g_cf.global_count + 1,
-                               sizeof(*exports));
+    uint32_t link_syms = linked ? cf_link_sym_count() : 0;
+    uint32_t export_cap = linked ? link_syms + 1 :
+                          g_cf.core_count + g_cf.global_count + 1;
+    PeExport *exports = calloc(export_cap ? export_cap : 1, sizeof(*exports));
     if (!exports) cf_die(0, "cannot allocate Windows exports");
     uint32_t nexp = 0;
-    for (uint32_t i = 0; i < g_cf.core_count; i++) {
-        const IPCore *core = &g_cf.cores[i];
-        if (!core->is_defined || core->is_static || core->jit_offset >= g_cf.jit_len) continue;
-        if (nexp >= g_cf.core_count + g_cf.global_count) break;
-        snprintf(exports[nexp].name, CF_IDENT_SIZE, "%s", core->name);
-        exports[nexp].rva = 0; /* filled once text RVA is known */
-        exports[nexp].rva = core->jit_offset;
-        nexp++;
-    }
-    for (uint32_t i = 0; i < g_cf.global_count; i++) {
-        const GlobalVar *var = &g_cf.globals[i];
-        if (var->replacement || var->is_static) continue;
-        if (nexp >= g_cf.core_count + g_cf.global_count) break;
-        snprintf(exports[nexp].name, CF_IDENT_SIZE, "%s", var->name);
-        exports[nexp].rva = 0x80000000ULL | var->data_off; /* data marker */
-        nexp++;
+    if (linked) {
+        for (uint32_t i = 0; i < link_syms; i++) {
+            char name[CF_IDENT_SIZE];
+            int is_code = 0;
+            uint32_t value = 0;
+            cf_link_sym_get(i, name, sizeof(name), &is_code, &value, NULL);
+            if (!name[0] || !strncmp(name, "__cf_", 5) || nexp >= export_cap) continue;
+            snprintf(exports[nexp].name, CF_IDENT_SIZE, "%s", name);
+            exports[nexp].rva = is_code ? value : (0x80000000ULL | value);
+            nexp++;
+        }
+    } else {
+        for (uint32_t i = 0; i < g_cf.core_count; i++) {
+            const IPCore *core = &g_cf.cores[i];
+            if (!core->is_defined || core->is_static || core->jit_offset >= g_cf.jit_len) continue;
+            if (!strncmp(core->name, "__cf_", 5)) continue;
+            if (nexp >= export_cap) break;
+            snprintf(exports[nexp].name, CF_IDENT_SIZE, "%s", core->name);
+            exports[nexp].rva = core->jit_offset;
+            nexp++;
+        }
+        for (uint32_t i = 0; i < g_cf.global_count; i++) {
+            const GlobalVar *var = &g_cf.globals[i];
+            if (var->replacement || var->is_static || !strncmp(var->name, "__cf_", 5)) continue;
+            if (nexp >= export_cap) break;
+            snprintf(exports[nexp].name, CF_IDENT_SIZE, "%s", var->name);
+            exports[nexp].rva = 0x80000000ULL | var->data_off; /* data marker */
+            nexp++;
+        }
     }
     qsort(exports, nexp, sizeof(*exports), pe_export_cmp);
 
@@ -507,7 +522,7 @@ int cf_pe_x64_write_dll(const char *path) {
     uint32_t thunk_off = code_size;
     uint32_t thunk_size = import_count * 6u;
     uint32_t entry_off = align_up(thunk_off + thunk_size, 16u);
-    uint32_t entry_size = align_up(14u + (has_init ? 5u : 0u), 16u);
+    uint32_t entry_size = align_up(14u + n_inits * 5u, 16u);
     uint32_t text_size = align_up(entry_off + entry_size, 16u);
     s_text_rva = PE_TEXT_RVA;
     s_text_va = PE_IMAGE_BASE + s_text_rva;
@@ -515,7 +530,7 @@ int cf_pe_x64_write_dll(const char *path) {
     /* --- .rdata strings and imports -------------------------------------- */
     uint32_t rdata_off = 0;
     uint32_t strings_off = 0;
-    rdata_off += g_cf.str_used;
+    if (!linked) rdata_off += g_cf.str_used;
     rdata_off = align_up(rdata_off, 4);
     uint32_t dll_name_off[8] = {0};
     uint32_t dll_count = 0;
@@ -661,7 +676,7 @@ int cf_pe_x64_write_dll(const char *path) {
         s_imports.imports[i].thunk_off = thunk_off + i * 6u;
 
     cf_fabric_write_enable();
-    cf_x64_patch_image(s_text_va, s_data_va, s_string_va, false, win_import_thunk_va);
+    cf_x64_patch_image(s_text_va, s_data_va, s_string_va, linked, win_import_thunk_va);
     memcpy(text, g_cf.jit_buf, g_cf.jit_len);
     cf_fabric_exec_enable();
     for (uint32_t i = 0; i < import_count; i++) {
@@ -674,19 +689,22 @@ int cf_pe_x64_write_dll(const char *path) {
     {
         uint8_t *p = text + entry_off;
         uint32_t w = 0;
-        if (has_init) {
+        if (n_inits) {
             p[w++] = 0x48; p[w++] = 0x83; p[w++] = 0xEC; p[w++] = 0x28; /* sub rsp,0x28 */
-            p[w++] = 0xE8;
-            uint32_t init_off = g_cf.cores[g_cf.init_core_id].jit_offset;
-            put32(p + w, (uint32_t)((int32_t)(s_text_va + init_off -
-                                             (s_text_va + entry_off + w + 4u)))); w += 4;
+            for (uint32_t ii = 0; ii < n_inits; ii++) {
+                p[w++] = 0xE8;
+                uint32_t init_off = linked ? cf_link_init_at(ii)
+                                           : g_cf.cores[g_cf.init_core_id].jit_offset;
+                put32(p + w, (uint32_t)((int32_t)(s_text_va + init_off -
+                                                 (s_text_va + entry_off + w + 4u)))); w += 4;
+            }
             p[w++] = 0x48; p[w++] = 0x83; p[w++] = 0xC4; p[w++] = 0x28; /* add rsp,0x28 */
         }
         p[w++] = 0xB8; p[w++] = 1; p[w++] = 0; p[w++] = 0; p[w++] = 0; /* mov eax,1 */
         p[w++] = 0xC3; /* ret */
     }
 
-    if (g_cf.str_used) memcpy(rdata + strings_off, g_cf.str_pool, g_cf.str_used);
+    if (!linked && g_cf.str_used) memcpy(rdata + strings_off, g_cf.str_pool, g_cf.str_used);
     for (uint32_t d = 0; d < dll_count; d++) {
         memcpy(rdata + dll_name_off[d], dll_names[d], strlen(dll_names[d]) + 1);
         uint32_t first = UINT32_MAX, count = 0;
