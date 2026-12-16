@@ -22,6 +22,15 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift S8b generic methods**: generic methods on concrete structs, enums,
+  and classes, including mutating struct/enum methods and class methods. Calls
+  infer type arguments from method arguments and memoize concrete method cores
+  with the existing receiver+arguments call path, mutating write-back and
+  return-buffer layouts; recursive generic methods and generic-calling-generic
+  methods work. Diagnosed generic methods on protocols/actors/extensions,
+  generic initializers, explicit method type arguments and the instance cap;
+  added swiftc-oracle, diagnostic, native, Verilator and Yosys tests; updated
+  Swift/runtime/roadmap/M10 docs.
 - **Swift S7e string methods round 2**: added `.contains(_:)` substring search,
   ASCII `.uppercased()` / `.lowercased()`, Foundation-style
   `.replacingOccurrences(of:with:)` (left-to-right non-overlapping replacement,

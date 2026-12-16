@@ -311,7 +311,9 @@ frontend infers type arguments at each call site, memoizes instances per
 Parameters, returns, string/array parameter copies and aggregate return
 buffers reuse the existing free-function conventions, so generics add no runtime
 capability, port, memory region or backend feature; unused generic definitions
-emit no cores.
+emit no cores. S8b generic methods use the same memoized monomorphization and
+emit ordinary method cores with the receiver parameter and existing mutating
+write-back/return-buffer layout, adding no capability or backend change either.
 `for-in` over ranges/arrays lowers to ordinary loops. Non-actor RTL reaches the
 shared memory port; actor programs reject arrays because their kernels cannot
 share that bus. Protocol-extension defaults add no capability either: each

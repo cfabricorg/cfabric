@@ -115,6 +115,11 @@ typedef struct {
     int body_line;
     SwToken body_tok;
     int line;
+    /* S8b: 0 free function, 1 struct method, 2 enum method, 3 class method. */
+    int owner_kind;
+    int owner_index;
+    int method_index;
+    int is_mutating;
 } SwGeneric;
 
 typedef struct {
@@ -127,6 +132,9 @@ typedef struct {
     int flat_arity;
     int is_mutating;
     int has_default;
+    /* S8b: generic method template flag and index into p->generics. */
+    int is_generic;
+    int gen_index;
     /* Bit i is set when parameter i is an `inout [Int]` borrow (S6d). */
     unsigned inout_mask;
     /* Actor methods keep the lexer position of their body `{` so the
@@ -1587,7 +1595,9 @@ static SwFunc *sw_func(SwiftParser *p, const char *name) {
 
 static SwGeneric *sw_generic(SwiftParser *p, const char *name) {
     for (int i = 0; i < p->generic_count; i++)
-        if (strcmp(p->generics[i].name, name) == 0) return &p->generics[i];
+        if (p->generics[i].owner_kind == 0 &&
+            strcmp(p->generics[i].name, name) == 0)
+            return &p->generics[i];
     return NULL;
 }
 
@@ -2029,6 +2039,7 @@ static SwFunc *sw_generic_instantiate(SwiftParser *p, SwGeneric *g, SwVal *args,
         f->ret_type = types[p->types[f->ret_type].ref];
     f->flat_arity = flat;
     f->inout_mask = g->inout_mask;
+    f->is_mutating = g->is_mutating;
     if (flat > MAX_CALL_ARGS)
         cf_die(line, "swift: generic instance '%s' has too many flattened parameters",
                g->name);
@@ -2144,6 +2155,9 @@ static SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m,
     SwVal args[64];
     unsigned nargs = 0;
     sw_parse_call_args(p, args, &nargs, line);
+    if (m->is_generic)
+        m = sw_generic_instantiate(p, &p->generics[m->gen_index], args, nargs,
+                                   line);
     if ((int)nargs != m->nparams)
         cf_die(line, "swift: method '%s.%s' expects %d arguments, got %u",
                cd->name, m->name, m->nparams, nargs);
@@ -2174,6 +2188,9 @@ static SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_
     SwVal args[64];
     unsigned nargs = 0;
     sw_parse_call_args(p, args, &nargs, line);
+    if (m->is_generic)
+        m = sw_generic_instantiate(p, &p->generics[m->gen_index], args, nargs,
+                                   line);
     if ((int)nargs != m->nparams)
         cf_die(line, "swift: method '%s.%s' expects %d arguments, got %u",
                type_name, m->name, m->nparams, nargs);
@@ -4378,6 +4395,9 @@ static SwVal sw_postfix(SwiftParser *p) {
                 continue;
             }
             int mi = sw_class_method_index(cd, field);
+            if (mi >= 0 && p->lex.t.kind == SW_SYM &&
+                !strcmp(p->lex.t.text, "<") && cd->methods[mi].is_generic)
+                cf_die(line, "swift: explicit generic arguments are not in the S8b subset");
             if (mi >= 0 && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
                 if (v.n != 1) cf_die(line, "swift: malformed class value");
                 v = sw_class_call_method(p, cd, &cd->methods[mi], v.w[0], line);
@@ -4398,6 +4418,9 @@ static SwVal sw_postfix(SwiftParser *p) {
         if (sw_is_enum(p, v.type)) {
             SwEnum *en = &p->enums[p->types[v.type].ref];
             int mi = sw_enum_method_index(en, field);
+            if (mi >= 0 && p->lex.t.kind == SW_SYM &&
+                !strcmp(p->lex.t.text, "<") && en->methods[mi].is_generic)
+                cf_die(line, "swift: explicit generic arguments are not in the S8b subset");
             if (mi >= 0 && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
                 v = sw_value_call_method(p, v.type, en->name, &en->methods[mi], v, line);
                 continue;
@@ -4436,6 +4459,9 @@ static SwVal sw_postfix(SwiftParser *p) {
             continue;
         }
         int mi = sw_struct_method_index(sd, field);
+        if (mi >= 0 && p->lex.t.kind == SW_SYM &&
+            !strcmp(p->lex.t.text, "<") && sd->methods[mi].is_generic)
+            cf_die(line, "swift: explicit generic arguments are not in the S8b subset");
         if (mi >= 0 && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
             v = sw_value_call_method(p, v.type, sd->name, &sd->methods[mi], v, line);
             continue;
@@ -6071,6 +6097,91 @@ static void sw_store_callable(SwFunc *f, const char *name, unsigned core,
                               char params[16][48], int ptypes[16],
                               unsigned nparams, int ret_type, int flat);
 
+/* S8b/S8d: parse a `<T, U, ...>` clause with p->lex.t at '<'. */
+static void sw_parse_type_param_list(SwiftParser *p, SwGeneric *g,
+                                     const char *name, int line) {
+    (void)name;
+    sw_next(&p->lex);
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ">"))
+        cf_die(line, "swift: generic function requires at least one type parameter");
+    for (;;) {
+        if (p->lex.t.kind != SW_ID)
+            cf_die(p->lex.t.line, "swift: expected a generic type parameter name");
+        char tn[48];
+        snprintf(tn, sizeof(tn), "%s", p->lex.t.text);
+        int tline = p->lex.t.line;
+        sw_next(&p->lex);
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ":"))
+            cf_die(tline, "swift: generic constraints are not in the S8a subset");
+        if (g->ntypes == SW_MAX_GEN_PARAMS)
+            cf_die(tline,
+                   "swift: generic functions support at most %d type parameters in the S8a subset",
+                   SW_MAX_GEN_PARAMS);
+        for (int i = 0; i < g->ntypes; i++)
+            if (!strcmp(g->tnames[i], tn))
+                cf_die(tline, "swift: duplicate generic type parameter '%s'", tn);
+        snprintf(g->tnames[g->ntypes], sizeof(g->tnames[0]), "%s", tn);
+        g->ntypes++;
+        if (!sw_accept_sym(p, ",")) break;
+    }
+    sw_expect_sym(p, ">");
+}
+
+static void sw_declare_generic_method(SwiftParser *p, SwFunc *m,
+                                      const char *name, int owner_kind,
+                                      int owner_index, int method_index,
+                                      int is_mutating, int line) {
+    if (p->generic_count == SW_MAX_GENERICS)
+        cf_die(line, "swift: too many generic methods");
+    int gi = p->generic_count;
+    SwGeneric *g = &p->generics[gi];
+    memset(g, 0, sizeof(*g));
+    snprintf(g->name, sizeof(g->name), "%s", name);
+    g->line = line;
+    g->owner_kind = owner_kind;
+    g->owner_index = owner_index;
+    g->method_index = method_index;
+    g->is_mutating = is_mutating;
+    sw_parse_type_param_list(p, g, name, line);
+    p->generic_decl = gi;
+    p->inout_allowed = 0;
+    char params[16][48];
+    int ptypes[16];
+    unsigned nparams = 0;
+    int ret_type = 0;
+    (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, line);
+    p->generic_decl = -1;
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "where"))
+        cf_die(p->lex.t.line, "swift: generic constraints are not in the S8a subset");
+    for (int k = 0; k < g->ntypes; k++) {
+        int used = 0;
+        for (unsigned i = 0; i < nparams; i++)
+            if (sw_is_param(p, ptypes[i]) && p->types[ptypes[i]].ref == k)
+                used = 1;
+        if (!used)
+            cf_die(line, "swift: cannot infer generic type parameter '%s' for '%s'",
+                   g->tnames[k], name);
+    }
+    sw_store_callable(m, name, 0, params, ptypes, nparams, ret_type, 0);
+    m->is_generic = 1;
+    m->gen_index = gi;
+    m->is_mutating = is_mutating;
+    g->nparams = (int)nparams;
+    for (unsigned i = 0; i < nparams; i++) {
+        snprintf(g->pnames[i], sizeof(g->pnames[0]), "%s", params[i]);
+        g->ptypes[i] = ptypes[i];
+    }
+    g->ret_type = ret_type;
+    g->inout_mask = p->sig_inout_mask;
+    SwSave body = {p->lex.pos, p->lex.line, p->lex.t};
+    g->body_pos = body.pos;
+    g->body_line = body.line;
+    g->body_tok = body.t;
+    sw_skip_block(p);
+    (void)sw_accept_sym(p, ";");
+    p->generic_count++;
+}
+
 static void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto,
                                 const char *kind, const char *name, int line) {
     for (;;) {
@@ -6229,6 +6340,12 @@ static void sw_enum_def(SwiftParser *p) {
                 cf_die(mline, "swift: duplicate method '%s'", mname);
             if (en->nmethods == SW_MAX_METHODS)
                 cf_die(mline, "swift: too many methods in enum '%s'", en->name);
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
+                SwFunc *m = &en->methods[en->nmethods++];
+                sw_declare_generic_method(p, m, mname, 2, (int)(en - p->enums),
+                                          en->nmethods - 1, is_mutating, mline);
+                continue;
+            }
             char params[16][48];
             int ptypes[16];
             unsigned nparams = 0;
@@ -6352,6 +6469,12 @@ static void sw_struct_def(SwiftParser *p) {
                 cf_die(mline, "swift: duplicate method '%s'", mname);
             if (sd->nmethods == SW_MAX_METHODS)
                 cf_die(mline, "swift: too many methods in struct '%s'", sd->name);
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
+                SwFunc *m = &sd->methods[sd->nmethods++];
+                sw_declare_generic_method(p, m, mname, 1, (int)(sd - p->structs),
+                                          sd->nmethods - 1, is_mutating, mline);
+                continue;
+            }
             char params[16][48];
             int ptypes[16];
             unsigned nparams = 0;
@@ -6432,10 +6555,21 @@ static void sw_skip_definition(SwiftParser *p) {
     (void)sw_accept_sym(p, ";");
 }
 
+static void sw_parse_generic_skip(SwiftParser *p) {
+    while (p->lex.t.kind != SW_EOF &&
+           !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")))
+        sw_next(&p->lex);
+    if (p->lex.t.kind == SW_EOF)
+        cf_die(p->lex.t.line, "swift: unterminated definition");
+    sw_skip_block(p);
+    (void)sw_accept_sym(p, ";");
+}
+
 static int sw_parse_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                               unsigned *out_nparams, int *out_ret, int line) {
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<"))
-        cf_die(p->lex.t.line, "swift: generic methods are not in the S8a subset");
+        cf_die(p->lex.t.line,
+               "swift: generic methods are only supported on concrete structs, enums and classes in the S8b subset");
     unsigned nparams = 0;
     unsigned inout_mask = 0;
     p->sig_inout_mask = 0;
@@ -6744,6 +6878,8 @@ static void sw_class_def(SwiftParser *p) {
             int iline = p->lex.t.line;
             if (cd->has_init) cf_die(iline, "swift: duplicate init in class '%s'", cd->name);
             sw_next(&p->lex);
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<"))
+                cf_die(iline, "swift: generic initializers are not in the S8b subset");
             char params[16][48];
             int ptypes[16];
             unsigned nparams = 0;
@@ -6770,6 +6906,12 @@ static void sw_class_def(SwiftParser *p) {
                 cf_die(mline, "swift: duplicate method '%s'", mname);
             if (cd->nmethods == SW_MAX_METHODS)
                 cf_die(mline, "swift: too many methods in class '%s'", cd->name);
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
+                SwFunc *m = &cd->methods[cd->nmethods++];
+                sw_declare_generic_method(p, m, mname, 3, (int)(cd - p->classes),
+                                          cd->nmethods - 1, 0, mline);
+                continue;
+            }
             char params[16][48];
             int ptypes[16];
             unsigned nparams = 0;
@@ -6938,31 +7080,7 @@ static void sw_declare_generic_function(SwiftParser *p, SwToken name, int line) 
     snprintf(g->name, sizeof(g->name), "%s", name.text);
     g->line = line;
 
-    /* p->lex.t is '<'. */
-    sw_next(&p->lex);
-    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ">"))
-        cf_die(line, "swift: generic function requires at least one type parameter");
-    for (;;) {
-        if (p->lex.t.kind != SW_ID)
-            cf_die(p->lex.t.line, "swift: expected a generic type parameter name");
-        char tn[48];
-        snprintf(tn, sizeof(tn), "%s", p->lex.t.text);
-        int tline = p->lex.t.line;
-        sw_next(&p->lex);
-        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ":"))
-            cf_die(tline, "swift: generic constraints are not in the S8a subset");
-        if (g->ntypes == SW_MAX_GEN_PARAMS)
-            cf_die(tline,
-                   "swift: generic functions support at most %d type parameters in the S8a subset",
-                   SW_MAX_GEN_PARAMS);
-        for (int i = 0; i < g->ntypes; i++)
-            if (!strcmp(g->tnames[i], tn))
-                cf_die(tline, "swift: duplicate generic type parameter '%s'", tn);
-        snprintf(g->tnames[g->ntypes], sizeof(g->tnames[0]), "%s", tn);
-        g->ntypes++;
-        if (!sw_accept_sym(p, ",")) break;
-    }
-    sw_expect_sym(p, ">");
+    sw_parse_type_param_list(p, g, name.text, line);
     p->generic_decl = gi;
     p->inout_allowed = 1;
     unsigned nparams = 0;
@@ -7119,6 +7237,14 @@ static void sw_emit_free_function_body(SwiftParser *p, const char *func_name,
     p->ninout_count = saved_ninout;
 }
 
+static void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
+                                   char params[16][48], int ptypes[16],
+                                   unsigned nparams, int line, int gen_idx);
+static void sw_emit_value_callable(SwiftParser *p, const char *type_name,
+                                   int type_id, SwFunc *f, char params[16][48],
+                                   int ptypes[16], unsigned nparams, int line,
+                                   int gen_idx);
+
 static void sw_emit_generic_instance(SwiftParser *p, int idx) {
     SwFunc *f = &p->gen_inst[idx];
     int gi = p->gen_inst_generic[idx];
@@ -7134,11 +7260,25 @@ static void sw_emit_generic_instance(SwiftParser *p, int idx) {
     p->lex.pos = g->body_pos;
     p->lex.line = g->body_line;
     p->lex.t = g->body_tok;
-    char core_name[96];
-    snprintf(core_name, sizeof(core_name), "__generic_%s_%d", g->name, idx);
-    sw_emit_free_function_body(p, g->name, core_name, f->core, g->pnames,
-                               f->ptypes, (unsigned)g->nparams, f->ret_type,
-                               f->flat_arity, f->inout_mask, g->line);
+    if (g->owner_kind == 0) {
+        char core_name[96];
+        snprintf(core_name, sizeof(core_name), "__generic_%s_%d", g->name, idx);
+        sw_emit_free_function_body(p, g->name, core_name, f->core, g->pnames,
+                                   f->ptypes, (unsigned)g->nparams, f->ret_type,
+                                   f->flat_arity, f->inout_mask, g->line);
+    } else if (g->owner_kind == 1) {
+        SwStruct *sd = &p->structs[g->owner_index];
+        sw_emit_value_callable(p, sd->name, sd->type_id, f, g->pnames,
+                               f->ptypes, (unsigned)g->nparams, g->line, idx);
+    } else if (g->owner_kind == 2) {
+        SwEnum *en = &p->enums[g->owner_index];
+        sw_emit_value_callable(p, en->name, en->type_id, f, g->pnames,
+                               f->ptypes, (unsigned)g->nparams, g->line, idx);
+    } else {
+        SwClass *cd = &p->classes[g->owner_index];
+        sw_emit_class_callable(p, cd, f, g->pnames, f->ptypes,
+                               (unsigned)g->nparams, g->line, idx);
+    }
     p->lex.pos = saved_lex.pos;
     p->lex.line = saved_lex.line;
     p->lex.t = saved_lex.t;
@@ -7305,7 +7445,7 @@ static void sw_extension_functions(SwiftParser *p) {
 
 static void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
                                    char params[16][48], int ptypes[16],
-                                   unsigned nparams, int line) {
+                                   unsigned nparams, int line, int gen_idx) {
     for (unsigned i = 0; i < nparams; i++) {
         if (sw_is_array(p, ptypes[i]))
             cf_die(line, "swift: array parameters in class methods are not in the S6b subset");
@@ -7318,7 +7458,11 @@ static void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
         cf_die(line, "swift: string returns from class methods are not in the S7c subset");
     IPCore *core = &g_cf.cores[f->core];
     cf_reset_core(core);
-    snprintf(core->name, sizeof(core->name), "%s_%s", cd->name, f->name);
+    if (gen_idx >= 0)
+        snprintf(core->name, sizeof(core->name), "__generic_%s_%s_%d",
+                 cd->name, f->name, gen_idx);
+    else
+        snprintf(core->name, sizeof(core->name), "%s_%s", cd->name, f->name);
     core->is_defined = true;
     core->is_static = true;
     core->ret_type = (CType){.base = TY_I64};
@@ -7336,11 +7480,15 @@ static void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
     unsigned saved_vars = p->var_count;
     int saved_ret = p->cur_ret_type;
     int saved_top = p->in_top_level;
+    int saved_val = p->in_value_method;
+    int saved_mut = p->in_mutating_method;
     p->core = core;
     p->var_count = 0;
     p->ninout_count = 0;
     p->cur_ret_type = f->ret_type;
     p->in_top_level = 0;
+    p->in_value_method = 0;
+    p->in_mutating_method = 0;
     core->start_node = g_cf.node_count;
     SwVar *selfv = &p->vars[p->var_count++];
     memset(selfv, 0, sizeof(*selfv));
@@ -7364,6 +7512,8 @@ static void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
     p->var_count = saved_vars;
     p->cur_ret_type = saved_ret;
     p->in_top_level = saved_top;
+    p->in_value_method = saved_val;
+    p->in_mutating_method = saved_mut;
 }
 
 static void sw_class_functions(SwiftParser *p) {
@@ -7400,7 +7550,7 @@ static void sw_class_functions(SwiftParser *p) {
             int ret_type = 0;
             (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, iline);
             sw_check_callable_sig(&cd->init, ptypes, nparams, ret_type, iline);
-            sw_emit_class_callable(p, cd, &cd->init, params, ptypes, nparams, iline);
+            sw_emit_class_callable(p, cd, &cd->init, params, ptypes, nparams, iline, -1);
             (void)sw_accept_sym(p, ";");
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
             int mline = p->lex.t.line;
@@ -7411,14 +7561,18 @@ static void sw_class_functions(SwiftParser *p) {
             sw_next(&p->lex);
             int mi = sw_class_method_index(cd, mname);
             if (mi < 0) cf_die(mline, "swift: undeclared method '%s'", mname);
+            SwFunc *m = &cd->methods[mi];
+            if (m->is_generic) {
+                sw_parse_generic_skip(p);
+                continue;
+            }
             char params[16][48];
             int ptypes[16];
             unsigned nparams = 0;
             int ret_type = 0;
             (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
-            SwFunc *m = &cd->methods[mi];
             sw_check_callable_sig(m, ptypes, nparams, ret_type, mline);
-            sw_emit_class_callable(p, cd, m, params, ptypes, nparams, mline);
+            sw_emit_class_callable(p, cd, m, params, ptypes, nparams, mline, -1);
             (void)sw_accept_sym(p, ";");
         } else {
             cf_die(p->lex.t.line, "swift: expected a field, init or func in class '%s'",
@@ -7431,7 +7585,8 @@ static void sw_class_functions(SwiftParser *p) {
 
 static void sw_emit_value_callable(SwiftParser *p, const char *type_name,
                                    int type_id, SwFunc *f, char params[16][48],
-                                   int ptypes[16], unsigned nparams, int line) {
+                                   int ptypes[16], unsigned nparams, int line,
+                                   int gen_idx) {
     for (unsigned i = 0; i < nparams; i++) {
         if (sw_is_array(p, ptypes[i]))
             cf_die(line, "swift: array parameters in methods are not in the S6b subset");
@@ -7444,7 +7599,11 @@ static void sw_emit_value_callable(SwiftParser *p, const char *type_name,
         cf_die(line, "swift: string returns from methods are not in the S7c subset");
     IPCore *core = &g_cf.cores[f->core];
     cf_reset_core(core);
-    snprintf(core->name, sizeof(core->name), "%s_%s", type_name, f->name);
+    if (gen_idx >= 0)
+        snprintf(core->name, sizeof(core->name), "__generic_%s_%s_%d",
+                 type_name, f->name, gen_idx);
+    else
+        snprintf(core->name, sizeof(core->name), "%s_%s", type_name, f->name);
     core->is_defined = true;
     core->is_static = true;
     core->ret_type = (CType){.base = TY_I64};
@@ -7543,17 +7702,21 @@ static void sw_struct_functions(SwiftParser *p) {
             sw_next(&p->lex);
             int mi = sw_struct_method_index(sd, mname);
             if (mi < 0) cf_die(mline, "swift: undeclared method '%s'", mname);
+            SwFunc *m = &sd->methods[mi];
+            if (m->is_generic) {
+                sw_parse_generic_skip(p);
+                continue;
+            }
             char params[16][48];
             int ptypes[16];
             unsigned nparams = 0;
             int ret_type = 0;
             (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
-            SwFunc *m = &sd->methods[mi];
             sw_check_callable_sig(m, ptypes, nparams, ret_type, mline);
             if (is_mutating != m->is_mutating)
                 cf_die(mline, "swift: method '%s' mutating flag changed between passes", mname);
             sw_emit_value_callable(p, sd->name, sd->type_id, m, params, ptypes,
-                                   nparams, mline);
+                                   nparams, mline, -1);
             (void)sw_accept_sym(p, ";");
         } else {
             cf_die(p->lex.t.line, "swift: expected a field or func in struct '%s'", sd->name);
@@ -7605,17 +7768,21 @@ static void sw_enum_functions(SwiftParser *p) {
             sw_next(&p->lex);
             int mi = sw_enum_method_index(en, mname);
             if (mi < 0) cf_die(mline, "swift: undeclared method '%s'", mname);
+            SwFunc *m = &en->methods[mi];
+            if (m->is_generic) {
+                sw_parse_generic_skip(p);
+                continue;
+            }
             char params[16][48];
             int ptypes[16];
             unsigned nparams = 0;
             int ret_type = 0;
             (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
-            SwFunc *m = &en->methods[mi];
             sw_check_callable_sig(m, ptypes, nparams, ret_type, mline);
             if (is_mutating != m->is_mutating)
                 cf_die(mline, "swift: method '%s' mutating flag changed between passes", mname);
             sw_emit_value_callable(p, en->name, en->type_id, m, params, ptypes,
-                                   nparams, mline);
+                                   nparams, mline, -1);
             (void)sw_accept_sym(p, ";");
         } else {
             cf_die(p->lex.t.line, "swift: expected case or func in enum '%s'", en->name);

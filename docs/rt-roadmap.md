@@ -424,8 +424,9 @@ prefix/suffix queries, substring search, ASCII case conversion, replacement,
 string `+=`, printing, free-function parameters/returns, interpolation and
 `String(Int)`, and S8a monomorphized generic free functions with inferred type
 arguments,
-recursive/generic-calling-generic instances and a 64-instance cap, compared
-against `swiftc -O`.
+recursive/generic-calling-generic instances and a 64-instance cap, and S8b
+generic methods on concrete structs, enums and classes, compared against
+`swiftc -O`.
 
 Division is the first feature that cost real hardware — about 800 LUTs for the
 divider, paid by every program because the opcodes live in the interpreter — and
@@ -599,6 +600,15 @@ and return buffers. Type parameters are unconstrained; operations are checked
 per instantiation (a permissive divergence from Swift, which would require
 constraints), while explicit type arguments, generic types/methods, constraints
 and unbound/conflicting inference are diagnosed.
+
+S8b extends the same monomorphization to methods on concrete structs, enums and
+classes. The method template records its type parameters, pattern signature and
+body position; calls infer type arguments from method arguments, instantiate a
+memoized method core and reuse the existing flat receiver+arguments call path,
+including mutating struct/enum write-back and aggregate return buffers. Generic
+methods on protocols, actors, generic types and explicit method type arguments
+remain outside the slice; method String/array restrictions still apply to
+instances.
 
 ## What would make this plan wrong
 

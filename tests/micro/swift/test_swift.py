@@ -379,16 +379,15 @@ def main():
          "generic types are not in the S8a subset"),
         ("actor A<T> { init() {} }\nprint(1)",
          "generic types are not in the S8a subset"),
-        ("struct S { var x: Int; func f<T>(_ x: T) -> T { return x } }\nprint(1)",
-         "generic methods are not in the S8a subset"),
-        ("class C { init() {}; func f<T>(_ x: T) -> T { return x } }\nprint(1)",
-         "generic methods are not in the S8a subset"),
         ("protocol P { func f<T>(_ x: T) -> T }\nprint(1)",
-         "generic methods are not in the S8a subset"),
+         "generic methods are only supported on concrete structs, enums and classes in the S8b subset"),
         ("actor A { init() {}; func f<T>(_ x: T) -> T { return x } }\nprint(1)",
-         "generic methods are not in the S8a subset"),
-        ("enum E { case a; func f<T>(_ x: T) -> T { return x } }\nprint(1)",
-         "generic methods are not in the S8a subset"),
+         "generic methods are only supported on concrete structs, enums and classes in the S8b subset"),
+        ("class C { init<T>(_ x: T) {} }\nprint(1)",
+         "generic initializers are not in the S8b subset"),
+        ("struct S { var x: Int; func f<T>(_ x: T) -> T { return x } }\n"
+         "var s = S(x: 1); print(s.f<Int>(2))",
+         "explicit generic arguments are not in the S8b subset"),
         ("func make<T>() -> T { return 1 }\nprint(1)",
          "cannot infer generic type parameter 'T' for 'make'"),
         ("func f<T>(_ x: T) -> T { return x }\nprint(f(nil))",
@@ -2385,6 +2384,96 @@ XABCDEF
 prefix
 cfABRIC
 """),
+        "generic_methods": ("""func idf<T>(_ x: T) -> T { return x }
+struct Point { var x: Int; var y: Int }
+struct Box {
+    var v: Int
+    func pick<T>(_ x: T, _ y: T) -> T {
+        if self.v > 0 { return x }
+        return y
+    }
+    func id<T>(_ x: T) -> T { return idf(x) }
+    func countDown<T>(_ x: T, _ n: Int) -> T {
+        if n <= 0 { return x }
+        return self.countDown(x, n - 1)
+    }
+    mutating func bump<T>(_ x: T, _ n: Int) -> T {
+        self.v = self.v + n
+        return x
+    }
+    mutating func makePoint(_ n: Int) -> Point {
+        self.v = self.v + n
+        return Point(x: self.v, y: n)
+    }
+}
+enum Light {
+    case off
+    case on
+    func choose<T>(_ a: T, _ b: T) -> T {
+        switch self {
+        case .off: return a
+        case .on: return b
+        }
+    }
+    mutating func flip<T>(_ x: T) -> T {
+        switch self {
+        case .off: self = .on
+        case .on: self = .off
+        }
+        return x
+    }
+}
+class C {
+    var x: Int
+    init(_ x: Int) { self.x = x }
+    func second<T, U>(_ a: T, _ b: U) -> U { return b }
+    func pick<T>(_ x: T, _ y: T) -> T {
+        if self.x > 0 { return x }
+        return y
+    }
+    func countDown<T>(_ x: T, _ n: Int) -> T {
+        if n <= 0 { return x }
+        return self.countDown(x, n - 1)
+    }
+}
+var b = Box(v: 2)
+print(b.pick(10, 20))
+print(b.id(7))
+print(b.countDown(true, 3))
+print(b.bump(99, 3))
+print(b.v)
+let p = b.makePoint(4)
+print(p.x)
+print(p.y)
+print(b.v)
+var l = Light.on
+print(l.choose(1, 2))
+print(l.choose(false, true))
+print(l.flip(42))
+print(l.choose(1, 2))
+let c = C(5)
+print(c.second(1, Point(x: 3, y: 4)).y)
+print(c.pick(5, 6))
+print(c.countDown(8, 2))
+let c2 = C(0)
+print(c2.pick(5, 6))
+""", """10
+7
+true
+99
+5
+9
+4
+9
+2
+true
+42
+1
+4
+5
+8
+6
+"""),
         "generics": ("""func identity<T>(_ x: T) -> T { return x }
 func choose<T>(_ c: Bool, _ a: T, _ b: T) -> T {
     if c { return a }
@@ -3079,6 +3168,44 @@ print(t)
             run_rtl_text("generics_rtl", generics_ops_source,
                          ["abc\n", "PRINTF=16", "PRINTF=7", "PRINTF=42",
                           "abab\n", "PRINTF=12", "xxxx\n"])
+            generic_methods_rtl_source = """struct Box {
+    var v: Int
+    func pick<T>(_ x: T, _ y: T) -> T {
+        if self.v > 0 { return x }
+        return y
+    }
+    mutating func bump<T>(_ x: T, _ n: Int) -> T {
+        self.v = self.v + n
+        return x
+    }
+}
+enum Light {
+    case off
+    case on
+    func choose<T>(_ a: T, _ b: T) -> T {
+        switch self {
+        case .off: return a
+        case .on: return b
+        }
+    }
+}
+class C {
+    var x: Int
+    init(_ x: Int) { self.x = x }
+    func second<T, U>(_ a: T, _ b: U) -> U { return b }
+}
+var total = 0
+var b = Box(v: 1)
+total = total + b.pick(1, 2)
+total = total + b.bump(5, 3)
+total = total + b.v
+let c = C(7)
+total = total + c.second(8, 9)
+var l = Light.on
+total = total + l.choose(4, 6)
+print(total)
+"""
+            run_rtl("generic_methods_rtl", generic_methods_rtl_source, 25)
             strings_methods_rtl_source = """func flag(_ b: Bool) -> Int {
     if b { return 1 }
     return 0
@@ -3107,6 +3234,8 @@ print("hello".replacingOccurrences(of: "l", with: "L"))
                 synth_cases.append(("strings_interp_rtl",
                                     strings_interp_rtl_source))
                 synth_cases.append(("generics_rtl", generics_ops_source))
+                synth_cases.append(("generic_methods_rtl",
+                                    generic_methods_rtl_source))
                 synth_cases.append(("strings_methods_rtl",
                                     strings_methods_rtl_source))
                 for name, source in synth_cases:
