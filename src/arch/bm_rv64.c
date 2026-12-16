@@ -433,6 +433,7 @@ void cf_bm_rv64_write_elf(const char *out_path, const uint8_t *code, uint32_t co
     fwrite(stub, 1, sizeof(stub), fp);
     fwrite(disp, 1, sizeof(disp), fp);
     fwrite(sync_blk, 1, sizeof(sync_blk), fp);
+    if (CF_DEBUG) cf_debug_image(fp, BM_RV64_CODE_BASE);
     fwrite(code, 1, code_len, fp);
     if (seg0_end < seg1_off) cf_write_zeros(fp, seg1_off - seg0_end);
     if (str_len > 0) fwrite(str_pool, 1, str_len, fp);

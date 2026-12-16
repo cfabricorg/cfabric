@@ -1358,6 +1358,7 @@ static void emit_x64_atomic(const Node *n) {
 static void emit_one_core_x64(IPCore *core) {
     s_dynamic_stack = core->dynamic_stack;
     core->jit_offset = s_off;
+    if (CF_DEBUG) cf_debug_core(core);
 
     /* Collect exact callee-saved GPRs actually assigned by PnR */
     s_n_int_saved = 0;
@@ -1712,6 +1713,7 @@ static void emit_one_core_x64(IPCore *core) {
     for (uint32_t i = core->start_node; i < core->end_node; i++) {
         Node *n = &g_cf.nodes[i];
         if (n->flags & FLAG_DEAD) continue;
+        if (CF_DEBUG) cf_debug_pc(s_off, CF_DEBUG->nodes[i]);
         uint8_t op = n->op;
         bool is_fp  = (n->flags & FLAG_FLOAT) != 0;
         bool is_f32 = (n->flags & FLAG_F32) != 0;

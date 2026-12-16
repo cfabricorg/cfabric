@@ -1113,6 +1113,7 @@ SwVal sw_parse_place_base(SwiftParser *p, int *saw_field, int *saw_bang) {
 
 void sw_stmt(SwiftParser *p) {
     SwToken tok = p->lex.t;
+    if (CF_DEBUG) cf_debug_location(NULL, tok.line);
     if (tok.kind == SW_SYM && !strcmp(tok.text, ";")) {
         sw_next(&p->lex);
         return;

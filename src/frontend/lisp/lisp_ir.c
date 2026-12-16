@@ -806,6 +806,7 @@ static void lir_emit_region(LirProgram *p, unsigned start, unsigned end,
     core->start_node = g_cf.node_count;
 
     for (unsigned pc = start; pc < end; pc++) {
+        if (CF_DEBUG) cf_debug_at(pc, 1);
         if (depth[pc] == LIR_NOT_REACHED) continue;
         unsigned word = p->code[pc];
         unsigned op = lir_op(word);

@@ -10262,6 +10262,7 @@ static void declare_static_local(VParser *p) {
 
 static bool statement(VParser *p) {
     VToken tok = token(p);
+    if (CF_DEBUG) cf_debug_location(p->program->files[p->file].path, tok.line);
     if (take(p, ';')) return false;
     if (tok.kind == '{') return block(p, NULL);
     if (take(p, V_IF)) return if_control(p, NULL);
@@ -11820,6 +11821,7 @@ static void lower_global_initializer(VParser *p, const VGlobal *global) {
     p->file = global->file;
     g_cf.diagnostic_file = p->program->files[p->file].path;
     p->lex = global->expression;
+    if (CF_DEBUG) cf_debug_location(g_cf.diagnostic_file, global->line);
     if (global->initialize_default) p->lex.token.line = global->line;
     p->local = -1;
     p->bindings = 0;
@@ -12016,6 +12018,7 @@ static void lower_constant_getter(VParser *p, const VConstant *value) {
     p->block_depth = 1;
     p->in_constant = true;
     p->core = &g_cf.cores[value->getter];
+    if (CF_DEBUG) cf_debug_location(g_cf.diagnostic_file, p->lex.token.line);
     p->core->start_node = g_cf.node_count;
     begin_array_scope(p);
     uint16_t state = emit(p, OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, value->state_offset);
@@ -12152,6 +12155,7 @@ static void lower_function(VParser *p, uint32_t id) {
     VFunction function = functions[id];
     p->lex = function.body;
     p->file = function.file;
+    if (CF_DEBUG) cf_debug_location(p->program->files[p->file].path, p->lex.token.line);
     p->bindings = function.bindings;
     p->result_type = function.result;
     bool previous_unsafe = p->unsafe;

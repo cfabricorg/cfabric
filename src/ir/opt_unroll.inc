@@ -153,7 +153,7 @@ static bool pass_loop_unroll(IPCore *core) {
                                 if (kn.in2 != WIRE_NONE) kn.in2 = (kn.in2 > i) ? s_ifc_arm_map[kn.in2] : s_caller_map[kn.in2];
                                 kn.reg = REG_NONE;
                                 s_ifc_arm_map[k] = (uint16_t)out_cnt;
-                                s_inl_buf[out_cnt++] = kn;
+                                rewrite_node(out_cnt++, kn, k);
                             }
                         }
                         uint16_t iv1  = inl_emit(&out_cnt, OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, iv_slot);
@@ -179,7 +179,7 @@ static bool pass_loop_unroll(IPCore *core) {
                             if (kn.in2 != WIRE_NONE) kn.in2 = (kn.in2 > i) ? s_ifc_arm_map[kn.in2] : s_caller_map[kn.in2];
                             kn.reg = REG_NONE;
                             s_ifc_arm_map[k] = (uint16_t)out_cnt;
-                            s_inl_buf[out_cnt++] = kn;
+                            rewrite_node(out_cnt++, kn, k);
                         }
                         inl_emit(&out_cnt, OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)l_done);
 
@@ -196,12 +196,13 @@ static bool pass_loop_unroll(IPCore *core) {
         if (n.in2 != WIRE_NONE) n.in2 = s_caller_map[n.in2];
         n.reg = REG_NONE;
         s_caller_map[i] = (uint16_t)out_cnt;
-        s_inl_buf[out_cnt++] = n;
+        rewrite_node(out_cnt++, n, i);
     }
 
     if (!did_any) return false;
     if (g_cf.node_count + out_cnt >= MAX_NODES) return false;
     uint32_t new_start = g_cf.node_count;
+    if (CF_DEBUG) commit_debug_lines(new_start, out_cnt);
     for (uint32_t k = 0; k < out_cnt; k++) {
         Node n = s_inl_buf[k];
         if (n.in0 != WIRE_NONE) n.in0 = (uint16_t)(new_start + n.in0);
@@ -538,7 +539,7 @@ static void peel_emit_orig(uint32_t k, uint32_t *out_cnt) {
     }
     n.reg = REG_NONE;
     s_caller_map[k] = (uint16_t)*out_cnt;
-    s_inl_buf[(*out_cnt)++] = n;
+    rewrite_node((*out_cnt)++, n, k);
 }
 
 /* Copy node k of [rs, re) into the output.  Wires inside the range go through
@@ -562,7 +563,7 @@ static bool peel_emit_copy(uint32_t k, uint32_t *out_cnt, uint16_t *local, uint3
         *ins[t] = m;
     }
     n.reg = REG_NONE;
-    s_inl_buf[(*out_cnt)++] = n;
+    rewrite_node((*out_cnt)++, n, k);
     local[k - rs] = (uint16_t)(*out_cnt - 1);
     return true;
 }
@@ -753,6 +754,7 @@ static bool pass_loop_entry_peel(IPCore *core) {
     if (!did_any || s_peel_dangling) return false;
     if (g_cf.node_count + out_cnt >= MAX_NODES) return false;
     uint32_t new_start = g_cf.node_count;
+    if (CF_DEBUG) commit_debug_lines(new_start, out_cnt);
     for (uint32_t k = 0; k < out_cnt; k++) {
         Node n = s_inl_buf[k];
         if (n.in0 != WIRE_NONE) n.in0 = (uint16_t)(new_start + n.in0);
@@ -862,9 +864,10 @@ static void pass_hoist_global_addrs(IPCore *core) {
             }
             n.reg = REG_NONE;
             s_caller_map[i] = (uint16_t)out_cnt;
-            s_inl_buf[out_cnt++] = n;
+            rewrite_node(out_cnt++, n, i);
         }
         uint32_t base = g_cf.node_count;
+        if (CF_DEBUG) commit_debug_lines(base, out_cnt);
         for (uint32_t k = 0; k < out_cnt; k++) {
             Node cn = s_inl_buf[k];
             if (cn.in0 != WIRE_NONE) cn.in0 = (uint16_t)(cn.in0 + base);
@@ -1052,9 +1055,10 @@ static void pass_hoist_global_addrs(IPCore *core) {
                 }
                 n.reg = REG_NONE;
                 s_caller_map[i] = (uint16_t)out_cnt;
-                s_inl_buf[out_cnt++] = n;
+                rewrite_node(out_cnt++, n, i);
             }
             uint32_t base = g_cf.node_count;
+            if (CF_DEBUG) commit_debug_lines(base, out_cnt);
             for (uint32_t k = 0; k < out_cnt; k++) {
                 Node cn = s_inl_buf[k];
                 if (cn.in0 != WIRE_NONE) cn.in0 = (uint16_t)(cn.in0 + base);
@@ -1285,10 +1289,11 @@ static void pass_hoist_global_addrs(IPCore *core) {
         }
         n.reg = REG_NONE;
         s_caller_map[i] = (uint16_t)out_cnt;
-        s_inl_buf[out_cnt++] = n;
+        rewrite_node(out_cnt++, n, i);
     }
 
     uint32_t base = g_cf.node_count;
+    if (CF_DEBUG) commit_debug_lines(base, out_cnt);
     for (uint32_t k = 0; k < out_cnt; k++) {
         Node cn = s_inl_buf[k];
         if (cn.in0 != WIRE_NONE) cn.in0 = (uint16_t)(cn.in0 + base);

@@ -195,6 +195,7 @@ void cf_bm_xtensa_write_elf(const char *out_path, const uint8_t *code, uint32_t 
     fwrite(rom, 1, sizeof(rom), fp);
     cf_write_zeros(fp, SEG_CODE_FILE - (SEG_ROM_FILE + sizeof(rom)));
     fwrite(entry, 1, sizeof(entry), fp);
+    if (CF_DEBUG) cf_debug_image(fp, BM_XTENSA_CODE_START);
     if (code_len) fwrite(code, 1, code_len, fp);
 
     if (str_len) {

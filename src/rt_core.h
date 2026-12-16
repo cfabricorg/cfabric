@@ -37,7 +37,7 @@ char *cf_rt_core_link_text(void);
 
 /* The LOWERED bodies a program names, concatenated for appending to its own
  * translation unit, or NULL. */
-char *cf_rt_cap_lowered_text(const char *source, int start_line);
+char *cf_rt_cap_lowered_text(const char *source);
 
 /* One translation unit holding every CORE capability in a group, or NULL when
  * the group has none. This is how a frontend-owned runtime is selected: a TS

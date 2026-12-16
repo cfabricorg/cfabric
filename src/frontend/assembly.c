@@ -194,6 +194,7 @@ static void asm_file_statement(CfStr text, uint32_t *offset, uint32_t capacity, 
     AsmInsn insn = asm_file_insn(g_cf.target_arch, mnemonic, text);
     if (!insn.size) cf_die(line, "unsupported assembly instruction or directive '%.*s'", CF_STR_FMT(mnemonic));
     if (*offset > capacity || insn.size > capacity - *offset) cf_die(line, "assembly code buffer overflow");
+    if (CF_DEBUG) cf_debug_pc(*offset, (CfLocation){1, (uint32_t)line});
     for (unsigned i = 0; i < insn.size; i++)
         g_cf.jit_buf[(*offset)++] = (uint8_t)(insn.bits >> (8 * i));
 }

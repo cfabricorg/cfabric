@@ -362,6 +362,7 @@ static void emit_core_code(IPCore *core) {
     for (uint32_t i = core->start_node; i < core->end_node; i++) {
         const Node *n = &g_cf.nodes[i];
         if (n->flags & FLAG_DEAD) continue;
+        if (CF_DEBUG) cf_debug_pc(s_off, CF_DEBUG->nodes[i]);
         uint8_t op = n->op;
         if (n->flags & FLAG_FLOAT)
             cf_die(0, "Xtensa: floating point is not implemented yet (op=%s)", cf_op_name(op));
@@ -714,6 +715,7 @@ static void emit_one_core_xtensa(IPCore *core) {
     s_off += XT_POOL_BYTES;
     s_pool_base = pool_base;
     core->jit_offset = s_off;
+    if (CF_DEBUG) cf_debug_core(core);
 
     s_pool_cnt = 0;
     s_fix_cnt = 0;

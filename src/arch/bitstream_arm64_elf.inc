@@ -241,6 +241,41 @@ static const CfObjectGlobals elf_global_writer = {
     elf_global_static_bss,
 };
 
+static void elf_debug(ArmElfObject *obj) {
+    CfDwarf dw;
+    cf_dwarf_build(&dw, 0);
+    unsigned ids[DW_SECTIONS], symbols[DW_SECTIONS];
+    for (unsigned i = 0; i < DW_SECTIONS; i++) {
+        ids[i] = elf_add_section(obj, cf_dwarf_names[i],
+                                  (Elf64_Shdr){.sh_type = SHT_PROGBITS, .sh_addralign = 1});
+        symbols[i] = obj->symbol_count++;
+        obj->symbols[symbols[i]] = (Elf64_Sym){
+            .st_shndx = (Elf64_Section)ids[i], .st_info = ELF64_ST_INFO(STB_LOCAL, STT_SECTION)
+        };
+    }
+    for (unsigned i = 0; i < DW_SECTIONS; i++) {
+        DwarfSection *s = &dw.section[i];
+        if (s->count) {
+            char name[32];
+            snprintf(name, sizeof(name), ".rela%s", cf_dwarf_names[i]);
+            unsigned rel = elf_add_section(obj, name, elf_reloc_header(ids[i]));
+            for (unsigned j = 0; j < s->count; j++) {
+                DwarfRef ref = s->refs[j];
+                if (ref.target == DW_TEXT) {
+                    ArmSymbolRef target = {.name = ARM_ASM_CODE, .addend = g_cf.cores[ref.core].jit_offset};
+                    uint32_t sym = elf_reference(obj, &target);
+                    elf_reloc(&obj->sections[rel], ref.offset, sym, R_AARCH64_ABS64, target.addend + ref.addend);
+                    cf_dwarf_patch(s, ref.offset, 0, 8);
+                } else {
+                    elf_reloc(&obj->sections[rel], ref.offset, symbols[ref.target], R_AARCH64_ABS32, 0);
+                }
+            }
+        }
+        elf_append(&obj->sections[ids[i]], s->bytes, s->size);
+    }
+    cf_dwarf_free(&dw);
+}
+
 static void elf_finish_symbols(ArmElfObject *obj) {
     ArmElfSection *out = &obj->sections[E_SYMTAB];
     uint32_t *remap = obj->index;
@@ -387,11 +422,12 @@ bool cf_arm64_write_elf(FILE *out) {
     };
     ArmElfObject obj = {.sections = sections, .section_count = E_COUNT};
     bool gc = (g_cf.cli_flags & CLI_GC_FUNCTIONS) != 0;
-    if (gc) {
-        size_t capacity = E_COUNT + 2 * ((size_t)g_cf.core_count + g_cf.global_count);
+    if (gc || CF_DEBUG) {
+        size_t capacity = E_COUNT + (gc ? 2 * ((size_t)g_cf.core_count + g_cf.global_count) : 0)
+                         + (CF_DEBUG ? 2 * DW_SECTIONS : 0);
         obj.sections = calloc(capacity, sizeof(*obj.sections));
-        obj.functions = calloc(g_cf.core_count ? g_cf.core_count : 1, sizeof(*obj.functions));
-        if (!obj.sections || !obj.functions) cf_die(0, "cannot allocate ELF function sections");
+        if (gc) obj.functions = calloc(g_cf.core_count ? g_cf.core_count : 1, sizeof(*obj.functions));
+        if (!obj.sections || (gc && !obj.functions)) cf_die(0, "cannot allocate ELF function sections");
         memcpy(obj.sections, sections, sizeof(sections));
     }
     for (unsigned i = E_RELA_TEXT; i <= E_RELA_INIT; i++) {
@@ -401,7 +437,7 @@ bool cf_arm64_write_elf(FILE *out) {
     for (unsigned i = 0; i < E_COUNT; i++)
         obj.sections[i].header.sh_name = elf_string(&obj.sections[E_SHSTRTAB], section_names[i]);
     elf_string(&obj.sections[E_STRTAB], "");
-    size_t symbol_limit = g_cf.global_count + (gc ? 2 : 1) * g_cf.core_count + g_cf.extern_count + 8;
+    size_t symbol_limit = g_cf.global_count + (gc ? 2 : 1) * g_cf.core_count + g_cf.extern_count + 8 + (CF_DEBUG ? DW_SECTIONS : 0);
     obj.index_capacity = 16;
     while (obj.index_capacity < symbol_limit * 2) obj.index_capacity *= 2;
     obj.index = calloc(obj.index_capacity, sizeof(*obj.index));
@@ -440,13 +476,14 @@ bool cf_arm64_write_elf(FILE *out) {
         cf_fabric_write_enable();
         elf_code_relocs(&obj);
         cf_fabric_exec_enable();
+        if (CF_DEBUG) elf_debug(&obj);
         elf_finish_symbols(&obj);
         ok = elf_write(out, &obj);
     }
     for (unsigned i = E_DATA; i < obj.section_count; i++) {
         if (!(obj.sections[i].header.sh_flags & SHF_EXECINSTR)) free(obj.sections[i].data);
     }
-    if (gc) free(obj.sections);
+    if (gc || CF_DEBUG) free(obj.sections);
     free(obj.functions);
     free(obj.symbols);
     free(obj.index);

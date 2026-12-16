@@ -6,9 +6,24 @@
 #define INLINE_MAX_LEAF_NODES    160
 #define INLINE_MAX_SINGLE_LEAF   260
 #define INLINE_MAX_NONLEAF_NODES 48
-#define INLINE_BUF_CAP           16384
+#define INLINE_BUF_CAP           CF_REWRITE_CAP
 
 static CF_SCRATCH(Node, s_inl_buf, INLINE_BUF_CAP);
+
+/* All cloning passes stage nodes before committing a rewrite. A new
+ * intermediate instruction inherits the preceding expression's location. */
+static inline void rewrite_node(uint32_t index, Node node, uint32_t source) {
+    s_inl_buf[index] = node;
+    if (CF_DEBUG) {
+        CF_DEBUG->rewritten[index] = source != WIRE_NONE ? CF_DEBUG->nodes[source] :
+            index ? CF_DEBUG->rewritten[index - 1] : (CfLocation){0};
+    }
+}
+
+static void commit_debug_lines(uint32_t base, uint32_t count) {
+    memcpy(CF_DEBUG->nodes + base, CF_DEBUG->rewritten, count * sizeof(CfLocation));
+}
+
 static CF_SCRATCH(uint16_t, s_caller_map, MAX_NODES);
 static CF_SCRATCH(uint16_t, s_cal_map, MAX_NODES);
 static CF_SCRATCH(int32_t, s_lbl_remap, MAX_LABELS);
@@ -26,8 +41,8 @@ static bool     s_callsite_ready;
 static void invalidate_callsite_counts(void) { s_callsite_ready = false; }
 
 static void rebuild_callsite_counts(void) {
-    memset(s_callsite_cnt, 0, sizeof(s_callsite_cnt));
-    memset(s_core_addr_taken, 0, sizeof(s_core_addr_taken));
+    memset(s_callsite_cnt, 0, g_cf.core_count * sizeof(*s_callsite_cnt));
+    memset(s_core_addr_taken, 0, g_cf.core_count * sizeof(*s_core_addr_taken));
     for (uint32_t c = 0; c < g_cf.core_count; c++) {
         const IPCore *cr = &g_cf.cores[c];
         if (!cr->is_defined) continue;
@@ -54,7 +69,7 @@ static void rebuild_callsite_counts(void) {
 
 static uint32_t count_core_callsites(uint32_t cid) {
     if (!s_callsite_ready) rebuild_callsite_counts();
-    return (cid < MAX_CORES) ? s_callsite_cnt[cid] : 0;
+    return (cid < g_cf.core_count) ? s_callsite_cnt[cid] : 0;
 }
 
 static uint32_t count_core_loops(const IPCore *c) {
@@ -475,13 +490,19 @@ static bool core_is_inlinable_impl(uint32_t cid, uint32_t caller_id, uint32_t si
         } else if (n->op == OP_EXTERN_CALL || n->op == OP_CALL_IND) {
             has_call = true;
         }
-        live++;
+        /* Even the hot-loop exception below is capped at 380 live nodes. */
+        if (++live > 380) return false;
     }
     if (live == 0) return false;
     if (cal->inline_hint && live <= INLINE_MAX_SINGLE_LEAF &&
         (!has_call || !(g_cf.cli_flags & CLI_VERILOG))) return true;
     /* Never inline multi-loop / nested-loop callees unless small leaf at a hot site */
     uint32_t cal_loops = count_core_loops(cal);
+    /* Avoid a whole-unit call-site census for ordinary small callees. */
+    if (cal_loops <= 1 && (!has_call && live <= INLINE_MAX_LEAF_NODES) &&
+        !(g_cf.target_arch == ARCH_X64 && site_heat >= 10u && live > 64)) return true;
+    if (has_call && (g_cf.cli_flags & CLI_VERILOG)) return false;
+    if (has_call && cal_loops == 0 && live <= 24) return true;
     uint32_t cs = count_core_callsites(cid);
     if (cal_loops >= 2) {
         bool tiny_hot = (!has_call && cal_loops == 2 && site_heat >= 100u && live <= 80);
@@ -500,9 +521,6 @@ static bool core_is_inlinable_impl(uint32_t cid, uint32_t caller_id, uint32_t si
         if (site_heat >= 10u && cal_loops <= 1 && live <= 380 && cs <= 4) return true;
         return false;
     }
-    if (g_cf.cli_flags & CLI_VERILOG) return false;
-    /* Tiny loop-free non-leaf wrappers (e.g. fetch8 / gb_read8 / cpu_tick) */
-    if (cal_loops == 0 && live <= 24) return true;
     /* Single-callsite non-address-taken non-preemptible helpers (<= 260 live nodes) */
     if (cs == 1 && !s_core_addr_taken[cid] && !cf_preemptible_function(cal) && live <= INLINE_MAX_SINGLE_LEAF)
         return true;
@@ -608,8 +626,8 @@ static bool inline_into_core(uint32_t caller_id) {
 
             /* Detect which callee slots are live and which params are read-only */
             uint8_t cal_used[MAX_LOCALS], cal_written[MAX_LOCALS];
-            memset(cal_used, 0, sizeof(cal_used));
-            memset(cal_written, 0, sizeof(cal_written));
+            memset(cal_used, 0, cal->num_locals);
+            memset(cal_written, 0, cal->num_locals);
             for (uint32_t j = cal->start_node; j < cal->end_node; j++) {
                 const Node *cn = &g_cf.nodes[j];
                 if (cn->flags & FLAG_DEAD) continue;
@@ -655,27 +673,24 @@ static bool inline_into_core(uint32_t caller_id) {
 
             /* Gate looping callees against register-pressure thrashing in already-saturated callers */
             uint32_t cal_loops = count_core_loops(cal);
-            uint32_t cs = count_core_callsites((uint32_t)n.imm);
-            bool cal_has_call = false;
-            for (uint32_t j = cal->start_node; j < cal->end_node; j++) {
-                const Node *cn = &g_cf.nodes[j];
-                if (cn->flags & FLAG_DEAD) continue;
-                if (cn->op == OP_CORE_CALL || cn->op == OP_CORE_TAIL ||
-                    cn->op == OP_EXTERN_CALL || cn->op == OP_CALL_IND) {
-                    cal_has_call = true;
-                    break;
-                }
-            }
             bool reg_ok = true;
             if (cal_loops > 0) {
-                uint32_t arm_lim = (cs == 1) ? 16u : ((!cal_has_call && g_cf_node_heat[i] >= 10u) ? 18u : 14u);
+                bool single = g_cf.target_arch == ARCH_ARM64 && count_core_callsites((uint32_t)n.imm) == 1;
+                bool hot_leaf = g_cf.target_arch == ARCH_ARM64 && !single && g_cf_node_heat[i] >= 10u;
+                for (uint32_t j = cal->start_node; hot_leaf && j < cal->end_node; j++) {
+                    const Node *cn = &g_cf.nodes[j];
+                    if (cn->flags & FLAG_DEAD) continue;
+                    if (cn->op == OP_CORE_CALL || cn->op == OP_CORE_TAIL ||
+                        cn->op == OP_EXTERN_CALL || cn->op == OP_CALL_IND) hot_leaf = false;
+                }
+                uint32_t arm_lim = single ? 16u : (hot_leaf ? 18u : 14u);
                 uint32_t limit = (g_cf.target_arch == ARCH_RV64) ? 11u :
                                  (g_cf.target_arch == ARCH_ARM64) ? arm_lim :
                                  (g_cf.target_arch == ARCH_XTENSA || g_cf.target_arch == ARCH_M68K) ? 4u :
                                  (g_cf.target_arch == ARCH_Z80 || g_cf.target_arch == ARCH_6502 ||
                                   g_cf.target_arch == ARCH_I8086 ||
                                   g_cf.target_arch == ARCH_PDP11) ? 2u : 7u;
-                uint32_t fp_limit = (g_cf.target_arch == ARCH_ARM64) ? ((cs == 1) ? 14u : 12u) :
+                uint32_t fp_limit = (g_cf.target_arch == ARCH_ARM64) ? (single ? 14u : 12u) :
                                     (g_cf.target_arch == ARCH_RV64)  ? 12u : 10u;
                 if (caller_int_cnt + new_int_slots > limit) reg_ok = false;
                 if (new_fp_slots > 0 && caller_fp_cnt + new_fp_slots > fp_limit) reg_ok = false;
@@ -693,7 +708,7 @@ static bool inline_into_core(uint32_t caller_id) {
 
             /* Keep room for the rest of the caller and the callee's return copies and jumps. */
             uint32_t reserved = out_cnt + (end - i) + 2 * cal_span + 32;
-            bool size_ok = (cs <= 1) || (reserved < 4096u);
+            bool size_ok = reserved < 4096u || count_core_callsites((uint32_t)n.imm) <= 1;
             if (reg_ok && size_ok && caller->num_locals + new_slots_total <= MAX_LOCALS &&
                 reserved < INLINE_BUF_CAP && g_cf.node_count + reserved < MAX_NODES) {
                 did_inline = true;
@@ -752,7 +767,7 @@ static bool inline_into_core(uint32_t caller_id) {
                         wr.in1   = WIRE_NONE;
                         wr.in2   = WIRE_NONE;
                         wr.imm   = (int32_t)slot_map[p];
-                        s_inl_buf[out_cnt++] = wr;
+                        rewrite_node(out_cnt++, wr, i);
                     }
                 }
                 n_pending = 0;
@@ -823,7 +838,7 @@ static bool inline_into_core(uint32_t caller_id) {
                                     ld.in1 = ld.in2 = WIRE_NONE;
                                     ld.imm = off;
                                     uint16_t lw = (uint16_t)out_cnt;
-                                    s_inl_buf[out_cnt++] = ld;
+                                    rewrite_node(out_cnt++, ld, j);
 
                                     Node st;
                                     memset(&st, 0, sizeof(st));
@@ -834,7 +849,7 @@ static bool inline_into_core(uint32_t caller_id) {
                                     st.in1 = WIRE_NONE;
                                     st.in2 = lw;
                                     st.imm = off;
-                                    s_inl_buf[out_cnt++] = st;
+                                    rewrite_node(out_cnt++, st, j);
                                 }
                             }
                         } else if (ret_slot >= 0 && cn.in0 != WIRE_NONE) {
@@ -847,7 +862,7 @@ static bool inline_into_core(uint32_t caller_id) {
                             wr.in1   = WIRE_NONE;
                             wr.in2   = WIRE_NONE;
                             wr.imm   = (int32_t)ret_slot;
-                            s_inl_buf[out_cnt++] = wr;
+                            rewrite_node(out_cnt++, wr, j);
                         }
                         if (j + 1 < cal->end_node) {
                             Node jmp;
@@ -856,13 +871,13 @@ static bool inline_into_core(uint32_t caller_id) {
                             jmp.reg = REG_NONE;
                             jmp.in0 = jmp.in1 = jmp.in2 = WIRE_NONE;
                             jmp.imm = (int32_t)end_lbl;
-                            s_inl_buf[out_cnt++] = jmp;
+                            rewrite_node(out_cnt++, jmp, j);
                         }
                         s_cal_map[j] = WIRE_NONE;
                         continue;
                     }
                     s_cal_map[j] = (uint16_t)out_cnt;
-                    s_inl_buf[out_cnt++] = cn;
+                    rewrite_node(out_cnt++, cn, j);
                 }
                 if (direct_return && !wide_ret) continue;
 
@@ -873,7 +888,7 @@ static bool inline_into_core(uint32_t caller_id) {
                 el.reg = REG_NONE;
                 el.in0 = el.in1 = el.in2 = WIRE_NONE;
                 el.imm = (int32_t)end_lbl;
-                s_inl_buf[out_cnt++] = el;
+                rewrite_node(out_cnt++, el, i);
 
                 if (wide_ret) {
                     /* The value is the caller's hidden result slot, which the
@@ -889,7 +904,7 @@ static bool inline_into_core(uint32_t caller_id) {
                     rd.in0   = rd.in1 = rd.in2 = WIRE_NONE;
                     rd.imm   = (int32_t)ret_slot;
                     s_caller_map[i] = (uint16_t)out_cnt;
-                    s_inl_buf[out_cnt++] = rd;
+                    rewrite_node(out_cnt++, rd, i);
                 } else {
                     s_caller_map[i] = WIRE_NONE;
                 }
@@ -905,7 +920,7 @@ static bool inline_into_core(uint32_t caller_id) {
                 if (an.in0 != WIRE_NONE) an.in0 = s_caller_map[an.in0];
                 an.reg = REG_NONE;
                 if (out_cnt >= INLINE_BUF_CAP) cf_die(0, "inline buffer overflow");
-                s_inl_buf[out_cnt++] = an;
+                rewrite_node(out_cnt++, an, pending_args[a]);
             }
             n_pending = 0;
         }
@@ -916,7 +931,7 @@ static bool inline_into_core(uint32_t caller_id) {
         n.reg = REG_NONE;
         if (out_cnt >= INLINE_BUF_CAP) cf_die(0, "inline buffer overflow");
         s_caller_map[i] = (uint16_t)out_cnt;
-        s_inl_buf[out_cnt++] = n;
+        rewrite_node(out_cnt++, n, i);
     }
 
     if (!did_inline) return false;
@@ -924,6 +939,7 @@ static bool inline_into_core(uint32_t caller_id) {
 
     /* Copy expanded netlist into g_cf.nodes[] and rebase internal wire IDs */
     uint32_t base = g_cf.node_count;
+    if (CF_DEBUG) commit_debug_lines(base, out_cnt);
     for (uint32_t k = 0; k < out_cnt; k++) {
         Node cn = s_inl_buf[k];
         if (cn.in0 != WIRE_NONE) cn.in0 = (uint16_t)(cn.in0 + base);

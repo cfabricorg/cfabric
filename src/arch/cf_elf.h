@@ -77,6 +77,7 @@ typedef uint64_t Elf64_Off;
 #define ELF64_R_INFO(s, t)  ((((Elf64_Xword)(s)) << 32) + ((t) & 0xffffffff))
 
 #define R_AARCH64_ABS64 257
+#define R_AARCH64_ABS32 258
 #define R_AARCH64_ADR_PREL_PG_HI21 275
 #define R_AARCH64_ADD_ABS_LO12_NC 277
 #define R_AARCH64_LDST8_ABS_LO12_NC 278

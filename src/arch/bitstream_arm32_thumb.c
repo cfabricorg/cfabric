@@ -538,6 +538,7 @@ static void t_store_call_result(const IPCore *core, const Node *n, uint16_t nid)
 
 static void emit_core(IPCore *core) {
     core->jit_offset = s_b.off;
+    if (CF_DEBUG) cf_debug_core(core);
     s_argc = 0;
     s_va_home = core->uses_va_start != 0;
     s_va_base = 0;
@@ -671,6 +672,7 @@ static void emit_core(IPCore *core) {
     for (uint32_t i = core->start_node; i < core->end_node; i++) {
         const Node *n = &g_cf.nodes[i];
         if (n->flags & FLAG_DEAD) continue;
+        if (CF_DEBUG) cf_debug_pc(s_b.off, CF_DEBUG->nodes[i]);
 
         switch (n->op) {
         case OP_NOP:

@@ -282,6 +282,7 @@ enum CfTargetOs {
 #define CLI_RT_SYNTH      (1u << 28) /* --rt=synth: use synthesized CORE units where they exist */
 #define CLI_RT_EMBEDDED   (1u << 29) /* --rt=embedded was asked for explicitly */
 #define CLI_SHARED        (1u << 30) /* shared library with host-controlled lifetime */
+#define CLI_DEBUG         (1u << 31) /* native DWARF line tables */
 #define CF_TFORTH_RESULT_LENGTH "__tf_result_len" /* first parameter of a private owned result */
 
 /* ============================================================================
@@ -1043,6 +1044,9 @@ typedef struct {
     /* Zero-malloc (static text buffers) is the default. Set --grow-buffers,
      * CF_GROW_BUFFERS=1 or cf_set_buffer_growth(1) to allow heap growth. */
     bool      allow_buffer_growth;
+#ifndef CF_EMBED
+    struct CfDebug *debug;      /* allocated only for -g output */
+#endif
     bool      size_report;      /* --size-report: rank emitted functions by code size */
     int       target_arch;
     int       target_cpu;      /* ISA level within target_arch (CF_CPU_*) */
@@ -1141,6 +1145,7 @@ extern CFState *cf_embed_state;
 extern CFState g_cf;
 #define CF_PGO_TABLE(n) (n)
 #endif
+#include "debug_lines.h"
 
 typedef enum {
     CF_UNIT_RESET = 0,
@@ -1542,14 +1547,17 @@ static inline bool cf_bits_is_unsigned(uint8_t packed) {
 }
 
 static inline void cf_ir_set_node_bits(uint16_t id, uint8_t bits, bool is_unsigned) {
-    if (id < MAX_NODES) g_cf.node_bits[id] = cf_bits_pack(bits, is_unsigned);
+    if ((g_cf.cli_flags & CLI_VERILOG) && id < MAX_NODES) g_cf.node_bits[id] = cf_bits_pack(bits, is_unsigned);
 }
 
 static inline uint16_t cf_ir_append(uint8_t op, uint8_t flags, uint8_t aux,
                                     uint16_t a, uint16_t b, uint16_t c, int32_t imm) {
     uint16_t id = (uint16_t)g_cf.node_count++;
     g_cf.nodes[id] = (Node){op, flags, REG_NONE, aux, a, b, c, 0, imm};
-    g_cf.node_bits[id] = 0;
+    if (g_cf.cli_flags & (CLI_VERILOG | CLI_DEBUG)) {
+        if (CF_DEBUG) CF_DEBUG->nodes[id] = CF_DEBUG->current;
+        else g_cf.node_bits[id] = 0;
+    }
     return id;
 }
 /* Update a live, thread-confined 64-bit count and return the new value.

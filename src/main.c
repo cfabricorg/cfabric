@@ -16,6 +16,7 @@
 #include "rt_core.h"
 #include "frontend/frontend.h"
 #include "arch/object.h"
+#include "arch/dwarf.h"
 #include "arch/i8086_enc.h"
 #if CF_FRONTEND_VALA
 #include "frontend/vala/cli.h"
@@ -30,6 +31,7 @@
 
 static CfLanguage g_language = CF_LANG_AUTO;
 static bool g_verilog_tb = false;
+static const char *debug_path;
 
 static CfLanguage input_language(const char *path) {
     if (g_language != CF_LANG_AUTO) return g_language;
@@ -94,7 +96,7 @@ static bool is_ignored_option(const char *arg) {
      * dependency flags do not write depfiles and codegen uses its normal settings. */
     static const char *const ignored[] = {
         "-MD", "-MMD", "-MP",
-        "-g", "-w", "-pipe",
+        "-w", "-pipe",
         "-fno-common", "-fvisibility=hidden", "-fwrapv",
         /* Freestanding bare-metal builds: CFabric always compiles without a
          * hosted runtime, and its own codegen already omits frame pointers and
@@ -243,6 +245,8 @@ static void print_usage(void) {
         "  --version              Print the CFabric version and host ISA\n"
         "  --zbb                  RV64: use Zbb (cpop/ctz) instead of SWAR sequences\n"
         "  --density              Prefer compact encodings (Xtensa .n, RV64 RVC, x86 rel8/imm8)\n"
+        "  -g                     Embed DWARF source lines in ELF or Mach-O output (-g0 disables)\n"
+        "  --debug-file=PATH      Write DWARF to a separate file instead (implies -g)\n"
         "  --wasm-names           wasm: emit the \"name\" section (debug symbols)\n"
         "  --netlist              Print synthesized FPGA circuit netlist\n"
         "  --timing[=<ns>]        Print static timing (longest/shortest path) per IP core\n"
@@ -449,6 +453,18 @@ static bool same_file(const char *input, const char *output) {
            src.st_dev == dst.st_dev && src.st_ino == dst.st_ino;
 }
 
+static void check_debug_output(const char *output) {
+    if (!debug_path) return;
+    const char *a = strrchr(output, '/'), *b = strrchr(debug_path, '/');
+    if (!strcmp(a ? a + 1 : output, b ? b + 1 : debug_path)) {
+        char x[PATH_MAX], y[PATH_MAX];
+        snprintf(x, sizeof(x), "%.*s.", a ? (int)(a + 1 - output) : 0, output);
+        snprintf(y, sizeof(y), "%.*s.", b ? (int)(b + 1 - debug_path) : 0, debug_path);
+        if (same_file(x, y)) cf_die(0, "debug output must differ from the program output");
+    }
+    if (same_file(output, debug_path)) cf_die(0, "debug output must differ from the program output");
+}
+
 #ifdef CF_HOSTED_POSIX
 static bool uses_macho_objects(void) {
 #ifdef __APPLE__
@@ -550,7 +566,7 @@ static bool uses_system_cc(void) {
 #include "macos_link_plan.inc"
 
 static NativeLink start_native_link(char **args, char **object, const char *source) {
-    if (!uses_system_cc() || strpbrk(*object, "\r\n")) return (NativeLink){0};
+    if ((g_cf.cli_flags & CLI_DEBUG) || !uses_system_cc() || strpbrk(*object, "\r\n")) return (NativeLink){0};
     FILE *log = tmpfile();
     if (!log) return (NativeLink){0};
     int fd[2];
@@ -1071,6 +1087,8 @@ static void require_native_package(const char *name) {
 }
 
 
+#include "arch/debug_link.inc"
+
 static int link_hosted(char *const base[], const char *dir) {
     if (g_cf.required_libraries & CF_RUNTIME_GOBJECT) require_native_package("gobject-2.0");
     if (g_cf.required_libraries & CF_RUNTIME_GLIB) require_native_package("glib-2.0");
@@ -1084,7 +1102,7 @@ static int link_hosted(char *const base[], const char *dir) {
 #endif
     (void)dir;
     unsigned roots = native_root_count();
-    if (!count && !roots && !artifacts) return run_cc(base, "link executable");
+    if (!count && !roots && !artifacts) return link_program(base, "link executable", dir);
     size_t argc = 0;
     while (base[argc]) argc++;
     char **args = calloc(argc + artifacts + cflags + count + roots + 2, sizeof(*args));
@@ -1105,7 +1123,7 @@ static int link_hosted(char *const base[], const char *dir) {
     argc += cflags + artifacts;
     native_root_flags(args + argc, roots);
     if (count) memcpy(args + argc + roots, libs, count * sizeof(*args));
-    int rc = run_cc(args, "link executable");
+    int rc = link_program(args, "link executable", dir);
 #if CF_FRONTEND_V
     v_cleanup_link_source_compiles();
 #endif
@@ -1192,7 +1210,7 @@ static int write_core_object(const char *input, CfLanguage lang, const char *dir
     /* Keep object mode through emission. The assembler writer still needs it
      * to select GOT references for preemptible functions in shared libraries. */
     uint32_t saved_flags = g_cf.cli_flags;
-    g_cf.cli_flags = (g_cf.cli_flags & ~CLI_HOSTED_EXE) | CLI_HOSTED_OBJ;
+    g_cf.cli_flags = (g_cf.cli_flags & ~(CLI_HOSTED_EXE | CLI_DEBUG)) | CLI_HOSTED_OBJ;
     cf_frontend_compile(CF_LANG_C, unit, "<cfrt core>");
     free(unit);
     int rc = write_hosted_object(path);
@@ -1204,6 +1222,7 @@ static int write_core_object(const char *input, CfLanguage lang, const char *dir
 
 static int write_hosted(const char *input, const char *output, bool object,
                         HostedPending *pending) {
+    check_debug_output(output);
     bool pre = (pending && pending->active && !object);
     if (!object) {
         g_cf.main_core_id = -1;
@@ -1242,7 +1261,23 @@ static int write_hosted(const char *input, const char *output, bool object,
 
     int rc;
     if (object) {
-        rc = write_hosted_object(binary);
+        rc = 0;
+        if (debug_path) {
+            /* Preserve the relocatable file's section and symbol layout for
+             * consumers that need to relocate the companion independently. */
+            char dir[PATH_MAX], companion[PATH_MAX + 16];
+            stage_output(debug_path, dir);
+            snprintf(companion, sizeof(companion), "%s/debug.o", dir);
+            rc = write_hosted_object(companion);
+            cf_debug_end();
+            if (!rc) rc = write_hosted_object(binary);
+            rc = publish_output(rc, companion, debug_path);
+            unlink(companion);
+            rmdir(dir);
+        } else {
+            rc = write_hosted_object(binary);
+            if (CF_DEBUG) cf_debug_end();
+        }
     } else {
 #ifdef __APPLE__
         if (g_os_sel == OS_SEL_LINUX) cf_die(0, "--os=linux only supports -c (object emission) on macOS");
@@ -1263,6 +1298,7 @@ static int write_hosted(const char *input, const char *output, bool object,
         bool link_done = false;
 #endif
         rc = write_hosted_object(object_path);
+        if (CF_DEBUG) cf_debug_end();
         char core_object[PATH_MAX + sizeof("/cf_rt_core.o")] = "";
         if (rc == 0 && pending && pending->rt_core)
             rc = write_core_object(input, pending->lang, temp_dir,
@@ -1376,6 +1412,7 @@ static pid_t start_link_input(const char *source, const char *object, bool paral
         cf_die(0, "could not configure native link worker");
     g_cf.cli_flags |= CLI_HOSTED_OBJ;
     if (cf_fabric_init() != 0) cf_die(0, "failed to initialize JIT fabric");
+    if (g_cf.cli_flags & CLI_DEBUG) cf_debug_begin(source);
 #if CF_FRONTEND_VALA
     if (vala_count > 1) {
         vala_compile_files(vala_paths, vala_count);
@@ -1402,6 +1439,7 @@ static pid_t start_link_input(const char *source, const char *object, bool paral
 }
 
 static int link_native(char *const inputs[], int count, const char *output, bool shared, int jobs) {
+    check_debug_output(output);
     bool has_input = false;
     for (int i = 0; i < count; i++) {
         if (strncmp(inputs[i], "-l", 2) == 0) has_input = true;
@@ -1591,7 +1629,7 @@ static int link_native(char *const inputs[], int count, const char *output, bool
     if (link.pid) linked = wait_native_link(link, args[source_index], rc == 0);
 #endif
     if (rc == 0 && !linked && vala_count <= 1 && !v_arg_count) {
-        rc = run_cc(args, shared ? "link shared library" : "link executable");
+        rc = link_program(args, shared ? "link shared library" : "link executable", temp_dir);
     } else if (rc == 0 && !linked) {
         char **link_args = calloc((size_t)link_arg_count + v_arg_count + 1, sizeof(*link_args));
         if (!link_args) {
@@ -1607,7 +1645,7 @@ static int link_native(char *const inputs[], int count, const char *output, bool
 #endif
             for (int i = arg_end; i < link_arg_count; i++)
                 if (args[i]) link_args[used++] = args[i];
-            rc = run_cc(link_args, shared ? "link shared library" : "link executable");
+            rc = link_program(link_args, shared ? "link shared library" : "link executable", temp_dir);
             free(link_args);
         }
     }
@@ -1831,6 +1869,14 @@ int main(int argc, char **argv) {
         if (strcmp(a, "-O1") == 0 || strcmp(a, "-O2") == 0 || strcmp(a, "-O3") == 0 ||
             strcmp(a, "-Os") == 0 || strcmp(a, "-Og") == 0) {
             checked_no_opt = false;
+            continue;
+        }
+        if (!strcmp(a, "-g")) { g_cf.cli_flags |= CLI_DEBUG; continue; }
+        if (!strcmp(a, "-g0")) { g_cf.cli_flags &= ~CLI_DEBUG; debug_path = NULL; continue; }
+        if (!strncmp(a, "--debug-file=", 13)) {
+            debug_path = a + 13;
+            if (!*debug_path) cf_die(0, "--debug-file requires a path");
+            g_cf.cli_flags |= CLI_DEBUG;
             continue;
         }
         if (is_ignored_option(a)) continue;
@@ -2453,6 +2499,32 @@ int main(int argc, char **argv) {
         (void)dependency_target;
         cf_die(0, "-M requires the C frontend");
     }
+    if (g_cf.cli_flags & CLI_DEBUG) {
+        if (g_cf.cli_flags & CLI_BARE_METAL) {
+            switch (g_cf.target_arch) {
+            case ARCH_ARM64:
+                if (!debug_path) cf_die(0, "raw arm64 kernels require --debug-file=PATH");
+                break;
+            case ARCH_X64: case ARCH_X86: case ARCH_RV64: case ARCH_RV32: case ARCH_ARM32:
+            case ARCH_MIPS32: case ARCH_OR1K: case ARCH_PPC32: case ARCH_XTENSA:
+                break;
+            default: cf_die(0, "this bare-metal format does not support ELF debug output");
+            }
+        }
+        if (cf_target_windows() || link_mode || (cf_linker && native_inputs) ||
+            (g_cf.cli_flags & (CLI_VERILOG | CLI_EMIT_ONLY)) ||
+            (special_output && !(g_cf.cli_flags & CLI_BARE_METAL)) ||
+            (!native_inputs && !out_path && !(g_cf.cli_flags & CLI_HOSTED)))
+            cf_die(0, "-g requires ELF or Mach-O file output (-c, --exe, -shared or bare-metal ELF)");
+        if (debug_path) {
+            if (input_arg && !(g_cf.cli_flags & CLI_INLINE_CODE) && same_file(input_arg, debug_path))
+                cf_die(0, "debug output is the input source file");
+            for (int i = 0; i < native_count; i++)
+                if (same_file(native_inputs[i], debug_path)) cf_die(0, "debug output is a link input");
+            for (int i = 0; i < vala_input_count; i++)
+                if (same_file(vala_inputs[i], debug_path)) cf_die(0, "debug output is a Vala input");
+        }
+    }
     /* CF_OBJECT_JOBS also opts x86-64 into serial object-IR batching. */
     if (getenv("CF_OBJECT_JOBS")) g_cf.object_batching = true;
     if (native_inputs) {
@@ -2646,9 +2718,11 @@ int main(int argc, char **argv) {
         memset(g_cf_pgo_core_counts, 0, sizeof(g_cf_pgo_core_counts));
         memset(g_cf_pgo_lbl_counts,  0, sizeof(g_cf_pgo_lbl_counts));
     }
+    if (g_cf.cli_flags & CLI_DEBUG) cf_debug_begin((g_cf.cli_flags & CLI_INLINE_CODE) ? NULL : input_arg);
     HostedPending pending;
-    bool rt_core_used = (lang == CF_LANG_C && source && cf_rt_core_used(source)) ||
-                        lang == CF_LANG_TS;
+    bool rt_core_used = !object && (g_cf.cli_flags & CLI_HOSTED) &&
+                        ((lang == CF_LANG_C && source && cf_rt_core_used(source)) ||
+                         lang == CF_LANG_TS);
     hosted_pending_begin(&pending, input_arg, out_path, lang, object, rt_core_used);
 #if CF_FRONTEND_V
     if (lang == CF_LANG_V) v_set_output_path(out_path, object);
@@ -2807,6 +2881,7 @@ int main(int argc, char **argv) {
     /* Mode 2: Bare-Metal Kernel Emission (ARM64 EL1, x86-64 Long Mode, or RISC-V 64 M-Mode) */
     if (g_cf.cli_flags & CLI_BARE_METAL) {
         if (!out_path) cf_die(0, "--bare-metal requires -o <output_path>");
+        check_debug_output(out_path);
         if (g_cf.target_arch == ARCH_ARM64) {
             if (!cf_write_file(out_path, g_cf.jit_buf, g_cf.jit_len))
                 cf_die(0, "cannot write '%s': %s", out_path, strerror(errno));
@@ -2913,6 +2988,22 @@ int main(int argc, char **argv) {
             cf_bm_x64_write_elf(out_path, g_cf.jit_buf, g_cf.jit_len,
                                 g_cf.cores[g_cf.main_core_id].jit_offset, init_off, g_cf.init_core_id >= 0,
                                 (const uint8_t *)g_cf.str_pool, g_cf.str_used);
+        }
+        if (CF_DEBUG) {
+#ifdef CF_HOSTED_POSIX
+            if (debug_path) {
+                char dir[PATH_MAX], companion[PATH_MAX + 16];
+                stage_output(debug_path, dir);
+                snprintf(companion, sizeof(companion), "%s/debug.elf", dir);
+                cf_dwarf_image(out_path, companion);
+                int rc = publish_output(0, companion, debug_path);
+                unlink(companion);
+                rmdir(dir);
+                if (rc) return rc;
+            } else
+#endif
+                cf_dwarf_image(out_path, debug_path);
+            cf_debug_end();
         }
         if (g_cf.cli_flags & CLI_DUMP_STATS) {
             fprintf(stderr, "[CFabric Bare-Metal %s] compile=%.1f us | code=%u B | cores=%u | out=%s\n",

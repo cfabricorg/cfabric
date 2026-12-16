@@ -8,6 +8,7 @@ typedef struct {
 static TsBatch batches[MAX_CORES];
 static const Node *body_nodes[MAX_CORES];
 static uint32_t batch_count, next_batch;
+static size_t debug_offset;
 static uint32_t batch_start[MAX_CORES], batch_end[MAX_CORES];
 
 static void reset_batches(void) {
@@ -21,6 +22,11 @@ static void save_batch(bool final) {
     Node *nodes = malloc(g_cf.node_count * sizeof(*nodes));
     if (!nodes) ts_die(0, "cannot save function bodies");
     memcpy(nodes, g_cf.nodes, g_cf.node_count * sizeof(*nodes));
+    if (CF_DEBUG) {
+        if (!batch_count) debug_offset = 0;
+        cf_debug_save(debug_offset);
+        debug_offset += g_cf.node_count;
+    }
     batches[batch_count++] = (TsBatch){nodes, g_cf.node_count};
     for (uint32_t id = 0; id < g_cf.core_count; id++) {
         const IPCore *core = &g_cf.cores[id];
@@ -38,6 +44,11 @@ static bool load_batch(void *context) {
     const TsBatch *batch = &batches[next_batch++];
     g_cf.partial_object_ir = batch_count > 1;
     g_cf.node_count = batch->count;
+    if (CF_DEBUG) {
+        if (next_batch == 1) debug_offset = 0;
+        cf_debug_load(debug_offset, 0, batch->count);
+        debug_offset += batch->count;
+    }
     memcpy(g_cf.nodes, batch->nodes, batch->count * sizeof(*g_cf.nodes));
     for (uint32_t id = 0; id < g_cf.core_count; id++) {
         bool active = body_nodes[id] == batch->nodes;

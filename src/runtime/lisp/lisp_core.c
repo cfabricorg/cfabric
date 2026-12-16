@@ -1310,6 +1310,9 @@ unsigned cfrt_lisp_compile(unsigned *heap, void *text, unsigned *code,
     }
     for (i = 0; i < c.func_count; i++) {
         c.funcs[i].entry = c.out.count;
+#ifdef LISP_DEBUG_FORM
+        LISP_DEBUG_FORM(c.out.count, c.funcs[i].form);
+#endif
         if (!lisp_compile_function(&c, i))
             return lisp_failed(c.funcs[i].form, lisp_form_start[c.funcs[i].form],
                                lisp_form_end[c.funcs[i].form],
@@ -1319,6 +1322,9 @@ unsigned cfrt_lisp_compile(unsigned *heap, void *text, unsigned *code,
 
     for (i = 0; i < count; i++) {
         unsigned name, value;
+#ifdef LISP_DEBUG_FORM
+        LISP_DEBUG_FORM(c.out.count, i);
+#endif
         if (lisp_define_parts(heap, forms[i], &name, &value)) {
             int slot = lisp_global_index(&c, name);
             if (slot < 0 || c.globals[slot].func >= 0) continue;  /* a function */

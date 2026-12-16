@@ -998,6 +998,7 @@ void sw_emit_free_function_body(SwiftParser *p, const char *func_name,
     p->in_mutating_method = 0;
     p->in_actor_method = 0;
     p->ninout_count = 0;
+    if (CF_DEBUG) cf_debug_location(NULL, p->lex.t.line);
     core->start_node = g_cf.node_count;
     int slot = 0;
     for (unsigned i = 0; i < nparams; i++) {
@@ -1119,6 +1120,7 @@ void sw_emit_default_callable(SwiftParser *p, SwProtocol *pr, SwFunc *f,
     p->ninout_count = 0;
     p->cur_ret_type = f->ret_type;
     p->in_top_level = 0;
+    if (CF_DEBUG) cf_debug_location(NULL, p->lex.t.line);
     core->start_node = g_cf.node_count;
     SwVar *selfv = &p->vars[p->var_count++];
     memset(selfv, 0, sizeof(*selfv));
@@ -1240,6 +1242,7 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
     p->in_top_level = 0;
     p->in_value_method = 0;
     p->in_mutating_method = 0;
+    if (CF_DEBUG) cf_debug_location(NULL, p->lex.t.line);
     core->start_node = g_cf.node_count;
     SwVar *selfv = &p->vars[p->var_count++];
     memset(selfv, 0, sizeof(*selfv));
@@ -1388,6 +1391,7 @@ void sw_emit_value_callable(SwiftParser *p, const char *type_name,
     p->ninout_count = 0;
     p->cur_ret_type = f->ret_type;
     p->in_top_level = 0;
+    if (CF_DEBUG) cf_debug_location(NULL, p->lex.t.line);
     core->start_node = g_cf.node_count;
     SwVar *selfv = &p->vars[p->var_count++];
     memset(selfv, 0, sizeof(*selfv));

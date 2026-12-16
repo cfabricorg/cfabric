@@ -1177,7 +1177,13 @@ static void statement_body(void) {
     expect(';');
 }
 
+static void java_debug_line(int pos) {
+    unsigned file = units[tokens[pos].unit].debug_file;
+    OUT(CF_DEBUG_MARK, file ? file : 1u, file ? (unsigned)tokens[pos].line : 0u);
+}
+
 static void statement(void) {
+    if (CF_DEBUG) java_debug_line(j.pos);
     if (++j.depth > J_DEPTH) JERR(j.pos, "Java statements nested too deeply");
     size_t used = j.used;
     j.abrupt = false;
@@ -1386,6 +1392,7 @@ static void constructor(int id) {
     JMember *m = &members[id];
     int c = m->owner, base = classes[c].parent;
     begin_method(c, id);
+    if (CF_DEBUG && m->body) java_debug_line(m->name);
     OUT("static void jc%d(", id); parameters(m, true); OUT(" {\n");
     begin_body();
     j.pos = m->body + 1;
@@ -1423,6 +1430,7 @@ static void emit_method(int id) {
     JMember *m = &members[id];
     if (!m->body || m->intrinsic) return;
     begin_method(m->owner, id);
+    if (CF_DEBUG) java_debug_line(m->name);
     signature(id, false);
     if (id == j.tostring) {
         j.reftext = true;
@@ -1481,6 +1489,7 @@ void micro_java_to_c(const char *src, const char *path, MicroBuf *out) {
         if (members[i].method && !members[i].ctor) emit_method(i);
     }
     if (j.wrapper && j.entry) {
+        if (CF_DEBUG) java_debug_line(members[j.entry].name);
         OUT("int main(%s) { int status = 0;\n", j.argv ? "int argc, char **argv" : "void");
         if (j.thread) OUT("jthreads_init();\n");
         begin_body();
@@ -1507,6 +1516,7 @@ void micro_java_to_c(const char *src, const char *path, MicroBuf *out) {
     }
     for (int i = 0; i < j.nlambda; i++) emit_lambda(i);
     mb_free(&j.body);
+    if (CF_DEBUG) OUT(CF_DEBUG_MARK, 1u, 0u);
     for (int i = 1; i <= j.nmember; i++)
         if (members[i].method && !members[i].shared && !members[i].ctor) emit_dispatch(i);
     emit_type_tests();

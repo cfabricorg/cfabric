@@ -137,17 +137,13 @@ const char *cf_diag_region_find(int line, int *first) {
 
 /* LOWERED bodies are appended to the program's own translation unit, so each
  * must be self-contained: no includes, and static helpers named per capability.
- * `start_line` is where the appended text begins in the translation unit the
- * frontend will lex; each body's range is registered so a diagnostic inside one
- * names the capability rather than a line past the user's file. */
-char *cf_rt_cap_lowered_text(const char *source, int start_line) {
-    if (!source) return NULL;
-    char *text = malloc(RT_CORE_SOURCE_MAX);
-    if (!text) cf_die(0, "cannot allocate lowered capability source");
-    size_t used = 0;
-    int line = start_line;
-    text[0] = '\0';
+ * Only count source lines for diagnostics once a body will be appended. */
+char *cf_rt_cap_lowered_text(const char *source) {
     cf_diag_region_reset();
+    if (!source || !strstr(source, "cfrt_")) return NULL;
+    char *text = NULL;
+    size_t used = 0;
+    int line = 2;
     const char *seen_sources[CF_RT_CAP_COUNT];
     int seen_count = 0;
     for (int i = CF_RT_CAP_NONE + 1; i < CF_RT_CAP_COUNT; i++) {
@@ -161,6 +157,11 @@ char *cf_rt_cap_lowered_text(const char *source, int start_line) {
             if (seen_sources[k] == body) { duplicate = true; break; }
         }
         if (duplicate) continue;
+        if (!text) {
+            text = malloc(RT_CORE_SOURCE_MAX);
+            if (!text) cf_die(0, "cannot allocate lowered capability source");
+            for (const char *p = source; *p; p++) if (*p == '\n') line++;
+        }
         seen_sources[seen_count++] = body;
         int lines = 0;
         for (const char *p = body; *p; p++) if (*p == '\n') lines++;
@@ -177,13 +178,11 @@ char *cf_rt_cap_lowered_text(const char *source, int start_line) {
 
 #ifndef CF_EMBED
 char *cf_rt_core_unit_text(const char *source) {
-    if (!source) return NULL;
-    char *text = malloc(RT_CORE_SOURCE_MAX);
-    if (!text) cf_die(0, "cannot allocate CORE runtime source");
+    if (!source || !strstr(source, "cfrt_")) return NULL;
+    char *text = NULL;
     size_t used = 0;
     bool prelude_done[CF_RT_GROUP_COUNT] = { false };
     bool group_used[CF_RT_GROUP_COUNT] = { false };
-    text[0] = '\0';
     /* A unit is a group: naming one capability of a runtime brings its unit, the
      * same way the TypeScript and Lisp groups are selected by language. */
     for (int i = CF_RT_CAP_NONE + 1; i < CF_RT_CAP_COUNT; i++) {
@@ -196,6 +195,11 @@ char *cf_rt_core_unit_text(const char *source) {
         CfRtCap cap = (CfRtCap)i;
         if (cf_rt_cap_kind(cap) != CF_RT_KIND_CORE) continue;
         if (!group_used[cf_rt_cap_group(cap)]) continue;
+        if (!text) {
+            text = malloc(RT_CORE_SOURCE_MAX);
+            if (!text) cf_die(0, "cannot allocate CORE runtime source");
+            text[0] = '\0';
+        }
         used = append_cap(text, used, cap, prelude_done);
     }
     if (used == 0) {
@@ -243,7 +247,7 @@ char *cf_rt_core_link_text(void) {
 }
 
 int cf_rt_core_used(const char *source) {
-    if (!source) return 0;
+    if (!source || !strstr(source, "cfrt_")) return 0;
     for (int i = CF_RT_CAP_NONE + 1; i < CF_RT_CAP_COUNT; i++) {
         CfRtCap cap = (CfRtCap)i;
         if (cf_rt_cap_kind(cap) != CF_RT_KIND_CORE) continue;

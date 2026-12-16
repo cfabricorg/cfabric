@@ -185,6 +185,7 @@ static void lower_function(TsParser *p, uint32_t id) {
     p->type_params = functions[id].type_params;
     p->lex = functions[id].body;
     p->file = functions[id].file;
+    if (CF_DEBUG) cf_debug_location(files[p->file].path, p->lex.token.line);
     p->method_class = functions[id].class_id;
     p->result_class = UINT32_MAX;
     p->async_body = functions[id].async;

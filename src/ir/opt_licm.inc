@@ -303,7 +303,7 @@ static bool pass_loop_store_forward(IPCore *core) {
         n.reg = REG_NONE;
         if (out_cnt + 2 >= INLINE_BUF_CAP) return false;
         s_caller_map[i] = (uint16_t)out_cnt;
-        s_inl_buf[out_cnt++] = n;
+        rewrite_node(out_cnt++, n, i);
 
         if (i == cand_st) {
             inl_emit(&out_cnt, OP_FFLOP_WR, fp_fl, 0, n.in2, WIRE_NONE, WIRE_NONE, (int32_t)prev_slot);
@@ -311,6 +311,7 @@ static bool pass_loop_store_forward(IPCore *core) {
     }
 
     uint32_t base = g_cf.node_count;
+    if (CF_DEBUG) commit_debug_lines(base, out_cnt);
     for (uint32_t k = 0; k < out_cnt; k++) {
         Node cn = s_inl_buf[k];
         if (cn.in0 != WIRE_NONE) cn.in0 = (uint16_t)(cn.in0 + base);
@@ -933,7 +934,7 @@ static bool pass_licm(IPCore *core) {
                 if (n.in2 != WIRE_NONE) n.in2 = s_caller_map[n.in2];
                 n.reg = REG_NONE;
                 s_caller_map[i] = (uint16_t)out_cnt;
-                s_inl_buf[out_cnt++] = n;
+                rewrite_node(out_cnt++, n, i);
                 g_cf.stat_const_fold++;
                 continue;
             } else {
@@ -952,7 +953,7 @@ static bool pass_licm(IPCore *core) {
         n.reg = REG_NONE;
         if (out_cnt >= INLINE_BUF_CAP) return false;
         s_caller_map[i] = (uint16_t)out_cnt;
-        s_inl_buf[out_cnt++] = n;
+        rewrite_node(out_cnt++, n, i);
 
         /* Kind 4: advance the strength-reduced IV right after the real IV
          * write so the invariant t == k * iv is preserved at every point. */
@@ -973,6 +974,7 @@ static bool pass_licm(IPCore *core) {
 
     if (g_cf.node_count + out_cnt >= MAX_NODES) return false;
     uint32_t base = g_cf.node_count;
+    if (CF_DEBUG) commit_debug_lines(base, out_cnt);
     for (uint32_t k = 0; k < out_cnt; k++) {
         Node cn = s_inl_buf[k];
         if (cn.in0 != WIRE_NONE) cn.in0 = (uint16_t)(cn.in0 + base);

@@ -7,8 +7,12 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+extern bool micro_debug_lines;
+void micro_debug_at(const char *cursor);
+
 static inline CfStr micro_next_line(const char **cursor) {
     const char *start = *cursor;
+    if (micro_debug_lines) micro_debug_at(start);
     const char *eol = strchr(start, '\n');
     if (eol) {
         *cursor = eol + 1;

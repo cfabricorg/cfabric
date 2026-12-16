@@ -16,11 +16,7 @@ static int compile_c_impl(const char *src, bool generated_source, bool check_ove
  * into ordinary netlist cores, and the same body reaches native and RTL. */
 static int compile_c(const char *src, bool generated_source, bool check_overflow) {
     if (generated_source) return compile_c_impl(src, true, check_overflow);
-    /* The bodies land after one more newline than the source has, which is the
-     * line a diagnostic inside them should be counted from. */
-    int start_line = 2;
-    for (const char *p = src; *p; p++) if (*p == '\n') start_line++;
-    char *bodies = cf_rt_cap_lowered_text(src, start_line);
+    char *bodies = cf_rt_cap_lowered_text(src);
     if (!bodies) return compile_c_impl(src, false, check_overflow);
     size_t length = strlen(src), extra = strlen(bodies);
     char *combined = malloc(length + extra + 2);

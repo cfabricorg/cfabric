@@ -169,9 +169,29 @@ void micro_emit_int_params(MicroBuf *out, const char *start, const char *end,
     if (first) mb_puts(out, "void");
 }
 
+/* The line translators share one output buffer. Forth calls the same
+ * hook at word boundaries, Java marks its buffered method bodies itself. */
+bool micro_debug_lines;
+static MicroBuf *debug_out;
+static const char *debug_cursor;
+static unsigned debug_line;
+
+void micro_debug_at(const char *cursor) {
+    unsigned previous = debug_line;
+    if (!debug_line) debug_line = 1;
+    while (debug_cursor < cursor) debug_line += *debug_cursor++ == '\n';
+    if (debug_line != previous) mb_printf(debug_out, CF_DEBUG_MARK, 1u, debug_line);
+}
+
 void micro_compile(CfLanguage lang, const char *src, const char *path) {
     MicroBuf out;
     mb_init(&out);
+    if (CF_DEBUG) {
+        micro_debug_lines = true;
+        debug_out = &out;
+        debug_cursor = src;
+        debug_line = 0;
+    }
     if (strstr(src, "cf_q") != NULL) {
         mb_emit_hls_fixedpoint_helpers(&out);
     }
@@ -202,6 +222,11 @@ void micro_compile(CfLanguage lang, const char *src, const char *path) {
         default:
             mb_free(&out);
             cf_die(0, "no legacy frontend for %s", cf_frontend_name(lang));
+    }
+    if (micro_debug_lines) {
+        micro_debug_lines = false;
+        debug_out = NULL;
+        debug_cursor = NULL;
     }
     cf_compile_pipeline(out.data);
     mb_free(&out);

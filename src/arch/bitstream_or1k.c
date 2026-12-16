@@ -708,6 +708,7 @@ static void or1k_atomic(const IPCore *core, const Node *n) {
 
 static void emit_core(IPCore *core) {
     core->jit_offset = s_off;
+    if (CF_DEBUG) cf_debug_core(core);
     s_core_start = s_off;
     s_argc = 0;
     s_va_home = core->uses_va_start != 0;
@@ -827,6 +828,7 @@ static void emit_core(IPCore *core) {
     for (uint32_t i = core->start_node; i < core->end_node; i++) {
         const Node *n = &g_cf.nodes[i];
         if (n->flags & FLAG_DEAD) continue;
+        if (CF_DEBUG) cf_debug_pc(s_off, CF_DEBUG->nodes[i]);
         uint16_t dst = (uint16_t)(core->num_extra_flops + n->next);
 
         switch (n->op) {
