@@ -378,6 +378,16 @@ static TsValue parse_math_call(TsParser *p) {
         x = op(p, absolute ? OP_FABS : OP_FFLOOR, FLAG_FLOAT, x, WIRE_NONE);
         return ts_value(TY_F64, ceil ? op(p, OP_FNEG, FLAG_FLOAT, x, WIRE_NONE) : x);
     }
+    if (cf_str_eq(method.text, CF_STR_LIT("pow"))) {
+        expect(p, '(', "'(' after Math.pow");
+        TsValue args[2];
+        args[0] = coerce(p, method.line, TY_F64, expression(p, 1));
+        expect(p, ',', "',' before exponent");
+        args[1] = coerce(p, method.line, TY_F64, expression(p, 1));
+        take(p, ',');
+        expect(p, ')', "')' after Math.pow arguments");
+        return runtime_call(p, CF_STR_LIT("pow"), TY_F64, args, 2);
+    }
     bool maximum = cf_str_eq(method.text, CF_STR_LIT("max"));
     if (!maximum && !cf_str_eq(method.text, CF_STR_LIT("min")))
         cf_die(method.line, "TypeScript: unsupported Math method");

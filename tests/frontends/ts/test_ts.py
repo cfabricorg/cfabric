@@ -375,6 +375,10 @@ def test_compound_operators():
 
 
 def test_exponentiation():
+    run("--lang=ts", "-e", """
+        function bit(index: number): number { return Math.pow(2, index); }
+        console.log(bit(32), bit(-2), Math.pow(0, 0), Math.pow(-1, 0.5));
+    """, stdout="4294967296 0.25 1 NaN\n")
     source = """
         function main(): void {
             let x = BigInt("-3");
