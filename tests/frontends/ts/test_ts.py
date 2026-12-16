@@ -974,6 +974,25 @@ def test_inheritance():
 
 
 def test_classes():
+    blocks = """
+        class Block {
+            constructor(public address: number) {}
+            endAddress(): number { return this.address + 4; }
+        }
+        const byAddress = new Map<number, Block>();
+        function block(address: number): Block {
+            let found = byAddress.get(address);
+            if (!found) {
+                found = new Block(address);
+                byAddress.set(address, found);
+            }
+            return found;
+        }
+        console.log(block(12).endAddress(), block(12) === block(12), block(16).address);
+    """
+    run("--lang=ts", "-e", blocks, stdout="16 true 16\n")
+    run("--lang=ts", "-e", "class A {} class B {} function f() { let x = new A(); x = new B(); }",
+        expected=1, error="assignment changes the instance type")
     abstract = """
         export abstract class Expr {
             abstract readonly tag: string;

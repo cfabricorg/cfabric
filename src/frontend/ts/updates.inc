@@ -97,8 +97,10 @@ static void assign_local(TsParser *p, TsToken name, TsValue value) {
         cf_die(name.line, "TypeScript: unknown variable '%.*s'", CF_STR_FMT(name.text));
     if (local ? local->read_only : global->kind != TS_MUTABLE)
         cf_die(name.line, "TypeScript: cannot assign to const '%.*s'", CF_STR_FMT(name.text));
-    if (!js_class_file(files[p->file].path) &&
-        value.class_id != (global ? global_classes[global->id] : local->class_id))
+    /* A Map lookup or optional local has no fixed receiver. Storing an
+     * instance there is safe, but it does not specialize later reads. */
+    uint32_t known = global ? global_classes[global->id] : local->class_id;
+    if (!js_class_file(files[p->file].path) && known && value.class_id != known)
         cf_die(name.line, "TypeScript: assignment changes the instance type");
     if (global) {
         value = coerce(p, name.line, TS_TYPE_ANY, value);
