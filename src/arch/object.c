@@ -141,6 +141,23 @@ void cf_object_add_ref(uint32_t offset, enum CfObjectTarget kind, uint32_t targe
     s_refs[s_ref_count++] = (ObjectRef){offset, target, kind, reg};
 }
 
+size_t cf_object_ref_count(void) { return s_ref_count; }
+
+void cf_object_ref_get(size_t index, uint32_t *offset, enum CfObjectTarget *kind,
+                       uint32_t *target, unsigned *reg) {
+    if (index >= s_ref_count) {
+        if (offset) *offset = 0;
+        if (kind) *kind = CF_OBJ_CORE;
+        if (target) *target = 0;
+        if (reg) *reg = 0;
+        return;
+    }
+    if (offset) *offset = s_refs[index].offset;
+    if (kind) *kind = s_refs[index].kind;
+    if (target) *target = s_refs[index].target;
+    if (reg) *reg = s_refs[index].reg;
+}
+
 typedef struct {
     FILE *out;
     const GlobalVar **globals;

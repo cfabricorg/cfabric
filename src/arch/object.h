@@ -21,6 +21,9 @@ enum CfObjectTarget {
 
 void cf_object_reset_refs(void);
 void cf_object_add_ref(uint32_t offset, enum CfObjectTarget kind, uint32_t target, unsigned reg);
+size_t cf_object_ref_count(void);
+void cf_object_ref_get(size_t index, uint32_t *offset, enum CfObjectTarget *kind,
+                       uint32_t *target, unsigned *reg);
 bool cf_object_write_asm(FILE *out, bool macho);
 
 #endif

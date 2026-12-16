@@ -1411,13 +1411,15 @@ static int write_hosted(const char *input, const char *output, bool object,
     bool pre = (pending && pending->active && !object);
     bool shared_image = !object && self_contained_macho_exe() && g_self_contained_shared;
     bool elf_shared = !object && self_contained_elf_arm64_exe() && g_self_contained_shared;
+    bool elf_x64_shared = !object && self_contained_elf_x64_exe() && g_self_contained_shared;
     bool elf_image = !object && self_contained_elf_arm64_exe() && !shared_image && !elf_shared &&
                      !(g_cf.par_threads > 0 && !g_cf.par_unroll);
     bool x64_image = !object && self_contained_macho_x64_exe() && !shared_image &&
                      !elf_image && !(g_cf.par_threads > 0 && !g_cf.par_unroll);
     bool elf_x64 = !object && self_contained_elf_x64_exe() && !shared_image &&
                    !(g_cf.par_threads > 0 && !g_cf.par_unroll);
-    if (!object && !shared_image && !x64_image && !elf_image && !elf_x64 && !elf_shared) {
+    if (!object && !shared_image && !x64_image && !elf_image && !elf_x64 && !elf_shared &&
+        !elf_x64_shared) {
         g_cf.main_core_id = -1;
         for (uint32_t i = 0; i < g_cf.core_count; i++) {
             const IPCore *core = &g_cf.cores[i];
@@ -1453,7 +1455,10 @@ static int write_hosted(const char *input, const char *output, bool object,
     else snprintf(binary, sizeof(binary), "%s/program", temp_dir);
 
     int rc;
-    if (elf_shared) {
+    if (elf_x64_shared) {
+        rc = cf_x64_write_elf_shared(binary, output);
+        if (rc == 0) chmod(binary, 0755);
+    } else if (elf_shared) {
         rc = cf_arm64_write_elf_shared(binary, output);
         if (rc == 0) chmod(binary, 0755);
     } else if (elf_image) {
@@ -2777,7 +2782,8 @@ int main(int argc, char **argv) {
         g_windows_dll = true;
         if (!out_path) out_path = "a.dll";
     }
-    if (shared && (self_contained_macho_exe() || self_contained_elf_arm64_exe()) &&
+    if (shared && (self_contained_macho_exe() || self_contained_elf_arm64_exe() ||
+                   self_contained_elf_x64_exe()) &&
         native_inputs && native_count == 1 &&
         !link_mode && !(g_cf.cli_flags & (CLI_HOSTED_OBJ | CLI_INLINE_CODE | CLI_EMIT_ONLY)) &&
         input_language(native_inputs[0]) == CF_LANG_C) {

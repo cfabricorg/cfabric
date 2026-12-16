@@ -1,5 +1,6 @@
 /* Self-contained x86-64 Linux ELF64 executable writer (ET_EXEC). */
 #include "cfabric_ir.h"
+#include "arch/object.h"
 #include "util.h"
 
 #include <stdio.h>
@@ -264,6 +265,363 @@ int cf_x64_write_elf_executable(const char *path) {
     bool ok = out && fwrite(file, 1, (size_t)file_size, out) == (size_t)file_size &&
               fclose(out) == 0;
     free(file); free(dynstr); free(name_off);
+    if (!ok) {
+        fprintf(stderr, "cfabric: cannot write '%s'\n", path);
+        return 1;
+    }
+    return 0;
+}
+/* --- x86-64 PIC ELF shared library writer --------------------------------- */
+typedef struct {
+    char name[CF_IDENT_SIZE];
+    uint32_t got_off;
+} XShImport;
+
+typedef struct {
+    uint32_t loc;
+    const GlobalInit *init;
+} XShPtr;
+
+typedef struct {
+    uint8_t *data;
+    uint32_t size;
+    uint32_t cursor;
+    XShPtr *ptrs;
+    uint32_t nptr, ptr_cap;
+} XShData;
+
+static void xsh_begin(void *ctx, const GlobalVar *var, bool initialized) {
+    (void)initialized;
+    XShData *d = ctx;
+    d->cursor = var->data_off;
+}
+static void xsh_zeros(void *ctx, uint32_t count) {
+    XShData *d = ctx;
+    if (d->cursor + count > d->size) cf_die(0, "x86-64 shared data overflow");
+    d->cursor += count;
+}
+static void xsh_bytes(void *ctx, const uint8_t *bytes, uint32_t count) {
+    XShData *d = ctx;
+    if (d->cursor + count > d->size) cf_die(0, "x86-64 shared data overflow");
+    memcpy(d->data + d->cursor, bytes, count);
+    d->cursor += count;
+}
+static void xsh_pointer(void *ctx, const GlobalInit *init) {
+    XShData *d = ctx;
+    if (d->cursor + 8 > d->size) cf_die(0, "x86-64 shared data overflow");
+    if (d->nptr == d->ptr_cap) {
+        d->ptr_cap = d->ptr_cap ? d->ptr_cap * 2 : 16;
+        d->ptrs = realloc(d->ptrs, d->ptr_cap * sizeof(*d->ptrs));
+        if (!d->ptrs) cf_die(0, "out of memory");
+    }
+    d->ptrs[d->nptr++] = (XShPtr){ d->cursor, init };
+    d->cursor += 8;
+}
+
+int cf_x64_write_elf_shared(const char *path, const char *soname) {
+    XShImport *imports = calloc(64, sizeof(*imports));
+    uint32_t nimports = 0, imp_cap = 64;
+    int32_t *ext_import = malloc((g_cf.extern_count ? g_cf.extern_count : 1) * sizeof(*ext_import));
+    if (!imports || !ext_import) cf_die(0, "out of memory");
+    for (uint32_t i = 0; i < g_cf.extern_count; i++) ext_import[i] = -1;
+    (void)ext_import;
+#define XSH_IMPORT(name_) ({ \
+        const char *_nm = (name_); int _idx = -1; \
+        for (uint32_t _i = 0; _i < nimports; _i++) \
+            if (!strcmp(imports[_i].name, _nm)) { _idx = (int)_i; break; } \
+        if (_idx < 0) { \
+            if (nimports == imp_cap) { \
+                imp_cap *= 2; \
+                XShImport *g = realloc(imports, imp_cap * sizeof(*g)); \
+                if (!g) cf_die(0, "out of memory"); \
+                imports = g; \
+            } \
+            _idx = (int)nimports++; \
+            snprintf(imports[_idx].name, CF_IDENT_SIZE, "%s", _nm); \
+        } \
+        _idx; \
+    })
+    /* Import externs referenced by code, and collect pointer initializers. */
+    size_t nrefs = cf_object_ref_count();
+    for (size_t ri = 0; ri < nrefs; ri++) {
+        uint32_t off, target; enum CfObjectTarget kind; unsigned reg;
+        cf_object_ref_get(ri, &off, &kind, &target, &reg);
+        (void)off; (void)reg;
+        if (kind == CF_OBJ_TLS_GLOBAL || kind == CF_OBJ_TLS_EXTERN) {
+            fprintf(stderr, "cfabric: TLS is not supported in ELF shared libraries\n");
+            free(imports); free(ext_import);
+            return 1;
+        }
+        if (kind == CF_OBJ_EXTERN) {
+            const ExternFn *ef = &g_cf.externs[target];
+            const char *nm = ef->asm_label ? g_cf.str_pool + ef->asm_label - 1 : ef->name;
+            ext_import[target] = (int32_t)XSH_IMPORT(nm);
+        }
+    }
+    /* Build the data image and collect pointer initializers. */
+    XShData xd = { .size = g_cf.data_used };
+    xd.data = calloc(xd.size ? xd.size : 1, 1);
+    if (!xd.data) cf_die(0, "out of memory");
+    const CfObjectGlobals gwriter = { xsh_begin, xsh_zeros, xsh_bytes, xsh_pointer, NULL, NULL };
+    if (!cf_object_write_globals(&xd, &gwriter)) cf_die(0, "invalid global layout");
+    for (uint32_t i = 0; i < xd.nptr; i++) {
+        const GlobalInit *init = xd.ptrs[i].init;
+        if (init->sym_kind == INIT_EXTERN) {
+            const ExternFn *ef = &g_cf.externs[init->sym_id];
+            const char *nm = ef->asm_label ? g_cf.str_pool + ef->asm_label - 1 : ef->name;
+            ext_import[init->sym_id] = (int32_t)XSH_IMPORT(nm);
+        }
+    }
+#undef XSH_IMPORT
+    uint32_t *ext_imp_index = malloc((g_cf.extern_count ? g_cf.extern_count : 1) * sizeof(*ext_imp_index));
+    if (!ext_imp_index) cf_die(0, "out of memory");
+    for (uint32_t i = 0; i < g_cf.extern_count; i++) ext_imp_index[i] = ext_import[i] >= 0 ? (uint32_t)ext_import[i] : 0;
+
+    /* Export list: external functions and globals. */
+    uint32_t export_cap = g_cf.core_count + g_cf.global_count + 1;
+    char (*exp_name)[CF_IDENT_SIZE + 2] = calloc(export_cap, sizeof(*exp_name));
+    uint8_t *exp_is_code = calloc(export_cap, 1);
+    uint32_t *exp_core = calloc(export_cap, sizeof(uint32_t));
+    uint32_t *exp_global = calloc(export_cap, sizeof(uint32_t));
+    uint32_t nexports = 0;
+    if (!exp_name || !exp_is_code || !exp_core || !exp_global) cf_die(0, "out of memory");
+    for (uint32_t i = 0; i < g_cf.core_count; i++) {
+        const IPCore *core = &g_cf.cores[i];
+        if (!core->is_defined || core->is_static || core->jit_offset >= g_cf.jit_len) continue;
+        if (!strncmp(core->name, "__cf_", 5)) continue;
+        snprintf(exp_name[nexports], CF_IDENT_SIZE + 2, "%s", core->name);
+        exp_is_code[nexports] = 1;
+        exp_core[nexports++] = i;
+    }
+    for (uint32_t i = 0; i < g_cf.global_count; i++) {
+        const GlobalVar *var = &g_cf.globals[i];
+        if (var->replacement || var->is_static || !strncmp(var->name, "__cf_", 5)) continue;
+        snprintf(exp_name[nexports], CF_IDENT_SIZE + 2, "%s", var->name);
+        exp_is_code[nexports] = 0;
+        exp_global[nexports++] = i;
+    }
+
+    uint32_t nptr_internal = 0, nptr_extern = 0;
+    for (uint32_t i = 0; i < xd.nptr; i++)
+        if (xd.ptrs[i].init->sym_kind == INIT_EXTERN) nptr_extern++; else nptr_internal++;
+
+    uint32_t code_size = g_cf.jit_len;
+    uint32_t const_size = g_cf.str_used;
+    uint32_t data_size = xd.size;
+    uint32_t hdr_size = 64u + 4u * 56u;
+    uint32_t text_off = ex_align(hdr_size, 16);
+    uint32_t const_off = ex_align(text_off + code_size, 16);
+    uint32_t dynstr_off = ex_align(const_off + const_size, 8);
+    size_t dynstr_cap = 64 + (size_t)(nimports + nexports) * (CF_IDENT_SIZE + 4);
+    uint8_t *dynstr = calloc(1, dynstr_cap);
+    uint32_t *imp_name_off = calloc(nimports ? nimports : 1, sizeof(*imp_name_off));
+    uint32_t *exp_name_off = calloc(nexports ? nexports : 1, sizeof(*exp_name_off));
+    if (!dynstr || !imp_name_off || !exp_name_off) cf_die(0, "out of memory");
+    uint32_t dynstr_len = 1, needed_off = 1;
+    memcpy(dynstr + dynstr_len, "libc.so.6", 10); dynstr_len += 10;
+    uint32_t soname_off = dynstr_len;
+    size_t son_len = strlen(soname && *soname ? soname : "libcfabric.so") + 1;
+    memcpy(dynstr + dynstr_len, soname && *soname ? soname : "libcfabric.so", son_len);
+    dynstr_len += (uint32_t)son_len;
+    for (uint32_t i = 0; i < nimports; i++) {
+        imp_name_off[i] = dynstr_len;
+        size_t n = strlen(imports[i].name) + 1;
+        if (dynstr_len + n > dynstr_cap) cf_die(0, "ELF string table overflow");
+        memcpy(dynstr + dynstr_len, imports[i].name, n);
+        dynstr_len += (uint32_t)n;
+    }
+    for (uint32_t i = 0; i < nexports; i++) {
+        exp_name_off[i] = dynstr_len;
+        size_t n = strlen(exp_name[i]) + 1;
+        if (dynstr_len + n > dynstr_cap) cf_die(0, "ELF string table overflow");
+        memcpy(dynstr + dynstr_len, exp_name[i], n);
+        dynstr_len += (uint32_t)n;
+    }
+    uint32_t dynsym_off = ex_align(dynstr_off + dynstr_len, 8);
+    uint32_t nsyms = 1 + nimports + nexports;
+    uint32_t dynsym_size = nsyms * 24u;
+    uint32_t nbucket = nimports + nexports ? nimports + nexports : 1;
+    uint32_t hash_off = ex_align(dynsym_off + dynsym_size, 8);
+    uint32_t hash_size = 8u + nbucket * 4u + nsyms * 4u;
+    uint32_t rela_off = ex_align(hash_off + hash_size, 8);
+    uint32_t rela_count = nimports + nptr_extern + nptr_internal;
+    uint32_t rela_size = rela_count * 24u;
+    uint32_t rx_end = ex_align(rela_off + rela_size, 16);
+    uint32_t data_off = ex_align(rx_end, EX_PAGE);
+    uint32_t got_size = nimports * 8u;
+    uint32_t data_rel = ex_align(got_size, 8);
+    uint32_t dynamic_rel = ex_align(data_rel + data_size, 8);
+    uint32_t dynamic_size = 11u * 16u;
+    uint32_t rw_file_size = dynamic_rel + dynamic_size;
+    uint32_t rw_memsz = ex_align(rw_file_size, EX_PAGE);
+    uint64_t text_va = text_off, const_va = const_off;
+    uint64_t rw_va = data_off, got_va = rw_va;
+    uint64_t data_va = rw_va + data_rel;
+    uint64_t dynamic_va = rw_va + dynamic_rel;
+    uint64_t dynstr_va = dynstr_off, dynsym_va = dynsym_off;
+    uint64_t hash_va = hash_off, rela_va = rela_off;
+    uint64_t file_size = (uint64_t)data_off + rw_file_size;
+    s_ex_code_va = text_va;
+    for (uint32_t i = 0; i < nimports; i++) imports[i].got_off = i * 8u;
+
+    uint8_t *file = calloc((size_t)file_size, 1);
+    if (!file) cf_die(0, "out of memory");
+    memcpy(file + text_off, g_cf.jit_buf, g_cf.jit_len);
+    if (const_size) memcpy(file + const_off, g_cf.str_pool, const_size);
+    if (data_size) memcpy(file + data_off + data_rel, xd.data, data_size);
+    memcpy(file + dynstr_off, dynstr, dynstr_len);
+
+    /* Patch the object-mode placeholder references (7 bytes each). */
+    for (size_t ri = 0; ri < nrefs; ri++) {
+        uint32_t off, target; enum CfObjectTarget kind; unsigned reg;
+        cf_object_ref_get(ri, &off, &kind, &target, &reg);
+        (void)reg;
+        if (off + 7 > g_cf.jit_len) continue;
+        uint64_t target_va = 0;
+        bool got = false;
+        switch (kind) {
+        case CF_OBJ_GLOBAL: target_va = data_va + target; break;
+        case CF_OBJ_STRING: target_va = const_va + target; break;
+        case CF_OBJ_CORE:
+            if (target >= g_cf.core_count || !g_cf.cores[target].is_defined) {
+                fprintf(stderr, "cfabric: undefined core in ELF shared library\n");
+                return 1;
+            }
+            target_va = text_va + g_cf.cores[target].jit_offset;
+            break;
+        case CF_OBJ_EXTERN:
+            target_va = got_va + ext_imp_index[target] * 8u;
+            got = true;
+            break;
+        default: continue;
+        }
+        uint8_t *insn = file + text_off + off;
+        insn[1] = got ? 0x8B : 0x8D;
+        int64_t disp = (int64_t)target_va - (int64_t)(text_va + off + 7u);
+        ex_put32(insn + 3, (uint32_t)(int32_t)disp);
+    }
+
+    /* Dynsym: imports, then exports. */
+    for (uint32_t i = 0; i < nimports; i++) {
+        uint8_t *se = file + dynsym_off + (i + 1u) * 24u;
+        ex_put32(se, imp_name_off[i]);
+        se[4] = 0x10;
+    }
+    for (uint32_t i = 0; i < nexports; i++) {
+        uint8_t *se = file + dynsym_off + (1u + nimports + i) * 24u;
+        ex_put32(se, exp_name_off[i]);
+        se[4] = (uint8_t)(0x10 | (exp_is_code[i] ? 2 : 1));
+        ex_put16(se + 6, 1);
+        uint64_t value = exp_is_code[i] ? text_va + g_cf.cores[exp_core[i]].jit_offset
+                                        : data_va + g_cf.globals[exp_global[i]].data_off;
+        ex_put64(se + 8, value);
+    }
+    /* SysV hash over imports + exports. */
+    uint32_t *buckets = calloc(nbucket, 4), *chains = calloc(nsyms, 4);
+    if (!buckets || !chains) cf_die(0, "out of memory");
+    for (uint32_t idx = 1; idx < nsyms; idx++) {
+        const char *nm = idx <= nimports ? imports[idx - 1].name : exp_name[idx - 1 - nimports];
+        uint32_t h = 0;
+        for (const char *q = nm; *q; q++) {
+            h = (h << 4) + (uint8_t)*q;
+            uint32_t g = h & 0xf0000000u;
+            if (g) h ^= g >> 24;
+            h &= ~g;
+        }
+        uint32_t b = h % nbucket;
+        chains[idx] = buckets[b];
+        buckets[b] = idx;
+    }
+    ex_put32(file + hash_off, nbucket); ex_put32(file + hash_off + 4, nsyms);
+    for (uint32_t i = 0; i < nbucket; i++) ex_put32(file + hash_off + 8 + i * 4, buckets[i]);
+    for (uint32_t i = 0; i < nsyms; i++)
+        ex_put32(file + hash_off + 8 + nbucket * 4 + i * 4, chains[i]);
+    free(buckets); free(chains);
+    /* Relocations: GLOB_DAT for GOT slots, RELATIVE/GLOB_DAT for pointers. */
+    uint32_t rpos = 0;
+    for (uint32_t i = 0; i < nimports; i++, rpos++) {
+        uint8_t *re = file + rela_off + rpos * 24u;
+        ex_put64(re, got_va + i * 8u);
+        ex_put64(re + 8, ((uint64_t)(i + 1) << 32) | 6u); /* GLOB_DAT */
+    }
+    for (uint32_t i = 0; i < xd.nptr; i++) {
+        const GlobalInit *init = xd.ptrs[i].init;
+        uint64_t loc = data_va + xd.ptrs[i].loc;
+        if (init->sym_kind == INIT_EXTERN) {
+            uint32_t eid = init->sym_id;
+            uint32_t symidx = 1u + ext_imp_index[eid];
+            uint8_t *re = file + rela_off + rpos * 24u;
+            ex_put64(re, loc);
+            ex_put64(re + 8, ((uint64_t)symidx << 32) | 6u);
+            ex_put64(re + 16, (uint64_t)init->val);
+            rpos++;
+            continue;
+        }
+        uint64_t target = 0;
+        switch (init->sym_kind) {
+        case INIT_CORE: {
+            uint32_t id = init->sym_id;
+            if (id < g_cf.core_count && g_cf.cores[id].is_defined)
+                target = text_va + g_cf.cores[id].jit_offset;
+            break;
+        }
+        case INIT_GLOBAL: {
+            uint32_t id = init->sym_id;
+            uint32_t def = id < g_cf.global_count ? cf_global_definition(id) : id;
+            target = data_va + g_cf.globals[def].data_off;
+            break;
+        }
+        case INIT_STRING:
+            target = const_va;
+            break;
+        case INIT_LABEL:
+            target = text_va + cf_x64_label_offset(init->sym_id);
+            break;
+        default:
+            break;
+        }
+        target += (uint64_t)init->val;
+        uint8_t *re = file + rela_off + rpos * 24u;
+        ex_put64(re, loc);
+        ex_put64(re + 8, 8u); /* R_X86_64_RELATIVE */
+        ex_put64(re + 16, target);
+        rpos++;
+    }
+    /* Dynamic table. */
+    uint8_t *dyn = file + data_off + dynamic_rel;
+    uint64_t dv[11][2] = {
+        {1, needed_off}, {14, soname_off}, {4, hash_va}, {5, dynstr_va},
+        {6, dynsym_va}, {10, dynstr_len}, {11, 24}, {7, rela_va},
+        {8, rela_size}, {9, 24}, {0, 0},
+    };
+    for (unsigned i = 0; i < 11; i++) {
+        ex_put64(dyn + i * 16, dv[i][0]);
+        ex_put64(dyn + i * 16 + 8, dv[i][1]);
+    }
+    ex_phdr(file + 64 + 0 * 56, 1, 5, 0, 0, rx_end, ex_align(rx_end, EX_PAGE), EX_PAGE);
+    ex_phdr(file + 64 + 1 * 56, 1, 6, data_off, rw_va, rw_file_size, rw_memsz, EX_PAGE);
+    ex_phdr(file + 64 + 2 * 56, 2, 6, data_off + dynamic_rel, dynamic_va,
+            dynamic_size, dynamic_size, 8);
+    ex_phdr(file + 64 + 3 * 56, 0x6474e551u, 6, 0, 0, 0, 0, 16);
+    static const uint8_t ident[16] = { 0x7f, 'E', 'L', 'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    memcpy(file, ident, 16);
+    ex_put16(file + 16, 3);  /* ET_DYN */
+    ex_put16(file + 18, 62); /* EM_X86_64 */
+    ex_put32(file + 20, 1);
+    ex_put64(file + 24, 0);
+    ex_put64(file + 32, 64);
+    ex_put64(file + 40, 0);
+    ex_put32(file + 48, 0);
+    ex_put16(file + 52, 64);
+    ex_put16(file + 54, 56);
+    ex_put16(file + 56, 4);
+    FILE *out = fopen(path, "wb");
+    bool ok = out && fwrite(file, 1, (size_t)file_size, out) == (size_t)file_size &&
+              fclose(out) == 0;
+    free(file); free(dynstr); free(imp_name_off); free(exp_name_off);
+    free(imports); free(ext_import); free(ext_imp_index);
+    free(exp_name); free(exp_is_code); free(exp_core); free(exp_global);
+    free(xd.data); free(xd.ptrs);
     if (!ok) {
         fprintf(stderr, "cfabric: cannot write '%s'\n", path);
         return 1;

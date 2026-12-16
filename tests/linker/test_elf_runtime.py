@@ -216,6 +216,19 @@ def main():
                 assert r.returncode == 0, r.stderr
                 run_vm("aarch64", rootfs, kernel, ("sh 9 13 42", "EXIT=0"))
                 print(f"  [PASS] aarch64 {label} under QEMU Linux")
+
+            # x86-64 shared library (single TU PIC object path).
+            _, xkernel, xrootfs = prepare("x86_64")
+            xsodst = os.path.join(xrootfs, "sh.so")
+            r = subprocess.run([CF, "--target=x86_64-linux", "-shared",
+                                "-o", xsodst, sha], env=env, capture_output=True, text=True)
+            assert r.returncode == 0, r.stderr
+            r = subprocess.run([CF, "--target=x86_64-linux", "--exe", "-o",
+                                os.path.join(xrootfs, "app"), cli],
+                               env=env, capture_output=True, text=True)
+            assert r.returncode == 0, r.stderr
+            run_vm("x86_64", xrootfs, xkernel, ("sh 9 13 42", "EXIT=0"))
+            print("  [PASS] x86_64 shared library under QEMU Linux")
     except Exception as e:
         if isinstance(e, (urllib.error.URLError, TimeoutError, OSError)) and "unreachable" in str(e).lower():
             print("[SKIP] network unavailable:", e)
