@@ -233,6 +233,9 @@ static void class_implements(TsParser *p) {
     do { parse_type(p, false, false, false); } while (take(p, ','));
 }
 
+static uint32_t register_expression_initializer(TsParser *p, uint32_t owner, CfStr *names,
+                                                CType *params, uint8_t count);
+
 static uint8_t parse_signature(TsParser *p, TsToken name, CfStr *names, CType *params,
                                uint8_t *count_out, bool native_spec, bool allow_int32, bool *rest,
                                uint16_t *properties) {
@@ -266,6 +269,7 @@ static uint8_t parse_signature(TsParser *p, TsToken name, CfStr *names, CType *p
                 if (default_count == MAX_CORES)
                     cf_die(param.line, "TypeScript: too many parameter defaults");
                 uint8_t parameter = 0;
+                uint32_t initializer = 0;
                 TsToken fallback = {.kind = TS_UNDEFINED, .line = param.line};
                 if (optional) {
                     type = TS_TYPE_ANY;
@@ -277,6 +281,10 @@ static uint8_t parse_signature(TsParser *p, TsToken name, CfStr *names, CType *p
                         if (parameter == count)
                             cf_die(fallback.line, "TypeScript: expected a literal default or earlier parameter");
                         inferred = params[parameter].base;
+                    } else if ((fallback.kind == '{' && peek_kind(p) != '}') ||
+                               (fallback.kind == '[' && peek_kind(p) != ']')) {
+                        initializer = register_expression_initializer(p, 0, names, params, count);
+                        inferred = TS_TYPE_ANY;
                     } else if (take(p, '{')) {
                         expect(p, '}', "'}' in empty object default");
                         inferred = TS_TYPE_ANY;
@@ -290,7 +298,7 @@ static uint8_t parse_signature(TsParser *p, TsToken name, CfStr *names, CType *p
                     if (type == TY_VOID) type = inferred;
                     else if (type != TS_TYPE_ANY) require_type(fallback.line, type, inferred);
                 }
-                defaults[default_count++] = (TsDefault){fallback, parameter};
+                defaults[default_count++] = (TsDefault){fallback, parameter, initializer};
             } else if (default_count != first_default) {
                 cf_die(param.line, "TypeScript: required parameter after optional parameter");
             }

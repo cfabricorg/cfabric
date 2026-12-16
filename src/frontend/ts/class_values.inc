@@ -38,7 +38,7 @@ static void initialize_class(TsParser *p, uint32_t id) {
     for (uint32_t i = info->first_method; i < info->end_method; i++) {
         const TsFunction *fn = &functions[i];
         bool is_static = fn->static_owner == id;
-        if (!is_static && (fn->class_id != id || fn->member_kind == TS_FIELD_INIT ||
+        if (!is_static && (fn->class_id != id || fn->member_kind == TS_EXPR_INIT ||
                            cf_str_eq(fn->name, CF_STR_LIT("constructor")))) continue;
         args[0] = is_static ? ctor : prototype;
         args[1] = ascii_literal(p, fn->name);

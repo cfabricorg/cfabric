@@ -1317,6 +1317,24 @@ def test_rest_parameters():
 
 
 def test_default_parameters():
+    objects = """
+        class Ref {
+            constructor(public base?: any, public address = {bits: base?.size ?? 64, unit: "bytes"}) {}
+        }
+        let calls = 0;
+        function next(): number { calls++; return calls; }
+        function show(bits: number, x = [bits, next()], y = 0): void {
+            console.log(x[0], x[1], y);
+        }
+        const a = new Ref();
+        a.address.bits = 8;
+        console.log(a.address.bits, new Ref().address.bits, new Ref({size: 32}, undefined).address.bits);
+        show(7, undefined, next());
+        show(9, [3, 5]);
+        show(8);
+    """
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", objects, no_opt=no_opt, stdout="8 64 32\n7 2 1\n3 5 0\n8 3 0\n")
     source = """
         function main(): void {
             console.log(format("one"));

@@ -286,6 +286,13 @@ static TsValue parse_json_call(TsParser *p) {
 /* Preserve the native signature. An omitted argument is supplied by the
  * caller. An explicitly passed boxed value defaults only for undefined. */
 static TsValue default_value(TsParser *p, TsDefault fallback, const TsValue *earlier) {
+    if (fallback.initializer) {
+        uint32_t id = fallback.initializer - 1;
+        begin_throwing_call(p);
+        TsValue value = emit_call(p, OP_CORE_CALL, id, call_signature(OP_CORE_CALL, id), earlier);
+        end_throwing_call(p);
+        return value;
+    }
     if (fallback.token.kind == TS_NAME) return retain_value(p, earlier[fallback.parameter]);
     return literal_value(p, fallback.token);
 }
@@ -350,10 +357,9 @@ static TsValue call_arguments(TsParser *p, TsToken name, uint8_t kind, int id, c
             if (count == sig.count)
                 cf_die(name.line, "TypeScript: too many arguments to '%.*s'", CF_STR_FMT(name.text));
             TsValue arg = expression(p, 1);
-            if (count >= required)
-                arg = apply_default(p, arg, defaults[fn->first_default + count - required], args + (receiver != NULL));
             uint8_t type = g_cf.param_types[sig.param_offset + count].base;
-            args[count] = coerce(p, name.line, type == TY_I32 ? TY_F64 : type, arg);
+            args[count] = count >= required ? materialize(p, arg)
+                : coerce(p, name.line, type == TY_I32 ? TY_F64 : type, arg);
             count++;
         } while (take(p, ',') && p->lex.token.kind != ')');
         expect(p, ')', "')' after arguments");
@@ -364,6 +370,12 @@ static TsValue call_arguments(TsParser *p, TsToken name, uint8_t kind, int id, c
     }
     if (count < required)
         cf_die(name.line, "TypeScript: too few arguments to '%.*s'", CF_STR_FMT(name.text));
+    /* Evaluate all explicit arguments before any default expressions. */
+    for (unsigned i = required; i < count; i++) {
+        TsValue arg = apply_default(p, args[i], defaults[fn->first_default + i - required],
+                                    args + (receiver != NULL));
+        args[i] = coerce(p, name.line, g_cf.param_types[sig.param_offset + i].base, arg);
+    }
     for (; count < fixed; count++) {
         TsDefault fallback = defaults[fn->first_default + count - required];
         uint8_t type = g_cf.param_types[sig.param_offset + count].base;

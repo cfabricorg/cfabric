@@ -101,24 +101,24 @@ static bool has_field(uint32_t id, CfStr name) {
     return false;
 }
 
-/* A field expression runs in its declaring module with a fresh receiver.
- * Give it a private core so it cannot see locals from a constructor call. */
-static uint32_t register_field_initializer(TsParser *p, uint32_t owner) {
-    if (g_cf.core_count == MAX_CORES) cf_die(p->lex.token.line, "TypeScript: too many field initializers");
+/* Initializers run in the declaring module, isolated from caller locals.
+ * Fields see this. Parameter defaults see the preceding typed arguments. */
+static uint32_t register_expression_initializer(TsParser *p, uint32_t owner, CfStr *names,
+                                                CType *params, uint8_t count) {
+    if (g_cf.core_count == MAX_CORES) cf_die(p->lex.token.line, "TypeScript: too many initializers");
     uint32_t id = g_cf.core_count++;
     IPCore *core = &g_cf.cores[id];
     cf_reset_core(core);
-    snprintf(core->name, sizeof(core->name), ".Lcf_ts_field_%u", id);
+    snprintf(core->name, sizeof(core->name), ".Lcf_ts_init_%u", id);
     core->is_static = true;
     core->no_fp_contract = true;
     core->ret_type = abi_type(TS_TYPE_ANY);
-    core->num_params = 1;
-    core->param_offset = cf_reserve_param_types(1);
-    g_cf.param_types[core->param_offset] = abi_type(TS_TYPE_ANY);
-    CfStr receiver = CF_STR_LIT("this");
-    core->body_param_offset = cf_save_body_params(&receiver, 1);
+    core->num_params = count;
+    core->param_offset = cf_reserve_param_types(count);
+    if (count) memcpy(g_cf.param_types + core->param_offset, params, count * sizeof(*params));
+    core->body_param_offset = cf_save_body_params(names, count);
     functions[id] = (TsFunction){.file = p->file, .body = p->lex, .class_id = owner,
-        .member_kind = TS_FIELD_INIT, .receiver_class = owner, .required = 1};
+        .member_kind = TS_EXPR_INIT, .receiver_class = owner, .required = count};
     p->syntax_only = true;
     syntax_expr(p, 1);
     p->syntax_only = false;
@@ -195,7 +195,9 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
                 if (literal_type(initial.kind) == TY_VOID ||
                     (p->lex.token.kind != ';' && p->lex.token.kind != '}' && p->lex.token.line == initial.line)) {
                     p->lex = start;
-                    initializer = register_field_initializer(p, id);
+                    CfStr receiver = CF_STR_LIT("this");
+                    CType type = abi_type(TS_TYPE_ANY);
+                    initializer = register_expression_initializer(p, id, &receiver, &type, 1);
                 }
             }
             fields[field_count++] = (TsField){key, initial, key_global, initializer};

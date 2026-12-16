@@ -64,7 +64,7 @@ typedef struct {
     uint16_t braces[16]; /* unmatched object/block braces per interpolation */
 } TsLexer;
 
-enum TsMemberKind { TS_METHOD, TS_GETTER, TS_SETTER, TS_FIELD_INIT, TS_STATIC_METHOD };
+enum TsMemberKind { TS_METHOD, TS_GETTER, TS_SETTER, TS_EXPR_INIT, TS_STATIC_METHOD };
 
 typedef struct {
     CfStr name;
@@ -200,6 +200,7 @@ static uint32_t global_classes[MAX_GLOBALS];
 typedef struct {
     TsToken token;
     uint8_t parameter; /* index among the preceding explicit parameters */
+    uint32_t initializer; /* private expression core plus one, or zero */
 } TsDefault;
 static TsDefault defaults[MAX_CORES];
 static uint32_t default_count;

@@ -2,8 +2,6 @@
 static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, bool internal, int replace) {
     if (!internal && find_extern(name.text) >= 0)
         cf_die(name.line, "TypeScript: function '%.*s' conflicts with a native symbol", CF_STR_FMT(name.text));
-    if (replace < 0 && g_cf.core_count >= MAX_CORES)
-        cf_die(name.line, "TypeScript: too many functions");
 
     CfStr names[TS_MAX_PARAMS];
     CType params[TS_MAX_PARAMS];
@@ -14,6 +12,8 @@ static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, 
     uint16_t properties = 0;
     uint8_t result = parse_signature(p, name, names, params, &count, false, false, &rest,
                                      constructor ? &properties : NULL);
+    if (replace < 0 && g_cf.core_count >= MAX_CORES)
+        cf_die(name.line, "TypeScript: too many functions");
     if (class_id) {
         if (count == TS_MAX_PARAMS) cf_die(name.line, "TypeScript: too many method parameters");
         memmove(names + 1, names, count * sizeof(*names));
@@ -180,8 +180,8 @@ static void lower_function(TsParser *p, uint32_t id) {
     }
     for (unsigned i = 0; i < p->local_count; i++) share_local(p, &p->locals[i]);
     if (!p->needs_super) initialize_parameter_properties(p);
-    if (functions[id].member_kind != TS_FIELD_INIT) hoist_js_locals(p);
-    if (functions[id].member_kind == TS_FIELD_INIT) {
+    if (functions[id].member_kind != TS_EXPR_INIT) hoist_js_locals(p);
+    if (functions[id].member_kind == TS_EXPR_INIT) {
         TsValue value = coerce(p, p->lex.token.line, TS_TYPE_ANY, expression(p, 1));
         release_locals(p, 0);
         emit(p, OP_RET, value_flags(TS_TYPE_ANY), 0, value.wire, WIRE_NONE, 0);

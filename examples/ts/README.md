@@ -226,7 +226,9 @@ Unannotated parameters and results
 use the boxed `any` representation. The native `main` entry needs an explicit
 result type.
 Trailing parameters may be optional (`name?: string`) or have a literal default
-(`delimiter = ","`). A default supplies the parameter type when omitted, and
+(`delimiter = ","`). Object and array defaults can use earlier parameters
+and are constructed afresh for each missing value.
+A default supplies the parameter type when omitted, and
 applies when the argument is missing or evaluates to `undefined`. Other
 unannotated parameters use `any`. Native module spec signatures remain required.
 `number` uses binary64 floating point, `boolean` uses `true` and `false`, and
