@@ -403,6 +403,28 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
                  !(spec.conversion == 's' && value.type == VT_STRING))
             cf_die(at, "V: interpolation format '%c' is invalid for %s", spec.conversion, type_name(value.type));
     }
+    if (integer_width(value.type) && (!spec.conversion || spec.conversion == 'd') &&
+        spec.modifiers.len >= 2 && !memcmp(spec.modifiers.ptr, "-0", 2)) {
+        const char append[] = "%s%.*d";
+        if (interpolation->count > MAX_CALL_ARGS - 3 ||
+            interpolation->format_len + sizeof(append) > sizeof(interpolation->format))
+            cf_die(at, "V: too many string interpolation parts for a native format call");
+        char decimal[5];
+        snprintf(decimal, sizeof(decimal), "%%%s", conversion);
+        VValue args[4] = {[3] = value};
+        VValue text = format_string(p, decimal, args, 4, at);
+        VValue width = constant(p, VT_INT, interpolation_width(spec, true, at));
+        VValue padding = int_op(p, OP_SUB, width, collection_length(p, text, at));
+        VValue zero = constant(p, VT_INT, 0), positive = compare(p, CC_GT, padding, zero);
+        padding.wire = emit(p, OP_MUX, FLAG_PURE, 0, padding.wire, zero.wire, positive.wire, 0);
+        /* A decimal precision of zero prints no digits for the zero operand. */
+        memcpy(interpolation->format + interpolation->format_len, append, sizeof(append) - 1);
+        interpolation->format_len += sizeof(append) - 1;
+        interpolation->args[interpolation->count++] = text;
+        interpolation->args[interpolation->count++] = padding;
+        interpolation->args[interpolation->count++] = zero;
+        return;
+    }
     size_t length = strlen(conversion);
     if (interpolation->format_len + reference + 1 + spec.modifiers.len + length >= sizeof(interpolation->format))
         cf_die(at, "V: too many interpolation format characters");

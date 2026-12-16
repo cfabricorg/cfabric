@@ -93,6 +93,8 @@ fn test_numeric_interpolation_format() {
 	assert '[${zero:.0}] [${hours:02.0}] [${hours:.3}]' == '[0] [07] [7]'
 	negative := -4
 	assert '[${negative:04}][${negative:-4}]' == '[-004][-4  ]'
+	assert '[${negative:-06d}][${u64(25):-05}][${negative:-01}]' == '[-40000][25000][-4]'
+	assert '[${negative:-06x}][${f64(2.5):-06.1f}]' == '[-4    ][2.5   ]'
 	denominator := 8.0
 	assert '${1.0 / denominator:.3f}' == '0.125'
 }

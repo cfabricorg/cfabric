@@ -147,6 +147,7 @@ UPSTREAM = {
     "interfaces/smartcast_interface_field_method_test.v": "",
     "keyword_as_params_field_test.v": "",
     "keyword_field_after_struct_default_test.v": "",
+    "left_padding_test.v": "",
     "loops/for_c_init_with_var_assign_test.v": "2\n",
     "loops/for_c_multiple_expressions_in_increment_test.v": "",
     "maps/map_pointer_len_test.v": "",
