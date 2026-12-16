@@ -394,7 +394,8 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
             }
             p->syntax_only = false;
             skip_type_group(p, '{', '}');
-        } else if (take_word(p, CF_STR_LIT("type"))) {
+        } else if (p->lex.token.kind == TS_NAME && peek_kind(p) == TS_NAME &&
+                   take_word(p, CF_STR_LIT("type"))) {
             TsBinding *alias = bind_name(p, name_token(p), TS_TYPE, 0, exported);
             expect(p, '=', "'=' in type alias");
             uint8_t type = parse_type(p, false, false, false);

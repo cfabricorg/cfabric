@@ -1453,6 +1453,18 @@ def test_default_parameters():
 
 
 def test_source_imports():
+    contextual = """
+        type Name = string;
+        let type: Name = "x";
+        type = "y";
+        function trim(type: Name): Name {
+            if (type.endsWith("&")) type = type.slice(0, -1);
+            return type;
+        }
+        console.log(type, trim("int&"));
+    """
+    run("--parse-only", "--lang=ts", "-e", contextual)
+    run("--lang=ts", "-e", contextual, stdout="y int\n")
     run("--lang=ts", "-e", """
         class Profile {
             constructor(public width: number = 32) {}

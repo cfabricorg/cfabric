@@ -511,7 +511,8 @@ static void syntax_declaration(TsParser *p, bool exported, bool ambient) {
             do { parse_type(p, false, false, false); } while (take(p, ','));
         }
         syntax_members(p);
-    } else if (take_word(p, CF_STR_LIT("type"))) {
+    } else if (p->lex.token.kind == TS_NAME && peek_kind(p) == TS_NAME &&
+               take_word(p, CF_STR_LIT("type"))) {
         name_token(p);
         syntax_type_parameters(p);
         expect(p, '=', "'=' in type alias");
