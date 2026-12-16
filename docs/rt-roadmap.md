@@ -701,6 +701,13 @@ with parallel cached jobs, expands Q2 into a multi-program Swift/Lisp/TypeScript
 oracle/RTL corpus, and adds native code-size ceilings alongside the RTL
 budgets.
 
+Phase 3 closed the initial Swift phase with a clean `-Werror` build, fast and
+Q2 conformance gates, sanitizer malformed/fuzz runs, representative
+Verilator/Yosys tiers, runtime capability regression, and cross-target smoke
+checks. The frozen subset, limits/diagnostics, measured resource costs and
+explicit post-phase exclusions are recorded in
+[`M10_RELEASE_READINESS.md`](M10_RELEASE_READINESS.md#7-initial-phase-swift-exit-audit-phase-3).
+
 ## What would make this plan wrong
 
 Falsifiers, so the plan can be revised rather than defended:

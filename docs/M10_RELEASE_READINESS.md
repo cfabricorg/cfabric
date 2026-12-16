@@ -102,3 +102,87 @@ Reproducible benchmarks are in [`benchmarks/results.json`](../benchmarks/results
 - **Phase 2 frontend/diagnostics work**: Swift is split into lexer/types/generics/lowering/expression/aggregate/statement/definition/diagnostic modules; shared micro diagnostics provide source excerpts (and optional column carets); `tests/fuzz/fuzz_micro.py` / `make test-micro-malformed` cover malformed inputs and deterministic mutations, including ASan/UBSan runs.
 - **Phase 2 verification infrastructure**: Swift fixture corpus and fast/Verilator/Yosys tiers (`make test-swift`, `test-swift-rtl`, `test-swift-synth`, `test-swift-all`), parallel cached RTL/synthesis jobs under `build/test-cache/`, expanded Q2 multi-program Swift/Lisp/TypeScript oracle and RTL corpus, and native code-size/RTL/Verilog/LUT/BRAM budgets.
 - **Computed `goto`**: `36_indirect_dispatch.c` is skipped on non-hosted/cross targets.
+
+
+---
+
+## 7. Initial-Phase Swift Exit Audit (Phase 3)
+
+**Status: PASS.** The Swift initial phase (S1–S13b) is frozen at the Phase 2
+boundary. This audit was run from a clean build; deferred language work remains
+explicitly outside the subset.
+
+### Frozen Swift surface
+- S1–S7e: Int/Bool, control flow, switch/enums/optionals/structs/tuples,
+  reference classes, protocols/properties/defaults/mutating value methods,
+  actors/`async let`, bounded `[Int]` arrays/ranges/slices/`inout`, ASCII
+  `String` values/methods/interpolation/printing.
+- S8a–S8d: generic functions/methods/types, constraints, associated types.
+- S9a/S9b: `String`/`[Int]` method parameters/returns.
+- S10a/S10b: stored `String`/`[Int]` fields, enum payloads and protocol
+  properties with value semantics.
+- S11a/S11b: optional aggregate values, generic methods inside generic types,
+  `where` equalities and associated-type inference.
+- S12a/S12b: nested optional aggregates and mutable field/optional-field
+  lvalues with copy-on-write semantics.
+- S13a/S13b: generic initializers and generic protocol requirements/defaults
+  with monomorphized dispatch.
+- All verified against `swiftc -O` where host tools are available.
+
+### Explicitly deferred (post-phase)
+Unicode strings; live `ArraySlice` views; closures/ARC; standard-library
+protocols (`Equatable`, `Comparable`, etc.); unbounded dynamic memory; generic
+methods on actors; generic initializers on structs/actors; explicit method type
+arguments; generic defaults over unresolved protocol associated types; full
+Swift standard library/Foundation.
+
+### Diagnostics and limits
+- Shared structured micro diagnostic path (`src/micro/diag.c`): preserves
+  `path:line: language: message`, appends the source excerpt and supports an
+  optional column caret.
+- Explicit diagnostics/traps: malformed/deep input (`SW_MAX_NESTING = 64`),
+  integer-literal overflow, arena exhaustion (`OP_BREAKPOINT`; native trap, Wasm
+  trap, RTL terminal result `-1`), static capacity checks.
+- Central Swift limits: `SW_MAX_WIRES 32`, `SW_MAX_FIELDS 16`, `SW_MAX_TYPES 96`,
+  `SW_MAX_STRUCTS 32`, `SW_MAX_ENUMS 32`, `SW_MAX_ENUM_CASES 32`,
+  `SW_MAX_FUNCS 64`, `SW_MAX_GENERICS 16`, `SW_MAX_GEN_PARAMS 4`,
+  `SW_MAX_GEN_INSTANCES 64`, `SW_MAX_GEN_TYPES 16`, `SW_MAX_CONSTRAINTS 4`,
+  `SW_MAX_METHODS 16`, `SW_MAX_PROTOCOLS 8`, `SW_MAX_PROTO_METHODS 8`,
+  `SW_MAX_ACTORS 4`, `SW_MAX_ARRAY 64`, `SW_MAX_STRING 64`, `SW_MAX_VARS 128`,
+  `SW_MAX_BREAK 16`, `SW_ARENA_WORDS 512`, `SW_FIELD_ARENA_WORDS 16384`.
+
+### Audit verification results
+| Check | Result |
+| :--- | :--- |
+| `make check` (`-Werror` clean build) | **PASS** (~46s final build) |
+| `make test-swift` (fast/oracle tier) | **PASS** (~84s; 78 fixture corpus + diagnostics/oracles) |
+| `make test-micro-q2` | **PASS** — 17 passed, 1 skipped (TS RTL by design; ~24s) |
+| `make test-micro-malformed` | **PASS** — 382 fixed/mutation cases (~3.3s) |
+| `make test-lisp` | **PASS** — 13 checks (~40s) |
+| `make test-rt` | **PASS** — 29/29 capability checks (~271s) |
+| `make test-swift-rtl` (cold / cached) | **PASS** — 89.35s cold (4 workers) / 0.61s cached |
+| `make test-swift-synth` (incl. budgets) | **PASS** — 291.66s cold |
+| `make test-swift-all` | **PASS** (nightly/full tier; cache-aware) |
+| ASan/UBSan (`make asan`) | **PASS** — build + quick native smoke; 1,522 malformed/mutation cases passed |
+| Cross-target smoke | **PASS** — Swift scalar emitted valid Wasm magic; Swift aggregate `--exe` printed expected output |
+| Source snapshots pre/post Phase 2 refactors | **IDENTICAL** emitted Verilog/native outputs |
+
+### Measured resource costs (Phase 3 budgets)
+| Fixture | IR nodes | Native code | Verilog lines / bytes | Verilator | Yosys | iCE40 LUTs | BRAM | cells |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `generic_protocol_rtl` | 542 | 2,064 B | 3,437 / 105,831 | 7.55 s | 12.31 s | 2,352 | 0 | 5,202 |
+| `field_cow_rtl` | 243 | 1,024 B | 1,234 / 38,272 | 5.78 s | 3.48 s | 1,295 | 0 | 2,617 |
+
+Budgets (`tests/performance/rtl_budgets.py`): nodes ≤ 900/400, native code ≤
+4,096/2,048 B, Verilog lines ≤ 4,000/1,800, LUTs ≤ 12,000/6,000, Yosys and
+Verilator ceilings; `make test-swift-synth` runs them alongside representative
+synthesis.
+
+### Residual known limitations
+- Missing host tools (`swiftc`, Verilator, Yosys, TS host runtime) produce
+  documented SKIPs, never failures.
+- TypeScript has no RTL lowering (checked diagnostic).
+- The full `test-swift-all` synthesis tier is intentionally separate/nightly;
+  fast conformance (`test-swift` + Q2) runs in minutes.
+- Forth HLS Verilog remains larger than Swift due to stack-memory lowering, as
+  noted in section 6.

@@ -22,6 +22,13 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Phase 3 initial-phase exit audit**: verified the frozen Swift S1–S13b
+  subset with a clean `-Werror` build, fast/oracle tier, expanded Q2 gate,
+  malformed/fuzz suite under ASan/UBSan, runtime capability suite, RTL tier
+  (cold and cached), synthesis/budget tier, and Wasm/AOT smoke checks. Added
+  the initial-phase readiness matrix to `docs/M10_RELEASE_READINESS.md` with
+  supported features, diagnostics/limits, measured Verilog/LUT/code-size/test
+  costs, cache behavior, and explicit post-phase exclusions.
 - **Phase 2 verification and conformance infrastructure (item 4)**:
   moved Swift test programs into `tests/micro/swift/fixtures/` with
   `expected.json`; split the Swift suite into `--tier fast|rtl|synth|all`

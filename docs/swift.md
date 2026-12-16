@@ -607,11 +607,20 @@ forces a rerun. `tests/micro/test_micro_q2.py` runs a multi-program corpus from
 recursion), native/oracle checks for Swift/Lisp/TypeScript, diagnostics with
 source excerpts, and Verilator parity for Swift/Lisp.
 
+## Phase 3 exit audit
+
+The initial-phase Swift subset (S1–S13b) is frozen. The Phase 3 audit passed a
+clean `-Werror` build, fast Swift/oracle tier, expanded Q2 gate, malformed/fuzz
+suite under ASan/UBSan, representative Verilator/Yosys tiers, runtime
+capability tests, and cross-target smoke checks; emitted IR/Verilog from the
+Phase 2 refactors matches pre-refactor snapshots. The readiness matrix,
+measured Verilog/LUT/test costs, limits and deferred feature boundary are
+recorded in [`M10_RELEASE_READINESS.md`](M10_RELEASE_READINESS.md#7-initial-phase-swift-exit-audit-phase-3).
+
 ## Next
 
-Phase 2 items 1–3 are implemented: shared bounded block memory and arenas with
-explicit exhaustion traps, RTL scalability budgets/fixes, and the Swift module
-split plus shared micro diagnostics/malformed fuzzing. Task 4 adds the fixture/tier/cache/parallel test infrastructure and the
-expanded Q2 corpus. The remaining initial-phase step is the Phase 3 exit audit;
-post-phase Swift features (standard-library protocols, Unicode strings, live
-`ArraySlice`, closures/ARC) remain deferred.
+Initial phase complete. Post-phase Swift work remains explicitly deferred:
+standard-library protocols, Unicode strings, live `ArraySlice`, closures/ARC,
+unbounded dynamic memory, and further standard-library breadth. Future backend
+work can build on the tiered fixture/cache test infrastructure and shared
+bounded-memory/runtime primitives.

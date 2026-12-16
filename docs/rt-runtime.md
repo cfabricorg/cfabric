@@ -1189,6 +1189,12 @@ bloat in `src/fpga/verilog.c` and Swift lowering:
 - `OP_BREAKPOINT` now has a Verilog lowering (terminal error state with result
   `-1`), so allocation traps are not silently miscompiled in RTL.
 
+The Phase 3 exit audit re-ran the shared capability suite (29/29 checks), RTL
+tier (89.35s cold / 0.61s cached), synthesis budgets (generic protocol fixture
+12.31s Yosys / 2,352 LUTs; field/COW fixture 3.48s / 1,295 LUTs), and ASan/UBSan
+fuzz suite; see the readiness matrix in
+[`M10_RELEASE_READINESS.md`](M10_RELEASE_READINESS.md#7-initial-phase-swift-exit-audit-phase-3).
+
 ## Where this is going
 
 This page is the record. What comes next — `RT_CORE` for runtimes that are too
