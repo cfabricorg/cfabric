@@ -130,7 +130,7 @@ static void cf_ts_hidden_field(CfTsAny *obj, const char *text, CfTsAny *value) {
 }
 
 static CfTsAny *cf_ts_error_ctor(CfTsAny *kind, CfTsAny *self, CfTsAny *args) {
-    CfTsAny *out = __cf_ts_any_object();
+    CfTsAny *out = __cf_ts_error_object(kind->as.string);
     cf_ts_hidden_field(out, "name", __cf_ts_any_retain(kind));
     cf_ts_hidden_field(out, "message", __cf_ts_item(args, 0));
     return out;
@@ -144,6 +144,13 @@ CfTsAny *__cf_ts_error_constructor(CfTsString *name) {
     CfTsAny *kind = __cf_ts_any_from_string(name);
     CfTsAny *ctor = __cf_ts_closure(cf_ts_error_ctor, kind);
     CfTsAny *proto = __cf_ts_any_object();
+    if (!cf_ts_node_equal(name, "Error")) {
+        CfTsString *base = cf_ts_node_text("Error");
+        CfTsAny *parent = __cf_ts_error_constructor(base);
+        ((TsAggregate *)proto)->prototype = __cf_ts_any_retain(cf_ts_node_get(parent, "prototype"));
+        __cf_ts_any_release(parent);
+        __cf_ts_string_release(base);
+    }
     cf_ts_hidden_field(proto, "name", kind);
     cf_ts_hidden_field(proto, "message", cf_ts_box_owned_string(cf_ts_node_text("")));
     cf_ts_hidden_field(ctor, "prototype", proto);

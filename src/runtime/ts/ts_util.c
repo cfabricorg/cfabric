@@ -51,9 +51,8 @@ static void cf_ts_option_store(CfTsAny *values, CfTsProperty *option, CfTsAny *v
 /* Bad user input must reach the caller's catch handler. */
 static CfTsAny *cf_ts_option_error(CfTsAny *values, CfTsAny *positionals, const CfTsString *word,
                                     const char *code, const char *message) {
-    CfTsAny *error = __cf_ts_error_object();
+    CfTsAny *error = cf_ts_named_error("TypeError");
     CfTsString *label = cf_ts_node_text(message);
-    cf_ts_node_field(error, "name", cf_ts_box_owned_string(cf_ts_node_text("TypeError")));
     cf_ts_node_field(error, "message", cf_ts_box_owned_string(cf_ts_diagnostic(label, word)));
     cf_ts_node_field(error, "code", cf_ts_box_owned_string(cf_ts_node_text(code)));
     __cf_ts_string_release(label);

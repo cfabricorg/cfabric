@@ -35,15 +35,25 @@ static CfTsString *cf_ts_node_slice(const CfTsString *s, size_t start, size_t en
 
 /* Error identity is internal. Plain objects with name and message properties
  * still have the ordinary Object string representation. */
-CfTsAny *__cf_ts_error_object(void) {
-    CfTsAny *error = __cf_ts_any_object();
+CfTsAny *__cf_ts_error_constructor(CfTsString *name);
+
+CfTsAny *__cf_ts_error_object(CfTsString *name) {
+    CfTsAny *ctor = __cf_ts_error_constructor(name);
+    CfTsAny *error = __cf_ts_object_create(cf_ts_node_get(ctor, "prototype"));
+    __cf_ts_any_release(ctor);
     ((TsAggregate *)error)->error = true;
     return error;
 }
 
+static CfTsAny *cf_ts_named_error(const char *name) {
+    CfTsString *kind = cf_ts_node_text(name);
+    CfTsAny *error = __cf_ts_error_object(kind);
+    cf_ts_node_field(error, "name", cf_ts_box_owned_string(kind));
+    return error;
+}
+
 static CfTsAny *cf_ts_native_error(const char *name, const char *message) {
-    CfTsAny *error = __cf_ts_error_object();
-    cf_ts_node_field(error, "name", cf_ts_box_owned_string(cf_ts_node_text(name)));
+    CfTsAny *error = cf_ts_named_error(name);
     cf_ts_node_field(error, "message", cf_ts_box_owned_string(cf_ts_node_text(message)));
     return error;
 }

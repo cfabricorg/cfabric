@@ -2791,6 +2791,14 @@ def test_regexp():
 
 
 def test_js_descriptors():
+    run("--lang=ts", "-e", """
+        try { throw new Error("bad"); }
+        catch (e) { console.log(e instanceof Error, e.message, e instanceof TypeError); }
+        const err = new RangeError("bad");
+        err.name = "renamed";
+        console.log(err instanceof RangeError, err instanceof Error, err instanceof TypeError);
+        console.log({name: "Error", message: "bad"} instanceof Error);
+    """, stdout="true bad false\ntrue true false\nfalse\n")
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         (root / "error.js").write_text("""
