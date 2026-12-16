@@ -22,6 +22,17 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift S10a/S10b stored String and array fields, enum payloads and protocol
+  properties**: added `String` and `[Int]` stored fields to concrete and
+  generic structs/classes, enum payloads, and protocol properties with tagged
+  dispatch get/set. Field construction/assignment materializes immutable
+  arena blocks sized by live count, preserving value semantics across copies,
+  mutating methods, generic instances, and field assignments; reads/returns
+  and method calls reuse existing copy/return paths. Added array printing
+  (`[1, 2, 3]`) and quoted String fields inside container printing. Diagnosed
+  in-place field mutation/mutating array methods on fields, actor fields,
+  tuple/optional aggregates and field element assignment; added swiftc-oracle,
+  diagnostic, native, Verilator and Yosys tests and updated docs.
 - **Swift S9b array method parameters and returns**: added `[Int]` parameters
   and returns to concrete struct/enum/class methods (including mutating value
   methods, class initializers and protocol requirements/defaults/dispatch),

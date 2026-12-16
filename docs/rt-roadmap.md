@@ -427,8 +427,9 @@ arguments,
 recursive/generic-calling-generic instances and a 64-instance cap, and S8b
 generic methods on concrete structs, enums and classes, and S8c monomorphized
 generic structs/classes/enums, S8d protocol constraints and associated
-types, and S9a/S9b String and array method parameters/returns, compared against
-`swiftc -O`.
+types, S9a/S9b String and array method parameters/returns, and S10a/S10b
+stored String/array fields, enum payloads and protocol properties, compared
+against `swiftc -O`.
 
 Division is the first feature that cost real hardware — about 800 LUTs for the
 divider, paid by every program because the opcodes live in the interpreter — and
@@ -533,8 +534,10 @@ accept arrays by value through a private parameter buffer at entry and return
 pointer/count pairs through the aggregate return buffer. RTL synthesizes the
 non-actor array designs with the shared memory port; arrays and actors in one
 program are rejected because actor kernels are pipeline kernels with no
-external-memory bus. Array fields, enum payloads, tuples, optionals, live slice
-views and array signatures on methods remain outside the slice. S6c adds range
+external-memory bus. Tuple/optional payloads and live slice views remain
+outside the slice, while later slices add String/array method parameters and
+returns (S9), stored fields/enum payloads and protocol properties (S10). S6c
+adds range
 expressions, `for-in` over ranges/arrays and
 bounded zero-based slice copies; loops lower to the existing branch machinery
 and slices reuse the array copy path, so no new runtime capability or memory
@@ -618,10 +621,10 @@ body positions; type applications instantiate concrete type entries with
 substituted layouts, enum payloads and methods/init cores. Constructors infer
 type arguments from field or init parameters, explicit `Box<Int>(...)` and
 `Maybe<Int>.just(...)` forms are accepted, and instance method/init bodies are
-emitted after top-level code with the active type-parameter map. The existing
-field/payload/method restrictions are applied after substitution; generic type
+emitted after top-level code with the active type-parameter map. Type
 arguments containing type parameters, generic methods inside generic types and
-recursive generic layouts remain diagnosed.
+recursive generic layouts remain diagnosed; S10a/S10b later remove the
+field/payload restriction after substitution.
 
 S8d adds protocol constraints (`<T: P>`, `T: P & Q`, `where T: P`) and
 protocol associated types with explicit conformer `typealias` mappings and
@@ -638,9 +641,20 @@ and protocol requirements/defaults/dispatch. Entry code makes private bounded
 copies of String/array parameters; returns use the aggregate return buffer and
 callers detach each returned value into per-call-site storage. Generic method
 and generic type instances may therefore use `T = String` or `T = [Int]`
-wherever method parameters/returns allow it, while String/array fields, enum
-payloads, protocol properties, method `inout` parameters and actor methods
-remain restricted; no new runtime capability or backend feature is added.
+wherever method parameters/returns allow it, while method `inout` parameters
+and actor methods remain restricted; no new runtime capability or backend
+feature is added.
+
+S10a and S10b add stored `String`/`[Int]` fields to structs, classes and
+generic instances, enum payloads, and protocol String/array properties.
+Aggregate field writes/constructions materialize fresh immutable blocks in a
+dedicated field arena sized by the live element count; copy operations share
+blocks, and field writes replace the pointer/count so old copies keep their
+values. Field reads, method calls, returns, protocol get/set dispatch and
+`print` (array brackets; quoted strings inside containers) reuse existing
+memory lowering. Field element mutation/mutating methods on fields, optional
+aggregates, tuples and actor fields remain diagnosed; field arena capacity is
+bounded.
 
 ## What would make this plan wrong
 

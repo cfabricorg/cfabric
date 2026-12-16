@@ -159,10 +159,11 @@ S2 additions:
   and in ordinary functions, including inside `while` loops. Constant
   out-of-bounds indices are diagnosed when the capacity is known; dynamic
   out-of-bounds access has hardware/native subset semantics and tests keep
-  indices in range. Arrays in actor programs, fields, enum payloads, tuples,
-  optionals and protocol properties are outside this slice and diagnosed;
-  S9b adds array parameters/returns to methods and protocol requirements (see
-  below). S6c adds `a..<b` and
+  indices in range. Arrays in actor programs, tuple elements and optionals
+  are outside this slice and diagnosed; S9b adds array parameters/returns to
+  methods and protocol requirements and S10a/S10b add stored array fields,
+  enum payloads and protocol properties (see below). `print` of `[Int]`
+  renders `[1, 2, 3]`. S6c adds `a..<b` and
   `a...b` ranges, `for i in range` loops, `for x in array` iteration and
   range slices `a[lo..<hi]` / `a[lo...hi]`. Slices materialize a fresh bounded,
   zero-based `[Int]` copy rather than Swift's index-preserving `ArraySlice`
@@ -205,8 +206,9 @@ S2 additions:
   pointer plus a character count over at most 64 one-character words, like the
   bounded array representation. Concatenation clamps to 64 characters at
   runtime, and a constant overflow is diagnosed. String literals are ASCII
-  only; `\u{...}` escapes, optional strings, and strings in fields, enum
-  payloads or tuples are outside this slice and diagnosed. S7b adds string
+  only; `\u{...}` escapes, optional strings and strings in tuples are
+  outside this slice and diagnosed. S10a/S10b add stored String fields,
+  enum payloads and protocol properties (see below). S7b adds string
   output: `print` of a
   String (literal, variable, concatenation or temporary) writes each character
   through a per-character output loop, and the separators and trailing newline
@@ -219,9 +221,9 @@ S2 additions:
   S7c lets free functions take and return `String`: each parameter receives a
   private bounded copy at entry, returns carry pointer plus count through the
   aggregate return buffer, and callers copy a returned string into per-call-site
-  storage so repeated calls in one expression keep their own values. String
-  fields remain diagnosed, and like arrays, per-site storage is reused across
-  calls so strings in recursive functions are outside this slice. S7d adds
+  storage so repeated calls in one expression keep their own values, and like
+  arrays, per-site storage is reused across calls so strings in recursive
+  functions are outside this slice. S7d adds
   interpolation (`"n=\(n)"`, including nested interpolation, calls and
   multiple parts) and the `String(Int)` decimal conversion. Interpolation
   supports `Int` and `String` expressions; each part is concatenated with the
@@ -239,8 +241,9 @@ S2 additions:
   and class initializers) and to protocol requirements and default
   implementations: each parameter receives a private bounded copy at entry
   and returns travel through the aggregate return buffer and are copied into
-  per-call-site storage. Actor methods remain Int-only; string fields, enum
-  payloads, tuples, optionals and protocol properties remain diagnosed.
+  per-call-site storage. Actor methods remain Int-only; string tuples and
+  optionals remain diagnosed, while stored fields and protocol properties are
+  added by S10a/S10b below.
 - generic free functions (S8a): `func name<T>(_ x: T) -> T { ... }` with 1–4
   unconstrained type parameters, monomorphized per call-site type vector.
   Parameter and return types may be a bare type parameter or a concrete type
@@ -280,10 +283,9 @@ S2 additions:
   (`Maybe<Int>.just(6)`). Fields, enum payloads, methods, mutating methods,
   class `init` bodies and conformances are specialized per instance and emit
   ordinary concrete methods/cores. Existing limitations apply per
-  instantiation (String/array fields, enum payloads and recursive generic
-  layouts remain diagnosed; S9a/S9b lift the method parameter/return limits so
-  same-type `T` method parameters/returns may instantiate as `String` or
-  `[Int]`), generic type arguments
+  instantiation (recursive generic layouts remain diagnosed; with S10a/S10b,
+  substituted String/array fields and enum payloads are supported alongside
+  same-type method parameters/returns), generic type arguments
   containing a type parameter in signatures/fields, generic methods inside
   generic types, and mixed generic type parameters are outside this slice.
 - constrained generics and associated types (S8d): generic type parameters on
@@ -311,10 +313,24 @@ S2 additions:
   methods) and callers copy each returned value into per-call-site storage.
   Generic method and generic type instances may therefore substitute
   `String` or `[Int]` for method parameters/returns (including constrained
-  generic/associated-type instances), while String/array fields, enum
-  payloads, tuple elements, optionals and protocol properties remain
-  diagnosed, as do arrays/strings in actor methods (actors stay `Int`-only)
-  and `inout` parameters on methods.
+  generic/associated-type instances), while tuple elements and optionals
+  remain diagnosed, as do arrays/strings in actor methods (actors stay
+  `Int`-only) and `inout` parameters on methods.
+- stored String and array fields (S10a/S10b): concrete and generic structs,
+  classes and enums may store `String`/`[Int]` fields and enum payloads, and
+  protocols may require `String`/`[Int]` properties; tagged dispatch reads and
+  writes conforming fields with value semantics. Aggregate field values live
+  in immutable arena blocks: constructors and field assignments materialize a
+  fresh block holding the live count, so copied structs/enums share blocks
+  safely until a field write replaces the pointer/count. Reads return the
+  field value, mutations replace it, and method calls/returns copy as usual.
+  String fields print quoted inside containers and `[Int]` values print with
+  brackets. Generic type fields/payloads substitute `T = String`/`[Int]`
+  correctly. Actor fields and tuple/optional aggregates remain diagnosed;
+  direct in-place field mutation (`obj.arr.append(...)`, `obj.arr[i] = ...`,
+  or field `+=`) remains outside this slice (copy the field to a local
+  variable first), and the fixed field arena bounds total aggregate field
+  allocations.
 - tuples: `(Int, Int)` types, `(a, b)` literals, `.0`/`.1` field access and
   assignment, tuple parameters and returns, declaration destructuring
   (`let (a, b) = ...`) and assignment destructuring to existing variables
@@ -418,12 +434,11 @@ Actor methods can call ordinary scalar helper functions; aggregate helpers that
 use the shared return buffer are rejected for RTL pipeline kernels because
 concurrent FSMDs do not share external memory.
 
-Not in the subset: live index-preserving `ArraySlice` views, String/array
-fields, enum payloads, tuple elements, optionals and String/array protocol
-properties,
-`inout` parameters on methods, arrays or non-Int values in actor methods,
-arrays in actor programs, string methods beyond the S7e set and Unicode
-strings, generic methods on protocols/actors, generic methods inside generic
+Not in the subset: live index-preserving `ArraySlice` views, tuple elements,
+optionals, actor fields or arrays/non-Int values in actor methods, in-place
+field element mutation or mutating array/String compound operations on
+fields, `inout` parameters on methods, arrays in actor programs, string
+methods beyond the S7e set and Unicode strings, generic methods on protocols/actors, generic methods inside generic
 types, explicit generic type arguments in calls, existential protocols with
 associated types, associated type inference, closures, ARC,
 throwing functions, and the full Swift standard library. Actor
@@ -463,7 +478,9 @@ generic methods on structs/enums/classes (including mutating and recursive
 methods), monomorphized generic structs/classes/enums with inferred and
 explicit type arguments, protocol constraints and associated types
 (including `String`/`[Int]` associated-type conformers), String and array
-method parameters/returns with value copies and return detachment,
+method parameters/returns with value copies and return detachment, stored
+String/array fields and enum payloads with value-copy independence, protocol
+String/array properties, generic field substitution, array printing,
 ranges, `for-in`, array iteration
 and slices,
 mutual recursion, non-scalar/multi-argument printing, compared against
@@ -473,7 +490,7 @@ nested-pattern, boolean-condition, multi-clause, optional-constructor,
 Verilog-keyword-name, reference-class, protocol, mutating-value, multi-instance
 actor, queued actor, protocol-default, bounded-array, array-parameter/return,
 `inout`-array element/replacement, array-method, string, string-print,
-string-function, interpolation, method-string, method-array, generic,
+string-function, interpolation, method-string, method-array, field,
 generic-method, generic-type, constraint/associated-type and range/slice RTL
 with Yosys synthesis when installed.
 The frontend is enabled in the Makefile build with `MICRO` containing
@@ -481,7 +498,7 @@ The frontend is enabled in the Makefile build with `MICRO` containing
 
 ## Next
 
-Next: String/array fields, enum payloads and protocol properties, remaining
-associated-type features (inference, `where` equalities, generic methods
-inside generic types), Unicode strings, live slice views, or closures and ARC,
-keeping the micro Q2 conformance gate in sync.
+Next: optional `String`/`[Int]` values, in-place field element mutation and
+field lvalues, remaining associated-type features (inference, `where`
+equalities, generic methods inside generic types), Unicode strings, live slice
+views, or closures and ARC, keeping the micro Q2 conformance gate in sync.

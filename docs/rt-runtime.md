@@ -326,6 +326,13 @@ free functions; protocol dispatch carries the existing tag/pointer plus
 flattened arguments, so no capability, port, memory region or backend feature
 is added. Generic method/type instances with `T = String` or `T = [Int]` reuse
 those same concrete paths.
+S10a/S10b stored String/array fields and enum payloads add no runtime
+capability, port or backend feature: each write/construction allocates an
+immutable block from a dedicated field arena (bounded live-count words) and
+stores pointer/count, so shallow value copies remain safe and field writes
+replace the block. Protocol String/array properties use the same field words,
+array printing uses bounded memory loops, and RTL lowers the field arena and
+copy loops through the existing memory port.
 `for-in` over ranges/arrays lowers to ordinary loops. Non-actor RTL reaches the
 shared memory port; actor programs reject arrays because their kernels cannot
 share that bus. Protocol-extension defaults add no capability either: each

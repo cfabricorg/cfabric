@@ -78,6 +78,10 @@ typedef struct {
 #define SW_MAX_VARS 128
 #define SW_MAX_BREAK 16
 #define SW_ARENA_WORDS 512
+/* S10a/S10b: immutable arena blocks for String/[Int] stored fields and enum
+ * payloads. Dynamic allocation only reserves the live element count, so a
+ * modest pool covers many field writes and copies within the bounded subset. */
+#define SW_FIELD_ARENA_WORDS 16384
 #define SW_TAG_CLASS_BASE  1
 #define SW_TAG_STRUCT_BASE (SW_TAG_CLASS_BASE + SW_MAX_CLASSES)
 #define SW_TAG_ENUM_BASE   (SW_TAG_STRUCT_BASE + SW_MAX_STRUCTS)
@@ -437,6 +441,8 @@ typedef struct {
     int cap_cores[CF_RT_CAP_COUNT];
     int arena_ready;
     uint32_t arena_off;
+    int field_arena_ready;
+    uint32_t field_arena_off;
     uint32_t break_labels[SW_MAX_BREAK];
     int break_depth;
     int cur_ret_type;
@@ -1082,6 +1088,55 @@ static int sw_is_range(SwiftParser *p, int type) {
 
 static int sw_is_string(SwiftParser *p, int type) {
     return type >= 0 && p->types[type].kind == SW_T_STRING;
+}
+
+/* S10b: generic type arguments inferred from array literals use the bare
+ * [Int] type so field/method substitutions accept any bounded count. */
+static int sw_generic_infer_actual(SwiftParser *p, int actual) {
+    if (sw_is_array(p, actual))
+        return sw_type_intern(p, SW_T_ARRAY, p->types[actual].ref, 0);
+    return actual;
+}
+
+static void sw_ensure_field_arena(SwiftParser *p) {
+    if (p->field_arena_ready) return;
+    uint32_t size = 8u + (uint32_t)SW_FIELD_ARENA_WORDS * 8u;
+    uint32_t off = sw_global_alloc(p, "__cf_swift_field_arena", size, 8,
+                                   (CType){.base = TY_I64});
+    p->field_arena_off = off;
+    p->field_arena_ready = 1;
+}
+
+/* S10a/S10b: aggregate field values live in immutable arena blocks. Every
+ * construction/assignment into a String or array field materializes a fresh
+ * block holding only the live count, so copied structs/enums can share the
+ * block safely until a field write replaces the pointer. */
+static SwVal sw_copy_aggregate_field(SwiftParser *p, SwVal value, int type,
+                                     int line) {
+    if (!sw_is_string(p, type) && !sw_is_array(p, type)) return value;
+    if (value.n != 2) cf_die(line, "swift: aggregate field has the wrong shape");
+    sw_ensure_field_arena(p);
+    uint8_t aux = sw_mem_aux_i64();
+    uint16_t counter = sw_glob_addr(p->field_arena_off);
+    uint16_t used = sw_node(OP_MEM_LD, FLAG_PURE, aux, counter, WIRE_NONE,
+                            WIRE_NONE, 0);
+    uint16_t count = value.w[1];
+    uint16_t bytes = sw_node(OP_SHL_IMM, FLAG_PURE, 3, count, WIRE_NONE,
+                             WIRE_NONE, 0);
+    cf_ir_set_node_bits(bytes, 64, true);
+    uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, used, bytes, WIRE_NONE, 0);
+    sw_node(OP_MEM_ST, 0, aux, counter, WIRE_NONE, next, 0);
+    uint16_t region = sw_node(OP_ADD_IMM, FLAG_PURE, 0, counter, WIRE_NONE,
+                              WIRE_NONE, 8);
+    uint16_t dst = sw_node(OP_ADD, FLAG_PURE, 0, region, used, WIRE_NONE, 0);
+    sw_array_copy_dynamic(p, dst, value.w[0], count, line);
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = type;
+    out.n = 2;
+    out.w[0] = dst;
+    out.w[1] = count;
+    return out;
 }
 
 static int sw_is_param(SwiftParser *p, int type) {
@@ -2017,10 +2072,6 @@ static int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
         int off = 0;
         for (int i = 0; i < gt->nfields; i++) {
             int ft = sw_subst_type(p, gt->fields[i].ftype, args, nargs);
-            if (sw_is_array(p, ft))
-                cf_die(line, "swift: array fields are not in the S6a subset");
-            if (sw_is_string(p, ft))
-                cf_die(line, "swift: string fields are not in the S7a subset");
             int fn = sw_type_nvals(p, ft);
             if (fn > SW_MAX_WIRES || off + fn > SW_MAX_WIRES)
                 cf_die(line, "swift: generic type '%s' exceeds the flattened wire limit",
@@ -2072,10 +2123,6 @@ static int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
             int off = 0;
             for (int fi = 0; fi < gc->nfields; fi++) {
                 int ft = sw_subst_type(p, gc->field_types[fi], args, nargs);
-                if (sw_is_array(p, ft))
-                    cf_die(line, "swift: arrays in enum payloads are not in the S6a subset");
-                if (sw_is_string(p, ft))
-                    cf_die(line, "swift: strings in enum payloads are not in the S7a subset");
                 snprintf(ec->field_names[fi], sizeof(ec->field_names[fi]), "%s",
                          gc->field_names[fi]);
                 ec->field_types[fi] = ft;
@@ -2119,10 +2166,6 @@ static int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
         int off = 0;
         for (int i = 0; i < gt->nfields; i++) {
             int ft = sw_subst_type(p, gt->fields[i].ftype, args, nargs);
-            if (sw_is_array(p, ft))
-                cf_die(line, "swift: array fields are not in the S6a subset");
-            if (sw_is_string(p, ft))
-                cf_die(line, "swift: string fields are not in the S7a subset");
             int fn = sw_type_nvals(p, ft);
             if (fn > SW_MAX_WIRES || off + fn > SW_MAX_WIRES)
                 cf_die(line, "swift: class '%s' exceeds the flattened field limit",
@@ -2392,10 +2435,44 @@ static void sw_print_value(SwiftParser *p, int type, SwVal value, int line) {
         cf_die(line, "swift: print of a class is not in the subset");
     if (t->kind == SW_T_ACTOR)
         cf_die(line, "swift: print of an actor is not in the S5b subset");
-    if (t->kind == SW_T_ARRAY)
-        cf_die(line, "swift: print of an array is not in the S6a subset");
     if (t->kind == SW_T_RANGE)
         cf_die(line, "swift: print of a range is not in the S6c subset");
+    if (t->kind == SW_T_ARRAY) {
+        sw_print_text(p, "[");
+        unsigned i_slot = sw_new_slot(p->core);
+        sw_write_slot(i_slot, sw_const(0));
+        uint32_t loop = cf_new_label(line);
+        uint32_t body = cf_new_label(line);
+        uint32_t sep = cf_new_label(line);
+        uint32_t after_sep = cf_new_label(line);
+        uint32_t done = cf_new_label(line);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+        uint16_t i = sw_read_slot(i_slot);
+        uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i,
+                                value.w[1], WIRE_NONE, 0);
+        sw_node(OP_BRNZ, 0, 0, more, WIRE_NONE, WIRE_NONE, (int32_t)body);
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)body);
+        uint16_t nonzero = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GT, i,
+                                   sw_const(0), WIRE_NONE, 0);
+        sw_node(OP_BRNZ, 0, 0, nonzero, WIRE_NONE, WIRE_NONE, (int32_t)sep);
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                (int32_t)after_sep);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)sep);
+        sw_print_text(p, ", ");
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                (int32_t)after_sep);
+        uint16_t addr = sw_array_elem_addr(p, value.w[0], i, line);
+        uint16_t word = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr,
+                                WIRE_NONE, WIRE_NONE, 0);
+        sw_emit_printf(p, "", 1, word);
+        sw_write_slot(i_slot, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1),
+                                      WIRE_NONE, 0));
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+        sw_print_text(p, "]");
+        return;
+    }
     if (t->kind == SW_T_STRING) {
         unsigned i_slot = sw_new_slot(p->core);
         sw_write_slot(i_slot, sw_const(0));
@@ -2457,7 +2534,9 @@ static void sw_print_value(SwiftParser *p, int type, SwVal value, int line) {
             fv.n = fn;
             for (int j = 0; j < fn; j++)
                 fv.w[j] = value.w[sd->field_off[i] + j];
+            if (sw_is_string(p, ft)) sw_print_text(p, "\"");
             sw_print_value(p, ft, fv, line);
+            if (sw_is_string(p, ft)) sw_print_text(p, "\"");
         }
         sw_print_text(p, ")");
         return;
@@ -2519,7 +2598,9 @@ static void sw_print_value(SwiftParser *p, int type, SwVal value, int line) {
                 fv.n = fn;
                 for (int j = 0; j < fn; j++)
                     fv.w[j] = value.w[1 + ec->field_off[fi] + j];
+                if (sw_is_string(p, ft)) sw_print_text(p, "\"");
                 sw_print_value(p, ft, fv, line);
+                if (sw_is_string(p, ft)) sw_print_text(p, "\"");
             }
             sw_print_text(p, ")");
         }
@@ -2624,10 +2705,11 @@ static SwFunc *sw_generic_instantiate(SwiftParser *p, SwGeneric *g, SwVal *args,
         if (args[i].type < 0 || args[i].type == SW_TYPE_VOID)
             cf_die(line, "swift: cannot infer generic type parameter '%s' for '%s'",
                    g->tnames[k], g->name);
+        int at = sw_generic_infer_actual(p, args[i].type);
         if (!bound[k]) {
-            types[k] = args[i].type;
+            types[k] = at;
             bound[k] = 1;
-        } else if (types[k] != args[i].type) {
+        } else if (types[k] != at) {
             cf_die(line,
                    "swift: conflicting inferred types for generic parameter '%s' of '%s'",
                    g->tnames[k], g->name);
@@ -3278,6 +3360,7 @@ static uint16_t sw_proto_set_property(SwiftParser *p, SwProtocol *pr, SwProtoPro
         cf_die(line, "swift: malformed protocol value");
     int n = sw_type_nvals(p, prop->type);
     if (value.n != n) cf_die(line, "swift: protocol property value has the wrong shape");
+    value = sw_copy_aggregate_field(p, value, prop->type, line);
     unsigned ptr_slot = sw_new_slot(p->core);
     sw_write_slot(ptr_slot, receiver.w[1]);
     uint32_t end = cf_new_label(line);
@@ -3530,6 +3613,7 @@ static SwVal sw_enum_value(SwiftParser *p, SwEnum *en, int ci, int line) {
                 int fn = sw_type_nvals(p, ec->field_types[ai]);
                 if (arg.n != fn)
                     cf_die(line, "swift: enum payload has the wrong shape");
+                arg = sw_copy_aggregate_field(p, arg, ec->field_types[ai], line);
                 for (int j = 0; j < fn; j++)
                     v.w[1 + ec->field_off[ai] + j] = arg.w[j];
                 ai++;
@@ -3672,11 +3756,15 @@ static SwVal sw_void_value(void) {
     return v;
 }
 
-static void sw_array_receiver_ok(SwVal v, const char *name, int line) {
+static void sw_array_receiver_ok(SwiftParser *p, SwVal v, const char *name,
+                                 int line) {
     if (v.n != 2) cf_die(line, "swift: malformed array value");
     if (!v.lv_var)
         cf_die(line, "swift: array method '%s' requires an array variable in "
                "the S6e subset", name);
+    if (v.lv_off != 0 || !sw_is_array(p, v.lv_var->type))
+        cf_die(line, "swift: array method '%s' on a field is not in the S10b "
+               "subset; copy the field to a local variable first", name);
 }
 
 /* A count-changing method invalidates the literal capacity as a static bound
@@ -3779,7 +3867,7 @@ static SwVal sw_array_contains(SwiftParser *p, SwVal v, int line) {
 }
 
 static SwVal sw_array_append(SwiftParser *p, SwVal v, int line) {
-    sw_array_receiver_ok(v, "append", line);
+    sw_array_receiver_ok(p, v, "append", line);
     SwVal args[64];
     unsigned nargs = 0;
     sw_parse_call_args(p, args, &nargs, line);
@@ -3807,7 +3895,7 @@ static SwVal sw_array_append(SwiftParser *p, SwVal v, int line) {
 }
 
 static SwVal sw_array_remove_last(SwiftParser *p, SwVal v, int line) {
-    sw_array_receiver_ok(v, "removeLast", line);
+    sw_array_receiver_ok(p, v, "removeLast", line);
     SwVal args[64];
     unsigned nargs = 0;
     sw_parse_call_args(p, args, &nargs, line);
@@ -3843,7 +3931,7 @@ static SwVal sw_array_remove_last(SwiftParser *p, SwVal v, int line) {
 }
 
 static SwVal sw_array_insert(SwiftParser *p, SwVal v, int line) {
-    sw_array_receiver_ok(v, "insert", line);
+    sw_array_receiver_ok(p, v, "insert", line);
     SwVal args[64];
     unsigned nargs = 0;
     sw_parse_call_args(p, args, &nargs, line);
@@ -3899,7 +3987,7 @@ static SwVal sw_array_insert(SwiftParser *p, SwVal v, int line) {
 }
 
 static SwVal sw_array_remove_at(SwiftParser *p, SwVal v, int line) {
-    sw_array_receiver_ok(v, "remove", line);
+    sw_array_receiver_ok(p, v, "remove", line);
     SwVal args[64];
     unsigned nargs = 0;
     sw_parse_call_args(p, args, &nargs, line);
@@ -3959,7 +4047,7 @@ static SwVal sw_array_remove_at(SwiftParser *p, SwVal v, int line) {
 }
 
 static SwVal sw_array_remove_all(SwiftParser *p, SwVal v, int line) {
-    sw_array_receiver_ok(v, "removeAll", line);
+    sw_array_receiver_ok(p, v, "removeAll", line);
     SwVal args[64];
     unsigned nargs = 0;
     sw_parse_call_args(p, args, &nargs, line);
@@ -4577,6 +4665,7 @@ static void sw_infer_bind(SwiftParser *p, int pat, int actual, int *bound,
         if (actual < 0 || actual == SW_TYPE_VOID)
             cf_die(line, "swift: cannot infer generic type parameter '%s' for '%s'",
                    tnames[k], name);
+        actual = sw_generic_infer_actual(p, actual);
         if (!bound[k]) {
             types[k] = actual;
             bound[k] = 1;
@@ -4595,6 +4684,7 @@ static void sw_infer_bind(SwiftParser *p, int pat, int actual, int *bound,
                        name);
             int actual_inner = sw_is_optional(p, actual)
                 ? p->types[actual].inner : actual;
+            actual_inner = sw_generic_infer_actual(p, actual_inner);
             sw_infer_bind(p, inner_pat, actual_inner, bound, types,
                           ntypes, tnames, name, line);
         }
@@ -4671,6 +4761,7 @@ static SwVal sw_generic_struct_construct(SwiftParser *p, SwGenericType *gt,
         int fn = sw_type_nvals(p, sd->fields[f].type);
         if (cv.n != fn)
             cf_die(line, "swift: struct field has the wrong shape");
+        cv = sw_copy_aggregate_field(p, cv, sd->fields[f].type, line);
         for (int j = 0; j < fn; j++)
             out.w[sd->field_off[f] + j] = cv.w[j];
     }
@@ -4990,6 +5081,7 @@ static SwVal sw_primary(SwiftParser *p) {
                     int fn = sw_type_nvals(p, sd->fields[idx].type);
                     if (arg.n != fn)
                         cf_die(line, "swift: struct field has the wrong shape");
+                    arg = sw_copy_aggregate_field(p, arg, sd->fields[idx].type, line);
                     for (int j = 0; j < fn; j++)
                         init.w[sd->field_off[idx] + j] = arg.w[j];
                     set[idx] = 1;
@@ -6898,6 +6990,7 @@ static void sw_stmt(SwiftParser *p) {
                 int vn = sw_type_nvals(p, cur_type);
                 if (value.n != vn)
                     cf_die(path_line, "swift: assigned value has the wrong shape");
+                value = sw_copy_aggregate_field(p, value, cur_type, path_line);
                 uint8_t aux = sw_mem_aux_i64();
                 for (int j = 0; j < vn; j++)
                     sw_node(OP_MEM_ST, 0, aux, base, WIRE_NONE, value.w[j],
@@ -6922,6 +7015,7 @@ static void sw_stmt(SwiftParser *p) {
             int vn = sw_type_nvals(p, cur_type);
             if (value.n != vn)
                 cf_die(path_line, "swift: assigned value has the wrong shape");
+            value = sw_copy_aggregate_field(p, value, cur_type, path_line);
             for (int j = 0; j < vn; j++)
                 sw_write_slot(v->slots[off + j], value.w[j]);
             return;
@@ -6931,6 +7025,9 @@ static void sw_stmt(SwiftParser *p) {
              !strcmp(p->lex.t.text, "*=") || !strcmp(p->lex.t.text, "/="))) {
             int op_line = p->lex.t.line;
             const char *op = p->lex.t.text;
+            if (path_n > 0)
+                cf_die(op_line,
+                       "swift: compound assignment on a field is not in the S10b subset");
             SwVar *sv = sw_find_var(p, name.text);
             if (sv && sw_is_string(p, sv->type)) {
                 if (path_n != 0)
@@ -7286,10 +7383,6 @@ static void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
                             }
                         }
                         int ft = sw_parse_type(p);
-                        if (sw_is_array(p, ft))
-                            cf_die(cline, "swift: arrays in enum payloads are not in the S6a subset");
-                        if (sw_is_string(p, ft))
-                            cf_die(cline, "swift: strings in enum payloads are not in the S7a subset");
                         int fi = gc->nfields++;
                         snprintf(gc->field_names[fi], sizeof(gc->field_names[fi]), "%s", label);
                         gc->field_types[fi] = ft;
@@ -7380,10 +7473,6 @@ static void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
                 cf_die(fline, "swift: too many fields in generic type '%s'", gt->name);
             sw_expect_sym(p, ":");
             int ftype = sw_parse_type(p);
-            if (sw_is_array(p, ftype))
-                cf_die(fline, "swift: array fields are not in the S6a subset");
-            if (sw_is_string(p, ftype))
-                cf_die(fline, "swift: string fields are not in the S7a subset");
             if (gt->kind == 3 && p->lex.t.kind == SW_SYM &&
                 !strcmp(p->lex.t.text, "="))
                 cf_die(fline,
@@ -7690,10 +7779,6 @@ static void sw_enum_def(SwiftParser *p) {
                         }
                     }
                     int ft = sw_parse_type(p);
-                    if (sw_is_array(p, ft))
-                        cf_die(cline, "swift: arrays in enum payloads are not in the S6a subset");
-                    if (sw_is_string(p, ft))
-                        cf_die(cline, "swift: strings in enum payloads are not in the S7a subset");
                     int fi = ec->nfields++;
                     snprintf(ec->field_names[fi], sizeof(ec->field_names[fi]), "%s", label);
                     ec->field_types[fi] = ft;
@@ -7806,10 +7891,6 @@ static void sw_struct_def(SwiftParser *p) {
         sw_next(&p->lex);
         sw_expect_sym(p, ":");
         int ftype = sw_parse_type(p);
-        if (sw_is_array(p, ftype))
-            cf_die(p->lex.t.line, "swift: array fields are not in the S6a subset");
-        if (sw_is_string(p, ftype))
-            cf_die(p->lex.t.line, "swift: string fields are not in the S7a subset");
         for (int i = 0; i < sd->nfields; i++)
             if (!strcmp(sd->fields[i].name, fname))
                 cf_die(p->lex.t.line, "swift: duplicate field '%s'", fname);
@@ -8063,10 +8144,6 @@ static void sw_protocol_def(SwiftParser *p) {
                 cf_die(pline, "swift: too many properties in protocol '%s'", pr->name);
             sw_expect_sym(p, ":");
             int ptype = sw_parse_type(p);
-            if (sw_is_array(p, ptype))
-                cf_die(pline, "swift: array protocol properties are not in the S6a subset");
-            if (sw_is_string(p, ptype))
-                cf_die(pline, "swift: string protocol properties are not in the S7a subset");
             sw_expect_sym(p, "{");
             if (!(p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "get")))
                 cf_die(pline, "swift: protocol property '%s' requires { get } or { get set }",
@@ -8216,10 +8293,6 @@ static void sw_class_def(SwiftParser *p) {
                 cf_die(fline, "swift: duplicate field '%s'", fname);
             sw_expect_sym(p, ":");
             int ftype = sw_parse_type(p);
-            if (sw_is_array(p, ftype))
-                cf_die(fline, "swift: array fields are not in the S6a subset");
-            if (sw_is_string(p, ftype))
-                cf_die(fline, "swift: string fields are not in the S7a subset");
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "="))
                 cf_die(fline, "swift: class field default values are not in the subset; assign in init");
             int fn = sw_type_nvals(p, ftype);

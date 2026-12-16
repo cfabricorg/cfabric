@@ -199,18 +199,18 @@ def main():
          "arrays and actors in one program are not in the S6a subset"),
         ("actor A { init() {}; func f(_ a: [Int]) -> Int { return 1 } }; print(1)",
          "actor 'A' method parameters must be Int"),
-        ("protocol P { var a: [Int] { get } }; print(1)",
-         "array protocol properties are not in the S6a subset"),
+        ("actor A { var a: [Int]; init() {} }; print(1)",
+         "array fields are not in the S6a subset"),
+        ("struct S { var a: [Int] }; var s = S(a: [1, 2]); s.a.append(3); print(1)",
+         "array method 'append' on a field is not in the S10b subset"),
+        ("struct S { var s: String }; var x = S(s: \"a\"); x.s += \"b\"; print(1)",
+         "compound assignment on a field is not in the S10b subset"),
         ("var a: [Int] = []; print(1)",
          "empty array literals are not in the S6a subset"),
-        ("struct S { var a: [Int] }; print(1)",
-         "array fields are not in the S6a subset"),
         ("var a: [Bool] = [true]; print(1)",
          "array element type must be Int"),
         ("var a: [Int]? = nil; print(1)",
          "optional arrays are not in the S6a subset"),
-        ("var a = [1, 2, 3]; print(a)",
-         "print of an array is not in the S6a subset"),
         ("var a = [1, 2, 3]; print(a.count())",
          "array count is a property, not a method"),
         ("let p = ([1, 2], 3); print(1)",
@@ -280,16 +280,8 @@ def main():
          "actor 'A' method parameters must be Int"),
         ("var s: String? = nil; print(1)",
          "optional strings are not in the S7a subset"),
-        ("struct S { var s: String }; print(1)",
-         "string fields are not in the S7a subset"),
-        ("class C { var s: String; init() { self.s = \"a\" } }; print(1)",
-         "string fields are not in the S7a subset"),
         ("actor A { var s: String; init() { self.s = \"a\" } }; print(1)",
          "string fields are not in the S7a subset"),
-        ("enum E { case a(String) }; print(1)",
-         "strings in enum payloads are not in the S7a subset"),
-        ("protocol P { var s: String { get } }; print(1)",
-         "string protocol properties are not in the S7a subset"),
         ("let t = (\"a\", 1); print(1)",
          "strings in tuples are not in the S7a subset"),
         ("print(\"\\(true)\")",
@@ -368,12 +360,6 @@ def main():
         ("struct Box<T> { var value: T; func f<U>(_ u: U) -> U { return u } }\n"
          "print(1)",
          "generic methods inside generic types are not in the S8c subset"),
-        ("struct Box<T> { var value: T }\nlet x = Box(value: \"s\")",
-         "string fields are not in the S7a subset"),
-        ("class Cell<T> { var value: T; init(_ v: T) { self.value = v } }\n"
-         "let c = Cell(\"s\")", "string fields are not in the S7a subset"),
-        ("enum E<T> { case a(T) }\nlet x = E<String>.a(\"s\")",
-         "strings in enum payloads are not in the S7a subset"),
         ("struct Box<T> { var value: T }\nlet x = Box(value: nil)",
          "cannot infer generic type parameter 'T' for 'Box'"),
         ("struct Box<T> { var value: T }\nstruct Box { var x: Int }\nprint(1)",
@@ -2336,6 +2322,190 @@ two
 hello, q
 yes
 """),
+        "fields_structs_values": ("""struct Inner {
+    var s: String
+    var a: [Int]
+}
+struct Outer {
+    var inner: Inner
+    var title: String
+}
+enum Payload {
+    case none
+    case text(String)
+    case pair([Int], Int)
+    func score() -> Int {
+        switch self {
+        case .none: return 0
+        case .text(let s): return s.count * 10
+        case .pair(let a, let k): return a.count + a[0] + k
+        }
+    }
+}
+func make(_ n: Int) -> Outer {
+    var arr = [n, n + 1]
+    return Outer(inner: Inner(s: "v" + String(n), a: arr), title: "t" + String(n))
+}
+var src = "abc"
+var arr = [1, 2]
+var o = Outer(inner: Inner(s: src, a: arr), title: src)
+src += "d"
+arr[0] = 99
+print(o.inner.s)
+print(o.inner.a[0])
+print(o.title)
+o.inner.s = "changed"
+o.title = src
+print(o.inner.s)
+print(o.title)
+var copy = o
+copy.inner.s = "copy"
+print(o.inner.s)
+print(copy.inner.s)
+let a = make(1)
+let b = make(2)
+print(a.inner.s)
+print(b.inner.s)
+print(a.inner.a[1] * 10 + b.inner.a[0])
+var items = [5, 6]
+var loc = items
+loc.append(7)
+print(items.count * 10 + loc.count)
+print(Payload.none.score())
+print(Payload.text("hello").score())
+let p = Payload.pair([3, 4], 2)
+print(p.score())
+let z = Outer(inner: Inner(s: "q", a: [7]), title: "z")
+print(z.inner.s)
+print(z.inner.a)
+print(z.title)
+print(Payload.text("hi"))
+""", """abc
+1
+abc
+changed
+abcd
+changed
+copy
+v1
+v2
+22
+23
+0
+50
+7
+q
+[7]
+z
+text("hi")
+"""),
+        "fields_classes_generics": ("""class Account {
+    var name: String
+    var scores: [Int]
+    init(_ name: String, _ scores: [Int]) {
+        self.name = name
+        self.scores = scores
+    }
+    func summary() -> String {
+        return self.name + ":" + String(self.scores.count)
+    }
+    func rename(_ n: String) -> String {
+        self.name = n
+        return self.name + n
+    }
+}
+protocol Tagged {
+    var title: String { get set }
+    var data: [Int] { get }
+}
+struct StructTag: Tagged {
+    var title: String
+    var data: [Int]
+}
+class ClassTag: Tagged {
+    var title: String
+    var data: [Int]
+    init(_ t: String, _ d: [Int]) { self.title = t; self.data = d }
+}
+struct Box<T> {
+    var value: T
+    func get() -> T { return self.value }
+    mutating func set(_ v: T) -> T {
+        self.value = v
+        return self.value
+    }
+}
+class Cell<T> {
+    var value: T
+    init(_ v: T) { self.value = v }
+    func get() -> T { return self.value }
+    func set(_ v: T) -> T { self.value = v; return self.value }
+}
+enum Maybe<T> {
+    case none
+    case some(T)
+    func value(_ fallback: T) -> T {
+        switch self {
+        case .none: return fallback
+        case .some(let v): return v
+        }
+    }
+}
+var a = Account("alice", [1, 2, 3])
+var b = a
+print(a.summary())
+print(a.rename("bob"))
+print(b.name)
+a.name = "carol"
+print(a.name)
+print(b.name)
+var arr = [4, 5]
+a.scores = arr
+arr[0] = 40
+print(a.scores.count * 10 + a.scores[0])
+var st: Tagged = StructTag(title: "st", data: [1, 2])
+print(st.title)
+print(st.data.count)
+st.title = "next"
+print(st.title)
+let ct: Tagged = ClassTag("ct", [3, 4, 5])
+print(ct.title)
+print(ct.data[2])
+var b1 = Box(value: "one")
+print(b1.get())
+print(b1.set("two"))
+let b2 = Box(value: [8, 9])
+print(b2.get().count)
+let c1 = Cell("cell")
+print(c1.get())
+let c2 = Cell([6, 7])
+print(c2.get()[1])
+let m1 = Maybe<String>.some("maybe")
+print(m1.value("no"))
+let m2: Maybe<[Int]> = .none
+print(m2.value([1, 2, 3]).count)
+let c3 = Cell([1])
+print(c3.set([2, 3]).count)
+""", """alice:3
+bobbob
+bob
+carol
+carol
+24
+st
+2
+next
+ct
+5
+one
+two
+2
+cell
+7
+maybe
+3
+2
+"""),
         "method_strings": ("""struct Formatter {
     var bias: Int
     func decorate(_ s: String) -> String {
@@ -3904,6 +4074,77 @@ total = total + ge[0] + ge[1] + kept[0] + t.count
 print(total)
 """
             run_rtl("method_arrays_rtl", method_arrays_rtl_source, 531)
+            fields_rtl_source = """struct S {
+    var name: String
+    var nums: [Int]
+    func score() -> Int {
+        return self.name.count * 10 + self.nums.count
+    }
+    mutating func update(_ n: String, _ a: [Int]) -> String {
+        self.name = n
+        self.nums = a
+        return self.name
+    }
+}
+class C {
+    var name: String
+    var nums: [Int]
+    init(_ n: String, _ a: [Int]) { self.name = n; self.nums = a }
+    func score() -> Int { return self.name.count + self.nums[0] }
+}
+struct Box<T> {
+    var value: T
+    func get() -> T { return self.value }
+}
+enum Choice {
+    case off
+    case text(String)
+    case nums([Int], Int)
+    func score() -> Int {
+        switch self {
+        case .off: return 0
+        case .text(let s): return s.count * 10
+        case .nums(let a, let k): return a.count + a[0] + k
+        }
+    }
+}
+protocol Tagged {
+    var title: String { get set }
+    var data: [Int] { get }
+}
+struct STag: Tagged {
+    var title: String
+    var data: [Int]
+}
+var s = S(name: "ab", nums: [1, 2, 3])
+var t = s
+s.name = "xy"
+s.nums = [9]
+let c = C("pq", [4, 5])
+print(s.name)
+print(t.name)
+print(t.score())
+print(s.update("new", [7, 8]))
+print(s.nums.count * 10 + s.nums[1])
+print(c.score())
+var ch = Choice.text("hello")
+print(ch.score())
+let cn = Choice.nums([1, 2, 3], 4)
+print(cn.score())
+var tag: Tagged = STag(title: "st", data: [2, 4])
+print(tag.title)
+tag.title = "nt"
+print(tag.title)
+print(tag.data.count * 10 + tag.data[1])
+let bx = Box(value: "box")
+print(bx.get())
+let ba = Box(value: [3, 4])
+print(ba.get().count * 10 + ba.get()[1])
+"""
+            run_rtl_text("fields_rtl", fields_rtl_source,
+                         ["xy\n", "ab\n", "PRINTF=23", "new\n",
+                          "PRINTF=28", "PRINTF=6", "PRINTF=50", "PRINTF=8",
+                          "st\n", "nt\n", "PRINTF=24", "box\n"])
             if shutil.which("yosys"):
                 synth_cases = [(name, s2_cases[name][0]) for name in
                                ("inout_arrays_rtl", "inout_replace_rtl",
@@ -3925,6 +4166,7 @@ print(total)
                                     method_strings_rtl_source))
                 synth_cases.append(("method_arrays_rtl",
                                     method_arrays_rtl_source))
+                synth_cases.append(("fields_rtl", fields_rtl_source))
                 for name, source in synth_cases:
                     design = Path(tmp) / f"{name}_design.v"
                     d = compiler("--verilog", "--lang=swift", "-e", source,
