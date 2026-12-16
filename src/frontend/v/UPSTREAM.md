@@ -914,6 +914,8 @@ the native field widths and applies C integer conversion on initialization.
 
 ## Mutable iteration over a slice can write to an immutable array
 
+**Fixed in https://github.com/vlang/v/pull/34220**
+
 V 0.5.3 (`3845720`) prints `23` in this program. Changing the loop's
 source to `values` gives the error that the array is immutable.
 
@@ -927,9 +929,11 @@ fn main() {
 }
 ```
 
-CFabric preserves the array's immutability when it creates a slice.
-Mutable iteration over struct references in a slice can modify the
-referenced struct or rebind the loop variable locally.
+Current reference V and CFabric reject this loop because the slice borrows
+immutable elements. Slicing a fixed array view again copies its elements, and
+the copied scalar elements can be changed by a `for mut` loop. CFabric also
+allows a loop over a slice of struct references to modify the pointed-to
+struct or rebind its local loop variable.
 
 ## Integer interpolation ignores precision without a conversion specifier
 

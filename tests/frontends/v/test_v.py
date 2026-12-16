@@ -1630,6 +1630,34 @@ fn main() {
         assert failed.returncode and "alignment must be a power of two" in failed.stderr, failed
 
 
+def test_mutable_slice_iteration():
+    run(CFABRIC, "--lang=v", "-e", """
+fn main() {
+    fixed := [1, 2, 3]!
+    mut seen := []int{}
+    for mut item in (fixed[1..])[..1] {
+        item = 8
+        seen << item
+    }
+    assert seen == [8] && fixed[1] == 2
+    mut values := [1, 2, 3]!
+    snapshot := values[..][..]
+    for mut item in values[1..] { item += 10 }
+    assert values[1] == 12 && snapshot == [1, 2, 3]
+}
+""")
+    for declarations, iterable in (
+        ("values := [1, 2, 3]", "(values[1..])[..1]"),
+        ("values := [1, 2, 3]!", "values[1..]"),
+        ("rows := [[1, 2], [3, 4]]", "rows[0][1..]"),
+        ("rows := [[1, 2], [3, 4]]!", "rows[..][0][1..]"),
+        ("rows := {'key': [1, 2]}", "rows['key'][1..]"),
+    ):
+        source = f"fn main() {{ {declarations}\nfor mut item in {iterable} {{ item = 8 }} }}"
+        failed = run(CFABRIC, "--lang=v", "-e", source, check=False)
+        assert failed.returncode and "mutable iteration requires a mutable array or map" in failed.stderr, failed
+
+
 def test_unsafe_interface_methods():
     source = """
 interface Reader {
@@ -4095,6 +4123,7 @@ def main():
     test_floats()
     test_records()
     test_aligned_records()
+    test_mutable_slice_iteration()
     test_unsafe_interface_methods()
     test_sum_types()
     test_interpolation()

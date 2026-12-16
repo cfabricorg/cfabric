@@ -85,7 +85,7 @@ typedef struct {
     uint16_t buffer_capacity; /* Remaining capacity of a byte array address, plus one. */
     uint32_t narrow_if_true, narrow_if_false;
     bool writable, terminates, shared_owner, borrowed_array, addressable_record, stable_record, reference_result;
-    bool slice_view, sort_reference;
+    bool slice_view, fixed_slice, sort_reference;
 } VValue;
 
 typedef struct {
@@ -5844,6 +5844,8 @@ static VValue clamp_slice_bound(VParser *p, VValue bound, VValue length) {
     return bound;
 }
 
+static VValue copy_array_storage(VParser *p, VValue source, VValue length, VValue capacity, VValue owner);
+
 static VValue slice_collection(VParser *p, VValue array, VValue start, bool gated, int at) {
     VValue length = collection_length(p, array, at);
     bool to_end = kind(p) == ']';
@@ -5870,9 +5872,21 @@ static VValue slice_collection(VParser *p, VValue array, VValue start, bool gate
     VValue offset = int_op(p, OP_ADD, load_field(p, array, &array_offset_field), relative);
     VType type = array_tag(element, 0, at);
     VValue result = stack_value(p, type, reserve_stack(p, V_ARRAY_HEADER, 8));
+    VValue size = int_op(p, OP_SUB, end, start);
+    if (array.fixed_slice) {
+        /* Slicing a fixed array view again creates an independent element buffer. */
+        init_array_capacity(p, result, data, size, size, offset, constant(p, array_flags_type, 0));
+        result = copy_array_storage(p, result, size, size, p->array_scope);
+        result.writable = array.writable || !borrows_array(element);
+        if (result.writable) {
+            init_array_owner(p, result, p->array_scope);
+            result.array_binding = result.wire + 1;
+        }
+        p->array_scope_used = true;
+        return result;
+    }
     VValue flags = array_flags(p, array);
     flags.wire = op(p, OP_OR, flags.wire, constant(p, array_flags_type, V_ARRAY_IS_SLICE).wire);
-    VValue size = int_op(p, OP_SUB, end, start);
     init_array_capacity(p, result, data, size, size, offset, flags);
     VValue marker = share_array_backing(p, result, array);
     uint32_t marked = label(p);
@@ -5881,6 +5895,7 @@ static VValue slice_collection(VParser *p, VValue array, VValue start, bool gate
     mark(p, marked);
     result.writable = array.writable;
     result.slice_view = true;
+    result.fixed_slice = array_of(array.type).length != 0;
     init_array_owner(p, result, result.writable ? p->array_scope : constant(p, VT_POINTER, 0));
     if (result.writable) {
         result.array_binding = result.wire + 1;
