@@ -2391,9 +2391,11 @@ print(t)
                                  "-o", str(design))
                     assert d.returncode == 0, d.stderr
                     js = Path(tmp) / f"{name}.json"
-                    # Disable FSM detection on wires: Yosys 0.72's FSM
-                    # extraction asserts on some generated FSMD case
-                    # machines, and the rest of the iCE40 flow is unaffected.
+                    # Disable FSM detection on wires for the same Yosys 0.72
+                    # regression (issue #6676): ConstEval asserts on the
+                    # Y-less $fsm cells left by earlier FSM extractions in a
+                    # flattened module. The rest of the iCE40 flow is
+                    # unaffected.
                     syn = subprocess.run(
                         ["yosys", "-q", "-p",
                          f'read_verilog {design}; setattr -set fsm_encoding "none" w:*; '
@@ -2838,10 +2840,12 @@ print(t)
                                  "-o", str(design))
                     assert d.returncode == 0, d.stderr
                     js = Path(tmp) / f"{name}.json"
-                    # Yosys 0.72's FSM extraction asserts on some generated
-                    # FSMD case machines; disabling FSM detection on wires
-                    # keeps the full iCE40 flow while avoiding that upstream
-                    # bug.
+                    # Yosys 0.72 regression (issue #6676): $fsm cells are no
+                    # longer excluded from ConstEval's nomem_noff drivers, so
+                    # a second FSM reading an extracted FSM's CTRL_OUT trips
+                    # the hasPort(Y) assert in consteval.h. Disabling FSM
+                    # detection on wires avoids creating $fsm cells and keeps
+                    # the full iCE40 flow.
                     syn = subprocess.run(
                         ["yosys", "-q", "-p",
                          f'read_verilog {design}; setattr -set fsm_encoding "none" w:*; '
