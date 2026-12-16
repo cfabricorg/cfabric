@@ -1340,6 +1340,13 @@ def test_conditional_expressions():
 
 
 def test_builtin_methods():
+    order = r"""
+        function letter(s: string): boolean { return s >= "a" && s <= "z"; }
+        const items: any = ["10", "2"];
+        console.log(letter("a"), letter("z"), letter("A"), items[0] < items[1]);
+        console.log("a" < "aa", "a" > "a", "\u0100" > "\u00ff", "a\0b" > "a\0a");
+    """
+    run("--lang=ts", "-e", order, stdout="true true false true\ntrue false true true\n")
     repeat = """
         function indent(s: string, n: number): string {return s.repeat(n);}
         const x: any = {s: "go"};

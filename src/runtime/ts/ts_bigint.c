@@ -301,8 +301,20 @@ static double bi_compare_number(const CfTsBigInt *a, double n) {
     return n < whole ? 1 : -1;
 }
 
+/* String order is lexicographic on UTF-16 code units, independent of
+ * locale and host byte order. */
+double __cf_ts_string_compare(const CfTsString *a, const CfTsString *b) {
+    size_t n = a->length < b->length ? a->length : b->length;
+    for (size_t i = 0; i < n; i++)
+        if (a->text[i] != b->text[i]) return a->text[i] < b->text[i] ? -1 : 1;
+    if (a->length == b->length) return 0;
+    return a->length < b->length ? -1 : 1;
+}
+
 double __cf_ts_numeric_compare(const CfTsAny *left, const CfTsAny *right) {
     double a, b;
+    if (left->tag == CF_TS_STRING && right->tag == CF_TS_STRING)
+        return __cf_ts_string_compare(left->as.string, right->as.string);
     if (left->tag == CF_TS_BIGINT && right->tag == CF_TS_BIGINT)
         return bi_compare((const CfTsBigInt *)left, (const CfTsBigInt *)right);
     if (left->tag == CF_TS_BIGINT)

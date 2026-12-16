@@ -482,6 +482,12 @@ static TsValue expression(TsParser *p, int min_precedence) {
                         tok.kind == '<' ? order < 0 : tok.kind == '>' ? order > 0 :
                         tok.kind == TS_LE ? order <= 0 : order >= 0;
             lhs = ts_value(TY_BOOL, constant(p, FLAG_BOOL | FLAG_NONNEG, test));
+        } else if (prec == PREC_RELATION && string_like(lhs) && string_like(rhs)) {
+            TsValue args[2];
+            args[0] = materialize(p, lhs);
+            args[1] = materialize(p, rhs);
+            TsValue order = call_builtin(p, CF_STR_LIT("__cf_ts_string_compare"), TY_F64, args, 2);
+            lhs = ts_value(TY_BOOL, compare(p, tok.kind, order, number_value(p, 0)));
         } else if (prec == PREC_RELATION && (boxed_numeric(lhs) || boxed_numeric(rhs))) {
             TsValue args[2];
             args[0] = coerce(p, tok.line, TS_TYPE_ANY, lhs);
