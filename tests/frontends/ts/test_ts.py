@@ -1436,13 +1436,28 @@ def test_default_parameters():
     for source, error in (
         ("function f(a = 1, b: string): void {}", "required parameter"),
         ("function f(a: number = true): void {}", "expected number"),
-        ("function f(a = other()): void {}", "literal default"),
+        ("function f(a = other()): void {}", "other"),
         ("function f(a: string, b?: string): void {} function main(): void {f();}", "too few"),
     ):
         run("--lang=ts", "-e", source, expected=1, error=error)
 
 
 def test_source_imports():
+    run("--lang=ts", "-e", """
+        class Profile {
+            constructor(public width: number = 32) {}
+            static make(n: number) { return new Profile(n); }
+        }
+        class Parser {
+            constructor(n: number, public profile: Profile = Profile.make(n)) {}
+        }
+        function twice(x: number): number { return x * 2; }
+        function read(n: number, m: number = twice(n)): number { return m; }
+        const a = new Parser(4);
+        const b = new Parser(6, undefined);
+        const c = new Parser(1, new Profile());
+        console.log(a.profile.width, b.profile.width, c.profile.width, read(5), read(3, 7));
+    """, stdout="4 6 32 10 7\n")
     run("--lang=ts", "-e", """
         function main(): number {
             const read = (offset?: number, scale = 2,): NonNullable<number> =>

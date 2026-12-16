@@ -104,7 +104,7 @@ static bool has_field(uint32_t id, CfStr name) {
 /* Initializers run in the declaring module, isolated from caller locals.
  * Fields see this. Parameter defaults see the preceding typed arguments. */
 static uint32_t register_expression_initializer(TsParser *p, uint32_t owner, CfStr *names,
-                                                CType *params, uint8_t count) {
+                                                CType *params, uint8_t count, uint8_t result) {
     if (g_cf.core_count == MAX_CORES) cf_die(p->lex.token.line, "TypeScript: too many initializers");
     uint32_t id = g_cf.core_count++;
     IPCore *core = &g_cf.cores[id];
@@ -112,7 +112,7 @@ static uint32_t register_expression_initializer(TsParser *p, uint32_t owner, CfS
     snprintf(core->name, sizeof(core->name), ".Lcf_ts_init_%u", id);
     core->is_static = true;
     core->no_fp_contract = true;
-    core->ret_type = abi_type(TS_TYPE_ANY);
+    core->ret_type = abi_type(result);
     core->num_params = count;
     core->param_offset = cf_reserve_param_types(count);
     if (count) memcpy(g_cf.param_types + core->param_offset, params, count * sizeof(*params));
@@ -218,7 +218,7 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
                     p->lex = start;
                     CfStr receiver = CF_STR_LIT("this");
                     CType type = abi_type(TS_TYPE_ANY);
-                    initializer = register_expression_initializer(p, id, &receiver, &type, 1);
+                    initializer = register_expression_initializer(p, id, &receiver, &type, 1, TS_TYPE_ANY);
                 }
             }
             fields[field_count++] = (TsField){key, initial, key_global, initializer};

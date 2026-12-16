@@ -313,7 +313,7 @@ static bool erased_member(TsParser *p) {
 }
 
 static uint32_t register_expression_initializer(TsParser *p, uint32_t owner, CfStr *names,
-                                                CType *params, uint8_t count);
+                                                CType *params, uint8_t count, uint8_t result);
 
 static uint8_t parse_signature(TsParser *p, TsToken name, CfStr *names, CType *params,
                                uint8_t *count_out, bool native_spec, bool allow_int32, bool *rest,
@@ -355,15 +355,18 @@ static uint8_t parse_signature(TsParser *p, TsToken name, CfStr *names, CType *p
                 } else {
                     fallback = p->lex.token;
                     uint8_t inferred = literal_type(fallback.kind);
-                    if (take(p, TS_NAME)) {
+                    int next = peek_kind(p);
+                    if ((fallback.kind == TS_NAME && (next == '.' || next == '(')) ||
+                        fallback.kind == TS_NEW ||
+                        (fallback.kind == '{' && next != '}') ||
+                        (fallback.kind == '[' && next != ']')) {
+                        inferred = type == TY_VOID ? TS_TYPE_ANY : type;
+                        initializer = register_expression_initializer(p, 0, names, params, count, inferred);
+                    } else if (take(p, TS_NAME)) {
                         while (parameter < count && !cf_str_eq(fallback.text, names[parameter])) parameter++;
                         if (parameter == count)
                             cf_die(fallback.line, "TypeScript: expected a literal default or earlier parameter");
                         inferred = params[parameter].base;
-                    } else if ((fallback.kind == '{' && peek_kind(p) != '}') ||
-                               (fallback.kind == '[' && peek_kind(p) != ']')) {
-                        initializer = register_expression_initializer(p, 0, names, params, count);
-                        inferred = TS_TYPE_ANY;
                     } else if (take(p, '{')) {
                         expect(p, '}', "'}' in empty object default");
                         inferred = TS_TYPE_ANY;
