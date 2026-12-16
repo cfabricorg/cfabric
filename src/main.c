@@ -1118,15 +1118,14 @@ static int write_core_object(const char *input, CfLanguage lang, const char *dir
     /* The link below chooses the archive/objects from what the *program* needs,
      * and compiling the unit resets that set. */
     uint32_t saved_libs = g_cf.required_libraries;
-    /* Compiled as a relocatable object, whatever the final output is: the unit
-     * is one more -c input on the link line, so the emitter must produce
-     * relocations rather than an executable layout or absolute addresses. */
+    /* Keep object mode through emission. The assembler writer still needs it
+     * to select GOT references for preemptible functions in shared libraries. */
     uint32_t saved_flags = g_cf.cli_flags;
     g_cf.cli_flags = (g_cf.cli_flags & ~CLI_HOSTED_EXE) | CLI_HOSTED_OBJ;
     cf_frontend_compile(CF_LANG_C, unit, "<cfrt core>");
-    g_cf.cli_flags = saved_flags;
     free(unit);
     int rc = write_hosted_object(path);
+    g_cf.cli_flags = saved_flags;
     g_cf.main_core_id = saved_main;   /* the program's entry, for anything later */
     g_cf.required_libraries = saved_libs;
     return rc;
