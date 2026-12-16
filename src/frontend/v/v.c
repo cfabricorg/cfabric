@@ -1094,6 +1094,12 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
     }
     if (explicit && value.type == VT_BOOL && integer_width(type))
         return (VValue){.type = type, .wire = value.wire};
+    if (explicit && type == VT_BOOL && integer_width(value.type)) {
+        if (!p->unsafe) cf_die(at, "V: casting an integer to bool requires unsafe");
+        VValue zero = constant(p, value.type, 0);
+        return (VValue){.type = VT_BOOL, .wire = emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                                                   value.wire, zero.wire, WIRE_NONE, 0)};
+    }
     if (type == VT_INT && narrow_integer(value.type)) {
         value.type = VT_INT;
         return value;

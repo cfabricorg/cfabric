@@ -48,6 +48,18 @@ fn test_boolean_numeric_casts() {
 	assert f64(count == 5) == 0.0
 }
 
+@[noinline]
+fn bool_from_int(value i64) bool {
+	return unsafe { bool(value) }
+}
+
+fn test_integer_casts_produce_canonical_booleans() {
+	assert bool_from_int(10) == true && int(bool_from_int(10)) == 1
+	assert bool_from_int(-2) == true && int(bool_from_int(-2)) == 1
+	assert !bool_from_int(0) && int(bool_from_int(0)) == 0
+	assert unsafe { bool(u64(1) << 63) } == true
+}
+
 fn crc_step(initial u32, polynomial u32, shift int) u32 {
 	mut state := initial
 	if state & u32(0x80000000) != 0 {
