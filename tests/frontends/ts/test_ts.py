@@ -82,6 +82,7 @@ def test_scalar_object():
             export function whole(x: number): boolean { return Number.isInteger(x); }
             export function bounded(x: number): boolean { return Number.isFinite(x); }
             export function unordered(x: number): boolean { return Number.isNaN(x); }
+            export function same(x: number, y: number): boolean { return Object.is(x, y); }
             export function bytes(bits: number, sign: -1 | 1): number {
                 return Math.ceil(Math.abs(bits) / 8) * sign + Math.floor(bits / 8);
             }
@@ -91,9 +92,12 @@ def test_scalar_object():
             #include <math.h>
             #include <stdbool.h>
             extern bool valid(double), whole(double), bounded(double), unordered(double);
+            extern bool same(double, double);
             extern double bytes(double, double);
             int main(void) {
                 return !(bytes(9, 1) == 3 && bytes(-9, -1) == -4
+                         && same(NAN, NAN) && !same(0, NAN) && !same(-0.0, 0)
+                         && same(-0.0, -0.0) && same(INFINITY, INFINITY) && !same(3, 4)
                          && bounded(-0.25) && !bounded(-INFINITY) && !bounded(NAN)
                          && unordered(NAN) && !unordered(INFINITY) && !unordered(0)
                          && valid(-0.0) && valid(9007199254740991.) && !valid(9007199254740992.)
@@ -446,6 +450,12 @@ def test_integer_guards_and_freeze():
 
 
 def test_dynamic_values():
+    run("--lang=ts", "-e", """
+        function same(x: any, y: any): boolean { return Object.is(x, y); }
+        const a = {};
+        console.log(same(0, -0), same(Number.NaN, Number.NaN), same(a, a), same(a, {}), same("1", 1));
+        console.log(Object.is(true, false), Object.is(), Object.is(undefined), Object.is(1n, 1n));
+    """, stdout="false true true false false\nfalse true true true\n")
     run("--lang=ts", "-e", """
         enum K { First = "first", Second = "second" }
         let count = 0;

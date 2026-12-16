@@ -48,6 +48,12 @@ static bool cf_ts_same_key(CfTsAny *a, CfTsAny *b) {
     return __cf_ts_any_equal(a, b);
 }
 
+bool __cf_ts_same_value(CfTsAny *a, CfTsAny *b) {
+    if (a->tag == CF_TS_NUMBER && b->tag == CF_TS_NUMBER && a->as.number == 0 && b->as.number == 0)
+        return 1.0 / a->as.number == 1.0 / b->as.number;
+    return cf_ts_same_key(a, b);
+}
+
 static size_t *cf_ts_table_slot(TsTable *t, CfTsAny *key) {
     size_t *slot = &t->buckets[cf_ts_key_hash(key) & (t->capacity-1)];
     while (*slot) {

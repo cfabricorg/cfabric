@@ -517,8 +517,45 @@ static TsValue number_member(TsParser *p) {
     return call_builtin(p, CF_STR_LIT("__cf_ts_is_integer"), TY_BOOL, args, 2);
 }
 
+static uint16_t compare(TsParser *p, int kind, TsValue a, TsValue b);
+
+static TsValue same_value(TsParser *p, int line) {
+    expect(p, '(', "'(' after Object.is");
+    TsValue args[2];
+    for (unsigned i = 0; i < 2; i++) {
+        args[i] = p->lex.token.kind == ')' ? empty_value(p, false) : expression(p, 1);
+        if (p->lex.token.kind != ')') expect(p, ',', "',' after Object.is argument");
+    }
+    while (p->lex.token.kind != ')') {
+        release_value(p, materialize(p, expression(p, 1)));
+        if (!take(p, ',')) break;
+    }
+    expect(p, ')', "')' after Object.is arguments");
+    TsValue a = args[0], b = args[1];
+    if (a.type == TY_BOOL && b.type == TY_BOOL)
+        return ts_value(TY_BOOL, compare(p, TS_EQ, a, b));
+    if (a.type == TY_F64 && b.type == TY_F64) {
+        /* Ordered equality misses two NaNs and equates opposite zeroes.
+         * Compare reciprocals as well to distinguish their signs. */
+        uint16_t same = compare(p, TS_EQ, a, b);
+        uint16_t ordered_a = compare(p, TS_GE, a, a);
+        uint16_t ordered_b = compare(p, TS_GE, b, b);
+        uint16_t ordered = op(p, OP_OR, FLAG_BOOL, ordered_a, ordered_b);
+        uint16_t both_nan = op(p, OP_LNOT, FLAG_BOOL, ordered, WIRE_NONE);
+        uint16_t one = number_value(p, 1).wire;
+        a.wire = op(p, OP_FDIV, FLAG_FLOAT, one, a.wire);
+        b.wire = op(p, OP_FDIV, FLAG_FLOAT, one, b.wire);
+        same = op(p, OP_AND, FLAG_BOOL, same, compare(p, TS_EQ, a, b));
+        return ts_value(TY_BOOL, op(p, OP_OR, FLAG_BOOL, same, both_nan));
+    }
+    for (unsigned i = 0; i < 2; i++) args[i] = coerce(p, line, TS_TYPE_ANY, args[i]);
+    return call_builtin(p, CF_STR_LIT("__cf_ts_same_value"), TY_BOOL, args, 2);
+}
+
 static TsValue object_method(TsParser *p) {
     TsToken method = name_token(p);
+    if (cf_str_eq(method.text, CF_STR_LIT("is")) && p->lex.token.kind == '(')
+        return same_value(p, method.line);
     if (cf_str_eq(method.text, CF_STR_LIT("prototype")))
         return runtime_call(p, CF_STR_LIT("__cf_ts_object_prototype"), TS_TYPE_ANY, NULL, 0);
     if (p->lex.token.kind != '(' &&
