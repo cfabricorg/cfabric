@@ -62,6 +62,17 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
         args[2] = argument_array(p);
         return throwing_builtin(p, CF_STR_LIT("__cf_ts_invoke"), TS_TYPE_ANY, args, 3);
     }
+    if (receiver.type == TS_TYPE_STRING && cf_str_eq(method.text, CF_STR_LIT("repeat"))) {
+        args[0] = receiver;
+        args[1] = p->lex.token.kind == ')' ? number_value(p, 0) : expression(p, 1);
+        if (args[1].type != TY_F64) {
+            TsValue count_arg = coerce(p, method.line, TS_TYPE_ANY, args[1]);
+            args[1] = call_builtin(p, CF_STR_LIT("__cf_ts_number"), TY_F64, &count_arg, 1);
+        }
+        take(p, ',');
+        expect(p, ')', "')' after repeat count");
+        return throwing_builtin(p, CF_STR_LIT("__cf_ts_string_repeat"), TS_TYPE_STRING, args, 2);
+    }
     if (text_method(p, receiver, method, &event)) return event;
     if (dirent_class && file_type_method(p, receiver, method, &event)) return event;
     if (collection_method(p, receiver, method, &event)) return event;

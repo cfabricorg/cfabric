@@ -1335,6 +1335,19 @@ def test_conditional_expressions():
 
 
 def test_builtin_methods():
+    repeat = """
+        function indent(s: string, n: number): string {return s.repeat(n);}
+        const x: any = {s: "go"};
+        console.log(indent("ab", 3.75), x.s.repeat(2), indent("🍕", 3));
+        console.log("x".repeat(-0.2).length, "x".repeat(Number.NaN).length, "a".repeat(1));
+        for (const n of [-1, Number.POSITIVE_INFINITY, 1e15]) {
+            try { console.log(indent("ab", n)); }
+            catch (e) { console.log(e instanceof RangeError); }
+        }
+    """
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", repeat, no_opt=no_opt,
+            stdout="ababab gogo 🍕🍕🍕\n0 0 a\ntrue\ntrue\ntrue\n")
     run("--lang=ts", "-e", """
         const stack = [{n: 1}, {n: 2}];
         const last = stack.pop();

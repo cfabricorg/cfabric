@@ -16,6 +16,27 @@ static CfTsAny *cf_ts_concat_list(CfTsAny *first, CfTsAny *args) {
     return out;
 }
 
+CfTsString *__cf_ts_string_repeat(CfTsString *s, double count) {
+    /* Check before conversion to size_t. Keep output under 2^29 code units. */
+    if (count <= -1 || count > 1.7976931348623157e308 ||
+        (s->length && count >= (double)(0x1fffffff / s->length) + 1)) {
+        if (!cf_ts_guard_depth) cf_ts_core_error("invalid repeat count");
+        __cf_ts_raise(cf_ts_native_error("RangeError", "invalid repeat count"), false);
+        return 0;
+    }
+    if (!(count >= 1) || !s->length) return cf_ts_new_string(0);
+    size_t n = s->length, length = n * (size_t)count;
+    if (length == n) return __cf_ts_string_retain(s);
+    CfTsString *out = cf_ts_new_string(length);
+    memcpy(out->text, s->text, n * sizeof(uint16_t));
+    while (n < length) {
+        size_t chunk = n < length - n ? n : length - n;
+        memcpy(out->text + n, out->text, chunk * sizeof(uint16_t));
+        n += chunk;
+    }
+    return out;
+}
+
 CfTsAny *__cf_ts_text_method(CfTsAny *self, CfTsString *op, CfTsAny *args) {
     CfTsAny *arg = cf_ts_argument(args, 0), *end = cf_ts_argument(args, 1);
     bool concat = cf_ts_node_equal(op, "concat");
@@ -36,6 +57,10 @@ CfTsAny *__cf_ts_text_method(CfTsAny *self, CfTsString *op, CfTsAny *args) {
         }
     }
     if (self->tag != CF_TS_STRING) return cf_ts_type_error("expected a string receiver");
+    if (cf_ts_node_equal(op, "repeat")) {
+        CfTsString *text = __cf_ts_string_repeat(self->as.string, __cf_ts_number(arg));
+        return text ? cf_ts_box_owned_string(text) : 0;
+    }
     const CfTsString *s = self->as.string;
     size_t n = s->length;
     if (concat) {

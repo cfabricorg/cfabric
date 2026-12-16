@@ -19,7 +19,7 @@ static TsValue regexp_new(TsParser *p) {
 static bool text_method(TsParser *p, TsValue receiver, TsToken method, TsValue *result) {
     static const char *const names[] = {
         "exec", "test", "match", "search", "replace", "replaceAll", "split", "lastIndexOf",
-        "substring", "substr", "startsWith", "endsWith", "charCodeAt", "charAt", "concat"
+        "substring", "substr", "startsWith", "endsWith", "charCodeAt", "charAt", "concat", "repeat"
     };
     for (unsigned i = 0; i < sizeof(names)/sizeof(*names); i++) {
         if (!cf_str_eq(method.text, cf_str_cstr(names[i]))) continue;
