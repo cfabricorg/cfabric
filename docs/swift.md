@@ -65,9 +65,11 @@ S2 additions:
   returns, methods, protocols, generic fields and stored fields/enum payloads:
   payloads get private bounded storage like other aggregate values, optional
   `==`/`!=` compares String/array contents, `??` handles optional or non-optional
-  fallbacks, and printing quotes nested String payloads. Nested optional
-  aggregates (`String??`) and optional aggregate fields in actors remain
-  diagnosed.
+  fallbacks, and printing quotes nested String payloads. S12a extends this to
+  arbitrary nested optional chains (`String??`, `[Int]??`, including
+  `.some(nil)`/`.some(.some(v))`, nested bindings and equality) with recursive
+  tag storage and payload copy masks; optional aggregate fields in actors
+  remain diagnosed.
 - flattened value-semantics structs: `struct Point { var x: Int; var y: Int }`,
   memberwise initializer `Point(x: 1, y: 2)` (labels or positional),
   field read and nested field assignment (`p.x = 5`, `r.a.x = 7`),
@@ -336,11 +338,16 @@ S2 additions:
   field value, mutations replace it, and method calls/returns copy as usual.
   String fields print quoted inside containers and `[Int]` values print with
   brackets. Generic type fields/payloads substitute `T = String`/`[Int]`
-  correctly. Actor fields and tuple/optional aggregates remain diagnosed;
-  direct in-place field mutation (`obj.arr.append(...)`, `obj.arr[i] = ...`,
-  or field `+=`) remains outside this slice (copy the field to a local
-  variable first), and the fixed field arena bounds total aggregate field
-  allocations.
+  correctly. S12b adds mutable field lvalues for concrete and generic
+  struct/class String and `[Int]` fields, including optional fields through
+  `field!` (and repeated `!!` chains): element assignment, mutating array
+  methods, nested field paths and String `+=`. Field mutations allocate a
+  private writable field-arena block, copy the live elements, and write the
+  new pointer/count back to the owning struct slot or class field, so copied
+  structs stay independent while class aliases observe field changes. Actor
+  fields, tuple elements and rvalue field mutation remain diagnosed; `inout`
+  on fields and mutating `self` from non-mutating methods are also diagnosed,
+  and the fixed field arena bounds total aggregate field allocations.
 - generic completeness (S11b): generic methods (`func f<U>(...)`) may be
   declared inside generic structs/enums/classes, with method type parameters
   instantiated per concrete owner instance and bodies seeing both the enclosing
@@ -349,9 +356,8 @@ S2 additions:
   bounds, checked at instantiation. Associated type aliases may be inferred from
   conformers' matching method/property requirement signatures (conflicting
   candidates are diagnosed); explicit `typealias` still works. Protocols with
-  associated types cannot be existential values, generic initializers inside
-  generic types remain diagnosed, and nested optional String/array values are
-  outside S11a.
+  associated types cannot be existential values and generic initializers inside
+  generic types remain diagnosed (S12a adds nested optional aggregates).
 - tuples: `(Int, Int)` types, `(a, b)` literals, `.0`/`.1` field access and
   assignment, tuple parameters and returns, declaration destructuring
   (`let (a, b) = ...`) and assignment destructuring to existing variables
@@ -456,14 +462,13 @@ use the shared return buffer are rejected for RTL pipeline kernels because
 concurrent FSMDs do not share external memory.
 
 Not in the subset: live index-preserving `ArraySlice` views, tuple elements,
-nested optional String/array values, optional aggregate actor fields, actor
-fields or arrays/non-Int values in actor methods, in-place field element
-mutation or mutating array/String compound operations on fields, `inout`
-parameters on methods, arrays in actor programs, string methods beyond the
-S7e set and Unicode strings, generic methods on protocols/actors, generic
-initializers inside generic types, explicit generic type arguments in calls,
-existential protocols with associated types, closures, ARC,
-throwing functions, and the full Swift standard library. Actor
+optional aggregate actor fields, actor fields or arrays/non-Int values in actor
+methods, rvalue field mutation, `inout` parameters on methods or aggregate
+fields, arrays in actor programs, array element compound assignment, string
+methods beyond the S7e set and Unicode strings, generic methods on
+protocols/actors, generic initializers inside generic types, explicit generic
+type arguments in calls, existential protocols with associated types, closures,
+ARC, throwing functions, and the full Swift standard library. Actor
 calls are the restricted S5b/S5c/S5d subset above rather than general Swift
 concurrency. Division by zero and dynamic out-of-bounds array/slice access use
 the hardware semantics, unlike Swift's traps; the benchmark kernels and array
@@ -504,8 +509,10 @@ method parameters/returns with value copies and return detachment, stored
 String/array fields and enum payloads with value-copy independence, protocol
 String/array properties, generic field substitution, array printing, optional
 String/array values with nil/binding/`??`/content equality/fields/params/
-returns, generic methods inside generic types, where same-type equalities and
-inferred associated types,
+returns and generic methods inside generic types, where same-type equalities
+and inferred associated types,
+nested optional `String`/`[Int]` chains, field/optional field lvalues with
+element assignment and mutating array/String field operations,
 ranges, `for-in`, array iteration
 and slices,
 mutual recursion, non-scalar/multi-argument printing, compared against
@@ -516,14 +523,14 @@ Verilog-keyword-name, reference-class, protocol, mutating-value, multi-instance
 actor, queued actor, protocol-default, bounded-array, array-parameter/return,
 `inout`-array element/replacement, array-method, string, string-print,
 string-function, interpolation, method-string, method-array, field, optional,
-generic-method, generic-type, constraint/associated-type and range/slice RTL
-with Yosys synthesis when installed.
+nested-optional/field-lvalue, generic-method, generic-type,
+constraint/associated-type and range/slice RTL with Yosys synthesis when installed.
 The frontend is enabled in the Makefile build with `MICRO` containing
 `swift` (`CF_MICRO_SWIFT`); the embeddable meson build sets it to 0.
 
 ## Next
 
-Next: in-place field element mutation and field lvalues, nested optional
-aggregates, generic initializers inside generic types, Unicode strings, live
-slice views, or closures and ARC, keeping the micro Q2 conformance gate in
-sync.
+Next: generic initializers inside generic types, generic methods on protocols
+or richer `where`/standard-protocol constraints, Unicode strings, live
+`ArraySlice` views, or closures and ARC, keeping the micro Q2 conformance gate
+in sync.

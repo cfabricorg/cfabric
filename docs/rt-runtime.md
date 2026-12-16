@@ -341,6 +341,15 @@ generic methods inside generic types replay their headers per owner instance,
 while same-type `where` equalities and inferred associated-type aliases are
 checked or added during parsing/monomorphization with no runtime capability or
 backend change.
+S12a nested optional chains reuse that representation recursively (one tag
+wire per optional level followed by the payload) and mask copies by all tags
+on the path; equality descends through both tags before content comparison.
+S12b mutable field lvalues reuse the field arena without a new backend
+capability: a field/String/array mutation allocates a fresh writable block,
+copies the live count, mutates the private copy and writes its pointer/count
+back to the struct slot or class field, preserving struct copy independence
+and class alias visibility. Rvalue field mutation, actor fields and `inout`
+field borrowing remain diagnosed.
 `for-in` over ranges/arrays lowers to ordinary loops. Non-actor RTL reaches the
 shared memory port; actor programs reject arrays because their kernels cannot
 share that bus. Protocol-extension defaults add no capability either: each

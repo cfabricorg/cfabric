@@ -22,6 +22,23 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift S12a nested optional aggregates**: added arbitrary nested optional
+  chains over `String` and `[Int]` (`String??`, `[Int]??`, `.some(nil)`,
+  `.some(.some(v))`) across locals, parameters, returns, methods/protocols,
+  generic fields, stored fields and enum payloads. Storage masks payload
+  copies by all optional tags, `==`/`!=` recurse through tags to content
+  comparison, and `??`, bindings, switch patterns and printing handle nested
+  chains. Optional aggregate actor fields remain diagnosed; added oracle,
+  diagnostic, native, Verilator and Yosys tests and updated docs.
+- **Swift S12b mutable field lvalues**: added String/array field lvalues for
+  concrete and generic structs/classes, including optional fields through
+  `field!` and nested `!!` chains: element assignment, mutating array methods,
+  nested struct/class paths and String `+=`. Field mutations copy the live
+  field block into a private writable arena block and commit pointer/count,
+  preserving struct copy independence and class alias visibility. Rvalue field
+  mutation, actor fields, `inout` aggregate fields, array element compound
+  assignment and non-mutating `self` mutation remain diagnosed; added oracle,
+  diagnostic, native, Verilator and Yosys coverage and docs.
 - **Swift S11a optional String and array values**: added `String?` and
   `[Int]?` locals, parameters, returns, methods/protocols, generic fields and
   stored fields/enum payloads with nil, optional binding, `??`, force unwrap,

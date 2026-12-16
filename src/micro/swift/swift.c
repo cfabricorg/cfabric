@@ -284,6 +284,9 @@ typedef struct {
     int some_base;
     SwVar *lv_var;          /* originating variable for mutating calls, or NULL */
     int lv_off;             /* flattened slot offset within lv_var */
+    int lv_mem;             /* lvalue is indirect class/struct memory */
+    uint16_t lv_base;       /* memory lvalue base pointer wire */
+    int lv_byte_off;        /* byte offset from lv_base */
     int is_borrow;          /* '&variable' argument: storage is not copied */
 } SwVal;
 
@@ -691,6 +694,8 @@ static uint16_t sw_read_slot(unsigned slot);
 static void sw_write_slot(unsigned slot, uint16_t value);
 static void sw_array_copy_dynamic(SwiftParser *p, uint16_t dest, uint16_t src,
                                   uint16_t count, int line);
+static void sw_array_store(SwiftParser *p, SwVar *v, SwVal value, int line);
+static void sw_string_store(SwiftParser *p, SwVar *v, SwVal value, int line);
 static uint32_t sw_string_alloc_site(SwiftParser *p, int capacity,
                                      const char *what, int line);
 
@@ -1123,11 +1128,49 @@ static void sw_ensure_field_arena(SwiftParser *p) {
 
 static SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line);
 
-static int sw_optional_aggregate_inner(SwiftParser *p, int type) {
-    if (!sw_is_optional(p, type)) return -1;
-    int inner = p->types[type].inner;
-    if (sw_is_string(p, inner) || sw_is_array(p, inner)) return inner;
+/* S12: walk any chain of optionals down to a String or [Int] leaf. The
+ * flattened value is [tag0, tag1, ..., pointer, count], so a chain with d
+ * optional levels has d tag wires followed by the two aggregate wires. */
+static int sw_optional_aggregate_leaf(SwiftParser *p, int type) {
+    int t = type;
+    int depth = 0;
+    while (t >= 0 && sw_is_optional(p, t)) {
+        depth++;
+        t = p->types[t].inner;
+    }
+    if (depth == 0) return -1;
+    if (sw_is_string(p, t) || sw_is_array(p, t)) return t;
     return -1;
+}
+
+/* All optional tags on the live path are true; used to mask pointer/count
+ * payload copies for arbitrary optional nesting. */
+static uint16_t sw_optional_safe_count_wires(SwiftParser *p, int type,
+                                               SwVal value, int line) {
+    int n = sw_type_nvals(p, type);
+    int tags = n - 2;
+    if (tags < 1 || value.n != n)
+        cf_die(line, "swift: optional aggregate has the wrong shape");
+    uint16_t active = sw_const(1);
+    for (int i = 0; i < tags; i++)
+        active = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, active,
+                         value.w[i], WIRE_NONE, 0);
+    return sw_node(OP_MUX, FLAG_PURE, 0, value.w[n - 1], sw_const(0),
+                   active, 0);
+}
+
+static uint16_t sw_optional_safe_count_slots(SwiftParser *p, int type,
+                                               SwVar *v, int line) {
+    int n = sw_type_nvals(p, type);
+    int tags = n - 2;
+    if (tags < 1 || v->n != n)
+        cf_die(line, "swift: optional aggregate variable has the wrong shape");
+    uint16_t active = sw_const(1);
+    for (int i = 0; i < tags; i++)
+        active = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, active,
+                         sw_read_slot(v->slots[i]), WIRE_NONE, 0);
+    return sw_node(OP_MUX, FLAG_PURE, 0, sw_read_slot(v->slots[n - 1]),
+                   sw_const(0), active, 0);
 }
 
 /* S11a: materialize a String/[Int] payload pair (or an optional payload) into
@@ -1168,26 +1211,27 @@ static SwVal sw_copy_aggregate_field(SwiftParser *p, SwVal value, int type,
                                      int line) {
     if (sw_is_string(p, type) || sw_is_array(p, type))
         return sw_materialize_field_payload(p, value, type, line);
-    int inner = sw_optional_aggregate_inner(p, type);
-    if (inner < 0) return value;
-    if (value.n != 3) cf_die(line, "swift: optional aggregate field has the wrong shape");
-    uint16_t tag = value.w[0];
-    uint16_t count = sw_node(OP_MUX, FLAG_PURE, 0, value.w[2], sw_const(0),
-                             tag, 0);
+    int leaf = sw_optional_aggregate_leaf(p, type);
+    if (leaf < 0) return value;
+    int n = sw_type_nvals(p, type);
+    int tags = n - 2;
+    if (value.n != n)
+        cf_die(line, "swift: optional aggregate field has the wrong shape");
+    uint16_t count = sw_optional_safe_count_wires(p, type, value, line);
     SwVal payload;
     memset(&payload, 0, sizeof(payload));
-    payload.type = inner;
+    payload.type = leaf;
     payload.n = 2;
-    payload.w[0] = value.w[1];
+    payload.w[0] = value.w[n - 2];
     payload.w[1] = count;
-    SwVal mat = sw_materialize_field_payload(p, payload, inner, line);
+    SwVal mat = sw_materialize_field_payload(p, payload, leaf, line);
     SwVal out;
     memset(&out, 0, sizeof(out));
     out.type = type;
-    out.n = 3;
-    out.w[0] = tag;
-    out.w[1] = mat.w[0];
-    out.w[2] = count;
+    out.n = n;
+    for (int i = 0; i < tags; i++) out.w[i] = value.w[i];
+    out.w[n - 2] = mat.w[0];
+    out.w[n - 1] = count;
     return out;
 }
 
@@ -1214,34 +1258,35 @@ static void sw_copy_value_param(SwiftParser *p, SwVar *v, int type, int line) {
         sw_write_slot(v->slots[0], dst);
         return;
     }
-    int inner = sw_optional_aggregate_inner(p, type);
-    if (inner >= 0) {
-        uint32_t off = sw_is_string(p, inner)
+    int leaf = sw_optional_aggregate_leaf(p, type);
+    if (leaf >= 0) {
+        int n = sw_type_nvals(p, type);
+        int tags = n - 2;
+        uint32_t off = sw_is_string(p, leaf)
             ? sw_string_alloc_site(p, SW_MAX_STRING, "string parameter", line)
             : sw_array_alloc_site(p, SW_MAX_ARRAY, "array parameter", line);
-        uint16_t tag = sw_read_slot(v->slots[0]);
-        uint16_t src = sw_read_slot(v->slots[1]);
-        uint16_t count = sw_read_slot(v->slots[2]);
-        uint16_t safe = sw_node(OP_MUX, FLAG_PURE, 0, count, sw_const(0),
-                                tag, 0);
+        uint16_t src = sw_read_slot(v->slots[tags]);
+        uint16_t safe = sw_optional_safe_count_slots(p, type, v, line);
         uint16_t dst = sw_glob_addr(off);
         sw_array_copy_dynamic(p, dst, src, safe, line);
-        sw_write_slot(v->slots[1], dst);
-        sw_write_slot(v->slots[2], safe);
+        sw_write_slot(v->slots[tags], dst);
+        sw_write_slot(v->slots[tags + 1], safe);
     }
 }
 
 static void sw_store_optional_aggregate(SwiftParser *p, SwVar *v, SwVal value,
                                         int line) {
     value = sw_convert(p, value, v->type, line);
-    if (value.n != 3) cf_die(line, "swift: optional aggregate has the wrong shape");
-    uint16_t tag = value.w[0];
-    uint16_t count = sw_node(OP_MUX, FLAG_PURE, 0, value.w[2], sw_const(0),
-                             tag, 0);
-    uint16_t dst = sw_read_slot(v->slots[1]);
-    sw_array_copy_dynamic(p, dst, value.w[1], count, line);
-    sw_write_slot(v->slots[0], tag);
-    sw_write_slot(v->slots[2], count);
+    int n = sw_type_nvals(p, v->type);
+    int tags = n - 2;
+    if (value.n != n)
+        cf_die(line, "swift: optional aggregate has the wrong shape");
+    uint16_t count = sw_optional_safe_count_wires(p, v->type, value, line);
+    uint16_t dst = sw_read_slot(v->slots[tags]);
+    sw_array_copy_dynamic(p, dst, value.w[n - 2], count, line);
+    for (int i = 0; i < tags; i++)
+        sw_write_slot(v->slots[i], value.w[i]);
+    sw_write_slot(v->slots[n - 1], count);
 }
 
 static int sw_is_param(SwiftParser *p, int type) {
@@ -1945,11 +1990,7 @@ static int sw_parse_type(SwiftParser *p) {
             !strcmp(p->lex.t.text, "??"))) {
         if (p->generic_decl >= 0 && sw_is_param(p, t))
             cf_die(line, "swift: optional generic type parameter is not in the S8a subset");
-        if (sw_is_optional(p, t) && sw_optional_aggregate_inner(p, t) >= 0)
-            cf_die(line, "swift: nested optional String/array is not in the S11a subset");
         int twice = !strcmp(p->lex.t.text, "??");
-        if (twice && (sw_is_string(p, t) || sw_is_array(p, t)))
-            cf_die(line, "swift: nested optional String/array is not in the S11a subset");
         sw_next(&p->lex);
         t = sw_type_intern(p, SW_T_OPTIONAL, 0, t);
         if (twice) t = sw_type_intern(p, SW_T_OPTIONAL, 0, t);
@@ -2037,8 +2078,6 @@ static int sw_subst_type(SwiftParser *p, int t, const int *args, int nargs) {
     }
     if (p->types[t].kind == SW_T_OPTIONAL) {
         int inner = sw_subst_type(p, p->types[t].inner, args, nargs);
-        if (sw_is_optional(p, inner) && sw_optional_aggregate_inner(p, inner) >= 0)
-            cf_die(0, "swift: nested optional String/array is not in the S11a subset");
         return sw_type_intern(p, SW_T_OPTIONAL, 0, inner);
     }
     return t;
@@ -2432,6 +2471,60 @@ static void sw_write_var(SwiftParser *p, SwVar *v, SwVal value) {
     value = sw_convert(p, value, v->type, p->lex.t.line);
     for (int i = 0; i < v->n; i++)
         sw_write_slot(v->slots[i], i < value.n ? value.w[i] : sw_const(0));
+}
+
+static int sw_lv_valid(SwVal v) {
+    return v.lv_mem || v.lv_var != NULL;
+}
+
+/* S10a/S10b/S12: a local variable's own String/array storage can be mutated
+ * in place; a field (or an optional payload inside a local) gets a private
+ * copy so sibling copies keep their old arena block. */
+static int sw_lv_direct_local(SwiftParser *p, SwVal v) {
+    (void)p;
+    return !v.lv_mem && v.lv_var && v.lv_off == 0 &&
+           v.lv_var->type == v.type;
+}
+
+static void sw_lv_store_wires(SwiftParser *p, SwVal lv, SwVal value, int line) {
+    (void)p;
+    if (!sw_lv_valid(lv))
+        cf_die(line, "swift: assignment target is not an lvalue");
+    if (value.n != lv.n)
+        cf_die(line, "swift: assigned value has the wrong shape");
+    if (lv.lv_mem) {
+        uint8_t aux = sw_mem_aux_i64();
+        for (int j = 0; j < lv.n; j++)
+            sw_node(OP_MEM_ST, 0, aux, lv.lv_base, WIRE_NONE, value.w[j],
+                    lv.lv_byte_off + j * 8);
+        return;
+    }
+    if (lv.lv_off < 0 || lv.lv_off + lv.n > SW_MAX_WIRES)
+        cf_die(line, "swift: lvalue slot offset is out of bounds");
+    for (int j = 0; j < lv.n; j++)
+        sw_write_slot(lv.lv_var->slots[lv.lv_off + j], value.w[j]);
+}
+
+/* Store through an lvalue, giving String/array/optional-aggregate fields
+ * fresh immutable field-arena storage for value semantics. */
+static void sw_lv_store_value(SwiftParser *p, SwVal lv, SwVal value, int line) {
+    if (!sw_lv_valid(lv))
+        cf_die(line, "swift: assignment target is not an lvalue");
+    value = sw_convert(p, value, lv.type, line);
+    if (value.n != lv.n)
+        cf_die(line, "swift: assigned value has the wrong shape");
+    if (sw_lv_direct_local(p, lv) && sw_is_string(p, lv.type)) {
+        sw_string_store(p, lv.lv_var, value, line);
+        return;
+    }
+    if (sw_lv_direct_local(p, lv) && sw_is_array(p, lv.type)) {
+        sw_array_store(p, lv.lv_var, value, line);
+        return;
+    }
+    if (sw_is_string(p, lv.type) || sw_is_array(p, lv.type) ||
+        sw_optional_aggregate_leaf(p, lv.type) >= 0)
+        value = sw_copy_aggregate_field(p, value, lv.type, line);
+    sw_lv_store_wires(p, lv, value, line);
 }
 
 static SwVar *sw_find_var(SwiftParser *p, const char *name) {
@@ -2836,19 +2929,18 @@ static void sw_detach_return(SwiftParser *p, int ret_type, SwVal *r, int line) {
         sw_array_copy_dynamic(p, dst, r->w[0], r->w[1], line);
         r->w[0] = dst;
     } else {
-        int inner = sw_optional_aggregate_inner(p, ret_type);
-        if (inner < 0) return;
-        if (r->n != 3) cf_die(line, "swift: malformed optional aggregate return");
-        uint32_t off = sw_is_string(p, inner)
+        int leaf = sw_optional_aggregate_leaf(p, ret_type);
+        if (leaf < 0) return;
+        int n = sw_type_nvals(p, ret_type);
+        if (r->n != n) cf_die(line, "swift: malformed optional aggregate return");
+        uint32_t off = sw_is_string(p, leaf)
             ? sw_string_alloc_site(p, SW_MAX_STRING, "optional string return", line)
             : sw_array_alloc_site(p, SW_MAX_ARRAY, "optional array return", line);
-        uint16_t tag = r->w[0];
-        uint16_t count = sw_node(OP_MUX, FLAG_PURE, 0, r->w[2], sw_const(0),
-                                 tag, 0);
+        uint16_t count = sw_optional_safe_count_wires(p, ret_type, *r, line);
         uint16_t dst = sw_glob_addr(off);
-        sw_array_copy_dynamic(p, dst, r->w[1], count, line);
-        r->w[1] = dst;
-        r->w[2] = count;
+        sw_array_copy_dynamic(p, dst, r->w[n - 2], count, line);
+        r->w[n - 2] = dst;
+        r->w[n - 1] = count;
     }
 }
 
@@ -3978,15 +4070,118 @@ static SwVal sw_void_value(void) {
     return v;
 }
 
+static uint16_t sw_field_arena_alloc_words(SwiftParser *p, uint16_t words,
+                                            int line) {
+    (void)line;
+    sw_ensure_field_arena(p);
+    uint8_t aux = sw_mem_aux_i64();
+    uint16_t counter = sw_glob_addr(p->field_arena_off);
+    uint16_t used = sw_node(OP_MEM_LD, FLAG_PURE, aux, counter, WIRE_NONE,
+                            WIRE_NONE, 0);
+    uint16_t bytes = sw_node(OP_SHL_IMM, FLAG_PURE, 3, words, WIRE_NONE,
+                             WIRE_NONE, 0);
+    cf_ir_set_node_bits(bytes, 64, true);
+    uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, used, bytes, WIRE_NONE, 0);
+    sw_node(OP_MEM_ST, 0, aux, counter, WIRE_NONE, next, 0);
+    uint16_t region = sw_node(OP_ADD_IMM, FLAG_PURE, 0, counter, WIRE_NONE,
+                              WIRE_NONE, 8);
+    return sw_node(OP_ADD, FLAG_PURE, 0, region, used, WIRE_NONE, 0);
+}
+
+static void sw_array_forget_capacity(SwiftParser *p, SwVar *v);
+
+typedef struct {
+    SwVal lv;
+    SwVar tmp;
+    SwVar *var;
+    int cow;
+} SwArrayMut;
+
+/* S12: array field/optional receivers get a private writable field-arena
+ * block holding the current elements; mutating methods run on that copy and
+ * write its pointer/count back to the lvalue. Direct local variables keep
+ * their private in-place storage. */
 static void sw_array_receiver_ok(SwiftParser *p, SwVal v, const char *name,
-                                 int line) {
+                                 int line, SwArrayMut *m) {
+    memset(m, 0, sizeof(*m));
     if (v.n != 2) cf_die(line, "swift: malformed array value");
-    if (!v.lv_var)
+    if (!sw_is_array(p, v.type))
+        cf_die(line, "swift: array method '%s' requires an array value", name);
+    if (!sw_lv_valid(v))
         cf_die(line, "swift: array method '%s' requires an array variable in "
                "the S6e subset", name);
-    if (v.lv_off != 0 || !sw_is_array(p, v.lv_var->type))
-        cf_die(line, "swift: array method '%s' on a field is not in the S10b "
-               "subset; copy the field to a local variable first", name);
+    if (p->in_value_method && !p->in_mutating_method && v.lv_var &&
+        !strcmp(v.lv_var->name, "self"))
+        cf_die(line, "swift: mutating self in struct/enum methods requires 'mutating'");
+    if (sw_lv_direct_local(p, v) && sw_is_array(p, v.lv_var->type)) {
+        m->lv = v;
+        m->var = v.lv_var;
+        m->cow = 0;
+        sw_array_forget_capacity(p, m->var);
+        return;
+    }
+    m->lv = v;
+    m->cow = 1;
+    memset(&m->tmp, 0, sizeof(m->tmp));
+    m->tmp.type = v.type;
+    m->tmp.n = 2;
+    m->tmp.slots[0] = sw_new_slot(p->core);
+    m->tmp.slots[1] = sw_new_slot(p->core);
+    uint16_t count = v.w[1];
+    uint16_t words = sw_node(OP_ADD, FLAG_PURE, 0, count, sw_const(1),
+                             WIRE_NONE, 0);
+    uint16_t dst = sw_field_arena_alloc_words(p, words, line);
+    sw_array_copy_dynamic(p, dst, v.w[0], count, line);
+    sw_write_slot(m->tmp.slots[0], dst);
+    sw_write_slot(m->tmp.slots[1], count);
+    m->var = &m->tmp;
+}
+
+static void sw_array_mut_commit(SwiftParser *p, SwArrayMut *m, int line) {
+    if (!m->cow) return;
+    SwVal updated;
+    memset(&updated, 0, sizeof(updated));
+    updated.type = m->lv.type;
+    updated.n = 2;
+    updated.w[0] = sw_read_slot(m->tmp.slots[0]);
+    updated.w[1] = sw_read_slot(m->tmp.slots[1]);
+    sw_lv_store_wires(p, m->lv, updated, line);
+}
+
+/* S12: element assignment through a field or optional aggregate lvalue uses
+ * the same private field-arena copy as the mutating array methods. */
+static void sw_array_assign_lvalue(SwiftParser *p, SwVal recv, SwVal index,
+                                   SwVal value, int line) {
+    if (recv.n != 2 || !sw_is_array(p, recv.type))
+        cf_die(line, "swift: subscript requires an array value");
+    if (!sw_lv_valid(recv))
+        cf_die(line, "swift: array subscript assignment requires a variable or field");
+    index = sw_convert(p, index, SW_TYPE_INT, line);
+    value = sw_convert(p, value, SW_TYPE_INT, line);
+    uint16_t iw = sw_int_wire(p, index, "array subscript", line);
+    uint16_t vw = sw_int_wire(p, value, "array element", line);
+    int capacity = p->types[recv.type].inner;
+    sw_array_check_index(p, capacity, index, line);
+    if (sw_lv_direct_local(p, recv) && sw_is_array(p, recv.lv_var->type)) {
+        uint16_t base = sw_read_slot(recv.lv_var->slots[0]);
+        uint16_t addr = sw_array_elem_addr(p, base, iw, line);
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), addr, WIRE_NONE, vw, 0);
+        return;
+    }
+    uint16_t count = recv.w[1];
+    uint16_t words = sw_node(OP_ADD, FLAG_PURE, 0, count, sw_const(1),
+                             WIRE_NONE, 0);
+    uint16_t base = sw_field_arena_alloc_words(p, words, line);
+    sw_array_copy_dynamic(p, base, recv.w[0], count, line);
+    uint16_t addr = sw_array_elem_addr(p, base, iw, line);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), addr, WIRE_NONE, vw, 0);
+    SwVal updated;
+    memset(&updated, 0, sizeof(updated));
+    updated.type = recv.type;
+    updated.n = 2;
+    updated.w[0] = base;
+    updated.w[1] = count;
+    sw_lv_store_wires(p, recv, updated, line);
 }
 
 /* A count-changing method invalidates the literal capacity as a static bound
@@ -4089,7 +4284,8 @@ static SwVal sw_array_contains(SwiftParser *p, SwVal v, int line) {
 }
 
 static SwVal sw_array_append(SwiftParser *p, SwVal v, int line) {
-    sw_array_receiver_ok(p, v, "append", line);
+    SwArrayMut m;
+    sw_array_receiver_ok(p, v, "append", line, &m);
     SwVal args[64];
     unsigned nargs = 0;
     sw_parse_call_args(p, args, &nargs, line);
@@ -4097,8 +4293,7 @@ static SwVal sw_array_append(SwiftParser *p, SwVal v, int line) {
         cf_die(line, "swift: 'append' expects 1 argument, got %u", nargs);
     SwVal item = sw_convert(p, args[0], SW_TYPE_INT, line);
     uint16_t word = sw_int_wire(p, item, "append element", line);
-    SwVar *var = v.lv_var;
-    sw_array_forget_capacity(p, var);
+    SwVar *var = m.var;
     uint16_t base = sw_read_slot(var->slots[0]);
     uint16_t count = sw_read_slot(var->slots[1]);
     uint32_t body = cf_new_label(line);
@@ -4113,18 +4308,19 @@ static SwVal sw_array_append(SwiftParser *p, SwVal v, int line) {
     sw_write_slot(var->slots[1], sw_node(OP_ADD, FLAG_PURE, 0, count,
                                          sw_const(1), WIRE_NONE, 0));
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    sw_array_mut_commit(p, &m, line);
     return sw_void_value();
 }
 
 static SwVal sw_array_remove_last(SwiftParser *p, SwVal v, int line) {
-    sw_array_receiver_ok(p, v, "removeLast", line);
+    SwArrayMut m;
+    sw_array_receiver_ok(p, v, "removeLast", line, &m);
     SwVal args[64];
     unsigned nargs = 0;
     sw_parse_call_args(p, args, &nargs, line);
     if (nargs != 0)
         cf_die(line, "swift: 'removeLast' expects no arguments, got %u", nargs);
-    SwVar *var = v.lv_var;
-    sw_array_forget_capacity(p, var);
+    SwVar *var = m.var;
     unsigned slot = sw_new_slot(p->core);
     sw_write_slot(slot, sw_const(0));
     uint16_t base = sw_read_slot(var->slots[0]);
@@ -4144,6 +4340,7 @@ static SwVal sw_array_remove_last(SwiftParser *p, SwVal v, int line) {
     sw_write_slot(slot, word);
     sw_write_slot(var->slots[1], next_count);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    sw_array_mut_commit(p, &m, line);
     SwVal out;
     memset(&out, 0, sizeof(out));
     out.type = SW_TYPE_INT;
@@ -4153,7 +4350,8 @@ static SwVal sw_array_remove_last(SwiftParser *p, SwVal v, int line) {
 }
 
 static SwVal sw_array_insert(SwiftParser *p, SwVal v, int line) {
-    sw_array_receiver_ok(p, v, "insert", line);
+    SwArrayMut m;
+    sw_array_receiver_ok(p, v, "insert", line, &m);
     SwVal args[64];
     unsigned nargs = 0;
     sw_parse_call_args(p, args, &nargs, line);
@@ -4163,8 +4361,7 @@ static SwVal sw_array_insert(SwiftParser *p, SwVal v, int line) {
     uint16_t word = sw_int_wire(p, item, "insert element", line);
     SwVal pos = sw_convert(p, args[1], SW_TYPE_INT, line);
     uint16_t idx = sw_int_wire(p, pos, "insert index", line);
-    SwVar *var = v.lv_var;
-    sw_array_forget_capacity(p, var);
+    SwVar *var = m.var;
     uint16_t base = sw_read_slot(var->slots[0]);
     uint16_t count = sw_read_slot(var->slots[1]);
     uint32_t shift = cf_new_label(line);
@@ -4205,11 +4402,13 @@ static SwVal sw_array_insert(SwiftParser *p, SwVal v, int line) {
     sw_write_slot(var->slots[1], sw_node(OP_ADD, FLAG_PURE, 0, count,
                                          sw_const(1), WIRE_NONE, 0));
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    sw_array_mut_commit(p, &m, line);
     return sw_void_value();
 }
 
 static SwVal sw_array_remove_at(SwiftParser *p, SwVal v, int line) {
-    sw_array_receiver_ok(p, v, "remove", line);
+    SwArrayMut m;
+    sw_array_receiver_ok(p, v, "remove", line, &m);
     SwVal args[64];
     unsigned nargs = 0;
     sw_parse_call_args(p, args, &nargs, line);
@@ -4217,8 +4416,7 @@ static SwVal sw_array_remove_at(SwiftParser *p, SwVal v, int line) {
         cf_die(line, "swift: 'remove(at:)' expects 1 argument, got %u", nargs);
     SwVal pos = sw_convert(p, args[0], SW_TYPE_INT, line);
     uint16_t idx = sw_int_wire(p, pos, "remove index", line);
-    SwVar *var = v.lv_var;
-    sw_array_forget_capacity(p, var);
+    SwVar *var = m.var;
     uint16_t base = sw_read_slot(var->slots[0]);
     uint16_t count = sw_read_slot(var->slots[1]);
     unsigned slot = sw_new_slot(p->core);
@@ -4260,6 +4458,7 @@ static SwVal sw_array_remove_at(SwiftParser *p, SwVal v, int line) {
     sw_write_slot(var->slots[1], sw_node(OP_SUB, FLAG_PURE, 0, count,
                                          sw_const(1), WIRE_NONE, 0));
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    sw_array_mut_commit(p, &m, line);
     SwVal out;
     memset(&out, 0, sizeof(out));
     out.type = SW_TYPE_INT;
@@ -4269,14 +4468,15 @@ static SwVal sw_array_remove_at(SwiftParser *p, SwVal v, int line) {
 }
 
 static SwVal sw_array_remove_all(SwiftParser *p, SwVal v, int line) {
-    sw_array_receiver_ok(p, v, "removeAll", line);
+    SwArrayMut m;
+    sw_array_receiver_ok(p, v, "removeAll", line, &m);
     SwVal args[64];
     unsigned nargs = 0;
     sw_parse_call_args(p, args, &nargs, line);
     if (nargs != 0)
         cf_die(line, "swift: 'removeAll' expects no arguments, got %u", nargs);
-    sw_array_forget_capacity(p, v.lv_var);
-    sw_write_slot(v.lv_var->slots[1], sw_const(0));
+    sw_write_slot(m.var->slots[1], sw_const(0));
+    sw_array_mut_commit(p, &m, line);
     return sw_void_value();
 }
 
@@ -5426,6 +5626,15 @@ static SwVal sw_postfix(SwiftParser *p) {
             out.type = inner;
             out.n = n;
             for (int i = 0; i < n; i++) out.w[i] = v.w[1 + i];
+            if (v.lv_var) {
+                out.lv_var = v.lv_var;
+                out.lv_off = v.lv_off + 1;
+            }
+            if (v.lv_mem) {
+                out.lv_mem = 1;
+                out.lv_base = v.lv_base;
+                out.lv_byte_off = v.lv_byte_off + 8;
+            }
             v = out;
             continue;
         }
@@ -5617,7 +5826,11 @@ static SwVal sw_postfix(SwiftParser *p) {
             int fi = sw_class_field_index(cd, field);
             if (fi >= 0 && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))) {
                 if (v.n != 1) cf_die(line, "swift: malformed class value");
-                v = sw_class_load_field(p, cd, fi, v.w[0], line);
+                uint16_t obj = v.w[0];
+                v = sw_class_load_field(p, cd, fi, obj, line);
+                v.lv_mem = 1;
+                v.lv_base = obj;
+                v.lv_byte_off = cd->field_off[fi] * 8;
                 continue;
             }
             int mi = sw_class_method_index(cd, field);
@@ -5680,6 +5893,11 @@ static SwVal sw_postfix(SwiftParser *p) {
             if (v.lv_var) {
                 out.lv_var = v.lv_var;
                 out.lv_off = v.lv_off + sd->field_off[fi];
+            }
+            if (v.lv_mem) {
+                out.lv_mem = 1;
+                out.lv_base = v.lv_base;
+                out.lv_byte_off = v.lv_byte_off + sd->field_off[fi] * 8;
             }
             v = out;
             continue;
@@ -5760,6 +5978,56 @@ static SwVal sw_unary(SwiftParser *p) {
         return r;
     }
     return sw_postfix(p);
+}
+
+/* S12: structural equality for nested optionals, with content comparison at
+ * String/[Int] leaves. A value is equal when both tags are absent, or both
+ * are present and the payloads compare equal recursively. */
+static uint16_t sw_equal_value_wire(SwiftParser *p, int type, SwVal a, SwVal b,
+                                    int line) {
+    if (sw_is_optional(p, type)) {
+        int inner = p->types[type].inner;
+        int n = sw_type_nvals(p, inner);
+        if (a.n != 1 + n || b.n != 1 + n)
+            cf_die(line, "swift: malformed optional comparison");
+        uint16_t a_some = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                                  a.w[0], sw_const(0), WIRE_NONE, 0);
+        uint16_t b_some = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                                  b.w[0], sw_const(0), WIRE_NONE, 0);
+        uint16_t both_none = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0,
+            sw_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0, a_some, WIRE_NONE, WIRE_NONE, 0),
+            sw_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0, b_some, WIRE_NONE, WIRE_NONE, 0),
+            WIRE_NONE, 0);
+        uint16_t both_some = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0,
+                                     a_some, b_some, WIRE_NONE, 0);
+        SwVal ap, bp;
+        memset(&ap, 0, sizeof(ap));
+        memset(&bp, 0, sizeof(bp));
+        ap.type = bp.type = inner;
+        ap.n = bp.n = n;
+        for (int i = 0; i < n; i++) {
+            ap.w[i] = a.w[1 + i];
+            bp.w[i] = b.w[1 + i];
+        }
+        uint16_t inner_eq = sw_equal_value_wire(p, inner, ap, bp, line);
+        return sw_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, both_none,
+                       sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, both_some,
+                               inner_eq, WIRE_NONE, 0), WIRE_NONE, 0);
+    }
+    if (sw_is_string(p, type))
+        return sw_string_compare(p, a, b, "==", line).w[0];
+    if (sw_is_array(p, type))
+        return sw_array_equal_wire(p, a, b, line);
+    int n = sw_type_nvals(p, type);
+    if (a.n != n || b.n != n)
+        cf_die(line, "swift: comparison value has the wrong shape");
+    uint16_t eq = sw_const(1);
+    for (int i = 0; i < n; i++) {
+        uint16_t c = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                             a.w[i], b.w[i], WIRE_NONE, 0);
+        eq = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, eq, c, WIRE_NONE, 0);
+    }
+    return eq;
 }
 
 static SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
@@ -5870,49 +6138,10 @@ static SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
         if (sw_is_optional(p, left.type) && sw_is_optional(p, right.type)) {
             if (p->types[left.type].inner != p->types[right.type].inner)
                 cf_die(line, "swift: comparing optionals of different types");
-            int inner = p->types[left.type].inner;
-            int n = sw_type_nvals(p, inner);
-            if (left.n != 1 + n || right.n != 1 + n)
+            int n = sw_type_nvals(p, left.type);
+            if (left.n != n || right.n != n)
                 cf_die(line, "swift: malformed optional comparison");
-            uint16_t eq;
-            if (sw_is_string(p, inner) || sw_is_array(p, inner)) {
-                if (n != 2)
-                    cf_die(line, "swift: malformed optional aggregate comparison");
-                SwVal lp, rp;
-                memset(&lp, 0, sizeof(lp));
-                memset(&rp, 0, sizeof(rp));
-                lp.type = rp.type = inner;
-                lp.n = rp.n = 2;
-                lp.w[0] = left.w[1];
-                lp.w[1] = left.w[2];
-                rp.w[0] = right.w[1];
-                rp.w[1] = right.w[2];
-                uint16_t content = sw_is_string(p, inner)
-                    ? sw_string_compare(p, lp, rp, "==", line).w[0]
-                    : sw_array_equal_wire(p, lp, rp, line);
-                uint16_t both_nil = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0,
-                    sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, left.w[0],
-                            sw_const(0), WIRE_NONE, 0),
-                    sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, right.w[0],
-                            sw_const(0), WIRE_NONE, 0), WIRE_NONE, 0);
-                uint16_t both_some = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0,
-                    sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, left.w[0],
-                            sw_const(1), WIRE_NONE, 0),
-                    sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, right.w[0],
-                            sw_const(1), WIRE_NONE, 0), WIRE_NONE, 0);
-                eq = sw_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, both_nil,
-                             sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0,
-                                     both_some, content, WIRE_NONE, 0),
-                             WIRE_NONE, 0);
-            } else {
-                eq = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
-                             left.w[0], right.w[0], WIRE_NONE, 0);
-                for (int i = 1; i <= n; i++) {
-                    uint16_t c = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
-                                         left.w[i], right.w[i], WIRE_NONE, 0);
-                    eq = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, eq, c, WIRE_NONE, 0);
-                }
-            }
+            uint16_t eq = sw_equal_value_wire(p, left.type, left, right, line);
             if (!strcmp(op, "==")) r.w[0] = eq;
             else r.w[0] = sw_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0, eq,
                                   WIRE_NONE, WIRE_NONE, 0);
@@ -6190,22 +6419,22 @@ static void sw_add_local(SwiftParser *p, const char *name, int type, SwVal value
         sw_string_store(p, v, value, line);
         return;
     }
-    int opt_inner = sw_optional_aggregate_inner(p, type);
-    if (opt_inner >= 0) {
-        uint32_t off = sw_is_string(p, opt_inner)
+    int opt_leaf = sw_optional_aggregate_leaf(p, type);
+    if (opt_leaf >= 0) {
+        int tags = n - 2;
+        uint32_t off = sw_is_string(p, opt_leaf)
             ? sw_string_alloc_site(p, SW_MAX_STRING, "optional string local", line)
             : sw_array_alloc_site(p, SW_MAX_ARRAY, "optional array local", line);
         value = sw_convert(p, value, type, line);
-        if (value.n != 3)
+        if (value.n != n)
             cf_die(line, "swift: malformed optional aggregate value");
-        uint16_t tag = value.w[0];
-        uint16_t count = sw_node(OP_MUX, FLAG_PURE, 0, value.w[2],
-                                 sw_const(0), tag, 0);
+        uint16_t count = sw_optional_safe_count_wires(p, type, value, line);
         uint16_t dst = sw_glob_addr(off);
-        sw_array_copy_dynamic(p, dst, value.w[1], count, line);
-        sw_write_slot(v->slots[0], tag);
-        sw_write_slot(v->slots[1], dst);
-        sw_write_slot(v->slots[2], count);
+        sw_array_copy_dynamic(p, dst, value.w[n - 2], count, line);
+        for (int i = 0; i < tags; i++)
+            sw_write_slot(v->slots[i], value.w[i]);
+        sw_write_slot(v->slots[tags], dst);
+        sw_write_slot(v->slots[tags + 1], count);
         return;
     }
     sw_write_var(p, v, value);
@@ -6305,7 +6534,7 @@ static void sw_assign_pattern(SwiftParser *p, const SwPat *pat, int node,
             (void)line;
             return;
         }
-        if (sw_optional_aggregate_inner(p, v->type) >= 0) {
+        if (sw_optional_aggregate_leaf(p, v->type) >= 0) {
             sw_store_optional_aggregate(p, v, cv, n->line);
             (void)line;
             return;
@@ -6991,6 +7220,141 @@ static void sw_for(SwiftParser *p) {
     cf_die(line, "swift: for loop requires a range or array value");
 }
 
+/* S12: assignment statements whose lvalue chain uses force-unwrap (possibly
+ * with fields/subscripts) need the lvalue descriptor before evaluating the
+ * RHS. A small lexer lookahead selects that path without disturbing the
+ * existing direct-variable assignment fast paths. */
+static int sw_new_lvalue_ahead(const SwLexer *lex) {
+    SwLexer tmp = *lex;
+    if (tmp.t.kind != SW_ID) return 0;
+    sw_next(&tmp);
+    int saw_field = 0, saw_bang = 0, saw_subscript = 0;
+    for (;;) {
+        if (tmp.t.kind == SW_SYM && !strcmp(tmp.t.text, ".")) {
+            sw_next(&tmp);
+            if (tmp.t.kind != SW_ID && tmp.t.kind != SW_INT) return 0;
+            saw_field = 1;
+            sw_next(&tmp);
+            continue;
+        }
+        if (tmp.t.kind == SW_SYM && !strcmp(tmp.t.text, "!")) {
+            saw_bang = 1;
+            sw_next(&tmp);
+            continue;
+        }
+        if (tmp.t.kind == SW_SYM && !strcmp(tmp.t.text, "[")) {
+            saw_subscript = 1;
+            int depth = 0;
+            do {
+                if (tmp.t.kind == SW_EOF) return 0;
+                if (tmp.t.kind == SW_SYM && !strcmp(tmp.t.text, "[")) depth++;
+                if (tmp.t.kind == SW_SYM && !strcmp(tmp.t.text, "]")) depth--;
+                sw_next(&tmp);
+            } while (depth > 0);
+            continue;
+        }
+        break;
+    }
+    if (tmp.t.kind != SW_SYM) return 0;
+    if (!strcmp(tmp.t.text, "="))
+        return saw_bang || (saw_field && saw_subscript);
+    if (!strcmp(tmp.t.text, "+=") || !strcmp(tmp.t.text, "-=") ||
+        !strcmp(tmp.t.text, "*=") || !strcmp(tmp.t.text, "/="))
+        return saw_bang || saw_field;
+    return 0;
+}
+
+/* Parse a field/force-unwrap lvalue chain, returning the loaded current value
+ * plus its slot or indirect-memory destination descriptor. */
+static SwVal sw_parse_place_base(SwiftParser *p, int *saw_field, int *saw_bang) {
+    if (p->lex.t.kind != SW_ID)
+        cf_die(p->lex.t.line, "swift: expected a variable in assignment");
+    SwToken name = p->lex.t;
+    SwVar *plain = sw_find_var(p, name.text);
+    if (!plain) cf_die(name.line, "swift: unknown variable '%s'", name.text);
+    if (plain->is_pending)
+        cf_die(name.line, "swift: cannot assign to async let value '%s'", plain->name);
+    SwVal v = sw_read_var(p, plain);
+    sw_next(&p->lex);
+    for (;;) {
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "!")) {
+            int line = p->lex.t.line;
+            sw_next(&p->lex);
+            if (!sw_is_optional(p, v.type))
+                cf_die(line, "swift: postfix '!' requires an optional value");
+            int inner = p->types[v.type].inner;
+            int n = sw_type_nvals(p, inner);
+            if (v.n != 1 + n)
+                cf_die(line, "swift: optional value has the wrong shape");
+            SwVal out;
+            memset(&out, 0, sizeof(out));
+            out.type = inner;
+            out.n = n;
+            for (int i = 0; i < n; i++) out.w[i] = v.w[1 + i];
+            if (v.lv_var) {
+                out.lv_var = v.lv_var;
+                out.lv_off = v.lv_off + 1;
+            }
+            if (v.lv_mem) {
+                out.lv_mem = 1;
+                out.lv_base = v.lv_base;
+                out.lv_byte_off = v.lv_byte_off + 8;
+            }
+            v = out;
+            *saw_bang = 1;
+            continue;
+        }
+        if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "."))) break;
+        int line = p->lex.t.line;
+        sw_next(&p->lex);
+        if (p->lex.t.kind != SW_ID && p->lex.t.kind != SW_INT)
+            cf_die(line, "swift: expected a field name after '.'");
+        char field[48];
+        snprintf(field, sizeof(field), "%s", p->lex.t.text);
+        sw_next(&p->lex);
+        if (sw_is_struct(p, v.type)) {
+            SwStruct *sd = &p->structs[p->types[v.type].ref];
+            int fi = -1;
+            for (int i = 0; i < sd->nfields; i++)
+                if (!strcmp(sd->fields[i].name, field)) { fi = i; break; }
+            if (fi < 0)
+                cf_die(line, "swift: struct '%s' has no field '%s'", sd->name, field);
+            int fn = sw_type_nvals(p, sd->fields[fi].type);
+            SwVal out;
+            memset(&out, 0, sizeof(out));
+            out.type = sd->fields[fi].type;
+            out.n = fn;
+            for (int j = 0; j < fn; j++)
+                out.w[j] = v.w[sd->field_off[fi] + j];
+            if (v.lv_var) {
+                out.lv_var = v.lv_var;
+                out.lv_off = v.lv_off + sd->field_off[fi];
+            }
+            if (v.lv_mem) {
+                out.lv_mem = 1;
+                out.lv_base = v.lv_base;
+                out.lv_byte_off = v.lv_byte_off + sd->field_off[fi] * 8;
+            }
+            v = out;
+        } else if (sw_is_class(p, v.type)) {
+            if (v.n != 1) cf_die(line, "swift: malformed class value");
+            SwClass *cd = &p->classes[p->types[v.type].ref];
+            int fi = sw_class_field_index(cd, field);
+            if (fi < 0)
+                cf_die(line, "swift: class '%s' has no field '%s'", cd->name, field);
+            uint16_t obj = v.w[0];
+            v = sw_class_load_field(p, cd, fi, obj, line);
+            v.lv_mem = 1;
+            v.lv_base = obj;
+            v.lv_byte_off = cd->field_off[fi] * 8;
+        } else {
+            cf_die(line, "swift: member assignment on a non-struct value");
+        }
+        *saw_field = 1;
+    }
+    return v;
+}
+
 static void sw_stmt(SwiftParser *p) {
     SwToken tok = p->lex.t;
     if (tok.kind == SW_SYM && !strcmp(tok.text, ";")) {
@@ -7132,6 +7496,83 @@ static void sw_stmt(SwiftParser *p) {
         sw_assign_pattern(p, &pat, root, value, value.type, tok.line);
         return;
     }
+    /* S12: force-unwrapped/field/subscript lvalue chains. */
+    if (tok.kind == SW_ID && sw_new_lvalue_ahead(&p->lex)) {
+        int saw_field = 0, saw_bang = 0;
+        SwVal lv = sw_parse_place_base(p, &saw_field, &saw_bang);
+        SwVar *rootv = sw_find_var(p, tok.text);
+        if (p->in_value_method && !p->in_mutating_method && rootv &&
+            (sw_is_struct(p, rootv->type) || sw_is_enum(p, rootv->type)))
+            cf_die(tok.line,
+                   "swift: mutating self in struct/enum methods requires 'mutating'");
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) {
+            int line = p->lex.t.line;
+            sw_next(&p->lex);
+            SwVal index = sw_expr(p, 1);
+            sw_expect_sym(p, "]");
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "=")) {
+                sw_next(&p->lex);
+                SwVal value = sw_expr(p, 1);
+                (void)sw_accept_sym(p, ";");
+                sw_array_assign_lvalue(p, lv, index, value, line);
+                return;
+            }
+            if (p->lex.t.kind == SW_SYM &&
+                (!strcmp(p->lex.t.text, "+=") || !strcmp(p->lex.t.text, "-=") ||
+                 !strcmp(p->lex.t.text, "*=") || !strcmp(p->lex.t.text, "/=")))
+                cf_die(p->lex.t.line,
+                       "swift: array element compound assignment is not in the S6a subset");
+            cf_die(line, "swift: expected '=' after lvalue subscript");
+        }
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "=")) {
+            int line = p->lex.t.line;
+            sw_next(&p->lex);
+            SwVal value = sw_expr(p, 1);
+            (void)sw_accept_sym(p, ";");
+            sw_lv_store_value(p, lv, value, line);
+            return;
+        }
+        if (p->lex.t.kind == SW_SYM &&
+            (!strcmp(p->lex.t.text, "+=") || !strcmp(p->lex.t.text, "-=") ||
+             !strcmp(p->lex.t.text, "*=") || !strcmp(p->lex.t.text, "/="))) {
+            int line = p->lex.t.line;
+            char op[4];
+            snprintf(op, sizeof(op), "%s", p->lex.t.text);
+            sw_next(&p->lex);
+            SwVal rhs = sw_expr(p, 1);
+            (void)sw_accept_sym(p, ";");
+            if (sw_is_string(p, lv.type)) {
+                if (strcmp(op, "+=") != 0)
+                    cf_die(line, "swift: operator '%s' is not supported for String in the S7e subset", op);
+                SwVal add = sw_convert(p, rhs, SW_TYPE_STRING, line);
+                if (add.n != 2) cf_die(line, "swift: malformed String value");
+                SwVal sum = sw_string_concat(p, lv, add, line);
+                sw_lv_store_value(p, lv, sum, line);
+                return;
+            }
+            if (lv.type == SW_TYPE_INT) {
+                uint16_t a = sw_int_wire(p, lv, op, line);
+                SwVal rv = sw_convert(p, rhs, SW_TYPE_INT, line);
+                uint16_t b = sw_int_wire(p, rv, op, line);
+                SwVal result;
+                memset(&result, 0, sizeof(result));
+                result.type = SW_TYPE_INT;
+                result.n = 1;
+                if (!strcmp(op, "+="))
+                    result.w[0] = sw_node(OP_ADD, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
+                else if (!strcmp(op, "-="))
+                    result.w[0] = sw_node(OP_SUB, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
+                else if (!strcmp(op, "*="))
+                    result.w[0] = sw_node(OP_MUL, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
+                else
+                    result.w[0] = sw_node(OP_SDIV, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
+                sw_lv_store_value(p, lv, result, line);
+                return;
+            }
+            cf_die(line, "swift: compound assignment requires an Int or String lvalue");
+        }
+        cf_die(tok.line, "swift: expected assignment after lvalue");
+    }
     /* Assignment (possibly to a nested/tuple field) or expression statement. */
     if (tok.kind == SW_ID) {
         SwSave array_save = {p->lex.pos, p->lex.line, p->lex.t};
@@ -7215,7 +7656,7 @@ static void sw_stmt(SwiftParser *p) {
                 sw_array_store(p, v, value, path_line);
                 return;
             }
-            if (sw_optional_aggregate_inner(p, v->type) >= 0) {
+            if (sw_optional_aggregate_leaf(p, v->type) >= 0) {
                 if (path_n != 0)
                     cf_die(path_line, "swift: optional members are not assignable");
                 sw_store_optional_aggregate(p, v, value, path_line);
@@ -7912,8 +8353,6 @@ static int sw_subst_protocol_type(SwiftParser *p, int t, int naliases,
     if (p->types[t].kind == SW_T_OPTIONAL) {
         int inner = sw_subst_protocol_type(p, p->types[t].inner, naliases,
                                            alias_names, alias_types, line);
-        if (sw_is_optional(p, inner) && sw_optional_aggregate_inner(p, inner) >= 0)
-            cf_die(line, "swift: nested optional String/array is not in the S11a subset");
         return sw_type_intern(p, SW_T_OPTIONAL, 0, inner);
     }
     if (p->types[t].kind == SW_T_ASSOC) {
@@ -8912,7 +9351,7 @@ static void sw_actor_def(SwiftParser *p) {
                 cf_die(fline, "swift: array fields are not in the S6a subset");
             if (sw_is_string(p, ftype))
                 cf_die(fline, "swift: string fields are not in the S7a subset");
-            if (sw_optional_aggregate_inner(p, ftype) >= 0)
+            if (sw_optional_aggregate_leaf(p, ftype) >= 0)
                 cf_die(fline, "swift: optional String/array fields in actors are not in the S11a subset");
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "="))
                 cf_die(fline, "swift: actor field default values are not in the S5b subset; assign in init");

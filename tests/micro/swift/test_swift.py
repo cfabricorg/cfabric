@@ -201,16 +201,20 @@ def main():
          "actor 'A' method parameters must be Int"),
         ("actor A { var a: [Int]; init() {} }; print(1)",
          "array fields are not in the S6a subset"),
-        ("struct S { var a: [Int] }; var s = S(a: [1, 2]); s.a.append(3); print(1)",
-         "array method 'append' on a field is not in the S10b subset"),
-        ("struct S { var s: String }; var x = S(s: \"a\"); x.s += \"b\"; print(1)",
-         "compound assignment on a field is not in the S10b subset"),
+        ("struct S { var a: [Int] }; func mk() -> S { return S(a: [1]) }; "
+         "mk().a.append(3); print(1)",
+         "array method 'append' requires an array variable"),
+        ("struct S { var a: [Int]; func f() { self.a.append(1) } }; print(1)",
+         "mutating self in struct/enum methods requires 'mutating'"),
         ("var a: [Int] = []; print(1)",
          "empty array literals are not in the S6a subset"),
         ("var a: [Bool] = [true]; print(1)",
          "array element type must be Int"),
-        ("var a: [Int]?? = nil; print(1)",
-         "nested optional String/array is not in the S11a subset"),
+        ("struct S { var a: [Int] }; var s = S(a: [1]); "
+         "func f(_ a: inout [Int]) {}; f(&s.a); print(1)",
+         "'&' requires an array variable"),
+        ("struct S { var a: [Int] }; var s = S(a: [1]); s.a[0] += 1; print(1)",
+         "array element compound assignment is not in the S6a subset"),
         ("var a = [1, 2, 3]; print(a.count())",
          "array count is a property, not a method"),
         ("let p = ([1, 2], 3); print(1)",
@@ -278,8 +282,8 @@ def main():
         ("var a = [1]; a.sort()", "array method 'sort' is not in the S6e subset"),
         ("actor A { init() {}; func f(_ s: String) -> Int { return s.count } }; print(1)",
          "actor 'A' method parameters must be Int"),
-        ("var s: String?? = nil; print(1)",
-         "nested optional String/array is not in the S11a subset"),
+        ("actor A { var s: String??; init() { self.s = nil } }; print(1)",
+         "optional String/array fields in actors are not in the S11a subset"),
         ("actor A { var s: String?; init() { self.s = nil } }; print(1)",
          "optional String/array fields in actors are not in the S11a subset"),
         ("actor A { var s: String; init() { self.s = \"a\" } }; print(1)",
@@ -2588,6 +2592,230 @@ nil
 deep
 [7]
 """),
+        "nested_optionals": ("""func show(_ s: String??) -> String {
+    if let x = s {
+        if let v = x { return "some:" + v }
+        return "some:nil"
+    }
+    return "nil"
+}
+func pick(_ s: String??, _ fb: String) -> String? {
+    return s ?? fb
+}
+func make(_ n: Int) -> String?? {
+    if n < 0 { return nil }
+    if n == 0 { return .some(nil) }
+    return "n" + String(n)
+}
+func makeA(_ n: Int) -> [Int]?? {
+    if n < 0 { return nil }
+    if n == 0 { return .some(nil) }
+    return [n, n + 1]
+}
+let a: String?? = "x"
+let b: String?? = nil
+let d: String?? = .some(nil)
+let e: String?? = .some("y")
+print(a)
+print(b)
+print(d)
+print(e)
+print(show(a))
+print(show(d))
+print(show(b))
+print(pick(a, "fb") ?? "nil")
+print(pick(d, "fb") ?? "nil")
+print(pick(b, "fb") ?? "nil")
+print(a == "x")
+print(a == e)
+print(a == d)
+print(d == .some(nil))
+print(b == nil)
+var c = a
+c = .some("z")
+print(a)
+print(c)
+print(a != c)
+let m1 = make(5)
+let m0 = make(0)
+let mn = make(-1)
+print(m1)
+print(m0)
+print(mn)
+let arr: [Int]?? = [1, 2]
+let arrNil: [Int]?? = nil
+let arrSomeNil: [Int]?? = .some(nil)
+print(arr)
+print(arrNil)
+print(arrSomeNil)
+print(arr == [1, 2])
+print(arr == arrNil)
+print(arrSomeNil == .some(nil))
+if let x = arr {
+    if let y = x { print(y.count * 10 + y[1]) } else { print("inner nil") }
+}
+if let x = arrSomeNil {
+    if let y = x { print(y.count) } else { print("inner nil") }
+}
+var rr = makeA(3)
+if let x = rr {
+    if let y = x { print(y[0] + y[1]) }
+}
+print(rr ?? [9])
+""", """Optional(Optional("x"))
+nil
+Optional(nil)
+Optional(Optional("y"))
+some:x
+some:nil
+nil
+x
+nil
+fb
+true
+false
+false
+true
+true
+Optional(Optional("x"))
+Optional(Optional("z"))
+true
+Optional(Optional("n5"))
+Optional(nil)
+nil
+Optional(Optional([1, 2]))
+nil
+Optional(nil)
+true
+false
+true
+22
+inner nil
+7
+Optional([3, 4])
+"""),
+        "optional_lvalues": ("""struct S {
+    var name: String?
+    var nums: [Int]?
+    var plain: String
+    var plainNums: [Int]
+    var deep: String??
+    var deepArr: [Int]??
+    mutating func tag(_ suffix: String, _ add: Int) -> String {
+        self.name! += suffix
+        self.nums!.append(add)
+        self.plain += "!"
+        self.plainNums[0] = self.plainNums[0] + 1
+        self.deep!! += "?"
+        self.deepArr!!.insert(add, at: 1)
+        return self.name ?? "nil"
+    }
+    func score() -> Int {
+        if let n = self.nums {
+            if let d = self.deepArr {
+                if let a = d {
+                    return n.count * 100 + a[0] * 10 + a[1]
+                }
+            }
+        }
+        return 0
+    }
+}
+class C {
+    var s: S
+    var label: String?
+    init(_ s: S) { self.s = s; self.label = "c" }
+    func bump(_ n: Int) -> String {
+        var i = 0
+        while i < n {
+            self.s.nums!.append(i)
+            self.label! += "!"
+            i = i + 1
+        }
+        self.s.nums![1] = self.s.nums![1] + 10
+        return self.label ?? "nil"
+    }
+}
+var s = S(name: "a", nums: [1, 2], plain: "p", plainNums: [4, 5],
+          deep: "d", deepArr: [7, 8])
+var t = s
+let tag = s.tag("b", 3)
+print(tag)
+print(s.score())
+print(t.name ?? "nil")
+print(t.name ?? "nil")
+print(t.nums ?? [0])
+print(s.plain)
+print(t.plain)
+print(s.plainNums)
+print(t.plainNums)
+print(s.deep)
+print(t.deep)
+print(s.deepArr)
+print(t.deepArr)
+s.name! = "whole"
+print(s.name ?? "nil")
+s.nums!.removeLast()
+print(s.nums ?? [0])
+print(s.nums!.remove(at: 0))
+print(s.nums ?? [0])
+let c = C(s)
+let c2 = c
+print(c.bump(2))
+print(c2.label ?? "nil")
+print(c2.s.nums ?? [0])
+print(c.s.nums ?? [0])
+var oname: String? = "local"
+oname! += "!"
+print(oname ?? "nil")
+var onums: [Int]? = [1, 2]
+onums!.append(5)
+onums![0] = 9
+print(onums ?? [0])
+var deepOpt: String?? = .some(nil)
+deepOpt! = "made"
+print(deepOpt)
+var deepArr: [Int]?? = .some([1])
+deepArr!![0] = 6
+deepArr!!.removeAll()
+print(deepArr)
+struct Box<T> { var value: T }
+var box = Box<String??>(value: "bx")
+box.value! = .some("by")
+box.value!! += "!"
+print(box.value)
+var boxA = Box<[Int]??>(value: [1, 2])
+boxA.value!!.append(3)
+boxA.value!![0] = 9
+print(boxA.value)
+""", """ab
+373
+a
+a
+[1, 2]
+p!
+p
+[5, 5]
+[4, 5]
+Optional(Optional("d?"))
+Optional(Optional("d"))
+Optional(Optional([7, 3, 8]))
+Optional(Optional([7, 8]))
+whole
+[1, 2]
+1
+[2]
+c!!
+c!!
+[2, 10, 1]
+[2, 10, 1]
+local!
+[9, 2, 5]
+Optional(Optional("made"))
+Optional(Optional([]))
+Optional(Optional("by!"))
+Optional(Optional([9, 2, 3]))
+"""),
         "generic_completeness": ("""protocol Container {
     associatedtype Item
     func get() -> Item
@@ -4610,6 +4838,58 @@ print(by.value ?? [0])
                          ["PRINTF=1243", "abc\n", "fb\n", "cl\n",
                           "PRINTF=25", "PRINTF=7", "pt\n", "nil\n",
                           "empty\n", "PRINTF=4", "PRINTF=5"])
+            nested_lvalue_rtl_source = """struct S {
+    var name: String?
+    var nums: [Int]?
+    var deep: String??
+    var deepArr: [Int]??
+    mutating func tag(_ x: String) -> String {
+        self.name! += x
+        self.nums!.append(3)
+        self.deep!! += "!"
+        self.deepArr!![0] = 8
+        return self.name ?? "nil"
+    }
+}
+class C {
+    var s: S
+    var label: String?
+    init(_ s: S) { self.s = s; self.label = "c" }
+    func bump() -> String {
+        self.s.nums!.append(4)
+        self.label! += "!"
+        return self.label ?? "nil"
+    }
+}
+var s = S(name: "a", nums: [1, 2], deep: "d", deepArr: [7, 8])
+var t = s
+print(s.tag("b"))
+print(s.nums ?? [0])
+print(t.nums ?? [0])
+print(s.deep)
+print(s.deepArr)
+var o: String?? = .some(nil)
+o! = "made"
+print(o)
+var oa: [Int]?? = .some([1])
+oa!!.append(5)
+oa!![0] = 9
+print(oa)
+let c = C(s)
+let c2 = c
+print(c.bump())
+print(c2.label ?? "nil")
+print(c2.s.nums ?? [0])
+print(s.nums ?? [0])
+"""
+            run_rtl_text("nested_lvalue_rtl", nested_lvalue_rtl_source,
+                         ["ab\n",
+                          "PRINTF=1\nPRINTF=2\nPRINTF=3\nPRINTF=1\nPRINTF=2\n",
+                          "d!PRINTF=8\nPRINTF=8\nmadePRINTF=9\nPRINTF=5\n",
+                          "c!\nc!\n",
+                          "PRINTF=1\nPRINTF=2\nPRINTF=3\nPRINTF=4\n"
+                          "PRINTF=1\nPRINTF=2\nPRINTF=3\n",
+                          "RESULT=0"])
             if shutil.which("yosys"):
                 synth_cases = [(name, s2_cases[name][0]) for name in
                                ("inout_arrays_rtl", "inout_replace_rtl",
@@ -4633,6 +4913,8 @@ print(by.value ?? [0])
                                     method_arrays_rtl_source))
                 synth_cases.append(("fields_rtl", fields_rtl_source))
                 synth_cases.append(("optional_rtl", optional_rtl_source))
+                synth_cases.append(("nested_lvalue_rtl",
+                                    nested_lvalue_rtl_source))
                 for name, source in synth_cases:
                     design = Path(tmp) / f"{name}_design.v"
                     d = compiler("--verilog", "--lang=swift", "-e", source,

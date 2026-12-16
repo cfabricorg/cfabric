@@ -429,7 +429,8 @@ generic methods on concrete structs, enums and classes, and S8c monomorphized
 generic structs/classes/enums, S8d protocol constraints and associated
 types, S9a/S9b String and array method parameters/returns, S10a/S10b
 stored String/array fields, enum payloads and protocol properties, and
-S11a/S11b optional String/array values plus generic completeness, compared
+S11a/S11b optional String/array values, generic completeness, S12a/S12b
+nested optional aggregates and mutable field/optional-field lvalues, compared
 against `swiftc -O`.
 
 Division is the first feature that cost real hardware — about 800 LUTs for the
@@ -654,19 +655,25 @@ dedicated field arena sized by the live element count; copy operations share
 blocks, and field writes replace the pointer/count so old copies keep their
 values. Field reads, method calls, returns, protocol get/set dispatch and
 `print` (array brackets; quoted strings inside containers) reuse existing
-memory lowering. Field element mutation/mutating methods on fields, optional
-aggregates, tuples and actor fields remain diagnosed; field arena capacity is
-bounded.
+memory lowering. Field element mutation, mutating array methods and String
+compound updates on fields are lowered through field-lvalue copy-on-write
+blocks (S12b); actor fields and the field arena capacity limit remain.
+S12a adds arbitrary nested optional `String`/`[Int]` chains (recursive tags,
+copy masks, nested binding/equality); optional aggregate actor fields remain
+diagnosed.
 
 S11a adds optional `String`/`[Int]` values with locals, parameters, returns,
 methods/protocols, fields/enum payloads, nil binding, `??` and content-aware
 optional equality; payload copies use the existing bounded string/array copy
-paths while optional fields materialize through the field arena. Nested
-optional aggregates and optional aggregate actor fields remain diagnosed.
-S11b adds generic methods inside generic types (headers replayed against the
-concrete enclosing type, then instantiated like other generic methods),
-same-type `where` equalities checked at instantiation, and associated-type
-inference from conformers' matching property/method requirement signatures.
+paths while optional fields materialize through the field arena. Optional
+aggregate actor fields remain diagnosed. S11b adds generic methods inside
+generic types (headers replayed against the concrete enclosing type, then
+instantiated like other generic methods), same-type `where` equalities checked
+at instantiation, and associated-type inference from conformers' matching
+property/method requirement signatures. S12a extends optional aggregates to
+nested chains (`String??`, `[Int]??`) with recursive tags/copy masks and
+recursive equality. S12b adds field/optional-field String and array lvalues
+with field-arena copy-on-write and commit to struct slots/class memory.
 No runtime capability or backend feature is involved.
 
 ## What would make this plan wrong
