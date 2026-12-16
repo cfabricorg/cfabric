@@ -70,7 +70,10 @@ This switch only changes the import library selected in the generated image.
   symbols defined by another TU resolve through the link table; the rest
   become PE imports.
 - Global initializers run from the PE entry stub before `main`.
-- `-shared`/DLL output is not implemented yet.
+- `-shared -o out.dll single.c` emits a PE32+ DLL exporting every non-static
+  function and global, with an export directory and base relocations so the
+  loader can relocate it. It is a single-TU, in-process build with no external
+  linker.
 
 ## Limitations
 

@@ -61,6 +61,9 @@ static const char *win_export_name(const char *name, char *buf, size_t cap) {
 
 static const char *win_dll_name(const char *export_name) {
     if (!strcmp(export_name, "ExitProcess") ||
+        !strcmp(export_name, "LoadLibraryA") ||
+        !strcmp(export_name, "LoadLibraryW") ||
+        !strcmp(export_name, "GetProcAddress") ||
         !strcmp(export_name, "GetCommandLineA") ||
         !strcmp(export_name, "GetStdHandle") ||
         !strcmp(export_name, "WriteFile") ||
@@ -448,5 +451,341 @@ int cf_pe_x64_write(const char *path, bool linked) {
     free(text);
     free(rdata);
     free(data);
+    return 0;
+}
+
+typedef struct {
+    char name[CF_IDENT_SIZE];
+    uint64_t rva;
+} PeExport;
+
+static int pe_export_cmp(const void *ap, const void *bp) {
+    return strcmp(((const PeExport *)ap)->name, ((const PeExport *)bp)->name);
+}
+
+/* Windows x64 DLL: one PE image exporting every non-static function/global. */
+int cf_pe_x64_write_dll(const char *path) {
+    if (g_cf.str_used > 0xFFFFFFFFu || g_cf.data_used > 0xFFFFFFFFu)
+        cf_die(0, "Windows DLL sections are too large");
+    uint32_t data_used = g_cf.data_used;
+    bool has_init = g_cf.init_core_id >= 0;
+    memset(&s_imports, 0, sizeof(s_imports));
+    for (uint32_t i = 0; ; i++) {
+        const char *name = cf_x64_import_name(i);
+        if (!name) break;
+        char export_buf[CF_IDENT_SIZE];
+        add_import(name, win_export_name(name, export_buf, sizeof(export_buf)));
+    }
+    qsort(s_imports.imports, s_imports.count, sizeof(s_imports.imports[0]), win_import_sort);
+    uint32_t import_count = s_imports.count;
+
+    PeExport *exports = calloc((size_t)g_cf.core_count + g_cf.global_count + 1,
+                               sizeof(*exports));
+    if (!exports) cf_die(0, "cannot allocate Windows exports");
+    uint32_t nexp = 0;
+    for (uint32_t i = 0; i < g_cf.core_count; i++) {
+        const IPCore *core = &g_cf.cores[i];
+        if (!core->is_defined || core->is_static || core->jit_offset >= g_cf.jit_len) continue;
+        if (nexp >= g_cf.core_count + g_cf.global_count) break;
+        snprintf(exports[nexp].name, CF_IDENT_SIZE, "%s", core->name);
+        exports[nexp].rva = 0; /* filled once text RVA is known */
+        exports[nexp].rva = core->jit_offset;
+        nexp++;
+    }
+    for (uint32_t i = 0; i < g_cf.global_count; i++) {
+        const GlobalVar *var = &g_cf.globals[i];
+        if (var->replacement || var->is_static) continue;
+        if (nexp >= g_cf.core_count + g_cf.global_count) break;
+        snprintf(exports[nexp].name, CF_IDENT_SIZE, "%s", var->name);
+        exports[nexp].rva = 0x80000000ULL | var->data_off; /* data marker */
+        nexp++;
+    }
+    qsort(exports, nexp, sizeof(*exports), pe_export_cmp);
+
+    /* --- .text ------------------------------------------------------------ */
+    uint32_t code_size = align_up(g_cf.jit_len, 16u);
+    uint32_t thunk_off = code_size;
+    uint32_t thunk_size = import_count * 6u;
+    uint32_t entry_off = align_up(thunk_off + thunk_size, 16u);
+    uint32_t entry_size = align_up(14u + (has_init ? 5u : 0u), 16u);
+    uint32_t text_size = align_up(entry_off + entry_size, 16u);
+    s_text_rva = PE_TEXT_RVA;
+    s_text_va = PE_IMAGE_BASE + s_text_rva;
+
+    /* --- .rdata strings and imports -------------------------------------- */
+    uint32_t rdata_off = 0;
+    uint32_t strings_off = 0;
+    rdata_off += g_cf.str_used;
+    rdata_off = align_up(rdata_off, 4);
+    uint32_t dll_name_off[8] = {0};
+    uint32_t dll_count = 0;
+    const char *dll_names[8] = {NULL};
+    for (uint32_t i = 0; i < import_count; i++) {
+        bool seen = false;
+        for (uint32_t d = 0; d < dll_count; d++)
+            if (!strcmp(dll_names[d], s_imports.imports[i].dll)) seen = true;
+        if (!seen && dll_count < 8) dll_names[dll_count++] = s_imports.imports[i].dll;
+    }
+    for (uint32_t d = 0; d < dll_count; d++) {
+        dll_name_off[d] = rdata_off;
+        rdata_off += (uint32_t)strlen(dll_names[d]) + 1;
+        rdata_off = align_up(rdata_off, 4);
+    }
+    for (uint32_t d = 0; d < dll_count; d++) {
+        uint32_t first = 0, count = 0;
+        for (uint32_t i = 0; i < import_count; i++) {
+            if (strcmp(s_imports.imports[i].dll, dll_names[d])) continue;
+            if (!count) first = i;
+            s_imports.imports[i].hint_off = rdata_off;
+            rdata_off += (uint32_t)strlen(s_imports.imports[i].name) + 3;
+            rdata_off = align_up(rdata_off, 2);
+            count++;
+        }
+        rdata_off = align_up(rdata_off, 8);
+        for (uint32_t i = first; i < first + count; i++)
+            s_imports.imports[i].ilt_off = rdata_off + (i - first) * 8u;
+        rdata_off += (count + 1u) * 8u;
+        rdata_off = align_up(rdata_off, 8);
+    }
+    uint32_t desc_off = rdata_off;
+    rdata_off += (dll_count + 1u) * 20u;
+    rdata_off = align_up(rdata_off, 4);
+
+    /* Export directory, arrays, names and module name. */
+    uint32_t exp_off = rdata_off;
+    rdata_off += 40u;
+    uint32_t eat_off = rdata_off;
+    rdata_off += nexp * 4u;
+    uint32_t enpt_off = rdata_off;
+    rdata_off += nexp * 4u;
+    uint32_t eot_off = rdata_off;
+    rdata_off += nexp * 2u;
+    rdata_off = align_up(rdata_off, 4);
+    uint32_t exp_name_off = rdata_off;
+    const char *module_name = strrchr(path, '/');
+    module_name = module_name ? module_name + 1 : path;
+    rdata_off += (uint32_t)strlen(module_name) + 1;
+    rdata_off = align_up(rdata_off, 4);
+    uint32_t *ename_off = calloc(nexp ? nexp : 1, sizeof(*ename_off));
+    if (!ename_off) cf_die(0, "cannot allocate Windows export names");
+    for (uint32_t i = 0; i < nexp; i++) {
+        ename_off[i] = rdata_off;
+        rdata_off += (uint32_t)strlen(exports[i].name) + 1;
+        rdata_off = align_up(rdata_off, 2);
+    }
+    uint32_t rdata_size = align_up(rdata_off, 4);
+    s_string_rva = align_up(s_text_rva + text_size, PE_SECTION_ALIGN);
+    s_string_va = PE_IMAGE_BASE + s_string_rva;
+
+    /* --- .data ------------------------------------------------------------ */
+    uint32_t data_off = 0;
+    uint32_t globals_off = data_off;
+    data_off += data_used;
+    data_off = align_up(data_off, 8);
+    for (uint32_t d = 0; d < dll_count; d++) {
+        uint32_t count = 0;
+        for (uint32_t i = 0; i < import_count; i++)
+            if (!strcmp(s_imports.imports[i].dll, dll_names[d])) {
+                s_imports.imports[i].iat_off = data_off + count * 8u;
+                count++;
+            }
+        data_off += (count + 1u) * 8u;
+    }
+    uint32_t data_size = align_up(data_off, 16u);
+    s_data_rva = align_up(s_string_rva + rdata_size, PE_SECTION_ALIGN);
+    s_data_va = PE_IMAGE_BASE + s_data_rva;
+
+    /* Base relocations for every absolute image address embedded in code. */
+    uint32_t nfix = cf_x64_fixup_count();
+    uint32_t *rel_locs = malloc((nfix ? nfix : 1) * sizeof(*rel_locs));
+    if (!rel_locs) cf_die(0, "cannot allocate relocations");
+    uint32_t nrel = 0;
+    for (uint32_t i = 0; i < nfix; i++) {
+        uint32_t poff, kind, tid;
+        cf_x64_fixup_get(i, &poff, &kind, &tid);
+        if (!(kind == 3 || kind == 5 || kind == 6 || kind == 7 || kind == 8)) continue;
+        if (poff + 8 > g_cf.jit_len) continue;
+        bool dup = false;
+        for (uint32_t j = 0; j < nrel; j++) if (rel_locs[j] == poff) { dup = true; break; }
+        if (!dup) rel_locs[nrel++] = poff;
+    }
+    for (uint32_t i = 0; i + 1 < nrel; i++)
+        for (uint32_t j = i + 1; j < nrel; j++)
+            if (rel_locs[j] < rel_locs[i]) { uint32_t t = rel_locs[i]; rel_locs[i] = rel_locs[j]; rel_locs[j] = t; }
+    uint32_t reloc_rva = align_up(s_data_rva + data_size, PE_SECTION_ALIGN);
+    uint32_t reloc_pages = 0;
+    for (uint32_t i = 0; i < nrel; ) {
+        uint32_t page = rel_locs[i] >> 12;
+        uint32_t j = i;
+        while (j < nrel && (rel_locs[j] >> 12) == page) j++;
+        uint32_t entries = j - i;
+        reloc_pages += 8u + align_up(entries * 2u, 4u);
+        i = j;
+    }
+    uint32_t reloc_size = rel_locs && nrel ? reloc_pages : 0;
+    uint32_t image_size = align_up((reloc_size ? reloc_rva + reloc_size : s_data_rva + data_size), PE_SECTION_ALIGN);
+    uint8_t *reloc_buf = calloc(reloc_size ? reloc_size : 1, 1);
+    if (!reloc_buf) cf_die(0, "cannot allocate relocation buffer");
+    {
+        uint32_t pos = 0;
+        for (uint32_t i = 0; i < nrel; ) {
+            uint32_t page = rel_locs[i] >> 12;
+            uint32_t j = i;
+            while (j < nrel && (rel_locs[j] >> 12) == page) j++;
+            uint32_t entries = j - i;
+            uint32_t block = 8u + align_up(entries * 2u, 4u);
+            put32(reloc_buf + pos, s_text_rva + (page << 12));
+            put32(reloc_buf + pos + 4, block);
+            for (uint32_t k = 0; k < entries; k++)
+                put16(reloc_buf + pos + 8 + k * 2,
+                      (uint16_t)((10u << 12) | (rel_locs[i + k] & 0xfffu)));
+            pos += block;
+            i = j;
+        }
+    }
+    free(rel_locs);
+
+    /* Resolve export RVAs now that section RVAs and data layout are known. */
+    for (uint32_t i = 0; i < nexp; i++) {
+        if (exports[i].rva & 0x80000000ULL)
+            exports[i].rva = s_data_rva + globals_off + (exports[i].rva & 0x7fffffffULL);
+        else
+            exports[i].rva = s_text_rva + exports[i].rva;
+    }
+
+    uint8_t *text = calloc(1, text_size ? text_size : 1);
+    uint8_t *rdata = calloc(1, rdata_size ? rdata_size : 1);
+    uint8_t *data = calloc(1, data_size ? data_size : 1);
+    if (!text || !rdata || !data) cf_die(0, "cannot allocate Windows DLL buffers");
+    for (uint32_t i = 0; i < import_count; i++)
+        s_imports.imports[i].thunk_off = thunk_off + i * 6u;
+
+    cf_fabric_write_enable();
+    cf_x64_patch_image(s_text_va, s_data_va, s_string_va, false, win_import_thunk_va);
+    memcpy(text, g_cf.jit_buf, g_cf.jit_len);
+    cf_fabric_exec_enable();
+    for (uint32_t i = 0; i < import_count; i++) {
+        PeImport *imp = &s_imports.imports[i];
+        uint8_t *p = text + imp->thunk_off;
+        p[0] = 0xFF; p[1] = 0x25;
+        uint64_t slot_va = s_data_va + imp->iat_off;
+        put32(p + 2, (uint32_t)(int32_t)(slot_va - (s_text_va + imp->thunk_off + 6u)));
+    }
+    {
+        uint8_t *p = text + entry_off;
+        uint32_t w = 0;
+        if (has_init) {
+            p[w++] = 0x48; p[w++] = 0x83; p[w++] = 0xEC; p[w++] = 0x28; /* sub rsp,0x28 */
+            p[w++] = 0xE8;
+            uint32_t init_off = g_cf.cores[g_cf.init_core_id].jit_offset;
+            put32(p + w, (uint32_t)((int32_t)(s_text_va + init_off -
+                                             (s_text_va + entry_off + w + 4u)))); w += 4;
+            p[w++] = 0x48; p[w++] = 0x83; p[w++] = 0xC4; p[w++] = 0x28; /* add rsp,0x28 */
+        }
+        p[w++] = 0xB8; p[w++] = 1; p[w++] = 0; p[w++] = 0; p[w++] = 0; /* mov eax,1 */
+        p[w++] = 0xC3; /* ret */
+    }
+
+    if (g_cf.str_used) memcpy(rdata + strings_off, g_cf.str_pool, g_cf.str_used);
+    for (uint32_t d = 0; d < dll_count; d++) {
+        memcpy(rdata + dll_name_off[d], dll_names[d], strlen(dll_names[d]) + 1);
+        uint32_t first = UINT32_MAX, count = 0;
+        for (uint32_t i = 0; i < import_count; i++) {
+            if (strcmp(s_imports.imports[i].dll, dll_names[d])) continue;
+            if (first == UINT32_MAX) first = i;
+            count++;
+            memcpy(rdata + s_imports.imports[i].hint_off + 2,
+                   s_imports.imports[i].name, strlen(s_imports.imports[i].name) + 1);
+            put64(rdata + s_imports.imports[i].ilt_off,
+                  (uint64_t)(s_string_rva + s_imports.imports[i].hint_off));
+        }
+        put64(rdata + s_imports.imports[first].ilt_off + (uint64_t)count * 8u, 0);
+        uint8_t *desc = rdata + desc_off + d * 20u;
+        put32(desc + 0, s_string_rva + s_imports.imports[first].ilt_off);
+        put32(desc + 4, 0); put32(desc + 8, 0);
+        put32(desc + 12, s_string_rva + dll_name_off[d]);
+        put32(desc + 16, s_data_rva + s_imports.imports[first].iat_off);
+    }
+    memcpy(rdata + exp_name_off, module_name, strlen(module_name) + 1);
+    uint8_t *exp = rdata + exp_off;
+    put32(exp + 0, 0); put32(exp + 4, 0);
+    put32(exp + 8, 0); put32(exp + 12, s_string_rva + exp_name_off);
+    put32(exp + 16, 1); put32(exp + 20, nexp); put32(exp + 24, nexp);
+    put32(exp + 28, s_string_rva + eat_off);
+    put32(exp + 32, s_string_rva + enpt_off);
+    put32(exp + 36, s_string_rva + eot_off);
+    for (uint32_t i = 0; i < nexp; i++) {
+        put32(rdata + eat_off + i * 4, (uint32_t)exports[i].rva);
+        put32(rdata + enpt_off + i * 4, s_string_rva + ename_off[i]);
+        put16(rdata + eot_off + i * 2, (uint16_t)i);
+        memcpy(rdata + ename_off[i], exports[i].name, strlen(exports[i].name) + 1);
+    }
+    if (data_used) memcpy(data + globals_off, g_cf.data_arena, data_used);
+    for (uint32_t i = 0; i < import_count; i++)
+        put64(data + s_imports.imports[i].iat_off,
+              (uint64_t)(s_string_rva + s_imports.imports[i].hint_off));
+
+    uint32_t text_raw = align_up(text_size, PE_FILE_ALIGN);
+    uint32_t rdata_raw = align_up(rdata_size, PE_FILE_ALIGN);
+    uint32_t data_raw = align_up(data_size, PE_FILE_ALIGN);
+    uint32_t reloc_raw = align_up(reloc_size, PE_FILE_ALIGN);
+    uint32_t text_raw_off = PE_HEADERS_SIZE;
+    uint32_t rdata_raw_off = text_raw_off + text_raw;
+    uint32_t data_raw_off = rdata_raw_off + rdata_raw;
+    uint32_t reloc_raw_off = data_raw_off + data_raw;
+    uint8_t header[PE_HEADERS_SIZE];
+    memset(header, 0, sizeof(header));
+    header[0] = 'M'; header[1] = 'Z';
+    put32(header + 0x3C, 0x40);
+    memcpy(header + 0x40, "PE\0\0", 4);
+    uint8_t *coff = header + 0x44;
+    put16(coff + 0, 0x8664);
+    put16(coff + 2, 4);
+    put16(coff + 16, 240);
+    put16(coff + 18, 0x2022); /* EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE | DLL */
+    uint8_t *opt = coff + 20;
+    put16(opt + 0, 0x20B);
+    opt[2] = 1;
+    put32(opt + 4, text_raw);
+    put32(opt + 8, rdata_raw + data_raw + reloc_raw);
+    put32(opt + 16, s_text_rva + entry_off);
+    put32(opt + 20, s_text_rva);
+    put64(opt + 24, PE_IMAGE_BASE);
+    put32(opt + 32, PE_SECTION_ALIGN);
+    put32(opt + 36, PE_FILE_ALIGN);
+    put16(opt + 40, 6); put16(opt + 48, 6);
+    put32(opt + 56, image_size);
+    put32(opt + 60, PE_HEADERS_SIZE);
+    put16(opt + 68, 3);
+    put64(opt + 72, 0x100000); put64(opt + 80, 0x1000);
+    put64(opt + 88, 0x100000); put64(opt + 96, 0x1000);
+    put32(opt + 108, 16);
+    uint8_t *dirs = opt + 112;
+    put32(dirs + 0, s_string_rva + exp_off);
+    put32(dirs + 4, 40u + nexp * 10u + 4u);
+    if (dll_count) {
+        put32(dirs + 8, s_string_rva + desc_off);
+        put32(dirs + 12, (dll_count + 1u) * 20u);
+    }
+    if (reloc_size) {
+        put32(dirs + 40, reloc_rva);
+        put32(dirs + 44, reloc_size);
+    }
+    uint8_t *sec = header + 0x44 + 20 + 240;
+    write_section_header(sec + 0, ".text", text_size, s_text_rva, text_raw, text_raw_off, 0x60000020);
+    write_section_header(sec + 40, ".rdata", rdata_size, s_string_rva, rdata_raw, rdata_raw_off, 0x40000040);
+    write_section_header(sec + 80, ".data", data_size, s_data_rva, data_raw, data_raw_off, 0xC0000040);
+    write_section_header(sec + 120, ".reloc", reloc_size, reloc_rva, reloc_raw, reloc_raw_off, 0x42000040);
+    FILE *f = open_output(path);
+    if (fwrite(header, 1, sizeof(header), f) != sizeof(header))
+        cf_die(0, "short write to '%s'", path);
+    write_padded(f, text, text_size);
+    write_padded(f, rdata, rdata_size);
+    write_padded(f, data, data_size);
+    if (reloc_size) write_padded(f, reloc_buf, reloc_size);
+    if (fclose(f) != 0) cf_die(0, "cannot finish '%s'", path);
+    free(text); free(rdata); free(data);
+    free(reloc_buf);
+    free(exports); free(ename_off);
     return 0;
 }

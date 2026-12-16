@@ -630,6 +630,7 @@ static bool uses_macho_objects(void) {
 }
 
 static bool g_self_contained_shared;
+static bool g_windows_dll;
 
 static bool self_contained_macho_exe(void) {
     return uses_macho_objects() && g_os_sel != OS_SEL_IOS &&
@@ -1953,6 +1954,7 @@ static int run_link(char **inputs, int n_inputs, int argc, char **argv, int prog
 int main(int argc, char **argv) {
     g_cf.lib_mode    = 0;
     g_self_contained_shared = false;
+    g_windows_dll = false;
     g_cf.cli_flags   = 0;
     g_cf.target_arch = HOST_ARCH;
     g_cf.target_os   = HOST_OS;
@@ -2491,8 +2493,11 @@ int main(int argc, char **argv) {
             cf_die(0, "Windows support currently targets x86-64 only");
         if (g_cf.par_threads > 0)
             cf_die(0, "--parallel is not available for the Windows target yet");
-        if (shared || native_inputs)
-            cf_die(0, "Windows DLL/shared-library output is not implemented yet");
+        bool win_dll_src = shared && native_inputs && native_count == 1 && !link_mode &&
+                           !(g_cf.cli_flags & (CLI_HOSTED_OBJ | CLI_INLINE_CODE | CLI_EMIT_ONLY)) &&
+                           input_language(native_inputs[0]) == CF_LANG_C;
+        if ((shared || native_inputs) && !win_dll_src)
+            cf_die(0, "Windows DLL/shared-library output requires one C source");
         if (g_cf.cli_flags & (CLI_BARE_METAL | CLI_VERILOG) ||
             g_cf.target_arch == ARCH_WASM || g_cf.target_arch == ARCH_CUDA ||
             g_cf.target_arch == ARCH_HIP || g_cf.target_arch == ARCH_METAL ||
@@ -2731,6 +2736,17 @@ int main(int argc, char **argv) {
     }
     /* CF_OBJECT_JOBS also opts x86-64 into serial object-IR batching. */
     if (getenv("CF_OBJECT_JOBS")) g_cf.object_batching = true;
+    if (shared && cf_target_windows() && g_cf.target_arch == ARCH_X64 &&
+        native_inputs && native_count == 1 && !link_mode &&
+        !(g_cf.cli_flags & (CLI_HOSTED_OBJ | CLI_INLINE_CODE | CLI_EMIT_ONLY)) &&
+        input_language(native_inputs[0]) == CF_LANG_C) {
+        input_arg = native_inputs[0];
+        free(native_inputs);
+        native_inputs = NULL;
+        native_count = 0;
+        g_windows_dll = true;
+        if (!out_path) out_path = "a.dll";
+    }
     if (shared && self_contained_macho_exe() && native_inputs && native_count == 1 &&
         !link_mode && !(g_cf.cli_flags & (CLI_HOSTED_OBJ | CLI_INLINE_CODE | CLI_EMIT_ONLY)) &&
         input_language(native_inputs[0]) == CF_LANG_C) {
@@ -3001,7 +3017,9 @@ int main(int argc, char **argv) {
         if (g_cf.cli_flags & CLI_EMIT_ONLY) return 0;
         if (lang == CF_LANG_ASM && !(g_cf.cli_flags & CLI_INLINE_CODE) && same_file(input_arg, out_path))
             cf_die(0, "output '%s' is the input source file", out_path);
-        int rc = object ? cf_coff_x64_write(out_path) : cf_pe_x64_write(out_path, false);
+        int rc = object ? cf_coff_x64_write(out_path) :
+                 g_windows_dll ? cf_pe_x64_write_dll(out_path) :
+                 cf_pe_x64_write(out_path, false);
         if (rc == 0 && (g_cf.cli_flags & CLI_DUMP_STATS))
             fprintf(stderr, "[CFabric Windows x64 %s] compile=%.1f us | code=%u B | out=%s\n",
                     object ? "object" : "executable",

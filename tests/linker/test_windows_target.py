@@ -38,7 +38,8 @@ COMPILE_ENV = dict(os.environ, CF_WIN_MSVCRT="1")
 
 
 def run(cmd, **kw):
-    return subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=60, **kw)
+    kw.setdefault("cwd", ROOT)
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=60, **kw)
 
 
 def compile_exe(td, name, source, extra=None):
@@ -72,10 +73,10 @@ def check_pe(path, expect_imports):
                 raise AssertionError(f"missing import {imp}")
 
 
-def run_wine(exe, expected):
+def run_wine(exe, expected, cwd=None):
     if not WINE:
         return None
-    p = run([WINE, exe], env=dict(os.environ, WINEDEBUG="-all"))
+    p = run([WINE, exe], cwd=cwd or ROOT, env=dict(os.environ, WINEDEBUG="-all"))
     out = p.stdout.replace("\r\n", "\n")
     if out != expected:
         raise AssertionError(f"output mismatch\nexpected={expected!r}\ngot={out!r}\nstderr={p.stderr[-500:]!r}")
@@ -260,6 +261,48 @@ def main():
     except Exception as e:
         failures += 1
         print(f"  [FAIL] function collection: {e}")
+
+    try:
+        dllsrc = os.path.join(td, "dll.c")
+        dll = os.path.join(td, "cfwin_test.dll")
+        hostsrc = os.path.join(td, "dllhost.c")
+        hostexe = os.path.join(td, "dllhost.exe")
+        with open(dllsrc, "w") as f:
+            f.write("int g = 4;\nint add(int a, int b) { return a + b + g; }\n")
+        p = run([CFABRIC, "--target=x86_64-windows", "-shared", "-o", dll, dllsrc])
+        if p.returncode != 0:
+            raise AssertionError(p.stderr)
+        check_pe(dll, ())
+        if LLVM_READOBJ:
+            info = run([LLVM_READOBJ, "--file-headers", "--coff-exports", dll])
+            if "IMAGE_FILE_DLL" not in info.stdout:
+                raise AssertionError("DLL characteristic missing")
+            if "Name: add" not in info.stdout:
+                raise AssertionError("add export missing\n" + info.stdout)
+        with open(hostsrc, "w") as f:
+            f.write(
+                'extern void *LoadLibraryA(const char *);\n'
+                'extern void *GetProcAddress(void *, const char *);\n'
+                'extern int printf(const char *, ...);\n'
+                'int main(void) {\n'
+                '    void *h = LoadLibraryA("cfwin_test.dll");\n'
+                '    if (!h) return 1;\n'
+                '    int (*fn)(int, int) = (int (*)(int, int))GetProcAddress(h, "add");\n'
+                '    if (!fn) return 2;\n'
+                '    int r = fn(2, 3);\n'
+                '    printf("dll=%d\\n", r);\n'
+                '    return r != 9;\n'
+                '}\n')
+        p = run([CFABRIC, "--target=x86_64-windows", "--exe", "-o", hostexe, hostsrc],
+                env=COMPILE_ENV)
+        if p.returncode != 0:
+            raise AssertionError(p.stderr)
+        ran = run_wine(hostexe, "dll=9\n", cwd=td)
+        executed += 1 if ran else 0
+        print("  [PASS] dll_exports" + ("" if ran else " (structure only)"))
+    except Exception as e:
+        failures += 1
+        print(f"  [FAIL] dll_exports: {e}")
 
     print(f"\nWindows x64 target: {executed} program(s) executed under Wine")
     if failures:
