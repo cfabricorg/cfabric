@@ -308,7 +308,13 @@ def main():
          "string protocol properties are not in the S7a subset"),
         ("let t = (\"a\", 1); print(1)",
          "strings in tuples are not in the S7a subset"),
-        ("print(\"a\\(1)\")", "string interpolation is not in the S7a subset"),
+        ("print(\"\\(true)\")",
+         "string interpolation supports Int and String only"),
+        ("let a = [1]; print(\"\\(a)\")",
+         "string interpolation supports Int and String only"),
+        ("print(String())", "String(...) expects 1 argument, got 0"),
+        ("print(String(1, 2))", "String(...) expects 1 argument, got 2"),
+        ("print(String(true))", "type mismatch"),
         ("print(\"\\u{41}\")", "'\\u{...}' escapes are not in the S7a subset"),
         ("print(\"é\")", "non-ASCII string literals are not in the S7a subset"),
         ("let s = \"\\q\"; print(1)", "unknown escape"),
@@ -2138,6 +2144,41 @@ if u {
 }
 print(t)
 """, 231111),
+        "strings_interpolation": (r"""let n = 42
+print("n=\(n)")
+print("neg=\(0 - 7)")
+print("zero=\(0)")
+print("nested=\(n + 1) and \("abc")")
+print("empty=\(String(0))")
+func double(_ x: Int) -> Int { return x * 2 }
+print("call=\(double(21))")
+var s = "pre"
+s = "\(s)-post"
+print(s)
+print("\(String(12345))".count)
+print("\(12345)".hasPrefix("123"))
+print("a\("b\(n)")c")
+print("\(999999999999)")
+if "v=\(n)" == "v=42" { print("eq") }
+print(String(-98765))
+print("x" + String(7) + "y")
+print("\(n)\(n)\(n)")
+""", """n=42
+neg=-7
+zero=0
+nested=43 and abc
+empty=0
+call=42
+pre-post
+5
+true
+ab42c
+999999999999
+eq
+-98765
+x7y
+424242
+"""),
         "strings_functions": ("""func greet(_ name: String) -> String {
     return "hello, " + name
 }
@@ -2259,6 +2300,20 @@ quote"slash\\done
                 if forbid is not None:
                     assert forbid not in sim.stdout, sim.stdout
 
+            strings_interp_rtl_source = r"""func label(_ n: Int) -> String {
+    return "v" + String(n)
+}
+var s = "n="
+s = s + String(7)
+print(s)
+print(label(12))
+print("sum=\(3 + 4)")
+print("neg=\(0 - 9)")
+var t = "x"
+t = "\(t)\(label(1))"
+print(t)
+"""
+
             strings_fn_rtl_source = r"""func join(_ a: String, _ b: String) -> String {
     return a + "-" + b
 }
@@ -2336,11 +2391,15 @@ print(t)
                                  "-o", str(design))
                     assert d.returncode == 0, d.stderr
                     js = Path(tmp) / f"{name}.json"
+                    # Disable FSM detection on wires: Yosys 0.72's FSM
+                    # extraction asserts on some generated FSMD case
+                    # machines, and the rest of the iCE40 flow is unaffected.
                     syn = subprocess.run(
                         ["yosys", "-q", "-p",
-                         f"read_verilog {design}; synth_ice40 -top cf_top -json {js}"],
+                         f'read_verilog {design}; setattr -set fsm_encoding "none" w:*; '
+                         f"synth_ice40 -top cf_top -json {js}"],
                         capture_output=True, text=True, timeout=600)
-                    assert syn.returncode == 0, syn.stderr[-1200:]
+                    assert syn.returncode == 0, (name, syn.stderr[-1200:])
 
             run_rtl("s1", "func sq(_ n: Int) -> Int { return n * n }\nprint(sq(7))", 49)
             run_rtl("fact10", "func fact(_ n: Int) -> Int {\n"
@@ -2763,23 +2822,32 @@ print(t)
                          ["hello\nhello, world\n", "a\tb\n"])
             run_rtl_text("strings_fn_rtl", strings_fn_rtl_source,
                          ["cf-abric\n", "cf-abric-!\n", "PRINTF=19"])
+            run_rtl_text("strings_interp_rtl", strings_interp_rtl_source,
+                         "n=7\nv12\nsum=7\nneg=-9\nxv1\n")
             if shutil.which("yosys"):
                 synth_cases = [(name, s2_cases[name][0]) for name in
                                ("inout_arrays_rtl", "inout_replace_rtl",
                                 "array_methods_rtl", "strings_rtl")]
                 synth_cases.append(("strings_print_rtl", print_rtl_source))
                 synth_cases.append(("strings_fn_rtl", strings_fn_rtl_source))
+                synth_cases.append(("strings_interp_rtl",
+                                    strings_interp_rtl_source))
                 for name, source in synth_cases:
                     design = Path(tmp) / f"{name}_design.v"
                     d = compiler("--verilog", "--lang=swift", "-e", source,
                                  "-o", str(design))
                     assert d.returncode == 0, d.stderr
                     js = Path(tmp) / f"{name}.json"
+                    # Yosys 0.72's FSM extraction asserts on some generated
+                    # FSMD case machines; disabling FSM detection on wires
+                    # keeps the full iCE40 flow while avoiding that upstream
+                    # bug.
                     syn = subprocess.run(
                         ["yosys", "-q", "-p",
-                         f"read_verilog {design}; synth_ice40 -top main -json {js}"],
+                         f'read_verilog {design}; setattr -set fsm_encoding "none" w:*; '
+                         f"synth_ice40 -top main -json {js}"],
                         capture_output=True, text=True, timeout=600)
-                    assert syn.returncode == 0, syn.stderr[-1200:]
+                    assert syn.returncode == 0, (name, syn.stderr[-1200:])
             run_actor_rtl("actor_async_queue",
                     s2_cases["actor_async_queue"][0], 10020, 2)
             run_actor_rtl("actor_async_loop",

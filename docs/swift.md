@@ -196,7 +196,7 @@ S2 additions:
   diagnostics, and mutating through an `inout` parameter updates the caller's
   length through the S6f write-back. Mutating calls are statement-shaped; using
   their `Void` result as a value is diagnosed.
-- strings (S7a/S7b/S7c): the `String` type with ASCII literals and the escapes
+- strings (S7a/S7b/S7c/S7d): the `String` type with ASCII literals and the escapes
   `\n`, `\t`, `\r`, `\0`, `\\`, `\"` and `\'`; locals, `let`/`var`
   bindings, value-semantics copies and reassignment; `+` concatenation;
   lexicographic `==`, `!=`, `<`, `<=`, `>` and `>=`; `.count` (characters),
@@ -204,9 +204,9 @@ S2 additions:
   pointer plus a character count over at most 64 one-character words, like the
   bounded array representation. Concatenation clamps to 64 characters at
   runtime, and a constant overflow is diagnosed. String literals are ASCII
-  only; interpolation (`"\(x)"`), `\u{...}` escapes, optional strings, and
-  strings in fields, enum payloads or tuples are outside this slice and
-  diagnosed. S7b adds string output: `print` of a
+  only; `\u{...}` escapes, optional strings, and strings in fields, enum
+  payloads or tuples are outside this slice and diagnosed. S7b adds string
+  output: `print` of a
   String (literal, variable, concatenation or temporary) writes each character
   through a per-character output loop, and the separators and trailing newline
   of a print containing a string are written the same way, so native output
@@ -221,7 +221,13 @@ S2 additions:
   storage so repeated calls in one expression keep their own values. Strings in
   class/struct/enum/protocol/actor methods, protocol requirements and string
   fields remain diagnosed, and like arrays, per-site storage is reused across
-  calls so strings in recursive functions are outside this slice.
+  calls so strings in recursive functions are outside this slice. S7d adds
+  interpolation (`"n=\(n)"`, including nested interpolation, calls and
+  multiple parts) and the `String(Int)` decimal conversion. Interpolation
+  supports `Int` and `String` expressions; each part is concatenated with the
+  same bounded string path, and integer formatting uses the existing unsigned
+  div/mod ops, so it repeats the divider hardware cost whenever a program
+  interpolates an `Int`. `Int.min` formats correctly via unsigned division.
 - tuples: `(Int, Int)` types, `(a, b)` literals, `.0`/`.1` field access and
   assignment, tuple parameters and returns, declaration destructuring
   (`let (a, b) = ...`) and assignment destructuring to existing variables
@@ -328,7 +334,7 @@ concurrent FSMDs do not share external memory.
 Not in the subset: live index-preserving `ArraySlice` views, array
 fields/enum payloads/tuples/optionals, array parameters or returns on
 class/struct/protocol methods, arrays in actor programs, string
-methods/interpolation and Unicode strings, generics, closures, ARC,
+methods and Unicode strings, generics, closures, ARC,
 throwing functions, and the full Swift standard library. Actor
 calls are the restricted S5b/S5c/S5d subset above rather than general Swift
 concurrency. Division by zero and dynamic out-of-bounds array/slice access use
@@ -355,7 +361,8 @@ whole-array replacement and recursive inout fills, dynamic members and methods
 `removeAll`), ASCII `String` literals, concatenation, comparisons, `count`,
 `isEmpty` and `hasPrefix`/`hasSuffix`, string printing (native stdout compared
 byte for byte, RTL stdout checked for the printed text), string parameters and
-returns, ranges, `for-in`, array iteration and slices,
+returns, interpolation and `String(Int)`, ranges, `for-in`, array iteration
+and slices,
 mutual recursion, non-scalar/multi-argument printing, compared against
 `swiftc -O` when it is installed), and Verilator runs of non-recursive,
 self-recursive, struct-return, SCC-mutual, short-circuit, optional-switch,
@@ -363,12 +370,13 @@ nested-pattern, boolean-condition, multi-clause, optional-constructor,
 Verilog-keyword-name, reference-class, protocol, mutating-value, multi-instance
 actor, queued actor, protocol-default, bounded-array, array-parameter/return,
 `inout`-array element/replacement, array-method, string, string-print,
-string-function and range/slice RTL with Yosys synthesis when installed.
+string-function, interpolation and range/slice RTL with Yosys synthesis when
+installed.
 The frontend is enabled in the Makefile build with `MICRO` containing
 `swift` (`CF_MICRO_SWIFT`); the embeddable meson build sets it to 0.
 
 ## Next
 
-Next: S7d string interpolation and `String(Int)`, then live slice views or the
-remaining Swift features (generics, closures and ARC, associated types),
-keeping the micro Q2 conformance gate in sync.
+Next: string methods and Unicode, live slice views, or the remaining Swift
+features (generics, closures and ARC, associated types), keeping the micro Q2
+conformance gate in sync.

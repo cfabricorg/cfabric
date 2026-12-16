@@ -26,6 +26,8 @@ typedef struct {
     SwKind kind;
     char text[96];
     long long value;      /* integer value, or the character count for SW_STR */
+    int interp;           /* SW_STR: chunk ends with '\(' / literal has '\(...)' */
+    int raw_pos;          /* SW_STR with interp: source index of first content char */
     int line;
 } SwToken;
 
@@ -1177,6 +1179,128 @@ static int sw_is_id(char c) {
     return sw_is_id_start(c) || (c >= '0' && c <= '9');
 }
 
+/* Scan a string chunk from inside the literal: l->pos is just past the
+ * opening quote or just past the ')' of an interpolation. Stops after the
+ * closing quote (interp = 0) or after '\(' (interp = 1), leaving l->pos at the
+ * interpolated expression or past the closing quote. */
+static void sw_lex_string_chunk(SwLexer *l, SwToken *t) {
+    int n = 0;
+    for (;;) {
+        char ch = l->src[l->pos];
+        if (!ch || ch == '\n')
+            cf_die(l->line, "swift: unterminated string literal");
+        if (ch == '"') { l->pos++; break; }
+        if (ch == '\\') {
+            char e = l->src[l->pos + 1];
+            if (!e) cf_die(l->line, "swift: unterminated string literal");
+            if (e == '(') { l->pos += 2; t->interp = 1; break; }
+            if (e == 'u')
+                cf_die(l->line, "swift: '\\u{...}' escapes are not in the S7a subset");
+            switch (e) {
+            case 'n': ch = '\n'; break;
+            case 't': ch = '\t'; break;
+            case 'r': ch = '\r'; break;
+            case '0': ch = '\0'; break;
+            case '\\': ch = '\\'; break;
+            case '"': ch = '"'; break;
+            case '\'': ch = '\''; break;
+            default:
+                cf_die(l->line, "swift: unknown escape '\\%c' in string literal", e);
+            }
+            l->pos += 2;
+        } else {
+            if ((unsigned char)ch > 0x7f)
+                cf_die(l->line, "swift: non-ASCII string literals are not in the S7a subset");
+            l->pos++;
+        }
+        if (n == SW_MAX_STRING)
+            cf_die(l->line, "swift: string literal exceeds the %d-character limit",
+                   SW_MAX_STRING);
+        t->text[n++] = ch;
+    }
+    t->text[n] = 0;
+    t->value = n;
+    t->line = l->line;
+    t->kind = SW_STR;
+}
+
+/* Skip one complete string literal whose opening quote is at src[*pos],
+ * handling escapes, '\(' interpolations with balanced parentheses and nested
+ * string literals. Updates *pos and *line, sets *interp when an interpolation
+ * is present, and returns the decoded character count (filling out up to cap
+ * characters while no interpolation has been seen). */
+static int sw_skip_string(const char *src, int *pos, int *line, int *interp,
+                          char *out, int cap) {
+    int p = *pos;
+    int n = 0;
+    int decoded = 1;
+    if (src[p] != '"') cf_die(*line, "swift: expected a string literal");
+    p++;
+    for (;;) {
+        char ch = src[p];
+        if (!ch || ch == '\n')
+            cf_die(*line, "swift: unterminated string literal");
+        if (ch == '"') { p++; break; }
+        if (ch == '\\') {
+            char e = src[p + 1];
+            if (!e) cf_die(*line, "swift: unterminated string literal");
+            if (e == '(') {
+                *interp = 1;
+                decoded = 0;
+                p += 2;
+                int depth = 1;
+                while (depth > 0) {
+                    char c2 = src[p];
+                    if (!c2) cf_die(*line, "swift: unterminated string literal");
+                    if (c2 == '\n') { (*line)++; p++; continue; }
+                    if (c2 == '"') {
+                        int nested_interp = 0;
+                        (void)sw_skip_string(src, &p, line, &nested_interp, NULL, 0);
+                        continue;
+                    }
+                    if (c2 == '(') depth++;
+                    else if (c2 == ')') depth--;
+                    p++;
+                }
+                continue;
+            }
+            if (e == 'u')
+                cf_die(*line, "swift: '\\u{...}' escapes are not in the S7a subset");
+            if (decoded) {
+                char dch;
+                switch (e) {
+                case 'n': dch = '\n'; break;
+                case 't': dch = '\t'; break;
+                case 'r': dch = '\r'; break;
+                case '0': dch = '\0'; break;
+                case '\\': dch = '\\'; break;
+                case '"': dch = '"'; break;
+                case '\'': dch = '\''; break;
+                default:
+                    cf_die(*line, "swift: unknown escape '\\%c' in string literal", e);
+                }
+                if (out) {
+                    if (n == cap)
+                        cf_die(*line, "swift: string literal exceeds the %d-character limit", cap);
+                    out[n++] = dch;
+                }
+            }
+            p += 2;
+            continue;
+        }
+        if ((unsigned char)ch > 0x7f)
+            cf_die(*line, "swift: non-ASCII string literals are not in the S7a subset");
+        if (decoded && out) {
+            if (n == cap)
+                cf_die(*line, "swift: string literal exceeds the %d-character limit", cap);
+            out[n++] = ch;
+        }
+        p++;
+    }
+    *pos = p;
+    return n;
+}
+
 static void sw_next(SwLexer *l) {
     SwToken *t = &l->t;
     memset(t, 0, sizeof(*t));
@@ -1219,43 +1343,14 @@ static void sw_next(SwLexer *l) {
         return;
     }
     if (c == '"') {
-        l->pos++;
-        int n = 0;
-        for (;;) {
-            char ch = l->src[l->pos];
-            if (!ch || ch == '\n')
-                cf_die(l->line, "swift: unterminated string literal");
-            if (ch == '"') { l->pos++; break; }
-            l->pos++;
-            if (ch == '\\') {
-                char e = l->src[l->pos];
-                if (!e) cf_die(l->line, "swift: unterminated string literal");
-                if (e == '(')
-                    cf_die(l->line, "swift: string interpolation is not in the S7a subset");
-                if (e == 'u')
-                    cf_die(l->line, "swift: '\\u{...}' escapes are not in the S7a subset");
-                switch (e) {
-                case 'n': ch = '\n'; break;
-                case 't': ch = '\t'; break;
-                case 'r': ch = '\r'; break;
-                case '0': ch = '\0'; break;
-                case '\\': ch = '\\'; break;
-                case '"': ch = '"'; break;
-                case '\'': ch = '\''; break;
-                default:
-                    cf_die(l->line, "swift: unknown escape '\\%c' in string literal", e);
-                }
-                l->pos++;
-            }
-            if ((unsigned char)ch > 0x7f)
-                cf_die(l->line, "swift: non-ASCII string literals are not in the S7a subset");
-            if (n == SW_MAX_STRING)
-                cf_die(l->line, "swift: string literal exceeds the %d-character limit",
-                       SW_MAX_STRING);
-            t->text[n++] = ch;
-        }
+        int content_pos = l->pos + 1;
+        int interp = 0;
+        int n = sw_skip_string(l->src, &l->pos, &l->line, &interp, t->text,
+                               SW_MAX_STRING);
         t->text[n] = 0;
         t->value = n;
+        t->interp = interp;
+        t->raw_pos = content_pos;
         t->kind = SW_STR;
         return;
     }
@@ -3161,6 +3256,122 @@ static SwVal sw_string_concat(SwiftParser *p, SwVal a, SwVal b, int line) {
     return out;
 }
 
+/* S7d: decimal formatting for interpolation and String(Int). Digits are
+ * written backwards into a 64-character buffer, then the returned value
+ * points at the first character. Unsigned div/mod keeps Int.min correct. */
+static SwVal sw_int_to_string(SwiftParser *p, uint16_t value, int line) {
+    uint32_t off = sw_string_alloc_site(p, SW_MAX_STRING, "integer formatting",
+                                        line);
+    uint16_t base = sw_glob_addr(off);
+    uint8_t aux = sw_mem_aux_i64();
+    unsigned pos_slot = sw_new_slot(p->core);
+    unsigned tmp_slot = sw_new_slot(p->core);
+    unsigned neg_slot = sw_new_slot(p->core);
+    sw_write_slot(pos_slot, sw_const(SW_MAX_STRING));
+    uint16_t zero = sw_const(0);
+    uint16_t neg = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, value, zero,
+                           WIRE_NONE, 0);
+    uint16_t negated = sw_node(OP_SUB, FLAG_PURE, 0, zero, value, WIRE_NONE, 0);
+    uint16_t mag = sw_node(OP_MUX, FLAG_PURE, 0, negated, value, neg, 0);
+    sw_write_slot(neg_slot, neg);
+    sw_write_slot(tmp_slot, mag);
+    uint32_t loop = cf_new_label(line);
+    uint32_t sign_lbl = cf_new_label(line);
+    uint32_t no_sign = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+    uint16_t tmp = sw_read_slot(tmp_slot);
+    uint16_t pos = sw_node(OP_SUB, FLAG_PURE, 0, sw_read_slot(pos_slot),
+                           sw_const(1), WIRE_NONE, 0);
+    sw_write_slot(pos_slot, pos);
+    uint16_t digit = sw_node(OP_UMOD, FLAG_PURE, 0, tmp, sw_const(10),
+                             WIRE_NONE, 0);
+    uint16_t next_tmp = sw_node(OP_UDIV, FLAG_PURE, 0, tmp, sw_const(10),
+                                WIRE_NONE, 0);
+    sw_write_slot(tmp_slot, next_tmp);
+    uint16_t ch = sw_node(OP_ADD, FLAG_PURE, 0, digit, sw_const('0'),
+                          WIRE_NONE, 0);
+    uint16_t addr = sw_array_elem_addr(p, base, pos, line);
+    sw_node(OP_MEM_ST, 0, aux, addr, WIRE_NONE, ch, 0);
+    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, next_tmp,
+                            zero, WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, more, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+
+    uint16_t isneg = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                             sw_read_slot(neg_slot), zero, WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, isneg, WIRE_NONE, WIRE_NONE, (int32_t)sign_lbl);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)no_sign);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)sign_lbl);
+    uint16_t pos2 = sw_node(OP_SUB, FLAG_PURE, 0, sw_read_slot(pos_slot),
+                            sw_const(1), WIRE_NONE, 0);
+    sw_write_slot(pos_slot, pos2);
+    uint16_t sign_addr = sw_array_elem_addr(p, base, pos2, line);
+    sw_node(OP_MEM_ST, 0, aux, sign_addr, WIRE_NONE, sw_const('-'), 0);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)no_sign);
+
+    uint16_t final_pos = sw_read_slot(pos_slot);
+    uint16_t len = sw_node(OP_SUB, FLAG_PURE, 0, sw_const(SW_MAX_STRING),
+                           final_pos, WIRE_NONE, 0);
+    uint16_t ptr = sw_array_elem_addr(p, base, final_pos, line);
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = SW_TYPE_STRING;
+    out.n = 2;
+    out.w[0] = ptr;
+    out.w[1] = len;
+    return out;
+}
+
+static SwVal sw_stringify(SwiftParser *p, SwVal v, int line) {
+    if (sw_is_string(p, v.type))
+        return sw_convert(p, v, SW_TYPE_STRING, line);
+    if (v.type == SW_TYPE_INT) {
+        uint16_t w = sw_int_wire(p, v, "string interpolation", line);
+        return sw_int_to_string(p, w, line);
+    }
+    cf_die(line, "swift: string interpolation supports Int and String only in "
+           "the S7d subset");
+    return (SwVal){0};
+}
+
+/* Interpolated literals are the concatenation of their literal chunks and
+ * each interpolated expression; the lexer leaves l->pos after '\(' or ')'
+ * so the parser can lex the expression normally and resume the string. */
+static SwVal sw_string_literal_expr(SwiftParser *p, SwToken tok) {
+    int line = tok.line;
+    if (!tok.interp) {
+        sw_next(&p->lex);
+        return sw_string_value(p, tok.text, (int)tok.value, line);
+    }
+    /* The lexer tokenized the whole literal as one token so skipping passes
+     * stay in sync; re-scan its chunks from the first content character. */
+    p->lex.pos = tok.raw_pos;
+    p->lex.line = line;
+    SwToken cur;
+    memset(&cur, 0, sizeof(cur));
+    cur.line = line;
+    sw_lex_string_chunk(&p->lex, &cur);
+    SwVal acc = sw_string_value(p, cur.text, (int)cur.value, cur.line);
+    for (;;) {
+        sw_next(&p->lex);
+        SwVal ev = sw_expr(p, 1);
+        SwVal piece = sw_stringify(p, ev, cur.line);
+        acc = sw_string_concat(p, acc, piece, cur.line);
+        if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")")))
+            cf_die(cur.line, "swift: expected ')' after string interpolation");
+        SwToken cont;
+        memset(&cont, 0, sizeof(cont));
+        cont.line = p->lex.line;
+        sw_lex_string_chunk(&p->lex, &cont);
+        SwVal chunk = sw_string_value(p, cont.text, (int)cont.value, cont.line);
+        acc = sw_string_concat(p, acc, chunk, cont.line);
+        if (!cont.interp) {
+            sw_next(&p->lex);
+            return acc;
+        }
+        cur = cont;
+    }
+}
+
 /* Lexicographic comparison (ASCII bytes): -1, 0 or 1. */
 static uint16_t sw_string_cmp(SwiftParser *p, SwVal a, SwVal b, int line) {
     unsigned i_slot = sw_new_slot(p->core);
@@ -3298,10 +3509,8 @@ static SwVal sw_string_has_affix(SwiftParser *p, SwVal s, SwVal affix,
 static SwVal sw_primary(SwiftParser *p) {
     SwToken tok = p->lex.t;
     int line = tok.line;
-    if (tok.kind == SW_STR) {
-        sw_next(&p->lex);
-        return sw_string_value(p, tok.text, (int)tok.value, line);
-    }
+    if (tok.kind == SW_STR)
+        return sw_string_literal_expr(p, tok);
     if (tok.kind == SW_INT) {
         sw_next(&p->lex);
         SwVal v;
@@ -3433,6 +3642,19 @@ static SwVal sw_primary(SwiftParser *p) {
             return v;
         }
         sw_next(&p->lex);
+        /* S7d: String(Int) decimal conversion. */
+        if (!strcmp(tok.text, "String") && p->lex.t.kind == SW_SYM &&
+            !strcmp(p->lex.t.text, "(") && !sw_find_var(p, "String")) {
+            int sline = p->lex.t.line;
+            SwVal args[64];
+            unsigned nargs = 0;
+            sw_parse_call_args(p, args, &nargs, sline);
+            if (nargs != 1)
+                cf_die(sline, "swift: String(...) expects 1 argument, got %u", nargs);
+            SwVal v = sw_convert(p, args[0], SW_TYPE_INT, sline);
+            uint16_t w = sw_int_wire(p, v, "String(...)", sline);
+            return sw_int_to_string(p, w, sline);
+        }
         /* Enum member: Color.red */
         SwEnum *en = sw_enum_find(p, tok.text);
         if (en && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {

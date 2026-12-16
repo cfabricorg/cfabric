@@ -419,8 +419,9 @@ class/struct/enum protocol conformers with tag dispatch, mutating value methods,
 protocol properties and protocol-extension default methods, S6a/S6b/S6c/S6d/S6e/
 S6f bounded `[Int]` arrays with parameters, returns, ranges, slices, `inout`
 element mutation, whole-array replacement and dynamic members/methods, S7a/S7b/
-S7c ASCII `String` values with concatenation, comparison, prefix/suffix queries,
-printing and free-function parameters/returns, compared against `swiftc -O`.
+S7c/S7d ASCII `String` values with concatenation, comparison, prefix/suffix
+queries, printing, free-function parameters/returns, interpolation and
+`String(Int)`, compared against `swiftc -O`.
 
 Division is the first feature that cost real hardware — about 800 LUTs for the
 divider, paid by every program because the opcodes live in the interpreter — and
@@ -564,6 +565,15 @@ plus count through the aggregate return buffer, and a caller-side copy into
 per-call-site storage so repeated calls keep distinct values. Methods,
 interpolation and Unicode remain outside the slice, and no runtime capability
 was added.
+
+S7d adds string interpolation and `String(Int)` with no new capability: integer
+formatting writes decimal digits backwards into a 64-character buffer using the
+existing unsigned divide/modulo ops, and interpolation concatenates literal
+chunks with converted expressions through the bounded concat path. The lexer
+keeps an interpolated literal as one token so skipped definitions stay in sync
+and the parser re-scans its chunks on demand. Programs that format integers pay
+only the existing divider hardware; methods and Unicode remain outside the
+slice.
 
 ## What would make this plan wrong
 

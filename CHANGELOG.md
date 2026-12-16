@@ -22,6 +22,18 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift S7d string interpolation and `String(Int)`**: added `"\(expr)"`
+  string interpolation (multiple parts, nested interpolation, calls and
+  comparisons) for `Int` and `String` expressions, plus `String(Int)` decimal
+  formatting. Integer formatting writes digits backwards with the existing
+  unsigned divide/modulo ops and interpolation reuses the bounded string concat
+  path, so no runtime capability was added. The lexer keeps an interpolated
+  literal as one token so definition-skipping passes stay in sync and the
+  parser re-scans chunks on demand. Diagnosed interpolation of other types and
+  wrong `String(...)` arity; added swiftc-oracle, diagnostic and Verilator/Yosys
+  tests; updated Swift/runtime/roadmap/M10 docs. Also disabled Yosys FSM
+  detection on wires in the test suites' synthesis runs to avoid an upstream
+  Yosys 0.72 FSM-extraction assertion.
 - **Swift S7c string parameters and returns**: free functions can take and
   return `String`; each parameter is copied into a private 64-character buffer
   at entry, returns carry pointer plus count through the aggregate return

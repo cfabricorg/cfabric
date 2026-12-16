@@ -296,7 +296,11 @@ no capability, port or memory region is added. Numeric prints keep their
 convention: the callee copies each string parameter into its own 64-character
 storage, a string return stores pointer and count in the aggregate return
 buffer, and the caller copies the returned bytes into per-call-site storage.
-No capability, port or region is added.
+No capability, port or region is added. S7d interpolation and `String(Int)` are
+also memory loops: integer formatting writes decimal digits backwards with the
+existing unsigned divide/modulo ops (so the divider hardware is only paid by
+programs that format integers), and interpolation concatenates the literal
+chunks and converted pieces through the bounded string concat path.
 `for-in` over ranges/arrays lowers to ordinary loops. Non-actor RTL reaches the
 shared memory port; actor programs reject arrays because their kernels cannot
 share that bus. Protocol-extension defaults add no capability either: each
