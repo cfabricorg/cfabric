@@ -528,7 +528,19 @@ static VType inference_named_literal(VParser *p, uint16_t module, VToken name, V
     return path_value_type(p, type, argument, true);
 }
 
-static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, unsigned depth) {
+static VType inference_constant_operand(VParser *p, const VConstant *value, VLexer *argument,
+                                       bool *untyped_float) {
+    if (value->aliased_constant) value = &constants.data[value->aliased_constant - 1];
+    VType type = value->type;
+    bool untyped = value->untyped_float;
+    const char *suffix = argument->token.text.ptr;
+    type = path_value_type(p, type, argument, true);
+    *untyped_float = untyped && suffix == argument->token.text.ptr;
+    return type;
+}
+
+static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, unsigned depth,
+                                     bool *untyped_float) {
     VType type = p->comptime_frame ? comptime_local_value(p, name.text).type : VT_VOID;
     if (!type) type = local_or_global_type(p, name);
     const VFile *scope = &p->program->files[p->file];
@@ -536,10 +548,10 @@ static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, 
     if (!type && argument->token.kind != '(' &&
         (argument->token.kind != '.' || v_find_import(scope, name.text, false) < 0)) {
         const VConstant *value = unqualified_constant(p, name, imported);
-        if (value && value->aliased_constant) value = &constants.data[value->aliased_constant - 1];
-        if (value) type = value->type;
+        if (value) type = inference_constant_operand(p, value, argument, untyped_float);
+    } else if (type) {
+        type = path_value_type(p, type, argument, true);
     }
-    if (type) type = path_value_type(p, type, argument, true);
     if (!type && argument->token.kind == '{')
         return inference_named_literal(p, current_module(p), name, argument);
     if (argument->token.kind == '.') {
@@ -558,7 +570,7 @@ static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, 
             return inference_named_literal(p, (uint16_t)module, member, argument);
         if (argument->token.kind != '(') {
             const VConstant *value = receiver ? NULL : accessible_constant(p, module, member);
-            if (value) return path_value_type(p, value->type, argument, true);
+            if (value) return inference_constant_operand(p, value, argument, untyped_float);
             if (receiver) return VT_VOID;
             if (module < 0) {
                 type = unqualified_alias(p, name);
@@ -700,11 +712,14 @@ static VNumericOperand inference_operand(VParser *p, VLexer *argument, unsigned 
     case '[': return (VNumericOperand){.type = inference_array_literal(p, start, argument, depth)};
     case '{': return (VNumericOperand){.type = inference_map_literal(p, start, argument, depth)};
     case '?': return (VNumericOperand){.type = inference_typed_literal(p, start, argument)};
-    case V_NAME:
+    case V_NAME: {
         if (cf_str_eq(value.text, CF_STR_LIT("map")) && argument->token.kind == '[' &&
             !local_or_global_type(p, value))
             return (VNumericOperand){.type = inference_typed_literal(p, start, argument)};
-        return (VNumericOperand){.type = inference_named_operand(p, value, argument, depth)};
+        bool untyped = false;
+        VType type = inference_named_operand(p, value, argument, depth, &untyped);
+        return (VNumericOperand){.type = type, .constant = untyped};
+    }
     case V_INTEGER: {
         int64_t integer = signed_integer_literal(value, false, VT_USIZE);
         return (VNumericOperand){VT_INT, (uint64_t)integer <= INT32_MAX, integer};
@@ -744,7 +759,10 @@ static VNumericOperand inference_expression(VParser *p, VLexer *argument, int mi
             type = op == V_USHR ? unsigned_integer_type(lhs.type) : lhs.type;
         else if ((integer_width(lhs.type) || floating(lhs.type)) &&
                  (integer_width(rhs.type) || floating(rhs.type))) type = common_numeric_type(lhs, rhs);
-        lhs = (VNumericOperand){.type = type};
+        bool untyped = type == VT_F64 && lhs.constant && rhs.constant &&
+            (lhs.type == VT_INT || lhs.type == VT_F64) && (rhs.type == VT_INT || rhs.type == VT_F64) &&
+            (op == '+' || op == '-' || op == '*' || op == '/');
+        lhs = (VNumericOperand){.type = type, .constant = untyped};
     }
     return lhs;
 }

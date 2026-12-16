@@ -102,6 +102,9 @@ UPSTREAM = {
     "enums/enum_flag_from_test.v": "",
     "enums/enum_flag_test.v": "",
     "enums/enum_keyword_field_after_value_test.v": "",
+    "f32_named_float_const_operand_test.v": "",
+    "f32_untyped_float_constant_operand_test.v": "",
+    "f32_untyped_float_infix_type_test.v": "",
     "enums/enum_method_homonyms/main_test.v": "",
     "enums/enum_named_like_c_typedef_test.c.v": "",
     "enums/enum_short_in_test.v": "",
@@ -195,6 +198,7 @@ UPSTREAM = {
     "sumtypes/sumtype_equality_test.v": "",
     "sumtypes/sum_type_reference_alias_variant_test.v": "",
     "sumtypes/sumtype_with_alias_fntype_fn_call_test.v": "1\nNone fn\nyes fn: fn (int) int\n",
+    "value_branch_negative_float_operand_test.v": "",
 }
 
 
@@ -1368,6 +1372,8 @@ import math as m
 const powers_of_10 = [u64(1e0), u64(1e1), u64(1e17), u64(1e19)]!
 const wide_words = [u64(1), 0x45f306dc9c882a53, 0xf84eafa3ea69bb81]!
 const rounded = int(-4.875)
+const untyped_sum = 1.2 + 0.1
+const typed_double = f64(1.3)
 
 @[noinline]
 fn to_unsigned(value f64) u64 {
@@ -1400,6 +1406,11 @@ fn main() {
     assert m.min(f32(0.25), f32(0.5)) == 0.25
     assert f64(f32(1.5)) == 1.5 && int(4.875) == 4
     assert .5 == 5e-1
+    narrow := f32(1.3)
+    assert narrow == untyped_sum && narrow == 1.2 + 0.1 && -narrow == -(0.6 + 0.7)
+    assert typeof(narrow + untyped_sum).name == 'f32'
+    assert typeof(narrow + typed_double).name == 'f64'
+    assert narrow != typed_double && narrow != f64(1.3)
     nan := m.sqrt(-1.0)
     assert nan != nan && !(nan < 2) && !(nan == nan)
     assert !m.is_finite(nan)

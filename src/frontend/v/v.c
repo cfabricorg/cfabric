@@ -85,7 +85,7 @@ typedef struct {
     uint16_t buffer_capacity; /* Remaining capacity of a byte array address, plus one. */
     uint32_t narrow_if_true, narrow_if_false;
     bool writable, terminates, shared_owner, borrowed_array, addressable_record, stable_record, reference_result;
-    bool slice_view, fixed_slice, sort_reference;
+    bool slice_view, fixed_slice, sort_reference, untyped_float;
 } VValue;
 
 typedef struct {
@@ -815,6 +815,12 @@ static int64_t float_bits(VType type, double value) {
 
 static VValue float_constant(VParser *p, VType type, double value) {
     return constant(p, type, float_bits(type, value));
+}
+
+static VValue untyped_float_constant(VParser *p, double number) {
+    VValue value = float_constant(p, VT_F64, number);
+    value.untyped_float = true;
+    return value;
 }
 
 static uint32_t label(VParser *p) {
@@ -2040,7 +2046,9 @@ static VValue constant_value(VParser *p, const VConstant *value) {
     if (array_type(value->type) || map_type(value->type))
         return lower_static_value(p, (VStaticValue){.type = value->type, .first = value->array_first,
                                                   .count = value->array_count, .repeated = value->array_repeated});
-    return scalar_value(p, value->type, value->value);
+    VValue result = scalar_value(p, value->type, value->value);
+    result.untyped_float = value->untyped_float;
+    return result;
 }
 
 static bool same_abi_type(CType a, CType b) {
@@ -2285,13 +2293,25 @@ static VType common_numeric_type(VNumericOperand a, VNumericOperand b) {
 static VNumericOperand numeric_operand(VValue value) {
     if (value.wire == WIRE_NONE) return (VNumericOperand){.type = value.type};
     const Node *node = &g_cf.nodes[value.wire];
-    bool immediate = node->op == OP_CONST;
+    bool immediate = node->op == OP_CONST && (value.type != VT_F64 || value.untyped_float);
     return (VNumericOperand){value.type, immediate,
                             immediate && value.type == VT_INT ? g_cf.consts[node->imm] : 0};
 }
 
 static VType numeric_width(VValue a, VValue b) {
     return common_numeric_type(numeric_operand(a), numeric_operand(b));
+}
+
+static VStaticValue untyped_float_operand(VValue value) {
+    if (value.wire == WIRE_NONE) return (VStaticValue){0};
+    const Node *node = &g_cf.nodes[value.wire];
+    if (node->op != OP_CONST) return (VStaticValue){0};
+    int64_t bits = g_cf.consts[node->imm];
+    if (value.type == VT_INT) return (VStaticValue){.type = VT_INT, .value.integer = bits};
+    if (!value.untyped_float) return (VStaticValue){0};
+    VStaticValue result = {.type = VT_F64, .untyped_float = true};
+    memcpy(&result.value.real, &bits, sizeof(bits));
+    return result;
 }
 
 static VValue float_op(VParser *p, uint8_t code, VValue a, uint16_t b) {
@@ -2473,6 +2493,7 @@ static VStaticValue parse_static_expression(VParser *p, CfStr name, int min_prec
 static VStaticValue parse_define_value(VParser *p, int at);
 static VStaticValue integer_bits(VType type, uint64_t bits);
 static VStaticValue cast_static_value(VStaticValue value, VType type, int at);
+static VStaticValue fold_float(VStaticValue left, VStaticValue right, VToken op);
 static void resolve_alias_type(VParser *p, VType type);
 static uint16_t register_function_literal(VParser *p, int at);
 static VValue parse_function_literal(VParser *p, int at);
@@ -4988,6 +5009,7 @@ static VValue parse_cast(VParser *p, VToken name, VType type) {
     VValue value = cast_operand(p, type);
     expect(p, ')', "')' after cast operand");
     value.enum_slot = value.enum_address = 0;
+    value.untyped_float = false;
     return coerce(p, type, value, name.line, true);
 }
 
@@ -5544,7 +5566,7 @@ static VValue operand(VParser *p) {
     if (kind(p) == '{') return map_literal(p, VT_VOID);
     if (take(p, V_INTEGER)) return runtime_integer_literal(p, tok, false);
     if (take(p, V_RUNE)) return constant(p, VT_RUNE, v_rune_value(tok));
-    if (take(p, V_FLOAT)) return float_constant(p, VT_F64, float_literal(tok));
+    if (take(p, V_FLOAT)) return untyped_float_constant(p, float_literal(tok));
     if (take(p, V_STRING))
         return sized_string_literal(p, cf_str(tok.text.ptr + 1, tok.text.len - 2), tok.line);
     if (take(p, V_RAWSTRING)) return literal(p, v_store_string(tok));
@@ -7279,7 +7301,7 @@ static VValue prefix(VParser *p) {
         }
         if (tok.kind == '-' && kind(p) == V_FLOAT) {
             VToken number = expect(p, V_FLOAT, "a float");
-            return float_constant(p, VT_F64, -float_literal(number));
+            return untyped_float_constant(p, -float_literal(number));
         }
         VValue arg = expression(p, 6);
         if (tok.kind == '!') {
@@ -7289,6 +7311,12 @@ static VValue prefix(VParser *p) {
                             .narrow_if_true = arg.narrow_if_false, .narrow_if_false = arg.narrow_if_true};
         }
         arg.type = numeric_base(arg.type);
+        if (tok.kind == '-' && arg.untyped_float) {
+            int64_t bits = g_cf.consts[g_cf.nodes[arg.wire].imm];
+            double number;
+            memcpy(&number, &bits, sizeof(number));
+            return untyped_float_constant(p, -number);
+        }
         if (tok.kind == '-' && floating(arg.type)) return float_op(p, OP_FNEG, arg, WIRE_NONE);
         if (!integer_width(arg.type) && !(tok.kind == '~' && (arg.type == array_flags_type || flag_enum_type(arg.type))))
             require_type(tok.line, VT_INT, arg);
@@ -7685,6 +7713,17 @@ static VValue expression(VParser *p, int min_prec) {
             VValue args[] = {lhs, coerce(p, functions[method].params[1], rhs, tok.line, false)};
             lhs = invoke_function(p, method, args, tok.line);
         } else {
+            if ((lhs.untyped_float || rhs.untyped_float) &&
+                (tok.kind == '+' || tok.kind == '-' || tok.kind == '*' || tok.kind == '/')) {
+                VStaticValue left = untyped_float_operand(lhs), right = untyped_float_operand(rhs);
+                bool zero_divisor = tok.kind == '/' &&
+                    (right.type == VT_F64 ? right.value.real == 0 : right.value.integer == 0);
+                if (left.type && right.type && !zero_divisor) {
+                    VStaticValue folded = fold_float(left, right, tok);
+                    lhs = untyped_float_constant(p, folded.value.real);
+                    continue;
+                }
+            }
             bool shift = tok.kind == V_SHL || tok.kind == V_SHR || tok.kind == V_USHR;
             VType type = lhs.type == array_flags_type || (shift && integer_width(lhs.type))
                 ? lhs.type : numeric_width(lhs, rhs);
