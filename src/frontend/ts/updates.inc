@@ -4,7 +4,18 @@
 static bool is_update(TsToken token, int line, bool assign) {
     int op = token.kind;
     if (op == TS_INC || op == TS_DEC) return token.line == line;
-    return assign && (op == '=' || op == TS_COMPOUND || op == TS_NULLISH_ASSIGN);
+    return assign && (op == '=' || op == TS_COMPOUND || op == TS_LOGICAL_ASSIGN);
+}
+
+/* Test the original value once. A short circuit skips the RHS and setter. */
+static void keep_logical_value(TsParser *p, char op, TsValue old, uint32_t keep) {
+    TsValue test = old;
+    if (old.type != TY_BOOL) {
+        CfStr helper = op == '?' ? CF_STR_LIT("__cf_ts_nullish") : CF_STR_LIT("__cf_ts_any_truthy");
+        test = runtime_call(p, helper, TY_BOOL, &old, 1);
+    }
+    branch(p, op == '|' ? OP_BRNZ : OP_BRZ, test.wire, keep);
+    release_value(p, old);
 }
 
 static TsValue updated_value(TsParser *p, TsValue old, TsValue *result, int prefix) {
@@ -64,24 +75,23 @@ static TsValue update_property(TsParser *p, TsValue object, TsToken name, TsValu
             release_value(p, args[1]);
         }
     }
-    bool nullish = take(p, TS_NULLISH_ASSIGN);
+    char logical = *p->lex.token.text.ptr;
+    if (!take(p, TS_LOGICAL_ASSIGN)) logical = 0;
     uint32_t keep = 0;
     uint16_t index = 0;
-    if (nullish) {
+    if (logical) {
         keep = label(p);
         index = slot(p, TS_TYPE_ANY);
         old = coerce(p, name.line, TS_TYPE_ANY, old);
         write_slot(p, old, index);
-        TsValue test = runtime_call(p, CF_STR_LIT("__cf_ts_nullish"), TY_BOOL, &old, 1);
-        branch(p, OP_BRZ, test.wire, keep);
-        release_value(p, old);
+        keep_logical_value(p, logical, old, keep);
         old = ts_value(TY_VOID, WIRE_NONE);
     }
     TsValue value = updated_value(p, old, &result, prefix);
-    if (nullish) write_slot(p, coerce(p, name.line, TS_TYPE_ANY, result), index);
+    if (logical) write_slot(p, coerce(p, name.line, TS_TYPE_ANY, result), index);
     if (setter >= 0) release_value(p, call_accessor(p, setter, retain_value(p, object), value, name.line));
     else set_property(p, object, key, value, name.line);
-    if (nullish) {
+    if (logical) {
         branch(p, OP_LABEL, WIRE_NONE, keep);
         result = ts_value(TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, index));
     }
@@ -124,19 +134,19 @@ static void assign_local(TsParser *p, TsToken name, TsValue value) {
 static TsValue update_local(TsParser *p, TsToken name, int prefix) {
     TsValue result;
     TsValue old = !prefix && take(p, '=') ? ts_value(TY_VOID, WIRE_NONE) : local_value(p, name);
-    if (take(p, TS_NULLISH_ASSIGN)) {
-        uint16_t index = slot(p, TS_TYPE_ANY);
+    char logical = *p->lex.token.text.ptr;
+    if (take(p, TS_LOGICAL_ASSIGN)) {
+        uint8_t type = old.type == TY_BOOL && logical != '?' ? TY_BOOL : TS_TYPE_ANY;
+        uint16_t index = slot(p, type);
         uint32_t keep = label(p);
-        old = coerce(p, name.line, TS_TYPE_ANY, old);
+        old = coerce(p, name.line, type, old);
         write_slot(p, old, index);
-        TsValue test = runtime_call(p, CF_STR_LIT("__cf_ts_nullish"), TY_BOOL, &old, 1);
-        branch(p, OP_BRZ, test.wire, keep);
-        release_value(p, old);
-        TsValue replacement = coerce(p, name.line, TS_TYPE_ANY, expression(p, 1));
+        keep_logical_value(p, logical, old, keep);
+        TsValue replacement = coerce(p, name.line, type, expression(p, 1));
         write_slot(p, retain_value(p, replacement), index);
         assign_local(p, name, replacement);
         branch(p, OP_LABEL, WIRE_NONE, keep);
-        return ts_value(TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, index));
+        return ts_value(type, read_slot(p, type, index));
     }
     TsValue value = updated_value(p, old, &result, prefix);
     assign_local(p, name, value);

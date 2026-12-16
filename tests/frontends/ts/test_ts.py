@@ -333,6 +333,21 @@ def test_bigint_bits():
 
 
 def test_compound_operators():
+    logical = """
+        function main(): void {
+            let flag = false;
+            let calls = 0;
+            const visit = () => {flag ||= ++calls === 1;};
+            visit(); visit();
+            console.log(flag, calls);
+            const obj = {a: "", b: 0};
+            console.log(obj.a ||= "ok", obj.a ||= ++calls, obj.b &&= ++calls);
+            console.log(obj.a &&= "yes", obj.b ??= 4, calls);
+        }
+    """
+    run("--parse-only", "--lang=ts", "-e", logical)
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", logical, no_opt=no_opt, stdout="true 1\nok ok 0\nyes 0 1\n")
     source = """
         function main(): void {
             let a = 1n;

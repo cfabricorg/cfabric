@@ -52,7 +52,8 @@ static const char *scan_digits(const char *s, unsigned radix, int line) {
 static void advance(TsLexer *lex) {
     static const struct { CfStr text; int kind; } operators[] = {
         {CF_STR_INIT("=>"), TS_ARROW}, {CF_STR_INIT("..."), TS_SPREAD},
-        {CF_STR_INIT("?" "?="), TS_NULLISH_ASSIGN},
+        {CF_STR_INIT("?" "?="), TS_LOGICAL_ASSIGN},
+        {CF_STR_INIT("||="), TS_LOGICAL_ASSIGN}, {CF_STR_INIT("&&="), TS_LOGICAL_ASSIGN},
         {CF_STR_INIT("==="), TS_EQ}, {CF_STR_INIT("!=="), TS_NE},
         {CF_STR_INIT("=="), TS_LOOSE_EQ}, {CF_STR_INIT("!="), TS_LOOSE_NE},
         {CF_STR_INIT("<="), TS_LE}, {CF_STR_INIT(">="), TS_GE},
