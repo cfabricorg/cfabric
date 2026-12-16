@@ -153,7 +153,7 @@ endif
         test-coverage test-coverage-run \
         test-pdp11 test-pdp11-enc test-pdp11-emu test-pdp11-sav test-pdp11-simh \
         pdp11-example pdp11-mandelbrot pdp11-screenshot \
-        test-windows test-macho test-sqlite test-8086 test-8086-emu test-8086-dosbox 8086-example \
+        test-windows test-macho test-elf-vm test-sqlite test-8086 test-8086-emu test-8086-dosbox 8086-example \
         golden golden-check bench bench-rv64 bench-wasm bench-wasm-cfabric \
         bench-examples bench-compile bench-par bench-doom bench-gpu bench-gpu-examples bench-gpu-batch bench-gpu-compile profile-gpu-compile specialize-gpu-compile bench-cpu-gpu-parallel bench-cpu-gpu-parallel-hip bench-gpu-kernels bench-gpu-all-kernels bench-cpu-gpu-matrix bench-pi-digits \
         demo-tigr demo-tigr-window demo-tigr-cocoa demo-tigr-pong \
@@ -710,6 +710,9 @@ test-windows: all
 
 test-macho: all
 	python3 tests/linker/test_macho_selfcontained.py
+
+test-elf-vm: all
+	CF_ELF_VM=1 python3 tests/linker/test_elf_runtime.py
 
 # Opt-in: build the upstream SQLite amalgamation with CFabric and run a
 # differential smoke test.  Downloads a pinned zip into build/sqlite/ on first

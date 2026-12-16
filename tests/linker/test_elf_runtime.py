@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""Opt-in Linux ELF runtime smoke test (Alpine netboot under QEMU system).
+
+Run with `CF_ELF_VM=1 python3 tests/linker/test_elf_runtime.py` or
+`make test-elf-vm`.  Downloads the Alpine v3.22 virt kernel and minirootfs
+once into build/elfvm/ (cached), builds initramfs images containing CFabric-
+built ELF binaries, boots them under qemu-system-{aarch64,x86_64}, and checks
+stdout and exit status.  Skips cleanly when QEMU, cpio, network or disk cache
+is unavailable.
+"""
+import gzip
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+CF = os.path.join(ROOT, "cfabric")
+BASE = "https://dl-cdn.alpinelinux.org/alpine/v3.22/releases"
+CACHE = os.path.join(ROOT, "build", "elfvm")
+
+TEST_C = r'''
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+int g = 5;
+int add(int a, int b) { return a + b + g; }
+int cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
+int main(int argc, char **argv) {
+    int v[3] = {3, 1, 2};
+    qsort(v, 3, sizeof(int), cmp);
+    char *p = malloc(32);
+    strcpy(p, "vmlinux");
+    printf("hello %s %d %d %d\n", p, add(2, 3), argc, v[0] * 100 + v[2]);
+    free(p);
+    return 7;
+}
+'''
+
+MULTI_A = r'''
+int shared_g = 9;
+int add_two(int x) { return x + 2 + shared_g; }
+'''
+
+MULTI_B = r'''
+#include <stdio.h>
+int add_two(int);
+int main(void) { printf("multi %d\n", add_two(1)); return 0; }
+'''
+
+
+def fetch(url, dest):
+    if os.path.exists(dest) and os.path.getsize(dest) > 0:
+        return
+    tmp = dest + ".part"
+    with urllib.request.urlopen(url, timeout=60) as r, open(tmp, "wb") as f:
+        shutil.copyfileobj(r, f)
+    os.replace(tmp, dest)
+
+
+def prepare(arch):
+    d = os.path.join(CACHE, arch)
+    os.makedirs(d, exist_ok=True)
+    kernel = os.path.join(d, "vmlinuz-virt")
+    rootfs = os.path.join(d, "rootfs")
+    marker = os.path.join(rootfs, ".prepared")
+    if not os.path.exists(marker):
+        fetch(f"{BASE}/{arch}/netboot/vmlinuz-virt", kernel)
+        tar = os.path.join(d, f"minirootfs-{arch}.tar.gz")
+        fetch(f"{BASE}/{arch}/alpine-minirootfs-3.22.0-{arch}.tar.gz", tar)
+        if os.path.exists(rootfs):
+            shutil.rmtree(rootfs)
+        os.makedirs(rootfs)
+        subprocess.run(["tar", "-xzf", tar, "-C", rootfs], check=True)
+        if arch == "aarch64":
+            os.symlink("/lib/ld-musl-aarch64.so.1", os.path.join(rootfs, "lib/ld-linux-aarch64.so.1"))
+            os.symlink("/lib/libc.musl-aarch64.so.1", os.path.join(rootfs, "lib/libc.so.6"))
+        else:
+            os.makedirs(os.path.join(rootfs, "lib64"), exist_ok=True)
+            os.symlink("/lib/ld-musl-x86_64.so.1", os.path.join(rootfs, "lib64/ld-linux-x86-64.so.2"))
+            os.symlink("/lib/libc.musl-x86_64.so.1", os.path.join(rootfs, "lib/libc.so.6"))
+        open(marker, "w").close()
+    return d, kernel, rootfs
+
+
+def run_vm(arch, rootfs, kernel, expected, args=""):
+    qemu = shutil.which("qemu-system-" + arch)
+    if not qemu or not shutil.which("cpio") or not shutil.which("gzip"):
+        return False
+    init = os.path.join(rootfs, "init")
+    with open(init, "w") as f:
+        f.write("#!/bin/sh\nmount -t proc proc /proc\nmount -t sysfs sys /sys\n"
+                f"echo BOOT\n/app {args}\necho EXIT=$?\npoweroff -f\n")
+    os.chmod(init, 0o755)
+    initrd = os.path.join(os.path.dirname(rootfs), "initramfs.cpio.gz")
+    subprocess.run(f"find . -print | cpio -o -H newc 2>/dev/null | gzip > {initrd}",
+                   shell=True, cwd=rootfs, check=True)
+    if arch == "aarch64":
+        cmd = [qemu, "-M", "virt", "-cpu", "max", "-m", "256", "-nographic", "-no-reboot",
+               "-kernel", kernel, "-initrd", initrd, "-append", "console=ttyAMA0 rdinit=/init quiet"]
+    else:
+        cmd = [qemu, "-M", "pc", "-cpu", "max", "-m", "256", "-nographic", "-no-reboot",
+               "-kernel", kernel, "-initrd", initrd, "-append", "console=ttyS0 rdinit=/init quiet"]
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
+    except subprocess.TimeoutExpired:
+        raise AssertionError("QEMU timed out")
+    out = (p.stdout + p.stderr).replace("\r", "")
+    for want in expected:
+        assert want in out, f"missing {want!r} in kernel output tail:\n{out[-1500:]}"
+    return True
+
+
+def boot(arch, rootfs, kernel, app_srcs, expected, args="one two"):
+    app = os.path.join(rootfs, "app")
+    env = dict(os.environ, PATH="/nonexistent")
+    target = "aarch64-linux" if arch == "aarch64" else "x86_64-linux"
+    if len(app_srcs) == 1:
+        cmd = [CF, "--target=" + target, "--exe", "-o", app, app_srcs[0]]
+    else:
+        cmd = [CF, "--target=" + target, "--link", "-o", app, *app_srcs]
+    r = subprocess.run(cmd, env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return run_vm(arch, rootfs, kernel, expected, args)
+
+
+SH_LIB_A = r'''
+#include <stdio.h>
+int g = 4;
+int add(int a, int b) { return a + b + g; }
+int (*fp)(int, int) = add;
+int apply(int a, int b) { return fp(a, b); }
+'''
+
+SH_LIB_B = r'''
+int twice(int x) { return 2 * x; }
+'''
+
+SH_CLIENT = r'''
+extern void *dlopen(const char *, int);
+extern void *dlsym(void *, const char *);
+extern char *dlerror(void);
+extern int printf(const char *, ...);
+int main(void) {
+    void *h = dlopen("/sh.so", 2);
+    if (!h) { printf("err %s\n", dlerror()); return 1; }
+    int (*add)(int, int) = (int (*)(int, int))dlsym(h, "add");
+    int (*apply)(int, int) = (int (*)(int, int))dlsym(h, "apply");
+    int (*twice)(int) = (int (*)(int))dlsym(h, "twice");
+    if (!add || !apply) return 2;
+    int a = add(2, 3), b = apply(4, 5);
+    int c = twice ? twice(21) : 42;
+    printf("sh %d %d %d\n", a, b, c);
+    return a != 9 || b != 13 || c != 42;
+}
+'''
+
+
+def main():
+    if os.environ.get("CF_ELF_VM") != "1":
+        print("[SKIP] set CF_ELF_VM=1 (or run `make test-elf-vm`) to boot ELF images")
+        return 0
+    if not os.path.exists(CF):
+        print("[SKIP] cfabric not built")
+        return 0
+    if not all(shutil.which(t) for t in ("qemu-system-aarch64", "qemu-system-x86_64",
+                                         "cpio", "gzip", "tar")):
+        print("[SKIP] qemu-system-{aarch64,x86_64}, cpio, gzip and tar are required")
+        return 0
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            src = os.path.join(td, "hello.c")
+            with open(src, "w") as f:
+                f.write(TEST_C)
+            for arch in ("aarch64", "x86_64"):
+                _, kernel, rootfs = prepare(arch)
+                boot(arch, rootfs, kernel, [src],
+                     ("hello vmlinux 10 3 103", "EXIT=7"))
+                print(f"  [PASS] {arch} ELF executable under QEMU Linux")
+            a = os.path.join(td, "a.c")
+            b = os.path.join(td, "b.c")
+            with open(a, "w") as f:
+                f.write(MULTI_A)
+            with open(b, "w") as f:
+                f.write(MULTI_B)
+            _, kernel, rootfs = prepare("aarch64")
+            boot("aarch64", rootfs, kernel, [a, b], ("multi 12", "EXIT=0"))
+            print("  [PASS] aarch64 multi-TU ELF executable under QEMU Linux")
+
+            # Shared library: single-TU -shared and multi-TU --link -shared.
+            sha = os.path.join(td, "sha.c")
+            shb = os.path.join(td, "shb.c")
+            cli = os.path.join(td, "client.c")
+            with open(sha, "w") as f:
+                f.write(SH_LIB_A)
+            with open(shb, "w") as f:
+                f.write(SH_LIB_B)
+            with open(cli, "w") as f:
+                f.write(SH_CLIENT)
+            env = dict(os.environ, PATH="/nonexistent")
+            sodst = os.path.join(rootfs, "sh.so")
+            for label, cmd in (
+                ("shared library", [CF, "--target=aarch64-linux", "-shared",
+                                    "-o", sodst, sha]),
+                ("multi-TU shared library", [CF, "--target=aarch64-linux", "--link",
+                                             "-shared", "-o", sodst, sha, shb]),
+            ):
+                r = subprocess.run(cmd, env=env, capture_output=True, text=True)
+                assert r.returncode == 0, r.stderr
+                r = subprocess.run([CF, "--target=aarch64-linux", "--exe", "-o",
+                                    os.path.join(rootfs, "app"), cli],
+                                   env=env, capture_output=True, text=True)
+                assert r.returncode == 0, r.stderr
+                run_vm("aarch64", rootfs, kernel, ("sh 9 13 42", "EXIT=0"))
+                print(f"  [PASS] aarch64 {label} under QEMU Linux")
+    except Exception as e:
+        if isinstance(e, (urllib.error.URLError, TimeoutError, OSError)) and "unreachable" in str(e).lower():
+            print("[SKIP] network unavailable:", e)
+            return 0
+        print("[FAIL]", e)
+        return 1
+    print("ELF runtime smoke tests passed under QEMU")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

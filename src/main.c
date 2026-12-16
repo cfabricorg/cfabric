@@ -1410,13 +1410,14 @@ static int write_hosted(const char *input, const char *output, bool object,
     check_debug_output(output);
     bool pre = (pending && pending->active && !object);
     bool shared_image = !object && self_contained_macho_exe() && g_self_contained_shared;
-    bool elf_image = !object && self_contained_elf_arm64_exe() && !shared_image &&
+    bool elf_shared = !object && self_contained_elf_arm64_exe() && g_self_contained_shared;
+    bool elf_image = !object && self_contained_elf_arm64_exe() && !shared_image && !elf_shared &&
                      !(g_cf.par_threads > 0 && !g_cf.par_unroll);
     bool x64_image = !object && self_contained_macho_x64_exe() && !shared_image &&
                      !elf_image && !(g_cf.par_threads > 0 && !g_cf.par_unroll);
     bool elf_x64 = !object && self_contained_elf_x64_exe() && !shared_image &&
                    !(g_cf.par_threads > 0 && !g_cf.par_unroll);
-    if (!object && !shared_image && !x64_image && !elf_image && !elf_x64) {
+    if (!object && !shared_image && !x64_image && !elf_image && !elf_x64 && !elf_shared) {
         g_cf.main_core_id = -1;
         for (uint32_t i = 0; i < g_cf.core_count; i++) {
             const IPCore *core = &g_cf.cores[i];
@@ -1452,7 +1453,10 @@ static int write_hosted(const char *input, const char *output, bool object,
     else snprintf(binary, sizeof(binary), "%s/program", temp_dir);
 
     int rc;
-    if (elf_image) {
+    if (elf_shared) {
+        rc = cf_arm64_write_elf_shared(binary, output);
+        if (rc == 0) chmod(binary, 0755);
+    } else if (elf_image) {
         rc = cf_arm64_write_elf_executable(binary);
         if (rc == 0) chmod(binary, 0755);
     } else if (elf_x64) {
@@ -2773,7 +2777,8 @@ int main(int argc, char **argv) {
         g_windows_dll = true;
         if (!out_path) out_path = "a.dll";
     }
-    if (shared && self_contained_macho_exe() && native_inputs && native_count == 1 &&
+    if (shared && (self_contained_macho_exe() || self_contained_elf_arm64_exe()) &&
+        native_inputs && native_count == 1 &&
         !link_mode && !(g_cf.cli_flags & (CLI_HOSTED_OBJ | CLI_INLINE_CODE | CLI_EMIT_ONLY)) &&
         input_language(native_inputs[0]) == CF_LANG_C) {
         input_arg = native_inputs[0];
@@ -2826,7 +2831,12 @@ int main(int argc, char **argv) {
                            self_contained_macho_exe() &&
                            !(g_cf.cli_flags & CLI_GC_FUNCTIONS) &&
                            !(g_cf.par_threads > 0 && !g_cf.par_unroll);
-    if (link_mode && out_path && g_cf.target_os != CF_OS_WINDOWS && !self_macho_link)
+    bool self_elf_arm64_link = link_mode && out_path && g_cf.target_os != CF_OS_WINDOWS &&
+                               self_contained_elf_arm64_exe() &&
+                               !(g_cf.cli_flags & CLI_GC_FUNCTIONS) &&
+                               !(g_cf.par_threads > 0 && !g_cf.par_unroll);
+    if (link_mode && out_path && g_cf.target_os != CF_OS_WINDOWS &&
+        !self_macho_link && !self_elf_arm64_link)
         cf_die(0, "--link does not write an output file");
     if (link_mode && g_cf.target_os == CF_OS_WINDOWS && !out_path)
         out_path = shared ? "a.dll" : "a.exe";
@@ -2928,6 +2938,9 @@ int main(int argc, char **argv) {
         if (self_macho_link)
             return cf_arm64_link_files((const char *const *)link_inputs, link_count,
                                        out_path, shared);
+        if (self_elf_arm64_link)
+            return cf_arm64_link_elf_files((const char *const *)link_inputs, link_count,
+                                           out_path, shared);
         return run_link(link_inputs, link_count, argc, argv,
                         prog_arg_start < argc ? prog_arg_start : argc, out_path, shared);
     }
