@@ -1527,3 +1527,26 @@ fn main() {
 The generated C emits the argument in both the bitwise intersection
 and the equality check. CFabric uses the same evaluated value in both
 places and prints `true` and `1`.
+
+## The ARM64 backend converts a nonzero integer to false
+
+Reference V `7db554fe71` on macOS ARM64 prints `false` and `0` with
+`v -gc none -b arm64 run main.v`. The C backend with Clang and CFabric
+print `true` and `1`. An unsafe cast to `bool` maps every nonzero
+integer to `true`.
+
+```v
+@[noinline]
+fn as_bool(n int) bool {
+	return unsafe { bool(n) }
+}
+
+fn main() {
+	positive := as_bool(10)
+	println(positive == true)
+	println(int(positive))
+}
+```
+
+The upstream `vlib/v/tests/bool_cast_int_test.v` also fails in the
+ARM64 backend at the assertion `v10 == true`.
