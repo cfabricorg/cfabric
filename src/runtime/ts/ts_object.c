@@ -1,4 +1,10 @@
 /* Own-property updates and shallow copies for native TypeScript objects. */
+static bool cf_ts_core_length_key(const CfTsString *key) {
+    return key->length == 6 && key->text[0] == 'l' && key->text[1] == 'e' &&
+           key->text[2] == 'n' && key->text[3] == 'g' && key->text[4] == 't' &&
+           key->text[5] == 'h';
+}
+
 static void cf_ts_object_put(CfTsAny *object, CfTsString *key, CfTsAny *value) {
     if (object->tag == CF_TS_BUFFER) {
         uint32_t i = cf_ts_core_array_index(key);
@@ -7,8 +13,17 @@ static void cf_ts_object_put(CfTsAny *object, CfTsString *key, CfTsAny *value) {
     }
     cf_ts_check_writable(object);
     if (object->tag == CF_TS_ARRAY) {
-        uint32_t index = cf_ts_core_array_index(key);
         CfTsCollection *array = object->as.collection;
+        if (cf_ts_core_length_key(key)) {
+            double length = __cf_ts_number(value);
+            if (!(length >= 0 && length <= 4294967295.0) || (uint32_t)length != length)
+                cf_ts_core_error("invalid array length");
+            if (length > array->length) cf_ts_core_error("cannot grow a dense array by assigning length");
+            while (array->length > (size_t)length)
+                __cf_ts_any_release(array->entries[--array->length].value);
+            return;
+        }
+        uint32_t index = cf_ts_core_array_index(key);
         if (index == 0xffffffffu || index > array->length) {
             fprintf(stderr, "cfabric: TypeScript: expected a dense array index\n");
             exit(1);

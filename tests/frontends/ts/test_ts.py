@@ -1395,6 +1395,18 @@ def test_conditional_expressions():
 
 
 def test_builtin_methods():
+    run("--lang=ts", "-e", """
+        const a = [{x: 1}, {x: 2}];
+        const b = [1, 2, 3];
+        const saved = a[1];
+        a.length = b.length = 1;
+        console.log(a.length, b.length, a[1], saved.x);
+        a.length = 0;
+        a.push(saved);
+        console.log(a[0].x);
+    """, stdout="1 1 undefined 2\n2\n")
+    for length in ("-1", "1.5", "Number.NaN"):
+        run("--lang=ts", "-e", f"const a = [1, 2]; a.length = {length};", expected=1, error="invalid array length")
     splice = """
         const a = [1, 2, 3];
         console.log(a.splice(1, 1, 4, 5, 6).join(), a.join());
