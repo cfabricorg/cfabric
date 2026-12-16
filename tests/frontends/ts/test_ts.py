@@ -1581,6 +1581,16 @@ def test_default_parameters():
 
 def test_source_imports():
     run("--lang=ts", "-e", """
+        function width(): number { return 21; }
+        function twice(x: ReturnType<typeof width>): ReturnType<typeof width> { return 2 * x; }
+        function main(): ReturnType<typeof width> { return twice(width()); }
+    """, expected=42)
+    run("--lang=ts", "-e", """
+        interface Reader { read(): {key: string}; }
+        function record(): ReturnType<Reader["read"]> { return {key: "x"}; }
+        console.log(record().key);
+    """, stdout="x\n")
+    run("--lang=ts", "-e", """
         const n = 2;
         { const local = n + 1; console.log(local); }
         { const local = n + 2; console.log(local); }

@@ -171,6 +171,24 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
         const TsBinding *binding = find_binding(p->file, tok.text);
         if (binding && binding->kind == TS_HANDLE_TYPE) return TS_TYPE_HANDLE;
         if (!native_spec) {
+            if (!binding && cf_str_eq(tok.text, CF_STR_LIT("ReturnType")) && take(p, '<')) {
+                /* A named function already has a concrete return ABI. Other
+                 * callable types (including indexed access) stay structural. */
+                TsLexer start = p->lex;
+                uint8_t result = TS_TYPE_ANY;
+                if (take(p, TS_TYPEOF) && p->lex.token.kind == TS_NAME && peek_kind(p) == '>') {
+                    const TsBinding *fn = find_binding(p->file, p->lex.token.text);
+                    if (fn && fn->kind == TS_FUNC) result = g_cf.cores[fn->id].ret_type.base;
+                }
+                p->lex = start;
+                enter(p);
+                parse_type(p, false, false, false);
+                close_type_arguments(p);
+                p->depth--;
+                if (result == TS_TYPE_HANDLE)
+                    cf_die(tok.line, "TypeScript: NativeHandle requires a direct binding");
+                return result == TY_VOID && !allow_void ? TS_TYPE_ANY : result;
+            }
             if (!binding && (cf_str_eq(tok.text, CF_STR_LIT("Readonly")) ||
                              cf_str_eq(tok.text, CF_STR_LIT("NonNullable"))) && take(p, '<')) {
                 enter(p);
