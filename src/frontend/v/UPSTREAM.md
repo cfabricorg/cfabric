@@ -1,5 +1,55 @@
 # Reference V compatibility notes
 
+## The ARM64 backend compares an untyped float sum at `f64` precision
+
+Reference V `7db554fe71` on macOS ARM64 prints three `false` values with
+`v -gc none -b arm64 run main.v`. The Clang backend and CFabric print three
+`true` values. In these comparisons, V converts the untyped sum to `f32`
+after evaluating its terms. The ARM64 result also fails the upstream
+`f32_untyped_float_constant_operand_test.v` assertion on line 27.
+
+```v
+const named = 1.2 + 0.1
+
+@[noinline]
+fn narrow() f32 {
+	return f32(1.3)
+}
+
+fn main() {
+	value := narrow()
+	println(value == named)
+	println(1.2 + 0.1 == value)
+	println(value == (1.2 + 0.1))
+}
+```
+
+## The ARM64 backend compares mutable array parameters by address
+
+Reference V `7db554fe71` on macOS ARM64 prints `false`, `false`, `false`
+with `v -gc none -b arm64 run main.v`. The Clang backend and CFabric print
+`true`, `true`, `false`. The two empty arrays and the two arrays containing
+`1, 2` compare equal by content. The ARM64 result also fails the upstream
+`builtin_arrays/array_equality_test.v` assertion on line 154.
+
+```v
+@[noinline]
+fn same(mut a []u8, mut b []u8) bool {
+	return a == b
+}
+
+fn main() {
+	mut empty_a := []u8{}
+	mut empty_b := []u8{}
+	mut data_a := [u8(1), 2]
+	mut data_b := [u8(1), 2]
+	mut other := [u8(8)]
+	println(same(mut empty_a, mut empty_b))
+	println(same(mut data_a, mut data_b))
+	println(same(mut data_a, mut other))
+}
+```
+
 ## Struct updates in constant initializers
 
 **Fixed in https://github.com/vlang/v/pull/33341**
