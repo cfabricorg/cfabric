@@ -427,7 +427,7 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
                 } while (true);
             } else if (!exported && (kind == TS_CONSOLE || kind == TS_NAME || kind == TS_IF ||
                                      kind == TS_FOR || kind == TS_WHILE || kind == TS_SWITCH ||
-                                     kind == TS_TRY || kind == TS_THROW || kind == TS_STRING ||
+                                     kind == TS_TRY || kind == TS_THROW || kind == TS_STRING || kind == '{' ||
                                      kind == TS_NEW || kind == TS_IMPORT || kind == TS_VOID || kind == TS_AWAIT || kind == '(' || kind == '[')) {
                 initializers[initializer_count++] = (TsInitializer){.lex = p->lex, .file = file, .global = -1};
                 if (kind == TS_CONSOLE) {

@@ -1537,6 +1537,12 @@ def test_default_parameters():
 
 def test_source_imports():
     run("--lang=ts", "-e", """
+        const n = 2;
+        { const local = n + 1; console.log(local); }
+        { const local = n + 2; console.log(local); }
+        console.log(n);
+    """, stdout="3\n4\n2\n")
+    run("--lang=ts", "-e", """
         const tag = (x: string): string | undefined => x || undefined;
         const count = (x: number): number | null => x || null;
         console.log(tag("ok"), tag(""), count(2), count(0));
