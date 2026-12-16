@@ -307,7 +307,11 @@ CfTsAny *__cf_ts_collection_op(CfTsAny *self, const CfTsString *op, CfTsAny *key
     if (cf_ts_node_equal(op, "next")) {
         cf_ts_core_expect_tag(self, CF_TS_OBJECT, "iterator");
         TsTable *it = ((TsAggregate *)self)->table;
-        if (!it || !it->mode) return cf_ts_type_error("expected an iterator");
+        if (!it || !it->mode) {
+            CfTsAny *method = cf_ts_instance_method(self, "next");
+            if (method) return cf_ts_call_instance(self, method, key, value);
+            return cf_ts_type_error("expected an iterator");
+        }
         CfTsAny *next = cf_ts_table_step(it);
         CfTsAny *out = __cf_ts_any_object();
         cf_ts_node_field(out, "value", next ? next : __cf_ts_any_empty(false));

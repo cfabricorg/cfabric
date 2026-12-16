@@ -36,6 +36,28 @@ CfTsAny *__cf_ts_invoke(CfTsAny *box, CfTsAny *self, CfTsAny *args) {
     return code(fn->events, self, args);
 }
 
+/* A receiver read through an object property or Map can have lost its
+ * static class. Look up overrides before applying a built-in operation. */
+static CfTsAny *cf_ts_instance_method(CfTsAny *self, const char *name) {
+    for (CfTsAny *obj = self; obj && obj->tag == CF_TS_OBJECT; obj = ((TsAggregate *)obj)->prototype) {
+        CfTsAny *method = cf_ts_node_get(obj, name);
+        if (method) return method;
+    }
+    return 0;
+}
+
+static CfTsAny *cf_ts_call_instance(CfTsAny *self, CfTsAny *method, CfTsAny *first, CfTsAny *second) {
+    CfTsAny *args = __cf_ts_any_array();
+    if (first && (first->tag != CF_TS_UNDEFINED || (second && second->tag != CF_TS_UNDEFINED)))
+        __cf_ts_array_push(args, first);
+    if (second && second->tag != CF_TS_UNDEFINED) __cf_ts_array_push(args, second);
+    __cf_ts_any_retain(method);
+    CfTsAny *result = __cf_ts_invoke(method, self, args);
+    __cf_ts_any_release(method);
+    __cf_ts_any_release(args);
+    return result;
+}
+
 CfTsAny *__cf_ts_item(CfTsAny *array, double index) {
     size_t i = (size_t)index;
     if (i >= array->as.collection->length) return __cf_ts_any_empty(false);

@@ -76,7 +76,7 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
     if (cf_str_eq(method.text, CF_STR_LIT("toString"))) {
         if (p->lex.token.kind == TS_STRING) return buffer_to_string(p, receiver, method.line);
         args[0] = coerce(p, method.line, TS_TYPE_ANY, receiver);
-        if (take(p, ')')) return call_builtin(p, CF_STR_LIT("__cf_ts_value_text"), TS_TYPE_STRING, args, 1);
+        if (take(p, ')')) return throwing_builtin(p, CF_STR_LIT("__cf_ts_value_text"), TS_TYPE_STRING, args, 1);
         args[1] = coerce(p, method.line, TY_F64, expression(p, 1));
         take(p, ',');
         expect(p, ')', "')' after radix");

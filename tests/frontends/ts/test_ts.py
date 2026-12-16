@@ -974,6 +974,20 @@ def test_inheritance():
 
 
 def test_classes():
+    radix = """
+        class Address {
+            constructor(public value: number) {}
+            toString(): string { return "0x" + this.value.toString(16); }
+            next(step = 4): number { return this.value + step; }
+        }
+        const box = {addr: new Address(4294967297)};
+        console.log(box.addr.toString(), box.addr.next(), box.addr.next(8));
+        console.log((0).toString(2), (-31).toString(16), (35).toString(36));
+        console.log(Number.MAX_SAFE_INTEGER.toString(16), (1.25).toString(10));
+        console.log((18446744073709551616).toString(16));
+    """
+    run("--lang=ts", "-e", radix,
+        stdout="0x100000001 4294967301 4294967305\n0 -1f z\n1fffffffffffff 1.25\n10000000000000000\n")
     blocks = """
         class Block {
             constructor(public address: number) {}

@@ -94,9 +94,41 @@ CfTsString *__cf_ts_bigint_text(const CfTsAny *value, double radix) {
     uint32_t *copy;
     size_t i, n = 0;
     uint32_t length;
-    __cf_ts_expect_bigint(value);
     if (!(radix >= 2 && radix < 37))
         return bi_error("RangeError", "BigInt radix must be between 2 and 36");
+    if (value->tag == CF_TS_NUMBER) {
+        double x = value->as.number;
+        uint64_t bits;
+        memcpy(&bits, &x, 8);
+        if ((uint32_t)radix == 10 || ((bits >> 52) & 2047) == 2047) {
+            CfTsStringPart part;
+            part.kind = CF_TS_PART_ANY;
+            part.value.any = value;
+            return __cf_ts_join_parts(&part, 1);
+        }
+        /* Integer addresses fit in a register. Convert them directly into
+         * the string buffer without allocating a temporary BigInt. */
+        if (x >= -9007199254740991.0 && x <= 9007199254740991.0 && (long long)x == x) {
+            uint64_t magnitude = (uint64_t)(long long)(x < 0 ? -x : x);
+            uint32_t base = (uint32_t)radix;
+            uint16_t digits[54];
+            do {
+                uint32_t d = (uint32_t)(magnitude % base);
+                digits[n++] = d < 10 ? '0' + d : 'a' + d - 10;
+                magnitude /= base;
+            } while (magnitude);
+            if (x < 0) digits[n++] = '-';
+            s = cf_ts_new_string(n);
+            for (i = 0; i < n; i++) s->text[i] = digits[n - i - 1];
+            return s;
+        }
+        CfTsBigInt *wide = bi_from_double(x);
+        if (!wide) return 0;
+        s = __cf_ts_bigint_text((CfTsAny *)wide, radix);
+        bi_drop(wide);
+        return s;
+    }
+    __cf_ts_expect_bigint(value);
     length = b->length;
     if (!length) {
         s = cf_ts_new_string(1);
@@ -159,8 +191,22 @@ double __cf_ts_number(const CfTsAny *value) {
     return strtod(text, 0);
 }
 
-CfTsString *__cf_ts_value_text(const CfTsAny *value) {
+CfTsString *__cf_ts_value_text(CfTsAny *value) {
     CfTsStringPart part;
+    if (value->tag == CF_TS_OBJECT) {
+        CfTsAny *method = cf_ts_instance_method(value, "toString");
+        if (method) {
+            CfTsAny *result = cf_ts_call_instance(value, method, 0, 0);
+            if (!result) return 0;
+            if (result->tag != CF_TS_STRING) {
+                __cf_ts_any_release(result);
+                return bi_error("TypeError", "toString must return a string");
+            }
+            CfTsString *text = __cf_ts_string_retain(result->as.string);
+            __cf_ts_any_release(result);
+            return text;
+        }
+    }
     if (value->tag == CF_TS_BUFFER) return __cf_ts_buffer_text(value);
     if (value->tag == CF_TS_BIGINT) return __cf_ts_bigint_text(value, 10);
     if (__cf_ts_nullish(value)) cf_ts_core_error("cannot call toString on null or undefined");
