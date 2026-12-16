@@ -30,19 +30,30 @@ int main(int argc, char **argv) {
     return 0;
 }
 '''
+    cases = [
+        ("aarch64-linux", 183, "/lib/ld-linux-aarch64.so.1", 1025),
+        ("x86_64-linux", 62, "/lib64/ld-linux-x86-64.so.2", 6),
+    ]
+    for target, machine, interp_want, reloc_type in cases:
+        check_target(target, machine, interp_want, reloc_type, source)
+    print("[PASS] self-contained Linux ELF64 executables (aarch64, x86_64)")
+    return 0
+
+
+def check_target(target, want_machine, want_interp, reloc_type, source):
     with tempfile.TemporaryDirectory() as td:
         src = os.path.join(td, "main.c")
         exe = os.path.join(td, "app")
         with open(src, "w") as f:
             f.write(source)
         env = dict(os.environ, PATH="/nonexistent")
-        r = subprocess.run([CF, "--target=aarch64-linux", "--exe", "-o", exe, src],
+        r = subprocess.run([CF, "--target=" + target, "--exe", "-o", exe, src],
                            env=env, capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
         b = open(exe, "rb").read()
         assert b[:4] == b"\x7fELF" and b[4] == 2 and b[5] == 1
         e_type, e_machine = struct.unpack_from("<HH", b, 16)
-        assert e_type == 2 and e_machine == 183, (e_type, e_machine)
+        assert e_type == 2 and e_machine == want_machine, (e_type, e_machine)
         entry = struct.unpack_from("<Q", b, 24)[0]
         phoff = struct.unpack_from("<Q", b, 32)[0]
         phentsize, phnum = struct.unpack_from("<HH", b, 54)
@@ -59,7 +70,7 @@ int main(int argc, char **argv) {
                 interp = b[p_offset:p_offset + p_filesz].rstrip(b"\0").decode()
             elif p_type == 2:
                 dynamic = (p_offset, p_filesz)
-        assert interp == "/lib/ld-linux-aarch64.so.1", interp
+        assert interp == want_interp, interp
         assert dynamic and len(loads) >= 2
         assert any(f & 1 for f, *_ in loads) and any(f & 2 for f, *_ in loads)
         assert any(v <= entry < v + filesz for _, _, v, filesz, _ in loads)
@@ -92,7 +103,7 @@ int main(int argc, char **argv) {
             r_offset, r_info, r_addend = struct.unpack_from("<QQq", b, rela + i)
             sym = r_info >> 32
             rtype = r_info & 0xffffffff
-            assert rtype == 1025 and r_addend == 0, (rtype, r_addend)
+            assert rtype == reloc_type and r_addend == 0, (rtype, r_addend)
             st_name = struct.unpack_from("<I", b, symtab + sym * 24)[0]
             end = b.index(b"\0", strtab + st_name)
             name = b[strtab + st_name:end].decode()
@@ -103,7 +114,6 @@ int main(int argc, char **argv) {
             assert want in got_names, (want, got_names)
         for addr, _ in got_relocs:
             v2o(addr)  # GOT slots must lie in a file-backed load segment.
-    print("[PASS] self-contained Linux AArch64 ELF64 executable")
     return 0
 
 

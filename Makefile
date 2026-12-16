@@ -93,6 +93,7 @@ CORE_SRCS := src/runtime.c src/util.c src/link_api.c src/pkgconfig/pkgconfig.c $
              src/arch/coff_x64.c \
              src/arch/pe_x64.c \
              src/arch/macho_x64.c \
+             src/arch/elf_x64.c \
              src/gpu/gpu_emitter.c \
              src/gpu/gpu_runtime.c \
              src/gpu/gpu_metal.c \

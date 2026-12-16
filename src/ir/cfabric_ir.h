@@ -1757,6 +1757,7 @@ const char *cf_x64_import_name(uint32_t index);
 int      cf_pe_x64_write(const char *path, bool linked);
 int      cf_pe_x64_write_dll(const char *path, bool linked);
 int      cf_macho_x64_write(const char *path, const char *identifier);
+int      cf_x64_write_elf_executable(const char *path);
 int      cf_coff_x64_write(const char *path);
 uint32_t cf_link_init_count(void);
 uint32_t cf_link_init_at(uint32_t index);

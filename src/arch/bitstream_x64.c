@@ -3076,7 +3076,7 @@ void cf_x64_emit_start(void) {
     if (!link) s_fix_cnt = 0;
     s_fp_pool_cnt = 0;
     s_win64       = cf_target_windows();
-    s_image       = !s_win64 && g_cf.target_os == CF_OS_DARWIN &&
+    s_image       = !s_win64 && (g_cf.target_os == CF_OS_DARWIN || g_cf.target_os == CF_OS_LINUX) &&
                     g_cf.target_arch == ARCH_X64 &&
                     (g_cf.cli_flags & (CLI_HOSTED_EXE | CLI_HOSTED_OBJ)) == CLI_HOSTED_EXE;
 #ifdef CF_EMBED
