@@ -105,6 +105,7 @@ UPSTREAM = {
     "f32_named_float_const_operand_test.v": "",
     "f32_untyped_float_constant_operand_test.v": "",
     "f32_untyped_float_infix_type_test.v": "",
+    "fixed_array_expr_field_assign_test.v": "",
     "enums/enum_method_homonyms/main_test.v": "",
     "enums/enum_named_like_c_typedef_test.c.v": "",
     "enums/enum_short_in_test.v": "",

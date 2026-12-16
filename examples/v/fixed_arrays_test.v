@@ -51,3 +51,16 @@ fn test_fixed_array_constant_initializers() {
 	assert filled.len == 4 && filled[0] == 7 && filled[3] == 7
 	assert defaulted.len == 3 && defaulted[2] == 0
 }
+
+const repeated_rows = [2][2]int{init: [4, 5]!}
+
+fn test_fixed_array_rows_have_independent_storage() {
+	mut empty := [2][2]int{}
+	empty[0][1] = 7
+	assert empty == [[0, 7]!, [0, 0]!]!
+
+	mut initialized := repeated_rows
+	initialized[1][0] = 9
+	assert initialized == [[4, 5]!, [9, 5]!]!
+	assert repeated_rows == [[4, 5]!, [4, 5]!]!
+}

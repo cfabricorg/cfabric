@@ -2951,15 +2951,14 @@ static void fill_array(VParser *p, VValue array, VValue element, const VArrayIni
     mark(p, head);
     VValue index = read_slot(p, VT_INT, counter);
     branch(p, OP_BRNZ, compare(p, CC_GE, index, limit).wire, done);
-    if (!element.type) {
-        element = array_initial_element(p, type, counter, init);
-        if (borrows_array(type)) {
-            element = transfer_array_value(p, element, p->array_scope);
-            p->array_scope_used = true;
-        }
+    VValue item = element.type ? element : array_initial_element(p, type, counter, init);
+    if (borrows_array(type)) {
+        /* Each entry owns its nested arrays, even when the initializer is shared. */
+        item = transfer_array_value(p, item, p->array_scope);
+        p->array_scope_used = true;
     }
     VValue address = {.type = VT_POINTER, .wire = offset_elements(p, data, index, type)};
-    store_field(p, address, &(VField){.type = type}, element);
+    store_field(p, address, &(VField){.type = type}, item);
     write_slot(p, counter, int_op(p, OP_ADD, index, one));
     jump(p, head);
     mark(p, done);
