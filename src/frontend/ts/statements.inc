@@ -412,6 +412,7 @@ static bool lower_statement(TsParser *p) {
 }
 
 static bool statement(TsParser *p) {
+    if (CF_DEBUG) cf_debug_location(files[p->file].path, p->lex.token.line);
     enter(p);
     bool returns = lower_statement(p);
     p->depth--;

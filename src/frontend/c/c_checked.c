@@ -697,6 +697,7 @@ static void parse_function(CheckedC *c, CfCheckedScratch *scratch) {
     if (worker) expect_tok(TOK_KW_VOID, "'void' after __checked_worker");
     else result = parse_scalar_type();
     const Token *name_token = parse_name();
+    if (CF_DEBUG) cf_debug_at(cf_token_pos - 1, name_token->line);
     char name[CF_IDENT_SIZE];
     cf_str_terminate(name, tok_name(name_token));
     for (uint32_t i = 0; i < g_cf.core_count; i++) {

@@ -26,7 +26,7 @@ typedef struct {
 } MachSection;
 
 typedef struct {
-    MachSection sections[M_SECTION_COUNT];
+    MachSection sections[M_SECTION_COUNT + DW_SECTIONS];
     MachSection *current;
     struct nlist_64 *symbols;
     uint32_t *symbol_index;
@@ -254,7 +254,34 @@ static int macho_compare_symbol(const void *ap, const void *bp) {
 
 static uint32_t g_macho_platform = PLATFORM_MACOS;
 
+static unsigned macho_sections(void) {
+    return M_SECTION_COUNT + (CF_DEBUG ? DW_SECTIONS : 0);
+}
+
+static void macho_debug(MachObject *obj) {
+    CfDwarf dw;
+    cf_dwarf_build(&dw, 0);
+    for (unsigned i = 0; i < DW_SECTIONS; i++) {
+        DwarfSection *s = &dw.section[i];
+        MachSection *dest = &obj->sections[M_SECTION_COUNT + i];
+        strcpy(dest->header.segname, "__DWARF");
+        snprintf(dest->header.sectname, sizeof(dest->header.sectname), "__%s", cf_dwarf_names[i] + 1);
+        dest->header.flags = S_ATTR_DEBUG;
+        macho_append(dest, s->bytes, s->size);
+        for (unsigned j = 0; j < s->count; j++) {
+            DwarfRef ref = s->refs[j];
+            if (ref.target != DW_TEXT) continue;
+            /* Local relocations carry the original __text offset. dsymutil
+             * uses this object address to look up the linked function. */
+            macho_reloc(dest, ref.offset, M_TEXT + 1, ARM64_RELOC_UNSIGNED, 3, false);
+            dest->relocs[dest->header.nreloc - 1].r_extern = 0;
+        }
+    }
+    cf_dwarf_free(&dw);
+}
+
 static bool macho_write(FILE *out, MachObject *obj) {
+    unsigned section_count = macho_sections();
     /* Mark sections as splittable at symbol boundaries.  Besides enabling
      * dead-strip, ld64 (observed with ld-1167.5 in Xcode 16.4) only coalesces
      * a weak definition with a strong one from another object when this flag
@@ -262,22 +289,24 @@ static bool macho_write(FILE *out, MachObject *obj) {
     bool split = !(g_cf.cli_flags & CLI_GC_FUNCTIONS) || !arm_object_is_asm();
     struct mach_header_64 header = {
         MH_MAGIC_64, CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, MH_OBJECT, 4,
-        sizeof(struct segment_command_64) + M_SECTION_COUNT * sizeof(struct section_64) +
+        sizeof(struct segment_command_64) + section_count * sizeof(struct section_64) +
             sizeof(struct build_version_command) + sizeof(struct symtab_command) +
             sizeof(struct dysymtab_command), split ? MH_SUBSECTIONS_VIA_SYMBOLS : 0, 0,
     };
     uint32_t first = sizeof(header) + header.sizeofcmds;
     struct segment_command_64 segment = {
-        .cmd = LC_SEGMENT_64, .cmdsize = sizeof(segment) + M_SECTION_COUNT * sizeof(struct section_64),
-        .fileoff = first, .maxprot = VM_PROT_ALL, .initprot = VM_PROT_ALL, .nsects = M_SECTION_COUNT,
+        .cmd = LC_SEGMENT_64, .cmdsize = sizeof(segment) + section_count * sizeof(struct section_64),
+        .fileoff = first, .maxprot = VM_PROT_ALL, .initprot = VM_PROT_ALL, .nsects = section_count,
     };
     struct build_version_command build = {
         .cmd = LC_BUILD_VERSION, .cmdsize = sizeof(build), .platform = g_macho_platform,
         .minos = macho_min_version(),
     };
     uint32_t address = 0, last = first;
-    for (unsigned i = 0; i < M_SECTION_COUNT; i++) {
-        struct section_64 *section = &obj->sections[i].header;
+    /* Lay out zerofill last, even when DWARF follows it in the section list. */
+    for (unsigned i = 0; i <= section_count; i++) {
+        if (i == M_BSS) continue;
+        struct section_64 *section = &obj->sections[i == section_count ? M_BSS : i].header;
         uint32_t mask = (1u << section->align) - 1;
         address = (address + mask) & ~mask;
         section->addr = address;
@@ -290,7 +319,7 @@ static bool macho_write(FILE *out, MachObject *obj) {
     segment.vmsize = address;
     segment.filesize = last - first;
     uint32_t reloc_start = (last + 7) & ~7u, offset = reloc_start;
-    for (unsigned i = 0; i < M_SECTION_COUNT; i++) {
+    for (unsigned i = 0; i < section_count; i++) {
         struct section_64 *section = &obj->sections[i].header;
         if (section->nreloc) {
             section->reloff = offset;
@@ -326,13 +355,13 @@ static bool macho_write(FILE *out, MachObject *obj) {
 
     fwrite(&header, sizeof(header), 1, out);
     fwrite(&segment, sizeof(segment), 1, out);
-    for (unsigned i = 0; i < M_SECTION_COUNT; i++)
+    for (unsigned i = 0; i < section_count; i++)
         fwrite(&obj->sections[i].header, sizeof(struct section_64), 1, out);
     fwrite(&build, sizeof(build), 1, out);
     fwrite(&symtab, sizeof(symtab), 1, out);
     fwrite(&dynamic, sizeof(dynamic), 1, out);
     offset = first;
-    for (unsigned i = 0; i < M_SECTION_COUNT; i++) {
+    for (unsigned i = 0; i < section_count; i++) {
         MachSection *section = &obj->sections[i];
         if (section->header.flags == S_ZEROFILL) continue;
         cf_write_zeros(out, section->header.offset - offset);
@@ -340,7 +369,7 @@ static bool macho_write(FILE *out, MachObject *obj) {
         offset = section->header.offset + (uint32_t)section->header.size;
     }
     cf_write_zeros(out, reloc_start - offset);
-    for (unsigned i = 0; i < M_SECTION_COUNT; i++) {
+    for (unsigned i = 0; i < section_count; i++) {
         MachSection *section = &obj->sections[i];
         uint32_t count = section->header.nreloc;
         if (!count) continue;
@@ -415,7 +444,7 @@ bool cf_arm64_write_macho(FILE *out) {
     }
     for (uint32_t i = 0; i < g_cf.core_count; i++) {
         const IPCore *core = &g_cf.cores[i];
-        if (!core->is_defined || (core->is_static && (core->is_asm || !(g_cf.cli_flags & CLI_GC_FUNCTIONS))))
+        if (!core->is_defined || (core->is_static && !CF_DEBUG && (core->is_asm || !(g_cf.cli_flags & CLI_GC_FUNCTIONS))))
             continue;
         char local[32];
         const char *prefix;
@@ -429,9 +458,10 @@ bool cf_arm64_write_macho(FILE *out) {
         cf_fabric_write_enable();
         macho_code_relocs(&obj);
         cf_fabric_exec_enable();
+        if (CF_DEBUG) macho_debug(&obj);
         ok = macho_write(out, &obj);
     }
-    for (unsigned i = 0; i < M_SECTION_COUNT; i++) {
+    for (unsigned i = 0; i < macho_sections(); i++) {
         if (i != M_TEXT && i != M_CONST) free(obj.sections[i].contents);
         free(obj.sections[i].relocs);
     }

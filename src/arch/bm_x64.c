@@ -216,6 +216,7 @@ void cf_bm_x64_write_elf(const char *out_path, const uint8_t *code, uint32_t cod
     cf_write_zeros(fp, seg0_off - sizeof(eh) - sizeof(ph));
 
     fwrite(stub, 1, sizeof(stub), fp);
+    if (CF_DEBUG) cf_debug_image(fp, BM_X86_CODE_BASE + sizeof(stub));
     fwrite(code, 1, code_len, fp);
     if (seg0_end < seg1_off) cf_write_zeros(fp, seg1_off - seg0_end);
     if (str_len > 0) fwrite(str_pool, 1, str_len, fp);

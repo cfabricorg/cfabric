@@ -3077,6 +3077,8 @@ static ForthToken emit_sequence(ForthBody *body, unsigned depth) {
         ForthToken token = next_code_token(&body->lexer);
         ForthTokenKind kind = token.kind, operation = forth_spellings[kind].operation;
         if (operation == FORTH_TERMINATOR || at_script_declaration(body, token)) return token;
+        if (CF_DEBUG && !body->direct)
+            emit(CF_DEBUG_MARK, cf_debug_file(body->lexer.source->diagnostic), (unsigned)token.line);
         if (operation == FORTH_CONTROL_OP) {
             if (body->word && body->word->task && (kind == FORTH_DO || kind == FORTH_QDO || kind == FORTH_CASE))
                 cf_die(token.line, "tforth: task words support IF and BEGIN control flow");
@@ -3140,6 +3142,10 @@ static void emit_parameter_guards(const ForthWord *word) {
 
 static void emit_word(const ForthWord *word, bool direct) {
     g_cf.diagnostic_file = word->body.source->diagnostic;
+    if (CF_DEBUG) {
+        if (direct) cf_debug_location(g_cf.diagnostic_file, word->name.line);
+        else emit(CF_DEBUG_MARK, cf_debug_file(g_cf.diagnostic_file), (unsigned)word->name.line);
+    }
     cf_tf_loans_start();
     forth_origin_count = 0;
     ForthBody body = {
@@ -3534,6 +3540,7 @@ void typed_forth_compile_pipeline(const char *source, const char *path) {
         if (forth_words[i].kind == FORTH_DEFINITION) emit_word(&forth_words[i], false);
     }
     if (has_script) emit_script(lexer);
+    if (CF_DEBUG) emit(CF_DEBUG_MARK, 1u, 0u);
     emit_string_helpers();
     emit_io_helpers();
     emit_format_helpers();

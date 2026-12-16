@@ -163,7 +163,7 @@ static void pass_outline_cold_exits(IPCore *core) {
         if (n.in2 != WIRE_NONE) n.in2 = s_caller_map[n.in2];
         n.reg = REG_NONE;
         s_caller_map[i] = (uint16_t)out_cnt;
-        s_inl_buf[out_cnt++] = n;
+        rewrite_node(out_cnt++, n, i);
     }
 
     uint32_t cold_rel_start = out_cnt;
@@ -176,7 +176,7 @@ static void pass_outline_cold_exits(IPCore *core) {
         lbl.reg = REG_NONE;
         lbl.in0 = lbl.in1 = lbl.in2 = WIRE_NONE;
         lbl.imm = (int32_t)c_lbl[c];
-        s_inl_buf[out_cnt++] = lbl;
+        rewrite_node(out_cnt++, lbl, c_bstart[c]);
 
         for (uint32_t k = c_bstart[c]; k < c_bend[c]; k++) {
             Node cn = g_cf.nodes[k];
@@ -186,12 +186,13 @@ static void pass_outline_cold_exits(IPCore *core) {
             if (cn.in2 != WIRE_NONE) cn.in2 = s_cal_map[cn.in2];
             cn.reg = REG_NONE;
             s_cal_map[k] = (uint16_t)out_cnt;
-            s_inl_buf[out_cnt++] = cn;
+            rewrite_node(out_cnt++, cn, k);
         }
     }
 
     /* Copy into g_cf.nodes[] and rebase wire IDs */
     uint32_t base = g_cf.node_count;
+    if (CF_DEBUG) commit_debug_lines(base, out_cnt);
     for (uint32_t k = 0; k < out_cnt; k++) {
         Node cn = s_inl_buf[k];
         if (cn.in0 != WIRE_NONE) cn.in0 = (uint16_t)(cn.in0 + base);
@@ -346,7 +347,7 @@ static void pass_switch_tail_dup(IPCore *core) {
                 if (kn.in2 != WIRE_NONE) kn.in2 = s_cal_map[kn.in2];
                 kn.reg = REG_NONE;
                 s_cal_map[k] = (uint16_t)out_cnt;
-                s_inl_buf[out_cnt++] = kn;
+                rewrite_node(out_cnt++, kn, k);
             }
             continue;
         }
@@ -355,10 +356,11 @@ static void pass_switch_tail_dup(IPCore *core) {
         if (n.in2 != WIRE_NONE) n.in2 = s_caller_map[n.in2];
         n.reg = REG_NONE;
         s_caller_map[i] = (uint16_t)out_cnt;
-        s_inl_buf[out_cnt++] = n;
+        rewrite_node(out_cnt++, n, i);
     }
 
     uint32_t base = g_cf.node_count;
+    if (CF_DEBUG) commit_debug_lines(base, out_cnt);
     for (uint32_t k = 0; k < out_cnt; k++) {
         Node cn = s_inl_buf[k];
         if (cn.in0 != WIRE_NONE) cn.in0 = (uint16_t)(cn.in0 + base);
@@ -562,7 +564,7 @@ static bool pass_tail_accum_loop(uint32_t cid) {
             if (n.in2 != WIRE_NONE) n.in2 = s_caller_map[n.in2];
             n.reg = REG_NONE;
             s_caller_map[i] = (uint16_t)out_cnt;
-            s_inl_buf[out_cnt++] = n;
+            rewrite_node(out_cnt++, n, i);
         }
         /* 2. Preheader: LABEL(rec_lbl), acc_slot = identity, LABEL(loop_lbl) */
         inl_emit(&out_cnt, OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
@@ -588,7 +590,7 @@ static bool pass_tail_accum_loop(uint32_t cid) {
                 cn.in0 = cn.in1 = cn.in2 = WIRE_NONE;
                 cn.reg = REG_NONE;
                 s_caller_map[i] = (uint16_t)out_cnt;
-                s_inl_buf[out_cnt++] = cn;
+                rewrite_node(out_cnt++, cn, i);
             }
         }
 
@@ -602,7 +604,7 @@ static bool pass_tail_accum_loop(uint32_t cid) {
             n.reg = REG_NONE;
             if (out_cnt >= INLINE_BUF_CAP) return false;
             s_caller_map[i] = (uint16_t)out_cnt;
-            s_inl_buf[out_cnt++] = n;
+            rewrite_node(out_cnt++, n, i);
         }
 
         /* 4. Tail site: update acc_slot and param slots */
@@ -653,7 +655,7 @@ static bool pass_tail_accum_loop(uint32_t cid) {
                 n.reg = REG_NONE;
                 if (out_cnt >= INLINE_BUF_CAP) return false;
                 s_caller_map[i] = (uint16_t)out_cnt;
-                s_inl_buf[out_cnt++] = n;
+                rewrite_node(out_cnt++, n, i);
                 continue;
             }
             if (i == rot_base_ret) {
@@ -674,7 +676,7 @@ static bool pass_tail_accum_loop(uint32_t cid) {
             n.reg = REG_NONE;
             if (out_cnt >= INLINE_BUF_CAP) return false;
             s_caller_map[i] = (uint16_t)out_cnt;
-            s_inl_buf[out_cnt++] = n;
+            rewrite_node(out_cnt++, n, i);
         }
     } else {
         uint16_t w_id = inl_emit(&out_cnt, OP_CONST, FLAG_PURE | FLAG_NONNEG, 0,
@@ -752,11 +754,12 @@ static bool pass_tail_accum_loop(uint32_t cid) {
             n.reg = REG_NONE;
             if (out_cnt >= INLINE_BUF_CAP) return false;
             s_caller_map[i] = (uint16_t)out_cnt;
-            s_inl_buf[out_cnt++] = n;
+            rewrite_node(out_cnt++, n, i);
         }
     }
 
     uint32_t base = g_cf.node_count;
+    if (CF_DEBUG) commit_debug_lines(base, out_cnt);
     for (uint32_t k = 0; k < out_cnt; k++) {
         Node cn = s_inl_buf[k];
         if (cn.in0 != WIRE_NONE) cn.in0 = (uint16_t)(cn.in0 + base);
@@ -1319,11 +1322,12 @@ static bool pass_sroa(IPCore *core) {
         if (n.in2 != WIRE_NONE) n.in2 = s_caller_map[n.in2];
         n.reg = REG_NONE;
         s_caller_map[i] = (uint16_t)out_cnt;
-        s_inl_buf[out_cnt++] = n;
+        rewrite_node(out_cnt++, n, i);
     }
 
     if (g_cf.node_count + out_cnt >= MAX_NODES) return false;
     uint32_t base = g_cf.node_count;
+    if (CF_DEBUG) commit_debug_lines(base, out_cnt);
     for (uint32_t k = 0; k < out_cnt; k++) {
         Node cn = s_inl_buf[k];
         if (cn.in0 != WIRE_NONE) cn.in0 = (uint16_t)(cn.in0 + base);

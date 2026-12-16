@@ -24,6 +24,7 @@ void micro_forth_to_c(const char *src, MicroBuf *out) {
         if (*p == '\\') { while (*p && *p != '\n') p++; continue; }
         if (*p == '(')  { while (*p && *p != ')') p++; if (*p == ')') p++; continue; }
 
+        if (micro_debug_lines) micro_debug_at(p);
         const char *tok = p;
         while (*p && !isspace((unsigned char)*p)) p++;
         size_t len = (size_t)(p - tok);

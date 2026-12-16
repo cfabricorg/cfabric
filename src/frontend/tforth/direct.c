@@ -461,6 +461,7 @@ void cf_tf_lower(void) {
         }
         for (unsigned op = block->first_op; op < block->end_op; op++) {
             const TfOperation *operation = &graph.ops[op];
+            if (CF_DEBUG) cf_debug_location(g_cf.diagnostic_file, operation->line);
             bool proven = optimize_bounds && operation->op == TF_SLICE_GET && countdown_bounds(&origins, i, operation);
             lower_operation(operation, wires, proven);
         }

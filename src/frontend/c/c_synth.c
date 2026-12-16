@@ -525,6 +525,7 @@ static void c_type_hls_info(CType t, uint8_t *bits, bool *is_unsigned) {
 }
 
 static inline void set_node_hls_type(uint16_t w, CType t) {
+    if (!(g_cf.cli_flags & CLI_VERILOG)) return;
     uint8_t bits = 64;
     bool uns = false;
     c_type_hls_info(t, &bits, &uns);
@@ -1723,6 +1724,7 @@ static void save_object_ir(FuncBodyInfo *body) {
         s_object_ir = nodes;
         s_object_ir_capacity = capacity;
     }
+    if (CF_DEBUG) cf_debug_save(s_object_ir_used);
     body->ir_offset = s_object_ir_used;
     body->ir_count = g_cf.node_count;
     memcpy(s_object_ir + s_object_ir_used, g_cf.nodes, g_cf.node_count * sizeof(*g_cf.nodes));
@@ -1754,6 +1756,7 @@ bool cf_load_object_batch(void) {
         uint32_t start = g_cf.node_count, end = start + body->ir_count;
         if (end > MAX_NODES) break;
         IPCore *core = &g_cf.cores[body->core_id];
+        if (CF_DEBUG) cf_debug_load(body->ir_offset, start, body->ir_count);
         core->start_node = start;
         core->end_node = end;
         for (uint32_t i = 0; i < body->ir_count; i++) {
@@ -1962,6 +1965,7 @@ static void synth_body_range(uint32_t first, uint32_t end, bool compact_object, 
         uint32_t saved_consts = g_cf.const_count;
         uint32_t saved_labels = g_cf.label_count;
         uint32_t saved_strings = g_cf.str_used;
+        if (CF_DEBUG) cf_debug_at(fb->body_tok, g_cf.tokens[fb->body_tok].line);
         s_cur_core_id = fb->core_id;
         s_cur_core    = &g_cf.cores[fb->core_id];
         s_cur_core->start_node      = g_cf.node_count;
@@ -1970,7 +1974,7 @@ static void synth_body_range(uint32_t first, uint32_t end, bool compact_object, 
         s_cur_core->num_fp_flops    = 0;
         s_cur_core->local_mem_bytes = 0;
 
-        {
+        if (g_cf.cli_flags & CLI_VERILOG) {
             uint32_t fn_line = g_cf.tokens[fb->body_tok].line;
             if (cf_hls_pragma_take(fn_line, CF_HLS_PRAGMA_KERNEL, NULL)) {
                 s_cur_core->hls_kernel = 1;
@@ -2011,7 +2015,7 @@ static void synth_body_range(uint32_t first, uint32_t end, bool compact_object, 
         /* Allocate Flip-Flops for parameters (and spill to stack if &param taken) */
         for (uint8_t p = 0; p < s_cur_core->num_params; p++) {
             CType pty = g_cf.param_types[s_cur_core->param_offset + p];
-            if (p < 16) {
+            if ((g_cf.cli_flags & CLI_VERILOG) && p < 16) {
                 uint8_t pbits = 64;
                 bool puns = false;
                 c_type_hls_info(pty, &pbits, &puns);
@@ -2348,7 +2352,7 @@ static void define_runtime_capability(CfRtCap cap, CfStr name) {
      * call into handshake port drives, which inlining would erase. */
     c->no_inline  = cf_rt_cap_kind(cap) == CF_RT_KIND_PORT ||
                     cf_rt_cap_keep_call(cap);
-    {
+    if (g_cf.cli_flags & CLI_VERILOG) {
         uint8_t bits = 64;
         bool uns = false;
         c_type_hls_info(ret_type, &bits, &uns);
@@ -2356,10 +2360,10 @@ static void define_runtime_capability(CfRtCap cap, CfStr name) {
         c->hls_ret_unsigned = uns ? 1u : 0u;
     }
     for (uint8_t p = 0; p < nparams; p++) {
-        uint8_t bits = 64;
-        bool uns = false;
-        c_type_hls_info(params[p], &bits, &uns);
-        if (p < 16) {
+        if ((g_cf.cli_flags & CLI_VERILOG) && p < 16) {
+            uint8_t bits = 64;
+            bool uns = false;
+            c_type_hls_info(params[p], &bits, &uns);
             c->hls_param_bits[p]     = bits;
             c->hls_param_unsigned[p] = uns ? 1u : 0u;
         }

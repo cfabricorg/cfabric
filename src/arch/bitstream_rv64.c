@@ -915,6 +915,7 @@ static void rv_select_br(uint32_t rd, uint32_t cond, uint32_t rt, uint32_t rf) {
 
 static void emit_one_core_rv64(IPCore *core) {
     core->jit_offset = s_off;
+    if (CF_DEBUG) cf_debug_core(core);
     s_parg_cnt = 0;
 
     int int_pins = (core->num_int_flops < 11) ? core->num_int_flops : 11;
@@ -1109,6 +1110,7 @@ static void emit_one_core_rv64(IPCore *core) {
     for (uint32_t i = core->start_node; i < core->end_node; i++) {
         const Node *n = &g_cf.nodes[i];
         if (n->flags & FLAG_DEAD) continue;
+        if (CF_DEBUG) cf_debug_pc(s_off, CF_DEBUG->nodes[i]);
         uint8_t op = n->op;
         bool is_fp  = (n->flags & FLAG_FLOAT) != 0;
         bool is_f32 = (n->flags & FLAG_F32)   != 0;

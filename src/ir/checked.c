@@ -1665,6 +1665,7 @@ static bool lower_verified(const CfCheckedFunction *fn, const CfCheckedScratch *
             cf_ir_append(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, label_base + b);
         for (uint32_t i = block->first_op; i < block->first_op + block->op_count; i++) {
             const CfCheckedOp *op = &fn->ops[i];
+            if (CF_DEBUG) CF_DEBUG->current.line = op->span.line;
             if (op->opcode == CF_CHECKED_JOIN_THREAD) {
                 uint16_t length = op->dest == WIRE_NONE ? WIRE_NONE : lengths[op->dest];
                 lower_thread_join(fn, op, cleanup, hook, core, values, length,
@@ -1741,6 +1742,7 @@ static bool lower_verified(const CfCheckedFunction *fn, const CfCheckedScratch *
             }
         }
         const CfCheckedTerm *term = &block->term;
+        if (CF_DEBUG) CF_DEBUG->current.line = term->span.line;
         switch (term->kind) {
         case CF_CHECKED_GOTO:
             if (term->target != b + 1)

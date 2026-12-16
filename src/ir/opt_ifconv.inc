@@ -23,7 +23,7 @@ static uint16_t inl_emit(uint32_t *out_cnt, uint8_t op, uint8_t flags, uint8_t a
     nd.in2   = in2;
     nd.imm   = imm;
     uint16_t id = (uint16_t)(*out_cnt);
-    s_inl_buf[(*out_cnt)++] = nd;
+    rewrite_node((*out_cnt)++, nd, WIRE_NONE);
     return id;
 }
 
@@ -180,7 +180,7 @@ static bool pass_if_convert(IPCore *core) {
                                 if (kn.in2 != WIRE_NONE) kn.in2 = (kn.in2 > i) ? s_ifc_arm_map[kn.in2] : s_caller_map[kn.in2];
                                 kn.reg = REG_NONE;
                                 s_ifc_arm_map[k] = (uint16_t)out_cnt;
-                                s_inl_buf[out_cnt++] = kn;
+                                rewrite_node(out_cnt++, kn, k);
                             }
                             for (uint32_t k = else_pos + 1; k < (uint32_t)ret1_pos; k++) {
                                 Node kn = g_cf.nodes[k];
@@ -190,7 +190,7 @@ static bool pass_if_convert(IPCore *core) {
                                 if (kn.in2 != WIRE_NONE) kn.in2 = (kn.in2 > i) ? s_ifc_arm_map[kn.in2] : s_caller_map[kn.in2];
                                 kn.reg = REG_NONE;
                                 s_ifc_arm_map[k] = (uint16_t)out_cnt;
-                                s_inl_buf[out_cnt++] = kn;
+                                rewrite_node(out_cnt++, kn, k);
                             }
                             uint16_t v0 = g_cf.nodes[jmp_pos].in0;
                             uint16_t v1 = g_cf.nodes[ret1_pos].in0;
@@ -417,7 +417,7 @@ static bool pass_if_convert(IPCore *core) {
                                     }
                                     kn.reg = REG_NONE;
                                     s_ifc_arm_map[k] = (uint16_t)out_cnt;
-                                    s_inl_buf[out_cnt++] = kn;
+                                    rewrite_node(out_cnt++, kn, k);
                                 }
                             }
 
@@ -519,13 +519,14 @@ static bool pass_if_convert(IPCore *core) {
         n.reg = REG_NONE;
         if (out_cnt >= INLINE_BUF_CAP) return false;
         s_caller_map[i] = (uint16_t)out_cnt;
-        s_inl_buf[out_cnt++] = n;
+        rewrite_node(out_cnt++, n, i);
     }
 
     if (!did_any) return false;
     if (g_cf.node_count + out_cnt >= MAX_NODES) return false;
 
     uint32_t base = g_cf.node_count;
+    if (CF_DEBUG) commit_debug_lines(base, out_cnt);
     for (uint32_t k = 0; k < out_cnt; k++) {
         Node cn = s_inl_buf[k];
         if (cn.in0 != WIRE_NONE) cn.in0 = (uint16_t)(cn.in0 + base);
@@ -695,7 +696,7 @@ static bool pass_recognize_bit_idioms(IPCore *core) {
                         did_any = true;
                         /* Emit L_hdr: c += popcnt(m); m = 0; */
                         s_caller_map[i] = (uint16_t)out_cnt;
-                        s_inl_buf[out_cnt++] = n; /* OP_LABEL hdr_lbl */
+                        rewrite_node(out_cnt++, n, i); /* OP_LABEL hdr_lbl */
                         uint16_t wm = inl_emit(&out_cnt, OP_FFLOP_RD, FLAG_PURE, 0,
                                                WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)sm);
                         if (is_32bit) {
@@ -726,13 +727,14 @@ static bool pass_recognize_bit_idioms(IPCore *core) {
         n.reg = REG_NONE;
         if (out_cnt >= INLINE_BUF_CAP) return false;
         s_caller_map[i] = (uint16_t)out_cnt;
-        s_inl_buf[out_cnt++] = n;
+        rewrite_node(out_cnt++, n, i);
     }
 
     if (!did_any) return false;
     if (g_cf.node_count + out_cnt >= MAX_NODES) return false;
 
     uint32_t base = g_cf.node_count;
+    if (CF_DEBUG) commit_debug_lines(base, out_cnt);
     for (uint32_t k = 0; k < out_cnt; k++) {
         Node cn = s_inl_buf[k];
         if (cn.in0 != WIRE_NONE) cn.in0 = (uint16_t)(cn.in0 + base);
@@ -918,12 +920,13 @@ static bool pass_branch_sink(IPCore *core) {
         n.reg = REG_NONE;
         if (ctx.out_cnt >= INLINE_BUF_CAP) return false;
         s_caller_map[i] = (uint16_t)ctx.out_cnt;
-        s_inl_buf[ctx.out_cnt++] = n;
+        rewrite_node(ctx.out_cnt++, n, i);
     }
 
     if (!ctx.changed) return false;
     if (g_cf.node_count + ctx.out_cnt >= MAX_NODES) return false;
     uint32_t base = g_cf.node_count;
+    if (CF_DEBUG) commit_debug_lines(base, ctx.out_cnt);
     for (uint32_t k = 0; k < ctx.out_cnt; k++) {
         Node cn = s_inl_buf[k];
         if (cn.in0 != WIRE_NONE) cn.in0 = (uint16_t)(cn.in0 + base);
@@ -1033,10 +1036,11 @@ static bool pass_expand_const_div(IPCore *core) {
         if (n.in2 != WIRE_NONE) n.in2 = s_caller_map[n.in2];
         n.reg = REG_NONE;
         s_caller_map[i] = (uint16_t)out_cnt;
-        s_inl_buf[out_cnt++] = n;
+        rewrite_node(out_cnt++, n, i);
     }
 
     uint32_t base = g_cf.node_count;
+    if (CF_DEBUG) commit_debug_lines(base, out_cnt);
     for (uint32_t k = 0; k < out_cnt; k++) {
         Node cn = s_inl_buf[k];
         if (cn.in0 != WIRE_NONE) cn.in0 = (uint16_t)(cn.in0 + base);

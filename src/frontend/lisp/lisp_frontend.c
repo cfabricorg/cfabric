@@ -32,6 +32,9 @@ void lisp_die(int line, const char *fmt, ...) {
     va_end(ap);
 }
 
+static int source_line_at(const char *source, unsigned offset);
+#define LISP_DEBUG_FORM(pc, form) \
+    do { if (CF_DEBUG) cf_debug_mark(pc, 1, source_line_at(source, lisp_form_start[form])); } while (0)
 #define cfrt_lisp_init    cf_lisp_host_init
 #define cfrt_lisp_eval    cf_lisp_host_eval
 #define cfrt_lisp_compile cf_lisp_host_compile
@@ -188,8 +191,13 @@ static void emit_program(const unsigned *code, unsigned count, int capture) {
     text_printf(&text, "extern unsigned %s(unsigned *code, unsigned count);\n", vm);
     text_printf(&text, "static unsigned cf_lisp_code[%u];\n", count);
     text_puts(&text, "int main(void) {\n    int result;\n");
-    for (i = 0; i < count; i++)
+    for (i = 0; i < count; i++) {
+        if (CF_DEBUG) {
+            cf_debug_at(i, 1);
+            text_printf(&text, CF_DEBUG_MARK, 1u, CF_DEBUG->current.line);
+        }
         text_printf(&text, "    cf_lisp_code[%u] = 0x%08Xu;\n", i, code[i]);
+    }
     text_printf(&text, "    result = (int)%s(cf_lisp_code, %uu);\n", vm, count);
     text_puts(&text, "    printf(\"%d\\n\", result);\n    return result;\n}\n");
     cf_compile_pipeline(text.text);

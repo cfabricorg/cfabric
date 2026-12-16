@@ -2034,14 +2034,17 @@ static void pass_dce(uint32_t start, uint32_t end) {
         }
     }
 
+    uint32_t dead = 0;
     for (uint32_t i = start; i < end; i++) {
         Node *n = &g_cf.nodes[i];
         if (!(n->flags & FLAG_LIVE)) {
             n->flags |= FLAG_DEAD;
-            g_cf.stat_dead_pruned++;
-        } else {
-            g_cf.stat_nodes_live++;
+            dead++;
         }
+    }
+    if (g_cf.cli_flags & CLI_DUMP_STATS) {
+        g_cf.stat_dead_pruned += dead;
+        g_cf.stat_nodes_live += end - start - dead;
     }
 }
 
@@ -2188,7 +2191,7 @@ void cf_opt_netlist(void) {
     static const char *pass_names[P_COUNT];
     static int trace = -1;
     if (trace < 0) trace = getenv("CF_OPT_TRACE") != NULL;
-    memset(pass_ns, 0, sizeof(pass_ns));
+    if (trace) memset(pass_ns, 0, sizeof(pass_ns));
 
     /* Debug aid: CF_SKIP_PASS=name[,name] runs the pipeline with the named
      * passes disabled, so a miscompile can be bisected to one pass. */

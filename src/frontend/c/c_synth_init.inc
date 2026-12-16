@@ -700,6 +700,7 @@ static void synth_block_in_scope(ExprVal *value, bool same_scope) {
         } else if (peek_kind() == TOK_KW_TYPEDEF) {
             cf_parse_typedef_decl();
         } else if (cf_is_type_start(cf_token_pos)) {
+            if (CF_DEBUG) cf_debug_at(cf_token_pos, cur_line());
             synth_local_decl();
         } else {
             synth_stmt_value(value);

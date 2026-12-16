@@ -1539,11 +1539,18 @@ static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) 
     const char *src_end = src + strlen(src);
 #ifdef CF_LEX_PREFIX
     size_t input_size = (size_t)(src_end - src);
-    if (depth == 0 && !s_dependency_output && !g_cf.lib_mode &&
+    if (depth == 0 && !CF_DEBUG && !s_dependency_output && !g_cf.lib_mode &&
         cf_batches_object_ir() && input_size >= (1536u << 10)) {
         const char *jobs = getenv("CF_OBJECT_JOBS");
         if (jobs ? atoi(jobs) > 1 : cf_hw_threads() > 1)
             s_lex_prefix_target = input_size * 3 / 5;
+    }
+#endif
+#ifndef CF_EMBED
+    uint32_t file_id = 1;
+    if (CF_DEBUG && depth) {
+        file_id = cf_debug_file(s_inc_paths[depth - 1].data);
+        cf_debug_mark(s_pp_line, file_id, 0);
     }
 #endif
     int line = 1;
@@ -1731,6 +1738,7 @@ static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) 
                     !cf_pp_inject_virtual_header(name) && required)
                     cf_die(line - 1, quoted ? "cannot open included file \"%.*s\""
                                             : "cannot open included file <%.*s>", CF_STR_FMT(name));
+                if (CF_DEBUG) cf_debug_mark(s_pp_line, file_id, 0);
             } else if (active && cf_str_eq(directive, CF_STR_LIT("error"))) {
                 /* C99 6.10.1 requires #error to issue a diagnostic.  It used to
                  * fall through to the blank-line emit below, so a translation
@@ -1739,11 +1747,24 @@ static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) 
                 CfStr message = q < end ? cf_str_between(q, end) : CF_STR_LIT("(no message)");
                 cf_die(line, "#error %.*s", CF_STR_FMT(message));
             } else if (active && cf_str_eq(directive, CF_STR_LIT("line"))) {
-                /* accepted and ignored: we have no #line support */
+                /* accepted and ignored */
             } else if (active && cf_str_eq(directive, CF_STR_LIT("pragma"))) {
+                /* Generated frontends use a numeric file id so paths never
+                 * have to be escaped into generated C. Keep diagnostic and
+                 * macro line numbers independent of debug locations. */
+                if (CF_DEBUG && CF_DEBUG->generated && end - q > 8 && !memcmp(q, "cf line ", 8)) {
+                    unsigned file = 0, original = 0;
+                    q += 8;
+                    while (q < end && *q >= '0' && *q <= '9')
+                        file = file * 10 + (unsigned)(*q++ - '0');
+                    while (q < end && *q == ' ') q++;
+                    while (q < end && *q >= '0' && *q <= '9')
+                        original = original * 10 + (unsigned)(*q++ - '0');
+                    cf_debug_mark(s_pp_line + 1, file, original);
+                }
                 const char *r = q;
                 while (r < end && (*r == ' ' || *r == '\t')) r++;
-                if ((size_t)(end - r) >= 2 && memcmp(r, "cf", 2) == 0 &&
+                if ((g_cf.cli_flags & CLI_VERILOG) && (size_t)(end - r) >= 2 && !memcmp(r, "cf", 2) &&
                     (r + 2 == end || r[2] == ' ' || r[2] == '\t')) {
                     r += 2;
                     while (r < end && (*r == ' ' || *r == '\t')) r++;
@@ -1885,6 +1906,7 @@ static void emit_virtual_tokens(const VirtualDeclSpan *span, uint32_t line) {
 }
 
 static inline uint32_t pp_source_line(uint32_t nl, uint32_t *map_index) {
+    if (CF_DEBUG) cf_debug_token(nl);
     while (*map_index + 1 < s_line_map_n && s_line_map[*map_index + 1].pp_line <= nl)
         (*map_index)++;
 #ifdef CF_EMBED
@@ -2883,6 +2905,7 @@ static void concat_string_tokens(void) {
             i = j;
             continue;
         }
+        if (CF_DEBUG) cf_debug_join_tokens(out, out + j - i);
         if (total > UINT16_MAX)
             cf_die((int)g_cf.tokens[i].line, "string literal exceeds %u bytes", (unsigned)UINT16_MAX);
         /* Reserve the whole joined literal first: the reservation may move the
@@ -2905,8 +2928,10 @@ static void concat_string_tokens(void) {
 }
 
 void cf_lex_and_preprocess(const char *src, bool use_cli_defines) {
-    cf_hls_pragma_take(UINT32_MAX, CF_HLS_PRAGMA_NONE, NULL);
+    if (g_cf.cli_flags & CLI_VERILOG) cf_hls_pragma_take(UINT32_MAX, CF_HLS_PRAGMA_NONE, NULL);
+    if (CF_DEBUG) CF_DEBUG->mark_count = CF_DEBUG->next_mark = 0;
     preprocess_source(src, use_cli_defines);
+    if (CF_DEBUG) cf_debug_token(0);
 #ifdef CF_EMBED
     uint32_t first_map_index = 0;
     (void)pp_source_line(0, &first_map_index);

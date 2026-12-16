@@ -160,6 +160,7 @@ void cf_bm_ppc32_write_elf(const char *out_path, const uint8_t *code, uint32_t c
     fwrite(ph, 1, sizeof(ph), fp);
     cf_write_zeros(fp, PPC_SEG_FILE - (sizeof(eh) + sizeof(ph)));
     fwrite(stub, 1, stub_len, fp);
+    if (CF_DEBUG) cf_debug_image(fp, BM_PPC32_CODE_BASE);
     if (code_len) fwrite(code, 1, code_len, fp);
     if (str_len)  fwrite(str_pool, 1, str_len, fp);
     fclose(fp);

@@ -1,4 +1,5 @@
 #include "object.h"
+#include "dwarf.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -366,6 +367,38 @@ static void asm_init_pointer(void *ctx, const GlobalInit *init) {
     fprintf(obj->out, "\t.quad %s%+lld\n", name, (long long)addend);
 }
 
+/* The assembler can introduce alignment between bodies. Reference the
+ * actual labels instead of assuming that it preserves slab offsets. */
+#ifndef CF_EMBED
+static void asm_debug(ObjectAsm *obj) {
+    CfDwarf dw;
+    cf_dwarf_build(&dw, 0);
+    FILE *out = obj->out;
+    for (unsigned i = 0; i < DW_SECTIONS; i++) {
+        DwarfSection *s = &dw.section[i];
+        if (obj->macho) fprintf(out, "\t.section __DWARF,__%s,regular,debug\n", cf_dwarf_names[i] + 1);
+        else fprintf(out, "\t.section %s,\"\",@progbits\n.Lcf_debug_%u:\n", cf_dwarf_names[i], i);
+        unsigned pos = 0;
+        for (unsigned j = 0; j < s->count; j++) {
+            DwarfRef ref = s->refs[j];
+            if (ref.target != DW_TEXT && obj->macho) continue;
+            asm_bytes(out, s->bytes + pos, ref.offset - pos);
+            if (ref.target == DW_TEXT) {
+                char name[CF_IDENT_SIZE + 2];
+                core_name(obj, ref.core, name);
+                fprintf(out, "\t.quad %s+%u\n", name, ref.addend);
+                pos = ref.offset + 8;
+            } else {
+                fprintf(out, "\t.long .Lcf_debug_%u\n", ref.target);
+                pos = ref.offset + 4;
+            }
+        }
+        asm_bytes(out, s->bytes + pos, s->size - pos);
+    }
+    cf_dwarf_free(&dw);
+}
+#endif
+
 bool cf_object_write_asm(FILE *out, bool macho) {
     bool asm_input = g_cf.core_count && g_cf.cores[0].is_asm;
     ObjectAsm obj = {.out = out, .macho = macho, .risc_v = g_cf.target_arch == ARCH_RV64,
@@ -430,6 +463,9 @@ bool cf_object_write_asm(FILE *out, bool macho) {
     if (!macho) fputs("\t.section .note.GNU-stack,\"\",@progbits\n", out);
     const CfObjectGlobals writer = { .begin = asm_global_begin, .zeros = asm_zeros,
                                       .bytes = asm_data_bytes, .pointer = asm_init_pointer };
+#ifndef CF_EMBED
+    if (CF_DEBUG) asm_debug(&obj);
+#endif
     bool ok = cf_object_write_globals(&obj, &writer) && !ferror(out);
     free(globals);
     return ok;

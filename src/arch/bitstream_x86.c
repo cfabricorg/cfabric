@@ -504,6 +504,7 @@ static void emit_core_code(IPCore *core) {
         const Node *n = &g_cf.nodes[i];
         s_cur_node = i;
         if (n->flags & FLAG_DEAD) continue;
+        if (CF_DEBUG) cf_debug_pc(s_off, CF_DEBUG->nodes[i]);
         uint8_t op = n->op;
         if ((n->flags & FLAG_FLOAT) && op != OP_ARG && !x86_handles_fp(op))
             cf_die(0, "IA-32: floating point op %s is not implemented yet (core=%s node=%u)",
@@ -1520,6 +1521,7 @@ static void emit_core_code(IPCore *core) {
 /* --- Driver ---------------------------------------------------------------- */
 static void emit_one_core(IPCore *core) {
     core->jit_offset = s_off;
+    if (CF_DEBUG) cf_debug_core(core);
     s_argc = 0;
     emit_core_code(core);
 }

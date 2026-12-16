@@ -151,6 +151,7 @@ void cf_bm_x86_write_elf(const char *out_path, const uint8_t *code, uint32_t cod
     fwrite(ph, sizeof(ph[0]), phnum, fp);
     cf_write_zeros(fp, SEG_FILE - (sizeof(eh) + phnum * sizeof(ph[0])));
     fwrite(stub, 1, stub_len, fp);
+    if (CF_DEBUG) cf_debug_image(fp, BM_X86_CODE_BASE + stub_len);
     if (code_len) fwrite(code, 1, code_len, fp);
     if (str_len) {
         cf_write_zeros(fp, str_file - (SEG_FILE + code_sz));

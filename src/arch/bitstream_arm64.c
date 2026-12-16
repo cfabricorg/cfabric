@@ -1283,6 +1283,7 @@ static void emit_one_core_arm64(IPCore *core) {
         (CLI_HOSTED_OBJ | CLI_GC_FUNCTIONS) && (s_off & 4u))
         emit32(0xD503201Fu); /* Keep inline literals aligned when functions move independently. */
     core->jit_offset = s_off;
+    if (CF_DEBUG) cf_debug_core(core);
     s_dynamic_stack = core->dynamic_stack;
 
     uint32_t va_gprs = 0, va_fprs = 0;
@@ -1823,6 +1824,7 @@ static void emit_one_core_arm64(IPCore *core) {
     for (uint32_t i = core->start_node; i < core->end_node; i++) {
         Node *n = &g_cf.nodes[i];
         if ((n->flags & FLAG_DEAD) || s_arm_skip_emit[i] || g_cf_remat[i]) continue;
+        if (CF_DEBUG) cf_debug_pc(s_off, CF_DEBUG->nodes[i]);
         uint8_t op = n->op;
         bool is_fp  = (n->flags & FLAG_FLOAT) != 0;
         bool is_f32 = (n->flags & FLAG_F32) != 0;
@@ -3794,6 +3796,7 @@ static void *object_reserve(void *old, size_t *capacity, size_t count, size_t it
     return result;
 }
 
+#include "dwarf.h"
 #include "bitstream_arm64_macho.inc"
 #include "bitstream_arm64_elf.inc"
 #endif

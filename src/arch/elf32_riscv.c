@@ -256,6 +256,8 @@ static Grec *grec_at(uint32_t off) {
 }
 
 static int core_symbol(uint32_t id) { return s_core_sym[id]; }
+#include "dwarf_elf32.inc"
+
 static int global_symbol(uint32_t id) {
     id = cf_global_definition(id);
     return s_global_sym[id];
@@ -263,6 +265,7 @@ static int global_symbol(uint32_t id) {
 
 /* --- Writer ---------------------------------------------------------------- */
 bool cf_elf32_rv_write(FILE *out) {
+    dwarf32_prepare_writer();
     uint32_t core_count = g_cf.core_count;
     uint32_t global_count = g_cf.global_count;
     uint32_t extern_count = g_cf.extern_count;
@@ -347,6 +350,7 @@ bool cf_elf32_rv_write(FILE *out) {
 
     /* 3. Section symbols (locals come first). */
     buf_bytes(&s_strtab, "", 1);
+    Debug32 *debug = CF_DEBUG ? dwarf32_begin(&shstr, &next_sec) : NULL;
     int sec_sym_ro = sym_add(str_intern(&s_strtab, ".rodata"), sec_ro, 0, 0,
                              STB_LOCAL_, STT_SECTION_, 0);
     sym_add(str_intern(&s_strtab, ".data"), sec_data, 0, 0, STB_LOCAL_, STT_SECTION_, 0);
@@ -579,7 +583,7 @@ bool cf_elf32_rv_write(FILE *out) {
     if (g_cf.cli_flags & CLI_DENSITY)
         eh.e_flags |= 0x00000001u; /* EF_RISCV_RVC */
     eh.e_version = 1;
-    eh.e_shoff = shoff;
+    eh.e_shoff = debug ? dwarf32_layout(debug, sh, sn_symtab_sec, shoff) : shoff;
     eh.e_ehsize = sizeof(Elf32Ehdr);
     eh.e_shentsize = sizeof(Elf32Shdr);
     eh.e_shnum = (uint16_t)nsec;
@@ -616,6 +620,7 @@ bool cf_elf32_rv_write(FILE *out) {
         fwrite(shstr.p, 1, shstr.len, out);
         pos += shstr.len;
         if (shoff > pos) cf_write_zeros(out, shoff - pos);
+        if (debug) dwarf32_write(debug, out);
     }
     fwrite(sh, sizeof(Elf32Shdr), nsec, out);
     return !ferror(out);

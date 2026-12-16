@@ -42,6 +42,7 @@ typedef struct {
 
 typedef struct {
     FabTok  *toks;
+    uint32_t debug_file;
     uint32_t count;
     uint32_t pos;
     char    *buf;
@@ -677,6 +678,7 @@ static void parse_block(FabParser *p) {
     int ndefer = 0;
     while (!at(p, FAB_DEDENT) && !at(p, FAB_EOF)) {
         if (at(p, FAB_NEWLINE)) { advance(p); continue; }
+        if (CF_DEBUG) sb_printf(p, CF_DEBUG_MARK, p->debug_file, peek(p)->line);
         if (at_ident(p, "defer")) {
             advance(p);
             FabParser df = *p;
@@ -1092,7 +1094,10 @@ static void parse_use(FabParser *p) {
         uint32_t saved_pos = p->pos;
         fab_lex(msrc, &p->toks, &p->count);
         p->pos = 0;
+        uint32_t saved_file = p->debug_file;
+        if (CF_DEBUG) p->debug_file = cf_debug_file(mod_path);
         parse_top(p);
+        p->debug_file = saved_file;
         free(p->toks);
         free(msrc);
         p->toks = saved_toks;
@@ -1210,6 +1215,7 @@ static void parse_function(FabParser *p, FabFnDef *fn, bool declaration, bool is
         snprintf(fn->result, sizeof(fn->result), "%s", result);
     }
 
+    if (CF_DEBUG) sb_printf(p, CF_DEBUG_MARK, p->debug_file, name->line);
     if (method)
         sb_printf(p, "static %s _fab_method_%zu(%s)", result, (size_t)(fn - p->fns), params);
     else
@@ -1225,6 +1231,7 @@ static void parse_function(FabParser *p, FabFnDef *fn, bool declaration, bool is
             while (at(p, FAB_NEWLINE)) advance(p);
             bool indented = at(p, FAB_INDENT);
             if (indented) advance(p);
+            if (CF_DEBUG) sb_printf(p, CF_DEBUG_MARK, p->debug_file, peek(p)->line);
             emit_pipeline_or_expr(p, strcmp(result, "void") != 0);
             if (indented) {
                 while (at(p, FAB_NEWLINE)) advance(p);
@@ -1459,6 +1466,7 @@ void fab_compile_pipeline(const char *src) {
         "static inline void print(const char *msg) { printf(\"%s\\n\", msg); }\n"
         "static inline void print_inline(const char *msg) { printf(\"%s\", msg); }\n\n";
     sb_append(&p, prelude, strlen(prelude));
+    if (CF_DEBUG) p.debug_file = 1;
     parse_top(&p);
     free(p.fns);
     free(p.toks);

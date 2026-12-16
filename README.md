@@ -106,6 +106,33 @@ See [`docs/performance.md`](docs/performance.md) for the complete ARM64, x86-64,
 ```
 Includes real-world demos: **Doom** ([`docs/doom.md`](docs/doom.md)), **TIGR** (`examples/c/tigr`), **1987 Juggler** (`examples/c/juggler`), and **SQLite 3.55** (`make test-sqlite`, [`docs/sqlite.md`](docs/sqlite.md)).
 
+#### Debugging native code
+
+Source debugging is off by default. Put the options before the input file.
+
+```sh
+./cfabric -g -o app main.c
+./cfabric --debug-file=app.debug -o app main.c
+./cfabric -g -c -o fib.o examples/micro/python/fib.py
+```
+
+`-g` embeds DWARF v4 line tables and function ranges in ELF or Mach-O output.
+`--debug-file=PATH` implies `-g` and puts the DWARF in a separate file.
+`-g0` cancels either option. All frontends use original source locations.
+Optimization stays enabled, so a line may have multiple addresses or no code.
+Local variables and types are not emitted.
+
+* With `-c`, the separate file is a matching relocatable object with debug
+  sections and relocations. Use the debug object when linking with symbols.
+* Executables and shared libraries use the system linker. On ELF hosts
+  split output uses `objcopy` and a GNU debug link. On macOS, `dsymutil`
+  resolves the linked addresses. Separate output is a flat Mach-O dSYM
+  that LLDB can load with `target symbols add app.debug`.
+* Bare-metal ELF kernels support both modes. Raw ARM64 kernels require
+  `--debug-file=PATH` and produce an ELF companion at the kernel load address.
+
+JIT execution, the in-process linker and other output formats do not emit DWARF.
+
 ### 2. Embeddable Micro-JIT (`libcfabric`) & Meson Image Library
 ```c
 #include "cfabric.h"

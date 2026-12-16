@@ -334,6 +334,7 @@ static CF_NOINLINE bool synth_self_tail_call(void) {
 }
 
 static void synth_stmt_value(ExprVal *value) {
+    if (CF_DEBUG) cf_debug_at(cf_token_pos, cur_line());
     CF_CHECK_STACK();
     uint16_t k = peek_kind();
     if (k == TOK_KW_CASE || k == TOK_KW_DEFAULT) {

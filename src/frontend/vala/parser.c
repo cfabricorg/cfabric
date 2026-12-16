@@ -3735,6 +3735,7 @@ static bool statement_inner(VParser *p) {
 }
 
 static bool statement(VParser *p) {
+    if (CF_DEBUG) cf_debug_location(vala_source_path(p->unit, p->unit->tokens[p->pos].source), vala_line(p));
     vala_enter(p);
     bool flows = statement_inner(p);
     p->depth--;
@@ -3794,6 +3795,7 @@ static void lower_function(VParser *p, VFunction *fn, bool wrapper) {
         core->checked_scalar_inline = true;
         core->no_inline = true;
     }
+    if (CF_DEBUG) cf_debug_location(vala_source_path(p->unit, p->unit->tokens[p->pos].source), vala_line(p));
     core->start_node = g_cf.node_count;
     VAsyncState async = {0};
     VExpr result = {0}, self = {0};
@@ -4586,6 +4588,7 @@ static void lower_signal_closure(VParser *p, VSignalClosure closure) {
     p->specialization = 0;
     p->self = p->result = V_NONE;
     p->pos = closure.body;
+    if (CF_DEBUG) cf_debug_location(vala_source_path(p->unit, p->unit->tokens[p->pos].source), vala_line(p));
     p->local_count = 0;
     p->unit->assignment_count = 0;
     p->loop = NULL;

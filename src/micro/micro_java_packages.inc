@@ -4,6 +4,7 @@
 enum { J_IMPORTS = 512, J_PACKAGES = 256, J_PATH = 4096 };
 typedef struct {
     int package, first, last, imports, end_imports, requested;
+    uint32_t debug_file;
     const char *source;
     CfStr type_name;
 } JUnit;
@@ -257,6 +258,7 @@ static bool load_type(int pkg, int token, bool inline_code) {
         data[size] = 0;
         files.used += size + 1;
         queue_source(pkg, token, data);
+        if (CF_DEBUG) units[files.count - 1].debug_file = cf_debug_file(path);
         return true;
     }
     return false;
@@ -315,6 +317,7 @@ static void unit_header(JUnit *u, const char *path) {
 static void load_sources(const char *src, const char *path) {
     memset(&files, 0, sizeof(files));
     units[files.count++] = (JUnit){.source = src};
+    if (CF_DEBUG) units[0].debug_file = 1;
     for (int unit = 0; unit < files.count; unit++) {
         JUnit *u = &units[unit];
         j.pos = j.ntokens + 1;
