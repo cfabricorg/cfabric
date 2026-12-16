@@ -176,6 +176,10 @@ typedef struct {
 } TsInitializer;
 
 static TsFile files[TS_MAX_FILES];
+/* Function-only namespaces have lexical parents, no module initialization. */
+static uint32_t namespace_parent[TS_MAX_FILES]; /* file index plus one */
+static TsLexer namespace_body[TS_MAX_FILES];
+static void activate_namespace(uint32_t file);
 static char import_text[TS_IMPORT_BYTES];
 static TsBinding bindings[MAX_CORES * 2];
 /* An export alias neither creates a local name nor requires the declaration
@@ -215,6 +219,7 @@ static TsValue concat_parts[MAX_NODES];
 /* All fragments share the private parser state above. Registration records
  * declarations and dependencies before the second pass emits function bodies. */
 static void syntax_members(TsParser *p);
+static void syntax_block(TsParser *p);
 static void syntax_parameters(TsParser *p);
 static void syntax_end(TsParser *p);
 static void syntax_statement(TsParser *p);
@@ -283,6 +288,7 @@ void ts_compile_pipeline(const char *source, const char *path) {
     memset(functions, 0, sizeof(functions));
     field_count = class_count = module_count = method_count = default_count = 0;
     file_count = 1;
+    memset(namespace_parent, 0, sizeof(namespace_parent));
     import_used = binding_count = export_count = initializer_count = file_order_count = 0;
     g_cf.diagnostic_file = path;
     if ((g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64) ||

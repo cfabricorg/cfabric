@@ -3,7 +3,6 @@
  * table, but walks every body without creating bindings or runtime values. */
 static void syntax_statement(TsParser *p);
 static void syntax_class(TsParser *p, bool optional_name);
-static void syntax_block(TsParser *p);
 static bool syntax_expr(TsParser *p, int min_prec);
 
 static int peek_kind(TsParser *p) {
@@ -496,6 +495,8 @@ static void syntax_declaration(TsParser *p, bool exported, bool ambient) {
             syntax_end(p);
         } else syntax_function(p, def);
     } else if (take(p, TS_CLASS)) syntax_class(p, def);
+    else if (!def && p->lex.token.kind == TS_NAME && peek_kind(p) == TS_NAME &&
+             take_word(p, CF_STR_LIT("namespace"))) register_namespace(p, exported);
     else if (def) {
         syntax_expr(p, 1);
         syntax_end(p);

@@ -74,6 +74,47 @@ static void register_function(TsParser *p, bool exported, bool is_default, bool 
     if (is_default) bind_name(p, fallback, TS_FUNC, id, exported);
 }
 
+/* A namespace made entirely of function declarations is side-effect free.
+ * Check its shape during registration and defer native cores until a
+ * qualified reference actually uses it. Never skip executable statements. */
+static void register_namespace(TsParser *p, bool exported) {
+    TsToken name = name_token(p);
+    expect(p, '{', "'{' before namespace members");
+    if (!p->syntax_only) {
+        if (file_count == TS_MAX_FILES) cf_die(name.line, "TypeScript: too many namespaces");
+        uint32_t file = file_count++;
+        files[file] = (TsFile){.path = files[p->file].path};
+        namespace_parent[file] = p->file + 1;
+        namespace_body[file] = p->lex;
+        bind_name(p, name, TS_NAMESPACE, file, exported);
+    }
+    bool syntax = p->syntax_only;
+    p->syntax_only = true;
+    while (!take(p, '}')) {
+        if (take(p, ';')) continue;
+        take(p, TS_EXPORT);
+        expect(p, TS_FUNCTION, "a function declaration in namespace");
+        name_token(p);
+        syntax_parameters(p);
+        if (syntax) syntax_block(p);
+        else skip_body(p);
+    }
+    p->syntax_only = syntax;
+}
+
+static void activate_namespace(uint32_t file) {
+    if (!namespace_parent[file] || !namespace_body[file].token.kind) return;
+    TsParser nested = {.file = file, .lex = namespace_body[file]};
+    namespace_body[file].token.kind = 0;
+    const char *path = g_cf.diagnostic_file;
+    g_cf.diagnostic_file = files[file].path;
+    while (!take(&nested, '}')) {
+        if (take(&nested, ';')) continue;
+        register_function(&nested, take(&nested, TS_EXPORT), false, false);
+    }
+    g_cf.diagnostic_file = path;
+}
+
 static uint32_t allocate_global(int line) {
     if (g_cf.global_count >= MAX_GLOBALS || g_cf.data_used > DATA_ARENA_SIZE - 8)
         cf_die(line, "TypeScript: too many module constants");
@@ -330,6 +371,9 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
             register_function(p, exported, is_default, async);
         } else if (take(p, TS_CLASS)) {
             register_class(p, exported, is_default);
+        } else if (!is_default && p->lex.token.kind == TS_NAME && peek_kind(p) == TS_NAME &&
+                   take_word(p, CF_STR_LIT("namespace"))) {
+            register_namespace(p, exported);
         } else if (is_default) {
             register_global(p, start, true, false, false);
         } else if (exported && take(p, '{')) {

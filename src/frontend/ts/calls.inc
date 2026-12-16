@@ -590,6 +590,7 @@ static TsValue parse_call(TsParser *p, TsToken name) {
             member = p->lex.token;
             if (!take(p, TS_DEFAULT)) member = name_token(p);
             bool forward = item->kind == TS_FORWARD_NAMESPACE;
+            activate_namespace(item->id);
             item = find_export(item->id, member.text);
             /* Function declarations are available after registration. Values
              * and calls in module initializers need runtime cycle handling. */

@@ -1401,6 +1401,31 @@ def test_default_parameters():
 def test_source_imports():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
+        lib = root / "math.ts"
+        lib.write_text("""
+            type Width = number;
+            function scale(x: Width): Width { return x * 2; }
+            export namespace Layout {
+                function align(x: Width): Width { return scale(x) + 1; }
+                export function bytes(x: Width): Width { return align(x); }
+            }
+            export namespace Unused {
+                export function text(x: number): string { return JSON.stringify(x); }
+            }
+        """)
+        app = root / "layout.ts"
+        app.write_text("""
+            import {Layout} from "./math.ts";
+            function align(x: number): number { return x; }
+            function main(): number { return Layout.bytes(20) + align(1); }
+        """)
+        run("--parse-only", lib)
+        run(app, expected=42)
+        run("-c", "-o", root / "layout.o", app)
+        run("--lang=ts", "-e", "namespace X { console.log(1); }",
+            expected=1, error="function declaration in namespace")
+        run("--lang=ts", "-e", "namespace X { function hidden() {} } X.hidden();",
+            expected=1, error="not exported")
         (root / "nested").mkdir()
         lib = root / "items.ts"
         lib.write_text("""

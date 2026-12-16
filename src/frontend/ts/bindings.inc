@@ -1,12 +1,18 @@
 /* File-local bindings, exports and local variable lookup. */
-static TsBinding *find_binding(uint32_t file, CfStr name) {
+static TsBinding *own_binding(uint32_t file, CfStr name) {
     for (uint32_t i = 0; i < binding_count; i++)
         if (bindings[i].file == file && cf_str_eq(bindings[i].name, name)) return &bindings[i];
     return NULL;
 }
 
+static TsBinding *find_binding(uint32_t file, CfStr name) {
+    TsBinding *binding = own_binding(file, name);
+    if (!binding && namespace_parent[file]) return own_binding(namespace_parent[file] - 1, name);
+    return binding;
+}
+
 static const TsBinding *find_export(uint32_t file, CfStr name) {
-    const TsBinding *binding = find_binding(file, name);
+    const TsBinding *binding = own_binding(file, name);
     if (binding && binding->exported) return binding;
     for (uint32_t i = 0; i < export_count; i++)
         if (exports[i].file == file && cf_str_eq(exports[i].name.text, name)) return exports[i].binding;
@@ -14,7 +20,7 @@ static const TsBinding *find_export(uint32_t file, CfStr name) {
 }
 
 static TsBinding *bind_name(TsParser *p, TsToken name, enum TsBindingKind kind, uint32_t id, bool exported) {
-    if (find_binding(p->file, name.text))
+    if (own_binding(p->file, name.text))
         cf_die(name.line, "TypeScript: duplicate binding '%.*s'", CF_STR_FMT(name.text));
     if (binding_count == sizeof(bindings) / sizeof(*bindings))
         cf_die(name.line, "TypeScript: too many module bindings");
