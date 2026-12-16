@@ -131,6 +131,11 @@ interface Reader {
 
 struct Device {}
 
+interface UnsafeReader {
+	@[unsafe]
+	read() int
+}
+
 @[unsafe]
 fn (device &Device) read() int {
 	return 7
@@ -138,7 +143,7 @@ fn (device &Device) read() int {
 
 fn test_unsafe_interface_method() {
 	device := &Device{}
-	value := Reader(device)
+	value := UnsafeReader(device)
 	assert unsafe { value.read() } == 7
 }
 interface ByteSource {
