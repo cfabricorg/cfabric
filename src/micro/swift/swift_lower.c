@@ -1,0 +1,1356 @@
+#include "swift_internal.h"
+
+
+
+uint16_t sw_node(uint8_t op, uint8_t flags, uint8_t aux,
+                        uint16_t a, uint16_t b, uint16_t c, int32_t imm) {
+    if (g_cf.node_count >= MAX_NODES)
+        sw_die(0, "netlist node limit exceeded");
+    return cf_ir_append(op, flags, aux, a, b, c, imm);
+}
+
+
+
+uint16_t sw_const(int64_t value) {
+    return sw_node(OP_CONST, FLAG_PURE | (value >= 0 ? FLAG_NONNEG : 0), 0,
+                   WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)cf_add_const(value));
+}
+
+
+
+void sw_ensure_retbuf(SwiftParser *p) {
+    if (p->retbuf_ready) return;
+    g_cf.data_used = (g_cf.data_used + 7u) & ~7u;
+    uint32_t size = SW_RETBUF_WORDS * 8u;
+    if (g_cf.global_count == MAX_GLOBALS || size > DATA_ARENA_SIZE - g_cf.data_used)
+        sw_die(0, "return buffer exceeds the data arena");
+    uint32_t off = g_cf.data_used;
+    GlobalVar *g = &g_cf.globals[g_cf.global_count++];
+    *g = (GlobalVar){.type = (CType){.base = TY_I64}, .data_off = off,
+                     .byte_size = size, .is_static = true, .alignment = 8,
+                     .has_init = true};
+    snprintf(g->name, sizeof(g->name), "__cf_swift_retbuf");
+    g_cf.data_used += size;
+    p->retbuf_off = off;
+    p->retbuf_ready = 1;
+}
+
+
+
+uint16_t sw_retbuf_addr(SwiftParser *p) {
+    sw_ensure_retbuf(p);
+    return sw_node(OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
+                   WIRE_NONE, (int32_t)p->retbuf_off);
+}
+
+
+
+void sw_ensure_arena(SwiftParser *p) {
+    if (p->arena_ready) return;
+    g_cf.data_used = (g_cf.data_used + 7u) & ~7u;
+    uint32_t size = 8u + (uint32_t)SW_ARENA_WORDS * 8u;
+    if (g_cf.global_count == MAX_GLOBALS || size > DATA_ARENA_SIZE - g_cf.data_used)
+        sw_die(0, "object arena exceeds the data arena");
+    uint32_t off = g_cf.data_used;
+    GlobalVar *g = &g_cf.globals[g_cf.global_count++];
+    *g = (GlobalVar){.type = (CType){.base = TY_I64}, .data_off = off,
+                     .byte_size = size, .is_static = true, .alignment = 8,
+                     .has_init = true};
+    snprintf(g->name, sizeof(g->name), "__cf_swift_arena");
+    g_cf.data_used += size;
+    p->arena_off = off;
+    p->arena_ready = 1;
+}
+
+
+
+uint8_t sw_mem_aux_i64(void) {
+    return (uint8_t)(MEM_AUX(MEM_I64, 0) | MEM_AUX_VOLATILE);
+}
+
+
+
+uint16_t sw_alloc_words(SwiftParser *p, int words, const char *what, int line) {
+    sw_ensure_arena(p);
+    if (words < 1) words = 1;
+    if (words > SW_ARENA_WORDS)
+        sw_die(line, "%s is larger than the object arena", what);
+    uint16_t args[3] = {
+        sw_glob_addr(p->arena_off),
+        sw_const(words * 8),
+        sw_const(SW_ARENA_WORDS * 8)
+    };
+    uint16_t obj = sw_cap_call_checked(p, CF_RT_CAP_POOL8_ALLOC, args, 3, line);
+    uint16_t fill[3] = { obj, sw_const(words), sw_const(0) };
+    (void)sw_cap_call(p, CF_RT_CAP_BLOCK_FILL8, fill, 3, line);
+    return obj;
+}
+
+
+
+uint32_t sw_array_alloc_site(SwiftParser *p, int capacity,
+                                    const char *what, int line) {
+    if (capacity < 1 || capacity > SW_MAX_ARRAY)
+        sw_die(line, "%s exceeds the %d-element array limit", what,
+               SW_MAX_ARRAY);
+    char name[64];
+    snprintf(name, sizeof(name), "__cf_swift_array_%d", p->array_site_count++);
+    return sw_global_alloc(p, name, (uint32_t)capacity * 8u, 8,
+                           (CType){.base = TY_I64});
+}
+
+
+
+uint16_t sw_array_elem_addr(SwiftParser *p, uint16_t base,
+                                   uint16_t index, int line) {
+    (void)p;
+    (void)line;
+    uint16_t bytes = sw_node(OP_SHL_IMM, FLAG_PURE, 3, index, WIRE_NONE,
+                             WIRE_NONE, 0);
+    cf_ir_set_node_bits(bytes, 64, true);
+    uint16_t addr = sw_node(OP_ADD, FLAG_PURE, 0, base, bytes, WIRE_NONE, 0);
+    cf_ir_set_node_bits(addr, 64, true);
+    return addr;
+}
+
+
+
+void sw_array_copy(SwiftParser *p, uint16_t dest, uint16_t src,
+                          int capacity, int line) {
+    if (capacity > 4) {
+        uint16_t args[3] = { dest, src, sw_const(capacity) };
+        (void)sw_cap_call(p, CF_RT_CAP_BLOCK_COPY8, args, 3, line);
+        return;
+    }
+    uint8_t aux = sw_mem_aux_i64();
+    for (int i = 0; i < capacity; i++) {
+        uint16_t word = sw_node(OP_MEM_LD, FLAG_PURE, aux, src, WIRE_NONE,
+                                WIRE_NONE, i * 8);
+        sw_node(OP_MEM_ST, 0, aux, dest, WIRE_NONE, word, i * 8);
+    }
+}
+
+
+
+int sw_const_eval(uint16_t wire, long long *out, int depth) {
+    if (wire == WIRE_NONE || depth > 8) return 0;
+    Node *n = &g_cf.nodes[wire];
+    if (n->op == OP_CONST) {
+        *out = g_cf.consts[n->imm];
+        return 1;
+    }
+    long long a, b;
+    if (n->op == OP_ADD && sw_const_eval(n->in0, &a, depth + 1) &&
+        sw_const_eval(n->in1, &b, depth + 1)) {
+        *out = a + b;
+        return 1;
+    }
+    if (n->op == OP_SUB && sw_const_eval(n->in0, &a, depth + 1) &&
+        sw_const_eval(n->in1, &b, depth + 1)) {
+        *out = a - b;
+        return 1;
+    }
+    if (n->op == OP_MUL && sw_const_eval(n->in0, &a, depth + 1) &&
+        sw_const_eval(n->in1, &b, depth + 1)) {
+        *out = a * b;
+        return 1;
+    }
+    if (n->op == OP_SHL_IMM && sw_const_eval(n->in0, &a, depth + 1)) {
+        *out = a << (n->aux & 0x3F);
+        return 1;
+    }
+    return 0;
+}
+
+
+
+void sw_array_check_index(SwiftParser *p, int capacity, SwVal index,
+                                 int line) {
+    (void)p;
+    if (capacity <= 0) return;
+    long long value;
+    if (!sw_const_eval(index.w[0], &value, 0)) return;
+    if (value < 0 || value >= capacity)
+        sw_die(line,
+               "constant array index %lld is out of bounds for capacity %d",
+               value, capacity);
+}
+
+
+
+uint16_t sw_alloc_object(SwiftParser *p, SwClass *cd, int line) {
+    return sw_alloc_words(p, cd->total_nvals, cd->name, line);
+}
+
+
+
+/* `borrowed` lists the caller variables passed as inout [Int] parameters, in
+ * parameter order. The callee returns its nominal words first, then one live
+ * count per inout parameter, so the caller writes those counts back into its
+ * own count slots (S6f). */
+SwVal sw_call_flat(SwiftParser *p, unsigned core, const uint16_t *flat,
+                          unsigned nf, int ret_type, SwVar **borrowed,
+                          unsigned nborrow, int line) {
+    if (nf > MAX_CALL_ARGS) sw_die(line, "too many flattened arguments");
+    for (unsigned i = 0; i < nf; i++) {
+        uint16_t arg = sw_node(OP_ARG, 0, (uint8_t)i, flat[i], WIRE_NONE,
+                               WIRE_NONE, 8);
+        g_cf.nodes[arg].next = UINT16_MAX;
+    }
+    uint16_t call = sw_node(OP_CORE_CALL, 0, (uint8_t)nf, WIRE_NONE,
+                            WIRE_NONE, WIRE_NONE, (int32_t)core);
+    p->core->has_calls = true;
+    SwVal r;
+    memset(&r, 0, sizeof(r));
+    r.type = ret_type;
+    int nret = sw_type_nvals(p, ret_type);
+    if (nret > 1 || nborrow > 0) {
+        r.n = nret;
+        sw_ensure_retbuf(p);
+        uint8_t aux = sw_mem_aux_i64();
+        for (int i = 0; i < nret; i++)
+            r.w[i] = sw_node(OP_MEM_LD, FLAG_PURE, aux, call, WIRE_NONE,
+                             WIRE_NONE, (int32_t)(i * 8));
+        for (unsigned k = 0; k < nborrow; k++) {
+            uint16_t count = sw_node(OP_MEM_LD, FLAG_PURE, aux, call,
+                                     WIRE_NONE, WIRE_NONE,
+                                     (int32_t)((nret + (int)k) * 8));
+            sw_write_slot(borrowed[k]->slots[1], count);
+        }
+    } else {
+        r.n = 1;
+        r.w[0] = call;
+    }
+    return r;
+}
+
+
+
+uint16_t sw_call_raw(SwiftParser *p, unsigned core, const uint16_t *flat,
+                            unsigned nf, int line) {
+    if (nf > MAX_CALL_ARGS) sw_die(line, "too many flattened arguments");
+    for (unsigned i = 0; i < nf; i++) {
+        uint16_t arg = sw_node(OP_ARG, 0, (uint8_t)i, flat[i], WIRE_NONE,
+                               WIRE_NONE, 8);
+        g_cf.nodes[arg].next = UINT16_MAX;
+    }
+    uint16_t call = sw_node(OP_CORE_CALL, 0, (uint8_t)nf, WIRE_NONE,
+                            WIRE_NONE, WIRE_NONE, (int32_t)core);
+    p->core->has_calls = true;
+    return call;
+}
+
+
+
+uint16_t sw_glob_addr(uint32_t off) {
+    return sw_node(OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
+                   WIRE_NONE, (int32_t)off);
+}
+
+
+
+uint32_t sw_global_alloc(SwiftParser *p, const char *name, uint32_t size,
+                                uint32_t align, CType type) {
+    (void)p;
+    if (align < 4) align = 4;
+    g_cf.data_used = (g_cf.data_used + align - 1u) & ~(align - 1u);
+    if (g_cf.global_count == MAX_GLOBALS || size > DATA_ARENA_SIZE - g_cf.data_used)
+        sw_die(0, "actor globals exceed the data arena");
+    uint32_t off = g_cf.data_used;
+    GlobalVar *g = &g_cf.globals[g_cf.global_count++];
+    *g = (GlobalVar){.type = type, .data_off = off, .byte_size = size,
+                     .is_static = true, .alignment = align, .has_init = true};
+    snprintf(g->name, sizeof(g->name), "%s", name);
+    g_cf.data_used += size;
+    return off;
+}
+
+
+
+uint32_t sw_actor_mailbox_alloc(SwiftParser *p, const char *name,
+                                       uint32_t depth) {
+    uint32_t size = (4u + depth) * 4u;
+    char gname[96];
+    snprintf(gname, sizeof(gname), "__cf_sw_actor_%s", name);
+    return sw_global_alloc(p, gname, size, 4, (CType){.base = TY_U32});
+}
+
+
+
+uint32_t sw_actor_reply_off(SwiftParser *p) {
+    if (!p->actor_reply_ready) {
+        p->actor_reply_off = sw_actor_mailbox_alloc(p, "reply", SW_REPLY_DEPTH);
+        p->actor_reply_ready = 1;
+    }
+    return p->actor_reply_off;
+}
+
+
+
+uint32_t sw_actor_tid_off(SwiftParser *p) {
+    if (!p->actor_tid_ready) {
+        p->actor_tid_off = sw_global_alloc(p, "__cf_sw_actor_tid", 8, 8,
+                                           (CType){.base = TY_U64});
+        p->actor_tid_ready = 1;
+    }
+    return p->actor_tid_off;
+}
+
+
+
+int sw_cap_core(SwiftParser *p, CfRtCap cap) {
+    if (p->cap_cores[cap] >= 0) return p->cap_cores[cap];
+    CType ret;
+    CType params[CF_RT_MAX_PARAMS];
+    uint8_t nparams = 0;
+    if (!cf_rt_cap_signature(cap, &ret, params, &nparams))
+        sw_die(0, "runtime capability '%s' has no signature",
+               cf_rt_cap_name(cap));
+    if (g_cf.core_count >= MAX_CORES)
+        sw_die(0, "too many functions for a runtime capability");
+    int cid = (int)g_cf.core_count++;
+    IPCore *c = &g_cf.cores[cid];
+    cf_reset_core(c);
+    snprintf(c->name, sizeof(c->name), "%s", cf_rt_cap_name(cap));
+    c->ret_type = ret;
+    c->num_params = nparams;
+    c->param_offset = cf_reserve_param_types(nparams);
+    for (uint8_t i = 0; i < nparams; i++)
+        g_cf.param_types[c->param_offset + i] = params[i];
+    static const char *const arg_names[CF_RT_MAX_PARAMS] = { "a0", "a1", "a2", "a3" };
+    CfStr names[CF_RT_MAX_PARAMS];
+    for (uint8_t i = 0; i < nparams; i++) names[i] = cf_str_cstr(arg_names[i]);
+    c->body_param_offset = cf_save_body_params(names, nparams);
+    c->is_defined = 1;
+    c->state = CF_CORE_SYNTHESIZED;
+    c->is_static = 1;
+    for (uint8_t i = 0; i < nparams; i++) {
+        cf_flop_count(c, 0);
+        (void)cf_add_core_slot(c, (FlopSlot){0});
+    }
+    c->no_inline = cf_rt_cap_kind(cap) == CF_RT_KIND_PORT ||
+                   cf_rt_cap_keep_call(cap);
+    c->start_node = 0;
+    c->end_node = 0;
+    p->cap_cores[cap] = cid;
+    p->cap_emitted[cap] = 0;
+    return cid;
+}
+
+
+
+/* Capability bodies are emitted after all source cores so the node ranges of
+ * the source functions stay contiguous, while a call can still reference a
+ * capability core reserved on first use. */
+void sw_emit_cap_bodies(SwiftParser *p) {
+    for (int cap = CF_RT_CAP_NONE + 1; cap < CF_RT_CAP_COUNT; cap++) {
+        int cid = p->cap_cores[cap];
+        if (cid < 0 || p->cap_emitted[cap]) continue;
+        IPCore *c = &g_cf.cores[cid];
+        c->start_node = g_cf.node_count;
+        cf_rt_cap_emit(c, (CfRtCap)cap);
+        c->end_node = g_cf.node_count;
+        p->cap_emitted[cap] = 1;
+    }
+}
+
+
+
+uint16_t sw_cap_call(SwiftParser *p, CfRtCap cap, const uint16_t *args,
+                            unsigned nargs, int line) {
+    int cid = p->cap_cores[cap];
+    if (cid < 0) cid = sw_cap_core(p, cap);
+    SwVal r = sw_call_flat(p, (unsigned)cid, args, nargs, 0, NULL, 0, line);
+    return r.w[0];
+}
+
+
+
+/* Runtime capacity failure: trap instead of continuing with a null or
+ * out-of-arena pointer. The helper core returns 0 when full. */
+uint16_t sw_cap_call_checked(SwiftParser *p, CfRtCap cap,
+                                    const uint16_t *args, unsigned nargs,
+                                    int line) {
+    uint16_t v = sw_cap_call(p, cap, args, nargs, line);
+    uint16_t bad = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, v,
+                           sw_const(0), WIRE_NONE, 0);
+    uint32_t ok = cf_new_label(line);
+    sw_node(OP_BRZ, 0, 0, bad, WIRE_NONE, WIRE_NONE, (int32_t)ok);
+    sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)ok);
+    return v;
+}
+
+
+
+uint16_t sw_actor_norm(uint16_t value, uint8_t bits, bool uns) {
+    if (value != WIRE_NONE) cf_ir_set_node_bits(value, bits, uns);
+    return value;
+}
+
+
+
+void sw_actor_send_word(SwiftParser *p, uint32_t mbox_off,
+                               uint16_t value, int line) {
+    uint32_t again = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)again);
+    uint16_t word = sw_actor_norm(value, 32, true);
+    uint16_t args[2] = { sw_glob_addr(mbox_off), word };
+    uint16_t sent = sw_cap_call(p, CF_RT_CAP_ACTOR_SEND, args, 2, line);
+    sw_node(OP_BRZ, 0, 0, sent, WIRE_NONE, WIRE_NONE, (int32_t)again);
+}
+
+
+
+uint16_t sw_actor_recv_word(SwiftParser *p, uint32_t mbox_off, int line) {
+    sw_actor_wait_ready(p, mbox_off, line);
+    uint16_t args[1] = { sw_glob_addr(mbox_off) };
+    return sw_cap_call(p, CF_RT_CAP_ACTOR_RECV, args, 1, line);
+}
+
+
+
+void sw_actor_wait_ready(SwiftParser *p, uint32_t mbox_off, int line) {
+    uint32_t again = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)again);
+    uint16_t args[1] = { sw_glob_addr(mbox_off) };
+    uint16_t ready = sw_cap_call(p, CF_RT_CAP_ACTOR_READY, args, 1, line);
+    sw_node(OP_BRZ, 0, 0, ready, WIRE_NONE, WIRE_NONE, (int32_t)again);
+}
+
+
+
+uint16_t sw_actor_low32(uint16_t wire) {
+    uint16_t norm = sw_actor_norm(wire, 64, false);
+    uint16_t w = sw_node(OP_AND, FLAG_PURE, 0, norm, sw_const(0xFFFFFFFFLL),
+                         WIRE_NONE, 0);
+    cf_ir_set_node_bits(w, 64, true);
+    return w;
+}
+
+
+
+uint16_t sw_actor_high32(uint16_t wire) {
+    uint16_t norm = sw_actor_norm(wire, 64, false);
+    uint16_t w = sw_node(OP_LSR_IMM, FLAG_PURE, 32, norm, WIRE_NONE,
+                         WIRE_NONE, 0);
+    cf_ir_set_node_bits(w, 64, true);
+    return w;
+}
+
+
+
+void sw_actor_send_int(SwiftParser *p, uint32_t mbox_off,
+                              uint16_t value, int line) {
+    sw_actor_send_word(p, mbox_off, sw_actor_low32(value), line);
+    sw_actor_send_word(p, mbox_off, sw_actor_high32(value), line);
+}
+
+
+
+unsigned sw_actor_scratch(SwiftParser *p) {
+    if (p->actor_scratch_core != p->core) {
+        p->actor_scratch_slot = sw_new_slot(p->core);
+        p->actor_scratch_core = p->core;
+    }
+    return p->actor_scratch_slot;
+}
+
+
+
+uint16_t sw_actor_recv_int(SwiftParser *p, uint32_t mbox_off, int line) {
+    uint32_t start = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)start);
+    uint16_t lo = sw_actor_recv_word(p, mbox_off, line);
+    unsigned lo_slot = sw_actor_scratch(p);
+    sw_write_slot(lo_slot, lo);
+    uint32_t split = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)split);
+    uint16_t hi = sw_actor_recv_word(p, mbox_off, line);
+    uint16_t norm_hi = sw_actor_norm(hi, 64, true);
+    uint16_t saved_lo = sw_read_slot(lo_slot);
+    uint16_t shifted = sw_node(OP_SHL_IMM, FLAG_PURE, 32, norm_hi, WIRE_NONE,
+                               WIRE_NONE, 0);
+    cf_ir_set_node_bits(shifted, 64, true);
+    uint16_t out = sw_node(OP_OR, FLAG_PURE, 0, sw_actor_low32(saved_lo), shifted,
+                           WIRE_NONE, 0);
+    cf_ir_set_node_bits(out, 64, false);
+    return out;
+}
+
+
+
+/* S5d actor protocol: a request is method, token, low/high args..., and a
+ * reply is token, low/high result. Tokens are unique per request; the main
+ * kernel keeps an eight-entry pending table so replies may arrive and be
+ * awaited out of order. */
+uint16_t sw_actor_next_token(SwiftParser *p) {
+    unsigned slot = p->actor_token_slot;
+    uint16_t cur = sw_actor_norm(sw_read_slot(slot), 64, false);
+    uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, cur, sw_const(1),
+                            WIRE_NONE, 0);
+    next = sw_actor_norm(next, 64, true);
+    sw_write_slot(slot, next);
+    return sw_actor_low32(next);
+}
+
+
+
+void sw_actor_send_request(SwiftParser *p, uint32_t mbox_off,
+                                  int method_id, uint16_t token,
+                                  const uint16_t *flat, unsigned nargs,
+                                  int line) {
+    sw_actor_send_word(p, mbox_off, sw_const(method_id), line);
+    sw_actor_send_word(p, mbox_off, token, line);
+    for (unsigned i = 0; i < nargs; i++)
+        sw_actor_send_int(p, mbox_off, flat[i], line);
+}
+
+
+
+uint16_t sw_actor_recv_token(SwiftParser *p, uint32_t mbox_off, int line) {
+    uint16_t tok = sw_actor_recv_word(p, mbox_off, line);
+    return sw_actor_norm(tok, 64, true);
+}
+
+
+
+void sw_actor_store_reply(SwiftParser *p, uint16_t token, uint16_t value) {
+    for (int i = 0; i < p->pending_count; i++) {
+        uint16_t slot_tok = sw_read_slot(p->pending_token_slot[i]);
+        uint16_t eq = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                              token, slot_tok, WIRE_NONE, 0);
+        uint16_t old_result = sw_read_slot(p->pending_result_slot[i]);
+        uint16_t new_result = sw_node(OP_MUX, FLAG_PURE, 0, value, old_result,
+                                      eq, 0);
+        sw_write_slot(p->pending_result_slot[i], new_result);
+        uint16_t old_ready = sw_read_slot(p->pending_ready_slot[i]);
+        uint16_t new_ready = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(1),
+                                     old_ready, eq, 0);
+        sw_write_slot(p->pending_ready_slot[i], new_ready);
+    }
+}
+
+
+
+uint16_t sw_actor_await_token(SwiftParser *p, uint16_t want_token, int line) {
+    unsigned result_slot = sw_new_slot(p->core);
+    sw_write_slot(result_slot, sw_const(0));
+    uint32_t again = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)again);
+    uint16_t tok = sw_actor_recv_token(p, sw_actor_reply_off(p), line);
+    uint16_t val = sw_actor_recv_int(p, sw_actor_reply_off(p), line);
+    sw_actor_store_reply(p, tok, val);
+    uint16_t neq = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                           tok, want_token, WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, neq, WIRE_NONE, WIRE_NONE, (int32_t)again);
+    sw_write_slot(result_slot, val);
+    return sw_read_slot(result_slot);
+}
+
+
+
+void sw_actor_wait_slot_if_pending(SwiftParser *p, int sid, int line) {
+    uint32_t skip = cf_new_label(line);
+    uint16_t tok = sw_read_slot(p->pending_token_slot[sid]);
+    uint16_t has_tok = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                               tok, sw_const(0), WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, has_tok, WIRE_NONE, WIRE_NONE, (int32_t)skip);
+    uint16_t ready = sw_read_slot(p->pending_ready_slot[sid]);
+    uint16_t done = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                            ready, sw_const(0), WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, done, WIRE_NONE, WIRE_NONE, (int32_t)skip);
+    (void)sw_actor_await_token(p, tok, line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)skip);
+}
+
+
+
+SwVal sw_actor_await_pending(SwiftParser *p, SwVar *v, int line) {
+    if (v->pending_id < 0 || v->pending_id >= p->pending_count)
+        sw_die(line, "malformed async let value");
+    int sid = v->pending_id;
+    uint32_t skip = cf_new_label(line);
+    uint16_t ready = sw_read_slot(p->pending_ready_slot[sid]);
+    uint16_t is_ready = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                                ready, sw_const(0), WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, is_ready, WIRE_NONE, WIRE_NONE, (int32_t)skip);
+    uint16_t tok = sw_read_slot(p->pending_token_slot[sid]);
+    (void)sw_actor_await_token(p, tok, line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)skip);
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = SW_TYPE_INT;
+    out.n = 1;
+    out.w[0] = sw_read_slot(p->pending_result_slot[sid]);
+    return out;
+}
+
+
+
+int sw_extern_id(SwiftParser *p, const char *name, CType ret,
+                        uint8_t nparams, const CType *params) {
+    (void)p;
+    for (unsigned i = 0; i < g_cf.extern_count; i++)
+        if (!strcmp(g_cf.externs[i].name, name)) return (int)i;
+    if (g_cf.extern_count == MAX_EXTERNS)
+        sw_die(0, "too many native symbols");
+    unsigned id = g_cf.extern_count++;
+    ExternFn *e = &g_cf.externs[id];
+    memset(e, 0, sizeof(*e));
+    e->ret_type = ret;
+    e->num_params = nparams;
+    e->param_offset = cf_reserve_param_types(nparams);
+    for (uint8_t i = 0; i < nparams; i++)
+        g_cf.param_types[e->param_offset + i] = params[i];
+    cf_str_terminate(e->name, cf_str_cstr(name));
+    return (int)id;
+}
+
+
+
+uint16_t sw_extern_call(SwiftParser *p, const char *name, CType ret,
+                               const uint16_t *args, uint8_t nparams,
+                               const CType *ptypes, int line) {
+    int eid = sw_extern_id(p, name, ret, nparams, ptypes);
+    for (uint8_t i = 0; i < nparams; i++) {
+        uint16_t an = sw_node(OP_ARG, 0, i, args[i], WIRE_NONE,
+                              WIRE_NONE, 8);
+        g_cf.nodes[an].next = UINT16_MAX;
+    }
+    uint16_t call = sw_node(OP_EXTERN_CALL, 0, nparams, WIRE_NONE,
+                            WIRE_NONE, WIRE_NONE, eid);
+    g_cf.nodes[call].next = 0;
+    p->core->has_calls = true;
+    (void)line;
+    return call;
+}
+
+
+
+unsigned sw_new_slot(IPCore *core) {
+    if (core->num_locals >= MAX_LOCALS)
+        sw_die(0, "too many local slots in one function");
+    cf_flop_count(core, 0);
+    return cf_add_core_slot(core, (FlopSlot){0});
+}
+
+
+
+uint16_t sw_read_slot(unsigned slot) {
+    return sw_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                   (int32_t)slot);
+}
+
+
+
+void sw_write_slot(unsigned slot, uint16_t value) {
+    sw_node(OP_FFLOP_WR, 0, 0, value, WIRE_NONE, WIRE_NONE, (int32_t)slot);
+}
+
+
+
+/* --- IR helpers ---------------------------------------------------------- */
+
+int sw_printf(void) {
+    for (unsigned i = 0; i < g_cf.extern_count; i++)
+        if (strcmp(g_cf.externs[i].name, "printf") == 0) return (int)i;
+    if (g_cf.extern_count == MAX_EXTERNS)
+        sw_die(0, "too many native symbols");
+    unsigned id = g_cf.extern_count++;
+    CType format = {.base = TY_I8, .ptr_depth = 1};
+    ExternFn *e = &g_cf.externs[id];
+    *e = (ExternFn){.ret_type = (CType){.base = TY_I32}, .num_params = 1,
+                    .is_variadic = 1,
+                    .param_offset = cf_reserve_param_types(1)};
+    cf_str_terminate(e->name, CF_STR_LIT("printf"));
+    g_cf.param_types[e->param_offset] = format;
+    (void)format;
+    return (int)id;
+}
+
+
+
+void sw_emit_printf(SwiftParser *p, const char *text, int has_value,
+                           uint16_t value) {
+    int id = sw_printf();
+    char fmt[512];
+    int n = snprintf(fmt, sizeof(fmt), "%s%s", text, has_value ? "%lld" : "");
+    if (n < 0 || (size_t)n >= sizeof(fmt))
+        sw_die(0, "print format string too long");
+    uint32_t format = cf_store_literal(fmt, (size_t)n + 1);
+    uint16_t address = sw_node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE,
+                               WIRE_NONE, WIRE_NONE, (int32_t)format);
+    uint16_t a0 = sw_node(OP_ARG, 0, 0, address, WIRE_NONE, WIRE_NONE, 8);
+    g_cf.nodes[a0].next = UINT16_MAX;
+    uint16_t call;
+    if (has_value) {
+        uint16_t a1 = sw_node(OP_ARG, 0, 1, value, WIRE_NONE, WIRE_NONE, 8);
+        g_cf.nodes[a1].next = 0;
+        call = sw_node(OP_EXTERN_CALL, 0, 2, WIRE_NONE, WIRE_NONE, WIRE_NONE, id);
+        g_cf.nodes[call].next = 1;
+    } else {
+        call = sw_node(OP_EXTERN_CALL, 0, 1, WIRE_NONE, WIRE_NONE, WIRE_NONE, id);
+        g_cf.nodes[call].next = 0;
+    }
+    p->core->has_calls = true;
+}
+
+
+
+void sw_print_text(SwiftParser *p, const char *text) {
+    sw_emit_printf(p, text, 0, WIRE_NONE);
+}
+
+
+
+/* S7b: string output goes through libc putchar natively, and the Verilog
+ * backend turns the same call into a simulation-only $write("%c"). */
+void sw_emit_putchar(SwiftParser *p, uint16_t value) {
+    CType i32 = {.base = TY_I32};
+    CType params[1];
+    params[0] = i32;
+    (void)sw_extern_call(p, "putchar", i32, &value, 1, params, 0);
+}
+
+
+
+void sw_print_value(SwiftParser *p, int type, SwVal value, int line) {
+    if (type == SW_TYPE_VOID)
+        sw_die(line, "cannot print a Void array method result");
+    if (type < 0)
+        sw_die(line, "cannot print an untyped optional value");
+    int want = sw_type_nvals(p, type);
+    if (value.n != want)
+        sw_die(line, "print value has the wrong shape");
+    SwType *t = &p->types[type];
+    if (t->kind == SW_T_INT) {
+        sw_emit_printf(p, "", 1, value.w[0]);
+        return;
+    }
+    if (t->kind == SW_T_CLASS)
+        sw_die(line, "print of a class is not in the subset");
+    if (t->kind == SW_T_ACTOR)
+        sw_die(line, "print of an actor is not in the S5b subset");
+    if (t->kind == SW_T_RANGE)
+        sw_die(line, "print of a range is not in the S6c subset");
+    if (t->kind == SW_T_ARRAY) {
+        sw_print_text(p, "[");
+        unsigned i_slot = sw_new_slot(p->core);
+        sw_write_slot(i_slot, sw_const(0));
+        uint32_t loop = cf_new_label(line);
+        uint32_t body = cf_new_label(line);
+        uint32_t sep = cf_new_label(line);
+        uint32_t after_sep = cf_new_label(line);
+        uint32_t done = cf_new_label(line);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+        uint16_t i = sw_read_slot(i_slot);
+        uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i,
+                                value.w[1], WIRE_NONE, 0);
+        sw_node(OP_BRNZ, 0, 0, more, WIRE_NONE, WIRE_NONE, (int32_t)body);
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)body);
+        uint16_t nonzero = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GT, i,
+                                   sw_const(0), WIRE_NONE, 0);
+        sw_node(OP_BRNZ, 0, 0, nonzero, WIRE_NONE, WIRE_NONE, (int32_t)sep);
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                (int32_t)after_sep);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)sep);
+        sw_print_text(p, ", ");
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                (int32_t)after_sep);
+        uint16_t addr = sw_array_elem_addr(p, value.w[0], i, line);
+        uint16_t word = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr,
+                                WIRE_NONE, WIRE_NONE, 0);
+        sw_emit_printf(p, "", 1, word);
+        sw_write_slot(i_slot, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1),
+                                      WIRE_NONE, 0));
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+        sw_print_text(p, "]");
+        return;
+    }
+    if (t->kind == SW_T_STRING) {
+        unsigned i_slot = sw_new_slot(p->core);
+        sw_write_slot(i_slot, sw_const(0));
+        uint32_t loop = cf_new_label(line);
+        uint32_t body = cf_new_label(line);
+        uint32_t done = cf_new_label(line);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+        uint16_t i = sw_read_slot(i_slot);
+        uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i,
+                                value.w[1], WIRE_NONE, 0);
+        sw_node(OP_BRNZ, 0, 0, more, WIRE_NONE, WIRE_NONE, (int32_t)body);
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)body);
+        uint16_t addr = sw_array_elem_addr(p, value.w[0], i, line);
+        uint16_t ch = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr,
+                              WIRE_NONE, WIRE_NONE, 0);
+        sw_emit_putchar(p, ch);
+        sw_write_slot(i_slot, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1),
+                                      WIRE_NONE, 0));
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+        return;
+    }
+    if (t->kind == SW_T_PROTOCOL)
+        sw_die(line, "print of a protocol value is not in the subset");
+    if (t->kind == SW_T_BOOL) {
+        uint32_t true_lbl = cf_new_label(line);
+        uint32_t done = cf_new_label(line);
+        sw_node(OP_BRNZ, 0, 0, value.w[0], WIRE_NONE, WIRE_NONE, (int32_t)true_lbl);
+        sw_print_text(p, "false");
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)true_lbl);
+        sw_print_text(p, "true");
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+        return;
+    }
+    if (t->kind == SW_T_STRUCT) {
+        SwStruct *sd = &p->structs[t->ref];
+        char head[96];
+        if (sd->is_tuple) {
+            sw_print_text(p, "(");
+        } else {
+            snprintf(head, sizeof(head), "%s(",
+                     sd->display_name[0] ? sd->display_name : sd->name);
+            sw_print_text(p, head);
+        }
+        for (int i = 0; i < sd->nfields; i++) {
+            if (i > 0) sw_print_text(p, ", ");
+            if (!sd->is_tuple) {
+                char label[96];
+                snprintf(label, sizeof(label), "%s: ", sd->fields[i].name);
+                sw_print_text(p, label);
+            }
+            int ft = sd->fields[i].type;
+            int fn = sw_type_nvals(p, ft);
+            SwVal fv;
+            memset(&fv, 0, sizeof(fv));
+            fv.type = ft;
+            fv.n = fn;
+            for (int j = 0; j < fn; j++)
+                fv.w[j] = value.w[sd->field_off[i] + j];
+            if (sw_is_string(p, ft)) sw_print_text(p, "\"");
+            sw_print_value(p, ft, fv, line);
+            if (sw_is_string(p, ft)) sw_print_text(p, "\"");
+        }
+        sw_print_text(p, ")");
+        return;
+    }
+    if (t->kind == SW_T_OPTIONAL) {
+        int inner = t->inner;
+        int inner_n = sw_type_nvals(p, inner);
+        if (value.n != 1 + inner_n)
+            sw_die(line, "malformed optional in print");
+        uint32_t some = cf_new_label(line);
+        uint32_t done = cf_new_label(line);
+        sw_node(OP_BRNZ, 0, 0, value.w[0], WIRE_NONE, WIRE_NONE, (int32_t)some);
+        sw_print_text(p, "nil");
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)some);
+        sw_print_text(p, "Optional(");
+        SwVal payload;
+        memset(&payload, 0, sizeof(payload));
+        payload.type = inner;
+        payload.n = inner_n;
+        for (int i = 0; i < inner_n; i++) payload.w[i] = value.w[1 + i];
+        if (sw_is_string(p, inner)) sw_print_text(p, "\"");
+        sw_print_value(p, inner, payload, line);
+        if (sw_is_string(p, inner)) sw_print_text(p, "\"");
+        sw_print_text(p, ")");
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+        return;
+    }
+    /* Payload-free and payload enums print the case name and its values. */
+    SwEnum *en = &p->enums[t->ref];
+    uint32_t done = cf_new_label(line);
+    for (int ci = 0; ci < en->ncases; ci++) {
+        SwEnumCase *ec = &en->cases[ci];
+        int last = ci == en->ncases - 1;
+        uint32_t body = 0, next = 0;
+        if (!last) {
+            body = cf_new_label(line);
+            next = cf_new_label(line);
+            uint16_t cv = sw_const(ec->value);
+            uint16_t cmp = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                                   value.w[0], cv, WIRE_NONE, 0);
+            sw_node(OP_BRNZ, 0, 0, cmp, WIRE_NONE, WIRE_NONE, (int32_t)body);
+            sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)body);
+        }
+        sw_print_text(p, ec->name);
+        if (ec->nfields > 0) {
+            sw_print_text(p, "(");
+            for (int fi = 0; fi < ec->nfields; fi++) {
+                if (fi > 0) sw_print_text(p, ", ");
+                if (ec->field_names[fi][0]) {
+                    char label[64];
+                    snprintf(label, sizeof(label), "%s: ", ec->field_names[fi]);
+                    sw_print_text(p, label);
+                }
+                int ft = ec->field_types[fi];
+                int fn = sw_type_nvals(p, ft);
+                SwVal fv;
+                memset(&fv, 0, sizeof(fv));
+                fv.type = ft;
+                fv.n = fn;
+                for (int j = 0; j < fn; j++)
+                    fv.w[j] = value.w[1 + ec->field_off[fi] + j];
+                if (sw_is_string(p, ft)) sw_print_text(p, "\"");
+                sw_print_value(p, ft, fv, line);
+                if (sw_is_string(p, ft)) sw_print_text(p, "\"");
+            }
+            sw_print_text(p, ")");
+        }
+        if (!last) {
+            sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
+        }
+    }
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+}
+
+
+
+/* S9a/S9b: detach a returned String or array from the callee's per-site
+ * storage so repeated calls in one expression keep their own values. */
+void sw_detach_return(SwiftParser *p, int ret_type, SwVal *r, int line) {
+    if (sw_is_string(p, ret_type)) {
+        if (r->n != 2) sw_die(line, "malformed String return");
+        uint32_t off = sw_string_alloc_site(p, SW_MAX_STRING, "string return",
+                                            line);
+        uint16_t dst = sw_glob_addr(off);
+        sw_array_copy_dynamic(p, dst, r->w[0], r->w[1], line);
+        r->w[0] = dst;
+    } else if (sw_is_array(p, ret_type)) {
+        if (r->n != 2) sw_die(line, "malformed array return");
+        uint32_t off = sw_array_alloc_site(p, SW_MAX_ARRAY, "array return",
+                                           line);
+        uint16_t dst = sw_glob_addr(off);
+        sw_array_copy_dynamic(p, dst, r->w[0], r->w[1], line);
+        r->w[0] = dst;
+    } else {
+        int leaf = sw_optional_aggregate_leaf(p, ret_type);
+        if (leaf < 0) return;
+        int n = sw_type_nvals(p, ret_type);
+        if (r->n != n) sw_die(line, "malformed optional aggregate return");
+        uint32_t off = sw_is_string(p, leaf)
+            ? sw_string_alloc_site(p, SW_MAX_STRING, "optional string return", line)
+            : sw_array_alloc_site(p, SW_MAX_ARRAY, "optional array return", line);
+        uint16_t count = sw_optional_safe_count_wires(p, ret_type, *r, line);
+        uint16_t dst = sw_glob_addr(off);
+        sw_array_copy_dynamic(p, dst, r->w[n - 2], count, line);
+        r->w[n - 2] = dst;
+        r->w[n - 1] = count;
+    }
+}
+
+
+
+SwVal sw_call(SwiftParser *p, SwFunc *f, SwVal *args, unsigned nargs,
+                     int line) {
+    if ((int)nargs != f->nparams)
+        sw_die(line, "'%s' expects %d arguments, got %u", f->name,
+               f->nparams, nargs);
+    uint16_t flat[MAX_CALL_ARGS];
+    unsigned nf = 0;
+    SwVar *borrowed[16];
+    unsigned nborrow = 0;
+    for (unsigned i = 0; i < nargs; i++) {
+        if ((f->inout_mask >> i) & 1u) {
+            if (!args[i].is_borrow)
+                sw_die(line, "parameter %u of '%s' is inout; pass '&variable'",
+                       i, f->name);
+            if (!args[i].lv_var || !sw_is_array(p, args[i].type) || args[i].n != 2)
+                sw_die(line, "inout parameter %u of '%s' requires an array variable",
+                       i, f->name);
+            for (unsigned k = 0; k < nborrow; k++)
+                if (borrowed[k] == args[i].lv_var)
+                    sw_die(line, "overlapping inout access to '%s' is not in "
+                           "the S6d subset", args[i].lv_var->name);
+            borrowed[nborrow++] = args[i].lv_var;
+            /* S6f: an inout callee can replace the array with one of a
+             * different length, so the caller's literal capacity is no
+             * longer a static bound for later constant indices/slices. */
+            if (p->types[args[i].lv_var->type].inner != 0)
+                args[i].lv_var->type =
+                    sw_type_intern(p, SW_T_ARRAY, SW_TYPE_INT, 0);
+            /* Borrow: pass the caller's pointer and live count unchanged. */
+            for (int j = 0; j < 2; j++) {
+                if (nf == MAX_CALL_ARGS)
+                    sw_die(line, "too many flattened arguments");
+                flat[nf++] = args[i].w[j];
+            }
+            continue;
+        }
+        if (args[i].is_borrow)
+            sw_die(line, "argument %u of '%s' is not an inout parameter",
+                   i, f->name);
+        SwVal a = sw_convert(p, args[i], f->ptypes[i], line);
+        if (a.n != sw_type_nvals(p, f->ptypes[i]))
+            sw_die(line, "argument %u of '%s' has the wrong shape", i, f->name);
+        for (int j = 0; j < a.n; j++) {
+            if (nf == MAX_CALL_ARGS) sw_die(line, "too many flattened arguments");
+            flat[nf++] = a.w[j];
+        }
+    }
+    SwVal r = sw_call_flat(p, f->core, flat, nf, f->ret_type, borrowed,
+                           nborrow, line);
+    sw_detach_return(p, f->ret_type, &r, line);
+    return r;
+}
+
+
+
+void sw_actor_discover_instances(SwiftParser *p) {
+    if (p->actor_count == 0) return;
+    p->lex.pos = 0;
+    p->lex.line = 1;
+    memset(&p->lex.t, 0, sizeof(p->lex.t));
+    sw_next(&p->lex);
+    while (p->lex.t.kind != SW_EOF) {
+        if (p->lex.t.kind == SW_ID &&
+            (!strcmp(p->lex.t.text, "enum") || !strcmp(p->lex.t.text, "struct") ||
+             !strcmp(p->lex.t.text, "func") || !strcmp(p->lex.t.text, "class") ||
+             !strcmp(p->lex.t.text, "protocol") || !strcmp(p->lex.t.text, "actor") ||
+             !strcmp(p->lex.t.text, "extension"))) {
+            sw_skip_definition(p);
+            continue;
+        }
+        if (p->lex.t.kind == SW_ID) {
+            SwActor *ac = sw_actor_find(p, p->lex.t.text);
+            if (ac) {
+                SwSave save = {p->lex.pos, p->lex.line, p->lex.t};
+                sw_next(&p->lex);
+                if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+                    if (ac->ninstances == SW_MAX_ACTOR_INSTANCES)
+                        sw_die(save.t.line,
+                               "actor '%s' can have at most %d instances in the S5c subset",
+                               ac->name, SW_MAX_ACTOR_INSTANCES);
+                    if (sw_actor_total_instances(p) == SW_MAX_ACTOR_TOTAL)
+                        sw_die(save.t.line,
+                               "at most %d actor instances are supported in the S5c subset",
+                               SW_MAX_ACTOR_TOTAL);
+                    int id = ac->ninstances;
+                    SwActorInstance *inst = &ac->inst[id];
+                    memset(inst, 0, sizeof(*inst));
+                    char gname[96];
+                    snprintf(gname, sizeof(gname), "__cf_sw_actor_%s_%d", ac->name, id);
+                    uint32_t size = (4u + SW_ACTOR_DEPTH) * 4u;
+                    inst->mbox_off = sw_global_alloc(p, gname, size, 4,
+                                                     (CType){.base = TY_U32});
+                    ac->ninstances++;
+                }
+                p->lex.pos = save.pos;
+                p->lex.line = save.line;
+                p->lex.t = save.t;
+                sw_next(&p->lex);
+                continue;
+            }
+        }
+        sw_next(&p->lex);
+    }
+}
+
+
+
+void sw_actor_send_reply(SwiftParser *p, uint16_t token,
+                                 uint16_t value, int line) {
+    sw_actor_send_word(p, sw_actor_reply_off(p), token, line);
+    sw_actor_send_int(p, sw_actor_reply_off(p), value, line);
+}
+
+
+
+int sw_actor_collect_instances(SwiftParser *p, SwActorInstance **insts) {
+    int n = 0;
+    for (int ai = 0; ai < p->actor_count; ai++) {
+        SwActor *ac = &p->actors[ai];
+        for (int k = 0; k < ac->ninstances; k++) {
+            if (n == SW_MAX_ACTOR_TOTAL)
+                sw_die(0, "too many actor instances for the dispatcher");
+            insts[n++] = &ac->inst[k];
+        }
+    }
+    return n;
+}
+
+
+
+void sw_actor_dispatch_begin(SwiftParser *p) {
+    if (sw_actor_total_instances(p) == 0) return;
+    SwActorInstance *insts[SW_MAX_ACTOR_TOTAL];
+    int N = sw_actor_collect_instances(p, insts);
+    IPCore *c = &g_cf.cores[p->actor_dispatch_core];
+    cf_reset_core(c);
+    snprintf(c->name, sizeof(c->name), "__actor_dispatch");
+    c->is_defined = true;
+    c->is_static = true;
+    c->ret_type = (CType){.base = TY_I64};
+    p->core = c;
+    p->var_count = 0;
+    p->cur_ret_type = 0;
+    p->in_top_level = 0;
+    p->in_actor_method = 0;
+    c->start_node = g_cf.node_count;
+    for (int ai = 0; ai < p->actor_count; ai++) {
+        SwActor *ac = &p->actors[ai];
+        for (int k = 0; k < ac->ninstances; k++) {
+            SwActorInstance *inst = &ac->inst[k];
+            for (int j = 0; j < ac->total_nvals; j++) {
+                unsigned slot = sw_new_slot(c);
+                inst->state_slots[j] = (int)slot;
+                sw_write_slot(slot, sw_const(0));
+            }
+        }
+    }
+    unsigned cursor_slot = sw_new_slot(c);
+    sw_write_slot(cursor_slot, sw_const(0));
+    for (int ai = 0; ai < p->actor_count; ai++) {
+        SwActor *ac = &p->actors[ai];
+        for (int k = 0; k < ac->ninstances; k++) {
+            SwActorInstance *inst = &ac->inst[k];
+            inst->handler_label = cf_new_label(0);
+            for (int id = 0; id <= ac->nmethods; id++)
+                inst->method_labels[id] = cf_new_label(0);
+        }
+    }
+    p->actor_loop_label = cf_new_label(0);
+    p->actor_done_label = cf_new_label(0);
+    uint32_t scan[SW_MAX_ACTOR_TOTAL];
+    uint32_t grant[SW_MAX_ACTOR_TOTAL];
+    for (int i = 0; i < N; i++) {
+        scan[i] = cf_new_label(0);
+        grant[i] = cf_new_label(0);
+    }
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+            (int32_t)p->actor_loop_label);
+    uint16_t cursor = sw_actor_norm(sw_read_slot(cursor_slot), 64, false);
+    for (int s = 0; s < N; s++) {
+        uint16_t cs = sw_const(s);
+        cf_ir_set_node_bits(cs, 64, false);
+        uint16_t cmp = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                               cursor, cs, WIRE_NONE, 0);
+        sw_node(OP_BRNZ, 0, 0, cmp, WIRE_NONE, WIRE_NONE, (int32_t)scan[s]);
+    }
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+            (int32_t)p->actor_loop_label);
+    for (int s = 0; s < N; s++) {
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                (int32_t)scan[s]);
+        for (int t = 0; t < N; t++) {
+            int idx = (s + t) % N;
+            uint16_t args[1] = { sw_glob_addr(insts[idx]->mbox_off) };
+            uint16_t ready = sw_cap_call(p, CF_RT_CAP_ACTOR_READY, args, 1, 0);
+            uint16_t nz = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                                  ready, sw_const(0), WIRE_NONE, 0);
+            sw_node(OP_BRNZ, 0, 0, nz, WIRE_NONE, WIRE_NONE,
+                    (int32_t)grant[idx]);
+        }
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                (int32_t)p->actor_loop_label);
+    }
+    for (int i = 0; i < N; i++) {
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                (int32_t)grant[i]);
+        sw_write_slot(cursor_slot, sw_const((i + 1) % N));
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                (int32_t)insts[i]->handler_label);
+    }
+}
+
+
+
+void sw_actor_emit_case(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
+                               int method_id, SwFunc *f, uint16_t token, int line) {
+    IPCore *core = p->core;
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+            (int32_t)inst->method_labels[method_id]);
+    unsigned saved_vars = p->var_count;
+    int saved_ret = p->cur_ret_type;
+    int saved_method = p->in_actor_method;
+    unsigned saved_ret_slot = p->actor_ret_slot;
+    uint32_t saved_ret_label = p->actor_ret_label;
+    p->var_count = 0;
+    p->cur_ret_type = f ? f->ret_type : 0;
+    p->actor_ret_slot = sw_new_slot(core);
+    sw_write_slot(p->actor_ret_slot, sw_const(0));
+    p->actor_ret_label = cf_new_label(line);
+    p->in_actor_method = 1;
+    SwVar *selfv = &p->vars[p->var_count++];
+    memset(selfv, 0, sizeof(*selfv));
+    snprintf(selfv->name, sizeof(selfv->name), "self");
+    selfv->type = ac->type_id;
+    selfv->n = ac->total_nvals;
+    for (int j = 0; j < ac->total_nvals; j++)
+        selfv->slots[j] = (unsigned)inst->state_slots[j];
+    int nparams = f ? f->nparams : 0;
+    for (int i = 0; i < nparams; i++) {
+        SwVar *v = &p->vars[p->var_count++];
+        memset(v, 0, sizeof(*v));
+        snprintf(v->name, sizeof(v->name), "%s", f->pnames[i]);
+        v->type = f->ptypes[i];
+        v->n = 1;
+        v->slots[0] = sw_new_slot(core);
+        uint16_t arg = sw_actor_recv_int(p, inst->mbox_off, line);
+        sw_write_slot(v->slots[0], arg);
+    }
+    if (f) sw_block(p);
+    sw_write_slot(p->actor_ret_slot, sw_const(0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+            (int32_t)p->actor_ret_label);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+            (int32_t)p->actor_ret_label);
+    uint16_t result = sw_read_slot(p->actor_ret_slot);
+    sw_actor_send_reply(p, token, result, line);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+            (int32_t)p->actor_loop_label);
+    p->var_count = saved_vars;
+    p->cur_ret_type = saved_ret;
+    p->in_actor_method = saved_method;
+    p->actor_ret_slot = saved_ret_slot;
+    p->actor_ret_label = saved_ret_label;
+}
+
+
+
+void sw_actor_dispatch_generate(SwiftParser *p) {
+    if (sw_actor_total_instances(p) == 0) return;
+    for (int ai = 0; ai < p->actor_count; ai++) {
+        SwActor *ac = &p->actors[ai];
+        for (int k = 0; k < ac->ninstances; k++) {
+            SwActorInstance *inst = &ac->inst[k];
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                    (int32_t)inst->handler_label);
+            uint16_t header = sw_actor_recv_word(p, inst->mbox_off, 0);
+            uint16_t stop_cmp = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                                        header, sw_const(SW_ACTOR_STOP), WIRE_NONE, 0);
+            sw_node(OP_BRNZ, 0, 0, stop_cmp, WIRE_NONE, WIRE_NONE,
+                    (int32_t)p->actor_done_label);
+            uint16_t token = sw_actor_recv_token(p, inst->mbox_off, 0);
+            for (int id = 0; id <= ac->nmethods; id++) {
+                uint16_t cmp = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                                       header, sw_const(id), WIRE_NONE, 0);
+                sw_node(OP_BRNZ, 0, 0, cmp, WIRE_NONE, WIRE_NONE,
+                        (int32_t)inst->method_labels[id]);
+            }
+            sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                    (int32_t)p->actor_loop_label);
+            if (ac->has_init) {
+                SwFunc *init = &ac->init;
+                p->lex.pos = init->body_pos;
+                p->lex.line = init->body_line;
+                p->lex.t = init->body_tok;
+                sw_actor_emit_case(p, ac, inst, 0, init, token, init->body_line);
+            } else {
+                sw_actor_emit_case(p, ac, inst, 0, NULL, token, 0);
+            }
+            for (int mi = 0; mi < ac->nmethods; mi++) {
+                SwFunc *m = &ac->methods[mi];
+                p->lex.pos = m->body_pos;
+                p->lex.line = m->body_line;
+                p->lex.t = m->body_tok;
+                sw_actor_emit_case(p, ac, inst, mi + 1, m, token, m->body_line);
+            }
+        }
+    }
+}
+
+
+
+void sw_actor_dispatch_end(SwiftParser *p) {
+    if (sw_actor_total_instances(p) == 0) return;
+    IPCore *c = &g_cf.cores[p->actor_dispatch_core];
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+            (int32_t)p->actor_done_label);
+    sw_node(OP_RET, 0, 0, sw_const(0), WIRE_NONE, WIRE_NONE, 0);
+    c->end_node = g_cf.node_count;
+}
+
+
+
+void sw_actor_main_begin(SwiftParser *p) {
+    if (sw_actor_total_instances(p) == 0) return;
+    p->actor_token_slot = sw_new_slot(p->core);
+    sw_write_slot(p->actor_token_slot, sw_const(0));
+    p->pending_count = 0;
+    for (int i = 0; i < SW_MAX_PENDING; i++) {
+        p->pending_token_slot[i] = sw_new_slot(p->core);
+        p->pending_ready_slot[i] = sw_new_slot(p->core);
+        p->pending_result_slot[i] = sw_new_slot(p->core);
+        sw_write_slot(p->pending_token_slot[i], sw_const(0));
+        sw_write_slot(p->pending_ready_slot[i], sw_const(0));
+        sw_write_slot(p->pending_result_slot[i], sw_const(0));
+    }
+    for (int ai = 0; ai < p->actor_count; ai++) {
+        SwActor *ac = &p->actors[ai];
+        for (int k = 0; k < ac->ninstances; k++) {
+            uint16_t args[2] = { sw_glob_addr(ac->inst[k].mbox_off),
+                                 sw_const(SW_ACTOR_DEPTH) };
+            (void)sw_cap_call(p, CF_RT_CAP_ACTOR_INIT, args, 2, 0);
+        }
+    }
+    uint16_t rargs[2] = { sw_glob_addr(sw_actor_reply_off(p)),
+                          sw_const(SW_REPLY_DEPTH) };
+    (void)sw_cap_call(p, CF_RT_CAP_ACTOR_INIT, rargs, 2, 0);
+    if (!(g_cf.cli_flags & CLI_VERILOG)) {
+        uint32_t tid = sw_actor_tid_off(p);
+        uint16_t core_addr = sw_node(OP_CORE_ADDR, FLAG_PURE, 0,
+                                     WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                                     p->actor_dispatch_core);
+        uint16_t args[4] = { sw_glob_addr(tid), sw_const(0), core_addr,
+                             sw_const(0) };
+        CType ptr = {.base = TY_VOID, .ptr_depth = 1};
+        CType pts[4] = { ptr, ptr, ptr, ptr };
+        (void)sw_extern_call(p, "pthread_create", (CType){.base = TY_I32},
+                             args, 4, pts, 0);
+    }
+}
+
+
+
+void sw_actor_finish_pending(SwiftParser *p) {
+    if (p->pending_count == 0) return;
+    uint32_t again = cf_new_label(0);
+    uint32_t done = cf_new_label(0);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)again);
+    uint16_t any = sw_const(0);
+    for (int i = 0; i < p->pending_count; i++) {
+        uint16_t tok = sw_read_slot(p->pending_token_slot[i]);
+        uint16_t has_tok = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                                   tok, sw_const(0), WIRE_NONE, 0);
+        uint16_t ready = sw_read_slot(p->pending_ready_slot[i]);
+        uint16_t not_ready = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                                     ready, sw_const(0), WIRE_NONE, 0);
+        uint16_t need = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0,
+                                has_tok, not_ready, WIRE_NONE, 0);
+        any = sw_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, any, need, WIRE_NONE, 0);
+    }
+    sw_node(OP_BRZ, 0, 0, any, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    uint16_t tok = sw_actor_recv_token(p, sw_actor_reply_off(p), 0);
+    uint16_t val = sw_actor_recv_int(p, sw_actor_reply_off(p), 0);
+    sw_actor_store_reply(p, tok, val);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)again);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+}
+
+
+
+void sw_actor_main_end(SwiftParser *p) {
+    if (sw_actor_total_instances(p) == 0) return;
+    sw_actor_finish_pending(p);
+    SwActorInstance *first = sw_actor_first_instance(p);
+    sw_actor_send_word(p, first->mbox_off, sw_const(SW_ACTOR_STOP), 0);
+    if (!(g_cf.cli_flags & CLI_VERILOG)) {
+        uint32_t tid = sw_actor_tid_off(p);
+        uint8_t aux = sw_mem_aux_i64();
+        uint16_t tidv = sw_node(OP_MEM_LD, FLAG_PURE, aux, sw_glob_addr(tid),
+                                WIRE_NONE, WIRE_NONE, 0);
+        uint16_t args[2] = { tidv, sw_const(0) };
+        CType pts[2] = { {.base = TY_U64}, {.base = TY_VOID, .ptr_depth = 1} };
+        (void)sw_extern_call(p, "pthread_join", (CType){.base = TY_I32},
+                             args, 2, pts, 0);
+    }
+}
+

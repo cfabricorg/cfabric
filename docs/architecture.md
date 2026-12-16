@@ -76,6 +76,12 @@ The front end has three lowering rules worth calling out:
   The block helpers are marked `keep_call` so one compact helper core is shared
   by every call site instead of re-expanding a copy loop per use, and they
   lower through the same netlist nodes on native, Wasm and RTL.
+- **Micro diagnostics** (`src/micro/diag.c`): micro frontends share one
+  diagnostic path that preserves `path:line: language: message` and appends a
+  source excerpt (and optional column caret). The Swift frontend is split into
+  lexer/types/generics/lowering/expressions/aggregates/statements/definitions/
+  diagnostics modules under `src/micro/swift/`; its limits live in one header
+  and malformed/mutation fuzzing lives in `tests/fuzz/fuzz_micro.py`.
 - **Declaration semantics** (`c_synth.c`, `c_decl.c`): file-scope tentative
   definitions (`int g; int g = 3;`, file-scope `static`, incomplete arrays
   completed later) are linked through a replacement chain in every output

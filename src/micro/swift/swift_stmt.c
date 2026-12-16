@@ -1,0 +1,1612 @@
+#include "swift_internal.h"
+
+
+
+/* Struct returns use a transient global return buffer: the callee stores the
+ * flattened fields and returns its address; the caller immediately loads them
+ * into SSA wires, so a later call can reuse the buffer safely. */
+void sw_emit_return(SwiftParser *p, int has_value, SwVal value, int line) {
+    if (p->in_mutating_method) {
+        int self_n = p->mut_self_n;
+        int ret_n = sw_type_nvals(p, p->cur_ret_type);
+        if (self_n + ret_n > SW_RETBUF_WORDS)
+            sw_die(line, "mutating method result exceeds the return buffer");
+        SwVal v;
+        memset(&v, 0, sizeof(v));
+        if (has_value) {
+            v = sw_convert(p, value, p->cur_ret_type, line);
+            if (v.n != ret_n)
+                sw_die(line, "mutating method return has the wrong shape");
+        } else {
+            v.type = p->cur_ret_type;
+            v.n = ret_n;
+            for (int i = 0; i < ret_n; i++) v.w[i] = sw_const(0);
+        }
+        sw_ensure_retbuf(p);
+        uint8_t aux = (uint8_t)(MEM_AUX(MEM_I64, 0) | MEM_AUX_VOLATILE);
+        for (int i = 0; i < self_n; i++) {
+            uint16_t base = sw_retbuf_addr(p);
+            sw_node(OP_MEM_ST, 0, aux, base, WIRE_NONE,
+                    sw_read_slot((unsigned)i), i * 8);
+        }
+        for (int i = 0; i < ret_n; i++) {
+            uint16_t base = sw_retbuf_addr(p);
+            sw_node(OP_MEM_ST, 0, aux, base, WIRE_NONE,
+                    v.w[i], (self_n + i) * 8);
+        }
+        uint16_t base = sw_retbuf_addr(p);
+        sw_node(OP_RET, 0, 0, base, WIRE_NONE, WIRE_NONE, 0);
+        return;
+    }
+    if (p->in_actor_method) {
+        SwVal v;
+        memset(&v, 0, sizeof(v));
+        if (has_value) {
+            v = sw_convert(p, value, p->cur_ret_type, line);
+            if (v.n != 1) sw_die(line, "actor method return must be scalar");
+            sw_write_slot(p->actor_ret_slot, v.w[0]);
+        } else {
+            sw_write_slot(p->actor_ret_slot, sw_const(0));
+        }
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                (int32_t)p->actor_ret_label);
+        return;
+    }
+    int nret = sw_type_nvals(p, p->cur_ret_type);
+    int nwb = p->ninout_count;
+    if (nret > 1 || nwb > 0) {
+        if (nret + nwb > SW_RETBUF_WORDS)
+            sw_die(line, "inout count write-back exceeds the return buffer");
+        sw_ensure_retbuf(p);
+        SwVal v;
+        memset(&v, 0, sizeof(v));
+        if (has_value) {
+            v = sw_convert(p, value, p->cur_ret_type, line);
+            if (v.n != nret) sw_die(line, "return value has the wrong shape");
+        } else {
+            v.type = p->cur_ret_type;
+            v.n = nret;
+            for (int i = 0; i < nret; i++) v.w[i] = sw_const(0);
+        }
+        uint8_t aux = (uint8_t)(MEM_AUX(MEM_I64, 0) | MEM_AUX_VOLATILE);
+        for (int i = 0; i < nret; i++) {
+            uint16_t base = sw_retbuf_addr(p);
+            sw_node(OP_MEM_ST, 0, aux, base, WIRE_NONE, v.w[i], (int32_t)(i * 8));
+        }
+        /* S6f: the live count of each inout [Int] parameter follows the
+         * nominal return words so the caller can write it back. */
+        for (int k = 0; k < nwb; k++) {
+            uint16_t base = sw_retbuf_addr(p);
+            sw_node(OP_MEM_ST, 0, aux, base, WIRE_NONE,
+                    sw_read_slot(p->inout_count_slots[k]),
+                    (int32_t)((nret + k) * 8));
+        }
+        uint16_t base = sw_retbuf_addr(p);
+        sw_node(OP_RET, 0, 0, base, WIRE_NONE, WIRE_NONE, 0);
+        return;
+    }
+    SwVal v;
+    memset(&v, 0, sizeof(v));
+    if (has_value) {
+        v = sw_convert(p, value, p->cur_ret_type, line);
+        if (v.n != 1) sw_die(line, "scalar return has the wrong shape");
+    } else {
+        v.type = p->cur_ret_type;
+        v.n = 1;
+        v.w[0] = sw_const(0);
+    }
+    sw_node(OP_RET, 0, 0, v.w[0], WIRE_NONE, WIRE_NONE, 0);
+}
+
+
+
+void sw_block(SwiftParser *p) {
+    int line = p->lex.t.line;
+    sw_nest_enter(p, line);
+    sw_expect_sym(p, "{");
+    unsigned saved = p->var_count;
+    while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
+        if (p->lex.t.kind == SW_EOF)
+            sw_die(p->lex.t.line, "unterminated block");
+        sw_stmt(p);
+    }
+    sw_expect_sym(p, "}");
+    p->var_count = saved;
+    sw_nest_leave(p);
+}
+
+
+
+void sw_array_copy_dynamic(SwiftParser *p, uint16_t dest, uint16_t src,
+                                    uint16_t count, int line) {
+    uint16_t args[3] = { dest, src, count };
+    (void)sw_cap_call(p, CF_RT_CAP_BLOCK_COPY8, args, 3, line);
+}
+
+
+
+int sw_array_const_count(uint16_t count, long long *out) {
+    return sw_const_eval(count, out, 0);
+}
+
+
+
+void sw_array_copy_count(SwiftParser *p, uint16_t dest, uint16_t src,
+                                uint16_t count, int capacity, int line) {
+    long long known;
+    if (sw_array_const_count(count, &known)) {
+        if (known < 0 || known > capacity)
+            sw_die(line, "array value exceeds the %d-element capacity",
+                   capacity);
+        sw_array_copy(p, dest, src, (int)known, line);
+    } else {
+        sw_array_copy_dynamic(p, dest, src, count, line);
+    }
+}
+
+
+
+void sw_array_store(SwiftParser *p, SwVar *v, SwVal value, int line) {
+    uint16_t dest = sw_read_slot(v->slots[0]);
+    sw_write_slot(v->slots[1], value.w[1]);
+    sw_array_copy_count(p, dest, value.w[0], value.w[1], SW_MAX_ARRAY, line);
+}
+
+
+
+void sw_add_local(SwiftParser *p, const char *name, int type, SwVal value,
+                         int line) {
+    if (p->var_count == SW_MAX_VARS) sw_die(line, "too many variables");
+    int n = sw_type_nvals(p, type);
+    if (n > SW_MAX_WIRES) sw_die(line, "value exceeds the flattened wire limit");
+    SwVar *v = &p->vars[p->var_count];
+    memset(v, 0, sizeof(*v));
+    snprintf(v->name, sizeof(v->name), "%s", name);
+    v->type = type;
+    v->n = n;
+    for (int i = 0; i < n; i++) v->slots[i] = sw_new_slot(p->core);
+    p->var_count++;
+    if (value.type == -2) return;
+    if (sw_is_array(p, type)) {
+        uint32_t off = sw_array_alloc_site(p, SW_MAX_ARRAY, "array local", line);
+        value = sw_convert(p, value, type, line);
+        sw_write_slot(v->slots[0], sw_glob_addr(off));
+        sw_write_slot(v->slots[1], value.w[1]);
+        sw_array_copy_count(p, sw_read_slot(v->slots[0]), value.w[0],
+                            value.w[1], SW_MAX_ARRAY, line);
+        return;
+    }
+    if (sw_is_string(p, type)) {
+        uint32_t off = sw_string_alloc_site(p, SW_MAX_STRING, "string local", line);
+        value = sw_convert(p, value, type, line);
+        if (value.n != 2) sw_die(line, "malformed String value");
+        sw_write_slot(v->slots[0], sw_glob_addr(off));
+        sw_string_store(p, v, value, line);
+        return;
+    }
+    int opt_leaf = sw_optional_aggregate_leaf(p, type);
+    if (opt_leaf >= 0) {
+        int tags = n - 2;
+        uint32_t off = sw_is_string(p, opt_leaf)
+            ? sw_string_alloc_site(p, SW_MAX_STRING, "optional string local", line)
+            : sw_array_alloc_site(p, SW_MAX_ARRAY, "optional array local", line);
+        value = sw_convert(p, value, type, line);
+        if (value.n != n)
+            sw_die(line, "malformed optional aggregate value");
+        uint16_t count = sw_optional_safe_count_wires(p, type, value, line);
+        uint16_t dst = sw_glob_addr(off);
+        sw_array_copy_dynamic(p, dst, value.w[n - 2], count, line);
+        for (int i = 0; i < tags; i++)
+            sw_write_slot(v->slots[i], value.w[i]);
+        sw_write_slot(v->slots[tags], dst);
+        sw_write_slot(v->slots[tags + 1], count);
+        return;
+    }
+    sw_write_var(p, v, value);
+}
+
+
+
+int sw_parse_pattern(SwiftParser *p, SwPat *pat) {
+    int line = p->lex.t.line;
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+        sw_next(&p->lex);
+        if (pat->count >= 32) sw_die(line, "pattern too large");
+        int self = pat->count++;
+        pat->nodes[self].kind = 1;
+        pat->nodes[self].line = line;
+        pat->nodes[self].child_count = 0;
+        while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")"))) {
+            if (pat->nodes[self].child_count == SW_MAX_FIELDS)
+                sw_die(line, "tuple pattern has too many elements");
+            int ch = sw_parse_pattern(p, pat);
+            pat->nodes[self].child[pat->nodes[self].child_count++] = ch;
+            if (!sw_accept_sym(p, ",")) break;
+        }
+        sw_expect_sym(p, ")");
+        return self;
+    }
+    if (p->lex.t.kind != SW_ID)
+        sw_die(line, "expected a binding name or tuple pattern");
+    if (pat->count >= 32) sw_die(line, "pattern too large");
+    int self = pat->count++;
+    memset(&pat->nodes[self], 0, sizeof(pat->nodes[self]));
+    pat->nodes[self].line = line;
+    snprintf(pat->nodes[self].name, sizeof(pat->nodes[self].name), "%s", p->lex.t.text);
+    pat->nodes[self].kind = !strcmp(p->lex.t.text, "_") ? 2 : 0;
+    sw_next(&p->lex);
+    return self;
+}
+
+
+
+void sw_bind_pattern(SwiftParser *p, const SwPat *pat, int node,
+                            SwVal value, int type, int line) {
+    const SwPatNode *n = &pat->nodes[node];
+    if (n->kind == 2) return;
+    if (n->kind == 0) {
+        sw_add_local(p, n->name, type, value, line);
+        return;
+    }
+    if (!sw_is_struct(p, type))
+        sw_die(n->line, "tuple pattern requires a tuple value");
+    SwStruct *sd = &p->structs[p->types[type].ref];
+    if (!sd->is_tuple || n->child_count != sd->nfields)
+        sw_die(n->line, "tuple pattern does not match the value shape");
+    for (int i = 0; i < n->child_count; i++) {
+        int ft = sd->fields[i].type;
+        int fn = sw_type_nvals(p, ft);
+        SwVal fv;
+        memset(&fv, 0, sizeof(fv));
+        fv.type = ft;
+        fv.n = fn;
+        for (int j = 0; j < fn; j++)
+            fv.w[j] = value.w[sd->field_off[i] + j];
+        sw_bind_pattern(p, pat, n->child[i], fv, ft, n->line);
+    }
+}
+
+
+
+int sw_pattern_assign_ahead(const SwLexer *lex) {
+    SwLexer tmp = *lex;
+    if (!(tmp.t.kind == SW_SYM && !strcmp(tmp.t.text, "("))) return 0;
+    int depth = 0;
+    for (;;) {
+        if (tmp.t.kind == SW_EOF) return 0;
+        if (tmp.t.kind == SW_SYM && !strcmp(tmp.t.text, "(")) {
+            depth++;
+        } else if (tmp.t.kind == SW_SYM && !strcmp(tmp.t.text, ")")) {
+            depth--;
+            if (depth == 0) {
+                sw_next(&tmp);
+                return tmp.t.kind == SW_SYM && !strcmp(tmp.t.text, "=");
+            }
+            if (depth < 0) return 0;
+        } else if (tmp.t.kind != SW_ID &&
+                   !(tmp.t.kind == SW_SYM && !strcmp(tmp.t.text, ","))) {
+            return 0;
+        }
+        sw_next(&tmp);
+    }
+}
+
+
+
+void sw_assign_pattern(SwiftParser *p, const SwPat *pat, int node,
+                              SwVal value, int type, int line) {
+    const SwPatNode *n = &pat->nodes[node];
+    if (n->kind == 2) return;
+    if (n->kind == 0) {
+        SwVar *v = sw_var(p, n->name, n->line);
+        if (v->is_pending)
+            sw_die(n->line, "cannot assign to async let value '%s'", v->name);
+        SwVal cv = sw_convert(p, value, v->type, n->line);
+        if (sw_is_array(p, v->type)) {
+            sw_array_store(p, v, cv, n->line);
+            (void)line;
+            return;
+        }
+        if (sw_optional_aggregate_leaf(p, v->type) >= 0) {
+            sw_store_optional_aggregate(p, v, cv, n->line);
+            (void)line;
+            return;
+        }
+        if (cv.n != v->n)
+            sw_die(n->line, "assignment pattern value has the wrong shape");
+        for (int i = 0; i < v->n; i++) sw_write_slot(v->slots[i], cv.w[i]);
+        (void)line;
+        return;
+    }
+    if (!sw_is_struct(p, type))
+        sw_die(n->line, "tuple assignment pattern requires a tuple value");
+    SwStruct *sd = &p->structs[p->types[type].ref];
+    if (!sd->is_tuple || n->child_count != sd->nfields)
+        sw_die(n->line, "tuple pattern does not match the value shape");
+    for (int i = 0; i < n->child_count; i++) {
+        int ft = sd->fields[i].type;
+        int fn = sw_type_nvals(p, ft);
+        SwVal fv;
+        memset(&fv, 0, sizeof(fv));
+        fv.type = ft;
+        fv.n = fn;
+        for (int j = 0; j < fn; j++)
+            fv.w[j] = value.w[sd->field_off[i] + j];
+        sw_assign_pattern(p, pat, n->child[i], fv, ft, n->line);
+    }
+}
+
+
+
+void sw_condition_clauses(SwiftParser *p, uint32_t fail_label) {
+    for (;;) {
+        int line = p->lex.t.line;
+        if (p->lex.t.kind == SW_ID &&
+            (!strcmp(p->lex.t.text, "let") || !strcmp(p->lex.t.text, "var"))) {
+            sw_next(&p->lex);
+            SwPat pat;
+            memset(&pat, 0, sizeof(pat));
+            int root = sw_parse_pattern(p, &pat);
+            int annotated = -1;
+            if (sw_accept_sym(p, ":")) annotated = sw_parse_type(p);
+            sw_expect_sym(p, "=");
+            SwVal val = sw_expr(p, 1);
+            SwVal optval;
+            int inner = -1;
+            if (annotated >= 0 && sw_is_optional(p, annotated)) {
+                optval = sw_convert(p, val, annotated, line);
+                inner = p->types[annotated].inner;
+            } else if (val.type >= 0 && sw_is_optional(p, val.type)) {
+                optval = val;
+                inner = p->types[val.type].inner;
+                if (annotated >= 0 && annotated != inner)
+                    sw_die(line, "optional binding type annotation does not match the optional payload");
+            } else {
+                sw_die(line, "optional binding requires an optional value");
+            }
+            int inner_n = sw_type_nvals(p, inner);
+            if (optval.n != 1 + inner_n)
+                sw_die(line, "optional value has the wrong shape");
+            sw_node(OP_BRZ, 0, 0, optval.w[0], WIRE_NONE, WIRE_NONE,
+                    (int32_t)fail_label);
+            SwVal bound;
+            memset(&bound, 0, sizeof(bound));
+            bound.type = inner;
+            bound.n = inner_n;
+            for (int i = 0; i < inner_n; i++) bound.w[i] = optval.w[1 + i];
+            sw_bind_pattern(p, &pat, root, bound, inner, line);
+        } else {
+            SwVal cond = sw_expr(p, 1);
+            uint16_t cw = sw_cond(p, cond, line);
+            sw_node(OP_BRZ, 0, 0, cw, WIRE_NONE, WIRE_NONE, (int32_t)fail_label);
+        }
+        if (!sw_accept_sym(p, ",")) break;
+    }
+}
+
+
+
+void sw_if(SwiftParser *p) {
+    int line = p->lex.t.line;
+    uint32_t else_label = cf_new_label(line);
+    uint32_t end_label = cf_new_label(line);
+    unsigned saved = p->var_count;
+    sw_condition_clauses(p, else_label);
+    sw_block(p);
+    p->var_count = saved;
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "else")) {
+        sw_next(&p->lex);
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end_label);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)else_label);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "if")) {
+            sw_next(&p->lex);
+            sw_if(p);
+        } else {
+            sw_block(p);
+        }
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end_label);
+    } else {
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)else_label);
+    }
+}
+
+
+
+int sw_spat_add(SwSPat *sp, SwSKind kind, int line) {
+    if (sp->count >= SW_SWPAT_MAX)
+        sw_die(line, "switch pattern too large");
+    int id = sp->count++;
+    memset(&sp->nodes[id], 0, sizeof(sp->nodes[id]));
+    sp->nodes[id].kind = kind;
+    sp->nodes[id].line = line;
+    return id;
+}
+
+
+
+int sw_switch_pattern(SwiftParser *p, SwSPat *sp, int type, int bind_mode) {
+    int line = p->lex.t.line;
+    if (p->lex.t.kind == SW_ID &&
+        (!strcmp(p->lex.t.text, "let") || !strcmp(p->lex.t.text, "var"))) {
+        sw_next(&p->lex);
+        bind_mode = 1;
+    }
+    if (sw_is_optional(p, type)) {
+        int inner = p->types[type].inner;
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nil")) {
+            sw_next(&p->lex);
+            return sw_spat_add(sp, SW_SK_NIL, line);
+        }
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
+            sw_next(&p->lex);
+            if (p->lex.t.kind != SW_ID)
+                sw_die(p->lex.t.line, "expected .none or .some in optional pattern");
+            char name[48];
+            int ln = p->lex.t.line;
+            snprintf(name, sizeof(name), "%s", p->lex.t.text);
+            sw_next(&p->lex);
+            if (!strcmp(name, "none"))
+                return sw_spat_add(sp, SW_SK_NIL, ln);
+            if (!strcmp(name, "some")) {
+                sw_expect_sym(p, "(");
+                int child = sw_switch_pattern(p, sp, inner, bind_mode);
+                sw_expect_sym(p, ")");
+                int id = sw_spat_add(sp, SW_SK_SOME, ln);
+                sp->nodes[id].child[0] = child;
+                sp->nodes[id].child_count = 1;
+                return id;
+            }
+            sw_die(ln, "optional switch only supports .none and .some patterns");
+        }
+        if (p->lex.t.kind == SW_ID) {
+            char name[48];
+            int ln = p->lex.t.line;
+            snprintf(name, sizeof(name), "%s", p->lex.t.text);
+            sw_next(&p->lex);
+            if (!sw_accept_sym(p, "?")) {
+                if (!bind_mode)
+                    sw_die(ln, "optional binding pattern '%s' must be followed by '?'", name);
+                int id = sw_spat_add(sp, SW_SK_BIND, ln);
+                snprintf(sp->nodes[id].name, sizeof(sp->nodes[id].name), "%s", name);
+                return id;
+            }
+            int child;
+            if (!strcmp(name, "_"))
+                child = sw_spat_add(sp, SW_SK_WILD, ln);
+            else {
+                child = sw_spat_add(sp, SW_SK_BIND, ln);
+                snprintf(sp->nodes[child].name, sizeof(sp->nodes[child].name), "%s", name);
+            }
+            int id = sw_spat_add(sp, SW_SK_SOME, ln);
+            sp->nodes[id].child[0] = child;
+            sp->nodes[id].child_count = 1;
+            return id;
+        }
+        int neg = 0;
+        if (sw_accept_sym(p, "-")) neg = 1;
+        if (p->lex.t.kind == SW_INT) {
+            int ln = p->lex.t.line;
+            long long value = p->lex.t.value;
+            sw_next(&p->lex);
+            if (!sw_accept_sym(p, "?"))
+                sw_die(ln, "optional literal pattern must end with '?'");
+            int child = sw_spat_add(sp, SW_SK_INT, ln);
+            sp->nodes[child].value = neg ? -value : value;
+            int id = sw_spat_add(sp, SW_SK_SOME, ln);
+            sp->nodes[id].child[0] = child;
+            sp->nodes[id].child_count = 1;
+            return id;
+        }
+        sw_die(p->lex.t.line, "expected nil, .none, .some(...), let x? or an integer? pattern");
+    }
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
+        if (!sw_is_enum(p, type))
+            sw_die(line, "enum case pattern requires an enum value");
+        sw_next(&p->lex);
+        if (p->lex.t.kind != SW_ID)
+            sw_die(p->lex.t.line, "expected an enum case after '.'");
+        char name[48];
+        int ln = p->lex.t.line;
+        snprintf(name, sizeof(name), "%s", p->lex.t.text);
+        sw_next(&p->lex);
+        SwEnum *en = &p->enums[p->types[type].ref];
+        int ci = sw_enum_case_index(p, en, name, ln);
+        SwEnumCase *ec = &en->cases[ci];
+        int id = sw_spat_add(sp, SW_SK_ENUM, ln);
+        sp->nodes[id].case_idx = ci;
+        sp->nodes[id].value = ec->value;
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+            if (ec->nfields == 0)
+                sw_die(ln, "enum case '%s' has no associated values", ec->name);
+            sw_next(&p->lex);
+            int fi = 0;
+            if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")"))) {
+                for (;;) {
+                    if (fi >= ec->nfields)
+                        sw_die(p->lex.t.line, "too many associated values for '%s'", ec->name);
+                    sp->nodes[id].child[fi] =
+                        sw_switch_pattern(p, sp, ec->field_types[fi], bind_mode);
+                    fi++;
+                    if (!sw_accept_sym(p, ",")) break;
+                }
+            }
+            sw_expect_sym(p, ")");
+            if (fi != ec->nfields)
+                sw_die(ln, "case '%s' expects %d associated value(s)", ec->name, ec->nfields);
+            sp->nodes[id].child_count = fi;
+        } else if (ec->nfields > 0) {
+            sw_die(ln, "case '%s' needs associated value bindings", ec->name);
+        }
+        return id;
+    }
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+        if (!sw_is_struct(p, type))
+            sw_die(line, "tuple pattern requires a tuple value");
+        SwStruct *sd = &p->structs[p->types[type].ref];
+        if (!sd->is_tuple)
+            sw_die(line, "tuple pattern requires a tuple value");
+        sw_next(&p->lex);
+        int id = sw_spat_add(sp, SW_SK_TUPLE, line);
+        int fi = 0;
+        if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")"))) {
+            for (;;) {
+                if (fi >= sd->nfields)
+                    sw_die(p->lex.t.line, "too many tuple pattern elements");
+                sp->nodes[id].child[fi] =
+                    sw_switch_pattern(p, sp, sd->fields[fi].type, bind_mode);
+                fi++;
+                if (!sw_accept_sym(p, ",")) break;
+            }
+        }
+        sw_expect_sym(p, ")");
+        if (fi != sd->nfields)
+            sw_die(line, "tuple pattern does not match the value shape");
+        sp->nodes[id].child_count = fi;
+        return id;
+    }
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "_")) {
+        sw_next(&p->lex);
+        return sw_spat_add(sp, SW_SK_WILD, line);
+    }
+    if (p->lex.t.kind == SW_ID && bind_mode) {
+        int id = sw_spat_add(sp, SW_SK_BIND, line);
+        snprintf(sp->nodes[id].name, sizeof(sp->nodes[id].name), "%s", p->lex.t.text);
+        sw_next(&p->lex);
+        return id;
+    }
+    if (type == 0) {
+        int neg = 0;
+        if (sw_accept_sym(p, "-")) neg = 1;
+        if (p->lex.t.kind != SW_INT)
+            sw_die(p->lex.t.line, "expected an integer pattern in case");
+        long long value = p->lex.t.value;
+        int ln = p->lex.t.line;
+        sw_next(&p->lex);
+        int id = sw_spat_add(sp, SW_SK_INT, ln);
+        sp->nodes[id].value = neg ? -value : value;
+        return id;
+    }
+    sw_die(p->lex.t.line, "expected a pattern in case");
+    return 0;
+}
+
+
+
+uint16_t sw_match_pattern(SwiftParser *p, const SwSPat *sp, int idx,
+                                 int type, SwVal value, SwBindings *binds) {
+    const SwSPatNode *n = &sp->nodes[idx];
+    switch (n->kind) {
+    case SW_SK_WILD:
+        return sw_const(1);
+    case SW_SK_BIND: {
+        if (binds->count >= SW_MAX_BINDS)
+            sw_die(n->line, "too many bindings in a switch case");
+        SwBinding *b = &binds->items[binds->count++];
+        snprintf(b->name, sizeof(b->name), "%s", n->name);
+        b->type = type;
+        b->val = value;
+        return sw_const(1);
+    }
+    case SW_SK_INT:
+        if (type != 0)
+            sw_die(n->line, "integer pattern requires an Int value");
+        if (value.n != 1)
+            sw_die(n->line, "malformed integer pattern value");
+        return sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, value.w[0],
+                       sw_const(n->value), WIRE_NONE, 0);
+    case SW_SK_NIL:
+    case SW_SK_SOME: {
+        if (!sw_is_optional(p, type))
+            sw_die(n->line, "optional pattern requires an optional value");
+        int inner = p->types[type].inner;
+        int inner_n = sw_type_nvals(p, inner);
+        if (value.n != 1 + inner_n)
+            sw_die(n->line, "malformed optional value in switch");
+        if (n->kind == SW_SK_NIL)
+            return sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, value.w[0],
+                           sw_const(0), WIRE_NONE, 0);
+        uint16_t tag = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, value.w[0],
+                               sw_const(1), WIRE_NONE, 0);
+        SwVal iv;
+        memset(&iv, 0, sizeof(iv));
+        iv.type = inner;
+        iv.n = inner_n;
+        for (int i = 0; i < inner_n; i++) iv.w[i] = value.w[1 + i];
+        uint16_t sub = sw_match_pattern(p, sp, n->child[0], inner, iv, binds);
+        return sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, tag, sub, WIRE_NONE, 0);
+    }
+    case SW_SK_TUPLE: {
+        if (!sw_is_struct(p, type))
+            sw_die(n->line, "tuple pattern requires a tuple value");
+        SwStruct *sd = &p->structs[p->types[type].ref];
+        if (!sd->is_tuple || n->child_count != sd->nfields)
+            sw_die(n->line, "tuple pattern does not match the value shape");
+        uint16_t cond = sw_const(1);
+        for (int i = 0; i < sd->nfields; i++) {
+            int ft = sd->fields[i].type;
+            int fn = sw_type_nvals(p, ft);
+            SwVal fv;
+            memset(&fv, 0, sizeof(fv));
+            fv.type = ft;
+            fv.n = fn;
+            for (int j = 0; j < fn; j++)
+                fv.w[j] = value.w[sd->field_off[i] + j];
+            uint16_t sub = sw_match_pattern(p, sp, n->child[i], ft, fv, binds);
+            cond = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, cond, sub, WIRE_NONE, 0);
+        }
+        return cond;
+    }
+    case SW_SK_ENUM: {
+        if (!sw_is_enum(p, type))
+            sw_die(n->line, "enum case pattern requires an enum value");
+        SwEnum *en = &p->enums[p->types[type].ref];
+        if (n->case_idx < 0 || n->case_idx >= en->ncases)
+            sw_die(n->line, "bad enum case in switch");
+        SwEnumCase *ec = &en->cases[n->case_idx];
+        if (value.n != 1 + en->payload_nvals)
+            sw_die(n->line, "malformed payload enum value in switch");
+        if (n->child_count != ec->nfields)
+            sw_die(n->line, "enum payload pattern arity mismatch");
+        uint16_t cond = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, value.w[0],
+                                sw_const(ec->value), WIRE_NONE, 0);
+        for (int fi = 0; fi < ec->nfields; fi++) {
+            int ft = ec->field_types[fi];
+            int fn = sw_type_nvals(p, ft);
+            SwVal fv;
+            memset(&fv, 0, sizeof(fv));
+            fv.type = ft;
+            fv.n = fn;
+            for (int j = 0; j < fn; j++)
+                fv.w[j] = value.w[1 + ec->field_off[fi] + j];
+            uint16_t sub = sw_match_pattern(p, sp, n->child[fi], ft, fv, binds);
+            cond = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, cond, sub, WIRE_NONE, 0);
+        }
+        return cond;
+    }
+    }
+    sw_die(n->line, "invalid switch pattern node");
+    return sw_const(0);
+}
+
+
+
+void sw_switch(SwiftParser *p) {
+    int line = p->lex.t.line;
+    sw_next(&p->lex);                       /* switch */
+    SwVal scrut = sw_expr(p, 1);
+    if (scrut.type < 0)
+        sw_die(line, "switch value has no type");
+    if (scrut.n < 1 || sw_is_struct(p, scrut.type))
+        sw_die(line, "switch requires a scalar, enum or optional value");
+    if (sw_is_array(p, scrut.type))
+        sw_die(line, "switch on an array is not in the S6a subset");
+    if (sw_is_range(p, scrut.type))
+        sw_die(line, "switch on a range is not in the S6c subset");
+    if (sw_is_bool(p, scrut.type))
+        sw_die(line, "switch on Bool is not in the subset");
+    if (sw_is_string(p, scrut.type))
+        sw_die(line, "switch on a String is not in the S7a subset");
+    uint32_t end_label = cf_new_label(line);
+    if (p->break_depth == SW_MAX_BREAK)
+        sw_die(line, "nested switch/while too deep");
+    p->break_labels[p->break_depth++] = end_label;
+    sw_expect_sym(p, "{");
+    int saw_default = 0;
+    while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
+        if (p->lex.t.kind == SW_EOF)
+            sw_die(line, "unterminated switch");
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "case")) {
+            if (saw_default) sw_die(p->lex.t.line, "'default' must be last in switch");
+            int cline = p->lex.t.line;
+            sw_next(&p->lex);
+            uint32_t body = cf_new_label(cline);
+            uint32_t next = cf_new_label(cline);
+            SwSPat spat;
+            memset(&spat, 0, sizeof(spat));
+            int npats = 0, bind_pat = -1;
+            SwBindings binds;
+            memset(&binds, 0, sizeof(binds));
+            for (;;) {
+                if (npats == SW_MAX_FIELDS)
+                    sw_die(cline, "too many patterns in one case");
+                int root = sw_switch_pattern(p, &spat, scrut.type, 0);
+                SwBindings pb;
+                memset(&pb, 0, sizeof(pb));
+                uint16_t cond = sw_match_pattern(p, &spat, root, scrut.type,
+                                                 scrut, &pb);
+                if (pb.count > 0) {
+                    if (bind_pat >= 0)
+                        sw_die(cline, "only one pattern with bindings per case");
+                    bind_pat = npats;
+                    binds = pb;
+                }
+                sw_node(OP_BRNZ, 0, 0, cond, WIRE_NONE, WIRE_NONE, (int32_t)body);
+                npats++;
+                if (!sw_accept_sym(p, ",")) break;
+            }
+            sw_expect_sym(p, ":");
+            sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)body);
+            unsigned saved_vars = p->var_count;
+            if (bind_pat >= 0) {
+                for (int bi = 0; bi < binds.count; bi++) {
+                    SwBinding *b = &binds.items[bi];
+                    sw_add_local(p, b->name, b->type, b->val, cline);
+                }
+            }
+            while (!(p->lex.t.kind == SW_ID &&
+                     (!strcmp(p->lex.t.text, "case") || !strcmp(p->lex.t.text, "default"))) &&
+                   !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
+                if (p->lex.t.kind == SW_EOF)
+                    sw_die(cline, "unterminated case");
+                sw_stmt(p);
+            }
+            p->var_count = saved_vars;
+            sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end_label);
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
+            continue;
+        }
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "default")) {
+            if (saw_default) sw_die(p->lex.t.line, "duplicate default");
+            saw_default = 1;
+            sw_next(&p->lex);
+            sw_expect_sym(p, ":");
+            while (!(p->lex.t.kind == SW_ID &&
+                     (!strcmp(p->lex.t.text, "case") || !strcmp(p->lex.t.text, "default"))) &&
+                   !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
+                if (p->lex.t.kind == SW_EOF)
+                    sw_die(line, "unterminated default");
+                sw_stmt(p);
+            }
+            continue;
+        }
+        sw_die(p->lex.t.line, "expected 'case' or 'default' in switch");
+    }
+    sw_expect_sym(p, "}");
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end_label);
+    p->break_depth--;
+}
+
+
+
+void sw_async_let_stmt(SwiftParser *p, int line) {
+    if (!p->in_top_level)
+        sw_die(line, "async let is only supported at top level in the S5d subset");
+    sw_next(&p->lex);                       /* let */
+    if (p->lex.t.kind != SW_ID)
+        sw_die(p->lex.t.line, "expected a name after 'async let'");
+    char name[48];
+    int nline = p->lex.t.line;
+    snprintf(name, sizeof(name), "%s", p->lex.t.text);
+    sw_next(&p->lex);
+    if (sw_accept_sym(p, ":")) {
+        int declared = sw_parse_type(p);
+        if (declared != SW_TYPE_INT)
+            sw_die(nline, "async let value must be Int in the S5d subset");
+    }
+    sw_expect_sym(p, "=");
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "await"))
+        sw_next(&p->lex);
+    if (p->lex.t.kind != SW_ID)
+        sw_die(nline, "async let initializer must be an actor method call");
+    SwToken recv = p->lex.t;
+    SwVar *rv = sw_find_var(p, recv.text);
+    if (!rv || !sw_is_actor(p, rv->type))
+        sw_die(recv.line, "async let initializer must be an actor method call");
+    if (rv->is_pending)
+        sw_die(recv.line, "async let value '%s' must be awaited with 'await'",
+               rv->name);
+    sw_next(&p->lex);
+    if (!sw_accept_sym(p, "."))
+        sw_die(recv.line, "async let initializer must be an actor method call");
+    if (p->lex.t.kind != SW_ID)
+        sw_die(recv.line, "expected an actor method name");
+    char mname[48];
+    int mline = p->lex.t.line;
+    snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
+    sw_next(&p->lex);
+    SwActor *ac = &p->actors[p->types[rv->type].ref];
+    int mi = sw_actor_method_index(ac, mname);
+    if (mi < 0)
+        sw_die(mline, "actor '%s' has no method '%s'", ac->name, mname);
+    if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")))
+        sw_die(mline, "async let initializer must be an actor method call");
+    SwVal args[64];
+    unsigned nargs = 0;
+    sw_parse_call_args(p, args, &nargs, mline);
+    SwFunc *m = &ac->methods[mi];
+    uint16_t flat[64];
+    sw_actor_prepare_args(p, ac, m, args, nargs, mline, flat);
+    if (p->lex.t.kind == SW_SYM) {
+        const char *tail = p->lex.t.text;
+        if (!strcmp(tail, ".") || !strcmp(tail, "+") || !strcmp(tail, "-") ||
+            !strcmp(tail, "*") || !strcmp(tail, "/") || !strcmp(tail, "%") ||
+            !strcmp(tail, "==") || !strcmp(tail, "!=") || !strcmp(tail, "<") ||
+            !strcmp(tail, "<=") || !strcmp(tail, ">") || !strcmp(tail, ">=") ||
+            !strcmp(tail, "&&") || !strcmp(tail, "||") || !strcmp(tail, "??"))
+            sw_die(mline, "async let initializer must be a single actor method call");
+    }
+    if (p->pending_count >= SW_MAX_PENDING)
+        sw_die(line, "at most %d async let calls are supported in the S5d subset",
+               SW_MAX_PENDING);
+    if (p->var_count == SW_MAX_VARS)
+        sw_die(nline, "too many variables");
+    int sid = p->pending_count++;
+    if (p->loop_depth > 0)
+        sw_actor_wait_slot_if_pending(p, sid, line);
+    sw_write_slot(p->pending_token_slot[sid], sw_const(0));
+    sw_write_slot(p->pending_ready_slot[sid], sw_const(0));
+    sw_write_slot(p->pending_result_slot[sid], sw_const(0));
+    uint16_t token = sw_actor_next_token(p);
+    sw_write_slot(p->pending_token_slot[sid], token);
+    uint16_t handle = sw_actor_norm(sw_read_slot(rv->slots[0]), 64, false);
+    sw_actor_send_method(p, ac, mi + 1, handle, flat, nargs, token, mline);
+    (void)sw_accept_sym(p, ";");
+    SwVar *v = &p->vars[p->var_count++];
+    memset(v, 0, sizeof(*v));
+    snprintf(v->name, sizeof(v->name), "%s", name);
+    v->type = SW_TYPE_INT;
+    v->n = 1;
+    v->slots[0] = p->pending_result_slot[sid];
+    v->is_pending = 1;
+    v->pending_id = sid;
+}
+
+
+
+void sw_for(SwiftParser *p) {
+    int line = p->lex.t.line;
+    sw_next(&p->lex);                       /* for */
+    if (p->lex.t.kind != SW_ID)
+        sw_die(line, "expected a loop variable after 'for'");
+    char name[48];
+    snprintf(name, sizeof(name), "%s", p->lex.t.text);
+    sw_next(&p->lex);
+    if (!(p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "in")))
+        sw_die(line, "expected 'in' in for loop");
+    sw_next(&p->lex);
+    SwVal iter = sw_expr(p, 1);
+    if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")))
+        sw_die(line, "for loop body must be a block");
+    unsigned saved_vars = p->var_count;
+    if (sw_is_range(p, iter.type)) {
+        uint16_t lo = sw_range_bound(p, iter, 0, "range start", line);
+        uint16_t hi = sw_range_bound(p, iter, 1, "range end", line);
+        int inclusive = p->types[iter.type].inner != 0;
+        SwVal init;
+        memset(&init, 0, sizeof(init));
+        init.type = SW_TYPE_INT;
+        init.n = 1;
+        init.w[0] = lo;
+        sw_add_local(p, name, SW_TYPE_INT, init, line);
+        SwVar *iv = sw_var(p, name, line);
+        uint32_t start_label = cf_new_label(line);
+        uint32_t end_label = cf_new_label(line);
+        if (p->break_depth == SW_MAX_BREAK)
+            sw_die(line, "nested loop/switch too deep");
+        p->break_labels[p->break_depth++] = end_label;
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                (int32_t)start_label);
+        uint16_t cur = sw_read_slot(iv->slots[0]);
+        uint16_t cond = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL,
+                                inclusive ? CC_LE : CC_LT,
+                                cur, hi, WIRE_NONE, 0);
+        sw_node(OP_BRZ, 0, 0, cond, WIRE_NONE, WIRE_NONE,
+                (int32_t)end_label);
+        sw_block(p);
+        p->break_depth--;
+        uint16_t cur2 = sw_read_slot(iv->slots[0]);
+        uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, cur2, sw_const(1),
+                                WIRE_NONE, 0);
+        sw_write_slot(iv->slots[0], next);
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                (int32_t)start_label);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                (int32_t)end_label);
+        p->var_count = saved_vars;
+        return;
+    }
+    if (sw_is_array(p, iter.type)) {
+        if (iter.n != 2) sw_die(line, "malformed array in for loop");
+        unsigned idx_slot = sw_new_slot(p->core);
+        sw_write_slot(idx_slot, sw_const(0));
+        uint32_t start_label = cf_new_label(line);
+        uint32_t end_label = cf_new_label(line);
+        if (p->break_depth == SW_MAX_BREAK)
+            sw_die(line, "nested loop/switch too deep");
+        p->break_labels[p->break_depth++] = end_label;
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                (int32_t)start_label);
+        uint16_t idx = sw_read_slot(idx_slot);
+        uint16_t cond = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT,
+                                idx, iter.w[1], WIRE_NONE, 0);
+        sw_node(OP_BRZ, 0, 0, cond, WIRE_NONE, WIRE_NONE,
+                (int32_t)end_label);
+        uint16_t addr = sw_array_elem_addr(p, iter.w[0], idx, line);
+        uint16_t word = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(),
+                                addr, WIRE_NONE, WIRE_NONE, 0);
+        unsigned before_bind = p->var_count;
+        if (strcmp(name, "_")) {
+            SwVal item;
+            memset(&item, 0, sizeof(item));
+            item.type = SW_TYPE_INT;
+            item.n = 1;
+            item.w[0] = word;
+            sw_add_local(p, name, SW_TYPE_INT, item, line);
+        }
+        sw_block(p);
+        p->break_depth--;
+        p->var_count = before_bind;
+        uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, idx, sw_const(1),
+                                WIRE_NONE, 0);
+        sw_write_slot(idx_slot, next);
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                (int32_t)start_label);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                (int32_t)end_label);
+        p->var_count = saved_vars;
+        return;
+    }
+    sw_die(line, "for loop requires a range or array value");
+}
+
+
+
+/* S12: assignment statements whose lvalue chain uses force-unwrap (possibly
+ * with fields/subscripts) need the lvalue descriptor before evaluating the
+ * RHS. A small lexer lookahead selects that path without disturbing the
+ * existing direct-variable assignment fast paths. */
+int sw_new_lvalue_ahead(const SwLexer *lex) {
+    SwLexer tmp = *lex;
+    if (tmp.t.kind != SW_ID) return 0;
+    sw_next(&tmp);
+    int saw_field = 0, saw_bang = 0, saw_subscript = 0;
+    for (;;) {
+        if (tmp.t.kind == SW_SYM && !strcmp(tmp.t.text, ".")) {
+            sw_next(&tmp);
+            if (tmp.t.kind != SW_ID && tmp.t.kind != SW_INT) return 0;
+            saw_field = 1;
+            sw_next(&tmp);
+            continue;
+        }
+        if (tmp.t.kind == SW_SYM && !strcmp(tmp.t.text, "!")) {
+            saw_bang = 1;
+            sw_next(&tmp);
+            continue;
+        }
+        if (tmp.t.kind == SW_SYM && !strcmp(tmp.t.text, "[")) {
+            saw_subscript = 1;
+            int depth = 0;
+            do {
+                if (tmp.t.kind == SW_EOF) return 0;
+                if (tmp.t.kind == SW_SYM && !strcmp(tmp.t.text, "[")) depth++;
+                if (tmp.t.kind == SW_SYM && !strcmp(tmp.t.text, "]")) depth--;
+                sw_next(&tmp);
+            } while (depth > 0);
+            continue;
+        }
+        break;
+    }
+    if (tmp.t.kind != SW_SYM) return 0;
+    if (!strcmp(tmp.t.text, "="))
+        return saw_bang || (saw_field && saw_subscript);
+    if (!strcmp(tmp.t.text, "+=") || !strcmp(tmp.t.text, "-=") ||
+        !strcmp(tmp.t.text, "*=") || !strcmp(tmp.t.text, "/="))
+        return saw_bang || saw_field;
+    return 0;
+}
+
+
+
+/* Parse a field/force-unwrap lvalue chain, returning the loaded current value
+ * plus its slot or indirect-memory destination descriptor. */
+SwVal sw_parse_place_base(SwiftParser *p, int *saw_field, int *saw_bang) {
+    if (p->lex.t.kind != SW_ID)
+        sw_die(p->lex.t.line, "expected a variable in assignment");
+    SwToken name = p->lex.t;
+    SwVar *plain = sw_find_var(p, name.text);
+    if (!plain) sw_die(name.line, "unknown variable '%s'", name.text);
+    if (plain->is_pending)
+        sw_die(name.line, "cannot assign to async let value '%s'", plain->name);
+    SwVal v = sw_read_var(p, plain);
+    sw_next(&p->lex);
+    for (;;) {
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "!")) {
+            int line = p->lex.t.line;
+            sw_next(&p->lex);
+            if (!sw_is_optional(p, v.type))
+                sw_die(line, "postfix '!' requires an optional value");
+            int inner = p->types[v.type].inner;
+            int n = sw_type_nvals(p, inner);
+            if (v.n != 1 + n)
+                sw_die(line, "optional value has the wrong shape");
+            SwVal out;
+            memset(&out, 0, sizeof(out));
+            out.type = inner;
+            out.n = n;
+            for (int i = 0; i < n; i++) out.w[i] = v.w[1 + i];
+            if (v.lv_var) {
+                out.lv_var = v.lv_var;
+                out.lv_off = v.lv_off + 1;
+            }
+            if (v.lv_mem) {
+                out.lv_mem = 1;
+                out.lv_base = v.lv_base;
+                out.lv_byte_off = v.lv_byte_off + 8;
+            }
+            v = out;
+            *saw_bang = 1;
+            continue;
+        }
+        if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "."))) break;
+        int line = p->lex.t.line;
+        sw_next(&p->lex);
+        if (p->lex.t.kind != SW_ID && p->lex.t.kind != SW_INT)
+            sw_die(line, "expected a field name after '.'");
+        char field[48];
+        snprintf(field, sizeof(field), "%s", p->lex.t.text);
+        sw_next(&p->lex);
+        if (sw_is_struct(p, v.type)) {
+            SwStruct *sd = &p->structs[p->types[v.type].ref];
+            int fi = -1;
+            for (int i = 0; i < sd->nfields; i++)
+                if (!strcmp(sd->fields[i].name, field)) { fi = i; break; }
+            if (fi < 0)
+                sw_die(line, "struct '%s' has no field '%s'", sd->name, field);
+            int fn = sw_type_nvals(p, sd->fields[fi].type);
+            SwVal out;
+            memset(&out, 0, sizeof(out));
+            out.type = sd->fields[fi].type;
+            out.n = fn;
+            for (int j = 0; j < fn; j++)
+                out.w[j] = v.w[sd->field_off[fi] + j];
+            if (v.lv_var) {
+                out.lv_var = v.lv_var;
+                out.lv_off = v.lv_off + sd->field_off[fi];
+            }
+            if (v.lv_mem) {
+                out.lv_mem = 1;
+                out.lv_base = v.lv_base;
+                out.lv_byte_off = v.lv_byte_off + sd->field_off[fi] * 8;
+            }
+            v = out;
+        } else if (sw_is_class(p, v.type)) {
+            if (v.n != 1) sw_die(line, "malformed class value");
+            SwClass *cd = &p->classes[p->types[v.type].ref];
+            int fi = sw_class_field_index(cd, field);
+            if (fi < 0)
+                sw_die(line, "class '%s' has no field '%s'", cd->name, field);
+            uint16_t obj = v.w[0];
+            v = sw_class_load_field(p, cd, fi, obj, line);
+            v.lv_mem = 1;
+            v.lv_base = obj;
+            v.lv_byte_off = cd->field_off[fi] * 8;
+        } else {
+            sw_die(line, "member assignment on a non-struct value");
+        }
+        *saw_field = 1;
+    }
+    return v;
+}
+
+
+
+void sw_stmt(SwiftParser *p) {
+    SwToken tok = p->lex.t;
+    if (tok.kind == SW_SYM && !strcmp(tok.text, ";")) {
+        sw_next(&p->lex);
+        return;
+    }
+    if (tok.kind == SW_ID && !strcmp(tok.text, "async")) {
+        SwSave save = {p->lex.pos, p->lex.line, p->lex.t};
+        sw_next(&p->lex);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "let")) {
+            sw_async_let_stmt(p, tok.line);
+            return;
+        }
+        p->lex.pos = save.pos;
+        p->lex.line = save.line;
+        p->lex.t = save.t;
+    }
+    if (tok.kind == SW_ID && !strcmp(tok.text, "return")) {
+        sw_next(&p->lex);
+        if (p->lex.t.kind == SW_EOF ||
+            (p->lex.t.kind == SW_SYM &&
+             (!strcmp(p->lex.t.text, ";") || !strcmp(p->lex.t.text, "}")))) {
+            (void)sw_accept_sym(p, ";");
+            sw_emit_return(p, 0, (SwVal){0}, tok.line);
+            return;
+        }
+        SwVal value = sw_expr(p, 1);
+        (void)sw_accept_sym(p, ";");
+        sw_emit_return(p, 1, value, tok.line);
+        return;
+    }
+    if (tok.kind == SW_ID && !strcmp(tok.text, "if")) {
+        sw_next(&p->lex);
+        sw_if(p);
+        return;
+    }
+    if (tok.kind == SW_ID && !strcmp(tok.text, "switch")) {
+        sw_switch(p);
+        return;
+    }
+    if (tok.kind == SW_ID && !strcmp(tok.text, "break")) {
+        sw_next(&p->lex);
+        (void)sw_accept_sym(p, ";");
+        if (p->break_depth == 0)
+            sw_die(tok.line, "'break' outside a loop or switch");
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                (int32_t)p->break_labels[p->break_depth - 1]);
+        return;
+    }
+    if (tok.kind == SW_ID && !strcmp(tok.text, "for")) {
+        sw_for(p);
+        return;
+    }
+    if (tok.kind == SW_ID && !strcmp(tok.text, "while")) {
+        sw_next(&p->lex);
+        uint32_t start = cf_new_label(tok.line);
+        uint32_t end = cf_new_label(tok.line);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)start);
+        unsigned saved = p->var_count;
+        sw_condition_clauses(p, end);
+        if (p->break_depth == SW_MAX_BREAK)
+            sw_die(tok.line, "nested switch/while too deep");
+        p->break_labels[p->break_depth++] = end;
+        p->loop_depth++;
+        sw_block(p);
+        p->loop_depth--;
+        p->break_depth--;
+        p->var_count = saved;
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)start);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
+        return;
+    }
+    if (tok.kind == SW_ID && (!strcmp(tok.text, "let") || !strcmp(tok.text, "var"))) {
+        sw_next(&p->lex);
+        int line = p->lex.t.line;
+        SwPat pat;
+        memset(&pat, 0, sizeof(pat));
+        int root = sw_parse_pattern(p, &pat);
+        int declared = -1;
+        if (sw_accept_sym(p, ":")) declared = sw_parse_type(p);
+        sw_expect_sym(p, "=");
+        SwVal value = sw_expr(p, 1);
+        if (value.type == SW_TYPE_VOID)
+            sw_die(line, "a Void array method result cannot be assigned");
+        if (declared >= 0) {
+            value = sw_convert(p, value, declared, line);
+            if (sw_is_array(p, declared) && sw_is_array(p, value.type))
+                declared = value.type;
+        } else {
+            if (value.type < 0)
+                sw_die(line, "cannot infer the type of 'nil'/'.none'/'.some(nil)'");
+            if (pat.nodes[root].kind == 1 && !sw_is_struct(p, value.type))
+                sw_die(line, "tuple pattern requires a tuple value");
+            declared = value.type;
+        }
+        (void)sw_accept_sym(p, ";");
+        if (value.type == -2) sw_die(line, "invalid initializer");
+        sw_bind_pattern(p, &pat, root, value, declared, line);
+        return;
+    }
+    if (tok.kind == SW_ID && !strcmp(tok.text, "print")) {
+        sw_next(&p->lex);
+        sw_expect_sym(p, "(");
+        SwVal values[16];
+        int nvalues = 0;
+        if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")"))) {
+            for (;;) {
+                if (nvalues == 16) sw_die(tok.line, "too many print arguments");
+                values[nvalues++] = sw_expr(p, 1);
+                if (!sw_accept_sym(p, ",")) break;
+            }
+        }
+        sw_expect_sym(p, ")");
+        (void)sw_accept_sym(p, ";");
+        int has_string = 0;
+        for (int i = 0; i < nvalues; i++)
+            if (sw_is_string(p, values[i].type)) has_string = 1;
+        for (int i = 0; i < nvalues; i++) {
+            if (i > 0) {
+                if (has_string) sw_emit_putchar(p, sw_const(' '));
+                else sw_print_text(p, " ");
+            }
+            sw_print_value(p, values[i].type, values[i], tok.line);
+        }
+        if (has_string) sw_emit_putchar(p, sw_const('\n'));
+        else sw_print_text(p, "\n");
+        return;
+    }
+    if (tok.kind == SW_SYM && !strcmp(tok.text, "(") &&
+        sw_pattern_assign_ahead(&p->lex)) {
+        SwPat pat;
+        memset(&pat, 0, sizeof(pat));
+        int root = sw_parse_pattern(p, &pat);
+        sw_expect_sym(p, "=");
+        SwVal value = sw_expr(p, 1);
+        (void)sw_accept_sym(p, ";");
+        if (value.type < 0)
+            sw_die(tok.line, "cannot assign an untyped optional value");
+        sw_assign_pattern(p, &pat, root, value, value.type, tok.line);
+        return;
+    }
+    /* S12: force-unwrapped/field/subscript lvalue chains. */
+    if (tok.kind == SW_ID && sw_new_lvalue_ahead(&p->lex)) {
+        int saw_field = 0, saw_bang = 0;
+        SwVal lv = sw_parse_place_base(p, &saw_field, &saw_bang);
+        SwVar *rootv = sw_find_var(p, tok.text);
+        if (p->in_value_method && !p->in_mutating_method && rootv &&
+            (sw_is_struct(p, rootv->type) || sw_is_enum(p, rootv->type)))
+            sw_die(tok.line,
+                   "mutating self in struct/enum methods requires 'mutating'");
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) {
+            int line = p->lex.t.line;
+            sw_next(&p->lex);
+            SwVal index = sw_expr(p, 1);
+            sw_expect_sym(p, "]");
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "=")) {
+                sw_next(&p->lex);
+                SwVal value = sw_expr(p, 1);
+                (void)sw_accept_sym(p, ";");
+                sw_array_assign_lvalue(p, lv, index, value, line);
+                return;
+            }
+            if (p->lex.t.kind == SW_SYM &&
+                (!strcmp(p->lex.t.text, "+=") || !strcmp(p->lex.t.text, "-=") ||
+                 !strcmp(p->lex.t.text, "*=") || !strcmp(p->lex.t.text, "/=")))
+                sw_die(p->lex.t.line,
+                       "array element compound assignment is not in the S6a subset");
+            sw_die(line, "expected '=' after lvalue subscript");
+        }
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "=")) {
+            int line = p->lex.t.line;
+            sw_next(&p->lex);
+            SwVal value = sw_expr(p, 1);
+            (void)sw_accept_sym(p, ";");
+            sw_lv_store_value(p, lv, value, line);
+            return;
+        }
+        if (p->lex.t.kind == SW_SYM &&
+            (!strcmp(p->lex.t.text, "+=") || !strcmp(p->lex.t.text, "-=") ||
+             !strcmp(p->lex.t.text, "*=") || !strcmp(p->lex.t.text, "/="))) {
+            int line = p->lex.t.line;
+            char op[4];
+            snprintf(op, sizeof(op), "%s", p->lex.t.text);
+            sw_next(&p->lex);
+            SwVal rhs = sw_expr(p, 1);
+            (void)sw_accept_sym(p, ";");
+            if (sw_is_string(p, lv.type)) {
+                if (strcmp(op, "+=") != 0)
+                    sw_die(line, "operator '%s' is not supported for String in the S7e subset", op);
+                SwVal add = sw_convert(p, rhs, SW_TYPE_STRING, line);
+                if (add.n != 2) sw_die(line, "malformed String value");
+                SwVal sum = sw_string_concat(p, lv, add, line);
+                sw_lv_store_value(p, lv, sum, line);
+                return;
+            }
+            if (lv.type == SW_TYPE_INT) {
+                uint16_t a = sw_int_wire(p, lv, op, line);
+                SwVal rv = sw_convert(p, rhs, SW_TYPE_INT, line);
+                uint16_t b = sw_int_wire(p, rv, op, line);
+                SwVal result;
+                memset(&result, 0, sizeof(result));
+                result.type = SW_TYPE_INT;
+                result.n = 1;
+                if (!strcmp(op, "+="))
+                    result.w[0] = sw_node(OP_ADD, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
+                else if (!strcmp(op, "-="))
+                    result.w[0] = sw_node(OP_SUB, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
+                else if (!strcmp(op, "*="))
+                    result.w[0] = sw_node(OP_MUL, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
+                else
+                    result.w[0] = sw_node(OP_SDIV, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
+                sw_lv_store_value(p, lv, result, line);
+                return;
+            }
+            sw_die(line, "compound assignment requires an Int or String lvalue");
+        }
+        sw_die(tok.line, "expected assignment after lvalue");
+    }
+    /* Assignment (possibly to a nested/tuple field) or expression statement. */
+    if (tok.kind == SW_ID) {
+        SwSave array_save = {p->lex.pos, p->lex.line, p->lex.t};
+        SwToken array_name = p->lex.t;
+        sw_next(&p->lex);
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) {
+            SwVar *av = sw_find_var(p, array_name.text);
+            if (av) {
+                if (!sw_is_array(p, av->type))
+                    sw_die(array_name.line, "subscript requires an array value");
+                int sline = p->lex.t.line;
+                sw_next(&p->lex);
+                SwVal index = sw_expr(p, 1);
+                sw_expect_sym(p, "]");
+                if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "=")) {
+                    sw_next(&p->lex);
+                    SwVal value = sw_expr(p, 1);
+                    (void)sw_accept_sym(p, ";");
+                    index = sw_convert(p, index, SW_TYPE_INT, sline);
+                    value = sw_convert(p, value, SW_TYPE_INT, sline);
+                    uint16_t iw = sw_int_wire(p, index, "array subscript", sline);
+                    uint16_t vw = sw_int_wire(p, value, "array element", sline);
+                    int capacity = p->types[av->type].inner;
+                    sw_array_check_index(p, capacity, index, sline);
+                    uint8_t aux = sw_mem_aux_i64();
+                    uint16_t base = sw_read_slot(av->slots[0]);
+                    uint16_t addr = sw_array_elem_addr(p, base, iw, sline);
+                    sw_node(OP_MEM_ST, 0, aux, addr, WIRE_NONE, vw, 0);
+                    return;
+                }
+                if (p->lex.t.kind == SW_SYM &&
+                    (!strcmp(p->lex.t.text, "+=") || !strcmp(p->lex.t.text, "-=") ||
+                     !strcmp(p->lex.t.text, "*=") || !strcmp(p->lex.t.text, "/=")))
+                    sw_die(p->lex.t.line,
+                           "array element compound assignment is not in the S6a subset");
+            }
+            p->lex.pos = array_save.pos;
+            p->lex.line = array_save.line;
+            p->lex.t = array_save.t;
+        } else {
+            p->lex.pos = array_save.pos;
+            p->lex.line = array_save.line;
+            p->lex.t = array_save.t;
+        }
+        SwSave save = {p->lex.pos, p->lex.line, p->lex.t};
+        SwToken name = p->lex.t;
+        sw_next(&p->lex);
+        char path[SW_MAX_FIELDS][48];
+        int path_n = 0;
+        int path_line = name.line;
+        int ok = 1;
+        while (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
+            path_line = p->lex.t.line;
+            sw_next(&p->lex);
+            if (p->lex.t.kind != SW_ID && p->lex.t.kind != SW_INT) { ok = 0; break; }
+            if (path_n == SW_MAX_FIELDS) { ok = 0; break; }
+            snprintf(path[path_n], sizeof(path[0]), "%s", p->lex.t.text);
+            path_n++;
+            sw_next(&p->lex);
+        }
+        if (ok && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "=")) {
+            sw_next(&p->lex);
+            SwVal value = sw_expr(p, 1);
+            (void)sw_accept_sym(p, ";");
+            SwVar *v = sw_var(p, name.text, name.line);
+            if (v->is_pending)
+                sw_die(name.line, "cannot assign to async let value '%s'", v->name);
+            if (sw_is_string(p, v->type)) {
+                if (path_n != 0)
+                    sw_die(path_line, "String members are not assignable in S7a");
+                value = sw_convert(p, value, v->type, path_line);
+                if (value.n != 2)
+                    sw_die(path_line, "malformed String value");
+                sw_string_store(p, v, value, path_line);
+                return;
+            }
+            if (sw_is_array(p, v->type)) {
+                if (path_n != 0)
+                    sw_die(path_line, "array members are not assignable in S6a");
+                value = sw_convert(p, value, v->type, path_line);
+                sw_array_store(p, v, value, path_line);
+                return;
+            }
+            if (sw_optional_aggregate_leaf(p, v->type) >= 0) {
+                if (path_n != 0)
+                    sw_die(path_line, "optional members are not assignable");
+                sw_store_optional_aggregate(p, v, value, path_line);
+                return;
+            }
+            if (p->in_value_method && !p->in_mutating_method &&
+                !strcmp(name.text, "self") &&
+                (sw_is_struct(p, v->type) || sw_is_enum(p, v->type)))
+                sw_die(path_line,
+                       "mutating self in struct/enum methods requires 'mutating'");
+            if (sw_is_protocol(p, v->type)) {
+                SwProtocol *pr = &p->protocols[p->types[v->type].ref];
+                if (path_n == 0) {
+                    value = sw_convert(p, value, v->type, path_line);
+                    if (value.n != 2)
+                        sw_die(path_line, "assigned protocol value has the wrong shape");
+                    for (int j = 0; j < 2; j++)
+                        sw_write_slot(v->slots[j], value.w[j]);
+                    return;
+                }
+                if (path_n == 1) {
+                    int pi = sw_protocol_prop_index(pr, path[0]);
+                    if (pi < 0)
+                        sw_die(path_line, "protocol '%s' has no property '%s'",
+                               pr->name, path[0]);
+                    SwProtoProp *prop = &pr->props[pi];
+                    if (!prop->is_settable)
+                        sw_die(path_line, "protocol property '%s.%s' is get-only",
+                               pr->name, prop->name);
+                    value = sw_convert(p, value, prop->type, path_line);
+                    if (value.n != sw_type_nvals(p, prop->type))
+                        sw_die(path_line, "assigned protocol property has the wrong shape");
+                    SwVal receiver;
+                    memset(&receiver, 0, sizeof(receiver));
+                    receiver.type = v->type;
+                    receiver.n = 2;
+                    receiver.w[0] = sw_read_slot(v->slots[0]);
+                    receiver.w[1] = sw_read_slot(v->slots[1]);
+                    receiver.lv_var = v;
+                    receiver.lv_off = 0;
+                    uint16_t new_ptr = sw_proto_set_property(p, pr, prop, receiver,
+                                                             value, path_line);
+                    sw_write_slot(v->slots[0], receiver.w[0]);
+                    sw_write_slot(v->slots[1], new_ptr);
+                    return;
+                }
+                sw_die(path_line,
+                       "nested protocol property assignment is not in the S4c subset");
+            }
+            if (sw_is_actor(p, v->type) && path_n > 0) {
+                if (!p->in_actor_method || strcmp(name.text, "self") != 0)
+                    sw_die(path_line, "actor fields are isolated; mutate them only inside actor methods");
+                SwActor *ac = &p->actors[p->types[v->type].ref];
+                int off = 0;
+                int cur_type = v->type;
+                for (int i = 0; i < path_n; i++) {
+                    if (i == 0) {
+                        int fi = sw_actor_field_index(ac, path[i]);
+                        if (fi < 0)
+                            sw_die(path_line, "actor '%s' has no field '%s'",
+                                   ac->name, path[i]);
+                        off += ac->field_off[fi];
+                        cur_type = ac->fields[fi].type;
+                    } else if (sw_is_struct(p, cur_type)) {
+                        SwStruct *sd = &p->structs[p->types[cur_type].ref];
+                        int fi = -1;
+                        for (int j = 0; j < sd->nfields; j++)
+                            if (!strcmp(sd->fields[j].name, path[i])) { fi = j; break; }
+                        if (fi < 0)
+                            sw_die(path_line, "struct '%s' has no field '%s'",
+                                   sd->name, path[i]);
+                        off += sd->field_off[fi];
+                        cur_type = sd->fields[fi].type;
+                    } else {
+                        sw_die(path_line, "field assignment on a non-aggregate value");
+                    }
+                }
+                value = sw_convert(p, value, cur_type, path_line);
+                int vn = sw_type_nvals(p, cur_type);
+                if (value.n != vn)
+                    sw_die(path_line, "assigned value has the wrong shape");
+                for (int j = 0; j < vn; j++)
+                    sw_write_slot(v->slots[off + j], value.w[j]);
+                return;
+            }
+            if (sw_is_class(p, v->type) && path_n > 0) {
+                uint16_t base = sw_read_slot(v->slots[0]);
+                int byte_off = 0;
+                int cur_type = v->type;
+                for (int i = 0; i < path_n; i++) {
+                    if (sw_is_class(p, cur_type)) {
+                        SwClass *cd = &p->classes[p->types[cur_type].ref];
+                        int fi = sw_class_field_index(cd, path[i]);
+                        if (fi < 0)
+                            sw_die(path_line, "class '%s' has no field '%s'",
+                                   cd->name, path[i]);
+                        byte_off += cd->field_off[fi] * 8;
+                        cur_type = cd->fields[fi].type;
+                        if (i + 1 < path_n && sw_is_class(p, cur_type)) {
+                            uint8_t aux = sw_mem_aux_i64();
+                            base = sw_node(OP_MEM_LD, FLAG_PURE, aux, base,
+                                           WIRE_NONE, WIRE_NONE, byte_off);
+                            byte_off = 0;
+                        }
+                    } else if (sw_is_struct(p, cur_type)) {
+                        SwStruct *sd = &p->structs[p->types[cur_type].ref];
+                        int fi = -1;
+                        for (int j = 0; j < sd->nfields; j++)
+                            if (!strcmp(sd->fields[j].name, path[i])) { fi = j; break; }
+                        if (fi < 0)
+                            sw_die(path_line, "struct '%s' has no field '%s'",
+                                   sd->name, path[i]);
+                        byte_off += sd->field_off[fi] * 8;
+                        cur_type = sd->fields[fi].type;
+                        if (i + 1 < path_n && sw_is_class(p, cur_type)) {
+                            uint8_t aux = sw_mem_aux_i64();
+                            base = sw_node(OP_MEM_LD, FLAG_PURE, aux, base,
+                                           WIRE_NONE, WIRE_NONE, byte_off);
+                            byte_off = 0;
+                        }
+                    } else {
+                        sw_die(path_line, "field assignment on a non-aggregate value");
+                    }
+                }
+                value = sw_convert(p, value, cur_type, path_line);
+                int vn = sw_type_nvals(p, cur_type);
+                if (value.n != vn)
+                    sw_die(path_line, "assigned value has the wrong shape");
+                value = sw_copy_aggregate_field(p, value, cur_type, path_line);
+                uint8_t aux = sw_mem_aux_i64();
+                for (int j = 0; j < vn; j++)
+                    sw_node(OP_MEM_ST, 0, aux, base, WIRE_NONE, value.w[j],
+                            byte_off + j * 8);
+                return;
+            }
+            int off = 0;
+            int cur_type = v->type;
+            for (int i = 0; i < path_n; i++) {
+                if (!sw_is_struct(p, cur_type))
+                    sw_die(path_line, "field assignment on a non-aggregate value");
+                SwStruct *sd = &p->structs[p->types[cur_type].ref];
+                int fi = -1;
+                for (int j = 0; j < sd->nfields; j++)
+                    if (!strcmp(sd->fields[j].name, path[i])) { fi = j; break; }
+                if (fi < 0)
+                    sw_die(path_line, "struct '%s' has no field '%s'", sd->name, path[i]);
+                off += sd->field_off[fi];
+                cur_type = sd->fields[fi].type;
+            }
+            value = sw_convert(p, value, cur_type, path_line);
+            int vn = sw_type_nvals(p, cur_type);
+            if (value.n != vn)
+                sw_die(path_line, "assigned value has the wrong shape");
+            value = sw_copy_aggregate_field(p, value, cur_type, path_line);
+            for (int j = 0; j < vn; j++)
+                sw_write_slot(v->slots[off + j], value.w[j]);
+            return;
+        }
+        if (ok && p->lex.t.kind == SW_SYM &&
+            (!strcmp(p->lex.t.text, "+=") || !strcmp(p->lex.t.text, "-=") ||
+             !strcmp(p->lex.t.text, "*=") || !strcmp(p->lex.t.text, "/="))) {
+            int op_line = p->lex.t.line;
+            const char *op = p->lex.t.text;
+            if (path_n > 0)
+                sw_die(op_line,
+                       "compound assignment on a field is not in the S10b subset");
+            SwVar *sv = sw_find_var(p, name.text);
+            if (sv && sw_is_string(p, sv->type)) {
+                if (path_n != 0)
+                    sw_die(op_line,
+                           "String members are not assignable in S7a");
+                if (strcmp(op, "+=") != 0)
+                    sw_die(op_line,
+                           "operator '%s' is not supported for String in the S7e subset",
+                           op);
+                sw_next(&p->lex);
+                SwVal rhs = sw_expr(p, 1);
+                (void)sw_accept_sym(p, ";");
+                if (sv->is_pending)
+                    sw_die(name.line,
+                           "cannot assign to async let value '%s'", sv->name);
+                SwVal cur = sw_read_var(p, sv);
+                SwVal add = sw_convert(p, rhs, sv->type, op_line);
+                if (add.n != 2) sw_die(op_line, "malformed String value");
+                SwVal sum = sw_string_concat(p, cur, add, op_line);
+                sw_string_store(p, sv, sum, op_line);
+                return;
+            }
+        }
+        p->lex.pos = save.pos;
+        p->lex.line = save.line;
+        p->lex.t = save.t;
+    }
+    (void)sw_expr(p, 1);
+    (void)sw_accept_sym(p, ";");
+}
+

@@ -22,6 +22,19 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Phase 2 frontend modularization, diagnostics and fuzzing (item 3)**:
+  split `src/micro/swift/swift.c` into `swift_lex`, `swift_types`,
+  `swift_generics`, `swift_lower`, `swift_expr`, `swift_aggregates`,
+  `swift_stmt`, `swift_defs`, `swift_diag`, and a small `swift.c` pipeline
+  without changing emitted IR/Verilog. Added shared micro diagnostics in
+  `src/micro/diag.c` preserving `path:line: language: message` plus source
+  excerpt and optional column caret, wired into Swift/Lisp/TypeScript; moved
+  Swift limits to `swift_limits.h`; added `SW_MAX_NESTING` and literal
+  overflow checks to turn malformed/deep input into diagnostics; fixed Lisp
+  reader overflow UB and regenerated `src/ir/lisp_core_unit.inc`. Added
+  `tests/fuzz/fuzz_micro.py` and `make test-micro-malformed` with fixed
+  malformed cases, diagnostic-format checks and deterministic mutations;
+  verified under ASan/UBSan.
 - **Phase 2 shared block memory and RTL scaling (items 1–2)**:
   added reusable `cfrt_pool8_alloc` (bounded 8-byte-aligned word arena),
   `cfrt_block_copy8` and `cfrt_block_fill8` runtime capabilities, with helper

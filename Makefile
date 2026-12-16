@@ -48,7 +48,7 @@ FRONTEND_FLAGS := -DCF_FRONTEND_C=$(if $(filter c,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_CHECKED_C=$(if $(filter 1,$(CHECKED_C)),1,0)
 # ts_json.c is the input of tools/gen_ts_json_unit.py: JSON reaches programs as
 # catalog text, not as a linked object.
-FRONTEND_SRCS := src/frontend/frontend.c src/frontend/assembly.c src/micro/micro_common.c \
+FRONTEND_SRCS := src/frontend/frontend.c src/frontend/assembly.c src/micro/micro_common.c src/micro/diag.c \
                  $(foreach lang,$(sort $(FRONTENDS)),$(wildcard src/frontend/$(lang)/*.c)) \
                  $(foreach lang,$(sort $(MICRO)),$(wildcard src/micro/$(lang)/*.c)) \
                  $(if $(filter 1,$(LEGACY_MICRO)),$(filter-out src/micro/micro_common.c,$(wildcard src/micro/micro_*.c)))
@@ -155,7 +155,7 @@ else
     LIB_LDFLAGS    := -shared -Wl,-Bsymbolic -Wl,--no-as-needed -ldl -lm
 endif
 
-.PHONY: all lib x64 clean test test-gpu test-par test-portable test-vala test-v test-v-upstream test-ts test-tforth test-checked check asan size fuzz install uninstall test-jvm test-jvm-diff bench-jvm test-fifo test-sched test-actor test-fpga-hls test-lisp test-swift test-micro-q2 test-rtl-budgets \
+.PHONY: all lib x64 clean test test-gpu test-par test-portable test-vala test-v test-v-upstream test-ts test-tforth test-checked check asan size fuzz install uninstall test-jvm test-jvm-diff bench-jvm test-fifo test-sched test-actor test-fpga-hls test-lisp test-swift test-micro-q2 test-micro-malformed test-rtl-budgets \
         bench-gpu-objects \
         test-xtensa-enc test-xtensa-qemu test-rv64-enc test-oracles density-report \
         test-arm32 test-arm32-enc test-arm32-thumb-enc test-arm32-qemu test-arm32-object \
@@ -245,6 +245,7 @@ test: all x64
 	$(if $(filter lisp,$(MICRO)),python3 tests/micro/lisp/test_lisp.py,@:)
 	$(if $(filter swift,$(MICRO)),python3 tests/micro/swift/test_swift.py,@:)
 	python3 tests/micro/test_micro_q2.py
+	python3 tests/fuzz/fuzz_micro.py --cases 60
 	python3 tests/integration/test_pkgconfig.py
 	python3 tests/backends/fpga/test_verilog_and_bm.py
 	python3 tests/backends/rv64/test_rv64_qemu.py
@@ -643,6 +644,11 @@ test-swift: all
 # Micro direct-IR Q2 gate: diagnostics, oracles, and native/RTL parity.
 test-micro-q2: all
 	python3 tests/micro/test_micro_q2.py
+
+# Malformed-source smoke + deterministic mutation fuzzing for direct-IR micro
+# frontends. Run under `make asan` with a larger --cases count for sanitizers.
+test-micro-malformed: all
+	python3 tests/fuzz/fuzz_micro.py --cases 120
 
 # Phase 2 RTL size/tool-cost regression budgets (Verilator + Yosys).
 test-rtl-budgets: all

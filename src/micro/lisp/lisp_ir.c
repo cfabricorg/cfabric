@@ -21,6 +21,8 @@
 #include "cfabric_ir.h"
 #include "cf_str.h"
 
+void lisp_die(int line, const char *fmt, ...) __attribute__((noreturn));
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -271,7 +273,7 @@ static int lir_depths(LirProgram *p, unsigned start, unsigned end,
 
 static uint16_t lir_node(uint8_t op, uint8_t flags, uint8_t aux,
                          uint16_t a, uint16_t b, uint16_t c, int32_t imm) {
-    if (g_cf.node_count >= MAX_NODES) cf_die(0, "lisp: netlist node limit exceeded");
+    if (g_cf.node_count >= MAX_NODES) lisp_die(0, "netlist node limit exceeded");
     return cf_ir_append(op, flags, aux, a, b, c, imm);
 }
 
@@ -286,7 +288,7 @@ static uint16_t lir_sxtw(uint16_t wire) {
 
 static unsigned lir_new_slot(IPCore *core) {
     if (core->num_locals >= MAX_LOCALS)
-        cf_die(0, "lisp: too many local slots in one function");
+        lisp_die(0, "too many local slots in one function");
     cf_flop_count(core, 0);
     return cf_add_core_slot(core, (FlopSlot){0});
 }
@@ -302,7 +304,7 @@ static uint32_t lir_globals(LirProgram *p) {
     unsigned size = LISP_GLOBAL_SLOTS * 4u + LISP_HEAP_WORDS * 4u + 4u;
     g_cf.data_used = (g_cf.data_used + 3u) & ~3u;
     if (g_cf.global_count == MAX_GLOBALS || size > DATA_ARENA_SIZE - g_cf.data_used)
-        cf_die(0, "lisp: global storage limit exceeded");
+        lisp_die(0, "global storage limit exceeded");
     uint32_t offset = g_cf.data_used;
     GlobalVar *g = &g_cf.globals[g_cf.global_count++];
     *g = (GlobalVar){.type = (CType){.base = TY_I32}, .data_off = offset,
@@ -337,7 +339,7 @@ static int lir_printf(void) {
     for (unsigned i = 0; i < g_cf.extern_count; i++)
         if (strcmp(g_cf.externs[i].name, "printf") == 0) return (int)i;
     if (g_cf.extern_count == MAX_EXTERNS)
-        cf_die(0, "lisp: too many native symbols");
+        lisp_die(0, "too many native symbols");
     unsigned id = g_cf.extern_count++;
     CType params[2] = {{.base = TY_I8, .ptr_depth = 1}, {.base = TY_I32}};
     ExternFn *e = &g_cf.externs[id];
@@ -516,7 +518,7 @@ static void lir_emit_stack_program(LirProgram *p, unsigned *depth,
     uint32_t *ret_store = malloc(p->count * sizeof(uint32_t));
     uint32_t *ret_slot = malloc(p->count * sizeof(uint32_t));
     if (!pc_label || !ret_id || !call_ret || !ret_store || !ret_slot)
-        cf_die(0, "lisp: cannot allocate the explicit stack lowering");
+        lisp_die(0, "cannot allocate the explicit stack lowering");
     for (unsigned i = 0; i < p->count; i++) {
         pc_label[i] = depth[i] != LIR_NOT_REACHED ? cf_new_label(0) : UINT32_MAX;
         ret_id[i] = UINT32_MAX;
@@ -529,9 +531,9 @@ static void lir_emit_stack_program(LirProgram *p, unsigned *depth,
         if (depth[pc] == LIR_NOT_REACHED) continue;
         if (lir_op(p->code[pc]) != LISP_OP_CALL) continue;
         LirFunc *callee = lir_find_func(p, lir_payload(p->code[pc]));
-        if (!callee) cf_die(0, "lisp: call to an unknown function");
+        if (!callee) lisp_die(0, "call to an unknown function");
         if (depth[pc] < callee->arity)
-            cf_die(0, "lisp: malformed call stack in explicit-stack lowering");
+            lisp_die(0, "malformed call stack in explicit-stack lowering");
         unsigned rid = ret_count++;
         ret_id[pc] = rid;
         call_ret[pc] = rid;
@@ -579,7 +581,7 @@ static void lir_emit_stack_program(LirProgram *p, unsigned *depth,
                 value = lir_sm_ld(fp, payload);
             else {
                 if (payload - LISP_FRAME_SLOTS >= LISP_GLOBAL_SLOTS)
-                    cf_die(0, "lisp: bad global slot");
+                    lisp_die(0, "bad global slot");
                 value = lir_global_load(p, payload - LISP_FRAME_SLOTS);
             }
             lir_sm_st(fp, LISP_FRAME_SLOTS + d, value);
@@ -592,7 +594,7 @@ static void lir_emit_stack_program(LirProgram *p, unsigned *depth,
                 lir_sm_st(fp, payload, value);
             else {
                 if (payload - LISP_FRAME_SLOTS >= LISP_GLOBAL_SLOTS)
-                    cf_die(0, "lisp: bad global slot");
+                    lisp_die(0, "bad global slot");
                 lir_global_store(p, payload - LISP_FRAME_SLOTS, value);
             }
             break;
@@ -686,7 +688,7 @@ static void lir_emit_stack_program(LirProgram *p, unsigned *depth,
             break;
         case LISP_OP_CALL: {
             LirFunc *callee = lir_find_func(p, payload);
-            if (!callee) cf_die(0, "lisp: call to an unknown function");
+            if (!callee) lisp_die(0, "call to an unknown function");
             uint16_t old_fp = lir_sm_fp_read(fp_slot);
             uint16_t new_fp = lir_node(OP_ADD_IMM, FLAG_PURE, 0, old_fp,
                                        WIRE_NONE, WIRE_NONE, (int32_t)record_bytes);
@@ -702,7 +704,7 @@ static void lir_emit_stack_program(LirProgram *p, unsigned *depth,
         }
         case LISP_OP_TAILCALL: {
             LirFunc *callee = lir_find_func(p, payload);
-            if (!callee) cf_die(0, "lisp: tail call to an unknown function");
+            if (!callee) lisp_die(0, "tail call to an unknown function");
             if (in_main) {
                 /* Top-level tail position: do not inherit a return record. */
                 uint16_t old_fp = lir_sm_fp_read(fp_slot);
@@ -713,7 +715,7 @@ static void lir_emit_stack_program(LirProgram *p, unsigned *depth,
                     lir_sm_st(new_fp, LISP_FRAME_SLOTS + i, arg);
                 }
                 unsigned rid = ret_count++;
-                if (rid >= p->count) cf_die(0, "lisp: too many call sites");
+                if (rid >= p->count) lisp_die(0, "too many call sites");
                 ret_store[rid] = cf_new_label(0);
                 ret_slot[rid] = d - callee->arity;
                 call_ret[pc] = rid;
@@ -751,7 +753,7 @@ static void lir_emit_stack_program(LirProgram *p, unsigned *depth,
             break;
         }
         default:
-            cf_die(0, "lisp: opcode not supported by the explicit-stack lowering");
+            lisp_die(0, "opcode not supported by the explicit-stack lowering");
         }
     }
 
@@ -913,7 +915,7 @@ static void lir_emit_region(LirProgram *p, unsigned start, unsigned end,
                                    WIRE_NONE, WIRE_NONE, payload);
             } else {
                 if (payload - LISP_FRAME_SLOTS >= LISP_GLOBAL_SLOTS)
-                    cf_die(0, "lisp: bad global slot");
+                    lisp_die(0, "bad global slot");
                 stk[sp] = lir_global_load(p, payload - LISP_FRAME_SLOTS);
             }
             dirty[sp] = 1;
@@ -925,7 +927,7 @@ static void lir_emit_region(LirProgram *p, unsigned start, unsigned end,
                 lir_node(OP_FFLOP_WR, 0, 0, value, WIRE_NONE, WIRE_NONE, payload);
             } else {
                 if (payload - LISP_FRAME_SLOTS >= LISP_GLOBAL_SLOTS)
-                    cf_die(0, "lisp: bad global slot");
+                    lisp_die(0, "bad global slot");
                 lir_global_store(p, payload - LISP_FRAME_SLOTS, value);
             }
             break;
@@ -936,7 +938,7 @@ static void lir_emit_region(LirProgram *p, unsigned start, unsigned end,
         case LISP_OP_CALL: {
             LirFunc *callee = lir_find_func(p, payload);
             uint16_t args[LISP_FRAME_SLOTS];
-            if (!callee) cf_die(0, "lisp: call to an unknown function");
+            if (!callee) lisp_die(0, "call to an unknown function");
             sp -= callee->arity;
             memcpy(args, stk + sp, callee->arity * sizeof(uint16_t));
             stk[sp] = lir_call(core, callee, args);
@@ -947,7 +949,7 @@ static void lir_emit_region(LirProgram *p, unsigned start, unsigned end,
         case LISP_OP_TAILCALL: {
             LirFunc *callee = lir_find_func(p, payload);
             uint16_t args[LISP_FRAME_SLOTS];
-            if (!callee) cf_die(0, "lisp: tail call to an unknown function");
+            if (!callee) lisp_die(0, "tail call to an unknown function");
             sp -= callee->arity;
             memcpy(args, stk + sp, callee->arity * sizeof(uint16_t));
             for (unsigned i = 0; i < callee->arity; i++) {
@@ -994,7 +996,7 @@ static void lir_emit_region(LirProgram *p, unsigned start, unsigned end,
             break;
         }
         default:
-            cf_die(0, "lisp: opcode not supported by the direct IR lowering");
+            lisp_die(0, "opcode not supported by the direct IR lowering");
         }
     }
     core->end_node = g_cf.node_count;

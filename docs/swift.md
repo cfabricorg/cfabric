@@ -560,12 +560,36 @@ with Yosys synthesis when installed.
 The frontend is enabled in the Makefile build with `MICRO` containing
 `swift` (`CF_MICRO_SWIFT`); the embeddable meson build sets it to 0.
 
+## Frontend layout, diagnostics and malformed input
+
+The Swift frontend is split under `src/micro/swift/` without changing the
+emitted IR:
+
+- `swift_lex.c` — lexer, tokens and interpolation chunks
+- `swift_types.c` — types, conversions and parser/type helpers
+- `swift_generics.c` — generic functions/types, constraints and conformers
+- `swift_lower.c` — IR builders, arenas, capabilities, calls and actor helpers
+- `swift_expr.c` — expression parsing
+- `swift_aggregates.c` — arrays, strings, fields and optional aggregates
+- `swift_stmt.c` — statements and pattern matching
+- `swift_defs.c` — declarations, instantiation emission and validation
+- `swift_diag.c` / `swift_limits.h` — diagnostics wrapper and central limits
+- `swift.c` — pipeline orchestration
+
+Micro diagnostics share `src/micro/diag.c`: the first line keeps the existing
+`path:line: language: message` contract, followed by the source line and an
+optional caret when a column is supplied. Swift, Lisp and TypeScript set the
+source in their pipeline entry points. Recursion limits (`SW_MAX_NESTING`) and
+arithmetic-literal overflow checks turn deeply nested or malformed input into
+diagnostics instead of stack overflow/UB. `tests/fuzz/fuzz_micro.py` (also
+`make test-micro-malformed`) runs fixed malformed cases and deterministic
+source mutations; it is intended to be run under `make asan` as well.
+
 ## Next
 
-Phase 2 core work has started: shared bounded block copy/fill and 8-byte arena
-helpers (`cfrt_block_copy8`, `cfrt_block_fill8`, `cfrt_pool8_alloc`), Swift
-migration onto them with explicit exhaustion traps, and RTL scalability fixes
-budgeted by `tests/performance/rtl_budgets.py`. Remaining Phase 2 work is
-frontend modularization/diagnostics and expanded Q2 coverage; post-phase Swift
-features (standard-library protocols, Unicode strings, live `ArraySlice`,
-closures/ARC) remain deferred.
+Phase 2 items 1–3 are implemented: shared bounded block memory and arenas with
+explicit exhaustion traps, RTL scalability budgets/fixes, and the Swift module
+split plus shared micro diagnostics/malformed fuzzing. Remaining Phase 2 work is
+expanded Q2 verification/conformance infrastructure and the exit audit;
+post-phase Swift features (standard-library protocols, Unicode strings, live
+`ArraySlice`, closures/ARC) remain deferred.

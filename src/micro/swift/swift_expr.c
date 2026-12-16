@@ -1,0 +1,2008 @@
+#include "swift_internal.h"
+
+
+
+/* --- expressions --------------------------------------------------------- */
+
+int sw_precedence(const char *op) {
+    if (!strcmp(op, "||")) return 1;
+    if (!strcmp(op, "&&")) return 2;
+    if (!strcmp(op, "==") || !strcmp(op, "!=") ||
+        !strcmp(op, "===") || !strcmp(op, "!==")) return 3;
+    if (!strcmp(op, "<") || !strcmp(op, "<=") || !strcmp(op, ">") || !strcmp(op, ">=")) return 4;
+    if (!strcmp(op, "..<") || !strcmp(op, "...")) return 5;
+    if (!strcmp(op, "??")) return 5;
+    if (!strcmp(op, "+") || !strcmp(op, "-")) return 6;
+    if (!strcmp(op, "*") || !strcmp(op, "/") || !strcmp(op, "%")) return 7;
+    return 0;
+}
+
+
+
+void sw_parse_call_args(SwiftParser *p, SwVal *args, unsigned *out_n,
+                               int line) {
+    unsigned n = 0;
+    sw_expect_sym(p, "(");
+    if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")"))) {
+        for (;;) {
+            if (n == 64) sw_die(line, "too many arguments");
+            SwSave save = {p->lex.pos, p->lex.line, p->lex.t};
+            if (p->lex.t.kind == SW_ID) {
+                sw_next(&p->lex);
+                if (!sw_accept_sym(p, ":")) {
+                    p->lex.pos = save.pos;
+                    p->lex.line = save.line;
+                    p->lex.t = save.t;
+                }
+            }
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "&")) {
+                int aline = p->lex.t.line;
+                sw_next(&p->lex);
+                if (p->lex.t.kind != SW_ID)
+                    sw_die(aline, "'&' requires an array variable name in the "
+                           "S6d subset");
+                SwToken vname = p->lex.t;
+                sw_next(&p->lex);
+                SwVar *bv = sw_find_var(p, vname.text);
+                if (!bv)
+                    sw_die(aline, "unknown variable '%s'", vname.text);
+                if (bv->is_pending)
+                    sw_die(aline, "cannot pass async let value '%s' inout", vname.text);
+                if (!sw_is_array(p, bv->type))
+                    sw_die(aline, "'&' requires an array variable in the S6d subset");
+                if (p->lex.t.kind == SW_SYM &&
+                    (!strcmp(p->lex.t.text, "[") || !strcmp(p->lex.t.text, ".")))
+                    sw_die(aline, "only whole 'inout [Int]' variables are "
+                           "supported in the S6d subset");
+                args[n] = sw_read_var(p, bv);
+                args[n].is_borrow = 1;
+                n++;
+            } else {
+                args[n++] = sw_expr(p, 1);
+            }
+            if (!sw_accept_sym(p, ",")) break;
+        }
+    }
+    sw_expect_sym(p, ")");
+    *out_n = n;
+}
+
+
+
+SwVal sw_class_construct(SwiftParser *p, SwClass *cd, int line) {
+    SwVal args[64];
+    unsigned nargs = 0;
+    sw_parse_call_args(p, args, &nargs, line);
+    SwFunc *init = cd->has_init ? &cd->init : NULL;
+    if (init && init->is_generic)
+        init = sw_generic_instantiate(p, &p->generics[init->gen_index],
+                                      args, nargs, line);
+    if (init) {
+        if ((int)nargs != init->nparams)
+            sw_die(line, "class '%s' init expects %d arguments, got %u",
+                   cd->name, init->nparams, nargs);
+    } else if (nargs != 0) {
+        sw_die(line, "class '%s' has no init taking arguments", cd->name);
+    }
+    uint16_t obj = sw_alloc_object(p, cd, line);
+    if (init) {
+        uint16_t flat[MAX_CALL_ARGS];
+        unsigned nf = 0;
+        flat[nf++] = obj;
+        for (unsigned i = 0; i < nargs; i++) {
+            SwVal a = sw_convert(p, args[i], init->ptypes[i], line);
+            if (a.n != sw_type_nvals(p, init->ptypes[i]))
+                sw_die(line, "argument %u of class '%s' init has the wrong shape",
+                       i, cd->name);
+            for (int j = 0; j < a.n; j++) {
+                if (nf == MAX_CALL_ARGS) sw_die(line, "too many flattened arguments");
+                flat[nf++] = a.w[j];
+            }
+        }
+        (void)sw_call_flat(p, init->core, flat, nf, 0, NULL, 0, line);
+    }
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = cd->type_id;
+    out.n = 1;
+    out.w[0] = obj;
+    return out;
+}
+
+
+
+SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m,
+                                  uint16_t self_wire, int line) {
+    SwVal args[64];
+    unsigned nargs = 0;
+    sw_parse_call_args(p, args, &nargs, line);
+    if (m->is_generic)
+        m = sw_generic_instantiate(p, &p->generics[m->gen_index], args, nargs,
+                                   line);
+    if ((int)nargs != m->nparams)
+        sw_die(line, "method '%s.%s' expects %d arguments, got %u",
+               cd->name, m->name, m->nparams, nargs);
+    uint16_t flat[MAX_CALL_ARGS];
+    unsigned nf = 0;
+    flat[nf++] = self_wire;
+    for (unsigned i = 0; i < nargs; i++) {
+        SwVal a = sw_convert(p, args[i], m->ptypes[i], line);
+        if (a.n != sw_type_nvals(p, m->ptypes[i]))
+            sw_die(line, "argument %u of method '%s.%s' has the wrong shape",
+                   i, cd->name, m->name);
+        for (int j = 0; j < a.n; j++) {
+            if (nf == MAX_CALL_ARGS) sw_die(line, "too many flattened arguments");
+            flat[nf++] = a.w[j];
+        }
+    }
+    SwVal r = sw_call_flat(p, m->core, flat, nf, m->ret_type, NULL, 0, line);
+    sw_detach_return(p, m->ret_type, &r, line);
+    return r;
+}
+
+
+
+SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
+                                   SwFunc *m, SwVal self, int line) {
+    int self_n = sw_type_nvals(p, type_id);
+    if (self.n != self_n)
+        sw_die(line, "malformed %s self value", type_name);
+    if (m->is_mutating && p->in_value_method && !p->in_mutating_method)
+        sw_die(line, "mutating method '%s.%s' cannot be called from a non-mutating method",
+               type_name, m->name);
+    SwVal args[64];
+    unsigned nargs = 0;
+    sw_parse_call_args(p, args, &nargs, line);
+    if (m->is_generic)
+        m = sw_generic_instantiate(p, &p->generics[m->gen_index], args, nargs,
+                                   line);
+    if ((int)nargs != m->nparams)
+        sw_die(line, "method '%s.%s' expects %d arguments, got %u",
+               type_name, m->name, m->nparams, nargs);
+    uint16_t flat[MAX_CALL_ARGS];
+    unsigned nf = 0;
+    for (int j = 0; j < self_n; j++) {
+        if (nf == MAX_CALL_ARGS) sw_die(line, "too many flattened arguments");
+        flat[nf++] = self.w[j];
+    }
+    for (unsigned i = 0; i < nargs; i++) {
+        SwVal a = sw_convert(p, args[i], m->ptypes[i], line);
+        if (a.n != sw_type_nvals(p, m->ptypes[i]))
+            sw_die(line, "argument %u of method '%s.%s' has the wrong shape",
+                   i, type_name, m->name);
+        for (int j = 0; j < a.n; j++) {
+            if (nf == MAX_CALL_ARGS) sw_die(line, "too many flattened arguments");
+            flat[nf++] = a.w[j];
+        }
+    }
+    if (!m->is_mutating) {
+        SwVal r = sw_call_flat(p, m->core, flat, nf, m->ret_type, NULL, 0,
+                               line);
+        sw_detach_return(p, m->ret_type, &r, line);
+        return r;
+    }
+    if (!self.lv_var)
+        sw_die(line, "mutating method '%s.%s' requires a variable or field receiver",
+               type_name, m->name);
+    if (self.lv_off < 0 || self.lv_off + self_n > SW_MAX_WIRES)
+        sw_die(line, "mutating method receiver is out of bounds");
+    uint16_t buf = sw_call_raw(p, m->core, flat, nf, line);
+    uint8_t aux = sw_mem_aux_i64();
+    for (int j = 0; j < self_n; j++) {
+        uint16_t updated = sw_node(OP_MEM_LD, FLAG_PURE, aux, buf, WIRE_NONE,
+                                   WIRE_NONE, j * 8);
+        sw_write_slot(self.lv_var->slots[self.lv_off + j], updated);
+    }
+    int ret_n = sw_type_nvals(p, m->ret_type);
+    if (ret_n > SW_MAX_WIRES)
+        sw_die(line, "mutating method return exceeds the wire limit");
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = m->ret_type;
+    out.n = ret_n;
+    for (int j = 0; j < ret_n; j++)
+        out.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, aux, buf, WIRE_NONE,
+                           WIRE_NONE, (self_n + j) * 8);
+    sw_detach_return(p, m->ret_type, &out, line);
+    return out;
+}
+
+
+
+SwVal sw_class_load_field(SwiftParser *p, SwClass *cd, int fi,
+                                 uint16_t ptr, int line) {
+    int ft = cd->fields[fi].type;
+    int fn = sw_type_nvals(p, ft);
+    if (fn > SW_MAX_WIRES) sw_die(line, "class field exceeds the wire limit");
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = ft;
+    out.n = fn;
+    uint8_t aux = sw_mem_aux_i64();
+    for (int j = 0; j < fn; j++)
+        out.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, aux, ptr, WIRE_NONE,
+                           WIRE_NONE, (cd->field_off[fi] + j) * 8);
+    return out;
+}
+
+
+
+void sw_proto_case(SwiftParser *p, uint16_t tag_wire, int tag,
+                          SwFunc *impl, int ret_type, uint16_t ptr,
+                          int boxed_words, const uint16_t *argflat, unsigned narg,
+                          unsigned *result_slots, int nret, uint32_t end, int line) {
+    uint32_t match = cf_new_label(line);
+    uint32_t next = cf_new_label(line);
+    uint16_t cmp = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                           tag_wire, sw_const(tag), WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, cmp, WIRE_NONE, WIRE_NONE, (int32_t)match);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)match);
+    uint16_t flat[MAX_CALL_ARGS];
+    unsigned nf = 0;
+    if (boxed_words < 0) {
+        /* Classes are reference values: the receiver is the object pointer. */
+        flat[nf++] = ptr;
+    } else {
+        uint8_t aux = sw_mem_aux_i64();
+        for (int j = 0; j < boxed_words; j++) {
+            if (nf == MAX_CALL_ARGS) sw_die(line, "too many flattened arguments");
+            flat[nf++] = sw_node(OP_MEM_LD, FLAG_PURE, aux, ptr, WIRE_NONE,
+                                 WIRE_NONE, j * 8);
+        }
+    }
+    for (unsigned k = 0; k < narg; k++) {
+        if (nf == MAX_CALL_ARGS) sw_die(line, "too many flattened arguments");
+        flat[nf++] = argflat[k];
+    }
+    SwVal res = sw_call_flat(p, impl->core, flat, nf, ret_type, NULL, 0, line);
+    for (int j = 0; j < nret; j++) sw_write_slot(result_slots[j], res.w[j]);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
+}
+
+
+
+void sw_proto_case_mut_value(SwiftParser *p, uint16_t tag_wire, int tag,
+                                    SwFunc *impl, int ret_type, uint16_t ptr,
+                                    int self_n, const uint16_t *argflat, unsigned narg,
+                                    unsigned *result_slots, int nret,
+                                    unsigned updated_ptr_slot, uint32_t end, int line) {
+    (void)ret_type;
+    uint32_t match = cf_new_label(line);
+    uint32_t next = cf_new_label(line);
+    uint16_t cmp = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                           tag_wire, sw_const(tag), WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, cmp, WIRE_NONE, WIRE_NONE, (int32_t)match);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)match);
+    uint16_t flat[MAX_CALL_ARGS];
+    unsigned nf = 0;
+    uint8_t aux = sw_mem_aux_i64();
+    for (int j = 0; j < self_n; j++) {
+        if (nf == MAX_CALL_ARGS) sw_die(line, "too many flattened arguments");
+        flat[nf++] = sw_node(OP_MEM_LD, FLAG_PURE, aux, ptr, WIRE_NONE,
+                             WIRE_NONE, j * 8);
+    }
+    for (unsigned k = 0; k < narg; k++) {
+        if (nf == MAX_CALL_ARGS) sw_die(line, "too many flattened arguments");
+        flat[nf++] = argflat[k];
+    }
+    uint16_t buf = sw_call_raw(p, impl->core, flat, nf, line);
+    uint16_t box = sw_alloc_words(p, self_n, "protocol value", line);
+    for (int j = 0; j < self_n; j++) {
+        uint16_t w = sw_node(OP_MEM_LD, FLAG_PURE, aux, buf, WIRE_NONE,
+                             WIRE_NONE, j * 8);
+        sw_node(OP_MEM_ST, 0, aux, box, WIRE_NONE, w, j * 8);
+    }
+    sw_write_slot(updated_ptr_slot, box);
+    for (int j = 0; j < nret; j++) {
+        uint16_t w = sw_node(OP_MEM_LD, FLAG_PURE, aux, buf, WIRE_NONE,
+                             WIRE_NONE, (self_n + j) * 8);
+        sw_write_slot(result_slots[j], w);
+    }
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
+}
+
+
+
+void sw_proto_case_default(SwiftParser *p, uint16_t tag_wire, int tag,
+                                   SwFunc *impl, uint16_t ptr,
+                                   const uint16_t *argflat, unsigned narg,
+                                   unsigned *result_slots, int nret,
+                                   uint32_t end, int line) {
+    uint32_t match = cf_new_label(line);
+    uint32_t next = cf_new_label(line);
+    uint16_t cmp = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                           tag_wire, sw_const(tag), WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, cmp, WIRE_NONE, WIRE_NONE, (int32_t)match);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)match);
+    uint16_t flat[MAX_CALL_ARGS];
+    unsigned nf = 0;
+    flat[nf++] = tag_wire;
+    flat[nf++] = ptr;
+    for (unsigned k = 0; k < narg; k++) {
+        if (nf == MAX_CALL_ARGS) sw_die(line, "too many flattened protocol arguments");
+        flat[nf++] = argflat[k];
+    }
+    SwVal res = sw_call_flat(p, impl->core, flat, nf, impl->ret_type, NULL, 0, line);
+    for (int j = 0; j < nret; j++) sw_write_slot(result_slots[j], res.w[j]);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
+}
+
+
+
+/* S13b: instantiate a generic default implementation for the call's argument
+ * types, or return the concrete default core for a non-generic requirement. */
+SwFunc *sw_proto_default_impl(SwiftParser *p, SwFunc *orig, SwVal *args,
+                                     unsigned nargs, int line) {
+    if (!orig->is_generic) return orig;
+    return sw_generic_instantiate(p, &p->generics[orig->default_gen_index],
+                                  args, nargs, line);
+}
+
+
+
+SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
+                           SwVal receiver, SwVal *args, unsigned nargs, int line) {
+    SwFunc *orig_req = req;
+    SwFunc spec;
+    if (req->is_generic) {
+        SwGeneric *rg = &p->generics[req->gen_index];
+        int types[SW_MAX_GEN_PARAMS];
+        sw_generic_infer_types(p, rg, args, nargs, line, types);
+        spec = *req;
+        spec.is_generic = 0;
+        int flat = 0;
+        for (int i = 0; i < rg->nparams; i++) {
+            spec.ptypes[i] = sw_subst_type(p, rg->ptypes[i], types, rg->ntypes);
+            flat += sw_type_nvals(p, spec.ptypes[i]);
+        }
+        spec.ret_type = sw_subst_type(p, rg->ret_type, types, rg->ntypes);
+        if (flat + 2 > MAX_CALL_ARGS)
+            sw_die(line, "too many flattened protocol arguments");
+        req = &spec;
+    }
+    if ((int)nargs != req->nparams)
+        sw_die(line, "protocol method '%s.%s' expects %d arguments, got %u",
+               pr->name, req->name, req->nparams, nargs);
+    if (receiver.n != 2 || !sw_is_protocol(p, receiver.type))
+        sw_die(line, "malformed protocol value");
+    if (req->is_mutating && (!receiver.lv_var || receiver.lv_off < 0 ||
+                             receiver.lv_off + 2 > SW_MAX_WIRES))
+        sw_die(line, "mutating protocol method '%s.%s' requires a variable or field receiver",
+               pr->name, req->name);
+    uint16_t argflat[MAX_CALL_ARGS];
+    unsigned narg = 0;
+    for (unsigned i = 0; i < nargs; i++) {
+        SwVal a = sw_convert(p, args[i], req->ptypes[i], line);
+        if (a.n != sw_type_nvals(p, req->ptypes[i]))
+            sw_die(line, "protocol method argument %u has the wrong shape", i);
+        for (int j = 0; j < a.n; j++) {
+            if (narg + 1 >= MAX_CALL_ARGS)
+                sw_die(line, "too many flattened protocol arguments");
+            argflat[narg++] = a.w[j];
+        }
+    }
+    int nret = sw_type_nvals(p, req->ret_type);
+    if (nret > SW_MAX_WIRES) sw_die(line, "protocol return exceeds the wire limit");
+    unsigned result_slots[SW_MAX_WIRES];
+    for (int i = 0; i < nret; i++) {
+        result_slots[i] = sw_new_slot(p->core);
+        sw_write_slot(result_slots[i], sw_const(0));
+    }
+    unsigned updated_ptr_slot = 0;
+    if (req->is_mutating) {
+        updated_ptr_slot = sw_new_slot(p->core);
+        sw_write_slot(updated_ptr_slot, receiver.w[1]);
+    }
+    uint32_t end = cf_new_label(line);
+    int pr_idx = (int)(pr - p->protocols);
+    int found = 0;
+    SwFunc *def_impl = NULL;
+    for (int ci = 0; ci < p->class_count; ci++) {
+        SwClass *c = &p->classes[ci];
+        bool conforms = false;
+        for (int k = 0; k < c->nproto; k++)
+            if (c->protos[k] == pr_idx) { conforms = true; break; }
+        if (!conforms) continue;
+        int mi = sw_class_method_index(c, req->name);
+        if (mi < 0) {
+            if (!req->has_default)
+                sw_die(line, "class '%s' does not implement '%s.%s'",
+                       c->name, pr->name, req->name);
+            if (!def_impl)
+                def_impl = sw_proto_default_impl(p, orig_req, args, nargs, line);
+            sw_proto_case_default(p, receiver.w[0], SW_TAG_CLASS_BASE + ci,
+                                  def_impl, receiver.w[1], argflat, narg,
+                                  result_slots, nret, end, line);
+            found++;
+            continue;
+        }
+        SwFunc *impl = &c->methods[mi];
+        if (impl->is_generic)
+            impl = sw_generic_instantiate(p, &p->generics[impl->gen_index],
+                                          args, nargs, line);
+        sw_proto_case(p, receiver.w[0], SW_TAG_CLASS_BASE + ci,
+                      impl, req->ret_type, receiver.w[1], -1,
+                      argflat, narg, result_slots, nret, end, line);
+        found++;
+    }
+    for (int si = 0; si < p->struct_count; si++) {
+        SwStruct *sd = &p->structs[si];
+        if (sd->is_tuple) continue;
+        bool conforms = false;
+        for (int k = 0; k < sd->nproto; k++)
+            if (sd->protos[k] == pr_idx) { conforms = true; break; }
+        if (!conforms) continue;
+        int mi = sw_struct_method_index(sd, req->name);
+        if (mi < 0) {
+            if (!req->has_default)
+                sw_die(line, "struct '%s' does not implement '%s.%s'",
+                       sd->name, pr->name, req->name);
+            if (!def_impl)
+                def_impl = sw_proto_default_impl(p, orig_req, args, nargs, line);
+            sw_proto_case_default(p, receiver.w[0], SW_TAG_STRUCT_BASE + si,
+                                  def_impl, receiver.w[1], argflat, narg,
+                                  result_slots, nret, end, line);
+            found++;
+            continue;
+        }
+        SwFunc *impl = &sd->methods[mi];
+        if (impl->is_generic)
+            impl = sw_generic_instantiate(p, &p->generics[impl->gen_index],
+                                          args, nargs, line);
+        int self_n = sw_type_nvals(p, sd->type_id);
+        if (req->is_mutating) {
+            if (!impl->is_mutating)
+                sw_die(line, "struct '%s' method '%s' must be mutating",
+                       sd->name, req->name);
+            sw_proto_case_mut_value(p, receiver.w[0], SW_TAG_STRUCT_BASE + si,
+                                    impl, req->ret_type, receiver.w[1], self_n,
+                                    argflat, narg, result_slots, nret,
+                                    updated_ptr_slot, end, line);
+        } else {
+            sw_proto_case(p, receiver.w[0], SW_TAG_STRUCT_BASE + si,
+                          impl, req->ret_type, receiver.w[1], self_n,
+                          argflat, narg, result_slots, nret, end, line);
+        }
+        found++;
+    }
+    for (int ei = 0; ei < p->enum_count; ei++) {
+        SwEnum *en = &p->enums[ei];
+        bool conforms = false;
+        for (int k = 0; k < en->nproto; k++)
+            if (en->protos[k] == pr_idx) { conforms = true; break; }
+        if (!conforms) continue;
+        int mi = sw_enum_method_index(en, req->name);
+        if (mi < 0) {
+            if (!req->has_default)
+                sw_die(line, "enum '%s' does not implement '%s.%s'",
+                       en->name, pr->name, req->name);
+            if (!def_impl)
+                def_impl = sw_proto_default_impl(p, orig_req, args, nargs, line);
+            sw_proto_case_default(p, receiver.w[0], SW_TAG_ENUM_BASE + ei,
+                                  def_impl, receiver.w[1], argflat, narg,
+                                  result_slots, nret, end, line);
+            found++;
+            continue;
+        }
+        SwFunc *impl = &en->methods[mi];
+        if (impl->is_generic)
+            impl = sw_generic_instantiate(p, &p->generics[impl->gen_index],
+                                          args, nargs, line);
+        int self_n = sw_type_nvals(p, en->type_id);
+        if (req->is_mutating) {
+            if (!impl->is_mutating)
+                sw_die(line, "enum '%s' method '%s' must be mutating",
+                       en->name, req->name);
+            sw_proto_case_mut_value(p, receiver.w[0], SW_TAG_ENUM_BASE + ei,
+                                    impl, req->ret_type, receiver.w[1], self_n,
+                                    argflat, narg, result_slots, nret,
+                                    updated_ptr_slot, end, line);
+        } else {
+            sw_proto_case(p, receiver.w[0], SW_TAG_ENUM_BASE + ei,
+                          impl, req->ret_type, receiver.w[1], self_n,
+                          argflat, narg, result_slots, nret, end, line);
+        }
+        found++;
+    }
+    if (!found)
+        sw_die(line, "protocol '%s' has no conforming type", pr->name);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
+    if (req->is_mutating) {
+        uint16_t new_ptr = sw_read_slot(updated_ptr_slot);
+        sw_write_slot(receiver.lv_var->slots[receiver.lv_off], receiver.w[0]);
+        sw_write_slot(receiver.lv_var->slots[receiver.lv_off + 1], new_ptr);
+    }
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = req->ret_type;
+    out.n = nret;
+    for (int i = 0; i < nret; i++) out.w[i] = sw_read_slot(result_slots[i]);
+    sw_detach_return(p, req->ret_type, &out, line);
+    return out;
+}
+
+
+
+SwProtocol *sw_proto_default_for_type(SwiftParser *p, int type,
+                                              const char *name, SwFunc **out) {
+    if (type < 0) return NULL;
+    int *protos = NULL;
+    int nproto = 0;
+    SwType *t = &p->types[type];
+    if (t->kind == SW_T_CLASS) {
+        protos = p->classes[t->ref].protos;
+        nproto = p->classes[t->ref].nproto;
+    } else if (t->kind == SW_T_STRUCT) {
+        protos = p->structs[t->ref].protos;
+        nproto = p->structs[t->ref].nproto;
+    } else if (t->kind == SW_T_ENUM) {
+        protos = p->enums[t->ref].protos;
+        nproto = p->enums[t->ref].nproto;
+    } else {
+        return NULL;
+    }
+    for (int i = 0; i < nproto; i++) {
+        SwProtocol *pr = &p->protocols[protos[i]];
+        int mi = sw_protocol_method_index(pr, name);
+        if (mi >= 0 && pr->methods[mi].has_default) {
+            *out = &pr->methods[mi];
+            return pr;
+        }
+    }
+    return NULL;
+}
+
+
+
+SwVal sw_concrete_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
+                                    SwVal self, int line) {
+    if (req->is_mutating)
+        sw_die(line, "mutating default protocol methods are not in the S4d subset");
+    SwVal args[64];
+    unsigned nargs = 0;
+    sw_parse_call_args(p, args, &nargs, line);
+    SwVal receiver;
+    memset(&receiver, 0, sizeof(receiver));
+    receiver.type = pr->type_id;
+    receiver.n = 2;
+    receiver.w[0] = sw_const(sw_type_tag(p, self.type));
+    if (sw_is_class(p, self.type)) {
+        if (self.n != 1) sw_die(line, "malformed class value");
+        receiver.w[1] = self.w[0];
+    } else {
+        int self_n = sw_type_nvals(p, self.type);
+        if (self.n != self_n) sw_die(line, "malformed value for default method");
+        uint16_t box = sw_alloc_words(p, self_n, pr->name, line);
+        uint8_t aux = sw_mem_aux_i64();
+        for (int j = 0; j < self_n; j++)
+            sw_node(OP_MEM_ST, 0, aux, box, WIRE_NONE, self.w[j], j * 8);
+        receiver.w[1] = box;
+    }
+    return sw_proto_call(p, pr, req, receiver, args, nargs, line);
+}
+
+
+
+SwVal sw_proto_get_property(SwiftParser *p, SwProtocol *pr, SwProtoProp *prop,
+                                   SwVal receiver, int line) {
+    if (receiver.n != 2 || !sw_is_protocol(p, receiver.type))
+        sw_die(line, "malformed protocol value");
+    int n = sw_type_nvals(p, prop->type);
+    if (n > SW_MAX_WIRES) sw_die(line, "protocol property exceeds the wire limit");
+    unsigned result_slots[SW_MAX_WIRES];
+    for (int i = 0; i < n; i++) {
+        result_slots[i] = sw_new_slot(p->core);
+        sw_write_slot(result_slots[i], sw_const(0));
+    }
+    uint32_t end = cf_new_label(line);
+    int pr_idx = (int)(pr - p->protocols);
+    uint16_t tag_wire = receiver.w[0];
+    uint16_t ptr = receiver.w[1];
+    int found = 0;
+    for (int ci = 0; ci < p->class_count; ci++) {
+        SwClass *c = &p->classes[ci];
+        bool conforms = false;
+        for (int k = 0; k < c->nproto; k++)
+            if (c->protos[k] == pr_idx) { conforms = true; break; }
+        if (!conforms) continue;
+        int fi = sw_class_field_index(c, prop->name);
+        if (fi < 0)
+            sw_die(line, "class '%s' does not implement '%s.%s'",
+                   c->name, pr->name, prop->name);
+        uint32_t match = cf_new_label(line), next = cf_new_label(line);
+        uint16_t cmp = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                               tag_wire, sw_const(SW_TAG_CLASS_BASE + ci), WIRE_NONE, 0);
+        sw_node(OP_BRNZ, 0, 0, cmp, WIRE_NONE, WIRE_NONE, (int32_t)match);
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)match);
+        SwVal fv = sw_class_load_field(p, c, fi, ptr, line);
+        for (int j = 0; j < n; j++) sw_write_slot(result_slots[j], fv.w[j]);
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
+        found++;
+    }
+    for (int si = 0; si < p->struct_count; si++) {
+        SwStruct *sd = &p->structs[si];
+        if (sd->is_tuple) continue;
+        bool conforms = false;
+        for (int k = 0; k < sd->nproto; k++)
+            if (sd->protos[k] == pr_idx) { conforms = true; break; }
+        if (!conforms) continue;
+        int fi = -1;
+        for (int k = 0; k < sd->nfields; k++)
+            if (!strcmp(sd->fields[k].name, prop->name)) { fi = k; break; }
+        if (fi < 0)
+            sw_die(line, "struct '%s' does not implement '%s.%s'",
+                   sd->name, pr->name, prop->name);
+        uint32_t match = cf_new_label(line), next = cf_new_label(line);
+        uint16_t cmp = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                               tag_wire, sw_const(SW_TAG_STRUCT_BASE + si), WIRE_NONE, 0);
+        sw_node(OP_BRNZ, 0, 0, cmp, WIRE_NONE, WIRE_NONE, (int32_t)match);
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)match);
+        uint8_t aux = sw_mem_aux_i64();
+        for (int j = 0; j < n; j++) {
+            uint16_t w = sw_node(OP_MEM_LD, FLAG_PURE, aux, ptr, WIRE_NONE,
+                                 WIRE_NONE, (sd->field_off[fi] + j) * 8);
+            sw_write_slot(result_slots[j], w);
+        }
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
+        found++;
+    }
+    if (!found)
+        sw_die(line, "protocol '%s' property '%s' has no conforming type",
+               pr->name, prop->name);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = prop->type;
+    out.n = n;
+    for (int i = 0; i < n; i++) out.w[i] = sw_read_slot(result_slots[i]);
+    return out;
+}
+
+
+
+uint16_t sw_proto_set_property(SwiftParser *p, SwProtocol *pr, SwProtoProp *prop,
+                                      SwVal receiver, SwVal value, int line) {
+    if (receiver.n != 2 || !sw_is_protocol(p, receiver.type))
+        sw_die(line, "malformed protocol value");
+    int n = sw_type_nvals(p, prop->type);
+    if (value.n != n) sw_die(line, "protocol property value has the wrong shape");
+    value = sw_copy_aggregate_field(p, value, prop->type, line);
+    unsigned ptr_slot = sw_new_slot(p->core);
+    sw_write_slot(ptr_slot, receiver.w[1]);
+    uint32_t end = cf_new_label(line);
+    int pr_idx = (int)(pr - p->protocols);
+    uint16_t tag_wire = receiver.w[0];
+    uint16_t ptr = receiver.w[1];
+    uint8_t aux = sw_mem_aux_i64();
+    int found = 0;
+    for (int ci = 0; ci < p->class_count; ci++) {
+        SwClass *c = &p->classes[ci];
+        bool conforms = false;
+        for (int k = 0; k < c->nproto; k++)
+            if (c->protos[k] == pr_idx) { conforms = true; break; }
+        if (!conforms) continue;
+        int fi = sw_class_field_index(c, prop->name);
+        if (fi < 0)
+            sw_die(line, "class '%s' does not implement '%s.%s'",
+                   c->name, pr->name, prop->name);
+        uint32_t match = cf_new_label(line), next = cf_new_label(line);
+        uint16_t cmp = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                               tag_wire, sw_const(SW_TAG_CLASS_BASE + ci), WIRE_NONE, 0);
+        sw_node(OP_BRNZ, 0, 0, cmp, WIRE_NONE, WIRE_NONE, (int32_t)match);
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)match);
+        for (int j = 0; j < n; j++)
+            sw_node(OP_MEM_ST, 0, aux, ptr, WIRE_NONE, value.w[j],
+                    (c->field_off[fi] + j) * 8);
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
+        found++;
+    }
+    for (int si = 0; si < p->struct_count; si++) {
+        SwStruct *sd = &p->structs[si];
+        if (sd->is_tuple) continue;
+        bool conforms = false;
+        for (int k = 0; k < sd->nproto; k++)
+            if (sd->protos[k] == pr_idx) { conforms = true; break; }
+        if (!conforms) continue;
+        int fi = -1;
+        for (int k = 0; k < sd->nfields; k++)
+            if (!strcmp(sd->fields[k].name, prop->name)) { fi = k; break; }
+        if (fi < 0)
+            sw_die(line, "struct '%s' does not implement '%s.%s'",
+                   sd->name, pr->name, prop->name);
+        int self_n = sw_type_nvals(p, sd->type_id);
+        uint32_t match = cf_new_label(line), next = cf_new_label(line);
+        uint16_t cmp = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                               tag_wire, sw_const(SW_TAG_STRUCT_BASE + si), WIRE_NONE, 0);
+        sw_node(OP_BRNZ, 0, 0, cmp, WIRE_NONE, WIRE_NONE, (int32_t)match);
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)match);
+        uint16_t words[SW_MAX_WIRES];
+        for (int j = 0; j < self_n; j++)
+            words[j] = sw_node(OP_MEM_LD, FLAG_PURE, aux, ptr, WIRE_NONE,
+                               WIRE_NONE, j * 8);
+        for (int j = 0; j < n; j++)
+            words[sd->field_off[fi] + j] = value.w[j];
+        uint16_t box = sw_alloc_words(p, self_n, sd->name, line);
+        for (int j = 0; j < self_n; j++)
+            sw_node(OP_MEM_ST, 0, aux, box, WIRE_NONE, words[j], j * 8);
+        sw_write_slot(ptr_slot, box);
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
+        found++;
+    }
+    if (!found)
+        sw_die(line, "protocol '%s' property '%s' has no conforming type",
+               pr->name, prop->name);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
+    return sw_read_slot(ptr_slot);
+}
+
+
+
+uint16_t sw_scalar(SwiftParser *p, SwVal v, const char *where, int line) {
+    if (v.n != 1 || sw_is_struct(p, v.type))
+        sw_die(line, "%s requires a scalar value", where);
+    if (sw_is_array(p, v.type))
+        sw_die(line, "%s cannot use an array value", where);
+    if (sw_is_optional(p, v.type))
+        sw_die(line, "%s cannot use an optional value; unwrap it with ! or ??", where);
+    return v.w[0];
+}
+
+
+
+uint16_t sw_int_wire(SwiftParser *p, SwVal v, const char *where, int line) {
+    if (v.n != 1 || sw_is_struct(p, v.type))
+        sw_die(line, "%s requires a scalar value", where);
+    if (sw_is_array(p, v.type))
+        sw_die(line, "%s cannot use an array value", where);
+    if (sw_is_optional(p, v.type))
+        sw_die(line, "%s cannot use an optional value; unwrap it with ! or ??", where);
+    if (sw_is_bool(p, v.type))
+        sw_die(line, "%s requires an Int value", where);
+    return v.w[0];
+}
+
+
+
+void sw_actor_prepare_args(SwiftParser *p, SwActor *ac, SwFunc *f,
+                                  SwVal *args, unsigned nargs, int line,
+                                  uint16_t *flat) {
+    int expected = f ? f->nparams : 0;
+    if ((int)nargs != expected)
+        sw_die(line, "actor '%s' method expects %d arguments, got %u",
+               ac->name, expected, nargs);
+    for (unsigned i = 0; i < nargs; i++) {
+        SwVal a = sw_convert(p, args[i], SW_TYPE_INT, line);
+        flat[i] = sw_int_wire(p, a, "actor argument", line);
+    }
+}
+
+
+
+uint16_t sw_actor_roundtrip(SwiftParser *p, uint32_t mbox_off,
+                                   int method_id, const uint16_t *flat,
+                                   unsigned nargs, int line) {
+    uint16_t token = sw_actor_next_token(p);
+    sw_actor_send_request(p, mbox_off, method_id, token, flat, nargs, line);
+    return sw_actor_await_token(p, token, line);
+}
+
+
+
+void sw_actor_send_method(SwiftParser *p, SwActor *ac, int method_id,
+                                 uint16_t handle, const uint16_t *flat,
+                                 unsigned nargs, uint16_t token, int line) {
+    uint32_t end = cf_new_label(line);
+    for (int k = 0; k < ac->ninstances; k++) {
+        uint32_t match = cf_new_label(line);
+        uint32_t next = cf_new_label(line);
+        uint16_t hk = sw_const(k);
+        cf_ir_set_node_bits(hk, 64, false);
+        uint16_t cmp = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                               handle, hk, WIRE_NONE, 0);
+        sw_node(OP_BRNZ, 0, 0, cmp, WIRE_NONE, WIRE_NONE, (int32_t)match);
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)match);
+        sw_actor_send_request(p, ac->inst[k].mbox_off, method_id, token,
+                              flat, nargs, line);
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
+    }
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
+}
+
+
+
+SwVal sw_actor_construct(SwiftParser *p, SwActor *ac, int line) {
+    if (!p->in_top_level)
+        sw_die(line, "actor construction is only supported at top level in the S5b subset");
+    if (ac->next_construct >= ac->ninstances)
+        sw_die(line, "internal actor instance mismatch for '%s'", ac->name);
+    int id = ac->next_construct++;
+    uint32_t mbox = ac->inst[id].mbox_off;
+    SwVal args[64];
+    unsigned nargs = 0;
+    sw_parse_call_args(p, args, &nargs, line);
+    SwFunc *init = ac->has_init ? &ac->init : NULL;
+    uint16_t flat[64];
+    sw_actor_prepare_args(p, ac, init, args, nargs, line, flat);
+    (void)sw_actor_roundtrip(p, mbox, 0, flat, nargs, line);
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = ac->type_id;
+    out.n = 1;
+    out.w[0] = sw_const(id);
+    return out;
+}
+
+
+
+SwVal sw_actor_call_method(SwiftParser *p, SwActor *ac, SwFunc *m,
+                                  int mi, SwVal receiver, int line) {
+    if (!p->in_top_level)
+        sw_die(line, "actor calls are only supported at top level in the S5b subset");
+    if (receiver.n != 1)
+        sw_die(line, "malformed actor value");
+    SwVal args[64];
+    unsigned nargs = 0;
+    sw_parse_call_args(p, args, &nargs, line);
+    uint16_t flat[64];
+    sw_actor_prepare_args(p, ac, m, args, nargs, line, flat);
+    uint16_t handle = sw_actor_norm(receiver.w[0], 64, false);
+    if (ac->ninstances == 0)
+        sw_die(line, "actor '%s' has no constructed instances", ac->name);
+    uint16_t token = sw_actor_next_token(p);
+    sw_actor_send_method(p, ac, mi + 1, handle, flat, nargs, token, line);
+    uint16_t ret = sw_actor_await_token(p, token, line);
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = m->ret_type;
+    out.n = 1;
+    out.w[0] = ret;
+    return out;
+}
+
+
+
+uint16_t sw_bool_wire(SwiftParser *p, SwVal v, const char *where, int line) {
+    if (v.n != 1 || sw_is_struct(p, v.type))
+        sw_die(line, "%s requires a Bool value", where);
+    if (sw_is_array(p, v.type))
+        sw_die(line, "%s cannot use an array value", where);
+    if (sw_is_optional(p, v.type))
+        sw_die(line, "%s cannot use an optional value; unwrap it with ! or ??", where);
+    if (!sw_is_bool(p, v.type))
+        sw_die(line, "%s requires a Bool value", where);
+    return v.w[0];
+}
+
+
+
+uint16_t sw_cond(SwiftParser *p, SwVal v, int line) {
+    if (v.n != 1 || sw_is_struct(p, v.type))
+        sw_die(line, "condition must be a Bool value");
+    if (sw_is_array(p, v.type))
+        sw_die(line, "condition cannot be an array");
+    if (sw_is_optional(p, v.type))
+        sw_die(line, "condition cannot be an optional; use 'if let' or unwrap it");
+    if (!sw_is_bool(p, v.type))
+        sw_die(line, "condition must be a Bool value");
+    return v.w[0];
+}
+
+
+
+int sw_enum_case_index(SwiftParser *p, SwEnum *en, const char *name, int line) {
+    (void)p;
+    for (int i = 0; i < en->ncases; i++)
+        if (!strcmp(en->cases[i].name, name)) return i;
+    sw_die(line, "enum '%s' has no case '%s'", en->name, name);
+    return -1;
+}
+
+
+
+SwVal sw_enum_value(SwiftParser *p, SwEnum *en, int ci, int line) {
+    SwEnumCase *ec = &en->cases[ci];
+    SwVal v;
+    memset(&v, 0, sizeof(v));
+    v.type = en->type_id;
+    if (!en->has_payload) {
+        v.n = 1;
+        v.w[0] = sw_const(ec->value);
+        return v;
+    }
+    v.n = 1 + en->payload_nvals;
+    v.w[0] = sw_const(ec->value);
+    for (int i = 0; i < en->payload_nvals; i++) v.w[1 + i] = sw_const(0);
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+        if (ec->nfields == 0)
+            sw_die(line, "enum case '%s' has no payload", ec->name);
+        sw_next(&p->lex);
+        int ai = 0;
+        if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")"))) {
+            for (;;) {
+                if (ai >= ec->nfields)
+                    sw_die(line, "too many payload values for '%s'", ec->name);
+                SwSave save = {p->lex.pos, p->lex.line, p->lex.t};
+                if (p->lex.t.kind == SW_ID) {
+                    sw_next(&p->lex);
+                    if (!sw_accept_sym(p, ":")) {
+                        p->lex.pos = save.pos;
+                        p->lex.line = save.line;
+                        p->lex.t = save.t;
+                    }
+                }
+                SwVal arg = sw_expr(p, 1);
+                arg = sw_convert(p, arg, ec->field_types[ai], line);
+                int fn = sw_type_nvals(p, ec->field_types[ai]);
+                if (arg.n != fn)
+                    sw_die(line, "enum payload has the wrong shape");
+                arg = sw_copy_aggregate_field(p, arg, ec->field_types[ai], line);
+                for (int j = 0; j < fn; j++)
+                    v.w[1 + ec->field_off[ai] + j] = arg.w[j];
+                ai++;
+                if (!sw_accept_sym(p, ",")) break;
+            }
+        }
+        sw_expect_sym(p, ")");
+        if (ai != ec->nfields)
+            sw_die(line, "case '%s' expects %d payload value(s), got %d",
+                   ec->name, ec->nfields, ai);
+    } else if (ec->nfields > 0) {
+        sw_die(line, "case '%s' requires %d payload value(s)",
+               ec->name, ec->nfields);
+    }
+    return v;
+}
+
+
+
+uint16_t sw_range_bound(SwiftParser *p, SwVal range, int index,
+                              const char *what, int line) {
+    if (range.n != 2)
+        sw_die(line, "malformed range value");
+    SwVal bound;
+    memset(&bound, 0, sizeof(bound));
+    bound.type = SW_TYPE_INT;
+    bound.n = 1;
+    bound.w[0] = range.w[index];
+    return sw_int_wire(p, bound, what, line);
+}
+
+
+
+void sw_array_slice_copy(SwiftParser *p, uint16_t dest, uint16_t src,
+                                   uint16_t start, uint16_t count, int line) {
+    unsigned idx_slot = sw_new_slot(p->core);
+    sw_write_slot(idx_slot, sw_const(0));
+    uint32_t loop = cf_new_label(line);
+    uint32_t done = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+    uint16_t idx = sw_read_slot(idx_slot);
+    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT,
+                            idx, count, WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    uint16_t src_idx = sw_node(OP_ADD, FLAG_PURE, 0, start, idx,
+                               WIRE_NONE, 0);
+    uint16_t src_addr = sw_array_elem_addr(p, src, src_idx, line);
+    uint16_t word = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), src_addr,
+                            WIRE_NONE, WIRE_NONE, 0);
+    uint16_t dst_addr = sw_array_elem_addr(p, dest, idx, line);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), dst_addr, WIRE_NONE, word, 0);
+    uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, idx, sw_const(1),
+                            WIRE_NONE, 0);
+    sw_write_slot(idx_slot, next);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+}
+
+
+
+SwVal sw_array_slice(SwiftParser *p, SwVal array, SwVal range, int line) {
+    if (!sw_is_array(p, array.type) || !sw_is_range(p, range.type))
+        sw_die(line, "malformed array slice");
+    if (array.n != 2 || range.n != 2)
+        sw_die(line, "malformed array slice value");
+    int inclusive = p->types[range.type].inner != 0;
+    uint16_t start = sw_range_bound(p, range, 0, "slice start", line);
+    uint16_t end = sw_range_bound(p, range, 1, "slice end", line);
+    uint16_t count = sw_node(OP_SUB, FLAG_PURE, 0, end, start, WIRE_NONE, 0);
+    if (inclusive)
+        count = sw_node(OP_ADD, FLAG_PURE, 0, count, sw_const(1),
+                        WIRE_NONE, 0);
+    long long lo, hi, n;
+    int have_bounds = sw_const_eval(start, &lo, 0) && sw_const_eval(end, &hi, 0);
+    int capacity = p->types[array.type].inner;
+    if (have_bounds && capacity > 0) {
+        if (inclusive) {
+            if (lo < 0 || hi < lo - 1 || hi >= capacity)
+                sw_die(line, "constant array slice is out of bounds");
+        } else {
+            if (lo < 0 || hi < lo || hi > capacity)
+                sw_die(line, "constant array slice is out of bounds");
+        }
+    }
+    if (sw_const_eval(count, &n, 0) && (n < 0 || n > SW_MAX_ARRAY))
+        sw_die(line, "array slice result exceeds the %d-element limit",
+               SW_MAX_ARRAY);
+    uint32_t off = sw_array_alloc_site(p, SW_MAX_ARRAY, "array slice", line);
+    uint16_t dest = sw_glob_addr(off);
+    sw_array_slice_copy(p, dest, array.w[0], start, count, line);
+    int type = sw_type_intern(p, SW_T_ARRAY, SW_TYPE_INT, 0);
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = type;
+    out.n = 2;
+    out.w[0] = dest;
+    out.w[1] = count;
+    return out;
+}
+
+
+
+SwVal sw_array_literal(SwiftParser *p) {
+    int line = p->lex.t.line;
+    if (p->in_actor_method)
+        sw_die(line, "arrays in actor methods are not in the S6a subset");
+    if (sw_actor_total_instances(p) > 0)
+        sw_die(line, "arrays and actors in one program are not in the S6a subset");
+    sw_next(&p->lex);                       /* [ */
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "]"))
+        sw_die(line, "empty array literals are not in the S6a subset");
+    SwVal items[SW_MAX_ARRAY];
+    int n = 0;
+    for (;;) {
+        if (n == SW_MAX_ARRAY)
+            sw_die(line, "array literal exceeds the %d-element limit",
+                   SW_MAX_ARRAY);
+        SwVal item = sw_expr(p, 1);
+        items[n++] = sw_convert(p, item, SW_TYPE_INT, line);
+        if (!sw_accept_sym(p, ",")) break;
+    }
+    sw_expect_sym(p, "]");
+    int type = sw_type_intern(p, SW_T_ARRAY, SW_TYPE_INT, n);
+    uint32_t off = sw_array_alloc_site(p, n, "array literal", line);
+    uint16_t base = sw_glob_addr(off);
+    uint8_t aux = sw_mem_aux_i64();
+    for (int i = 0; i < n; i++) {
+        uint16_t word = sw_int_wire(p, items[i], "array literal element", line);
+        sw_node(OP_MEM_ST, 0, aux, base, WIRE_NONE, word, i * 8);
+    }
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = type;
+    out.n = 2;
+    out.w[0] = base;
+    out.w[1] = sw_const(n);
+    return out;
+}
+
+
+
+SwVal sw_primary(SwiftParser *p) {
+    SwToken tok = p->lex.t;
+    int line = tok.line;
+    if (tok.kind == SW_STR)
+        return sw_string_literal_expr(p, tok);
+    if (tok.kind == SW_INT) {
+        sw_next(&p->lex);
+        SwVal v;
+        memset(&v, 0, sizeof(v));
+        v.type = 0;
+        v.n = 1;
+        v.w[0] = sw_const(tok.value);
+        return v;
+    }
+    if (tok.kind == SW_SYM && !strcmp(tok.text, "["))
+        return sw_array_literal(p);
+    if (tok.kind == SW_SYM && strcmp(tok.text, "(") == 0) {
+        sw_next(&p->lex);
+        SwVal first = sw_expr(p, 1);
+        if (sw_accept_sym(p, ",")) {
+            SwVal parts[SW_MAX_FIELDS];
+            int n = 0;
+            parts[n++] = first;
+            for (;;) {
+                if (n == SW_MAX_FIELDS) sw_die(line, "tuple has too many elements");
+                if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")")) break;
+                parts[n++] = sw_expr(p, 1);
+                if (!sw_accept_sym(p, ",")) break;
+            }
+            sw_expect_sym(p, ")");
+            int tps[SW_MAX_FIELDS];
+            for (int i = 0; i < n; i++) {
+                if (parts[i].type < 0)
+                    sw_die(line, "cannot infer a tuple element type from 'nil'");
+                tps[i] = parts[i].type;
+            }
+            int tt = sw_tuple_type(p, tps, n, line);
+            SwStruct *sd = &p->structs[p->types[tt].ref];
+            SwVal out;
+            memset(&out, 0, sizeof(out));
+            out.type = tt;
+            out.n = sd->total_nvals;
+            for (int i = 0; i < n; i++) {
+                SwVal cv = sw_convert(p, parts[i], sd->fields[i].type, line);
+                int fn = sw_type_nvals(p, sd->fields[i].type);
+                if (cv.n != fn) sw_die(line, "tuple element has the wrong shape");
+                cv = sw_copy_aggregate_field(p, cv, sd->fields[i].type, line);
+                for (int j = 0; j < fn; j++)
+                    out.w[sd->field_off[i] + j] = cv.w[j];
+            }
+            return out;
+        }
+        sw_expect_sym(p, ")");
+        return first;
+    }
+    if (tok.kind == SW_SYM && strcmp(tok.text, ".") == 0) {
+        sw_next(&p->lex);
+        if (p->lex.t.kind != SW_ID)
+            sw_die(tok.line, "expected an enum case or optional constructor after '.'");
+        char name[48];
+        snprintf(name, sizeof(name), "%s", p->lex.t.text);
+        int ln = p->lex.t.line;
+        sw_next(&p->lex);
+        if (!strcmp(name, "none")) {
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))
+                sw_die(ln, "'.none' does not take an argument");
+            SwVal v;
+            memset(&v, 0, sizeof(v));
+            v.type = SW_TYPE_DOT_NONE;
+            v.n = 1;
+            v.w[0] = sw_const(0);
+            return v;
+        }
+        if (!strcmp(name, "some")) {
+            sw_expect_sym(p, "(");
+            SwVal inner = sw_expr(p, 1);
+            sw_expect_sym(p, ")");
+            if (inner.type == SW_TYPE_NIL || inner.type == SW_TYPE_DOT_NONE) {
+                SwVal v;
+                memset(&v, 0, sizeof(v));
+                v.type = SW_TYPE_SOME;
+                v.n = 1;
+                v.w[0] = sw_const(0);
+                v.some_depth = 1;
+                v.some_base = inner.type;
+                return v;
+            }
+            if (inner.type == SW_TYPE_SOME) {
+                SwVal v = inner;
+                v.some_depth++;
+                return v;
+            }
+            if (inner.type < 0)
+                sw_die(ln, "invalid value in '.some(...)'");
+            int inner_n = sw_type_nvals(p, inner.type);
+            if (inner.n != inner_n)
+                sw_die(ln, "'.some(...)' payload has the wrong shape");
+            int opt = sw_type_intern(p, SW_T_OPTIONAL, 0, inner.type);
+            SwVal v;
+            memset(&v, 0, sizeof(v));
+            v.type = opt;
+            v.n = 1 + inner_n;
+            v.w[0] = sw_const(1);
+            for (int i = 0; i < inner_n; i++) v.w[1 + i] = inner.w[i];
+            return v;
+        }
+        int found = -1, found_ci = -1;
+        for (int i = 0; i < p->enum_count; i++)
+            for (int j = 0; j < p->enums[i].ncases; j++)
+                if (!strcmp(p->enums[i].cases[j].name, name)) {
+                    if (found >= 0) sw_die(ln, "ambiguous enum case '.%s'", name);
+                    found = i;
+                    found_ci = j;
+                }
+        if (found < 0) sw_die(ln, "unknown enum case '.%s'", name);
+        return sw_enum_value(p, &p->enums[found], found_ci, ln);
+    }
+    if (tok.kind == SW_ID) {
+        if (!strcmp(tok.text, "true") || !strcmp(tok.text, "false")) {
+            sw_next(&p->lex);
+            SwVal v;
+            memset(&v, 0, sizeof(v));
+            v.type = SW_TYPE_BOOL;
+            v.n = 1;
+            v.w[0] = sw_const(!strcmp(tok.text, "true") ? 1 : 0);
+            return v;
+        }
+        if (!strcmp(tok.text, "nil")) {
+            sw_next(&p->lex);
+            SwVal v;
+            memset(&v, 0, sizeof(v));
+            v.type = -1;
+            v.n = 1;
+            v.w[0] = sw_const(0);
+            return v;
+        }
+        sw_next(&p->lex);
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<") &&
+            sw_generic(p, tok.text) && !sw_find_var(p, tok.text))
+            sw_die(tok.line, "explicit generic arguments are not in the S8a subset");
+        /* S7d: String(Int) decimal conversion. */
+        if (!strcmp(tok.text, "String") && p->lex.t.kind == SW_SYM &&
+            !strcmp(p->lex.t.text, "(") && !sw_find_var(p, "String")) {
+            int sline = p->lex.t.line;
+            SwVal args[64];
+            unsigned nargs = 0;
+            sw_parse_call_args(p, args, &nargs, sline);
+            if (nargs != 1)
+                sw_die(sline, "String(...) expects 1 argument, got %u", nargs);
+            SwVal v = sw_convert(p, args[0], SW_TYPE_INT, sline);
+            uint16_t w = sw_int_wire(p, v, "String(...)", sline);
+            return sw_int_to_string(p, w, sline);
+        }
+        /* S8c: generic type construction and generic enum cases. */
+        SwGenericType *gtype = sw_gen_type_find(p, tok.text);
+        if (gtype && !sw_find_var(p, tok.text)) {
+            int is_lt = p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<");
+            int is_lp = p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(");
+            int is_dot = p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".");
+            if (is_lt || is_lp || is_dot) {
+                int tid = -1;
+                if (is_lt) tid = sw_parse_generic_type_args(p, gtype, tok.line);
+                if (gtype->kind == 1) {
+                    if (tid < 0 && !is_lp)
+                        sw_die(tok.line, "generic struct '%s' must be initialized",
+                               gtype->name);
+                    return sw_generic_struct_construct(p, gtype, tid, tok.line);
+                }
+                if (gtype->kind == 3) {
+                    if (tid < 0 && !is_lp)
+                        sw_die(tok.line, "generic class '%s' must be initialized",
+                               gtype->name);
+                    return sw_generic_class_construct(p, gtype, tid, tok.line);
+                }
+                if (tid < 0)
+                    sw_die(tok.line,
+                           "generic enum '%s' requires explicit type arguments in the S8c subset",
+                           gtype->name);
+                if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")))
+                    sw_die(tok.line,
+                           "expected enum case after generic enum type '%s'",
+                           gtype->name);
+                sw_next(&p->lex);
+                if (p->lex.t.kind != SW_ID)
+                    sw_die(p->lex.t.line, "expected an enum case after '.'");
+                int ln = p->lex.t.line;
+                SwEnum *genen = &p->enums[p->types[tid].ref];
+                int ci = sw_enum_case_index(p, genen, p->lex.t.text, ln);
+                sw_next(&p->lex);
+                return sw_enum_value(p, genen, ci, ln);
+            }
+        }
+        /* Enum member: Color.red */
+        SwEnum *en = sw_enum_find(p, tok.text);
+        if (en && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
+            sw_next(&p->lex);
+            if (p->lex.t.kind != SW_ID)
+                sw_die(p->lex.t.line, "expected an enum case after '.'");
+            int ln = p->lex.t.line;
+            int ci = sw_enum_case_index(p, en, p->lex.t.text, ln);
+            sw_next(&p->lex);
+            return sw_enum_value(p, en, ci, ln);
+        }
+        /* Actor initializer: Counter(1) */
+        SwActor *ctor_actor = sw_actor_find(p, tok.text);
+        if (ctor_actor && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))
+            return sw_actor_construct(p, ctor_actor, tok.line);
+        /* Class initializer: Counter(1) / Point(...) */
+        SwClass *ctor_class = sw_class_find(p, tok.text);
+        if (ctor_class && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))
+            return sw_class_construct(p, ctor_class, tok.line);
+        /* Struct initializer: Point(x: 1, y: 2) */
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(") &&
+            sw_struct_find(p, tok.text)) {
+            SwStruct *sd = sw_struct_find(p, tok.text);
+            sw_next(&p->lex);
+            SwVal init;
+            memset(&init, 0, sizeof(init));
+            init.type = sd->type_id;
+            init.n = sd->total_nvals;
+            int set[SW_MAX_FIELDS];
+            memset(set, 0, sizeof(set));
+            int next_field = 0;
+            if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")"))) {
+                for (;;) {
+                    int idx = -1;
+                    SwSave save = {p->lex.pos, p->lex.line, p->lex.t};
+                    if (p->lex.t.kind == SW_ID) {
+                        SwToken lab = p->lex.t;
+                        sw_next(&p->lex);
+                        if (sw_accept_sym(p, ":")) {
+                            for (int f = 0; f < sd->nfields; f++)
+                                if (!strcmp(sd->fields[f].name, lab.text)) { idx = f; break; }
+                            if (idx < 0)
+                                sw_die(lab.line, "struct '%s' has no field '%s'",
+                                       sd->name, lab.text);
+                        } else {
+                            p->lex.pos = save.pos;
+                            p->lex.line = save.line;
+                            p->lex.t = save.t;
+                        }
+                    }
+                    if (idx < 0) idx = next_field;
+                    if (idx >= sd->nfields)
+                        sw_die(p->lex.t.line, "too many arguments to '%s'", sd->name);
+                    next_field = idx + 1;
+                    SwVal arg = sw_expr(p, 1);
+                    arg = sw_convert(p, arg, sd->fields[idx].type, line);
+                    int fn = sw_type_nvals(p, sd->fields[idx].type);
+                    if (arg.n != fn)
+                        sw_die(line, "struct field has the wrong shape");
+                    arg = sw_copy_aggregate_field(p, arg, sd->fields[idx].type, line);
+                    for (int j = 0; j < fn; j++)
+                        init.w[sd->field_off[idx] + j] = arg.w[j];
+                    set[idx] = 1;
+                    if (!sw_accept_sym(p, ",")) break;
+                }
+            }
+            sw_expect_sym(p, ")");
+            for (int f = 0; f < sd->nfields; f++)
+                if (!set[f])
+                    sw_die(line, "missing field '%s' in '%s' initializer",
+                           sd->fields[f].name, sd->name);
+            return init;
+        }
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+            SwGeneric *g = sw_generic(p, tok.text);
+            if (g) {
+                SwVal args[64];
+                unsigned nargs = 0;
+                sw_parse_call_args(p, args, &nargs, tok.line);
+                SwFunc *inst = sw_generic_instantiate(p, g, args, nargs, tok.line);
+                return sw_call(p, inst, args, nargs, tok.line);
+            }
+            SwFunc *f = sw_func(p, tok.text);
+            if (!f) sw_die(tok.line, "unknown function '%s'", tok.text);
+            SwVal args[64];
+            unsigned nargs = 0;
+            sw_parse_call_args(p, args, &nargs, tok.line);
+            return sw_call(p, f, args, nargs, tok.line);
+        }
+        SwVar *plain = sw_var(p, tok.text, tok.line);
+        if (plain->is_pending)
+            sw_die(tok.line, "async let value '%s' must be awaited with 'await'",
+                   plain->name);
+        return sw_read_var(p, plain);
+    }
+    sw_die(tok.line, "expected an expression, found '%s'",
+           tok.text[0] ? tok.text : "end of file");
+    return (SwVal){0};
+}
+
+
+
+SwVal sw_postfix(SwiftParser *p) {
+    SwVal v = sw_primary(p);
+    for (;;) {
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) {
+            int line = p->lex.t.line;
+            if (!sw_is_array(p, v.type))
+                sw_die(line, "subscript requires an array value");
+            if (v.n != 2) sw_die(line, "malformed array value");
+            int capacity = p->types[v.type].inner;
+            sw_next(&p->lex);
+            SwVal index = sw_expr(p, 1);
+            sw_expect_sym(p, "]");
+            if (sw_is_range(p, index.type)) {
+                v = sw_array_slice(p, v, index, line);
+                continue;
+            }
+            index = sw_convert(p, index, SW_TYPE_INT, line);
+            uint16_t iw = sw_int_wire(p, index, "array subscript", line);
+            sw_array_check_index(p, capacity, index, line);
+            uint8_t aux = sw_mem_aux_i64();
+            uint16_t addr = sw_array_elem_addr(p, v.w[0], iw, line);
+            SwVal out;
+            memset(&out, 0, sizeof(out));
+            out.type = SW_TYPE_INT;
+            out.n = 1;
+            out.w[0] = sw_node(OP_MEM_LD, FLAG_PURE, aux, addr, WIRE_NONE,
+                               WIRE_NONE, 0);
+            v = out;
+            continue;
+        }
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "!")) {
+            int line = p->lex.t.line;
+            sw_next(&p->lex);
+            if (!sw_is_optional(p, v.type))
+                sw_die(line, "postfix '!' requires an optional value");
+            int inner = p->types[v.type].inner;
+            int n = sw_type_nvals(p, inner);
+            if (v.n != 1 + n)
+                sw_die(line, "optional value has the wrong shape");
+            SwVal out;
+            memset(&out, 0, sizeof(out));
+            out.type = inner;
+            out.n = n;
+            for (int i = 0; i < n; i++) out.w[i] = v.w[1 + i];
+            if (v.lv_var) {
+                out.lv_var = v.lv_var;
+                out.lv_off = v.lv_off + 1;
+            }
+            if (v.lv_mem) {
+                out.lv_mem = 1;
+                out.lv_base = v.lv_base;
+                out.lv_byte_off = v.lv_byte_off + 8;
+            }
+            v = out;
+            continue;
+        }
+        if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "."))) break;
+        int line = p->lex.t.line;
+        sw_next(&p->lex);
+        if (p->lex.t.kind != SW_ID && p->lex.t.kind != SW_INT)
+            sw_die(line, "expected a field name after '.'");
+        char field[48];
+        snprintf(field, sizeof(field), "%s", p->lex.t.text);
+        sw_next(&p->lex);
+        if (sw_is_string(p, v.type)) {
+            int is_call = p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(");
+            if (!strcmp(field, "count")) {
+                if (is_call)
+                    sw_die(line, "String count is a property, not a method");
+                SwVal out;
+                memset(&out, 0, sizeof(out));
+                out.type = SW_TYPE_INT;
+                out.n = 1;
+                out.w[0] = v.w[1];
+                v = out;
+                continue;
+            }
+            if (!strcmp(field, "isEmpty")) {
+                if (is_call)
+                    sw_die(line, "String 'isEmpty' is a property, not a method");
+                SwVal out;
+                memset(&out, 0, sizeof(out));
+                out.type = SW_TYPE_BOOL;
+                out.n = 1;
+                out.w[0] = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                                   v.w[1], sw_const(0), WIRE_NONE, 0);
+                v = out;
+                continue;
+            }
+            if (!strcmp(field, "hasPrefix") || !strcmp(field, "hasSuffix")) {
+                if (!is_call)
+                    sw_die(line, "String method '%s' must be called", field);
+                SwVal args[64];
+                unsigned nargs = 0;
+                sw_parse_call_args(p, args, &nargs, line);
+                if (nargs != 1)
+                    sw_die(line, "'%s' expects 1 argument, got %u",
+                           field, nargs);
+                SwVal affix = sw_convert(p, args[0], SW_TYPE_STRING, line);
+                v = sw_string_has_affix(p, v, affix,
+                                        !strcmp(field, "hasSuffix"), line);
+                continue;
+            }
+            if (!strcmp(field, "contains")) {
+                if (!is_call)
+                    sw_die(line, "String method 'contains' must be called");
+                SwVal args[64];
+                unsigned nargs = 0;
+                sw_parse_call_args(p, args, &nargs, line);
+                if (nargs != 1)
+                    sw_die(line, "'contains' expects 1 argument, got %u",
+                           nargs);
+                SwVal needle = sw_convert(p, args[0], SW_TYPE_STRING, line);
+                v = sw_string_contains(p, v, needle, line);
+                continue;
+            }
+            if (!strcmp(field, "uppercased") || !strcmp(field, "lowercased")) {
+                if (!is_call)
+                    sw_die(line, "String method '%s' must be called", field);
+                SwVal args[64];
+                unsigned nargs = 0;
+                sw_parse_call_args(p, args, &nargs, line);
+                if (nargs != 0)
+                    sw_die(line, "'%s' expects no arguments, got %u",
+                           field, nargs);
+                v = sw_string_case(p, v, field[0] == 'u', line);
+                continue;
+            }
+            if (!strcmp(field, "replacingOccurrences")) {
+                if (!is_call)
+                    sw_die(line,
+                           "String method 'replacingOccurrences' must be called");
+                SwVal args[64];
+                unsigned nargs = 0;
+                sw_parse_call_args(p, args, &nargs, line);
+                if (nargs != 2)
+                    sw_die(line,
+                           "'replacingOccurrences' expects 2 arguments, got %u",
+                           nargs);
+                SwVal from = sw_convert(p, args[0], SW_TYPE_STRING, line);
+                SwVal to = sw_convert(p, args[1], SW_TYPE_STRING, line);
+                v = sw_string_replace(p, v, from, to, line);
+                continue;
+            }
+            if (is_call)
+                sw_die(line, "String method '%s' is not in the S7e subset",
+                       field);
+            sw_die(line, "String has no member '%s'", field);
+        }
+        if (sw_is_array(p, v.type)) {
+            int is_call = p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(");
+            if (!strcmp(field, "count")) {
+                if (is_call)
+                    sw_die(line, "array count is a property, not a method");
+                SwVal out;
+                memset(&out, 0, sizeof(out));
+                out.type = SW_TYPE_INT;
+                out.n = 1;
+                out.w[0] = v.w[1];
+                v = out;
+                continue;
+            }
+            if (!strcmp(field, "isEmpty")) {
+                if (is_call)
+                    sw_die(line, "array 'isEmpty' is a property, not a method");
+                v = sw_array_is_empty(p, v, line);
+                continue;
+            }
+            if (!strcmp(field, "first") || !strcmp(field, "last")) {
+                if (is_call)
+                    sw_die(line, "array '%s' is a property, not a method",
+                           field);
+                v = sw_array_first_last(p, v, field[0] == 'l', line);
+                continue;
+            }
+            if (is_call) {
+                v = sw_array_method_call(p, v, field, line);
+                continue;
+            }
+            if (!strcmp(field, "append") || !strcmp(field, "removeLast") ||
+                !strcmp(field, "insert") || !strcmp(field, "remove") ||
+                !strcmp(field, "removeAll") || !strcmp(field, "contains"))
+                sw_die(line, "array method '%s' must be called", field);
+            sw_die(line, "array has no member '%s'", field);
+        }
+        if (sw_is_actor(p, v.type)) {
+            SwActor *ac = &p->actors[p->types[v.type].ref];
+            int fi = sw_actor_field_index(ac, field);
+            if (fi >= 0 && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))) {
+                if (!p->in_actor_method)
+                    sw_die(line, "actor '%s' field '%s' is isolated; call a method instead",
+                           ac->name, field);
+                if (v.n != ac->total_nvals)
+                    sw_die(line, "malformed actor self value");
+                int fn = sw_type_nvals(p, ac->fields[fi].type);
+                SwVal out;
+                memset(&out, 0, sizeof(out));
+                out.type = ac->fields[fi].type;
+                out.n = fn;
+                for (int j = 0; j < fn; j++)
+                    out.w[j] = v.w[ac->field_off[fi] + j];
+                v = out;
+                continue;
+            }
+            int mi = sw_actor_method_index(ac, field);
+            if (mi >= 0 && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+                if (p->in_actor_method)
+                    sw_die(line, "calling an actor method on self is not in the S5b subset");
+                v = sw_actor_call_method(p, ac, &ac->methods[mi], mi, v, line);
+                continue;
+            }
+            if (fi >= 0)
+                sw_die(line, "actor field '%s.%s' is not callable", ac->name, field);
+            if (mi >= 0)
+                sw_die(line, "actor method '%s.%s' must be called", ac->name, field);
+            sw_die(line, "actor '%s' has no method '%s'", ac->name, field);
+        }
+        if (sw_is_protocol(p, v.type)) {
+            SwProtocol *pr = &p->protocols[p->types[v.type].ref];
+            int pi = sw_protocol_prop_index(pr, field);
+            if (pi >= 0 && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))) {
+                v = sw_proto_get_property(p, pr, &pr->props[pi], v, line);
+                continue;
+            }
+            int mi = sw_protocol_method_index(pr, field);
+            if (mi < 0) {
+                if (pi >= 0)
+                    sw_die(line, "protocol property '%s.%s' is not callable",
+                           pr->name, field);
+                sw_die(line, "protocol '%s' has no member '%s'", pr->name, field);
+            }
+            if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")))
+                sw_die(line, "protocol method '%s.%s' must be called", pr->name, field);
+            SwVal args[64];
+            unsigned nargs = 0;
+            sw_parse_call_args(p, args, &nargs, line);
+            v = sw_proto_call(p, pr, &pr->methods[mi], v, args, nargs, line);
+            continue;
+        }
+        if (sw_is_class(p, v.type)) {
+            SwClass *cd = &p->classes[p->types[v.type].ref];
+            int fi = sw_class_field_index(cd, field);
+            if (fi >= 0 && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))) {
+                if (v.n != 1) sw_die(line, "malformed class value");
+                uint16_t obj = v.w[0];
+                v = sw_class_load_field(p, cd, fi, obj, line);
+                v.lv_mem = 1;
+                v.lv_base = obj;
+                v.lv_byte_off = cd->field_off[fi] * 8;
+                continue;
+            }
+            int mi = sw_class_method_index(cd, field);
+            if (mi >= 0 && p->lex.t.kind == SW_SYM &&
+                !strcmp(p->lex.t.text, "<") && cd->methods[mi].is_generic)
+                sw_die(line, "explicit generic arguments are not in the S8b subset");
+            if (mi >= 0 && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+                if (v.n != 1) sw_die(line, "malformed class value");
+                v = sw_class_call_method(p, cd, &cd->methods[mi], v.w[0], line);
+                continue;
+            }
+            if (mi < 0 && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+                SwFunc *dreq = NULL;
+                SwProtocol *dpr = sw_proto_default_for_type(p, v.type, field, &dreq);
+                if (dpr) {
+                    v = sw_concrete_proto_call(p, dpr, dreq, v, line);
+                    continue;
+                }
+            }
+            if (fi >= 0)
+                sw_die(line, "class field '%s.%s' is not callable", cd->name, field);
+            sw_die(line, "class '%s' has no member '%s'", cd->name, field);
+        }
+        if (sw_is_enum(p, v.type)) {
+            SwEnum *en = &p->enums[p->types[v.type].ref];
+            int mi = sw_enum_method_index(en, field);
+            if (mi >= 0 && p->lex.t.kind == SW_SYM &&
+                !strcmp(p->lex.t.text, "<") && en->methods[mi].is_generic)
+                sw_die(line, "explicit generic arguments are not in the S8b subset");
+            if (mi >= 0 && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+                v = sw_value_call_method(p, v.type, en->name, &en->methods[mi], v, line);
+                continue;
+            }
+            if (mi < 0 && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+                SwFunc *dreq = NULL;
+                SwProtocol *dpr = sw_proto_default_for_type(p, v.type, field, &dreq);
+                if (dpr) {
+                    v = sw_concrete_proto_call(p, dpr, dreq, v, line);
+                    continue;
+                }
+            }
+            if (mi >= 0)
+                sw_die(line, "method '%s.%s' must be called", en->name, field);
+            sw_die(line, "enum '%s' has no member '%s'", en->name, field);
+        }
+        if (!sw_is_struct(p, v.type))
+            sw_die(line, "member access on a non-struct value");
+        SwStruct *sd = &p->structs[p->types[v.type].ref];
+        int fi = -1;
+        for (int i = 0; i < sd->nfields; i++)
+            if (!strcmp(sd->fields[i].name, field)) { fi = i; break; }
+        if (fi >= 0 && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))) {
+            int fn = sw_type_nvals(p, sd->fields[fi].type);
+            SwVal out;
+            memset(&out, 0, sizeof(out));
+            out.type = sd->fields[fi].type;
+            out.n = fn;
+            for (int j = 0; j < fn; j++)
+                out.w[j] = v.w[sd->field_off[fi] + j];
+            if (v.lv_var) {
+                out.lv_var = v.lv_var;
+                out.lv_off = v.lv_off + sd->field_off[fi];
+            }
+            if (v.lv_mem) {
+                out.lv_mem = 1;
+                out.lv_base = v.lv_base;
+                out.lv_byte_off = v.lv_byte_off + sd->field_off[fi] * 8;
+            }
+            v = out;
+            continue;
+        }
+        int mi = sw_struct_method_index(sd, field);
+        if (mi >= 0 && p->lex.t.kind == SW_SYM &&
+            !strcmp(p->lex.t.text, "<") && sd->methods[mi].is_generic)
+            sw_die(line, "explicit generic arguments are not in the S8b subset");
+        if (mi >= 0 && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+            v = sw_value_call_method(p, v.type, sd->name, &sd->methods[mi], v, line);
+            continue;
+        }
+        if (mi < 0 && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+            SwFunc *dreq = NULL;
+            SwProtocol *dpr = sw_proto_default_for_type(p, v.type, field, &dreq);
+            if (dpr) {
+                v = sw_concrete_proto_call(p, dpr, dreq, v, line);
+                continue;
+            }
+        }
+        if (fi >= 0)
+            sw_die(line, "struct field '%s.%s' is not callable", sd->name, field);
+        if (mi >= 0)
+            sw_die(line, "method '%s.%s' must be called", sd->name, field);
+        sw_die(line, "struct '%s' has no member '%s'", sd->name, field);
+    }
+    return v;
+}
+
+
+
+SwVal sw_unary(SwiftParser *p) {
+    int nest_line = p->lex.t.line;
+    sw_nest_enter(p, nest_line);
+    SwVal r;
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "await")) {
+        int await_line = p->lex.t.line;
+        sw_next(&p->lex);
+        if (p->lex.t.kind == SW_ID) {
+            SwVar *pv = sw_find_var(p, p->lex.t.text);
+            if (pv && pv->is_pending) {
+                sw_next(&p->lex);
+                r = sw_actor_await_pending(p, pv, await_line);
+                sw_nest_leave(p);
+                return r;
+            }
+        }
+        r = sw_unary(p);
+        sw_nest_leave(p);
+        return r;
+    }
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "-")) {
+        int line = p->lex.t.line;
+        sw_next(&p->lex);
+        SwVal value = sw_unary(p);
+        uint16_t w = sw_int_wire(p, value, "unary '-'", line);
+        uint16_t zero = sw_const(0);
+        memset(&r, 0, sizeof(r));
+        r.type = SW_TYPE_INT;
+        r.n = 1;
+        r.w[0] = sw_node(OP_SUB, FLAG_PURE, 0, zero, w, WIRE_NONE, 0);
+        sw_nest_leave(p);
+        return r;
+    }
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "!")) {
+        int line = p->lex.t.line;
+        sw_next(&p->lex);
+        SwVal value = sw_unary(p);
+        if (sw_is_optional(p, value.type)) {
+            int inner = p->types[value.type].inner;
+            int n = sw_type_nvals(p, inner);
+            memset(&r, 0, sizeof(r));
+            r.type = inner;
+            r.n = n;
+            for (int i = 0; i < n; i++) r.w[i] = value.w[1 + i];
+            sw_nest_leave(p);
+            return r;
+        }
+        uint16_t w = sw_bool_wire(p, value, "unary '!'", line);
+        uint16_t zero = sw_const(0);
+        memset(&r, 0, sizeof(r));
+        r.type = SW_TYPE_BOOL;
+        r.n = 1;
+        r.w[0] = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, w, zero,
+                         WIRE_NONE, 0);
+        sw_nest_leave(p);
+        return r;
+    }
+    r = sw_postfix(p);
+    sw_nest_leave(p);
+    return r;
+}
+
+
+
+SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
+                       int line) {
+    int has_opt_operand = sw_is_optional(p, left.type) ||
+                          sw_is_optional(p, right.type) ||
+                          left.type == -1 || right.type == -1;
+    if (!has_opt_operand &&
+        (sw_is_string(p, left.type) || sw_is_string(p, right.type))) {
+        if (!sw_is_string(p, left.type) || !sw_is_string(p, right.type))
+            sw_die(line, "string operators require two String values");
+        if (left.n != 2 || right.n != 2)
+            sw_die(line, "malformed String value");
+        if (!strcmp(op, "+"))
+            return sw_string_concat(p, left, right, line);
+        return sw_string_compare(p, left, right, op, line);
+    }
+    if (!strcmp(op, "..<") || !strcmp(op, "...")) {
+        uint16_t lo = sw_int_wire(p, left, "range start", line);
+        uint16_t hi = sw_int_wire(p, right, "range end", line);
+        int type = sw_type_intern(p, SW_T_RANGE, 0,
+                                  !strcmp(op, "...") ? 1 : 0);
+        SwVal r;
+        memset(&r, 0, sizeof(r));
+        r.type = type;
+        r.n = 2;
+        r.w[0] = lo;
+        r.w[1] = hi;
+        return r;
+    }
+    if (!strcmp(op, "??")) {
+        if (left.type < 0 || !sw_is_optional(p, left.type))
+            sw_die(line, "left side of nil-coalescing must be an optional");
+        int inner = p->types[left.type].inner;
+        if (sw_is_optional(p, right.type)) {
+            if (p->types[right.type].inner != inner)
+                sw_die(line, "nil-coalescing optionals have different payload types");
+            int n = sw_type_nvals(p, inner);
+            if (left.n != 1 + n || right.n != 1 + n)
+                sw_die(line, "nil-coalescing operands have the wrong shape");
+            SwVal r;
+            memset(&r, 0, sizeof(r));
+            r.type = left.type;
+            r.n = 1 + n;
+            r.w[0] = sw_node(OP_OR, FLAG_PURE, 0, left.w[0], right.w[0],
+                             WIRE_NONE, 0);
+            for (int i = 0; i < n; i++)
+                r.w[1 + i] = sw_node(OP_MUX, FLAG_PURE, 0, left.w[1 + i],
+                                     right.w[1 + i], left.w[0], 0);
+            return r;
+        }
+        right = sw_convert(p, right, inner, line);
+        int n = sw_type_nvals(p, inner);
+        if (left.n != 1 + n || right.n != n)
+            sw_die(line, "nil-coalescing operands have the wrong shape");
+        SwVal r;
+        memset(&r, 0, sizeof(r));
+        r.type = inner;
+        r.n = n;
+        for (int i = 0; i < n; i++)
+            r.w[i] = sw_node(OP_MUX, FLAG_PURE, 0, left.w[1 + i], right.w[i],
+                             left.w[0], 0);
+        return r;
+    }
+    if (!strcmp(op, "===") || !strcmp(op, "!==")) {
+        if (!sw_is_class(p, left.type) || !sw_is_class(p, right.type) ||
+            p->types[left.type].ref != p->types[right.type].ref)
+            sw_die(line, "identity comparison requires two values of the same class type");
+        if (left.n != 1 || right.n != 1)
+            sw_die(line, "malformed class value");
+        uint8_t cc = !strcmp(op, "===") ? CC_EQ : CC_NE;
+        SwVal r;
+        memset(&r, 0, sizeof(r));
+        r.type = SW_TYPE_BOOL;
+        r.n = 1;
+        r.w[0] = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, cc, left.w[0],
+                         right.w[0], WIRE_NONE, 0);
+        return r;
+    }
+    int is_eq = !strcmp(op, "==") || !strcmp(op, "!=");
+    int has_opt = sw_is_optional(p, left.type) || sw_is_optional(p, right.type) ||
+                  left.type == -1 || right.type == -1;
+    if (has_opt) {
+        if (!is_eq) sw_die(line, "optional values only support == and != comparison");
+        SwVal r;
+        memset(&r, 0, sizeof(r));
+        r.type = SW_TYPE_BOOL;
+        r.n = 1;
+        if (left.type == -1 && right.type == -1) {
+            r.w[0] = sw_const(!strcmp(op, "==") ? 1 : 0);
+            return r;
+        }
+        if ((left.type == -1 && sw_is_optional(p, right.type)) ||
+            (right.type == -1 && sw_is_optional(p, left.type))) {
+            SwVal opt = left.type == -1 ? right : left;
+            if (opt.n < 1) sw_die(line, "malformed optional");
+            uint8_t cc = !strcmp(op, "==") ? CC_EQ : CC_NE;
+            r.w[0] = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, cc, opt.w[0],
+                             sw_const(0), WIRE_NONE, 0);
+            return r;
+        }
+        if (left.type != -1 && right.type != -1 &&
+            !sw_is_optional(p, left.type) && sw_is_optional(p, right.type))
+            left = sw_convert(p, left, right.type, line);
+        else if (left.type != -1 && right.type != -1 &&
+                 sw_is_optional(p, left.type) && !sw_is_optional(p, right.type))
+            right = sw_convert(p, right, left.type, line);
+        if (sw_is_optional(p, left.type) && sw_is_optional(p, right.type)) {
+            if (p->types[left.type].inner != p->types[right.type].inner)
+                sw_die(line, "comparing optionals of different types");
+            int n = sw_type_nvals(p, left.type);
+            if (left.n != n || right.n != n)
+                sw_die(line, "malformed optional comparison");
+            uint16_t eq = sw_equal_value_wire(p, left.type, left, right, line);
+            if (!strcmp(op, "==")) r.w[0] = eq;
+            else r.w[0] = sw_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0, eq,
+                                  WIRE_NONE, WIRE_NONE, 0);
+            return r;
+        }
+        sw_die(line, "invalid comparison between optional and non-optional");
+    }
+    int is_arith = !strcmp(op, "+") || !strcmp(op, "-") || !strcmp(op, "*") ||
+                   !strcmp(op, "/") || !strcmp(op, "%");
+    int is_order = !strcmp(op, "<") || !strcmp(op, "<=") ||
+                   !strcmp(op, ">") || !strcmp(op, ">=");
+    uint16_t lw, rw;
+    if (is_arith) {
+        lw = sw_int_wire(p, left, op, line);
+        rw = sw_int_wire(p, right, op, line);
+    } else {
+        if (is_eq && sw_is_bool(p, left.type) != sw_is_bool(p, right.type))
+            sw_die(line, "cannot compare a Bool with an Int");
+        lw = sw_scalar(p, left, op, line);
+        rw = sw_scalar(p, right, op, line);
+        if (is_order && (sw_is_bool(p, left.type) || sw_is_bool(p, right.type)))
+            sw_die(line, "ordering comparison requires Int values");
+    }
+    SwVal r;
+    memset(&r, 0, sizeof(r));
+    r.type = is_arith ? SW_TYPE_INT : SW_TYPE_BOOL;
+    r.n = 1;
+    if (!strcmp(op, "+")) r.w[0] = sw_node(OP_ADD, FLAG_PURE, 0, lw, rw, WIRE_NONE, 0);
+    else if (!strcmp(op, "-")) r.w[0] = sw_node(OP_SUB, FLAG_PURE, 0, lw, rw, WIRE_NONE, 0);
+    else if (!strcmp(op, "*")) r.w[0] = sw_node(OP_MUL, FLAG_PURE, 0, lw, rw, WIRE_NONE, 0);
+    else if (!strcmp(op, "/")) r.w[0] = sw_node(OP_SDIV, FLAG_PURE, 0, lw, rw, WIRE_NONE, 0);
+    else if (!strcmp(op, "%")) r.w[0] = sw_node(OP_SMOD, FLAG_PURE, 0, lw, rw, WIRE_NONE, 0);
+    else {
+        uint8_t cc = CC_EQ;
+        if (!strcmp(op, "<")) cc = CC_LT;
+        else if (!strcmp(op, "<=")) cc = CC_LE;
+        else if (!strcmp(op, ">")) cc = CC_GT;
+        else if (!strcmp(op, ">=")) cc = CC_GE;
+        else if (!strcmp(op, "==")) cc = CC_EQ;
+        else if (!strcmp(op, "!=")) cc = CC_NE;
+        else sw_die(line, "unsupported operator '%s'", op);
+        r.w[0] = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, cc, lw, rw, WIRE_NONE, 0);
+    }
+    return r;
+}
+
+
+
+SwVal sw_short_circuit(SwiftParser *p, SwVal left, const char *op,
+                              int prec, int line) {
+    int is_and = !strcmp(op, "&&");
+    uint16_t lw = sw_bool_wire(p, left, is_and ? "left operand of '&&'"
+                                               : "left operand of '||'", line);
+    uint16_t result_slot = sw_new_slot(p->core);
+    sw_write_slot(result_slot, sw_const(is_and ? 0 : 1));
+    uint32_t end = cf_new_label(line);
+    sw_node(is_and ? OP_BRZ : OP_BRNZ, 0, 0, lw, WIRE_NONE, WIRE_NONE,
+            (int32_t)end);
+    SwVal right = sw_expr(p, prec + 1);
+    uint16_t rw = sw_bool_wire(p, right, is_and ? "right operand of '&&'"
+                                                : "right operand of '||'", line);
+    uint16_t truth = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, rw,
+                             sw_const(0), WIRE_NONE, 0);
+    sw_write_slot(result_slot, truth);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = SW_TYPE_BOOL;
+    out.n = 1;
+    out.w[0] = sw_read_slot(result_slot);
+    return out;
+}
+
+
+
+SwVal sw_expr(SwiftParser *p, int minprec) {
+    int nest_line = p->lex.t.line;
+    sw_nest_enter(p, nest_line);
+    SwVal left = sw_unary(p);
+    for (;;) {
+        if (p->lex.t.kind != SW_SYM) break;
+        int prec = sw_precedence(p->lex.t.text);
+        if (prec < minprec) break;
+        SwToken op = p->lex.t;
+        sw_next(&p->lex);
+        if (!strcmp(op.text, "&&") || !strcmp(op.text, "||")) {
+            left = sw_short_circuit(p, left, op.text, prec, op.line);
+            continue;
+        }
+        SwVal right = sw_expr(p, !strcmp(op.text, "??") ? prec : prec + 1);
+        left = sw_binary(p, left, op.text, right, op.line);
+    }
+    sw_nest_leave(p);
+    return left;
+}
+

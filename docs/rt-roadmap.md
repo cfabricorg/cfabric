@@ -692,6 +692,10 @@ copies, checks allocation failure through an explicit `OP_BREAKPOINT` path, and
 the Verilog backend lowers `OP_BREAKPOINT` to a terminal error state. The
 Verilog call-result update loop was de-nested from O(nodes × calls) to linear,
 and `tests/performance/rtl_budgets.py` tracks node/line/Verilator/Yosys budgets.
+Task 3 splits the Swift frontend into modules without changing the IR, adds a
+shared structured micro diagnostic path with source excerpts/caret support, and
+adds malformed/mutation fuzzing (`tests/fuzz/fuzz_micro.py`, `make
+test-micro-malformed`) exercised under ASan/UBSan.
 
 ## What would make this plan wrong
 

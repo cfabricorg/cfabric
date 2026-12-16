@@ -1,0 +1,1570 @@
+#include "swift_internal.h"
+
+
+
+void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto,
+                                const char *kind, const char *name, int line) {
+    for (;;) {
+        if (p->lex.t.kind != SW_ID)
+            sw_die(p->lex.t.line, "expected a protocol name after ':'");
+        char pname[48];
+        int pline = p->lex.t.line;
+        snprintf(pname, sizeof(pname), "%s", p->lex.t.text);
+        sw_next(&p->lex);
+        SwProtocol *pr = sw_protocol_find(p, pname);
+        if (!pr) {
+            if (!strcmp(kind, "class") &&
+                (sw_class_find(p, pname) || sw_struct_find(p, pname) ||
+                 sw_enum_find(p, pname)))
+                sw_die(pline, "class inheritance is not in the subset");
+            sw_die(pline, "unknown protocol '%s'", pname);
+        }
+        int pi = (int)(pr - p->protocols);
+        for (int i = 0; i < *nproto; i++)
+            if (protos[i] == pi)
+                sw_die(pline, "duplicate conformance to '%s'", pname);
+        if (*nproto == SW_MAX_PROTOCOLS)
+            sw_die(pline, "too many protocol conformances in %s '%s'", kind, name);
+        protos[(*nproto)++] = pi;
+        if (!sw_accept_sym(p, ",")) break;
+    }
+    (void)line;
+}
+
+
+
+int sw_methods_find(SwFunc *methods, int nmethods, const char *name) {
+    for (int i = 0; i < nmethods; i++)
+        if (!strcmp(methods[i].name, name)) return i;
+    return -1;
+}
+
+
+
+void sw_parse_typealias(SwiftParser *p, int *naliases,
+                               char names[SW_MAX_TYPEALIASES][48],
+                               int types[SW_MAX_TYPEALIASES], int owner_line) {
+    int line = p->lex.t.line;
+    sw_next(&p->lex);                       /* typealias */
+    if (p->lex.t.kind != SW_ID)
+        sw_die(line, "expected a type alias name");
+    char aname[48];
+    snprintf(aname, sizeof(aname), "%s", p->lex.t.text);
+    sw_next(&p->lex);
+    for (int i = 0; i < *naliases; i++)
+        if (!strcmp(names[i], aname))
+            sw_die(line, "duplicate typealias '%s'", aname);
+    if (*naliases == SW_MAX_TYPEALIASES)
+        sw_die(line, "too many typealiases");
+    sw_expect_sym(p, "=");
+    int at = sw_parse_type(p);
+    int idx = (*naliases)++;
+    snprintf(names[idx], sizeof(names[0]), "%s", aname);
+    types[idx] = at;
+    (void)sw_accept_sym(p, ";");
+    (void)owner_line;
+}
+
+
+
+void sw_enum_def(SwiftParser *p) {
+    int line = p->lex.t.line;
+    sw_next(&p->lex);                       /* enum */
+    if (p->lex.t.kind != SW_ID) sw_die(line, "expected an enum name");
+    char ename[48];
+    snprintf(ename, sizeof(ename), "%s", p->lex.t.text);
+    if (sw_enum_find(p, ename) || sw_struct_find(p, ename) ||
+        sw_class_find(p, ename) || sw_protocol_find(p, ename) ||
+        sw_actor_find(p, ename) || sw_gen_type_find(p, ename))
+        sw_die(line, "duplicate type '%s'", ename);
+    sw_next(&p->lex);
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
+        sw_declare_generic_type(p, 2, ename, line);
+        return;
+    }
+    if (p->enum_count == SW_MAX_ENUMS) sw_die(line, "too many enums");
+    SwEnum *en = &p->enums[p->enum_count];
+    memset(en, 0, sizeof(*en));
+    snprintf(en->name, sizeof(en->name), "%s", ename);
+    en->type_id = sw_type_intern(p, SW_T_ENUM, p->enum_count, 0);
+    p->enum_count++;
+    if (sw_accept_sym(p, ":"))
+        sw_parse_proto_list(p, en->protos, &en->nproto, "enum", en->name, line);
+    sw_expect_sym(p, "{");
+    while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
+        if (p->lex.t.kind == SW_EOF)
+            sw_die(line, "unterminated enum '%s'", en->name);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
+            sw_parse_typealias(p, &en->naliases, en->alias_names,
+                               en->alias_types, line);
+            continue;
+        }
+        int is_mutating = 0;
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating")) {
+            is_mutating = 1;
+            sw_next(&p->lex);
+            if (!(p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")))
+                sw_die(p->lex.t.line, "expected 'func' after 'mutating' in enum '%s'", en->name);
+        }
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
+            int mline = p->lex.t.line;
+            sw_next(&p->lex);
+            if (p->lex.t.kind != SW_ID)
+                sw_die(mline, "expected an enum method name");
+            char mname[48];
+            snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
+            sw_next(&p->lex);
+            if (sw_enum_method_index(en, mname) >= 0)
+                sw_die(mline, "duplicate method '%s'", mname);
+            if (en->nmethods == SW_MAX_METHODS)
+                sw_die(mline, "too many methods in enum '%s'", en->name);
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
+                SwFunc *m = &en->methods[en->nmethods++];
+                sw_declare_generic_method(p, m, mname, 2, (int)(en - p->enums),
+                                          en->nmethods - 1, is_mutating, mline);
+                continue;
+            }
+            char params[16][48];
+            int ptypes[16];
+            unsigned nparams = 0;
+            int ret_type = 0;
+            int flat = sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
+            SwFunc *m = &en->methods[en->nmethods++];
+            sw_store_callable(m, mname, g_cf.core_count++, params, ptypes,
+                              nparams, ret_type, flat);
+            m->is_mutating = is_mutating;
+            sw_skip_block(p);
+            (void)sw_accept_sym(p, ";");
+            continue;
+        }
+        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "case"))
+            sw_die(p->lex.t.line, "expected 'case' or 'func' in enum");
+        sw_next(&p->lex);
+        for (;;) {
+            if (p->lex.t.kind != SW_ID)
+                sw_die(p->lex.t.line, "expected an enum case name");
+            char cname[48];
+            snprintf(cname, sizeof(cname), "%s", p->lex.t.text);
+            int cline = p->lex.t.line;
+            sw_next(&p->lex);
+            if (en->ncases == SW_MAX_ENUM_CASES)
+                sw_die(cline, "too many enum cases");
+            for (int i = 0; i < en->ncases; i++)
+                if (!strcmp(en->cases[i].name, cname))
+                    sw_die(cline, "duplicate enum case '%s'", cname);
+            SwEnumCase *ec = &en->cases[en->ncases];
+            memset(ec, 0, sizeof(*ec));
+            ec->value = en->ncases;
+            snprintf(ec->name, sizeof(ec->name), "%s", cname);
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+                sw_next(&p->lex);
+                while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")"))) {
+                    if (ec->nfields == SW_MAX_FIELDS)
+                        sw_die(cline, "too many payload fields in '%s'", cname);
+                    SwSave save = {p->lex.pos, p->lex.line, p->lex.t};
+                    char label[32] = "";
+                    if (p->lex.t.kind == SW_ID) {
+                        SwToken lab = p->lex.t;
+                        sw_next(&p->lex);
+                        if (sw_accept_sym(p, ":")) {
+                            if (strcmp(lab.text, "_") != 0)
+                                snprintf(label, sizeof(label), "%s", lab.text);
+                        } else {
+                            p->lex.pos = save.pos;
+                            p->lex.line = save.line;
+                            p->lex.t = save.t;
+                        }
+                    }
+                    int ft = sw_parse_type(p);
+                    int fi = ec->nfields++;
+                    snprintf(ec->field_names[fi], sizeof(ec->field_names[fi]), "%s", label);
+                    ec->field_types[fi] = ft;
+                    ec->field_off[fi] = ec->total_nvals;
+                    ec->total_nvals += sw_type_nvals(p, ft);
+                    if (ec->total_nvals > SW_MAX_WIRES - 1)
+                        sw_die(cline, "enum payload exceeds the wire limit");
+                    if (!sw_accept_sym(p, ",")) break;
+                }
+                sw_expect_sym(p, ")");
+                if (ec->nfields > 0) {
+                    en->has_payload = 1;
+                    if (ec->total_nvals > en->payload_nvals)
+                        en->payload_nvals = ec->total_nvals;
+                }
+            }
+            en->ncases++;
+            if (!sw_accept_sym(p, ",")) break;
+        }
+        (void)sw_accept_sym(p, ";");
+    }
+    sw_expect_sym(p, "}");
+    (void)sw_accept_sym(p, ";");
+}
+
+
+
+void sw_struct_def(SwiftParser *p) {
+    int line = p->lex.t.line;
+    sw_next(&p->lex);                       /* struct */
+    if (p->lex.t.kind != SW_ID) sw_die(line, "expected a struct name");
+    char sname[48];
+    snprintf(sname, sizeof(sname), "%s", p->lex.t.text);
+    if (sw_struct_find(p, sname) || sw_enum_find(p, sname) ||
+        sw_class_find(p, sname) || sw_protocol_find(p, sname) ||
+        sw_actor_find(p, sname) || sw_gen_type_find(p, sname))
+        sw_die(line, "duplicate type '%s'", sname);
+    sw_next(&p->lex);
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
+        sw_declare_generic_type(p, 1, sname, line);
+        return;
+    }
+    if (p->struct_count == SW_MAX_STRUCTS) sw_die(line, "too many structs");
+    int idx = p->struct_count;
+    SwStruct *sd = &p->structs[idx];
+    memset(sd, 0, sizeof(*sd));
+    snprintf(sd->name, sizeof(sd->name), "%s", sname);
+    sd->type_id = sw_type_intern(p, SW_T_STRUCT, idx, 0);
+    p->struct_count++;
+    if (sw_accept_sym(p, ":"))
+        sw_parse_proto_list(p, sd->protos, &sd->nproto, "struct", sd->name, line);
+    sw_expect_sym(p, "{");
+    while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
+        if (p->lex.t.kind == SW_EOF)
+            sw_die(line, "unterminated struct '%s'", sd->name);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
+            sw_parse_typealias(p, &sd->naliases, sd->alias_names,
+                               sd->alias_types, line);
+            continue;
+        }
+        int is_mutating = 0;
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating")) {
+            is_mutating = 1;
+            sw_next(&p->lex);
+            if (!(p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")))
+                sw_die(p->lex.t.line, "expected 'func' after 'mutating' in struct '%s'", sd->name);
+        }
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
+            int mline = p->lex.t.line;
+            sw_next(&p->lex);
+            if (p->lex.t.kind != SW_ID)
+                sw_die(mline, "expected a struct method name");
+            char mname[48];
+            snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
+            sw_next(&p->lex);
+            if (sw_struct_method_index(sd, mname) >= 0)
+                sw_die(mline, "duplicate method '%s'", mname);
+            if (sd->nmethods == SW_MAX_METHODS)
+                sw_die(mline, "too many methods in struct '%s'", sd->name);
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
+                SwFunc *m = &sd->methods[sd->nmethods++];
+                sw_declare_generic_method(p, m, mname, 1, (int)(sd - p->structs),
+                                          sd->nmethods - 1, is_mutating, mline);
+                continue;
+            }
+            char params[16][48];
+            int ptypes[16];
+            unsigned nparams = 0;
+            int ret_type = 0;
+            int flat = sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
+            int self_n = sw_type_nvals(p, sd->type_id);
+            if (self_n + flat > MAX_CALL_ARGS)
+                sw_die(mline, "too many flattened parameters in method '%s'", mname);
+            SwFunc *m = &sd->methods[sd->nmethods++];
+            sw_store_callable(m, mname, g_cf.core_count++, params, ptypes,
+                              nparams, ret_type, flat);
+            m->is_mutating = is_mutating;
+            sw_skip_block(p);
+            (void)sw_accept_sym(p, ";");
+            continue;
+        }
+        if (p->lex.t.kind != SW_ID ||
+            (strcmp(p->lex.t.text, "var") && strcmp(p->lex.t.text, "let")))
+            sw_die(p->lex.t.line, "expected 'var', 'let' or 'func' in struct");
+        int is_let = !strcmp(p->lex.t.text, "let");
+        sw_next(&p->lex);
+        if (p->lex.t.kind != SW_ID) sw_die(p->lex.t.line, "expected a field name");
+        if (sd->nfields == SW_MAX_FIELDS)
+            sw_die(p->lex.t.line, "too many fields in struct '%s'", sd->name);
+        char fname[48];
+        snprintf(fname, sizeof(fname), "%s", p->lex.t.text);
+        sw_next(&p->lex);
+        sw_expect_sym(p, ":");
+        int ftype = sw_parse_type(p);
+        for (int i = 0; i < sd->nfields; i++)
+            if (!strcmp(sd->fields[i].name, fname))
+                sw_die(p->lex.t.line, "duplicate field '%s'", fname);
+        snprintf(sd->fields[sd->nfields].name, sizeof(sd->fields[0].name), "%s", fname);
+        sd->fields[sd->nfields].type = ftype;
+        sd->fields[sd->nfields].is_let = is_let;
+        sd->field_off[sd->nfields] = sd->total_nvals;
+        sd->total_nvals += sw_type_nvals(p, ftype);
+        if (sd->total_nvals > SW_MAX_WIRES)
+            sw_die(p->lex.t.line, "struct exceeds the flattened wire limit");
+        sd->nfields++;
+        (void)sw_accept_sym(p, ";");
+    }
+    sw_expect_sym(p, "}");
+    (void)sw_accept_sym(p, ";");
+}
+
+
+
+void sw_skip_block(SwiftParser *p) {
+    if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")))
+        sw_die(p->lex.t.line, "expected '{'");
+    int depth = 0;
+    while (p->lex.t.kind != SW_EOF) {
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
+            depth++;
+        } else if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}")) {
+            depth--;
+            sw_next(&p->lex);
+            if (depth == 0) return;
+            continue;
+        }
+        sw_next(&p->lex);
+    }
+    sw_die(p->lex.t.line, "unterminated block");
+}
+
+
+
+void sw_skip_definition(SwiftParser *p) {
+    sw_next(&p->lex);                       /* keyword */
+    if (p->lex.t.kind == SW_ID) sw_next(&p->lex);
+    while (p->lex.t.kind != SW_EOF &&
+           !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")))
+        sw_next(&p->lex);
+    if (p->lex.t.kind == SW_EOF)
+        sw_die(p->lex.t.line, "unterminated definition");
+    sw_skip_block(p);
+    (void)sw_accept_sym(p, ";");
+}
+
+
+
+int sw_parse_signature(SwiftParser *p, char params[16][48], int ptypes[16],
+                              unsigned *out_nparams, int *out_ret, int line) {
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<"))
+        sw_die(p->lex.t.line,
+               "generic methods are only supported on concrete structs, enums and classes in the S8b subset");
+    unsigned nparams = 0;
+    unsigned inout_mask = 0;
+    p->sig_inout_mask = 0;
+    sw_expect_sym(p, "(");
+    while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")"))) {
+        if (p->lex.t.kind != SW_ID && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "_")))
+            sw_die(p->lex.t.line, "expected a parameter name");
+        SwToken first = p->lex.t;
+        sw_next(&p->lex);
+        SwToken pname = first;
+        if (!strcmp(first.text, "_") || p->lex.t.kind == SW_ID) {
+            if (p->lex.t.kind != SW_ID) sw_die(p->lex.t.line, "expected a parameter name");
+            pname = p->lex.t;
+            sw_next(&p->lex);
+        }
+        sw_expect_sym(p, ":");
+        int is_inout = 0;
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "inout")) {
+            int iline = p->lex.t.line;
+            is_inout = 1;
+            sw_next(&p->lex);
+            if (!p->inout_allowed)
+                sw_die(iline, "'inout' parameters are only supported on free "
+                       "functions in the S6d subset");
+        }
+        if (nparams == 16) sw_die(line, "too many parameters");
+        snprintf(params[nparams], sizeof(params[0]), "%s", pname.text);
+        ptypes[nparams] = sw_parse_type(p);
+        if (is_inout) {
+            if (p->generic_decl >= 0 && sw_is_param(p, ptypes[nparams]))
+                sw_die(line, "inout generic type parameters are not in the S8a subset");
+            if (!sw_is_array(p, ptypes[nparams]))
+                sw_die(line, "only 'inout [Int]' parameters are supported in "
+                       "the S6d subset");
+            inout_mask |= 1u << nparams;
+        }
+        nparams++;
+        if (!sw_accept_sym(p, ",")) break;
+    }
+    sw_expect_sym(p, ")");
+    int ret_type = 0;
+    if (sw_accept_sym(p, "->")) ret_type = sw_parse_type(p);
+    int flat = 0;
+    if (p->generic_decl < 0 && p->generic_type_decl < 0) {
+        for (unsigned i = 0; i < nparams; i++)
+            flat += sw_type_nvals(p, ptypes[i]);
+        if (flat > MAX_CALL_ARGS) sw_die(line, "too many flattened parameters");
+    }
+    *out_nparams = nparams;
+    *out_ret = ret_type;
+    p->sig_inout_mask = inout_mask;
+    return flat;
+}
+
+
+
+void sw_store_callable(SwFunc *f, const char *name, unsigned core,
+                              char params[16][48], int ptypes[16],
+                              unsigned nparams, int ret_type, int flat) {
+    memset(f, 0, sizeof(*f));
+    snprintf(f->name, sizeof(f->name), "%s", name);
+    f->core = core;
+    f->nparams = (int)nparams;
+    for (unsigned i = 0; i < nparams; i++) {
+        snprintf(f->pnames[i], sizeof(f->pnames[0]), "%s", params[i]);
+        f->ptypes[i] = ptypes[i];
+    }
+    f->ret_type = ret_type;
+    f->flat_arity = flat;
+}
+
+
+
+void sw_protocol_def(SwiftParser *p) {
+    int line = p->lex.t.line;
+    sw_next(&p->lex);                       /* protocol */
+    if (p->lex.t.kind != SW_ID) sw_die(line, "expected a protocol name");
+    if (p->protocol_count == SW_MAX_PROTOCOLS) sw_die(line, "too many protocols");
+    char pname[48];
+    snprintf(pname, sizeof(pname), "%s", p->lex.t.text);
+    if (sw_protocol_find(p, pname) || sw_struct_find(p, pname) ||
+        sw_enum_find(p, pname) || sw_class_find(p, pname) ||
+        sw_actor_find(p, pname))
+        sw_die(line, "duplicate type '%s'", pname);
+    int idx = p->protocol_count;
+    SwProtocol *pr = &p->protocols[idx];
+    memset(pr, 0, sizeof(*pr));
+    snprintf(pr->name, sizeof(pr->name), "%s", pname);
+    pr->type_id = sw_type_intern(p, SW_T_PROTOCOL, idx, 0);
+    p->protocol_count++;
+    sw_next(&p->lex);
+    sw_reject_generic_suffix(p, "types", p->lex.t.line);
+    sw_expect_sym(p, "{");
+    int saved_protocol_decl = p->protocol_decl;
+    p->protocol_decl = idx;
+    while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
+        if (p->lex.t.kind == SW_EOF)
+            sw_die(line, "unterminated protocol '%s'", pr->name);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "associatedtype")) {
+            int aline = p->lex.t.line;
+            sw_next(&p->lex);
+            if (p->lex.t.kind != SW_ID)
+                sw_die(aline, "expected an associated type name");
+            char aname[48];
+            snprintf(aname, sizeof(aname), "%s", p->lex.t.text);
+            sw_next(&p->lex);
+            for (int i = 0; i < pr->nassocs; i++)
+                if (!strcmp(pr->assoc_names[i], aname))
+                    sw_die(aline, "duplicate associated type '%s'", aname);
+            if (pr->nassocs == SW_MAX_ASSOCS)
+                sw_die(aline, "too many associated types in protocol '%s'",
+                       pr->name);
+            int ai = pr->nassocs++;
+            snprintf(pr->assoc_names[ai], sizeof(pr->assoc_names[ai]), "%s", aname);
+            pr->assoc_proto[ai] = -1;
+            if (sw_accept_sym(p, ":")) {
+                if (p->lex.t.kind != SW_ID)
+                    sw_die(p->lex.t.line,
+                           "expected a protocol name in associatedtype constraint");
+                char pn[48];
+                int pline = p->lex.t.line;
+                snprintf(pn, sizeof(pn), "%s", p->lex.t.text);
+                sw_next(&p->lex);
+                SwProtocol *apr = sw_protocol_find(p, pn);
+                if (!apr)
+                    sw_die(pline, "unknown protocol '%s' in associatedtype constraint", pn);
+                pr->assoc_proto[ai] = (int)(apr - p->protocols);
+                if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "&"))
+                    sw_die(p->lex.t.line,
+                           "multiple constraints on associatedtype are not in the S8d subset");
+            }
+            (void)sw_accept_sym(p, ";");
+            continue;
+        }
+        int is_mutating = 0;
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating")) {
+            is_mutating = 1;
+            sw_next(&p->lex);
+            if (!(p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")))
+                sw_die(p->lex.t.line, "expected 'func' after 'mutating' in protocol '%s'",
+                       pr->name);
+        }
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
+            int mline = p->lex.t.line;
+            sw_next(&p->lex);
+            if (p->lex.t.kind != SW_ID)
+                sw_die(mline, "expected a protocol method name");
+            char mname[48];
+            snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
+            sw_next(&p->lex);
+            if (sw_protocol_method_index(pr, mname) >= 0)
+                sw_die(mline, "duplicate protocol method '%s'", mname);
+            if (pr->nmethods == SW_MAX_PROTO_METHODS)
+                sw_die(mline, "too many methods in protocol '%s'", pr->name);
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
+                SwFunc *m = &pr->methods[pr->nmethods];
+                sw_declare_generic_protocol_requirement(p, pr, m, mname,
+                                                        pr->nmethods, is_mutating,
+                                                        mline);
+                pr->nmethods++;
+                (void)sw_accept_sym(p, ";");
+                continue;
+            }
+            char params[16][48];
+            int ptypes[16];
+            unsigned nparams = 0;
+            int ret_type = 0;
+            int flat = sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
+            SwFunc *m = &pr->methods[pr->nmethods++];
+            sw_store_callable(m, mname, 0, params, ptypes, nparams, ret_type, flat);
+            m->is_mutating = is_mutating;
+            (void)sw_accept_sym(p, ";");
+        } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "var")) {
+            int pline = p->lex.t.line;
+            sw_next(&p->lex);
+            if (p->lex.t.kind != SW_ID)
+                sw_die(pline, "expected a protocol property name");
+            char propname[48];
+            snprintf(propname, sizeof(propname), "%s", p->lex.t.text);
+            sw_next(&p->lex);
+            if (sw_protocol_prop_index(pr, propname) >= 0)
+                sw_die(pline, "duplicate protocol property '%s'", propname);
+            if (pr->nprops == SW_MAX_PROTO_PROPS)
+                sw_die(pline, "too many properties in protocol '%s'", pr->name);
+            sw_expect_sym(p, ":");
+            int ptype = sw_parse_type(p);
+            sw_expect_sym(p, "{");
+            if (!(p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "get")))
+                sw_die(pline, "protocol property '%s' requires { get } or { get set }",
+                       propname);
+            sw_next(&p->lex);
+            int settable = 0;
+            if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "set")) {
+                settable = 1;
+                sw_next(&p->lex);
+            }
+            sw_expect_sym(p, "}");
+            SwProtoProp *prop = &pr->props[pr->nprops++];
+            snprintf(prop->name, sizeof(prop->name), "%s", propname);
+            prop->type = ptype;
+            prop->is_settable = settable;
+            (void)sw_accept_sym(p, ";");
+        } else if (p->lex.t.kind == SW_ID &&
+                   (!strcmp(p->lex.t.text, "let") || !strcmp(p->lex.t.text, "init"))) {
+            sw_die(p->lex.t.line,
+                   "protocol let properties/initializers are not in the S4c subset");
+        } else {
+            sw_die(p->lex.t.line, "expected 'func' or 'var' in protocol '%s'", pr->name);
+        }
+    }
+    p->protocol_decl = saved_protocol_decl;
+    sw_expect_sym(p, "}");
+    (void)sw_accept_sym(p, ";");
+}
+
+
+
+void sw_extension_def(SwiftParser *p) {
+    int line = p->lex.t.line;
+    sw_next(&p->lex);                       /* extension */
+    if (p->lex.t.kind != SW_ID)
+        sw_die(line, "expected a protocol name after 'extension'");
+    char pname[48];
+    snprintf(pname, sizeof(pname), "%s", p->lex.t.text);
+    sw_next(&p->lex);
+    sw_reject_generic_suffix(p, "types", p->lex.t.line);
+    SwProtocol *pr = sw_protocol_find(p, pname);
+    if (!pr) {
+        if (sw_struct_find(p, pname) || sw_class_find(p, pname) ||
+            sw_enum_find(p, pname) || sw_actor_find(p, pname))
+            sw_die(line, "extensions on concrete types are not in the S4d subset");
+        sw_die(line, "unknown protocol '%s' in extension", pname);
+    }
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ":"))
+        sw_die(line, "protocol extension constraints are not in the S4d subset");
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "where"))
+        sw_die(line, "protocol extension constraints are not in the S4d subset");
+    sw_expect_sym(p, "{");
+    while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
+        if (p->lex.t.kind == SW_EOF)
+            sw_die(line, "unterminated extension of '%s'", pr->name);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating"))
+            sw_die(p->lex.t.line, "mutating protocol extension methods are not in the S4d subset");
+        if (!(p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")))
+            sw_die(p->lex.t.line, "expected 'func' in protocol extension");
+        int mline = p->lex.t.line;
+        sw_next(&p->lex);
+        if (p->lex.t.kind != SW_ID)
+            sw_die(mline, "expected a protocol extension method name");
+        char mname[48];
+        snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
+        sw_next(&p->lex);
+        int mi = sw_protocol_method_index(pr, mname);
+        if (mi < 0)
+            sw_die(mline, "protocol '%s' has no requirement '%s'", pr->name, mname);
+        SwFunc *req = &pr->methods[mi];
+        if (req->has_default)
+            sw_die(mline, "duplicate default implementation of '%s.%s'", pr->name, mname);
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
+            if (!req->is_generic)
+                sw_die(mline, "default method '%s.%s' does not match the requirement",
+                       pr->name, mname);
+            int gi = sw_parse_generic_protocol_default(p, pr, req, mname, mline);
+            SwGeneric *dg = &p->generics[gi];
+            SwSave body = {p->lex.pos, p->lex.line, p->lex.t};
+            dg->body_pos = body.pos;
+            dg->body_line = body.line;
+            dg->body_tok = body.t;
+            sw_skip_block(p);
+            (void)sw_accept_sym(p, ";");
+            continue;
+        }
+        if (req->is_generic)
+            sw_die(mline, "default method '%s.%s' does not match the requirement",
+                   pr->name, mname);
+        char params[16][48];
+        int ptypes[16];
+        unsigned nparams = 0;
+        int ret_type = 0;
+        int flat = sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
+        if ((int)nparams != req->nparams || ret_type != req->ret_type ||
+            flat != req->flat_arity)
+            sw_die(mline, "default method '%s.%s' does not match the requirement",
+                   pr->name, mname);
+        for (unsigned k = 0; k < nparams; k++)
+            if (ptypes[k] != req->ptypes[k])
+                sw_die(mline, "default method '%s.%s' does not match the requirement",
+                       pr->name, mname);
+        if (g_cf.core_count >= MAX_CORES)
+            sw_die(mline, "too many functions for protocol default");
+        req->core = g_cf.core_count++;
+        req->has_default = 1;
+        SwSave body = {p->lex.pos, p->lex.line, p->lex.t};
+        req->body_pos = body.pos;
+        req->body_line = body.line;
+        req->body_tok = body.t;
+        sw_skip_block(p);
+        (void)sw_accept_sym(p, ";");
+    }
+    sw_expect_sym(p, "}");
+    (void)sw_accept_sym(p, ";");
+}
+
+
+
+void sw_class_def(SwiftParser *p) {
+    int line = p->lex.t.line;
+    sw_next(&p->lex);                       /* class */
+    if (p->lex.t.kind != SW_ID) sw_die(line, "expected a class name");
+    char cname[48];
+    snprintf(cname, sizeof(cname), "%s", p->lex.t.text);
+    if (sw_class_find(p, cname) || sw_struct_find(p, cname) ||
+        sw_enum_find(p, cname) || sw_actor_find(p, cname) ||
+        sw_gen_type_find(p, cname))
+        sw_die(line, "duplicate type '%s'", cname);
+    sw_next(&p->lex);
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
+        sw_declare_generic_type(p, 3, cname, line);
+        return;
+    }
+    if (p->class_count == SW_MAX_CLASSES) sw_die(line, "too many classes");
+    int idx = p->class_count;
+    SwClass *cd = &p->classes[idx];
+    memset(cd, 0, sizeof(*cd));
+    snprintf(cd->name, sizeof(cd->name), "%s", cname);
+    cd->type_id = sw_type_intern(p, SW_T_CLASS, idx, 0);
+    p->class_count++;
+    if (sw_accept_sym(p, ":"))
+        sw_parse_proto_list(p, cd->protos, &cd->nproto, "class", cd->name, line);
+    sw_expect_sym(p, "{");
+    while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
+        if (p->lex.t.kind == SW_EOF)
+            sw_die(line, "unterminated class '%s'", cd->name);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
+            sw_parse_typealias(p, &cd->naliases, cd->alias_names,
+                               cd->alias_types, line);
+            continue;
+        }
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating"))
+            sw_die(p->lex.t.line, "'mutating' is not allowed on class methods");
+        if (p->lex.t.kind == SW_ID &&
+            (!strcmp(p->lex.t.text, "var") || !strcmp(p->lex.t.text, "let"))) {
+            int fline = p->lex.t.line;
+            int is_let = !strcmp(p->lex.t.text, "let");
+            sw_next(&p->lex);
+            if (p->lex.t.kind != SW_ID)
+                sw_die(fline, "expected a field name");
+            char fname[48];
+            snprintf(fname, sizeof(fname), "%s", p->lex.t.text);
+            sw_next(&p->lex);
+            if (cd->nfields == SW_MAX_FIELDS)
+                sw_die(fline, "too many fields in class '%s'", cd->name);
+            if (sw_class_field_index(cd, fname) >= 0)
+                sw_die(fline, "duplicate field '%s'", fname);
+            sw_expect_sym(p, ":");
+            int ftype = sw_parse_type(p);
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "="))
+                sw_die(fline, "class field default values are not in the subset; assign in init");
+            int fn = sw_type_nvals(p, ftype);
+            if (fn > SW_MAX_WIRES || cd->total_nvals + fn > SW_MAX_WIRES)
+                sw_die(fline, "class '%s' exceeds the flattened field limit", cd->name);
+            int fi = cd->nfields++;
+            snprintf(cd->fields[fi].name, sizeof(cd->fields[fi].name), "%s", fname);
+            cd->fields[fi].type = ftype;
+            cd->fields[fi].is_let = is_let;
+            cd->field_off[fi] = cd->total_nvals;
+            cd->total_nvals += fn;
+            (void)sw_accept_sym(p, ";");
+        } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
+            int iline = p->lex.t.line;
+            if (cd->has_init) sw_die(iline, "duplicate init in class '%s'", cd->name);
+            sw_next(&p->lex);
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
+                cd->has_init = 1;
+                sw_declare_generic_method(p, &cd->init, "init", 3,
+                                          (int)(cd - p->classes), -1, 0, iline);
+                continue;
+            }
+            char params[16][48];
+            int ptypes[16];
+            unsigned nparams = 0;
+            int ret_type = 0;
+            int flat = sw_parse_signature(p, params, ptypes, &nparams, &ret_type, iline);
+            if (flat + 1 > MAX_CALL_ARGS)
+                sw_die(iline, "too many flattened parameters in init of '%s'", cd->name);
+            if (ret_type != 0 && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "->"))
+                sw_die(iline, "init cannot declare a return type");
+            cd->has_init = 1;
+            sw_store_callable(&cd->init, "init", g_cf.core_count++, params, ptypes,
+                              nparams, 0, flat);
+            sw_skip_block(p);
+            (void)sw_accept_sym(p, ";");
+        } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
+            int mline = p->lex.t.line;
+            sw_next(&p->lex);
+            if (p->lex.t.kind != SW_ID)
+                sw_die(mline, "expected a method name");
+            char mname[48];
+            snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
+            sw_next(&p->lex);
+            if (sw_class_method_index(cd, mname) >= 0)
+                sw_die(mline, "duplicate method '%s'", mname);
+            if (cd->nmethods == SW_MAX_METHODS)
+                sw_die(mline, "too many methods in class '%s'", cd->name);
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
+                SwFunc *m = &cd->methods[cd->nmethods++];
+                sw_declare_generic_method(p, m, mname, 3, (int)(cd - p->classes),
+                                          cd->nmethods - 1, 0, mline);
+                continue;
+            }
+            char params[16][48];
+            int ptypes[16];
+            unsigned nparams = 0;
+            int ret_type = 0;
+            int flat = sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
+            if (flat + 1 > MAX_CALL_ARGS)
+                sw_die(mline, "too many flattened parameters in method '%s'", mname);
+            SwFunc *m = &cd->methods[cd->nmethods++];
+            sw_store_callable(m, mname, g_cf.core_count++, params, ptypes,
+                              nparams, ret_type, flat);
+            sw_skip_block(p);
+            (void)sw_accept_sym(p, ";");
+        } else {
+            sw_die(p->lex.t.line,
+                   "expected a field, init or func in class '%s'", cd->name);
+        }
+    }
+    sw_expect_sym(p, "}");
+    (void)sw_accept_sym(p, ";");
+    if (cd->nfields > 0 && !cd->has_init)
+        sw_die(line, "class '%s' requires an explicit init", cd->name);
+}
+
+
+
+void sw_actor_check_sig(SwActor *ac, const char *kind, SwFunc *f, int line) {
+    for (int i = 0; i < f->nparams; i++)
+        if (f->ptypes[i] != SW_TYPE_INT)
+            sw_die(line, "actor '%s' %s parameters must be Int in the S5b subset",
+                   ac->name, kind);
+    if (f->ret_type != SW_TYPE_INT)
+        sw_die(line, "actor '%s' %s return type must be Int in the S5b subset",
+               ac->name, kind);
+}
+
+
+
+void sw_actor_def(SwiftParser *p) {
+    int line = p->lex.t.line;
+    if (!(g_cf.cli_flags & CLI_VERILOG) &&
+        (g_cf.target_arch != HOST_ARCH || g_cf.target_os != HOST_OS))
+        sw_die(line, "actors are only supported for native host and --verilog targets in S5b");
+    sw_next(&p->lex);                       /* actor */
+    if (p->lex.t.kind != SW_ID) sw_die(line, "expected an actor name");
+    if (p->actor_count == SW_MAX_ACTORS)
+        sw_die(line, "at most %d actors are supported", SW_MAX_ACTORS);
+    char aname[48];
+    snprintf(aname, sizeof(aname), "%s", p->lex.t.text);
+    if (sw_actor_find(p, aname) || sw_struct_find(p, aname) ||
+        sw_enum_find(p, aname) || sw_class_find(p, aname) ||
+        sw_protocol_find(p, aname))
+        sw_die(line, "duplicate type '%s'", aname);
+    if (p->actor_count == 0) {
+        if (g_cf.core_count >= MAX_CORES)
+            sw_die(line, "too many functions for actor dispatch");
+        p->actor_dispatch_core = (int)g_cf.core_count++;
+        p->actor_reply_off = sw_actor_mailbox_alloc(p, "reply", SW_REPLY_DEPTH);
+        p->actor_reply_ready = 1;
+    }
+    int idx = p->actor_count;
+    SwActor *ac = &p->actors[idx];
+    memset(ac, 0, sizeof(*ac));
+    snprintf(ac->name, sizeof(ac->name), "%s", aname);
+    ac->type_id = sw_type_intern(p, SW_T_ACTOR, idx, 0);
+    p->actor_count++;
+    sw_next(&p->lex);
+    sw_reject_generic_suffix(p, "types", p->lex.t.line);
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ":"))
+        sw_die(p->lex.t.line, "actor inheritance/protocol conformance is not in the S5b subset");
+    sw_expect_sym(p, "{");
+    while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
+        if (p->lex.t.kind == SW_EOF)
+            sw_die(line, "unterminated actor '%s'", ac->name);
+        if (p->lex.t.kind == SW_ID &&
+            (!strcmp(p->lex.t.text, "var") || !strcmp(p->lex.t.text, "let"))) {
+            int fline = p->lex.t.line;
+            sw_next(&p->lex);
+            if (p->lex.t.kind != SW_ID)
+                sw_die(fline, "expected a field name");
+            char fname[48];
+            snprintf(fname, sizeof(fname), "%s", p->lex.t.text);
+            sw_next(&p->lex);
+            if (ac->nfields == SW_MAX_FIELDS)
+                sw_die(fline, "too many fields in actor '%s'", ac->name);
+            if (sw_actor_field_index(ac, fname) >= 0)
+                sw_die(fline, "duplicate field '%s'", fname);
+            sw_expect_sym(p, ":");
+            int ftype = sw_parse_type(p);
+            if (sw_is_array(p, ftype))
+                sw_die(fline, "array fields are not in the S6a subset");
+            if (sw_is_string(p, ftype))
+                sw_die(fline, "string fields are not in the S7a subset");
+            if (sw_optional_aggregate_leaf(p, ftype) >= 0)
+                sw_die(fline, "optional String/array fields in actors are not in the S11a subset");
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "="))
+                sw_die(fline, "actor field default values are not in the S5b subset; assign in init");
+            int fn = sw_type_nvals(p, ftype);
+            if (fn > SW_MAX_WIRES || ac->total_nvals + fn > SW_MAX_WIRES)
+                sw_die(fline, "actor '%s' exceeds the flattened field limit", ac->name);
+            int fi = ac->nfields++;
+            snprintf(ac->fields[fi].name, sizeof(ac->fields[fi].name), "%s", fname);
+            ac->fields[fi].type = ftype;
+            ac->field_off[fi] = ac->total_nvals;
+            ac->total_nvals += fn;
+            (void)sw_accept_sym(p, ";");
+        } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
+            int iline = p->lex.t.line;
+            if (ac->has_init)
+                sw_die(iline, "duplicate init in actor '%s'", ac->name);
+            sw_next(&p->lex);
+            char params[16][48];
+            int ptypes[16];
+            unsigned nparams = 0;
+            int ret_type = 0;
+            int flat = sw_parse_signature(p, params, ptypes, &nparams, &ret_type, iline);
+            if (ret_type != SW_TYPE_INT)
+                sw_die(iline, "actor init cannot declare a return type");
+            ac->has_init = 1;
+            sw_store_callable(&ac->init, "init", 0, params, ptypes, nparams, 0, flat);
+            sw_actor_check_sig(ac, "init", &ac->init, iline);
+            SwSave body = {p->lex.pos, p->lex.line, p->lex.t};
+            ac->init.body_pos = body.pos;
+            ac->init.body_line = body.line;
+            ac->init.body_tok = body.t;
+            sw_skip_block(p);
+            (void)sw_accept_sym(p, ";");
+        } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
+            int mline = p->lex.t.line;
+            sw_next(&p->lex);
+            if (p->lex.t.kind != SW_ID)
+                sw_die(mline, "expected an actor method name");
+            char mname[48];
+            snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
+            sw_next(&p->lex);
+            if (sw_actor_method_index(ac, mname) >= 0)
+                sw_die(mline, "duplicate actor method '%s'", mname);
+            if (ac->nmethods == SW_MAX_METHODS)
+                sw_die(mline, "too many methods in actor '%s'", ac->name);
+            char params[16][48];
+            int ptypes[16];
+            unsigned nparams = 0;
+            int ret_type = 0;
+            int flat = sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
+            SwFunc *m = &ac->methods[ac->nmethods++];
+            sw_store_callable(m, mname, 0, params, ptypes, nparams, ret_type, flat);
+            sw_actor_check_sig(ac, "method", m, mline);
+            SwSave body = {p->lex.pos, p->lex.line, p->lex.t};
+            m->body_pos = body.pos;
+            m->body_line = body.line;
+            m->body_tok = body.t;
+            sw_skip_block(p);
+            (void)sw_accept_sym(p, ";");
+        } else {
+            sw_die(p->lex.t.line,
+                   "expected a field, init or func in actor '%s'", ac->name);
+        }
+    }
+    sw_expect_sym(p, "}");
+    (void)sw_accept_sym(p, ";");
+    if (ac->nfields > 0 && !ac->has_init)
+        sw_die(line, "actor '%s' requires an explicit init", ac->name);
+}
+
+
+
+void sw_declare_function(SwiftParser *p) {
+    int line = p->lex.t.line;
+    sw_next(&p->lex);                       /* func */
+    if (p->lex.t.kind != SW_ID) sw_die(p->lex.t.line, "expected a function name");
+    SwToken name = p->lex.t;
+    if (sw_func(p, name.text) || sw_generic(p, name.text))
+        sw_die(line, "duplicate function '%s'", name.text);
+    sw_next(&p->lex);
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
+        sw_declare_generic_function(p, name, line);
+        return;
+    }
+    if (p->func_count == SW_MAX_FUNCS) sw_die(line, "too many functions");
+    SwFunc *f = &p->funcs[p->func_count];
+    memset(f, 0, sizeof(*f));
+    snprintf(f->name, sizeof(f->name), "%s", name.text);
+    char params[16][48];
+    int ptypes[16];
+    unsigned nparams = 0;
+    int ret_type = 0;
+    p->inout_allowed = 1;
+    int flat = sw_parse_signature(p, params, ptypes, &nparams, &ret_type, line);
+    p->inout_allowed = 0;
+    f->core = g_cf.core_count++;
+    f->nparams = (int)nparams;
+    for (unsigned i = 0; i < nparams; i++) {
+        snprintf(f->pnames[i], sizeof(f->pnames[0]), "%s", params[i]);
+        f->ptypes[i] = ptypes[i];
+    }
+    f->ret_type = ret_type;
+    f->flat_arity = flat;
+    f->inout_mask = p->sig_inout_mask;
+    p->func_count++;
+    sw_skip_block(p);
+    (void)sw_accept_sym(p, ";");
+}
+
+
+
+void sw_emit_free_function_body(SwiftParser *p, const char *func_name,
+                                       const char *core_name, unsigned core_id,
+                                       char params[16][48], int ptypes[16],
+                                       unsigned nparams, int ret_type, int flat,
+                                       unsigned inout_mask, int line) {
+    if (sw_type_nvals(p, ret_type) > 1) sw_ensure_retbuf(p);
+    IPCore *core = &g_cf.cores[core_id];
+    cf_reset_core(core);
+    snprintf(core->name, sizeof(core->name), "%s", core_name);
+    if (!strcmp(func_name, "main"))
+        sw_die(line, "define functions other than main; top-level code is the entry");
+    core->is_defined = true;
+    core->is_static = true;
+    core->ret_type = (CType){.base = TY_I64};
+    core->num_params = (uint8_t)flat;
+    core->param_offset = cf_reserve_param_types((uint8_t)flat);
+    for (int i = 0; i < flat; i++)
+        g_cf.param_types[core->param_offset + i] = (CType){.base = TY_I64};
+    for (int i = 0; i < flat; i++) (void)sw_new_slot(core);
+
+    IPCore *saved_core = p->core;
+    unsigned saved_vars = p->var_count;
+    int saved_ret = p->cur_ret_type;
+    int saved_top = p->in_top_level;
+    int saved_val = p->in_value_method;
+    int saved_mut = p->in_mutating_method;
+    int saved_actor = p->in_actor_method;
+    int saved_ninout = p->ninout_count;
+    p->core = core;
+    p->var_count = 0;
+    p->cur_ret_type = ret_type;
+    p->in_top_level = 0;
+    p->in_value_method = 0;
+    p->in_mutating_method = 0;
+    p->in_actor_method = 0;
+    p->ninout_count = 0;
+    core->start_node = g_cf.node_count;
+    int slot = 0;
+    for (unsigned i = 0; i < nparams; i++) {
+        SwVar *v = &p->vars[p->var_count++];
+        memset(v, 0, sizeof(*v));
+        snprintf(v->name, sizeof(v->name), "%s", params[i]);
+        v->type = ptypes[i];
+        v->n = sw_type_nvals(p, ptypes[i]);
+        for (int j = 0; j < v->n; j++) v->slots[j] = (unsigned)slot++;
+        if (sw_is_array(p, ptypes[i]) && ((inout_mask >> i) & 1u)) {
+            /* S6d: borrow the caller's pointer/count so element writes
+             * land in the caller's storage; no private copy is made.
+             * S6f: remember the count slot so the return path can send
+             * the live count back for whole-array replacement. */
+            v->is_inout = 1;
+            if (p->ninout_count == 16)
+                sw_die(line, "too many inout parameters");
+            p->inout_count_slots[p->ninout_count++] = v->slots[1];
+            continue;
+        }
+        sw_copy_value_param(p, v, ptypes[i], line);
+    }
+    sw_block(p);
+    sw_emit_return(p, 0, (SwVal){0}, line);
+    core->end_node = g_cf.node_count;
+    p->core = saved_core;
+    p->var_count = saved_vars;
+    p->cur_ret_type = saved_ret;
+    p->in_top_level = saved_top;
+    p->in_value_method = saved_val;
+    p->in_mutating_method = saved_mut;
+    p->in_actor_method = saved_actor;
+    p->ninout_count = saved_ninout;
+}
+
+
+
+void sw_function(SwiftParser *p) {
+    int line = p->lex.t.line;
+    sw_next(&p->lex);                        /* func */
+    if (p->lex.t.kind != SW_ID) sw_die(p->lex.t.line, "expected a function name");
+    SwToken name = p->lex.t;
+    sw_next(&p->lex);
+    if (sw_generic(p, name.text)) {
+        /* S8a: generic bodies are emitted once per instantiation after
+         * top-level emission, so skip the definition in pass 2a. */
+        while (p->lex.t.kind != SW_EOF &&
+               !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")))
+            sw_next(&p->lex);
+        if (p->lex.t.kind == SW_EOF)
+            sw_die(p->lex.t.line, "unterminated definition");
+        sw_skip_block(p);
+        (void)sw_accept_sym(p, ";");
+        return;
+    }
+    SwFunc *f = sw_func(p, name.text);
+    if (!f) sw_die(line, "undeclared function '%s'", name.text);
+    char params[16][48];
+    int ptypes[16];
+    unsigned nparams = 0;
+    int ret_type = 0;
+    p->inout_allowed = 1;
+    int flat = sw_parse_signature(p, params, ptypes, &nparams, &ret_type, line);
+    p->inout_allowed = 0;
+    f->nparams = (int)nparams;
+    for (unsigned i = 0; i < nparams; i++) {
+        snprintf(f->pnames[i], sizeof(f->pnames[0]), "%s", params[i]);
+        f->ptypes[i] = ptypes[i];
+    }
+    f->ret_type = ret_type;
+    f->flat_arity = flat;
+    f->inout_mask = p->sig_inout_mask;
+    sw_emit_free_function_body(p, name.text, name.text, f->core, params, ptypes,
+                               nparams, ret_type, flat, f->inout_mask, line);
+}
+
+
+
+void sw_check_callable_sig(SwFunc *f, int ptypes[16], unsigned nparams,
+                                  int ret_type, int line) {
+    if ((int)nparams != f->nparams)
+        sw_die(line, "method '%s' signature changed between passes", f->name);
+    for (unsigned i = 0; i < nparams; i++)
+        if (ptypes[i] != f->ptypes[i])
+            sw_die(line, "method '%s' parameter type changed between passes", f->name);
+    if (ret_type != f->ret_type)
+        sw_die(line, "method '%s' return type changed between passes", f->name);
+}
+
+
+
+void sw_emit_default_callable(SwiftParser *p, SwProtocol *pr, SwFunc *f,
+                                     char params[16][48], int ptypes[16],
+                                     unsigned nparams, int line) {
+    IPCore *core = &g_cf.cores[f->core];
+    cf_reset_core(core);
+    snprintf(core->name, sizeof(core->name), "__proto_default_%s_%s",
+             pr->name, f->name);
+    core->is_defined = true;
+    core->is_static = true;
+    core->ret_type = (CType){.base = TY_I64};
+    int flat = 0;
+    for (unsigned i = 0; i < nparams; i++) flat += sw_type_nvals(p, ptypes[i]);
+    if (flat + 2 > MAX_CALL_ARGS)
+        sw_die(line, "too many flattened parameters in default method '%s.%s'",
+               pr->name, f->name);
+    core->num_params = (uint8_t)(flat + 2);
+    core->param_offset = cf_reserve_param_types(core->num_params);
+    for (int i = 0; i < flat + 2; i++)
+        g_cf.param_types[core->param_offset + (unsigned)i] = (CType){.base = TY_I64};
+    for (int i = 0; i < flat + 2; i++) (void)sw_new_slot(core);
+
+    IPCore *saved_core = p->core;
+    unsigned saved_vars = p->var_count;
+    int saved_ret = p->cur_ret_type;
+    int saved_top = p->in_top_level;
+    p->core = core;
+    p->var_count = 0;
+    p->ninout_count = 0;
+    p->cur_ret_type = f->ret_type;
+    p->in_top_level = 0;
+    core->start_node = g_cf.node_count;
+    SwVar *selfv = &p->vars[p->var_count++];
+    memset(selfv, 0, sizeof(*selfv));
+    snprintf(selfv->name, sizeof(selfv->name), "self");
+    selfv->type = pr->type_id;
+    selfv->n = 2;
+    selfv->slots[0] = 0;
+    selfv->slots[1] = 1;
+    int slot = 2;
+    for (unsigned i = 0; i < nparams; i++) {
+        SwVar *v = &p->vars[p->var_count++];
+        memset(v, 0, sizeof(*v));
+        snprintf(v->name, sizeof(v->name), "%s", params[i]);
+        v->type = ptypes[i];
+        v->n = sw_type_nvals(p, ptypes[i]);
+        for (int j = 0; j < v->n; j++) v->slots[j] = (unsigned)slot++;
+        sw_copy_value_param(p, v, ptypes[i], line);
+    }
+    sw_block(p);
+    sw_emit_return(p, 0, (SwVal){0}, line);
+    core->end_node = g_cf.node_count;
+    p->core = saved_core;
+    p->var_count = saved_vars;
+    p->cur_ret_type = saved_ret;
+    p->in_top_level = saved_top;
+}
+
+
+
+void sw_extension_functions(SwiftParser *p) {
+    int line = p->lex.t.line;
+    sw_next(&p->lex);                       /* extension */
+    if (p->lex.t.kind != SW_ID)
+        sw_die(line, "expected a protocol name after 'extension'");
+    char pname[48];
+    snprintf(pname, sizeof(pname), "%s", p->lex.t.text);
+    sw_next(&p->lex);
+    SwProtocol *pr = sw_protocol_find(p, pname);
+    if (!pr) {
+        if (sw_struct_find(p, pname) || sw_class_find(p, pname) ||
+            sw_enum_find(p, pname) || sw_actor_find(p, pname))
+            sw_die(line, "extensions on concrete types are not in the S4d subset");
+        sw_die(line, "unknown protocol '%s' in extension", pname);
+    }
+    sw_expect_sym(p, "{");
+    while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
+        if (p->lex.t.kind == SW_EOF)
+            sw_die(line, "unterminated extension of '%s'", pr->name);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating"))
+            sw_die(p->lex.t.line, "mutating protocol extension methods are not in the S4d subset");
+        int mline = p->lex.t.line;
+        if (!(p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")))
+            sw_die(mline, "expected 'func' in protocol extension");
+        sw_next(&p->lex);
+        if (p->lex.t.kind != SW_ID)
+            sw_die(mline, "expected a protocol extension method name");
+        char mname[48];
+        snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
+        sw_next(&p->lex);
+        int mi = sw_protocol_method_index(pr, mname);
+        if (mi < 0)
+            sw_die(mline, "protocol '%s' has no requirement '%s'", pr->name, mname);
+        SwFunc *req = &pr->methods[mi];
+        if (req->is_generic) {
+            sw_parse_generic_skip(p);
+            continue;
+        }
+        char params[16][48];
+        int ptypes[16];
+        unsigned nparams = 0;
+        int ret_type = 0;
+        (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
+        sw_check_callable_sig(req, ptypes, nparams, ret_type, mline);
+        if (!req->has_default)
+            sw_die(mline, "internal: missing default core for '%s.%s'",
+                   pr->name, mname);
+        sw_emit_default_callable(p, pr, req, params, ptypes, nparams, mline);
+        (void)sw_accept_sym(p, ";");
+    }
+    sw_expect_sym(p, "}");
+    (void)sw_accept_sym(p, ";");
+}
+
+
+
+void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
+                                   char params[16][48], int ptypes[16],
+                                   unsigned nparams, int line, int gen_idx) {
+    IPCore *core = &g_cf.cores[f->core];
+    cf_reset_core(core);
+    if (gen_idx >= 0)
+        snprintf(core->name, sizeof(core->name), "__generic_%s_%s_%d",
+                 cd->name, f->name, gen_idx);
+    else
+        snprintf(core->name, sizeof(core->name), "%s_%s", cd->name, f->name);
+    core->is_defined = true;
+    core->is_static = true;
+    core->ret_type = (CType){.base = TY_I64};
+    int flat = 0;
+    for (unsigned i = 0; i < nparams; i++) flat += sw_type_nvals(p, ptypes[i]);
+    if (flat + 1 > MAX_CALL_ARGS)
+        sw_die(line, "too many flattened arguments in '%s'", core->name);
+    core->num_params = (uint8_t)(flat + 1);
+    core->param_offset = cf_reserve_param_types(core->num_params);
+    for (int i = 0; i < flat + 1; i++)
+        g_cf.param_types[core->param_offset + (unsigned)i] = (CType){.base = TY_I64};
+    for (int i = 0; i < flat + 1; i++) (void)sw_new_slot(core);
+
+    IPCore *saved_core = p->core;
+    unsigned saved_vars = p->var_count;
+    int saved_ret = p->cur_ret_type;
+    int saved_top = p->in_top_level;
+    int saved_val = p->in_value_method;
+    int saved_mut = p->in_mutating_method;
+    p->core = core;
+    p->var_count = 0;
+    p->ninout_count = 0;
+    p->cur_ret_type = f->ret_type;
+    p->in_top_level = 0;
+    p->in_value_method = 0;
+    p->in_mutating_method = 0;
+    core->start_node = g_cf.node_count;
+    SwVar *selfv = &p->vars[p->var_count++];
+    memset(selfv, 0, sizeof(*selfv));
+    snprintf(selfv->name, sizeof(selfv->name), "self");
+    selfv->type = cd->type_id;
+    selfv->n = 1;
+    selfv->slots[0] = 0;
+    int slot = 1;
+    for (unsigned i = 0; i < nparams; i++) {
+        SwVar *v = &p->vars[p->var_count++];
+        memset(v, 0, sizeof(*v));
+        snprintf(v->name, sizeof(v->name), "%s", params[i]);
+        v->type = ptypes[i];
+        v->n = sw_type_nvals(p, ptypes[i]);
+        for (int j = 0; j < v->n; j++) v->slots[j] = (unsigned)slot++;
+        sw_copy_value_param(p, v, ptypes[i], line);
+    }
+    sw_block(p);
+    sw_emit_return(p, 0, (SwVal){0}, line);
+    core->end_node = g_cf.node_count;
+    p->core = saved_core;
+    p->var_count = saved_vars;
+    p->cur_ret_type = saved_ret;
+    p->in_top_level = saved_top;
+    p->in_value_method = saved_val;
+    p->in_mutating_method = saved_mut;
+}
+
+
+
+void sw_class_functions(SwiftParser *p) {
+    int line = p->lex.t.line;
+    sw_next(&p->lex);
+    if (p->lex.t.kind != SW_ID) sw_die(line, "expected a class name");
+    char cname[48];
+    snprintf(cname, sizeof(cname), "%s", p->lex.t.text);
+    SwClass *cd = sw_class_find(p, cname);
+    if (!cd) sw_die(line, "undeclared class '%s'", cname);
+    sw_next(&p->lex);
+    if (sw_accept_sym(p, ":")) {
+        while (p->lex.t.kind != SW_EOF &&
+               !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")))
+            sw_next(&p->lex);
+    }
+    sw_expect_sym(p, "{");
+    while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
+            sw_next(&p->lex);
+            if (p->lex.t.kind == SW_ID) sw_next(&p->lex);
+            if (sw_accept_sym(p, "=")) (void)sw_parse_type(p);
+            (void)sw_accept_sym(p, ";");
+            continue;
+        }
+        if (p->lex.t.kind == SW_ID &&
+            (!strcmp(p->lex.t.text, "var") || !strcmp(p->lex.t.text, "let"))) {
+            sw_next(&p->lex);
+            if (p->lex.t.kind != SW_ID) sw_die(p->lex.t.line, "expected a field name");
+            sw_next(&p->lex);
+            sw_expect_sym(p, ":");
+            (void)sw_parse_type(p);
+            (void)sw_accept_sym(p, ";");
+        } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
+            int iline = p->lex.t.line;
+            if (!cd->has_init) sw_die(iline, "undeclared init");
+            sw_next(&p->lex);
+            if (cd->init.is_generic) {
+                sw_parse_generic_skip(p);
+                continue;
+            }
+            char params[16][48];
+            int ptypes[16];
+            unsigned nparams = 0;
+            int ret_type = 0;
+            (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, iline);
+            sw_check_callable_sig(&cd->init, ptypes, nparams, ret_type, iline);
+            sw_emit_class_callable(p, cd, &cd->init, params, ptypes, nparams, iline, -1);
+            (void)sw_accept_sym(p, ";");
+        } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
+            int mline = p->lex.t.line;
+            sw_next(&p->lex);
+            if (p->lex.t.kind != SW_ID) sw_die(mline, "expected a method name");
+            char mname[48];
+            snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
+            sw_next(&p->lex);
+            int mi = sw_class_method_index(cd, mname);
+            if (mi < 0) sw_die(mline, "undeclared method '%s'", mname);
+            SwFunc *m = &cd->methods[mi];
+            if (m->is_generic) {
+                sw_parse_generic_skip(p);
+                continue;
+            }
+            char params[16][48];
+            int ptypes[16];
+            unsigned nparams = 0;
+            int ret_type = 0;
+            (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
+            sw_check_callable_sig(m, ptypes, nparams, ret_type, mline);
+            sw_emit_class_callable(p, cd, m, params, ptypes, nparams, mline, -1);
+            (void)sw_accept_sym(p, ";");
+        } else {
+            sw_die(p->lex.t.line, "expected a field, init or func in class '%s'",
+                   cd->name);
+        }
+    }
+    sw_expect_sym(p, "}");
+    (void)sw_accept_sym(p, ";");
+}
+
+
+
+void sw_emit_value_callable(SwiftParser *p, const char *type_name,
+                                   int type_id, SwFunc *f, char params[16][48],
+                                   int ptypes[16], unsigned nparams, int line,
+                                   int gen_idx) {
+    IPCore *core = &g_cf.cores[f->core];
+    cf_reset_core(core);
+    if (gen_idx >= 0)
+        snprintf(core->name, sizeof(core->name), "__generic_%s_%s_%d",
+                 type_name, f->name, gen_idx);
+    else
+        snprintf(core->name, sizeof(core->name), "%s_%s", type_name, f->name);
+    core->is_defined = true;
+    core->is_static = true;
+    core->ret_type = (CType){.base = TY_I64};
+    int self_n = sw_type_nvals(p, type_id);
+    int flat = 0;
+    for (unsigned i = 0; i < nparams; i++) flat += sw_type_nvals(p, ptypes[i]);
+    int total = self_n + flat;
+    if (total > MAX_CALL_ARGS)
+        sw_die(line, "too many flattened parameters in '%s'", core->name);
+    core->num_params = (uint8_t)total;
+    core->param_offset = cf_reserve_param_types(core->num_params);
+    for (int i = 0; i < total; i++)
+        g_cf.param_types[core->param_offset + (unsigned)i] = (CType){.base = TY_I64};
+    for (int i = 0; i < total; i++) (void)sw_new_slot(core);
+
+    IPCore *saved_core = p->core;
+    unsigned saved_vars = p->var_count;
+    int saved_ret = p->cur_ret_type;
+    int saved_val = p->in_value_method;
+    int saved_top = p->in_top_level;
+    int saved_mut = p->in_mutating_method;
+    int saved_mut_self = p->mut_self_n;
+    p->core = core;
+    p->var_count = 0;
+    p->ninout_count = 0;
+    p->cur_ret_type = f->ret_type;
+    p->in_top_level = 0;
+    core->start_node = g_cf.node_count;
+    SwVar *selfv = &p->vars[p->var_count++];
+    memset(selfv, 0, sizeof(*selfv));
+    snprintf(selfv->name, sizeof(selfv->name), "self");
+    selfv->type = type_id;
+    selfv->n = self_n;
+    for (int j = 0; j < self_n; j++) selfv->slots[j] = (unsigned)j;
+    int slot = self_n;
+    for (unsigned i = 0; i < nparams; i++) {
+        SwVar *v = &p->vars[p->var_count++];
+        memset(v, 0, sizeof(*v));
+        snprintf(v->name, sizeof(v->name), "%s", params[i]);
+        v->type = ptypes[i];
+        v->n = sw_type_nvals(p, ptypes[i]);
+        for (int j = 0; j < v->n; j++) v->slots[j] = (unsigned)slot++;
+        sw_copy_value_param(p, v, ptypes[i], line);
+    }
+    p->in_value_method = 1;
+    p->in_mutating_method = f->is_mutating;
+    p->mut_self_n = f->is_mutating ? self_n : 0;
+    sw_block(p);
+    p->in_value_method = saved_val;
+    sw_emit_return(p, 0, (SwVal){0}, line);
+    p->in_mutating_method = saved_mut;
+    p->mut_self_n = saved_mut_self;
+    core->end_node = g_cf.node_count;
+    p->core = saved_core;
+    p->var_count = saved_vars;
+    p->cur_ret_type = saved_ret;
+    p->in_top_level = saved_top;
+}
+
+
+
+void sw_struct_functions(SwiftParser *p) {
+    int line = p->lex.t.line;
+    sw_next(&p->lex);
+    if (p->lex.t.kind != SW_ID) sw_die(line, "expected a struct name");
+    char sname[48];
+    snprintf(sname, sizeof(sname), "%s", p->lex.t.text);
+    SwStruct *sd = sw_struct_find(p, sname);
+    if (!sd) sw_die(line, "undeclared struct '%s'", sname);
+    sw_next(&p->lex);
+    if (sw_accept_sym(p, ":")) {
+        while (p->lex.t.kind != SW_EOF &&
+               !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")))
+            sw_next(&p->lex);
+    }
+    sw_expect_sym(p, "{");
+    while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
+        if (p->lex.t.kind == SW_EOF)
+            sw_die(line, "unterminated struct '%s'", sd->name);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
+            sw_next(&p->lex);
+            if (p->lex.t.kind == SW_ID) sw_next(&p->lex);
+            if (sw_accept_sym(p, "=")) (void)sw_parse_type(p);
+            (void)sw_accept_sym(p, ";");
+            continue;
+        }
+        int is_mutating = 0;
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating")) {
+            is_mutating = 1;
+            sw_next(&p->lex);
+        }
+        if (!is_mutating && p->lex.t.kind == SW_ID &&
+            (!strcmp(p->lex.t.text, "var") || !strcmp(p->lex.t.text, "let"))) {
+            sw_next(&p->lex);
+            if (p->lex.t.kind != SW_ID) sw_die(p->lex.t.line, "expected a field name");
+            sw_next(&p->lex);
+            sw_expect_sym(p, ":");
+            (void)sw_parse_type(p);
+            (void)sw_accept_sym(p, ";");
+        } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
+            int mline = p->lex.t.line;
+            sw_next(&p->lex);
+            if (p->lex.t.kind != SW_ID) sw_die(mline, "expected a struct method name");
+            char mname[48];
+            snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
+            sw_next(&p->lex);
+            int mi = sw_struct_method_index(sd, mname);
+            if (mi < 0) sw_die(mline, "undeclared method '%s'", mname);
+            SwFunc *m = &sd->methods[mi];
+            if (m->is_generic) {
+                sw_parse_generic_skip(p);
+                continue;
+            }
+            char params[16][48];
+            int ptypes[16];
+            unsigned nparams = 0;
+            int ret_type = 0;
+            (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
+            sw_check_callable_sig(m, ptypes, nparams, ret_type, mline);
+            if (is_mutating != m->is_mutating)
+                sw_die(mline, "method '%s' mutating flag changed between passes", mname);
+            sw_emit_value_callable(p, sd->name, sd->type_id, m, params, ptypes,
+                                   nparams, mline, -1);
+            (void)sw_accept_sym(p, ";");
+        } else {
+            sw_die(p->lex.t.line, "expected a field or func in struct '%s'", sd->name);
+        }
+    }
+    sw_expect_sym(p, "}");
+    (void)sw_accept_sym(p, ";");
+}
+
+
+
+void sw_enum_functions(SwiftParser *p) {
+    int line = p->lex.t.line;
+    sw_next(&p->lex);
+    if (p->lex.t.kind != SW_ID) sw_die(line, "expected an enum name");
+    char ename[48];
+    snprintf(ename, sizeof(ename), "%s", p->lex.t.text);
+    SwEnum *en = sw_enum_find(p, ename);
+    if (!en) sw_die(line, "undeclared enum '%s'", ename);
+    sw_next(&p->lex);
+    if (sw_accept_sym(p, ":")) {
+        while (p->lex.t.kind != SW_EOF &&
+               !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")))
+            sw_next(&p->lex);
+    }
+    sw_expect_sym(p, "{");
+    while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
+        if (p->lex.t.kind == SW_EOF)
+            sw_die(line, "unterminated enum '%s'", en->name);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
+            sw_next(&p->lex);
+            if (p->lex.t.kind == SW_ID) sw_next(&p->lex);
+            if (sw_accept_sym(p, "=")) (void)sw_parse_type(p);
+            (void)sw_accept_sym(p, ";");
+            continue;
+        }
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "case")) {
+            sw_next(&p->lex);
+            while (p->lex.t.kind != SW_EOF &&
+                   !(p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "case") ||
+                                                !strcmp(p->lex.t.text, "func") ||
+                                                !strcmp(p->lex.t.text, "mutating"))) &&
+                   !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}")))
+                sw_next(&p->lex);
+            continue;
+        }
+        int is_mutating = 0;
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating")) {
+            is_mutating = 1;
+            sw_next(&p->lex);
+        }
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
+            int mline = p->lex.t.line;
+            sw_next(&p->lex);
+            if (p->lex.t.kind != SW_ID) sw_die(mline, "expected an enum method name");
+            char mname[48];
+            snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
+            sw_next(&p->lex);
+            int mi = sw_enum_method_index(en, mname);
+            if (mi < 0) sw_die(mline, "undeclared method '%s'", mname);
+            SwFunc *m = &en->methods[mi];
+            if (m->is_generic) {
+                sw_parse_generic_skip(p);
+                continue;
+            }
+            char params[16][48];
+            int ptypes[16];
+            unsigned nparams = 0;
+            int ret_type = 0;
+            (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
+            sw_check_callable_sig(m, ptypes, nparams, ret_type, mline);
+            if (is_mutating != m->is_mutating)
+                sw_die(mline, "method '%s' mutating flag changed between passes", mname);
+            sw_emit_value_callable(p, en->name, en->type_id, m, params, ptypes,
+                                   nparams, mline, -1);
+            (void)sw_accept_sym(p, ";");
+        } else {
+            sw_die(p->lex.t.line, "expected case or func in enum '%s'", en->name);
+        }
+    }
+    sw_expect_sym(p, "}");
+    (void)sw_accept_sym(p, ";");
+}
+

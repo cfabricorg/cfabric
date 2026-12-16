@@ -216,7 +216,12 @@ static unsigned lisp_read(unsigned *heap, const char *text, int *pos, int depth,
             (*pos)++;
         }
         while (lisp_is_digit(text[*pos])) {
-            value = value * 10 + (text[*pos] - '0');
+            int d = text[*pos] - '0';
+            if (value > (0x1FFFFFFF - d) / 10) {
+                *ok = 0;
+                return LISP_NIL;
+            }
+            value = value * 10 + d;
             (*pos)++;
             digits++;
         }

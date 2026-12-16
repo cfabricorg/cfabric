@@ -1,0 +1,1043 @@
+#include "swift_internal.h"
+
+
+
+/* --- types --------------------------------------------------------------- */
+
+int sw_type_intern(SwiftParser *p, SwTKind kind, int ref, int inner) {
+    for (int i = 0; i < p->type_count; i++)
+        if (p->types[i].kind == kind && p->types[i].ref == ref &&
+            p->types[i].inner == inner)
+            return i;
+    if (p->type_count == SW_MAX_TYPES)
+        sw_die(0, "too many types");
+    int id = p->type_count++;
+    p->types[id] = (SwType){kind, ref, inner};
+    return id;
+}
+
+
+
+int sw_type_lookup(SwiftParser *p, const char *name, int line) {
+    if (!strcmp(name, "Int")) return SW_TYPE_INT;
+    if (!strcmp(name, "Bool")) return SW_TYPE_BOOL;
+    if (!strcmp(name, "String")) return SW_TYPE_STRING;
+    for (int i = 0; i < p->enum_count; i++)
+        if (!strcmp(p->enums[i].name, name)) return p->enums[i].type_id;
+    for (int i = 0; i < p->struct_count; i++)
+        if (!strcmp(p->structs[i].name, name)) return p->structs[i].type_id;
+    for (int i = 0; i < p->class_count; i++)
+        if (!strcmp(p->classes[i].name, name)) return p->classes[i].type_id;
+    for (int i = 0; i < p->protocol_count; i++)
+        if (!strcmp(p->protocols[i].name, name)) return p->protocols[i].type_id;
+    for (int i = 0; i < p->actor_count; i++)
+        if (!strcmp(p->actors[i].name, name)) return p->actors[i].type_id;
+    sw_die(line, "unknown type '%s'", name);
+    return 0;
+}
+
+
+
+int sw_type_nvals(SwiftParser *p, int type) {
+    if (type < 0) return 1;
+    SwType *t = &p->types[type];
+    if (t->kind == SW_T_PARAM || t->kind == SW_T_ASSOC ||
+        t->kind == SW_T_ASSOC_PARAM)
+        return 1;
+    if (t->kind == SW_T_STRUCT) return p->structs[t->ref].total_nvals;
+    if (t->kind == SW_T_OPTIONAL) return 1 + sw_type_nvals(p, t->inner);
+    if (t->kind == SW_T_PROTOCOL) return 2;
+    if (t->kind == SW_T_ENUM) {
+        SwEnum *en = &p->enums[t->ref];
+        return en->has_payload ? 1 + en->payload_nvals : 1;
+    }
+    if (t->kind == SW_T_ARRAY || t->kind == SW_T_RANGE) return 2;
+    if (t->kind == SW_T_STRING) return 2;
+    return 1;
+}
+
+
+
+int sw_is_struct(SwiftParser *p, int type) {
+    return type >= 0 && p->types[type].kind == SW_T_STRUCT;
+}
+
+
+
+int sw_is_class(SwiftParser *p, int type) {
+    return type >= 0 && p->types[type].kind == SW_T_CLASS;
+}
+
+
+
+int sw_is_protocol(SwiftParser *p, int type) {
+    return type >= 0 && p->types[type].kind == SW_T_PROTOCOL;
+}
+
+
+
+int sw_is_bool(SwiftParser *p, int type) {
+    return type >= 0 && p->types[type].kind == SW_T_BOOL;
+}
+
+
+
+int sw_is_optional(SwiftParser *p, int type) {
+    return type >= 0 && p->types[type].kind == SW_T_OPTIONAL;
+}
+
+
+
+int sw_is_enum(SwiftParser *p, int type) {
+    return type >= 0 && p->types[type].kind == SW_T_ENUM;
+}
+
+
+
+int sw_is_actor(SwiftParser *p, int type) {
+    return type >= 0 && p->types[type].kind == SW_T_ACTOR;
+}
+
+
+
+int sw_is_array(SwiftParser *p, int type) {
+    return type >= 0 && p->types[type].kind == SW_T_ARRAY;
+}
+
+
+
+int sw_is_range(SwiftParser *p, int type) {
+    return type >= 0 && p->types[type].kind == SW_T_RANGE;
+}
+
+
+
+int sw_is_string(SwiftParser *p, int type) {
+    return type >= 0 && p->types[type].kind == SW_T_STRING;
+}
+
+
+
+void sw_ensure_field_arena(SwiftParser *p) {
+    if (p->field_arena_ready) return;
+    uint32_t size = 8u + (uint32_t)SW_FIELD_ARENA_WORDS * 8u;
+    uint32_t off = sw_global_alloc(p, "__cf_swift_field_arena", size, 8,
+                                   (CType){.base = TY_I64});
+    p->field_arena_off = off;
+    p->field_arena_ready = 1;
+}
+
+
+
+/* S12: walk any chain of optionals down to a String or [Int] leaf. The
+ * flattened value is [tag0, tag1, ..., pointer, count], so a chain with d
+ * optional levels has d tag wires followed by the two aggregate wires. */
+int sw_optional_aggregate_leaf(SwiftParser *p, int type) {
+    int t = type;
+    int depth = 0;
+    while (t >= 0 && sw_is_optional(p, t)) {
+        depth++;
+        t = p->types[t].inner;
+    }
+    if (depth == 0) return -1;
+    if (sw_is_string(p, t) || sw_is_array(p, t)) return t;
+    return -1;
+}
+
+
+
+/* All optional tags on the live path are true; used to mask pointer/count
+ * payload copies for arbitrary optional nesting. */
+uint16_t sw_optional_safe_count_wires(SwiftParser *p, int type,
+                                               SwVal value, int line) {
+    int n = sw_type_nvals(p, type);
+    int tags = n - 2;
+    if (tags < 1 || value.n != n)
+        sw_die(line, "optional aggregate has the wrong shape");
+    uint16_t active = sw_const(1);
+    for (int i = 0; i < tags; i++)
+        active = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, active,
+                         value.w[i], WIRE_NONE, 0);
+    return sw_node(OP_MUX, FLAG_PURE, 0, value.w[n - 1], sw_const(0),
+                   active, 0);
+}
+
+
+
+uint16_t sw_optional_safe_count_slots(SwiftParser *p, int type,
+                                               SwVar *v, int line) {
+    int n = sw_type_nvals(p, type);
+    int tags = n - 2;
+    if (tags < 1 || v->n != n)
+        sw_die(line, "optional aggregate variable has the wrong shape");
+    uint16_t active = sw_const(1);
+    for (int i = 0; i < tags; i++)
+        active = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, active,
+                         sw_read_slot(v->slots[i]), WIRE_NONE, 0);
+    return sw_node(OP_MUX, FLAG_PURE, 0, sw_read_slot(v->slots[n - 1]),
+                   sw_const(0), active, 0);
+}
+
+
+
+/* S11a: materialize a String/[Int] payload pair (or an optional payload) into
+ * an immutable field-arena block. */
+SwVal sw_materialize_field_payload(SwiftParser *p, SwVal value, int type,
+                                          int line) {
+    if (value.n != 2) sw_die(line, "aggregate field has the wrong shape");
+    uint16_t count = value.w[1];
+    uint16_t dst = sw_field_arena_alloc_words(p, count, line);
+    sw_array_copy_dynamic(p, dst, value.w[0], count, line);
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = type;
+    out.n = 2;
+    out.w[0] = dst;
+    out.w[1] = count;
+    return out;
+}
+
+
+
+/* S10a/S10b/S11a: aggregate field values live in immutable arena blocks. Every
+ * construction/assignment into a String/array field (or an optional holding
+ * one) materializes a fresh block holding only the live count, so copied
+ * structs/enums can share the block safely until a field write replaces the
+ * pointer. */
+SwVal sw_copy_aggregate_field(SwiftParser *p, SwVal value, int type,
+                                     int line) {
+    if (sw_is_string(p, type) || sw_is_array(p, type))
+        return sw_materialize_field_payload(p, value, type, line);
+    int leaf = sw_optional_aggregate_leaf(p, type);
+    if (leaf < 0) return value;
+    int n = sw_type_nvals(p, type);
+    int tags = n - 2;
+    if (value.n != n)
+        sw_die(line, "optional aggregate field has the wrong shape");
+    uint16_t count = sw_optional_safe_count_wires(p, type, value, line);
+    SwVal payload;
+    memset(&payload, 0, sizeof(payload));
+    payload.type = leaf;
+    payload.n = 2;
+    payload.w[0] = value.w[n - 2];
+    payload.w[1] = count;
+    SwVal mat = sw_materialize_field_payload(p, payload, leaf, line);
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = type;
+    out.n = n;
+    for (int i = 0; i < tags; i++) out.w[i] = value.w[i];
+    out.w[n - 2] = mat.w[0];
+    out.w[n - 1] = count;
+    return out;
+}
+
+
+
+/* S9a/S9b/S11a: String, [Int] and optional String/[Int] method parameters get
+ * private bounded copies at entry, like free-function parameters. */
+void sw_copy_value_param(SwiftParser *p, SwVar *v, int type, int line) {
+    if (sw_is_array(p, type)) {
+        uint32_t off = sw_array_alloc_site(p, SW_MAX_ARRAY, "array parameter",
+                                           line);
+        uint16_t src = sw_read_slot(v->slots[0]);
+        uint16_t count = sw_read_slot(v->slots[1]);
+        uint16_t dst = sw_glob_addr(off);
+        sw_array_copy_dynamic(p, dst, src, count, line);
+        sw_write_slot(v->slots[0], dst);
+        return;
+    }
+    if (sw_is_string(p, type)) {
+        uint32_t off = sw_string_alloc_site(p, SW_MAX_STRING, "string parameter",
+                                            line);
+        uint16_t src = sw_read_slot(v->slots[0]);
+        uint16_t len = sw_read_slot(v->slots[1]);
+        uint16_t dst = sw_glob_addr(off);
+        sw_array_copy_dynamic(p, dst, src, len, line);
+        sw_write_slot(v->slots[0], dst);
+        return;
+    }
+    int leaf = sw_optional_aggregate_leaf(p, type);
+    if (leaf >= 0) {
+        int n = sw_type_nvals(p, type);
+        int tags = n - 2;
+        uint32_t off = sw_is_string(p, leaf)
+            ? sw_string_alloc_site(p, SW_MAX_STRING, "string parameter", line)
+            : sw_array_alloc_site(p, SW_MAX_ARRAY, "array parameter", line);
+        uint16_t src = sw_read_slot(v->slots[tags]);
+        uint16_t safe = sw_optional_safe_count_slots(p, type, v, line);
+        uint16_t dst = sw_glob_addr(off);
+        sw_array_copy_dynamic(p, dst, src, safe, line);
+        sw_write_slot(v->slots[tags], dst);
+        sw_write_slot(v->slots[tags + 1], safe);
+    }
+}
+
+
+
+void sw_store_optional_aggregate(SwiftParser *p, SwVar *v, SwVal value,
+                                        int line) {
+    value = sw_convert(p, value, v->type, line);
+    int n = sw_type_nvals(p, v->type);
+    int tags = n - 2;
+    if (value.n != n)
+        sw_die(line, "optional aggregate has the wrong shape");
+    uint16_t count = sw_optional_safe_count_wires(p, v->type, value, line);
+    uint16_t dst = sw_read_slot(v->slots[tags]);
+    sw_array_copy_dynamic(p, dst, value.w[n - 2], count, line);
+    for (int i = 0; i < tags; i++)
+        sw_write_slot(v->slots[i], value.w[i]);
+    sw_write_slot(v->slots[n - 1], count);
+}
+
+
+
+int sw_is_param(SwiftParser *p, int type) {
+    return type >= 0 && p->types[type].kind == SW_T_PARAM;
+}
+
+
+
+SwVal sw_optional_none(SwiftParser *p, int want, int line) {
+    SwType *wt = &p->types[want];
+    int inner_n = sw_type_nvals(p, wt->inner);
+    SwVal r;
+    memset(&r, 0, sizeof(r));
+    r.type = want;
+    r.n = 1 + inner_n;
+    r.w[0] = sw_const(0);
+    for (int i = 0; i < inner_n; i++) r.w[1 + i] = sw_const(0);
+    (void)line;
+    return r;
+}
+
+
+
+SwVal sw_dot_none_value(SwiftParser *p, int want, int line) {
+    SwType *wt = &p->types[want];
+    if (wt->kind != SW_T_ENUM)
+        sw_die(line, "'.none' requires an optional or enum type");
+    SwEnum *en = &p->enums[wt->ref];
+    for (int ci = 0; ci < en->ncases; ci++) {
+        SwEnumCase *ec = &en->cases[ci];
+        if (strcmp(ec->name, "none") != 0) continue;
+        if (ec->nfields != 0)
+            sw_die(line, "enum case '.none' has an associated value");
+        SwVal r;
+        memset(&r, 0, sizeof(r));
+        r.type = want;
+        if (!en->has_payload) {
+            r.n = 1;
+            r.w[0] = sw_const(ec->value);
+        } else {
+            r.n = 1 + en->payload_nvals;
+            r.w[0] = sw_const(ec->value);
+            for (int i = 0; i < en->payload_nvals; i++) r.w[1 + i] = sw_const(0);
+        }
+        return r;
+    }
+    sw_die(line, "'.none' requires an optional type or an enum with a payload-free 'none' case");
+    return (SwVal){0};
+}
+
+
+
+SwVal sw_convert_some(SwiftParser *p, SwVal v, int want, int line) {
+    SwType *wt = &p->types[want];
+    if (wt->kind != SW_T_OPTIONAL)
+        sw_die(line, "'.some(...)' requires an optional type");
+    int inner = wt->inner;
+    int inner_n = sw_type_nvals(p, inner);
+    SwVal payload;
+    if (v.some_depth <= 1) {
+        SwVal base;
+        memset(&base, 0, sizeof(base));
+        base.type = v.some_base;
+        base.n = 1;
+        base.w[0] = sw_const(0);
+        payload = sw_convert(p, base, inner, line);
+    } else {
+        SwVal deeper = v;
+        deeper.some_depth--;
+        payload = sw_convert(p, deeper, inner, line);
+    }
+    if (payload.n != inner_n)
+        sw_die(line, "optional payload has the wrong shape");
+    SwVal r;
+    memset(&r, 0, sizeof(r));
+    r.type = want;
+    r.n = 1 + inner_n;
+    r.w[0] = sw_const(1);
+    for (int i = 0; i < inner_n; i++) r.w[1 + i] = payload.w[i];
+    return r;
+}
+
+
+
+SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
+    if (v.type == SW_TYPE_VOID)
+        sw_die(line, "a Void array method result cannot be used as a value");
+    if (want < 0) return v;
+    if (v.is_borrow)
+        sw_die(line, "'&' is only supported for 'inout [Int]' parameters of "
+               "free functions in the S6d subset");
+    SwType *wt = &p->types[want];
+    if (v.type == SW_TYPE_NIL) {
+        if (wt->kind == SW_T_OPTIONAL)
+            return sw_optional_none(p, want, line);
+        sw_die(line, "'nil' requires an optional type");
+    }
+    if (v.type == SW_TYPE_DOT_NONE) {
+        if (wt->kind == SW_T_OPTIONAL)
+            return sw_optional_none(p, want, line);
+        return sw_dot_none_value(p, want, line);
+    }
+    if (v.type == SW_TYPE_SOME)
+        return sw_convert_some(p, v, want, line);
+    if (v.type == SW_TYPE_INVALID)
+        sw_die(line, "invalid initializer");
+    if (v.type == want) return v;
+    if (wt->kind == SW_T_STRING) {
+        if (!sw_is_string(p, v.type))
+            sw_die(line, "type mismatch: expected a String");
+        return v;
+    }
+    if (wt->kind == SW_T_ARRAY) {
+        if (!sw_is_array(p, v.type))
+            sw_die(line, "type mismatch: expected an array");
+        SwType *vt = &p->types[v.type];
+        if (vt->ref != wt->ref)
+            sw_die(line, "array element type mismatch");
+        if (wt->inner != 0 && vt->inner != 0 && vt->inner != wt->inner)
+            sw_die(line, "array capacity mismatch in the S6a subset");
+        /* A bare [Int] annotation adopts the initializer's concrete capacity. */
+        return v;
+    }
+    if (wt->kind == SW_T_PROTOCOL) {
+        SwiftParser *pp = p;
+        int proto_ref = wt->ref;
+        SwType *st = &pp->types[v.type];
+        bool ok = false;
+        const char *kind = "value";
+        char tname[48] = "";
+        int *protos = NULL;
+        int nproto = 0;
+        if (st->kind == SW_T_CLASS) {
+            SwClass *cd = &pp->classes[st->ref];
+            kind = "class";
+            snprintf(tname, sizeof(tname), "%s", cd->name);
+            protos = cd->protos;
+            nproto = cd->nproto;
+        } else if (st->kind == SW_T_STRUCT) {
+            SwStruct *sd = &pp->structs[st->ref];
+            kind = "struct";
+            snprintf(tname, sizeof(tname), "%s", sd->name);
+            protos = sd->protos;
+            nproto = sd->nproto;
+        } else if (st->kind == SW_T_ENUM) {
+            SwEnum *en = &pp->enums[st->ref];
+            kind = "enum";
+            snprintf(tname, sizeof(tname), "%s", en->name);
+            protos = en->protos;
+            nproto = en->nproto;
+        } else {
+            sw_die(line, "protocol '%s' requires a conforming class, struct or enum value",
+                   pp->protocols[proto_ref].name);
+        }
+        for (int i = 0; i < nproto; i++)
+            if (protos[i] == proto_ref) { ok = true; break; }
+        if (!ok)
+            sw_die(line, "%s '%s' does not conform to protocol '%s'",
+                   kind, tname, pp->protocols[proto_ref].name);
+        SwVal r;
+        memset(&r, 0, sizeof(r));
+        r.type = want;
+        r.n = 2;
+        r.w[0] = sw_const(sw_type_tag(pp, v.type));
+        if (st->kind == SW_T_CLASS) {
+            if (v.n != 1) sw_die(line, "malformed class value");
+            r.w[1] = v.w[0];
+        } else {
+            int n = sw_type_nvals(pp, v.type);
+            if (v.n != n) sw_die(line, "malformed %s value", kind);
+            uint16_t box = sw_alloc_words(pp, n, tname, line);
+            uint8_t aux = sw_mem_aux_i64();
+            for (int j = 0; j < n; j++)
+                sw_node(OP_MEM_ST, 0, aux, box, WIRE_NONE, v.w[j], j * 8);
+            r.w[1] = box;
+        }
+        return r;
+    }
+    if (wt->kind == SW_T_OPTIONAL) {
+        int inner_n = sw_type_nvals(p, wt->inner);
+        if (sw_is_optional(p, v.type)) {
+            if (p->types[v.type].inner == wt->inner) { v.type = want; return v; }
+            if (v.type == wt->inner) {
+                if (v.n != inner_n)
+                    sw_die(line, "optional payload has the wrong shape");
+                SwVal r;
+                memset(&r, 0, sizeof(r));
+                r.type = want;
+                r.n = 1 + inner_n;
+                r.w[0] = sw_const(1);
+                for (int i = 0; i < inner_n; i++) r.w[1 + i] = v.w[i];
+                return r;
+            }
+            int vin = p->types[v.type].inner;
+            int vin_n = sw_type_nvals(p, vin);
+            if (v.n == 1 + vin_n) {
+                SwVal iv;
+                memset(&iv, 0, sizeof(iv));
+                iv.type = vin;
+                iv.n = vin_n;
+                for (int i = 0; i < vin_n; i++) iv.w[i] = v.w[1 + i];
+                SwVal cv = sw_convert(p, iv, wt->inner, line);
+                if (cv.n != inner_n)
+                    sw_die(line, "optional payload has the wrong shape");
+                SwVal r;
+                memset(&r, 0, sizeof(r));
+                r.type = want;
+                r.n = 1 + inner_n;
+                r.w[0] = v.w[0];
+                for (int i = 0; i < inner_n; i++)
+                    r.w[1 + i] = sw_node(OP_MUX, FLAG_PURE, 0, cv.w[i],
+                                         sw_const(0), v.w[0], 0);
+                return r;
+            }
+        } else {
+            SwVal inner = sw_convert(p, v, wt->inner, line);
+            if (inner.n != inner_n)
+                sw_die(line, "optional payload has the wrong shape");
+            SwVal r;
+            memset(&r, 0, sizeof(r));
+            r.type = want;
+            r.n = 1 + inner_n;
+            r.w[0] = sw_const(1);
+            for (int i = 0; i < inner_n; i++) r.w[1 + i] = inner.w[i];
+            return r;
+        }
+    }
+    if ((wt->kind == SW_T_STRUCT && sw_is_struct(p, v.type) &&
+         wt->ref == p->types[v.type].ref) ||
+        (wt->kind == SW_T_CLASS && sw_is_class(p, v.type) &&
+         wt->ref == p->types[v.type].ref)) {
+        v.type = want;
+        return v;
+    }
+    sw_die(line, "type mismatch");
+    return v;
+}
+
+
+
+/* --- parser helpers ------------------------------------------------------ */
+
+void sw_expect_sym(SwiftParser *p, const char *text) {
+    if (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, text) != 0)
+        sw_die(p->lex.t.line, "expected '%s', found '%s'", text,
+               p->lex.t.text[0] ? p->lex.t.text : "end of file");
+    sw_next(&p->lex);
+}
+
+
+
+int sw_accept_sym(SwiftParser *p, const char *text) {
+    if (p->lex.t.kind == SW_SYM && strcmp(p->lex.t.text, text) == 0) {
+        sw_next(&p->lex);
+        return 1;
+    }
+    return 0;
+}
+
+
+
+int sw_tuple_type(SwiftParser *p, const int *types, int n, int line) {
+    if (n < 1 || n > SW_MAX_FIELDS)
+        sw_die(line, "tuple arity out of range");
+    for (int i = 0; i < n; i++) {
+        if (sw_is_array(p, types[i]))
+            sw_die(line, "arrays in tuples are not in the S6a subset");
+        if (sw_is_string(p, types[i]))
+            sw_die(line, "strings in tuples are not in the S7a subset");
+    }
+    for (int i = 0; i < p->struct_count; i++) {
+        SwStruct *sd = &p->structs[i];
+        if (!sd->is_tuple || sd->nfields != n) continue;
+        int same = 1;
+        for (int j = 0; j < n; j++)
+            if (sd->fields[j].type != types[j]) { same = 0; break; }
+        if (same) return sd->type_id;
+    }
+    if (p->struct_count == SW_MAX_STRUCTS)
+        sw_die(line, "too many structs/tuples");
+    int idx = p->struct_count++;
+    SwStruct *sd = &p->structs[idx];
+    memset(sd, 0, sizeof(*sd));
+    sd->is_tuple = 1;
+    snprintf(sd->name, sizeof(sd->name), "__tuple_%d", idx);
+    sd->type_id = sw_type_intern(p, SW_T_STRUCT, idx, 0);
+    int off = 0;
+    for (int i = 0; i < n; i++) {
+        snprintf(sd->fields[i].name, sizeof(sd->fields[0].name), "%d", i);
+        sd->fields[i].type = types[i];
+        sd->field_off[i] = off;
+        off += sw_type_nvals(p, types[i]);
+        if (off > SW_MAX_WIRES)
+            sw_die(line, "tuple exceeds the flattened wire limit");
+    }
+    sd->nfields = n;
+    sd->total_nvals = off;
+    return sd->type_id;
+}
+
+
+
+int sw_parse_type(SwiftParser *p) {
+    int line = p->lex.t.line;
+    sw_nest_enter(p, line);
+    int t;
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) {
+        sw_next(&p->lex);
+        int elem = sw_parse_type(p);
+        sw_expect_sym(p, "]");
+        if ((p->generic_decl >= 0 || p->generic_type_decl >= 0) &&
+            sw_is_param(p, elem))
+            sw_die(line, "array of a generic type parameter is not in the S8a subset");
+        if (elem != SW_TYPE_INT)
+            sw_die(line, "array element type must be Int in the S6a subset");
+        t = sw_type_intern(p, SW_T_ARRAY, elem, 0);
+    } else if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+        sw_next(&p->lex);
+        int parts[SW_MAX_FIELDS];
+        int n = 0;
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")"))
+            sw_die(line, "empty tuples are not in the subset");
+        for (;;) {
+            if (n == SW_MAX_FIELDS) sw_die(line, "tuple has too many elements");
+            parts[n++] = sw_parse_type(p);
+            if (!sw_accept_sym(p, ",")) break;
+        }
+        sw_expect_sym(p, ")");
+        if (p->generic_decl >= 0 || p->generic_type_decl >= 0) {
+            for (int i = 0; i < n; i++)
+                if (sw_is_param(p, parts[i]))
+                    sw_die(line, "tuple with a generic type parameter is not in the S8a subset");
+        }
+        t = sw_tuple_type(p, parts, n, line);
+    } else {
+        if (p->lex.t.kind != SW_ID)
+            sw_die(line, "expected a type name");
+        char name[64];
+        snprintf(name, sizeof(name), "%s", p->lex.t.text);
+        sw_next(&p->lex);
+        int resolved = 0;
+        int decl_param_idx = -1;
+        int decl_outer = 0;
+        int active_resolved = 0;
+        if (p->type_gen_active >= 0) {
+            SwGenericType *ga = &p->gen_types[p->type_gen_active];
+            for (int i = 0; i < ga->ntypes; i++)
+                if (!strcmp(name, ga->tnames[i])) {
+                    t = p->type_gen_active_types[i];
+                    resolved = 1;
+                    active_resolved = 1;
+                    break;
+                }
+        }
+        if (!resolved && p->gen_active_generic >= 0) {
+            SwGeneric *ga = &p->generics[p->gen_active_generic];
+            for (int i = 0; i < ga->ntypes; i++)
+                if (!strcmp(name, ga->tnames[i])) {
+                    t = p->gen_active_types[i];
+                    resolved = 1;
+                    active_resolved = 1;
+                    break;
+                }
+        }
+        if (!resolved && p->generic_type_decl >= 0) {
+            SwGenericType *gd = &p->gen_types[p->generic_type_decl];
+            for (int i = 0; i < gd->ntypes; i++)
+                if (!strcmp(name, gd->tnames[i])) {
+                    t = sw_type_intern(p, SW_T_PARAM, i, 0);
+                    resolved = 1;
+                    decl_param_idx = i;
+                    decl_outer = 1;
+                    break;
+                }
+        }
+        if (!resolved && p->generic_decl >= 0) {
+            SwGeneric *gd = &p->generics[p->generic_decl];
+            for (int i = 0; i < gd->ntypes; i++)
+                if (!strcmp(name, gd->tnames[i])) {
+                    t = sw_type_intern(p, SW_T_PARAM, i, 0);
+                    resolved = 1;
+                    decl_param_idx = i;
+                    break;
+                }
+        }
+        if (!resolved && p->protocol_decl >= 0) {
+            SwProtocol *pr = &p->protocols[p->protocol_decl];
+            for (int i = 0; i < pr->nassocs; i++)
+                if (!strcmp(name, pr->assoc_names[i])) {
+                    t = sw_type_intern(p, SW_T_ASSOC, p->protocol_decl, i);
+                    resolved = 1;
+                    break;
+                }
+        }
+        if (resolved && p->lex.t.kind == SW_SYM &&
+            !strcmp(p->lex.t.text, ".")) {
+            sw_next(&p->lex);
+            if (p->lex.t.kind != SW_ID)
+                sw_die(p->lex.t.line, "expected an associated type name after '.'");
+            char aname[48];
+            snprintf(aname, sizeof(aname), "%s", p->lex.t.text);
+            int aline = p->lex.t.line;
+            sw_next(&p->lex);
+            if (decl_param_idx >= 0) {
+                int ncon = 0;
+                const int *con = NULL;
+                if (decl_outer && p->generic_type_decl >= 0) {
+                    SwGenericType *gd = &p->gen_types[p->generic_type_decl];
+                    ncon = gd->nconstraints[decl_param_idx];
+                    con = gd->constraints[decl_param_idx];
+                } else if (!decl_outer && p->generic_decl >= 0) {
+                    SwGeneric *gd = &p->generics[p->generic_decl];
+                    ncon = gd->nconstraints[decl_param_idx];
+                    con = gd->constraints[decl_param_idx];
+                }
+                int proto = -1, assoc = -1;
+                if (!sw_find_param_assoc(p, ncon, con, aname, &proto, &assoc))
+                    sw_die(aline,
+                           "associated type '%s' is not declared by constraints of generic parameter '%s'",
+                           aname, name);
+                t = sw_type_intern(p, SW_T_ASSOC_PARAM, decl_param_idx,
+                                   proto * 32 + assoc);
+            } else if (active_resolved) {
+                int at = sw_find_alias_type(p, t, aname);
+                if (at < 0)
+                    sw_die(aline, "type has no associated type '%s'", aname);
+                t = at;
+            } else {
+                sw_die(aline, "unexpected associated type access");
+            }
+        }
+        if (!resolved) {
+            SwGenericType *gt = sw_gen_type_find(p, name);
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
+                if (!gt)
+                    sw_die(line, "'%s' is not a generic type", name);
+                sw_next(&p->lex);
+                int args[SW_MAX_GEN_PARAMS];
+                int nargs = 0;
+                for (;;) {
+                    if (nargs == SW_MAX_GEN_PARAMS)
+                        sw_die(line, "too many type arguments");
+                    int at = sw_parse_type(p);
+                    if (sw_type_has_param(p, at))
+                        sw_die(line,
+                               "generic type argument containing a type parameter is not in the S8c subset");
+                    args[nargs++] = at;
+                    if (!sw_accept_sym(p, ",")) break;
+                }
+                sw_expect_sym(p, ">");
+                if (nargs != gt->ntypes)
+                    sw_die(line,
+                           "generic type '%s' expects %d type arguments, got %d",
+                           gt->name, gt->ntypes, nargs);
+                t = sw_instantiate_generic_type(p, gt, args, nargs, line);
+            } else if (gt) {
+                sw_die(line,
+                       "generic type '%s' requires type arguments in the S8c subset",
+                       name);
+            } else {
+                t = sw_type_lookup(p, name, line);
+                if (p->types[t].kind == SW_T_PROTOCOL &&
+                    p->protocols[p->types[t].ref].nassocs > 0)
+                    sw_die(line,
+                           "protocol '%s' has associated types and cannot be used as an existential type in the S8d subset",
+                           p->protocols[p->types[t].ref].name);
+            }
+        }
+    }
+    while (p->lex.t.kind == SW_SYM &&
+           (!strcmp(p->lex.t.text, "?") || !strcmp(p->lex.t.text, "!") ||
+            !strcmp(p->lex.t.text, "??"))) {
+        if (p->generic_decl >= 0 && sw_is_param(p, t))
+            sw_die(line, "optional generic type parameter is not in the S8a subset");
+        int twice = !strcmp(p->lex.t.text, "??");
+        sw_next(&p->lex);
+        t = sw_type_intern(p, SW_T_OPTIONAL, 0, t);
+        if (twice) t = sw_type_intern(p, SW_T_OPTIONAL, 0, t);
+    }
+    sw_nest_leave(p);
+    return t;
+}
+
+
+
+void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
+    if (t < 0) { snprintf(out, cap, "Unknown"); return; }
+    SwType *ty = &p->types[t];
+    if (ty->kind == SW_T_INT) snprintf(out, cap, "Int");
+    else if (ty->kind == SW_T_BOOL) snprintf(out, cap, "Bool");
+    else if (ty->kind == SW_T_STRING) snprintf(out, cap, "String");
+    else if (ty->kind == SW_T_ARRAY) snprintf(out, cap, "[Int]");
+    else if (ty->kind == SW_T_OPTIONAL) {
+        char inner[48];
+        sw_type_display(p, ty->inner, inner, sizeof(inner));
+        snprintf(out, cap, "%s?", inner);
+    } else if (ty->kind == SW_T_STRUCT) {
+        SwStruct *sd = &p->structs[ty->ref];
+        snprintf(out, cap, "%s", sd->display_name[0] ? sd->display_name : sd->name);
+    } else if (ty->kind == SW_T_ENUM) {
+        snprintf(out, cap, "%s", p->enums[ty->ref].name);
+    } else if (ty->kind == SW_T_CLASS) {
+        snprintf(out, cap, "%s", p->classes[ty->ref].name);
+    } else if (ty->kind == SW_T_PROTOCOL) {
+        snprintf(out, cap, "%s", p->protocols[ty->ref].name);
+    } else if (ty->kind == SW_T_ACTOR) {
+        snprintf(out, cap, "%s", p->actors[ty->ref].name);
+    } else {
+        snprintf(out, cap, "T");
+    }
+}
+
+
+
+SwVal sw_read_var(SwiftParser *p, SwVar *v) {
+    (void)p;
+    SwVal r;
+    memset(&r, 0, sizeof(r));
+    r.type = v->type;
+    r.n = v->n;
+    for (int i = 0; i < v->n; i++) r.w[i] = sw_read_slot(v->slots[i]);
+    r.lv_var = v;
+    r.lv_off = 0;
+    return r;
+}
+
+
+
+void sw_write_var(SwiftParser *p, SwVar *v, SwVal value) {
+    value = sw_convert(p, value, v->type, p->lex.t.line);
+    for (int i = 0; i < v->n; i++)
+        sw_write_slot(v->slots[i], i < value.n ? value.w[i] : sw_const(0));
+}
+
+
+
+int sw_lv_valid(SwVal v) {
+    return v.lv_mem || v.lv_var != NULL;
+}
+
+
+
+/* S10a/S10b/S12: a local variable's own String/array storage can be mutated
+ * in place; a field (or an optional payload inside a local) gets a private
+ * copy so sibling copies keep their old arena block. */
+int sw_lv_direct_local(SwiftParser *p, SwVal v) {
+    (void)p;
+    return !v.lv_mem && v.lv_var && v.lv_off == 0 &&
+           v.lv_var->type == v.type;
+}
+
+
+
+void sw_lv_store_wires(SwiftParser *p, SwVal lv, SwVal value, int line) {
+    (void)p;
+    if (!sw_lv_valid(lv))
+        sw_die(line, "assignment target is not an lvalue");
+    if (value.n != lv.n)
+        sw_die(line, "assigned value has the wrong shape");
+    if (lv.lv_mem) {
+        uint8_t aux = sw_mem_aux_i64();
+        for (int j = 0; j < lv.n; j++)
+            sw_node(OP_MEM_ST, 0, aux, lv.lv_base, WIRE_NONE, value.w[j],
+                    lv.lv_byte_off + j * 8);
+        return;
+    }
+    if (lv.lv_off < 0 || lv.lv_off + lv.n > SW_MAX_WIRES)
+        sw_die(line, "lvalue slot offset is out of bounds");
+    for (int j = 0; j < lv.n; j++)
+        sw_write_slot(lv.lv_var->slots[lv.lv_off + j], value.w[j]);
+}
+
+
+
+/* Store through an lvalue, giving String/array/optional-aggregate fields
+ * fresh immutable field-arena storage for value semantics. */
+void sw_lv_store_value(SwiftParser *p, SwVal lv, SwVal value, int line) {
+    if (!sw_lv_valid(lv))
+        sw_die(line, "assignment target is not an lvalue");
+    value = sw_convert(p, value, lv.type, line);
+    if (value.n != lv.n)
+        sw_die(line, "assigned value has the wrong shape");
+    if (sw_lv_direct_local(p, lv) && sw_is_string(p, lv.type)) {
+        sw_string_store(p, lv.lv_var, value, line);
+        return;
+    }
+    if (sw_lv_direct_local(p, lv) && sw_is_array(p, lv.type)) {
+        sw_array_store(p, lv.lv_var, value, line);
+        return;
+    }
+    if (sw_is_string(p, lv.type) || sw_is_array(p, lv.type) ||
+        sw_optional_aggregate_leaf(p, lv.type) >= 0)
+        value = sw_copy_aggregate_field(p, value, lv.type, line);
+    sw_lv_store_wires(p, lv, value, line);
+}
+
+
+
+SwVar *sw_find_var(SwiftParser *p, const char *name) {
+    for (unsigned i = p->var_count; i > 0; i--)
+        if (strcmp(p->vars[i - 1].name, name) == 0) return &p->vars[i - 1];
+    return NULL;
+}
+
+
+
+SwVar *sw_var(SwiftParser *p, const char *name, int line) {
+    SwVar *v = sw_find_var(p, name);
+    if (!v) sw_die(line, "unknown variable '%s'", name);
+    return v;
+}
+
+
+
+SwFunc *sw_func(SwiftParser *p, const char *name) {
+    for (unsigned i = 0; i < p->func_count; i++)
+        if (strcmp(p->funcs[i].name, name) == 0) return &p->funcs[i];
+    return NULL;
+}
+
+
+
+SwStruct *sw_struct_find(SwiftParser *p, const char *name) {
+    for (int i = 0; i < p->struct_count; i++)
+        if (!strcmp(p->structs[i].name, name)) return &p->structs[i];
+    return NULL;
+}
+
+
+
+SwEnum *sw_enum_find(SwiftParser *p, const char *name) {
+    for (int i = 0; i < p->enum_count; i++)
+        if (!strcmp(p->enums[i].name, name)) return &p->enums[i];
+    return NULL;
+}
+
+
+
+SwClass *sw_class_find(SwiftParser *p, const char *name) {
+    for (int i = 0; i < p->class_count; i++)
+        if (!strcmp(p->classes[i].name, name)) return &p->classes[i];
+    return NULL;
+}
+
+
+
+int sw_class_field_index(SwClass *cd, const char *name) {
+    for (int i = 0; i < cd->nfields; i++)
+        if (!strcmp(cd->fields[i].name, name)) return i;
+    return -1;
+}
+
+
+
+int sw_class_method_index(SwClass *cd, const char *name) {
+    for (int i = 0; i < cd->nmethods; i++)
+        if (!strcmp(cd->methods[i].name, name)) return i;
+    return -1;
+}
+
+
+
+SwActor *sw_actor_find(SwiftParser *p, const char *name) {
+    for (int i = 0; i < p->actor_count; i++)
+        if (!strcmp(p->actors[i].name, name)) return &p->actors[i];
+    return NULL;
+}
+
+
+
+int sw_actor_field_index(SwActor *ac, const char *name) {
+    for (int i = 0; i < ac->nfields; i++)
+        if (!strcmp(ac->fields[i].name, name)) return i;
+    return -1;
+}
+
+
+
+int sw_actor_method_index(SwActor *ac, const char *name) {
+    for (int i = 0; i < ac->nmethods; i++)
+        if (!strcmp(ac->methods[i].name, name)) return i;
+    return -1;
+}
+
+
+
+int sw_actor_total_instances(SwiftParser *p) {
+    int total = 0;
+    for (int i = 0; i < p->actor_count; i++) total += p->actors[i].ninstances;
+    return total;
+}
+
+
+
+SwActorInstance *sw_actor_first_instance(SwiftParser *p) {
+    for (int i = 0; i < p->actor_count; i++)
+        if (p->actors[i].ninstances > 0) return &p->actors[i].inst[0];
+    return NULL;
+}
+
+
+
+SwProtocol *sw_protocol_find(SwiftParser *p, const char *name) {
+    for (int i = 0; i < p->protocol_count; i++)
+        if (!strcmp(p->protocols[i].name, name)) return &p->protocols[i];
+    return NULL;
+}
+
+
+
+int sw_protocol_method_index(SwProtocol *pr, const char *name) {
+    for (int i = 0; i < pr->nmethods; i++)
+        if (!strcmp(pr->methods[i].name, name)) return i;
+    return -1;
+}
+
+
+
+int sw_protocol_prop_index(SwProtocol *pr, const char *name) {
+    for (int i = 0; i < pr->nprops; i++)
+        if (!strcmp(pr->props[i].name, name)) return i;
+    return -1;
+}
+
+
+
+int sw_struct_method_index(SwStruct *sd, const char *name) {
+    for (int i = 0; i < sd->nmethods; i++)
+        if (!strcmp(sd->methods[i].name, name)) return i;
+    return -1;
+}
+
+
+
+int sw_enum_method_index(SwEnum *en, const char *name) {
+    for (int i = 0; i < en->nmethods; i++)
+        if (!strcmp(en->methods[i].name, name)) return i;
+    return -1;
+}
+
+
+
+int sw_type_tag(SwiftParser *p, int type) {
+    if (type < 0) return 0;
+    SwType *t = &p->types[type];
+    if (t->kind == SW_T_CLASS) return SW_TAG_CLASS_BASE + t->ref;
+    if (t->kind == SW_T_STRUCT) return SW_TAG_STRUCT_BASE + t->ref;
+    if (t->kind == SW_T_ENUM) return SW_TAG_ENUM_BASE + t->ref;
+    return 0;
+}
+

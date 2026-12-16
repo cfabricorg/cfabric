@@ -17,11 +17,20 @@
  * it. Nothing here is called by a program. */
 #include "frontend/frontend.h"
 #include "cfabric_ir.h"
+#include "micro/diag.h"
 
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+void lisp_die(int line, const char *fmt, ...) __attribute__((noreturn));
+void lisp_die(int line, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    cf_micro_diag_v_error_at(line, 0, fmt, ap);
+    va_end(ap);
+}
 
 #define cfrt_lisp_init    cf_lisp_host_init
 #define cfrt_lisp_eval    cf_lisp_host_eval
@@ -50,7 +59,7 @@ static void text_reserve(LispText *t, size_t extra) {
     if (!capacity) capacity = 256;
     while (capacity < needed) capacity *= 2;
     grown = realloc(t->text, capacity);
-    if (!grown) cf_die(0, "lisp: cannot allocate the generated program");
+    if (!grown) lisp_die(0, "cannot allocate the generated program");
     t->text = grown;
     t->capacity = capacity;
 }
@@ -72,7 +81,7 @@ static void text_printf(LispText *t, const char *format, ...) {
     va_start(ap, format);
     length = vsnprintf(NULL, 0, format, ap);
     va_end(ap);
-    if (length < 0) cf_die(0, "lisp: cannot format the generated program");
+    if (length < 0) lisp_die(0, "cannot format the generated program");
     text_reserve(t, (size_t)length);
     va_start(ap, format);
     vsnprintf(t->text + t->length, t->capacity - t->length, format, ap);
@@ -131,7 +140,7 @@ static unsigned compile_source(const char *source, unsigned **code_out,
     unsigned *heap = calloc(3u + 2u * (size_t)cells, sizeof(unsigned));
     unsigned *code = calloc(capacity, sizeof(unsigned));
     unsigned count;
-    if (!heap || !code) cf_die(0, "lisp: cannot allocate the compiler's heap");
+    if (!heap || !code) lisp_die(0, "cannot allocate the compiler's heap");
     cf_lisp_host_init(heap, cells);
     count = cf_lisp_host_compile(heap, (void *)source, code, capacity);
     free(heap);
@@ -143,10 +152,10 @@ static unsigned compile_source(const char *source, unsigned **code_out,
             form_snippet(source, lisp_failed_start, lisp_failed_end,
                          snippet, sizeof snippet);
         if (snippet[0])
-            cf_die(line, "lisp: form '%s' %s", snippet, lisp_failed_why);
+            lisp_die(line, "form '%s' %s", snippet, lisp_failed_why);
         if (lisp_failed_form)
-            cf_die(line, "lisp: form %u %s", lisp_failed_form, lisp_failed_why);
-        cf_die(0, "lisp: the program is outside the bytecode subset");
+            lisp_die(line, "form %u %s", lisp_failed_form, lisp_failed_why);
+        lisp_die(0, "the program is outside the bytecode subset");
     }
     if (getenv("CF_LISP_DUMP")) {
         for (unsigned pc = 0; pc < count; pc++)
@@ -195,6 +204,7 @@ void lisp_compile_pipeline(const char *source, const char *path) {
     unsigned count;
     int capture = 0;
     g_cf.diagnostic_file = path;
+    cf_micro_diag_set_source("lisp", path, source);
     count = compile_source(source, &code, &capture);
     if (!lisp_ir_compile(code, count, capture, path))
         emit_program(code, count, capture);

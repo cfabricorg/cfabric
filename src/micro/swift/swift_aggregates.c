@@ -1,0 +1,1130 @@
+#include "swift_internal.h"
+
+
+
+/* --- S6e: array members and methods on mutable arrays --------------------- */
+
+SwVal sw_void_value(void) {
+    SwVal v;
+    memset(&v, 0, sizeof(v));
+    v.type = SW_TYPE_VOID;
+    v.n = 1;
+    v.w[0] = sw_const(0);
+    return v;
+}
+
+
+
+uint16_t sw_field_arena_alloc_words(SwiftParser *p, uint16_t words,
+                                            int line) {
+    sw_ensure_field_arena(p);
+    uint16_t bytes = sw_node(OP_SHL_IMM, FLAG_PURE, 3, words, WIRE_NONE,
+                             WIRE_NONE, 0);
+    cf_ir_set_node_bits(bytes, 64, true);
+    uint16_t args[3] = {
+        sw_glob_addr(p->field_arena_off),
+        bytes,
+        sw_const(SW_FIELD_ARENA_WORDS * 8)
+    };
+    return sw_cap_call_checked(p, CF_RT_CAP_POOL8_ALLOC, args, 3, line);
+}
+
+
+
+/* S12: array field/optional receivers get a private writable field-arena
+ * block holding the current elements; mutating methods run on that copy and
+ * write its pointer/count back to the lvalue. Direct local variables keep
+ * their private in-place storage. */
+void sw_array_receiver_ok(SwiftParser *p, SwVal v, const char *name,
+                                 int line, SwArrayMut *m) {
+    memset(m, 0, sizeof(*m));
+    if (v.n != 2) sw_die(line, "malformed array value");
+    if (!sw_is_array(p, v.type))
+        sw_die(line, "array method '%s' requires an array value", name);
+    if (!sw_lv_valid(v))
+        sw_die(line, "array method '%s' requires an array variable in "
+               "the S6e subset", name);
+    if (p->in_value_method && !p->in_mutating_method && v.lv_var &&
+        !strcmp(v.lv_var->name, "self"))
+        sw_die(line, "mutating self in struct/enum methods requires 'mutating'");
+    if (sw_lv_direct_local(p, v) && sw_is_array(p, v.lv_var->type)) {
+        m->lv = v;
+        m->var = v.lv_var;
+        m->cow = 0;
+        sw_array_forget_capacity(p, m->var);
+        return;
+    }
+    m->lv = v;
+    m->cow = 1;
+    memset(&m->tmp, 0, sizeof(m->tmp));
+    m->tmp.type = v.type;
+    m->tmp.n = 2;
+    m->tmp.slots[0] = sw_new_slot(p->core);
+    m->tmp.slots[1] = sw_new_slot(p->core);
+    uint16_t count = v.w[1];
+    uint16_t words = sw_node(OP_ADD, FLAG_PURE, 0, count, sw_const(1),
+                             WIRE_NONE, 0);
+    uint16_t dst = sw_field_arena_alloc_words(p, words, line);
+    sw_array_copy_dynamic(p, dst, v.w[0], count, line);
+    sw_write_slot(m->tmp.slots[0], dst);
+    sw_write_slot(m->tmp.slots[1], count);
+    m->var = &m->tmp;
+}
+
+
+
+void sw_array_mut_commit(SwiftParser *p, SwArrayMut *m, int line) {
+    if (!m->cow) return;
+    SwVal updated;
+    memset(&updated, 0, sizeof(updated));
+    updated.type = m->lv.type;
+    updated.n = 2;
+    updated.w[0] = sw_read_slot(m->tmp.slots[0]);
+    updated.w[1] = sw_read_slot(m->tmp.slots[1]);
+    sw_lv_store_wires(p, m->lv, updated, line);
+}
+
+
+
+/* S12: element assignment through a field or optional aggregate lvalue uses
+ * the same private field-arena copy as the mutating array methods. */
+void sw_array_assign_lvalue(SwiftParser *p, SwVal recv, SwVal index,
+                                   SwVal value, int line) {
+    if (recv.n != 2 || !sw_is_array(p, recv.type))
+        sw_die(line, "subscript requires an array value");
+    if (!sw_lv_valid(recv))
+        sw_die(line, "array subscript assignment requires a variable or field");
+    index = sw_convert(p, index, SW_TYPE_INT, line);
+    value = sw_convert(p, value, SW_TYPE_INT, line);
+    uint16_t iw = sw_int_wire(p, index, "array subscript", line);
+    uint16_t vw = sw_int_wire(p, value, "array element", line);
+    int capacity = p->types[recv.type].inner;
+    sw_array_check_index(p, capacity, index, line);
+    if (sw_lv_direct_local(p, recv) && sw_is_array(p, recv.lv_var->type)) {
+        uint16_t base = sw_read_slot(recv.lv_var->slots[0]);
+        uint16_t addr = sw_array_elem_addr(p, base, iw, line);
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), addr, WIRE_NONE, vw, 0);
+        return;
+    }
+    uint16_t count = recv.w[1];
+    uint16_t words = sw_node(OP_ADD, FLAG_PURE, 0, count, sw_const(1),
+                             WIRE_NONE, 0);
+    uint16_t base = sw_field_arena_alloc_words(p, words, line);
+    sw_array_copy_dynamic(p, base, recv.w[0], count, line);
+    uint16_t addr = sw_array_elem_addr(p, base, iw, line);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), addr, WIRE_NONE, vw, 0);
+    SwVal updated;
+    memset(&updated, 0, sizeof(updated));
+    updated.type = recv.type;
+    updated.n = 2;
+    updated.w[0] = base;
+    updated.w[1] = count;
+    sw_lv_store_wires(p, recv, updated, line);
+}
+
+
+
+/* A count-changing method invalidates the literal capacity as a static bound
+ * for later constant indices and slices. */
+void sw_array_forget_capacity(SwiftParser *p, SwVar *v) {
+    if (p->types[v->type].inner != 0)
+        v->type = sw_type_intern(p, SW_T_ARRAY, SW_TYPE_INT, 0);
+}
+
+
+
+SwVal sw_array_is_empty(SwiftParser *p, SwVal v, int line) {
+    (void)p;
+    if (v.n != 2) sw_die(line, "malformed array value");
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = SW_TYPE_BOOL;
+    out.n = 1;
+    out.w[0] = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, v.w[1],
+                       sw_const(0), WIRE_NONE, 0);
+    return out;
+}
+
+
+
+/* `first`/`last` are Int?; the payload load sits in a branch so an empty
+ * array never forms a negative element address. */
+SwVal sw_array_first_last(SwiftParser *p, SwVal v, int last, int line) {
+    if (v.n != 2) sw_die(line, "malformed array value");
+    int opt = sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_INT);
+    unsigned slot = sw_new_slot(p->core);
+    sw_write_slot(slot, sw_const(0));
+    uint16_t has = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GT, v.w[1],
+                           sw_const(0), WIRE_NONE, 0);
+    uint32_t body = cf_new_label(line);
+    uint32_t done = cf_new_label(line);
+    sw_node(OP_BRNZ, 0, 0, has, WIRE_NONE, WIRE_NONE, (int32_t)body);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)body);
+    uint16_t idx = last ? sw_node(OP_SUB, FLAG_PURE, 0, v.w[1], sw_const(1),
+                                  WIRE_NONE, 0) : sw_const(0);
+    uint16_t addr = sw_array_elem_addr(p, v.w[0], idx, line);
+    uint16_t word = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr,
+                            WIRE_NONE, WIRE_NONE, 0);
+    sw_write_slot(slot, word);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = opt;
+    out.n = 2;
+    out.w[0] = has;
+    out.w[1] = sw_read_slot(slot);
+    return out;
+}
+
+
+
+SwVal sw_array_contains(SwiftParser *p, SwVal v, int line) {
+    if (v.n != 2) sw_die(line, "malformed array value");
+    SwVal args[64];
+    unsigned nargs = 0;
+    sw_parse_call_args(p, args, &nargs, line);
+    if (nargs != 1)
+        sw_die(line, "'contains' expects 1 argument, got %u", nargs);
+    SwVal needle = sw_convert(p, args[0], SW_TYPE_INT, line);
+    uint16_t want = sw_int_wire(p, needle, "array contains", line);
+
+    unsigned idx_slot = sw_new_slot(p->core);
+    unsigned found_slot = sw_new_slot(p->core);
+    sw_write_slot(idx_slot, sw_const(0));
+    sw_write_slot(found_slot, sw_const(0));
+    uint32_t loop = cf_new_label(line);
+    uint32_t body = cf_new_label(line);
+    uint32_t hit = cf_new_label(line);
+    uint32_t next = cf_new_label(line);
+    uint32_t done = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+    uint16_t idx = sw_read_slot(idx_slot);
+    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, idx,
+                            v.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, more, WIRE_NONE, WIRE_NONE, (int32_t)body);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)body);
+    uint16_t addr = sw_array_elem_addr(p, v.w[0], idx, line);
+    uint16_t word = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr,
+                            WIRE_NONE, WIRE_NONE, 0);
+    uint16_t eq = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, word, want,
+                          WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, eq, WIRE_NONE, WIRE_NONE, (int32_t)hit);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
+    uint16_t inc = sw_node(OP_ADD, FLAG_PURE, 0, idx, sw_const(1),
+                           WIRE_NONE, 0);
+    sw_write_slot(idx_slot, inc);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)hit);
+    sw_write_slot(found_slot, sw_const(1));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = SW_TYPE_BOOL;
+    out.n = 1;
+    out.w[0] = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                       sw_read_slot(found_slot), sw_const(0), WIRE_NONE, 0);
+    return out;
+}
+
+
+
+SwVal sw_array_append(SwiftParser *p, SwVal v, int line) {
+    SwArrayMut m;
+    sw_array_receiver_ok(p, v, "append", line, &m);
+    SwVal args[64];
+    unsigned nargs = 0;
+    sw_parse_call_args(p, args, &nargs, line);
+    if (nargs != 1)
+        sw_die(line, "'append' expects 1 argument, got %u", nargs);
+    SwVal item = sw_convert(p, args[0], SW_TYPE_INT, line);
+    uint16_t word = sw_int_wire(p, item, "append element", line);
+    SwVar *var = m.var;
+    uint16_t base = sw_read_slot(var->slots[0]);
+    uint16_t count = sw_read_slot(var->slots[1]);
+    uint32_t body = cf_new_label(line);
+    uint32_t done = cf_new_label(line);
+    uint16_t room = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, count,
+                            sw_const(SW_MAX_ARRAY), WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, room, WIRE_NONE, WIRE_NONE, (int32_t)body);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)body);
+    uint16_t addr = sw_array_elem_addr(p, base, count, line);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), addr, WIRE_NONE, word, 0);
+    sw_write_slot(var->slots[1], sw_node(OP_ADD, FLAG_PURE, 0, count,
+                                         sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    sw_array_mut_commit(p, &m, line);
+    return sw_void_value();
+}
+
+
+
+SwVal sw_array_remove_last(SwiftParser *p, SwVal v, int line) {
+    SwArrayMut m;
+    sw_array_receiver_ok(p, v, "removeLast", line, &m);
+    SwVal args[64];
+    unsigned nargs = 0;
+    sw_parse_call_args(p, args, &nargs, line);
+    if (nargs != 0)
+        sw_die(line, "'removeLast' expects no arguments, got %u", nargs);
+    SwVar *var = m.var;
+    unsigned slot = sw_new_slot(p->core);
+    sw_write_slot(slot, sw_const(0));
+    uint16_t base = sw_read_slot(var->slots[0]);
+    uint16_t count = sw_read_slot(var->slots[1]);
+    uint16_t has = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GT, count,
+                           sw_const(0), WIRE_NONE, 0);
+    uint32_t body = cf_new_label(line);
+    uint32_t done = cf_new_label(line);
+    sw_node(OP_BRNZ, 0, 0, has, WIRE_NONE, WIRE_NONE, (int32_t)body);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)body);
+    uint16_t next_count = sw_node(OP_SUB, FLAG_PURE, 0, count, sw_const(1),
+                                  WIRE_NONE, 0);
+    uint16_t addr = sw_array_elem_addr(p, base, next_count, line);
+    uint16_t word = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr,
+                            WIRE_NONE, WIRE_NONE, 0);
+    sw_write_slot(slot, word);
+    sw_write_slot(var->slots[1], next_count);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    sw_array_mut_commit(p, &m, line);
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = SW_TYPE_INT;
+    out.n = 1;
+    out.w[0] = sw_read_slot(slot);
+    return out;
+}
+
+
+
+SwVal sw_array_insert(SwiftParser *p, SwVal v, int line) {
+    SwArrayMut m;
+    sw_array_receiver_ok(p, v, "insert", line, &m);
+    SwVal args[64];
+    unsigned nargs = 0;
+    sw_parse_call_args(p, args, &nargs, line);
+    if (nargs != 2)
+        sw_die(line, "'insert' expects 2 arguments, got %u", nargs);
+    SwVal item = sw_convert(p, args[0], SW_TYPE_INT, line);
+    uint16_t word = sw_int_wire(p, item, "insert element", line);
+    SwVal pos = sw_convert(p, args[1], SW_TYPE_INT, line);
+    uint16_t idx = sw_int_wire(p, pos, "insert index", line);
+    SwVar *var = m.var;
+    uint16_t base = sw_read_slot(var->slots[0]);
+    uint16_t count = sw_read_slot(var->slots[1]);
+    uint32_t shift = cf_new_label(line);
+    uint32_t store = cf_new_label(line);
+    uint32_t loop = cf_new_label(line);
+    uint32_t done = cf_new_label(line);
+    uint16_t neg = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, idx,
+                           sw_const(0), WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, neg, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    uint16_t over = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GT, idx,
+                            count, WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, over, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    uint16_t full = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GE, count,
+                            sw_const(SW_MAX_ARRAY), WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, full, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    unsigned j_slot = sw_new_slot(p->core);
+    sw_write_slot(j_slot, count);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+    uint16_t j = sw_read_slot(j_slot);
+    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GT, j, idx,
+                            WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, more, WIRE_NONE, WIRE_NONE, (int32_t)shift);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)store);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)shift);
+    uint16_t prev = sw_node(OP_SUB, FLAG_PURE, 0, j, sw_const(1),
+                            WIRE_NONE, 0);
+    uint16_t prev_addr = sw_array_elem_addr(p, base, prev, line);
+    uint16_t moved = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), prev_addr,
+                             WIRE_NONE, WIRE_NONE, 0);
+    uint16_t dst = sw_array_elem_addr(p, base, j, line);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), dst, WIRE_NONE, moved, 0);
+    sw_write_slot(j_slot, prev);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)store);
+    uint16_t at = sw_array_elem_addr(p, base, idx, line);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), at, WIRE_NONE, word, 0);
+    sw_write_slot(var->slots[1], sw_node(OP_ADD, FLAG_PURE, 0, count,
+                                         sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    sw_array_mut_commit(p, &m, line);
+    return sw_void_value();
+}
+
+
+
+SwVal sw_array_remove_at(SwiftParser *p, SwVal v, int line) {
+    SwArrayMut m;
+    sw_array_receiver_ok(p, v, "remove", line, &m);
+    SwVal args[64];
+    unsigned nargs = 0;
+    sw_parse_call_args(p, args, &nargs, line);
+    if (nargs != 1)
+        sw_die(line, "'remove(at:)' expects 1 argument, got %u", nargs);
+    SwVal pos = sw_convert(p, args[0], SW_TYPE_INT, line);
+    uint16_t idx = sw_int_wire(p, pos, "remove index", line);
+    SwVar *var = m.var;
+    uint16_t base = sw_read_slot(var->slots[0]);
+    uint16_t count = sw_read_slot(var->slots[1]);
+    unsigned slot = sw_new_slot(p->core);
+    sw_write_slot(slot, sw_const(0));
+    uint32_t body = cf_new_label(line);
+    uint32_t loop = cf_new_label(line);
+    uint32_t trim = cf_new_label(line);
+    uint32_t done = cf_new_label(line);
+    uint16_t neg = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, idx,
+                           sw_const(0), WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, neg, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    uint16_t over = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GE, idx,
+                            count, WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, over, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    uint16_t ra = sw_array_elem_addr(p, base, idx, line);
+    uint16_t removed = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), ra,
+                               WIRE_NONE, WIRE_NONE, 0);
+    sw_write_slot(slot, removed);
+    unsigned j_slot = sw_new_slot(p->core);
+    sw_write_slot(j_slot, idx);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+    uint16_t j = sw_read_slot(j_slot);
+    uint16_t nextj = sw_node(OP_ADD, FLAG_PURE, 0, j, sw_const(1),
+                             WIRE_NONE, 0);
+    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, nextj,
+                            count, WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, more, WIRE_NONE, WIRE_NONE, (int32_t)body);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)trim);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)body);
+    uint16_t src_addr = sw_array_elem_addr(p, base, nextj, line);
+    uint16_t word = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), src_addr,
+                            WIRE_NONE, WIRE_NONE, 0);
+    uint16_t dst_addr = sw_array_elem_addr(p, base, j, line);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), dst_addr, WIRE_NONE, word, 0);
+    sw_write_slot(j_slot, nextj);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)trim);
+    sw_write_slot(var->slots[1], sw_node(OP_SUB, FLAG_PURE, 0, count,
+                                         sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    sw_array_mut_commit(p, &m, line);
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = SW_TYPE_INT;
+    out.n = 1;
+    out.w[0] = sw_read_slot(slot);
+    return out;
+}
+
+
+
+SwVal sw_array_remove_all(SwiftParser *p, SwVal v, int line) {
+    SwArrayMut m;
+    sw_array_receiver_ok(p, v, "removeAll", line, &m);
+    SwVal args[64];
+    unsigned nargs = 0;
+    sw_parse_call_args(p, args, &nargs, line);
+    if (nargs != 0)
+        sw_die(line, "'removeAll' expects no arguments, got %u", nargs);
+    sw_write_slot(m.var->slots[1], sw_const(0));
+    sw_array_mut_commit(p, &m, line);
+    return sw_void_value();
+}
+
+
+
+SwVal sw_array_method_call(SwiftParser *p, SwVal v, const char *name,
+                                  int line) {
+    if (!strcmp(name, "append")) return sw_array_append(p, v, line);
+    if (!strcmp(name, "removeLast")) return sw_array_remove_last(p, v, line);
+    if (!strcmp(name, "insert")) return sw_array_insert(p, v, line);
+    if (!strcmp(name, "remove")) return sw_array_remove_at(p, v, line);
+    if (!strcmp(name, "removeAll")) return sw_array_remove_all(p, v, line);
+    if (!strcmp(name, "contains")) return sw_array_contains(p, v, line);
+    sw_die(line, "array method '%s' is not in the S6e subset", name);
+    return (SwVal){0};
+}
+
+
+
+/* --- S7a: bounded String values ------------------------------------------ */
+
+uint32_t sw_string_alloc_site(SwiftParser *p, int capacity,
+                                     const char *what, int line) {
+    if (capacity < 1) capacity = 1;
+    if (capacity > SW_MAX_STRING)
+        sw_die(line, "%s exceeds the %d-character limit", what,
+               SW_MAX_STRING);
+    char name[64];
+    snprintf(name, sizeof(name), "__cf_swift_string_%d", p->string_site_count++);
+    return sw_global_alloc(p, name, (uint32_t)capacity * 8u, 8,
+                           (CType){.base = TY_I64});
+}
+
+
+
+/* One character per 64-bit word, like the bounded array representation. */
+SwVal sw_string_value(SwiftParser *p, const char *text, int len,
+                             int line) {
+    uint32_t off = sw_string_alloc_site(p, len, "string literal", line);
+    uint16_t base = sw_glob_addr(off);
+    uint8_t aux = sw_mem_aux_i64();
+    for (int i = 0; i < len; i++)
+        sw_node(OP_MEM_ST, 0, aux, base, WIRE_NONE,
+                sw_const((unsigned char)text[i]), i * 8);
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = SW_TYPE_STRING;
+    out.n = 2;
+    out.w[0] = base;
+    out.w[1] = sw_const(len);
+    return out;
+}
+
+
+
+void sw_string_store(SwiftParser *p, SwVar *v, SwVal value, int line) {
+    uint16_t dest = sw_read_slot(v->slots[0]);
+    sw_write_slot(v->slots[1], value.w[1]);
+    sw_array_copy_dynamic(p, dest, value.w[0], value.w[1], line);
+}
+
+
+
+/* Concatenation clamps to the physical 64-character storage; a constant
+ * overflow is diagnosed instead. */
+SwVal sw_string_concat(SwiftParser *p, SwVal a, SwVal b, int line) {
+    if (a.n != 2 || b.n != 2) sw_die(line, "malformed String value");
+    long long alen, blen;
+    if (sw_const_eval(a.w[1], &alen, 0) && sw_const_eval(b.w[1], &blen, 0) &&
+        alen + blen > SW_MAX_STRING)
+        sw_die(line, "constant string concatenation exceeds the "
+               "%d-character limit", SW_MAX_STRING);
+    uint32_t off = sw_string_alloc_site(p, SW_MAX_STRING,
+                                        "string concatenation", line);
+    uint16_t dst = sw_glob_addr(off);
+    sw_array_copy_dynamic(p, dst, a.w[0], a.w[1], line);
+    uint16_t room = sw_node(OP_SUB, FLAG_PURE, 0, sw_const(SW_MAX_STRING),
+                            a.w[1], WIRE_NONE, 0);
+    unsigned take_slot = sw_new_slot(p->core);
+    sw_write_slot(take_slot, b.w[1]);
+    uint32_t fit = cf_new_label(line);
+    uint32_t after = cf_new_label(line);
+    uint16_t over = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GT, b.w[1],
+                            room, WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, over, WIRE_NONE, WIRE_NONE, (int32_t)fit);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)after);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)fit);
+    sw_write_slot(take_slot, room);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)after);
+    uint16_t take = sw_read_slot(take_slot);
+    uint16_t dst2 = sw_array_elem_addr(p, dst, a.w[1], line);
+    sw_array_copy_dynamic(p, dst2, b.w[0], take, line);
+    uint16_t len = sw_node(OP_ADD, FLAG_PURE, 0, a.w[1], take, WIRE_NONE, 0);
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = SW_TYPE_STRING;
+    out.n = 2;
+    out.w[0] = dst;
+    out.w[1] = len;
+    return out;
+}
+
+
+
+/* S7d: decimal formatting for interpolation and String(Int). Digits are
+ * written backwards into a 64-character buffer, then the returned value
+ * points at the first character. Unsigned div/mod keeps Int.min correct. */
+SwVal sw_int_to_string(SwiftParser *p, uint16_t value, int line) {
+    uint32_t off = sw_string_alloc_site(p, SW_MAX_STRING, "integer formatting",
+                                        line);
+    uint16_t base = sw_glob_addr(off);
+    uint8_t aux = sw_mem_aux_i64();
+    unsigned pos_slot = sw_new_slot(p->core);
+    unsigned tmp_slot = sw_new_slot(p->core);
+    unsigned neg_slot = sw_new_slot(p->core);
+    sw_write_slot(pos_slot, sw_const(SW_MAX_STRING));
+    uint16_t zero = sw_const(0);
+    uint16_t neg = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, value, zero,
+                           WIRE_NONE, 0);
+    uint16_t negated = sw_node(OP_SUB, FLAG_PURE, 0, zero, value, WIRE_NONE, 0);
+    uint16_t mag = sw_node(OP_MUX, FLAG_PURE, 0, negated, value, neg, 0);
+    sw_write_slot(neg_slot, neg);
+    sw_write_slot(tmp_slot, mag);
+    uint32_t loop = cf_new_label(line);
+    uint32_t sign_lbl = cf_new_label(line);
+    uint32_t no_sign = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+    uint16_t tmp = sw_read_slot(tmp_slot);
+    uint16_t pos = sw_node(OP_SUB, FLAG_PURE, 0, sw_read_slot(pos_slot),
+                           sw_const(1), WIRE_NONE, 0);
+    sw_write_slot(pos_slot, pos);
+    uint16_t digit = sw_node(OP_UMOD, FLAG_PURE, 0, tmp, sw_const(10),
+                             WIRE_NONE, 0);
+    uint16_t next_tmp = sw_node(OP_UDIV, FLAG_PURE, 0, tmp, sw_const(10),
+                                WIRE_NONE, 0);
+    sw_write_slot(tmp_slot, next_tmp);
+    uint16_t ch = sw_node(OP_ADD, FLAG_PURE, 0, digit, sw_const('0'),
+                          WIRE_NONE, 0);
+    uint16_t addr = sw_array_elem_addr(p, base, pos, line);
+    sw_node(OP_MEM_ST, 0, aux, addr, WIRE_NONE, ch, 0);
+    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, next_tmp,
+                            zero, WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, more, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+
+    uint16_t isneg = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                             sw_read_slot(neg_slot), zero, WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, isneg, WIRE_NONE, WIRE_NONE, (int32_t)sign_lbl);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)no_sign);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)sign_lbl);
+    uint16_t pos2 = sw_node(OP_SUB, FLAG_PURE, 0, sw_read_slot(pos_slot),
+                            sw_const(1), WIRE_NONE, 0);
+    sw_write_slot(pos_slot, pos2);
+    uint16_t sign_addr = sw_array_elem_addr(p, base, pos2, line);
+    sw_node(OP_MEM_ST, 0, aux, sign_addr, WIRE_NONE, sw_const('-'), 0);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)no_sign);
+
+    uint16_t final_pos = sw_read_slot(pos_slot);
+    uint16_t len = sw_node(OP_SUB, FLAG_PURE, 0, sw_const(SW_MAX_STRING),
+                           final_pos, WIRE_NONE, 0);
+    uint16_t ptr = sw_array_elem_addr(p, base, final_pos, line);
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = SW_TYPE_STRING;
+    out.n = 2;
+    out.w[0] = ptr;
+    out.w[1] = len;
+    return out;
+}
+
+
+
+SwVal sw_stringify(SwiftParser *p, SwVal v, int line) {
+    if (sw_is_string(p, v.type))
+        return sw_convert(p, v, SW_TYPE_STRING, line);
+    if (v.type == SW_TYPE_INT) {
+        uint16_t w = sw_int_wire(p, v, "string interpolation", line);
+        return sw_int_to_string(p, w, line);
+    }
+    sw_die(line, "string interpolation supports Int and String only in "
+           "the S7d subset");
+    return (SwVal){0};
+}
+
+
+
+/* Interpolated literals are the concatenation of their literal chunks and
+ * each interpolated expression; the lexer leaves l->pos after '\(' or ')'
+ * so the parser can lex the expression normally and resume the string. */
+SwVal sw_string_literal_expr(SwiftParser *p, SwToken tok) {
+    int line = tok.line;
+    if (!tok.interp) {
+        sw_next(&p->lex);
+        return sw_string_value(p, tok.text, (int)tok.value, line);
+    }
+    /* The lexer tokenized the whole literal as one token so skipping passes
+     * stay in sync; re-scan its chunks from the first content character. */
+    p->lex.pos = tok.raw_pos;
+    p->lex.line = line;
+    SwToken cur;
+    memset(&cur, 0, sizeof(cur));
+    cur.line = line;
+    sw_lex_string_chunk(&p->lex, &cur);
+    SwVal acc = sw_string_value(p, cur.text, (int)cur.value, cur.line);
+    for (;;) {
+        sw_next(&p->lex);
+        SwVal ev = sw_expr(p, 1);
+        SwVal piece = sw_stringify(p, ev, cur.line);
+        acc = sw_string_concat(p, acc, piece, cur.line);
+        if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")")))
+            sw_die(cur.line, "expected ')' after string interpolation");
+        SwToken cont;
+        memset(&cont, 0, sizeof(cont));
+        cont.line = p->lex.line;
+        sw_lex_string_chunk(&p->lex, &cont);
+        SwVal chunk = sw_string_value(p, cont.text, (int)cont.value, cont.line);
+        acc = sw_string_concat(p, acc, chunk, cont.line);
+        if (!cont.interp) {
+            sw_next(&p->lex);
+            return acc;
+        }
+        cur = cont;
+    }
+}
+
+
+
+/* Lexicographic comparison (ASCII bytes): -1, 0 or 1. */
+uint16_t sw_string_cmp(SwiftParser *p, SwVal a, SwVal b, int line) {
+    unsigned i_slot = sw_new_slot(p->core);
+    unsigned cmp_slot = sw_new_slot(p->core);
+    sw_write_slot(i_slot, sw_const(0));
+    sw_write_slot(cmp_slot, sw_const(0));
+    uint32_t loop = cf_new_label(line);
+    uint32_t next = cf_new_label(line);
+    uint32_t differ = cf_new_label(line);
+    uint32_t lens = cf_new_label(line);
+    uint32_t neg = cf_new_label(line);
+    uint32_t pos = cf_new_label(line);
+    uint32_t done = cf_new_label(line);
+    uint8_t aux = sw_mem_aux_i64();
+
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+    uint16_t i = sw_read_slot(i_slot);
+    uint16_t in_a = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, a.w[1],
+                            WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, in_a, WIRE_NONE, WIRE_NONE, (int32_t)lens);
+    uint16_t in_b = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, b.w[1],
+                            WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, in_b, WIRE_NONE, WIRE_NONE, (int32_t)lens);
+    uint16_t a_addr = sw_array_elem_addr(p, a.w[0], i, line);
+    uint16_t ca = sw_node(OP_MEM_LD, FLAG_PURE, aux, a_addr, WIRE_NONE,
+                          WIRE_NONE, 0);
+    uint16_t b_addr = sw_array_elem_addr(p, b.w[0], i, line);
+    uint16_t cb = sw_node(OP_MEM_LD, FLAG_PURE, aux, b_addr, WIRE_NONE,
+                          WIRE_NONE, 0);
+    uint16_t eq = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, ca, cb,
+                          WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, eq, WIRE_NONE, WIRE_NONE, (int32_t)next);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)differ);
+
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
+    uint16_t inc = sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0);
+    sw_write_slot(i_slot, inc);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)differ);
+    uint16_t lt = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, ca, cb,
+                          WIRE_NONE, 0);
+    sw_write_slot(cmp_slot, sw_node(OP_MUX, FLAG_PURE, 0, sw_const(-1),
+                                    sw_const(1), lt, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)lens);
+    uint16_t a_shorter = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT,
+                                 a.w[1], b.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, a_shorter, WIRE_NONE, WIRE_NONE, (int32_t)neg);
+    uint16_t a_longer = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GT,
+                                a.w[1], b.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, a_longer, WIRE_NONE, WIRE_NONE, (int32_t)pos);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)neg);
+    sw_write_slot(cmp_slot, sw_const(-1));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)pos);
+    sw_write_slot(cmp_slot, sw_const(1));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    return sw_read_slot(cmp_slot);
+}
+
+
+
+SwVal sw_string_compare(SwiftParser *p, SwVal a, SwVal b,
+                               const char *op, int line) {
+    uint16_t cmp = sw_string_cmp(p, a, b, line);
+    uint8_t cc = CC_EQ;
+    if (!strcmp(op, "==")) cc = CC_EQ;
+    else if (!strcmp(op, "!=")) cc = CC_NE;
+    else if (!strcmp(op, "<")) cc = CC_LT;
+    else if (!strcmp(op, "<=")) cc = CC_LE;
+    else if (!strcmp(op, ">")) cc = CC_GT;
+    else if (!strcmp(op, ">=")) cc = CC_GE;
+    else sw_die(line, "operator '%s' is not supported for String in the "
+                 "S7a subset", op);
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = SW_TYPE_BOOL;
+    out.n = 1;
+    out.w[0] = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, cc, cmp, sw_const(0),
+                       WIRE_NONE, 0);
+    return out;
+}
+
+
+
+/* S11a: element-wise equality for optional [Int] comparisons. */
+uint16_t sw_array_equal_wire(SwiftParser *p, SwVal a, SwVal b, int line) {
+    if (a.n != 2 || b.n != 2) sw_die(line, "malformed array value");
+    unsigned res_slot = sw_new_slot(p->core);
+    unsigned i_slot = sw_new_slot(p->core);
+    sw_write_slot(res_slot, sw_const(0));
+    uint32_t loop = cf_new_label(line);
+    uint32_t differ = cf_new_label(line);
+    uint32_t done = cf_new_label(line);
+    uint16_t count_eq = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                                a.w[1], b.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, count_eq, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    sw_write_slot(res_slot, sw_const(1));
+    sw_write_slot(i_slot, sw_const(0));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+    uint16_t i = sw_read_slot(i_slot);
+    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i,
+                            a.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    uint16_t a_addr = sw_array_elem_addr(p, a.w[0], i, line);
+    uint16_t b_addr = sw_array_elem_addr(p, b.w[0], i, line);
+    uint16_t av = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), a_addr,
+                          WIRE_NONE, WIRE_NONE, 0);
+    uint16_t bv = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), b_addr,
+                          WIRE_NONE, WIRE_NONE, 0);
+    uint16_t eq = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, av, bv,
+                          WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, eq, WIRE_NONE, WIRE_NONE, (int32_t)differ);
+    sw_write_slot(i_slot, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1),
+                                  WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)differ);
+    sw_write_slot(res_slot, sw_const(0));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    return sw_read_slot(res_slot);
+}
+
+
+
+SwVal sw_string_has_affix(SwiftParser *p, SwVal s, SwVal affix,
+                                 int suffix, int line) {
+    if (s.n != 2 || affix.n != 2) sw_die(line, "malformed String value");
+    unsigned res_slot = sw_new_slot(p->core);
+    sw_write_slot(res_slot, sw_const(0));
+    uint32_t loop = cf_new_label(line);
+    uint32_t next = cf_new_label(line);
+    uint32_t hit = cf_new_label(line);
+    uint32_t done = cf_new_label(line);
+    uint16_t too_long = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GT,
+                                affix.w[1], s.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, too_long, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    uint16_t start = suffix
+        ? sw_node(OP_SUB, FLAG_PURE, 0, s.w[1], affix.w[1], WIRE_NONE, 0)
+        : sw_const(0);
+    unsigned i_slot = sw_new_slot(p->core);
+    sw_write_slot(i_slot, sw_const(0));
+    uint8_t aux = sw_mem_aux_i64();
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+    uint16_t i = sw_read_slot(i_slot);
+    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i,
+                            affix.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, (int32_t)hit);
+    uint16_t s_idx = sw_node(OP_ADD, FLAG_PURE, 0, start, i, WIRE_NONE, 0);
+    uint16_t s_addr = sw_array_elem_addr(p, s.w[0], s_idx, line);
+    uint16_t cs = sw_node(OP_MEM_LD, FLAG_PURE, aux, s_addr, WIRE_NONE,
+                          WIRE_NONE, 0);
+    uint16_t f_addr = sw_array_elem_addr(p, affix.w[0], i, line);
+    uint16_t cf = sw_node(OP_MEM_LD, FLAG_PURE, aux, f_addr, WIRE_NONE,
+                          WIRE_NONE, 0);
+    uint16_t eq = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, cs, cf,
+                          WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, eq, WIRE_NONE, WIRE_NONE, (int32_t)next);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
+    sw_write_slot(i_slot, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1),
+                                  WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)hit);
+    sw_write_slot(res_slot, sw_const(1));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = SW_TYPE_BOOL;
+    out.n = 1;
+    out.w[0] = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                       sw_read_slot(res_slot), sw_const(0), WIRE_NONE, 0);
+    return out;
+}
+
+
+
+/* S7e: bounded substring search. An empty needle is always contained. */
+SwVal sw_string_contains(SwiftParser *p, SwVal s, SwVal needle,
+                                int line) {
+    if (s.n != 2 || needle.n != 2) sw_die(line, "malformed String value");
+    unsigned res_slot = sw_new_slot(p->core);
+    unsigned start_slot = sw_new_slot(p->core);
+    unsigned j_slot = sw_new_slot(p->core);
+    sw_write_slot(res_slot, sw_const(0));
+    sw_write_slot(start_slot, sw_const(0));
+    uint8_t aux = sw_mem_aux_i64();
+    uint32_t loop = cf_new_label(line);
+    uint32_t match_loop = cf_new_label(line);
+    uint32_t match_next = cf_new_label(line);
+    uint32_t next_start = cf_new_label(line);
+    uint32_t found = cf_new_label(line);
+    uint32_t done = cf_new_label(line);
+
+    uint16_t fits = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LE,
+                            needle.w[1], s.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, fits, WIRE_NONE, WIRE_NONE, (int32_t)done);
+
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+    uint16_t start = sw_read_slot(start_slot);
+    uint16_t end = sw_node(OP_ADD, FLAG_PURE, 0, start, needle.w[1],
+                           WIRE_NONE, 0);
+    uint16_t in_bounds = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LE,
+                                 end, s.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, in_bounds, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    sw_write_slot(j_slot, sw_const(0));
+
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)match_loop);
+    uint16_t j = sw_read_slot(j_slot);
+    uint16_t j_more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT,
+                              j, needle.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, j_more, WIRE_NONE, WIRE_NONE, (int32_t)found);
+    uint16_t sidx = sw_node(OP_ADD, FLAG_PURE, 0, start, j, WIRE_NONE, 0);
+    uint16_t saddr = sw_array_elem_addr(p, s.w[0], sidx, line);
+    uint16_t sc = sw_node(OP_MEM_LD, FLAG_PURE, aux, saddr, WIRE_NONE,
+                          WIRE_NONE, 0);
+    uint16_t naddr = sw_array_elem_addr(p, needle.w[0], j, line);
+    uint16_t nc = sw_node(OP_MEM_LD, FLAG_PURE, aux, naddr, WIRE_NONE,
+                          WIRE_NONE, 0);
+    uint16_t eq = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, sc, nc,
+                          WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, eq, WIRE_NONE, WIRE_NONE, (int32_t)match_next);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next_start);
+
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)match_next);
+    sw_write_slot(j_slot, sw_node(OP_ADD, FLAG_PURE, 0, j, sw_const(1),
+                                  WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)match_loop);
+
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next_start);
+    sw_write_slot(start_slot, sw_node(OP_ADD, FLAG_PURE, 0, start,
+                                      sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)found);
+    sw_write_slot(res_slot, sw_const(1));
+
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = SW_TYPE_BOOL;
+    out.n = 1;
+    out.w[0] = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                       sw_read_slot(res_slot), sw_const(0), WIRE_NONE, 0);
+    return out;
+}
+
+
+
+/* S7e: ASCII case conversion (a-z / A-Z only). */
+SwVal sw_string_case(SwiftParser *p, SwVal s, int upper, int line) {
+    if (s.n != 2) sw_die(line, "malformed String value");
+    uint32_t off = sw_string_alloc_site(p, SW_MAX_STRING,
+                                        upper ? "String uppercased"
+                                              : "String lowercased", line);
+    uint16_t dst = sw_glob_addr(off);
+    uint8_t aux = sw_mem_aux_i64();
+    unsigned i_slot = sw_new_slot(p->core);
+    sw_write_slot(i_slot, sw_const(0));
+    uint32_t loop = cf_new_label(line);
+    uint32_t done = cf_new_label(line);
+    uint16_t low = sw_const(upper ? 'a' : 'A');
+    uint16_t high = sw_const(upper ? 'z' : 'Z');
+
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+    uint16_t i = sw_read_slot(i_slot);
+    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, s.w[1],
+                            WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    uint16_t saddr = sw_array_elem_addr(p, s.w[0], i, line);
+    uint16_t ch = sw_node(OP_MEM_LD, FLAG_PURE, aux, saddr, WIRE_NONE,
+                          WIRE_NONE, 0);
+    uint16_t ge = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GE, ch, low,
+                          WIRE_NONE, 0);
+    uint16_t le = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LE, ch, high,
+                          WIRE_NONE, 0);
+    uint16_t in_range = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, ge, le,
+                                WIRE_NONE, 0);
+    uint16_t shifted = upper
+        ? sw_node(OP_SUB, FLAG_PURE, 0, ch, sw_const(32), WIRE_NONE, 0)
+        : sw_node(OP_ADD, FLAG_PURE, 0, ch, sw_const(32), WIRE_NONE, 0);
+    uint16_t outch = sw_node(OP_MUX, FLAG_PURE, 0, shifted, ch, in_range, 0);
+    uint16_t daddr = sw_array_elem_addr(p, dst, i, line);
+    sw_node(OP_MEM_ST, 0, aux, daddr, WIRE_NONE, outch, 0);
+    sw_write_slot(i_slot, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1),
+                                  WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = SW_TYPE_STRING;
+    out.n = 2;
+    out.w[0] = dst;
+    out.w[1] = s.w[1];
+    return out;
+}
+
+
+
+/* S7e: replace non-overlapping occurrences of `from` with `to`, scanning
+ * left to right and clamping the result to the 64-character storage. An empty
+ * pattern leaves the source unchanged. */
+SwVal sw_string_replace(SwiftParser *p, SwVal s, SwVal from,
+                               SwVal to, int line) {
+    if (s.n != 2 || from.n != 2 || to.n != 2)
+        sw_die(line, "malformed String value");
+    uint32_t off = sw_string_alloc_site(p, SW_MAX_STRING, "string replacement",
+                                        line);
+    uint16_t dst = sw_glob_addr(off);
+    uint8_t aux = sw_mem_aux_i64();
+    unsigned i_slot = sw_new_slot(p->core);
+    unsigned j_slot = sw_new_slot(p->core);
+    unsigned out_slot = sw_new_slot(p->core);
+    sw_write_slot(i_slot, sw_const(0));
+    sw_write_slot(out_slot, sw_const(0));
+    uint32_t loop = cf_new_label(line);
+    uint32_t copy_char = cf_new_label(line);
+    uint32_t match_loop = cf_new_label(line);
+    uint32_t match_next = cf_new_label(line);
+    uint32_t append_match = cf_new_label(line);
+    uint32_t app_loop = cf_new_label(line);
+    uint32_t after_match = cf_new_label(line);
+    uint32_t done = cf_new_label(line);
+
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+    uint16_t i = sw_read_slot(i_slot);
+    uint16_t more_src = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT,
+                                i, s.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, more_src, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    uint16_t out_len = sw_read_slot(out_slot);
+    uint16_t has_room = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT,
+                                out_len, sw_const(SW_MAX_STRING), WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, has_room, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    uint16_t from_nz = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GT,
+                               from.w[1], sw_const(0), WIRE_NONE, 0);
+    uint16_t end = sw_node(OP_ADD, FLAG_PURE, 0, i, from.w[1], WIRE_NONE, 0);
+    uint16_t in_bounds = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LE,
+                                 end, s.w[1], WIRE_NONE, 0);
+    uint16_t possible = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, from_nz,
+                                in_bounds, WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, possible, WIRE_NONE, WIRE_NONE, (int32_t)copy_char);
+    sw_write_slot(j_slot, sw_const(0));
+
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)match_loop);
+    uint16_t j = sw_read_slot(j_slot);
+    uint16_t j_more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT,
+                              j, from.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, j_more, WIRE_NONE, WIRE_NONE, (int32_t)append_match);
+    uint16_t sidx = sw_node(OP_ADD, FLAG_PURE, 0, i, j, WIRE_NONE, 0);
+    uint16_t saddr = sw_array_elem_addr(p, s.w[0], sidx, line);
+    uint16_t sc = sw_node(OP_MEM_LD, FLAG_PURE, aux, saddr, WIRE_NONE,
+                          WIRE_NONE, 0);
+    uint16_t faddr = sw_array_elem_addr(p, from.w[0], j, line);
+    uint16_t fc = sw_node(OP_MEM_LD, FLAG_PURE, aux, faddr, WIRE_NONE,
+                          WIRE_NONE, 0);
+    uint16_t eq = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, sc, fc,
+                          WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, eq, WIRE_NONE, WIRE_NONE, (int32_t)match_next);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)copy_char);
+
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)match_next);
+    sw_write_slot(j_slot, sw_node(OP_ADD, FLAG_PURE, 0, j, sw_const(1),
+                                  WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)match_loop);
+
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)copy_char);
+    uint16_t schar_addr = sw_array_elem_addr(p, s.w[0], i, line);
+    uint16_t schar = sw_node(OP_MEM_LD, FLAG_PURE, aux, schar_addr,
+                             WIRE_NONE, WIRE_NONE, 0);
+    uint16_t caddr = sw_array_elem_addr(p, dst, out_len, line);
+    sw_node(OP_MEM_ST, 0, aux, caddr, WIRE_NONE, schar, 0);
+    sw_write_slot(out_slot, sw_node(OP_ADD, FLAG_PURE, 0, out_len,
+                                    sw_const(1), WIRE_NONE, 0));
+    sw_write_slot(i_slot, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1),
+                                  WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)append_match);
+    sw_write_slot(j_slot, sw_const(0));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)app_loop);
+    uint16_t aj = sw_read_slot(j_slot);
+    uint16_t aj_more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT,
+                               aj, to.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, aj_more, WIRE_NONE, WIRE_NONE, (int32_t)after_match);
+    uint16_t aout = sw_read_slot(out_slot);
+    uint16_t aroom = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT,
+                             aout, sw_const(SW_MAX_STRING), WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, aroom, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    uint16_t taddr = sw_array_elem_addr(p, to.w[0], aj, line);
+    uint16_t tch = sw_node(OP_MEM_LD, FLAG_PURE, aux, taddr, WIRE_NONE,
+                           WIRE_NONE, 0);
+    uint16_t daddr = sw_array_elem_addr(p, dst, aout, line);
+    sw_node(OP_MEM_ST, 0, aux, daddr, WIRE_NONE, tch, 0);
+    sw_write_slot(out_slot, sw_node(OP_ADD, FLAG_PURE, 0, aout, sw_const(1),
+                                    WIRE_NONE, 0));
+    sw_write_slot(j_slot, sw_node(OP_ADD, FLAG_PURE, 0, aj, sw_const(1),
+                                  WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)app_loop);
+
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)after_match);
+    sw_write_slot(i_slot, sw_node(OP_ADD, FLAG_PURE, 0, i, from.w[1],
+                                  WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
+
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    SwVal out;
+    memset(&out, 0, sizeof(out));
+    out.type = SW_TYPE_STRING;
+    out.n = 2;
+    out.w[0] = dst;
+    out.w[1] = sw_read_slot(out_slot);
+    return out;
+}
+
+
+
+/* S12: structural equality for nested optionals, with content comparison at
+ * String/[Int] leaves. A value is equal when both tags are absent, or both
+ * are present and the payloads compare equal recursively. */
+uint16_t sw_equal_value_wire(SwiftParser *p, int type, SwVal a, SwVal b,
+                                    int line) {
+    if (sw_is_optional(p, type)) {
+        int inner = p->types[type].inner;
+        int n = sw_type_nvals(p, inner);
+        if (a.n != 1 + n || b.n != 1 + n)
+            sw_die(line, "malformed optional comparison");
+        uint16_t a_some = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                                  a.w[0], sw_const(0), WIRE_NONE, 0);
+        uint16_t b_some = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                                  b.w[0], sw_const(0), WIRE_NONE, 0);
+        uint16_t both_none = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0,
+            sw_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0, a_some, WIRE_NONE, WIRE_NONE, 0),
+            sw_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0, b_some, WIRE_NONE, WIRE_NONE, 0),
+            WIRE_NONE, 0);
+        uint16_t both_some = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0,
+                                     a_some, b_some, WIRE_NONE, 0);
+        SwVal ap, bp;
+        memset(&ap, 0, sizeof(ap));
+        memset(&bp, 0, sizeof(bp));
+        ap.type = bp.type = inner;
+        ap.n = bp.n = n;
+        for (int i = 0; i < n; i++) {
+            ap.w[i] = a.w[1 + i];
+            bp.w[i] = b.w[1 + i];
+        }
+        uint16_t inner_eq = sw_equal_value_wire(p, inner, ap, bp, line);
+        return sw_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, both_none,
+                       sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, both_some,
+                               inner_eq, WIRE_NONE, 0), WIRE_NONE, 0);
+    }
+    if (sw_is_string(p, type))
+        return sw_string_compare(p, a, b, "==", line).w[0];
+    if (sw_is_array(p, type))
+        return sw_array_equal_wire(p, a, b, line);
+    int n = sw_type_nvals(p, type);
+    if (a.n != n || b.n != n)
+        sw_die(line, "comparison value has the wrong shape");
+    uint16_t eq = sw_const(1);
+    for (int i = 0; i < n; i++) {
+        uint16_t c = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                             a.w[i], b.w[i], WIRE_NONE, 0);
+        eq = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, eq, c, WIRE_NONE, 0);
+    }
+    return eq;
+}
+
