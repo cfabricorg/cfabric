@@ -324,6 +324,8 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
         bool async = take_word(p, CF_STR_LIT("async")) && p->lex.token.kind == TS_FUNCTION &&
                      p->lex.token.line == saved_name.token.line;
         if (!async) p->lex = saved_name;
+        if (p->lex.token.kind == TS_NAME && peek_kind(p) == TS_CLASS)
+            take_word(p, CF_STR_LIT("abstract"));
         if (p->lex.token.kind == TS_FUNCTION) {
             register_function(p, exported, is_default, async);
         } else if (take(p, TS_CLASS)) {

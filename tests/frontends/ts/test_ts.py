@@ -974,6 +974,23 @@ def test_inheritance():
 
 
 def test_classes():
+    abstract = """
+        export abstract class Expr {
+            abstract readonly tag: string;
+            abstract render(): string;
+            declare absent?: boolean;
+            info?: Info & {values: ReadonlyMap<number, ReadonlySet<string>>};
+        }
+        interface Info { name: string; }
+        class Lit extends Expr {
+            constructor(public readonly tag: string) { super(); }
+            override render(): string { return this.tag; }
+        }
+        const x = new Lit("ok");
+        console.log(x.render(), Object.keys(x).join(","));
+    """
+    run("--parse-only", "--lang=ts", "-e", abstract)
+    run("--lang=ts", "-e", abstract, stdout="ok info,tag\n")
     wide = """
         class Memory {
             constructor(public base: string, a: string, b: string, c: string, d: string,

@@ -140,6 +140,7 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
     while (!take(p, '}')) {
         if (take(p, ';')) continue;
         class_modifiers(p);
+        if (erased_member(p)) continue;
         bool is_static = cf_str_eq(p->lex.token.text, CF_STR_LIT("static")) && peek_kind(p) == TS_NAME;
         if (is_static) advance(&p->lex);
         bool computed = take(p, '[');
@@ -185,7 +186,7 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
         } else {
             if (field_count == MAX_CORES) cf_die(key.line, "TypeScript: too many class fields");
             if (!take(p, '?')) take(p, '!');
-            if (take(p, ':')) parse_type(p, false, false, false);
+            class_annotation(p, false);
             TsToken initial = {.kind = TS_UNDEFINED, .line = key.line};
             uint32_t initializer = 0;
             if (take(p, '=')) {

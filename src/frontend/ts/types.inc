@@ -119,6 +119,8 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
                 cf_die(key.line, "TypeScript: unknown exported type '%.*s'", CF_STR_FMT(key.text));
             }
             int kind = collection_kind(tok.text);
+            if (cf_str_eq(tok.text, CF_STR_LIT("ReadonlyMap"))) kind = 0;
+            if (cf_str_eq(tok.text, CF_STR_LIT("ReadonlySet"))) kind = 1;
             if (kind >= 0) {
                 collection_type_arguments(p, kind);
                 return TS_TYPE_ANY;
@@ -155,11 +157,12 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
 static uint8_t parse_type(TsParser *p, bool allow_void, bool native_spec, bool allow_int32) {
     if (native_spec) return type_atom(p, allow_void, true, allow_int32);
     uint8_t result = TY_VOID;
-    bool compound = take(p, '|'), first = true; /* a multiline union can start with '|' */
+    bool compound = take(p, '|') || take(p, '&'), first = true;
     do {
         bool readonly = take_word(p, CF_STR_LIT("readonly"));
         uint8_t type = type_atom(p, allow_void, false, false);
-        if (type == TS_TYPE_HANDLE && (compound || p->lex.token.kind == '|' || p->lex.token.kind == '['))
+        if (type == TS_TYPE_HANDLE && (compound || p->lex.token.kind == '|' ||
+                                       p->lex.token.kind == '&' || p->lex.token.kind == '['))
             cf_die(p->lex.token.line, "TypeScript: NativeHandle requires a direct binding");
         if (readonly && p->lex.token.kind != '[')
             cf_die(p->lex.token.line, "TypeScript: expected an array type after readonly");
@@ -171,7 +174,7 @@ static uint8_t parse_type(TsParser *p, bool allow_void, bool native_spec, bool a
         result = first || result == type ? type : TS_TYPE_ANY;
         first = false;
         compound = true;
-    } while (take(p, '|'));
+    } while (take(p, '|') || take(p, '&'));
     return result;
 }
 
@@ -231,6 +234,30 @@ static void class_implements(TsParser *p) {
     if (!cf_str_eq(p->lex.token.text, CF_STR_LIT("implements"))) return;
     advance(&p->lex);
     do { parse_type(p, false, false, false); } while (take(p, ','));
+}
+
+/* Class field annotations do not affect the object ABI. Validate their
+ * syntax without requiring forward-declared names to be bound already. */
+static void class_annotation(TsParser *p, bool method) {
+    if (!take(p, ':')) return;
+    bool syntax = p->syntax_only;
+    p->syntax_only = true;
+    parse_type(p, method, false, false);
+    p->syntax_only = syntax;
+}
+
+/* Abstract and ambient members emit no property at runtime. */
+static bool erased_member(TsParser *p) {
+    if (p->lex.token.kind != TS_NAME || peek_kind(p) != TS_NAME ||
+        !(take_word(p, CF_STR_LIT("abstract")) || take_word(p, CF_STR_LIT("declare")))) return false;
+    class_modifiers(p);
+    name_token(p);
+    take(p, '?');
+    bool method = p->lex.token.kind == '(';
+    if (method) skip_type_group(p, '(', ')');
+    class_annotation(p, method);
+    syntax_end(p);
+    return true;
 }
 
 static uint32_t register_expression_initializer(TsParser *p, uint32_t owner, CfStr *names,

@@ -442,6 +442,7 @@ static void syntax_class(TsParser *p, bool optional_name) {
     while (!take(p, '}')) {
         if (take(p, ';')) continue;
         class_modifiers(p);
+        if (erased_member(p)) continue;
         if (cf_str_eq(p->lex.token.text, CF_STR_LIT("static")) && peek_kind(p) == TS_NAME)
             advance(&p->lex);
         if (p->lex.token.kind == TS_NAME && peek_kind(p) != '(')
@@ -478,6 +479,8 @@ static void syntax_declaration(TsParser *p, bool exported, bool ambient) {
     }
     bool def = exported && take(p, TS_DEFAULT);
     ambient = take_word(p, CF_STR_LIT("declare")) || ambient;
+    if (p->lex.token.kind == TS_NAME && peek_kind(p) == TS_CLASS)
+        take_word(p, CF_STR_LIT("abstract"));
     if (p->lex.token.kind == TS_NAME && peek_kind(p) == TS_FUNCTION)
         take_word(p, CF_STR_LIT("async"));
     if (ambient && take_word(p, CF_STR_LIT("module"))) {
