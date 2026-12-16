@@ -266,7 +266,7 @@ static bool comptime_type_condition(VParser *p, VToken subject) {
     if (!negate) expect(p, V_IS, "'is' or '!is' in compile-time type check");
     bool matches;
     VToken target = token(p);
-    if (target.kind == '$') {
+    if (target.kind == '$' || target.kind == V_CT_STRUCT) {
         v_advance(&p->lex);
         matches = comptime_type_group(type, target);
     } else {
@@ -296,7 +296,7 @@ static bool comptime_match(VParser *p, VJoin *join) {
         bool matches = otherwise;
         if (!otherwise) {
             do {
-                if (kind(p) == '$') {
+                if (kind(p) == '$' || kind(p) == V_CT_STRUCT) {
                     VToken group = token(p);
                     v_advance(&p->lex);
                     matches |= comptime_type_group(subject, group);

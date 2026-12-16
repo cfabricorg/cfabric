@@ -479,6 +479,26 @@ fn test_comptime_pointee_type() {
 	assert classify_pointee[&Counted]() == 'interface'
 }
 
+fn is_struct_type[T]() bool {
+	$if T is $struct {
+		return true
+	} $else {
+		return false
+	}
+}
+
+fn match_struct_type[T]() bool {
+	return $match T.typ {
+		$struct { true }
+		$else { false }
+	}
+}
+
+fn test_comptime_struct_type_group() {
+	assert is_struct_type[Pair[int, string]]() && !is_struct_type[int]()
+	assert match_struct_type[Pair[int, string]]() && !match_struct_type[int]()
+}
+
 fn inferred_first[T](values []T) T {
 	return values[0]
 }
