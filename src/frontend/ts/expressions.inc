@@ -8,7 +8,12 @@ static TsValue template_literal(TsParser *p) {
     TsValue value = string_literal(p, part);
     advance(&p->lex);
     while (part.kind != TS_TEMPLATE_END) {
-        value = concatenate(p, value, expression(p, 1), part.line);
+        TsValue item = expression(p, 1);
+        /* An object conversion may have side effects. Run it before
+         * evaluating the next interpolation, keeping scalar parts unboxed. */
+        if (item.type == TS_TYPE_ANY)
+            item = throwing_builtin(p, CF_STR_LIT("__cf_ts_interpolate"), TS_TYPE_ANY, &item, 1);
+        value = concatenate(p, value, item, part.line);
         part = p->lex.token;
         if (part.kind != TS_TEMPLATE_END && part.kind != TS_TEMPLATE_MIDDLE)
             cf_die(part.line, "TypeScript: expected '}' in template literal");

@@ -203,6 +203,17 @@ static CfTsString *cf_ts_custom_text(CfTsAny *value, CfTsAny *method, CfTsAny *a
     return text;
 }
 
+CfTsAny *__cf_ts_interpolate(CfTsAny *value) {
+    if (value->tag == CF_TS_OBJECT) {
+        CfTsAny *method = cf_ts_instance_method(value, "toString");
+        if (method) {
+            CfTsString *text = cf_ts_custom_text(value, method, 0);
+            return text ? cf_ts_box_owned_string(text) : 0;
+        }
+    }
+    return __cf_ts_any_retain(value);
+}
+
 CfTsString *__cf_ts_value_text(CfTsAny *value) {
     CfTsStringPart part;
     if (value->tag == CF_TS_OBJECT) {

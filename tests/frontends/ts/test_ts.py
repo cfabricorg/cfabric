@@ -1011,6 +1011,14 @@ def test_inheritance():
 
 def test_classes():
     run("--lang=ts", "-e", """
+        class Text {
+            calls = 0;
+            toString(): string { this.calls++; return "item"; }
+        }
+        const values = [new Text()];
+        console.log(`${values[0]}:${values[0].calls} ${null} ${undefined}`);
+    """, stdout="item:1 null undefined\n")
+    run("--lang=ts", "-e", """
         class Tree {
             constructor(public nodes: Leaf[] = []) {}
             first(): Leaf { return this.nodes[0]; }
