@@ -493,6 +493,8 @@ counts both bytes while `strlen` stops at the first NUL.
 
 ## `strings.find_between_pair_string` loops with an empty opening marker
 
+**Fixed in https://github.com/vlang/v/pull/34221**
+
 On macOS ARM64, a reference V 0.5.3 (`3845720`) executable built with
 `v -gc none` failed to return within 1.5 seconds for this input.
 
@@ -508,6 +510,8 @@ The empty opening marker matches a zero-length slice. The match branch
 subtracts one from `i` and the loop increment restores that same position.
 The closing marker is never checked. A control run with nonempty markers
 returned `x[b]y` for `strings.find_between_pair_string('a[x[b]y]z', '[', ']')`.
+CFabric with the updated V standard library returns `''` when either marker
+is empty and still returns `x[b]y` for the nested pair.
 
 ## Casting a local array alias to an array pointer can emit invalid C
 
@@ -555,7 +559,7 @@ registry before releasing string storage.
 
 ## `array.trim()` can set a negative length in safe code
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/34074**
+**Fixed in https://github.com/vlang/v/pull/34074**
 
 Reference V 0.5.3 (`3845720`) on macOS ARM64 prints `-1` for this program
 with `v -cc clang -gc none run main.v`.
@@ -570,7 +574,7 @@ fn main() {
 
 In `vlib/builtin/array.v`, the nonnegative check only guards the shared-buffer
 path. The negative argument falls through to the assignment to `a.len`.
-CFabric raises a runtime diagnostic before updating the array.
+Current reference V and CFabric raise a runtime diagnostic before updating the array.
 
 ## `tos` is used on builder bytes without a spare terminator slot
 
