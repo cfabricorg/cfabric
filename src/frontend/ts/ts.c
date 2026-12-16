@@ -137,7 +137,7 @@ typedef struct {
     bool async_body, saw_await, saw_closure, saw_receiver, saw_arguments, has_closures, in_closure;
     unsigned await_depth;
     uint32_t method_class; /* lexical owner used by super */
-    uint32_t type_params;
+    uint32_t type_params, forward_count;
     uint32_t result_class; /* UINT32_MAX until the first return */
     uint32_t concat_count;
 } TsParser;

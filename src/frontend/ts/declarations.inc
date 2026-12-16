@@ -336,6 +336,7 @@ static void register_ambient(TsParser *p, bool exported) {
 
 static void register_file(TsParser *p, const char *source, uint32_t file) {
     TsLexer saved = p->lex;
+    uint32_t first_forward = p->forward_count;
     uint32_t importer = p->file;
     files[file].loading = true;
     files[file].exports_slot = js_class_file(files[file].path) ? allocate_global(1) + 1 : 0;
@@ -446,6 +447,16 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
         }
     }
     if (files[file].wrapped) end_module_wrapper(p);
+    /* Forward structural names have a known boxed ABI. Never silently
+     * change the calling convention of a later scalar alias. */
+    for (uint32_t i = first_forward; i < p->forward_count; i++) {
+        TsToken name = forward_types[i];
+        const TsBinding *type = find_binding(file, name.text);
+        if (!type || (type->kind != TS_CLASS_DECL && type->kind != TS_ENUM_OBJECT &&
+                      !(type->kind == TS_TYPE && !type->id)))
+            cf_die(name.line, "TypeScript: unsupported type '%.*s'", CF_STR_FMT(name.text));
+    }
+    p->forward_count = first_forward;
     for (uint32_t i = 0; i < export_count; i++) {
         TsExport *item = &exports[i];
         if (item->file != file) continue;

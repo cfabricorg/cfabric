@@ -989,6 +989,17 @@ def test_inheritance():
 
 
 def test_classes():
+    run("--lang=ts", "-e", """
+        class Tree {
+            constructor(public nodes: Leaf[] = []) {}
+            first(): Leaf { return this.nodes[0]; }
+        }
+        class Leaf { constructor(public n: number) {} }
+        console.log(new Tree([new Leaf(42)]).first().n);
+    """, stdout="42\n")
+    for suffix in ("", "type Later = number;"):
+        run("--lang=ts", "-e", "function read(x: Later) {return x;} " + suffix,
+            expected=1, error="unsupported type 'Later'")
     generic = """
         type T = number;
         function identity<T>(x: T): T { return x; }

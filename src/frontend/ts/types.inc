@@ -32,6 +32,7 @@ typedef struct {
 } TsTypeParam;
 static TsTypeParam type_params[MAX_CORES];
 static uint32_t type_param_count;
+static TsToken forward_types[MAX_CORES];
 
 static void type_parameters(TsParser *p, bool bind) {
     if (!take(p, '<')) return;
@@ -229,6 +230,12 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
                 cf_str_eq(tok.text, CF_STR_LIT("unknown")) ||
                 (binding && (binding->kind == TS_TYPE || binding->kind == TS_CLASS_DECL ||
                              binding->kind == TS_ENUM_OBJECT))) return TS_TYPE_ANY;
+            if (!binding && p->registering) {
+                if (p->forward_count == MAX_CORES)
+                    cf_die(tok.line, "TypeScript: too many forward type references");
+                forward_types[p->forward_count++] = tok;
+                return TS_TYPE_ANY;
+            }
         }
         if (allow_int32 && cf_str_eq(tok.text, CF_STR_LIT("Int32"))) return TY_I32;
     }
