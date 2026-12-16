@@ -234,6 +234,8 @@ static int peek_kind(TsParser *p);
 static void initialize_fields(TsParser *p, TsValue instance, uint32_t id);
 static TsValue dynamic_constructor(TsParser *p, uint32_t id);
 static TsValue materialize(TsParser *p, TsValue value);
+static TsValue concatenate(TsParser *p, TsValue lhs, TsValue rhs, int line);
+static TsValue throwing_builtin(TsParser *p, CfStr helper, uint8_t type, TsValue *args, uint8_t count);
 
 static void record_reference(TsParser *p);
 static TsValue require_value(TsParser *p);
@@ -249,7 +251,6 @@ static void end_throwing_call(TsParser *p);
 static bool arrow_head(TsLexer lex);
 static void syntax_function(TsParser *p, bool optional_name);
 #include "closures.inc"
-static TsValue throwing_builtin(TsParser *p, CfStr helper, uint8_t type, TsValue *args, uint8_t count);
 #include "stdlib.inc"
 static bool has_field(uint32_t id, CfStr name);
 static bool is_collection_class(uint32_t id);

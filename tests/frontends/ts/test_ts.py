@@ -447,6 +447,13 @@ def test_integer_guards_and_freeze():
 
 def test_dynamic_values():
     run("--lang=ts", "-e", """
+        enum K { First = "first", Second = "second" }
+        let count = 0;
+        function key(): string { count++; return K.First; }
+        const obj = { [key()]: count, [2 + 3]: "ok", [K.Second]() { return 7; } };
+        console.log(obj.first, obj[5], obj.second(), count);
+    """, stdout="1 ok 7 1\n")
+    run("--lang=ts", "-e", """
         for (const x of [Number.NaN, Number.NEGATIVE_INFINITY, 0.25, null, "4", 1n]) {
             console.log(Number.isFinite(x), Number.isNaN(x));
         }

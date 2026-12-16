@@ -191,8 +191,22 @@ static TsValue literal_value(TsParser *p, TsToken tok) {
     }
 }
 
-static TsValue object_key(TsParser *p) {
+static TsValue interpolate(TsParser *p, TsValue item) {
+    if (item.type != TS_TYPE_ANY) return item;
+    return throwing_builtin(p, CF_STR_LIT("__cf_ts_interpolate"), TS_TYPE_ANY, &item, 1);
+}
+
+static TsValue object_key(TsParser *p, TsLexer *start) {
     TsToken token = p->lex.token;
+    if (take(p, '[')) {
+        TsValue key = interpolate(p, expression(p, 1));
+        /* A computed method's synthetic function begins at the closing
+         * bracket so its key expression is evaluated exactly once. */
+        *start = p->lex;
+        expect(p, ']', "']' after property key");
+        if (key.type == TS_TYPE_STRING) return key;
+        return materialize(p, concatenate(p, ascii_literal(p, CF_STR_LIT("")), key, token.line));
+    }
     if (take(p, TS_STRING)) return string_literal(p, token);
     if (take(p, TS_NUM)) {
         char text[CF_TS_NUMBER_TEXT];
@@ -225,10 +239,11 @@ static TsValue object_literal(TsParser *p) {
         if (take(p, TS_SPREAD)) copy_items(p, object, false, property.line);
         else {
             bool getter = cf_str_eq(property.text, CF_STR_LIT("get"));
-            bool accessor = (getter || cf_str_eq(property.text, CF_STR_LIT("set"))) && peek_kind(p) == TS_NAME;
+            bool accessor = (getter || cf_str_eq(property.text, CF_STR_LIT("set"))) &&
+                            (peek_kind(p) == TS_NAME || peek_kind(p) == '[');
             if (accessor) advance(&p->lex);
             TsLexer start = p->lex;
-            TsValue key = object_key(p);
+            TsValue key = object_key(p, &start);
             if (p->lex.token.kind == '(') {
                 p->lex = start;
                 p->lex.token.kind = TS_FUNCTION;
@@ -245,6 +260,7 @@ static TsValue object_literal(TsParser *p) {
             else if (property.kind == TS_NAME) value = local_value(p, property);
             else cf_die(p->lex.token.line, "TypeScript: expected ':' after object property name");
             set_property(p, object, key, value, property.line);
+            release_value(p, key);
         }
         if (!take(p, ',')) break;
     }

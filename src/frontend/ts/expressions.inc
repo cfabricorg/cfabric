@@ -1,6 +1,4 @@
 /* Expression parsing, operator lowering and string concatenation. */
-static TsValue concatenate(TsParser *p, TsValue lhs, TsValue rhs, int line);
-
 enum { PREC_EQUAL = 6, PREC_RELATION, PREC_SHIFT, PREC_ADD, PREC_MULTIPLY, PREC_POWER, PREC_UNARY };
 
 static TsValue template_literal(TsParser *p) {
@@ -11,8 +9,7 @@ static TsValue template_literal(TsParser *p) {
         TsValue item = expression(p, 1);
         /* An object conversion may have side effects. Run it before
          * evaluating the next interpolation, keeping scalar parts unboxed. */
-        if (item.type == TS_TYPE_ANY)
-            item = throwing_builtin(p, CF_STR_LIT("__cf_ts_interpolate"), TS_TYPE_ANY, &item, 1);
+        item = interpolate(p, item);
         value = concatenate(p, value, item, part.line);
         part = p->lex.token;
         if (part.kind != TS_TEMPLATE_END && part.kind != TS_TEMPLATE_MIDDLE)
