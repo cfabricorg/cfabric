@@ -305,7 +305,7 @@ fn main() {
         assert run(CFABRIC, flow, env=env).stdout == "45\nwithin range\n"
         assert run(CFABRIC, assertions, env=env).stdout == ""
         for fixture in ("c_intrinsics_test.v", "channels_test.v", "closures_test.v",
-                        "collection_methods_test.v", "constant_aliases_test.v",
+                        "collection_methods_test.v", "comptime_types_test.v", "constant_aliases_test.v",
                         "constant_maps_test.v",
                         "enums_test.v", "generics_test.v", "if_guards_test.v", "interfaces_test.v",
                         "multiple_returns_test.v", "nested_records_test.v",

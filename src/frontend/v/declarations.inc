@@ -4,7 +4,7 @@ typedef struct {
     uint8_t pack;
     bool inline_hint, no_inline, direct_array_access, unsafe_call, manualfree, params, heap, c_typedef;
     bool markused, noinit, c_extern, no_profile, no_trace, conditional, inactive, noreturn, trusted, ignore_overflow;
-    bool cinit, noalloc, flag, json_as_number;
+    bool cinit, noalloc, flag, json_as_number, comptime;
     VDeprecation deprecated;
 } VAttributes;
 
@@ -86,6 +86,8 @@ static VAttributes declaration_attributes(VParser *p) {
                 attrs.ignore_overflow = true;
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("expand_simple_interpolation"))) {
                 /* Interpolation calls still evaluate to the same string argument. */
+            } else if (cf_str_eq(attribute.text, CF_STR_LIT("comptime"))) {
+                attrs.comptime = true;
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("params"))) {
                 attrs.params = true;
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("heap"))) {
@@ -449,6 +451,19 @@ static void read_generic_receiver(VParser *p, VGenericFunction *generic) {
     expect(p, ')', "')' after method receiver");
 }
 
+static void skip_function_body(VParser *p) {
+    while (kind(p) && kind(p) != '{' && kind(p) != '}') {
+        int group = kind(p);
+        if (group == '(' || group == '[') {
+            if (!v_skip_group(&p->lex, group)) cf_die(line(p), "V: unterminated function signature");
+        } else {
+            v_advance(&p->lex);
+        }
+    }
+    if (kind(p) != '{') cf_die(line(p), "V: expected a function body");
+    skip_block(&p->lex);
+}
+
 static bool register_generic_function(VParser *p, bool public, VAttributes attrs) {
     VGenericFunction generic = {.declaration = p->lex, .attrs = attrs, .file = p->file,
                                 .module = current_module(p), .public = public};
@@ -499,9 +514,7 @@ static bool register_generic_function(VParser *p, bool public, VAttributes attrs
         generic_functions.count++;
     }
     generic_functions.data[i] = generic;
-    while (kind(p) && kind(p) != '{' && kind(p) != '}') v_advance(&p->lex);
-    if (kind(p) != '{') cf_die(line(p), "V: expected a generic function body");
-    skip_block(&p->lex);
+    skip_function_body(p);
     return true;
 }
 
@@ -1107,7 +1120,7 @@ static void register_declarations(VParser *p) {
         if ((foreign || kind(p) != V_FN) &&
             (attrs.export_name.len || attrs.inline_hint || attrs.no_inline || attrs.direct_array_access ||
              attrs.unsafe_call || attrs.manualfree || attrs.no_profile || attrs.no_trace ||
-             attrs.conditional || attrs.ignore_overflow || (kind(p) != V_INTERFACE && kind(p) != V_ENUM &&
+             attrs.conditional || attrs.ignore_overflow || attrs.comptime || (kind(p) != V_INTERFACE && kind(p) != V_ENUM &&
              kind(p) != V_STRUCT &&
              (attrs.deprecated.present || attrs.deprecated.deadline.len))))
             cf_die(line(p), "V: function attributes require a V function");
@@ -1127,10 +1140,14 @@ static void register_declarations(VParser *p) {
         }
         else if ((kind(p) == V_STRUCT || kind(p) == V_UNION) && p->declaring_records)
             register_record(p, public, attrs.params, attrs.noinit, attrs.heap, attrs.pack, attrs.alignment);
+        else if (kind(p) == V_FN && register_comptime_type_function(p, public, attrs.comptime, attrs.inactive)) {
+            continue;
+        }
         else if (kind(p) == V_FN && !p->declaring_records) {
             if (!register_generic_function(p, public, attrs)) register_function(p, public, attrs, 0);
         }
-        else if (kind(p) == V_STRUCT || kind(p) == V_UNION || kind(p) == V_FN) {
+        else if (kind(p) == V_FN) skip_function_body(p);
+        else if (kind(p) == V_STRUCT || kind(p) == V_UNION) {
             while (kind(p) && kind(p) != '{' && kind(p) != '}') v_advance(&p->lex);
             if (kind(p) != '{') cf_die(line(p), "V: expected a declaration body");
             skip_block(&p->lex);

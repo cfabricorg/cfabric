@@ -156,6 +156,7 @@ static void scan_token(VLexer *lex, unsigned depth) {
             {CF_STR_INIT("$for"), V_CT_FOR}, {CF_STR_INIT("$match"), V_CT_MATCH},
             {CF_STR_INIT("$pkgconfig"), V_CT_PKGCONFIG}, {CF_STR_INIT("$d"), V_CT_DEFINE},
             {CF_STR_INIT("$zero"), V_CT_ZERO},
+            {CF_STR_INIT("$comptime"), V_CT_EVAL},
         };
         end = start + 2;
         while (v_name_char((unsigned char)*end)) end++;

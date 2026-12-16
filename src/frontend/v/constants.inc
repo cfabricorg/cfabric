@@ -710,6 +710,16 @@ static VStaticValue static_constant_reference(VParser *p, VToken name) {
 }
 
 static VStaticValue parse_static_atom(VParser *p, CfStr name) {
+    if (p->comptime_frame && take(p, '!')) {
+        int at = line(p);
+        enter(p);
+        VStaticValue value = parse_static_atom(p, name);
+        p->depth--;
+        if (!value.type && p->scanning_static) return value;
+        if (value.type != VT_BOOL) cf_die(at, "V: logical negation requires bool");
+        value.value.integer = !value.value.integer;
+        return value;
+    }
     if (take(p, '~')) {
         int at = line(p);
         enter(p);
@@ -726,6 +736,13 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name) {
     bool negative = take(p, '-');
     bool positive = !negative && take(p, '+');
     VToken literal_token = token(p);
+    if (p->comptime_frame && !p->scanning_static && literal_token.kind == V_NAME && peek(p) != '.') {
+        VStaticValue value = comptime_local_value(p, literal_token.text);
+        if (value.type) {
+            v_advance(&p->lex);
+            return negative || positive ? signed_static_value(value, literal_token, negative) : value;
+        }
+    }
     VLexer operand = p->lex;
     VType alias_cast = negative || positive ? VT_VOID : constant_alias_cast(p, &operand);
     VLexer body;
@@ -792,7 +809,7 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name) {
         return parse_static_array(p, name);
     } else if (!negative && !positive && kind(p) == '{') {
         return parse_static_map(p, name);
-    } else if (!negative && !positive && static_record_literal(p->lex, &body)) {
+    } else if (!negative && !positive && !p->comptime_frame && static_record_literal(p->lex, &body)) {
         return parse_static_record(p, name, body);
     } else if (c_constant_reference(p->lex)) {
         v_advance(&p->lex);
@@ -850,17 +867,63 @@ static VStaticValue concat_static_strings(VParser *p, VStaticValue left, VStatic
     return value;
 }
 
+static bool static_comparison(int kind) {
+    return kind == V_EQ || kind == V_NE || kind == '<' || kind == '>' || kind == V_LE || kind == V_GE;
+}
+
+static VStaticValue compare_static_values(VStaticValue left, VStaticValue right, VToken op) {
+    int order;
+    if (left.type == VT_STRING && right.type == VT_STRING) {
+        order = strcmp(g_cf.str_pool + left.value.string, g_cf.str_pool + right.value.string);
+    } else if (floating(left.type) || floating(right.type)) {
+        double a = cast_static_value(left, VT_F64, op.line).value.real;
+        double b = cast_static_value(right, VT_F64, op.line).value.real;
+        if (isnan(a) || isnan(b)) return (VStaticValue){.type = VT_BOOL, .value.integer = op.kind == V_NE};
+        order = (a > b) - (a < b);
+    } else {
+        int64_t a = left.value.integer, b = right.value.integer;
+        if (left.type == VT_BOOL && right.type == VT_BOOL && (op.kind == V_EQ || op.kind == V_NE)) {
+            order = (a > b) - (a < b);
+        } else {
+            VType type = static_integer_type(left, right, op);
+            order = unsigned_integer(type) ? ((uint64_t)a > (uint64_t)b) - ((uint64_t)a < (uint64_t)b)
+                                           : (a > b) - (a < b);
+        }
+    }
+    bool result = false;
+    switch (op.kind) {
+    case V_EQ: result = order == 0; break;
+    case V_NE: result = order != 0; break;
+    case '<': result = order < 0; break;
+    case '>': result = order > 0; break;
+    case V_LE: result = order <= 0; break;
+    case V_GE: result = order >= 0; break;
+    }
+    return (VStaticValue){.type = VT_BOOL, .value.integer = result};
+}
+
 static VStaticValue parse_static_expression(VParser *p, CfStr name, int min_prec) {
     VStaticValue value = parse_static_atom(p, name);
-    for (int prec; (prec = precedence(kind(p))) >= min_prec && static_infix(kind(p));) {
+    for (int prec; (prec = precedence(kind(p))) >= min_prec &&
+         (static_infix(kind(p)) || (p->comptime_frame && static_comparison(kind(p))));) {
         VToken op = token(p);
         v_advance(&p->lex);
         enter(p);
         VType expected = p->expected_enum;
         if (flag_enum_type(value.type) && flag_bit_operation(arith_op(op.kind))) p->expected_enum = value.type;
+        bool scanning = p->scanning_static;
+        bool short_circuit = p->comptime_frame && !scanning && value.type == VT_BOOL &&
+            ((op.kind == V_AND && !value.value.integer) || (op.kind == V_OR && value.value.integer));
+        if (short_circuit) p->scanning_static = true;
         VStaticValue right = parse_static_expression(p, name, prec + 1);
+        p->scanning_static = scanning;
         p->expected_enum = expected;
         p->depth--;
+        if (short_circuit) continue;
+        if (scanning && p->comptime_frame) {
+            value = (VStaticValue){0};
+            continue;
+        }
         if (value.runtime || right.runtime)
             cf_die(op.line, "V: runtime map entries must be direct constant references");
         if (!enum_type(value.type)) value.type = underlying(value.type);
@@ -872,6 +935,8 @@ static VStaticValue parse_static_expression(VParser *p, CfStr name, int min_prec
             value.type = right.type = underlying(type);
             value = fold_integer(value, right, op);
             value.type = type;
+        } else if (static_comparison(op.kind)) {
+            value = compare_static_values(value, right, op);
         } else if (op.kind == V_AND || op.kind == V_OR) {
             if (value.type != VT_BOOL || right.type != VT_BOOL)
                 cf_die(op.line, "V: logical constant operators require bool operands");
@@ -1051,8 +1116,12 @@ static void resolve_constant(VParser *p, VConstant *value) {
     enter(p);
     uint16_t file = p->file;
     VLexer after = p->lex;
+    uint16_t bindings = p->bindings;
+    VComptimeFrame *frame = p->comptime_frame;
     const char *path = g_cf.diagnostic_file;
     p->file = value->file;
+    p->bindings = 0;
+    p->comptime_frame = NULL;
     g_cf.diagnostic_file = p->program->files[p->file].path;
     if (pending) {
         bool saving = p->saving_static, resolving_map = p->resolving_constant_map;
@@ -1082,6 +1151,8 @@ static void resolve_constant(VParser *p, VConstant *value) {
     }
     value->resolving = false;
     p->file = file;
+    p->bindings = bindings;
+    p->comptime_frame = frame;
     p->lex = after;
     g_cf.diagnostic_file = path;
     p->depth--;

@@ -119,6 +119,7 @@ typedef struct {
 } VLabel;
 
 typedef struct VComptimeField VComptimeField;
+typedef struct VComptimeFrame VComptimeFrame;
 
 typedef struct {
     VLexer lex;
@@ -131,6 +132,7 @@ typedef struct {
     int local;
     VLoop *loop;
     const VComptimeField *comptime_field;
+    VComptimeFrame *comptime_frame;
     VDefer defers[V_MAX_DEPTH];
     VDefer function_defers[V_MAX_DEPTH], root_defers[V_MAX_DEPTH];
     VLabel labels[MAX_LOCALS];
@@ -10247,7 +10249,8 @@ static VType builtin_type(VToken name) {
 }
 
 static bool type_starts(int k) {
-    return k == V_NAME || k == '[' || k == '(' || k == '&' || k == V_AND || k == V_FN || k == V_CHAN || k == '?';
+    return k == V_NAME || k == '[' || k == '(' || k == '&' || k == V_AND || k == V_FN ||
+           k == V_CHAN || k == '?' || k == V_CT_EVAL;
 }
 
 static VType parse_return_type(VParser *p) {
@@ -10300,7 +10303,7 @@ static VCallback parse_callback_signature(VParser *p, CfStr *names, bool interfa
 }
 
 static VType parse_pointer_target(VParser *p, unsigned depth) {
-    if (kind(p) == '[' || kind(p) == '?' ||
+    if (kind(p) == '[' || kind(p) == '?' || kind(p) == V_CT_EVAL ||
         (kind(p) == V_NAME && peek(p) == '[' && cf_str_eq(token(p).text, CF_STR_LIT("map")))) {
         int at = line(p);
         return typed_pointer_tag(parse_type(p), depth, at);
@@ -10395,8 +10398,12 @@ static VType parse_tuple_type(VParser *p, int at) {
     return tuple_tag(p, items, count, at);
 }
 
+static VType parse_computed_type(VParser *p, VToken request);
+
 static VType parse_type(VParser *p) {
+    VToken start = token(p);
     int at = line(p);
+    if (take(p, V_CT_EVAL)) return parse_computed_type(p, start);
     if (take(p, V_CHAN)) {
         enter(p);
         VType element = parse_type(p);
@@ -10697,6 +10704,8 @@ static void collect_c_header_bridges(const VProgram *program) {
     }
 }
 
+static VStaticValue comptime_local_value(const VParser *p, CfStr name);
+
 #include "constants.inc"
 
 static VNamedType *register_named_type(VParser *p, VToken name, bool public, uint16_t module) {
@@ -10759,10 +10768,16 @@ static void skip_alias_target(VParser *p) {
         p->depth--;
         return;
     }
-    if ((take(p, '&') || take(p, V_AND)) && kind(p) == '[') {
+    if ((take(p, '&') || take(p, V_AND)) && (kind(p) == '[' || kind(p) == '?')) {
         enter(p);
         skip_alias_target(p);
         p->depth--;
+        return;
+    }
+    if (kind(p) == V_CT_EVAL) {
+        int at = line(p);
+        v_advance(&p->lex);
+        if (!v_skip_group(&p->lex, '(')) cf_die(at, "V: expected a $comptime(...) type");
         return;
     }
     if (take(p, V_FN)) {
@@ -11024,10 +11039,12 @@ static void resolve_alias_type(VParser *p, VType type) {
     enter(p);
     VLexer after = p->lex;
     uint16_t file = p->file, bindings = p->bindings;
+    VComptimeFrame *frame = p->comptime_frame;
     const char *path = g_cf.diagnostic_file;
     p->lex = alias->target;
     p->file = alias->file;
     p->bindings = 0;
+    p->comptime_frame = NULL;
     g_cf.diagnostic_file = p->program->files[p->file].path;
     VType aliased = parse_type(p);
     VType base = underlying(aliased);
@@ -11042,6 +11059,7 @@ static void resolve_alias_type(VParser *p, VType type) {
     p->lex = after;
     p->file = file;
     p->bindings = bindings;
+    p->comptime_frame = frame;
     p->depth--;
 }
 
@@ -11388,9 +11406,11 @@ static void layout_record(VParser *p, VRecord *record) {
     record->laying_out = true;
     VLexer after = p->lex;
     uint16_t file = p->file, bindings = p->bindings;
+    VComptimeFrame *frame = p->comptime_frame;
     const char *path = g_cf.diagnostic_file;
     p->file = record->file;
     p->bindings = record->bindings;
+    p->comptime_frame = NULL;
     p->lex = record->body;
     g_cf.diagnostic_file = p->program->files[p->file].path;
     if (record->is_sum) layout_sum(p, record);
@@ -11403,6 +11423,7 @@ static void layout_record(VParser *p, VRecord *record) {
     p->lex = after;
     p->file = file;
     p->bindings = bindings;
+    p->comptime_frame = frame;
     g_cf.diagnostic_file = path;
 }
 
@@ -11435,6 +11456,7 @@ static VType option_tag(VParser *p, VType payload, int at) {
     return record_tag(option);
 }
 
+#include "comptime_types.inc"
 #include "declarations.inc"
 
 static unsigned inspect_function_body(VLexer lex) {
@@ -12273,6 +12295,8 @@ void v_compile_pipeline(const char *source, const char *path) {
     channels.count = 0;
     pointer_types.count = 0;
     generic_functions.count = 0;
+    comptime_type_functions.count = 0;
+    computed_types.count = 0;
     for (size_t i = 0; i < arrays.count; i++) free(arrays.data[i].name);
     arrays.count = 0;
     empty_array_offset = UINT32_MAX;
