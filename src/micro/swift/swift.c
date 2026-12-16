@@ -2531,6 +2531,26 @@ static void sw_print_value(SwiftParser *p, int type, SwVal value, int line) {
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
 }
 
+/* S9a/S9b: detach a returned String or array from the callee's per-site
+ * storage so repeated calls in one expression keep their own values. */
+static void sw_detach_return(SwiftParser *p, int ret_type, SwVal *r, int line) {
+    if (sw_is_string(p, ret_type)) {
+        if (r->n != 2) cf_die(line, "swift: malformed String return");
+        uint32_t off = sw_string_alloc_site(p, SW_MAX_STRING, "string return",
+                                            line);
+        uint16_t dst = sw_glob_addr(off);
+        sw_array_copy_dynamic(p, dst, r->w[0], r->w[1], line);
+        r->w[0] = dst;
+    } else if (sw_is_array(p, ret_type)) {
+        if (r->n != 2) cf_die(line, "swift: malformed array return");
+        uint32_t off = sw_array_alloc_site(p, SW_MAX_ARRAY, "array return",
+                                           line);
+        uint16_t dst = sw_glob_addr(off);
+        sw_array_copy_dynamic(p, dst, r->w[0], r->w[1], line);
+        r->w[0] = dst;
+    }
+}
+
 static SwVal sw_call(SwiftParser *p, SwFunc *f, SwVal *args, unsigned nargs,
                      int line) {
     if ((int)nargs != f->nparams)
@@ -2580,16 +2600,7 @@ static SwVal sw_call(SwiftParser *p, SwFunc *f, SwVal *args, unsigned nargs,
     }
     SwVal r = sw_call_flat(p, f->core, flat, nf, f->ret_type, borrowed,
                            nborrow, line);
-    if (sw_is_string(p, f->ret_type)) {
-        /* S7c: detach the returned string from the callee's per-site storage
-         * so repeated calls in one expression keep their own values. */
-        if (r.n != 2) cf_die(line, "swift: malformed String return");
-        uint32_t off = sw_string_alloc_site(p, SW_MAX_STRING, "string return",
-                                            line);
-        uint16_t dst = sw_glob_addr(off);
-        sw_array_copy_dynamic(p, dst, r.w[0], r.w[1], line);
-        r.w[0] = dst;
-    }
+    sw_detach_return(p, f->ret_type, &r, line);
     return r;
 }
 
@@ -2792,7 +2803,9 @@ static SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m,
             flat[nf++] = a.w[j];
         }
     }
-    return sw_call_flat(p, m->core, flat, nf, m->ret_type, NULL, 0, line);
+    SwVal r = sw_call_flat(p, m->core, flat, nf, m->ret_type, NULL, 0, line);
+    sw_detach_return(p, m->ret_type, &r, line);
+    return r;
 }
 
 static SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
@@ -2828,8 +2841,12 @@ static SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_
             flat[nf++] = a.w[j];
         }
     }
-    if (!m->is_mutating)
-        return sw_call_flat(p, m->core, flat, nf, m->ret_type, NULL, 0, line);
+    if (!m->is_mutating) {
+        SwVal r = sw_call_flat(p, m->core, flat, nf, m->ret_type, NULL, 0,
+                               line);
+        sw_detach_return(p, m->ret_type, &r, line);
+        return r;
+    }
     if (!self.lv_var)
         cf_die(line, "swift: mutating method '%s.%s' requires a variable or field receiver",
                type_name, m->name);
@@ -2852,6 +2869,7 @@ static SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_
     for (int j = 0; j < ret_n; j++)
         out.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, aux, buf, WIRE_NONE,
                            WIRE_NONE, (self_n + j) * 8);
+    sw_detach_return(p, m->ret_type, &out, line);
     return out;
 }
 
@@ -2884,15 +2902,16 @@ static void sw_proto_case(SwiftParser *p, uint16_t tag_wire, int tag,
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)match);
     uint16_t flat[MAX_CALL_ARGS];
     unsigned nf = 0;
-    if (boxed_words > 0) {
+    if (boxed_words < 0) {
+        /* Classes are reference values: the receiver is the object pointer. */
+        flat[nf++] = ptr;
+    } else {
         uint8_t aux = sw_mem_aux_i64();
         for (int j = 0; j < boxed_words; j++) {
             if (nf == MAX_CALL_ARGS) cf_die(line, "swift: too many flattened arguments");
             flat[nf++] = sw_node(OP_MEM_LD, FLAG_PURE, aux, ptr, WIRE_NONE,
                                  WIRE_NONE, j * 8);
         }
-    } else {
-        flat[nf++] = ptr;
     }
     for (unsigned k = 0; k < narg; k++) {
         if (nf == MAX_CALL_ARGS) cf_die(line, "swift: too many flattened arguments");
@@ -3028,7 +3047,7 @@ static SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
             continue;
         }
         sw_proto_case(p, receiver.w[0], SW_TAG_CLASS_BASE + ci,
-                      &c->methods[mi], req->ret_type, receiver.w[1], 0,
+                      &c->methods[mi], req->ret_type, receiver.w[1], -1,
                       argflat, narg, result_slots, nret, end, line);
         found++;
     }
@@ -3114,6 +3133,7 @@ static SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
     out.type = req->ret_type;
     out.n = nret;
     for (int i = 0; i < nret; i++) out.w[i] = sw_read_slot(result_slots[i]);
+    sw_detach_return(p, req->ret_type, &out, line);
     return out;
 }
 
@@ -8025,16 +8045,6 @@ static void sw_protocol_def(SwiftParser *p) {
             unsigned nparams = 0;
             int ret_type = 0;
             int flat = sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
-            for (unsigned pi = 0; pi < nparams; pi++) {
-                if (sw_is_array(p, ptypes[pi]))
-                    cf_die(mline, "swift: array protocol method parameters are not in the S6b subset");
-                if (sw_is_string(p, ptypes[pi]))
-                    cf_die(mline, "swift: string protocol method parameters are not in the S7c subset");
-            }
-            if (sw_is_array(p, ret_type))
-                cf_die(mline, "swift: array protocol method returns are not in the S6b subset");
-            if (sw_is_string(p, ret_type))
-                cf_die(mline, "swift: string protocol method returns are not in the S7c subset");
             SwFunc *m = &pr->methods[pr->nmethods++];
             sw_store_callable(m, mname, 0, params, ptypes, nparams, ret_type, flat);
             m->is_mutating = is_mutating;
@@ -8793,6 +8803,28 @@ static void sw_check_callable_sig(SwFunc *f, int ptypes[16], unsigned nparams,
         cf_die(line, "swift: method '%s' return type changed between passes", f->name);
 }
 
+/* S9a/S9b: String and [Int] method parameters get private bounded copies at
+ * entry, like free-function parameters. */
+static void sw_copy_value_param(SwiftParser *p, SwVar *v, int type, int line) {
+    if (sw_is_array(p, type)) {
+        uint32_t off = sw_array_alloc_site(p, SW_MAX_ARRAY, "array parameter",
+                                           line);
+        uint16_t src = sw_read_slot(v->slots[0]);
+        uint16_t count = sw_read_slot(v->slots[1]);
+        uint16_t dst = sw_glob_addr(off);
+        sw_array_copy_dynamic(p, dst, src, count, line);
+        sw_write_slot(v->slots[0], dst);
+    } else if (sw_is_string(p, type)) {
+        uint32_t off = sw_string_alloc_site(p, SW_MAX_STRING, "string parameter",
+                                            line);
+        uint16_t src = sw_read_slot(v->slots[0]);
+        uint16_t len = sw_read_slot(v->slots[1]);
+        uint16_t dst = sw_glob_addr(off);
+        sw_array_copy_dynamic(p, dst, src, len, line);
+        sw_write_slot(v->slots[0], dst);
+    }
+}
+
 static void sw_emit_default_callable(SwiftParser *p, SwProtocol *pr, SwFunc *f,
                                      char params[16][48], int ptypes[16],
                                      unsigned nparams, int line) {
@@ -8839,6 +8871,7 @@ static void sw_emit_default_callable(SwiftParser *p, SwProtocol *pr, SwFunc *f,
         v->type = ptypes[i];
         v->n = sw_type_nvals(p, ptypes[i]);
         for (int j = 0; j < v->n; j++) v->slots[j] = (unsigned)slot++;
+        sw_copy_value_param(p, v, ptypes[i], line);
     }
     sw_block(p);
     sw_emit_return(p, 0, (SwVal){0}, line);
@@ -8902,16 +8935,6 @@ static void sw_extension_functions(SwiftParser *p) {
 static void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
                                    char params[16][48], int ptypes[16],
                                    unsigned nparams, int line, int gen_idx) {
-    for (unsigned i = 0; i < nparams; i++) {
-        if (sw_is_array(p, ptypes[i]))
-            cf_die(line, "swift: array parameters in class methods are not in the S6b subset");
-        if (sw_is_string(p, ptypes[i]))
-            cf_die(line, "swift: string parameters in class methods are not in the S7c subset");
-    }
-    if (sw_is_array(p, f->ret_type))
-        cf_die(line, "swift: array returns from class methods are not in the S6b subset");
-    if (sw_is_string(p, f->ret_type))
-        cf_die(line, "swift: string returns from class methods are not in the S7c subset");
     IPCore *core = &g_cf.cores[f->core];
     cf_reset_core(core);
     if (gen_idx >= 0)
@@ -8960,6 +8983,7 @@ static void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
         v->type = ptypes[i];
         v->n = sw_type_nvals(p, ptypes[i]);
         for (int j = 0; j < v->n; j++) v->slots[j] = (unsigned)slot++;
+        sw_copy_value_param(p, v, ptypes[i], line);
     }
     sw_block(p);
     sw_emit_return(p, 0, (SwVal){0}, line);
@@ -9050,16 +9074,6 @@ static void sw_emit_value_callable(SwiftParser *p, const char *type_name,
                                    int type_id, SwFunc *f, char params[16][48],
                                    int ptypes[16], unsigned nparams, int line,
                                    int gen_idx) {
-    for (unsigned i = 0; i < nparams; i++) {
-        if (sw_is_array(p, ptypes[i]))
-            cf_die(line, "swift: array parameters in methods are not in the S6b subset");
-        if (sw_is_string(p, ptypes[i]))
-            cf_die(line, "swift: string parameters in methods are not in the S7c subset");
-    }
-    if (sw_is_array(p, f->ret_type))
-        cf_die(line, "swift: array returns from methods are not in the S6b subset");
-    if (sw_is_string(p, f->ret_type))
-        cf_die(line, "swift: string returns from methods are not in the S7c subset");
     IPCore *core = &g_cf.cores[f->core];
     cf_reset_core(core);
     if (gen_idx >= 0)
@@ -9109,6 +9123,7 @@ static void sw_emit_value_callable(SwiftParser *p, const char *type_name,
         v->type = ptypes[i];
         v->n = sw_type_nvals(p, ptypes[i]);
         for (int j = 0; j < v->n; j++) v->slots[j] = (unsigned)slot++;
+        sw_copy_value_param(p, v, ptypes[i], line);
     }
     p->in_value_method = 1;
     p->in_mutating_method = f->is_mutating;

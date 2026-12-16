@@ -22,6 +22,24 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift S9b array method parameters and returns**: added `[Int]` parameters
+  and returns to concrete struct/enum/class methods (including mutating value
+  methods, class initializers and protocol requirements/defaults/dispatch),
+  with private bounded parameter copies at entry, aggregate return-buffer
+  transport, per-call-site returned-array copies and value semantics through
+  generic method/type instances (`T = [Int]`). Fields, enum payloads, protocol
+  properties, tuples, optionals, `inout` method parameters and actor methods
+  remain diagnosed.
+- **Swift S9a String method parameters and returns**: added `String`
+  parameters and returns to concrete struct/enum/class methods (including
+  mutating methods, class initializers and protocol requirements/defaults),
+  with private bounded copies at entry, per-call-site returned-string copies
+  and support through generic method/type instances and associated types
+  (`T = String`). String fields, enum payloads, protocol properties, tuples,
+  optionals and actor methods remain diagnosed. Fixed tagged protocol dispatch
+  for fieldless value conformers so zero-width `self` values do not shift
+  arguments; added swiftc-oracle, diagnostic, native, Verilator and Yosys
+  tests and updated docs.
 - **Swift S8d constrained generics and associated types**: added protocol
   constraints on generic parameters (`<T: P>`, `T: P & Q`, `where T: P`),
   protocol `associatedtype` declarations with optional protocol constraints,

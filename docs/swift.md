@@ -160,8 +160,9 @@ S2 additions:
   out-of-bounds indices are diagnosed when the capacity is known; dynamic
   out-of-bounds access has hardware/native subset semantics and tests keep
   indices in range. Arrays in actor programs, fields, enum payloads, tuples,
-  optionals and class/struct/protocol method signatures are outside this slice
-  and diagnosed. S6c adds `a..<b` and
+  optionals and protocol properties are outside this slice and diagnosed;
+  S9b adds array parameters/returns to methods and protocol requirements (see
+  below). S6c adds `a..<b` and
   `a...b` ranges, `for i in range` loops, `for x in array` iteration and
   range slices `a[lo..<hi]` / `a[lo...hi]`. Slices materialize a fresh bounded,
   zero-based `[Int]` copy rather than Swift's index-preserving `ArraySlice`
@@ -218,8 +219,7 @@ S2 additions:
   S7c lets free functions take and return `String`: each parameter receives a
   private bounded copy at entry, returns carry pointer plus count through the
   aggregate return buffer, and callers copy a returned string into per-call-site
-  storage so repeated calls in one expression keep their own values. Strings in
-  class/struct/enum/protocol/actor methods, protocol requirements and string
+  storage so repeated calls in one expression keep their own values. String
   fields remain diagnosed, and like arrays, per-site storage is reused across
   calls so strings in recursive functions are outside this slice. S7d adds
   interpolation (`"n=\(n)"`, including nested interpolation, calls and
@@ -234,7 +234,13 @@ S2 additions:
   bounded memory loops and clamp results to 64 characters; case conversion only
   transforms ASCII `a`–`z` / `A`–`Z`. `replacingOccurrences` mirrors the
   Foundation method rather than the Swift standard library, so its tests are
-  native/RTL instead of `swiftc`-oracle cases.
+  native/RTL instead of `swiftc`-oracle cases. S9a adds String parameters and
+  returns to concrete struct/enum/class methods (including mutating methods
+  and class initializers) and to protocol requirements and default
+  implementations: each parameter receives a private bounded copy at entry
+  and returns travel through the aggregate return buffer and are copied into
+  per-call-site storage. Actor methods remain Int-only; string fields, enum
+  payloads, tuples, optionals and protocol properties remain diagnosed.
 - generic free functions (S8a): `func name<T>(_ x: T) -> T { ... }` with 1–4
   unconstrained type parameters, monomorphized per call-site type vector.
   Parameter and return types may be a bare type parameter or a concrete type
@@ -262,9 +268,9 @@ S2 additions:
   pointer, and recursive generic methods work through `self.method(...)`.
   Generic methods on protocols, actors and protocol extensions, generic
   initializers, explicit method type arguments (`obj.m<Int>(...)`) and
-  generic methods declared on generic types are diagnosed. Because method
-  parameters and returns still follow the S6b/S7c method limits, generic
-  method instances cannot use `String` or array types for `T`.
+  generic methods declared on generic types are diagnosed. With S9a/S9b,
+  method instances may use `String` and `[Int]` parameter and return types
+  (including for `T = String` / `T = [Int]` substitutions).
 - generic types (S8c): monomorphized `struct Name<T>`, `class Name<T>` and
   `enum Name<T>` declarations with 1–4 unconstrained type parameters. Generic
   type applications (`Box<Int>`, `Pair<Int, Bool>`) instantiate concrete types;
@@ -274,8 +280,10 @@ S2 additions:
   (`Maybe<Int>.just(6)`). Fields, enum payloads, methods, mutating methods,
   class `init` bodies and conformances are specialized per instance and emit
   ordinary concrete methods/cores. Existing limitations apply per
-  instantiation (String/array fields, enum payloads, method parameters/returns
-  and recursive generic layouts remain diagnosed), generic type arguments
+  instantiation (String/array fields, enum payloads and recursive generic
+  layouts remain diagnosed; S9a/S9b lift the method parameter/return limits so
+  same-type `T` method parameters/returns may instantiate as `String` or
+  `[Int]`), generic type arguments
   containing a type parameter in signatures/fields, generic methods inside
   generic types, and mixed generic type parameters are outside this slice.
 - constrained generics and associated types (S8d): generic type parameters on
@@ -293,6 +301,20 @@ S2 additions:
   used as existential types, conformers must declare their typealiases
   explicitly, and `where` clauses support `T: P` bounds only (no associated
   type equality or multi-protocol associatedtype constraints).
+- method String and array values (S9a/S9b): concrete struct, enum and class
+  methods (including `mutating` value methods, class methods and class
+  initializers) may take and return `String` and `[Int]` values, and protocol
+  requirements, extensions/default implementations and tagged protocol
+  dispatch support the same signatures. String/array parameters get private
+  bounded copies at method entry; String/array returns travel through the
+  aggregate return buffer (with updated `self` words first for mutating
+  methods) and callers copy each returned value into per-call-site storage.
+  Generic method and generic type instances may therefore substitute
+  `String` or `[Int]` for method parameters/returns (including constrained
+  generic/associated-type instances), while String/array fields, enum
+  payloads, tuple elements, optionals and protocol properties remain
+  diagnosed, as do arrays/strings in actor methods (actors stay `Int`-only)
+  and `inout` parameters on methods.
 - tuples: `(Int, Int)` types, `(a, b)` literals, `.0`/`.1` field access and
   assignment, tuple parameters and returns, declaration destructuring
   (`let (a, b) = ...`) and assignment destructuring to existing variables
@@ -396,12 +418,13 @@ Actor methods can call ordinary scalar helper functions; aggregate helpers that
 use the shared return buffer are rejected for RTL pipeline kernels because
 concurrent FSMDs do not share external memory.
 
-Not in the subset: live index-preserving `ArraySlice` views, array
-fields/enum payloads/tuples/optionals, array parameters or returns on
-class/struct/protocol methods, arrays in actor programs, string
-methods beyond the S7e set and Unicode strings,
-generic methods on protocols/actors, generic methods inside generic types,
-explicit generic type arguments in calls, existential protocols with
+Not in the subset: live index-preserving `ArraySlice` views, String/array
+fields, enum payloads, tuple elements, optionals and String/array protocol
+properties,
+`inout` parameters on methods, arrays or non-Int values in actor methods,
+arrays in actor programs, string methods beyond the S7e set and Unicode
+strings, generic methods on protocols/actors, generic methods inside generic
+types, explicit generic type arguments in calls, existential protocols with
 associated types, associated type inference, closures, ARC,
 throwing functions, and the full Swift standard library. Actor
 calls are the restricted S5b/S5c/S5d subset above rather than general Swift
@@ -430,13 +453,17 @@ whole-array replacement and recursive inout fills, dynamic members and methods
 `isEmpty` and `hasPrefix`/`hasSuffix`, `contains`, ASCII `uppercased`/
 `lowercased`, `replacingOccurrences(of:with:)` and string `+=`, string printing
 (native stdout compared byte for byte, RTL stdout checked for the printed
-text), string parameters and returns, interpolation and `String(Int)`, generic
+text), string parameters and returns (in free functions, methods, mutating
+methods, protocol requirements/defaults and generic instances), interpolation
+and `String(Int)`, generic
 free functions and
 monomorphized instances (including per-instantiation operators and recursive
 generics, with the generic oracle cases kept to valid unconstrained Swift),
 generic methods on structs/enums/classes (including mutating and recursive
 methods), monomorphized generic structs/classes/enums with inferred and
-explicit type arguments, protocol constraints and associated types,
+explicit type arguments, protocol constraints and associated types
+(including `String`/`[Int]` associated-type conformers), String and array
+method parameters/returns with value copies and return detachment,
 ranges, `for-in`, array iteration
 and slices,
 mutual recursion, non-scalar/multi-argument printing, compared against
@@ -446,14 +473,15 @@ nested-pattern, boolean-condition, multi-clause, optional-constructor,
 Verilog-keyword-name, reference-class, protocol, mutating-value, multi-instance
 actor, queued actor, protocol-default, bounded-array, array-parameter/return,
 `inout`-array element/replacement, array-method, string, string-print,
-string-function, interpolation, generic, generic-method, generic-type,
-constraint/associated-type and range/slice RTL with Yosys synthesis when
-installed.
+string-function, interpolation, method-string, method-array, generic,
+generic-method, generic-type, constraint/associated-type and range/slice RTL
+with Yosys synthesis when installed.
 The frontend is enabled in the Makefile build with `MICRO` containing
 `swift` (`CF_MICRO_SWIFT`); the embeddable meson build sets it to 0.
 
 ## Next
 
-Next: remaining associated-type features (inference, `where` equalities,
-generic methods inside generic types), string methods and Unicode, live slice
-views, or closures and ARC, keeping the micro Q2 conformance gate in sync.
+Next: String/array fields, enum payloads and protocol properties, remaining
+associated-type features (inference, `where` equalities, generic methods
+inside generic types), Unicode strings, live slice views, or closures and ARC,
+keeping the micro Q2 conformance gate in sync.

@@ -426,8 +426,9 @@ string `+=`, printing, free-function parameters/returns, interpolation and
 arguments,
 recursive/generic-calling-generic instances and a 64-instance cap, and S8b
 generic methods on concrete structs, enums and classes, and S8c monomorphized
-generic structs/classes/enums, and S8d protocol constraints and associated
-types, compared against `swiftc -O`.
+generic structs/classes/enums, S8d protocol constraints and associated
+types, and S9a/S9b String and array method parameters/returns, compared against
+`swiftc -O`.
 
 Division is the first feature that cost real hardware — about 800 LUTs for the
 divider, paid by every program because the opcodes live in the interpreter — and
@@ -608,8 +609,8 @@ body position; calls infer type arguments from method arguments, instantiate a
 memoized method core and reuse the existing flat receiver+arguments call path,
 including mutating struct/enum write-back and aggregate return buffers. Generic
 methods on protocols, actors, generic types and explicit method type arguments
-remain outside the slice; method String/array restrictions still apply to
-instances.
+remain outside the slice; S9a/S9b later lift the method String/array parameter
+and return restrictions.
 
 S8c adds monomorphized generic structs, classes and enums. Pass 1 parses a
 typed template skeleton (field/case/method signature patterns) and keeps method
@@ -630,6 +631,16 @@ conformer's alias at instantiation and through protocol requirement validation.
 Protocols with associated types are rejected as existential types, and
 associated-type inference/equality constraints remain outside the slice; no
 runtime witness table or capability is added.
+
+S9a and S9b lift String and `[Int]` parameters/returns on concrete
+struct/enum/class methods (including mutating methods and class initializers)
+and protocol requirements/defaults/dispatch. Entry code makes private bounded
+copies of String/array parameters; returns use the aggregate return buffer and
+callers detach each returned value into per-call-site storage. Generic method
+and generic type instances may therefore use `T = String` or `T = [Int]`
+wherever method parameters/returns allow it, while String/array fields, enum
+payloads, protocol properties, method `inout` parameters and actor methods
+remain restricted; no new runtime capability or backend feature is added.
 
 ## What would make this plan wrong
 

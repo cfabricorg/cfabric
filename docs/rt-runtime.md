@@ -320,6 +320,12 @@ runtime capability or backend feature is involved. S8d protocol constraints and
 associated types are compile-time instantiations/alias substitutions only, with
 no runtime witness tables or capability changes; protocols with associated
 types cannot be used as existentials in this slice.
+S9a/S9b String and array parameters/returns in methods use the same bounded
+entry-copy loops, aggregate return buffer and per-call-site return storage as
+free functions; protocol dispatch carries the existing tag/pointer plus
+flattened arguments, so no capability, port, memory region or backend feature
+is added. Generic method/type instances with `T = String` or `T = [Int]` reuse
+those same concrete paths.
 `for-in` over ranges/arrays lowers to ordinary loops. Non-actor RTL reaches the
 shared memory port; actor programs reject arrays because their kernels cannot
 share that bus. Protocol-extension defaults add no capability either: each

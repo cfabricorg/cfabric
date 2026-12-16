@@ -197,12 +197,12 @@ def main():
          "switch on an array is not in the S6a subset"),
         ("actor A { init() {} }; let a = A(); var x = [1, 2]; print(1)",
          "arrays and actors in one program are not in the S6a subset"),
-        ("struct S { func f(_ a: [Int]) -> Int { return a[0] } }; print(1)",
-         "array parameters in methods are not in the S6b subset"),
-        ("class C { init() {}; func f() -> [Int] { return [1] } }; print(1)",
-         "array returns from class methods are not in the S6b subset"),
-        ("protocol P { func f(_ a: [Int]) -> Int }; print(1)",
-         "array protocol method parameters are not in the S6b subset"),
+        ("actor A { init() {}; func f(_ a: [Int]) -> Int { return 1 } }; print(1)",
+         "actor 'A' method parameters must be Int"),
+        ("protocol P { var a: [Int] { get } }; print(1)",
+         "array protocol properties are not in the S6a subset"),
+        ("var a: [Int] = []; print(1)",
+         "empty array literals are not in the S6a subset"),
         ("struct S { var a: [Int] }; print(1)",
          "array fields are not in the S6a subset"),
         ("var a: [Bool] = [true]; print(1)",
@@ -276,22 +276,6 @@ def main():
          "requires an array variable"),
         ("[1, 2].append(3)", "requires an array variable"),
         ("var a = [1]; a.sort()", "array method 'sort' is not in the S6e subset"),
-        ("struct S { func f(_ s: String) -> Int { return s.count } }; print(1)",
-         "string parameters in methods are not in the S7c subset"),
-        ("struct S { func f() -> String { return \"a\" } }; print(1)",
-         "string returns from methods are not in the S7c subset"),
-        ("class C { init() {}; func f(_ s: String) -> Int { return s.count } }; print(1)",
-         "string parameters in class methods are not in the S7c subset"),
-        ("class C { init(_ s: String) {} }; print(1)",
-         "string parameters in class methods are not in the S7c subset"),
-        ("class C { init() {}; func f() -> String { return \"a\" } }; print(1)",
-         "string returns from class methods are not in the S7c subset"),
-        ("enum E { case a; func f(_ s: String) -> Int { return s.count } }; print(1)",
-         "string parameters in methods are not in the S7c subset"),
-        ("protocol P { func f(_ s: String) -> Int }; print(1)",
-         "string protocol method parameters are not in the S7c subset"),
-        ("protocol P { func f() -> String }; print(1)",
-         "string protocol method returns are not in the S7c subset"),
         ("actor A { init() {}; func f(_ s: String) -> Int { return s.count } }; print(1)",
          "actor 'A' method parameters must be Int"),
         ("var s: String? = nil; print(1)",
@@ -2352,6 +2336,295 @@ two
 hello, q
 yes
 """),
+        "method_strings": ("""struct Formatter {
+    var bias: Int
+    func decorate(_ s: String) -> String {
+        if self.bias > 0 { return "[" + s + "]" }
+        return s
+    }
+    mutating func bumpAndTag(_ n: Int, _ tag: String) -> String {
+        self.bias = self.bias + n
+        return tag + ":" + String(self.bias)
+    }
+}
+class Label {
+    var x: Int
+    init(_ x: Int, _ s: String) { self.x = x + s.count }
+    func tag(_ s: String) -> String { return s + "#" + String(self.x) }
+}
+enum Mode {
+    case off
+    case on
+    func wrap(_ s: String) -> String {
+        switch self {
+        case .off: return s
+        case .on: return "(" + s + ")"
+        }
+    }
+    mutating func flip(_ s: String) -> String {
+        switch self {
+        case .off: self = .on; return s + "1"
+        case .on: self = .off; return s + "0"
+        }
+    }
+}
+protocol P {
+    func wrap(_ s: String) -> String
+    func twice(_ s: String) -> String
+}
+extension P {
+    func twice(_ s: String) -> String { return self.wrap(s) + self.wrap(s) }
+}
+struct S: P {
+    func wrap(_ s: String) -> String { return "W" + s }
+}
+struct EmptyP: P {
+    func wrap(_ s: String) -> String { return "E" + s }
+}
+var f = Formatter(bias: 2)
+print(f.decorate("hi"))
+print(f.bumpAndTag(3, "n"))
+print(f.bias)
+let l = Label(5, "ab")
+print(l.tag("id"))
+print(l.tag(l.tag("x")))
+var m = Mode.on
+print(m.wrap("z"))
+print(m.flip("z"))
+print(m.wrap("z"))
+let p: P = S()
+print(p.wrap("a"))
+print(p.wrap(p.wrap("b")))
+print(p.twice("c"))
+print(S().twice("d"))
+let pe: P = EmptyP()
+print(pe.twice("e"))
+""", """[hi]
+n:5
+5
+id#7
+x#7#7
+(z)
+z0
+z
+Wa
+WWb
+WcWc
+WdWd
+EeEe
+"""),
+        "method_arrays": ("""struct ArrayOps {
+    var bias: Int
+    func sum(_ a: [Int]) -> Int {
+        var s = 0
+        for x in a { s = s + x }
+        return s + self.bias
+    }
+    func doubled(_ a: [Int]) -> [Int] {
+        var b = a
+        var i = 0
+        while i < b.count {
+            b[i] = b[i] * 2
+            i = i + 1
+        }
+        return b
+    }
+    mutating func bump(_ a: [Int]) -> [Int] {
+        self.bias = self.bias + a.count
+        return a
+    }
+    mutating func scaled(_ a: [Int], _ k: Int) -> [Int] {
+        var b = a
+        var i = 0
+        while i < b.count {
+            b[i] = b[i] * k + self.bias
+            i = i + 1
+        }
+        self.bias = self.bias + 1
+        return b
+    }
+}
+class Holder {
+    var x: Int
+    init(_ x: Int) { self.x = x }
+    func firstPlus(_ a: [Int]) -> Int { return a[0] + self.x }
+    func appendCopy(_ a: [Int], _ n: Int) -> [Int] {
+        var b = a
+        b.append(n + self.x)
+        return b
+    }
+}
+enum Mode {
+    case off
+    case on(Int)
+    func pick(_ a: [Int]) -> [Int] {
+        switch self {
+        case .off: return a
+        case .on(let k):
+            var b = a
+            b[0] = b[0] + k
+            return b
+        }
+    }
+    mutating func advance(_ a: [Int]) -> Int {
+        switch self {
+        case .off: self = .on(3); return a.count + a[0]
+        case .on(let k): self = .off; return a.count + k
+        }
+    }
+}
+protocol P {
+    func tag(_ a: [Int]) -> Int
+    func twice(_ a: [Int]) -> Int
+    mutating func step(_ a: [Int], _ s: String) -> String
+}
+extension P {
+    func twice(_ a: [Int]) -> Int { return self.tag(a) + self.tag(a) }
+}
+struct SA: P {
+    var base: Int
+    func tag(_ a: [Int]) -> Int { return a[0] + self.base }
+    mutating func step(_ a: [Int], _ s: String) -> String {
+        self.base = self.base + a.count
+        return s + String(self.base) + String(a[0])
+    }
+}
+struct EmptyP: P {
+    var n: Int
+    func tag(_ a: [Int]) -> Int { return a.count + self.n }
+    mutating func step(_ a: [Int], _ s: String) -> String {
+        self.n = self.n + a[0]
+        return s + String(self.n)
+    }
+}
+class CA: P {
+    var base: Int
+    init(_ base: Int) { self.base = base }
+    func tag(_ a: [Int]) -> Int { return a[1] + self.base }
+    func step(_ a: [Int], _ s: String) -> String {
+        self.base = self.base + 1
+        return s + String(a[0]) + String(self.base)
+    }
+}
+var ops = ArrayOps(bias: 5)
+print(ops.sum([1, 2, 3]))
+let d = ops.doubled([2, 4])
+print(d.count * 100 + d[0] + d[1])
+let b = ops.bump([7, 8])
+print(b.count * 10 + b[1] + ops.bias)
+let sc = ops.scaled([1, 2], 3)
+print(sc[0] * 100 + sc[1] * 10 + ops.bias)
+let h = Holder(10)
+print(h.firstPlus([4, 5]))
+let ac = h.appendCopy([1, 2], 3)
+print(ac.count * 100 + ac[2])
+var m = Mode.on(5)
+let p1 = m.pick([1, 2])
+print(p1[0] * 10 + p1[1])
+print(m.advance([1, 2, 3]))
+print(m.pick([9]).count)
+let p: P = SA(base: 4)
+print(p.twice([2, 3]))
+print(p.tag([4, 5]))
+let pe: P = EmptyP(n: 1)
+print(pe.twice([1, 2, 3]))
+let pc: P = CA(6)
+print(pc.twice([1, 2]))
+var sp: P = SA(base: 2)
+print(sp.step([4, 5], "m"))
+print(sp.step([6], "m"))
+var ep: P = EmptyP(n: 2)
+print(ep.step([7], "e"))
+var cp: P = CA(9)
+print(cp.step([8], "c"))
+""", """11
+212
+35
+1138
+14
+313
+62
+8
+1
+12
+8
+8
+16
+m44
+m56
+e9
+c810
+"""),
+        "method_generics": ("""struct Tag<T> {
+    var count: Int
+    func echo(_ x: T) -> T { return x }
+    mutating func keep(_ x: T) -> T {
+        self.count = self.count + 1
+        return x
+    }
+}
+class Box<T> {
+    var n: Int
+    init(_ n: Int) { self.n = n }
+    func echo(_ x: T) -> T { return x }
+}
+enum Maybe<T> {
+    case none
+    case just(Int)
+    func pass(_ x: T) -> T {
+        switch self {
+        case .none: return x
+        case .just(_): return x
+        }
+    }
+}
+protocol Container {
+    associatedtype Item
+    func get(_ x: Item) -> Item
+}
+struct TextBox: Container {
+    typealias Item = String
+    func get(_ x: String) -> String { return "[" + x + "]" }
+}
+struct IntList: Container {
+    typealias Item = [Int]
+    func get(_ a: [Int]) -> [Int] {
+        var b = a
+        b[0] = b[0] + 1
+        return b
+    }
+}
+func wrap<C: Container>(_ c: C, _ x: C.Item) -> C.Item { return c.get(x) }
+var t = Tag<String>(count: 2)
+print(t.echo("a"))
+print(t.keep("b"))
+print(t.count)
+let b = Box<String>(4)
+print(b.echo("c"))
+let m = Maybe<[Int]>.none
+let ma = m.pass([3, 4])
+print(ma.count)
+let mi = Maybe<String>.just(1)
+print(mi.pass("z"))
+let tx = TextBox()
+print(wrap(tx, "k"))
+print(tx.get("q"))
+let il = IntList()
+let r = wrap(il, [5, 6])
+print(r.count * 10 + r[0])
+let r2 = il.get([8, 9])
+print(r2[0] * 10 + r2[1])
+""", """a
+b
+3
+c
+2
+z
+[k]
+[q]
+26
+99
+"""),
         "strings_print": (r"""let a = "hello"
 print("Hello, CFabric")
 print(a)
@@ -3486,9 +3759,151 @@ print(t)
 print(flag(t.uppercased().contains("CD")))
 print("hello".replacingOccurrences(of: "l", with: "L"))
 """
-            run_rtl_text("strings_methods_rtl", strings_methods_rtl_source,
-                         ["PRINTF=1", "PRINTF=0", "CFABRIC\n", "cfabric\n",
-                          "a+b+c\n", "abcd\n", "heLLo\n"])
+            method_strings_rtl_source = """struct Formatter {
+    var bias: Int
+    func decorate(_ s: String) -> String {
+        if self.bias > 0 { return "[" + s + "]" }
+        return s
+    }
+    mutating func bumpAndTag(_ n: Int, _ tag: String) -> String {
+        self.bias = self.bias + n
+        return tag + ":" + String(self.bias)
+    }
+}
+class Label {
+    var x: Int
+    init(_ x: Int) { self.x = x }
+    func tag(_ s: String) -> String { return s + "#" + String(self.x) }
+}
+enum Mode {
+    case off
+    case on
+    func wrap(_ s: String) -> String {
+        switch self {
+        case .off: return s
+        case .on: return "(" + s + ")"
+        }
+    }
+    mutating func flip(_ s: String) -> String {
+        switch self {
+        case .off: self = .on; return s + "1"
+        case .on: self = .off; return s + "0"
+        }
+    }
+}
+protocol P {
+    func wrap(_ s: String) -> String
+    func twice(_ s: String) -> String
+}
+extension P {
+    func twice(_ s: String) -> String { return self.wrap(s) + self.wrap(s) }
+}
+struct S: P {
+    func wrap(_ s: String) -> String { return "W" + s }
+}
+struct EmptyP: P {
+    func wrap(_ s: String) -> String { return "E" + s }
+}
+struct Tag<T> {
+    var count: Int
+    func echo(_ x: T) -> T { return x }
+    mutating func keep(_ x: T) -> T {
+        self.count = self.count + 1
+        return x
+    }
+}
+struct G {
+    func echo<T>(_ x: T) -> T { return x }
+}
+var f = Formatter(bias: 2)
+print(f.decorate("hi"))
+print(f.bumpAndTag(3, "n"))
+print(f.bias)
+let l = Label(5)
+print(l.tag("id"))
+var m = Mode.on
+print(m.wrap("z"))
+print(m.flip("z"))
+let p: P = S()
+print(p.twice("c"))
+let pe: P = EmptyP()
+print(pe.twice("e"))
+var t = Tag<String>(count: 0)
+print(t.echo("t"))
+print(t.keep("k"))
+print(t.count)
+let g = G()
+print(g.echo("g"))
+"""
+            run_rtl_text("method_strings_rtl", method_strings_rtl_source,
+                         ["[hi]\n", "n:5\n", "PRINTF=5\n", "id#5\n",
+                          "(z)\n", "z0\n", "WcWc\n", "EeEe\n", "t\n",
+                          "k\n", "PRINTF=1\n", "g\n"])
+            method_arrays_rtl_source = """struct ArrayOps {
+    var bias: Int
+    mutating func scaled(_ a: [Int], _ k: Int) -> [Int] {
+        var b = a
+        b[0] = b[0] * k + self.bias
+        b[1] = b[1] * k + self.bias
+        self.bias = self.bias + 1
+        return b
+    }
+}
+class Holder {
+    var x: Int
+    init(_ x: Int) { self.x = x }
+    func appendCopy(_ a: [Int], _ n: Int) -> [Int] {
+        var b = a
+        b.append(n + self.x)
+        return b
+    }
+}
+protocol P {
+    func tag(_ a: [Int]) -> Int
+    func twice(_ a: [Int]) -> Int
+    mutating func step(_ a: [Int]) -> Int
+}
+extension P {
+    func twice(_ a: [Int]) -> Int { return self.tag(a) + self.tag(a) }
+}
+struct SA: P {
+    var base: Int
+    func tag(_ a: [Int]) -> Int { return a[0] + self.base }
+    mutating func step(_ a: [Int]) -> Int {
+        self.base = self.base + a.count
+        return self.base * 10 + a[0]
+    }
+}
+struct G {
+    func echo<T>(_ x: T) -> T { return x }
+}
+struct Tag<T> {
+    var count: Int
+    mutating func keep(_ x: T) -> T {
+        self.count = self.count + 1
+        return x
+    }
+}
+var ops = ArrayOps(bias: 2)
+let sc = ops.scaled([1, 2], 3)
+let h = Holder(4)
+let ac = h.appendCopy([1, 2], 3)
+let p: P = SA(base: 3)
+let tw = p.twice([2, 3])
+var sp: P = SA(base: 1)
+let st = sp.step([4, 5])
+let g = G()
+let ge = g.echo([7, 8])
+var t = Tag<[Int]>(count: 0)
+let kept = t.keep([9])
+var total = 0
+total = total + sc[0] * 10 + sc[1] + ops.bias
+total = total + ac.count * 100 + ac[2] + h.x
+total = total + tw * 10 + st
+total = total + ge[0] + ge[1] + kept[0] + t.count
+print(total)
+"""
+            run_rtl("method_arrays_rtl", method_arrays_rtl_source, 531)
             if shutil.which("yosys"):
                 synth_cases = [(name, s2_cases[name][0]) for name in
                                ("inout_arrays_rtl", "inout_replace_rtl",
@@ -3506,6 +3921,10 @@ print("hello".replacingOccurrences(of: "l", with: "L"))
                                     generic_constraints_rtl_source))
                 synth_cases.append(("strings_methods_rtl",
                                     strings_methods_rtl_source))
+                synth_cases.append(("method_strings_rtl",
+                                    method_strings_rtl_source))
+                synth_cases.append(("method_arrays_rtl",
+                                    method_arrays_rtl_source))
                 for name, source in synth_cases:
                     design = Path(tmp) / f"{name}_design.v"
                     d = compiler("--verilog", "--lang=swift", "-e", source,
