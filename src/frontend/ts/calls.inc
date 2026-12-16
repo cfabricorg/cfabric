@@ -351,7 +351,8 @@ static TsValue call_arguments(TsParser *p, TsToken name, uint8_t kind, int id, c
     if (!take(p, ')')) {
         do {
             if (rest && count == fixed) {
-                append_array_item(p, args[fixed], expression(p, 1), name.line);
+                if (take(p, TS_SPREAD)) copy_items(p, args[fixed], true, name.line);
+                else append_array_item(p, args[fixed], expression(p, 1), name.line);
                 continue;
             }
             if (count == sig.count)

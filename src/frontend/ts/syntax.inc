@@ -442,8 +442,10 @@ static void syntax_class(TsParser *p, bool optional_name) {
         if (take(p, ';')) continue;
         class_modifiers(p);
         if (erased_member(p)) continue;
-        if (cf_str_eq(p->lex.token.text, CF_STR_LIT("static")) && peek_kind(p) == TS_NAME)
+        if (cf_str_eq(p->lex.token.text, CF_STR_LIT("static")) && peek_kind(p) == TS_NAME) {
             advance(&p->lex);
+            class_modifiers(p);
+        }
         if (p->lex.token.kind == TS_NAME && peek_kind(p) != '(')
             take_word(p, CF_STR_LIT("async"));
         if (peek_kind(p) == TS_NAME && (cf_str_eq(p->lex.token.text, CF_STR_LIT("get")) ||

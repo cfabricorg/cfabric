@@ -121,8 +121,7 @@ static TsValue inline_closure(TsParser *p) {
     return closure_value(p, id, context);
 }
 
-static TsValue argument_array(TsParser *p) {
-    TsValue args = runtime_call(p, CF_STR_LIT("__cf_ts_any_array"), TS_TYPE_ANY, NULL, 0);
+static TsValue append_arguments(TsParser *p, TsValue args) {
     while (p->lex.token.kind != ')') {
         int line = p->lex.token.line;
         if (take(p, TS_SPREAD)) copy_items(p, args, true, line);
@@ -131,4 +130,8 @@ static TsValue argument_array(TsParser *p) {
     }
     expect(p, ')', "')' after arguments");
     return args;
+}
+
+static TsValue argument_array(TsParser *p) {
+    return append_arguments(p, runtime_call(p, CF_STR_LIT("__cf_ts_any_array"), TS_TYPE_ANY, NULL, 0));
 }

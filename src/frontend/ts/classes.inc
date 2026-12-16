@@ -142,7 +142,10 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
         class_modifiers(p);
         if (erased_member(p)) continue;
         bool is_static = cf_str_eq(p->lex.token.text, CF_STR_LIT("static")) && peek_kind(p) == TS_NAME;
-        if (is_static) advance(&p->lex);
+        if (is_static) {
+            advance(&p->lex);
+            class_modifiers(p);
+        }
         bool computed = take(p, '[');
         TsToken key = name_token(p);
         uint32_t key_global = 0;
@@ -161,8 +164,25 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
             if (p->lex.token.kind != '(' || cf_str_eq(key.text, CF_STR_LIT("constructor")))
                 cf_die(key.line, "TypeScript: expected an async method");
         }
-        if (is_static) {
-            if (p->lex.token.kind != '(') cf_die(key.line, "TypeScript: expected a static method");
+        if (is_static && p->lex.token.kind != '(') {
+            if (initializer_count == MAX_CORES)
+                cf_die(key.line, "TypeScript: too many module initializers");
+            take(p, '?');
+            class_annotation(p, false);
+            bool empty = !take(p, '=');
+            /* The constructor object exists before module initialization.
+             * Run shared field expressions once, in declaration order. */
+            initializers[initializer_count++] = (TsInitializer){
+                .lex = p->lex, .file = p->file, .global = (int)info->constructor,
+                .prototype_of = id, .key = key, .empty = empty,
+            };
+            if (!empty) {
+                p->syntax_only = true;
+                syntax_expr(p, 1);
+                p->syntax_only = false;
+            }
+            syntax_end(p);
+        } else if (is_static) {
             if (own_member(id, key.text, TS_STATIC_METHOD) >= 0)
                 cf_die(key.line, "TypeScript: duplicate static method '%.*s'", CF_STR_FMT(key.text));
             /* Static calls take the plain function ABI, with no boxed receiver. */
@@ -240,8 +260,9 @@ static TsValue object_with_prototype(TsParser *p, uint32_t class_id) {
 static void initialize_prototype(TsParser *p, const TsInitializer *init) {
     TsValue object = global_value(p, init->global);
     TsValue key = ascii_literal(p, init->key.text);
-    TsValue value = expression(p, 1);
+    TsValue value = init->empty ? empty_value(p, false) : expression(p, 1);
     set_property(p, object, key, value, init->key.line);
+    release_value(p, key);
 }
 
 #include "inheritance.inc"

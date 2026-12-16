@@ -48,9 +48,22 @@ static bool plain_log_literal(TsToken token) {
     return true;
 }
 
+static void console_spread(TsParser *p, bool error, TsValue prefix) {
+    TsValue args = runtime_call(p, CF_STR_LIT("__cf_ts_any_array"), TS_TYPE_ANY, NULL, 0);
+    if (prefix.type != TY_VOID) append_array_item(p, args, materialize(p, prefix), p->lex.token.line);
+    TsValue join[] = {append_arguments(p, args), ascii_literal(p, CF_STR_LIT(" "))};
+    TsValue text = call_builtin(p, CF_STR_LIT("__cf_ts_array_join"), TS_TYPE_STRING, join, 2);
+    call_builtin(p, error ? CF_STR_LIT("__cf_ts_console_error") : CF_STR_LIT("__cf_ts_string_log"),
+                 TY_VOID, &text, 1);
+}
+
 static void console_log(TsParser *p) {
     bool error = console_log_start(p);
     TsToken token = p->lex.token;
+    if (token.kind == TS_SPREAD) {
+        console_spread(p, error, ts_value(TY_VOID, WIRE_NONE));
+        return;
+    }
     if (!error && token.kind == TS_STRING) {
         TsLexer next = p->lex;
         advance(&next);
@@ -68,6 +81,10 @@ static void console_log(TsParser *p) {
     TsValue value = expression(p, 1);
     check_string_conversion(value, token.line);
     while (take(p, ',') && p->lex.token.kind != ')') {
+        if (p->lex.token.kind == TS_SPREAD) {
+            console_spread(p, error, value);
+            return;
+        }
         value = concatenate(p, value, ascii_literal(p, CF_STR_LIT(" ")), token.line);
         value = concatenate(p, value, expression(p, 1), token.line);
     }

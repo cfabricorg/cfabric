@@ -974,6 +974,22 @@ def test_inheritance():
 
 
 def test_classes():
+    logger = """
+        class Logger {
+            static level: "info" | "debug" = "info";
+            static readonly initial: string = Logger.level;
+            static set(level: string): void { Logger.level = level; }
+            private write(tag: string, ...args: any[]): void { console.log(tag, ...args); }
+            log(...args: any[]): void { this.write(Logger.level, ...args); }
+        }
+        const logger = new Logger();
+        logger.log(1, "msg");
+        Logger.set("debug");
+        logger.log();
+        console.log(...[Logger.initial, Logger.level]);
+    """
+    run("--parse-only", "--lang=ts", "-e", logger)
+    run("--lang=ts", "-e", logger, stdout="info 1 msg\ndebug\ninfo debug\n")
     radix = """
         class Address {
             constructor(public value: number) {}
