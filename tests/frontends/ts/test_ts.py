@@ -1445,10 +1445,15 @@ def test_builtin_methods():
             console.log(1 / Math.max(-0, 0));
             console.log(1 / Math.min(0, -0));
             console.log(Math.max(0/0, 2));
+            const xs = [3, 1, 4];
+            console.log(Math.min(...xs), Math.max(-1, ...xs, 2), Math.min(7, 9, 3), Math.max(2));
+            console.log(Math.min(...[]), Math.max(), Math.min(...[1, 0/0, 2]));
+            console.log(1 / Math.min(...[0, -0]), 1 / Math.max(...[-0, 0]));
         }
     """
     output = ('["x","🍕","a"]\n["a","b","x"]\n11\n[1,[],{},"ok"]\n11\n'
-              'true\ntrue\n🍕\nabc\n0\n7\nInfinity\n-Infinity\nNaN\n')
+              'true\ntrue\n🍕\nabc\n0\n7\nInfinity\n-Infinity\nNaN\n'
+              '1 4 3 2\nInfinity -Infinity NaN\n-Infinity Infinity\n')
     for no_opt in (False, True):
         run("--lang=ts", "-e", source, no_opt=no_opt, stdout=output)
     for expr, error in (
@@ -1456,7 +1461,6 @@ def test_builtin_methods():
         ("[1].filter(false)", "only filter(Boolean)"),
         ('"x".includes(1)', "expected string"),
         ('"x".trim(1)', "after method arguments"),
-        ("Math.min(1)", "second Math argument"),
     ):
         run("--lang=ts", "-e", f"console.log({expr});", expected=1, error=error)
 

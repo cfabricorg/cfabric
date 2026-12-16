@@ -9,6 +9,12 @@ static CfTsAny *cf_ts_type_error(const char *message) {
 
 static size_t cf_ts_array_like_length(CfTsAny *source);
 
+double __cf_ts_math_list(double result, CfTsAny *args, bool maximum) {
+    for (size_t i = 0; i < args->as.collection->length; i++)
+        result = __cf_ts_math_extreme(result, __cf_ts_number(cf_ts_at(args, i)), maximum);
+    return result;
+}
+
 CfTsAny *__cf_ts_array_visit(CfTsAny *array, CfTsAny *fn, CfTsAny *self, const CfTsString *op) {
     cf_ts_callable(fn);
     if (array->tag == CF_TS_OBJECT && ((TsAggregate *)array)->table && cf_ts_node_equal(op, "forEach"))

@@ -381,15 +381,25 @@ static TsValue parse_math_call(TsParser *p) {
     bool maximum = cf_str_eq(method.text, CF_STR_LIT("max"));
     if (!maximum && !cf_str_eq(method.text, CF_STR_LIT("min")))
         cf_die(method.line, "TypeScript: unsupported Math method");
-    TsValue args[3];
     expect(p, '(', "'(' after Math method");
-    args[0] = coerce(p, method.line, TY_F64, expression(p, 1));
-    expect(p, ',', "',' before second Math argument");
-    args[1] = coerce(p, method.line, TY_F64, expression(p, 1));
-    take(p, ',');
-    expect(p, ')', "')' after two Math arguments");
-    args[2] = ts_value(TY_BOOL, constant(p, FLAG_BOOL | FLAG_NONNEG, maximum));
-    return call_builtin(p, CF_STR_LIT("__cf_ts_math_extreme"), TY_F64, args, 3);
+    TsValue direction = ts_value(TY_BOOL, constant(p, FLAG_BOOL | FLAG_NONNEG, maximum));
+    TsValue result = number_value(p, maximum ? -INFINITY : INFINITY);
+    bool first = true;
+    while (p->lex.token.kind != ')') {
+        /* Keep scalar arguments on the numeric ABI. Only a spread needs
+         * a list for the remaining arguments, whose length is dynamic. */
+        if (p->lex.token.kind == TS_SPREAD) {
+            TsValue args[] = {result, argument_array(p), direction};
+            return call_builtin(p, CF_STR_LIT("__cf_ts_math_list"), TY_F64, args, 3);
+        }
+        TsValue arg = coerce(p, method.line, TY_F64, expression(p, 1));
+        TsValue args[] = {result, arg, direction};
+        result = first ? arg : call_builtin(p, CF_STR_LIT("__cf_ts_math_extreme"), TY_F64, args, 3);
+        first = false;
+        if (!take(p, ',')) break;
+    }
+    expect(p, ')', "')' after Math arguments");
+    return result;
 }
 
 /* For a class method the first ABI argument is the instance. The caller
