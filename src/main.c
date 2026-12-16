@@ -640,19 +640,22 @@ static bool self_contained_macho_exe(void) {
 
 static bool self_contained_macho_x64_exe(void) {
     return uses_macho_objects() && g_os_sel != OS_SEL_IOS &&
-           g_cf.target_arch == ARCH_X64 && !cf_target_windows();
+           g_cf.target_arch == ARCH_X64 && !cf_target_windows() &&
+           !(g_cf.cli_flags & CLI_DEBUG);
 }
 
 static bool self_contained_elf_arm64_exe(void) {
     return !uses_macho_objects() && g_cf.target_os == CF_OS_LINUX &&
            (g_os_sel == OS_SEL_HOST || g_os_sel == OS_SEL_LINUX) &&
-           g_cf.target_arch == ARCH_ARM64 && !cf_target_windows();
+           g_cf.target_arch == ARCH_ARM64 && !cf_target_windows() &&
+           !(g_cf.cli_flags & CLI_DEBUG);
 }
 
 static bool self_contained_elf_x64_exe(void) {
     return !uses_macho_objects() && g_cf.target_os == CF_OS_LINUX &&
            (g_os_sel == OS_SEL_HOST || g_os_sel == OS_SEL_LINUX) &&
-           g_cf.target_arch == ARCH_X64 && !cf_target_windows();
+           g_cf.target_arch == ARCH_X64 && !cf_target_windows() &&
+           !(g_cf.cli_flags & CLI_DEBUG);
 }
 
 static bool native_object_target(void) {
@@ -1409,17 +1412,23 @@ static int write_hosted(const char *input, const char *output, bool object,
                         HostedPending *pending) {
     check_debug_output(output);
     bool pre = (pending && pending->active && !object);
-    bool shared_image = !object && self_contained_macho_exe() && g_self_contained_shared;
-    bool elf_shared = !object && self_contained_elf_arm64_exe() && g_self_contained_shared;
-    bool elf_x64_shared = !object && self_contained_elf_x64_exe() && g_self_contained_shared;
-    bool elf_image = !object && self_contained_elf_arm64_exe() && !shared_image && !elf_shared &&
+    bool self_lang_c = (g_cf.cli_flags & CLI_INLINE_CODE)
+        ? (g_language == CF_LANG_AUTO || g_language == CF_LANG_C)
+        : input_language(input) == CF_LANG_C;
+    bool self_ok = self_lang_c && !(pending && pending->rt_core);
+    bool shared_image = !object && self_ok && self_contained_macho_exe() && g_self_contained_shared;
+    bool elf_shared = !object && self_ok && self_contained_elf_arm64_exe() && g_self_contained_shared;
+    bool elf_x64_shared = !object && self_ok && self_contained_elf_x64_exe() && g_self_contained_shared;
+    bool elf_image = !object && self_ok && self_contained_elf_arm64_exe() && !shared_image && !elf_shared &&
                      !(g_cf.par_threads > 0 && !g_cf.par_unroll);
-    bool x64_image = !object && self_contained_macho_x64_exe() && !shared_image &&
+    bool x64_image = !object && self_ok && self_contained_macho_x64_exe() && !shared_image &&
                      !elf_image && !(g_cf.par_threads > 0 && !g_cf.par_unroll);
-    bool elf_x64 = !object && self_contained_elf_x64_exe() && !shared_image &&
+    bool elf_x64 = !object && self_ok && self_contained_elf_x64_exe() && !shared_image &&
                    !(g_cf.par_threads > 0 && !g_cf.par_unroll);
+    bool macho_image = !object && self_ok && self_contained_macho_exe() &&
+                       !(g_cf.par_threads > 0 && !g_cf.par_unroll);
     if (!object && !shared_image && !x64_image && !elf_image && !elf_x64 && !elf_shared &&
-        !elf_x64_shared) {
+        !elf_x64_shared && !macho_image) {
         g_cf.main_core_id = -1;
         for (uint32_t i = 0; i < g_cf.core_count; i++) {
             const IPCore *core = &g_cf.cores[i];
@@ -1473,8 +1482,7 @@ static int write_hosted(const char *input, const char *output, bool object,
         if (!ident[0]) ident = "a.out";
         rc = cf_macho_x64_write(binary, ident);
         if (rc == 0) chmod(binary, 0755);
-    } else if (!object && self_contained_macho_exe() &&
-        !(g_cf.par_threads > 0 && !g_cf.par_unroll)) {
+    } else if (macho_image || shared_image) {
         const char *ident = strrchr(output, '/');
         ident = ident ? ident + 1 : output;
         if (!ident[0]) ident = "a.out";
