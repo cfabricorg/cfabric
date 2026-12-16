@@ -665,6 +665,7 @@ bench-jvm: all
 	python3 bench/jvm/run.py
 
 test-portable: all
+	python3 tests/core/test_target_triples.py
 	python3 tests/linker/test_macho_selfcontained.py
 	$(MAKE) test-checked
 	$(MAKE) test-rt

@@ -217,7 +217,10 @@ static void print_usage(void) {
         "  --arch=i686|i386          32-bit IA-32 (i686 adds cmov/bswap/fcmov)\n"
         "  --cpu=i686|i386           IA-32 instruction level\n"
         "  --target=x86_64-windows   Cross-compile Windows x64 (PE32+/COFF)\n"
-        "  --os=windows              Target the Windows ABI (use with --arch=x64)\n"
+        "  --target=<arch>-<os>[-abi] Select a target triple (e.g. aarch64-freebsd)\n"
+        "  --os=windows|linux|macos|freebsd|netbsd|openbsd|dragonfly\n"
+        "                            Target the named operating system ABI\n"
+        "  --print-target            Print the resolved architecture and OS\n"
         "  --arch=xtensa           ESP32/S2/S3 (Xtensa LX6/LX7); requires --bare-metal\n"
         "  --arch=z80              Zilog Z80 (CP/M .COM, ZX Spectrum .SNA, MSX1 .ROM)\n"
         "  --arch=6502             MOS 6502 (C64 .prg, Apple II .a2, Apple I .a1/.mon)\n"
@@ -444,8 +447,161 @@ static bool needs_native_link(int argc, char **argv, bool *compile_only, bool *w
 
 static enum {
     OS_SEL_HOST, OS_SEL_LINUX, OS_SEL_MACOS,
-    OS_SEL_FREEBSD, OS_SEL_NETBSD, OS_SEL_OPENBSD, OS_SEL_ANDROID, OS_SEL_IOS
+    OS_SEL_FREEBSD, OS_SEL_NETBSD, OS_SEL_OPENBSD, OS_SEL_ANDROID, OS_SEL_IOS,
+    OS_SEL_DRAGONFLY
 } g_os_sel = OS_SEL_HOST;
+
+/* Target triples.  Canonical triples and common vendor spellings accepted by
+ * clang (<arch>-<vendor>-<os>[-<abi>]) resolve to CFabric's architecture and
+ * operating-system selectors. */
+static const char *target_arch_name(int arch) {
+    switch (arch) {
+    case ARCH_ARM64: return "aarch64";
+    case ARCH_X64: return "x86_64";
+    case ARCH_X86: return "i386";
+    case ARCH_RV64: return "riscv64";
+    case ARCH_RV32: return "riscv32";
+    case ARCH_ARM32: return "armv7";
+    case ARCH_PPC32: return "powerpc";
+    case ARCH_MIPS32: return "mips";
+    case ARCH_OR1K: return "or1k";
+    case ARCH_WASM: return "wasm32";
+    case ARCH_XTENSA: return "xtensa";
+    case ARCH_M68K: return "m68k";
+    default: return "unknown";
+    }
+}
+
+static const char *target_os_name(int os) {
+    switch (os) {
+    case CF_OS_LINUX: return "linux";
+    case CF_OS_DARWIN: return "macos";
+    case CF_OS_WINDOWS: return "windows";
+    case CF_OS_FREEBSD: return "freebsd";
+    case CF_OS_NETBSD: return "netbsd";
+    case CF_OS_OPENBSD: return "openbsd";
+    case CF_OS_DRAGONFLY: return "dragonfly";
+    default: return "unknown";
+    }
+}
+
+static bool parse_arch_token(const char *s, int *arch, int *cpu) {
+    *cpu = CF_CPU_DEFAULT;
+    if (!strcmp(s, "aarch64") || !strcmp(s, "arm64") || !strcmp(s, "arm64e")) {
+        *arch = ARCH_ARM64; return true;
+    }
+    if (!strcmp(s, "x86_64") || !strcmp(s, "x86-64") || !strcmp(s, "amd64") || !strcmp(s, "x64")) {
+        *arch = ARCH_X64; return true;
+    }
+    if (!strcmp(s, "i386") || !strcmp(s, "i486") || !strcmp(s, "i586") || !strcmp(s, "i686") ||
+        !strcmp(s, "x86") || !strcmp(s, "ia32")) {
+        *arch = ARCH_X86;
+        *cpu = (!strcmp(s, "i686")) ? CF_CPU_X86_I686 : CF_CPU_X86_I386;
+        return true;
+    }
+    if (!strcmp(s, "riscv64") || !strcmp(s, "rv64") || !strcmp(s, "riscv")) {
+        *arch = ARCH_RV64; return true;
+    }
+    if (!strcmp(s, "riscv32") || !strcmp(s, "rv32")) {
+        *arch = ARCH_RV32; return true;
+    }
+    if (!strcmp(s, "arm") || !strcmp(s, "armv7") || !strcmp(s, "armv7a") ||
+        !strcmp(s, "arm32") || !strcmp(s, "aarch32") || !strcmp(s, "armv6")) {
+        *arch = ARCH_ARM32; return true;
+    }
+    if (!strcmp(s, "powerpc") || !strcmp(s, "powerpc32") || !strcmp(s, "ppc") || !strcmp(s, "ppc32")) {
+        *arch = ARCH_PPC32; return true;
+    }
+    if (!strcmp(s, "mips") || !strcmp(s, "mips32") || !strcmp(s, "mipsel")) {
+        *arch = ARCH_MIPS32; return true;
+    }
+    if (!strcmp(s, "or1k") || !strcmp(s, "openrisc")) {
+        *arch = ARCH_OR1K; return true;
+    }
+    if (!strcmp(s, "wasm32") || !strcmp(s, "wasm")) {
+        *arch = ARCH_WASM; return true;
+    }
+    return false;
+}
+
+/* Returns false when the token is not a target-OS spelling. */
+static bool parse_os_token(const char *s, int *os, int *sel) {
+    if (!strcmp(s, "linux") || !strcmp(s, "gnu") || !strcmp(s, "musl")) {
+        *os = CF_OS_LINUX; *sel = OS_SEL_LINUX; return true;
+    }
+    if (!strcmp(s, "android")) {
+        *os = CF_OS_LINUX; *sel = OS_SEL_ANDROID; return true;
+    }
+    if (!strcmp(s, "darwin") || !strcmp(s, "macos") || !strcmp(s, "macosx") ||
+        !strcmp(s, "apple")) {
+        *os = CF_OS_DARWIN; *sel = OS_SEL_MACOS; return true;
+    }
+    if (!strcmp(s, "ios") || !strcmp(s, "ios-simulator")) {
+        *os = CF_OS_DARWIN; *sel = OS_SEL_IOS; return true;
+    }
+    if (!strcmp(s, "windows") || !strcmp(s, "win32") || !strcmp(s, "mingw") ||
+        !strcmp(s, "msvc") || !strcmp(s, "cygwin")) {
+        *os = CF_OS_WINDOWS; *sel = OS_SEL_HOST; return true;
+    }
+    if (!strcmp(s, "freebsd")) {
+        *os = CF_OS_FREEBSD; *sel = OS_SEL_FREEBSD; return true;
+    }
+    if (!strcmp(s, "netbsd")) {
+        *os = CF_OS_NETBSD; *sel = OS_SEL_NETBSD; return true;
+    }
+    if (!strcmp(s, "openbsd")) {
+        *os = CF_OS_OPENBSD; *sel = OS_SEL_OPENBSD; return true;
+    }
+    if (!strcmp(s, "dragonfly") || !strcmp(s, "dragonflybsd")) {
+        *os = CF_OS_DRAGONFLY; *sel = OS_SEL_DRAGONFLY; return true;
+    }
+    return false;
+}
+
+static void select_arch(int arch, int cpu) {
+    g_cf.target_arch = arch;
+    if (arch == ARCH_X86)
+        g_cf.target_cpu = cpu == CF_CPU_DEFAULT ? CF_CPU_X86_I386 : cpu;
+    if (arch == ARCH_OR1K || arch == ARCH_MIPS32 || arch == ARCH_PPC32 ||
+        arch == ARCH_RV32 || arch == ARCH_ARM32)
+        g_cf.cli_flags |= CLI_BARE_METAL;
+}
+
+static void apply_target_triple(const char *triple) {
+    char copy[192];
+    if (strlen(triple) >= sizeof(copy)) cf_die(0, "target triple is too long");
+    strcpy(copy, triple);
+    char *parts[8];
+    int nparts = 0;
+    char *p = copy;
+    while (*p && nparts < 8) {
+        parts[nparts++] = p;
+        char *dash = strchr(p, '-');
+        if (!dash) break;
+        *dash = '\0';
+        p = dash + 1;
+    }
+    int arch = ARCH_ARM64, cpu = CF_CPU_DEFAULT;
+    if (!parse_arch_token(parts[0], &arch, &cpu))
+        cf_die(0, "unknown architecture in target triple '%s'", triple);
+    int os = -1, sel = OS_SEL_HOST;
+    for (int i = 1; i < nparts; i++) {
+        int candidate_os = 0, candidate_sel = OS_SEL_HOST;
+        if (parse_os_token(parts[i], &candidate_os, &candidate_sel)) {
+            os = candidate_os;
+            sel = candidate_sel;
+            break;
+        }
+    }
+    if (os < 0) cf_die(0, "unknown operating system in target triple '%s'", triple);
+    if (os == CF_OS_WINDOWS && arch != ARCH_X64 && arch != ARCH_X86 && arch != ARCH_ARM64)
+        cf_die(0, "Windows does not support architecture '%s'", target_arch_name(arch));
+    if (os == CF_OS_DARWIN && arch != ARCH_ARM64 && arch != ARCH_X64)
+        cf_die(0, "macOS does not support architecture '%s'", target_arch_name(arch));
+    select_arch(arch, cpu);
+    g_cf.target_os = os;
+    g_os_sel = sel;
+}
 
 static bool same_file(const char *input, const char *output) {
     struct stat src, dst;
@@ -1805,6 +1961,7 @@ int main(int argc, char **argv) {
     bool  compile_only = false;
     bool  checked_no_opt = false;
     bool link_mode = false;
+    bool print_target = false;
     bool cf_linker = false;   /* --linker=cfabric: link native inputs in-process */
     if (needs_native_link(argc, argv, &compile_only, &link_mode)) {
         native_inputs = malloc((size_t)argc * sizeof(*native_inputs));
@@ -2023,6 +2180,7 @@ int main(int argc, char **argv) {
             if (!native_inputs) cf_die(0, "cannot allocate linker inputs");
             continue;
         }
+        if (strcmp(a, "--print-target") == 0) { print_target = true; continue; }
         if (strcmp(a, "--arch=arm64") == 0 || strcmp(a, "--arch=aarch64") == 0) {
             g_cf.target_arch = ARCH_ARM64; continue;
         }
@@ -2065,25 +2223,28 @@ int main(int argc, char **argv) {
             g_cf.target_os = HOST_OS; g_os_sel = OS_SEL_HOST; continue;
         }
         if (strcmp(a, "--os=linux") == 0) {
-            g_cf.target_os = HOST_OS; g_os_sel = OS_SEL_LINUX; continue;
+            g_cf.target_os = CF_OS_LINUX; g_os_sel = OS_SEL_LINUX; continue;
         }
         if (strcmp(a, "--os=macos") == 0) {
-            g_cf.target_os = HOST_OS; g_os_sel = OS_SEL_MACOS; continue;
+            g_cf.target_os = CF_OS_DARWIN; g_os_sel = OS_SEL_MACOS; continue;
         }
         if (strcmp(a, "--os=ios") == 0) {
-            g_cf.target_os = HOST_OS; g_os_sel = OS_SEL_IOS; continue;
+            g_cf.target_os = CF_OS_DARWIN; g_os_sel = OS_SEL_IOS; continue;
         }
         if (strcmp(a, "--os=freebsd") == 0) {
-            g_cf.target_os = HOST_OS; g_os_sel = OS_SEL_FREEBSD; continue;
+            g_cf.target_os = CF_OS_FREEBSD; g_os_sel = OS_SEL_FREEBSD; continue;
         }
         if (strcmp(a, "--os=netbsd") == 0) {
-            g_cf.target_os = HOST_OS; g_os_sel = OS_SEL_NETBSD; continue;
+            g_cf.target_os = CF_OS_NETBSD; g_os_sel = OS_SEL_NETBSD; continue;
         }
         if (strcmp(a, "--os=openbsd") == 0) {
-            g_cf.target_os = HOST_OS; g_os_sel = OS_SEL_OPENBSD; continue;
+            g_cf.target_os = CF_OS_OPENBSD; g_os_sel = OS_SEL_OPENBSD; continue;
+        }
+        if (strcmp(a, "--os=dragonfly") == 0) {
+            g_cf.target_os = CF_OS_DRAGONFLY; g_os_sel = OS_SEL_DRAGONFLY; continue;
         }
         if (strcmp(a, "--os=android") == 0) {
-            g_cf.target_os = HOST_OS; g_os_sel = OS_SEL_ANDROID; continue;
+            g_cf.target_os = CF_OS_LINUX; g_os_sel = OS_SEL_ANDROID; continue;
         }
         if (strcmp(a, "--arch=or1k") == 0 || strcmp(a, "--arch=openrisc") == 0 ||
             strcmp(a, "--target=or1k-bare") == 0) {
@@ -2157,6 +2318,10 @@ int main(int argc, char **argv) {
             strcmp(a, "--target=arm32-bare") == 0) {
             g_cf.target_arch = ARCH_ARM32;
             g_cf.cli_flags |= CLI_BARE_METAL;
+            continue;
+        }
+        if (strncmp(a, "--target=", 9) == 0) {
+            apply_target_triple(a + 9);
             continue;
         }
         if (strcmp(a, "--arch=wasm") == 0 || strcmp(a, "--wasm") == 0) {
@@ -2270,10 +2435,16 @@ int main(int argc, char **argv) {
     static const char *const platform_names[] = {
         [OS_SEL_LINUX] = "linux", [OS_SEL_MACOS] = "macos", [OS_SEL_IOS] = "ios",
         [OS_SEL_FREEBSD] = "freebsd", [OS_SEL_NETBSD] = "netbsd", [OS_SEL_OPENBSD] = "openbsd",
-        [OS_SEL_ANDROID] = "android",
+        [OS_SEL_ANDROID] = "android", [OS_SEL_DRAGONFLY] = "dragonfly",
     };
     g_cf.target_platform = cf_target_windows() ? "windows" : platform_names[g_os_sel];
 #endif
+    if (print_target) {
+        printf("target=%s-%s\n", target_arch_name(g_cf.target_arch),
+               target_os_name(g_cf.target_os));
+        free(native_inputs);
+        return 0;
+    }
     bool gpu_mode = (g_cf.target_arch == ARCH_CUDA || g_cf.target_arch == ARCH_HIP ||
                      g_cf.target_arch == ARCH_METAL);
 #if CF_FRONTEND_VALA

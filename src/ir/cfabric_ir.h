@@ -235,6 +235,10 @@ enum CfTargetOs {
     CF_OS_LINUX = 0,
     CF_OS_DARWIN,
     CF_OS_WINDOWS,
+    CF_OS_FREEBSD,
+    CF_OS_NETBSD,
+    CF_OS_OPENBSD,
+    CF_OS_DRAGONFLY,
 };
 
 #if defined(__APPLE__)
@@ -1222,6 +1226,10 @@ static inline bool cf_x86_686(void) {
 }
 static inline bool cf_target_windows(void) {
     return g_cf.target_os == CF_OS_WINDOWS;
+}
+static inline bool cf_target_bsd(void) {
+    return g_cf.target_os == CF_OS_FREEBSD || g_cf.target_os == CF_OS_NETBSD ||
+           g_cf.target_os == CF_OS_OPENBSD || g_cf.target_os == CF_OS_DRAGONFLY;
 }
 static inline bool cf_target_llp64(void) {
     return cf_target_windows() && !cf_target_ilp32() && !cf_target_ilp16();
