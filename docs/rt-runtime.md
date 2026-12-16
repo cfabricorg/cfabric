@@ -314,6 +314,9 @@ capability, port, memory region or backend feature; unused generic definitions
 emit no cores. S8b generic methods use the same memoized monomorphization and
 emit ordinary method cores with the receiver parameter and existing mutating
 write-back/return-buffer layout, adding no capability or backend change either.
+S8c generic structs/classes/enums are monomorphized into ordinary concrete type
+instances with their fields, enum payload layouts and method/init cores; no new
+runtime capability or backend feature is involved.
 `for-in` over ranges/arrays lowers to ordinary loops. Non-actor RTL reaches the
 shared memory port; actor programs reject arrays because their kernels cannot
 share that bus. Protocol-extension defaults add no capability either: each

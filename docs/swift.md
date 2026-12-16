@@ -265,6 +265,19 @@ S2 additions:
   generic methods declared on generic types are diagnosed. Because method
   parameters and returns still follow the S6b/S7c method limits, generic
   method instances cannot use `String` or array types for `T`.
+- generic types (S8c): monomorphized `struct Name<T>`, `class Name<T>` and
+  `enum Name<T>` declarations with 1–4 unconstrained type parameters. Generic
+  type applications (`Box<Int>`, `Pair<Int, Bool>`) instantiate concrete types;
+  generic struct/class constructors infer type arguments from memberwise
+  initializer or `init` arguments (`Box(value: 7)`, `Cell(5)`) or accept
+  explicit `Box<Int>(...)`; generic enum cases use explicit type arguments
+  (`Maybe<Int>.just(6)`). Fields, enum payloads, methods, mutating methods,
+  class `init` bodies and conformances are specialized per instance and emit
+  ordinary concrete methods/cores. Existing limitations apply per
+  instantiation (String/array fields, enum payloads, method parameters/returns
+  and recursive generic layouts remain diagnosed), generic type arguments
+  containing a type parameter in signatures/fields, generic methods inside
+  generic types, and mixed generic type parameters are outside this slice.
 - tuples: `(Int, Int)` types, `(a, b)` literals, `.0`/`.1` field access and
   assignment, tuple parameters and returns, declaration destructuring
   (`let (a, b) = ...`) and assignment destructuring to existing variables
@@ -371,9 +384,9 @@ concurrent FSMDs do not share external memory.
 Not in the subset: live index-preserving `ArraySlice` views, array
 fields/enum payloads/tuples/optionals, array parameters or returns on
 class/struct/protocol methods, arrays in actor programs, string
-methods beyond the S7e set and Unicode strings, constrained generics, generic
-types, generic methods on protocols/actors, explicit generic type arguments,
-closures, ARC,
+methods beyond the S7e set and Unicode strings, constrained generics,
+generic methods on protocols/actors, generic methods inside generic types,
+explicit generic type arguments in calls, closures, ARC,
 throwing functions, and the full Swift standard library. Actor
 calls are the restricted S5b/S5c/S5d subset above rather than general Swift
 concurrency. Division by zero and dynamic out-of-bounds array/slice access use
@@ -406,7 +419,8 @@ free functions and
 monomorphized instances (including per-instantiation operators and recursive
 generics, with the generic oracle cases kept to valid unconstrained Swift),
 generic methods on structs/enums/classes (including mutating and recursive
-methods),
+methods), monomorphized generic structs/classes/enums with inferred and
+explicit type arguments,
 ranges, `for-in`, array iteration
 and slices,
 mutual recursion, non-scalar/multi-argument printing, compared against
@@ -416,8 +430,8 @@ nested-pattern, boolean-condition, multi-clause, optional-constructor,
 Verilog-keyword-name, reference-class, protocol, mutating-value, multi-instance
 actor, queued actor, protocol-default, bounded-array, array-parameter/return,
 `inout`-array element/replacement, array-method, string, string-print,
-string-function, interpolation, generic, generic-method and range/slice RTL
-with Yosys synthesis when installed.
+string-function, interpolation, generic, generic-method, generic-type and
+range/slice RTL with Yosys synthesis when installed.
 The frontend is enabled in the Makefile build with `MICRO` containing
 `swift` (`CF_MICRO_SWIFT`); the embeddable meson build sets it to 0.
 

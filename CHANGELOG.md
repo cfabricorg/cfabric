@@ -22,6 +22,16 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Swift S8c generic types**: added monomorphized generic structs, classes and
+  enums with inferred constructor type arguments and explicit `Box<Int>(...)` /
+  `Maybe<Int>.just(...)` forms. Type templates are parsed into skeletons and
+  instantiated into concrete layouts, enum payloads and method/init cores with
+  existing per-instantiation field/payload/method limits; generic struct print
+  names match Swift's `Box<Int>(...)` form. Diagnosed missing/wrong/excess type
+  arguments, type parameters inside generic type arguments, generic methods
+  inside generic types, recursive layouts and substituted String/array fields
+  and enum payloads; added swiftc-oracle, diagnostic, native, Verilator and
+  Yosys tests; updated docs.
 - **Swift S8b generic methods**: generic methods on concrete structs, enums,
   and classes, including mutating struct/enum methods and class methods. Calls
   infer type arguments from method arguments and memoize concrete method cores

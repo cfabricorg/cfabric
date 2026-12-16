@@ -369,16 +369,31 @@ def main():
          "'&' requires an array variable name"),
         ("func f<T>(_ x: T) -> T { return x }\nprint(f<Int>(1))",
          "explicit generic arguments are not in the S8a subset"),
-        ("struct S<T> { var x: Int }\nprint(1)",
-         "generic types are not in the S8a subset"),
-        ("enum E<T> { case a }\nprint(1)",
-         "generic types are not in the S8a subset"),
-        ("class C<T> { init() {} }\nprint(1)",
-         "generic types are not in the S8a subset"),
         ("protocol P<T> { func f() -> Int }\nprint(1)",
-         "generic types are not in the S8a subset"),
+         "generic types are only supported on structs, enums and classes in the S8c subset"),
         ("actor A<T> { init() {} }\nprint(1)",
-         "generic types are not in the S8a subset"),
+         "generic types are only supported on structs, enums and classes in the S8c subset"),
+        ("struct Box<T> { var value: T }\nlet x: Box = Box(value: 1)\nprint(1)",
+         "generic type 'Box' requires type arguments in the S8c subset"),
+        ("struct Box<T> { var value: T }\n"
+         "let x: Box<Int, Bool> = Box(value: 1)\nprint(1)",
+         "expects 1 type arguments, got 2"),
+        ("struct Box<T> { var value: T }\n"
+         "func f<T>(_ x: Box<T>) -> T { return x.value }\nprint(1)",
+         "generic type argument containing a type parameter is not in the S8c subset"),
+        ("struct Box<T> { var value: T; func f<U>(_ u: U) -> U { return u } }\n"
+         "print(1)",
+         "generic methods inside generic types are not in the S8c subset"),
+        ("struct Box<T> { var value: T }\nlet x = Box(value: \"s\")",
+         "string fields are not in the S7a subset"),
+        ("class Cell<T> { var value: T; init(_ v: T) { self.value = v } }\n"
+         "let c = Cell(\"s\")", "string fields are not in the S7a subset"),
+        ("enum E<T> { case a(T) }\nlet x = E<String>.a(\"s\")",
+         "strings in enum payloads are not in the S7a subset"),
+        ("struct Box<T> { var value: T }\nlet x = Box(value: nil)",
+         "cannot infer generic type parameter 'T' for 'Box'"),
+        ("struct Box<T> { var value: T }\nstruct Box { var x: Int }\nprint(1)",
+         "duplicate type 'Box'"),
         ("protocol P { func f<T>(_ x: T) -> T }\nprint(1)",
          "generic methods are only supported on concrete structs, enums and classes in the S8b subset"),
         ("actor A { init() {}; func f<T>(_ x: T) -> T { return x } }\nprint(1)",
@@ -2384,6 +2399,85 @@ XABCDEF
 prefix
 cfABRIC
 """),
+        "generic_types": ("""struct Box<T> {
+    var value: T
+    func get() -> T { return self.value }
+    mutating func set(_ v: T) -> T {
+        self.value = v
+        return v
+    }
+}
+struct Pair<A, B> {
+    var a: A
+    var b: B
+    func first() -> A { return self.a }
+}
+struct MaybeBox<T> { var value: T? }
+class Cell<T> {
+    var value: T
+    init(_ v: T) { self.value = v }
+    func get() -> T { return self.value }
+    func set(_ v: T) -> T { self.value = v; return v }
+}
+enum Maybe<T> {
+    case none
+    case just(T)
+    func getOr(_ fallback: T) -> T {
+        switch self {
+        case .none: return fallback
+        case .just(let v): return v
+        }
+    }
+}
+var b = Box(value: 7)
+print(b)
+print(b.get())
+print(b.set(9))
+print(b.get())
+var bi: Box<Int> = Box<Int>(value: 11)
+print(bi.get())
+var bb = Box(value: true)
+print(bb)
+print(bb.get())
+var p = Pair(a: 3, b: false)
+print(p.first())
+print(p.b)
+let q = Pair<Int, Bool>(a: 5, b: true)
+print(q.first())
+let mb = MaybeBox(value: 12)
+print(mb.value)
+let c = Cell(5)
+print(c.get())
+print(c.set(8))
+print(c.get())
+let m: Maybe<Int> = Maybe<Int>.just(6)
+print(m)
+print(m.getOr(0))
+let n = Maybe<Int>.just(9)
+print(n.getOr(0))
+let z: Maybe<Int> = Maybe<Int>.none
+print(z)
+print(z.getOr(4))
+""", """Box<Int>(value: 7)
+7
+9
+9
+11
+Box<Bool>(value: true)
+true
+3
+false
+5
+Optional(12)
+5
+8
+8
+just(6)
+6
+9
+none
+4
+"""),
         "generic_methods": ("""func idf<T>(_ x: T) -> T { return x }
 struct Point { var x: Int; var y: Int }
 struct Box {
@@ -3206,6 +3300,39 @@ total = total + l.choose(4, 6)
 print(total)
 """
             run_rtl("generic_methods_rtl", generic_methods_rtl_source, 25)
+            generic_types_rtl_source = """struct Box<T> {
+    var value: T
+    func get() -> T { return self.value }
+    mutating func set(_ v: T) -> T { self.value = v; return v }
+}
+class Cell<T> {
+    var value: T
+    init(_ v: T) { self.value = v }
+    func get() -> T { return self.value }
+}
+enum Maybe<T> {
+    case none
+    case just(T)
+    func getOr(_ f: T) -> T {
+        switch self {
+        case .none: return f
+        case .just(let v): return v
+        }
+    }
+}
+var b = Box(value: 3)
+var total = b.get()
+total = total + b.set(5)
+total = total + b.get()
+let c = Cell(7)
+total = total + c.get()
+let m = Maybe<Int>.just(9)
+total = total + m.getOr(0)
+let z: Maybe<Int> = .none
+total = total + z.getOr(4)
+print(total)
+"""
+            run_rtl("generic_types_rtl", generic_types_rtl_source, 33)
             strings_methods_rtl_source = """func flag(_ b: Bool) -> Int {
     if b { return 1 }
     return 0
@@ -3236,6 +3363,8 @@ print("hello".replacingOccurrences(of: "l", with: "L"))
                 synth_cases.append(("generics_rtl", generics_ops_source))
                 synth_cases.append(("generic_methods_rtl",
                                     generic_methods_rtl_source))
+                synth_cases.append(("generic_types_rtl",
+                                    generic_types_rtl_source))
                 synth_cases.append(("strings_methods_rtl",
                                     strings_methods_rtl_source))
                 for name, source in synth_cases:

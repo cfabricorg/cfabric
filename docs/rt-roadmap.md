@@ -425,8 +425,8 @@ string `+=`, printing, free-function parameters/returns, interpolation and
 `String(Int)`, and S8a monomorphized generic free functions with inferred type
 arguments,
 recursive/generic-calling-generic instances and a 64-instance cap, and S8b
-generic methods on concrete structs, enums and classes, compared against
-`swiftc -O`.
+generic methods on concrete structs, enums and classes, and S8c monomorphized
+generic structs/classes/enums, compared against `swiftc -O`.
 
 Division is the first feature that cost real hardware — about 800 LUTs for the
 divider, paid by every program because the opcodes live in the interpreter — and
@@ -609,6 +609,17 @@ including mutating struct/enum write-back and aggregate return buffers. Generic
 methods on protocols, actors, generic types and explicit method type arguments
 remain outside the slice; method String/array restrictions still apply to
 instances.
+
+S8c adds monomorphized generic structs, classes and enums. Pass 1 parses a
+typed template skeleton (field/case/method signature patterns) and keeps method
+body positions; type applications instantiate concrete type entries with
+substituted layouts, enum payloads and methods/init cores. Constructors infer
+type arguments from field or init parameters, explicit `Box<Int>(...)` and
+`Maybe<Int>.just(...)` forms are accepted, and instance method/init bodies are
+emitted after top-level code with the active type-parameter map. The existing
+field/payload/method restrictions are applied after substitution; generic type
+arguments containing type parameters, generic methods inside generic types and
+recursive generic layouts remain diagnosed.
 
 ## What would make this plan wrong
 
