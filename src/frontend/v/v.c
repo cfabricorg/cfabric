@@ -7204,6 +7204,16 @@ static VValue cast_reference(VParser *p, unsigned depth, int at) {
     expect(p, '(', "'(' after reference type");
     VValue value = cast_operand(p, reference);
     expect(p, ')', "')' after reference operand");
+    VType source_array = array_pointer_target(value.type);
+    if (source_array && (scalar_pointer_target(reference) || underlying(reference) == VT_C_STRING)) {
+        if (!p->unsafe) cf_die(at, "V: casting an array reference to an element pointer requires unsafe");
+        guard_or_panic(p, value.wire, "cannot cast a nil array reference to an element pointer");
+        value.type = source_array;
+        VValue result = {.type = reference, .wire = array_data(p, value)};
+        if (array_of(source_array).element == VT_BYTE && byte_buffer_pointer(reference))
+            result.buffer_capacity = array_capacity(p, value).wire + 1;
+        return result;
+    }
     if (pointer_type(reference) && record_type(value.type)) {
         const char *name = pointer_types.data[underlying(reference) - VT_POINTER_BASE].name;
         if (!strncmp(name, "&C.", 3)) {

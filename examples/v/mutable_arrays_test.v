@@ -355,6 +355,21 @@ fn test_returned_array_header() {
 	assert *second == [u8(22), 42]
 }
 
+fn test_array_reference_cast_to_element_pointer() {
+	mut bytes := []u8{len: 2}
+	mut words := [u16(1), 2]
+	unsafe {
+		address := &u8(&bytes)
+		address[0] = 42
+		address[1] = 7
+		word_address := &u16(&words)
+		word_address[1] = u16(513)
+		assert (&array(&bytes)).len == 2
+	}
+	assert bytes == [u8(42), 7]
+	assert words == [u16(1), 513]
+}
+
 @[noinline]
 fn branch_header(n u8) &[]u8 {
 	return unsafe { &[]u8(if n == 0 { [u8(11)] } else { [n, 42] }) }
