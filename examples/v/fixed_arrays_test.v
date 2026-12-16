@@ -64,3 +64,23 @@ fn test_fixed_array_rows_have_independent_storage() {
 	assert initialized == [[4, 5]!, [9, 5]!]!
 	assert repeated_rows == [[4, 5]!, [4, 5]!]!
 }
+
+struct FixedAlternatives {
+	first  [2]int
+	second [2]int
+}
+
+fn test_fixed_array_branches_copy_the_selected_value() {
+	options := FixedAlternatives{first: [1, 2]!, second: [3, 4]!}
+	for index in 0 .. 2 {
+		mut from_if := if index == 0 { options.first } else { options.second }
+		mut from_match := match index {
+			0 { options.first }
+			else { options.second }
+		}
+		assert from_if == from_match
+		from_if[0] = 10
+		from_match[1] = 20
+		assert options.first == [1, 2]! && options.second == [3, 4]!
+	}
+}

@@ -3372,6 +3372,10 @@ static void store_join_value(VParser *p, VJoin *join, VValue value, int at) {
         }
     }
     value = snapshot_array_value(p, coerce(p, join->type, value, at, false));
+    if (array_type(value.type) && array_of(value.type).length) {
+        value = transfer_array_value(p, value, p->array_scope);
+        p->array_scope_used = true;
+    }
     if (record_type(value.type)) copy_record(p, stack_record(p, value.type, join->offset), value);
     else write_slot(p, join->slot, value);
     if (join->buffer_slot) write_buffer_storage(p, join->buffer_slot, value);

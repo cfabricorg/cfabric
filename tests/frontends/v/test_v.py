@@ -49,6 +49,7 @@ UPSTREAM = {
     "builtin_arrays/array_fixed_empty_struct_test.v": "",
     "builtin_arrays/array_of_ptrs_test.v": "",
     "builtin_arrays/array_to_string_test.v": "",
+    "builtin_arrays/fixed_array_conditional_copy_test.v": "",
     "builtin_arrays/fixed_array_with_map_test.v": "",
     "builtin_arrays/generic_direct_array_access_compound_assign_test.v": "",
     "builtin_maps/map_builtin_call_test.v": "",
