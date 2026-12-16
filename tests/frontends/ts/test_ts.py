@@ -1273,6 +1273,15 @@ def test_conditional_expressions():
 
 
 def test_builtin_methods():
+    run("--lang=ts", "-e", """
+        const stack = [{n: 1}, {n: 2}];
+        const last = stack.pop();
+        console.log(stack.unshift(last, {n: 3}), stack.shift() === last);
+        console.log(stack.pop().n, stack.pop().n, stack.pop() === undefined);
+        console.log(stack.unshift(...[last]), stack.pop().n, stack.shift() === undefined);
+        const obj: any = {pop() {return 7;}, unshift(a, b) {return a+b;}};
+        console.log(obj.pop(), obj.unshift(1, 2));
+    """, stdout="3 true\n1 3 true\n1 2 true\n7 3\n")
     source = r"""
         function fields(text: string, separator = ","): string[] {
             const out: string[] = [];

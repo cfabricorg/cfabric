@@ -184,6 +184,49 @@ bool __cf_ts_includes(CfTsAny *array, CfTsAny *value, double start) {
     return false;
 }
 
+CfTsAny *__cf_ts_array_take(CfTsAny *array, bool front) {
+    if (array->tag != CF_TS_ARRAY) {
+        CfTsAny *method = cf_ts_instance_method(array, front ? "shift" : "pop");
+        if (method) return cf_ts_call_instance(array, method, 0, 0);
+        return cf_ts_type_error("expected array");
+    }
+    cf_ts_check_writable(array);
+    CfTsCollection *a = array->as.collection;
+    if (!a->length) return __cf_ts_any_empty(false);
+    size_t index = front ? 0 : a->length - 1;
+    /* Transfer the removed slot's reference to the caller. */
+    CfTsAny *value = a->entries[index].value;
+    a->length--;
+    for (size_t i = index; i < a->length; i++) a->entries[i] = a->entries[i+1];
+    return value;
+}
+
+CfTsAny *__cf_ts_unshift_items(CfTsAny *array, CfTsAny *items) {
+    if (array->tag != CF_TS_ARRAY) {
+        CfTsAny *method = cf_ts_instance_method(array, "unshift");
+        if (!method) return cf_ts_type_error("expected array");
+        __cf_ts_any_retain(method);
+        CfTsAny *result = __cf_ts_invoke(method, array, items);
+        __cf_ts_any_release(method);
+        return result;
+    }
+    cf_ts_check_writable(array);
+    CfTsCollection *a = array->as.collection;
+    size_t n = items->as.collection->length;
+    if (n) {
+        size_t old = a->length;
+        /* Grow once per capacity change and retain the new values via extend.
+         * The argument array is separate, so its entries survive the move. */
+        __cf_ts_array_extend(array, items);
+        while (old) {
+            old--;
+            a->entries[old+n] = a->entries[old];
+        }
+        for (size_t i = 0; i < n; i++) a->entries[i] = items->as.collection->entries[i];
+    }
+    return __cf_ts_any_from_number(a->length);
+}
+
 double __cf_ts_push_items(CfTsAny *array, CfTsAny *items) {
     if (array->tag == CF_TS_OBJECT) {
         CfTsAny *push = cf_ts_node_get(array, "push");

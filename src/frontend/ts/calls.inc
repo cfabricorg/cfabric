@@ -118,6 +118,16 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
             ? coerce(p, method.line, TY_F64, expression(p, 1)) : number_value(p, DBL_MAX);
         helper = subarray ? CF_STR_LIT("__cf_ts_buffer_subarray") :
                  result == TS_TYPE_ANY ? CF_STR_LIT("__cf_ts_any_slice") : CF_STR_LIT("__cf_ts_string_slice");
+    } else if (receiver.type == TS_TYPE_ANY && p->lex.token.kind == ')' &&
+               (cf_str_eq(method.text, CF_STR_LIT("pop")) || cf_str_eq(method.text, CF_STR_LIT("shift")))) {
+        args[0] = receiver;
+        args[1] = ts_value(TY_BOOL, constant(p, FLAG_NONNEG | FLAG_BOOL, cf_str_eq(method.text, CF_STR_LIT("shift"))));
+        take(p, ')');
+        return throwing_builtin(p, CF_STR_LIT("__cf_ts_array_take"), TS_TYPE_ANY, args, 2);
+    } else if (receiver.type == TS_TYPE_ANY && cf_str_eq(method.text, CF_STR_LIT("unshift"))) {
+        args[0] = receiver;
+        args[1] = argument_array(p);
+        return throwing_builtin(p, CF_STR_LIT("__cf_ts_unshift_items"), TS_TYPE_ANY, args, 2);
     } else if (cf_str_eq(method.text, CF_STR_LIT("push"))) {
         args[0] = coerce(p, method.line, TS_TYPE_ANY, receiver);
         args[1] = argument_array(p);
