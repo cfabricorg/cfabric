@@ -139,20 +139,53 @@ static VRecord *comptime_record(VParser *p, uint16_t module, int at) {
     snprintf(record->name, sizeof(record->name), ".comptime_struct_%u", record->type);
     record->module = module;
     record->file = p->file;
+    record->bindings = p->bindings;
     record->alignment = 1;
     record->public = true;
     record->laying_out = true;
     return record;
 }
 
+static bool same_anonymous_layout(const VRecord *left, const VRecord *right) {
+    if (left->anonymous_source != right->anonymous_source || left->field_count != right->field_count)
+        return false;
+    if (left->bindings != right->bindings) {
+        if (!left->bindings || !right->bindings) return false;
+        const VTypeBindings *a = &type_bindings.data[left->bindings - 1];
+        const VTypeBindings *b = &type_bindings.data[right->bindings - 1];
+        if (a->params.count != b->params.count || memcmp(a->types, b->types, a->params.count * sizeof(VType)))
+            return false;
+    }
+    for (uint32_t i = 0; i < left->field_count; i++) {
+        const VField *a = &left->fields[i], *b = &right->fields[i];
+        if (a->type != b->type || a->has_default != b->has_default) return false;
+        if (!a->has_default) continue;
+        if (underlying(a->type) == VT_STRING) {
+            if (strcmp(g_cf.str_pool + a->initial.string, g_cf.str_pool + b->initial.string)) return false;
+        } else if (memcmp(&a->initial, &b->initial, sizeof(a->initial))) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static VType comptime_anonymous_struct(VParser *p, int at) {
-    expect(p, V_STRUCT, "an anonymous struct type");
-    VRecord *record = comptime_record(p, current_module(p), at);
+    VToken start = expect(p, V_STRUCT, "an anonymous struct type");
+    VRecord layout = {.name = "anonymous struct", .anonymous_source = start.text.ptr, .public = true,
+                      .module = current_module(p), .file = p->file, .bindings = p->bindings, .alignment = 1};
     enter(p);
-    layout_fields(p, record);
+    layout_fields(p, &layout);
     p->depth--;
-    finish_record_layout(record);
-    record->laying_out = false;
+    for (VType type = VT_RECORD_BASE; type < VT_RECORD_BASE + record_count; type++) {
+        if (!same_anonymous_layout(record_of(type), &layout)) continue;
+        free(layout.fields);
+        return type;
+    }
+    finish_record_layout(&layout);
+    VRecord *record = add_record(at);
+    layout.type = record->type;
+    *record = layout;
+    snprintf(record->name, sizeof(record->name), ".comptime_struct_%u", record->type);
     return record->type;
 }
 

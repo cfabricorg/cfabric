@@ -271,6 +271,7 @@ typedef struct {
 typedef struct {
     char name[CF_IDENT_SIZE];
     VLexer body;
+    const char *anonymous_source;
     VField *fields;
     size_t field_capacity;
     uint32_t size, alignment, field_count, union_default;

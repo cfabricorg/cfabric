@@ -70,11 +70,15 @@ fn collection_type[T]() type {
 type Table = $comptime(table_type(['first', 'second']))
 type Collection = $comptime(collection_type[string]())
 
+fn first_value(collection $comptime(collection_type[string]())) string {
+	return collection.values[0]
+}
+
 fn test_generated_struct_types() {
 	table := Table{}
 	assert table.first.col_0 == 0
 	assert sizeof(table.second.col_1) == 2
 	assert sizeof(Table) == 8
 	collection := Collection{values: ['ok']}
-	assert collection.values[0] == 'ok'
+	assert first_value(collection) == 'ok'
 }
