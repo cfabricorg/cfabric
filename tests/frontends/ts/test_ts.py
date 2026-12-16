@@ -25,6 +25,12 @@ def run(*args, expected=0, error="", stdout="", no_opt=False, program=COMPILER):
 
 
 def test_cli():
+    run("--lang=ts", "-e", """
+        const max = 16_000_000;
+        console.log(max, 1_2.3_4e0_2, 0xff_ff, 1_2_3n);
+    """, stdout="16000000 1234 65535 123\n")
+    for bad in ("12_", "1__2", "0x1_f_", "1.0_e2", "1e1_"):
+        run("--lang=ts", "-e", f"console.log({bad});", expected=1, error="separator")
     for no_opt in (False, True):
         run(ROOT / "examples" / "ts" / "hello.ts", stdout="Hello, world!\n", no_opt=no_opt)
         for name, status in (("arithmetic", 42), ("sum", 55), ("factorial", 120)):

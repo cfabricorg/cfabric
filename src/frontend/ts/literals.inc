@@ -125,6 +125,19 @@ static TsValue ascii_literal(TsParser *p, CfStr ascii) {
 
 static double decimal_literal(TsToken token) {
     char *end;
+    if (memchr(token.text.ptr, '_', token.text.len)) {
+        char *digits = malloc(token.text.len + 1);
+        if (!digits) cf_die(token.line, "TypeScript: cannot allocate numeric literal");
+        size_t n = 0;
+        for (size_t i = 0; i < token.text.len; i++)
+            if (token.text.ptr[i] != '_') digits[n++] = token.text.ptr[i];
+        digits[n] = 0;
+        double value = strtod(digits, &end);
+        bool valid = end == digits + n;
+        free(digits);
+        if (!valid) cf_die(token.line, "TypeScript: invalid decimal literal");
+        return value;
+    }
     double number = strtod(token.text.ptr, &end);
     if (end != token.text.ptr + token.text.len)
         cf_die(token.line, "TypeScript: invalid decimal literal");

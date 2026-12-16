@@ -40,6 +40,15 @@ static int keyword(CfStr name) {
     return TS_NAME;
 }
 
+static const char *scan_digits(const char *s, unsigned radix, int line) {
+    while (bi_digit(*s) < radix) {
+        s++;
+        if (*s == '_' && bi_digit(*++s) >= radix)
+            cf_die(line, "TypeScript: invalid digit separator");
+    }
+    return s;
+}
+
 static void advance(TsLexer *lex) {
     static const struct { CfStr text; int kind; } operators[] = {
         {CF_STR_INIT("=>"), TS_ARROW}, {CF_STR_INIT("..."), TS_SPREAD},
@@ -129,30 +138,23 @@ static void advance(TsLexer *lex) {
                 cf_die(line, "TypeScript: leading zero in decimal literal");
             radix = 10;
         }
-        bool separated = false;
-        while (bi_digit(*s) < radix) {
-            s++;
-            if (*s == '_') {
-                separated = true;
-                if (bi_digit(*++s) >= radix) cf_die(line, "TypeScript: invalid digit separator");
-            }
-        }
+        s = scan_digits(s, radix, line);
         kind = TS_NUM;
         if (*s == 'n') {
             kind = TS_BIGINT;
             s++;
-        } else if (separated || radix == 2 || radix == 8) {
+        } else if (radix == 2 || radix == 8) {
             cf_die(line, "TypeScript: expected 'n' after BigInt digits");
         }
         if (kind == TS_NUM && radix == 10 && *s == '.') {
             s++;
-            while (digit(*s)) s++;
+            s = scan_digits(s, 10, line);
         }
         if (kind == TS_NUM && radix == 10 && (*s == 'e' || *s == 'E')) {
             s++;
             if (*s == '+' || *s == '-') s++;
             if (!digit(*s)) cf_die(line, "TypeScript: expected digits in decimal exponent");
-            while (digit(*s)) s++;
+            s = scan_digits(s, 10, line);
         }
         if (name_start(*s) || digit(*s))
             cf_die(line, radix == 16 ? "TypeScript: invalid hexadecimal literal" : "TypeScript: invalid numeric literal");
