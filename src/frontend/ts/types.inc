@@ -415,26 +415,24 @@ static uint8_t parse_signature(TsParser *p, TsToken name, CfStr *names, CType *p
                     fallback = p->lex.token;
                     uint8_t inferred = literal_type(fallback.kind);
                     int next = peek_kind(p);
-                    if ((fallback.kind == TS_NAME && (next == '.' || next == '(')) ||
-                        fallback.kind == TS_NEW ||
-                        (fallback.kind == '{' && next != '}') ||
-                        (fallback.kind == '[' && next != ']')) {
-                        inferred = type == TY_VOID ? TS_TYPE_ANY : type;
-                        initializer = register_expression_initializer(p, 0, names, params, count, inferred);
-                    } else if (take(p, TS_NAME)) {
+                    if (fallback.kind == TS_NAME)
                         while (parameter < count && !cf_str_eq(fallback.text, names[parameter])) parameter++;
-                        if (parameter == count)
-                            cf_die(fallback.line, "TypeScript: expected a literal default or earlier parameter");
+                    bool single = next == ',' || next == ')';
+                    if (single && fallback.kind == TS_NAME && parameter < count) {
+                        advance(&p->lex);
                         inferred = params[parameter].base;
-                    } else if (take(p, '{')) {
-                        expect(p, '}', "'}' in empty object default");
-                        inferred = TS_TYPE_ANY;
-                    } else if (take(p, '[')) {
-                        expect(p, ']', "']' in empty array default");
+                    } else if (single && inferred != TY_VOID) {
+                        advance(&p->lex);
+                    } else if ((fallback.kind == '{' && next == '}') ||
+                               (fallback.kind == '[' && next == ']')) {
+                        advance(&p->lex);
+                        advance(&p->lex);
                         inferred = TS_TYPE_ANY;
                     } else {
-                        if (inferred == TY_VOID) cf_die(fallback.line, "TypeScript: expected a literal default");
-                        advance(&p->lex);
+                        /* Resolve module constants and named callbacks where
+                         * declared, even if the caller shadows their names. */
+                        inferred = type == TY_VOID ? TS_TYPE_ANY : type;
+                        initializer = register_expression_initializer(p, 0, names, params, count, inferred);
                     }
                     if (type == TY_VOID) type = inferred;
                     else if (type != TS_TYPE_ANY) require_type(fallback.line, type, inferred);

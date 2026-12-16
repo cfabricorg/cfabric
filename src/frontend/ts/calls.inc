@@ -308,7 +308,7 @@ static TsValue default_value(TsParser *p, TsDefault fallback, const TsValue *ear
 }
 
 static TsValue apply_default(TsParser *p, TsValue arg, TsDefault fallback, const TsValue *earlier) {
-    if (arg.type != TS_TYPE_ANY || fallback.token.kind == TS_UNDEFINED) return arg;
+    if (arg.type != TS_TYPE_ANY || (!fallback.initializer && fallback.token.kind == TS_UNDEFINED)) return arg;
     TsValue args[] = {arg, empty_value(p, false)};
     TsValue missing = runtime_call(p, CF_STR_LIT("__cf_ts_any_equal"), TY_BOOL, args, 2);
     release_value(p, args[1]);

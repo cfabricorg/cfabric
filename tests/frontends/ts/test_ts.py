@@ -1500,6 +1500,15 @@ def test_default_parameters():
 
 def test_source_imports():
     run("--lang=ts", "-e", """
+        function apply(n: number, x: number = n + 1,
+                       fn: (x: number) => number = twice): number { return fn(x); }
+        function twice(x: number): number { return x * 2; }
+        function main(): number {
+            const twice = (x: number) => x + 1;
+            return apply(19) + apply(1, 1, twice);
+        }
+    """, expected=42)
+    run("--lang=ts", "-e", """
         function visit(at: (addr: number) => Fact | undefined): number {
             return at(40)?.value ?? 0;
         }
