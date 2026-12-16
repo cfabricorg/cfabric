@@ -219,7 +219,8 @@ static bool comptime_integer_comparison(VParser *p, VStaticValue lhs) {
 
 static VType comptime_subject_type(VParser *p, VToken subject) {
     int local = find_local(p, subject.text);
-    VType type = local >= 0 ? p->locals[local].type : bound_type(p, subject.text);
+    VType type = p->comptime_frame ? comptime_local_value(p, subject.text).type : VT_VOID;
+    if (!type) type = local >= 0 ? p->locals[local].type : bound_type(p, subject.text);
     if (!type) type = builtin_type(subject);
     if (!type)
         cf_die(subject.line, "V: unknown compile-time type or variable '%.*s'", CF_STR_FMT(subject.text));

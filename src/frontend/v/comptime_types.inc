@@ -119,7 +119,6 @@ static bool register_comptime_type_function(VParser *p, bool public, bool attrib
                                           .module = current_module(p), .public = public};
         p->lex = signature;
         if (take(p, '[')) function.type_params = type_parameter_names(p);
-        expect(p, '(', "'(' in compile-time function signature");
         function.parameters = p->lex;
         if (find_comptime_type_function(function.module, function.name))
             cf_die(name.line, "V: duplicate compile-time function '%.*s'", CF_STR_FMT(name.text));
@@ -391,26 +390,23 @@ static VStaticValue comptime_argument(VStaticValue value, VType type, int at) {
 static VType evaluate_type_function(VParser *p, const VComptimeTypeFunction *function, VToken name) {
     VTypeBindings bindings = {.params = function->type_params};
     enter(p);
-    if (take(p, '[')) {
-        unsigned count = 0;
-        do {
-            if (count == bindings.params.count) cf_die(line(p), "V: too many compile-time type arguments");
-            bindings.types[count++] = parse_type(p);
-        } while (take(p, ',') && kind(p) != ']');
-        expect(p, ']', "']' after compile-time type arguments");
-        if (count != bindings.params.count) cf_die(name.line, "V: missing compile-time type arguments");
-    } else if (bindings.params.count) {
-        cf_die(name.line, "V: compile-time function requires explicit type arguments");
-    }
+    bool explicit_types = kind(p) == '[';
+    if (explicit_types) parse_type_arguments(p, &bindings, 0);
     VStaticValue arguments[MAX_CALL_ARGS];
     unsigned count = 0;
     expect(p, '(', "'(' after compile-time function name");
+    VLexer argument_source = p->lex;
     if (!take(p, ')')) {
         do {
             if (count == MAX_CALL_ARGS) cf_die(line(p), "V: too many compile-time arguments");
             arguments[count++] = parse_static_value(p, name.text);
         } while (take(p, ',') && kind(p) != ')');
         expect(p, ')', "')' after compile-time arguments");
+    }
+    if (!explicit_types && bindings.params.count) {
+        VGenericFunction signature = {.type_params = function->type_params, .parameters = function->parameters};
+        if (!infer_call_bindings(p, &signature, argument_source, &bindings, VT_VOID, 0, arguments, count))
+            cf_die(name.line, "V: compile-time function '%.*s' requires type arguments", CF_STR_FMT(name.text));
     }
     VLexer after = p->lex;
     uint16_t file = p->file, saved_bindings = p->bindings;
@@ -422,6 +418,7 @@ static VType evaluate_type_function(VParser *p, const VComptimeTypeFunction *fun
     p->comptime_frame = &frame;
     g_cf.diagnostic_file = p->program->files[p->file].path;
     if (p->bindings) check_type_constraints(p, &bindings, p->file, p->bindings, name.line);
+    expect(p, '(', "'(' in compile-time function signature");
     if (!take(p, ')')) {
         do {
             VToken names[MAX_CALL_ARGS];
@@ -464,13 +461,20 @@ static VType comptime_type_expression(VParser *p) {
         if (call.token.kind == '(' && cf_str_eq(name.text, CF_STR_LIT("typeof"))) {
             p->lex = call;
             v_advance(&p->lex);
-            VType type;
+            VType type = VT_VOID;
             if (kind(p) == V_STRUCT) {
                 type = comptime_anonymous_struct(p, name.line);
                 expect(p, '{', "'{' in anonymous struct literal");
                 expect(p, '}', "'}' after anonymous struct literal");
             } else {
-                type = parse_static_value(p, CF_STR_LIT("compile-time typeof operand")).type;
+                VLexer operand_end = p->lex;
+                VType inferred = inference_expression(p, &operand_end, 1, 0).type;
+                if (inferred && operand_end.token.kind == ')') {
+                    type = inferred;
+                    p->lex = operand_end;
+                } else {
+                    type = parse_type(p);
+                }
             }
             expect(p, ')', "')' after typeof operand");
             return type;

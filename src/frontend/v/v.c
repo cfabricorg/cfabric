@@ -2416,6 +2416,7 @@ static int64_t enum_default_value(VType type) {
 }
 static bool block(VParser *p, VJoin *join);
 static VValue comptime_field_value(VParser *p, VToken name);
+static VStaticValue comptime_local_value(const VParser *p, CfStr name);
 static VValue raw_string_literal(VParser *p, int at);
 static VToken reflected_selector(const VParser *p, VLexer *lex, const VField **declared);
 static VToken field_selector(VParser *p, const char *what, const VField **declared);
@@ -10722,7 +10723,6 @@ static void collect_c_header_bridges(const VProgram *program) {
     }
 }
 
-static VStaticValue comptime_local_value(const VParser *p, CfStr name);
 static VStaticValue comptime_interpolated_string(VParser *p, VToken text);
 
 #include "constants.inc"
@@ -11486,7 +11486,6 @@ static VType option_tag(VParser *p, VType payload, int at) {
     return record_tag(option);
 }
 
-#include "comptime_types.inc"
 #include "declarations.inc"
 
 static unsigned inspect_function_body(VLexer lex) {

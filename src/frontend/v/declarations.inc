@@ -529,7 +529,8 @@ static VType inference_named_literal(VParser *p, uint16_t module, VToken name, V
 }
 
 static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, unsigned depth) {
-    VType type = local_or_global_type(p, name);
+    VType type = p->comptime_frame ? comptime_local_value(p, name.text).type : VT_VOID;
+    if (!type) type = local_or_global_type(p, name);
     const VFile *scope = &p->program->files[p->file];
     int imported = v_find_import(scope, name.text, true);
     if (!type && argument->token.kind != '(' &&
@@ -764,9 +765,11 @@ static int optional_return_parameter(const VGenericFunction *generic) {
 }
 
 static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLexer argument,
-                               VTypeBindings *bindings, VType expected, unsigned depth) {
+                               VTypeBindings *bindings, VType expected, unsigned depth,
+                               const VStaticValue *evaluated, unsigned evaluated_count) {
     VType literal_types[V_MAX_TYPE_PARAMS] = {0};
     VLexer parameter = generic->parameters;
+    unsigned argument_index = 0;
     v_advance(&parameter);
     while (parameter.token.kind && parameter.token.kind != ')' && argument.token.kind && argument.token.kind != ')') {
         if (parameter.token.kind == V_MUT) v_advance(&parameter);
@@ -814,14 +817,22 @@ static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLe
             else if (parameter.token.kind == '(') v_skip_group(&parameter, '(');
             else v_advance(&parameter);
         }
-        for (unsigned i = 0; (variadic || i < count) && argument.token.kind != ')'; i++) {
+        for (unsigned i = 0; (variadic || i < count) && argument.token.kind != ')'; i++, argument_index++) {
             if (argument.token.kind == V_MUT) v_advance(&argument);
             bool spread = variadic && argument.token.kind == V_INCLUSIVE;
             if (spread) v_advance(&argument);
             bool infer_value = index >= generic->receiver_params && !bindings->types[index];
             bool infer_key = key_index >= generic->receiver_params && !bindings->types[key_index];
             if (infer_value || infer_key) {
-                VNumericOperand actual = infer_argument(p, argument, depth);
+                VNumericOperand actual;
+                if (evaluated) {
+                    if (argument_index >= evaluated_count) return false;
+                    VStaticValue value = evaluated[argument_index];
+                    actual = (VNumericOperand){.type = value.type,
+                        .constant = value.untyped_float || value.untyped_integer};
+                } else {
+                    actual = infer_argument(p, argument, depth);
+                }
                 if (spread) actual.type = array_type(actual.type) ? array_of(actual.type).element : VT_VOID;
                 if (option && option_type(actual.type)) actual.type = record_of(actual.type)->fields[0].type;
                 if (reference) actual.type = single_pointer_target(actual.type);
@@ -865,6 +876,8 @@ static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLe
     return true;
 }
 
+#include "comptime_types.inc"
+
 static int find_generic_function(uint16_t module, CfStr name, VType receiver, CfStr owner) {
     CfStr receiver_name = {0};
     const VRecord *record = record_type(receiver) ? record_of(receiver) : NULL;
@@ -905,7 +918,7 @@ static VType inference_call_result(VParser *p, uint16_t module, VToken name, VTy
             bindings.types[i] = type_bindings.data[record->bindings - 1].types[generic.receiver_slots[i]];
     }
     v_advance(&arguments);
-    if (!infer_call_bindings(p, &generic, arguments, &bindings, VT_VOID, depth)) return VT_VOID;
+    if (!infer_call_bindings(p, &generic, arguments, &bindings, VT_VOID, depth, NULL, 0)) return VT_VOID;
     VLexer saved = p->lex;
     uint16_t file = p->file, caller_bindings = p->bindings;
     const char *path = g_cf.diagnostic_file;
@@ -941,7 +954,7 @@ static int specialize_qualified_function(VParser *p, uint16_t module, VToken nam
         VLexer argument = p->lex;
         if (owner.len && argument.token.kind == '(') v_advance(&argument);
         VType expected = p->expected_branch_depth == p->depth ? p->expected_branch : VT_VOID;
-        if (!infer_call_bindings(p, generic, argument, &bindings, expected, 0))
+        if (!infer_call_bindings(p, generic, argument, &bindings, expected, 0, NULL, 0))
             cf_die(name.line, "V: generic function '%.*s' requires type arguments", CF_STR_FMT(name.text));
     }
     for (uint32_t i = 0; i < g_cf.core_count; i++) {

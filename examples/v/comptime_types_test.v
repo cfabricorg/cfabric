@@ -3,6 +3,8 @@ const width = 16 * 2
 type Word = $comptime(word(width))
 type Half = $comptime(choose_word[u16](false))
 type Large = $comptime(choose_word[u16](true))
+type InferredWord = $comptime(element_type([u16(23)]))
+type BoundWord = $comptime(bound_word[u32]())
 
 struct Packet {
 	data $comptime(word(width * 2))
@@ -35,10 +37,22 @@ fn packet_type() type {
 	return Packet
 }
 
+@[comptime]
+fn element_type[T](values []T) type {
+	return typeof(values[0])
+}
+
+@[comptime]
+fn bound_word[T]() type {
+	return typeof(T)
+}
+
 fn test_computed_types() {
 	assert sizeof(Word) == 4
 	assert sizeof(Half) == 2
 	assert sizeof(Large) == 8
+	assert sizeof(InferredWord) == 2
+	assert sizeof(BoundWord) == 4
 	message := Message{packet: Packet{data: widen(u32(42))}}
 	assert message.packet.data == 42
 	assert typeof(message.packet.data).name == 'u64'
@@ -64,7 +78,9 @@ fn table_type(fields []string) type {
 
 @[comptime]
 fn collection_type[T]() type {
-	return typeof(struct { values []T }{})
+	return struct {
+		values []T
+	}
 }
 
 type Table = $comptime(table_type(['first', 'second']))
