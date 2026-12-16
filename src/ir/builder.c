@@ -45,7 +45,7 @@ uint16_t cf_ir_div_overflow(uint16_t left, uint16_t right, int64_t minimum) {
 }
 
 bool cf_ir_uses_arm_va_record(void) {
-    return g_cf.target_arch == ARCH_ARM64 && !CF_ABI_DARWIN && !cf_target_windows();
+    return g_cf.target_arch == ARCH_ARM64 && !cf_target_darwin() && !cf_target_windows();
 }
 
 static uint32_t va_record_size(void) {

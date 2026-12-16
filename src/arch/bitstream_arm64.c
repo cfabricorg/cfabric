@@ -782,7 +782,7 @@ static void emit_arm_atomic(const Node *n) {
 }
 
 static bool a_arg_stacked(const Node *arg) {
-    return (arg->aux & ~ARG_QUAD) >= 8u || (CF_ABI_DARWIN && arg->next != 0xffffu);
+    return (arg->aux & ~ARG_QUAD) >= 8u || (cf_target_darwin() && arg->next != 0xffffu);
 }
 
 /* Windows grows the stack through a guard page: before a frame of a page or
@@ -807,7 +807,7 @@ static bool a_arg_in_gpr(const Node *arg) {
 static uint32_t a_arg_stack_size(const Node *arg) {
     if (arg->aux & ARG_QUAD) return 16;
     /* Darwin packs fixed scalars and starts the unnamed arguments on an eight-byte boundary. */
-    if (CF_ABI_DARWIN && arg->next == UINT16_MAX &&
+    if (cf_target_darwin() && arg->next == UINT16_MAX &&
         (arg->imm == 1 || arg->imm == 2 || arg->imm == 4)) return (uint32_t)arg->imm;
     return 8;
 }
@@ -1472,7 +1472,7 @@ static void emit_one_core_arm64(IPCore *core) {
         uint8_t phys = slot->phys;
         if (sreg >= 8u) {
             uint32_t size = quad ? 16 : 8;
-            if (CF_ABI_DARWIN && !quad && !ty_is_ptr_or_arr(type) && !ty_is_struct(type))
+            if (cf_target_darwin() && !quad && !ty_is_ptr_or_arr(type) && !ty_is_struct(type))
                 size = cf_type_size(type);
             uint32_t offset = a_reserve_stack_arg(&stack_param, size);
             stk_p[n_stk_p++] = (ArmStkParam){

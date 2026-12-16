@@ -427,7 +427,7 @@ static void synth_stmt_value(ExprVal *value) {
             tok_is_ident_eq(cur_tok(), symbol_name(SYM_CORE, s_cur_core_id)) &&
             g_cf.tokens[cf_token_pos + 1].kind == TOK_LPAREN &&
             s_cur_core->local_mem_bytes == 0 &&
-            !((CF_ABI_DARWIN || cf_target_windows()) && g_cf.target_arch == ARCH_ARM64 &&
+            !((cf_target_darwin() || cf_target_windows()) && g_cf.target_arch == ARCH_ARM64 &&
               s_cur_core->is_variadic) &&
             !cf_preemptible_function(s_cur_core) && !cf_core_has_quad_abi(s_cur_core) &&
             !ty_is_struct(s_cur_core->ret_type)) {

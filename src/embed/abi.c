@@ -252,7 +252,7 @@ static void assign_arm64(const Val *vals, uint32_t count, uint32_t fixed, Val re
         memset(p, 0, sizeof(*p));
         p->is_signed = v->is_signed;
         bool variadic = i >= fixed;
-        if (CF_ABI_DARWIN && variadic) {
+        if (cf_target_darwin() && variadic) {
             if (v->kind == VAL_AGG && v->size > 16 && !arm_hfa(v->type, &n, &es)) {
                 p->kind = ARG_AGG_REF;
                 place_stack(p, &nsaa, 8, 8, 8);
@@ -270,7 +270,7 @@ static void assign_arm64(const Val *vals, uint32_t count, uint32_t fixed, Val re
                     nsrn += n;
                 } else {
                     nsrn = 8;
-                    if (CF_ABI_DARWIN) place_stack(p, &nsaa, v->size, es, v->size);
+                    if (cf_target_darwin()) place_stack(p, &nsaa, v->size, es, v->size);
                     else place_stack(p, &nsaa, v->size, 8, align_to(v->size, 8));
                 }
                 continue;
@@ -297,11 +297,11 @@ static void assign_arm64(const Val *vals, uint32_t count, uint32_t fixed, Val re
         p->kind = ARG_SCALAR;
         if (v->kind == VAL_FP) {
             if (nsrn < 8) p->pieces[p->count++] = piece(LOC_FPR, (uint8_t)nsrn++, v->size, 0, 0);
-            else if (CF_ABI_DARWIN) place_stack(p, &nsaa, v->size, v->size, v->size);
+            else if (cf_target_darwin()) place_stack(p, &nsaa, v->size, v->size, v->size);
             else place_stack(p, &nsaa, v->size, 8, 8);
         } else {
             if (ngrn < 8) p->pieces[p->count++] = piece(LOC_GPR, (uint8_t)ngrn++, v->size, 0, 0);
-            else if (CF_ABI_DARWIN) place_stack(p, &nsaa, v->size, v->size, v->size);
+            else if (cf_target_darwin()) place_stack(p, &nsaa, v->size, v->size, v->size);
             else place_stack(p, &nsaa, v->size, 8, 8);
         }
     }
@@ -494,7 +494,7 @@ void cf_abi_va_layout(CType t, CfAbiVaLayout *l) {
             l->stack_align = 8;
             return;
         }
-        if (CF_ABI_DARWIN || cf_target_windows()) {
+        if (cf_target_darwin() || cf_target_windows()) {
             l->kind = CF_ABI_VA_STACK;
             l->stack_align = 8;
             return;

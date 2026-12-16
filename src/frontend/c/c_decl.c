@@ -777,7 +777,7 @@ static void parse_struct_body(int sid, bool is_union, DeclAttributes attrs) {
     parse_attributes(&attrs);
 
     uint64_t bits = 0;
-    bool align_unnamed = g_cf.target_arch == ARCH_ARM64 && !CF_ABI_DARWIN;
+    bool align_unnamed = g_cf.target_arch == ARCH_ARM64 && !cf_target_darwin();
     /* Windows (MSVC, and MinGW by default): a bit-field takes a storage unit
      * of its type, which the following bit-fields of the same size share
      * while they fit. */
@@ -986,7 +986,7 @@ CType cf_parse_type_spec_attrs(bool *out_is_extern, bool *out_is_static, DeclAtt
         if (tok_is_ident_eq(cur_tok(), CF_STR_LIT("_Thread_local")) ||
             (g_cf.c_std >= 23 && tok_is_ident_eq(cur_tok(), CF_STR_LIT("thread_local")))) {
             if (!attrs ||
-                !((CF_ABI_DARWIN && (g_cf.cli_flags & CLI_HOSTED_OBJ) &&
+                !((cf_target_darwin() && (g_cf.cli_flags & CLI_HOSTED_OBJ) &&
                    g_cf.target_arch == ARCH_ARM64) || g_cf.target_arch == ARCH_X64))
                 cf_die((int)cur_line(),
                        "_Thread_local requires macOS ARM64 object output or x86-64");

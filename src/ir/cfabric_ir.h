@@ -1227,6 +1227,9 @@ static inline bool cf_x86_686(void) {
 static inline bool cf_target_windows(void) {
     return g_cf.target_os == CF_OS_WINDOWS;
 }
+static inline bool cf_target_darwin(void) {
+    return g_cf.target_os == CF_OS_DARWIN;
+}
 static inline bool cf_target_bsd(void) {
     return g_cf.target_os == CF_OS_FREEBSD || g_cf.target_os == CF_OS_NETBSD ||
            g_cf.target_os == CF_OS_OPENBSD || g_cf.target_os == CF_OS_DRAGONFLY;

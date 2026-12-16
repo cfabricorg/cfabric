@@ -1623,7 +1623,7 @@ bool cf_pp_inject_virtual_header(CfStr hdr) {
                 "extern float powf(float, float);\n"
                 "extern float fmaf(float, float, float);\n"
             );
-            if (cf_uses_quad() || (CF_ABI_DARWIN && g_cf.target_arch == ARCH_ARM64)) {
+            if (cf_uses_quad() || (cf_target_darwin() && g_cf.target_arch == ARCH_ARM64)) {
                 EMIT_DECLS(vdecl_math_2,
                     "extern long double ldexpl(long double, int);\n"
                     "extern long double frexpl(long double, int *);\n"
