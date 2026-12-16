@@ -1574,3 +1574,27 @@ fn main() {
 In the upstream `vlib/v/tests/builtin_arrays/fixed_array_conditional_copy_test.v`,
 the ARM64 backend also fails on the assertion that indexes the result of
 `conditional_army(&army, .town, 1)` directly.
+
+## Reversing an unsigned loop comparison bypasses its overflow guard
+
+Reference V `7db554fe71` on macOS ARM64 prints `254`, `255`, and `0`
+with both `v -gc none -cc clang run main.v` and
+`v -gc none -b arm64 run main.v`. Writing the equivalent condition
+`i <= upper` makes both backends stop after `255`. CFabric stops after
+`255` with either spelling.
+
+```v
+fn main() {
+	upper := u8(255)
+	mut count := 0
+	for i := u8(254); upper >= i; i++ {
+		println(i)
+		count++
+		if count == 3 {
+			break
+		}
+	}
+}
+```
+
+The explicit break limits the output if the counter wraps.
