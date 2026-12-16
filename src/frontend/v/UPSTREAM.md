@@ -503,7 +503,7 @@ returned `x[b]y` for `strings.find_between_pair_string('a[x[b]y]z', '[', ']')`.
 
 ## Casting a local array alias to an array pointer can emit invalid C
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/34075**
+**Fixed in https://github.com/vlang/v/pull/34075**
 
 Reference V 0.5.3 (`3845720`) on macOS ARM64 accepts this cast in the checker.
 With `V_C_ERROR_BUG_REPORT_DISABLED=1 v -cc clang -gc none run main.v`, Clang
@@ -519,9 +519,9 @@ fn main() {
 }
 ```
 
-Changing the operand to `&bytes` builds and prints `1`. The original cast also
-works when `bytes` is a mutable method receiver. CFabric points both forms
-at the live array header.
+Current reference V and CFabric point both `&[]u8(bytes)` and `&[]u8(&bytes)`
+at the live array header. A cast of a temporary array from an `if` or `match`
+expression can also return a reference that stays valid in the caller.
 
 ## Borrowed strings and owned clones share the same type
 

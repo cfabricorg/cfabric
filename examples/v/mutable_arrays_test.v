@@ -355,6 +355,31 @@ fn test_returned_array_header() {
 	assert *second == [u8(22), 42]
 }
 
+@[noinline]
+fn branch_header(n u8) &[]u8 {
+	return unsafe { &[]u8(if n == 0 { [u8(11)] } else { [n, 42] }) }
+}
+
+@[noinline]
+fn match_header(n u8) &[]u8 {
+	return unsafe {
+		&[]u8(match n {
+			0 { [u8(22)] }
+			else { [n, 43] }
+		})
+	}
+}
+
+fn test_array_header_from_branch_temporaries() {
+	first := branch_header(0)
+	second := branch_header(31)
+	third := match_header(0)
+	fourth := match_header(32)
+	assert first != second && third != fourth
+	assert *first == [u8(11)] && *second == [u8(31), 42]
+	assert *third == [u8(22)] && *fourth == [u8(32), 43]
+}
+
 fn value_header(bytes Bytes) !&[]u8 {
 	return unsafe { &[]u8(bytes) }
 }
