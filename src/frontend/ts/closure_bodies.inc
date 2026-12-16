@@ -60,7 +60,13 @@ static void lower_closure(TsParser *p, uint32_t id) {
                     continue;
                 }
                 TsToken param = name_token(p);
+                bool optional = parens && !rest && take(p, '?');
                 uint8_t type = take(p, ':') ? parse_type(p, false, false, false) : TS_TYPE_ANY;
+                if (optional) {
+                    if (type == TS_TYPE_HANDLE || p->lex.token.kind == '=')
+                        cf_die(param.line, "TypeScript: invalid optional callback parameter");
+                    type = TS_TYPE_ANY;
+                }
                 TsValue arg = callback_argument(p, count++, rest);
                 arg = expression_default(p, arg);
                 add_local(p, param, type, false);

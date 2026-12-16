@@ -133,7 +133,8 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
         const TsBinding *binding = find_binding(p->file, tok.text);
         if (binding && binding->kind == TS_HANDLE_TYPE) return TS_TYPE_HANDLE;
         if (!native_spec) {
-            if (!binding && cf_str_eq(tok.text, CF_STR_LIT("Readonly")) && take(p, '<')) {
+            if (!binding && (cf_str_eq(tok.text, CF_STR_LIT("Readonly")) ||
+                             cf_str_eq(tok.text, CF_STR_LIT("NonNullable"))) && take(p, '<')) {
                 enter(p);
                 uint8_t inner = parse_type(p, false, false, false);
                 close_type_arguments(p);

@@ -1435,6 +1435,13 @@ def test_default_parameters():
 
 def test_source_imports():
     run("--lang=ts", "-e", """
+        function main(): number {
+            const read = (offset?: number, scale = 2,): NonNullable<number> =>
+                (offset ?? 20) * scale;
+            return read() + read(0) + read(1);
+        }
+    """, expected=42)
+    run("--lang=ts", "-e", """
         type Snapshot = {regs: Readonly<Record<string, number>>};
         const values: Snapshot["regs"] = {x0: 42};
         function read(map: typeof values, key: keyof typeof values): Readonly<number> {
