@@ -56,6 +56,9 @@ typedef enum {
     CF_RT_CAP_POOL_ALLOC, /* bump-allocate, 0 when exhausted */
     CF_RT_CAP_POOL_USED,  /* bytes handed out */
     CF_RT_CAP_POOL_RESET, /* hand it all back */
+    CF_RT_CAP_POOL8_ALLOC, /* 8-byte aligned bounded arena allocation */
+    CF_RT_CAP_BLOCK_COPY8, /* copy 64-bit words */
+    CF_RT_CAP_BLOCK_FILL8, /* fill 64-bit words */
     CF_RT_CAP_FIFO_INIT,  /* reset a channel */
     CF_RT_CAP_FIFO_PUSH,  /* enqueue one word */
     CF_RT_CAP_FIFO_POP,   /* dequeue one word */
@@ -129,6 +132,10 @@ const char *cf_rt_cap_source(CfRtCap cap);
 
 /* How the capability is realized, and whether that needs a channel module. */
 CfRtKind cf_rt_cap_kind(CfRtCap cap);
+
+/* Capabilities that must stay as a call so their body is emitted once and
+ * shared by every call site (bulk memory helpers). */
+bool cf_rt_cap_keep_call(CfRtCap cap);
 
 /* Which runtime a capability belongs to. CF_RT_GROUP_C is the catalog a C
  * program addresses by name; CF_RT_GROUP_TS is the TypeScript runtime, whose

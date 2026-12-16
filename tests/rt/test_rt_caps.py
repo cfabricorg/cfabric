@@ -334,6 +334,41 @@ int main(void) {
     return out, ("verilator" if sim is not None else "skipped")
 
 
+def case_block_memory(tmp):
+    """Shared 8-byte arena allocation plus word copy/fill on native and RTL."""
+    src = """
+#include <stdio.h>
+int main(void) {
+    unsigned pool[16] = {0};
+    unsigned long src[4] = {0};
+    unsigned long dst[4] = {0};
+    unsigned long *a = (unsigned long *)cfrt_pool8_alloc(pool, 24, 48);
+    unsigned long *b = (unsigned long *)cfrt_pool8_alloc(pool, 24, 48);
+    unsigned *c = cfrt_pool8_alloc(pool, 8, 48);
+    printf("%u %u %u %u\\n", (unsigned)(a != 0), (unsigned)(b != 0),
+           (unsigned)(c != 0), pool[0]);
+    if (a) { a[0] = 11; a[1] = 12; a[2] = 13; }
+    if (b) { b[0] = 21; b[1] = 22; b[2] = 23; }
+    printf("%lu %lu %lu\\n", a ? a[0] : 0, a ? a[2] : 0, b ? b[1] : 0);
+    src[0] = 5; src[1] = 6; src[2] = 7; src[3] = 8;
+    printf("%u\\n", cfrt_block_copy8(dst, src, 4));
+    printf("%lu %lu %lu %lu\\n", dst[0], dst[1], dst[2], dst[3]);
+    printf("%u\\n", cfrt_block_fill8(dst, 3, 99));
+    printf("%lu %lu %lu %lu\\n", dst[0], dst[1], dst[2], dst[3]);
+    return 0;
+}
+"""
+    want = ("1 1 0 48\n11 13 22\n4\n5 6 7 8\n3\n99 99 99 8")
+    rc, out = build(src, tmp, "block_native")
+    assert rc == 0 and out == want, f"block native: got {out!r}, want {want!r}"
+    v = build(src, tmp, "block_rtl", mode="--verilog")
+    sim = run_verilator(v, tmp, "block_rtl")
+    if sim is not None:
+        assert sim == [1, 1, 0, 48, 11, 13, 22, 4,
+                       5, 6, 7, 8, 3, 99, 99, 99, 8], f"block RTL: got {sim!r}"
+    return out.splitlines()[0], ("verilator" if sim is not None else "native")
+
+
 def case_unknown(tmp):
     src = """
 int main(void) {
@@ -947,7 +982,8 @@ def case_list(tmp):
     assert r.returncode == 0, r.stderr
     for name in ("cfrt_crc32", "cfrt_sat_add_i16", "cfrt_mix32", "cfrt_sched_next",
                  "cfrt_actor_init", "cfrt_actor_send", "cfrt_actor_recv",
-                 "cfrt_actor_ready", "cfrt_actor_next"):
+                 "cfrt_actor_ready", "cfrt_actor_next", "cfrt_pool8_alloc",
+                 "cfrt_block_copy8", "cfrt_block_fill8"):
         assert name in r.stdout, f"{name} missing from --rt-list: {r.stdout}"
     assert "[native only: compiled C]" in r.stdout, f"CORE not marked in --rt-list: {r.stdout}"
     return "listed", "native"
@@ -973,6 +1009,7 @@ CASES = [
     ("ring_multi_rtl", case_ring_multi_rtl),
     ("pool_native", case_pool_native),
     ("pool_rtl", case_pool_rtl),
+    ("block_memory", case_block_memory),
     ("u32_array_rtl", case_u32_array_rtl),
     ("sched", case_sched),
     ("actor", case_actor),

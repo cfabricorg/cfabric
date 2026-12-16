@@ -463,6 +463,7 @@ typedef struct {
     unsigned inout_count_slots[16];
     int ninout_count;
     int cap_cores[CF_RT_CAP_COUNT];
+    uint8_t cap_emitted[CF_RT_CAP_COUNT];
     int arena_ready;
     uint32_t arena_off;
     int field_arena_ready;
@@ -514,6 +515,13 @@ static uint16_t sw_retbuf_addr(SwiftParser *p) {
                    WIRE_NONE, (int32_t)p->retbuf_off);
 }
 
+static uint16_t sw_glob_addr(uint32_t off);
+static uint16_t sw_cap_call(SwiftParser *p, CfRtCap cap, const uint16_t *args,
+                            unsigned nargs, int line);
+static uint16_t sw_cap_call_checked(SwiftParser *p, CfRtCap cap,
+                                    const uint16_t *args, unsigned nargs,
+                                    int line);
+
 static void sw_ensure_arena(SwiftParser *p) {
     if (p->arena_ready) return;
     g_cf.data_used = (g_cf.data_used + 7u) & ~7u;
@@ -540,19 +548,14 @@ static uint16_t sw_alloc_words(SwiftParser *p, int words, const char *what, int 
     if (words < 1) words = 1;
     if (words > SW_ARENA_WORDS)
         cf_die(line, "swift: %s is larger than the object arena", what);
-    uint8_t aux = sw_mem_aux_i64();
-    uint16_t counter = sw_node(OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE,
-                               WIRE_NONE, WIRE_NONE, (int32_t)p->arena_off);
-    uint16_t used = sw_node(OP_MEM_LD, FLAG_PURE, aux, counter, WIRE_NONE,
-                            WIRE_NONE, 0);
-    uint16_t next = sw_node(OP_ADD_IMM, FLAG_PURE, 0, used, WIRE_NONE,
-                            WIRE_NONE, words * 8);
-    sw_node(OP_MEM_ST, 0, aux, counter, WIRE_NONE, next, 0);
-    uint16_t region = sw_node(OP_ADD_IMM, FLAG_PURE, 0, counter, WIRE_NONE,
-                              WIRE_NONE, 8);
-    uint16_t obj = sw_node(OP_ADD, FLAG_PURE, 0, region, used, WIRE_NONE, 0);
-    for (int j = 0; j < words; j++)
-        sw_node(OP_MEM_ST, 0, aux, obj, WIRE_NONE, sw_const(0), j * 8);
+    uint16_t args[3] = {
+        sw_glob_addr(p->arena_off),
+        sw_const(words * 8),
+        sw_const(SW_ARENA_WORDS * 8)
+    };
+    uint16_t obj = sw_cap_call_checked(p, CF_RT_CAP_POOL8_ALLOC, args, 3, line);
+    uint16_t fill[3] = { obj, sw_const(words), sw_const(0) };
+    (void)sw_cap_call(p, CF_RT_CAP_BLOCK_FILL8, fill, 3, line);
     return obj;
 }
 
@@ -584,8 +587,11 @@ static uint16_t sw_array_elem_addr(SwiftParser *p, uint16_t base,
 
 static void sw_array_copy(SwiftParser *p, uint16_t dest, uint16_t src,
                           int capacity, int line) {
-    (void)p;
-    (void)line;
+    if (capacity > 4) {
+        uint16_t args[3] = { dest, src, sw_const(capacity) };
+        (void)sw_cap_call(p, CF_RT_CAP_BLOCK_COPY8, args, 3, line);
+        return;
+    }
     uint8_t aux = sw_mem_aux_i64();
     for (int i = 0; i < capacity; i++) {
         uint16_t word = sw_node(OP_MEM_LD, FLAG_PURE, aux, src, WIRE_NONE,
@@ -778,25 +784,55 @@ static int sw_cap_core(SwiftParser *p, CfRtCap cap) {
     c->is_defined = 1;
     c->state = CF_CORE_SYNTHESIZED;
     c->is_static = 1;
-    c->no_inline = cf_rt_cap_kind(cap) == CF_RT_KIND_PORT;
     for (uint8_t i = 0; i < nparams; i++) {
         cf_flop_count(c, 0);
         (void)cf_add_core_slot(c, (FlopSlot){0});
     }
-    c->start_node = g_cf.node_count;
-    cf_rt_cap_emit(c, cap);
-    c->end_node = g_cf.node_count;
+    c->no_inline = cf_rt_cap_kind(cap) == CF_RT_KIND_PORT ||
+                   cf_rt_cap_keep_call(cap);
+    c->start_node = 0;
+    c->end_node = 0;
     p->cap_cores[cap] = cid;
+    p->cap_emitted[cap] = 0;
     return cid;
+}
+
+/* Capability bodies are emitted after all source cores so the node ranges of
+ * the source functions stay contiguous, while a call can still reference a
+ * capability core reserved on first use. */
+static void sw_emit_cap_bodies(SwiftParser *p) {
+    for (int cap = CF_RT_CAP_NONE + 1; cap < CF_RT_CAP_COUNT; cap++) {
+        int cid = p->cap_cores[cap];
+        if (cid < 0 || p->cap_emitted[cap]) continue;
+        IPCore *c = &g_cf.cores[cid];
+        c->start_node = g_cf.node_count;
+        cf_rt_cap_emit(c, (CfRtCap)cap);
+        c->end_node = g_cf.node_count;
+        p->cap_emitted[cap] = 1;
+    }
 }
 
 static uint16_t sw_cap_call(SwiftParser *p, CfRtCap cap, const uint16_t *args,
                             unsigned nargs, int line) {
     int cid = p->cap_cores[cap];
-    if (cid < 0) cf_die(line, "internal: Swift runtime capability '%s' was not prepared",
-                        cf_rt_cap_name(cap));
+    if (cid < 0) cid = sw_cap_core(p, cap);
     SwVal r = sw_call_flat(p, (unsigned)cid, args, nargs, 0, NULL, 0, line);
     return r.w[0];
+}
+
+/* Runtime capacity failure: trap instead of continuing with a null or
+ * out-of-arena pointer. The helper core returns 0 when full. */
+static uint16_t sw_cap_call_checked(SwiftParser *p, CfRtCap cap,
+                                    const uint16_t *args, unsigned nargs,
+                                    int line) {
+    uint16_t v = sw_cap_call(p, cap, args, nargs, line);
+    uint16_t bad = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, v,
+                           sw_const(0), WIRE_NONE, 0);
+    uint32_t ok = cf_new_label(line);
+    sw_node(OP_BRZ, 0, 0, bad, WIRE_NONE, WIRE_NONE, (int32_t)ok);
+    sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)ok);
+    return v;
 }
 
 static void sw_actor_wait_ready(SwiftParser *p, uint32_t mbox_off, int line);
@@ -1180,25 +1216,16 @@ static uint16_t sw_optional_safe_count_slots(SwiftParser *p, int type,
                    sw_const(0), active, 0);
 }
 
+static uint16_t sw_field_arena_alloc_words(SwiftParser *p, uint16_t words,
+                                            int line);
+
 /* S11a: materialize a String/[Int] payload pair (or an optional payload) into
  * an immutable field-arena block. */
 static SwVal sw_materialize_field_payload(SwiftParser *p, SwVal value, int type,
                                           int line) {
     if (value.n != 2) cf_die(line, "swift: aggregate field has the wrong shape");
-    sw_ensure_field_arena(p);
-    uint8_t aux = sw_mem_aux_i64();
-    uint16_t counter = sw_glob_addr(p->field_arena_off);
-    uint16_t used = sw_node(OP_MEM_LD, FLAG_PURE, aux, counter, WIRE_NONE,
-                            WIRE_NONE, 0);
     uint16_t count = value.w[1];
-    uint16_t bytes = sw_node(OP_SHL_IMM, FLAG_PURE, 3, count, WIRE_NONE,
-                             WIRE_NONE, 0);
-    cf_ir_set_node_bits(bytes, 64, true);
-    uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, used, bytes, WIRE_NONE, 0);
-    sw_node(OP_MEM_ST, 0, aux, counter, WIRE_NONE, next, 0);
-    uint16_t region = sw_node(OP_ADD_IMM, FLAG_PURE, 0, counter, WIRE_NONE,
-                              WIRE_NONE, 8);
-    uint16_t dst = sw_node(OP_ADD, FLAG_PURE, 0, region, used, WIRE_NONE, 0);
+    uint16_t dst = sw_field_arena_alloc_words(p, count, line);
     sw_array_copy_dynamic(p, dst, value.w[0], count, line);
     SwVal out;
     memset(&out, 0, sizeof(out));
@@ -4174,20 +4201,16 @@ static SwVal sw_void_value(void) {
 
 static uint16_t sw_field_arena_alloc_words(SwiftParser *p, uint16_t words,
                                             int line) {
-    (void)line;
     sw_ensure_field_arena(p);
-    uint8_t aux = sw_mem_aux_i64();
-    uint16_t counter = sw_glob_addr(p->field_arena_off);
-    uint16_t used = sw_node(OP_MEM_LD, FLAG_PURE, aux, counter, WIRE_NONE,
-                            WIRE_NONE, 0);
     uint16_t bytes = sw_node(OP_SHL_IMM, FLAG_PURE, 3, words, WIRE_NONE,
                              WIRE_NONE, 0);
     cf_ir_set_node_bits(bytes, 64, true);
-    uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, used, bytes, WIRE_NONE, 0);
-    sw_node(OP_MEM_ST, 0, aux, counter, WIRE_NONE, next, 0);
-    uint16_t region = sw_node(OP_ADD_IMM, FLAG_PURE, 0, counter, WIRE_NONE,
-                              WIRE_NONE, 8);
-    return sw_node(OP_ADD, FLAG_PURE, 0, region, used, WIRE_NONE, 0);
+    uint16_t args[3] = {
+        sw_glob_addr(p->field_arena_off),
+        bytes,
+        sw_const(SW_FIELD_ARENA_WORDS * 8)
+    };
+    return sw_cap_call_checked(p, CF_RT_CAP_POOL8_ALLOC, args, 3, line);
 }
 
 static void sw_array_forget_capacity(SwiftParser *p, SwVar *v);
@@ -6471,25 +6494,8 @@ static void sw_block(SwiftParser *p) {
 
 static void sw_array_copy_dynamic(SwiftParser *p, uint16_t dest, uint16_t src,
                                     uint16_t count, int line) {
-    unsigned idx_slot = sw_new_slot(p->core);
-    sw_write_slot(idx_slot, sw_const(0));
-    uint32_t loop = cf_new_label(line);
-    uint32_t done = cf_new_label(line);
-    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
-    uint16_t idx = sw_read_slot(idx_slot);
-    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT,
-                            idx, count, WIRE_NONE, 0);
-    sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, (int32_t)done);
-    uint16_t src_addr = sw_array_elem_addr(p, src, idx, line);
-    uint16_t word = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), src_addr,
-                            WIRE_NONE, WIRE_NONE, 0);
-    uint16_t dst_addr = sw_array_elem_addr(p, dest, idx, line);
-    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), dst_addr, WIRE_NONE, word, 0);
-    uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, idx, sw_const(1),
-                            WIRE_NONE, 0);
-    sw_write_slot(idx_slot, next);
-    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
-    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    uint16_t args[3] = { dest, src, count };
+    (void)sw_cap_call(p, CF_RT_CAP_BLOCK_COPY8, args, 3, line);
 }
 
 static int sw_array_const_count(uint16_t count, long long *out) {
@@ -11037,6 +11043,7 @@ void swift_compile_pipeline(const char *source, const char *path) {
     p.lex.pos = 0;
     p.lex.line = 1;
     p.path = path;
+    /* cap_cores is initialized to -1 below; cap_emitted starts zeroed. */
     sw_next(&p.lex);
 
     cf_reset_ir();
@@ -11216,6 +11223,7 @@ void swift_compile_pipeline(const char *source, const char *path) {
         }
     } while (progress);
     sw_validate_all_conformers(&p);
+    sw_emit_cap_bodies(&p);
 
     int64_t parsed = cf_now_ns();
     cf_codegen(start, parsed, cf_now_ns());

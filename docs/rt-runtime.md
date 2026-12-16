@@ -70,6 +70,28 @@ rounded up, so `init(pool, 7)` yields 4 usable bytes.
 base arithmetic, and returns `0` on exhaustion so a failure is a compare rather
 than a trap.
 
+### Shared block memory and word arenas
+
+Phase 2 adds three reusable `INLINE` capabilities on top of the same model:
+
+- `cfrt_pool8_alloc(pool, bytes, capacity)` is an eight-byte-aligned bump
+  allocator for 64-bit word arenas. The caller supplies the capacity, the used
+  counter lives at byte offset 0, payload begins at byte offset 8, and it
+  returns `0` when the rounded request would exceed the capacity. Because the
+  capacity is an argument, a zero-initialized global arena needs no init call.
+- `cfrt_block_copy8(dst, src, words)` and `cfrt_block_fill8(dst, words, value)`
+  copy/fill bounded 64-bit word ranges and return the word count. Their helper
+  cores are kept out of the inliner (`keep_call`) so every call site shares one
+  compact loop instead of expanding its own copy loop.
+
+Swift drives both its object and field arenas through `cfrt_pool8_alloc`, and
+its dynamic/string/array/field copies through the two block helpers; the
+compiler-side capacity check lowers an allocation failure to an explicit
+`OP_BREAKPOINT` (native trap, Wasm trap, RTL terminal error state) rather than
+continuing with an out-of-arena pointer. The same helpers are available to other
+direct-IR frontends through their catalog names. Existing `cfrt_pool_*` stays
+unchanged at its documented four-byte alignment.
+
 ### The channel
 
 `cfrt_fifo_*` is the one capability that is **not** a circuit. Waiting on another
@@ -737,6 +759,9 @@ program rather than ahead of time.
 | `cfrt_pool_alloc` | `u32 *(u32 *pool, u32 bytes)` | Bump-allocates `bytes`, four-byte aligned; `0` when full. |
 | `cfrt_pool_used` | `u32(u32 *pool)` | Bytes handed out since `init`/`reset`. |
 | `cfrt_pool_reset` | `u32(u32 *pool)` | Hands every allocation back; returns the capacity. |
+| `cfrt_pool8_alloc` | `u32 *(u32 *pool, u32 bytes, u32 capacity)` | Eight-byte-aligned bump allocation with used counter at offset 0 and payload at offset 8; `0` when full or on overflow. |
+| `cfrt_block_copy8` | `u32(u64 *dst, u64 *src, u32 words)` | Copies `words` 64-bit words forward; returns `words`. Shared helper core. |
+| `cfrt_block_fill8` | `u32(u64 *dst, u32 words, u64 value)` | Fills `words` 64-bit words with `value`; returns `words`. Shared helper core. |
 | `cfrt_fifo_init` | `u32(u32 *chan, u32 depth)` | Resets a channel; returns its depth. |
 | `cfrt_fifo_push` | `u32(u32 *chan, u32 value)` | Enqueues one word; `1` stored, `0` when full. |
 | `cfrt_fifo_pop` | `u32(u32 *chan)` | Dequeues one word; check `cfrt_fifo_count` first. |
@@ -1141,10 +1166,28 @@ make test-fpga-hls      # kernels, including the two width regressions
 `test-rt` checks the arithmetic against an independent Python reference, the
 reserved-namespace error path, determinism of the synthesized netlist, that a
 program using no capability is unchanged, the ring's wrap-around and full/empty
-behaviour, the actor mailbox edges and both scheduler spellings, the Lisp
+behaviour, the shared pool8/block-copy/block-fill helpers, the actor mailbox
+edges and both scheduler spellings, the Lisp
 differential (eleven expressions and eight programs, three ways each), the
 scheduler's decision, and — when `verilator` is installed — that the same code
 produces the same values in RTL as in the JIT.
+
+## RTL scalability notes
+
+Phase 2 profiled small Swift/RTL designs and fixed two sources of artificial
+bloat in `src/fpga/verilog.c` and Swift lowering:
+
+- Call-result cross-block register updates were emitted inside the per-node
+  clocked-block loop, producing O(nodes × calls) duplicate Verilog lines. They
+  are now emitted once per call node.
+- Swift dynamic and large constant copies/allocation zeroing are shared
+  capability calls instead of per-call-site unrolled memory loops; on the
+  generic-protocol RTL fixture this reduced generated Verilog from 6,240 lines
+  to 3,437 lines, Verilator build time from ~15s to ~8s, and iCE40 Yosys time
+  from ~27s to ~18s. `tests/performance/rtl_budgets.py` pins these ceilings
+  together with the field/COW fixture (1,234 Verilog lines, ~6s Yosys).
+- `OP_BREAKPOINT` now has a Verilog lowering (terminal error state with result
+  `-1`), so allocation traps are not silently miscompiled in RTL.
 
 ## Where this is going
 

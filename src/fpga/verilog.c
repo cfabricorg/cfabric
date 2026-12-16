@@ -1711,6 +1711,11 @@ static void emit_verilog_core(const IPCore *core) {
                 explicit_jump = true;
                 break;
             }
+            case OP_BREAKPOINT:
+                v_printf("                next_result = -32'sd1;\n");
+                v_printf("                next_state = ST_DONE;\n");
+                explicit_jump = true;
+                break;
             case OP_RET:
                 if (num_self_calls > 0) {
                     v_printf("                if (rec_base == 32'd0) begin\n");
@@ -2122,13 +2127,15 @@ static void emit_verilog_core(const IPCore *core) {
                 v_printf("`endif\n");
             }
         }
-        for (uint32_t k = 0; k < num_call_nodes; k++) {
-            uint32_t ci = call_nodes[k];
-            uint32_t cid = (uint32_t)g_cf.nodes[ci].imm;
-            if (s_cross_bb[ci]) {
-                v_printf("            if (state == ST_CALL_%u && call_%u_done) r_w%u <= call_%u_result;\n",
-                         ci, cid, ci, cid);
-            }
+    }
+    /* Call results are cross-block registers like any other value. Emit the
+     * updates once, not once per node in the core. */
+    for (uint32_t k = 0; k < num_call_nodes; k++) {
+        uint32_t ci = call_nodes[k];
+        uint32_t cid = (uint32_t)g_cf.nodes[ci].imm;
+        if (s_cross_bb[ci]) {
+            v_printf("            if (state == ST_CALL_%u && call_%u_done) r_w%u <= call_%u_result;\n",
+                     ci, cid, ci, cid);
         }
     }
     v_printf("        end\n");

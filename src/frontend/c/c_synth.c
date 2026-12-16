@@ -2346,7 +2346,8 @@ static void define_runtime_capability(CfRtCap cap, CfStr name) {
     c->is_static  = 1;
     /* A port capability must survive as a call: the Verilog emitter turns the
      * call into handshake port drives, which inlining would erase. */
-    c->no_inline  = cf_rt_cap_kind(cap) == CF_RT_KIND_PORT;
+    c->no_inline  = cf_rt_cap_kind(cap) == CF_RT_KIND_PORT ||
+                    cf_rt_cap_keep_call(cap);
     {
         uint8_t bits = 64;
         bool uns = false;

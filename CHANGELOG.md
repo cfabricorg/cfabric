@@ -22,6 +22,18 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Phase 2 shared block memory and RTL scaling (items 1–2)**:
+  added reusable `cfrt_pool8_alloc` (bounded 8-byte-aligned word arena),
+  `cfrt_block_copy8` and `cfrt_block_fill8` runtime capabilities, with helper
+  cores that stay out of the inline pass and work across native, Wasm and RTL.
+  Swift's object/field arenas and dynamic/large constant copies now use these
+  shared helpers, with explicit `OP_BREAKPOINT` traps on arena exhaustion;
+  existing `cfrt_pool_*` keeps its documented four-byte ABI. Added Verilog
+  lowering for `OP_BREAKPOINT` and fixed an O(nodes × calls) duplicate
+  call-result update loop in `src/fpga/verilog.c`. Added capability tests and
+  `tests/performance/rtl_budgets.py` (`make test-rtl-budgets`) with fixtures;
+  the generic-protocol RTL fixture fell from 6,240 to 3,437 Verilog lines and
+  Yosys synthesis from ~27s to ~18s.
 - **Swift S13b generic protocol methods and defaults**: protocol requirements
   may declare generic methods with protocol bounds, same-type equalities and
   associated-type specialization; protocol extensions may provide matching

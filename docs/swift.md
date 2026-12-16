@@ -97,7 +97,11 @@ S2 additions:
   optionals and `.some(...)`/nil values; dynamic dispatch through a type tag
   plus pointer, selecting the conforming method at runtime. Class values carry
   their object pointer; struct/enum protocol values are boxed in the bounded
-  object arena when converted, then loaded back for dispatch. S4c adds
+  object arena when converted, then loaded back for dispatch. Both the object
+  and field arenas are bounded 64-bit word arenas allocated through the shared
+  `cfrt_pool8_alloc` helper; copies and zero-fill use `cfrt_block_copy8` /
+  `cfrt_block_fill8`, so RTL shares one copy/fill loop per design. An exhausted
+  arena traps explicitly instead of writing past its bound. S4c adds
   `mutating` struct/enum methods (including enum whole-`self` reassignment and
   struct field updates), mutating protocol method requirements, and protocol
   property requirements `var x: T { get }` / `{ get set }` implemented by
@@ -558,7 +562,10 @@ The frontend is enabled in the Makefile build with `MICRO` containing
 
 ## Next
 
-Next: Phase 2 CFabric core work (shared dynamic block copies, RTL scaling,
-frontend diagnostics/modularization, expanded Q2 tests), or post-phase Swift
+Phase 2 core work has started: shared bounded block copy/fill and 8-byte arena
+helpers (`cfrt_block_copy8`, `cfrt_block_fill8`, `cfrt_pool8_alloc`), Swift
+migration onto them with explicit exhaustion traps, and RTL scalability fixes
+budgeted by `tests/performance/rtl_budgets.py`. Remaining Phase 2 work is
+frontend modularization/diagnostics and expanded Q2 coverage; post-phase Swift
 features (standard-library protocols, Unicode strings, live `ArraySlice`,
-closures/ARC), keeping the micro Q2 conformance gate in sync.
+closures/ARC) remain deferred.

@@ -683,6 +683,16 @@ generic implementation or default per argument vector through existing
 protocol tag dispatch and boxed/class/value receiver conventions.
 No runtime capability or backend feature is involved.
 
+Phase 2 adds shared bounded memory primitives instead of new language syntax:
+`cfrt_pool8_alloc` owns bounded 8-byte-aligned word arenas, and
+`cfrt_block_copy8` / `cfrt_block_fill8` are shared helper cores for bounded
+64-bit word copies/fills. Existing `cfrt_pool_*` keeps its four-byte ABI. Swift
+now uses these helpers for its object/field arenas and dynamic/constant
+copies, checks allocation failure through an explicit `OP_BREAKPOINT` path, and
+the Verilog backend lowers `OP_BREAKPOINT` to a terminal error state. The
+Verilog call-result update loop was de-nested from O(nodes × calls) to linear,
+and `tests/performance/rtl_budgets.py` tracks node/line/Verilator/Yosys budgets.
+
 ## What would make this plan wrong
 
 Falsifiers, so the plan can be revised rather than defended:

@@ -70,6 +70,12 @@ The front end has three lowering rules worth calling out:
   register loop (`ldp/stp` on ARM64, `rep movsq`/`stosq` on x86-64, `ld/sd` on
   RV64). This keeps big local aggregates inside the 64K-node ceiling; small
   copies stay unrolled so load-CSE and store-to-load forwarding still work.
+- **Shared bounded block memory** (`src/ir/rt_caps.c`): direct-IR frontends
+  can use `cfrt_pool8_alloc` for eight-byte-aligned word arenas and
+  `cfrt_block_copy8`/`cfrt_block_fill8` for bounded dynamic word copies/fills.
+  The block helpers are marked `keep_call` so one compact helper core is shared
+  by every call site instead of re-expanding a copy loop per use, and they
+  lower through the same netlist nodes on native, Wasm and RTL.
 - **Declaration semantics** (`c_synth.c`, `c_decl.c`): file-scope tentative
   definitions (`int g; int g = 3;`, file-scope `static`, incomplete arrays
   completed later) are linked through a replacement chain in every output

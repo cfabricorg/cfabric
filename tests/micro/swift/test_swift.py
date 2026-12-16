@@ -4180,7 +4180,12 @@ print("abc".replacingOccurrences(of: "b", with: "LONG").lowercased())
                              "-o", str(out))
                 assert r.returncode == 0, r.stderr
                 rtl = out.read_text()
-                assert "module main (" in rtl and "cfrt_" not in rtl
+                allowed_caps = ("cfrt_pool8_alloc", "cfrt_block_copy8",
+                                "cfrt_block_fill8")
+                bad_caps = [ln for ln in rtl.splitlines()
+                            if ln.startswith("module cfrt_")
+                            and not any(f"module {cap} (" in ln for cap in allowed_caps)]
+                assert "module main (" in rtl and not bad_caps, bad_caps
                 if recursive:
                     assert "rec_mem" in rtl, "the recursive call stack was not emitted"
                 obj = Path(tmp) / f"obj_{name}"
