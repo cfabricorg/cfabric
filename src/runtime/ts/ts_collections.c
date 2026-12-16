@@ -226,8 +226,16 @@ static void cf_ts_table_spread(CfTsAny *out, TsTable *t) {
     }
 }
 
+static CfTsAny *cf_ts_collection_protos[4];
+
+static CfTsAny *cf_ts_collection_proto(int kind) {
+    if (!cf_ts_collection_protos[kind]) cf_ts_collection_protos[kind] = __cf_ts_any_object();
+    return __cf_ts_any_retain(cf_ts_collection_protos[kind]);
+}
+
 CfTsAny *__cf_ts_collection(long long kind, CfTsAny *source) {
     CfTsAny *box = cf_ts_table_box();
+    ((TsAggregate *)box)->prototype = cf_ts_collection_proto(kind);
     TsTable *table = ((TsAggregate *)box)->table;
     table->set = (kind & 1) != 0;
     table->weak = (kind & 2) != 0;

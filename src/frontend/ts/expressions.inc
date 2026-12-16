@@ -143,7 +143,8 @@ static TsValue operand(TsParser *p) {
             if (cf_str_eq(name.text, CF_STR_LIT("require")) && take(p, '(')) return require_value(p);
             if (cf_str_eq(name.text, CF_STR_LIT("exports")) && files[p->file].exports_slot)
                 return namespace_value(p, p->file);
-            if (intrinsic_name(name.text) && !(cf_str_eq(name.text, CF_STR_LIT("Array")) && p->lex.token.kind == '.'))
+            if (collection_kind(name.text) >= 0 ||
+                (intrinsic_name(name.text) && !(cf_str_eq(name.text, CF_STR_LIT("Array")) && p->lex.token.kind == '.')))
                 return intrinsic_value(p, name.text);
             if (js_class_file(files[p->file].path) && !known_global(name.text)) return unbound_name(p, name);
         }

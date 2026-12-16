@@ -94,6 +94,14 @@ static CfTsAny *cf_ts_symbol(void) {
     return cf_ts_box_owned_string(key);
 }
 
+static int cf_ts_collection_kind(const CfTsString *op) {
+    if (cf_ts_node_equal(op, "Map")) return 0;
+    if (cf_ts_node_equal(op, "Set")) return 1;
+    if (cf_ts_node_equal(op, "WeakMap")) return 2;
+    if (cf_ts_node_equal(op, "WeakSet")) return 3;
+    return -1;
+}
+
 static CfTsAny *cf_ts_global_call(CfTsAny *name, CfTsAny *self, CfTsAny *args) {
     const CfTsString *op = name->as.string;
     CfTsAny *arg = cf_ts_argument(args, 0), *second = cf_ts_argument(args, 1);
@@ -184,6 +192,8 @@ static CfTsAny *cf_ts_global_call(CfTsAny *name, CfTsAny *self, CfTsAny *args) {
             self->tag == CF_TS_BOOLEAN ? "[object Boolean]" : "[object Object]";
         return cf_ts_box_owned_string(cf_ts_node_text(kind));
     }
+    int kind = cf_ts_collection_kind(op);
+    if (kind >= 0 && self->tag == CF_TS_OBJECT) return __cf_ts_collection(kind, arg);
     return cf_ts_type_error("invalid builtin call");
 }
 
@@ -194,7 +204,10 @@ CfTsAny *__cf_ts_intrinsic(CfTsString *name) {
     CfTsAny *key = __cf_ts_any_from_string(name);
     CfTsAny *fn = __cf_ts_closure(cf_ts_global_call, key);
     cf_ts_hidden_field(fn, "name", key);
-    if (cf_ts_node_equal(name, "Date")) {
+    int kind = cf_ts_collection_kind(name);
+    if (kind >= 0) {
+        cf_ts_hidden_field(fn, "prototype", cf_ts_collection_proto(kind));
+    } else if (cf_ts_node_equal(name, "Date")) {
         cf_ts_date_proto = __cf_ts_any_object();
         cf_ts_builtin_method(cf_ts_date_proto, "getTime", cf_ts_date_method);
         cf_ts_builtin_method(cf_ts_date_proto, "valueOf", cf_ts_date_method);

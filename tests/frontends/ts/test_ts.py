@@ -2643,6 +2643,14 @@ def test_collection_helpers():
 
 
 def test_collections():
+    run("--lang=ts", "-e", """
+        const ctor = Map;
+        const m = new ctor([["x", 2]]);
+        console.log(m instanceof Map, m instanceof Set, m.get("x"));
+        console.log(new Set() instanceof Set, new Map() instanceof ctor, {} instanceof Map);
+        console.log(new WeakMap() instanceof WeakMap, new WeakSet() instanceof Set);
+        console.log(Object.getPrototypeOf(m) === Map.prototype, m.keys() instanceof Map);
+    """, stdout="true false 2\ntrue true false\ntrue false\ntrue false\n")
     source = """
         function run() {
             const orig = {ids:[1, 2]};
