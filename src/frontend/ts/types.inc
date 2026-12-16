@@ -54,6 +54,17 @@ static bool error_name(CfStr name) {
 static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool allow_int32) {
     TsToken tok = p->lex.token;
     if (allow_void && take(p, TS_VOID)) return TY_VOID;
+    if (!native_spec && take(p, TS_TYPEOF)) {
+        if (!take(p, TS_THIS)) name_token(p);
+        while (take(p, '.')) name_token(p);
+        return TS_TYPE_ANY;
+    }
+    if (!native_spec && take_word(p, CF_STR_LIT("keyof"))) {
+        enter(p);
+        type_atom(p, false, false, false);
+        p->depth--;
+        return TS_TYPE_ANY;
+    }
     if (!native_spec && tok.kind == '(') {
         enter(p);
         TsLexer start = p->lex;
@@ -117,6 +128,15 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
         const TsBinding *binding = find_binding(p->file, tok.text);
         if (binding && binding->kind == TS_HANDLE_TYPE) return TS_TYPE_HANDLE;
         if (!native_spec) {
+            if (!binding && cf_str_eq(tok.text, CF_STR_LIT("Readonly")) && take(p, '<')) {
+                enter(p);
+                uint8_t inner = parse_type(p, false, false, false);
+                close_type_arguments(p);
+                p->depth--;
+                if (inner == TS_TYPE_HANDLE)
+                    cf_die(tok.line, "TypeScript: NativeHandle requires a direct binding");
+                return inner;
+            }
             if (binding && binding->kind == TS_TYPE && binding->id) return binding->id;
             if (binding && binding->kind == TS_NAMESPACE && take(p, '.')) {
                 TsToken key = name_token(p);
@@ -156,7 +176,8 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
                 p->depth--;
                 return TS_TYPE_ANY;
             }
-            if (cf_str_eq(tok.text, CF_STR_LIT("RegExpExecArray")) ||
+            if (cf_str_eq(tok.text, CF_STR_LIT("DataView")) || cf_str_eq(tok.text, CF_STR_LIT("ArrayBuffer")) ||
+                cf_str_eq(tok.text, CF_STR_LIT("RegExpExecArray")) ||
                 cf_str_eq(tok.text, CF_STR_LIT("URL")) || cf_str_eq(tok.text, CF_STR_LIT("Buffer")) ||
                 cf_str_eq(tok.text, CF_STR_LIT("Function")) || error_name(tok.text) ||
                 cf_str_eq(tok.text, CF_STR_LIT("Uint8Array")) || cf_str_eq(tok.text, CF_STR_LIT("RegExp")) ||
@@ -185,7 +206,12 @@ static uint8_t parse_type(TsParser *p, bool allow_void, bool native_spec, bool a
         if (readonly && !tuple && p->lex.token.kind != '[')
             cf_die(p->lex.token.line, "TypeScript: expected an array type after readonly");
         while (take(p, '[')) {
-            expect(p, ']', "']' in array type");
+            if (!take(p, ']')) {
+                enter(p);
+                parse_type(p, false, false, false);
+                expect(p, ']', "']' in indexed access type");
+                p->depth--;
+            }
             type = TS_TYPE_ANY;
         }
         /* Literal alternatives such as 8 | 16 | 32 have one native ABI. */

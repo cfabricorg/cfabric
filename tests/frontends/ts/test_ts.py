@@ -1429,6 +1429,14 @@ def test_default_parameters():
 
 
 def test_source_imports():
+    run("--lang=ts", "-e", """
+        type Snapshot = {regs: Readonly<Record<string, number>>};
+        const values: Snapshot["regs"] = {x0: 42};
+        function read(map: typeof values, key: keyof typeof values): Readonly<number> {
+            return map[key];
+        }
+        function main(): number { return read(values, "x0"); }
+    """, expected=42)
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         lib = root / "math.ts"
