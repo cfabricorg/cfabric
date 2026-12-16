@@ -71,7 +71,12 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
         skip_type_group(p, '(', ')');
         uint8_t result = TS_TYPE_ANY;
         if (take(p, TS_ARROW)) {
+            /* The callback's own signature is lowered at its declaration.
+             * Its annotation may name interfaces declared later in the file. */
+            bool syntax = p->syntax_only;
+            p->syntax_only = true;
             parse_type(p, true, false, false);
+            p->syntax_only = syntax;
         } else {
             p->lex = start;
             advance(&p->lex);

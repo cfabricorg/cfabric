@@ -1471,6 +1471,13 @@ def test_default_parameters():
 
 
 def test_source_imports():
+    run("--lang=ts", "-e", """
+        function visit(at: (addr: number) => Fact | undefined): number {
+            return at(40)?.value ?? 0;
+        }
+        interface Fact { value: number; }
+        function main(): number { return visit((addr: number) => ({value: addr + 2})); }
+    """, expected=42)
     predicate = """
         type Value = number | undefined;
         function known(x: Value): x is number { return x !== undefined; }
