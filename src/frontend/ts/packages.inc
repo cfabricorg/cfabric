@@ -11,7 +11,7 @@ static bool ts_source_file(const char *candidate, char *out) {
 static bool ts_source_path(const char *base, char *out, int line) {
     size_t n = strlen(base);
     char file[PATH_MAX];
-    if (n + sizeof("/index.ts") > sizeof(file)) cf_die(line, "TypeScript: module path is too long");
+    if (n + sizeof("/index.ts") > sizeof(file)) ts_die(line, "module path is too long");
     memcpy(file, base, n + 1);
     /* TS sources conventionally spell sibling imports using their output
      * extension. Fall back to an actual JS source if there is no TS sibling. */
@@ -32,7 +32,7 @@ static bool ts_source_path(const char *base, char *out, int line) {
 /* package.json uses the same quoted keys and delimiters as an object literal.
  * Skip unrelated values, including objects with their own "main" fields. */
 static void manifest_skip(TsParser *p) {
-    if (!p->lex.token.kind) cf_die(p->lex.token.line, "TypeScript: incomplete package.json");
+    if (!p->lex.token.kind) ts_die(p->lex.token.line, "incomplete package.json");
     if (take(p, '-')) {
         expect(p, TS_NUM, "a number in package.json");
         return;
@@ -80,7 +80,7 @@ static CfStr manifest_export(TsParser *p, CfStr subpath, CfStr condition) {
 static CfStr package_entry(TsParser *p, const char *dir, CfStr spec, CfStr subpath, int line, CfStr condition) {
     char name[PATH_MAX];
     int n = snprintf(name, sizeof(name), "%s/package.json", dir);
-    if (n < 0 || (size_t)n >= sizeof(name)) cf_die(line, "TypeScript: package path is too long");
+    if (n < 0 || (size_t)n >= sizeof(name)) ts_die(line, "package path is too long");
     FILE *input = fopen(name, "rb");
     if (!input) return subpath.len ? subpath : CF_STR_LIT("index");
     /* This slice only needs to survive until the entry path has been copied.
@@ -91,7 +91,7 @@ static CfStr package_entry(TsParser *p, const char *dir, CfStr spec, CfStr subpa
     bool failed = ferror(input);
     fclose(input);
     if (failed || size == capacity || memchr(text, 0, size))
-        cf_die(line, "TypeScript: cannot read '%s'", name);
+        ts_die(line, "cannot read '%s'", name);
     text[size] = 0;
 
     TsLexer saved = p->lex;
@@ -117,9 +117,9 @@ static CfStr package_entry(TsParser *p, const char *dir, CfStr spec, CfStr subpa
     p->lex = saved;
     g_cf.diagnostic_file = previous;
     if (!has_exports) return subpath.len ? subpath : main;
-    if (!target.len) cf_die(line, "TypeScript: no matching package export for '%.*s'", CF_STR_FMT(spec));
+    if (!target.len) ts_die(line, "no matching package export for '%.*s'", CF_STR_FMT(spec));
     if (target.len < 3 || memcmp(target.ptr, "./", 2))
-        cf_die(line, "TypeScript: invalid package export for '%.*s'", CF_STR_FMT(spec));
+        ts_die(line, "invalid package export for '%.*s'", CF_STR_FMT(spec));
     return target;
 }
 
@@ -140,21 +140,21 @@ static void resolve_module(TsParser *p, CfStr spec, int line, char *out, CfStr c
     char dir[PATH_MAX], candidate[PATH_MAX];
     if (!spec.len || spec.len >= PATH_MAX || memchr(spec.ptr, '\\', spec.len) ||
         memchr(spec.ptr, ':', spec.len) || spec.ptr[0] == '/')
-        cf_die(line, "TypeScript: invalid module path '%.*s'", CF_STR_FMT(spec));
+        ts_die(line, "invalid module path '%.*s'", CF_STR_FMT(spec));
     const char *slash = source ? strrchr(source, '/') : NULL;
     if (slash) {
         size_t len = slash - source;
-        if (len >= sizeof(dir)) cf_die(line, "TypeScript: module path is too long");
+        if (len >= sizeof(dir)) ts_die(line, "module path is too long");
         memcpy(dir, source, len);
         dir[len] = 0;
-    } else if (!realpath(".", dir)) cf_die(line, "TypeScript: cannot resolve current directory");
+    } else if (!realpath(".", dir)) ts_die(line, "cannot resolve current directory");
 
     if ((spec.len >= 2 && !memcmp(spec.ptr, "./", 2)) ||
         (spec.len >= 3 && !memcmp(spec.ptr, "../", 3))) {
         int n = snprintf(candidate, sizeof(candidate), "%s/%.*s", dir, CF_STR_FMT(spec));
-        if (n < 0 || (size_t)n >= sizeof(candidate)) cf_die(line, "TypeScript: module path is too long");
+        if (n < 0 || (size_t)n >= sizeof(candidate)) ts_die(line, "module path is too long");
         if (ts_source_path(candidate, out, line)) return;
-        cf_die(line, "TypeScript: cannot resolve module '%s'", candidate);
+        ts_die(line, "cannot resolve module '%s'", candidate);
     }
 
     /* A scoped package consumes two components before its subpath. */
@@ -163,26 +163,26 @@ static void resolve_module(TsParser *p, CfStr spec, int line, char *out, CfStr c
     for (; end < spec.len; end++)
         if (spec.ptr[end] == '/' && !--components) break;
     if (components > 1 || spec.ptr[0] == '.' || !package_segments(spec))
-        cf_die(line, "TypeScript: invalid package name '%.*s'", CF_STR_FMT(spec));
+        ts_die(line, "invalid package name '%.*s'", CF_STR_FMT(spec));
     CfStr subpath = end == spec.len ? (CfStr){0} : cf_str(spec.ptr + end + 1, spec.len - end - 1);
     for (;;) {
         int n = snprintf(candidate, sizeof(candidate), "%s/node_modules/%.*s", dir, (int)end, spec.ptr);
-        if (n < 0 || (size_t)n >= sizeof(candidate)) cf_die(line, "TypeScript: package path is too long");
+        if (n < 0 || (size_t)n >= sizeof(candidate)) ts_die(line, "package path is too long");
         struct stat st;
         if (!stat(candidate, &st) && S_ISDIR(st.st_mode)) {
             CfStr entry = package_entry(p, candidate, spec, subpath, line, condition);
             if (entry.len >= 2 && !memcmp(entry.ptr, "./", 2)) entry = cf_str(entry.ptr + 2, entry.len - 2);
             if (!package_segments(entry) || memchr(entry.ptr, '\\', entry.len))
-                cf_die(line, "TypeScript: invalid package entry for '%.*s'", CF_STR_FMT(spec));
+                ts_die(line, "invalid package entry for '%.*s'", CF_STR_FMT(spec));
             int added = snprintf(candidate + n, sizeof(candidate) - n, "/%.*s", CF_STR_FMT(entry));
             if (added < 0 || (size_t)added >= sizeof(candidate) - n)
-                cf_die(line, "TypeScript: package path is too long");
+                ts_die(line, "package path is too long");
             if (ts_source_path(candidate, out, line)) return;
-            cf_die(line, "TypeScript: cannot resolve package entry '%s'", candidate);
+            ts_die(line, "cannot resolve package entry '%s'", candidate);
         }
         char *parent = strrchr(dir, '/');
         if (!parent) break;
         *parent = 0;
     }
-    cf_die(line, "TypeScript: cannot resolve package '%.*s' in node_modules", CF_STR_FMT(spec));
+    ts_die(line, "cannot resolve package '%.*s' in node_modules", CF_STR_FMT(spec));
 }

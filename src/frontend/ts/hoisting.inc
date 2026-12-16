@@ -23,7 +23,7 @@ static void hoist_variable(TsParser *p, TsToken name) {
 static void record_local_function(TsParser *p, TsLexer start) {
     TsHoists *h = p->hoists;
     if (h->count == sizeof(h->functions) / sizeof(*h->functions))
-        cf_die(start.token.line, "TypeScript: too many local functions");
+        ts_die(start.token.line, "too many local functions");
     h->functions[h->count++] = start;
 }
 

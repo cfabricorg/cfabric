@@ -42,9 +42,9 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
         if (id < 0 && is_emitter_class(receiver.class_id) && event_method(p, receiver, method, &event)) return event;
         if (id < 0 && is_collection_class(receiver.class_id) &&
             collection_method(p, receiver, method, &event, true)) return event;
-        if (id < 0) cf_die(method.line, "TypeScript: unknown instance method '%.*s'", CF_STR_FMT(method.text));
+        if (id < 0) ts_die(method.line, "unknown instance method '%.*s'", CF_STR_FMT(method.text));
         if (cf_str_eq(method.text, CF_STR_LIT("constructor")))
-            cf_die(method.line, "TypeScript: use new to invoke a constructor");
+            ts_die(method.line, "use new to invoke a constructor");
         if (p->lex.token.kind == TS_SPREAD) return call_property(p, receiver, method);
         return call_arguments(p, method, OP_CORE_CALL, id, &receiver);
     }
@@ -170,7 +170,7 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
         args[0] = coerce(p, method.line, TS_TYPE_ANY, receiver);
         if (variable(p, CF_STR_LIT("Boolean")) || find_binding(p->file, CF_STR_LIT("Boolean")) ||
             !take_word(p, CF_STR_LIT("Boolean")))
-            cf_die(method.line, "TypeScript: only filter(Boolean) is supported");
+            ts_die(method.line, "only filter(Boolean) is supported");
         helper = CF_STR_LIT("__cf_ts_array_filter_boolean");
         result = TS_TYPE_ANY;
     } else if (cf_str_eq(method.text, CF_STR_LIT("toLowerCase")) ||
@@ -190,7 +190,7 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
         } else if (cf_str_eq(method.text, CF_STR_LIT("trim"))) {
             helper = CF_STR_LIT("__cf_ts_string_trim");
         } else {
-            cf_die(method.line, "TypeScript: unsupported method '%.*s'", CF_STR_FMT(method.text));
+            ts_die(method.line, "unsupported method '%.*s'", CF_STR_FMT(method.text));
         }
     }
     if (count > 1 || result == TS_TYPE_ANY) take(p, ',');
@@ -265,7 +265,7 @@ static TsValue member_access(TsParser *p, TsValue value, bool assign, int prefix
         } else if (optional || take(p, '.')) {
             TsToken name = p->lex.token;
             if (name.kind != TS_NAME && !name_start(*name.text.ptr))
-                cf_die(name.line, "TypeScript: expected a property name after '.'");
+                ts_die(name.line, "expected a property name after '.'");
             advance(&p->lex);
             if (take(p, '(')) {
                 value = call_method(p, value, name);
@@ -291,7 +291,7 @@ static TsValue member_access(TsParser *p, TsValue value, bool assign, int prefix
         }
         value = call_builtin(p, CF_STR_LIT("__cf_ts_any_get"), TS_TYPE_ANY, args, 2);
     }
-    if (prefix) cf_die(p->lex.token.line, "TypeScript: invalid update target");
+    if (prefix) ts_die(p->lex.token.line, "invalid update target");
     if (result != WIRE_NONE) {
         write_slot(p, coerce(p, p->lex.token.line, TS_TYPE_ANY, value), result);
         branch(p, OP_LABEL, WIRE_NONE, end);
@@ -311,7 +311,7 @@ static TsValue parse_json_call(TsParser *p) {
         helper = CF_STR_LIT("__cf_ts_json_stringify");
         input = TS_TYPE_ANY;
     } else {
-        cf_die(method.line, "TypeScript: JSON supports parse() and stringify()");
+        ts_die(method.line, "JSON supports parse() and stringify()");
     }
     expect(p, '(', "'(' before JSON argument");
     TsValue arg = coerce(p, method.line, input, expression(p, 1));
@@ -390,7 +390,7 @@ static TsValue parse_math_call(TsParser *p) {
     }
     bool maximum = cf_str_eq(method.text, CF_STR_LIT("max"));
     if (!maximum && !cf_str_eq(method.text, CF_STR_LIT("min")))
-        cf_die(method.line, "TypeScript: unsupported Math method");
+        ts_die(method.line, "unsupported Math method");
     expect(p, '(', "'(' after Math method");
     TsValue direction = ts_value(TY_BOOL, constant(p, FLAG_BOOL | FLAG_NONNEG, maximum));
     TsValue result = number_value(p, maximum ? -INFINITY : INFINITY);
@@ -433,7 +433,7 @@ static TsValue call_arguments(TsParser *p, TsToken name, uint8_t kind, int id, c
                 continue;
             }
             if (count == sig.count)
-                cf_die(name.line, "TypeScript: too many arguments to '%.*s'", CF_STR_FMT(name.text));
+                ts_die(name.line, "too many arguments to '%.*s'", CF_STR_FMT(name.text));
             TsValue arg = expression(p, 1);
             uint8_t type = g_cf.param_types[sig.param_offset + count].base;
             args[count] = count >= required ? materialize(p, arg)
@@ -447,7 +447,7 @@ static TsValue call_arguments(TsParser *p, TsToken name, uint8_t kind, int id, c
             args[count++] = empty_value(p, false);
     }
     if (count < required)
-        cf_die(name.line, "TypeScript: too few arguments to '%.*s'", CF_STR_FMT(name.text));
+        ts_die(name.line, "too few arguments to '%.*s'", CF_STR_FMT(name.text));
     /* Evaluate all explicit arguments before any default expressions. */
     for (unsigned i = required; i < count; i++) {
         TsValue arg = apply_default(p, args[i], defaults[fn->first_default + i - required],
@@ -483,7 +483,7 @@ static TsValue number_member(TsParser *p) {
     bool finite = cf_str_eq(method.text, CF_STR_LIT("isFinite"));
     bool nan = cf_str_eq(method.text, CF_STR_LIT("isNaN"));
     if (!safe && !finite && !nan && !cf_str_eq(method.text, CF_STR_LIT("isInteger")))
-        cf_die(method.line, "TypeScript: unsupported Number member '%.*s'", CF_STR_FMT(method.text));
+        ts_die(method.line, "unsupported Number member '%.*s'", CF_STR_FMT(method.text));
     expect(p, '(', "'(' after Number method");
     TsValue args[2];
     args[0] = p->lex.token.kind == ')' ? empty_value(p, false) : expression(p, 1);
@@ -616,7 +616,7 @@ static TsValue object_method(TsParser *p) {
     }
     bool query = cf_str_eq(method.text, CF_STR_LIT("isFrozen"));
     if (!query && !cf_str_eq(method.text, CF_STR_LIT("freeze")))
-        cf_die(method.line, "TypeScript: unsupported Object method '%.*s'", CF_STR_FMT(method.text));
+        ts_die(method.line, "unsupported Object method '%.*s'", CF_STR_FMT(method.text));
     expect(p, '(', "'(' after Object method");
     TsValue arg = p->lex.token.kind == ')' ? empty_value(p, false) : materialize(p, expression(p, 1));
     take(p, ',');
@@ -633,7 +633,7 @@ static TsValue bigint_width(TsParser *p) {
     TsToken method = name_token(p);
     bool is_signed = cf_str_eq(method.text, CF_STR_LIT("asIntN"));
     if (!is_signed && !cf_str_eq(method.text, CF_STR_LIT("asUintN")))
-        cf_die(method.line, "TypeScript: expected BigInt.asIntN or BigInt.asUintN");
+        ts_die(method.line, "expected BigInt.asIntN or BigInt.asUintN");
     expect(p, '(', "'(' after BigInt method");
     TsValue args[3];
     args[0] = coerce(p, method.line, TY_F64, expression(p, 1));
@@ -727,15 +727,15 @@ static TsValue parse_call(TsParser *p, TsToken name) {
              * and calls in module initializers need runtime cycle handling. */
             if (forward && item && (item->kind != TS_FUNC ||
                 (g_cf.main_core_id >= 0 && p->core == &g_cf.cores[g_cf.main_core_id])))
-                cf_die(member.line, "TypeScript: circular namespace import requires a deferred function call");
-            if (!item) cf_die(member.line, "TypeScript: '%.*s' is not exported by '%.*s'",
+                ts_die(member.line, "circular namespace import requires a deferred function call");
+            if (!item) ts_die(member.line, "'%.*s' is not exported by '%.*s'",
                               CF_STR_FMT(member.text), CF_STR_FMT(name.text));
         } while (item->kind == TS_NAMESPACE && take(p, '.'));
         if (item->kind == TS_CLASS_DECL) return class_reference(p, item->id);
         if (item->kind == TS_BUILTIN) return item->lower(p, item->id, member.line);
         if (global_binding(item))
             return retain_value(p, global_value(p, item->id));
-        if (item->kind != TS_FUNC) cf_die(member.line, "TypeScript: expected an exported function or constant");
+        if (item->kind != TS_FUNC) ts_die(member.line, "expected an exported function or constant");
         if (p->lex.token.kind != '(') return function_value(p, item->id);
         name = member;
         id = (int)item->id;
@@ -748,14 +748,14 @@ static TsValue parse_call(TsParser *p, TsToken name) {
         if (!binding && cf_str_eq(name.text, CF_STR_LIT("Object"))) return object_method(p);
         if (!module && cf_str_eq(name.text, CF_STR_LIT("JSON"))) return parse_json_call(p);
         if (!module && cf_str_eq(name.text, CF_STR_LIT("Math"))) return parse_math_call(p);
-        if (!module) cf_die(name.line, "TypeScript: unknown native module '%.*s'", CF_STR_FMT(name.text));
+        if (!module) ts_die(name.line, "unknown native module '%.*s'", CF_STR_FMT(name.text));
         name = name_token(p);
         id = find_method(module, name);
-        if (id < 0) cf_die(name.line, "TypeScript: unknown native method '%.*s'", CF_STR_FMT(name.text));
+        if (id < 0) ts_die(name.line, "unknown native method '%.*s'", CF_STR_FMT(name.text));
         kind = OP_EXTERN_CALL;
     } else {
         id = find_function(p->file, name.text);
-        if (id < 0) cf_die(name.line, "TypeScript: unknown function '%.*s'", CF_STR_FMT(name.text));
+        if (id < 0) ts_die(name.line, "unknown function '%.*s'", CF_STR_FMT(name.text));
     }
     expect(p, '(', "'(' before arguments");
     if (kind == OP_CORE_CALL && functions[id].dynamic) {

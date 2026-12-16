@@ -3,7 +3,7 @@ static void utf8_encoding(TsParser *p) {
     int line = p->lex.token.line;
     CfStr enc = string_text(p, "a literal UTF-8 encoding");
     if (!cf_str_eq(enc, CF_STR_LIT("utf8")) && !cf_str_eq(enc, CF_STR_LIT("utf-8")))
-        cf_die(line, "TypeScript: only 'utf8' and 'utf-8' encodings are supported");
+        ts_die(line, "only 'utf8' and 'utf-8' encodings are supported");
     take(p, ',');
 }
 
@@ -20,7 +20,7 @@ static TsValue parse_buffer_call(TsParser *p) {
     bool from = cf_str_eq(method.text, CF_STR_LIT("from"));
     bool concat = cf_str_eq(method.text, CF_STR_LIT("concat"));
     if (!alloc && !from && !concat && !cf_str_eq(method.text, CF_STR_LIT("isBuffer")))
-        cf_die(method.line, "TypeScript: unsupported Buffer method '%.*s'", CF_STR_FMT(method.text));
+        ts_die(method.line, "unsupported Buffer method '%.*s'", CF_STR_FMT(method.text));
     TsValue args[2];
     expect(p, '(', "'(' before Buffer arguments");
     args[0] = coerce(p, method.line, alloc ? TY_F64 : TS_TYPE_ANY, expression(p, 1));

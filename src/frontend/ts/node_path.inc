@@ -48,5 +48,5 @@ static TsValue parse_path_call(TsParser *p, uint32_t method, int line) {
     case PATH_PARSE: return call_builtin(p, CF_STR_LIT("__cf_ts_path_parse"), TS_TYPE_ANY, args, 1);
     case PATH_RELATIVE: return call_builtin(p, CF_STR_LIT("__cf_ts_path_relative"), TS_TYPE_STRING, args, 2);
     }
-    cf_die(line, "TypeScript: invalid node:path method");
+    ts_die(line, "invalid node:path method");
 }

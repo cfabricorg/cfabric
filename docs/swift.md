@@ -1,0 +1,627 @@
+# The Swift frontend (S1 + S2)
+
+`src/frontend/swift/swift.c` lowers a Swift subset directly to CFabric IR: no
+generated C and no VM. Each `func` becomes a CFabric core, each parameter or
+local is a flop slot (a struct occupies one slot per flattened field),
+`if`/`while`/`switch` become labels and branches, and calls are ordinary
+`OP_CORE_CALL` / `OP_ARG` nodes. `Int` is 64-bit like `swiftc`, so checksums
+compare directly.
+
+```sh
+cfabric bench/swift/fib.swift        # 832040
+cfabric --lang=swift -e 'var i = 0; var s = 0; while i < 10 { s = s + i; i = i + 1 }; print(s)'
+cfabric --verilog --tb --lang=swift -e 'func fact(_ n: Int) -> Int { if n < 2 { return 1 }; return n * fact(n - 1) }; print(fact(10))'
+```
+
+## Subset
+
+S1 (the five benchmark kernels use only this):
+
+- top-level `func name(_ a: Int, ...) -> Int { ... }` (or unlabeled `a: Int`)
+- `let` / `var` with reassignment, `if`/`else` (and `else if`), `while`, `return`
+- integer literals, `true`/`false`, `+ - * / %`, comparisons, unary `-`/`!`,
+  parentheses; comparisons and logical `!` produce `Bool`, arithmetic requires
+  `Int`, and conditions require `Bool`
+- top-level statements, `print(expr)` (`Int` with `%lld`, `Bool` as
+  `true`/`false`)
+- recursive calls
+
+S2 additions:
+
+- `switch` on `Int`, enums and optionals: `case 0:`, `case 1, 2:`,
+  `case -1:`, `case .red:`, `case .circle(let r):`, `case nil:`,
+  `case .none:`, `case .some(let x):`, `case let x?:`, `case 1?:`,
+  `default:` (must be last), `break` (also breaks `while`). There is no
+  implicit fallthrough. Optional payload patterns bind the unwrapped value
+  (including struct/tuple payloads); optional literal patterns match a scalar
+  `Int` payload. Pattern matching is recursive, so nested payloads such as
+  `.some(.just(let v))`, `.some(nil)`, `.some(.some(let v))` and
+  `.some((let a, let b))` work through nested enums, optionals and tuples.
+- short-circuit `&&` and `||`: lowered through control-flow blocks so the
+  right-hand operand is evaluated only when needed, including chained and
+  nested expressions.
+- `enum`: payload-free cases (`enum Color { case red, green, blue }`, values
+  sequential, `Color.red` / `.red` produce enum-typed scalars) and payload
+  cases (`enum Shape { case none; case circle(Int); case rect(Int, Int) }`).
+  Construct with `Shape.circle(4)` or `.circle(4)`; switch patterns bind the
+  payload with `case .circle(let r):` or `case let .rect(w, h):` (positional or
+  labeled fields). A payload enum is laid out as a tag wire plus the largest
+  case payload, so the discriminant and payload cross calls/returns/fields like
+  any other flattened aggregate.
+- optionals: `Int?`, nested `Int??`, enum/struct/tuple optionals, `nil`,
+  `.some(expr)` / `.none` constructors (including `.some(nil)`,
+  `.some(.none)` and nested `.some(.some(v))`), single or comma-separated
+  `if let`/`if var` clauses (`if let x = a, let y = b, x > 0 { ... }`) with
+  tuple destructuring (`if let (a, b) = pairOpt(n)`, nested patterns and `_`),
+  `while let` / `while var` clauses with the same bindings and boolean
+  conditions, postfix `!` force-unwrap, `x ?? fallback`, `== nil`/`!= nil` and
+  optional equality, optional function parameters and returns. Unqualified
+  `.none` resolves to optional nil, or to a payload-free enum `none` case when
+  the target is that enum; enum cases named `some`/`none` can always be
+  qualified (`Enum.some` / `Enum.none`). Clauses evaluate left to right and stop
+  on the first failure. An optional is a tag wire plus the flattened payload
+  wires, so `Int.min` is a normal value; force-unwrapping nil does not trap.
+  S11a adds optional `String`/`[Int]` values across locals, parameters,
+  returns, methods, protocols, generic fields and stored fields/enum payloads:
+  payloads get private bounded storage like other aggregate values, optional
+  `==`/`!=` compares String/array contents, `??` handles optional or non-optional
+  fallbacks, and printing quotes nested String payloads. S12a extends this to
+  arbitrary nested optional chains (`String??`, `[Int]??`, including
+  `.some(nil)`/`.some(.some(v))`, nested bindings and equality) with recursive
+  tag storage and payload copy masks; optional aggregate fields in actors
+  remain diagnosed.
+- flattened value-semantics structs: `struct Point { var x: Int; var y: Int }`,
+  memberwise initializer `Point(x: 1, y: 2)` (labels or positional),
+  field read and nested field assignment (`p.x = 5`, `r.a.x = 7`),
+  whole-struct copy/assignment, passing a struct by value to a function,
+  returning a struct by value (and fields may themselves be nested structs,
+  enums or optionals). Any aggregate whose flattened shape has more than one
+  wire is returned through a transient global return buffer: the callee stores
+  its wires and returns the buffer address, and the caller immediately loads
+  them into SSA wires.
+- reference classes (S4a): `class Name { var field: Type; init(...) { self.field = ... }
+  func method(...) -> T { ... } }`, implicit `self`, field reads/writes, method
+  calls, aliasing with reference mutation (`let b = a; b.field = 10` affects
+  `a.field`), class optionals, and identity `===` / `!==`. Objects are allocated
+  from a bounded 512-word bump arena in the global data segment, with field
+  access through the existing volatile 64-bit memory path; there is no
+  deallocation or ARC. Inheritance, protocols, static/class methods and
+  default field values are not in the S4a subset and are diagnosed.
+- protocols (S4b/S4c/S4d, class/struct/enum conformers): `protocol P { func f(...) -> T
+  ... }` declarations with method requirements; `class C: P, Q { ... }`,
+  `struct S: P { ... }` and `enum E: P { ... }` conformance validation (all
+  requirements must match signatures); methods on structs and enums
+  (`p.area()`, `k.describe()`, implicit flattened `self`), including
+  `mutating func` value methods with value-semantics write-back and nested
+  field receivers; protocol-typed local variables, fields, parameters, returns,
+  optionals and `.some(...)`/nil values; dynamic dispatch through a type tag
+  plus pointer, selecting the conforming method at runtime. Class values carry
+  their object pointer; struct/enum protocol values are boxed in the bounded
+  object arena when converted, then loaded back for dispatch. Both the object
+  and field arenas are bounded 64-bit word arenas allocated through the shared
+  `cfrt_pool8_alloc` helper; copies and zero-fill use `cfrt_block_copy8` /
+  `cfrt_block_fill8`, so RTL shares one copy/fill loop per design. An exhausted
+  arena traps explicitly instead of writing past its bound. S4c adds
+  `mutating` struct/enum methods (including enum whole-`self` reassignment and
+  struct field updates), mutating protocol method requirements, and protocol
+  property requirements `var x: T { get }` / `{ get set }` implemented by
+  stored class/struct fields and dispatched through the same tag switch.
+  Mutating struct/enum concrete methods return updated `self` plus the result
+  through the return buffer; mutating protocol calls and protocol property
+  setters rebox struct/enum existentials so copies keep their old value, while
+  class conformers update in place. S4d adds protocol extensions
+  `extension P { func f(...) -> T { ... } }` whose non-mutating bodies are
+  default implementations for existing requirements. A conformer may omit a
+  defaulted requirement; dispatch selects its concrete method when present and
+  otherwise calls the extension body with a protocol receiver, including
+  concrete-value calls and defaults that call other requirements on `self`.
+  `mutating` default methods, extension constraints, non-requirement extension
+  methods, `mutating` on class methods, protocol `let` properties/initializers,
+  associated types, and nested protocol property assignment are outside this
+  slice and diagnosed.
+- actors (S5b/S5c/S5d, runtime-first on the Phase G actor layer): `actor Name {
+  var field: Type; init(...) { ... }; func method(...) -> Int { ... } }`,
+  flattened stored state that persists across messages, actor-isolated fields
+  accessed via `self` inside methods, `init` with optional Int parameters,
+  methods with Int parameters returning Int (or omitting the return), and
+  top-level construction/method calls. Each construction site gets its own
+  hardware instance (up to four per actor declaration and eight total): actor
+  values carry the instance id, aliases (`let b = a`) share that instance, and
+  each instance has a dedicated mailbox and flattened state slots in the shared
+  `__actor_dispatch` FSMD. The dispatcher scans ready mailboxes from a rotating
+  cursor (the same round-robin policy as `cfrt_actor_next`), executes the
+  matching instance/method case, and replies through `cfrt_actor_send`.
+  S5d adds queued calls and correlated replies: every request carries a
+  32-bit token after its method header, and every reply echoes that token
+  before the two-word (low/high 32-bit) Int result. `async let r = c.add(1)`
+  (also accepted with an explicit initializer `await`) sends without waiting;
+  `await r` drains the shared reply mailbox into an eight-entry pending table
+  and returns that token's result, so results may be awaited out of order.
+  Synchronous `await c.add(1)` uses the same token path with one outstanding
+  call. The request is sent eagerly in source order; Swift instead starts the
+  child task when the parent next suspends, so programs that observe actor
+  state before awaiting a pending call can differ even though awaited results
+  and final state agree. A reused `async let` site (for example inside a loop)
+  waits for its previous token before overwriting the entry, and top-level
+  scope completion drains any still-unawaited calls before the dispatcher stop
+  header. The
+  reply mailbox is depth 32, enough for the eight pending entries plus a
+  synchronous call, so request backpressure never deadlocks against a full
+  reply queue. Natively the dispatcher runs in a pthread so the main script and
+  actor state machines execute concurrently; on RTL `main` and
+  `__actor_dispatch` are two pipeline kernels connected by one `cf_fifo_*`
+  mailbox per actor instance plus the reply mailbox. Actor construction and
+  method calls must be at top level, and `async let` is top-level only; actor
+  fields are isolated from the caller; calling a method on `self`, actor
+  inheritance/protocol conformance, non-Int message parameters/returns,
+  default field values and construction beyond the instance bounds are
+  diagnosed. There is no preemption, no shared-memory access to actor fields,
+  and no async task spawning beyond these serialized/correlated mailbox calls.
+- arrays (S6a/S6b/S6c/S6d/S6e/S6f): bounded `[Int]` values, array literals such as
+  `[1, 2, 3]`, explicit `[Int]` annotations, `.count`, dynamic subscript reads
+  and writes (`a[i]`, `a[i] = value`), and value-semantics copies
+  (`var b = a`, `a = b`). An array value is a pointer plus a live count;
+  literals fix a capacity up to 64 elements, while `.count` is the runtime
+  count and is not necessarily a compile-time constant. Copies materialize
+  immediately (there is no copy-on-write). Free functions can take `[Int]`
+  parameters and return `[Int]`; unless the parameter is declared `inout`
+  (S6d, below), the callee receives a private bounded copy of
+  each array parameter, return values carry pointer plus count through the
+  return buffer, and callers copy returned arrays into their own storage.
+  Per-declaration storage lives in the data arena, so arrays work at top level
+  and in ordinary functions, including inside `while` loops. Constant
+  out-of-bounds indices are diagnosed when the capacity is known; dynamic
+  out-of-bounds access has hardware/native subset semantics and tests keep
+  indices in range. Arrays in actor programs, tuple elements and optionals
+  are outside this slice and diagnosed; S9b adds array parameters/returns to
+  methods and protocol requirements and S10a/S10b add stored array fields,
+  enum payloads and protocol properties (see below). `print` of `[Int]`
+  renders `[1, 2, 3]`. S6c adds `a..<b` and
+  `a...b` ranges, `for i in range` loops, `for x in array` iteration and
+  range slices `a[lo..<hi]` / `a[lo...hi]`. Slices materialize a fresh bounded,
+  zero-based `[Int]` copy rather than Swift's index-preserving `ArraySlice`
+  view, so they can be passed to `[Int]` functions but do not keep the original
+  indices. `for-in` lowers to an index plus the existing branch/loop machinery;
+  `break` works there. Per-site storage is reused across calls, so arrays in
+  recursive functions are not part of this slice. S6d adds `inout [Int]`
+  parameters on free functions: `func f(_ a: inout [Int])` called as
+  `f(&values)`. The callee borrows the caller's pointer and live count instead
+  of taking a private copy, so element reads and writes, `.count`, `for-in`
+  and slices over the parameter observe and update the caller's storage. An
+  inout parameter can be forwarded again (`g(&a)`), and `var b = a` inside the
+  callee still makes a value copy. S6f completes the borrow: assigning a new
+  array to an inout parameter (`a = [7, 8, 9]`, `a = src`, `a = make()`) copies
+  into the caller's storage and returns the live count through the aggregate
+  return buffer, so the caller observes the new length as well as the new
+  elements, including through nested forwarding and early returns. Because a
+  callee can change the length, a variable that has been passed `&` loses its
+  literal capacity for later constant-index and slice diagnostics; those checks
+  stay best-effort. Element borrows (`&a[i]`), overlapping `&a, &a` in one call,
+  non-array inout types, and `inout` on methods, protocol requirements or
+  actors remain diagnosed. Recursive functions that only borrow their array
+  through `inout` parameters work, because the callee allocates no per-site
+  storage of its own. S6e adds the dynamic members `isEmpty`, `first`/`last`
+  (`Int?`), `contains(_:)`, and the mutating methods `append(_:)`,
+  `insert(_:at:)`, `removeLast()`, `remove(at:)` and `removeAll()`, which
+  require an array variable receiver. Appends and inserts are guarded by the
+  64-element physical storage, so growth beyond it is dropped (Swift grows the
+  array); empty or out-of-range removals and inserts are guarded no-ops that
+  return `0` where a value is needed (Swift traps). A count-changing method
+  also invalidates the literal capacity for later constant-index and slice
+  diagnostics, and mutating through an `inout` parameter updates the caller's
+  length through the S6f write-back. Mutating calls are statement-shaped; using
+  their `Void` result as a value is diagnosed.
+- strings (S7a/S7b/S7c/S7d/S7e): the `String` type with ASCII literals and the escapes
+  `\n`, `\t`, `\r`, `\0`, `\\`, `\"` and `\'`; locals, `let`/`var`
+  bindings, value-semantics copies and reassignment; `+` concatenation;
+  lexicographic `==`, `!=`, `<`, `<=`, `>` and `>=`; `.count` (characters),
+  `.isEmpty`, `.hasPrefix(...)` and `.hasSuffix(...)`. A string value is a
+  pointer plus a character count over at most 64 one-character words, like the
+  bounded array representation. Concatenation clamps to 64 characters at
+  runtime, and a constant overflow is diagnosed. String literals are ASCII
+  only; `\u{...}` escapes and strings in tuples are outside this slice and
+  diagnosed (S11a adds optional String). S10a/S10b add stored String fields,
+  enum payloads and protocol properties (see below). S7b adds string
+  output: `print` of a
+  String (literal, variable, concatenation or temporary) writes each character
+  through a per-character output loop, and the separators and trailing newline
+  of a print containing a string are written the same way, so native output
+  matches `swiftc` byte for byte. Natively the characters go through libc
+  `putchar`; in RTL the Verilog backend turns each call into a simulation-only
+  `$write("%c")`, so printed text appears on the simulator's stdout while
+  synthesized hardware drops it with no LUT or BRAM cost. Numeric prints keep
+  their `PRINTF=` diagnostic form, so a mixed print differs in RTL by design.
+  S7c lets free functions take and return `String`: each parameter receives a
+  private bounded copy at entry, returns carry pointer plus count through the
+  aggregate return buffer, and callers copy a returned string into per-call-site
+  storage so repeated calls in one expression keep their own values, and like
+  arrays, per-site storage is reused across calls so strings in recursive
+  functions are outside this slice. S7d adds
+  interpolation (`"n=\(n)"`, including nested interpolation, calls and
+  multiple parts) and the `String(Int)` decimal conversion. Interpolation
+  supports `Int` and `String` expressions; each part is concatenated with the
+  same bounded string path, and integer formatting uses the existing unsigned
+  div/mod ops, so it repeats the divider hardware cost whenever a program
+  interpolates an `Int`. `Int.min` formats correctly via unsigned division.
+  S7e adds `.contains(_:)`, ASCII `.uppercased()` and `.lowercased()`,
+  `.replacingOccurrences(of:with:)` (left-to-right non-overlapping replacement;
+  an empty pattern leaves the source unchanged), and string `+=`. All are
+  bounded memory loops and clamp results to 64 characters; case conversion only
+  transforms ASCII `a`–`z` / `A`–`Z`. `replacingOccurrences` mirrors the
+  Foundation method rather than the Swift standard library, so its tests are
+  native/RTL instead of `swiftc`-oracle cases. S9a adds String parameters and
+  returns to concrete struct/enum/class methods (including mutating methods
+  and class initializers) and to protocol requirements and default
+  implementations: each parameter receives a private bounded copy at entry
+  and returns travel through the aggregate return buffer and are copied into
+  per-call-site storage. Actor methods remain Int-only; string tuples and
+  optionals remain diagnosed, while stored fields and protocol properties are
+  added by S10a/S10b below.
+- generic free functions (S8a): `func name<T>(_ x: T) -> T { ... }` with 1–4
+  unconstrained type parameters, monomorphized per call-site type vector.
+  Parameter and return types may be a bare type parameter or a concrete type
+  (array/optional/tuple patterns containing a type parameter, `inout T`,
+  constraints, explicit `f<Int>(...)` type arguments, generic methods and
+  generic types are diagnosed). Type arguments are inferred from the concrete
+  argument types, conflicting or unbound parameters are diagnosed, and
+  instances are memoized per `(generic function, type vector)` with a cap of
+  64 instances. Generic functions may call other generics, recurse, and use a
+  type parameter anywhere a type is allowed inside the body (`var y: T`,
+  `[T]` when `T` is `Int`, etc.), with existing per-instantiation rules applying
+  to the substituted type. Because Swift's generic constraints are not in the
+  subset, operators and members are checked per instantiation rather than at
+  the generic declaration (for example `func twice<T>(_ x: T) -> T { return x + x }`
+  works for `Int` and `String` instances and fails for `Bool` through the
+  existing `+` diagnostic; `swiftc` would require a constraint on `T`). Each
+  instance is an ordinary core in the netlist, so native and RTL need no special
+  lowering, and unused generic definitions emit nothing.
+- generic methods (S8b): `func name<T>(...)` on concrete structs, enums and
+  classes, including `mutating` struct/enum methods and class methods. Type
+  arguments are inferred from the method arguments and instances are memoized
+  per `(owner method, type vector)` with the same 64-instance cap and
+  per-instantiation checking as S8a. Mutating methods reuse the existing
+  write-back and aggregate return buffer paths, class methods use the receiver
+  pointer, and recursive generic methods work through `self.method(...)`.
+  Generic methods on actors and protocol extensions (except concrete/default
+  protocol methods) and explicit method type arguments (`obj.m<Int>(...)`) are
+  diagnosed (S11b adds methods on generic types, S13a adds generic
+  initializers on classes, and S13b adds generic protocol requirements and
+  generic protocol-extension defaults). With S9a/S9b, method instances may use
+  `String` and `[Int]` parameter and return types (including for `T = String`
+  / `T = [Int]` substitutions).
+- generic types (S8c): monomorphized `struct Name<T>`, `class Name<T>` and
+  `enum Name<T>` declarations with 1–4 unconstrained type parameters. Generic
+  type applications (`Box<Int>`, `Pair<Int, Bool>`) instantiate concrete types;
+  generic struct/class constructors infer type arguments from memberwise
+  initializer or `init` arguments (`Box(value: 7)`, `Cell(5)`) or accept
+  explicit `Box<Int>(...)`; generic enum cases use explicit type arguments
+  (`Maybe<Int>.just(6)`). Fields, enum payloads, methods, mutating methods,
+  class `init` bodies and conformances are specialized per instance and emit
+  ordinary concrete methods/cores. Existing limitations apply per
+  instantiation (recursive generic layouts remain diagnosed; with S10a/S10b,
+  substituted String/array fields and enum payloads are supported alongside
+  same-type method parameters/returns and generic methods inside generic
+  types; S13a adds generic initializers), generic type arguments containing a
+  type parameter in signatures/fields, and mixed generic type parameters are
+  outside this slice.
+- constrained generics and associated types (S8d): generic type parameters on
+  free functions, methods and generic types may carry protocol constraints
+  (`func f<T: P>(...)`, `T: P & Q`, or `where T: P`), validated against the
+  concrete instantiation's declared protocol conformances. Protocols may
+  declare `associatedtype Item` (with an optional `: P` constraint);
+  conforming types provide `typealias Item = Type` or have it inferred from
+  their matching property/method requirement signatures, and protocol
+  requirements and generic signatures/bodies may use `Item` / `T.Item`.
+  Associated types are substituted from the conformer's alias when a
+  constrained generic is instantiated, and conformer validation checks alias
+  presence, alias protocol constraints, method signatures and property types.
+  Only protocols declared in the source can be used as constraints (Swift
+  standard-library protocols such as `Equatable` are not available), protocols
+  with associated types cannot be used as existential types, `where` clauses
+  support `T: P` bounds and same-type equalities (`T.Assoc == Type`,
+  `T == U`), and multi-protocol associatedtype constraints remain outside the
+  slice.
+- method String and array values (S9a/S9b): concrete struct, enum and class
+  methods (including `mutating` value methods, class methods and class
+  initializers) may take and return `String` and `[Int]` values, and protocol
+  requirements, extensions/default implementations and tagged protocol
+  dispatch support the same signatures. String/array parameters get private
+  bounded copies at method entry; String/array returns travel through the
+  aggregate return buffer (with updated `self` words first for mutating
+  methods) and callers copy each returned value into per-call-site storage.
+  Generic method and generic type instances may therefore substitute
+  `String` or `[Int]` for method parameters/returns (including constrained
+  generic/associated-type instances), while tuple elements and optionals
+  remain diagnosed, as do arrays/strings in actor methods (actors stay
+  `Int`-only) and `inout` parameters on methods.
+- stored String and array fields (S10a/S10b): concrete and generic structs,
+  classes and enums may store `String`/`[Int]` fields and enum payloads, and
+  protocols may require `String`/`[Int]` properties; tagged dispatch reads and
+  writes conforming fields with value semantics. Aggregate field values live
+  in immutable arena blocks: constructors and field assignments materialize a
+  fresh block holding the live count, so copied structs/enums share blocks
+  safely until a field write replaces the pointer/count. Reads return the
+  field value, mutations replace it, and method calls/returns copy as usual.
+  String fields print quoted inside containers and `[Int]` values print with
+  brackets. Generic type fields/payloads substitute `T = String`/`[Int]`
+  correctly. S12b adds mutable field lvalues for concrete and generic
+  struct/class String and `[Int]` fields, including optional fields through
+  `field!` (and repeated `!!` chains): element assignment, mutating array
+  methods, nested field paths and String `+=`. Field mutations allocate a
+  private writable field-arena block, copy the live elements, and write the
+  new pointer/count back to the owning struct slot or class field, so copied
+  structs stay independent while class aliases observe field changes. Actor
+  fields, tuple elements and rvalue field mutation remain diagnosed; `inout`
+  on fields and mutating `self` from non-mutating methods are also diagnosed,
+  and the fixed field arena bounds total aggregate field allocations.
+- generic completeness (S11b): generic methods (`func f<U>(...)`) may be
+  declared inside generic structs/enums/classes, with method type parameters
+  instantiated per concrete owner instance and bodies seeing both the enclosing
+  type's substituted parameters and the method's own arguments. `where` clauses
+  support same-type equalities (`T.Assoc == Type`, `T == U`) alongside protocol
+  bounds, checked at instantiation. Associated type aliases may be inferred from
+  conformers' matching method/property requirement signatures (conflicting
+  candidates are diagnosed); explicit `typealias` still works. Protocols with
+  associated types cannot be existential values (S13a adds generic
+  initializers on classes).
+- generic initializers (S13a): concrete and generic classes may declare a
+  single generic initializer (`init<U: P>(...) where ...`) with protocol
+  bounds and same-type equalities, including associated-type projections
+  (`U.Item == T`). Concrete-class calls infer initializer type arguments from
+  their arguments; generic-class calls accept explicit `Box<Int>(...)` or
+  infer both enclosing and initializer type arguments from initializer
+  parameters, with every involved parameter checked. Initializer bodies see
+  the instantiated outer parameters and their own generic parameters, and
+  emitted instances are ordinary class-init cores with memoized per-instance
+  bodies. Duplicate/overloaded initializers, generic initializers on structs
+  and actors, and recursive generic layouts remain outside the slice.
+- generic protocol methods (S13b): protocol requirements may be generic
+  (`func f<T: P>(...) -> R`, with `where` bounds/equalities), and protocol
+  extensions may provide a matching generic default implementation. Existential
+  calls infer the requirement's type arguments, specialize the signature and
+  dispatch by conformer tag; each conformer's generic method (or generic
+  default) is instantiated and memoized per type argument vector, including
+  mutating requirements on value conformers. Conformance validation compares
+  the generic requirement and implementation signatures, constraints and
+  equalities after associated-type specialization. Generic methods on actors,
+  generic methods over protocols with associated-type existential values, and
+  standard-library protocols (`Equatable`, `Comparable`, etc.) remain outside
+  this slice.
+- tuples: `(Int, Int)` types, `(a, b)` literals, `.0`/`.1` field access and
+  assignment, tuple parameters and returns, declaration destructuring
+  (`let (a, b) = ...`) and assignment destructuring to existing variables
+  (`(a, b) = pair(...)`, `(a, b) = (b, a)`, nested patterns, `_` wildcards).
+  The right-hand side is evaluated before any destination slot is written, so
+  swaps work.
+- function signatures are collected before bodies, so a function can be
+  called before its definition and mutually recursive functions work natively
+  (for example `even`/`odd`). Self-recursive and mutually recursive functions
+  also work on RTL (see below).
+- `Bool`: `true` / `false`, function parameters/returns, struct fields,
+  `Bool?`/`Bool??`, equality and ordering comparisons, `!`, `&&`/`||`.
+  Conditions (`if`, `while`) require `Bool`; arithmetic requires `Int`.
+  Optional comparisons (`== nil`, `!= nil`, optional equality) return `Bool`.
+  `switch` on `Bool` is diagnosed; optional Bool switch via
+  `case nil` / `.some(let b)` works.
+- `print` with multiple arguments and non-scalar values: structs print as
+  `Point(x: 3, y: 4)`, tuples as `(1, (2, 3))`, payload-free enums as the case
+  name (`green`), payload enums with values and declared labels
+  (`circle(4)`, `box(x: 1, y: 2)`), booleans as `true` / `false`, optionals as
+  `Optional(5)` / `Optional(true)` / `nil`, and multiple arguments are
+  space-separated. Nested struct values use CFabric's canonical `Point(...)`
+  spelling without Swift's module-qualified reflection prefix.
+
+Struct/tuple/optional flattening is capped at 16 fields / 32 wires.
+
+## RTL lowering
+
+Non-recursive functions reach `--verilog` as ordinary cores; `sq(7)` synthesizes
+`main` and `sq` with no `cfrt_*` module and Verilator prints `PRINTF=49`
+(`RESULT=0`, because the script entry returns 0). Recursive functions also
+reach RTL now: the Verilog backend detects self-recursive `OP_CORE_CALL`, emits
+a synchronous single-port `rec_mem` call stack (32 frames), saves all flop
+slots, live cross-block wires and a return call id per frame, and dispatches
+back to the call continuation on return. `fact(10)` and two-call `fib(8)` match
+native in Verilator.
+
+Mutual recursion is lowered by merging each strongly connected component of
+scalar 64-bit cores into one synthetic core with an entry-selector parameter,
+rewriting calls inside the component to self-calls on that core, and leaving
+each original function as a thin wrapper that forwards to it with its selector.
+The merged core reuses the same explicit activation stack, so `even`/`odd`,
+non-tail mutual calls with live locals, and calls from the component to external
+helpers all work on RTL (`__cf_scc_*` modules). Components with local-memory
+frames, non-64-bit signatures, tail-call lowering or other unsupported shapes
+still get a clear mutual-recursion diagnostic instead of cyclic module
+instantiation. Swift function names that collide with Verilog reserved words
+(`use`, `input`, `wire`, `module`, ...) are emitted as stable collision-free
+`cf_*` module names; testbench top modules use the same safe spelling.
+
+Non-scalar `print` on RTL emits the scalar integer leaves as `PRINTF=` lines
+in order (and prints nothing for case names, booleans or `nil`), while native
+output matches Swift's textual formatting.
+
+Mutating value methods and protocol properties also reach RTL. A mutating
+struct/enum method returns its updated flattened `self` followed by the method
+result in the shared return buffer; the caller writes the updated words back to
+the receiver variable/field and reads the result. Protocol property gets and
+mutating calls branch on the same type tag as method dispatch: struct/enum
+existentials create a fresh boxed value on mutation, preserving copy semantics,
+while class conformers update their arena object. The mutating-value and
+protocol-property tests cover nested struct receivers, enum `.off`/`.on`
+toggling, protocol get/get-set properties, mutating protocol requirements and
+mixed class/struct conformers against `swiftc -O` and Verilator.
+
+Protocol extension defaults also reach RTL. Each default body is emitted once
+as a `__proto_default_<Protocol>_<Method>` FSMD taking the protocol tag and
+pointer alongside the method arguments; tag dispatch calls the concrete
+implementation when a conformer has one and falls back to that default core
+otherwise. The protocol-default tests cover class, struct and enum conformers,
+concrete default calls and defaults that call other requirements.
+
+Bounded arrays also reach RTL when the program has no actors. An array value
+is a pointer plus live count over fixed per-declaration storage in the data
+arena; literal initialization, subscript loads/stores, parameter copies and
+value copies lower through the existing 64-bit `OP_MEM_LD`/`OP_MEM_ST` path and
+the shared memory port. Array parameters receive private buffers at function
+entry, and array returns travel as pointer/count pairs through the existing
+aggregate return buffer. The array tests run native, Verilator and Yosys with
+literal initialization, indexed mutation, local copies, `while` sums, array
+parameters, array returns, arrays returned through helper calls, range
+`for-in`, array iteration and sliced-array copies. Range and slice loops lower
+to the same branch and memory path as `while` and subscripting. Because actor
+kernels are pipeline kernels without an external memory bus, arrays and actors
+in one program are diagnosed rather than silently sharing memory.
+
+Swift actors also reach RTL. `--verilog` emits `module main`, one
+`module __actor_dispatch` FSMD, one `cf_fifo___cf_sw_actor_<Name>_<n>` channel
+per actor instance and one `cf_fifo___cf_sw_actor_reply` channel, wired by
+`cf_top`; the two pipeline kernels start together and the script sends the
+dispatcher a stop header after draining pending async calls. Requests carry
+`method, token, low/high args...`; replies carry `token, low/high result`.
+`main` keeps the token counter and eight pending entries (token, ready, result)
+in flop slots, while the dispatcher reads and echoes the request token. Native
+execution starts the same dispatcher core in a pthread before the top-level
+script and joins it after the stop header, so both paths exercise the same
+mailbox send/receive/ready contract. The optimized backpressure loops use
+conditional-branch fallthrough rather than an extra jump state, which keeps
+the actor FSMDs compact enough for Yosys synthesis.
+Actor methods can call ordinary scalar helper functions; aggregate helpers that
+use the shared return buffer are rejected for RTL pipeline kernels because
+concurrent FSMDs do not share external memory.
+
+Not in the subset: live index-preserving `ArraySlice` views, tuple elements,
+optional aggregate actor fields, actor fields or arrays/non-Int values in actor
+methods, rvalue field mutation, `inout` parameters on methods or aggregate
+fields, arrays in actor programs, array element compound assignment, string
+methods beyond the S7e set and Unicode strings, generic methods on actors,
+generic initializers on structs/actors, explicit generic type arguments in
+calls, standard-library protocols, existential protocols with associated
+types, closures, ARC, throwing functions, and the full Swift standard library.
+Actor
+calls are the restricted S5b/S5c/S5d subset above rather than general Swift
+concurrency. Division by zero and dynamic out-of-bounds array/slice access use
+the hardware semantics, unlike Swift's traps; the benchmark kernels and array
+tests keep indices nonzero and in range.
+
+## Verification
+
+`bench/swift/{fact,fib,gcd,sumsq,primes}.swift` are the same five kernels as the
+Lisp, Scheme and C suites; `tools/oracle.py` runs `swiftc -O` and the direct IR
+lowering side by side and requires identical checksums.
+`tests/frontends/swift/test_swift.py` (`make test-swift`) covers S1, the S2
+cases (including tuple assignment, short-circuit operators, optional switch,
+optional binding destructuring, nested optional patterns, optional `.some`/
+`.none` constructors, Bool semantics, multi-clause `if`/`while let`, reference
+classes, class/struct/enum protocols, protocol extensions/default methods,
+mutating value methods and protocol properties, actors with state/init/mailbox
+calls, multiple instances/aliases,
+`async let` queued/out-of-order replies and loop-reused pending sites, bounded
+`[Int]` arrays with indexed mutation, local copies, array parameters, array
+returns, helper-function arrays, `inout` array element mutation, forwarding,
+whole-array replacement and recursive inout fills, dynamic members and methods
+(`isEmpty`, `first`/`last`, `contains`, `append`, `insert`, `remove`,
+`removeAll`), ASCII `String` literals, concatenation, comparisons, `count`,
+`isEmpty` and `hasPrefix`/`hasSuffix`, `contains`, ASCII `uppercased`/
+`lowercased`, `replacingOccurrences(of:with:)` and string `+=`, string printing
+(native stdout compared byte for byte, RTL stdout checked for the printed
+text), string parameters and returns (in free functions, methods, mutating
+methods, protocol requirements/defaults and generic instances), interpolation
+and `String(Int)`, generic
+free functions and
+monomorphized instances (including per-instantiation operators and recursive
+generics, with the generic oracle cases kept to valid unconstrained Swift),
+generic methods on structs/enums/classes (including mutating and recursive
+methods), monomorphized generic structs/classes/enums with inferred and
+explicit type arguments, protocol constraints and associated types
+(including `String`/`[Int]` associated-type conformers), String and array
+method parameters/returns with value copies and return detachment, stored
+String/array fields and enum payloads with value-copy independence, protocol
+String/array properties, generic field substitution, array printing, optional
+String/array values with nil/binding/`??`/content equality/fields/params/
+returns and generic methods inside generic types, where same-type equalities
+and inferred associated types, generic initializers on concrete and generic
+classes, generic protocol requirements/defaults and existential dispatch,
+nested optional `String`/`[Int]` chains, field/optional field lvalues with
+element assignment and mutating array/String field operations,
+ranges, `for-in`, array iteration
+and slices,
+mutual recursion, non-scalar/multi-argument printing, compared against
+`swiftc -O` when it is installed), and Verilator runs of non-recursive,
+self-recursive, struct-return, SCC-mutual, short-circuit, optional-switch,
+nested-pattern, boolean-condition, multi-clause, optional-constructor,
+Verilog-keyword-name, reference-class, protocol, mutating-value, multi-instance
+actor, queued actor, protocol-default, bounded-array, array-parameter/return,
+`inout`-array element/replacement, array-method, string, string-print,
+string-function, interpolation, method-string, method-array, field, optional,
+nested-optional/field-lvalue, generic-initializer, generic-protocol,
+generic-method, generic-type, constraint/associated-type and range/slice RTL
+with Yosys synthesis when installed.
+The frontend is enabled in the Makefile build with `FRONTENDS` containing
+`swift` (`CF_FRONTEND_SWIFT`, enabled by default); the embeddable meson build
+sets it to 0.
+
+## Frontend layout, diagnostics and malformed input
+
+The Swift frontend is split under `src/frontend/swift/` without changing the
+emitted IR:
+
+- `swift_lex.c` — lexer, tokens and interpolation chunks
+- `swift_types.c` — types, conversions and parser/type helpers
+- `swift_generics.c` — generic functions/types, constraints and conformers
+- `swift_lower.c` — IR builders, arenas, capabilities, calls and actor helpers
+- `swift_expr.c` — expression parsing
+- `swift_aggregates.c` — arrays, strings, fields and optional aggregates
+- `swift_stmt.c` — statements and pattern matching
+- `swift_defs.c` — declarations, instantiation emission and validation
+- `swift_diag.c` / `swift_limits.h` — diagnostics wrapper and central limits
+- `swift.c` — pipeline orchestration
+
+Micro diagnostics share `src/frontend/diag.c`: the first line keeps the existing
+`path:line: language: message` contract, followed by the source line and an
+optional caret when a column is supplied. Swift, Lisp and TypeScript set the
+source in their pipeline entry points. Recursion limits (`SW_MAX_NESTING`) and
+arithmetic-literal overflow checks turn deeply nested or malformed input into
+diagnostics instead of stack overflow/UB. `tests/fuzz/fuzz_micro.py` (also
+`make test-micro-malformed`) runs fixed malformed cases and deterministic
+source mutations; it is intended to be run under `make asan` as well.
+
+## Test tiers, fixtures and Q2
+
+Swift test programs live in `tests/frontends/swift/fixtures/` (with expected
+results in `expected.json`) rather than large inline strings. `test_swift.py`
+selects independent tiers:
+
+- `make test-swift` / `--tier fast`: native checks, diagnostics, fixture
+  oracle/`swiftc` runs and malformed smoke tests.
+- `make test-swift-rtl` / `--tier rtl`: Verilator parity, parallelized across
+  `SWIFT_TEST_JOBS` workers.
+- `make test-swift-synth` / `--tier synth`: Yosys synthesis cases plus
+  `tests/performance/rtl_budgets.py` (node/code-size/Verilog/LUT/BRAM/time
+  ceilings).
+- `make test-swift-all` / `--tier all`: every tier.
+
+Verilator and Yosys jobs are content-addressed under `build/test-cache/` using
+the source, options, compiler stamp and tool versions; `--refresh-cache`
+forces a rerun. `tests/frontends/micro/test_micro_q2.py` runs a multi-program corpus from
+`tests/frontends/micro/q2/fixtures/` (scalar/control flow, aggregates, strings/arrays and
+recursion), native/oracle checks for Swift/Lisp/TypeScript, diagnostics with
+source excerpts, and Verilator parity for Swift/Lisp.
+
+## Phase 3 exit audit
+
+The initial-phase Swift subset (S1–S13b) is frozen. The Phase 3 audit passed a
+clean `-Werror` build, fast Swift/oracle tier, expanded Q2 gate, malformed/fuzz
+suite under ASan/UBSan, representative Verilator/Yosys tiers, runtime
+capability tests, and cross-target smoke checks; emitted IR/Verilog from the
+Phase 2 refactors matches pre-refactor snapshots. The readiness matrix,
+measured Verilog/LUT/test costs, limits and deferred feature boundary are
+recorded in [`M10_RELEASE_READINESS.md`](M10_RELEASE_READINESS.md#7-initial-phase-swift-exit-audit-phase-3).
+
+## Next
+
+Initial phase complete. Post-phase Swift work remains explicitly deferred:
+standard-library protocols, Unicode strings, live `ArraySlice`, closures/ARC,
+unbounded dynamic memory, and further standard-library breadth. Future backend
+work can build on the tiered fixture/cache test infrastructure and shared
+bounded-memory/runtime primitives.

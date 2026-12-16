@@ -70,6 +70,28 @@ rounded up, so `init(pool, 7)` yields 4 usable bytes.
 base arithmetic, and returns `0` on exhaustion so a failure is a compare rather
 than a trap.
 
+### Shared block memory and word arenas
+
+Phase 2 adds three reusable `INLINE` capabilities on top of the same model:
+
+- `cfrt_pool8_alloc(pool, bytes, capacity)` is an eight-byte-aligned bump
+  allocator for 64-bit word arenas. The caller supplies the capacity, the used
+  counter lives at byte offset 0, payload begins at byte offset 8, and it
+  returns `0` when the rounded request would exceed the capacity. Because the
+  capacity is an argument, a zero-initialized global arena needs no init call.
+- `cfrt_block_copy8(dst, src, words)` and `cfrt_block_fill8(dst, words, value)`
+  copy/fill bounded 64-bit word ranges and return the word count. Their helper
+  cores are kept out of the inliner (`keep_call`) so every call site shares one
+  compact loop instead of expanding its own copy loop.
+
+Swift drives both its object and field arenas through `cfrt_pool8_alloc`, and
+its dynamic/string/array/field copies through the two block helpers; the
+compiler-side capacity check lowers an allocation failure to an explicit
+`OP_BREAKPOINT` (native trap, Wasm trap, RTL terminal error state) rather than
+continuing with an out-of-arena pointer. The same helpers are available to other
+direct-IR frontends through their catalog names. Existing `cfrt_pool_*` stays
+unchanged at its documented four-byte alignment.
+
 ### The channel
 
 `cfrt_fifo_*` is the one capability that is **not** a circuit. Waiting on another
@@ -223,6 +245,148 @@ A consumer must loop a known count or poll a flag. A consumer that exits when
 the channel is empty races its producer, and that is a property of the program,
 not of the channel.
 
+### The actor runtime (S5a)
+
+The actor layer is the runtime-first spelling of the channel plus scheduler
+contract, so any frontend can target it before Swift grows `actor` syntax. It
+introduces no second mailbox, arbiter or block RAM:
+
+| Capability | Implementation | Contract |
+| :--- | :--- | :--- |
+| `cfrt_actor_init(chan, depth)` | same port as `cfrt_fifo_init` | Reset a mailbox; returns its depth. |
+| `cfrt_actor_send(chan, value)` | same port as `cfrt_fifo_push` | Nonblocking send; `1` stored, `0` when full. |
+| `cfrt_actor_recv(chan)` | same port as `cfrt_fifo_pop` | Dequeue one message; check `ready` first. |
+| `cfrt_actor_ready(chan)` | channel `count != 0` | `1` when a message is waiting, else `0`. |
+| `cfrt_actor_next(ready, cursor)` | same lowered body as `cfrt_sched_next` | Next ready actor, round-robin, wrapping once; `0xFFFFFFFF` when idle. |
+
+Natively the mailbox is the channel's concurrent ring; in RTL the keyword-like
+actor calls are recognized as the same `cf_fifo_<name>` port operations, with
+`ready` lowering to the channel's count output rather than a separate status
+register. A program can call either scheduler spelling, or both: they share one
+`LOWERED` body in `src/runtime/sched.c`, appended once.
+
+`tests/backends/fpga/test_actor.py` covers two shapes. A producer sends 128
+messages through a depth-8 mailbox while a stateful consumer polls `ready`,
+receives and checks that it drains empty: **8256** natively with two pthreads
+and in Verilator, one channel module, synthesizing to **311 LUTs and 2 BRAM** on
+iCE40. The second has three producer actors and one scheduler that keeps
+per-actor counts and sums across grants; it selects with `actor_next` and
+returns fairness digits combined with the received sums (**88802508**), again
+matching natively and in Verilator. It keeps exactly three `cf_fifo_*` modules
+and synthesizes to **1,472 LUTs and 6 BRAM** (3 × 2 BRAM for the actually
+consumed message payloads). `make test-rt` additionally checks mailbox
+full/empty/wraparound edges, send backpressure and both scheduler spellings in
+one translation unit.
+
+The Swift frontend targets this layer in S5b/S5c/S5d: `actor` calls send a
+method header, a 32-bit correlation token and two 32-bit words for each `Int`
+argument, then execute the matching instance/method case in a shared
+dispatcher FSMD that keeps each actor instance's flattened fields in slots.
+Each construction site gets a mailbox (`cf_fifo___cf_sw_actor_<Name>_<n>`);
+RTL connects `main` and `__actor_dispatch` through one mailbox channel per
+instance and a reply channel, and native starts the same dispatcher core in a
+pthread. Replies echo the token before the two-word result. `main` keeps an
+eight-entry pending table so `async let` can queue calls and `await` can accept
+replies out of order; the reply channel is depth 32 so queued request
+backpressure cannot deadlock against a full reply queue. The dispatcher scans
+ready mailboxes from a rotating cursor, matching the `cfrt_actor_next`
+round-robin policy. The restricted subset is documented in
+[`swift.md`](swift.md).
+
+Swift S6a/S6b/S6c/S6d arrays add no capability. A bounded `[Int]` value is a
+pointer plus live count over fixed per-declaration storage in the data arena.
+Literals, subscripts, parameter copies, slices and copies use the existing
+64-bit memory operations; array returns use the aggregate return buffer.
+`inout [Int]` parameters pass the caller's pointer and count with no private
+buffer, so element stores from the callee reach the caller's storage through
+the same memory port. A callee that replaces the whole array returns one extra
+live count per inout parameter after its nominal return words in the aggregate
+return buffer, and the caller writes those counts back into its own count
+flops. No capability, port or memory region is added. S6e's array members
+(`isEmpty`, `first`/`last`, `contains`, `append`, `insert`, `remove`,
+`removeAll`) are ordinary memory loops plus count-slot updates guarded by the
+64-element storage; they add no capability either. S7a `String` values are a
+pointer plus a character count over one-character words, and literals,
+concatenation, comparison and `hasPrefix`/`hasSuffix` are bounded memory loops
+as well, so they add no capability. S7b string output is the same 64-bit memory
+loop emitting one `putchar` extern call per character. Natively that is libc
+`putchar`; in RTL the Verilog backend emits a simulation-only
+`$write("%c", byte)` in the call's state, guarded by `ifndef SYNTHESIS`, and
+the call returns 0 in hardware. Output therefore costs nothing in synthesis and
+no capability, port or memory region is added. Numeric prints keep their
+`PRINTF=` diagnostic form. S7c `String` parameters and returns reuse the array
+convention: the callee copies each string parameter into its own 64-character
+storage, a string return stores pointer and count in the aggregate return
+buffer, and the caller copies the returned bytes into per-call-site storage.
+No capability, port or region is added. S7d interpolation and `String(Int)` are
+also memory loops: integer formatting writes decimal digits backwards with the
+existing unsigned divide/modulo ops (so the divider hardware is only paid by
+programs that format integers), and interpolation concatenates the literal
+chunks and converted pieces through the bounded string concat path.
+S7e's `contains`, ASCII `uppercased`/`lowercased`, `replacingOccurrences` and
+`+=` are the same bounded memory loops and per-call-site string storage, with
+results clamped to the existing 64-character limit; no capability, port or
+memory region is added.
+S8a generic free functions are monomorphized into ordinary concrete cores: the
+frontend infers type arguments at each call site, memoizes instances per
+`(generic, type vector)` up to 64, and emits their bodies after top-level code.
+Parameters, returns, string/array parameter copies and aggregate return
+buffers reuse the existing free-function conventions, so generics add no runtime
+capability, port, memory region or backend feature; unused generic definitions
+emit no cores. S8b generic methods use the same memoized monomorphization and
+emit ordinary method cores with the receiver parameter and existing mutating
+write-back/return-buffer layout, adding no capability or backend change either.
+S8c generic structs/classes/enums are monomorphized into ordinary concrete type
+instances with their fields, enum payload layouts and method/init cores; no new
+runtime capability or backend feature is involved. S8d protocol constraints and
+associated types are compile-time instantiations/alias substitutions only, with
+no runtime witness tables or capability changes; protocols with associated
+types cannot be used as existentials in this slice.
+S9a/S9b String and array parameters/returns in methods use the same bounded
+entry-copy loops, aggregate return buffer and per-call-site return storage as
+free functions; protocol dispatch carries the existing tag/pointer plus
+flattened arguments, so no capability, port, memory region or backend feature
+is added. Generic method/type instances with `T = String` or `T = [Int]` reuse
+those same concrete paths.
+S10a/S10b stored String/array fields and enum payloads add no runtime
+capability, port or backend feature: each write/construction allocates an
+immutable block from a dedicated field arena (bounded live-count words) and
+stores pointer/count, so shallow value copies remain safe and field writes
+replace the block. Protocol String/array properties use the same field words,
+array printing uses bounded memory loops, and RTL lowers the field arena and
+copy loops through the existing memory port.
+S11a optional String/array values reuse the same bounded copy loops and
+return-buffer conventions with a leading present tag; optional fields
+materialize payloads through the field arena, and optional equality uses
+content comparisons. S11b generic completeness stays entirely compile-time:
+generic methods inside generic types replay their headers per owner instance,
+while same-type `where` equalities and inferred associated-type aliases are
+checked or added during parsing/monomorphization with no runtime capability or
+backend change.
+S12a nested optional chains reuse that representation recursively (one tag
+wire per optional level followed by the payload) and mask copies by all tags
+on the path; equality descends through both tags before content comparison.
+S12b mutable field lvalues reuse the field arena without a new backend
+capability: a field/String/array mutation allocates a fresh writable block,
+copies the live count, mutates the private copy and writes its pointer/count
+back to the struct slot or class field, preserving struct copy independence
+and class alias visibility. Rvalue field mutation, actor fields and `inout`
+field borrowing remain diagnosed.
+S13a generic initializers stay entirely compile-time: concrete and generic
+class initializers reuse generic method instantiation, class construction and
+existing field/aggregate lowering, with no runtime capability or backend
+feature.
+S13b generic protocol methods/defaults also stay compile-time: existential
+calls infer requirement arguments and dispatch by the existing protocol tag;
+each conformer's generic implementation/default is monomorphized into ordinary
+cores with the existing boxed-value/class/struct/enum dispatch paths.
+`for-in` over ranges/arrays lowers to ordinary loops. Non-actor RTL reaches the
+shared memory port; actor programs reject arrays because their kernels cannot
+share that bus. Protocol-extension defaults add no capability either: each
+default body is one ordinary core taking the protocol tag/pointer plus method
+arguments, and type-tag dispatch falls back to it when a conformer omits the
+requirement.
+
 ### A boolean in a wide context
 
 The push result is `!full`, and it was first emitted as `~full`. On a 1-bit wire
@@ -288,10 +452,23 @@ evaluator reads them, one table and no convention to drift:
 | | | 17 `CAPTURE` | pop one value into the environment |
 | | | 18 `CLOSURE` | build the value naming the environment just captured |
 | | | 19 `ENV_LOAD` | push an environment word |
+| | | 20 `TAILCALL` | reuse the frame and return address; jump to the entry |
+| | | 21 `AND` 22 `OR` 23 `XOR` | bitwise operations |
+| | | 24 `SHL` 25 `SHR` | shift; `SHR` is logical and the count is masked to 5 bits |
+| | | 26 `VNEW` 27 `VGET` 28 `VSET` | bump-allocated fixed vector heap (64 words, zeroed on allocation; out of range reads 0) |
 
 The instruction word is five opcode bits and a 27-bit payload. Opcodes 15–19
-exist only in the capture evaluator described below; the base evaluator stops at
-14, which is part of why it is cheaper.
+exist only in the capture evaluator described below; the base evaluator uses
+0–14 plus 20 `TAILCALL`, 21–25 bitwise and 26–28 vectors. The extra decode
+pushed the two-word program from 4,588 to 5,144 and 6,323 LUTs while the VM's
+frame and heap were register-backed; with synchronous core-local BRAM (see the
+price table) it is 4,623 LUTs and four `SB_RAM40_4K` blocks. Those opcodes are
+what make a loop written
+as tail recursion constant depth (`(loop 100000 0)` is one frame in the VM,
+where a non-tail call of depth 8 is still the bound). The direct IR lowering
+emits `OP_CORE_TAIL` and the ordinary bitwise IR ops for the same positions.
+`(>> -1 1)` is `2147483647` in both paths: the shift is logical on the 32-bit
+word.
 
 The base evaluator's values are raw 32-bit fixnums, so its comparisons and
 division are **signed**: `(< -1 0)` has to be true, and `(/ -7 2)` has to be `-3`.
@@ -395,11 +572,25 @@ cfabric --verilog --tb examples/lisp/fact.lisp   # PRINTF=120, RESULT=120 in Ver
 
 The reader and the bytecode compiler run **inside cfabric, at compile time**:
 `src/frontend/lisp/lisp_frontend.c` includes `src/runtime/lisp/lisp_core.c` under
-renamed entry points, compiles the forms into words, and emits a C program whose
-only runtime dependency is `cfrt_lisp_vm` — or `cfrt_lisp_vm_capture` when the
-program closes over a frame. The capability scan sees which call it made and
-appends that LOWERED body, so `--verilog` synthesizes exactly the evaluator the
-native run used, and a program without closures does not carry the capture
+renamed entry points and compiles the forms into words. The words are then
+lowered **directly to CFabric IR** (`src/frontend/lisp/lisp_ir.c`): one core per
+Lisp function plus `main`, a flop slot per frame slot and per live bytecode-stack
+position, ordinary labels and branches, signed 32-bit arithmetic and guarded
+division. Recursive programs on RTL use an **explicit hardware stack** instead
+of falling back to the VM: when the call graph has a cycle, all functions are
+emitted into one core with an activation-record stack in core-local BRAM, an
+`fp` flop slot, calls that advance `fp` and jump to the callee entry, returns
+that pop the saved call id and dispatch to the continuation, and tail calls
+that copy arguments down and reuse the current record (32 frames; stack
+accesses are volatile so the optimizer preserves their ordering). Closures
+still fall back to emitting C around `cfrt_lisp_vm_capture`; `CF_LISP_VM=1`
+forces the VM, which stays the oracle. A non-recursive program synthesizes with
+no VM module at all; a recursive one synthesizes with no VM module either:
+`(sq 7)` folds to 5 LUTs, while `(fact 10)`, `(fib 8)`, mutual `even`/`odd`, a
+1000-iteration tail loop and `bench/lisp/rule110.lisp` match native in
+Verilator on the explicit stack. The capability scan sees which call it made
+and appends that LOWERED body, so `--verilog` synthesizes exactly the evaluator
+the native run used, and a program without closures does not carry the capture
 machinery. The frontend itself is host code and spends no LUTs.
 
 The words are emitted as assignments, not as a static initializer. A C array
@@ -426,44 +617,55 @@ the slot table only afterwards, so bindings are parallel and an inner `let`
 shadows a parameter; the slot ends with the body. Assignment is a `STORE`
 followed by the `LOAD` that makes the expression worth its value. Widening the
 frame from four slots to eight, which is what gives `let` room, measured **one
-LUT** more on the same design — the arrays are register files, and the address
-width was already there.
+LUT** more on the same design at the time — the arrays were register files then
+and the address width was already there; the VM's frame is now a local BRAM.
 
 ### The price of each capability
 
 Choosing a capability should be an informed decision, so the price is measured
 rather than described. `make rt-area` (`tools/rt_area.py`) compiles one small
-complete kernel per capability with `--verilog` and synthesizes it with Yosys
-`synth_ice40`; the `empty` row is the harness itself, a loop with no capability,
-and the last column subtracts it from the single-kernel rows. The Lisp rows are a
-whole `.lisp` program, including the array of words and the loop that loads them.
+complete kernel per capability with `--verilog` and synthesizes each one twice:
+Yosys `synth_ice40` and `synth_xilinx -family xc6s -flatten` for the XC6SLX9 on
+the Mimas V2. The `empty` row is the harness itself, a loop with no capability;
+the last column subtracts it from the LX9 single-kernel rows. The Lisp rows are
+whole `.lisp` programs, including the array of words and the loop that loads
+them. `LX9 LUTs` counts Yosys `LUT1`-`LUT6` primitives, `LX9 RAMB` counts
+`RAMB*` block-RAM cells and `LX9 LUTRAM` counts distributed `RAM*` cells.
 
-| capability | kind | LUTs | BRAM | over empty |
-| :--- | :--- | ---: | ---: | ---: |
-| `empty` | the harness: a loop, no capability | 103 | 0 | +0 |
-| `cfrt_crc32` | INLINE | 152 | 0 | +49 |
-| `cfrt_sat_add_i16` | INLINE | 180 | 0 | +77 |
-| `cfrt_ring_*` | INLINE, four entry points | 700 | 0 | +597 |
-| `cfrt_pool_*` | INLINE, four entry points | 287 | 0 | +184 |
-| `cfrt_sched_next` | LOWERED | 193 | 0 | +90 |
-| `cfrt_fifo_*` | PORT: two kernels + one module | 283 | 2 | n/a |
-| `cfrt_lisp_vm (2 words)` | LOWERED, a literal | 4,499 | 0 | +4,396 |
-| `cfrt_lisp_vm (fact 5)` | LOWERED, recursion | 4,584 | 0 | +4,481 |
-| `cfrt_lisp_vm (fib 8)` | LOWERED, the largest base program | 4,555 | 0 | +4,452 |
-| `cfrt_lisp_vm_capture (two adders)` | LOWERED, tagged + environments | 6,666 | 0 | +6,563 |
+| capability | kind | iCE40 LUTs | iCE40 BRAM | LX9 LUTs | LX9 RAMB | LX9 LUTRAM | LX9 over empty |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `empty` | the harness: a loop, no capability | 103 | 0 | 110 | 0 | 0 | +0 |
+| `local array (64 x u32)` | core-local BRAM, sync read + wait state | 316 | 4 | 224 | 0 | 8 | +114 |
+| `cfrt_crc32` | INLINE | 152 | 0 | 128 | 0 | 0 | +18 |
+| `cfrt_sat_add_i16` | INLINE | 180 | 0 | 141 | 0 | 0 | +31 |
+| `cfrt_ring_*` | INLINE, four entry points | 700 | 0 | 477 | 0 | 0 | +367 |
+| `cfrt_pool_*` | INLINE, four entry points | 287 | 0 | 124 | 0 | 0 | +14 |
+| `cfrt_sched_next` | LOWERED | 193 | 0 | 177 | 0 | 0 | +67 |
+| `cfrt_fifo_*` | PORT: two kernels + one module | 283 | 2 | 207 | 0 | 6 | n/a |
+| `lisp IR (sq 7)` | direct IR, folded | 5 | 0 | 4 | 0 | 0 | -106 |
+| `lisp IR (fact 10)` | direct IR, explicit stack | 2,369 | 4 | 803 | 2 | 0 | +693 |
+| `swift IR (fib 8)` | direct IR, explicit stack | 1,253 | 4 | 903 | 2 | 0 | +793 |
+| `swift IR (mutual even/odd 10)` | direct IR, SCC stack + wrappers | 2,557 | 8 | 1,936 | 4 | 0 | +1,826 |
+| `swift IR (mutual locals 4)` | direct IR, SCC stack, live locals | 1,928 | 8 | 1,506 | 2 | 0 | +1,396 |
+| `cfrt_lisp_vm (2 words)` | LOWERED, a literal | 4,623 | 4 | 2,449 | 2 | 0 | +2,339 |
+| `cfrt_lisp_vm (fact 5)` | LOWERED, recursion | 4,661 | 4 | 2,460 | 2 | 0 | +2,350 |
+| `cfrt_lisp_vm (fib 8)` | LOWERED, the largest base program | 4,692 | 4 | 2,446 | 2 | 0 | +2,336 |
+| `cfrt_lisp_vm_capture (two adders)` | LOWERED, tagged + environments | 6,544 | 4 | 3,159 | 2 | 0 | +3,049 |
 
 Measured with Yosys 0.71+post on the kernels in `tools/rt_area.py`; the last
-digit moves with the tool, the shape does not. Four readings matter:
+digit moves with the tool, the shape does not. Six readings matter:
 
-- **The base Lisp VM is 4.5k LUTs**, about 85% of an iCE40 UP5K (5,280). A user
-  who only needs a hash or a channel should see that before choosing it;
-  `--rt-list` says what a capability does, this table says what it costs.
+- **The base Lisp VM fits a 5k part again.** Its frame, call stack, globals and
+  64-word vector heap now live in four `SB_RAM40_4K` blocks, and the two-word
+  program is **4,623 LUTs** (down from 6,323 when that storage was registers),
+  about 88% of an iCE40 UP5K (5,280) and comfortably under the LX9's 5,720.
 - **Capture is a second capability, not a tax on the first.** The tagged
-  evaluator is **6,666 LUTs**, about 2,100 more than the base one, and it is
-  synthesized only when the program closes over a frame. On a 5k part that is the
-  difference between fitting and not; on an 8k part it is a choice. This is why
-  `cfrt_lisp_captures` exists: the compiler reports the dialect, so the program
-  names the machine it actually needs.
+  evaluator is **6,544 LUTs and 4 BRAM** on iCE40, about 1,900 more than the
+  base one, and 3,159 LX9 LUTs plus 2 `RAMB8BWER`; it is synthesized only when
+  the program closes over a frame. On a 5k part that is the difference between
+  fitting and not; on the LX9 it fits. This is why `cfrt_lisp_captures` exists:
+  the compiler reports the dialect, so the program names the machine it actually
+  needs.
 - **The machine is mostly not the arithmetic.** The `(fib 8)` design measured
   3,524 LUTs before the divider existed, so the divider and the exact-width
   multipliers are roughly 1,000 LUTs of the total -- paid by every program,
@@ -471,7 +673,34 @@ digit moves with the tool, the shape does not. Four readings matter:
 - **A channel is cheaper than a ring in the same kernel** (283 LUTs and 2 BRAM
   for two kernels and the module, against 597 LUTs for the inlined ring). The
   PORT kind moves the queue out of the caller's logic into a block RAM module;
-  that is what a port is for.
+  on Spartan-6 Yosys maps the same depth-8 queue to six distributed `RAM32M`
+  cells because it is too small for a block RAM, which is why that row shows
+  `0 RAMB, 6 LUTRAM` rather than no memory.
+- **Recursive RTL has a measured price too.** The explicit-stack Lisp
+  `fact 10` design is 2,369 LUTs and 4 BRAM on iCE40 (803 LUTs and 2 RAMB on
+  LX9), and recursive Swift `fib 8` is 1,253 LUTs and 4 BRAM (903 and 2 on LX9).
+  SCC-lowered Swift mutual `even`/`odd` is 2,557 LUTs and 8 BRAM (1,936 LUTs and
+  4 RAMB on LX9, +1,826 over empty), while the non-tail mutual pair with live
+  locals is 1,928 LUTs and 8 BRAM (1,506 LUTs and 2 RAMB, +1,396). The merged
+  SCC core saves both functions' slots and live wires per activation, which
+  doubles the iCE40 activation-stack BRAM count relative to single-function
+  `fib`; all three Swift recursive designs fit the LX9 budget, and the Lisp
+  stack core plus both mutual designs fit an iCE40 UP5K's 5,280 LUTs.
+- **The Mimas V2 budget is the XC6SLX9**: 5,720 slice LUTs, 11,440 flip-flops,
+  32 x 18 Kb = 576 Kb block RAM, 16 DSP48A1 and 200 I/O. The page's sample
+  projects calibrate "small" as roughly 30-80 LUTs (LED blinker ~30, button
+  debouncer ~50, UART transmitter ~80); the INLINE capabilities here sit in that
+  range, while the interpreter only earns its keep when the program itself
+  would be much larger. The LX9 column is conservative: Yosys emits a mix of
+  LUT1-LUT6 primitives and does not pack pairs into one LUT6.
+
+The `local array (64 x u32)` row is the memory proof: 316 LUTs and four
+`SB_RAM40_4K` on iCE40, down from 1,727 LUTs and zero BRAM when the local read
+was asynchronous; on LX9 the same 256-byte array is eight distributed `RAM32M`
+cells, while the VM's larger frame crosses Yosys's threshold and becomes two
+`RAMB8BWER`. A core can keep its private stack frame in local BRAM while pointer
+parameters and globals still use the external memory port; if a stack address
+escapes to another core or a global, that core falls back to shared memory.
 
 `CORE` capabilities have no RTL form and no row: `--rt-list` marks them
 `[native only: compiled C]`.
@@ -530,11 +759,19 @@ program rather than ahead of time.
 | `cfrt_pool_alloc` | `u32 *(u32 *pool, u32 bytes)` | Bump-allocates `bytes`, four-byte aligned; `0` when full. |
 | `cfrt_pool_used` | `u32(u32 *pool)` | Bytes handed out since `init`/`reset`. |
 | `cfrt_pool_reset` | `u32(u32 *pool)` | Hands every allocation back; returns the capacity. |
+| `cfrt_pool8_alloc` | `u32 *(u32 *pool, u32 bytes, u32 capacity)` | Eight-byte-aligned bump allocation with used counter at offset 0 and payload at offset 8; `0` when full or on overflow. |
+| `cfrt_block_copy8` | `u32(u64 *dst, u64 *src, u32 words)` | Copies `words` 64-bit words forward; returns `words`. Shared helper core. |
+| `cfrt_block_fill8` | `u32(u64 *dst, u32 words, u64 value)` | Fills `words` 64-bit words with `value`; returns `words`. Shared helper core. |
 | `cfrt_fifo_init` | `u32(u32 *chan, u32 depth)` | Resets a channel; returns its depth. |
 | `cfrt_fifo_push` | `u32(u32 *chan, u32 value)` | Enqueues one word; `1` stored, `0` when full. |
 | `cfrt_fifo_pop` | `u32(u32 *chan)` | Dequeues one word; check `cfrt_fifo_count` first. |
 | `cfrt_fifo_count` | `u32(u32 *chan)` | Words currently buffered. |
 | `cfrt_sched_next` | `u32(u32 ready, u32 start)` | Round-robin: the first ready bit at or after `start`, wrapping once; `0xFFFFFFFF` when nothing is ready. **LOWERED** (`src/runtime/sched.c`). |
+| `cfrt_actor_init` | `u32(u32 *chan, u32 depth)` | Resets an actor mailbox; returns its depth. **PORT** (same channel as FIFO). |
+| `cfrt_actor_send` | `u32(u32 *chan, u32 value)` | Nonblocking send; `1` stored, `0` when full. **PORT** (same channel as FIFO). |
+| `cfrt_actor_recv` | `u32(u32 *chan)` | Dequeues one message; check `cfrt_actor_ready` first. **PORT** (same channel as FIFO). |
+| `cfrt_actor_ready` | `u32(u32 *chan)` | Whether the mailbox has a message (`count != 0`). **PORT**. |
+| `cfrt_actor_next` | `u32(u32 ready, u32 cursor)` | Round-robin next ready actor; actor-facing alias of `cfrt_sched_next`. **LOWERED**. |
 | `cfrt_lisp_init` | `u32(u32 *heap, u32 cells)` | Resets a caller-owned Lisp cell heap. **CORE**. |
 | `cfrt_lisp_eval` | `u32(u32 *heap, void *text)` | Reads and evaluates one form in the heap. **CORE**. |
 | `cfrt_lisp_compile` | `u32(u32 *heap, void *text, u32 *code, u32 cap)` | Reads a program and emits bytecode; returns the word count, or 0 outside the subset. **CORE**. |
@@ -793,8 +1030,9 @@ a *program*, not a capability. A capability was either native compiled C
 Making the VM the third thing — a C body the compiler lowers into the netlist —
 is the feature described at the top of this section, and it now ships:
 `cfrt_lisp_vm` with frames, calls and recursion measured **3,520 LUTs and
-0 BRAM** before the divider and the capture split; the base evaluator now
-measures **4,499 LUTs** for a two-word program and **4,555** for `(fib 8)`
+0 BRAM** before the divider and the capture split; after vectors and the
+synchronous local-BRAM frame the base evaluator now measures **4,623 LUTs and
+4 BRAM** for a two-word program and **4,692 LUTs and 4 BRAM** for `(fib 8)`
 (the price table above is the current number), and `cfrt_lisp_compile` puts
 source in front of it.
 
@@ -828,10 +1066,12 @@ budget, so the shared IR keeps its program-order form.
 
 ## The testbench memory model
 
-A kernel that mentions a global or a string (a `printf` format, for instance)
-gets the external memory port instead of local BRAM, and until recently the
-generated testbench modelled that memory as 1024 64-bit words addressed by
-`mem_addr[12:3]`. Two 32-bit elements at byte offsets 0 and 4 therefore aliased
+A core with only private stack storage keeps its frame in synchronous local BRAM
+and has no external memory port. A core that also reads a global, a string or a
+pointer parameter gets both: stack accesses go through the BRAM wait-state path
+and pointer/global accesses go out the external port. Until recently every core
+that mentioned a global or string got only the external port, and the generated
+testbench modelled that memory as 1024 64-bit words addressed by `mem_addr[12:3]`. Two 32-bit elements at byte offsets 0 and 4 therefore aliased
 to the same word, and any u32 or u8 array in such a kernel produced wrong
 results in simulation while being correct natively — which is what made the
 first ring tests look like a scheduler bug.
@@ -844,8 +1084,9 @@ The data arena is preloaded byte by byte.
 
 Back-to-back memory operations also had to become width-correct: a narrow value
 stored into a 32-bit local BRAM cell used to be sliced as `w38[31:0]` on an
-8-bit wire, which Verilator rejects. `emit_verilog_wire_bits()` now widens or
-narrows a wire to an exact width before it enters a concatenation.
+8-bit wire, which Verilator rejects. The synchronous local-BRAM wait-state path
+now captures the raw store value and slices it at its exact width (`[7:0]`,
+`[15:0]` or `[31:0]`) before merging it into the 64-bit word.
 
 ## Related fix
 
@@ -918,15 +1159,41 @@ message, exit 2, which is what a signal looks like from a test harness.
 make test-rt            # the catalog, native JIT and Verilator
 make test-fifo          # channels: SPSC, fan-in, fan-out, synthesis
 make test-sched         # the scheduler over three queues, four threads
+make test-actor         # actor mailboxes, backpressure, ready/next, synthesis
 make test-fpga-hls      # kernels, including the two width regressions
 ```
 
 `test-rt` checks the arithmetic against an independent Python reference, the
 reserved-namespace error path, determinism of the synthesized netlist, that a
 program using no capability is unchanged, the ring's wrap-around and full/empty
-behaviour, the Lisp differential (eleven expressions and eight programs, three
-ways each), the scheduler's decision, and — when `verilator` is installed — that
-the same code produces the same values in RTL as in the JIT.
+behaviour, the shared pool8/block-copy/block-fill helpers, the actor mailbox
+edges and both scheduler spellings, the Lisp
+differential (eleven expressions and eight programs, three ways each), the
+scheduler's decision, and — when `verilator` is installed — that the same code
+produces the same values in RTL as in the JIT.
+
+## RTL scalability notes
+
+Phase 2 profiled small Swift/RTL designs and fixed two sources of artificial
+bloat in `src/fpga/verilog.c` and Swift lowering:
+
+- Call-result cross-block register updates were emitted inside the per-node
+  clocked-block loop, producing O(nodes × calls) duplicate Verilog lines. They
+  are now emitted once per call node.
+- Swift dynamic and large constant copies/allocation zeroing are shared
+  capability calls instead of per-call-site unrolled memory loops; on the
+  generic-protocol RTL fixture this reduced generated Verilog from 6,240 lines
+  to 3,437 lines, Verilator build time from ~15s to ~8s, and iCE40 Yosys time
+  from ~27s to ~18s. `tests/performance/rtl_budgets.py` pins these ceilings
+  together with the field/COW fixture (1,234 Verilog lines, ~6s Yosys).
+- `OP_BREAKPOINT` now has a Verilog lowering (terminal error state with result
+  `-1`), so allocation traps are not silently miscompiled in RTL.
+
+The Phase 3 exit audit re-ran the shared capability suite (29/29 checks), RTL
+tier (89.35s cold / 0.61s cached), synthesis budgets (generic protocol fixture
+12.31s Yosys / 2,352 LUTs; field/COW fixture 3.48s / 1,295 LUTs), and ASan/UBSan
+fuzz suite; see the readiness matrix in
+[`M10_RELEASE_READINESS.md`](M10_RELEASE_READINESS.md#7-initial-phase-swift-exit-audit-phase-3).
 
 ## Where this is going
 

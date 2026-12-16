@@ -7,7 +7,7 @@ static bool console_log_start(TsParser *p) {
     TsToken method = name_token(p);
     bool error = cf_str_eq(method.text, CF_STR_LIT("error"));
     if (!error && !cf_str_eq(method.text, CF_STR_LIT("log")))
-        cf_die(method.line, "TypeScript: console supports only log() and error()");
+        ts_die(method.line, "console supports only log() and error()");
     expect(p, '(', "'(' after console method");
     return error;
 }
@@ -29,7 +29,7 @@ static uint32_t store_string(TsToken literal) {
             case 'r': c = '\r'; break;
             case 't': c = '\t'; break;
             case '\\': case '\'': case '"': break;
-            default: cf_die(literal.line, "TypeScript: unsupported string escape \\%c", c);
+            default: ts_die(literal.line, "unsupported string escape \\%c", c);
             }
         }
         *out++ = c;
@@ -144,7 +144,7 @@ static void declaration(TsParser *p, bool loop) {
         else {
             expect(p, '=', "'=' in local declaration");
             value = expression(p, 1);
-            if (value.type == TY_VOID) cf_die(name.line, "TypeScript: a local requires a value");
+            if (value.type == TY_VOID) ts_die(name.line, "a local requires a value");
             value = type == TY_VOID ? materialize(p, value) : coerce(p, name.line, type, value);
         }
         add_local(p, name, value.type, read_only);
@@ -261,10 +261,10 @@ static bool lower_switch(TsParser *p) {
             test = label(p);
             branch(p, OP_BRZ, match.wire, test);
         } else if (take(p, TS_DEFAULT)) {
-            if (fallback != control.end) cf_die(clause.line, "TypeScript: duplicate default clause");
+            if (fallback != control.end) ts_die(clause.line, "duplicate default clause");
             fallback = body;
         } else {
-            cf_die(clause.line, "TypeScript: expected case or default in switch");
+            ts_die(clause.line, "expected case or default in switch");
         }
         expect(p, ':', "':' after case or default");
         branch(p, OP_LABEL, WIRE_NONE, body);
@@ -272,7 +272,7 @@ static bool lower_switch(TsParser *p) {
         while (p->lex.token.kind != TS_CASE && p->lex.token.kind != TS_DEFAULT &&
                p->lex.token.kind != '}') {
             if (p->lex.token.kind == TS_LET || p->lex.token.kind == TS_CONST)
-                cf_die(p->lex.token.line, "TypeScript: wrap case declarations in a block");
+                ts_die(p->lex.token.line, "wrap case declarations in a block");
             terminal |= statement(p);
         }
     }
@@ -290,7 +290,7 @@ static bool lower_switch(TsParser *p) {
 static bool lower_statement(TsParser *p) {
     TsToken tok = p->lex.token;
     if (p->needs_super && tok.kind != '{' && tok.kind != ';' && tok.kind != TS_SUPER)
-        cf_die(tok.line, "TypeScript: expected super() before derived constructor statements");
+        ts_die(tok.line, "expected super() before derived constructor statements");
     if (take(p, TS_SUPER)) {
         release_value(p, super_call(p, tok, true));
         syntax_end(p);
@@ -329,7 +329,7 @@ static bool lower_statement(TsParser *p) {
         if (p->lex.token.kind && p->lex.token.kind != ';' && p->lex.token.kind != '}' &&
             (tok.line == p->lex.token.line || !js_class_file(files[p->file].path))) {
             if (tok.line != p->lex.token.line)
-                cf_die(tok.line, "TypeScript: a return value must start on the same line as 'return'");
+                ts_die(tok.line, "a return value must start on the same line as 'return'");
             value = sequence_expression(p);
         }
         if (p->callback) {
@@ -393,7 +393,7 @@ static bool lower_statement(TsParser *p) {
         TsControl *target = p->control;
         if (tok.kind == TS_CONTINUE)
             while (target && target->is_switch) target = target->outer;
-        if (!target) cf_die(tok.line, "TypeScript: '%.*s' outside loop or switch", CF_STR_FMT(tok.text));
+        if (!target) ts_die(tok.line, "'%.*s' outside loop or switch", CF_STR_FMT(tok.text));
         syntax_end(p);
         if (p->cleanup && run_cleanups(p, target)) return true;
         if (tok.kind == TS_BREAK) target->has_break = true;
@@ -408,7 +408,7 @@ static bool lower_statement(TsParser *p) {
         syntax_end(p);
         return false;
     }
-    cf_die(tok.line, "TypeScript: unsupported statement");
+    ts_die(tok.line, "unsupported statement");
 }
 
 static bool statement(TsParser *p) {

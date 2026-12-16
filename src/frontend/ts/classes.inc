@@ -44,13 +44,13 @@ static int class_member(uint32_t id, CfStr name, enum TsMemberKind kind) {
 static void register_accessor(TsParser *p, uint32_t id, TsToken key, enum TsMemberKind kind) {
     if (own_member(id, key.text, kind) >= 0 || own_member(id, key.text, TS_METHOD) >= 0 ||
         cf_str_eq(key.text, CF_STR_LIT("constructor")))
-        cf_die(key.line, "TypeScript: conflicting accessor '%.*s'", CF_STR_FMT(key.text));
+        ts_die(key.line, "conflicting accessor '%.*s'", CF_STR_FMT(key.text));
     uint32_t method = register_callable(p, key, id, true, -1);
     const IPCore *core = &g_cf.cores[method];
     if (functions[method].rest || core->num_params != (kind == TS_GETTER ? 1 : 2) ||
         functions[method].required != core->num_params ||
         (kind == TS_GETTER && core->ret_type.base == TY_VOID))
-        cf_die(key.line, "TypeScript: invalid accessor signature for '%.*s'", CF_STR_FMT(key.text));
+        ts_die(key.line, "invalid accessor signature for '%.*s'", CF_STR_FMT(key.text));
     functions[method].member_kind = kind;
     classes[id].end_method = g_cf.core_count;
 }
@@ -61,7 +61,7 @@ static bool js_class_file(const char *path) {
 }
 
 static uint32_t new_class(TsBinding *binding, int line) {
-    if (class_count == MAX_CORES) cf_die(line, "TypeScript: too many classes");
+    if (class_count == MAX_CORES) ts_die(line, "too many classes");
     uint32_t id = ++class_count;
     TsClass *info = &classes[id];
     *info = (TsClass){.prototype = -1, .constructor = allocate_global(line),
@@ -116,7 +116,7 @@ static bool has_field(uint32_t id, CfStr name) {
  * Fields see this. Parameter defaults see the preceding typed arguments. */
 static uint32_t register_expression_initializer(TsParser *p, uint32_t owner, CfStr *names,
                                                 CType *params, uint8_t count, uint8_t result) {
-    if (g_cf.core_count == MAX_CORES) cf_die(p->lex.token.line, "TypeScript: too many initializers");
+    if (g_cf.core_count == MAX_CORES) ts_die(p->lex.token.line, "too many initializers");
     uint32_t id = g_cf.core_count++;
     IPCore *core = &g_cf.cores[id];
     cf_reset_core(core);
@@ -163,7 +163,7 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
             if (kind >= 0) collection_type_arguments(p, kind);
             parent_id = builtin_base(p, base);
         } else if (!parent || parent->kind != TS_CLASS_DECL || !parent->id || parent->id > class_count)
-            cf_die(base.line, "TypeScript: expected a previously declared base class '%.*s'", CF_STR_FMT(base.text));
+            ts_die(base.line, "expected a previously declared base class '%.*s'", CF_STR_FMT(base.text));
         else parent_id = parent->id;
     }
     uint32_t id = new_class(binding, name.line);
@@ -186,21 +186,21 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
         if (computed) {
             const TsBinding *item = find_binding(p->file, key.text);
             if (!item || item->kind != TS_GLOBAL)
-                cf_die(key.line, "TypeScript: computed fields require a constant key");
+                ts_die(key.line, "computed fields require a constant key");
             key_global = item->id + 1;
             expect(p, ']', "']' after computed field name");
-            if (p->lex.token.kind == '(') cf_die(key.line, "TypeScript: unsupported computed method");
+            if (p->lex.token.kind == '(') ts_die(key.line, "unsupported computed method");
         }
         bool async = !computed && cf_str_eq(key.text, CF_STR_LIT("async")) && p->lex.token.kind == TS_NAME &&
                      p->lex.token.line == key.line;
         if (async) {
             key = name_token(p);
             if (p->lex.token.kind != '(' || cf_str_eq(key.text, CF_STR_LIT("constructor")))
-                cf_die(key.line, "TypeScript: expected an async method");
+                ts_die(key.line, "expected an async method");
         }
         if (is_static && p->lex.token.kind != '(' && p->lex.token.kind != '<') {
             if (initializer_count == MAX_CORES)
-                cf_die(key.line, "TypeScript: too many module initializers");
+                ts_die(key.line, "too many module initializers");
             take(p, '?');
             class_annotation(p, false);
             bool empty = !take(p, '=');
@@ -218,7 +218,7 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
             syntax_end(p);
         } else if (is_static) {
             if (own_member(id, key.text, TS_STATIC_METHOD) >= 0)
-                cf_die(key.line, "TypeScript: duplicate static method '%.*s'", CF_STR_FMT(key.text));
+                ts_die(key.line, "duplicate static method '%.*s'", CF_STR_FMT(key.text));
             /* Static calls take the plain function ABI, with no boxed receiver. */
             uint32_t method = register_callable(p, key, 0, true, -1);
             functions[method].member_kind = TS_STATIC_METHOD;
@@ -233,12 +233,12 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
             int previous = own_member(id, key.text, TS_METHOD);
             if ((previous >= 0 && (!js_class_file(files[p->file].path) || cf_str_eq(key.text, CF_STR_LIT("constructor")))) ||
                 own_member(id, key.text, TS_GETTER) >= 0 || own_member(id, key.text, TS_SETTER) >= 0)
-                cf_die(key.line, "TypeScript: duplicate method '%.*s'", CF_STR_FMT(key.text));
+                ts_die(key.line, "duplicate method '%.*s'", CF_STR_FMT(key.text));
             uint32_t method = register_callable(p, key, id, true, previous);
             if (async) mark_async(p, method, key.line);
             info->end_method = g_cf.core_count;
         } else {
-            if (field_count == MAX_CORES) cf_die(key.line, "TypeScript: too many class fields");
+            if (field_count == MAX_CORES) ts_die(key.line, "too many class fields");
             if (!take(p, '?')) take(p, '!');
             class_annotation(p, false);
             TsToken initial = {.kind = TS_UNDEFINED, .line = key.line};

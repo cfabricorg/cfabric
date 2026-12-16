@@ -6,7 +6,7 @@ static const char *const util_methods[] = {
 
 static TsValue parse_util_call(TsParser *p, uint32_t method, int line) {
     if (method == UTIL_INHERITS)
-        cf_die(line, "TypeScript: util.inherits requires a static module-level call");
+        ts_die(line, "util.inherits requires a static module-level call");
     expect(p, '(', "'(' before node:util arguments");
     if (method == UTIL_PARSE_ARGS) {
         TsValue config = coerce(p, line, TS_TYPE_ANY, expression(p, 1));

@@ -94,23 +94,33 @@ def check_native(tmp):
 
 
 def check_verilog(tmp):
+    # The rule110 benchmark exercises vectors, bitwise ops and tail loops
+    # together; its checksum matches bench/c/rule110.c (49282).
+    rule = ROOT / "bench" / "lisp" / "rule110.lisp"
+    direct = compiler(str(rule))
+    vm_env = os.environ.copy(); vm_env["CF_LISP_VM"] = "1"
+    vm = subprocess.run([str(CFABRIC), str(rule)], env=vm_env, capture_output=True,
+                        text=True, timeout=180)
+    assert direct.stdout == "49282\n" and vm.stdout == "49282\n", (direct, vm)
+
     if not shutil.which("verilator"):
         print("SKIP verilog (verilator not installed)")
         return 0
-    for name, source, want, vm in (("fact", FACT, 120, "cfrt_lisp_vm"),
-                                   ("closures", CLOSURES, 9, "cfrt_lisp_vm_capture")):
+
+    def run_rtl(name, source, want, vm=None):
         path = write(tmp, name + ".lisp", source)
         out = Path(tmp) / (name + ".v")
         result = compiler("--verilog", "--tb", "-o", str(out), path)
         assert result.returncode == 0, result.stderr
         rtl = out.read_text()
-        assert f"module {vm} (" in rtl, f"the {vm} capability was not synthesized"
+        if vm:
+            assert f"module {vm} (" in rtl, f"the {vm} capability was not synthesized"
+            other = "cfrt_lisp_vm_capture" if vm == "cfrt_lisp_vm" else "cfrt_lisp_vm"
+            assert f"module {other} (" not in rtl, f"unused {other} was synthesized"
+        else:
+            assert "cfrt_lisp_vm" not in rtl, "a recursive program still pulled in the VM"
+            assert "lmem [" in rtl, "the explicit stack did not use core-local memory"
         assert "UNSUPPORTED" not in rtl, "the RTL still has a hole in it"
-        # The frontend picks the dialect, so the other evaluator must be absent:
-        # a program without closures does not synthesize the capture machinery.
-        other = "cfrt_lisp_vm_capture" if vm == "cfrt_lisp_vm" else "cfrt_lisp_vm"
-        assert f"module {other} (" not in rtl, f"unused {other} was synthesized"
-
         obj = Path(tmp) / ("obj_" + name)
         build = subprocess.run(
             ["verilator", "--binary", "--Wno-lint", "--top-module", "tb_main",
@@ -122,7 +132,74 @@ def check_verilog(tmp):
                              timeout=120)
         assert f"PRINTF={want}" in sim.stdout, sim.stdout
         assert f"RESULT={want}" in sim.stdout, sim.stdout
-    return 2
+
+    # Closures still select the capture VM; recursion now uses the explicit
+    # hardware stack and must not mention either VM module.
+    run_rtl("closures", CLOSURES, 9, "cfrt_lisp_vm_capture")
+    run_rtl("fact10", FACT.replace("(fact 5)", "(fact 10)"), 3628800)
+    run_rtl("fib", "(define fib (lambda (n) (if (< n 2) n "
+                    "(+ (fib (- n 1)) (fib (- n 2)))))) (fib 8)", 21)
+    run_rtl("loop", "(define loop (lambda (n acc) "
+                    "(if (< n 1) acc (loop (- n 1) (+ acc n))))) "
+                    "(loop 1000 0)", 500500)
+    run_rtl("rule110", (ROOT / "bench" / "lisp" / "rule110.lisp").read_text(), 49282)
+    return 5
+
+
+IR_SEVEN = """\
+(define sq (lambda (n) (* n n)))
+(sq 7)
+"""
+
+
+def check_ir(tmp):
+    # Recursion is lowered to ordinary cores: a depth of 10 exceeds the VM's
+    # bound of 8, so a value here proves the direct path ran.
+    deep = "(define fact (lambda (n) (if (< n 2) 1 (* n (fact (- n 1)))))) (fact 10)"
+    result = compiler("--lang=lisp", "-e", deep)
+    assert result.returncode == 0 and result.stdout == "3628800\n", result
+
+    # The VM stays the oracle for the same source.
+    # Tail calls reuse the frame: a loop of 1000 iterations is depth 1 in the
+    # VM and must not be confused with recursion of depth 1000.
+    loop = ("(define loop (lambda (n acc) (if (< n 1) acc (loop (- n 1) (+ acc n))))) "
+            "(loop 1000 0)")
+    for source, want in ((FACT, 120), (TWICE, 81), (loop, 500500),
+                         ("(define q (lambda (a b) (/ a b))) (define r (lambda (a b) (% a b))) (+ (q 7 2) (r 7 2))", 4),
+                         ("(define gcd (lambda (a b) (if (< b 1) a (gcd b (% a b))))) (gcd 1071 462)", 21),
+                         ("(/ 5 0)", 0),
+                         ("(+ (& 12 10) (| 1 2) (^ 12 10) (<< 3 4) (>> 48 2))", 77),
+                         ("(>> -1 1)", 2147483647),
+                         ("(define v (make-vector 4)) (vector-set! v 0 10) (vector-set! v 3 7) (+ (vector-ref v 0) (vector-ref v 3))", 17),
+                         ("(vector-ref (make-vector 3) 9)", 0)):
+        direct = compiler("--lang=lisp", "-e", source)
+        vm_env = os.environ.copy()
+        vm_env["CF_LISP_VM"] = "1"
+        vm = subprocess.run([str(CFABRIC), "--lang=lisp", "-e", source], env=vm_env,
+                            capture_output=True, text=True, timeout=180)
+        assert direct.stdout == f"{want}\n" and direct.returncode == (want & 0xFF), (source, direct)
+        assert vm.stdout == f"{want}\n" and vm.returncode == (want & 0xFF), (source, vm)
+
+    if not shutil.which("verilator"):
+        print("SKIP ir verilog (verilator not installed)")
+        return 1
+    path = write(tmp, "sq.lisp", IR_SEVEN)
+    out = Path(tmp) / "sq.v"
+    result = compiler("--verilog", "--tb", "-o", str(out), path)
+    assert result.returncode == 0, result.stderr
+    rtl = out.read_text()
+    assert "cfrt_lisp_vm" not in rtl, "a non-recursive program still pulled in the VM"
+    assert "module main (" in rtl, "the lowered program has no main core"
+    obj = Path(tmp) / "obj_sq"
+    build = subprocess.run(
+        ["verilator", "--binary", "--Wno-lint", "--top-module", "tb_main",
+         "--Mdir", str(obj), "-o", "sim", str(out)],
+        capture_output=True, text=True, timeout=600,
+    )
+    assert build.returncode == 0, build.stderr
+    sim = subprocess.run([str(obj / "sim")], capture_output=True, text=True, timeout=120)
+    assert "PRINTF=49" in sim.stdout and "RESULT=49" in sim.stdout, sim.stdout
+    return 1
 
 
 def check_unsupported(tmp):
@@ -142,7 +219,7 @@ def main():
     passed = 0
     with tempfile.TemporaryDirectory() as tmp:
         for name, case in (("native", check_native), ("verilog", check_verilog),
-                           ("unsupported", check_unsupported)):
+                           ("ir", check_ir), ("unsupported", check_unsupported)):
             try:
                 passed += case(tmp)
                 print(f"PASS {name}")

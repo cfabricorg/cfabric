@@ -30,6 +30,7 @@ typedef struct {
      * capability's own name (the TypeScript runtime already owns `__cf_ts_*`). */
     const char *symbol;
     uint8_t     group;        /* CF_RT_GROUP_C or CF_RT_GROUP_TS */
+    bool        keep_call;    /* emit as a shared helper core, never inline */
 } CfRtCapEntry;
 
 /* The TypeScript prelude is generated from the runtime's own headers by
@@ -190,6 +191,42 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .summary    = "hand every allocation back; returns the capacity",
         .verilog_ok = true,
     },
+    /* An 8-byte aligned word arena. Same caller-owned bump model as
+     * cfrt_pool_alloc, but with the used counter in a 64-bit slot at offset 0,
+     * payload starting at offset 8, and the capacity supplied by the caller so
+     * a zero-initialized global needs no init call. Returns 0 on exhaustion. */
+    [CF_RT_CAP_POOL8_ALLOC] = {
+        .name       = "cfrt_pool8_alloc",
+        .ret_base   = TY_U32,
+        .ret_ptr    = 1,
+        .param_base = { TY_U32, TY_U32, TY_U32 },
+        .param_ptr  = { 1, 0, 0 },
+        .nparams    = 3,
+        .summary    = "8-byte aligned bump allocation from a bounded word arena, 0 when full",
+        .verilog_ok = true,
+    },
+    /* Shared bulk-memory helpers. They stay as calls so RTL gets one compact
+     * copy/fill loop per design instead of a copy at every call site. */
+    [CF_RT_CAP_BLOCK_COPY8] = {
+        .name       = "cfrt_block_copy8",
+        .ret_base   = TY_U32,
+        .param_base = { TY_U64, TY_U64, TY_U32 },
+        .param_ptr  = { 1, 1, 0 },
+        .nparams    = 3,
+        .summary    = "copy count 64-bit words forward; returns count",
+        .verilog_ok = true,
+        .keep_call  = true,
+    },
+    [CF_RT_CAP_BLOCK_FILL8] = {
+        .name       = "cfrt_block_fill8",
+        .ret_base   = TY_U32,
+        .param_base = { TY_U64, TY_U32, TY_U64 },
+        .param_ptr  = { 1, 0, 0 },
+        .nparams    = 3,
+        .summary    = "fill count 64-bit words with a value; returns count",
+        .verilog_ok = true,
+        .keep_call  = true,
+    },
     /* A channel between two FSMDs. Same header as cfrt_ring_* natively (so the
      * two share an implementation), but in RTL it becomes a port set on each
      * kernel and one cf_fifo module in the top. The channel is a global array
@@ -234,6 +271,49 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .verilog_ok = true,
         .kind       = CF_RT_KIND_PORT,
     },
+    /* Actor-facing names over the same channel storage and scheduler policy.
+     * These are aliases, not a second mailbox implementation: natively they
+     * reuse the channel ring, and in RTL they drive the same cf_fifo ports. */
+    [CF_RT_CAP_ACTOR_INIT] = {
+        .name       = "cfrt_actor_init",
+        .ret_base   = TY_U32,
+        .param_base = { TY_U32, TY_U32 },
+        .param_ptr  = { 1, 0 },
+        .nparams    = 2,
+        .summary    = "reset an actor mailbox over chan[0..]; returns its depth",
+        .verilog_ok = true,
+        .kind       = CF_RT_KIND_PORT,
+    },
+    [CF_RT_CAP_ACTOR_SEND] = {
+        .name       = "cfrt_actor_send",
+        .ret_base   = TY_U32,
+        .param_base = { TY_U32, TY_U32 },
+        .param_ptr  = { 1, 0 },
+        .nparams    = 2,
+        .summary    = "send one message; 1 stored, 0 when full (nonblocking)",
+        .verilog_ok = true,
+        .kind       = CF_RT_KIND_PORT,
+    },
+    [CF_RT_CAP_ACTOR_RECV] = {
+        .name       = "cfrt_actor_recv",
+        .ret_base   = TY_U32,
+        .param_base = { TY_U32 },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "receive one message; check cfrt_actor_ready first",
+        .verilog_ok = true,
+        .kind       = CF_RT_KIND_PORT,
+    },
+    [CF_RT_CAP_ACTOR_READY] = {
+        .name       = "cfrt_actor_ready",
+        .ret_base   = TY_U32,
+        .param_base = { TY_U32 },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "whether an actor mailbox has a message",
+        .verilog_ok = true,
+        .kind       = CF_RT_KIND_PORT,
+    },
     /* The first CORE capability: no netlist body at all. The compiler compiles
      * this text with its own frontend and binds the result into the image, so
      * the capability reaches a program without a header and without a library.
@@ -263,7 +343,7 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
      * names, which the frontend already emits.
      *
      * COUPLING: the struct prefixes `CfTsString` in
-     * `src/frontend/ts/ts_runtime.h` (refs, length, then the UTF-16 text). Only
+     * `src/micro/ts/ts_runtime.h` (refs, length, then the UTF-16 text). Only
      * the two leading fields are touched here, and a drift in them would corrupt
      * reference counts rather than fail to compile -- so keep this text in step
      * with that header, or replace the duplication with a generated prelude (see
@@ -1305,6 +1385,18 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .group      = CF_RT_GROUP_C,
         .source     = s_sched_unit,
     },
+    [CF_RT_CAP_ACTOR_NEXT] = {
+        .name       = "cfrt_actor_next",
+        .ret_base   = TY_U32,
+        .param_base = { TY_U32, TY_U32 },
+        .param_ptr  = { 0, 0 },
+        .nparams    = 2,
+        .summary    = "Actor scheduler: next ready actor, round-robin (LOWERED)",
+        .verilog_ok = true,
+        .kind       = CF_RT_KIND_LOWERED,
+        .group      = CF_RT_GROUP_C,
+        .source     = s_sched_unit,
+    },
     [CF_RT_CAP_LISP_COMPILE] = {
         .name       = "cfrt_lisp_compile",
         .ret_base   = TY_U32,
@@ -1334,6 +1426,11 @@ const char *cf_rt_cap_group_prelude(int group) {
 CfRtKind cf_rt_cap_kind(CfRtCap cap) {
     if (cap <= CF_RT_CAP_NONE || cap >= CF_RT_CAP_COUNT) return CF_RT_KIND_INLINE;
     return s_caps[cap].kind;
+}
+
+bool cf_rt_cap_keep_call(CfRtCap cap) {
+    if (cap <= CF_RT_CAP_NONE || cap >= CF_RT_CAP_COUNT) return false;
+    return s_caps[cap].keep_call;
 }
 
 const char *cf_rt_cap_source(CfRtCap cap) {
@@ -1714,6 +1811,137 @@ static void emit_pool_reset(IPCore *core) {
     rt_node(OP_RET, 0, 0, rt_u32_load(pool, RT_POOL_CAP_OFF), WIRE_NONE, WIRE_NONE, 0);
 }
 
+/* --- shared block memory helpers ----------------------------------------- */
+
+static uint16_t rt_u64_load_idx(uint16_t base, uint16_t index) {
+    uint16_t w = rt_node(OP_MEM_LD, FLAG_PURE, MEM_AUX(MEM_I64, 3),
+                         base, index, WIRE_NONE, 0);
+    cf_ir_set_node_bits(w, 64, false);
+    return w;
+}
+
+static void rt_u64_store_idx(uint16_t base, uint16_t index, uint16_t value) {
+    rt_node(OP_MEM_ST, 0, MEM_AUX(MEM_I64, 3), base, index, value, 0);
+}
+
+static uint16_t rt_lt_u32(uint16_t a, uint16_t b) {
+    return rt_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, a, b, WIRE_NONE, 0);
+}
+
+static uint16_t rt_cap_local_slot(IPCore *core) {
+    cf_flop_count(core, 0);
+    return cf_add_core_slot(core, (FlopSlot){0});
+}
+
+static uint16_t rt_slot_read(uint16_t slot) {
+    return rt_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                   (int32_t)slot);
+}
+
+static void rt_slot_write(uint16_t slot, uint16_t value) {
+    rt_node(OP_FFLOP_WR, 0, 0, value, WIRE_NONE, WIRE_NONE, (int32_t)slot);
+}
+
+/* unsigned cfrt_block_copy8(unsigned long *dst, unsigned long *src,
+ *                           unsigned count) {
+ *     unsigned i;
+ *     for (i = 0; i < count; i++) dst[i] = src[i];
+ *     return count;
+ * }
+ */
+static void emit_block_copy8(IPCore *core) {
+    uint16_t dst = rt_param(0);
+    uint16_t src = rt_param(1);
+    uint16_t count = rt_param(2);
+    uint16_t idx_slot = rt_cap_local_slot(core);
+    uint32_t loop = cf_new_label(0);
+    uint32_t done = cf_new_label(0);
+
+    rt_slot_write(idx_slot, rt_const(0));
+    rt_label(loop);
+    uint16_t idx = rt_slot_read(idx_slot);
+    cf_ir_set_node_bits(idx, 32, true);
+    rt_branch(OP_BRNZ, rt_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_HS,
+                               idx, count, WIRE_NONE, 0), done);
+    uint16_t word = rt_u64_load_idx(src, idx);
+    rt_u64_store_idx(dst, idx, word);
+    rt_slot_write(idx_slot, rt_add(idx, rt_const(1)));
+    rt_branch(OP_JMP, WIRE_NONE, loop);
+    rt_label(done);
+    rt_node(OP_RET, 0, 0, count, WIRE_NONE, WIRE_NONE, 0);
+}
+
+/* unsigned cfrt_block_fill8(unsigned long *dst, unsigned count,
+ *                           unsigned long value) {
+ *     unsigned i;
+ *     for (i = 0; i < count; i++) dst[i] = value;
+ *     return count;
+ * }
+ */
+static void emit_block_fill8(IPCore *core) {
+    uint16_t dst = rt_param(0);
+    uint16_t count = rt_param(1);
+    uint16_t value = rt_param(2);
+    uint16_t idx_slot = rt_cap_local_slot(core);
+    uint32_t loop = cf_new_label(0);
+    uint32_t done = cf_new_label(0);
+
+    rt_slot_write(idx_slot, rt_const(0));
+    rt_label(loop);
+    uint16_t idx = rt_slot_read(idx_slot);
+    cf_ir_set_node_bits(idx, 32, true);
+    rt_branch(OP_BRNZ, rt_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_HS,
+                               idx, count, WIRE_NONE, 0), done);
+    rt_u64_store_idx(dst, idx, value);
+    rt_slot_write(idx_slot, rt_add(idx, rt_const(1)));
+    rt_branch(OP_JMP, WIRE_NONE, loop);
+    rt_label(done);
+    rt_node(OP_RET, 0, 0, count, WIRE_NONE, WIRE_NONE, 0);
+}
+
+/* unsigned *cfrt_pool8_alloc(unsigned *pool, unsigned bytes,
+ *                            unsigned capacity) {
+ *     unsigned used = *(unsigned *)pool;
+ *     if (bytes > 0xFFFFFFF8u) return 0;
+ *     unsigned need = (bytes + 7u) & ~7u;
+ *     if (need < bytes || used > capacity || need > capacity - used) return 0;
+ *     *(unsigned *)pool = used + need;
+ *     return (unsigned *)((char *)pool + 8 + used);
+ * }
+ */
+static void emit_pool8_alloc(IPCore *core) {
+    (void)core;
+    uint16_t pool = rt_param(0);
+    uint16_t bytes = rt_param(1);
+    uint16_t capacity = rt_param(2);
+
+    uint16_t used = rt_u32_load(pool, 0);
+    uint16_t need = rt_and_imm(rt_add(bytes, rt_const(7)), ~(int64_t)7, 32, true);
+    uint16_t next = rt_add(used, need);
+
+    uint16_t too_big = rt_gt_u32(bytes, rt_const(0xFFFFFFF8));
+    uint16_t wrapped = rt_lt_u32(need, bytes);
+    uint16_t over_cap = rt_gt_u32(next, capacity);
+    uint16_t bad1 = rt_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0,
+                            too_big, wrapped, WIRE_NONE, 0);
+    cf_ir_set_node_bits(bad1, 1, true);
+    uint16_t bad = rt_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0,
+                           bad1, over_cap, WIRE_NONE, 0);
+    cf_ir_set_node_bits(bad, 1, true);
+
+    uint32_t fail = cf_new_label(0);
+    rt_branch(OP_BRNZ, bad, fail);
+
+    uint16_t base = rt_add64(pool, rt_const(8));
+    uint16_t addr = rt_add64(base, used);
+    cf_ir_set_node_bits(addr, 64, true);
+    rt_u32_store(pool, 0, next);
+    rt_node(OP_RET, 0, 0, addr, WIRE_NONE, WIRE_NONE, 0);
+
+    rt_label(fail);
+    rt_node(OP_RET, 0, 0, rt_const(0), WIRE_NONE, WIRE_NONE, 0);
+}
+
 /* --- channel: single-producer single-consumer, lock-free ------------------ */
 
 /* The ring above keeps an explicit occupancy word, which is fine inside one
@@ -1851,6 +2079,20 @@ static void emit_fifo_native_count(IPCore *core) {
     rt_node(OP_RET, 0, 0, rt_bin(OP_SUB, head, tail, 32, true), WIRE_NONE, WIRE_NONE, 0);
 }
 
+/* unsigned cfrt_actor_ready(unsigned *chan) {
+ *     return cfrt_fifo_count(chan) != 0u;
+ * } */
+static void emit_actor_native_ready(IPCore *core) {
+    (void)core;
+    uint16_t chan = rt_param(0);
+    uint16_t head = rt_ld_atomic(chan, RT_CH_HEAD_OFF, ATOMIC_ACQUIRE);
+    uint16_t tail = rt_ld_plain(chan, RT_CH_TAIL_OFF);
+    uint16_t count = rt_bin(OP_SUB, head, tail, 32, true);
+    uint16_t ready = rt_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                             count, rt_const(0), WIRE_NONE, 0);
+    rt_node(OP_RET, 0, 0, ready, WIRE_NONE, WIRE_NONE, 0);
+}
+
 void cf_rt_cap_emit(IPCore *core, CfRtCap cap) {
     switch (cap) {
     case CF_RT_CAP_CRC32:       emit_crc32(core); break;
@@ -1863,10 +2105,17 @@ void cf_rt_cap_emit(IPCore *core, CfRtCap cap) {
     case CF_RT_CAP_POOL_ALLOC:  emit_pool_alloc(core); break;
     case CF_RT_CAP_POOL_USED:   emit_pool_used(core); break;
     case CF_RT_CAP_POOL_RESET:  emit_pool_reset(core); break;
+    case CF_RT_CAP_POOL8_ALLOC: emit_pool8_alloc(core); break;
+    case CF_RT_CAP_BLOCK_COPY8: emit_block_copy8(core); break;
+    case CF_RT_CAP_BLOCK_FILL8: emit_block_fill8(core); break;
     case CF_RT_CAP_FIFO_INIT:   emit_fifo_native_init(core); break;
     case CF_RT_CAP_FIFO_PUSH:   emit_fifo_native_push(core); break;
     case CF_RT_CAP_FIFO_POP:    emit_fifo_native_pop(core); break;
     case CF_RT_CAP_FIFO_COUNT:  emit_fifo_native_count(core); break;
+    case CF_RT_CAP_ACTOR_INIT:  emit_fifo_native_init(core); break;
+    case CF_RT_CAP_ACTOR_SEND:  emit_fifo_native_push(core); break;
+    case CF_RT_CAP_ACTOR_RECV:  emit_fifo_native_pop(core); break;
+    case CF_RT_CAP_ACTOR_READY: emit_actor_native_ready(core); break;
     default:
         cf_die(0, "runtime capability '%s' has no emitter", cf_rt_cap_name(cap));
     }

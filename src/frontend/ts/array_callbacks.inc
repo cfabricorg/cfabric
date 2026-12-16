@@ -10,7 +10,7 @@ static bool array_callback(TsParser *p, TsValue receiver, TsToken method, TsValu
     if (filter && !find_binding(p->file, CF_STR_LIT("Boolean")) && !find_local(p, CF_STR_LIT("Boolean")) &&
         cf_str_eq(p->lex.token.text, CF_STR_LIT("Boolean"))) return false;
     if (filter && literal_type(p->lex.token.kind) != TY_VOID && peek_kind(p) == ')')
-        cf_die(method.line, "TypeScript: only filter(Boolean) or filter(callback) is supported");
+        ts_die(method.line, "only filter(Boolean) or filter(callback) is supported");
     bool copy = cf_str_eq(method.text, CF_STR_LIT("toSorted"));
     bool sort = copy || cf_str_eq(method.text, CF_STR_LIT("sort"));
     bool reverse = cf_str_eq(method.text, CF_STR_LIT("reduceRight"));
@@ -52,7 +52,7 @@ static TsValue array_static_method(TsParser *p) {
         return call_builtin(p, CF_STR_LIT("__cf_ts_is_array"), TY_BOOL, &arg, 1);
     }
     if (!cf_str_eq(method.text, CF_STR_LIT("from")))
-        cf_die(method.line, "TypeScript: unsupported Array method '%.*s'", CF_STR_FMT(method.text));
+        ts_die(method.line, "unsupported Array method '%.*s'", CF_STR_FMT(method.text));
     TsValue source = coerce(p, method.line, TS_TYPE_ANY, expression(p, 1));
     TsValue array = throwing_builtin(p, CF_STR_LIT("__cf_ts_array_from"), TS_TYPE_ANY, &source, 1);
     if (take(p, ',') && p->lex.token.kind != ')') {

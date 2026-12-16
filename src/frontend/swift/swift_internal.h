@@ -1,0 +1,788 @@
+/* Shared definitions for the split direct-IR Swift frontend. */
+#ifndef CF_SWIFT_INTERNAL_H
+#define CF_SWIFT_INTERNAL_H
+
+#include "frontend/frontend.h"
+#include "cfabric_ir.h"
+#include "ir/rt_caps.h"
+#include "cf_str.h"
+#include "frontend/diag.h"
+#include "swift_diag.h"
+#include "swift_limits.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+
+typedef enum { SW_EOF, SW_ID, SW_INT, SW_STR, SW_SYM } SwKind;
+
+
+typedef struct {
+    SwKind kind;
+    char text[96];
+    long long value;      /* integer value, or the character count for SW_STR */
+    int interp;           /* SW_STR: chunk ends with '\(' / literal has '\(...)' */
+    int raw_pos;          /* SW_STR with interp: source index of first content char */
+    int line;
+} SwToken;
+
+
+typedef struct {
+    const char *src;
+    int pos, line;
+    SwToken t;
+} SwLexer;
+
+
+typedef struct {
+    int pos, line;
+    SwToken t;
+} SwSave;
+
+
+typedef enum {
+    SW_T_INT, SW_T_BOOL, SW_T_ENUM, SW_T_OPTIONAL, SW_T_STRUCT, SW_T_CLASS,
+    SW_T_PROTOCOL, SW_T_ACTOR, SW_T_ARRAY, SW_T_RANGE, SW_T_STRING,
+    SW_T_PARAM, SW_T_ASSOC, SW_T_ASSOC_PARAM
+} SwTKind;
+
+
+enum { SW_TYPE_INT = SW_SWIFT_TYPE_INT, SW_TYPE_BOOL = SW_SWIFT_TYPE_BOOL,
+       SW_TYPE_STRING = SW_SWIFT_TYPE_STRING };
+
+
+typedef struct {
+    SwTKind kind;
+    int ref;       /* enum or struct id */
+    int inner;     /* optional's inner type */
+} SwType;
+
+
+typedef struct {
+    char name[48];
+    int type;
+    int is_let;
+} SwField;
+
+
+typedef struct {
+    char name[48];
+    int ntypes;
+    char tnames[SW_MAX_GEN_PARAMS][48];
+    int nparams;
+    char pnames[16][48];
+    int ptypes[16];
+    int ret_type;
+    unsigned inout_mask;
+    int body_pos;
+    int body_line;
+    SwToken body_tok;
+    int line;
+    /* S8b: 0 free function, 1 struct method, 2 enum method, 3 class method. */
+    int owner_kind;
+    int owner_index;
+    int method_index;
+    int is_mutating;
+    /* S8d: protocol constraints per type parameter. */
+    int nconstraints[SW_MAX_GEN_PARAMS];
+    int constraints[SW_MAX_GEN_PARAMS][SW_MAX_CONSTRAINTS];
+    /* S11b: where equality constraints (T.Assoc == U or T == U). */
+    int neq;
+    int eq_lhs[SW_MAX_GEN_EQS];
+    int eq_rhs[SW_MAX_GEN_EQS];
+} SwGeneric;
+
+
+typedef struct {
+    char name[48];
+    unsigned core;
+    int nparams;
+    char pnames[16][48];
+    int ptypes[16];
+    int ret_type;
+    int flat_arity;
+    int is_mutating;
+    int has_default;
+    /* S13b: generic protocol requirement/default without its own core until
+     * instantiated, plus the generic default template index when present. */
+    int default_gen_index;
+    /* S8b: generic method template flag and index into p->generics. */
+    int is_generic;
+    int gen_index;
+    int is_emitted;         /* S8c: generic-type instance method emitted */
+    /* Bit i is set when parameter i is an `inout [Int]` borrow (S6d). */
+    unsigned inout_mask;
+    /* Actor methods keep the lexer position of their body `{` so the
+     * dispatcher can replay the body once per actor instance. */
+    int body_pos;
+    int body_line;
+    SwToken body_tok;
+} SwFunc;
+
+
+typedef struct {
+    char name[48];
+    int ftype;
+    int is_let;
+} SwGenField;
+
+
+typedef struct {
+    char name[48];
+    long long value;
+    int nfields;
+    char field_names[SW_MAX_FIELDS][32];
+    int field_types[SW_MAX_FIELDS];
+} SwGenCase;
+
+
+typedef struct {
+    char name[48];
+    int nparams;
+    char pnames[16][48];
+    int ptypes[16];
+    int ret_type;
+    int is_mutating;
+    int body_pos;
+    int body_line;
+    SwToken body_tok;
+    int line;
+    /* S11b: generic methods inside generic types replay their header once
+     * the enclosing type's arguments are known. S13a: generic initializers
+     * also keep a template generic entry indexed by gen_index, with nouter
+     * enclosing-type parameters seeded before the initializer's own. */
+    int is_generic;
+    int gen_index;
+    int nouter;
+    int sig_pos;
+    int sig_line;
+    SwToken sig_tok;
+} SwGenMethod;
+
+
+typedef struct {
+    char name[48];
+    int kind;               /* 1 struct, 2 enum, 3 class */
+    int ntypes;
+    char tnames[SW_MAX_GEN_PARAMS][48];
+    int nproto;
+    int protos[SW_MAX_PROTOCOLS];
+    int line;
+    int nfields;            /* struct/class */
+    SwGenField fields[SW_MAX_FIELDS];
+    int has_init;           /* class */
+    SwGenMethod init;
+    int nmethods;
+    SwGenMethod methods[SW_MAX_METHODS];
+    int ncases;             /* enum */
+    SwGenCase cases[SW_MAX_ENUM_CASES];
+    int nconstraints[SW_MAX_GEN_PARAMS];
+    int constraints[SW_MAX_GEN_PARAMS][SW_MAX_CONSTRAINTS];
+    int neq;
+    int eq_lhs[SW_MAX_GEN_EQS];
+    int eq_rhs[SW_MAX_GEN_EQS];
+    int naliases;
+    char alias_names[SW_MAX_TYPEALIASES][48];
+    int alias_types[SW_MAX_TYPEALIASES];
+} SwGenericType;
+
+
+typedef struct {
+    char name[48];
+    char display_name[64];
+    int type_id;
+    int nfields;
+    int is_tuple;
+    int total_nvals;
+    int field_off[SW_MAX_FIELDS];
+    SwField fields[SW_MAX_FIELDS];
+    int nmethods;
+    SwFunc methods[SW_MAX_METHODS];
+    int nproto;
+    int protos[SW_MAX_PROTOCOLS];
+    /* S8c: set when this concrete type was monomorphized from a generic type. */
+    int from_generic;
+    int gen_tpl;
+    int gen_types[SW_MAX_GEN_PARAMS];
+    int naliases;
+    char alias_names[SW_MAX_TYPEALIASES][48];
+    int alias_types[SW_MAX_TYPEALIASES];
+} SwStruct;
+
+
+typedef struct {
+    char name[48];
+    long long value;
+    int nfields;
+    char field_names[SW_MAX_FIELDS][32];
+    int field_types[SW_MAX_FIELDS];
+    int field_off[SW_MAX_FIELDS];
+    int total_nvals;
+} SwEnumCase;
+
+
+typedef struct {
+    char name[48];
+    int type_id;
+    int ncases;
+    int has_payload;
+    int payload_nvals;
+    SwEnumCase cases[SW_MAX_ENUM_CASES];
+    int nmethods;
+    SwFunc methods[SW_MAX_METHODS];
+    int nproto;
+    int protos[SW_MAX_PROTOCOLS];
+    int from_generic;
+    int gen_tpl;
+    int gen_types[SW_MAX_GEN_PARAMS];
+    int naliases;
+    char alias_names[SW_MAX_TYPEALIASES][48];
+    int alias_types[SW_MAX_TYPEALIASES];
+} SwEnum;
+
+
+typedef struct SwVar SwVar;
+
+
+typedef struct {
+    int type;
+    int n;
+    uint16_t w[SW_MAX_WIRES];
+    /* Unresolved .some(nil)/.some(.none) chains carry depth and base kind
+     * until sw_convert knows the target optional type. */
+    int some_depth;
+    int some_base;
+    SwVar *lv_var;          /* originating variable for mutating calls, or NULL */
+    int lv_off;             /* flattened slot offset within lv_var */
+    int lv_mem;             /* lvalue is indirect class/struct memory */
+    uint16_t lv_base;       /* memory lvalue base pointer wire */
+    int lv_byte_off;        /* byte offset from lv_base */
+    int is_borrow;          /* '&variable' argument: storage is not copied */
+} SwVal;
+
+
+struct SwVar {
+    char name[48];
+    int type;
+    int n;
+    int is_pending;
+    int pending_id;
+    int is_inout;           /* borrowed inout [Int] parameter of this core */
+    unsigned slots[SW_MAX_WIRES];
+};
+
+
+typedef struct {
+    char name[48];
+    int type_id;
+    int nfields;
+    int total_nvals;
+    int field_off[SW_MAX_FIELDS];
+    SwField fields[SW_MAX_FIELDS];
+    int has_init;
+    SwFunc init;
+    int nmethods;
+    SwFunc methods[SW_MAX_METHODS];
+    int nproto;
+    int protos[SW_MAX_PROTOCOLS];
+    int from_generic;
+    int gen_tpl;
+    int gen_types[SW_MAX_GEN_PARAMS];
+    int naliases;
+    char alias_names[SW_MAX_TYPEALIASES][48];
+    int alias_types[SW_MAX_TYPEALIASES];
+} SwClass;
+
+
+typedef struct {
+    char name[48];
+    int type;
+    int is_settable;
+} SwProtoProp;
+
+
+typedef struct {
+    char name[48];
+    int type_id;
+    int nmethods;
+    SwFunc methods[SW_MAX_PROTO_METHODS];
+    int nprops;
+    SwProtoProp props[SW_MAX_PROTO_PROPS];
+    int nassocs;
+    char assoc_names[SW_MAX_ASSOCS][48];
+    int assoc_proto[SW_MAX_ASSOCS];
+} SwProtocol;
+
+
+typedef struct {
+    uint32_t mbox_off;
+    int state_slots[SW_MAX_WIRES];
+    uint32_t handler_label;
+    uint32_t method_labels[SW_MAX_METHODS + 1];
+} SwActorInstance;
+
+
+typedef struct {
+    char name[48];
+    int type_id;
+    int nfields;
+    int total_nvals;
+    int field_off[SW_MAX_FIELDS];
+    SwField fields[SW_MAX_FIELDS];
+    int has_init;
+    SwFunc init;
+    int nmethods;
+    SwFunc methods[SW_MAX_METHODS];
+    int ninstances;
+    int next_construct;
+    SwActorInstance inst[SW_MAX_ACTOR_INSTANCES];
+} SwActor;
+
+
+typedef struct {
+    int kind;              /* 0 name, 1 tuple, 2 ignore */
+    char name[48];
+    int child[SW_MAX_FIELDS];
+    int child_count;
+    int line;
+} SwPatNode;
+
+
+typedef struct {
+    SwPatNode nodes[32];
+    int count;
+} SwPat;
+
+
+typedef struct {
+    SwLexer lex;
+    IPCore *core;
+    SwVar vars[SW_MAX_VARS];
+    unsigned var_count;
+    SwFunc funcs[SW_MAX_FUNCS];
+    unsigned func_count;
+    SwGeneric generics[SW_MAX_GENERICS];
+    int generic_count;
+    /* S8a: monomorphized generic function instances, memoized by
+     * (generic declaration, type argument vector). */
+    SwFunc gen_inst[SW_MAX_GEN_INSTANCES];
+    int gen_inst_count;
+    int gen_inst_generic[SW_MAX_GEN_INSTANCES];
+    int gen_inst_emitted[SW_MAX_GEN_INSTANCES];
+    int gen_inst_types[SW_MAX_GEN_INSTANCES][SW_MAX_GEN_PARAMS];
+    int generic_decl;       /* generic declaration being parsed, or -1 */
+    int gen_active_generic; /* generic instance body being emitted, or -1 */
+    int gen_active_types[SW_MAX_GEN_PARAMS];
+    /* S8c: generic type templates, instances and active type-parameter map. */
+    SwGenericType gen_types[SW_MAX_GEN_TYPES];
+    int gen_type_count;
+    int generic_type_decl;  /* type template declaration being parsed, or -1 */
+    int type_gen_active;    /* type template instance body being emitted, or -1 */
+    int type_gen_active_types[SW_MAX_GEN_PARAMS];
+    int gen_type_inst_count;
+    int gen_type_inst_tpl[SW_MAX_GEN_TYPE_INST];
+    int gen_type_inst_nargs[SW_MAX_GEN_TYPE_INST];
+    int gen_type_inst_args[SW_MAX_GEN_TYPE_INST][SW_MAX_GEN_PARAMS];
+    int gen_type_inst_type[SW_MAX_GEN_TYPE_INST];
+    int gen_type_build_count;
+    int gen_type_build_tpl[SW_MAX_GEN_TYPE_INST];
+    int gen_type_build_nargs[SW_MAX_GEN_TYPE_INST];
+    int gen_type_build_args[SW_MAX_GEN_TYPE_INST][SW_MAX_GEN_PARAMS];
+    int protocol_decl;      /* protocol declaration being parsed, or -1 */
+    unsigned main_core;
+    int type_count;
+    SwType types[SW_MAX_TYPES];
+    int struct_count;
+    SwStruct structs[SW_MAX_STRUCTS];
+    int enum_count;
+    SwEnum enums[SW_MAX_ENUMS];
+    int class_count;
+    SwClass classes[SW_MAX_CLASSES];
+    int protocol_count;
+    SwProtocol protocols[SW_MAX_PROTOCOLS];
+    int actor_count;
+    SwActor actors[SW_MAX_ACTORS];
+    int actor_dispatch_core;
+    int actor_reply_ready;
+    uint32_t actor_reply_off;
+    int actor_tid_ready;
+    uint32_t actor_tid_off;
+    uint32_t actor_loop_label;
+    uint32_t actor_done_label;
+    int in_top_level;
+    int loop_depth;
+    int in_actor_method;
+    int in_mutating_method;
+    int mut_self_n;
+    unsigned actor_ret_slot;
+    uint32_t actor_ret_label;
+    unsigned actor_scratch_slot;
+    IPCore *actor_scratch_core;
+    unsigned actor_token_slot;
+    int pending_count;
+    int array_site_count;
+    int string_site_count;
+    unsigned pending_token_slot[SW_MAX_PENDING];
+    unsigned pending_ready_slot[SW_MAX_PENDING];
+    unsigned pending_result_slot[SW_MAX_PENDING];
+    /* Out-parameters of sw_parse_signature for the signature just parsed.
+     * Only free functions allow `inout`; other declaration sites leave
+     * inout_allowed clear and reject the keyword with a diagnostic. */
+    unsigned sig_inout_mask;
+    int inout_allowed;
+    /* S6f: count flop slots of the current function's inout [Int] parameters,
+     * in parameter order, written back after the nominal return words. */
+    unsigned inout_count_slots[16];
+    int ninout_count;
+    int cap_cores[CF_RT_CAP_COUNT];
+    uint8_t cap_emitted[CF_RT_CAP_COUNT];
+    int arena_ready;
+    uint32_t arena_off;
+    int field_arena_ready;
+    uint32_t field_arena_off;
+    uint32_t break_labels[SW_MAX_BREAK];
+    int break_depth;
+    int nest_depth;
+    int cur_ret_type;
+    int in_value_method;
+    int retbuf_ready;
+    uint32_t retbuf_off;
+    const char *path;
+} SwiftParser;
+
+
+typedef struct {
+    SwVal lv;
+    SwVar tmp;
+    SwVar *var;
+    int cow;
+} SwArrayMut;
+
+
+typedef enum {
+    SW_SK_WILD,
+    SW_SK_BIND,
+    SW_SK_INT,
+    SW_SK_ENUM,
+    SW_SK_NIL,
+    SW_SK_SOME,
+    SW_SK_TUPLE
+} SwSKind;
+
+
+typedef struct {
+    SwSKind kind;
+    int line;
+    int case_idx;
+    long long value;
+    char name[48];
+    int child_count;
+    int child[SW_MAX_FIELDS];
+} SwSPatNode;
+
+
+typedef struct {
+    SwSPatNode nodes[SW_SWPAT_MAX];
+    int count;
+} SwSPat;
+
+
+typedef struct {
+    char name[48];
+    int type;
+    SwVal val;
+} SwBinding;
+
+
+typedef struct {
+    SwBinding items[SW_MAX_BINDS];
+    int count;
+} SwBindings;
+
+/* Internal entry points across the Swift frontend modules. */
+void sw_nest_enter(SwiftParser *p, int line);
+void sw_nest_leave(SwiftParser *p);
+uint16_t sw_node(uint8_t op, uint8_t flags, uint8_t aux, uint16_t a, uint16_t b, uint16_t c, int32_t imm);
+uint16_t sw_const(int64_t value);
+void sw_ensure_retbuf(SwiftParser *p);
+uint16_t sw_retbuf_addr(SwiftParser *p);
+void sw_ensure_arena(SwiftParser *p);
+uint8_t sw_mem_aux_i64(void);
+uint16_t sw_alloc_words(SwiftParser *p, int words, const char *what, int line);
+uint32_t sw_array_alloc_site(SwiftParser *p, int capacity, const char *what, int line);
+uint16_t sw_array_elem_addr(SwiftParser *p, uint16_t base, uint16_t index, int line);
+void sw_array_copy(SwiftParser *p, uint16_t dest, uint16_t src, int capacity, int line);
+int sw_const_eval(uint16_t wire, long long *out, int depth);
+void sw_array_check_index(SwiftParser *p, int capacity, SwVal index, int line);
+uint16_t sw_alloc_object(SwiftParser *p, SwClass *cd, int line);
+SwVal sw_call_flat(SwiftParser *p, unsigned core, const uint16_t *flat, unsigned nf, int ret_type, SwVar **borrowed, unsigned nborrow, int line);
+uint16_t sw_call_raw(SwiftParser *p, unsigned core, const uint16_t *flat, unsigned nf, int line);
+uint16_t sw_glob_addr(uint32_t off);
+uint32_t sw_global_alloc(SwiftParser *p, const char *name, uint32_t size, uint32_t align, CType type);
+uint32_t sw_actor_mailbox_alloc(SwiftParser *p, const char *name, uint32_t depth);
+uint32_t sw_actor_reply_off(SwiftParser *p);
+uint32_t sw_actor_tid_off(SwiftParser *p);
+int sw_cap_core(SwiftParser *p, CfRtCap cap);
+void sw_emit_cap_bodies(SwiftParser *p);
+uint16_t sw_cap_call(SwiftParser *p, CfRtCap cap, const uint16_t *args, unsigned nargs, int line);
+uint16_t sw_cap_call_checked(SwiftParser *p, CfRtCap cap, const uint16_t *args, unsigned nargs, int line);
+uint16_t sw_actor_norm(uint16_t value, uint8_t bits, bool uns);
+void sw_actor_send_word(SwiftParser *p, uint32_t mbox_off, uint16_t value, int line);
+uint16_t sw_actor_recv_word(SwiftParser *p, uint32_t mbox_off, int line);
+void sw_actor_wait_ready(SwiftParser *p, uint32_t mbox_off, int line);
+uint16_t sw_actor_low32(uint16_t wire);
+uint16_t sw_actor_high32(uint16_t wire);
+void sw_actor_send_int(SwiftParser *p, uint32_t mbox_off, uint16_t value, int line);
+unsigned sw_actor_scratch(SwiftParser *p);
+uint16_t sw_actor_recv_int(SwiftParser *p, uint32_t mbox_off, int line);
+uint16_t sw_actor_next_token(SwiftParser *p);
+void sw_actor_send_request(SwiftParser *p, uint32_t mbox_off, int method_id, uint16_t token, const uint16_t *flat, unsigned nargs, int line);
+uint16_t sw_actor_recv_token(SwiftParser *p, uint32_t mbox_off, int line);
+void sw_actor_store_reply(SwiftParser *p, uint16_t token, uint16_t value);
+uint16_t sw_actor_await_token(SwiftParser *p, uint16_t want_token, int line);
+void sw_actor_wait_slot_if_pending(SwiftParser *p, int sid, int line);
+SwVal sw_actor_await_pending(SwiftParser *p, SwVar *v, int line);
+int sw_extern_id(SwiftParser *p, const char *name, CType ret, uint8_t nparams, const CType *params);
+uint16_t sw_extern_call(SwiftParser *p, const char *name, CType ret, const uint16_t *args, uint8_t nparams, const CType *ptypes, int line);
+unsigned sw_new_slot(IPCore *core);
+uint16_t sw_read_slot(unsigned slot);
+void sw_write_slot(unsigned slot, uint16_t value);
+int sw_type_intern(SwiftParser *p, SwTKind kind, int ref, int inner);
+int sw_type_lookup(SwiftParser *p, const char *name, int line);
+int sw_type_nvals(SwiftParser *p, int type);
+int sw_is_struct(SwiftParser *p, int type);
+int sw_is_class(SwiftParser *p, int type);
+int sw_is_protocol(SwiftParser *p, int type);
+int sw_is_bool(SwiftParser *p, int type);
+int sw_is_optional(SwiftParser *p, int type);
+int sw_is_enum(SwiftParser *p, int type);
+int sw_is_actor(SwiftParser *p, int type);
+int sw_is_array(SwiftParser *p, int type);
+int sw_is_range(SwiftParser *p, int type);
+int sw_is_string(SwiftParser *p, int type);
+int sw_generic_infer_actual(SwiftParser *p, int actual);
+void sw_ensure_field_arena(SwiftParser *p);
+int sw_optional_aggregate_leaf(SwiftParser *p, int type);
+uint16_t sw_optional_safe_count_wires(SwiftParser *p, int type, SwVal value, int line);
+uint16_t sw_optional_safe_count_slots(SwiftParser *p, int type, SwVar *v, int line);
+SwVal sw_materialize_field_payload(SwiftParser *p, SwVal value, int type, int line);
+SwVal sw_copy_aggregate_field(SwiftParser *p, SwVal value, int type, int line);
+void sw_copy_value_param(SwiftParser *p, SwVar *v, int type, int line);
+void sw_store_optional_aggregate(SwiftParser *p, SwVar *v, SwVal value, int line);
+int sw_is_param(SwiftParser *p, int type);
+int sw_type_has_param(SwiftParser *p, int type);
+SwVal sw_optional_none(SwiftParser *p, int want, int line);
+SwVal sw_dot_none_value(SwiftParser *p, int want, int line);
+SwVal sw_convert_some(SwiftParser *p, SwVal v, int want, int line);
+SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line);
+int sw_is_id_start(char c);
+int sw_is_id(char c);
+void sw_lex_string_chunk(SwLexer *l, SwToken *t);
+int sw_skip_string(const char *src, int *pos, int *line, int *interp, char *out, int cap);
+void sw_next(SwLexer *l);
+void sw_expect_sym(SwiftParser *p, const char *text);
+int sw_accept_sym(SwiftParser *p, const char *text);
+void sw_reject_generic_suffix(SwiftParser *p, const char *what, int line);
+int sw_tuple_type(SwiftParser *p, const int *types, int n, int line);
+int sw_parse_type(SwiftParser *p);
+int sw_find_alias_type(SwiftParser *p, int type_id, const char *name);
+int sw_find_param_assoc(SwiftParser *p, int ncon, const int *constraints, const char *aname, int *out_proto, int *out_assoc);
+int sw_type_conforms(SwiftParser *p, int type_id, int proto_idx);
+int sw_subst_type(SwiftParser *p, int t, const int *args, int nargs);
+void sw_check_generic_constraints(SwiftParser *p, const char *gname, char tnames[SW_MAX_GEN_PARAMS][48], int ntypes, int nconstraints[SW_MAX_GEN_PARAMS], int constraints[SW_MAX_GEN_PARAMS][SW_MAX_CONSTRAINTS], const int *args, int line);
+void sw_type_display(SwiftParser *p, int t, char *out, size_t cap);
+void sw_check_generic_equalities(SwiftParser *p, const char *gname, int neq, const int *eq_lhs, const int *eq_rhs, const int *args, int nargs, int line);
+void sw_gen_method_to_func(SwiftParser *p, const SwGenMethod *gm, const int *args, int nargs, SwFunc *f, int line);
+void sw_instantiate_generic_type_method(SwiftParser *p, int tpl, const SwGenMethod *gm, const int *args, int nargs, int owner_kind, int owner_index, int method_index, SwFunc *m, int line);
+void sw_instantiate_generic_type_init(SwiftParser *p, int tpl, const SwGenMethod *gm, const int *args, int nargs, int owner_index, SwFunc *m, int line);
+int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt, const int *args, int nargs, int line);
+SwVal sw_read_var(SwiftParser *p, SwVar *v);
+void sw_write_var(SwiftParser *p, SwVar *v, SwVal value);
+int sw_lv_valid(SwVal v);
+int sw_lv_direct_local(SwiftParser *p, SwVal v);
+void sw_lv_store_wires(SwiftParser *p, SwVal lv, SwVal value, int line);
+void sw_lv_store_value(SwiftParser *p, SwVal lv, SwVal value, int line);
+SwVar *sw_find_var(SwiftParser *p, const char *name);
+SwVar *sw_var(SwiftParser *p, const char *name, int line);
+SwFunc *sw_func(SwiftParser *p, const char *name);
+SwGeneric *sw_generic(SwiftParser *p, const char *name);
+SwStruct *sw_struct_find(SwiftParser *p, const char *name);
+SwEnum *sw_enum_find(SwiftParser *p, const char *name);
+SwClass *sw_class_find(SwiftParser *p, const char *name);
+SwGenericType *sw_gen_type_find(SwiftParser *p, const char *name);
+int sw_class_field_index(SwClass *cd, const char *name);
+int sw_class_method_index(SwClass *cd, const char *name);
+SwActor *sw_actor_find(SwiftParser *p, const char *name);
+int sw_actor_field_index(SwActor *ac, const char *name);
+int sw_actor_method_index(SwActor *ac, const char *name);
+int sw_actor_total_instances(SwiftParser *p);
+SwActorInstance *sw_actor_first_instance(SwiftParser *p);
+SwProtocol *sw_protocol_find(SwiftParser *p, const char *name);
+int sw_protocol_method_index(SwProtocol *pr, const char *name);
+int sw_protocol_prop_index(SwProtocol *pr, const char *name);
+int sw_struct_method_index(SwStruct *sd, const char *name);
+int sw_enum_method_index(SwEnum *en, const char *name);
+int sw_type_tag(SwiftParser *p, int type);
+int sw_printf(void);
+void sw_emit_printf(SwiftParser *p, const char *text, int has_value, uint16_t value);
+void sw_print_text(SwiftParser *p, const char *text);
+void sw_emit_putchar(SwiftParser *p, uint16_t value);
+void sw_print_value(SwiftParser *p, int type, SwVal value, int line);
+void sw_detach_return(SwiftParser *p, int ret_type, SwVal *r, int line);
+SwVal sw_call(SwiftParser *p, SwFunc *f, SwVal *args, unsigned nargs, int line);
+void sw_generic_infer_types(SwiftParser *p, SwGeneric *g, SwVal *args, unsigned nargs, int line, int *types);
+SwFunc *sw_generic_instantiate(SwiftParser *p, SwGeneric *g, SwVal *args, unsigned nargs, int line);
+int sw_precedence(const char *op);
+void sw_parse_call_args(SwiftParser *p, SwVal *args, unsigned *out_n, int line);
+SwVal sw_class_construct(SwiftParser *p, SwClass *cd, int line);
+SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m, uint16_t self_wire, int line);
+SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name, SwFunc *m, SwVal self, int line);
+SwVal sw_class_load_field(SwiftParser *p, SwClass *cd, int fi, uint16_t ptr, int line);
+void sw_proto_case(SwiftParser *p, uint16_t tag_wire, int tag, SwFunc *impl, int ret_type, uint16_t ptr, int boxed_words, const uint16_t *argflat, unsigned narg, unsigned *result_slots, int nret, uint32_t end, int line);
+void sw_proto_case_mut_value(SwiftParser *p, uint16_t tag_wire, int tag, SwFunc *impl, int ret_type, uint16_t ptr, int self_n, const uint16_t *argflat, unsigned narg, unsigned *result_slots, int nret, unsigned updated_ptr_slot, uint32_t end, int line);
+void sw_proto_case_default(SwiftParser *p, uint16_t tag_wire, int tag, SwFunc *impl, uint16_t ptr, const uint16_t *argflat, unsigned narg, unsigned *result_slots, int nret, uint32_t end, int line);
+SwFunc *sw_proto_default_impl(SwiftParser *p, SwFunc *orig, SwVal *args, unsigned nargs, int line);
+SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req, SwVal receiver, SwVal *args, unsigned nargs, int line);
+SwProtocol *sw_proto_default_for_type(SwiftParser *p, int type, const char *name, SwFunc **out);
+SwVal sw_concrete_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req, SwVal self, int line);
+SwVal sw_proto_get_property(SwiftParser *p, SwProtocol *pr, SwProtoProp *prop, SwVal receiver, int line);
+uint16_t sw_proto_set_property(SwiftParser *p, SwProtocol *pr, SwProtoProp *prop, SwVal receiver, SwVal value, int line);
+uint16_t sw_scalar(SwiftParser *p, SwVal v, const char *where, int line);
+uint16_t sw_int_wire(SwiftParser *p, SwVal v, const char *where, int line);
+void sw_actor_prepare_args(SwiftParser *p, SwActor *ac, SwFunc *f, SwVal *args, unsigned nargs, int line, uint16_t *flat);
+uint16_t sw_actor_roundtrip(SwiftParser *p, uint32_t mbox_off, int method_id, const uint16_t *flat, unsigned nargs, int line);
+void sw_actor_send_method(SwiftParser *p, SwActor *ac, int method_id, uint16_t handle, const uint16_t *flat, unsigned nargs, uint16_t token, int line);
+SwVal sw_actor_construct(SwiftParser *p, SwActor *ac, int line);
+SwVal sw_actor_call_method(SwiftParser *p, SwActor *ac, SwFunc *m, int mi, SwVal receiver, int line);
+uint16_t sw_bool_wire(SwiftParser *p, SwVal v, const char *where, int line);
+uint16_t sw_cond(SwiftParser *p, SwVal v, int line);
+int sw_enum_case_index(SwiftParser *p, SwEnum *en, const char *name, int line);
+SwVal sw_enum_value(SwiftParser *p, SwEnum *en, int ci, int line);
+uint16_t sw_range_bound(SwiftParser *p, SwVal range, int index, const char *what, int line);
+void sw_array_slice_copy(SwiftParser *p, uint16_t dest, uint16_t src, uint16_t start, uint16_t count, int line);
+SwVal sw_array_slice(SwiftParser *p, SwVal array, SwVal range, int line);
+SwVal sw_array_literal(SwiftParser *p);
+SwVal sw_void_value(void);
+uint16_t sw_field_arena_alloc_words(SwiftParser *p, uint16_t words, int line);
+void sw_array_receiver_ok(SwiftParser *p, SwVal v, const char *name, int line, SwArrayMut *m);
+void sw_array_mut_commit(SwiftParser *p, SwArrayMut *m, int line);
+void sw_array_assign_lvalue(SwiftParser *p, SwVal recv, SwVal index, SwVal value, int line);
+void sw_array_forget_capacity(SwiftParser *p, SwVar *v);
+SwVal sw_array_is_empty(SwiftParser *p, SwVal v, int line);
+SwVal sw_array_first_last(SwiftParser *p, SwVal v, int last, int line);
+SwVal sw_array_contains(SwiftParser *p, SwVal v, int line);
+SwVal sw_array_append(SwiftParser *p, SwVal v, int line);
+SwVal sw_array_remove_last(SwiftParser *p, SwVal v, int line);
+SwVal sw_array_insert(SwiftParser *p, SwVal v, int line);
+SwVal sw_array_remove_at(SwiftParser *p, SwVal v, int line);
+SwVal sw_array_remove_all(SwiftParser *p, SwVal v, int line);
+SwVal sw_array_method_call(SwiftParser *p, SwVal v, const char *name, int line);
+uint32_t sw_string_alloc_site(SwiftParser *p, int capacity, const char *what, int line);
+SwVal sw_string_value(SwiftParser *p, const char *text, int len, int line);
+void sw_string_store(SwiftParser *p, SwVar *v, SwVal value, int line);
+SwVal sw_string_concat(SwiftParser *p, SwVal a, SwVal b, int line);
+SwVal sw_int_to_string(SwiftParser *p, uint16_t value, int line);
+SwVal sw_stringify(SwiftParser *p, SwVal v, int line);
+SwVal sw_string_literal_expr(SwiftParser *p, SwToken tok);
+uint16_t sw_string_cmp(SwiftParser *p, SwVal a, SwVal b, int line);
+SwVal sw_string_compare(SwiftParser *p, SwVal a, SwVal b, const char *op, int line);
+uint16_t sw_array_equal_wire(SwiftParser *p, SwVal a, SwVal b, int line);
+SwVal sw_string_has_affix(SwiftParser *p, SwVal s, SwVal affix, int suffix, int line);
+SwVal sw_string_contains(SwiftParser *p, SwVal s, SwVal needle, int line);
+SwVal sw_string_case(SwiftParser *p, SwVal s, int upper, int line);
+SwVal sw_string_replace(SwiftParser *p, SwVal s, SwVal from, SwVal to, int line);
+int sw_parse_generic_type_args(SwiftParser *p, SwGenericType *gt, int line);
+void sw_infer_bind(SwiftParser *p, int pat, int actual, int *bound, int *types, int ntypes, char tnames[SW_MAX_GEN_PARAMS][48], const char *name, int line);
+SwVal sw_generic_struct_construct(SwiftParser *p, SwGenericType *gt, int explicit_tid, int line);
+SwVal sw_generic_class_construct(SwiftParser *p, SwGenericType *gt, int explicit_tid, int line);
+SwVal sw_primary(SwiftParser *p);
+SwVal sw_postfix(SwiftParser *p);
+SwVal sw_unary(SwiftParser *p);
+uint16_t sw_equal_value_wire(SwiftParser *p, int type, SwVal a, SwVal b, int line);
+SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right, int line);
+SwVal sw_short_circuit(SwiftParser *p, SwVal left, const char *op, int prec, int line);
+SwVal sw_expr(SwiftParser *p, int minprec);
+void sw_emit_return(SwiftParser *p, int has_value, SwVal value, int line);
+void sw_block(SwiftParser *p);
+void sw_array_copy_dynamic(SwiftParser *p, uint16_t dest, uint16_t src, uint16_t count, int line);
+int sw_array_const_count(uint16_t count, long long *out);
+void sw_array_copy_count(SwiftParser *p, uint16_t dest, uint16_t src, uint16_t count, int capacity, int line);
+void sw_array_store(SwiftParser *p, SwVar *v, SwVal value, int line);
+void sw_add_local(SwiftParser *p, const char *name, int type, SwVal value, int line);
+int sw_parse_pattern(SwiftParser *p, SwPat *pat);
+void sw_bind_pattern(SwiftParser *p, const SwPat *pat, int node, SwVal value, int type, int line);
+int sw_pattern_assign_ahead(const SwLexer *lex);
+void sw_assign_pattern(SwiftParser *p, const SwPat *pat, int node, SwVal value, int type, int line);
+void sw_condition_clauses(SwiftParser *p, uint32_t fail_label);
+void sw_if(SwiftParser *p);
+int sw_spat_add(SwSPat *sp, SwSKind kind, int line);
+int sw_switch_pattern(SwiftParser *p, SwSPat *sp, int type, int bind_mode);
+uint16_t sw_match_pattern(SwiftParser *p, const SwSPat *sp, int idx, int type, SwVal value, SwBindings *binds);
+void sw_switch(SwiftParser *p);
+void sw_async_let_stmt(SwiftParser *p, int line);
+void sw_for(SwiftParser *p);
+int sw_new_lvalue_ahead(const SwLexer *lex);
+SwVal sw_parse_place_base(SwiftParser *p, int *saw_field, int *saw_bang);
+void sw_stmt(SwiftParser *p);
+void sw_parse_protocol_constraints(SwiftParser *p, int *ncon, int constraints[SW_MAX_CONSTRAINTS], int line);
+void sw_parse_type_param_list(SwiftParser *p, SwGeneric *g, const char *name, int line);
+void sw_parse_where_clause(SwiftParser *p, int ntypes, char tnames[SW_MAX_GEN_PARAMS][48], int nconstraints[SW_MAX_GEN_PARAMS], int constraints[SW_MAX_GEN_PARAMS][SW_MAX_CONSTRAINTS], int *neq, int *eq_lhs, int *eq_rhs, int line);
+void sw_declare_generic_method(SwiftParser *p, SwFunc *m, const char *name, int owner_kind, int owner_index, int method_index, int is_mutating, int line);
+void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto, const char *kind, const char *name, int line);
+int sw_methods_find(SwFunc *methods, int nmethods, const char *name);
+void sw_parse_typealias(SwiftParser *p, int *naliases, char names[SW_MAX_TYPEALIASES][48], int types[SW_MAX_TYPEALIASES], int owner_line);
+void sw_parse_gen_method(SwiftParser *p, SwGenMethod *gm, const char *mname, int is_mutating, int line);
+void sw_declare_generic_init_template(SwiftParser *p, SwGenericType *gt, SwGenMethod *gm, int line);
+void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt);
+void sw_declare_generic_type(SwiftParser *p, int kind, const char *name, int line);
+int sw_subst_protocol_type(SwiftParser *p, int t, int naliases, char alias_names[SW_MAX_TYPEALIASES][48], int *alias_types, int line);
+int sw_assoc_pattern_candidate(SwiftParser *p, int pat, int proto, int ai, int actual, int *out);
+void sw_infer_conformer_associatives(SwiftParser *p, const char *kind, const char *name, SwFunc *methods, int nmethods, SwField *fields, int nfields, int *protos, int nproto, int *naliases, char alias_names[SW_MAX_TYPEALIASES][48], int *alias_types, int line);
+int sw_generic_constraints_equal(const SwGeneric *a, const SwGeneric *b, int k);
+int sw_generic_templates_equal(const SwGeneric *a, const SwGeneric *b);
+int sw_generic_requirement_matches(SwiftParser *p, const SwGeneric *req, const SwGeneric *got, int naliases, char alias_names[SW_MAX_TYPEALIASES][48], int *alias_types, int line);
+void sw_validate_conformance(SwiftParser *p, const char *kind, const char *name, SwFunc *methods, int nmethods, int *protos, int nproto, int naliases, char alias_names[SW_MAX_TYPEALIASES][48], int *alias_types, int line);
+void sw_validate_properties(SwiftParser *p, const char *kind, const char *name, SwField *fields, int nfields, int *protos, int nproto, int naliases, char alias_names[SW_MAX_TYPEALIASES][48], int *alias_types, int line);
+void sw_validate_all_conformers(SwiftParser *p);
+void sw_enum_def(SwiftParser *p);
+void sw_struct_def(SwiftParser *p);
+void sw_skip_block(SwiftParser *p);
+void sw_skip_definition(SwiftParser *p);
+int sw_current_def_is_generic_type(SwiftParser *p);
+void sw_parse_generic_skip(SwiftParser *p);
+int sw_parse_signature(SwiftParser *p, char params[16][48], int ptypes[16], unsigned *out_nparams, int *out_ret, int line);
+void sw_store_callable(SwFunc *f, const char *name, unsigned core, char params[16][48], int ptypes[16], unsigned nparams, int ret_type, int flat);
+void sw_declare_generic_protocol_requirement( SwiftParser *p, SwProtocol *pr, SwFunc *req, const char *mname, int method_index, int is_mutating, int line);
+int sw_parse_generic_protocol_default(SwiftParser *p, SwProtocol *pr, SwFunc *req, const char *mname, int line);
+void sw_protocol_def(SwiftParser *p);
+void sw_extension_def(SwiftParser *p);
+void sw_class_def(SwiftParser *p);
+void sw_actor_check_sig(SwActor *ac, const char *kind, SwFunc *f, int line);
+void sw_actor_def(SwiftParser *p);
+void sw_declare_generic_function(SwiftParser *p, SwToken name, int line);
+void sw_declare_function(SwiftParser *p);
+void sw_emit_free_function_body(SwiftParser *p, const char *func_name, const char *core_name, unsigned core_id, char params[16][48], int ptypes[16], unsigned nparams, int ret_type, int flat, unsigned inout_mask, int line);
+int sw_emit_generic_type_pending(SwiftParser *p);
+void sw_emit_generic_instance(SwiftParser *p, int idx);
+void sw_function(SwiftParser *p);
+void sw_check_callable_sig(SwFunc *f, int ptypes[16], unsigned nparams, int ret_type, int line);
+void sw_emit_default_callable(SwiftParser *p, SwProtocol *pr, SwFunc *f, char params[16][48], int ptypes[16], unsigned nparams, int line);
+void sw_extension_functions(SwiftParser *p);
+void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f, char params[16][48], int ptypes[16], unsigned nparams, int line, int gen_idx);
+void sw_class_functions(SwiftParser *p);
+void sw_emit_value_callable(SwiftParser *p, const char *type_name, int type_id, SwFunc *f, char params[16][48], int ptypes[16], unsigned nparams, int line, int gen_idx);
+void sw_struct_functions(SwiftParser *p);
+void sw_enum_functions(SwiftParser *p);
+void sw_actor_discover_instances(SwiftParser *p);
+void sw_actor_send_reply(SwiftParser *p, uint16_t token, uint16_t value, int line);
+int sw_actor_collect_instances(SwiftParser *p, SwActorInstance **insts);
+void sw_actor_dispatch_begin(SwiftParser *p);
+void sw_actor_emit_case(SwiftParser *p, SwActor *ac, SwActorInstance *inst, int method_id, SwFunc *f, uint16_t token, int line);
+void sw_actor_dispatch_generate(SwiftParser *p);
+void sw_actor_dispatch_end(SwiftParser *p);
+void sw_actor_main_begin(SwiftParser *p);
+void sw_actor_finish_pending(SwiftParser *p);
+void sw_actor_main_end(SwiftParser *p);
+
+#endif /* CF_SWIFT_INTERNAL_H */

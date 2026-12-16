@@ -57,11 +57,11 @@ static TsValue update_property(TsParser *p, TsValue object, TsToken name, TsValu
     int getter = -1, setter = -1;
     if (name.text.ptr) {
         if (class_read_only(object.class_id, name.text))
-            cf_die(name.line, "TypeScript: read-only prototype property '%.*s'", CF_STR_FMT(name.text));
+            ts_die(name.line, "read-only prototype property '%.*s'", CF_STR_FMT(name.text));
         getter = class_member(object.class_id, name.text, TS_GETTER);
         setter = class_member(object.class_id, name.text, TS_SETTER);
         if (getter >= 0 && setter < 0)
-            cf_die(name.line, "TypeScript: cannot assign to getter '%.*s'", CF_STR_FMT(name.text));
+            ts_die(name.line, "cannot assign to getter '%.*s'", CF_STR_FMT(name.text));
     } else if (key.type != TS_TYPE_STRING) {
         key = materialize(p, concatenate(p, ascii_literal(p, CF_STR_LIT("")), key, name.line));
     }
@@ -104,14 +104,14 @@ static void assign_local(TsParser *p, TsToken name, TsValue value) {
     TsLocal *local = find_local(p, name.text);
     const TsBinding *global = local ? NULL : find_binding(p->file, name.text);
     if (!local && !global_binding(global))
-        cf_die(name.line, "TypeScript: unknown variable '%.*s'", CF_STR_FMT(name.text));
+        ts_die(name.line, "unknown variable '%.*s'", CF_STR_FMT(name.text));
     if (local ? local->read_only : global->kind != TS_MUTABLE)
-        cf_die(name.line, "TypeScript: cannot assign to const '%.*s'", CF_STR_FMT(name.text));
+        ts_die(name.line, "cannot assign to const '%.*s'", CF_STR_FMT(name.text));
     /* A Map lookup or optional local has no fixed receiver. Storing an
      * instance there is safe, but it does not specialize later reads. */
     uint32_t known = global ? global_classes[global->id] : local->class_id;
     if (!js_class_file(files[p->file].path) && known && value.class_id != known)
-        cf_die(name.line, "TypeScript: assignment changes the instance type");
+        ts_die(name.line, "assignment changes the instance type");
     if (global) {
         value = coerce(p, name.line, TS_TYPE_ANY, value);
         release_value(p, global_value(p, global->id));

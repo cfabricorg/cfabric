@@ -48,7 +48,7 @@ static uint32_t load_builtin(TsParser *p, CfStr spec, int line) {
             !cf_str_eq(spec, cf_str_cstr(module->alias))) continue;
         for (uint32_t j = 1; j < file_count; j++)
             if (!strcmp(files[j].path, module->name)) return j;
-        if (file_count == TS_MAX_FILES) cf_die(line, "TypeScript: too many imported files");
+        if (file_count == TS_MAX_FILES) ts_die(line, "too many imported files");
         uint32_t parent = p->file, id = file_count++;
         files[id] = (TsFile){.path = module->name};
         p->file = id;

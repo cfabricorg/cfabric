@@ -4,13 +4,13 @@
 static uint32_t function_class(TsParser *p, TsToken name, TsBinding *binding) {
     if (binding && binding->kind == TS_CLASS_DECL) return binding->id;
     if (!binding || binding->kind != TS_FUNC || functions[binding->id].file != p->file)
-        cf_die(name.line, "TypeScript: expected a local constructor function '%.*s'", CF_STR_FMT(name.text));
+        ts_die(name.line, "expected a local constructor function '%.*s'", CF_STR_FMT(name.text));
     uint32_t ctor = binding->id;
     TsFunction *fn = &functions[ctor];
-    if (fn->class_id) cf_die(name.line, "TypeScript: constructor alias cannot add prototype methods");
+    if (fn->class_id) ts_die(name.line, "constructor alias cannot add prototype methods");
     IPCore *core = &g_cf.cores[ctor];
     uint8_t count = core->num_params;
-    if (count >= TS_MAX_PARAMS) cf_die(name.line, "TypeScript: too many constructor parameters");
+    if (count >= TS_MAX_PARAMS) ts_die(name.line, "too many constructor parameters");
     CfStr names[TS_MAX_PARAMS] = {CF_STR_LIT("this")};
     for (uint8_t i = 0; i < count; i++) names[i + 1] = g_cf.body_params[core->body_param_offset + i].name;
     uint32_t offset = cf_reserve_param_types(count + 1);
@@ -51,7 +51,7 @@ static bool register_prototype_method(TsParser *p) {
     TsClass *info = &classes[id];
     if (!info->function_constructor || functions[info->first_method].file != p->file ||
         own_member(id, method.text, TS_METHOD) >= 0)
-        cf_die(name.line, "TypeScript: expected a new method on a local constructor function");
+        ts_die(name.line, "expected a new method on a local constructor function");
     register_callable(p, method, id, true, -1);
     info->end_method = g_cf.core_count;
     syntax_end(p);
@@ -79,9 +79,9 @@ static bool register_inherits(TsParser *p) {
     uint32_t id = function_class(p, child, find_binding(p->file, child.text));
     if (parent == id || !classes[parent].function_constructor || !classes[id].function_constructor ||
         functions[classes[id].first_method].file != p->file || classes[id].base)
-        cf_die(child.line, "TypeScript: invalid constructor pair for util.inherits");
+        ts_die(child.line, "invalid constructor pair for util.inherits");
     for (uint32_t i = parent; i; i = classes[i].base)
-        if (i == id) cf_die(child.line, "TypeScript: cyclic constructor inheritance");
+        if (i == id) ts_die(child.line, "cyclic constructor inheritance");
     classes[id].base = parent;
     return true;
 ordinary:
@@ -92,7 +92,7 @@ ordinary:
 static TsValue base_constructor_call(TsParser *p, TsToken name, uint32_t base) {
     if (!classes[base].function_constructor || classes[p->method_class].base != base ||
         !take_word(p, CF_STR_LIT("call")))
-        cf_die(name.line, "TypeScript: expected a base constructor call");
+        ts_die(name.line, "expected a base constructor call");
     expect(p, '(', "'(' after call");
     expect(p, TS_THIS, "'this' before base arguments");
     if (p->lex.token.kind != ')') expect(p, ',', "',' before base arguments");

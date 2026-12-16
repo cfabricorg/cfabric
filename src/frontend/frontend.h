@@ -37,6 +37,7 @@ typedef enum {
     CF_LANG_TS,
     CF_LANG_TYPED_FORTH,
     CF_LANG_LISP,
+    CF_LANG_SWIFT,
     CF_LANG_ASM
 } CfLanguage;
 
@@ -80,6 +81,9 @@ void typed_forth_compile_pipeline(const char *source, const char *path);
 #endif
 #if CF_FRONTEND_LISP
 void lisp_compile_pipeline(const char *source, const char *path);
+#endif
+#if CF_FRONTEND_SWIFT
+void swift_compile_pipeline(const char *source, const char *path);
 #endif
 #if CF_LEGACY_MICRO
 void micro_compile(CfLanguage language, const char *source, const char *path);

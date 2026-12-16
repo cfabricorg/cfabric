@@ -3,7 +3,7 @@ static CfStr class_name(uint32_t id);
 
 static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, bool internal, int replace) {
     if (!internal && find_extern(name.text) >= 0)
-        cf_die(name.line, "TypeScript: function '%.*s' conflicts with a native symbol", CF_STR_FMT(name.text));
+        ts_die(name.line, "function '%.*s' conflicts with a native symbol", CF_STR_FMT(name.text));
 
     CfStr names[TS_MAX_PARAMS];
     CType params[TS_MAX_PARAMS];
@@ -17,9 +17,9 @@ static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, 
     uint8_t result = parse_signature(p, name, names, params, &count, false, false, &rest,
                                      constructor ? &properties : NULL);
     if (replace < 0 && g_cf.core_count >= MAX_CORES)
-        cf_die(name.line, "TypeScript: too many functions");
+        ts_die(name.line, "too many functions");
     if (class_id) {
-        if (count == TS_MAX_PARAMS) cf_die(name.line, "TypeScript: too many method parameters");
+        if (count == TS_MAX_PARAMS) ts_die(name.line, "too many method parameters");
         memmove(names + 1, names, count * sizeof(*names));
         memmove(params + 1, params, count * sizeof(*params));
         names[0] = CF_STR_LIT("this");
@@ -29,7 +29,7 @@ static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, 
     }
     bool is_main = !internal && cf_str_eq(name.text, CF_STR_LIT("main"));
     if (is_main && (count || (result != TY_F64 && result != TY_VOID)))
-        cf_die(name.line, "TypeScript: main must have no parameters and return number or void");
+        ts_die(name.line, "main must have no parameters and return number or void");
 
     /* JS permits a later method to replace an earlier definition. No body
      * has been lowered yet, so reuse its slot and discard the old signature. */
@@ -68,7 +68,7 @@ static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, 
 
 static void mark_async(TsParser *p, uint32_t id, int line) {
     if (g_cf.cores[id].ret_type.base != TS_TYPE_ANY)
-        cf_die(line, "TypeScript: an async function requires a Promise return type");
+        ts_die(line, "an async function requires a Promise return type");
     functions[id].async = true;
     p->has_handlers = true;
 }
@@ -91,7 +91,7 @@ static void register_namespace(TsParser *p, bool exported) {
     TsToken name = name_token(p);
     expect(p, '{', "'{' before namespace members");
     if (!p->syntax_only) {
-        if (file_count == TS_MAX_FILES) cf_die(name.line, "TypeScript: too many namespaces");
+        if (file_count == TS_MAX_FILES) ts_die(name.line, "too many namespaces");
         uint32_t file = file_count++;
         files[file] = (TsFile){.path = files[p->file].path};
         namespace_parent[file] = p->file + 1;
@@ -127,7 +127,7 @@ static void activate_namespace(uint32_t file) {
 
 static uint32_t allocate_global(int line) {
     if (g_cf.global_count >= MAX_GLOBALS || g_cf.data_used > DATA_ARENA_SIZE - 8)
-        cf_die(line, "TypeScript: too many module constants");
+        ts_die(line, "too many module constants");
     uint32_t id = g_cf.global_count++;
     global_classes[id] = 0;
     GlobalVar *global = &g_cf.globals[id];
@@ -240,7 +240,7 @@ static void lower_function(TsParser *p, uint32_t id) {
         emit(p, OP_RET, value_flags(result), 0, value.wire, WIRE_NONE, 0);
     } else if (!statement(p)) {
         if (core->ret_type.base != TY_VOID && core->ret_type.base != TS_TYPE_ANY)
-            cf_die(functions[id].body.token.line, "TypeScript: '%.*s' can reach the end without returning a value",
+            ts_die(functions[id].body.token.line, "'%.*s' can reach the end without returning a value",
                    CF_STR_FMT(functions[id].name));
         release_locals(p, 0);
         uint16_t result = core->ret_type.base == TS_TYPE_ANY ? empty_value(p, false).wire : WIRE_NONE;
@@ -248,7 +248,7 @@ static void lower_function(TsParser *p, uint32_t id) {
     } else if (p->result_class != UINT32_MAX && !functions[id].async) {
         functions[id].result_class = p->result_class;
     }
-    if (p->needs_super) cf_die(p->lex.token.line, "TypeScript: derived constructor must call super()");
+    if (p->needs_super) ts_die(p->lex.token.line, "derived constructor must call super()");
     p->method_class = 0;
     p->async_body = false;
     core->end_node = g_cf.node_count;
@@ -267,7 +267,7 @@ static bool end_declarator(TsParser *p, TsToken name) {
 
 static bool register_global(TsParser *p, TsToken name, bool exported, bool is_enum, bool writable) {
     if (initializer_count == MAX_CORES)
-        cf_die(name.line, "TypeScript: too many module initializers");
+        ts_die(name.line, "too many module initializers");
     uint8_t type = TY_VOID;
     bool empty = false;
     if (!is_enum && name.kind != TS_DEFAULT) {
@@ -330,7 +330,7 @@ static void register_ambient(TsParser *p, bool exported) {
     }
     bool function = take(p, TS_FUNCTION);
     if (!function && !take(p, TS_VAR) && !take(p, TS_LET) && !take(p, TS_CONST))
-        cf_die(p->lex.token.line, "TypeScript: unsupported ambient declaration");
+        ts_die(p->lex.token.line, "unsupported ambient declaration");
     TsToken name = name_token(p);
     if (function) {
         skip_type_group(p, '(', ')');
@@ -417,7 +417,7 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
             expect(p, ';', "';' after type alias");
         } else {
             if (initializer_count == MAX_CORES)
-                cf_die(p->lex.token.line, "TypeScript: too many module initializers");
+                ts_die(p->lex.token.line, "too many module initializers");
             if (!exported && (register_export_star(p) || register_prototype_method(p) || register_inherits(p) ||
                               register_commonjs_export(p) || register_deferred(p))) continue;
             int kind = p->lex.token.kind;
@@ -448,7 +448,7 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
                     p->syntax_only = false;
                 }
             } else {
-                cf_die(p->lex.token.line, "TypeScript: unsupported top-level token '%.*s'",
+                ts_die(p->lex.token.line, "unsupported top-level token '%.*s'",
                        CF_STR_FMT(p->lex.token.text));
             }
         }
@@ -461,14 +461,14 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
         const TsBinding *type = find_binding(file, name.text);
         if (!type || (type->kind != TS_CLASS_DECL && type->kind != TS_ENUM_OBJECT &&
                       !(type->kind == TS_TYPE && !type->id)))
-            cf_die(name.line, "TypeScript: unsupported type '%.*s'", CF_STR_FMT(name.text));
+            ts_die(name.line, "unsupported type '%.*s'", CF_STR_FMT(name.text));
     }
     p->forward_count = first_forward;
     for (uint32_t i = 0; i < export_count; i++) {
         TsExport *item = &exports[i];
         if (item->file != file) continue;
         if (find_export(file, item->name.text))
-            cf_die(item->name.line, "TypeScript: duplicate export '%.*s'", CF_STR_FMT(item->name.text));
+            ts_die(item->name.line, "duplicate export '%.*s'", CF_STR_FMT(item->name.text));
         item->binding = item->source == UINT32_MAX ? NULL :
                         item->source == file ? find_binding(file, item->local.text)
                                              : find_export(item->source, item->local.text);
@@ -479,7 +479,7 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
             item->binding = &erased;
         }
         if (!item->binding)
-            cf_die(item->local.line, "TypeScript: unknown export '%.*s'", CF_STR_FMT(item->local.text));
+            ts_die(item->local.line, "unknown export '%.*s'", CF_STR_FMT(item->local.text));
     }
     if (files[file].commonjs && !find_export(file, CF_STR_LIT("default"))) {
         TsToken name = {CF_STR_LIT("default"), TS_DEFAULT, 1};
@@ -516,7 +516,7 @@ static TsValue enum_object(TsParser *p) {
                 if (negative) next = -next;
                 automatic = true;
             } else if (!automatic) {
-                cf_die(name.line, "TypeScript: enum member after string requires an initializer");
+                ts_die(name.line, "enum member after string requires an initializer");
             }
             set_property(p, object, key, number_value(p, next), name.line);
             char text[CF_TS_NUMBER_TEXT];
@@ -532,7 +532,7 @@ static TsValue enum_object(TsParser *p) {
 
 static IPCore *begin_entry(TsParser *p) {
     if (g_cf.core_count >= MAX_CORES)
-        cf_die(0, "TypeScript: too many functions for a native entry point");
+        ts_die(0, "too many functions for a native entry point");
     g_cf.main_core_id = (int32_t)g_cf.core_count++;
     IPCore *core = p->core = &g_cf.cores[g_cf.main_core_id];
     cf_reset_core(core);
@@ -627,7 +627,7 @@ static void release_globals(TsParser *p, uint32_t count) {
  * The host serializes calls just as it does for other JS module state. */
 static void library_hook(TsParser *p, CfStr name, uint32_t users, int initializer) {
     if (find_function(0, name) >= 0 || find_extern(name) >= 0)
-        cf_die(0, "TypeScript: reserved shared library symbol '%.*s'", CF_STR_FMT(name));
+        ts_die(0, "reserved shared library symbol '%.*s'", CF_STR_FMT(name));
     IPCore *core = begin_entry(p);
     cf_str_terminate(core->name, name);
     core->ret_type = abi_type(TY_VOID);
@@ -669,7 +669,7 @@ static void lower_library(TsParser *p) {
 }
 
 static void lower_entry(TsParser *p, int id) {
-    if (find_extern(CF_STR_LIT("main")) >= 0) cf_die(0, "TypeScript: native symbol 'main' conflicts with the entry point");
+    if (find_extern(CF_STR_LIT("main")) >= 0) ts_die(0, "native symbol 'main' conflicts with the entry point");
     begin_entry(p);
     initialize_process(p);
     lower_initializers(p);

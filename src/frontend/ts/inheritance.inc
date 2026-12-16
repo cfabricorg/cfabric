@@ -7,7 +7,7 @@ static int method_for_receiver(TsParser *p, int id, uint32_t receiver) {
     for (uint32_t i = source->next_variant; i; i = functions[i].next_variant)
         if (functions[i].receiver_class == receiver) return (int)i;
     if (g_cf.core_count == MAX_CORES)
-        cf_die(p->lex.token.line, "TypeScript: too many inherited methods");
+        ts_die(p->lex.token.line, "too many inherited methods");
     uint32_t variant = g_cf.core_count++;
     functions[variant] = *source;
     functions[variant].receiver_class = receiver;
@@ -164,7 +164,7 @@ static TsValue construct_instance(TsParser *p) {
         return throwing_builtin(p, CF_STR_LIT("__cf_ts_construct"), TS_TYPE_ANY, args, 2);
     }
     if (!binding || binding->kind != TS_CLASS_DECL)
-        cf_die(name.line, "TypeScript: unknown class '%.*s'", CF_STR_FMT(name.text));
+        ts_die(name.line, "unknown class '%.*s'", CF_STR_FMT(name.text));
     expect(p, '(', "'(' after class name");
     TsValue instance = object_with_prototype(p, binding->id);
     instance.class_id = binding->id;
@@ -174,10 +174,10 @@ static TsValue construct_instance(TsParser *p) {
 
 static TsValue super_call(TsParser *p, TsToken token, bool statement) {
     uint32_t base = classes[p->method_class].base;
-    if (!base) cf_die(token.line, "TypeScript: super requires a derived class");
+    if (!base) ts_die(token.line, "super requires a derived class");
     if (take(p, '(')) {
         if (!statement || !p->needs_super || p->callback)
-            cf_die(token.line, "TypeScript: super() must initialize a derived constructor exactly once");
+            ts_die(token.line, "super() must initialize a derived constructor exactly once");
         TsValue instance = {TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, p->locals[0].slot), p->locals[0].class_id};
         invoke_constructor(p, token, instance, base);
         p->needs_super = false;
@@ -185,7 +185,7 @@ static TsValue super_call(TsParser *p, TsToken token, bool statement) {
         initialize_parameter_properties(p);
         return ts_value(TY_VOID, WIRE_NONE);
     }
-    if (p->needs_super) cf_die(token.line, "TypeScript: expected super() before a superclass method");
+    if (p->needs_super) ts_die(token.line, "expected super() before a superclass method");
     expect(p, '.', "'.' before superclass method");
     TsToken method = member_token(p);
     int id = class_method(base, method.text);
@@ -196,6 +196,6 @@ static TsValue super_call(TsParser *p, TsToken token, bool statement) {
     if (id < 0 && is_collection_class(base) && collection_method(p, instance, method, &result, true))
         return result;
     if (id < 0 || cf_str_eq(method.text, CF_STR_LIT("constructor")))
-        cf_die(method.line, "TypeScript: unknown superclass method '%.*s'", CF_STR_FMT(method.text));
+        ts_die(method.line, "unknown superclass method '%.*s'", CF_STR_FMT(method.text));
     return call_arguments(p, method, OP_CORE_CALL, id, &instance);
 }

@@ -21,9 +21,9 @@ static const TsBinding *find_export(uint32_t file, CfStr name) {
 
 static TsBinding *bind_name(TsParser *p, TsToken name, enum TsBindingKind kind, uint32_t id, bool exported) {
     if (own_binding(p->file, name.text))
-        cf_die(name.line, "TypeScript: duplicate binding '%.*s'", CF_STR_FMT(name.text));
+        ts_die(name.line, "duplicate binding '%.*s'", CF_STR_FMT(name.text));
     if (binding_count == sizeof(bindings) / sizeof(*bindings))
-        cf_die(name.line, "TypeScript: too many module bindings");
+        ts_die(name.line, "too many module bindings");
     TsBinding *binding = &bindings[binding_count++];
     *binding = (TsBinding){name.text, p->file, id, kind, exported, NULL, false};
     return binding;
@@ -58,9 +58,9 @@ static TsLocal *find_local(TsParser *p, CfStr name) {
 static void check_runtime_binding(TsParser *p, TsToken name) {
     const TsBinding *binding = find_binding(p->file, name.text);
     if (binding && binding->kind == TS_CJS_PARTIAL)
-        cf_die(name.line, "TypeScript: circular require needs a static namespace alias");
+        ts_die(name.line, "circular require needs a static namespace alias");
     if (binding && binding->kind == TS_AMBIENT)
-        cf_die(name.line, "TypeScript: ambient '%.*s' requires a host implementation", CF_STR_FMT(name.text));
+        ts_die(name.line, "ambient '%.*s' requires a host implementation", CF_STR_FMT(name.text));
 }
 
 static bool variable(TsParser *p, CfStr name) {

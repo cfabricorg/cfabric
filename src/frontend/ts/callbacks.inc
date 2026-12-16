@@ -16,9 +16,9 @@ static void emit_listener(TsParser *p, TsValue arg) {
         param = name_token(p);
         if (p->lex.token.kind != TS_ARROW) {
             int id = find_function(p->file, param.text);
-            if (id < 0) cf_die(param.line, "TypeScript: expected a function or arrow callback");
+            if (id < 0) ts_die(param.line, "expected a function or arrow callback");
             TsSignature sig = call_signature(OP_CORE_CALL, id);
-            if (sig.count > 1) cf_die(param.line, "TypeScript: listener takes at most one argument");
+            if (sig.count > 1) ts_die(param.line, "listener takes at most one argument");
             if (functions[id].rest) {
                 TsValue list = runtime_call(p, CF_STR_LIT("__cf_ts_any_array"), TS_TYPE_ANY, NULL, 0);
                 append_array_item(p, list, arg, param.line);

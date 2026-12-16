@@ -19,7 +19,7 @@ static void reset_batches(void) {
 static void save_batch(bool final) {
     if (!g_cf.node_count || (!final && g_cf.node_count < MAX_NODES / 3)) return;
     Node *nodes = malloc(g_cf.node_count * sizeof(*nodes));
-    if (!nodes) cf_die(0, "TypeScript: cannot save function bodies");
+    if (!nodes) ts_die(0, "cannot save function bodies");
     memcpy(nodes, g_cf.nodes, g_cf.node_count * sizeof(*nodes));
     batches[batch_count++] = (TsBatch){nodes, g_cf.node_count};
     for (uint32_t id = 0; id < g_cf.core_count; id++) {

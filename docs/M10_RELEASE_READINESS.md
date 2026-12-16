@@ -3,10 +3,9 @@
 ## 1. Final Architecture Overview
 CFabric is a zero-dependency C99 compiler, micro-JIT, and FPGA-HLS toolchain built around a **flat 16-byte FPGA circuit netlist IR** (`src/ir/`).
 
-- **Frontends (`src/frontend/`, `src/micro/`)**:
-  - **C99 + `libc` FFI** (`c_lexer.c`, `c_decl.c`, `c_synth.c`, `c_virtual_headers.c`): Primary, mature frontend.
-  - **Fab** (`fab_lexer.c`, `fab_synth.c`): Stable indentation-based systems & HLS language.
-  - **24 Micro-Languages** (`src/micro/micro_*.c`, dispatched via `micro_common.c`): Experimental numeric/HLS frontends lowering to C99/netlist IR.
+- **Frontends (`src/frontend/`)**:
+  - C99 + `libc` FFI, Fab, Vala, V, TypeScript, Typed Forth, Lisp and Swift (`src/frontend/{c,fab,vala,v,ts,tforth,lisp,swift}/`).
+  - Legacy line-oriented C99/HLS translators remain under `src/micro/micro_*.c`, dispatched through `micro_common.c`.
 - **Middle-End (`src/ir/opt.c`, `src/ir/pnr.c`)**:
   - Constant folding, CSE, DCE, LICM, load/store forwarding, alias analysis, function inlining, tail-call optimization, DSP fusion, and register allocation/PnR.
 - **Backends (`src/arch/`, `src/gpu/`, `src/fpga/`)**:
@@ -25,7 +24,11 @@ CFabric is a zero-dependency C99 compiler, micro-JIT, and FPGA-HLS toolchain bui
 | **Python (Micro)** | **Experimental** | `.py` / `--lang=python` | Static/inferred numeric & control-flow subset; no dynamic objects, GC, exceptions, or stdlib. |
 | **Rust (Micro)** | **Experimental** | `.rs` / `--lang=rust` | Numeric/HLS subset; no borrow checker, traits, enums, or Cargo/stdlib. |
 | **Go (Micro)** | **Experimental** | `.go` / `--lang=go` | Numeric/HLS subset; no goroutines, channels, interfaces, or GC. |
-| **JS / TS (Micro)** | **Experimental** | `.js`, `.ts` / `--lang=js` | Numeric/HLS subset; no closures, prototypes, async, or DOM/Node APIs. |
+| **JS (Micro)** | **Experimental** | `.js` / `--lang=js` | Numeric/HLS subset; no closures, prototypes, async, or DOM/Node APIs. |
+| **TypeScript (Micro, direct IR)** | **Experimental** | `.ts` / `--lang=ts` | Typed subset with native FFI and JSON; no full TS/Node runtime. |
+| **Lisp (Micro, direct IR)** | **Experimental** | `.lisp` / `--lang=lisp` | Reader/bytecode compiler, direct IR with explicit RTL stack; VM remains oracle/fallback for closures. |
+| **Swift (Micro, direct IR)** | **Experimental** | `.swift` / `--lang=swift` | Int/Bool subset with S2 switch/enums/optionals/structs/tuples, S4a reference classes, S4b/S4c/S4d protocols, protocol properties, default methods and mutating value methods, S5b/S5c/S5d multi-instance queued actors with `async let`, S6a/S6b/S6c/S6d/S6e/S6f bounded `[Int]` arrays with parameters/returns, ranges, `for-in`, slices, `inout` element mutation and whole-array replacement with count write-back, dynamic members/methods, S7a/S7b/S7c/S7d/S7e ASCII `String` values with concatenation/comparison/prefix/suffix, substring search, ASCII case conversion, replacement, string `+=`, printing (native and simulation-only RTL), free-function parameters/returns, interpolation and `String(Int)`, S8a monomorphized generic free functions with inferred type arguments and recursive instances, S8b generic methods on concrete structs/enums/classes, S8c monomorphized generic structs/classes/enums, S8d protocol constraints and associated types, S9a/S9b String and `[Int]` method parameters/returns (including mutating and protocol defaults), S10a/S10b stored String/`[Int]` fields, enum payloads and protocol properties with value semantics, S11a optional String/`[Int]` values, S11b generic methods inside generic types, where equalities and associated-type inference, S12a nested optional aggregates (`String??`, `[Int]??`), S12b mutable field/optional-field lvalues with copy-on-write value semantics, S13a generic initializers on concrete/generic classes, S13b generic protocol requirements/defaults with monomorphized dispatch, and RTL memory lowering plus SCC RTL; swiftc oracle. |
+| **Typed Forth (First-class)** | **Experimental** | `.tforth` / `--lang=tforth` | Stack/ownership-checked subset of its own language; direct IR and native paths. |
 | **Java (Micro)** | **Experimental** | `.java` / `--lang=java` | See the [Java source guide](micro-java.md) for the current subset and limitations. |
 | **PHP (Micro)** | **Experimental** | `.php` / `--lang=php` | Numeric/HLS subset; no dynamic arrays, OOP, or web runtime. |
 | **BASIC (Micro)** | **Experimental** | `.bas` / `--lang=basic` | Numeric/HLS subset; structured loops/functions only. |
@@ -73,6 +76,7 @@ CFabric is a zero-dependency C99 compiler, micro-JIT, and FPGA-HLS toolchain bui
 | **Optimization A/B (`-O0` vs `-O2`)** | `python3 tests/core/test_opt_correctness.py` | **PASS** (11/11 passes, 2.65x `-O2` speedup on bench) |
 | **Micro-Language Samples** | `python3 tests/frontends/micro/test_micro_samples.py` | **PASS** (20/20 native + FPGA Verilog) |
 | **Micro-Language Conformance** | `python3 tests/frontends/micro/test_micro_conformance.py` | **PASS** (55/55 native + Verilator) |
+| **Micro Direct-IR Q2 Conformance** | `python3 tests/frontends/micro/test_micro_q2.py` | **PASS** (diagnostics, oracle/RTL parity; missing hosts and TS RTL documented as SKIP) |
 | **Fab Language Suite** | `python3 tests/frontends/fab/test_fab.py` | **PASS** (14/14 checks) |
 | **FPGA HLS Suite** | `python3 tests/backends/fpga/test_fpga_hls.py` | **PASS** (6/6 kernels) |
 | **Yosys FPGA Synthesis** | `python3 tests/backends/fpga/test_fpga_synth.py` | **PASS** (4/4 Verilator lint + Yosys synth) |
@@ -94,4 +98,91 @@ Reproducible benchmarks are in [`benchmarks/results.json`](../benchmarks/results
 ## 6. Known Limitations & CI Status
 - **CI (`.github/workflows/ci.yml`)**: Covers `macos` (`make check`, `make test`, `make golden-check`), `sanitizer` (`make asan` + differential suites), `oracles` (`make test-oracles`), and `windows-target` (`make test-windows`).
 - **Forth (`micro_forth.c`) Verilog Size**: `fs_sum_sq` generates ~109 KB Verilog because stack operations lower to `OP_MEM_LD`/`OP_MEM_ST`, and `src/fpga/verilog.c` splits basic blocks on every memory op.
+- **Phase 2 memory/RTL work**: Swift now uses shared `cfrt_pool8_alloc`/`cfrt_block_copy8`/`cfrt_block_fill8` helpers and explicit trap paths; `src/fpga/verilog.c` de-duplicates call-result assignment emission and lowers `OP_BREAKPOINT`. Budget ceilings are checked by `make test-rtl-budgets` (`tests/performance/rtl_budgets.py`).
+- **Phase 2 frontend/diagnostics work**: Swift is split into lexer/types/generics/lowering/expression/aggregate/statement/definition/diagnostic modules; shared micro diagnostics provide source excerpts (and optional column carets); `tests/fuzz/fuzz_micro.py` / `make test-micro-malformed` cover malformed inputs and deterministic mutations, including ASan/UBSan runs.
+- **Phase 2 verification infrastructure**: Swift fixture corpus and fast/Verilator/Yosys tiers (`make test-swift`, `test-swift-rtl`, `test-swift-synth`, `test-swift-all`), parallel cached RTL/synthesis jobs under `build/test-cache/`, expanded Q2 multi-program Swift/Lisp/TypeScript oracle and RTL corpus, and native code-size/RTL/Verilog/LUT/BRAM budgets.
 - **Computed `goto`**: `36_indirect_dispatch.c` is skipped on non-hosted/cross targets.
+
+
+---
+
+## 7. Initial-Phase Swift Exit Audit (Phase 3)
+
+**Status: PASS.** The Swift initial phase (S1–S13b) is frozen at the Phase 2
+boundary. This audit was run from a clean build; deferred language work remains
+explicitly outside the subset.
+
+### Frozen Swift surface
+- S1–S7e: Int/Bool, control flow, switch/enums/optionals/structs/tuples,
+  reference classes, protocols/properties/defaults/mutating value methods,
+  actors/`async let`, bounded `[Int]` arrays/ranges/slices/`inout`, ASCII
+  `String` values/methods/interpolation/printing.
+- S8a–S8d: generic functions/methods/types, constraints, associated types.
+- S9a/S9b: `String`/`[Int]` method parameters/returns.
+- S10a/S10b: stored `String`/`[Int]` fields, enum payloads and protocol
+  properties with value semantics.
+- S11a/S11b: optional aggregate values, generic methods inside generic types,
+  `where` equalities and associated-type inference.
+- S12a/S12b: nested optional aggregates and mutable field/optional-field
+  lvalues with copy-on-write semantics.
+- S13a/S13b: generic initializers and generic protocol requirements/defaults
+  with monomorphized dispatch.
+- All verified against `swiftc -O` where host tools are available.
+
+### Explicitly deferred (post-phase)
+Unicode strings; live `ArraySlice` views; closures/ARC; standard-library
+protocols (`Equatable`, `Comparable`, etc.); unbounded dynamic memory; generic
+methods on actors; generic initializers on structs/actors; explicit method type
+arguments; generic defaults over unresolved protocol associated types; full
+Swift standard library/Foundation.
+
+### Diagnostics and limits
+- Shared structured micro diagnostic path (`src/frontend/diag.c`): preserves
+  `path:line: language: message`, appends the source excerpt and supports an
+  optional column caret.
+- Explicit diagnostics/traps: malformed/deep input (`SW_MAX_NESTING = 64`),
+  integer-literal overflow, arena exhaustion (`OP_BREAKPOINT`; native trap, Wasm
+  trap, RTL terminal result `-1`), static capacity checks.
+- Central Swift limits: `SW_MAX_WIRES 32`, `SW_MAX_FIELDS 16`, `SW_MAX_TYPES 96`,
+  `SW_MAX_STRUCTS 32`, `SW_MAX_ENUMS 32`, `SW_MAX_ENUM_CASES 32`,
+  `SW_MAX_FUNCS 64`, `SW_MAX_GENERICS 16`, `SW_MAX_GEN_PARAMS 4`,
+  `SW_MAX_GEN_INSTANCES 64`, `SW_MAX_GEN_TYPES 16`, `SW_MAX_CONSTRAINTS 4`,
+  `SW_MAX_METHODS 16`, `SW_MAX_PROTOCOLS 8`, `SW_MAX_PROTO_METHODS 8`,
+  `SW_MAX_ACTORS 4`, `SW_MAX_ARRAY 64`, `SW_MAX_STRING 64`, `SW_MAX_VARS 128`,
+  `SW_MAX_BREAK 16`, `SW_ARENA_WORDS 512`, `SW_FIELD_ARENA_WORDS 16384`.
+
+### Audit verification results
+| Check | Result |
+| :--- | :--- |
+| `make check` (`-Werror` clean build) | **PASS** (~46s final build) |
+| `make test-swift` (fast/oracle tier) | **PASS** (~84s; 78 fixture corpus + diagnostics/oracles) |
+| `make test-micro-q2` | **PASS** — 17 passed, 1 skipped (TS RTL by design; ~24s) |
+| `make test-micro-malformed` | **PASS** — 382 fixed/mutation cases (~3.3s) |
+| `make test-lisp` | **PASS** — 13 checks (~40s) |
+| `make test-rt` | **PASS** — 29/29 capability checks (~271s) |
+| `make test-swift-rtl` (cold / cached) | **PASS** — 89.35s cold (4 workers) / 0.61s cached |
+| `make test-swift-synth` (incl. budgets) | **PASS** — 291.66s cold |
+| `make test-swift-all` | **PASS** (nightly/full tier; cache-aware) |
+| ASan/UBSan (`make asan`) | **PASS** — build + quick native smoke; 1,522 malformed/mutation cases passed |
+| Cross-target smoke | **PASS** — Swift scalar emitted valid Wasm magic; Swift aggregate `--exe` printed expected output |
+| Source snapshots pre/post Phase 2 refactors | **IDENTICAL** emitted Verilog/native outputs |
+
+### Measured resource costs (Phase 3 budgets)
+| Fixture | IR nodes | Native code | Verilog lines / bytes | Verilator | Yosys | iCE40 LUTs | BRAM | cells |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `generic_protocol_rtl` | 542 | 2,064 B | 3,437 / 105,831 | 7.55 s | 12.31 s | 2,352 | 0 | 5,202 |
+| `field_cow_rtl` | 243 | 1,024 B | 1,234 / 38,272 | 5.78 s | 3.48 s | 1,295 | 0 | 2,617 |
+
+Budgets (`tests/performance/rtl_budgets.py`): nodes ≤ 900/400, native code ≤
+4,096/2,048 B, Verilog lines ≤ 4,000/1,800, LUTs ≤ 12,000/6,000, Yosys and
+Verilator ceilings; `make test-swift-synth` runs them alongside representative
+synthesis.
+
+### Residual known limitations
+- Missing host tools (`swiftc`, Verilator, Yosys, TS host runtime) produce
+  documented SKIPs, never failures.
+- TypeScript has no RTL lowering (checked diagnostic).
+- The full `test-swift-all` synthesis tier is intentionally separate/nightly;
+  fast conformance (`test-swift` + Q2) runs in minutes.
+- Forth HLS Verilog remains larger than Swift due to stack-memory lowering, as
+  noted in section 6.

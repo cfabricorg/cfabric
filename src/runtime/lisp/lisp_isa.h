@@ -58,6 +58,9 @@ enum {
     LISP_OP_DIV, LISP_OP_MOD, LISP_OP_POP,
     LISP_OP_CALLABLE, LISP_OP_ENV_OF, LISP_OP_CAPTURE, LISP_OP_CLOSURE,
     LISP_OP_ENV_LOAD,
+    LISP_OP_TAILCALL,
+    LISP_OP_AND, LISP_OP_OR, LISP_OP_XOR, LISP_OP_SHL, LISP_OP_SHR,
+    LISP_OP_VNEW, LISP_OP_VGET, LISP_OP_VSET,
 };
 
 #define LISP_FRAME_SLOTS  8    /* parameters per call */
@@ -69,6 +72,7 @@ enum {
  * value carries the offset of its first captured word, so the record needs no
  * header and no garbage collector. `LISP_MAX_CAPTURES` is 5 bits of the
  * CLOSURE payload; the rest of the payload is the function index. */
+#define LISP_HEAP_WORDS   64   /* fixed vector heap, bump allocated */
 #define LISP_ENV_WORDS    16   /* captured words a program can hold at once */
 #define LISP_MAX_CAPTURES 8    /* a closure captures at most this many names */
 #define LISP_ENV_SHIFT    9    /* closure word: environment offset << 9 */

@@ -52,18 +52,18 @@ static bool spec_imports(TsParser *p) {
                 bind_name(p, binding, TS_HANDLE_TYPE, 0, false);
             else if (!is_type && cf_str_eq(binding.text, CF_STR_LIT("NativeModuleRegistry")) && !registry)
                 registry = true;
-            else cf_die(binding.line, "TypeScript: invalid or duplicate cfabric:native import '%.*s'",
+            else ts_die(binding.line, "invalid or duplicate cfabric:native import '%.*s'",
                         CF_STR_FMT(binding.text));
         } while (take(p, ',') && p->lex.token.kind != '}');
         expect(p, '}', "'}' after bindings");
         expect_word(p, "from");
         int line = p->lex.token.line;
         if (!cf_str_eq(string_text(p, "'cfabric:native'"), CF_STR_LIT("cfabric:native")))
-            cf_die(line, "TypeScript: native module specs import from 'cfabric:native'");
+            ts_die(line, "native module specs import from 'cfabric:native'");
         expect(p, ';', "';' after import");
     }
     if (!module || !registry)
-        cf_die(p->lex.token.line, "TypeScript: native module specs require NativeModule and NativeModuleRegistry imports");
+        ts_die(p->lex.token.line, "native module specs require NativeModule and NativeModuleRegistry imports");
     return int32;
 }
 
@@ -76,12 +76,12 @@ static CfStr spec_export(TsParser *p, TsToken interface) {
     expect(p, '<', "'<' before interface name");
     TsToken binding = name_token(p);
     if (!cf_str_eq(binding.text, interface.text))
-        cf_die(binding.line, "TypeScript: registry must use interface '%.*s'", CF_STR_FMT(interface.text));
+        ts_die(binding.line, "registry must use interface '%.*s'", CF_STR_FMT(interface.text));
     expect(p, '>', "'>' after interface name");
     expect(p, '(', "'(' before native symbol prefix");
     int line = p->lex.token.line;
     CfStr prefix = string_text(p, "a string prefix for native symbols");
-    if (!c_name(prefix)) cf_die(line, "TypeScript: invalid C symbol prefix");
+    if (!c_name(prefix)) ts_die(line, "invalid C symbol prefix");
     take(p, ',');
     expect(p, ')', "')' after native symbol prefix");
     expect(p, ';', "';' after registry call");
@@ -90,7 +90,7 @@ static CfStr spec_export(TsParser *p, TsToken interface) {
 }
 
 static void register_native_spec(TsParser *p) {
-    if (module_count == MAX_CORES) cf_die(p->lex.token.line, "TypeScript: too many native imports");
+    if (module_count == MAX_CORES) ts_die(p->lex.token.line, "too many native imports");
     bool allow_int32 = spec_imports(p);
     expect(p, TS_EXPORT, "'export' before native module interface");
     expect(p, TS_INTERFACE, "'interface' in native module spec");
@@ -109,15 +109,15 @@ static void register_native_spec(TsParser *p) {
     while (!take(p, '}')) {
         TsToken method = name_token(p);
         if (!c_name(method.text) || prefix.len + method.text.len >= CF_IDENT_SIZE)
-            cf_die(method.line, "TypeScript: invalid C symbol for method '%.*s'", CF_STR_FMT(method.text));
+            ts_die(method.line, "invalid C symbol for method '%.*s'", CF_STR_FMT(method.text));
         if (find_method(&module, method) >= 0)
-            cf_die(method.line, "TypeScript: duplicate native method '%.*s'", CF_STR_FMT(method.text));
+            ts_die(method.line, "duplicate native method '%.*s'", CF_STR_FMT(method.text));
         CfStr names[TS_MAX_PARAMS];
         CType params[TS_MAX_PARAMS];
         uint8_t count;
         uint8_t result = parse_signature(p, method, names, params, &count, true, allow_int32, NULL, NULL);
         expect(p, ';', "';' after native method signature");
-        if (method_count == MAX_EXTERNS) cf_die(method.line, "TypeScript: too many native methods");
+        if (method_count == MAX_EXTERNS) ts_die(method.line, "too many native methods");
         char symbol[CF_IDENT_SIZE];
         memcpy(symbol, prefix.ptr, prefix.len);
         memcpy(symbol + prefix.len, method.text.ptr, method.text.len);

@@ -29,7 +29,7 @@ static void end_invocation(TsParser *p) {
 static void end_module_wrapper(TsParser *p) {
     end_invocation(p);
     syntax_end(p);
-    if (p->lex.token.kind) cf_die(p->lex.token.line, "TypeScript: expected end of wrapped module");
+    if (p->lex.token.kind) ts_die(p->lex.token.line, "expected end of wrapped module");
 }
 
 /* A CommonJS dependency can require its still-loading parent and take
@@ -43,10 +43,10 @@ static const TsBinding *require_export(uint32_t file, CfStr key, int line) {
         const TsBinding *value = item->source == file ? find_binding(file, item->local.text)
                                                       : find_export(item->source, item->local.text);
         if (value && value->kind == TS_NAMESPACE && !files[value->id].loading) return value;
-        cf_die(line, "TypeScript: circular require of uninitialized export '%.*s'", CF_STR_FMT(key));
+        ts_die(line, "circular require of uninitialized export '%.*s'", CF_STR_FMT(key));
     }
     if (!cf_str_eq(key, CF_STR_LIT("default")))
-        cf_die(line, "TypeScript: circular require before export '%.*s' is available", CF_STR_FMT(key));
+        ts_die(line, "circular require before export '%.*s' is available", CF_STR_FMT(key));
     return NULL;
 }
 
@@ -58,7 +58,7 @@ static void require_alias(TsParser *p, TsToken name, bool exported, TsBinding *t
         else bind_name(p, name, space, file, exported);
         return;
     }
-    if (!target->deferred) cf_die(name.line, "TypeScript: expected an uninitialized module variable");
+    if (!target->deferred) ts_die(name.line, "expected an uninitialized module variable");
     target->kind = !item ? space : item->kind == TS_MUTABLE ? TS_GLOBAL : item->kind;
     target->id = item ? item->id : file;
     target->lower = item ? item->lower : NULL;
@@ -87,7 +87,7 @@ static bool register_require(TsParser *p, TsToken name, bool exported, TsBinding
     if (member) key = name_token(p).text;
     const TsBinding *item = require_export(file, key, name.line);
     if (!item && member)
-        cf_die(name.line, "TypeScript: '%.*s' is not exported by '%.*s'", CF_STR_FMT(key), CF_STR_FMT(spec));
+        ts_die(name.line, "'%.*s' is not exported by '%.*s'", CF_STR_FMT(key), CF_STR_FMT(spec));
     require_alias(p, name, exported, target, file, item);
     return true;
 }
@@ -194,7 +194,7 @@ static bool export_descriptor(TsParser *p) {
     TsToken name = p->lex.token;
     name.text = string_text(p, "a literal CommonJS property name");
     if (memchr(name.text.ptr, '\\', name.text.len))
-        cf_die(name.line, "TypeScript: escaped CommonJS export names are unsupported");
+        ts_die(name.line, "escaped CommonJS export names are unsupported");
     expect(p, ',', "',' before export descriptor");
     expect(p, '{', "'{' before export descriptor");
     if (take_word(p, CF_STR_LIT("enumerable"))) {
@@ -215,11 +215,11 @@ static bool export_descriptor(TsParser *p) {
         expect(p, TS_RETURN, "return in export getter");
         int line = p->lex.previous_line;
         local = name_token(p);
-        if (line != local.line) cf_die(line, "TypeScript: line break in export getter");
+        if (line != local.line) ts_die(line, "line break in export getter");
         if (take(p, '.')) {
             const TsBinding *ns = find_binding(p->file, local.text);
             if (!ns || ns->kind != TS_NAMESPACE)
-                cf_die(local.line, "TypeScript: export getter requires a module namespace");
+                ts_die(local.line, "export getter requires a module namespace");
             source = ns->id;
             local = cjs_key(p);
         }
@@ -271,7 +271,7 @@ static bool register_commonjs_export(TsParser *p) {
             TsBinding *binding = find_binding(p->file, local.text);
             if (binding && binding->deferred && take(p, '=')) {
                 if (!register_static_value(p, local, false, binding))
-                    cf_die(local.line, "TypeScript: chained export of '%.*s' requires a class, function or literal require()",
+                    ts_die(local.line, "chained export of '%.*s' requires a class, function or literal require()",
                            CF_STR_FMT(local.text));
                 publish_commonjs(p, source, local, name);
                 syntax_end(p);
@@ -307,7 +307,7 @@ static void destructure_require(TsParser *p, bool assignment, bool exported) {
     expect(p, '}', "'}' after require bindings");
     expect(p, '=', "'=' after require bindings");
     if (find_binding(p->file, CF_STR_LIT("require")))
-        cf_die(p->lex.token.line, "TypeScript: shadowed require");
+        ts_die(p->lex.token.line, "shadowed require");
     expect_word(p, "require");
     expect(p, '(', "'(' after require");
     CfStr spec = string_text(p, "a literal module name in require()");
@@ -321,10 +321,10 @@ static void destructure_require(TsParser *p, bool assignment, bool exported) {
         TsToken key = name_token(p);
         TsToken local = take(p, ':') ? name_token(p) : key;
         const TsBinding *item = require_export(file, key.text, key.line);
-        if (!item) cf_die(key.line, "TypeScript: '%.*s' is not exported by '%.*s'",
+        if (!item) ts_die(key.line, "'%.*s' is not exported by '%.*s'",
                           CF_STR_FMT(key.text), CF_STR_FMT(spec));
         TsBinding *target = assignment ? find_binding(p->file, local.text) : NULL;
-        if (assignment && !target) cf_die(local.line, "TypeScript: unknown variable '%.*s'", CF_STR_FMT(local.text));
+        if (assignment && !target) ts_die(local.line, "unknown variable '%.*s'", CF_STR_FMT(local.text));
         require_alias(p, local, exported, target, file, item);
         if (!take(p, ',')) break;
     }

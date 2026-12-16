@@ -33,7 +33,7 @@ flowchart LR
 | `src/frontend/c/c_virtual_headers.c` | Virtual standard and system headers with declarations derived from the host ABI. |
 | `src/frontend/c/c_decl.c` | C declarations, typedefs, enums, and aggregate layout. |
 | `src/frontend/c/c_synth.c` | Translation-unit orchestration, symbol resolution, escape analysis, and expression and statement lowering into IR. |
-| `src/frontend/frontend.c` | Selects C, Fab, Vala, or a legacy micro-language by path or explicit option. |
+| `src/frontend/frontend.c` | Selects a first-class or micro frontend by path or explicit option, and exposes the tier/kind manifest. |
 | `src/frontend/vala/` | Tokenizes Vala and lowers typed statements, method receivers, and native calls to netlist IR. |
 | `src/ir/builder.c` `src/ir/types.c`, and `src/ir/codegen.c` | Shared IR state, pools, ABI type layout, optimization, and target dispatch. |
 | `src/ir/opt.c` | Multi-round optimizer: copy bypass, constant folding, unsigned pow2 & odd-multiplier (`*3/*5/*9`) SR, `num_locals`-bounded known-bits width-extension elimination, LVN & dominating Load-CSE, object/static non-aliasing Store-to-Load Forwarding, static BSS grouping & `addr_taken` analysis, SROA (`OP_STACK_ADDR` -> `FlopSlot`), LICM, DSP FMA/LEA fusion, selective multi-round inlining with integer + FP register-pressure guards + dead static core pruning, sibling TCO, sliding-window global-addr hoisting (JIT/static-BSS), cold-exit outlining, CFG peepholes, and backwards worklist DCE. |
@@ -70,6 +70,18 @@ The front end has three lowering rules worth calling out:
   register loop (`ldp/stp` on ARM64, `rep movsq`/`stosq` on x86-64, `ld/sd` on
   RV64). This keeps big local aggregates inside the 64K-node ceiling; small
   copies stay unrolled so load-CSE and store-to-load forwarding still work.
+- **Shared bounded block memory** (`src/ir/rt_caps.c`): direct-IR frontends
+  can use `cfrt_pool8_alloc` for eight-byte-aligned word arenas and
+  `cfrt_block_copy8`/`cfrt_block_fill8` for bounded dynamic word copies/fills.
+  The block helpers are marked `keep_call` so one compact helper core is shared
+  by every call site instead of re-expanding a copy loop per use, and they
+  lower through the same netlist nodes on native, Wasm and RTL.
+- **Micro diagnostics** (`src/frontend/diag.c`): micro frontends share one
+  diagnostic path that preserves `path:line: language: message` and appends a
+  source excerpt (and optional column caret). The Swift frontend is split into
+  lexer/types/generics/lowering/expressions/aggregates/statements/definitions/
+  diagnostics modules under `src/frontend/swift/`; its limits live in one header
+  and malformed/mutation fuzzing lives in `tests/fuzz/fuzz_micro.py`.
 - **Declaration semantics** (`c_synth.c`, `c_decl.c`): file-scope tentative
   definitions (`int g; int g = 3;`, file-scope `static`, incomplete arrays
   completed later) are linked through a replacement chain in every output

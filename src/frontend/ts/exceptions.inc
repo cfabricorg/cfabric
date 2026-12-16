@@ -30,7 +30,7 @@ static void end_throwing_call(TsParser *p) {
 }
 
 static void lower_throw(TsParser *p, TsToken tok) {
-    if (p->lex.token.line != tok.line) cf_die(tok.line, "TypeScript: line break after throw");
+    if (p->lex.token.line != tok.line) ts_die(tok.line, "line break after throw");
     TsValue value = coerce(p, tok.line, TS_TYPE_ANY, expression(p, 1));
     syntax_end(p);
     TsValue args[] = {value, ts_value(TY_BOOL, constant(p, FLAG_BOOL, p->handler != NULL))};
@@ -51,7 +51,7 @@ static bool lower_catch(TsParser *p) {
     if (take(p, '(')) {
         TsToken name = name_token(p);
         if (take(p, ':') && !take_word(p, CF_STR_LIT("any")) && !take_word(p, CF_STR_LIT("unknown")))
-            cf_die(name.line, "TypeScript: expected any or unknown for a catch binding");
+            ts_die(name.line, "expected any or unknown for a catch binding");
         expect(p, ')', "')' after catch binding");
         unsigned outer = p->scope_start;
         p->scope_start = p->local_count;

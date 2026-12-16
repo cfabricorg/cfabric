@@ -33,7 +33,7 @@ static void record_reference(TsParser *p) {
     for (uint32_t i = 0; i < nested_count; i++)
         if (nested_modules[i].importer == p->file && nested_modules[i].dynamic == dynamic &&
             cf_str_eq(nested_modules[i].spec, spec)) return;
-    if (nested_count == MAX_CORES) cf_die(lex.token.line, "TypeScript: too many literal imports");
+    if (nested_count == MAX_CORES) ts_die(lex.token.line, "too many literal imports");
     nested_modules[nested_count++] = (TsNestedModule){spec, p->file, 0, lex.token.line, dynamic};
 }
 
@@ -68,7 +68,7 @@ static TsValue runtime_binding(TsParser *p, const TsBinding *item) {
     if (item->kind == TS_FUNC) return function_value(p, item->id);
     if (item->kind == TS_CLASS_DECL) return class_value(p, item->id);
     if (item->kind == TS_NAMESPACE) return namespace_value(p, item->id);
-    cf_die(p->lex.token.line, "TypeScript: unavailable module value '%.*s'", CF_STR_FMT(item->name));
+    ts_die(p->lex.token.line, "unavailable module value '%.*s'", CF_STR_FMT(item->name));
 }
 
 static TsValue namespace_value(TsParser *p, uint32_t file) {
@@ -125,7 +125,7 @@ static TsValue require_value(TsParser *p) {
         const TsBinding *item = find_export(edge->module, CF_STR_LIT("default"));
         return item ? runtime_binding(p, item) : namespace_value(p, edge->module);
     }
-    cf_die(line, "TypeScript: unresolved literal require '%.*s'", CF_STR_FMT(spec));
+    ts_die(line, "unresolved literal require '%.*s'", CF_STR_FMT(spec));
 }
 
 /* TypeScript's CommonJS export-star helper publishes all named exports. */

@@ -10,7 +10,7 @@ All notable changes to CFabric are recorded here. The format follows
 - **24 Micro-Language Frontends (`src/micro/`)**: Added **Odin** (`.odin` / `--lang odin`), **D** (`.d` / `--lang d`), **Ada** (`.adb`, `.ads` / `--lang ada`), and **Mojo** (`.mojo` / `--lang mojo`), bringing the experimental micro-language family to 24 frontends.
 - **Verilog-2001 FPGA HLS & Synthesis Verification**:
   - `src/fpga/verilog.c`: Split basic blocks on `OP_MEM_LD`/`OP_MEM_ST` for multi-cycle memory ordering, handled `OP_STR_ADDR` and `OP_EXTERN_CALL`, and connected testbench memory + `data_arena` preloading.
-  - Verified **55/55** micro-conformance kernels (`tests/frontends/micro/test_micro_conformance.py`) across native execution and Verilator simulation, **6/6** FPGA HLS kernels (`tests/backends/fpga/test_fpga_hls.py`), and **4/4** Yosys synthesis checks (`tests/backends/fpga/test_fpga_synth.py`).
+  - Verified **55/55** micro-conformance kernels (`tests/micro/test_micro_conformance.py`) across native execution and Verilator simulation, **6/6** FPGA HLS kernels (`tests/backends/fpga/test_fpga_hls.py`), and **4/4** Yosys synthesis checks (`tests/backends/fpga/test_fpga_synth.py`).
 - **IR & Optimization Correctness Suites**: Added `tests/core/test_ir_invariants.py` and `tests/core/test_opt_correctness.py` (A/B `-O0` vs `-O2` verification across 11 optimization categories).
 - **Reproducible Benchmark Harness (`benchmarks/run_benchmarks.py`)**: Added per-phase compiler timing (`parse`, `ir_gen`, `opt`, `codegen`) and `benchmarks/results.json`.
 - **Release Readiness Report (`docs/M10_RELEASE_READINESS.md`)**: Published final architecture overview, supported language matrix, compiler target matrix, conformance results, FPGA validation results, and known limitations.
@@ -22,6 +22,582 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Phase 3 initial-phase exit audit**: verified the frozen Swift S1–S13b
+  subset with a clean `-Werror` build, fast/oracle tier, expanded Q2 gate,
+  malformed/fuzz suite under ASan/UBSan, runtime capability suite, RTL tier
+  (cold and cached), synthesis/budget tier, and Wasm/AOT smoke checks. Added
+  the initial-phase readiness matrix to `docs/M10_RELEASE_READINESS.md` with
+  supported features, diagnostics/limits, measured Verilog/LUT/code-size/test
+  costs, cache behavior, and explicit post-phase exclusions.
+- **Phase 2 verification and conformance infrastructure (item 4)**:
+  moved Swift test programs into `tests/frontends/swift/fixtures/` with
+  `expected.json`; split the Swift suite into `--tier fast|rtl|synth|all`
+  Makefile targets (`test-swift`, `test-swift-rtl`, `test-swift-synth`,
+  `test-swift-all`) with `SWIFT_TEST_JOBS` parallel workers and a
+  content-addressed cache under `build/test-cache/` (invalidated by source,
+  options, compiler stamp or tool version; `--refresh-cache` bypasses). Expanded
+  `tests/frontends/micro/test_micro_q2.py` into a multi-program corpus under
+  `tests/frontends/micro/q2/fixtures/` covering scalar/control flow, aggregates,
+  strings/arrays and recursion across Swift/Lisp/TypeScript, with native
+  oracles, diagnostic source-excerpt checks and Swift/Lisp Verilator parity.
+  Added native code-size budgets to `tests/performance/rtl_budgets.py`.
+- **Phase 2 frontend modularization, diagnostics and fuzzing (item 3)**:
+  split `src/frontend/swift/swift.c` into `swift_lex`, `swift_types`,
+  `swift_generics`, `swift_lower`, `swift_expr`, `swift_aggregates`,
+  `swift_stmt`, `swift_defs`, `swift_diag`, and a small `swift.c` pipeline
+  without changing emitted IR/Verilog. Added shared micro diagnostics in
+  `src/frontend/diag.c` preserving `path:line: language: message` plus source
+  excerpt and optional column caret, wired into Swift/Lisp/TypeScript; moved
+  Swift limits to `swift_limits.h`; added `SW_MAX_NESTING` and literal
+  overflow checks to turn malformed/deep input into diagnostics; fixed Lisp
+  reader overflow UB and regenerated `src/ir/lisp_core_unit.inc`. Added
+  `tests/fuzz/fuzz_micro.py` and `make test-micro-malformed` with fixed
+  malformed cases, diagnostic-format checks and deterministic mutations;
+  verified under ASan/UBSan.
+- **Phase 2 shared block memory and RTL scaling (items 1–2)**:
+  added reusable `cfrt_pool8_alloc` (bounded 8-byte-aligned word arena),
+  `cfrt_block_copy8` and `cfrt_block_fill8` runtime capabilities, with helper
+  cores that stay out of the inline pass and work across native, Wasm and RTL.
+  Swift's object/field arenas and dynamic/large constant copies now use these
+  shared helpers, with explicit `OP_BREAKPOINT` traps on arena exhaustion;
+  existing `cfrt_pool_*` keeps its documented four-byte ABI. Added Verilog
+  lowering for `OP_BREAKPOINT` and fixed an O(nodes × calls) duplicate
+  call-result update loop in `src/fpga/verilog.c`. Added capability tests and
+  `tests/performance/rtl_budgets.py` (`make test-rtl-budgets`) with fixtures;
+  the generic-protocol RTL fixture fell from 6,240 to 3,437 Verilog lines and
+  Yosys synthesis from ~27s to ~18s.
+- **Swift S13b generic protocol methods and defaults**: protocol requirements
+  may declare generic methods with protocol bounds, same-type equalities and
+  associated-type specialization; protocol extensions may provide matching
+  generic default implementations. Existential calls infer requirement type
+  arguments and dispatch via the existing tag switch, while each conformer's
+  generic implementation or generic default is instantiated and memoized per
+  type argument vector (including mutating requirements on value conformers).
+  Conformance validation matches generic signatures, constraints and
+  equalities; generic methods on actors, generic defaults over unresolved
+  protocol associated types, and standard-library protocols remain outside the
+  slice. Added oracle, diagnostic, native, Verilator and Yosys tests and docs.
+- **Swift S13a generic initializers**: added `init<U: P>(...) where ...` on
+  concrete and generic classes, including protocol constraints, same-type
+  equalities and associated-type projections. Concrete class calls infer
+  initializer type arguments; generic class calls accept explicit outer type
+  arguments or infer both enclosing and initializer type arguments from
+  initializer parameters; generic class initializer bodies see substituted
+  outer parameters plus their own generic parameters. Duplicate/overloaded
+  initializers, struct/actor generic initializers and recursive generic
+  layouts remain diagnosed; added oracle, diagnostic, native, Verilator and
+  Yosys tests and updated docs.
+- **Swift S12a nested optional aggregates**: added arbitrary nested optional
+  chains over `String` and `[Int]` (`String??`, `[Int]??`, `.some(nil)`,
+  `.some(.some(v))`) across locals, parameters, returns, methods/protocols,
+  generic fields, stored fields and enum payloads. Storage masks payload
+  copies by all optional tags, `==`/`!=` recurse through tags to content
+  comparison, and `??`, bindings, switch patterns and printing handle nested
+  chains. Optional aggregate actor fields remain diagnosed; added oracle,
+  diagnostic, native, Verilator and Yosys tests and updated docs.
+- **Swift S12b mutable field lvalues**: added String/array field lvalues for
+  concrete and generic structs/classes, including optional fields through
+  `field!` and nested `!!` chains: element assignment, mutating array methods,
+  nested struct/class paths and String `+=`. Field mutations copy the live
+  field block into a private writable arena block and commit pointer/count,
+  preserving struct copy independence and class alias visibility. Rvalue field
+  mutation, actor fields, `inout` aggregate fields, array element compound
+  assignment and non-mutating `self` mutation remain diagnosed; added oracle,
+  diagnostic, native, Verilator and Yosys coverage and docs.
+- **Swift S11a optional String and array values**: added `String?` and
+  `[Int]?` locals, parameters, returns, methods/protocols, generic fields and
+  stored fields/enum payloads with nil, optional binding, `??`, force unwrap,
+  content-aware optional equality and quoted optional String printing. Payload
+  copies reuse bounded string/array storage; optional fields materialize
+  through the field arena. Nested optional aggregates and optional aggregate
+  actor fields remain diagnosed; added oracle, diagnostic, native, Verilator
+  and Yosys tests.
+- **Swift S11b generic completeness**: added generic methods inside generic
+  types with per-instance header replay and both enclosing/method type
+  environments, `where` same-type equality constraints (`T.Assoc == Type`,
+  `T == U`) validated at instantiation, and associated-type inference from
+  conformers' property/method requirement signatures (with conflict
+  diagnostics). Generic initializers inside generic types and existential
+  protocols with associated types remain diagnosed; added oracle, diagnostic
+  and native tests plus updated docs.
+- **Swift S10a/S10b stored String and array fields, enum payloads and protocol
+  properties**: added `String` and `[Int]` stored fields to concrete and
+  generic structs/classes, enum payloads, and protocol properties with tagged
+  dispatch get/set. Field construction/assignment materializes immutable
+  arena blocks sized by live count, preserving value semantics across copies,
+  mutating methods, generic instances, and field assignments; reads/returns
+  and method calls reuse existing copy/return paths. Added array printing
+  (`[1, 2, 3]`) and quoted String fields inside container printing. Diagnosed
+  in-place field mutation/mutating array methods on fields, actor fields,
+  tuple/optional aggregates and field element assignment; added swiftc-oracle,
+  diagnostic, native, Verilator and Yosys tests and updated docs.
+- **Swift S9b array method parameters and returns**: added `[Int]` parameters
+  and returns to concrete struct/enum/class methods (including mutating value
+  methods, class initializers and protocol requirements/defaults/dispatch),
+  with private bounded parameter copies at entry, aggregate return-buffer
+  transport, per-call-site returned-array copies and value semantics through
+  generic method/type instances (`T = [Int]`). Fields, enum payloads, protocol
+  properties, tuples, optionals, `inout` method parameters and actor methods
+  remain diagnosed.
+- **Swift S9a String method parameters and returns**: added `String`
+  parameters and returns to concrete struct/enum/class methods (including
+  mutating methods, class initializers and protocol requirements/defaults),
+  with private bounded copies at entry, per-call-site returned-string copies
+  and support through generic method/type instances and associated types
+  (`T = String`). String fields, enum payloads, protocol properties, tuples,
+  optionals and actor methods remain diagnosed. Fixed tagged protocol dispatch
+  for fieldless value conformers so zero-width `self` values do not shift
+  arguments; added swiftc-oracle, diagnostic, native, Verilator and Yosys
+  tests and updated docs.
+- **Swift S8d constrained generics and associated types**: added protocol
+  constraints on generic parameters (`<T: P>`, `T: P & Q`, `where T: P`),
+  protocol `associatedtype` declarations with optional protocol constraints,
+  conformer `typealias` mappings, and `T.Item` projections in generic
+  signatures/bodies and generic types. Constraint conformance and associated
+  type aliases are validated and substituted at monomorphization, with
+  conformer method/property validation using substituted requirement types;
+  protocols with associated types are rejected as existential types. Diagnosed
+  unknown protocols, non-conforming instantiations, missing/wrong associated
+  type mappings, unsupported `where` equalities and projections of unconstrained
+  parameters; added swiftc-oracle, diagnostic, native, Verilator and Yosys tests;
+  updated docs.
+- **Swift S8c generic types**: added monomorphized generic structs, classes and
+  enums with inferred constructor type arguments and explicit `Box<Int>(...)` /
+  `Maybe<Int>.just(...)` forms. Type templates are parsed into skeletons and
+  instantiated into concrete layouts, enum payloads and method/init cores with
+  existing per-instantiation field/payload/method limits; generic struct print
+  names match Swift's `Box<Int>(...)` form. Diagnosed missing/wrong/excess type
+  arguments, type parameters inside generic type arguments, generic methods
+  inside generic types, recursive layouts and substituted String/array fields
+  and enum payloads; added swiftc-oracle, diagnostic, native, Verilator and
+  Yosys tests; updated docs.
+- **Swift S8b generic methods**: generic methods on concrete structs, enums,
+  and classes, including mutating struct/enum methods and class methods. Calls
+  infer type arguments from method arguments and memoize concrete method cores
+  with the existing receiver+arguments call path, mutating write-back and
+  return-buffer layouts; recursive generic methods and generic-calling-generic
+  methods work. Diagnosed generic methods on protocols/actors/extensions,
+  generic initializers, explicit method type arguments and the instance cap;
+  added swiftc-oracle, diagnostic, native, Verilator and Yosys tests; updated
+  Swift/runtime/roadmap/M10 docs.
+- **Swift S7e string methods round 2**: added `.contains(_:)` substring search,
+  ASCII `.uppercased()` / `.lowercased()`, Foundation-style
+  `.replacingOccurrences(of:with:)` (left-to-right non-overlapping replacement,
+  empty pattern unchanged) and string `+=`. All are bounded memory loops that
+  reuse the existing string storage/concat path and clamp to 64 characters, so
+  no runtime capability or backend change was added. Case conversion is ASCII
+  only; `replacingOccurrences` is not in the Swift standard library, so its
+  tests are native/RTL while the stdlib methods are in the swiftc oracle.
+  Diagnosed wrong arity/type/receiver uses and unsupported string compound
+  operators; added diagnostics, native, Verilator and Yosys tests; updated
+  Swift/runtime/roadmap/M10 docs.
+- **Swift S8a generic free functions**: added generic free functions with 1–4
+  unconstrained type parameters, inferred type arguments at call sites and
+  memoized monomorphized instances (capped at 64). Instance bodies are emitted
+  after top-level code with each type parameter substituted into a concrete
+  type, so locals, arrays, strings, structs, `inout` parameters, recursion and
+  generic-calling-generic reuse the existing free-function lowering; each
+  instance is an ordinary core with no runtime capability or backend change.
+  Operations are checked per instantiation (`twice` works for `Int` and
+  `String`, fails for `Bool` through the existing `+` diagnostic), a documented
+  permissive divergence from Swift's generic constraints. Diagnosed explicit
+  type arguments, generic types/methods, constraints, composite type-parameter
+  signatures, `inout T`, unbound/conflicting inference and the instance cap;
+  added swiftc-oracle, diagnostic, native, Verilator and Yosys tests; updated
+  Swift/runtime/roadmap/M10 docs.
+- **Swift S7d string interpolation and `String(Int)`**: added `"\(expr)"`
+  string interpolation (multiple parts, nested interpolation, calls and
+  comparisons) for `Int` and `String` expressions, plus `String(Int)` decimal
+  formatting. Integer formatting writes digits backwards with the existing
+  unsigned divide/modulo ops and interpolation reuses the bounded string concat
+  path, so no runtime capability was added. The lexer keeps an interpolated
+  literal as one token so definition-skipping passes stay in sync and the
+  parser re-scans chunks on demand. Diagnosed interpolation of other types and
+  wrong `String(...)` arity; added swiftc-oracle, diagnostic and Verilator/Yosys
+  tests; updated Swift/runtime/roadmap/M10 docs. Also disabled Yosys FSM
+  detection on wires in the test suites' synthesis runs to avoid an upstream
+  Yosys 0.72 FSM-extraction assertion.
+- **Swift S7c string parameters and returns**: free functions can take and
+  return `String`; each parameter is copied into a private 64-character buffer
+  at entry, returns carry pointer plus count through the aggregate return
+  buffer, and the caller copies a returned string into per-call-site storage so
+  repeated calls in one expression stay independent. Strings in class, struct,
+  enum, protocol and actor methods, protocol requirements and string fields
+  remain diagnosed. Added swiftc-oracle and Verilator/Yosys tests for string
+  helpers, value semantics and nested calls; updated Swift/runtime/roadmap/M10
+  docs.
+- **Swift S7b string output**: `print` of a String (literal, variable,
+  concatenation or temporary) now emits each character, with the separators
+  and trailing newline of a string-containing print written the same way, so
+  native output matches `swiftc` byte for byte. Natively the characters go
+  through libc `putchar`; in RTL the Verilog backend turns each call into a
+  simulation-only `$write("%c")` and returns 0 in synthesized hardware,
+  mirroring `printf`, so output appears in Verilator and costs no LUTs or BRAM.
+  Numeric prints keep their `PRINTF=` diagnostic form. Added swiftc-oracle
+  output tests, a raw-text Verilator check and Yosys synthesis of a printing
+  kernel; updated Swift/runtime/roadmap/M10 docs.
+- **Swift S7a ASCII String values**: added the `String` type with ASCII
+  literals and `\n`/`\t`/`\r`/`\0`/`\\`/`\"`/`\'` escapes, value-semantics
+  locals and copies, `+` concatenation (clamped to the 64-character storage,
+  with constant overflow diagnosed), lexicographic `==`, `!=`, `<`, `<=`, `>`
+  and `>=`, plus `.count`, `.isEmpty` and `hasPrefix`/`hasSuffix`. All
+  operations are bounded memory loops, so no runtime capability was added.
+  Diagnosed print of a String, interpolation, `\u{...}` escapes, non-ASCII
+  literals, optional strings, string parameters/returns, string fields/enum
+  payloads/tuples/protocol properties, unsupported methods and `+=`. Added
+  swiftc-oracle, diagnostic, native, Verilator and Yosys tests and updated
+  Swift/runtime/roadmap/M10 docs.
+- **Swift S6e dynamic array members and methods**: added `isEmpty`,
+  `first`/`last` (`Int?`) and `contains(_:)`, plus the mutating methods
+  `append(_:)`, `insert(_:at:)`, `removeLast()`, `remove(at:)` and
+  `removeAll()` on array variables; count changes from a mutating call update
+  the receiver and, through an `inout` parameter, the caller's length via the
+  S6f write-back. Appends and inserts are guarded by the 64-element physical
+  storage (growth is dropped) and empty or out-of-range operations are guarded
+  no-ops returning `0`, both documented divergences from Swift. Added
+  diagnostics for property/method misuse, receiver temporaries, wrong arity
+  and types, unsupported members and use of a `Void` result; added
+  swiftc-oracle, native, Verilator and Yosys tests for growth, insertion,
+  removal, membership and empty-array edges, and updated Swift/runtime/roadmap/
+  M10 docs.
+- **Swift S6f whole-array `inout` replacement**: assigning a new array to an
+  `inout [Int]` parameter (`a = [7, 8, 9]`, `a = src`, `a = make()`) now copies
+  into the caller's storage and writes the live count back through the
+  aggregate return buffer, so the caller sees the new length and elements after
+  the call, including through nested forwarding, multiple inout parameters,
+  early returns, self-recursive fills and functions with aggregate returns. A
+  variable that has been
+  passed `&` loses its literal capacity for later constant-index and slice
+  diagnostics, since the callee can change the length. Added swiftc-oracle,
+  native, Verilator and Yosys tests for same-length, shorter and longer
+  replacement plus a diagnostic for assigning a non-array; updated
+  Swift/runtime/roadmap/M10 docs.
+- **Swift S6d `inout [Int]` array parameters**: free functions can declare
+  `inout [Int]` parameters and callers pass `&array`; the callee borrows the
+  caller's pointer and live count instead of copying, so element writes,
+  `.count`, `for-in` and slices see and update the caller's storage, and a
+  borrowed parameter can be forwarded to another inout callee. Added diagnostics
+  for missing/extra `&`, non-array and element borrows, whole-array
+  reassignment of an inout parameter, overlapping inout arguments, and `inout`
+  on methods, protocol requirements, actors or non-array types; added
+  swiftc-oracle, diagnostic, native, Verilator and Yosys tests and updated
+  Swift/runtime/roadmap/M10 docs.
+- **Swift S4d protocol extensions and default methods**: added
+  `extension P { func ... { ... } }` default implementations for existing
+  protocol requirements, with tag-dispatch fallback when a class, struct or
+  enum conformer omits the method. Defaults may call other requirements on
+  `self`, and concrete-value calls resolve through the same fallback. Added
+  diagnostics for non-requirement extension methods, duplicate defaults,
+  signature mismatches, constraints and mutating defaults; added swiftc-oracle,
+  diagnostic, native, Verilator and Yosys tests and updated Swift/runtime/
+  roadmap/M10 docs.
+- **Swift S6c ranges, for-in and array slices**: added `a..<b` / `a...b`
+  ranges, `for i in range`, `for x in array`, and `a[lo..<hi]` /
+  `a[lo...hi]` bounded zero-based slice copies. Range loops lower to the
+  existing branch machinery; array iteration uses the pointer/count array
+  representation, and slices reuse the array copy path. Constant invalid slice
+  bounds and oversized slice results are diagnosed. Added swiftc-oracle,
+  diagnostic, native, Verilator and Yosys tests for range/array iteration and
+  slice copies; updated Swift/runtime/roadmap/M10 docs.
+- **Swift S6b array parameters and returns**: array values now carry a live
+  count alongside their storage pointer, enabling `.count` at runtime and
+  `[Int]` parameters/returns on free functions. Callees receive private bounded
+  copies of array parameters, so mutation stays local, and array returns travel
+  as pointer/count pairs through the aggregate return buffer. Added
+  swiftc-oracle, diagnostic, native, Verilator and Yosys coverage for sums,
+  identity returns, nested array calls and parameter-copy behavior; updated
+  Swift/runtime/roadmap/M10 docs.
+- **Swift S6a bounded arrays**: added `[Int]` literals, explicit array
+  annotations, `.count`, dynamic subscript reads/writes and value-semantics
+  copies using fixed per-declaration storage in the data arena. Constant
+  out-of-bounds indices are diagnosed; dynamic accesses use the documented
+  hardware subset semantics. Arrays lower to 64-bit memory loads/stores and
+  reach Verilator/Yosys in non-actor programs, while arrays in actor programs,
+  fields, enum payloads, tuples, optionals, parameters/returns and dynamic
+  collection APIs are diagnosed. Added swiftc-oracle, diagnostic, native,
+  Verilator and Yosys tests; updated Swift/runtime/roadmap/M10 docs.
+- **Swift S5d queued actor calls**: added correlated request/reply tokens and
+  an eight-entry pending table so top-level `async let` sends without waiting
+  and `await` can collect results out of order. Actor dispatcher replies now
+  echo the request token; the reply mailbox is depth 32 so eight pending calls
+  plus a synchronous wait cannot deadlock against request backpressure.
+  Re-executing a looped `async let` site waits for its previous token, and
+  top-level scope completion drains unawaited calls before the dispatcher stop.
+  Added swiftc-oracle diagnostics and native/Verilator/Yosys tests for queued
+  calls, out-of-order awaits and loop-reused sites; updated Swift/runtime/
+  roadmap/M10 docs.
+- **Swift S4c mutating value methods and protocol properties**: added
+  `mutating func` on structs/enums with write-back of updated `self` plus
+  result through the return buffer, nested field receivers, enum whole-value
+  reassignment and value-semantics copies. Protocols now support `var x: T
+  { get }` / `{ get set }` requirements and `mutating func` requirements,
+  validated against stored class/struct fields and dispatched by type tag with
+  reboxing for struct/enum existential mutation and in-place class updates.
+  Added swiftc-oracle, negative-diagnostic and Verilator RTL tests; updated
+  Swift docs, roadmap, M10 and CHANGELOG.
+- **Swift S5c multi-instance actors**: actor construction sites now allocate
+  independent hardware instances with per-instance request mailboxes,
+  flattened dispatcher state slots and runtime instance handles; aliases share
+  the same instance. The dispatcher scans ready mailboxes from a rotating
+  cursor matching the `cfrt_actor_next` round-robin policy; Verilog's channel
+  bound was raised to 16. The subset caps four instances per declaration and
+  eight total. Added swiftc-oracle, negative-diagnostic, Verilator and Yosys
+  tests for independent state and aliases; updated Swift/runtime docs, roadmap
+  and CHANGELOG.
+- **Swift S5b actors**: added `actor` declarations with flattened stored state,
+  explicit `init`, actor-isolated methods, top-level construction/`await`
+  method calls and helper calls. Calls serialize through `cfrt_actor_*`
+  mailboxes (method header plus low/high 32-bit `Int` words), with a shared
+  `__actor_dispatch` FSMD keeping per-actor state slots and a reply mailbox.
+  Native runs the dispatcher in a pthread; RTL lowers `main` plus the
+  dispatcher as pipeline kernels with one `cf_fifo_*` mailbox per actor and a
+  reply channel. Field isolation, top-level call rules, single instance per
+  declaration, self-calls and non-Int message signatures are diagnosed.
+  Added swiftc-oracle, negative-diagnostic and native/Verilator actor tests;
+  updated Swift/runtime docs, roadmap and CHANGELOG.
+- **Actor runtime (S5a)**: added `cfrt_actor_init`, `cfrt_actor_send`,
+  `cfrt_actor_recv`, `cfrt_actor_ready` and `cfrt_actor_next` as actor-facing
+  capabilities over the existing channel ports and lowered scheduler body.
+  Natively they reuse the concurrent mailbox ring; in RTL they lower to the same
+  `cf_fifo_<name>` ports with `ready` mapped to `count != 0`, adding no duplicate
+  BRAM or arbiter, and both scheduler spellings share one lowered body per
+  translation unit. Added `tests/backends/fpga/test_actor.py` (native threads,
+  Verilator parity, backpressure, stateful round-robin scheduling, synthesis),
+  mailbox edge tests in `tests/rt/test_rt_caps.py`, `make test-actor`, suite/docs
+  wiring, and updated runtime docs, roadmap and CHANGELOG. Measured on iCE40:
+  311 LUTs / 2 BRAM for one mailbox; 1,472 LUTs / 6 BRAM for three actors plus
+  the scheduler.
+- **Swift S4b.2 struct/enum protocol conformers**: struct and enum declarations
+  can now carry conformance lists and non-mutating methods with an implicit
+  flattened `self`; method calls work on concrete values and protocol dispatch
+  handles class, struct and enum tags. Struct/enum protocol conversions box the
+  flattened value in the bounded object arena and load it back for dispatch;
+  mutating methods/self assignments and protocol properties are diagnosed.
+  Added swiftc-oracle, negative-diagnostic and Verilator/Yosys tests and updated
+  Swift docs/roadmap/CHANGELOG.
+- **Swift S4b protocols**: added protocol declarations with method
+  requirements, class conformance lists (`class C: P, Q`), signature
+  validation, and protocol-typed locals, fields, parameters, returns and
+  optionals. Protocol values carry a class tag and pointer; method calls
+  dispatch dynamically across conforming classes and support aggregate returns
+  through result slots. `.some(Rect(...))` optional conversion to a protocol
+  optional is supported. Added swiftc-oracle, negative-diagnostic and
+  Verilator/Yosys protocol tests; updated Swift docs, roadmap, M10 and
+  CHANGELOG.
+- **Swift S4a reference classes**: added `class` declarations with stored
+  fields, explicit `init`, methods with an implicit `self`, field reads/writes,
+  method calls, nested class/struct field paths, class optionals, and `===` /
+  `!==` identity comparisons. Instances are pointer values allocated from a
+  bounded 512-word bump arena in global data memory (no deallocation/ARC);
+  field access uses the existing volatile 64-bit memory path, so classes work
+  natively and in Verilator RTL. Added swiftc-oracle, negative-diagnostic and
+  Verilator/Yosys class tests; updated Swift docs, roadmap and M10.
+### Fixed
+
+- **Verilog reserved keyword module names**: module emission now mangles
+  function/core names that are Verilog keywords or illegal identifiers into
+  stable, collision-free `cf_*` names (including collisions with an existing
+  `cf_*` core), and testbench top modules/instances use the safe name. This
+  fixes Swift functions named `use`, `input`, `wire`, `module`, etc. in RTL;
+  added a Verilator regression test with keyword-named Swift functions and an
+  existing `cf_use` collision.
+
+### Added
+
+- **SCC mutual-recursion RTL area rows**: `tools/rt_area.py` now synthesizes
+  Swift mutual-recursion designs alongside self-recursion. On iCE40,
+  `swift IR (mutual even/odd 10)` measures 2,557 LUTs / 8 BRAM and
+  `swift IR (mutual locals 4)` measures 1,928 LUTs / 8 BRAM; on Spartan-6 LX9
+  they are 1,936 LUTs / 4 RAMB (+1,826 over empty) and 1,506 LUTs / 2 RAMB
+  (+1,396). `docs/rt-runtime.md` and `docs/rt-roadmap.md` record the rows and
+  the wider merged-core activation-frame cost.
+- **Swift optional constructor expressions**: added `.some(...)` and `.none`
+  expressions, including nested `.some(nil)`, `.some(.none)` and
+  `.some(.some(v))` context conversion, typed `.some(5)` inference, function
+  arguments/returns, struct fields, assignments and `??`. Unqualified `.none`
+  resolves either to optional nil or to a payload-free enum `none` case based
+  on target type; qualified enum cases remain available. Added swiftc-oracle,
+  negative-diagnostic and Verilator tests, and updated Swift
+  docs/roadmap/CHANGELOG.
+- **Swift multi-clause conditions and `while let`**: `if` and `while`
+  conditions now parse comma-separated clauses combining optional binding
+  (`let`/`var`, tuple patterns and type annotations) and boolean conditions,
+  evaluating left to right and stopping on the first failure. Later clauses can
+  use earlier bindings; `while let` rebinds and rechecks each iteration and
+  keeps `break` working. Added swiftc-oracle, negative-diagnostic and Verilator
+  tests for multi-clause `if let` and `while let`, and updated Swift
+  docs/roadmap/CHANGELOG.
+- **Swift Bool type and boolean formatting**: added a distinct `Bool` type with
+  `Bool` type syntax (including `Bool?`/`Bool??`), boolean-typed `true`/`false`
+  literals, comparisons, unary `!`, `&&`/`||` and function parameters/returns.
+  Conditions now require `Bool` and arithmetic requires `Int` with explicit
+  diagnostics, while `print` formats booleans as `true`/`false` (and
+  `Optional(true)`/`Optional(false)`/`nil`). Switch on `Bool` is diagnosed;
+  optional Bool switch patterns work. Added swiftc-oracle, negative-diagnostic
+  and Verilator boolean-condition tests; updated Swift docs/roadmap/CHANGELOG.
+- **Micro direct-IR Q2 conformance gate**: added
+  `tests/frontends/micro/test_micro_q2.py` (`make test-micro-q2`) covering Lisp, Swift
+  and TypeScript. It verifies source/line diagnostics with empty stdout on
+  failure, compares a shared checksum kernel against `swiftc -O`,
+  `cfrt_lisp_vm`, and Node/Bun/Deno (explicit `SKIP` when a host is absent),
+  and checks native-to-RTL checksum parity for Lisp and Swift in Verilator.
+  TypeScript's lack of RTL lowering is checked as a diagnostic and reported as
+  a documented SKIP. Wired into `make test`, `test-portable`, `test-par`, the
+  FPGA CI job, docs/frontends Q2 evidence, and docs/M10.
+- **Swift optional binding destructuring and nested optional patterns**:
+  `if let` / `if var` now accept patterns, including nested tuple
+  destructuring and type annotations (e.g. `if var ((a, b), c) = ...`).
+  Switch pattern matching is now recursive across optionals, enums and tuples,
+  supporting `.some(.just(let v))`, `.some(.nothing)`, `.some(nil)`,
+  `.some(.some(let v))`, `.some((let a, let b))` and `.some(.some(1))`, in
+  addition to the existing flat patterns. Nested optional types (`Int??`) are
+  parsed and optional promotion wraps inner optionals correctly. Added
+  swiftc-oracle and Verilator tests and updated Swift docs/roadmap.
+- **Swift short-circuit operators and optional switch**: `&&` and `||` now
+  lower through control-flow blocks, evaluating the RHS only when required
+  (including chained/nested conditions and side-effectful calls). `switch` now
+  accepts optional scrutinees with `case nil`, `.none`, `.some(let x)`,
+  `let x?`, `_?` and scalar optional literal patterns like `1?`, binding
+  flattened struct/tuple/enum payloads when matched. Unsupported optional
+  patterns diagnose clearly. Added swiftc-oracle and Verilator tests for both;
+  updated Swift docs and roadmap.
+- **Swift S2 completion: tuple assignment destructuring, non-scalar `print`,
+  and SCC-based RTL mutual recursion**: tuple patterns can assign existing and
+  nested variables (`(a, b) = (b, a)`) with right-hand-side values captured
+  before writes. `print` now handles multiple arguments, structs, tuples,
+  payload-free and payload enums (including labeled fields), and optionals in
+  Swift's textual format; nested structs use the canonical unqualified name.
+  On RTL, each strongly connected component of scalar 64-bit cores is merged
+  into one `__cf_scc_*` core with an entry selector and per-function wrappers,
+  reusing the explicit recursive stack for `even`/`odd` and non-tail mutual
+  calls with live locals and external helper calls. Unsupported SCC shapes
+  still diagnose rather than instantiate a cyclic module graph. Tests compare
+  the new S2 cases against `swiftc -O` and run mutual RTL in Verilator (also
+  checked with Yosys).
+- **Explicit hardware stack for recursive Lisp and Swift on RTL**:
+  - Lisp (`src/frontend/lisp/lisp_ir.c`): when the call graph has a cycle on
+    `--verilog`, the whole function set lowers into one core with a 32-frame
+    activation-record stack in core-local BRAM. Each record holds the 8 frame
+    slots, the statically sized value stack and a return call id; `fp` is a
+    32-bit flop slot, calls advance it and jump to the callee entry, returns pop
+    and dispatch through a call-id chain, and tail calls copy arguments down
+    and reuse the record. Stack accesses are volatile so the optimizer preserves
+    ordering. The native/object direct cores are unchanged. Verified in
+    Verilator against native with no `cfrt_lisp_vm` module for `(fact 10)`
+    (deeper than the VM's 8-frame bound), `(fib 8)`, mutual `even`/`odd`, a
+    1000-iteration tail loop and `bench/lisp/rule110.lisp` (vectors + tails).
+  - Swift (`src/fpga/verilog.c`): self-recursive cores emit a synchronous
+    single-port `rec_mem` call stack (32 frames) with FSMD push/pop/dispatch
+    states; each frame saves every flop slot, every cross-block wire register
+    and the return call id, and the return state restores the caller before
+    writing the call result. `fact(10)` and two-call `fib(8)` match native in
+    Verilator. `tests/frontends/lisp/test_lisp.py` and `tests/frontends/swift/test_swift.py` now cover
+    these RTL paths.
+- **Swift S2 frontend** (`src/frontend/swift/swift.c`):
+  - `switch` on `Int` or a payload-free enum, with `case` lists (`case 1, 2:`),
+    `.enumCase` patterns, `default` (must be last), `break` (also in `while`)
+    and no fallthrough;
+  - payload-free `enum` declarations with sequential case values;
+  - optionals: `Int?`/enum/struct optionals, `nil`, `if let`/`if var`, postfix
+    `!`, `??`, `== nil`/`!= nil`, optional equality, optional parameters and
+    returns. Represented as a tag wire plus flattened payload wires, so
+    `Int.min` stays a normal value;
+  - flattened value-semantics `struct`s, including nested structs, optional
+    fields, nested field assignment, whole-struct copy, flattened parameters
+    and struct returns through a transient global return buffer;
+  - tuples `(T1, T2)` with literals, `.0`/`.1` access/assignment, flattened
+    parameters/returns and declaration destructuring (`let (a, b) = ...`,
+    nested patterns, `_`);
+  - payload-carrying enum cases (`case circle(Int)`, `case rect(Int, Int)`),
+    constructors `Shape.circle(4)` / `.circle(4)`, and switch bindings
+    `case .circle(let r):` / `case let .just(x):`; payload enums flatten as a
+    tag wire plus the largest payload and work as fields/parameters/returns;
+  - two-pass signature collection lets functions be called before their
+    definition and supports mutually recursive functions natively; RTL refuses
+    mutual recursion with a diagnostic instead of emitting cyclic modules.
+    Tuple assignment destructuring and non-scalar printing remain outside the
+    subset.
+  - The four S2 snippets are compared against `swiftc -O` in `test_swift`, the
+    five benchmark kernels keep the oracle checksums, and recursive Swift now
+    synthesizes to RTL (`rec_mem`) instead of being refused.
+- **Backend recursion graph guard**: `src/fpga/verilog.c` now makes the
+  call-graph memory analysis cycle-safe and rejects mutual-recursion SCCs with a
+  clear diagnostic before emitting cyclic module instantiations.
+- **Recursive RTL area rows**: `tools/rt_area.py` now synthesizes recursive
+  direct-IR designs too: Lisp `fact 10` at 2,369 LUTs / 4 BRAM on iCE40 (803
+  LUTs / 2 RAMB on LX9) and Swift `fib 8` at 1,246 LUTs / 4 BRAM (903 / 2 on
+  LX9), both from the explicit call stacks.
+- **Core-local memory in block RAM, mixed local/external memory, and XC6SLX9
+  (Mimas V2) area rows**: `src/fpga/verilog.c` now emits a core's local memory
+  as a synchronous single-port RAM with one wait state per load/store (a
+  sub-word store reads and merges in the wait state), so Yosys infers
+  `SB_RAM40_4K` on iCE40 and `RAMB8BWER` on Spartan-6 instead of registers.
+  A core can keep its private stack frame in local BRAM while pointer
+  parameters/globals still use the external memory port; escaped stack
+  addresses fall back to shared memory. The Lisp VM's frame/call stack/globals/
+  heap now land in 4 BRAM: base VM 6,323 -> 4,623 LUTs (fits iCE40 UP5K and
+  LX9), capture 8,470 -> 6,544 LUTs; the 64 x u32 local-array probe is 316 LUTs
+  and 4 BRAM (was 1,727 LUTs and 0 BRAM with the asynchronous read).
+  `tools/rt_area.py` adds `synth_xilinx -family xc6s -flatten` and prints LX9
+  LUTs/RAMB/LUTRAM next to iCE40 per row, plus the 5,720-LUT/11,440-FF/32x18Kb
+  budget and the page's ~30-80 LUT calibration examples. `mixed_local_bram`
+  exercises a pointer parameter and a private local array at once in
+  `test-fpga-hls`, and `test-rt` asserts the VM's frame infers block RAM.
+- **`bench/lisp/rule110.lisp`**: a 16-cell, 8-generation Rule 110 tape using
+  vectors, bitwise ops and tail loops; its checksum (49282) matches
+  `bench/c/rule110.c` in both the IR path and the VM oracle. `make-vector` now
+  zeroes the allocated words in both VMs (the first version read uninitialized
+  C locals in the VM, which the IR path's zeroed data arena did not).
+- **Lisp vectors** (`make-vector`, `vector-ref`, `vector-set!`; opcodes 26–28):
+  a caller-owned 64-word bump-allocated heap inside the VM (out-of-range reads
+  zero, writes are ignored), the same primitives in the capture VM, the CORE
+  evaluator (lists of fixnums) and the direct IR lowering (a global data-arena
+  heap plus a bump counter, bounds-checked with branches). The first lowering
+  cost base VM 5,144 -> 6,323 LUTs and capture 7,330 -> 8,470 (the zeroing loop
+  included) because the frames/heap were register-backed; the block-RAM entry
+  below brings them to 4,623 / 6,544 LUTs with 4 BRAM. The direct IR program
+  still folds to a few LUTs. `bench/lisp/rule110.lisp`
+  matches `bench/c/rule110.c` at 49282 in the IR path and the VM oracle; the
+  VM zeroes vector words on allocation (and its area table row records that).
+- **Lisp bitwise operations** (`&`, `|`, `^`, `<<`, `>>`): new opcodes 21–25 in
+  the VM and capture evaluator, compiled by `lisp_core.c` and lowered directly
+  by `lisp_ir.c` (`OP_AND/OR/XOR/SHL/LSR`, shifts masked to 5 bits, `>>` logical
+  on the 32-bit word). `LISP_NAME_BASE` moved to 24 so the fixed-symbol table
+  has room for the new names. Cost: base VM 4,588 -> 5,144 LUTs, capture VM
+  6,666 -> 7,330; facts/fib rows updated in `docs/rt-runtime.md`.
+- **Swift frontend S1** (`src/frontend/swift/swift.c`, `--lang=swift`): a minimal
+  Swift subset lowered directly to CFabric IR -- no C and no VM. `func` becomes
+  a core, locals/parameters are flop slots, `if`/`while` are labels, calls are
+  `OP_CORE_CALL`/`OP_ARG`; `Int` is 64-bit like swiftc. Supports functions,
+  `let`/`var`, `if`/`else`, `while`, `return`, arithmetic/comparisons and
+  `print`, including recursion. The five kernels in `bench/swift/` match swiftc
+  and the Lisp/Scheme/C checksums through `tools/oracle.py`, which now has a
+  `swift IR` row. `make test-swift` covers it; `FRONTENDS` gains `swift`.
+- **Tail calls in the Lisp VM and IR lowering** (`LISP_OP_TAILCALL`, `OP_CORE_TAIL`):
+  a call in tail position (function body, `if` arm, `let` body) reuses the
+  current frame and return address instead of pushing one, so a loop written as
+  tail recursion runs at depth 1 in the VM (`(loop 100000 0)` returns the sum)
+  and as a self jump in the lowered native core. Non-tail recursion keeps its
+  existing bound in the VM; the capture dialect does not tail-call. Cost in the
+  base VM: about 90 LUTs (4,499 -> 4,588 for a two-word program); the capture
+  evaluator is unchanged.
+- **Lisp lowers directly to IR** (`src/frontend/lisp/lisp_ir.c`): the bytecode
+  compiler's words are now translated to the compiler's own IR instead of
+  emitting C around the interpreter. One CFabric core per Lisp function plus
+  `main`; the bytecode stack is symbolic inside a block and materialized into
+  flop slots at block boundaries, with a stack-depth pass that refuses a join
+  with two different depths. The lowering handles numbers, arithmetic,
+  comparisons, `if`, `let`, `set!`, calls/recursion and guarded division
+  (zero divisor yields zero without speculating the divide). Closures fall back
+  to the bytecode VM, which remains the oracle and the fallback; recursive RTL
+  calls now use the explicit hardware stack above; `CF_LISP_VM=1` forces the
+  VM. A non-recursive program no longer
+  mentions `cfrt_lisp_vm` in its RTL: `(sq 7)` synthesizes to 5 LUTs against
+  4,588 for the VM at the time (4,623 with the block-RAM frame; see the price
+  table), and native
+  `(fib 30)` runs within a small factor of clang in `tools/oracle.py`, which
+  compares the five benchmark kernels against clang, gcc, swiftc and Chez with
+  identical checksums.
 - **The `.lisp` frontend** (`src/frontend/lisp/`, `CF_LANG_LISP`): cfabric now
   accepts Lisp source directly. The reader and bytecode compiler are the same
   ordinary C the catalog carries, included in the compiler under renamed entry
@@ -63,7 +639,8 @@ All notable changes to CFabric are recorded here. The format follows
   VM; a call carries an environment word; two live closures from the same
   creation site keep two frames, a closure passed to another function finds its
   own environment, and nested closures work. `(twice (addn 3) 4)` is 10 in
-  Verilator. The base evaluator stayed at **4,499 LUTs** for a two-word program;
+  Verilator. The base evaluator measured **4,499 LUTs** for a two-word program at
+  the time (4,588 after tail calls);
   the capture one is **6,666 LUTs** for two live closures, so it is a separate
   LOWERED capability: `cfrt_lisp_captures` (a new CORE query) reports the dialect
   and the frontend names only the machine it needs. `set!` through a captured

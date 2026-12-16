@@ -8,18 +8,18 @@ CC      := cc
 CFABRIC_VERSION := $(shell cat VERSION 2>/dev/null || echo unknown)
 CFLAGS  := -O2 -Wall -Wextra -std=c99 -Isrc -Isrc/ir -Isrc/frontend -Isrc/arch -Isrc/gpu -Isrc/fpga -Isrc/micro -Isrc/link -Iinclude -MMD -MP
 
-FRONTENDS ?= c fab vala v ts tforth lisp
+FRONTENDS ?= c fab vala v ts tforth lisp swift
 LEGACY_MICRO ?= $(if $(filter c,$(FRONTENDS)),1,0)
 CHECKED_C ?= $(if $(filter c,$(FRONTENDS)),1,0)
 
 ifeq ($(strip $(FRONTENDS)),)
-    $(error FRONTENDS must select at least one of c, fab, vala, v, ts, tforth, lisp)
+    $(error FRONTENDS must select at least one of c, fab, vala, v, ts, tforth, lisp, swift)
 endif
-ifneq ($(filter-out c fab vala v ts tforth lisp,$(FRONTENDS)),)
+ifneq ($(filter-out c fab vala v ts tforth lisp swift,$(FRONTENDS)),)
     $(error unknown frontend in FRONTENDS=$(FRONTENDS))
 endif
 ifeq ($(filter c,$(FRONTENDS)),)
-    ifneq ($(filter fab tforth lisp,$(FRONTENDS))$(filter 1,$(LEGACY_MICRO) $(CHECKED_C)),)
+    ifneq ($(filter fab tforth lisp swift,$(FRONTENDS))$(filter 1,$(LEGACY_MICRO) $(CHECKED_C)),)
         $(error Fab, Typed Forth, Lisp, the legacy micro-languages, and checked C require the C frontend)
     endif
 endif
@@ -31,11 +31,12 @@ FRONTEND_FLAGS := -DCF_FRONTEND_C=$(if $(filter c,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_TS=$(if $(filter ts,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_TYPED_FORTH=$(if $(filter tforth,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_LISP=$(if $(filter lisp,$(FRONTENDS)),1,0) \
+                  -DCF_FRONTEND_SWIFT=$(if $(filter swift,$(FRONTENDS)),1,0) \
                   -DCF_LEGACY_MICRO=$(if $(filter 1,$(LEGACY_MICRO)),1,0) \
                   -DCF_FRONTEND_CHECKED_C=$(if $(filter 1,$(CHECKED_C)),1,0)
 # ts_json.c is the input of tools/gen_ts_json_unit.py: JSON reaches programs as
 # catalog text, not as a linked object.
-FRONTEND_SRCS := src/frontend/frontend.c src/frontend/assembly.c \
+FRONTEND_SRCS := src/frontend/frontend.c src/frontend/assembly.c src/frontend/diag.c \
                  $(foreach lang,$(sort $(FRONTENDS)),$(wildcard src/frontend/$(lang)/*.c)) \
                  $(if $(filter 1,$(LEGACY_MICRO)),$(wildcard src/micro/micro_*.c))
 FRONTEND_SRCS := $(filter-out src/frontend/ts/ts_json.c,$(FRONTEND_SRCS))
@@ -141,7 +142,7 @@ else
     LIB_LDFLAGS    := -shared -Wl,-Bsymbolic -Wl,--no-as-needed -ldl -lm
 endif
 
-.PHONY: all lib x64 clean test test-gpu test-par test-portable test-vala test-v test-v-upstream test-ts test-tforth test-checked check asan size fuzz install uninstall test-jvm test-jvm-diff bench-jvm test-fifo test-sched test-fpga-hls test-lisp \
+.PHONY: all lib x64 clean test test-gpu test-par test-portable test-vala test-v test-v-upstream test-ts test-tforth test-checked check asan size fuzz install uninstall test-jvm test-jvm-diff bench-jvm test-fifo test-sched test-fpga-hls test-lisp test-swift test-swift-rtl test-swift-synth test-swift-all test-micro-q2 test-micro-malformed test-rtl-budgets \
         bench-gpu-objects \
         test-xtensa-enc test-xtensa-qemu test-rv64-enc test-oracles density-report \
         test-arm32 test-arm32-enc test-arm32-thumb-enc test-arm32-qemu test-arm32-object \
@@ -226,9 +227,11 @@ test: all x64
 	python3 tests/frontends/vala/test_vala.py
 	$(if $(filter v,$(FRONTENDS)),python3 tests/frontends/v/test_v.py)
 	python3 tests/frontends/ts/test_ts.py
+	$(if $(filter swift,$(FRONTENDS)),python3 tests/frontends/swift/test_swift.py --tier fast,@:)
 	$(if $(filter 1,$(LEGACY_MICRO)),python3 tests/frontends/micro/test_micro_java.py)
 	$(if $(filter tforth,$(FRONTENDS)),python3 tests/frontends/tforth/test_tforth.py)
 	$(if $(filter lisp,$(FRONTENDS)),python3 tests/frontends/lisp/test_lisp.py)
+	$(if $(filter swift,$(FRONTENDS)),python3 tests/frontends/swift/test_swift.py --tier fast,@:)
 	python3 tests/integration/test_pkgconfig.py
 	python3 tests/backends/fpga/test_verilog_and_bm.py
 	python3 tests/backends/rv64/test_rv64_qemu.py
@@ -615,6 +618,25 @@ test-tforth: all
 # Lisp source through the compiler: compile-time reader, native JIT, Verilog HLS.
 test-lisp: all
 	python3 tests/frontends/lisp/test_lisp.py
+
+# Swift source through the compiler: direct IR lowering, native checksums.
+# Verilator and Yosys run in separate tiers (parallel/content-addressed cache).
+SWIFT_TEST_JOBS ?= 4
+test-swift: all
+	python3 tests/frontends/swift/test_swift.py --tier fast
+test-swift-rtl: all
+	python3 tests/frontends/swift/test_swift.py --tier rtl --jobs $(SWIFT_TEST_JOBS)
+test-swift-synth: all
+	python3 tests/frontends/swift/test_swift.py --tier synth --jobs $(SWIFT_TEST_JOBS)
+	python3 tests/performance/rtl_budgets.py
+test-swift-all: all
+	python3 tests/frontends/swift/test_swift.py --tier all --jobs $(SWIFT_TEST_JOBS)
+test-micro-q2: all
+	python3 tests/frontends/micro/test_micro_q2.py
+test-micro-malformed: all
+	python3 tests/fuzz/fuzz_micro.py --cases 120
+test-rtl-budgets: all
+	python3 tests/performance/rtl_budgets.py
 
 CHECKED_TEST_OBJS := $(if $(filter 1,$(CHECKED_C)),,build/ir/checked.o)
 build/test_checked_ir build/test_checked_cleanup build/test_checked_borrows build/test_checked_heap: build/%: tests/core/checked/%.c $(CHECKED_TEST_OBJS) $(LIB_TARGET)

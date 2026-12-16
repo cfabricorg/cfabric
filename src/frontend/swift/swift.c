@@ -1,0 +1,204 @@
+#include "swift_internal.h"
+
+
+
+void swift_compile_pipeline(const char *source, const char *path) {
+    int64_t start = cf_now_ns();
+    SwiftParser p;
+    memset(&p, 0, sizeof(p));
+    p.generic_decl = -1;
+    p.gen_active_generic = -1;
+    p.generic_type_decl = -1;
+    p.type_gen_active = -1;
+    p.protocol_decl = -1;
+    for (int i = 0; i < CF_RT_CAP_COUNT; i++) p.cap_cores[i] = -1;
+    p.lex.src = source;
+    p.lex.pos = 0;
+    p.lex.line = 1;
+    p.path = path;
+    cf_micro_diag_set_source("swift", path, source);
+    /* cap_cores is initialized to -1 below; cap_emitted starts zeroed. */
+    sw_next(&p.lex);
+
+    cf_reset_ir();
+    g_cf.str_used = 0;
+    g_cf.diagnostic_file = path;
+
+    /* Types 0 and 1 are Int and Bool. */
+    p.types[SW_TYPE_INT] = (SwType){SW_T_INT, 0, 0};
+    p.types[SW_TYPE_BOOL] = (SwType){SW_T_BOOL, 0, 0};
+    p.types[SW_TYPE_STRING] = (SwType){SW_T_STRING, 0, 0};
+    p.type_count = 3;
+
+    p.main_core = g_cf.core_count++;
+    IPCore *main = &g_cf.cores[p.main_core];
+    cf_reset_core(main);
+    strcpy(main->name, "main");
+    main->is_defined = true;
+    main->ret_type = (CType){.base = TY_I32};
+    g_cf.main_core_id = (int32_t)p.main_core;
+
+    /* Pass 1: collect type definitions and function signatures (allocating
+     * core ids) without emitting code, so calls can refer forward/mutually. */
+    while (p.lex.t.kind != SW_EOF) {
+        if (p.lex.t.kind == SW_ID && !strcmp(p.lex.t.text, "enum")) {
+            sw_enum_def(&p);
+            continue;
+        }
+        if (p.lex.t.kind == SW_ID && !strcmp(p.lex.t.text, "struct")) {
+            sw_struct_def(&p);
+            continue;
+        }
+        if (p.lex.t.kind == SW_ID && !strcmp(p.lex.t.text, "protocol")) {
+            sw_protocol_def(&p);
+            continue;
+        }
+        if (p.lex.t.kind == SW_ID && !strcmp(p.lex.t.text, "extension")) {
+            sw_extension_def(&p);
+            continue;
+        }
+        if (p.lex.t.kind == SW_ID && !strcmp(p.lex.t.text, "actor")) {
+            sw_actor_def(&p);
+            continue;
+        }
+        if (p.lex.t.kind == SW_ID && !strcmp(p.lex.t.text, "class")) {
+            sw_class_def(&p);
+            continue;
+        }
+        if (p.lex.t.kind == SW_ID && !strcmp(p.lex.t.text, "func")) {
+            sw_declare_function(&p);
+            continue;
+        }
+        sw_next(&p.lex);
+    }
+
+    sw_validate_all_conformers(&p);
+    sw_actor_discover_instances(&p);
+    if (sw_actor_total_instances(&p) > 0) {
+        (void)sw_cap_core(&p, CF_RT_CAP_ACTOR_INIT);
+        (void)sw_cap_core(&p, CF_RT_CAP_ACTOR_SEND);
+        (void)sw_cap_core(&p, CF_RT_CAP_ACTOR_RECV);
+        (void)sw_cap_core(&p, CF_RT_CAP_ACTOR_READY);
+        sw_actor_dispatch_begin(&p);
+        sw_actor_dispatch_generate(&p);
+        sw_actor_dispatch_end(&p);
+    }
+
+    /* Pass 2a: emit every function body first, so each function core owns a
+     * contiguous node range and forward top-level calls are valid. */
+    p.lex.pos = 0;
+    p.lex.line = 1;
+    memset(&p.lex.t, 0, sizeof(p.lex.t));
+    sw_next(&p.lex);
+    p.var_count = 0;
+    p.break_depth = 0;
+    p.in_top_level = 0;
+    while (p.lex.t.kind != SW_EOF) {
+        if (p.lex.t.kind == SW_ID && !strcmp(p.lex.t.text, "enum")) {
+            if (sw_current_def_is_generic_type(&p)) {
+                sw_skip_definition(&p);
+                continue;
+            }
+            sw_enum_functions(&p);
+            continue;
+        }
+        if (p.lex.t.kind == SW_ID && !strcmp(p.lex.t.text, "struct")) {
+            if (sw_current_def_is_generic_type(&p)) {
+                sw_skip_definition(&p);
+                continue;
+            }
+            sw_struct_functions(&p);
+            continue;
+        }
+        if (p.lex.t.kind == SW_ID && !strcmp(p.lex.t.text, "protocol")) {
+            sw_skip_definition(&p);
+            continue;
+        }
+        if (p.lex.t.kind == SW_ID && !strcmp(p.lex.t.text, "extension")) {
+            sw_extension_functions(&p);
+            continue;
+        }
+        if (p.lex.t.kind == SW_ID && !strcmp(p.lex.t.text, "actor")) {
+            sw_skip_definition(&p);
+            continue;
+        }
+        if (p.lex.t.kind == SW_ID && !strcmp(p.lex.t.text, "class")) {
+            if (sw_current_def_is_generic_type(&p)) {
+                sw_skip_definition(&p);
+                continue;
+            }
+            sw_class_functions(&p);
+            continue;
+        }
+        if (p.lex.t.kind == SW_ID && !strcmp(p.lex.t.text, "func")) {
+            sw_function(&p);
+            continue;
+        }
+        sw_next(&p.lex);
+    }
+
+    /* Pass 2b: emit top-level statements into the main core, skipping all
+     * definitions. */
+    p.lex.pos = 0;
+    p.lex.line = 1;
+    memset(&p.lex.t, 0, sizeof(p.lex.t));
+    sw_next(&p.lex);
+    p.var_count = 0;
+    p.ninout_count = 0;
+    p.break_depth = 0;
+    int main_started = 0;
+    p.core = main;
+    p.cur_ret_type = 0;
+    p.in_top_level = 1;
+    if (sw_actor_total_instances(&p) > 0) {
+        main->start_node = g_cf.node_count;
+        main_started = 1;
+        sw_actor_main_begin(&p);
+    }
+    while (p.lex.t.kind != SW_EOF) {
+        if (p.lex.t.kind == SW_ID &&
+            (!strcmp(p.lex.t.text, "enum") || !strcmp(p.lex.t.text, "struct") ||
+             !strcmp(p.lex.t.text, "func") || !strcmp(p.lex.t.text, "class") ||
+             !strcmp(p.lex.t.text, "protocol") || !strcmp(p.lex.t.text, "actor") ||
+             !strcmp(p.lex.t.text, "extension"))) {
+            sw_skip_definition(&p);
+            continue;
+        }
+        if (!main_started) {
+            main->start_node = g_cf.node_count;
+            main_started = 1;
+        }
+        p.core = main;
+        p.cur_ret_type = 0;
+        sw_stmt(&p);
+    }
+    p.core = main;
+    if (sw_actor_total_instances(&p) > 0) {
+        sw_actor_main_end(&p);
+    }
+    p.in_top_level = 0;
+    if (!main_started) main->start_node = g_cf.node_count;
+    uint16_t zero = sw_const(0);
+    p.core = main;
+    sw_node(OP_RET, 0, 0, zero, WIRE_NONE, WIRE_NONE, 0);
+    main->end_node = g_cf.node_count;
+
+    /* S8a/S8b/S8c: emit requested generic instances and generic-type instance
+     * methods. Emitting a body can request more instances/types, so iterate
+     * until no new work remains. */
+    int progress;
+    do {
+        progress = sw_emit_generic_type_pending(&p);
+        for (int i = 0; i < p.gen_inst_count; i++) {
+            if (p.gen_inst_emitted[i]) continue;
+            p.gen_inst_emitted[i] = 1;
+            sw_emit_generic_instance(&p, i);
+            progress = 1;
+        }
+    } while (progress);
+    sw_validate_all_conformers(&p);
+    sw_emit_cap_bodies(&p);
+
+    int64_t parsed = cf_now_ns();
+    cf_codegen(start, parsed, cf_now_ns());
+}

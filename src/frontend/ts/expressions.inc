@@ -13,7 +13,7 @@ static TsValue template_literal(TsParser *p) {
         value = concatenate(p, value, item, part.line);
         part = p->lex.token;
         if (part.kind != TS_TEMPLATE_END && part.kind != TS_TEMPLATE_MIDDLE)
-            cf_die(part.line, "TypeScript: expected '}' in template literal");
+            ts_die(part.line, "expected '}' in template literal");
         if (part.text.len > 2) value = concatenate(p, value, string_literal(p, part), part.line);
         advance(&p->lex);
     }
@@ -80,7 +80,7 @@ static TsValue operand(TsParser *p) {
     }
     if (take(p, TS_AWAIT)) {
         if (!p->async_body && (g_cf.main_core_id < 0 || p->core != &g_cf.cores[g_cf.main_core_id]))
-            cf_die(tok.line, "TypeScript: await requires an async function or module scope");
+            ts_die(tok.line, "await requires an async function or module scope");
         p->await_depth++;
         TsValue value = expression(p, PREC_UNARY);
         p->await_depth--;
@@ -124,7 +124,7 @@ static TsValue operand(TsParser *p) {
         expect(p, '.', "'.' after console");
         TsToken method = name_token(p);
         if (!cf_str_eq(method.text, CF_STR_LIT("log")) && !cf_str_eq(method.text, CF_STR_LIT("error")))
-            cf_die(method.line, "TypeScript: console supports only log() and error()");
+            ts_die(method.line, "console supports only log() and error()");
         return intrinsic_value(p, method.text);
     }
     if (take(p, TS_THIS)) {
@@ -175,8 +175,8 @@ static TsValue operand(TsParser *p) {
             (p->lex.token.kind == '.' && !variable(p, name.text))) return parse_call(p, name);
         return local_value(p, name);
     }
-    if (tok.kind == TS_FUNCTION) cf_die(tok.line, "TypeScript: function expressions are unsupported");
-    cf_die(tok.line, "TypeScript: expected an expression");
+    if (tok.kind == TS_FUNCTION) ts_die(tok.line, "function expressions are unsupported");
+    ts_die(tok.line, "expected an expression");
 }
 
 /* Combine shifts only in operator position. Nested types such as
@@ -239,7 +239,7 @@ static bool string_like(TsValue value) {
 }
 
 static void check_string_conversion(TsValue value, int line) {
-    if (value.type == TY_VOID) cf_die(line, "TypeScript: cannot convert void to string");
+    if (value.type == TY_VOID) ts_die(line, "cannot convert void to string");
 }
 
 static uint32_t part_count(TsValue value) {
@@ -251,7 +251,7 @@ static TsValue concatenate(TsParser *p, TsValue lhs, TsValue rhs, int line) {
     check_string_conversion(rhs, line);
     uint32_t count = part_count(lhs) + part_count(rhs);
     if (count > MAX_NODES || p->concat_count >= MAX_NODES)
-        cf_die(line, "TypeScript: too many concatenation operands");
+        ts_die(line, "too many concatenation operands");
     uint16_t index = (uint16_t)p->concat_count++;
     concats[index] = (TsConcat){lhs, rhs, count};
     return ts_value(TS_TYPE_CONCAT, index);
@@ -317,7 +317,7 @@ static uint64_t runtime_part_kind(TsValue value) {
     case TY_BOOL: return CF_TS_PART_BOOLEAN;
     case TS_TYPE_ANY: case TS_TYPE_BIGINT: return CF_TS_PART_ANY;
     }
-    cf_die(0, "TypeScript: invalid concatenation operand");
+    ts_die(0, "invalid concatenation operand");
 }
 
 static void store_part_word(TsParser *p, uint16_t base, int32_t offset, uint16_t wire, bool number) {
@@ -411,7 +411,7 @@ static int right_precedence(int prec, int first, int line) {
     if (prec != PREC_POWER) return prec + 1;
     if (first == '-' || first == '+' || first == '!' || first == '~' ||
         first == TS_TYPEOF || first == TS_VOID || first == TS_AWAIT || first == TS_DELETE)
-        cf_die(line, "TypeScript: parenthesize unary expression before '**'");
+        ts_die(line, "parenthesize unary expression before '**'");
     return prec; /* Exponentiation is right-associative. */
 }
 
@@ -459,7 +459,7 @@ static TsValue expression(TsParser *p, int min_precedence) {
         advance_binary(p, tok.kind);
         if (prec <= 2) {
             if (logical && (logical == TS_NULLISH) != (tok.kind == TS_NULLISH))
-                cf_die(tok.line, "TypeScript: parenthesize mixed nullish and logical operators");
+                ts_die(tok.line, "parenthesize mixed nullish and logical operators");
             logical = tok.kind;
             lhs = short_circuit(p, tok, lhs, prec);
             continue;

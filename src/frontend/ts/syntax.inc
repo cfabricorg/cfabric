@@ -17,12 +17,12 @@ static bool line_break(TsParser *p) {
 
 static void syntax_end(TsParser *p) {
     if (!take(p, ';') && p->lex.token.kind && p->lex.token.kind != '}' && !line_break(p))
-        cf_die(p->lex.token.line, "TypeScript: expected ';' after statement");
+        ts_die(p->lex.token.line, "expected ';' after statement");
 }
 
 static void syntax_property(TsParser *p) {
     if (p->lex.token.kind != TS_NAME && !name_start(*p->lex.token.text.ptr))
-        cf_die(p->lex.token.line, "TypeScript: expected a property name");
+        ts_die(p->lex.token.line, "expected a property name");
     advance(&p->lex);
 }
 
@@ -55,7 +55,7 @@ static void syntax_binding(TsParser *p) {
             int key = p->lex.token.kind;
             syntax_key(p);
             if (take(p, ':')) syntax_binding(p);
-            else if (key != TS_NAME) cf_die(p->lex.token.line, "TypeScript: expected a binding after property");
+            else if (key != TS_NAME) ts_die(p->lex.token.line, "expected a binding after property");
         } else {
             syntax_binding(p);
         }
@@ -142,7 +142,7 @@ static void syntax_object(TsParser *p) {
                 syntax_parameters(p);
                 syntax_block(p);
             } else if (key != TS_NAME && key != TS_CONSOLE && key != TS_UNDEFINED) {
-                cf_die(p->lex.token.line, "TypeScript: expected ':' after property name");
+                ts_die(p->lex.token.line, "expected ':' after property name");
             }
         }
         if (!take(p, ',')) break;
@@ -161,7 +161,7 @@ static void syntax_function(TsParser *p, bool optional_name) {
 }
 
 static void syntax_arrow_body(TsParser *p) {
-    if (line_break(p)) cf_die(p->lex.token.line, "TypeScript: line break before arrow");
+    if (line_break(p)) ts_die(p->lex.token.line, "line break before arrow");
     expect(p, TS_ARROW, "'=>' after arrow parameters");
     if (p->lex.token.kind == '{' && p->hoists) skip_body(p);
     else if (p->lex.token.kind == '{') syntax_block(p);
@@ -257,7 +257,7 @@ static bool syntax_primary(TsParser *p, int min_prec) {
         do { syntax_expr(p, 1); } while (take(p, TS_TEMPLATE_MIDDLE));
         expect(p, TS_TEMPLATE_END, "'}' after interpolation");
     } else if (take(p, TS_TEMPLATE_END)) {
-        if (*start.text.ptr == '}') cf_die(start.line, "TypeScript: expected a template expression");
+        if (*start.text.ptr == '}') ts_die(start.line, "expected a template expression");
     } else if (take(p, TS_NEW)) {
         int kind = collection_kind(p->lex.token.text);
         if (kind >= 0) {
@@ -265,12 +265,12 @@ static bool syntax_primary(TsParser *p, int min_prec) {
             collection_type_arguments(p, kind);
         } else syntax_expr(p, PREC_UNARY);
     } else if (take(p, TS_INC) || take(p, TS_DEC)) {
-        if (!syntax_expr(p, PREC_UNARY)) cf_die(start.line, "TypeScript: invalid update target");
+        if (!syntax_expr(p, PREC_UNARY)) ts_die(start.line, "invalid update target");
     } else if (take(p, TS_AWAIT) || take(p, TS_DELETE) || take(p, TS_TYPEOF) ||
                take(p, TS_VOID) || take(p, '!') || take(p, '-') || take(p, '+') || take(p, '~')) {
         syntax_expr(p, PREC_UNARY);
     } else {
-        cf_die(start.line, "TypeScript: expected an expression, got '%.*s'", CF_STR_FMT(start.text));
+        ts_die(start.line, "expected an expression, got '%.*s'", CF_STR_FMT(start.text));
     }
     return false;
 }
@@ -300,7 +300,7 @@ static bool syntax_expr(TsParser *p, int min_prec) {
         } else break;
     }
     if (!line_break(p) && (take(p, TS_INC) || take(p, TS_DEC))) {
-        if (!target) cf_die(p->lex.token.line, "TypeScript: invalid update target");
+        if (!target) ts_die(p->lex.token.line, "invalid update target");
         target = false;
     }
     int logical = 0;
@@ -316,7 +316,7 @@ static bool syntax_expr(TsParser *p, int min_prec) {
         if (prec < min_prec) break;
         if (prec <= 2) {
             if (logical && (logical == TS_NULLISH) != (op == TS_NULLISH))
-                cf_die(p->lex.token.line, "TypeScript: parenthesize mixed nullish and logical operators");
+                ts_die(p->lex.token.line, "parenthesize mixed nullish and logical operators");
             logical = op;
         }
         advance_binary(p, op);
@@ -330,7 +330,7 @@ static bool syntax_expr(TsParser *p, int min_prec) {
             syntax_expr(p, 1);
             target = false;
         } else if (take(p, '=') || take(p, TS_COMPOUND) || take(p, TS_LOGICAL_ASSIGN)) {
-            if (!target) cf_die(p->lex.token.line, "TypeScript: invalid assignment target");
+            if (!target) ts_die(p->lex.token.line, "invalid assignment target");
             syntax_expr(p, 1);
             target = false;
         }
@@ -343,7 +343,7 @@ static void syntax_block(TsParser *p) {
     if (p->hoists) p->hoists->depth++;
     expect(p, '{', "'{' before block");
     while (!take(p, '}')) {
-        if (!p->lex.token.kind) cf_die(p->lex.token.line, "TypeScript: expected '}' after block");
+        if (!p->lex.token.kind) ts_die(p->lex.token.line, "expected '}' after block");
         syntax_statement(p);
     }
     if (p->hoists) p->hoists->depth--;
@@ -371,7 +371,7 @@ static bool syntax_variables(TsParser *p, bool loop) {
             return true;
         }
         if (take(p, '=')) syntax_expr(p, 1);
-        else if (constant || pattern) cf_die(p->lex.token.line, "TypeScript: expected an initializer");
+        else if (constant || pattern) ts_die(p->lex.token.line, "expected an initializer");
         first = false;
     } while (take(p, ','));
     if (!loop) syntax_end(p);
@@ -410,7 +410,7 @@ static void syntax_try(TsParser *p) {
         syntax_block(p);
     }
     if (take(p, TS_FINALLY)) syntax_block(p);
-    else if (!caught) cf_die(p->lex.token.line, "TypeScript: expected catch or finally");
+    else if (!caught) ts_die(p->lex.token.line, "expected catch or finally");
 }
 
 static void syntax_switch(TsParser *p) {
@@ -420,7 +420,7 @@ static void syntax_switch(TsParser *p) {
     while (!take(p, '}')) {
         if (take(p, TS_CASE)) syntax_expr(p, 1);
         else if (!fallback && take(p, TS_DEFAULT)) fallback = true;
-        else cf_die(p->lex.token.line, "TypeScript: expected case or default");
+        else ts_die(p->lex.token.line, "expected case or default");
         expect(p, ':', "':' after case");
         while (p->lex.token.kind != '}' && p->lex.token.kind != TS_CASE &&
                p->lex.token.kind != TS_DEFAULT) syntax_statement(p);
@@ -536,7 +536,7 @@ static void syntax_declaration(TsParser *p, bool exported, bool ambient) {
     } else if (p->lex.token.kind == TS_CONST || p->lex.token.kind == TS_LET || p->lex.token.kind == TS_VAR) {
         syntax_variables(p, false);
     } else {
-        if (exported) cf_die(p->lex.token.line, "TypeScript: expected an export declaration");
+        if (exported) ts_die(p->lex.token.line, "expected an export declaration");
         syntax_sequence(p);
         syntax_end(p);
     }
@@ -572,7 +572,7 @@ static void syntax_statement(TsParser *p) {
     else if (take(p, TS_TRY)) syntax_try(p);
     else if (take(p, TS_RETURN) || take(p, TS_THROW)) {
         if (kind == TS_THROW && line_break(p))
-            cf_die(p->lex.previous_line, "TypeScript: line break after throw");
+            ts_die(p->lex.previous_line, "line break after throw");
         if (kind == TS_THROW || (!line_break(p) && p->lex.token.kind &&
             p->lex.token.kind != ';' && p->lex.token.kind != '}')) syntax_sequence(p);
         syntax_end(p);
@@ -584,6 +584,7 @@ static void syntax_statement(TsParser *p) {
 void ts_parse_file(const char *source, const char *path) {
     TsParser p = {.syntax_only = true, .lex = {.token.line = 1, .next = source}};
     g_cf.diagnostic_file = path;
+    cf_micro_diag_set_source("TypeScript", path, source);
     advance(&p.lex);
     while (p.lex.token.kind) {
         if (p.lex.token.kind == TS_IMPORT && peek_kind(&p) != '(') {

@@ -11,7 +11,7 @@ static TsValue promise_method(TsParser *p) {
     }
     bool reject = cf_str_eq(method.text, CF_STR_LIT("reject"));
     if (!reject && !cf_str_eq(method.text, CF_STR_LIT("resolve")))
-        cf_die(method.line, "TypeScript: unsupported Promise method '%.*s'", CF_STR_FMT(method.text));
+        ts_die(method.line, "unsupported Promise method '%.*s'", CF_STR_FMT(method.text));
     expect(p, '(', "'(' after Promise method");
     TsValue value = p->lex.token.kind == ')' ? empty_value(p, false) : expression(p, 1);
     take(p, ',');

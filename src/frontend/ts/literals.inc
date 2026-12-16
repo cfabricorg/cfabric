@@ -8,7 +8,7 @@ static uint32_t literal_storage(size_t bytes) {
 
 static uint32_t allocate_literal(size_t length) {
     if (length > (INT32_MAX - sizeof(CfTsString)) / sizeof(uint16_t))
-        cf_die(0, "TypeScript: string literal is too long");
+        ts_die(0, "string literal is too long");
     uint32_t offset = literal_storage(sizeof(CfTsString) + length * sizeof(uint16_t));
     CfTsString *string = (CfTsString *)(g_cf.str_pool + offset);
     string->refs = 0;
@@ -28,12 +28,12 @@ static uint32_t hex_escape(TsToken token, const char **at, const char *end, unsi
         if (c >= '0' && c <= '9') c -= '0';
         else if (c >= 'a' && c <= 'f') c -= 'a' - 10;
         else if (c >= 'A' && c <= 'F') c -= 'A' - 10;
-        else cf_die(token.line, "TypeScript: invalid hexadecimal string escape");
+        else ts_die(token.line, "invalid hexadecimal string escape");
         value = value * 16 + c;
-        if (value > 0x10ffff) cf_die(token.line, "TypeScript: invalid Unicode code point");
+        if (value > 0x10ffff) ts_die(token.line, "invalid Unicode code point");
     }
     if (digits ? (size_t)(*at - start) != digits : (*at == start || *at == end))
-        cf_die(token.line, "TypeScript: incomplete hexadecimal string escape");
+        ts_die(token.line, "incomplete hexadecimal string escape");
     if (!digits) (*at)++;
     return value;
 }
@@ -43,15 +43,15 @@ static uint32_t utf8_character(TsToken token, uint32_t c, const char **at, const
     unsigned extra = c < 0xe0 ? 1 : c < 0xf0 ? 2 : 3;
     uint32_t value = c & (0x7f >> (extra + 1));
     if (c < 0xc2 || c > 0xf4 || (size_t)(end - *at) < extra)
-        cf_die(token.line, "TypeScript: invalid UTF-8 in string literal");
+        ts_die(token.line, "invalid UTF-8 in string literal");
     for (unsigned i = 0; i < extra; i++) {
         unsigned char byte = (unsigned char)*(*at)++;
-        if ((byte & 0xc0) != 0x80) cf_die(token.line, "TypeScript: invalid UTF-8 in string literal");
+        if ((byte & 0xc0) != 0x80) ts_die(token.line, "invalid UTF-8 in string literal");
         value = (value << 6) | (byte & 63);
     }
     if ((extra == 2 && value < 0x800) || (extra == 3 && value < 0x10000) ||
         (value >= 0xd800 && value <= 0xdfff) || value > 0x10ffff)
-        cf_die(token.line, "TypeScript: invalid UTF-8 in string literal");
+        ts_die(token.line, "invalid UTF-8 in string literal");
     return value;
 }
 
@@ -82,12 +82,12 @@ static size_t decode_literal(TsToken token, uint16_t *text) {
                 break;
             case '0':
                 if (at < end && digit(*at))
-                    cf_die(token.line, "TypeScript: invalid decimal escape in string literal");
+                    ts_die(token.line, "invalid decimal escape in string literal");
                 c = 0;
                 break;
             case '1': case '2': case '3': case '4': case '5':
             case '6': case '7': case '8': case '9':
-                cf_die(token.line, "TypeScript: invalid decimal escape in string literal");
+                ts_die(token.line, "invalid decimal escape in string literal");
             default: c = utf8_character(token, c, &at, end); break;
             }
         } else if (c == '\r') {
@@ -127,7 +127,7 @@ static double decimal_literal(TsToken token) {
     char *end;
     if (memchr(token.text.ptr, '_', token.text.len)) {
         char *digits = malloc(token.text.len + 1);
-        if (!digits) cf_die(token.line, "TypeScript: cannot allocate numeric literal");
+        if (!digits) ts_die(token.line, "cannot allocate numeric literal");
         size_t n = 0;
         for (size_t i = 0; i < token.text.len; i++)
             if (token.text.ptr[i] != '_') digits[n++] = token.text.ptr[i];
@@ -135,12 +135,12 @@ static double decimal_literal(TsToken token) {
         double value = strtod(digits, &end);
         bool valid = end == digits + n;
         free(digits);
-        if (!valid) cf_die(token.line, "TypeScript: invalid decimal literal");
+        if (!valid) ts_die(token.line, "invalid decimal literal");
         return value;
     }
     double number = strtod(token.text.ptr, &end);
     if (end != token.text.ptr + token.text.len)
-        cf_die(token.line, "TypeScript: invalid decimal literal");
+        ts_die(token.line, "invalid decimal literal");
     return number;
 }
 
@@ -187,7 +187,7 @@ static TsValue literal_value(TsParser *p, TsToken tok) {
         return ts_value(TY_BOOL, constant(p, FLAG_BOOL | FLAG_NONNEG, tok.kind == TS_TRUE));
     case TS_STRING: return string_literal(p, tok);
     case TS_NULL: case TS_UNDEFINED: return empty_value(p, tok.kind == TS_NULL);
-    default: cf_die(tok.line, "TypeScript: expected a literal");
+    default: ts_die(tok.line, "expected a literal");
     }
 }
 
@@ -214,7 +214,7 @@ static TsValue object_key(TsParser *p, TsLexer *start) {
         return ascii_literal(p, cf_str_between(text, text + length));
     }
     if (!name_start(*token.text.ptr))
-        cf_die(token.line, "TypeScript: expected an object property name");
+        ts_die(token.line, "expected an object property name");
     advance(&p->lex);
     return ascii_literal(p, token.text);
 }
@@ -258,7 +258,7 @@ static TsValue object_literal(TsParser *p) {
             TsValue value;
             if (take(p, ':')) value = expression(p, 1);
             else if (property.kind == TS_NAME) value = local_value(p, property);
-            else cf_die(p->lex.token.line, "TypeScript: expected ':' after object property name");
+            else ts_die(p->lex.token.line, "expected ':' after object property name");
             set_property(p, object, key, value, property.line);
             release_value(p, key);
         }

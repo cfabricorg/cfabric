@@ -7,21 +7,21 @@ static int find_extern(CfStr name) {
 
 static int register_extern(CfStr name, CType result, const CType *params, uint8_t count, int line) {
     if (find_function(0, name) >= 0)
-        cf_die(line, "TypeScript: native symbol '%.*s' conflicts with a function", CF_STR_FMT(name));
+        ts_die(line, "native symbol '%.*s' conflicts with a function", CF_STR_FMT(name));
     int id = find_extern(name);
     if (id >= 0) {
         const ExternFn *e = &g_cf.externs[id];
         if (e->ret_type.base != result.base || e->ret_type.ptr_depth != result.ptr_depth ||
             e->num_params != count)
-            cf_die(line, "TypeScript: conflicting signatures for '%.*s'", CF_STR_FMT(name));
+            ts_die(line, "conflicting signatures for '%.*s'", CF_STR_FMT(name));
         for (uint8_t i = 0; i < count; i++) {
             CType previous = g_cf.param_types[e->param_offset + i];
             if (previous.base != params[i].base || previous.ptr_depth != params[i].ptr_depth)
-                cf_die(line, "TypeScript: conflicting signatures for '%.*s'", CF_STR_FMT(name));
+                ts_die(line, "conflicting signatures for '%.*s'", CF_STR_FMT(name));
         }
         return id;
     }
-    if (g_cf.extern_count == MAX_EXTERNS) cf_die(line, "TypeScript: too many native symbols");
+    if (g_cf.extern_count == MAX_EXTERNS) ts_die(line, "too many native symbols");
     id = (int)g_cf.extern_count++;
     ExternFn *e = &g_cf.externs[id];
     *e = (ExternFn){.ret_type = result, .num_params = count,
@@ -37,7 +37,7 @@ static uint8_t value_flags(uint8_t type) {
 
 static uint16_t emit(TsParser *p, uint8_t op, uint8_t flags, uint8_t aux,
                      uint16_t a, uint16_t b, int32_t imm) {
-    if (g_cf.node_count >= MAX_NODES) cf_die(p->lex.token.line, "TypeScript: netlist node limit exceeded");
+    if (g_cf.node_count >= MAX_NODES) ts_die(p->lex.token.line, "netlist node limit exceeded");
     return cf_ir_append(op, flags, aux, a, b, WIRE_NONE, imm);
 }
 
@@ -57,7 +57,7 @@ static uint16_t boolean_bit(TsParser *p, uint16_t wire) {
 
 static uint16_t slot(TsParser *p, uint8_t type) {
     if (p->core->num_locals >= MAX_LOCALS)
-        cf_die(p->lex.token.line, "TypeScript: too many local slots");
+        ts_die(p->lex.token.line, "too many local slots");
     bool fp = type == TY_F64;
     cf_flop_count(p->core, fp);
     return cf_add_core_slot(p->core, (FlopSlot){.is_fp = fp});
@@ -80,7 +80,7 @@ static void branch(TsParser *p, uint8_t kind, uint16_t condition, uint32_t targe
 static void add_local(TsParser *p, TsToken name, uint8_t type, bool read_only) {
     TsLocal *earlier = find_local(p, name.text);
     if (earlier && earlier >= p->locals + p->scope_start)
-        cf_die(name.line, "TypeScript: duplicate or shadowing name '%.*s'", CF_STR_FMT(name.text));
+        ts_die(name.line, "duplicate or shadowing name '%.*s'", CF_STR_FMT(name.text));
     uint16_t index = slot(p, type);
     p->locals[p->local_count++] = (TsLocal){name.text, index, type, read_only, 0, false};
 }
@@ -218,7 +218,7 @@ static TsValue function_value(TsParser *p, uint32_t fn);
 
 static TsValue local_value(TsParser *p, TsToken name) {
     if (p->needs_super && name.kind == TS_THIS)
-        cf_die(name.line, "TypeScript: cannot access this before super()");
+        ts_die(name.line, "cannot access this before super()");
     check_runtime_binding(p, name);
     TsLocal *local = find_local(p, name.text);
     if (local) {
@@ -237,7 +237,7 @@ static TsValue local_value(TsParser *p, TsToken name) {
     if (binding && binding->kind == TS_FUNC) return function_value(p, binding->id);
     if (global_binding(binding))
         return retain_value(p, global_value(p, binding->id));
-    cf_die(name.line, "TypeScript: unknown variable '%.*s'", CF_STR_FMT(name.text));
+    ts_die(name.line, "unknown variable '%.*s'", CF_STR_FMT(name.text));
 }
 
 static TsValue empty_value(TsParser *p, bool is_null) {

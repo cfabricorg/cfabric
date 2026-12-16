@@ -39,7 +39,7 @@
 
 /* Fixed ids name the special forms; anything else is a heap object holding its
  * own name, so user symbols need no table outside the caller's heap. */
-#define LISP_NAME_BASE  16u
+#define LISP_NAME_BASE  24u
 
 enum {
     LISP_SYM_NONE = 0,
@@ -55,6 +55,14 @@ enum {
     LISP_SYM_SET,
     LISP_SYM_DIV,
     LISP_SYM_MOD,
+    LISP_SYM_AND,
+    LISP_SYM_OR,
+    LISP_SYM_XOR,
+    LISP_SYM_SHL,
+    LISP_SYM_SHR,
+    LISP_SYM_VNEW,
+    LISP_SYM_VGET,
+    LISP_SYM_VSET,
 };
 
 static unsigned lisp_num(int value) { return (unsigned)value * 4u; }
@@ -117,6 +125,23 @@ static unsigned lisp_symbol(const char *text, int length) {
         return LISP_SYM(LISP_SYM_SET);
     if (length == 1 && text[0] == '/') return LISP_SYM(LISP_SYM_DIV);
     if (length == 1 && text[0] == '%') return LISP_SYM(LISP_SYM_MOD);
+    if (length == 1 && text[0] == '&') return LISP_SYM(LISP_SYM_AND);
+    if (length == 1 && text[0] == '|') return LISP_SYM(LISP_SYM_OR);
+    if (length == 1 && text[0] == '^') return LISP_SYM(LISP_SYM_XOR);
+    if (length == 2 && text[0] == '<' && text[1] == '<') return LISP_SYM(LISP_SYM_SHL);
+    if (length == 2 && text[0] == '>' && text[1] == '>') return LISP_SYM(LISP_SYM_SHR);
+    if (length == 11 && text[0] == 'm' && text[1] == 'a' && text[2] == 'k' &&
+        text[3] == 'e' && text[4] == '-' && text[5] == 'v' && text[6] == 'e' &&
+        text[7] == 'c' && text[8] == 't' && text[9] == 'o' && text[10] == 'r')
+        return LISP_SYM(LISP_SYM_VNEW);
+    if (length == 10 && text[0] == 'v' && text[1] == 'e' && text[2] == 'c' &&
+        text[3] == 't' && text[4] == 'o' && text[5] == 'r' && text[6] == '-' &&
+        text[7] == 'r' && text[8] == 'e' && text[9] == 'f')
+        return LISP_SYM(LISP_SYM_VGET);
+    if (length == 11 && text[0] == 'v' && text[1] == 'e' && text[2] == 'c' &&
+        text[3] == 't' && text[4] == 'o' && text[5] == 'r' && text[6] == '-' &&
+        text[7] == 's' && text[8] == 'e' && text[9] == 't' && text[10] == '!')
+        return LISP_SYM(LISP_SYM_VSET);
     return LISP_SYM(LISP_SYM_NONE);
 }
 
@@ -191,7 +216,12 @@ static unsigned lisp_read(unsigned *heap, const char *text, int *pos, int depth,
             (*pos)++;
         }
         while (lisp_is_digit(text[*pos])) {
-            value = value * 10 + (text[*pos] - '0');
+            int d = text[*pos] - '0';
+            if (value > (0x1FFFFFFF - d) / 10) {
+                *ok = 0;
+                return LISP_NIL;
+            }
+            value = value * 10 + d;
             (*pos)++;
             digits++;
         }
@@ -260,6 +290,11 @@ static int lisp_fold(unsigned *heap, unsigned args, int sym, unsigned env,
          * a speculative divide traps on x86. */
         else if (sym == LISP_SYM_DIV) { if (n != 0) acc = acc / n; else acc = 0; }
         else if (sym == LISP_SYM_MOD) { if (n != 0) acc = acc % n; else acc = 0; }
+        else if (sym == LISP_SYM_AND) acc = acc & n;
+        else if (sym == LISP_SYM_OR) acc = acc | n;
+        else if (sym == LISP_SYM_XOR) acc = acc ^ n;
+        else if (sym == LISP_SYM_SHL) acc = (int)((unsigned)acc << ((unsigned)n & 31u));
+        else if (sym == LISP_SYM_SHR) acc = (int)((unsigned)acc >> ((unsigned)n & 31u));
         else if (sym == LISP_SYM_LT) { *ok = acc < n; return 0; }
         args = lisp_cdr(heap, args);
     }
@@ -314,7 +349,9 @@ static unsigned lisp_eval(unsigned *heap, unsigned form, unsigned env, int depth
                              env, depth + 1);
         }
         if (sym == LISP_SYM_ADD || sym == LISP_SYM_SUB || sym == LISP_SYM_MUL ||
-            sym == LISP_SYM_DIV || sym == LISP_SYM_MOD) {
+            sym == LISP_SYM_DIV || sym == LISP_SYM_MOD ||
+            sym == LISP_SYM_AND || sym == LISP_SYM_OR || sym == LISP_SYM_XOR ||
+            sym == LISP_SYM_SHL || sym == LISP_SYM_SHR) {
             int ok = 1;
             int value = lisp_fold(heap, args, sym, env, &ok, depth);
             return ok ? lisp_num(value) : LISP_NIL;
@@ -354,6 +391,29 @@ static unsigned lisp_eval(unsigned *heap, unsigned form, unsigned env, int depth
                 bindings = lisp_cdr(heap, bindings);
             }
             return lisp_eval_body(heap, body, frame, depth + 1);
+        }
+        if (sym == LISP_SYM_VNEW || sym == LISP_SYM_VGET || sym == LISP_SYM_VSET) {
+            /* Vectors in the tree-walker are lists of fixnums, so the CORE
+             * oracle can check array programs without a second allocator. */
+            if (sym == LISP_SYM_VNEW) {
+                unsigned n = lisp_eval(heap, lisp_car(heap, args), env, depth + 1);
+                unsigned list = LISP_NIL, i;
+                if (LISP_TAG(n) != 0u) return LISP_NIL;
+                for (i = 0; i < (unsigned)lisp_int(n); i++)
+                    list = lisp_alloc(heap, lisp_num(0), list);
+                return list;
+            }
+            unsigned vec = lisp_eval(heap, lisp_car(heap, args), env, depth + 1);
+            unsigned idx = lisp_eval(heap, lisp_car(heap, lisp_cdr(heap, args)), env, depth + 1);
+            unsigned cell = vec, i;
+            if (LISP_TAG(vec) != 1u || LISP_TAG(idx) != 0u) return LISP_NIL;
+            for (i = 0; i < (unsigned)lisp_int(idx) && LISP_TAG(cell) == 1u; i++)
+                cell = lisp_cdr(heap, cell);
+            if (LISP_TAG(cell) != 1u) return LISP_NIL;
+            if (sym == LISP_SYM_VGET) return lisp_car(heap, cell);
+            unsigned value = lisp_eval(heap, lisp_car(heap, lisp_cdr(heap, lisp_cdr(heap, args))), env, depth + 1);
+            heap[3u + 2u * LISP_INDEX(cell)] = value;
+            return value;
         }
         if (sym == LISP_SYM_SET) {
             /* Mutation, not rebinding: the cell that holds the name is written
@@ -541,8 +601,8 @@ typedef struct {
     int           capture;    /* the program closes over a frame: tagged dialect */
 } LispCompiler;
 
-static int lisp_compile(LispCompiler *c, unsigned form, int depth);
-static int lisp_compile_body(LispCompiler *c, unsigned body);
+static int lisp_compile(LispCompiler *c, unsigned form, int depth, int tail);
+static int lisp_compile_body(LispCompiler *c, unsigned body, int tail);
 static int lisp_compile_closure(LispCompiler *c, unsigned index, int depth);
 static int lisp_scan_nested(LispCompiler *c, unsigned form, unsigned form_index);
 
@@ -860,6 +920,19 @@ static int lisp_emit_call(LispCompiler *c, unsigned func) {
     return lisp_emit_call_env(c, func, 1);
 }
 
+/* A call in tail position reuses the caller's frame and return address instead
+ * of pushing another one, so a loop written as tail recursion is O(1) in both
+ * frames and calls. Only the untagged dialect: the capture machine's call
+ * carries an environment word that would need its own tail convention. */
+static int lisp_emit_tailcall(LispCompiler *c, unsigned func) {
+    if (c->call_count >= LISP_MAX_CALLS) return 0;
+    if (!lisp_emit(&c->out, LISP_WORD(LISP_OP_TAILCALL, 0))) return 0;
+    c->call_at[c->call_count] = c->out.count - 1;
+    c->call_to[c->call_count] = func;
+    c->call_count++;
+    return 1;
+}
+
 /* A call through a value. The machine has no indirect call and does not need
  * one: a program has at most eight functions, so the compiler tests the value
  * against each candidate of the right arity and emits a direct call in each arm.
@@ -875,8 +948,8 @@ static int lisp_compile_dispatch(LispCompiler *c, unsigned callee, unsigned args
     if (c->slot_count >= LISP_FRAME_SLOTS) return 0;   /* no room to hold it */
     slot = c->slot_count;                              /* scratch, not a binding */
     for (list = args; LISP_TAG(list) == 1u; list = lisp_cdr(c->heap, list))
-        if (!lisp_compile(c, lisp_car(c->heap, list), depth + 1)) return 0;
-    if (!lisp_compile(c, callee, depth + 1)) return 0;
+        if (!lisp_compile(c, lisp_car(c->heap, list), depth + 1, 0)) return 0;
+    if (!lisp_compile(c, callee, depth + 1, 0)) return 0;
     if (!lisp_emit(&c->out, LISP_WORD(LISP_OP_STORE, LISP_SLOT_FRAME(slot)))) return 0;
     for (i = 0; i < (int)c->func_count; i++) {
         if (c->funcs[i].arity != (unsigned)arity) continue;
@@ -928,14 +1001,14 @@ static int lisp_compile_closure(LispCompiler *c, unsigned index, int depth) {
      * CAPTURE opcode pops the top of the stack, and the values are pushed right
      * to left. References have no side effects, so the order is unobservable. */
     for (i = fn->capture_count; i > 0; i--)
-        if (!lisp_compile(c, fn->captures[i - 1], depth + 1)) return 0;
+        if (!lisp_compile(c, fn->captures[i - 1], depth + 1, 0)) return 0;
     for (i = 0; i < fn->capture_count; i++)
         if (!lisp_emit(&c->out, LISP_WORD(LISP_OP_CAPTURE, 0))) return 0;
     return lisp_emit(&c->out, LISP_WORD(LISP_OP_CLOSURE,
                                         index | (fn->capture_count << 8)));
 }
 
-static int lisp_compile(LispCompiler *c, unsigned form, int depth) {
+static int lisp_compile(LispCompiler *c, unsigned form, int depth, int is_tail) {
     if (depth > LISP_MAX_DEPTH) return 0;
 
     if (LISP_TAG(form) == 0u) {
@@ -978,7 +1051,7 @@ static int lisp_compile(LispCompiler *c, unsigned form, int depth) {
     if (sym == LISP_SYM_QUOTE) {
         unsigned value = lisp_car(c->heap, args);
         if (LISP_TAG(value) != 0u) return 0;        /* only numbers are data here */
-        return lisp_compile(c, value, depth + 1);
+        return lisp_compile(c, value, depth + 1, 0);
     }
     if (sym == LISP_SYM_LET) {
         /* Bindings are parallel: every init is emitted in the enclosing scope,
@@ -995,7 +1068,7 @@ static int lisp_compile(LispCompiler *c, unsigned form, int depth) {
                 LISP_TAG(init) != 1u || lisp_cdr(c->heap, init) != LISP_NIL)
                 return 0;
             if (base + count >= LISP_FRAME_SLOTS) return 0;   /* frame is full */
-            if (!lisp_compile(c, lisp_car(c->heap, init), depth + 1)) return 0;
+            if (!lisp_compile(c, lisp_car(c->heap, init), depth + 1, 0)) return 0;
             if (!lisp_emit(&c->out, LISP_WORD(LISP_OP_STORE,
                                                LISP_SLOT_FRAME(base + count))))
                 return 0;
@@ -1009,7 +1082,7 @@ static int lisp_compile(LispCompiler *c, unsigned form, int depth) {
             b = lisp_cdr(c->heap, b);
         }
         c->slot_count = base + count;
-        if (!lisp_compile_body(c, body)) {
+        if (!lisp_compile_body(c, body, is_tail)) {
             c->slot_count = base;
             return 0;
         }
@@ -1025,7 +1098,7 @@ static int lisp_compile(LispCompiler *c, unsigned form, int depth) {
         if (LISP_TAG(name) != 2u || LISP_TAG(rest) != 1u ||
             lisp_cdr(c->heap, rest) != LISP_NIL)
             return 0;
-        if (!lisp_compile(c, lisp_car(c->heap, rest), depth + 1)) return 0;
+        if (!lisp_compile(c, lisp_car(c->heap, rest), depth + 1, 0)) return 0;
         slot = lisp_frame_index(c, name);
         if (slot >= 0) {
             if (!lisp_emit(&c->out, LISP_WORD(LISP_OP_STORE, LISP_SLOT_FRAME(slot))) ||
@@ -1043,40 +1116,59 @@ static int lisp_compile(LispCompiler *c, unsigned form, int depth) {
             return 0;
         return 1;
     }
+    if (sym == LISP_SYM_VNEW || sym == LISP_SYM_VGET || sym == LISP_SYM_VSET) {
+        int need = sym == LISP_SYM_VSET ? 3 : sym == LISP_SYM_VNEW ? 1 : 2, count = 0;
+        while (LISP_TAG(args) == 1u) {
+            if (!lisp_compile(c, lisp_car(c->heap, args), depth + 1, 0)) return 0;
+            count++;
+            args = lisp_cdr(c->heap, args);
+        }
+        if (count != need) return 0;
+        return lisp_emit(&c->out, LISP_WORD(sym == LISP_SYM_VNEW ? LISP_OP_VNEW :
+                                           sym == LISP_SYM_VGET ? LISP_OP_VGET
+                                                                : LISP_OP_VSET, 0));
+    }
     if (sym == LISP_SYM_IF) {
         unsigned tail = lisp_cdr(c->heap, args);
         unsigned rest = lisp_cdr(c->heap, tail);
         unsigned jz, jmp, target;
         if (LISP_TAG(tail) != 1u || LISP_TAG(rest) != 1u) return 0;   /* two arms */
-        if (!lisp_compile(c, lisp_car(c->heap, args), depth + 1)) return 0;
+        if (!lisp_compile(c, lisp_car(c->heap, args), depth + 1, 0)) return 0;
         jz = c->out.count;
         if (!lisp_emit(&c->out, LISP_WORD(LISP_OP_JZ, 0))) return 0;
-        if (!lisp_compile(c, lisp_car(c->heap, tail), depth + 1)) return 0;
+        if (!lisp_compile(c, lisp_car(c->heap, tail), depth + 1, is_tail)) return 0;
         jmp = c->out.count;
         if (!lisp_emit(&c->out, LISP_WORD(LISP_OP_JMP, 0))) return 0;
         target = c->out.count;
         lisp_patch(&c->out, jz, target);
-        if (!lisp_compile(c, lisp_car(c->heap, rest), depth + 1)) return 0;
+        if (!lisp_compile(c, lisp_car(c->heap, rest), depth + 1, is_tail)) return 0;
         lisp_patch(&c->out, jmp, c->out.count);
         return 1;
     }
     if (sym == LISP_SYM_ADD || sym == LISP_SYM_SUB || sym == LISP_SYM_MUL ||
         sym == LISP_SYM_LT ||
-        sym == LISP_SYM_DIV || sym == LISP_SYM_MOD) {
+        sym == LISP_SYM_DIV || sym == LISP_SYM_MOD ||
+        sym == LISP_SYM_AND || sym == LISP_SYM_OR || sym == LISP_SYM_XOR ||
+        sym == LISP_SYM_SHL || sym == LISP_SYM_SHR) {
         int count = 0;
         if (sym == LISP_SYM_SUB && LISP_TAG(lisp_cdr(c->heap, args)) != 1u) {
             /* Unary minus has no operand to subtract from. */
             if (!lisp_emit(&c->out, LISP_NUM_WORD(0))) return 0;
         }
         while (LISP_TAG(args) == 1u) {
-            if (!lisp_compile(c, lisp_car(c->heap, args), depth + 1)) return 0;
+            if (!lisp_compile(c, lisp_car(c->heap, args), depth + 1, 0)) return 0;
             count++;
             if (count > 1) {
                 unsigned word = LISP_WORD(sym == LISP_SYM_ADD ? LISP_OP_ADD :
                                           sym == LISP_SYM_SUB ? LISP_OP_SUB :
                                           sym == LISP_SYM_MUL ? LISP_OP_MUL :
                                           sym == LISP_SYM_DIV ? LISP_OP_DIV :
-                                          sym == LISP_SYM_MOD ? LISP_OP_MOD
+                                          sym == LISP_SYM_MOD ? LISP_OP_MOD :
+                                          sym == LISP_SYM_AND ? LISP_OP_AND :
+                                          sym == LISP_SYM_OR ? LISP_OP_OR :
+                                          sym == LISP_SYM_XOR ? LISP_OP_XOR :
+                                          sym == LISP_SYM_SHL ? LISP_OP_SHL :
+                                          sym == LISP_SYM_SHR ? LISP_OP_SHR
                                                               : LISP_OP_LT, 0);
                 if (!lisp_emit(&c->out, word)) return 0;
             }
@@ -1099,9 +1191,10 @@ static int lisp_compile(LispCompiler *c, unsigned form, int depth) {
         if (func >= 0) {
             if ((unsigned)arity != c->funcs[func].arity) return 0;
             while (LISP_TAG(args) == 1u) {
-                if (!lisp_compile(c, lisp_car(c->heap, args), depth + 1)) return 0;
+                if (!lisp_compile(c, lisp_car(c->heap, args), depth + 1, 0)) return 0;
                 args = lisp_cdr(c->heap, args);
             }
+            if (is_tail && !c->capture) return lisp_emit_tailcall(c, (unsigned)func);
             return lisp_emit_call(c, (unsigned)func);
         }
         return lisp_compile_dispatch(c, op, args, arity, depth);
@@ -1109,10 +1202,11 @@ static int lisp_compile(LispCompiler *c, unsigned form, int depth) {
 }
 
 /* A body is a sequence whose last form is the value. */
-static int lisp_compile_body(LispCompiler *c, unsigned body) {
+static int lisp_compile_body(LispCompiler *c, unsigned body, int tail) {
     int any = 0;
     while (LISP_TAG(body) == 1u) {
-        if (!lisp_compile(c, lisp_car(c->heap, body), 0)) return 0;
+        int last = lisp_cdr(c->heap, body) == LISP_NIL;
+        if (!lisp_compile(c, lisp_car(c->heap, body), 0, last && tail)) return 0;
         any = 1;
         body = lisp_cdr(c->heap, body);
     }
@@ -1136,7 +1230,7 @@ static int lisp_compile_function(LispCompiler *c, unsigned index) {
     for (i = fn->arity; i > 0; i--)
         if (!lisp_emit(&c->out, LISP_WORD(LISP_OP_STORE, LISP_SLOT_FRAME(i - 1))))
             return 0;
-    if (!lisp_compile_body(c, fn->body)) return 0;
+    if (!lisp_compile_body(c, fn->body, 1)) return 0;
     c->slot_count = 0;
     c->capture_count = 0;
     return lisp_emit(&c->out, LISP_WORD(LISP_OP_RET, 0));
@@ -1228,7 +1322,7 @@ unsigned cfrt_lisp_compile(unsigned *heap, void *text, unsigned *code,
         if (lisp_define_parts(heap, forms[i], &name, &value)) {
             int slot = lisp_global_index(&c, name);
             if (slot < 0 || c.globals[slot].func >= 0) continue;  /* a function */
-            if (!lisp_compile(&c, value, 0))
+            if (!lisp_compile(&c, value, 0, 0))
                 return lisp_failed(i, lisp_form_start[i], lisp_form_end[i],
                                    "is outside the bytecode subset");
             if (!lisp_emit(&c.out, LISP_WORD(LISP_OP_STORE, LISP_SLOT_GLOBAL(slot))))
@@ -1236,7 +1330,7 @@ unsigned cfrt_lisp_compile(unsigned *heap, void *text, unsigned *code,
             value_on_stack = 0;
             continue;
         }
-        if (!lisp_compile(&c, forms[i], 0))
+        if (!lisp_compile(&c, forms[i], 0, 0))
             return lisp_failed(i, lisp_form_start[i], lisp_form_end[i],
                                "is outside the bytecode subset");
         value_on_stack = 1;

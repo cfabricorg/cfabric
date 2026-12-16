@@ -22,30 +22,30 @@ static uint32_t load_module(TsParser *p, CfStr spec, int line, enum TsImportKind
     uint32_t builtin = load_builtin(p, spec, line);
     if (builtin) return builtin;
     if (spec.len >= 5 && !memcmp(spec.ptr, "node:", 5))
-        cf_die(line, "TypeScript: unsupported built-in module '%.*s'", CF_STR_FMT(spec));
+        ts_die(line, "unsupported built-in module '%.*s'", CF_STR_FMT(spec));
     resolve_module(p, spec, line, path, kind == TS_REQUIRE ? CF_STR_LIT("require") : CF_STR_LIT("import"));
     for (uint32_t i = 0; i < file_count; i++) {
         if (!files[i].path || strcmp(files[i].path, path)) continue;
         if (files[i].loading && !(i != p->file && (kind == TS_ES_NAMESPACE ||
                                                    (kind == TS_REQUIRE && files[i].commonjs))))
-            cf_die(line, "TypeScript: circular import of '%s'", path);
+            ts_die(line, "circular import of '%s'", path);
         return i;
     }
-    if (file_count == TS_MAX_FILES) cf_die(line, "TypeScript: too many imported files");
+    if (file_count == TS_MAX_FILES) ts_die(line, "too many imported files");
     size_t size = strlen(path) + 1;
-    if (size >= sizeof(import_text) - import_used) cf_die(line, "TypeScript: import buffer full");
+    if (size >= sizeof(import_text) - import_used) ts_die(line, "import buffer full");
     uint32_t id = file_count++;
     files[id].path = memcpy(import_text + import_used, path, size);
     import_used += size;
     FILE *input = fopen(path, "rb");
-    if (!input) cf_die(line, "TypeScript: cannot open module '%s'", path);
+    if (!input) ts_die(line, "cannot open module '%s'", path);
     char *text = import_text + import_used;
     size_t available = sizeof(import_text) - import_used;
     size_t length = fread(text, 1, available, input);
     bool failed = ferror(input);
     fclose(input);
-    if (failed || memchr(text, 0, length)) cf_die(line, "TypeScript: cannot read module '%s'", path);
-    if (length == available) cf_die(line, "TypeScript: import buffer full at '%s'", path);
+    if (failed || memchr(text, 0, length)) ts_die(line, "cannot read module '%s'", path);
+    if (length == available) ts_die(line, "import buffer full at '%s'", path);
     text[length] = 0;
     import_used += length + 1;
     enter(p);
@@ -63,7 +63,7 @@ static void import_binding(TsParser *p, uint32_t module, CfStr spec, TsToken ori
     }
     const TsBinding *binding = find_export(module, original.text);
     if (!binding)
-        cf_die(original.line, "TypeScript: '%.*s' is not exported by '%.*s'",
+        ts_die(original.line, "'%.*s' is not exported by '%.*s'",
                CF_STR_FMT(original.text), CF_STR_FMT(spec));
     bind_alias(p, local, binding, false);
 }
@@ -119,7 +119,7 @@ static void register_import(TsParser *p) {
         TsToken name = original;
         if (take_word(p, CF_STR_LIT("as"))) name = name_token(p);
         else if (original.kind == TS_DEFAULT)
-            cf_die(original.line, "TypeScript: default import requires a local name");
+            ts_die(original.line, "default import requires a local name");
         if (!p->syntax_only) {
             const TsBinding *type = erased && module ? find_export(module, original.text) : NULL;
             if (type && type->kind == TS_TYPE) bind_alias(p, name, type, false);
@@ -133,7 +133,7 @@ static void register_import(TsParser *p) {
 
 static void add_export(TsParser *p, uint32_t source, TsToken local, TsToken name) {
     if (export_count == sizeof(exports) / sizeof(*exports))
-        cf_die(local.line, "TypeScript: too many exports");
+        ts_die(local.line, "too many exports");
     exports[export_count++] = (TsExport){p->file, source, local, name, NULL, false};
 }
 

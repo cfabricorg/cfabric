@@ -2,7 +2,7 @@
 
 **Version 1.6.0 · MIT licensed**
 
-CFabric is a zero-dependency C99 compiler, embeddable micro-JIT, WebAssembly emitter, and Verilog-2001 FPGA HLS toolchain. It compiles C99 (plus Fab, Vala, V, TypeScript, Typed Forth, Lisp, and a family of experimental micro-languages) through a flat 16-byte circuit-netlist IR into native machine code, WebAssembly, bare-metal images, JVM bytecode, GPU kernels, or synthesizable Verilog RTL.
+CFabric is a zero-dependency C99 compiler, embeddable micro-JIT, WebAssembly emitter, and Verilog-2001 FPGA HLS toolchain. It compiles C99 (plus the first-class Fab, Vala, V and Typed Forth frontends, the direct-IR micro frontends TypeScript, Lisp and Swift, and a family of legacy experimental micro-languages) through a flat 16-byte circuit-netlist IR into native machine code, WebAssembly, bare-metal images, JVM bytecode, GPU kernels, or synthesizable Verilog RTL.
 
 Its defining design choice is a **zero-`malloc` compiler**: the pipeline runs in linear passes over static tables, with optional heap-grown text buffers (`--grow-buffers`). Compilation is fast enough that CFabric deliberately has **no interpreter, no profiling tier, and no deoptimisation path** — it is "JIT-delivered AOT": one pass, one code quality, executed immediately.
 
@@ -11,7 +11,7 @@ Its defining design choice is a **zero-`malloc` compiler**: the pipeline runs in
 ## 1. Compiler Core
 
 ### Pipeline
-A 6-stage HLS-style pipeline: preprocessor/lexer → C99 type & HLS synthesiser → logic optimiser → dual-bank place-and-route → target bitstream → execute/link. Frontends other than C (Vala, V, micro-languages) lower directly into the netlist.
+A 6-stage HLS-style pipeline: preprocessor/lexer → C99 type & HLS synthesiser → logic optimiser → dual-bank place-and-route → target bitstream → execute/link. Frontends other than C (Fab through C; Vala, V, TypeScript, Lisp, Swift and the legacy micro-languages) lower into the netlist.
 
 ### IR
 - Flat **16-byte `Node` netlist IR** with `uint16_t` wires.
@@ -51,7 +51,8 @@ Copy bypass, constant folding, unsigned power-of-two and odd-multiplier strength
 | **V** (`.v`) | Experimental | Direct netlist frontend: scalar functions, control flow, JIT/objects, `--verilog` |
 | **TypeScript** (`.ts`) | Experimental | Native functions plus `JSON.parse`/`JSON.stringify` |
 | **Typed Forth** (`.tforth`) | Experimental | Stack-effect-checked, with unsafe/direct lowering options |
-| **Lisp** (`.lisp`) | Experimental | Compile-time reader/compiler; the `LOWERED` `cfrt_lisp_vm` runs the words natively and in `--verilog`, with `cfrt_lisp_vm_capture` for closures |
+| **Lisp** (`.lisp`) | Experimental | Compile-time reader/compiler; lowers directly to IR, with the `LOWERED` `cfrt_lisp_vm` / `cfrt_lisp_vm_capture` as fallback and oracle |
+| **Swift** (`.swift`) | Experimental | Int subset lowered directly to IR (`src/frontend/swift/`, S1/S2: switch, enums, optionals, structs, tuples, SCC RTL mutual recursion; see [`swift.md`](swift.md)) |
 | **Micro-language family** | Experimental | Numeric/HLS subsets: Python, Rust, Go, JavaScript, Java, PHP, BASIC, Forth, Julia, Lua, R, Fortran, Pascal, C++, C#, Zig, Nim, MATLAB, Chapel, Odin, D, Ada, Mojo |
 | **Assembly** (`.s`) | Supported | In-process encoder for ARM64, x86-64 and RV64; standalone files and C inline `asm` |
 

@@ -3,13 +3,23 @@
 #endif
 #include "frontend/frontend.h"
 #include "cfabric_ir.h"
+#include "frontend/diag.h"
 #include "ts_value.h"
 #include "ts_number.h"
 
 #include <ctype.h>
 #include <limits.h>
 #include <math.h>
+#include <stdarg.h>
 #include <stdlib.h>
+
+static void ts_die(int line, const char *fmt, ...) __attribute__((noreturn));
+static void ts_die(int line, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    cf_micro_diag_v_error_at(line, 0, fmt, ap);
+    va_end(ap);
+}
 
 /* Bound the work of constant folding. Reserve room for intermediate
  * products of repeated squaring, then copy only the normalized result. */
@@ -21,7 +31,7 @@ static CfTsBigInt *bi_new(size_t words) {
     size_t size = sizeof(CfTsBigInt) + words * sizeof(uint32_t);
     CfTsBigInt *b = (CfTsBigInt *)(fold_storage + fold_used);
     fold_used += (size + 7) / 8;
-    if (fold_used > sizeof(fold_storage) / 8) cf_die(0, "TypeScript: BigInt folder overflow");
+    if (fold_used > sizeof(fold_storage) / 8) ts_die(0, "BigInt folder overflow");
     memset(b, 0, size);
     b->box.tag = CF_TS_BIGINT;
     return b;
@@ -296,9 +306,10 @@ void ts_compile_pipeline(const char *source, const char *path) {
     memset(namespace_parent, 0, sizeof(namespace_parent));
     import_used = binding_count = export_count = initializer_count = file_order_count = 0;
     g_cf.diagnostic_file = path;
+    cf_micro_diag_set_source("TypeScript", path, source);
     if ((g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64) ||
         (g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL)))
-        cf_die(0, "TypeScript: the experimental frontend requires an ARM64 or x86-64 native target");
+        ts_die(0, "the experimental frontend requires an ARM64 or x86-64 native target");
 
     static char canonical[PATH_MAX]; /* --size-report reads it after lowering */
     files[0].path = path && realpath(path, canonical) ? canonical : path;
@@ -312,7 +323,7 @@ void ts_compile_pipeline(const char *source, const char *path) {
     for (uint32_t i = 1; i <= class_count; i++)
         if (classes[i].prototype < 0) classes[i].prototype = (int)allocate_global(0);
     if (!g_cf.core_count && !initializer_count && !binding_count && !files[0].declaration)
-        cf_die(1, "TypeScript: expected a declaration or console.log statement");
+        ts_die(1, "expected a declaration or console.log statement");
     int entry = files[0].wrapped ? -1 : find_function(0, CF_STR_LIT("main"));
     if (entry >= 0 && (functions[entry].file || functions[entry].async)) entry = -1;
     int64_t parsed = cf_now_ns();

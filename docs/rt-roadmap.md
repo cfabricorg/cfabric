@@ -49,6 +49,7 @@ looking hard enough, and that needs its own explanation.
 | `cfrt_crc32`, `cfrt_sat_add_i16` | `INLINE` | ✅ | ✅ | nodes in the caller |
 | `cfrt_ring_*`, `cfrt_pool_*` | `INLINE` | ✅ | ✅ | caller's array |
 | `cfrt_fifo_*` | `PORT` | ✅ SPSC | ✅ module | 280 LUTs / 2 BRAM (depth 16) |
+| `cfrt_actor_*` | `PORT` + `LOWERED` | ✅ SPSC | ✅ same channel | 311 LUTs / 2 BRAM (one mailbox) |
 | `cfrt_mix32` | `CORE` | ✅ JIT, `--exe`, `--link` | — | 96 B, no archive |
 | `cfrt_ts_*` (26) | `CORE` | ✅ JIT, `--exe`, `--link` | — | 17,816 B, 4.7 ms |
 
@@ -389,13 +390,48 @@ outside the bytecode subset is now a diagnostic that names the form and its
 line, not a zero.
 
 The price is measured too. `make rt-area` synthesizes one complete kernel per
-capability and prints the table in [`rt-runtime.md`](rt-runtime.md): 4,499 LUTs
-for the base VM with a two-word program, 4,555 for `(fib 8)`, and 6,666 for the
-capture machine on two live closures — against 103 for an empty harness and 90
-for the scheduler. The base is ~85% of an iCE40 UP5K; capture is over the 5k
-part and belongs on an 8k one. That is the number to read before deciding that
-the next language feature belongs in the interpreter rather than in the
-compiler.
+capability and prints the table in [`rt-runtime.md`](rt-runtime.md), now for both
+iCE40 and the Mimas V2's XC6SLX9: the base VM is 4,623 LUTs and 4 BRAM for a
+two-word program (4,692 LUTs and 4 BRAM for `(fib 8)`), and 6,544 LUTs and 4 BRAM
+for the capture machine on two live closures — against 103 for an empty harness
+and 90 for the scheduler on iCE40 (2,339 LX9 LUTs over empty for the base VM,
+3,049 for capture). The base fits a 5k iCE40 part again and the LX9's 5,720 LUTs
+with room to spare; capture belongs on the LX9 or an 8k iCE40. That is the
+number to read before deciding that the next language feature belongs in the
+interpreter rather than in the compiler.
+
+**Recursion left the VM fallback.** On RTL a recursive Lisp program now lowers
+to one core with an explicit activation-record stack in local BRAM: `fp`, the
+value stack in fixed record slots, call push/jump, return pop/dispatch and
+tail-call frame reuse. `fact 10`, `fib 8`, mutual recursion, a 1000-iteration
+tail loop and `rule110` match native and the VM in Verilator with no
+`cfrt_lisp_vm` module. Swift recursive functions use a synchronous explicit
+call stack in the Verilog backend (saving flop slots and live cross-block wires,
+with a return-id dispatcher), so recursive Swift also reaches RTL without a
+VM; mutual recursion is merged per SCC into one synthetic core with per-entry
+wrappers and the same explicit stack. The Swift S2 frontend adds `switch`,
+enums (including payload cases), optionals with optional switch and nested
+payload patterns, flattened structs, tuples with destructuring assignment,
+multi-clause `if`/`while let` conditions, `.some(...)`/`.none` optional
+constructors, short-circuit `&&`/`||`, distinct `Bool` semantics, non-scalar
+`print`, S4a reference classes with a bounded global object arena, S4b/S4c/S4d
+class/struct/enum protocol conformers with tag dispatch, mutating value methods,
+protocol properties and protocol-extension default methods, S6a/S6b/S6c/S6d/S6e/
+S6f bounded `[Int]` arrays with parameters, returns, ranges, slices, `inout`
+element mutation, whole-array replacement and dynamic members/methods,
+S7a/S7b/S7c/S7d/S7e ASCII `String` values with concatenation, comparison,
+prefix/suffix queries, substring search, ASCII case conversion, replacement,
+string `+=`, printing, free-function parameters/returns, interpolation and
+`String(Int)`, and S8a monomorphized generic free functions with inferred type
+arguments,
+recursive/generic-calling-generic instances and a 64-instance cap, and S8b
+generic methods on concrete structs, enums and classes, and S8c monomorphized
+generic structs/classes/enums, S8d protocol constraints and associated
+types, S9a/S9b String and array method parameters/returns, S10a/S10b
+stored String/array fields, enum payloads and protocol properties, and
+S11a/S11b optional String/array values, generic completeness, S12a/S12b
+nested optional aggregates/mutable field lvalues, S13a generic initializers
+and S13b generic protocol requirements/defaults, compared against `swiftc -O`.
 
 Division is the first feature that cost real hardware — about 800 LUTs for the
 divider, paid by every program because the opcodes live in the interpreter — and
@@ -412,7 +448,11 @@ silent zero.
 
 The language phase is complete in the sense that matters: a Lisp *program* runs
 natively and on a circuit from one body in the catalog, and the evidence is a
-three-way differential over twenty-four cases and a synthesis number.
+three-way differential over twenty-four cases and a synthesis number. The
+Swift mutual-recursion SCC forms are measured too: `even`/`odd` is 2,557 LUTs
+and 8 BRAM on iCE40 (1,936 LUTs / 4 RAMB on LX9), and the non-tail pair with
+live locals is 1,928 LUTs and 8 BRAM (1,506 / 2 on LX9), in
+[`rt-runtime.md`](rt-runtime.md).
 
 Two backend bugs surfaced the moment the VM grew past the inlining budget, and
 both were older than this phase. A module-level call never drove its instance's
@@ -425,12 +465,12 @@ distrust a code generator that is only ever shown small callees: inlining hid
 them. A hardware target is not verified until something too big to inline has
 run through it.
 
-## Phase G — Swift actors
+## Phase G — Actors
 
-Not scheduled. The natural landing is one FSMD per actor, message passing over
-`RT_PORT` channels, no shared memory — which is exactly what the channel rules in
-[`rt-runtime.md`](rt-runtime.md) already force: kernels take no parameters, use
-no external memory, and loop a known count.
+Runtime first, then Swift syntax. The natural landing is one FSMD per actor,
+message passing over `RT_PORT` channels, no shared memory — which is exactly what
+the channel rules in [`rt-runtime.md`](rt-runtime.md) already force: kernels take
+no parameters, use no external memory, and loop a known count.
 
 Both halves of the old blocker are gone. **Fan-in** is a mechanism (1.5.0): a
 channel takes up to four producers, the RTL arbiter grants one writer per cycle
@@ -438,28 +478,235 @@ with rotating priority, and a producer that loses sees `full` and retries.
 **Fan-out** turned out not to need one: a subscriber gets its own channel and the
 producer writes each, so the delivery guarantee is the storage and backpressure
 is per subscriber — 507 LUTs and 4 BRAM for a two-subscriber pair, verified
-natively and in Verilator.
+natively and in Verilator. The **scheduler** landed as `cfrt_sched_next` — the
+decision, round-robin over a readiness mask, with the queues themselves as the
+bookkeeping.
 
-What an actor layer still needed was the **scheduler**: an FSMD that decides
-what each actor does next, and a place to keep the pending-message bookkeeping.
-That landed as `cfrt_sched_next` — the decision, round-robin over a readiness
-mask, with the queues themselves as the bookkeeping. Three producers and one
-scheduler drain twenty-four items and report eight grants each in Verilator
-(888), at 790 LUTs and 0 BRAM for the three-actor design. It is policy, not a
-kernel: the FSMD is the program's loop, and each actor is a `case`, so there is
-no context to switch. Preemption and time slices would need a stack per actor
-and a switch, and nothing needs them yet.
+| Slice | Work | Acceptance |
+| :--- | :--- | :--- |
+| **S5a** ✅ | Runtime-first actor layer: `cfrt_actor_init/send/recv/ready/next` over the existing channel ports and lowered scheduler body. | `tests/backends/fpga/test_actor.py` runs backpressure and stateful round-robin scheduling natively and in Verilator (**8256** and **88802508**), checks one `cf_fifo_*` module per mailbox with no duplicate BRAM, and `make test-rt` checks mailbox edges plus both scheduler spellings sharing one lowered body. One-mailbox design: 311 LUTs / 2 BRAM; three actors + scheduler: 1,472 LUTs / 6 BRAM on iCE40. |
+| **S5b** ✅ | Swift `actor` syntax lowered onto S5a: stored state, `init`, actor-isolated methods, serialized mailbox calls, state retained across messages. | `test_swift` compares actor state/init/mailboxes with `swiftc -O` when installed and runs native plus Verilator actor designs with two-way request/reply mailboxes, a shared dispatcher FSMD, helper calls, negative/large Int payloads and flattened struct/Bool/optional fields. Actor calls are top-level and await is synchronous; fields are isolated, and actor/self-call/protocol/non-Int cases are diagnosed. No preemption, async task spawning or shared-memory access to actor fields. |
+| **S5c** ✅ | Multi-instance actors: one mailbox and state slot set per construction site, runtime instance handles with aliases, rotating-cursor ready scan matching `cfrt_actor_next` and a raised Verilog channel bound. | `test_swift` compares independent instances and aliases against `swiftc -O`, runs a two-instance Verilator design (three mailbox channels) plus Yosys synthesis, and diagnoses more than four instances per declaration or eight total. |
+| **S5d** ✅ | Queued/nonblocking actor calls: correlated request/reply tokens, an eight-entry main pending table, `async let` and out-of-order `await`, loop-site reuse, and a depth-32 reply mailbox sized for all outstanding replies. | `test_swift` compares queued calls, out-of-order awaits and loop-reused pending sites against `swiftc -O`, runs the same designs natively and in Verilator with request backpressure, and synthesizes the queued actor and loop designs with Yosys. |
 
-- **Synthesizable**: mailbox, arbiter, per-actor FSMD, message word in and out.
-- **CORE**: the scheduler's bookkeeping, if it needs any at all.
+S5a's contract is in [`rt-runtime.md`](rt-runtime.md): `send` is nonblocking and
+reports `0` when full, `ready` is `count != 0`, and `next` is the same
+round-robin policy as `cfrt_sched_next`. The actor calls are aliases, not a
+second mailbox implementation: natively they reuse the concurrent channel ring
+and in RTL they drive the same `cf_fifo_<name>` ports. The scheduler keeps its
+state in the program's own FSMD, so preemption and time slices still need a
+stack per actor and nothing needs them yet.
 
-**Open decision**: Swift-the-frontend (parse `actor`, isolation rules,
-send/receive) or an actor **runtime** any frontend can target. Recommendation is
-runtime first, for the same reason as F: the arbiter is the research, the syntax
-is bookkeeping.
+S5b landed the frontend slice: Swift `actor` declarations compile to a shared
+`__actor_dispatch` FSMD with flattened per-actor state slots, one
+`cf_fifo___cf_sw_actor_<Name>` request mailbox per actor declaration and a reply
+mailbox. On RTL `main` and `__actor_dispatch` are pipeline kernels wired by
+`cf_top`; natively the dispatcher runs in a pthread so the same mailbox code
+matches the circuit. Actor calls `send` the method header and low/high Int
+words, wait on `ready`, `recv` the reply, and execute the method case in the
+dispatcher, so state persists across messages and no direct cross-actor call is
+emitted. The cost premise held: an extra producer does not cost a second BRAM;
+the measured mailbox payload is two BRAM per depth-8 channel on iCE40.
 
-The cost of an arbiter is the number that decides whether G is worth it: a second
-producer should not cost a second BRAM.
+S5c lifted the one-instance-per-declaration limit: a discovery pass assigns
+each top-level construction site an instance id and mailbox
+(`cf_fifo___cf_sw_actor_<Name>_<n>`), actor handles carry that id through
+ordinary variables and aliases, and the dispatcher keeps separate flattened
+state slots per instance. A rotating cursor scans ready instance mailboxes in
+round-robin order (matching `cfrt_actor_next`'s policy) before dispatching the
+instance/method case. The Verilog channel bound rose to 16; the Swift subset
+caps four instances per declaration and eight total. Native and Verilator
+results agree on independent state per instance, aliases and mixed actor types.
+
+S5d made actor calls queueable. Requests now carry `method, token, low/high
+args...` and replies echo `token, low/high result`; `main` keeps an eight-entry
+pending table and `async let` sends without waiting, while `await` drains the
+shared reply mailbox into matching entries until its token arrives. The reply
+mailbox is depth 32 so eight pending calls plus a synchronous wait can always
+be posted, and the retry loops use branch fallthrough to keep the FSMDs small
+enough for synthesis. Re-executing an `async let` site waits for its previous
+token, and end-of-scope drains all still-unawaited calls before the dispatcher
+stop header. No channel or mailbox was added; only the reply queue depth grew.
+
+S6a/S6b add bounded `[Int]` arrays to the Swift frontend without a new runtime
+capability. An array value is a pointer plus live count; literals allocate
+fixed per-site storage in the data arena, and `.count`, subscript reads/writes
+and value copies lower to ordinary 64-bit memory loads/stores. Free functions
+accept arrays by value through a private parameter buffer at entry and return
+pointer/count pairs through the aggregate return buffer. RTL synthesizes the
+non-actor array designs with the shared memory port; arrays and actors in one
+program are rejected because actor kernels are pipeline kernels with no
+external-memory bus. Tuple/optional payloads and live slice views remain
+outside the slice, while later slices add String/array method parameters and
+returns (S9), stored fields/enum payloads and protocol properties (S10). S6c
+adds range
+expressions, `for-in` over ranges/arrays and
+bounded zero-based slice copies; loops lower to the existing branch machinery
+and slices reuse the array copy path, so no new runtime capability or memory
+model is introduced. S6d adds `inout [Int]` parameters: the callee borrows the
+caller's pointer and live count instead of allocating a private parameter
+buffer, so element writes are visible to the caller and forwarding the borrow
+is just another call. S6f makes whole-array replacement work too: assigning a
+new array copies into the caller's storage and returns one live count per inout
+parameter in the aggregate return buffer, which the caller writes back into its
+own count flops. That reuses the existing return-buffer convention, so no new
+capability, port or memory model appears; the growth limit remains the
+64-element physical storage. S6e adds the dynamic members and methods on top of
+that representation: `isEmpty`/`first`/`last`/`contains` are bounded memory
+loops, `append`/`insert`/`remove`/`removeLast`/`removeAll` shift the live range
+and update the count slot, and the same S6f write-back carries the new length
+out of an inout callee. Appends and inserts are guarded by the 64-element
+storage rather than growing it, and empty or out-of-range operations are
+guarded no-ops, both documented divergences from Swift.
+
+S7a adds ASCII `String` values without a new runtime capability. A string is a
+pointer plus a character count over one-character words, so literals,
+concatenation, lexicographic comparison, `count`, `isEmpty` and
+`hasPrefix`/`hasSuffix` are bounded memory loops and slot updates like the
+array operators; concatenation clamps to the 64-character storage and constant
+overflow is a diagnostic. S7b makes strings printable without a capability: a
+string print is the same character loop emitting one `putchar` extern call per
+byte. Natively that resolves to libc `putchar`; in RTL the backend renders the
+call as a simulation-only `$write("%c")` in its state and returns 0 in
+hardware, mirroring the existing `printf` contract. Printed text therefore
+appears on the simulator's stdout, disappears from synthesis at zero LUT/BRAM
+cost, and no port, channel or memory region is added. Numeric prints keep their
+`PRINTF=` diagnostic form. S7c lets free functions take and return strings using
+the array conventions: private 64-character parameter copies at entry, pointer
+plus count through the aggregate return buffer, and a caller-side copy into
+per-call-site storage so repeated calls keep distinct values. Methods,
+interpolation and Unicode remain outside the slice, and no runtime capability
+was added.
+
+S7d adds string interpolation and `String(Int)` with no new capability: integer
+formatting writes decimal digits backwards into a 64-character buffer using the
+existing unsigned divide/modulo ops, and interpolation concatenates literal
+chunks with converted expressions through the bounded concat path. The lexer
+keeps an interpolated literal as one token so skipped definitions stay in sync
+and the parser re-scans its chunks on demand. Programs that format integers pay
+only the existing divider hardware; methods and Unicode remained outside that
+slice.
+
+S7e adds the bounded string API round: `contains(_:)` substring search, ASCII
+`uppercased()`/`lowercased()`, `replacingOccurrences(of:with:)` and string
+`+=`. Each is a memory loop over the pointer/count representation, with
+replacement scanning left to right without overlaps and clamping to the
+64-character storage and `+=` concatenating then copying back into the
+variable; no runtime capability or backend change was needed. The replacement
+method mirrors Foundation rather than the Swift standard library, so its tests
+are native/RTL while the stdlib methods remain in the swiftc oracle.
+
+S8a adds generic free functions without a new runtime capability or backend
+change. The first pass records type-parameter names, signature patterns and the
+body position; call sites infer type arguments from concrete argument types and
+request a memoized monomorphized instance core (at most 64, keyed by generic
+function and type vector). Instance bodies are emitted after top-level code by
+replaying the saved body with each type parameter mapped to its concrete type,
+so existing lowering handles locals, arrays, strings, structs, inout parameters
+and return buffers. Type parameters are unconstrained; operations are checked
+per instantiation (a permissive divergence from Swift, which would require
+constraints), while explicit type arguments, generic types/methods, constraints
+and unbound/conflicting inference are diagnosed.
+
+S8b extends the same monomorphization to methods on concrete structs, enums and
+classes. The method template records its type parameters, pattern signature and
+body position; calls infer type arguments from method arguments, instantiate a
+memoized method core and reuse the existing flat receiver+arguments call path,
+including mutating struct/enum write-back and aggregate return buffers. Generic
+methods on protocols, actors, generic types and explicit method type arguments
+remain outside the slice; S9a/S9b later lift the method String/array parameter
+and return restrictions.
+
+S8c adds monomorphized generic structs, classes and enums. Pass 1 parses a
+typed template skeleton (field/case/method signature patterns) and keeps method
+body positions; type applications instantiate concrete type entries with
+substituted layouts, enum payloads and methods/init cores. Constructors infer
+type arguments from field or init parameters, explicit `Box<Int>(...)` and
+`Maybe<Int>.just(...)` forms are accepted, and instance method/init bodies are
+emitted after top-level code with the active type-parameter map. Type
+arguments containing type parameters, generic methods inside generic types and
+recursive generic layouts remain diagnosed; S10a/S10b later remove the
+field/payload restriction after substitution and S11b adds generic methods
+inside generic types.
+
+S8d adds protocol constraints (`<T: P>`, `T: P & Q`, `where T: P`) and
+protocol associated types with explicit conformer `typealias` mappings and
+`T.Item` projections (S11b later infers missing aliases from requirements). Constraints are checked against the concrete
+instantiation's declared conformances; associated types substitute to the
+conformer's alias at instantiation and through protocol requirement validation.
+Protocols with associated types are rejected as existential types, and
+associated-type inference/equality constraints remain outside the slice; no
+runtime witness table or capability is added.
+
+S9a and S9b lift String and `[Int]` parameters/returns on concrete
+struct/enum/class methods (including mutating methods and class initializers)
+and protocol requirements/defaults/dispatch. Entry code makes private bounded
+copies of String/array parameters; returns use the aggregate return buffer and
+callers detach each returned value into per-call-site storage. Generic method
+and generic type instances may therefore use `T = String` or `T = [Int]`
+wherever method parameters/returns allow it, while method `inout` parameters
+and actor methods remain restricted; no new runtime capability or backend
+feature is added.
+
+S10a and S10b add stored `String`/`[Int]` fields to structs, classes and
+generic instances, enum payloads, and protocol String/array properties.
+Aggregate field writes/constructions materialize fresh immutable blocks in a
+dedicated field arena sized by the live element count; copy operations share
+blocks, and field writes replace the pointer/count so old copies keep their
+values. Field reads, method calls, returns, protocol get/set dispatch and
+`print` (array brackets; quoted strings inside containers) reuse existing
+memory lowering. Field element mutation, mutating array methods and String
+compound updates on fields are lowered through field-lvalue copy-on-write
+blocks (S12b); actor fields and the field arena capacity limit remain.
+S12a adds arbitrary nested optional `String`/`[Int]` chains (recursive tags,
+copy masks, nested binding/equality); optional aggregate actor fields remain
+diagnosed.
+
+S11a adds optional `String`/`[Int]` values with locals, parameters, returns,
+methods/protocols, fields/enum payloads, nil binding, `??` and content-aware
+optional equality; payload copies use the existing bounded string/array copy
+paths while optional fields materialize through the field arena. Optional
+aggregate actor fields remain diagnosed. S11b adds generic methods inside
+generic types (headers replayed against the concrete enclosing type, then
+instantiated like other generic methods), same-type `where` equalities checked
+at instantiation, and associated-type inference from conformers' matching
+property/method requirement signatures. S12a extends optional aggregates to
+nested chains (`String??`, `[Int]??`) with recursive tags/copy masks and
+recursive equality. S12b adds field/optional-field String and array lvalues
+with field-arena copy-on-write and commit to struct slots/class memory. S13a
+adds generic initializers on concrete and generic classes using the existing
+generic-method instantiation/replay and class-construction paths; argument
+inference and constraint checks are compile-time only. S13b adds generic
+protocol requirements and generic extension defaults: existential calls
+specialize the requirement signature, then instantiate each conformer's
+generic implementation or default per argument vector through existing
+protocol tag dispatch and boxed/class/value receiver conventions.
+No runtime capability or backend feature is involved.
+
+Phase 2 adds shared bounded memory primitives instead of new language syntax:
+`cfrt_pool8_alloc` owns bounded 8-byte-aligned word arenas, and
+`cfrt_block_copy8` / `cfrt_block_fill8` are shared helper cores for bounded
+64-bit word copies/fills. Existing `cfrt_pool_*` keeps its four-byte ABI. Swift
+now uses these helpers for its object/field arenas and dynamic/constant
+copies, checks allocation failure through an explicit `OP_BREAKPOINT` path, and
+the Verilog backend lowers `OP_BREAKPOINT` to a terminal error state. The
+Verilog call-result update loop was de-nested from O(nodes × calls) to linear,
+and `tests/performance/rtl_budgets.py` tracks node/line/Verilator/Yosys budgets.
+Task 3 splits the Swift frontend into modules without changing the IR, adds a
+shared structured micro diagnostic path with source excerpts/caret support, and
+adds malformed/mutation fuzzing (`tests/fuzz/fuzz_micro.py`, `make
+test-micro-malformed`) exercised under ASan/UBSan. Task 4 moves Swift test
+programs into fixture files, splits Swift tests into fast/Verilator/Yosys tiers
+with parallel cached jobs, expands Q2 into a multi-program Swift/Lisp/TypeScript
+oracle/RTL corpus, and adds native code-size ceilings alongside the RTL
+budgets.
+
+Phase 3 closed the initial Swift phase with a clean `-Werror` build, fast and
+Q2 conformance gates, sanitizer malformed/fuzz runs, representative
+Verilator/Yosys tiers, runtime capability regression, and cross-target smoke
+checks. The frozen subset, limits/diagnostics, measured resource costs and
+explicit post-phase exclusions are recorded in
+[`M10_RELEASE_READINESS.md`](M10_RELEASE_READINESS.md#7-initial-phase-swift-exit-audit-phase-3).
 
 ## What would make this plan wrong
 

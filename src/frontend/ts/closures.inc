@@ -26,7 +26,7 @@ static void share_local(TsParser *p, TsLocal *local) {
 }
 
 static uint32_t callback_core(TsParser *p, TsLexer start, uint32_t named) {
-    if (g_cf.core_count == MAX_CORES) cf_die(start.token.line, "TypeScript: too many callbacks");
+    if (g_cf.core_count == MAX_CORES) ts_die(start.token.line, "too many callbacks");
     uint32_t id = g_cf.core_count++;
     IPCore *core = &g_cf.cores[id];
     cf_reset_core(core);
@@ -110,9 +110,9 @@ static TsValue inline_closure(TsParser *p) {
         if (!used[i]) continue;
         TsLocal local = p->locals[i];
         if (local.type == TS_TYPE_HANDLE)
-            cf_die(start.token.line, "TypeScript: cannot capture a borrowed NativeHandle");
+            ts_die(start.token.line, "cannot capture a borrowed NativeHandle");
         if (capture_count == sizeof(captures)/sizeof(*captures))
-            cf_die(start.token.line, "TypeScript: too many captured bindings");
+            ts_die(start.token.line, "too many captured bindings");
         uint8_t type = local.cell ? TS_TYPE_ANY : local.type;
         TsValue value = ts_value(type, read_slot(p, type, local.slot));
         append_array_item(p, context, retain_value(p, value), start.token.line);

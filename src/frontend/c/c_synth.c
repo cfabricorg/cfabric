@@ -2346,7 +2346,8 @@ static void define_runtime_capability(CfRtCap cap, CfStr name) {
     c->is_static  = 1;
     /* A port capability must survive as a call: the Verilog emitter turns the
      * call into handshake port drives, which inlining would erase. */
-    c->no_inline  = cf_rt_cap_kind(cap) == CF_RT_KIND_PORT;
+    c->no_inline  = cf_rt_cap_kind(cap) == CF_RT_KIND_PORT ||
+                    cf_rt_cap_keep_call(cap);
     {
         uint8_t bits = 64;
         bool uns = false;
@@ -2373,7 +2374,8 @@ static void define_runtime_capability(CfRtCap cap, CfStr name) {
 }
 
 static void define_runtime_capabilities(void) {
-    uint64_t seen = 0;
+    bool seen[CF_RT_CAP_COUNT];
+    memset(seen, 0, sizeof seen);
     for (uint32_t i = 0; i < g_cf.tok_count; i++) {
         const Token *t = &g_cf.tokens[i];
         if (t->kind != TOK_IDENT || t->len < 5) continue;
@@ -2392,9 +2394,9 @@ static void define_runtime_capabilities(void) {
                    "runtime capability '%.*s' is CORE: it is compiled C with no netlist body, "
                    "so it needs a native link step (JIT, --exe or --link); not -c or --verilog",
                    CF_STR_FMT(name));
-        if ((unsigned)cap >= 64u) continue;
-        if (seen & (1ull << (unsigned)cap)) continue;
-        seen |= 1ull << (unsigned)cap;
+        if ((unsigned)cap >= CF_RT_CAP_COUNT) continue;
+        if (seen[(unsigned)cap]) continue;
+        seen[(unsigned)cap] = true;
         define_runtime_capability(cap, name);
     }
 }

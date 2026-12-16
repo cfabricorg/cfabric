@@ -47,6 +47,7 @@ static const Language languages[] = {
     [CF_LANG_TS]      = {"ts",         {".ts"}, {"typescript"}},
     [CF_LANG_TYPED_FORTH] = {"tforth", {".tforth", ".forth"}, {"typed-forth"}},
     [CF_LANG_LISP]    = {"lisp",       {".lisp"}, {0}},
+    [CF_LANG_SWIFT]   = {"swift",      {".swift"}, {"swift"}},
     [CF_LANG_ASM]     = {"asm",        {".s"}, {"assembly"}},
 };
 
@@ -110,6 +111,7 @@ bool cf_frontend_enabled(CfLanguage language) {
     case CF_LANG_TS: return CF_FRONTEND_TS;
     case CF_LANG_TYPED_FORTH: return CF_FRONTEND_TYPED_FORTH;
     case CF_LANG_LISP: return CF_FRONTEND_LISP;
+    case CF_LANG_SWIFT: return CF_FRONTEND_SWIFT;
     default: return CF_LEGACY_MICRO && (unsigned)language < LANGUAGE_COUNT;
     }
 }
@@ -187,6 +189,9 @@ void cf_frontend_compile(CfLanguage language, const char *source, const char *pa
 #endif
 #if CF_FRONTEND_LISP
     case CF_LANG_LISP: lisp_compile_pipeline(source, path); return;
+#endif
+#if CF_FRONTEND_SWIFT
+    case CF_LANG_SWIFT: swift_compile_pipeline(source, path); return;
 #endif
     default:
 #if CF_LEGACY_MICRO

@@ -44,7 +44,7 @@ static const char *scan_digits(const char *s, unsigned radix, int line) {
     while (bi_digit(*s) < radix) {
         s++;
         if (*s == '_' && bi_digit(*++s) >= radix)
-            cf_die(line, "TypeScript: invalid digit separator");
+            ts_die(line, "invalid digit separator");
     }
     return s;
 }
@@ -86,7 +86,7 @@ static void advance(TsLexer *lex) {
                 line += *s == '\n' || (*s == '\r' && s[1] != '\n');
                 s++;
             }
-            if (!*s) cf_die(start_line, "TypeScript: unterminated block comment");
+            if (!*s) ts_die(start_line, "unterminated block comment");
             s += 2;
         } else {
             break;
@@ -107,11 +107,11 @@ static void advance(TsLexer *lex) {
             line += *s == '\n' || (*s == '\r' && s[1] != '\n');
             s++;
         }
-        if (!*s) cf_die(start_line, "TypeScript: unterminated template literal");
+        if (!*s) ts_die(start_line, "unterminated template literal");
         kind = TS_TEMPLATE_END;
         if (*s++ == '$') {
             if (lex->template_count == sizeof(lex->braces) / sizeof(*lex->braces))
-                cf_die(line, "TypeScript: template nesting limit exceeded");
+                ts_die(line, "template nesting limit exceeded");
             lex->braces[lex->template_count++] = 0;
             kind = resume ? TS_TEMPLATE_MIDDLE : TS_TEMPLATE_HEAD;
         }
@@ -124,7 +124,7 @@ static void advance(TsLexer *lex) {
             if (*s == '\\' && s[1] && s[1] != '\n' && s[1] != '\r') s++;
             s++;
         }
-        if (*s != quote) cf_die(line, "TypeScript: unterminated string literal");
+        if (*s != quote) ts_die(line, "unterminated string literal");
         s++;
         kind = TS_STRING;
     } else if (digit(*s) || (*s == '.' && digit(s[1]))) {
@@ -132,11 +132,11 @@ static void advance(TsLexer *lex) {
         if (radix) {
             s += 2;
             if (bi_digit(*s) >= radix)
-                cf_die(line, radix == 16 ? "TypeScript: expected hexadecimal digits" :
-                                          "TypeScript: expected digits after radix prefix");
+                ts_die(line, radix == 16 ? "expected hexadecimal digits" :
+                                          "expected digits after radix prefix");
         } else {
             if (*s == '0' && (digit(s[1]) || s[1] == '_'))
-                cf_die(line, "TypeScript: leading zero in decimal literal");
+                ts_die(line, "leading zero in decimal literal");
             radix = 10;
         }
         s = scan_digits(s, radix, line);
@@ -145,7 +145,7 @@ static void advance(TsLexer *lex) {
             kind = TS_BIGINT;
             s++;
         } else if (radix == 2 || radix == 8) {
-            cf_die(line, "TypeScript: expected 'n' after BigInt digits");
+            ts_die(line, "expected 'n' after BigInt digits");
         }
         if (kind == TS_NUM && radix == 10 && *s == '.') {
             s++;
@@ -154,11 +154,11 @@ static void advance(TsLexer *lex) {
         if (kind == TS_NUM && radix == 10 && (*s == 'e' || *s == 'E')) {
             s++;
             if (*s == '+' || *s == '-') s++;
-            if (!digit(*s)) cf_die(line, "TypeScript: expected digits in decimal exponent");
+            if (!digit(*s)) ts_die(line, "expected digits in decimal exponent");
             s = scan_digits(s, 10, line);
         }
         if (name_start(*s) || digit(*s))
-            cf_die(line, radix == 16 ? "TypeScript: invalid hexadecimal literal" : "TypeScript: invalid numeric literal");
+            ts_die(line, radix == 16 ? "invalid hexadecimal literal" : "invalid numeric literal");
     } else if (*s) {
         s++;
         for (size_t i = 0; i < sizeof(operators) / sizeof(*operators); i++) {
@@ -171,8 +171,8 @@ static void advance(TsLexer *lex) {
     }
     if (lex->template_count) {
         uint16_t *depth = &lex->braces[lex->template_count - 1];
-        if (!kind) cf_die(line, "TypeScript: unterminated template interpolation");
-        if (kind == '{' && ++*depth == 0) cf_die(line, "TypeScript: too many nested braces");
+        if (!kind) ts_die(line, "unterminated template interpolation");
+        if (kind == '{' && ++*depth == 0) ts_die(line, "too many nested braces");
         if (kind == '}') (*depth)--;
     }
     lex->token = (TsToken){cf_str_between(start, s), kind, start_line};
@@ -188,13 +188,13 @@ static bool take(TsParser *p, int kind) {
 }
 
 static void expect(TsParser *p, int kind, const char *what) {
-    if (!take(p, kind)) cf_die(p->lex.token.line, "TypeScript: expected %s", what);
+    if (!take(p, kind)) ts_die(p->lex.token.line, "expected %s", what);
 }
 
 static TsToken name_token(TsParser *p) {
     TsToken name = p->lex.token;
     expect(p, TS_NAME, "an identifier");
-    if (name.text.len >= CF_IDENT_SIZE) cf_die(name.line, "TypeScript: identifier too long");
+    if (name.text.len >= CF_IDENT_SIZE) ts_die(name.line, "identifier too long");
     return name;
 }
 
@@ -205,7 +205,7 @@ static TsToken member_token(TsParser *p) {
 
 static void expect_word(TsParser *p, const char *word) {
     TsToken token = name_token(p);
-    if (!cf_str_eq(token.text, cf_str_cstr(word))) cf_die(token.line, "TypeScript: expected '%s'", word);
+    if (!cf_str_eq(token.text, cf_str_cstr(word))) ts_die(token.line, "expected '%s'", word);
 }
 
 static bool take_word(TsParser *p, CfStr word) {
@@ -219,7 +219,7 @@ static CfStr string_text(TsParser *p, const char *what) {
 }
 
 static void enter(TsParser *p) {
-    if (++p->depth > 128) cf_die(p->lex.token.line, "TypeScript: nesting limit exceeded");
+    if (++p->depth > 128) ts_die(p->lex.token.line, "nesting limit exceeded");
 }
 
 /* Only an operand can start a regexp. Scan from the slash itself so quotes,
@@ -245,7 +245,7 @@ static CfStr syntax_regexp(TsLexer *lex) {
         }
         s++;
     }
-    cf_die(lex->token.line, "TypeScript: unterminated regular expression");
+    ts_die(lex->token.line, "unterminated regular expression");
 }
 
 static void skip_to_closing(TsParser *p, int open, int close) {

@@ -56,10 +56,17 @@ typedef enum {
     CF_RT_CAP_POOL_ALLOC, /* bump-allocate, 0 when exhausted */
     CF_RT_CAP_POOL_USED,  /* bytes handed out */
     CF_RT_CAP_POOL_RESET, /* hand it all back */
+    CF_RT_CAP_POOL8_ALLOC, /* 8-byte aligned bounded arena allocation */
+    CF_RT_CAP_BLOCK_COPY8, /* copy 64-bit words */
+    CF_RT_CAP_BLOCK_FILL8, /* fill 64-bit words */
     CF_RT_CAP_FIFO_INIT,  /* reset a channel */
     CF_RT_CAP_FIFO_PUSH,  /* enqueue one word */
     CF_RT_CAP_FIFO_POP,   /* dequeue one word */
     CF_RT_CAP_FIFO_COUNT, /* occupancy */
+    CF_RT_CAP_ACTOR_INIT, /* reset an actor mailbox */
+    CF_RT_CAP_ACTOR_SEND, /* nonblocking enqueue */
+    CF_RT_CAP_ACTOR_RECV, /* dequeue one message */
+    CF_RT_CAP_ACTOR_READY,/* whether the mailbox has a message */
     CF_RT_CAP_MIX32,      /* 32-bit hash combine, the first CORE capability */
     CF_RT_CAP_TS_STRING_RETAIN,  /* TypeScript string reference count */
     CF_RT_CAP_TS_STRING_RELEASE,
@@ -107,6 +114,7 @@ typedef enum {
     CF_RT_CAP_LISP_VM_CAPTURE, /* the same, plus environments (tagged dialect) */
     CF_RT_CAP_LISP_CAPTURES,   /* whether the last compile needs the capture VM */
     CF_RT_CAP_SCHED_NEXT,  /* which actor runs next: round-robin over readiness */
+    CF_RT_CAP_ACTOR_NEXT,  /* actor-facing alias of the scheduler decision */
 
     CF_RT_CAP_COUNT
 } CfRtCap;
@@ -135,6 +143,10 @@ const char *cf_rt_cap_source(CfRtCap cap);
 
 /* How the capability is realized, and whether that needs a channel module. */
 CfRtKind cf_rt_cap_kind(CfRtCap cap);
+
+/* Capabilities that must stay as a call so their body is emitted once and
+ * shared by every call site (bulk memory helpers). */
+bool cf_rt_cap_keep_call(CfRtCap cap);
 
 /* Which runtime a capability belongs to. CF_RT_GROUP_C is the catalog a C
  * program addresses by name; CF_RT_GROUP_TS is the TypeScript runtime, whose

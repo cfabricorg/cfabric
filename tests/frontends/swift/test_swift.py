@@ -1,0 +1,1839 @@
+#!/usr/bin/env python3
+"""The Swift frontend, S1: the minimal Int subset lowered directly to IR.
+
+No C emission and no VM: a function is a CFabric core and a local is a flop
+slot. Each benchmark kernel under bench/swift is compiled by cfabric and its
+printed checksum must match the one swiftc produces and the other hosts agree
+on (tools/oracle.py checks that comparison); this test keeps the frontend
+itself covered without requiring swiftc.
+"""
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from swift_fixtures import fixture_path, load_s2_cases
+from swift_testlib import JobPool, TestCache, cached_job
+
+ROOT = Path(__file__).resolve().parents[3]
+CFABRIC = ROOT / "cfabric"
+EXPECTED = {"fact": 479001600, "fib": 832040, "gcd": 37476,
+            "sumsq": 333833500, "primes": 24133}
+
+
+def compiler(*args):
+    return subprocess.run([str(CFABRIC), *args], capture_output=True, text=True,
+                          timeout=180)
+
+
+def run_fast_tier(s2_cases):
+    generics_ops_source = fixture_path("generics_ops").read_text()
+    strings_replace_source = fixture_path("strings_replace").read_text()
+    for name, want in EXPECTED.items():
+        path = ROOT / "bench" / "swift" / f"{name}.swift"
+        r = compiler(path)
+        assert r.returncode == 0 and r.stdout == f"{want}\n", (name, r.returncode, r.stdout, r.stderr)
+
+    r = compiler("--lang=swift", "-e",
+                 "var i = 0; var s = 0; while i < 10 { s = s + i; i = i + 1 }; print(s)")
+    assert r.returncode == 0 and r.stdout == "45\n", (r.returncode, r.stdout, r.stderr)
+
+    r = compiler("--lang=swift", "-e",
+                 "func add(_ a: Int, _ b: Int) -> Int { return a + b }\nprint(add(20, 22))")
+    assert r.returncode == 0 and r.stdout == "42\n", (r.returncode, r.stdout, r.stderr)
+
+    # S6e growth is capped by the 64-element physical storage (Swift grows).
+    r = compiler("--lang=swift", "-e",
+                 "var a = [1]\nvar i = 0\n"
+                 "while i < 70 { a.append(i); i = i + 1 }\n"
+                 "print(a.count)\nprint(a[63])")
+    assert r.returncode == 0 and r.stdout == "64\n62\n", (r.returncode, r.stdout, r.stderr)
+
+    # S6e guarded no-ops on an empty array (Swift traps instead).
+    r = compiler("--lang=swift", "-e",
+                 "var a = [1]\na.removeAll()\nprint(a.removeLast())\n"
+                 "print(a.remove(at: 0))\nprint(a.count)")
+    assert r.returncode == 0 and r.stdout == "0\n0\n0\n", (r.returncode, r.stdout, r.stderr)
+
+    # S7a string concatenation clamps to the 64-character storage (Swift grows).
+    forty = "a" * 40
+    r = compiler("--lang=swift", "-e",
+                 f'let a = "{forty}"\nlet b = "{forty}"\nlet c = a + b\n'
+                 f'print(c.count)\nprint(c.hasPrefix(a))')
+    assert r.returncode == 0 and r.stdout == "64\ntrue\n", (r.returncode, r.stdout, r.stderr)
+
+    r = compiler("--lang=swift", "-e", "print(nope)")
+    assert r.returncode != 0 and "unknown variable" in r.stderr, r.stderr
+
+    r = compiler("--lang=swift", "-e",
+                 "let x: Int? = 1\nswitch x { case .bogus: print(1) }")
+    assert r.returncode != 0 and "optional switch only supports" in r.stderr, r.stderr
+
+    for source, needle in (
+        ("if 1 { print(1) }", "condition must be a Bool value"),
+        ("print(true + 1)", "requires an Int value"),
+        ("print(1 && true)", "requires a Bool value"),
+        ("switch true { case true: print(1) }",
+         "switch on Bool is not in the subset"),
+        ("if let x = 1 { print(1) }",
+         "optional binding requires an optional value"),
+        ("let o: Int? = 1; if let x = o, x { print(1) }",
+         "condition must be a Bool value"),
+        ("while let x = 1 { break }",
+         "optional binding requires an optional value"),
+        ("let o: Int? = 1; while let x = o, x { break }",
+         "condition must be a Bool value"),
+        ("let x: Int = .some(nil)",
+         "'.some(...)' requires an optional type"),
+        ("let x: Int? = .some(nil)",
+         "'nil' requires an optional type"),
+        ("let x: Int = .none",
+         "'.none' requires an optional or enum type"),
+        ("let x = .none", "cannot infer the type"),
+        ("class C { var x: Int }\nprint(1)",
+         "requires an explicit init"),
+        ("class A {}; class B : A {}; print(1)",
+         "class inheritance is not in the subset"),
+        ("class C { var x: Int; init() { self.x = 1 } }\n"
+         "let c = C(); print(c.y)", "has no member 'y'"),
+        ("class C { var x: Int = 1; init() {} }; print(1)",
+         "class field default values are not in the subset"),
+        ("class C { var x: Int; init() { self.x = 1 } }; print(C())",
+         "print of a class is not in the subset"),
+        ("protocol P { func f() -> Int }\nclass C: P { init() {} }\nprint(1)",
+         "does not implement protocol"),
+        ("protocol P { func f() -> Int }\nclass C: P { func f(_ x: Int) -> Int { return x } }\nprint(1)",
+         "does not match protocol"),
+        ("protocol P { let x: Int }\nprint(1)",
+         "protocol let properties/initializers are not in the S4c subset"),
+        ("protocol P { var x: Int { } }\nprint(1)",
+         "requires { get } or { get set }"),
+        ("protocol P { var x: Int { get } }\nstruct S: P { var y: Int }\nprint(1)",
+         "does not implement protocol 'P' property 'x'"),
+        ("protocol P { var x: Int { get } }\nstruct S: P { var x: Bool }\nprint(1)",
+         "property 'x' does not match protocol 'P' type"),
+        ("protocol P { var x: Int { get set } }\nstruct S: P { let x: Int }\nprint(1)",
+         "is read-only but protocol 'P' requires get set"),
+        ("protocol P { var x: Int { get } }\nstruct S: P { var x: Int }\n"
+         "var p: P = S(x: 1); p.x = 2; print(p.x)",
+         "protocol property 'P.x' is get-only"),
+        ("protocol P { func f() -> Int }\nstruct S: P { var x: Int }\nprint(1)",
+         "does not implement protocol"),
+        ("protocol P { func f() -> Int }\nstruct S: P { func f(_ x: Int) -> Int { return x } }\nprint(1)",
+         "does not match protocol"),
+        ("protocol P { mutating func f() -> Int }\n"
+         "struct S: P { func f() -> Int { return 1 } }\nprint(1)",
+         "does not match protocol 'P' mutating requirement"),
+        ("protocol P { mutating func f() -> Int }\n"
+         "struct S: P { var x: Int; mutating func f() -> Int { return self.x } }\n"
+         "func make() -> P { return S(x: 1) }\nprint(make().f())",
+         "requires a variable or field receiver"),
+        ("class C { mutating func f() -> Int { return 1 } }\nprint(1)",
+         "'mutating' is not allowed on class methods"),
+        ("struct S { var x: Int; mutating func f() -> Int { return 1 } }\n"
+         "print(S(x: 1).f())",
+         "requires a variable or field receiver"),
+        ("struct S { var x: Int; mutating func f() -> Int { return 1 }; "
+         "func g() -> Int { return self.f() } }\nvar s = S(x: 0); print(s.g())",
+         "cannot be called from a non-mutating method"),
+        ("struct S { var x: Int; func f() -> Int { self.x = 1; return 1 } }\nlet s = S(x: 1); print(s.f())",
+         "mutating self in struct/enum methods requires 'mutating'"),
+        ("actor A { init() {} }; actor A { init() {} }; print(1)",
+         "duplicate type 'A'"),
+        ("actor A: P { init() {} }; print(1)",
+         "actor inheritance/protocol conformance is not in the S5b subset"),
+        ("actor A { var x: Int = 1; init() {} }; print(1)",
+         "actor field default values are not in the S5b subset"),
+        ("actor A { var x: Int }; print(1)",
+         "requires an explicit init"),
+        ("actor A { func f(_ x: Bool) -> Int { return 1 } }; print(1)",
+         "actor 'A' method parameters must be Int"),
+        ("actor A { func f() -> Bool { return true } }; print(1)",
+         "actor 'A' method return type must be Int"),
+        ("actor A { var x: Int; init() { self.x = 1 } }; let a = A(); print(a.x)",
+         "field 'x' is isolated"),
+        ("actor A { func f() -> Int { return 1 } }; "
+         "func g(_ a: A) -> Int { return a.f() }; print(1)",
+         "actor calls are only supported at top level"),
+        ("actor A { init() {} }; func g() -> Int { let a = A(); return 0 }; print(1)",
+         "actor construction is only supported at top level"),
+        ("actor A { init() {} }; let a = A(); let b = A(); let c = A(); "
+         "let d = A(); let e = A(); print(1)",
+         "can have at most 4 instances in the S5c subset"),
+        ("actor A { init() {} }; actor B { init() {} }; actor C { init() {} }; "
+         "let a1 = A(); let a2 = A(); let a3 = A(); "
+         "let b1 = B(); let b2 = B(); let b3 = B(); "
+         "let c1 = C(); let c2 = C(); let c3 = C(); print(1)",
+         "at most 8 actor instances are supported"),
+        ("actor A { var x: Int; init() { self.x = 0 }; "
+         "func f() -> Int { return self.g() }; func g() -> Int { return 1 } }; "
+         "let a = A(); print(a.f())",
+         "calling an actor method on self is not in the S5b subset"),
+        ("actor A { init() {} }; let a = A(); print(a)",
+         "print of an actor is not in the S5b subset"),
+        ("actor A { init() {} }; let a = A(); async let r = 1; print(await r)",
+         "async let initializer must be an actor method call"),
+        ("actor A { init() {}; func f() -> Int { return 1 } }; let a = A(); "
+         "async let r: Bool = a.f(); print(await r)",
+         "async let value must be Int in the S5d subset"),
+        ("actor A { init() {}; func f() -> Int { return 1 } }; let a = A(); "
+         "async let r = a.f(); print(r)",
+         "async let value 'r' must be awaited with 'await'"),
+        ("actor A { init() {}; func f() -> Int { return 1 } }; let a = A(); "
+         "async let r = a.f(); r = 1; print(await r)",
+         "cannot assign to async let value 'r'"),
+        ("actor A { init() {}; func f() -> Int { return 1 } }; let a = A(); "
+         "async let r = a.f() + 1; print(await r)",
+         "async let initializer must be a single actor method call"),
+        ("actor A { init() {}; func f() -> Int { return 1 } }; let a = A(); "
+         "func g() { async let r = a.f(); print(await r) }; g()",
+         "async let is only supported at top level in the S5d subset"),
+        ("actor A { init() {}; func f() -> Int { return 1 } }; let a = A();\n" +
+         "".join(f"async let r{i} = a.f()\n" for i in range(9)) + "print(1)",
+         "at most 8 async let calls are supported in the S5d subset"),
+        ("var a = [1, 2, 3]; print(a[5])",
+         "constant array index 5 is out of bounds"),
+        ("var a = [1, 2, 3]; print(a[-1])",
+         "constant array index -1 is out of bounds"),
+        ("var a = [1, 2, 3]; switch a { default: print(1) }",
+         "switch on an array is not in the S6a subset"),
+        ("actor A { init() {} }; let a = A(); var x = [1, 2]; print(1)",
+         "arrays and actors in one program are not in the S6a subset"),
+        ("actor A { init() {}; func f(_ a: [Int]) -> Int { return 1 } }; print(1)",
+         "actor 'A' method parameters must be Int"),
+        ("actor A { var a: [Int]; init() {} }; print(1)",
+         "array fields are not in the S6a subset"),
+        ("struct S { var a: [Int] }; func mk() -> S { return S(a: [1]) }; "
+         "mk().a.append(3); print(1)",
+         "array method 'append' requires an array variable"),
+        ("struct S { var a: [Int]; func f() { self.a.append(1) } }; print(1)",
+         "mutating self in struct/enum methods requires 'mutating'"),
+        ("var a: [Int] = []; print(1)",
+         "empty array literals are not in the S6a subset"),
+        ("var a: [Bool] = [true]; print(1)",
+         "array element type must be Int"),
+        ("struct S { var a: [Int] }; var s = S(a: [1]); "
+         "func f(_ a: inout [Int]) {}; f(&s.a); print(1)",
+         "'&' requires an array variable"),
+        ("struct S { var a: [Int] }; var s = S(a: [1]); s.a[0] += 1; print(1)",
+         "array element compound assignment is not in the S6a subset"),
+        ("var a = [1, 2, 3]; print(a.count())",
+         "array count is a property, not a method"),
+        ("let p = ([1, 2], 3); print(1)",
+         "arrays in tuples are not in the S6a subset"),
+        ("var a = [1, 2]; a = [1, 2, 3]; print(a[0])",
+         "array capacity mismatch in the S6a subset"),
+        ("var a = [1, 2, 3]; print(a[1..<9])",
+         "constant array slice is out of bounds"),
+        ("var a = [1, 2, 3]; print(a[0...3])",
+         "constant array slice is out of bounds"),
+        ("var a = [1, 2, 3]; print(a[2...0])",
+         "constant array slice is out of bounds"),
+        ("for x in 1 { print(x) }",
+         "for loop requires a range or array value"),
+        ("print(0..<3)",
+         "print of a range is not in the S6c subset"),
+        ("protocol P { func f() -> Int }\n"
+         "extension P { func g() -> Int { return 1 } }\nprint(1)",
+         "has no requirement 'g'"),
+        ("protocol P { func f() -> Int }\n"
+         "extension P { func f(_ x: Int) -> Int { return x } }\nprint(1)",
+         "does not match the requirement"),
+        ("protocol P { func f() -> Int }\n"
+         "extension P { mutating func f() -> Int { return 1 } }\nprint(1)",
+         "mutating protocol extension methods are not in the S4d subset"),
+        ("extension Q { func f() -> Int { return 1 } }\nprint(1)",
+         "unknown protocol 'Q' in extension"),
+        ("struct S {}; extension S { func f() -> Int { return 1 } }; print(1)",
+         "extensions on concrete types are not in the S4d subset"),
+        ("struct S { func f(_ a: inout [Int]) { } }; print(1)",
+         "'inout' parameters are only supported on free functions"),
+        ("protocol P { func f(_ a: inout [Int]) }; print(1)",
+         "'inout' parameters are only supported on free functions"),
+        ("actor A { init() {}; func f(_ a: inout [Int]) { } }; print(1)",
+         "'inout' parameters are only supported on free functions"),
+        ("func f(_ n: inout Int) { }; print(1)",
+         "only 'inout [Int]' parameters are supported"),
+        ("func f(_ a: inout [Int]) { }; var n = 1; f(&n)",
+         "'&' requires an array variable"),
+        ("func f(_ a: inout [Int]) { }; var a = [1, 2]; f(a)",
+         "is inout; pass '&variable'"),
+        ("func f(_ a: [Int]) { }; var a = [1, 2]; f(&a)",
+         "is not an inout parameter"),
+        ("func f(_ a: inout [Int]) { a = 1 }; var a = [1, 2]; f(&a)",
+         "type mismatch: expected an array"),
+        ("var a = [1]; print(a.isEmpty())",
+         "array 'isEmpty' is a property, not a method"),
+        ("var a = [1]; print(a.first())",
+         "array 'first' is a property, not a method"),
+        ("var a = [1]; a.append", "array method 'append' must be called"),
+        ("var a = [1]; a.append(1, 2)", "'append' expects 1 argument, got 2"),
+        ("var a = [1]; a.insert(1)", "'insert' expects 2 arguments, got 1"),
+        ("var a = [1]; a.remove()", "'remove(at:)' expects 1 argument, got 0"),
+        ("var a = [1]; a.removeLast(1)",
+         "'removeLast' expects no arguments, got 1"),
+        ("var a = [1]; a.removeAll(1)",
+         "'removeAll' expects no arguments, got 1"),
+        ("var a = [1]; let x = a.append(2)",
+         "a Void array method result cannot be assigned"),
+        ("var a = [1]; print(a.append(2))",
+         "cannot print a Void array method result"),
+        ("func mk() -> [Int] { return [1] }; mk().append(2)",
+         "requires an array variable"),
+        ("[1, 2].append(3)", "requires an array variable"),
+        ("var a = [1]; a.sort()", "array method 'sort' is not in the S6e subset"),
+        ("actor A { init() {}; func f(_ s: String) -> Int { return s.count } }; print(1)",
+         "actor 'A' method parameters must be Int"),
+        ("actor A { var s: String??; init() { self.s = nil } }; print(1)",
+         "optional String/array fields in actors are not in the S11a subset"),
+        ("actor A { var s: String?; init() { self.s = nil } }; print(1)",
+         "optional String/array fields in actors are not in the S11a subset"),
+        ("actor A { var s: String; init() { self.s = \"a\" } }; print(1)",
+         "string fields are not in the S7a subset"),
+        ("let t = (\"a\", 1); print(1)",
+         "strings in tuples are not in the S7a subset"),
+        ("print(\"\\(true)\")",
+         "string interpolation supports Int and String only"),
+        ("let a = [1]; print(\"\\(a)\")",
+         "string interpolation supports Int and String only"),
+        ("print(String())", "String(...) expects 1 argument, got 0"),
+        ("print(String(1, 2))", "String(...) expects 1 argument, got 2"),
+        ("print(String(true))", "type mismatch"),
+        ("print(\"\\u{41}\")", "'\\u{...}' escapes are not in the S7a subset"),
+        ("print(\"é\")", "non-ASCII string literals are not in the S7a subset"),
+        ("let s = \"\\q\"; print(1)", "unknown escape"),
+        ("let s = \"abc\nprint(1)", "unterminated string literal"),
+        ("let s = \"" + "a" * 65 + "\"; print(1)",
+         "string literal exceeds the 64-character limit"),
+        ("let s = \"a\" * \"b\"; print(1)",
+         "operator '*' is not supported for String"),
+        ("let s = \"a\" + 1; print(1)",
+         "string operators require two String values"),
+        ("let s = \"a\"; print(s.capitalized())",
+         "String method 'capitalized' is not in the S7e subset"),
+        ("let s = \"a\"; print(s.isEmpty())",
+         "String 'isEmpty' is a property, not a method"),
+        ("let s = \"a\"; print(s.count())",
+         "String count is a property, not a method"),
+        ("let s = \"a\"; print(s[0])", "subscript requires an array value"),
+        ("let s = \"a\"; switch s { default: print(1) }",
+         "switch on a String is not in the S7a subset"),
+        ("var s = \"a\"; s -= \"b\"; print(1)",
+         "operator '-=' is not supported for String in the S7e subset"),
+        ("var s = \"a\"; s += 1; print(1)", "type mismatch"),
+        ("let s = \"a\"; print(s.contains())",
+         "'contains' expects 1 argument, got 0"),
+        ("let s = \"a\"; print(s.contains(\"a\", \"b\"))",
+         "'contains' expects 1 argument, got 2"),
+        ("let s = \"a\"; print(s.contains(1))", "type mismatch"),
+        ("let s = \"a\"; print(s.contains)",
+         "String method 'contains' must be called"),
+        ("let s = \"a\"; print(s.uppercased(1))",
+         "'uppercased' expects no arguments, got 1"),
+        ("let s = \"a\"; print(s.uppercased)",
+         "String method 'uppercased' must be called"),
+        ("let s = \"a\"; print(s.lowercased(1))",
+         "'lowercased' expects no arguments, got 1"),
+        ("let s = \"a\"; print(s.replacingOccurrences(of: \"a\"))",
+         "'replacingOccurrences' expects 2 arguments, got 1"),
+        ("let s = \"a\"; print(s.replacingOccurrences(of: 1, with: \"b\"))",
+         "type mismatch"),
+        ("let s = \"a\"; print(s.replacingOccurrences)",
+         "String method 'replacingOccurrences' must be called"),
+        ("let c = \"" + "x" * 40 + "\" + \"" + "y" * 40 + "\"; print(1)",
+         "constant string concatenation exceeds"),
+        ("var a = [1]; a.append(true)", "type mismatch"),
+        ("var a = [1]; a.removeLast(1, 2)", "expects no arguments"),
+        ("func f(_ a: inout [Int]) { }; var a = [1, 2]; f(&a[0])",
+         "only whole 'inout [Int]' variables"),
+        ("func f(_ a: inout [Int], _ b: inout [Int]) { }; "
+         "var a = [1, 2]; f(&a, &a)",
+         "overlapping inout access to 'a'"),
+        ("func f(_ a: inout [Int]) { }; f(&[1, 2])",
+         "'&' requires an array variable name"),
+        ("func f<T>(_ x: T) -> T { return x }\nprint(f<Int>(1))",
+         "explicit generic arguments are not in the S8a subset"),
+        ("protocol P<T> { func f() -> Int }\nprint(1)",
+         "generic types are only supported on structs, enums and classes in the S8c subset"),
+        ("actor A<T> { init() {} }\nprint(1)",
+         "generic types are only supported on structs, enums and classes in the S8c subset"),
+        ("struct Box<T> { var value: T }\nlet x: Box = Box(value: 1)\nprint(1)",
+         "generic type 'Box' requires type arguments in the S8c subset"),
+        ("struct Box<T> { var value: T }\n"
+         "let x: Box<Int, Bool> = Box(value: 1)\nprint(1)",
+         "expects 1 type arguments, got 2"),
+        ("struct Box<T> { var value: T }\n"
+         "func f<T>(_ x: Box<T>) -> T { return x.value }\nprint(1)",
+         "generic type argument containing a type parameter is not in the S8c subset"),
+        ("class C { init<T>(_ x: Int) {} }\nprint(1)",
+         "cannot infer generic type parameter 'T' for 'init'"),
+        ("protocol P { func f() -> Int }; struct N {}; "
+         "class C { var n: Int; init<T: P>(_ x: T) { self.n = 1 } }; "
+         "let c = C(N()); print(1)",
+         "type does not conform to protocol 'P' required by generic parameter 'T' of 'init'"),
+        ("class Pair<T> { var a: T; var b: T; "
+         "init<U>(_ x: T, _ y: U) where U == T { self.a = x; self.b = y } }; "
+         "let p = Pair(1, \"x\"); print(1)",
+         "where equality constraint is not satisfied for 'init' (String == Int)"),
+        ("class C { init<T>(_ x: T) {}; init(_ y: Int) {} }\nprint(1)",
+         "duplicate init in class 'C'"),
+        ("struct Box<T> { var value: T }\nlet x = Box(value: nil)",
+         "cannot infer generic type parameter 'T' for 'Box'"),
+        ("struct Box<T> { var value: T }\nstruct Box { var x: Int }\nprint(1)",
+         "duplicate type 'Box'"),
+        ("protocol P { func f<T>(_ x: T) -> T }; "
+         "struct S: P { func f(_ x: Int) -> Int { return x } }; print(1)",
+         "struct 'S' method 'f' does not match protocol 'P'"),
+        ("protocol P { func f<T>(_ x: T) -> T }; "
+         "extension P { func f<T>(_ x: T) -> String { return \"x\" } }; print(1)",
+         "default method 'P.f' does not match the requirement"),
+        ("protocol P { func f<T>() -> T }; print(1)",
+         "cannot infer generic type parameter 'T' for 'f'"),
+        ("actor A { init() {}; func f<T>(_ x: T) -> T { return x } }\nprint(1)",
+         "generic methods are only supported on concrete structs, enums and classes in the S8b subset"),
+        ("class Box<T> { init<U>() {} }\nprint(1)",
+         "cannot infer generic type parameter 'U' for 'init'"),
+        ("struct S { var x: Int; func f<T>(_ x: T) -> T { return x } }\n"
+         "var s = S(x: 1); print(s.f<Int>(2))",
+         "explicit generic arguments are not in the S8b subset"),
+        ("func make<T>() -> T { return 1 }\nprint(1)",
+         "cannot infer generic type parameter 'T' for 'make'"),
+        ("func f<T>(_ x: T) -> T { return x }\nprint(f(nil))",
+         "cannot infer generic type parameter 'T' for 'f'"),
+        ("func pair<T>(_ a: T, _ b: T) -> T { return a }\n"
+         "print(pair(1, \"x\"))",
+         "conflicting inferred types for generic parameter 'T' of 'pair'"),
+        ("func f<T>(_ a: [T]) -> T { return a[0] }\nprint(1)",
+         "array of a generic type parameter is not in the S8a subset"),
+        ("func f<T>(_ a: T?) -> Int { return 0 }\nprint(1)",
+         "optional generic type parameter is not in the S8a subset"),
+        ("func f<T>(_ a: (T, Int)) -> Int { return 0 }\nprint(1)",
+         "tuple with a generic type parameter is not in the S8a subset"),
+        ("func f<T>(_ a: inout T) { }\nprint(1)",
+         "inout generic type parameters are not in the S8a subset"),
+        ("func f<T: Equatable>(_ a: T) -> T { return a }\nprint(1)",
+         "unknown protocol 'Equatable' in generic constraint"),
+        ("protocol P { func f() -> Int }\n"
+         "struct S { func f() -> Int { return 1 } }\n"
+         "func g<T: P>(_ x: T) -> T { return x }\nprint(g(S()))",
+         "type does not conform to protocol 'P' required by generic parameter 'T' of 'g'"),
+        ("protocol C { associatedtype Item }\n"
+         "struct S: C { var x: Int }\nprint(1)",
+         "does not implement protocol 'C' associated type 'Item'"),
+        ("protocol C { associatedtype Item; func get() -> Item }\n"
+         "struct S: C { typealias Item = Int; func get() -> Bool { return true } }\n"
+         "print(1)", "does not match protocol 'C'"),
+        ("protocol P { func f() -> Int }\n"
+         "protocol C { associatedtype Item: P }\n"
+         "struct S: C { typealias Item = Int }\nprint(1)",
+         "associated type 'Item' does not conform to protocol 'P'"),
+        ("protocol C { associatedtype Item; func get() -> Item }\n"
+         "struct S: C { typealias Item = Int; var v: Int; "
+         "func get() -> Int { return self.v } }\n"
+         "let x: C = S(v: 1)\nprint(1)",
+         "has associated types and cannot be used as an existential type in the S8d subset"),
+        ("protocol C { associatedtype Item; func get() -> Item }\n"
+         "func f<T: C>(_ x: T) -> T.Missing { return 1 }\nprint(1)",
+         "associated type 'Missing' is not declared by constraints of generic parameter 'T'"),
+        ("func f<T>(_ x: T) -> T where T: Equatable { return x }\nprint(1)",
+         "unknown protocol 'Equatable' in generic constraint"),
+        ("func f<T>(_ x: T) -> T where T.Item == Int { return x }\nprint(1)",
+         "associated type 'Item' is not declared by constraints of generic parameter 'T'"),
+        ("func same<T>(_ a: T, _ b: T) -> T where T == Int { return a + b }\n"
+         "print(same(\"a\", \"b\"))",
+         "where equality constraint is not satisfied for 'same' (String == Int)"),
+        ("protocol P { associatedtype Item; func a() -> Item; func b() -> Item }\n"
+         "struct S: P { func a() -> Int { return 1 }; "
+         "func b() -> String { return \"x\" } }\nprint(1)",
+         "associated type 'Item' is inferred inconsistently for struct 'S'"),
+        ("func f<T, T>(_ a: T) -> T { return a }\nprint(1)",
+         "duplicate generic type parameter 'T'"),
+        ("func f<T, U, V, W, X>(_ a: T) -> T { return a }\nprint(1)",
+         "at most 4 type parameters"),
+        ("func f<>() { }\nprint(1)",
+         "requires at least one type parameter"),
+        ("func f<T>(_ a: T) -> T { return a }\n"
+         "func f<T>(_ a: T) -> T { return a }\nprint(1)",
+         "duplicate function 'f'"),
+    ):
+        r = compiler("--lang=swift", "-e", source)
+        assert r.returncode != 0 and needle in r.stderr, (source, r.stderr)
+
+    # S8a: monomorphized instances are capped at 64.
+    cap_src = [f"struct S{i} {{ var x: Int }}" for i in range(32)]
+    cap_src += [f"enum E{i} {{ case a{i} }}" for i in range(32)]
+    cap_src.append("func id<T>(_ x: T) -> T { return x }")
+    cap_src.append("let v0 = id(1)")
+    cap_src += [f"let v{i + 1} = id(S{i}(x: 1))" for i in range(32)]
+    cap_src += [f"let w{i} = id(E{i}.a{i})" for i in range(32)]
+    r = compiler("--lang=swift", "-e", "\n".join(cap_src))
+    assert r.returncode != 0 and "too many generic function instances" in r.stderr, r.stderr
+
+    # S2: switch, payload-free enums, optionals and flattened structs.
+    def expected_text(want):
+        return want if isinstance(want, str) else f"{want}\n"
+
+    if shutil.which("swiftc"):
+        with tempfile.TemporaryDirectory() as s2tmp:
+            for name, (source, want) in s2_cases.items():
+                path = Path(s2tmp) / f"{name}.swift"
+                path.write_text(source)
+                oracle = subprocess.run(["swiftc", "-O", str(path), "-o",
+                                         str(Path(s2tmp) / name)],
+                                        capture_output=True, text=True, timeout=180)
+                assert oracle.returncode == 0, oracle.stderr
+                got = subprocess.run([str(Path(s2tmp) / name)], capture_output=True,
+                                     text=True, timeout=30)
+                assert got.stdout == expected_text(want), (name, got.stdout, got.stderr)
+    for name, (source, want) in s2_cases.items():
+        r = compiler("--lang=swift", "-e", source)
+        assert r.returncode == 0 and r.stdout == expected_text(want), \
+            (name, r.returncode, r.stdout, r.stderr)
+
+    # S8a: unconstrained type parameters are checked per instantiation, so
+    # requiring no Swift constraints makes `+` usable for Int and String
+    # instances (swiftc would require a constraint on T). This is a native
+    # and RTL test, not part of the swiftc oracle cases above.
+    r = compiler("--lang=swift", "-e", generics_ops_source)
+    assert r.returncode == 0 and r.stdout == \
+        "abc\n16\n7\n42\nabab\n12\nxxxx\n", (r.returncode, r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e",
+                 "func twice<T>(_ x: T) -> T { return x + x }\nprint(twice(true))")
+    assert r.returncode != 0 and "requires an Int value" in r.stderr, r.stderr
+
+    # S7e: Foundation-style replacingOccurrences is implemented by the subset
+    # but is not part of the Swift standard library, so it is verified natively
+    # and on RTL rather than in the swiftc-oracle cases above.
+    r = compiler("--lang=swift", "-e", strings_replace_source)
+    assert r.returncode == 0 and r.stdout == \
+        ("a+b+c\nba\nabc\nabc\nabc\nlonglong\nheLLLLo worLLd\n64\n"
+         "ABXYEF\nalongc\n"), (r.returncode, r.stdout, r.stderr)
+
+
+
+def run_rtl_tier(s2_cases, generics_ops_source, strings_replace_source,
+                  jobs, cache, include_synth):
+    if shutil.which("verilator"):
+        with tempfile.TemporaryDirectory() as tmp:
+            pool = JobPool(jobs)
+
+            def run_rtl(name, source, want, recursive=False, forbid=None):
+                def job(key, tag):
+                    stem = f"{name}_{tag}"
+                    out = Path(tmp) / f"{stem}.v"
+                    r = compiler("--verilog", "--tb", "--lang=swift", "-e", source,
+                                 "-o", str(out))
+                    assert r.returncode == 0, r.stderr
+                    rtl = out.read_text()
+                    allowed_caps = ("cfrt_pool8_alloc", "cfrt_block_copy8",
+                                    "cfrt_block_fill8")
+                    bad_caps = [ln for ln in rtl.splitlines()
+                                if ln.startswith("module cfrt_")
+                                and not any(f"module {cap} (" in ln for cap in allowed_caps)]
+                    assert "module main (" in rtl and not bad_caps, bad_caps
+                    if recursive:
+                        assert "rec_mem" in rtl, "the recursive call stack was not emitted"
+                    obj = Path(tmp) / f"obj_{stem}"
+                    b = subprocess.run(["verilator", "--binary", "--Wno-lint",
+                                        "--top-module", "tb_main", "--Mdir", str(obj),
+                                        "-o", "sim", str(out)], capture_output=True,
+                                       text=True, timeout=600)
+                    assert b.returncode == 0, b.stderr
+                    sim = subprocess.run([str(obj / "sim")], capture_output=True,
+                                         text=True, timeout=120)
+                    assert f"PRINTF={want}" in sim.stdout, sim.stdout
+                    if forbid is not None:
+                        assert forbid not in sim.stdout, sim.stdout
+                cached_job(pool, cache, "rtl", f"rtl:{name}",
+                           (name, source, want, recursive, forbid), job)
+
+            strings_interp_rtl_source = r"""func label(_ n: Int) -> String {
+    return "v" + String(n)
+}
+var s = "n="
+s = s + String(7)
+print(s)
+print(label(12))
+print("sum=\(3 + 4)")
+print("neg=\(0 - 9)")
+var t = "x"
+t = "\(t)\(label(1))"
+print(t)
+"""
+
+            strings_fn_rtl_source = r"""func join(_ a: String, _ b: String) -> String {
+    return a + "-" + b
+}
+func score(_ s: String) -> Int {
+    var n = 0
+    if s.hasPrefix("cf") {
+        n = n + 10
+    }
+    if s.hasSuffix("ric") {
+        n = n + 1
+    }
+    return n + s.count
+}
+var x = join("cf", "abric")
+print(x)
+print(score(x))
+print(join(x, "!"))
+print(score(join("cf", "abric")))
+"""
+
+            print_rtl_source = r"""func greet(_ n: Int) -> Int {
+    var s = "hi"
+    if n > 0 {
+        s = "hello"
+    }
+    print(s)
+    print(s + ", world")
+    return s.count
+}
+var n = greet(1)
+print(n)
+var t = "a\tb"
+print(t)
+"""
+
+            def run_rtl_text(name, source, want):
+                def job(key, tag):
+                    stem = f"{name}_{tag}"
+                    out = Path(tmp) / f"{stem}.v"
+                    r = compiler("--verilog", "--tb", "--lang=swift", "-e", source,
+                                 "-o", str(out))
+                    assert r.returncode == 0, r.stderr
+                    obj = Path(tmp) / f"obj_{stem}"
+                    b = subprocess.run(["verilator", "--binary", "--Wno-lint",
+                                        "--top-module", "tb_main", "--Mdir", str(obj),
+                                        "-o", "sim", str(out)], capture_output=True,
+                                       text=True, timeout=600)
+                    assert b.returncode == 0, b.stderr
+                    sim = subprocess.run([str(obj / "sim")], capture_output=True,
+                                         text=True, timeout=120)
+                    for frag in (want if isinstance(want, (list, tuple)) else [want]):
+                        assert frag in sim.stdout, sim.stdout
+                cached_job(pool, cache, "rtltext", f"rtl_text:{name}",
+                           (name, source, want), job)
+
+            def run_actor_rtl(name, source, want, channels):
+                def job(key, tag):
+                    stem = f"{name}_{tag}"
+                    out = Path(tmp) / f"{stem}.v"
+                    r = compiler("--verilog", "--tb", "--lang=swift", "-e", source,
+                                 "-o", str(out))
+                    assert r.returncode == 0, r.stderr
+                    rtl = out.read_text()
+                    assert "module main (" in rtl and "module __actor_dispatch (" in rtl
+                    assert "module cf_top (" in rtl
+                    assert rtl.count("module cf_fifo_") == channels, rtl[:400]
+                    for wrapper in ("init", "send", "recv", "ready"):
+                        assert f"module cfrt_actor_{wrapper} (" not in rtl
+                    obj = Path(tmp) / f"obj_{stem}"
+                    b = subprocess.run(["verilator", "--binary", "--Wno-lint",
+                                        "--Wno-MULTITOP", "--top-module", "tb_cf_top",
+                                        "--Mdir", str(obj), "-o", "sim", str(out)],
+                                       capture_output=True, text=True, timeout=600)
+                    assert b.returncode == 0, b.stderr
+                    sim = subprocess.run([str(obj / "sim")], capture_output=True,
+                                         text=True, timeout=120)
+                    assert f"PRINTF={want}" in sim.stdout, sim.stdout
+                    if include_synth and shutil.which("yosys"):
+                        design = Path(tmp) / f"{stem}_design.v"
+                        d = compiler("--verilog", "--lang=swift", "-e", source,
+                                     "-o", str(design))
+                        assert d.returncode == 0, d.stderr
+                        js = Path(tmp) / f"{stem}.json"
+                        # Disable FSM detection on wires for the same Yosys 0.72
+                        # regression (issue #6676): ConstEval asserts on the
+                        # Y-less $fsm cells left by earlier FSM extractions in a
+                        # flattened module. The rest of the iCE40 flow is
+                        # unaffected.
+                        syn = subprocess.run(
+                            ["yosys", "-q", "-p",
+                             f'read_verilog {design}; setattr -set fsm_encoding "none" w:*; '
+                             f"synth_ice40 -top cf_top -json {js}"],
+                            capture_output=True, text=True, timeout=600)
+                        assert syn.returncode == 0, (name, syn.stderr[-1200:])
+                cached_job(pool, cache, "actor_rtl", f"actor_rtl:{name}",
+                           (name, source, want, channels, include_synth), job)
+
+            run_rtl("s1", "func sq(_ n: Int) -> Int { return n * n }\nprint(sq(7))", 49)
+            run_rtl("fact10", "func fact(_ n: Int) -> Int {\n"
+                              "    if n < 2 { return 1 }\n"
+                              "    return n * fact(n - 1)\n}\nprint(fact(10))",
+                    3628800, True)
+            run_rtl("fib2", "func fib(_ n: Int) -> Int {\n"
+                            "    if n < 2 { return n }\n"
+                            "    let a: Int = fib(n - 1)\n"
+                            "    let b: Int = fib(n - 2)\n"
+                            "    return a + b\n}\nprint(fib(8))", 21, True)
+            run_rtl("mutual", "func even(_ n: Int) -> Int {\n"
+                              "    if n < 1 { return 1 }\n"
+                              "    return odd(n - 1)\n}\n"
+                              "func odd(_ n: Int) -> Int {\n"
+                              "    if n < 1 { return 0 }\n"
+                              "    return even(n - 1)\n}\n"
+                              "print(even(10) * 10 + odd(9) + even(7))", 11, True)
+            run_rtl("mutual_helpers", "func bump(_ n: Int) -> Int { return n + 1 }\n"
+                                      "func f(_ n: Int) -> Int {\n"
+                                      "    if n < 1 { return 1 }\n"
+                                      "    let x: Int = n * 2\n"
+                                      "    let y: Int = g(n - 1)\n"
+                                      "    return bump(x + y)\n}\n"
+                                      "func g(_ n: Int) -> Int {\n"
+                                      "    if n < 1 { return 3 }\n"
+                                      "    let z: Int = n\n"
+                                      "    return z + f(n - 1)\n}\n"
+                                      "print(f(4))", 19, True)
+            run_rtl("struct_ret", "struct Point { var x: Int; var y: Int }\n"
+                                  "func make(_ x: Int, _ y: Int) -> Point {\n"
+                                  "    return Point(x: x, y: y)\n}\n"
+                                  "func sum(_ p: Point) -> Int { return p.x + p.y }\n"
+                                  "print(sum(make(3, 4)))", 7)
+            run_rtl("mutual_struct", "struct P { var x: Int; var y: Int }\n"
+                                     "func f(_ n: Int) -> P {\n"
+                                     "    if n < 1 { return P(x: 1, y: 2) }\n"
+                                     "    return g(n - 1)\n}\n"
+                                     "func g(_ n: Int) -> P {\n"
+                                     "    if n < 1 { return P(x: 3, y: 4) }\n"
+                                     "    let p = f(n - 1)\n"
+                                     "    return P(x: p.x + 1, y: p.y + 1)\n}\n"
+                                     "print(f(3).x + f(3).y)", 9, True)
+            run_rtl("short_circuit",
+                    "func noisy(_ n: Int) -> Int { print(999); return n }\n"
+                    "var s = 0\n"
+                    "if false && noisy(1) != 0 { s = s + 1 }\n"
+                    "if true || noisy(1) != 0 { s = s + 7 }\n"
+                    "if (1 != 0) && (2 != 0) { s = s + 10 }\n"
+                    "if (0 != 0) || (3 != 0) { s = s + 100 }\n"
+                    "print(s)", 117, forbid="PRINTF=999")
+            run_rtl("optional_switch",
+                    "func describe(_ x: Int?) -> Int {\n"
+                    "    switch x {\n"
+                    "    case nil: return -1\n"
+                    "    case .some(let v): return v * 2\n"
+                    "    }\n}\n"
+                    "func alt(_ x: Int?) -> Int {\n"
+                    "    switch x {\n"
+                    "    case .none: return 0\n"
+                    "    case let v?: return v + 10\n"
+                    "    }\n}\n"
+                    "func lit(_ x: Int?) -> Int {\n"
+                    "    switch x {\n"
+                    "    case 1?: return 111\n"
+                    "    default: return 333\n"
+                    "    }\n}\n"
+                    "struct P { var x: Int; var y: Int }\n"
+                    "func optstruct(_ p: P?) -> Int {\n"
+                    "    switch p {\n"
+                    "    case nil: return 0\n"
+                    "    case let q?: return q.x + q.y\n"
+                    "    }\n}\n"
+                    "let a: Int? = 5\nlet b: Int? = nil\nlet one: Int? = 1\n"
+                    "print(describe(a) + describe(b) + alt(a) + alt(b) + "
+                    "lit(one) + optstruct(P(x: 3, y: 4)) + optstruct(nil))", 142)
+            run_rtl("optional_destructuring",
+                    "func pairOpt(_ n: Int) -> (Int, Int)? {\n"
+                    "    if n < 0 { return nil }\n"
+                    "    return (n, n + 1)\n}\n"
+                    "func sumPair(_ n: Int) -> Int {\n"
+                    "    if let (a, b) = pairOpt(n) { return a + b }\n"
+                    "    return -1\n}\n"
+                    "func deep(_ n: Int) -> ((Int, Int), Int)? {\n"
+                    "    if n < 0 { return nil }\n"
+                    "    return ((n, n + 1), n + 2)\n}\n"
+                    "func deepSum(_ n: Int) -> Int {\n"
+                    "    if var ((a, b), c) = deep(n) {\n"
+                    "        a = a + 1\n"
+                    "        return a + b + c\n"
+                    "    }\n"
+                    "    return -1\n}\n"
+                    "print(sumPair(3) + sumPair(-2) + deepSum(4) + deepSum(-1))", 21)
+            run_rtl("nested_optional_patterns",
+                    "enum Maybe { case nothing; case just(Int) }\n"
+                    "func optEnum(_ n: Int) -> Maybe? {\n"
+                    "    if n < 0 { return nil }\n"
+                    "    if n == 0 { return .nothing }\n"
+                    "    return .just(n)\n}\n"
+                    "func classify(_ n: Int) -> Int {\n"
+                    "    switch optEnum(n) {\n"
+                    "    case nil: return -1\n"
+                    "    case .some(.nothing): return 0\n"
+                    "    case .some(.just(let v)): return v * 2\n"
+                    "    }\n}\n"
+                    "func innerOpt(_ n: Int) -> Int? {\n"
+                    "    if n < 0 { return nil }\n"
+                    "    return n\n}\n"
+                    "func doubleOpt(_ n: Int) -> Int?? {\n"
+                    "    if n < -10 { return nil }\n"
+                    "    return innerOpt(n)\n}\n"
+                    "func classify2(_ n: Int) -> Int {\n"
+                    "    switch doubleOpt(n) {\n"
+                    "    case nil: return -2\n"
+                    "    case .some(nil): return -1\n"
+                    "    case .some(.some(let v)): return v + 10\n"
+                    "    }\n}\n"
+                    "func pairOpt(_ n: Int) -> (Int, Int)? {\n"
+                    "    if n < 0 { return nil }\n"
+                    "    return (n, n + 1)\n}\n"
+                    "func classifyTuple(_ n: Int) -> Int {\n"
+                    "    switch pairOpt(n) {\n"
+                    "    case nil: return -100\n"
+                    "    case .some((let a, let b)): return a * 10 + b\n"
+                    "    }\n}\n"
+                    "func classifyLit(_ n: Int) -> Int {\n"
+                    "    switch doubleOpt(n) {\n"
+                    "    case .some(.some(1)): return 111\n"
+                    "    default: return 7\n"
+                    "    }\n}\n"
+                    "print(classify(5) + classify(0) + classify(-1) + "
+                    "classify2(6) + classify2(-5) + classify2(-20) + "
+                    "classifyTuple(3) + classifyTuple(-1) + "
+                    "classifyLit(3) + classifyLit(1))", 74)
+            run_rtl("bool_ops",
+                    "func isEven(_ n: Int) -> Bool { return n % 2 == 0 }\n"
+                    "func check(_ n: Int) -> Int {\n"
+                    "    if isEven(n) && n > 0 { return 1 }\n"
+                    "    if isEven(n) || n < 0 { return 2 }\n"
+                    "    return 3\n}\n"
+                    "var i = 0\nvar s = 0\n"
+                    "while i < 5 && !(i == 2) { s = s + i; i = i + 1 }\n"
+                    "print(s + check(4) + check(-3) + check(1))", 7)
+            run_rtl("multi_conditions",
+                    "func maybe(_ n: Int) -> Int? {\n"
+                    "    if n < 0 { return nil }\n"
+                    "    return n\n}\n"
+                    "func pairOpt(_ n: Int) -> (Int, Int)? {\n"
+                    "    if n < 0 { return nil }\n"
+                    "    return (n, n + 1)\n}\n"
+                    "func score(_ a: Int, _ b: Int) -> Int {\n"
+                    "    if let x = maybe(a), let y = maybe(b), x > 0, y > 0 {\n"
+                    "        return x + y\n"
+                    "    }\n"
+                    "    return -1\n}\n"
+                    "func pairScore(_ n: Int) -> Int {\n"
+                    "    if let (a, b) = pairOpt(n), a > 0 { return a * 10 + b }\n"
+                    "    return -1\n}\n"
+                    "var i = 5\nvar s = 0\n"
+                    "while let v = maybe(i), v > 2 { s = s + v; i = i - 1 }\n"
+                    "print(score(2, 3) + score(-1, 9) + pairScore(4) + "
+                    "pairScore(-2) + s)", 60)
+            run_rtl("optional_constructors",
+                    "enum Shape { case none; case circle(Int); case rect(Int, Int) }\n"
+                    "struct Box { var value: Int?; var flag: Bool? }\n"
+                    "func mk(_ n: Int) -> Int? {\n"
+                    "    if n < 0 { return .none }\n"
+                    "    return .some(n * 2)\n}\n"
+                    "func wrapNil() -> Int?? { return .some(nil) }\n"
+                    "func unwrapOr(_ value: Int?) -> Int {\n"
+                    "    if let v = value { return v }\n"
+                    "    return -1\n}\n"
+                    "func area(_ s: Shape) -> Int {\n"
+                    "    switch s {\n"
+                    "    case .none: return 0\n"
+                    "    case .circle(let r): return r * r\n"
+                    "    case .rect(let a, let b): return a * b\n"
+                    "    }\n}\n"
+                    "let box = Box(value: .some(11), flag: .some(true))\n"
+                    "let w: Int?? = .some(.some(7))\n"
+                    "var total = 0\n"
+                    "total = total + unwrapOr(.some(9)) + unwrapOr(.none)\n"
+                    "total = total + (mk(3) ?? 0) + (mk(-1) ?? 100)\n"
+                    "let s1: Shape = .none\n"
+                    "let s2: Shape = Shape.circle(4)\n"
+                    "let s3: Shape = .rect(5, 6)\n"
+                    "total = total + area(s1) + area(s2) + area(s3)\n"
+                    "if let b = box.value { total = total + b }\n"
+                    "if let f = box.flag { if f { total = total + 5 } }\n"
+                    "switch w {\n"
+                    "case .some(.some(let n)): total = total + n\n"
+                    "case .some(nil): total = total - 1\n"
+                    "case nil: total = total - 2\n"
+                    "}\n"
+                    "switch wrapNil() {\n"
+                    "case .some(nil): total = total + 20\n"
+                    "case .some(.some(let n)): total = total + n\n"
+                    "case nil: total = total - 1\n"
+                    "}\n"
+                    "print(total)", 203)
+            run_rtl("verilog_keywords",
+                    "func use(_ value: Int) -> Int { return value + 1 }\n"
+                    "func cf_use(_ n: Int) -> Int { return use(n) * 2 }\n"
+                    "func input(_ n: Int) -> Int { return cf_use(n) + 1 }\n"
+                    "func wire(_ n: Int) -> Int { return input(n) + 1 }\n"
+                    "print(wire(5))", 14)
+            run_rtl("classes",
+                    "struct Point { var x: Int; var y: Int }\n"
+                    "class Node {\n"
+                    "    var value: Int\n"
+                    "    var next: Node?\n"
+                    "    var point: Point\n"
+                    "    init(_ value: Int, _ point: Point) {\n"
+                    "        self.value = value\n"
+                    "        self.next = nil\n"
+                    "        self.point = point\n"
+                    "    }\n"
+                    "    func add(_ n: Int) -> Int {\n"
+                    "        self.value = self.value + n\n"
+                    "        return self.value\n"
+                    "    }\n"
+                    "    func bump() -> Int { return self.add(2) + 1 }\n"
+                    "}\n"
+                    "class Pair {\n"
+                    "    var a: Node\n"
+                    "    var b: Node\n"
+                    "    init(_ a: Node, _ b: Node) { self.a = a; self.b = b }\n"
+                    "    func sum() -> Int { return self.a.value + self.b.value }\n"
+                    "}\n"
+                    "func run() -> Int {\n"
+                    "    let n = Node(3, Point(x: 4, y: 5))\n"
+                    "    let alias = n\n"
+                    "    let r = alias.bump()\n"
+                    "    let m = Node(10, Point(x: 1, y: 1))\n"
+                    "    n.next = .some(m)\n"
+                    "    n.point.x = 9\n"
+                    "    var total = r + n.value + n.point.x + n.point.y\n"
+                    "    if let q = n.next { total = total + q.value }\n"
+                    "    let p = Pair(n, m)\n"
+                    "    total = total + p.sum()\n"
+                    "    return total\n"
+                    "}\n"
+                    "func identityCheck() -> Int {\n"
+                    "    let a = Node(1, Point(x: 2, y: 3))\n"
+                    "    let b = Node(1, Point(x: 2, y: 3))\n"
+                    "    let c = a\n"
+                    "    var r = 0\n"
+                    "    if a === b { r = r + 1 }\n"
+                    "    if a !== b { r = r + 2 }\n"
+                    "    if a === c { r = r + 4 }\n"
+                    "    return r\n"
+                    "}\n"
+                    "print(run() + identityCheck())\n"
+                    "let maybe: Node? = .some(Node(7, Point(x: 1, y: 1)))\n"
+                    "if let p = maybe { print(p.add(1)) }\n"
+                    "let none: Node? = nil\n"
+                    "if none == nil { print(1) }\n", 56)
+            run_rtl("protocols",
+                    "protocol Shape {\n"
+                    "    func area() -> Int\n"
+                    "    func scaled(_ k: Int) -> Int\n"
+                    "}\n"
+                    "class Rect: Shape {\n"
+                    "    var w: Int\n    var h: Int\n"
+                    "    init(_ w: Int, _ h: Int) { self.w = w; self.h = h }\n"
+                    "    func area() -> Int { return self.w * self.h }\n"
+                    "    func scaled(_ k: Int) -> Int { return self.area() * k }\n"
+                    "}\n"
+                    "class Square: Shape {\n"
+                    "    var s: Int\n"
+                    "    init(_ s: Int) { self.s = s }\n"
+                    "    func area() -> Int { return self.s * self.s }\n"
+                    "    func scaled(_ k: Int) -> Int { return self.area() * k }\n"
+                    "}\n"
+                    "func areaOf(_ shape: Shape) -> Int { return shape.area() }\n"
+                    "class Holder {\n"
+                    "    var shape: Shape\n"
+                    "    init(_ shape: Shape) { self.shape = shape }\n"
+                    "    func area() -> Int { return self.shape.area() }\n"
+                    "}\n"
+                    "let r: Shape = Rect(3, 4)\n"
+                    "let s: Shape = Square(5)\n"
+                    "var total = areaOf(r) + areaOf(s) + r.scaled(2) + s.scaled(3)\n"
+                    "let maybe: Shape? = .some(Rect(2, 6))\n"
+                    "if let q = maybe { total = total + q.area() }\n"
+                    "let none: Shape? = nil\n"
+                    "if none == nil { total = total + 1 }\n"
+                    "let h = Holder(Square(7))\n"
+                    "total = total + h.area()\n"
+                    "print(total)", 198)
+            run_rtl("protocols_values",
+                    "protocol Shape {\n"
+                    "    func area() -> Int\n"
+                    "    func describe() -> Int\n"
+                    "}\n"
+                    "struct Rect: Shape {\n"
+                    "    var w: Int\n    var h: Int\n"
+                    "    func area() -> Int { return self.w * self.h }\n"
+                    "    func describe() -> Int { return self.area() + 1 }\n"
+                    "}\n"
+                    "enum Kind: Shape {\n"
+                    "    case none\n    case small(Int)\n    case big(Int, Int)\n"
+                    "    func area() -> Int {\n"
+                    "        switch self {\n"
+                    "        case .none: return 0\n"
+                    "        case .small(let n): return n * n\n"
+                    "        case .big(let a, let b): return a * b\n"
+                    "        }\n"
+                    "    }\n"
+                    "    func describe() -> Int { return self.area() * 2 }\n"
+                    "}\n"
+                    "class Circle: Shape {\n"
+                    "    var r: Int\n"
+                    "    init(_ r: Int) { self.r = r }\n"
+                    "    func area() -> Int { return self.r * self.r * 3 }\n"
+                    "    func describe() -> Int { return self.area() + 5 }\n"
+                    "}\n"
+                    "func use(_ shape: Shape) -> Int { return shape.area() + shape.describe() }\n"
+                    "let r: Shape = Rect(w: 3, h: 4)\n"
+                    "let k1: Shape = Kind.small(5)\n"
+                    "let k2: Shape = Kind.big(2, 3)\n"
+                    "let k0: Shape = Kind.none\n"
+                    "let c: Shape = Circle(2)\n"
+                    "var total = use(r) + use(k1) + use(k2) + use(k0) + use(c)\n"
+                    "let maybe: Shape? = .some(Rect(w: 2, h: 5))\n"
+                    "if let s = maybe { total = total + s.area() }\n"
+                    "total = total + r.area() + k1.describe()\n"
+                    "let p = Rect(w: 7, h: 2)\n"
+                    "total = total + p.area() + p.describe()\n"
+                    "print(total)", 248)
+            run_rtl("mutating_values",
+                    "struct Point { var x: Int; var y: Int }\n"
+                    "struct Counter {\n"
+                    "    var value: Int\n    var p: Point\n"
+                    "    mutating func add(_ n: Int) -> Int {\n"
+                    "        self.value = self.value + n\n"
+                    "        self.p.x = self.p.x + n\n"
+                    "        return self.value + self.p.x\n"
+                    "    }\n"
+                    "    mutating func replace(_ v: Int) -> Point {\n"
+                    "        self.value = v\n"
+                    "        return Point(x: self.value, y: self.p.y)\n"
+                    "    }\n"
+                    "}\n"
+                    "enum Light {\n"
+                    "    case off\n    case on\n"
+                    "    mutating func toggle() -> Int {\n"
+                    "        switch self {\n"
+                    "        case .off: self = .on; return 1\n"
+                    "        case .on: self = .off; return 0\n"
+                    "        }\n"
+                    "    }\n"
+                    "    func value() -> Int {\n"
+                    "        switch self {\n"
+                    "        case .off: return 0\n"
+                    "        case .on: return 1\n"
+                    "        }\n"
+                    "    }\n"
+                    "}\n"
+                    "var c = Counter(value: 3, p: Point(x: 1, y: 2))\n"
+                    "var total = c.add(4) + c.add(2)\n"
+                    "var d = c\n"
+                    "total = total + d.add(1) + c.value\n"
+                    "let q = c.replace(10)\n"
+                    "total = total + q.x + q.y + c.value\n"
+                    "var l = Light.off\n"
+                    "total = total + l.toggle() + l.value()\n"
+                    "total = total + l.toggle() + l.value()\n"
+                    "print(total)", 79)
+            run_rtl("protocol_properties",
+                    "protocol Counterish {\n"
+                    "    var value: Int { get set }\n"
+                    "    var tag: Int { get }\n"
+                    "    mutating func bump(_ n: Int) -> Int\n"
+                    "    func total() -> Int\n"
+                    "}\n"
+                    "struct Counter: Counterish {\n"
+                    "    var value: Int\n    let tag: Int\n"
+                    "    mutating func bump(_ n: Int) -> Int {\n"
+                    "        self.value = self.value + n\n"
+                    "        return self.value\n"
+                    "    }\n"
+                    "    func total() -> Int { return self.value * 2 }\n"
+                    "}\n"
+                    "class Box: Counterish {\n"
+                    "    var value: Int\n    let tag: Int\n"
+                    "    init(_ v: Int, _ t: Int) { self.value = v; self.tag = t }\n"
+                    "    func bump(_ n: Int) -> Int {\n"
+                    "        self.value = self.value + n\n"
+                    "        return self.value\n"
+                    "    }\n"
+                    "    func total() -> Int { return self.value * 3 }\n"
+                    "}\n"
+                    "func readTotal(_ c: Counterish) -> Int { return c.value + c.tag + c.total() }\n"
+                    "var c: Counterish = Counter(value: 5, tag: 1)\n"
+                    "var total = c.value + c.tag + c.bump(2) + c.value + readTotal(c)\n"
+                    "var c2 = c\n"
+                    "c.value = 100\n"
+                    "total = total + c.value + c2.value + c.bump(1) + c.value\n"
+                    "var b: Counterish = Box(10, 2)\n"
+                    "total = total + b.value + b.tag + b.bump(3) + b.value\n"
+                    "b.value = 20\n"
+                    "total = total + b.value\n"
+                    "print(total)", 409)
+            run_rtl("arrays_rtl", s2_cases["arrays_rtl"][0], 3369)
+            run_rtl("array_params_rtl", s2_cases["array_params_rtl"][0], 6351)
+            run_rtl("ranges_rtl", s2_cases["ranges_rtl"][0], 15108)
+            run_rtl("protocol_defaults_rtl",
+                    s2_cases["protocol_defaults_rtl"][0], 43100)
+            run_rtl("inout_arrays_rtl",
+                    s2_cases["inout_arrays_rtl"][0], 6621)
+            run_rtl("inout_replace_rtl",
+                    s2_cases["inout_replace_rtl"][0], 2430526)
+            run_rtl("inout_recursive",
+                    s2_cases["inout_recursive"][0], 105, recursive=True)
+            run_rtl("array_methods_rtl",
+                    s2_cases["array_methods_rtl"][0], 306114)
+            run_rtl("strings_rtl", s2_cases["strings_rtl"][0], 231111)
+            run_rtl_text("strings_print_rtl", print_rtl_source,
+                         ["hello\nhello, world\n", "a\tb\n"])
+            run_rtl_text("strings_fn_rtl", strings_fn_rtl_source,
+                         ["cf-abric\n", "cf-abric-!\n", "PRINTF=19"])
+            run_rtl_text("strings_interp_rtl", strings_interp_rtl_source,
+                         "n=7\nv12\nsum=7\nneg=-9\nxv1\n")
+            run_rtl_text("generics_rtl", generics_ops_source,
+                         ["abc\n", "PRINTF=16", "PRINTF=7", "PRINTF=42",
+                          "abab\n", "PRINTF=12", "xxxx\n"])
+            generic_methods_rtl_source = """struct Box {
+    var v: Int
+    func pick<T>(_ x: T, _ y: T) -> T {
+        if self.v > 0 { return x }
+        return y
+    }
+    mutating func bump<T>(_ x: T, _ n: Int) -> T {
+        self.v = self.v + n
+        return x
+    }
+}
+enum Light {
+    case off
+    case on
+    func choose<T>(_ a: T, _ b: T) -> T {
+        switch self {
+        case .off: return a
+        case .on: return b
+        }
+    }
+}
+class C {
+    var x: Int
+    init(_ x: Int) { self.x = x }
+    func second<T, U>(_ a: T, _ b: U) -> U { return b }
+}
+var total = 0
+var b = Box(v: 1)
+total = total + b.pick(1, 2)
+total = total + b.bump(5, 3)
+total = total + b.v
+let c = C(7)
+total = total + c.second(8, 9)
+var l = Light.on
+total = total + l.choose(4, 6)
+print(total)
+"""
+            run_rtl("generic_methods_rtl", generic_methods_rtl_source, 25)
+            generic_types_rtl_source = """struct Box<T> {
+    var value: T
+    func get() -> T { return self.value }
+    mutating func set(_ v: T) -> T { self.value = v; return v }
+}
+class Cell<T> {
+    var value: T
+    init(_ v: T) { self.value = v }
+    func get() -> T { return self.value }
+}
+enum Maybe<T> {
+    case none
+    case just(T)
+    func getOr(_ f: T) -> T {
+        switch self {
+        case .none: return f
+        case .just(let v): return v
+        }
+    }
+}
+var b = Box(value: 3)
+var total = b.get()
+total = total + b.set(5)
+total = total + b.get()
+let c = Cell(7)
+total = total + c.get()
+let m = Maybe<Int>.just(9)
+total = total + m.getOr(0)
+let z: Maybe<Int> = .none
+total = total + z.getOr(4)
+print(total)
+"""
+            run_rtl("generic_types_rtl", generic_types_rtl_source, 33)
+            generic_constraints_rtl_source = """protocol Container {
+    associatedtype Item
+    func get() -> Item
+}
+protocol Tagged {
+    var tag: Int { get }
+}
+struct Box<T>: Container {
+    typealias Item = T
+    var value: T
+    func get() -> T { return self.value }
+}
+struct Both: Container, Tagged {
+    typealias Item = Int
+    var value: Int
+    var tag: Int
+    func get() -> Int { return self.value }
+}
+func extract<C: Container>(_ c: C) -> C.Item { return c.get() }
+func addTag<T>(_ x: T) -> Int where T: Tagged { return x.tag }
+struct Holder<T: Container> {
+    var value: T
+    var item: T.Item
+    func itemValue() -> T.Item { return self.item }
+    func inner() -> T.Item { return self.value.get() }
+}
+var total = 0
+let b = Box(value: 5)
+total = total + extract(b)
+let both = Both(value: 8, tag: 3)
+total = total + extract(both)
+total = total + addTag(both)
+let h = Holder(value: Box(value: 9), item: 10)
+total = total + h.itemValue()
+total = total + h.inner()
+print(total)
+"""
+            run_rtl("generic_constraints_rtl",
+                    generic_constraints_rtl_source, 35)
+            strings_methods_rtl_source = """func flag(_ b: Bool) -> Int {
+    if b { return 1 }
+    return 0
+}
+let s = "Cfabric"
+print(flag(s.contains("fab")))
+print(flag(s.contains("xyz")))
+print(s.uppercased())
+print(s.lowercased())
+print("a-b-c".replacingOccurrences(of: "-", with: "+"))
+var t = "ab"
+t += "cd"
+print(t)
+print(flag(t.uppercased().contains("CD")))
+print("hello".replacingOccurrences(of: "l", with: "L"))
+"""
+            method_strings_rtl_source = """struct Formatter {
+    var bias: Int
+    func decorate(_ s: String) -> String {
+        if self.bias > 0 { return "[" + s + "]" }
+        return s
+    }
+    mutating func bumpAndTag(_ n: Int, _ tag: String) -> String {
+        self.bias = self.bias + n
+        return tag + ":" + String(self.bias)
+    }
+}
+class Label {
+    var x: Int
+    init(_ x: Int) { self.x = x }
+    func tag(_ s: String) -> String { return s + "#" + String(self.x) }
+}
+enum Mode {
+    case off
+    case on
+    func wrap(_ s: String) -> String {
+        switch self {
+        case .off: return s
+        case .on: return "(" + s + ")"
+        }
+    }
+    mutating func flip(_ s: String) -> String {
+        switch self {
+        case .off: self = .on; return s + "1"
+        case .on: self = .off; return s + "0"
+        }
+    }
+}
+protocol P {
+    func wrap(_ s: String) -> String
+    func twice(_ s: String) -> String
+}
+extension P {
+    func twice(_ s: String) -> String { return self.wrap(s) + self.wrap(s) }
+}
+struct S: P {
+    func wrap(_ s: String) -> String { return "W" + s }
+}
+struct EmptyP: P {
+    func wrap(_ s: String) -> String { return "E" + s }
+}
+struct Tag<T> {
+    var count: Int
+    func echo(_ x: T) -> T { return x }
+    mutating func keep(_ x: T) -> T {
+        self.count = self.count + 1
+        return x
+    }
+}
+struct G {
+    func echo<T>(_ x: T) -> T { return x }
+}
+var f = Formatter(bias: 2)
+print(f.decorate("hi"))
+print(f.bumpAndTag(3, "n"))
+print(f.bias)
+let l = Label(5)
+print(l.tag("id"))
+var m = Mode.on
+print(m.wrap("z"))
+print(m.flip("z"))
+let p: P = S()
+print(p.twice("c"))
+let pe: P = EmptyP()
+print(pe.twice("e"))
+var t = Tag<String>(count: 0)
+print(t.echo("t"))
+print(t.keep("k"))
+print(t.count)
+let g = G()
+print(g.echo("g"))
+"""
+            run_rtl_text("method_strings_rtl", method_strings_rtl_source,
+                         ["[hi]\n", "n:5\n", "PRINTF=5\n", "id#5\n",
+                          "(z)\n", "z0\n", "WcWc\n", "EeEe\n", "t\n",
+                          "k\n", "PRINTF=1\n", "g\n"])
+            method_arrays_rtl_source = """struct ArrayOps {
+    var bias: Int
+    mutating func scaled(_ a: [Int], _ k: Int) -> [Int] {
+        var b = a
+        b[0] = b[0] * k + self.bias
+        b[1] = b[1] * k + self.bias
+        self.bias = self.bias + 1
+        return b
+    }
+}
+class Holder {
+    var x: Int
+    init(_ x: Int) { self.x = x }
+    func appendCopy(_ a: [Int], _ n: Int) -> [Int] {
+        var b = a
+        b.append(n + self.x)
+        return b
+    }
+}
+protocol P {
+    func tag(_ a: [Int]) -> Int
+    func twice(_ a: [Int]) -> Int
+    mutating func step(_ a: [Int]) -> Int
+}
+extension P {
+    func twice(_ a: [Int]) -> Int { return self.tag(a) + self.tag(a) }
+}
+struct SA: P {
+    var base: Int
+    func tag(_ a: [Int]) -> Int { return a[0] + self.base }
+    mutating func step(_ a: [Int]) -> Int {
+        self.base = self.base + a.count
+        return self.base * 10 + a[0]
+    }
+}
+struct G {
+    func echo<T>(_ x: T) -> T { return x }
+}
+struct Tag<T> {
+    var count: Int
+    mutating func keep(_ x: T) -> T {
+        self.count = self.count + 1
+        return x
+    }
+}
+var ops = ArrayOps(bias: 2)
+let sc = ops.scaled([1, 2], 3)
+let h = Holder(4)
+let ac = h.appendCopy([1, 2], 3)
+let p: P = SA(base: 3)
+let tw = p.twice([2, 3])
+var sp: P = SA(base: 1)
+let st = sp.step([4, 5])
+let g = G()
+let ge = g.echo([7, 8])
+var t = Tag<[Int]>(count: 0)
+let kept = t.keep([9])
+var total = 0
+total = total + sc[0] * 10 + sc[1] + ops.bias
+total = total + ac.count * 100 + ac[2] + h.x
+total = total + tw * 10 + st
+total = total + ge[0] + ge[1] + kept[0] + t.count
+print(total)
+"""
+            run_rtl("method_arrays_rtl", method_arrays_rtl_source, 531)
+            fields_rtl_source = """struct S {
+    var name: String
+    var nums: [Int]
+    func score() -> Int {
+        return self.name.count * 10 + self.nums.count
+    }
+    mutating func update(_ n: String, _ a: [Int]) -> String {
+        self.name = n
+        self.nums = a
+        return self.name
+    }
+}
+class C {
+    var name: String
+    var nums: [Int]
+    init(_ n: String, _ a: [Int]) { self.name = n; self.nums = a }
+    func score() -> Int { return self.name.count + self.nums[0] }
+}
+struct Box<T> {
+    var value: T
+    func get() -> T { return self.value }
+}
+enum Choice {
+    case off
+    case text(String)
+    case nums([Int], Int)
+    func score() -> Int {
+        switch self {
+        case .off: return 0
+        case .text(let s): return s.count * 10
+        case .nums(let a, let k): return a.count + a[0] + k
+        }
+    }
+}
+protocol Tagged {
+    var title: String { get set }
+    var data: [Int] { get }
+}
+struct STag: Tagged {
+    var title: String
+    var data: [Int]
+}
+var s = S(name: "ab", nums: [1, 2, 3])
+var t = s
+s.name = "xy"
+s.nums = [9]
+let c = C("pq", [4, 5])
+print(s.name)
+print(t.name)
+print(t.score())
+print(s.update("new", [7, 8]))
+print(s.nums.count * 10 + s.nums[1])
+print(c.score())
+var ch = Choice.text("hello")
+print(ch.score())
+let cn = Choice.nums([1, 2, 3], 4)
+print(cn.score())
+var tag: Tagged = STag(title: "st", data: [2, 4])
+print(tag.title)
+tag.title = "nt"
+print(tag.title)
+print(tag.data.count * 10 + tag.data[1])
+let bx = Box(value: "box")
+print(bx.get())
+let ba = Box(value: [3, 4])
+print(ba.get().count * 10 + ba.get()[1])
+"""
+            run_rtl_text("fields_rtl", fields_rtl_source,
+                         ["xy\n", "ab\n", "PRINTF=23", "new\n",
+                          "PRINTF=28", "PRINTF=6", "PRINTF=50", "PRINTF=8",
+                          "st\n", "nt\n", "PRINTF=24", "box\n"])
+            optional_rtl_source = """struct S {
+    var name: String?
+    var nums: [Int]?
+    func score() -> Int {
+        var t = 0
+        if let n = self.name { t = t + n.count * 10 }
+        if let a = self.nums { t = t + a.count }
+        return t
+    }
+}
+class C {
+    var name: String?
+    init(_ n: String?) { self.name = n }
+    func get() -> String? { return self.name }
+}
+func pick(_ s: String?, _ fallback: String) -> String {
+    return s ?? fallback
+}
+func make(_ n: Int) -> [Int]? {
+    if n < 0 { return nil }
+    return [n, n + 1]
+}
+protocol P {
+    var tag: String? { get set }
+}
+struct SP: P {
+    var tag: String?
+}
+struct Box<T> {
+    var value: T
+}
+var s = S(name: "abc", nums: [1, 2])
+var t = s
+s.name = nil
+s.nums = [9]
+var total = s.score() * 100 + t.score()
+if t.name == "abc" { total = total + 1000 }
+if s.name == nil { total = total + 100 }
+if t.nums == [1, 2] { total = total + 10 }
+if s.nums == [9] { total = total + 1 }
+print(total)
+print(t.name ?? "nil")
+print(pick(s.name, "fb"))
+let c = C("cl")
+print(c.get() ?? "none")
+let arr = make(4)
+if let a = arr {
+    print(a.count * 10 + a[1])
+}
+let arrNil = make(-1)
+print(arrNil ?? [7])
+var p: P = SP(tag: "pt")
+print(p.tag ?? "nil")
+p.tag = nil
+print(p.tag ?? "nil")
+let bx = Box<String?>(value: nil)
+print(bx.value ?? "empty")
+let by = Box<[Int]?>(value: [4, 5])
+print(by.value ?? [0])
+"""
+            run_rtl_text("optional_rtl", optional_rtl_source,
+                         ["PRINTF=1243", "abc\n", "fb\n", "cl\n",
+                          "PRINTF=25", "PRINTF=7", "pt\n", "nil\n",
+                          "empty\n", "PRINTF=4", "PRINTF=5"])
+            nested_lvalue_rtl_source = """struct S {
+    var name: String?
+    var nums: [Int]?
+    var deep: String??
+    var deepArr: [Int]??
+    mutating func tag(_ x: String) -> String {
+        self.name! += x
+        self.nums!.append(3)
+        self.deep!! += "!"
+        self.deepArr!![0] = 8
+        return self.name ?? "nil"
+    }
+}
+class C {
+    var s: S
+    var label: String?
+    init(_ s: S) { self.s = s; self.label = "c" }
+    func bump() -> String {
+        self.s.nums!.append(4)
+        self.label! += "!"
+        return self.label ?? "nil"
+    }
+}
+var s = S(name: "a", nums: [1, 2], deep: "d", deepArr: [7, 8])
+var t = s
+print(s.tag("b"))
+print(s.nums ?? [0])
+print(t.nums ?? [0])
+print(s.deep)
+print(s.deepArr)
+var o: String?? = .some(nil)
+o! = "made"
+print(o)
+var oa: [Int]?? = .some([1])
+oa!!.append(5)
+oa!![0] = 9
+print(oa)
+let c = C(s)
+let c2 = c
+print(c.bump())
+print(c2.label ?? "nil")
+print(c2.s.nums ?? [0])
+print(s.nums ?? [0])
+"""
+            run_rtl_text("nested_lvalue_rtl", nested_lvalue_rtl_source,
+                         ["ab\n",
+                          "PRINTF=1\nPRINTF=2\nPRINTF=3\nPRINTF=1\nPRINTF=2\n",
+                          "d!PRINTF=8\nPRINTF=8\nmadePRINTF=9\nPRINTF=5\n",
+                          "c!\nc!\n",
+                          "PRINTF=1\nPRINTF=2\nPRINTF=3\nPRINTF=4\n"
+                          "PRINTF=1\nPRINTF=2\nPRINTF=3\n",
+                          "RESULT=0"])
+            generic_init_rtl_source = """protocol Score {
+    func score() -> Int
+}
+struct A: Score {
+    var v: Int
+    func score() -> Int { return self.v }
+}
+struct B: Score {
+    var v: Int
+    func score() -> Int { return self.v * 2 }
+}
+class Wrap {
+    var n: Int
+    init<T: Score>(_ x: T) { self.n = x.score() }
+}
+class Box<T> {
+    var item: T
+    var tag: Int
+    init<U: Score>(_ t: T, _ u: U) {
+        self.item = t
+        self.tag = u.score()
+    }
+}
+class Pair<T> {
+    var a: T
+    var b: T
+    init<U>(_ x: T, _ y: U) where U == T {
+        self.a = x
+        self.b = y
+    }
+}
+let w1 = Wrap(A(v: 4))
+let w2 = Wrap(B(v: 3))
+let b = Box("hi", A(v: 5))
+let b2 = Box<Int>(9, B(v: 2))
+let p = Pair(2, 7)
+print(w1.n)
+print(w2.n)
+print(b.item)
+print(b.tag + b2.tag)
+print(p.a * 10 + p.b)
+"""
+            run_rtl_text("generic_init_rtl", generic_init_rtl_source,
+                         ["PRINTF=4\n", "PRINTF=6\n", "hi\n",
+                          "PRINTF=9\n", "PRINTF=27\n", "RESULT=0"])
+            generic_protocol_rtl_source = """protocol Valuable {
+    func value() -> Int
+}
+struct V1: Valuable {
+    var v: Int
+    func value() -> Int { return self.v }
+}
+struct V2: Valuable {
+    var v: Int
+    func value() -> Int { return self.v * 2 }
+}
+protocol Echo {
+    func echo<T>(_ x: T) -> T
+    func add<T: Valuable>(_ x: T, _ n: Int) -> Int
+}
+struct S: Echo {
+    var base: Int
+    func echo<T>(_ x: T) -> T { return x }
+    func add<T: Valuable>(_ x: T, _ n: Int) -> Int { return self.base + x.value() + n }
+}
+class C: Echo {
+    var base: Int
+    init(_ b: Int) { self.base = b }
+    func echo<T>(_ x: T) -> T { return x }
+    func add<T: Valuable>(_ x: T, _ n: Int) -> Int { return self.base * x.value() + n }
+}
+protocol Defaulted {
+    func ident<T>(_ x: T) -> T
+    func base() -> Int
+}
+extension Defaulted {
+    func ident<T>(_ x: T) -> T {
+        let k = self.base()
+        return x
+    }
+}
+struct D: Defaulted {
+    var b: Int
+    func base() -> Int { return self.b }
+}
+var ep: Echo = S(base: 4)
+let e1 = ep.echo(7)
+let e2 = ep.add(V1(v: 5), 2)
+ep = C(3)
+let e3 = ep.echo(9)
+let e4 = ep.add(V2(v: 5), 1)
+let dp: Defaulted = D(b: 2)
+let d1 = dp.ident(11)
+let d2 = dp.ident("ok")
+print(e1)
+print(e2)
+print(e3)
+print(e4)
+print(d1)
+print(d2)
+"""
+            run_rtl_text("generic_protocol_rtl", generic_protocol_rtl_source,
+                         ["PRINTF=7\n", "PRINTF=11\n", "PRINTF=9\n",
+                          "PRINTF=31\n", "PRINTF=11\n", "ok\n", "RESULT=0"])
+            if include_synth and shutil.which("yosys"):
+                synth_cases = [(name, s2_cases[name][0]) for name in
+                               ("inout_arrays_rtl", "inout_replace_rtl",
+                                "array_methods_rtl", "strings_rtl")]
+                synth_cases.append(("strings_print_rtl", print_rtl_source))
+                synth_cases.append(("strings_fn_rtl", strings_fn_rtl_source))
+                synth_cases.append(("strings_interp_rtl",
+                                    strings_interp_rtl_source))
+                synth_cases.append(("generics_rtl", generics_ops_source))
+                synth_cases.append(("generic_methods_rtl",
+                                    generic_methods_rtl_source))
+                synth_cases.append(("generic_types_rtl",
+                                    generic_types_rtl_source))
+                synth_cases.append(("generic_constraints_rtl",
+                                    generic_constraints_rtl_source))
+                synth_cases.append(("strings_methods_rtl",
+                                    strings_methods_rtl_source))
+                synth_cases.append(("method_strings_rtl",
+                                    method_strings_rtl_source))
+                synth_cases.append(("method_arrays_rtl",
+                                    method_arrays_rtl_source))
+                synth_cases.append(("fields_rtl", fields_rtl_source))
+                synth_cases.append(("optional_rtl", optional_rtl_source))
+                synth_cases.append(("nested_lvalue_rtl",
+                                    nested_lvalue_rtl_source))
+                synth_cases.append(("generic_init_rtl",
+                                    generic_init_rtl_source))
+                synth_cases.append(("generic_protocol_rtl",
+                                    generic_protocol_rtl_source))
+                for name, source in synth_cases:
+                    def synth_job(key, tag, name=name, source=source):
+                        stem = f"{name}_{tag}"
+                        design = Path(tmp) / f"{stem}_design.v"
+                        d = compiler("--verilog", "--lang=swift", "-e", source,
+                                     "-o", str(design))
+                        assert d.returncode == 0, d.stderr
+                        js = Path(tmp) / f"{stem}.json"
+                        # Yosys 0.72 regression (issue #6676): $fsm cells are no
+                        # longer excluded from ConstEval's nomem_noff drivers, so
+                        # a second FSM reading an extracted FSM's CTRL_OUT trips
+                        # the hasPort(Y) assert in consteval.h. Disabling FSM
+                        # detection on wires avoids creating $fsm cells and keeps
+                        # the full iCE40 flow.
+                        syn = subprocess.run(
+                            ["yosys", "-q", "-p",
+                             f'read_verilog {design}; setattr -set fsm_encoding "none" w:*; '
+                             f"synth_ice40 -top main -json {js}"],
+                            capture_output=True, text=True, timeout=600)
+                        assert syn.returncode == 0, (name, syn.stderr[-1200:])
+                    cached_job(pool, cache, "yosys", f"yosys:{name}",
+                               (name, source), synth_job)
+            run_actor_rtl("actor_async_queue",
+                    s2_cases["actor_async_queue"][0], 10020, 2)
+            run_actor_rtl("actor_async_loop",
+                    s2_cases["actor_async_loop"][0], 40, 2)
+            run_actor_rtl("actor_instances",
+                    "actor Counter {\n"
+                    "    var v: Int\n"
+                    "    init(_ s: Int) { self.v = s }\n"
+                    "    func add(_ n: Int) -> Int { self.v = self.v + n; return self.v }\n"
+                    "}\n"
+                    "let a = Counter(10)\n"
+                    "let b = Counter(100)\n"
+                    "let alias = a\n"
+                    "var total = 0\n"
+                    "total = total + (await a.add(1))\n"
+                    "total = total + (await b.add(2))\n"
+                    "total = total + (await alias.add(3))\n"
+                    "total = total + (await b.add(4))\n"
+                    "total = total + (await a.add(5))\n"
+                    "print(total)", 252, 3)
+            run_actor_rtl("actors",
+                    "struct Point { var x: Int; var y: Int }\n"
+                    "func twice(_ x: Int) -> Int { return x * 2 }\n"
+                    "actor Counter {\n"
+                    "    var value: Int\n    var calls: Int\n"
+                    "    init(_ start: Int) { self.value = start; self.calls = 0 }\n"
+                    "    func add(_ n: Int) -> Int {\n"
+                    "        self.value = self.value + twice(n)\n"
+                    "        self.calls = self.calls + 1\n"
+                    "        return self.value\n"
+                    "    }\n"
+                    "    func state() -> Int { return self.calls * 1000 + self.value }\n"
+                    "}\n"
+                    "actor Ledger {\n"
+                    "    var total: Int\n"
+                    "    init(_ start: Int) { self.total = start }\n"
+                    "    func put(_ x: Int) -> Int {\n"
+                    "        self.total = self.total + x\n"
+                    "        return self.total\n"
+                    "    }\n"
+                    "    func reset() { self.total = 0 }\n"
+                    "}\n"
+                    "actor Box {\n"
+                    "    var p: Point\n    var flag: Bool\n    var maybe: Int?\n"
+                    "    init(_ x: Int) {\n"
+                    "        self.p = Point(x: x, y: 2)\n"
+                    "        self.flag = true\n"
+                    "        self.maybe = nil\n"
+                    "    }\n"
+                    "    func move(_ d: Int) -> Int {\n"
+                    "        self.p.x = self.p.x + d\n"
+                    "        if self.flag { self.flag = false; return self.p.x * 10 + self.p.y }\n"
+                    "        return self.p.x\n"
+                    "    }\n"
+                    "    func set(_ v: Int) -> Int {\n"
+                    "        self.maybe = .some(v)\n"
+                    "        if let m = self.maybe { return m }\n"
+                    "        return -1\n"
+                    "    }\n"
+                    "}\n"
+                    "let c = Counter(10)\n"
+                    "let l = Ledger(-100)\n"
+                    "let b = Box(3)\n"
+                    "var i = 1\nvar total = 0\n"
+                    "while i <= 3 {\n"
+                    "    total = total + (await c.add(i))\n"
+                    "    total = total + (await l.put(-i))\n"
+                    "    i = i + 1\n"
+                    "}\n"
+                    "await c.add(10000000000)\n"
+                    "await l.reset()\n"
+                    "total = total + (await c.state()) + (await l.put(7))\n"
+                    "total = total + (await b.move(4)) + (await b.move(1)) + (await b.set(9))\n"
+                    "print(total)", 20000003858, 4)
+            pool.wait()
+
+
+def run_synth_tier(s2_cases, generics_ops_source, strings_replace_source,
+                   jobs, cache):
+    if not shutil.which("yosys"):
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        pool = JobPool(jobs)
+        cases = []
+        for name in ("inout_arrays_rtl", "inout_replace_rtl",
+                     "array_methods_rtl", "strings_rtl"):
+            if name in s2_cases:
+                cases.append((name, s2_cases[name][0]))
+        cases.append(("generics_ops", generics_ops_source))
+        cases.append(("strings_replace", strings_replace_source))
+        for name, source in cases:
+            def synth_job(key, tag, name=name, source=source):
+                stem = f"{name}_{tag}"
+                design = Path(tmp) / f"{stem}_design.v"
+                d = compiler("--verilog", "--lang=swift", "-e", source,
+                             "-o", str(design))
+                assert d.returncode == 0, d.stderr
+                js = Path(tmp) / f"{stem}.json"
+                syn = subprocess.run(
+                    ["yosys", "-q", "-p",
+                     f'read_verilog {design}; setattr -set fsm_encoding "none" w:*; '
+                     f"synth_ice40 -top main -json {js}"],
+                    capture_output=True, text=True, timeout=600)
+                assert syn.returncode == 0, (name, syn.stderr[-1200:])
+            cached_job(pool, cache, "yosys", f"yosys:{name}",
+                       (name, source), synth_job)
+        pool.wait()
+
+
+def main():
+    if not CFABRIC.exists():
+        sys.exit("missing cfabric; run make first")
+    ap = argparse.ArgumentParser(description="tiered Swift frontend tests")
+    ap.add_argument("--tier", choices=("fast", "rtl", "synth", "all"),
+                    default=os.environ.get("SWIFT_TEST_TIER", "all"))
+    ap.add_argument("--jobs", type=int,
+                    default=int(os.environ.get("SWIFT_TEST_JOBS", "4")))
+    ap.add_argument("--refresh-cache", action="store_true")
+    args = ap.parse_args()
+    cache = TestCache(refresh=args.refresh_cache)
+    s2_cases = load_s2_cases()
+    generics_ops_source = fixture_path("generics_ops").read_text()
+    strings_replace_source = fixture_path("strings_replace").read_text()
+    if args.tier in ("fast", "all"):
+        run_fast_tier(s2_cases)
+    if args.tier == "synth":
+        run_synth_tier(s2_cases, generics_ops_source, strings_replace_source,
+                       args.jobs, cache)
+    elif args.tier in ("rtl", "all"):
+        run_rtl_tier(s2_cases, generics_ops_source, strings_replace_source,
+                     args.jobs, cache, args.tier == "all")
+    print(f"swift frontend tests passed (tier={args.tier})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

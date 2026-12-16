@@ -35,3 +35,15 @@ unsigned cfrt_sched_next(unsigned ready, unsigned start) {
     }
     return 0xFFFFFFFFu;
 }
+
+/* Actor-facing spelling of the same decision. Both names live in one LOWERED
+ * body, so a program that calls either -- or both -- pays for one scheduler. */
+unsigned cfrt_actor_next(unsigned ready, unsigned cursor) {
+    unsigned i, index;
+    if (ready == 0u) return 0xFFFFFFFFu;
+    for (i = 0u; i < 32u; i++) {
+        index = (cursor + i) & 31u;
+        if ((ready & (1u << index)) != 0u) return index;
+    }
+    return 0xFFFFFFFFu;
+}
