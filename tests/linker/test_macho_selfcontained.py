@@ -154,6 +154,47 @@ int heap_len(const char *s) {
         assert dll.heap_len(b"abcdef") == 6
         assert ctypes.c_int.in_dll(dll, "g").value == 4
 
+        # Multi-TU executable and dylib, still with no external tools.
+        ma = os.path.join(td, "ma.c")
+        mb = os.path.join(td, "mb.c")
+        mex = os.path.join(td, "multi")
+        with open(ma, "w") as f:
+            f.write(r'''
+int shared_g = 10;
+static int helper(int x) { return x + 1; }
+const char *shared_msg = "lib";
+int add_shared(int a, int b) { return helper(a) + b + shared_g; }
+''')
+        with open(mb, "w") as f:
+            f.write(r'''
+#include <stdio.h>
+extern int shared_g;
+extern const char *shared_msg;
+int add_shared(int, int);
+static int helper(int x) { return x * 3; }
+int main(void) {
+    printf("%s %d %d\n", shared_msg, add_shared(1, 2), helper(4));
+    return 0;
+}
+''')
+        r = run([CF, "--link", "-o", mex, ma, mb], env=no_tools)
+        assert r.returncode == 0, r
+        r = run([mex])
+        assert r.returncode == 0 and r.stdout.strip() == "lib 14 12", (r, r.stdout)
+        if shutil.which("codesign"):
+            assert run(["codesign", "-v", mex]).returncode == 0
+
+        ml = os.path.join(td, "multi.dylib")
+        mc = os.path.join(td, "mc.c")
+        with open(mc, "w") as f:
+            f.write("int triple(int x) { return x * 3; }\n")
+        r = run([CF, "--link", "-shared", "-o", ml, ma, mc], env=no_tools)
+        assert r.returncode == 0, r
+        if shutil.which("codesign"):
+            assert run(["codesign", "-v", ml]).returncode == 0
+        mdll = ctypes.CDLL(ml)
+        assert mdll.add_shared(1, 2) == 14 and mdll.triple(4) == 12
+
         if nm:
             r = run([nm, gcexe])
             assert r.returncode == 0, r

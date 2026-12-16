@@ -2197,8 +2197,10 @@ int main(int argc, char **argv) {
         }
         if (is_shared_option(a)) {
             shared = true;
-            if (!native_inputs) native_inputs = malloc((size_t)argc * sizeof(*native_inputs));
-            if (!native_inputs) cf_die(0, "cannot allocate linker inputs");
+            if (!link_mode) {
+                if (!native_inputs) native_inputs = malloc((size_t)argc * sizeof(*native_inputs));
+                if (!native_inputs) cf_die(0, "cannot allocate linker inputs");
+            }
             continue;
         }
         if (strcmp(a, "--print-target") == 0) { print_target = true; continue; }
@@ -2796,7 +2798,11 @@ int main(int argc, char **argv) {
     if (link_mode && (g_cf.cli_flags & CLI_HOSTED)) {
         cf_die(0, "--link does not write an object or executable in this mode");
     }
-    if (link_mode && out_path && g_cf.target_os != CF_OS_WINDOWS)
+    bool self_macho_link = link_mode && out_path && g_cf.target_os != CF_OS_WINDOWS &&
+                           self_contained_macho_exe() &&
+                           !(g_cf.cli_flags & CLI_GC_FUNCTIONS) &&
+                           !(g_cf.par_threads > 0 && !g_cf.par_unroll);
+    if (link_mode && out_path && g_cf.target_os != CF_OS_WINDOWS && !self_macho_link)
         cf_die(0, "--link does not write an output file");
     if (link_mode && g_cf.target_os == CF_OS_WINDOWS && !out_path)
         out_path = "a.exe";
@@ -2894,6 +2900,9 @@ int main(int argc, char **argv) {
             fprintf(stderr, "cfabric: failed to initialize JIT fabric\n");
             return 1;
         }
+        if (self_macho_link)
+            return cf_arm64_link_files((const char *const *)link_inputs, link_count,
+                                       out_path, shared);
         return run_link(link_inputs, link_count, argc, argv,
                         prog_arg_start < argc ? prog_arg_start : argc, out_path);
     }

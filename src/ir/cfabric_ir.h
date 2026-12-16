@@ -1711,6 +1711,8 @@ bool     cf_arm64_write_macho_platform(FILE *out, uint32_t platform);
 bool     cf_arm64_write_macho_executable(const char *path, const char *identifier);
 bool     cf_arm64_write_macho_dylib(const char *path, const char *identifier,
                                     const char *install_name);
+int      cf_arm64_link_files(const char *const *paths, int count, const char *out_path,
+                             bool shared);
 const GlobalInit *cf_global_initializers(uint32_t *count);
 void     cf_bitstream_emit_x64(void);
 void     cf_x64_emit_start(void);

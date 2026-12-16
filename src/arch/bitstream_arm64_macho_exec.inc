@@ -7,9 +7,11 @@
  * assembler or codesign tool is involved.
  */
 #include "util.h"
+#include "frontend/frontend.h"
 
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #define MX_PAGE        0x4000u
 #define MX_CODE_PAGE   4096u
@@ -985,4 +987,195 @@ bool cf_arm64_write_macho_dylib(const char *path, const char *identifier,
     bool ok = macho_link_image(&obj, path, identifier, true, install_name);
     macho_free_object(&obj);
     return ok;
+}
+
+/* --- Multi-TU Mach-O linking --------------------------------------------- *
+ * Each C translation unit is compiled with the hosted-object pipeline and its
+ * MachObject is merged into one aggregate object: sections concatenated with
+ * alignment, external symbols unified, undefined references bound to the
+ * defining TU, and relocations rebased to the merged section offsets.  The
+ * existing image writer then produces the final executable or dylib. */
+
+static void mx_merge_init(MachObject *obj) {
+    memset(obj, 0, sizeof(*obj));
+    obj->sections[M_TEXT].header = (struct section_64){ .sectname = "__text", .segname = "__TEXT",
+        .align = 3, .flags = S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS };
+    obj->sections[M_CONST].header = (struct section_64){ .sectname = "__const", .segname = "__TEXT",
+        .align = 4 };
+    obj->sections[M_DATA].header = (struct section_64){ .sectname = "__data", .segname = "__DATA" };
+    obj->sections[M_TLV].header = (struct section_64){ .sectname = "__thread_vars", .segname = "__DATA",
+        .flags = S_THREAD_LOCAL_VARIABLES };
+    obj->sections[M_TLS].header = (struct section_64){ .sectname = "__thread_data", .segname = "__DATA",
+        .flags = S_THREAD_LOCAL_REGULAR };
+    obj->sections[M_BSS].header = (struct section_64){ .sectname = "__bss", .segname = "__DATA",
+        .flags = S_ZEROFILL };
+    obj->strings = malloc(1);
+    if (!obj->strings) cf_die(0, "out of memory");
+    obj->strings[0] = 0;
+    obj->strings_size = 1;
+    obj->strings_cap = 1;
+}
+
+static void mx_merge_free(MachObject *obj) {
+    for (unsigned i = 0; i < M_SECTION_COUNT; i++) {
+        free(obj->sections[i].contents);
+        free(obj->sections[i].relocs);
+    }
+    free(obj->symbols);
+    free(obj->strings);
+    memset(obj, 0, sizeof(*obj));
+}
+
+static uint32_t mx_merge_name(MachObject *obj, const char *name) {
+    uint32_t off = obj->strings_size;
+    size_t n = strlen(name) + 1;
+    obj->strings = object_reserve(obj->strings, &obj->strings_cap, off + n, 1);
+    memcpy(obj->strings + off, name, n);
+    obj->strings_size += (uint32_t)n;
+    return off;
+}
+
+static const char *mx_merge_sym_name(const MachObject *obj, uint32_t id) {
+    if (id >= obj->symbol_count) return "";
+    return obj->strings + obj->symbols[id].n_un.n_strx;
+}
+
+static int mx_merge_find(const MachObject *obj, const char *name, bool defined) {
+    for (uint32_t i = 0; i < obj->symbol_count; i++) {
+        if ((obj->symbols[i].n_sect != 0) != defined) continue;
+        if (!strcmp(mx_merge_sym_name(obj, i), name)) return (int)i;
+    }
+    return -1;
+}
+
+static uint32_t mx_merge_add_sym(MachObject *obj, const char *name) {
+    uint32_t id = obj->symbol_count++;
+    struct nlist_64 *grown = realloc(obj->symbols, (size_t)obj->symbol_count * sizeof(*grown));
+    if (!grown) cf_die(0, "out of memory");
+    obj->symbols = grown;
+    memset(&obj->symbols[id], 0, sizeof(obj->symbols[id]));
+    obj->symbols[id].n_un.n_strx = mx_merge_name(obj, name);
+    return id;
+}
+
+static void mx_merge_resize(MachObject *obj, unsigned si, uint32_t new_size) {
+    MachSection *sec = &obj->sections[si];
+    uint32_t old = (uint32_t)sec->header.size;
+    if (new_size > old && sec->header.flags != S_ZEROFILL) {
+        sec->contents = object_reserve(sec->contents, &sec->contents_cap, new_size, 1);
+        memset(sec->contents + old, 0, new_size - old);
+    }
+    sec->header.size = new_size;
+}
+
+static bool mx_merge_append(MachObject *acc, const MachObject *tu) {
+    uint32_t base[M_SECTION_COUNT] = {0};
+    for (unsigned si = 0; si < M_SECTION_COUNT; si++) {
+        uint32_t align = 1u << (tu->sections[si].header.align & 15u);
+        uint32_t cur = (uint32_t)acc->sections[si].header.size;
+        base[si] = (cur + align - 1u) & ~(align - 1u);
+        if (tu->sections[si].header.align > acc->sections[si].header.align)
+            acc->sections[si].header.align = tu->sections[si].header.align;
+    }
+    if (tu->sections[M_TLV].header.size || tu->sections[M_TLS].header.size) {
+        fprintf(stderr, "cfabric: thread-local storage is not supported in self-contained Mach-O links\n");
+        return false;
+    }
+    for (unsigned si = 0; si < M_SECTION_COUNT; si++) {
+        uint32_t sz = (uint32_t)tu->sections[si].header.size;
+        mx_merge_resize(acc, si, base[si] + sz);
+        if (sz && si != M_BSS && si != M_TLV && si != M_TLS && tu->sections[si].contents)
+            memcpy(acc->sections[si].contents + base[si], tu->sections[si].contents, sz);
+    }
+    uint32_t *sym_map = calloc(tu->symbol_count ? tu->symbol_count : 1, sizeof(*sym_map));
+    if (!sym_map) cf_die(0, "out of memory");
+    for (uint32_t i = 0; i < tu->symbol_count; i++) {
+        const struct nlist_64 *sym = &tu->symbols[i];
+        const char *name = tu->strings + sym->n_un.n_strx;
+        if (sym->n_sect) {
+            bool ext = (sym->n_type & N_EXT) != 0;
+            int existing = ext ? mx_merge_find(acc, name, true) : -1;
+            if (existing >= 0) {
+                fprintf(stderr, "cfabric: duplicate symbol '%s' across objects\n", name);
+                free(sym_map);
+                return false;
+            }
+            uint32_t id = mx_merge_add_sym(acc, name);
+            struct nlist_64 *dst = &acc->symbols[id];
+            dst->n_type = (uint8_t)((sym->n_type & (N_EXT | N_PEXT)) | N_SECT);
+            dst->n_sect = sym->n_sect;
+            dst->n_desc = sym->n_desc;
+            dst->n_value = base[sym->n_sect - 1] + sym->n_value;
+            sym_map[i] = id;
+        } else {
+            int id = mx_merge_find(acc, name, true);
+            if (id < 0) id = mx_merge_find(acc, name, false);
+            if (id < 0) {
+                id = (int)mx_merge_add_sym(acc, name);
+                acc->symbols[id].n_type = N_UNDF | N_EXT;
+                acc->symbols[id].n_desc = sym->n_desc & N_WEAK_REF;
+            }
+            sym_map[i] = (uint32_t)id;
+        }
+    }
+    for (unsigned si = 0; si < M_SECTION_COUNT; si++) {
+        const MachSection *src = &tu->sections[si];
+        MachSection *dst = &acc->sections[si];
+        for (uint32_t ri = 0; ri < src->header.nreloc; ri++) {
+            struct relocation_info r = src->relocs[ri];
+            r.r_address = (int32_t)(base[si] + (uint32_t)r.r_address);
+            if (r.r_type != ARM64_RELOC_ADDEND && r.r_extern &&
+                (uint32_t)r.r_symbolnum < tu->symbol_count)
+                r.r_symbolnum = sym_map[r.r_symbolnum];
+            uint32_t at = dst->header.nreloc++;
+            dst->relocs = object_reserve(dst->relocs, &dst->reloc_cap,
+                                         at + 1, sizeof(*dst->relocs));
+            dst->relocs[at] = r;
+        }
+    }
+    free(sym_map);
+    return true;
+}
+
+int cf_arm64_link_files(const char *const *paths, int count, const char *out_path,
+                        bool shared) {
+    if (count <= 0) cf_die(0, "--link requires at least one input file");
+    for (int i = 0; i < count; i++) {
+        size_t n = strlen(paths[i]);
+        if (!((n >= 2 && !strcmp(paths[i] + n - 2, ".c")) ||
+              (n >= 2 && !strcmp(paths[i] + n - 2, ".i"))))
+            cf_die(0, "self-contained Mach-O linking supports C sources only ('%s')", paths[i]);
+    }
+    MachObject acc;
+    mx_merge_init(&acc);
+    g_cf.cli_flags &= ~CLI_HOSTED_EXE;
+    g_cf.cli_flags |= CLI_HOSTED_OBJ;
+    for (int i = 0; i < count; i++) {
+        const char *source = cf_load_source(paths[i]);
+        if (!source) {
+            fprintf(stderr, "%s\n", g_cf.last_err);
+            mx_merge_free(&acc);
+            return 1;
+        }
+        cf_frontend_compile(CF_LANG_C, source, paths[i]);
+        MachObject tu;
+        if (!macho_build_object(&tu)) {
+            macho_free_object(&tu);
+            mx_merge_free(&acc);
+            return 1;
+        }
+        bool merged = mx_merge_append(&acc, &tu);
+        macho_free_object(&tu);
+        if (!merged) {
+            mx_merge_free(&acc);
+            return 1;
+        }
+    }
+    const char *ident = strrchr(out_path, '/');
+    ident = ident ? ident + 1 : out_path;
+    if (!ident[0]) ident = "a.out";
+    bool ok = macho_link_image(&acc, out_path, ident, shared, out_path);
+    mx_merge_free(&acc);
+    if (ok) chmod(out_path, 0755);
+    return ok ? 0 : 1;
 }
