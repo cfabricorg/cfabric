@@ -95,9 +95,16 @@ static bool is_emitter_class(uint32_t id) {
 }
 
 static bool has_field(uint32_t id, CfStr name) {
-    for (; id; id = classes[id].base)
+    for (; id; id = classes[id].base) {
         for (uint32_t i = classes[id].first_field; i < classes[id].end_field; i++)
             if (!fields[i].computed && cf_str_eq(fields[i].key.text, name)) return true;
+        int ctor = own_member(id, CF_STR_LIT("constructor"), TS_METHOD);
+        if (ctor < 0) continue;
+        uint16_t mask = functions[ctor].parameter_properties;
+        uint32_t first = g_cf.cores[ctor].body_param_offset + 1; /* skip this */
+        for (uint32_t i = first; mask; i++, mask >>= 1)
+            if ((mask & 1) && cf_str_eq(g_cf.body_params[i].name, name)) return true;
+    }
     return false;
 }
 

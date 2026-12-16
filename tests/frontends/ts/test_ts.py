@@ -1011,6 +1011,17 @@ def test_inheritance():
 
 def test_classes():
     run("--lang=ts", "-e", """
+        class Adapter {
+            constructor(n: number, protected map: (x: number) => number) {}
+            read(): number { return this.map(3); }
+        }
+        class Derived extends Adapter {
+            constructor() { super(0, (x: number) => x * 2); }
+            again(): number { return this.map(this.read()); }
+        }
+        console.log(new Derived().again());
+    """, stdout="12\n")
+    run("--lang=ts", "-e", """
         class Text {
             calls = 0;
             toString(): string { this.calls++; return "item"; }
