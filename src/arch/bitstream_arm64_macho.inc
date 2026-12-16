@@ -404,43 +404,55 @@ bool cf_arm64_write_macho_platform(FILE *out, uint32_t platform) {
     return cf_arm64_write_macho(out);
 }
 
-bool cf_arm64_write_macho(FILE *out) {
-    MachObject obj = {
-        .sections = {
-            [M_TEXT] = { .header = { .sectname = "__text", .segname = "__TEXT", .align = 3,
-                                    .flags = S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS } },
-            [M_CONST] = { .header = { .sectname = "__const", .segname = "__TEXT", .align = 4 } },
-            [M_DATA] = { .header = { .sectname = "__data", .segname = "__DATA" } },
-            [M_TLV] = { .header = { .sectname = "__thread_vars", .segname = "__DATA", .flags = S_THREAD_LOCAL_VARIABLES } },
-            [M_TLS] = { .header = { .sectname = "__thread_data", .segname = "__DATA", .flags = S_THREAD_LOCAL_REGULAR } },
-            [M_BSS] = { .header = { .sectname = "__bss", .segname = "__DATA", .flags = S_ZEROFILL } },
-        },
-    };
+static void macho_free_object(MachObject *obj) {
+    for (unsigned i = 0; i < macho_sections(); i++) {
+        if (i != M_TEXT && i != M_CONST) free(obj->sections[i].contents);
+        free(obj->sections[i].relocs);
+    }
+    free(obj->symbols);
+    free(obj->symbol_index);
+    free(obj->strings);
+    memset(obj, 0, sizeof(*obj));
+}
+
+static bool macho_build_object(MachObject *obj) {
+    memset(obj, 0, sizeof(*obj));
+    obj->sections[M_TEXT].header = (struct section_64){ .sectname = "__text", .segname = "__TEXT",
+        .align = 3, .flags = S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS };
+    obj->sections[M_CONST].header = (struct section_64){ .sectname = "__const", .segname = "__TEXT",
+        .align = 4 };
+    obj->sections[M_DATA].header = (struct section_64){ .sectname = "__data", .segname = "__DATA" };
+    obj->sections[M_TLV].header = (struct section_64){ .sectname = "__thread_vars", .segname = "__DATA",
+        .flags = S_THREAD_LOCAL_VARIABLES };
+    obj->sections[M_TLS].header = (struct section_64){ .sectname = "__thread_data", .segname = "__DATA",
+        .flags = S_THREAD_LOCAL_REGULAR };
+    obj->sections[M_BSS].header = (struct section_64){ .sectname = "__bss", .segname = "__DATA",
+        .flags = S_ZEROFILL };
     uint32_t init_count = 0;
     (void)cf_global_initializers(&init_count);
     /* Every addend-based reference may need one local symbol at its exact
      * offset, plus the label/point names themselves. */
     size_t sym_limit = (size_t)g_cf.core_count + g_cf.extern_count + 2 * g_cf.global_count +
                        g_cf.str_used / ARM_ASM_STRING_SPAN + s_reloc_count + init_count + 64;
-    obj.index_cap = 16;
-    while (obj.index_cap < 2 * sym_limit) obj.index_cap *= 2;
-    obj.symbol_index = calloc(obj.index_cap, sizeof(*obj.symbol_index));
-    obj.symbols = malloc(sym_limit * sizeof(*obj.symbols));
-    if (!obj.symbol_index || !obj.symbols) cf_die(0, "cannot allocate Mach-O symbols");
-    obj.strings = object_reserve(NULL, &obj.strings_cap, 1, 1);
-    obj.strings[0] = 0;
-    obj.strings_size = 1;
+    obj->index_cap = 16;
+    while (obj->index_cap < 2 * sym_limit) obj->index_cap *= 2;
+    obj->symbol_index = calloc(obj->index_cap, sizeof(*obj->symbol_index));
+    obj->symbols = malloc(sym_limit * sizeof(*obj->symbols));
+    if (!obj->symbol_index || !obj->symbols) cf_die(0, "cannot allocate Mach-O symbols");
+    obj->strings = object_reserve(NULL, &obj->strings_cap, 1, 1);
+    obj->strings[0] = 0;
+    obj->strings_size = 1;
 
-    obj.sections[M_TEXT].contents = g_cf.jit_buf;
-    obj.sections[M_TEXT].header.size = g_cf.jit_len;
-    obj.sections[M_CONST].contents = (uint8_t *)g_cf.str_pool;
-    obj.sections[M_CONST].header.size = g_cf.str_used;
-    macho_define(&obj, "", ARM_ASM_CODE, M_TEXT, 0, false, false, VIS_DEFAULT);
-    macho_define(&obj, "", ARM_ASM_STRINGS, M_CONST, 0, false, false, VIS_DEFAULT);
+    obj->sections[M_TEXT].contents = g_cf.jit_buf;
+    obj->sections[M_TEXT].header.size = g_cf.jit_len;
+    obj->sections[M_CONST].contents = (uint8_t *)g_cf.str_pool;
+    obj->sections[M_CONST].header.size = g_cf.str_used;
+    macho_define(obj, "", ARM_ASM_CODE, M_TEXT, 0, false, false, VIS_DEFAULT);
+    macho_define(obj, "", ARM_ASM_STRINGS, M_CONST, 0, false, false, VIS_DEFAULT);
     for (uint32_t i = ARM_ASM_STRING_SPAN; i < g_cf.str_used; i += ARM_ASM_STRING_SPAN) {
         char local[32];
         snprintf(local, sizeof(local), ARM_ASM_STRINGS "_%u", i / ARM_ASM_STRING_SPAN);
-        macho_define(&obj, "", local, M_CONST, i, false, false, VIS_DEFAULT);
+        macho_define(obj, "", local, M_CONST, i, false, false, VIS_DEFAULT);
     }
     for (uint32_t i = 0; i < g_cf.core_count; i++) {
         const IPCore *core = &g_cf.cores[i];
@@ -449,24 +461,26 @@ bool cf_arm64_write_macho(FILE *out) {
         char local[32];
         const char *prefix;
         const char *name = object_core_name(i, local, &prefix);
-        macho_define(&obj, prefix, name, M_TEXT, core->jit_offset,
+        macho_define(obj, prefix, name, M_TEXT, core->jit_offset,
                      !core->is_static, core->weak, core->visibility);
     }
-    bool ok = cf_object_write_globals(&obj, &macho_global_writer);
+    bool ok = cf_object_write_globals(obj, &macho_global_writer);
     if (ok) {
         /* Emission may leave the MAP_JIT mapping read/execute only. */
         cf_fabric_write_enable();
-        macho_code_relocs(&obj);
+        macho_code_relocs(obj);
         cf_fabric_exec_enable();
-        if (CF_DEBUG) macho_debug(&obj);
-        ok = macho_write(out, &obj);
     }
-    for (unsigned i = 0; i < macho_sections(); i++) {
-        if (i != M_TEXT && i != M_CONST) free(obj.sections[i].contents);
-        free(obj.sections[i].relocs);
-    }
-    free(obj.symbols);
-    free(obj.symbol_index);
-    free(obj.strings);
     return ok;
 }
+
+bool cf_arm64_write_macho(FILE *out) {
+    MachObject obj;
+    bool ok = macho_build_object(&obj);
+    if (ok && CF_DEBUG) macho_debug(&obj);
+    if (ok) ok = macho_write(out, &obj);
+    macho_free_object(&obj);
+    return ok;
+}
+
+#include "bitstream_arm64_macho_exec.inc"

@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Self-contained native Mach-O arm64 executable writer.
+
+CFabric must create an arm64 macOS executable without invoking a compiler
+driver, linker or codesign: the test runs cfabric with PATH pointing at a
+non-existent directory, checks the executable, its ad-hoc signature, and runs
+it.  It also checks direct object output and --gc-functions symbol pruning.
+"""
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+CF = os.path.join(ROOT, "cfabric")
+
+
+def run(cmd, **kw):
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=60, **kw)
+
+
+def main():
+    if sys.platform != "darwin" or platform.machine() != "arm64":
+        print("[SKIP] self-contained Mach-O arm64 tests require macOS arm64")
+        return 0
+    if not os.path.exists(CF):
+        print("[SKIP] cfabric not built")
+        return 0
+
+    source = r'''
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+typedef struct { char name[8]; int priority; const int *link; } entry_t;
+static const int values[4] = {10, 20, 30, 40};
+entry_t table[] = {
+    {"none", 0, 0},
+    {"pistol", 64, &values[1]},
+    {"shotgun", 32, &values[3]},
+};
+static entry_t *first = &table[1];
+int g = 7;
+static int twice(int x) { return x * 2; }
+int cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
+
+int main(int argc, char **argv) {
+    int d[5] = {5, 1, 4, 2, 3};
+    qsort(d, 5, sizeof(int), cmp);
+    char *p = malloc(32);
+    strcpy(p, "heap");
+    printf("%s %s %d %d %d %.1f %d %d\n", table[0].name, first->name, *first->link,
+           d[0] * 100 + d[4], twice(21), sqrt(16.0), argc, p[0] == 'h');
+    free(p);
+    return 3;
+}
+'''
+    gcsrc = r'''
+#include <string.h>
+static int double_value(int n) { return 2 * n; }
+int (*callback)(int) = double_value;
+int unused_leaf(void) { return 99; }
+int unused_path(void) { return unused_leaf(); }
+int unused_callback(int n) { return n + 3; }
+int (*unused_pointer)(int) = unused_callback;
+int keep_me(void) { char b[8]; memset(b, 0, sizeof b); return 42; }
+int main(void) { char b[8]; memset(b, 1, sizeof b); return callback(21) != 42; }
+'''
+    with tempfile.TemporaryDirectory() as td:
+        src = os.path.join(td, "main.c")
+        exe = os.path.join(td, "app")
+        obj = os.path.join(td, "main.o")
+        with open(src, "w") as f:
+            f.write(source)
+        no_tools = dict(os.environ, PATH="/nonexistent")
+
+        r = run([CF, "--exe", "-o", exe, src], env=no_tools)
+        assert r.returncode == 0, r
+        data = open(exe, "rb").read()
+        assert data[:4] == b"\xcf\xfa\xed\xfe", "not a Mach-O 64-bit image"
+        r = run([exe, "a", "b"])
+        assert r.returncode == 3, r
+        assert r.stdout.strip() == "none pistol 20 105 42 4.0 3 1", r.stdout
+        if shutil.which("codesign"):
+            r = run(["codesign", "-v", exe])
+            assert r.returncode == 0, r
+
+        r = run([CF, "-c", "-o", obj, src], env=no_tools)
+        assert r.returncode == 0, r
+        assert open(obj, "rb").read()[:4] == b"\xcf\xfa\xed\xfe"
+
+        gcs = os.path.join(td, "gc.c")
+        gcexe = os.path.join(td, "gc")
+        with open(gcs, "w") as f:
+            f.write(gcsrc)
+        r = run([CF, "--gc-functions", "-o", gcexe, gcs], env=no_tools)
+        assert r.returncode == 0, r
+        r = run([gcexe], env=no_tools)
+        assert r.returncode == 0, r
+        nm = shutil.which("nm")
+        if nm:
+            r = run([nm, gcexe])
+            assert r.returncode == 0, r
+            syms = {line.split()[-1] for line in r.stdout.splitlines() if line}
+            for gone in ("_unused_leaf", "_unused_path", "_unused_callback",
+                         "_unused_pointer", "_keep_me"):
+                assert gone not in syms, (gone, syms)
+            assert "_main" in syms and "_callback" in syms, syms
+            r = run([CF, "--gc-functions", "--keep-function=keep_me",
+                     "-o", gcexe, gcs], env=no_tools)
+            assert r.returncode == 0, r
+            r = run([nm, gcexe])
+            syms = {line.split()[-1] for line in r.stdout.splitlines() if line}
+            assert "_keep_me" in syms and "_unused_path" not in syms, syms
+    print("[PASS] self-contained Mach-O arm64 executable, signature and GC")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

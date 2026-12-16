@@ -8,6 +8,9 @@
 
 void cf_write_zeros(FILE *out, uint64_t count);
 
+/* SHA-256 of a byte range. */
+void cf_sha256(const void *data, size_t len, uint8_t out[32]);
+
 /* Write a complete buffer and leave the I/O error in errno on failure. */
 bool cf_write_file(const char *path, const void *data, size_t size);
 

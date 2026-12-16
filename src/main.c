@@ -473,6 +473,12 @@ static bool uses_macho_objects(void) {
     return g_os_sel == OS_SEL_MACOS || g_os_sel == OS_SEL_IOS;
 }
 
+static bool self_contained_macho_exe(void) {
+    return uses_macho_objects() && g_os_sel != OS_SEL_IOS &&
+           g_cf.target_arch == ARCH_ARM64 && !cf_target_windows() &&
+           !(g_cf.cli_flags & CLI_DEBUG);
+}
+
 static bool native_object_target(void) {
     return g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64 ||
            g_cf.target_arch == ARCH_X86 || g_cf.target_arch == ARCH_ARM32 ||
@@ -1165,6 +1171,7 @@ static void hosted_pending_begin(HostedPending *p, const char *input, const char
      * resolved output kind (object==false) plus CLI_HOSTED instead. */
     if (!(g_cf.cli_flags & CLI_HOSTED) || (g_cf.cli_flags & CLI_EMIT_ONLY)) return;
     if (cf_target_windows()) return;
+    if (self_contained_macho_exe() && !(g_cf.par_threads > 0 && !g_cf.par_unroll)) return;
     if (g_cf.par_threads > 0 && !g_cf.par_unroll) return;
     if (!(g_cf.cli_flags & CLI_INLINE_CODE) && same_file(input, output)) return;
     size_t pkg_n = 0;
@@ -1260,7 +1267,14 @@ static int write_hosted(const char *input, const char *output, bool object,
     else snprintf(binary, sizeof(binary), "%s/program", temp_dir);
 
     int rc;
-    if (object) {
+    if (!object && self_contained_macho_exe() &&
+        !(g_cf.par_threads > 0 && !g_cf.par_unroll)) {
+        const char *ident = strrchr(output, '/');
+        ident = ident ? ident + 1 : output;
+        if (!ident[0]) ident = "a.out";
+        rc = cf_arm64_write_macho_executable(binary, ident) ? 0 : 1;
+        if (rc == 0) chmod(binary, 0755);
+    } else if (object) {
         rc = 0;
         if (debug_path) {
             /* Preserve the relocatable file's section and symbol layout for
