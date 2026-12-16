@@ -629,6 +629,8 @@ static bool uses_macho_objects(void) {
     return g_os_sel == OS_SEL_MACOS || g_os_sel == OS_SEL_IOS;
 }
 
+static bool g_self_contained_shared;
+
 static bool self_contained_macho_exe(void) {
     return uses_macho_objects() && g_os_sel != OS_SEL_IOS &&
            g_cf.target_arch == ARCH_ARM64 && !cf_target_windows() &&
@@ -1387,7 +1389,8 @@ static int write_hosted(const char *input, const char *output, bool object,
                         HostedPending *pending) {
     check_debug_output(output);
     bool pre = (pending && pending->active && !object);
-    if (!object) {
+    bool shared_image = !object && self_contained_macho_exe() && g_self_contained_shared;
+    if (!object && !shared_image) {
         g_cf.main_core_id = -1;
         for (uint32_t i = 0; i < g_cf.core_count; i++) {
             const IPCore *core = &g_cf.cores[i];
@@ -1428,7 +1431,8 @@ static int write_hosted(const char *input, const char *output, bool object,
         const char *ident = strrchr(output, '/');
         ident = ident ? ident + 1 : output;
         if (!ident[0]) ident = "a.out";
-        rc = cf_arm64_write_macho_executable(binary, ident) ? 0 : 1;
+        rc = shared_image ? (cf_arm64_write_macho_dylib(binary, ident, output) ? 0 : 1)
+                          : (cf_arm64_write_macho_executable(binary, ident) ? 0 : 1);
         if (rc == 0) chmod(binary, 0755);
     } else if (object) {
         rc = 0;
@@ -1934,6 +1938,7 @@ static int run_link(char **inputs, int n_inputs, int argc, char **argv, int prog
 
 int main(int argc, char **argv) {
     g_cf.lib_mode    = 0;
+    g_self_contained_shared = false;
     g_cf.cli_flags   = 0;
     g_cf.target_arch = HOST_ARCH;
     g_cf.target_os   = HOST_OS;
@@ -2712,6 +2717,16 @@ int main(int argc, char **argv) {
     }
     /* CF_OBJECT_JOBS also opts x86-64 into serial object-IR batching. */
     if (getenv("CF_OBJECT_JOBS")) g_cf.object_batching = true;
+    if (shared && self_contained_macho_exe() && native_inputs && native_count == 1 &&
+        !link_mode && !(g_cf.cli_flags & (CLI_HOSTED_OBJ | CLI_INLINE_CODE | CLI_EMIT_ONLY)) &&
+        input_language(native_inputs[0]) == CF_LANG_C) {
+        input_arg = native_inputs[0];
+        free(native_inputs);
+        native_inputs = NULL;
+        native_count = 0;
+        g_self_contained_shared = true;
+        if (!out_path) out_path = "a.out";
+    }
     if (native_inputs) {
         if (link_mode || special_output || (g_cf.cli_flags & (CLI_HOSTED_OBJ | CLI_INLINE_CODE | CLI_EMIT_ONLY)) ||
             (shared && (g_cf.cli_flags & CLI_HOSTED_EXE)))

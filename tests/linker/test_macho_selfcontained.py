@@ -101,6 +101,39 @@ int main(void) { char b[8]; memset(b, 1, sizeof b); return callback(21) != 42; }
         r = run([gcexe], env=no_tools)
         assert r.returncode == 0, r
         nm = shutil.which("nm")
+        libsrc = os.path.join(td, "lib.c")
+        lib = os.path.join(td, "libtest.dylib")
+        with open(libsrc, "w") as f:
+            f.write(r'''
+#include <string.h>
+#include <stdlib.h>
+int g = 4;
+int add(int a, int b) { return a + b + g; }
+int (*fp)(int, int) = add;
+int apply(int a, int b) { return fp(a, b); }
+int heap_len(const char *s) {
+    char *p = malloc(strlen(s) + 1);
+    strcpy(p, s);
+    int n = (int)strlen(p);
+    free(p);
+    return n;
+}
+''')
+        r = run([CF, "-dynamiclib", "-o", lib, libsrc], env=no_tools)
+        assert r.returncode == 0, r
+        hdr = open(lib, "rb").read(32)
+        assert hdr[:4] == b"\xcf\xfa\xed\xfe", "not a Mach-O 64-bit image"
+        assert int.from_bytes(hdr[12:16], "little") == 6, "not MH_DYLIB"
+        if shutil.which("codesign"):
+            r = run(["codesign", "-v", lib])
+            assert r.returncode == 0, r
+        import ctypes
+        dll = ctypes.CDLL(lib)
+        assert dll.add(2, 3) == 9
+        assert dll.apply(5, 6) == 15
+        assert dll.heap_len(b"abcdef") == 6
+        assert ctypes.c_int.in_dll(dll, "g").value == 4
+
         if nm:
             r = run([nm, gcexe])
             assert r.returncode == 0, r

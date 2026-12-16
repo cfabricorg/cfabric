@@ -1709,6 +1709,8 @@ bool     cf_arm64_write_elf_osabi(FILE *out, uint8_t osabi);
 bool     cf_arm64_write_macho(FILE *out);
 bool     cf_arm64_write_macho_platform(FILE *out, uint32_t platform);
 bool     cf_arm64_write_macho_executable(const char *path, const char *identifier);
+bool     cf_arm64_write_macho_dylib(const char *path, const char *identifier,
+                                    const char *install_name);
 const GlobalInit *cf_global_initializers(uint32_t *count);
 void     cf_bitstream_emit_x64(void);
 void     cf_x64_emit_start(void);
