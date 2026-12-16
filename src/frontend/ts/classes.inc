@@ -5,7 +5,7 @@ typedef struct {
     uint32_t first_method, end_method, first_field, end_field;
     uint32_t first_property, end_property;
     uint32_t base;
-    bool function_constructor;
+    bool function_constructor, builtin_error;
     int prototype;
     uint32_t constructor, file;
     CfStr name;
@@ -125,16 +125,30 @@ static uint32_t register_expression_initializer(TsParser *p, uint32_t owner, CfS
     return id + 1;
 }
 
+/* Share the built-in prototype across modules without creating a lexical
+ * binding that would mask a local class named Error. */
+static uint32_t error_base(TsParser *p, TsToken name) {
+    for (uint32_t i = 1; i <= class_count; i++)
+        if (classes[i].builtin_error && cf_str_eq(classes[i].name, name.text)) return i;
+    TsBinding root = {.name = name.text, .file = p->file};
+    uint32_t id = new_class(&root, name.line);
+    classes[id].builtin_error = true;
+    return id;
+}
+
 static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
-    uint32_t id = new_class(binding, name.line);
-    TsClass *info = &classes[id];
+    uint32_t parent_id = 0;
     if (take(p, TS_EXTENDS)) {
         TsToken base = name_token(p);
         const TsBinding *parent = constructor_binding(p, base);
-        if (!parent || parent->kind != TS_CLASS_DECL || !parent->id || parent->id >= id)
+        if (!parent && error_name(base.text)) parent_id = error_base(p, base);
+        else if (!parent || parent->kind != TS_CLASS_DECL || !parent->id || parent->id > class_count)
             cf_die(base.line, "TypeScript: expected a previously declared base class '%.*s'", CF_STR_FMT(base.text));
-        info->base = parent->id;
+        else parent_id = parent->id;
     }
+    uint32_t id = new_class(binding, name.line);
+    TsClass *info = &classes[id];
+    info->base = parent_id;
     class_implements(p);
     expect(p, '{', "'{' before class members");
     while (!take(p, '}')) {

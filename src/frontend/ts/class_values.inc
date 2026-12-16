@@ -8,7 +8,11 @@ static TsValue dynamic_constructor(TsParser *p, uint32_t id) {
     TsValue self = ts_value(TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, 1));
     uint32_t parent = classes[id].base;
     int ctor = own_member(id, CF_STR_LIT("constructor"), TS_METHOD);
-    if (id == emitter_class)
+    if (classes[id].builtin_error) {
+        TsValue args[] = {self, ascii_literal(p, classes[id].name), ts_value(TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, 2))};
+        runtime_call(p, CF_STR_LIT("__cf_ts_error_init"), TY_VOID, args, 3);
+        release_value(p, args[1]);
+    } else if (id == emitter_class)
         runtime_call(p, CF_STR_LIT("__cf_ts_events_init"), TY_VOID, &self, 1);
     else if (id == dirent_class) {
         TsValue args[] = {self, ts_value(TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, 2))};
@@ -24,6 +28,15 @@ static TsValue dynamic_constructor(TsParser *p, uint32_t id) {
 static void initialize_class(TsParser *p, uint32_t id) {
     TsClass *info = &classes[id];
     p->file = info->file;
+    if (info->builtin_error) {
+        TsValue name = ascii_literal(p, info->name);
+        TsValue ctor = call_builtin(p, CF_STR_LIT("__cf_ts_error_constructor"), TS_TYPE_ANY, &name, 1);
+        store_part_word(p, global_address(p, info->constructor), 0, ctor.wire, false);
+        TsValue args[] = {retain_value(p, ctor), coerce(p, 0, TS_TYPE_ANY, ascii_literal(p, CF_STR_LIT("prototype")))};
+        TsValue proto = call_builtin(p, CF_STR_LIT("__cf_ts_any_get"), TS_TYPE_ANY, args, 2);
+        store_part_word(p, global_address(p, info->prototype), 0, proto.wire, false);
+        return;
+    }
     TsValue prototype = object_with_prototype(p, info->base);
     store_part_word(p, global_address(p, info->prototype), 0, prototype.wire, false);
     uint32_t cb = callback_core(p, p->lex, 0);

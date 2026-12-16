@@ -129,10 +129,18 @@ static void cf_ts_hidden_field(CfTsAny *obj, const char *text, CfTsAny *value) {
     __cf_ts_any_release(value);
 }
 
+void __cf_ts_error_init(CfTsAny *out, CfTsString *name, CfTsAny *args) {
+    ((TsAggregate *)out)->error = true;
+    cf_ts_hidden_field(out, "name", __cf_ts_any_from_string(name));
+    CfTsAny *message = __cf_ts_item(args, 0);
+    if (message->tag != CF_TS_UNDEFINED)
+        cf_ts_hidden_field(out, "message", cf_ts_box_owned_string(cf_ts_property_key(message)));
+    __cf_ts_any_release(message);
+}
+
 static CfTsAny *cf_ts_error_ctor(CfTsAny *kind, CfTsAny *self, CfTsAny *args) {
     CfTsAny *out = __cf_ts_error_object(kind->as.string);
-    cf_ts_hidden_field(out, "name", __cf_ts_any_retain(kind));
-    cf_ts_hidden_field(out, "message", __cf_ts_item(args, 0));
+    __cf_ts_error_init(out, kind->as.string, args);
     return out;
 }
 

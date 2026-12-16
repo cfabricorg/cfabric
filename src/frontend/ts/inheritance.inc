@@ -68,6 +68,13 @@ static void initialize_parameter_properties(TsParser *p) {
 /* A default derived constructor forwards all arguments to the nearest
  * explicit constructor. Its own fields are initialized on the way back. */
 static void invoke_constructor(TsParser *p, TsToken name, TsValue instance, uint32_t id) {
+    if (classes[id].builtin_error) {
+        TsValue args[] = {instance, ascii_literal(p, classes[id].name), argument_array(p)};
+        runtime_call(p, CF_STR_LIT("__cf_ts_error_init"), TY_VOID, args, 3);
+        release_value(p, args[2]);
+        release_value(p, args[1]);
+        return;
+    }
     if (id == dirent_class) {
         TsValue args[] = {instance, argument_array(p)};
         runtime_call(p, CF_STR_LIT("__cf_ts_dirent_init"), TY_VOID, args, 2);

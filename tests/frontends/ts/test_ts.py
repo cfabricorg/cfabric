@@ -989,6 +989,24 @@ def test_inheritance():
 
 
 def test_classes():
+    errors = """
+        class Failure extends Error {}
+        class Invalid extends TypeError {
+            constructor(public code: number) { super("invalid " + code); }
+        }
+        class Detailed extends Invalid {}
+        try { throw new Failure("parse"); } catch (e) {
+            console.log(e instanceof Error, e instanceof Failure, e instanceof Invalid, e.message);
+        }
+        const ctor = Detailed;
+        const err = new ctor(3);
+        console.log(err instanceof Detailed, err instanceof TypeError, err instanceof Error,
+                    err.code, String(err));
+        console.log(new Failure().message === "", String(new Invalid(4)));
+    """
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", errors, no_opt=no_opt, stdout=(
+            "true true false parse\ntrue true true 3 TypeError: invalid 3\ntrue TypeError: invalid 4\n"))
     logger = """
         class Logger {
             static level: "info" | "debug" = "info";
