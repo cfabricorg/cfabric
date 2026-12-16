@@ -22,6 +22,17 @@ static TsValue call_property(TsParser *p, TsValue receiver, TsToken method) {
     return throwing_builtin(p, CF_STR_LIT("__cf_ts_invoke"), TS_TYPE_ANY, invoke, 3);
 }
 
+static TsValue numeric_method_argument(TsParser *p, int line) {
+    TsValue arg = p->lex.token.kind == ')' ? number_value(p, 0) : expression(p, 1);
+    if (arg.type != TY_F64) {
+        arg = coerce(p, line, TS_TYPE_ANY, arg);
+        arg = call_builtin(p, CF_STR_LIT("__cf_ts_number"), TY_F64, &arg, 1);
+    }
+    take(p, ',');
+    expect(p, ')', "')' after numeric argument");
+    return arg;
+}
+
 static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
     if (receiver.class_id) {
         int id = class_method(receiver.class_id, method.text);
@@ -64,13 +75,7 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
     }
     if (receiver.type == TS_TYPE_STRING && cf_str_eq(method.text, CF_STR_LIT("repeat"))) {
         args[0] = receiver;
-        args[1] = p->lex.token.kind == ')' ? number_value(p, 0) : expression(p, 1);
-        if (args[1].type != TY_F64) {
-            TsValue count_arg = coerce(p, method.line, TS_TYPE_ANY, args[1]);
-            args[1] = call_builtin(p, CF_STR_LIT("__cf_ts_number"), TY_F64, &count_arg, 1);
-        }
-        take(p, ',');
-        expect(p, ')', "')' after repeat count");
+        args[1] = numeric_method_argument(p, method.line);
         return throwing_builtin(p, CF_STR_LIT("__cf_ts_string_repeat"), TS_TYPE_STRING, args, 2);
     }
     if (text_method(p, receiver, method, &event)) return event;
@@ -131,6 +136,12 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
             ? coerce(p, method.line, TY_F64, expression(p, 1)) : number_value(p, DBL_MAX);
         helper = subarray ? CF_STR_LIT("__cf_ts_buffer_subarray") :
                  result == TS_TYPE_ANY ? CF_STR_LIT("__cf_ts_any_slice") : CF_STR_LIT("__cf_ts_string_slice");
+    } else if (cf_str_eq(method.text, CF_STR_LIT("at")) && p->lex.token.kind != TS_SPREAD) {
+        args[0] = coerce(p, method.line, TS_TYPE_ANY, receiver);
+        args[1] = numeric_method_argument(p, method.line);
+        return throwing_builtin(p, CF_STR_LIT("__cf_ts_at"), TS_TYPE_ANY, args, 2);
+    } else if (receiver.type == TS_TYPE_ANY && cf_str_eq(method.text, CF_STR_LIT("reverse")) && take(p, ')')) {
+        return throwing_builtin(p, CF_STR_LIT("__cf_ts_reverse"), TS_TYPE_ANY, &receiver, 1);
     } else if (receiver.type == TS_TYPE_ANY && p->lex.token.kind == ')' &&
                (cf_str_eq(method.text, CF_STR_LIT("pop")) || cf_str_eq(method.text, CF_STR_LIT("shift")))) {
         args[0] = receiver;

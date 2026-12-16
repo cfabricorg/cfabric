@@ -184,6 +184,42 @@ bool __cf_ts_includes(CfTsAny *array, CfTsAny *value, double start) {
     return false;
 }
 
+CfTsAny *__cf_ts_at(CfTsAny *self, double index) {
+    if (self->tag != CF_TS_ARRAY && self->tag != CF_TS_STRING && self->tag != CF_TS_BUFFER) {
+        CfTsAny *method = cf_ts_instance_method(self, "at");
+        if (!method) return cf_ts_type_error("expected an indexed receiver");
+        CfTsAny *arg = __cf_ts_any_from_number(index);
+        CfTsAny *result = cf_ts_call_instance(self, method, arg, 0);
+        __cf_ts_any_release(arg);
+        return result;
+    }
+    size_t n = cf_ts_array_like_length(self);
+    if (index != index) index = 0;
+    if (index >= n || index <= -(double)n - 1) return __cf_ts_any_empty(false);
+    size_t i = index <= -1 ? n - (size_t)-index : index > 0 ? (size_t)index : 0;
+    if (i >= n) return __cf_ts_any_empty(false);
+    if (self->tag == CF_TS_ARRAY) return __cf_ts_item(self, i);
+    if (self->tag == CF_TS_BUFFER) return __cf_ts_any_from_number(((unsigned char *)(self+1))[i]);
+    return cf_ts_box_owned_string(cf_ts_node_slice(self->as.string, i, i+1));
+}
+
+CfTsAny *__cf_ts_reverse(CfTsAny *self) {
+    if (self->tag != CF_TS_ARRAY) {
+        CfTsAny *method = cf_ts_instance_method(self, "reverse");
+        if (method) return cf_ts_call_instance(self, method, 0, 0);
+        return cf_ts_type_error("expected array");
+    }
+    cf_ts_check_writable(self);
+    CfTsCollection *a = self->as.collection;
+    for (size_t i = 0; i < a->length / 2; i++) {
+        size_t j = a->length - 1 - i;
+        CfTsProperty item = a->entries[i];
+        a->entries[i] = a->entries[j];
+        a->entries[j] = item;
+    }
+    return __cf_ts_any_retain(self);
+}
+
 CfTsAny *__cf_ts_array_take(CfTsAny *array, bool front) {
     if (array->tag != CF_TS_ARRAY) {
         CfTsAny *method = cf_ts_instance_method(array, front ? "shift" : "pop");

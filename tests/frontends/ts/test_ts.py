@@ -1340,6 +1340,12 @@ def test_conditional_expressions():
 
 
 def test_builtin_methods():
+    run("--lang=ts", "-e", """
+        const list = [1, 2, 3];
+        console.log(list.at(-1), list.at(-3.9), list.at(-4), list.at(3), list.at(-0.2));
+        console.log(list.reverse() === list, list.join(), [].reverse().at(0));
+        console.log("xy".at(-1), "ab".at(), list.at(Number.POSITIVE_INFINITY));
+    """, stdout="3 1 undefined undefined 1\ntrue 3,2,1 undefined\ny a undefined\n")
     order = r"""
         function letter(s: string): boolean { return s >= "a" && s <= "z"; }
         const items: any = ["10", "2"];
