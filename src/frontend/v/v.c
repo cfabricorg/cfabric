@@ -10705,6 +10705,7 @@ static void collect_c_header_bridges(const VProgram *program) {
 }
 
 static VStaticValue comptime_local_value(const VParser *p, CfStr name);
+static VStaticValue comptime_interpolated_string(VParser *p, VToken text);
 
 #include "constants.inc"
 
@@ -11285,6 +11286,57 @@ static void register_array_field_default(VParser *p, VField *field, int at) {
     expect(p, '}', "'}' for an empty array default");
 }
 
+static VField *layout_struct_field(VParser *p, VRecord *record, VToken field, VType type,
+                                  bool public_fields, bool mutable_fields, bool embedded) {
+    if (field_index(record, field.text) >= 0)
+        cf_die(field.line, "V: duplicate field '%.*s'", CF_STR_FMT(field.text));
+    VRecord *nested = record_type(type) ? record_of(type) : NULL;
+    if (nested) layout_record(p, nested);
+    CType abi = abi_type(type);
+    uint32_t alignment = nested ? nested->alignment : cf_type_align(abi);
+    uint32_t size = nested ? nested->size : cf_type_size(abi);
+    VArrayType array = array_type(type) ? array_of(type) : (VArrayType){0};
+    bool inline_array = array.length && !array_type(array.element);
+    bool array_binding = mutable_fields && array_type(type) && !array.length && !record->pack &&
+                         !record->is_union && record->module != V_C_NAMESPACE;
+    if (array_binding) size = V_ARRAY_HEADER;
+    if (record->pack && array.length && !inline_array)
+        cf_die(field.line, "V: nested fixed array fields in packed structs are unsupported");
+    if (inline_array) {
+        VType element = array.element;
+        VRecord *element_record = record_type(element) ? record_of(element) : NULL;
+        if (element_record) layout_record(p, element_record);
+        uint64_t bytes = (uint64_t)array.length * element_stride(element);
+        if (bytes > INT32_MAX) cf_die(field.line, "V: fixed array field layout is too large");
+        size = (uint32_t)bytes;
+        alignment = element_record ? element_record->alignment : cf_type_align(abi_type(element));
+    }
+    bool borrowed = borrows_array(inline_array ? array.element : type);
+    if (record->is_union && (borrowed || (!inline_array && !c_abi_scalar(underlying(type)) && !c_pointer(type) &&
+        (!nested || nested->is_sum || nested->is_interface))))
+        cf_die(field.line, "V: union fields require scalar, pointer, struct, or inline fixed-array storage without borrowed arrays");
+    record->has_array |= borrowed;
+    if (record->pack && alignment > record->pack) alignment = record->pack;
+    uint64_t offset = record->is_union ? 0 : ((uint64_t)record->size + alignment - 1) & ~(uint64_t)(alignment - 1);
+    uint32_t record_alignment = alignment > record->alignment ? alignment : record->alignment;
+    if (offset + size + record_alignment - 1 > INT32_MAX)
+        cf_die(field.line, "V: struct layout is too large");
+    VField *member = add_field(record, (VField){.name = field.text, .offset = (uint32_t)offset,
+                       .type = type, .public = public_fields,
+                       .mutable = mutable_fields || embedded, .embedded = embedded && !record->is_union,
+                       .inline_array = inline_array, .array_binding = array_binding}, field.line);
+    size += (uint32_t)offset;
+    if (size > record->size) record->size = size;
+    record->alignment = record_alignment;
+    return member;
+}
+
+static void finish_record_layout(VRecord *record) {
+    if (!record->size) record->size = 1;
+    record->size = align_size(record->size, record->alignment);
+    record->laid_out = true;
+}
+
 static void layout_fields(VParser *p, VRecord *record) {
     expect(p, '{', "'{' after struct name");
     bool public_fields = false;
@@ -11314,42 +11366,7 @@ static void layout_fields(VParser *p, VRecord *record) {
                                          : cf_str_cstr(nested->name);
         }
         named_fields |= !embedded;
-        if (field_index(record, field.text) >= 0)
-            cf_die(field.line, "V: duplicate field '%.*s'", CF_STR_FMT(field.text));
-        if (nested) layout_record(p, nested);
-        CType abi = abi_type(type);
-        uint32_t alignment = nested ? nested->alignment : cf_type_align(abi);
-        uint32_t size = nested ? nested->size : cf_type_size(abi);
-        VArrayType array = array_type(type) ? array_of(type) : (VArrayType){0};
-        bool inline_array = array.length && !array_type(array.element);
-        bool array_binding = mutable_fields && array_type(type) && !array.length && !record->pack &&
-                             !record->is_union && record->module != V_C_NAMESPACE;
-        if (array_binding) size = V_ARRAY_HEADER;
-        if (record->pack && array.length && !inline_array)
-            cf_die(field.line, "V: nested fixed array fields in packed structs are unsupported");
-        if (inline_array) {
-            VType element = array.element;
-            VRecord *element_record = record_type(element) ? record_of(element) : NULL;
-            if (element_record) layout_record(p, element_record);
-            uint64_t bytes = (uint64_t)array.length * element_stride(element);
-            if (bytes > INT32_MAX) cf_die(field.line, "V: fixed array field layout is too large");
-            size = (uint32_t)bytes;
-            alignment = element_record ? element_record->alignment : cf_type_align(abi_type(element));
-        }
-        bool borrowed = borrows_array(inline_array ? array.element : type);
-        if (record->is_union && (borrowed || (!inline_array && !c_abi_scalar(underlying(type)) && !c_pointer(type) &&
-            (!nested || nested->is_sum || nested->is_interface))))
-            cf_die(field.line, "V: union fields require scalar, pointer, struct, or inline fixed-array storage without borrowed arrays");
-        record->has_array |= borrowed;
-        if (record->pack && alignment > record->pack) alignment = record->pack;
-        uint64_t offset = record->is_union ? 0 : ((uint64_t)record->size + alignment - 1) & ~(uint64_t)(alignment - 1);
-        uint32_t record_alignment = alignment > record->alignment ? alignment : record->alignment;
-        if (offset + size + record_alignment - 1 > INT32_MAX)
-            cf_die(field.line, "V: struct layout is too large");
-        VField *member = add_field(record, (VField){.name = field.text, .offset = (uint32_t)offset,
-                           .type = type, .public = public_fields,
-                           .mutable = mutable_fields || embedded, .embedded = embedded && !record->is_union,
-                           .inline_array = inline_array, .array_binding = array_binding}, field.line);
+        VField *member = layout_struct_field(p, record, field, type, public_fields, mutable_fields, embedded);
         if (take(p, '=')) {
             if (record->is_union) {
                 if (record->union_default) cf_die(field.line, "V: a union can have only one field default");
@@ -11393,9 +11410,6 @@ static void layout_fields(VParser *p, VRecord *record) {
         member->reference = record->module != V_C_NAMESPACE && (pointer_type(type) || underlying(type) == VT_C_STRING) &&
                             !cf_str_eq(spelling, CF_STR_LIT("byteptr")) && !cf_str_eq(spelling, CF_STR_LIT("charptr"));
         member->attributes = parse_member_attributes(p, &member->required);
-        size += (uint32_t)offset;
-        if (size > record->size) record->size = size;
-        record->alignment = record_alignment;
         take(p, ';');
     }
 }
@@ -11416,9 +11430,7 @@ static void layout_record(VParser *p, VRecord *record) {
     if (record->is_sum) layout_sum(p, record);
     else if (record->is_interface) layout_interface(p, record);
     else layout_fields(p, record);
-    if (!record->size) record->size = 1;
-    record->size = align_size(record->size, record->alignment);
-    record->laid_out = true;
+    finish_record_layout(record);
     record->laying_out = false;
     p->lex = after;
     p->file = file;
@@ -12297,6 +12309,8 @@ void v_compile_pipeline(const char *source, const char *path) {
     generic_functions.count = 0;
     comptime_type_functions.count = 0;
     computed_types.count = 0;
+    for (size_t i = 0; i < generated_field_names.count; i++) free(generated_field_names.data[i]);
+    generated_field_names.count = 0;
     for (size_t i = 0; i < arrays.count; i++) free(arrays.data[i].name);
     arrays.count = 0;
     empty_array_offset = UINT32_MAX;

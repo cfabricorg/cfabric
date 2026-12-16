@@ -767,6 +767,8 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name) {
         entry.untyped_float = true;
         double value = float_literal(literal_token);
         entry.value.real = negative ? -value : value;
+    } else if (p->comptime_frame && !negative && !positive && take(p, V_INTERPOLATED_STRING)) {
+        return p->scanning_static ? (VStaticValue){0} : comptime_interpolated_string(p, literal_token);
     } else if (!negative && !positive && (take(p, V_STRING) || take(p, V_RAWSTRING))) {
         entry.type = VT_STRING;
         if (p->declaring_records || p->saving_static) entry.value.string = v_store_string(literal_token);

@@ -427,8 +427,10 @@ and a conditional trace function.
 An `@[comptime]` function returning `type` can supply an alias target, field
 type, parameter type, or return type through `$comptime(function(args))`.
 Arguments must be compile-time values. Type functions can select named or
-generic types using conditions and calls to other type functions. See
-`examples/v/comptime_types_test.v`.
+generic types using conditions and calls to other type functions. Return
+`struct { ... }` for a fixed layout, or populate a `$struct()` builder with
+`add_field(name, type)` while iterating over a compile-time array or integer
+range. See `examples/v/comptime_types_test.v`.
 Platform conditions and C directives recognize the OS names used by module
 file selection, including `dragonfly`, `termux`, and `solaris`. Each
 condition evaluates against the compilation target.

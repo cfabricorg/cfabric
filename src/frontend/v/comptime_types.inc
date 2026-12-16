@@ -15,28 +15,81 @@ typedef struct {
 typedef struct {
     CfStr name;
     VStaticValue value;
+    VType builder;
 } VComptimeLocal;
+
+typedef struct {
+    unsigned steps_left;
+    uint16_t module;
+} VComptimeEvaluation;
 
 struct VComptimeFrame {
     VComptimeLocal locals[MAX_CALL_ARGS];
     unsigned count;
+    VComptimeEvaluation *evaluation;
 };
 
 static CF_VEC(VComptimeTypeFunction) comptime_type_functions;
 static CF_VEC(VComputedType) computed_types;
+static CF_VEC(char *) generated_field_names;
 
-static VStaticValue comptime_local_value(const VParser *p, CfStr name) {
-    const VComptimeFrame *frame = p->comptime_frame;
+static const VComptimeLocal *find_comptime_local(const VComptimeFrame *frame, CfStr name) {
     for (unsigned i = frame->count; i > 0; i--) {
         const VComptimeLocal *local = &frame->locals[i - 1];
-        if (cf_str_eq(local->name, name)) return local->value;
+        if (cf_str_eq(local->name, name)) return local;
     }
-    return (VStaticValue){0};
+    return NULL;
 }
 
-static void add_comptime_local(VComptimeFrame *frame, VToken name, VStaticValue value) {
+static VStaticValue comptime_local_value(const VParser *p, CfStr name) {
+    const VComptimeLocal *local = find_comptime_local(p->comptime_frame, name);
+    return local ? local->value : (VStaticValue){0};
+}
+
+static VComptimeLocal *add_comptime_local(VComptimeFrame *frame, VToken name, VStaticValue value) {
     if (frame->count == MAX_CALL_ARGS) cf_die(name.line, "V: too many compile-time locals");
-    frame->locals[frame->count++] = (VComptimeLocal){.name = name.text, .value = value};
+    VComptimeLocal *local = &frame->locals[frame->count++];
+    *local = (VComptimeLocal){.name = name.text, .value = value};
+    return local;
+}
+
+static VStaticValue comptime_interpolated_string(VParser *p, VToken text) {
+    VLexer after = p->lex;
+    const char *part = text.text.ptr + 1, *end = text.text.ptr + text.text.len - 1;
+    VStaticValue result = {.type = VT_STRING, .value.string = v_store_string_text(CF_STR_LIT(""), text.line)};
+    for (const char *s = part; s < end;) {
+        if (*s != '$' || s[1] != '{') {
+            if (*s == '\\' && s + 1 < end) s++;
+            s++;
+            continue;
+        }
+        VStaticValue prefix = {.type = VT_STRING,
+            .value.string = v_store_string_text(cf_str_between(part, s), text.line)};
+        result = concat_static_strings(p, result, prefix);
+        p->lex = (VLexer){.next = s + 2, .token.line = text.line};
+        v_advance(&p->lex);
+        enter(p);
+        VStaticValue value = parse_static_value(p, CF_STR_LIT("compile-time string interpolation"));
+        p->depth--;
+        if (kind(p) != '}') cf_die(line(p), "V: expected '}' in compile-time interpolation");
+        s = part = p->lex.next;
+        p->lex = after;
+        if (value.type == VT_BOOL) {
+            CfStr boolean = value.value.integer ? CF_STR_LIT("true") : CF_STR_LIT("false");
+            value.value.string = v_store_string_text(boolean, text.line);
+        } else if (integer_width(value.type)) {
+            char number[32];
+            if (unsigned_integer(value.type)) snprintf(number, sizeof(number), "%" PRIu64, (uint64_t)value.value.integer);
+            else snprintf(number, sizeof(number), "%" PRId64, value.value.integer);
+            value.value.string = v_store_string_text(cf_str_cstr(number), text.line);
+        } else if (value.type != VT_STRING) {
+            cf_die(text.line, "V: unsupported compile-time interpolation type '%s'", type_name(value.type));
+        }
+        result = concat_static_strings(p, result, value);
+    }
+    VStaticValue suffix = {.type = VT_STRING,
+        .value.string = v_store_string_text(cf_str_between(part, end), text.line)};
+    return concat_static_strings(p, result, suffix);
 }
 
 static const VComptimeTypeFunction *find_comptime_type_function(uint16_t module, CfStr name) {
@@ -80,6 +133,66 @@ static bool register_comptime_type_function(VParser *p, bool public, bool attrib
 
 static VType comptime_type_expression(VParser *p);
 static VType comptime_type_block(VParser *p);
+
+static VRecord *comptime_record(VParser *p, uint16_t module, int at) {
+    VRecord *record = add_record(at);
+    snprintf(record->name, sizeof(record->name), ".comptime_struct_%u", record->type);
+    record->module = module;
+    record->file = p->file;
+    record->alignment = 1;
+    record->public = true;
+    record->laying_out = true;
+    return record;
+}
+
+static VType comptime_anonymous_struct(VParser *p, int at) {
+    expect(p, V_STRUCT, "an anonymous struct type");
+    VRecord *record = comptime_record(p, current_module(p), at);
+    enter(p);
+    layout_fields(p, record);
+    p->depth--;
+    finish_record_layout(record);
+    record->laying_out = false;
+    return record->type;
+}
+
+static void add_comptime_field(VParser *p, VToken receiver) {
+    const VComptimeLocal *local = find_comptime_local(p->comptime_frame, receiver.text);
+    if (!local || !local->builder) cf_die(receiver.line, "V: expected a compile-time struct builder");
+    VRecord *record = record_of(local->builder);
+    VToken method = expect(p, V_NAME, "add_field on a compile-time struct builder");
+    if (!cf_str_eq(method.text, CF_STR_LIT("add_field")))
+        cf_die(method.line, "V: expected add_field on a compile-time struct builder");
+    if (record->laid_out) cf_die(receiver.line, "V: cannot add a field to a completed compile-time struct");
+    expect(p, '(', "'(' after add_field");
+    VStaticValue value = parse_static_value(p, CF_STR_LIT("compile-time field name"));
+    if (value.type != VT_STRING) cf_die(method.line, "V: compile-time field name must be a string");
+    expect(p, ',', "',' before the generated field type");
+    VType type = comptime_type_expression(p);
+    if (!type) cf_die(method.line, "V: add_field requires a compile-time type");
+    if (type == record->type) cf_die(method.line, "V: a compile-time struct cannot contain itself");
+    expect(p, ')', "')' after add_field arguments");
+    const char *name = g_cf.str_pool + value.value.string;
+    VLexer lex = {.next = name};
+    v_advance(&lex);
+    VToken field = lex.token;
+    if (field.kind != V_NAME || field.text.ptr != name || *lex.next || cf_str_eq(field.text, CF_STR_LIT("_")))
+        cf_die(method.line, "V: invalid compile-time field name '%s'", name);
+    char *copy = strdup(name);
+    if (!copy) cf_die(method.line, "V: cannot save generated field name");
+    char **names = V_RESERVE(generated_field_names, generated_field_names.count + 1,
+                            method.line, "V: cannot collect generated field names");
+    names[generated_field_names.count++] = copy;
+    field.text.ptr = copy;
+    field.line = method.line;
+    layout_struct_field(p, record, field, type, false, false, false);
+}
+
+static void comptime_step(VParser *p) {
+    unsigned *remaining = &p->comptime_frame->evaluation->steps_left;
+    if (!*remaining) cf_die(line(p), "V: compile-time type evaluation exceeded its step limit");
+    --*remaining;
+}
 
 static bool comptime_type_condition_value(VParser *p, bool conditional) {
     if (conditional) return comptime_condition(p, 1);
@@ -132,6 +245,56 @@ static VType comptime_type_branch(VParser *p, bool conditional, bool expression)
     return result;
 }
 
+static VType comptime_type_loop(VParser *p) {
+    VToken item = expect(p, V_NAME, "a compile-time iteration variable"), index = {0};
+    if (take(p, ',')) {
+        index = item;
+        item = expect(p, V_NAME, "a compile-time iteration value");
+    }
+    expect(p, V_IN, "'in' in compile-time loop");
+    VStaticValue source = parse_static_value(p, CF_STR_LIT("compile-time loop source"));
+    VStaticValue limit = {0};
+    bool range = take(p, V_RANGE);
+    if (range) {
+        if (index.kind) cf_die(index.line, "V: range loop cannot declare an index variable");
+        limit = parse_static_value(p, CF_STR_LIT("compile-time loop bound"));
+        if (!integer_width(source.type) || !integer_width(limit.type))
+            cf_die(item.line, "V: compile-time range requires integer bounds");
+    } else if (!array_type(source.type)) {
+        cf_die(item.line, "V: compile-time loop requires an array or range");
+    }
+    VLexer body = p->lex, end = body;
+    if (kind(p) != '{') cf_die(line(p), "V: expected a compile-time loop body");
+    skip_block(&end);
+    VComptimeFrame *frame = p->comptime_frame;
+    unsigned locals = frame->count;
+    VType result = VT_VOID;
+    VToken less = {.kind = '<', .line = item.line};
+    enter(p);
+    for (uint32_t i = 0; !result && (range ? compare_static_values(source, limit, less).value.integer
+                                         : i < source.count); i++) {
+        comptime_step(p);
+        VStaticValue value = source;
+        if (!range) {
+            value = array_constants.data[source.first + (source.repeated ? 0 : i)];
+            if (!value.type) {
+                value.type = array_of(source.type).element;
+                if (underlying(value.type) == VT_STRING)
+                    value.value.string = v_store_string_text(CF_STR_LIT(""), item.line);
+            }
+        }
+        if (index.kind) add_comptime_local(frame, index, (VStaticValue){.type = VT_INT, .value.integer = i});
+        add_comptime_local(frame, item, value);
+        p->lex = body;
+        result = comptime_type_block(p);
+        frame->count = locals;
+        if (range) source = integer_bits(source.type, (uint64_t)source.value.integer + 1);
+    }
+    p->depth--;
+    p->lex = end;
+    return result;
+}
+
 static VType comptime_type_block(VParser *p) {
     VLexer end = p->lex;
     if (kind(p) != '{') cf_die(line(p), "V: expected a compile-time block");
@@ -140,6 +303,7 @@ static VType comptime_type_block(VParser *p) {
     unsigned local_count = p->comptime_frame->count;
     VType result = VT_VOID;
     while (!result && kind(p) != '}') {
+        comptime_step(p);
         if (take(p, V_RETURN)) {
             result = comptime_type_expression(p);
             if (precedence(kind(p))) cf_die(line(p), "V: expected a type after return");
@@ -147,11 +311,28 @@ static VType comptime_type_block(VParser *p) {
             bool conditional = take(p, V_CT_IF);
             if (!conditional) v_advance(&p->lex);
             result = comptime_type_branch(p, conditional, false);
+        } else if (take(p, V_FOR)) {
+            result = comptime_type_loop(p);
         } else {
+            bool mutable = take(p, V_MUT);
             VToken name = expect(p, V_NAME, "a local declaration or return in a compile-time type function");
-            expect(p, V_DECLARE, "':=' in compile-time local declaration");
-            VStaticValue value = parse_static_value(p, name.text);
-            add_comptime_local(p->comptime_frame, name, value);
+            if (!mutable && take(p, '.')) {
+                add_comptime_field(p, name);
+            } else {
+                expect(p, V_DECLARE, "':=' in compile-time local declaration");
+                if (take(p, V_CT_STRUCT)) {
+                    if (!mutable) cf_die(name.line, "V: a compile-time struct builder must be mutable");
+                    expect(p, '(', "'(' after $struct");
+                    expect(p, ')', "')' after $struct");
+                    VComptimeFrame *frame = p->comptime_frame;
+                    VRecord *record = comptime_record(p, frame->evaluation->module, name.line);
+                    add_comptime_local(frame, name, (VStaticValue){0})->builder = record->type;
+                } else {
+                    if (mutable) cf_die(name.line, "V: expected $struct() for a mutable compile-time local");
+                    VStaticValue value = parse_static_value(p, name.text);
+                    add_comptime_local(p->comptime_frame, name, value);
+                }
+            }
         }
         take(p, ';');
     }
@@ -200,7 +381,7 @@ static VType evaluate_type_function(VParser *p, const VComptimeTypeFunction *fun
     }
     VLexer after = p->lex;
     uint16_t file = p->file, saved_bindings = p->bindings;
-    VComptimeFrame *caller = p->comptime_frame, frame = {0};
+    VComptimeFrame *caller = p->comptime_frame, frame = {.evaluation = caller->evaluation};
     const char *path = g_cf.diagnostic_file;
     p->lex = function->parameters;
     p->file = function->file;
@@ -240,19 +421,43 @@ static VType evaluate_type_function(VParser *p, const VComptimeTypeFunction *fun
 static VType comptime_type_expression(VParser *p) {
     if (take(p, V_IF)) return comptime_type_branch(p, false, true);
     if (take(p, V_CT_IF)) return comptime_type_branch(p, true, true);
+    if (kind(p) == V_STRUCT) return comptime_anonymous_struct(p, line(p));
     VLexer call = p->lex;
     if (call.token.kind == V_NAME) {
         VToken name = call.token;
         const VFile *scope = &p->program->files[p->file];
         int module = current_module(p);
         v_advance(&call);
+        if (call.token.kind == '(' && cf_str_eq(name.text, CF_STR_LIT("typeof"))) {
+            p->lex = call;
+            v_advance(&p->lex);
+            VType type;
+            if (kind(p) == V_STRUCT) {
+                type = comptime_anonymous_struct(p, name.line);
+                expect(p, '{', "'{' in anonymous struct literal");
+                expect(p, '}', "'}' after anonymous struct literal");
+            } else {
+                type = parse_static_value(p, CF_STR_LIT("compile-time typeof operand")).type;
+            }
+            expect(p, ')', "')' after typeof operand");
+            return type;
+        }
         if (call.token.kind == '.') {
             module = v_find_import(scope, name.text, false);
             v_advance(&call);
             name = call.token;
             v_advance(&call);
-        } else if (!find_comptime_type_function((uint16_t)module, name.text)) {
-            module = v_find_import(scope, name.text, true);
+        } else {
+            const VComptimeLocal *local = find_comptime_local(p->comptime_frame, name.text);
+            if (local && local->builder && call.token.kind != '(' && call.token.kind != '[') {
+                VRecord *record = record_of(local->builder);
+                if (!record->laid_out) finish_record_layout(record);
+                record->laying_out = false;
+                p->lex = call;
+                return record->type;
+            }
+            if (!find_comptime_type_function((uint16_t)module, name.text))
+                module = v_find_import(scope, name.text, true);
         }
         if (call.token.kind == '(' || type_application_followed_by(call, '(')) {
             const VComptimeTypeFunction *function = module < 0 ? NULL :
@@ -279,7 +484,8 @@ static VType parse_computed_type(VParser *p, VToken request) {
             }
         }
     }
-    VComptimeFrame frame = {0};
+    VComptimeEvaluation evaluation = {.steps_left = 65536, .module = current_module(p)};
+    VComptimeFrame frame = {.evaluation = &evaluation};
     int local = p->local;
     VType expected = p->expected_integer;
     bool saving = p->saving_static;
@@ -289,6 +495,7 @@ static VType parse_computed_type(VParser *p, VToken request) {
     p->saving_static = true;
     enter(p);
     VType type = comptime_type_expression(p);
+    if (!type) cf_die(request.line, "V: $comptime must produce a type in this declaration");
     expect(p, ')', "')' after computed type");
     p->depth--;
     p->comptime_frame = caller;
