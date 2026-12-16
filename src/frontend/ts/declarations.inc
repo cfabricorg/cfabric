@@ -9,6 +9,8 @@ static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, 
     uint32_t first_default = default_count;
     bool rest = false;
     bool constructor = class_id && cf_str_eq(name.text, CF_STR_LIT("constructor"));
+    uint32_t outer = p->type_params;
+    if (!constructor) type_parameters(p, true);
     uint16_t properties = 0;
     uint8_t result = parse_signature(p, name, names, params, &count, false, false, &rest,
                                      constructor ? &properties : NULL);
@@ -41,7 +43,7 @@ static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, 
     core->param_offset = cf_reserve_param_types(count);
     if (count) memcpy(g_cf.param_types + core->param_offset, params, count * sizeof(*params));
     core->body_param_offset = cf_save_body_params(names, count);
-    functions[id] = (TsFunction){.name = name.text, .body = p->lex, .file = p->file,
+    functions[id] = (TsFunction){.name = name.text, .body = p->lex, .file = p->file, .type_params = p->type_params,
                                  .first_default = first_default, .class_id = class_id,
                                  .receiver_class = class_id,
                                  .rest = rest, .parameter_properties = properties,
@@ -53,6 +55,7 @@ static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, 
                             js_class_file(files[p->file].path);
     functions[id].has_closures = p->saw_closure;
     functions[id].contains_await = p->saw_await;
+    p->type_params = outer;
     return id;
 }
 
@@ -172,6 +175,7 @@ static void bind_js_arguments(TsParser *p, const TsFunction *fn) {
 
 static void lower_function(TsParser *p, uint32_t id) {
     p->concat_count = 0;
+    p->type_params = functions[id].type_params;
     p->lex = functions[id].body;
     p->file = functions[id].file;
     p->method_class = functions[id].class_id;

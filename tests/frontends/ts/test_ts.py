@@ -989,6 +989,23 @@ def test_inheritance():
 
 
 def test_classes():
+    generic = """
+        type T = number;
+        function identity<T>(x: T): T { return x; }
+        class Visitor {
+            static first<T extends object>(items: T[]): T { return items[0]; }
+            accept<Result>(fn: (value: number) => Result, n: number): Result {
+                const apply = (value: number): Result => fn(value);
+                return apply(n + 1);
+            }
+        }
+        function twice(x: T): T { return 2 * x; }
+        const visitor = new Visitor();
+        console.log(identity("name"), Visitor.first([{value: 4}]).value,
+                    visitor.accept((x: number) => "ok" + x, 6), twice(7));
+    """
+    run("--parse-only", "--lang=ts", "-e", generic)
+    run("--lang=ts", "-e", generic, stdout="name 4 ok7 14\n")
     errors = """
         class Failure extends Error {}
         class Invalid extends TypeError {

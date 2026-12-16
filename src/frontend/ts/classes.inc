@@ -118,7 +118,7 @@ static uint32_t register_expression_initializer(TsParser *p, uint32_t owner, CfS
     if (count) memcpy(g_cf.param_types + core->param_offset, params, count * sizeof(*params));
     core->body_param_offset = cf_save_body_params(names, count);
     functions[id] = (TsFunction){.file = p->file, .body = p->lex, .class_id = owner,
-        .member_kind = TS_EXPR_INIT, .receiver_class = owner, .required = count};
+        .member_kind = TS_EXPR_INIT, .receiver_class = owner, .required = count, .type_params = p->type_params};
     p->syntax_only = true;
     syntax_expr(p, 1);
     p->syntax_only = false;
@@ -178,7 +178,7 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
             if (p->lex.token.kind != '(' || cf_str_eq(key.text, CF_STR_LIT("constructor")))
                 cf_die(key.line, "TypeScript: expected an async method");
         }
-        if (is_static && p->lex.token.kind != '(') {
+        if (is_static && p->lex.token.kind != '(' && p->lex.token.kind != '<') {
             if (initializer_count == MAX_CORES)
                 cf_die(key.line, "TypeScript: too many module initializers");
             take(p, '?');
@@ -209,7 +209,7 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
             (cf_str_eq(key.text, CF_STR_LIT("get")) || cf_str_eq(key.text, CF_STR_LIT("set")))) {
             enum TsMemberKind kind = cf_str_eq(key.text, CF_STR_LIT("get")) ? TS_GETTER : TS_SETTER;
             register_accessor(p, id, name_token(p), kind);
-        } else if (p->lex.token.kind == '(') {
+        } else if (p->lex.token.kind == '(' || p->lex.token.kind == '<') {
             int previous = own_member(id, key.text, TS_METHOD);
             if ((previous >= 0 && (!js_class_file(files[p->file].path) || cf_str_eq(key.text, CF_STR_LIT("constructor")))) ||
                 own_member(id, key.text, TS_GETTER) >= 0 || own_member(id, key.text, TS_SETTER) >= 0)

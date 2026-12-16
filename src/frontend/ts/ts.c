@@ -71,7 +71,7 @@ typedef struct {
     TsLexer body;
     enum TsMemberKind member_kind;
     uint32_t file;
-    uint32_t first_default, class_id, static_owner;
+    uint32_t first_default, class_id, static_owner, type_params;
     uint32_t receiver_class, next_variant, result_class;
     uint8_t required;
     uint16_t parameter_properties;
@@ -137,6 +137,7 @@ typedef struct {
     bool async_body, saw_await, saw_closure, saw_receiver, saw_arguments, has_closures, in_closure;
     unsigned await_depth;
     uint32_t method_class; /* lexical owner used by super */
+    uint32_t type_params;
     uint32_t result_class; /* UINT32_MAX until the first return */
     uint32_t concat_count;
 } TsParser;
@@ -288,7 +289,7 @@ void ts_compile_pipeline(const char *source, const char *path) {
     dirent_class = emitter_class = capture_count = 0;
     memset(closures, 0, sizeof(closures));
     memset(functions, 0, sizeof(functions));
-    field_count = class_count = module_count = method_count = default_count = 0;
+    field_count = class_count = module_count = method_count = default_count = type_param_count = 0;
     file_count = 1;
     memset(namespace_parent, 0, sizeof(namespace_parent));
     import_used = binding_count = export_count = initializer_count = file_order_count = 0;
@@ -319,6 +320,7 @@ void ts_compile_pipeline(const char *source, const char *path) {
         save_batch(false);
     }
     if ((g_cf.cli_flags & CLI_SHARED) || entry >= 0 || initializer_count) {
+        p.type_params = 0;
         if (g_cf.cli_flags & CLI_SHARED) lower_library(&p);
         else lower_entry(&p, entry);
         save_batch(false);

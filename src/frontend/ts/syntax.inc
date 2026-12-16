@@ -68,13 +68,7 @@ static void syntax_binding(TsParser *p) {
 }
 
 static void syntax_type_parameters(TsParser *p) {
-    if (!take(p, '<')) return;
-    do {
-        name_token(p);
-        if (take(p, TS_EXTENDS)) parse_type(p, false, false, false);
-        if (take(p, '=')) parse_type(p, false, false, false);
-    } while (take(p, ',') && p->lex.token.kind != '>');
-    expect(p, '>', "'>' after type parameters");
+    type_parameters(p, false);
 }
 
 static void syntax_parameter_list(TsParser *p, bool constructor) {

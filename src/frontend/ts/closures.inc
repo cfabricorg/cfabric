@@ -37,7 +37,7 @@ static uint32_t callback_core(TsParser *p, TsLexer start, uint32_t named) {
     core->num_params = 3;
     core->param_offset = cf_reserve_param_types(3);
     for (unsigned i = 0; i < 3; i++) g_cf.param_types[core->param_offset + i] = abi_type(TS_TYPE_ANY);
-    functions[id] = (TsFunction){.file = p->file, .body = start};
+    functions[id] = (TsFunction){.file = p->file, .body = start, .type_params = p->type_params};
     closures[id] = (TsClosure){.first = capture_count, .named = named, .active = true};
     return id;
 }

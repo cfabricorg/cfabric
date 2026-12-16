@@ -24,6 +24,34 @@ static void close_type_arguments(TsParser *p) {
     advance(&p->lex);
 }
 
+/* Type parameters are lexical. Keep their source names for lowering the
+ * body and any callbacks later, without changing unrelated scalar ABIs. */
+typedef struct {
+    CfStr name;
+    uint32_t outer;
+} TsTypeParam;
+static TsTypeParam type_params[MAX_CORES];
+static uint32_t type_param_count;
+
+static void type_parameters(TsParser *p, bool bind) {
+    if (!take(p, '<')) return;
+    bool syntax = p->syntax_only;
+    p->syntax_only = true;
+    do {
+        TsToken name = name_token(p);
+        if (bind) {
+            if (type_param_count == MAX_CORES)
+                cf_die(name.line, "TypeScript: too many type parameters");
+            type_params[type_param_count] = (TsTypeParam){name.text, p->type_params};
+            p->type_params = ++type_param_count;
+        }
+        if (take(p, TS_EXTENDS)) parse_type(p, false, false, false);
+        if (take(p, '=')) parse_type(p, false, false, false);
+    } while (take(p, ',') && *p->lex.token.text.ptr != '>');
+    close_type_arguments(p);
+    p->syntax_only = syntax;
+}
+
 /* Bit 0 selects sets, bit 1 selects weak keys. */
 static int collection_kind(CfStr name) {
     if (cf_str_eq(name, CF_STR_LIT("Map"))) return 0;
@@ -131,6 +159,9 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
             }
             return TS_TYPE_ANY;
         }
+        if (!native_spec)
+            for (uint32_t i = p->type_params; i; i = type_params[i-1].outer)
+                if (cf_str_eq(tok.text, type_params[i-1].name)) return TS_TYPE_ANY;
         if (cf_str_eq(tok.text, CF_STR_LIT("number"))) return TY_F64;
         if (cf_str_eq(tok.text, CF_STR_LIT("boolean"))) return TY_BOOL;
         if (cf_str_eq(tok.text, CF_STR_LIT("string"))) return TS_TYPE_STRING;
@@ -194,7 +225,8 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
                 cf_str_eq(tok.text, CF_STR_LIT("URL")) || cf_str_eq(tok.text, CF_STR_LIT("Buffer")) ||
                 cf_str_eq(tok.text, CF_STR_LIT("Function")) || error_name(tok.text) ||
                 cf_str_eq(tok.text, CF_STR_LIT("Uint8Array")) || cf_str_eq(tok.text, CF_STR_LIT("RegExp")) ||
-                cf_str_eq(tok.text, CF_STR_LIT("any")) || cf_str_eq(tok.text, CF_STR_LIT("unknown")) ||
+                cf_str_eq(tok.text, CF_STR_LIT("object")) || cf_str_eq(tok.text, CF_STR_LIT("any")) ||
+                cf_str_eq(tok.text, CF_STR_LIT("unknown")) ||
                 (binding && (binding->kind == TS_TYPE || binding->kind == TS_CLASS_DECL ||
                              binding->kind == TS_ENUM_OBJECT))) return TS_TYPE_ANY;
         }
