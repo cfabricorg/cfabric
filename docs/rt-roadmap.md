@@ -695,7 +695,11 @@ and `tests/performance/rtl_budgets.py` tracks node/line/Verilator/Yosys budgets.
 Task 3 splits the Swift frontend into modules without changing the IR, adds a
 shared structured micro diagnostic path with source excerpts/caret support, and
 adds malformed/mutation fuzzing (`tests/fuzz/fuzz_micro.py`, `make
-test-micro-malformed`) exercised under ASan/UBSan.
+test-micro-malformed`) exercised under ASan/UBSan. Task 4 moves Swift test
+programs into fixture files, splits Swift tests into fast/Verilator/Yosys tiers
+with parallel cached jobs, expands Q2 into a multi-program Swift/Lisp/TypeScript
+oracle/RTL corpus, and adds native code-size ceilings alongside the RTL
+budgets.
 
 ## What would make this plan wrong
 

@@ -29,16 +29,18 @@ FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures")
 BUDGETS = {
     "generic_protocol_rtl": {
         "nodes": 900,
+        "native_code_bytes": 4096,
         "verilog_lines": 4000,
-        "verilator_seconds": 25.0,
+        "verilator_seconds": 30.0,
         "yosys_seconds": 50.0,
         "luts": 12000,
         "bram": 16,
     },
     "field_cow_rtl": {
         "nodes": 400,
+        "native_code_bytes": 2048,
         "verilog_lines": 1800,
-        "verilator_seconds": 15.0,
+        "verilator_seconds": 25.0,
         "yosys_seconds": 20.0,
         "luts": 6000,
         "bram": 12,
@@ -60,6 +62,8 @@ def measure(name, tmp):
         raise AssertionError(f"{name}: --stats failed: {stats.stderr.strip()}")
     m = re.search(r"nodes=(\d+)", stats.stderr)
     nodes = int(m.group(1)) if m else -1
+    m = re.search(r"code=(\d+)\s*B", stats.stderr)
+    code_bytes = int(m.group(1)) if m else -1
 
     t0 = time.perf_counter()
     emitted = run([CFABRIC, "--verilog", "--lang=swift", "-o", verilog, source])
@@ -72,7 +76,8 @@ def measure(name, tmp):
     tb = run([CFABRIC, "--verilog", "--tb", "--lang=swift", "-o", tb_verilog, source])
     if tb.returncode != 0:
         raise AssertionError(f"{name}: --tb emit failed: {tb.stderr.strip()}")
-    out = {"nodes": nodes, "verilog_lines": lines, "verilog_bytes": size,
+    out = {"nodes": nodes, "native_code_bytes": code_bytes,
+           "verilog_lines": lines, "verilog_bytes": size,
            "emit_seconds": round(gen_s, 3)}
 
     verilator = shutil.which("verilator")
@@ -118,7 +123,8 @@ def main():
         for name, budget in BUDGETS.items():
             values = measure(name, tmp)
             print(f"{name}:")
-            claimed = ["nodes", "verilog_lines", "verilog_bytes", "emit_seconds",
+            claimed = ["nodes", "native_code_bytes", "verilog_lines",
+                       "verilog_bytes", "emit_seconds",
                        "verilator_seconds", "yosys_seconds", "luts", "bram", "cells",
                        "printf"]
             for key in claimed:

@@ -585,11 +585,33 @@ diagnostics instead of stack overflow/UB. `tests/fuzz/fuzz_micro.py` (also
 `make test-micro-malformed`) runs fixed malformed cases and deterministic
 source mutations; it is intended to be run under `make asan` as well.
 
+## Test tiers, fixtures and Q2
+
+Swift test programs live in `tests/micro/swift/fixtures/` (with expected
+results in `expected.json`) rather than large inline strings. `test_swift.py`
+selects independent tiers:
+
+- `make test-swift` / `--tier fast`: native checks, diagnostics, fixture
+  oracle/`swiftc` runs and malformed smoke tests.
+- `make test-swift-rtl` / `--tier rtl`: Verilator parity, parallelized across
+  `SWIFT_TEST_JOBS` workers.
+- `make test-swift-synth` / `--tier synth`: Yosys synthesis cases plus
+  `tests/performance/rtl_budgets.py` (node/code-size/Verilog/LUT/BRAM/time
+  ceilings).
+- `make test-swift-all` / `--tier all`: every tier.
+
+Verilator and Yosys jobs are content-addressed under `build/test-cache/` using
+the source, options, compiler stamp and tool versions; `--refresh-cache`
+forces a rerun. `tests/micro/test_micro_q2.py` runs a multi-program corpus from
+`tests/micro/q2/fixtures/` (scalar/control flow, aggregates, strings/arrays and
+recursion), native/oracle checks for Swift/Lisp/TypeScript, diagnostics with
+source excerpts, and Verilator parity for Swift/Lisp.
+
 ## Next
 
 Phase 2 items 1–3 are implemented: shared bounded block memory and arenas with
 explicit exhaustion traps, RTL scalability budgets/fixes, and the Swift module
-split plus shared micro diagnostics/malformed fuzzing. Remaining Phase 2 work is
-expanded Q2 verification/conformance infrastructure and the exit audit;
+split plus shared micro diagnostics/malformed fuzzing. Task 4 adds the fixture/tier/cache/parallel test infrastructure and the
+expanded Q2 corpus. The remaining initial-phase step is the Phase 3 exit audit;
 post-phase Swift features (standard-library protocols, Unicode strings, live
 `ArraySlice`, closures/ARC) remain deferred.

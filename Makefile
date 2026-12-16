@@ -155,7 +155,7 @@ else
     LIB_LDFLAGS    := -shared -Wl,-Bsymbolic -Wl,--no-as-needed -ldl -lm
 endif
 
-.PHONY: all lib x64 clean test test-gpu test-par test-portable test-vala test-v test-v-upstream test-ts test-tforth test-checked check asan size fuzz install uninstall test-jvm test-jvm-diff bench-jvm test-fifo test-sched test-actor test-fpga-hls test-lisp test-swift test-micro-q2 test-micro-malformed test-rtl-budgets \
+.PHONY: all lib x64 clean test test-gpu test-par test-portable test-vala test-v test-v-upstream test-ts test-tforth test-checked check asan size fuzz install uninstall test-jvm test-jvm-diff bench-jvm test-fifo test-sched test-actor test-fpga-hls test-lisp test-swift test-swift-rtl test-swift-synth test-swift-all test-micro-q2 test-micro-malformed test-rtl-budgets \
         bench-gpu-objects \
         test-xtensa-enc test-xtensa-qemu test-rv64-enc test-oracles density-report \
         test-arm32 test-arm32-enc test-arm32-thumb-enc test-arm32-qemu test-arm32-object \
@@ -638,8 +638,18 @@ test-lisp: all
 	python3 tests/micro/lisp/test_lisp.py
 
 # Swift source through the compiler: direct IR lowering, native checksums.
+# Expensive Verilator and Yosys runs are separate tiers; all jobs use the
+# content-addressed cache under build/test-cache unless --refresh-cache is set.
+SWIFT_TEST_JOBS ?= 4
 test-swift: all
-	python3 tests/micro/swift/test_swift.py
+	python3 tests/micro/swift/test_swift.py --tier fast
+test-swift-rtl: all
+	python3 tests/micro/swift/test_swift.py --tier rtl --jobs $(SWIFT_TEST_JOBS)
+test-swift-synth: all
+	python3 tests/micro/swift/test_swift.py --tier synth --jobs $(SWIFT_TEST_JOBS)
+	python3 tests/performance/rtl_budgets.py
+test-swift-all: all
+	python3 tests/micro/swift/test_swift.py --tier all --jobs $(SWIFT_TEST_JOBS)
 
 # Micro direct-IR Q2 gate: diagnostics, oracles, and native/RTL parity.
 test-micro-q2: all

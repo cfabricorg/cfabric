@@ -22,6 +22,18 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Phase 2 verification and conformance infrastructure (item 4)**:
+  moved Swift test programs into `tests/micro/swift/fixtures/` with
+  `expected.json`; split the Swift suite into `--tier fast|rtl|synth|all`
+  Makefile targets (`test-swift`, `test-swift-rtl`, `test-swift-synth`,
+  `test-swift-all`) with `SWIFT_TEST_JOBS` parallel workers and a
+  content-addressed cache under `build/test-cache/` (invalidated by source,
+  options, compiler stamp or tool version; `--refresh-cache` bypasses). Expanded
+  `tests/micro/test_micro_q2.py` into a multi-program corpus under
+  `tests/micro/q2/fixtures/` covering scalar/control flow, aggregates,
+  strings/arrays and recursion across Swift/Lisp/TypeScript, with native
+  oracles, diagnostic source-excerpt checks and Swift/Lisp Verilator parity.
+  Added native code-size budgets to `tests/performance/rtl_budgets.py`.
 - **Phase 2 frontend modularization, diagnostics and fuzzing (item 3)**:
   split `src/micro/swift/swift.c` into `swift_lex`, `swift_types`,
   `swift_generics`, `swift_lower`, `swift_expr`, `swift_aggregates`,

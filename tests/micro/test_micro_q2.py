@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Q2 micro-frontend conformance: diagnostics, oracle, and native/RTL parity.
 
-Covers the direct-IR micro frontends (Lisp, Swift, TypeScript) that live under
-src/micro/. Diagnostics must fail with source/line information and no stdout;
-the shared checksum kernel is compared with a native/reference oracle when one
-is available (swiftc, cfrt_lisp_vm, or Node/Bun/Deno for TypeScript); Swift and
-Lisp are also compiled through --verilog --tb and checked in Verilator.
-Missing or inapplicable hosts are reported as SKIP, never as failures.
+Covers the direct-IR micro frontends (Lisp, Swift, TypeScript): a multi-case
+corpus of scalar/control-flow, aggregate, string/array, and recursion programs
+is compared against a native/reference oracle when available (swiftc, the Lisp
+VM, or Node/Bun/Deno for TypeScript), and Swift/Lisp are compiled through
+--verilog --tb and checked in Verilator. Diagnostics verify source path/line,
+language, message and the rendered source excerpt. Missing or inapplicable
+hosts are reported as SKIP, never as failures.
 """
 import os
 import shutil
@@ -17,9 +18,38 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 CFABRIC = ROOT / "cfabric"
-EXPECTED = 2870
+FIXTURES = Path(__file__).resolve().parent / "q2" / "fixtures"
 DIRECT = ("lisp", "swift", "ts")
 EXT = {"lisp": "lisp", "swift": "swift", "ts": "ts"}
+
+# name, language, fixture, expected stdout, expected native exit status, RTL
+CASES = (
+    ("swift_scalar", "swift", "swift_scalar.swift", "2870\n", 0, True),
+    ("swift_aggregates", "swift", "swift_aggregates.swift",
+     "31\n17\nCFABRIC\n7\n", 0, True),
+    ("lisp_scalar", "lisp", "lisp_scalar.lisp", "2870\n", 2870 & 0xFF, True),
+    ("lisp_recursion", "lisp", "lisp_recursion.lisp", "21\n", 21 & 0xFF, True),
+    ("ts_scalar", "ts", "ts_scalar.ts", "2870\n", 0, False),
+    ("ts_strings", "ts", "ts_strings.ts", "hello cfabric\n21\n", 0, False),
+)
+
+DIAGNOSTICS = (
+    ("swift", "print(nope)", 1, "unknown variable 'nope'"),
+    ("swift", "let x: Int? = 1\nif x && true { print(1) }", 2,
+     "requires a Bool value"),
+    ("swift", "func f(_ x: Int) -> Int { return x }\nprint(f(true))", 2,
+     "type mismatch"),
+    ("lisp", "\n(+ 1 2", 2, "cannot be read"),
+    ("lisp", "\n(define pair (lambda (x) (quote (1 2))))", 2,
+     "outside the bytecode subset"),
+    ("lisp", "\n(define f (lambda (x) x))\n(f 1 2)", 3,
+     "outside the bytecode subset"),
+    ("ts", "function main(): void {\nconst x = 1; x = 2; }", 2,
+     "cannot assign to const"),
+    ("ts", "function main(): void {\n/* never closed", 2, "unterminated"),
+    ("ts", "function main(): number {\n  return true;\n}", 2,
+     "expected number, got boolean"),
+)
 
 
 def compiler(*args, env=None, timeout=180):
@@ -39,127 +69,85 @@ def enabled_direct():
     return {name for name in DIRECT if rows.get(name) == ("micro", "direct-ir")}
 
 
-SWIFT_Q2 = """\
-var total = 0
-var i = 1
-while i <= 20 {
-    total = total + i * i
-    i = i + 1
-}
-print(total)
-"""
-
-LISP_Q2 = """\
-(define loop (lambda (i acc)
-  (if (< 20 i) acc (loop (+ i 1) (+ acc (* i i))))))
-(loop 1 0)
-"""
-
-TS_Q2 = """\
-function compute(): number {
-    let total: number = 0;
-    let i: number = 1;
-    while (i <= 20) {
-        total = total + i * i;
-        i = i + 1;
-    }
-    return total;
-}
-console.log(compute());
-"""
-
-SOURCES = {"swift": SWIFT_Q2, "lisp": LISP_Q2, "ts": TS_Q2}
-
-DIAGNOSTICS = (
-    ("swift", "print(nope)", 1, "unknown variable 'nope'"),
-    ("swift", "let x: Int? = 1\nif x && true { print(1) }", 2,
-     "requires a Bool value"),
-    ("lisp", "\n(+ 1 2", 2, "cannot be read"),
-    ("lisp", "\n(define pair (lambda (x) (quote (1 2))))", 2,
-     "outside the bytecode subset"),
-    ("ts", "function main(): void {\nconst x = 1; x = 2; }", 2,
-     "cannot assign to const"),
-    ("ts", "function main(): void {\n/* never closed", 2, "unterminated"),
-)
-
-
-def check_native(path, lang):
+def check_native(path, want_out, want_rc):
     result = compiler(str(path))
-    want_rc = (EXPECTED & 0xFF) if lang == "lisp" else 0
-    assert result.returncode == want_rc and result.stdout == f"{EXPECTED}\n", \
-        (lang, result.returncode, result.stdout, result.stderr)
+    assert result.returncode == want_rc and result.stdout == want_out, \
+        (path.name, result.returncode, result.stdout, result.stderr)
     return result
 
 
-def swift_oracle(path, tmp):
+def swift_oracle(path, tmp, want_out):
     if not shutil.which("swiftc"):
         return None
-    binary = tmp / "q2_swift_oracle"
+    binary = tmp / ("q2_" + path.stem + "_oracle")
     build = subprocess.run(["swiftc", "-O", str(path), "-o", str(binary)],
                            capture_output=True, text=True, timeout=300)
     assert build.returncode == 0, build.stderr
     run = subprocess.run([str(binary)], capture_output=True, text=True,
                          timeout=60)
-    assert run.returncode == 0 and run.stdout == f"{EXPECTED}\n", \
-        (run.returncode, run.stdout, run.stderr)
+    assert run.returncode == 0 and run.stdout == want_out, \
+        (path.name, run.returncode, run.stdout, run.stderr)
     return "swiftc -O"
 
 
-def lisp_oracle(path):
+def lisp_oracle(path, want_out, want_rc):
     env = os.environ.copy()
     env["CF_LISP_VM"] = "1"
     result = compiler(str(path), env=env)
-    assert result.returncode == (EXPECTED & 0xFF) and \
-        result.stdout == f"{EXPECTED}\n", \
-        (result.returncode, result.stdout, result.stderr)
+    assert result.returncode == want_rc and result.stdout == want_out, \
+        (path.name, result.returncode, result.stdout, result.stderr)
     return "cfrt_lisp_vm"
 
 
-def ts_oracle(path):
-    candidates = []
+def ts_oracle(path, want_out):
     for exe, prefix in (("bun", ["bun", "run"]),
-                        ("node", ["node"]),
                         ("node", ["node", "--experimental-strip-types"]),
+                        ("node", ["node"]),
                         ("deno", ["deno", "run"])):
         exe_path = shutil.which(exe)
         if not exe_path:
             continue
-        command = [exe_path, *prefix[1:], str(path)]
         try:
-            result = subprocess.run(command, capture_output=True, text=True,
-                                    timeout=60)
+            result = subprocess.run([exe_path, *prefix[1:], str(path)],
+                                    capture_output=True, text=True, timeout=60)
         except subprocess.TimeoutExpired:
             continue
         if result.returncode == 0:
-            assert result.stdout == f"{EXPECTED}\n", \
-                (" ".join(prefix), result.stdout, result.stderr)
+            assert result.stdout == want_out, \
+                (" ".join(prefix), path.name, result.stdout, result.stderr)
             return " ".join(prefix)
     return None
 
 
-def check_rtl(path, lang, tmp):
-    out = tmp / f"q2_{lang}.v"
-    build = compiler("--verilog", "--tb", "-o", str(out), str(path))
+def check_rtl(path, lang, tmp, want_out):
+    out = tmp / f"q2_{path.stem}.v"
+    build = compiler("--verilog", "--tb", "-o", str(out), str(path), timeout=600)
     assert build.returncode == 0, build.stderr
     rtl = out.read_text()
-    assert "UNSUPPORTED" not in rtl, f"{lang}: RTL contains an UNSUPPORTED hole"
-    obj = tmp / f"obj_q2_{lang}"
+    assert "UNSUPPORTED" not in rtl, f"{path.name}: RTL contains an UNSUPPORTED hole"
+    obj = tmp / f"obj_q2_{path.stem}"
     verilator = shutil.which("verilator")
-    vb = subprocess.run([verilator, "--binary", "--Wno-lint",
+    vb = subprocess.run([verilator, "--binary", "-Wno-lint",
                          "--top-module", "tb_main", "--Mdir", str(obj),
                          "-o", "sim", str(out)],
                         capture_output=True, text=True, timeout=600)
     assert vb.returncode == 0, vb.stderr
     sim = subprocess.run([str(obj / "sim")], capture_output=True, text=True,
                          timeout=120)
-    assert f"PRINTF={EXPECTED}" in sim.stdout, sim.stdout
+    lines = [line for line in want_out.splitlines() if line]
+    numeric = [line for line in lines if line.lstrip("-").isdigit()]
+    for value in numeric:
+        assert f"PRINTF={value}" in sim.stdout, (path.name, value, sim.stdout)
     if lang == "lisp":
-        assert f"RESULT={EXPECTED}" in sim.stdout, sim.stdout
+        assert len(lines) == 1 and f"RESULT={lines[0]}" in sim.stdout, \
+            (path.name, sim.stdout)
+    if path.name == "swift_aggregates":
+        assert "CFABRIC" in sim.stdout, sim.stdout
 
 
 def main():
     if not CFABRIC.exists():
-        sys.exit(f"missing {CFABRIC}; run make first")
+        sys.exit("missing cfabric; run make first")
     enabled = enabled_direct()
     if not enabled:
         print("SKIP q2 micro conformance (no direct-IR micro frontends enabled)")
@@ -169,7 +157,8 @@ def main():
     with tempfile.TemporaryDirectory() as tmpname:
         tmp = Path(tmpname)
 
-        # 1. Diagnostics: fail nonzero, empty stdout, source path and line.
+        # 1. Diagnostics: fail nonzero, empty stdout, path/line, message and
+        #    rendered source excerpt.
         n_diag = 0
         for idx, (lang, source, line, needle) in enumerate(DIAGNOSTICS):
             if lang not in enabled:
@@ -181,43 +170,46 @@ def main():
             assert result.stdout == "", (lang, result.stdout)
             assert f"{path}:{line}:" in result.stderr, (lang, result.stderr)
             assert needle in result.stderr, (lang, result.stderr)
+            excerpt = source.splitlines()[line - 1].strip()
+            if excerpt:
+                assert excerpt in result.stderr, (lang, excerpt, result.stderr)
             n_diag += 1
         if n_diag:
             passed += 1
             print(f"PASS diagnostics ({n_diag} source/line cases)")
 
-        # 2. Native checksum + oracle, per enabled language.
-        for lang in ("swift", "lisp", "ts"):
+        # 2. Per-case native parity + oracle.
+        for name, lang, filename, want_out, want_rc, rtl in CASES:
             if lang not in enabled:
                 continue
-            path = tmp / f"q2.{EXT[lang]}"
-            path.write_text(SOURCES[lang])
-            check_native(path, lang)
+            path = FIXTURES / filename
+            check_native(path, want_out, want_rc)
             if lang == "swift":
-                oracle = swift_oracle(path, tmp)
+                oracle = swift_oracle(path, tmp, want_out)
             elif lang == "lisp":
-                oracle = lisp_oracle(path)
+                oracle = lisp_oracle(path, want_out, want_rc)
             else:
-                oracle = ts_oracle(path)
+                oracle = ts_oracle(path, want_out)
             if oracle is None:
                 skipped += 1
-                print(f"SKIP oracle {lang} (native/reference runtime not found)")
+                print(f"SKIP oracle {name} (reference runtime not found)")
             else:
                 passed += 1
-                print(f"PASS oracle {lang} ({oracle})")
+                print(f"PASS oracle {name} ({oracle})")
+            passed += 1
+            print(f"PASS native {name}")
 
-        # 3. Native <-> RTL parity. TypeScript has no RTL lowering yet; its
-        # explicit diagnostic is part of the contract and is checked here.
-        for lang in ("swift", "lisp"):
-            if lang not in enabled:
+        # 3. Native <-> RTL parity for Swift and Lisp cases.
+        for name, lang, filename, want_out, want_rc, rtl in CASES:
+            if not rtl or lang not in enabled:
                 continue
             if not shutil.which("verilator"):
                 skipped += 1
-                print(f"SKIP rtl {lang} (verilator not installed)")
+                print(f"SKIP rtl {name} (verilator not installed)")
                 continue
-            check_rtl(tmp / f"q2.{EXT[lang]}", lang, tmp)
+            check_rtl(FIXTURES / filename, lang, tmp, want_out)
             passed += 1
-            print(f"PASS rtl {lang} (Verilator parity)")
+            print(f"PASS rtl {name} (Verilator parity)")
         if "ts" in enabled:
             result = compiler("--verilog", "--lang=ts", "-e",
                               "function main(): number { return 1; }")
