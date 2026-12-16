@@ -1397,7 +1397,8 @@ static const VField *interface_method_match(const VRecord *source, const VField 
     int index = field_index(source, method->name);
     if (index < 0) return NULL;
     const VField *match = &source->fields[index];
-    return match->type == method->type && match->mutable == method->mutable ? match : NULL;
+    return match->type == method->type && match->mutable == method->mutable &&
+           (!match->unsafe_call || method->unsafe_call) ? match : NULL;
 }
 
 static VField interface_method_safety(const VField *method) {
@@ -1414,6 +1415,7 @@ static int implementation_method(const VParser *p, VType receiver, uint16_t modu
         set_parameter_mutable(&expected, 0);
     if (function->result != signature->result || function->param_count != signature->count ||
         function->variadic != signature->variadic ||
+        (function->unsafe_call && !method->unsafe_call) ||
         !same_parameter_mask(function->mutable_params, expected) ||
         function->inactive ||
         memcmp(function->params + 1, signature->params + 1, (signature->count - 1) * sizeof(VType)))

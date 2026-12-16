@@ -25,7 +25,7 @@ distinction and passes the original storage to generic specializations.
 
 ## Interface calls can bypass an implementation's unsafe annotation
 
-**Upstream fix in https://github.com/vlang/v/pull/33891**
+**Fixed in https://github.com/vlang/v/pull/33891**
 
 Reference V 0.5.3 (`3845720`) on macOS ARM64 prints `7` for this program
 with `v -gc none run main.v`.
@@ -49,14 +49,11 @@ fn main() {
 }
 ```
 
-Reference V warns on a direct call to `device.read()` outside an `unsafe`
-block. CFabric retains the concrete implementation's annotation in the
-interface value and checks it at dispatch.
-
-The upstream PR rejects `Reader(device)` because `Reader.read()` has
-no `@[unsafe]` annotation. Declaring the interface method `@[unsafe]`
-allows the conversion and applies the same call diagnostic through the
-interface. A safe implementation can satisfy either interface declaration.
+Current reference V and CFabric reject `Reader(device)` because
+`Reader.read()` has no `@[unsafe]` annotation. Declaring the interface
+method `@[unsafe]` allows the conversion and requires an `unsafe` block
+at the call. A safe implementation can satisfy either interface declaration.
+Converting between interfaces also preserves the method's `@[unsafe]` requirement.
 The PR also marks the `free()` methods of `hash.Hash`, `log.Logger`, and
 `rand.PRNG` unsafe.
 
@@ -177,6 +174,8 @@ the temporary's address. CFabric passes the original addresses and prints
 
 ## Returning a constant map can expose its values to mutation
 
+**Upstream fix proposed in https://github.com/vlang/v/pull/34532**
+
 Reference V 0.5.3 (`3845720`) on macOS ARM64 prints `changed` for this
 program with `v -gc none run main.v`.
 
@@ -201,6 +200,8 @@ the map into the caller's scope and prints `root`.
 
 ## Printing a temporary fixed-array clone can read incorrect values
 
+**Upstream fix proposed in https://github.com/vlang/v/pull/34533**
+
 With reference V 0.5.3 (`3845720`) on macOS ARM64, this program prints
 `[1, 2]` for the first call and incorrect values for the second using
 `v -gc none run main.v`.
@@ -217,6 +218,8 @@ fn main() {
 ```
 
 ## Embedded interfaces can silently discard a conflicting method
+
+**Upstream fix proposed in https://github.com/vlang/v/pull/34535**
 
 Reference V 0.5.3 (`3845720`) accepts these declarations on macOS ARM64.
 
@@ -237,6 +240,8 @@ CFabric reports the conflicting signatures at the embedding declaration.
 
 ## Implicit integer overflow checks differ for scalars and arrays
 
+**Fixed in https://github.com/vlang/v/pull/33162**
+
 Reference V 0.5.3 (`3845720`) on macOS ARM64 accepts this program with
 `v -gc none run main.v`. It prints `8` and `2147483648`.
 
@@ -255,6 +260,8 @@ implicit `int`. The uncast SHA-256 round constants in
 `vlib/crypto/sha256/sha256block_generic.v` rely on the array behavior.
 
 ## Embedded structs can lose anonymous callback defaults
+
+**Upstream fix proposed in https://github.com/vlang/v/pull/34536**
 
 Reference V 0.5.3 (`3845720`) emits an empty C initializer for `run` in
 this program with `V_C_ERROR_BUG_REPORT_DISABLED=1 v -gc none run main.v`.
@@ -278,6 +285,8 @@ The generated initializer contains `.run = }`, which Clang rejects.
 CFabric prints `7`.
 
 ## The reference checker rejects a high-bit `u64` enum value as negative
+
+**Upstream fix proposed in https://github.com/vlang/v/pull/34537**
 
 Reference V 0.5.3 (`3845720`) on macOS ARM64 rejects this initializer with
 `v -gc none run main.v`.

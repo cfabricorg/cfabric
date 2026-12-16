@@ -1646,16 +1646,28 @@ interface EmbeddedReader {
 }
 
 struct Device {}
+struct UnsafeDevice {}
 
 fn (device &Device) read() int {
     return 7
 }
 
+@[unsafe]
+fn (device &UnsafeDevice) read() int {
+    return 8
+}
+
+fn consume(value Reader) int {
+    return value.read()
+}
+
 fn main() {
     device := &Device{}
+    unsafe_device := &UnsafeDevice{}
     declared := UnsafeReader(device)
     inherited := EmbeddedReader(device)
-    projected := Reader(declared)
+    projected := UnsafeReader(inherited)
+    unsafe_reader := UnsafeReader(unsafe_device)
     BODY
 }
 """
@@ -1663,11 +1675,17 @@ fn main() {
     assert unsafe { declared.read() } == 7
     assert unsafe { inherited.read() } == 7
     assert unsafe { projected.read() } == 7
+    assert unsafe { unsafe_reader.read() } == 8
+    assert consume(device) == 7
 """
     run(CFABRIC, "--lang=v", "-e", source.replace("BODY", body))
-    for name in ("declared", "inherited", "projected"):
+    for name in ("declared", "inherited", "projected", "unsafe_reader"):
         failed = run(CFABRIC, "--lang=v", "-e", source.replace("BODY", f"println({name}.read())"), check=False)
         assert failed.returncode and "requires unsafe" in failed.stderr, failed
+    for body in ("_ = Reader(unsafe_device)", "_ = unsafe { Reader(unsafe_device) }",
+                 "_ = Reader(declared)", "_ = consume(unsafe_device)", "_ = consume(inherited)"):
+        failed = run(CFABRIC, "--lang=v", "-e", source.replace("BODY", body), check=False)
+        assert failed.returncode and "does not implement Reader.read" in failed.stderr, failed
 
 
 def test_sum_types():
