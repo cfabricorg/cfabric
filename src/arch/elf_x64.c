@@ -66,7 +66,8 @@ int cf_x64_write_elf_executable(const char *path) {
         if (!name) break;
         ex_add_import(name);
     }
-    ex_add_import("__libc_start_main");
+    bool direct_entry = cf_elf_direct_entry();
+    ex_add_import(direct_entry ? "exit" : "__libc_start_main");
     uint32_t nimports = s_ex_import_count;
     bool has_init = g_cf.init_core_id >= 0;
     bool debug = (g_cf.cli_flags & CLI_DEBUG) != 0;
@@ -84,7 +85,7 @@ int cf_x64_write_elf_executable(const char *path) {
     uint32_t text_sec_end = thunks_rel + thunk_size;
     uint32_t const_size = g_cf.str_used;
 
-    const char *interp = "/lib64/ld-linux-x86-64.so.2";
+    const char *interp = cf_elf_interp_path();
     uint32_t interp_size = (uint32_t)strlen(interp) + 1;
     uint32_t hdr_size = 64u + 5u * 56u;
     uint32_t interp_off = hdr_size;
@@ -104,8 +105,10 @@ int cf_x64_write_elf_executable(const char *path) {
     if (!dynstr || !name_off) cf_die(0, "out of memory");
     uint32_t dynstr_len = 1; /* leading NUL */
     uint32_t needed_off = dynstr_len;
-    memcpy(dynstr + dynstr_len, "libc.so.6", 10);
-    dynstr_len += 10;
+    const char *libc_name = cf_elf_libc_soname();
+    size_t libc_len = strlen(libc_name) + 1;
+    memcpy(dynstr + dynstr_len, libc_name, libc_len);
+    dynstr_len += (uint32_t)libc_len;
     for (uint32_t i = 0; i < nimports; i++) {
         name_off[i] = dynstr_len;
         size_t n = strlen(s_ex_imports[i].name) + 1;
@@ -178,24 +181,42 @@ int cf_x64_write_elf_executable(const char *path) {
         ex_put32(entry + w, (uint32_t)(int64_t)(init_va - (entry_va + w + 4u)));
         w += 4;
     }
-    entry[w++] = 0x48; entry[w++] = 0x8B; entry[w++] = 0x34; entry[w++] = 0x24; /* mov rsi,[rsp] */
-    entry[w++] = 0x48; entry[w++] = 0x8D; entry[w++] = 0x54; entry[w++] = 0x24; entry[w++] = 0x08; /* lea rdx,[rsp+8] */
-    entry[w++] = 0x48; entry[w++] = 0x89; entry[w++] = 0xE0; /* mov rax,rsp */
-    entry[w++] = 0x48; entry[w++] = 0x83; entry[w++] = 0xE4; entry[w++] = 0xF0; /* and rsp,-16 */
-    entry[w++] = 0x48; entry[w++] = 0x83; entry[w++] = 0xEC; entry[w++] = 0x10; /* sub rsp,16 */
-    entry[w++] = 0x48; entry[w++] = 0x89; entry[w++] = 0x04; entry[w++] = 0x24; /* mov [rsp],rax */
-    entry[w++] = 0x48; entry[w++] = 0xBF; /* movabs rdi,imm64 */
     uint64_t main_va = code_va + g_cf.cores[g_cf.main_core_id].jit_offset;
-    ex_put64(entry + w, main_va); w += 8;
-    entry[w++] = 0x31; entry[w++] = 0xC9; /* xor ecx,ecx */
-    entry[w++] = 0x45; entry[w++] = 0x31; entry[w++] = 0xC0; /* xor r8d,r8d */
-    entry[w++] = 0x45; entry[w++] = 0x31; entry[w++] = 0xC9; /* xor r9d,r9d */
-    int start_idx = ex_find_import("__libc_start_main");
-    uint64_t start_va = thunks_va + (uint32_t)start_idx * 6u;
-    entry[w++] = 0xE8;
-    ex_put32(entry + w, (uint32_t)(int64_t)(start_va - (entry_va + w + 4u)));
-    w += 4;
-    entry[w++] = 0x0F; entry[w++] = 0x0B; /* ud2 */
+    if (direct_entry) {
+        entry[w++] = 0x48; entry[w++] = 0x8B; entry[w++] = 0x3C; entry[w++] = 0x24; /* mov rdi,[rsp] */
+        entry[w++] = 0x48; entry[w++] = 0x8D; entry[w++] = 0x74; entry[w++] = 0x24; entry[w++] = 0x08; /* lea rsi,[rsp+8] */
+        entry[w++] = 0x48; entry[w++] = 0x89; entry[w++] = 0xF8; /* mov rax,rdi */
+        entry[w++] = 0x48; entry[w++] = 0x8D; entry[w++] = 0x54; entry[w++] = 0xC6; entry[w++] = 0x08; /* lea rdx,[rsi+rax*8+8] */
+        entry[w++] = 0x48; entry[w++] = 0x83; entry[w++] = 0xE4; entry[w++] = 0xF0; /* and rsp,-16 */
+        entry[w++] = 0xE8;
+        ex_put32(entry + w, (uint32_t)(int64_t)(main_va - (entry_va + w + 4u)));
+        w += 4;
+        entry[w++] = 0x89; entry[w++] = 0xC7; /* mov edi,eax */
+        int exit_idx = ex_find_import("exit");
+        uint64_t exit_va = thunks_va + (uint32_t)exit_idx * 6u;
+        entry[w++] = 0xE8;
+        ex_put32(entry + w, (uint32_t)(int64_t)(exit_va - (entry_va + w + 4u)));
+        w += 4;
+        entry[w++] = 0x0F; entry[w++] = 0x0B; /* ud2 */
+    } else {
+        entry[w++] = 0x48; entry[w++] = 0x8B; entry[w++] = 0x34; entry[w++] = 0x24; /* mov rsi,[rsp] */
+        entry[w++] = 0x48; entry[w++] = 0x8D; entry[w++] = 0x54; entry[w++] = 0x24; entry[w++] = 0x08; /* lea rdx,[rsp+8] */
+        entry[w++] = 0x48; entry[w++] = 0x89; entry[w++] = 0xE0; /* mov rax,rsp */
+        entry[w++] = 0x48; entry[w++] = 0x83; entry[w++] = 0xE4; entry[w++] = 0xF0; /* and rsp,-16 */
+        entry[w++] = 0x48; entry[w++] = 0x83; entry[w++] = 0xEC; entry[w++] = 0x10; /* sub rsp,16 */
+        entry[w++] = 0x48; entry[w++] = 0x89; entry[w++] = 0x04; entry[w++] = 0x24; /* mov [rsp],rax */
+        entry[w++] = 0x48; entry[w++] = 0xBF; /* movabs rdi,imm64 */
+        ex_put64(entry + w, main_va); w += 8;
+        entry[w++] = 0x31; entry[w++] = 0xC9; /* xor ecx,ecx */
+        entry[w++] = 0x45; entry[w++] = 0x31; entry[w++] = 0xC0; /* xor r8d,r8d */
+        entry[w++] = 0x45; entry[w++] = 0x31; entry[w++] = 0xC9; /* xor r9d,r9d */
+        int start_idx = ex_find_import("__libc_start_main");
+        uint64_t start_va = thunks_va + (uint32_t)start_idx * 6u;
+        entry[w++] = 0xE8;
+        ex_put32(entry + w, (uint32_t)(int64_t)(start_va - (entry_va + w + 4u)));
+        w += 4;
+        entry[w++] = 0x0F; entry[w++] = 0x0B; /* ud2 */
+    }
 
     /* Dynsym. */
     for (uint32_t i = 0; i < nimports; i++) {
@@ -255,6 +276,7 @@ int cf_x64_write_elf_executable(const char *path) {
     ex_phdr(file + 64 + 4 * 56, 0x6474e551u, 6, 0, 0, 0, 0, 16);
     static const uint8_t ident[16] = { 0x7f, 'E', 'L', 'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     memcpy(file, ident, 16);
+    file[7] = cf_elf_osabi_byte();
     ex_put16(file + 16, 2);  /* ET_EXEC */
     ex_put16(file + 18, 62); /* EM_X86_64 */
     ex_put32(file + 20, 1);
@@ -450,7 +472,9 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
     uint32_t *exp_name_off = calloc(nexports ? nexports : 1, sizeof(*exp_name_off));
     if (!dynstr || !imp_name_off || !exp_name_off) cf_die(0, "out of memory");
     uint32_t dynstr_len = 1, needed_off = 1;
-    memcpy(dynstr + dynstr_len, "libc.so.6", 10); dynstr_len += 10;
+    const char *libc_name = cf_elf_libc_soname();
+    size_t libc_len = strlen(libc_name) + 1;
+    memcpy(dynstr + dynstr_len, libc_name, libc_len); dynstr_len += (uint32_t)libc_len;
     uint32_t soname_off = dynstr_len;
     size_t son_len = strlen(soname && *soname ? soname : "libcfabric.so") + 1;
     memcpy(dynstr + dynstr_len, soname && *soname ? soname : "libcfabric.so", son_len);
@@ -646,6 +670,7 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
     ex_phdr(file + 64 + 3 * 56, 0x6474e551u, 6, 0, 0, 0, 0, 16);
     static const uint8_t ident[16] = { 0x7f, 'E', 'L', 'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     memcpy(file, ident, 16);
+    file[7] = cf_elf_osabi_byte();
     ex_put16(file + 16, 3);  /* ET_DYN */
     ex_put16(file + 18, 62); /* EM_X86_64 */
     ex_put32(file + 20, 1);

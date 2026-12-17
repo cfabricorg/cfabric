@@ -1379,10 +1379,16 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
             }
         }
     }
-    int start_idx = -1;
+    bool direct_entry = cf_elf_direct_entry();
+    int start_idx = -1, exit_idx = -1;
     if (!shared) {
-        start_idx = ELF_IMPORT("__libc_start_main", -1);
-        imports[start_idx].stub = true;
+        if (direct_entry) {
+            exit_idx = ELF_IMPORT("exit", -1);
+            imports[exit_idx].stub = true;
+        } else {
+            start_idx = ELF_IMPORT("__libc_start_main", -1);
+            imports[start_idx].stub = true;
+        }
     }
 #undef ELF_IMPORT
 
@@ -1422,7 +1428,7 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
     uint32_t data_size = (uint32_t)obj->sections[M_DATA].header.size;
     uint32_t bss_size = (uint32_t)obj->sections[M_BSS].header.size;
     const uint64_t base = shared ? 0 : 0x400000ULL, page = 0x1000u;
-    const char *interp = "/lib/ld-linux-aarch64.so.1";
+    const char *interp = cf_elf_interp_path();
     uint32_t interp_size = (uint32_t)strlen(interp) + 1;
     uint32_t hdr_size = 64u + (shared ? 4u : 5u) * 56u;
     uint32_t interp_off = hdr_size;
@@ -1441,7 +1447,7 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
     MexBuf dynstr = {0};
     mx_u8(&dynstr, 0);
     uint32_t needed_off = (uint32_t)dynstr.len;
-    mx_put_cstr(&dynstr, "libc.so.6");
+    mx_put_cstr(&dynstr, cf_elf_libc_soname());
     uint32_t soname_off = 0;
     if (shared) {
         soname_off = (uint32_t)dynstr.len;
@@ -1607,7 +1613,7 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
         }
     }
 
-    /* Entry stub: __libc_start_main(main, argc, argv, 0, 0, 0, sp). */
+    /* Entry stub: __libc_start_main(...) on Linux, direct exit(main(...)) on BSD. */
     if (!shared) {
         int main_id = mx_find_sym(obj, "_main", true);
         if (main_id < 0) {
@@ -1615,22 +1621,32 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
             return 1;
         }
         uint64_t main_va = mx_sym_value(obj, (uint32_t)main_id, sec_addr);
-        uint64_t start_stub_va = stubs_va + imports[start_idx].stub_off;
         uint8_t *entry = file + text_off_file + entry_rel;
         uint32_t words[12];
+        for (unsigned i = 0; i < 12; i++) words[i] = 0xD4200000u; /* brk #0 */
         words[0] = 0xD2800000u | ((uint32_t)(main_va & 0xffffu) << 5); /* movz x0 */
         words[1] = 0xF2800000u | (1u << 21) | ((uint32_t)((main_va >> 16) & 0xffffu) << 5);
         words[2] = 0xF2800000u | (2u << 21) | ((uint32_t)((main_va >> 32) & 0xffffu) << 5);
         words[3] = 0xF2800000u | (3u << 21) | ((uint32_t)((main_va >> 48) & 0xffffu) << 5);
         words[4] = 0xF94003E1u; /* ldr x1, [sp] */
         words[5] = 0x910023E2u; /* add x2, sp, #8 */
-        words[6] = 0xD2800003u; /* movz x3, #0 */
-        words[7] = 0xD2800004u; /* movz x4, #0 */
-        words[8] = 0xD2800005u; /* movz x5, #0 */
-        words[9] = 0x910003E6u; /* mov x6, sp */
-        int64_t delta = (int64_t)start_stub_va - (int64_t)(entry_va + 10u * 4u);
-        words[10] = 0x94000000u | ((uint32_t)(delta >> 2) & 0x03ffffffu); /* bl */
-        words[11] = 0xD4200000u; /* brk #0 */
+        if (direct_entry) {
+            words[6] = 0x8B010C43u; /* add x3, x2, x1, lsl #3 */
+            words[7] = 0x91002063u; /* add x3, x3, #8 */
+            int64_t main_delta = (int64_t)main_va - (int64_t)(entry_va + 8u * 4u);
+            words[8] = 0x94000000u | ((uint32_t)(main_delta >> 2) & 0x03ffffffu);
+            uint64_t exit_stub_va = stubs_va + imports[exit_idx].stub_off;
+            int64_t exit_delta = (int64_t)exit_stub_va - (int64_t)(entry_va + 9u * 4u);
+            words[9] = 0x94000000u | ((uint32_t)(exit_delta >> 2) & 0x03ffffffu);
+        } else {
+            words[6] = 0xD2800003u; /* movz x3, #0 */
+            words[7] = 0xD2800004u; /* movz x4, #0 */
+            words[8] = 0xD2800005u; /* movz x5, #0 */
+            words[9] = 0x910003E6u; /* mov x6, sp */
+            uint64_t start_stub_va = stubs_va + imports[start_idx].stub_off;
+            int64_t delta = (int64_t)start_stub_va - (int64_t)(entry_va + 10u * 4u);
+            words[10] = 0x94000000u | ((uint32_t)(delta >> 2) & 0x03ffffffu); /* bl */
+        }
         for (unsigned i = 0; i < 12; i++) mx_put32(entry + i * 4, words[i]);
     }
 
@@ -1767,6 +1783,7 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
     uint8_t *eh = file;
     static const uint8_t ident[16] = { 0x7f, 'E', 'L', 'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     memcpy(eh, ident, 16);
+    eh[7] = cf_elf_osabi_byte();
     elf_put16(eh + 16, shared ? 3 : 2); /* ET_DYN / ET_EXEC */
     elf_put16(eh + 18, 183); /* EM_AARCH64 */
     mx_put32(eh + 20, 1);

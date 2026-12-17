@@ -642,16 +642,19 @@ static bool self_contained_macho_x64_exe(void) {
            g_cf.target_arch == ARCH_X64 && !cf_target_windows();
 }
 
+static bool self_contained_elf_target(void) {
+    if (uses_macho_objects() || cf_target_windows()) return false;
+    if (cf_target_bsd()) return true;
+    return g_cf.target_os == CF_OS_LINUX &&
+           (g_os_sel == OS_SEL_HOST || g_os_sel == OS_SEL_LINUX);
+}
+
 static bool self_contained_elf_arm64_exe(void) {
-    return !uses_macho_objects() && g_cf.target_os == CF_OS_LINUX &&
-           (g_os_sel == OS_SEL_HOST || g_os_sel == OS_SEL_LINUX) &&
-           g_cf.target_arch == ARCH_ARM64 && !cf_target_windows();
+    return self_contained_elf_target() && g_cf.target_arch == ARCH_ARM64;
 }
 
 static bool self_contained_elf_x64_exe(void) {
-    return !uses_macho_objects() && g_cf.target_os == CF_OS_LINUX &&
-           (g_os_sel == OS_SEL_HOST || g_os_sel == OS_SEL_LINUX) &&
-           g_cf.target_arch == ARCH_X64 && !cf_target_windows();
+    return self_contained_elf_target() && g_cf.target_arch == ARCH_X64;
 }
 
 static bool native_object_target(void) {

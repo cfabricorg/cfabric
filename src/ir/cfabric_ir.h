@@ -1234,6 +1234,38 @@ static inline bool cf_target_bsd(void) {
     return g_cf.target_os == CF_OS_FREEBSD || g_cf.target_os == CF_OS_NETBSD ||
            g_cf.target_os == CF_OS_OPENBSD || g_cf.target_os == CF_OS_DRAGONFLY;
 }
+static inline bool cf_elf_direct_entry(void) {
+    return cf_target_bsd();
+}
+static inline uint8_t cf_elf_osabi_byte(void) {
+    switch (g_cf.target_os) {
+    case CF_OS_FREEBSD: return 9;
+    case CF_OS_NETBSD: return 2;
+    case CF_OS_OPENBSD: return 12;
+    case CF_OS_DRAGONFLY: return 0;
+    default: return 0;
+    }
+}
+static inline const char *cf_elf_libc_soname(void) {
+    switch (g_cf.target_os) {
+    case CF_OS_FREEBSD: return "libc.so.7";
+    case CF_OS_NETBSD: return "libc.so.12";
+    case CF_OS_OPENBSD: return "libc.so.104.0";
+    case CF_OS_DRAGONFLY: return "libc.so.8";
+    default: return "libc.so.6";
+    }
+}
+static inline const char *cf_elf_interp_path(void) {
+    switch (g_cf.target_os) {
+    case CF_OS_FREEBSD: return "/libexec/ld-elf.so.1";
+    case CF_OS_NETBSD: return "/usr/libexec/ld.elf_so";
+    case CF_OS_OPENBSD: return "/usr/libexec/ld.so";
+    case CF_OS_DRAGONFLY: return "/libexec/ld-elf.so.2";
+    default:
+        return g_cf.target_arch == ARCH_ARM64 ? "/lib/ld-linux-aarch64.so.1"
+                                              : "/lib64/ld-linux-x86-64.so.2";
+    }
+}
 static inline bool cf_target_llp64(void) {
     return cf_target_windows() && !cf_target_ilp32() && !cf_target_ilp16();
 }
