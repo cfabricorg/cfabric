@@ -500,6 +500,8 @@ The build also emits `build_expr: unsupported expr kind: assoc` diagnostics.
 
 ## The reference ARM64 backend mispasses `f32` to a C variadic call
 
+**Upstream fix proposed in https://github.com/vlang/v/pull/34709**
+
 On macOS ARM64, reference V 0.5.3 (`3845720`) builds this program with both
 `v -b c -gc none` and `v -b native -gc none`.
 
@@ -559,7 +561,7 @@ on both backends.
 
 ## `os.args_after` drops repeated cut words and skips `argv[0]`
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/34683**
+**Fixed in https://github.com/vlang/v/pull/34683**
 
 With reference V 0.5.3 (`3845720`) on macOS ARM64, build this program with
 `v -gc none -o /tmp/v-args-cut main.v` and run
@@ -721,7 +723,7 @@ frontend lowering.
 
 ## `vbytes()` accepts a negative length and produces an invalid header
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/34682**
+**Fixed in https://github.com/vlang/v/pull/34682**
 
 Reference V 0.5.3 (`3845720`) on macOS ARM64 prints `-1` for both
 fields with `v -cc clang -gc none run main.v`.
@@ -740,7 +742,7 @@ before constructing the view.
 
 ## Enum interpolation can change signedness when the backing type is implicit
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/34681**
+**Fixed in https://github.com/vlang/v/pull/34681**
 
 Reference V 0.5.3 (`3845720`) on macOS ARM64 prints `kind=4294967293`
 with `v -cc clang -gc none run main.v`.
@@ -785,6 +787,8 @@ The output is `2`, `92`, `101`, and `27`. The caret marker in
 those bytes in V strings and emits byte 27 for C string and rune literals.
 
 ## Fixed array endpoint methods reference undefined C symbols
+
+**Upstream fix proposed in https://github.com/vlang/v/pull/34710**
 
 Reference V 0.5.3 (`3845720`) on macOS ARM64 accepts the endpoint calls
 below. With `v -cc clang -gc none run main.v`, the generated C fails to
@@ -906,6 +910,8 @@ can return the reference.
 
 ## Address-taking can discard a local struct's static storage
 
+**Upstream fix proposed in https://github.com/vlang/v/pull/34711**
+
 V 0.5.3 (`3845720`) with `-cc clang -gc none` allocates a fresh
 `Cache` on each call to `count`. The two references differ and the second
 call starts the counter over at `1`.
@@ -939,7 +945,7 @@ address.
 
 ## `termios.set_state` applies settings to descriptor zero
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/34684**
+**Fixed in https://github.com/vlang/v/pull/34684**
 
 On macOS ARM64, V 0.5.3 (`3845720`) implements
 `vlib/term/termios/termios_darwin.c.v:set_state(fd, new_state)` by
@@ -994,6 +1000,8 @@ documentation defines `+` for decimal and floating-point values.
 CFabric diagnoses the combination.
 
 ## Negative pointer indices depend on how the offset is written
+
+**Upstream fix proposed in https://github.com/vlang/v/pull/34712**
 
 V 0.5.3 (`3845720`) with `-cc clang -gc none` rejects
 `unsafe { ptr[-1] }` as a negative index. Given `ptr := &values[1]`,
@@ -1142,7 +1150,7 @@ element verbatim. CFabric matches that display format.
 
 ## Optional dynamic array initialization puts array fields on the option wrapper
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/34686**
+**Fixed in https://github.com/vlang/v/pull/34686**
 
 Reference V 0.5.3 (`54228a4`) on macOS ARM64 accepts this source but fails
 to compile the generated C with `v -gc none -cc clang run main.v`.
@@ -1160,7 +1168,7 @@ The generated C applies `.len = 1` to `__v_option_Array`, which has no
 
 ## A multiline dump call breaks an assertion comparison
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/34685**
+**Fixed in https://github.com/vlang/v/pull/34685**
 
 Reference V 0.5.3 (`54228a4`) rejects the comparison with
 `expression evaluated but not used` in this program.
@@ -1216,6 +1224,8 @@ but V binds both calls to the western copy.
 
 ## Printing an option containing a nil struct reference crashes
 
+**Upstream fix proposed in https://github.com/vlang/v/pull/34714**
+
 Reference V 0.5.3 (`54228a4` and `70be23c`) on macOS ARM64 prints `true`
 and then faults with signal 11 when run with
 `v -gc none -cc clang run main.v`.
@@ -1238,6 +1248,8 @@ checks the reference before reading any fields and prints `Option(&nil)`.
 
 ## `typeof` loses the result type of a fixed array's `sorted()`
 
+**Upstream fix proposed in https://github.com/vlang/v/pull/34713**
+
 Reference V 0.5.3 (`54228a4` and `d630812`) on macOS ARM64 prints
 `[]int` followed by `unknown` with `v -gc none -cc clang run main.v`.
 
@@ -1254,6 +1266,8 @@ Both expressions refer to a dynamic array of integers. CFabric reports
 `[]int` for both operands without running the sort inside `typeof`.
 
 ## `sort_with_compare` skips type checking for inline callbacks
+
+**Upstream fix proposed in https://github.com/vlang/v/pull/34716**
 
 Reference V 0.5.3 (`54228a4` and `d630812`) on macOS ARM64 accepts and
 runs this program with `v -gc none -cc clang run main.v`.
@@ -1303,7 +1317,7 @@ checks the first case.
 
 ## Initializing a fixed array alias emits a struct field designator
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/34687**
+**Fixed in https://github.com/vlang/v/pull/34687**
 
 Reference V 0.5.3 (`54228a4` and `d630812`) on macOS ARM64 emits C that
 Clang rejects with `v -gc none -cc clang run main.v`.
@@ -1340,6 +1354,8 @@ CFabric accepts binary padding and diagnoses the explicit plus flag.
 
 ## Incrementing a common sum-type field emits an invalid C assignment
 
+**Upstream fix proposed in https://github.com/vlang/v/pull/34715**
+
 Reference V 0.5.3 (`54228a4` and `d630812`) on macOS ARM64 accepts
 this source, then Clang rejects the generated C with
 `v -gc none -cc clang run main.v`.
@@ -1370,6 +1386,8 @@ whose result cannot be assigned. Replacing the increment with
 active field's address and prints `2` with either form.
 
 ## A global array constructor emits an undeclared index variable
+
+**Upstream fix proposed in https://github.com/vlang/v/pull/34717**
 
 Reference V 0.5.3 (`54228a4` and `d630812`) on macOS ARM64 accepts
 this source, then Clang rejects the generated C with
@@ -1423,6 +1441,8 @@ array or an integer makes reference V stop after the second case and
 print `123`. CFabric prints `123` for all three types.
 
 ## Fixed floating-point arrays compare signed zero by representation
+
+**Upstream fix proposed in https://github.com/vlang/v/pull/34718**
 
 Reference V 0.5.3 (`54228a4` and `d630812`) on macOS ARM64 prints
 `true`, `true`, and `false` with `v -nocache -gc none -cc clang run main.v`.
@@ -1521,7 +1541,7 @@ type and prints `4` and `0`.
 
 ## Flag enum all evaluates its argument twice
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/34688**
+**Fixed in https://github.com/vlang/v/pull/34688**
 
 Reference V 0.5.3 (`54228a4` and `d630812`) on macOS ARM64 prints
 `true` and `2` with `v -nocache -gc none -cc clang run main.v`.
@@ -1556,7 +1576,7 @@ places and prints `true` and `1`.
 
 ## The ARM64 backend converts a nonzero integer to false
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/34689**
+**Fixed in https://github.com/vlang/v/pull/34689**
 
 Reference V `7db554fe71` on macOS ARM64 prints `false` and `0` with
 `v -gc none -b arm64 run main.v`. The C backend with Clang and CFabric
@@ -1581,7 +1601,7 @@ ARM64 backend at the assertion `v10 == true`.
 
 ## The ARM64 backend misreads an element of a returned fixed array
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/34690**
+**Fixed in https://github.com/vlang/v/pull/34690**
 
 Reference V `7db554fe71` on macOS ARM64 prints an incorrect, varying
 integer on the first line and `40` on the second with
