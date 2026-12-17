@@ -345,8 +345,10 @@ static void register_ambient(TsParser *p, bool exported) {
 static void register_file(TsParser *p, const char *source, uint32_t file) {
     TsLexer saved = p->lex;
     uint32_t first_forward = p->forward_count;
+    uint32_t first_star = star_count;
     uint32_t importer = p->file;
     files[file].loading = true;
+    files[file].namespace_object = false;
     files[file].exports_slot = js_class_file(files[file].path) ? allocate_global(1) + 1 : 0;
     files[file].declaration = files[file].commonjs = false;
     g_cf.diagnostic_file = files[file].path;
@@ -373,8 +375,10 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
             continue;
         }
         bool exported = take(p, TS_EXPORT);
-        bool type_only = exported && p->lex.token.kind == TS_NAME && peek_kind(p) == '{' &&
-                         take_word(p, CF_STR_LIT("type"));
+        if (exported && export_clause(p)) {
+            files[file].declaration = true;
+            continue;
+        }
         TsToken start = p->lex.token;
         bool is_default = exported && take(p, TS_DEFAULT);
         TsLexer saved_name = p->lex;
@@ -392,9 +396,6 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
             register_namespace(p, exported);
         } else if (is_default) {
             register_global(p, start, true, false, false);
-        } else if (exported && take(p, '{')) {
-            export_list(p, type_only);
-            files[file].declaration = true;
         } else if (take_word(p, CF_STR_LIT("declare"))) {
             register_ambient(p, exported);
             files[file].declaration = true;
@@ -471,6 +472,7 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
         if (find_export(file, item->name.text))
             ts_die(item->name.line, "duplicate export '%.*s'", CF_STR_FMT(item->name.text));
         item->binding = item->source == UINT32_MAX ? NULL :
+                        item->local.kind == '*' ? &namespace_exports[item->source] :
                         item->source == file ? find_binding(file, item->local.text)
                                              : find_export(item->source, item->local.text);
         /* An ordinary named import can use a re-exported type. Preserve
@@ -482,6 +484,7 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
         if (!item->binding)
             ts_die(item->local.line, "unknown export '%.*s'", CF_STR_FMT(item->local.text));
     }
+    resolve_stars(p, first_star);
     if (files[file].commonjs && !find_export(file, CF_STR_LIT("default"))) {
         TsToken name = {CF_STR_LIT("default"), TS_DEFAULT, 1};
         bind_name(p, name, TS_NAMESPACE, file, true);

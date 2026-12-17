@@ -1955,6 +1955,51 @@ def test_namespace_imports():
         run("--lang=ts", "-e", code, expected=1, error=error)
 
 
+def test_star_exports():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / "values.ts").write_text("""
+            export default 99;
+            export let count = 1;
+            export function inc() { count++; }
+            const local = 42;
+            export { local as answer };
+        """)
+        (root / "left.ts").write_text('export * from "./values"; export const clash = 2;')
+        (root / "right.ts").write_text('export * from "./values"; export const clash = 3;')
+        barrel = root / "index.ts"
+        stars = """
+            export * as core from "./values.js"
+            export * from "./left.js"
+            export * from "./right.js";
+            export type * from "./missing";
+            export type * as Types from "./missing";
+        """
+        barrel.write_text(stars)
+        app = root / "app.ts"
+        app.write_text("""
+            import { core, inc, count, answer } from "./index";
+            import * as ns from "./index";
+            console.log(core.default, ns.core.answer, count);
+            inc();
+            console.log(core.count, count, answer);
+        """)
+        for no_opt in (False, True):
+            run(app, no_opt=no_opt, stdout="99 42 1\n2 2 42\n")
+        for name in ("default", "clash", "local"):
+            app.write_text(f'import {{ {name} as x }} from "./index";')
+            run("--emit-only", app, expected=1, error=f"'{name}' is not exported")
+        app.write_text('import { clash, answer } from "./index"; console.log(clash, answer);')
+        barrel.write_text('export const answer = 7;' + stars + 'export { clash } from "./right";')
+        run(app, stdout="3 7\n")
+        barrel.write_text(stars + 'console.log(answer);')
+        run("--emit-only", barrel, expected=1, error="unknown variable")
+        barrel.write_text(stars + 'export * as core from "./right";')
+        run("--emit-only", barrel, expected=1, error="duplicate export")
+        run("--lang=ts", "--parse-only", "-e", stars)
+        run("--lang=ts", "--parse-only", "-e", 'export * as x "./lib";', expected=1, error="identifier")
+
+
 def test_default_imports():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -3613,6 +3658,7 @@ if __name__ == "__main__":
         test_source_imports()
         test_default_imports()
         test_namespace_imports()
+        test_star_exports()
         test_parse_only()
         test_native_imports()
         test_shared_lifetime()

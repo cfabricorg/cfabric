@@ -731,6 +731,7 @@ static TsValue parse_call(TsParser *p, TsToken name) {
             if (!item) ts_die(member.line, "'%.*s' is not exported by '%.*s'",
                               CF_STR_FMT(member.text), CF_STR_FMT(name.text));
         } while (item->kind == TS_NAMESPACE && take(p, '.'));
+        if (item->kind == TS_NAMESPACE && files[item->id].namespace_object) return namespace_value(p, item->id);
         if (item->kind == TS_CLASS_DECL) return class_reference(p, item->id);
         if (item->kind == TS_BUILTIN) return item->lower(p, item->id, member.line);
         if (global_binding(item))

@@ -171,6 +171,8 @@ static TsValue operand(TsParser *p) {
             return runtime_call(p, CF_STR_LIT("__cf_ts_object_constructor"), TS_TYPE_ANY, NULL, 0);
         if (binding && binding->kind == TS_BUILTIN && !find_local(p, name.text))
             return binding->lower(p, binding->id, name.line);
+        if (binding && binding->kind == TS_NAMESPACE && files[binding->id].namespace_object &&
+            !find_local(p, name.text) && p->lex.token.kind != '.') return namespace_value(p, binding->id);
         if (p->lex.token.kind == '(' ||
             (p->lex.token.kind == '.' && !variable(p, name.text))) return parse_call(p, name);
         return local_value(p, name);

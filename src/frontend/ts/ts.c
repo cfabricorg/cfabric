@@ -156,7 +156,7 @@ typedef struct {
 enum { TS_MAX_FILES = 512, TS_IMPORT_BYTES = 4 * SRC_BUF_INITIAL_SIZE };
 typedef struct {
     const char *path;
-    bool loading, declaration, commonjs, wrapped;
+    bool loading, declaration, commonjs, wrapped, namespace_object;
     uint32_t exports_slot;
 } TsFile;
 
@@ -204,6 +204,8 @@ typedef struct {
 } TsExport;
 static TsExport exports[MAX_CORES * 2];
 static uint32_t export_count;
+static TsBinding namespace_exports[TS_MAX_FILES];
+static uint32_t star_sources[MAX_CORES], star_count;
 static TsInitializer initializers[MAX_CORES];
 static uint32_t file_count, import_used, binding_count, initializer_count;
 static bool uses_import_call;
@@ -260,6 +262,7 @@ static void begin_throwing_call(TsParser *p);
 static void end_throwing_call(TsParser *p);
 static bool arrow_head(TsLexer lex);
 static void syntax_function(TsParser *p, bool optional_name);
+static uint32_t allocate_global(int line);
 #include "closures.inc"
 #include "stdlib.inc"
 static bool has_field(uint32_t id, CfStr name);
@@ -304,7 +307,7 @@ void ts_compile_pipeline(const char *source, const char *path) {
     field_count = class_count = module_count = method_count = default_count = type_param_count = 0;
     file_count = 1;
     memset(namespace_parent, 0, sizeof(namespace_parent));
-    import_used = binding_count = export_count = initializer_count = file_order_count = 0;
+    import_used = binding_count = export_count = star_count = initializer_count = file_order_count = 0;
     g_cf.diagnostic_file = path;
     cf_micro_diag_set_source("TypeScript", path, source);
     if ((g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64) ||

@@ -394,10 +394,16 @@ and `default` conditions, then `main` or `index` when `exports` is absent.
 It checks for a TypeScript sibling before loading a `.js` file. JavaScript
 dependencies use this same native frontend. For a JavaScript entry file
 select it explicitly with `./cfabric --lang=ts path/to/entry.js`. Packages
-must use the compiler's supported source subset. Wildcard exports and
-declaration files alone do not provide executable implementations.
+must use the compiler's supported source subset. Package export patterns
+and declaration files alone do not provide executable implementations.
 Named re-exports such as `export {default as read} from "./reader.js";`
-share the original binding.
+share the original binding. `export * from "./reader.js";` forwards named
+exports and excludes the default. Explicit exports take priority. If two
+stars expose different bindings under one name, explicitly re-export the
+one you want. `export * as reader from "./reader.js";` exposes the module
+namespace, including `reader.default`. Qualified reads resolve the original
+bindings. Passing the namespace as an object takes a snapshot of its values
+at module initialization.
 
 Static CommonJS modules can bind a literal `require("pkg")` or
 `require("./file").name` at file scope. Package resolution selects the

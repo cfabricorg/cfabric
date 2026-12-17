@@ -89,21 +89,24 @@ static TsValue namespace_value(TsParser *p, uint32_t file) {
 
 static void publish_namespace(TsParser *p, uint32_t file) {
     TsValue object = global_value(p, files[file].exports_slot-1);
+    bool full = uses_import_call || files[file].namespace_object;
     for (uint32_t i = 0; i < export_count; i++) {
         TsExport *item = &exports[i];
-        if (item->file != file || (!uses_import_call && item->name.kind == TS_DEFAULT) || !item->binding ||
-            item->binding->kind == TS_TYPE || item->binding->kind == TS_NAMESPACE ||
+        if (item->file != file || (!full && item->name.kind == TS_DEFAULT) || !item->binding ||
+            item->binding->kind == TS_TYPE ||
+            (item->binding->kind == TS_NAMESPACE && !files[item->binding->id].namespace_object) ||
             item->binding->kind == TS_BUILTIN) continue;
         TsValue value = runtime_binding(p, item->binding);
         set_property(p, object, ascii_literal(p, item->name.text), value, item->name.line);
     }
-    if (!uses_import_call) return;
+    if (!full) return;
     for (uint32_t i = 0; i < binding_count; i++) {
         const TsBinding *item = &bindings[i];
         if (item->file != file || !item->exported || item->kind == TS_TYPE ||
             item->kind == TS_NAMESPACE || item->kind == TS_BUILTIN) continue;
         set_property(p, object, ascii_literal(p, item->name), runtime_binding(p, item), 0);
     }
+    if (!uses_import_call) return;
     if (files[file].path) {
         TsValue args[] = {ascii_literal(p, cf_str_cstr(files[file].path)), object};
         runtime_call(p, CF_STR_LIT("__cf_ts_publish_module"), TY_VOID, args, 2);
