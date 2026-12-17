@@ -40,6 +40,7 @@ void cf_dwarf_elf_append(const CfDwarf *dw, uint8_t **file, size_t *file_size,
                          bool big_endian, uint64_t *shoff, uint16_t *shnum,
                          uint16_t *shstrndx);
 int cf_dwarf_elf_companion(const char *path, const CfDwarf *dw, bool is64,
-                           bool big_endian, uint16_t machine, uint32_t etype);
+                           bool big_endian, uint16_t machine, uint32_t etype,
+                           uint64_t text_addr, uint64_t text_size);
 
 #endif

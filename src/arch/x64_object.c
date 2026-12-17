@@ -7,6 +7,8 @@
  * relocatable objects, executables and shared libraries in-process. */
 #include "cfabric_ir.h"
 #include "arch/object.h"
+#include "cf_elf.h"
+#include "dwarf.h"
 #include "frontend/frontend.h"
 #include "util.h"
 #include <stdio.h>
@@ -912,269 +914,273 @@ int cf_x64_link_elf_files(const char *const *paths, int count, const char *out_p
     g_cf.cli_flags = saved;
     int rc = x64_elf_image(&agg, out_path, shared, out_path);
     x64_free_agg(&agg);
+    if (rc == 0 && !shared && chmod(out_path, 0755) != 0) {
+        perror(out_path);
+        return 1;
+    }
     return rc;
 }
 
 /* --- x86-64 ELF relocatable object -------------------------------------- */
-typedef struct { char *name; uint32_t value; uint16_t shndx; uint8_t bind, type; } X64Osym;
+/* Keep the frontend IDs until the relocations have been written. Reducing
+ * references to offsets loses the identity of interposable and TLS symbols. */
+enum {
+    X_NULL, X_TEXT, X_RODATA, X_DATA, X_BSS, X_RELA_TEXT, X_RELA_DATA,
+    X_SYMTAB, X_STRTAB, X_STACK, X_TDATA, X_RELA_TDATA, X_COUNT
+};
+
+typedef struct {
+    Elf64_Sym *symbols;
+    uint32_t nsym, first_global, *cores, *globals, *externs;
+    uint8_t *strings;
+    uint32_t length, capacity;
+    X64DataBuild data, tls, *current;
+    uint32_t data_align, tls_align;
+} X64ElfObject;
+
+static uint32_t x64elf_symbol(X64ElfObject *obj, const char *name, unsigned section,
+                              unsigned binding, unsigned type, unsigned visibility,
+                              uint32_t value, uint32_t size) {
+    uint32_t id = obj->nsym++;
+    Elf64_Sym *s = &obj->symbols[id];
+    if (name)
+        s->st_name = x64append(&obj->strings, &obj->length, &obj->capacity,
+                               name, (uint32_t)strlen(name) + 1);
+    s->st_info = ELF64_ST_INFO(binding, type);
+    s->st_shndx = section;
+    s->st_other = visibility == VIS_HIDDEN ? STV_HIDDEN :
+                  visibility == VIS_PROTECTED ? STV_PROTECTED :
+                  visibility == VIS_INTERNAL ? STV_INTERNAL : STV_DEFAULT;
+    s->st_value = value;
+    s->st_size = size;
+    return id;
+}
+
+static uint32_t x64elf_extern(X64ElfObject *obj, uint32_t id) {
+    if (id >= g_cf.extern_count) cf_die(0, "invalid x86-64 external reference");
+    if (obj->externs[id]) return obj->externs[id];
+    const ExternFn *ef = &g_cf.externs[id];
+    const char *name = x64_extern_name(ef);
+    for (uint32_t i = obj->first_global; i < obj->nsym; i++)
+        if (!strcmp((const char *)obj->strings + obj->symbols[i].st_name, name))
+            return obj->externs[id] = i;
+    return obj->externs[id] = x64elf_symbol(obj, name, SHN_UNDEF,
+        ef->weak_undefined ? STB_WEAK : STB_GLOBAL, ef->thread_local ? STT_TLS : STT_NOTYPE,
+        ef->visibility, 0, 0);
+}
+
+static void x64elf_begin(void *ctx, const GlobalVar *var, bool initialized) {
+    X64ElfObject *obj = ctx;
+    unsigned align = var->alignment ? var->alignment : cf_type_align(var->type);
+    if (var->thread_local) {
+        obj->current = &obj->tls;
+        if (align > obj->tls_align) obj->tls_align = align;
+        obj->tls.cursor = x64align(obj->tls.size, align);
+        obj->symbols[obj->globals[var - g_cf.globals]].st_value = obj->tls.cursor;
+    } else {
+        obj->current = &obj->data;
+        if (align > obj->data_align) obj->data_align = align;
+        x64d_begin(obj->current, var, initialized);
+    }
+}
+
+static void x64elf_zeros(void *ctx, uint32_t count) {
+    x64d_zeros(((X64ElfObject *)ctx)->current, count);
+}
+static void x64elf_bytes(void *ctx, const uint8_t *bytes, uint32_t count) {
+    x64d_bytes(((X64ElfObject *)ctx)->current, bytes, count);
+}
+static void x64elf_pointer(void *ctx, const GlobalInit *init) {
+    x64d_pointer(((X64ElfObject *)ctx)->current, init);
+}
+
+static void x64elf_data_relocs(X64ElfObject *obj, const X64DataBuild *d, Elf64_Rela *rel) {
+    for (uint32_t i = 0; i < d->nptr; i++) {
+        const X64Ptr *p = &d->ptrs[i];
+        uint32_t sym = 0;
+        int64_t addend = p->addend;
+        switch (p->init_kind) {
+        case INIT_CORE:   sym = obj->cores[p->target]; break;
+        case INIT_GLOBAL: sym = obj->globals[cf_global_definition(p->target)]; break;
+        case INIT_EXTERN: sym = x64elf_extern(obj, p->target); break;
+        case INIT_STRING: sym = X_RODATA; break;
+        case INIT_LABEL:  sym = X_TEXT; addend += cf_x64_label_offset(p->target); break;
+        }
+        if (!sym) cf_die(0, "missing x86-64 initializer symbol");
+        /* RELA carries the addend, including offsets of computed-goto labels. */
+        unsigned type = p->width == 4 ? R_X86_64_32 : R_X86_64_64;
+        rel[i] = (Elf64_Rela){p->off, ELF64_R_INFO(sym, type), addend};
+    }
+}
+
+static void x64elf_text_relocs(X64ElfObject *obj, uint8_t *text, Elf64_Rela *rel) {
+    for (size_t i = 0; i < cf_object_ref_count(); i++) {
+        enum CfObjectTarget kind;
+        uint32_t off, target, sym = 0, type = R_X86_64_PC32;
+        int64_t addend = -4;
+        cf_object_ref_get(i, &off, &kind, &target, NULL);
+        if ((uint64_t)off + 7 > g_cf.jit_len) cf_die(0, "invalid x86-64 text relocation");
+        switch (kind) {
+        case CF_OBJ_CORE:
+            if (cf_preemptible_function(&g_cf.cores[target])) {
+                sym = obj->cores[target];
+                type = R_X86_64_GOTPCREL;
+            } else {
+                sym = X_TEXT;
+                addend += g_cf.cores[target].jit_offset;
+            }
+            break;
+        case CF_OBJ_GLOBAL: sym = X_DATA; addend += target; break;
+        case CF_OBJ_STRING: sym = X_RODATA; addend += target; break;
+        case CF_OBJ_EXTERN:
+            sym = x64elf_extern(obj, target);
+            type = R_X86_64_GOTPCREL;
+            break;
+        case CF_OBJ_TLS_GLOBAL:
+            sym = obj->globals[cf_global_definition(target)];
+            type = R_X86_64_GOTTPOFF;
+            break;
+        case CF_OBJ_TLS_EXTERN:
+            sym = x64elf_extern(obj, target);
+            type = R_X86_64_GOTTPOFF;
+            break;
+        }
+        if (!sym) cf_die(0, "missing x86-64 symbol at text offset %u", off);
+        /* A GOT slot holds the address. Load it with MOV instead of LEA. */
+        if (type != R_X86_64_PC32) text[off + 1] = 0x8b;
+        rel[i] = (Elf64_Rela){off + 3, ELF64_R_INFO(sym, type), addend};
+    }
+}
 
 int cf_x64_write_elf_object(const char *path) {
-    X64Agg agg;
-    memset(&agg, 0, sizeof(agg));
-    if (x64_snapshot_unit(&agg)) { x64_free_agg(&agg); return 1; }
-    /* Resolve extern names to defined symbols or keep undefined. */
-    uint32_t maxsyms = 4 + agg.nsym + agg.nref + agg.nptr + 8;
-    X64Osym *syms = calloc(maxsyms, sizeof(*syms));
-    uint8_t *strtab = NULL; uint32_t str_len = 1, str_cap = 256;
-    strtab = calloc(1, str_cap);
-    if (!syms || !strtab) cf_die(0, "out of memory");
-    uint32_t nsym = 0;
-    /* null symbol */
-    nsym = 1;
-    /* section symbols: .text=1 .rodata=2 .data=3 .bss=4 */
-    uint32_t sec_sym[4];
-    const char *sec_names[4] = {".text", ".rodata", ".data", ".bss"};
-    for (uint32_t i = 0; i < 4; i++) {
-        sec_sym[i] = nsym;
-        syms[nsym++] = (X64Osym){x64strdup(sec_names[i]), 0, (uint16_t)(i + 1), 0, 3};
+    X64ElfObject obj = {.nsym = 1, .data_align = 8, .tls_align = 1};
+    uint32_t ids = g_cf.core_count + g_cf.global_count + g_cf.extern_count;
+    obj.symbols = calloc(ids + 5 + DW_SECTIONS, sizeof(*obj.symbols));
+    obj.cores = calloc(ids + 1, sizeof(*obj.cores));
+    if (!obj.symbols || !obj.cores) cf_die(0, "cannot allocate x86-64 ELF symbols");
+    obj.globals = obj.cores + g_cf.core_count;
+    obj.externs = obj.globals + g_cf.global_count;
+    x64append(&obj.strings, &obj.length, &obj.capacity, "", 1);
+
+    /* The null symbol stays zero. Section symbols have the same indices as
+     * their sections. Assign final symbol indices before creating any RELA. */
+    for (unsigned i = X_TEXT; i <= X_BSS; i++)
+        x64elf_symbol(&obj, NULL, i, STB_LOCAL, STT_SECTION, VIS_DEFAULT, 0, 0);
+    uint32_t debug_sym = obj.nsym;
+    CfDwarf dw = {0};
+    if (CF_DEBUG) {
+        cf_dwarf_build(&dw, 0);
+        for (unsigned i = 0; i < DW_SECTIONS; i++)
+            x64elf_symbol(&obj, NULL, 0, STB_LOCAL, STT_SECTION, VIS_DEFAULT, 0, 0);
     }
-    uint32_t *agg_sym_idx = calloc(agg.nsym ? agg.nsym : 1, sizeof(*agg_sym_idx));
-    if (!agg_sym_idx) cf_die(0, "out of memory");
-    for (uint32_t i = 0; i < agg.nsym; i++) {
-        agg_sym_idx[i] = nsym;
-        syms[nsym].name = x64strdup(agg.sym[i].name);
-        syms[nsym].value = agg.sym[i].offset;
-        syms[nsym].shndx = agg.sym[i].is_code ? 1 : 3;
-        syms[nsym].bind = agg.sym[i].is_static ? 0 : 1;
-        syms[nsym].type = agg.sym[i].is_code ? 2 : 1;
-        nsym++;
-    }
-    #define X64_UNDEF(name_) ({ \
-        const char *_nm = (name_); uint32_t _id = UINT32_MAX; \
-        for (uint32_t _i = 0; _i < nsym; _i++) \
-            if (syms[_i].shndx == 0 && syms[_i].name && !strcmp(syms[_i].name, _nm)) { _id = _i; break; } \
-        if (_id == UINT32_MAX) { \
-            _id = nsym++; syms[_id].name = x64strdup(_nm); syms[_id].bind = 1; syms[_id].type = 0; \
-        } \
-        _id; })
-    typedef struct { uint32_t off, sym; uint32_t type; int64_t addend; } Rela;
-    Rela *trel = NULL, *drel = NULL;
-    uint32_t ntr = 0, ctr = 0, ndr = 0, cdr = 0;
-    uint8_t *text = malloc(agg.code_len ? agg.code_len : 1);
-    uint8_t *data = malloc(agg.data_len ? agg.data_len : 1);
-    if (!text || !data) cf_die(0, "out of memory");
-    if (agg.code_len) memcpy(text, agg.code, agg.code_len);
-    if (agg.data_len) memcpy(data, agg.data, agg.data_len);
-    for (uint32_t i = 0; i < agg.nref; i++) {
-        X64Ref *r = &agg.refs[i];
-        if (r->off + 7 > agg.code_len) continue;
-        uint32_t symidx, type;
-        int64_t addend = -4;
-        if (r->space == 3) {
-            int sid = x64_lookup(&agg, r->name);
-            symidx = sid >= 0 ? agg_sym_idx[sid] : X64_UNDEF(r->name);
-            type = 9; /* R_X86_64_GOTPCREL */
-        } else if (r->space == 2) {
-            symidx = sec_sym[1]; addend += r->target;
-            type = 2; /* PC32 */
-        } else if (r->space == 0 || r->space == 1) {
-            uint32_t space = r->space;
-            uint32_t best = 0; bool have = false;
-            for (uint32_t k = 0; k < agg.nsym; k++)
-                if ((agg.sym[k].is_code ? 0u : 1u) == space && agg.sym[k].offset <= r->target &&
-                    (!have || agg.sym[k].offset > best)) { best = agg.sym[k].offset; have = true; symidx = agg_sym_idx[k]; }
-            if (have) addend += r->target - best;
-            else symidx = sec_sym[space == 0 ? 0 : 2] + 0, addend += r->target;
-            type = 2;
-        } else continue;
-        /* leave placeholder disp zero */
-        trel = x64grow(trel, &ctr, ntr + 1, sizeof(*trel));
-        trel[ntr++] = (Rela){r->off + 3, symidx, type, addend};
-    }
-    for (uint32_t i = 0; i < agg.nptr; i++) {
-        X64Ptr *p = &agg.ptr[i];
-        if (p->off + 4 > agg.data_len) continue;
-        uint32_t symidx; int64_t addend = p->addend;
-        if (p->space == 3) {
-            int sid = x64_lookup(&agg, p->name);
-            symidx = sid >= 0 ? agg_sym_idx[sid] : X64_UNDEF(p->name);
-        } else if (p->space == 2) {
-            symidx = sec_sym[1]; addend += p->target;
-        } else {
-            uint32_t space = p->space;
-            uint32_t best = 0; bool have = false;
-            for (uint32_t k = 0; k < agg.nsym; k++)
-                if ((agg.sym[k].is_code ? 0u : 1u) == space && agg.sym[k].offset <= p->target &&
-                    (!have || agg.sym[k].offset > best)) { best = agg.sym[k].offset; have = true; symidx = agg_sym_idx[k]; }
-            if (have) addend += p->target - best;
-            else { symidx = sec_sym[space == 0 ? 0 : 2]; addend += p->target; }
+    for (unsigned pass = 0; pass < 2; pass++) {
+        bool local = pass == 0;
+        if (!local) obj.first_global = obj.nsym;
+        for (uint32_t i = 0; i < g_cf.core_count; i++) {
+            const IPCore *core = &g_cf.cores[i];
+            /* Earlier batches can release the IR after emitting their code. */
+            if (!core->is_defined || core->jit_offset == UINT32_MAX || core->is_static != local)
+                continue;
+            obj.cores[i] = x64elf_symbol(&obj, core->name, X_TEXT,
+                core->is_static ? STB_LOCAL : core->weak ? STB_WEAK : STB_GLOBAL,
+                STT_FUNC, core->visibility, core->jit_offset, 0);
         }
-        x64put32(data + p->off, (uint32_t)addend);
-        addend = 0;
-        drel = x64grow(drel, &cdr, ndr + 1, sizeof(*drel));
-        drel[ndr++] = (Rela){p->off, symidx, 1, addend}; /* R_X86_64_64 */
-    }
-    #undef X64_UNDEF
-    /* Build .shstrtab and string table. */
-    const char *shnames = "\0.text\0.rodata\0.data\0.bss\0.rela.text\0.rela.data\0.symtab\0.strtab\0.shstrtab";
-    uint32_t sh_names_len = (uint32_t)(sizeof("\0.text\0.rodata\0.data\0.bss\0.rela.text\0.rela.data\0.symtab\0.strtab\0.shstrtab"));
-    /* String table */
-    size_t st_cap = 256; strtab = calloc(1, st_cap); strtab[0] = 0; str_len = 1;
-    uint32_t *sym_name_off = calloc(nsym, sizeof(*sym_name_off));
-    for (uint32_t i = 1; i < nsym; i++) {
-        const char *nm = syms[i].name ? syms[i].name : "";
-        size_t n = strlen(nm) + 1;
-        if (str_len + n > st_cap) { while (str_len + n > st_cap) st_cap *= 2; strtab = realloc(strtab, st_cap); }
-        sym_name_off[i] = str_len;
-        memcpy(strtab + str_len, nm, n);
-        str_len += (uint32_t)n;
-    }
-    uint32_t symtab_size = nsym * 24u;
-    uint32_t rela_text_size = ntr * 24u, rela_data_size = ndr * 24u;
-    uint32_t offset = 64;
-    uint32_t o_text = offset; offset += agg.code_len; offset = x64align(offset, 1);
-    uint32_t o_ro = offset; offset += agg.str_len; offset = x64align(offset, 8);
-    uint32_t o_data = offset; offset += agg.data_len; offset = x64align(offset, 8);
-    uint32_t o_rela_text = offset; offset += rela_text_size;
-    uint32_t o_rela_data = x64align(offset, 8); offset = o_rela_data + rela_data_size;
-    uint32_t o_symtab = x64align(offset, 8); offset = o_symtab + symtab_size;
-    uint32_t o_strtab = offset; offset += str_len;
-    uint32_t o_shstr = offset; offset += sh_names_len;
-    uint32_t o_shdr = x64align(offset, 8);
-    uint32_t nsec = 10; /* null + 8 sections + shstrtab */
-    uint32_t total = o_shdr + nsec * 64u;
-    uint8_t *file = calloc(1, total);
-    if (!file) cf_die(0, "out of memory");
-    if (agg.code_len) memcpy(file + o_text, text, agg.code_len);
-    if (agg.str_len) memcpy(file + o_ro, agg.str, agg.str_len);
-    if (agg.data_len) memcpy(file + o_data, data, agg.data_len);
-    for (uint32_t i = 0; i < ntr; i++) {
-        uint8_t *p = file + o_rela_text + i * 24u;
-        x64put64(p, trel[i].off);
-        x64put64(p + 8, ((uint64_t)trel[i].sym << 32) | trel[i].type);
-        x64put64(p + 16, (uint64_t)trel[i].addend);
-    }
-    for (uint32_t i = 0; i < ndr; i++) {
-        uint8_t *p = file + o_rela_data + i * 24u;
-        x64put64(p, drel[i].off);
-        x64put64(p + 8, ((uint64_t)drel[i].sym << 32) | drel[i].type);
-        x64put64(p + 16, (uint64_t)drel[i].addend);
-    }
-    /* Symtab: locals first: null, section symbols, static agg syms; then globals. */
-    uint32_t out = 1;
-    for (uint32_t pass = 0; pass < 2; pass++) {
-        if (pass == 0) {
-            for (uint32_t i = 0; i < 4; i++) {
-                uint8_t *p = file + o_symtab + out * 24u;
-                x64put32(p, sym_name_off[sec_sym[i]]);
-                p[4] = (uint8_t)((0 << 4) | 3); /* LOCAL SECTION */
-                x64put16(p + 6, (uint16_t)(i + 1));
-                out++;
-            }
-            for (uint32_t i = 0; i < agg.nsym; i++) {
-                if (!agg.sym[i].is_static) continue;
-                uint32_t id = agg_sym_idx[i];
-                uint8_t *p = file + o_symtab + out * 24u;
-                x64put32(p, sym_name_off[id]);
-                p[4] = (uint8_t)((0 << 4) | (agg.sym[i].is_code ? 2 : 1));
-                x64put16(p + 6, (uint16_t)(agg.sym[i].is_code ? 1 : 3));
-                x64put64(p + 8, agg.sym[i].offset);
-                out++;
-            }
-            x64put32(file + o_symtab + 4, out); /* sh_info */
-        } else {
-            for (uint32_t i = 0; i < agg.nsym; i++) {
-                if (agg.sym[i].is_static) continue;
-                uint32_t id = agg_sym_idx[i];
-                uint8_t *p = file + o_symtab + out * 24u;
-                x64put32(p, sym_name_off[id]);
-                p[4] = (uint8_t)((1 << 4) | (agg.sym[i].is_code ? 2 : 1));
-                x64put16(p + 6, (uint16_t)(agg.sym[i].is_code ? 1 : 3));
-                x64put64(p + 8, agg.sym[i].offset);
-                out++;
-            }
-            for (uint32_t i = 1; i < nsym; i++) {
-                if (syms[i].shndx != 0) continue;
-                uint8_t *p = file + o_symtab + out * 24u;
-                x64put32(p, sym_name_off[i]);
-                p[4] = (uint8_t)(1u << 4);
-                x64put16(p + 6, 0);
-                out++;
-            }
+        for (uint32_t i = 0; i < g_cf.global_count; i++) {
+            const GlobalVar *v = &g_cf.globals[i];
+            if (v->replacement || v->is_static != local) continue;
+            obj.globals[i] = x64elf_symbol(&obj, v->name, v->thread_local ? X_TDATA : X_DATA,
+                v->is_static ? STB_LOCAL : v->weak ? STB_WEAK : STB_GLOBAL,
+                v->thread_local ? STT_TLS : STT_OBJECT, v->visibility, v->data_off, v->byte_size);
         }
     }
-    /* Fix sym indices used in relocations to match sorted output order. */
-    /* Rebuild mapping from logical nsym to output index. */
-    uint32_t *map = calloc(nsym, sizeof(*map));
-    uint32_t oi = 1;
-    for (uint32_t i = 0; i < 4; i++) map[sec_sym[i]] = oi++;
-    for (uint32_t i = 0; i < agg.nsym; i++) if (agg.sym[i].is_static) map[agg_sym_idx[i]] = oi++;
-    for (uint32_t i = 0; i < agg.nsym; i++) if (!agg.sym[i].is_static) map[agg_sym_idx[i]] = oi++;
-    for (uint32_t i = 1; i < nsym; i++) if (syms[i].shndx == 0) map[i] = oi++;
-    for (uint32_t i = 0; i < ntr; i++) {
-        uint8_t *p = file + o_rela_text + i * 24u + 8;
-        uint64_t info = 0; memcpy(&info, p, 8);
-        uint64_t sym = info >> 32, type = info & 0xffffffffu;
-        x64put64(p, ((uint64_t)map[sym] << 32) | type);
+    const CfObjectGlobals writer = {x64elf_begin, x64elf_zeros, x64elf_bytes, x64elf_pointer, NULL, NULL};
+    x64_need(&obj.data, g_cf.data_used);
+    bool ok = cf_object_write_globals(&obj, &writer);
+    if (!ok) goto done;
+    const unsigned alloc = SHF_ALLOC | SHF_WRITE;
+    const unsigned rela = sizeof(Elf64_Rela);
+    CfElfSectionInfo sec[X_COUNT + DW_SECTIONS] = {
+        [X_TEXT] = {".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 0, 0, g_cf.jit_len, 16, 0, 0, 0},
+        [X_RODATA] = {".rodata", SHT_PROGBITS, SHF_ALLOC, 0, 0, g_cf.str_used, 1, 0, 0, 0},
+        [X_DATA] = {".data", SHT_PROGBITS, alloc, 0, 0, obj.data.size, obj.data_align, 0, 0, 0},
+        [X_BSS] = {".bss", SHT_NOBITS, alloc, 0, 0, 0, 8, 0, 0, 0},
+        [X_RELA_TEXT] = {".rela.text", SHT_RELA, SHF_INFO_LINK, 0, 0,
+                         cf_object_ref_count() * rela, 8, rela, X_SYMTAB, X_TEXT},
+        [X_RELA_DATA] = {".rela.data", SHT_RELA, SHF_INFO_LINK, 0, 0,
+                         obj.data.nptr * rela, 8, rela, X_SYMTAB, X_DATA},
+        [X_SYMTAB] = {".symtab", SHT_SYMTAB, 0, 0, 0, 0, 8, sizeof(Elf64_Sym), X_STRTAB, obj.first_global},
+        [X_STRTAB] = {".strtab", SHT_STRTAB, 0, 0, 0, 0, 1, 0, 0, 0},
+        [X_STACK] = {".note.GNU-stack", SHT_PROGBITS, 0, 0, 0, 0, 1, 0, 0, 0},
+        [X_TDATA] = {".tdata", SHT_PROGBITS, alloc | SHF_TLS, 0, 0, obj.tls.size, obj.tls_align, 0, 0, 0},
+        [X_RELA_TDATA] = {".rela.tdata", SHT_RELA, SHF_INFO_LINK, 0, 0,
+                          obj.tls.nptr * rela, 8, rela, X_SYMTAB, X_TDATA},
+    };
+    unsigned nbase = obj.tls.size ? X_COUNT : X_TDATA;
+    char names[DW_SECTIONS][32];
+    unsigned debug_rela[DW_SECTIONS];
+    for (unsigned i = 0; i < DW_SECTIONS; i++) {
+        if (!dw.section[i].count) continue;
+        snprintf(names[i], sizeof(names[i]), ".rela%s", cf_dwarf_names[i]);
+        debug_rela[i] = nbase;
+        sec[nbase++] = (CfElfSectionInfo){names[i], SHT_RELA, SHF_INFO_LINK, 0, 0,
+                                          dw.section[i].count * rela, 8, rela, X_SYMTAB, 0};
     }
-    for (uint32_t i = 0; i < ndr; i++) {
-        uint8_t *p = file + o_rela_data + i * 24u + 8;
-        uint64_t info = 0; memcpy(&info, p, 8);
-        uint64_t sym = info >> 32, type = info & 0xffffffffu;
-        x64put64(p, ((uint64_t)map[sym] << 32) | type);
+    /* Leave the symbol and string tables until all imports have been seen. */
+    uint32_t len = sizeof(Elf64_Ehdr);
+    for (unsigned i = 1; i < nbase; i++) {
+        sec[i].offset = x64align(len, sec[i].addralign);
+        len = sec[i].offset + sec[i].size;
     }
-    memcpy(file + o_strtab, strtab, str_len);
-    memcpy(file + o_shstr, shnames, sh_names_len);
-    /* Section headers. */
-    uint8_t *sh = file + o_shdr;
-    #define SHDR(idx_, nameoff_, type_, flags_, addr_, off_, size_, link_, info_, align_, entsize_) do { \
-        uint8_t *_p = sh + (idx_) * 64u; \
-        x64put32(_p + 0, (nameoff_)); x64put32(_p + 4, (type_)); x64put64(_p + 8, (flags_)); \
-        x64put64(_p + 16, (addr_)); x64put64(_p + 24, (off_)); x64put64(_p + 32, (size_)); \
-        x64put32(_p + 40, (link_)); x64put32(_p + 44, (info_)); \
-        x64put64(_p + 48, (align_)); x64put64(_p + 56, (entsize_)); \
-    } while (0)
-    uint32_t n_off = 1;
-    uint32_t n_text = n_off; n_off += 6;
-    uint32_t n_ro = n_off; n_off += 8;
-    uint32_t n_data = n_off; n_off += 6;
-    uint32_t n_bss = n_off; n_off += 5;
-    uint32_t n_rt = n_off; n_off += 11;
-    uint32_t n_rd = n_off; n_off += 11;
-    uint32_t n_sym = n_off; n_off += 8;
-    uint32_t n_str = n_off; n_off += 8;
-    uint32_t n_shstr = n_off;
-    SHDR(1, n_text, 1, 6, 0, o_text, agg.code_len, 0, 0, 16, 0);
-    SHDR(2, n_ro, 1, 2, 0, o_ro, agg.str_len, 0, 0, 1, 0);
-    SHDR(3, n_data, 1, 3, 0, o_data, agg.data_len, 0, 0, 8, 0);
-    SHDR(4, n_bss, 8, 3, 0, o_data + agg.data_len, 0, 0, 0, 8, 0);
-    SHDR(5, n_rt, 4, 0x40, 0, o_rela_text, rela_text_size, 7, 1, 8, 24);
-    SHDR(6, n_rd, 4, 0x40, 0, o_rela_data, rela_data_size, 7, 3, 8, 24);
-    SHDR(7, n_sym, 2, 0, 0, o_symtab, symtab_size, 8, 1, 8, 24);
-    SHDR(8, n_str, 3, 0, 0, o_strtab, str_len, 0, 0, 1, 0);
-    SHDR(9, n_shstr, 3, 0, 0, o_shstr, sh_names_len, 0, 0, 1, 0);
-    #undef SHDR
-    static const uint8_t ident[16] = {0x7f, 'E', 'L', 'F', 2, 1, 1, 0};
-    memcpy(file, ident, 7);
-    file[7] = cf_elf_osabi_byte();
-    x64put16(file + 16, 1); /* ET_REL */
-    x64put16(file + 18, 62);
-    x64put32(file + 20, 1);
-    x64put64(file + 40, o_shdr);
-    x64put16(file + 52, 64);
-    x64put16(file + 54, 56);
-    x64put16(file + 56, 0);
-    x64put16(file + 58, 64);
-    x64put16(file + 60, nsec);
-    x64put16(file + 62, 9);
-    FILE *outf = fopen(path, "wb");
-    bool ok = outf && fwrite(file, 1, total, outf) == total && fclose(outf) == 0;
+    uint32_t cap = x64align(len, 8);
+    len = cap;
+    uint8_t *file = calloc(1, cap);
+    if (!file) cf_die(0, "cannot allocate x86-64 ELF object");
+    if (g_cf.jit_len) memcpy(file + sec[X_TEXT].offset, g_cf.jit_buf, g_cf.jit_len);
+    if (g_cf.str_used) memcpy(file + sec[X_RODATA].offset, g_cf.str_pool, g_cf.str_used);
+    if (obj.data.size) memcpy(file + sec[X_DATA].offset, obj.data.buf, obj.data.size);
+    x64elf_text_relocs(&obj, file + sec[X_TEXT].offset, (Elf64_Rela *)(file + sec[X_RELA_TEXT].offset));
+    x64elf_data_relocs(&obj, &obj.data, (Elf64_Rela *)(file + sec[X_RELA_DATA].offset));
+    if (obj.tls.size) {
+        memcpy(file + sec[X_TDATA].offset, obj.tls.buf, obj.tls.size);
+        x64elf_data_relocs(&obj, &obj.tls, (Elf64_Rela *)(file + sec[X_RELA_TDATA].offset));
+    }
+    for (unsigned i = 0; CF_DEBUG && i < DW_SECTIONS; i++) {
+        obj.symbols[debug_sym + i].st_shndx = nbase + i;
+        DwarfSection *s = &dw.section[i];
+        if (!s->count) continue;
+        CfElfSectionInfo *r = &sec[debug_rela[i]];
+        r->info = nbase + i;
+        Elf64_Rela *rel = (Elf64_Rela *)(file + r->offset);
+        for (unsigned j = 0; j < s->count; j++) {
+            DwarfRef ref = s->refs[j];
+            bool code = ref.target == DW_TEXT;
+            uint32_t sym = code ? X_TEXT : debug_sym + ref.target;
+            unsigned type = code ? R_X86_64_64 : R_X86_64_32;
+            uint32_t addend = code ? g_cf.cores[ref.core].jit_offset + ref.addend : 0;
+            rel[j] = (Elf64_Rela){ref.offset, ELF64_R_INFO(sym, type), addend};
+            if (code) cf_dwarf_patch(s, ref.offset, 0, 8);
+        }
+    }
+    sec[X_SYMTAB].size = obj.nsym * sizeof(Elf64_Sym);
+    sec[X_SYMTAB].offset = x64append(&file, &len, &cap, obj.symbols, sec[X_SYMTAB].size);
+    sec[X_STRTAB].size = obj.length;
+    sec[X_STRTAB].offset = x64append(&file, &len, &cap, obj.strings, obj.length);
+    Elf64_Ehdr hdr = {
+        .e_ident = {ELFMAG0, ELFMAG1, ELFMAG2, ELFMAG3, ELFCLASS64, ELFDATA2LSB, EV_CURRENT, cf_elf_osabi_byte()},
+        .e_type = ET_REL, .e_machine = EM_X86_64, .e_version = EV_CURRENT,
+        .e_ehsize = sizeof(Elf64_Ehdr), .e_shentsize = sizeof(Elf64_Shdr)
+    };
+    size_t size = len;
+    cf_dwarf_elf_append(CF_DEBUG ? &dw : NULL, &file, &size, sec, nbase, true, false,
+                        &hdr.e_shoff, &hdr.e_shnum, &hdr.e_shstrndx);
+    memcpy(file, &hdr, sizeof(hdr));
+    ok = cf_write_file(path, file, size);
     if (!ok) fprintf(stderr, "cfabric: cannot write '%s'\n", path);
-    free(file); free(text); free(data); free(trel); free(drel); free(map);
-    for (uint32_t i = 0; i < nsym; i++) free(syms[i].name);
-    for (uint32_t i = 0; i < 4; i++) free((char *)NULL);
-    free(syms); free(agg_sym_idx); free(sym_name_off); free(strtab);
-    x64_free_agg(&agg);
+    free(file);
+done:
+    cf_dwarf_free(&dw);
+    free(obj.symbols); free(obj.strings); free(obj.cores);
+    free(obj.data.buf); free(obj.data.ptrs); free(obj.tls.buf); free(obj.tls.ptrs);
     return ok ? 0 : 1;
 }
 

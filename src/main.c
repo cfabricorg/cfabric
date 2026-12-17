@@ -1286,6 +1286,15 @@ static int write_hosted_object(const char *path) {
     return result;
 }
 
+/* During a system link the assembler can split C functions and data into
+ * individual ELF sections for --gc-sections. Keep debug ranges together. */
+static int write_link_object(const char *path, CfLanguage lang) {
+    if (lang == CF_LANG_C && g_cf.target_arch == ARCH_X64 && !uses_macho_objects() &&
+        (g_cf.cli_flags & CLI_GC_FUNCTIONS) && !CF_DEBUG)
+        return assemble_hosted_object(path);
+    return write_hosted_object(path);
+}
+
 static void require_native_package(const char *name) {
     if (cf_pkg_config_has(g_cf.packages, name)) return;
     if (!g_cf.packages) g_cf.packages = cf_pkg_config_new();
@@ -1365,6 +1374,20 @@ static void hosted_pending_begin(HostedPending *p, const char *input, const char
     memset(p, 0, sizeof(*p));
     p->rt_core = rt_core;
     p->lang = lang;
+    /* Only the self-contained x86-64 executable writers apply image fixups.
+     * Programs sent to the host linker need relocatable references instead. */
+    if ((g_cf.cli_flags & CLI_HOSTED_EXE) && !cf_target_windows() &&
+        (g_cf.target_arch != ARCH_ARM64 || uses_macho_objects() ||
+         (g_cf.cli_flags & CLI_GC_FUNCTIONS) || self_contained_elf_arm64_exe())) {
+        bool self_x64 = lang == CF_LANG_C && !rt_core && !g_self_contained_shared &&
+                        (self_contained_macho_x64_exe() || self_contained_elf_x64_exe()) &&
+                        !(g_cf.cli_flags & CLI_GC_FUNCTIONS) &&
+                        !(g_cf.par_threads > 0 && !g_cf.par_unroll);
+        if (!self_x64) {
+            g_cf.cli_flags &= ~CLI_HOSTED_EXE;
+            g_cf.cli_flags |= CLI_HOSTED_OBJ;
+        }
+    }
 #ifdef __APPLE__
     if (object || !output || lang != CF_LANG_C) return;
     if (rt_core) return;   /* the CORE unit is a second object, unknown here */
@@ -1434,10 +1457,7 @@ static int write_hosted(const char *input, const char *output, bool object,
                         HostedPending *pending) {
     check_debug_output(output);
     bool pre = (pending && pending->active && !object);
-    bool self_lang_c = (g_cf.cli_flags & CLI_INLINE_CODE)
-        ? (g_language == CF_LANG_AUTO || g_language == CF_LANG_C)
-        : input_language(input) == CF_LANG_C;
-    bool self_ok = self_lang_c && !(pending && pending->rt_core);
+    bool self_ok = pending && pending->lang == CF_LANG_C && !pending->rt_core;
     bool shared_image = !object && self_ok && self_contained_macho_exe() && g_self_contained_shared;
     bool x64_shared_image = !object && self_ok && self_contained_macho_x64_exe() &&
                             g_self_contained_shared;
@@ -1454,10 +1474,9 @@ static int write_hosted(const char *input, const char *output, bool object,
                         g_self_contained_shared;
     bool elf_image = !object && self_ok && self_contained_elf_arm64_exe() && !shared_image && !elf_shared &&
                      !(g_cf.par_threads > 0 && !g_cf.par_unroll);
-    bool x64_image = !object && self_ok && self_contained_macho_x64_exe() && !shared_image &&
-                     !elf_image && !(g_cf.par_threads > 0 && !g_cf.par_unroll);
-    bool elf_x64 = !object && self_ok && self_contained_elf_x64_exe() && !shared_image &&
-                   !(g_cf.par_threads > 0 && !g_cf.par_unroll);
+    /* Match the fixup mode selected by hosted_pending_begin. */
+    bool x64_image = !object && (g_cf.cli_flags & CLI_HOSTED_EXE) && self_contained_macho_x64_exe();
+    bool elf_x64 = !object && (g_cf.cli_flags & CLI_HOSTED_EXE) && self_contained_elf_x64_exe();
     bool macho_image = !object && self_ok && self_contained_macho_exe() &&
                        !(g_cf.par_threads > 0 && !g_cf.par_unroll);
     if (!object && !shared_image && !x64_shared_image && !x64_image && !elf_image &&
@@ -1589,7 +1608,7 @@ static int write_hosted(const char *input, const char *output, bool object,
 #ifdef __APPLE__
         bool link_done = false;
 #endif
-        rc = write_hosted_object(object_path);
+        rc = write_link_object(object_path, pending ? pending->lang : CF_LANG_AUTO);
         if (CF_DEBUG) cf_debug_end();
         char core_object[PATH_MAX + sizeof("/cf_rt_core.o")] = "";
         if (rc == 0 && pending && pending->rt_core)
@@ -1727,7 +1746,7 @@ static pid_t start_link_input(const char *source, const char *object, bool paral
 #if CF_FRONTEND_V
     if (language == CF_LANG_V && !write_v_link_manifest(object)) _exit(1);
 #endif
-    _exit(write_hosted_object(object));
+    _exit(write_link_object(object, language));
 }
 
 static int link_native(char *const inputs[], int count, const char *output, bool shared, int jobs) {
@@ -2889,7 +2908,7 @@ int main(int argc, char **argv) {
     if (shared && (self_contained_macho_exe() || self_contained_macho_x64_exe() ||
                    self_contained_elf_arm64_exe() || self_contained_elf_x64_exe() ||
                    self_contained_elf_x86_exe() || self_contained_elf32_exe()) &&
-        native_inputs && native_count == 1 &&
+        native_inputs && native_count == 1 && !is_link_artifact(native_inputs[0]) &&
         !link_mode && !(g_cf.cli_flags & (CLI_HOSTED_OBJ | CLI_INLINE_CODE | CLI_EMIT_ONLY)) &&
         input_language(native_inputs[0]) == CF_LANG_C) {
         input_arg = native_inputs[0];
@@ -3109,19 +3128,6 @@ int main(int argc, char **argv) {
      * Let the host linker keep only the runtime code the executable reaches. */
     if (rt_lang == CF_LANG_TS && (g_cf.cli_flags & CLI_HOSTED_EXE) && !cf_target_windows())
         g_cf.cli_flags |= CLI_GC_FUNCTIONS;
-
-    /* The requested output kind is still tracked by object. */
-    if ((g_cf.cli_flags & CLI_HOSTED_EXE) && !cf_target_windows() &&
-        (g_cf.target_arch != ARCH_ARM64 || uses_macho_objects() ||
-         (g_cf.cli_flags & CLI_GC_FUNCTIONS) || self_contained_elf_arm64_exe())) {
-        bool self_x64 = (self_contained_macho_x64_exe() || self_contained_elf_x64_exe()) && !shared &&
-                        !(g_cf.cli_flags & CLI_GC_FUNCTIONS) &&
-                        !(g_cf.par_threads > 0 && !g_cf.par_unroll);
-        if (!self_x64) {
-            g_cf.cli_flags &= ~CLI_HOSTED_EXE;
-            g_cf.cli_flags |= CLI_HOSTED_OBJ;
-        }
-    }
 #endif
 
     /* Batched TS programs can fill more than a single IR unit's slab.

@@ -20,8 +20,10 @@ def main():
 #include <stdlib.h>
 #include <string.h>
 int g = 5;
+extern void _exit(int);
 int cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
 int main(int argc, char **argv) {
+    if (argc < 0) _exit(1);
     int v[3] = {3, 1, 2};
     qsort(v, 3, sizeof(int), cmp);
     char *p = malloc(16);
@@ -162,11 +164,13 @@ def check_rv64_object():
         src = os.path.join(td, "o.c")
         obj = os.path.join(td, "o.o")
         with open(src, "w") as f:
-            f.write("int g = 7;\nstatic int s = 3;\nint arr[2] = {1, 2};\n"
+            # Use an actual external symbol for the GOT relocation. The
+            # compiler can inline add() and address local data directly.
+            f.write("extern int bonus;\nint g = 7;\nstatic int s = 3;\nint arr[2] = {1, 2};\n"
                     "const char *name = \"rv64\";\n"
                     "int add(int a, int b) { return a + b + g + s; }\n"
                     "int (*fp)(int, int) = add;\n"
-                    "int main(void) { return add(arr[0], arr[1]) + fp(1, 2) + 10"
+                    "int main(void) { return add(arr[0], arr[1]) + fp(1, 2) + bonus"
                     " + (name[0] == 'r' ? 0 : 10); }\n")
         env = dict(os.environ, PATH="/nonexistent")
         r = subprocess.run([CF, "--target=riscv64-linux", "-c", "-o", obj, src],
@@ -196,10 +200,10 @@ def check_rv64_object():
         assert shdrs[5][5] % 24 == 0 and shdrs[5][5] > 0
         assert shdrs[6][5] >= 24
         if readelf:
-            ro = subprocess.run([readelf, "-r", obj], capture_output=True, text=True).stdout
+            ro = subprocess.run([readelf, "-Wr", obj], capture_output=True, text=True).stdout
             assert "R_RISCV_PCREL_HI20" in ro, ro
             assert "R_RISCV_PCREL_LO12_I" in ro, ro
-            assert "R_RISCV_GOT_HI20" in ro, ro
+            assert any("R_RISCV_GOT_HI20" in line and "bonus" in line for line in ro.splitlines()), ro
             assert "R_RISCV_64" in ro, ro
         # Optional end-to-end link + QEMU system smoke test when a bare-metal
         # RISC-V toolchain and emulator are installed.
@@ -215,7 +219,8 @@ def check_rv64_object():
                 f.write(".section .text.start\n.globl _start\n_start:\n"
                         " la sp, stack_top\n call main\n li t0, 0x10000000\n"
                         " addi t1, a0, 48\n sb t1, 0(t0)\n li t2, 10\n sb t2, 0(t0)\n"
-                        "1: j 1b\n.section .bss\n.align 4\n.space 4096\nstack_top:\n")
+                        "1: j 1b\n.data\n.globl bonus\nbonus: .word 10\n"
+                        ".section .bss\n.align 4\n.space 4096\nstack_top:\n")
             with open(lds, "w") as f:
                 f.write("ENTRY(_start)\nSECTIONS {\n . = 0x80000000;\n"
                         " .text : { *(.text.start) *(.text .text.*) }\n"
@@ -291,21 +296,43 @@ def check_i386_hosted():
 
 def check_x64_object():
     readelf = shutil.which("llvm-readelf") or shutil.which("readelf")
-    if not readelf:
-        return
     with tempfile.TemporaryDirectory() as td:
         src = os.path.join(td, "obj.c")
         obj = os.path.join(td, "obj.o")
         with open(src, "w") as f:
-            f.write("#include <stdio.h>\nint g = 3;\nint f(int x) { return x + g; }\n"
+            f.write("#include <stdio.h>\nstatic int g = 3;\nint f(int x) { return x + g; }\n"
                     "int main(void) { printf(\"%d\\n\", f(2)); return 0; }\n")
         r = subprocess.run([CF, "--target=x86_64-linux", "-c", "-o", obj, src],
                            env=dict(os.environ, PATH="/nonexistent"), capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
         b = open(obj, "rb").read()
         assert b[:4] == b"\x7fELF" and b[4] == 2 and struct.unpack_from("<H", b, 16)[0] == 1
-        out = subprocess.run([readelf, "--relocations", obj], capture_output=True, text=True).stdout
-        assert "R_X86_64_GOTPCREL" in out and "R_X86_64_PC32" in out, out
+        shoff = struct.unpack_from("<Q", b, 40)[0]
+        shentsize, shnum = struct.unpack_from("<HH", b, 58)
+        sections = [struct.unpack_from("<IIQQQQIIQQ", b, shoff + i * shentsize)
+                    for i in range(shnum)]
+        symtab, = [sh for sh in sections if sh[1] == 2]  # SHT_SYMTAB
+        off, size, _, first_global, _, entsize = symtab[4:]
+        assert entsize == 24 and b[off:off + entsize] == bytes(entsize)
+        assert 1 < first_global < size // entsize
+        for i in range(size // entsize):
+            binding = b[off + i * entsize + 4] >> 4
+            assert (binding == 0) == (i < first_global), (i, binding, first_global)
+        if readelf:
+            out = subprocess.check_output([readelf, "-Wr", obj], text=True)
+            assert "R_X86_64_GOTPCREL" in out and "R_X86_64_PC32" in out, out
+
+        # Both TLS and DWARF need relocations even without a host assembler.
+        with open(src, "w") as f:
+            f.write("_Thread_local int slot = 6;\nint step(void) { return ++slot; }\n")
+        r = subprocess.run([CF, "--target=x86_64-linux", "-g", "-c", "-o", obj, src],
+                           env=dict(os.environ, PATH="/nonexistent"), capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        b = open(obj, "rb").read()
+        assert b".tdata\0" in b and b".rela.debug_line\0" in b
+        if readelf:
+            out = subprocess.check_output([readelf, "-Wr", obj], text=True)
+            assert any("R_X86_64_GOTTPOFF" in line and "slot" in line for line in out.splitlines()), out
 
 
 def check_debug_target(target):
@@ -372,6 +399,7 @@ def check_target(target, want_machine, want_interp, reloc_type, source):
         assert interp == want_interp, interp
         assert dynamic and len(loads) >= 2
         assert any(f & 1 for f, *_ in loads) and any(f & 2 for f, *_ in loads)
+        assert all(f & 2 or filesz == memsz for f, _, _, filesz, memsz in loads)
         assert any(v <= entry < v + filesz for _, _, v, filesz, _ in loads)
 
         def v2o(addr):
@@ -409,10 +437,22 @@ def check_target(target, want_machine, want_interp, reloc_type, source):
             assert name and name != "libc.so.6"
             got_relocs.append((r_offset, name))
         got_names = {n for _, n in got_relocs}
-        for want in ("printf", "malloc", "free", "qsort", "strcpy", "__libc_start_main"):
+        for want in ("printf", "malloc", "free", "qsort", "strcpy", "__libc_start_main", "_exit"):
             assert want in got_names, (want, got_names)
         for addr, _ in got_relocs:
             v2o(addr)  # GOT slots must lie in a file-backed load segment.
+
+        # A fresh --link output must also be runnable without a separate chmod.
+        helper = os.path.join(td, "helper.c")
+        linked = os.path.join(td, "linked")
+        with open(helper, "w") as f:
+            f.write("int helper(void) { return 42; }\n")
+        with open(src, "w") as f:
+            f.write("int helper(void); int main(void) { return helper() != 42; }\n")
+        r = subprocess.run([CF, "--target=" + target, "--link", "-o", linked, src, helper],
+                           env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        assert os.stat(linked).st_mode & 0o100, target
     return 0
 
 

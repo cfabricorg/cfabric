@@ -383,13 +383,14 @@ void cf_dwarf_elf_append(const CfDwarf *dw, uint8_t **file, size_t *file_size,
                          const CfElfSectionInfo *base, unsigned nbase, bool is64,
                          bool big_endian, uint64_t *shoff, uint16_t *shnum,
                          uint16_t *shstrndx) {
-    unsigned ntotal = nbase + DW_SECTIONS + 1; /* NULL/base + debug + shstrtab */
+    unsigned ndebug = dw ? DW_SECTIONS : 0;
+    unsigned ntotal = nbase + ndebug + 1; /* NULL/base + debug + shstrtab */
     CfElfSectionInfo *sec = calloc(ntotal, sizeof(*sec));
     uint32_t *nameoff = calloc(ntotal, sizeof(*nameoff));
     if (!sec || !nameoff) cf_die(0, "cannot allocate ELF section table");
     for (unsigned i = 0; i < nbase; i++) sec[i] = base[i];
     size_t cur = dwarf_align(*file_size, 8);
-    for (unsigned i = 0; i < DW_SECTIONS; i++) {
+    for (unsigned i = 0; i < ndebug; i++) {
         CfElfSectionInfo *s = &sec[nbase + i];
         s->name = cf_dwarf_names[i];
         s->type = 1; /* SHT_PROGBITS */
@@ -398,7 +399,7 @@ void cf_dwarf_elf_append(const CfDwarf *dw, uint8_t **file, size_t *file_size,
         s->addralign = 1;
         cur += s->size;
     }
-    unsigned shstr_idx = nbase + DW_SECTIONS;
+    unsigned shstr_idx = nbase + ndebug;
     sec[shstr_idx].name = ".shstrtab";
     sec[shstr_idx].type = 3; /* SHT_STRTAB */
     sec[shstr_idx].offset = cur;
@@ -425,7 +426,7 @@ void cf_dwarf_elf_append(const CfDwarf *dw, uint8_t **file, size_t *file_size,
         memcpy(strtab + off, sec[i].name, n);
         off += (uint32_t)n;
     }
-    for (unsigned i = 0; i < DW_SECTIONS; i++)
+    for (unsigned i = 0; i < ndebug; i++)
         if (dw->section[i].size)
             memcpy(grown + sec[nbase + i].offset, dw->section[i].bytes,
                    dw->section[i].size);
@@ -443,15 +444,21 @@ void cf_dwarf_elf_append(const CfDwarf *dw, uint8_t **file, size_t *file_size,
 }
 
 int cf_dwarf_elf_companion(const char *path, const CfDwarf *dw, bool is64,
-                           bool big_endian, uint16_t machine, uint32_t etype) {
+                           bool big_endian, uint16_t machine, uint32_t etype,
+                           uint64_t text_addr, uint64_t text_size) {
     unsigned ehsize = is64 ? 64 : 52;
     uint8_t *file = calloc(1, ehsize);
     if (!file) cf_die(0, "cannot allocate ELF debug companion");
     size_t size = ehsize;
-    CfElfSectionInfo zero = {0};
+    /* addr2line looks up PCs in allocated sections. SHT_NOBITS describes
+     * the executable's address range without duplicating its code. */
+    CfElfSectionInfo base[] = {
+        {0},
+        {".text", 8, 6, text_addr, 0, text_size, 16, 0, 0, 0},
+    };
     uint64_t shoff = 0;
     uint16_t shnum = 0, shstrndx = 0;
-    cf_dwarf_elf_append(dw, &file, &size, &zero, 1, is64, big_endian,
+    cf_dwarf_elf_append(dw, &file, &size, base, 2, is64, big_endian,
                         &shoff, &shnum, &shstrndx);
     static const uint8_t ident[16] = {0x7f, 'E', 'L', 'F', 2, 1, 1, 0};
     memcpy(file, ident, 7);

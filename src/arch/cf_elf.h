@@ -36,6 +36,7 @@ typedef uint64_t Elf64_Off;
 #define ELFOSABI_OPENBSD 12
 
 #define ET_REL 1
+#define EM_X86_64 62
 #define EM_AARCH64 183
 
 #define SHT_NULL 0
@@ -75,6 +76,12 @@ typedef uint64_t Elf64_Off;
 #define ELF64_R_SYM(i)      ((i) >> 32)
 #define ELF64_R_TYPE(i)     ((i) & 0xffffffff)
 #define ELF64_R_INFO(s, t)  ((((Elf64_Xword)(s)) << 32) + ((t) & 0xffffffff))
+
+#define R_X86_64_64 1
+#define R_X86_64_PC32 2
+#define R_X86_64_GOTPCREL 9
+#define R_X86_64_32 10
+#define R_X86_64_GOTTPOFF 22
 
 #define R_AARCH64_ABS64 257
 #define R_AARCH64_ABS32 258

@@ -95,12 +95,13 @@ unsigned cfrt_lisp_vm(unsigned *code, unsigned count) {
         } else if (op == LISP_OP_VGET) {
             unsigned index = stack[sp - 1], base = stack[sp - 2];
             unsigned offset = base + index;
-            stack[sp - 2] = offset < LISP_HEAP_WORDS ? heap[offset] : 0u;
+            /* Only the words allocated by VNEW have been initialized. */
+            stack[sp - 2] = offset < heap_used ? heap[offset] : 0u;
             sp = sp - 1;
         } else if (op == LISP_OP_VSET) {
             unsigned value = stack[sp - 1], index = stack[sp - 2], base = stack[sp - 3];
             unsigned offset = base + index;
-            if (offset < LISP_HEAP_WORDS) heap[offset] = value;
+            if (offset < heap_used) heap[offset] = value;
             stack[sp - 3] = value;
             sp = sp - 2;
         } else if (op == LISP_OP_TAILCALL) {

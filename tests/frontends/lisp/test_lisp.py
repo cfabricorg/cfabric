@@ -171,14 +171,20 @@ def check_ir(tmp):
                          ("(+ (& 12 10) (| 1 2) (^ 12 10) (<< 3 4) (>> 48 2))", 77),
                          ("(>> -1 1)", 2147483647),
                          ("(define v (make-vector 4)) (vector-set! v 0 10) (vector-set! v 3 7) (+ (vector-ref v 0) (vector-ref v 3))", 17),
-                         ("(vector-ref (make-vector 3) 9)", 0)):
+                         ("(vector-ref (make-vector 3) 9)", 0),
+                         # A write just beyond the allocated heap must not
+                         # turn a subsequent out-of-range read into a hit.
+                         ("(define v (make-vector 3)) (vector-set! v 3 23) (vector-ref v 3)", 0),
+                         ("(define make (lambda (v) (lambda (i) (vector-ref v i)))) "
+                          "(define v (make-vector 3)) (define get (make v)) "
+                          "(vector-set! v 3 23) (get 3)", 0)):
         direct = compiler("--lang=lisp", "-e", source)
         vm_env = os.environ.copy()
         vm_env["CF_LISP_VM"] = "1"
         vm = subprocess.run([str(CFABRIC), "--lang=lisp", "-e", source], env=vm_env,
                             capture_output=True, text=True, timeout=180)
-        assert direct.stdout == f"{want}\n" and direct.returncode == (want & 0xFF), (source, direct)
-        assert vm.stdout == f"{want}\n" and vm.returncode == (want & 0xFF), (source, vm)
+        assert direct.stdout == f"{want}\n" and direct.returncode == (want & 0xFF), ("direct", source, direct)
+        assert vm.stdout == f"{want}\n" and vm.returncode == (want & 0xFF), ("VM", source, vm)
 
     if not shutil.which("verilator"):
         print("SKIP ir verilog (verilator not installed)")

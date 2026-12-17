@@ -3617,14 +3617,15 @@ void cf_bitstream_emit_arm64(void) {
 #endif
 
 #if (defined(__APPLE__) || defined(__linux__)) && !defined(CF_EMBED)
+/* The ELF and Mach-O image writers share an object model. Decorate public
+ * C symbols for the target, including when cross-compiling. */
+#define ARM_ASM_PREFIX (cf_target_darwin() ? "_" : "")
 #ifdef __APPLE__
-#define ARM_ASM_PREFIX "_"
 /* Retain named local symbols as relocation targets in large sections. */
 #define ARM_ASM_LOCAL "l"
 /* Mach-O PAGE relocations carry a signed 24-bit addend. */
 #define ARM_ASM_STRING_SPAN (1u << 23)
 #else
-#define ARM_ASM_PREFIX ""
 #define ARM_ASM_LOCAL ".L"
 #endif
 
@@ -3664,13 +3665,11 @@ static const char *object_extern_name(const ExternFn *symbol, const char **prefi
         *prefix = "";
         return g_cf.str_pool + symbol->asm_label - 1;
     }
-#ifdef __APPLE__
-    if (symbol->is_var) {
+    if (cf_target_darwin() && symbol->is_var) {
         if (strcmp(symbol->name, "stdin") == 0) return "__stdinp";
         if (strcmp(symbol->name, "stdout") == 0) return "__stdoutp";
         if (strcmp(symbol->name, "stderr") == 0) return "__stderrp";
     }
-#endif
     return symbol->name;
 }
 

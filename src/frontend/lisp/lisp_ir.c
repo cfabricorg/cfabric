@@ -393,10 +393,10 @@ static uint16_t lir_vnew(IPCore *core, LirProgram *p, uint16_t n) {
     return base;
 }
 
-/* vector-ref/set! with an unsigned bounds check against the heap size. */
+/* Match the VM: only words allocated by make-vector are accessible. */
 static uint16_t lir_vget(IPCore *core, LirProgram *p, uint16_t base, uint16_t index) {
     uint16_t offset = lir_node(OP_ADD, FLAG_PURE, 0, base, index, WIRE_NONE, 0);
-    uint16_t limit = lir_const32(LISP_HEAP_WORDS);
+    uint16_t limit = lir_global_word_load(p, LIR_HEAP_USED_OFF(p));
     uint16_t out = lir_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_HS, offset, limit,
                             WIRE_NONE, 0);
     uint16_t zero = lir_const32(0);
@@ -418,7 +418,7 @@ static uint16_t lir_vget(IPCore *core, LirProgram *p, uint16_t base, uint16_t in
 
 static uint16_t lir_vset(LirProgram *p, uint16_t base, uint16_t index, uint16_t value) {
     uint16_t offset = lir_node(OP_ADD, FLAG_PURE, 0, base, index, WIRE_NONE, 0);
-    uint16_t limit = lir_const32(LISP_HEAP_WORDS);
+    uint16_t limit = lir_global_word_load(p, LIR_HEAP_USED_OFF(p));
     uint16_t out = lir_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_HS, offset, limit,
                             WIRE_NONE, 0);
     uint32_t done = cf_new_label(0);

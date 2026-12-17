@@ -25,7 +25,8 @@ def lines(output, source):
     if DWARF:
         run(DWARF, "--verify", output)
         dump = run(DWARF, "--debug-line", output)
-        records = re.findall(r"^0x([0-9a-f]+)\s+(\d+)\s+.*is_stmt", dump, re.M)
+        # end_sequence marks the first PC outside this function's range.
+        records = re.findall(r"^0x([0-9a-f]+)\s+(\d+)\s+.*is_stmt(?!.*end_sequence)", dump, re.M)
     else:
         dump = run("readelf", "--debug-dump=decodedline", output)
         records = [(pc or '0', line) for line, pc in

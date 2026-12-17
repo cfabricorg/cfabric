@@ -173,14 +173,14 @@ unsigned cfrt_lisp_vm_capture(unsigned *code, unsigned count) {
             unsigned index = (unsigned)lisp_untag(stack[sp - 1]);
             unsigned base = (unsigned)lisp_untag(stack[sp - 2]);
             unsigned offset = base + index;
-            stack[sp - 2] = offset < LISP_HEAP_WORDS ? heap[offset] : 0u;
+            stack[sp - 2] = offset < heap_used ? heap[offset] : 0u;
             sp = sp - 1;
         } else if (op == LISP_OP_VSET) {
             unsigned value = stack[sp - 1];
             unsigned index = (unsigned)lisp_untag(stack[sp - 2]);
             unsigned base = (unsigned)lisp_untag(stack[sp - 3]);
             unsigned offset = base + index;
-            if (offset < LISP_HEAP_WORDS) heap[offset] = value;
+            if (offset < heap_used) heap[offset] = value;
             stack[sp - 3] = value;
             sp = sp - 2;
         } else if (op == LISP_OP_RET) {

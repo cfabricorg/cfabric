@@ -1414,7 +1414,6 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
                 return 1;
             }
             const char *nm = mx_sym_name(obj, key);
-            if (nm && nm[0] == '_') nm++;
             int idx = ELF_IMPORT(nm, key);
             if (r.r_type == ARM64_RELOC_BRANCH26) imports[idx].stub = true;
             else if (r.r_type != ARM64_RELOC_GOT_LOAD_PAGE21 &&
@@ -1531,9 +1530,7 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
     }
     for (uint32_t i = 0; i < nexports; i++) {
         exp_name_off[i] = (uint32_t)dynstr.len;
-        const char *nm = mx_sym_name(obj, exp_sym[i]);
-        if (nm[0] == '_') nm++;
-        mx_put_cstr(&dynstr, nm);
+        mx_put_cstr(&dynstr, mx_sym_name(obj, exp_sym[i]));
     }
     static const char *const var_names[3] = {"environ", "__progname", "__ps_strings"};
     uint32_t nvars = freebsd_entry ? 2u : (netbsd_entry ? 3u : 0u);
@@ -1621,6 +1618,7 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
     uint32_t rel_next = 0;
     if (!rel_offset || !rel_addend) cf_die(0, "out of memory");
 
+    bool ok = false;
     /* Apply local relocations in all file-backed sections. */
     for (unsigned si = 0; si < M_SECTION_COUNT; si++) {
         MachSection *sec = &obj->sections[si];
@@ -1647,9 +1645,7 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
             else if (!have_sym) {
                 if (!r.r_symbolnum || r.r_symbolnum > M_SECTION_COUNT) {
                     fprintf(stderr, "cfabric: bad local ELF relocation\n");
-                    free(file); free(sym_import); free(imports); free(name_off);
-                    free(dynstr.p);
-                    return 1;
+                    goto done;
                 }
                 S = sec_addr[r.r_symbolnum - 1];
             }
@@ -1671,13 +1667,13 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
             case ARM64_RELOC_BRANCH26: {
                 uint64_t target;
                 if (imp) {
-                    if (imp_idx < 0) { fprintf(stderr, "cfabric: missing ELF import\n"); return 1; }
+                    if (imp_idx < 0) { fprintf(stderr, "cfabric: missing ELF import\n"); goto done; }
                     target = stubs_va + imports[imp_idx].stub_off;
                 } else target = S + (uint64_t)addend;
                 int64_t delta = (int64_t)target - (int64_t)P;
                 if (delta & 3) {
                     fprintf(stderr, "cfabric: unaligned ELF branch relocation\n");
-                    return 1;
+                    goto done;
                 }
                 uint32_t insn;
                 memcpy(&insn, loc, 4);
@@ -1690,7 +1686,7 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
                 uint64_t target;
                 if (r.r_type == ARM64_RELOC_GOT_LOAD_PAGE21) {
                     if (imp) {
-                        if (imp_idx < 0) { fprintf(stderr, "cfabric: missing ELF GOT entry\n"); return 1; }
+                        if (imp_idx < 0) { fprintf(stderr, "cfabric: missing ELF GOT entry\n"); goto done; }
                         target = got_va + (uint32_t)imp_idx * 8u;
                     } else {
                         target = S + (uint64_t)addend;
@@ -1708,7 +1704,7 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
             case ARM64_RELOC_GOT_LOAD_PAGEOFF12: {
                 uint64_t target;
                 if (r.r_type == ARM64_RELOC_GOT_LOAD_PAGEOFF12 && imp) {
-                    if (imp_idx < 0) { fprintf(stderr, "cfabric: missing ELF GOT entry\n"); return 1; }
+                    if (imp_idx < 0) { fprintf(stderr, "cfabric: missing ELF GOT entry\n"); goto done; }
                     target = got_va + (uint32_t)imp_idx * 8u;
                 } else target = S + (uint64_t)addend;
                 mx_patch_lo12(loc, (uint32_t)(target & 0xfffu));
@@ -1716,7 +1712,7 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
             }
             default:
                 fprintf(stderr, "cfabric: unsupported ELF relocation type %u\n", r.r_type);
-                return 1;
+                goto done;
             }
         }
     }
@@ -1724,10 +1720,10 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
     /* Entry stubs: Linux hands off to __libc_start_main, BSD replicates crt1
      * startup and calls the OS-specific libc entry helper. */
     if (!shared) {
-        int main_id = mx_find_sym(obj, "_main", true);
+        int main_id = mx_find_sym(obj, "main", true);
         if (main_id < 0) {
             fprintf(stderr, "cfabric: --exe requires main()\n");
-            return 1;
+            goto done;
         }
         uint64_t main_va = mx_sym_value(obj, (uint32_t)main_id, sec_addr);
         uint8_t *entry = file + text_off_file + entry_rel;
@@ -1884,7 +1880,6 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
             nm = imports[idx - 1].name;
         } else if (idx <= nimports + nexports) {
             nm = mx_sym_name(obj, exp_sym[idx - 1 - nimports]);
-            if (nm[0] == '_') nm++;
         } else {
             nm = var_names[idx - 1 - nimports - nexports];
         }
@@ -1960,10 +1955,9 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
     }
 
     /* Program headers and ELF header. */
-    bool bsd_target = cf_target_bsd();
-    uint64_t rx_memsz = bsd_target ? rx_seg_end : mx_align(rx_seg_end, page);
+    /* Padding to the next page is not BSS. Loaders cannot zero-fill RX pages. */
     if (shared) {
-        elf_phdr(file + 64 + 0 * 56, 1, 5, 0, 0, rx_seg_end, rx_memsz, page);
+        elf_phdr(file + 64 + 0 * 56, 1, 5, 0, 0, rx_seg_end, rx_seg_end, page);
         elf_phdr(file + 64 + 1 * 56, 1, 6, data_off_file, rw_va, rw_file_size,
                  rw_memsz, page);
         elf_phdr(file + 64 + 2 * 56, 2, 6, data_off_file + dynamic_rel, dynamic_va,
@@ -1977,8 +1971,7 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
         }
         elf_phdr(file + 64 + pi++ * 56, 3, 4, interp_off, base + interp_off,
                  interp_size, interp_size, 1);
-        elf_phdr(file + 64 + pi++ * 56, 1, 5, 0, base, rx_seg_end,
-                 rx_memsz, page);
+        elf_phdr(file + 64 + pi++ * 56, 1, 5, 0, base, rx_seg_end, rx_seg_end, page);
         elf_phdr(file + 64 + pi++ * 56, 1, 6, data_off_file, rw_va, rw_file_size,
                  rw_memsz, page);
         elf_phdr(file + 64 + pi++ * 56, 2, 6, data_off_file + dynamic_rel, dynamic_va,
@@ -2039,27 +2032,22 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
         elf_put16(eh + 60, shnum);
         elf_put16(eh + 62, shstr);
     }
-    FILE *out = fopen(path, "wb");
-    if (!out) {
-        fprintf(stderr, "cfabric: cannot create '%s'\n", path);
-        free(file); free(sym_import); free(imports); free(name_off);
-        free(dynstr.p);
-        return 1;
-    }
-    bool ok = fwrite(file, 1, (size_t)file_size, out) == (size_t)file_size &&
-              fclose(out) == 0;
+    ok = cf_write_file(path, file, (size_t)file_size);
     if (ok && debug_split)
-        ok = cf_dwarf_elf_companion(dpath, dbg, true, false, 183, shared ? 3 : 2) == 0;
+        ok = cf_dwarf_elf_companion(dpath, dbg, true, false, 183, shared ? 3 : 2,
+                                    text_va, text_size) == 0;
+    if (!ok) fprintf(stderr, "cfabric: cannot write '%s'\n", path);
+done:
     free(file);
     free(sym_import);
     free(imports);
     free(name_off);
+    free(exp_sym);
+    free(exp_name_off);
+    free(rel_offset);
+    free(rel_addend);
     free(dynstr.p);
-    if (!ok) {
-        fprintf(stderr, "cfabric: short write to '%s'\n", path);
-        return 1;
-    }
-    return 0;
+    return ok ? 0 : 1;
 }
 
 int cf_arm64_write_elf_executable(const char *path) {

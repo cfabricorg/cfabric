@@ -36,12 +36,11 @@ void arm32_emit16(Arm32Buf *b, uint16_t hw) {
 
 bool arm32_enc_imm(uint32_t value, uint32_t *imm12) {
     for (uint32_t rot = 0; rot < 16u; rot++) {
-        uint32_t v = (value << (2u * rot)) | (value >> (32u - 2u * rot));
+        uint32_t v = rot ? (value << (2u * rot)) | (value >> (32u - 2u * rot)) : value;
         if ((v & ~0xFFu) == 0u) {
             *imm12 = (rot << 8) | v;
             return true;
         }
-        if (2u * rot == 0u && value == 0u) { *imm12 = 0; return true; }
     }
     return false;
 }

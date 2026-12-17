@@ -985,7 +985,7 @@ static bool pass_expand_const_div(IPCore *core) {
                            : (cf_target_ilp32() ? 32u : 64u);
         if ((n.op == OP_SDIV || n.op == OP_SMOD) &&
             is_int_const(n.in1, &d) && d >= 3 && is_pow2(d) < 0 &&
-            d <= (int64_t)((1u << (mag_width - 1u)) - 1u)) {
+            d <= (int64_t)((UINT64_C(1) << (mag_width - 1u)) - 1u)) {
             uint16_t mx = s_caller_map[n.in0];
             int16_t  xslot = (g_cf.nodes[n.in0].op == OP_FFLOP_RD) ? (int16_t)g_cf.nodes[n.in0].imm : -1;
 

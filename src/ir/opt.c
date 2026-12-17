@@ -1420,7 +1420,7 @@ static void pass_const_and_sr(uint32_t start, uint32_t end, uint8_t num_params, 
             n->op = OP_LSR_IMM; n->aux = (uint8_t)(c1 & 63); n->in1 = WIRE_NONE; goto node_done;
         } else if (op == OP_AND) {
             if (k0 && !k1) { uint16_t t = n->in0; n->in0 = n->in1; n->in1 = t; c1 = c0; k1 = true; }
-            if (k1 && (is_pow2(c1 + 1) >= 1 ||
+            if (k1 && ((c1 < INT64_MAX && is_pow2(c1 + 1) >= 1) ||
                        (g_cf.target_arch == ARCH_ARM64 &&
                         cf_arm64_encode_logical_imm((uint64_t)c1, true, NULL, NULL, NULL)))) {
                 n->op = OP_AND_IMM; n->in1 = WIRE_NONE; n->imm = (int32_t)cf_add_const(c1);
