@@ -112,6 +112,10 @@ def main():
                     startup = {"freebsd": "__libc_start1", "netbsd": "_libc_init",
                                "openbsd": "_csu_finish", "dragonfly": "_init_tls"}[osname]
                     assert startup in syms and "__libc_start_main" not in syms, (target, syms)
+                elif osname in ("freebsd", "netbsd", "openbsd"):
+                    startup = {"freebsd": "__libc_start1", "netbsd": "_libc_init",
+                               "openbsd": "_csu_finish"}[osname]
+                    assert startup in syms and "__libc_start_main" not in syms, (target, syms)
                 else:
                     assert "exit" in syms and "__libc_start_main" not in syms, (target, syms)
 

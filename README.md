@@ -185,12 +185,13 @@ make doom-graph DOOM_SRC=/path/to/doomgeneric && open docs/netlist/doom.html
 make CC=clang check            # -Wall -Wextra -Werror build
 make test-portable             # portable differential & regression suites
 make test-par                  # full macOS matrix (concurrent)
+make test-bsd-vm               # optional: boot BSD ELF images under QEMU
 make golden-check              # verify IR/Verilog/Wasm corpus unchanged
 python3 tests/backends/fpga/test_fpga_hls.py # C + Tier-1 Micro + Mimas V2 VGA HLS suite
 python3 tests/backends/fpga/test_fpga_synth.py # Yosys synth_ice40 + nextpnr-ice40 --up5k
 ```
 
-See [`docs/architecture.md`](docs/architecture.md), [`docs/parallelism.md`](docs/parallelism.md), [`docs/compile-parallelism.md`](docs/compile-parallelism.md), and [`docs/copy-and-patch.md`](docs/copy-and-patch.md) for compiler internals.
+See [`docs/architecture.md`](docs/architecture.md), [`docs/parallelism.md`](docs/parallelism.md), [`docs/compile-parallelism.md`](docs/compile-parallelism.md), [`docs/copy-and-patch.md`](docs/copy-and-patch.md), and [`docs/bsd-vm.md`](docs/bsd-vm.md) for compiler internals and the BSD VM runtime suite.
 
 ## License
 

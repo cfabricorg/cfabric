@@ -159,7 +159,7 @@ endif
         test-coverage test-coverage-run \
         test-pdp11 test-pdp11-enc test-pdp11-emu test-pdp11-sav test-pdp11-simh \
         pdp11-example pdp11-mandelbrot pdp11-screenshot \
-        test-windows test-macho test-elf-vm test-bsd-vm test-sqlite test-8086 test-8086-emu test-8086-dosbox 8086-example \
+        test-windows test-macho test-elf-vm test-bsd-vm clean-bsd-vm test-sqlite test-8086 test-8086-emu test-8086-dosbox 8086-example \
         golden golden-check bench bench-rv64 bench-wasm bench-wasm-cfabric \
         bench-examples bench-compile bench-par bench-doom bench-gpu bench-gpu-examples bench-gpu-batch bench-gpu-compile profile-gpu-compile specialize-gpu-compile bench-cpu-gpu-parallel bench-cpu-gpu-parallel-hip bench-gpu-kernels bench-gpu-all-kernels bench-cpu-gpu-matrix bench-pi-digits \
         demo-tigr demo-tigr-window demo-tigr-cocoa demo-tigr-pong \
@@ -759,6 +759,17 @@ test-elf-vm: all
 
 test-bsd-vm: all
 	CF_BSD_VM=1 python3 tests/linker/test_bsd_vm.py
+
+# Remove decompressed BSD VM images and generated seed ISOs while keeping the
+# downloaded archives and extracted OpenBSD libc/ld.so libraries.  The BSD VM
+# runtime suite re-creates the working images on demand.
+clean-bsd-vm:
+	rm -f build/bsdvm/freebsd/freebsd.qcow2 build/bsdvm/freebsd/seed.iso \
+	      build/bsdvm/freebsd-arm64/freebsd.qcow2 build/bsdvm/freebsd-arm64/seed.iso \
+	      build/bsdvm/netbsd/live.img build/bsdvm/netbsd/seed.iso \
+	      build/bsdvm/netbsd-arm64/install.img build/bsdvm/netbsd-arm64/seed.iso \
+	      build/bsdvm/dragonfly/dfly.img build/bsdvm/dragonfly/seed.iso
+	rm -rf build/bsdvm/openbsd/seed build/bsdvm/openbsd-arm64/seed
 
 # Opt-in: build the upstream SQLite amalgamation with CFabric and run a
 # differential smoke test.  Downloads a pinned zip into build/sqlite/ on first

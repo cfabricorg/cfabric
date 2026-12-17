@@ -67,6 +67,42 @@ jobs:
           path: build/fuzz_fail_*.c
           if-no-files-found: ignore
 
+  # Boot CFabric-built self-contained ELF images on real BSD systems under
+  # QEMU (x86-64: FreeBSD, NetBSD, OpenBSD, DragonFly; AArch64: FreeBSD,
+  # NetBSD, OpenBSD).  The compressed VM images are cached between runs; the
+  # cleanup step removes the decompressed working copies before the cache is
+  # saved, keeping the cache to a few gigabytes.
+  bsd-vm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install QEMU, AArch64 firmware and ISO tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang make qemu-system-x86 qemu-system-arm qemu-efi-aarch64 \
+            genisoimage xorriso
+
+      - name: Cache BSD VM images
+        uses: actions/cache@v4
+        with:
+          path: build/bsdvm
+          key: bsdvm-${{ runner.os }}-${{ hashFiles('tests/linker/test_bsd_vm.py') }}-v1
+          restore-keys: |
+            bsdvm-${{ runner.os }}-v1-
+
+      - name: Build cfabric
+        run: make CC=clang all
+
+      - name: BSD VM runtime smoke tests
+        run: make test-bsd-vm
+
+      - name: Keep only cached download archives
+        if: always()
+        run: make clean-bsd-vm || true
+
   # macOS has the Metal toolchain and Homebrew's QEMU/LLVM, so this job can
   # run the optional-target oracles that the Linux PR gate also covers plus
   # the Apple-specific GPU path.

@@ -1298,11 +1298,12 @@ int cf_arm64_link_files(const char *const *paths, int count, const char *out_pat
     return ok ? 0 : 1;
 }
 
-/* --- Linux AArch64 ELF64 executable writer --------------------------------- *
+/* --- AArch64 ELF64 executable writer (Linux and BSD) ----------------------- *
  * Uses the same relocatable object model as the Mach-O writer: the image is a
- * fixed-address ET_EXEC (no PIE relocations needed) with a glibc/musl dynamic
- * dependency, GOT slots filled by R_AARCH64_GLOB_DAT relocations, and an
- * in-process entry stub that hands main() to __libc_start_main. */
+ * fixed-address ET_EXEC (no PIE relocations needed), with a libc dynamic
+ * dependency and GOT slots filled by R_AARCH64_GLOB_DAT relocations.  Linux
+ * entry stubs hand main() to __libc_start_main; FreeBSD, NetBSD and OpenBSD
+ * replicate their crt1 startup and libc entry helpers directly. */
 
 static void elf_put16(uint8_t *p, uint16_t v) { memcpy(p, &v, 2); }
 
@@ -1317,6 +1318,51 @@ static void elf_phdr(uint8_t *p, uint32_t type, uint32_t flags, uint64_t off,
     mx_put64(p + 32, filesz);
     mx_put64(p + 40, memsz);
     mx_put64(p + 48, align);
+}
+
+/* Small AArch64 instruction emitters for the ELF entry stubs. */
+static void elf_a64_mov_imm(uint32_t *w, unsigned *n, unsigned rd, uint64_t val) {
+    for (unsigned hw = 0; hw < 4; hw++) {
+        uint32_t imm = (uint32_t)((val >> (hw * 16)) & 0xffffu);
+        if (hw == 0)
+            w[(*n)++] = 0xD2800000u | ((hw & 3u) << 21) | (imm << 5) | (rd & 31u);
+        else if (imm)
+            w[(*n)++] = 0xF2800000u | ((hw & 3u) << 21) | (imm << 5) | (rd & 31u);
+    }
+}
+static void elf_a64_mov_reg(uint32_t *w, unsigned *n, unsigned rd, unsigned rm) {
+    w[(*n)++] = 0xAA0003E0u | ((rm & 31u) << 16) | (rd & 31u);
+}
+static void elf_a64_add_imm(uint32_t *w, unsigned *n, unsigned rd, unsigned rn, unsigned imm) {
+    w[(*n)++] = 0x91000000u | ((imm & 0xfffu) << 10) | ((rn & 31u) << 5) | (rd & 31u);
+}
+static void elf_a64_add_lsl3(uint32_t *w, unsigned *n, unsigned rd, unsigned rn, unsigned rm) {
+    w[(*n)++] = 0x8B000000u | ((rm & 31u) << 16) | (3u << 10) |
+                ((rn & 31u) << 5) | (rd & 31u);
+}
+static void elf_a64_ldr_x(uint32_t *w, unsigned *n, unsigned rt, unsigned rn, unsigned off) {
+    w[(*n)++] = 0xF9400000u | (((off / 8u) & 0xfffu) << 10) |
+                ((rn & 31u) << 5) | (rt & 31u);
+}
+static void elf_a64_ldr_w(uint32_t *w, unsigned *n, unsigned rt, unsigned rn, unsigned off) {
+    w[(*n)++] = 0xB9400000u | (((off / 4u) & 0xfffu) << 10) |
+                ((rn & 31u) << 5) | (rt & 31u);
+}
+static void elf_a64_str_x(uint32_t *w, unsigned *n, unsigned rt, unsigned rn, unsigned off) {
+    w[(*n)++] = 0xF9000000u | (((off / 8u) & 0xfffu) << 10) |
+                ((rn & 31u) << 5) | (rt & 31u);
+}
+static unsigned elf_a64_cbz_x(uint32_t *w, unsigned *n, unsigned rt) {
+    unsigned at = *n;
+    w[(*n)++] = 0xB4000000u | (rt & 31u);
+    return at;
+}
+static void elf_a64_patch_cbz(uint32_t *w, unsigned at, unsigned target) {
+    w[at] |= (((target - at) & 0x7ffffu) << 5);
+}
+static void elf_a64_bl(uint32_t *w, unsigned *n, uint64_t entry_va, uint64_t target) {
+    int64_t delta = (int64_t)target - (int64_t)(entry_va + (uint64_t)(*n) * 4u);
+    w[(*n)++] = 0x94000000u | ((uint32_t)(delta >> 2) & 0x03ffffffu);
 }
 
 static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared,
@@ -1380,9 +1426,28 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
         }
     }
     bool direct_entry = cf_elf_direct_entry();
-    int start_idx = -1, exit_idx = -1;
+    bool freebsd_entry = !shared && g_cf.target_os == CF_OS_FREEBSD;
+    bool netbsd_entry = !shared && g_cf.target_os == CF_OS_NETBSD;
+    bool openbsd_entry = !shared && g_cf.target_os == CF_OS_OPENBSD;
+    bool bsd_startup = freebsd_entry || netbsd_entry || openbsd_entry;
+    int start_idx = -1, exit_idx = -1, atexit_idx = -1;
     if (!shared) {
-        if (direct_entry) {
+        if (freebsd_entry) {
+            start_idx = ELF_IMPORT("__libc_start1", -1);
+            imports[start_idx].stub = true;
+        } else if (netbsd_entry) {
+            start_idx = ELF_IMPORT("_libc_init", -1);
+            imports[start_idx].stub = true;
+            exit_idx = ELF_IMPORT("exit", -1);
+            imports[exit_idx].stub = true;
+            atexit_idx = ELF_IMPORT("atexit", -1);
+            imports[atexit_idx].stub = true;
+        } else if (openbsd_entry) {
+            start_idx = ELF_IMPORT("_csu_finish", -1);
+            imports[start_idx].stub = true;
+            exit_idx = ELF_IMPORT("exit", -1);
+            imports[exit_idx].stub = true;
+        } else if (direct_entry) {
             exit_idx = ELF_IMPORT("exit", -1);
             imports[exit_idx].stub = true;
         } else {
@@ -1421,7 +1486,7 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
 
     uint32_t code_size = (uint32_t)obj->sections[M_TEXT].header.size;
     uint32_t entry_rel = (code_size + 3u) & ~3u;
-    uint32_t entry_size = shared ? 0u : 48u;
+    uint32_t entry_size = shared ? 0u : (bsd_startup ? 256u : 48u);
     uint32_t stubs_rel = (entry_rel + entry_size + 3u) & ~3u;
     uint32_t text_size = stubs_rel + nstubs * 12u;
     uint32_t const_size = (uint32_t)obj->sections[M_CONST].header.size;
@@ -1430,10 +1495,14 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
     const uint64_t base = shared ? 0 : 0x400000ULL, page = 0x1000u;
     const char *interp = cf_elf_interp_path();
     uint32_t interp_size = (uint32_t)strlen(interp) + 1;
-    uint32_t hdr_size = 64u + (shared ? 4u : 5u) * 56u;
+    uint32_t note_size = freebsd_entry ? 72u :
+                         ((netbsd_entry || openbsd_entry) ? 24u : 0u);
+    uint32_t phnum = shared ? 4u : (note_size ? 7u : 5u);
+    uint32_t hdr_size = 64u + phnum * 56u;
     uint32_t interp_off = hdr_size;
+    uint32_t note_off = mx_align(interp_off + interp_size, 4);
     uint32_t text_off_file = shared ? mx_align(hdr_size, 16)
-                                    : mx_align(hdr_size + interp_size, 16);
+                                    : mx_align(note_off + note_size, 16);
     uint64_t text_va = base + text_off_file;
     if (dbg) cf_dwarf_add_text_base(dbg, text_va);
     const char *dpath = cf_debug_file_path();
@@ -1466,11 +1535,18 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
         if (nm[0] == '_') nm++;
         mx_put_cstr(&dynstr, nm);
     }
+    static const char *const var_names[3] = {"environ", "__progname", "__ps_strings"};
+    uint32_t nvars = freebsd_entry ? 2u : (netbsd_entry ? 3u : 0u);
+    uint32_t var_name_off[3] = {0, 0, 0};
+    for (uint32_t i = 0; i < nvars; i++) {
+        var_name_off[i] = (uint32_t)dynstr.len;
+        mx_put_cstr(&dynstr, var_names[i]);
+    }
     uint32_t dynstr_off = mx_align(const_off_file + const_size, 8);
     uint32_t dynsym_off = mx_align(dynstr_off + (uint32_t)dynstr.len, 8);
-    uint32_t nsyms = nimports + nexports + 1;
+    uint32_t nsyms = 1 + nimports + nexports + nvars;
     uint32_t dynsym_size = nsyms * 24u;
-    uint32_t nbucket = nimports + nexports ? nimports + nexports : 1;
+    uint32_t nbucket = (nimports + nexports + nvars) ? nimports + nexports + nvars : 1;
     uint32_t hash_off = mx_align(dynsym_off + dynsym_size, 8);
     uint32_t hash_size = 8u + nbucket * 4u + nsyms * 4u;
     uint32_t rela_off = mx_align(hash_off + hash_size, 8);
@@ -1480,7 +1556,8 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
     uint32_t data_off_file = mx_align(rx_seg_end, page);
     uint32_t got_size = nimports * 8u;
     uint32_t data_rel = mx_align(got_size, 8);
-    uint32_t dynamic_rel = mx_align(data_rel + data_size, 8);
+    uint32_t exvars_rel = mx_align(data_rel + data_size, 8);
+    uint32_t dynamic_rel = mx_align(exvars_rel + nvars * 8u, 8);
     uint32_t dynamic_size = (shared ? 11u : 10u) * 16u;
     uint32_t bss_rel = mx_align(dynamic_rel + dynamic_size, 16);
     uint32_t rw_file_size = dynamic_rel + dynamic_size;
@@ -1489,6 +1566,7 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
     uint64_t rw_va = base + data_off_file;
     uint64_t got_va = rw_va;
     uint64_t data_va = rw_va + data_rel;
+    uint64_t exvars_va = rw_va + exvars_rel;
     uint64_t dynamic_va = rw_va + dynamic_rel;
     uint64_t bss_va = rw_va + bss_rel;
     uint64_t file_size = (uint64_t)data_off_file + rw_file_size;
@@ -1498,10 +1576,40 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
     uint8_t *file = calloc((size_t)file_size, 1);
     if (!file) cf_die(0, "cannot allocate ELF image");
     if (!shared) memcpy(file + interp_off, interp, interp_size);
+    if (freebsd_entry) {
+        static const uint32_t note_types[3] = {1u, 4u, 2u};
+        static const uint32_t note_descs[3] = {1405000u, 0u, 0u};
+        for (unsigned ni = 0; ni < 3; ni++) {
+            uint8_t *nt = file + note_off + ni * 24u;
+            mx_put32(nt + 0, 8u);
+            mx_put32(nt + 4, 4u);
+            mx_put32(nt + 8, note_types[ni]);
+            memcpy(nt + 12, "FreeBSD", 8);
+            mx_put32(nt + 20, note_descs[ni]);
+        }
+    } else if (netbsd_entry) {
+        uint8_t *nt = file + note_off;
+        mx_put32(nt + 0, 7u);
+        mx_put32(nt + 4, 4u);
+        mx_put32(nt + 8, 1u);
+        memcpy(nt + 12, "NetBSD", 7);
+        mx_put32(nt + 20, 1002000000u);
+    } else if (openbsd_entry) {
+        uint8_t *nt = file + note_off;
+        mx_put32(nt + 0, 8u);
+        mx_put32(nt + 4, 4u);
+        mx_put32(nt + 8, 1u);
+        memcpy(nt + 12, "OpenBSD", 8);
+        mx_put32(nt + 20, 0u);
+    }
     memcpy(file + text_off_file, obj->sections[M_TEXT].contents, code_size);
     if (const_size) memcpy(file + const_off_file, obj->sections[M_CONST].contents, const_size);
     if (data_size) memcpy(file + data_off_file + data_rel, obj->sections[M_DATA].contents, data_size);
     memcpy(file + dynstr_off, dynstr.p, dynstr.len);
+    for (uint32_t i = 0; i < nvars; i++) {
+        uint64_t initv = (i == 1u) ? (base + dynstr_off) : 0u;
+        mx_put64(file + data_off_file + exvars_rel + i * 8u, initv);
+    }
 
     uint64_t sec_addr[M_SECTION_COUNT] = {0};
     sec_addr[M_TEXT] = text_va;
@@ -1613,7 +1721,8 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
         }
     }
 
-    /* Entry stub: __libc_start_main(...) on Linux, direct exit(main(...)) on BSD. */
+    /* Entry stubs: Linux hands off to __libc_start_main, BSD replicates crt1
+     * startup and calls the OS-specific libc entry helper. */
     if (!shared) {
         int main_id = mx_find_sym(obj, "_main", true);
         if (main_id < 0) {
@@ -1622,32 +1731,107 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
         }
         uint64_t main_va = mx_sym_value(obj, (uint32_t)main_id, sec_addr);
         uint8_t *entry = file + text_off_file + entry_rel;
-        uint32_t words[12];
-        for (unsigned i = 0; i < 12; i++) words[i] = 0xD4200000u; /* brk #0 */
-        words[0] = 0xD2800000u | ((uint32_t)(main_va & 0xffffu) << 5); /* movz x0 */
-        words[1] = 0xF2800000u | (1u << 21) | ((uint32_t)((main_va >> 16) & 0xffffu) << 5);
-        words[2] = 0xF2800000u | (2u << 21) | ((uint32_t)((main_va >> 32) & 0xffffu) << 5);
-        words[3] = 0xF2800000u | (3u << 21) | ((uint32_t)((main_va >> 48) & 0xffffu) << 5);
-        words[4] = 0xF94003E1u; /* ldr x1, [sp] */
-        words[5] = 0x910023E2u; /* add x2, sp, #8 */
-        if (direct_entry) {
-            words[6] = 0x8B010C43u; /* add x3, x2, x1, lsl #3 */
-            words[7] = 0x91002063u; /* add x3, x3, #8 */
-            int64_t main_delta = (int64_t)main_va - (int64_t)(entry_va + 8u * 4u);
-            words[8] = 0x94000000u | ((uint32_t)(main_delta >> 2) & 0x03ffffffu);
-            uint64_t exit_stub_va = stubs_va + imports[exit_idx].stub_off;
-            int64_t exit_delta = (int64_t)exit_stub_va - (int64_t)(entry_va + 9u * 4u);
-            words[9] = 0x94000000u | ((uint32_t)(exit_delta >> 2) & 0x03ffffffu);
+        uint32_t words[64];
+        for (unsigned i = 0; i < 64; i++) words[i] = 0xD4200000u; /* brk #0 */
+        unsigned w = 0;
+        if (freebsd_entry) {
+            /* FreeBSD arm64 entry: x0 = stack/ap, x2 = cleanup.
+             * __libc_start1(argc, argv, envp, cleanup, main). */
+            elf_a64_mov_reg(words, &w, 19, 0);
+            elf_a64_mov_reg(words, &w, 20, 2);
+            bool has_init = g_cf.init_core_id >= 0;
+            if (has_init) {
+                uint64_t init_va = text_va + g_cf.cores[g_cf.init_core_id].jit_offset;
+                elf_a64_bl(words, &w, entry_va, init_va);
+            }
+            elf_a64_ldr_x(words, &w, 0, 19, 0);
+            elf_a64_add_imm(words, &w, 1, 19, 8);
+            elf_a64_add_lsl3(words, &w, 2, 1, 0);
+            elf_a64_add_imm(words, &w, 2, 2, 8);
+            elf_a64_mov_reg(words, &w, 3, 20);
+            elf_a64_mov_imm(words, &w, 4, main_va);
+            uint64_t start_va = stubs_va + imports[start_idx].stub_off;
+            elf_a64_bl(words, &w, entry_va, start_va);
+        } else if (netbsd_entry) {
+            /* NetBSD arm64 entry: x2 = ps_strings, x0 = cleanup. */
+            elf_a64_mov_reg(words, &w, 19, 2);
+            elf_a64_mov_reg(words, &w, 20, 0);
+            bool has_init = g_cf.init_core_id >= 0;
+            if (has_init) {
+                uint64_t init_va = text_va + g_cf.cores[g_cf.init_core_id].jit_offset;
+                elf_a64_bl(words, &w, entry_va, init_va);
+            }
+            elf_a64_ldr_x(words, &w, 21, 19, 0);   /* argv */
+            elf_a64_ldr_w(words, &w, 22, 19, 8);   /* argc */
+            elf_a64_ldr_x(words, &w, 23, 19, 16);  /* envp */
+            elf_a64_mov_imm(words, &w, 9, exvars_va);
+            elf_a64_str_x(words, &w, 23, 9, 0);    /* environ */
+            elf_a64_mov_imm(words, &w, 10, base + dynstr_off);
+            elf_a64_ldr_x(words, &w, 11, 21, 0);
+            unsigned cbz_argv0 = elf_a64_cbz_x(words, &w, 11);
+            elf_a64_mov_reg(words, &w, 10, 11);
+            elf_a64_patch_cbz(words, cbz_argv0, w);
+            elf_a64_str_x(words, &w, 10, 9, 8);    /* __progname */
+            elf_a64_str_x(words, &w, 19, 9, 16);   /* __ps_strings */
+            uint64_t start_va = stubs_va + imports[start_idx].stub_off;
+            elf_a64_bl(words, &w, entry_va, start_va);
+            unsigned cbz_cleanup = elf_a64_cbz_x(words, &w, 20);
+            elf_a64_mov_reg(words, &w, 0, 20);
+            uint64_t atexit_va = stubs_va + imports[atexit_idx].stub_off;
+            elf_a64_bl(words, &w, entry_va, atexit_va);
+            elf_a64_patch_cbz(words, cbz_cleanup, w);
+            elf_a64_mov_reg(words, &w, 0, 22);
+            elf_a64_mov_reg(words, &w, 1, 21);
+            elf_a64_mov_reg(words, &w, 2, 23);
+            elf_a64_bl(words, &w, entry_va, main_va);
+            uint64_t exit_va = stubs_va + imports[exit_idx].stub_off;
+            elf_a64_bl(words, &w, entry_va, exit_va);
+        } else if (openbsd_entry) {
+            /* OpenBSD arm64 entry: sp = argc/argv/envp, x2 = cleanup.
+             * _csu_finish(argv, envp, cleanup) returns &environ. */
+            elf_a64_mov_reg(words, &w, 19, 2);
+            bool has_init = g_cf.init_core_id >= 0;
+            if (has_init) {
+                uint64_t init_va = text_va + g_cf.cores[g_cf.init_core_id].jit_offset;
+                elf_a64_bl(words, &w, entry_va, init_va);
+            }
+            elf_a64_ldr_x(words, &w, 20, 31, 0);   /* argc */
+            elf_a64_add_imm(words, &w, 21, 31, 8); /* argv */
+            elf_a64_add_lsl3(words, &w, 22, 21, 20);
+            elf_a64_add_imm(words, &w, 22, 22, 8); /* envp */
+            elf_a64_mov_reg(words, &w, 0, 21);
+            elf_a64_mov_reg(words, &w, 1, 22);
+            elf_a64_mov_reg(words, &w, 2, 19);
+            uint64_t csu_va = stubs_va + imports[start_idx].stub_off;
+            elf_a64_bl(words, &w, entry_va, csu_va);
+            elf_a64_ldr_x(words, &w, 2, 0, 0);     /* *environp */
+            elf_a64_mov_reg(words, &w, 0, 20);
+            elf_a64_mov_reg(words, &w, 1, 21);
+            elf_a64_bl(words, &w, entry_va, main_va);
+            uint64_t exit_va = stubs_va + imports[exit_idx].stub_off;
+            elf_a64_bl(words, &w, entry_va, exit_va);
         } else {
-            words[6] = 0xD2800003u; /* movz x3, #0 */
-            words[7] = 0xD2800004u; /* movz x4, #0 */
-            words[8] = 0xD2800005u; /* movz x5, #0 */
-            words[9] = 0x910003E6u; /* mov x6, sp */
-            uint64_t start_stub_va = stubs_va + imports[start_idx].stub_off;
-            int64_t delta = (int64_t)start_stub_va - (int64_t)(entry_va + 10u * 4u);
-            words[10] = 0x94000000u | ((uint32_t)(delta >> 2) & 0x03ffffffu); /* bl */
+            elf_a64_mov_imm(words, &w, 0, main_va);
+            elf_a64_ldr_x(words, &w, 1, 31, 0);    /* argc */
+            elf_a64_add_imm(words, &w, 2, 31, 8);  /* argv */
+            if (direct_entry) {
+                elf_a64_add_lsl3(words, &w, 3, 2, 1);
+                elf_a64_add_imm(words, &w, 3, 3, 8); /* envp */
+                elf_a64_bl(words, &w, entry_va, main_va);
+                uint64_t exit_va = stubs_va + imports[exit_idx].stub_off;
+                elf_a64_bl(words, &w, entry_va, exit_va);
+            } else {
+                elf_a64_mov_imm(words, &w, 3, 0);
+                elf_a64_mov_imm(words, &w, 4, 0);
+                elf_a64_mov_imm(words, &w, 5, 0);
+                elf_a64_mov_reg(words, &w, 6, 31);
+                uint64_t start_va = stubs_va + imports[start_idx].stub_off;
+                elf_a64_bl(words, &w, entry_va, start_va);
+            }
         }
-        for (unsigned i = 0; i < 12; i++) mx_put32(entry + i * 4, words[i]);
+        unsigned entry_words = entry_size / 4u;
+        for (unsigned i = 0; i < entry_words; i++)
+            mx_put32(entry + i * 4u, i < w ? words[i] : 0xD4200000u);
     }
 
     /* Import stubs. */
@@ -1683,12 +1867,27 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
         mx_put64(se + 8, mx_sym_value(obj, symid, sec_addr));
         mx_put64(se + 16, 0);
     }
+    for (uint32_t i = 0; i < nvars; i++) {
+        uint8_t *se = file + dynsym_off + (1u + nimports + nexports + i) * 24u;
+        mx_put32(se + 0, var_name_off[i]);
+        se[4] = 0x11; /* STB_GLOBAL | STT_OBJECT */
+        se[5] = 0;
+        elf_put16(se + 6, 1);
+        mx_put64(se + 8, exvars_va + i * 8u);
+        mx_put64(se + 16, 8);
+    }
     uint32_t *buckets = calloc(nbucket, 4), *chains = calloc(nsyms, 4);
     if (!buckets || !chains) cf_die(0, "out of memory");
     for (uint32_t idx = 1; idx < nsyms; idx++) {
-        const char *nm = idx <= nimports ? imports[idx - 1].name
-                                         : mx_sym_name(obj, exp_sym[idx - 1 - nimports]);
-        if (idx > nimports && nm[0] == '_') nm++;
+        const char *nm;
+        if (idx <= nimports) {
+            nm = imports[idx - 1].name;
+        } else if (idx <= nimports + nexports) {
+            nm = mx_sym_name(obj, exp_sym[idx - 1 - nimports]);
+            if (nm[0] == '_') nm++;
+        } else {
+            nm = var_names[idx - 1 - nimports - nexports];
+        }
         uint32_t h = 0;
         for (const char *q = nm; *q; q++) {
             h = (h << 4) + (uint8_t)*q;
@@ -1761,24 +1960,34 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
     }
 
     /* Program headers and ELF header. */
+    bool bsd_target = cf_target_bsd();
+    uint64_t rx_memsz = bsd_target ? rx_seg_end : mx_align(rx_seg_end, page);
     if (shared) {
-        elf_phdr(file + 64 + 0 * 56, 1, 5, 0, 0, rx_seg_end,
-                 mx_align(rx_seg_end, page), page);
+        elf_phdr(file + 64 + 0 * 56, 1, 5, 0, 0, rx_seg_end, rx_memsz, page);
         elf_phdr(file + 64 + 1 * 56, 1, 6, data_off_file, rw_va, rw_file_size,
                  rw_memsz, page);
         elf_phdr(file + 64 + 2 * 56, 2, 6, data_off_file + dynamic_rel, dynamic_va,
                  dynamic_size, dynamic_size, 8);
         elf_phdr(file + 64 + 3 * 56, 0x6474e551u, 6, 0, 0, 0, 0, 16);
     } else {
-        elf_phdr(file + 64 + 0 * 56, 3, 4, interp_off, base + interp_off,
+        unsigned pi = 0;
+        if (note_size) {
+            elf_phdr(file + 64 + pi++ * 56, 6, 4, 64, base + 64,
+                     phnum * 56u, phnum * 56u, 8);
+        }
+        elf_phdr(file + 64 + pi++ * 56, 3, 4, interp_off, base + interp_off,
                  interp_size, interp_size, 1);
-        elf_phdr(file + 64 + 1 * 56, 1, 5, 0, base, rx_seg_end,
-                 mx_align(rx_seg_end, page), page);
-        elf_phdr(file + 64 + 2 * 56, 1, 6, data_off_file, rw_va, rw_file_size,
+        elf_phdr(file + 64 + pi++ * 56, 1, 5, 0, base, rx_seg_end,
+                 rx_memsz, page);
+        elf_phdr(file + 64 + pi++ * 56, 1, 6, data_off_file, rw_va, rw_file_size,
                  rw_memsz, page);
-        elf_phdr(file + 64 + 3 * 56, 2, 6, data_off_file + dynamic_rel, dynamic_va,
+        elf_phdr(file + 64 + pi++ * 56, 2, 6, data_off_file + dynamic_rel, dynamic_va,
                  dynamic_size, dynamic_size, 8);
-        elf_phdr(file + 64 + 4 * 56, 0x6474e551u, 6, 0, 0, 0, 0, 16);
+        elf_phdr(file + 64 + pi++ * 56, 0x6474e551u, 6, 0, 0, 0, 0, 16);
+        if (note_size) {
+            elf_phdr(file + 64 + pi++ * 56, 4, 4, note_off, base + note_off,
+                     note_size, note_size, 4);
+        }
     }
     uint8_t *eh = file;
     static const uint8_t ident[16] = { 0x7f, 'E', 'L', 'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
@@ -1793,7 +2002,7 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
     mx_put32(eh + 48, 0);
     elf_put16(eh + 52, 64);
     elf_put16(eh + 54, 56);
-    elf_put16(eh + 56, shared ? 4 : 5);
+    elf_put16(eh + 56, (uint16_t)phnum);
     elf_put16(eh + 58, 0);
     elf_put16(eh + 60, 0);
     elf_put16(eh + 62, 0);
