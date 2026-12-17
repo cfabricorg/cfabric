@@ -3,16 +3,29 @@
  * and #if/#assert constant-expression evaluation. Split out of lex.c; it
  * shares the tokenizer (tokenize) and include-path search (search_include). */
 #include "aholyc.h"
+#include "cf_str.h"
 
-struct AholyMacro { AholyMacro *next; char *name; HcToken *body; };
+struct AholyMacro { AholyMacro *next; const char *name; HcToken *body; };
+
+/* Return the link as well as the entry so #undef can unlink in place. */
+static AholyMacro **macro_slot(Aholyc *cc, const char *name) {
+	unsigned bucket = cf_str_hash (cf_str_cstr (name)) % HC_MACRO_BUCKETS;
+	AholyMacro **slot = &cc->macros[bucket];
+	while (*slot && strcmp ((*slot)->name, name)) slot = &(*slot)->next;
+	return slot;
+}
 
 static AholyMacro *find_macro(Aholyc *cc, const char *name) {
-	for (AholyMacro *m = cc->macros; m; m = m->next) {
-		if (!strcmp(m->name, name)) {
-			return m;
-		}
+	return *macro_slot (cc, name);
+}
+
+static void define_macro(Aholyc *cc, const char *name, HcToken *body) {
+	AholyMacro **slot = macro_slot (cc, name);
+	if (!*slot) {
+		*slot = hc_xcalloc (cc, 1, sizeof(**slot));
+		(*slot)->name = name;
 	}
-	return NULL;
+	(*slot)->body = body;
 }
 
 static bool tok_is_word(HcToken *t) {
@@ -25,80 +38,52 @@ static bool tok_is(HcToken *t, const char *s) {
 		t->str && !strcmp (t->str, s);
 }
 
-static HcToken *copy_token(Aholyc *cc, HcToken *t) {
-	HcToken *n = hc_xmalloc (cc, sizeof(HcToken));
-	*n = *t;
-	n->next = NULL;
-	return n;
-}
-
-static void remember_exe_prefix(Aholyc *cc, HcToken *t) {
-	HcToken *n = copy_token (cc, t);
-	if (cc->exe_prefix_tail) {
-		cc->exe_prefix_tail->next = n;
-	} else {
-		cc->exe_prefix = n;
+/* Keep the definition intact. Reuse the invocation for the first token
+ * unless we still need its hints to merge with the expanded declaration. */
+static HcToken *expand_macro(Aholyc *cc, AholyMacro *m, HcToken *use) {
+	HcToken *rest = use->next, *head = NULL, **tail = &head;
+	char *file = use->file;
+	int line = use->line;
+	bool reuse = !use->hint_bits && !use->hint_align && !use->hints;
+	for (HcToken *b = m->body; b; b = b->next) {
+		HcToken *t = reuse && !head? use: hc_xmalloc (cc, sizeof(*t));
+		*t = *b;
+		t->file = file;
+		t->line = line;
+		if (b->kind == TK_ID && !strcmp (b->str, m->name)) t->no_expand = true;
+		*tail = t;
+		tail = &t->next;
 	}
-	cc->exe_prefix_tail = n;
-	if (n->kind != TK_PUNCT || !n->str) {
-		return;
-	}
-	if (!strcmp (n->str, "{")) {
-		cc->pp_brace_depth++;
-	} else if (!strcmp (n->str, "}")) {
-		if (cc->pp_brace_depth > 0) {
-			cc->pp_brace_depth--;
-		}
-	} else if (!strcmp (n->str, "(")) {
-		cc->pp_paren_depth++;
-	} else if (!strcmp (n->str, ")")) {
-		if (cc->pp_paren_depth > 0) {
-			cc->pp_paren_depth--;
-		}
-	} else if (!strcmp (n->str, "[")) {
-		cc->pp_bracket_depth++;
-	} else if (!strcmp (n->str, "]")) {
-		if (cc->pp_bracket_depth > 0) {
-			cc->pp_bracket_depth--;
-		}
-	}
-	if ((!strcmp (n->str, "}") || !strcmp (n->str, ";")) &&
-	    cc->pp_brace_depth == 0 && cc->pp_paren_depth == 0 &&
-	    cc->pp_bracket_depth == 0) {
-		cc->exe_prefix_visible_tail = n;
-	}
+	*tail = rest;
+	return head;
 }
 
 /* __FILE__, __DIR__ and __LINE__ are TempleOS predefined names that follow
  * the token using them, so they are expanded here instead of via #define.
  * A user #define of the same name takes precedence. */
-static HcToken *location_token(Aholyc *cc, HcToken *t) {
-	if (strncmp (t->str, "__", 2) || find_macro (cc, t->str)) {
-		return NULL;
-	}
-	HcToken *n = NULL;
+static void expand_location(Aholyc *cc, HcToken *t) {
+	if (strncmp (t->str, "__", 2)) return;
 	if (!strcmp (t->str, "__LINE__")) {
-		n = copy_token (cc, t);
-		n->kind = TK_NUM;
-		n->ival = t->line;
-		n->str = NULL;
-		n->len = 0;
+		t->kind = TK_NUM;
+		t->ival = t->line;
+		t->str = NULL;
+		t->len = 0;
 	} else if (!strcmp (t->str, "__FILE__") || !strcmp (t->str, "__DIR__")) {
-		char *s = hc_xstrdup (cc, t->file? t->file: "");
+		char *s = t->file? t->file: "";
 		if (t->str[2] == 'D') {
-			char *sl = strrchr (s, '/');
-			if (sl) {
-				*sl = 0;
+			char *slash = strrchr (s, '/');
+			if (slash) {
+				size_t len = slash - s;
+				s = memcpy (hc_xmalloc (cc, len + 1), s, len);
+				s[len] = 0;
 			} else {
-				strcpy (s, ".");
+				s = ".";
 			}
 		}
-		n = copy_token (cc, t);
-		n->kind = TK_STR;
-		n->str = s;
-		n->len = strlen (s);
+		t->kind = TK_STR;
+		t->str = s;
+		t->len = strlen (s);
 	}
-	return n;
 }
 
 static HcToken *new_eof(Aholyc *cc, HcToken *near) {
@@ -116,73 +101,44 @@ static HcToken *new_eof(Aholyc *cc, HcToken *near) {
 
 /* Object-macro-expand a directive line's tokens, resolving defined(X) /
  * defined X (whose operand is never expanded) to 1/0. EOF-terminated. */
-static HcToken *pp_expand(Aholyc *cc, HcToken *w) {
-	HcToken head = {0};
-	HcToken *cur = &head;
-	while (w && w->kind != TK_EOF) {
-		if (w->kind == TK_ID && !w->no_expand &&
-		    !strcmp (w->str, "defined")) {
-			HcToken *a = w->next;
-			bool paren = tok_is (a, "(");
-			if (paren) a = a->next;
-			if (a->kind != TK_ID) {
-				hc_error_tok (cc, w, "defined expects a name");
-			}
-			bool def = find_macro (cc, a->str) != NULL;
-			HcToken *after = a->next;
-			if (paren) {
-				if (!tok_is (after, ")")) {
-					hc_error_tok (cc, w, "defined missing ')'");
+static HcToken *pp_expand(Aholyc *cc, HcToken *head) {
+	HcToken **link = &head;
+	while ((*link)->kind != TK_EOF) {
+		HcToken *t = *link;
+		if (t->kind == TK_ID && !t->no_expand) {
+			if (!strcmp (t->str, "defined")) {
+				HcToken *a = t->next;
+				bool paren = tok_is (a, "(");
+				if (paren) a = a->next;
+				if (a->kind != TK_ID) hc_error_tok (cc, t, "defined expects a name");
+				if (paren && !tok_is (a->next, ")")) hc_error_tok (cc, t, "defined missing ')'");
+				t->kind = TK_NUM;
+				t->ival = find_macro (cc, a->str) != NULL;
+				t->str = NULL;
+				t->len = 0;
+				t->next = paren? a->next->next: a->next;
+			} else {
+				AholyMacro *m = find_macro (cc, t->str);
+				if (m) {
+					*link = expand_macro (cc, m, t);
+					continue;
 				}
-				after = after->next;
-			}
-			HcToken *nt = copy_token (cc, w);
-			nt->kind = TK_NUM;
-			nt->ival = def;
-			nt->str = NULL;
-			cur->next = nt;
-			cur = nt;
-			w = after;
-			continue;
-		}
-		if (w->kind == TK_ID && !w->no_expand) {
-			AholyMacro *m = find_macro (cc, w->str);
-			if (m) {
-				HcToken bh = {0};
-				HcToken *bc = &bh;
-				for (HcToken *b = m->body; b; b = b->next) {
-					bc->next = copy_token (cc, b);
-					if (b->kind == TK_ID && !strcmp (b->str, m->name)) {
-						bc->next->no_expand = true;
-					}
-					bc = bc->next;
-				}
-				bc->next = w->next;
-				w = bh.next? bh.next: w->next;
-				continue;
 			}
 		}
-		HcToken *nx = w->next;
-		cur->next = w;
-		cur = w;
-		cur->next = NULL;
-		w = nx;
+		link = &t->next;
 	}
-	cur->next = w? w: new_eof (cc, NULL);
-	return head.next;
+	return head;
 }
 
-/* Recursive-descent integer evaluator in HolyC precedence (shifts bind
- * tighter than *, which binds tighter than the bitwise ops; doc/language.md).
- * A residual identifier is 0 (C-style). Comparisons are left-associative,
- * i.e. not chained. */
-static int64_t pp_or(Aholyc *cc, HcToken **pp);
+/* #if uses the language precedence, but comparisons associate left and
+ * both operands of logical operators are evaluated. */
+static int64_t pp_expr(Aholyc *cc, HcToken **pp, int min_prec);
 
 static int64_t pp_prim(Aholyc *cc, HcToken **pp) {
 	HcToken *t = *pp;
 	if (tok_is (t, "(")) {
 		*pp = t->next;
-		int64_t v = pp_or (cc, pp);
+		int64_t v = pp_expr (cc, pp, PREC_LOGOR);
 		if (!tok_is (*pp, ")")) {
 			hc_error_tok (cc, *pp, "expected ')' in constant expression");
 		}
@@ -209,96 +165,37 @@ static int64_t pp_unary(Aholyc *cc, HcToken **pp) {
 	return pp_prim (cc, pp);
 }
 
-static int64_t pp_shift(Aholyc *cc, HcToken **pp) {
+static int64_t pp_expr(Aholyc *cc, HcToken **pp, int min_prec) {
 	int64_t v = pp_unary (cc, pp);
 	for (;;) {
-		if (tok_is (*pp, "<<")) { *pp = (*pp)->next; v <<= pp_unary (cc, pp); }
-		else if (tok_is (*pp, ">>")) { *pp = (*pp)->next; v >>= pp_unary (cc, pp); }
-		else return v;
+		HcToken *t = *pp;
+		const HcOperator *op = hc_operator (t);
+		if (op->prec < min_prec || op->kind == ND_POW) return v;
+		*pp = t->next;
+		int64_t r = pp_expr (cc, pp, op->prec + 1);
+		switch (op->kind) {
+		case ND_SHL: v = (uint64_t)v << (r & 63); break;
+		case ND_SHR: v >>= r & 63; break;
+		case ND_MUL: v *= r; break;
+		case ND_DIV: case ND_MOD:
+			if (!r) hc_error_tok (cc, t, "division by zero in constant expression");
+			v = op->kind == ND_DIV? v / r: v % r;
+			break;
+		case ND_AND: v &= r; break;
+		case ND_XOR: v ^= r; break;
+		case ND_OR: v |= r; break;
+		case ND_ADD: v += r; break;
+		case ND_SUB: v -= r; break;
+		case ND_LT: v = op->text[0] == '>'? v > r: v < r; break;
+		case ND_LE: v = op->text[0] == '>'? v >= r: v <= r; break;
+		case ND_EQ: v = v == r; break;
+		case ND_NE: v = v != r; break;
+		case ND_LOGAND: v = v && r; break;
+		case ND_LOGXOR: v = !v != !r; break;
+		case ND_LOGOR: v = v || r; break;
+		default: hc_error_tok (cc, t, "invalid preprocessor operator");
+		}
 	}
-}
-
-static int64_t pp_mul(Aholyc *cc, HcToken **pp) {
-	int64_t v = pp_shift (cc, pp);
-	for (;;) {
-		if (tok_is (*pp, "*")) { *pp = (*pp)->next; v *= pp_shift (cc, pp); }
-		else if (tok_is (*pp, "/")) {
-			*pp = (*pp)->next;
-			int64_t d = pp_shift (cc, pp);
-			if (!d) hc_error_tok (cc, *pp, "division by zero in constant expression");
-			v /= d;
-		} else if (tok_is (*pp, "%")) {
-			*pp = (*pp)->next;
-			int64_t d = pp_shift (cc, pp);
-			if (!d) hc_error_tok (cc, *pp, "division by zero in constant expression");
-			v %= d;
-		} else return v;
-	}
-}
-
-static int64_t pp_band(Aholyc *cc, HcToken **pp) {
-	int64_t v = pp_mul (cc, pp);
-	while (tok_is (*pp, "&")) { *pp = (*pp)->next; v &= pp_mul (cc, pp); }
-	return v;
-}
-
-static int64_t pp_bxor(Aholyc *cc, HcToken **pp) {
-	int64_t v = pp_band (cc, pp);
-	while (tok_is (*pp, "^")) { *pp = (*pp)->next; v ^= pp_band (cc, pp); }
-	return v;
-}
-
-static int64_t pp_bor(Aholyc *cc, HcToken **pp) {
-	int64_t v = pp_bxor (cc, pp);
-	while (tok_is (*pp, "|")) { *pp = (*pp)->next; v |= pp_bxor (cc, pp); }
-	return v;
-}
-
-static int64_t pp_addsub(Aholyc *cc, HcToken **pp) {
-	int64_t v = pp_bor (cc, pp);
-	for (;;) {
-		if (tok_is (*pp, "+")) { *pp = (*pp)->next; v += pp_bor (cc, pp); }
-		else if (tok_is (*pp, "-")) { *pp = (*pp)->next; v -= pp_bor (cc, pp); }
-		else return v;
-	}
-}
-
-static int64_t pp_rel(Aholyc *cc, HcToken **pp) {
-	int64_t v = pp_addsub (cc, pp);
-	for (;;) {
-		if (tok_is (*pp, "<")) { *pp = (*pp)->next; v = v < pp_addsub (cc, pp); }
-		else if (tok_is (*pp, ">")) { *pp = (*pp)->next; v = v > pp_addsub (cc, pp); }
-		else if (tok_is (*pp, "<=")) { *pp = (*pp)->next; v = v <= pp_addsub (cc, pp); }
-		else if (tok_is (*pp, ">=")) { *pp = (*pp)->next; v = v >= pp_addsub (cc, pp); }
-		else return v;
-	}
-}
-
-static int64_t pp_eq(Aholyc *cc, HcToken **pp) {
-	int64_t v = pp_rel (cc, pp);
-	for (;;) {
-		if (tok_is (*pp, "==")) { *pp = (*pp)->next; v = v == pp_rel (cc, pp); }
-		else if (tok_is (*pp, "!=")) { *pp = (*pp)->next; v = v != pp_rel (cc, pp); }
-		else return v;
-	}
-}
-
-static int64_t pp_logand(Aholyc *cc, HcToken **pp) {
-	int64_t v = pp_eq (cc, pp);
-	while (tok_is (*pp, "&&")) { *pp = (*pp)->next; int64_t r = pp_eq (cc, pp); v = v && r; }
-	return v;
-}
-
-static int64_t pp_logxor(Aholyc *cc, HcToken **pp) {
-	int64_t v = pp_logand (cc, pp);
-	while (tok_is (*pp, "^^")) { *pp = (*pp)->next; int64_t r = pp_logand (cc, pp); v = !v != !r; }
-	return v;
-}
-
-static int64_t pp_or(Aholyc *cc, HcToken **pp) {
-	int64_t v = pp_logxor (cc, pp);
-	while (tok_is (*pp, "||")) { *pp = (*pp)->next; int64_t r = pp_logxor (cc, pp); v = v || r; }
-	return v;
 }
 
 /* Stop at a sibling branch, ignoring any conditionals nested in it. */
@@ -325,24 +222,16 @@ static HcToken *skip_cond(HcToken *t) {
  * #assert): collect the rest of the line, macro-expand it, and evaluate it.
  * *after receives the first token past the line. */
 static int64_t pp_eval_line(Aholyc *cc, HcToken *d, HcToken **after) {
-	HcToken lh = {0};
-	HcToken *lc = &lh;
-	HcToken *b = d->next;
-	while (b->kind != TK_EOF && !b->at_bol) {
-		lc->next = copy_token (cc, b);
-		lc = lc->next;
-		b = b->next;
-	}
-	if (!lh.next) {
-		hc_error_tok (cc, d, "#%s expects an expression", d->str);
-	}
-	lc->next = new_eof (cc, d);
-	HcToken *ex = pp_expand (cc, lh.next);
-	int64_t val = pp_or (cc, &ex);
+	HcToken *last = d;
+	while (last->next->kind != TK_EOF && !last->next->at_bol) last = last->next;
+	if (last == d) hc_error_tok (cc, d, "#%s expects an expression", d->str);
+	*after = last->next;
+	last->next = new_eof (cc, d);
+	HcToken *ex = pp_expand (cc, d->next);
+	int64_t val = pp_expr (cc, &ex, PREC_LOGOR);
 	if (ex->kind != TK_EOF) {
 		hc_error_tok (cc, ex, "#%s: unexpected token in expression", d->str);
 	}
-	*after = b;
 	return val;
 }
 
@@ -384,7 +273,7 @@ static HcToken *select_branch(Aholyc *cc, HcToken *d, int *depth) {
 }
 
 /* One argument token resolved to a constant string, or NULL: a literal,
- * __DIR__/__FILE__ (location_token), or an object macro with a single
+ * __DIR__/__FILE__ (expand_location), or an object macro with a single
  * string body. */
 static char *pp_str_arg(Aholyc *cc, HcToken *s) {
 	if (!s) {
@@ -394,14 +283,10 @@ static char *pp_str_arg(Aholyc *cc, HcToken *s) {
 		return s->str;
 	}
 	if (s->kind == TK_ID && !s->no_expand) {
-		HcToken *loc = location_token (cc, s);
-		if (loc && loc->kind == TK_STR) {
-			return loc->str;
-		}
 		AholyMacro *m = find_macro (cc, s->str);
-		if (m && m->body && m->body->kind == TK_STR && !m->body->next) {
-			return m->body->str;
-		}
+		if (m) return m->body && m->body->kind == TK_STR && !m->body->next? m->body->str: NULL;
+		expand_location (cc, s);
+		if (s->kind == TK_STR) return s->str;
 	}
 	return NULL;
 }
@@ -431,11 +316,11 @@ static HcToken *pp_toplevel_cd(Aholyc *cc, HcToken *t) {
 }
 
 /* Resolve directives and expand macros. Consumes raw list, returns clean list. */
-HcToken *hc_lex_preprocess(Aholyc *cc, HcToken *tok) {
+HcTokens hc_lex_preprocess(Aholyc *cc, HcToken *tok) {
 	HcToken head = {0};
 	HcToken *cur = &head;
 	int cond_depth = 0;
-	int braces = 0;
+	int braces = 0, parens = 0, brackets = 0;
 	bool remember = cc->pp_depth++ == 0;
 	if (cc->pp_depth > 32) hc_error (cc, "#exe nesting limit exceeded");
 
@@ -459,17 +344,7 @@ HcToken *hc_lex_preprocess(Aholyc *cc, HcToken *tok) {
 				if (!src) {
 					hc_error_tok (cc, f, "cannot read \"%s\"", path);
 				}
-				HcToken *inc = hc_tokenize (cc, src, path);
-				/* splice: inc-list (minus EOF) then rest */
-				HcToken *rest = f->next;
-				HcToken *q = inc;
-				if (q->kind == TK_EOF) {
-					tok = rest;
-					continue;
-				}
-				while (q->next && q->next->kind != TK_EOF) q = q->next;
-				q->next = rest;
-				tok = inc;
+				tok = hc_token_join (hc_tokenize (cc, src, path), f->next);
 				continue;
 			}
 			if (!strcmp (d->str, "define")) {
@@ -480,24 +355,11 @@ HcToken *hc_lex_preprocess(Aholyc *cc, HcToken *tok) {
 				if (tok_is (n->next, "(") && !n->next->has_space && !n->next->at_bol) {
 					hc_error_tok (cc, n, "function-like macros are not supported");
 				}
-				AholyMacro *m = find_macro (cc, n->str);
-				if (!m) {
-					m = hc_xcalloc (cc, 1, sizeof(*m));
-					m->name = hc_xstrdup (cc, n->str);
-					m->next = cc->macros;
-					cc->macros = m;
-				}
-				m->body = NULL;
-				HcToken *b = n->next;
-				HcToken bh = {0};
-				HcToken *bc = &bh;
-				while (b->kind != TK_EOF && !b->at_bol) {
-					bc->next = copy_token (cc, b);
-					bc = bc->next;
-					b = b->next;
-				}
-				m->body = bh.next;
-				tok = b;
+				HcToken *last = n;
+				while (last->next->kind != TK_EOF && !last->next->at_bol) last = last->next;
+				tok = last->next;
+				last->next = NULL;
+				define_macro (cc, n->str, n->next);
 				continue;
 			}
 			if (!strcmp (d->str, "undef")) {
@@ -505,10 +367,8 @@ HcToken *hc_lex_preprocess(Aholyc *cc, HcToken *tok) {
 				if (n->kind != TK_ID) {
 					hc_error_tok (cc, n, "#undef expects a name");
 				}
-				AholyMacro *m = find_macro (cc, n->str);
-				if (m) {
-					*m->name = 0; /* dead */
-				}
+				AholyMacro **slot = macro_slot (cc, n->str);
+				if (*slot) *slot = (*slot)->next;
 				tok = n->next;
 				continue;
 			}
@@ -563,18 +423,9 @@ HcToken *hc_lex_preprocess(Aholyc *cc, HcToken *tok) {
 				prev->next = new_eof (cc, prev);
 				HcToken *body = prev == b? prev->next: b->next;
 				if (++cc->exe_serial > 256) hc_error_tok (cc, d, "too many #exe blocks");
+				if (remember) cc->exe_prefix = head.next;
 				char *out = hc_exe_run (cc, body, &rest);
-				HcToken *inj = hc_tokenize (cc, out, "<exe>");
-				if (inj->kind == TK_EOF) {
-					tok = rest;
-				} else {
-					HcToken *e = inj;
-					while (e->next && e->next->kind != TK_EOF) {
-						e = e->next;
-					}
-					e->next = rest;
-					tok = inj;
-				}
+				tok = hc_token_join (hc_tokenize (cc, out, "<exe>"), rest);
 				continue;
 			}
 			/* TempleOS doc directives: ignore rest of line */
@@ -587,35 +438,14 @@ HcToken *hc_lex_preprocess(Aholyc *cc, HcToken *tok) {
 			hc_error_tok (cc, d, "unknown directive #%s", d->str);
 		}
 		if (tok->kind == TK_ID && !tok->no_expand) {
-			HcToken *loc = location_token (cc, tok);
-			if (loc) {
-				loc->next = tok->next;
-				tok = loc;
-			}
-			AholyMacro *m = loc? NULL: find_macro (cc, tok->str);
+			AholyMacro *m = find_macro (cc, tok->str);
 			if (m) {
-				if (!m->body) {
-					hc_lex_hints_inherit (cc, tok, tok->next);
-					tok = tok->next;
-					continue;
-				}
-				/* splice a copy of the body; guard self-reference */
-				HcToken bh = {0};
-				HcToken *bc = &bh;
-				for (HcToken *b = m->body; b; b = b->next) {
-					bc->next = copy_token (cc, b);
-					bc->next->file = tok->file;
-					bc->next->line = tok->line;
-					if (b->kind == TK_ID && !strcmp (b->str, m->name)) {
-						bc->next->no_expand = true;
-					}
-					bc = bc->next;
-				}
-				bc->next = tok->next;
-				hc_lex_hints_inherit (cc, tok, bh.next);
-				tok = bh.next;
+				HcToken *expanded = expand_macro (cc, m, tok);
+				if (expanded != tok) hc_lex_hints_inherit (cc, tok, expanded);
+				tok = expanded;
 				continue;
 			}
+			expand_location (cc, tok);
 		}
 		if (braces == 0 && (cur == &head || tok_is (cur, ";"))) {
 			HcToken *cd = pp_toplevel_cd (cc, tok);
@@ -626,45 +456,31 @@ HcToken *hc_lex_preprocess(Aholyc *cc, HcToken *tok) {
 		}
 		cur->next = tok;
 		cur = tok;
-		if (tok_is (tok, "{")) {
-			braces++;
-		} else if (tok_is (tok, "}") && braces > 0) {
-			braces--;
+		/* #exe borrows the completed part of this output list. hc_exe_run
+		 * restores its tail before preprocessing resumes. */
+		if (tok->kind == TK_PUNCT) {
+			char c = tok->str[0];
+			switch (c) {
+			case '{': braces++; break;
+			case '}': if (braces) braces--; break;
+			case '(': parens++; break;
+			case ')': if (parens) parens--; break;
+			case '[': brackets++; break;
+			case ']': if (brackets) brackets--; break;
+			}
+			if (remember && (c == '}' || c == ';') && !braces && !parens && !brackets)
+				cc->exe_prefix_visible_tail = tok;
 		}
-		if (remember) {
-			remember_exe_prefix (cc, tok);
-		}
-		HcToken *nx = tok->next;
-		cur->next = NULL;
-		tok = nx;
+		tok = tok->next;
 	}
 	if (cond_depth) hc_error_tok (cc, tok, "unterminated conditional directive");
 	cur->next = tok? tok: new_eof (cc, cur == &head? NULL: cur);
 	cc->pp_depth--;
-	return head.next;
+	return (HcTokens){head.next, cur == &head? NULL: cur};
 }
 
 void hc_lex_define(Aholyc *cc, const char *name, const char *value) {
-	/* reuse a live entry so redefinition replaces instead of stacking
-	 * (#undef kills one entry; stacking would resurrect the old one) */
-	AholyMacro *m = find_macro (cc, name);
-	if (!m) {
-		m = hc_xcalloc (cc, 1, sizeof(*m));
-		m->name = hc_xstrdup (cc, name);
-		m->next = cc->macros;
-		cc->macros = m;
-	}
-	m->body = NULL;
-	if (value && *value) {
-		HcToken *t = hc_tokenize (cc, value, "<cmdline>");
-		/* drop EOF */
-		if (t->kind == TK_EOF) {
-			t = NULL;
-		} else {
-			HcToken *q = t;
-			while (q->next && q->next->kind != TK_EOF) q = q->next;
-			q->next = NULL;
-		}
-		m->body = t;
-	}
+	HcToken *body = NULL;
+	if (value && *value) body = hc_token_join (hc_tokenize (cc, value, "<cmdline>"), NULL);
+	define_macro (cc, name, body);
 }

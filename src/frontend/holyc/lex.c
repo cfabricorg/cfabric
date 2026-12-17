@@ -46,42 +46,38 @@ static HcToken *new_token(Tokenizer *tz, HcTokenKind kind) {
 static bool ident_start(int c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
 static bool ident_cont(int c) { return ident_start (c) || (c >= '0' && c <= '9'); }
 
-static bool word_in(const char *s, const char *const *words) {
-	for (int i = 0; words[i]; i++) {
-		if (!strcmp (s, words[i])) {
-			return true;
-		}
-	}
-	return false;
-}
-
 /* Extension words are ordinary identifiers in core HolyC. */
 HcTokenKind hc_extension_word(const char *s) {
-	static const char *const keywords[] = {"alignof", "auto", "continue", "typeof", NULL};
-	if (!strcmp (s, "F32")) return TK_TYPE;
-	return word_in (s, keywords)? TK_KEYWORD: TK_ID;
+	switch (*s) {
+	case 'F': return !strcmp (s, "F32")? TK_TYPE: TK_ID;
+	case 'a': return !strcmp (s, "alignof") || !strcmp (s, "auto")? TK_KEYWORD: TK_ID;
+	case 'c': return !strcmp (s, "continue")? TK_KEYWORD: TK_ID;
+	case 't': return !strcmp (s, "typeof")? TK_KEYWORD: TK_ID;
+	}
+	return TK_ID;
 }
 
 static HcTokenKind word_kind(Aholyc *cc, const char *s) {
-	static const char *const types[] = {
-		"U0", "I8", "U8", "I16", "U16", "I32", "U32", "I64", "U64",
-		"F64", NULL
+	/* offset/start/end and reg/noreg are contextual and remain identifiers. */
+	enum { MAX_KEYWORDS = 3 };
+	static const char *const keywords[128][MAX_KEYWORDS] = {
+		['_'] = {"_extern", "_import"}, ['a'] = {"argpop", "asm"},
+		['b'] = {"break"}, ['c'] = {"case", "catch", "class"},
+		['d'] = {"default", "do"}, ['e'] = {"else", "extern"},
+		['f'] = {"for"}, ['g'] = {"goto"}, ['h'] = {"haserrcode"},
+		['i'] = {"if", "import", "interrupt"}, ['l'] = {"lastclass", "lock"},
+		['n'] = {"no_warn", "noargpop"}, ['p'] = {"public"}, ['r'] = {"return"},
+		['s'] = {"sizeof", "switch"}, ['t'] = {"try"}, ['u'] = {"union"}, ['w'] = {"while"}
 	};
-	/* offset/start/end and reg/noreg are contextual in HolyC and remain
-	 * identifiers: existing code commonly uses them as fields or locals. */
-	static const char *const keywords[] = {
-		"_extern", "_import", "argpop", "asm", "break", "case", "catch",
-		"class", "default", "do", "else", "extern", "for",
-		"goto", "haserrcode", "if", "import", "interrupt", "lastclass",
-		"lock", "no_warn", "noargpop", "public", "return", "sizeof",
-		"switch", "try", "union", "while", NULL
-	};
-	if (word_in (s, types)) {
-		return TK_TYPE;
+	if (!s[1]) return TK_ID;
+	if (*s == 'I' || *s == 'U' || *s == 'F') {
+		if (s[1] < '0' || s[1] > '9') return TK_ID;
+		if (!cc->extensions && hc_extension_word (s) == TK_TYPE) return TK_ID;
+		return hc_builtin_type (s)? TK_TYPE: TK_ID;
 	}
-	if (word_in (s, keywords)) {
-		return TK_KEYWORD;
-	}
+	const char *const *row = keywords[(unsigned char)*s];
+	for (int i = 0; i < MAX_KEYWORDS && row[i]; i++)
+		if (!strcmp (s, row[i])) return TK_KEYWORD;
 	return cc->extensions? hc_extension_word (s): TK_ID;
 }
 
@@ -125,18 +121,44 @@ static int read_escape(const char **pp) {
 	return v;
 }
 
-static const char *const puncts[] = {
-	"<<=", ">>=", "...",
-	"==", "!=", "<=", ">=", "&&", "||", "^^", "<<", ">>",
-	"+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "++", "--", "->", "$$",
-	"+", "-", "*", "/", "%", "&", "|", "^", "~", "!", "<", ">", "=",
-	"(", ")", "{", "}", "[", "]", ",", ";", ":", ".", "`", "#", "?",
-	"@", "$",
-	NULL
+/* Longest match first within each row. Compound assignments carry the
+ * underlying binary operation. Greater-than comparisons swap operands. */
+static const HcOperator puncts[128][4] = {
+	['<'] = {{"<<=", PREC_ASSIGN, ND_SHL}, {"<<", PREC_SHIFT, ND_SHL}, {"<=", PREC_REL, ND_LE}, {"<", PREC_REL, ND_LT}},
+	['>'] = {{">>=", PREC_ASSIGN, ND_SHR}, {">>", PREC_SHIFT, ND_SHR}, {">=", PREC_REL, ND_LE}, {">", PREC_REL, ND_LT}},
+	['='] = {{"==", PREC_EQ, ND_EQ}, {"=", PREC_ASSIGN, ND_ASSIGN}},
+	['!'] = {{"!=", PREC_EQ, ND_NE}, {.text = "!"}},
+	['+'] = {{"+=", PREC_ASSIGN, ND_ADD}, {.text = "++"}, {"+", PREC_ADD, ND_ADD}},
+	['-'] = {{"-=", PREC_ASSIGN, ND_SUB}, {.text = "--"}, {.text = "->"}, {"-", PREC_ADD, ND_SUB}},
+	['*'] = {{"*=", PREC_ASSIGN, ND_MUL}, {"*", PREC_MUL, ND_MUL}},
+	['/'] = {{"/=", PREC_ASSIGN, ND_DIV}, {"/", PREC_MUL, ND_DIV}},
+	['%'] = {{"%=", PREC_ASSIGN, ND_MOD}, {"%", PREC_MUL, ND_MOD}},
+	['&'] = {{"&=", PREC_ASSIGN, ND_AND}, {"&&", PREC_LOGAND, ND_LOGAND}, {"&", PREC_AND, ND_AND}},
+	['|'] = {{"|=", PREC_ASSIGN, ND_OR}, {"||", PREC_LOGOR, ND_LOGOR}, {"|", PREC_OR, ND_OR}},
+	['^'] = {{"^=", PREC_ASSIGN, ND_XOR}, {"^^", PREC_LOGXOR, ND_LOGXOR}, {"^", PREC_XOR, ND_XOR}},
+	['`'] = {{"`", PREC_SHIFT, ND_POW}},
+	['.'] = {{.text = "..."}, {.text = "."}}, ['$'] = {{.text = "$$"}, {.text = "$"}},
+	['('] = {{.text = "("}}, [')'] = {{.text = ")"}}, ['{'] = {{.text = "{"}}, ['}'] = {{.text = "}"}},
+	['['] = {{.text = "["}}, [']'] = {{.text = "]"}}, [','] = {{.text = ","}}, [';'] = {{.text = ";"}},
+	[':'] = {{.text = ":"}}, ['~'] = {{.text = "~"}}, ['#'] = {{.text = "#"}}, ['?'] = {{.text = "?"}},
+	['@'] = {{.text = "@"}},
 };
 
+static const HcOperator *punct_at(const char *p) {
+	unsigned c = (unsigned char)*p;
+	if (c >= 128) return &puncts[0][0];
+	const HcOperator *op = puncts[c];
+	while (op->text[1] && (op->text[1] != p[1] || (op->text[2] && op->text[2] != p[2]))) op++;
+	return op;
+}
+
+/* ExeStream can replace a token's spelling after lexing. */
+const HcOperator *hc_operator(const HcToken *tok) {
+	return tok->kind == TK_PUNCT? punct_at (tok->str): &puncts[0][0];
+}
+
 /* Tokenize a NUL-terminated buffer into a raw token list (directives kept). */
-HcToken *hc_tokenize(Aholyc *cc, const char *src, const char *fname) {
+HcTokens hc_tokenize(Aholyc *cc, const char *src, const char *fname) {
 	Tokenizer tz = { cc, fname, 1 };
 
 	HcToken head = {0};
@@ -292,20 +314,15 @@ HcToken *hc_tokenize(Aholyc *cc, const char *src, const char *fname) {
 			t->ival = (int64_t)v;
 			t->len = n; /* 0 for the magic '' */
 		} else {
-			for (int i = 0; puncts[i]; i++) {
-				size_t l = strlen (puncts[i]);
-				if (!strncmp (p, puncts[i], l)) {
-					t = new_token (&tz, TK_PUNCT);
-					t->str = (char *)puncts[i];
-					t->len = l;
-					p += l;
-					break;
-				}
-			}
-			if (!t) {
+			const HcOperator *op = punct_at (p);
+			if (!op->text[0]) {
 				hc_error (cc, "%s:%d: stray character '%c' (0x%02x)",
 					fname, tz.line, *p, (unsigned char)*p);
 			}
+			t = new_token (&tz, TK_PUNCT);
+			t->str = (char *)op->text;
+			t->len = op->text[2]? 3: op->text[1]? 2: 1;
+			p += t->len;
 		}
 		hc_lex_hints_apply (&pending, t);
 		t->at_bol = bol;
@@ -318,7 +335,7 @@ HcToken *hc_tokenize(Aholyc *cc, const char *src, const char *fname) {
 	HcToken *eof = new_token (&tz, TK_EOF);
 	eof->at_bol = true;
 	cur->next = eof;
-	return head.next;
+	return (HcTokens){head.next, cur == &head? NULL: cur};
 }
 
 char *hc_search_include(Aholyc *cc, const char *name,
@@ -326,17 +343,14 @@ char *hc_search_include(Aholyc *cc, const char *name,
 	/* relative to including file first */
 	const char *slash = from_file? strrchr (from_file, '/'): NULL;
 	if (slash) {
-		char *dir = hc_xstrdup (cc, from_file);
-		dir[slash - from_file] = 0;
-		char *path = hc_xasprintf (cc, "%s/%s", dir, name);
+		char *path = hc_xasprintf (cc, "%.*s/%s", (int)(slash - from_file), from_file, name);
 		FILE *f = fopen (path, "r");
 		if (f) {
 			fclose (f);
 			return path;
 		}
 	}
-	char *local = name[0] == '/'? hc_xstrdup (cc, name):
-		hc_xasprintf (cc, "%s/%s", cc->cwd, name);
+	char *local = from_cwd (cc, name);
 	FILE *f = fopen (local, "r");
 	if (f) {
 		fclose (f);
@@ -353,15 +367,9 @@ char *hc_search_include(Aholyc *cc, const char *name,
 	return NULL;
 }
 
-/* append list b after a, dropping a's EOF */
-HcToken *hc_token_join(HcToken *a, HcToken *b) {
-	if (!a || a->kind == TK_EOF) {
-		return b;
-	}
-	HcToken *q = a;
-	while (q->next && q->next->kind != TK_EOF) {
-		q = q->next;
-	}
-	q->next = b;
-	return a;
+/* Replace the EOF without walking the list again. */
+HcToken *hc_token_join(HcTokens list, HcToken *rest) {
+	if (!list.tail) return rest;
+	list.tail->next = rest;
+	return list.head;
 }

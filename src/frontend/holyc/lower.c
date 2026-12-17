@@ -2,8 +2,6 @@
  * expands defaults, chained comparisons, switches, ++ and compound stores. */
 #include "holyc.h"
 
-struct HcLabel { HcLabel *next; const char *name; uint32_t id; };
-
 static uint16_t value(HcLower *p, HcNode *n);
 static void statement(HcLower *p, HcNode *n);
 
@@ -39,13 +37,9 @@ static void mark(HcLower *p, uint32_t label) {
     branch(p, OP_LABEL, WIRE_NONE, label);
 }
 
-static uint32_t label_id(HcLower *p, const char *name) {
-    for (HcLabel *l = p->labels; l; l = l->next)
-        if (!strcmp(l->name, name)) return l->id;
-    HcLabel *l = hc_xmalloc(p->cc, sizeof(*l));
-    *l = (HcLabel){p->labels, name, cf_new_label(p->line)};
-    p->labels = l;
-    return l->id;
+static uint32_t label_id(HcLower *p, HcLabel *label) {
+    if (label->id == UINT32_MAX) label->id = cf_new_label(p->line);
+    return label->id;
 }
 
 static uint8_t fp(HcType *t) {
@@ -157,11 +151,11 @@ uint16_t hc_address(HcLower *p, HcObj *v) {
 }
 
 static uint16_t address(HcLower *p, HcNode *n) {
-    if (n->kind == ND_VAR) return hc_address(p, n->var);
+    if (n->kind == ND_VAR) return hc_address(p, n->as.var);
     if (n->kind == ND_DEREF) return value(p, n->lhs);
     if (n->kind == ND_MEMBER) {
         uint16_t base = address(p, n->lhs);
-        return op(p, OP_ADD, base, integer(p, n->member_ref->offset));
+        return op(p, OP_ADD, base, integer(p, n->as.member->offset));
     }
     hc_error_tok(p->cc, n->tok, "expected an addressable object");
 }
@@ -205,13 +199,13 @@ static int declare(HcLower *p, HcObj *fn) {
     bool main = fn == p->program->startup;
     CType params[MAX_CALL_ARGS];
     int count = 0;
-    for (HcObj *a = fn->params; a; a = a->next) {
+    for (HcObj *a = fn->ty->params; a; a = a->next) {
         if (count == MAX_CALL_ARGS) cf_die(p->line, "holyc: too many parameters");
         params[count++] = abi(a->ty);
     }
     CType ret = abi(fn->ty->base);
     if (fn->is_extern) {
-        fn->id = external(p, fn->link_name ? fn->link_name : fn->name, ret, count, params, fn->is_variadic);
+        fn->id = external(p, fn->link_name ? fn->link_name : fn->name, ret, count, params, fn->ty->is_variadic);
         return fn->id;
     }
     if (!fn->body) cf_die(p->line, "holyc: no definition for '%s'", fn->name);
@@ -269,14 +263,16 @@ static uint16_t call(HcLower *p, uint8_t code, int id, uint8_t flags, uint16_t t
 void hc_asm_call(HcLower *p, AholyAsm *block, HcObj **locals, int count) {
     static HcType ptr = {.kind = HC_PTR, .size = 8};
     static HcType nothing = {.kind = HC_VOID};
-    static HcType sig = {.kind = HC_FUNC, .base = &nothing};
     HcObj *fn = hc_xcalloc(p->cc, 1, sizeof(*fn));
     fn->name = hc_xasprintf(p->cc, "__hc_asm_%d", block->id);
-    fn->ty = &sig;
+    fn->ty = hc_xcalloc(p->cc, 1, sizeof(*fn->ty));
+    fn->ty->kind = HC_FUNC;
+    fn->ty->base = &nothing;
+    fn->ty->nparams = count;
     fn->body = hc_xcalloc(p->cc, 1, sizeof(*fn->body));
-    *fn->body = (HcNode){.kind = ND_ASM, .tok = block->tok, .asm_block = block};
+    *fn->body = (HcNode){.kind = ND_ASM, .tok = block->tok, .as.asm_block = block};
     uint16_t args[8];
-    HcObj **param = &fn->params;
+    HcObj **param = &fn->ty->params;
     for (int i = 0; i < count; i++) {
         *param = hc_xcalloc(p->cc, 1, sizeof(**param));
         (*param)->ty = &ptr;
@@ -291,10 +287,23 @@ void hc_asm_call(HcLower *p, AholyAsm *block, HcObj **locals, int count) {
  * calls whose possible targets include a throwing function need a check. */
 static bool can_throw(HcLower *p, HcNode *n) {
     for (; n; n = n->next) {
-        if (n->kind == ND_CALL && (n->func ? n->func->can_throw : p->indirect_throws)) return true;
-        if (can_throw(p, n->lhs) || can_throw(p, n->rhs) || can_throw(p, n->cond) ||
-            can_throw(p, n->then) || can_throw(p, n->els) || can_throw(p, n->init) ||
-            can_throw(p, n->inc) || can_throw(p, n->body) || can_throw(p, n->args)) return true;
+        switch (n->kind) {
+        case ND_CALL:
+            if (n->as.call.func ? n->as.call.func->can_throw : p->indirect_throws) return true;
+            if (can_throw(p, n->as.call.args)) return true;
+            break;
+        case ND_BLOCK:
+            if (can_throw(p, n->as.body)) return true;
+            break;
+        case ND_IF: case ND_TRY: case ND_WHILE: case ND_DOWHILE: case ND_FOR: {
+            HcFlow *f = &n->as.flow;
+            if (can_throw(p, f->cond) || can_throw(p, f->then) || can_throw(p, f->els) ||
+                can_throw(p, f->init) || can_throw(p, f->inc)) return true;
+            break;
+        }
+        default: break;
+        }
+        if (can_throw(p, n->lhs) || can_throw(p, n->rhs)) return true;
     }
     return false;
 }
@@ -324,21 +333,20 @@ static void propagate(HcLower *p, uint16_t pending) {
 }
 
 static uint16_t invoke(HcLower *p, HcNode *n) {
-    HcObj *fn = n->func;
+    HcObj *fn = n->as.call.func;
     HcType *sig = fn ? fn->ty : n->lhs->ty->base;
     uint16_t target = fn ? WIRE_NONE : value(p, n->lhs);
     bool pack = sig && sig->kind == HC_FUNC && sig->is_holyc_variadic;
-    int fixed = n->nfixed, count = 0;
+    int fixed = n->as.call.nfixed, count = 0;
     uint16_t args[MAX_CALL_ARGS];
-    HcNode *a = n->args;
+    HcNode *a = n->as.call.args;
     for (; a && (!pack || count < fixed); a = a->next) {
         if (count == MAX_CALL_ARGS) hc_error_tok(p->cc, n->tok, "too many arguments");
         args[count++] = value(p, a);
     }
     if (pack) {
         if (count > MAX_CALL_ARGS - 2) hc_error_tok(p->cc, n->tok, "too many variadic parameters");
-        int extras = 0;
-        for (HcNode *e = a; e; e = e->next) extras++;
+        int extras = n->as.call.argc - count;
         uint16_t addr = extras ? leaf(p, OP_STACK_ADDR, 0, stack_space(p, extras * 8, 8)) : integer(p, 0);
         for (int i = 0; a; a = a->next, i++) {
             uint16_t v = value(p, a);
@@ -443,7 +451,7 @@ static uint16_t binary(HcLower *p, HcNode *n) {
 static uint16_t cast(HcLower *p, HcNode *n) {
     HcType *from = n->lhs->ty, *to = n->ty;
     uint16_t v = value(p, n->lhs);
-    if (n->bit_cast) {
+    if (n->as.bit_cast) {
         /* Reinterpret a single 8-byte slot. A numeric conversion here would
          * lose the payload of HolyC's variadic F64 arguments. */
         uint16_t addr = leaf(p, OP_STACK_ADDR, 0, stack_space(p, 8, 8));
@@ -466,21 +474,21 @@ static uint16_t cast(HcLower *p, HcNode *n) {
 
 static uint16_t value(HcLower *p, HcNode *n) {
     switch (n->kind) {
-    case ND_NUM: return integer(p, n->ival);
-    case ND_FNUM: return real(p, n->fval);
-    case ND_STR: return leaf(p, OP_STR_ADDR, 0, cf_store_literal(n->str, n->str_len + 1));
+    case ND_NUM: return integer(p, n->as.ival);
+    case ND_FNUM: return real(p, n->as.fval);
+    case ND_STR: return leaf(p, OP_STR_ADDR, 0, cf_store_literal(n->as.str.data, n->as.str.len + 1));
     case ND_VAR:
-        if (in_slot(n->var)) return leaf(p, OP_FFLOP_RD, fp(n->ty), n->var->id);
+        if (in_slot(n->as.var)) return leaf(p, OP_FFLOP_RD, fp(n->ty), n->as.var->id);
         /* fall through */
     case ND_DEREF: case ND_MEMBER:
         return load(p, n->ty, address(p, n));
     case ND_ADDR: return address(p, n->lhs);
     case ND_FUNCNAME:
-        return hc_emit(p, OP_CORE_ADDR, FLAG_PURE, n->func->is_extern,
-                       WIRE_NONE, WIRE_NONE, WIRE_NONE, declare(p, n->func));
+        return hc_emit(p, OP_CORE_ADDR, FLAG_PURE, n->as.func->is_extern,
+                       WIRE_NONE, WIRE_NONE, WIRE_NONE, declare(p, n->as.func));
     case ND_ASSIGN: {
         HcNode *lhs = n->lhs;
-        bool local = lhs->kind == ND_VAR && in_slot(lhs->var);
+        bool local = lhs->kind == ND_VAR && in_slot(lhs->as.var);
         uint16_t addr = local ? WIRE_NONE : address(p, lhs);
         uint16_t v = value(p, n->rhs);
         if (lhs->ty->kind == HC_CLASS) {
@@ -491,7 +499,7 @@ static uint16_t value(HcLower *p, HcNode *n) {
             return call(p, OP_EXTERN_CALL, id, 0, WIRE_NONE, args, 3, 3);
         }
         if (lhs->ty->bits) v = narrow(p, lhs->ty, v);
-        if (local) write_slot(p, lhs->var->id, narrow(p, lhs->ty, v));
+        if (local) write_slot(p, lhs->as.var->id, narrow(p, lhs->ty, v));
         else store(p, lhs->ty, addr, v, 0);
         return v;
     }
@@ -524,55 +532,56 @@ static void statement(HcLower *p, HcNode *n) {
         p->line = n->tok->line;
         if (CF_DEBUG) cf_debug_location(n->tok->file, p->line);
     }
+    HcFlow *flow = &n->as.flow;
     switch (n->kind) {
     case ND_NOP: break;
     case ND_BLOCK:
-        for (HcNode *s = n->body; s; s = s->next) statement(p, s);
+        for (HcNode *s = n->as.body; s; s = s->next) statement(p, s);
         break;
     case ND_EXPR_STMT: value(p, n->lhs); break;
     case ND_RETURN: emit_return(p, n->lhs); break;
-    case ND_LABEL: mark(p, label_id(p, n->label)); break;
-    case ND_GOTO: branch(p, OP_JMP, WIRE_NONE, label_id(p, n->label)); break;
+    case ND_LABEL: mark(p, label_id(p, n->as.label)); break;
+    case ND_GOTO: branch(p, OP_JMP, WIRE_NONE, label_id(p, n->as.label)); break;
     case ND_IF: {
         uint32_t other = cf_new_label(p->line);
-        branch(p, OP_BRZ, value(p, n->cond), other);
-        statement(p, n->then);
-        if (n->els) {
+        branch(p, OP_BRZ, value(p, flow->cond), other);
+        statement(p, flow->then);
+        if (flow->els) {
             uint32_t done = cf_new_label(p->line);
             branch(p, OP_JMP, WIRE_NONE, done);
             mark(p, other);
-            statement(p, n->els);
+            statement(p, flow->els);
             mark(p, done);
         } else mark(p, other);
         break;
     }
     case ND_WHILE: case ND_DOWHILE: case ND_FOR: {
         uint32_t loop = cf_new_label(p->line), done = cf_new_label(p->line);
-        statement(p, n->init);
+        statement(p, flow->init);
         mark(p, loop);
-        if (n->kind != ND_DOWHILE && n->cond) branch(p, OP_BRZ, value(p, n->cond), done);
-        statement(p, n->then);
-        if (n->label) mark(p, label_id(p, n->label));
-        statement(p, n->inc);
-        if (n->kind == ND_DOWHILE) branch(p, OP_BRNZ, value(p, n->cond), loop);
+        if (n->kind != ND_DOWHILE && flow->cond) branch(p, OP_BRZ, value(p, flow->cond), done);
+        statement(p, flow->then);
+        if (flow->label) mark(p, label_id(p, flow->label));
+        statement(p, flow->inc);
+        if (n->kind == ND_DOWHILE) branch(p, OP_BRNZ, value(p, flow->cond), loop);
         else branch(p, OP_JMP, WIRE_NONE, loop);
         mark(p, done);
         break;
     }
-    case ND_ASM: hc_asm_emit(p, n->asm_block); break;
+    case ND_ASM: hc_asm_emit(p, n->as.asm_block); break;
     case ND_TRY: {
-        if (!can_throw(p, n->then)) {
-            statement(p, n->then);
+        if (!can_throw(p, flow->then)) {
+            statement(p, flow->then);
             break;
         }
         uint32_t outer = p->handler, done = cf_new_label(p->line);
         p->handler = cf_new_label(p->line);
-        statement(p, n->then);
+        statement(p, flow->then);
         branch(p, OP_JMP, WIRE_NONE, done);
         mark(p, p->handler);
         p->handler = outer;
         store(p, p->pending->ty, hc_address(p, p->pending), integer(p, 0), 0);
-        statement(p, n->els);
+        statement(p, flow->els);
         propagate(p, call(p, OP_CORE_CALL, declare(p, p->rethrow), 0, WIRE_NONE, NULL, 0, 0));
         mark(p, done);
         break;
@@ -589,7 +598,6 @@ static void local_storage(HcLower *p, HcObj *v) {
 static void function(HcLower *p, HcObj *fn) {
     p->function = fn;
     p->core = &g_cf.cores[fn->id];
-    p->labels = NULL;
     p->handler = UINT32_MAX;
     p->core->start_node = g_cf.node_count;
     HcToken *t = fn->body->tok;
@@ -598,19 +606,19 @@ static void function(HcLower *p, HcObj *fn) {
         cf_core_origin(p->core, t->file, t->line, "HolyC %s", fn->name);
         if (CF_DEBUG) cf_debug_location(t->file, t->line);
     }
-    for (HcObj *a = fn->params; a; a = a->next) a->id = slot(p, fp(a->ty));
+    for (HcObj *a = fn->ty->params; a; a = a->next) a->id = slot(p, fp(a->ty));
     if (p->core->is_asm) {
-        hc_asm_body(p, fn->body->asm_block);
+        hc_asm_body(p, fn->body->as.asm_block);
         p->core->end_node = g_cf.node_count;
         p->core->state = CF_CORE_SYNTHESIZED;
         return;
     }
-    for (HcObj *a = fn->params; a; a = a->next) {
+    for (HcObj *a = fn->ty->params; a; a = a->next) {
         if (a->ty->kind == HC_CLASS) continue;
         uint16_t v = leaf(p, OP_FFLOP_RD, fp(a->ty), a->id);
         if (fn == p->program->startup) {
             /* The hosted main includes argv[0]. HolyC receives only user arguments. */
-            if (a == fn->params) v = op(p, OP_SUB, op(p, OP_SXTW, v, WIRE_NONE), integer(p, 1));
+            if (a == fn->ty->params) v = op(p, OP_SUB, op(p, OP_SXTW, v, WIRE_NONE), integer(p, 1));
             else v = op(p, OP_ADD, v, integer(p, cf_ptr_size()));
         }
         v = narrow(p, a->ty, v);
@@ -664,7 +672,7 @@ void hc_lower(Aholyc *cc, HcProgram *program, bool exe, int64_t start) {
         else if (!strcmp(v->name, "__hc_pending")) p.pending = v;
     }
     exceptions(&p);
-    if (exe || program->startup->body->body || (!(g_cf.cli_flags & CLI_HOSTED_OBJ) && !cf_link_active()))
+    if (exe || program->startup->body->as.body || (!(g_cf.cli_flags & CLI_HOSTED_OBJ) && !cf_link_active()))
         declare(&p, program->startup);
     if (!exe) {
         for (HcObj *fn = program->funcs; fn; fn = fn->next)

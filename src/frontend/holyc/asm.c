@@ -368,7 +368,7 @@ void hc_asm_bind(Aholyc *cc, HcProgram *program) {
             hc_error_tok(cc, label, "expected a unique _extern declaration for '%s'", label->str);
         fn->is_extern = false;
         fn->body = hc_xcalloc(cc, 1, sizeof(*fn->body));
-        *fn->body = (HcNode){.kind = ND_ASM, .tok = label, .asm_block = block};
+        *fn->body = (HcNode){.kind = ND_ASM, .tok = label, .as.asm_block = block};
     }
 }
 

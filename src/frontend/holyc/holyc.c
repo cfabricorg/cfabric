@@ -31,15 +31,16 @@ char *hc_xstrdup(Aholyc *cc, const char *s) {
 }
 
 char *hc_xasprintf(Aholyc *cc, const char *fmt, ...) {
+    /* Format once into the unused suffix, then commit the bytes written. */
+    char *s = (char *)arena + cc->used;
+    size_t available = sizeof(arena) - cc->used;
     va_list ap;
     va_start(ap, fmt);
-    int n = vsnprintf(NULL, 0, fmt, ap);
+    int n = vsnprintf(s, available, fmt, ap);
     va_end(ap);
     if (n < 0) cf_die(0, "holyc: invalid format");
-    char *s = hc_xmalloc(cc, (size_t)n + 1);
-    va_start(ap, fmt);
-    vsnprintf(s, (size_t)n + 1, fmt, ap);
-    va_end(ap);
+    if ((size_t)n >= available) cf_die(0, "holyc: frontend arena exhausted");
+    cc->used += (size_t)n + 1;
     return s;
 }
 
@@ -128,21 +129,22 @@ void holyc_compile_pipeline(const char *source, const char *path) {
     target_macros(&cc);
     for (uint32_t i = g_cf.inc_dir_count; i; i--)
         hc_lex_add_include_dir(&cc, g_cf.inc_dirs[i - 1]);
-    cc.prelude = hc_lex_preprocess(&cc, hc_tokenize(&cc, prelude, "<prelude>"));
+    cc.prelude = hc_lex_preprocess(&cc, hc_tokenize(&cc, prelude, "<prelude>").head);
     if (cc.extensions) {
-        HcToken *extra = hc_lex_preprocess(&cc, hc_tokenize(&cc, extensions, "<prelude>"));
-        cc.prelude = hc_token_join(cc.prelude, extra);
+        HcTokens extra = hc_lex_preprocess(&cc, hc_tokenize(&cc, extensions, "<prelude>").head);
+        cc.prelude.head = hc_token_join(cc.prelude, extra.head);
+        if (extra.tail) cc.prelude.tail = extra.tail;
     }
     for (uint32_t i = 0; i < g_cf.cli_def_count; i++)
         hc_lex_define(&cc, g_cf.cli_defs_name[i], g_cf.cli_defs_val[i]);
     cc.pp_depth = 0;
-    HcToken *tokens = hc_lex_preprocess(&cc, hc_tokenize(&cc, source, path));
+    HcTokens tokens = hc_lex_preprocess(&cc, hc_tokenize(&cc, source, path).head);
     /* Generator functions remain legal in the final unit. Only the JIT
      * definition of StreamPrint can inject text into the compiler. */
-    HcToken *runtime = hc_tokenize(&cc,
+    HcTokens runtime = hc_tokenize(&cc,
         "U0 StreamPrint(U8 *fmt, ...) { PutS(\"StreamPrint outside #exe\\n\"); Exit(1); }",
         "<prelude>");
-    HcProgram *program = hc_parse(&cc, hc_token_join(cc.prelude, hc_token_join(runtime, tokens)), true);
+    HcProgram *program = hc_parse(&cc, hc_token_join(cc.prelude, hc_token_join(runtime, tokens.head)));
     hc_lower(&cc, program, false, start);
     cf_micro_diag_clear_source();
     g_cf.diagnostic_file = NULL;

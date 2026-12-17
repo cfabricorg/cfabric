@@ -4,13 +4,11 @@
 #include "aholyc.h"
 #include "cfabric_ir.h"
 
-typedef struct HcLabel HcLabel;
 typedef struct {
     Aholyc *cc;
     HcProgram *program;
     HcObj *first, *last, *function;
     IPCore *core;
-    HcLabel *labels;
     int line;
     bool exe, indirect_throws;
     uint32_t handler;

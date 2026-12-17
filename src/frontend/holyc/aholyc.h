@@ -30,6 +30,8 @@ typedef enum {
 } HcTokenKind;
 
 typedef struct HcToken HcToken;
+/* Before splicing, head reaches EOF and tail is the last non-EOF token, or NULL. */
+typedef struct { HcToken *head, *tail; } HcTokens;
 #define HINT_INLINE 1
 #define HINT_NOINLINE 2
 #define HINT_NONNULL 4
@@ -92,8 +94,8 @@ struct HcType {
 	HcType *base;        /* HC_PTR/HC_ARRAY element, HC_FUNC return type */
 	int array_len;
 	/* HC_FUNC */
-	HcType **params;
-	int nparams;
+	HcObj *params;      /* fixed parameters followed by any hidden argc/argv */
+	int nparams;        /* fixed count, including the class result pointer */
 	bool is_variadic;
 	bool is_holyc_variadic; /* extras use the hidden argc/argv pair */
 	/* HC_CLASS */
@@ -118,21 +120,41 @@ typedef enum {
 	ND_NOT, ND_BITNOT, ND_NEG,
 	ND_ASSIGN,
 	ND_COMMA,
-	ND_MEMBER,         /* lhs.member (member in ->member_ref) */
+	ND_MEMBER,         /* lhs.member */
 	ND_DEREF, ND_ADDR,
-	ND_CALL,           /* lhs = callee expr; args in ->args */
+	ND_CALL,           /* lhs = indirect callee, if any */
 	ND_CAST,           /* lhs cast to ->ty (postfix in source) */
-	ND_PREINC, ND_PREDEC, ND_POSTINC, ND_POSTDEC,
 	/* statements */
 	ND_EXPR_STMT,
 	ND_BLOCK,
 	ND_IF, ND_WHILE, ND_DOWHILE, ND_FOR,
-	ND_RETURN, ND_BREAK_,  /* only inside lowering; parser resolves to goto */
+	ND_RETURN,
 	ND_GOTO, ND_LABEL,
 	ND_TRY,            /* then = try body, els = catch body */
 	ND_ASM,            /* target assembly statement (asm_block) */
 	ND_NOP,
 } HcNodeKind;
+
+/* Shared by expressions and #if. Higher precedence binds more tightly. */
+enum {
+	PREC_ASSIGN = 1, PREC_LOGOR, PREC_LOGXOR, PREC_LOGAND, PREC_EQ, PREC_REL,
+	PREC_ADD, PREC_OR, PREC_XOR, PREC_AND, PREC_MUL, PREC_SHIFT
+};
+typedef struct {
+	char text[4];
+	int prec;
+	HcNodeKind kind;
+} HcOperator;
+
+/* Every reference to a target shares its label. Lowering assigns the
+ * IR id on first use, so unused functions consume no IR labels. */
+typedef struct { uint32_t id; } HcLabel;
+
+typedef struct {
+	HcNode *cond, *then, *els;
+	HcNode *init, *inc;
+	HcLabel *label;       /* continue target */
+} HcFlow;
 
 struct HcNode {
 	HcNodeKind kind;
@@ -140,25 +162,25 @@ struct HcNode {
 	HcType *ty;          /* value type of expression */
 	HcToken *tok;        /* for diagnostics */
 
-	HcNode *lhs, *rhs;
-	HcNode *cond, *then, *els;
-	HcNode *init, *inc;      /* for-loop */
-	HcNode *body;            /* block contents */
-	HcNode *args;            /* call arguments */
-
-	HcObj *var;              /* ND_VAR */
-	HcObj *func;             /* ND_FUNCNAME, resolved direct calls */
-	HcMember *member_ref;    /* ND_MEMBER */
-	AholyAsm *asm_block;   /* ND_ASM */
-	char *label;           /* ND_GOTO/ND_LABEL, or a loop's continue target */
-
-	int64_t ival;          /* ND_NUM */
-	double fval;           /* ND_FNUM */
-	char *str;             /* ND_STR bytes */
-	int str_len;
-	int nfixed;            /* ND_CALL: args bound to named params; rest variadic */
-	bool bit_cast;         /* ND_CAST: postfix I64<->F64 keeps the bit pattern
-	                          (TempleOS spec; ToI64/ToF64 convert the value) */
+	HcNode *lhs, *rhs;   /* operands, also the expression in a return or statement */
+	union {
+		int64_t ival;
+		double fval;
+		struct { const char *data; int len; } str;
+		HcObj *var;
+		HcObj *func;     /* ND_FUNCNAME */
+		HcMember *member;
+		bool bit_cast;   /* ND_CAST: reinterpret a 64-bit slot */
+		struct {
+			HcObj *func; /* NULL for indirect calls */
+			HcNode *args;
+			int nfixed, argc;
+		} call;
+		HcNode *body;    /* ND_BLOCK */
+		HcFlow flow;     /* branches, loops, try/catch */
+		HcLabel *label;  /* ND_GOTO, ND_LABEL */
+		AholyAsm *asm_block;
+	} as;
 };
 
 /* --------------------------------------------------------------- objects */
@@ -167,11 +189,8 @@ struct HcObj {
 	HcObj *next;
 	char *name;
 	HcType *ty;
-	bool is_func;
 	bool is_global;
 	bool is_extern;    /* runtime/libc symbol: emit unmangled, no body */
-	bool is_variadic;  /* declared with ... (gets argc/argv) */
-	bool is_static_dur; /* global storage */
 	bool is_param;     /* function parameter: stored full-width (64-bit) */
 	bool is_public;    /* HolyC 'public': exported, unmangled symbol */
 	bool from_prelude; /* extern declared by the prelude (runtime API) */
@@ -183,15 +202,12 @@ struct HcObj {
 	HcObj *pending;       /* emission queue */
 	unsigned hints;     /* HINT_* function attributes */
 	int align;          /* requested local alignment; 0 if absent */
+	HcNode *default_arg; /* parameter default expression, if any */
 	/* functions */
-	HcObj *params;       /* chain via next (separate list from locals) */
-	int nparams;
-	HcNode **defaults;   /* per-param default expr or NULL */
 	HcNode *body;        /* NULL for extern decls */
-	HcObj *locals;       /* all locals incl. params (for allocation) */
-	/* variables */
-	HcNode *init;        /* lowered into startup code by parser (globals) */
-	int uid;           /* unique id for scoped locals in output */
+	HcObj *locals;       /* locals, excluding parameters */
+	/* Parser indexes are independent of declaration and allocation order. */
+	HcObj *hash_next, *scope_prev;
 };
 
 /* --------------------------------------------------------------- program */
@@ -220,19 +236,20 @@ typedef struct {
 	HcObj *globals;      /* global variables */
 	HcObj *startup;      /* synthetic function: top-level code, in order */
 	AholyAsm *asms;    /* file-scope asm blocks, never startup statements */
-	HcToken *asm_tok;    /* first asm block, for unsupported-backend errors */
 } HcProgram;
 
 /* ------------------------------------------------------------- compiler */
 
+enum { HC_MACRO_BUCKETS = 256 };
+
 struct Aholyc {
 	size_t used;
-	HcToken *prelude;
+	HcTokens prelude;
 	AholyIncDir *inc_dirs;
-	AholyMacro *macros;
-	HcToken *exe_prefix, *exe_prefix_tail, *exe_prefix_visible_tail;
+	AholyMacro *macros[HC_MACRO_BUCKETS];
+	HcToken *exe_prefix, *exe_prefix_visible_tail;
 	char *cwd;
-	int pp_depth, pp_brace_depth, pp_paren_depth, pp_bracket_depth;
+	int pp_depth;
 	int exe_serial;
 	bool extensions;     /* shared by the source, includes and #exe generators */
 	bool use_asm;
@@ -240,7 +257,9 @@ struct Aholyc {
 
 /* ---------------------------------------------------------------- lexer */
 
-HcToken *hc_token_join(HcToken *a, HcToken *b);
+HcToken *hc_token_join(HcTokens list, HcToken *rest);
+const HcOperator *hc_operator(const HcToken *tok);
+HcType *hc_builtin_type(const char *s);
 HcTokenKind hc_extension_word(const char *s);
 void hc_require_extension(Aholyc *cc, HcToken *tok, const char *feature);
 void hc_lex_add_include_dir(Aholyc *cc, const char *dir);
@@ -251,14 +270,14 @@ void hc_lex_hints_scan_comment(Aholyc *cc, LexHints *pending,
 void hc_lex_hints_apply(LexHints *pending, HcToken *tok);
 void hc_lex_hints_inherit(Aholyc *cc, HcToken *src, HcToken *dst);
 /* preprocessor (lexpp.c); tokenize + hc_search_include (lex.c) are shared */
-HcToken *hc_lex_preprocess(Aholyc *cc, HcToken *raw);
+HcTokens hc_lex_preprocess(Aholyc *cc, HcToken *raw);
 void hc_lex_define(Aholyc *cc, const char *name, const char *value);
-HcToken *hc_tokenize(Aholyc *cc, const char *src, const char *fname);
+HcTokens hc_tokenize(Aholyc *cc, const char *src, const char *fname);
 char *hc_search_include(Aholyc *cc, const char *name, const char *from_file);
 
 /* ---------------------------------------------------------------- parser */
 
-HcProgram *hc_parse(Aholyc *cc, HcToken *tok, bool align_hints);
+HcProgram *hc_parse(Aholyc *cc, HcToken *tok);
 
 /* ---------------------------------------------------------- inline asm */
 

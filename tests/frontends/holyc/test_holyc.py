@@ -94,6 +94,94 @@ def test_language(tmp):
     assert f"{source}:2: holyc:" in err and "NotDeclared" in err, err
 
 
+def test_parser(tmp):
+    # This layout used to exhaust the 32 MiB arena. Constant bounds exercise
+    # the token and expression trees without generating a large IR program.
+    layout = tmp / "layout.HC"
+    fields = "".join(f"U8 row{i}[1 + 2 * 3];\n" for i in range(14000))
+    layout.write_text('class Data {\n' + fields + '};\n"%d\\n", sizeof(Data);\n')
+    run(CF, layout, expected="98000\n")
+
+    # The preprocessor compares left to right. Program comparisons chain.
+    inline(r'''
+        #define K (2 + 5 & 3)
+        #if !defined(K) || K != 3 || !(3 < 2 < 1) || 2 * 3 << 1 != 12
+        Invalid;
+        #endif
+        I64 i = 3, a = 0, b = 0;
+        if (3 < 2 < 1 || !(5 >= i++ > 1) || i != 4) return 1;
+        if (5 < i++ < ++b || i != 5 || b != 0) return 2;
+        a = b = 8;
+        a <<= 2; a >>= 1; a /= 2; a *= 5; a %= 9;
+        a |= 2; a &= 7; a ^= 3; a -= 1;
+        I64 values[] = {7, 8};
+        values[b++ - 8] += a;
+        "%d %d %d %d %d\n", values[0], b, K, 1 || 1 ^^ 1, 16 / 4 / 2;
+    ''', expected="11 9 3 1 2\n")
+    # Defaults are shared across calls. Their argument list links must not be.
+    inline(r'''
+        I64 Digits(I64 a=1, I64 b=2, I64 c=3) { return a*100+b*10+c; }
+        Digits *ptr = &Digits;
+        I64 x = 7, *p = &x, y = 9;
+        I64 F(I64 x) {
+            { I64 x = 3, Digits = 4; if (x + Digits != 7) return 0; }
+            return Digits(,x,);
+        }
+        "%d %d %d %d %d %d\n", F(4), Digits(,5), Digits(), Digits(6,,7),
+            ptr(8,9,0), *p + y;
+    ''', expected="143 153 123 627 890 16\n")
+    inline(r'''
+        for (I64 i = 0; i < 6; i++) switch (i) {
+            case 0: "0";
+            start: "[";
+                case 1: "A"; break;
+                case 2: "B"; break;
+            end: "]"; break;
+            start: "(";
+                case 3: "C"; break;
+                case 4: "D"; break;
+            end: ")"; break;
+            default: "!";
+        }
+    ''', expected="0[A][A][B](C)(D)!")
+    # Hints apply to one expansion, even through an empty macro.
+    inline(r'''
+        #define BYTE U8
+        #define EMPTY
+        /* @bits=4 */ BYTE x = 31;
+        /* @bits=3 */ EMPTY BYTE y = 31;
+        BYTE z = 31;
+        "%d %d %d\n", x, y, z;
+    ''', expected="15 7 31\n")
+    # Rewriting the spelling of + to * must affect operator selection.
+    inline(r'''
+        #define N 12
+        #define N 17
+        #undef N
+        #ifdef N
+        Invalid;
+        #endif
+        #define N 3
+        #define TWICE (N + N)
+        #if defined N && TWICE == 6
+        I64 value = TWICE;
+        #endif
+        #exe { Token *t = ExeStream(); t = t->next->next; t->str = t->next->next->str; }
+        return value + 7 * 1;
+    ''', status=42)
+    for source, msg in [
+        ("I64 F(I64 n) { return n; } auto p = &F; p();", "too few arguments"),
+        ("I64 F(I64 n) { return n; } auto p = &F; p(1,2);", "too many arguments"),
+        ("I64 F(I64 n=1) { return n; } auto p = &F; p(,);", "require a direct call"),
+        ("I64 F(I64 n) { return n; } F();", "missing argument"),
+        ("U0 F(...) {} F(1,);", "empty variadic argument"),
+        ("I64 F(I64); I64 F(U8 n) { return n; }", "conflicting declaration"),
+        ("I64 F() { return argc; }", "undefined symbol"),
+    ]:
+        err = inline(source, status=1)
+        assert msg in err, (source, err)
+
+
 def test_examples(tmp):
     mean = "Mean of valid readings: 10.75\n"
     side = "Side: 9.0 (F32, 4 bytes)\n"
@@ -444,6 +532,7 @@ def test_library():
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         test_language(Path(directory))
+        test_parser(Path(directory))
         test_examples(Path(directory))
         test_dialects(Path(directory))
         test_holyc_lang(Path(directory))
