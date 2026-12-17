@@ -849,7 +849,8 @@ static void brs_branch(BrSinkCtx *ctx, uint8_t brop, uint16_t w, uint32_t target
             }
             if (brop == OP_BRNZ && brs_is_const(f, 1)) {
                 ctx->changed = true;
-                brs_branch(ctx, OP_BRNZ, sel, target, depth + 1);
+                /* (sel ? t : 1) is true when !sel or t. */
+                brs_branch(ctx, OP_BRZ, sel, target, depth + 1);
                 brs_branch(ctx, OP_BRNZ, t,   target, depth + 1);
                 return;
             }

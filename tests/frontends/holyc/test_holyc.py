@@ -70,6 +70,20 @@ def test_language(tmp):
         if (!LBEqu(field, 9, FALSE) || field[1]) return 2;
         #endif
     ''')
+    # The optimizer may turn this short circuit into a mux with a true
+    # fallback, then split it back into two branches.
+    inline(r'''
+        I64 Count(I64 a, I64 b, I64 c) {
+            I64 i = 0;
+            for (;;) {
+                if (a >= b || !c) break;
+                i++;
+                if (i == 2) break;
+            }
+            return i;
+        }
+        "%d %d %d %d\n", Count(1,2,1), Count(2,1,1), Count(2,2,1), Count(1,2,0);
+    ''', expected="2 0 0 0\n")
     (tmp / "inc").mkdir()
     (tmp / "inc" / "value.HH").write_text("#define ANSWER (FACTOR * 7)\n")
     source = tmp / "answer.hc"
