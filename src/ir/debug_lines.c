@@ -2,6 +2,11 @@
 
 #include <stdlib.h>
 
+static const char *g_debug_path;
+
+void cf_debug_set_file_path(const char *path) { g_debug_path = path; }
+const char *cf_debug_file_path(void) { return g_debug_path; }
+
 static void *grow(void *data, uint32_t *capacity, size_t size) {
     uint32_t next = *capacity ? *capacity * 2 : 16;
     if (next <= *capacity || next > SIZE_MAX / size) cf_die(0, "debug table overflow");

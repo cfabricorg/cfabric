@@ -400,7 +400,8 @@ static void mx_build_export_trie(MexBuf *out, const MachObject *obj, const uint6
 }
 
 static bool macho_link_image(MachObject *obj, const char *path, const char *identifier,
-                             bool dylib, const char *install_name) {
+                             bool dylib, const char *install_name, CfDwarf *dbg,
+                             bool emit_debug, bool want_uuid) {
     if (obj->sections[M_TLV].header.size || obj->sections[M_TLS].header.size) {
         fprintf(stderr, "cfabric: thread-local storage is not supported in self-contained Mach-O images\n");
         return false;
@@ -461,8 +462,20 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
     uint64_t id_cmd_size = dylib ? 24u + mx_align(strlen(install_name ? install_name : "") + 1u, 8u) : 0u;
     uint64_t cmds_size = dylib ? 1016u + id_cmd_size : MX_CMDS_SIZE;
     uint32_t seg_bias = dylib ? 1u : 0u;
+    uint64_t extra_cmds = want_uuid ? (24u + 72u + DW_SECTIONS * 80u) : 0u;
+    uint64_t reserved_cmds = cmds_size + extra_cmds;
+    uint64_t debug_rel[DW_SECTIONS] = {0};
+    uint64_t debug_total = 0;
+    if (emit_debug && dbg) {
+        for (unsigned i = 0; i < DW_SECTIONS; i++) {
+            debug_rel[i] = debug_total;
+            debug_total += dbg->section[i].size;
+        }
+    }
+    uint64_t debug_vmsize = emit_debug ? mx_align(debug_total, MX_PAGE) : 0u;
+    if (emit_debug && !debug_vmsize) debug_vmsize = MX_PAGE;
 
-    uint64_t text_off = mx_align(32u + cmds_size, 16);
+    uint64_t text_off = mx_align(32u + reserved_cmds, 16);
     uint64_t text_sec_size = obj->sections[M_TEXT].header.size + entry_size;
     uint64_t stubs_off = mx_align(text_off + text_sec_size, 4);
     uint64_t stubs_size = (uint64_t)nstub * 12u;
@@ -483,7 +496,14 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
     if (!data_vmsize) data_vmsize = MX_PAGE;
     uint64_t data_filesize = MX_PAGE;
 
-    uint64_t linkedit_off = data_off + data_filesize;
+    uint64_t debug_off = 0;
+    uint64_t linkedit_off;
+    if (emit_debug) {
+        debug_off = data_off + data_vmsize;
+        linkedit_off = debug_off + debug_vmsize;
+    } else {
+        linkedit_off = data_off + data_filesize;
+    }
     uint64_t got_addr = base + dc_off;
     uint64_t stubs_addr = base + stubs_off;
     uint64_t data_addr = base + data_off;
@@ -645,7 +665,8 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
     uint64_t linkedit_filesize = sig_off + sig_size - linkedit_off;
     uint64_t file_size = sig_off + sig_size;
     uint64_t data_const_addr = base + dc_off;
-    uint64_t linkedit_addr = data_addr + data_vmsize;
+    uint64_t debug_addr = emit_debug ? base + debug_off : 0;
+    uint64_t linkedit_addr = emit_debug ? base + linkedit_off : data_addr + data_vmsize;
     uint64_t data_vm_end = data_vmsize;
 
     /* Build load commands. */
@@ -666,6 +687,17 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
                    3, 0, 0, 0);
     mx_section_cmd(&cmds, "__bss", "__DATA", data_addr + bss_off_rel, bss_size, 0,
                    3, 0x1, 0, 0);
+    if (emit_debug && dbg) {
+        mx_segment_cmd(&cmds, "__DWARF", debug_addr, debug_vmsize, debug_off,
+                       debug_vmsize, 3, 3, DW_SECTIONS, 0x4);
+        for (unsigned i = 0; i < DW_SECTIONS; i++) {
+            char sect[16];
+            snprintf(sect, sizeof(sect), "__%s", cf_dwarf_names[i] + 1);
+            mx_section_cmd(&cmds, sect, "__DWARF", debug_addr + debug_rel[i],
+                           dbg->section[i].size, (uint32_t)(debug_off + debug_rel[i]),
+                           0, 0, 0, 0);
+        }
+    }
     mx_segment_cmd(&cmds, "__LINKEDIT", linkedit_addr, mx_align(linkedit_filesize, MX_PAGE),
                    linkedit_off, linkedit_filesize, 1, 1, 0, 0);
     mx_u32(&cmds, 0x80000022u); /* LC_DYLD_INFO_ONLY */
@@ -732,12 +764,29 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
     mx_u32(&cmds, 0x00010000u);
     mx_put_cstr(&cmds, "/usr/lib/libSystem.B.dylib");
     while (cmds.len & 7) mx_u8(&cmds, 0);
+    if (want_uuid) {
+        uint8_t hash[32] = {0};
+        cf_sha256(obj->sections[M_TEXT].contents, obj->sections[M_TEXT].header.size, hash);
+        if (identifier) {
+            size_t n = strlen(identifier);
+            for (size_t i = 0; i < n; i++) hash[i & 15] ^= (uint8_t)identifier[i];
+        }
+        hash[6] = (uint8_t)((hash[6] & 0x0f) | 0x40);
+        hash[8] = (uint8_t)((hash[8] & 0x3f) | 0x80);
+        mx_u32(&cmds, 0x1b); /* LC_UUID */
+        mx_u32(&cmds, 24);
+        mx_bytes(&cmds, hash, 16);
+    }
     mx_u32(&cmds, 0x1d); /* LC_CODE_SIGNATURE */
     mx_u32(&cmds, 16);
     mx_u32(&cmds, (uint32_t)sig_off);
     mx_u32(&cmds, (uint32_t)sig_size);
-    if (cmds.len != cmds_size) {
-        fprintf(stderr, "cfabric: internal Mach-O load-command size mismatch (%zu)\n", cmds.len);
+    uint64_t expected_cmds = reserved_cmds -
+        ((emit_debug && dbg) ? 0u : (72u + DW_SECTIONS * 80u));
+    if (!want_uuid && !emit_debug) expected_cmds = cmds_size;
+    if (cmds.len != expected_cmds) {
+        fprintf(stderr, "cfabric: internal Mach-O load-command size mismatch (%zu != %llu)\n",
+                cmds.len, (unsigned long long)expected_cmds);
         return false;
     }
 
@@ -748,8 +797,9 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
     mx_put32(file + 4, 0x0100000cu);
     mx_put32(file + 8, 0);
     mx_put32(file + 12, dylib ? 6u : 2u);
-    mx_put32(file + 16, dylib ? 11u : 13u);
-    mx_put32(file + 20, (uint32_t)cmds_size);
+    mx_put32(file + 16, (dylib ? 11u : 13u) + (want_uuid ? 1u : 0u) +
+                         ((emit_debug && dbg) ? 1u : 0u));
+    mx_put32(file + 20, (uint32_t)cmds.len);
     mx_put32(file + 24, dylib ? 0x00100085u : 0x00200085u);
     mx_put32(file + 28, 0);
     memcpy(file + 32, cmds.p, cmds.len);
@@ -931,6 +981,16 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
         }
     }
 
+    if (emit_debug && dbg) {
+        cf_dwarf_add_text_base(dbg, sec_addr[M_TEXT]);
+        uint64_t off = debug_off;
+        for (unsigned i = 0; i < DW_SECTIONS; i++) {
+            if (dbg->section[i].size)
+                memcpy(file + off, dbg->section[i].bytes, dbg->section[i].size);
+            off += dbg->section[i].size;
+        }
+    }
+
     /* Code signature over the finished image. */
     uint8_t *sig2 = NULL;
     uint64_t sig2_size = mx_codesign(file, sig_off, text_sec_size, identifier, !dylib, &sig2);
@@ -966,13 +1026,35 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
     return ok;
 }
 
+static bool macho_write_image(MachObject *obj, const char *path, const char *identifier,
+                              bool dylib, const char *install_name) {
+    bool debug = (g_cf.cli_flags & CLI_DEBUG) != 0;
+    CfDwarf dbg;
+    cf_dwarf_init(&dbg);
+    if (debug) cf_dwarf_build(&dbg, 0);
+    const char *dpath = cf_debug_file_path();
+    bool ok;
+    if (debug && dpath && *dpath) {
+        ok = macho_link_image(obj, path, identifier, dylib, install_name,
+                              NULL, false, true);
+        if (ok)
+            ok = macho_link_image(obj, dpath, identifier, dylib, install_name,
+                                  &dbg, true, true);
+    } else {
+        ok = macho_link_image(obj, path, identifier, dylib, install_name,
+                              debug ? &dbg : NULL, debug, debug);
+    }
+    if (debug) cf_dwarf_free(&dbg);
+    return ok;
+}
+
 bool cf_arm64_write_macho_executable(const char *path, const char *identifier) {
     MachObject obj;
     if (!macho_build_object(&obj)) {
         macho_free_object(&obj);
         return false;
     }
-    bool ok = macho_link_image(&obj, path, identifier, false, NULL);
+    bool ok = macho_write_image(&obj, path, identifier, false, NULL);
     macho_free_object(&obj);
     return ok;
 }
@@ -984,7 +1066,7 @@ bool cf_arm64_write_macho_dylib(const char *path, const char *identifier,
         macho_free_object(&obj);
         return false;
     }
-    bool ok = macho_link_image(&obj, path, identifier, true, install_name);
+    bool ok = macho_write_image(&obj, path, identifier, true, install_name);
     macho_free_object(&obj);
     return ok;
 }
@@ -1068,7 +1150,7 @@ static void mx_merge_resize(MachObject *obj, unsigned si, uint32_t new_size) {
     sec->header.size = new_size;
 }
 
-static bool mx_merge_append(MachObject *acc, const MachObject *tu) {
+static bool mx_merge_append(MachObject *acc, const MachObject *tu, uint32_t *out_text_base) {
     uint32_t base[M_SECTION_COUNT] = {0};
     for (unsigned si = 0; si < M_SECTION_COUNT; si++) {
         uint32_t align = 1u << (tu->sections[si].header.align & 15u);
@@ -1077,6 +1159,7 @@ static bool mx_merge_append(MachObject *acc, const MachObject *tu) {
         if (tu->sections[si].header.align > acc->sections[si].header.align)
             acc->sections[si].header.align = tu->sections[si].header.align;
     }
+    if (out_text_base) *out_text_base = base[M_TEXT];
     if (tu->sections[M_TLV].header.size || tu->sections[M_TLS].header.size) {
         fprintf(stderr, "cfabric: thread-local storage is not supported in self-contained Mach-O links\n");
         return false;
@@ -1137,7 +1220,8 @@ static bool mx_merge_append(MachObject *acc, const MachObject *tu) {
     return true;
 }
 
-static int mx_merge_compile_files(const char *const *paths, int count, MachObject *acc) {
+static int mx_merge_compile_files(const char *const *paths, int count, MachObject *acc,
+                                  CfDwarf *dbg) {
     if (count <= 0) cf_die(0, "--link requires at least one input file");
     for (int i = 0; i < count; i++) {
         size_t n = strlen(paths[i]);
@@ -1146,12 +1230,17 @@ static int mx_merge_compile_files(const char *const *paths, int count, MachObjec
             cf_die(0, "self-contained linking supports C sources only ('%s')", paths[i]);
     }
     mx_merge_init(acc);
+    cf_dwarf_init(dbg);
     g_cf.cli_flags &= ~CLI_HOSTED_EXE;
     g_cf.cli_flags |= CLI_HOSTED_OBJ;
+    bool debug = (g_cf.cli_flags & CLI_DEBUG) != 0;
     for (int i = 0; i < count; i++) {
+        if (debug) cf_debug_begin(paths[i]);
         const char *source = cf_load_source(paths[i]);
         if (!source) {
             fprintf(stderr, "%s\n", g_cf.last_err);
+            if (debug) cf_debug_end();
+            cf_dwarf_free(dbg);
             mx_merge_free(acc);
             return 1;
         }
@@ -1159,12 +1248,22 @@ static int mx_merge_compile_files(const char *const *paths, int count, MachObjec
         MachObject tu;
         if (!macho_build_object(&tu)) {
             macho_free_object(&tu);
+            if (debug) cf_debug_end();
+            cf_dwarf_free(dbg);
             mx_merge_free(acc);
             return 1;
         }
-        bool merged = mx_merge_append(acc, &tu);
+        uint32_t tu_text_base = 0;
+        bool merged = mx_merge_append(acc, &tu, &tu_text_base);
         macho_free_object(&tu);
+        if (merged && debug) {
+            CfDwarf unit;
+            cf_dwarf_build(&unit, tu_text_base);
+            cf_dwarf_merge(dbg, &unit);
+        }
+        if (debug) cf_debug_end();
         if (!merged) {
+            cf_dwarf_free(dbg);
             mx_merge_free(acc);
             return 1;
         }
@@ -1175,11 +1274,25 @@ static int mx_merge_compile_files(const char *const *paths, int count, MachObjec
 int cf_arm64_link_files(const char *const *paths, int count, const char *out_path,
                         bool shared) {
     MachObject acc;
-    if (mx_merge_compile_files(paths, count, &acc)) return 1;
+    CfDwarf dbg;
+    if (mx_merge_compile_files(paths, count, &acc, &dbg)) return 1;
     const char *ident = strrchr(out_path, '/');
     ident = ident ? ident + 1 : out_path;
     if (!ident[0]) ident = "a.out";
-    bool ok = macho_link_image(&acc, out_path, ident, shared, out_path);
+    bool debug = (g_cf.cli_flags & CLI_DEBUG) != 0;
+    const char *dpath = cf_debug_file_path();
+    bool ok;
+    if (debug && dpath && *dpath) {
+        ok = macho_link_image(&acc, out_path, ident, shared, out_path,
+                              NULL, false, true);
+        if (ok)
+            ok = macho_link_image(&acc, dpath, ident, shared, out_path,
+                                  &dbg, true, true);
+    } else {
+        ok = macho_link_image(&acc, out_path, ident, shared, out_path,
+                              debug ? &dbg : NULL, debug, debug);
+    }
+    if (debug) cf_dwarf_free(&dbg);
     mx_merge_free(&acc);
     if (ok) chmod(out_path, 0755);
     return ok ? 0 : 1;
@@ -1207,7 +1320,7 @@ static void elf_phdr(uint8_t *p, uint32_t type, uint32_t flags, uint64_t off,
 }
 
 static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared,
-                                  const char *soname) {
+                                  const char *soname, CfDwarf *dbg) {
     if (obj->sections[M_TLV].header.size || obj->sections[M_TLS].header.size) {
         fprintf(stderr, "cfabric: thread-local storage is not supported in self-contained ELF executables\n");
         return 1;
@@ -1316,6 +1429,9 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
     uint32_t text_off_file = shared ? mx_align(hdr_size, 16)
                                     : mx_align(hdr_size + interp_size, 16);
     uint64_t text_va = base + text_off_file;
+    if (dbg) cf_dwarf_add_text_base(dbg, text_va);
+    const char *dpath = cf_debug_file_path();
+    bool debug_split = dbg && dpath && *dpath;
     uint64_t entry_va = text_va + entry_rel;
     uint64_t stubs_va = text_va + stubs_rel;
     uint32_t const_off_file = mx_align(text_off_file + text_size, 16);
@@ -1665,6 +1781,38 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
     elf_put16(eh + 60, 0);
     elf_put16(eh + 62, 0);
 
+    if (dbg && !debug_split) {
+        size_t length = (size_t)file_size;
+        CfElfSectionInfo base_sec[9];
+        unsigned nbase = 0;
+        memset(base_sec, 0, sizeof(base_sec));
+        base_sec[nbase++] = (CfElfSectionInfo){0};
+        if (!shared)
+            base_sec[nbase++] = (CfElfSectionInfo){
+                ".interp", 1, 2, base + interp_off, interp_off, interp_size, 1, 0, 0, 0};
+        base_sec[nbase++] = (CfElfSectionInfo){
+            ".text", 1, 6, text_va, text_off_file, text_size, 16, 0, 0, 0};
+        base_sec[nbase++] = (CfElfSectionInfo){
+            ".rodata", 1, 2, const_va, const_off_file, const_size, 16, 0, 0, 0};
+        base_sec[nbase++] = (CfElfSectionInfo){
+            ".dynamic", 6, 3, dynamic_va, data_off_file + dynamic_rel, dynamic_size, 8, 16, 0, 0};
+        base_sec[nbase++] = (CfElfSectionInfo){
+            ".got", 1, 3, got_va, data_off_file, got_size, 8, 0, 0, 0};
+        base_sec[nbase++] = (CfElfSectionInfo){
+            ".data", 1, 3, data_va, data_off_file + data_rel, data_size, 8, 0, 0, 0};
+        base_sec[nbase++] = (CfElfSectionInfo){
+            ".bss", 8, 3, bss_va, data_off_file + rw_file_size, bss_size, 16, 0, 0, 0};
+        uint64_t shoff = 0;
+        uint16_t shnum = 0, shstr = 0;
+        cf_dwarf_elf_append(dbg, &file, &length, base_sec, nbase, true, false,
+                            &shoff, &shnum, &shstr);
+        file_size = length;
+        eh = file;
+        mx_put64(eh + 40, shoff);
+        elf_put16(eh + 58, 64);
+        elf_put16(eh + 60, shnum);
+        elf_put16(eh + 62, shstr);
+    }
     FILE *out = fopen(path, "wb");
     if (!out) {
         fprintf(stderr, "cfabric: cannot create '%s'\n", path);
@@ -1674,6 +1822,8 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
     }
     bool ok = fwrite(file, 1, (size_t)file_size, out) == (size_t)file_size &&
               fclose(out) == 0;
+    if (ok && debug_split)
+        ok = cf_dwarf_elf_companion(dpath, dbg, true, false, 183, shared ? 3 : 2) == 0;
     free(file);
     free(sym_import);
     free(imports);
@@ -1692,7 +1842,12 @@ int cf_arm64_write_elf_executable(const char *path) {
         macho_free_object(&obj);
         return 1;
     }
-    int rc = elf_arm64_write_object(&obj, path, false, NULL);
+    bool debug = (g_cf.cli_flags & CLI_DEBUG) != 0;
+    CfDwarf dbg;
+    cf_dwarf_init(&dbg);
+    if (debug) cf_dwarf_build(&dbg, 0);
+    int rc = elf_arm64_write_object(&obj, path, false, NULL, debug ? &dbg : NULL);
+    if (debug) cf_dwarf_free(&dbg);
     macho_free_object(&obj);
     return rc;
 }
@@ -1703,7 +1858,12 @@ int cf_arm64_write_elf_shared(const char *path, const char *soname) {
         macho_free_object(&obj);
         return 1;
     }
-    int rc = elf_arm64_write_object(&obj, path, true, soname);
+    bool debug = (g_cf.cli_flags & CLI_DEBUG) != 0;
+    CfDwarf dbg;
+    cf_dwarf_init(&dbg);
+    if (debug) cf_dwarf_build(&dbg, 0);
+    int rc = elf_arm64_write_object(&obj, path, true, soname, debug ? &dbg : NULL);
+    if (debug) cf_dwarf_free(&dbg);
     macho_free_object(&obj);
     return rc;
 }
@@ -1711,8 +1871,12 @@ int cf_arm64_write_elf_shared(const char *path, const char *soname) {
 int cf_arm64_link_elf_files(const char *const *paths, int count, const char *out_path,
                             bool shared) {
     MachObject acc;
-    if (mx_merge_compile_files(paths, count, &acc)) return 1;
-    int rc = elf_arm64_write_object(&acc, out_path, shared, out_path);
+    CfDwarf dbg;
+    if (mx_merge_compile_files(paths, count, &acc, &dbg)) return 1;
+    bool debug = (g_cf.cli_flags & CLI_DEBUG) != 0;
+    int rc = elf_arm64_write_object(&acc, out_path, shared, out_path,
+                                    debug ? &dbg : NULL);
+    if (debug) cf_dwarf_free(&dbg);
     mx_merge_free(&acc);
     if (rc == 0) chmod(out_path, 0755);
     return rc;

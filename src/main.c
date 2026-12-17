@@ -634,28 +634,24 @@ static bool g_windows_dll;
 
 static bool self_contained_macho_exe(void) {
     return uses_macho_objects() && g_os_sel != OS_SEL_IOS &&
-           g_cf.target_arch == ARCH_ARM64 && !cf_target_windows() &&
-           !(g_cf.cli_flags & CLI_DEBUG);
+           g_cf.target_arch == ARCH_ARM64 && !cf_target_windows();
 }
 
 static bool self_contained_macho_x64_exe(void) {
     return uses_macho_objects() && g_os_sel != OS_SEL_IOS &&
-           g_cf.target_arch == ARCH_X64 && !cf_target_windows() &&
-           !(g_cf.cli_flags & CLI_DEBUG);
+           g_cf.target_arch == ARCH_X64 && !cf_target_windows();
 }
 
 static bool self_contained_elf_arm64_exe(void) {
     return !uses_macho_objects() && g_cf.target_os == CF_OS_LINUX &&
            (g_os_sel == OS_SEL_HOST || g_os_sel == OS_SEL_LINUX) &&
-           g_cf.target_arch == ARCH_ARM64 && !cf_target_windows() &&
-           !(g_cf.cli_flags & CLI_DEBUG);
+           g_cf.target_arch == ARCH_ARM64 && !cf_target_windows();
 }
 
 static bool self_contained_elf_x64_exe(void) {
     return !uses_macho_objects() && g_cf.target_os == CF_OS_LINUX &&
            (g_os_sel == OS_SEL_HOST || g_os_sel == OS_SEL_LINUX) &&
-           g_cf.target_arch == ARCH_X64 && !cf_target_windows() &&
-           !(g_cf.cli_flags & CLI_DEBUG);
+           g_cf.target_arch == ARCH_X64 && !cf_target_windows();
 }
 
 static bool native_object_target(void) {
@@ -1467,21 +1463,26 @@ static int write_hosted(const char *input, const char *output, bool object,
     if (elf_x64_shared) {
         rc = cf_x64_write_elf_shared(binary, output);
         if (rc == 0) chmod(binary, 0755);
+        if (CF_DEBUG) cf_debug_end();
     } else if (elf_shared) {
         rc = cf_arm64_write_elf_shared(binary, output);
         if (rc == 0) chmod(binary, 0755);
+        if (CF_DEBUG) cf_debug_end();
     } else if (elf_image) {
         rc = cf_arm64_write_elf_executable(binary);
         if (rc == 0) chmod(binary, 0755);
+        if (CF_DEBUG) cf_debug_end();
     } else if (elf_x64) {
         rc = cf_x64_write_elf_executable(binary);
         if (rc == 0) chmod(binary, 0755);
+        if (CF_DEBUG) cf_debug_end();
     } else if (x64_image) {
         const char *ident = strrchr(output, '/');
         ident = ident ? ident + 1 : output;
         if (!ident[0]) ident = "a.out";
         rc = cf_macho_x64_write(binary, ident);
         if (rc == 0) chmod(binary, 0755);
+        if (CF_DEBUG) cf_debug_end();
     } else if (macho_image || shared_image) {
         const char *ident = strrchr(output, '/');
         ident = ident ? ident + 1 : output;
@@ -1489,6 +1490,7 @@ static int write_hosted(const char *input, const char *output, bool object,
         rc = shared_image ? (cf_arm64_write_macho_dylib(binary, ident, output) ? 0 : 1)
                           : (cf_arm64_write_macho_executable(binary, ident) ? 0 : 1);
         if (rc == 0) chmod(binary, 0755);
+        if (CF_DEBUG) cf_debug_end();
     } else if (object) {
         rc = 0;
         if (debug_path) {
@@ -2105,9 +2107,10 @@ int main(int argc, char **argv) {
             continue;
         }
         if (!strcmp(a, "-g")) { g_cf.cli_flags |= CLI_DEBUG; continue; }
-        if (!strcmp(a, "-g0")) { g_cf.cli_flags &= ~CLI_DEBUG; debug_path = NULL; continue; }
+        if (!strcmp(a, "-g0")) { g_cf.cli_flags &= ~CLI_DEBUG; debug_path = NULL; cf_debug_set_file_path(NULL); continue; }
         if (!strncmp(a, "--debug-file=", 13)) {
             debug_path = a + 13;
+            cf_debug_set_file_path(debug_path);
             if (!*debug_path) cf_die(0, "--debug-file requires a path");
             g_cf.cli_flags |= CLI_DEBUG;
             continue;
@@ -2763,7 +2766,9 @@ int main(int argc, char **argv) {
             default: cf_die(0, "this bare-metal format does not support ELF debug output");
             }
         }
-        if (cf_target_windows() || link_mode || (cf_linker && native_inputs) ||
+        if (cf_target_windows() ||
+            (link_mode && !(self_contained_macho_exe() || self_contained_elf_arm64_exe())) ||
+            (cf_linker && native_inputs) ||
             (g_cf.cli_flags & (CLI_VERILOG | CLI_EMIT_ONLY)) ||
             (special_output && !(g_cf.cli_flags & CLI_BARE_METAL)) ||
             (!native_inputs && !out_path && !(g_cf.cli_flags & CLI_HOSTED)))

@@ -6,6 +6,7 @@
  * adds an ad-hoc code signature.  No external linker or assembler is used.
  */
 #include "cfabric_ir.h"
+#include "arch/dwarf.h"
 #include "util.h"
 
 #include <stdio.h>
@@ -145,7 +146,8 @@ static uint32_t xm_codesign(uint8_t *file, uint64_t sig_off, uint64_t text_size,
     return sig_len;
 }
 
-int cf_macho_x64_write(const char *path, const char *identifier) {
+static int xm_write_image(const char *path, const char *identifier, CfDwarf *dbg,
+                          bool include_debug, bool want_uuid) {
     if (g_cf.main_core_id < 0) {
         fprintf(stderr, "cfabric: --exe requires main()\n");
         return 1;
@@ -169,7 +171,18 @@ int cf_macho_x64_write(const char *path, const char *identifier) {
     uint32_t thunks_size = ngot * 6u;
     uint32_t text_sec_size = thunks_off_rel + thunks_size;
     uint32_t cmds_size = 912u;
-    uint32_t text_off = xm_align(32u + cmds_size, 16);
+    uint32_t extra_cmds = want_uuid ? (24u + 72u + DW_SECTIONS * 80u) : 0u;
+    uint32_t reserved_cmds = cmds_size + extra_cmds;
+    uint32_t debug_rel[DW_SECTIONS] = {0}, debug_total = 0;
+    if (include_debug && dbg) {
+        for (unsigned i = 0; i < DW_SECTIONS; i++) {
+            debug_rel[i] = debug_total;
+            debug_total += dbg->section[i].size;
+        }
+    }
+    uint32_t debug_vmsize = include_debug ? xm_align(debug_total, XM_PAGE) : 0u;
+    if (include_debug && !debug_vmsize) debug_vmsize = XM_PAGE;
+    uint32_t text_off = xm_align(32u + reserved_cmds, 16);
     uint64_t text_va = XM_BASE;
     uint64_t code_va = text_va + text_off;
     uint64_t thunks_va = code_va + thunks_off_rel;
@@ -265,7 +278,16 @@ int cf_macho_x64_write(const char *path, const char *identifier) {
     }
     uint32_t nsyms = nextdef + ngot;
 
-    uint64_t rebase_off = data_off + data_filesize;
+    uint32_t data_vmsize = data_seg_vmsize;
+    uint64_t debug_off = 0;
+    uint64_t linkedit_off;
+    if (include_debug) {
+        debug_off = data_off + data_vmsize;
+        linkedit_off = debug_off + debug_vmsize;
+    } else {
+        linkedit_off = data_off + data_filesize;
+    }
+    uint64_t rebase_off = linkedit_off;
     uint64_t bind_off = xm_align64(rebase_off, 8);
     uint64_t symoff = xm_align64(bind_off + bind_size, 8);
     uint64_t stroff = symoff + nlist_len;
@@ -273,10 +295,9 @@ int cf_macho_x64_write(const char *path, const char *identifier) {
     uint64_t sig_off = xm_align64(indirect_off + indirect_len, 16);
     uint8_t *sig = NULL;
     uint32_t sig_size = xm_codesign(NULL, sig_off, text_sec_size, identifier, &sig);
-    uint64_t linkedit_off = rebase_off;
     uint64_t linkedit_filesize = sig_off + sig_size - linkedit_off;
-    uint32_t data_vmsize = data_seg_vmsize;
-    uint64_t linkedit_va = data_va + data_vmsize;
+    uint64_t debug_va = include_debug ? XM_BASE + debug_off : 0;
+    uint64_t linkedit_va = include_debug ? XM_BASE + linkedit_off : data_va + data_vmsize;
     uint64_t file_size = sig_off + sig_size;
 
     /* Patch the emitted code in the JIT slab. */
@@ -340,6 +361,17 @@ int cf_macho_x64_write(const char *path, const char *identifier) {
     xm_write_segment(c, "__DATA", data_va, data_vmsize, data_off, data_filesize, 3, 3, 2); c += 72;
     xm_write_section(c, "__got", "__DATA", got_va, got_size, data_off, 3, 0x6u); c += 80;
     xm_write_section(c, "__data", "__DATA", globals_va, data_size, data_off + data_rel, 3, 0); c += 80;
+    if (include_debug && dbg) {
+        xm_write_segment(c, "__DWARF", debug_va, debug_vmsize, debug_off,
+                         debug_vmsize, 3, 3, DW_SECTIONS); c += 72;
+        for (unsigned i = 0; i < DW_SECTIONS; i++) {
+            char sect[16];
+            snprintf(sect, sizeof(sect), "__%s", cf_dwarf_names[i] + 1);
+            xm_write_section(c, sect, "__DWARF", debug_va + debug_rel[i],
+                             dbg->section[i].size, (uint32_t)(debug_off + debug_rel[i]),
+                             0, 0); c += 80;
+        }
+    }
     xm_write_segment(c, "__LINKEDIT", linkedit_va, xm_align64(linkedit_filesize, XM_PAGE),
                      linkedit_off, linkedit_filesize, 1, 1, 0); c += 72;
     xm_put32(c, 0x80000022u); xm_put32(c + 4, 48);
@@ -365,11 +397,27 @@ int cf_macho_x64_write(const char *path, const char *identifier) {
     xm_put32(c, 0xc); xm_put32(c + 4, 56); xm_put32(c + 8, 24); xm_put32(c + 12, 2);
     xm_put32(c + 16, 0x05070000u); xm_put32(c + 20, 0x00010000u);
     memcpy(c + 24, "/usr/lib/libSystem.B.dylib", 27); memset(c + 51, 0, 5); c += 56;
+    if (want_uuid) {
+        uint8_t hash[32] = {0};
+        cf_sha256(g_cf.jit_buf, g_cf.jit_len, hash);
+        if (identifier) {
+            size_t n = strlen(identifier);
+            for (size_t i = 0; i < n; i++) hash[i & 15] ^= (uint8_t)identifier[i];
+        }
+        hash[6] = (uint8_t)((hash[6] & 0x0f) | 0x40);
+        hash[8] = (uint8_t)((hash[8] & 0x3f) | 0x80);
+        xm_put32(c, 0x1b); xm_put32(c + 4, 24);
+        memcpy(c + 8, hash, 16); c += 24;
+    }
     xm_put32(c, 0x1d); xm_put32(c + 4, 16); xm_put32(c + 8, (uint32_t)sig_off);
     xm_put32(c + 12, sig_size); c += 16;
-    if ((uint32_t)(c - cmd) != cmds_size) {
-        fprintf(stderr, "cfabric: internal x86-64 Mach-O load-command size mismatch (%u)\n",
-                (unsigned)(c - cmd));
+    uint32_t actual_cmds = (uint32_t)(c - cmd);
+    uint32_t expected_cmds = reserved_cmds -
+        ((include_debug && dbg) ? 0u : (72u + DW_SECTIONS * 80u));
+    if (!want_uuid && !include_debug) expected_cmds = cmds_size;
+    if (actual_cmds != expected_cmds) {
+        fprintf(stderr, "cfabric: internal x86-64 Mach-O load-command size mismatch (%u != %u)\n",
+                actual_cmds, expected_cmds);
         return 1;
     }
 
@@ -378,11 +426,21 @@ int cf_macho_x64_write(const char *path, const char *identifier) {
     xm_put32(file + 4, 0x01000007u); /* CPU_TYPE_X86_64 */
     xm_put32(file + 8, 3);           /* CPU_SUBTYPE_X86_64_ALL */
     xm_put32(file + 12, 2);          /* MH_EXECUTE */
-    xm_put32(file + 16, 12);
-    xm_put32(file + 20, cmds_size);
+    xm_put32(file + 16, 12u + (want_uuid ? 1u : 0u) +
+                         ((include_debug && dbg) ? 1u : 0u));
+    xm_put32(file + 20, actual_cmds);
     xm_put32(file + 24, 0x00000085u); /* NOUNDEFS | DYLDLINK | TWOLEVEL (non-PIE) */
     xm_put32(file + 28, 0);
 
+    if (include_debug && dbg) {
+        cf_dwarf_add_text_base(dbg, code_va);
+        uint64_t off = debug_off;
+        for (unsigned i = 0; i < DW_SECTIONS; i++) {
+            if (dbg->section[i].size)
+                memcpy(file + off, dbg->section[i].bytes, dbg->section[i].size);
+            off += dbg->section[i].size;
+        }
+    }
     uint8_t *sig2 = NULL;
     uint32_t sig2_size = xm_codesign(file, sig_off, text_sec_size, identifier, &sig2);
     if (sig2_size != sig_size) {
@@ -406,4 +464,21 @@ int cf_macho_x64_write(const char *path, const char *identifier) {
         return 1;
     }
     return 0;
+}
+
+int cf_macho_x64_write(const char *path, const char *identifier) {
+    bool debug = (g_cf.cli_flags & CLI_DEBUG) != 0;
+    CfDwarf dbg;
+    cf_dwarf_init(&dbg);
+    if (debug) cf_dwarf_build(&dbg, 0);
+    const char *dpath = cf_debug_file_path();
+    int rc;
+    if (debug && dpath && *dpath) {
+        rc = xm_write_image(path, identifier, NULL, false, true);
+        if (!rc) rc = xm_write_image(dpath, identifier, &dbg, true, true);
+    } else {
+        rc = xm_write_image(path, identifier, debug ? &dbg : NULL, debug, debug);
+    }
+    if (debug) cf_dwarf_free(&dbg);
+    return rc;
 }

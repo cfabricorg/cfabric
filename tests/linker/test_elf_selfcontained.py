@@ -36,8 +36,40 @@ int main(int argc, char **argv) {
     ]
     for target, machine, interp_want, reloc_type in cases:
         check_target(target, machine, interp_want, reloc_type, source)
+        check_debug_target(target)
     print("[PASS] self-contained Linux ELF64 executables (aarch64, x86_64)")
     return 0
+
+
+def check_debug_target(target):
+    import shutil
+    dwarf = shutil.which("llvm-dwarfdump") or shutil.which("dwarfdump")
+    if not dwarf:
+        return
+    with tempfile.TemporaryDirectory() as td:
+        src = os.path.join(td, "main.c")
+        exe = os.path.join(td, "app")
+        cmp = os.path.join(td, "app.dbg")
+        with open(src, "w") as f:
+            f.write("int add(int n) {\n    return n + 4;\n}\n"
+                    "int main(void) {\n    int v = add(1);\n    return v - 5;\n}\n")
+        env = dict(os.environ, PATH="/nonexistent")
+        r = subprocess.run([CF, "--target=" + target, "--exe", "-g", "-o", exe, src],
+                           env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        r = subprocess.run([dwarf, "--verify", exe], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        r = subprocess.run([dwarf, "--debug-line", exe], capture_output=True, text=True)
+        assert r.returncode == 0 and "main.c" in r.stdout, r.stdout
+        r = subprocess.run([CF, "--target=" + target, "--exe", "-g",
+                            f"--debug-file={cmp}", "-o", exe, src],
+                           env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        assert b".debug_line" not in open(exe, "rb").read()
+        r = subprocess.run([dwarf, "--verify", cmp], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        r = subprocess.run([dwarf, "--debug-line", cmp], capture_output=True, text=True)
+        assert r.returncode == 0 and "main.c" in r.stdout, r.stdout
 
 
 def check_target(target, want_machine, want_interp, reloc_type, source):

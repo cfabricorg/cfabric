@@ -36,6 +36,8 @@ typedef struct CfDebug {
 
 void cf_debug_begin(const char *path);
 void cf_debug_end(void);
+const char *cf_debug_file_path(void);
+void cf_debug_set_file_path(const char *path);
 uint32_t cf_debug_file(const char *path);
 void cf_debug_location(const char *path, uint32_t line);
 void cf_debug_mark(uint32_t offset, uint32_t file, uint32_t line);

@@ -209,6 +209,52 @@ int main(void) {
             r = run([nm, gcexe])
             syms = {line.split()[-1] for line in r.stdout.splitlines() if line}
             assert "_keep_me" in syms and "_unused_path" not in syms, syms
+        # Self-contained DWARF with -g and split --debug-file companions.
+        dwarf = shutil.which("llvm-dwarfdump") or shutil.which("dwarfdump")
+        if dwarf:
+            dbg_src = os.path.join(td, "dbg.c")
+            dbg_out = os.path.join(td, "dbgapp")
+            dbg_cmp = os.path.join(td, "dbgapp.dbg")
+            with open(dbg_src, "w") as f:
+                f.write("int add(int n) {\n    return n + 4;\n}\n"
+                        "int main(void) {\n    int v = add(1);\n    return v - 5;\n}\n")
+            r = run([CF, "--exe", "-g", "-o", dbg_out, dbg_src], env=no_tools)
+            assert r.returncode == 0, r
+            r = run([dwarf, "--verify", dbg_out])
+            assert r.returncode == 0, r
+            r = run([dwarf, "--debug-line", dbg_out])
+            assert r.returncode == 0 and "dbg.c" in r.stdout, r
+            r = run([CF, "--exe", "-g", f"--debug-file={dbg_cmp}", "-o", dbg_out, dbg_src],
+                    env=no_tools)
+            assert r.returncode == 0, r
+            raw = open(dbg_out, "rb").read()
+            assert b".debug_line" not in raw and b"__debug_line" not in raw
+            assert run([dwarf, "--verify", dbg_cmp]).returncode == 0
+            u1 = run([dwarf, "--uuid", dbg_out]).stdout.split()[1]
+            u2 = run([dwarf, "--uuid", dbg_cmp]).stdout.split()[1]
+            assert u1 == u2, (u1, u2)
+            if shutil.which("codesign"):
+                assert run(["codesign", "-v", dbg_out]).returncode == 0
+            # x86-64 with DWARF.
+            x64dbg = os.path.join(td, "dbg-x64")
+            r = run([CF, "--arch=x64", "--exe", "-g", "-o", x64dbg, dbg_src], env=no_tools)
+            assert r.returncode == 0, r
+            assert run([dwarf, "--verify", x64dbg]).returncode == 0
+            assert "dbg.c" in run([dwarf, "--debug-line", x64dbg]).stdout
+            # Multi-TU --link with DWARF.
+            ma_dbg = os.path.join(td, "ma_dbg.c")
+            mb_dbg = os.path.join(td, "mb_dbg.c")
+            with open(ma_dbg, "w") as f:
+                f.write("int helper(int n) {\n    return n + 2;\n}\n")
+            with open(mb_dbg, "w") as f:
+                f.write("int helper(int);\nint main(void) {\n    return helper(1) - 3;\n}\n")
+            mdbg = os.path.join(td, "multi-dbg")
+            r = run([CF, "--link", "-g", "-o", mdbg, ma_dbg, mb_dbg], env=no_tools)
+            assert r.returncode == 0, r
+            assert run([mdbg]).returncode == 0
+            out = run([dwarf, "--debug-line", mdbg]).stdout
+            assert "ma_dbg.c" in out and "mb_dbg.c" in out, out
+            assert run([dwarf, "--verify", mdbg]).returncode == 0
     print("[PASS] self-contained Mach-O arm64 executable, signature and GC")
     return 0
 

@@ -211,6 +211,69 @@ void cf_dwarf_free(CfDwarf *dw) {
         free(dw->section[i].bytes);
         free(dw->section[i].refs);
     }
+    *dw = (CfDwarf){0};
+}
+
+void cf_dwarf_init(CfDwarf *dw) {
+    *dw = (CfDwarf){0};
+}
+
+static uint64_t dwarf_field(const DwarfSection *s, uint32_t offset, unsigned width) {
+    bool be = cf_target_big_endian();
+    uint64_t value = 0;
+    for (unsigned i = 0; i < width; i++) {
+        uint8_t b = s->bytes[offset + (be ? width - 1 - i : i)];
+        value |= (uint64_t)b << (8 * i);
+    }
+    return value;
+}
+
+static void dwarf_refs(DwarfSection *s, uint32_t offset, unsigned target,
+                       uint32_t core, uint32_t addend) {
+    if (s->count == s->ref_capacity) {
+        s->ref_capacity = s->count ? 2 * s->count : 16;
+        s->refs = realloc(s->refs, s->ref_capacity * sizeof(*s->refs));
+        if (!s->refs) cf_die(0, "cannot allocate DWARF relocations");
+    }
+    s->refs[s->count++] = (DwarfRef){offset, target, core, addend};
+}
+
+void cf_dwarf_add_text_base(CfDwarf *dw, uint64_t base) {
+    if (!base) return;
+    for (unsigned i = 0; i < DW_SECTIONS; i++) {
+        DwarfSection *s = &dw->section[i];
+        for (uint32_t j = 0; j < s->count; j++) {
+            DwarfRef ref = s->refs[j];
+            if (ref.target != DW_TEXT) continue;
+            uint64_t value = dwarf_field(s, ref.offset, cf_ptr_size());
+            cf_dwarf_patch(s, ref.offset, value + base, cf_ptr_size());
+        }
+    }
+}
+
+void cf_dwarf_merge(CfDwarf *acc, CfDwarf *unit) {
+    uint32_t offsets[DW_SECTIONS];
+    for (unsigned i = 0; i < DW_SECTIONS; i++) offsets[i] = acc->section[i].size;
+    for (unsigned i = 0; i < DW_SECTIONS; i++) {
+        DwarfSection *src = &unit->section[i];
+        for (uint32_t j = 0; j < src->count; j++) {
+            DwarfRef *ref = &src->refs[j];
+            if (ref->target != DW_TEXT)
+                cf_dwarf_patch(src, ref->offset, offsets[ref->target] + ref->addend, 4);
+        }
+    }
+    for (unsigned i = 0; i < DW_SECTIONS; i++) {
+        DwarfSection *src = &unit->section[i];
+        DwarfSection *dst = &acc->section[i];
+        uint32_t base = offsets[i];
+        bytes(dst, src->bytes, src->size);
+        for (uint32_t j = 0; j < src->count; j++) {
+            DwarfRef ref = src->refs[j];
+            ref.offset += base;
+            dwarf_refs(dst, ref.offset, ref.target, ref.core, ref.addend);
+        }
+    }
+    cf_dwarf_free(unit);
 }
 
 /* Bare-metal ELF writers produce load segments without a section table.
@@ -288,4 +351,144 @@ void cf_dwarf_image(const char *image, const char *companion) {
     free(names.bytes);
     free(table.bytes);
     cf_dwarf_free(&dw);
+}
+
+/* --- ELF linked-image DWARF section tables ------------------------------- */
+
+static void elf_put(uint8_t *p, uint64_t v, unsigned width, bool be) {
+    for (unsigned i = 0; i < width; i++) {
+        p[be ? width - 1 - i : i] = (uint8_t)(v >> (8 * i));
+    }
+}
+
+static size_t dwarf_align(size_t v, size_t a) { return (v + a - 1) & ~(a - 1); }
+
+static void elf_shdr(uint8_t *p, const CfElfSectionInfo *s, uint32_t name,
+                     bool is64, bool be) {
+    unsigned w = is64 ? 8 : 4;
+    memset(p, 0, is64 ? 64 : 40);
+    elf_put(p, name, 4, be);
+    elf_put(p + 4, s->type, 4, be);
+    elf_put(p + 8, s->flags, w, be);
+    elf_put(p + 8 + w, s->addr, w, be);
+    elf_put(p + 8 + 2 * w, s->offset, w, be);
+    elf_put(p + 8 + 3 * w, s->size, w, be);
+    elf_put(p + 8 + 4 * w, s->link, 4, be);
+    elf_put(p + 12 + 4 * w, s->info, 4, be);
+    elf_put(p + 16 + 4 * w, s->addralign, w, be);
+    elf_put(p + 16 + 5 * w, s->entsize, w, be);
+}
+
+void cf_dwarf_elf_append(const CfDwarf *dw, uint8_t **file, size_t *file_size,
+                         const CfElfSectionInfo *base, unsigned nbase, bool is64,
+                         bool big_endian, uint64_t *shoff, uint16_t *shnum,
+                         uint16_t *shstrndx) {
+    unsigned ntotal = nbase + DW_SECTIONS + 1; /* NULL/base + debug + shstrtab */
+    CfElfSectionInfo *sec = calloc(ntotal, sizeof(*sec));
+    uint32_t *nameoff = calloc(ntotal, sizeof(*nameoff));
+    if (!sec || !nameoff) cf_die(0, "cannot allocate ELF section table");
+    for (unsigned i = 0; i < nbase; i++) sec[i] = base[i];
+    size_t cur = dwarf_align(*file_size, 8);
+    for (unsigned i = 0; i < DW_SECTIONS; i++) {
+        CfElfSectionInfo *s = &sec[nbase + i];
+        s->name = cf_dwarf_names[i];
+        s->type = 1; /* SHT_PROGBITS */
+        s->offset = cur;
+        s->size = dw->section[i].size;
+        s->addralign = 1;
+        cur += s->size;
+    }
+    unsigned shstr_idx = nbase + DW_SECTIONS;
+    sec[shstr_idx].name = ".shstrtab";
+    sec[shstr_idx].type = 3; /* SHT_STRTAB */
+    sec[shstr_idx].offset = cur;
+    sec[shstr_idx].addralign = 1;
+    size_t strsz = 1;
+    for (unsigned i = 0; i < ntotal; i++)
+        if (sec[i].name) strsz += strlen(sec[i].name) + 1;
+    sec[shstr_idx].size = strsz;
+    unsigned shsize = is64 ? 64 : 40;
+    uint64_t table_off = dwarf_align(cur + strsz, 8);
+    size_t total = (size_t)table_off + (size_t)ntotal * shsize;
+    uint8_t *grown = realloc(*file, total);
+    if (!grown) cf_die(0, "cannot allocate ELF debug image");
+    if (total > *file_size) memset(grown + *file_size, 0, total - *file_size);
+    *file = grown;
+    /* Populate section bytes and the section-name string table. */
+    uint8_t *strtab = calloc(1, strsz);
+    if (!strtab) cf_die(0, "cannot allocate ELF section names");
+    uint32_t off = 1;
+    for (unsigned i = 0; i < ntotal; i++) {
+        if (!sec[i].name) continue;
+        nameoff[i] = off;
+        size_t n = strlen(sec[i].name) + 1;
+        memcpy(strtab + off, sec[i].name, n);
+        off += (uint32_t)n;
+    }
+    for (unsigned i = 0; i < DW_SECTIONS; i++)
+        if (dw->section[i].size)
+            memcpy(grown + sec[nbase + i].offset, dw->section[i].bytes,
+                   dw->section[i].size);
+    memcpy(grown + sec[shstr_idx].offset, strtab, strsz);
+    free(strtab);
+    for (unsigned i = 0; i < ntotal; i++)
+        elf_shdr(grown + table_off + (size_t)i * shsize, &sec[i], nameoff[i],
+                 is64, big_endian);
+    *shoff = table_off;
+    *shnum = (uint16_t)ntotal;
+    *shstrndx = (uint16_t)shstr_idx;
+    *file_size = total;
+    free(sec);
+    free(nameoff);
+}
+
+int cf_dwarf_elf_companion(const char *path, const CfDwarf *dw, bool is64,
+                           bool big_endian, uint16_t machine, uint32_t etype) {
+    unsigned ehsize = is64 ? 64 : 52;
+    uint8_t *file = calloc(1, ehsize);
+    if (!file) cf_die(0, "cannot allocate ELF debug companion");
+    size_t size = ehsize;
+    CfElfSectionInfo zero = {0};
+    uint64_t shoff = 0;
+    uint16_t shnum = 0, shstrndx = 0;
+    cf_dwarf_elf_append(dw, &file, &size, &zero, 1, is64, big_endian,
+                        &shoff, &shnum, &shstrndx);
+    static const uint8_t ident[16] = {0x7f, 'E', 'L', 'F', 2, 1, 1, 0};
+    memcpy(file, ident, 7);
+    file[4] = is64 ? 2 : 1;
+    file[5] = big_endian ? 2 : 1;
+    elf_put(file + 16, etype, 2, big_endian);
+    elf_put(file + 18, machine, 2, big_endian);
+    elf_put(file + 20, 1, 4, big_endian);
+    if (is64) {
+        elf_put(file + 24, 0, 8, big_endian);
+        elf_put(file + 32, 0, 8, big_endian);
+        elf_put(file + 40, shoff, 8, big_endian);
+        elf_put(file + 48, 0, 4, big_endian);
+        elf_put(file + 52, ehsize, 2, big_endian);
+        elf_put(file + 54, 56, 2, big_endian);
+        elf_put(file + 56, 0, 2, big_endian);
+        elf_put(file + 58, 64, 2, big_endian);
+        elf_put(file + 60, shnum, 2, big_endian);
+        elf_put(file + 62, shstrndx, 2, big_endian);
+    } else {
+        elf_put(file + 24, 0, 4, big_endian);
+        elf_put(file + 28, 0, 4, big_endian);
+        elf_put(file + 32, shoff, 4, big_endian);
+        elf_put(file + 36, 0, 4, big_endian);
+        elf_put(file + 40, ehsize, 2, big_endian);
+        elf_put(file + 42, 32, 2, big_endian);
+        elf_put(file + 44, 0, 2, big_endian);
+        elf_put(file + 46, 40, 2, big_endian);
+        elf_put(file + 48, shnum, 2, big_endian);
+        elf_put(file + 50, shstrndx, 2, big_endian);
+    }
+    FILE *out = fopen(path, "wb");
+    bool ok = out && fwrite(file, 1, size, out) == size && fclose(out) == 0;
+    free(file);
+    if (!ok) {
+        fprintf(stderr, "cfabric: cannot write '%s'\n", path);
+        return 1;
+    }
+    return 0;
 }

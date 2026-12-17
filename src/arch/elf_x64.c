@@ -1,6 +1,7 @@
 /* Self-contained x86-64 Linux ELF64 executable writer (ET_EXEC). */
 #include "cfabric_ir.h"
 #include "arch/object.h"
+#include "arch/dwarf.h"
 #include "util.h"
 
 #include <stdio.h>
@@ -68,6 +69,12 @@ int cf_x64_write_elf_executable(const char *path) {
     ex_add_import("__libc_start_main");
     uint32_t nimports = s_ex_import_count;
     bool has_init = g_cf.init_core_id >= 0;
+    bool debug = (g_cf.cli_flags & CLI_DEBUG) != 0;
+    CfDwarf dw;
+    cf_dwarf_init(&dw);
+    if (debug) cf_dwarf_build(&dw, 0);
+    const char *dpath = cf_debug_file_path();
+    bool debug_split = debug && dpath && *dpath;
 
     uint32_t code_size = g_cf.jit_len;
     uint32_t entry_rel = ex_align(code_size, 16);
@@ -84,6 +91,7 @@ int cf_x64_write_elf_executable(const char *path) {
     uint32_t text_off = ex_align(interp_off + interp_size, 16);
     uint64_t text_va = EX_BASE + text_off;
     uint64_t code_va = text_va;
+    if (debug) cf_dwarf_add_text_base(&dw, code_va);
     uint64_t entry_va = code_va + entry_rel;
     uint64_t thunks_va = code_va + thunks_rel;
     uint32_t const_off = ex_align(text_off + text_sec_end, 16);
@@ -261,10 +269,34 @@ int cf_x64_write_elf_executable(const char *path) {
     ex_put16(file + 60, 0);
     ex_put16(file + 62, 0);
 
+    if (debug && !debug_split) {
+        size_t length = (size_t)file_size;
+        CfElfSectionInfo base[] = {
+            {0},
+            {".interp", 1, 2, EX_BASE + interp_off, interp_off, interp_size, 1, 0, 0, 0},
+            {".text", 1, 6, text_va, text_off, text_sec_end, 16, 0, 0, 0},
+            {".rodata", 1, 2, const_va, const_off, const_size, 16, 0, 0, 0},
+            {".dynamic", 6, 3, dynamic_va, data_off_file + dynamic_rel, dynamic_size, 8, 16, 0, 0},
+            {".got", 1, 3, got_va, data_off_file, got_size, 8, 0, 0, 0},
+            {".data", 1, 3, globals_va, data_off_file + data_rel, data_size, 8, 0, 0, 0},
+        };
+        uint64_t shoff = 0;
+        uint16_t shnum = 0, shstr = 0;
+        cf_dwarf_elf_append(&dw, &file, &length, base, sizeof(base) / sizeof(base[0]),
+                            true, false, &shoff, &shnum, &shstr);
+        file_size = length;
+        ex_put64(file + 40, shoff);
+        ex_put16(file + 58, 64);
+        ex_put16(file + 60, shnum);
+        ex_put16(file + 62, shstr);
+    }
     FILE *out = fopen(path, "wb");
     bool ok = out && fwrite(file, 1, (size_t)file_size, out) == (size_t)file_size &&
               fclose(out) == 0;
+    if (ok && debug_split)
+        ok = cf_dwarf_elf_companion(dpath, &dw, true, false, 62, 2) == 0;
     free(file); free(dynstr); free(name_off);
+    if (debug) cf_dwarf_free(&dw);
     if (!ok) {
         fprintf(stderr, "cfabric: cannot write '%s'\n", path);
         return 1;
@@ -461,6 +493,15 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
     uint64_t dynstr_va = dynstr_off, dynsym_va = dynsym_off;
     uint64_t hash_va = hash_off, rela_va = rela_off;
     uint64_t file_size = (uint64_t)data_off + rw_file_size;
+    bool debug = (g_cf.cli_flags & CLI_DEBUG) != 0;
+    CfDwarf dw;
+    cf_dwarf_init(&dw);
+    if (debug) {
+        cf_dwarf_build(&dw, 0);
+        cf_dwarf_add_text_base(&dw, text_va);
+    }
+    const char *dpath = cf_debug_file_path();
+    bool debug_split = debug && dpath && *dpath;
     s_ex_code_va = text_va;
     for (uint32_t i = 0; i < nimports; i++) imports[i].got_off = i * 8u;
 
@@ -615,9 +656,32 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
     ex_put16(file + 52, 64);
     ex_put16(file + 54, 56);
     ex_put16(file + 56, 4);
+    if (debug && !debug_split) {
+        size_t length = (size_t)file_size;
+        CfElfSectionInfo base[] = {
+            {0},
+            {".text", 1, 6, text_va, text_off, code_size, 16, 0, 0, 0},
+            {".rodata", 1, 2, const_va, const_off, const_size, 16, 0, 0, 0},
+            {".dynamic", 6, 3, dynamic_va, data_off + dynamic_rel, dynamic_size, 8, 16, 0, 0},
+            {".got", 1, 3, got_va, data_off, got_size, 8, 0, 0, 0},
+            {".data", 1, 3, data_va, data_off + data_rel, data_size, 8, 0, 0, 0},
+        };
+        uint64_t shoff = 0;
+        uint16_t shnum = 0, shstr = 0;
+        cf_dwarf_elf_append(&dw, &file, &length, base, sizeof(base) / sizeof(base[0]),
+                            true, false, &shoff, &shnum, &shstr);
+        file_size = length;
+        ex_put64(file + 40, shoff);
+        ex_put16(file + 58, 64);
+        ex_put16(file + 60, shnum);
+        ex_put16(file + 62, shstr);
+    }
     FILE *out = fopen(path, "wb");
     bool ok = out && fwrite(file, 1, (size_t)file_size, out) == (size_t)file_size &&
               fclose(out) == 0;
+    if (ok && debug_split)
+        ok = cf_dwarf_elf_companion(dpath, &dw, true, false, 62, 3) == 0;
+    if (debug) cf_dwarf_free(&dw);
     free(file); free(dynstr); free(imp_name_off); free(exp_name_off);
     free(imports); free(ext_import); free(ext_imp_index);
     free(exp_name); free(exp_is_code); free(exp_core); free(exp_global);
