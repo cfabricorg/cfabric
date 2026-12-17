@@ -916,6 +916,10 @@ static void rv_select_br(uint32_t rd, uint32_t cond, uint32_t rt, uint32_t rf) {
 static void emit_one_core_rv64(IPCore *core) {
     core->jit_offset = s_off;
     if (CF_DEBUG) cf_debug_core(core);
+    if (core->is_asm) {
+        s_off = cf_emit_asm_body(core, s_off, &s_end);
+        return;
+    }
     s_parg_cnt = 0;
 
     int int_pins = (core->num_int_flops < 11) ? core->num_int_flops : 11;

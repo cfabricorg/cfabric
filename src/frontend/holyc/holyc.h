@@ -17,6 +17,8 @@ typedef struct {
 
 void hc_lower(Aholyc *cc, HcProgram *program, bool exe, int64_t start);
 void *hc_exe_callback(const char *name);
+void hc_asm_call(HcLower *p, AholyAsm *block, HcObj **locals, int count);
+void hc_asm_body(HcLower *p, AholyAsm *block);
 void hc_asm_bind(Aholyc *cc, HcProgram *program);
 void hc_asm_emit(HcLower *p, AholyAsm *block);
 uint16_t hc_address(HcLower *p, HcObj *var);

@@ -209,6 +209,12 @@ static int declare(HcLower *p, HcObj *fn) {
     core->is_defined = true;
     core->no_inline = !!(fn->hints & HINT_NOINLINE);
     core->inline_hint = !!(fn->hints & HINT_INLINE);
+    if (fn->body->kind == ND_ASM) {
+        core->is_asm = true;
+        core->no_inline = true;
+        core->is_static = !fn->is_public;
+        if (fn->link_name) symbol_name(p, core->name, fn->link_name);
+    }
     if (main) {
         g_cf.main_core_id = fn->id;
         ret = (CType){.base = TY_I32};
@@ -237,6 +243,28 @@ static uint16_t call(HcLower *p, uint8_t code, int id, uint8_t flags, uint16_t t
     g_cf.nodes[result].next = count - fixed;
     p->core->has_calls = true;
     return result;
+}
+
+/* An ordinary call gives register-using assembly the target's clobber set.
+ * Pass addresses explicitly so a local never depends on a frame layout. */
+void hc_asm_call(HcLower *p, AholyAsm *block, HcObj **locals, int count) {
+    static HcType ptr = {.kind = HC_PTR, .size = 8};
+    static HcType nothing = {.kind = HC_VOID};
+    static HcType sig = {.kind = HC_FUNC, .base = &nothing};
+    HcObj *fn = hc_xcalloc(p->cc, 1, sizeof(*fn));
+    fn->name = hc_xasprintf(p->cc, "__hc_asm_%d", block->id);
+    fn->ty = &sig;
+    fn->body = hc_xcalloc(p->cc, 1, sizeof(*fn->body));
+    *fn->body = (HcNode){.kind = ND_ASM, .tok = block->tok, .asm_block = block};
+    uint16_t args[8];
+    HcObj **param = &fn->params;
+    for (int i = 0; i < count; i++) {
+        *param = hc_xcalloc(p->cc, 1, sizeof(**param));
+        (*param)->ty = &ptr;
+        param = &(*param)->next;
+        args[i] = locals[i] ? hc_address(p, locals[i]) : integer(p, 0);
+    }
+    call(p, OP_CORE_CALL, declare(p, fn), 0, WIRE_NONE, args, count, count);
 }
 
 static uint16_t invoke(HcLower *p, HcNode *n) {
@@ -469,6 +497,12 @@ static void function(HcLower *p, HcObj *fn) {
         if (CF_DEBUG) cf_debug_location(t->file, t->line);
     }
     for (HcObj *a = fn->params; a; a = a->next) a->id = slot(p, fp(a->ty));
+    if (p->core->is_asm) {
+        hc_asm_body(p, fn->body->asm_block);
+        p->core->end_node = g_cf.node_count;
+        p->core->state = CF_CORE_SYNTHESIZED;
+        return;
+    }
     for (HcObj *a = fn->params; a; a = a->next) {
         uint16_t v = leaf(p, OP_FFLOP_RD, fp(a->ty), a->id);
         if (fn == p->program->startup) {

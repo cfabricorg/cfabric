@@ -1485,6 +1485,11 @@ void     cf_fabric_flush_icache(void *ptr, size_t len);
  * cursor into the slab, not its base: checking against the full slab size let
  * a second cf_compile() write up to 4 MB past the end of the mmap. */
 uint32_t cf_jit_capacity(void);
+uint32_t cf_emit_asm_body(IPCore *core, uint32_t offset, uint32_t *capacity);
+
+static inline bool cf_standalone_asm(void) {
+    return g_cf.core_count && g_cf.cores[0].is_asm && !g_cf.node_count;
+}
 uint32_t cf_grow_object_buffer(uint32_t used, uint32_t additional);
 
 /* --- Separate compilation / link mode (CLI_LINK) --- */

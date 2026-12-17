@@ -36,6 +36,7 @@ typedef struct {
  * Returns false when the mnemonic or operand shape is unsupported. */
 bool cf_x86_asm_encode(CfStr mnemonic, const X86AsmArg *args, unsigned nargs, X86AsmInsn *out);
 
+AsmInsn cf_asm_file_insn(int arch, CfStr mnemonic, CfStr operands);
 AsmInsn cf_asm_fixed(int arch, CfStr mnemonic, CfStr operands);
 const Arm64AsmOp *cf_arm64_asm_op(CfStr mnemonic);
 

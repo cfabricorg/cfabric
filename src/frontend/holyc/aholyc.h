@@ -201,16 +201,16 @@ struct AholyAsmOperand {
 	char *name;
 	HcObj *var;
 	int index;
-	bool require_local;
 };
 
 struct AholyAsm {
 	AholyAsm *next;     /* HcProgram.asms: file-scope blocks only */
 	HcToken *tok;         /* `asm` token, for backend diagnostics */
 	HcToken *end;         /* closing brace */
-	AholyAsmOperand *operands; /* function-scope &name address candidates */
+	AholyAsmOperand *operands; /* &name address operands */
 	AholyAsmOperand *operand_tail;
-	int nmarkers, noperands;
+	HcToken *begin;
+	struct HcAsmCode *code;
 	int id;             /* makes TempleOS @@ labels block-local */
 };
 
@@ -258,7 +258,7 @@ HcProgram *hc_parse(Aholyc *cc, HcToken *tok, bool align_hints);
 
 /* ---------------------------------------------------------- inline asm */
 
-AholyAsm *hc_asm_parse(Aholyc *cc, HcToken **rest, int id, bool function_scope);
+AholyAsm *hc_asm_parse(Aholyc *cc, HcToken **rest, int id);
 char *hc_exe_run(Aholyc *cc, HcToken *block, HcToken **rest);
 
 /* ------------------------------------------------------------ diagnostics */

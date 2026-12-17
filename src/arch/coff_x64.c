@@ -274,7 +274,7 @@ static void write_object(CoffObject *obj, const char *path) {
 int cf_coff_x64_write(const char *path) {
     string_table_reset();
     bool split = (g_cf.cli_flags & CLI_GC_FUNCTIONS) && g_cf.core_count &&
-                 !g_cf.cores[0].is_asm;
+                 !cf_standalone_asm();
     uint32_t text_size = g_cf.jit_len, data_size = g_cf.data_used;
     uint8_t *text = malloc(text_size ? text_size : 1);
     uint8_t *data = malloc(data_size ? data_size : 1);

@@ -142,7 +142,7 @@ static AsmInsn arm64_register_insn(CfStr mnemonic, CfStr operands) {
     return (AsmInsn){cf_arm64_asm_regs(op->bits, op->unary, dest, lhs, rhs), 4};
 }
 
-static AsmInsn asm_file_insn(int arch, CfStr mnemonic, CfStr operands) {
+AsmInsn cf_asm_file_insn(int arch, CfStr mnemonic, CfStr operands) {
     if (!operands.len && cf_str_eq(mnemonic, CF_STR_LIT("ret"))) {
         if (arch == ARCH_ARM64) return (AsmInsn){0xD65F03C0u, 4};
         if (arch == ARCH_X64) return (AsmInsn){0xC3u, 1};
@@ -151,6 +151,26 @@ static AsmInsn asm_file_insn(int arch, CfStr mnemonic, CfStr operands) {
     AsmInsn insn = cf_asm_fixed(arch, mnemonic, operands);
     if (!insn.size && arch == ARCH_ARM64) insn = arm64_register_insn(mnemonic, operands);
     return insn;
+}
+
+/* Assembly functions supply their own return and have no compiler frame.
+ * Preserve the exact layout used to resolve block-local branches. */
+uint32_t cf_emit_asm_body(IPCore *core, uint32_t offset, uint32_t *capacity) {
+    core->body_offset = offset;
+    for (uint32_t i = core->start_node; i < core->end_node; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if (n->op != OP_ASM_FIXED || !n->aux || n->aux > 4)
+            cf_die(0, "invalid assembly body in '%s'", core->name);
+        if (offset > *capacity || n->aux > *capacity - offset) {
+            *capacity = cf_grow_object_buffer(offset, n->aux);
+            if (offset > *capacity || n->aux > *capacity - offset)
+                cf_die(0, "assembly code buffer overflow");
+        }
+        if (CF_DEBUG) cf_debug_pc(offset, CF_DEBUG->nodes[i]);
+        for (unsigned j = 0; j < n->aux; j++)
+            g_cf.jit_buf[offset++] = (uint8_t)((uint32_t)n->imm >> (8 * j));
+    }
+    return offset;
 }
 
 static IPCore *asm_symbol(CfStr name, int line) {
@@ -191,7 +211,7 @@ static void asm_file_statement(CfStr text, uint32_t *offset, uint32_t capacity, 
         asm_symbol(text, line)->is_static = false;
         return;
     }
-    AsmInsn insn = asm_file_insn(g_cf.target_arch, mnemonic, text);
+    AsmInsn insn = cf_asm_file_insn(g_cf.target_arch, mnemonic, text);
     if (!insn.size) cf_die(line, "unsupported assembly instruction or directive '%.*s'", CF_STR_FMT(mnemonic));
     if (*offset > capacity || insn.size > capacity - *offset) cf_die(line, "assembly code buffer overflow");
     if (CF_DEBUG) cf_debug_pc(*offset, (CfLocation){1, (uint32_t)line});

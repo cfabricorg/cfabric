@@ -144,16 +144,9 @@ static HcObj *find_var(Parser *ps, const char *name) {
 static void bind_asm_operands(Parser *ps, AholyAsm *a) {
 	for (AholyAsmOperand *op = a->operands; op; op = op->next) {
 		HcObj *v = find_var (ps, op->name);
-		if (op->require_local && (!ps->cur_fn || !v || v->is_global)) {
-			hc_error_tok (ps->cc, op->tok,
-				"asm local reference '&%s[RBP]' does not name a visible local or parameter",
-				op->name);
-		}
-		if (ps->cur_fn && v && !v->is_global) {
-			op->var = v;
-			op->index = a->noperands++;
-			v->address_taken = true;
-		}
+		if (!v) hc_error_tok (ps->cc, op->tok, "unknown asm variable '&%s'", op->name);
+		op->var = v;
+		v->address_taken = true;
 	}
 }
 
@@ -2326,7 +2319,7 @@ static HcNode *stmt(Parser *ps) {
 	if (is_kw (ps, "asm")) {
 		require_asm_enabled (ps, t);
 		reject_asm_hints (ps, t);
-		AholyAsm *a = hc_asm_parse (ps->cc, &ps->tk, ++ps->asm_counter, true);
+		AholyAsm *a = hc_asm_parse (ps->cc, &ps->tk, ++ps->asm_counter);
 		bind_asm_operands (ps, a);
 		HcNode *n = new_node (ND_ASM, t);
 		n->asm_block = a;
@@ -2993,11 +2986,19 @@ HcProgram *hc_parse(Aholyc *cc, HcToken *tok, bool align_hints) {
 		if (is_kw (ps, "asm")) {
 			require_asm_enabled (ps, ps->tk);
 			reject_asm_hints (ps, ps->tk);
-			AholyAsm *a = hc_asm_parse (ps->cc, &ps->tk, ++ps->asm_counter, false);
+			AholyAsm *a = hc_asm_parse (ps->cc, &ps->tk, ++ps->asm_counter);
+			/* A labelled routine supplies an _extern symbol. Bare blocks
+			 * are statements in startup, including the body of #exe. */
+			if (a->begin->kind != TK_ID || !a->begin->next->str ||
+			    strcmp (a->begin->next->str, ":")) {
+				bind_asm_operands (ps, a);
+				top_cur = top_cur->next = new_node (ND_ASM, a->tok);
+				top_cur->asm_block = a;
+				continue;
+			}
 			if (a->operands) {
 				hc_error_tok (ps->cc, a->operands->tok,
-					"asm local reference '&%s[RBP]' is only valid inside a function",
-					a->operands->name);
+					"named operands are only valid in inline asm");
 			}
 			if (ps->asm_tail) {
 				ps->asm_tail->next = a;

@@ -1360,6 +1360,10 @@ static void emit_one_core_x64(IPCore *core) {
     s_dynamic_stack = core->dynamic_stack;
     core->jit_offset = s_off;
     if (CF_DEBUG) cf_debug_core(core);
+    if (core->is_asm) {
+        s_off = cf_emit_asm_body(core, s_off, &s_end);
+        return;
+    }
 
     /* Collect exact callee-saved GPRs actually assigned by PnR */
     s_n_int_saved = 0;

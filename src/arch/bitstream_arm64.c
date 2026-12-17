@@ -1284,6 +1284,10 @@ static void emit_one_core_arm64(IPCore *core) {
         emit32(0xD503201Fu); /* Keep inline literals aligned when functions move independently. */
     core->jit_offset = s_off;
     if (CF_DEBUG) cf_debug_core(core);
+    if (core->is_asm) {
+        s_off = cf_emit_asm_body(core, s_off, &s_end);
+        return;
+    }
     s_dynamic_stack = core->dynamic_stack;
 
     uint32_t va_gprs = 0, va_fprs = 0;
@@ -3630,7 +3634,7 @@ void cf_bitstream_emit_arm64(void) {
 
 static bool arm_object_is_asm(void) {
     /* A standalone assembly translation unit creates only assembly cores. */
-    return g_cf.core_count && g_cf.cores[0].is_asm;
+    return cf_standalone_asm();
 }
 
 static const char *object_core_name(uint32_t id, char local[32], const char **prefix) {

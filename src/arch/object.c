@@ -417,7 +417,7 @@ static void asm_debug(ObjectAsm *obj) {
 #endif
 
 bool cf_object_write_asm(FILE *out, bool macho) {
-    bool asm_input = g_cf.core_count && g_cf.cores[0].is_asm;
+    bool asm_input = cf_standalone_asm();
     ObjectAsm obj = {.out = out, .macho = macho, .risc_v = g_cf.target_arch == ARCH_RV64,
                      .split = !asm_input && (g_cf.cli_flags & CLI_GC_FUNCTIONS)};
     const GlobalVar **globals = malloc((g_cf.global_count + 1u) * sizeof(*globals));

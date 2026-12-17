@@ -90,6 +90,62 @@ def test_exe(tmp):
     assert "module main" in rtl.read_text()
 
 
+def test_asm(tmp):
+    source = EXAMPLES / "inline.HC"
+    run(CF, source, expected="AddOne(41)=42\n")
+    inline(source.read_text() + '#exe { StreamPrint("return %d;", AddOne(41)); }',
+           expected="AddOne(41)=42\n", status=42)
+    inline("asm { NOP; NOP };")
+    inline("""
+        #define ANSWER 42
+        asm {
+        _ANSWER::
+        #ifdef IS_ARM_64
+            MOV X0, ANSWER
+        #endif
+        #ifdef IS_X86_64
+            MOVQ RAX, ANSWER
+        #endif
+        #ifdef IS_RISCV
+            li a0, ANSWER
+        #endif
+            RET
+        };
+        public _extern _ANSWER I64 Answer();
+        U0 CountDown() {
+            asm {
+            #ifdef IS_ARM_64
+                MOV X9, 2
+            @@loop: SUBS X9, X9, 1
+                B.NE @@loop
+            #endif
+            #ifdef IS_X86_64
+                MOVQ R10, 2
+            @@loop: SUBQ R10, 1
+                JNZ @@loop
+            #endif
+            #ifdef IS_RISCV
+                li t0, 2
+            @@loop: addi t0, t0, -1
+                bnez t0, @@loop
+            #endif
+            };
+        }
+        CountDown;
+        return Answer;
+    """, status=42)
+    for arch, encoding in [
+        ("arm64", "090040f9 29050091 090000f9 c0035fd6"),
+        ("x64", "488b07 4883c001 488907 c3"),
+        ("rv64", "83320500 93821200 23305500 67800000"),
+    ]:
+        obj = tmp / f"inline-{arch}.o"
+        run(CF, "--arch=" + arch, "--os=linux", "-c", "-o", obj, source)
+        assert bytes.fromhex(encoding) in obj.read_bytes(), arch
+    assert "unsupported asm instruction" in inline("asm { INVALID };", status=1)
+    assert "unknown asm variable" in inline("asm { MOV &unknown };", status=1)
+
+
 def test_library():
     lib = ctypes.CDLL(str(ROOT / ("libcfabric.dylib" if sys.platform == "darwin" else "libcfabric.so")))
     lib.cf_get_fn.restype = ctypes.c_void_p
@@ -109,5 +165,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         test_language(Path(directory))
         test_exe(Path(directory))
+        test_asm(Path(directory))
     test_library()
     print("HolyC frontend checks passed")
