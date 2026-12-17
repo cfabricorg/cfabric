@@ -4,7 +4,7 @@
 
 **A zero-dependency C99 compiler, embeddable micro-JIT, WebAssembly emitter, and Verilog-2001 FPGA HLS toolchain.**
 
-CFabric compiles C99 (plus Fab, Vala, V, and FPGA-focused micro-languages) through a **zero-`malloc` flat 16-byte circuit netlist IR** into native machine code (ARM64, x86-64, RISC-V 64, x86-32, Windows PE32+/COFF), WebAssembly (`wasm32`), bare-metal images (including ARM32, RISC-V 32, PowerPC 32, MIPS32 and OpenRISC), or synthesizable Verilog-2001 RTL.
+CFabric compiles C99 (plus Fab, HolyC, Vala, V, and FPGA-focused micro-languages) through a **zero-`malloc` flat 16-byte circuit netlist IR** into native machine code (ARM64, x86-64, RISC-V 64, x86-32, Windows PE32+/COFF), WebAssembly (`wasm32`), bare-metal images (including ARM32, RISC-V 32, PowerPC 32, MIPS32 and OpenRISC), or synthesizable Verilog-2001 RTL.
 
 ![CFabric running the Game Boy emulator, the 1987 Juggler raytracer, and the TIGR rasteriser](docs/images/hero.png)
 
@@ -68,7 +68,7 @@ make test-par                 # full macOS matrix run concurrently
 | Frontend | Status | Extensions / `--lang` | Scope & Role |
 | :--- | :--- | :--- | :--- |
 | **C99 + `libc` FFI** | **Mature (Primary)** | `.c`, `.h` / `--lang=c` | Full C99 compiler, micro-JIT, and primary `--verilog` HLS frontend. |
-| **HolyC** | **Experimental** | `.HC`, `.hc`, `.holyc` / `--lang=holyc` | [aholyc](https://github.com/trufae/aholyc) syntax with direct IR generation, implicit printing, classes, default arguments and host-JIT `#exe` blocks. [Examples](examples/holyc/) |
+| **HolyC** | **Experimental** | `.HC`, `.hc`, `.holyc` / `--lang=holyc` | [aholyc](https://github.com/trufae/aholyc) syntax with direct IR generation, implicit printing, classes, host-JIT `#exe` blocks and native assembly. [Guide](docs/holyc.md) · [Examples](examples/holyc/) |
 | **Fab** | **Stable** | `.fab` / `--lang=fab` | Indentation-based systems & HLS language lowering through the C frontend. |
 | **Vala** | **Experimental** | `.vala` / `--lang=vala` | Direct netlist frontend (typed inference, structs/classes, native ABI, `--verilog`). [Guide](docs/vala.md) |
 | **V** | **Experimental** | `.v` / `--lang=v` | Direct netlist frontend (scalar functions, control flow, JIT/objects, `--verilog`). [Roadmap](src/frontend/v/ROADMAP.md) |
