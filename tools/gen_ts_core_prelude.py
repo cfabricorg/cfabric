@@ -85,7 +85,7 @@ static CfTsAny *cf_ts_node_get(const CfTsAny *object, const char *name);
 typedef struct TsTable TsTable;
 static void cf_ts_table_release(CfTsAny **pending, CfTsAny *box);
 static CfTsAny *cf_ts_table_size(TsTable *t);
-static void cf_ts_table_spread(CfTsAny *out, TsTable *t);
+static bool cf_ts_spread_object(CfTsAny *out, const CfTsAny *source);
 static CfTsAny *cf_ts_table_each(CfTsAny *self, CfTsAny *fn, CfTsAny *receiver);
 
 typedef CfTsAny *(*TsCallback)(CfTsAny *, CfTsAny *, CfTsAny *);

@@ -2,7 +2,7 @@
  * borrow the capture array, receiver and argument array for this invocation. */
 typedef struct {
     uint32_t first, count, named, constructor;
-    bool active;
+    bool active, resume;
 } TsClosure;
 static TsClosure closures[MAX_CORES];
 static TsLocal captures[MAX_CORES * 2];
@@ -63,9 +63,9 @@ static TsValue function_value(TsParser *p, uint32_t fn) {
 
 static TsValue inline_closure(TsParser *p) {
     TsLexer start = p->lex;
-    bool ordinary = start.token.kind == TS_FUNCTION;
+    bool ordinary = start.token.kind == TS_FUNCTION || start.token.kind == '*';
     p->syntax_only = true;
-    if (take(p, TS_FUNCTION)) syntax_function(p, true);
+    if (take(p, TS_FUNCTION) || start.token.kind == '*') syntax_function(p, true);
     else syntax_expr(p, 1);
     p->syntax_only = false;
     uint32_t id = callback_core(p, start, 0);
@@ -74,6 +74,7 @@ static TsValue inline_closure(TsParser *p) {
     TsLexer lex = start;
     if (ordinary) {
         advance(&lex);
+        if (lex.token.kind == '*') advance(&lex);
         if (lex.token.kind == TS_NAME) advance(&lex);
     }
     if (lex.token.kind == '(') {
@@ -90,7 +91,7 @@ static TsValue inline_closure(TsParser *p) {
     bool body = ordinary;
     while (lex.token.kind && lex.token.text.ptr < p->lex.token.text.ptr) {
         if (lex.token.kind == '/' && (!prev || prev == '(' || prev == '=' || prev == ',' ||
-                                      prev == ':' || prev == TS_RETURN || prev == TS_ARROW)) {
+                                      prev == ':' || prev == TS_RETURN || prev == TS_YIELD || prev == TS_ARROW)) {
             syntax_regexp(&lex);
             prev = TS_STRING;
             continue;

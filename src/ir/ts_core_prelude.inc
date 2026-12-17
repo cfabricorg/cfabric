@@ -127,7 +127,7 @@
 "typedef struct TsTable TsTable;\n"
 "static void cf_ts_table_release(CfTsAny **pending, CfTsAny *box);\n"
 "static CfTsAny *cf_ts_table_size(TsTable *t);\n"
-"static void cf_ts_table_spread(CfTsAny *out, TsTable *t);\n"
+"static bool cf_ts_spread_object(CfTsAny *out, const CfTsAny *source);\n"
 "static CfTsAny *cf_ts_table_each(CfTsAny *self, CfTsAny *fn, CfTsAny *receiver);\n"
 "\n"
 "typedef CfTsAny *(*TsCallback)(CfTsAny *, CfTsAny *, CfTsAny *);\n"

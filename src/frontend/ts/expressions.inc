@@ -178,6 +178,7 @@ static TsValue operand(TsParser *p) {
         return local_value(p, name);
     }
     if (tok.kind == TS_FUNCTION) ts_die(tok.line, "function expressions are unsupported");
+    if (tok.kind == TS_YIELD) ts_die(tok.line, "unsupported yield expression in native code");
     ts_die(tok.line, "expected an expression");
 }
 
@@ -432,6 +433,8 @@ static TsValue expression(TsParser *p, int min_precedence) {
     if (assign && first.kind == TS_NAME && cf_str_eq(first.text, CF_STR_LIT("async")) &&
         first.line == after.token.line && (after.token.kind == TS_FUNCTION || arrow_head(after))) {
         p->lex = after;
+        if (after.token.kind == TS_FUNCTION && peek_kind(p) == '*')
+            ts_die(first.line, "native async generators are unsupported");
         uint32_t id = g_cf.core_count;
         TsValue fn = inline_closure(p);
         functions[id].async = true;

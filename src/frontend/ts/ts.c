@@ -85,7 +85,7 @@ typedef struct {
     uint32_t receiver_class, next_variant, result_class;
     uint8_t required;
     uint16_t parameter_properties;
-    bool rest, async, contains_await, has_closures, dynamic, arguments;
+    bool rest, async, generator, contains_await, has_closures, dynamic, arguments;
     uint32_t original_params, original_names;
     uint8_t original_count;
     uint32_t wrapper, mutable_slot;
@@ -145,6 +145,7 @@ typedef struct {
     unsigned depth;
     bool syntax_only, has_handlers, needs_super, registering;
     bool generator_body;
+    uint32_t resume_label, resume_index;
     bool async_body, saw_await, saw_closure, saw_receiver, saw_arguments, has_closures, in_closure;
     unsigned await_depth;
     uint32_t method_class; /* lexical owner used by super */
@@ -257,10 +258,10 @@ static TsValue namespace_value(TsParser *p, uint32_t file);
 #include "bindings.inc"
 #include "types.inc"
 #include "values.inc"
-#include "literals.inc"
-#include "native.inc"
 static void begin_throwing_call(TsParser *p);
 static void end_throwing_call(TsParser *p);
+#include "literals.inc"
+#include "native.inc"
 static bool arrow_head(TsLexer lex);
 static void syntax_function(TsParser *p, bool optional_name);
 static uint32_t allocate_global(int line);
@@ -329,7 +330,7 @@ void ts_compile_pipeline(const char *source, const char *path) {
     if (!g_cf.core_count && !initializer_count && !binding_count && !files[0].declaration)
         ts_die(1, "expected a declaration or console.log statement");
     int entry = files[0].wrapped ? -1 : find_function(0, CF_STR_LIT("main"));
-    if (entry >= 0 && (functions[entry].file || functions[entry].async)) entry = -1;
+    if (entry >= 0 && (functions[entry].file || functions[entry].async || functions[entry].generator)) entry = -1;
     int64_t parsed = cf_now_ns();
     uint32_t next = 0;
     while (next < g_cf.core_count) {

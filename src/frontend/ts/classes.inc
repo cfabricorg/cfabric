@@ -175,13 +175,20 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
         if (take(p, ';')) continue;
         class_modifiers(p);
         if (erased_member(p)) continue;
-        bool is_static = cf_str_eq(p->lex.token.text, CF_STR_LIT("static")) && peek_kind(p) == TS_NAME;
+        bool is_static = cf_str_eq(p->lex.token.text, CF_STR_LIT("static")) &&
+                         (peek_kind(p) == TS_NAME || peek_kind(p) == '*');
         if (is_static) {
             advance(&p->lex);
             class_modifiers(p);
         }
+        if (cf_str_eq(p->lex.token.text, CF_STR_LIT("async")) && peek_kind(p) == '*')
+            ts_die(p->lex.token.line, "native async generators are unsupported");
+        bool generator = take(p, '*');
         bool computed = take(p, '[');
         TsToken key = member_token(p);
+        if (generator && (cf_str_eq(key.text, CF_STR_LIT("constructor")) ||
+                          (p->lex.token.kind != '(' && p->lex.token.kind != '<')))
+            ts_die(key.line, "expected a generator method");
         uint32_t key_global = 0;
         if (computed) {
             const TsBinding *item = find_binding(p->file, key.text);
@@ -223,6 +230,7 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
             uint32_t method = register_callable(p, key, 0, true, -1);
             functions[method].member_kind = TS_STATIC_METHOD;
             functions[method].static_owner = id;
+            if (generator) mark_generator(method, key.line);
             if (async) mark_async(p, method, key.line);
             info->end_method = g_cf.core_count;
         } else if (!computed && p->lex.token.kind == TS_NAME &&
@@ -235,6 +243,7 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
                 own_member(id, key.text, TS_GETTER) >= 0 || own_member(id, key.text, TS_SETTER) >= 0)
                 ts_die(key.line, "duplicate method '%.*s'", CF_STR_FMT(key.text));
             uint32_t method = register_callable(p, key, id, true, previous);
+            if (generator) mark_generator(method, key.line);
             if (async) mark_async(p, method, key.line);
             info->end_method = g_cf.core_count;
         } else {

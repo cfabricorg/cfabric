@@ -31,7 +31,9 @@ static bool lower_iteration(TsParser *p) {
     TsControl loop = {.first_local = p->local_count, .step = label(p), .end = label(p), .outer = p->control};
     branch(p, OP_LABEL, WIRE_NONE, loop.step);
     iterator = ts_value(TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, index));
+    begin_throwing_call(p);
     TsValue item = runtime_call(p, CF_STR_LIT("__cf_ts_advance"), TS_TYPE_ANY, &iterator, 1);
+    end_throwing_call(p);
     branch(p, OP_BRZ, item.wire, loop.end);
 
     TsLexer body = p->lex;

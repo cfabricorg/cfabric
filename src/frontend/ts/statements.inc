@@ -108,6 +108,7 @@ static void console_log(TsParser *p) {
 }
 
 #include "hoisting.inc"
+#include "generators.inc"
 
 static void declaration(TsParser *p, bool loop) {
     bool hoisted = p->lex.token.kind == TS_VAR && js_class_file(files[p->file].path);
@@ -123,7 +124,7 @@ static void declaration(TsParser *p, bool loop) {
         TsLocal *earlier = find_local(p, name.text);
         if (earlier && (hoisted || (js_class_file(files[p->file].path) && earlier->cell &&
                                     earlier->name.ptr == name.text.ptr))) {
-            if (take(p, '=')) assign_local(p, name, expression(p, 1));
+            if (take(p, '=')) assign_local(p, name, local_initializer(p));
             earlier->read_only |= read_only;
             continue;
         }
@@ -143,7 +144,7 @@ static void declaration(TsParser *p, bool loop) {
         if (!read_only && p->lex.token.kind != '=') value = empty_value(p, false);
         else {
             expect(p, '=', "'=' in local declaration");
-            value = expression(p, 1);
+            value = local_initializer(p);
             if (value.type == TY_VOID) ts_die(name.line, "a local requires a value");
             value = type == TY_VOID ? materialize(p, value) : coerce(p, name.line, type, value);
         }
@@ -299,6 +300,7 @@ static bool lower_statement(TsParser *p) {
     if (tok.kind == TS_FUNCTION) {
         TsLexer start = p->lex;
         advance(&p->lex);
+        take(p, '*');
         TsToken name = name_token(p);
         if (js_class_file(files[p->file].path) && find_local(p, name.text)) {
             skip_parameters_and_body(p);
@@ -319,6 +321,11 @@ static bool lower_statement(TsParser *p) {
         syntax_end(p);
         return false;
     }
+    if (take(p, TS_YIELD)) {
+        release_value(p, yield_expression(p));
+        syntax_end(p);
+        return false;
+    }
     if (take(p, TS_TRY)) return lower_try(p);
     if (take(p, TS_THROW)) {
         lower_throw(p, tok);
@@ -330,7 +337,7 @@ static bool lower_statement(TsParser *p) {
             (tok.line == p->lex.token.line || !js_class_file(files[p->file].path))) {
             if (tok.line != p->lex.token.line)
                 ts_die(tok.line, "a return value must start on the same line as 'return'");
-            value = sequence_expression(p);
+            value = take(p, TS_YIELD) ? yield_expression(p) : sequence_expression(p);
         }
         if (p->callback) {
             syntax_end(p);

@@ -227,9 +227,11 @@ static void set_property(TsParser *p, TsValue object, TsValue key, TsValue value
 
 static void copy_items(TsParser *p, TsValue target, bool array, int line) {
     TsValue args[] = {target, coerce(p, line, TS_TYPE_ANY, expression(p, 1))};
+    if (array) begin_throwing_call(p);
     runtime_call(p, array ? CF_STR_LIT("__cf_ts_array_extend") : CF_STR_LIT("__cf_ts_object_copy"),
                  TY_VOID, args, 2);
     release_value(p, args[1]);
+    if (array) end_throwing_call(p);
 }
 
 static TsValue object_literal(TsParser *p) {
@@ -238,15 +240,19 @@ static TsValue object_literal(TsParser *p) {
         TsToken property = p->lex.token;
         if (take(p, TS_SPREAD)) copy_items(p, object, false, property.line);
         else {
+            if (cf_str_eq(property.text, CF_STR_LIT("async")) && peek_kind(p) == '*')
+                ts_die(property.line, "native async generators are unsupported");
+            bool generator = take(p, '*');
             bool getter = cf_str_eq(property.text, CF_STR_LIT("get"));
             bool accessor = (getter || cf_str_eq(property.text, CF_STR_LIT("set"))) &&
                             (peek_kind(p) == TS_NAME || peek_kind(p) == '[');
             if (accessor) advance(&p->lex);
             TsLexer start = p->lex;
             TsValue key = object_key(p, &start);
+            if (generator && p->lex.token.kind != '(') ts_die(property.line, "expected a generator method");
             if (p->lex.token.kind == '(') {
                 p->lex = start;
-                p->lex.token.kind = TS_FUNCTION;
+                p->lex.token.kind = generator ? '*' : TS_FUNCTION;
                 int kind = accessor ? (getter ? TS_GETTER : TS_SETTER) : TS_METHOD;
                 TsValue args[] = {object, key, inline_closure(p), ts_value(TY_I64, constant(p, FLAG_NONNEG, kind+4))};
                 runtime_call(p, CF_STR_LIT("__cf_ts_install_member"), TY_VOID, args, 4);

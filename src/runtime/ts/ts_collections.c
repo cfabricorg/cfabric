@@ -14,6 +14,8 @@ struct TsTable {
     CfTsAny *owner; /* only iterators hold an owner */
     size_t cursor;
     int mode;
+    TsCallback resume;
+    bool running;
 };
 
 static TsTable *cf_ts_weak_tables;
@@ -186,8 +188,43 @@ static CfTsAny *cf_ts_entry_value(TsEntry *item, int mode) {
     return pair;
 }
 
+/* A generator owns its suspended frame just as an array iterator owns
+ * its array. An empty output frame means the callback returned or threw. */
+CfTsAny *__cf_ts_generator(TsCallback resume, CfTsAny *frame) {
+    CfTsAny *box = cf_ts_table_box();
+    TsTable *it = ((TsAggregate *)box)->table;
+    it->mode = 4;
+    it->resume = resume;
+    it->owner = __cf_ts_any_retain(frame);
+    return box;
+}
+
+static CfTsAny *cf_ts_resume(TsTable *it, CfTsAny *input) {
+    if (it->running) return cf_ts_type_error("generator is already running");
+    CfTsAny *frame = __cf_ts_any_array();
+    TsCallback resume = it->resume;
+    it->running = true;
+    CfTsAny *result = resume(it->owner, frame, input);
+    it->running = false;
+    __cf_ts_any_release(it->owner);
+    if (result && frame->as.collection->length) it->owner = frame;
+    else {
+        __cf_ts_any_release(frame);
+        it->owner = 0;
+    }
+    return result;
+}
+
 static CfTsAny *cf_ts_table_step(TsTable *it) {
     if (!it->owner) return 0;
+    if (it->resume) {
+        CfTsAny *input = __cf_ts_any_empty(false);
+        CfTsAny *value = cf_ts_resume(it, input);
+        __cf_ts_any_release(input);
+        if (it->owner) return value;
+        if (value) __cf_ts_any_release(value);
+        return 0;
+    }
     if (it->owner->tag == CF_TS_ARRAY) {
         if (it->cursor < it->owner->as.collection->length) {
             CfTsAny *value = cf_ts_at(it->owner, it->cursor);
@@ -217,7 +254,28 @@ static CfTsAny *cf_ts_table_step(TsTable *it) {
     return 0;
 }
 
-static void cf_ts_table_spread(CfTsAny *out, TsTable *t) {
+static CfTsAny *cf_ts_iterator_method(const CfTsAny *source);
+
+static CfTsAny *cf_ts_open_iterator(CfTsAny *source, CfTsAny *method) {
+    CfTsAny *result = cf_ts_call_instance(source, method, 0, 0);
+    __cf_ts_any_release(method);
+    if (!result) return 0;
+    TsTable *it = result->tag == CF_TS_OBJECT ? ((TsAggregate *)result)->table : 0;
+    if (it && it->mode) return result;
+    __cf_ts_any_release(result);
+    return cf_ts_type_error("Symbol.iterator must return a native iterator");
+}
+
+static bool cf_ts_spread_object(CfTsAny *out, const CfTsAny *source) {
+    TsTable *t = ((const TsAggregate *)source)->table;
+    CfTsAny *iterator = 0;
+    if (!t) {
+        CfTsAny *method = cf_ts_iterator_method(source);
+        if (!method) return false;
+        iterator = cf_ts_open_iterator((CfTsAny *)source, method);
+        if (!iterator) return true;
+        t = ((TsAggregate *)iterator)->table;
+    }
     if (t->weak) cf_ts_core_error("weak collections are not iterable");
     if (t->mode) {
         CfTsAny *next;
@@ -234,6 +292,8 @@ static void cf_ts_table_spread(CfTsAny *out, TsTable *t) {
             __cf_ts_any_release(value);
         }
     }
+    if (iterator) __cf_ts_any_release(iterator);
+    return true;
 }
 
 static CfTsAny *cf_ts_collection_protos[4];
@@ -325,6 +385,10 @@ static CfTsAny *cf_ts_iterator(CfTsAny *source, int mode) {
         return result;
     }
     if (t && t->mode && !mode) return __cf_ts_any_retain(source);
+    if (!mode && !t && source->tag == CF_TS_OBJECT) {
+        CfTsAny *method = cf_ts_iterator_method(source);
+        if (method) return cf_ts_open_iterator(source, method);
+    }
     if (source->tag != CF_TS_ARRAY && (!t || t->weak || t->mode))
         return cf_ts_type_error("value is not iterable");
     CfTsAny *iterator = cf_ts_table_box();
@@ -342,6 +406,19 @@ CfTsAny *__cf_ts_iterator(CfTsAny *source) {
 /* Null terminates the native loop. JavaScript undefined is a nonnull box. */
 CfTsAny *__cf_ts_advance(CfTsAny *iterator) {
     return cf_ts_table_step(((TsAggregate *)iterator)->table);
+}
+
+/* Both next() and yield* observe the return value on the final step.
+ * The owner is cleared on completion, including an exceptional return. */
+CfTsAny *__cf_ts_iterator_next(CfTsAny *iterator, CfTsAny *input) {
+    TsTable *it = ((TsAggregate *)iterator)->table;
+    if (it->owner && it->resume) return cf_ts_resume(it, input);
+    CfTsAny *next = cf_ts_table_step(it);
+    return next ? next : __cf_ts_any_empty(false);
+}
+
+bool __cf_ts_iterator_done(CfTsAny *iterator) {
+    return !((TsAggregate *)iterator)->table->owner;
 }
 
 CfTsAny *__cf_ts_collection_base(CfTsAny *self, const CfTsString *op, CfTsAny *key, CfTsAny *value) {
@@ -363,10 +440,11 @@ CfTsAny *__cf_ts_collection_base(CfTsAny *self, const CfTsString *op, CfTsAny *k
             if (method) return cf_ts_call_instance(self, method, key, value);
             return cf_ts_type_error("expected an iterator");
         }
-        CfTsAny *next = cf_ts_table_step(it);
+        CfTsAny *next = __cf_ts_iterator_next(self, key);
+        if (!next) return 0;
         CfTsAny *out = __cf_ts_any_object();
-        cf_ts_node_field(out, "value", next ? next : __cf_ts_any_empty(false));
-        cf_ts_node_field(out, "done", __cf_ts_any_from_bool(!next));
+        cf_ts_node_field(out, "value", next);
+        cf_ts_node_field(out, "done", __cf_ts_any_from_bool(__cf_ts_iterator_done(self)));
         return out;
     }
     if (cf_ts_node_equal(op, "keys")) return cf_ts_iterator(self, 1);

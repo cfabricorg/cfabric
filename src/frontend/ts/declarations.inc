@@ -73,12 +73,21 @@ static void mark_async(TsParser *p, uint32_t id, int line) {
     p->has_handlers = true;
 }
 
+static void mark_generator(uint32_t id, int line) {
+    if (g_cf.cores[id].ret_type.base != TS_TYPE_ANY)
+        ts_die(line, "a generator requires an iterator return type");
+    functions[id].generator = true;
+}
+
 static void register_function(TsParser *p, bool exported, bool is_default, bool async) {
     expect(p, TS_FUNCTION, "a top-level function declaration");
+    bool generator = take(p, '*');
+    if (async && generator) ts_die(p->lex.token.line, "native async generators are unsupported");
     TsToken fallback = {CF_STR_LIT("default"), TS_DEFAULT, p->lex.token.line};
-    bool anonymous = is_default && p->lex.token.kind == '(';
+    bool anonymous = is_default && (p->lex.token.kind == '(' || p->lex.token.kind == '<');
     TsToken name = anonymous ? fallback : name_token(p);
-    uint32_t id = register_callable(p, name, 0, async || p->file || files[p->file].wrapped, -1);
+    uint32_t id = register_callable(p, name, 0, async || generator || p->file || files[p->file].wrapped, -1);
+    if (generator) mark_generator(id, name.line);
     if (async) mark_async(p, id, name.line);
     if (!anonymous) bind_name(p, name, TS_FUNC, id, exported && !is_default);
     if (is_default) bind_name(p, fallback, TS_FUNC, id, exported);
@@ -236,8 +245,12 @@ static void lower_function(TsParser *p, uint32_t id) {
     }
     for (unsigned i = 0; i < p->local_count; i++) share_local(p, &p->locals[i]);
     if (!p->needs_super) initialize_parameter_properties(p);
-    if (functions[id].member_kind != TS_EXPR_INIT) hoist_js_locals(p);
-    if (functions[id].member_kind == TS_EXPR_INIT) {
+    if (!functions[id].generator && functions[id].member_kind != TS_EXPR_INIT) hoist_js_locals(p);
+    if (functions[id].generator) {
+        TsValue iterator = generator_factory(p);
+        release_locals(p, 0);
+        emit(p, OP_RET, 0, 0, iterator.wire, WIRE_NONE, 0);
+    } else if (functions[id].member_kind == TS_EXPR_INIT) {
         uint8_t result = core->ret_type.base;
         TsValue value = coerce(p, p->lex.token.line, result, expression(p, 1));
         release_locals(p, 0);

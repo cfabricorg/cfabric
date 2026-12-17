@@ -86,10 +86,7 @@ void __cf_ts_object_copy(CfTsAny *target, const CfTsAny *source) {
 }
 
 void __cf_ts_array_extend(CfTsAny *target, const CfTsAny *source) {
-    if (source->tag == CF_TS_OBJECT && ((const TsAggregate *)source)->table) {
-        cf_ts_table_spread(target, ((const TsAggregate *)source)->table);
-        return;
-    }
+    if (source->tag == CF_TS_OBJECT && cf_ts_spread_object(target, source)) return;
     if (source->tag == CF_TS_BUFFER) {
         const unsigned char *data = (const unsigned char *)(source + 1);
         for (size_t i = 0; i < source->as.byte_length; i++) {

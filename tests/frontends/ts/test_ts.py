@@ -2022,6 +2022,75 @@ def test_generator_syntax():
         run(*check, bad, expected=1, error="TypeScript")
 
 
+def test_native_generators():
+    source = """
+        let hits = 0;
+        function* steps(n: number): Generator<number, number, number> {
+            hits++;
+            const input = yield n;
+            for (let i = 0; i < 2; i++) yield input + i;
+            return 42;
+        }
+        function* outer() {
+            const result = yield* steps(7);
+            yield* [result, 8];
+            yield;
+            return 9;
+        }
+        const a = outer(), b = outer();
+        console.log(hits);
+        console.log(a.next().value, b.next().value, hits);
+        console.log(a.next(10).value, b.next(20).value, a.next().value);
+        console.log(a.next().value, a.next().value, a.next().done);
+        const last = a.next();
+        console.log(last.value, last.done, a.next().done, a.next().value);
+        function make(inst: any) {
+            Object.defineProperty(inst, Symbol.iterator, { value: function* () { yield inst; } });
+            return inst;
+        }
+        const item = make({ id: 17 });
+        for (const x of item) console.log(x === item, x.id);
+        const obj = { *[Symbol.iterator]() { yield* [1, 2]; } };
+        console.log([...obj].join(","), Array.from(obj).join(","));
+        class Counter { *values() { yield 11; } }
+        const counter = new Counter();
+        console.log(counter.values().next().value);
+        function* fail() { yield 1; throw new Error("boom"); }
+        const it = fail();
+        try { for (const n of it) console.log(n); } catch (e) { console.log(e.message); }
+        console.log(it.next().done);
+    """
+    expected = "0\n7 7 2\n10 20 11\n42 8 false\n9 true true undefined\ntrue 17\n1,2 1,2\n11\n1\nboom\ntrue\n"
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=expected, no_opt=no_opt)
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / "values.js").write_text("""
+            export default function* (items) {
+                for (const item of items) {
+                    if (item === 0) continue;
+                    yield item;
+                }
+            }
+            export function* delegate(items) { return yield* items; }
+        """)
+        (root / "index.js").write_text('export * as core from "./values.js"; export * from "./values.js";')
+        app = root / "app.js"
+        app.write_text("""
+            import { core, delegate } from "./index.js";
+            const items = delegate(core.default([3, 0, 4]));
+            console.log([...items].join(","));
+        """)
+        run("--lang=ts", app, stdout="3,4\n")
+    for code, error in (
+        ("async function* f() { yield 1; }", "native async generators"),
+        ("function* f(): number { yield 1; }", "iterator return type"),
+        ("function* f() { console.log(yield 1); }", "unsupported yield expression"),
+        ("function* f() { try { yield 1; } finally {} }", "cannot suspend"),
+    ):
+        run("--lang=ts", "--emit-only", "-e", code, expected=1, error=error)
+
+
 def test_default_imports():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -3682,6 +3751,7 @@ if __name__ == "__main__":
         test_namespace_imports()
         test_star_exports()
         test_generator_syntax()
+        test_native_generators()
         test_parse_only()
         test_native_imports()
         test_shared_lifetime()

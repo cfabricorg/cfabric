@@ -94,6 +94,19 @@ static CfTsAny *cf_ts_symbol(void) {
     return cf_ts_box_owned_string(key);
 }
 
+/* Read the actual well-known key, including on inherited methods. */
+static CfTsAny *cf_ts_iterator_method(const CfTsAny *source) {
+    if (!cf_ts_intrinsics) return 0;
+    CfTsAny *symbol = cf_ts_node_get(cf_ts_intrinsics, "Symbol");
+    CfTsAny *key = symbol ? cf_ts_node_get(symbol, "iterator") : 0;
+    if (!key || key->tag != CF_TS_STRING) return 0;
+    for (const CfTsAny *obj = source; obj && obj->tag == CF_TS_OBJECT; obj = ((TsAggregate *)obj)->prototype) {
+        CfTsProperty *field = cf_ts_own_field(obj, key->as.string);
+        if (field) return cf_ts_property_value(source, field);
+    }
+    return 0;
+}
+
 static int cf_ts_collection_kind(const CfTsString *op) {
     if (cf_ts_node_equal(op, "Map")) return 0;
     if (cf_ts_node_equal(op, "Set")) return 1;

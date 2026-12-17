@@ -120,12 +120,14 @@ static bool register_static_value(TsParser *p, TsToken name, bool exported, TsBi
     if (p->lex.token.kind == '(' && register_class_factory(p, name, exported, target)) return true;
     bool class_value = take(p, TS_CLASS);
     if (!class_value && !take(p, TS_FUNCTION)) return false;
+    bool generator = !class_value && take(p, '*');
     TsToken inner = p->lex.token.kind == TS_NAME ? name_token(p) : name;
     if (!target) target = bind_name(p, name, TS_FUNC, 0, exported);
     if (class_value) register_class_body(p, inner, target);
     else {
         target->kind = TS_FUNC;
         target->id = register_callable(p, inner, 0, true, -1);
+        if (generator) mark_generator(target->id, inner.line);
         target->deferred = false;
     }
     return true;

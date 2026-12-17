@@ -45,6 +45,7 @@ static void hoist_js_locals(TsParser *p) {
     for (unsigned i = 0; i < locals.count; i++) {
         TsLexer next = p->lex = locals.functions[i];
         advance(&next);
+        if (next.token.kind == '*') advance(&next);
         declare_local_function(p, next.token);
     }
     p->lex = body;

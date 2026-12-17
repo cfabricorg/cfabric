@@ -28,12 +28,14 @@ static CfTsAny *cf_ts_array_like(CfTsAny *source) {
  * iterable, and copying an actual array must produce a fresh array. */
 CfTsAny *__cf_ts_array_from(CfTsAny *source) {
     if (__cf_ts_nullish(source)) return cf_ts_type_error("missing Array.from source");
-    if (source->tag != CF_TS_ARRAY && source->tag != CF_TS_STRING && source->tag != CF_TS_BUFFER &&
-        !(source->tag == CF_TS_OBJECT && ((TsAggregate *)source)->table))
-        return cf_ts_array_like(source);
     CfTsAny *out = __cf_ts_any_array();
-    __cf_ts_array_extend(out, source);
-    return out;
+    if (source->tag == CF_TS_ARRAY || source->tag == CF_TS_STRING || source->tag == CF_TS_BUFFER) {
+        __cf_ts_array_extend(out, source);
+        return out;
+    }
+    if (source->tag == CF_TS_OBJECT && cf_ts_spread_object(out, source)) return out;
+    __cf_ts_any_release(out);
+    return cf_ts_array_like(source);
 }
 
 CfTsAny *__cf_ts_apply_arguments(CfTsAny *fn, CfTsAny *self, CfTsAny *source) {

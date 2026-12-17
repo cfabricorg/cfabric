@@ -580,6 +580,7 @@ static void syntax_statement(TsParser *p) {
     else if (kind == TS_FUNCTION && p->hoists) {
         TsLexer start = p->lex;
         advance(&p->lex);
+        take(p, '*');
         TsToken name = name_token(p);
         hoist_variable(p, name);
         record_local_function(p, start);

@@ -103,6 +103,26 @@ work with these collections. Loops can bind a single variable or unpack an
 entry, as in `for (const [key, value] of Object.entries(obj))`. The frontend
 also supports `Object.fromEntries`, `Object.keys`, `Object.values` and `Array.isArray`.
 
+Synchronous generators run on demand. Calling a generator creates an
+iterator. Each `next()` resumes the body up to its next yield or return.
+
+```ts
+function* counts(n: number): Generator<number> {
+    for (let i = 0; i < n; i++) yield i;
+    yield* [n, n + 1];
+}
+const it = counts(2);
+console.log(it.next().value); // 0
+console.log([...it].join(",")); // 1,2,3
+```
+
+Native code supports generator declarations, function expressions and named
+methods. A `Symbol.iterator` property can hold a generator function. Use
+`yield` and `yield*` as statements, local initializers or return values.
+`const answer = yield question;` receives the argument to the next `next()`.
+Async generators, arbitrary nested yield expressions, suspension through
+`finally`, and the iterator methods `throw()` and `return()` are unsupported.
+
 `WeakMap` and `WeakSet` accept object keys and expose no enumeration or
 size. The runtime drops an entry when its key's last strong reference goes
 away. Reference counting cannot collect cycles such as a weak map value
