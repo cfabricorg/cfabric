@@ -69,7 +69,7 @@ make test-par                 # full macOS matrix run concurrently
 | Frontend | Status | Extensions / `--lang` | Scope & Role |
 | :--- | :--- | :--- | :--- |
 | **C99 + `libc` FFI** | **Mature (Primary)** | `.c`, `.h` / `--lang=c` | Full C99 compiler, micro-JIT, and primary `--verilog` HLS frontend. |
-| **HolyC** | **Experimental** | `.HC`, `.hc`, `.holyc` / `--lang=holyc` | [aholyc](https://github.com/trufae/aholyc) syntax with direct IR generation, implicit printing, classes, host-JIT `#exe` blocks and native assembly. [Guide](docs/holyc.md) · [Examples](examples/holyc/) |
+| **HolyC** | **Experimental** | `.HC`, `.hc`, `.holyc` / `--lang=holyc` | TempleOS-style core (`-std=holyc`) and [holyc-lang](https://github.com/Jamesbarford/holyc-lang) extensions (`-std=holyc-lang`, default), with direct IR generation, host-JIT `#exe` and native assembly. [Guide](docs/holyc.md) · [Examples](examples/holyc/) |
 | **Fab** | **Stable** | `.fab` / `--lang=fab` | Indentation-based systems & HLS language lowering through the C frontend. |
 | **Vala** | **Experimental** | `.vala` / `--lang=vala` | Direct netlist frontend (typed inference, structs/classes, native ABI, `--verilog`). [Guide](docs/vala.md) |
 | **V** | **Experimental** | `.v` / `--lang=v` | Direct netlist frontend (scalar functions, control flow, JIT/objects, `--verilog`). [Roadmap](src/frontend/v/ROADMAP.md) |
