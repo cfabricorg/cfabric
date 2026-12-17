@@ -175,6 +175,7 @@ struct HcObj {
 	bool is_param;     /* function parameter: stored full-width (64-bit) */
 	bool is_public;    /* HolyC 'public': exported, unmangled symbol */
 	bool from_prelude; /* extern declared by the prelude (runtime API) */
+	bool can_throw;
 	bool address_taken; /* storage is observable through a pointer */
 	char *link_name;    /* explicit `_extern ASM_NAME HcType HolyCName` alias */
 	int id;             /* CFabric core, slot or storage offset */

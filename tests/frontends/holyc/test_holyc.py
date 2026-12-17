@@ -94,6 +94,27 @@ def test_language(tmp):
     assert f"{source}:2: holyc:" in err and "NotDeclared" in err, err
 
 
+def test_exceptions():
+    inline(r'''
+        U0 Risky(I64 n) {
+            if (n) Risky(n-1);
+            else throw('Deep');
+        }
+        U0 Invoke(U0 (*fn)(I64)) { fn(2); }
+        try {
+            try { Invoke(&Risky); return 1; }
+            catch { PutExcept(FALSE); }
+            return 2;
+        } catch {
+            "caught %c\n", Fs->except_ch;
+            Fs->catch_except = TRUE;
+        }
+        try { throw(42); } catch { PutExcept; }
+    ''', expected="Except:Deep\ncaught Deep\nExcept:*\n")
+    assert "Unhandled Exception 'Oops'" in inline("throw('Oops');", status=1)
+    assert "Unhandled Exception 'Oops'" in inline("#exe { throw('Oops'); }", status=1)
+
+
 def test_exe(tmp):
     expected = "".join(f"{i} squared is {i*i}\n" for i in range(6))
     run(CF, EXAMPLES / "squares.HC", expected=expected)
@@ -192,6 +213,7 @@ def test_library():
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         test_language(Path(directory))
+        test_exceptions()
         test_exe(Path(directory))
         test_asm(Path(directory))
     test_library()

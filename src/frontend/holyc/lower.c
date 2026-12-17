@@ -106,6 +106,7 @@ static void symbol_name(HcLower *p, char *out, const char *name) {
 }
 
 static void global(HcLower *p, HcObj *v) {
+    v->allocated = true;
     if (v->is_extern) {
         if (g_cf.extern_count >= MAX_EXTERNS) cf_die(p->line, "holyc: too many imports");
         v->id = g_cf.extern_count++;
@@ -133,6 +134,7 @@ static bool in_slot(HcObj *v) {
 }
 
 uint16_t hc_address(HcLower *p, HcObj *v) {
+    if (v->is_global && !v->allocated) global(p, v);
     if (v->is_extern)
         return hc_emit(p, OP_EXTERN_CALL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, v->id);
     if (in_slot(v)) cf_die(p->line, "holyc: no storage for '%s'", v->name);
@@ -267,6 +269,43 @@ void hc_asm_call(HcLower *p, AholyAsm *block, HcObj **locals, int count) {
     call(p, OP_CORE_CALL, declare(p, fn), 0, WIRE_NONE, args, count, count);
 }
 
+/* Adapt aholyc's exception effect analysis to ordinary CFabric calls.
+ * Find a fixed point across mutually recursive functions. Only indirect
+ * calls whose possible targets include a throwing function need a check. */
+static bool can_throw(HcLower *p, HcNode *n) {
+    for (; n; n = n->next) {
+        if (n->kind == ND_CALL && (n->func ? n->func->can_throw : p->indirect_throws)) return true;
+        if (can_throw(p, n->lhs) || can_throw(p, n->rhs) || can_throw(p, n->cond) ||
+            can_throw(p, n->then) || can_throw(p, n->els) || can_throw(p, n->init) ||
+            can_throw(p, n->inc) || can_throw(p, n->body) || can_throw(p, n->args)) return true;
+    }
+    return false;
+}
+
+static void exceptions(HcLower *p) {
+    for (HcObj *fn = p->program->funcs; fn; fn = fn->next) {
+        if (!fn->from_prelude) continue;
+        if (!strcmp(fn->name, "throw")) fn->can_throw = true;
+        if (!strcmp(fn->name, "__hc_rethrow")) p->rethrow = fn;
+        if (!strcmp(fn->name, "__hc_uncaught")) p->uncaught = fn;
+    }
+    bool changed;
+    do {
+        changed = false;
+        for (HcObj *fn = p->program->funcs; fn; fn = fn->next) {
+            if (!fn->from_prelude && !fn->can_throw && can_throw(p, fn->body))
+                fn->can_throw = changed = true;
+            if (fn->can_throw && fn->address_taken && !p->indirect_throws)
+                p->indirect_throws = changed = true;
+        }
+    } while (changed);
+}
+
+static void propagate(HcLower *p, uint16_t pending) {
+    if (p->handler == UINT32_MAX) p->handler = cf_new_label(p->line);
+    branch(p, OP_BRNZ, pending, p->handler);
+}
+
 static uint16_t invoke(HcLower *p, HcNode *n) {
     HcObj *fn = n->func;
     HcType *sig = fn ? fn->ty : n->lhs->ty->base;
@@ -314,6 +353,8 @@ static uint16_t invoke(HcLower *p, HcNode *n) {
     uint8_t code = !fn ? OP_CALL_IND : fn->is_extern ? OP_EXTERN_CALL : OP_CORE_CALL;
     int id = fn ? declare(p, fn) : n->ty->kind == HC_VOID ? 0 : fp(n->ty) ? 2 : 1;
     uint16_t v = call(p, code, id, fp(n->ty), target, args, count, fixed);
+    if (fn ? fn->can_throw : p->indirect_throws)
+        propagate(p, load(p, p->pending->ty, hc_address(p, p->pending)));
     if (n->ty->kind == HC_VOID) return integer(p, 0);
     return sig && sig->kind == HC_FUNC ? narrow(p, sig->base, v) : v;
 }
@@ -494,7 +535,23 @@ static void statement(HcLower *p, HcNode *n) {
         break;
     }
     case ND_ASM: hc_asm_emit(p, n->asm_block); break;
-    case ND_TRY: hc_error_tok(p->cc, n->tok, "try/catch is unsupported");
+    case ND_TRY: {
+        if (!can_throw(p, n->then)) {
+            statement(p, n->then);
+            break;
+        }
+        uint32_t outer = p->handler, done = cf_new_label(p->line);
+        p->handler = cf_new_label(p->line);
+        statement(p, n->then);
+        branch(p, OP_JMP, WIRE_NONE, done);
+        mark(p, p->handler);
+        p->handler = outer;
+        store(p, p->pending->ty, hc_address(p, p->pending), integer(p, 0), 0);
+        statement(p, n->els);
+        propagate(p, call(p, OP_CORE_CALL, declare(p, p->rethrow), 0, WIRE_NONE, NULL, 0, 0));
+        mark(p, done);
+        break;
+    }
     default: hc_error_tok(p->cc, n->tok, "unsupported statement");
     }
 }
@@ -508,6 +565,7 @@ static void function(HcLower *p, HcObj *fn) {
     p->function = fn;
     p->core = &g_cf.cores[fn->id];
     p->labels = NULL;
+    p->handler = UINT32_MAX;
     p->core->start_node = g_cf.node_count;
     HcToken *t = fn->body->tok;
     if (t) {
@@ -558,6 +616,13 @@ static void function(HcLower *p, HcObj *fn) {
     }
     statement(p, fn->body);
     emit_return(p, NULL);
+    if (p->handler != UINT32_MAX) {
+        mark(p, p->handler);
+        if (fn == p->program->startup) {
+            uint16_t status = call(p, OP_CORE_CALL, declare(p, p->uncaught), 0, WIRE_NONE, NULL, 0, 0);
+            hc_emit(p, OP_RET, 0, 0, status, WIRE_NONE, WIRE_NONE, 0);
+        } else emit_return(p, NULL);
+    }
     p->core->end_node = g_cf.node_count;
     p->core->state = CF_CORE_SYNTHESIZED;
 }
@@ -568,7 +633,11 @@ void hc_lower(Aholyc *cc, HcProgram *program, bool exe, int64_t start) {
     cf_reset_ir();
     g_cf.str_used = 0;
     hc_asm_bind(cc, program);
-    for (HcObj *v = program->globals; v; v = v->next) global(&p, v);
+    for (HcObj *v = program->globals; v; v = v->next) {
+        if (!v->from_prelude) global(&p, v);
+        else if (!strcmp(v->name, "__hc_pending")) p.pending = v;
+    }
+    exceptions(&p);
     if (exe || program->startup->body->body || (!(g_cf.cli_flags & CLI_HOSTED_OBJ) && !cf_link_active()))
         declare(&p, program->startup);
     if (!exe) {

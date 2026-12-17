@@ -12,7 +12,9 @@ typedef struct {
     IPCore *core;
     HcLabel *labels;
     int line;
-    bool exe;
+    bool exe, indirect_throws;
+    uint32_t handler;
+    HcObj *pending, *rethrow, *uncaught;
 } HcLower;
 
 void hc_lower(Aholyc *cc, HcProgram *program, bool exe, int64_t start);

@@ -1457,6 +1457,7 @@ static HcNode *unary(Parser *ps) {
 			HcObj *fn = find_func (ps, ps->tk->str);
 			if (fn) {
 				HcNode *n = new_node (ND_FUNCNAME, t);
+				fn->address_taken = true;
 				n->func = fn;
 				n->ty = nonnull_ptr_to (ps->cc, fn->ty);
 				ps->tk = ps->tk->next;
@@ -2793,7 +2794,7 @@ static HcNode *global_decl(Parser *ps, HcType *base, bool is_extern, bool is_pub
 		HcObj *var = new_global (ps, name, hinted_type (ps, ty, hint));
 		var->is_extern = is_extern;
 		var->is_public = is_public;
-		if (is_extern && nt->file && !strcmp (nt->file, "<prelude>")) {
+		if (nt->file && !strcmp (nt->file, "<prelude>")) {
 			var->from_prelude = true;
 		}
 		if (eat (ps, "=")) {

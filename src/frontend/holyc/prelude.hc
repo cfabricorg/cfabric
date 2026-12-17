@@ -217,3 +217,43 @@ Bool LBEqu(U8 *p, I64 bit, Bool val) {
     if (val) return LBts(p, bit);
     return LBtr(p, bit);
 }
+
+// A compilation unit has one task. The caller tests the pending flag after
+// calls that can throw. Entering a catch clears it while the handler runs.
+class CTask { I64 except_ch; I64 catch_except; };
+CTask __hc_task;
+#define Fs (&__hc_task)
+Bool __hc_pending;
+U0 throw(I64 ch=0) {
+    Fs->except_ch = ch;
+    Fs->catch_except = FALSE;
+    __hc_pending = TRUE;
+}
+Bool __hc_rethrow() {
+    __hc_pending = !Fs->catch_except;
+    return __hc_pending;
+}
+U8 *__hc_exception_text() {
+    U64 ch = Fs->except_ch;
+    if (!ch) return MStrPrint("0x0");
+    while (ch & 255) {
+        if ((ch & 255) < 32 || (ch & 255) >= 127) return MStrPrint("0x%X", Fs->except_ch);
+        ch >>= 8;
+    }
+    return MStrPrint("%c", Fs->except_ch);
+}
+U0 PutExcept(Bool catch_it=TRUE) {
+    U8 *name = __hc_exception_text();
+    "Except:%s\n", name;
+    Free(name);
+    Fs->catch_except = catch_it;
+}
+_extern write I64 __hc_write(I32 fd, U8 *buf, I64 size);
+I64 __hc_uncaught() {
+    U8 *name = __hc_exception_text();
+    U8 *msg = MStrPrint("Unhandled Exception '%s'\n", name);
+    __hc_write(2, msg, StrLen(msg));
+    Free(name);
+    Free(msg);
+    return 1;
+}

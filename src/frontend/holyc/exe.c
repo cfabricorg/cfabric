@@ -63,7 +63,8 @@ static void execute(Aholyc *cc, HcProgram *program) {
         uint32_t offset = g_cf.cores[g_cf.main_core_id].jit_offset;
         int (*entry)(int, char **) = (int (*)(int, char **))(void *)(g_cf.jit_buf + offset);
         char *argv[] = {"#exe", NULL};
-        entry(1, argv);
+        int status = entry(1, argv);
+        if (status) cf_die(0, "compile-time block exited with status %d", status);
     }
     cf_discard_jit_unit_data();
     g_cf.jit_unit_data = unit;
