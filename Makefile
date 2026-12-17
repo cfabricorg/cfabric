@@ -92,6 +92,7 @@ CORE_SRCS := src/runtime.c src/util.c src/link_api.c src/pkgconfig/pkgconfig.c $
              src/arch/object.c \
              src/arch/coff_x64.c \
              src/arch/pe_x64.c \
+             src/arch/pe_x86.c \
              src/arch/macho_x64.c \
              src/arch/elf_x64.c \
              src/gpu/gpu_emitter.c \
@@ -708,6 +709,7 @@ test-portable: all
 # Wine is installed, native execution of the generated executables.
 test-windows: all
 	python3 tests/linker/test_windows_target.py
+	python3 tests/linker/test_windows_other_targets.py
 
 test-macho: all
 	python3 tests/linker/test_macho_selfcontained.py

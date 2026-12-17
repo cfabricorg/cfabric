@@ -1926,8 +1926,9 @@ static int run_link(char **inputs, int n_inputs, int argc, char **argv, int prog
     int64_t t0 = cf_now_ns();
 
     if (g_cf.target_os == CF_OS_WINDOWS) {
-        if (g_cf.target_arch != ARCH_X64) {
-            fprintf(stderr, "cfabric: Windows support currently targets x86-64 only\n");
+        if (g_cf.target_arch != ARCH_X64 && g_cf.target_arch != ARCH_ARM64 &&
+            g_cf.target_arch != ARCH_X86) {
+            fprintf(stderr, "cfabric: Windows supports x86-64, ARM64 and IA-32\n");
             return 1;
         }
     } else if (g_cf.target_arch != HOST_ARCH ||
@@ -2538,8 +2539,9 @@ int main(int argc, char **argv) {
             cf_die(0, "--checked requires --emit-only, native ARM64 -c, or --verilog on a single C input");
     }
     if (g_cf.target_os == CF_OS_WINDOWS) {
-        if (g_cf.target_arch != ARCH_X64)
-            cf_die(0, "Windows support currently targets x86-64 only");
+        if (g_cf.target_arch != ARCH_X64 && g_cf.target_arch != ARCH_ARM64 &&
+            g_cf.target_arch != ARCH_X86)
+            cf_die(0, "Windows supports x86-64, ARM64 and IA-32");
         if (g_cf.par_threads > 0)
             cf_die(0, "--parallel is not available for the Windows target yet");
         bool win_dll_src = shared && native_inputs && native_count == 1 && !link_mode &&
@@ -2649,7 +2651,7 @@ int main(int argc, char **argv) {
     }
     /* IA-32 is available as a bare-metal Multiboot image or (-c) as an
      * ELF32 relocatable object; there is no in-process IA-32 JIT. */
-    if (g_cf.target_arch == ARCH_X86 && !cf_linker &&
+    if (g_cf.target_arch == ARCH_X86 && !cf_linker && !cf_target_windows() &&
         !(g_cf.cli_flags & (CLI_BARE_METAL | CLI_HOSTED_OBJ)))
         cf_die(0, "IA-32 requires --bare-metal -o <output.elf> or -c -o <output.o>");
     /* 8086 is a real-mode MS-DOS .COM target; there is no hosted path. */
@@ -2787,7 +2789,9 @@ int main(int argc, char **argv) {
     }
     /* CF_OBJECT_JOBS also opts x86-64 into serial object-IR batching. */
     if (getenv("CF_OBJECT_JOBS")) g_cf.object_batching = true;
-    if (shared && cf_target_windows() && g_cf.target_arch == ARCH_X64 &&
+    if (shared && cf_target_windows() &&
+        (g_cf.target_arch == ARCH_X64 || g_cf.target_arch == ARCH_ARM64 ||
+         g_cf.target_arch == ARCH_X86) &&
         native_inputs && native_count == 1 && !link_mode &&
         !(g_cf.cli_flags & (CLI_HOSTED_OBJ | CLI_INLINE_CODE | CLI_EMIT_ONLY)) &&
         input_language(native_inputs[0]) == CF_LANG_C) {
@@ -2880,7 +2884,9 @@ int main(int argc, char **argv) {
         if ((g_cf.cli_flags & CLI_HOSTED) == CLI_HOSTED) cf_die(0, "-c and --exe are mutually exclusive");
         if (special_output) cf_die(0, "%s cannot be combined with --wasm, --jvm, --verilog or --bare-metal", hosted_mode);
         if (g_cf.target_os == CF_OS_WINDOWS) {
-            if (g_cf.target_arch != ARCH_X64) cf_die(0, "Windows support currently targets x86-64 only");
+            if (g_cf.target_arch != ARCH_X64 && g_cf.target_arch != ARCH_ARM64 &&
+                g_cf.target_arch != ARCH_X86)
+                cf_die(0, "Windows supports x86-64, ARM64 and IA-32");
             die_trailing_args(argc, argv, prog_arg_start);
             if (!out_path && input_arg && object) {
                 const char *source_name = (g_cf.cli_flags & CLI_INLINE_CODE) ? "a" : input_arg;
@@ -2963,6 +2969,16 @@ int main(int argc, char **argv) {
         if (self_elf_arm64_link)
             return cf_arm64_link_elf_files((const char *const *)link_inputs, link_count,
                                            out_path, shared);
+        if (cf_target_windows() && g_cf.target_arch == ARCH_ARM64 &&
+            !(g_cf.cli_flags & CLI_GC_FUNCTIONS) &&
+            !(g_cf.par_threads > 0 && !g_cf.par_unroll))
+            return cf_arm64_link_pe_files((const char *const *)link_inputs, link_count,
+                                          out_path, shared);
+        if (cf_target_windows() && g_cf.target_arch == ARCH_X86 &&
+            !(g_cf.cli_flags & CLI_GC_FUNCTIONS) &&
+            !(g_cf.par_threads > 0 && !g_cf.par_unroll))
+            return cf_x86_link_pe_files((const char *const *)link_inputs, link_count,
+                                        out_path, shared);
         return run_link(link_inputs, link_count, argc, argv,
                         prog_arg_start < argc ? prog_arg_start : argc, out_path, shared);
     }
@@ -3086,7 +3102,17 @@ int main(int argc, char **argv) {
         if (g_cf.cli_flags & CLI_EMIT_ONLY) return 0;
         if (lang == CF_LANG_ASM && !(g_cf.cli_flags & CLI_INLINE_CODE) && same_file(input_arg, out_path))
             cf_die(0, "output '%s' is the input source file", out_path);
-        int rc = object ? cf_coff_x64_write(out_path) :
+        int rc;
+        if (g_cf.target_arch == ARCH_ARM64)
+            rc = object ? (int)cf_coff_arm64_write(out_path) :
+                 g_windows_dll ? cf_pe_arm64_write_dll(out_path, false) :
+                 cf_pe_arm64_write(out_path, false);
+        else if (g_cf.target_arch == ARCH_X86)
+            rc = object ? cf_coff_x86_write(out_path) :
+                 g_windows_dll ? cf_pe_x86_write_dll(out_path, false) :
+                 cf_pe_x86_write(out_path, false);
+        else
+            rc = object ? cf_coff_x64_write(out_path) :
                  g_windows_dll ? cf_pe_x64_write_dll(out_path, false) :
                  cf_pe_x64_write(out_path, false);
         if (rc == 0 && (g_cf.cli_flags & CLI_DUMP_STATS))

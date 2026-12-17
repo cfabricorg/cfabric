@@ -1898,3 +1898,5 @@ int cf_arm64_link_elf_files(const char *const *paths, int count, const char *out
     if (rc == 0) chmod(out_path, 0755);
     return rc;
 }
+
+#include "bitstream_arm64_pe.inc"
