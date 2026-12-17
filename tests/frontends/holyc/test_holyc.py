@@ -142,6 +142,9 @@ def test_exe(tmp):
 def test_asm(tmp):
     source = EXAMPLES / "inline.HC"
     run(CF, source, expected="AddOne(41)=42\n")
+    native = tmp / "inline"
+    run(CF, "--gc-functions", "--exe", "-o", native, source)
+    run(native, expected="AddOne(41)=42\n")
     inline(source.read_text() + '#exe { StreamPrint("return %d;", AddOne(41)); }',
            expected="AddOne(41)=42\n", status=42)
     inline("asm { NOP; NOP };")

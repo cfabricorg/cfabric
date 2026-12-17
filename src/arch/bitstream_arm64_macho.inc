@@ -456,7 +456,8 @@ static bool macho_build_object(MachObject *obj) {
     }
     for (uint32_t i = 0; i < g_cf.core_count; i++) {
         const IPCore *core = &g_cf.cores[i];
-        if (!core->is_defined || (core->is_static && !CF_DEBUG && (core->is_asm || !(g_cf.cli_flags & CLI_GC_FUNCTIONS))))
+        if (!core->is_defined || (core->is_static && !CF_DEBUG &&
+            (arm_object_is_asm() || !(g_cf.cli_flags & CLI_GC_FUNCTIONS))))
             continue;
         char local[32];
         const char *prefix;
