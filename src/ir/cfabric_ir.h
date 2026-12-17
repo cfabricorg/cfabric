@@ -1250,7 +1250,7 @@ static inline const char *cf_elf_libc_soname(void) {
     switch (g_cf.target_os) {
     case CF_OS_FREEBSD: return "libc.so.7";
     case CF_OS_NETBSD: return "libc.so.12";
-    case CF_OS_OPENBSD: return "libc.so.104.0";
+    case CF_OS_OPENBSD: return "libc.so.102.0";
     case CF_OS_DRAGONFLY: return "libc.so.8";
     default: return "libc.so.6";
     }

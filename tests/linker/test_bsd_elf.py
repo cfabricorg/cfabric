@@ -13,7 +13,7 @@ CF = os.path.join(ROOT, "cfabric")
 PROFILES = {
     "freebsd": (9, "/libexec/ld-elf.so.1", "libc.so.7"),
     "netbsd": (2, "/usr/libexec/ld.elf_so", "libc.so.12"),
-    "openbsd": (12, "/usr/libexec/ld.so", "libc.so.104.0"),
+    "openbsd": (12, "/usr/libexec/ld.so", "libc.so.102.0"),
     "dragonfly": (0, "/libexec/ld-elf.so.2", "libc.so.8"),
 }
 MACHINES = {"aarch64": 183, "x86_64": 62}
@@ -108,7 +108,12 @@ def main():
                     if st_name:
                         end = b.index(b"\0", strtab + st_name)
                         syms.append(b[strtab + st_name:end].decode())
-                assert "exit" in syms and "__libc_start_main" not in syms, (target, syms)
+                if arch == "x86_64":
+                    startup = {"freebsd": "__libc_start1", "netbsd": "_libc_init",
+                               "openbsd": "_csu_finish", "dragonfly": "_init_tls"}[osname]
+                    assert startup in syms and "__libc_start_main" not in syms, (target, syms)
+                else:
+                    assert "exit" in syms and "__libc_start_main" not in syms, (target, syms)
 
                 # Shared library
                 lib = os.path.join(td, target + ".so")

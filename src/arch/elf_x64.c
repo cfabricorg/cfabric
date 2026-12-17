@@ -67,7 +67,21 @@ int cf_x64_write_elf_executable(const char *path) {
         ex_add_import(name);
     }
     bool direct_entry = cf_elf_direct_entry();
-    ex_add_import(direct_entry ? "exit" : "__libc_start_main");
+    bool freebsd_entry = g_cf.target_os == CF_OS_FREEBSD;
+    bool netbsd_entry = g_cf.target_os == CF_OS_NETBSD;
+    bool openbsd_entry = g_cf.target_os == CF_OS_OPENBSD;
+    bool dragonfly_entry = g_cf.target_os == CF_OS_DRAGONFLY;
+    ex_add_import(freebsd_entry ? "__libc_start1" :
+                  netbsd_entry ? "_libc_init" :
+                  openbsd_entry ? "_csu_finish" :
+                  dragonfly_entry ? "_init_tls" :
+                  (direct_entry ? "exit" : "__libc_start_main"));
+    if (netbsd_entry || openbsd_entry) ex_add_import("exit");
+    if (dragonfly_entry) {
+        ex_add_import("_rtld_call_init");
+        ex_add_import("atexit");
+        ex_add_import("exit");
+    }
     uint32_t nimports = s_ex_import_count;
     bool has_init = g_cf.init_core_id >= 0;
     bool debug = (g_cf.cli_flags & CLI_DEBUG) != 0;
@@ -79,7 +93,7 @@ int cf_x64_write_elf_executable(const char *path) {
 
     uint32_t code_size = g_cf.jit_len;
     uint32_t entry_rel = ex_align(code_size, 16);
-    uint32_t entry_size = 80u;
+    uint32_t entry_size = (netbsd_entry || openbsd_entry || dragonfly_entry) ? 192u : 80u;
     uint32_t thunks_rel = ex_align(entry_rel + entry_size, 16);
     uint32_t thunk_size = nimports * 6u;
     uint32_t text_sec_end = thunks_rel + thunk_size;
@@ -87,9 +101,14 @@ int cf_x64_write_elf_executable(const char *path) {
 
     const char *interp = cf_elf_interp_path();
     uint32_t interp_size = (uint32_t)strlen(interp) + 1;
-    uint32_t hdr_size = 64u + 5u * 56u;
+    uint32_t note_size = freebsd_entry ? 72u :
+                         ((netbsd_entry || openbsd_entry) ? 24u :
+                          (dragonfly_entry ? 28u : 0u));
+    uint32_t phnum = note_size ? 7u : 6u;
+    uint32_t hdr_size = 64u + phnum * 56u;
     uint32_t interp_off = hdr_size;
-    uint32_t text_off = ex_align(interp_off + interp_size, 16);
+    uint32_t note_off = ex_align(interp_off + interp_size, 4);
+    uint32_t text_off = ex_align(note_off + note_size, 16);
     uint64_t text_va = EX_BASE + text_off;
     uint64_t code_va = text_va;
     if (debug) cf_dwarf_add_text_base(&dw, code_va);
@@ -116,11 +135,22 @@ int cf_x64_write_elf_executable(const char *path) {
         memcpy(dynstr + dynstr_len, s_ex_imports[i].name, n);
         dynstr_len += (uint32_t)n;
     }
+    uint32_t nvars = freebsd_entry ? 2u :
+                     (netbsd_entry ? 3u : (dragonfly_entry ? 2u : 0u));
+    uint32_t var_name_off[3] = {0, 0, 0};
+    const char *var_names[3] = {"environ", "__progname", "__ps_strings"};
+    if (dynstr_cap < dynstr_len + 32) { dynstr_cap = dynstr_len + 64; dynstr = realloc(dynstr, dynstr_cap); }
+    for (uint32_t i = 0; i < nvars; i++) {
+        var_name_off[i] = dynstr_len;
+        size_t n = strlen(var_names[i]) + 1;
+        memcpy(dynstr + dynstr_len, var_names[i], n);
+        dynstr_len += (uint32_t)n;
+    }
     uint32_t dynstr_off = ex_align(const_off + const_size, 8);
     uint32_t dynsym_off = ex_align(dynstr_off + dynstr_len, 8);
-    uint32_t nsyms = nimports + 1;
+    uint32_t nsyms = nimports + 1 + nvars;
     uint32_t dynsym_size = nsyms * 24u;
-    uint32_t nbucket = nimports ? nimports : 1;
+    uint32_t nbucket = (nimports + nvars) ? nimports + nvars : 1;
     uint32_t hash_off = ex_align(dynsym_off + dynsym_size, 8);
     uint32_t hash_size = 8u + nbucket * 4u + nsyms * 4u;
     uint32_t rela_off = ex_align(hash_off + hash_size, 8);
@@ -131,13 +161,15 @@ int cf_x64_write_elf_executable(const char *path) {
     uint32_t got_size = nimports * 8u;
     uint32_t data_rel = ex_align(got_size, 8);
     uint32_t data_size = g_cf.data_used;
-    uint32_t dynamic_rel = ex_align(data_rel + data_size, 8);
+    uint32_t exvars_rel = ex_align(data_rel + data_size, 8);
+    uint32_t dynamic_rel = ex_align(exvars_rel + nvars * 8u, 8);
     uint32_t dynamic_size = 10u * 16u;
     uint32_t rw_file_size = dynamic_rel + dynamic_size;
     uint32_t rw_memsz = ex_align(rw_file_size, EX_PAGE);
     uint64_t rw_va = EX_BASE + data_off_file;
     uint64_t got_va = rw_va;
     uint64_t globals_va = rw_va + data_rel;
+    uint64_t exvars_va = rw_va + exvars_rel;
     uint64_t dynamic_va = rw_va + dynamic_rel;
     uint64_t dynstr_va = EX_BASE + dynstr_off;
     uint64_t dynsym_va = EX_BASE + dynsym_off;
@@ -154,9 +186,46 @@ int cf_x64_write_elf_executable(const char *path) {
     uint8_t *file = calloc((size_t)file_size, 1);
     if (!file) cf_die(0, "cannot allocate ELF image");
     memcpy(file + interp_off, interp, interp_size);
+    if (freebsd_entry) {
+        static const uint32_t note_types[3] = {1u, 4u, 2u};
+        static const uint32_t note_descs[3] = {1405000u, 0u, 0u};
+        for (unsigned ni = 0; ni < 3; ni++) {
+            uint8_t *nt = file + note_off + ni * 24u;
+            ex_put32(nt + 0, 8u);
+            ex_put32(nt + 4, 4u);
+            ex_put32(nt + 8, note_types[ni]);
+            memcpy(nt + 12, "FreeBSD", 8);
+            ex_put32(nt + 20, note_descs[ni]);
+        }
+    } else if (netbsd_entry) {
+        uint8_t *nt = file + note_off;
+        ex_put32(nt + 0, 7u);              /* namesz: "NetBSD\0" */
+        ex_put32(nt + 4, 4u);              /* descsz */
+        ex_put32(nt + 8, 1u);              /* NT_NETBSD_IDENT */
+        memcpy(nt + 12, "NetBSD", 7);
+        ex_put32(nt + 20, 1002000000u);    /* NetBSD 10.2 ABI version */
+    } else if (openbsd_entry) {
+        uint8_t *nt = file + note_off;
+        ex_put32(nt + 0, 8u);              /* namesz: "OpenBSD\0" */
+        ex_put32(nt + 4, 4u);              /* descsz */
+        ex_put32(nt + 8, 1u);              /* NT_OPENBSD_IDENT */
+        memcpy(nt + 12, "OpenBSD", 8);
+        ex_put32(nt + 20, 0u);
+    } else if (dragonfly_entry) {
+        uint8_t *nt = file + note_off;
+        ex_put32(nt + 0, 10u);             /* namesz: "DragonFly\0" */
+        ex_put32(nt + 4, 4u);
+        ex_put32(nt + 8, 1u);
+        memcpy(nt + 12, "DragonFly", 10);
+        ex_put32(nt + 24, 600402u);
+    }
     if (const_size) memcpy(file + const_off, g_cf.str_pool, const_size);
     if (data_size) memcpy(file + data_off_file + data_rel, g_cf.data_arena, data_size);
     memcpy(file + dynstr_off, dynstr, dynstr_len);
+    for (uint32_t i = 0; i < nvars; i++) {
+        uint64_t initv = (i == 1u) ? (uint64_t)(EX_BASE + dynstr_off) : 0u;
+        ex_put64(file + data_off_file + exvars_rel + i * 8u, initv);
+    }
 
     cf_fabric_write_enable();
     cf_x64_patch_image(code_va, globals_va, const_va, false, ex_import_va);
@@ -175,13 +244,168 @@ int cf_x64_write_elf_executable(const char *path) {
      * __libc_start_main(main, argc, argv, 0, 0, 0, stack_end). */
     uint8_t *entry = file + text_off + entry_rel;
     uint32_t w = 0;
+    uint64_t main_va = code_va + g_cf.cores[g_cf.main_core_id].jit_offset;
+    if (freebsd_entry) {
+        /* FreeBSD amd64 entry ABI: rdi = char **ap, rsi = cleanup hook.
+         * __libc_start1(argc, argv, envp, cleanup, main) performs the C
+         * runtime initialization that direct exit() bypasses. */
+        entry[w++] = 0x48; entry[w++] = 0x83; entry[w++] = 0xE4; entry[w++] = 0xF0; /* and rsp,-16 */
+        if (has_init) {
+            entry[w++] = 0x57; /* push rdi */
+            entry[w++] = 0x56; /* push rsi */
+            uint64_t init_va = code_va + g_cf.cores[g_cf.init_core_id].jit_offset;
+            entry[w++] = 0xE8;
+            ex_put32(entry + w, (uint32_t)(int64_t)(init_va - (entry_va + w + 4u)));
+            w += 4;
+            entry[w++] = 0x5E; /* pop rsi */
+            entry[w++] = 0x5F; /* pop rdi */
+        }
+        entry[w++] = 0x49; entry[w++] = 0x89; entry[w++] = 0xF1; /* mov r9,rsi */
+        entry[w++] = 0x48; entry[w++] = 0x89; entry[w++] = 0xF8; /* mov rax,rdi */
+        entry[w++] = 0x4C; entry[w++] = 0x63; entry[w++] = 0x10; /* movsxd r10,[rax] */
+        entry[w++] = 0x48; entry[w++] = 0x8D; entry[w++] = 0x70; entry[w++] = 0x08; /* lea rsi,[rax+8] */
+        entry[w++] = 0x4A; entry[w++] = 0x8D; entry[w++] = 0x54; entry[w++] = 0xD0; entry[w++] = 0x10;
+        entry[w++] = 0x44; entry[w++] = 0x89; entry[w++] = 0xD7; /* mov edi,r10d */
+        entry[w++] = 0x4C; entry[w++] = 0x89; entry[w++] = 0xC9; /* mov rcx,r9 */
+        entry[w++] = 0x49; entry[w++] = 0xB8; ex_put64(entry + w, main_va); w += 8; /* movabs r8,main */
+        uint64_t start_va = thunks_va + (uint32_t)ex_find_import("__libc_start1") * 6u;
+        entry[w++] = 0xE8;
+        ex_put32(entry + w, (uint32_t)(int64_t)(start_va - (entry_va + w + 4u)));
+        w += 4;
+        entry[w++] = 0x0F; entry[w++] = 0x0B; /* ud2 */
+    } else if (netbsd_entry) {
+        /* NetBSD amd64 entry ABI: rdx = cleanup, rbx = ps_strings.
+         * NetBSD libc exports _libc_init but keeps ___start in crt0.o, so
+         * perform the few startup steps here and call main directly. */
+        entry[w++] = 0x48; entry[w++] = 0x83; entry[w++] = 0xE4; entry[w++] = 0xF0; /* and rsp,-16 */
+        if (has_init) {
+            entry[w++] = 0x53; /* push rbx */
+            entry[w++] = 0x52; /* push rdx */
+            uint64_t init_va = code_va + g_cf.cores[g_cf.init_core_id].jit_offset;
+            entry[w++] = 0xE8;
+            ex_put32(entry + w, (uint32_t)(int64_t)(init_va - (entry_va + w + 4u)));
+            w += 4;
+            entry[w++] = 0x5A; /* pop rdx */
+            entry[w++] = 0x5B; /* pop rbx */
+        }
+        entry[w++] = 0x49; entry[w++] = 0x89; entry[w++] = 0xDC; /* mov r12,rbx (ps_strings) */
+        entry[w++] = 0x4C; entry[w++] = 0x8B; entry[w++] = 0x2B; /* mov r13,[rbx] (argv) */
+        entry[w++] = 0x44; entry[w++] = 0x8B; entry[w++] = 0x73; entry[w++] = 0x08; /* mov r14d,[rbx+8] (argc) */
+        entry[w++] = 0x48; entry[w++] = 0x8B; entry[w++] = 0x43; entry[w++] = 0x10; /* mov rax,[rbx+16] (envp) */
+        entry[w++] = 0x49; entry[w++] = 0x89; entry[w++] = 0xC7; /* mov r15,rax */
+        entry[w++] = 0x49; entry[w++] = 0xBB; ex_put64(entry + w, exvars_va); w += 8; /* movabs r11,environ */
+        entry[w++] = 0x49; entry[w++] = 0x89; entry[w++] = 0x03; /* mov [r11],rax */
+        entry[w++] = 0x49; entry[w++] = 0xBB; ex_put64(entry + w, exvars_va + 16u); w += 8;
+        entry[w++] = 0x49; entry[w++] = 0x89; entry[w++] = 0x1B; /* mov [__ps_strings],rbx */
+        entry[w++] = 0x49; entry[w++] = 0x8B; entry[w++] = 0x45; entry[w++] = 0x00; /* mov rax,[r13] */
+        entry[w++] = 0x48; entry[w++] = 0x85; entry[w++] = 0xC0; /* test rax,rax */
+        uint32_t jnz_at = w;
+        entry[w++] = 0x75; entry[w++] = 0x00; /* jnz have_progname */
+        entry[w++] = 0x48; entry[w++] = 0xB8; ex_put64(entry + w, EX_BASE + dynstr_off); w += 8; /* movabs rax,empty */
+        entry[jnz_at + 1] = (uint8_t)(w - (jnz_at + 2u));
+        entry[w++] = 0x49; entry[w++] = 0xBB; ex_put64(entry + w, exvars_va + 8u); w += 8;
+        entry[w++] = 0x49; entry[w++] = 0x89; entry[w++] = 0x03; /* mov [__progname],rax */
+        uint64_t libc_init_va = thunks_va + (uint32_t)ex_find_import("_libc_init") * 6u;
+        entry[w++] = 0xE8;
+        ex_put32(entry + w, (uint32_t)(int64_t)(libc_init_va - (entry_va + w + 4u)));
+        w += 4;
+        entry[w++] = 0x44; entry[w++] = 0x89; entry[w++] = 0xF7; /* mov edi,r14d */
+        entry[w++] = 0x4C; entry[w++] = 0x89; entry[w++] = 0xEE; /* mov rsi,r13 */
+        entry[w++] = 0x4C; entry[w++] = 0x89; entry[w++] = 0xFA; /* mov rdx,r15 */
+        entry[w++] = 0x49; entry[w++] = 0xB8; ex_put64(entry + w, main_va); w += 8; /* movabs r8,main */
+        entry[w++] = 0x41; entry[w++] = 0xFF; entry[w++] = 0xD0; /* call r8 */
+        entry[w++] = 0x89; entry[w++] = 0xC7; /* mov edi,eax */
+        uint64_t exit_va = thunks_va + (uint32_t)ex_find_import("exit") * 6u;
+        entry[w++] = 0xE8;
+        ex_put32(entry + w, (uint32_t)(int64_t)(exit_va - (entry_va + w + 4u)));
+        w += 4;
+        entry[w++] = 0x0F; entry[w++] = 0x0B; /* ud2 */
+    } else if (openbsd_entry) {
+        /* OpenBSD amd64 entry ABI: rsp -> argc/argv/envp; rdx = cleanup.
+         * libc exports _csu_finish(argv, envp, cleanup) which returns the
+         * address of environ; then call main and libc exit. */
+        entry[w++] = 0x49; entry[w++] = 0x89; entry[w++] = 0xE4; /* mov r12,rsp */
+        entry[w++] = 0x48; entry[w++] = 0x83; entry[w++] = 0xE4; entry[w++] = 0xF0; /* and rsp,-16 */
+        entry[w++] = 0x41; entry[w++] = 0x54; /* push r12 */
+        entry[w++] = 0x52; /* push rdx */
+        if (has_init) {
+            uint64_t init_va = code_va + g_cf.cores[g_cf.init_core_id].jit_offset;
+            entry[w++] = 0xE8;
+            ex_put32(entry + w, (uint32_t)(int64_t)(init_va - (entry_va + w + 4u)));
+            w += 4;
+        }
+        entry[w++] = 0x5A; /* pop rdx */
+        entry[w++] = 0x41; entry[w++] = 0x5C; /* pop r12 */
+        entry[w++] = 0x45; entry[w++] = 0x8B; entry[w++] = 0x2C; entry[w++] = 0x24; /* mov r13d,[r12] */
+        entry[w++] = 0x4D; entry[w++] = 0x8D; entry[w++] = 0x74; entry[w++] = 0x24; entry[w++] = 0x08; /* lea r14,[r12+8] */
+        entry[w++] = 0x4F; entry[w++] = 0x8D; entry[w++] = 0x7C; entry[w++] = 0xEC; entry[w++] = 0x10; /* lea r15,[r12+r13*8+16] */
+        entry[w++] = 0x48; entry[w++] = 0x89; entry[w++] = 0xD3; /* mov rbx,rdx */
+        entry[w++] = 0x4C; entry[w++] = 0x89; entry[w++] = 0xF7; /* mov rdi,r14 */
+        entry[w++] = 0x4C; entry[w++] = 0x89; entry[w++] = 0xFE; /* mov rsi,r15 */
+        entry[w++] = 0x48; entry[w++] = 0x89; entry[w++] = 0xDA; /* mov rdx,rbx */
+        uint64_t csu_va = thunks_va + (uint32_t)ex_find_import("_csu_finish") * 6u;
+        entry[w++] = 0xE8;
+        ex_put32(entry + w, (uint32_t)(int64_t)(csu_va - (entry_va + w + 4u)));
+        w += 4;
+        entry[w++] = 0x48; entry[w++] = 0x8B; entry[w++] = 0x10; /* mov rdx,[rax] */
+        entry[w++] = 0x44; entry[w++] = 0x89; entry[w++] = 0xEF; /* mov edi,r13d */
+        entry[w++] = 0x4C; entry[w++] = 0x89; entry[w++] = 0xF6; /* mov rsi,r14 */
+        entry[w++] = 0x49; entry[w++] = 0xB8; ex_put64(entry + w, main_va); w += 8;
+        entry[w++] = 0x41; entry[w++] = 0xFF; entry[w++] = 0xD0; /* call r8 */
+        entry[w++] = 0x89; entry[w++] = 0xC7; /* mov edi,eax */
+        uint64_t exit_va = thunks_va + (uint32_t)ex_find_import("exit") * 6u;
+        entry[w++] = 0xE8;
+        ex_put32(entry + w, (uint32_t)(int64_t)(exit_va - (entry_va + w + 4u)));
+        w += 4;
+        entry[w++] = 0x0F; entry[w++] = 0x0B; /* ud2 */
+    } else if (dragonfly_entry) {
+        entry[w++] = 0x48; entry[w++] = 0x83; entry[w++] = 0xE4; entry[w++] = 0xF0; /* and rsp,-16 */
+        entry[w++] = 0x57; /* push rdi (ap) */
+        entry[w++] = 0x56; /* push rsi (cleanup) */
+        uint64_t initva = thunks_va + (uint32_t)ex_find_import("_init_tls") * 6u;
+        entry[w++] = 0xE8;
+        ex_put32(entry + w, (uint32_t)(int64_t)(initva - (entry_va + w + 4u)));
+        w += 4;
+        uint64_t rtldva = thunks_va + (uint32_t)ex_find_import("_rtld_call_init") * 6u;
+        entry[w++] = 0xE8;
+        ex_put32(entry + w, (uint32_t)(int64_t)(rtldva - (entry_va + w + 4u)));
+        w += 4;
+        if (has_init) {
+            uint64_t init_va = code_va + g_cf.cores[g_cf.init_core_id].jit_offset;
+            entry[w++] = 0xE8;
+            ex_put32(entry + w, (uint32_t)(int64_t)(init_va - (entry_va + w + 4u)));
+            w += 4;
+        }
+        entry[w++] = 0x5E; /* pop rsi (cleanup) */
+        entry[w++] = 0x5F; /* pop rdi (ap) */
+        entry[w++] = 0x48; entry[w++] = 0x89; entry[w++] = 0xF3; /* mov rbx,rsi */
+        entry[w++] = 0x48; entry[w++] = 0x89; entry[w++] = 0xF8; /* mov rax,rdi */
+        entry[w++] = 0x4C; entry[w++] = 0x63; entry[w++] = 0x20; /* movsxd r12,dword [rax] */
+        entry[w++] = 0x4C; entry[w++] = 0x8D; entry[w++] = 0x68; entry[w++] = 0x08; /* lea r13,[rax+8] */
+        entry[w++] = 0x4A; entry[w++] = 0x8D; entry[w++] = 0x74; entry[w++] = 0xE0; entry[w++] = 0x10; /* lea r14,[rax+r12*8+16] */
+        entry[w++] = 0x48; entry[w++] = 0x89; entry[w++] = 0xDF; /* mov rdi,rbx */
+        uint64_t atxva = thunks_va + (uint32_t)ex_find_import("atexit") * 6u;
+        entry[w++] = 0xE8;
+        ex_put32(entry + w, (uint32_t)(int64_t)(atxva - (entry_va + w + 4u)));
+        w += 4;
+        entry[w++] = 0x44; entry[w++] = 0x89; entry[w++] = 0xE7; /* mov edi,r12d */
+        entry[w++] = 0x4C; entry[w++] = 0x89; entry[w++] = 0xEE; /* mov rsi,r13 */
+        entry[w++] = 0x4C; entry[w++] = 0x89; entry[w++] = 0xF2; /* mov rdx,r14 */
+        entry[w++] = 0x49; entry[w++] = 0xB8; ex_put64(entry + w, main_va); w += 8;
+        entry[w++] = 0x41; entry[w++] = 0xFF; entry[w++] = 0xD0; /* call r8 */
+        entry[w++] = 0x89; entry[w++] = 0xC7; /* mov edi,eax */
+        uint64_t exit_va = thunks_va + (uint32_t)ex_find_import("exit") * 6u;
+        entry[w++] = 0xE8;
+        ex_put32(entry + w, (uint32_t)(int64_t)(exit_va - (entry_va + w + 4u)));
+        w += 4;
+        entry[w++] = 0x0F; entry[w++] = 0x0B;
+    } else {
     if (has_init) {
         uint64_t init_va = code_va + g_cf.cores[g_cf.init_core_id].jit_offset;
         entry[w++] = 0xE8;
         ex_put32(entry + w, (uint32_t)(int64_t)(init_va - (entry_va + w + 4u)));
         w += 4;
     }
-    uint64_t main_va = code_va + g_cf.cores[g_cf.main_core_id].jit_offset;
     if (direct_entry) {
         entry[w++] = 0x48; entry[w++] = 0x8B; entry[w++] = 0x3C; entry[w++] = 0x24; /* mov rdi,[rsp] */
         entry[w++] = 0x48; entry[w++] = 0x8D; entry[w++] = 0x74; entry[w++] = 0x24; entry[w++] = 0x08; /* lea rsi,[rsp+8] */
@@ -217,6 +441,7 @@ int cf_x64_write_elf_executable(const char *path) {
         w += 4;
         entry[w++] = 0x0F; entry[w++] = 0x0B; /* ud2 */
     }
+    }
 
     /* Dynsym. */
     for (uint32_t i = 0; i < nimports; i++) {
@@ -225,20 +450,30 @@ int cf_x64_write_elf_executable(const char *path) {
         se[4] = 0x10; /* STB_GLOBAL | STT_NOTYPE */
         ex_put16(se + 6, 0);
     }
+    for (uint32_t i = 0; i < nvars; i++) {
+        uint8_t *se = file + dynsym_off + (1u + nimports + i) * 24u;
+        ex_put32(se + 0, var_name_off[i]);
+        se[4] = 0x11; /* STB_GLOBAL | STT_OBJECT */
+        ex_put16(se + 6, 1);
+        ex_put64(se + 8, exvars_va + i * 8u);
+        ex_put64(se + 16, 8);
+    }
     /* SysV hash. */
     uint32_t *buckets = calloc(nbucket, 4), *chains = calloc(nsyms, 4);
     if (!buckets || !chains) cf_die(0, "out of memory");
-    for (uint32_t i = 0; i < nimports; i++) {
+    for (uint32_t idx = 1; idx <= nimports + nvars; idx++) {
+        const char *symname = idx <= nimports ? s_ex_imports[idx - 1].name
+                                               : var_names[idx - 1 - nimports];
         uint32_t h = 0;
-        for (const char *q = s_ex_imports[i].name; *q; q++) {
+        for (const char *q = symname; *q; q++) {
             h = (h << 4) + (uint8_t)*q;
             uint32_t g = h & 0xf0000000u;
             if (g) h ^= g >> 24;
             h &= ~g;
         }
         uint32_t b = h % nbucket;
-        chains[i + 1] = buckets[b];
-        buckets[b] = i + 1;
+        chains[idx] = buckets[b];
+        buckets[b] = idx;
     }
     ex_put32(file + hash_off, nbucket);
     ex_put32(file + hash_off + 4, nsyms);
@@ -265,15 +500,18 @@ int cf_x64_write_elf_executable(const char *path) {
         ex_put64(dyn + i * 16 + 8, dynvals[i][1]);
     }
     /* Program headers and ELF header. */
-    ex_phdr(file + 64 + 0 * 56, 3, 4, interp_off, EX_BASE + interp_off,
+    ex_phdr(file + 64 + 0 * 56, 6, 4, 64, EX_BASE + 64, phnum * 56, phnum * 56, 8);
+    ex_phdr(file + 64 + 1 * 56, 3, 4, interp_off, EX_BASE + interp_off,
             interp_size, interp_size, 1);
-    ex_phdr(file + 64 + 1 * 56, 1, 5, 0, EX_BASE, rx_end,
-            ex_align(rx_end, EX_PAGE), EX_PAGE);
-    ex_phdr(file + 64 + 2 * 56, 1, 6, data_off_file, rw_va, rw_file_size,
+    ex_phdr(file + 64 + 2 * 56, 1, 5, 0, EX_BASE, rx_end, rx_end, EX_PAGE);
+    ex_phdr(file + 64 + 3 * 56, 1, 6, data_off_file, rw_va, rw_file_size,
             rw_memsz, EX_PAGE);
-    ex_phdr(file + 64 + 3 * 56, 2, 6, data_off_file + dynamic_rel, dynamic_va,
+    ex_phdr(file + 64 + 4 * 56, 2, 6, data_off_file + dynamic_rel, dynamic_va,
             dynamic_size, dynamic_size, 8);
-    ex_phdr(file + 64 + 4 * 56, 0x6474e551u, 6, 0, 0, 0, 0, 16);
+    ex_phdr(file + 64 + 5 * 56, 0x6474e551u, 6, 0, 0, 0, 0, 16);
+    if (note_size)
+        ex_phdr(file + 64 + 6 * 56, 4, 4, note_off, EX_BASE + note_off,
+                note_size, note_size, 4);
     static const uint8_t ident[16] = { 0x7f, 'E', 'L', 'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     memcpy(file, ident, 16);
     file[7] = cf_elf_osabi_byte();
@@ -286,7 +524,7 @@ int cf_x64_write_elf_executable(const char *path) {
     ex_put32(file + 48, 0);
     ex_put16(file + 52, 64);
     ex_put16(file + 54, 56);
-    ex_put16(file + 56, 5);
+    ex_put16(file + 56, (uint16_t)phnum);
     ex_put16(file + 58, 0);
     ex_put16(file + 60, 0);
     ex_put16(file + 62, 0);
