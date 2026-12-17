@@ -85,6 +85,10 @@ void hc_error_tok(Aholyc *cc, HcToken *t, const char *fmt, ...) {
 }
 
 static void target_macros(Aholyc *cc) {
+    /* Source generators may need to distinguish their host instructions
+     * from the instructions of the code they generate. */
+    hc_lex_define(cc, HOST_ARCH == ARCH_ARM64 ? "IS_HOST_ARM_64" :
+                      HOST_ARCH == ARCH_X64 ? "IS_HOST_X86_64" : "IS_HOST_RISCV", "1");
     switch (g_cf.target_arch) {
     case ARCH_ARM64: hc_lex_define(cc, "IS_ARM_64", "1"); break;
     case ARCH_X64: hc_lex_define(cc, "IS_X86_64", "1"); break;

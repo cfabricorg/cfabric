@@ -137,6 +137,32 @@ def test_exe(tmp):
     run(CF, "--verilog", "-o", rtl, "--lang=holyc", "-e",
         '#exe { StreamPrint("return %d;", 6*7); }')
     assert "module main" in rtl.read_text()
+    # Host assembly runs even when the output itself has no assembly backend.
+    run(CF, "--verilog", "-o", rtl, "--lang=holyc", "-e", r'''
+        #exe {
+            I64 answer = 0;
+            asm {
+            #ifdef IS_HOST_ARM_64
+                MOV X9, 42
+                STR X9, [&answer]
+            #endif
+            #ifdef IS_HOST_X86_64
+                MOVQ RAX, 42
+                MOVQ [&answer], RAX
+            #endif
+            #ifdef IS_HOST_RISCV
+                li t0, 42
+                sd t0, 0(&answer)
+            #endif
+            };
+            StreamPrint("#assert %d == 42", answer);
+            StreamPrint("return %d;", answer);
+        }
+    ''')
+    assert "module main" in rtl.read_text()
+    err = run(CF, "--verilog", "-o", rtl, "--lang=holyc", "-e",
+              "#exe { asm { NOP }; }\nasm { NOP };", status=1)
+    assert "asm blocks require" in err, err
 
 
 def test_asm(tmp):

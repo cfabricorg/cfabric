@@ -89,7 +89,8 @@ char *hc_exe_run(Aholyc *cc, HcToken *block, HcToken **rest) {
      * visible. Existing declarations are usable without replaying startup. */
     HcToken *api = hc_lex_preprocess(cc, hc_tokenize(cc, exe_api, "<exe-api>"));
     HcToken *body = hc_lex_preprocess(cc, block);
-    HcToken *marker = hc_tokenize(cc, "__hc_exe_begin:", "<exe-marker>");
+    char *label = hc_xasprintf(cc, "__hc_exe_begin_%d:", cc->exe_serial);
+    HcToken *marker = hc_tokenize(cc, label, "<exe-marker>");
     HcToken *tail = cc->prelude;
     while (tail->next->kind != TK_EOF) tail = tail->next;
     HcToken *end = tail->next;
@@ -99,7 +100,10 @@ char *hc_exe_run(Aholyc *cc, HcToken *block, HcToken **rest) {
     hc_token_join(marker, body);
     tail->next = hc_token_join(api, last ? cc->exe_prefix : marker);
     size_t mark = cc->used;
+    bool target_asm = cc->use_asm;
+    cc->use_asm = true; /* Every supported JIT host has a native assembler. */
     HcProgram *program = hc_parse(cc, cc->prelude, true);
+    cc->use_asm = target_asm;
     tail->next = end;
     if (last) last->next = after;
     HcNode *s = program->startup->body->body;
