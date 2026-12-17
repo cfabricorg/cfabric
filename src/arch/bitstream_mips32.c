@@ -64,7 +64,8 @@ enum Mips32FixKind {
     MFIX_LABEL_ADDR = CF_MIPS32_FIX_LABEL_ADDR, /* lui/addiu pair -> a code label */
     MFIX_TEXT_ADDR = CF_MIPS32_FIX_TEXT_ADDR,  /* lui/addiu pair -> an image offset */
     MFIX_SWITCH_ENTRY = CF_MIPS32_FIX_SWITCH_ENTRY, /* jump-table word */
-    MFIX_EXTERN_CALL = CF_MIPS32_FIX_EXTERN_CALL
+    MFIX_EXTERN_CALL = CF_MIPS32_FIX_EXTERN_CALL,
+    MFIX_OBJ_EXTERN = CF_MIPS32_FIX_OBJ_EXTERN
 };
 
 typedef struct {
@@ -1366,8 +1367,12 @@ static void emit_core(IPCore *core) {
             store_wire(core, i, T0);
             break;
         case OP_CORE_ADDR:
-            if (n->aux == 1) cf_die(0, "MIPS32: external function addresses are not supported");
-            emit_addr(MFIX_CORE_ADDR, (uint32_t)n->imm, T0);
+            if (n->aux == 1) {
+                if (!obj_mode()) cf_die(0, "MIPS32: external function addresses require object mode");
+                emit_addr(MFIX_OBJ_EXTERN, (uint32_t)n->imm, T0);
+            } else {
+                emit_addr(MFIX_CORE_ADDR, (uint32_t)n->imm, T0);
+            }
             store_wire(core, i, T0);
             break;
         case OP_MEM_LD: {

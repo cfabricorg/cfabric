@@ -1196,14 +1196,17 @@ static int xg_e32_imp(X86E32Import *im, uint32_t *n, const char *name) {
     return (int)(*n)++;
 }
 
-static int xg_elf32_write(X86Agg *agg, const char *path) {
-    if (!agg->has_main) { fprintf(stderr, "cfabric: --exe requires main()\n"); return 1; }
+static int xg_elf32_write(X86Agg *agg, const char *path, bool shared, const char *soname) {
+    if (!shared && !agg->has_main) { fprintf(stderr, "cfabric: --exe requires main()\n"); return 1; }
     X86E32Import *im = calloc(512, sizeof(*im));
     uint32_t nimp = 0;
     if (!im) cf_die(0, "out of memory");
-    bool direct = cf_elf_direct_entry();
-    const char *entry_name = direct ? "exit" : "__libc_start_main";
-    int start_idx = xg_e32_imp(im, &nimp, entry_name);
+    bool direct = !shared && cf_elf_direct_entry();
+    int start_idx = -1;
+    if (!shared) {
+        const char *entry_name = direct ? "exit" : "__libc_start_main";
+        start_idx = xg_e32_imp(im, &nimp, entry_name);
+    }
     for (uint32_t i = 0; i < agg->nfix; i++) {
         X86FixRec *f = &agg->fix[i];
         if (f->kind != XF_IMG_REL_EXT && f->kind != XF_IMG_ABS_EXT) continue;
@@ -1218,7 +1221,7 @@ static int xg_elf32_write(X86Agg *agg, const char *path) {
             if (f->is_var) {
                 fprintf(stderr, "cfabric: imported data symbol '%s' is not supported in IA-32 ELF\n",
                         f->name);
-                return 1;
+                free(im); return 1;
             }
             f->target = (uint32_t)xg_e32_imp(im, &nimp, f->name);
         }
@@ -1236,57 +1239,103 @@ static int xg_elf32_write(X86Agg *agg, const char *path) {
         } else {
             fprintf(stderr, "cfabric: imported data pointer '%s' is not supported in IA-32 ELF\n",
                     p->name);
-            return 1;
+            free(im); return 1;
         }
+    }
+    X86Export *exports = NULL;
+    uint32_t nexports = 0;
+    if (shared) {
+        exports = calloc((agg->nsym ? agg->nsym : 1) + 1, sizeof(*exports));
+        if (!exports) cf_die(0, "out of memory");
+        for (uint32_t i = 0; i < agg->nsym; i++) {
+            if (!agg->sym[i].is_export || agg->sym[i].is_static) continue;
+            const char *nm = agg->sym[i].name;
+            if (!strncmp(nm, "cf.", 3) || !strncmp(nm, ".L", 2)) continue;
+            bool dup = false;
+            for (uint32_t j = 0; j < nexports; j++) if (!strcmp(exports[j].name, nm)) dup = true;
+            if (dup) continue;
+            snprintf(exports[nexports].name, sizeof(exports[nexports].name), "%s", nm);
+            exports[nexports].is_code = agg->sym[i].is_code;
+            exports[nexports].offset = agg->sym[i].offset;
+            nexports++;
+        }
+        qsort(exports, nexports, sizeof(*exports), xg_export_cmp);
     }
 
     const char *interp = cf_elf_interp_path();
     const char *libc = cf_elf_libc_soname();
-    uint32_t interp_size = (uint32_t)strlen(interp) + 1;
-    uint32_t hdr_size = 52u + 5u * 32u;
+    const char *soname_s = soname && *soname ? soname : "libcfabric.so";
+    uint32_t interp_size = shared ? 0 : (uint32_t)strlen(interp) + 1;
+    uint32_t hdr_size = 52u + (shared ? 4u : 5u) * 32u;
     uint32_t interp_off = hdr_size;
-    uint32_t text_off = xg_align(interp_off + interp_size, 16);
-    uint64_t base = 0x08048000ULL;
+    uint32_t text_off = shared ? xg_align(hdr_size, 16)
+                               : xg_align(interp_off + interp_size, 16);
+    uint64_t base = shared ? 0 : 0x08048000ULL;
     uint64_t text_va = base + text_off;
     uint32_t code_size = xg_align(agg->code_len, 16);
     uint32_t thunk_off = code_size;
     uint32_t thunk_size = nimp * 6u;
     uint32_t entry_off = xg_align(thunk_off + thunk_size, 16);
-    uint32_t entry_size = 80u;
+    uint32_t entry_size = shared ? 0 : 80u;
     uint32_t text_size = xg_align(entry_off + entry_size, 16);
     uint64_t entry_va = text_va + entry_off;
     uint32_t const_off = xg_align(text_off + text_size, 16);
     uint64_t const_va = base + const_off;
     uint32_t const_size = agg->str_len;
 
-    size_t dcap = 64 + (size_t)nimp * (CF_IDENT_SIZE + 8);
+    /* Count text-relative relocations needed by a shared object. */
+    uint32_t ntextrel = 0;
+    if (shared) {
+        for (uint32_t i = 0; i < agg->nfix; i++) {
+            uint8_t k = agg->fix[i].kind;
+            if (k == XF_IMG_ABS_CODE || k == XF_IMG_ABS_DATA ||
+                k == XF_IMG_ABS_STRING || k == XF_IMG_ABS_EXT) ntextrel++;
+        }
+        ntextrel += nimp; /* absolute address in each import thunk */
+    }
+    uint32_t nrel = shared ? (nimp + ntextrel + agg->nptr) : nimp;
+    uint32_t rel_entsize = shared ? 8u : 12u;
+
+    size_t dcap = 64 + (size_t)(nimp + nexports + 1) * (CF_IDENT_SIZE + 8);
     uint8_t *dynstr = calloc(1, dcap);
     uint32_t *name_off = calloc(nimp ? nimp : 1, sizeof(*name_off));
-    if (!dynstr || !name_off) cf_die(0, "out of memory");
-    uint32_t dlen = 1;
-    uint32_t needed_off = dlen;
+    uint32_t *exp_name_off = calloc(nexports ? nexports : 1, sizeof(*exp_name_off));
+    if (!dynstr || !name_off || !exp_name_off) cf_die(0, "out of memory");
+    uint32_t dlen = 1, needed_off = 1;
     size_t ln = strlen(libc) + 1;
     memcpy(dynstr + dlen, libc, ln); dlen += (uint32_t)ln;
+    uint32_t soname_off = 0;
+    if (shared) {
+        soname_off = dlen;
+        size_t sn = strlen(soname_s) + 1;
+        memcpy(dynstr + dlen, soname_s, sn); dlen += (uint32_t)sn;
+    }
     for (uint32_t i = 0; i < nimp; i++) {
         name_off[i] = dlen;
         size_t n = strlen(im[i].name) + 1;
         memcpy(dynstr + dlen, im[i].name, n); dlen += (uint32_t)n;
     }
+    for (uint32_t i = 0; i < nexports; i++) {
+        exp_name_off[i] = dlen;
+        size_t n = strlen(exports[i].name) + 1;
+        memcpy(dynstr + dlen, exports[i].name, n); dlen += (uint32_t)n;
+    }
     uint32_t dynstr_off = xg_align(const_off + const_size, 4);
     uint32_t dynsym_off = xg_align(dynstr_off + dlen, 4);
-    uint32_t nsyms = 1 + nimp;
+    uint32_t nsyms = 1 + nimp + nexports;
     uint32_t dynsym_size = nsyms * 16u;
-    uint32_t nbucket = nimp ? nimp : 1;
+    uint32_t nbucket = (nimp + nexports) ? nimp + nexports : 1;
     uint32_t hash_off = xg_align(dynsym_off + dynsym_size, 4);
     uint32_t hash_size = 8u + nbucket * 4u + nsyms * 4u;
     uint32_t rela_off = xg_align(hash_off + hash_size, 4);
-    uint32_t rela_size = nimp * 12u;
+    uint32_t rela_size = nrel * rel_entsize;
     uint32_t rx_end = xg_align(rela_off + rela_size, 16);
     uint32_t data_off = xg_align(rx_end, X86_PE_SECTION);
     uint32_t got_off = xg_align(agg->data_len, 4);
     uint32_t got_size = nimp * 4u;
     uint32_t dynamic_rel = xg_align(got_off + got_size, 4);
-    uint32_t dynamic_size = 10u * 8u;
+    uint32_t ndyn = shared ? 12u : 10u;
+    uint32_t dynamic_size = ndyn * 8u;
     uint32_t rw_file_size = dynamic_rel + dynamic_size;
     uint32_t rw_memsz = xg_align(rw_file_size, X86_PE_SECTION);
     uint64_t rw_va = base + data_off;
@@ -1300,13 +1349,12 @@ static int xg_elf32_write(X86Agg *agg, const char *path) {
 
     uint8_t *file = calloc((size_t)file_size, 1);
     if (!file) cf_die(0, "out of memory");
-    memcpy(file + interp_off, interp, interp_size);
+    if (interp_size) memcpy(file + interp_off, interp, interp_size);
     if (agg->code_len) memcpy(file + text_off, agg->code, agg->code_len);
     if (const_size) memcpy(file + const_off, agg->str, const_size);
     if (agg->data_len) memcpy(file + data_off, agg->data, agg->data_len);
     memcpy(file + dynstr_off, dynstr, dlen);
 
-    /* Import thunks and GOT slots. */
     for (uint32_t i = 0; i < nimp; i++) {
         im[i].thunk_off = thunk_off + i * 6u;
         im[i].got_off = got_off + i * 4u;
@@ -1314,7 +1362,6 @@ static int xg_elf32_write(X86Agg *agg, const char *path) {
         t[0] = 0xFF; t[1] = 0x25;
         xg_put32(t + 2, (uint32_t)(rw_va + im[i].got_off));
     }
-    /* Patch code fixups. */
     for (uint32_t i = 0; i < agg->nfix; i++) {
         X86FixRec *f = &agg->fix[i];
         uint32_t target;
@@ -1333,7 +1380,7 @@ static int xg_elf32_write(X86Agg *agg, const char *path) {
             xg_put32(file + text_off + f->off, (uint32_t)(text_va + f->target));
             break;
         case XF_IMG_ABS_DATA:
-            xg_put32(file + text_off + f->off, (uint32_t)(base + data_off + f->target));
+            xg_put32(file + text_off + f->off, (uint32_t)(rw_va + f->target));
             break;
         case XF_IMG_ABS_STRING:
             xg_put32(file + text_off + f->off, (uint32_t)(const_va + f->target));
@@ -1348,15 +1395,14 @@ static int xg_elf32_write(X86Agg *agg, const char *path) {
         X86PtrRec *p = &agg->ptr[i];
         if (p->off + 4 > agg->data_len) continue;
         uint32_t val;
-        if (p->space == 0) val = (uint32_t)(base + text_off + p->target);
-        else if (p->space == 1) val = (uint32_t)(base + data_off + p->target);
+        if (p->space == 0) val = (uint32_t)(text_va + p->target);
+        else if (p->space == 1) val = (uint32_t)(rw_va + p->target);
         else if (p->space == 2) val = (uint32_t)(const_va + p->target);
         else val = (uint32_t)(text_va + im[p->target].thunk_off);
         val += (uint32_t)p->addend;
         xg_put32(file + data_off + p->off, val);
     }
-    /* Entry stub. */
-    {
+    if (!shared) {
         uint8_t *e = file + text_off + entry_off;
         uint32_t w = 0;
         for (uint32_t i = 0; i < agg->ninits; i++) {
@@ -1367,20 +1413,20 @@ static int xg_elf32_write(X86Agg *agg, const char *path) {
         uint32_t main_va = (uint32_t)(text_va + agg->main_off);
         uint32_t call_va = (uint32_t)(text_va + im[start_idx].thunk_off);
         if (direct) {
-            e[w++] = 0x8B; e[w++] = 0x34; e[w++] = 0x24; /* mov esi,[esp] argc */
-            e[w++] = 0x8D; e[w++] = 0x7C; e[w++] = 0x24; e[w++] = 0x04; /* lea edi,[esp+4] */
-            e[w++] = 0x8D; e[w++] = 0x54; e[w++] = 0xB7; e[w++] = 0x04; /* lea edx,[edi+esi*4+4] */
-            e[w++] = 0x52; e[w++] = 0x57; e[w++] = 0x56; /* push env,argv,argc */
+            e[w++] = 0x8B; e[w++] = 0x34; e[w++] = 0x24;
+            e[w++] = 0x8D; e[w++] = 0x7C; e[w++] = 0x24; e[w++] = 0x04;
+            e[w++] = 0x8D; e[w++] = 0x54; e[w++] = 0xB7; e[w++] = 0x04;
+            e[w++] = 0x52; e[w++] = 0x57; e[w++] = 0x56;
             e[w++] = 0xE8; xg_put32(e + w, main_va - (entry_va + w + 4u)); w += 4;
             e[w++] = 0x83; e[w++] = 0xC4; e[w++] = 0x0C;
-            e[w++] = 0x50; /* push eax */
+            e[w++] = 0x50;
             e[w++] = 0xE8; xg_put32(e + w, call_va - (entry_va + w + 4u)); w += 4;
             e[w++] = 0xCC;
         } else {
-            e[w++] = 0x8B; e[w++] = 0x34; e[w++] = 0x24; /* mov esi,[esp] */
-            e[w++] = 0x8D; e[w++] = 0x7C; e[w++] = 0x24; e[w++] = 0x04; /* lea edi,[esp+4] */
-            e[w++] = 0x89; e[w++] = 0xE0; /* mov eax,esp */
-            e[w++] = 0x31; e[w++] = 0xC9; /* xor ecx,ecx */
+            e[w++] = 0x8B; e[w++] = 0x34; e[w++] = 0x24;
+            e[w++] = 0x8D; e[w++] = 0x7C; e[w++] = 0x24; e[w++] = 0x04;
+            e[w++] = 0x89; e[w++] = 0xE0;
+            e[w++] = 0x31; e[w++] = 0xC9;
             e[w++] = 0x50; e[w++] = 0x51; e[w++] = 0x51; e[w++] = 0x51;
             e[w++] = 0x57; e[w++] = 0x56;
             e[w++] = 0x68; xg_put32(e + w, main_va); w += 4;
@@ -1389,16 +1435,24 @@ static int xg_elf32_write(X86Agg *agg, const char *path) {
         }
         while (w < entry_size) e[w++] = 0x90;
     }
-    /* Dynamic symbols, hash, relocations. */
     for (uint32_t i = 0; i < nimp; i++) {
         uint8_t *s = file + dynsym_off + (i + 1u) * 16u;
         xg_put32(s, name_off[i]);
         s[12] = 0x10;
     }
+    for (uint32_t i = 0; i < nexports; i++) {
+        uint8_t *s = file + dynsym_off + (1u + nimp + i) * 16u;
+        xg_put32(s, exp_name_off[i]);
+        s[12] = (uint8_t)(0x10 | (exports[i].is_code ? 2 : 1));
+        xg_put16(s + 14, 1);
+        uint32_t val = exports[i].is_code ? (uint32_t)(text_va + exports[i].offset)
+                                          : (uint32_t)(rw_va + exports[i].offset);
+        xg_put32(s + 4, val);
+    }
     uint32_t *buckets = calloc(nbucket, 4), *chains = calloc(nsyms, 4);
     if (!buckets || !chains) cf_die(0, "out of memory");
     for (uint32_t idx = 1; idx < nsyms; idx++) {
-        const char *nm = im[idx - 1].name;
+        const char *nm = idx <= nimp ? im[idx - 1].name : exports[idx - 1 - nimp].name;
         uint32_t h = 0;
         for (const char *q = nm; *q; q++) {
             h = (h << 4) + (uint8_t)*q;
@@ -1415,19 +1469,62 @@ static int xg_elf32_write(X86Agg *agg, const char *path) {
     for (uint32_t i = 0; i < nsyms; i++)
         xg_put32(file + hash_off + 8 + nbucket * 4 + i * 4, chains[i]);
     free(buckets); free(chains);
-    for (uint32_t i = 0; i < nimp; i++) {
-        uint8_t *r = file + rela_off + i * 12u;
-        xg_put32(r, (uint32_t)(got_va + i * 4u));
-        xg_put32(r + 4, ((i + 1u) << 8) | 6u); /* R_386_GLOB_DAT */
-        xg_put32(r + 8, 0);
+    uint32_t ri = 0;
+    for (uint32_t i = 0; i < nimp; i++, ri++) {
+        if (shared) {
+            uint8_t *r = file + rela_off + ri * 8u;
+            xg_put32(r, (uint32_t)(got_va + im[i].got_off));
+            xg_put32(r + 4, ((i + 1u) << 8) | 6u);
+        } else {
+            uint8_t *r = file + rela_off + ri * 12u;
+            xg_put32(r, (uint32_t)(got_va + im[i].got_off));
+            xg_put32(r + 4, ((i + 1u) << 8) | 6u);
+        }
+    }
+    if (shared) {
+        for (uint32_t i = 0; i < nimp; i++, ri++) {
+            uint8_t *r = file + rela_off + ri * 8u;
+            xg_put32(r, (uint32_t)(text_va + im[i].thunk_off + 2u));
+            xg_put32(r + 4, 8u); /* R_386_RELATIVE */
+        }
+        for (uint32_t i = 0; i < agg->nfix; i++, ri++) {
+            X86FixRec *f = &agg->fix[i];
+            uint8_t k = f->kind;
+            if (!(k == XF_IMG_ABS_CODE || k == XF_IMG_ABS_DATA ||
+                  k == XF_IMG_ABS_STRING || k == XF_IMG_ABS_EXT)) {
+                ri--; continue;
+            }
+            uint8_t *r = file + rela_off + ri * 8u;
+            xg_put32(r, (uint32_t)(text_va + f->off));
+            xg_put32(r + 4, 8u);
+        }
+        for (uint32_t i = 0; i < agg->nptr; i++, ri++) {
+            uint8_t *r = file + rela_off + ri * 8u;
+            xg_put32(r, (uint32_t)(rw_va + agg->ptr[i].off));
+            xg_put32(r + 4, 8u);
+        }
     }
     uint8_t *dyn = file + data_off + dynamic_rel;
-    uint32_t dv[10][2] = {
-        {1, needed_off}, {4, (uint32_t)hash_va}, {5, (uint32_t)dynstr_va},
-        {6, (uint32_t)dynsym_va}, {10, dlen}, {11, 16}, {7, (uint32_t)rela_va},
-        {8, rela_size}, {9, 12}, {0, 0},
-    };
-    for (unsigned i = 0; i < 10; i++) {
+    uint32_t dv[12][2]; unsigned di = 0;
+    dv[di][0] = 1; dv[di++][1] = needed_off;
+    if (shared) { dv[di][0] = 14; dv[di++][1] = soname_off; }
+    dv[di][0] = 4; dv[di++][1] = (uint32_t)hash_va;
+    dv[di][0] = 5; dv[di++][1] = (uint32_t)dynstr_va;
+    dv[di][0] = 6; dv[di++][1] = (uint32_t)dynsym_va;
+    dv[di][0] = 10; dv[di++][1] = dlen;
+    dv[di][0] = 11; dv[di++][1] = 16;
+    if (shared) {
+        dv[di][0] = 17; dv[di++][1] = (uint32_t)rela_va; /* DT_REL */
+        dv[di][0] = 18; dv[di++][1] = rela_size;
+        dv[di][0] = 19; dv[di++][1] = 8;
+        dv[di][0] = 22; dv[di++][1] = 0; /* DT_TEXTREL */
+    } else {
+        dv[di][0] = 7; dv[di++][1] = (uint32_t)rela_va;
+        dv[di][0] = 8; dv[di++][1] = rela_size;
+        dv[di][0] = 9; dv[di++][1] = 12;
+    }
+    dv[di][0] = 0; dv[di++][1] = 0;
+    for (unsigned i = 0; i < ndyn && i < di; i++) {
         xg_put32(dyn + i * 8u, dv[i][0]);
         xg_put32(dyn + i * 8u + 4, dv[i][1]);
     }
@@ -1439,25 +1536,32 @@ static int xg_elf32_write(X86Agg *agg, const char *path) {
         xg_put32(_p + 24, (flags_)); xg_put32(_p + 28, (al_)); \
     } while (0)
     uint8_t *ph = file + 52;
-    PH32(ph + 0 * 32, 3, 4, interp_off, base + interp_off, interp_size, interp_size, 1);
-    PH32(ph + 1 * 32, 1, 5, 0, base, rx_end, xg_align(rx_end, X86_PE_SECTION), X86_PE_SECTION);
-    PH32(ph + 2 * 32, 1, 6, data_off, rw_va, rw_file_size, rw_memsz, X86_PE_SECTION);
-    PH32(ph + 3 * 32, 2, 6, data_off + dynamic_rel, dynamic_va, dynamic_size, dynamic_size, 4);
-    PH32(ph + 4 * 32, 0x6474e551u, 6, 0, 0, 0, 0, 16);
+    if (shared) {
+        PH32(ph + 0 * 32, 1, 5, 0, base, rx_end, xg_align(rx_end, X86_PE_SECTION), X86_PE_SECTION);
+        PH32(ph + 1 * 32, 1, 6, data_off, rw_va, rw_file_size, rw_memsz, X86_PE_SECTION);
+        PH32(ph + 2 * 32, 2, 6, data_off + dynamic_rel, dynamic_va, dynamic_size, dynamic_size, 4);
+        PH32(ph + 3 * 32, 0x6474e551u, 6, 0, 0, 0, 0, 16);
+    } else {
+        PH32(ph + 0 * 32, 3, 4, interp_off, base + interp_off, interp_size, interp_size, 1);
+        PH32(ph + 1 * 32, 1, 5, 0, base, rx_end, xg_align(rx_end, X86_PE_SECTION), X86_PE_SECTION);
+        PH32(ph + 2 * 32, 1, 6, data_off, rw_va, rw_file_size, rw_memsz, X86_PE_SECTION);
+        PH32(ph + 3 * 32, 2, 6, data_off + dynamic_rel, dynamic_va, dynamic_size, dynamic_size, 4);
+        PH32(ph + 4 * 32, 0x6474e551u, 6, 0, 0, 0, 0, 16);
+    }
     #undef PH32
     static const uint8_t ident[16] = {0x7f, 'E', 'L', 'F', 1, 1, 1, 0};
     memcpy(file, ident, 7);
     file[7] = cf_elf_osabi_byte();
-    xg_put16(file + 16, 2);
+    xg_put16(file + 16, shared ? 3 : 2);
     xg_put16(file + 18, 3);
     xg_put32(file + 20, 1);
-    xg_put32(file + 24, (uint32_t)entry_va);
+    xg_put32(file + 24, shared ? 0 : (uint32_t)entry_va);
     xg_put32(file + 28, 52);
     xg_put32(file + 32, 0);
     xg_put32(file + 36, 0);
     xg_put16(file + 40, 52);
     xg_put16(file + 42, 32);
-    xg_put16(file + 44, 5);
+    xg_put16(file + 44, shared ? 4 : 5);
     xg_put16(file + 46, 40);
     xg_put16(file + 48, 0);
     xg_put16(file + 50, 0);
@@ -1465,23 +1569,28 @@ static int xg_elf32_write(X86Agg *agg, const char *path) {
     bool ok = out && fwrite(file, 1, (size_t)file_size, out) == (size_t)file_size &&
               fclose(out) == 0;
     if (!ok) fprintf(stderr, "cfabric: cannot write '%s'\n", path);
-    free(file); free(dynstr); free(name_off); free(im);
+    free(file); free(dynstr); free(name_off); free(exp_name_off); free(im); free(exports);
     return ok ? 0 : 1;
 }
+
 
 int cf_x86_write_elf_executable(const char *path) {
     X86Agg agg;
     if (xg_single_agg(&agg)) { xg_free(&agg); return 1; }
-    int rc = xg_elf32_write(&agg, path);
+    int rc = xg_elf32_write(&agg, path, false, NULL);
+    xg_free(&agg);
+    return rc;
+}
+
+int cf_x86_write_elf_shared(const char *path, const char *soname) {
+    X86Agg agg;
+    if (xg_single_agg(&agg)) { xg_free(&agg); return 1; }
+    int rc = xg_elf32_write(&agg, path, true, soname);
     xg_free(&agg);
     return rc;
 }
 
 int cf_x86_link_elf_files(const char *const *paths, int count, const char *out_path, bool shared) {
-    if (shared) {
-        fprintf(stderr, "cfabric: IA-32 ELF shared libraries are not supported yet\n");
-        return 1;
-    }
     if (count <= 0) cf_die(0, "--link requires at least one input file");
     X86Agg agg;
     memset(&agg, 0, sizeof(agg));
@@ -1499,7 +1608,7 @@ int cf_x86_link_elf_files(const char *const *paths, int count, const char *out_p
         if (xg_snapshot_unit(&agg)) { xg_free(&agg); g_cf.cli_flags = saved; return 1; }
     }
     g_cf.cli_flags = saved;
-    int rc = xg_elf32_write(&agg, out_path);
+    int rc = xg_elf32_write(&agg, out_path, shared, out_path);
     xg_free(&agg);
     if (rc == 0) chmod(out_path, 0755);
     return rc;

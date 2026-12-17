@@ -1264,6 +1264,11 @@ static inline const char *cf_elf_interp_path(void) {
     default:
         if (g_cf.target_arch == ARCH_ARM64) return "/lib/ld-linux-aarch64.so.1";
         if (g_cf.target_arch == ARCH_X86) return "/lib/ld-linux.so.2";
+        if (g_cf.target_arch == ARCH_ARM32) return "/lib/ld-linux-armhf.so.3";
+        if (g_cf.target_arch == ARCH_RV32) return "/lib/ld-linux-riscv32-ilp32d.so.1";
+        if (g_cf.target_arch == ARCH_PPC32) return "/lib/ld.so.1";
+        if (g_cf.target_arch == ARCH_MIPS32) return "/lib/ld.so.1";
+        if (g_cf.target_arch == ARCH_OR1K) return "/lib/ld.so.1";
         return "/lib64/ld-linux-x86-64.so.2";
     }
 }
@@ -1809,6 +1814,11 @@ int      cf_x86_link_pe_files(const char *const *paths, int count, const char *o
 int      cf_x86_write_elf_executable(const char *path);
 int      cf_x86_link_elf_files(const char *const *paths, int count, const char *out_path,
                                bool shared);
+int      cf_x86_write_elf_shared(const char *path, const char *soname);
+int      cf_elf32_hosted_write(const char *path);
+int      cf_elf32_hosted_write_shared(const char *path, const char *soname);
+int      cf_elf32_hosted_link_files(const char *const *paths, int count, const char *out_path,
+                                    bool shared);
 int      cf_x64_link_elf_files(const char *const *paths, int count, const char *out_path,
                                bool shared);
 int      cf_x64_write_elf_object(const char *path);
@@ -1840,7 +1850,8 @@ enum CfOr1kFixup {
     CF_OR1K_FIX_LABEL_ADDR,
     CF_OR1K_FIX_TEXT_ADDR,  /* movhi/ori pair -> an image offset */
     CF_OR1K_FIX_SWITCH_ENTRY,
-    CF_OR1K_FIX_EXTERN_CALL
+    CF_OR1K_FIX_EXTERN_CALL,
+    CF_OR1K_FIX_OBJ_EXTERN
 };
 uint32_t cf_or1k_fixup_count(void);
 void     cf_or1k_fixup_get(uint32_t index, uint32_t *off, uint32_t *kind, uint32_t *target);
@@ -1857,7 +1868,8 @@ enum CfMips32Fixup {
     CF_MIPS32_FIX_LABEL_ADDR,
     CF_MIPS32_FIX_TEXT_ADDR,  /* lui/addiu pair -> an image offset */
     CF_MIPS32_FIX_SWITCH_ENTRY,
-    CF_MIPS32_FIX_EXTERN_CALL
+    CF_MIPS32_FIX_EXTERN_CALL,
+    CF_MIPS32_FIX_OBJ_EXTERN
 };
 uint32_t cf_mips32_fixup_count(void);
 void     cf_mips32_fixup_get(uint32_t index, uint32_t *off, uint32_t *kind, uint32_t *target);
@@ -1874,7 +1886,8 @@ enum CfPpc32Fixup {
     CF_PPC32_FIX_LABEL_ADDR,
     CF_PPC32_FIX_TEXT_ADDR, /* LIS/ORI pair -> an image offset */
     CF_PPC32_FIX_SWITCH_ENTRY,
-    CF_PPC32_FIX_EXTERN_CALL
+    CF_PPC32_FIX_EXTERN_CALL,
+    CF_PPC32_FIX_OBJ_EXTERN
 };
 uint32_t cf_ppc32_fixup_count(void);
 void     cf_ppc32_fixup_get(uint32_t index, uint32_t *off, uint32_t *kind, uint32_t *target);
@@ -1890,7 +1903,8 @@ enum CfRv32Fixup {
     CF_RV32_FIX_CORE_ADDR,  /* LUI/ADDI pair -> a core's code */
     CF_RV32_FIX_LABEL_ADDR,
     CF_RV32_FIX_SWITCH_ENTRY,
-    CF_RV32_FIX_EXTERN_CALL
+    CF_RV32_FIX_EXTERN_CALL,
+    CF_RV32_FIX_OBJ_EXTERN
 };
 uint32_t cf_rv32_fixup_count(void);
 void     cf_rv32_fixup_get(uint32_t index, uint32_t *off, uint32_t *kind, uint32_t *target);

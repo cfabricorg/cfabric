@@ -68,8 +68,8 @@ def prepare(arch):
     rootfs = os.path.join(d, "rootfs")
     marker = os.path.join(rootfs, ".prepared")
     if not os.path.exists(marker):
-        if arch == "x86":
-            fetch(f"{BASE}/x86/netboot/vmlinuz-lts", kernel)
+        if arch in ("x86", "armv7"):
+            fetch(f"{BASE}/{arch}/netboot/vmlinuz-lts", kernel)
         else:
             fetch(f"{BASE}/{arch}/netboot/vmlinuz-virt", kernel)
         tar = os.path.join(d, f"minirootfs-{arch}.tar.gz")
@@ -84,6 +84,9 @@ def prepare(arch):
         elif arch == "x86":
             os.symlink("/lib/ld-musl-i386.so.1", os.path.join(rootfs, "lib/ld-linux.so.2"))
             os.symlink("/lib/libc.musl-i386.so.1", os.path.join(rootfs, "lib/libc.so.6"))
+        elif arch == "armv7":
+            os.symlink("/lib/ld-musl-armhf.so.1", os.path.join(rootfs, "lib/ld-linux-armhf.so.3"))
+            os.symlink("/lib/libc.musl-armhf.so.1", os.path.join(rootfs, "lib/libc.so.6"))
         else:
             os.makedirs(os.path.join(rootfs, "lib64"), exist_ok=True)
             os.symlink("/lib/ld-musl-x86_64.so.1", os.path.join(rootfs, "lib64/ld-linux-x86-64.so.2"))
@@ -106,6 +109,9 @@ def run_vm(arch, rootfs, kernel, expected, args=""):
                    shell=True, cwd=rootfs, check=True)
     if arch == "aarch64":
         cmd = [qemu, "-M", "virt", "-cpu", "max", "-m", "256", "-nographic", "-no-reboot",
+               "-kernel", kernel, "-initrd", initrd, "-append", "console=ttyAMA0 rdinit=/init quiet"]
+    elif arch == "armv7":
+        cmd = [qemu, "-M", "virt", "-cpu", "cortex-a15", "-m", "256", "-nographic", "-no-reboot",
                "-kernel", kernel, "-initrd", initrd, "-append", "console=ttyAMA0 rdinit=/init quiet"]
     else:
         qemu64 = shutil.which("qemu-system-x86_64") or qemu
@@ -174,7 +180,7 @@ def main():
         print("[SKIP] cfabric not built")
         return 0
     if not all(shutil.which(t) for t in ("qemu-system-aarch64", "qemu-system-x86_64",
-                                         "cpio", "gzip", "tar")):
+                                         "qemu-system-arm", "cpio", "gzip", "tar")):
         print("[SKIP] qemu-system-{aarch64,x86_64}, cpio, gzip and tar are required")
         return 0
     try:
@@ -268,6 +274,56 @@ def main():
                 run_vm("x86", irootfs, ikernel, expected)
                 print(f"  [PASS] {label} under QEMU Linux")
             print("  [PASS] x86_64 shared library under QEMU Linux")
+
+            # IA-32 shared libraries with dlopen/dlsym.
+            iso = os.path.join(irootfs, "sh.so")
+            for label, cmd in (
+                ("single-TU shared library", [CF, "--target=i386-linux", "-shared",
+                                              "-o", iso, sha]),
+                ("multi-TU shared library", [CF, "--target=i386-linux", "--link",
+                                             "-shared", "-o", iso, sha, shb]),
+            ):
+                r = subprocess.run(cmd, env=env, capture_output=True, text=True)
+                assert r.returncode == 0, r.stderr
+                r = subprocess.run([CF, "--target=i386-linux", "--exe", "-o",
+                                    os.path.join(irootfs, "app"), cli],
+                                   env=env, capture_output=True, text=True)
+                assert r.returncode == 0, r.stderr
+                run_vm("x86", irootfs, ikernel, ("sh 9 13 42", "EXIT=0"))
+                print(f"  [PASS] x86 IA-32 {label} under QEMU Linux")
+
+            # ARM32 (armv7) hosted ELF32 executables, multi-TU, and shared libs.
+            _, akernel, arootfs = prepare("armv7")
+            arm_src = os.path.join(td, "arm.c")
+            with open(arm_src, "w") as f:
+                f.write('#include <stdio.h>\nint main(void) { printf("armv7 ok\\n"); return 0; }\n')
+            for label, cmd, expected in (
+                ("ARM32 ELF executable",
+                 [CF, "--target=armv7-linux", "--exe", "-o", os.path.join(arootfs, "app"), arm_src],
+                 ("armv7 ok", "EXIT=0")),
+                ("ARM32 multi-TU ELF executable",
+                 [CF, "--target=armv7-linux", "--link", "-o", os.path.join(arootfs, "app"), a, b],
+                 ("multi 12", "EXIT=0")),
+            ):
+                r = subprocess.run(cmd, env=env, capture_output=True, text=True)
+                assert r.returncode == 0, r.stderr
+                run_vm("armv7", arootfs, akernel, expected)
+                print(f"  [PASS] {label} under QEMU Linux")
+            aso = os.path.join(arootfs, "sh.so")
+            for label, cmd in (
+                ("single-TU shared library", [CF, "--target=armv7-linux", "-shared",
+                                              "-o", aso, sha]),
+                ("multi-TU shared library", [CF, "--target=armv7-linux", "--link",
+                                             "-shared", "-o", aso, sha, shb]),
+            ):
+                r = subprocess.run(cmd, env=env, capture_output=True, text=True)
+                assert r.returncode == 0, r.stderr
+                r = subprocess.run([CF, "--target=armv7-linux", "--exe", "-o",
+                                    os.path.join(arootfs, "app"), cli],
+                                   env=env, capture_output=True, text=True)
+                assert r.returncode == 0, r.stderr
+                run_vm("armv7", arootfs, akernel, ("sh 9 13 42", "EXIT=0"))
+                print(f"  [PASS] ARM32 {label} under QEMU Linux")
     except Exception as e:
         if isinstance(e, (urllib.error.URLError, TimeoutError, OSError)) and "unreachable" in str(e).lower():
             print("[SKIP] network unavailable:", e)

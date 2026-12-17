@@ -40,8 +40,118 @@ int main(int argc, char **argv) {
         check_debug_target(target)
     check_x64_object()
     check_i386_hosted()
+    check_elf32_hosted()
     print("[PASS] self-contained Linux ELF64 executables (aarch64, x86_64)")
     return 0
+
+
+
+def check_elf32_hosted():
+    """ARM32/RV32/PPC32/MIPS32/OR1K ELF32 hosted executables and shared libs."""
+    targets = [
+        ("armv7-linux", 40, "<", "/lib/ld-linux-armhf.so.3"),
+        ("riscv32-linux", 243, "<", "/lib/ld-linux-riscv32-ilp32d.so.1"),
+        ("powerpc-linux", 20, ">", "/lib/ld.so.1"),
+        ("mips-linux", 8, ">", "/lib/ld.so.1"),
+        ("or1k-linux", 92, ">", "/lib/ld.so.1"),
+    ]
+    src_text = ('#include <stdio.h>\nint g = 5;\n'
+                'int add(int a, int b) { return a + b + g; }\n'
+                'int main(void) { printf("%d\\n", add(2, 3)); return 0; }\n')
+    lib_text = ('int g = 4;\nint add(int a, int b) { return a + b + g; }\n'
+                'int (*fp)(int, int) = add;\nint apply(int a, int b) { return fp(a, b); }\n')
+    env = dict(os.environ, PATH="/nonexistent")
+    with tempfile.TemporaryDirectory() as td:
+        src = os.path.join(td, "h.c")
+        lib = os.path.join(td, "l.c")
+        with open(src, "w") as f: f.write(src_text)
+        with open(lib, "w") as f: f.write(lib_text)
+        for target, machine, endian, interp_want in targets:
+            exe = os.path.join(td, target)
+            r = subprocess.run([CF, "--target=" + target, "--exe", "-o", exe, src],
+                               env=env, capture_output=True, text=True)
+            assert r.returncode == 0, (target, r.stderr)
+            b = open(exe, "rb").read()
+            assert b[:5] == b"\x7fELF\x01" and b[6] == 1, target
+            assert b[5] == (2 if endian == ">" else 1), target
+            e_type, e_mach = struct.unpack_from(endian + "HH", b, 16)
+            assert e_type == 2 and e_mach == machine, (target, e_type, e_mach)
+            entry = struct.unpack_from(endian + "I", b, 24)[0]
+            phoff = struct.unpack_from(endian + "I", b, 28)[0]
+            phentsize, phnum = struct.unpack_from(endian + "HH", b, 42)
+            assert phoff == 52 and phentsize == 32 and phnum == 5, (target, phoff, phnum)
+            interp = None
+            load_ranges = []
+            dyn = None
+            for i in range(phnum):
+                p_type, poff, va, pa, fsz, msz, flags, align = \
+                    struct.unpack_from(endian + "IIIIIIII", b, phoff + i * 32)
+                if p_type == 1:
+                    load_ranges.append((va, fsz))
+                elif p_type == 3:
+                    interp = b[poff:poff + fsz].rstrip(b"\0").decode()
+                elif p_type == 2:
+                    dyn = (poff, fsz)
+            assert interp == interp_want, (target, interp)
+            assert dyn and any(va <= entry < va + fsz for va, fsz in load_ranges)
+            tags = {}
+            for off in range(dyn[0], dyn[0] + dyn[1], 8):
+                tag, val = struct.unpack_from(endian + "ii", b, off)
+                if tag == 0: break
+                tags[tag] = val
+            assert 1 in tags and 4 in tags and 5 in tags and 6 in tags and 7 in tags, (target, tags)
+            # Multi-TU executable.
+            a = os.path.join(td, target + "-a.c"); bb = os.path.join(td, target + "-b.c")
+            with open(a, "w") as f:
+                f.write("int g = 5;\nint add(int a, int b) { return a + b + g; }\n")
+            with open(bb, "w") as f:
+                f.write('#include <stdio.h>\nextern int g;\nint add(int, int);\n'
+                        'int main(void) { printf("%d %d\\n", add(2, 3), g); return 0; }\n')
+            multi = os.path.join(td, target + "-multi")
+            r = subprocess.run([CF, "--target=" + target, "--link", "-o", multi, a, bb],
+                               env=env, capture_output=True, text=True)
+            assert r.returncode == 0, (target, r.stderr)
+            mb = open(multi, "rb").read()
+            assert mb[:4] == b"\x7fELF" and mb[4] == 1 and \
+                struct.unpack_from(endian + "H", mb, 18)[0] == machine
+            # Shared library (single and multi TU).
+            for label, cmd in (
+                ("single", [CF, "--target=" + target, "-shared", "-o", td + "/sh.so", lib]),
+                ("multi", [CF, "--target=" + target, "--link", "-shared", "-o", td + "/sh.so", lib]),
+            ):
+                r = subprocess.run(cmd, env=env, capture_output=True, text=True)
+                assert r.returncode == 0, (target, label, r.stderr)
+                sb = open(td + "/sh.so", "rb").read()
+                assert sb[:4] == b"\x7fELF" and sb[4] == 1 and sb[5] == b[5]
+                st, sm = struct.unpack_from(endian + "HH", sb, 16)
+                assert st == 3 and sm == machine, (target, label, st, sm)
+                sphoff = struct.unpack_from(endian + "I", sb, 28)[0]
+                sphent, sphnum = struct.unpack_from(endian + "HH", sb, 42)
+                assert sphoff == 52 and sphent == 32 and sphnum == 4
+                sdynamic = None
+                for i in range(sphnum):
+                    p_type, poff, va, pa, fsz, msz, flags, align = \
+                        struct.unpack_from(endian + "IIIIIIII", sb, sphoff + i * 32)
+                    if p_type == 2: sdynamic = (poff, fsz)
+                assert sdynamic
+                stags = {}
+                for off in range(sdynamic[0], sdynamic[0] + sdynamic[1], 8):
+                    tag, val = struct.unpack_from(endian + "ii", sb, off)
+                    if tag == 0: break
+                    stags[tag] = val
+                assert stags.get(1) and 14 in stags and 4 in stags and 6 in stags, (target, stags)
+    # IA-32 shared library structural check.
+    with tempfile.TemporaryDirectory() as td:
+        lib = os.path.join(td, "lib.c"); out = os.path.join(td, "sh.so")
+        with open(lib, "w") as f: f.write(lib_text)
+        r = subprocess.run([CF, "--target=i386-linux", "-shared", "-o", out, lib],
+                           env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        b = open(out, "rb").read()
+        assert b[:5] == b"\x7fELF\x01" and struct.unpack_from("<H", b, 16)[0] == 3
+        assert struct.unpack_from("<H", b, 18)[0] == 3
+        phnum = struct.unpack_from("<H", b, 44)[0]
+        assert phnum == 4
 
 
 def check_i386_hosted():

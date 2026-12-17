@@ -449,6 +449,9 @@ bool cf_elf32_mips_write(FILE *out) {
         case CF_MIPS32_FIX_EXTERN_CALL:
             sym = extern_sym(target); type = R_MIPS_26_;
             break;
+        case CF_MIPS32_FIX_OBJ_EXTERN:
+            sym = extern_sym(target); pair = true;
+            break;
         case CF_MIPS32_FIX_STR:
             sym = sec_sym_ro; pair = true;
             break;

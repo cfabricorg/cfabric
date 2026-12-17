@@ -452,6 +452,9 @@ bool cf_elf32_or1k_write(FILE *out) {
         case CF_OR1K_FIX_EXTERN_CALL:
             sym = extern_sym(target); type = R_OR1K_REL26_;
             break;
+        case CF_OR1K_FIX_OBJ_EXTERN:
+            sym = extern_sym(target); pair = true;
+            break;
         case CF_OR1K_FIX_STR:
             sym = sec_sym_ro; pair = true;
             break;

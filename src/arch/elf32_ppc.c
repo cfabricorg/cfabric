@@ -445,6 +445,9 @@ bool cf_elf32_ppc_write(FILE *out) {
         case CF_PPC32_FIX_EXTERN_CALL:
             sym = extern_sym(target); type = R_PPC_REL24_;
             break;
+        case CF_PPC32_FIX_OBJ_EXTERN:
+            sym = extern_sym(target); pair = true;
+            break;
         case CF_PPC32_FIX_STR:
             sym = sec_sym_ro; addend = (int32_t)target; pair = true;
             break;

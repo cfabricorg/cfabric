@@ -59,7 +59,8 @@ enum Or1kFixKind {
     OFIX_LABEL_ADDR = CF_OR1K_FIX_LABEL_ADDR,
     OFIX_TEXT_ADDR = CF_OR1K_FIX_TEXT_ADDR,
     OFIX_SWITCH_ENTRY = CF_OR1K_FIX_SWITCH_ENTRY,
-    OFIX_EXTERN_CALL = CF_OR1K_FIX_EXTERN_CALL
+    OFIX_EXTERN_CALL = CF_OR1K_FIX_EXTERN_CALL,
+    OFIX_OBJ_EXTERN = CF_OR1K_FIX_OBJ_EXTERN
 };
 
 typedef struct {
@@ -1399,8 +1400,12 @@ static void emit_core(IPCore *core) {
             store_wire(core, i, S0);
             break;
         case OP_CORE_ADDR:
-            if (n->aux == 1) cf_die(0, "OR1K: external function addresses are not supported");
-            emit_addr(OFIX_CORE_ADDR, (uint32_t)n->imm, S0);
+            if (n->aux == 1) {
+                if (!obj_mode()) cf_die(0, "OR1K: external function addresses require object mode");
+                emit_addr(OFIX_OBJ_EXTERN, (uint32_t)n->imm, S0);
+            } else {
+                emit_addr(OFIX_CORE_ADDR, (uint32_t)n->imm, S0);
+            }
             store_wire(core, i, S0);
             break;
         case OP_MEM_LD: {

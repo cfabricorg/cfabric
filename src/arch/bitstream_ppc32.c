@@ -51,6 +51,7 @@ enum Ppc32FixKind {
     PFIX_TEXT_ADDR = CF_PPC32_FIX_TEXT_ADDR,  /* li32 pair -> an image offset */
     PFIX_SWITCH_ENTRY = CF_PPC32_FIX_SWITCH_ENTRY, /* jump-table word: absolute label address */
     PFIX_EXTERN_CALL = CF_PPC32_FIX_EXTERN_CALL,
+    PFIX_OBJ_EXTERN = CF_PPC32_FIX_OBJ_EXTERN,
     PFX_PLACEHOLDER   /* rewritten to PFIX_TEXT_ADDR before resolution */
 };
 
@@ -1354,8 +1355,12 @@ static void emit_core(IPCore *core) {
             store_wire(core, i, R3);
             break;
         case OP_CORE_ADDR:
-            if (n->aux == 1) cf_die(0, "PPC32: external function addresses are not supported");
-            emit_addr(PFIX_CORE_ADDR, (uint32_t)n->imm, R3);
+            if (n->aux == 1) {
+                if (!obj_mode()) cf_die(0, "PPC32: external function addresses require object mode");
+                emit_addr(PFIX_OBJ_EXTERN, (uint32_t)n->imm, R3);
+            } else {
+                emit_addr(PFIX_CORE_ADDR, (uint32_t)n->imm, R3);
+            }
             store_wire(core, i, R3);
             break;
         case OP_MEM_LD: {

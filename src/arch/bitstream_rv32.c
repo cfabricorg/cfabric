@@ -51,7 +51,8 @@ enum Rv32FixKind {
     RFIX_CORE_ADDR = CF_RV32_FIX_CORE_ADDR,  /* LUI+ADDI -> a core's code */
     RFIX_LABEL_ADDR = CF_RV32_FIX_LABEL_ADDR, /* LUI+ADDI -> a code label (per core) */
     RFIX_SWITCH_ENTRY = CF_RV32_FIX_SWITCH_ENTRY, /* jump-table word: label - pair address */
-    RFIX_EXTERN_CALL = CF_RV32_FIX_EXTERN_CALL    /* JAL ra to an extern symbol (object mode) */
+    RFIX_EXTERN_CALL = CF_RV32_FIX_EXTERN_CALL,   /* JAL ra to an extern symbol (object mode) */
+    RFIX_OBJ_EXTERN = CF_RV32_FIX_OBJ_EXTERN
 };
 
 typedef struct {
@@ -1491,8 +1492,15 @@ static void emit_core(IPCore *core) {
             store_wire(core, i, RV_A0);
             break;
         case OP_CORE_ADDR:
-            if (n->aux == 1) cf_die(0, "RV32: external function addresses are not supported");
-            emit_pc_addr(RFIX_CORE_ADDR, (uint32_t)n->imm, RV_A0);
+            if (n->aux == 1) {
+                if (!obj_mode()) cf_die(0, "RV32: external function addresses require object mode");
+                uint32_t at = s_off;
+                rv_lui(RV_A0, 0);
+                rv_addi(RV_A0, RV_A0, 0);
+                add_fixup(RFIX_OBJ_EXTERN, at, (uint32_t)n->imm);
+            } else {
+                emit_pc_addr(RFIX_CORE_ADDR, (uint32_t)n->imm, RV_A0);
+            }
             store_wire(core, i, RV_A0);
             break;
         case OP_MEM_LD: {

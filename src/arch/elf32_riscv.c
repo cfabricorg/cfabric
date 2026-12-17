@@ -416,6 +416,9 @@ bool cf_elf32_rv_write(FILE *out) {
         case CF_RV32_FIX_EXTERN_CALL:
             sym = extern_sym(target); type = R_RISCV_JAL_;
             break;
+        case CF_RV32_FIX_OBJ_EXTERN:
+            sym = extern_sym(target); pair = true;
+            break;
         case CF_RV32_FIX_STR:
             sym = sec_sym_ro; addend = (int32_t)target; pair = true;
             break;
