@@ -8,14 +8,14 @@ CC      := cc
 CFABRIC_VERSION := $(shell cat VERSION 2>/dev/null || echo unknown)
 CFLAGS  := -O2 -Wall -Wextra -std=c99 -Isrc -Isrc/ir -Isrc/frontend -Isrc/arch -Isrc/gpu -Isrc/fpga -Isrc/micro -Isrc/link -Iinclude -MMD -MP
 
-FRONTENDS ?= c fab vala v ts tforth lisp swift
+FRONTENDS ?= c fab vala v ts tforth lisp swift holyc
 LEGACY_MICRO ?= $(if $(filter c,$(FRONTENDS)),1,0)
 CHECKED_C ?= $(if $(filter c,$(FRONTENDS)),1,0)
 
 ifeq ($(strip $(FRONTENDS)),)
-    $(error FRONTENDS must select at least one of c, fab, vala, v, ts, tforth, lisp, swift)
+    $(error FRONTENDS must select at least one of c, fab, vala, v, ts, tforth, lisp, swift, holyc)
 endif
-ifneq ($(filter-out c fab vala v ts tforth lisp swift,$(FRONTENDS)),)
+ifneq ($(filter-out c fab vala v ts tforth lisp swift holyc,$(FRONTENDS)),)
     $(error unknown frontend in FRONTENDS=$(FRONTENDS))
 endif
 ifeq ($(filter c,$(FRONTENDS)),)
@@ -31,6 +31,7 @@ FRONTEND_FLAGS := -DCF_FRONTEND_C=$(if $(filter c,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_TS=$(if $(filter ts,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_TYPED_FORTH=$(if $(filter tforth,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_LISP=$(if $(filter lisp,$(FRONTENDS)),1,0) \
+                  -DCF_FRONTEND_HOLYC=$(if $(filter holyc,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_SWIFT=$(if $(filter swift,$(FRONTENDS)),1,0) \
                   -DCF_LEGACY_MICRO=$(if $(filter 1,$(LEGACY_MICRO)),1,0) \
                   -DCF_FRONTEND_CHECKED_C=$(if $(filter 1,$(CHECKED_C)),1,0)
@@ -148,7 +149,7 @@ else
     LIB_LDFLAGS    := -shared -Wl,-Bsymbolic -Wl,--no-as-needed -ldl -lm
 endif
 
-.PHONY: all lib x64 clean test test-gpu test-par test-portable test-vala test-v test-v-upstream test-ts test-tforth test-checked check asan size fuzz install uninstall test-jvm test-jvm-diff bench-jvm test-fifo test-sched test-fpga-hls test-lisp test-swift test-swift-rtl test-swift-synth test-swift-all test-micro-q2 test-micro-malformed test-rtl-budgets \
+.PHONY: all lib x64 clean test test-gpu test-par test-portable test-vala test-v test-v-upstream test-ts test-tforth test-checked check asan size fuzz install uninstall test-jvm test-jvm-diff bench-jvm test-fifo test-sched test-fpga-hls test-lisp test-holyc test-swift test-swift-rtl test-swift-synth test-swift-all test-micro-q2 test-micro-malformed test-rtl-budgets \
         bench-gpu-objects \
         test-xtensa-enc test-xtensa-qemu test-rv64-enc test-oracles density-report \
         test-arm32 test-arm32-enc test-arm32-thumb-enc test-arm32-qemu test-arm32-object \
@@ -183,6 +184,17 @@ FORCE:
 build/.cflags: FORCE | build
 	@printf '%s\n' '$(CPPFLAGS) $(FRONTEND_FLAGS) $(CFLAGS)' > $@.tmp
 	@if ! cmp -s $@.tmp $@ 2>/dev/null; then mv $@.tmp $@; else rm -f $@.tmp; fi
+
+# Embed the HolyC prelude so installed compilers need no source tree.
+build/holyc_prelude.inc build_x64/holyc_prelude.inc: src/frontend/holyc/prelude.hc
+build/holyc_exe.inc build_x64/holyc_exe.inc: src/frontend/holyc/exe.hc
+build/holyc_prelude.inc build_x64/holyc_prelude.inc build/holyc_exe.inc build_x64/holyc_exe.inc:
+	@mkdir -p $(dir $@)
+	@sed 's/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$$/\\n"/' $< > $@
+build/frontend/holyc/holyc.o: build/holyc_prelude.inc
+build/frontend/holyc/exe.o: build/holyc_exe.inc
+build_x64/frontend/holyc/holyc.o: build_x64/holyc_prelude.inc
+build_x64/frontend/holyc/exe.o: build_x64/holyc_exe.inc
 
 build/%.o: src/%.c src/ir/cfabric_ir.h include/cfabric.h build/.cflags | build
 	@mkdir -p $(dir $@)
@@ -237,6 +249,7 @@ test: all x64
 	$(if $(filter 1,$(LEGACY_MICRO)),python3 tests/frontends/micro/test_micro_java.py)
 	$(if $(filter tforth,$(FRONTENDS)),python3 tests/frontends/tforth/test_tforth.py)
 	$(if $(filter lisp,$(FRONTENDS)),python3 tests/frontends/lisp/test_lisp.py)
+	$(if $(filter holyc,$(FRONTENDS)),python3 tests/frontends/holyc/test_holyc.py)
 	$(if $(filter swift,$(FRONTENDS)),python3 tests/frontends/swift/test_swift.py --tier fast,@:)
 	python3 tests/integration/test_pkgconfig.py
 	python3 tests/backends/fpga/test_verilog_and_bm.py
@@ -622,6 +635,9 @@ test-fpga-hls: all
 test-tforth: all
 	python3 tests/frontends/tforth/test_tforth.py
 
+test-holyc: all
+	python3 tests/frontends/holyc/test_holyc.py
+
 # Lisp source through the compiler: compile-time reader, native JIT, Verilog HLS.
 test-lisp: all
 	python3 tests/frontends/lisp/test_lisp.py
@@ -686,6 +702,7 @@ test-portable: all
 	$(if $(filter 1,$(LEGACY_MICRO)),python3 tests/frontends/micro/test_micro_java.py)
 	$(if $(filter tforth,$(FRONTENDS)),python3 tests/frontends/tforth/test_tforth.py)
 	$(if $(filter lisp,$(FRONTENDS)),python3 tests/frontends/lisp/test_lisp.py)
+	$(if $(filter holyc,$(FRONTENDS)),python3 tests/frontends/holyc/test_holyc.py)
 	python3 tests/integration/test_pkgconfig.py
 	python3 tests/backends/gpu/test_gpu_targets.py
 	python3 tests/differential/run_tests.py

@@ -28,6 +28,9 @@
 #ifndef CF_FRONTEND_SWIFT
 #define CF_FRONTEND_SWIFT CF_FRONTEND_C
 #endif
+#ifndef CF_FRONTEND_HOLYC
+#define CF_FRONTEND_HOLYC 1
+#endif
 #ifndef CF_LEGACY_MICRO
 #define CF_LEGACY_MICRO CF_FRONTEND_C
 #endif

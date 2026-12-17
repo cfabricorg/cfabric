@@ -68,6 +68,7 @@ make test-par                 # full macOS matrix run concurrently
 | Frontend | Status | Extensions / `--lang` | Scope & Role |
 | :--- | :--- | :--- | :--- |
 | **C99 + `libc` FFI** | **Mature (Primary)** | `.c`, `.h` / `--lang=c` | Full C99 compiler, micro-JIT, and primary `--verilog` HLS frontend. |
+| **HolyC** | **Experimental** | `.HC`, `.hc`, `.holyc` / `--lang=holyc` | [aholyc](https://github.com/trufae/aholyc) syntax with direct IR generation, implicit printing, classes, default arguments and host-JIT `#exe` blocks. [Examples](examples/holyc/) |
 | **Fab** | **Stable** | `.fab` / `--lang=fab` | Indentation-based systems & HLS language lowering through the C frontend. |
 | **Vala** | **Experimental** | `.vala` / `--lang=vala` | Direct netlist frontend (typed inference, structs/classes, native ABI, `--verilog`). [Guide](docs/vala.md) |
 | **V** | **Experimental** | `.v` / `--lang=v` | Direct netlist frontend (scalar functions, control flow, JIT/objects, `--verilog`). [Roadmap](src/frontend/v/ROADMAP.md) |
@@ -80,7 +81,11 @@ See the [Java source guide](docs/micro-java.md) for examples and limitations,
 and [Reusing the JCL](docs/jcl-reuse.md) for what hosting or linking an
 existing Java class library would take.
 
-Build a single frontend with e.g. `make FRONTENDS=vala` or `make FRONTENDS=v`.
+Build a single frontend with e.g. `make FRONTENDS=vala`, `make FRONTENDS=v` or `make FRONTENDS=holyc`.
+
+HolyC runs `#exe` blocks as native code during compilation, including when
+emitting an object or cross-compiling. Compile only trusted HolyC sources
+and includes. Try `./cfabric examples/holyc/squares.HC` and `make test-holyc`.
 
 ---
 

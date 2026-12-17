@@ -48,6 +48,7 @@ static const Language languages[] = {
     [CF_LANG_TYPED_FORTH] = {"tforth", {".tforth", ".forth"}, {"typed-forth"}},
     [CF_LANG_LISP]    = {"lisp",       {".lisp"}, {0}},
     [CF_LANG_SWIFT]   = {"swift",      {".swift"}, {"swift"}},
+    [CF_LANG_HOLYC]   = {"holyc",      {".hc", ".holyc"}, {"hc"}},
     [CF_LANG_ASM]     = {"asm",        {".s"}, {"assembly"}},
 };
 
@@ -111,6 +112,7 @@ bool cf_frontend_enabled(CfLanguage language) {
     case CF_LANG_TS: return CF_FRONTEND_TS;
     case CF_LANG_TYPED_FORTH: return CF_FRONTEND_TYPED_FORTH;
     case CF_LANG_LISP: return CF_FRONTEND_LISP;
+    case CF_LANG_HOLYC: return CF_FRONTEND_HOLYC;
     case CF_LANG_SWIFT: return CF_FRONTEND_SWIFT;
     default: return CF_LEGACY_MICRO && (unsigned)language < LANGUAGE_COUNT;
     }
@@ -134,6 +136,7 @@ CfLanguage cf_frontend_detect(const char *path) {
     if (CF_FRONTEND_C) return CF_LANG_C;
     if (CF_FRONTEND_VALA) return CF_LANG_VALA;
     if (!CF_FRONTEND_TS && CF_FRONTEND_V) return CF_LANG_V;
+    if (!CF_FRONTEND_TS && CF_FRONTEND_HOLYC) return CF_LANG_HOLYC;
     return CF_LANG_TS;
 }
 
@@ -169,6 +172,9 @@ void cf_frontend_compile(CfLanguage language, const char *source, const char *pa
         cf_die(0, "frontend '%s' was disabled at build time", cf_frontend_name(language));
     if (CF_DEBUG) CF_DEBUG->generated = language != CF_LANG_C;
     switch (language) {
+#if CF_FRONTEND_HOLYC
+    case CF_LANG_HOLYC: holyc_compile_pipeline(source, path); return;
+#endif
     case CF_LANG_ASM: cf_assemble(source, path); return;
 #if CF_FRONTEND_C
     case CF_LANG_C: cf_compile_pipeline(source); return;

@@ -381,7 +381,7 @@ static void configure_packages(void) {
 static bool prog_arg_is_input_file(const char *arg) {
     return is_link_artifact(arg) || source_suffix(arg, ".c") || source_suffix(arg, ".i") ||
            source_suffix(arg, ".vala") || source_suffix(arg, ".v") ||
-           source_suffix(arg, ".lisp") || source_suffix(arg, ".s");
+           source_suffix(arg, ".lisp") || source_suffix(arg, ".s") || cf_frontend_detect(arg) == CF_LANG_HOLYC;
 }
 
 static void die_trailing_args(int argc, char **argv, int start) {
@@ -395,7 +395,7 @@ static void die_trailing_args(int argc, char **argv, int start) {
 static bool needs_native_link(int argc, char **argv, bool *compile_only, bool *windows_link) {
     bool output = false, first_artifact = false, artifact = false, link_flag = false, jobs = false;
     bool vala_source = false, v_source = false, c_source = false, ts_source = false, typed_forth_source = false;
-    bool asm_source = false, gc_functions = false, windows = false;
+    bool asm_source = false, holyc_source = false, gc_functions = false, windows = false;
     int files = 0;
     for (int i = 1; i < argc; i++) {
         const char *arg = argv[i];
@@ -429,6 +429,7 @@ static bool needs_native_link(int argc, char **argv, bool *compile_only, bool *w
                 vala_source |= source_suffix(arg, ".vala");
                 v_source |= CF_FRONTEND_V && cf_frontend_detect(arg) == CF_LANG_V;
                 c_source |= source_suffix(arg, ".c") || source_suffix(arg, ".i");
+                holyc_source |= CF_FRONTEND_HOLYC && cf_frontend_detect(arg) == CF_LANG_HOLYC;
                 asm_source |= source_suffix(arg, ".s");
                 ts_source |= CF_FRONTEND_TS && source_suffix(arg, ".ts");
                 typed_forth_source |= CF_FRONTEND_TYPED_FORTH && cf_frontend_detect(arg) == CF_LANG_TYPED_FORTH;
@@ -442,7 +443,7 @@ static bool needs_native_link(int argc, char **argv, bool *compile_only, bool *w
     }
     return first_artifact || link_flag ||
            (output && (artifact || ((vala_source || v_source) && c_source) ||
-                       ((jobs || gc_functions || ts_source || typed_forth_source || asm_source) && files > 1)));
+                       ((jobs || gc_functions || ts_source || typed_forth_source || holyc_source || asm_source) && files > 1)));
 }
 
 static enum {
@@ -1848,7 +1849,8 @@ static int link_native(char *const inputs[], int count, const char *output, bool
         if (language == CF_LANG_V) can_overlap = false;
 #endif
         if (!c_source && language != CF_LANG_VALA && language != CF_LANG_V && language != CF_LANG_TS &&
-            language != CF_LANG_FAB && language != CF_LANG_TYPED_FORTH && language != CF_LANG_ASM)
+            language != CF_LANG_FAB && language != CF_LANG_TYPED_FORTH && language != CF_LANG_HOLYC &&
+            language != CF_LANG_ASM)
             continue;
         if (language == CF_LANG_VALA) {
             vala_paths[vala_count++] = inputs[i];

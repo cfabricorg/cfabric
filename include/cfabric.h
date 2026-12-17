@@ -29,6 +29,8 @@ int cf_compile_typed_forth(const char *source);
 /* Allow raw TForth extern declarations for this compilation only. The caller
  * must trust the source and verify the ABI and effects of its imports. */
 int cf_compile_typed_forth_unsafe(const char *source);
+/* Trusted input only. HolyC #exe blocks run native code during compilation. */
+int cf_compile_holyc(const char *source);
 int cf_compile_ts(const char *ts_src);
 int cf_compile_vala(const char *vala_src);
 typedef enum {

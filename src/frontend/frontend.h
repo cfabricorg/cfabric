@@ -38,7 +38,8 @@ typedef enum {
     CF_LANG_TYPED_FORTH,
     CF_LANG_LISP,
     CF_LANG_SWIFT,
-    CF_LANG_ASM
+    CF_LANG_ASM,
+    CF_LANG_HOLYC
 } CfLanguage;
 
 CfLanguage cf_frontend_detect(const char *path);
@@ -84,6 +85,9 @@ void lisp_compile_pipeline(const char *source, const char *path);
 #endif
 #if CF_FRONTEND_SWIFT
 void swift_compile_pipeline(const char *source, const char *path);
+#endif
+#if CF_FRONTEND_HOLYC
+void holyc_compile_pipeline(const char *source, const char *path);
 #endif
 #if CF_LEGACY_MICRO
 void micro_compile(CfLanguage language, const char *source, const char *path);
