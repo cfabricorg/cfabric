@@ -1,5 +1,5 @@
 /* aholyc token-level preprocessor: directives (#include, #define, #undef,
- * #if/#ifdef/#ifndef/#else/#endif, #assert, #exe), object-macro expansion,
+ * conditionals, #assert, #exe), object-macro expansion,
  * and #if/#assert constant-expression evaluation. Split out of lex.c; it
  * shares the tokenizer (tokenize) and include-path search (search_include). */
 #include "aholyc.h"
@@ -301,25 +301,19 @@ static int64_t pp_or(Aholyc *cc, HcToken **pp) {
 	return v;
 }
 
-/* skip tokens until matching #else/#endif; nest counts inner #if* */
-static HcToken *skip_cond(HcToken *t, bool *hit_else) {
+/* Stop at a sibling branch, ignoring any conditionals nested in it. */
+static HcToken *skip_cond(HcToken *t) {
 	int depth = 0;
 	while (t->kind != TK_EOF) {
 		if (t->at_bol && tok_is (t, "#")) {
 			HcToken *d = t->next;
-			if (tok_is_word (d)) {
-				if (!strncmp (d->str, "if", 2)) {
-					depth++;
-				} else if (!strcmp (d->str, "endif")) {
-					if (depth == 0) {
-						*hit_else = false;
-						return d->next;
-					}
-					depth--;
-				} else if (!strcmp (d->str, "else") && depth == 0) {
-					*hit_else = true;
-					return d->next;
-				}
+			if (tok_is_word (d) && !strncmp (d->str, "if", 2)) {
+				depth++;
+			} else if (tok_is (d, "endif")) {
+				if (!depth) return d;
+				depth--;
+			} else if (!depth && (tok_is (d, "elif") || tok_is (d, "else"))) {
+				return d;
 			}
 		}
 		t = t->next;
@@ -330,11 +324,11 @@ static HcToken *skip_cond(HcToken *t, bool *hit_else) {
 /* Evaluate the constant expression on directive d's line (used by #if and
  * #assert): collect the rest of the line, macro-expand it, and evaluate it.
  * *after receives the first token past the line. */
-static int64_t pp_eval_line(Aholyc *cc, HcToken *d, int dline, HcToken **after) {
+static int64_t pp_eval_line(Aholyc *cc, HcToken *d, HcToken **after) {
 	HcToken lh = {0};
 	HcToken *lc = &lh;
 	HcToken *b = d->next;
-	while (b->kind != TK_EOF && !b->at_bol && b->line == dline) {
+	while (b->kind != TK_EOF && !b->at_bol) {
 		lc->next = copy_token (cc, b);
 		lc = lc->next;
 		b = b->next;
@@ -350,6 +344,43 @@ static int64_t pp_eval_line(Aholyc *cc, HcToken *d, int dline, HcToken **after) 
 	}
 	*after = b;
 	return val;
+}
+
+/* Once a branch matches, preprocessing resumes in its body. The next
+ * sibling directive skips the rest without evaluating dead expressions. */
+static HcToken *select_branch(Aholyc *cc, HcToken *d, int *depth) {
+	HcToken *body = d->next;
+	bool live;
+	if (tok_is (d, "if")) {
+		live = pp_eval_line (cc, d, &body) != 0;
+	} else {
+		const char *name;
+		if (tok_is (d, "ifjit")) {
+			hc_require_extension (cc, d, "#ifjit");
+			name = "__HCC_JIT__";
+		} else if (tok_is (d, "ifaot")) {
+			hc_require_extension (cc, d, "#ifaot");
+			name = "__HCC_AOT__";
+		} else {
+			if (body->kind != TK_ID || body->at_bol) {
+				hc_error_tok (cc, d, "#%s expects a name", d->str);
+			}
+			name = body->str;
+			body = body->next;
+		}
+		live = find_macro (cc, name) != NULL;
+		if (tok_is (d, "ifndef")) live = !live;
+	}
+	while (!live) {
+		d = skip_cond (body);
+		body = d->next;
+		if (tok_is (d, "endif")) return body;
+		if (tok_is (d, "else")) break;
+		hc_require_extension (cc, d, "#elif");
+		live = pp_eval_line (cc, d, &body) != 0;
+	}
+	(*depth)++;
+	return body;
 }
 
 /* One argument token resolved to a constant string, or NULL: a literal,
@@ -446,6 +477,9 @@ HcToken *hc_lex_preprocess(Aholyc *cc, HcToken *tok) {
 				if (n->kind != TK_ID) {
 					hc_error_tok (cc, n, "#define expects a name");
 				}
+				if (tok_is (n->next, "(") && !n->next->has_space && !n->next->at_bol) {
+					hc_error_tok (cc, n, "function-like macros are not supported");
+				}
 				AholyMacro *m = find_macro (cc, n->str);
 				if (!m) {
 					m = hc_xcalloc (cc, 1, sizeof(*m));
@@ -457,7 +491,7 @@ HcToken *hc_lex_preprocess(Aholyc *cc, HcToken *tok) {
 				HcToken *b = n->next;
 				HcToken bh = {0};
 				HcToken *bc = &bh;
-				while (b->kind != TK_EOF && !b->at_bol && b->line == dline) {
+				while (b->kind != TK_EOF && !b->at_bol) {
 					bc->next = copy_token (cc, b);
 					bc = bc->next;
 					b = b->next;
@@ -478,62 +512,27 @@ HcToken *hc_lex_preprocess(Aholyc *cc, HcToken *tok) {
 				tok = n->next;
 				continue;
 			}
-			if (!strcmp (d->str, "if")) {
-				/* keep the branch when the constant expression is nonzero */
-				HcToken *b;
-				int64_t val = pp_eval_line (cc, d, dline, &b);
-				if (val) {
-					cond_depth++;
-					tok = b;
-				} else {
-					bool has_else;
-					tok = skip_cond (b, &has_else);
-					if (has_else) {
-						cond_depth++;
-					}
-				}
+			if (tok_is (d, "if") || tok_is (d, "ifdef") || tok_is (d, "ifndef") ||
+			    tok_is (d, "ifjit") || tok_is (d, "ifaot")) {
+				tok = select_branch (cc, d, &cond_depth);
 				continue;
 			}
 			if (!strcmp (d->str, "assert")) {
 				/* warn (but keep compiling) when the expression is false */
 				HcToken *b;
-				if (!pp_eval_line (cc, d, dline, &b)) {
+				if (!pp_eval_line (cc, d, &b)) {
 					hc_warn_tok (cc, d, "assertion failed");
 				}
 				tok = b;
 				continue;
 			}
-			if (!strcmp (d->str, "ifdef") || !strcmp (d->str, "ifndef")) {
-				HcToken *n = d->next;
-				if (n->kind != TK_ID) {
-					hc_error_tok (cc, n, "%s expects a name", d->str);
-				}
-				bool defined = find_macro (cc, n->str) != NULL;
-				bool live = strcmp (d->str, "ifdef")? !defined: defined;
-				if (live) {
-					cond_depth++;
-					tok = n->next;
-				} else {
-					bool has_else;
-					tok = skip_cond (n->next, &has_else);
-					if (has_else) {
-						cond_depth++;
-					}
-				}
-				continue;
-			}
-			if (!strcmp (d->str, "else")) {
+			if (tok_is (d, "elif") || tok_is (d, "else") || tok_is (d, "endif")) {
 				if (cond_depth <= 0) {
-					hc_error_tok (cc, d, "#else without #ifdef");
+					hc_error_tok (cc, d, "#%s without #if", d->str);
 				}
-				bool has_else;
-				tok = skip_cond (d->next, &has_else);
-				cond_depth--;
-				continue;
-			}
-			if (!strcmp (d->str, "endif")) {
-				if (cond_depth <= 0) {
-					hc_error_tok (cc, d, "#endif without #ifdef");
+				while (!tok_is (d, "endif")) {
+					if (tok_is (d, "elif")) hc_require_extension (cc, d, "#elif");
+					d = skip_cond (d->next);
 				}
 				cond_depth--;
 				tok = d->next;

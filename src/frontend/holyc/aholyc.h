@@ -68,7 +68,7 @@ typedef struct AholyAsmOperand AholyAsmOperand;
 typedef enum {
 	HC_VOID,   /* U0: zero size */
 	HC_INT,    /* I8..U64 by size + is_unsigned */
-	HC_F64,
+	HC_FLOAT,  /* F32 or F64 by size */
 	HC_PTR,
 	HC_ARRAY,
 	HC_CLASS,  /* class or union */
@@ -150,7 +150,7 @@ struct HcNode {
 	HcObj *func;             /* ND_FUNCNAME, resolved direct calls */
 	HcMember *member_ref;    /* ND_MEMBER */
 	AholyAsm *asm_block;   /* ND_ASM */
-	char *label;           /* ND_GOTO/ND_LABEL */
+	char *label;           /* ND_GOTO/ND_LABEL, or a loop's continue target */
 
 	int64_t ival;          /* ND_NUM */
 	double fval;           /* ND_FNUM */
@@ -234,12 +234,15 @@ struct Aholyc {
 	char *cwd;
 	int pp_depth, pp_brace_depth, pp_paren_depth, pp_bracket_depth;
 	int exe_serial;
+	bool extensions;     /* shared by the source, includes and #exe generators */
 	bool use_asm;
 };
 
 /* ---------------------------------------------------------------- lexer */
 
 HcToken *hc_token_join(HcToken *a, HcToken *b);
+HcTokenKind hc_extension_word(const char *s);
+void hc_require_extension(Aholyc *cc, HcToken *tok, const char *feature);
 void hc_lex_add_include_dir(Aholyc *cc, const char *dir);
 bool hc_lex_set_cwd(Aholyc *cc, const char *path);
 /* comment hints (lexhints.c) */

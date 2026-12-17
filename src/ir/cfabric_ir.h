@@ -1046,6 +1046,7 @@ typedef struct {
     /* Compilation Config & Telemetry */
     uint32_t  cli_flags;
     int       c_std;           /* 0 = default (C17), 99 = C99, 11 = C11, 17 = C17, 23 = C23 */
+    bool      holyc_core;      /* -std=holyc disables HolyC extensions */
     /* Zero-malloc (static text buffers) is the default. Set --grow-buffers,
      * CF_GROW_BUFFERS=1 or cf_set_buffer_growth(1) to allow heap growth. */
     bool      allow_buffer_growth;

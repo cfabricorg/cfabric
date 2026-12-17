@@ -31,6 +31,7 @@ _extern strlen I64 StrLen(U8 *s);
 _extern strcpy U8 *StrCpy(U8 *dst,U8 *s);
 _extern strcat U8 *StrCat(U8 *dst,U8 *s);
 _extern strcmp I32 StrCmp(U8 *a,U8 *b);
+_extern strncmp I32 StrNCmp(U8 *a,U8 *b,I64 n);
 _extern getchar I32 GetChar();
 _extern putchar I32 __hc_putc(I32 ch);
 _extern printf I32 __hc_printf(U8 *fmt,...);
@@ -38,6 +39,7 @@ _extern snprintf I32 __hc_snprintf(U8 *dst,I64 n,U8 *fmt,...);
 
 U8 *MAlloc(I64 size) {
     if (size < 0) size = 0;
+    if (size > I64_MAX - 16) Exit(1);
     U8 *p = __hc_malloc(size + 16);
     if (!p) Exit(1);
     *p(I64 *) = size;
@@ -52,6 +54,7 @@ U8 *CAlloc(I64 size) {
     return MemSet(p, 0, MSize(p));
 }
 U0 Free(U8 *p) { if (p) __hc_free(p - 16); }
+
 U8 *StrNew(U8 *s) {
     if (!s) s = "";
     return StrCpy(MAlloc(StrLen(s) + 1), s);
@@ -91,6 +94,11 @@ I64 __hc_format(U8 *dst, I64 capacity, U8 *fmt, I64 count, I64 *args) {
             while (*fmt == '-' || *fmt == '+' || *fmt == ' ' || *fmt == '.' || '0' <= *fmt <= '9') {
                 if (i < 25) spec[i++] = *fmt;
                 fmt++;
+            }
+            // Both %d and the hosted %ld / %lld spellings use a 64-bit slot.
+            if (*fmt == 'l') {
+                fmt++;
+                if (*fmt == 'l') fmt++;
             }
             if (!*fmt) break;
             c = *fmt++;

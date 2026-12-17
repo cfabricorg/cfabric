@@ -64,6 +64,12 @@ bool cf_frontend_option_has_arg(const char *arg) {
 }
 
 CfFrontendOption cf_frontend_option(int argc, char **argv, int *index) {
+#if CF_FRONTEND_HOLYC
+    if (!strcmp(argv[*index], "-std=holyc") || !strcmp(argv[*index], "-std=holyc-lang")) {
+        g_cf.holyc_core = !strcmp(argv[*index], "-std=holyc");
+        return CF_FRONTEND_HANDLED;
+    }
+#endif
 #if CF_FRONTEND_V
     if (!strcmp(argv[*index], "--help-v")) {
         fprintf(stderr,
@@ -94,6 +100,9 @@ CfFrontendOption cf_frontend_option(int argc, char **argv, int *index) {
 }
 
 void cf_frontend_help_topics(void) {
+#if CF_FRONTEND_HOLYC
+    fprintf(stderr, "  -std=holyc|holyc-lang  HolyC core or extended syntax (default: holyc-lang)\n");
+#endif
 #if CF_FRONTEND_VALA
     vala_cli_help_topic();
 #endif

@@ -55,7 +55,14 @@ static bool word_in(const char *s, const char *const *words) {
 	return false;
 }
 
-static HcTokenKind word_kind(const char *s) {
+/* Extension words are ordinary identifiers in core HolyC. */
+HcTokenKind hc_extension_word(const char *s) {
+	static const char *const keywords[] = {"alignof", "auto", "continue", "typeof", NULL};
+	if (!strcmp (s, "F32")) return TK_TYPE;
+	return word_in (s, keywords)? TK_KEYWORD: TK_ID;
+}
+
+static HcTokenKind word_kind(Aholyc *cc, const char *s) {
 	static const char *const types[] = {
 		"U0", "I8", "U8", "I16", "U16", "I32", "U32", "I64", "U64",
 		"F64", NULL
@@ -64,7 +71,7 @@ static HcTokenKind word_kind(const char *s) {
 	 * identifiers: existing code commonly uses them as fields or locals. */
 	static const char *const keywords[] = {
 		"_extern", "_import", "argpop", "asm", "break", "case", "catch",
-		"class", "continue", "default", "do", "else", "extern", "for",
+		"class", "default", "do", "else", "extern", "for",
 		"goto", "haserrcode", "if", "import", "interrupt", "lastclass",
 		"lock", "no_warn", "noargpop", "public", "return", "sizeof",
 		"switch", "try", "union", "while", NULL
@@ -75,7 +82,7 @@ static HcTokenKind word_kind(const char *s) {
 	if (word_in (s, keywords)) {
 		return TK_KEYWORD;
 	}
-	return TK_ID;
+	return cc->extensions? hc_extension_word (s): TK_ID;
 }
 
 static int hexval(int c) {
@@ -98,7 +105,13 @@ static int read_escape(const char **pp) {
 	case 'b': v = '\b'; break;
 	case 'f': v = '\f'; break;
 	case 'v': v = '\v'; break;
-	case '0': v = 0; break;
+	case '0': case '1': case '2': case '3':
+	case '4': case '5': case '6': case '7':
+		v = c - '0';
+		for (int i = 1; i < 3 && *p >= '0' && *p <= '7'; i++) {
+			v = 8 * v + (*p++ - '0');
+		}
+		break;
 	case 'x': {
 		v = 0;
 		while (hexval (*p) >= 0) {
@@ -141,6 +154,12 @@ HcToken *hc_tokenize(Aholyc *cc, const char *src, const char *fname) {
 	}
 
 	while (*p) {
+		/* Keep the logical line open across a directive continuation. */
+		if (*p == '\\' && (p[1] == '\n' || (p[1] == '\r' && p[2] == '\n'))) {
+			p += p[1] == '\r'? 3: 2;
+			tz.line++;
+			continue;
+		}
 		if (*p == '\n') { tz.line++; bol = true; space = false; p++; continue; }
 		if (*p == ' ' || *p == '\t' || *p == '\r') { space = true; p++; continue; }
 		if (p[0] == '/' && p[1] == '/') {
@@ -174,7 +193,7 @@ HcToken *hc_tokenize(Aholyc *cc, const char *src, const char *fname) {
 			t->str = hc_xmalloc (cc, t->len + 1);
 			memcpy (t->str, s, t->len);
 			t->str[t->len] = 0;
-			t->kind = word_kind (t->str);
+			t->kind = word_kind (cc, t->str);
 		} else if ((*p >= '0' && *p <= '9') ||
 		           (*p == '.' && p[1] >= '0' && p[1] <= '9')) {
 			/* number: hex, binary, decimal int or float */

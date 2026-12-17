@@ -26,6 +26,7 @@ static const char *skip_comment_space(const char *p, const char *end) {
  * ordinary comment text. */
 void hc_lex_hints_scan_comment(Aholyc *cc, LexHints *pending,
 		const char *start, const char *end, const char *fname, int line) {
+	if (!cc->extensions) return;
 	for (const char *p = start; p < end; p++) {
 		if (*p != '@') {
 			continue;

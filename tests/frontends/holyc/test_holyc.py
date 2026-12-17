@@ -17,8 +17,8 @@ def run(*args, expected="", status=0):
     return proc.stderr
 
 
-def inline(source, **kwargs):
-    return run(CF, "--lang=holyc", "-e", source, **kwargs)
+def inline(source, *opts, **kwargs):
+    return run(CF, "--lang=holyc", *opts, "-e", source, **kwargs)
 
 
 def test_language(tmp):
@@ -92,6 +92,170 @@ def test_language(tmp):
     source.write_text("I64 x = 1;\nNotDeclared;\n")
     err = run(CF, source, status=1)
     assert f"{source}:2: holyc:" in err and "NotDeclared" in err, err
+
+
+def test_dialects(tmp):
+    core, extended = "-std=holyc", "-std=holyc-lang"
+    source = r'''
+        /* @align */ class C { U8 x; I64 y; };
+        #ifdef __HOLYC_LANG__
+        auto n = sizeof(C);
+        I32 Main() { return n; }
+        #else
+        #if defined(__HCC_JIT__) || defined(__HCC_AOT__)
+        Invalid;
+        #endif
+        I64 auto = 1, continue = 2, F32 = 3;
+        I64 typeof(I64 x) { return x; }
+        return typeof(auto + continue + F32) + sizeof(C);
+        #endif
+    '''
+    inline(source, extended, core, status=15)
+    inline(source, core, extended, status=16)
+    inline("I32 Main() { return 7; }", core)
+    inline("I32 Main() { return 7; } return Main;", core, status=7)
+    inline('class IntVec { I64 n; }; IntVec v = {42}; return v.n;', core, status=42)
+    inline('#exe { StreamPrint("return 42;"); }', core, status=42)
+    for src in [
+        "auto n = 1;", "F32 x;", "typeof(1);", "alignof(I64);",
+        "while (0) continue;", "I64 a[2]; for (I64 x : a) ;",
+        "if (I64 x = 1) ;", "if (1; 0) ;", 'extern "c" I32 puts(U8 *);',
+        "class C { I64 x; }; U0 F(C x) {}", "class C {}; U0 (*f)(C);",
+        "#ifjit\n#endif", "#ifaot\n#endif", "#if 0\n#elif 1\n#endif",
+        "#if 1\n#elif 0\n#endif", "#exe { auto n = 1; }",
+        '#exe { StreamPrint("auto n = 1;"); }',
+    ]:
+        assert "requires -std=holyc-lang" in inline(src, core, status=1), src
+    (tmp / "extra.HH").write_text("auto x = 42;")
+    err = inline('#include "extra.HH"', core, "-I", tmp, status=1)
+    assert "extra.HH:1" in err and "requires -std=holyc-lang" in err, err
+    inline('#include "extra.HH"\nreturn x;', extended, "-I", tmp, status=42)
+
+
+def test_holyc_lang(tmp):
+    modes = r'''
+        #ifjit
+        #ifaot
+        Invalid;
+        #endif
+        #ifdef __HCC_JIT__
+        return 11;
+        #endif
+        #else
+        #ifaot
+        #ifdef __HCC_AOT__
+        return 22;
+        #endif
+        #endif
+        #endif
+    '''
+    inline(modes, status=11)
+    run(CF, "--exe", "-o", tmp / "modes", "--lang=hc", "-e", modes)
+    run(tmp / "modes", status=22)
+    inline(r'''
+        #define SIX (2 * \
+                     3)
+        #if 0
+        #ifaot
+        Invalid;
+        #endif
+        #elif defined(SIX) && \
+              SIX == 6
+        return SIX * 7;
+        #elif 1 / 0
+        Invalid;
+        #else
+        Invalid;
+        #endif
+    ''', status=42)
+    inline(r'''
+        auto x = 1, y = 2.5;
+        I32 Narrow() { x++; return 0; }
+        U8 bytes[] = "ab" "c";
+        I16 table[][2] = {{1,2},{3,4}};
+        "%s %s %s %s %s %s\n", typeof(x++), typeof(y), typeof(Narrow()),
+            typeof(&x), typeof(U8 **), typeof("ok");
+        "%d %d %d %d %d %d\n", alignof(F32), alignof(table), sizeof(bytes),
+            sizeof(table[0]), sizeof("a\0b"), x;
+    ''', expected="I64 F64 I32 I64 * U8 ** U8[3]\n4 2 4 4 4 1\n")
+    inline(r'''
+        I64 n = 0;
+        I32 Main() {
+            if (auto n = 4; I64 product = n * 2; product == 8) n++;
+            if (U8 x = 256) return 1; else if (x != 0) return 2;
+            if (n != 0) return 3;
+            do { if (++n < 3) continue; n += 3; } while (n < 3);
+            while (n < 9) { n++; if (n == 7) continue; n++; }
+            for (auto i = 0; i < 5; i++) {
+                switch (i) { case 2: continue; default: break; }
+                n++;
+            }
+            return n;
+        }
+    ''', status=13)
+    inline(r'''
+        U0 Main() { "once\n"; }
+        Main;
+    ''', expected="once\n")
+    inline(r'''
+        class Row { I64 size; I32 *entries; };
+        I32 items[] = {2,3,7,9};
+        Row row = {4, items};
+        I64 calls = 0;
+        auto Next() { calls++; return &row; }
+        I64 sum = 0;
+        for (auto item : Next()) {
+            if (item == 3) continue;
+            if (item == 9) break;
+            sum += item;
+        }
+        for (I32 *p = items; p < items + 2; p++) sum += *p;
+        "%d %d\n", calls, sum;
+    ''', expected="1 14\n")
+    inline(r'''
+        auto ints = IntVecNew(0), floats = FloatVecNew(1), ptrs = PtrVecNew(1);
+        for (auto i = 1; i <= 8; i++) IntVecPush(ints, i);
+        for (auto x : ints) FloatVecPush(floats, x * 0.5);
+        PtrVecPush(ptrs, floats);
+        F64 sum = 0;
+        for (FloatVec *v : ptrs) for (auto f : v) sum += f;
+        "%d %.1f\n", ints->size, sum;
+        IntVecRelease(ints);
+        FloatVecRelease(floats);
+        PtrVecRelease(ptrs);
+    ''', expected="8 18.0\n")
+    inline(r'''
+        class Point { F32 x, y; };
+        Point Move(Point p, F32 dx) { p.x += dx; return p; }
+        Point p = {1.5, 2.5};
+        auto fn = &Move;
+        auto q = fn(p, 2);
+        F32 f = 16777217.0;
+        "%s %d %.1f %.1f %.1f\n", typeof(q), sizeof(p), p.x, q.x, f;
+    ''', expected="Point 8 1.5 3.5 16777216.0\n")
+    inline(r'''
+        U64 count = 1;
+        I64 n = -8;
+        "%ld %lld\n", n >> count, ~count >> 63;
+    ''', expected="-4 1\n")
+    for source, msg in [
+        ("#define ADD(a,b) a+b\n", "function-like macros"),
+        ("auto a;", "initializer"),
+        ("auto F();", "requires a definition"),
+        ("auto F() { return F(); }", "return type"),
+        ("I64 a[];", "requires an initializer"),
+        ("I64 a[2][] = {};", "array bound"),
+        ("I64 a[][1] = {{1,2}};", "too many array"),
+        ("class C { I64 x; }; C c = {1,2};", "too many class"),
+        ("I64 n; for (auto x : n) ;", "range requires"),
+        ("class C { I64 size; }; C c; for (auto x : c) ;", "entries"),
+        ("if (I64 a = 1) ; a++;", "undefined symbol"),
+        ("continue;", "outside of a loop"),
+        ('extern "rust" U0 F();', 'expected "c"'),
+        ('class C { I64 x; }; extern "c" U0 F(C c);', "by pointer"),
+    ]:
+        err = inline(source, status=1)
+        assert msg in err, (source, err)
 
 
 def test_exceptions():
@@ -232,6 +396,9 @@ def test_library():
     assert compile_hc(b"I64 Twice(I64 x) { return 2*x; }") == 0
     twice = ctypes.CFUNCTYPE(ctypes.c_int64, ctypes.c_int64)(lib.cf_get_fn(b"Twice"))
     assert twice(21) == 42
+    assert compile_hc(b"F32 Half(F32 x) { return x / 2.0; }") == 0
+    half = ctypes.CFUNCTYPE(ctypes.c_float, ctypes.c_float)(lib.cf_get_fn(b"Half"))
+    assert half(7.5) == 3.75
     assert compile_hc((EXAMPLES / "inline.HC").read_bytes()) == 0
     add_one = ctypes.CFUNCTYPE(ctypes.c_int64, ctypes.c_int64)(lib.cf_get_fn(b"AddOne"))
     assert add_one(41) == 42
@@ -248,6 +415,8 @@ def test_library():
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         test_language(Path(directory))
+        test_dialects(Path(directory))
+        test_holyc_lang(Path(directory))
         test_exceptions()
         test_exe(Path(directory))
         test_asm(Path(directory))

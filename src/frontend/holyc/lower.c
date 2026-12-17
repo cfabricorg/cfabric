@@ -48,12 +48,19 @@ static uint32_t label_id(HcLower *p, const char *name) {
     return l->id;
 }
 
-static uint8_t fp(HcType *t) { return t->kind == HC_F64 ? FLAG_FLOAT : 0; }
+static uint8_t fp(HcType *t) {
+    if (t->kind != HC_FLOAT) return 0;
+    return t->size == 4 ? FLAG_FLOAT | FLAG_F32 : FLAG_FLOAT;
+}
+
+static uint16_t zero_value(HcLower *p, HcType *t) {
+    return fp(t) ? leaf(p, OP_CONST, fp(t), cf_add_const(0)) : integer(p, 0);
+}
 
 static bool aggregate(HcType *t) { return t->kind == HC_ARRAY || t->kind == HC_CLASS; }
 
 static uint8_t memory(HcType *t) {
-    if (fp(t)) return MEM_F64;
+    if (fp(t)) return t->size == 4 ? MEM_F32 : MEM_F64;
     if (t->kind != HC_INT) return MEM_I64;
     if (t->size == 1) return t->is_unsigned ? MEM_U8 : MEM_I8;
     if (t->size == 2) return t->is_unsigned ? MEM_U16 : MEM_I16;
@@ -63,7 +70,7 @@ static uint8_t memory(HcType *t) {
 
 static CType abi(HcType *t) {
     if (t->kind == HC_VOID) return (CType){.base = TY_VOID};
-    if (fp(t)) return (CType){.base = TY_F64};
+    if (fp(t)) return (CType){.base = t->size == 4 ? TY_F32 : TY_F64};
     if (t->kind != HC_INT) return (CType){.base = TY_U8, .ptr_depth = 1};
     return (CType){.base = t->is_unsigned ? TY_U64 : TY_I64};
 }
@@ -81,14 +88,20 @@ static uint16_t narrow(HcLower *p, HcType *t, uint16_t v) {
                    v, WIRE_NONE, WIRE_NONE, 0);
 }
 
-static uint16_t slot(HcLower *p, bool floating) {
+static uint16_t slot(HcLower *p, uint8_t flags) {
     if (p->core->num_locals >= MAX_LOCALS) cf_die(p->line, "holyc: too many local variables");
-    cf_flop_count(p->core, floating);
-    return cf_add_core_slot(p->core, (FlopSlot){.is_fp = floating});
+    cf_flop_count(p->core, flags != 0);
+    return cf_add_core_slot(p->core, (FlopSlot){.is_fp = flags != 0, .is_f32 = !!(flags & FLAG_F32)});
+}
+
+/* FLAG_F32 alone describes the input of a float-to-int conversion. */
+static uint8_t result_fp(uint16_t v) {
+    uint8_t flags = g_cf.nodes[v].flags;
+    return flags & FLAG_FLOAT ? flags & (FLAG_FLOAT | FLAG_F32) : 0;
 }
 
 static void write_slot(HcLower *p, unsigned id, uint16_t v) {
-    hc_emit(p, OP_FFLOP_WR, g_cf.nodes[v].flags & FLAG_FLOAT, 0, v, WIRE_NONE, WIRE_NONE, id);
+    hc_emit(p, OP_FFLOP_WR, result_fp(v), 0, v, WIRE_NONE, WIRE_NONE, id);
 }
 
 static uint32_t stack_space(HcLower *p, uint32_t size, uint32_t align) {
@@ -134,6 +147,8 @@ static bool in_slot(HcObj *v) {
 }
 
 uint16_t hc_address(HcLower *p, HcObj *v) {
+    /* A class parameter is the address of the caller's private copy. */
+    if (v->is_param && v->ty->kind == HC_CLASS) return leaf(p, OP_FFLOP_RD, 0, v->id);
     if (v->is_global && !v->allocated) global(p, v);
     if (v->is_extern)
         return hc_emit(p, OP_EXTERN_CALL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, v->id);
@@ -167,7 +182,7 @@ static uint16_t external(HcLower *p, const char *name, CType ret, int count,
         ExternFn *e = &g_cf.externs[i];
         if (strcmp(e->name, name)) continue;
         if (e->is_var || e->num_params != count || e->is_variadic != variadic ||
-            ty_is_float(e->ret_type) != ty_is_float(ret))
+            ty_is_float(e->ret_type) != ty_is_float(ret) || ty_is_f32(e->ret_type) != ty_is_f32(ret))
             cf_die(p->line, "holyc: conflicting imports for '%s'", name);
         return i;
     }
@@ -238,8 +253,9 @@ static uint16_t call(HcLower *p, uint8_t code, int id, uint8_t flags, uint16_t t
                      uint16_t *args, int count, int fixed) {
     uint8_t gp = 0, floats = 0;
     for (int i = 0; i < count; i++) {
-        uint8_t f = g_cf.nodes[args[i]].flags & FLAG_FLOAT;
-        uint16_t arg = hc_emit(p, OP_ARG, f, f ? floats++ : gp++, args[i], WIRE_NONE, WIRE_NONE, 8);
+        uint8_t f = result_fp(args[i]);
+        uint16_t arg = hc_emit(p, OP_ARG, f, f ? floats++ : gp++, args[i], WIRE_NONE, WIRE_NONE,
+                               f & FLAG_F32 ? 4 : 8);
         g_cf.nodes[arg].next = i < fixed ? UINT16_MAX : i - fixed;
     }
     uint16_t result = hc_emit(p, code, flags, count, target, WIRE_NONE, WIRE_NONE, id);
@@ -353,7 +369,8 @@ static uint16_t invoke(HcLower *p, HcNode *n) {
         }
     }
     uint8_t code = !fn ? OP_CALL_IND : fn->is_extern ? OP_EXTERN_CALL : OP_CORE_CALL;
-    int id = fn ? declare(p, fn) : n->ty->kind == HC_VOID ? 0 : fp(n->ty) ? 2 : 1;
+    int id = fn ? declare(p, fn) : n->ty->kind == HC_VOID ? 0 :
+             (fp(n->ty) & FLAG_F32) ? 3 : fp(n->ty) ? 2 : 1;
     uint16_t v = call(p, code, id, fp(n->ty), target, args, count, fixed);
     if (fn ? fn->can_throw : p->indirect_throws)
         propagate(p, load(p, p->pending->ty, hc_address(p, p->pending)));
@@ -388,7 +405,8 @@ static uint16_t binary(HcLower *p, HcNode *n) {
         bool unsig = lt->is_unsigned || rt->is_unsigned || lt->kind == HC_PTR || rt->kind == HC_PTR;
         int cc = n->kind == ND_EQ ? CC_EQ : n->kind == ND_NE ? CC_NE :
                  n->kind == ND_LT ? (unsig ? CC_LO : CC_LT) : (unsig ? CC_LS : CC_LE);
-        return hc_emit(p, fp(lt) ? OP_FCMP : OP_CMP, FLAG_PURE | FLAG_BOOL, cc, a, b, WIRE_NONE, 0);
+        return hc_emit(p, fp(lt) ? OP_FCMP : OP_CMP, FLAG_PURE | FLAG_BOOL | (fp(lt) & FLAG_F32),
+                       cc, a, b, WIRE_NONE, 0);
     }
     if (n->kind == ND_LOGXOR) {
         a = op(p, OP_LNOT, a, WIRE_NONE);
@@ -414,7 +432,7 @@ static uint16_t binary(HcLower *p, HcNode *n) {
     static const uint8_t fops[] = {
         [ND_ADD] = OP_FADD, [ND_SUB] = OP_FSUB, [ND_MUL] = OP_FMUL, [ND_DIV] = OP_FDIV,
     };
-    if (fp(n->ty)) return hc_emit(p, fops[n->kind], FLAG_PURE | FLAG_FLOAT, 0, a, b, WIRE_NONE, 0);
+    if (fp(n->ty)) return hc_emit(p, fops[n->kind], FLAG_PURE | fp(n->ty), 0, a, b, WIRE_NONE, 0);
     uint8_t code = ops[n->kind];
     if (u && code == OP_SDIV) code = OP_UDIV;
     if (u && code == OP_SMOD) code = OP_UMOD;
@@ -432,11 +450,16 @@ static uint16_t cast(HcLower *p, HcNode *n) {
         hc_emit(p, OP_MEM_ST, fp(from), fp(from) ? MEM_F64 : MEM_I64, addr, WIRE_NONE, v, 0);
         v = hc_emit(p, OP_MEM_LD, FLAG_PURE | fp(to), fp(to) ? MEM_F64 : MEM_I64,
                     addr, WIRE_NONE, WIRE_NONE, 0);
-    } else if (fp(to) && !fp(from)) {
-        return hc_emit(p, from->is_unsigned ? OP_UTOF : OP_ITOF, FLAG_PURE | FLAG_FLOAT,
+    } else if (fp(to) && fp(from)) {
+        if (to->size == from->size) return v;
+        return hc_emit(p, to->size == 4 ? OP_F64_TO_F32 : OP_F32_TO_F64, FLAG_PURE | fp(to),
                        0, v, WIRE_NONE, WIRE_NONE, 0);
-    } else if (!fp(to) && fp(from)) {
-        v = op(p, to->is_unsigned ? OP_FTOU : OP_FTOI, v, WIRE_NONE);
+    } else if (fp(to)) {
+        return hc_emit(p, from->is_unsigned ? OP_UTOF : OP_ITOF, FLAG_PURE | fp(to),
+                       0, v, WIRE_NONE, WIRE_NONE, 0);
+    } else if (fp(from)) {
+        v = hc_emit(p, to->is_unsigned ? OP_FTOU : OP_FTOI, FLAG_PURE | (fp(from) & FLAG_F32),
+                    0, v, WIRE_NONE, WIRE_NONE, 0);
     }
     return narrow(p, to, v);
 }
@@ -490,8 +513,7 @@ static uint16_t value(HcLower *p, HcNode *n) {
 
 static void emit_return(HcLower *p, HcNode *n) {
     HcType *ret = p->function->ty->base;
-    uint16_t v = n ? value(p, n) : ret->kind == HC_VOID ? WIRE_NONE :
-                 fp(ret) ? real(p, 0) : integer(p, 0);
+    uint16_t v = n ? value(p, n) : ret->kind == HC_VOID ? WIRE_NONE : zero_value(p, ret);
     if (v != WIRE_NONE) v = narrow(p, ret, v);
     hc_emit(p, OP_RET, fp(ret), 0, v, WIRE_NONE, WIRE_NONE, 0);
 }
@@ -530,6 +552,7 @@ static void statement(HcLower *p, HcNode *n) {
         mark(p, loop);
         if (n->kind != ND_DOWHILE && n->cond) branch(p, OP_BRZ, value(p, n->cond), done);
         statement(p, n->then);
+        if (n->label) mark(p, label_id(p, n->label));
         statement(p, n->inc);
         if (n->kind == ND_DOWHILE) branch(p, OP_BRNZ, value(p, n->cond), loop);
         else branch(p, OP_JMP, WIRE_NONE, loop);
@@ -583,6 +606,7 @@ static void function(HcLower *p, HcObj *fn) {
         return;
     }
     for (HcObj *a = fn->params; a; a = a->next) {
+        if (a->ty->kind == HC_CLASS) continue;
         uint16_t v = leaf(p, OP_FFLOP_RD, fp(a->ty), a->id);
         if (fn == p->program->startup) {
             /* The hosted main includes argv[0]. HolyC receives only user arguments. */
@@ -599,7 +623,7 @@ static void function(HcLower *p, HcObj *fn) {
     for (HcObj *v = fn->locals; v; v = v->next) {
         if (in_slot(v)) {
             v->id = slot(p, fp(v->ty));
-            write_slot(p, v->id, fp(v->ty) ? real(p, 0) : integer(p, 0));
+            write_slot(p, v->id, zero_value(p, v->ty));
         } else {
             local_storage(p, v);
             uint16_t addr = hc_address(p, v);

@@ -6,6 +6,9 @@
 static const char prelude[] =
 #include "holyc_prelude.inc"
 ;
+static const char extensions[] =
+#include "holyc_extensions.inc"
+;
 
 /* All tokens, types and trees die together, including on cf_die's longjmp. */
 static uint64_t arena[32 * 1024 * 1024 / sizeof(uint64_t)];
@@ -84,7 +87,16 @@ void hc_error_tok(Aholyc *cc, HcToken *t, const char *fmt, ...) {
     cf_micro_diag_v_error_at(t ? t->line : 0, 0, fmt, ap);
 }
 
+void hc_require_extension(Aholyc *cc, HcToken *tok, const char *feature) {
+    if (!cc->extensions) hc_error_tok(cc, tok, "%s requires -std=holyc-lang", feature);
+}
+
 static void target_macros(Aholyc *cc) {
+    if (cc->extensions) {
+        bool jit = cf_jit_preinit_scalars() && g_cf.target_os == HOST_OS;
+        hc_lex_define(cc, "__HOLYC_LANG__", "1");
+        hc_lex_define(cc, jit ? "__HCC_JIT__" : "__HCC_AOT__", "1");
+    }
     /* Source generators may need to distinguish their host instructions
      * from the instructions of the code they generate. */
     hc_lex_define(cc, HOST_ARCH == ARCH_ARM64 ? "IS_HOST_ARM_64" :
@@ -110,13 +122,17 @@ void holyc_compile_pipeline(const char *source, const char *path) {
     if (!path) path = "<inline>";
     g_cf.diagnostic_file = path;
     cf_micro_diag_set_source("holyc", path, source);
-    Aholyc cc = {.cwd = ".", .pp_depth = 1};
+    Aholyc cc = {.cwd = ".", .pp_depth = 1, .extensions = !g_cf.holyc_core};
     cc.use_asm = !(g_cf.cli_flags & CLI_VERILOG) &&
         (cf_abi_arch() == ARCH_ARM64 || cf_abi_arch() == ARCH_X64 || cf_abi_arch() == ARCH_RV64);
     target_macros(&cc);
     for (uint32_t i = g_cf.inc_dir_count; i; i--)
         hc_lex_add_include_dir(&cc, g_cf.inc_dirs[i - 1]);
     cc.prelude = hc_lex_preprocess(&cc, hc_tokenize(&cc, prelude, "<prelude>"));
+    if (cc.extensions) {
+        HcToken *extra = hc_lex_preprocess(&cc, hc_tokenize(&cc, extensions, "<prelude>"));
+        cc.prelude = hc_token_join(cc.prelude, extra);
+    }
     for (uint32_t i = 0; i < g_cf.cli_def_count; i++)
         hc_lex_define(&cc, g_cf.cli_defs_name[i], g_cf.cli_defs_val[i]);
     cc.pp_depth = 0;

@@ -188,13 +188,15 @@ build/.cflags: FORCE | build
 
 # Embed the HolyC prelude so installed compilers need no source tree.
 build/holyc_prelude.inc build_x64/holyc_prelude.inc: src/frontend/holyc/prelude.hc
+build/holyc_extensions.inc build_x64/holyc_extensions.inc: src/frontend/holyc/extensions.hc
 build/holyc_exe.inc build_x64/holyc_exe.inc: src/frontend/holyc/exe.hc
-build/holyc_prelude.inc build_x64/holyc_prelude.inc build/holyc_exe.inc build_x64/holyc_exe.inc:
+HOLYC_INCLUDES = holyc_prelude.inc holyc_extensions.inc holyc_exe.inc
+$(addprefix build/,$(HOLYC_INCLUDES)) $(addprefix build_x64/,$(HOLYC_INCLUDES)):
 	@mkdir -p $(dir $@)
 	@sed 's/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$$/\\n"/' $< > $@
-build/frontend/holyc/holyc.o: build/holyc_prelude.inc
+build/frontend/holyc/holyc.o: build/holyc_prelude.inc build/holyc_extensions.inc
 build/frontend/holyc/exe.o: build/holyc_exe.inc
-build_x64/frontend/holyc/holyc.o: build_x64/holyc_prelude.inc
+build_x64/frontend/holyc/holyc.o: build_x64/holyc_prelude.inc build_x64/holyc_extensions.inc
 build_x64/frontend/holyc/exe.o: build_x64/holyc_exe.inc
 
 build/%.o: src/%.c src/ir/cfabric_ir.h include/cfabric.h build/.cflags | build
@@ -645,6 +647,12 @@ AHOLYC_ROOT ?= ../aholyc
 test-holyc-upstream: $(TARGET)
 	$(if $(filter holyc,$(FRONTENDS)),,$(error test-holyc-upstream requires the HolyC frontend in FRONTENDS))
 	python3 tests/frontends/holyc/run_upstream.py "$(AHOLYC_ROOT)" $(if $(filter c,$(FRONTENDS)),--with-c)
+
+HOLYC_LANG_ROOT ?= ../holyc-lang
+.PHONY: test-holyc-lang
+test-holyc-lang: $(TARGET)
+	$(if $(filter holyc,$(FRONTENDS)),,$(error test-holyc-lang requires the HolyC frontend in FRONTENDS))
+	python3 tests/frontends/holyc/run_holyc_lang.py "$(HOLYC_LANG_ROOT)"
 
 # Lisp source through the compiler: compile-time reader, native JIT, Verilog HLS.
 test-lisp: all

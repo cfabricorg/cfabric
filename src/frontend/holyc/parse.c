@@ -15,7 +15,8 @@ static const HcType ty_i32_ = { .kind = HC_INT, .size = 4, .align = 4 };
 static const HcType ty_u32_ = { .kind = HC_INT, .size = 4, .align = 4, .is_unsigned = true };
 static const HcType ty_i64_ = { .kind = HC_INT, .size = 8, .align = 8 };
 static const HcType ty_u64_ = { .kind = HC_INT, .size = 8, .align = 8, .is_unsigned = true };
-static const HcType ty_f64_ = { .kind = HC_F64, .size = 8, .align = 8 };
+static const HcType ty_f32_ = { .kind = HC_FLOAT, .size = 4, .align = 4 };
+static const HcType ty_f64_ = { .kind = HC_FLOAT, .size = 8, .align = 8 };
 
 /* HcType links predate const-qualified AST types. These private aliases are
  * read-only; declaration hints always copy before modifying a primitive. */
@@ -28,6 +29,7 @@ static HcType *const ty_i32 = (HcType *)(const void *)&ty_i32_;
 static HcType *const ty_u32 = (HcType *)(const void *)&ty_u32_;
 static HcType *const ty_i64 = (HcType *)(const void *)&ty_i64_;
 static HcType *const ty_u64 = (HcType *)(const void *)&ty_u64_;
+static HcType *const ty_f32 = (HcType *)(const void *)&ty_f32_;
 static HcType *const ty_f64 = (HcType *)(const void *)&ty_f64_;
 
 static HcType *new_type(Aholyc *cc, HcTypeKind k, int size, int align) {
@@ -97,11 +99,12 @@ typedef struct {
 	HcProgram *prog;
 	HcObj *cur_fn, *fn_locals, *funcs_tail, *globals_tail;
 	char *break_label;
+	HcNode *loop;
 	ClassEnt *classes;
 	LabelRef *fn_labels;
 	AholyAsm *asm_tail;
 	int uid_counter, label_counter, asm_counter, class_dol_offset;
-	bool in_class_body, align_hints;
+	bool in_class_body, align_hints, script;
 } Parser;
 
 /* '$$' inside a class/union body is the offset where the next member will
@@ -430,7 +433,7 @@ static void require_nonnull(Parser *ps, HcType *dst, HcNode *src, HcToken *tok,
 	}
 }
 
-/* value type after loading: everything widens to 64-bit */
+/* Integer arithmetic widens to 64 bits. Arrays decay to pointers. */
 static HcType *value_type(Aholyc *cc, HcType *ty) {
 	if (ty->kind == HC_INT) {
 		return ty->is_unsigned? ty_u64: ty_i64;
@@ -459,21 +462,39 @@ static HcNode *to_bool(Parser *ps, HcNode *n) {
 	if (n->ty->kind == HC_PTR && n->ty->nonnull) {
 		hc_warn_tok (ps->cc, n->tok, "null check on @nonnull pointer is always true");
 	}
-	if (n->ty->kind == HC_F64) {
+	if (n->ty->kind == HC_FLOAT) {
 		return new_binary (ps, ND_NE, n, new_fnum (0.0, n->tok), n->tok);
 	}
 	return n;
 }
 
 static HcNode *to_f64(HcNode *n) {
-	return n->ty->kind == HC_F64? n: new_cast (n, ty_f64);
+	return new_cast (n, ty_f64);
 }
 
 static HcNode *to_int(HcNode *n) {
-	if (n->ty->kind == HC_F64) {
+	if (n->ty->kind == HC_FLOAT) {
 		return new_cast (n, ty_i64);
 	}
 	return n;
+}
+
+/* Numeric conversions at storage and call boundaries. Postfix casts have
+ * their own bit-preserving rule for the 64-bit variadic slots. */
+static HcNode *convert_float(HcNode *n, HcType *dst) {
+	if (dst->kind == HC_FLOAT) return new_cast (n, dst);
+	if (dst->kind == HC_PTR) return to_int (n);
+	if (n->ty->kind == HC_FLOAT && dst->kind == HC_INT) {
+		return new_cast (n, dst->is_unsigned && dst->size == 8? ty_u64: ty_i64);
+	}
+	return n;
+}
+
+static HcType *float_operands(HcNode **lhs, HcNode **rhs) {
+	HcType *ty = (*lhs)->ty == ty_f64 || (*rhs)->ty == ty_f64? ty_f64: ty_f32;
+	*lhs = new_cast (*lhs, ty);
+	*rhs = new_cast (*rhs, ty);
+	return ty;
 }
 
 static HcNode *new_binary(Parser *ps, HcNodeKind kind, HcNode *lhs, HcNode *rhs, HcToken *tok) {
@@ -502,10 +523,8 @@ static HcNode *new_binary(Parser *ps, HcNodeKind kind, HcNode *lhs, HcNode *rhs,
 		/* FALLTHRU */
 	case ND_MUL:
 	case ND_DIV:
-		if (lhs->ty->kind == HC_F64 || rhs->ty->kind == HC_F64) {
-			lhs = to_f64 (lhs);
-			rhs = to_f64 (rhs);
-			n->ty = ty_f64;
+		if (lhs->ty->kind == HC_FLOAT || rhs->ty->kind == HC_FLOAT) {
+			n->ty = float_operands (&lhs, &rhs);
 		} else {
 			n->ty = (value_type (ps->cc, lhs->ty)->is_unsigned ||
 			         value_type (ps->cc, rhs->ty)->is_unsigned)? ty_u64: ty_i64;
@@ -515,12 +534,16 @@ static HcNode *new_binary(Parser *ps, HcNodeKind kind, HcNode *lhs, HcNode *rhs,
 	case ND_AND:
 	case ND_OR:
 	case ND_XOR:
-	case ND_SHL:
-	case ND_SHR:
 		lhs = to_int (lhs);
 		rhs = to_int (rhs);
 		n->ty = (value_type (ps->cc, lhs->ty)->is_unsigned ||
 		         value_type (ps->cc, rhs->ty)->is_unsigned)? ty_u64: ty_i64;
+		break;
+	case ND_SHL:
+	case ND_SHR:
+		lhs = to_int (lhs);
+		rhs = to_int (rhs);
+		n->ty = lhs->ty->is_unsigned? ty_u64: ty_i64;
 		break;
 	case ND_POW:
 		lhs = to_f64 (lhs);
@@ -537,9 +560,8 @@ static HcNode *new_binary(Parser *ps, HcNodeKind kind, HcNode *lhs, HcNode *rhs,
 		/* FALLTHRU */
 	case ND_LT:
 	case ND_LE:
-		if (lhs->ty->kind == HC_F64 || rhs->ty->kind == HC_F64) {
-			lhs = to_f64 (lhs);
-			rhs = to_f64 (rhs);
+		if (lhs->ty->kind == HC_FLOAT || rhs->ty->kind == HC_FLOAT) {
+			float_operands (&lhs, &rhs);
 		}
 		n->ty = ty_i64;
 		break;
@@ -570,7 +592,7 @@ static HcNode *new_unary(Parser *ps, HcNodeKind kind, HcNode *lhs, HcToken *tok)
 	}
 	switch (kind) {
 	case ND_NEG:
-		n->ty = lhs->ty->kind == HC_F64? ty_f64: ty_i64;
+		n->ty = lhs->ty->kind == HC_FLOAT? lhs->ty: ty_i64;
 		break;
 	case ND_NOT:
 		n->lhs = to_bool (ps, rvalize (lhs));
@@ -578,7 +600,7 @@ static HcNode *new_unary(Parser *ps, HcNodeKind kind, HcNode *lhs, HcToken *tok)
 		break;
 	case ND_BITNOT:
 		n->lhs = to_int (rvalize (lhs));
-		n->ty = ty_i64;
+		n->ty = n->lhs->ty->is_unsigned? ty_u64: ty_i64;
 		break;
 	default:
 		n->ty = ty_i64;
@@ -600,8 +622,8 @@ static bool same_type(HcType *a, HcType *b) {
 	}
 	switch (a->kind) {
 	case HC_VOID:
-	case HC_F64:
 		return true;
+	case HC_FLOAT:
 	case HC_INT:
 		return a->size == b->size && a->is_unsigned == b->is_unsigned;
 	case HC_PTR:
@@ -656,15 +678,9 @@ static HcNode *new_assign(Parser *ps, HcNode *lhs, HcNode *rhs, HcToken *tok) {
 	rhs = rvalize (rhs);
 	require_nonnull (ps, lhs->ty, rhs, tok, "assignment");
 	require_fnptr_compat (ps, lhs->ty, rhs, tok);
-	/* implicit conversion to stored type */
-	if (lhs->ty->kind == HC_F64 && rhs->ty->kind != HC_F64) {
-		rhs = new_cast (rhs, ty_f64);
-	} else if (lhs->ty->kind == HC_INT && rhs->ty->kind == HC_F64) {
-		rhs = new_cast (rhs, ty_i64);
-	}
 	HcNode *n = new_node (ND_ASSIGN, tok);
 	n->lhs = lhs;
-	n->rhs = rhs;
+	n->rhs = convert_float (rhs, lhs->ty);
 	n->ty = value_type (ps->cc, lhs->ty);
 	return n;
 }
@@ -681,6 +697,7 @@ static HcType *builtin_type(const char *s) {
 	if (!strcmp (s, "U32")) return ty_u32;
 	if (!strcmp (s, "I64")) return ty_i64;
 	if (!strcmp (s, "U64")) return ty_u64;
+	if (!strcmp (s, "F32")) return ty_f32;
 	if (!strcmp (s, "F64")) return ty_f64;
 	return NULL;
 }
@@ -694,13 +711,16 @@ static HcType *find_func_type(Parser *ps, HcToken *t) {
 		return NULL;
 	}
 	HcObj *fn = find_func (ps, t->str);
+	if (fn && !fn->ty->base) {
+		hc_error_tok (ps->cc, t, "auto return type of %s is not yet known", fn->name);
+	}
 	return fn? fn->ty: NULL;
 }
 
 /* builtin, class, or function-name type at token t; NULL if none */
 static HcType *type_at(Parser *ps, HcToken *t) {
 	if (!t->str) return NULL;
-	HcType *ty = builtin_type (t->str);
+	HcType *ty = t->kind == TK_TYPE? builtin_type (t->str): NULL;
 	if (!ty) {
 		ty = find_class (ps, t->str);
 	}
@@ -731,8 +751,56 @@ static HcType *parse_typespec(Parser *ps) {
 	return ty;
 }
 
+static bool is_auto(Parser *ps) {
+	return ps->tk->kind == TK_KEYWORD && is_kw (ps, "auto");
+}
+
+static bool starts_decl(Parser *ps) {
+	return is_auto (ps) || is_type_start (ps, ps->tk);
+}
+
+/* A non-null expression (e.g. &local) does not impose a non-null
+ * contract on a mutable auto variable or an inferred return type. */
+static HcType *inferred_type(Parser *ps, HcNode *value) {
+	HcType *ty = value->ty;
+	if (ty->kind == HC_VOID) {
+		hc_error_tok (ps->cc, value->tok, "cannot infer auto from a U0 expression");
+	}
+	return ty->nonnull? ptr_to (ps->cc, ty->base): ty;
+}
+
 static int64_t eval_const(Parser *ps, HcNode *n);
 static HcNode *expr(Parser *ps);
+static HcNode *comma_expr(Parser *ps);
+
+/* The leftmost dimension is the outermost array. Only this bound may be
+ * omitted, and only for a parameter or an initialized object. */
+static HcType *array_suffix(Parser *ps, HcType *base, bool *infer) {
+	int64_t lengths[64];
+	int count = 0;
+	while (eat (ps, "[")) {
+		if (count == 64) hc_error_tok (ps->cc, ps->tk, "too many array dimensions");
+		if (is_punct (ps, "]")) {
+			if (count || !infer) hc_error_tok (ps->cc, ps->tk, "expected array bound");
+			*infer = true;
+			lengths[count++] = 0;
+		} else {
+			lengths[count++] = eval_const (ps, comma_expr (ps));
+		}
+		expect (ps, "]");
+	}
+	while (count) base = array_of (ps->cc, base, lengths[--count]);
+	return base;
+}
+
+static HcType *parameter_type(Parser *ps, HcType *ty) {
+	if (!is_punct (ps, "[")) {
+		if (ty->kind == HC_CLASS) hc_require_extension (ps->cc, ps->tk, "class parameter by value");
+		return ty;
+	}
+	bool omitted = false;
+	return ptr_to (ps->cc, array_suffix (ps, ty, &omitted)->base);
+}
 
 /* Parse the parameter portion of a function-pointer type.  Unlike HcObj's
  * parameter list for a function definition, this only retains ABI-relevant
@@ -778,7 +846,7 @@ static void parse_funcptr_params(Parser *ps, HcType *fnty) {
 		}
 		HcType *ty = parse_typespec (ps);
 		/* As with ordinary declarations, (U0) is the explicit no-args form. */
-		if (ty == ty_u0 && is_punct (ps, ")") && n == 0) {
+		if (ty == ty_u0 && is_punct (ps, ")") && n == returns_class (fnty)) {
 			hinted_type (ps, ty, hint);
 			break;
 		}
@@ -793,22 +861,11 @@ static void parse_funcptr_params(Parser *ps, HcType *fnty) {
 				"function-pointer parameter name", true);
 		}
 		(void)pname;
-		while (eat (ps, "[")) {
-			/* Array parameters decay to pointers; the bound is documentary. */
-			if (!is_punct (ps, "]")) {
-				eval_const (ps, expr (ps));
-			}
-			expect (ps, "]");
-			ty = ptr_to (ps->cc, ty);
-		}
+		ty = parameter_type (ps, ty);
 		ty = hinted_nonnull_type (ps, ty, nonnull_hint);
 		if (ty->kind == HC_VOID) {
 			hc_error_tok (ps->cc, ps->tk,
 				"U0 must be the only function-pointer parameter");
-		}
-		if (ty->kind == HC_CLASS) {
-			hc_error_tok (ps->cc, ps->tk,
-				"class values cannot be parameters; pass a pointer");
 		}
 		if (n >= 250) {
 			hc_error_tok (ps->cc, ps->tk, "too many function-pointer parameters");
@@ -889,7 +946,6 @@ static int64_t eval_const(Parser *ps, HcNode *n) {
 /* ---------------------------------------------------------- expressions */
 
 static HcNode *expr(Parser *ps);        /* assignment level */
-static HcNode *comma_expr(Parser *ps);
 static HcNode *unary(Parser *ps);
 static HcNode *stmt(Parser *ps);
 static HcNode *block_stmt(Parser *ps);
@@ -915,7 +971,7 @@ static const char *holyc_type_name(HcType *ty) {
 	}
 	switch (ty->kind) {
 	case HC_CLASS: return ty->name;
-	case HC_F64: return "F64";
+	case HC_FLOAT: return ty == ty_f32? "F32": "F64";
 	case HC_VOID: return "U0";
 	case HC_INT: {
 		static const char *const names[2][4] = {
@@ -927,6 +983,32 @@ static const char *holyc_type_name(HcType *ty) {
 	}
 	default: return "U0";
 	}
+}
+
+/* Unlike lastclass, typeof keeps the pointer depth and array extent.
+ * holyc-lang spells array extents in bytes. */
+static char *type_string(Parser *ps, HcType *ty) {
+	int stars = 0;
+	while (ty->kind == HC_PTR) {
+		stars++;
+		ty = ty->base;
+	}
+	char *name;
+	if (ty->kind == HC_ARRAY) {
+		name = hc_xasprintf (ps->cc, "%s[%d]", type_string (ps, ty->base), ty->size);
+	} else if (ty->kind == HC_FUNC) {
+		name = hc_xasprintf (ps->cc, "<fn> %s", type_string (ps, ty->base));
+	} else {
+		name = hc_xstrdup (ps->cc, holyc_type_name (ty));
+	}
+	if (!stars) return name;
+	size_t len = strlen (name);
+	char *s = hc_xmalloc (ps->cc, len + stars + 2);
+	memcpy (s, name, len);
+	s[len] = ' ';
+	memset (s + len + 1, '*', stars);
+	s[len + stars + 1] = 0;
+	return s;
 }
 
 /* Build a direct call to a runtime/prelude function by name. */
@@ -958,10 +1040,29 @@ static HcNode *sret_result(Parser *ps, HcNode *call, HcType *cls) {
 	return d;
 }
 
+/* Like class results, class arguments use caller-owned storage. Copy while
+ * evaluating the argument so subsequent arguments cannot change its value. */
+static HcNode *call_argument(Parser *ps, HcType *ty, HcNode *arg, HcToken *tok) {
+	require_nonnull (ps, ty, arg, tok, "parameter");
+	require_fnptr_compat (ps, ty, arg, tok);
+	if (ty->kind == HC_CLASS) {
+		if (!ty->size || arg->ty != ty) {
+			hc_error_tok (ps->cc, tok, "expected a value of class %s", ty->name);
+		}
+		HcNode *tmp = new_var_node (new_temp (ps, ty), tok);
+		return new_assign (ps, tmp, arg, tok);
+	}
+	return convert_float (arg, ty);
+}
+
 static HcNode *make_call(Parser *ps, HcObj *fn, HcNode *args, int nargs, HcToken *tok) {
+	if (ps->cur_fn == ps->prog->startup && !strcmp (fn->name, "Main")) ps->script = true;
 	HcNode *n = new_node (ND_CALL, tok);
 	n->func = fn;
-	n->ty = value_type (ps->cc, fn->ty->base? fn->ty->base: ty_i64);
+	if (!fn->ty->base) {
+		hc_error_tok (ps->cc, tok, "cannot call %s before its auto return type is known", fn->name);
+	}
+	n->ty = fn->ty->base;
 	if (returns_class (fn->ty)) {
 		args = sret_args (ps, fn->ty->base, args, tok);
 	}
@@ -1000,24 +1101,17 @@ static HcNode *make_call(Parser *ps, HcObj *fn, HcNode *args, int nargs, HcToken
 			}
 		}
 		a = rvalize (a);
-		require_nonnull (ps, p->ty, a, tok, "parameter");
-		require_fnptr_compat (ps, p->ty, a, tok);
 		prev_ty = a->ty; /* lastclass sees the arg's own type, pre-conversion */
-		/* convert to param type */
-		if (p->ty->kind == HC_F64 && a->ty->kind != HC_F64) {
-			a = new_cast (a, ty_f64);
-		} else if (p->ty->kind != HC_F64 && p->ty->kind != HC_CLASS && a->ty->kind == HC_F64) {
-			a = new_cast (a, ty_i64);
-		}
-		argv[i] = a;
+		argv[i] = call_argument (ps, p->ty, a, tok);
 	}
 	nfixed = fn->nparams;
-	/* variadic extras keep their own types (F64 slots bit-copied) */
+	/* Both C varargs and HolyC's 64-bit slots promote F32 extras to F64. */
 	for (i = fn->nparams; i < argc; i++) {
 		if (argv[i]->kind == ND_NOP) {
 			hc_error_tok (ps->cc, tok, "empty variadic argument");
 		}
 		argv[i] = rvalize (argv[i]);
+		if (argv[i]->ty == ty_f32) argv[i] = to_f64 (argv[i]);
 	}
 	int total = fn->is_variadic? argc: fn->nparams;
 	if (total < fn->nparams) {
@@ -1050,7 +1144,7 @@ static HcNode *make_indirect_call(Parser *ps, HcNode *callee, HcNode *args, HcTo
 	if (callee->ty->kind == HC_PTR && callee->ty->base && callee->ty->base->kind == HC_FUNC) {
 		fnty = callee->ty->base;
 	}
-	n->ty = fnty && fnty->base? value_type (ps->cc, fnty->base): ty_i64;
+	n->ty = fnty && fnty->base? fnty->base: ty_i64;
 	if (returns_class (fnty)) {
 		args = sret_args (ps, fnty->base, args, tok);
 	}
@@ -1083,18 +1177,11 @@ static HcNode *make_indirect_call(Parser *ps, HcNode *callee, HcNode *args, HcTo
 	for (int i = 0; i < fnty->nparams; i++) {
 		HcNode *a = rvalize (argv[i]);
 		HcType *pty = fnty->params[i];
-		require_nonnull (ps, pty, a, tok, "parameter");
-		require_fnptr_compat (ps, pty, a, tok);
-		if (pty->kind == HC_F64 && a->ty->kind != HC_F64) {
-			a = new_cast (a, ty_f64);
-		} else if (pty->kind != HC_F64 && pty->kind != HC_CLASS &&
-				a->ty->kind == HC_F64) {
-			a = new_cast (a, ty_i64);
-		}
-		argv[i] = a;
+		argv[i] = call_argument (ps, pty, a, tok);
 	}
 	for (int i = fnty->nparams; i < argc; i++) {
 		argv[i] = rvalize (argv[i]);
+		if (argv[i]->ty == ty_f32) argv[i] = to_f64 (argv[i]);
 	}
 	HcNode head = {0};
 	HcNode *cur = &head;
@@ -1175,21 +1262,30 @@ static HcNode *primary(Parser *ps) {
 		ps->tk = q;
 		return new_str_node (ps, buf, len, t);
 	}
-	if (is_kw (ps, "sizeof")) {
+	if (t->kind == TK_KEYWORD &&
+	    (is_kw (ps, "sizeof") || is_kw (ps, "alignof") || is_kw (ps, "typeof"))) {
 		ps->tk = ps->tk->next;
 		bool paren = eat (ps, "(");
-		HcNode *n;
+		HcType *ty;
 		if (paren && is_type_start (ps, ps->tk)) {
-			HcType *ty = parse_typespec (ps);
-			n = new_num (ty->size, t);
+			ty = array_suffix (ps, parse_typespec (ps), NULL);
 		} else {
+			/* No runtime storage is needed for temporaries in an unevaluated operand. */
+			HcObj *locals = ps->fn_locals;
+			bool script = ps->script;
 			HcNode *e = paren? comma_expr (ps): unary (ps);
-			n = new_num (e->ty->size, t);
+			ps->fn_locals = locals;
+			ps->script = script;
+			ty = e->ty;
+			if (e->kind == ND_STR) ty = array_of (ps->cc, ty_u8, e->str_len + 1);
+			if (e->kind == ND_NUM && e->tok->kind == TK_CHR && e->tok->len == 1) ty = ty_u8;
 		}
-		if (paren) {
-			expect (ps, ")");
+		if (paren) expect (ps, ")");
+		if (!strcmp (t->str, "typeof")) {
+			char *name = type_string (ps, ty);
+			return new_str_node (ps, name, strlen (name), t);
 		}
-		return n;
+		return new_num (!strcmp (t->str, "alignof")? ty->align: ty->size, t);
 	}
 	if (is_kw (ps, "offset")) {
 		ps->tk = ps->tk->next;
@@ -1237,6 +1333,7 @@ static HcNode *primary(Parser *ps) {
 			/* paren-less call: Dir; Ret = F; etc. */
 			return make_call (ps, fn, NULL, 0, t);
 		}
+		if (hc_extension_word (t->str) != TK_ID) hc_require_extension (ps->cc, t, t->str);
 		hc_error_tok (ps->cc, t, "undefined symbol '%s'", t->str);
 	}
 	hc_error_tok (ps->cc, t, "expected an expression");
@@ -1324,6 +1421,24 @@ static HcNode *subint_access(Parser *ps, HcNode *base, HcToken *t) {
 	return d;
 }
 
+static HcNode *index_node(Parser *ps, HcNode *base, HcNode *idx, HcToken *t) {
+	HcNode *sum = new_binary (ps, ND_ADD, base, idx, t);
+	if (sum->ty->kind != HC_PTR || !sum->ty->base) {
+		hc_error_tok (ps->cc, t, "subscript on a non-pointer");
+	}
+	HcNode *d = new_unary (ps, ND_DEREF, sum, t);
+	d->ty = sum->ty->base;
+	return d;
+}
+
+static HcNode *member_node(HcNode *base, HcMember *m, HcToken *t) {
+	HcNode *n = new_node (ND_MEMBER, t);
+	n->lhs = base;
+	n->member_ref = m;
+	n->ty = m->ty;
+	return n;
+}
+
 static HcNode *postfix(Parser *ps) {
 	HcNode *n = primary (ps);
 	for (;;) {
@@ -1344,8 +1459,8 @@ static HcNode *postfix(Parser *ps) {
 				n = new_cast (rvalize (n), ty);
 				/* explicit I64<->F64 casts reinterpret the 8-byte slot,
 				 * as in argv[i](F64); implicit conversions still convert */
-				if (n->kind == ND_CAST &&
-				    (ty->kind == HC_F64) != (n->lhs->ty->kind == HC_F64)) {
+				if (n->kind == ND_CAST && ty != ty_f32 && n->lhs->ty != ty_f32 &&
+				    (ty == ty_f64) != (n->lhs->ty == ty_f64)) {
 					n->bit_cast = true;
 				}
 				continue;
@@ -1358,16 +1473,7 @@ static HcNode *postfix(Parser *ps) {
 		if (eat (ps, "[")) {
 			HcNode *idx = comma_expr (ps);
 			expect (ps, "]");
-			HcNode *sum = new_binary (ps, ND_ADD, n, idx, t);
-			if (!is_ptrish (sum->ty) && sum->ty->kind != HC_PTR) {
-				hc_error_tok (ps->cc, t, "subscript on a non-pointer");
-			}
-			HcNode *d = new_unary (ps, ND_DEREF, sum, t);
-			if (sum->ty->kind != HC_PTR || !sum->ty->base) {
-				hc_error_tok (ps->cc, t, "cannot index this expression");
-			}
-			d->ty = sum->ty->base;
-			n = d;
+			n = index_node (ps, n, idx, t);
 			continue;
 		}
 		if (is_punct (ps, ".") || is_punct (ps, "->")) {
@@ -1401,11 +1507,7 @@ static HcNode *postfix(Parser *ps) {
 				hc_error_tok (ps->cc, mt, "no member '%s' in class %s", member_name,
 					base->ty->name? base->ty->name: "?");
 			}
-			HcNode *mn = new_node (ND_MEMBER, t);
-			mn->lhs = base;
-			mn->member_ref = m;
-			mn->ty = m->ty;
-			n = mn;
+			n = member_node (base, m, t);
 			continue;
 		}
 		if (is_punct (ps, "++") || is_punct (ps, "--")) {
@@ -1456,6 +1558,9 @@ static HcNode *unary(Parser *ps) {
 		if (ps->tk->kind == TK_ID && !find_var (ps, ps->tk->str)) {
 			HcObj *fn = find_func (ps, ps->tk->str);
 			if (fn) {
+				if (!fn->ty->base) {
+					hc_error_tok (ps->cc, t, "auto return type of %s is not yet known", fn->name);
+				}
 				HcNode *n = new_node (ND_FUNCNAME, t);
 				fn->address_taken = true;
 				n->func = fn;
@@ -1760,120 +1865,134 @@ static HcNode *print_stmt(Parser *ps) {
 	return new_expr_stmt (call_named (ps, "Print", head.next, nargs, t), t);
 }
 
-/* variable declaration (local) starting at a type token */
+/* Emit the same sequence of typed stores for local and global initializers.
+ * Storage starts zeroed, so omitted elements need no individual stores. */
+static HcNode *initializer(Parser *ps, HcNode *dst, bool infer, HcNode *tail);
+
+static HcNode *init_fields(Parser *ps, HcNode *dst, HcType *cls, HcNode *tail) {
+	if (cls->parent) tail = init_fields (ps, dst, cls->parent, tail);
+	for (HcMember *m = cls->members; m && !is_punct (ps, "}"); m = m->next) {
+		tail = initializer (ps, member_node (dst, m, ps->tk), false, tail);
+		if (!eat (ps, ",") || cls->is_union) break;
+	}
+	return tail;
+}
+
+static HcNode *initializer(Parser *ps, HcNode *dst, bool infer, HcNode *tail) {
+	HcToken *t = ps->tk;
+	HcType *ty = dst->ty;
+	if (eat (ps, "{")) {
+		if (ty->kind == HC_ARRAY) {
+			int count = 0;
+			while (!is_punct (ps, "}")) {
+				if (!infer && count >= ty->array_len) {
+					hc_error_tok (ps->cc, ps->tk, "too many array initializers");
+				}
+				HcNode *elem = index_node (ps, dst, new_num (count++, t), t);
+				tail = initializer (ps, elem, false, tail);
+				if (!eat (ps, ",")) break;
+			}
+			if (infer) *ty = *array_of (ps->cc, ty->base, count);
+		} else if (ty->kind == HC_CLASS) {
+			tail = init_fields (ps, dst, ty, tail);
+			if (!is_punct (ps, "}")) hc_error_tok (ps->cc, ps->tk, "too many class initializers");
+		} else {
+			hc_error_tok (ps->cc, t, "brace initializer needs an array or class");
+		}
+		expect (ps, "}");
+		return tail;
+	}
+	HcNode *rhs = expr (ps);
+	if (ty->kind == HC_ARRAY) {
+		if (rhs->kind != ND_STR || !is_integer (ty->base) || ty->base->size != 1) {
+			hc_error_tok (ps->cc, t, "expected a brace initializer or byte array string");
+		}
+		if (infer) *ty = *array_of (ps->cc, ty->base, rhs->str_len + 1);
+		if (rhs->str_len >= ty->size) hc_error_tok (ps->cc, t, "string does not fit in array");
+		HcNode *args = rvalize (dst);
+		args->next = rhs;
+		rhs->next = new_num (rhs->str_len + 1, t);
+		tail->next = new_expr_stmt (call_named (ps, "MemCpy", args, 3, t), t);
+	} else {
+		tail->next = new_expr_stmt (new_assign (ps, dst, rhs, t), t);
+	}
+	return tail->next;
+}
+
+static HcNode *auto_initializer(Parser *ps) {
+	if (!eat (ps, "=") || is_punct (ps, "{")) {
+		hc_error_tok (ps->cc, ps->tk, "auto requires an expression initializer");
+	}
+	return rvalize (expr (ps));
+}
+
+/* The base is NULL for auto. Infer each declarator independently, before
+ * binding its name, so earlier names in a declaration remain visible. */
+static HcNode *variable_decl(Parser *ps, HcType *base, bool global, bool is_extern,
+		bool is_public, HcToken *hint, HcToken *align_hint, HcToken *nonnull_hint) {
+	HcNode head = {0};
+	HcNode *tail = &head;
+	do {
+		HcType *ty = base;
+		if (ty) {
+			while (eat (ps, "*")) ty = ptr_to (ps->cc, ty);
+		}
+		while (!global && (is_kw (ps, "reg") || is_kw (ps, "noreg"))) {
+			bool was_reg = is_kw (ps, "reg");
+			ps->tk = ps->tk->next;
+			if (was_reg && ps->tk->kind == TK_ID && ps->tk->next->kind == TK_ID) {
+				ps->tk = ps->tk->next;
+			}
+		}
+		HcToken *t = ps->tk;
+		char *name = NULL;
+		bool infer = false;
+		HcNode *rhs = NULL;
+		if (!ty) {
+			name = take_name (ps, "variable name after auto", true);
+			rhs = auto_initializer (ps);
+			ty = inferred_type (ps, rhs);
+		} else if (is_punct (ps, "(")) {
+			ty = parse_funcptr_declarator (ps, ty, &name, true, "function pointer name");
+			if (is_extern) ty->base->is_holyc_variadic = false;
+		} else {
+			name = take_name (ps, "variable name", true);
+			if (!global && is_punct (ps, "(")) {
+				hc_error_tok (ps->cc, t, "local functions are not allowed in HolyC; move '%s' to file scope", name);
+			}
+			ty = array_suffix (ps, ty, &infer);
+		}
+		ty = hinted_type (ps, hinted_nonnull_type (ps, ty, nonnull_hint), hint);
+		HcObj *var = global? new_global (ps, name, ty): new_local (ps, name, ty);
+		var->align = hint_alignment (ps, ty, align_hint);
+		var->is_extern = is_extern;
+		var->is_public = is_public;
+		var->from_prelude = global && t->file && !strcmp (t->file, "<prelude>");
+		if (rhs) {
+			tail->next = new_expr_stmt (new_assign (ps, new_var_node (var, t), rhs, t), t);
+			tail = tail->next;
+		} else if (eat (ps, "=")) {
+			tail = initializer (ps, new_var_node (var, t), infer, tail);
+		} else if (infer) {
+			hc_error_tok (ps->cc, t, "array with omitted bound requires an initializer");
+		}
+	} while (eat (ps, ","));
+	expect (ps, ";");
+	return head.next;
+}
+
 static HcNode *local_decl(Parser *ps) {
 	HcToken *t = ps->tk;
 	HcToken *hint = NULL, *func_hint = NULL, *align_hint = NULL, *nonnull_hint = NULL;
 	collect_hints (ps, t, &hint, &func_hint, &align_hint, &nonnull_hint);
 	reject_func_hint (ps, func_hint);
-	HcType *base = type_at (ps, ps->tk);
-	ps->tk = ps->tk->next;
-	HcNode head = {0};
-	HcNode *cur = &head;
-	bool first = true;
-	while (!is_punct (ps, ";")) {
-		if (!first) {
-			expect (ps, ",");
-		}
-		first = false;
-		HcType *ty = base;
-		while (eat (ps, "*")) {
-			ty = ptr_to (ps->cc, ty);
-		}
-		ty = hinted_nonnull_type (ps, ty, nonnull_hint);
-		/* reg/noreg/no_warn qualifiers: skip */
-		while (is_kw (ps, "reg") || is_kw (ps, "noreg")) {
-			bool was_reg = is_kw (ps, "reg");
-			ps->tk = ps->tk->next;
-			/* optional register name after 'reg' */
-			if (was_reg && ps->tk->kind == TK_ID && ps->tk->next->kind == TK_ID) {
-				ps->tk = ps->tk->next;
-			}
-		}
-		/* function pointer declarator: (*name)(params) */
-		if (is_punct (ps, "(")) {
-			char *name = NULL;
-			HcType *fpty = parse_funcptr_declarator (ps, ty, &name, true,
-				"function pointer name");
-			HcObj *var = new_local (ps, name,
-				hinted_type (ps, fpty, hint));
-			var->align = hint_alignment (ps, var->ty, align_hint);
-			if (eat (ps, "=")) {
-				HcNode *rhs = expr (ps);
-				HcNode *a = new_assign (ps, new_var_node (var, t), rhs, t);
-				cur->next = new_expr_stmt (a, t);
-				cur = cur->next;
-			}
-			continue;
-		}
-		HcToken *nt = ps->tk;
-		char *name = take_name (ps, "variable name", true);
-		if (is_punct (ps, "(")) {
-			hc_error_tok (ps->cc, nt,
-				"local functions are not allowed in HolyC; move '%s' to file scope",
-				name);
-		}
-		while (eat (ps, "[")) {
-			HcNode *len = comma_expr (ps);
-			expect (ps, "]");
-			ty = array_of (ps->cc, ty, eval_const (ps, len));
-		}
-		HcObj *var = new_local (ps, name, hinted_type (ps, ty, hint));
-		var->align = hint_alignment (ps, var->ty, align_hint);
-		if (eat (ps, "=")) {
-			if (is_punct (ps, "{")) {
-				/* brace initializer for 1-D arrays */
-				if (ty->kind != HC_ARRAY) {
-					hc_error_tok (ps->cc, ps->tk, "brace initializer needs an array");
-				}
-				ps->tk = ps->tk->next;
-				int idx = 0;
-				while (!is_punct (ps, "}")) {
-					if (idx) {
-						expect (ps, ",");
-					}
-					if (is_punct (ps, "}")) {
-						break;
-					}
-					if (idx >= ty->array_len) hc_error_tok (ps->cc, nt, "too many array initializers");
-					HcNode *v = expr (ps);
-					HcNode *dst = new_node (ND_DEREF, nt);
-					HcNode *addr = new_binary (ps, ND_ADD, new_var_node (var, nt), new_num (idx, nt), nt);
-					dst->lhs = addr;
-					dst->ty = ty->base;
-					cur->next = new_expr_stmt (new_assign (ps, dst, v, nt), nt);
-					cur = cur->next;
-					idx++;
-				}
-				expect (ps, "}");
-			} else {
-				HcNode *rhs = expr (ps);
-				if (ty->kind == HC_ARRAY && rhs->kind == ND_STR) {
-					if (rhs->str_len >= ty->size) hc_error_tok (ps->cc, nt, "string does not fit in array");
-					/* U8 buf[N] = "str": copy bytes incl. NUL */
-					HcNode *a1 = new_var_node (var, nt);
-					HcNode *args = rvalize (a1);
-					args->next = rhs;
-					rhs->next = new_num (rhs->str_len + 1, nt);
-					cur->next = new_expr_stmt (call_named (ps, "MemCpy", args, 3, nt), nt);
-					cur = cur->next;
-				} else {
-					HcNode *a = new_assign (ps, new_var_node (var, nt), rhs, nt);
-					cur->next = new_expr_stmt (a, nt);
-					cur = cur->next;
-				}
-			}
-		}
-	}
-	expect (ps, ";");
-	if (!head.next) {
-		return new_node (ND_NOP, t);
-	}
-	if (!head.next->next) {
-		return head.next;
-	}
+	HcType *base = is_auto (ps)? NULL: type_at (ps, t);
+	ps->tk = t->next;
+	HcNode *init = variable_decl (ps, base, false, false, false, hint, align_hint, nonnull_hint);
+	if (!init) return new_node (ND_NOP, t);
+	if (!init->next) return init;
 	HcNode *blk = new_node (ND_BLOCK, t);
-	blk->body = head.next;
+	blk->body = init;
 	return blk;
 }
 
@@ -2126,6 +2245,115 @@ static HcNode *switch_stmt(Parser *ps, HcToken *t) {
 
 /* ------------------------------------------------------------- stmt */
 
+/* Sequence the header clauses before testing the final expression. Read a
+ * declaration back after storing it so narrowing (e.g. U8 x = 256) counts. */
+static HcNode *if_condition(Parser *ps) {
+	HcNode *cond = NULL;
+	do {
+		HcToken *t = ps->tk;
+		HcNode *clause;
+		if (starts_decl (ps)) {
+			hc_require_extension (ps->cc, t, "declaration in if");
+			HcType *ty = eat (ps, "auto")? NULL: parse_typespec (ps);
+			char *name = take_name (ps, "variable name", true);
+			HcNode *rhs = NULL;
+			if (!ty) {
+				rhs = auto_initializer (ps);
+				ty = inferred_type (ps, rhs);
+			} else if (eat (ps, "=")) {
+				rhs = expr (ps);
+			}
+			HcObj *var = new_local (ps, name, ty);
+			clause = new_var_node (var, t);
+			if (rhs) {
+				HcNode *set = new_assign (ps, clause, rhs, t);
+				clause = new_binary (ps, ND_COMMA, set, clause, t);
+			}
+		} else {
+			clause = comma_expr (ps);
+		}
+		cond = cond? new_binary (ps, ND_COMMA, cond, clause, t): clause;
+		if (is_punct (ps, ";")) hc_require_extension (ps->cc, ps->tk, "initializer in if");
+	} while (eat (ps, ";"));
+	return to_bool (ps, rvalize (cond));
+}
+
+/* switch changes the break target but leaves the enclosing loop intact. */
+static HcNode *loop_body(Parser *ps, HcNode *loop, HcNode *binding) {
+	HcToken *t = loop->tok;
+	char *end = new_label (ps, "end");
+	char *saved_break = ps->break_label;
+	HcNode *saved_loop = ps->loop;
+	ps->break_label = end;
+	ps->loop = loop;
+	loop->then = stmt (ps);
+	ps->loop = saved_loop;
+	ps->break_label = saved_break;
+	if (binding) {
+		binding->next = loop->then;
+		loop->then = new_node (ND_BLOCK, t);
+		loop->then->body = binding;
+	}
+	HcNode *blk = new_node (ND_BLOCK, t);
+	blk->body = loop;
+	loop->next = new_labelstmt (end, t);
+	return blk;
+}
+
+static bool range_header(Parser *ps) {
+	if (!starts_decl (ps)) return false;
+	HcToken *t = ps->tk->next;
+	while (t->kind == TK_PUNCT && !strcmp (t->str, "*")) t = t->next;
+	return t->kind == TK_ID && t->next->kind == TK_PUNCT && !strcmp (t->next->str, ":");
+}
+
+/* Capture the range expression once. The container's size and entries
+ * are read on each iteration, since the body may change either field. */
+static HcNode *range_binding(Parser *ps, HcNode *loop) {
+	HcToken *t = ps->tk;
+	HcType *ty = eat (ps, "auto")? NULL: parse_typespec (ps);
+	char *name = take_name (ps, "range variable name", true);
+	expect (ps, ":");
+	HcNode *range = expr (ps);
+	HcType *source = range->ty;
+	if (source->kind == HC_CLASS && is_lvalue (range)) {
+		range = new_unary (ps, ND_ADDR, range, t);
+		range->ty = ptr_to (ps->cc, source);
+	} else if (source->kind == HC_ARRAY) {
+		range = rvalize (range);
+	} else if (source->kind != HC_PTR || source->base->kind != HC_CLASS) {
+		hc_error_tok (ps->cc, t, "range requires an array or a class with size and entries");
+	}
+	HcNode *base = new_var_node (new_temp (ps, range->ty), t);
+	HcNode *idx = new_var_node (new_temp (ps, ty_i64), t);
+	HcNode *entries, *size;
+	if (source->kind == HC_ARRAY) {
+		entries = base;
+		size = new_num (source->array_len, t);
+	} else {
+		HcType *cls = base->ty->base;
+		HcMember *len = find_member (cls, "size");
+		HcMember *data = find_member (cls, "entries");
+		if (!len || !is_integer (len->ty) || !data || !is_ptrish (data->ty)) {
+			hc_error_tok (ps->cc, t, "range requires integer size and array or pointer entries");
+		}
+		HcNode *obj = new_unary (ps, ND_DEREF, base, t);
+		obj->ty = cls;
+		size = member_node (obj, len, t);
+		entries = member_node (obj, data, t);
+	}
+	HcNode *elem = index_node (ps, entries, idx, t);
+	if (!elem->ty->size) hc_error_tok (ps->cc, t, "range element has incomplete type");
+	if (!ty) ty = inferred_type (ps, rvalize (elem));
+	HcObj *var = new_local (ps, name, ty);
+	HcNode *capture = new_assign (ps, base, range, t);
+	HcNode *reset = new_assign (ps, idx, new_num (0, t), t);
+	loop->init = new_expr_stmt (new_binary (ps, ND_COMMA, capture, reset, t), t);
+	loop->cond = new_binary (ps, ND_LT, idx, size, t);
+	loop->inc = new_expr_stmt (incdec (ps, idx, 1, false, t), t);
+	return new_expr_stmt (new_assign (ps, new_var_node (var, t), elem, t), t);
+}
+
 static HcNode *stmt(Parser *ps) {
 	HcToken *t = ps->tk;
 	if ((t->kind == TK_KEYWORD || t->kind == TK_TYPE) && t->next &&
@@ -2138,91 +2366,56 @@ static HcNode *stmt(Parser *ps) {
 	if (eat (ps, ";")) {
 		return new_node (ND_NOP, t);
 	}
-	if (is_kw (ps, "if")) {
-		ps->tk = ps->tk->next;
+	if (eat (ps, "if")) {
 		expect (ps, "(");
+		enter_scope (ps);
 		HcNode *n = new_node (ND_IF, t);
-		n->cond = to_bool (ps, rvalize (comma_expr (ps)));
+		n->cond = if_condition (ps);
 		expect (ps, ")");
 		n->then = stmt (ps);
-		if (is_kw (ps, "else")) {
-			ps->tk = ps->tk->next;
-			n->els = stmt (ps);
-		}
+		if (eat (ps, "else")) n->els = stmt (ps);
+		leave_scope (ps);
 		return n;
 	}
-	if (is_kw (ps, "while")) {
-		ps->tk = ps->tk->next;
+	if (eat (ps, "while")) {
 		expect (ps, "(");
 		HcNode *n = new_node (ND_WHILE, t);
 		n->cond = to_bool (ps, rvalize (comma_expr (ps)));
 		expect (ps, ")");
-		char *end = new_label (ps, "wend");
-		char *save = ps->break_label;
-		ps->break_label = end;
-		n->then = stmt (ps);
-		ps->break_label = save;
-		HcNode *blk = new_node (ND_BLOCK, t);
-		blk->body = n;
-		n->next = new_labelstmt (end, t);
-		return blk;
+		return loop_body (ps, n, NULL);
 	}
-	if (is_kw (ps, "do")) {
-		ps->tk = ps->tk->next;
+	if (eat (ps, "do")) {
 		HcNode *n = new_node (ND_DOWHILE, t);
-		char *end = new_label (ps, "dend");
-		char *save = ps->break_label;
-		ps->break_label = end;
-		n->then = stmt (ps);
-		ps->break_label = save;
-		if (!is_kw (ps, "while")) {
-			hc_error_tok (ps->cc, ps->tk, "expected 'while' after do body");
-		}
-		ps->tk = ps->tk->next;
+		HcNode *blk = loop_body (ps, n, NULL);
+		expect (ps, "while");
 		expect (ps, "(");
 		n->cond = to_bool (ps, rvalize (comma_expr (ps)));
 		expect (ps, ")");
 		expect (ps, ";");
-		HcNode *blk = new_node (ND_BLOCK, t);
-		blk->body = n;
-		n->next = new_labelstmt (end, t);
 		return blk;
 	}
-	if (is_kw (ps, "for")) {
-		ps->tk = ps->tk->next;
+	if (eat (ps, "for")) {
 		expect (ps, "(");
 		HcNode *n = new_node (ND_FOR, t);
 		enter_scope (ps);
-		if (!is_punct (ps, ";")) {
-			if (is_type_start (ps, ps->tk) &&
-			    (ps->tk->next->kind == TK_ID ||
-			     ps->tk->next->kind == TK_KEYWORD ||
-			     ps->tk->next->kind == TK_TYPE)) {
+		HcNode *binding = NULL;
+		if (range_header (ps)) {
+			hc_require_extension (ps->cc, ps->tk, "range loop");
+			binding = range_binding (ps, n);
+		} else {
+			if (starts_decl (ps)) {
 				n->init = local_decl (ps);
-			} else {
+			} else if (!eat (ps, ";")) {
 				n->init = new_expr_stmt (comma_expr (ps), t);
 				expect (ps, ";");
 			}
-		} else {
+			if (!is_punct (ps, ";")) n->cond = to_bool (ps, rvalize (comma_expr (ps)));
 			expect (ps, ";");
-		}
-		if (!is_punct (ps, ";")) {
-			n->cond = to_bool (ps, rvalize (comma_expr (ps)));
-		}
-		expect (ps, ";");
-		if (!is_punct (ps, ")")) {
-			n->inc = new_expr_stmt (comma_expr (ps), t);
+			if (!is_punct (ps, ")")) n->inc = new_expr_stmt (comma_expr (ps), t);
 		}
 		expect (ps, ")");
-		char *end = new_label (ps, "fend");
-		char *save = ps->break_label;
-		ps->break_label = end;
-		n->then = stmt (ps);
-		ps->break_label = save;
+		HcNode *blk = loop_body (ps, n, binding);
 		leave_scope (ps);
-		HcNode *blk = new_node (ND_BLOCK, t);
-		blk->body = n;
-		n->next = new_labelstmt (end, t);
 		return blk;
 	}
 	if (is_kw (ps, "switch")) {
@@ -2232,19 +2425,22 @@ static HcNode *stmt(Parser *ps) {
 	if (is_kw (ps, "return")) {
 		ps->tk = ps->tk->next;
 		HcNode *n = new_node (ND_RETURN, t);
+		if (!ps->cur_fn->ty->base && is_punct (ps, ";")) ps->cur_fn->ty->base = ty_u0;
 		if (!is_punct (ps, ";")) {
 			HcNode *e = rvalize (comma_expr (ps));
 			HcType *rt = ps->cur_fn->ty->base;
-			if (rt && rt->kind == HC_F64) {
-				e = to_f64 (e);
-			} else if (rt && rt->kind != HC_VOID && e->ty->kind == HC_F64) {
-				e = to_int (e);
+			if (!rt) {
+				/* A class result needs a hidden parameter before parsing the body. */
+				if (e->ty->kind == HC_CLASS) {
+					hc_error_tok (ps->cc, t, "specify the class return type explicitly");
+				}
+				rt = e->ty == ty_u0? ty_u0: inferred_type (ps, e);
+				ps->cur_fn->ty->base = rt;
 			}
+			e = convert_float (e, rt);
 			require_nonnull (ps, rt, e, t, "return value");
-			if (rt) {
-				require_fnptr_compat (ps, rt, e, t);
-			}
-			if (rt && rt->kind == HC_VOID) {
+			require_fnptr_compat (ps, rt, e, t);
+			if (rt->kind == HC_VOID) {
 				/* U0 fn: evaluate for side effects, discard */
 				n->lhs = NULL;
 				HcNode *blk = new_node (ND_BLOCK, t);
@@ -2254,7 +2450,7 @@ static HcNode *stmt(Parser *ps) {
 				expect (ps, ";");
 				return blk;
 			}
-			if (rt && rt->kind == HC_CLASS) {
+			if (rt->kind == HC_CLASS) {
 				/* copy the class value into the caller's temporary and
 				 * hand its address back */
 				if (e->ty != rt) {
@@ -2287,8 +2483,11 @@ static HcNode *stmt(Parser *ps) {
 		}
 		return new_goto (ps->break_label, t);
 	}
-	if (is_kw (ps, "continue")) {
-		hc_error_tok (ps->cc, t, "HolyC has no 'continue' statement; use goto (see doc/language.md)");
+	if (t->kind == TK_KEYWORD && eat (ps, "continue")) {
+		expect (ps, ";");
+		if (!ps->loop) hc_error_tok (ps->cc, t, "continue outside of a loop");
+		if (!ps->loop->label) ps->loop->label = new_label (ps, "continue");
+		return new_goto (ps->loop->label, t);
 	}
 	if (is_kw (ps, "goto")) {
 		ps->tk = ps->tk->next;
@@ -2342,22 +2541,7 @@ static HcNode *stmt(Parser *ps) {
 		label_use (ps, name, t, true);
 		return new_labelstmt (hc_xasprintf (ps->cc, "u_%s", name), t);
 	}
-	/* declaration? */
-	if (is_type_start (ps, t)) {
-		HcToken *n1 = t->next;
-		/* distinguish `I64 x;` from expression starting with cast-able name */
-		if (n1->kind == TK_ID || n1->kind == TK_KEYWORD ||
-		    n1->kind == TK_TYPE || (n1->kind == TK_PUNCT &&
-		    (!strcmp (n1->str, "*") || !strcmp (n1->str, "("))) ) {
-			/* class name followed by '(' would be odd; require ident/star */
-			if (n1->kind == TK_ID || n1->kind == TK_KEYWORD ||
-			    n1->kind == TK_TYPE || !strcmp (n1->str, "*") ||
-			    (n1->kind == TK_PUNCT && !strcmp (n1->str, "(") &&
-			     n1->next && n1->next->kind == TK_PUNCT && !strcmp (n1->next->str, "*"))) {
-				return local_decl (ps);
-			}
-		}
-	}
+	if (starts_decl (ps)) return local_decl (ps);
 	/* implicit print statements */
 	if (t->kind == TK_STR || t->kind == TK_CHR) {
 		return print_stmt (ps);
@@ -2434,7 +2618,7 @@ static void parse_params(Parser *ps, HcObj *fn) {
 		}
 		HcType *ty = parse_typespec (ps);
 		/* (U0) means no params */
-		if (ty == ty_u0 && is_punct (ps, ")") && n == 0) {
+		if (ty == ty_u0 && is_punct (ps, ")") && n == returns_class (fn->ty)) {
 			hinted_type (ps, ty, hint);
 			break;
 		}
@@ -2447,17 +2631,10 @@ static void parse_params(Parser *ps, HcObj *fn) {
 		} else if (ps->tk->kind == TK_KEYWORD || ps->tk->kind == TK_TYPE) {
 			reject_reserved_name (ps, ps->tk, "parameter name", true);
 		}
-		while (eat (ps, "[")) {
-			/* array param decays to pointer; size ignored */
-			if (!is_punct (ps, "]")) {
-				eval_const (ps, expr (ps));
-			}
-			expect (ps, "]");
-			ty = ptr_to (ps->cc, ty);
-		}
+		ty = parameter_type (ps, ty);
 		ty = hinted_nonnull_type (ps, ty, nonnull_hint);
-		if (ty->kind == HC_CLASS) {
-			hc_error_tok (ps->cc, ps->tk, "class values cannot be parameters; pass a pointer");
+		if (ty->kind == HC_CLASS && fn->is_extern) {
+			hc_error_tok (ps->cc, ps->tk, "extern class parameters must be passed by pointer");
 		}
 		HcObj *p = new_obj (ps, name? name: hc_xasprintf (ps->cc, "arg%d", n),
 			hinted_type (ps, ty, hint));
@@ -2467,11 +2644,7 @@ static void parse_params(Parser *ps, HcObj *fn) {
 				defaults[n] = nd_lastclass;
 			} else {
 				defaults[n] = rvalize (expr (ps));
-				if (ty->kind == HC_F64) {
-					defaults[n] = to_f64 (defaults[n]);
-				} else if (defaults[n]->ty->kind == HC_F64) {
-					defaults[n] = to_int (defaults[n]);
-				}
+				defaults[n] = convert_float (defaults[n], ty);
 			}
 		}
 		n++;
@@ -2536,6 +2709,9 @@ static void parse_class(Parser *ps, bool is_union, int align_all) {
 		if (!parent) {
 			hc_error_tok (ps->cc, ps->tk, "unknown parent class '%s'", ps->tk->str);
 		}
+		for (HcType *p = parent; p; p = p->parent) {
+			if (p == ty) hc_error_tok (ps->cc, ps->tk, "cyclic inheritance of %s", name);
+		}
 		ty->parent = parent;
 		ps->tk = ps->tk->next;
 	}
@@ -2580,21 +2756,12 @@ static void parse_class(Parser *ps, bool is_union, int align_all) {
 		collect_hints (ps, ps->tk, &hint, &func_hint, &align_hint, &nonnull_hint);
 		reject_func_hint (ps, func_hint);
 		aligned_layout |= ps->align_hints && align_hint != NULL;
-		HcType *base = parse_typespec (ps);
-		/* strip stars parsed by typespec: they apply to first declarator only
-		 * in C; HolyC code in practice writes one declarator per star usage.
-		 * parse_typespec consumed them, keep as-is for first; extra
-		 * declarators share the starred type. */
-		bool first = true;
+		HcType *base = type_at (ps, ps->tk);
+		ps->tk = ps->tk->next;
 		for (;;) {
 			HcType *mty = base;
-			if (!first) {
-				while (eat (ps, "*")) {
-					mty = ptr_to (ps->cc, mty);
-				}
-			}
+			while (eat (ps, "*")) mty = ptr_to (ps->cc, mty);
 			mty = hinted_nonnull_type (ps, mty, nonnull_hint);
-			first = false;
 			char *mname;
 			if (is_punct (ps, "(")) {
 				mname = NULL;
@@ -2603,11 +2770,7 @@ static void parse_class(Parser *ps, bool is_union, int align_all) {
 			} else {
 				mname = take_name (ps, "member name", true);
 			}
-			while (eat (ps, "[")) {
-				HcNode *len = comma_expr (ps);
-				expect (ps, "]");
-				mty = array_of (ps->cc, mty, eval_const (ps, len));
-			}
+			mty = array_suffix (ps, mty, NULL);
 			if (mty->kind == HC_CLASS && mty->size == 0) {
 				hc_error_tok (ps->cc, ps->tk, "member of incomplete class type");
 			}
@@ -2664,7 +2827,10 @@ static void parse_func(Parser *ps, HcType *ret, char *name, bool is_extern,
 		fn = new_obj (ps, name, NULL);
 		fn->is_func = true;
 	}
-	if (ret->kind == HC_CLASS && is_extern) {
+	if (!ret && !fresh) {
+		hc_error_tok (ps->cc, ps->tk, "cannot redeclare %s with auto return type", name);
+	}
+	if (ret && ret->kind == HC_CLASS && is_extern) {
 		hc_error_tok (ps->cc, ps->tk,
 			"extern function %s cannot return a class value; return a pointer", name);
 	}
@@ -2722,6 +2888,9 @@ static void parse_func(Parser *ps, HcType *ret, char *name, bool is_extern,
 	if (fresh) {
 		add_func (ps, fn);
 	}
+	if (!ret && is_punct (ps, ";")) {
+		hc_error_tok (ps->cc, ps->tk, "auto function %s requires a definition", name);
+	}
 	if (eat (ps, ";")) {
 		leave_scope (ps);
 		ps->fn_locals = save_locals;
@@ -2737,6 +2906,7 @@ static void parse_func(Parser *ps, HcType *ret, char *name, bool is_extern,
 		scope_push (ps, p->name, p);
 	}
 	fn->body = block_stmt (ps);
+	if (!fnty->base) fnty->base = ty_u0;
 	check_labels (ps);
 	fn->locals = ps->fn_locals;
 	leave_scope (ps);
@@ -2745,100 +2915,28 @@ static void parse_func(Parser *ps, HcType *ret, char *name, bool is_extern,
 	ps->cur_fn = save_fn;
 }
 
-/* global variable declaration(s); initializers become startup stmts */
-static HcNode *global_decl(Parser *ps, HcType *base, bool is_extern, bool is_public,
-                         HcToken *hint, HcToken *nonnull_hint) {
-	HcNode head = {0};
-	HcNode *cur = &head;
-	bool first = true;
-	HcToken *t = ps->tk;
-	while (!is_punct (ps, ";")) {
-		if (!first) {
-			expect (ps, ",");
-		}
-		first = false;
-		HcType *ty = base;
-		if (!first) {
-			/* stars per declarator after the first */
-		}
-		while (eat (ps, "*")) {
-			ty = ptr_to (ps->cc, ty);
-		}
-		ty = hinted_nonnull_type (ps, ty, nonnull_hint);
-		if (is_punct (ps, "(")) {
-			/* global function pointer */
-			char *name = NULL;
-			HcType *fpty = parse_funcptr_declarator (ps, ty, &name, true,
-				"function pointer name");
-			if (is_extern && fpty->base->is_variadic) {
-				fpty->base->is_holyc_variadic = false;
-			}
-			HcObj *var = new_global (ps, name,
-				hinted_type (ps, fpty, hint));
-			var->is_extern = is_extern;
-			var->is_public = is_public;
-			if (eat (ps, "=")) {
-				HcNode *rhs = expr (ps);
-				cur->next = new_expr_stmt (new_assign (ps, new_var_node (var, t), rhs, t), t);
-				cur = cur->next;
-			}
-			continue;
-		}
-		HcToken *nt = ps->tk;
-		char *name = take_name (ps, "variable name", true);
-		while (eat (ps, "[")) {
-			HcNode *len = comma_expr (ps);
-			expect (ps, "]");
-			ty = array_of (ps->cc, ty, eval_const (ps, len));
-		}
-		HcObj *var = new_global (ps, name, hinted_type (ps, ty, hint));
-		var->is_extern = is_extern;
-		var->is_public = is_public;
-		if (nt->file && !strcmp (nt->file, "<prelude>")) {
-			var->from_prelude = true;
-		}
-		if (eat (ps, "=")) {
-			if (is_punct (ps, "{")) {
-				if (ty->kind != HC_ARRAY) {
-					hc_error_tok (ps->cc, ps->tk, "brace initializer needs an array");
-				}
-				ps->tk = ps->tk->next;
-				int idx = 0;
-				while (!is_punct (ps, "}")) {
-					if (idx) {
-						expect (ps, ",");
-					}
-					if (is_punct (ps, "}")) {
-						break;
-					}
-					if (idx >= ty->array_len) hc_error_tok (ps->cc, nt, "too many array initializers");
-					HcNode *v = expr (ps);
-					HcNode *dst = new_node (ND_DEREF, nt);
-					dst->lhs = new_binary (ps, ND_ADD, new_var_node (var, nt), new_num (idx, nt), nt);
-					dst->ty = ty->base;
-					cur->next = new_expr_stmt (new_assign (ps, dst, v, nt), nt);
-					cur = cur->next;
-					idx++;
-				}
-				expect (ps, "}");
-			} else {
-				HcNode *rhs = expr (ps);
-				if (ty->kind == HC_ARRAY && rhs->kind == ND_STR) {
-					if (rhs->str_len >= ty->size) hc_error_tok (ps->cc, nt, "string does not fit in array");
-					HcNode *args = rvalize (new_var_node (var, nt));
-					args->next = rhs;
-					rhs->next = new_num (rhs->str_len + 1, nt);
-					cur->next = new_expr_stmt (call_named (ps, "MemCpy", args, 3, nt), nt);
-					cur = cur->next;
-				} else {
-					cur->next = new_expr_stmt (new_assign (ps, new_var_node (var, nt), rhs, nt), nt);
-					cur = cur->next;
-				}
-			}
-		}
+/* A unit with declarations alone can use holyc-lang's hosted Main. Explicit
+ * scripts keep control of startup, including their own calls to Main. */
+static HcNode *implicit_main(Parser *ps) {
+	HcObj *fn = find_func (ps, "Main");
+	if (!fn || !fn->body || fn->is_variadic ||
+	    (fn->ty->base != ty_u0 && !is_integer (fn->ty->base))) return NULL;
+	HcToken *t = fn->body->tok;
+	HcNode *args = NULL;
+	if (fn->nparams == 2 && is_integer (fn->params->ty) &&
+	    fn->params->next->ty->kind == HC_PTR && fn->params->next->ty->base->kind == HC_PTR) {
+		/* HolyC script arguments omit the program name. Restore it for Main. */
+		HcObj *argc = ps->prog->startup->params;
+		args = new_binary (ps, ND_ADD, new_var_node (argc, t), new_num (1, t), t);
+		args->next = new_binary (ps, ND_SUB, new_var_node (argc->next, t), new_num (1, t), t);
+	} else if (fn->nparams) {
+		return NULL;
 	}
-	expect (ps, ";");
-	return head.next;
+	HcNode *call = make_call (ps, fn, args, fn->nparams, t);
+	if (fn->ty->base == ty_u0) return new_expr_stmt (call, t);
+	HcNode *ret = new_node (ND_RETURN, t);
+	ret->lhs = call;
+	return ret;
 }
 
 /* ------------------------------------------------------------- top level */
@@ -2894,8 +2992,16 @@ HcProgram *hc_parse(Aholyc *cc, HcToken *tok, bool align_hints) {
 		char *link_name = NULL;
 		if (is_kw (ps, "extern") || is_kw (ps, "import") || is_kw (ps, "_extern") || is_kw (ps, "_import")) {
 			bool asm_alias = is_kw (ps, "_extern") || is_kw (ps, "_import");
+			bool c_linkage = is_kw (ps, "extern") && ps->tk->next->kind == TK_STR;
 			is_extern = true;
 			ps->tk = ps->tk->next;
+			if (c_linkage) {
+				hc_require_extension (ps->cc, ps->tk, "extern \"c\"");
+				if (ps->tk->len != 1 || (ps->tk->str[0] != 'c' && ps->tk->str[0] != 'C')) {
+					hc_error_tok (ps->cc, ps->tk, "expected \"c\" after extern");
+				}
+				ps->tk = ps->tk->next;
+			}
 			collect_hints (ps, ps->tk, &hint, &inline_tok, &align_tok, &nonnull_tok);
 			/* `_extern ASM_SYMBOL HcType HolyCName(...)` binds a source name
 			 * to a label supplied by a file-scope asm block. */
@@ -2928,13 +3034,16 @@ HcProgram *hc_parse(Aholyc *cc, HcToken *tok, bool align_hints) {
 			parse_class (ps, true, align_tok && ps->align_hints? align_tok->hint_align: 0);
 			continue;
 		}
-		if (is_type_start (ps, ps->tk)) {
+		if (starts_decl (ps)) {
 			/* type [stars] ident '(' => function; else global var(s) */
 			HcToken *save = ps->tk;
-			HcType *base = type_at (ps, ps->tk);
+			HcType *base = is_auto (ps)? NULL: type_at (ps, ps->tk);
+			if (!base && (is_extern || nonnull_tok)) {
+				hc_error_tok (ps->cc, save, "extern and @nonnull declarations require an explicit type");
+			}
 			ps->tk = ps->tk->next;
 			HcType *ret = base;
-			while (eat (ps, "*")) {
+			while (ret && eat (ps, "*")) {
 				ret = ptr_to (ps->cc, ret);
 			}
 			ret = hinted_nonnull_type (ps, ret, nonnull_tok);
@@ -2966,13 +3075,13 @@ HcProgram *hc_parse(Aholyc *cc, HcToken *tok, bool align_hints) {
 				hc_error_tok (ps->cc, align_tok, "@align applies only to classes, fields, and local variables");
 			}
 			/* global variable(s): rewind to after base name, stars are
-			 * per-declarator in global_decl */
+			 * per-declarator in variable_decl */
 			ps->tk = save->next;
 			HcObj *save_fn = ps->cur_fn;
 			HcObj *save_locals = ps->fn_locals;
 			ps->cur_fn = startup;
 			ps->fn_locals = startup->locals;
-			HcNode *init = global_decl (ps, base, is_extern, is_public, hint, nonnull_tok);
+			HcNode *init = variable_decl (ps, base, true, is_extern, is_public, hint, NULL, nonnull_tok);
 			startup->locals = ps->fn_locals;
 			ps->fn_locals = save_locals;
 			ps->cur_fn = save_fn;
@@ -2992,6 +3101,7 @@ HcProgram *hc_parse(Aholyc *cc, HcToken *tok, bool align_hints) {
 			 * are statements in startup, including the body of #exe. */
 			if (a->begin->kind != TK_ID || !a->begin->next->str ||
 			    strcmp (a->begin->next->str, ":")) {
+				ps->script = true;
 				bind_asm_operands (ps, a);
 				top_cur = top_cur->next = new_node (ND_ASM, a->tok);
 				top_cur->asm_block = a;
@@ -3028,6 +3138,7 @@ HcProgram *hc_parse(Aholyc *cc, HcToken *tok, bool align_hints) {
 		ps->cur_fn = startup;
 		ps->fn_locals = startup->locals;
 		HcNode *s = stmt (ps);
+		if (s->kind != ND_NOP) ps->script = true;
 		startup->locals = ps->fn_locals;
 		ps->fn_locals = save_locals;
 		ps->cur_fn = save_fn;
@@ -3037,6 +3148,7 @@ HcProgram *hc_parse(Aholyc *cc, HcToken *tok, bool align_hints) {
 		}
 	}
 	check_labels (ps); /* top-level gotos */
+	if (cc->extensions && !ps->script) top_cur->next = implicit_main (ps);
 
 	HcNode *body = new_node (ND_BLOCK, tok);
 	body->body = top_head.next;
