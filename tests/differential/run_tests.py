@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Differential test suite: CFabric (ARM64, x86-64 and Wasm) vs clang -O2.
+"""Differential test suite: CFabric (ARM64, x86-64, Wasm and LLVM) vs clang -O2.
 
     python3 tests/differential/run_tests.py          # native targets only
     python3 tests/differential/run_tests.py --wasm   # also compile+run every program as wasm
+    python3 tests/differential/run_tests.py --llvm   # LLVM IR through Clang only
 """
 import glob
 import os
@@ -76,7 +77,18 @@ def test_arch(arch_label, cfabric_cmd, clang_arch_flags, jobs, *, target):
             # so it must not be counted as a failure (it used to be).
             return ("SKIP", name, f"clang failed: {cc.stderr.strip()}")
         ref_run = run_cmd([ref_bin])
-        cf_run = run_cmd(cfabric_cmd + [path])
+        if target == "llvm":
+            module = os.path.join(td, name + ".ll")
+            exe = os.path.join(td, name + ".exe")
+            build = run_cmd(cfabric_cmd + ["--arch=llvm", path, "-o", module])
+            if build.returncode:
+                return ("FAIL", name, f"LLVM IR generation: {build.stderr.strip()}")
+            link = run_cmd(["clang", "-O2", module, "-lm", "-o", exe])
+            if link.returncode:
+                return ("FAIL", name, f"Clang on LLVM IR: {link.stderr.strip()}")
+            cf_run = run_cmd([exe])
+        else:
+            cf_run = run_cmd(cfabric_cmd + [path])
         if cf_run.returncode == ref_run.returncode and cf_run.stdout == ref_run.stdout:
             return ("PASS", name, "")
         return ("FAIL", name,
@@ -189,6 +201,9 @@ def main():
         print("[SKIP] clang not found on PATH; the differential suite needs it "
               "as the oracle.")
         sys.exit(0)
+
+    if "--llvm" in sys.argv[1:]:
+        sys.exit(0 if test_arch("LLVM", [cf_native], [], jobs, target="llvm") else 1)
 
     if host_arch in ("arm64", "aarch64"):
         ok &= test_arch("ARM64", [cf_native], [], jobs, target="arm64")

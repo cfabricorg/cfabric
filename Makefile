@@ -681,6 +681,15 @@ test-checked: build/test_checked_ir build/test_checked_cleanup build/test_checke
 test-llvm: $(TARGET)
 	python3 tests/backends/test_llvm.py $(FRONTENDS)
 
+.PHONY: test-llvm-diff test-llvm-holyc-upstream
+test-llvm-diff: $(TARGET)
+	$(if $(filter c,$(FRONTENDS)),,$(error test-llvm-diff requires the C frontend in FRONTENDS))
+	python3 tests/differential/run_tests.py --llvm
+
+test-llvm-holyc-upstream: $(TARGET)
+	$(if $(filter holyc,$(FRONTENDS)),,$(error test-llvm-holyc-upstream requires the HolyC frontend in FRONTENDS))
+	python3 tests/frontends/holyc/run_upstream.py "$(AHOLYC_ROOT)" --llvm --with-c
+
 test-jvm: all
 	python3 tests/test_jvm_target.py
 
