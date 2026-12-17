@@ -76,6 +76,29 @@ def test_records(tmp):
     check(ll, "")
 
 
+def test_varargs(tmp):
+    ll = tmp / "varargs.ll"
+    run(CF, "--llvm", "-o", ll, "-e", r'''
+        #include <stdarg.h>
+        static double total(int n, ...) {
+            va_list a, b;
+            va_start(a, n);
+            va_copy(b, a);
+            double s = va_arg(b, int);
+            for (int i = 0; i < n; i++) s += va_arg(a, int);
+            s += va_arg(a, double);
+            va_end(b);
+            va_end(a);
+            return s;
+        }
+        int main(void) {
+            return total(10, 1,2,3,4,5,6,7,8,9,10, 0.5) != 56.5;
+        }
+    ''')
+    assert "@llvm.va_start" in ll.read_text()
+    check(ll, "")
+
+
 def test_control(tmp):
     ll = tmp / "control.ll"
     run(CF, "--llvm", "-o", ll, "-e", r'''
@@ -116,6 +139,7 @@ if __name__ == "__main__":
         if "c" in frontends:
             test_c(Path(td))
             test_records(Path(td))
+            test_varargs(Path(td))
             test_control(Path(td))
         if "holyc" in frontends:
             test_holyc(Path(td))

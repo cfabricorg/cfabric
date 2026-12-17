@@ -45,11 +45,11 @@ uint16_t cf_ir_div_overflow(uint16_t left, uint16_t right, int64_t minimum) {
 }
 
 bool cf_ir_uses_arm_va_record(void) {
-    return g_cf.target_arch == ARCH_ARM64 && !cf_target_darwin() && !cf_target_windows();
+    return cf_abi_arch() == ARCH_ARM64 && !cf_target_darwin() && !cf_target_windows();
 }
 
 static uint32_t va_record_size(void) {
-    if (g_cf.target_arch == ARCH_X64 && !cf_target_windows()) return 24;
+    if (cf_abi_arch() == ARCH_X64 && !cf_target_windows()) return 24;
     return cf_ir_uses_arm_va_record() ? sizeof(ArmVaList) : 0;
 }
 
@@ -103,6 +103,14 @@ static unsigned x86_arg_words(CType type) {
 
 uint16_t cf_ir_va_start(IPCore *core, uint16_t storage, int line) {
     check_va_space(13, line);
+    if (g_cf.target_arch == ARCH_LLVM) {
+        /* LLVM supplies the initial native va_list in the entry block.
+         * Each va_start gets an independent cursor or register-save record. */
+        core->uses_va_start = true;
+        uint16_t list = va_base(VA_VARARGS, 0);
+        if (!va_record_size()) return va_load(list, 0, MEM_I64);
+        return cf_ir_va_copy(core, storage, list, line);
+    }
     if (g_cf.target_arch == ARCH_JVM) {
         /* The JVM ABI passes variadic cores a hidden pointer to an area in
          * which the caller stored every argument in an 8-byte slot, named

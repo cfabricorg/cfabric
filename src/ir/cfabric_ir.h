@@ -1228,6 +1228,10 @@ static inline bool cf_x86_686(void) {
 static inline bool cf_target_windows(void) {
     return g_cf.target_os == CF_OS_WINDOWS;
 }
+/* Target-dependent layouts in textual LLVM IR follow the host CPU. */
+static inline int cf_abi_arch(void) {
+    return g_cf.target_arch == ARCH_LLVM ? HOST_ARCH : g_cf.target_arch;
+}
 static inline bool cf_target_darwin(void) {
     return g_cf.target_os == CF_OS_DARWIN;
 }

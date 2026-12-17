@@ -191,7 +191,8 @@ static void declarations(Module *m) {
         } else {
             bool record = ty_is_struct(e->ret_type);
             for (unsigned j = 0; j < e->num_params; j++)
-                record |= ty_is_struct(g_cf.param_types[e->param_offset + j]);
+                record |= ty_is_struct(g_cf.param_types[e->param_offset + j]) &&
+                          g_cf.param_types[e->param_offset + j].base != TY_ARM_VA_LIST;
             if (record) cf_die(0, "llvm: external record ABI is unsupported for '%s'", e->name);
             fprintf(out, "declare %s%s ", e->weak ? "extern_weak " : "", types[abi_type(e->ret_type)]);
             symbol(out, e->name);
@@ -204,6 +205,8 @@ static void declarations(Module *m) {
     if (m->used[OP_CTZ]) fputs("declare i64 @llvm.cttz.i64(i64, i1)\n", out);
     if (m->used[OP_CLZ]) fputs("declare i64 @llvm.ctlz.i64(i64, i1)\n", out);
     if (m->used[OP_BREAKPOINT]) fputs("declare void @llvm.trap()\n", out);
+    if (m->used[OP_VA_BASE])
+        fputs("declare void @llvm.va_start(ptr)\ndeclare void @llvm.va_end(ptr)\n", out);
     if (m->used[OP_MEM_BLOCK]) {
         fputs("declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)\n"
               "declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)\n", out);
@@ -338,6 +341,7 @@ static Value atomic_op(Module *m, const Node *n, unsigned idx) {
 }
 
 static void return_value(Module *m, Value value) {
+    if (m->core->uses_va_start) fputs("  call void @llvm.va_end(ptr %va)\n", m->out);
     CType type = m->core->ret_type;
     Type ret = ty_is_struct(type) ? VOID : abi_type(type);
     if (ty_is_struct(type) && value.type) {
@@ -505,6 +509,7 @@ static Value instruction(Module *m, const Node *n, unsigned idx) {
     case OP_TLS_ADDR:
         return symbol_addr(m, n->aux ? g_cf.externs[n->imm].name : g_cf.globals[n->imm].name);
     case OP_MEM_LD: case OP_MEM_ST: return memory(m, n);
+    case OP_VA_BASE: return emit(m, I64, "ptrtoint ptr %%va to i64");
     case OP_ATOMIC_LD: case OP_ATOMIC_ST: case OP_ATOMIC_ADD:
     case OP_ATOMIC_RMW: case OP_ATOMIC_CAS: case OP_ATOMIC_FENCE: return atomic_op(m, n, idx);
     case OP_ALLOCA:
@@ -595,6 +600,11 @@ static void function(Module *m, IPCore *c) {
         fprintf(out, "  %%frame = alloca [%u x i8], align 16\n", c->local_mem_bytes);
     for (unsigned i = 0; i < c->num_locals; i++)
         fprintf(out, "  %%s%u = alloca i64, align 8\n", i);
+    if (c->uses_va_start) {
+        unsigned size = sizeof(ArmVaList); /* also fits the SysV record and pointer cursors */
+        fprintf(out, "  %%va = alloca [%u x i8], align 8\n  call void @llvm.va_start(ptr %%va)\n", size);
+        m->used[OP_VA_BASE] = 1;
+    }
     for (unsigned i = 0; i < c->num_params; i++) {
         CType param = g_cf.param_types[c->param_offset + i];
         Value v = {.type = abi_type(param)};

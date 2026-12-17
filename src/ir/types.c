@@ -9,7 +9,7 @@ const StructDef cf_sysv_va_list_record = {
 };
 
 const StructDef *cf_va_list_record(void) {
-    return g_cf.target_arch == ARCH_X64 ? &cf_sysv_va_list_record : &cf_arm_va_list_record;
+    return cf_abi_arch() == ARCH_X64 ? &cf_sysv_va_list_record : &cf_arm_va_list_record;
 }
 
 static const StructDef *type_record(CType type) {

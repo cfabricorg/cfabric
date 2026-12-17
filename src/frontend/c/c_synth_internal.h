@@ -32,7 +32,7 @@ static inline bool uses_arm_va_record(void) { return cf_ir_uses_arm_va_record();
 
 /* x86-64 SysV: va_list is __va_list_tag[1]. */
 static inline bool uses_sysv_va_record(void) {
-    return g_cf.target_arch == ARCH_X64 && !cf_target_windows();
+    return cf_abi_arch() == ARCH_X64 && !cf_target_windows();
 }
 
 static inline CType builtin_va_list_type(void) {
