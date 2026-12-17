@@ -48,7 +48,7 @@ enum {
     TS_FOR, TS_BREAK, TS_CONTINUE, TS_INC, TS_DEC, TS_COMPOUND,
     TS_TYPEOF, TS_OPTIONAL, TS_NULLISH, TS_THROW, TS_NEW, TS_ENUM,
     TS_SWITCH, TS_CASE, TS_VAR, TS_CLASS, TS_THIS, TS_SUPER, TS_TRY, TS_CATCH, TS_FINALLY, TS_DO,
-    TS_AWAIT, TS_DELETE, TS_INSTANCEOF, TS_IN, TS_ARROW, TS_SPREAD, TS_LOGICAL_ASSIGN,
+    TS_AWAIT, TS_YIELD, TS_DELETE, TS_INSTANCEOF, TS_IN, TS_ARROW, TS_SPREAD, TS_LOGICAL_ASSIGN,
     TS_TEMPLATE_HEAD, TS_TEMPLATE_MIDDLE, TS_TEMPLATE_END, TS_BIGINT,
     TS_EQ, TS_NE, TS_LOOSE_EQ, TS_LOOSE_NE, TS_LE, TS_GE, TS_AND, TS_OR, TS_UNSUPPORTED,
     TS_SHL, TS_SHR, TS_USHR, TS_POWER,
@@ -144,6 +144,7 @@ typedef struct {
     struct TsFinally *cleanup;
     unsigned depth;
     bool syntax_only, has_handlers, needs_super, registering;
+    bool generator_body;
     bool async_body, saw_await, saw_closure, saw_receiver, saw_arguments, has_closures, in_closure;
     unsigned await_depth;
     uint32_t method_class; /* lexical owner used by super */

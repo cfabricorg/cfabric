@@ -47,8 +47,8 @@ syntax error with a source location. Pass every file you want checked.
 A minimal `make FRONTENDS=ts` build supports this mode.
 
 The parser accepts a wider subset than native compilation, including classes,
-arrow functions, async functions, `await`, destructuring, spread, regular
-expression literals, `for...of` and `try` statements. It does not implement the
+arrow functions, async functions and generators, `await`, destructuring, spread,
+regular expression literals, `for await...of` and `try` statements. It does not implement the
 entire TypeScript grammar. Use `--emit-only` to check the native compilation
 path, which still requires supported operations and resolvable imports.
 

@@ -26,12 +26,13 @@ static int keyword(CfStr name) {
         {CF_STR_INIT("this"), TS_THIS}, {CF_STR_INIT("super"), TS_SUPER}, {CF_STR_INIT("try"), TS_TRY},
         {CF_STR_INIT("catch"), TS_CATCH}, {CF_STR_INIT("finally"), TS_FINALLY},
         {CF_STR_INIT("do"), TS_DO}, {CF_STR_INIT("await"), TS_AWAIT},
+        {CF_STR_INIT("yield"), TS_YIELD},
         {CF_STR_INIT("delete"), TS_DELETE}, {CF_STR_INIT("instanceof"), TS_INSTANCEOF},
         {CF_STR_INIT("in"), TS_IN},
     };
     static const char *const reserved[] = {
         "debugger", "implements", "package", "private",
-        "protected", "public", "static", "with", "yield",
+        "protected", "public", "static", "with",
     };
     for (size_t i = 0; i < sizeof(words) / sizeof(*words); i++)
         if (cf_str_eq(name, words[i].text)) return words[i].kind;
@@ -268,7 +269,7 @@ static void skip_to_closing(TsParser *p, int open, int close) {
         if (kind == close && --depth == 0) return;
         operand = kind == '(' || kind == '[' || kind == ',' || kind == ':' || kind == '=' ||
                   kind == '?' || kind == '!' || kind == TS_ARROW || kind == TS_RETURN ||
-                  kind == TS_AND || kind == TS_OR || kind == TS_THROW || kind == ';';
+                  kind == TS_AND || kind == TS_OR || kind == TS_THROW || kind == TS_YIELD || kind == ';';
         advance(&p->lex);
     }
 }

@@ -2000,6 +2000,28 @@ def test_star_exports():
         run("--lang=ts", "--parse-only", "-e", 'export * as x "./lib";', expected=1, error="identifier")
 
 
+def test_generator_syntax():
+    check = ("--lang=ts", "--parse-only", "-e")
+    run(*check, """
+        export default function* <T>(item: T): Generator<T, void, unknown> {
+            const input = yield item;
+            yield* [input];
+            yield;
+            yield /foo/;
+            yield `hello`;
+        }
+        util.hide(inst, Symbol.iterator, function* () { yield inst; });
+        const obj = { *[Symbol.iterator]() { yield 1; }, async *read() { yield await f(); } };
+        class A { static *items() { yield* obj; } *more() { yield 2; } }
+        async function* read() { for await (const x of chunks) yield await x; }
+    """)
+    for bad in ("yield 1;", "function f() { yield 1; }",
+                "function* f() { const inner = () => yield 1; }",
+                "function* f() { function g() { yield 1; } }",
+                "function* f() { yield*; }", "function* () {}"):
+        run(*check, bad, expected=1, error="TypeScript")
+
+
 def test_default_imports():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -3659,6 +3681,7 @@ if __name__ == "__main__":
         test_default_imports()
         test_namespace_imports()
         test_star_exports()
+        test_generator_syntax()
         test_parse_only()
         test_native_imports()
         test_shared_lifetime()

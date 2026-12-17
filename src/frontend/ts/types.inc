@@ -234,7 +234,13 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
                 p->depth--;
                 return TS_TYPE_ANY;
             }
-            if (binding && binding->kind == TS_TYPE && take(p, '<')) {
+            bool iterator = cf_str_eq(tok.text, CF_STR_LIT("Generator")) ||
+                            cf_str_eq(tok.text, CF_STR_LIT("AsyncGenerator")) ||
+                            cf_str_eq(tok.text, CF_STR_LIT("Iterator")) ||
+                            cf_str_eq(tok.text, CF_STR_LIT("IterableIterator")) ||
+                            cf_str_eq(tok.text, CF_STR_LIT("AsyncIterableIterator"));
+            if (iterator && p->lex.token.kind != '<') return TS_TYPE_ANY;
+            if ((iterator || (binding && binding->kind == TS_TYPE)) && take(p, '<')) {
                 enter(p);
                 do { parse_type(p, true, false, false); } while (take(p, ','));
                 close_type_arguments(p);

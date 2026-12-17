@@ -104,10 +104,13 @@ static void register_namespace(TsParser *p, bool exported) {
         if (take(p, ';')) continue;
         take(p, TS_EXPORT);
         expect(p, TS_FUNCTION, "a function declaration in namespace");
-        name_token(p);
-        syntax_parameters(p);
-        if (syntax) syntax_block(p);
-        else skip_body(p);
+        if (syntax) syntax_function(p, false);
+        else {
+            take(p, '*');
+            name_token(p);
+            syntax_parameters(p);
+            skip_body(p);
+        }
     }
     p->syntax_only = syntax;
 }

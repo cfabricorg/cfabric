@@ -123,24 +123,35 @@ static void syntax_list(TsParser *p, int end) {
     expect(p, end, end == ')' ? "')' after arguments" : "']' after array literal");
 }
 
+static void syntax_method(TsParser *p, bool constructor, bool generator) {
+    bool outer = p->generator_body;
+    p->generator_body = false;
+    syntax_parameter_list(p, constructor);
+    p->generator_body = generator;
+    syntax_block(p);
+    p->generator_body = outer;
+}
+
 static void syntax_object(TsParser *p) {
     while (p->lex.token.kind != '}') {
         if (take(p, TS_SPREAD)) {
             syntax_expr(p, 1);
         } else {
+            if (peek_kind(p) == '*' && take_word(p, CF_STR_LIT("async")) && line_break(p))
+                ts_die(p->lex.token.line, "line break before generator method");
+            bool generator = take(p, '*');
             int key = p->lex.token.kind;
             bool accessor = cf_str_eq(p->lex.token.text, CF_STR_LIT("get")) ||
                             cf_str_eq(p->lex.token.text, CF_STR_LIT("set"));
             syntax_key(p);
-            if (accessor && p->lex.token.kind != '(' && p->lex.token.kind != ':' &&
+            if (generator) syntax_method(p, false, true);
+            else if (accessor && p->lex.token.kind != '(' && p->lex.token.kind != ':' &&
                 p->lex.token.kind != ',' && p->lex.token.kind != '}') {
                 syntax_key(p);
-                syntax_parameters(p);
-                syntax_block(p);
+                syntax_method(p, false, false);
             } else if (take(p, ':')) syntax_expr(p, 1);
             else if (p->lex.token.kind == '(') {
-                syntax_parameters(p);
-                syntax_block(p);
+                syntax_method(p, false, false);
             } else if (key != TS_NAME && key != TS_CONSOLE && key != TS_UNDEFINED) {
                 ts_die(p->lex.token.line, "expected ':' after property name");
             }
@@ -151,13 +162,13 @@ static void syntax_object(TsParser *p) {
 }
 
 static void syntax_function(TsParser *p, bool optional_name) {
+    bool generator = take(p, '*');
     if (!optional_name || p->lex.token.kind == TS_NAME) name_token(p);
     if (p->hoists) {
         skip_parameters_and_body(p);
         return;
     }
-    syntax_parameters(p);
-    syntax_block(p);
+    syntax_method(p, false, generator);
 }
 
 static void syntax_arrow_body(TsParser *p) {
@@ -204,7 +215,7 @@ static bool arrow_head(TsLexer lex) {
         }
         operand = kind == '(' || kind == '[' || kind == ',' || kind == ':' || kind == '=' ||
                   kind == '?' || kind == '!' || kind == TS_ARROW || kind == TS_RETURN ||
-                  kind == TS_AWAIT || kind == TS_THROW || precedence(kind);
+                  kind == TS_AWAIT || kind == TS_THROW || kind == TS_YIELD || precedence(kind);
         advance(&lex);
     }
     return false;
@@ -229,8 +240,11 @@ static bool syntax_primary(TsParser *p, int min_prec) {
             p->lex = next;
     }
     if (min_prec == 1 && arrow_head(p->lex)) {
+        bool outer = p->generator_body;
+        p->generator_body = false;
         if (!take(p, TS_NAME)) syntax_parameters(p);
         syntax_arrow_body(p);
+        p->generator_body = outer;
         return false;
     }
     if (p->registering && (p->lex.token.kind == TS_NAME || p->lex.token.kind == TS_IMPORT)) record_reference(p);
@@ -280,6 +294,18 @@ static bool syntax_primary(TsParser *p, int min_prec) {
 static bool syntax_expr(TsParser *p, int min_prec) {
     enter(p);
     int first = p->lex.token.kind;
+    if (min_prec == 1 && take(p, TS_YIELD)) {
+        if (!p->generator_body) ts_die(p->lex.previous_line, "yield outside a generator");
+        int next = p->lex.token.kind;
+        if (!line_break(p) && next && next != ';' && next != '}' && next != ')' &&
+            next != ']' && next != ',' && next != ':' && next != TS_TEMPLATE_MIDDLE &&
+            !(next == TS_TEMPLATE_END && *p->lex.token.text.ptr == '}')) {
+            take(p, '*');
+            syntax_expr(p, 1);
+        }
+        p->depth--;
+        return false;
+    }
     bool pattern = min_prec == 1 && assignment_pattern(p->lex);
     bool target = syntax_primary(p, min_prec) || pattern, chain = false;
     for (;;) {
@@ -379,7 +405,16 @@ static bool syntax_variables(TsParser *p, bool loop) {
 }
 
 static void syntax_for(TsParser *p) {
+    bool async = take(p, TS_AWAIT);
     expect(p, '(', "'(' after for");
+    if (async) {
+        if (!take(p, TS_CONST) && !take(p, TS_LET)) take(p, TS_VAR);
+        syntax_binding(p);
+        expect_word(p, "of");
+        syntax_expr(p, 1);
+        expect(p, ')', "')' after async iteration source");
+        return;
+    }
     if (p->lex.token.kind == TS_CONST || p->lex.token.kind == TS_LET || p->lex.token.kind == TS_VAR) {
         if (syntax_variables(p, true)) return;
     } else if (p->lex.token.kind != ';') {
@@ -443,20 +478,21 @@ static void syntax_class(TsParser *p, bool optional_name) {
         if (take(p, ';')) continue;
         class_modifiers(p);
         if (erased_member(p)) continue;
-        if (cf_str_eq(p->lex.token.text, CF_STR_LIT("static")) && peek_kind(p) == TS_NAME) {
+        if (cf_str_eq(p->lex.token.text, CF_STR_LIT("static")) && (peek_kind(p) == TS_NAME || peek_kind(p) == '*')) {
             advance(&p->lex);
             class_modifiers(p);
         }
         if (p->lex.token.kind == TS_NAME && peek_kind(p) != '(')
             take_word(p, CF_STR_LIT("async"));
+        bool generator = take(p, '*');
         if (peek_kind(p) == TS_NAME && (cf_str_eq(p->lex.token.text, CF_STR_LIT("get")) ||
                                        cf_str_eq(p->lex.token.text, CF_STR_LIT("set")))) advance(&p->lex);
         bool constructor = cf_str_eq(p->lex.token.text, CF_STR_LIT("constructor"));
         syntax_key(p);
         if (!take(p, '?')) take(p, '!');
-        if (p->lex.token.kind == '(' || p->lex.token.kind == '<') {
-            syntax_parameter_list(p, constructor);
-            syntax_block(p);
+        if (generator || p->lex.token.kind == '(' || p->lex.token.kind == '<') {
+            if (constructor && generator) ts_die(p->lex.token.line, "constructor cannot be a generator");
+            syntax_method(p, constructor, generator);
         } else {
             syntax_annotation(p, false);
             if (take(p, '=')) syntax_expr(p, 1);
