@@ -68,7 +68,10 @@ def prepare(arch):
     rootfs = os.path.join(d, "rootfs")
     marker = os.path.join(rootfs, ".prepared")
     if not os.path.exists(marker):
-        fetch(f"{BASE}/{arch}/netboot/vmlinuz-virt", kernel)
+        if arch == "x86":
+            fetch(f"{BASE}/x86/netboot/vmlinuz-lts", kernel)
+        else:
+            fetch(f"{BASE}/{arch}/netboot/vmlinuz-virt", kernel)
         tar = os.path.join(d, f"minirootfs-{arch}.tar.gz")
         fetch(f"{BASE}/{arch}/alpine-minirootfs-3.22.0-{arch}.tar.gz", tar)
         if os.path.exists(rootfs):
@@ -78,6 +81,9 @@ def prepare(arch):
         if arch == "aarch64":
             os.symlink("/lib/ld-musl-aarch64.so.1", os.path.join(rootfs, "lib/ld-linux-aarch64.so.1"))
             os.symlink("/lib/libc.musl-aarch64.so.1", os.path.join(rootfs, "lib/libc.so.6"))
+        elif arch == "x86":
+            os.symlink("/lib/ld-musl-i386.so.1", os.path.join(rootfs, "lib/ld-linux.so.2"))
+            os.symlink("/lib/libc.musl-i386.so.1", os.path.join(rootfs, "lib/libc.so.6"))
         else:
             os.makedirs(os.path.join(rootfs, "lib64"), exist_ok=True)
             os.symlink("/lib/ld-musl-x86_64.so.1", os.path.join(rootfs, "lib64/ld-linux-x86-64.so.2"))
@@ -102,7 +108,8 @@ def run_vm(arch, rootfs, kernel, expected, args=""):
         cmd = [qemu, "-M", "virt", "-cpu", "max", "-m", "256", "-nographic", "-no-reboot",
                "-kernel", kernel, "-initrd", initrd, "-append", "console=ttyAMA0 rdinit=/init quiet"]
     else:
-        cmd = [qemu, "-M", "pc", "-cpu", "max", "-m", "256", "-nographic", "-no-reboot",
+        qemu64 = shutil.which("qemu-system-x86_64") or qemu
+        cmd = [qemu64, "-M", "pc", "-cpu", "max", "-m", "256", "-nographic", "-no-reboot",
                "-kernel", kernel, "-initrd", initrd, "-append", "console=ttyS0 rdinit=/init quiet"]
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
@@ -236,6 +243,30 @@ def main():
                 assert r.returncode == 0, r.stderr
                 run_vm("x86_64", xrootfs, xkernel, ("sh 9 13 42", "EXIT=0"))
                 print(f"  [PASS] x86_64 {label} under QEMU Linux")
+
+            # IA-32 ELF32 executable and multi-TU executable under QEMU Linux.
+            _, ikernel, irootfs = prepare("x86")
+            isrc = os.path.join(td, "i386.c")
+            with open(isrc, "w") as f:
+                f.write('#include <stdio.h>\nint main(void) { printf("i386 ok\\n"); return 0; }\n')
+            ia = os.path.join(td, "ia.c"); ib = os.path.join(td, "ib.c")
+            with open(ia, "w") as f:
+                f.write("int g = 5;\nint add(int a, int b) { return a + b + g; }\n")
+            with open(ib, "w") as f:
+                f.write('#include <stdio.h>\nextern int g;\nint add(int, int);\n'
+                        'int main(void) { printf("i386multi %d %d\\n", add(2, 3), g); return 0; }\n')
+            for label, cmd, expected in (
+                ("IA-32 ELF executable",
+                 [CF, "--target=i386-linux", "--exe", "-o", os.path.join(irootfs, "app"), isrc],
+                 ("i386 ok", "EXIT=0")),
+                ("IA-32 multi-TU ELF executable",
+                 [CF, "--target=i386-linux", "--link", "-o", os.path.join(irootfs, "app"), ia, ib],
+                 ("i386multi 10 5", "EXIT=0")),
+            ):
+                r = subprocess.run(cmd, env=env, capture_output=True, text=True)
+                assert r.returncode == 0, r.stderr
+                run_vm("x86", irootfs, ikernel, expected)
+                print(f"  [PASS] {label} under QEMU Linux")
             print("  [PASS] x86_64 shared library under QEMU Linux")
     except Exception as e:
         if isinstance(e, (urllib.error.URLError, TimeoutError, OSError)) and "unreachable" in str(e).lower():

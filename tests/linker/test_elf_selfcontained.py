@@ -39,8 +39,60 @@ int main(int argc, char **argv) {
         check_target(target, machine, interp_want, reloc_type, source)
         check_debug_target(target)
     check_x64_object()
+    check_i386_hosted()
     print("[PASS] self-contained Linux ELF64 executables (aarch64, x86_64)")
     return 0
+
+
+def check_i386_hosted():
+    with tempfile.TemporaryDirectory() as td:
+        src = os.path.join(td, "h.c")
+        exe = os.path.join(td, "h")
+        with open(src, "w") as f:
+            f.write('#include <stdio.h>\nint main(int argc, char **argv) {\n'
+                    '    printf("i386 %d\\n", argc);\n    return 0;\n}\n')
+        env = dict(os.environ, PATH="/nonexistent")
+        r = subprocess.run([CF, "--target=i386-linux", "--exe", "-o", exe, src],
+                           env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        b = open(exe, "rb").read()
+        assert b[:4] == b"\x7fELF" and b[4] == 1 and b[5] == 1
+        assert struct.unpack_from("<H", b, 16)[0] == 2
+        assert struct.unpack_from("<H", b, 18)[0] == 3
+        # Program headers point at the i386 loader and dynamic section.
+        phoff = struct.unpack_from("<I", b, 28)[0]
+        phnum = struct.unpack_from("<H", b, 44)[0]
+        interp = None
+        dynamic = None
+        for i in range(phnum):
+            ptype, poff, va, pa, fsz, msz, flags, align = \
+                struct.unpack_from("<IIIIIIII", b, phoff + i * 32)
+            if ptype == 3:
+                interp = b[poff:poff + fsz].rstrip(b"\0").decode()
+            elif ptype == 2:
+                dynamic = (poff, fsz)
+        assert interp == "/lib/ld-linux.so.2", interp
+        assert dynamic
+        dyn = {}
+        doff, dsz = dynamic
+        for i in range(0, dsz, 8):
+            tag, val = struct.unpack_from("<II", b, doff + i)
+            if tag == 0: break
+            dyn[tag] = val
+        assert 1 in dyn and 6 in dyn and 7 in dyn
+        # A two-TU executable resolves internal calls and keeps libc imports.
+        a = os.path.join(td, "a.c"); bb = os.path.join(td, "b.c")
+        with open(a, "w") as f:
+            f.write("int g = 5;\nint add(int a, int b) { return a + b + g; }\n")
+        with open(bb, "w") as f:
+            f.write('#include <stdio.h>\nextern int g;\nint add(int, int);\n'
+                    'int main(void) { printf("%d %d\\n", add(2, 3), g); return 0; }\n')
+        multi = os.path.join(td, "multi")
+        r = subprocess.run([CF, "--target=i386-linux", "--link", "-o", multi, a, bb],
+                           env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        mb = open(multi, "rb").read()
+        assert mb[:4] == b"\x7fELF" and mb[4] == 1
 
 
 def check_x64_object():

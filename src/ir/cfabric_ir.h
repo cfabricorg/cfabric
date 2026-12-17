@@ -1262,8 +1262,9 @@ static inline const char *cf_elf_interp_path(void) {
     case CF_OS_OPENBSD: return "/usr/libexec/ld.so";
     case CF_OS_DRAGONFLY: return "/libexec/ld-elf.so.2";
     default:
-        return g_cf.target_arch == ARCH_ARM64 ? "/lib/ld-linux-aarch64.so.1"
-                                              : "/lib64/ld-linux-x86-64.so.2";
+        if (g_cf.target_arch == ARCH_ARM64) return "/lib/ld-linux-aarch64.so.1";
+        if (g_cf.target_arch == ARCH_X86) return "/lib/ld-linux.so.2";
+        return "/lib64/ld-linux-x86-64.so.2";
     }
 }
 static inline bool cf_target_llp64(void) {
@@ -1805,6 +1806,9 @@ int      cf_pe_x86_write_dll(const char *path, bool linked);
 int      cf_coff_x86_write(const char *path);
 int      cf_x86_link_pe_files(const char *const *paths, int count, const char *out_path,
                               bool shared);
+int      cf_x86_write_elf_executable(const char *path);
+int      cf_x86_link_elf_files(const char *const *paths, int count, const char *out_path,
+                               bool shared);
 int      cf_x64_link_elf_files(const char *const *paths, int count, const char *out_path,
                                bool shared);
 int      cf_x64_write_elf_object(const char *path);

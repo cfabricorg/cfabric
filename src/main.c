@@ -657,6 +657,12 @@ static bool self_contained_elf_x64_exe(void) {
     return self_contained_elf_target() && g_cf.target_arch == ARCH_X64;
 }
 
+static bool self_contained_elf_x86_exe(void) {
+    return !uses_macho_objects() && g_cf.target_os == CF_OS_LINUX &&
+           (g_os_sel == OS_SEL_HOST || g_os_sel == OS_SEL_LINUX) &&
+           g_cf.target_arch == ARCH_X86 && !cf_target_windows();
+}
+
 static bool native_object_target(void) {
     return g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64 ||
            g_cf.target_arch == ARCH_X86 || g_cf.target_arch == ARCH_ARM32 ||
@@ -1423,6 +1429,8 @@ static int write_hosted(const char *input, const char *output, bool object,
                             g_self_contained_shared;
     bool elf_shared = !object && self_ok && self_contained_elf_arm64_exe() && g_self_contained_shared;
     bool elf_x64_shared = !object && self_ok && self_contained_elf_x64_exe() && g_self_contained_shared;
+    bool elf_x86 = !object && self_ok && self_contained_elf_x86_exe() && !g_self_contained_shared &&
+                   !(g_cf.par_threads > 0 && !g_cf.par_unroll);
     bool elf_image = !object && self_ok && self_contained_elf_arm64_exe() && !shared_image && !elf_shared &&
                      !(g_cf.par_threads > 0 && !g_cf.par_unroll);
     bool x64_image = !object && self_ok && self_contained_macho_x64_exe() && !shared_image &&
@@ -1432,7 +1440,7 @@ static int write_hosted(const char *input, const char *output, bool object,
     bool macho_image = !object && self_ok && self_contained_macho_exe() &&
                        !(g_cf.par_threads > 0 && !g_cf.par_unroll);
     if (!object && !shared_image && !x64_shared_image && !x64_image && !elf_image &&
-        !elf_x64 && !elf_shared && !elf_x64_shared && !macho_image) {
+        !elf_x64 && !elf_x86 && !elf_shared && !elf_x64_shared && !macho_image) {
         g_cf.main_core_id = -1;
         for (uint32_t i = 0; i < g_cf.core_count; i++) {
             const IPCore *core = &g_cf.cores[i];
@@ -1474,6 +1482,10 @@ static int write_hosted(const char *input, const char *output, bool object,
         if (CF_DEBUG) cf_debug_end();
     } else if (elf_shared) {
         rc = cf_arm64_write_elf_shared(binary, output);
+        if (rc == 0) chmod(binary, 0755);
+        if (CF_DEBUG) cf_debug_end();
+    } else if (elf_x86) {
+        rc = cf_x86_write_elf_executable(binary);
         if (rc == 0) chmod(binary, 0755);
         if (CF_DEBUG) cf_debug_end();
     } else if (elf_image) {
@@ -2663,9 +2675,10 @@ int main(int argc, char **argv) {
     }
     /* IA-32 is available as a bare-metal Multiboot image or (-c) as an
      * ELF32 relocatable object; there is no in-process IA-32 JIT. */
-    if (g_cf.target_arch == ARCH_X86 && !cf_linker && !cf_target_windows() &&
-        !(g_cf.cli_flags & (CLI_BARE_METAL | CLI_HOSTED_OBJ)))
-        cf_die(0, "IA-32 requires --bare-metal -o <output.elf> or -c -o <output.o>");
+    if (g_cf.target_arch == ARCH_X86 && !cf_linker && !cf_target_windows() && !link_mode &&
+        !(g_cf.cli_flags & (CLI_BARE_METAL | CLI_HOSTED_OBJ)) &&
+        !((g_cf.cli_flags & CLI_HOSTED_EXE) && g_cf.target_os == CF_OS_LINUX))
+        cf_die(0, "IA-32 requires --bare-metal -o <output.elf>, --exe, or -c -o <output.o>");
     /* 8086 is a real-mode MS-DOS .COM target; there is no hosted path. */
     if (g_cf.target_arch == ARCH_I8086 && !(g_cf.cli_flags & CLI_BARE_METAL))
         cf_die(0, "8086 requires -o <output.com> (MS-DOS real-mode image)");
@@ -2878,8 +2891,12 @@ int main(int argc, char **argv) {
                              self_contained_elf_x64_exe() &&
                              !(g_cf.cli_flags & CLI_GC_FUNCTIONS) &&
                              !(g_cf.par_threads > 0 && !g_cf.par_unroll);
+    bool self_elf_x86_link = link_mode && out_path && g_cf.target_os == CF_OS_LINUX &&
+                             g_cf.target_arch == ARCH_X86 && !shared &&
+                             !(g_cf.cli_flags & CLI_GC_FUNCTIONS) &&
+                             !(g_cf.par_threads > 0 && !g_cf.par_unroll);
     if (link_mode && out_path && g_cf.target_os != CF_OS_WINDOWS &&
-        !self_macho_link && !self_elf_arm64_link && !self_elf_x64_link)
+        !self_macho_link && !self_elf_arm64_link && !self_elf_x64_link && !self_elf_x86_link)
         cf_die(0, "--link does not write an output file");
     if (link_mode && g_cf.target_os == CF_OS_WINDOWS && !out_path)
         out_path = shared ? "a.dll" : "a.exe";
@@ -2921,7 +2938,8 @@ int main(int argc, char **argv) {
         if (object ? !native_object_target() :
             !(native_link_target() || (!(g_cf.par_threads > 0 && !g_cf.par_unroll) &&
                                       (self_contained_macho_exe() || self_contained_macho_x64_exe() ||
-                                       self_contained_elf_arm64_exe() || self_contained_elf_x64_exe()))))
+                                       self_contained_elf_arm64_exe() || self_contained_elf_x64_exe() ||
+                                       self_contained_elf_x86_exe()))))
             cf_die(0, "%s is unavailable for this architecture and object format", hosted_mode);
         die_trailing_args(argc, argv, prog_arg_start);
         if (!out_path && input_arg && object) {
@@ -2992,6 +3010,9 @@ int main(int argc, char **argv) {
                                            out_path, shared);
         if (self_elf_x64_link)
             return cf_x64_link_elf_files((const char *const *)link_inputs, link_count,
+                                         out_path, shared);
+        if (self_elf_x86_link)
+            return cf_x86_link_elf_files((const char *const *)link_inputs, link_count,
                                          out_path, shared);
         if (cf_target_windows() && g_cf.target_arch == ARCH_ARM64 &&
             !(g_cf.cli_flags & CLI_GC_FUNCTIONS) &&

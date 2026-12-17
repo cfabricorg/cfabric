@@ -44,8 +44,7 @@ enum X86FixKind {
 /* Relocatable ELF32 output: absolute references and cross-symbol calls become
  * relocations for the linker instead of being patched to runtime addresses. */
 static bool x86_object_mode(void) {
-    return (g_cf.cli_flags & CLI_HOSTED_OBJ) != 0 ||
-           (cf_target_windows() && (g_cf.cli_flags & CLI_HOSTED) != 0);
+    return (g_cf.cli_flags & CLI_HOSTED) != 0;
 }
 
 typedef struct {
