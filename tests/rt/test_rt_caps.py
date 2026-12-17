@@ -829,11 +829,16 @@ int main(void) {
     show("(quote x)");
     show("(+ 40 2)");
     show("(quote -7)");
+    /* A 13-byte name needs three packed cells plus two for the quote. */
+    cfrt_lisp_init(heap, 5);
+    show("(quote identifier-13)");
+    cfrt_lisp_init(heap, 4);
+    show("(quote identifier-13)");
     return 0;
 }
 """
     rc, out = build(print_src, tmp, "lisp_print")
-    want_print = "(a (b c))\n(1 . 2)\nnil\nx\n42\n-7"
+    want_print = "(a (b c))\n(1 . 2)\nnil\nx\n42\n-7\nidentifier-13\nnil"
     assert rc == 0 and out == want_print, f"lisp print: got {out!r}, want {want_print!r}"
 
     # Outside the bytecode subset the compiler answers zero and the CORE

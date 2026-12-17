@@ -1,20 +1,6 @@
-/* The Lisp frontend: read and compile at compile time, evaluate on the target.
- *
- * The reader and the bytecode compiler are the ordinary host C in
- * src/runtime/lisp/lisp_core.c -- the same file the catalog carries as a CORE
- * capability. Including it under renamed entry points makes those functions
- * part of the compiler: Lisp source is compiled to words while cfabric is
- * running, and the words are emitted as a C program whose only runtime
- * dependency is cfrt_lisp_vm.
- *
- * That choice is the whole point of the frontend. cfrt_lisp_vm is a LOWERED
- * capability, so the generated program is ordinary C: native JIT and Verilog
- * HLS both see the same text, and the program on the circuit is the program the
- * host ran. Nothing about the machine changes -- the frontend spends no LUTs.
- *
- * The renamed entry points keep the compiler's own copy from colliding with the
- * catalog's CORE unit, which is compiled separately into the program that needs
- * it. Nothing here is called by a program. */
+/* The Lisp frontend shares its reader and bytecode compiler with the CORE
+ * runtime. Most programs lower directly to IR. For captures and the forced
+ * VM path, emit C that loads the words and calls the LOWERED evaluator. */
 #include "frontend/frontend.h"
 #include "cfabric_ir.h"
 #include "frontend/diag.h"
@@ -35,61 +21,22 @@ void lisp_die(int line, const char *fmt, ...) {
 static int source_line_at(const char *source, unsigned offset);
 #define LISP_DEBUG_FORM(pc, form) \
     do { if (CF_DEBUG) cf_debug_mark(pc, 1, source_line_at(source, lisp_form_start[form])); } while (0)
+#define LISP_COMPILE_ONLY
 #define cfrt_lisp_init    cf_lisp_host_init
-#define cfrt_lisp_eval    cf_lisp_host_eval
 #define cfrt_lisp_compile cf_lisp_host_compile
-#define cfrt_lisp_print   cf_lisp_host_print
-#define cfrt_lisp_to_int  cf_lisp_host_to_int
 #include "../../runtime/lisp/lisp_core.c"
-#undef cfrt_lisp_init
-#undef cfrt_lisp_eval
 #undef cfrt_lisp_compile
-#undef cfrt_lisp_print
-#undef cfrt_lisp_to_int
+#undef cfrt_lisp_init
+#undef LISP_COMPILE_ONLY
 
-/* A growable text buffer for the generated C. printf is only ever used with a
- * constant format string, so the size can be asked for before it is written. */
-typedef struct {
-    char  *text;
-    size_t length;
-    size_t capacity;
-} LispText;
-
-static void text_reserve(LispText *t, size_t extra) {
-    size_t needed = t->length + extra + 1, capacity = t->capacity;
-    char *grown;
-    if (needed <= capacity) return;
-    if (!capacity) capacity = 256;
-    while (capacity < needed) capacity *= 2;
-    grown = realloc(t->text, capacity);
-    if (!grown) lisp_die(0, "cannot allocate the generated program");
-    t->text = grown;
-    t->capacity = capacity;
-}
-
-static void text_append(LispText *t, const char *text, size_t length) {
-    text_reserve(t, length);
-    memcpy(t->text + t->length, text, length);
-    t->length += length;
-    t->text[t->length] = '\0';
-}
-
-static void text_puts(LispText *t, const char *text) {
-    text_append(t, text, strlen(text));
-}
-
-static void text_printf(LispText *t, const char *format, ...) {
+static void text_printf(char **cursor, char *end, const char *format, ...) {
     va_list ap;
-    int length;
+    size_t space = (size_t)(end - *cursor);
     va_start(ap, format);
-    length = vsnprintf(NULL, 0, format, ap);
+    int length = vsnprintf(*cursor, space, format, ap);
     va_end(ap);
-    if (length < 0) lisp_die(0, "cannot format the generated program");
-    text_reserve(t, (size_t)length);
-    va_start(ap, format);
-    vsnprintf(t->text + t->length, t->capacity - t->length, format, ap);
-    va_end(ap);
-    t->length += (size_t)length;
+    if (length < 0 || (size_t)length >= space) lisp_die(0, "cannot format the generated program");
+    *cursor += length;
 }
 
 static int source_line_at(const char *source, unsigned offset) {
@@ -138,16 +85,22 @@ static void form_snippet(const char *source, unsigned start, unsigned end,
 static unsigned compile_source(const char *source, unsigned **code_out,
                                int *capture_out) {
     size_t length = strlen(source);
-    unsigned cells = (unsigned)(length * 3u) + 1024u;
-    unsigned capacity = (unsigned)(length * 24u) + 512u;
-    unsigned *heap = calloc(3u + 2u * (size_t)cells, sizeof(unsigned));
-    unsigned *code = calloc(capacity, sizeof(unsigned));
+    /* Each source byte can start at most one list cell and one name cell.
+     * Reserve extra instruction space for dispatch arms, bounded by the
+     * call-site limit. Both arrays are filled before they are read. */
+    if (length > (LISP_PAYLOAD_MASK - 512u) / 4u)
+        lisp_die(0, "source too large for Lisp bytecode");
+    unsigned cells = 2u * (unsigned)length;
+    unsigned capacity = 4u * (unsigned)length + 512u;
+    unsigned *heap = malloc((3u + 2u * cells) * sizeof(*heap));
+    unsigned *code = malloc(capacity * sizeof(*code));
     unsigned count;
     if (!heap || !code) lisp_die(0, "cannot allocate the compiler's heap");
     cf_lisp_host_init(heap, cells);
     count = cf_lisp_host_compile(heap, (void *)source, code, capacity);
     free(heap);
     if (!count) {
+        free(code);
         int line = lisp_failed_form ? source_line_at(source, lisp_failed_start) : 1;
         char snippet[80];
         snippet[0] = '\0';
@@ -163,58 +116,60 @@ static unsigned compile_source(const char *source, unsigned **code_out,
     if (getenv("CF_LISP_DUMP")) {
         for (unsigned pc = 0; pc < count; pc++)
             fprintf(stderr, "%3u: op %2u payload %u (0x%08X)\n", pc,
-                    code[pc] >> 27, code[pc] & 0x07FFFFFFu, code[pc]);
+                    code[pc] >> LISP_OP_SHIFT, code[pc] & LISP_PAYLOAD_MASK, code[pc]);
     }
     *code_out = code;
     *capture_out = (int)lisp_last_capture;
     return count;
 }
 
-/* The program the target runs: the words assigned one at a time, because a
- * static array initializer does not become an initialized memory in the
- * netlist -- the VM then reads zeros, whose answer looks plausible and is
- * wrong. The value is printed for a host and returned so the generated
- * testbench reports it as RESULT, which makes the two sides comparable.
- *
- * A program with a capturing lambda selects the tagged dialect and names the
- * capture capability; everything else names the base one and does not pay for
- * the environments. */
+/* The JIT and object writers can load the words as data. RTL requires
+ * explicit stores to initialize memory. Keep stores for source stepping too. */
 static void emit_program(const unsigned *code, unsigned count, int capture) {
     const char *vm = capture ? "cfrt_lisp_vm_capture" : "cfrt_lisp_vm";
-    LispText text = {0};
-    unsigned i;
-    text_puts(&text,
-        "/* Generated by cfabric from Lisp: the words are compiled here and the\n"
-        " * evaluator is a LOWERED capability. One program, host and netlist\n"
-        " * alike. */\n"
-        "#include <stdio.h>\n");
-    text_printf(&text, "extern unsigned %s(unsigned *code, unsigned count);\n", vm);
-    text_printf(&text, "static unsigned cf_lisp_code[%u];\n", count);
-    text_puts(&text, "int main(void) {\n    int result;\n");
-    for (i = 0; i < count; i++) {
-        if (CF_DEBUG) {
-            cf_debug_at(i, 1);
-            text_printf(&text, CF_DEBUG_MARK, 1u, CF_DEBUG->current.line);
-        }
-        text_printf(&text, "    cf_lisp_code[%u] = 0x%08Xu;\n", i, code[i]);
+    bool init = !CF_DEBUG && (cf_jit_preinit_scalars() || (g_cf.cli_flags & CLI_HOSTED_OBJ));
+    /* One assignment plus one debug pragma, with up to ten digits per index. */
+    size_t capacity = 512u + (size_t)count * (init ? 16u : 96u);
+    char *text = malloc(capacity);
+    if (!text) lisp_die(0, "cannot allocate the generated program");
+    char *cursor = text, *end = text + capacity;
+    text_printf(&cursor, end, "#include <stdio.h>\n"
+                "extern unsigned %s(unsigned *, unsigned);\n"
+                "static unsigned cf_lisp_code[%u]", vm, count);
+    if (init) {
+        text_printf(&cursor, end, " = {\n");
+        for (unsigned i = 0; i < count; i++)
+            text_printf(&cursor, end, "0x%08Xu,\n", code[i]);
+        text_printf(&cursor, end, "}");
     }
-    text_printf(&text, "    result = (int)%s(cf_lisp_code, %uu);\n", vm, count);
-    text_puts(&text, "    printf(\"%d\\n\", result);\n    return result;\n}\n");
-    cf_compile_pipeline(text.text);
-    free(text.text);
+    text_printf(&cursor, end, ";\nint main(void) {\n");
+    if (!init) {
+        for (unsigned i = 0; i < count; i++) {
+            if (CF_DEBUG) {
+                cf_debug_at(i, 1);
+                text_printf(&cursor, end, CF_DEBUG_MARK, 1u, CF_DEBUG->current.line);
+            }
+            text_printf(&cursor, end, "cf_lisp_code[%u] = 0x%08Xu;\n", i, code[i]);
+        }
+    }
+    text_printf(&cursor, end, "int result = (int)%s(cf_lisp_code, %uu);\n"
+                "printf(\"%%d\\n\", result);\nreturn result;\n}\n", vm, count);
+    cf_compile_pipeline(text);
+    free(text);
 }
 
 int lisp_ir_compile(const unsigned *code, unsigned count, int capture,
-                    const char *path);
+                    const char *path, int64_t start_ns);
 
 void lisp_compile_pipeline(const char *source, const char *path) {
+    int64_t start_ns = cf_now_ns();
     unsigned *code = NULL;
     unsigned count;
     int capture = 0;
     g_cf.diagnostic_file = path;
     cf_micro_diag_set_source("lisp", path, source);
     count = compile_source(source, &code, &capture);
-    if (!lisp_ir_compile(code, count, capture, path))
+    if (!lisp_ir_compile(code, count, capture, path, start_ns))
         emit_program(code, count, capture);
     free(code);
 }

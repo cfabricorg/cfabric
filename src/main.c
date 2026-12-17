@@ -1369,6 +1369,16 @@ typedef struct {
 #endif
 } HostedPending;
 
+/* Lisp has no companion object, even on the LOWERED VM path. Opt in to the
+ * smaller ELF64 writer with --density, keeping normal host links PIE. */
+static bool hosted_image_language(CfLanguage lang) {
+    if (lang == CF_LANG_C) return true;
+    return lang == CF_LANG_LISP && (g_cf.cli_flags & CLI_DENSITY) &&
+           !(g_cf.cli_flags & (CLI_PIC | CLI_GC_FUNCTIONS)) &&
+           !g_cf.packages && !native_root_count() &&
+           (self_contained_elf_x64_exe() || self_contained_elf_arm64_exe());
+}
+
 static void hosted_pending_begin(HostedPending *p, const char *input, const char *output,
                                  CfLanguage lang, bool object, bool rt_core) {
     memset(p, 0, sizeof(*p));
@@ -1379,7 +1389,7 @@ static void hosted_pending_begin(HostedPending *p, const char *input, const char
     if ((g_cf.cli_flags & CLI_HOSTED_EXE) && !cf_target_windows() &&
         (g_cf.target_arch != ARCH_ARM64 || uses_macho_objects() ||
          (g_cf.cli_flags & CLI_GC_FUNCTIONS) || self_contained_elf_arm64_exe())) {
-        bool self_x64 = lang == CF_LANG_C && !rt_core && !g_self_contained_shared &&
+        bool self_x64 = hosted_image_language(lang) && !rt_core && !g_self_contained_shared &&
                         (self_contained_macho_x64_exe() || self_contained_elf_x64_exe()) &&
                         !(g_cf.cli_flags & CLI_GC_FUNCTIONS) &&
                         !(g_cf.par_threads > 0 && !g_cf.par_unroll);
@@ -1457,7 +1467,7 @@ static int write_hosted(const char *input, const char *output, bool object,
                         HostedPending *pending) {
     check_debug_output(output);
     bool pre = (pending && pending->active && !object);
-    bool self_ok = pending && pending->lang == CF_LANG_C && !pending->rt_core;
+    bool self_ok = pending && hosted_image_language(pending->lang) && !pending->rt_core;
     bool shared_image = !object && self_ok && self_contained_macho_exe() && g_self_contained_shared;
     bool x64_shared_image = !object && self_ok && self_contained_macho_x64_exe() &&
                             g_self_contained_shared;

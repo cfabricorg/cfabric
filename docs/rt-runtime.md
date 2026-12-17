@@ -562,45 +562,52 @@ capture capability, so it never synthesizes it.
 
 ### The `.lisp` frontend
 
-The machine was there; what was missing was the join. cfabric now reads Lisp
-directly:
+CFabric reads Lisp directly. The generated program prints its value and
+returns it, so stdout and the testbench's `RESULT=` agree.
 
 ```sh
 cfabric examples/lisp/fact.lisp                  # 120, through the JIT
 cfabric --verilog --tb examples/lisp/fact.lisp   # PRINTF=120, RESULT=120 in Verilator
+cfabric --stats --size-report bench/lisp/fib.lisp
+cfabric --density --exe -o fib bench/lisp/fib.lisp
+wc -c fib
 ```
 
-The reader and the bytecode compiler run **inside cfabric, at compile time**:
-`src/frontend/lisp/lisp_frontend.c` includes `src/runtime/lisp/lisp_core.c` under
-renamed entry points and compiles the forms into words. The words are then
-lowered **directly to CFabric IR** (`src/frontend/lisp/lisp_ir.c`): one core per
-Lisp function plus `main`, a flop slot per frame slot and per live bytecode-stack
-position, ordinary labels and branches, signed 32-bit arithmetic and guarded
-division. Recursive programs on RTL use an **explicit hardware stack** instead
-of falling back to the VM: when the call graph has a cycle, all functions are
-emitted into one core with an activation-record stack in core-local BRAM, an
-`fp` flop slot, calls that advance `fp` and jump to the callee entry, returns
-that pop the saved call id and dispatch to the continuation, and tail calls
-that copy arguments down and reuse the current record (32 frames; stack
-accesses are volatile so the optimizer preserves their ordering). Closures
-still fall back to emitting C around `cfrt_lisp_vm_capture`; `CF_LISP_VM=1`
-forces the VM, which stays the oracle. A non-recursive program synthesizes with
-no VM module at all; a recursive one synthesizes with no VM module either:
-`(sq 7)` folds to 5 LUTs, while `(fact 10)`, `(fib 8)`, mutual `even`/`odd`, a
-1000-iteration tail loop and `bench/lisp/rule110.lisp` match native in
-Verilator on the explicit stack. The capability scan sees which call it made
-and appends that LOWERED body, so `--verilog` synthesizes exactly the evaluator
-the native run used, and a program without closures does not carry the capture
-machinery. The frontend itself is host code and spends no LUTs.
+`--size-report` measures generated machine code. The executable also contains
+headers, data and linker metadata. For a single Lisp program targeting x86-64
+or AArch64 ELF, `--density` selects CFabric's built-in executable writer. It
+produces a small, fixed-address executable that still uses the system libc.
+Leave off `--density` for the usual host link with position-independent output
+on Linux. Explicit `-fPIC`, package libraries, function GC and parallel runtime
+links keep the host linker.
 
-The words are emitted as assignments, not as a static initializer. A C array
-with an initializer does not become an initialized memory in the netlist, so the
-VM reads zeroes -- a plausible-looking wrong answer, which is the one kind to
-refuse. The generated program prints its value and returns it, so the host's
-stdout and the testbench's `RESULT=` say the same number.
+The frontend compiles the forms to bytecode with the reader and compiler from
+`src/runtime/lisp/lisp_core.c`. It omits the tree evaluator and printer from
+the compiler's own copy. `src/frontend/lisp/lisp_ir.c` checks stack depths in
+one forward pass and lowers the words **directly to CFabric IR**. It creates
+slots for parameters, referenced locals and stack values live at a branch.
+Only vector programs reserve a vector heap. Arithmetic wraps at 32 bits and
+division by zero yields zero.
 
-A form outside the bytecode subset is a compile error that names the form,
-rather than a zero at run time:
+Native self tail calls update the parameters and branch to the function
+entry. Wasm uses `return_call`. Both arms of a tail-position `if` can return
+directly, which lets the native optimizer turn factorial and sum of squares
+into accumulator loops. In Fibonacci one recursive call remains per iteration.
+Use `--netlist` to inspect the result and `CF_NO_OPT=1` to disable the IR
+optimizer.
+
+On RTL, recursive programs use an **explicit hardware stack**. The frontend
+emits one core with 32 activation records in core-local BRAM. Calls advance
+the frame pointer and jump to the callee. Returns dispatch on a saved call
+id. Tail calls reuse the current record. Stack accesses are volatile to
+preserve their ordering.
+
+Capturing closures use `cfrt_lisp_vm_capture`. Set `CF_LISP_VM=1` to run
+the corresponding VM for comparison within its stack limits. The JIT and
+object writers can initialize the bytecode array as data. RTL needs explicit
+stores to initialize memory, and debug builds retain them for source lines.
+
+The compiler names the failing form when a program exceeds the bytecode subset.
 
 ```
 cfabric: examples/lisp/unsupported.lisp:1: lisp: form '(define pair (lambda (x) (quote (1 2))))' is outside the bytecode subset
@@ -990,12 +997,11 @@ closure is a cons whose car is its defining environment and whose cdr is
 then in the global list, which is what lets a recursive `define` see its own
 name without a mutation pass.
 
-**User symbols live in the heap.** The fixed operators have small ids, but any
-other name is a cell holding `(length . characters)`, and lookup compares names
-structurally. There is no interning table and no state outside the caller's
-cells — the price is that reading a name allocates a few cells per occurrence,
-and lookup costs a walk. For a runtime that must stay pointer-free, that is the
-right trade, and the printer uses the same representation.
+**User symbols live in the heap.** Fixed operators have small IDs. Each
+occurrence of a user name stores a 32-bit byte length followed by the name
+bytes, rounded up to whole eight-byte cells. A name of up to four bytes fits
+in one cell. Lookup compares lengths and bytes, and printing uses the same
+storage. The caller can reuse the input buffer after each evaluation.
 
 The printer **formats into the caller's buffer** (`cfrt_lisp_print(heap, value,
 buf, cap)`, snprintf-like) instead of calling `write`: the unit stays

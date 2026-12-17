@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
 """The Lisp frontend, end to end: source in, native and Verilog out.
 
-The reader and bytecode compiler run inside cfabric, at compile time; the
-evaluator is cfrt_lisp_vm, a LOWERED capability. So the program that prints 120
-on the host is the same words that print 120 in Verilator, and the test checks
-both. A program outside the bytecode subset must fail the compile and name the
-form -- a silent zero would be worse than a diagnostic.
+Check direct IR against the VM and Verilator, including the capture fallback.
+Programs outside the bytecode subset must fail and name the offending form.
 """
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -165,9 +163,23 @@ def check_ir(tmp):
     loop = ("(define loop (lambda (n acc) (if (< n 1) acc (loop (- n 1) (+ acc n))))) "
             "(loop 1000 0)")
     for source, want in ((FACT, 120), (TWICE, 81), (loop, 500500),
+                         ("(+ 3 (- 11))", -8),
+                         ("(define long-identifier-A 30) (define long-identifier-B 12) "
+                          "(+ long-identifier-A; comment\r\n long-identifier-B\r\n)", 42),
+                         # The first result must be discarded even when the caller
+                         # has a live left operand below the function arguments.
+                         ("(define f (lambda (n) (set! n (+ n 1)) (* n n))) (+ 7 (f 2))", 16),
+                         ("(define f (lambda (n) (+ 2 (if (< n 3) (+ 5 n) (- n 1))))) "
+                          "(+ (f 1) (f 9))", 18),
+                         # A self tail call evaluates every argument before overwriting any.
+                         ("(define spin (lambda (n a b c) (if (< n 1) (+ (* a 100) (* b 10) c) "
+                          "(spin (- n 1) b c a)))) (spin 1000 1 2 3)", 231),
+                         ("(define even (lambda (n) (if (< n 1) 1 (odd (- n 1))))) "
+                          "(define odd (lambda (n) (if (< n 1) 0 (even (- n 1))))) (even 99)", 0),
                          ("(define q (lambda (a b) (/ a b))) (define r (lambda (a b) (% a b))) (+ (q 7 2) (r 7 2))", 4),
                          ("(define gcd (lambda (a b) (if (< b 1) a (gcd b (% a b))))) (gcd 1071 462)", 21),
                          ("(/ 5 0)", 0),
+                         ("(define rem (lambda (n d) (% n d))) (+ (rem -7 3) (rem 8 0))", -1),
                          ("(+ (& 12 10) (| 1 2) (^ 12 10) (<< 3 4) (>> 48 2))", 77),
                          ("(>> -1 1)", 2147483647),
                          ("(define v (make-vector 4)) (vector-set! v 0 10) (vector-set! v 3 7) (+ (vector-ref v 0) (vector-ref v 3))", 17),
@@ -208,6 +220,36 @@ def check_ir(tmp):
     return 1
 
 
+def check_codegen(tmp):
+    # This exceeds the VM's call depth. The accumulator loop must preserve
+    # signed 32-bit wrap and compute the same result as unoptimized recursion.
+    source = ("(define f (lambda (n) (if (< n 1) -11 (+ 50000000 (f (- n 1)))))) "
+              "(f 60)")
+    for no_opt in (False, True):
+        result = compiler("--netlist", "--lang=lisp", "-e", source, no_opt=no_opt)
+        assert result.stdout == "-1294967307\n" and result.returncode == (-1294967307 & 255), result
+        if not no_opt and not os.getenv("CF_NO_OPT"):
+            assert "CORE_CALL" not in result.stderr and "LABEL" in result.stderr, result.stderr
+
+    # ELF64 density builds must work without the host linker. Exercise both
+    # scalar code and multiple separately relocated Lisp globals on each ISA.
+    env = dict(os.environ, PATH="/nonexistent")
+    for arch in ("x86_64", "aarch64"):
+        for name, want in (("sumsq", 333833500), ("rule110", 49282)):
+            path = ROOT / "bench" / "lisp" / (name + ".lisp")
+            exe = Path(tmp) / (arch + "-" + name)
+            build = subprocess.run([CFABRIC, "--target=" + arch + "-linux", "--density",
+                                    "--exe", "-o", exe, path], env=env, capture_output=True,
+                                   text=True, timeout=60)
+            assert build.returncode == 0, build.stderr
+            data = exe.read_bytes()
+            assert data.startswith(b"\x7fELF\x02") and len(data) < 8192, (exe, len(data))
+            if sys.platform == "linux" and platform.machine() == arch:
+                run = subprocess.run([exe], capture_output=True, text=True, timeout=10)
+                assert run.stdout == f"{want}\n" and run.returncode == (want & 255), run
+    return 5
+
+
 def check_unsupported(tmp):
     path = write(tmp, "unsupported.lisp", UNSUPPORTED)
     result = compiler(path)
@@ -216,6 +258,8 @@ def check_unsupported(tmp):
     assert "quote" in result.stderr, \
         f"the diagnostic does not name the form: {result.stderr!r}"
     assert result.stdout == "", result.stdout
+    duplicate = compiler("--lang=lisp", "-e", "(define f (lambda (same-name same-name) 1))")
+    assert duplicate.returncode != 0 and "outside the bytecode subset" in duplicate.stderr, duplicate
     return 1
 
 
@@ -225,7 +269,8 @@ def main():
     passed = 0
     with tempfile.TemporaryDirectory() as tmp:
         for name, case in (("native", check_native), ("verilog", check_verilog),
-                           ("ir", check_ir), ("unsupported", check_unsupported)):
+                           ("ir", check_ir), ("codegen", check_codegen),
+                           ("unsupported", check_unsupported)):
             try:
                 passed += case(tmp)
                 print(f"PASS {name}")
