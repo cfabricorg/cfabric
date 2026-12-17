@@ -40,8 +40,7 @@ int main(int argc, char **argv) {
     ]
     for target, machine, interp_want, reloc_type in cases:
         check_target(target, machine, interp_want, reloc_type, source)
-        if machine != 243:
-            check_debug_target(target)
+        check_debug_target(target)
     check_x64_object()
     check_rv64_object()
     check_i386_hosted()
@@ -241,6 +240,29 @@ def check_rv64_object():
         if readelf:
             dyn = subprocess.run([readelf, "-d", libo], capture_output=True, text=True).stdout
             assert "(RELA)" in dyn and "(RELASZ)" in dyn, dyn
+        # RV64 DWARF: relocatable object sections/relocations and a linked
+        # multi-TU executable with merged line information.
+        r = subprocess.run([CF, "--target=riscv64-linux", "-g", "-c", "-o", obj, src],
+                           env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        db = open(obj, "rb").read()
+        assert b".debug_line\0" in db and b".rela.debug_line\0" in db
+        if readelf:
+            out = subprocess.run([readelf, "-Wr", obj], capture_output=True, text=True).stdout
+            assert "R_RISCV_64" in out and "R_RISCV_32" in out, out
+        d2 = os.path.join(td, "b.c")
+        with open(d2, "w") as f:
+            f.write("int add(int, int);\nint main(void) { return add(1, 2); }\n")
+        dex = os.path.join(td, "dbg.elf")
+        r = subprocess.run([CF, "--target=riscv64-linux", "--link", "-g", "-o", dex, src, d2],
+                           env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        dwarf = shutil.which("llvm-dwarfdump") or shutil.which("dwarfdump")
+        if dwarf:
+            r = subprocess.run([dwarf, "--verify", dex], capture_output=True, text=True)
+            assert r.returncode == 0, r.stderr
+            r = subprocess.run([dwarf, "--debug-line", dex], capture_output=True, text=True)
+            assert r.returncode == 0 and "o.c" in r.stdout and "b.c" in r.stdout, r.stdout
         # Optional end-to-end link + QEMU system smoke test when a bare-metal
         # RISC-V toolchain and emulator are installed.
         asm = shutil.which("riscv64-elf-as")

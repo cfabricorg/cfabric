@@ -1,8 +1,10 @@
 #include "object.h"
 #include "dwarf.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 /* Preserve source order for writes to the same aligned word, including
  * repeated designators. Every supported scalar fits in a single word. */
@@ -415,6 +417,113 @@ static void asm_debug(ObjectAsm *obj) {
     cf_dwarf_free(&dw);
 }
 #endif
+
+
+int cf_object_section_class(const char *name, uint32_t type, uint64_t flags) {
+    /* ELF SHF_ALLOC=2, SHF_WRITE=1, SHF_EXECINSTR=4, SHF_TLS=0x400; SHT_NOBITS=8. */
+    if (!(flags & 0x2u)) return CF_OSEC_SKIP;
+    if (flags & 0x4u) return CF_OSEC_TEXT;
+    if (flags & 0x400u) return CF_OSEC_TLS;
+    if (!strncmp(name, ".eh_frame", 9) || !strncmp(name, ".gcc_except_table", 17))
+        return CF_OSEC_SKIP;
+    if (type == 8u) return CF_OSEC_BSS;
+    if (flags & 0x1u) return CF_OSEC_DATA;
+    return CF_OSEC_RO;
+}
+
+bool cf_object_load_archive(void *ctx, CfObjectFileLoader loader, const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) { fprintf(stderr, "cfabric: cannot open '%s'\n", path); return false; }
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return false; }
+    long lsize = ftell(f);
+    if (lsize < 8 || fseek(f, 0, SEEK_SET) != 0) { fclose(f); return false; }
+    size_t size = (size_t)lsize;
+    uint8_t *buf = malloc(size);
+    if (!buf || fread(buf, 1, size, f) != size) { fclose(f); free(buf); return false; }
+    fclose(f);
+    if (memcmp(buf, "!<arch>\n", 8) != 0) {
+        fprintf(stderr, "cfabric: '%s' is not an ar archive\n", path);
+        free(buf);
+        return false;
+    }
+    size_t pos = 8;
+    bool loaded = false;
+    while (pos + 60 <= size) {
+        const uint8_t *h = buf + pos;
+        if (h[58] != '`' || h[59] != '\n') {
+            fprintf(stderr, "cfabric: malformed ar member header in '%s'\n", path);
+            free(buf);
+            return false;
+        }
+        char szbuf[11];
+        memcpy(szbuf, h + 48, 10);
+        szbuf[10] = 0;
+        char *endp = NULL;
+        long msize = strtol(szbuf, &endp, 10);
+        if (msize < 0 || endp == szbuf || (size_t)msize > size - pos - 60) {
+            fprintf(stderr, "cfabric: truncated ar member in '%s'\n", path);
+            free(buf);
+            return false;
+        }
+        const uint8_t *member = h + 60;
+        size_t mlen = (size_t)msize;
+        /* BSD ar stores long names at the start of the member data. */
+        if (h[0] == '#' && h[1] == '1' && h[2] == '/') {
+            char lbuf[12];
+            memcpy(lbuf, h + 3, 9);
+            lbuf[9] = 0;
+            long nlen = strtol(lbuf, NULL, 10);
+            if (nlen < 0 || (size_t)nlen > mlen) {
+                fprintf(stderr, "cfabric: malformed ar name in '%s'\n", path);
+                free(buf);
+                return false;
+            }
+            member += nlen;
+            mlen -= (size_t)nlen;
+        }
+        if (mlen >= 4 && !memcmp(member, "\x7f""ELF", 4)) {
+            char tmpl[128];
+            const char *tmpdir = getenv("TMPDIR");
+            if (!tmpdir || !*tmpdir) tmpdir = "/tmp";
+            snprintf(tmpl, sizeof(tmpl), "%s/cf-obj-XXXXXX", tmpdir);
+            int fd = mkstemp(tmpl);
+            if (fd < 0) {
+                fprintf(stderr, "cfabric: cannot create archive member temp file\n");
+                free(buf);
+                return false;
+            }
+            size_t written = 0;
+            while (written < mlen) {
+                ssize_t n = write(fd, member + written, mlen - written);
+                if (n <= 0) break;
+                written += (size_t)n;
+            }
+            if (close(fd) != 0 || written != mlen) {
+                unlink(tmpl);
+                fprintf(stderr, "cfabric: cannot write archive member from '%s'\n", path);
+                free(buf);
+                return false;
+            }
+            bool ok = loader(ctx, tmpl);
+            unlink(tmpl);
+            if (!ok) { free(buf); return false; }
+            loaded = true;
+        }
+        size_t step = 60 + (size_t)msize;
+        if (step & 1u) step++;
+        if (step > size - pos) {
+            free(buf);
+            return false;
+        }
+        pos += step;
+    }
+    free(buf);
+    if (!loaded) {
+        fprintf(stderr, "cfabric: archive '%s' contains no ELF objects\n", path);
+        return false;
+    }
+    return true;
+}
 
 bool cf_object_write_asm(FILE *out, bool macho) {
     bool asm_input = cf_standalone_asm();

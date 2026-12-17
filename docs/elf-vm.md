@@ -17,7 +17,11 @@ The runtime suite covers:
   `dlopen`/`dlsym`, including a symbol interposed from the main executable,
 - an object-linked shared library (x86-64, AArch64 and RV64),
 - global pointer tables, function pointers and string pointers across TUs
-  (including `R_RISCV_64`/`R_X86_64_64`/`R_AARCH64_ABS64` relocations).
+  (including `R_RISCV_64`/`R_X86_64_64`/`R_AARCH64_ABS64` relocations),
+- `.a` archives of CFabric objects, and (when a cross-capable `clang` and
+  `llvm-ar` are installed) compiler-generated Clang `.o` files and archives,
+  in both PIC and non-PIC builds. These optional interoperability checks skip
+  cleanly if the host `clang` cannot target the architecture.
 
 Architectures exercised:
 

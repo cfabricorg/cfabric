@@ -140,7 +140,23 @@ def main():
                          '}\n', "i386host.exe", env)
             p = run([wine, host], cwd=td, env=dict(os.environ, WINEDEBUG="-all"))
             assert p.returncode == 0 and p.stdout.replace("\r\n", "\n") == "dll=9\n", (p.stdout, p.stderr)
-            print(f"[PASS] Windows IA-32 executables, multi-TU and DLL host executed under Wine ({wine})")
+            rich = build(td, "i386-windows", ["--exe"],
+                         '#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n'
+                         'static int cmp(const void *a, const void *b) {\n'
+                         '    return *(const int *)a - *(const int *)b;\n}\n'
+                         'int main(void) {\n'
+                         '    int v[4] = {4, 1, 3, 2};\n'
+                         '    qsort(v, 4, sizeof(int), cmp);\n'
+                         '    char *p = malloc(16);\n'
+                         '    if (!p) return 1;\n'
+                         '    strcpy(p, "win32");\n'
+                         '    printf("%s %d %d\\n", p, v[0], v[3]);\n'
+                         '    free(p);\n'
+                         '    return 0;\n'
+                         '}\n', "i386rich.exe", env)
+            p = run([wine, rich], cwd=td, env=dict(os.environ, WINEDEBUG="-all"))
+            assert p.returncode == 0 and p.stdout.replace("\r\n", "\n") == "win32 1 4\n", (p.stdout, p.stderr)
+            print(f"[PASS] Windows IA-32 executables, multi-TU, DLL host and libc calls executed under Wine ({wine})")
         elif WINE_CANDIDATES:
             print("[SKIP] Windows IA-32 execution under Wine (no 32-bit/WoW64 support in available Wine)")
         else:
@@ -152,10 +168,13 @@ def main():
         # executable path is appended as the final argument.
         arm_runner = os.environ.get("CF_WIN_ARM64_RUNNER")
         if arm_runner:
-            p = run(shlex.split(arm_runner) + [exe], timeout=240)
-            assert p.returncode == 0, (p.returncode, p.stdout[-500:], p.stderr[-500:])
-            assert p.stdout.replace("\r\n", "\n") == "hi 42 3.50\n", p.stdout[-500:]
-            print(f"[PASS] Windows ARM64 execution via CF_WIN_ARM64_RUNNER ({arm_runner})")
+            p = run(shlex.split(arm_runner) + [exe], timeout=360)
+            if p.returncode == 77:
+                print("[SKIP] Windows ARM64 execution (runner assets unavailable)")
+            else:
+                assert p.returncode == 0, (p.returncode, p.stdout[-500:], p.stderr[-500:])
+                assert p.stdout.replace("\r\n", "\n") == "hi 42 3.50\n", p.stdout[-500:]
+                print(f"[PASS] Windows ARM64 execution via CF_WIN_ARM64_RUNNER ({arm_runner})")
         else:
             print("[SKIP] Windows ARM64 execution (structural PE/COFF checks only; "
                   "set CF_WIN_ARM64_RUNNER to a Windows ARM64 QEMU harness to execute)")

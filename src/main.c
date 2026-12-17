@@ -2904,7 +2904,8 @@ int main(int argc, char **argv) {
         }
         if (cf_target_windows() ||
             (link_mode && !(self_contained_macho_exe() || self_contained_macho_x64_exe() ||
-                            self_contained_elf_arm64_exe())) ||
+                            self_contained_elf_arm64_exe() ||
+                            self_contained_elf_rv64_exe())) ||
             (cf_linker && native_inputs) ||
             (g_cf.cli_flags & (CLI_VERILOG | CLI_EMIT_ONLY)) ||
             (special_output && !(g_cf.cli_flags & CLI_BARE_METAL)) ||

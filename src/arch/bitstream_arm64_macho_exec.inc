@@ -1233,15 +1233,6 @@ static const char *mx_obj_shname(const uint8_t *file, uint64_t shoff, uint16_t s
     return (const char *)(file + shstr_off + name);
 }
 
-static int mx_elf_section_to_mach(int shndx, int text_sec, int ro_sec, int data_sec,
-                                  int bss_sec) {
-    if (shndx == text_sec) return M_TEXT;
-    if (shndx == ro_sec) return M_CONST;
-    if (shndx == data_sec) return M_DATA;
-    if (shndx == bss_sec) return M_BSS;
-    return -1;
-}
-
 static void mx_merge_addend_reloc(MachSection *section, uint32_t offset, uint32_t symbol,
                                   unsigned type, unsigned length, bool pcrel, int64_t addend) {
     uint32_t i = section->header.nreloc++;
@@ -1283,72 +1274,81 @@ static bool elf_arm64_load_object(const char *path, MachObject *tu) {
     }
     uint64_t shoff = mxrd64(file + 40);
     uint16_t shentsize = mxrd16(file + 58), shnum = mxrd16(file + 60), shstrndx = mxrd16(file + 62);
-    if (!shoff || shentsize < 64 || shoff + (uint64_t)shnum * shentsize > fsize) {
+    if (!shoff || shentsize < 64 || shstrndx >= shnum ||
+        shoff + (uint64_t)shnum * shentsize > fsize) {
         fprintf(stderr, "cfabric: malformed ELF object '%s'\n", path);
         free(file); return false;
     }
     const uint8_t *shstr = file + shoff + (uint64_t)shstrndx * shentsize;
     uint32_t shstr_off = (uint32_t)mxrd64(shstr + 24);
     uint64_t shstr_size = mxrd64(shstr + 32);
-    int text_sec = -1, ro_sec = -1, data_sec = -1, bss_sec = -1;
-    int rtext_sec = -1, rdata_sec = -1, sym_sec = -1, str_sec = -1;
-    for (uint32_t i = 0; i < shnum; i++) {
-        const char *name = mx_obj_shname(file, shoff, shentsize, i, shstr_off, shstr_size);
-        if (!strcmp(name, ".text")) text_sec = (int)i;
-        else if (!strcmp(name, ".rodata")) ro_sec = (int)i;
-        else if (!strcmp(name, ".data")) data_sec = (int)i;
-        else if (!strcmp(name, ".bss")) bss_sec = (int)i;
-        else if (!strcmp(name, ".rela.text")) rtext_sec = (int)i;
-        else if (!strcmp(name, ".rela.data")) rdata_sec = (int)i;
-        else if (!strcmp(name, ".symtab")) sym_sec = (int)i;
-        else if (!strcmp(name, ".strtab")) str_sec = (int)i;
-    }
-    if (text_sec < 0 || data_sec < 0 || sym_sec < 0 || str_sec < 0) {
-        fprintf(stderr, "cfabric: '%s' has no .text/.data/.symtab sections\n", path);
+    if ((uint64_t)shstr_off + shstr_size > fsize) {
+        fprintf(stderr, "cfabric: malformed ELF object string table '%s'\n", path);
         free(file); return false;
     }
+    int sym_sec = -1, str_sec = -1;
+    int *sec_mach = malloc(shnum * sizeof(*sec_mach));
+    uint32_t *sec_base = calloc(shnum, sizeof(*sec_base));
+    if (!sec_mach || !sec_base) cf_die(0, "out of memory");
+    for (uint32_t i = 0; i < shnum; i++) sec_mach[i] = -1;
     #define MX_SH(i_) (file + shoff + (uint64_t)(i_) * shentsize)
     mx_merge_init(tu);
-    /* Copy allocatable sections into the MachObject model. */
-    struct { int esec; unsigned msec; } secs[] = {
-        { text_sec, M_TEXT }, { ro_sec, M_CONST }, { data_sec, M_DATA }, { bss_sec, M_BSS },
-    };
-    for (unsigned sii = 0; sii < sizeof(secs) / sizeof(secs[0]); sii++) {
-        int es = secs[sii].esec;
-        unsigned ms = secs[sii].msec;
-        if (es < 0) continue;
-        uint32_t off = (uint32_t)mxrd64(MX_SH(es) + 24);
-        uint32_t size = (uint32_t)mxrd64(MX_SH(es) + 32);
-        uint32_t align = (uint32_t)mxrd64(MX_SH(es) + 48);
-        if (ms == M_DATA || ms == M_BSS) {
-            if (off && off + size > fsize) {
-                fprintf(stderr, "cfabric: truncated ELF object '%s'\n", path);
-                mx_merge_free(tu); free(file); return false;
-            }
-        } else if (off + size > fsize) {
+    for (uint32_t i = 0; i < shnum; i++) {
+        uint32_t type = mxrd32(MX_SH(i) + 4);
+        uint64_t flags = mxrd64(MX_SH(i) + 8);
+        const char *name = mx_obj_shname(file, shoff, shentsize, i, shstr_off, shstr_size);
+        if (!strcmp(name, ".symtab")) sym_sec = (int)i;
+        else if (!strcmp(name, ".strtab")) str_sec = (int)i;
+        int kind = cf_object_section_class(name, type, flags);
+        if (kind == CF_OSEC_TLS) {
+            fprintf(stderr, "cfabric: thread-local storage is not supported in ELF object '%s'\n", path);
+            free(sec_mach); free(sec_base); free(file); return false;
+        }
+        if (kind == CF_OSEC_SKIP) continue;
+        unsigned ms = kind == CF_OSEC_TEXT ? M_TEXT :
+                      kind == CF_OSEC_RO ? M_CONST :
+                      kind == CF_OSEC_DATA ? M_DATA : M_BSS;
+        uint64_t off64 = mxrd64(MX_SH(i) + 24);
+        uint64_t size64 = mxrd64(MX_SH(i) + 32);
+        uint64_t align = mxrd64(MX_SH(i) + 48);
+        if (size64 > UINT32_MAX || off64 + size64 > fsize) {
             fprintf(stderr, "cfabric: truncated ELF object '%s'\n", path);
-            mx_merge_free(tu); free(file); return false;
+            free(sec_mach); free(sec_base); free(file); return false;
         }
         if (align > 1) {
             unsigned power = 0;
             while ((1u << power) < align && power < 15) power++;
             if (power > tu->sections[ms].header.align) tu->sections[ms].header.align = power;
         }
-        mx_merge_resize(tu, ms, size);
-        if (size && ms != M_BSS)
-            memcpy(tu->sections[ms].contents, file + off, size);
+        uint32_t ab = 1u << (tu->sections[ms].header.align & 15u);
+        uint32_t cur = (uint32_t)tu->sections[ms].header.size;
+        uint32_t at = (cur + ab - 1u) & ~(ab - 1u);
+        uint32_t size = (uint32_t)size64;
+        mx_merge_resize(tu, ms, at + size);
+        if (size && kind != CF_OSEC_BSS)
+            memcpy(tu->sections[ms].contents + at, file + (size_t)off64, size);
+        sec_mach[i] = (int)ms;
+        sec_base[i] = at;
+    }
+    if (sym_sec < 0 || str_sec < 0) {
+        fprintf(stderr, "cfabric: '%s' has no .symtab/.strtab sections\n", path);
+        free(sec_mach); free(sec_base); free(file); return false;
     }
     uint32_t sym_off = (uint32_t)mxrd64(MX_SH(sym_sec) + 24);
-    uint32_t sym_size = (uint32_t)mxrd64(MX_SH(sym_sec) + 32);
+    uint64_t sym_size64 = mxrd64(MX_SH(sym_sec) + 32);
     uint32_t str_off = (uint32_t)mxrd64(MX_SH(str_sec) + 24);
-    uint32_t str_size = (uint32_t)mxrd64(MX_SH(str_sec) + 32);
-    uint32_t sym_count = sym_size / 24u;
+    uint64_t str_size64 = mxrd64(MX_SH(str_sec) + 32);
+    if ((uint64_t)sym_off + sym_size64 > fsize || (uint64_t)str_off + str_size64 > fsize ||
+        sym_size64 % 24u || str_size64 > UINT32_MAX) {
+        fprintf(stderr, "cfabric: malformed ELF symbol table in '%s'\n", path);
+        free(sec_mach); free(sec_base); free(file); return false;
+    }
+    uint32_t str_size = (uint32_t)str_size64;
+    uint32_t sym_count = (uint32_t)(sym_size64 / 24u);
     uint32_t *mach_map = malloc((sym_count ? sym_count : 1) * sizeof(*mach_map));
-    int *sec_map = malloc((sym_count ? sym_count : 1) * sizeof(*sec_map));
-    if (!mach_map || !sec_map) cf_die(0, "out of memory");
+    if (!mach_map) cf_die(0, "out of memory");
     for (uint32_t i = 0; i < sym_count; i++) {
         mach_map[i] = UINT32_MAX;
-        sec_map[i] = -1;
         const uint8_t *se = file + sym_off + (uint64_t)i * 24u;
         uint32_t st_name = mxrd32(se + 0);
         uint8_t info = se[4];
@@ -1358,43 +1358,51 @@ static bool elf_arm64_load_object(const char *path, MachObject *tu) {
         int bind = info >> 4, type = info & 0xf;
         const char *name = st_name < str_size ? (const char *)(file + str_off + st_name) : "";
         if (i == 0) continue;
-        int msec = mx_elf_section_to_mach(shndx, text_sec, ro_sec, data_sec, bss_sec);
-        if (type == 3) { /* STT_SECTION */
-            sec_map[i] = msec;
-            continue;
-        }
-        /* The shared object model decorates symbols for Mach-O only; ELF
-         * object files already carry their final (undecorated) names. */
-        uint32_t id = mx_merge_add_sym(tu, name);
-        struct nlist_64 *dst = &tu->symbols[id];
         if (shndx == 0) {
+            uint32_t id = mx_merge_add_sym(tu, name);
+            struct nlist_64 *dst = &tu->symbols[id];
             dst->n_type = N_UNDF | N_EXT;
             dst->n_sect = 0;
             dst->n_value = 0;
             dst->n_desc = (bind == 2) ? N_WEAK_REF : 0;
-        } else if (msec >= 0) {
-            dst->n_type = (uint8_t)(N_SECT | ((bind == 1 || bind == 2) ? N_EXT : 0));
-            if ((bind == 1 || bind == 2) && (other == 2 || other == 1)) dst->n_type |= N_PEXT;
-            dst->n_sect = (uint8_t)(msec + 1);
-            dst->n_value = value;
-            dst->n_desc = (bind == 2) ? N_WEAK_DEF : 0;
             mach_map[i] = id;
-        } else {
-            /* Symbols in non-alloc sections are not referenced by our rewrites. */
-            dst->n_type = N_UNDF | N_EXT;
-            dst->n_sect = 0;
-            dst->n_value = 0;
             continue;
         }
+        if (shndx >= shnum || sec_mach[shndx] < 0) {
+            /* Symbols in non-alloc sections (debug/notes) are not needed. */
+            continue;
+        }
+        char syn[48];
+        const char *symname = name;
+        if (type == 3) { /* STT_SECTION: synthesize a local symbol with its base */
+            snprintf(syn, sizeof(syn), ".Lcf_sec_%u", i);
+            symname = syn;
+            bind = 0;
+        }
+        uint32_t id = mx_merge_add_sym(tu, symname);
+        struct nlist_64 *dst = &tu->symbols[id];
+        dst->n_type = (uint8_t)(N_SECT | ((bind == 1 || bind == 2) ? N_EXT : 0));
+        if ((bind == 1 || bind == 2) && (other == 2 || other == 1)) dst->n_type |= N_PEXT;
+        dst->n_sect = (uint8_t)(sec_mach[shndx] + 1);
+        dst->n_value = sec_base[shndx] + value;
+        dst->n_desc = (bind == 2) ? N_WEAK_DEF : 0;
         mach_map[i] = id;
     }
-    for (int pass = 0; pass < 2; pass++) {
-        int esec = pass == 0 ? rtext_sec : rdata_sec;
-        if (esec < 0) continue;
-        uint32_t roff = (uint32_t)mxrd64(MX_SH(esec) + 24);
-        uint32_t rsize = (uint32_t)mxrd64(MX_SH(esec) + 32);
-        unsigned msec_idx = pass == 0 ? M_TEXT : M_DATA;
-        MachSection *msec = &tu->sections[msec_idx];
+    /* Every RELA section whose target was accepted. */
+    for (uint32_t rs = 0; rs < shnum; rs++) {
+        if (mxrd32(MX_SH(rs) + 4) != 4u) continue;
+        uint32_t tgt = mxrd32(MX_SH(rs) + 44);
+        if (tgt >= shnum || sec_mach[tgt] < 0) continue;
+        uint32_t roff = (uint32_t)mxrd64(MX_SH(rs) + 24);
+        uint64_t rsize64 = mxrd64(MX_SH(rs) + 32);
+        if ((uint64_t)roff + rsize64 > fsize || rsize64 > UINT32_MAX) {
+            fprintf(stderr, "cfabric: malformed relocation section in '%s'\n", path);
+            free(mach_map); free(sec_mach); free(sec_base); free(file); return false;
+        }
+        uint32_t rsize = (uint32_t)rsize64;
+        unsigned ms = (unsigned)sec_mach[tgt];
+        MachSection *msec = &tu->sections[ms];
+        bool code = ms == M_TEXT;
         for (uint32_t off = 0; off + 24 <= rsize; off += 24) {
             const uint8_t *re = file + roff + off;
             uint64_t r_offset = mxrd64(re + 0);
@@ -1404,106 +1412,135 @@ static bool elf_arm64_load_object(const char *path, MachObject *tu) {
             uint32_t etype = (uint32_t)r_info;
             if (symidx >= sym_count) {
                 fprintf(stderr, "cfabric: bad relocation symbol in '%s'\n", path);
-                free(mach_map); free(sec_map); mx_merge_free(tu); free(file); return false;
+                free(mach_map); free(sec_mach); free(sec_base); free(file); return false;
             }
-            unsigned mtype = 0, length = 2;
-            bool pcrel = false;
-            if (pass == 0) {
+            uint32_t mach_sym = mach_map[symidx];
+            bool ext = true;
+            if (mach_sym == UINT32_MAX) {
+                /* Local symbol with no Mach symbol mapping: synthesize a name. */
+                const uint8_t *se = file + sym_off + (uint64_t)symidx * 24u;
+                uint16_t shndx = mxrd16(se + 6);
+                if (shndx >= shnum || sec_mach[shndx] < 0) continue;
+                uint32_t st_name = mxrd32(se + 0);
+                uint8_t info = se[4];
+                uint64_t value = mxrd64(se + 8);
+                char syn[48];
+                const char *nm = st_name < str_size ? (const char *)(file + str_off + st_name) : "";
+                if (!nm[0] || (info & 0xf) == 3) {
+                    snprintf(syn, sizeof(syn), ".Lcf_loc_%u_%u", rs, symidx);
+                    nm = syn;
+                }
+                uint32_t id = mx_merge_add_sym(tu, nm);
+                struct nlist_64 *dst = &tu->symbols[id];
+                dst->n_type = N_SECT | (((info >> 4) == 1 || (info >> 4) == 2) ? N_EXT : 0);
+                dst->n_sect = (uint8_t)(sec_mach[shndx] + 1);
+                dst->n_value = sec_base[shndx] + value;
+                dst->n_desc = ((info >> 4) == 2) ? N_WEAK_DEF : 0;
+                mach_sym = id;
+            }
+            uint32_t rel_off = sec_base[tgt] + (uint32_t)r_offset;
+            if (code) {
+                unsigned mtype = 0, length = 2;
+                bool pcrel = false;
                 switch (etype) {
-                case 275: mtype = ARM64_RELOC_PAGE21; pcrel = true; break;
-                case 277: case 284: case 285: case 286: case 287:
+                case 275: case 311: mtype = ARM64_RELOC_PAGE21; pcrel = true; break;
+                case 277: case 278: case 284: case 285: case 286: case 287:
                     mtype = ARM64_RELOC_PAGEOFF12; break;
-                case 311: mtype = ARM64_RELOC_GOT_LOAD_PAGE21; pcrel = true; break;
                 case 312: mtype = ARM64_RELOC_GOT_LOAD_PAGEOFF12; break;
                 case 282: case 283: mtype = ARM64_RELOC_BRANCH26; pcrel = true; break;
                 case 257: mtype = ARM64_RELOC_UNSIGNED; length = 3; break;
                 default:
                     fprintf(stderr, "cfabric: unsupported AArch64 relocation type %u in '%s'\n",
                             etype, path);
-                    free(mach_map); free(sec_map); mx_merge_free(tu); free(file); return false;
+                    free(mach_map); free(sec_mach); free(sec_base); free(file); return false;
                 }
-            } else {
-                if (etype != 257) {
-                    fprintf(stderr, "cfabric: unsupported AArch64 data relocation type %u in '%s'\n",
-                            etype, path);
-                    free(mach_map); free(sec_map); mx_merge_free(tu); free(file); return false;
+                if ((etype == 311 || etype == 312) && (mach_sym >= tu->symbol_count ||
+                    tu->symbols[mach_sym].n_sect != 0)) {
+                    /* GOT relocations use the GOT_LOAD type when the symbol is
+                     * external; local symbols are relaxed by the object writer. */
                 }
-                mtype = ARM64_RELOC_UNSIGNED;
-                length = 3;
-            }
-            uint32_t mach_sym = 0;
-            bool ext = true;
-            if (mach_map[symidx] != UINT32_MAX) {
-                mach_sym = mach_map[symidx];
-            } else if (sec_map[symidx] >= 0) {
-                mach_sym = (uint32_t)(sec_map[symidx] + 1);
-                ext = false;
-            } else {
-                continue;
-            }
-            if (pass == 0) {
-                if (r_offset + (mtype == ARM64_RELOC_BRANCH26 ? 4u : 4u) > msec->header.size) {
-                    fprintf(stderr, "cfabric: text relocation out of range in '%s'\n", path);
-                    free(mach_map); free(sec_map); mx_merge_free(tu); free(file); return false;
-                }
-                if (ext) {
-                    mx_merge_addend_reloc(msec, (uint32_t)r_offset, mach_sym, mtype, length,
-                                          pcrel, r_addend);
-                } else {
+                if (etype == 311) mtype = ARM64_RELOC_GOT_LOAD_PAGE21;
+                if (mtype == ARM64_RELOC_UNSIGNED) {
+                    if (rel_off + 8u > msec->header.size) {
+                        fprintf(stderr, "cfabric: text relocation out of range in '%s'\n", path);
+                        free(mach_map); free(sec_mach); free(sec_base); free(file); return false;
+                    }
+                    uint64_t field = (uint64_t)r_addend;
+                    memcpy(msec->contents + rel_off, &field, 8);
                     uint32_t i2 = msec->header.nreloc++;
                     msec->relocs = object_reserve(msec->relocs, &msec->reloc_cap, i2 + 1,
                                                   sizeof(*msec->relocs));
                     msec->relocs[i2] = (struct relocation_info){
-                        .r_address = (uint32_t)r_offset, .r_symbolnum = mach_sym,
-                        .r_pcrel = pcrel, .r_length = length, .r_extern = false,
-                        .r_type = mtype,
+                        .r_address = rel_off, .r_symbolnum = mach_sym,
+                        .r_pcrel = false, .r_length = 3, .r_extern = true,
+                        .r_type = ARM64_RELOC_UNSIGNED,
                     };
-                    if (r_addend) {
-                        uint32_t i3 = msec->header.nreloc++;
-                        msec->relocs = object_reserve(msec->relocs, &msec->reloc_cap, i3 + 1,
-                                                      sizeof(*msec->relocs));
-                        msec->relocs[i3] = (struct relocation_info){
-                            .r_address = (uint32_t)r_offset,
-                            .r_symbolnum = (uint32_t)r_addend & 0xffffffu,
-                            .r_pcrel = false, .r_length = 2, .r_extern = false,
-                            .r_type = ARM64_RELOC_ADDEND,
-                        };
+                } else {
+                    if (rel_off + 4u > msec->header.size) {
+                        fprintf(stderr, "cfabric: text relocation out of range in '%s'\n", path);
+                        free(mach_map); free(sec_mach); free(sec_base); free(file); return false;
                     }
+                    mx_merge_addend_reloc(msec, rel_off, mach_sym, mtype, length, pcrel, r_addend);
                 }
             } else {
-                if (r_offset + 8u > msec->header.size) {
-                    fprintf(stderr, "cfabric: data relocation out of range in '%s'\n", path);
-                    free(mach_map); free(sec_map); mx_merge_free(tu); free(file); return false;
+                if (etype != 257u && etype != 258u) {
+                    fprintf(stderr, "cfabric: unsupported AArch64 data relocation type %u in '%s'\n",
+                            etype, path);
+                    free(mach_map); free(sec_mach); free(sec_base); free(file); return false;
                 }
-                uint64_t field = (uint64_t)r_addend;
-                memcpy(msec->contents + r_offset, &field, 8);
+                unsigned width = etype == 257u ? 8u : 4u;
+                if (rel_off + width > msec->header.size) {
+                    fprintf(stderr, "cfabric: data relocation out of range in '%s'\n", path);
+                    free(mach_map); free(sec_mach); free(sec_base); free(file); return false;
+                }
+                if (width == 8) {
+                    uint64_t field = (uint64_t)r_addend;
+                    memcpy(msec->contents + rel_off, &field, 8);
+                } else {
+                    uint32_t field = (uint32_t)r_addend;
+                    memcpy(msec->contents + rel_off, &field, 4);
+                }
                 uint32_t i2 = msec->header.nreloc++;
                 msec->relocs = object_reserve(msec->relocs, &msec->reloc_cap, i2 + 1,
                                               sizeof(*msec->relocs));
                 msec->relocs[i2] = (struct relocation_info){
-                    .r_address = (uint32_t)r_offset, .r_symbolnum = mach_sym,
-                    .r_pcrel = false, .r_length = 3, .r_extern = ext,
-                    .r_type = ARM64_RELOC_UNSIGNED,
+                    .r_address = rel_off, .r_symbolnum = mach_sym,
+                    .r_pcrel = false, .r_length = (uint8_t)(width == 8 ? 3 : 2),
+                    .r_extern = true, .r_type = ARM64_RELOC_UNSIGNED,
                 };
             }
+            (void)ext;
         }
     }
     #undef MX_SH
     free(mach_map);
-    free(sec_map);
+    free(sec_mach);
+    free(sec_base);
     free(file);
     return true;
 }
+
+static bool elf_arm64_archive_cb(void *ctx, const char *path) {
+    MachObject *acc = ctx;
+    MachObject tu;
+    if (!elf_arm64_load_object(path, &tu)) return false;
+    uint32_t tu_text_base = 0;
+    bool ok = mx_merge_append(acc, &tu, &tu_text_base);
+    mx_merge_free(&tu);
+    return ok;
+}
+
 static int mx_merge_compile_files(const char *const *paths, int count, MachObject *acc,
                                   CfDwarf *dbg, bool allow_objects) {
     if (count <= 0) cf_die(0, "--link requires at least one input file");
     for (int i = 0; i < count; i++) {
         size_t n = strlen(paths[i]);
-        if (allow_objects && n >= 2 && !strcmp(paths[i] + n - 2, ".o")) continue;
+        if (allow_objects && n >= 2 && (!strcmp(paths[i] + n - 2, ".o") ||
+                                        !strcmp(paths[i] + n - 2, ".a"))) continue;
         if (!((n >= 2 && !strcmp(paths[i] + n - 2, ".c")) ||
               (n >= 2 && !strcmp(paths[i] + n - 2, ".i"))))
             cf_die(0, "self-contained linking supports C sources%s ('%s')",
-                   allow_objects ? " or CFabric .o objects" : "", paths[i]);
+                   allow_objects ? ", ELF objects or archives" : "", paths[i]);
     }
     mx_merge_init(acc);
     cf_dwarf_init(dbg);
@@ -1513,8 +1550,17 @@ static int mx_merge_compile_files(const char *const *paths, int count, MachObjec
     for (int i = 0; i < count; i++) {
         size_t plen = strlen(paths[i]);
         bool is_obj = allow_objects && plen >= 2 && !strcmp(paths[i] + plen - 2, ".o");
-        MachObject tu;
+        bool is_arc = allow_objects && plen >= 2 && !strcmp(paths[i] + plen - 2, ".a");
+        if (is_arc) {
+            if (!cf_object_load_archive(acc, elf_arm64_archive_cb, paths[i])) {
+                cf_dwarf_free(dbg);
+                mx_merge_free(acc);
+                return 1;
+            }
+            continue;
+        }
         if (is_obj) {
+            MachObject tu;
             if (!elf_arm64_load_object(paths[i], &tu)) {
                 cf_dwarf_free(dbg);
                 mx_merge_free(acc);
@@ -1540,6 +1586,7 @@ static int mx_merge_compile_files(const char *const *paths, int count, MachObjec
             return 1;
         }
         cf_frontend_compile(CF_LANG_C, source, paths[i]);
+        MachObject tu;
         if (!macho_build_object(&tu)) {
             macho_free_object(&tu);
             if (debug) cf_debug_end();
@@ -1982,11 +2029,6 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
                         target = got_va + (uint32_t)imp_idx * 8u;
                     } else {
                         target = S + (uint64_t)addend;
-                        uint32_t ldr;
-                        memcpy(&ldr, loc + 4, 4);
-                        uint32_t rd = ldr & 31u;
-                        uint32_t add = 0x91000000u | (rd << 5) | rd;
-                        memcpy(loc + 4, &add, 4);
                     }
                 } else target = S + (uint64_t)addend;
                 mx_patch_adrp(loc, (target & ~0xfffULL) - (P & ~0xfffULL));
@@ -1998,7 +2040,17 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
                 if (r.r_type == ARM64_RELOC_GOT_LOAD_PAGEOFF12 && imp) {
                     if (imp_idx < 0) { fprintf(stderr, "cfabric: missing ELF GOT entry\n"); goto done; }
                     target = got_va + (uint32_t)imp_idx * 8u;
-                } else target = S + (uint64_t)addend;
+                } else {
+                    target = S + (uint64_t)addend;
+                    if (r.r_type == ARM64_RELOC_GOT_LOAD_PAGEOFF12) {
+                        uint32_t insn;
+                        memcpy(&insn, loc, 4);
+                        uint32_t rt = insn & 31u;
+                        uint32_t rn = (insn >> 5) & 31u;
+                        uint32_t add = 0x91000000u | (rn << 5) | rt;
+                        memcpy(loc, &add, 4);
+                    }
+                }
                 mx_patch_lo12(loc, (uint32_t)(target & 0xfffu));
                 break;
             }

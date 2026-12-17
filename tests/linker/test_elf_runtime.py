@@ -81,6 +81,21 @@ int main(void) {
 }
 '''
 
+CLANG_RELO_B = r'''
+extern int printf(const char *, ...);
+extern int g;
+extern int (*ops[2])(int, int);
+extern const char *names[2];
+int use_table(int, int, int);
+int main(void) {
+    int a = ops[0](2, 3);
+    int b = ops[1](4, 5);
+    int c = use_table(1, 3, 4);
+    printf("relo %s %s %d %d %d %d\n", names[0], names[1], a, b, c, g);
+    return a != 8 || b != 20 || c != 14 || g != 3;
+}
+'''
+
 
 def fetch(url, dest):
     if os.path.exists(dest) and os.path.getsize(dest) > 0:
@@ -451,6 +466,90 @@ def main():
                 assert r.returncode == 0, r.stderr
                 run_vm(arch, objrootfs, objkernel, ("sh 9 13 42 11", "EXIT=0"))
                 print(f"  [PASS] {arch} object-linked shared library under QEMU Linux")
+
+            # Archives of CFabric objects and (when a cross-capable clang and
+            # llvm-ar are available) compiler-generated ELF objects.
+            ar = shutil.which("llvm-ar")
+            for cand in ("/opt/homebrew/opt/llvm/bin/llvm-ar",
+                         "/usr/local/opt/llvm/bin/llvm-ar"):
+                if not ar and os.path.exists(cand):
+                    ar = cand
+            if not ar:
+                ar = shutil.which("ar")
+            if ar:
+                for arch, target in (("aarch64", "aarch64-linux"),
+                                     ("x86_64", "x86_64-linux"),
+                                     ("riscv64", "riscv64-linux")):
+                    _, akernel, arootfs = prepare(arch)
+                    oa = os.path.join(td, arch + "_arc_a.o")
+                    ob = os.path.join(td, arch + "_arc_b.o")
+                    for src, obj in ((ra, oa), (rb, ob)):
+                        r = subprocess.run([CF, "--target=" + target, "-c", "-o", obj, src],
+                                           env=env, capture_output=True, text=True)
+                        assert r.returncode == 0, (arch, "archive object", r.stderr)
+                    liba = os.path.join(td, arch + "_liba.a")
+                    r = subprocess.run([ar, "rcs", liba, oa], capture_output=True, text=True)
+                    if r.returncode != 0:
+                        print(f"  [SKIP] {arch} archive test (ar unavailable/failed)")
+                        continue
+                    r = subprocess.run([CF, "--target=" + target, "--link", "-o",
+                                        os.path.join(arootfs, "app"), liba, ob],
+                                       env=env, capture_output=True, text=True)
+                    assert r.returncode == 0, (arch, "archive link", r.stderr)
+                    run_vm(arch, arootfs, akernel, ("relo add mul 8 20 14", "EXIT=0"))
+                    print(f"  [PASS] {arch} CFabric object archive under QEMU Linux")
+
+            clang = shutil.which("clang")
+            if not clang:
+                for cand in ("/opt/homebrew/opt/llvm/bin/clang",
+                             "/usr/local/opt/llvm/bin/clang"):
+                    if os.path.exists(cand):
+                        clang = cand
+                        break
+            if clang and ar:
+                ca = os.path.join(td, "clang_a.c")
+                cb = os.path.join(td, "clang_b.c")
+                with open(ca, "w") as f:
+                    f.write(RELO_A)
+                with open(cb, "w") as f:
+                    f.write(CLANG_RELO_B)
+                for arch, target, triple in (
+                    ("aarch64", "aarch64-linux", "aarch64-linux-gnu"),
+                    ("x86_64", "x86_64-linux", "x86_64-linux-gnu"),
+                    ("riscv64", "riscv64-linux", "riscv64-linux-gnu"),
+                ):
+                    _, ckernel, crootfs = prepare(arch)
+                    for opt in (["-fPIC"], []):
+                        c_oa = os.path.join(td, f"{arch}_clang_a.o")
+                        c_ob = os.path.join(td, f"{arch}_clang_b.o")
+                        built = True
+                        for src, obj in ((ca, c_oa), (cb, c_ob)):
+                            r = subprocess.run([clang, "--target=" + triple, *opt,
+                                                "-O1", "-c", "-o", obj, src],
+                                               capture_output=True, text=True)
+                            if r.returncode != 0:
+                                built = False
+                                break
+                        if not built:
+                            print(f"  [SKIP] {arch} clang object test (cross target unavailable)")
+                            break
+                        label = "fPIC" if opt else "non-PIC"
+                        r = subprocess.run([CF, "--target=" + target, "--link", "-o",
+                                            os.path.join(crootfs, "app"), c_oa, c_ob],
+                                           env=env, capture_output=True, text=True)
+                        assert r.returncode == 0, (arch, label, "clang object link", r.stderr)
+                        run_vm(arch, crootfs, ckernel, ("relo add mul 8 20 14", "EXIT=0"))
+                        print(f"  [PASS] {arch} clang {label} objects under QEMU Linux")
+                        clib = os.path.join(td, f"{arch}_clang.a")
+                        r = subprocess.run([ar, "rcs", clib, c_oa],
+                                           capture_output=True, text=True)
+                        if r.returncode == 0:
+                            r = subprocess.run([CF, "--target=" + target, "--link", "-o",
+                                                os.path.join(crootfs, "app"), clib, c_ob],
+                                               env=env, capture_output=True, text=True)
+                            assert r.returncode == 0, (arch, label, "clang archive link", r.stderr)
+                            run_vm(arch, crootfs, ckernel, ("relo add mul 8 20 14", "EXIT=0"))
+                            print(f"  [PASS] {arch} clang {label} archive under QEMU Linux")
     except Exception as e:
         if isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError)):
             print("[SKIP] network unavailable:", e)

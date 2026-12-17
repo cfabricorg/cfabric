@@ -118,13 +118,28 @@ share). Then point the suite's opt-in hook at a wrapper that copies and runs
 the executable inside the guest and prints its stdout:
 
 ```sh
-CF_WIN_ARM64_RUNNER=/path/to/run-arm64-vm.sh python3 tests/linker/test_windows_other_targets.py
+CF_WIN_ARM64_RUNNER="python3 tools/run_windows_arm64_vm.py" \
+CF_WIN_ARM64_IMAGE=/path/to/windows-arm64.qcow2 \
+CF_WIN_ARM64_BIOS=/path/to/edk2-aarch64-code.fd \
+CF_WIN_ARM64_SSH_KEY=$HOME/.ssh/cfabric_win_arm64 \
+python3 tests/linker/test_windows_other_targets.py
 ```
+
+`tools/run_windows_arm64_vm.py` is the ready-to-use QEMU wrapper. It boots
+the supplied image with EDK2 AArch64 firmware, waits for OpenSSH Server,
+copies the executable to `C:/Windows/Temp`, runs it, and forwards its stdout
+and exit status. The Windows ARM64 image must already have OpenSSH Server
+enabled with the configured public key in the user's `authorized_keys`
+(`CF_WIN_ARM64_USER`, default `cfabric`). Optional variables include
+`CF_WIN_ARM64_VARS`, `CF_WIN_ARM64_SSH_PORT`, `CF_WIN_ARM64_MEMORY`,
+`CF_WIN_ARM64_SMP`, `CF_WIN_ARM64_QEMU_ARGS` and `CF_WIN_ARM64_BOOT_TIMEOUT`.
+The wrapper exits 77 when the image, firmware, QEMU or SSH tools are absent;
+the suite treats that as a clean `[SKIP]`. Without any runner hook the check
+also reports `[SKIP]` after the structural PE/COFF checks pass.
 
 The suite invokes `<runner> <path-to-arm64.exe>` and expects exit status 0
 and stdout `hi 42 3.50\n`. The Windows ARM64 image, firmware and license are
-not bundled or downloaded by the test suite, so without this hook the check
-reports `[SKIP]` after the structural PE/COFF checks pass.
+not bundled or downloaded by the test suite.
 
 ## Limitations
 
@@ -172,7 +187,9 @@ always check PE/COFF structure with `llvm-readobj`:
   available `wine`/`wine64` cannot run 32-bit images, the script reports a
   structure-only skip for execution instead of failing the structural gate.
   The Linux CI job installs `wine32` on a best-effort basis (see above) so
-  IA-32 execution runs explicitly when WoW64 is available.
+  IA-32 execution runs explicitly when WoW64 is available. When Wine is
+  available the IA-32 checks also execute a program using `qsort`, `malloc`,
+  `strcpy`, and `free` to exercise additional CRT calls.
 
 There is no automated Windows ARM64 runtime boot in the default suite: the
 ARM64 checks validate the PE32+/COFF layout and imports/exports structurally,
