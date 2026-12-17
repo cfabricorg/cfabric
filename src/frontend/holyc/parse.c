@@ -737,6 +737,15 @@ static bool is_type_start(Parser *ps, HcToken *t) {
 	return t->kind == TK_ID && type_at (ps, t) != NULL;
 }
 
+static void expect_type(Parser *ps, const char *what) {
+	HcToken *t = ps->tk;
+	if (is_type_start (ps, t)) return;
+	if (t->kind == TK_ID && hc_extension_word (t->str) == TK_TYPE) {
+		hc_require_extension (ps->cc, t, t->str);
+	}
+	hc_error_tok (ps->cc, t, "expected %s type", what);
+}
+
 /* parse base type + leading stars */
 static HcType *parse_typespec(Parser *ps) {
 	HcType *ty = type_at (ps, ps->tk);
@@ -834,9 +843,7 @@ static void parse_funcptr_params(Parser *ps, HcType *fnty) {
 			}
 			break;
 		}
-		if (!is_type_start (ps, ps->tk)) {
-			hc_error_tok (ps->cc, ps->tk, "expected function-pointer parameter type");
-		}
+		expect_type (ps, "function-pointer parameter");
 		HcToken *hint = NULL, *func_hint = NULL, *align_hint = NULL, *nonnull_hint = NULL;
 		collect_hints (ps, ps->tk, &hint, &func_hint, &align_hint, &nonnull_hint);
 		reject_func_hint (ps, func_hint);
@@ -2607,9 +2614,7 @@ static void parse_params(Parser *ps, HcObj *fn) {
 			fn->is_variadic = true;
 			break;
 		}
-		if (!is_type_start (ps, ps->tk)) {
-			hc_error_tok (ps->cc, ps->tk, "expected parameter type");
-		}
+		expect_type (ps, "parameter");
 		HcToken *hint = NULL, *func_hint = NULL, *align_hint = NULL, *nonnull_hint = NULL;
 		collect_hints (ps, ps->tk, &hint, &func_hint, &align_hint, &nonnull_hint);
 		reject_func_hint (ps, func_hint);
@@ -2749,9 +2754,7 @@ static void parse_class(Parser *ps, bool is_union, int align_all) {
 			}
 			continue;
 		}
-		if (!is_type_start (ps, ps->tk)) {
-			hc_error_tok (ps->cc, ps->tk, "expected member type");
-		}
+		expect_type (ps, "member");
 		HcToken *hint = NULL, *func_hint = NULL, *align_hint = NULL, *nonnull_hint = NULL;
 		collect_hints (ps, ps->tk, &hint, &func_hint, &align_hint, &nonnull_hint);
 		reject_func_hint (ps, func_hint);

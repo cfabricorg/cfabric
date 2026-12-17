@@ -94,6 +94,35 @@ def test_language(tmp):
     assert f"{source}:2: holyc:" in err and "NotDeclared" in err, err
 
 
+def test_examples(tmp):
+    mean = "Mean of valid readings: 10.75\n"
+    side = "Side: 9.0 (F32, 4 bytes)\n"
+    standard = [
+        ("grades", [], "Ada A B A\nSam C D F (Score out of range)\n"),
+        ("readings", [], mean),
+        ("transpose", [], "  1  4\n  2  5\n  3  6\n"),
+    ]
+    extensions = [
+        ("initials", ["holy", "", "code"], "HC\n"),
+        ("mode", [], "Running in the JIT\n" + side),
+        ("palette", [], "#183060 -> #E7CF9F\n#FF8000 -> #007FFF\n#00C0A0 -> #FF3F5F\n"),
+        ("primes", [], "Primes: 2 3 5 7 11 13 17 19 23 29\n"),
+        ("readings", [], mean),
+    ]
+    for folder, flag, cases in [
+        ("standard", "-std=holyc", standard),
+        ("extensions", "-std=holyc-lang", extensions),
+    ]:
+        for name, args, output in cases:
+            source = EXAMPLES / folder / (name + ".HC")
+            run(CF, flag, source, *args, expected=output)
+            run(CF, flag, "--exe", "-o", tmp / name, source)
+            native = "Compiled ahead of time\n" + side if name == "mode" else output
+            run(tmp / name, *args, expected=native)
+            if folder == "extensions":
+                assert "requires -std=holyc-lang" in run(CF, "-std=holyc", source, status=1)
+
+
 def test_dialects(tmp):
     core, extended = "-std=holyc", "-std=holyc-lang"
     source = r'''
@@ -415,6 +444,7 @@ def test_library():
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         test_language(Path(directory))
+        test_examples(Path(directory))
         test_dialects(Path(directory))
         test_holyc_lang(Path(directory))
         test_exceptions()
