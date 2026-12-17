@@ -1270,6 +1270,8 @@ static int write_hosted_object(const char *path) {
                : g_cf.target_arch == ARCH_PPC32 ? write_ppc32_object(path)
                : g_cf.target_arch == ARCH_MIPS32 ? write_mips32_object(path)
                : g_cf.target_arch == ARCH_OR1K ? write_or1k_object(path)
+               : g_cf.target_arch == ARCH_RV64 && !uses_macho_objects()
+                 ? cf_rv64_write_elf_object(path)
                : assemble_hosted_object(path);
 #if CF_FRONTEND_VALA
     if (!result && vala_has_header_bridges()) return merge_vala_header_bridges(path);

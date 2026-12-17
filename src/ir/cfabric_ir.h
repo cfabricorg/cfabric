@@ -1792,6 +1792,7 @@ bool     cf_elf32_x86_write(FILE *out);
 uint32_t cf_x64_fixup_count(void);
 uint32_t cf_x64_label_offset(uint32_t id);
 uint32_t cf_rv64_label_offset(uint32_t id);
+int      cf_rv64_write_elf_object(const char *path);
 void     cf_x64_fixup_get(uint32_t index, uint32_t *patch_off, uint32_t *kind,
                           uint32_t *target_id);
 void     cf_x64_patch_image(uint64_t text_va, uint64_t data_va, uint64_t string_va,

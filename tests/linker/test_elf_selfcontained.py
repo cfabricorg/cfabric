@@ -39,6 +39,7 @@ int main(int argc, char **argv) {
         check_target(target, machine, interp_want, reloc_type, source)
         check_debug_target(target)
     check_x64_object()
+    check_rv64_object()
     check_i386_hosted()
     check_elf32_hosted()
     print("[PASS] self-contained Linux ELF64 executables (aarch64, x86_64)")
@@ -152,6 +153,89 @@ def check_elf32_hosted():
         assert struct.unpack_from("<H", b, 18)[0] == 3
         phnum = struct.unpack_from("<H", b, 44)[0]
         assert phnum == 4
+
+
+
+def check_rv64_object():
+    readelf = shutil.which("llvm-readelf") or shutil.which("readelf")
+    with tempfile.TemporaryDirectory() as td:
+        src = os.path.join(td, "o.c")
+        obj = os.path.join(td, "o.o")
+        with open(src, "w") as f:
+            f.write("int g = 7;\nstatic int s = 3;\nint arr[2] = {1, 2};\n"
+                    "const char *name = \"rv64\";\n"
+                    "int add(int a, int b) { return a + b + g + s; }\n"
+                    "int (*fp)(int, int) = add;\n"
+                    "int main(void) { return add(arr[0], arr[1]) + fp(1, 2) + 10"
+                    " + (name[0] == 'r' ? 0 : 10); }\n")
+        env = dict(os.environ, PATH="/nonexistent")
+        r = subprocess.run([CF, "--target=riscv64-linux", "-c", "-o", obj, src],
+                           env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        b = open(obj, "rb").read()
+        assert b[:5] == b"\x7fELF\x02" and b[5] == 1
+        e_type, e_mach = struct.unpack_from("<HH", b, 16)
+        assert e_type == 1 and e_mach == 243, (e_type, e_mach)
+        e_flags = struct.unpack_from("<I", b, 48)[0]
+        assert e_flags & 4, hex(e_flags)  # double-float ABI
+        shoff = struct.unpack_from("<Q", b, 40)[0]
+        shentsize, shnum = struct.unpack_from("<HH", b, 58)
+        assert shentsize == 64 and shnum == 10
+        shdrs = []
+        for i in range(shnum):
+            sh = struct.unpack_from("<IIQQQQIIQQ", b, shoff + i * 64)
+            shdrs.append(sh)
+        # .text, .rodata, .data, .bss, .rela.text, .rela.data, .symtab
+        assert shdrs[1][1] == 1 and shdrs[1][5] > 0      # PROGBITS .text
+        assert shdrs[2][1] == 1 and shdrs[2][5] > 0      # PROGBITS .rodata
+        assert shdrs[3][1] == 1 and shdrs[3][5] > 0      # PROGBITS .data
+        assert shdrs[4][1] == 8                           # NOBITS .bss
+        assert shdrs[5][1] == 4 and shdrs[5][9] == 24    # RELA rela.text
+        assert shdrs[6][1] == 4 and shdrs[6][9] == 24    # RELA rela.data
+        # .rela.text entries use standard RISC-V PC-relative relocations.
+        assert shdrs[5][5] % 24 == 0 and shdrs[5][5] > 0
+        assert shdrs[6][5] >= 24
+        if readelf:
+            ro = subprocess.run([readelf, "-r", obj], capture_output=True, text=True).stdout
+            assert "R_RISCV_PCREL_HI20" in ro, ro
+            assert "R_RISCV_PCREL_LO12_I" in ro, ro
+            assert "R_RISCV_GOT_HI20" in ro, ro
+            assert "R_RISCV_64" in ro, ro
+        # Optional end-to-end link + QEMU system smoke test when a bare-metal
+        # RISC-V toolchain and emulator are installed.
+        asm = shutil.which("riscv64-elf-as")
+        ld = shutil.which("riscv64-elf-ld")
+        qemu = shutil.which("qemu-system-riscv64")
+        if asm and ld and qemu:
+            st = os.path.join(td, "start.S")
+            sto = os.path.join(td, "start.o")
+            elf = os.path.join(td, "rt.elf")
+            lds = os.path.join(td, "link.ld")
+            with open(st, "w") as f:
+                f.write(".section .text.start\n.globl _start\n_start:\n"
+                        " la sp, stack_top\n call main\n li t0, 0x10000000\n"
+                        " addi t1, a0, 48\n sb t1, 0(t0)\n li t2, 10\n sb t2, 0(t0)\n"
+                        "1: j 1b\n.section .bss\n.align 4\n.space 4096\nstack_top:\n")
+            with open(lds, "w") as f:
+                f.write("ENTRY(_start)\nSECTIONS {\n . = 0x80000000;\n"
+                        " .text : { *(.text.start) *(.text .text.*) }\n"
+                        " .rodata : { *(.rodata .rodata.*) }\n"
+                        " .data : { *(.data .data.*) *(.sdata .sdata.*) }\n"
+                        " .bss : { *(.bss .bss.*) *(.sbss .sbss.*) }\n}\n")
+            r = subprocess.run([asm, "-march=rv64gc", "-mabi=lp64d", "-o", sto, st],
+                               capture_output=True, text=True)
+            assert r.returncode == 0, r.stderr
+            r = subprocess.run([ld, "-m", "elf64lriscv", "-T", lds, "-o", elf, sto, obj],
+                               capture_output=True, text=True)
+            assert r.returncode == 0, r.stderr
+            try:
+                r = subprocess.run([qemu, "-M", "virt", "-bios", "none", "-m", "128",
+                                    "-nographic", "-kernel", elf],
+                                   capture_output=True, text=True, timeout=3)
+                out = r.stdout
+            except subprocess.TimeoutExpired as e:
+                out = (e.stdout or b"").decode(errors="replace")
+            assert "T" in out, out
 
 
 def check_i386_hosted():
