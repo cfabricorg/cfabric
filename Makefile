@@ -149,7 +149,7 @@ else
     LIB_LDFLAGS    := -shared -Wl,-Bsymbolic -Wl,--no-as-needed -ldl -lm
 endif
 
-.PHONY: all lib x64 clean test test-gpu test-par test-portable test-vala test-v test-v-upstream test-ts test-tforth test-checked check asan size fuzz install uninstall test-jvm test-jvm-diff bench-jvm test-fifo test-sched test-fpga-hls test-lisp test-holyc test-swift test-swift-rtl test-swift-synth test-swift-all test-micro-q2 test-micro-malformed test-rtl-budgets \
+.PHONY: all lib x64 clean test test-gpu test-par test-portable test-vala test-v test-v-upstream test-ts test-tforth test-checked check asan size fuzz install uninstall test-jvm test-jvm-diff bench-jvm test-fifo test-sched test-fpga-hls test-lisp test-holyc test-holyc-upstream test-swift test-swift-rtl test-swift-synth test-swift-all test-micro-q2 test-micro-malformed test-rtl-budgets \
         bench-gpu-objects \
         test-xtensa-enc test-xtensa-qemu test-rv64-enc test-oracles density-report \
         test-arm32 test-arm32-enc test-arm32-thumb-enc test-arm32-qemu test-arm32-object \
@@ -636,7 +636,13 @@ test-tforth: all
 	python3 tests/frontends/tforth/test_tforth.py
 
 test-holyc: all
+	$(if $(filter holyc,$(FRONTENDS)),,$(error test-holyc requires the HolyC frontend in FRONTENDS))
 	python3 tests/frontends/holyc/test_holyc.py
+
+AHOLYC_ROOT ?= ../aholyc
+test-holyc-upstream: $(TARGET)
+	$(if $(filter holyc,$(FRONTENDS)),,$(error test-holyc-upstream requires the HolyC frontend in FRONTENDS))
+	python3 tests/frontends/holyc/run_upstream.py "$(AHOLYC_ROOT)" $(if $(filter c,$(FRONTENDS)),--with-c)
 
 # Lisp source through the compiler: compile-time reader, native JIT, Verilog HLS.
 test-lisp: all
