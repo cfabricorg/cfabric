@@ -3162,6 +3162,14 @@ int main(int argc, char **argv) {
                         ((lang == CF_LANG_C && source && cf_rt_core_used(source)) ||
                          lang == CF_LANG_TS);
     hosted_pending_begin(&pending, input_arg, out_path, lang, object, rt_core_used);
+    /* A HolyC #exe block can print during compilation. Keep stdout a valid
+     * LLVM module when piping it to a file or another tool. */
+    int llvm_stdout = -1;
+    if (g_cf.target_arch == ARCH_LLVM && (!out_path || !strcmp(out_path, "-"))) {
+        llvm_stdout = dup(STDOUT_FILENO);
+        if (llvm_stdout < 0 || dup2(STDERR_FILENO, STDOUT_FILENO) < 0)
+            cf_die(0, "cannot reserve stdout for LLVM IR: %s", strerror(errno));
+    }
 #if CF_FRONTEND_V
     if (lang == CF_LANG_V) v_set_output_path(out_path, object);
 #endif
@@ -3215,7 +3223,10 @@ int main(int argc, char **argv) {
         char *text = cf_llvm_ir(&length);
         g_cf.codegen_ns = cf_now_ns() - before;
         g_cf.compile_ns += g_cf.codegen_ns;
-        if (!out_path || !strcmp(out_path, "-")) {
+        if (llvm_stdout >= 0) {
+            if (fflush(stdout) || dup2(llvm_stdout, STDOUT_FILENO) < 0)
+                cf_die(0, "cannot restore stdout for LLVM IR: %s", strerror(errno));
+            close(llvm_stdout);
             if (fwrite(text, 1, length, stdout) != length || fflush(stdout))
                 cf_die(0, "cannot write LLVM IR to stdout");
         } else if (!cf_write_file(out_path, text, length)) {
