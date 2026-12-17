@@ -160,8 +160,18 @@ def check_elf32_hosted():
 
 
 
+def find_readelf():
+    found = shutil.which("llvm-readelf") or shutil.which("readelf")
+    if not found:
+        for cand in ("/opt/homebrew/opt/llvm/bin/llvm-readelf",
+                     "/usr/local/opt/llvm/bin/llvm-readelf"):
+            if os.path.exists(cand):
+                return cand
+    return found
+
+
 def check_rv64_object():
-    readelf = shutil.which("llvm-readelf") or shutil.which("readelf")
+    readelf = find_readelf()
     with tempfile.TemporaryDirectory() as td:
         src = os.path.join(td, "o.c")
         obj = os.path.join(td, "o.o")
@@ -206,7 +216,31 @@ def check_rv64_object():
             assert "R_RISCV_PCREL_HI20" in ro, ro
             assert "R_RISCV_PCREL_LO12_I" in ro, ro
             assert any("R_RISCV_GOT_HI20" in line and "bonus" in line for line in ro.splitlines()), ro
-            assert "R_RISCV_64" in ro, ro
+            assert any("R_RISCV_64" in line and "add" in line for line in ro.splitlines()), ro
+            syms = subprocess.run([readelf, "-Ws", obj], capture_output=True, text=True).stdout
+            assert "STT_TLS" not in syms and "FUNC" in syms and "main" in syms, syms
+        # Self-contained native object linking (no external linker involved).
+        env = dict(os.environ, PATH="/nonexistent")
+        exe = os.path.join(td, "o.elf")
+        r = subprocess.run([CF, "--target=riscv64-linux", "--link", "-o", exe, obj],
+                           env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        eb = open(exe, "rb").read()
+        assert eb[:5] == b"\x7fELF\x02" and eb[5] == 1
+        assert struct.unpack_from("<HH", eb, 16) == (2, 243)
+        assert struct.unpack_from("<Q", eb, 24)[0] != 0
+        if readelf:
+            dyn = subprocess.run([readelf, "-Ws", exe], capture_output=True, text=True).stdout
+            assert " main" in dyn and " add" in dyn, dyn
+        libo = os.path.join(td, "o.so")
+        r = subprocess.run([CF, "--target=riscv64-linux", "--link", "-shared",
+                            "-o", libo, obj], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        lb = open(libo, "rb").read()
+        assert lb[:5] == b"\x7fELF\x02" and struct.unpack_from("<H", lb, 16)[0] == 3
+        if readelf:
+            dyn = subprocess.run([readelf, "-d", libo], capture_output=True, text=True).stdout
+            assert "(RELA)" in dyn and "(RELASZ)" in dyn, dyn
         # Optional end-to-end link + QEMU system smoke test when a bare-metal
         # RISC-V toolchain and emulator are installed.
         asm = shutil.which("riscv64-elf-as")
@@ -297,7 +331,7 @@ def check_i386_hosted():
 
 
 def check_x64_object():
-    readelf = shutil.which("llvm-readelf") or shutil.which("readelf")
+    readelf = find_readelf()
     with tempfile.TemporaryDirectory() as td:
         src = os.path.join(td, "obj.c")
         obj = os.path.join(td, "obj.o")

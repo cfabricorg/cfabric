@@ -81,6 +81,51 @@ This switch only changes the import library selected in the generated image.
   translation units into one DLL; both are in-process builds with no external
   linker.
 
+### Runtime checks under Wine
+
+`tests/linker/test_windows_target.py` executes x86-64 images with `wine` or
+`wine64` when available. `tests/linker/test_windows_other_targets.py` probes
+the installed Wine by running an IA-32 executable:
+
+- A 64-bit-only Wine installation cannot load 32-bit PE images, so the suite
+  still validates the IA-32 PE32/COFF structure and reports a clean
+  execution `[SKIP]` instead of failing.
+- On Debian/Ubuntu, install 32-bit/WoW64 support with:
+
+  ```sh
+  sudo dpkg --add-architecture i386
+  sudo apt-get update
+  sudo apt-get install -y wine64 wine32
+  ```
+
+  The Linux CI `windows-target` job does this on a best-effort basis; when the
+  runner's repositories provide `wine32`, the IA-32 executable, multi-TU and
+  `LoadLibraryA`/`GetProcAddress` DLL host checks run explicitly. If the
+  package is unavailable, the warning and skip explain why execution did not
+  run while structure checks still pass.
+
+Set `CF_WINE=/path/to/wine` to select a specific Wine binary for either suite.
+
+### Optional Windows ARM64 execution under QEMU
+
+Automated CI validates Windows ARM64 images structurally with `llvm-readobj`
+(there is no Windows ARM64 user-mode runner on the default POSIX runners).
+To execute an image locally, boot a licensed Windows ARM64 VM under QEMU with
+EDK2 AArch64 firmware (for example `qemu-system-aarch64 -M virt -cpu max
+-bios edk2-aarch64-code.fd ...` with a Windows ARM64 installation or cloud
+image, and a way to copy the test executable in such as an ISO or virtio
+share). Then point the suite's opt-in hook at a wrapper that copies and runs
+the executable inside the guest and prints its stdout:
+
+```sh
+CF_WIN_ARM64_RUNNER=/path/to/run-arm64-vm.sh python3 tests/linker/test_windows_other_targets.py
+```
+
+The suite invokes `<runner> <path-to-arm64.exe>` and expects exit status 0
+and stdout `hi 42 3.50\n`. The Windows ARM64 image, firmware and license are
+not bundled or downloaded by the test suite, so without this hook the check
+reports `[SKIP]` after the structural PE/COFF checks pass.
+
 ## Limitations
 
 - Only PE/COFF executable, DLL and relocatable-object output is supported for
@@ -126,7 +171,11 @@ always check PE/COFF structure with `llvm-readobj`:
   `LoadLibraryA`/`GetProcAddress` DLL host when Wine supports WoW64. If the
   available `wine`/`wine64` cannot run 32-bit images, the script reports a
   structure-only skip for execution instead of failing the structural gate.
+  The Linux CI job installs `wine32` on a best-effort basis (see above) so
+  IA-32 execution runs explicitly when WoW64 is available.
 
 There is no automated Windows ARM64 runtime boot in the default suite: the
 ARM64 checks validate the PE32+/COFF layout and imports/exports structurally,
-and the test output explicitly reports that execution was skipped.
+and the test output explicitly reports that execution was skipped. The
+optional `CF_WIN_ARM64_RUNNER` hook above lets a local QEMU Windows ARM64
+harness execute the same executable without changing the suite.

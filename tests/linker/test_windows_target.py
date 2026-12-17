@@ -29,7 +29,7 @@ def find_tool(name, *fallbacks):
 
 
 LLVM_READOBJ = find_tool("llvm-readobj", "/opt/homebrew/opt/llvm/bin/llvm-readobj")
-WINE = shutil.which("wine") or shutil.which("wine64")
+WINE = os.environ.get("CF_WINE") or shutil.which("wine") or shutil.which("wine64")
 
 # Wine's built-in UCRT exports the printf family as stubs.  msvcrt.dll is
 # present on every supported Windows release and is fully implemented by Wine,
@@ -39,7 +39,8 @@ COMPILE_ENV = dict(os.environ, CF_WIN_MSVCRT="1")
 
 def run(cmd, **kw):
     kw.setdefault("cwd", ROOT)
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=60, **kw)
+    kw.setdefault("timeout", 60)
+    return subprocess.run(cmd, capture_output=True, text=True, **kw)
 
 
 def compile_exe(td, name, source, extra=None):

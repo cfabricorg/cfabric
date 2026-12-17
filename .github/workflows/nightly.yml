@@ -103,6 +103,40 @@ jobs:
         if: always()
         run: make clean-bsd-vm || true
 
+  # Boot CFabric-built self-contained Linux ELF images on real kernels under
+  # QEMU (x86-64, AArch64, ARMv7, IA-32, RV64).  Kernels and Alpine rootfs
+  # archives are cached in build/elfvm/; extracted rootfs trees and generated
+  # initramfs files are removed before the cache is saved.
+  elf-vm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install QEMU and initramfs tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang make cpio gzip tar qemu-system-x86 qemu-system-arm qemu-system-misc
+
+      - name: Cache Linux VM kernels and rootfs archives
+        uses: actions/cache@v4
+        with:
+          path: build/elfvm
+          key: elfvm-${{ runner.os }}-${{ hashFiles('tests/linker/test_elf_runtime.py') }}-v1
+          restore-keys: |
+            elfvm-${{ runner.os }}-v1-
+
+      - name: Build cfabric
+        run: make CC=clang all
+
+      - name: Linux ELF VM runtime smoke tests
+        run: make test-elf-vm
+
+      - name: Keep only cached kernel and rootfs archives
+        if: always()
+        run: make clean-elf-vm || true
+
   # macOS has the Metal toolchain and Homebrew's QEMU/LLVM, so this job can
   # run the optional-target oracles that the Linux PR gate also covers plus
   # the Apple-specific GPU path.

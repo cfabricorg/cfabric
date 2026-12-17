@@ -750,6 +750,346 @@ int cf_rv64_write_elf_shared(const char *path, const char *soname) {
     return rc;
 }
 
+/* --- Read CFabric-generated RV64 ELF relocatable objects -------------- */
+typedef struct {
+    uint8_t space;      /* 0 code, 1 data/bss, 2 rodata, 3 undefined, 4 ignored */
+    uint8_t is_code, is_global, is_var;
+    uint32_t off;
+    const char *name;
+} Rv64ObjSym;
+
+static uint16_t rv64rd16(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; }
+static uint32_t rv64rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+static uint64_t rv64rd64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
+
+static const char *rv64_obj_shname(const uint8_t *file, uint64_t shoff, uint16_t shentsize,
+                                   uint32_t idx, uint32_t shstr_off, uint64_t shstr_size) {
+    const uint8_t *sh = file + shoff + (uint64_t)idx * shentsize;
+    uint32_t name = rv64rd32(sh);
+    if (name >= shstr_size) return "";
+    return (const char *)(file + shstr_off + name);
+}
+
+static int rv64_obj_resolve(const uint8_t *file, const uint8_t *symtab, uint32_t sym_count,
+                            uint32_t str_off, uint32_t str_size, uint32_t symidx,
+                            int text_sec, int ro_sec, int data_sec, int bss_sec,
+                            uint32_t code_base, uint32_t data_base, uint32_t bss_base,
+                            uint32_t str_base, int64_t *addend, uint8_t *space,
+                            uint32_t *target, uint8_t *is_var, char **name_out) {
+    if (symidx >= sym_count) {
+        fprintf(stderr, "cfabric: bad RV64 relocation symbol index\n");
+        return 1;
+    }
+    const uint8_t *se = symtab + (uint64_t)symidx * 24u;
+    uint32_t st_name = rv64rd32(se + 0);
+    uint8_t info = se[4];
+    uint16_t shndx = rv64rd16(se + 6);
+    uint64_t value = rv64rd64(se + 8);
+    const char *name = st_name < str_size ? (const char *)(file + str_off + st_name) : "";
+    *is_var = (info & 0xf) == 1;
+    *name_out = NULL;
+    if (shndx == 0) {
+        *space = 3;
+        *target = 0;
+        *name_out = rv64strdup(name);
+        return 0;
+    }
+    uint32_t base;
+    if ((int)shndx == text_sec) { *space = 0; base = code_base; }
+    else if (ro_sec >= 0 && (int)shndx == ro_sec) { *space = 2; base = str_base; }
+    else if ((int)shndx == data_sec) { *space = 1; base = data_base; }
+    else if (bss_sec >= 0 && (int)shndx == bss_sec) { *space = 1; base = bss_base; }
+    else {
+        fprintf(stderr, "cfabric: unsupported RV64 object section symbol '%s'\n", name);
+        return 1;
+    }
+    *target = base + (uint32_t)value + (uint32_t)*addend;
+    *addend = 0;
+    return 0;
+}
+
+static int rv64_load_elf_object(Rv64Agg *agg, const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) { fprintf(stderr, "cfabric: cannot open '%s'\n", path); return 1; }
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 1; }
+    long lsize = ftell(f);
+    if (lsize < 64 || fseek(f, 0, SEEK_SET) != 0) { fclose(f); return 1; }
+    size_t fsize = (size_t)lsize;
+    uint8_t *file = malloc(fsize);
+    if (!file || fread(file, 1, fsize, f) != fsize) { fclose(f); free(file); return 1; }
+    fclose(f);
+    if (memcmp(file, "\x7f""ELF", 4) != 0 || file[4] != 2 || file[5] != 1 ||
+        rv64rd16(file + 16) != 1 || rv64rd16(file + 18) != 243) {
+        fprintf(stderr, "cfabric: '%s' is not a RISC-V 64-bit ELF relocatable object\n", path);
+        free(file);
+        return 1;
+    }
+    uint64_t shoff = rv64rd64(file + 40);
+    uint16_t shentsize = rv64rd16(file + 58), shnum = rv64rd16(file + 60);
+    uint16_t shstrndx = rv64rd16(file + 62);
+    if (!shoff || shentsize < 64 || shstrndx >= shnum ||
+        shoff + (uint64_t)shnum * shentsize > fsize) {
+        fprintf(stderr, "cfabric: malformed RV64 ELF object '%s'\n", path);
+        free(file);
+        return 1;
+    }
+    const uint8_t *shstr = file + shoff + (uint64_t)shstrndx * shentsize;
+    uint32_t shstr_off = (uint32_t)rv64rd64(shstr + 24);
+    uint64_t shstr_size = rv64rd64(shstr + 32);
+    if ((uint64_t)shstr_off + shstr_size > fsize) {
+        fprintf(stderr, "cfabric: malformed RV64 object string table '%s'\n", path);
+        free(file);
+        return 1;
+    }
+    int text_sec = -1, ro_sec = -1, data_sec = -1, bss_sec = -1;
+    int rtext_sec = -1, rdata_sec = -1, sym_sec = -1, str_sec = -1;
+    for (uint32_t i = 0; i < shnum; i++) {
+        const char *name = rv64_obj_shname(file, shoff, shentsize, i, shstr_off, shstr_size);
+        if (!strcmp(name, ".text")) text_sec = (int)i;
+        else if (!strcmp(name, ".rodata")) ro_sec = (int)i;
+        else if (!strcmp(name, ".data")) data_sec = (int)i;
+        else if (!strcmp(name, ".bss")) bss_sec = (int)i;
+        else if (!strcmp(name, ".rela.text")) rtext_sec = (int)i;
+        else if (!strcmp(name, ".rela.data")) rdata_sec = (int)i;
+        else if (!strcmp(name, ".symtab")) sym_sec = (int)i;
+        else if (!strcmp(name, ".strtab")) str_sec = (int)i;
+    }
+    if (text_sec < 0 || data_sec < 0 || sym_sec < 0 || str_sec < 0) {
+        fprintf(stderr, "cfabric: '%s' has no .text/.data/.symtab sections\n", path);
+        free(file);
+        return 1;
+    }
+    #define RV64_SH(i_) (file + shoff + (uint64_t)(i_) * shentsize)
+    uint64_t text_off64 = rv64rd64(RV64_SH(text_sec) + 24);
+    uint64_t text_size64 = rv64rd64(RV64_SH(text_sec) + 32);
+    uint64_t ro_off64 = ro_sec >= 0 ? rv64rd64(RV64_SH(ro_sec) + 24) : 0;
+    uint64_t ro_size64 = ro_sec >= 0 ? rv64rd64(RV64_SH(ro_sec) + 32) : 0;
+    uint64_t data_off64 = rv64rd64(RV64_SH(data_sec) + 24);
+    uint64_t data_size64 = rv64rd64(RV64_SH(data_sec) + 32);
+    uint64_t bss_size64 = bss_sec >= 0 ? rv64rd64(RV64_SH(bss_sec) + 32) : 0;
+    if (text_off64 + text_size64 > fsize || ro_off64 + ro_size64 > fsize ||
+        data_off64 + data_size64 > fsize ||
+        text_size64 > UINT32_MAX || ro_size64 > UINT32_MAX ||
+        data_size64 > UINT32_MAX || bss_size64 > UINT32_MAX) {
+        fprintf(stderr, "cfabric: truncated RV64 ELF object '%s'\n", path);
+        free(file);
+        return 1;
+    }
+    uint32_t text_off = (uint32_t)text_off64, text_size = (uint32_t)text_size64;
+    uint32_t ro_off = (uint32_t)ro_off64, ro_size = (uint32_t)ro_size64;
+    uint32_t data_off = (uint32_t)data_off64, data_size = (uint32_t)data_size64;
+    uint32_t bss_size = (uint32_t)bss_size64;
+
+    uint8_t zeros[16] = {0};
+    uint32_t pad = rv64align(agg->code_len, 16u) - agg->code_len;
+    if (pad) rv64append(&agg->code, &agg->code_len, &agg->code_cap, zeros, pad);
+    uint32_t code_base = agg->code_len;
+    if (text_size) rv64append(&agg->code, &agg->code_len, &agg->code_cap,
+                              file + text_off, text_size);
+
+    pad = rv64align(agg->data_len, 8u) - agg->data_len;
+    if (pad) rv64append(&agg->data, &agg->data_len, &agg->data_cap, zeros, pad);
+    uint32_t data_base = agg->data_len;
+    if (data_size) rv64append(&agg->data, &agg->data_len, &agg->data_cap,
+                              file + data_off, data_size);
+    uint32_t bss_base = agg->data_len;
+    for (uint32_t left = bss_size; left > 0; ) {
+        uint32_t n = left > (uint32_t)sizeof(zeros) ? (uint32_t)sizeof(zeros) : left;
+        rv64append(&agg->data, &agg->data_len, &agg->data_cap, zeros, n);
+        left -= n;
+    }
+    uint32_t str_base = agg->str_len;
+    if (ro_size) rv64append(&agg->str, &agg->str_len, &agg->str_cap,
+                            file + ro_off, ro_size);
+
+    uint32_t sym_off = (uint32_t)rv64rd64(RV64_SH(sym_sec) + 24);
+    uint64_t sym_size64 = rv64rd64(RV64_SH(sym_sec) + 32);
+    uint32_t str_off = (uint32_t)rv64rd64(RV64_SH(str_sec) + 24);
+    uint64_t str_size64 = rv64rd64(RV64_SH(str_sec) + 32);
+    if ((uint64_t)sym_off + sym_size64 > fsize || (uint64_t)str_off + str_size64 > fsize ||
+        sym_size64 % 24u != 0 || str_size64 > UINT32_MAX) {
+        fprintf(stderr, "cfabric: malformed RV64 symbol table in '%s'\n", path);
+        free(file);
+        return 1;
+    }
+    uint32_t sym_size = (uint32_t)sym_size64, str_size = (uint32_t)str_size64;
+    uint32_t sym_count = sym_size / 24u;
+    const uint8_t *symtab = file + sym_off;
+    Rv64ObjSym *objs = calloc(sym_count ? sym_count : 1, sizeof(*objs));
+    if (!objs) cf_die(0, "out of memory");
+
+    for (uint32_t i = 0; i < sym_count; i++) {
+        const uint8_t *se = symtab + (uint64_t)i * 24u;
+        uint32_t st_name = rv64rd32(se + 0);
+        uint8_t info = se[4];
+        uint16_t shndx = rv64rd16(se + 6);
+        uint64_t value = rv64rd64(se + 8);
+        int bind = info >> 4;
+        int type = info & 0xf;
+        const char *name = st_name < str_size ? (const char *)(file + str_off + st_name) : "";
+        objs[i].name = name;
+        objs[i].is_global = (bind == 1 || bind == 2);
+        objs[i].is_var = (type == 1);
+        objs[i].space = 4;
+        if (i == 0) continue;
+        if ((int)shndx == text_sec) {
+            objs[i].space = 0;
+            objs[i].is_code = 1;
+            objs[i].off = code_base + (uint32_t)value;
+        } else if ((int)shndx == data_sec) {
+            objs[i].space = 1;
+            objs[i].off = data_base + (uint32_t)value;
+        } else if (bss_sec >= 0 && (int)shndx == bss_sec) {
+            objs[i].space = 1;
+            objs[i].off = bss_base + (uint32_t)value;
+        } else if (ro_sec >= 0 && (int)shndx == ro_sec) {
+            objs[i].space = 2;
+            objs[i].off = str_base + (uint32_t)value;
+        } else if (shndx == 0) {
+            objs[i].space = 3;
+        }
+        /* Section symbols and labels in allocatable sections are used only
+         * through the relocation resolver below. */
+        if ((objs[i].space == 0 || objs[i].space == 1) && objs[i].is_global &&
+            type != 3 && name[0]) {
+            Rv64Sym s;
+            memset(&s, 0, sizeof(s));
+            s.name = rv64strdup(name);
+            s.is_code = objs[i].is_code;
+            s.is_static = 0;
+            s.is_export = (!strstr(name, "__cf_") && strncmp(name, "cf.", 3) &&
+                           strncmp(name, ".L", 2)) ? 1 : 0;
+            s.offset = objs[i].off;
+            agg->sym = rv64grow(agg->sym, &agg->sym_cap, agg->nsym + 1, sizeof(*agg->sym));
+            agg->sym[agg->nsym++] = s;
+            if (objs[i].is_code && !strcmp(name, "main")) {
+                agg->main_off = objs[i].off;
+                agg->has_main = true;
+            }
+        }
+    }
+
+    if (rtext_sec >= 0) {
+        uint64_t roff64 = rv64rd64(RV64_SH(rtext_sec) + 24);
+        uint64_t rsize64 = rv64rd64(RV64_SH(rtext_sec) + 32);
+        if (roff64 + rsize64 > fsize || rsize64 > UINT32_MAX) {
+            fprintf(stderr, "cfabric: malformed RV64 text relocations in '%s'\n", path);
+            free(objs); free(file);
+            return 1;
+        }
+        uint32_t roff = (uint32_t)roff64, rsize = (uint32_t)rsize64;
+        for (uint32_t off = 0; off + 24 <= rsize; off += 24) {
+            const uint8_t *re = file + roff + off;
+            uint64_t r_offset = rv64rd64(re + 0);
+            uint64_t r_info = rv64rd64(re + 8);
+            int64_t r_addend = (int64_t)rv64rd64(re + 16);
+            uint32_t symidx = (uint32_t)(r_info >> 32);
+            uint32_t type = (uint32_t)r_info;
+            if (type == 24) continue; /* R_RISCV_PCREL_LO12_I pairs with HI20 */
+            if (type != 20 && type != 23) {
+                fprintf(stderr, "cfabric: unsupported RV64 text relocation type %u in '%s'\n",
+                        type, path);
+                free(objs); free(file);
+                return 1;
+            }
+            if (r_offset + 8 > text_size) {
+                fprintf(stderr, "cfabric: RV64 text relocation out of range in '%s'\n", path);
+                free(objs); free(file);
+                return 1;
+            }
+            uint8_t space = 0, is_var = 0;
+            uint32_t target = 0;
+            char *name = NULL;
+            if (rv64_obj_resolve(file, symtab, sym_count, str_off, str_size, symidx,
+                                 text_sec, ro_sec, data_sec, bss_sec, code_base,
+                                 data_base, bss_base, str_base, &r_addend,
+                                 &space, &target, &is_var, &name)) {
+                free(objs); free(file);
+                return 1;
+            }
+            if (space == 3 && r_addend != 0) {
+                fprintf(stderr, "cfabric: non-zero addend on RV64 external '%s' is unsupported\n",
+                        name ? name : "");
+                free(name); free(objs); free(file);
+                return 1;
+            }
+            uint32_t word = rv64rd32(agg->code + (size_t)code_base + (size_t)r_offset);
+            if ((word & 0x7fu) != 0x17u) {
+                fprintf(stderr, "cfabric: RV64 relocation is not on an auipc in '%s'\n", path);
+                free(name); free(objs); free(file);
+                return 1;
+            }
+            Rv64Ref rec;
+            memset(&rec, 0, sizeof(rec));
+            rec.off = code_base + (uint32_t)r_offset;
+            rec.space = space;
+            rec.target = target;
+            rec.got = (uint8_t)(space == 3 || type == 20);
+            rec.is_var = is_var;
+            rec.name = name;
+            rec.reg = (uint8_t)((word >> 7) & 31u);
+            agg->refs = rv64grow(agg->refs, &agg->ref_cap, agg->nref + 1, sizeof(*agg->refs));
+            agg->refs[agg->nref++] = rec;
+        }
+    }
+
+    if (rdata_sec >= 0) {
+        uint64_t roff64 = rv64rd64(RV64_SH(rdata_sec) + 24);
+        uint64_t rsize64 = rv64rd64(RV64_SH(rdata_sec) + 32);
+        if (roff64 + rsize64 > fsize || rsize64 > UINT32_MAX) {
+            fprintf(stderr, "cfabric: malformed RV64 data relocations in '%s'\n", path);
+            free(objs); free(file);
+            return 1;
+        }
+        uint32_t roff = (uint32_t)roff64, rsize = (uint32_t)rsize64;
+        for (uint32_t off = 0; off + 24 <= rsize; off += 24) {
+            const uint8_t *re = file + roff + off;
+            uint64_t r_offset = rv64rd64(re + 0);
+            uint64_t r_info = rv64rd64(re + 8);
+            int64_t r_addend = (int64_t)rv64rd64(re + 16);
+            uint32_t symidx = (uint32_t)(r_info >> 32);
+            uint32_t type = (uint32_t)r_info;
+            if (type != 1 && type != 2) {
+                fprintf(stderr, "cfabric: unsupported RV64 data relocation type %u in '%s'\n",
+                        type, path);
+                free(objs); free(file);
+                return 1;
+            }
+            uint32_t width = type == 1 ? 4u : 8u;
+            if (r_offset + width > data_size) {
+                fprintf(stderr, "cfabric: RV64 data relocation out of range in '%s'\n", path);
+                free(objs); free(file);
+                return 1;
+            }
+            uint8_t space = 0, is_var = 0;
+            uint32_t target = 0;
+            char *name = NULL;
+            if (rv64_obj_resolve(file, symtab, sym_count, str_off, str_size, symidx,
+                                 text_sec, ro_sec, data_sec, bss_sec, code_base,
+                                 data_base, bss_base, str_base, &r_addend,
+                                 &space, &target, &is_var, &name)) {
+                free(objs); free(file);
+                return 1;
+            }
+            Rv64Ptr p;
+            memset(&p, 0, sizeof(p));
+            p.off = data_base + (uint32_t)r_offset;
+            p.space = space;
+            p.width = (uint8_t)width;
+            p.target = target;
+            p.addend = r_addend;
+            p.is_var = is_var;
+            p.name = name;
+            agg->ptr = rv64grow(agg->ptr, &agg->ptr_cap, agg->nptr + 1, sizeof(*agg->ptr));
+            agg->ptr[agg->nptr++] = p;
+        }
+    }
+    #undef RV64_SH
+    free(objs);
+    free(file);
+    return 0;
+}
+
 int cf_rv64_link_files(const char *const *paths, int count, const char *out_path,
                        bool shared) {
     if (count <= 0) cf_die(0, "--link requires at least one input file");
@@ -760,9 +1100,26 @@ int cf_rv64_link_files(const char *const *paths, int count, const char *out_path
     g_cf.cli_flags |= CLI_HOSTED_OBJ;
     for (int i = 0; i < count; i++) {
         size_t n = strlen(paths[i]);
+        if (n >= 2 && (!strcmp(paths[i] + n - 2, ".o") || !strcmp(paths[i] + n - 2, ".a"))) {
+            if (!strcmp(paths[i] + n - 2, ".a")) {
+                fprintf(stderr, "cfabric: archives are not supported in self-contained linking ('%s')\n",
+                        paths[i]);
+                rv64_free_agg(&agg); g_cf.cli_flags = saved;
+                return 1;
+            }
+            if (rv64_load_elf_object(&agg, paths[i])) {
+                rv64_free_agg(&agg); g_cf.cli_flags = saved;
+                return 1;
+            }
+            continue;
+        }
         if (!((n >= 2 && !strcmp(paths[i] + n - 2, ".c")) ||
-              (n >= 2 && !strcmp(paths[i] + n - 2, ".i"))))
-            cf_die(0, "self-contained linking supports C sources only ('%s')", paths[i]);
+              (n >= 2 && !strcmp(paths[i] + n - 2, ".i")))) {
+            fprintf(stderr, "cfabric: self-contained linking supports C sources or CFabric .o objects ('%s')\n",
+                    paths[i]);
+            rv64_free_agg(&agg); g_cf.cli_flags = saved;
+            return 1;
+        }
         const char *src = cf_load_source(paths[i]);
         if (!src) {
             fprintf(stderr, "%s\n", g_cf.last_err);

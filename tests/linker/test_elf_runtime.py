@@ -4,9 +4,11 @@
 Run with `CF_ELF_VM=1 python3 tests/linker/test_elf_runtime.py` or
 `make test-elf-vm`.  Downloads the Alpine v3.22 virt kernel and minirootfs
 once into build/elfvm/ (cached), builds initramfs images containing CFabric-
-built ELF binaries, boots them under qemu-system-{aarch64,x86_64}, and checks
-stdout and exit status.  Skips cleanly when QEMU, cpio, network or disk cache
-is unavailable.
+built ELF binaries (including relocatable-object round trips and shared
+libraries), boots them under qemu-system-{aarch64,x86_64,arm,riscv64}, and
+checks stdout and exit status.  Downloaded kernels and rootfs archives live in
+build/elfvm/ (see docs/elf-vm.md).  Skips cleanly when QEMU, cpio, network or
+disk cache is unavailable.
 """
 import gzip
 import os
@@ -51,6 +53,32 @@ MULTI_B = r'''
 #include <stdio.h>
 int add_two(int);
 int main(void) { printf("multi %d\n", add_two(1)); return 0; }
+'''
+
+RELO_A = r'''
+int g = 3;
+int add(int a, int b) { return a + b + g; }
+int mul(int a, int b) { return a * b; }
+int (*ops[2])(int, int) = { add, mul };
+const char *names[2] = { "add", "mul" };
+struct pair { int (*fn)(int, int); const char *name; int bias; };
+struct pair table[2] = { { add, "add", 1 }, { mul, "mul", 2 } };
+int use_table(int i, int a, int b) { return table[i].fn(a, b) + table[i].bias; }
+'''
+
+RELO_B = r'''
+#include <stdio.h>
+extern int g;
+extern int (*ops[2])(int, int);
+extern const char *names[2];
+int use_table(int, int, int);
+int main(void) {
+    int a = ops[0](2, 3);
+    int b = ops[1](4, 5);
+    int c = use_table(1, 3, 4);
+    printf("relo %s %s %d %d %d %d\n", names[0], names[1], a, b, c, g);
+    return a != 8 || b != 20 || c != 14 || g != 3;
+}
 '''
 
 
@@ -159,10 +187,12 @@ def boot(arch, rootfs, kernel, app_srcs, expected, args="one two"):
 
 SH_LIB_A = r'''
 #include <stdio.h>
+extern int host_hook(int);
 int g = 4;
 int add(int a, int b) { return a + b + g; }
 int (*fp)(int, int) = add;
 int apply(int a, int b) { return fp(a, b); }
+int call_hook(int x) { return host_hook(x) + 1; }
 '''
 
 SH_LIB_B = r'''
@@ -174,17 +204,19 @@ extern void *dlopen(const char *, int);
 extern void *dlsym(void *, const char *);
 extern char *dlerror(void);
 extern int printf(const char *, ...);
+int host_hook(int x) { return x * 2; }
 int main(void) {
     void *h = dlopen("/sh.so", 2);
     if (!h) { printf("err %s\n", dlerror()); return 1; }
     int (*add)(int, int) = (int (*)(int, int))dlsym(h, "add");
     int (*apply)(int, int) = (int (*)(int, int))dlsym(h, "apply");
     int (*twice)(int) = (int (*)(int))dlsym(h, "twice");
-    if (!add || !apply) return 2;
-    int a = add(2, 3), b = apply(4, 5);
+    int (*call_hook)(int) = (int (*)(int))dlsym(h, "call_hook");
+    if (!add || !apply || !call_hook) return 2;
+    int a = add(2, 3), b = apply(4, 5), d = call_hook(5);
     int c = twice ? twice(21) : 42;
-    printf("sh %d %d %d\n", a, b, c);
-    return a != 9 || b != 13 || c != 42;
+    printf("sh %d %d %d %d\n", a, b, c, d);
+    return a != 9 || b != 13 || c != 42 || d != 11;
 }
 '''
 
@@ -245,7 +277,7 @@ def main():
                                     os.path.join(rootfs, "app"), cli],
                                    env=env, capture_output=True, text=True)
                 assert r.returncode == 0, r.stderr
-                run_vm("aarch64", rootfs, kernel, ("sh 9 13 42", "EXIT=0"))
+                run_vm("aarch64", rootfs, kernel, ("sh 9 13 42 11", "EXIT=0"))
                 print(f"  [PASS] aarch64 {label} under QEMU Linux")
 
             # x86-64 multi-TU executable and shared libraries.
@@ -265,7 +297,7 @@ def main():
                                     os.path.join(xrootfs, "app"), cli],
                                    env=env, capture_output=True, text=True)
                 assert r.returncode == 0, r.stderr
-                run_vm("x86_64", xrootfs, xkernel, ("sh 9 13 42", "EXIT=0"))
+                run_vm("x86_64", xrootfs, xkernel, ("sh 9 13 42 11", "EXIT=0"))
                 print(f"  [PASS] x86_64 {label} under QEMU Linux")
 
             # IA-32 ELF32 executable and multi-TU executable under QEMU Linux.
@@ -307,7 +339,7 @@ def main():
                                     os.path.join(irootfs, "app"), cli],
                                    env=env, capture_output=True, text=True)
                 assert r.returncode == 0, r.stderr
-                run_vm("x86", irootfs, ikernel, ("sh 9 13 42", "EXIT=0"))
+                run_vm("x86", irootfs, ikernel, ("sh 9 13 42 11", "EXIT=0"))
                 print(f"  [PASS] x86 IA-32 {label} under QEMU Linux")
 
             # ARM32 (armv7) hosted ELF32 executables, multi-TU, and shared libs.
@@ -340,7 +372,7 @@ def main():
                                     os.path.join(arootfs, "app"), cli],
                                    env=env, capture_output=True, text=True)
                 assert r.returncode == 0, r.stderr
-                run_vm("armv7", arootfs, akernel, ("sh 9 13 42", "EXIT=0"))
+                run_vm("armv7", arootfs, akernel, ("sh 9 13 42 11", "EXIT=0"))
                 print(f"  [PASS] ARM32 {label} under QEMU Linux")
 
             # RV64 hosted ELF64 executable, multi-TU, and shared libraries.
@@ -372,10 +404,55 @@ def main():
                                     os.path.join(rrootfs, "app"), cli],
                                    env=env, capture_output=True, text=True)
                 assert r.returncode == 0, r.stderr
-                run_vm("riscv64", rrootfs, rkernel, ("sh 9 13 42", "EXIT=0"), "one two")
+                run_vm("riscv64", rrootfs, rkernel, ("sh 9 13 42 11", "EXIT=0"), "one two")
                 print(f"  [PASS] RV64 {label} under QEMU Linux")
+
+            # Native relocatable-object round trips: -c each TU then --link
+            # (all .o inputs and a mixed .o + .c link), plus a shared library
+            # linked from a CFabric object.
+            ra = os.path.join(td, "ra.c")
+            rb = os.path.join(td, "rb.c")
+            with open(ra, "w") as f:
+                f.write(RELO_A)
+            with open(rb, "w") as f:
+                f.write(RELO_B)
+            for arch, target in (("aarch64", "aarch64-linux"),
+                                 ("x86_64", "x86_64-linux"),
+                                 ("riscv64", "riscv64-linux")):
+                _, objkernel, objrootfs = prepare(arch)
+                oa = os.path.join(td, arch + "_ra.o")
+                ob = os.path.join(td, arch + "_rb.o")
+                for src, obj in ((ra, oa), (rb, ob)):
+                    r = subprocess.run([CF, "--target=" + target, "-c", "-o", obj, src],
+                                       env=env, capture_output=True, text=True)
+                    assert r.returncode == 0, (arch, "object", src, r.stderr)
+                for label, inputs in (
+                    ("object round trip", [oa, ob]),
+                    ("mixed object/source link", [oa, rb]),
+                ):
+                    r = subprocess.run([CF, "--target=" + target, "--link", "-o",
+                                        os.path.join(objrootfs, "app"), *inputs],
+                                       env=env, capture_output=True, text=True)
+                    assert r.returncode == 0, (arch, label, r.stderr)
+                    run_vm(arch, objrootfs, objkernel,
+                           ("relo add mul 8 20 14", "EXIT=0"))
+                    print(f"  [PASS] {arch} {label} under QEMU Linux")
+                lobj = os.path.join(td, arch + "_lib.o")
+                r = subprocess.run([CF, "--target=" + target, "-c", "-o", lobj, sha],
+                                   env=env, capture_output=True, text=True)
+                assert r.returncode == 0, (arch, "shared object", r.stderr)
+                r = subprocess.run([CF, "--target=" + target, "--link", "-shared", "-o",
+                                    os.path.join(objrootfs, "sh.so"), lobj],
+                                   env=env, capture_output=True, text=True)
+                assert r.returncode == 0, (arch, "object shared link", r.stderr)
+                r = subprocess.run([CF, "--target=" + target, "--exe", "-o",
+                                    os.path.join(objrootfs, "app"), cli],
+                                   env=env, capture_output=True, text=True)
+                assert r.returncode == 0, r.stderr
+                run_vm(arch, objrootfs, objkernel, ("sh 9 13 42 11", "EXIT=0"))
+                print(f"  [PASS] {arch} object-linked shared library under QEMU Linux")
     except Exception as e:
-        if isinstance(e, (urllib.error.URLError, TimeoutError, OSError)) and "unreachable" in str(e).lower():
+        if isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError)):
             print("[SKIP] network unavailable:", e)
             return 0
         print("[FAIL]", e)

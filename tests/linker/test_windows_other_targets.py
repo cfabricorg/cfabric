@@ -8,6 +8,7 @@ PE32 executables, multi-TU links and DLL hosts are executed under Wine when a
 structure-only and skipped cleanly.
 """
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -18,12 +19,25 @@ CF = os.path.join(ROOT, "cfabric")
 READOBJ = shutil.which("llvm-readobj")
 if not READOBJ and os.path.exists("/opt/homebrew/opt/llvm/bin/llvm-readobj"):
     READOBJ = "/opt/homebrew/opt/llvm/bin/llvm-readobj"
-WINE_CANDIDATES = [w for w in (shutil.which("wine"), shutil.which("wine64")) if w]
+def wine_candidates():
+    override = os.environ.get("CF_WINE")
+    if override:
+        return [override]
+    out = []
+    for name in ("wine", "wine64"):
+        path = shutil.which(name)
+        if path and path not in out:
+            out.append(path)
+    return out
+
+
+WINE_CANDIDATES = wine_candidates()
 
 
 def run(cmd, **kw):
     kw.setdefault("cwd", ROOT)
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=60, **kw)
+    kw.setdefault("timeout", 60)
+    return subprocess.run(cmd, capture_output=True, text=True, **kw)
 
 
 def build(td, target, extra, source, out, env):
@@ -131,7 +145,20 @@ def main():
             print("[SKIP] Windows IA-32 execution under Wine (no 32-bit/WoW64 support in available Wine)")
         else:
             print("[SKIP] Windows IA-32 execution under Wine (Wine not installed)")
-        print("[SKIP] Windows ARM64 execution (structural PE/COFF checks only; no Windows ARM64 runner)")
+
+        # Optional Windows ARM64 execution hook.  Point CF_WIN_ARM64_RUNNER at
+        # a script/command that boots a Windows ARM64 image under QEMU, copies
+        # the executable into the guest, runs it, and prints its stdout.  The
+        # executable path is appended as the final argument.
+        arm_runner = os.environ.get("CF_WIN_ARM64_RUNNER")
+        if arm_runner:
+            p = run(shlex.split(arm_runner) + [exe], timeout=240)
+            assert p.returncode == 0, (p.returncode, p.stdout[-500:], p.stderr[-500:])
+            assert p.stdout.replace("\r\n", "\n") == "hi 42 3.50\n", p.stdout[-500:]
+            print(f"[PASS] Windows ARM64 execution via CF_WIN_ARM64_RUNNER ({arm_runner})")
+        else:
+            print("[SKIP] Windows ARM64 execution (structural PE/COFF checks only; "
+                  "set CF_WIN_ARM64_RUNNER to a Windows ARM64 QEMU harness to execute)")
     return 0
 
 

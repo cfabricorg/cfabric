@@ -8,6 +8,8 @@ further and boots each image on a real BSD system under QEMU, then runs:
 
 - a single-TU executable that calls `printf`,
 - a multi-TU `--link` executable,
+- pointer tables, function/string pointers and structured initializers
+  (`--link`, `.o` round trip and mixed `.o` + `.c` link),
 - a `.o` object round trip (`-c` each TU, then `--link a.o b.o`),
 - a `-g` executable and a `--gc-functions` executable,
 - a richer libc/global-pointer program (`malloc`, `qsort`, `strcpy`),

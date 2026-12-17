@@ -112,6 +112,32 @@ int main(void) {
 }
 '''
 
+RELO_A = r'''
+int g = 3;
+int add(int a, int b) { return a + b + g; }
+int mul(int a, int b) { return a * b; }
+int (*ops[2])(int, int) = { add, mul };
+const char *names[2] = { "add", "mul" };
+struct pair { int (*fn)(int, int); const char *name; int bias; };
+struct pair table[2] = { { add, "add", 1 }, { mul, "mul", 2 } };
+int use_table(int i, int a, int b) { return table[i].fn(a, b) + table[i].bias; }
+'''
+
+RELO_B = r'''
+#include <stdio.h>
+extern int g;
+extern int (*ops[2])(int, int);
+extern const char *names[2];
+int use_table(int, int, int);
+int main(void) {
+    int a = ops[0](2, 3);
+    int b = ops[1](4, 5);
+    int c = use_table(1, 3, 4);
+    printf("relo %s %s %d %d %d %d\n", names[0], names[1], a, b, c, g);
+    return a != 8 || b != 20 || c != 14 || g != 3;
+}
+'''
+
 
 def fetch(url, dest, timeout=60):
     if os.path.exists(dest) and os.path.getsize(dest) > 0:
@@ -190,9 +216,10 @@ def build_artifacts(td, target, dlopen_path="/sh.so"):
     a = os.path.join(bd, "a.c"); b = os.path.join(bd, "b.c")
     app = os.path.join(bd, "app.c"); lib = os.path.join(bd, "lib.c")
     cli = os.path.join(bd, "cli.c"); rich = os.path.join(bd, "rich.c")
+    ra = os.path.join(bd, "ra.c"); rb = os.path.join(bd, "rb.c")
     for path, text in ((a, MULTI_A), (b, MULTI_B), (app, TEST_C),
                        (lib, SH_LIB), (cli, SH_CLIENT.replace("/sh.so", dlopen_path)),
-                       (rich, RICH_C)):
+                       (rich, RICH_C), (ra, RELO_A), (rb, RELO_B)):
         with open(path, "w") as f:
             f.write(text)
     env = dict(os.environ, PATH="/nonexistent")
@@ -205,6 +232,7 @@ def build_artifacts(td, target, dlopen_path="/sh.so"):
         "multi": [CF, "--target=" + target, "--link", "-o", os.path.join(bd, "multi"), a, b],
         "rich": [CF, "--target=" + target, "--exe", "-o", os.path.join(bd, "rich"), rich],
         "shcli": [CF, "--target=" + target, "--exe", "-o", os.path.join(bd, "shcli"), cli],
+        "relo": [CF, "--target=" + target, "--link", "-o", os.path.join(bd, "relo"), ra, rb],
         "sh.so": [CF, "--target=" + target, "--link", "-shared", "-o",
                   os.path.join(bd, "sh.so"), lib],
     }
@@ -222,6 +250,20 @@ def build_artifacts(td, target, dlopen_path="/sh.so"):
                        env=env, capture_output=True, text=True)
     assert r.returncode == 0, (target, "object link", r.stderr)
     out["multi_obj"] = multi_obj
+    roa = os.path.join(bd, "ra.o"); rob = os.path.join(bd, "rb.o")
+    for src, obj in ((ra, roa), (rb, rob)):
+        r = subprocess.run([CF, "--target=" + target, "-c", "-o", obj, src],
+                           env=env, capture_output=True, text=True)
+        assert r.returncode == 0, (target, "relo object", src, r.stderr)
+    relo_obj = os.path.join(bd, "relo_obj")
+    relo_mix = os.path.join(bd, "relo_mix")
+    for name, inputs in (("relo_obj", [roa, rob]), ("relo_mix", [roa, rb])):
+        dst = os.path.join(bd, name)
+        r = subprocess.run([CF, "--target=" + target, "--link", "-o", dst, *inputs],
+                           env=env, capture_output=True, text=True)
+        assert r.returncode == 0, (target, name, r.stderr)
+    out["relo_obj"] = relo_obj
+    out["relo_mix"] = relo_mix
     return out
 
 SENTINEL = b"__CFBSD_DONE__"
@@ -242,9 +284,11 @@ def finish_proc(p, mon=None):
     except Exception: pass
 
 
-BIN_NAMES = ("app", "multi", "multi_obj", "dbg", "gc", "rich", "shcli")
+BIN_NAMES = ("app", "multi", "multi_obj", "relo", "relo_obj", "relo_mix",
+             "dbg", "gc", "rich", "shcli")
 RUN_REPORTS = (
     ("app", "APP_RC"), ("multi", "MULTI_RC"), ("multi_obj", "OBJ_RC"),
+    ("relo", "RELO_RC"), ("relo_obj", "RELO_OBJ_RC"), ("relo_mix", "RELO_MIX_RC"),
     ("dbg", "DBG_RC"), ("gc", "GC_RC"), ("rich", "RICH_RC"), ("shcli", "SH_RC"),
 )
 
@@ -608,8 +652,9 @@ def main():
         return 0
     keep_images = os.environ.get("CF_BSD_KEEP_IMAGES") == "1"
     expected = ("bsd 9 ok", "APP_RC=0", "multi 10 5", "MULTI_RC=0", "OBJ_RC=0",
-                "DBG_RC=0", "GC_RC=0", "rich 42 14 ok", "RICH_RC=0",
-                "sh 9 13 11", "SH_RC=0")
+                "relo add mul 8 20 14", "RELO_RC=0", "RELO_OBJ_RC=0",
+                "RELO_MIX_RC=0", "DBG_RC=0", "GC_RC=0", "rich 42 14 ok",
+                "RICH_RC=0", "sh 9 13 11", "SH_RC=0")
     try:
         with tempfile.TemporaryDirectory() as td:
             if run_x64:
@@ -751,7 +796,7 @@ def main():
                 print("  [SKIP] aarch64 BSD tests need qemu-system-aarch64 and "
                       "EDK2 AArch64 firmware (set CF_AARCH64_BIOS to override)")
     except Exception as e:
-        if isinstance(e, (urllib.error.URLError, TimeoutError, OSError)) and "unreachable" in str(e).lower():
+        if isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError)):
             print("[SKIP] network unavailable:", e)
             return 0
         print("[FAIL]", e)

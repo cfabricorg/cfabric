@@ -1,0 +1,110 @@
+# Linux ELF VM Runtime Tests
+
+CFabric's self-contained ELF writers emit Linux executables, multi-TU images,
+relocatable objects and shared libraries without an external linker or
+assembler. The structural suites (`tests/linker/test_elf_selfcontained.py` and
+`tests/linker/test_bsd_elf.py`) validate headers, dynamic tables, notes and
+relocations on the host. `tests/linker/test_elf_runtime.py` additionally boots
+real Linux kernels under QEMU and runs the generated binaries, checking their
+stdout and exit status.
+
+The runtime suite covers:
+
+- single-TU executables and multi-TU `--link` executables,
+- native `.o` round trips (`-c` each TU, then `--link a.o b.o`) and a mixed
+  `.o` + `.c` link (x86-64, AArch64 and RV64),
+- shared libraries (`-shared` and `--link -shared`) loaded with
+  `dlopen`/`dlsym`, including a symbol interposed from the main executable,
+- an object-linked shared library (x86-64, AArch64 and RV64),
+- global pointer tables, function pointers and string pointers across TUs
+  (including `R_RISCV_64`/`R_X86_64_64`/`R_AARCH64_ABS64` relocations).
+
+Architectures exercised:
+
+| Architecture | QEMU machine | Kernel / userland |
+| --- | --- | --- |
+| x86-64 | `pc` | Alpine 3.22 `vmlinuz-virt` + minirootfs |
+| AArch64 | `virt` | Alpine 3.22 `vmlinuz-virt` + minirootfs |
+| IA-32 | `pc` | Alpine 3.22 `vmlinuz-lts` + minirootfs |
+| ARMv7 | `virt` | Alpine 3.22 `vmlinuz-lts` + minirootfs |
+| RV64 | `virt` | Debian trixie riscv64 netboot kernel + Alpine 3.22 riscv64 minirootfs |
+
+## Running locally
+
+The suite is opt-in because the first run downloads kernels and rootfs
+archives and every image boots a full kernel under emulation:
+
+```sh
+make test-elf-vm
+```
+
+or directly:
+
+```sh
+CF_ELF_VM=1 python3 tests/linker/test_elf_runtime.py
+```
+
+Requirements:
+
+- `qemu-system-x86_64`, `qemu-system-aarch64`, `qemu-system-arm` and
+  `qemu-system-riscv64` (on Debian/Ubuntu these come from
+  `qemu-system-x86`, `qemu-system-arm` and `qemu-system-misc`),
+- `cpio`, `gzip`, `tar`,
+- network access on the first run to download the kernel and minirootfs
+  archives.
+
+The script checks for QEMU and archive tools up front and skips cleanly when
+they are unavailable. Network failures during preparation are also reported as
+a skip rather than a compiler failure.
+
+## Cache layout
+
+Everything downloaded or extracted lives under `build/elfvm/` (git-ignored):
+
+```
+build/elfvm/
+  x86_64/
+    vmlinuz-virt                 Alpine x86-64 kernel download
+    minirootfs-x86_64.tar.gz     Alpine minirootfs archive download
+    rootfs/                      extracted rootfs + generated init
+    initramfs.cpio.gz            generated initramfs for the current test
+  aarch64/
+    vmlinuz-virt
+    minirootfs-aarch64.tar.gz
+    rootfs/
+    initramfs.cpio.gz
+  x86/
+    vmlinuz-lts
+    minirootfs-x86.tar.gz
+    rootfs/
+    initramfs.cpio.gz
+  armv7/
+    vmlinuz-lts
+    minirootfs-armv7.tar.gz
+    rootfs/
+    initramfs.cpio.gz
+  riscv64/
+    linux                        Debian riscv64 netboot kernel download
+    minirootfs-riscv64.tar.gz    Alpine riscv64 minirootfs download
+    rootfs/
+    initramfs.cpio.gz
+```
+
+The kernels and rootfs archives are retained between runs. The extracted
+`rootfs/` trees and generated `initramfs.cpio.gz` files are disposable; remove
+them with:
+
+```sh
+make clean-elf-vm
+```
+
+Delete `build/elfvm/` to force fresh downloads.
+
+## Continuous integration
+
+The nightly workflow runs `make test-elf-vm` on an Ubuntu runner with QEMU,
+`cpio`, `gzip` and `tar` installed. It caches `build/elfvm/` between runs; a
+cleanup step runs `make clean-elf-vm` before the cache is saved so the cache
+contains only the kernel and rootfs archives, not extracted rootfs trees or
+generated initramfs files. Like the BSD VM suite, this job is nightly-only
+because booting five emulated kernels is too slow for the per-push PR gate.

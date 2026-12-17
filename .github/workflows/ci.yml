@@ -162,12 +162,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install toolchain and Wine
+      - name: Install toolchain and Wine (with best-effort WoW64 for IA-32)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang make llvm wine64
+          # Wine64 alone cannot execute IA-32 PE images.  Add i386/WoW64
+          # support when the runner's repositories provide it; the IA-32
+          # test probes execution and skips cleanly if this is unavailable.
+          if sudo dpkg --add-architecture i386 && sudo apt-get update && \
+             sudo apt-get install -y --no-install-recommends wine32; then
+            echo "WoW64 Wine installed"
+          else
+            echo "::warning title=WoW64 Wine unavailable::IA-32 execution checks will skip; PE/COFF structure is still tested"
+          fi
           clang --version
-          wine64 --version || true
+          command -v wine && wine --version || true
+          command -v wine64 && wine64 --version || true
 
       - name: Build
         run: make CC=clang
