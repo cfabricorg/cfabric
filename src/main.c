@@ -214,6 +214,7 @@ static void print_usage(void) {
         "       cfabric [options] -e \"<c_code>\"\n"
         "Options:\n"
         "  --arch=arm64|x64|rv64|wasm  Target ISA (default: %s)\n"
+        "  --arch=llvm, --llvm     Emit textual LLVM IR to -o file.ll or stdout\n"
         "  --arch=i686|i386          32-bit IA-32 (i686 adds cmov/bswap/fcmov)\n"
         "  --cpu=i686|i386           IA-32 instruction level\n"
         "  --target=x86_64-windows   Cross-compile Windows x64 (PE32+/COFF)\n"
@@ -467,6 +468,7 @@ static const char *target_arch_name(int arch) {
     case ARCH_MIPS32: return "mips";
     case ARCH_OR1K: return "or1k";
     case ARCH_WASM: return "wasm32";
+    case ARCH_LLVM: return "llvm";
     case ARCH_XTENSA: return "xtensa";
     case ARCH_M68K: return "m68k";
     default: return "unknown";
@@ -2452,6 +2454,9 @@ int main(int argc, char **argv) {
             apply_target_triple(a + 9);
             continue;
         }
+        if (!strcmp(a, "--arch=llvm") || !strcmp(a, "--llvm")) {
+            g_cf.target_arch = ARCH_LLVM; continue;
+        }
         if (strcmp(a, "--arch=wasm") == 0 || strcmp(a, "--wasm") == 0) {
             g_cf.target_arch = ARCH_WASM; continue;
         }
@@ -2630,6 +2635,7 @@ int main(int argc, char **argv) {
         ((g_cf.cli_flags & CLI_HOSTED) || shared))
         g_cf.cli_flags &= ~CLI_BARE_METAL;
     bool special_output = gpu_mode || g_cf.target_arch == ARCH_WASM ||
+                          g_cf.target_arch == ARCH_LLVM ||
                           g_cf.target_arch == ARCH_JVM ||
                           (g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL));
     if (parse_only) {
@@ -2658,6 +2664,11 @@ int main(int argc, char **argv) {
         cf_die(0, "--parse-only requires the TypeScript frontend");
 #endif
     }
+    if (g_cf.target_arch == ARCH_LLVM &&
+        (link_mode || native_inputs || g_cf.par_threads || g_cf.par_unroll ||
+         (g_cf.cli_flags & (CLI_HOSTED | CLI_BARE_METAL | CLI_VERILOG | CLI_DUMP_DISASM))))
+        cf_die(0, "--arch=llvm emits a single .ll module and cannot be combined with "
+                  "--link, -c, --exe, --bare-metal, --verilog, --parallel or --disasm");
     if (g_cf.target_arch == ARCH_JVM &&
         (link_mode || native_inputs ||
          (g_cf.cli_flags & (CLI_HOSTED | CLI_BARE_METAL | CLI_VERILOG))))
@@ -2915,6 +2926,11 @@ int main(int argc, char **argv) {
         out_path = argv[prog_arg_start + 1];
         prog_arg_start = argc;
         if (gpu_mode) g_cf.cli_flags |= CLI_GPU_DUMP;
+    }
+    if (g_cf.target_arch == ARCH_LLVM) {
+        if (prog_arg_start < argc) cf_die(0, "--arch=llvm accepts one input and no program arguments");
+        if (out_path && input_arg && !(g_cf.cli_flags & CLI_INLINE_CODE) && same_file(input_arg, out_path))
+            cf_die(0, "output '%s' is the input source file", out_path);
     }
     CfLanguage rt_lang = (g_cf.cli_flags & CLI_INLINE_CODE) ? g_language
                        : (input_arg ? input_language(input_arg) : CF_LANG_AUTO);
@@ -3193,6 +3209,24 @@ int main(int argc, char **argv) {
     if ((g_cf.cli_flags & CLI_DUMP_NETLIST) && !batched_object) cf_netlist_dump(stderr, NULL);
     if ((g_cf.cli_flags & CLI_HEATMAP) && !batched_object) cf_dump_heatmap();
     if ((g_cf.cli_flags & CLI_TIMING) && !batched_object) cf_dump_timing();
+    if (g_cf.target_arch == ARCH_LLVM) {
+        int64_t before = cf_now_ns();
+        size_t length;
+        char *text = cf_llvm_ir(&length);
+        g_cf.codegen_ns = cf_now_ns() - before;
+        g_cf.compile_ns += g_cf.codegen_ns;
+        if (!out_path || !strcmp(out_path, "-")) {
+            if (fwrite(text, 1, length, stdout) != length || fflush(stdout))
+                cf_die(0, "cannot write LLVM IR to stdout");
+        } else if (!cf_write_file(out_path, text, length)) {
+            cf_die(0, "cannot write '%s': %s", out_path, strerror(errno));
+        }
+        free(text);
+        if (g_cf.cli_flags & CLI_DUMP_STATS)
+            fprintf(stderr, "[CFabric LLVM] compile=%.1f us | module=%zu B\n",
+                    (double)g_cf.compile_ns / 1000.0, length);
+        return 0;
+    }
     if ((g_cf.cli_flags & CLI_DUMP_DISASM) && !(g_cf.cli_flags & CLI_VERILOG) &&
         g_cf.target_arch != ARCH_WASM) dump_disasm();
     if (g_cf.size_report && !(g_cf.cli_flags & CLI_VERILOG) && !gpu_mode &&

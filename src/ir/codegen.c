@@ -118,6 +118,18 @@ int cf_codegen(int64_t start, int64_t parsed, int64_t lowered) {
     bool trace_phase = getenv("CF_LINK_TRACE") != NULL;
     bool trace_step = getenv("CF_JIT_TRACE") != NULL;
 
+    /* Keep the frontend's scalar operations and function boundaries intact.
+     * LLVM does its own optimization, instruction selection and allocation. */
+    if (g_cf.target_arch == ARCH_LLVM) {
+        if (!cf_ir_validate("llvm")) cf_die(0, "llvm: invalid netlist");
+        g_cf.parse_ns = parsed - start;
+        g_cf.ir_gen_ns = lowered - parsed;
+        g_cf.opt_ns = g_cf.codegen_ns = 0;
+        g_cf.compile_ns = cf_now_ns() - start;
+        g_cf.jit_len = 0;
+        return 0;
+    }
+
     if (trace_step) fprintf(stderr, "[step] opt\n");
     cf_opt_netlist();
     int64_t t_opt = cf_now_ns();

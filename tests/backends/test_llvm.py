@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Exercise textual LLVM output independently of Clang, then link it if available."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+CF = ROOT / "cfabric"
+CLANG = shutil.which("clang")
+
+
+def run(*cmd, status=0, **kwargs):
+    p = subprocess.run(cmd, text=True, capture_output=True, timeout=30, **kwargs)
+    assert p.returncode == status, (cmd, p.returncode, p.stdout, p.stderr)
+    return p
+
+
+def check(ll, expected, *args):
+    if not CLANG:
+        return
+    exe = ll.with_suffix(".exe")
+    for opt in ("-O0", "-O2"):
+        run(CLANG, opt, ll, "-lm", "-o", exe)
+        p = run(exe, *args)
+        assert p.stdout == expected, (opt, ll, p.stdout, expected)
+
+
+def test_c(tmp):
+    source = tmp / "test.c"
+    source.write_text(r'''
+        #include <stdio.h>
+        static int inputs[] = {7, 8, 9};
+        int twice(int x) { return x * 2; }
+        static int apply(int (*fn)(int), int x) { return fn(x); }
+        int main(int argc, char **argv) {
+            double total = 0.5;
+            for (int i = 0; i < 3; i++)
+                if (inputs[i] != 8) total += apply(twice, inputs[i]);
+            printf("%s %d %.1f\n", argv[1], argc, total);
+            return 0;
+        }
+    ''')
+    ll = tmp / "test.ll"
+    p = run(CF, "--arch=llvm", source, "-o", ll, env=dict(os.environ, PATH=""))
+    assert not p.stdout
+    text = ll.read_text()
+    assert "define i32 @twice(i32" in text and "@llvm.global_ctors" in text
+    assert "declare i32 @printf(ptr, ...)" in text and "@fprintf" not in text
+    assert text == run(CF, "--llvm", source).stdout
+    check(ll, "value 2 32.5\n", "value")
+    before = source.read_bytes()
+    assert "input source" in run(CF, "--llvm", "-o", source, source, status=1).stderr
+    assert source.read_bytes() == before
+    for flag in ("--exe", "-c", "--verilog", "--bare-metal"):
+        assert "llvm" in run(CF, "--arch=llvm", flag, source, status=1).stderr
+    p = run(CF, "--arch=llvm", "--stats", "-o", "-", "-e", "int f(void) { return 7; }")
+    assert "define i32 @f()" in p.stdout and "[CFabric LLVM]" in p.stderr
+
+
+def test_holyc(tmp):
+    ll = tmp / "squares.ll"
+    run(CF, "--arch=llvm", "-o", ll, ROOT / "examples/holyc/squares.HC")
+    assert "define i32 @main(i32" in ll.read_text()
+    check(ll, "".join(f"{i} squared is {i*i}\n" for i in range(6)))
+    run(CF, "--llvm", "--lang=holyc", "-o", ll, "-e", r'''
+        #exe { StreamPrint("I64 Answer() { return %d; }", 6 * 7); }
+        "answer=%d\n", Answer;
+    ''', env=dict(os.environ, PATH=""))
+    assert "define i64 @Answer()" in ll.read_text()
+    check(ll, "answer=42\n")
+
+
+if __name__ == "__main__":
+    frontends = sys.argv[1:] or ["c", "holyc"]
+    with tempfile.TemporaryDirectory() as td:
+        if "c" in frontends:
+            test_c(Path(td))
+        if "holyc" in frontends:
+            test_holyc(Path(td))
+    print("LLVM IR and Clang execution passed" if CLANG else "LLVM IR passed (Clang unavailable)")

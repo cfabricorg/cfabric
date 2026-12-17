@@ -209,6 +209,7 @@
 #define ARCH_MIPS32       17  /* MIPS32 (big-endian, O32 ABI): ILP32 */
 #define ARCH_OR1K         18  /* OpenRISC 1000 (big-endian): ILP32 */
 #define ARCH_JVM          19  /* JVM: classfile v49, shadow-heap C99 subset */
+#define ARCH_LLVM         20  /* Readable LP64 LLVM IR for Clang. */
 
 /* IA-32 instruction-set level.  i386 is the architectural baseline; i686 is
  * the P6 (Pentium Pro) level, which adds cmov, bswap and fcmov.  The level is
@@ -1326,7 +1327,7 @@ static inline bool cf_bulk_mem_ok(void) {
     if (g_cf.cli_flags & (CLI_VERILOG | CLI_GPU_RUN | CLI_GPU_DUMP))
         return false;
     return g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64 ||
-           g_cf.target_arch == ARCH_RV64 || g_cf.target_arch == ARCH_ARM32 ||
+           g_cf.target_arch == ARCH_RV64 || g_cf.target_arch == ARCH_LLVM || g_cf.target_arch == ARCH_ARM32 ||
            g_cf.target_arch == ARCH_PPC32 || g_cf.target_arch == ARCH_MIPS32 ||
            g_cf.target_arch == ARCH_OR1K;
 }
@@ -1944,6 +1945,7 @@ enum CfArm32Fixup {
 uint32_t cf_arm32_fixup_count(void);
 void     cf_arm32_fixup_get(uint32_t index, uint32_t *off, uint32_t *kind, uint32_t *target);
 uint32_t cf_arm32_label_offset(uint32_t label);
+char    *cf_llvm_ir(size_t *length);
 void     cf_bitstream_emit_wasm(void);
 /* JVM target: lower every core through the typed stack IR and write one
  * classfile.  Strings live after the data arena in a shadow byte heap. */

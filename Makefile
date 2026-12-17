@@ -88,6 +88,7 @@ CORE_SRCS := src/runtime.c src/util.c src/link_api.c src/pkgconfig/pkgconfig.c $
              src/arch/arm32_thumb_enc.c \
              src/arch/bitstream_arm32_thumb.c \
              src/arch/elf32_arm.c \
+             src/arch/bitstream_llvm.c \
              src/arch/bitstream_wasm.c \
              src/arch/jvm_classfile.c \
              src/arch/object.c \
@@ -149,7 +150,7 @@ else
     LIB_LDFLAGS    := -shared -Wl,-Bsymbolic -Wl,--no-as-needed -ldl -lm
 endif
 
-.PHONY: all lib x64 clean test test-gpu test-par test-portable test-vala test-v test-v-upstream test-ts test-tforth test-checked check asan size fuzz install uninstall test-jvm test-jvm-diff bench-jvm test-fifo test-sched test-fpga-hls test-lisp test-holyc test-holyc-upstream test-swift test-swift-rtl test-swift-synth test-swift-all test-micro-q2 test-micro-malformed test-rtl-budgets \
+.PHONY: all lib x64 clean test test-gpu test-par test-portable test-vala test-v test-v-upstream test-ts test-tforth test-checked check asan size fuzz install uninstall test-jvm test-llvm test-jvm-diff bench-jvm test-fifo test-sched test-fpga-hls test-lisp test-holyc test-holyc-upstream test-swift test-swift-rtl test-swift-synth test-swift-all test-micro-q2 test-micro-malformed test-rtl-budgets \
         bench-gpu-objects \
         test-xtensa-enc test-xtensa-qemu test-rv64-enc test-oracles density-report \
         test-arm32 test-arm32-enc test-arm32-thumb-enc test-arm32-qemu test-arm32-object \
@@ -240,6 +241,7 @@ endif
 test: all x64
 	python3 tests/backends/gpu/test_gpu_targets.py
 	python3 tests/differential/run_tests.py --wasm
+	python3 tests/backends/test_llvm.py $(FRONTENDS)
 	python3 tests/integration/test_libcfabric.py
 	$(MAKE) test-checked
 	python3 tests/frontends/vala/test_vala.py
@@ -675,6 +677,9 @@ test-checked: build/test_checked_ir build/test_checked_cleanup build/test_checke
 	python3 tests/core/checked/test_checked_ir.py build/test_checked_ir --cleanup-fixture build/test_checked_cleanup --heap-fixture build/test_checked_heap --compiler ./$(TARGET) $(if $(filter 1,$(CHECKED_C)),,--disabled)
 	env -u CF_NO_OPT ./build/test_checked_borrows
 	CF_NO_OPT=1 ./build/test_checked_borrows
+
+test-llvm: $(TARGET)
+	python3 tests/backends/test_llvm.py $(FRONTENDS)
 
 test-jvm: all
 	python3 tests/test_jvm_target.py
