@@ -38,7 +38,7 @@ typedef struct {
 } Module;
 
 static Type abi_type(CType t) {
-    if (ty_is_ptr_or_arr(t)) return PTR;
+    if (ty_is_ptr_or_arr(t) || ty_is_struct(t)) return PTR;
     switch (t.base) {
     case TY_VOID: return VOID;
     case TY_BOOL: return I1;
@@ -155,14 +155,18 @@ static Value symbol_addr(Module *m, const char *name) {
     return v;
 }
 
-static void params(FILE *out, uint32_t offset, unsigned count, bool variadic, bool names) {
+/* The C frontend gives each record parameter a private copy. Record results
+ * use a hidden pointer into the caller's frame, including on indirect calls. */
+static void params(FILE *out, FnSig sig, bool names) {
+    bool record = ty_is_struct(sig.ret_type);
     fputc('(', out);
-    for (unsigned i = 0; i < count; i++) {
-        if (i) fputs(", ", out);
-        fputs(types[abi_type(g_cf.param_types[offset + i])], out);
+    if (record) fputs(names ? "ptr %result" : "ptr", out);
+    for (unsigned i = 0; i < sig.num_params; i++) {
+        if (i || record) fputs(", ", out);
+        fputs(types[abi_type(g_cf.param_types[sig.param_offset + i])], out);
         if (names) fprintf(out, " %%arg%u", i);
     }
-    if (variadic) fputs(count ? ", ..." : "...", out);
+    if (sig.is_variadic) fputs(sig.num_params || record ? ", ..." : "...", out);
     fputc(')', out);
 }
 
@@ -185,9 +189,13 @@ static void declarations(Module *m) {
             symbol(out, e->name);
             fprintf(out, " = external %sglobal i8\n", e->thread_local ? "thread_local " : "");
         } else {
+            bool record = ty_is_struct(e->ret_type);
+            for (unsigned j = 0; j < e->num_params; j++)
+                record |= ty_is_struct(g_cf.param_types[e->param_offset + j]);
+            if (record) cf_die(0, "llvm: external record ABI is unsupported for '%s'", e->name);
             fprintf(out, "declare %s%s ", e->weak ? "extern_weak " : "", types[abi_type(e->ret_type)]);
             symbol(out, e->name);
-            params(out, e->param_offset, e->num_params, e->is_variadic, false);
+            params(out, (FnSig){e->ret_type, e->param_offset, e->num_params, e->is_variadic}, false);
             fputc('\n', out);
         }
     }
@@ -330,7 +338,14 @@ static Value atomic_op(Module *m, const Node *n, unsigned idx) {
 }
 
 static void return_value(Module *m, Value value) {
-    Type ret = abi_type(m->core->ret_type);
+    CType type = m->core->ret_type;
+    Type ret = ty_is_struct(type) ? VOID : abi_type(type);
+    if (ty_is_struct(type) && value.type) {
+        Value src = convert(m, value, PTR, false);
+        fprintf(m->out, "  call void @llvm.memcpy.p0.p0.i64(ptr %%result, ptr %s, i64 %u, i1 false)\n",
+                src.text, cf_type_size(type));
+        m->used[OP_MEM_BLOCK] = 1;
+    }
     if (ret == VOID) fputs("  ret void\n", m->out);
     else if (!value.type) fprintf(m->out, "  ret %s zeroinitializer\n", types[ret]);
     else {
@@ -376,8 +391,10 @@ static Value call(Module *m, const Node *n) {
         args[i] = v;
     }
 
-    Type ret = abi_type(sig.ret_type);
+    bool record = ty_is_struct(sig.ret_type);
+    Type ret = record ? VOID : abi_type(sig.ret_type);
     Value result = {0};
+    if (record) result = convert(m, get(m, n->in2), PTR, false);
     fputs("  ", out);
     if (ret != VOID) {
         result = temp(m, ret);
@@ -385,14 +402,15 @@ static Value call(Module *m, const Node *n) {
     }
     fprintf(out, "call %s ", types[ret]);
     if (sig.is_variadic) {
-        params(out, sig.param_offset, sig.num_params, true, false);
+        params(out, sig, false);
         fputc(' ', out);
     }
     if (name) symbol(out, name);
     else fputs(target.text, out);
     fputc('(', out);
+    if (record) fprintf(out, "ptr %s", result.text);
     for (unsigned i = 0; i < m->nargs; i++)
-        fprintf(out, "%s%s %s", i ? ", " : "", types[args[i].type], args[i].text);
+        fprintf(out, "%s%s %s", i || record ? ", " : "", types[args[i].type], args[i].text);
     fputs(")\n", out);
     m->nargs = 0;
     result = widen(m, result, ty_is_unsigned(sig.ret_type));
@@ -568,9 +586,10 @@ static void function(Module *m, IPCore *c) {
     m->open = true;
     m->next = m->nargs = 0;
     bool local = c->is_static || c == (g_cf.init_core_id >= 0 ? &g_cf.cores[g_cf.init_core_id] : NULL);
-    fprintf(out, "\ndefine %s%s ", local ? "internal " : c->weak ? "weak " : "", types[abi_type(c->ret_type)]);
+    Type ret = ty_is_struct(c->ret_type) ? VOID : abi_type(c->ret_type);
+    fprintf(out, "\ndefine %s%s ", local ? "internal " : c->weak ? "weak " : "", types[ret]);
     symbol(out, c->name);
-    params(out, c->param_offset, c->num_params, c->is_variadic, true);
+    params(out, (FnSig){c->ret_type, c->param_offset, c->num_params, c->is_variadic}, true);
     fputs(" {\nentry:\n", out);
     if (c->local_mem_bytes)
         fprintf(out, "  %%frame = alloca [%u x i8], align 16\n", c->local_mem_bytes);

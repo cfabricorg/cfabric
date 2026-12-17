@@ -413,6 +413,14 @@ static uint16_t quad_result_slot(CType type) {
                      (int32_t)reserve_local_storage(type, 0));
 }
 
+/* LLVM must copy a returned record while the callee's frame is still alive. */
+static uint16_t call_result_slot(CType type) {
+    if (g_cf.target_arch == ARCH_LLVM && ty_is_struct(type))
+        return emit_node(OP_STACK_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                         (int32_t)reserve_local_storage(type, 0));
+    return quad_result_slot(type);
+}
+
 /* x86-64: x87 extended-precision operations.  `long double` values are the
  * addresses of 16-byte objects, so arithmetic consumes two addresses and
  * writes the result slot passed as in2. */
@@ -1131,9 +1139,9 @@ static CF_NOINLINE ExprVal finish_indirect_call(ExprVal fn_ev, uint32_t line, co
         return embed_abi_call(CF_ABI_TARGET_INDIRECT, 0, fn_ev.wire, sig->ret_type, ptys, coerced, (uint8_t)nargs,
                               sig->is_variadic ? sig->num_params : (uint8_t)nargs, sig->is_variadic, line);
 #endif
-    uint16_t quad = quad_result_slot(sig->ret_type);
+    uint16_t result = call_result_slot(sig->ret_type);
     uint16_t wide = wide_result_slot(sig->ret_type);
-    uint16_t slot = quad != WIRE_NONE ? quad : wide;
+    uint16_t slot = result != WIRE_NONE ? result : wide;
     uint8_t int_idx = 0, fp_idx = 0;
     uint16_t vararg_cnt = 0;
     bool in_gprs = variadic_args_in_gprs(sig->is_variadic);
@@ -1159,7 +1167,7 @@ static CF_NOINLINE ExprVal finish_indirect_call(ExprVal fn_ev, uint32_t line, co
      * the hidden result slot and leaves nothing in a register, so the slot is
      * the value; elsewhere the call's own result wire already carries it. */
     ExprVal r = { (g_cf.target_arch == ARCH_X86 && wide != WIRE_NONE) ? wide
-                   : quad != WIRE_NONE ? quad : normalize_incoming(call_w, sig->ret_type), sig->ret_type };
+                   : result != WIRE_NONE ? result : normalize_incoming(call_w, sig->ret_type), sig->ret_type };
     return r;
 }
 
@@ -2575,9 +2583,9 @@ static CF_NOINLINE ExprVal finish_call_by_name(CfStr name, uint32_t line, uint32
         if (cal->is_variadic && embed_abi_wanted(cal->ret_type, ptys, nargs))
             return embed_abi_variadic_core_call((uint32_t)cid, ptys, coerced, nargs, line);
 #endif
-        uint16_t quad = quad_result_slot(cal->ret_type);
+        uint16_t result = call_result_slot(cal->ret_type);
         uint16_t wide = wide_result_slot(cal->ret_type);
-        uint16_t slot = quad != WIRE_NONE ? quad : wide;
+        uint16_t slot = result != WIRE_NONE ? result : wide;
         uint8_t int_idx = 0, fp_idx = 0;
         uint16_t vararg_cnt = 0;
         bool in_gprs = variadic_args_in_gprs(cal->is_variadic);
@@ -2594,8 +2602,8 @@ static CF_NOINLINE ExprVal finish_call_by_name(CfStr name, uint32_t line, uint32
      * the hidden result slot and leaves nothing in a register, so the slot is
      * the value; elsewhere the call's own result wire already carries it. */
     ExprVal r = { (g_cf.target_arch == ARCH_X86 && wide != WIRE_NONE) ? wide
-                   : quad != WIRE_NONE ? quad : normalize_incoming(call_w, cal->ret_type), cal->ret_type };
-        if (ty_is_struct(cal->ret_type)) {
+                   : result != WIRE_NONE ? result : normalize_incoming(call_w, cal->ret_type), cal->ret_type };
+        if (ty_is_struct(cal->ret_type) && result == WIRE_NONE) {
             /* The callee returns the address of its own frame object. Copy it into a
              * caller temp immediately: the next callee's prologue reuses that memory,
              * so passing the address straight through would read clobbered bytes

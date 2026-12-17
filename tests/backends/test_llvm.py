@@ -60,6 +60,22 @@ def test_c(tmp):
     assert "define i32 @f()" in p.stdout and "[CFabric LLVM]" in p.stderr
 
 
+def test_records(tmp):
+    ll = tmp / "records.ll"
+    run(CF, "--llvm", "-o", ll, "-e", r'''
+        typedef struct { long a, b, c; } Record;
+        static Record bump(Record x) { x.c += x.a; return x; }
+        int main(void) {
+            Record x = {11, 0, 20};
+            Record (*fn)(Record) = bump;
+            Record y = bump(fn(x));
+            return y.c != 42 || x.c != 20;
+        }
+    ''')
+    assert "ptr %result" in ll.read_text()
+    check(ll, "")
+
+
 def test_control(tmp):
     ll = tmp / "control.ll"
     run(CF, "--llvm", "-o", ll, "-e", r'''
@@ -99,6 +115,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as td:
         if "c" in frontends:
             test_c(Path(td))
+            test_records(Path(td))
             test_control(Path(td))
         if "holyc" in frontends:
             test_holyc(Path(td))
