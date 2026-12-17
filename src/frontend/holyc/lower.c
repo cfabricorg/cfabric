@@ -345,8 +345,9 @@ static uint16_t invoke(HcLower *p, HcNode *n) {
                   !strcmp(fn->name, "__hc_atomic_xor") ? ATOMIC_RMW_XOR : -1;
         if (rmw >= 0) {
             if ((g_cf.cli_flags & CLI_VERILOG) ||
-                (g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64))
-                hc_error_tok(p->cc, n->tok, "locked bit operations require ARM64 or x86-64");
+                (g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64 &&
+                 g_cf.target_arch != ARCH_LLVM))
+                hc_error_tok(p->cc, n->tok, "locked bit operations require ARM64, x86-64 or LLVM");
             return hc_emit(p, OP_ATOMIC_RMW, 0, MEM_U8, args[0], args[1], WIRE_NONE,
                            ATOMIC_SEQ_CST | (rmw << ATOMIC_ORDER_BITS));
         }

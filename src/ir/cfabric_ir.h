@@ -1340,7 +1340,7 @@ static inline bool cf_computed_goto_ok(void) {
            g_cf.target_arch == ARCH_RV64 || g_cf.target_arch == ARCH_ARM32 ||
            g_cf.target_arch == ARCH_RV32 || g_cf.target_arch == ARCH_MIPS32 ||
            g_cf.target_arch == ARCH_PPC32 || g_cf.target_arch == ARCH_OR1K ||
-           g_cf.target_arch == ARCH_JVM;
+           g_cf.target_arch == ARCH_JVM || g_cf.target_arch == ARCH_LLVM;
 }
 
 static inline bool cf_jit_preinit_scalars(void) {

@@ -20,9 +20,15 @@ typedef struct {
 } Value;
 
 typedef struct {
+    const IPCore *owner;
+    bool taken;
+} Label;
+
+typedef struct {
     FILE *out;
     IPCore *core;
     Value *wires;
+    Label *labels;
     unsigned next;
     bool open;
     const Node *args[MAX_CALL_ARGS];
@@ -277,6 +283,52 @@ static Value memory(Module *m, const Node *n) {
     return (Value){0};
 }
 
+static const char *atomic_order(unsigned order) {
+    static const char *const orders[] = {"monotonic", "acquire", "acquire", "release", "acq_rel", "seq_cst"};
+    if (order > ATOMIC_SEQ_CST) cf_die(0, "llvm: invalid atomic order");
+    return orders[order];
+}
+
+static Value atomic_op(Module *m, const Node *n, unsigned idx) {
+    FILE *out = m->out;
+    const char *order = atomic_order(n->imm & ((1u << ATOMIC_ORDER_BITS) - 1));
+    if (n->op == OP_ATOMIC_FENCE) {
+        if (n->imm != ATOMIC_RELAXED) fprintf(out, "  fence %s\n", order);
+        return (Value){0};
+    }
+    Value addr = convert(m, get(m, n->in0), PTR, false);
+    Type t = mem_type(n->aux);
+    const char *ty = types[t];
+    unsigned align = cf_mem_width(n->aux);
+    unsigned extra = (unsigned)n->imm >> ATOMIC_ORDER_BITS;
+    if (n->op == OP_ATOMIC_LD)
+        return widen(m, emit(m, t, "load atomic %s, ptr %s %s, align %u", ty, addr.text, order, align), true);
+    if (n->op == OP_ATOMIC_CAS) {
+        Value expected = convert(m, get(m, n->in1), PTR, false);
+        Value old = emit(m, t, "load %s, ptr %s, align 1", ty, expected.text);
+        Value desired = convert(m, get(m, n->in2), t, false);
+        Value pair = emit(m, t, "cmpxchg ptr %s, %s %s, %s %s %s %s, align %u",
+                          addr.text, ty, old.text, ty, desired.text, order, atomic_order(extra), align);
+        Value ok = emit(m, I1, "extractvalue { %s, i1 } %s, 1", ty, pair.text);
+        /* A successful exchange must leave the caller's expected object untouched. */
+        fprintf(out, "  br i1 %s, label %%done%u, label %%fail%u\nfail%u:\n", ok.text, idx, idx, idx);
+        Value actual = emit(m, t, "extractvalue { %s, i1 } %s, 0", ty, pair.text);
+        fprintf(out, "  store %s %s, ptr %s, align 1\n  br label %%done%u\ndone%u:\n",
+                ty, actual.text, expected.text, idx, idx);
+        return widen(m, ok, true);
+    }
+    Value v = convert(m, get(m, n->in1), t, false);
+    if (n->op == OP_ATOMIC_ST) {
+        fprintf(out, "  store atomic %s %s, ptr %s %s, align %u\n", ty, v.text, addr.text, order, align);
+        return (Value){0};
+    }
+    /* The frontend negates the operand for subtraction. */
+    static const char *const rmw[] = {"add", "add", "and", "or", "xor", "xchg", "add", "add"};
+    if (extra > ATOMIC_RMW_C11_SUB) cf_die(0, "llvm: invalid atomic operation");
+    return widen(m, emit(m, t, "atomicrmw %s ptr %s, %s %s %s, align %u",
+                         rmw[extra], addr.text, ty, v.text, order, align), true);
+}
+
 static void return_value(Module *m, Value value) {
     Type ret = abi_type(m->core->ret_type);
     if (ret == VOID) fputs("  ret void\n", m->out);
@@ -435,6 +487,8 @@ static Value instruction(Module *m, const Node *n, unsigned idx) {
     case OP_TLS_ADDR:
         return symbol_addr(m, n->aux ? g_cf.externs[n->imm].name : g_cf.globals[n->imm].name);
     case OP_MEM_LD: case OP_MEM_ST: return memory(m, n);
+    case OP_ATOMIC_LD: case OP_ATOMIC_ST: case OP_ATOMIC_ADD:
+    case OP_ATOMIC_RMW: case OP_ATOMIC_CAS: case OP_ATOMIC_FENCE: return atomic_op(m, n, idx);
     case OP_ALLOCA:
         return widen(m, emit(m, PTR, "alloca i8, i64 %s, align 16", a.text), true);
     case OP_MEM_BLOCK:
@@ -453,6 +507,28 @@ static Value instruction(Module *m, const Node *n, unsigned idx) {
         break;
     case OP_CORE_CALL: case OP_CORE_TAIL: case OP_EXTERN_CALL: case OP_CALL_IND: return call(m, n);
     case OP_RET: return_value(m, a); break;
+    case OP_LABEL_ADDR: {
+        const IPCore *owner = m->labels[n->imm].owner;
+        if (!owner) cf_die(0, "llvm: missing label %d", n->imm);
+        Value addr = temp(m, I64);
+        fprintf(out, "  %s = ptrtoint ptr blockaddress(", addr.text);
+        symbol(out, owner->name);
+        fprintf(out, ", %%L%d) to i64\n", n->imm);
+        return addr;
+    }
+    case OP_JMP_IND: {
+        Value dest = convert(m, a, PTR, false);
+        fprintf(out, "  indirectbr ptr %s, [", dest.text);
+        bool first = true;
+        for (unsigned i = 0; i < g_cf.label_count; i++) {
+            if (m->labels[i].owner != m->core || !m->labels[i].taken) continue;
+            fprintf(out, "%slabel %%L%u", first ? "" : ", ", i);
+            first = false;
+        }
+        fputs("]\n", out);
+        m->open = false;
+        break;
+    }
     case OP_JMP:
         fprintf(out, "  br label %%L%d\n", n->imm);
         m->open = false;
@@ -528,12 +604,26 @@ char *cf_llvm_ir(size_t *length) {
     if (!m.out) cf_die(0, "llvm: cannot open output stream");
     m.wires = calloc(g_cf.node_count ? g_cf.node_count : 1, sizeof(*m.wires));
     m.imports = calloc(g_cf.extern_count + 1, sizeof(*m.imports));
-    if (!m.wires || !m.imports) cf_die(0, "llvm: cannot allocate wire table");
+    m.labels = calloc(g_cf.label_count + 1, sizeof(*m.labels));
+    if (!m.wires || !m.imports || !m.labels) cf_die(0, "llvm: cannot allocate module tables");
+    /* Static jump tables can take label addresses in the globals constructor. */
+    for (unsigned i = 0; i < g_cf.core_count; i++) {
+        const IPCore *c = &g_cf.cores[i];
+        if (!defined(c)) continue;
+        for (unsigned j = c->start_node; j < c->end_node; j++) {
+            const Node *n = &g_cf.nodes[j];
+            if ((n->flags & FLAG_DEAD) || (n->op != OP_LABEL && n->op != OP_LABEL_ADDR)) continue;
+            if ((unsigned)n->imm >= g_cf.label_count) cf_die(0, "llvm: invalid label %d", n->imm);
+            if (n->op == OP_LABEL) m.labels[n->imm].owner = c;
+            else m.labels[n->imm].taken = true;
+        }
+    }
     fputs("; CFabric LLVM IR\n", m.out);
     globals(&m);
     for (uint32_t i = 0; i < g_cf.core_count; i++)
         if (defined(&g_cf.cores[i])) function(&m, &g_cf.cores[i]);
     declarations(&m);
+    free(m.labels);
     free(m.imports);
     free(m.wires);
     if (ferror(m.out) || fclose(m.out)) cf_die(0, "llvm: cannot finish module");

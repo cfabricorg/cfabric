@@ -60,6 +60,27 @@ def test_c(tmp):
     assert "define i32 @f()" in p.stdout and "[CFabric LLVM]" in p.stderr
 
 
+def test_control(tmp):
+    ll = tmp / "control.ll"
+    run(CF, "--llvm", "-o", ll, "-e", r'''
+        int main(void) {
+            static void *dest[] = { &&fail, &&done };
+            int x = 7, expected = 0;
+            if (__atomic_fetch_sub(&x, 2, 5) != 7) return 1;
+            if (__atomic_compare_exchange_n(&x, &expected, 9, 0, 5, 2)) return 2;
+            if (expected != 5) return 3;
+            __atomic_thread_fence(5);
+            goto *dest[__atomic_compare_exchange_n(&x, &expected, 9, 0, 5, 2)];
+        fail: return 4;
+        done: return __atomic_load_n(&x, 2) != 9;
+        }
+    ''')
+    text = ll.read_text()
+    assert "blockaddress(@main" in text and "indirectbr ptr" in text
+    assert "atomicrmw" in text and "cmpxchg" in text and "fence seq_cst" in text
+    check(ll, "")
+
+
 def test_holyc(tmp):
     ll = tmp / "squares.ll"
     run(CF, "--arch=llvm", "-o", ll, ROOT / "examples/holyc/squares.HC")
@@ -78,6 +99,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as td:
         if "c" in frontends:
             test_c(Path(td))
+            test_control(Path(td))
         if "holyc" in frontends:
             test_holyc(Path(td))
     print("LLVM IR and Clang execution passed" if CLANG else "LLVM IR passed (Clang unavailable)")
