@@ -988,10 +988,10 @@ int cf_coff_x86_write(const char *path) {
 
     /* Helper: find a defined symbol covering offset in a space (0 code,1 data,2 string). */
     #define XG_SYM_FOR(space_, off_, addend_) ({ \
-        uint32_t _sym = UINT32_MAX; uint32_t _add = 0; \
-        if ((space_) == 2) { _sym = sec_sym[1]; _add = (off_); } \
+        uint32_t _sym = UINT32_MAX; uint32_t _bo = 0; (void)_bo; \
+        if ((space_) == 2) { _sym = sec_sym[1]; } \
         else { \
-            bool _best = false; uint32_t _bo = 0; \
+            bool _best = false; \
             for (uint32_t _i = 0; _i < agg.nsym; _i++) { \
                 if ((agg.sym[_i].is_code ? 0u : 1u) != (uint32_t)(space_)) continue; \
                 if (agg.sym[_i].offset <= (off_) && (!_best || agg.sym[_i].offset > _bo)) { \
@@ -999,7 +999,6 @@ int cf_coff_x86_write(const char *path) {
                 } \
             } \
             if (_sym == UINT32_MAX) _sym = sec_sym[(space_) == 0 ? 0 : 2]; \
-            _add = (off_) - _bo; \
         } \
         (void)(addend_); _sym; })
 

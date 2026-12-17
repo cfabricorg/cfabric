@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Self-contained Linux AArch64 ELF64 executable writer (structural checks)."""
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -37,8 +38,28 @@ int main(int argc, char **argv) {
     for target, machine, interp_want, reloc_type in cases:
         check_target(target, machine, interp_want, reloc_type, source)
         check_debug_target(target)
+    check_x64_object()
     print("[PASS] self-contained Linux ELF64 executables (aarch64, x86_64)")
     return 0
+
+
+def check_x64_object():
+    readelf = shutil.which("llvm-readelf") or shutil.which("readelf")
+    if not readelf:
+        return
+    with tempfile.TemporaryDirectory() as td:
+        src = os.path.join(td, "obj.c")
+        obj = os.path.join(td, "obj.o")
+        with open(src, "w") as f:
+            f.write("#include <stdio.h>\nint g = 3;\nint f(int x) { return x + g; }\n"
+                    "int main(void) { printf(\"%d\\n\", f(2)); return 0; }\n")
+        r = subprocess.run([CF, "--target=x86_64-linux", "-c", "-o", obj, src],
+                           env=dict(os.environ, PATH="/nonexistent"), capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        b = open(obj, "rb").read()
+        assert b[:4] == b"\x7fELF" and b[4] == 2 and struct.unpack_from("<H", b, 16)[0] == 1
+        out = subprocess.run([readelf, "--relocations", obj], capture_output=True, text=True).stdout
+        assert "R_X86_64_GOTPCREL" in out and "R_X86_64_PC32" in out, out
 
 
 def check_debug_target(target):

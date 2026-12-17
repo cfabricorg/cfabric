@@ -111,6 +111,60 @@ int main(void) { char b[8]; memset(b, 1, sizeof b); return callback(21) != 42; }
             r = run_x64([x64exe, "a", "b"])
             assert r.returncode == 3, r
             assert r.stdout.strip() == "none pistol 20 105 42 4.0 3 1", r.stdout
+            # x86-64 Mach-O dylib, multi-TU executable and multi-TU dylib.
+            xlib = os.path.join(td, "libx64.dylib")
+            xlibsrc = os.path.join(td, "libx64.c")
+            with open(xlibsrc, "w") as f:
+                f.write('#include <string.h>\n#include <stdlib.h>\n'
+                        'int g = 4;\nint add(int a, int b) { return a + b + g; }\n'
+                        'int (*fp)(int, int) = add;\nint apply(int a, int b) { return fp(a, b); }\n'
+                        'int heap_len(const char *s) { char *p = malloc(strlen(s)+1); '
+                        'strcpy(p, s); int n = (int)strlen(p); free(p); return n; }\n')
+            r = run([CF, "--arch=x64", "-dynamiclib", "-o", xlib, xlibsrc], env=no_tools)
+            assert r.returncode == 0, r
+            xhdr = open(xlib, "rb").read(32)
+            assert int.from_bytes(xhdr[12:16], "little") == 6
+            if shutil.which("codesign"):
+                assert run(["codesign", "-v", xlib]).returncode == 0
+            xma = os.path.join(td, "xma.c")
+            xmb = os.path.join(td, "xmb.c")
+            xmulti = os.path.join(td, "xmulti")
+            with open(xma, "w") as f:
+                f.write("int shared_g = 10;\nint add_shared(int a, int b) { return a + b + shared_g; }\n")
+            with open(xmb, "w") as f:
+                f.write('#include <stdio.h>\nextern int shared_g;\n'
+                        'int add_shared(int, int);\nint main(void) {\n'
+                        '    printf("%d %d\\n", shared_g, add_shared(1, 2));\n    return 0;\n}\n')
+            r = run([CF, "--arch=x64", "--link", "-o", xmulti, xma, xmb], env=no_tools)
+            assert r.returncode == 0, r
+            if shutil.which("codesign"):
+                assert run(["codesign", "-v", xmulti]).returncode == 0
+            r = run_x64([xmulti])
+            assert r.returncode == 0 and r.stdout.strip() == "10 13", (r, r.stdout)
+            xmso = os.path.join(td, "libxmulti.dylib")
+            r = run([CF, "--arch=x64", "--link", "-shared", "-o", xmso, xma, xlibsrc], env=no_tools)
+            assert r.returncode == 0, r
+            if shutil.which("codesign"):
+                assert run(["codesign", "-v", xmso]).returncode == 0
+            # Load both x86-64 dylibs under Rosetta when available.
+            py = "/usr/bin/python3"
+            if os.path.exists(py):
+                code = (f"import ctypes; a=ctypes.CDLL({xlib!r}); "
+                        f"b=ctypes.CDLL({xmso!r}); "
+                        f"assert a.add(2,3)==9 and a.apply(5,6)==15 and a.heap_len(b'abcdef')==6; "
+                        f"assert b.add_shared(1,2)==13 and b.add(2,3)==9")
+                cmd = [py, "-c", code] if platform.machine() == "x86_64" else ["arch", "-x86_64", py, "-c", code]
+                r = run(cmd)
+                assert r.returncode == 0, r
+            # x86-64 Mach-O relocatable object.
+            xobj = os.path.join(td, "objx64.o")
+            r = run([CF, "--arch=x64", "-c", "-o", xobj, xlibsrc], env=no_tools)
+            assert r.returncode == 0, r
+            assert open(xobj, "rb").read()[:4] == b"\xcf\xfa\xed\xfe"
+            ro = shutil.which("llvm-readobj") or ("/opt/homebrew/opt/llvm/bin/llvm-readobj" if os.path.exists("/opt/homebrew/opt/llvm/bin/llvm-readobj") else None)
+            if ro:
+                r = run([ro, "--relocations", xobj])
+                assert r.returncode == 0 and "X86_64_RELOC_GOT_LOAD" in r.stdout, r.stdout
 
         gcs = os.path.join(td, "gc.c")
         gcexe = os.path.join(td, "gc")

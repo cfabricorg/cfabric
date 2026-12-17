@@ -1805,6 +1805,14 @@ int      cf_pe_x86_write_dll(const char *path, bool linked);
 int      cf_coff_x86_write(const char *path);
 int      cf_x86_link_pe_files(const char *const *paths, int count, const char *out_path,
                               bool shared);
+int      cf_x64_link_elf_files(const char *const *paths, int count, const char *out_path,
+                               bool shared);
+int      cf_x64_write_elf_object(const char *path);
+int      cf_x64_write_macho_object(const char *path);
+int      cf_x64_write_macho_dylib(const char *path, const char *identifier,
+                                  const char *install_name);
+int      cf_x64_link_macho_files(const char *const *paths, int count, const char *out_path,
+                                 bool shared);
 int      cf_x64_write_elf_executable(const char *path);
 int      cf_x64_write_elf_shared(const char *path, const char *soname);
 int      cf_coff_x64_write(const char *path);
