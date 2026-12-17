@@ -215,6 +215,7 @@ static int declare(HcLower *p, HcObj *fn) {
         core->is_asm = true;
         core->no_inline = true;
         core->is_static = !fn->is_public;
+        core->private_abi = !fn->link_name;
         if (fn->link_name) symbol_name(p, core->name, fn->link_name);
     }
     if (main) {

@@ -155,7 +155,7 @@ def test_exe(tmp):
                 sd t0, 0(&answer)
             #endif
             };
-            StreamPrint("#assert %d == 42", answer);
+            if (answer != 42) throw('BadAsm');
             StreamPrint("return %d;", answer);
         }
     ''')
@@ -232,11 +232,17 @@ def test_library():
     assert compile_hc(b"I64 Twice(I64 x) { return 2*x; }") == 0
     twice = ctypes.CFUNCTYPE(ctypes.c_int64, ctypes.c_int64)(lib.cf_get_fn(b"Twice"))
     assert twice(21) == 42
+    assert compile_hc((EXAMPLES / "inline.HC").read_bytes()) == 0
+    add_one = ctypes.CFUNCTYPE(ctypes.c_int64, ctypes.c_int64)(lib.cf_get_fn(b"AddOne"))
+    assert add_one(41) == 42
+    assert not lib.cf_get_fn(b"__hc_asm_1")
+    assert compile_hc(b"#exe { asm { INVALID }; }") == -1
+    assert b"unsupported asm instruction" in lib.cf_last_error()
     assert compile_hc(b"#exe { BadName; }") == -1
     assert b"BadName" in lib.cf_last_error()
     assert compile_hc(b'#exe { StreamPrint("I64 Result() { return %d; }", 42); }') == 0
     result = ctypes.CFUNCTYPE(ctypes.c_int64)(lib.cf_get_fn(b"Result"))
-    assert result() == 42 and twice(10) == 20
+    assert result() == 42 and twice(10) == 20 and add_one(1) == 2
 
 
 if __name__ == "__main__":
