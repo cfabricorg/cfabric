@@ -56,6 +56,20 @@ def test_language(tmp):
         "%s %d\n", s, StrLen(s);
         Free(s);
     ''', expected="00FF 3.75 9\n")
+    inline(r'''
+        class P { U8 x; $$ = $$ + 3; I64 y; };
+        U8 *here = $$;
+        "%d %d %d\n", offset(P.y), sizeof(P), here != NULL;
+    ''', expected="4 12 1\n")
+    inline(r'''
+        #ifdef IS_RISCV
+        return 0;
+        #else
+        U8 field[2];
+        if (LBts(field, 9) || !LBtr(field, 9) || LBtc(field, 9)) return 1;
+        if (!LBEqu(field, 9, FALSE) || field[1]) return 2;
+        #endif
+    ''')
     (tmp / "inc").mkdir()
     (tmp / "inc" / "value.HH").write_text("#define ANSWER (FACTOR * 7)\n")
     source = tmp / "answer.hc"

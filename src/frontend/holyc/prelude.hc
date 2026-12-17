@@ -19,6 +19,7 @@
 #define U64_MAX 0xFFFFFFFFFFFFFFFF
 
 // Functions are lowered on demand, including when a #exe block is the caller.
+extern U8 *__hc_rip();
 _extern exit U0 Exit(I32 code=0);
 _extern malloc U8 *__hc_malloc(I64 n);
 _extern free U0 __hc_free(U8 *p);
@@ -196,3 +197,23 @@ Bool BEqu(U8 *p, I64 bit, Bool val) {
 Bool Bts(U8 *p, I64 bit) { return BEqu(p, bit, TRUE); }
 Bool Btr(U8 *p, I64 bit) { return BEqu(p, bit, FALSE); }
 Bool Btc(U8 *p, I64 bit) { return BEqu(p, bit, !Bt(p, bit)); }
+
+extern U8 __hc_atomic_or(U8 *p, U8 mask);
+extern U8 __hc_atomic_and(U8 *p, U8 mask);
+extern U8 __hc_atomic_xor(U8 *p, U8 mask);
+Bool LBts(U8 *p, I64 bit) {
+    U8 mask = 1 << (bit & 7);
+    return !!(__hc_atomic_or(p + (bit >> 3), mask) & mask);
+}
+Bool LBtr(U8 *p, I64 bit) {
+    U8 mask = 1 << (bit & 7);
+    return !!(__hc_atomic_and(p + (bit >> 3), ~mask) & mask);
+}
+Bool LBtc(U8 *p, I64 bit) {
+    U8 mask = 1 << (bit & 7);
+    return !!(__hc_atomic_xor(p + (bit >> 3), mask) & mask);
+}
+Bool LBEqu(U8 *p, I64 bit, Bool val) {
+    if (val) return LBts(p, bit);
+    return LBtr(p, bit);
+}

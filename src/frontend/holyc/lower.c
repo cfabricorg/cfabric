@@ -292,6 +292,25 @@ static uint16_t invoke(HcLower *p, HcNode *n) {
         args[count++] = addr;
         fixed = count;
     }
+    if (fn && fn->is_extern && fn->from_prelude) {
+        if (!strcmp(fn->name, "__hc_rip")) {
+            if (!cf_computed_goto_ok()) hc_error_tok(p->cc, n->tok, "$$ requires code label addresses");
+            p->core->label_addresses = true;
+            uint32_t here = cf_new_label(p->line);
+            mark(p, here);
+            return leaf(p, OP_LABEL_ADDR, 0, here);
+        }
+        int rmw = !strcmp(fn->name, "__hc_atomic_or") ? ATOMIC_RMW_OR :
+                  !strcmp(fn->name, "__hc_atomic_and") ? ATOMIC_RMW_AND :
+                  !strcmp(fn->name, "__hc_atomic_xor") ? ATOMIC_RMW_XOR : -1;
+        if (rmw >= 0) {
+            if ((g_cf.cli_flags & CLI_VERILOG) ||
+                (g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64))
+                hc_error_tok(p->cc, n->tok, "locked bit operations require ARM64 or x86-64");
+            return hc_emit(p, OP_ATOMIC_RMW, 0, MEM_U8, args[0], args[1], WIRE_NONE,
+                           ATOMIC_SEQ_CST | (rmw << ATOMIC_ORDER_BITS));
+        }
+    }
     uint8_t code = !fn ? OP_CALL_IND : fn->is_extern ? OP_EXTERN_CALL : OP_CORE_CALL;
     int id = fn ? declare(p, fn) : n->ty->kind == HC_VOID ? 0 : fp(n->ty) ? 2 : 1;
     uint16_t v = call(p, code, id, fp(n->ty), target, args, count, fixed);
