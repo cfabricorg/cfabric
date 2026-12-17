@@ -24,6 +24,10 @@ Use `.HC`, `.hc` or `.holyc` files, or select `--lang=holyc` (alias `hc`).
 Use `-I` for include directories and `-DNAME=value` for object macros. A
 HolyC-only build is available with `make FRONTENDS=holyc`.
 
+To inspect [LLVM IR](llvm-target.md) before building the executable, run
+`./cfabric --arch=llvm examples/holyc/squares.HC -o squares.ll` and then
+`clang -O2 squares.ll -o squares`.
+
 Top-level statements run in source order. The first user argument is
 `argv[0]`. A top-level `return` sets the exit status. Functions support
 implicit calls, default arguments and HolyC variadics with `argc` and
@@ -118,7 +122,7 @@ Compilation leaves top-level runtime statements in the generated `main`.
 
 The [hosted prelude](../src/frontend/holyc/prelude.hc) provides formatting,
 allocation, strings, math and bit operations. Locked bit operations require
-ARM64 or x86-64. Programs that depend on the full TempleOS runtime or
+ARM64, x86-64 or LLVM. Programs that depend on the full TempleOS runtime or
 aholyc's platform libraries may need their own bindings.
 
 ```sh
