@@ -96,6 +96,154 @@ int main(void) {
 }
 '''
 
+TLS_SINGLE_C = r'''
+#include <pthread.h>
+#include <stdio.h>
+_Thread_local int slot = 6;
+static _Thread_local int zero;
+int step(void) { return ++slot + (zero++ ? 100 : 0); }
+static void *worker(void *arg) {
+    long id = (long)arg;
+    if (slot != 6 || zero != 0) return (void *)1;
+    for (int i = 0; i < 1000; i++) { slot += (int)id; zero++; }
+    return slot == 6 + 1000 * id && zero == 1000 ? 0 : (void *)1;
+}
+int main(void) {
+    pthread_t th[4];
+    int bad = 0;
+    int first = step();
+    for (long i = 0; i < 4; i++) pthread_create(&th[i], 0, worker, (void *)(i + 1));
+    for (int i = 0; i < 4; i++) { void *r; pthread_join(th[i], &r); if (r) bad++; }
+    printf("tls single %d %d %d %d\n", first, zero, bad, slot);
+    return bad || first != 7 || zero != 1 || slot != 7;
+}
+'''
+
+TLS_MULTI_A = r'''
+_Thread_local int shared_slot = 10;
+static _Thread_local int shared_zero;
+int bump(void) { return ++shared_slot; }
+int bump_zero(void) { return ++shared_zero; }
+'''
+
+TLS_MULTI_B = r'''
+#include <pthread.h>
+#include <stdio.h>
+extern _Thread_local int shared_slot;
+int bump(void);
+int bump_zero(void);
+static void *worker(void *arg) {
+    long id = (long)arg;
+    if (shared_slot != 10 || bump_zero() != 1) return (void *)1;
+    for (int i = 0; i < 1000; i++) { shared_slot += (int)id; }
+    return shared_slot == 10 + 1000 * id ? 0 : (void *)1;
+}
+int main(void) {
+    pthread_t th[4];
+    int bad = 0;
+    int a = bump();
+    int z = bump_zero();
+    printf("tls multi %d %d\n", a, z);
+    for (long i = 0; i < 4; i++) pthread_create(&th[i], 0, worker, (void *)(i + 1));
+    for (int i = 0; i < 4; i++) { void *r; pthread_join(th[i], &r); if (r) bad++; }
+    int end_slot = shared_slot;
+    int end_bump = bump();
+    int end_zero = bump_zero();
+    printf("tls multi end %d %d %d %d\n", bad, end_slot, end_bump, end_zero);
+    return bad || a != 11 || z != 1 || end_slot != 11 || end_bump != 12 || end_zero != 2;
+}
+'''
+
+TLS_LIB_A = r'''
+_Thread_local int lib_slot = 11;
+static _Thread_local int local_zero;
+int bump(void) { return ++lib_slot; }
+int *slot_addr(void) { return &lib_slot; }
+int local_zero_inc(void) { return ++local_zero; }
+extern _Thread_local int host_slot;
+int bump_host(void) { return ++host_slot; }
+'''
+
+TLS_LIB_B = r'''
+_Thread_local int second_slot = 20;
+int second_bump(void) { return ++second_slot; }
+int *second_addr(void) { return &second_slot; }
+'''
+
+TLS_CLIENT_A = r'''
+#include <pthread.h>
+#include <stdio.h>
+extern void *dlopen(const char *, int);
+extern void *dlsym(void *, const char *);
+extern char *dlerror(void);
+_Thread_local int host_slot = 50;
+static int (*g_bump)(void);
+static int (*g_lz)(void);
+static void *worker(void *unused) {
+    (void)unused;
+    return (g_bump() == 12 && g_lz() == 1) ? 0 : (void *)1;
+}
+int main(void) {
+    void *h = dlopen("/sh_single.so", 2);
+    if (!h) { printf("err %s\n", dlerror()); return 1; }
+    int (*bump)(void) = (int (*)(void))dlsym(h, "bump");
+    int *(*slot_addr)(void) = (int *(*)(void))dlsym(h, "slot_addr");
+    int (*lz)(void) = (int (*)(void))dlsym(h, "local_zero_inc");
+    int (*bh)(void) = (int (*)(void))dlsym(h, "bump_host");
+    if (!bump || !slot_addr || !lz || !bh) return 2;
+    g_bump = bump; g_lz = lz;
+    int a = bump(), b = *slot_addr(), c = lz();
+    host_slot += 3;
+    int d = bh();
+    printf("tls sh %d %d %d %d\n", a, b, c, d);
+    pthread_t th; void *r = 0;
+    if (pthread_create(&th, 0, worker, 0) || pthread_join(th, &r) || r) return 3;
+    printf("tls sh after %d\n", bump());
+    return a != 12 || b != 12 || c != 1 || d != 54;
+}
+'''
+
+TLS_CLIENT_B = r'''
+#include <pthread.h>
+#include <stdio.h>
+extern void *dlopen(const char *, int);
+extern void *dlsym(void *, const char *);
+extern char *dlerror(void);
+_Thread_local int host_slot = 50;
+static int (*g_bump)(void);
+static int (*g_lz)(void);
+static int (*g_second)(void);
+static void *worker(void *unused) {
+    (void)unused;
+    return (g_bump() == 12 && g_lz() == 1 && g_second() == 21) ? 0 : (void *)1;
+}
+int main(int argc, char **argv) {
+    const char *path = argc > 1 ? argv[1] : "/sh_multi.so";
+    void *h = dlopen(path, 2);
+    if (!h) { printf("err %s\n", dlerror()); return 1; }
+    int (*bump)(void) = (int (*)(void))dlsym(h, "bump");
+    int *(*slot_addr)(void) = (int *(*)(void))dlsym(h, "slot_addr");
+    int (*lz)(void) = (int (*)(void))dlsym(h, "local_zero_inc");
+    int (*bh)(void) = (int (*)(void))dlsym(h, "bump_host");
+    int (*sb)(void) = (int (*)(void))dlsym(h, "second_bump");
+    int *(*sa)(void) = (int *(*)(void))dlsym(h, "second_addr");
+    if (!bump || !slot_addr || !lz || !bh || !sb || !sa) return 2;
+    g_bump = bump; g_lz = lz; g_second = sb;
+    int a = bump(), b = *slot_addr(), c = lz();
+    host_slot += 3;
+    int d = bh();
+    int e = sb(), f = *sa();
+    printf("tls sh %d %d %d %d %d %d\n", a, b, c, d, e, f);
+    pthread_t th; void *r = 0;
+    if (pthread_create(&th, 0, worker, 0) || pthread_join(th, &r) || r) return 3;
+    int a2 = sb(); /* keep call order explicit for deterministic output */
+    int a1 = bump();
+    printf("tls sh after %d %d\n", a1, a2);
+    return a != 12 || b != 12 || c != 1 || d != 54 || e != 21 || f != 21 ||
+           a1 != 13 || a2 != 22;
+}
+'''
+
 
 def fetch(url, dest):
     if os.path.exists(dest) and os.path.getsize(dest) > 0:
@@ -146,14 +294,15 @@ def prepare(arch):
     return d, kernel, rootfs
 
 
-def run_vm(arch, rootfs, kernel, expected, args=""):
+def run_vm(arch, rootfs, kernel, expected, args="", cmdline=None):
     qemu = shutil.which("qemu-system-" + arch)
     if not qemu or not shutil.which("cpio") or not shutil.which("gzip"):
         return False
     init = os.path.join(rootfs, "init")
+    command = cmdline if cmdline is not None else f"/app {args}"
     with open(init, "w") as f:
         f.write("#!/bin/sh\nmount -t proc proc /proc\nmount -t sysfs sys /sys\n"
-                f"echo BOOT\n/app {args}\necho EXIT=$?\npoweroff -f\n")
+                f"echo BOOT\n{command}\necho EXIT=$?\npoweroff -f\n")
     os.chmod(init, 0o755)
     initrd = os.path.join(os.path.dirname(rootfs), "initramfs.cpio.gz")
     subprocess.run(f"find . -print | cpio -o -H newc 2>/dev/null | gzip > {initrd}",
@@ -550,6 +699,81 @@ def main():
                             assert r.returncode == 0, (arch, label, "clang archive link", r.stderr)
                             run_vm(arch, crootfs, ckernel, ("relo add mul 8 20 14", "EXIT=0"))
                             print(f"  [PASS] {arch} clang {label} archive under QEMU Linux")
+            # Self-contained TLS: PT_TLS/.tdata/.tbss, initial-exec TLS GOT
+            # slots and dynamic TPOFF/TPREL relocations on all three targets.
+            tls_files = {
+                "single.c": TLS_SINGLE_C,
+                "multi_a.c": TLS_MULTI_A,
+                "multi_b.c": TLS_MULTI_B,
+                "lib_a.c": TLS_LIB_A,
+                "lib_b.c": TLS_LIB_B,
+                "cli_a.c": TLS_CLIENT_A,
+                "cli_b.c": TLS_CLIENT_B,
+            }
+            for fname, text in tls_files.items():
+                with open(os.path.join(td, fname), "w") as f:
+                    f.write(text)
+            for arch, target in (("aarch64", "aarch64-linux"),
+                                 ("x86_64", "x86_64-linux"),
+                                 ("riscv64", "riscv64-linux")):
+                _, tkernel, trootfs = prepare(arch)
+                def build_tls(args, out):
+                    r = subprocess.run([CF, "--target=" + target, *args, "-o", out],
+                                       env=env, capture_output=True, text=True)
+                    assert r.returncode == 0, (arch, args, r.stderr)
+                    os.chmod(out, 0o755)
+                    return out
+                single = build_tls(["--exe", os.path.join(td, "single.c")],
+                                   os.path.join(trootfs, "app_tls_single"))
+                multi = build_tls(["--link", os.path.join(td, "multi_a.c"),
+                                   os.path.join(td, "multi_b.c")],
+                                  os.path.join(trootfs, "app_tls_multi"))
+                ta = os.path.join(td, f"{arch}_tls_a.o")
+                tb = os.path.join(td, f"{arch}_tls_b.o")
+                for src, obj in (("multi_a.c", ta), ("multi_b.c", tb)):
+                    r = subprocess.run([CF, "--target=" + target, "-c", "-o", obj,
+                                        os.path.join(td, src)],
+                                       env=env, capture_output=True, text=True)
+                    assert r.returncode == 0, (arch, "TLS object", src, r.stderr)
+                multi_obj = build_tls(["--link", ta, tb],
+                                      os.path.join(trootfs, "app_tls_obj"))
+                tla = os.path.join(td, f"{arch}_tls_la.o")
+                tlb = os.path.join(td, f"{arch}_tls_lb.o")
+                for src, obj in (("lib_a.c", tla), ("lib_b.c", tlb)):
+                    r = subprocess.run([CF, "--target=" + target, "-c", "-o", obj,
+                                        os.path.join(td, src)],
+                                       env=env, capture_output=True, text=True)
+                    assert r.returncode == 0, (arch, "TLS lib object", src, r.stderr)
+                sh_single = build_tls(["-shared", os.path.join(td, "lib_a.c")],
+                                      os.path.join(trootfs, "sh_single.so"))
+                sh_multi = build_tls(["--link", "-shared", os.path.join(td, "lib_a.c"),
+                                      os.path.join(td, "lib_b.c")],
+                                     os.path.join(trootfs, "sh_multi.so"))
+                sh_obj = build_tls(["--link", "-shared", tla, tlb],
+                                   os.path.join(trootfs, "sh_obj.so"))
+                cli_a = build_tls(["--exe", os.path.join(td, "cli_a.c")],
+                                  os.path.join(trootfs, "app_tls_cli_a"))
+                cli_b = build_tls(["--exe", os.path.join(td, "cli_b.c")],
+                                  os.path.join(trootfs, "app_tls_cli_b"))
+                cmd1 = "\n".join([
+                    "/app_tls_single; echo TLS_SINGLE=$?",
+                    "/app_tls_multi; echo TLS_MULTI=$?",
+                    "/app_tls_obj; echo TLS_OBJ=$?",
+                ])
+                run_vm(arch, trootfs, tkernel,
+                       ("tls single 7 1 0 7", "TLS_SINGLE=0",
+                        "tls multi 11 1", "tls multi end 0 11 12 2", "TLS_MULTI=0",
+                        "tls multi end 0 11 12 2", "TLS_OBJ=0", "EXIT=0"),
+                       cmdline=cmd1)
+                sh_cmd = ("env LD_PRELOAD=/sh_single.so /app_tls_cli_a; echo TLS_SH_SINGLE=$?\n"
+                          "env LD_PRELOAD=/sh_multi.so /app_tls_cli_b /sh_multi.so; echo TLS_SH_MULTI=$?\n"
+                          "env LD_PRELOAD=/sh_obj.so /app_tls_cli_b /sh_obj.so; echo TLS_SH_OBJ=$?")
+                run_vm(arch, trootfs, tkernel,
+                       ("tls sh 12 12 1 54", "tls sh after 13", "TLS_SH_SINGLE=0",
+                        "tls sh 12 12 1 54 21 21", "tls sh after 13 22", "TLS_SH_MULTI=0",
+                        "tls sh 12 12 1 54 21 21", "tls sh after 13 22", "TLS_SH_OBJ=0",
+                        "EXIT=0"), cmdline=sh_cmd)
+                print(f"  [PASS] {arch} TLS executables, multi-TU/object links and shared libraries under QEMU Linux")
     except Exception as e:
         if isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError)):
             print("[SKIP] network unavailable:", e)

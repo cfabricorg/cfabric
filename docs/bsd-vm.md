@@ -15,7 +15,15 @@ further and boots each image on a real BSD system under QEMU, then runs:
 - a richer libc/global-pointer program (`malloc`, `qsort`, `strcpy`),
 - a `--link -shared` library loaded with `dlopen`/`dlsym`, including a symbol
   interposed from the main executable (`host_hook` defined in the client and
-  called by the shared library).
+  called by the shared library),
+- initial-exec TLS executables, object-linked/multi-TU TLS, and (on FreeBSD,
+  NetBSD and DragonFly) a multi-TU shared TLS library preloaded at startup
+  (`LD_PRELOAD`), exercising `PT_TLS`, `.tdata`/`.tbss`, `STT_TLS` symbols and
+  TLS GOT slots. FreeBSD/NetBSD/DragonFly use dynamic TPOFF/TPREL relocations;
+  OpenBSD executables resolve TP-relative GOT slots to static offsets at link
+  time because OpenBSD's `ld.so` rejects TLS dynamic relocations. OpenBSD
+  shared TLS libraries are built and structurally checked, but not preloaded
+  in the VM test because its loader cannot relocate them.
 
 Coverage:
 

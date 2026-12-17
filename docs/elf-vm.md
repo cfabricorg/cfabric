@@ -16,6 +16,15 @@ The runtime suite covers:
 - shared libraries (`-shared` and `--link -shared`) loaded with
   `dlopen`/`dlsym`, including a symbol interposed from the main executable,
 - an object-linked shared library (x86-64, AArch64 and RV64),
+- self-contained initial-exec TLS (x86-64, AArch64 and RV64): `PT_TLS`,
+  `.tdata`/`.tbss` templates, `STT_TLS` symbols, initial-exec TLS GOT slots
+  and dynamic `R_X86_64_TPOFF64`/`R_AARCH64_TLS_TPREL64`/
+  `R_RISCV_TLS_TPREL64` relocations. Tests cover pthread isolation,
+  multi-TU/object-linked executables and multi-TU shared libraries loaded as
+  startup preloads (`LD_PRELOAD`). The preload path is used for shared TLS
+  because musl rejects initial-exec TLS that resolves into a dynamically
+  `dlopen`'d module; shared objects built with `DF_STATIC_TLS` still advertise
+  static TLS for loaders that support it.
 - global pointer tables, function pointers and string pointers across TUs
   (including `R_RISCV_64`/`R_X86_64_64`/`R_AARCH64_ABS64` relocations),
 - `.a` archives of CFabric objects, and (when a cross-capable `clang` and

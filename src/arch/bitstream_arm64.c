@@ -82,6 +82,10 @@ static ArmReloc *s_relocs = s_static_relocs;
 static size_t s_reloc_capacity = ARM_STATIC_RELOCS;
 static uint32_t s_reloc_count;
 
+static bool arm64_elf_tls_target(void) {
+    return g_cf.target_os == CF_OS_LINUX || cf_target_bsd();
+}
+
 static uint32_t arm64_add_fp_pool(uint64_t val, uint32_t start) {
     for (uint32_t i = start; i < s_fp_pool_cnt; i++) {
         if (s_fp_pool[i] == val) return i;
@@ -2376,8 +2380,17 @@ static void emit_one_core_arm64(IPCore *core) {
         }
         case OP_TLS_ADDR:
             a_reloc(0, n->aux ? RELOC_EXTERN_TLS : RELOC_TLS, (uint32_t)n->imm);
-            emit32(0xF9400010u); /* ldr x16, [x0] */
-            emit32(0xD63F0200u); /* blr x16 */
+            if (arm64_elf_tls_target()) {
+                /* Initial-exec ELF TLS: adrp/ldr load the TP-relative
+                 * offset from the GOT, then add TPIDR_EL0.  The object
+                 * writers patch the reserved add to ldr and emit the
+                 * TLSIE GOT relocations. */
+                emit32(0xD53BD050u); /* mrs x16, tpidr_el0 */
+                emit32(0x8B100000u); /* add x0, x0, x16 */
+            } else {
+                emit32(0xF9400010u); /* ldr x16, [x0] */
+                emit32(0xD63F0200u); /* blr x16 */
+            }
             a_store_call_result(n);
             break;
         case OP_STACK_ADDR: {
@@ -3632,6 +3645,12 @@ void cf_bitstream_emit_arm64(void) {
 #define ARM_ASM_CODE ARM_ASM_LOCAL "cf_code"
 #define ARM_ASM_DATA ARM_ASM_LOCAL "cf_data"
 #define ARM_ASM_STRINGS ARM_ASM_LOCAL "cf_strings"
+
+/* In-memory relocation markers for ELF initial-exec TLS GOT pairs.  They
+ * occupy unused 4-bit Mach-O relocation type numbers because the ELF image
+ * writer shares the ARM64 MachObject container internally. */
+#define CF_ARM64_RELOC_TLSIE_PAGE21 11
+#define CF_ARM64_RELOC_TLSIE_PAGEOFF12 12
 
 static bool arm_object_is_asm(void) {
     /* A standalone assembly translation unit creates only assembly cores. */

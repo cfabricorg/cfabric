@@ -136,15 +136,18 @@ static void macho_code_relocs(MachObject *obj) {
             continue;
         }
         bool tls = reloc->kind == RELOC_TLS || reloc->kind == RELOC_EXTERN_TLS;
+        bool elf_tls = tls && arm64_elf_tls_target();
         if (got || tls) {
             uint32_t rd = reloc->reg;
             uint32_t load = 0xF9400000u | (rd << 5) | rd;
             memcpy(text->contents + off + 4, &load, sizeof(load));
         }
         macho_address_reloc(text, off, symbol, (uint32_t)target.addend,
+                            elf_tls ? CF_ARM64_RELOC_TLSIE_PAGE21 :
                             tls ? ARM64_RELOC_TLVP_LOAD_PAGE21 :
                             got ? ARM64_RELOC_GOT_LOAD_PAGE21 : ARM64_RELOC_PAGE21, true);
         macho_address_reloc(text, off + 4, symbol, (uint32_t)target.addend,
+                            elf_tls ? CF_ARM64_RELOC_TLSIE_PAGEOFF12 :
                             tls ? ARM64_RELOC_TLVP_LOAD_PAGEOFF12 :
                             got ? ARM64_RELOC_GOT_LOAD_PAGEOFF12 : ARM64_RELOC_PAGEOFF12, false);
     }
@@ -180,6 +183,16 @@ static void macho_global_begin(void *ctx, const GlobalVar *var, bool initialized
     const char *name = object_global_name(id, local, &prefix);
     unsigned section = initialized ? M_DATA : M_BSS;
     if (var->thread_local) {
+        if (arm64_elf_tls_target()) {
+            /* ELF uses real .tdata/.tbss sections (internally M_TLS/M_TLV). */
+            section = initialized ? M_TLS : M_TLV;
+            obj->current = &obj->sections[section];
+            macho_align(obj->current, var->alignment ? (unsigned)var->alignment : cf_type_align(var->type));
+            bool external = !var->is_static;
+            macho_define(obj, prefix, name, section, (uint32_t)obj->current->header.size,
+                         external, external && var->weak, external ? var->visibility : VIS_DEFAULT);
+            return;
+        }
         MachSection *tlv = &obj->sections[M_TLV];
         macho_align(tlv, 8);
         macho_define(obj, prefix, name, M_TLV, (uint32_t)tlv->header.size,
@@ -422,10 +435,17 @@ static bool macho_build_object(MachObject *obj) {
     obj->sections[M_CONST].header = (struct section_64){ .sectname = "__const", .segname = "__TEXT",
         .align = 4 };
     obj->sections[M_DATA].header = (struct section_64){ .sectname = "__data", .segname = "__DATA" };
-    obj->sections[M_TLV].header = (struct section_64){ .sectname = "__thread_vars", .segname = "__DATA",
-        .flags = S_THREAD_LOCAL_VARIABLES };
-    obj->sections[M_TLS].header = (struct section_64){ .sectname = "__thread_data", .segname = "__DATA",
-        .flags = S_THREAD_LOCAL_REGULAR };
+    if (arm64_elf_tls_target()) {
+        obj->sections[M_TLS].header = (struct section_64){ .sectname = "__tdata", .segname = "__DATA",
+            .flags = S_THREAD_LOCAL_REGULAR };
+        obj->sections[M_TLV].header = (struct section_64){ .sectname = "__tbss", .segname = "__DATA",
+            .flags = S_ZEROFILL };
+    } else {
+        obj->sections[M_TLV].header = (struct section_64){ .sectname = "__thread_vars", .segname = "__DATA",
+            .flags = S_THREAD_LOCAL_VARIABLES };
+        obj->sections[M_TLS].header = (struct section_64){ .sectname = "__thread_data", .segname = "__DATA",
+            .flags = S_THREAD_LOCAL_REGULAR };
+    }
     obj->sections[M_BSS].header = (struct section_64){ .sectname = "__bss", .segname = "__DATA",
         .flags = S_ZEROFILL };
     uint32_t init_count = 0;

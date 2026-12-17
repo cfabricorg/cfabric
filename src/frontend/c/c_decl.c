@@ -987,9 +987,10 @@ CType cf_parse_type_spec_attrs(bool *out_is_extern, bool *out_is_static, DeclAtt
             (g_cf.c_std >= 23 && tok_is_ident_eq(cur_tok(), CF_STR_LIT("thread_local")))) {
             if (!attrs ||
                 !(((g_cf.cli_flags & CLI_HOSTED_OBJ) &&
-                   g_cf.target_arch == ARCH_ARM64) || g_cf.target_arch == ARCH_X64))
+                   (g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_RV64)) ||
+                  g_cf.target_arch == ARCH_X64))
                 cf_die((int)cur_line(),
-                       "_Thread_local requires ARM64 hosted-object output or x86-64");
+                       "_Thread_local requires ARM64/RV64 hosted-object output or x86-64");
             attrs->thread_local = true;
             cf_token_pos++;
             continue;

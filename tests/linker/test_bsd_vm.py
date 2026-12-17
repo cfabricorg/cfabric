@@ -138,6 +138,79 @@ int main(void) {
 }
 '''
 
+TLS_C = r"""
+#include <stdio.h>
+_Thread_local int slot = 6;
+static _Thread_local int zero;
+int step(void) { return ++slot + zero++; }
+int main(void) {
+    int a = step();
+    int b = step();
+    printf("tls %d %d %d %d\n", a, b, slot, zero);
+    return a != 7 || b != 9 || slot != 8 || zero != 2;
+}
+"""
+
+TLS_MULTI_A = r"""
+_Thread_local int shared_slot = 10;
+static _Thread_local int shared_zero;
+int bump(void) { return ++shared_slot; }
+int bump_zero(void) { return ++shared_zero; }
+"""
+
+TLS_MULTI_B = r"""
+#include <stdio.h>
+extern _Thread_local int shared_slot;
+int bump(void);
+int bump_zero(void);
+int main(void) {
+    int a = bump();
+    int z = bump_zero();
+    int s = shared_slot;
+    int z2 = bump_zero();
+    printf("tls multi %d %d %d %d\n", a, z, s, z2);
+    return a != 11 || z != 1 || s != 11 || z2 != 2;
+}
+"""
+
+TLS_LIB_A = r"""
+_Thread_local int lib_slot = 11;
+int bump(void) { return ++lib_slot; }
+int *slot_addr(void) { return &lib_slot; }
+extern _Thread_local int host_slot;
+int bump_host(void) { return ++host_slot; }
+"""
+
+TLS_LIB_B = r"""
+_Thread_local int second_slot = 20;
+int second_bump(void) { return ++second_slot; }
+"""
+
+TLS_CLIENT = r"""
+#include <stdio.h>
+extern void *dlopen(const char *, int);
+extern void *dlsym(void *, const char *);
+extern char *dlerror(void);
+_Thread_local int host_slot = 50;
+int main(int argc, char **argv) {
+    const char *path = argc > 1 ? argv[1] : "/tmp/tls.so";
+    void *h = dlopen(path, 2);
+    if (!h) { printf("err %s\n", dlerror()); return 1; }
+    int (*bump)(void) = (int (*)(void))dlsym(h, "bump");
+    int *(*sa)(void) = (int *(*)(void))dlsym(h, "slot_addr");
+    int (*sb)(void) = (int (*)(void))dlsym(h, "second_bump");
+    int (*bh)(void) = (int (*)(void))dlsym(h, "bump_host");
+    if (!bump || !sa || !sb || !bh) return 2;
+    int a = bump();
+    int b = *sa();
+    int c = sb();
+    host_slot += 3;
+    int d = bh();
+    printf("tls sh %d %d %d %d %d\n", a, b, c, d, host_slot);
+    return a != 12 || b != 12 || c != 21 || d != 54 || host_slot != 54;
+}
+"""
+
 
 def fetch(url, dest, timeout=60):
     if os.path.exists(dest) and os.path.getsize(dest) > 0:
@@ -217,9 +290,14 @@ def build_artifacts(td, target, dlopen_path="/sh.so"):
     app = os.path.join(bd, "app.c"); lib = os.path.join(bd, "lib.c")
     cli = os.path.join(bd, "cli.c"); rich = os.path.join(bd, "rich.c")
     ra = os.path.join(bd, "ra.c"); rb = os.path.join(bd, "rb.c")
+    tls = os.path.join(bd, "tls.c"); tls_a = os.path.join(bd, "tls_a.c")
+    tls_b = os.path.join(bd, "tls_b.c"); tls_la = os.path.join(bd, "tls_la.c")
+    tls_lb = os.path.join(bd, "tls_lb.c"); tls_cli = os.path.join(bd, "tls_cli.c")
     for path, text in ((a, MULTI_A), (b, MULTI_B), (app, TEST_C),
                        (lib, SH_LIB), (cli, SH_CLIENT.replace("/sh.so", dlopen_path)),
-                       (rich, RICH_C), (ra, RELO_A), (rb, RELO_B)):
+                       (rich, RICH_C), (ra, RELO_A), (rb, RELO_B),
+                       (tls, TLS_C), (tls_a, TLS_MULTI_A), (tls_b, TLS_MULTI_B),
+                       (tls_la, TLS_LIB_A), (tls_lb, TLS_LIB_B), (tls_cli, TLS_CLIENT)):
         with open(path, "w") as f:
             f.write(text)
     env = dict(os.environ, PATH="/nonexistent")
@@ -235,6 +313,13 @@ def build_artifacts(td, target, dlopen_path="/sh.so"):
         "relo": [CF, "--target=" + target, "--link", "-o", os.path.join(bd, "relo"), ra, rb],
         "sh.so": [CF, "--target=" + target, "--link", "-shared", "-o",
                   os.path.join(bd, "sh.so"), lib],
+        "tls": [CF, "--target=" + target, "--exe", "-o", os.path.join(bd, "tls"), tls],
+        "tls_multi": [CF, "--target=" + target, "--link", "-o",
+                      os.path.join(bd, "tls_multi"), tls_a, tls_b],
+        "tlscli": [CF, "--target=" + target, "--exe", "-o",
+                   os.path.join(bd, "tlscli"), tls_cli],
+        "tls.so": [CF, "--target=" + target, "--link", "-shared", "-o",
+                   os.path.join(bd, "tls.so"), tls_la, tls_lb],
     }
     for name, cmd in cases.items():
         r = subprocess.run(cmd, env=env, capture_output=True, text=True)
@@ -264,6 +349,16 @@ def build_artifacts(td, target, dlopen_path="/sh.so"):
         assert r.returncode == 0, (target, name, r.stderr)
     out["relo_obj"] = relo_obj
     out["relo_mix"] = relo_mix
+    tls_oa = os.path.join(bd, "tls_oa.o"); tls_ob = os.path.join(bd, "tls_ob.o")
+    for src, obj in ((tls_a, tls_oa), (tls_b, tls_ob)):
+        r = subprocess.run([CF, "--target=" + target, "-c", "-o", obj, src],
+                           env=env, capture_output=True, text=True)
+        assert r.returncode == 0, (target, "tls object", src, r.stderr)
+    tls_obj = os.path.join(bd, "tls_obj")
+    r = subprocess.run([CF, "--target=" + target, "--link", "-o", tls_obj, tls_oa, tls_ob],
+                       env=env, capture_output=True, text=True)
+    assert r.returncode == 0, (target, "tls object link", r.stderr)
+    out["tls_obj"] = tls_obj
     return out
 
 SENTINEL = b"__CFBSD_DONE__"
@@ -285,26 +380,35 @@ def finish_proc(p, mon=None):
 
 
 BIN_NAMES = ("app", "multi", "multi_obj", "relo", "relo_obj", "relo_mix",
-             "dbg", "gc", "rich", "shcli")
+             "dbg", "gc", "rich", "shcli", "tls", "tls_multi", "tls_obj", "tlscli")
 RUN_REPORTS = (
     ("app", "APP_RC"), ("multi", "MULTI_RC"), ("multi_obj", "OBJ_RC"),
     ("relo", "RELO_RC"), ("relo_obj", "RELO_OBJ_RC"), ("relo_mix", "RELO_MIX_RC"),
     ("dbg", "DBG_RC"), ("gc", "GC_RC"), ("rich", "RICH_RC"), ("shcli", "SH_RC"),
+    ("tls", "TLS_RC"), ("tls_multi", "TLS_MULTI_RC"), ("tls_obj", "TLS_OBJ_RC"),
 )
 
 
-def vm_commands(src, dst, sh_dst, setup=()):
+def vm_commands(src, dst, sh_dst, setup=(), tls_dst="/tmp/tls.so"):
     cmds = [c.encode() for c in setup]
     for name in BIN_NAMES:
         cmds.append(f"cp {src}{name} {dst}{name}".encode())
     if sh_dst:
         cmds.append(f"cp {src}sh.so {sh_dst}".encode())
-    chmod = "chmod +x " + " ".join(dst + n for n in BIN_NAMES)
+    if tls_dst:
+        cmds.append(f"cp {src}tls.so {tls_dst}".encode())
+    chmod_files = [dst + n for n in BIN_NAMES]
     if sh_dst:
-        chmod += " " + sh_dst
-    cmds.append(chmod.encode())
+        chmod_files.append(sh_dst)
+    if tls_dst:
+        chmod_files.append(tls_dst)
+    # Keep commands short: the OpenBSD/AArch64 serial console drops long lines.
+    for i in range(0, len(chmod_files), 4):
+        cmds.append(("chmod +x " + " ".join(chmod_files[i:i + 4])).encode())
     for name, label in RUN_REPORTS:
         cmds.append(f"{dst}{name}; echo {label}=$?".encode())
+    if tls_dst:
+        cmds.append(f"/bin/sh -c 'LD_PRELOAD={tls_dst} {dst}tlscli {tls_dst}'; echo TLS_SH_RC=$?".encode())
     cmds.append(b"echo __CFBSD_DONE__")
     return cmds
 
@@ -410,7 +514,8 @@ def boot_openbsd(image, iso, td, expected):
                            ("mkdir -p /mnt /tmp /usr/libexec /usr/lib",
                             "mount -t cd9660 /dev/cd0a /mnt",
                             "ln -sf /mnt/ld.so /usr/libexec/ld.so",
-                            "ln -sf /mnt/libc.so.102.0 /usr/lib/libc.so.102.0"))
+                            "ln -sf /mnt/libc.so.102.0 /usr/lib/libc.so.102.0"),
+                           tls_dst=None)
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, bufsize=0)
     buf = b""; start = time.time(); stage = 0; last = time.time(); ci = 0
@@ -589,7 +694,8 @@ def boot_openbsd_arm64(image, iso, td, expected, firmware):
                            ("mkdir -p /mnt /tmp /usr/libexec /usr/lib",
                             "mount -t cd9660 /dev/cd0a /mnt",
                             "ln -sf /mnt/ld.so /usr/libexec/ld.so",
-                            "ln -sf /mnt/libc.so.102.0 /usr/lib/libc.so.102.0"))
+                            "ln -sf /mnt/libc.so.102.0 /usr/lib/libc.so.102.0"),
+                           tls_dst=None)
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, bufsize=0)
     buf = b""; start = time.time(); stage = 0; last = time.time(); ci = 0
@@ -651,10 +757,15 @@ def main():
                   "qemu-system-aarch64 and EDK2 AArch64 firmware")
         return 0
     keep_images = os.environ.get("CF_BSD_KEEP_IMAGES") == "1"
-    expected = ("bsd 9 ok", "APP_RC=0", "multi 10 5", "MULTI_RC=0", "OBJ_RC=0",
-                "relo add mul 8 20 14", "RELO_RC=0", "RELO_OBJ_RC=0",
-                "RELO_MIX_RC=0", "DBG_RC=0", "GC_RC=0", "rich 42 14 ok",
-                "RICH_RC=0", "sh 9 13 11", "SH_RC=0")
+    expected_base = ("bsd 9 ok", "APP_RC=0", "multi 10 5", "MULTI_RC=0", "OBJ_RC=0",
+                     "relo add mul 8 20 14", "RELO_RC=0", "RELO_OBJ_RC=0",
+                     "RELO_MIX_RC=0", "DBG_RC=0", "GC_RC=0", "rich 42 14 ok",
+                     "RICH_RC=0", "sh 9 13 11", "SH_RC=0", "tls 7 9 8 2", "TLS_RC=0",
+                     "tls multi 11 1 11 2", "TLS_MULTI_RC=0", "TLS_OBJ_RC=0")
+    # OpenBSD's ld.so has no dynamic TLS relocation support, so shared
+    # objects using initial-exec TLS can't be preloaded there; executables
+    # use statically resolved TP-relative offsets instead.
+    expected = expected_base + ("tls sh 12 12 21 54 54", "TLS_SH_RC=0")
     try:
         with tempfile.TemporaryDirectory() as td:
             if run_x64:
@@ -712,7 +823,7 @@ def main():
                 shutil.copy2(libc, os.path.join(seed, "libc.so.102.0"))
                 iso = os.path.join(od, "seed.iso")
                 assert make_seed_iso(seed, iso), "no ISO creation tool"
-                boot_openbsd(om, iso, td, expected)
+                boot_openbsd(om, iso, td, expected_base)
                 print("  [PASS] OpenBSD x86_64 ELF exe/multi/shared under QEMU")
 
                 # DragonFly live USB image.
@@ -790,7 +901,7 @@ def main():
                 shutil.copy2(libc, os.path.join(seed, "libc.so.102.0"))
                 iso = os.path.join(od, "seed.iso")
                 assert make_seed_iso(seed, iso), "no ISO creation tool"
-                boot_openbsd_arm64(om, iso, td, expected, firmware)
+                boot_openbsd_arm64(om, iso, td, expected_base, firmware)
                 print("  [PASS] OpenBSD aarch64 ELF exe/multi/shared under QEMU")
             elif want_arm64:
                 print("  [SKIP] aarch64 BSD tests need qemu-system-aarch64 and "

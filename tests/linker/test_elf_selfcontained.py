@@ -43,6 +43,7 @@ int main(int argc, char **argv) {
         check_debug_target(target)
     check_x64_object()
     check_rv64_object()
+    check_tls_targets()
     check_i386_hosted()
     check_elf32_hosted()
     print("[PASS] self-contained Linux ELF64 executables (aarch64, x86_64, riscv64)")
@@ -195,7 +196,7 @@ def check_rv64_object():
         assert e_flags & 4, hex(e_flags)  # double-float ABI
         shoff = struct.unpack_from("<Q", b, 40)[0]
         shentsize, shnum = struct.unpack_from("<HH", b, 58)
-        assert shentsize == 64 and shnum == 10
+        assert shentsize == 64 and shnum == 14
         shdrs = []
         for i in range(shnum):
             sh = struct.unpack_from("<IIQQQQIIQQ", b, shoff + i * 64)
@@ -299,6 +300,146 @@ def check_rv64_object():
             except subprocess.TimeoutExpired as e:
                 out = (e.stdout or b"").decode(errors="replace")
             assert "T" in out, out
+
+
+def check_tls_targets():
+    """PT_TLS, .tdata/.tbss, STT_TLS symbols and initial-exec relocations."""
+    source = r"""
+_Thread_local int tls_init = 6;
+static _Thread_local int tls_zero;
+extern _Thread_local int tls_ext;
+int step(void) { tls_zero++; return ++tls_init; }
+int use_ext(void) { return ++tls_ext; }
+int main(void) { return step() == 7 ? 0 : 1; }
+"""
+    cases = [
+        ("x86_64-linux", 62, 18, {22}),
+        ("aarch64-linux", 183, 1030, {541, 542}),
+        ("riscv64-linux", 243, 11, {21, 24}),
+    ]
+    env = dict(os.environ, PATH="/nonexistent")
+    with tempfile.TemporaryDirectory() as td:
+        src = os.path.join(td, "tls.c")
+        with open(src, "w") as f:
+            f.write(source)
+        def parse_image(path, want_machine, want_tlsrel):
+            b = open(path, "rb").read()
+            assert b[:5] == b"\x7fELF\x02" and struct.unpack_from("<H", b, 18)[0] == want_machine
+            phoff = struct.unpack_from("<Q", b, 32)[0]
+            phentsize, phnum = struct.unpack_from("<HH", b, 54)
+            loads, dynamic, tls = [], None, None
+            for i in range(phnum):
+                p_type, p_flags, p_offset, p_vaddr, _, p_filesz, p_memsz, p_align = \
+                    struct.unpack_from("<IIQQQQQQ", b, phoff + i * phentsize)
+                if p_type == 1:
+                    loads.append((p_flags, p_offset, p_vaddr, p_filesz, p_memsz))
+                elif p_type == 2:
+                    dynamic = (p_offset, p_filesz)
+                elif p_type == 7:
+                    tls = (p_offset, p_vaddr, p_filesz, p_memsz, p_align)
+            assert tls is not None, path
+            toff, tva, tfsz, tmsz, talign = tls
+            assert tfsz == 4 and tmsz >= 8 and talign >= 4, tls
+            assert any(v <= tva and tva + tfsz <= v + fsz
+                       for _, _, v, fsz, _ in loads), loads
+            assert any(v <= tva and tva + tmsz <= v + ms for _, _, v, _, ms in loads), loads
+            def v2o(addr):
+                for _, off, vaddr, filesz, _ in loads:
+                    if vaddr <= addr < vaddr + filesz:
+                        return off + (addr - vaddr)
+                raise AssertionError(hex(addr))
+            doff, dsz = dynamic
+            dyn = {}
+            for i in range(0, dsz, 16):
+                tag, val = struct.unpack_from("<qQ", b, doff + i)
+                if tag == 0:
+                    break
+                dyn[tag] = val
+            hash_off = v2o(dyn[4])
+            nchain = struct.unpack_from("<I", b, hash_off + 4)[0]
+            symtab = v2o(dyn[6])
+            strtab = v2o(dyn[5])
+            syms = {}
+            for idx in range(1, nchain):
+                st_name, st_info, st_other, st_shndx, st_value, st_size = \
+                    struct.unpack_from("<IBBHQQ", b, symtab + idx * 24)
+                end = b.index(b"\0", strtab + st_name)
+                nm = b[strtab + st_name:end].decode()
+                syms[nm] = (st_info & 0xf, st_shndx, st_value, st_size)
+            ti = syms.get("tls_init")
+            assert ti is not None and ti[0] == 6 and ti[1] != 0 and ti[2] == 0 and ti[3] in (0, 4), syms
+            assert syms["tls_init"][1] != 0
+            assert "tls_ext" in syms and syms["tls_ext"][0] == 6 and syms["tls_ext"][1] == 0, syms
+            rela = v2o(dyn[7])
+            relasz = dyn[8]
+            tls_relocs = []
+            for i in range(0, relasz, 24):
+                r_offset, r_info, r_addend = struct.unpack_from("<QQq", b, rela + i)
+                if (r_info & 0xffffffff) == want_tlsrel:
+                    v2o(r_offset)
+                    tls_relocs.append((r_info >> 32, r_addend))
+            assert len(tls_relocs) >= 2, tls_relocs
+            # At least one relocation resolves an imported TLS symbol by index.
+            assert any(sym == nchain - 1 or sym > 0 for sym, _ in tls_relocs), tls_relocs
+            return dyn
+
+        for target, machine, tlsrel, obj_reloc_types in cases:
+            exe = os.path.join(td, target + ".exe")
+            r = subprocess.run([CF, "--target=" + target, "--exe", "-o", exe, src],
+                               env=env, capture_output=True, text=True)
+            assert r.returncode == 0, (target, r.stderr)
+            parse_image(exe, machine, tlsrel)
+
+            lib = os.path.join(td, target + ".so")
+            r = subprocess.run([CF, "--target=" + target, "-shared", "-o", lib, src],
+                               env=env, capture_output=True, text=True)
+            assert r.returncode == 0, (target, r.stderr)
+            dyn = parse_image(lib, machine, tlsrel)
+            assert dyn.get(30, 0) & 0x10, (target, dyn)  # DT_FLAGS DF_STATIC_TLS
+
+            obj = os.path.join(td, target + ".o")
+            r = subprocess.run([CF, "--target=" + target, "-c", "-o", obj, src],
+                               env=env, capture_output=True, text=True)
+            assert r.returncode == 0, (target, r.stderr)
+            b = open(obj, "rb").read()
+            shoff = struct.unpack_from("<Q", b, 40)[0]
+            shentsize, shnum, shstrndx = struct.unpack_from("<HHH", b, 58)
+            headers = [struct.unpack_from("<IIQQQQIIQQ", b, shoff + i * shentsize)
+                       for i in range(shnum)]
+            shstr = headers[shstrndx]
+            shstr_data = b[shstr[4]:shstr[4] + shstr[5]]
+            names = {}
+            for i, sh in enumerate(headers):
+                end = shstr_data.index(b"\0", sh[0])
+                names[shstr_data[sh[0]:end].decode()] = (i, sh)
+            assert names[".tdata"][1][1] == 1 and names[".tdata"][1][2] & 0x400
+            assert names[".tbss"][1][1] == 8 and names[".tbss"][1][2] & 0x400
+            assert names[".tdata"][1][5] == 4 and names[".tbss"][1][5] >= 4
+            symsec = [sh for sh in headers if sh[1] == 2][0]
+            symtab = [struct.unpack_from("<IBBHQQ", b, symsec[4] + i * 24)
+                      for i in range(symsec[5] // 24)]
+            strsec = headers[symsec[6]]
+            strtab = b[strsec[4]:strsec[4] + strsec[5]]
+            syms = {}
+            for st_name, info, other, shndx, value, size in symtab:
+                end = strtab.index(b"\0", st_name)
+                syms[strtab[st_name:end].decode()] = (info & 0xf, shndx, value, size)
+            assert syms["tls_init"][0] == 6 and syms["tls_init"][1] == names[".tdata"][0]
+            tls_syms = [v for v in syms.values() if v[0] == 6]
+            assert any(v[1] == names[".tdata"][0] for v in tls_syms), tls_syms
+            assert any(v[1] == names[".tbss"][0] for v in tls_syms), tls_syms
+            rela_text = names[".rela.text"][1]
+            reloc_types = set()
+            for off in range(0, rela_text[5], 24):
+                info = struct.unpack_from("<QQq", b, rela_text[4] + off)[1]
+                reloc_types.add(info & 0xffffffff)
+            assert obj_reloc_types <= reloc_types, (target, reloc_types)
+
+            linked = os.path.join(td, target + ".linked")
+            r = subprocess.run([CF, "--target=" + target, "--link", "-o", linked, obj],
+                               env=env, capture_output=True, text=True)
+            assert r.returncode == 0, (target, "object link", r.stderr)
+            parse_image(linked, machine, tlsrel)
 
 
 def check_i386_hosted():

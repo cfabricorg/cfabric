@@ -1636,6 +1636,15 @@ static void emit_one_core_rv64(IPCore *core) {
             store_int_dst(n, rd);
             break;
         }
+        case OP_TLS_ADDR: {
+            uint32_t rd = dst_int_reg(n, RV_T0);
+            if (!(g_cf.cli_flags & CLI_HOSTED_OBJ))
+                cf_die(0, "RV64 thread-local storage requires hosted object output");
+            rv_object_addr(rd, n->aux ? CF_OBJ_TLS_EXTERN : CF_OBJ_TLS_GLOBAL, (uint32_t)n->imm);
+            rv_add(rd, rd, 4u); /* add rd, rd, tp */
+            store_int_dst(n, rd);
+            break;
+        }
         case OP_GLOB_ADDR: {
             uint32_t rd = dst_int_reg(n, RV_T0);
             if (g_cf.cli_flags & CLI_HOSTED_OBJ) {

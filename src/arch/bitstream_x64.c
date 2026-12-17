@@ -341,6 +341,14 @@ static bool x64_native_object(void) {
 #endif
 }
 
+/* Direct self-contained ELF executable images also use initial-exec TLS
+ * GOT references; the image writer supplies the GOT slots and TPOFF64
+ * relocations. */
+static bool x64_elf_tls_ref(void) {
+    return x64_native_object() ||
+           (s_image && (g_cf.target_os == CF_OS_LINUX || cf_target_bsd()));
+}
+
 static void x_object_addr(int dst, enum CfObjectTarget kind, uint32_t target) {
     cf_object_add_ref(s_off, kind, target, (unsigned)dst);
     rex(true, dst, 0, 0);
@@ -2450,7 +2458,7 @@ static void emit_one_core_x64(IPCore *core) {
         }
         case OP_TLS_ADDR: {
             int rd = dst_xint(n, X_RAX);
-            if (x64_native_object()) {
+            if (x64_elf_tls_ref()) {
                 /* ELF object: initial-exec TLS.  object.c expands the
                  * reference to `movq sym@gottpoff(%rip), rd`; adding %fs:0
                  * then yields the address of this thread's instance. */

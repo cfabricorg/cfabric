@@ -21,9 +21,9 @@
 
 typedef struct {
     uint32_t off;        /* code offset in merged code */
-    uint8_t  space;      /* 0 code, 1 data, 2 string, 3 extern */
-    uint8_t  is_var, call, raw;
-    uint32_t target;     /* resolved offset or import index */
+    uint8_t  space;      /* 0 code, 1 data, 2 string, 3 extern, 4 TLS sym */
+    uint8_t  is_var, call, raw, tls;
+    uint32_t target;     /* resolved offset, import index or TLS sym index */
     char    *name;
 } X64Ref;
 
@@ -40,14 +40,17 @@ typedef struct {
 
 typedef struct {
     char    *name;
-    uint8_t  is_code, is_static, is_export;
+    uint8_t  is_code, is_static, is_export, is_tls, is_tbss;
     uint32_t offset;
+    uint32_t size;
 } X64Sym;
 
 typedef struct {
     uint8_t *code; uint32_t code_len, code_cap;
     uint8_t *data; uint32_t data_len, data_cap;
     uint8_t *str;  uint32_t str_len,  str_cap;
+    uint8_t *tdata; uint32_t tdata_len, tdata_cap;
+    uint32_t tbss_size, tls_align;
     X64Ref *refs; uint32_t nref, ref_cap;
     X64Ptr *ptr; uint32_t nptr, ptr_cap;
     X64Sym *sym; uint32_t nsym, sym_cap;
@@ -56,7 +59,7 @@ typedef struct {
     bool has_main;
 } X64Agg;
 
-typedef struct { uint8_t *buf; uint32_t size, cap, cursor; X64Ptr *ptrs; uint32_t nptr, cap_ptr; } X64DataBuild;
+typedef struct { uint8_t *buf; uint32_t size, cap, cursor; X64Ptr *ptrs; uint32_t nptr, cap_ptr; bool skip; } X64DataBuild;
 
 static void *x64grow(void *p, uint32_t *cap, uint32_t need, size_t item) {
     if (need <= *cap) return p;
@@ -96,19 +99,25 @@ static void x64_need(X64DataBuild *d, uint32_t limit) {
 }
 static void x64d_begin(void *ctx, const GlobalVar *var, bool initialized) {
     X64DataBuild *d = ctx; (void)initialized;
+    d->skip = var->thread_local;
     d->cursor = var->data_off;
-    x64_need(d, d->cursor);
+    if (!d->skip) x64_need(d, d->cursor);
 }
 static void x64d_zeros(void *ctx, uint32_t count) {
-    X64DataBuild *d = ctx; x64_need(d, d->cursor + count); d->cursor += count;
+    X64DataBuild *d = ctx;
+    if (d->skip) { d->cursor += count; return; }
+    x64_need(d, d->cursor + count); d->cursor += count;
 }
 static void x64d_bytes(void *ctx, const uint8_t *bytes, uint32_t count) {
-    X64DataBuild *d = ctx; x64_need(d, d->cursor + count);
+    X64DataBuild *d = ctx;
+    if (d->skip) { d->cursor += count; return; }
+    x64_need(d, d->cursor + count);
     if (bytes) memcpy(d->buf + d->cursor, bytes, count);
     d->cursor += count;
 }
 static void x64d_pointer(void *ctx, const GlobalInit *init) {
     X64DataBuild *d = ctx;
+    if (d->skip) { d->cursor += cf_mem_width(init->mem_kind); return; }
     uint32_t width = cf_mem_width(init->mem_kind);
     x64_need(d, d->cursor + width);
     d->ptrs = x64grow(d->ptrs, &d->cap_ptr, d->nptr + 1, sizeof(*d->ptrs));
@@ -126,11 +135,115 @@ static const char *x64_extern_name(const ExternFn *ef) {
     return ef->asm_label ? g_cf.str_pool + ef->asm_label - 1 : ef->name;
 }
 
+/* Per-TU TLS layout builder used when snapshotting a C translation unit. */
+typedef struct {
+    uint8_t *tdata;
+    uint32_t tdata_size, tdata_cap, tbss_size, align;
+    uint32_t *loff;
+    uint8_t *ltbss;
+    uint32_t cursor;
+    int current;
+    bool skip;
+} X64TlsUnit;
+
+static uint32_t x64_tls_align_up(uint32_t v, uint32_t a) {
+    if (a <= 1) return v;
+    return (v + a - 1u) & ~(a - 1u);
+}
+
+static void x64_tls_need(X64TlsUnit *u, uint32_t limit) {
+    if (limit <= u->tdata_cap) return;
+    uint32_t cap = u->tdata_cap ? u->tdata_cap : 64;
+    while (cap < limit) cap *= 2;
+    uint8_t *grown = realloc(u->tdata, cap);
+    if (!grown) cf_die(0, "cannot allocate x86-64 TLS template");
+    memset(grown + u->tdata_cap, 0, cap - u->tdata_cap);
+    u->tdata = grown;
+    u->tdata_cap = cap;
+}
+
+static void x64_tls_begin(void *ctx, const GlobalVar *var, bool initialized) {
+    X64TlsUnit *u = ctx;
+    u->current = -1;
+    u->skip = true;
+    if (!var->thread_local) return;
+    uint32_t id = (uint32_t)(var - g_cf.globals);
+    uint32_t raw = var->alignment ? var->alignment : cf_type_align(var->type);
+    if (raw < 1) raw = 1;
+    uint32_t align = 1;
+    while (align < raw && align < (1u << 20)) align <<= 1;
+    if (align > u->align) u->align = align;
+    if (initialized) {
+        uint32_t off = x64_tls_align_up(u->tdata_size, align);
+        uint32_t end = off + var->byte_size;
+        x64_tls_need(u, end);
+        if (end > u->tdata_size) memset(u->tdata + u->tdata_size, 0, end - u->tdata_size);
+        u->tdata_size = end;
+        u->loff[id] = off;
+        u->ltbss[id] = 0;
+        u->cursor = off;
+    } else {
+        uint32_t off = x64_tls_align_up(u->tbss_size, align);
+        u->tbss_size = off + var->byte_size;
+        u->loff[id] = off;
+        u->ltbss[id] = 1;
+        u->cursor = off;
+    }
+    u->current = (int)id;
+    u->skip = false;
+}
+
+static void x64_tls_zeros(void *ctx, uint32_t count) {
+    X64TlsUnit *u = ctx;
+    if (u->skip) return;
+    if (!u->ltbss[u->current]) {
+        x64_tls_need(u, u->cursor + count);
+        memset(u->tdata + u->cursor, 0, count);
+    }
+    u->cursor += count;
+}
+
+static void x64_tls_bytes(void *ctx, const uint8_t *bytes, uint32_t count) {
+    X64TlsUnit *u = ctx;
+    if (u->skip) return;
+    if (!u->ltbss[u->current]) {
+        x64_tls_need(u, u->cursor + count);
+        if (bytes) memcpy(u->tdata + u->cursor, bytes, count);
+        else memset(u->tdata + u->cursor, 0, count);
+    }
+    u->cursor += count;
+}
+
+static void x64_tls_pointer(void *ctx, const GlobalInit *init) {
+    X64TlsUnit *u = ctx;
+    if (u->skip) return;
+    uint32_t width = cf_mem_width(init->mem_kind);
+    if (!u->ltbss[u->current]) {
+        x64_tls_need(u, u->cursor + width);
+        memset(u->tdata + u->cursor, 0, width);
+    }
+    u->cursor += width;
+}
+
+static const CfObjectGlobals x64_tls_writer = {
+    x64_tls_begin, x64_tls_zeros, x64_tls_bytes, x64_tls_pointer, NULL, NULL
+};
+
 static int x64_snapshot_unit(X64Agg *agg) {
     X64DataBuild xd = {0};
     x64_need(&xd, g_cf.data_used);
     if (!cf_object_write_globals(&xd, &x64_data_writer)) {
         free(xd.buf); free(xd.ptrs); return 1;
+    }
+    X64TlsUnit tu = {0};
+    uint32_t nglob = g_cf.global_count ? g_cf.global_count : 1;
+    tu.loff = malloc(nglob * sizeof(*tu.loff));
+    tu.ltbss = calloc(nglob, 1);
+    if (!tu.loff || !tu.ltbss) cf_die(0, "cannot allocate x86-64 TLS layout");
+    for (uint32_t i = 0; i < nglob; i++) tu.loff[i] = UINT32_MAX;
+    if (!cf_object_write_globals(&tu, &x64_tls_writer)) {
+        free(xd.buf); free(xd.ptrs); free(tu.tdata); free(tu.loff); free(tu.ltbss);
+        return 1;
     }
     uint32_t code_base = x64append(&agg->code, &agg->code_len, &agg->code_cap,
                                    g_cf.jit_buf, g_cf.jit_len);
@@ -138,6 +251,86 @@ static int x64_snapshot_unit(X64Agg *agg) {
                                   g_cf.str_pool, g_cf.str_used);
     uint32_t data_base = x64append(&agg->data, &agg->data_len, &agg->data_cap,
                                    xd.buf, xd.size);
+    uint32_t tls_align = tu.align ? tu.align : 1;
+    if (tls_align > agg->tls_align) agg->tls_align = tls_align;
+    uint32_t td_base = 0, tb_base = 0;
+    if (tu.tdata_size) {
+        td_base = x64align(agg->tdata_len, tls_align);
+        if (td_base > agg->tdata_len) {
+            uint8_t z[16] = {0};
+            while (agg->tdata_len < td_base) {
+                uint32_t n = td_base - agg->tdata_len > 16 ? 16 : td_base - agg->tdata_len;
+                x64append(&agg->tdata, &agg->tdata_len, &agg->tdata_cap, z, n);
+            }
+        }
+        td_base = x64append(&agg->tdata, &agg->tdata_len, &agg->tdata_cap,
+                            tu.tdata, tu.tdata_size);
+    } else {
+        td_base = agg->tdata_len;
+    }
+    if (tu.tbss_size) {
+        tb_base = x64align(agg->tbss_size, tls_align);
+        agg->tbss_size = tb_base + tu.tbss_size;
+    } else {
+        tb_base = agg->tbss_size;
+    }
+
+    uint32_t *gid_sym = calloc(nglob, sizeof(*gid_sym));
+    if (!gid_sym) cf_die(0, "cannot allocate x86-64 TLS symbol map");
+    for (uint32_t i = 0; i < nglob; i++) gid_sym[i] = UINT32_MAX;
+
+    for (uint32_t i = 0; i < g_cf.core_count; i++) {
+        const IPCore *core = &g_cf.cores[i];
+        if (!core->is_defined || !cf_core_has_body(core)) continue;
+        X64Sym s;
+        memset(&s, 0, sizeof(s));
+        if (core->is_static) {
+            char local[48];
+            snprintf(local, sizeof(local), "cf.local.fn.%u", i);
+            s.name = x64strdup(local);
+        } else s.name = x64strdup(core->name);
+        s.is_code = 1;
+        s.is_static = core->is_static ? 1 : 0;
+        s.is_export = (!core->is_static && !strstr(s.name, "__cf_")) ? 1 : 0;
+        s.offset = code_base + core->jit_offset;
+        agg->sym = x64grow(agg->sym, &agg->sym_cap, agg->nsym + 1, sizeof(*agg->sym));
+        agg->sym[agg->nsym++] = s;
+        if ((int)g_cf.main_core_id == (int)i) {
+            agg->main_off = s.offset;
+            agg->has_main = true;
+        }
+        if ((int)g_cf.init_core_id == (int)i) {
+            agg->inits = x64grow(agg->inits, &agg->init_cap, agg->ninits + 1, sizeof(*agg->inits));
+            agg->inits[agg->ninits++] = s.offset;
+        }
+    }
+    for (uint32_t i = 0; i < g_cf.global_count; i++) {
+        const GlobalVar *var = &g_cf.globals[i];
+        if (var->replacement) continue;
+        if (var->thread_local && tu.ltbss[i] == 0 && tu.loff[i] == UINT32_MAX) continue;
+        X64Sym s;
+        memset(&s, 0, sizeof(s));
+        if (var->is_static) {
+            char local[64];
+            snprintf(local, sizeof(local), "cf.local.%s.%u.%u",
+                     var->thread_local ? "tls" : "data", code_base, i);
+            s.name = x64strdup(local);
+        } else s.name = x64strdup(var->name);
+        s.is_static = var->is_static ? 1 : 0;
+        s.is_export = (!var->is_static && !strstr(s.name, "__cf_")) ? 1 : 0;
+        if (var->thread_local) {
+            if (tu.ltbss[i] == 0 && tu.loff[i] == UINT32_MAX) continue;
+            s.is_tls = 1;
+            s.is_tbss = tu.ltbss[i];
+            s.offset = (s.is_tbss ? tb_base : td_base) + tu.loff[i];
+            s.size = var->byte_size;
+        } else {
+            s.offset = data_base + var->data_off;
+        }
+        gid_sym[i] = agg->nsym;
+        agg->sym = x64grow(agg->sym, &agg->sym_cap, agg->nsym + 1, sizeof(*agg->sym));
+        agg->sym[agg->nsym++] = s;
+    }
 
     for (size_t i = 0; i < cf_object_ref_count(); i++) {
         uint32_t off, target; enum CfObjectTarget kind; unsigned reg;
@@ -146,10 +339,6 @@ static int x64_snapshot_unit(X64Agg *agg) {
         X64Ref rec;
         memset(&rec, 0, sizeof(rec));
         rec.off = code_base + off;
-        if (kind == CF_OBJ_TLS_GLOBAL || kind == CF_OBJ_TLS_EXTERN) {
-            fprintf(stderr, "cfabric: TLS is not supported in self-contained x86-64 objects\n");
-            free(xd.buf); free(xd.ptrs); return 1;
-        }
         switch (kind) {
         case CF_OBJ_CORE:
             rec.space = 0;
@@ -171,6 +360,23 @@ static int x64_snapshot_unit(X64Agg *agg) {
             rec.is_var = ef->is_var ? 1 : 0;
             break;
         }
+        case CF_OBJ_TLS_GLOBAL: {
+            uint32_t def = cf_global_definition(target);
+            if (def >= g_cf.global_count || gid_sym[def] == UINT32_MAX) {
+                free(xd.buf); free(xd.ptrs); return 1;
+            }
+            rec.tls = 1;
+            rec.space = 4;
+            rec.target = gid_sym[def];
+            break;
+        }
+        case CF_OBJ_TLS_EXTERN:
+            if (target >= g_cf.extern_count) { free(xd.buf); free(xd.ptrs); return 1; }
+            rec.tls = 1;
+            rec.space = 3;
+            rec.name = x64strdup(x64_extern_name(&g_cf.externs[target]));
+            rec.is_var = 1;
+            break;
         default: free(xd.buf); free(xd.ptrs); return 1;
         }
         agg->refs = x64grow(agg->refs, &agg->ref_cap, agg->nref + 1, sizeof(*agg->refs));
@@ -213,49 +419,9 @@ static int x64_snapshot_unit(X64Agg *agg) {
         agg->ptr = x64grow(agg->ptr, &agg->ptr_cap, agg->nptr + 1, sizeof(*agg->ptr));
         agg->ptr[agg->nptr++] = rec;
     }
+    free(gid_sym);
+    free(tu.tdata); free(tu.loff); free(tu.ltbss);
     free(xd.buf); free(xd.ptrs);
-
-    for (uint32_t i = 0; i < g_cf.core_count; i++) {
-        const IPCore *core = &g_cf.cores[i];
-        if (!core->is_defined || !cf_core_has_body(core)) continue;
-        X64Sym s;
-        memset(&s, 0, sizeof(s));
-        if (core->is_static) {
-            char local[48];
-            snprintf(local, sizeof(local), "cf.local.fn.%u", i);
-            s.name = x64strdup(local);
-        } else s.name = x64strdup(core->name);
-        s.is_code = 1;
-        s.is_static = core->is_static ? 1 : 0;
-        s.is_export = (!core->is_static && !strstr(s.name, "__cf_")) ? 1 : 0;
-        s.offset = code_base + core->jit_offset;
-        agg->sym = x64grow(agg->sym, &agg->sym_cap, agg->nsym + 1, sizeof(*agg->sym));
-        agg->sym[agg->nsym++] = s;
-        if ((int)g_cf.main_core_id == (int)i) {
-            agg->main_off = s.offset;
-            agg->has_main = true;
-        }
-        if ((int)g_cf.init_core_id == (int)i) {
-            agg->inits = x64grow(agg->inits, &agg->init_cap, agg->ninits + 1, sizeof(*agg->inits));
-            agg->inits[agg->ninits++] = s.offset;
-        }
-    }
-    for (uint32_t i = 0; i < g_cf.global_count; i++) {
-        const GlobalVar *var = &g_cf.globals[i];
-        if (var->replacement) continue;
-        X64Sym s;
-        memset(&s, 0, sizeof(s));
-        if (var->is_static) {
-            char local[48];
-            snprintf(local, sizeof(local), "cf.local.data.%u", i);
-            s.name = x64strdup(local);
-        } else s.name = x64strdup(var->name);
-        s.is_static = var->is_static ? 1 : 0;
-        s.is_export = (!var->is_static && !strstr(s.name, "__cf_")) ? 1 : 0;
-        s.offset = data_base + var->data_off;
-        agg->sym = x64grow(agg->sym, &agg->sym_cap, agg->nsym + 1, sizeof(*agg->sym));
-        agg->sym[agg->nsym++] = s;
-    }
     return 0;
 }
 
@@ -266,7 +432,7 @@ static int x64_lookup(const X64Agg *agg, const char *name) {
 }
 
 static void x64_free_agg(X64Agg *agg) {
-    free(agg->code); free(agg->data); free(agg->str);
+    free(agg->code); free(agg->data); free(agg->str); free(agg->tdata);
     for (uint32_t i = 0; i < agg->nref; i++) free(agg->refs[i].name);
     for (uint32_t i = 0; i < agg->nptr; i++) free(agg->ptr[i].name);
     for (uint32_t i = 0; i < agg->nsym; i++) free(agg->sym[i].name);
@@ -276,7 +442,7 @@ static void x64_free_agg(X64Agg *agg) {
 
 /* --- Dynamic ELF image (ET_EXEC and ET_DYN) ------------------------------ */
 typedef struct { char name[CF_IDENT_SIZE]; uint32_t got_off; } X64Import;
-typedef struct { char name[CF_IDENT_SIZE]; uint8_t is_code; uint32_t offset; uint32_t sym; } X64Export;
+typedef struct { char name[CF_IDENT_SIZE]; uint8_t is_code, is_tls, is_tbss; uint32_t offset, size, sym; } X64Export;
 
 static int x64_imp_find(const X64Import *im, uint32_t n, const char *name) {
     for (uint32_t i = 0; i < n; i++) if (!strcmp(im[i].name, name)) return (int)i;
@@ -288,11 +454,14 @@ static int x64_def_cmp(const void *a, const void *b) {
 
 /* --- Read a CFabric-generated x86-64 ELF relocatable object ------------ */
 typedef struct {
-    uint8_t space;      /* 0 code, 1 data, 2 rodata, 3 undefined, 4 ignored */
-    uint8_t is_code, is_global, is_var;
-    uint32_t off;
+    uint8_t space;      /* 0 code, 1 data, 2 rodata, 3 undefined, 4 ignored,
+                         * 5 TLS tdata, 6 TLS tbss */
+    uint8_t is_code, is_global, is_var, is_tls, is_tbss;
+    uint32_t off, size;
     const char *name;
 } X64ObjSym;
+
+typedef struct { char name[CF_IDENT_SIZE]; uint32_t addend; } X64TlsImport;
 
 static uint16_t x64rd16(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; }
 static uint32_t x64rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
@@ -343,8 +512,9 @@ static int x64_load_elf_object(X64Agg *agg, const char *path) {
     }
     int sym_sec = -1, str_sec = -1;
     uint8_t *sec_kind = calloc(shnum, 1);
+    uint8_t *sec_tbss = calloc(shnum, 1);
     uint32_t *sec_base = calloc(shnum, sizeof(*sec_base));
-    if (!sec_kind || !sec_base) cf_die(0, "out of memory");
+    if (!sec_kind || !sec_tbss || !sec_base) cf_die(0, "out of memory");
     #define X64_SH(i_) (file + shoff + (uint64_t)(i_) * shentsize)
     for (uint32_t i = 0; i < shnum; i++) {
         const uint8_t *sh = X64_SH(i);
@@ -355,12 +525,14 @@ static int x64_load_elf_object(X64Agg *agg, const char *path) {
         else if (!strcmp(name, ".strtab")) str_sec = (int)i;
         int kind = cf_object_section_class(name, type, flags);
         if (kind == CF_OSEC_TEXT || kind == CF_OSEC_RO ||
-            kind == CF_OSEC_DATA || kind == CF_OSEC_BSS)
+            kind == CF_OSEC_DATA || kind == CF_OSEC_BSS || kind == CF_OSEC_TLS) {
             sec_kind[i] = (uint8_t)kind;
+            if (kind == CF_OSEC_TLS) sec_tbss[i] = type == 8u ? 1 : 0;
+        }
     }
     if (sym_sec < 0 || str_sec < 0) {
         fprintf(stderr, "cfabric: '%s' has no .symtab/.strtab sections\n", path);
-        free(sec_kind); free(sec_base); free(file); return 1;
+        free(sec_kind); free(sec_tbss); free(sec_base); free(file); return 1;
     }
     /* Copy allocatable input sections into the aggregate, preserving each
      * section's alignment and mapping every input shndx to its output offset. */
@@ -390,6 +562,25 @@ static int x64_load_elf_object(X64Agg *agg, const char *path) {
             sec_base[i] = agg->str_len;
             if (size) x64append(&agg->str, &agg->str_len, &agg->str_cap,
                                 file + (size_t)off64, size);
+        } else if (sec_kind[i] == CF_OSEC_TLS) {
+            uint32_t talign = 1;
+            while (talign < align && talign < (1u << 20)) talign <<= 1;
+            if (talign > agg->tls_align) agg->tls_align = talign;
+            if (sec_tbss[i]) {
+                uint32_t at = x64_obj_align(agg->tbss_size, talign);
+                sec_base[i] = at;
+                agg->tbss_size = at + size;
+            } else {
+                uint32_t at = x64_obj_align(agg->tdata_len, talign);
+                uint8_t z[16] = {0};
+                while (agg->tdata_len < at) {
+                    uint32_t n = at - agg->tdata_len > 16 ? 16u : at - agg->tdata_len;
+                    x64append(&agg->tdata, &agg->tdata_len, &agg->tdata_cap, z, n);
+                }
+                sec_base[i] = agg->tdata_len;
+                if (size) x64append(&agg->tdata, &agg->tdata_len, &agg->tdata_cap,
+                                    file + (size_t)off64, size);
+            }
         } else if (sec_kind[i] == CF_OSEC_DATA || sec_kind[i] == CF_OSEC_BSS) {
             uint32_t at = x64_obj_align(agg->data_len, align);
             uint8_t z[16] = {0};
@@ -422,17 +613,22 @@ static int x64_load_elf_object(X64Agg *agg, const char *path) {
     uint32_t sym_size = (uint32_t)sym_size64, str_size = (uint32_t)str_size64;
     uint32_t sym_count = sym_size / 24u;
     X64ObjSym *objs = calloc(sym_count ? sym_count : 1, sizeof(*objs));
-    if (!objs) cf_die(0, "out of memory");
+    uint32_t *sym_agg = malloc((sym_count ? sym_count : 1) * sizeof(*sym_agg));
+    if (!objs || !sym_agg) cf_die(0, "out of memory");
+    for (uint32_t i = 0; i < sym_count; i++) sym_agg[i] = UINT32_MAX;
     for (uint32_t i = 0; i < sym_count; i++) {
         const uint8_t *se = file + sym_off + (uint64_t)i * 24u;
         uint32_t st_name = x64rd32(se + 0);
         uint8_t info = se[4];
         uint16_t shndx = x64rd16(se + 6);
         uint64_t value = x64rd64(se + 8);
+        uint64_t st_size = x64rd64(se + 16);
+        uint32_t stype = info & 0xf;
         const char *name = st_name < str_size ? (const char *)(file + str_off + st_name) : "";
         objs[i].name = name;
-        objs[i].is_var = (info & 0xf) == 1;
+        objs[i].is_var = stype == 1 || stype == 6;
         objs[i].is_global = (info >> 4) != 0;
+        objs[i].size = st_size > UINT32_MAX ? UINT32_MAX : (uint32_t)st_size;
         objs[i].space = 4;
         if (shndx == 0) {
             objs[i].space = 3;
@@ -445,11 +641,38 @@ static int x64_load_elf_object(X64Agg *agg, const char *path) {
                 objs[i].space = 2; objs[i].off = sec_base[shndx] + (uint32_t)value;
             } else if (kind == CF_OSEC_DATA || kind == CF_OSEC_BSS) {
                 objs[i].space = 1; objs[i].off = sec_base[shndx] + (uint32_t)value;
+            } else if (kind == CF_OSEC_TLS) {
+                objs[i].is_tls = 1;
+                objs[i].is_var = 1;
+                objs[i].is_tbss = sec_tbss[shndx];
+                objs[i].space = sec_tbss[shndx] ? 6 : 5;
+                objs[i].off = sec_base[shndx] + (uint32_t)value;
             }
         }
-        if (objs[i].space != 4 && shndx != 0 && !objs[i].is_global && (info & 0xf) == 3)
+        if (objs[i].space != 4 && shndx != 0 && !objs[i].is_global && stype == 3)
             objs[i].space = 4; /* SECTION symbol via section map */
+        if (objs[i].is_tls && shndx != 0 && stype != 3) {
+            X64Sym s;
+            memset(&s, 0, sizeof(s));
+            if (objs[i].is_global && objs[i].name[0]) {
+                s.name = x64strdup(objs[i].name);
+            } else {
+                char local[64];
+                snprintf(local, sizeof(local), "cf.local.tls.%u.%u", agg->nsym, i);
+                s.name = x64strdup(local);
+            }
+            s.is_static = objs[i].is_global ? 0 : 1;
+            s.is_export = (objs[i].is_global && objs[i].name[0]) ? 1 : 0;
+            s.is_tls = 1;
+            s.is_tbss = objs[i].is_tbss;
+            s.offset = objs[i].off;
+            s.size = objs[i].size;
+            sym_agg[i] = agg->nsym;
+            agg->sym = x64grow(agg->sym, &agg->sym_cap, agg->nsym + 1, sizeof(*agg->sym));
+            agg->sym[agg->nsym++] = s;
+        }
         if (shndx != 0 && shndx < shnum && objs[i].is_global && objs[i].name[0] &&
+            !objs[i].is_tls &&
             (objs[i].space == 0 || (objs[i].space == 1 && sec_kind[shndx] != CF_OSEC_TLS))) {
             X64Sym s;
             memset(&s, 0, sizeof(s));
@@ -495,6 +718,34 @@ static int x64_load_elf_object(X64Agg *agg, const char *path) {
             const uint8_t *se = file + sym_off + (uint64_t)symidx * 24u;
             uint16_t shndx = x64rd16(se + 6);
             uint64_t st_value = x64rd64(se + 8);
+            if (kind == CF_OSEC_TEXT && type == R_X86_64_GOTTPOFF) {
+                if (r_offset < 3 || sec_base[tgt] + (uint32_t)r_offset - 3u + 7u > agg->code_len) {
+                    fprintf(stderr, "cfabric: bad TLS text relocation in '%s'\n", path);
+                    free(sec_kind); free(sec_tbss); free(sec_base); free(objs);
+                    free(sym_agg); free(file); return 1;
+                }
+                X64Ref ref;
+                memset(&ref, 0, sizeof(ref));
+                ref.off = sec_base[tgt] + (uint32_t)r_offset - 3u;
+                ref.tls = 1;
+                if (shndx == 0) {
+                    ref.space = 3;
+                    ref.name = x64strdup(os->name);
+                    ref.is_var = 1;
+                } else if (shndx < shnum && sec_kind[shndx] == CF_OSEC_TLS &&
+                           sym_agg[symidx] != UINT32_MAX) {
+                    ref.space = 4;
+                    ref.target = sym_agg[symidx];
+                } else {
+                    fprintf(stderr, "cfabric: unsupported TLS relocation symbol '%s' in '%s'\n",
+                            os->name, path);
+                    free(sec_kind); free(sec_tbss); free(sec_base); free(objs);
+                    free(sym_agg); free(file); return 1;
+                }
+                agg->refs = x64grow(agg->refs, &agg->ref_cap, agg->nref + 1, sizeof(*agg->refs));
+                agg->refs[agg->nref++] = ref;
+                continue;
+            }
             if (kind == CF_OSEC_TEXT) {
                 if (type != 2 && type != 4 && type != 9 && type != 41 && type != 42) {
                     fprintf(stderr, "cfabric: unsupported relocation type %u in '%s'\n", type, path);
@@ -608,7 +859,7 @@ static int x64_load_elf_object(X64Agg *agg, const char *path) {
         }
     }
     #undef X64_SH
-    free(sec_kind); free(sec_base); free(objs); free(file);
+    free(sec_kind); free(sec_tbss); free(sec_base); free(objs); free(sym_agg); free(file);
     return 0;
 }
 
@@ -626,7 +877,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     /* Resolve code references and pointer initializers. */
     for (uint32_t i = 0; i < agg->nref; i++) {
         X64Ref *r = &agg->refs[i];
-        if (r->space != 3) continue;
+        if (r->tls || r->space != 3) continue;
         int sid = x64_lookup(agg, r->name);
         if (sid >= 0) {
             r->space = agg->sym[sid].is_code ? 0 : 1;
@@ -687,6 +938,84 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
             }
         }
     }
+    uint32_t nvars = freebsd_entry ? 2u :
+                     (netbsd_entry ? 3u : (dragonfly_entry ? 2u : 0u));
+    uint32_t tls_align = agg->tls_align ? agg->tls_align : 1;
+    uint32_t tbss_base = x64align(agg->tdata_len, tls_align);
+    uint32_t tls_memsz = tbss_base + agg->tbss_size;
+    bool has_tls = tls_memsz > 0;
+    bool openbsd_exe = !shared && g_cf.target_os == CF_OS_OPENBSD;
+    uint32_t openbsd_tls_offset = ((tls_memsz + tls_align - 1u) / tls_align) * tls_align;
+
+    typedef struct {
+        uint32_t ref_index, got_off, sym_idx, imp_idx;
+        int64_t addend;
+        uint8_t is_import;
+    } X64TlsRel;
+    X64TlsImport *tls_imports = NULL;
+    uint32_t ntls_imports = 0, tls_imp_cap = 0;
+    X64TlsRel *tls_rels = NULL;
+    uint32_t ntls_rels = 0;
+    if (agg->nref) {
+        tls_rels = calloc(agg->nref, sizeof(*tls_rels));
+        if (!tls_rels) cf_die(0, "cannot allocate x86-64 TLS relocations");
+    }
+    for (uint32_t i = 0; i < agg->nref; i++) {
+        X64Ref *r = &agg->refs[i];
+        if (!r->tls) continue;
+        X64TlsRel tr;
+        memset(&tr, 0, sizeof(tr));
+        tr.ref_index = i;
+        tr.got_off = (nimports + ntls_rels) * 8u;
+        if (r->space == 3) {
+            int sid = x64_lookup(agg, r->name);
+            if (sid >= 0) {
+                if (!agg->sym[sid].is_tls) {
+                    fprintf(stderr, "cfabric: TLS reference '%s' resolves to a non-TLS symbol\n",
+                            r->name);
+                    return 1;
+                }
+                r->space = 4;
+                r->target = (uint32_t)sid;
+            }
+        }
+        if (r->space == 4) {
+            if (r->target >= agg->nsym || !agg->sym[r->target].is_tls) {
+                fprintf(stderr, "cfabric: invalid x86-64 TLS symbol reference\n");
+                return 1;
+            }
+            const X64Sym *sym = &agg->sym[r->target];
+            (void)sym;
+            tr.imp_idx = r->target; /* aggregate TLS symbol index */
+            tr.addend = 0;
+        } else if (r->space == 3) {
+            char base[CF_IDENT_SIZE], nm[CF_IDENT_SIZE];
+            snprintf(base, sizeof(base), "%s", r->name);
+            const char *src = base[0] == '_' && base[1] ? base + 1 : base;
+            snprintf(nm, sizeof(nm), "%s", src);
+            uint32_t idx = UINT32_MAX;
+            for (uint32_t k = 0; k < ntls_imports; k++)
+                if (!strcmp(tls_imports[k].name, nm)) { idx = k; break; }
+            if (idx == UINT32_MAX) {
+                if (ntls_imports == tls_imp_cap) {
+                    tls_imp_cap = tls_imp_cap ? tls_imp_cap * 2 : 8;
+                    tls_imports = realloc(tls_imports, tls_imp_cap * sizeof(*tls_imports));
+                    if (!tls_imports) cf_die(0, "cannot allocate x86-64 TLS imports");
+                }
+                idx = ntls_imports++;
+                memset(&tls_imports[idx], 0, sizeof(tls_imports[idx]));
+                snprintf(tls_imports[idx].name, sizeof(tls_imports[idx].name), "%s", nm);
+            }
+            tr.is_import = 1;
+            tr.imp_idx = idx;
+            tr.addend = 0;
+        } else {
+            fprintf(stderr, "cfabric: invalid x86-64 TLS reference\n");
+            return 1;
+        }
+        tls_rels[ntls_rels++] = tr;
+    }
+
     for (uint32_t i = 0; i < agg->nsym; i++) {
         if (!agg->sym[i].is_export || agg->sym[i].is_static) continue;
         if (!strncmp(agg->sym[i].name, "cf.", 3) || !strncmp(agg->sym[i].name, ".L", 2)) continue;
@@ -696,10 +1025,39 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
         if (dup) continue;
         snprintf(exports[nexports].name, sizeof(exports[nexports].name), "%s", agg->sym[i].name);
         exports[nexports].is_code = agg->sym[i].is_code;
+        exports[nexports].is_tls = agg->sym[i].is_tls;
+        exports[nexports].is_tbss = agg->sym[i].is_tbss;
         exports[nexports].offset = agg->sym[i].offset;
+        exports[nexports].size = agg->sym[i].size;
+        exports[nexports].sym = i;
         nexports++;
     }
     qsort(exports, nexports, sizeof(*exports), x64_def_cmp);
+    uint32_t *agg_dynsym = calloc(agg->nsym ? agg->nsym : 1, sizeof(*agg_dynsym));
+    uint32_t *local_tls_syms = calloc(agg->nsym ? agg->nsym : 1, sizeof(*local_tls_syms));
+    if (!agg_dynsym || !local_tls_syms) cf_die(0, "out of memory");
+    for (uint32_t i = 0; i < nexports; i++)
+        if (exports[i].is_tls && exports[i].sym < agg->nsym)
+            agg_dynsym[exports[i].sym] = 1u + nimports + i;
+    uint32_t tls_local_base = 1u + nimports + nexports + nvars + ntls_imports;
+    uint32_t ntls_locals = 0;
+    for (uint32_t i = 0; i < agg->nsym; i++) {
+        if (!agg->sym[i].is_tls || agg_dynsym[i]) continue;
+        agg_dynsym[i] = tls_local_base + ntls_locals;
+        local_tls_syms[ntls_locals++] = i;
+    }
+    for (uint32_t i = 0; i < ntls_rels; i++) {
+        if (tls_rels[i].is_import) {
+            tls_rels[i].sym_idx = 1u + nimports + nexports + nvars + tls_rels[i].imp_idx;
+            tls_rels[i].addend = 0;
+        } else if (tls_rels[i].imp_idx < agg->nsym && agg_dynsym[tls_rels[i].imp_idx]) {
+            tls_rels[i].sym_idx = agg_dynsym[tls_rels[i].imp_idx];
+            tls_rels[i].addend = 0;
+        } else {
+            fprintf(stderr, "cfabric: missing TLS symbol for relocation\n");
+            return 1;
+        }
+    }
 
     const char *libc_name = cf_elf_libc_soname();
     const char *soname_s = soname && *soname ? soname : "libcfabric.so";
@@ -714,7 +1072,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     uint32_t note_size = shared ? 0u : (freebsd_entry ? 72u :
                                         ((netbsd_entry || openbsd_entry) ? 24u :
                                          (dragonfly_entry ? 28u : 0u)));
-    uint32_t phnum = shared ? 4u : (note_size ? 7u : 6u);
+    uint32_t phnum = (shared ? 4u : (note_size ? 7u : 6u)) + (has_tls ? 1u : 0u);
     uint32_t hdr_size = 64u + phnum * 56u;
     uint32_t interp_off = hdr_size;
     uint32_t note_off = x64align(interp_off + interp_size, 4);
@@ -727,16 +1085,16 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     uint64_t const_va = base + const_off;
     uint32_t const_size = agg->str_len;
 
-    uint32_t nvars = freebsd_entry ? 2u :
-                     (netbsd_entry ? 3u : (dragonfly_entry ? 2u : 0u));
     const char *var_names[3] = {"environ", "__progname", "__ps_strings"};
     uint32_t var_name_off[3] = {0, 0, 0};
     /* Dynamic string table. */
-    size_t dynstr_cap = 96 + (size_t)(nimports + nexports) * (CF_IDENT_SIZE + 8);
+    size_t dynstr_cap = 96 + (size_t)(nimports + nexports + ntls_imports + ntls_locals) * (CF_IDENT_SIZE + 8);
     uint8_t *dynstr = calloc(1, dynstr_cap);
     uint32_t *imp_name_off = calloc(nimports ? nimports : 1, sizeof(*imp_name_off));
     uint32_t *exp_name_off = calloc(nexports ? nexports : 1, sizeof(*exp_name_off));
-    if (!dynstr || !imp_name_off || !exp_name_off) cf_die(0, "out of memory");
+    uint32_t *tls_name_off = calloc(ntls_imports ? ntls_imports : 1, sizeof(*tls_name_off));
+    uint32_t *local_name_off = calloc(ntls_locals ? ntls_locals : 1, sizeof(*local_name_off));
+    if (!dynstr || !imp_name_off || !exp_name_off || !tls_name_off || !local_name_off) cf_die(0, "out of memory");
     uint32_t dynstr_len = 1;
     uint32_t needed_off = dynstr_len;
     size_t ln = strlen(libc_name) + 1;
@@ -765,34 +1123,54 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
         memcpy(dynstr + dynstr_len, var_names[i], n);
         dynstr_len += (uint32_t)n;
     }
+    for (uint32_t i = 0; i < ntls_imports; i++) {
+        tls_name_off[i] = dynstr_len;
+        size_t n = strlen(tls_imports[i].name) + 1;
+        memcpy(dynstr + dynstr_len, tls_imports[i].name, n);
+        dynstr_len += (uint32_t)n;
+    }
+    for (uint32_t i = 0; i < ntls_locals; i++) {
+        local_name_off[i] = dynstr_len;
+        const char *nm = agg->sym[local_tls_syms[i]].name;
+        size_t n = strlen(nm) + 1;
+        memcpy(dynstr + dynstr_len, nm, n);
+        dynstr_len += (uint32_t)n;
+    }
     if (dynstr_len > dynstr_cap) cf_die(0, "ELF string table overflow");
     uint32_t dynstr_off = x64align(const_off + const_size, 8);
     uint32_t dynsym_off = x64align(dynstr_off + dynstr_len, 8);
-    uint32_t nsyms = 1 + nimports + nexports + nvars;
+    uint32_t nglobal_syms = nimports + nexports + nvars + ntls_imports;
+    uint32_t nsyms = 1u + nglobal_syms + ntls_locals;
     uint32_t dynsym_size = nsyms * 24u;
-    uint32_t nbucket = (nimports + nexports + nvars) ? nimports + nexports + nvars : 1u;
+    uint32_t nbucket = nglobal_syms ? nglobal_syms : 1u;
     uint32_t hash_off = x64align(dynsym_off + dynsym_size, 8);
     uint32_t hash_size = 8u + nbucket * 4u + nsyms * 4u;
     uint32_t rela_off = x64align(hash_off + hash_size, 8);
     uint32_t nrelative = shared ? agg->nptr : 0;
-    uint32_t rela_count = nimports + nrelative;
+    uint32_t rela_count = nimports + nrelative + (openbsd_exe ? 0u : ntls_rels);
     uint32_t rela_size = rela_count * 24u;
     uint32_t rx_end = x64align(rela_off + rela_size, 16);
 
     uint32_t data_off_file = x64align(rx_end, X64_ELF_PAGE);
     uint32_t got_off = x64align(agg->data_len, 8);
-    uint32_t got_size = nimports * 8u;
+    uint32_t got_size = (nimports + ntls_rels) * 8u;
     for (uint32_t i = 0; i < nimports; i++) imports[i].got_off = i * 8u;
     uint32_t exvars_off = x64align(got_off + got_size, 8);
-    uint32_t dynamic_rel = x64align(exvars_off + nvars * 8u, 8);
-    unsigned ndyn = shared ? 11u : 10u;
+    uint32_t tls_place_align = tls_align > 8 ? tls_align : 8;
+    uint32_t tls_rel = x64align(exvars_off + nvars * 8u, tls_place_align);
+    uint32_t dynamic_rel = x64align(tls_rel + agg->tdata_len, 8);
+    unsigned ndyn = (shared ? 11u : 10u) +
+                    ((shared && (has_tls || ntls_rels)) ? 1u : 0u);
     uint32_t dynamic_size = ndyn * 16u;
     uint32_t rw_file_size = dynamic_rel + dynamic_size;
-    uint32_t rw_memsz = x64align(rw_file_size, X64_ELF_PAGE);
+    uint32_t rw_used = rw_file_size;
+    if (tls_rel + tls_memsz > rw_used) rw_used = tls_rel + tls_memsz;
+    uint32_t rw_memsz = x64align(rw_used, X64_ELF_PAGE);
     uint64_t rw_va = base + data_off_file;
     uint64_t data_va = rw_va;
     uint64_t got_va = rw_va + got_off;
     uint64_t exvars_va = rw_va + exvars_off;
+    uint64_t tls_va = rw_va + tls_rel;
     uint64_t dynamic_va = rw_va + dynamic_rel;
     uint64_t dynstr_va = base + dynstr_off;
     uint64_t dynsym_va = base + dynsym_off;
@@ -839,6 +1217,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     if (agg->code_len) memcpy(file + text_off, agg->code, agg->code_len);
     if (const_size) memcpy(file + const_off, agg->str, const_size);
     if (agg->data_len) memcpy(file + data_off_file, agg->data, agg->data_len);
+    if (agg->tdata_len) memcpy(file + data_off_file + tls_rel, agg->tdata, agg->tdata_len);
     memcpy(file + dynstr_off, dynstr, dynstr_len);
     for (uint32_t i = 0; i < nvars; i++) {
         uint64_t initv = (i == 1u) ? dynstr_va : 0u;
@@ -855,6 +1234,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     /* Patch object-mode RIP-relative placeholders and direct calls. */
     for (uint32_t i = 0; i < agg->nref; i++) {
         X64Ref *r = &agg->refs[i];
+        if (r->tls) continue;
         if (r->raw) {
             if (r->off + 4 > agg->code_len) continue;
             uint64_t target_va;
@@ -894,6 +1274,16 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
         uint8_t *loc = file + text_off + r->off;
         loc[1] = got ? 0x8BU : 0x8DU;
         int64_t disp = (int64_t)target_va - (int64_t)(text_va + r->off + 7u);
+        x64put32(loc + 3, (uint32_t)(int32_t)disp);
+    }
+    for (uint32_t i = 0; i < ntls_rels; i++) {
+        const X64TlsRel *tr = &tls_rels[i];
+        const X64Ref *r = &agg->refs[tr->ref_index];
+        if (r->off + 7u > agg->code_len) return 1;
+        uint8_t *loc = file + text_off + r->off;
+        loc[1] = 0x8Bu;
+        uint64_t slot_va = got_va + tr->got_off;
+        int64_t disp = (int64_t)slot_va - (int64_t)(text_va + r->off + 7u);
         x64put32(loc + 3, (uint32_t)(int32_t)disp);
     }
 
@@ -1123,11 +1513,21 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     for (uint32_t i = 0; i < nexports; i++) {
         uint8_t *s = file + dynsym_off + (1u + nimports + i) * 24u;
         x64put32(s, exp_name_off[i]);
-        s[4] = (uint8_t)(0x10 | (exports[i].is_code ? 2 : 1));
-        x64put16(s + 6, 1);
-        uint64_t val = exports[i].is_code ? text_va + exports[i].offset
-                                          : data_va + exports[i].offset;
-        x64put64(s + 8, val);
+        if (exports[i].is_tls) {
+            s[4] = 0x16; /* STB_GLOBAL | STT_TLS */
+            x64put16(s + 6, 1);
+            uint64_t val = exports[i].is_tbss ? (uint64_t)tbss_base + exports[i].offset
+                                              : exports[i].offset;
+            x64put64(s + 8, val);
+            x64put64(s + 16, exports[i].size);
+        } else {
+            s[4] = (uint8_t)(0x10 | (exports[i].is_code ? 2 : 1));
+            x64put16(s + 6, 1);
+            uint64_t val = exports[i].is_code ? text_va + exports[i].offset
+                                              : data_va + exports[i].offset;
+            x64put64(s + 8, val);
+            x64put64(s + 16, 0);
+        }
     }
     for (uint32_t i = 0; i < nvars; i++) {
         uint8_t *s = file + dynsym_off + (1u + nimports + nexports + i) * 24u;
@@ -1137,12 +1537,30 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
         x64put64(s + 8, exvars_va + i * 8u);
         x64put64(s + 16, 8);
     }
+    for (uint32_t i = 0; i < ntls_imports; i++) {
+        uint8_t *s = file + dynsym_off + (1u + nimports + nexports + nvars + i) * 24u;
+        x64put32(s, tls_name_off[i]);
+        s[4] = 0x16; /* STB_GLOBAL | STT_TLS */
+        x64put16(s + 6, 0);
+        x64put64(s + 8, 0);
+        x64put64(s + 16, 0);
+    }
+    for (uint32_t i = 0; i < ntls_locals; i++) {
+        const X64Sym *sym = &agg->sym[local_tls_syms[i]];
+        uint8_t *s = file + dynsym_off + (tls_local_base + i) * 24u;
+        x64put32(s, local_name_off[i]);
+        s[4] = 0x06; /* STB_LOCAL | STT_TLS */
+        x64put16(s + 6, 1);
+        x64put64(s + 8, sym->is_tbss ? (uint64_t)tbss_base + sym->offset : sym->offset);
+        x64put64(s + 16, sym->size);
+    }
     uint32_t *buckets = calloc(nbucket, 4), *chains = calloc(nsyms, 4);
     if (!buckets || !chains) cf_die(0, "out of memory");
-    for (uint32_t idx = 1; idx < nsyms; idx++) {
+    for (uint32_t idx = 1; idx <= nglobal_syms; idx++) {
         const char *nm = idx <= nimports ? imports[idx - 1].name
                          : idx <= nimports + nexports ? exports[idx - 1 - nimports].name
-                         : var_names[idx - 1 - nimports - nexports];
+                         : idx <= nimports + nexports + nvars ? var_names[idx - 1 - nimports - nexports]
+                         : tls_imports[idx - 1 - nimports - nexports - nvars].name;
         uint32_t h = 0;
         for (const char *q = nm; *q; q++) {
             h = (h << 4) + (uint8_t)*q;
@@ -1181,9 +1599,27 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
             x64put64(r + 16, target_va + (uint64_t)p->addend);
         }
     }
+    for (uint32_t i = 0; i < ntls_rels; i++) {
+        const X64TlsRel *tr = &tls_rels[i];
+        if (openbsd_exe) {
+            if (!tr->is_import && tr->imp_idx < agg->nsym) {
+                const X64Sym *sym = &agg->sym[tr->imp_idx];
+                uint64_t val = sym->is_tbss ? (uint64_t)tbss_base + sym->offset
+                                            : sym->offset;
+                int64_t tpoff = (int64_t)val - (int64_t)openbsd_tls_offset;
+                x64put64(file + data_off_file + got_off + tr->got_off, (uint64_t)tpoff);
+            }
+            continue;
+        }
+        uint8_t *r = file + rela_off + ridx * 24u;
+        x64put64(r, got_va + tr->got_off);
+        x64put64(r + 8, ((uint64_t)tr->sym_idx << 32) | R_X86_64_TPOFF64);
+        x64put64(r + 16, (uint64_t)tr->addend);
+        ridx++;
+    }
     /* Dynamic table. */
     uint8_t *dyn = file + data_off_file + dynamic_rel;
-    uint64_t dv[11][2];
+    uint64_t dv[12][2];
     unsigned di = 0;
     dv[di][0] = 1; dv[di++][1] = needed_off;
     if (shared) { dv[di][0] = 14; dv[di++][1] = soname_off; }
@@ -1195,6 +1631,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     dv[di][0] = 7; dv[di++][1] = rela_va;
     dv[di][0] = 8; dv[di++][1] = rela_size;
     dv[di][0] = 9; dv[di++][1] = 24;
+    if (shared && (has_tls || ntls_rels)) { dv[di][0] = 30; dv[di++][1] = 0x10; }
     dv[di][0] = 0; dv[di++][1] = 0;
     for (unsigned i = 0; i < ndyn; i++) {
         x64put64(dyn + i * 16, dv[i][0]);
@@ -1213,6 +1650,9 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
         PHDR(file + 64 + 2 * 56, 2, 6, data_off_file + dynamic_rel, dynamic_va,
              dynamic_size, dynamic_size, 8);
         PHDR(file + 64 + 3 * 56, 0x6474e551u, 6, 0, 0, 0, 0, 16);
+        if (has_tls)
+            PHDR(file + 64 + 4 * 56, 7, 4, data_off_file + tls_rel, tls_va,
+                 agg->tdata_len, tls_memsz, tls_align);
     } else {
         PHDR(file + 64 + 0 * 56, 6, 4, 64, base + 64, phnum * 56, phnum * 56, 8);
         PHDR(file + 64 + 1 * 56, 3, 4, interp_off, base + interp_off,
@@ -1225,6 +1665,11 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
         if (note_size)
             PHDR(file + 64 + 6 * 56, 4, 4, note_off, base + note_off,
                  note_size, note_size, 4);
+        if (has_tls) {
+            uint32_t tls_ph = 6u + (note_size ? 1u : 0u);
+            PHDR(file + 64 + tls_ph * 56, 7, 4, data_off_file + tls_rel, tls_va,
+                 agg->tdata_len, tls_memsz, tls_align);
+        }
     }
     #undef PHDR
     static const uint8_t ident[16] = {0x7f, 'E', 'L', 'F', 2, 1, 1, 0};
@@ -1244,7 +1689,8 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     bool ok = out && fwrite(file, 1, (size_t)file_size, out) == (size_t)file_size &&
               fclose(out) == 0;
     free(file); free(dynstr); free(imp_name_off); free(exp_name_off);
-    free(imports); free(exports);
+    free(imports); free(exports); free(tls_imports); free(tls_rels); free(tls_name_off);
+    free(local_name_off); free(agg_dynsym); free(local_tls_syms);
     if (!ok) {
         fprintf(stderr, "cfabric: cannot write '%s'\n", path);
         return 1;
@@ -1299,7 +1745,8 @@ int cf_x64_link_elf_files(const char *const *paths, int count, const char *out_p
  * references to offsets loses the identity of interposable and TLS symbols. */
 enum {
     X_NULL, X_TEXT, X_RODATA, X_DATA, X_BSS, X_RELA_TEXT, X_RELA_DATA,
-    X_SYMTAB, X_STRTAB, X_STACK, X_TDATA, X_RELA_TDATA, X_COUNT
+    X_SYMTAB, X_STRTAB, X_STACK, X_TDATA, X_TBSS, X_RELA_TDATA, X_RELA_TBSS,
+    X_COUNT
 };
 
 typedef struct {
@@ -1307,8 +1754,8 @@ typedef struct {
     uint32_t nsym, first_global, *cores, *globals, *externs;
     uint8_t *strings;
     uint32_t length, capacity;
-    X64DataBuild data, tls, *current;
-    uint32_t data_align, tls_align;
+    X64DataBuild data, tls, tbss, *current;
+    uint32_t data_align, tls_align, tbss_align;
 } X64ElfObject;
 
 static uint32_t x64elf_symbol(X64ElfObject *obj, const char *name, unsigned section,
@@ -1346,10 +1793,22 @@ static void x64elf_begin(void *ctx, const GlobalVar *var, bool initialized) {
     X64ElfObject *obj = ctx;
     unsigned align = var->alignment ? var->alignment : cf_type_align(var->type);
     if (var->thread_local) {
-        obj->current = &obj->tls;
-        if (align > obj->tls_align) obj->tls_align = align;
-        obj->tls.cursor = x64align(obj->tls.size, align);
-        obj->symbols[obj->globals[var - g_cf.globals]].st_value = obj->tls.cursor;
+        uint32_t id = (uint32_t)(var - g_cf.globals);
+        if (initialized) {
+            obj->current = &obj->tls;
+            if (align > obj->tls_align) obj->tls_align = align;
+            obj->tls.cursor = x64align(obj->tls.size, align);
+            obj->tls.size = obj->tls.cursor;
+            obj->symbols[obj->globals[id]].st_shndx = X_TDATA;
+            obj->symbols[obj->globals[id]].st_value = obj->tls.cursor;
+        } else {
+            obj->current = &obj->tbss;
+            if (align > obj->tbss_align) obj->tbss_align = align;
+            obj->tbss.cursor = x64align(obj->tbss.size, align);
+            obj->tbss.size = obj->tbss.cursor;
+            obj->symbols[obj->globals[id]].st_shndx = X_TBSS;
+            obj->symbols[obj->globals[id]].st_value = obj->tbss.cursor;
+        }
     } else {
         obj->current = &obj->data;
         if (align > obj->data_align) obj->data_align = align;
@@ -1426,7 +1885,7 @@ static void x64elf_text_relocs(X64ElfObject *obj, uint8_t *text, Elf64_Rela *rel
 }
 
 int cf_x64_write_elf_object(const char *path) {
-    X64ElfObject obj = {.nsym = 1, .data_align = 8, .tls_align = 1};
+    X64ElfObject obj = {.nsym = 1, .data_align = 8, .tls_align = 1, .tbss_align = 1};
     uint32_t ids = g_cf.core_count + g_cf.global_count + g_cf.extern_count;
     obj.symbols = calloc(ids + 5 + DW_SECTIONS, sizeof(*obj.symbols));
     obj.cores = calloc(ids + 1, sizeof(*obj.cores));
@@ -1485,10 +1944,13 @@ int cf_x64_write_elf_object(const char *path) {
         [X_STRTAB] = {".strtab", SHT_STRTAB, 0, 0, 0, 0, 1, 0, 0, 0},
         [X_STACK] = {".note.GNU-stack", SHT_PROGBITS, 0, 0, 0, 0, 1, 0, 0, 0},
         [X_TDATA] = {".tdata", SHT_PROGBITS, alloc | SHF_TLS, 0, 0, obj.tls.size, obj.tls_align, 0, 0, 0},
+        [X_TBSS] = {".tbss", SHT_NOBITS, alloc | SHF_TLS, 0, 0, obj.tbss.size, obj.tbss_align, 0, 0, 0},
         [X_RELA_TDATA] = {".rela.tdata", SHT_RELA, SHF_INFO_LINK, 0, 0,
                           obj.tls.nptr * rela, 8, rela, X_SYMTAB, X_TDATA},
+        [X_RELA_TBSS] = {".rela.tbss", SHT_RELA, SHF_INFO_LINK, 0, 0,
+                         obj.tbss.nptr * rela, 8, rela, X_SYMTAB, X_TBSS},
     };
-    unsigned nbase = obj.tls.size ? X_COUNT : X_TDATA;
+    unsigned nbase = X_COUNT;
     char names[DW_SECTIONS][32];
     unsigned debug_rela[DW_SECTIONS];
     for (unsigned i = 0; i < DW_SECTIONS; i++) {
@@ -1502,7 +1964,7 @@ int cf_x64_write_elf_object(const char *path) {
     uint32_t len = sizeof(Elf64_Ehdr);
     for (unsigned i = 1; i < nbase; i++) {
         sec[i].offset = x64align(len, sec[i].addralign);
-        len = sec[i].offset + sec[i].size;
+        if (sec[i].type != SHT_NOBITS) len = sec[i].offset + sec[i].size;
     }
     uint32_t cap = x64align(len, 8);
     len = cap;
@@ -1517,6 +1979,8 @@ int cf_x64_write_elf_object(const char *path) {
         memcpy(file + sec[X_TDATA].offset, obj.tls.buf, obj.tls.size);
         x64elf_data_relocs(&obj, &obj.tls, (Elf64_Rela *)(file + sec[X_RELA_TDATA].offset));
     }
+    if (obj.tbss.nptr)
+        x64elf_data_relocs(&obj, &obj.tbss, (Elf64_Rela *)(file + sec[X_RELA_TBSS].offset));
     for (unsigned i = 0; CF_DEBUG && i < DW_SECTIONS; i++) {
         obj.symbols[debug_sym + i].st_shndx = nbase + i;
         DwarfSection *s = &dw.section[i];
@@ -1554,6 +2018,7 @@ done:
     cf_dwarf_free(&dw);
     free(obj.symbols); free(obj.strings); free(obj.cores);
     free(obj.data.buf); free(obj.data.ptrs); free(obj.tls.buf); free(obj.tls.ptrs);
+    free(obj.tbss.buf); free(obj.tbss.ptrs);
     return ok ? 0 : 1;
 }
 

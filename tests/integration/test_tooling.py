@@ -588,14 +588,41 @@ def test_macho_tls_extern(td):
                 return False
     print("  [PASS] cross-object TLS is isolated per pthread at -O0 and -O2")
 
+    import struct
     for source in ("tls_definition.c", "tls_access.c"):
         output = "tls_elf.o"
+        path = os.path.join(td, output)
+        if os.path.exists(path):
+            os.unlink(path)
         result = run([CF, "--os=linux", "-std=c23", "-c", "-o", output, source], cwd=td)
-        if (result.returncode == 0 or "ELF output does not support thread-local storage" not in result.stderr or
-                os.path.exists(os.path.join(td, output))):
-            print(f"  [FAIL] ELF TLS rejection for {source}: {result.returncode} {result.stderr}")
+        if result.returncode != 0 or not os.path.exists(path):
+            print(f"  [FAIL] ELF TLS object for {source}: {result.returncode} {result.stderr}")
             return False
-    print("  [PASS] ELF output rejects both defined and imported TLS")
+        data = open(path, "rb").read()
+        assert data[:5] == b"\x7fELF\x02" and struct.unpack_from("<H", data, 16)[0] == 1
+        shoff = struct.unpack_from("<Q", data, 40)[0]
+        shentsize, shnum, shstrndx = struct.unpack_from("<HHH", data, 58)
+        headers = [struct.unpack_from("<IIQQQQIIQQ", data, shoff + i * shentsize)
+                   for i in range(shnum)]
+        shstr = headers[shstrndx]
+        strtab = data[shstr[4]:shstr[4] + shstr[5]]
+        names = {}
+        for i, sh in enumerate(headers):
+            end = strtab.index(b"\0", sh[0])
+            names[strtab[sh[0]:end].decode()] = (i, sh)
+        assert ".tdata" in names and ".tbss" in names, names
+        if source == "tls_definition.c":
+            tdsec = names[".tdata"][1]
+            assert data[tdsec[4]:tdsec[4] + 4] == b"\x06\0\0\0"
+        else:
+            rela, sh = names[".rela.text"]
+            assert sh[5] > 0 and sh[9] == 24
+            # AArch64 ELF objects use initial-exec GOTTPREL relocations.
+            relocs = [struct.unpack_from("<QQq", data, sh[4] + off)
+                      for off in range(0, sh[5], 24)]
+            types = {info & 0xffffffff for _, info, _ in relocs}
+            assert types & {541, 542}, types
+    print("  [PASS] ELF object output emits TLS sections, symbols and initial-exec relocations")
     return True
 
 

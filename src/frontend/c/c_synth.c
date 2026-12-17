@@ -2405,6 +2405,16 @@ static void define_runtime_capabilities(void) {
     }
 }
 
+static bool cf_init_is_tls(uint32_t offset) {
+    for (uint32_t i = 0; i < g_cf.global_count; i++) {
+        const GlobalVar *var = &g_cf.globals[i];
+        if (var->thread_local && offset >= var->data_off &&
+            offset - var->data_off < var->byte_size)
+            return true;
+    }
+    return false;
+}
+
 void cf_synth_program(bool check_overflow, bool generated_source) {
     s_check_overflow = check_overflow;
     s_generated_source = generated_source;
@@ -2831,11 +2841,14 @@ void cf_synth_program(bool check_overflow, bool generated_source) {
     if (preinit_scalars) {
         for (uint32_t i = 0; i < g_cf.global_init_count; i++) {
             const GlobalInit *init = &g_cf.global_inits[i];
-            if (init->sym_kind != INIT_VALUE && cf_function_gc_init_live(init->data_off))
+            if (init->sym_kind != INIT_VALUE && cf_function_gc_init_live(init->data_off) &&
+                !cf_init_is_tls(init->data_off))
                 dynamic_inits++;
         }
     } else {
         dynamic_inits = g_cf.global_init_count;
+        for (uint32_t i = 0; i < g_cf.global_init_count; i++)
+            if (cf_init_is_tls(g_cf.global_inits[i].data_off)) dynamic_inits--;
     }
 
     /* ---- Emit __cf_init_globals core (covers globals + static function locals!) ---- */
@@ -2855,6 +2868,7 @@ void cf_synth_program(bool check_overflow, bool generated_source) {
         for (uint32_t i = 0; i < g_cf.global_init_count; i++) {
             const GlobalInit *init = &g_cf.global_inits[i];
             if (preinit_scalars && init->sym_kind == INIT_VALUE) continue;
+            if (cf_init_is_tls(init->data_off)) continue;
             if (!cf_function_gc_init_live(init->data_off)) continue;
             uint16_t ga = emit_node(OP_GLOB_ADDR, FLAG_PURE, 0,
                                     WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)init->data_off);

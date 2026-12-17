@@ -7,7 +7,9 @@
 
 enum {
     E_NULL, E_TEXT, E_RODATA, E_DATA, E_BSS, E_INIT, E_STACK,
-    E_RELA_TEXT, E_RELA_DATA, E_RELA_INIT, E_SYMTAB, E_STRTAB, E_SHSTRTAB, E_COUNT
+    E_RELA_TEXT, E_RELA_DATA, E_RELA_INIT,
+    E_TDATA, E_TBSS, E_RELA_TDATA, E_RELA_TBSS,
+    E_SYMTAB, E_STRTAB, E_SHSTRTAB, E_COUNT
 };
 
 typedef struct {
@@ -127,7 +129,10 @@ static uint32_t elf_reference(ArmElfObject *obj, ArmSymbolRef *target) {
         if (target->external->visibility > VIS_DEFAULT)
             sym->st_other = (unsigned char)elf_visibility(target->external->visibility);
         if (target->external->weak_undefined)
-            sym->st_info = ELF64_ST_INFO(STB_WEAK, STT_NOTYPE);
+            sym->st_info = ELF64_ST_INFO(STB_WEAK,
+                target->external->thread_local ? STT_TLS : STT_NOTYPE);
+        else if (target->external->thread_local)
+            sym->st_info = ELF64_ST_INFO(STB_GLOBAL, STT_TLS);
     }
     return id;
 }
@@ -157,6 +162,14 @@ static void elf_code_relocs(ArmElfObject *obj) {
             elf_reloc(relocs, offset, id, type, target.addend);
             continue;
         }
+        if (reloc->kind == RELOC_TLS || reloc->kind == RELOC_EXTERN_TLS) {
+            uint32_t rd = reloc->reg;
+            uint32_t load = 0xF9400000u | (rd << 5) | rd; /* ldr x0, [x0] */
+            memcpy(g_cf.jit_buf + reloc->offset + 4, &load, sizeof(load));
+            elf_reloc(relocs, offset, id, R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21, target.addend);
+            elf_reloc(relocs, offset + 4, id, R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC, target.addend);
+            continue;
+        }
         if (reloc->kind == RELOC_GLOBAL_LDST) {
             static const unsigned ldst_types[4] = {
                 R_AARCH64_LDST8_ABS_LO12_NC, R_AARCH64_LDST16_ABS_LO12_NC,
@@ -178,9 +191,11 @@ static void elf_code_relocs(ArmElfObject *obj) {
 
 static void elf_global_begin(void *ctx, const GlobalVar *var, bool initialized) {
     ArmElfObject *obj = ctx;
-    unsigned section = initialized ? E_DATA : E_BSS;
-    obj->current_reloc = E_RELA_DATA;
-    if (g_cf.cli_flags & CLI_GC_FUNCTIONS) {
+    bool tls = var->thread_local;
+    unsigned section = tls ? (initialized ? E_TDATA : E_TBSS)
+                           : (initialized ? E_DATA : E_BSS);
+    obj->current_reloc = tls ? (initialized ? E_RELA_TDATA : E_RELA_TBSS) : E_RELA_DATA;
+    if ((g_cf.cli_flags & CLI_GC_FUNCTIONS) && !tls) {
         char name[32];
         snprintf(name, sizeof(name), "%s.cf.%u", initialized ? ".data" : ".bss",
                  (unsigned)(var - g_cf.globals));
@@ -197,7 +212,7 @@ static void elf_global_begin(void *ctx, const GlobalVar *var, bool initialized) 
     const char *prefix;
     const char *name = object_global_name((uint32_t)(var - g_cf.globals), local, &prefix);
     elf_define(obj, name, section, var->is_static ? STB_LOCAL : var->weak ? STB_WEAK : STB_GLOBAL,
-               STT_OBJECT, var->visibility, out->header.sh_size, var->byte_size);
+               tls ? STT_TLS : STT_OBJECT, var->visibility, out->header.sh_size, var->byte_size);
 }
 
 static void elf_global_zeros(void *ctx, uint32_t count) {
@@ -385,25 +400,11 @@ bool cf_arm64_write_elf_osabi(FILE *out, uint8_t osabi) {
 }
 
 bool cf_arm64_write_elf(FILE *out) {
-    /* TLS_ADDR currently lowers to a Darwin TLV thunk call. Reject TLS
-     * before emitting any ELF sections or relocations. */
-    for (uint32_t i = 0; i < g_cf.global_count; i++) {
-        if (g_cf.globals[i].thread_local) {
-            fprintf(stderr, "cfabric: ELF output does not support thread-local storage ('%s')\n",
-                    g_cf.globals[i].name);
-            return false;
-        }
-    }
-    for (uint32_t i = 0; i < g_cf.extern_count; i++) {
-        if (g_cf.externs[i].thread_local) {
-            fprintf(stderr, "cfabric: ELF output does not support thread-local storage ('%s')\n",
-                    g_cf.externs[i].name);
-            return false;
-        }
-    }
     static const char *const section_names[E_COUNT] = {
         "", ".text", ".rodata", ".data", ".bss", ".init_array", ".note.GNU-stack",
-        ".rela.text", ".rela.data", ".rela.init_array", ".symtab", ".strtab", ".shstrtab",
+        ".rela.text", ".rela.data", ".rela.init_array",
+        ".tdata", ".tbss", ".rela.tdata", ".rela.tbss",
+        ".symtab", ".strtab", ".shstrtab",
     };
     ArmElfSection sections[E_COUNT] = {
         [E_TEXT] = { { .sh_type = SHT_PROGBITS, .sh_flags = SHF_ALLOC | SHF_EXECINSTR,
@@ -415,6 +416,10 @@ bool cf_arm64_write_elf(FILE *out) {
         [E_INIT] = { .header = { .sh_type = SHT_INIT_ARRAY, .sh_flags = SHF_ALLOC | SHF_WRITE,
                        .sh_addralign = 8, .sh_entsize = 8 } },
         [E_STACK] = { .header = { .sh_type = SHT_PROGBITS, .sh_addralign = 1 } },
+        [E_TDATA] = { .header = { .sh_type = SHT_PROGBITS,
+                       .sh_flags = SHF_ALLOC | SHF_WRITE | SHF_TLS, .sh_addralign = 1 } },
+        [E_TBSS] = { .header = { .sh_type = SHT_NOBITS,
+                       .sh_flags = SHF_ALLOC | SHF_WRITE | SHF_TLS, .sh_addralign = 1 } },
         [E_SYMTAB] = { .header = { .sh_type = SHT_SYMTAB, .sh_link = E_STRTAB, .sh_addralign = 8,
                          .sh_entsize = sizeof(Elf64_Sym) } },
         [E_STRTAB] = { .header = { .sh_type = SHT_STRTAB, .sh_addralign = 1 } },
@@ -434,6 +439,8 @@ bool cf_arm64_write_elf(FILE *out) {
         static const unsigned targets[] = { E_TEXT, E_DATA, E_INIT };
         obj.sections[i].header = elf_reloc_header(targets[i - E_RELA_TEXT]);
     }
+    obj.sections[E_RELA_TDATA].header = elf_reloc_header(E_TDATA);
+    obj.sections[E_RELA_TBSS].header = elf_reloc_header(E_TBSS);
     for (unsigned i = 0; i < E_COUNT; i++)
         obj.sections[i].header.sh_name = elf_string(&obj.sections[E_SHSTRTAB], section_names[i]);
     elf_string(&obj.sections[E_STRTAB], "");

@@ -1085,10 +1085,17 @@ static void mx_merge_init(MachObject *obj) {
     obj->sections[M_CONST].header = (struct section_64){ .sectname = "__const", .segname = "__TEXT",
         .align = 4 };
     obj->sections[M_DATA].header = (struct section_64){ .sectname = "__data", .segname = "__DATA" };
-    obj->sections[M_TLV].header = (struct section_64){ .sectname = "__thread_vars", .segname = "__DATA",
-        .flags = S_THREAD_LOCAL_VARIABLES };
-    obj->sections[M_TLS].header = (struct section_64){ .sectname = "__thread_data", .segname = "__DATA",
-        .flags = S_THREAD_LOCAL_REGULAR };
+    if (arm64_elf_tls_target()) {
+        obj->sections[M_TLS].header = (struct section_64){ .sectname = "__tdata", .segname = "__DATA",
+            .flags = S_THREAD_LOCAL_REGULAR };
+        obj->sections[M_TLV].header = (struct section_64){ .sectname = "__tbss", .segname = "__DATA",
+            .flags = S_ZEROFILL };
+    } else {
+        obj->sections[M_TLV].header = (struct section_64){ .sectname = "__thread_vars", .segname = "__DATA",
+            .flags = S_THREAD_LOCAL_VARIABLES };
+        obj->sections[M_TLS].header = (struct section_64){ .sectname = "__thread_data", .segname = "__DATA",
+            .flags = S_THREAD_LOCAL_REGULAR };
+    }
     obj->sections[M_BSS].header = (struct section_64){ .sectname = "__bss", .segname = "__DATA",
         .flags = S_ZEROFILL };
     obj->strings = malloc(1);
@@ -1160,14 +1167,17 @@ static bool mx_merge_append(MachObject *acc, const MachObject *tu, uint32_t *out
             acc->sections[si].header.align = tu->sections[si].header.align;
     }
     if (out_text_base) *out_text_base = base[M_TEXT];
-    if (tu->sections[M_TLV].header.size || tu->sections[M_TLS].header.size) {
+    bool elf_tls = arm64_elf_tls_target();
+    if (!elf_tls && (tu->sections[M_TLV].header.size || tu->sections[M_TLS].header.size)) {
         fprintf(stderr, "cfabric: thread-local storage is not supported in self-contained Mach-O links\n");
         return false;
     }
     for (unsigned si = 0; si < M_SECTION_COUNT; si++) {
         uint32_t sz = (uint32_t)tu->sections[si].header.size;
         mx_merge_resize(acc, si, base[si] + sz);
-        if (sz && si != M_BSS && si != M_TLV && si != M_TLS && tu->sections[si].contents)
+        bool copy = elf_tls ? (si != M_BSS && si != M_TLV)
+                            : (si != M_BSS && si != M_TLV && si != M_TLS);
+        if (sz && copy && tu->sections[si].contents)
             memcpy(acc->sections[si].contents + base[si], tu->sections[si].contents, sz);
     }
     uint32_t *sym_map = calloc(tu->symbol_count ? tu->symbol_count : 1, sizeof(*sym_map));
@@ -1300,13 +1310,11 @@ static bool elf_arm64_load_object(const char *path, MachObject *tu) {
         if (!strcmp(name, ".symtab")) sym_sec = (int)i;
         else if (!strcmp(name, ".strtab")) str_sec = (int)i;
         int kind = cf_object_section_class(name, type, flags);
-        if (kind == CF_OSEC_TLS) {
-            fprintf(stderr, "cfabric: thread-local storage is not supported in ELF object '%s'\n", path);
-            free(sec_mach); free(sec_base); free(file); return false;
-        }
         if (kind == CF_OSEC_SKIP) continue;
+        bool is_tbss = kind == CF_OSEC_TLS && type == 8u;
         unsigned ms = kind == CF_OSEC_TEXT ? M_TEXT :
                       kind == CF_OSEC_RO ? M_CONST :
+                      kind == CF_OSEC_TLS ? (is_tbss ? M_TLV : M_TLS) :
                       kind == CF_OSEC_DATA ? M_DATA : M_BSS;
         uint64_t off64 = mxrd64(MX_SH(i) + 24);
         uint64_t size64 = mxrd64(MX_SH(i) + 32);
@@ -1325,7 +1333,7 @@ static bool elf_arm64_load_object(const char *path, MachObject *tu) {
         uint32_t at = (cur + ab - 1u) & ~(ab - 1u);
         uint32_t size = (uint32_t)size64;
         mx_merge_resize(tu, ms, at + size);
-        if (size && kind != CF_OSEC_BSS)
+        if (size && kind != CF_OSEC_BSS && !is_tbss)
             memcpy(tu->sections[ms].contents + at, file + (size_t)off64, size);
         sec_mach[i] = (int)ms;
         sec_base[i] = at;
@@ -1447,6 +1455,8 @@ static bool elf_arm64_load_object(const char *path, MachObject *tu) {
                 case 277: case 278: case 284: case 285: case 286: case 287:
                     mtype = ARM64_RELOC_PAGEOFF12; break;
                 case 312: mtype = ARM64_RELOC_GOT_LOAD_PAGEOFF12; break;
+                case 541: mtype = CF_ARM64_RELOC_TLSIE_PAGE21; pcrel = true; break;
+                case 542: mtype = CF_ARM64_RELOC_TLSIE_PAGEOFF12; break;
                 case 282: case 283: mtype = ARM64_RELOC_BRANCH26; pcrel = true; break;
                 case 257: mtype = ARM64_RELOC_UNSIGNED; length = 3; break;
                 default:
@@ -1544,6 +1554,10 @@ static int mx_merge_compile_files(const char *const *paths, int count, MachObjec
     }
     mx_merge_init(acc);
     cf_dwarf_init(dbg);
+    /* Linking object files without compiling a source TU must not inherit
+     * a zero-initialized/stale init core id: that would call text offset 0. */
+    g_cf.init_core_id = -1;
+    g_cf.main_core_id = -1;
     g_cf.cli_flags &= ~CLI_HOSTED_EXE;
     g_cf.cli_flags |= CLI_HOSTED_OBJ;
     bool debug = (g_cf.cli_flags & CLI_DEBUG) != 0;
@@ -1708,15 +1722,11 @@ static void elf_a64_bl(uint32_t *w, unsigned *n, uint64_t entry_va, uint64_t tar
 
 static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared,
                                   const char *soname, CfDwarf *dbg) {
-    if (obj->sections[M_TLV].header.size || obj->sections[M_TLS].header.size) {
-        fprintf(stderr, "cfabric: thread-local storage is not supported in self-contained ELF executables\n");
-        return 1;
-    }
     uint32_t syms = obj->symbol_count;
     int32_t *sym_import = malloc((syms ? syms : 1) * sizeof(*sym_import));
     if (!sym_import) cf_die(0, "out of memory");
     for (uint32_t i = 0; i < syms; i++) sym_import[i] = -1;
-    typedef struct { char name[CF_IDENT_SIZE]; bool stub; uint32_t stub_off; } ElfImport;
+    typedef struct { char name[CF_IDENT_SIZE]; bool stub, tls; uint32_t stub_off; } ElfImport;
     ElfImport *imports = calloc(64, sizeof(*imports));
     uint32_t nimports = 0, imp_cap = 64;
     if (!imports) cf_die(0, "out of memory");
@@ -1755,6 +1765,12 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
                 return 1;
             }
             const char *nm = mx_sym_name(obj, key);
+            if (r.r_type == CF_ARM64_RELOC_TLSIE_PAGE21 ||
+                r.r_type == CF_ARM64_RELOC_TLSIE_PAGEOFF12) {
+                int idx = ELF_IMPORT(nm, key);
+                imports[idx].tls = true;
+                continue;
+            }
             int idx = ELF_IMPORT(nm, key);
             if (r.r_type == ARM64_RELOC_BRANCH26) imports[idx].stub = true;
             else if (r.r_type != ARM64_RELOC_GOT_LOAD_PAGE21 &&
@@ -1797,6 +1813,45 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
     }
 #undef ELF_IMPORT
 
+    /* TLS metadata: ELF .tdata is M_TLS and .tbss is M_TLV. */
+    uint32_t tls_tdata_size = (uint32_t)obj->sections[M_TLS].header.size;
+    uint32_t tls_tbss_size = (uint32_t)obj->sections[M_TLV].header.size;
+    uint32_t tls_align = 1;
+    for (unsigned si = M_TLV; si <= M_TLS; si++) {
+        uint32_t a = 1u << (obj->sections[si].header.align & 15u);
+        if (a > tls_align) tls_align = a;
+    }
+    uint32_t tls_tbss_base = mx_align(tls_tdata_size, tls_align);
+    uint32_t tls_memsz = tls_tbss_base + tls_tbss_size;
+    bool has_tls_block = tls_memsz > 0;
+    int32_t *tls_slot = malloc((syms ? syms : 1) * sizeof(*tls_slot));
+    uint32_t *tls_extra_keys = calloc(syms ? syms : 1, sizeof(*tls_extra_keys));
+    if (!tls_slot || !tls_extra_keys) cf_die(0, "out of memory");
+    for (uint32_t i = 0; i < syms; i++) tls_slot[i] = -1;
+    for (uint32_t key = 0; key < syms; key++)
+        if (sym_import[key] >= 0 && imports[sym_import[key]].tls)
+            tls_slot[key] = sym_import[key];
+    uint32_t ntls_extra = 0;
+    for (unsigned si = 0; si < M_SECTION_COUNT; si++) {
+        MachSection *sec = &obj->sections[si];
+        for (uint32_t ri = 0; ri < sec->header.nreloc; ri++) {
+            struct relocation_info r = sec->relocs[ri];
+            if (r.r_type == ARM64_RELOC_ADDEND) continue;
+            if (ri + 1 < sec->header.nreloc && sec->relocs[ri + 1].r_type == ARM64_RELOC_ADDEND) ri++;
+            if (r.r_type != CF_ARM64_RELOC_TLSIE_PAGE21 &&
+                r.r_type != CF_ARM64_RELOC_TLSIE_PAGEOFF12) continue;
+            if (!r.r_extern || r.r_symbolnum >= syms) continue;
+            uint32_t key = r.r_symbolnum;
+            if (!obj->symbols[key].n_sect) continue;
+            if (tls_slot[key] < 0) {
+                tls_slot[key] = (int32_t)(nimports + ntls_extra);
+                tls_extra_keys[ntls_extra++] = key;
+            }
+        }
+    }
+    bool has_tls_refs = ntls_extra > 0;
+    for (uint32_t i = 0; i < nimports; i++) if (imports[i].tls) has_tls_refs = true;
+
     uint32_t *exp_sym = calloc(syms ? syms : 1, sizeof(*exp_sym));
     uint32_t nexports = 0;
     if (!exp_sym) cf_die(0, "out of memory");
@@ -1804,6 +1859,26 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
         const struct nlist_64 *sym = &obj->symbols[i];
         if (!sym->n_sect || !(sym->n_type & N_EXT) || (sym->n_type & N_PEXT)) continue;
         exp_sym[nexports++] = i;
+    }
+    uint32_t nvars = freebsd_entry ? 2u : (netbsd_entry ? 3u : 0u);
+    int32_t *key_dynsym = calloc(syms ? syms : 1, sizeof(*key_dynsym));
+    uint32_t *local_tls_keys = calloc(ntls_extra ? ntls_extra : 1, sizeof(*local_tls_keys));
+    uint32_t *local_tls_name_off = calloc(ntls_extra ? ntls_extra : 1, sizeof(*local_tls_name_off));
+    if (!key_dynsym || !local_tls_keys || !local_tls_name_off) cf_die(0, "out of memory");
+    for (uint32_t i = 0; i < nexports; i++) {
+        uint32_t symid = exp_sym[i];
+        if (obj->symbols[symid].n_sect == M_TLS + 1 ||
+            obj->symbols[symid].n_sect == M_TLV + 1)
+            key_dynsym[symid] = (int32_t)(1u + nimports + i);
+    }
+    uint32_t tls_local_base = 1u + nimports + nexports + nvars;
+    uint32_t ntls_locals = 0;
+    for (uint32_t i = 0; i < ntls_extra; i++) {
+        uint32_t key = tls_extra_keys[i];
+        if (key_dynsym[key] == 0) {
+            key_dynsym[key] = (int32_t)(tls_local_base + ntls_locals);
+            local_tls_keys[ntls_locals++] = key;
+        }
     }
     uint32_t nrelative = 0;
     if (shared) {
@@ -1835,7 +1910,7 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
     uint32_t interp_size = (uint32_t)strlen(interp) + 1;
     uint32_t note_size = freebsd_entry ? 72u :
                          ((netbsd_entry || openbsd_entry) ? 24u : 0u);
-    uint32_t phnum = shared ? 4u : (note_size ? 7u : 5u);
+    uint32_t phnum = (shared ? 4u : (note_size ? 7u : 5u)) + (has_tls_block ? 1u : 0u);
     uint32_t hdr_size = 64u + phnum * 56u;
     uint32_t interp_off = hdr_size;
     uint32_t note_off = mx_align(interp_off + interp_size, 4);
@@ -1872,37 +1947,53 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
         mx_put_cstr(&dynstr, mx_sym_name(obj, exp_sym[i]));
     }
     static const char *const var_names[3] = {"environ", "__progname", "__ps_strings"};
-    uint32_t nvars = freebsd_entry ? 2u : (netbsd_entry ? 3u : 0u);
     uint32_t var_name_off[3] = {0, 0, 0};
     for (uint32_t i = 0; i < nvars; i++) {
         var_name_off[i] = (uint32_t)dynstr.len;
         mx_put_cstr(&dynstr, var_names[i]);
     }
+    for (uint32_t i = 0; i < ntls_locals; i++) {
+        local_tls_name_off[i] = (uint32_t)dynstr.len;
+        mx_put_cstr(&dynstr, mx_sym_name(obj, local_tls_keys[i]));
+    }
     uint32_t dynstr_off = mx_align(const_off_file + const_size, 8);
     uint32_t dynsym_off = mx_align(dynstr_off + (uint32_t)dynstr.len, 8);
-    uint32_t nsyms = 1 + nimports + nexports + nvars;
+    uint32_t nglobal_syms = nimports + nexports + nvars;
+    uint32_t nsyms = 1u + nglobal_syms + ntls_locals;
     uint32_t dynsym_size = nsyms * 24u;
-    uint32_t nbucket = (nimports + nexports + nvars) ? nimports + nexports + nvars : 1;
+    uint32_t nbucket = nglobal_syms ? nglobal_syms : 1;
     uint32_t hash_off = mx_align(dynsym_off + dynsym_size, 8);
     uint32_t hash_size = 8u + nbucket * 4u + nsyms * 4u;
     uint32_t rela_off = mx_align(hash_off + hash_size, 8);
-    uint32_t rela_size = (nimports + nrelative) * 24u;
+    uint32_t rela_entries = nimports + nrelative + ntls_extra;
+    if (openbsd_entry) {
+        for (uint32_t i = 0; i < nimports; i++)
+            if (imports[i].tls) rela_entries--;
+        rela_entries -= ntls_extra;
+    }
+    uint32_t rela_size = rela_entries * 24u;
     uint32_t rx_seg_end = mx_align(rela_off + rela_size, 16);
 
     uint32_t data_off_file = mx_align(rx_seg_end, page);
-    uint32_t got_size = nimports * 8u;
+    uint32_t got_size = (nimports + ntls_extra) * 8u;
     uint32_t data_rel = mx_align(got_size, 8);
     uint32_t exvars_rel = mx_align(data_rel + data_size, 8);
-    uint32_t dynamic_rel = mx_align(exvars_rel + nvars * 8u, 8);
-    uint32_t dynamic_size = (shared ? 11u : 10u) * 16u;
+    uint32_t tls_place_align = tls_align > 8 ? tls_align : 8;
+    uint32_t tls_rel = mx_align(exvars_rel + nvars * 8u, tls_place_align);
+    uint32_t dynamic_rel = mx_align(tls_rel + tls_tdata_size, 8);
+    uint32_t dynamic_size = ((shared ? 11u : 10u) +
+        ((shared && (has_tls_block || has_tls_refs)) ? 1u : 0u)) * 16u;
     uint32_t bss_rel = mx_align(dynamic_rel + dynamic_size, 16);
     uint32_t rw_file_size = dynamic_rel + dynamic_size;
-    uint32_t rw_memsz = mx_align(bss_rel + bss_size, page);
+    uint32_t rw_used = bss_rel + bss_size;
+    if (tls_rel + tls_memsz > rw_used) rw_used = tls_rel + tls_memsz;
+    uint32_t rw_memsz = mx_align(rw_used, page);
     if (rw_memsz < rw_file_size) rw_memsz = mx_align(rw_file_size, page);
     uint64_t rw_va = base + data_off_file;
     uint64_t got_va = rw_va;
     uint64_t data_va = rw_va + data_rel;
     uint64_t exvars_va = rw_va + exvars_rel;
+    uint64_t tls_va = rw_va + tls_rel;
     uint64_t dynamic_va = rw_va + dynamic_rel;
     uint64_t bss_va = rw_va + bss_rel;
     uint64_t file_size = (uint64_t)data_off_file + rw_file_size;
@@ -1941,6 +2032,7 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
     memcpy(file + text_off_file, obj->sections[M_TEXT].contents, code_size);
     if (const_size) memcpy(file + const_off_file, obj->sections[M_CONST].contents, const_size);
     if (data_size) memcpy(file + data_off_file + data_rel, obj->sections[M_DATA].contents, data_size);
+    if (tls_tdata_size) memcpy(file + data_off_file + tls_rel, obj->sections[M_TLS].contents, tls_tdata_size);
     memcpy(file + dynstr_off, dynstr.p, dynstr.len);
     for (uint32_t i = 0; i < nvars; i++) {
         uint64_t initv = (i == 1u) ? (base + dynstr_off) : 0u;
@@ -2052,6 +2144,19 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
                     }
                 }
                 mx_patch_lo12(loc, (uint32_t)(target & 0xfffu));
+                break;
+            }
+            case CF_ARM64_RELOC_TLSIE_PAGE21:
+            case CF_ARM64_RELOC_TLSIE_PAGEOFF12: {
+                if (!have_sym || key >= syms || tls_slot[key] < 0) {
+                    fprintf(stderr, "cfabric: missing ELF TLS GOT entry\n");
+                    goto done;
+                }
+                uint64_t target = got_va + (uint32_t)tls_slot[key] * 8u;
+                if (r.r_type == CF_ARM64_RELOC_TLSIE_PAGE21)
+                    mx_patch_adrp(loc, (target & ~0xfffULL) - (P & ~0xfffULL));
+                else
+                    mx_patch_lo12(loc, (uint32_t)(target & 0xfffu));
                 break;
             }
             default:
@@ -2190,7 +2295,7 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
     for (uint32_t i = 0; i < nimports; i++) {
         uint8_t *se = file + dynsym_off + (i + 1u) * 24u;
         mx_put32(se + 0, name_off[i]);
-        se[4] = 0x10; /* STB_GLOBAL | STT_NOTYPE */
+        se[4] = imports[i].tls ? 0x16 : 0x10; /* STT_TLS or STT_NOTYPE */
         se[5] = 0;
         elf_put16(se + 6, 0);
         mx_put64(se + 8, 0);
@@ -2201,11 +2306,21 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
         const struct nlist_64 *sym = &obj->symbols[symid];
         uint8_t *se = file + dynsym_off + (1u + nimports + i) * 24u;
         mx_put32(se + 0, exp_name_off[i]);
-        se[4] = (uint8_t)(0x10 | (sym->n_sect == M_TEXT + 1 ? 2 : 1)); /* FUNC/Object */
-        se[5] = 0;
-        elf_put16(se + 6, sym->n_sect);
-        mx_put64(se + 8, mx_sym_value(obj, symid, sec_addr));
-        mx_put64(se + 16, 0);
+        if (sym->n_sect == M_TLS + 1 || sym->n_sect == M_TLV + 1) {
+            se[4] = 0x16; /* STB_GLOBAL | STT_TLS */
+            se[5] = 0;
+            elf_put16(se + 6, 1);
+            uint64_t val = sym->n_sect == M_TLS + 1 ? sym->n_value
+                                                    : (uint64_t)tls_tbss_base + sym->n_value;
+            mx_put64(se + 8, val);
+            mx_put64(se + 16, 0);
+        } else {
+            se[4] = (uint8_t)(0x10 | (sym->n_sect == M_TEXT + 1 ? 2 : 1)); /* FUNC/Object */
+            se[5] = 0;
+            elf_put16(se + 6, sym->n_sect);
+            mx_put64(se + 8, mx_sym_value(obj, symid, sec_addr));
+            mx_put64(se + 16, 0);
+        }
     }
     for (uint32_t i = 0; i < nvars; i++) {
         uint8_t *se = file + dynsym_off + (1u + nimports + nexports + i) * 24u;
@@ -2216,9 +2331,21 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
         mx_put64(se + 8, exvars_va + i * 8u);
         mx_put64(se + 16, 8);
     }
+    for (uint32_t i = 0; i < ntls_locals; i++) {
+        const struct nlist_64 *sym = &obj->symbols[local_tls_keys[i]];
+        uint8_t *se = file + dynsym_off + (tls_local_base + i) * 24u;
+        mx_put32(se + 0, local_tls_name_off[i]);
+        se[4] = 0x06; /* STB_LOCAL | STT_TLS */
+        se[5] = 0;
+        elf_put16(se + 6, 1);
+        uint64_t val = sym->n_sect == M_TLS + 1 ? sym->n_value
+                                                : (uint64_t)tls_tbss_base + sym->n_value;
+        mx_put64(se + 8, val);
+        mx_put64(se + 16, 0);
+    }
     uint32_t *buckets = calloc(nbucket, 4), *chains = calloc(nsyms, 4);
     if (!buckets || !chains) cf_die(0, "out of memory");
-    for (uint32_t idx = 1; idx < nsyms; idx++) {
+    for (uint32_t idx = 1; idx <= nglobal_syms; idx++) {
         const char *nm;
         if (idx <= nimports) {
             nm = imports[idx - 1].name;
@@ -2245,54 +2372,59 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
         mx_put32(file + hash_off + 8 + nbucket * 4 + i * 4, chains[i]);
     free(buckets); free(chains);
     uint32_t rela_idx = 0;
-    for (uint32_t i = 0; i < nimports; i++, rela_idx++) {
+    for (uint32_t i = 0; i < nimports; i++) {
+        /* OpenBSD ld.so has no dynamic TLS relocations; those GOT slots are
+         * filled statically (or remain zero for unresolved imports). */
+        if (openbsd_entry && imports[i].tls) continue;
         uint8_t *re = file + rela_off + rela_idx * 24u;
         mx_put64(re + 0, got_va + i * 8u);
-        mx_put64(re + 8, ((uint64_t)(i + 1) << 32) | 1025u); /* R_AARCH64_GLOB_DAT */
+        mx_put64(re + 8, ((uint64_t)(i + 1) << 32) |
+                         (imports[i].tls ? 1030u : 1025u)); /* TLS_TPREL64 or GLOB_DAT */
         mx_put64(re + 16, 0);
+        rela_idx++;
     }
-    for (uint32_t i = 0; i < nrelative; i++, rela_idx++) {
+    for (uint32_t i = 0; i < nrelative; i++) {
         uint8_t *re = file + rela_off + rela_idx * 24u;
         mx_put64(re + 0, rel_offset[i]);
         mx_put64(re + 8, 1027u); /* R_AARCH64_RELATIVE */
         mx_put64(re + 16, rel_addend[i]);
+        rela_idx++;
+    }
+    for (uint32_t i = 0; i < ntls_extra; i++) {
+        uint32_t key = tls_extra_keys[i];
+        if (openbsd_entry) {
+            const struct nlist_64 *sym = &obj->symbols[key];
+            uint64_t val = sym->n_sect == M_TLS + 1 ? sym->n_value
+                                                    : (uint64_t)tls_tbss_base + sym->n_value;
+            /* OpenBSD variant-1 executable TLS begins 16 bytes after TP. */
+            mx_put64(file + data_off_file + (nimports + i) * 8u, val + 16u);
+            continue;
+        }
+        uint8_t *re = file + rela_off + rela_idx * 24u;
+        mx_put64(re + 0, got_va + (nimports + i) * 8u);
+        mx_put64(re + 8, ((uint64_t)(uint32_t)key_dynsym[key] << 32) | 1030u);
+        mx_put64(re + 16, 0);
+        rela_idx++;
     }
 
     /* Dynamic table. */
     uint8_t *dyn = file + data_off_file + dynamic_rel;
-    uint64_t dynvals[11][2] = {
-        {1, needed_off},
-        {shared ? 14 : 4, shared ? soname_off : hash_va},
-        {4, hash_va}, {5, dynstr_va}, {6, dynsym_va},
-        {10, dynstr.len}, {11, 24}, {7, rela_va}, {8, rela_size},
-        {9, 24}, {0, 0},
-    };
-    unsigned ndyn = shared ? 11u : 10u;
-    if (shared) {
-        /* Keep DT_NEEDED, DT_SONAME, DT_HASH ... in order. */
-        dynvals[1][0] = 14; dynvals[1][1] = soname_off;
-        dynvals[2][0] = 4; dynvals[2][1] = hash_va;
-        dynvals[3][0] = 5; dynvals[3][1] = dynstr_va;
-        dynvals[4][0] = 6; dynvals[4][1] = dynsym_va;
-        dynvals[5][0] = 10; dynvals[5][1] = dynstr.len;
-        dynvals[6][0] = 11; dynvals[6][1] = 24;
-        dynvals[7][0] = 7; dynvals[7][1] = rela_va;
-        dynvals[8][0] = 8; dynvals[8][1] = rela_size;
-        dynvals[9][0] = 9; dynvals[9][1] = 24;
-        dynvals[10][0] = 0; dynvals[10][1] = 0;
-    } else {
-        for (unsigned i = 0; i < 11; i++) {
-            if (i < 10) dynvals[i][0] = i == 1 ? 4 : dynvals[i][0];
-        }
-        /* Rebuild the exact 10-entry executable table deterministically. */
-        uint64_t ev[10][2] = {
-            {1, needed_off}, {4, hash_va}, {5, dynstr_va}, {6, dynsym_va},
-            {10, dynstr.len}, {11, 24}, {7, rela_va}, {8, rela_size},
-            {9, 24}, {0, 0},
-        };
-        memcpy(dynvals, ev, sizeof(ev));
-        ndyn = 10;
+    uint64_t dynvals[12][2];
+    unsigned ndyn = 0;
+    dynvals[ndyn][0] = 1; dynvals[ndyn++][1] = needed_off;
+    if (shared) { dynvals[ndyn][0] = 14; dynvals[ndyn++][1] = soname_off; }
+    dynvals[ndyn][0] = 4; dynvals[ndyn++][1] = hash_va;
+    dynvals[ndyn][0] = 5; dynvals[ndyn++][1] = dynstr_va;
+    dynvals[ndyn][0] = 6; dynvals[ndyn++][1] = dynsym_va;
+    dynvals[ndyn][0] = 10; dynvals[ndyn++][1] = dynstr.len;
+    dynvals[ndyn][0] = 11; dynvals[ndyn++][1] = 24;
+    dynvals[ndyn][0] = 7; dynvals[ndyn++][1] = rela_va;
+    dynvals[ndyn][0] = 8; dynvals[ndyn++][1] = rela_size;
+    dynvals[ndyn][0] = 9; dynvals[ndyn++][1] = 24;
+    if (shared && (has_tls_block || has_tls_refs)) {
+        dynvals[ndyn][0] = 30; dynvals[ndyn++][1] = 0x10; /* DF_STATIC_TLS */
     }
+    dynvals[ndyn][0] = 0; dynvals[ndyn++][1] = 0;
     for (unsigned i = 0; i < ndyn; i++) {
         mx_put64(dyn + i * 16, dynvals[i][0]);
         mx_put64(dyn + i * 16 + 8, dynvals[i][1]);
@@ -2307,6 +2439,9 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
         elf_phdr(file + 64 + 2 * 56, 2, 6, data_off_file + dynamic_rel, dynamic_va,
                  dynamic_size, dynamic_size, 8);
         elf_phdr(file + 64 + 3 * 56, 0x6474e551u, 6, 0, 0, 0, 0, 16);
+        if (has_tls_block)
+            elf_phdr(file + 64 + 4 * 56, 7, 4, data_off_file + tls_rel, tls_va,
+                     tls_tdata_size, tls_memsz, tls_align);
     } else {
         unsigned pi = 0;
         if (note_size) {
@@ -2325,6 +2460,9 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
             elf_phdr(file + 64 + pi++ * 56, 4, 4, note_off, base + note_off,
                      note_size, note_size, 4);
         }
+        if (has_tls_block)
+            elf_phdr(file + 64 + pi++ * 56, 7, 4, data_off_file + tls_rel, tls_va,
+                     tls_tdata_size, tls_memsz, tls_align);
     }
     uint8_t *eh = file;
     static const uint8_t ident[16] = { 0x7f, 'E', 'L', 'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
@@ -2385,6 +2523,11 @@ done:
     free(file);
     free(sym_import);
     free(imports);
+    free(tls_slot);
+    free(tls_extra_keys);
+    free(key_dynsym);
+    free(local_tls_keys);
+    free(local_tls_name_off);
     free(name_off);
     free(exp_sym);
     free(exp_name_off);

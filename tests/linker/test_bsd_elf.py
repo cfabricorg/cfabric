@@ -48,6 +48,100 @@ def elf_info(data, loads):
     return interp, dyn, off
 
 
+def check_bsd_tls(td, target, arch, osname, env):
+    src = os.path.join(td, target + "_tls.c")
+    with open(src, "w") as f:
+        f.write("""_Thread_local int tls_init = 6;
+static _Thread_local int tls_zero;
+extern _Thread_local int tls_ext;
+int step(void) { tls_zero++; return ++tls_init; }
+int use_ext(void) { return ++tls_ext; }
+int main(void) { return step() == 7 ? 0 : 1; }
+""")
+    machine = {"x86_64": 62, "aarch64": 183, "riscv64": 243}[arch]
+    tlsrel = {"x86_64": 18, "aarch64": 1030, "riscv64": 11}[arch]
+    openbsd = osname == "openbsd"
+    def parse_image(path, expect_dynamic_tls):
+        b = open(path, "rb").read()
+        assert b[:5] == b"\x7fELF\x02" and struct.unpack_from("<H", b, 18)[0] == machine
+        phoff = struct.unpack_from("<Q", b, 32)[0]
+        phentsize, phnum = struct.unpack_from("<HH", b, 54)
+        loads, tls, dynamic = [], None, None
+        for i in range(phnum):
+            p_type, p_flags, p_offset, p_vaddr, _, p_filesz, p_memsz, p_align = \
+                struct.unpack_from("<IIQQQQQQ", b, phoff + i * phentsize)
+            if p_type == 1:
+                loads.append((p_flags, p_offset, p_vaddr, p_filesz, p_memsz))
+            elif p_type == 2:
+                dynamic = (p_offset, p_filesz)
+            elif p_type == 7:
+                tls = (p_offset, p_vaddr, p_filesz, p_memsz, p_align)
+        assert tls is not None, (target, "missing PT_TLS")
+        toff, tva, tfsz, tmsz, talign = tls
+        assert tfsz == 4 and tmsz >= 8 and talign >= 4, (target, tls)
+        assert any(v <= tva and tva + tfsz <= v + fsz for _, _, v, fsz, _ in loads)
+        assert any(v <= tva and tva + tmsz <= v + ms for _, _, v, _, ms in loads)
+        def v2o(addr):
+            for _, off, vaddr, filesz, _ in loads:
+                if vaddr <= addr < vaddr + filesz:
+                    return off + (addr - vaddr)
+            raise AssertionError(hex(addr))
+        doff, dsz = dynamic
+        dyn = {}
+        for i in range(0, dsz, 16):
+            tag, val = struct.unpack_from("<qQ", b, doff + i)
+            if tag == 0:
+                break
+            dyn[tag] = val
+        hash_off = v2o(dyn[4])
+        nchain = struct.unpack_from("<I", b, hash_off + 4)[0]
+        symtab = v2o(dyn[6]); strtab = v2o(dyn[5])
+        syms = {}
+        for idx in range(1, nchain):
+            st_name, st_info, _, st_shndx, st_value, st_size = \
+                struct.unpack_from("<IBBHQQ", b, symtab + idx * 24)
+            end = b.index(b"\0", strtab + st_name)
+            syms[b[strtab + st_name:end].decode()] = (st_info & 0xf, st_shndx, st_value, st_size)
+        assert syms.get("tls_init", (0,))[0] == 6 and syms["tls_init"][1] != 0, syms
+        assert syms.get("tls_ext", (0,))[0] == 6 and syms["tls_ext"][1] == 0, syms
+        rela = v2o(dyn[7]); relasz = dyn[8]
+        count = 0
+        for i in range(0, relasz, 24):
+            r_offset, r_info, _ = struct.unpack_from("<QQq", b, rela + i)
+            if (r_info & 0xffffffff) == tlsrel:
+                v2o(r_offset)
+                count += 1
+        if expect_dynamic_tls:
+            assert count >= 2, (target, count)
+        else:
+            # OpenBSD ld.so rejects/discards dynamic TLS relocations; its
+            # executables carry statically resolved TP-relative offsets.
+            assert count == 0, (target, count)
+        return b
+    for suffix, args in (("exe", ["--exe"]), ("so", ["-shared"])):
+        out = os.path.join(td, target + "_tls." + suffix)
+        r = subprocess.run([CF, "--target=" + target, *args, "-o", out, src],
+                           env=env, capture_output=True, text=True)
+        assert r.returncode == 0, (target, suffix, r.stderr)
+        b = parse_image(out, suffix == "so" or not openbsd)
+        if suffix == "so":
+            # DT_FLAGS -> DF_STATIC_TLS for shared libraries using IE TLS.
+            loads = []
+            _, dyn, off = elf_info(b, loads)
+            assert dyn.get(30, 0) & 0x10, (target, dyn)
+    obj = os.path.join(td, target + "_tls.o")
+    r = subprocess.run([CF, "--target=" + target, "-c", "-o", obj, src],
+                       env=env, capture_output=True, text=True)
+    assert r.returncode == 0, (target, "tls object", r.stderr)
+    ob = open(obj, "rb").read()
+    assert ob[:4] == b"\x7fELF" and b".tdata\0" in ob and b".tbss\0" in ob, target
+    linked = os.path.join(td, target + "_tls_linked")
+    r = subprocess.run([CF, "--target=" + target, "--link", "-o", linked, obj],
+                       env=env, capture_output=True, text=True)
+    assert r.returncode == 0, (target, "tls object link", r.stderr)
+    parse_image(linked, not openbsd)
+
+
 def main():
     if not os.path.exists(CF):
         print("[SKIP] cfabric not built")
@@ -135,6 +229,8 @@ def main():
                 assert name == libc
                 assert 14 in ldyn
 
+                check_bsd_tls(td, target, arch, osname, env)
+
                 # DWARF works on BSD images too.
                 dwarf = shutil.which("llvm-dwarfdump") or shutil.which("dwarfdump")
                 if dwarf:
@@ -147,6 +243,10 @@ def main():
                     assert r.returncode == 0, (target, r.stderr)
                     r = subprocess.run([dwarf, "--debug-line", dbg_exe], capture_output=True, text=True)
                     assert r.returncode == 0 and "main.c" in r.stdout, (target, r.stdout)
+        # RV64 BSD images carry the same TLS metadata/relocations; there is no
+        # RV64 BSD VM profile in this suite.
+        for osname in PROFILES:
+            check_bsd_tls(td, f"riscv64-{osname}", "riscv64", osname, env)
     print("[PASS] self-contained BSD ELF executables and shared libraries")
     return 0
 
