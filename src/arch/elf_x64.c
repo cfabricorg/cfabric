@@ -118,10 +118,33 @@ int cf_x64_write_elf_executable(const char *path) {
     uint64_t const_va = EX_BASE + const_off;
 
     /* Dynamic strings, symbols, hash and relocations. */
-    size_t dynstr_cap = 64 + (size_t)nimports * (CF_IDENT_SIZE + 4);
+    uint32_t export_cap = g_cf.core_count + g_cf.global_count + 1;
+    char (*exp_name)[CF_IDENT_SIZE + 2] = calloc(export_cap, sizeof(*exp_name));
+    uint8_t *exp_is_code = calloc(export_cap, 1);
+    uint32_t *exp_core = calloc(export_cap, sizeof(uint32_t));
+    uint32_t *exp_global = calloc(export_cap, sizeof(uint32_t));
+    uint32_t nexports = 0;
+    if (!exp_name || !exp_is_code || !exp_core || !exp_global) cf_die(0, "out of memory");
+    for (uint32_t i = 0; i < g_cf.core_count; i++) {
+        const IPCore *core = &g_cf.cores[i];
+        if (!core->is_defined || core->is_static || core->jit_offset >= g_cf.jit_len) continue;
+        if (!strncmp(core->name, "__cf_", 5)) continue;
+        snprintf(exp_name[nexports], CF_IDENT_SIZE + 2, "%s", core->name);
+        exp_is_code[nexports] = 1;
+        exp_core[nexports++] = i;
+    }
+    for (uint32_t i = 0; i < g_cf.global_count; i++) {
+        const GlobalVar *var = &g_cf.globals[i];
+        if (var->replacement || var->is_static || !strncmp(var->name, "__cf_", 5)) continue;
+        snprintf(exp_name[nexports], CF_IDENT_SIZE + 2, "%s", var->name);
+        exp_is_code[nexports] = 0;
+        exp_global[nexports++] = i;
+    }
+    size_t dynstr_cap = 64 + (size_t)(nimports + nexports) * (CF_IDENT_SIZE + 4);
     uint8_t *dynstr = calloc(1, dynstr_cap);
     uint32_t *name_off = calloc(nimports ? nimports : 1, sizeof(*name_off));
-    if (!dynstr || !name_off) cf_die(0, "out of memory");
+    uint32_t *exp_name_off = calloc(nexports ? nexports : 1, sizeof(*exp_name_off));
+    if (!dynstr || !name_off || !exp_name_off) cf_die(0, "out of memory");
     uint32_t dynstr_len = 1; /* leading NUL */
     uint32_t needed_off = dynstr_len;
     const char *libc_name = cf_elf_libc_soname();
@@ -133,6 +156,13 @@ int cf_x64_write_elf_executable(const char *path) {
         size_t n = strlen(s_ex_imports[i].name) + 1;
         if (dynstr_len + n > dynstr_cap) cf_die(0, "ELF string table overflow");
         memcpy(dynstr + dynstr_len, s_ex_imports[i].name, n);
+        dynstr_len += (uint32_t)n;
+    }
+    for (uint32_t i = 0; i < nexports; i++) {
+        exp_name_off[i] = dynstr_len;
+        size_t n = strlen(exp_name[i]) + 1;
+        if (dynstr_len + n > dynstr_cap) cf_die(0, "ELF string table overflow");
+        memcpy(dynstr + dynstr_len, exp_name[i], n);
         dynstr_len += (uint32_t)n;
     }
     uint32_t nvars = freebsd_entry ? 2u :
@@ -148,9 +178,9 @@ int cf_x64_write_elf_executable(const char *path) {
     }
     uint32_t dynstr_off = ex_align(const_off + const_size, 8);
     uint32_t dynsym_off = ex_align(dynstr_off + dynstr_len, 8);
-    uint32_t nsyms = nimports + 1 + nvars;
+    uint32_t nsyms = nimports + nexports + nvars + 1;
     uint32_t dynsym_size = nsyms * 24u;
-    uint32_t nbucket = (nimports + nvars) ? nimports + nvars : 1;
+    uint32_t nbucket = (nimports + nexports + nvars) ? nimports + nexports + nvars : 1;
     uint32_t hash_off = ex_align(dynsym_off + dynsym_size, 8);
     uint32_t hash_size = 8u + nbucket * 4u + nsyms * 4u;
     uint32_t rela_off = ex_align(hash_off + hash_size, 8);
@@ -450,8 +480,19 @@ int cf_x64_write_elf_executable(const char *path) {
         se[4] = 0x10; /* STB_GLOBAL | STT_NOTYPE */
         ex_put16(se + 6, 0);
     }
-    for (uint32_t i = 0; i < nvars; i++) {
+    for (uint32_t i = 0; i < nexports; i++) {
         uint8_t *se = file + dynsym_off + (1u + nimports + i) * 24u;
+        ex_put32(se + 0, exp_name_off[i]);
+        se[4] = (uint8_t)(0x10 | (exp_is_code[i] ? 2 : 1));
+        ex_put16(se + 6, 1);
+        uint64_t value = exp_is_code[i]
+            ? code_va + g_cf.cores[exp_core[i]].jit_offset
+            : globals_va + g_cf.globals[exp_global[i]].data_off;
+        ex_put64(se + 8, value);
+        ex_put64(se + 16, 0);
+    }
+    for (uint32_t i = 0; i < nvars; i++) {
+        uint8_t *se = file + dynsym_off + (1u + nimports + nexports + i) * 24u;
         ex_put32(se + 0, var_name_off[i]);
         se[4] = 0x11; /* STB_GLOBAL | STT_OBJECT */
         ex_put16(se + 6, 1);
@@ -461,9 +502,10 @@ int cf_x64_write_elf_executable(const char *path) {
     /* SysV hash. */
     uint32_t *buckets = calloc(nbucket, 4), *chains = calloc(nsyms, 4);
     if (!buckets || !chains) cf_die(0, "out of memory");
-    for (uint32_t idx = 1; idx <= nimports + nvars; idx++) {
+    for (uint32_t idx = 1; idx < nsyms; idx++) {
         const char *symname = idx <= nimports ? s_ex_imports[idx - 1].name
-                                               : var_names[idx - 1 - nimports];
+            : idx <= nimports + nexports ? exp_name[idx - 1 - nimports]
+            : var_names[idx - 1 - nimports - nexports];
         uint32_t h = 0;
         for (const char *q = symname; *q; q++) {
             h = (h << 4) + (uint8_t)*q;
@@ -555,7 +597,8 @@ int cf_x64_write_elf_executable(const char *path) {
               fclose(out) == 0;
     if (ok && debug_split)
         ok = cf_dwarf_elf_companion(dpath, &dw, true, false, 62, 2, text_va, text_sec_end) == 0;
-    free(file); free(dynstr); free(name_off);
+    free(file); free(dynstr); free(name_off); free(exp_name_off);
+    free(exp_name); free(exp_is_code); free(exp_core); free(exp_global);
     if (debug) cf_dwarf_free(&dw);
     if (!ok) {
         fprintf(stderr, "cfabric: cannot write '%s'\n", path);

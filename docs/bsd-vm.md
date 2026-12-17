@@ -8,7 +8,12 @@ further and boots each image on a real BSD system under QEMU, then runs:
 
 - a single-TU executable that calls `printf`,
 - a multi-TU `--link` executable,
-- a `--link -shared` library loaded with `dlopen`/`dlsym`.
+- a `.o` object round trip (`-c` each TU, then `--link a.o b.o`),
+- a `-g` executable and a `--gc-functions` executable,
+- a richer libc/global-pointer program (`malloc`, `qsort`, `strcpy`),
+- a `--link -shared` library loaded with `dlopen`/`dlsym`, including a symbol
+  interposed from the main executable (`host_hook` defined in the client and
+  called by the shared library).
 
 Coverage:
 

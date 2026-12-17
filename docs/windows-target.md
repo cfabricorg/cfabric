@@ -1,9 +1,10 @@
-# Windows x64 target
+# Windows targets
 
-CFabric cross-compiles **x86-64 Windows** (`PE32+`) from macOS or Linux. The
-compiler itself remains a POSIX host tool; this target is output-only, so
-Windows executables are validated with `llvm-readobj` and (when available)
-executed under Wine.
+CFabric cross-compiles **x86-64 Windows** (`PE32+`), **ARM64 Windows**
+(`PE32+`) and **IA-32 Windows** (`PE32`) from macOS or Linux. The compiler
+itself remains a POSIX host tool; these targets are output-only, so Windows
+images and objects are validated with `llvm-readobj` and, when a matching
+runner is available, executed under Wine.
 
 ```sh
 # Single translation unit -> PE32+ console executable
@@ -14,6 +15,10 @@ executed under Wine.
 
 # Separate compilation + in-process link -> one PE image
 ./cfabric --target=x86_64-windows --link -o app.exe a.c b.c
+
+# Cross-architecture targets
+./cfabric --target=aarch64-windows --exe -o hello-arm64.exe hello.c
+./cfabric --target=i386-windows --exe -o hello-i386.exe hello.c
 ```
 
 `--os=windows` is equivalent when combined with `--arch=x64`. The default
@@ -78,7 +83,14 @@ This switch only changes the import library selected in the generated image.
 
 ## Limitations
 
-- Windows x64 only; IA-32/`PE32` is not a supported target.
+- Only PE/COFF executable, DLL and relocatable-object output is supported for
+  Windows; CFabric itself still runs on a POSIX host, not as a native
+  `cfabric.exe`.
+- ARM64 Windows images are covered by structural PE/COFF tests on the POSIX
+  hosts (there is no practical Windows ARM64 user-mode runner in this test
+  environment). IA-32 images are additionally executed under Wine when the
+  installed Wine provides 32-bit/WoW64 support; otherwise those execution
+  checks skip cleanly after the structural checks pass.
 - `cfabric.exe` is not a supported host. This is a cross-compilation target.
 - Fixed image base (`0x140000000`) with ASLR disabled; there is no base
   relocation table.
@@ -100,8 +112,21 @@ This switch only changes the import library selected in the generated image.
 make test-windows
 ```
 
-The suite always checks PE/COFF structure with `llvm-readobj`. If `wine` is
-installed it also executes the generated programs. The tests cover varargs,
-mixed integer/FP arguments, globals and initializers, qsort callbacks, heap
-allocation, large stack frames, the LLP64 data model, COFF objects and a
-two-TU `--link` build.
+`make test-windows` runs `tests/linker/test_windows_target.py` (x86-64) and
+`tests/linker/test_windows_other_targets.py` (ARM64 and IA-32). The suites
+always check PE/COFF structure with `llvm-readobj`:
+
+- **x86-64**: varargs, mixed integer/FP arguments, globals and initializers,
+  qsort callbacks, heap allocation, large stack frames, COFF objects, a
+  two-TU `--link` build, and DLL host execution under Wine when available.
+- **ARM64**: `--exe`, `-shared` DLL exports, `-c` COFF relocations/symbols and
+  two-TU `--link` structure.
+- **IA-32**: `--exe`, `-shared` DLL exports and base relocations, `-c` COFF
+  relocations/symbols, two-TU `--link`, and Wine execution of executables and a
+  `LoadLibraryA`/`GetProcAddress` DLL host when Wine supports WoW64. If the
+  available `wine`/`wine64` cannot run 32-bit images, the script reports a
+  structure-only skip for execution instead of failing the structural gate.
+
+There is no automated Windows ARM64 runtime boot in the default suite: the
+ARM64 checks validate the PE32+/COFF layout and imports/exports structurally,
+and the test output explicitly reports that execution was skipped.

@@ -286,6 +286,268 @@ static int x64_def_cmp(const void *a, const void *b) {
     return strcmp(((const X64Export *)a)->name, ((const X64Export *)b)->name);
 }
 
+/* --- Read a CFabric-generated x86-64 ELF relocatable object ------------ */
+typedef struct {
+    uint8_t space;      /* 0 code, 1 data, 2 rodata, 3 undefined, 4 ignored */
+    uint8_t is_code, is_global, is_var;
+    uint32_t off;
+    const char *name;
+} X64ObjSym;
+
+static uint16_t x64rd16(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; }
+static uint32_t x64rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+static uint64_t x64rd64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
+
+static const char *x64_obj_shname(const uint8_t *file, uint64_t shoff, uint16_t shentsize,
+                                  uint32_t idx, uint32_t shstr_off, uint64_t shstr_size) {
+    const uint8_t *sh = file + shoff + (uint64_t)idx * shentsize;
+    uint32_t name = x64rd32(sh + 0);
+    if (name >= shstr_size) return "";
+    return (const char *)(file + shstr_off + name);
+}
+
+static int x64_load_elf_object(X64Agg *agg, const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) { fprintf(stderr, "cfabric: cannot open '%s'\n", path); return 1; }
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 1; }
+    long lsize = ftell(f);
+    if (lsize < 64 || fseek(f, 0, SEEK_SET) != 0) { fclose(f); return 1; }
+    size_t fsize = (size_t)lsize;
+    uint8_t *file = malloc(fsize);
+    if (!file || fread(file, 1, fsize, f) != fsize) { fclose(f); free(file); return 1; }
+    fclose(f);
+    if (memcmp(file, "\x7f""ELF", 4) != 0 || file[4] != 2 || file[5] != 1 ||
+        x64rd16(file + 16) != 1 || x64rd16(file + 18) != 62) {
+        fprintf(stderr, "cfabric: '%s' is not an x86-64 ELF relocatable object\n", path);
+        free(file); return 1;
+    }
+    uint64_t shoff = x64rd64(file + 40);
+    uint16_t shentsize = x64rd16(file + 58), shnum = x64rd16(file + 60), shstrndx = x64rd16(file + 62);
+    if (!shoff || shentsize < 64 || shoff + (uint64_t)shnum * shentsize > fsize) {
+        fprintf(stderr, "cfabric: malformed ELF object '%s'\n", path);
+        free(file); return 1;
+    }
+    const uint8_t *shstr = file + shoff + (uint64_t)shstrndx * shentsize;
+    uint32_t shstr_off = (uint32_t)x64rd64(shstr + 24);
+    uint64_t shstr_size = x64rd64(shstr + 32);
+    int text_sec = -1, ro_sec = -1, data_sec = -1, bss_sec = -1;
+    int rtext_sec = -1, rdata_sec = -1, sym_sec = -1, str_sec = -1;
+    for (uint32_t i = 0; i < shnum; i++) {
+        const char *name = x64_obj_shname(file, shoff, shentsize, i, shstr_off, shstr_size);
+        if (!strcmp(name, ".text")) text_sec = (int)i;
+        else if (!strcmp(name, ".rodata")) ro_sec = (int)i;
+        else if (!strcmp(name, ".data")) data_sec = (int)i;
+        else if (!strcmp(name, ".bss")) bss_sec = (int)i;
+        else if (!strcmp(name, ".rela.text")) rtext_sec = (int)i;
+        else if (!strcmp(name, ".rela.data")) rdata_sec = (int)i;
+        else if (!strcmp(name, ".symtab")) sym_sec = (int)i;
+        else if (!strcmp(name, ".strtab")) str_sec = (int)i;
+    }
+    if (text_sec < 0 || data_sec < 0 || sym_sec < 0 || str_sec < 0) {
+        fprintf(stderr, "cfabric: '%s' has no .text/.data/.symtab sections\n", path);
+        free(file); return 1;
+    }
+    #define X64_SH(i_) (file + shoff + (uint64_t)(i_) * shentsize)
+    uint32_t text_off = (uint32_t)x64rd64(X64_SH(text_sec) + 24);
+    uint32_t text_size = (uint32_t)x64rd64(X64_SH(text_sec) + 32);
+    uint32_t ro_off = ro_sec >= 0 ? (uint32_t)x64rd64(X64_SH(ro_sec) + 24) : 0;
+    uint32_t ro_size = ro_sec >= 0 ? (uint32_t)x64rd64(X64_SH(ro_sec) + 32) : 0;
+    uint32_t data_off = (uint32_t)x64rd64(X64_SH(data_sec) + 24);
+    uint32_t data_size = (uint32_t)x64rd64(X64_SH(data_sec) + 32);
+    uint32_t bss_size = bss_sec >= 0 ? (uint32_t)x64rd64(X64_SH(bss_sec) + 32) : 0;
+    if (text_off + text_size > fsize || data_off + data_size > fsize ||
+        ro_off + ro_size > fsize) {
+        fprintf(stderr, "cfabric: truncated ELF object '%s'\n", path);
+        free(file); return 1;
+    }
+    uint8_t zeros[16] = {0};
+    uint32_t pad = x64align(agg->code_len, 16) - agg->code_len;
+    if (pad) x64append(&agg->code, &agg->code_len, &agg->code_cap, zeros, pad);
+    uint32_t code_base = agg->code_len;
+    x64append(&agg->code, &agg->code_len, &agg->code_cap, file + text_off, text_size);
+    pad = x64align(agg->data_len, 8) - agg->data_len;
+    if (pad) x64append(&agg->data, &agg->data_len, &agg->data_cap, zeros, pad);
+    uint32_t data_base = agg->data_len;
+    if (data_size) x64append(&agg->data, &agg->data_len, &agg->data_cap, file + data_off, data_size);
+    uint32_t bss_base = agg->data_len;
+    if (bss_size) {
+        while (bss_size > 0) {
+            uint32_t n = bss_size > sizeof(zeros) ? (uint32_t)sizeof(zeros) : bss_size;
+            x64append(&agg->data, &agg->data_len, &agg->data_cap, zeros, n);
+            bss_size -= n;
+        }
+    }
+    if (ro_size) x64append(&agg->str, &agg->str_len, &agg->str_cap, file + ro_off, ro_size);
+    uint32_t str_base = agg->str_len - ro_size;
+
+    uint32_t sym_off = (uint32_t)x64rd64(X64_SH(sym_sec) + 24);
+    uint32_t sym_size = (uint32_t)x64rd64(X64_SH(sym_sec) + 32);
+    uint32_t str_off = (uint32_t)x64rd64(X64_SH(str_sec) + 24);
+    uint32_t str_size = (uint32_t)x64rd64(X64_SH(str_sec) + 32);
+    uint32_t sym_count = sym_size / 24u;
+    X64ObjSym *objs = calloc(sym_count ? sym_count : 1, sizeof(*objs));
+    if (!objs) cf_die(0, "out of memory");
+    for (uint32_t i = 0; i < sym_count; i++) {
+        const uint8_t *se = file + sym_off + (uint64_t)i * 24u;
+        uint32_t st_name = x64rd32(se + 0);
+        uint8_t info = se[4];
+        uint16_t shndx = x64rd16(se + 6);
+        uint64_t value = x64rd64(se + 8);
+        const char *name = st_name < str_size ? (const char *)(file + str_off + st_name) : "";
+        objs[i].name = name;
+        objs[i].is_var = (info & 0xf) == 1;
+        objs[i].is_global = (info >> 4) != 0;
+        objs[i].space = 4;
+        if (shndx == 0) {
+            objs[i].space = 3;
+        } else if ((int)shndx == text_sec) {
+            objs[i].space = 0; objs[i].is_code = 1; objs[i].off = code_base + (uint32_t)value;
+        } else if ((int)shndx == data_sec) {
+            objs[i].space = 1; objs[i].off = data_base + (uint32_t)value;
+        } else if ((int)shndx == bss_sec) {
+            objs[i].space = 1; objs[i].off = bss_base + (uint32_t)value;
+        } else if ((int)shndx == ro_sec) {
+            objs[i].space = 2; objs[i].off = str_base + (uint32_t)value;
+        }
+        if (objs[i].space != 4 && shndx != 0 && !objs[i].is_global && (info & 0xf) == 3) {
+            objs[i].space = 4; /* SECTION symbol: handled through the section map */
+        }
+        if (shndx != 0 && objs[i].is_global && objs[i].name[0] && objs[i].space != 4 &&
+            objs[i].space != 2) {
+            X64Sym s;
+            memset(&s, 0, sizeof(s));
+            s.name = x64strdup(objs[i].name);
+            s.is_code = objs[i].is_code;
+            s.is_static = 0;
+            s.is_export = 1;
+            s.offset = objs[i].off;
+            agg->sym = x64grow(agg->sym, &agg->sym_cap, agg->nsym + 1, sizeof(*agg->sym));
+            agg->sym[agg->nsym++] = s;
+            if (objs[i].space == 0 && !strcmp(objs[i].name, "main")) {
+                agg->main_off = objs[i].off;
+                agg->has_main = true;
+            }
+        }
+    }
+    #define X64_OBJ_SYM(symidx_) ((symidx_) < sym_count ? &objs[(symidx_)] : NULL)
+    /* Section symbols need section-based relocations; look them up by shndx. */
+    uint32_t *sym_sec_map = calloc(sym_count ? sym_count : 1, sizeof(*sym_sec_map));
+    if (!sym_sec_map) cf_die(0, "out of memory");
+    for (uint32_t i = 0; i < sym_count; i++) {
+        const uint8_t *se = file + sym_off + (uint64_t)i * 24u;
+        uint16_t shndx = x64rd16(se + 6);
+        if ((int)shndx == text_sec) sym_sec_map[i] = code_base;
+        else if ((int)shndx == data_sec) sym_sec_map[i] = data_base;
+        else if ((int)shndx == bss_sec) sym_sec_map[i] = bss_base;
+        else if ((int)shndx == ro_sec) sym_sec_map[i] = str_base;
+        else sym_sec_map[i] = UINT32_MAX;
+    }
+    if (rtext_sec >= 0) {
+        uint32_t roff = (uint32_t)x64rd64(X64_SH(rtext_sec) + 24);
+        uint32_t rsize = (uint32_t)x64rd64(X64_SH(rtext_sec) + 32);
+        for (uint32_t off = 0; off + 24 <= rsize; off += 24) {
+            const uint8_t *re = file + roff + off;
+            uint64_t r_offset = x64rd64(re + 0);
+            uint64_t r_info = x64rd64(re + 8);
+            int64_t r_addend = (int64_t)x64rd64(re + 16);
+            uint32_t symidx = (uint32_t)(r_info >> 32);
+            uint32_t type = (uint32_t)r_info;
+            if (symidx >= sym_count || r_offset < 3 ||
+                (type != 2 && type != 4 && type != 9)) {
+                fprintf(stderr, "cfabric: unsupported relocation in '%s'\n", path);
+                free(sym_sec_map); free(objs); free(file); return 1;
+            }
+            uint32_t ref_off = code_base + (uint32_t)r_offset - 3u;
+            if (ref_off + 7u > agg->code_len) {
+                fprintf(stderr, "cfabric: bad text relocation in '%s'\n", path);
+                free(sym_sec_map); free(objs); free(file); return 1;
+            }
+            X64Ref ref;
+            memset(&ref, 0, sizeof(ref));
+            ref.off = ref_off;
+            X64ObjSym *os = &objs[symidx];
+            uint16_t shndx = x64rd16(file + sym_off + (uint64_t)symidx * 24u + 6);
+            if (shndx == 0) {
+                ref.space = 3;
+                ref.name = x64strdup(os->name);
+                ref.is_var = os->is_var;
+            } else if (sym_sec_map[symidx] != UINT32_MAX) {
+                uint32_t base_off = sym_sec_map[symidx];
+                if (os->space == 4) {
+                    /* SECTION symbol: derive its space from the section index. */
+                    if ((int)shndx == text_sec) ref.space = 0;
+                    else if ((int)shndx == data_sec || (int)shndx == bss_sec) ref.space = 1;
+                    else if ((int)shndx == ro_sec) ref.space = 2;
+                    uint32_t st_value = (uint32_t)x64rd64(file + sym_off + (uint64_t)symidx * 24u + 8);
+                    ref.target = (uint32_t)((int64_t)base_off + st_value + r_addend + 4);
+                } else {
+                    ref.space = os->space;
+                    ref.target = (uint32_t)((int64_t)os->off + r_addend + 4);
+                }
+            } else {
+                continue;
+            }
+            agg->refs = x64grow(agg->refs, &agg->ref_cap, agg->nref + 1, sizeof(*agg->refs));
+            agg->refs[agg->nref++] = ref;
+        }
+    }
+    if (rdata_sec >= 0) {
+        uint32_t roff = (uint32_t)x64rd64(X64_SH(rdata_sec) + 24);
+        uint32_t rsize = (uint32_t)x64rd64(X64_SH(rdata_sec) + 32);
+        for (uint32_t off = 0; off + 24 <= rsize; off += 24) {
+            const uint8_t *re = file + roff + off;
+            uint64_t r_offset = x64rd64(re + 0);
+            uint64_t r_info = x64rd64(re + 8);
+            int64_t r_addend = (int64_t)x64rd64(re + 16);
+            uint32_t symidx = (uint32_t)(r_info >> 32);
+            uint32_t type = (uint32_t)r_info;
+            if (symidx >= sym_count ||
+                (type != 1 && type != 10 && type != 11)) {
+                fprintf(stderr, "cfabric: unsupported data relocation in '%s'\n", path);
+                free(sym_sec_map); free(objs); free(file); return 1;
+            }
+            uint32_t width = type == 1 ? 8u : 4u;
+            X64Ptr p;
+            memset(&p, 0, sizeof(p));
+            p.off = data_base + (uint32_t)r_offset;
+            p.width = (uint8_t)width;
+            uint16_t shndx = x64rd16(file + sym_off + (uint64_t)symidx * 24u + 6);
+            X64ObjSym *os = &objs[symidx];
+            if (shndx == 0) {
+                p.space = 3;
+                p.name = x64strdup(os->name);
+                p.is_var = os->is_var;
+            } else if (sym_sec_map[symidx] != UINT32_MAX) {
+                if (os->space == 4) {
+                    if ((int)shndx == text_sec) p.space = 0;
+                    else if ((int)shndx == data_sec || (int)shndx == bss_sec) p.space = 1;
+                    else if ((int)shndx == ro_sec) p.space = 2;
+                    uint32_t st_value = (uint32_t)x64rd64(file + sym_off + (uint64_t)symidx * 24u + 8);
+                    p.target = sym_sec_map[symidx] + st_value;
+                } else {
+                    p.space = os->space;
+                    p.target = os->off;
+                }
+            } else {
+                continue;
+            }
+            if (r_addend == 0 && width == 8 && r_offset + 8 <= data_size) {
+                uint64_t field = x64rd64(file + data_off + (size_t)r_offset);
+                if (field) r_addend = (int64_t)field;
+            }
+            p.addend = r_addend;
+            agg->ptr = x64grow(agg->ptr, &agg->ptr_cap, agg->nptr + 1, sizeof(*agg->ptr));
+            agg->ptr[agg->nptr++] = p;
+        }
+    }
+    #undef X64_SH
+    #undef X64_OBJ_SYM
+    free(sym_sec_map);
+    free(objs);
+    free(file);
+    return 0;
+}
+
 static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char *soname) {
     if (!shared && !agg->has_main) {
         fprintf(stderr, "cfabric: --exe requires main()\n");
@@ -361,21 +623,19 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
             }
         }
     }
-    if (shared) {
-        for (uint32_t i = 0; i < agg->nsym; i++) {
-            if (!agg->sym[i].is_export || agg->sym[i].is_static) continue;
-            if (!strncmp(agg->sym[i].name, "cf.", 3) || !strncmp(agg->sym[i].name, ".L", 2)) continue;
-            bool dup = false;
-            for (uint32_t j = 0; j < nexports; j++)
-                if (!strcmp(exports[j].name, agg->sym[i].name)) dup = true;
-            if (dup) continue;
-            snprintf(exports[nexports].name, sizeof(exports[nexports].name), "%s", agg->sym[i].name);
-            exports[nexports].is_code = agg->sym[i].is_code;
-            exports[nexports].offset = agg->sym[i].offset;
-            nexports++;
-        }
-        qsort(exports, nexports, sizeof(*exports), x64_def_cmp);
+    for (uint32_t i = 0; i < agg->nsym; i++) {
+        if (!agg->sym[i].is_export || agg->sym[i].is_static) continue;
+        if (!strncmp(agg->sym[i].name, "cf.", 3) || !strncmp(agg->sym[i].name, ".L", 2)) continue;
+        bool dup = false;
+        for (uint32_t j = 0; j < nexports; j++)
+            if (!strcmp(exports[j].name, agg->sym[i].name)) dup = true;
+        if (dup) continue;
+        snprintf(exports[nexports].name, sizeof(exports[nexports].name), "%s", agg->sym[i].name);
+        exports[nexports].is_code = agg->sym[i].is_code;
+        exports[nexports].offset = agg->sym[i].offset;
+        nexports++;
     }
+    qsort(exports, nexports, sizeof(*exports), x64_def_cmp);
 
     const char *libc_name = cf_elf_libc_soname();
     const char *soname_s = soname && *soname ? soname : "libcfabric.so";
@@ -903,9 +1163,18 @@ int cf_x64_link_elf_files(const char *const *paths, int count, const char *out_p
     g_cf.cli_flags |= CLI_HOSTED_OBJ;
     for (int i = 0; i < count; i++) {
         size_t n = strlen(paths[i]);
+        if (n >= 2 && (!strcmp(paths[i] + n - 2, ".o") || !strcmp(paths[i] + n - 2, ".a"))) {
+            if (!strcmp(paths[i] + n - 2, ".a")) {
+                cf_die(0, "archives are not supported in self-contained linking ('%s')", paths[i]);
+            }
+            if (x64_load_elf_object(&agg, paths[i])) {
+                x64_free_agg(&agg); g_cf.cli_flags = saved; return 1;
+            }
+            continue;
+        }
         if (!((n >= 2 && !strcmp(paths[i] + n - 2, ".c")) ||
               (n >= 2 && !strcmp(paths[i] + n - 2, ".i"))))
-            cf_die(0, "self-contained linking supports C sources only ('%s')", paths[i]);
+            cf_die(0, "self-contained linking supports C sources or CFabric .o objects ('%s')", paths[i]);
         const char *src = cf_load_source(paths[i]);
         if (!src) { fprintf(stderr, "%s\n", g_cf.last_err); x64_free_agg(&agg); g_cf.cli_flags = saved; return 1; }
         cf_frontend_compile(CF_LANG_C, src, paths[i]);

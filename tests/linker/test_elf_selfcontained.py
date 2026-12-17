@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Self-contained Linux AArch64 ELF64 executable writer (structural checks)."""
+"""Self-contained Linux ELF64/ELF32 executable writers (structural checks)."""
 import os
 import shutil
 import struct
@@ -36,15 +36,17 @@ int main(int argc, char **argv) {
     cases = [
         ("aarch64-linux", 183, "/lib/ld-linux-aarch64.so.1", 1025),
         ("x86_64-linux", 62, "/lib64/ld-linux-x86-64.so.2", 6),
+        ("riscv64-linux", 243, "/lib/ld-linux-riscv64-lp64d.so.1", 2),
     ]
     for target, machine, interp_want, reloc_type in cases:
         check_target(target, machine, interp_want, reloc_type, source)
-        check_debug_target(target)
+        if machine != 243:
+            check_debug_target(target)
     check_x64_object()
     check_rv64_object()
     check_i386_hosted()
     check_elf32_hosted()
-    print("[PASS] self-contained Linux ELF64 executables (aarch64, x86_64)")
+    print("[PASS] self-contained Linux ELF64 executables (aarch64, x86_64, riscv64)")
     return 0
 
 

@@ -1269,6 +1269,7 @@ static inline const char *cf_elf_interp_path(void) {
     case CF_OS_DRAGONFLY: return "/libexec/ld-elf.so.2";
     default:
         if (g_cf.target_arch == ARCH_ARM64) return "/lib/ld-linux-aarch64.so.1";
+        if (g_cf.target_arch == ARCH_RV64) return "/lib/ld-linux-riscv64-lp64d.so.1";
         if (g_cf.target_arch == ARCH_X86) return "/lib/ld-linux.so.2";
         if (g_cf.target_arch == ARCH_ARM32) return "/lib/ld-linux-armhf.so.3";
         if (g_cf.target_arch == ARCH_RV32) return "/lib/ld-linux-riscv32-ilp32d.so.1";
@@ -1804,6 +1805,10 @@ uint32_t cf_x64_fixup_count(void);
 uint32_t cf_x64_label_offset(uint32_t id);
 uint32_t cf_rv64_label_offset(uint32_t id);
 int      cf_rv64_write_elf_object(const char *path);
+int      cf_rv64_write_elf_executable(const char *path);
+int      cf_rv64_write_elf_shared(const char *path, const char *soname);
+int      cf_rv64_link_files(const char *const *paths, int count, const char *out_path,
+                            bool shared);
 void     cf_x64_fixup_get(uint32_t index, uint32_t *patch_off, uint32_t *kind,
                           uint32_t *target_id);
 void     cf_x64_patch_image(uint64_t text_va, uint64_t data_va, uint64_t string_va,

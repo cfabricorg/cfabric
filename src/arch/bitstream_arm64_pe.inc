@@ -649,7 +649,7 @@ int cf_arm64_link_pe_files(const char *const *paths, int count, const char *out_
                            bool shared) {
     MachObject acc;
     CfDwarf dbg;
-    if (mx_merge_compile_files(paths, count, &acc, &dbg)) return 1;
+    if (mx_merge_compile_files(paths, count, &acc, &dbg, false)) return 1;
     int rc = arm_pe_write_object(&acc, out_path, shared);
     if (g_cf.cli_flags & CLI_DEBUG) cf_dwarf_free(&dbg);
     mx_merge_free(&acc);

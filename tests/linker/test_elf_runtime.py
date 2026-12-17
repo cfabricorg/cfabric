@@ -20,6 +20,8 @@ import urllib.request
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 CF = os.path.join(ROOT, "cfabric")
 BASE = "https://dl-cdn.alpinelinux.org/alpine/v3.22/releases"
+RISCV64_KERNEL_URL = ("https://deb.debian.org/debian/dists/trixie/main/installer-riscv64/"
+                      "current/images/netboot/debian-installer/riscv64/linux")
 CACHE = os.path.join(ROOT, "build", "elfvm")
 
 TEST_C = r'''
@@ -64,11 +66,13 @@ def fetch(url, dest):
 def prepare(arch):
     d = os.path.join(CACHE, arch)
     os.makedirs(d, exist_ok=True)
-    kernel = os.path.join(d, "vmlinuz-virt")
+    kernel = os.path.join(d, "linux" if arch == "riscv64" else "vmlinuz-virt")
     rootfs = os.path.join(d, "rootfs")
     marker = os.path.join(rootfs, ".prepared")
     if not os.path.exists(marker):
-        if arch in ("x86", "armv7"):
+        if arch == "riscv64":
+            fetch(RISCV64_KERNEL_URL, kernel)
+        elif arch in ("x86", "armv7"):
             fetch(f"{BASE}/{arch}/netboot/vmlinuz-lts", kernel)
         else:
             fetch(f"{BASE}/{arch}/netboot/vmlinuz-virt", kernel)
@@ -87,6 +91,10 @@ def prepare(arch):
         elif arch == "armv7":
             os.symlink("/lib/ld-musl-armhf.so.1", os.path.join(rootfs, "lib/ld-linux-armhf.so.3"))
             os.symlink("/lib/libc.musl-armhf.so.1", os.path.join(rootfs, "lib/libc.so.6"))
+        elif arch == "riscv64":
+            os.symlink("/lib/ld-musl-riscv64.so.1",
+                       os.path.join(rootfs, "lib/ld-linux-riscv64-lp64d.so.1"))
+            os.symlink("/lib/libc.musl-riscv64.so.1", os.path.join(rootfs, "lib/libc.so.6"))
         else:
             os.makedirs(os.path.join(rootfs, "lib64"), exist_ok=True)
             os.symlink("/lib/ld-musl-x86_64.so.1", os.path.join(rootfs, "lib64/ld-linux-x86-64.so.2"))
@@ -113,6 +121,9 @@ def run_vm(arch, rootfs, kernel, expected, args=""):
     elif arch == "armv7":
         cmd = [qemu, "-M", "virt", "-cpu", "cortex-a15", "-m", "256", "-nographic", "-no-reboot",
                "-kernel", kernel, "-initrd", initrd, "-append", "console=ttyAMA0 rdinit=/init quiet"]
+    elif arch == "riscv64":
+        cmd = [qemu, "-M", "virt", "-cpu", "rv64", "-m", "256", "-nographic", "-no-reboot",
+               "-kernel", kernel, "-initrd", initrd, "-append", "console=ttyS0 rdinit=/init quiet"]
     else:
         qemu64 = shutil.which("qemu-system-x86_64") or qemu
         cmd = [qemu64, "-M", "pc", "-cpu", "max", "-m", "256", "-nographic", "-no-reboot",
@@ -130,7 +141,13 @@ def run_vm(arch, rootfs, kernel, expected, args=""):
 def boot(arch, rootfs, kernel, app_srcs, expected, args="one two"):
     app = os.path.join(rootfs, "app")
     env = dict(os.environ, PATH="/nonexistent")
-    target = "aarch64-linux" if arch == "aarch64" else "x86_64-linux"
+    target = {
+        "aarch64": "aarch64-linux",
+        "x86_64": "x86_64-linux",
+        "x86": "i386-linux",
+        "armv7": "armv7-linux",
+        "riscv64": "riscv64-linux",
+    }[arch]
     if len(app_srcs) == 1:
         cmd = [CF, "--target=" + target, "--exe", "-o", app, app_srcs[0]]
     else:
@@ -180,8 +197,9 @@ def main():
         print("[SKIP] cfabric not built")
         return 0
     if not all(shutil.which(t) for t in ("qemu-system-aarch64", "qemu-system-x86_64",
-                                         "qemu-system-arm", "cpio", "gzip", "tar")):
-        print("[SKIP] qemu-system-{aarch64,x86_64}, cpio, gzip and tar are required")
+                                         "qemu-system-arm", "qemu-system-riscv64",
+                                         "cpio", "gzip", "tar")):
+        print("[SKIP] qemu-system-{aarch64,x86_64,arm,riscv64}, cpio, gzip and tar are required")
         return 0
     try:
         with tempfile.TemporaryDirectory() as td:
@@ -324,6 +342,38 @@ def main():
                 assert r.returncode == 0, r.stderr
                 run_vm("armv7", arootfs, akernel, ("sh 9 13 42", "EXIT=0"))
                 print(f"  [PASS] ARM32 {label} under QEMU Linux")
+
+            # RV64 hosted ELF64 executable, multi-TU, and shared libraries.
+            _, rkernel, rrootfs = prepare("riscv64")
+            for label, cmd, expected in (
+                ("RV64 ELF executable",
+                 [CF, "--target=riscv64-linux", "--exe", "-o",
+                  os.path.join(rrootfs, "app"), src],
+                 ("hello vmlinux 10 3 103", "EXIT=7")),
+                ("RV64 multi-TU ELF executable",
+                 [CF, "--target=riscv64-linux", "--link", "-o",
+                  os.path.join(rrootfs, "app"), a, b],
+                 ("multi 12", "EXIT=0")),
+            ):
+                r = subprocess.run(cmd, env=env, capture_output=True, text=True)
+                assert r.returncode == 0, r.stderr
+                run_vm("riscv64", rrootfs, rkernel, expected, "one two")
+                print(f"  [PASS] {label} under QEMU Linux")
+            rso = os.path.join(rrootfs, "sh.so")
+            for label, cmd in (
+                ("single-TU shared library", [CF, "--target=riscv64-linux", "-shared",
+                                              "-o", rso, sha]),
+                ("multi-TU shared library", [CF, "--target=riscv64-linux", "--link",
+                                             "-shared", "-o", rso, sha, shb]),
+            ):
+                r = subprocess.run(cmd, env=env, capture_output=True, text=True)
+                assert r.returncode == 0, r.stderr
+                r = subprocess.run([CF, "--target=riscv64-linux", "--exe", "-o",
+                                    os.path.join(rrootfs, "app"), cli],
+                                   env=env, capture_output=True, text=True)
+                assert r.returncode == 0, r.stderr
+                run_vm("riscv64", rrootfs, rkernel, ("sh 9 13 42", "EXIT=0"), "one two")
+                print(f"  [PASS] RV64 {label} under QEMU Linux")
     except Exception as e:
         if isinstance(e, (urllib.error.URLError, TimeoutError, OSError)) and "unreachable" in str(e).lower():
             print("[SKIP] network unavailable:", e)
