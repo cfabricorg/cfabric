@@ -22,6 +22,17 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Self-contained ELF64 initial-exec TLS (x86-64, AArch64, RV64)**:
+  self-contained Linux/BSD executables, multi-TU/object links and shared
+  libraries now emit `PT_TLS`, `.tdata`/`.tbss` templates, `STT_TLS` dynamic
+  symbols, initial-exec TLS GOT slots and TPOFF/TPREL relocations. Linux and
+  FreeBSD/NetBSD/DragonFly use dynamic TLS relocations; OpenBSD executables
+  resolve their GOT slots to static TP-relative offsets because `ld.so` rejects
+  dynamic TLS relocations, and OpenBSD shared TLS objects are structurally
+  emitted but not preloaded in runtime tests. Added QEMU coverage for pthread
+  isolation, cross-TU/object TLS and shared TLS preloads, plus structural BSD
+  TLS checks for x86-64, AArch64 and RV64. Updated `docs/elf-vm.md`,
+  `docs/bsd-vm.md`, `docs/x86-64-status.md` and `docs/rfc/safetyplan.md`.
 - **Phase 3 initial-phase exit audit**: verified the frozen Swift S1–S13b
   subset with a clean `-Werror` build, fast/oracle tier, expanded Q2 gate,
   malformed/fuzz suite under ASan/UBSan, runtime capability suite, RTL tier
@@ -394,6 +405,11 @@ All notable changes to CFabric are recorded here. The format follows
   Verilator/Yosys class tests; updated Swift docs, roadmap and M10.
 ### Fixed
 
+- **AArch64 object-only ELF/Mach-O links**: reset stale `init_core_id` /
+  `main_core_id` state in the shared Mach-O/ELF merge path so linking only
+  `.o` files no longer calls text offset 0 as a synthetic global initializer
+  core. This fixes side-effecting first functions (for example TLS `bump()`
+  tests) being invoked before `main` on BSD AArch64 links.
 - **Verilog reserved keyword module names**: module emission now mangles
   function/core names that are Verilog keywords or illegal identifiers into
   stable, collision-free `cf_*` names (including collisions with an existing

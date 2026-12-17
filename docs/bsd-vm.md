@@ -32,6 +32,10 @@ Coverage:
 | x86-64 | yes | yes | yes | yes |
 | AArch64 | yes | yes | yes | n/a (x86-64 only) |
 
+`tests/linker/test_bsd_elf.py` also checks RV64 BSD TLS metadata and
+relocations (including static TP offsets for OpenBSD executables); there is no
+RV64 BSD VM profile in the current QEMU suite.
+
 ## Running locally
 
 The suite is opt-in because it downloads several VM images and boots full

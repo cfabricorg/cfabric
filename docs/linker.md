@@ -97,7 +97,10 @@ and type, never patched silently. `R_RISCV_PCREL_LO12_*` needs the paired
 
 - Shared objects / dynamic linking (`.so`, `.dylib`, `.dll`) - keep using the
   system linker for `-shared` / `-fPIC`.
-- GOT/PLT synthesis and TLS relocations.
+- GOT/PLT synthesis and TLS relocations. (This applies to the
+  `--linker=cfabric` static linker; the self-contained ELF writers used by
+  `--exe`, `--link` and `-shared` have their own GOT and initial-exec TLS
+  support.)
 - Mach-O, COFF and wasm object *inputs* (their object *output* already exists).
 - Full linker-script parsing: simple scripts are reproduced with `--defsym`,
   `--keep-section` and explicit bases.

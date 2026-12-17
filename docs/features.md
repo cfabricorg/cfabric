@@ -152,6 +152,7 @@ compiles itself and binds into the image, on the native targets only.
 
 - **In-process JIT** with W^X executable slabs (`MAP_JIT` on Apple silicon, `mprotect` elsewhere), including a correct nested-JIT strategy.
 - **AOT/object output**: `-c` emits ELF, Mach-O, COFF or wasm objects; `--exe`, `-shared`, `-dynamiclib` produce executables and shared libraries.
+- **Self-contained Linux/BSD ELF64 images**: direct executables, multi-TU/object links and shared libraries for x86-64, AArch64 and RV64, including initial-exec TLS (`PT_TLS`, `.tdata`/`.tbss`, `STT_TLS`, TLS GOT slots and TPOFF/TPREL relocations). OpenBSD executables use link-time static TP offsets because its `ld.so` lacks dynamic TLS relocations; OpenBSD shared TLS objects are structurally emitted but not runtime-preloaded.
 - **Separate compilation and linking**: `--link`, `--jobs[=N]`, parallel translation-unit compilation, symbol relocation finalisation, ARM64 `bl rel26` veneers, GC of unreachable functions (`--gc-functions`, `--keep-function`).
 - **Universal linker** (`--linker=cfabric`): in-process ELF32/ELF64/`ar` linking with lazy archive extraction, weak/strong/common ranking, `--defsym`, `--keep-section`, `--gc-sections`, and relocation appliers for IA-32, AArch64 and RV64.
 - **Build integration**: pkg-config (`--pkg`), dependency generation (`-M`), `-I`, `-D`, `-fPIC`, `-o`, pass-through linker flags.
@@ -223,7 +224,7 @@ Across 20 C99 benchmarks on Apple Silicon ARM64:
 - **Computed `goto`** requires hosted ARM64 or x86-64.
 - **Xtensa** backend is 32-bit integer only (no FP, i64, ESP-IDF ABI).
 - **GPU** target supports a documented netlist subset; PTX rejects some FP/narrow loads and internal calls.
-- **Universal linker** lacks shared-object/dynamic linking, GOT/PLT, TLS, Mach-O/COFF/wasm object inputs, and full linker-script parsing.
+- **Universal static linker** (`--linker=cfabric`) lacks shared-object/dynamic linking, GOT/PLT, TLS relocations, Mach-O/COFF/wasm object inputs, and full linker-script parsing. The self-contained ELF writers used by `--exe`, `--link` and `-shared` are separate and do support dynamic import GOT slots and initial-exec TLS.
 - **Foreign aggregate returns** do not follow the platform ABI; use an out-parameter or keep the callee CFabric-compiled.
 - **Capacity ceilings** are static (65,534 nodes, 512 locals/function, etc.).
 - Micro-languages and several retro/embedded backends are explicitly experimental.

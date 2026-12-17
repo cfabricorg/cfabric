@@ -24,7 +24,10 @@ The runtime suite covers:
   startup preloads (`LD_PRELOAD`). The preload path is used for shared TLS
   because musl rejects initial-exec TLS that resolves into a dynamically
   `dlopen`'d module; shared objects built with `DF_STATIC_TLS` still advertise
-  static TLS for loaders that support it.
+  static TLS for loaders that support it. The BSD structural suite
+  (`tests/linker/test_bsd_elf.py`) checks the same TLS metadata and relocations
+  for x86-64, AArch64 and RV64; BSD runtime coverage is described in
+  [`bsd-vm.md`](bsd-vm.md).
 - global pointer tables, function pointers and string pointers across TUs
   (including `R_RISCV_64`/`R_X86_64_64`/`R_AARCH64_ABS64` relocations),
 - `.a` archives of CFabric objects, and (when a cross-capable `clang` and
