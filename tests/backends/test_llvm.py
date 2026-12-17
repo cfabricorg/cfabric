@@ -131,6 +131,12 @@ def test_holyc(tmp):
     ''', env=dict(os.environ, PATH=""))
     assert "define i64 @Answer()" in ll.read_text()
     check(ll, "answer=42\n")
+    run(CF, "--llvm", "-o", ll, ROOT / "examples/holyc/inline.HC")
+    assert "module asm" in ll.read_text()
+    check(ll, "AddOne(41)=42\n")
+    run(CF, "--llvm", "--lang=holyc", "-o", ll, "-e", "asm { NOP };")
+    assert "asm sideeffect" in ll.read_text()
+    check(ll, "")
 
 
 if __name__ == "__main__":

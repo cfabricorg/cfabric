@@ -147,6 +147,12 @@ static void symbol(FILE *out, const char *name) {
     fputc('"', out);
 }
 
+static void core_symbol(FILE *out, const IPCore *c) {
+    /* Assembly labels are literal object names, even on Mach-O. */
+    if (c->is_asm) fprintf(out, "@\"\\01%s\"", c->name);
+    else symbol(out, c->name);
+}
+
 static Value symbol_addr(Module *m, const char *name) {
     Value v = temp(m, I64);
     fprintf(m->out, "  %s = ptrtoint ptr ", v.text);
@@ -168,6 +174,39 @@ static void params(FILE *out, FnSig sig, bool names) {
     }
     if (sig.is_variadic) fputs(sig.num_params || record ? ", ..." : "...", out);
     fputc(')', out);
+}
+
+static void asm_insn(FILE *out, const Node *n) {
+    if (n->op != OP_ASM_FIXED || !n->aux || n->aux > 4)
+        cf_die(0, "llvm: expected a fixed assembly instruction");
+    if (HOST_ARCH == ARCH_ARM64 && n->aux == 4) {
+        fprintf(out, ".inst 0x%08x", (uint32_t)n->imm);
+        return;
+    }
+    fputs(".byte ", out);
+    for (unsigned i = 0; i < n->aux; i++)
+        fprintf(out, "%s0x%02x", i ? ", " : "", ((uint32_t)n->imm >> (8 * i)) & 255);
+}
+
+/* Preserve CFabric's resolved local branch offsets and register assignments.
+ * Module assembly keeps LLVM from inserting a prologue or changing the ABI
+ * of a private helper whose arguments are read directly from registers. */
+static void asm_function(FILE *out, const IPCore *c) {
+    if (!*c->name || c->name[strspn(c->name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.$")])
+        cf_die(0, "llvm: invalid assembly label '%s'", c->name);
+    fputs("\nmodule asm \".text\\0A.p2align 2\\0A", out);
+    if (!c->is_static) fprintf(out, ".globl %s\\0A", c->name);
+    fprintf(out, "%s:", c->name);
+    for (unsigned i = c->start_node; i < c->end_node; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if (n->flags & FLAG_DEAD) continue;
+        fputs("\\0A", out);
+        asm_insn(out, n);
+    }
+    fprintf(out, "\"\ndeclare %s ", types[abi_type(c->ret_type)]);
+    core_symbol(out, c);
+    params(out, (FnSig){c->ret_type, c->param_offset, c->num_params, c->is_variadic}, false);
+    fputc('\n', out);
 }
 
 static bool defined(const IPCore *c) {
@@ -409,7 +448,8 @@ static Value call(Module *m, const Node *n) {
         params(out, sig, false);
         fputc(' ', out);
     }
-    if (name) symbol(out, name);
+    if (n->op == OP_CORE_CALL || n->op == OP_CORE_TAIL) core_symbol(out, &g_cf.cores[n->imm]);
+    else if (name) symbol(out, name);
     else fputs(target.text, out);
     fputc('(', out);
     if (record) fprintf(out, "ptr %s", result.text);
@@ -504,8 +544,14 @@ static Value instruction(Module *m, const Node *n, unsigned idx) {
         fprintf(out, "  store %s %s, ptr %%s%d, align 8\n", types[a.type], a.text, n->imm);
         break;
     case OP_STACK_ADDR: case OP_GLOB_ADDR: case OP_STR_ADDR: return address(m, n);
-    case OP_CORE_ADDR:
-        return symbol_addr(m, n->aux ? g_cf.externs[n->imm].name : g_cf.cores[n->imm].name);
+    case OP_CORE_ADDR: {
+        if (n->aux) return symbol_addr(m, g_cf.externs[n->imm].name);
+        Value addr = temp(m, I64);
+        fprintf(out, "  %s = ptrtoint ptr ", addr.text);
+        core_symbol(out, &g_cf.cores[n->imm]);
+        fputs(" to i64\n", out);
+        return addr;
+    }
     case OP_TLS_ADDR:
         return symbol_addr(m, n->aux ? g_cf.externs[n->imm].name : g_cf.globals[n->imm].name);
     case OP_MEM_LD: case OP_MEM_ST: return memory(m, n);
@@ -575,7 +621,11 @@ static Value instruction(Module *m, const Node *n, unsigned idx) {
         m->open = false;
         break;
     }
-    case OP_COMPILER_BARRIER: fputs("  call void asm sideeffect \"\", \"~{memory}\"()\n", out); break;
+    case OP_ASM_FIXED: case OP_COMPILER_BARRIER:
+        fputs("  call void asm sideeffect \"", out);
+        if (n->op == OP_ASM_FIXED) asm_insn(out, n);
+        fputs("\", \"~{memory}\"()\n", out);
+        break;
     case OP_BREAKPOINT:
         fputs("  call void @llvm.trap()\n  unreachable\n", out);
         m->open = false;
@@ -587,6 +637,10 @@ static Value instruction(Module *m, const Node *n, unsigned idx) {
 
 static void function(Module *m, IPCore *c) {
     FILE *out = m->out;
+    if (c->is_asm) {
+        asm_function(out, c);
+        return;
+    }
     m->core = c;
     m->open = true;
     m->next = m->nargs = 0;

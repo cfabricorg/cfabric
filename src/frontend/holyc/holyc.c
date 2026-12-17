@@ -89,7 +89,7 @@ static void target_macros(Aholyc *cc) {
      * from the instructions of the code they generate. */
     hc_lex_define(cc, HOST_ARCH == ARCH_ARM64 ? "IS_HOST_ARM_64" :
                       HOST_ARCH == ARCH_X64 ? "IS_HOST_X86_64" : "IS_HOST_RISCV", "1");
-    switch (g_cf.target_arch) {
+    switch (cf_abi_arch()) {
     case ARCH_ARM64: hc_lex_define(cc, "IS_ARM_64", "1"); break;
     case ARCH_X64: hc_lex_define(cc, "IS_X86_64", "1"); break;
     case ARCH_RV64: hc_lex_define(cc, "IS_RISCV", "1"); break;
@@ -112,7 +112,7 @@ void holyc_compile_pipeline(const char *source, const char *path) {
     cf_micro_diag_set_source("holyc", path, source);
     Aholyc cc = {.cwd = ".", .pp_depth = 1};
     cc.use_asm = !(g_cf.cli_flags & CLI_VERILOG) &&
-        (g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64 || g_cf.target_arch == ARCH_RV64);
+        (cf_abi_arch() == ARCH_ARM64 || cf_abi_arch() == ARCH_X64 || cf_abi_arch() == ARCH_RV64);
     target_macros(&cc);
     for (uint32_t i = g_cf.inc_dir_count; i; i--)
         hc_lex_add_include_dir(&cc, g_cf.inc_dirs[i - 1]);

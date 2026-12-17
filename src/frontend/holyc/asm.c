@@ -58,10 +58,10 @@ static const char *const x64_regs[] = {
 };
 
 static int regno(const char *s) {
-    if (g_cf.target_arch == ARCH_X64) {
+    if (cf_abi_arch() == ARCH_X64) {
         for (int i = 0; i < 16; i++)
             if (!strcmp(s, x64_regs[i])) return i;
-    } else if (g_cf.target_arch == ARCH_ARM64) {
+    } else if (cf_abi_arch() == ARCH_ARM64) {
         if (*s == 'x' && isdigit((unsigned char)s[1])) {
             char *end;
             long r = strtol(s + 1, &end, 10);
@@ -84,11 +84,11 @@ static void check_destination(Aholyc *cc, HcToken *t, const char *op, const char
     if (!n || n >= sizeof(dest)) return;
     memcpy(dest, operands, n);
     dest[n] = 0;
-    if (g_cf.target_arch == ARCH_ARM64 && *dest == 'w') *dest = 'x';
+    if (cf_abi_arch() == ARCH_ARM64 && *dest == 'w') *dest = 'x';
     int r = regno(dest);
     if (r < 0) return;
-    bool saved = g_cf.target_arch == ARCH_ARM64 ? r >= 18 :
-        g_cf.target_arch == ARCH_X64 && ((r >= 3 && r <= (cf_target_windows() ? 7 : 5)) || r >= 12);
+    bool saved = cf_abi_arch() == ARCH_ARM64 ? r >= 18 :
+        cf_abi_arch() == ARCH_X64 && ((r >= 3 && r <= (cf_target_windows() ? 7 : 5)) || r >= 12);
     if (saved) hc_error_tok(cc, t, "asm cannot clobber reserved register '%s'", dest);
 }
 
@@ -97,9 +97,9 @@ static int arg_registers(ArgReg *regs) {
     static const char *const rv[] = {"a0","a1","a2","a3","a4","a5","a6","a7"};
     static const char *const sysv[] = {"rdi","rsi","rdx","rcx","r8","r9"};
     static const char *const win[] = {"rcx","rdx","r8","r9"};
-    bool x64 = g_cf.target_arch == ARCH_X64;
+    bool x64 = cf_abi_arch() == ARCH_X64;
     const char *const *names = x64 ? (cf_target_windows() ? win : sysv) :
-        g_cf.target_arch == ARCH_ARM64 ? arm : rv;
+        cf_abi_arch() == ARCH_ARM64 ? arm : rv;
     int n = x64 ? (cf_target_windows() ? 4 : 6) : 8;
     for (int i = 0; i < n; i++) regs[i].name = names[i];
     return n;
@@ -238,11 +238,11 @@ static void fix_branch(Aholyc *cc, HcAsmCode *c, Label *labels) {
     Label *label = lookup(labels, c->target);
     if (!label) hc_error_tok(cc, c->tok, "unknown asm label '%s'", c->target);
     int d = label->offset - c->offset;
-    if (g_cf.target_arch == ARCH_X64) {
+    if (cf_abi_arch() == ARCH_X64) {
         d -= 2;
         if (d < -128 || d > 127) hc_error_tok(cc, c->tok, "short branch out of range");
         c->ins.bits |= (uint32_t)(uint8_t)d << 8;
-    } else if (g_cf.target_arch == ARCH_ARM64) {
+    } else if (cf_abi_arch() == ARCH_ARM64) {
         if (d < -1048576 || d >= 1048576) hc_error_tok(cc, c->tok, "branch out of range");
         c->ins.bits |= ((uint32_t)(d / 4) & 0x7ffff) << 5;
     } else {
@@ -299,7 +299,7 @@ static bool encode(Aholyc *cc, AholyAsm *block, ArgReg *regs, bool module) {
                 const char *r = regs[local->index].name;
                 local = local->next;
                 t = t->next->next;
-                if (g_cf.target_arch == ARCH_X64 && is(t, "[") && t->next->str &&
+                if (cf_abi_arch() == ARCH_X64 && is(t, "[") && t->next->str &&
                     !strcasecmp(t->next->str, "rbp") && is(t->next->next, "]")) {
                     append(cc, t, operands, sizeof(operands), "[");
                     append(cc, t, operands, sizeof(operands), r);
@@ -322,10 +322,10 @@ static bool encode(Aholyc *cc, AholyAsm *block, ArgReg *regs, bool module) {
         check_destination(cc, start, name, operands);
         ends_ret = !strcmp(name, "ret");
         CfStr mnemonic = cf_str_cstr(name), ops = cf_str_cstr(operands);
-        c->ins = cf_asm_fixed(g_cf.target_arch, mnemonic, ops);
+        c->ins = cf_asm_fixed(cf_abi_arch(), mnemonic, ops);
         if (!c->ins.size) {
             fixed = false;
-            c->ins = cf_asm_file_insn(g_cf.target_arch, mnemonic, ops);
+            c->ins = cf_asm_file_insn(cf_abi_arch(), mnemonic, ops);
         }
         if (!c->ins.size) {
             char *args[3] = {hc_xstrdup(cc, operands)};
@@ -337,8 +337,8 @@ static bool encode(Aholyc *cc, AholyAsm *block, ArgReg *regs, bool module) {
                 *s = 0;
                 args[count++] = s + 1;
             }
-            if (g_cf.target_arch == ARCH_ARM64) c->ins = arm64_insn(c, name, args, count);
-            else if (g_cf.target_arch == ARCH_X64) c->ins = x64_insn(c, name, args, count);
+            if (cf_abi_arch() == ARCH_ARM64) c->ins = arm64_insn(c, name, args, count);
+            else if (cf_abi_arch() == ARCH_X64) c->ins = x64_insn(c, name, args, count);
             else c->ins = rv64_insn(c, name, args, count);
             if (!c->ins.size) hc_error_tok(cc, start, "unsupported asm instruction '%s %s'", name, operands);
         }
@@ -348,7 +348,7 @@ static bool encode(Aholyc *cc, AholyAsm *block, ArgReg *regs, bool module) {
     if (!fixed && !ends_ret) {
         *tail = hc_xcalloc(cc, 1, sizeof(**tail));
         (*tail)->tok = block->end;
-        (*tail)->ins = cf_asm_file_insn(g_cf.target_arch, CF_STR_LIT("ret"), CF_STR_LIT(""));
+        (*tail)->ins = cf_asm_file_insn(cf_abi_arch(), CF_STR_LIT("ret"), CF_STR_LIT(""));
     }
     for (HcAsmCode *c = block->code; c; c = c->next)
         if (c->target) fix_branch(cc, c, labels);
