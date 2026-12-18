@@ -70,9 +70,8 @@ static TsValue update_property(TsParser *p, TsValue object, TsToken name, TsValu
         if (getter >= 0) {
             old = call_accessor(p, getter, retain_value(p, object), old, name.line);
         } else {
-            TsValue args[] = {object, coerce(p, name.line, TS_TYPE_ANY, retain_value(p, key))};
-            old = runtime_call(p, CF_STR_LIT("__cf_ts_any_get"), TS_TYPE_ANY, args, 2);
-            release_value(p, args[1]);
+            TsValue args[] = {object, key};
+            old = runtime_call(p, CF_STR_LIT("__cf_ts_get_name"), TS_TYPE_ANY, args, 2);
         }
     }
     char logical = *p->lex.token.text.ptr;

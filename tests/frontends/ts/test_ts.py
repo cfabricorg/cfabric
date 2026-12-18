@@ -1417,6 +1417,38 @@ def test_conditional_expressions():
         run("--lang=ts", "-e", f"console.log({expr});", expected=1, error=error)
 
 
+def test_native_property_keys():
+    reads = """
+        function at(a: any, i: number): any { return a[i]; }
+        function named(a: any, name: string): any { return a[name]; }
+        function field(a: any): any { return a.x; }
+    """
+    for arch in ("arm64", "x64"):
+        ir = subprocess.check_output(
+            [COMPILER, "--arch=" + arch, "--netlist", "--emit-only", "--lang=ts", "-e", reads],
+            text=True, stderr=subprocess.STDOUT)
+        assert "extern=__cf_ts_any_from_number" not in ir, ir
+        assert "extern=__cf_ts_any_from_string" not in ir, ir
+    source = reads + """
+        function main(): void {
+            const a = [{x: 7}, {x: 8}];
+            const saved = at(a, 1);
+            a.length = 1;
+            console.log(field(saved), named(at(a, -0), "x"), at(a, 1), at(a, -1), at(a, 0.5));
+            const o = {"0": 1, "-1": 2, "1.5": 3, "NaN": 4, "Infinity": 5, "4294967295": 6};
+            console.log(at(o, -0), at(o, -1), at(o, 1.5), at(o, Number.NaN),
+                        at(o, Number.POSITIVE_INFINITY), at(o, 4294967295), at("abc", 1));
+            const key: any = 0;
+            console.log(a[key].x, a[Number.NaN], a[Number.POSITIVE_INFINITY]);
+        }
+    """
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, no_opt=no_opt,
+            stdout="8 7 undefined undefined undefined\n1 2 3 4 5 6 b\n7 undefined undefined\n")
+    for expr in ("null[0]", "undefined.x"):
+        run("--lang=ts", "-e", f"console.log({expr});", expected=1, error="cannot read a property")
+
+
 def test_builtin_methods():
     run("--lang=ts", "-e", """
         const a = [{x: 1}, {x: 2}];
@@ -3742,6 +3774,7 @@ if __name__ == "__main__":
         test_prototype_data()
         test_index_of()
         test_conditional_expressions()
+        test_native_property_keys()
         test_builtin_methods()
         test_loops()
         test_default_parameters()

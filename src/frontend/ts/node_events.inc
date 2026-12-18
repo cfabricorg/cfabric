@@ -41,8 +41,9 @@ static bool event_method(TsParser *p, TsValue self, TsToken method, TsValue *res
         args[3] = ts_value(TY_I64, constant(p, FLAG_NONNEG, names ? 2 : 1));
         *result = call_builtin(p, CF_STR_LIT("__cf_ts_listeners"), TS_TYPE_ANY, args, 4);
         if (count) {
-            TsValue pair[] = {*result, coerce(p, line, TS_TYPE_ANY, ascii_literal(p, CF_STR_LIT("length")))};
-            *result = call_builtin(p, CF_STR_LIT("__cf_ts_any_get"), TS_TYPE_ANY, pair, 2);
+            TsValue listeners = *result;
+            *result = get_property(p, listeners, ascii_literal(p, CF_STR_LIT("length")), line);
+            release_value(p, listeners);
         }
     }
     return true;

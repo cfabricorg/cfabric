@@ -32,8 +32,7 @@ static void initialize_class(TsParser *p, uint32_t id) {
         CfStr helper = error_name(info->name) ? CF_STR_LIT("__cf_ts_error_constructor") : CF_STR_LIT("__cf_ts_intrinsic");
         TsValue ctor = call_builtin(p, helper, TS_TYPE_ANY, &name, 1);
         store_part_word(p, global_address(p, info->constructor), 0, ctor.wire, false);
-        TsValue args[] = {retain_value(p, ctor), coerce(p, 0, TS_TYPE_ANY, ascii_literal(p, CF_STR_LIT("prototype")))};
-        TsValue proto = call_builtin(p, CF_STR_LIT("__cf_ts_any_get"), TS_TYPE_ANY, args, 2);
+        TsValue proto = get_property(p, ctor, ascii_literal(p, CF_STR_LIT("prototype")), 0);
         store_part_word(p, global_address(p, info->prototype), 0, proto.wire, false);
         return;
     }

@@ -14,10 +14,7 @@ static TsValue throwing_builtin(TsParser *p, CfStr helper, uint8_t type, TsValue
 #include "regexp.inc"
 
 static TsValue call_property(TsParser *p, TsValue receiver, TsToken method) {
-    TsValue key = coerce(p, method.line, TS_TYPE_ANY, ascii_literal(p, method.text));
-    TsValue lookup[] = {receiver, key};
-    TsValue fn = runtime_call(p, CF_STR_LIT("__cf_ts_any_get"), TS_TYPE_ANY, lookup, 2);
-    release_value(p, key);
+    TsValue fn = get_property(p, receiver, ascii_literal(p, method.text), method.line);
     TsValue invoke[] = {fn, receiver, argument_array(p)};
     return throwing_builtin(p, CF_STR_LIT("__cf_ts_invoke"), TS_TYPE_ANY, invoke, 3);
 }
@@ -253,8 +250,7 @@ static TsValue member_access(TsParser *p, TsValue value, bool assign, int prefix
             expect(p, ']', "']' after property index");
             if (take(p, '(')) {
                 TsValue self = coerce(p, line, TS_TYPE_ANY, value);
-                TsValue lookup[] = {retain_value(p, self), coerce(p, line, TS_TYPE_ANY, key)};
-                TsValue fn = call_builtin(p, CF_STR_LIT("__cf_ts_any_get"), TS_TYPE_ANY, lookup, 2);
+                TsValue fn = get_property(p, self, key, line);
                 TsValue invoke[] = {fn, self, argument_array(p)};
                 value = throwing_builtin(p, CF_STR_LIT("__cf_ts_invoke"), TS_TYPE_ANY, invoke, 3);
                 continue;
@@ -281,15 +277,15 @@ static TsValue member_access(TsParser *p, TsValue value, bool assign, int prefix
             }
             key = ascii_literal(p, name.text);
         } else break;
-        TsValue args[2];
-        args[0] = coerce(p, access.line, TS_TYPE_ANY, value);
-        args[1] = coerce(p, access.line, TS_TYPE_ANY, key);
+        TsValue object = coerce(p, access.line, TS_TYPE_ANY, value);
         if (prefix == TS_DELETE && last_member(p, prefix)) {
+            TsValue args[] = {object, coerce(p, access.line, TS_TYPE_ANY, key)};
             value = throwing_builtin(p, CF_STR_LIT("__cf_ts_delete"), TY_BOOL, args, 2);
             prefix = 0;
             break;
         }
-        value = call_builtin(p, CF_STR_LIT("__cf_ts_any_get"), TS_TYPE_ANY, args, 2);
+        value = get_property(p, object, key, access.line);
+        release_value(p, object);
     }
     if (prefix) ts_die(p->lex.token.line, "invalid update target");
     if (result != WIRE_NONE) {

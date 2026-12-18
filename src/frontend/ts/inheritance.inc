@@ -155,9 +155,9 @@ static TsValue construct_instance(TsParser *p) {
         TsValue fn = unbound ? unbound_name(p, name) : local_value(p, name);
         while (take(p, '.')) {
             TsToken field = name_token(p);
-            TsValue args[] = {coerce(p, name.line, TS_TYPE_ANY, fn),
-                              coerce(p, name.line, TS_TYPE_ANY, ascii_literal(p, field.text))};
-            fn = call_builtin(p, CF_STR_LIT("__cf_ts_any_get"), TS_TYPE_ANY, args, 2);
+            TsValue object = coerce(p, name.line, TS_TYPE_ANY, fn);
+            fn = get_property(p, object, ascii_literal(p, field.text), field.line);
+            release_value(p, object);
         }
         expect(p, '(', "'(' before constructor arguments");
         TsValue args[] = {coerce(p, name.line, TS_TYPE_ANY, fn), argument_array(p)};

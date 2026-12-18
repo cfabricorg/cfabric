@@ -43,9 +43,7 @@ static void bind_pattern(TsParser *p, TsValue object, bool declare, bool read_on
         TsToken property = name_token(p);
         TsToken name = !array && take(p, ':') ? name_token(p) : property;
         TsValue key = array ? number_value(p, i++) : ascii_literal(p, property.text);
-        TsValue args[] = {object, coerce(p, name.line, TS_TYPE_ANY, key)};
-        TsValue value = runtime_call(p, CF_STR_LIT("__cf_ts_any_get"), TS_TYPE_ANY, args, 2);
-        release_value(p, args[1]);
+        TsValue value = get_property(p, object, key, name.line);
         value = expression_default(p, value);
         if (declare) {
             add_local(p, name, TS_TYPE_ANY, read_only);

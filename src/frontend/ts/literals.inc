@@ -219,6 +219,23 @@ static TsValue object_key(TsParser *p, TsLexer *start) {
     return ascii_literal(p, token.text);
 }
 
+/* Borrow the receiver and consume the key. Keep native keys unboxed even
+ * when the receiver's type is only known at run time. */
+static TsValue get_property(TsParser *p, TsValue object, TsValue key, int line) {
+    key = materialize(p, key);
+    CfStr helper;
+    if (key.type == TS_TYPE_STRING) helper = CF_STR_LIT("__cf_ts_get_name");
+    else if (key.type == TY_F64) helper = CF_STR_LIT("__cf_ts_get_index");
+    else {
+        key = coerce(p, line, TS_TYPE_ANY, key);
+        helper = CF_STR_LIT("__cf_ts_any_get");
+    }
+    TsValue args[] = {object, key};
+    TsValue result = runtime_call(p, helper, TS_TYPE_ANY, args, 2);
+    release_value(p, key);
+    return result;
+}
+
 static void set_property(TsParser *p, TsValue object, TsValue key, TsValue value, int line) {
     TsValue args[] = {object, key, coerce(p, line, TS_TYPE_ANY, value)};
     runtime_call(p, CF_STR_LIT("__cf_ts_object_set"), TY_VOID, args, 3);
