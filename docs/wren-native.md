@@ -62,6 +62,10 @@ Supported:
   `! && ||`, ternary `?:`, unary `-`, string concatenation with `+`.
 - Booleans, `null`, strings, doubles; `System.print` / `System.write`.
 - Custom `toString` getters used by printing objects.
+- Primitive built-ins dispatched at runtime: number getters `abs`, `floor`,
+  `ceil`, `round`, `truncate`, `sign`, `isInteger`, `isInfinity`, `isNan` and
+  `toString`; string getter `count`, `toString`, and methods `contains(_)`,
+  `startsWith(_)`, `endsWith(_)`; `toString` on booleans and `null`.
 - Assignment and compound assignment (`+= -= *= /= %=`) are accepted as
   convenience extensions; the parser also treats newlines as whitespace, so
   programs do not have to be formatted exactly like upstream Wren requires.
@@ -154,6 +158,7 @@ includes:
 - chained constructor/method/getter calls and field updates,
 - control flow, strings, `null`, booleans, ternary and output helpers,
 - left-to-right side effects in a method call's arguments,
+- primitive number/string/boolean built-ins,
 - numeric-specialization guard fallback (`id(7)`, `id("text")`, numeric/string
   `add` through the same method),
 - every differential case repeated under collect-on-every-allocation GC stress,

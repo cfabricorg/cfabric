@@ -757,6 +757,20 @@ static void wrns_compute_numeric_fast(WProgram *program) {
     }
 }
 
+static void wrns_intern_builtins(WArena *arena, WrnInfo *info) {
+    static const char *getters[] = {
+        "abs", "floor", "ceil", "round", "truncate", "sign",
+        "isInteger", "isInfinity", "isNan", "count", "toString"
+    };
+    static const char *methods[][2] = {
+        {"contains", "1"}, {"startsWith", "1"}, {"endsWith", "1"}
+    };
+    for (size_t i = 0; i < sizeof(getters) / sizeof(getters[0]); i++)
+        (void)wrn_getter_symbol(arena, info, getters[i]);
+    for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++)
+        (void)wrn_method_symbol(arena, info, methods[i][0], atoi(methods[i][1]));
+}
+
 static WrnInfo *wren_native_analyze(WProgram *program, WArena *arena) {
     WrnInfo *info = (WrnInfo *)w_alloc(arena, sizeof(*info));
     info->program = program;
@@ -765,6 +779,7 @@ static WrnInfo *wren_native_analyze(WProgram *program, WArena *arena) {
     s.arena = arena;
     s.info = info;
     info->tostring_sym = wrn_getter_symbol(arena, info, "toString");
+    wrns_intern_builtins(arena, info);
     wrns_prepare(&s);
 
     wrns_scope_push(&s);

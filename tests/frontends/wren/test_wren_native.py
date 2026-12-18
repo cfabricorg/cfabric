@@ -108,6 +108,21 @@ var p = Point.new(2, 3).scale(2)
 System.print(p.x + p.y)
 System.print(Point.new(1, 4).sum)
 """),
+    ("primitive_builtins", "5\n2\n3\n3\n-2\n-1\ntrue\n123\n5\ntrue\ntrue\ntrue\ntrue\n", r"""
+System.print((-5).abs)
+System.print(2.7.floor)
+System.print(2.1.ceil)
+System.print(2.6.round)
+System.print((-2.7).truncate)
+System.print((-3).sign)
+System.print(4.isInteger)
+System.print(123.toString)
+System.print("hello".count)
+System.print("hello".contains("ell"))
+System.print("hello".startsWith("he"))
+System.print("hello".endsWith("lo"))
+System.print(true.toString)
+"""),
     ("numeric_guard_fallback", "7\ntext\n5\nab\ntrue\n", r"""
 class Mixed {
   static id(x) {

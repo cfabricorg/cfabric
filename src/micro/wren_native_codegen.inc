@@ -74,6 +74,13 @@ static void wrn_c_string(WrnCodegen *g, const char *s) {
     mb_putc(g->out, '"');
 }
 
+static int wrn_sym_id(WrnInfo *info, const char *key) {
+    for (int i = 0; i < info->nsymbols; i++) {
+        if (strcmp(info->symbols[i], key) == 0) return i;
+    }
+    return -1;
+}
+
 /* A compact boxed-value runtime is emitted with the program.  Values remain
  * flat tagged structs, while strings and instances share a GC header and an
  * allocation list.  Collection is precise and non-moving; generated frames
@@ -81,7 +88,22 @@ static void wrn_c_string(WrnCodegen *g, const char *s) {
 static void wrn_emit_runtime(WrnCodegen *g) {
     MicroBuf *o = g->out;
     mb_emit_prelude(o);
-    mb_puts(o, "#include <stdlib.h>\n#include <string.h>\n\n");
+    mb_puts(o, "#include <stdlib.h>\n#include <string.h>\n#include <math.h>\n\n");
+    mb_printf(o, "#define WRN_SYM_ABS %d\n", wrn_sym_id(g->info, "g:abs"));
+    mb_printf(o, "#define WRN_SYM_FLOOR %d\n", wrn_sym_id(g->info, "g:floor"));
+    mb_printf(o, "#define WRN_SYM_CEIL %d\n", wrn_sym_id(g->info, "g:ceil"));
+    mb_printf(o, "#define WRN_SYM_ROUND %d\n", wrn_sym_id(g->info, "g:round"));
+    mb_printf(o, "#define WRN_SYM_TRUNCATE %d\n", wrn_sym_id(g->info, "g:truncate"));
+    mb_printf(o, "#define WRN_SYM_SIGN %d\n", wrn_sym_id(g->info, "g:sign"));
+    mb_printf(o, "#define WRN_SYM_ISINTEGER %d\n", wrn_sym_id(g->info, "g:isInteger"));
+    mb_printf(o, "#define WRN_SYM_ISINFINITY %d\n", wrn_sym_id(g->info, "g:isInfinity"));
+    mb_printf(o, "#define WRN_SYM_ISNAN %d\n", wrn_sym_id(g->info, "g:isNan"));
+    mb_printf(o, "#define WRN_SYM_COUNT %d\n", wrn_sym_id(g->info, "g:count"));
+    mb_printf(o, "#define WRN_SYM_TOSTRING %d\n", wrn_sym_id(g->info, "g:toString"));
+    mb_printf(o, "#define WRN_SYM_CONTAINS %d\n", wrn_sym_id(g->info, "m:contains/1"));
+    mb_printf(o, "#define WRN_SYM_STARTSWITH %d\n", wrn_sym_id(g->info, "m:startsWith/1"));
+    mb_printf(o, "#define WRN_SYM_ENDSWITH %d\n", wrn_sym_id(g->info, "m:endsWith/1"));
+    mb_puts(o, "\n");
     mb_puts(o,
         "#define WRV_NULL 0\n"
         "#define WRV_NUM 1\n"
@@ -366,7 +388,50 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    }\n"
         "    return 0;\n"
         "}\n\n"
+        "static WrnVal wrn_builtin_call(WrnVal recv, int sym, int argc, WrnVal *args) {\n"
+        "    if (recv.tag == WRV_NUM) {\n"
+        "        double x = recv.num;\n"
+        "        if (argc == 0) {\n"
+        "            if (sym == WRN_SYM_ABS) return wrn_num(x < 0 ? -x : x);\n"
+        "            if (sym == WRN_SYM_FLOOR) return wrn_num(floor(x));\n"
+        "            if (sym == WRN_SYM_CEIL) return wrn_num(ceil(x));\n"
+        "            if (sym == WRN_SYM_ROUND) return wrn_num(round(x));\n"
+        "            if (sym == WRN_SYM_TRUNCATE) return wrn_num(trunc(x));\n"
+        "            if (sym == WRN_SYM_SIGN) return wrn_num(x > 0 ? 1.0 : (x < 0 ? -1.0 : 0.0));\n"
+        "            if (sym == WRN_SYM_ISINTEGER) return wrn_bool(isfinite(x) && floor(x) == x);\n"
+        "            if (sym == WRN_SYM_ISINFINITY) return wrn_bool(isinf(x) != 0);\n"
+        "            if (sym == WRN_SYM_ISNAN) return wrn_bool(isnan(x) != 0);\n"
+        "            if (sym == WRN_SYM_TOSTRING) {\n"
+        "                char buf[64];\n"
+        "                snprintf(buf, sizeof(buf), \"%.14g\", x);\n"
+        "                return wrn_str_n(buf, strlen(buf));\n"
+        "            }\n"
+        "        }\n"
+        "        wrn_fail(\"method call on a non-object value\");\n"
+        "    }\n"
+        "    if (recv.tag == WRV_STR) {\n"
+        "        WrnStr *s = recv.str;\n"
+        "        if (argc == 0 && sym == WRN_SYM_COUNT) return wrn_num((double)s->length);\n"
+        "        if (argc == 0 && sym == WRN_SYM_TOSTRING) return recv;\n"
+        "        if (argc == 1 && args && args[0].tag == WRV_STR) {\n"
+        "            const char *a = s->chars, *b = args[0].str->chars;\n"
+        "            size_t la = s->length, lb = args[0].str->length;\n"
+        "            if (sym == WRN_SYM_CONTAINS) return wrn_bool(strstr(a, b) != 0);\n"
+        "            if (sym == WRN_SYM_STARTSWITH) return wrn_bool(lb <= la && memcmp(a, b, lb) == 0);\n"
+        "            if (sym == WRN_SYM_ENDSWITH) return wrn_bool(lb <= la && memcmp(a + la - lb, b, lb) == 0);\n"
+        "        }\n"
+        "        wrn_fail(\"method call on a non-object value\");\n"
+        "    }\n"
+        "    if (recv.tag == WRV_BOOL && argc == 0 && sym == WRN_SYM_TOSTRING)\n"
+        "        return wrn_str(recv.boolean ? \"true\" : \"false\");\n"
+        "    if (recv.tag == WRV_NULL && argc == 0 && sym == WRN_SYM_TOSTRING)\n"
+        "        return wrn_str(\"null\");\n"
+        "    wrn_fail(\"method call on a non-object value\");\n"
+        "    return wrn_null();\n"
+        "}\n\n"
         "static WrnVal wrn_call_ic(WrnIC *ic, WrnVal recv, int sym, int argc, WrnVal *args) {\n"
+        "    if (recv.tag != WRV_OBJ && recv.tag != WRV_CLASS)\n"
+        "        return wrn_builtin_call(recv, sym, argc, args);\n"
         "    WrnClass *cls = 0;\n"
         "    if (recv.tag == WRV_OBJ && recv.obj) cls = recv.obj->cls;\n"
         "    else if (recv.tag == WRV_CLASS) cls = recv.cls;\n"
