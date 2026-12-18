@@ -8,7 +8,7 @@ type Batch[T] = []T
 type Index[T] = map[string]T
 
 fn apply_value[T](f Transform[T], x T) T {
-	return f(x)
+	return f[T](x)
 }
 
 fn test_generic_aliases() {

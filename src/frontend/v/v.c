@@ -6960,6 +6960,15 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                                             : checked_result(p, value, at, fallback, discard);
             continue;
         }
+        if (kind(p) == '[' && callback_type(value.type) && alias_type(value.type) &&
+            alias_of(value.type)->bindings && type_application_followed_by(p->lex, '(')) {
+            uint16_t binding = alias_of(value.type)->bindings;
+            VTypeBindings given = {.params = type_bindings.data[binding - 1].params};
+            parse_type_arguments(p, &given, 0);
+            if (memcmp(given.types, type_bindings.data[binding - 1].types,
+                       given.params.count * sizeof(*given.types)))
+                cf_die(at, "V: type arguments do not match callback '%s'", type_name(value.type));
+        }
         if (take(p, '(')) {
             value = parse_callback_args(p, value, at);
             continue;

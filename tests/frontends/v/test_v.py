@@ -2676,6 +2676,12 @@ def test_generic_constraints():
     cyclic = "type Loop[T] = Loop[T]\nfn main() { _ := Loop[int]{} }"
     failed = run(CFABRIC, "--lang=v", "-e", cyclic, check=False)
     assert failed.returncode and "circular type alias 'Loop[int]'" in failed.stderr, failed
+    mismatch = """type Mapper[T] = fn (T) T
+fn call(f Mapper[int]) int { return f[string](1) }
+fn main() { _ = call(fn (x int) int { return x }) }
+"""
+    failed = run(CFABRIC, "--lang=v", "-e", mismatch, check=False)
+    assert failed.returncode and "type arguments do not match callback" in failed.stderr, failed
     declarations = """
 type Number = int | f64
 type Count = int
