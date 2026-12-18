@@ -199,6 +199,14 @@ static TsValue coerce(TsParser *p, int line, uint8_t expected, TsValue value) {
 
 static TsValue to_condition(TsParser *p, TsValue value, int line) {
     if (value.type == TY_BOOL) return value;
+    if (value.type == TY_F64) {
+        /* Ordered |x| > 0 rejects both signed zeros and NaN. As in compare(),
+         * keep the boolean result when branching on a false comparison. */
+        uint16_t magnitude = op(p, OP_FABS, FLAG_FLOAT, value.wire, WIRE_NONE);
+        uint16_t zero = constant(p, FLAG_FLOAT, 0);
+        uint16_t test = emit(p, OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_GT, magnitude, zero, 0);
+        return ts_value(TY_BOOL, boolean_bit(p, test));
+    }
     value = coerce(p, line, TS_TYPE_ANY, value);
     TsValue result = runtime_call(p, CF_STR_LIT("__cf_ts_any_truthy"), TY_BOOL, &value, 1);
     release_value(p, value);

@@ -226,15 +226,14 @@ static uint16_t compare(TsParser *p, int kind, TsValue a, TsValue b) {
         a = b;
         b = swap;
     }
-    bool equality = kind == TS_EQ || kind == TS_NE;
+    if (kind == TS_EQ || kind == TS_NE)
+        return emit(p, OP_FCMP, FLAG_PURE | FLAG_BOOL, kind == TS_EQ ? CC_EQ : CC_NE,
+                    a.wire, b.wire, 0);
     uint8_t cc = (kind == '<' || kind == '>') ? CC_GT : CC_GE;
     /* GE and GT are false for NaN on both native backends. Keep the integer
      * result so a branch on false cannot invert the floating-point comparison. */
     uint16_t ordered = emit(p, OP_FCMP, FLAG_PURE | FLAG_BOOL, cc, a.wire, b.wire, 0);
-    if (!equality) return boolean_bit(p, ordered);
-    uint16_t reverse = emit(p, OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_GE, b.wire, a.wire, 0);
-    uint16_t result = op(p, OP_AND, FLAG_BOOL, ordered, reverse);
-    return kind == TS_NE ? op(p, OP_LNOT, FLAG_BOOL, result, WIRE_NONE) : result;
+    return boolean_bit(p, ordered);
 }
 
 static bool string_like(TsValue value) {

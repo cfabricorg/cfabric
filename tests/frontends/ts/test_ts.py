@@ -83,6 +83,16 @@ def test_scalar_object():
             export function bounded(x: number): boolean { return Number.isFinite(x); }
             export function unordered(x: number): boolean { return Number.isNaN(x); }
             export function same(x: number, y: number): boolean { return Object.is(x, y); }
+            export function truth(x: number): boolean { return !!x; }
+            export function equal(x: number, y: number): boolean { return x === y; }
+            export function unequal(x: number, y: number): boolean { return x !== y; }
+            export function count(n: number): number {
+                let i = 0;
+                while (i < n) {
+                    if (++i > 1) return 2;
+                }
+                return i;
+            }
             export function bytes(bits: number, sign: -1 | 1): number {
                 return Math.ceil(Math.abs(bits) / 8) * sign + Math.floor(bits / 8);
             }
@@ -93,9 +103,16 @@ def test_scalar_object():
             #include <stdbool.h>
             extern bool valid(double), whole(double), bounded(double), unordered(double);
             extern bool same(double, double);
+            extern bool truth(double), equal(double, double), unequal(double, double);
+            extern double count(double);
             extern double bytes(double, double);
             int main(void) {
                 return !(bytes(9, 1) == 3 && bytes(-9, -1) == -4
+                         && !truth(NAN) && !truth(0) && !truth(-0.0) && truth(-1)
+                         && truth(0.125) && truth(INFINITY) && truth(-INFINITY)
+                         && equal(0, -0.0) && !equal(NAN, NAN) && !equal(1, NAN)
+                         && unequal(NAN, 1) && unequal(NAN, NAN) && !unequal(0, -0.0)
+                         && count(NAN) == 0 && count(1) == 1 && count(2) == 2
                          && same(NAN, NAN) && !same(0, NAN) && !same(-0.0, 0)
                          && same(-0.0, -0.0) && same(INFINITY, INFINITY) && !same(3, 4)
                          && bounded(-0.25) && !bounded(-INFINITY) && !bounded(NAN)
