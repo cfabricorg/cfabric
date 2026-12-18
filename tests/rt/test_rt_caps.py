@@ -1163,6 +1163,10 @@ typedef struct CfRtICEntry {
     unsigned long long key2;
     void *value;
     unsigned int valid;
+    unsigned long long key1_b;
+    unsigned long long key2_b;
+    void *value_b;
+    unsigned int valid_b;
 } CfRtICEntry;
 static int calls;
 static int slots[4];
@@ -1172,19 +1176,22 @@ static void *resolve(unsigned long long k1, unsigned long long k2) {
     return (void *)&slots[calls & 3];
 }
 int main(void) {
-    CfRtICEntry e = {0, 0, 0, 0};
+    CfRtICEntry e = {0, 0, 0, 0, 0, 0, 0, 0};
     int *a = (int *)cfrt_ic_get(&e, 1, 2, (void *)resolve);
     int va = *a;
     int *b = (int *)cfrt_ic_get(&e, 1, 2, (void *)resolve);
     int *c = (int *)cfrt_ic_get(&e, 3, 4, (void *)resolve);
+    int after_two = calls;
+    int *c2 = (int *)cfrt_ic_get(&e, 1, 2, (void *)resolve);
     cfrt_ic_clear(&e);
     int *d = (int *)cfrt_ic_get(&e, 3, 4, (void *)resolve);
-    printf("%d %d %d %d %d\n", va, *b, a == b, calls, c == d);
+    printf("%d %d %d %d %d %d %d\n",
+           va, *b, a == b, after_two, c2 == a, calls, c == d);
     return 0;
 }
 """
     rc, out = build(src, tmp, "ic_core")
-    want = "12 12 1 3 0"
+    want = "12 12 1 2 1 3 0"
     assert rc == 0 and out == want, f"ic core: rc={rc} out={out!r}"
     return "hit/miss/clear", "native"
 

@@ -246,9 +246,9 @@ shared CORE GC unit:
 - Method symbols are interned by name and arity (`m:add/1`), with getters using
   distinct symbols (`g:value`). Lookup checks static/constructor entries for
   class receivers and instance entries for object receivers.
-- Each dynamic call site owns a `WrnIC` slot (a `CfRtICEntry` from the shared
-  `CF_RT_GROUP_IC` inline-cache CORE) in a static pool. Cache hits compare the
-  embedded `(key1, key2)` fields inline through the shared
+- Each dynamic call site owns a `WrnIC` slot (a two-way `CfRtICEntry` from the
+  shared `CF_RT_GROUP_IC` inline-cache CORE) in a static pool. Cache hits
+  compare the embedded `(key1, key2)` fields inline through the shared
   `cf_rt_ic_lookup` header helper and jump through the cached method pointer;
   misses call `cfrt_ic_get`, which calls the generated resolver once and
   updates the entry. A class change at the same site updates the cache. Up to
@@ -364,9 +364,10 @@ dedicated workloads for the widened features: `interp`, `lists`, `maps`,
 
 1. Add a bytecode/interpreter fallback tier over the same `WrnVal`/`WrnObj`
    heap so guards can deoptimize without switching object models.
-2. Optimize the fiber context-switch backend and widen the accepted slice
-   toward dynamic/optional modules, running every new case against the hosted
-   oracle and native GC stress.
-3. Narrow local root liveness, add megamorphic cache handling, and extend
-   guarded specialization to numeric instance methods and numeric top-level
-   loops without changing observable Wren semantics.
+2. Widen the accepted slice toward dynamic/optional modules, cyclic imports,
+   `List` range slicing and the full `String` sequence/string API, running
+   every new case against the hosted oracle and native GC stress.
+3. Continue performance work: extend guarded numeric specialization to
+   instance methods and top-level loops, refine root-liveness analysis and
+   polymorphic dispatch, and trim generated-runtime/AOT compile overhead
+   without changing observable Wren semantics.

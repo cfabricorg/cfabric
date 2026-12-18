@@ -1113,8 +1113,8 @@ by future runtimes.
 ### The shared inline-cache core
 
 `CF_RT_GROUP_IC` (`src/runtime/ic/ic_core.c` + `ic_core.h`, generated into
-`src/ir/ic_core_unit.inc` and `src/ir/ic_core_header.inc`) provides the common
-monomorphic cache protocol:
+`src/ir/ic_core_unit.inc` and `src/ir/ic_core_header.inc`) provides a two-way
+inline-cache protocol:
 
 ```c
 CfRtICEntry slot = {0, 0, 0, 0};
@@ -1123,11 +1123,12 @@ cfrt_ic_clear(&slot);
 ```
 
 Frontends embed `CfRtICEntry` for each call-site or operator-cache slot. The
-shared header also provides `cf_rt_ic_lookup` for an inline hit check; a miss
-calls `cfrt_ic_get`, which invokes the frontend's resolver once and stores the
-result. `cfrt_ic_clear` invalidates a slot. Wren uses it for both
-per-call-site method caches and the direct-mapped operator cache, with `key1`
-as receiver class and `key2` packing symbol and value tag.
+shared header also provides `cf_rt_ic_lookup` for an inline two-way hit check;
+a miss calls `cfrt_ic_get`, which invokes the frontend's resolver once and
+stores the result, promoting a secondary hit back to primary. `cfrt_ic_clear`
+invalidates both slots. Wren uses it for both per-call-site method caches and
+the direct-mapped operator cache, with `key1` as receiver class and `key2`
+packing symbol and value tag.
 
 ### The shared module path resolver
 
