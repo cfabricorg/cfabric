@@ -1702,3 +1702,20 @@ fn main() {
 
 Both `v -gc none -cc clang run main.v` and CFabric print `true`. The
 optional reference is empty, so this program never follows a link.
+
+## The ARM64 backend prints a spurious number for a successful void option
+
+Reference V `0ec6ccb98a` on macOS ARM64 prints `Option(4294967297)` with
+`v -gc none -b arm64 run main.v`. Both `v -gc none -cc clang run main.v`
+and CFabric print `Option(0)`.
+
+```v
+fn success() ? {}
+
+fn main() {
+	println(success())
+}
+```
+
+An explicit bare `return` gives the same discrepancy. Returning `none`
+instead prints `Option(none)` on both V backends.
