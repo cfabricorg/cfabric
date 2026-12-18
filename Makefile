@@ -790,6 +790,7 @@ test-portable: all
 	python3 tests/linker/test_bsd_elf.py
 	python3 tests/linker/test_bsd_vm_helpers.py
 	python3 tests/linker/test_macho_selfcontained.py
+	python3 tests/linker/test_hosted_internal.py
 	$(MAKE) test-checked
 	$(MAKE) test-rt
 	$(MAKE) test-sched

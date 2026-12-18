@@ -487,6 +487,7 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .group      = CF_RT_GROUP_TS,
         .symbol     = "__cf_ts_any_empty",
         .source =
+            "static CfTsAny cf_ts_core_empty[2];\n"
             "CfTsAny *__cf_ts_any_empty(bool is_null) {\n"
             "    CfTsAny *value = &cf_ts_core_empty[is_null ? 1 : 0];\n"
             "    value->lifetime.refs = 0;\n"
@@ -526,6 +527,7 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .group      = CF_RT_GROUP_TS,
         .symbol     = "__cf_ts_any_from_bool",
         .source =
+            "static CfTsAny cf_ts_core_boolean[2];\n"
             "CfTsAny *__cf_ts_any_from_bool(bool boolean) {\n"
             "    CfTsAny *value = &cf_ts_core_boolean[boolean ? 1 : 0];\n"
             "    value->lifetime.refs = 0;\n"

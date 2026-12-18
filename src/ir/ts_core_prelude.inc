@@ -94,8 +94,6 @@
 "void abort(void);\n"
 "extern void *stderr;\n"
 "\n"
-"static CfTsAny cf_ts_core_empty[2];\n"
-"static CfTsAny cf_ts_core_boolean[2];\n"
 "\n"
 "/* The helpers call each other, and any one of them may still be provided by the\n"
 " * linked runtime instead of the unit, so the unit declares them all up front. */\n"

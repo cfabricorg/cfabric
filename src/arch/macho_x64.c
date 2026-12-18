@@ -54,6 +54,19 @@ static uint32_t xm_add_import(const char *name) {
     return s_import_count++;
 }
 
+static uint64_t xm_got_va(const char *name) {
+    int i = xm_find_import(name);
+    if (i < 0) cf_die(0, "Mach-O image: no GOT slot for '%s'", name);
+    return s_data_va + s_imports[i].got_off;
+}
+
+static const char *xm_macho_spelling(const char *name) {
+    if (!strcmp(name, "stdin")) return "__stdinp";
+    if (!strcmp(name, "stdout")) return "__stdoutp";
+    if (!strcmp(name, "stderr")) return "__stderrp";
+    return name;
+}
+
 static void xm_write_segment(uint8_t *p, const char *name, uint64_t vmaddr, uint64_t vmsize,
                              uint64_t fileoff, uint64_t filesize, int32_t maxprot,
                              int32_t initprot, uint32_t nsects) {
@@ -99,7 +112,7 @@ static uint32_t xm_dyld_bind(uint8_t *buf, uint32_t ngot, uint64_t got_base, int
     uint8_t *p = buf;
     for (uint32_t i = 0; i < ngot; i++) {
         char sym[CF_IDENT_SIZE + 2];
-        snprintf(sym, sizeof(sym), "_%s", s_imports[i].name);
+        snprintf(sym, sizeof(sym), "_%s", xm_macho_spelling(s_imports[i].name));
         *p++ = 0x11; /* SET_DYLIB_ORDINAL_IMM | 1 */
         *p++ = 0x40; /* SET_SYMBOL_TRAILING_FLAGS_IMM */
         size_t n = strlen(sym) + 1;
@@ -461,7 +474,7 @@ static int xm_write_image(const char *path, const char *identifier, CfDwarf *dbg
     uint32_t indirect_len = 0;
     for (uint32_t i = 0; i < ngot; i++) {
         char sym[CF_IDENT_SIZE + 2];
-        snprintf(sym, sizeof(sym), "_%s", s_imports[i].name);
+        snprintf(sym, sizeof(sym), "_%s", xm_macho_spelling(s_imports[i].name));
         uint32_t sx = strtab_len;
         size_t n = strlen(sym) + 1;
         if (strtab_len + n > strcap) cf_die(0, "Mach-O string table overflow");
@@ -507,7 +520,7 @@ static int xm_write_image(const char *path, const char *identifier, CfDwarf *dbg
 
     /* Patch the emitted code in the JIT slab. */
     cf_fabric_write_enable();
-    cf_x64_patch_image(code_va, globals_va, string_va, false, xm_import_va);
+    cf_x64_patch_image_ex(code_va, globals_va, string_va, false, xm_import_va, xm_got_va);
     for (uint32_t i = 0; i < cf_x64_fixup_count(); i++) {
         uint32_t poff, kind, target;
         cf_x64_fixup_get(i, &poff, &kind, &target);

@@ -28,10 +28,14 @@
 #include "pkgconfig/pkgconfig.h"
 #include "link.h"
 #include "util.h"
+#if CF_LEGACY_MICRO
+#include "micro/micro_common.h"
+#endif
 
 static CfLanguage g_language = CF_LANG_AUTO;
 static bool g_verilog_tb = false;
 static const char *debug_path;
+static bool g_linker_force_system = false;
 
 static CfLanguage input_language(const char *path) {
     if (g_language != CF_LANG_AUTO) return g_language;
@@ -1458,6 +1462,124 @@ static void hosted_pending_begin(HostedPending *p, const char *input, const char
 #endif
 }
 
+enum {
+    HOST_OBJ_NONE = 0,
+    HOST_OBJ_ARM64_MACHO,
+    HOST_OBJ_ARM64_ELF,
+    HOST_OBJ_X64_MACHO,
+    HOST_OBJ_X64_ELF
+};
+
+static int internal_host_object_kind(void) {
+    if (self_contained_macho_exe()) return HOST_OBJ_ARM64_MACHO;
+    if (self_contained_elf_arm64_exe()) return HOST_OBJ_ARM64_ELF;
+    if (self_contained_macho_x64_exe()) return HOST_OBJ_X64_MACHO;
+    if (self_contained_elf_x64_exe()) return HOST_OBJ_X64_ELF;
+    return HOST_OBJ_NONE;
+}
+
+static void *internal_host_capture_object(int kind) {
+    switch (kind) {
+        case HOST_OBJ_ARM64_MACHO:
+        case HOST_OBJ_ARM64_ELF:
+            return cf_arm64_capture_object();
+        case HOST_OBJ_X64_MACHO:
+        case HOST_OBJ_X64_ELF:
+            return cf_x64_capture_object();
+        default:
+            return NULL;
+    }
+}
+
+static void internal_host_release_object(int kind, void *object) {
+    if (!object) return;
+    switch (kind) {
+        case HOST_OBJ_ARM64_MACHO:
+        case HOST_OBJ_ARM64_ELF:
+            cf_arm64_release_object(object);
+            break;
+        case HOST_OBJ_X64_MACHO:
+        case HOST_OBJ_X64_ELF:
+            cf_x64_release_object(object);
+            break;
+        default:
+            break;
+    }
+}
+
+static int internal_host_link_objects(int kind, void *const *objects, int count,
+                                      const char *path, const char *identifier,
+                                      bool shared) {
+    switch (kind) {
+        case HOST_OBJ_ARM64_MACHO:
+        case HOST_OBJ_ARM64_ELF:
+            return cf_arm64_link_objects(objects, count, path, identifier, shared,
+                                         kind == HOST_OBJ_ARM64_ELF);
+        case HOST_OBJ_X64_MACHO:
+        case HOST_OBJ_X64_ELF:
+            return cf_x64_link_objects(objects, count, path, identifier, shared,
+                                       kind == HOST_OBJ_X64_ELF);
+        default:
+            fprintf(stderr, "cfabric: internal hosted linker does not support this target\n");
+            return 1;
+    }
+}
+
+static char *core_runtime_text(const char *input, CfLanguage lang) {
+    if (lang == CF_LANG_TS) return cf_rt_core_group_text(CF_RT_GROUP_TS);
+    if (lang == CF_LANG_WRENNATIVE) {
+        return cf_rt_core_groups_text((1u << CF_RT_GROUP_GC) |
+                                      (1u << CF_RT_GROUP_FIBER) |
+                                      (1u << CF_RT_GROUP_MAP) |
+                                      (1u << CF_RT_GROUP_STR) |
+                                      (1u << CF_RT_GROUP_IC));
+    }
+    const char *source = (g_cf.cli_flags & CLI_INLINE_CODE) ? input : cf_load_source(input);
+    if (!source) return NULL;
+    return cf_rt_core_unit_text(source);
+}
+
+/* Compile the selected language's CORE C unit and capture it as an in-memory
+ * hosted object. The caller must have captured the program object first since
+ * compiling this unit resets CFabric's frontend state. */
+static int capture_core_object(const char *input, CfLanguage lang, int kind,
+                               void **out_object) {
+    *out_object = NULL;
+    char *unit = NULL;
+    if (lang == CF_LANG_TS) {
+        int count = (int)g_cf.extern_count;
+        const char **names = count ? calloc((size_t)count, sizeof(*names)) : NULL;
+        if (count && !names) cf_die(0, "out of memory collecting TS runtime symbols");
+        int nnames = 0;
+        for (int i = 0; i < count; i++)
+            names[nnames++] = g_cf.externs[i].name;
+        unit = cf_rt_core_symbols_text(CF_RT_GROUP_TS, names, nnames);
+        free(names);
+        if (!unit) unit = cf_rt_core_group_text(CF_RT_GROUP_TS);
+    } else {
+        unit = core_runtime_text(input, lang);
+    }
+    if (cf_fabric_init() != 0) return 1;
+    if (!unit) return 1;
+    int saved_main = g_cf.main_core_id;
+    uint32_t saved_libs = g_cf.required_libraries;
+    uint32_t saved_flags = g_cf.cli_flags;
+    bool x64_snapshot = kind == HOST_OBJ_X64_MACHO || kind == HOST_OBJ_X64_ELF;
+    if (x64_snapshot)
+        g_cf.cli_flags = (g_cf.cli_flags & ~(CLI_HOSTED_OBJ | CLI_DEBUG | CLI_GC_FUNCTIONS)) | CLI_HOSTED_EXE;
+    else
+        g_cf.cli_flags = (g_cf.cli_flags & ~(CLI_HOSTED_EXE | CLI_DEBUG)) | CLI_HOSTED_OBJ;
+    cf_frontend_compile(CF_LANG_C, unit, "<cfrt core>");
+    free(unit);
+    void *obj = internal_host_capture_object(kind);
+    g_cf.cli_flags = saved_flags;
+    g_cf.main_core_id = saved_main;
+    g_cf.required_libraries = saved_libs;
+    if (!obj) return 1;
+    *out_object = obj;
+    return 0;
+}
+
 /* A CORE capability is compiled C with no netlist body. For --exe it becomes a
  * second object: bound by the host linker rather than by cf_add_symbol(), which
  * is what --link and the JIT do. Returns 1 on failure and leaves `path` empty
@@ -1499,10 +1621,80 @@ static int write_core_object(const char *source, CfLanguage lang, const char *di
     return rc;
 }
 
+#if CF_LEGACY_MICRO
+/* For x86-64 hosted self-contained images we can avoid a multi-object link by
+ * fusing a C-generating frontend with its CORE C unit into one translation
+ * unit. The program and CORE definitions share the same IR state, so the
+ * direct Mach-O/ELF image writers resolve all calls and data references
+ * internally without an object model or external assembler/linker. */
+static int compile_core_fused(const char *input, CfLanguage lang) {
+    const char *source = (g_cf.cli_flags & CLI_INLINE_CODE) ? input : cf_load_source(input);
+    if (!source) return 1;
+    if (cf_fabric_init() != 0) return 1;
+    MicroBuf generated;
+    mb_init(&generated);
+    const char *body = source;
+    size_t body_len = strlen(source);
+    if (lang == CF_LANG_WRENNATIVE) {
+        micro_wren_native_to_c(source, (g_cf.cli_flags & CLI_INLINE_CODE) ? NULL : input,
+                               &generated);
+        body = generated.data ? generated.data : "";
+        body_len = generated.len;
+    } else if (lang != CF_LANG_C) {
+        mb_free(&generated);
+        return 1;
+    }
+    char *core = core_runtime_text(input, lang);
+    if (!core) {
+        mb_free(&generated);
+        return 1;
+    }
+    static const char basic_types[] =
+        "#include <stdint.h>\n#include <stddef.h>\n#include <stdbool.h>\n"
+        "#define CF_RT_BASIC_TYPES 1\n";
+    size_t total = sizeof(basic_types) - 1 + body_len + 1 + strlen(core) + 1;
+    char *combined = (char *)malloc(total);
+    if (!combined) cf_die(0, "cannot allocate fused C source");
+    size_t at = 0;
+    memcpy(combined + at, basic_types, sizeof(basic_types) - 1);
+    at += sizeof(basic_types) - 1;
+    if (body_len) memcpy(combined + at, body, body_len);
+    at += body_len;
+    combined[at++] = '\n';
+    size_t core_len = strlen(core);
+    memcpy(combined + at, core, core_len);
+    at += core_len;
+    combined[at] = '\0';
+    cf_frontend_compile(CF_LANG_C, combined, "<core fused>");
+    free(combined);
+    free(core);
+    mb_free(&generated);
+    return 0;
+}
+#endif
+
 static int write_hosted(const char *input, const char *output, bool object,
                         HostedPending *pending) {
     check_debug_output(output);
     bool pre = (pending && pending->active && !object);
+    int internal_kind = internal_host_object_kind();
+    size_t internal_pkg_n = 0;
+    (void)cf_pkg_config_libs(g_cf.packages, &internal_pkg_n);
+    CfLanguage host_lang = pending ? pending->lang
+        : ((g_cf.cli_flags & CLI_INLINE_CODE) ? g_language : input_language(input));
+    bool self_lang_c = (g_cf.cli_flags & CLI_INLINE_CODE)
+        ? (g_language == CF_LANG_AUTO || g_language == CF_LANG_C)
+        : input_language(input) == CF_LANG_C;
+    bool self_lang_supported = self_lang_c ||
+        (host_lang != CF_LANG_VALA && host_lang != CF_LANG_V &&
+         host_lang != CF_LANG_ASM && host_lang != CF_LANG_WRENVM &&
+         host_lang != CF_LANG_AUTO);
+    bool internal_core = !object && !pre && !g_linker_force_system &&
+                         !g_self_contained_shared && internal_kind != HOST_OBJ_NONE &&
+                         pending && pending->rt_core && self_lang_supported &&
+                         !(g_cf.cli_flags & CLI_EMIT_ONLY) &&
+                         !(g_cf.par_threads > 0 && !g_cf.par_unroll) &&
+                         internal_pkg_n == 0 && native_root_count() == 0;
     bool self_ok = pending && hosted_image_language(pending->lang) && !pending->rt_core;
     bool shared_image = !object && self_ok && self_contained_macho_exe() && g_self_contained_shared;
     bool x64_shared_image = !object && self_ok && self_contained_macho_x64_exe() &&
@@ -1647,6 +1839,46 @@ static int write_hosted(const char *input, const char *output, bool object,
         } else {
             rc = write_hosted_object(binary);
             if (CF_DEBUG) cf_debug_end();
+        }
+    } else if (internal_core) {
+        rc = 0;
+        if ((internal_kind == HOST_OBJ_X64_MACHO || internal_kind == HOST_OBJ_X64_ELF) &&
+            (host_lang == CF_LANG_WRENNATIVE || host_lang == CF_LANG_C)) {
+#if CF_LEGACY_MICRO
+            rc = compile_core_fused(input, host_lang);
+            if (rc == 0) {
+                if (internal_kind == HOST_OBJ_X64_MACHO) {
+                    const char *ident = strrchr(output, '/');
+                    ident = ident ? ident + 1 : output;
+                    if (!ident[0]) ident = "a.out";
+                    rc = cf_macho_x64_write(binary, ident);
+                } else {
+                    rc = cf_x64_write_elf_executable(binary);
+                }
+                if (rc == 0) chmod(binary, 0755);
+            }
+#else
+            rc = 1;
+#endif
+        } else {
+            void *objects[2];
+            int nobj = 0;
+            objects[nobj] = internal_host_capture_object(internal_kind);
+            if (!objects[nobj]) rc = 1;
+            else nobj++;
+            void *core_obj = NULL;
+            if (rc == 0 && capture_core_object(input, host_lang, internal_kind, &core_obj) != 0)
+                rc = 1;
+            if (rc == 0) objects[nobj++] = core_obj;
+            if (rc == 0) {
+                const char *ident = strrchr(output, '/');
+                ident = ident ? ident + 1 : output;
+                if (!ident[0]) ident = "a.out";
+                rc = internal_host_link_objects(internal_kind, objects, nobj, binary,
+                                                ident, false);
+            }
+            for (int i = 0; i < nobj; i++)
+                internal_host_release_object(internal_kind, objects[i]);
         }
     } else {
 #ifdef __APPLE__
@@ -2288,8 +2520,12 @@ int main(int argc, char **argv) {
             continue;
         }
         if (strcmp(a, "--link") == 0) { link_mode = true; continue; }
-        if (strcmp(a, "--linker=cfabric") == 0) { cf_linker = true;  continue; }
-        if (strcmp(a, "--linker=system")  == 0) { cf_linker = false; continue; }
+        if (strcmp(a, "--linker=cfabric") == 0) {
+            cf_linker = true; g_linker_force_system = false; continue;
+        }
+        if (strcmp(a, "--linker=system")  == 0) {
+            cf_linker = false; g_linker_force_system = true; continue;
+        }
         if (strcmp(a, "--jobs") == 0) {
             if (i + 1 >= argc) cf_die(0, "--jobs requires a worker count");
             link_jobs = atoi(argv[++i]);
@@ -3241,8 +3477,15 @@ int main(int argc, char **argv) {
 
 #ifdef CF_HOSTED_POSIX
     /* The TS program and its catalog runtime are linked as separate objects.
-     * Let the host linker keep only the runtime code the executable reaches. */
-    if (rt_lang == CF_LANG_TS && (g_cf.cli_flags & CLI_HOSTED_EXE) && !cf_target_windows())
+     * Let the host linker keep only the runtime code the executable reaches.
+     * For an x86-64 internal hosted link we keep the direct image mode instead
+     * (the in-memory merger links the two image snapshots itself). */
+    bool ts_x64_internal = !g_linker_force_system &&
+        (self_contained_macho_x64_exe() || self_contained_elf_x64_exe()) &&
+        !g_self_contained_shared &&
+        !(g_cf.par_threads > 0 && !g_cf.par_unroll);
+    if (rt_lang == CF_LANG_TS && (g_cf.cli_flags & CLI_HOSTED_EXE) &&
+        !cf_target_windows() && !ts_x64_internal)
         g_cf.cli_flags |= CLI_GC_FUNCTIONS;
 #endif
 

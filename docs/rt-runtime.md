@@ -879,7 +879,7 @@ the code:
 | Output | How the unit is bound |
 | :--- | :--- |
 | JIT | `cf_rt_core_prepare()` compiles it into a fresh slice at the top of the slab, advances the cursor, and registers each entry point with `cf_add_symbol()` — the table the resolver consults first. |
-| `--exe` | it is a second object on the host link line (`cf_rt_core.o`), so the linker binds it. |
+| `--exe` | on supported hosted targets (macOS arm64/x64, Linux arm64/x64) CFabric links the program and CORE unit in-process with its self-contained Mach-O/ELF writers (in-memory object/snapshot merge, or C unit fusion on x64); `--linker=system` and unsupported link shapes fall back to the external `cc` path with `cf_rt_core.o` as a second object. |
 | `--link` | it is one more translation unit in the in-process link; the references are already recorded as relocations, so the unit can be compiled last and `cf_link_finalize()` resolves it. |
 
 The scan reads the source, not the preprocessed text: a call produced by a macro
@@ -930,7 +930,7 @@ The unit reaches every host that links:
 | Output | How the unit is bound |
 | :--- | :--- |
 | JIT | compiled into a fresh slice at the top of the slab, entry points bound by address |
-| `--exe` | a second object (`cf_rt_core.o`) on the host link line when lowering uses TypeScript runtime helpers |
+| `--exe` | when lowering needs runtime helpers, CFabric links the program and needed TS CORE sources in-process on supported hosted targets (arm64 object merge / x64 image-snapshot merge), pruning the catalog unit to the helpers the program references and their transitive dependencies; `--linker=system` and unsupported link shapes keep the external `cc` fallback with `cf_rt_core.o` |
 | `--link` | one more translation unit; its references are recorded as relocations and the finalizer resolves them |
 | `-c` | emits a single object for units without TypeScript runtime calls. Otherwise the diagnostic names the first required helper |
 
@@ -1040,8 +1040,9 @@ allocation fast path live in `src/runtime/gc/gc_core.h` (generated into
 per allocation embeds that layout and calls `cf_gc_alloc_fast`, which reuses the
 size-class free lists or mallocs directly and enters the CORE unit only when
 collection is due. The GC core is CORE: it is compiled once and bound by the
-JIT, linked as the second object for `-o`/`--exe`, or linked as an extra TU under
-`--link`. The Wren native profile supplies the tracing hooks for strings,
+JIT, merged/linked in-process for `-o`/`--exe` on supported hosted targets (or
+passed as a second object on the system-linker fallback), or linked as an extra
+TU under `--link`. The Wren native profile supplies the tracing hooks for strings,
 objects, lists, maps, closures and upvalue cells and keeps its differential
 suite running under `CF_WREN_NATIVE_GC_STRESS=1`.
 

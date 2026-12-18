@@ -65,6 +65,7 @@ Micro-languages preserve explicit `i8`–`u64` widths, hardware attributes (`#[h
 ## 3. Target Backends
 
 ### Native & hosted
+- **Hosted internal linker**: supported single-input `-o`/`--exe` builds on macOS/Linux arm64/x64 capture and merge program + CORE Mach-O/ELF images in-process (no external `cc`/`ld`/assembler), with `--linker=system` and unsupported link shapes kept on the system-toolchain fallback.
 - **ARM64 (AArch64)**: direct encoder, native FP, `ldp`/`stp` pairing, `madd`/`fmadd`/`csel`/`ccmp`, `rev w`/`rev x` (`OP_CONST`/`OP_AND_IMM` + dead-tree skipping), 64-bit `ror x`, contiguous 4B/8B unaligned LE/BE load fusion, `OP_SHL_IMM`+`OP_UXTW` fusion, `CMP_IMM` flag reuse, folded-mask emit ordering, shrink-wrapping, frameless returns, `adrp+add` addressing, inline pools, Darwin and Linux AAPCS64 FFI.
 - **x86-64 (SysV AMD64)**: direct encoder, `cmovcc` MUX, `lea` shifted-adds, frameless returns, tail jumps, Win64 mode, Mach-O leading-underscore C symbol preservation, section-address local reference resolution, and growable fixup table for large native programs.
 - **RV64IMAFD (LP64D)**: R/I/S/B/U/J/R4 formats, RVC compression under `--density`, `auipc` pools, native FP, `--zbb` (`cpop`/`ctz`).

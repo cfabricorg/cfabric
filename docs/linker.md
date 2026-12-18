@@ -7,8 +7,11 @@ system linker:
 cfabric --linker=cfabric --arch=i686 -o kernel.elf entry.o kernel.o libgcc.a
 ```
 
-`--linker=system` (the default) keeps the previous behaviour and invokes the
-host linker.
+`--linker=system` keeps the previous behaviour for explicit object links and
+invokes the host linker. Single-input hosted executable output (`-o` / `--exe`)
+also uses CFabric's internal self-contained hosted writers by default on
+supported targets; see [Hosted executable linking](#hosted-executable-linking)
+below.
 
 ## Why
 
@@ -111,6 +114,36 @@ and type, never patched silently. `R_RISCV_PCREL_LO12_*` needs the paired
 - Mach-O, COFF and wasm object *inputs* (their object *output* already exists).
 - Full linker-script parsing: simple scripts are reproduced with `--defsym`,
   `--keep-section` and explicit bases.
+
+## Hosted executable linking
+
+This is separate from the static ELF `src/link/` linker above. For a hosted
+single-input executable on macOS arm64/x64 or Linux arm64/x64, CFabric can emit
+and link the final Mach-O or ELF image itself without spawning `cc`, `ld`,
+`clang` or `codesign`:
+
+| Host target | Internal path |
+| :--- | :--- |
+| macOS arm64 | In-memory Mach-O object capture and merge (`cf_arm64_capture_object` / `cf_arm64_link_objects`), then direct MH_EXECUTE writing and ad-hoc signing |
+| Linux arm64 | Same arm64 object model feeding the self-contained ELF64 writer |
+| macOS x64 | In-memory image-snapshot capture, cross-object fixup binding and merge (`cf_x64_capture_object` / `cf_x64_link_objects`), or single-TU fusion of C-generating frontends with their CORE C unit |
+| Linux x64 | Same x64 image snapshots/fusion feeding the self-contained ELF64 writer |
+
+The path covers Wren-native, C programs with CORE runtimes, TypeScript
+programs and their selected CORE runtime sources, and eligible single-object
+frontends (Fab, Typed Forth, Lisp, Swift, legacy Micro frontends, C). A CORE
+runtime unit compiled for an in-process link is source-selected to the helpers
+the program references and their transitive dependencies, keeping small AOT
+binaries compact without relying on a system `--dead_strip`.
+
+Fallback to the external `cc` path remains intentional for `--linker=system`,
+explicit `--link` object merges routed to the system linker, `-g`/debug output,
+shared libraries, package libraries or custom linker roots, parallel runtime
+mode, Vala/V link artifacts, Windows and unsupported cross targets. `--linker=cfabric`
+selects the internal hosted writer wherever supported. Tests live in
+`tests/linker/test_hosted_internal.py` (with `PATH=/nonexistent` to prove no
+external tools are spawned), alongside `test_macho_selfcontained.py` and
+`test_elf_selfcontained.py`.
 
 ## Testing
 

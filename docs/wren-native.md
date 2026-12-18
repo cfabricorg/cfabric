@@ -334,9 +334,16 @@ shared CORE GC unit:
   heap/collector, fibers, ordered maps, UTF-8/string helpers and inline-cache
   entries live in shared CFabric CORE capability groups (`CF_RT_GROUP_GC`,
   `CF_RT_GROUP_FIBER`, `CF_RT_GROUP_MAP`, `CF_RT_GROUP_STR`, `CF_RT_GROUP_IC`).
-  The JIT compiles and binds the combined core unit before the program;
-  `-o`/`--exe` links it as a companion object; `--link` links it as one more
-  translation unit. A `-c` object refers to those shared core symbols and
+  The JIT compiles and binds the combined core unit before the program. On
+  supported hosted executable targets (macOS arm64/x64 and Linux arm64/x64),
+  `-o`/`--exe` links the program and CORE unit in-process using the internal
+  self-contained writers: arm64 captures and merges in-memory Mach-O/ELF
+  objects, while x64 links image snapshots (or fuses the generated Wren C with
+  its CORE C unit) and writes the executable directly. No external
+  `cc`/`ld`/assembler is spawned on that path. `--linker=system` forces the old
+  external toolchain path, and cases such as `-g`, shared output, package
+  libraries/custom link flags, parallel runtimes or unsupported targets keep the
+  external fallback. A `-c` object refers to those shared core symbols and
   therefore needs the core unit linked alongside it (use the JIT or `-o` for a
   directly runnable binary). The CORE units are native-only, like the Wren
   native profile itself.
@@ -355,6 +362,7 @@ deoptimization stubs and narrower local liveness without rewriting codegen.
 ```sh
 make test-wren-native
 python3 tests/frontends/wren/test_wren_native.py
+python3 tests/linker/test_hosted_internal.py
 ```
 
 The test runs each differential program through both `--lang=wrenvm` (hosted
@@ -412,8 +420,10 @@ includes:
 - every differential case repeated under collect-on-every-allocation GC stress,
 - an allocation loop with nested getters, field replacement and string
   concatenation under GC stress,
-- standalone `-o` executable generation (including optional `random` and
-  module programs),
+- standalone `-o` executable generation without external tools on `PATH`
+  (including optional `random` and module programs), plus host/cross-target
+  arm64/x64 Mach-O/ELF internal-link coverage, C CORE/TypeScript CORE linking,
+  ad-hoc signature/dyld checks and `--linker=system` fallback checks,
 - runtime errors returning exit code 70, including `Random` invalid seeds and
   empty samples,
 - compile diagnostics for unsupported constructs and duplicate signatures,
@@ -436,7 +446,12 @@ python3 bench/benchmark_wren.py --runs 7 --json bench/wren/results.json
 It reports whole-process medians for source-run engines and separates native
 AOT compile time from prebuilt-binary run time. The native-slice rows include
 dedicated workloads for the widened features: `interp`, `lists`, `maps`,
-`inherit`, `builtins`, `closures` and `fibers`. See `bench/wren/README.md`.
+`inherit`, `builtins`, `closures` and `fibers`. Internal hosted linking removed
+the fixed ~50–60 ms external `cc`/`ld` spawn from AOT compilation; on the
+development machine median AOT compile time for these workloads is now roughly
+10–20 ms (down from ~50–60 ms with the external toolchain spawn), leaving
+execution time as the dominant AOT-total component. See
+`bench/wren/README.md`.
 
 ## Next steps
 

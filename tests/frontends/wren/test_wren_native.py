@@ -1027,7 +1027,8 @@ def main():
         # One case compiled to a real standalone native executable.
         first = os.path.join(tmp, DIFF_CASES[0][0] + ".wren")
         exe = os.path.join(tmp, "native_exe")
-        r = run([CFABRIC, "--lang=wren-native", "-o", exe, first])
+        r = run([CFABRIC, "--lang=wren-native", "-o", exe, first],
+                 env={"PATH": "/nonexistent"})
         if r.returncode != 0:
             print(f"FAIL native executable compile: {r.stderr}")
             return 1
@@ -1039,7 +1040,8 @@ def main():
 
         random_src = os.path.join(tmp, "optional_random_module.wren")
         random_exe = os.path.join(tmp, "random_exe")
-        r = run([CFABRIC, "--lang=wren-native", "-o", random_exe, random_src])
+        r = run([CFABRIC, "--lang=wren-native", "-o", random_exe, random_src],
+                 env={"PATH": "/nonexistent"})
         if r.returncode != 0:
             print(f"FAIL random executable compile: {r.stderr}")
             return 1
@@ -1289,7 +1291,8 @@ System.print(BH.tag)
                   f"out={rg.stdout!r} err={rg.stderr!r}")
             return 1
         mod_exe = os.path.join(tmp, "main_mod_exe")
-        rn = run([CFABRIC, "--lang=wren-native", "-o", mod_exe, main_mod])
+        rn = run([CFABRIC, "--lang=wren-native", "-o", mod_exe, main_mod],
+                  env={"PATH": "/nonexistent"})
         if rn.returncode != 0:
             print(f"FAIL module executable compile: {rn.stderr}")
             return 1

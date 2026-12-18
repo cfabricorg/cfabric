@@ -22,6 +22,7 @@ typedef struct {
 static ExImport s_ex_imports[EX_MAX_IMPORTS];
 static uint32_t s_ex_import_count;
 static uint64_t s_ex_code_va;
+static uint64_t s_ex_got_va;
 
 static uint32_t ex_align(uint32_t v, uint32_t a) { return (v + a - 1u) & ~(a - 1u); }
 static void ex_put16(uint8_t *p, uint16_t v) { memcpy(p, &v, 2); }
@@ -46,6 +47,12 @@ static uint32_t ex_add_import(const char *name) {
     if (s_ex_import_count >= EX_MAX_IMPORTS) cf_die(0, "too many ELF imports");
     snprintf(s_ex_imports[s_ex_import_count].name, CF_IDENT_SIZE, "%s", name);
     return s_ex_import_count++;
+}
+
+static uint64_t ex_got_va(const char *name) {
+    int i = ex_find_import(name);
+    if (i < 0) cf_die(0, "ELF image: no GOT slot for '%s'", name);
+    return s_ex_got_va + (uint64_t)(uint32_t)i * 8u;
 }
 
 static void ex_phdr(uint8_t *p, uint32_t type, uint32_t flags, uint64_t off,
@@ -563,6 +570,7 @@ int cf_x64_write_elf_executable(const char *path) {
     uint64_t file_size = (uint64_t)data_off_file + rw_file_size;
 
     s_ex_code_va = code_va;
+    s_ex_got_va = got_va;
     for (uint32_t i = 0; i < nimports; i++) {
         s_ex_imports[i].thunk_off = thunks_rel + i * 6u;
         s_ex_imports[i].got_off = i * 8u;
@@ -622,7 +630,7 @@ int cf_x64_write_elf_executable(const char *path) {
     }
 
     cf_fabric_write_enable();
-    cf_x64_patch_image(code_va, globals_va, const_va, false, ex_import_va);
+    cf_x64_patch_image_ex(code_va, globals_va, const_va, false, ex_import_va, ex_got_va);
     memcpy(file + text_off, g_cf.jit_buf, g_cf.jit_len);
     cf_fabric_exec_enable();
     for (uint32_t i = 0; i < ntls_refs; i++) {

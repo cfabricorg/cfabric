@@ -482,8 +482,15 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
     bool has_tls = obj->sections[M_TLV].header.size || obj->sections[M_TLS].header.size;
     uint32_t entry_size = dylib ? 0u : (has_init ? 36u : 32u);
     uint64_t base = dylib ? 0 : MX_BASE;
+    uint64_t data_size = obj->sections[M_DATA].header.size;
+    uint64_t bss_size = obj->sections[M_BSS].header.size;
+    bool has_data = data_size != 0 || bss_size != 0 || has_tls;
     uint64_t id_cmd_size = dylib ? 24u + mx_align(strlen(install_name ? install_name : "") + 1u, 8u) : 0u;
-    uint64_t cmds_size = (dylib ? 1016u + id_cmd_size : MX_CMDS_SIZE) +
+    /* Omit the __DATA segment (command + __data + __bss) when it is empty;
+     * small executables then need only two 16 KiB pages (__TEXT and
+     * __DATA_CONST) plus link-edit metadata. */
+    uint64_t cmds_size = (dylib ? 1016u + id_cmd_size
+                               : MX_CMDS_SIZE - (has_data ? 0u : 232u)) +
                          (has_tls ? 160u : 0u);
     uint32_t seg_bias = dylib ? 1u : 0u;
     uint64_t extra_cmds = want_uuid ? (24u + 72u + DW_SECTIONS * 80u) : 0u;
@@ -513,7 +520,6 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
     uint64_t dc_vmsize = MX_PAGE;
 
     uint64_t data_off = dc_off + dc_vmsize;
-    uint64_t data_size = obj->sections[M_DATA].header.size;
     uint64_t tv_size = obj->sections[M_TLV].header.size;
     uint64_t td_size = obj->sections[M_TLS].header.size;
     uint64_t tv_off_rel = mx_align(data_size, 8);
@@ -521,11 +527,10 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
     if (td_align < 4u) td_align = 4u;
     uint64_t td_off_rel = mx_align(tv_off_rel + tv_size, td_align);
     uint64_t bss_off_rel = mx_align(td_off_rel + td_size, 16);
-    uint64_t bss_size = obj->sections[M_BSS].header.size;
-    uint64_t data_vmsize = mx_align(bss_off_rel + bss_size, MX_PAGE);
-    if (!data_vmsize) data_vmsize = MX_PAGE;
-    uint64_t data_filesize = mx_align(td_off_rel + td_size, MX_PAGE);
-    if (!data_filesize) data_filesize = MX_PAGE;
+    uint64_t data_vmsize = has_data ? mx_align(bss_off_rel + bss_size, MX_PAGE) : 0u;
+    if (has_data && !data_vmsize) data_vmsize = MX_PAGE;
+    uint64_t data_filesize = has_data ? mx_align(td_off_rel + td_size, MX_PAGE) : 0u;
+    if (has_data && !data_filesize) data_filesize = MX_PAGE;
 
     uint64_t debug_off = 0;
     uint64_t linkedit_off;
@@ -744,19 +749,21 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
     mx_segment_cmd(&cmds, "__DATA_CONST", data_const_addr, dc_vmsize, dc_off, dc_vmsize, 3, 3, 1, 0x10);
     mx_section_cmd(&cmds, "__got", "__DATA_CONST", data_const_addr, got_size,
                    (uint32_t)dc_off, 3, 0x6, nstub, 0);
-    mx_segment_cmd(&cmds, "__DATA", data_addr, data_vm_end, data_off, data_filesize, 3, 3,
-                   has_tls ? 4 : 2, 0);
-    mx_section_cmd(&cmds, "__data", "__DATA", data_addr, data_size, (uint32_t)data_off,
-                   3, 0, 0, 0);
-    mx_section_cmd(&cmds, "__bss", "__DATA", data_addr + bss_off_rel, bss_size, 0,
-                   3, 0x1, 0, 0);
-    if (has_tls) {
-        uint32_t td_align_log = obj->sections[M_TLS].header.align & 15u;
-        if (td_align_log < 2u) td_align_log = 2u;
-        mx_section_cmd(&cmds, "__thread_vars", "__DATA", sec_addr[M_TLV], tv_size,
-                       (uint32_t)(data_off + tv_off_rel), 3, 0x13, 0, 0);
-        mx_section_cmd(&cmds, "__thread_data", "__DATA", sec_addr[M_TLS], td_size,
-                       (uint32_t)(data_off + td_off_rel), td_align_log, 0x11, 0, 0);
+    if (has_data) {
+        mx_segment_cmd(&cmds, "__DATA", data_addr, data_vm_end, data_off, data_filesize, 3, 3,
+                       has_tls ? 4 : 2, 0);
+        mx_section_cmd(&cmds, "__data", "__DATA", data_addr, data_size, (uint32_t)data_off,
+                       3, 0, 0, 0);
+        mx_section_cmd(&cmds, "__bss", "__DATA", data_addr + bss_off_rel, bss_size, 0,
+                       3, 0x1, 0, 0);
+        if (has_tls) {
+            uint32_t td_align_log = obj->sections[M_TLS].header.align & 15u;
+            if (td_align_log < 2u) td_align_log = 2u;
+            mx_section_cmd(&cmds, "__thread_vars", "__DATA", sec_addr[M_TLV], tv_size,
+                           (uint32_t)(data_off + tv_off_rel), 3, 0x13, 0, 0);
+            mx_section_cmd(&cmds, "__thread_data", "__DATA", sec_addr[M_TLS], td_size,
+                           (uint32_t)(data_off + td_off_rel), td_align_log, 0x11, 0, 0);
+        }
     }
     if (emit_debug && dbg) {
         mx_segment_cmd(&cmds, "__DWARF", debug_addr, debug_vmsize, debug_off,
@@ -868,7 +875,8 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
     mx_put32(file + 4, 0x0100000cu);
     mx_put32(file + 8, 0);
     mx_put32(file + 12, dylib ? 6u : 2u);
-    mx_put32(file + 16, (dylib ? 11u : 13u) + (want_uuid ? 1u : 0u) +
+    mx_put32(file + 16, (dylib ? 11u : (has_data ? 13u : 12u)) +
+                         (want_uuid ? 1u : 0u) +
                          ((emit_debug && dbg) ? 1u : 0u));
     mx_put32(file + 20, (uint32_t)cmds.len);
     mx_put32(file + 24, (dylib ? 0x00100085u : 0x00200085u) |
@@ -1313,11 +1321,16 @@ static bool mx_merge_append(MachObject *acc, const MachObject *tu, uint32_t *out
                 free(sym_map);
                 return false;
             }
-            /* Earlier relocations retain the undefined symbol's index.
-             * Resolve Mach-O descriptors and their accessors in place. */
-            bool tls_def = elf_tls && (sym->n_sect == M_TLS + 1 || sym->n_sect == M_TLV + 1);
-            int pending = ext && (cf_target_darwin() || tls_def) ? mx_merge_find(acc, name, false) : -1;
-            uint32_t id = pending >= 0 ? (uint32_t)pending : mx_merge_add_sym(acc, name);
+            /* A definition arriving after an earlier object's undefined
+             * reference reuses that symbol entry so already-recorded
+             * relocations become bound to this definition. */
+            int pending = ext ? mx_merge_find(acc, name, false) : -1;
+            uint32_t id;
+            if (pending >= 0) {
+                id = (uint32_t)pending;
+            } else {
+                id = mx_merge_add_sym(acc, name);
+            }
             struct nlist_64 *dst = &acc->symbols[id];
             dst->n_type = (uint8_t)((sym->n_type & (N_EXT | N_PEXT)) | N_SECT);
             dst->n_sect = sym->n_sect;
@@ -2857,3 +2870,72 @@ int cf_arm64_link_elf_files(const char *const *paths, int count, const char *out
 }
 
 #include "bitstream_arm64_pe.inc"
+
+/* Capture the current frontend compilation as a heap-owned aggregate object.
+ * The text/const sections in a freshly built MachObject alias the live CFabric
+ * slab and string pool, so merge immediately into a private object before the
+ * caller compiles another unit (for example the CORE runtime). */
+void *cf_arm64_capture_object(void) {
+    MachObject source;
+    if (!macho_build_object(&source)) {
+        macho_free_object(&source);
+        return NULL;
+    }
+    MachObject *obj = calloc(1, sizeof(*obj));
+    if (!obj) cf_die(0, "cannot allocate hosted object");
+    mx_merge_init(obj);
+    bool ok = mx_merge_append(obj, &source, NULL);
+    macho_free_object(&source);
+    if (!ok) {
+        mx_merge_free(obj);
+        free(obj);
+        return NULL;
+    }
+    return obj;
+}
+
+void cf_arm64_release_object(void *object) {
+    if (!object) return;
+    MachObject *obj = (MachObject *)object;
+    mx_merge_free(obj);
+    free(obj);
+}
+
+int cf_arm64_link_objects(void *const *objects, int count, const char *out_path,
+                          const char *identifier, bool shared, bool elf) {
+    if (!out_path || count <= 0) {
+        fprintf(stderr, "cfabric: no hosted objects to link for '%s'\n",
+                out_path ? out_path : "");
+        return 1;
+    }
+    MachObject acc;
+    mx_merge_init(&acc);
+    for (int i = 0; i < count; i++) {
+        if (!objects[i]) {
+            fprintf(stderr, "cfabric: missing hosted object %d\n", i);
+            mx_merge_free(&acc);
+            return 1;
+        }
+        if (!mx_merge_append(&acc, (const MachObject *)objects[i], NULL)) {
+            mx_merge_free(&acc);
+            return 1;
+        }
+    }
+    int rc;
+    if (elf) {
+        rc = elf_arm64_write_object(&acc, out_path, shared, shared ? out_path : NULL, NULL);
+    } else {
+        const char *ident = identifier;
+        if (!ident || !*ident) {
+            ident = strrchr(out_path, '/');
+            ident = ident ? ident + 1 : out_path;
+            if (!ident[0]) ident = "a.out";
+        }
+        bool ok = macho_link_image(&acc, out_path, ident, shared,
+                                   shared ? out_path : NULL, NULL, false, false);
+        rc = ok ? 0 : 1;
+    }
+    mx_merge_free(&acc);
+    if (rc == 0) chmod(out_path, 0755);
+    return rc;
+}

@@ -13,9 +13,11 @@ themselves, and the result is committed:
     when the headers have moved on without it.
 
 The glue below the layouts is not from a header -- it is the part of the runtime
-the unit needs and the archive hides in `.c`: the allocator prototype, the two
-immortal singletons, the typed-boundary helper, and the aggregate allocation
-that keeps a boxed collection and its header together.
+the unit needs and the archive hides in `.c`: the allocator prototype, the
+typed-boundary helper, and the aggregate allocation that keeps a boxed
+collection and its header together. (The two immortal singletons live in the
+capability sources that use them, so reduced CORE units do not carry unused
+BSS.)
 
 Usage: python3 tools/gen_ts_core_prelude.py > src/ir/ts_core_prelude.inc
 """
@@ -52,8 +54,6 @@ void exit(int status);
 void abort(void);
 extern void *stderr;
 
-static CfTsAny cf_ts_core_empty[2];
-static CfTsAny cf_ts_core_boolean[2];
 
 /* The helpers call each other, and any one of them may still be provided by the
  * linked runtime instead of the unit, so the unit declares them all up front. */

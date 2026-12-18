@@ -12,12 +12,13 @@
  * hash tables, parsing) and it is native-only by construction: there is no link
  * step on --verilog.
  *
- * Two hosts compile the unit:
+ * Hosts compile the unit:
  *   - the single-TU JIT, where cf_rt_core_prepare() compiles it into the slab
  *     ahead of the program and binds it with cf_add_symbol();
- *   - --exe, where it becomes one more object on the host link line, and
- *     --link, where it becomes one more translation unit in the in-process
- *     link and the finalizer resolves the recorded relocations.
+ *   - --exe, where supported hosted targets link it in-process with the
+ *     program (the external host link line remains the fallback), and --link,
+ *     where it is one more translation unit in the in-process link and the
+ *     finalizer resolves the recorded relocations.
  *
  * The capability text is fixed and lives in the catalog, so a failure here is a
  * compiler bug, never a user's syntax error. */
@@ -46,6 +47,13 @@ char *cf_rt_core_group_text(int group);
 
 /* Several CORE groups compiled into one unit (bit mask of 1u << group). */
 char *cf_rt_core_groups_text(uint32_t groups);
+
+/* A reduced translation unit for a frontend-owned runtime group: only the
+ * capability sources that define/transitively depend on `symbols` (the
+ * unresolved extern names from the compiled program). NULL when nothing in the
+ * group matches. Used by in-process hosted object linking to keep AOT binaries
+ * compact without relying on the system linker's --dead_strip. */
+char *cf_rt_core_symbols_text(int group, const char *const *symbols, int nsymbols);
 
 /* Compile and bind every CORE capability `source` uses, for the single-TU JIT.
  * Returns the number of capabilities bound (0 when the program uses none).

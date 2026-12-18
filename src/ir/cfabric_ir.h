@@ -1813,6 +1813,11 @@ int      cf_arm64_write_elf_executable(const char *path);
 int      cf_arm64_write_elf_shared(const char *path, const char *soname);
 int      cf_arm64_link_elf_files(const char *const *paths, int count, const char *out_path,
                                  bool shared);
+/* In-memory hosted object capture and multi-object linking (arm64 Mach-O/ELF). */
+void    *cf_arm64_capture_object(void);
+void     cf_arm64_release_object(void *object);
+int      cf_arm64_link_objects(void *const *objects, int count, const char *out_path,
+                               const char *identifier, bool shared, bool elf);
 const GlobalInit *cf_global_initializers(uint32_t *count);
 void     cf_bitstream_emit_x64(void);
 void     cf_x64_emit_start(void);
@@ -1857,6 +1862,9 @@ void     cf_x64_fixup_get(uint32_t index, uint32_t *patch_off, uint32_t *kind,
                           uint32_t *target_id);
 void     cf_x64_patch_image(uint64_t text_va, uint64_t data_va, uint64_t string_va,
                             bool strings_in_data, uint64_t (*import_va)(const char *));
+void     cf_x64_patch_image_ex(uint64_t text_va, uint64_t data_va, uint64_t string_va,
+                               bool strings_in_data, uint64_t (*import_va)(const char *),
+                               uint64_t (*import_got_va)(const char *));
 uint32_t cf_x64_import_count(void);
 const char *cf_x64_import_name(uint32_t index);
 void     cf_pe_x64_snapshot_tls(uint32_t base);
@@ -1890,6 +1898,11 @@ int      cf_x64_write_macho_dylib(const char *path, const char *identifier,
 int      cf_x64_link_macho_files(const char *const *paths, int count, const char *out_path,
                                  bool shared);
 int      cf_x64_write_elf_executable(const char *path);
+/* x86-64 in-memory hosted object capture and multi-object executable link. */
+void    *cf_x64_capture_object(void);
+void     cf_x64_release_object(void *object);
+int      cf_x64_link_objects(void *const *objects, int count, const char *out_path,
+                             const char *identifier, bool shared, bool elf);
 int      cf_x64_write_elf_shared(const char *path, const char *soname);
 int      cf_coff_x64_write(const char *path);
 uint32_t cf_link_init_count(void);
