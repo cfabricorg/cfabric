@@ -91,9 +91,9 @@ void cf_discard_jit_unit_data(void) {
     if (!g_cf.jit_unit_data) return;
     JitUnitData *unit = s_jit_units;
     s_jit_units = unit->previous;
+    cf_jit_tls_invalidate();
     g_cf.jit_unit_data = NULL;
     free(unit);
-    cf_jit_tls_invalidate();
 }
 
 int cf_codegen_object_batches(int64_t start, int64_t parsed, int64_t lowered,

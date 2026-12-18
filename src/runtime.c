@@ -53,10 +53,24 @@ typedef struct JitTlsBlock {
 static _Thread_local JitTlsBlock *s_jit_tls_blocks;
 static pthread_key_t s_jit_tls_key;
 static pthread_once_t s_jit_tls_once = PTHREAD_ONCE_INIT;
-static uint32_t s_jit_tls_generation;
 static uint32_t s_link_tls_generation;
 
-void cf_jit_tls_invalidate(void) { s_jit_tls_generation++; }
+/* Only an unpublished unit (failed compile or compile-time execution)
+ * reaches discard. Never reset TLS belonging to earlier live functions. */
+void cf_jit_tls_invalidate(void) {
+    JitTlsBlock **slot = &s_jit_tls_blocks;
+    while (*slot) {
+        JitTlsBlock *entry = *slot;
+        if ((uintptr_t)entry->image - (uintptr_t)g_cf.jit_unit_data >= g_cf.data_used) {
+            slot = &entry->next;
+            continue;
+        }
+        *slot = entry->next;
+        if (slot == &s_jit_tls_blocks) pthread_setspecific(s_jit_tls_key, *slot);
+        free(entry->block);
+        free(entry);
+    }
+}
 
 static void jit_tls_release(void *value) {
     JitTlsBlock *entry = value;
@@ -79,7 +93,7 @@ uint8_t *cf_jit_tls_addr(uint8_t *unit, uint32_t offset, uint32_t size) {
     /* Repeated links reuse arena addresses. Individually compiled units
      * have separate persistent storage and must survive another link. */
     uint32_t generation = (uintptr_t)image - (uintptr_t)g_cf.data_arena < DATA_ARENA_SIZE
-        ? s_link_tls_generation : s_jit_tls_generation;
+        ? s_link_tls_generation : 0;
     while (entry && entry->image != image) entry = entry->next;
     if (entry && entry->generation != generation) {
         free(entry->block);

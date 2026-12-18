@@ -110,7 +110,7 @@ int probe(int x) {{
     assert main_slot and main_slot == host_slot() and worker_slot and worker_slot != main_slot
     print("  [PASS] extern TLS follows the caller across JIT compilations")
 
-    if platform.machine() in ("x86_64", "amd64"):
+    if platform.machine() in ("x86_64", "amd64", "arm64", "aarch64", "riscv64"):
         # Each compilation unit gets its own per-thread TLS block, so units
         # that reuse the same source-level name do not alias each other.
         slot_fn = ctypes.CFUNCTYPE(ctypes.c_void_p)
@@ -128,6 +128,10 @@ int probe(int x) {{
         b_slot, b_bump = slot_fn(addresses["b"][0]), bump_fn(addresses["b"][1])
         assert a_slot() != b_slot()
         assert (a_bump(), b_bump(), a_bump()) == (2, 101, 3)
+        old_slot = a_slot()
+        missing = b"extern __thread int missing_tls; int fail(void) { return missing_tls; }"
+        assert lib.cf_compile(missing) == -1 and b"missing_tls" in lib.cf_last_error()
+        assert a_slot() == old_slot and (a_bump(), b_bump()) == (4, 102)
         print("  [PASS] per-unit JIT TLS blocks do not alias across compilations")
 
     # 1. Zero-copy f64 SAXPY + dot product (direct C-ABI pointers!)
