@@ -7493,7 +7493,7 @@ static VValue prefix(VParser *p) {
             return record_at(p, address, underlying(address.type), 0);
         cf_die(tok.line, "V: dereferencing requires a typed reference");
     }
-    if (take(p, '!') || take(p, '-') || take(p, '~')) {
+    if (take(p, '!') || take(p, '+') || take(p, '-') || take(p, '~')) {
         if (tok.kind == '-' && kind(p) == V_INTEGER) {
             VToken number = expect(p, V_INTEGER, "an integer");
             return runtime_integer_literal(p, number, true);
@@ -7510,6 +7510,11 @@ static VValue prefix(VParser *p) {
                             .narrow_if_true = arg.narrow_if_false, .narrow_if_false = arg.narrow_if_true};
         }
         arg.type = numeric_base(arg.type);
+        if (tok.kind == '+') {
+            if (!integer_width(arg.type) && !floating(arg.type))
+                cf_die(tok.line, "V: unary + requires a numeric operand");
+            return arg;
+        }
         if (tok.kind == '-' && arg.untyped_float) {
             int64_t bits = g_cf.consts[g_cf.nodes[arg.wire].imm];
             double number;

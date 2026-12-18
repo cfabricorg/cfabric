@@ -1379,6 +1379,8 @@ fn main() {
 
 
 def test_floats():
+    failed = run(CFABRIC, "--lang=v", "-e", "fn main() { println(+true) }", check=False)
+    assert failed.returncode and "unary + requires a numeric operand" in failed.stderr, failed
     source = """
 module main
 import math as m
@@ -1409,6 +1411,9 @@ fn square_root(value f32) f32 {
 }
 
 fn main() {
+    two := 2
+    assert +two == 2 && +(two - 1) == 1
+    assert +f32(-1.5) == -1.5 && +powers_of_10[1] == 10
     assert powers_of_10[0] == u64(1) && powers_of_10[1] == u64(10)
     assert wide_words[1] == u64(0x45f306dc9c882a53) && wide_words[2] == u64(0xf84eafa3ea69bb81)
     assert powers_of_10[2] == u64(100_000_000_000_000_000)

@@ -714,7 +714,7 @@ static VNumericOperand inference_operand(VParser *p, VLexer *argument, unsigned 
         VType type = path_value_type(p, inner.type, argument, true);
         return type == inner.type ? inner : (VNumericOperand){.type = type};
     }
-    case '&': case '*': case '!': case '-': case '~': {
+    case '&': case '*': case '!': case '+': case '-': case '~': {
         VNumericOperand inner = inference_expression(p, argument, 6, depth + 1);
         if (!inner.type) return inner;
         switch (value.kind) {
@@ -724,6 +724,7 @@ static VNumericOperand inference_operand(VParser *p, VLexer *argument, unsigned 
             return (VNumericOperand){.type = target ? target : scalar_pointer_target(inner.type)};
         }
         case '!': return (VNumericOperand){.type = VT_BOOL};
+        case '+': break;
         case '-': if (inner.constant && inner.type == VT_INT) inner.integer = -inner.integer; break;
         default: inner.constant = false; break;
         }
