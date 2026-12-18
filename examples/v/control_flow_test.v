@@ -13,6 +13,9 @@ $if x64 {
 }
 
 fn test_comptime_branches() {
+	$if checked_unsafe || gcboehm || vgc {
+		assert false
+	}
 	bits := $if test && (arm64 || amd64) {
 		target_bits()
 	} $else $if x32 {

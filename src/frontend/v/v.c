@@ -10195,7 +10195,9 @@ static bool comptime_flag(VParser *p, VToken name) {
         cf_str_eq(flag, CF_STR_LIT("js_browser")) || cf_str_eq(flag, CF_STR_LIT("js_freestanding"))) return false;
     if (cf_str_eq(flag, CF_STR_LIT("cross")))
         return g_cf.target_os != HOST_OS || g_cf.target_arch != HOST_ARCH;
-    if (cf_str_eq(flag, CF_STR_LIT("prealloc")) || cf_str_eq(flag, CF_STR_LIT("no_bounds_checking")) ||
+    if (cf_str_eq(flag, CF_STR_LIT("checked_unsafe")) || cf_str_eq(flag, CF_STR_LIT("gcboehm")) ||
+        cf_str_eq(flag, CF_STR_LIT("vgc")) || cf_str_eq(flag, CF_STR_LIT("prealloc")) ||
+        cf_str_eq(flag, CF_STR_LIT("no_bounds_checking")) ||
         cf_str_eq(flag, CF_STR_LIT("freestanding")) || cf_str_eq(flag, CF_STR_LIT("syscalls")) ||
         cf_str_eq(flag, CF_STR_LIT("tinyc")) || cf_str_eq(flag, CF_STR_LIT("msvc")) ||
         cf_str_eq(flag, CF_STR_LIT("clang")) || cf_str_eq(flag, CF_STR_LIT("gcc")) ||
