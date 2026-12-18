@@ -132,6 +132,21 @@ def test_diagnostics():
     )
     assert "non-array" in err, f"expected non-array index diagnostic, got: {err!r}"
 
+    err = run_rs(
+        "struct Counter { n: i32 }\n"
+        "impl Counter {\n"
+        "    fn add(&mut self, v: i32) { self.n += v; }\n"
+        "    fn get(&self) -> i32 { self.n }\n"
+        "}\n"
+        "fn main() -> i32 {\n"
+        "    let mut c = Counter { n: 1 };\n"
+        "    c.add(c.get());\n"
+        "    0\n"
+        "}\n",
+        expect_fail=True,
+    )
+    assert "also borrowed" in err, f"expected aliasing borrow diagnostic, got: {err!r}"
+
 
 def test_tier3a_features():
     # Fixed-size arrays, repeat init [0; 4], indexing, mutation

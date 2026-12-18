@@ -80,6 +80,45 @@ static void maybe_move(RsBorrowCtx *ctx, const RsExpr *e) {
     s->moved_at = e->span;
 }
 
+static bool expr_mentions_var(const RsExpr *e, const char *name, size_t len) {
+    if (!e) return false;
+    switch (e->kind) {
+    case RS_EXPR_VAR:
+        return e->u.var.len == len && memcmp(e->u.var.name, name, len) == 0;
+    case RS_EXPR_UNARY:
+        return expr_mentions_var(e->u.unary.operand, name, len);
+    case RS_EXPR_BINARY:
+        return expr_mentions_var(e->u.binary.lhs, name, len) ||
+               expr_mentions_var(e->u.binary.rhs, name, len);
+    case RS_EXPR_CAST:
+        return expr_mentions_var(e->u.cast.expr, name, len);
+    case RS_EXPR_FIELD:
+        return expr_mentions_var(e->u.field.base, name, len);
+    case RS_EXPR_TUPLE_INDEX:
+        return expr_mentions_var(e->u.tuple_index.base, name, len);
+    case RS_EXPR_INDEX:
+        return expr_mentions_var(e->u.index.base, name, len) ||
+               expr_mentions_var(e->u.index.index, name, len);
+    case RS_EXPR_BORROW:
+        return expr_mentions_var(e->u.borrow.expr, name, len);
+    case RS_EXPR_TRY:
+        return expr_mentions_var(e->u.try_expr.expr, name, len);
+    case RS_EXPR_METHOD_CALL:
+        if (expr_mentions_var(e->u.method_call.receiver, name, len)) return true;
+        for (size_t i = 0; i < e->u.method_call.args.count; i++) {
+            if (expr_mentions_var(e->u.method_call.args.items[i], name, len)) return true;
+        }
+        return false;
+    case RS_EXPR_CALL:
+        for (size_t i = 0; i < e->u.call.args.count; i++) {
+            if (expr_mentions_var(e->u.call.args.items[i], name, len)) return true;
+        }
+        return false;
+    default:
+        return false;
+    }
+}
+
 static void borrow_block(RsBorrowCtx *ctx, const RsBlock *blk);
 
 static void join_states(RsBorrowCtx *dst, const RsBorrowCtx *a, const RsBorrowCtx *b, size_t n) {
@@ -220,6 +259,14 @@ static void borrow_expr(RsBorrowCtx *ctx, const RsExpr *e, bool consume) {
                 cf_micro_diag_error_at(e->span.line, e->span.col,
                                        "cannot borrow immutable variable '%.*s' as mutable",
                                        (int)recv->u.var.len, recv->u.var.name);
+            }
+            for (size_t i = 0; i < e->u.method_call.args.count; i++) {
+                const RsExpr *arg = e->u.method_call.args.items[i];
+                if (expr_mentions_var(arg, recv->u.var.name, recv->u.var.len)) {
+                    cf_micro_diag_error_at(arg->span.line, arg->span.col,
+                                           "cannot borrow '%.*s' as mutable because it is also borrowed in argument",
+                                           (int)recv->u.var.len, recv->u.var.name);
+                }
             }
         }
         borrow_expr(ctx, recv, !is_ref);
