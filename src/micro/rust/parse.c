@@ -326,12 +326,30 @@ static RsExpr *parse_postfix(RsParser *p) {
     for (;;) {
         if (match(p, RS_TOK_DOT)) {
             RsTok fname = expect(p, RS_TOK_ID);
-            RsExpr *f = rs_new_expr(&p->mod->arena, RS_EXPR_FIELD, fname.span);
-            f->u.field.base = e;
-            f->u.field.name = fname.text;
-            f->u.field.name_len = fname.text_len;
-            f->struct_id = -1;
-            e = f;
+            if (match(p, RS_TOK_LPAREN)) {
+                RsExpr *mc = rs_new_expr(&p->mod->arena, RS_EXPR_METHOD_CALL, fname.span);
+                mc->u.method_call.receiver = e;
+                mc->u.method_call.name = fname.text;
+                mc->u.method_call.name_len = fname.text_len;
+                mc->u.method_call.recv_struct_id = -1;
+                mc->struct_id = -1;
+                if (cur(p)->kind != RS_TOK_RPAREN) {
+                    for (;;) {
+                        rs_expr_list_push(&p->mod->arena, &mc->u.method_call.args, parse_expr(p));
+                        if (!match(p, RS_TOK_COMMA)) break;
+                        if (cur(p)->kind == RS_TOK_RPAREN) break;
+                    }
+                }
+                expect(p, RS_TOK_RPAREN);
+                e = mc;
+            } else {
+                RsExpr *f = rs_new_expr(&p->mod->arena, RS_EXPR_FIELD, fname.span);
+                f->u.field.base = e;
+                f->u.field.name = fname.text;
+                f->u.field.name_len = fname.text_len;
+                f->struct_id = -1;
+                e = f;
+            }
         } else if (match(p, RS_TOK_LBRACKET)) {
             RsSpan ispan = cur(p)->span;
             RsExpr *idx = parse_expr(p);
@@ -680,6 +698,34 @@ static void parse_struct(RsParser *p) {
     push_struct(p->mod, sd);
 }
 
+static void push_const(RsModule *mod, RsConstDef cd) {
+    if (mod->const_count == mod->const_cap) {
+        size_t ncap = mod->const_cap ? mod->const_cap * 2 : 8;
+        mod->consts = (RsConstDef *)realloc(mod->consts, ncap * sizeof(RsConstDef));
+        mod->const_cap = ncap;
+    }
+    mod->consts[mod->const_count++] = cd;
+}
+
+static void parse_const(RsParser *p) {
+    RsTok ctok = expect(p, RS_TOK_CONST);
+    RsTok name = expect(p, RS_TOK_ID);
+    expect(p, RS_TOK_COLON);
+    int sid = -1;
+    RsTypeKind ty = parse_type(p, &sid);
+    expect(p, RS_TOK_EQ);
+    RsExpr *val = parse_expr(p);
+    expect(p, RS_TOK_SEMI);
+    push_const(p->mod, (RsConstDef){
+        .name = name.text,
+        .name_len = name.text_len,
+        .type = ty,
+        .struct_id = sid,
+        .value = val,
+        .span = ctok.span
+    });
+}
+
 static void push_enum(RsModule *mod, RsEnumDef ed) {
     if (mod->enum_count == mod->enum_cap) {
         size_t ncap = mod->enum_cap ? mod->enum_cap * 2 : 4;
@@ -761,15 +807,31 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs,
                 cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
                                        "too many parameters (max 64)");
             }
+            bool is_ref = match(p, RS_TOK_AMP);
             bool is_mut = match(p, RS_TOK_MUT);
             RsTok pname = expect(p, RS_TOK_ID);
-            expect(p, RS_TOK_COLON);
             int psid = -1;
-            RsTypeKind pty = parse_type(p, &psid);
+            RsTypeKind pty = RS_TY_INFER;
+            if (prefix && param_count == 0 &&
+                pname.text_len == 4 && memcmp(pname.text, "self", 4) == 0) {
+                int sid = rs_find_struct(p->mod, prefix, prefix_len);
+                int eid = rs_find_enum(p->mod, prefix, prefix_len);
+                if (sid >= 0) { pty = RS_TY_STRUCT; psid = sid; }
+                else if (eid >= 0) { pty = RS_TY_ENUM; psid = eid; }
+                else {
+                    cf_micro_diag_error_at(pname.span.line, pname.span.col,
+                                           "unknown impl type '%.*s'",
+                                           (int)prefix_len, prefix);
+                }
+            } else {
+                expect(p, RS_TOK_COLON);
+                pty = parse_type(p, &psid);
+            }
             tmp[param_count++] = (RsParam){
                 .name = pname.text,
                 .name_len = pname.text_len,
                 .is_mut = is_mut,
+                .is_ref = is_ref,
                 .type = pty,
                 .struct_id = psid,
                 .span = pname.span
@@ -822,6 +884,10 @@ void rs_parse_module(const char *src, RsModule *mod) {
     rs_lex_init(&p.lex, src);
 
     while (cur(&p)->kind != RS_TOK_EOF) {
+        if (cur(&p)->kind == RS_TOK_CONST) {
+            parse_const(&p);
+            continue;
+        }
         if (cur(&p)->kind == RS_TOK_STRUCT) {
             parse_struct(&p);
             continue;

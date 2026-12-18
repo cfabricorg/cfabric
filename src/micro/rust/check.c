@@ -90,6 +90,12 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
     case RS_EXPR_VAR: {
         const RsSym *s = find_sym(ctx, e->u.var.name, e->u.var.len);
         if (!s) {
+            int cid = rs_find_const(ctx->mod, e->u.var.name, e->u.var.len);
+            if (cid >= 0) {
+                e->type = ctx->mod->consts[cid].type;
+                e->struct_id = ctx->mod->consts[cid].struct_id;
+                break;
+            }
             cf_micro_diag_error_at(e->span.line, e->span.col,
                                    "undefined variable '%.*s'",
                                    (int)e->u.var.len, e->u.var.name);
@@ -302,6 +308,54 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         e->struct_id = res_sid;
         break;
     }
+    case RS_EXPR_METHOD_CALL: {
+        check_expr(ctx, e->u.method_call.receiver);
+        for (size_t i = 0; i < e->u.method_call.args.count; i++) {
+            check_expr(ctx, e->u.method_call.args.items[i]);
+        }
+        const char *tname = NULL;
+        size_t tlen = 0;
+        RsExpr *recv = e->u.method_call.receiver;
+        if (recv->type == RS_TY_STRUCT && recv->struct_id >= 0 &&
+            (size_t)recv->struct_id < ctx->mod->struct_count) {
+            tname = ctx->mod->structs[recv->struct_id].name;
+            tlen = ctx->mod->structs[recv->struct_id].name_len;
+        } else if (recv->type == RS_TY_ENUM && recv->struct_id >= 0 &&
+                   (size_t)recv->struct_id < ctx->mod->enum_count) {
+            tname = ctx->mod->enums[recv->struct_id].name;
+            tlen = ctx->mod->enums[recv->struct_id].name_len;
+        } else {
+            cf_micro_diag_error_at(e->span.line, e->span.col,
+                                   "method call on non-struct/enum receiver");
+        }
+        char mangled[192];
+        size_t ctlen = tlen < 80 ? tlen : 80;
+        size_t mlen = e->u.method_call.name_len < 80 ? e->u.method_call.name_len : 80;
+        memcpy(mangled, tname, ctlen);
+        mangled[ctlen] = '_';
+        mangled[ctlen + 1] = '_';
+        memcpy(mangled + ctlen + 2, e->u.method_call.name, mlen);
+        size_t flen = ctlen + 2 + mlen;
+        const RsFn *fn = find_fn(ctx->mod, mangled, flen);
+        if (!fn || fn->param_count == 0) {
+            cf_micro_diag_error_at(e->span.line, e->span.col,
+                                   "no method '%.*s' on type '%.*s'",
+                                   (int)e->u.method_call.name_len, e->u.method_call.name,
+                                   (int)tlen, tname);
+        }
+        if (e->u.method_call.args.count + 1 != fn->param_count) {
+            cf_micro_diag_error_at(e->span.line, e->span.col,
+                                   "method '%.*s::%.*s' expects %zu argument(s), got %zu",
+                                   (int)tlen, tname,
+                                   (int)e->u.method_call.name_len, e->u.method_call.name,
+                                   fn->param_count - 1, e->u.method_call.args.count);
+        }
+        e->u.method_call.recv_struct_id = recv->struct_id;
+        e->u.method_call.recv_is_ref = fn->params[0].is_ref;
+        e->type = fn->ret_type;
+        e->struct_id = fn->ret_struct_id;
+        break;
+    }
     }
 }
 
@@ -419,6 +473,12 @@ static void check_block(RsCheckCtx *ctx, RsBlock *blk) {
 }
 
 void rs_check_module(RsModule *mod) {
+    for (size_t i = 0; i < mod->const_count; i++) {
+        RsCheckCtx ctx;
+        memset(&ctx, 0, sizeof(ctx));
+        ctx.mod = mod;
+        check_expr(&ctx, mod->consts[i].value);
+    }
     for (size_t i = 0; i < mod->fn_count; i++) {
         RsFn *fn = &mod->fns[i];
         RsCheckCtx ctx;
@@ -426,7 +486,9 @@ void rs_check_module(RsModule *mod) {
         ctx.mod = mod;
         for (size_t j = 0; j < fn->param_count; j++) {
             const RsParam *p = &fn->params[j];
-            push_sym(&ctx, p->name, p->name_len, p->is_mut, p->type, p->struct_id, p->span);
+            /* For `&mut self`, allow field mutations through the reference. */
+            bool can_mut = p->is_mut;
+            push_sym(&ctx, p->name, p->name_len, can_mut, p->type, p->struct_id, p->span);
         }
         check_block(&ctx, &fn->body);
     }

@@ -91,6 +91,7 @@ static RsTokKind lex_keyword(const char *s, size_t len) {
         if (memcmp(s, "break", 5) == 0) return RS_TOK_BREAK;
         if (memcmp(s, "false", 5) == 0) return RS_TOK_FALSE;
         if (memcmp(s, "match", 5) == 0) return RS_TOK_MATCH;
+        if (memcmp(s, "const", 5) == 0) return RS_TOK_CONST;
         break;
     case 6:
         if (memcmp(s, "return", 6) == 0) return RS_TOK_RETURN;
@@ -355,6 +356,7 @@ const char *rs_tok_name(RsTokKind kind) {
     case RS_TOK_ENUM: return "'enum'";
     case RS_TOK_MATCH: return "'match'";
     case RS_TOK_IMPL: return "'impl'";
+    case RS_TOK_CONST: return "'const'";
     case RS_TOK_LPAREN: return "'('";
     case RS_TOK_RPAREN: return "')'";
     case RS_TOK_LBRACE: return "'{'";

@@ -151,6 +151,12 @@ static RsExpr *fold_expr(RsExpr *e) {
             arm->body = fold_expr(arm->body);
         }
         return e;
+    case RS_EXPR_METHOD_CALL:
+        e->u.method_call.receiver = fold_expr(e->u.method_call.receiver);
+        for (size_t i = 0; i < e->u.method_call.args.count; i++) {
+            e->u.method_call.args.items[i] = fold_expr(e->u.method_call.args.items[i]);
+        }
+        return e;
     default:
         return e;
     }
@@ -204,6 +210,9 @@ static void fold_block(RsBlock *blk) {
 }
 
 void rs_fold_module(RsModule *mod) {
+    for (size_t i = 0; i < mod->const_count; i++) {
+        mod->consts[i].value = fold_expr(mod->consts[i].value);
+    }
     for (size_t i = 0; i < mod->fn_count; i++) {
         fold_block(&mod->fns[i].body);
     }

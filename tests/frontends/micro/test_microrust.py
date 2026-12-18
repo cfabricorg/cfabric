@@ -253,14 +253,58 @@ def test_verilog():
                 assert yr.returncode == 0, f"yosys failed on {rel}:\n{yr.stderr}"
 
 
+def test_tier3b_features():
+    # const items + self / &self / &mut self methods + micro-grep-style byte matcher
+    run_rs(
+        """
+        const BASE_SCORE: i32 = 10 * 2;
+        enum Kind { Miss, Hit }
+        struct Counter {
+            hits: i32,
+        }
+        impl Counter {
+            fn new() -> Counter {
+                Counter { hits: 0 }
+            }
+            fn record(&mut self, k: Kind) {
+                let inc: i32 = match k {
+                    Kind::Hit => 1,
+                    Kind::Miss => 0,
+                };
+                self.hits += inc;
+            }
+            fn total(&self) -> i32 {
+                self.hits + BASE_SCORE
+            }
+            fn add_bonus(self, b: i32) -> i32 {
+                self.hits + b
+            }
+        }
+        fn main() -> i32 {
+            // Byte stream representing "ababa" searched for 'a' (97)
+            let buf: [u8; 5] = [97, 98, 97, 98, 97];
+            let mut c = Counter::new();
+            for i in 0..5 {
+                let k: Kind = if buf[i] == 97 { Kind::Hit } else { Kind::Miss };
+                c.record(k);
+            }
+            println!("{}", c.total() + c.add_bonus(5));
+            0
+        }
+        """,
+        expect_out="31",
+    )
+
+
 def main():
     test_examples()
     test_core_language()
     test_tier2_features()
     test_tier3a_features()
+    test_tier3b_features()
     test_diagnostics()
     test_verilog()
-    print("microrust Tier 1+2+3A: all tests passed")
+    print("microrust Tier 1+2+3A+3B: all tests passed")
 
 
 if __name__ == "__main__":

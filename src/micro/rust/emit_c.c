@@ -7,6 +7,7 @@ typedef struct {
     size_t len;
     char c_name[80];
     RsTypeKind type;
+    bool is_ref;
 } RsLocal;
 
 typedef struct {
@@ -27,13 +28,15 @@ static const RsLocal *find_local(const RsEmitCtx *ctx, const char *name, size_t 
     return NULL;
 }
 
-static const RsLocal *push_local(RsEmitCtx *ctx, const char *name, size_t len, RsTypeKind type) {
+static const RsLocal *push_local_ref(RsEmitCtx *ctx, const char *name, size_t len,
+                                     RsTypeKind type, bool is_ref) {
     if (ctx->local_count >= 256) return NULL;
     bool shadowed = (find_local(ctx, name, len) != NULL);
     RsLocal *l = &ctx->locals[ctx->local_count++];
     l->name = name;
     l->len = len;
     l->type = type;
+    l->is_ref = is_ref;
     if (shadowed) {
         snprintf(l->c_name, sizeof(l->c_name), "_rs_%.*s_%zu",
                  (int)(len < 48 ? len : 48), name, ++ctx->shadow_seq);
@@ -42,6 +45,10 @@ static const RsLocal *push_local(RsEmitCtx *ctx, const char *name, size_t len, R
                  (int)(len < 79 ? len : 79), name);
     }
     return l;
+}
+
+static const RsLocal *push_local(RsEmitCtx *ctx, const char *name, size_t len, RsTypeKind type) {
+    return push_local_ref(ctx, name, len, type, false);
 }
 
 static RsTypeKind lookup_local(const RsEmitCtx *ctx, const char *name, size_t len) {
@@ -277,7 +284,12 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
         break;
     case RS_EXPR_FIELD:
         emit_expr(ctx, e->u.field.base);
-        mb_putc(out, '.');
+        if (e->u.field.base->kind == RS_EXPR_VAR) {
+            const RsLocal *l = find_local(ctx, e->u.field.base->u.var.name, e->u.field.base->u.var.len);
+            mb_puts(out, (l && l->is_ref) ? "->" : ".");
+        } else {
+            mb_putc(out, '.');
+        }
         mb_putn(out, e->u.field.name, e->u.field.name_len);
         break;
     case RS_EXPR_ARRAY_LIT:
@@ -364,6 +376,41 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
         for (int i = 0; i < opens; i++) mb_putc(out, ')');
         break;
     }
+    case RS_EXPR_METHOD_CALL: {
+        const char *tname = NULL;
+        size_t tlen = 0;
+        if (e->u.method_call.receiver->type == RS_TY_STRUCT &&
+            e->u.method_call.recv_struct_id >= 0 &&
+            (size_t)e->u.method_call.recv_struct_id < ctx->mod->struct_count) {
+            tname = ctx->mod->structs[e->u.method_call.recv_struct_id].name;
+            tlen = ctx->mod->structs[e->u.method_call.recv_struct_id].name_len;
+        } else if (e->u.method_call.receiver->type == RS_TY_ENUM &&
+                   e->u.method_call.recv_struct_id >= 0 &&
+                   (size_t)e->u.method_call.recv_struct_id < ctx->mod->enum_count) {
+            tname = ctx->mod->enums[e->u.method_call.recv_struct_id].name;
+            tlen = ctx->mod->enums[e->u.method_call.recv_struct_id].name_len;
+        }
+        if (tname) {
+            mb_putn(out, tname, tlen);
+            mb_puts(out, "__");
+        }
+        mb_putn(out, e->u.method_call.name, e->u.method_call.name_len);
+        mb_putc(out, '(');
+        if (e->u.method_call.recv_is_ref) {
+            const RsLocal *l = (e->u.method_call.receiver->kind == RS_EXPR_VAR)
+                ? find_local(ctx, e->u.method_call.receiver->u.var.name,
+                             e->u.method_call.receiver->u.var.len)
+                : NULL;
+            if (!l || !l->is_ref) mb_putc(out, '&');
+        }
+        emit_expr(ctx, e->u.method_call.receiver);
+        for (size_t i = 0; i < e->u.method_call.args.count; i++) {
+            mb_puts(out, ", ");
+            emit_expr(ctx, e->u.method_call.args.items[i]);
+        }
+        mb_putc(out, ')');
+        break;
+    }
     }
 }
 
@@ -418,7 +465,8 @@ static void emit_stmt(RsEmitCtx *ctx, const RsStmt *s, int depth) {
     case RS_STMT_ASSIGN:
         emit_var_name(ctx, s->u.assign_s.name, s->u.assign_s.name_len);
         if (s->u.assign_s.field) {
-            mb_putc(out, '.');
+            const RsLocal *l = find_local(ctx, s->u.assign_s.name, s->u.assign_s.name_len);
+            mb_puts(out, (l && l->is_ref) ? "->" : ".");
             mb_putn(out, s->u.assign_s.field, s->u.assign_s.field_len);
         } else if (s->u.assign_s.index) {
             mb_putc(out, '[');
@@ -555,7 +603,8 @@ static void emit_fn_sig(const RsModule *mod, MicroBuf *out, const RsFn *fn) {
         for (size_t j = 0; j < fn->param_count; j++) {
             if (j) mb_puts(out, ", ");
             emit_type_c(mod, out, fn->params[j].type, fn->params[j].struct_id);
-            mb_printf(out, " %.*s",
+            mb_printf(out, " %s%.*s",
+                      fn->params[j].is_ref ? "*" : "",
                       (int)fn->params[j].name_len, fn->params[j].name);
         }
     }
@@ -564,6 +613,21 @@ static void emit_fn_sig(const RsModule *mod, MicroBuf *out, const RsFn *fn) {
 
 void rs_emit_c(const RsModule *mod, MicroBuf *out) {
     mb_emit_prelude(out);
+
+    /* Constant items (emitted as static const for exact-width Verilog HLS). */
+    for (size_t i = 0; i < mod->const_count; i++) {
+        const RsConstDef *cd = &mod->consts[i];
+        RsEmitCtx cctx;
+        memset(&cctx, 0, sizeof(cctx));
+        cctx.mod = mod;
+        cctx.out = out;
+        mb_puts(out, "static const ");
+        emit_type_c(mod, out, cd->type, cd->struct_id);
+        mb_printf(out, " %.*s = ", (int)cd->name_len, cd->name);
+        emit_expr(&cctx, cd->value);
+        mb_puts(out, ";\n");
+    }
+    if (mod->const_count > 0) mb_putc(out, '\n');
 
     /* Enum definitions (C-style exact-width-compatible enums). */
     for (size_t i = 0; i < mod->enum_count; i++) {
@@ -614,7 +678,8 @@ void rs_emit_c(const RsModule *mod, MicroBuf *out) {
         ctx.cur_ret = fn->ret_type;
 
         for (size_t j = 0; j < fn->param_count; j++) {
-            push_local(&ctx, fn->params[j].name, fn->params[j].name_len, fn->params[j].type);
+            push_local_ref(&ctx, fn->params[j].name, fn->params[j].name_len,
+                           fn->params[j].type, fn->params[j].is_ref);
         }
 
         emit_block(&ctx, &fn->body, 1, true);

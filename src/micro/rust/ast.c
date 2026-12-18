@@ -68,10 +68,21 @@ void rs_module_free(RsModule *mod) {
         free(c);
         c = next;
     }
+    free(mod->consts);
     free(mod->structs);
     free(mod->enums);
     free(mod->fns);
     memset(mod, 0, sizeof(*mod));
+}
+
+int rs_find_const(const RsModule *mod, const char *name, size_t len) {
+    for (size_t i = 0; i < mod->const_count; i++) {
+        const RsConstDef *cd = &mod->consts[i];
+        if (cd->name_len == len && memcmp(cd->name, name, len) == 0) {
+            return (int)i;
+        }
+    }
+    return -1;
 }
 
 int rs_find_enum(const RsModule *mod, const char *name, size_t len) {
@@ -302,6 +313,17 @@ static void dump_expr(const RsExpr *e, MicroBuf *out, int depth) {
         mb_puts(out, "match ");
         dump_expr(e->u.match_expr.subject, out, depth);
         mb_puts(out, " { ... }");
+        break;
+    case RS_EXPR_METHOD_CALL:
+        dump_expr(e->u.method_call.receiver, out, depth);
+        mb_putc(out, '.');
+        mb_putn(out, e->u.method_call.name, e->u.method_call.name_len);
+        mb_putc(out, '(');
+        for (size_t i = 0; i < e->u.method_call.args.count; i++) {
+            if (i) mb_puts(out, ", ");
+            dump_expr(e->u.method_call.args.items[i], out, depth);
+        }
+        mb_putc(out, ')');
         break;
     }
 }

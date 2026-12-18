@@ -39,6 +39,7 @@ typedef enum {
     RS_TOK_ENUM,
     RS_TOK_MATCH,
     RS_TOK_IMPL,
+    RS_TOK_CONST,
     /* Punctuation & delimiters */
     RS_TOK_LPAREN,
     RS_TOK_RPAREN,
@@ -163,7 +164,8 @@ typedef enum {
     RS_EXPR_ARRAY_REPEAT,
     RS_EXPR_INDEX,
     RS_EXPR_PATH,
-    RS_EXPR_MATCH
+    RS_EXPR_MATCH,
+    RS_EXPR_METHOD_CALL
 } RsExprKind;
 
 typedef enum {
@@ -286,6 +288,14 @@ struct RsExpr {
             RsMatchArm *arms;
             size_t arm_count;
         } match_expr;
+        struct {
+            RsExpr *receiver;
+            const char *name;
+            size_t name_len;
+            RsExprList args;
+            int recv_struct_id;
+            bool recv_is_ref;
+        } method_call;
     } u;
 };
 
@@ -372,10 +382,20 @@ typedef struct {
     const char *name;
     size_t name_len;
     bool is_mut;
+    bool is_ref;
     RsTypeKind type;
     int struct_id;
     RsSpan span;
 } RsParam;
+
+typedef struct {
+    const char *name;
+    size_t name_len;
+    RsTypeKind type;
+    int struct_id;
+    RsExpr *value;
+    RsSpan span;
+} RsConstDef;
 
 typedef struct {
     const char *name;
@@ -432,6 +452,9 @@ typedef struct {
 
 typedef struct {
     RsArena arena;
+    RsConstDef *consts;
+    size_t const_count;
+    size_t const_cap;
     RsStructDef *structs;
     size_t struct_count;
     size_t struct_cap;
@@ -462,6 +485,7 @@ RsTypeKind rs_parse_type_name(const char *s, size_t len);
 int rs_find_struct(const RsModule *mod, const char *name, size_t len);
 int rs_find_enum(const RsModule *mod, const char *name, size_t len);
 int rs_find_enum_variant(const RsEnumDef *ed, const char *name, size_t len);
+int rs_find_const(const RsModule *mod, const char *name, size_t len);
 void rs_ast_dump(const RsModule *mod, MicroBuf *out);
 
 /* Lexer (lex.c) */
