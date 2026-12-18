@@ -107,8 +107,8 @@ typedef struct WType {
 } WType;
 
 static WType w_type_unknown(void) { WType t = {WT_UNKNOWN, NULL}; return t; }
-static WType w_type_basic(WTypeKind k) { WType t = {k, NULL}; return t; }
-static WType w_type_class(WClass *c) { WType t = {WT_CLASS, c}; return t; }
+static inline WType w_type_basic(WTypeKind k) { WType t = {k, NULL}; return t; }
+static inline WType w_type_class(WClass *c) { WType t = {WT_CLASS, c}; return t; }
 
 /* ------------------------------------------------------------- AST types -- */
 
@@ -117,12 +117,14 @@ struct WLocal {
     int id;
     WType type;
     int line, col;
+    bool is_global;      /* native dynamic profile: module variable */
 };
 
 struct WField {
     char *name;
     WType type;
     int line, col;
+    int slot;            /* native dynamic profile: instance field index */
 };
 
 typedef struct WParam {
@@ -149,6 +151,7 @@ struct WMethod {
     int id;
     int line, col;
     WClass *owner;
+    int native_sym;      /* native dynamic profile: runtime method symbol */
     bool saw_value_return;
     bool saw_any_return;
 };
@@ -228,6 +231,7 @@ struct WExpr {
     WClass *class_ref;
     WExpr *receiver;
     WCallKind call_kind;
+    int native_sym;      /* native dynamic profile: call/getter symbol */
 };
 
 typedef enum {
@@ -403,7 +407,9 @@ typedef struct WCodegen {
 /* Internal entry points. */
 static void w_lex(const char *src, WArena *arena, WToken **out_tokens, int *out_count);
 static WProgram *w_parse(const char *src, WArena *arena);
+#ifndef CF_WREN_NATIVE_ONLY
 static void w_analyze(WProgram *program, WArena *arena);
 static void w_emit_c(WProgram *program, WArena *arena, MicroBuf *out);
+#endif
 
 #endif /* CF_MICRO_WREN_INTERNAL_H */

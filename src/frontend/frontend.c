@@ -45,6 +45,7 @@ static const Language languages[] = {
     [CF_LANG_MOJO]    = {"micromojo",   {".mojo"}, {"mojo"}},
     [CF_LANG_WREN]    = {"microwren",   {".wren"}, {"wren"}},
     [CF_LANG_WRENVM]  = {"wrenvm",      {0}, {"wrenvm", "wren-hosted"}},
+    [CF_LANG_WRENNATIVE] = {"wren-native", {0}, {"wrennative", "wren-native"}},
     [CF_LANG_V]       = {"v",           {".v"}, {"vlang"}},
     [CF_LANG_TS]      = {"ts",         {".ts"}, {"typescript"}},
     [CF_LANG_TYPED_FORTH] = {"tforth", {".tforth", ".forth"}, {"typed-forth"}},

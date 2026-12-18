@@ -91,5 +91,6 @@ void micro_d_to_c(const char *src, MicroBuf *out);
 void micro_ada_to_c(const char *src, MicroBuf *out);
 void micro_mojo_to_c(const char *src, MicroBuf *out);
 void micro_wren_to_c(const char *src, MicroBuf *out);
+void micro_wren_native_to_c(const char *src, MicroBuf *out);
 
 #endif /* MICRO_COMMON_H */

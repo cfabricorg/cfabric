@@ -193,7 +193,7 @@ static WExpr *w_parse_primary(WParser *p) {
             w_expect(p, T_RPAREN, "')'");
             return e;
         case T_LBRACKET:
-            w_error(t->line, t->col, "list literals are outside MicroWren v1");
+            w_error(t->line, t->col, "list literals are outside the supported Wren subset");
         default:
             w_error(t->line, t->col, "expected an expression");
     }
@@ -219,7 +219,7 @@ static WExpr *w_parse_postfix(WParser *p) {
             e = w_parse_call_args(p, at, e);
         } else if (w_at(p, T_LBRACKET)) {
             const WToken *at = w_peek(p);
-            w_error(at->line, at->col, "indexing and subscript methods are outside MicroWren v1");
+            w_error(at->line, at->col, "indexing and subscript methods are outside the supported Wren subset");
         } else {
             break;
         }
@@ -344,7 +344,7 @@ static WExpr *w_parse_comparison(WParser *p) {
         else if (t->kind == T_GT) op = WB_GT;
         else if (t->kind == T_GE) op = WB_GE;
         else if (t->kind == T_IS)
-            w_error(t->line, t->col, "'is' type tests and inheritance are outside MicroWren v1");
+            w_error(t->line, t->col, "'is' type tests and inheritance are outside the supported Wren subset");
         else break;
         w_take(p);
         e = w_bin(p, op, e, w_parse_bitor(p), t);
@@ -436,7 +436,7 @@ static WStmt *w_parse_block(WParser *p) {
         WStmt *s = NULL;
         if (w_at(p, T_CLASS))
             w_error(w_peek(p)->line, w_peek(p)->col,
-                    "class declarations are only supported at module scope in MicroWren v1");
+                    "class declarations are only supported at module scope in this Wren profile");
         /* Parse one statement through the shared statement parser. */
         s = w_parse_statement_internal(p);
         w_block_add(p, block, s);
@@ -461,7 +461,7 @@ static WStmt *w_parse_statement_internal(WParser *p) {
             s->as.var.local = w_new_local(p, name, name->line, name->col);
             if (!w_match(p, T_ASSIGN))
                 w_error(name->line, name->col,
-                        "MicroWren variables need an initializer ('var x = ...')");
+                        "variables in this Wren profile need an initializer ('var x = ...')");
             s->as.var.init = w_parse_expression(p);
             w_match(p, T_SEMI);
             return s;
@@ -499,7 +499,7 @@ static WStmt *w_parse_statement_internal(WParser *p) {
                 (range->as.binary.op != WB_RANGE &&
                  range->as.binary.op != WB_RANGE_EXCL)) {
                 w_error(var->line, var->col,
-                        "MicroWren for loops currently require an integer range (a..b)");
+                        "for loops in this Wren profile currently require an integer range (a..b)");
             }
             WStmt *s = w_new_stmt(p, WS_FOR, t);
             s->as.fors.local = w_new_local(p, var, var->line, var->col);
@@ -533,10 +533,10 @@ static WStmt *w_parse_statement_internal(WParser *p) {
         case T_LBRACE:
             return w_parse_block(p);
         case T_IMPORT:
-            w_error(t->line, t->col, "modules and import are outside MicroWren v1");
+            w_error(t->line, t->col, "modules and import are outside the supported Wren subset");
         case T_CLASS:
             w_error(t->line, t->col,
-                    "class declarations are only supported at module scope in MicroWren v1");
+                    "class declarations are only supported at module scope in this Wren profile");
         default: {
             WStmt *s = w_new_stmt(p, WS_EXPR, t);
             s->as.expr.expr = w_parse_expression(p);
@@ -567,12 +567,12 @@ static WMethod *w_parse_method(WParser *p, WClass *cls, bool is_static) {
         const WToken *name = w_peek(p);
         if (name->kind != T_IDENT)
             w_error(name->line, name->col,
-                    "operator methods are outside MicroWren v1");
+                    "operator methods are outside the supported Wren subset");
         w_take(p);
         m->name = w_tok_text(p->arena, name);
         if (w_at(p, T_ASSIGN)) {
             w_error(w_peek(p)->line, w_peek(p)->col,
-                    "setters are outside MicroWren v1; assign through a method");
+                    "setters are outside the supported Wren subset; assign through a method");
         }
         if (!w_at(p, T_LPAREN) && !w_at(p, T_LBRACE))
             w_error(w_peek(p)->line, w_peek(p)->col,
@@ -620,7 +620,7 @@ static WStmt *w_parse_class_stmt(WParser *p) {
     w_expect(p, T_IDENT, "a class name");
     if (w_at(p, T_IS))
         w_error(w_peek(p)->line, w_peek(p)->col,
-                "inheritance is outside MicroWren v1");
+                "inheritance is outside the supported Wren subset");
     WClass *c = (WClass *)w_alloc(p->arena, sizeof(*c));
     c->name = w_tok_text(p->arena, name);
     c->line = name->line;
@@ -633,11 +633,11 @@ static WStmt *w_parse_class_stmt(WParser *p) {
         if (w_match(p, T_SEMI)) continue;
         if (w_at(p, T_FOREIGN))
             w_error(w_peek(p)->line, w_peek(p)->col,
-                    "foreign classes and methods are outside MicroWren v1");
+                    "foreign classes and methods are outside the supported Wren subset");
         bool is_static = w_match(p, T_STATIC);
         if (w_at(p, T_FOREIGN))
             w_error(w_peek(p)->line, w_peek(p)->col,
-                    "foreign methods are outside MicroWren v1");
+                    "foreign methods are outside the supported Wren subset");
         WMethod *m = w_parse_method(p, c, is_static);
         w_class_add_method(p, c, m);
     }
@@ -668,7 +668,7 @@ static WProgram *w_parse(const char *src, WArena *arena) {
             s = w_parse_class_stmt(&p);
         } else if (w_at(&p, T_IMPORT)) {
             w_error(w_peek(&p)->line, w_peek(&p)->col,
-                    "modules and import are outside MicroWren v1");
+                    "modules and import are outside the supported Wren subset");
         } else {
             s = w_parse_statement_internal(&p);
         }

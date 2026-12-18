@@ -82,7 +82,7 @@ static void w_lex_string(WLexer *l) {
             continue;
         }
         if (c == '%' && l->src[j + 1] == '(')
-            w_error(sl, sc, "string interpolation is outside MicroWren");
+            w_error(sl, sc, "string interpolation is outside the supported Wren subset");
         j++;
     }
     if (j >= l->srclen || l->src[j] != '"')

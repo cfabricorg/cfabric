@@ -250,6 +250,7 @@ static void print_usage(void) {
         "  -                      Read source from stdin (default C, --lang=ts for TypeScript)\n"
         "  --lang=<name>          Select frontend (auto by extension, asm for assembly)\n"
         "  --lang=wrenvm          Run full Wren on the embedded upstream VM (hosted baseline)\n"
+        "  --lang=wren-native     Compile the closed-world dynamic Wren slice natively\n"
 #if CF_LEGACY_MICRO
         "  -ea / -da              Enable / disable Java assertions (default disabled)\n"
 #endif
@@ -3260,6 +3261,11 @@ int main(int argc, char **argv) {
             return 1;
         }
     }
+#if CF_LEGACY_MICRO
+    if (lang == CF_LANG_WRENNATIVE && special_output)
+        cf_die(0, "--lang=wren-native emits hosted native code only; "
+                  "use --lang=wren for the static MicroWren HLS profile");
+#endif
 #if CF_LEGACY_MICRO
     if (lang == CF_LANG_WRENVM) {
         if (g_cf.cli_flags & CLI_INLINE_CODE)

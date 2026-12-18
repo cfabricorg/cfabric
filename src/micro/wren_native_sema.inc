@@ -1,0 +1,584 @@
+/* Native dynamic Wren profile: closed-world semantic setup and name binding.
+ * Included by micro_wren_native.c after wren_lexer.inc / wren_parser.inc. */
+
+typedef struct WrnInfo {
+    WProgram *program;
+    char **symbols;
+    int nsymbols, capsymbols;
+    WLocal **globals;
+    int nglobals, capglobals;
+    int tostring_sym;
+} WrnInfo;
+
+typedef struct WrnScope {
+    struct WrnScope *parent;
+    WLocal **items;
+    int n, cap;
+} WrnScope;
+
+typedef struct WrnSema {
+    WArena *arena;
+    WrnInfo *info;
+    WClass *current_class;
+    WMethod *current_method;
+    WrnScope *scope;
+    int loop_depth;
+} WrnSema;
+
+static char *wrns_fmt(WArena *a, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    va_list copy;
+    va_copy(copy, ap);
+    int n = vsnprintf(NULL, 0, fmt, copy);
+    va_end(copy);
+    if (n < 0) {
+        va_end(ap);
+        cf_die(0, "wren-native: internal format failure");
+    }
+    char *p = (char *)w_alloc(a, (size_t)n + 1);
+    vsnprintf(p, (size_t)n + 1, fmt, ap);
+    va_end(ap);
+    return p;
+}
+
+static int wrn_intern_symbol(WArena *a, WrnInfo *info, char kind,
+                             const char *name, int argc) {
+    char *key = (kind == 'g') ? wrns_fmt(a, "g:%s", name)
+                              : wrns_fmt(a, "m:%s/%d", name, argc);
+    for (int i = 0; i < info->nsymbols; i++) {
+        if (strcmp(info->symbols[i], key) == 0) return i;
+    }
+    if (info->nsymbols == info->capsymbols) {
+        int ncap = info->capsymbols ? info->capsymbols * 2 : 32;
+        info->symbols = (char **)w_array_grow(a, info->symbols,
+                                              (size_t)info->nsymbols,
+                                              (size_t)ncap, sizeof(char *));
+        info->capsymbols = ncap;
+    }
+    info->symbols[info->nsymbols] = key;
+    return info->nsymbols++;
+}
+
+static int wrn_method_symbol(WArena *a, WrnInfo *info, const char *name, int argc) {
+    return wrn_intern_symbol(a, info, 'm', name, argc);
+}
+
+static int wrn_getter_symbol(WArena *a, WrnInfo *info, const char *name) {
+    return wrn_intern_symbol(a, info, 'g', name, 0);
+}
+
+static void wrns_add_global(WrnSema *s, WLocal *l) {
+    WrnInfo *info = s->info;
+    for (int i = 0; i < info->nglobals; i++) {
+        if (strcmp(info->globals[i]->name, l->name) == 0)
+            w_error(l->line, l->col, "duplicate module variable '%s'", l->name);
+    }
+    if (info->nglobals == info->capglobals) {
+        int ncap = info->capglobals ? info->capglobals * 2 : 16;
+        info->globals = (WLocal **)w_array_grow(s->arena, info->globals,
+                                                (size_t)info->nglobals,
+                                                (size_t)ncap, sizeof(WLocal *));
+        info->capglobals = ncap;
+    }
+    l->is_global = true;
+    info->globals[info->nglobals++] = l;
+}
+
+static WLocal *wrns_find_global(WrnInfo *info, const char *name) {
+    for (int i = 0; i < info->nglobals; i++) {
+        if (strcmp(info->globals[i]->name, name) == 0) return info->globals[i];
+    }
+    return NULL;
+}
+
+static WLocal *wrns_scope_find(WrnSema *s, const char *name) {
+    for (WrnScope *sc = s->scope; sc; sc = sc->parent) {
+        for (int i = sc->n - 1; i >= 0; i--) {
+            if (strcmp(sc->items[i]->name, name) == 0) return sc->items[i];
+        }
+    }
+    return NULL;
+}
+
+static void wrns_scope_push(WrnSema *s) {
+    WrnScope *sc = (WrnScope *)w_alloc(s->arena, sizeof(*sc));
+    sc->parent = s->scope;
+    s->scope = sc;
+}
+
+static void wrns_scope_pop(WrnSema *s) {
+    if (s->scope) s->scope = s->scope->parent;
+}
+
+static void wrns_scope_declare(WrnSema *s, WLocal *l) {
+    WrnScope *sc = s->scope;
+    if (!sc) w_error(l->line, l->col, "internal error: no local scope");
+    for (int i = 0; i < sc->n; i++) {
+        if (strcmp(sc->items[i]->name, l->name) == 0)
+            w_error(l->line, l->col, "'%s' is already declared in this scope", l->name);
+    }
+    if (sc->n == sc->cap) {
+        int ncap = sc->cap ? sc->cap * 2 : 8;
+        sc->items = (WLocal **)w_array_grow(s->arena, sc->items,
+                                            (size_t)sc->n, (size_t)ncap,
+                                            sizeof(WLocal *));
+        sc->cap = ncap;
+    }
+    sc->items[sc->n++] = l;
+}
+
+static WClass *wrns_find_class(WProgram *p, const char *name) {
+    for (int i = 0; i < p->nclasses; i++) {
+        if (strcmp(p->classes[i]->name, name) == 0) return p->classes[i];
+    }
+    return NULL;
+}
+
+static WField *wrns_find_field(WClass *c, const char *name) {
+    for (int i = 0; i < c->nfields; i++) {
+        if (strcmp(c->fields[i].name, name) == 0) return &c->fields[i];
+    }
+    return NULL;
+}
+
+static WMethod *wrns_find_method_of_kind(WClass *c, const char *name, int argc,
+                                         WMethodKind kind, bool want_static,
+                                         bool filter_static) {
+    for (int i = 0; i < c->nmethods; i++) {
+        WMethod *m = &c->methods[i];
+        if (m->kind != kind || strcmp(m->name, name) != 0) continue;
+        if (kind != WM_GETTER && m->nparams != argc) continue;
+        if (filter_static && kind == WM_METHOD && m->is_static != want_static)
+            continue;
+        if (filter_static && kind == WM_GETTER && m->is_static != want_static)
+            continue;
+        return m;
+    }
+    return NULL;
+}
+
+/* --------------------------------------------------------- field collector */
+
+static void wrns_add_field(WrnSema *s, WClass *c, const char *name,
+                           int line, int col) {
+    if (wrns_find_field(c, name)) return;
+    if (c->nfields == c->capfields) {
+        int ncap = c->capfields ? c->capfields * 2 : 8;
+        c->fields = (WField *)w_array_grow(s->arena, c->fields,
+                                           (size_t)c->nfields, (size_t)ncap,
+                                           sizeof(*c->fields));
+        c->capfields = ncap;
+    }
+    WField *f = &c->fields[c->nfields];
+    memset(f, 0, sizeof(*f));
+    f->name = w_strdup(s->arena, name);
+    f->line = line;
+    f->col = col;
+    f->slot = c->nfields;
+    c->nfields++;
+}
+
+static void wrns_collect_expr(WrnSema *s, WClass *c, WExpr *e);
+static void wrns_collect_stmt(WrnSema *s, WClass *c, WStmt *st);
+
+static void wrns_collect_expr(WrnSema *s, WClass *c, WExpr *e) {
+    if (!e) return;
+    switch (e->kind) {
+        case WE_FIELD:
+            wrns_add_field(s, c, e->as.name, e->line, e->col);
+            break;
+        case WE_ASSIGN:
+        case WE_COMPOUND:
+            wrns_collect_expr(s, c, e->as.assign.target);
+            wrns_collect_expr(s, c, e->as.assign.value);
+            break;
+        case WE_BINARY:
+            wrns_collect_expr(s, c, e->as.binary.left);
+            wrns_collect_expr(s, c, e->as.binary.right);
+            break;
+        case WE_UNARY:
+            wrns_collect_expr(s, c, e->as.unary.operand);
+            break;
+        case WE_TERNARY:
+            wrns_collect_expr(s, c, e->as.ternary.cond);
+            wrns_collect_expr(s, c, e->as.ternary.then_e);
+            wrns_collect_expr(s, c, e->as.ternary.else_e);
+            break;
+        case WE_MEMBER:
+            wrns_collect_expr(s, c, e->as.member.obj);
+            break;
+        case WE_CALL:
+            wrns_collect_expr(s, c, e->as.call.callee);
+            for (int i = 0; i < e->as.call.nargs; i++)
+                wrns_collect_expr(s, c, e->as.call.args[i]);
+            break;
+        default:
+            break;
+    }
+}
+
+static void wrns_collect_stmt(WrnSema *s, WClass *c, WStmt *st) {
+    if (!st) return;
+    switch (st->kind) {
+        case WS_BLOCK:
+            for (int i = 0; i < st->as.block.n; i++)
+                wrns_collect_stmt(s, c, st->as.block.items[i]);
+            break;
+        case WS_VAR:
+            wrns_collect_expr(s, c, st->as.var.init);
+            break;
+        case WS_EXPR:
+            wrns_collect_expr(s, c, st->as.expr.expr);
+            break;
+        case WS_IF:
+            wrns_collect_expr(s, c, st->as.ifs.cond);
+            wrns_collect_stmt(s, c, st->as.ifs.then_s);
+            wrns_collect_stmt(s, c, st->as.ifs.else_s);
+            break;
+        case WS_WHILE:
+            wrns_collect_expr(s, c, st->as.whiles.cond);
+            wrns_collect_stmt(s, c, st->as.whiles.body);
+            break;
+        case WS_FOR:
+            wrns_collect_expr(s, c, st->as.fors.start);
+            wrns_collect_expr(s, c, st->as.fors.end);
+            wrns_collect_stmt(s, c, st->as.fors.body);
+            break;
+        case WS_RETURN:
+            wrns_collect_expr(s, c, st->as.ret);
+            break;
+        default:
+            break;
+    }
+}
+
+/* ------------------------------------------------------------- name resolve */
+
+static void wrns_resolve_expr(WrnSema *s, WExpr *e);
+static void wrns_resolve_stmt(WrnSema *s, WStmt *st);
+
+static WType wrns_resolve_lvalue(WrnSema *s, WExpr *e) {
+    if (e->kind == WE_VAR) {
+        WLocal *l = wrns_scope_find(s, e->as.name);
+        /* Wren module variables are locals of the module body; methods do not
+         * close over them.  Class names remain visible everywhere. */
+        if (!l && !s->current_method)
+            l = wrns_find_global(s->info, e->as.name);
+        if (!l) w_error(e->line, e->col, "unknown variable '%s'", e->as.name);
+        e->local = l;
+        return w_type_unknown();
+    }
+    if (e->kind == WE_FIELD) {
+        if (!s->current_class)
+            w_error(e->line, e->col, "field '%s' is only available inside a class method", e->as.name);
+        if (s->current_method && s->current_method->is_static)
+            w_error(e->line, e->col, "fields cannot be used in static methods");
+        WField *f = wrns_find_field(s->current_class, e->as.name);
+        if (!f) w_error(e->line, e->col, "unknown field '%s'", e->as.name);
+        e->field = f;
+        return w_type_unknown();
+    }
+    if (e->kind == WE_MEMBER)
+        w_error(e->line, e->col,
+                "assignment to properties is outside the native vertical slice; assign through a method");
+    w_error(e->line, e->col, "left side of assignment is not assignable");
+}
+
+static bool wrns_shadowed(WrnSema *s, const char *name) {
+    return wrns_scope_find(s, name) != NULL ||
+           wrns_find_global(s->info, name) != NULL ||
+           wrns_find_class(s->info->program, name) != NULL;
+}
+
+static WMethod *wrns_visible_bare_method(WrnSema *s, const char *name, int argc,
+                                         WMethodKind kind) {
+    if (!s->current_class || !s->current_method) return NULL;
+    bool is_static = s->current_method->is_static;
+    return wrns_find_method_of_kind(s->current_class, name, argc, kind,
+                                    is_static, true);
+}
+
+static void wrns_resolve_bare_ident(WrnSema *s, WExpr *e) {
+    WLocal *l = wrns_scope_find(s, e->as.name);
+    if (l) {
+        e->local = l;
+        return;
+    }
+    if (!s->current_method) {
+        l = wrns_find_global(s->info, e->as.name);
+        if (l) {
+            e->local = l;
+            return;
+        }
+    }
+    WClass *c = wrns_find_class(s->info->program, e->as.name);
+    if (c) {
+        e->class_ref = c;
+        return;
+    }
+    WMethod *g = wrns_visible_bare_method(s, e->as.name, 0, WM_GETTER);
+    if (g) {
+        e->native_sym = wrn_getter_symbol(s->arena, s->info, e->as.name);
+        e->call_kind = WCALL_INSTANCE;
+        e->receiver = NULL;
+        return;
+    }
+    w_error(e->line, e->col, "unknown variable '%s'", e->as.name);
+}
+
+static void wrns_resolve_args(WrnSema *s, WExpr *call) {
+    for (int i = 0; i < call->as.call.nargs; i++)
+        wrns_resolve_expr(s, call->as.call.args[i]);
+}
+
+static void wrns_resolve_call(WrnSema *s, WExpr *e) {
+    WExpr *callee = e->as.call.callee;
+    int argc = e->as.call.nargs;
+    if (callee->kind == WE_VAR) {
+        if (wrns_scope_find(s, callee->as.name) ||
+            (!s->current_method && wrns_find_global(s->info, callee->as.name)) ||
+            wrns_find_class(s->info->program, callee->as.name))
+            w_error(e->line, e->col,
+                    "'%s' is not callable in the native vertical slice (no function values)",
+                    callee->as.name);
+        if (!s->current_class || !s->current_method)
+            w_error(e->line, e->col, "unknown function '%s'", callee->as.name);
+        WMethod *m = wrns_visible_bare_method(s, callee->as.name, argc, WM_METHOD);
+        if (!m)
+            w_error(e->line, e->col,
+                    "class '%s' has no method '%s' taking %d argument%s",
+                    s->current_class->name, callee->as.name, argc,
+                    argc == 1 ? "" : "s");
+        e->call_kind = WCALL_INSTANCE;
+        e->receiver = NULL; /* implicit self */
+        e->native_sym = wrn_method_symbol(s->arena, s->info, callee->as.name, argc);
+        wrns_resolve_args(s, e);
+        return;
+    }
+    if (callee->kind != WE_MEMBER)
+        w_error(e->line, e->col, "only named methods and constructors can be called");
+    WExpr *obj = callee->as.member.obj;
+    const char *name = callee->as.member.name;
+    if (name[0] == '_')
+        w_error(e->line, e->col, "field '%s' is private to its class", name);
+
+    if (obj->kind == WE_VAR && strcmp(obj->as.name, "System") == 0 &&
+        !wrns_shadowed(s, obj->as.name)) {
+        bool is_print = strcmp(name, "print") == 0;
+        bool is_write = strcmp(name, "write") == 0;
+        if (!is_print && !is_write)
+            w_error(e->line, e->col, "System.%s is outside the native vertical slice", name);
+        if (argc > 1)
+            w_error(e->line, e->col, "System.%s takes at most one argument", name);
+        wrns_resolve_args(s, e);
+        e->call_kind = is_print ? WCALL_PRINT : WCALL_WRITE;
+        e->receiver = obj;
+        e->native_sym = 0;
+        return;
+    }
+
+    wrns_resolve_expr(s, obj);
+    e->call_kind = WCALL_INSTANCE;
+    e->receiver = obj;
+    e->native_sym = wrn_method_symbol(s->arena, s->info, name, argc);
+    wrns_resolve_args(s, e);
+}
+
+static void wrns_resolve_expr(WrnSema *s, WExpr *e) {
+    if (!e) return;
+    switch (e->kind) {
+        case WE_INT:
+        case WE_FLOAT:
+        case WE_BOOL:
+        case WE_STRING:
+        case WE_NULL:
+            return;
+        case WE_THIS:
+            if (!s->current_class || !s->current_method)
+                w_error(e->line, e->col, "'this' is only available inside a method");
+            /* In a static method `self` is the class value, matching Wren's
+             * `this` being the class object there. */
+            return;
+        case WE_VAR:
+            wrns_resolve_bare_ident(s, e);
+            return;
+        case WE_FIELD: {
+            (void)wrns_resolve_lvalue(s, e);
+            return;
+        }
+        case WE_ASSIGN:
+        case WE_COMPOUND:
+            (void)wrns_resolve_lvalue(s, e->as.assign.target);
+            wrns_resolve_expr(s, e->as.assign.value);
+            return;
+        case WE_BINARY:
+            if (e->as.binary.op == WB_RANGE || e->as.binary.op == WB_RANGE_EXCL)
+                w_error(e->line, e->col, "range values are only supported directly in a for loop in the native vertical slice");
+            if (e->as.binary.op == WB_BITAND || e->as.binary.op == WB_BITOR ||
+                e->as.binary.op == WB_BITXOR || e->as.binary.op == WB_SHL ||
+                e->as.binary.op == WB_SHR)
+                w_error(e->line, e->col, "bitwise operators are outside the native vertical slice");
+            wrns_resolve_expr(s, e->as.binary.left);
+            wrns_resolve_expr(s, e->as.binary.right);
+            return;
+        case WE_UNARY:
+            if (e->as.unary.op == WU_BITNOT)
+                w_error(e->line, e->col, "bitwise operators are outside the native vertical slice");
+            wrns_resolve_expr(s, e->as.unary.operand);
+            return;
+        case WE_TERNARY:
+            wrns_resolve_expr(s, e->as.ternary.cond);
+            wrns_resolve_expr(s, e->as.ternary.then_e);
+            wrns_resolve_expr(s, e->as.ternary.else_e);
+            return;
+        case WE_MEMBER:
+            if (e->as.member.name[0] == '_')
+                w_error(e->line, e->col, "field '%s' is private to its class",
+                        e->as.member.name);
+            wrns_resolve_expr(s, e->as.member.obj);
+            e->call_kind = WCALL_INSTANCE;
+            e->receiver = e->as.member.obj;
+            e->native_sym = wrn_getter_symbol(s->arena, s->info, e->as.member.name);
+            return;
+        case WE_CALL:
+            wrns_resolve_call(s, e);
+            return;
+    }
+}
+
+static void wrns_resolve_stmt(WrnSema *s, WStmt *st) {
+    if (!st) return;
+    switch (st->kind) {
+        case WS_CLASS:
+            return;
+        case WS_BLOCK:
+            wrns_scope_push(s);
+            for (int i = 0; i < st->as.block.n; i++)
+                wrns_resolve_stmt(s, st->as.block.items[i]);
+            wrns_scope_pop(s);
+            return;
+        case WS_VAR: {
+            WLocal *l = st->as.var.local;
+            wrns_resolve_expr(s, st->as.var.init);
+            if (!l->is_global) wrns_scope_declare(s, l);
+            return;
+        }
+        case WS_EXPR:
+            wrns_resolve_expr(s, st->as.expr.expr);
+            return;
+        case WS_IF:
+            wrns_resolve_expr(s, st->as.ifs.cond);
+            wrns_resolve_stmt(s, st->as.ifs.then_s);
+            wrns_resolve_stmt(s, st->as.ifs.else_s);
+            return;
+        case WS_WHILE:
+            wrns_resolve_expr(s, st->as.whiles.cond);
+            s->loop_depth++;
+            wrns_resolve_stmt(s, st->as.whiles.body);
+            s->loop_depth--;
+            return;
+        case WS_FOR:
+            wrns_resolve_expr(s, st->as.fors.start);
+            wrns_resolve_expr(s, st->as.fors.end);
+            wrns_scope_push(s);
+            wrns_scope_declare(s, st->as.fors.local);
+            s->loop_depth++;
+            wrns_resolve_stmt(s, st->as.fors.body);
+            s->loop_depth--;
+            wrns_scope_pop(s);
+            return;
+        case WS_BREAK:
+        case WS_CONTINUE:
+            if (s->loop_depth == 0)
+                w_error(st->line, st->col, "'%s' outside a loop",
+                        st->kind == WS_BREAK ? "break" : "continue");
+            return;
+        case WS_RETURN:
+            if (!s->current_method)
+                w_error(st->line, st->col, "'return' outside a method");
+            if (st->as.ret && s->current_method->kind == WM_CTOR)
+                w_error(st->line, st->col, "constructors cannot return a value");
+            wrns_resolve_expr(s, st->as.ret);
+            return;
+    }
+}
+
+static void wrns_prepare(WrnSema *s) {
+    WProgram *p = s->info->program;
+    for (int i = 0; i < p->nclasses; i++) {
+        WClass *c = p->classes[i];
+        if (strcmp(c->name, "System") == 0)
+            w_error(c->line, c->col, "class name 'System' is reserved");
+        for (int j = 0; j < i; j++) {
+            if (strcmp(p->classes[j]->name, c->name) == 0)
+                w_error(c->line, c->col, "duplicate class '%s'", c->name);
+        }
+        for (int j = 0; j < c->nmethods; j++) {
+            WMethod *m = &c->methods[j];
+            if (m->kind == WM_GETTER) {
+                m->native_sym = wrn_getter_symbol(s->arena, s->info, m->name);
+            } else {
+                m->native_sym = wrn_method_symbol(s->arena, s->info, m->name, m->nparams);
+            }
+            for (int k = 0; k < j; k++) {
+                WMethod *o = &c->methods[k];
+                if (o->native_sym == m->native_sym) {
+                    w_error(m->line, m->col,
+                            "duplicate method signature '%s' in class '%s' (native profile overloads by arity only)",
+                            m->name, c->name);
+                }
+            }
+            if (m->kind == WM_GETTER) wrns_collect_expr(s, c, m->getter_expr);
+            else wrns_collect_stmt(s, c, m->body);
+        }
+    }
+    /* Module-level `var` declarations become globals reachable from methods. */
+    for (int i = 0; i < p->ntop; i++) {
+        WStmt *st = p->top[i];
+        if (st->kind != WS_VAR) continue;
+        WLocal *l = st->as.var.local;
+        if (wrns_find_class(p, l->name))
+            w_error(l->line, l->col, "module variable '%s' conflicts with a class name", l->name);
+        wrns_add_global(s, l);
+    }
+}
+
+static WrnInfo *wren_native_analyze(WProgram *program, WArena *arena) {
+    WrnInfo *info = (WrnInfo *)w_alloc(arena, sizeof(*info));
+    info->program = program;
+    WrnSema s;
+    memset(&s, 0, sizeof(s));
+    s.arena = arena;
+    s.info = info;
+    info->tostring_sym = wrn_getter_symbol(arena, info, "toString");
+    wrns_prepare(&s);
+
+    wrns_scope_push(&s);
+    for (int i = 0; i < program->ntop; i++) {
+        if (program->top[i]->kind != WS_CLASS)
+            wrns_resolve_stmt(&s, program->top[i]);
+    }
+    wrns_scope_pop(&s);
+
+    for (int i = 0; i < program->nclasses; i++) {
+        WClass *c = program->classes[i];
+        for (int j = 0; j < c->nmethods; j++) {
+            WMethod *m = &c->methods[j];
+            s.current_class = c;
+            s.current_method = m;
+            s.loop_depth = 0;
+            wrns_scope_push(&s);
+            for (int k = 0; k < m->nparams; k++)
+                wrns_scope_declare(&s, m->params[k].local);
+            if (m->kind == WM_GETTER)
+                wrns_resolve_expr(&s, m->getter_expr);
+            else
+                wrns_resolve_stmt(&s, m->body);
+            wrns_scope_pop(&s);
+        }
+    }
+    s.current_class = NULL;
+    s.current_method = NULL;
+    return info;
+}
