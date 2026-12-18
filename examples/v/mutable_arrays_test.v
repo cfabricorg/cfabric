@@ -380,6 +380,29 @@ fn test_array_pointer_round_trip_updates_the_original() {
 	assert values == [5, 9]
 }
 
+fn addressed_bytes(n u8) &[]u8 {
+	mut bytes := [n]
+	ref := &bytes
+	bytes << u8(42)
+	assert ref == &bytes
+	return ref
+}
+
+fn test_dynamic_array_header_addresses() {
+	a := []u8{}
+	b := []u8{}
+	assert &a != &b && &a == &a
+	first := addressed_bytes(11)
+	second := addressed_bytes(22)
+	assert first != second
+	assert *first == [u8(11), 42] && *second == [u8(22), 42]
+	mut values := [u8(1), 2]
+	ref := &values
+	assert voidptr(ref) != values.data
+	values = [u8(7)]
+	assert *ref == [u8(7)]
+}
+
 @[noinline]
 fn branch_header(n u8) &[]u8 {
 	return unsafe { &[]u8(if n == 0 { [u8(11)] } else { [n, 42] }) }
