@@ -294,6 +294,9 @@ Passing and returning unions preserves their stored bits.
 Packed structs use the declared alignment cap. Fixed array fields with scalar
 or struct elements store their elements inline. Arrays use native element
 sizes instead of reserving a full word for every scalar.
+`i128` and `u128` occupy 16 bytes with 16-byte alignment. The frontend
+supports zero initialization, widening from machine integers, copying and
+equality. Arithmetic and formatting of 128-bit values remain unsupported.
 Explicit literals of a struct marked `@[noinit]` are allowed in its defining module.
 Scalar field defaults can reference typed `C` constants defined in a header.
 Construction reads the constant through the same bridge as a direct `C` reference.

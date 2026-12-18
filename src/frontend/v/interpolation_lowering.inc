@@ -290,7 +290,7 @@ typedef struct {
 static bool displayable_aggregate(VType type) {
     if (array_type(type)) return true;
     VType target = method_receiver_type(type);
-    if (!record_type(target) || underlying(target) == VT_ARRAY_VIEW) return false;
+    if (!record_type(target) || underlying(target) == VT_ARRAY_VIEW || int128_type(target)) return false;
     const VRecord *record = record_of(target);
     if (target != type && (record->is_sum || record->is_option || record->is_tuple || record->is_map)) return false;
     return !record->is_interface && !record->is_union && !record->opaque_c;

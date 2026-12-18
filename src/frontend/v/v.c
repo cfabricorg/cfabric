@@ -42,7 +42,8 @@ enum {
     VT_F32 = TY_F32, VT_F64 = TY_F64, VT_USIZE = TY_U64, VT_BYTE = TY_U8, VT_RUNE = TY_U32,
     VT_I16 = TY_I16, VT_U16 = TY_U16, VT_I64 = TY_I64,
     VT_C_STRING = 16, VT_POINTER, VT_NIL, VT_ERROR, VT_I8, VT_NONE,
-    VT_RECORD_BASE = 32, VT_ARRAY_VIEW = VT_RECORD_BASE + 1, VT_ALIAS_BASE = VT_RECORD_BASE + 1024,
+    VT_RECORD_BASE = 32, VT_ARRAY_VIEW = VT_RECORD_BASE + 1, VT_I128, VT_U128,
+    VT_ALIAS_BASE = VT_RECORD_BASE + 1024,
     VT_CHANNEL_BASE = 4096, VT_RESULT_BASE = 8192, VT_POINTER_BASE = 16384, VT_CALLBACK_BASE = 32768,
     VT_ARRAY_BASE = UINT16_MAX + 1,
 };
@@ -467,6 +468,12 @@ static bool flag_enum_type(VType type) {
     return definition && definition->flag_enum;
 }
 static VType underlying(VType type) { return alias_type(type) ? alias_of(type)->base : type; }
+/* The scalar IR holds one machine word. Keep both halves of a 128-bit
+ * integer together using the same indirect storage as a record. */
+static bool int128_type(VType type) {
+    type = underlying(type);
+    return type == VT_I128 || type == VT_U128;
+}
 static bool record_type(VType type) {
     type = underlying(type);
     return type >= VT_RECORD_BASE && type < VT_ALIAS_BASE;
@@ -1379,7 +1386,7 @@ static const VField array_external_data = {.type = VT_BOOL, .offset = V_ARRAY_EX
 static void copy_record(VParser *p, VValue to, VValue from) {
     const VRecord *record = record_of(to.type);
     if (record->type == VT_ARRAY_VIEW || record->is_sum || record->is_union || record->is_interface ||
-        record->module == V_C_NAMESPACE || record->pack) {
+        record->module == V_C_NAMESPACE || record->pack || int128_type(record->type)) {
         copy_bytes(p, to, from, record->size);
         return;
     }
@@ -3791,7 +3798,7 @@ static VValue default_value(VParser *p, VType type) {
             return sum_value(p, type, default_value(p, record->fields[0].type), 0);
         VValue value = new_record(p, type);
         enter(p);
-        if (record->type == VT_ARRAY_VIEW || record->is_union || record->module == V_C_NAMESPACE) {
+        if (record->type == VT_ARRAY_VIEW || record->is_union || record->module == V_C_NAMESPACE || int128_type(type)) {
             zero_record(p, record, value);
             if (record->union_default)
                 initialize_field(p, record, value, &record->fields[record->union_default - 1]);
@@ -3871,7 +3878,8 @@ static void complete_record_literal(VParser *p, const VRecord *record, VValue re
 
 static VValue record_init(VParser *p, VRecord *record, int end, int opening_line) {
     layout_record(p, record);
-    if (record->is_tuple || record->is_map) cf_die(opening_line, "V: expected a struct type in literal");
+    if (record->is_tuple || record->is_map || int128_type(record->type))
+        cf_die(opening_line, "V: expected a struct type in literal");
     if (record->is_interface)
         cf_die(opening_line, "V: interface '%s' requires an implementing value", record->name);
     if (record->is_sum)
@@ -5020,6 +5028,15 @@ static VValue parse_cast(VParser *p, VToken name, VType type) {
     }
     VValue value = cast_operand(p, type);
     expect(p, ')', "')' after cast operand");
+    if (int128_type(type) && integer_width(underlying(value.type))) {
+        VValue result = new_record(p, type);
+        VValue high = constant(p, VT_USIZE, 0);
+        if (!unsigned_integer(underlying(value.type)))
+            high.wire = op(p, OP_ASR, value.wire, constant(p, VT_INT, 63).wire);
+        store_field(p, result, &(VField){.type = VT_USIZE}, value);
+        store_field(p, result, &(VField){.type = VT_USIZE, .offset = 8}, high);
+        return result;
+    }
     value.enum_slot = value.enum_address = 0;
     value.untyped_float = false;
     value.untyped_integer = false;
@@ -7391,6 +7408,12 @@ static VValue map_equality(VParser *p, VValue lhs, VValue rhs, int at) {
 static VValue record_equality(VParser *p, VValue lhs, VValue rhs, int at) {
     rhs = coerce(p, lhs.type, rhs, at, false);
     const VRecord *record = record_of(lhs.type);
+    if (int128_type(lhs.type)) {
+        lhs.type = rhs.type = VT_POINTER;
+        VValue args[] = {lhs, rhs, constant(p, VT_USIZE, record->size)};
+        VValue order = native_call(p, "memcmp", VT_INT, args, 3, 3);
+        return compare(p, CC_EQ, order, constant(p, VT_INT, 0));
+    }
     if (record->is_union || record->is_interface || record->type == VT_ARRAY_VIEW)
         cf_die(at, "V: unsupported comparison of %s", type_name(lhs.type));
     enter(p);
@@ -10468,6 +10491,7 @@ static VType builtin_type(VToken name) {
         {CF_STR_INIT("char"), CHAR_MIN < 0 ? VT_I8 : VT_BYTE}, {CF_STR_INIT("charptr"), VT_C_STRING},
         {CF_STR_INIT("i16"), VT_I16}, {CF_STR_INIT("u16"), VT_U16},
         {CF_STR_INIT("i64"), VT_I64}, {CF_STR_INIT("isize"), VT_I64},
+        {CF_STR_INIT("i128"), VT_I128}, {CF_STR_INIT("u128"), VT_U128},
         {CF_STR_INIT("rune"), VT_RUNE}, {CF_STR_INIT("u32"), VT_RUNE},
         {CF_STR_INIT("f32"), VT_F32},
         {CF_STR_INIT("f64"), VT_F64}, {CF_STR_INIT("uint"), VT_USIZE},
@@ -12520,6 +12544,10 @@ void v_compile_pipeline(const char *source, const char *path) {
     *add_record(0) = (VRecord){.name = "Error", .type = VT_RECORD_BASE, .module = V_MAX_MODULES,
                               .public = true, .laid_out = true, .size = 1, .alignment = 1};
     register_builtin_array();
+    *add_record(0) = (VRecord){.name = "i128", .type = VT_I128, .module = V_BUILTIN_NAMESPACE,
+                              .public = true, .laid_out = true, .size = 16, .alignment = 16};
+    *add_record(0) = (VRecord){.name = "u128", .type = VT_U128, .module = V_BUILTIN_NAMESPACE,
+                              .public = true, .laid_out = true, .size = 16, .alignment = 16};
     field_defaults.count = 0;
     field_attributes.count = 0;
     closure_captures.count = 0;

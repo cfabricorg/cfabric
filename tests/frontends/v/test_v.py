@@ -161,6 +161,7 @@ UPSTREAM = {
     "loops/for_c_unsigned_boundaries_test.v": "",
     "maps/map_pointer_len_test.v": "",
     "match_array_fixed_test.v": "",
+    "native_struct_primitive_layout_test.v": "",
     "nested_map_of_fn_call_test.v": "0\n",
     "nested_map_test.v": "{'x': 3}\n",
     "operators/alias_derived_comparison_operators_test.v": "",
@@ -1601,6 +1602,30 @@ fn main() {
     run(CFABRIC, "--lang=v", "-e", borrowed + """
 fn make_outer() Outer { return Outer{inner: Inner{values: [42]}} }
 fn main() { assert make_outer().inner.values[0] == 42 }
+""")
+
+
+def test_wide_integer_fields():
+    run(CFABRIC, "--lang=v", "-e", """
+struct Wide {
+    tag u8
+mut:
+    first i128
+    second u128
+}
+fn main() {
+    assert sizeof(Wide) == 48
+    assert __offsetof(Wide, first) == 16
+    assert __offsetof(Wide, second) == 32
+    mut item := Wide{first: i128(-3)}
+    assert item.second == u128(0)
+    item.second = u128(42)
+    saved := item
+    item.first = i128(0)
+    assert saved.first == i128(-3) && saved.second == u128(42)
+    assert saved != item
+    assert u128(-1) != u128(u64(0xffffffffffffffff))
+}
 """)
 
 
@@ -4180,6 +4205,7 @@ def main():
     test_vroot()
     test_floats()
     test_records()
+    test_wide_integer_fields()
     test_aligned_records()
     test_mutable_slice_iteration()
     test_unsafe_interface_methods()
