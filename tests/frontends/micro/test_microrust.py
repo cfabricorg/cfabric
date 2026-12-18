@@ -160,6 +160,21 @@ def test_diagnostics():
     )
     assert "does not implement trait 'Score'" in err, f"expected trait bound diagnostic, got: {err!r}"
 
+    err = run_rs(
+        "enum Light { Red, Yellow, Green }\n"
+        "fn main() -> i32 {\n"
+        "    let l = Light::Red;\n"
+        "    let x: i32 = match l {\n"
+        "        Light::Red => 1,\n"
+        "        Light::Green => 2,\n"
+        "    };\n"
+        "    println!(\"{}\", x);\n"
+        "    0\n"
+        "}\n",
+        expect_fail=True,
+    )
+    assert "non-exhaustive match" in err and "Yellow" in err, f"expected exhaustiveness diagnostic, got: {err!r}"
+
 
 def test_tier3a_features():
     # Fixed-size arrays, repeat init [0; 4], indexing, mutation
@@ -757,6 +772,24 @@ def test_tier5_roadmap():
             b += 10;
             let (c, _) = (2, 99);
             println!("{}", a + b + c);
+            0
+        }
+        """,
+        expect_out="42",
+    )
+
+    # Struct shorthand init (Point { x, y }), struct update (..p), type aliases, char literals
+    run_rs(
+        """
+        type Coord = i32;
+        struct Point { x: Coord, y: Coord }
+        fn main() -> i32 {
+            let x: Coord = 10;
+            let y: Coord = 12;
+            let p1 = Point { x, y };
+            let p2 = Point { x: 20, ..p1 };
+            let ch: i32 = 'A' - 55;
+            println!("{}", p2.x + p2.y + ch);
             0
         }
         """,

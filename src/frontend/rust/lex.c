@@ -126,6 +126,13 @@ void rs_lex_init(RsLexer *lex, const char *src) {
     rs_lex_next(lex);
 }
 
+static int rs_hex_val(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+}
+
 void rs_lex_next(RsLexer *lex) {
     lex_skip_ws_and_comments(lex);
 
@@ -242,6 +249,47 @@ void rs_lex_next(RsLexer *lex) {
             tok.kind = RS_TOK_INT;
             tok.int_val = val;
         }
+        lex->cur = tok;
+        return;
+    }
+
+    if (c == '\'') {
+        lex_advance(lex);
+        uint64_t ch_val = 0;
+        if (lex_peek(lex) == '\\') {
+            lex_advance(lex);
+            char esc = lex_advance(lex);
+            switch (esc) {
+            case 'n': ch_val = '\n'; break;
+            case 'r': ch_val = '\r'; break;
+            case 't': ch_val = '\t'; break;
+            case '0': ch_val = 0; break;
+            case '\\': ch_val = '\\'; break;
+            case '\'': ch_val = '\''; break;
+            case 'x': {
+                int h1 = rs_hex_val(lex_advance(lex));
+                int h2 = rs_hex_val(lex_advance(lex));
+                if (h1 < 0 || h2 < 0) {
+                    cf_micro_diag_error_at(tok.span.line, tok.span.col,
+                                           "invalid hex escape in char literal");
+                }
+                ch_val = (uint64_t)((h1 << 4) | h2);
+                break;
+            }
+            default: ch_val = (uint64_t)(unsigned char)esc; break;
+            }
+        } else {
+            ch_val = (uint64_t)(unsigned char)lex_advance(lex);
+        }
+        if (lex_peek(lex) != '\'') {
+            cf_micro_diag_error_at(tok.span.line, tok.span.col,
+                                   "unterminated char literal");
+        }
+        lex_advance(lex);
+        tok.span.len = lex->pos - tok.span.pos;
+        tok.kind = RS_TOK_INT;
+        tok.int_val = ch_val;
+        tok.suffix_type = RS_TY_INFER;
         lex->cur = tok;
         return;
     }

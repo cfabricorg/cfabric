@@ -358,6 +358,38 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 res_sid = arm->body->struct_id;
             }
         }
+        if (e->u.match_expr.subject->type == RS_TY_ENUM &&
+            e->u.match_expr.subject->struct_id >= 0 &&
+            (size_t)e->u.match_expr.subject->struct_id < ctx->mod->enum_count) {
+            const RsEnumDef *ed = &ctx->mod->enums[e->u.match_expr.subject->struct_id];
+            bool has_wild = false;
+            bool covered[64];
+            memset(covered, 0, sizeof(covered));
+            for (size_t i = 0; i < e->u.match_expr.arm_count; i++) {
+                const RsMatchArm *arm = &e->u.match_expr.arms[i];
+                for (size_t j = 0; j < arm->pat_count; j++) {
+                    const RsMatchPat *pat = &arm->pats[j];
+                    if (pat->is_wildcard) { has_wild = true; break; }
+                    if (pat->lo && pat->lo->kind == RS_EXPR_PATH) {
+                        int vid = rs_find_enum_variant(ed, pat->lo->u.path.member,
+                                                       pat->lo->u.path.member_len);
+                        if (vid >= 0 && vid < 64) covered[vid] = true;
+                    }
+                }
+                if (has_wild) break;
+            }
+            if (!has_wild) {
+                for (size_t vi = 0; vi < ed->variant_count && vi < 64; vi++) {
+                    if (!covered[vi]) {
+                        cf_micro_diag_error_at(e->span.line, e->span.col,
+                                               "non-exhaustive match on enum '%.*s': missing variant '%.*s'",
+                                               (int)ed->name_len, ed->name,
+                                               (int)ed->variants[vi].name_len,
+                                               ed->variants[vi].name);
+                    }
+                }
+            }
+        }
         e->type = res_ty == RS_TY_INFER ? RS_TY_VOID : res_ty;
         e->struct_id = res_sid;
         break;
