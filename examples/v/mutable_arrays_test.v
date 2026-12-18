@@ -1213,6 +1213,18 @@ fn test_unsafe_scalar_pointer_indexing() {
 }
 
 const indexed_numbers = [10, 20, 30]
+const indexed_names = ['first', 'second']
+
+fn test_constant_array_address() {
+	unsafe {
+		first := &indexed_numbers
+		assert first == &indexed_numbers
+		assert first.len == 3 && first[2] == 30
+		assert &int(first.data) == &indexed_numbers[0]
+		assert (&array(&indexed_names)).len == 2
+		assert (&indexed_names)[1] == 'second'
+	}
+}
 
 fn test_wide_array_subscripts() {
 	index := u32(1)

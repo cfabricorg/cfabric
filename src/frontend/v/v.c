@@ -331,7 +331,7 @@ typedef struct {
     VType type;
     uint16_t module, file, initializer_id, getter;
     uint32_t value_offset, state_offset;
-    uint32_t array_first, array_count, array_storage_plus_one;
+    uint32_t array_first, array_count, array_storage_plus_one, array_header_plus_one;
     size_t aliased_constant;
     bool public, process_arguments, resolving, markused, untyped_float, untyped_integer, array_repeated;
 } VConstant;
@@ -6332,6 +6332,38 @@ static VValue field_address(VParser *p, bool indexed_fields, int at) {
     return value;
 }
 
+static VValue constant_array_address(VParser *p, const VConstant *value, int at) {
+    VType reference = typed_pointer_tag(value->type, 1, at);
+    if (value->process_arguments || runtime_constant(value)) {
+        /* Use the original application-owned array, before constant_value copies it. */
+        VValue array = value->process_arguments ? program_arguments(p)
+            : call(p, OP_CORE_CALL, value->getter, value->type, NULL, 0, 0);
+        array.type = reference;
+        return array;
+    }
+    if (!value->array_header_plus_one) {
+        uint32_t offset = reserve_global_storage(value->type, V_ARRAY_HEADER, at);
+        constants.data[value - constants.data].array_header_plus_one = offset + 1;
+    }
+    VValue header = {.type = value->type, .wire = emit(p, OP_GLOB_ADDR, FLAG_PURE, 0,
+        WIRE_NONE, WIRE_NONE, WIRE_NONE, value->array_header_plus_one - 1)};
+    uint32_t ready = label(p);
+    branch(p, OP_BRNZ, load_field(p, header, &array_field_owner).wire, ready);
+    VValue owner = application_allocations(p, at);
+    if (c_abi_scalar(underlying(array_of(value->type).element))) {
+        /* Share the storage used for &constant[index]. */
+        VValue data = constant_array_data(p, value, at);
+        init_array(p, header, data.wire, constant(p, VT_INT, value->array_count));
+        init_array_owner(p, header, owner);
+    } else {
+        VValue array = transfer_array_value(p, constant_value(p, value), owner);
+        store_array_binding(p, header, array, owner);
+    }
+    mark(p, ready);
+    header.type = reference;
+    return header;
+}
+
 static VValue variable_address(VParser *p, int at) {
     VLexer after = p->lex;
     VToken root;
@@ -6400,6 +6432,8 @@ static VValue variable_address(VParser *p, int at) {
         int imported = v_find_import(&p->program->files[p->file], name.text, true);
         const VConstant *value = unqualified_constant(p, name, imported);
         if (value && value->aliased_constant) value = &constants.data[value->aliased_constant - 1];
+        if (value && kind(p) != '[' && kind(p) != '.' && array_type(value->type) && !array_of(value->type).length)
+            return constant_array_address(p, value, at);
         if (value && kind(p) == '[' && array_type(value->type) && !runtime_constant(value)) {
             VType element = array_of(value->type).element;
             VValue length = constant(p, VT_INT, value->array_count);
