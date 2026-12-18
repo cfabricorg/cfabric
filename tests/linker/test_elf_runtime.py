@@ -362,9 +362,10 @@ def prepare(arch):
 
 
 def run_vm(arch, rootfs, kernel, expected, args="", cmdline=None):
-    qemu = shutil.which("qemu-system-" + arch)
+    machine = {"armv7": "arm", "x86": "x86_64"}.get(arch, arch)
+    qemu = shutil.which("qemu-system-" + machine)
     if not qemu or not shutil.which("cpio") or not shutil.which("gzip"):
-        return False
+        raise RuntimeError(f"cannot boot {arch}: qemu-system-{machine}, cpio and gzip are required")
     init = os.path.join(rootfs, "init")
     command = cmdline if cmdline is not None else f"/app {args}"
     with open(init, "w") as f:
@@ -384,8 +385,7 @@ def run_vm(arch, rootfs, kernel, expected, args="", cmdline=None):
         cmd = [qemu, "-M", "virt", "-cpu", "rv64", "-m", "256", "-nographic", "-no-reboot",
                "-kernel", kernel, "-initrd", initrd, "-append", "console=ttyS0 rdinit=/init quiet"]
     else:
-        qemu64 = shutil.which("qemu-system-x86_64") or qemu
-        cmd = [qemu64, "-M", "pc", "-cpu", "max", "-m", "256", "-nographic", "-no-reboot",
+        cmd = [qemu, "-M", "pc", "-cpu", "max", "-m", "256", "-nographic", "-no-reboot",
                "-kernel", kernel, "-initrd", initrd, "-append", "console=ttyS0 rdinit=/init quiet"]
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
