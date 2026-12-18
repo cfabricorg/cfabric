@@ -1472,7 +1472,10 @@ static int write_core_object(const char *source, CfLanguage lang, const char *di
         unit = cf_rt_core_group_text(CF_RT_GROUP_TS);
     } else if (lang == CF_LANG_WRENNATIVE) {
         unit = cf_rt_core_groups_text((1u << CF_RT_GROUP_GC) |
-                                      (1u << CF_RT_GROUP_FIBER));
+                                      (1u << CF_RT_GROUP_FIBER) |
+                                      (1u << CF_RT_GROUP_MAP) |
+                                      (1u << CF_RT_GROUP_STR) |
+                                      (1u << CF_RT_GROUP_IC));
     } else {
         /* Reuse the translation unit. A pipe cannot be opened a second time. */
         unit = cf_rt_core_unit_text(source);
@@ -3337,7 +3340,10 @@ int main(int argc, char **argv) {
 #if CF_LEGACY_MICRO
         if (lang == CF_LANG_WRENNATIVE && !(g_cf.cli_flags & CLI_HOSTED))
             cf_rt_core_prepare_groups((1u << CF_RT_GROUP_GC) |
-                                      (1u << CF_RT_GROUP_FIBER),
+                                      (1u << CF_RT_GROUP_FIBER) |
+                                      (1u << CF_RT_GROUP_MAP) |
+                                      (1u << CF_RT_GROUP_STR) |
+                                      (1u << CF_RT_GROUP_IC),
                                       "<wren runtime>");
 #endif
         cf_frontend_compile(lang, source, (g_cf.cli_flags & CLI_INLINE_CODE) ? NULL :

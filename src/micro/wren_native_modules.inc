@@ -19,150 +19,33 @@ static char *wrn_mod_strdup(const char *s) {
     return p;
 }
 
-static char *wrn_mod_normalize_path(const char *path) {
-    size_t len = strlen(path);
-    bool absolute = len > 0 && path[0] == '/';
-    char *copy = wrn_mod_strdup(path);
-    char **parts = (char **)malloc((len / 2 + 2) * sizeof(char *));
-    if (!parts) cf_die(0, "wren-native: out of memory loading modules");
-    int nparts = 0;
-    char *p = copy;
-    while (*p) {
-        while (*p == '/') p++;
-        if (!*p) break;
-        char *start = p;
-        while (*p && *p != '/') p++;
-        if (*p) *p++ = '\0';
-        if (strcmp(start, ".") == 0) continue;
-        if (strcmp(start, "..") == 0) {
-            if (nparts > 0 && strcmp(parts[nparts - 1], "..") != 0) {
-                nparts--;
-                continue;
-            }
-            if (absolute) continue;
-        }
-        parts[nparts++] = start;
-    }
-    size_t outlen = absolute ? 1u : 0u;
-    for (int i = 0; i < nparts; i++) outlen += strlen(parts[i]) + (i ? 1u : 0u);
-    if (outlen == 0) outlen = 1;
-    char *out = (char *)malloc(outlen + 1);
-    if (!out) cf_die(0, "wren-native: out of memory loading modules");
-    char *w = out;
-    if (absolute) *w++ = '/';
-    for (int i = 0; i < nparts; i++) {
-        if (i) *w++ = '/';
-        size_t n = strlen(parts[i]);
-        memcpy(w, parts[i], n);
-        w += n;
-    }
-    if (w == out) *w++ = '.';
-    *w = '\0';
-    free(parts);
-    free(copy);
-    return out;
-}
-
-static char *wrn_mod_join(const char *importer, const char *module) {
-    size_t mlen = strlen(module);
-    const char *slash = NULL;
-    for (const char *p = importer; *p; p++) {
-        if (*p == '/') slash = p;
-    }
-    size_t dlen = slash ? (size_t)(slash - importer) : 0u;
-    if (dlen == 0) dlen = 1;
-    char *joined = (char *)malloc(dlen + 1 + mlen + 1);
-    if (!joined) cf_die(0, "wren-native: out of memory loading modules");
-    if (slash) memcpy(joined, importer, dlen);
-    else joined[0] = '.';
-    joined[dlen] = '/';
-    memcpy(joined + dlen + 1, module, mlen + 1);
-    char *normalized = wrn_mod_normalize_path(joined);
-    free(joined);
-    return normalized;
-}
-
-static char *wrn_mod_relative_path(char *path) {
-    if (!path || path[0] == '/' || path[0] == '.') return path;
-    size_t n = strlen(path);
-    char *prefixed = (char *)malloc(n + 3);
-    if (!prefixed) cf_die(0, "wren-native: out of memory loading modules");
-    prefixed[0] = '.';
-    prefixed[1] = '/';
-    memcpy(prefixed + 2, path, n + 1);
-    free(path);
-    return prefixed;
-}
-
 static char *wrn_mod_resolve(const char *importer, const char *module,
                              int line, int col) {
     if (strcmp(module, "random") == 0 || strcmp(module, "meta") == 0)
         w_error(line, col,
                 "built-in module '%s' is not available in the native profile",
                 module);
-    if (module[0] == '/') return wrn_mod_normalize_path(module);
-    bool relative = module[0] == '.' &&
-                    (module[1] == '/' || ((module[1] == '.') && (module[2] == '/')));
-    if (!relative) {
-        if (!importer || !strchr(importer, '/')) return wrn_mod_strdup(module);
-    }
-    return wrn_mod_relative_path(wrn_mod_join(importer, module));
+    char *resolved = cf_module_resolve(importer, module);
+    if (!resolved) cf_die(0, "wren-native: out of memory loading modules");
+    return resolved;
 }
 
 static char *wrn_mod_name_from_path(const char *path) {
-    const char *raw = path ? path : "main";
-    size_t rawlen = strlen(raw);
-    if (rawlen >= 5 && strcmp(raw + rawlen - 5, ".wren") == 0) rawlen -= 5;
-    bool already_relative = rawlen >= 2 && raw[0] == '.' &&
-                            (raw[1] == '/' ||
-                             (raw[1] == '.' && rawlen >= 3 && raw[2] == '/'));
-    bool absolute = rawlen > 0 && raw[0] == '/';
-    size_t prefix = (!absolute && !already_relative) ? 2u : 0u;
-    char *name = (char *)malloc(prefix + rawlen + 1);
+    char *name = cf_module_name_from_path(path);
     if (!name) cf_die(0, "wren-native: out of memory loading modules");
-    if (prefix) {
-        name[0] = '.';
-        name[1] = '/';
-    }
-    memcpy(name + prefix, raw, rawlen);
-    name[prefix + rawlen] = '\0';
     return name;
 }
 
 static char *wrn_mod_read_file(const char *module_name, size_t *out_len,
                                int line, int col) {
-    size_t n = strlen(module_name);
-    bool has_ext = n >= 5 && strcmp(module_name + n - 5, ".wren") == 0;
-    char *path = (char *)malloc(n + 6);
-    if (!path) cf_die(0, "wren-native: out of memory loading modules");
-    memcpy(path, module_name, n);
-    if (!has_ext) memcpy(path + n, ".wren", 6);
-    else path[n] = '\0';
-    FILE *f = fopen(path, "rb");
-    if (!f) {
+    char *buf = cf_module_read_file(module_name, out_len);
+    if (!buf) {
+        char *path = cf_module_file_path(module_name);
+        if (!path) cf_die(0, "wren-native: out of memory loading modules");
         w_error(line, col, "cannot import module '%s': cannot open '%s'",
                 module_name, path);
+        free(path);
     }
-    if (fseek(f, 0, SEEK_END) != 0) {
-        fclose(f);
-        w_error(line, col, "cannot read module file '%s'", path);
-    }
-    long size = ftell(f);
-    if (size < 0 || fseek(f, 0, SEEK_SET) != 0) {
-        fclose(f);
-        w_error(line, col, "cannot read module file '%s'", path);
-    }
-    char *buf = (char *)malloc((size_t)size + 1);
-    if (!buf) cf_die(0, "wren-native: out of memory loading modules");
-    size_t got = fread(buf, 1, (size_t)size, f);
-    fclose(f);
-    if (got != (size_t)size) {
-        free(buf);
-        w_error(line, col, "cannot read module file '%s'", path);
-    }
-    buf[got] = '\0';
-    if (out_len) *out_len = got;
-    free(path);
     return buf;
 }
 

@@ -1070,6 +1070,79 @@ cfrt_fiber_free(f);
   `cfrt_fiber_*` API so a faster architecture-specific switch backend can
   replace it without changing frontends or GC integration.
 
+### The shared ordered map core
+
+Language runtimes that need insertion-ordered maps share `CF_RT_GROUP_MAP`,
+generated from `src/runtime/map/ordered_map.c` into
+`src/ir/map_core_unit.inc`:
+
+```c
+void *m = cfrt_omap_create(sizeof(Key), sizeof(Val),
+                           (void *)key_hash, (void *)key_eq);
+cfrt_omap_set(m, &key, &value);
+Val *v = (Val *)cfrt_omap_get(m, &key);
+cfrt_omap_free(m);
+```
+
+The core stores opaque fixed-size key/value cells in insertion order alongside
+an open-addressed hash index. The caller supplies key hash and equality
+callbacks; entries keep their insertion order across updates, and the index
+grows by rebuilding at a power-of-two capacity. Wren's `WrnMap` is a GC object
+holding only this handle, with callbacks over `WrnVal` cells and GC tracing
+walking the ordered entry list.
+
+### The shared UTF-8 and string helpers
+
+`CF_RT_GROUP_STR` (`src/runtime/str/utf8_core.c`, generated into
+`src/ir/utf8_core_unit.inc`) provides byte-oriented primitives that work on any
+frontend's immutable string storage:
+
+- `cfrt_utf8_count(bytes, length)` counts UTF-8 code points by counting bytes
+  that are not continuation bytes (`0x80`..`0xBF`).
+- `cfrt_str_hash(bytes, length)` returns the stable FNV-1a hash used by map
+  keys and symbol tables.
+- `cfrt_str_contains(haystack, length, needle, length)` performs the byte
+  substring search behind `String.contains(_)`; an empty needle is present.
+
+Wren's `WrnStr` stores its own UTF-8 bytes and calls these helpers for string
+`count`, hashing and `contains`, while keeping the same shared CORE ABI usable
+by future runtimes.
+
+### The shared inline-cache core
+
+`CF_RT_GROUP_IC` (`src/runtime/ic/ic_core.c` + `ic_core.h`, generated into
+`src/ir/ic_core_unit.inc` and `src/ir/ic_core_header.inc`) provides the common
+monomorphic cache protocol:
+
+```c
+CfRtICEntry slot = {0, 0, 0, 0};
+void *m = cfrt_ic_get(&slot, key1, key2, (void *)resolve);
+cfrt_ic_clear(&slot);
+```
+
+Frontends embed `CfRtICEntry` for each call-site or operator-cache slot. A hit
+returns the cached value when both keys match; a miss calls the frontend's
+resolver once and stores the result. `cfrt_ic_clear` invalidates a slot. Wren
+uses it for both per-call-site method caches and the direct-mapped operator
+cache, with `key1` as receiver class and `key2` packing symbol and value tag.
+
+### The shared module path resolver
+
+Compile-time module loading uses the host-side helpers in
+`src/frontend/module_path.c` (`src/frontend/module_path.h`), shared by
+frontends rather than duplicated per language:
+
+- `cf_module_path_normalize` folds `.` and `..` segments lexically.
+- `cf_module_path_join` and `cf_module_resolve` resolve relative and bare
+  module names beside the importer; `cf_module_name_from_path` derives the
+  canonical module name for a root source file.
+- `cf_module_file_path` appends `.wren` when absent, and
+  `cf_module_read_file` reads the importer's bytes from the filesystem.
+
+The native Wren loader uses these helpers for path resolution and file loading,
+then parses each module and merges its classes, closures and top-level
+statements into the closed-world program in dependency order.
+
 ### The shape a circuit can run
 
 A tree-walk recurses and an FSMD cannot, so the hardware-safe shape of the

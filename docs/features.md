@@ -129,6 +129,9 @@ compiles itself and binds into the image, on the native targets only.
 | `cfrt_mix32` | 32-bit hash combine | ✅ | — |
 | `cfrt_gc_*` | Shared precise mark-sweep GC core: init/hooks/alloc/mark/collect/stress | ✅ | — |
 | `cfrt_fiber_*` | Shared stackful fiber runtime: create/resume/yield/done/free | ✅ | — |
+| `cfrt_omap_*` | Shared insertion-ordered hash map with caller hash/equality callbacks | ✅ | — |
+| `cfrt_utf8_count`, `cfrt_str_*` | Shared UTF-8 code-point count, string hash and substring search | ✅ | — |
+| `cfrt_ic_*` | Shared monomorphic inline-cache lookup/resolve/clear | ✅ | — |
 | `cfrt_ts_*` | The TypeScript runtime (26 helpers) | ✅ | — |
 | `cfrt_lisp_*` | A Lisp reader/evaluator over a caller-owned heap | ✅ | — |
 | `cfrt_lisp_compile` | Source in, bytecode out: the reader and compiler, on the host | ✅ | — |
@@ -138,8 +141,9 @@ compiles itself and binds into the image, on the native targets only.
 - `CORE` capabilities are C source the catalog carries: the compiler compiles it
   with its own frontend and binds it into the image — by address in the JIT, as
   a second object under `--exe`, as one more translation unit under `--link`.
-  `cfrt_mix32`, the TypeScript runtime and the shared `cfrt_gc_*` tracing GC are
-  `CORE`; that path is native-only, so `--verilog` refuses it by name. The C
+  `cfrt_mix32`, the TypeScript runtime, the shared `cfrt_gc_*` tracing GC,
+  fibers, ordered maps, UTF-8/string helpers and inline caches are `CORE`; that
+  path is native-only, so `--verilog` refuses it by name. The C
   frontend refuses CORE under `-c` because one object is one unit; Wren native
   `-c` emits an object referencing the GC core symbols that must be linked with
   that core unit. `--exe`/`--link`/JIT bind the core automatically. A capability

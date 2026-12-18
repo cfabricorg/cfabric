@@ -127,6 +127,18 @@ typedef enum {
     CF_RT_CAP_FIBER_YIELD, /* switch back to the resumer */
     CF_RT_CAP_FIBER_DONE,  /* whether a fiber has completed */
     CF_RT_CAP_FIBER_FREE,  /* release a fiber's stack/context */
+    CF_RT_CAP_MAP_CREATE,  /* create an insertion-ordered byte-cell map */
+    CF_RT_CAP_MAP_FREE,    /* free an ordered map */
+    CF_RT_CAP_MAP_GET,     /* look up a key */
+    CF_RT_CAP_MAP_SET,     /* insert/update a key */
+    CF_RT_CAP_MAP_COUNT,   /* number of entries */
+    CF_RT_CAP_MAP_KEY_AT,  /* key pointer by insertion index */
+    CF_RT_CAP_MAP_VAL_AT,  /* value pointer by insertion index */
+    CF_RT_CAP_UTF8_COUNT,  /* UTF-8 code-point count */
+    CF_RT_CAP_STR_HASH,    /* stable string hash */
+    CF_RT_CAP_STR_CONTAINS,/* byte-substring search */
+    CF_RT_CAP_IC_GET,      /* monomorphic inline-cache lookup/resolve */
+    CF_RT_CAP_IC_CLEAR,    /* invalidate an inline-cache entry */
 
     CF_RT_CAP_COUNT
 } CfRtCap;
@@ -165,7 +177,8 @@ bool cf_rt_cap_keep_call(CfRtCap cap);
  * helpers a TS program calls by their own names, so the unit is selected by
  * language rather than by a token in the source. */
 enum { CF_RT_GROUP_C = 0, CF_RT_GROUP_TS = 1, CF_RT_GROUP_LISP = 2,
-       CF_RT_GROUP_GC = 3, CF_RT_GROUP_FIBER = 4, CF_RT_GROUP_COUNT = 5 };
+       CF_RT_GROUP_GC = 3, CF_RT_GROUP_FIBER = 4, CF_RT_GROUP_MAP = 5,
+       CF_RT_GROUP_STR = 6, CF_RT_GROUP_IC = 7, CF_RT_GROUP_COUNT = 8 };
 
 /* The C symbol a CORE capability's unit defines. Equals the capability name
  * unless the runtime already owns the symbol (the TypeScript runtime's helpers

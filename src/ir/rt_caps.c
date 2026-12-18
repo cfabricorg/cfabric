@@ -85,6 +85,53 @@ static const char s_fiber_core_unit[] =
 #include "fiber_core_unit.inc"
 ;
 
+static const char s_map_core_prelude[] =
+    "#ifndef CF_RT_BASIC_TYPES\n"
+    "#define CF_RT_BASIC_TYPES\n"
+    "typedef unsigned long size_t;\n"
+    "typedef _Bool bool;\n"
+    "typedef unsigned int uint32_t;\n"
+    "typedef unsigned long long uint64_t;\n"
+    "#endif\n"
+    "void *malloc(size_t);\n"
+    "void *calloc(size_t, size_t);\n"
+    "void *realloc(void *, size_t);\n"
+    "void free(void *);\n"
+    "void *memcpy(void *, const void *, size_t);\n"
+    "void abort(void);\n";
+
+static const char s_map_core_unit[] =
+#include "map_core_unit.inc"
+;
+
+static const char s_utf8_core_prelude[] =
+    "#ifndef CF_RT_BASIC_TYPES\n"
+    "#define CF_RT_BASIC_TYPES\n"
+    "typedef unsigned long size_t;\n"
+    "typedef _Bool bool;\n"
+    "typedef unsigned int uint32_t;\n"
+    "typedef unsigned long long uint64_t;\n"
+    "#endif\n"
+    "void abort(void);\n";
+
+static const char s_utf8_core_unit[] =
+#include "utf8_core_unit.inc"
+;
+
+static const char s_ic_core_prelude[] =
+    "#ifndef CF_RT_BASIC_TYPES\n"
+    "#define CF_RT_BASIC_TYPES\n"
+    "typedef unsigned long size_t;\n"
+    "typedef _Bool bool;\n"
+    "typedef unsigned int uint32_t;\n"
+    "typedef unsigned long long uint64_t;\n"
+    "#endif\n"
+    "void abort(void);\n";
+
+static const char s_ic_core_unit[] =
+#include "ic_core_unit.inc"
+;
+
 /* JSON is embedded whole: one unit defines both entry points, and binding by
  * symbol picks up both. Generated from ts_json.c (see tools/gen_ts_json_unit.py). */
 static const char s_ts_json_unit[] =
@@ -1623,6 +1670,147 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .kind       = CF_RT_KIND_CORE,
         .group      = CF_RT_GROUP_FIBER,
     },
+    [CF_RT_CAP_MAP_CREATE] = {
+        .name       = "cfrt_omap_create",
+        .ret_base   = TY_VOID,
+        .ret_ptr    = 1,
+        .param_base = { TY_U64, TY_U64, TY_VOID, TY_VOID },
+        .param_ptr  = { 0, 0, 1, 1 },
+        .nparams    = 4,
+        .summary    = "Map: create an insertion-ordered byte-cell map (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_MAP,
+        .source     = s_map_core_unit,
+    },
+    [CF_RT_CAP_MAP_FREE] = {
+        .name       = "cfrt_omap_free",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "Map: free an ordered map (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_MAP,
+    },
+    [CF_RT_CAP_MAP_GET] = {
+        .name       = "cfrt_omap_get",
+        .ret_base   = TY_VOID,
+        .ret_ptr    = 1,
+        .param_base = { TY_VOID, TY_VOID },
+        .param_ptr  = { 1, 1 },
+        .nparams    = 2,
+        .summary    = "Map: look up a key and return its value cell (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_MAP,
+    },
+    [CF_RT_CAP_MAP_SET] = {
+        .name       = "cfrt_omap_set",
+        .ret_base   = TY_VOID,
+        .ret_ptr    = 1,
+        .param_base = { TY_VOID, TY_VOID, TY_VOID },
+        .param_ptr  = { 1, 1, 1 },
+        .nparams    = 3,
+        .summary    = "Map: insert or update a key/value cell pair (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_MAP,
+    },
+    [CF_RT_CAP_MAP_COUNT] = {
+        .name       = "cfrt_omap_count",
+        .ret_base   = TY_U64,
+        .param_base = { TY_VOID },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "Map: number of entries (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_MAP,
+    },
+    [CF_RT_CAP_MAP_KEY_AT] = {
+        .name       = "cfrt_omap_key_at",
+        .ret_base   = TY_VOID,
+        .ret_ptr    = 1,
+        .param_base = { TY_VOID, TY_U64 },
+        .param_ptr  = { 1, 0 },
+        .nparams    = 2,
+        .summary    = "Map: key cell by insertion index (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_MAP,
+    },
+    [CF_RT_CAP_MAP_VAL_AT] = {
+        .name       = "cfrt_omap_val_at",
+        .ret_base   = TY_VOID,
+        .ret_ptr    = 1,
+        .param_base = { TY_VOID, TY_U64 },
+        .param_ptr  = { 1, 0 },
+        .nparams    = 2,
+        .summary    = "Map: value cell by insertion index (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_MAP,
+    },
+    [CF_RT_CAP_UTF8_COUNT] = {
+        .name       = "cfrt_utf8_count",
+        .ret_base   = TY_U64,
+        .param_base = { TY_VOID, TY_U64 },
+        .param_ptr  = { 1, 0 },
+        .nparams    = 2,
+        .summary    = "String: count UTF-8 code points (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_STR,
+        .source     = s_utf8_core_unit,
+    },
+    [CF_RT_CAP_STR_HASH] = {
+        .name       = "cfrt_str_hash",
+        .ret_base   = TY_U64,
+        .param_base = { TY_VOID, TY_U64 },
+        .param_ptr  = { 1, 0 },
+        .nparams    = 2,
+        .summary    = "String: FNV-1a hash of bytes (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_STR,
+    },
+    [CF_RT_CAP_STR_CONTAINS] = {
+        .name       = "cfrt_str_contains",
+        .ret_base   = TY_U32,
+        .param_base = { TY_VOID, TY_U64, TY_VOID, TY_U64 },
+        .param_ptr  = { 1, 0, 1, 0 },
+        .nparams    = 4,
+        .summary    = "String: byte-substring search (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_STR,
+    },
+    [CF_RT_CAP_IC_GET] = {
+        .name       = "cfrt_ic_get",
+        .ret_base   = TY_VOID,
+        .ret_ptr    = 1,
+        .param_base = { TY_VOID, TY_U64, TY_U64, TY_VOID },
+        .param_ptr  = { 1, 0, 0, 1 },
+        .nparams    = 4,
+        .summary    = "Inline cache: lookup or resolve a key pair (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_IC,
+        .source     = s_ic_core_unit,
+    },
+    [CF_RT_CAP_IC_CLEAR] = {
+        .name       = "cfrt_ic_clear",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "Inline cache: invalidate an entry (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_IC,
+    },
 };
 
 /* Declarations shared by every capability in a group. Each capability's own
@@ -1633,6 +1821,9 @@ static const char *const s_group_prelude[] = {
     [CF_RT_GROUP_LISP] = NULL,
     [CF_RT_GROUP_GC] = s_gc_core_prelude,
     [CF_RT_GROUP_FIBER] = s_fiber_core_prelude,
+    [CF_RT_GROUP_MAP] = s_map_core_prelude,
+    [CF_RT_GROUP_STR] = s_utf8_core_prelude,
+    [CF_RT_GROUP_IC] = s_ic_core_prelude,
 };
 
 const char *cf_rt_cap_group_prelude(int group) {

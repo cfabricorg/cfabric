@@ -168,8 +168,9 @@ shared CORE GC unit:
   mode. The differential suite runs under this mode, including allocation-heavy
   loops with nested getters, closures and string concatenation.
 - `WrnObj` has a class pointer, field count and inline `WrnVal` field storage.
-- Module imports are resolved at compile time (relative to the importer path,
-  with `.wren` appended when absent) and all modules are merged into one
+- Module imports are resolved at compile time through the shared host path
+  helpers in `src/frontend/module_path.c` (relative to the importer path, with
+  `.wren` appended when absent), and all modules are merged into one
   closed-world translation unit. Their top-level bodies are emitted in
   dependencies-first order in `main`, so there is no runtime module loader.
 - Captured locals are stored in GC-managed `WrnCell` heap cells from their
@@ -179,10 +180,15 @@ shared CORE GC unit:
   their parent closure's upvalue table, and `wrn_call_fn` roots the closure
   value for the duration of a call. GC traces closure receivers and cell values
   and frees closure upvalue arrays on sweep.
-- `WrnList` and `WrnMap` are GC-managed objects. Maps keep insertion-ordered
-  key/value arrays plus an open-addressed hash index; growing reallocates the
-  entry arrays and rebuilds the index at a power-of-two capacity. Number keys
-  compare and hash by raw double bits to match upstream Wren's map behavior.
+- `WrnList` and `WrnMap` are GC-managed objects. `WrnMap` holds a handle to the
+  shared `CF_RT_GROUP_MAP` ordered-map CORE (`cfrt_omap_*`), which owns the
+  insertion-ordered key/value storage and open-addressed hash index; Wren
+  supplies hash/equality callbacks over `WrnVal` cells and GC traces entries
+  through the shared iteration accessors. Number keys compare and hash by raw
+  double bits to match upstream Wren's map behavior.
+- String length/count, hashing and substring search come from the shared
+  `CF_RT_GROUP_STR` UTF-8/string CORE (`cfrt_utf8_count`, `cfrt_str_hash`,
+  `cfrt_str_contains`), while strings remain GC-managed `WrnStr` objects.
 - String literals are interned into a per-program constant pool initialized
   before top-level code, rooted for the program lifetime, and reused at every
   evaluation instead of allocating on each loop iteration.
@@ -197,14 +203,15 @@ shared CORE GC unit:
 - Method symbols are interned by name and arity (`m:add/1`), with getters using
   distinct symbols (`g:value`). Lookup checks static/constructor entries for
   class receivers and instance entries for object receivers.
-- Each dynamic call site owns a `WrnIC` slot in a static pool. The first call
-  resolves the method and records `(class, symbol, method)`; the fast path
-  compares the receiver class and jumps through the cached function pointer. A
-  class change at the same site updates the cache. Up to 4096 call sites are
-  accepted. Calls whose target is statically known (bare self methods/getters
-  and calls on class literals) are emitted as direct C calls. Dynamic operator
-  methods use a separate direct-mapped cache keyed by receiver class, symbol
-  and tag so repeated `a + b` dispatch avoids walking the class/method tables.
+- Each dynamic call site owns a `WrnIC` slot (a `CfRtICEntry` from the shared
+  `CF_RT_GROUP_IC` inline-cache CORE) in a static pool. `cfrt_ic_get` compares
+  `(class, symbol+tag)` and calls the generated resolver only on a miss; a hit
+  jumps through the cached method pointer. A class change at the same site
+  updates the cache. Up to 4096 call sites are accepted. Calls whose target is
+  statically known (bare self methods/getters and calls on class literals) are
+  emitted as direct C calls. Dynamic operator methods use a separate
+  direct-mapped cache of the same entries keyed by receiver class, symbol and
+  tag so repeated `a + b` dispatch avoids walking the class/method tables.
 - Static methods whose bodies are provably numeric under the assumption that
   every parameter is a `Num` get an additional unboxed C implementation
   (`double`/`int` locals and direct calls between specialized methods). The
@@ -213,12 +220,14 @@ shared CORE GC unit:
   body unchanged. This is a guarded fast path, not a semantic assumption: a
   call such as `id("text")` takes the generic path and still returns `"text"`.
 - Wren value/method/GC-hook helpers are emitted alongside the program, while the
-  heap/collector itself is the shared CFabric CORE capability group
-  `CF_RT_GROUP_GC`. The JIT compiles and binds that core unit before the program;
+  heap/collector, fibers, ordered maps, UTF-8/string helpers and inline-cache
+  entries live in shared CFabric CORE capability groups (`CF_RT_GROUP_GC`,
+  `CF_RT_GROUP_FIBER`, `CF_RT_GROUP_MAP`, `CF_RT_GROUP_STR`, `CF_RT_GROUP_IC`).
+  The JIT compiles and binds the combined core unit before the program;
   `-o`/`--exe` links it as a companion object; `--link` links it as one more
-  translation unit. A `-c` object refers to the `cfrt_gc_*` core symbols and
-  therefore needs the GC core unit linked alongside it (use the JIT or `-o` for
-  a directly runnable binary). The CORE GC unit is native-only, like the Wren
+  translation unit. A `-c` object refers to those shared core symbols and
+  therefore needs the core unit linked alongside it (use the JIT or `-o` for a
+  directly runnable binary). The CORE units are native-only, like the Wren
   native profile itself.
 
 Runtime helpers implement checked arithmetic, equality, string concatenation,

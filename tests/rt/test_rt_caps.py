@@ -1059,6 +1059,124 @@ int main(void) {
     return "create/yield/resume/done/free", "native"
 
 
+def case_shared_cores_fresh(tmp):
+    """Generated units/header for the shared map, UTF-8 and IC cores match."""
+    tool = os.path.join(ROOT, "tools", "gen_core_unit.py")
+    checks = [
+        ("src/runtime/map/ordered_map.c", "src/ir/map_core_unit.inc"),
+        ("src/runtime/str/utf8_core.c", "src/ir/utf8_core_unit.inc"),
+        ("src/runtime/ic/ic_core.c", "src/ir/ic_core_unit.inc"),
+        ("src/runtime/ic/ic_core.h", "src/ir/ic_core_header.inc"),
+    ]
+    for source_rel, committed_rel in checks:
+        source = os.path.join(ROOT, source_rel)
+        out = os.path.join(tmp, os.path.basename(committed_rel))
+        r = subprocess.run([sys.executable, tool, out, source], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        generated = open(out).read()
+        committed = open(os.path.join(ROOT, committed_rel)).read()
+        assert generated == committed, (
+            f"{committed_rel} is stale: python3 tools/gen_core_unit.py "
+            f"{committed_rel} {source_rel}")
+    return "matches map/utf8/ic sources", "native"
+
+
+def case_map_core(tmp):
+    """The shared ordered map preserves insertion order, updates and grows."""
+    src = r"""
+#include <stdio.h>
+static unsigned long long key_hash(const void *p) {
+    return *(const unsigned long long *)p * 11400714819323198485ull;
+}
+static int key_eq(const void *a, const void *b) {
+    return *(const unsigned long long *)a == *(const unsigned long long *)b;
+}
+int main(void) {
+    void *m = cfrt_omap_create(8u, 8u, (void *)key_hash, (void *)key_eq);
+    unsigned long long k = 5, v = 50, k2 = 2, v2 = 20, missing = 99;
+    cfrt_omap_set(m, &k, &v);
+    cfrt_omap_set(m, &k2, &v2);
+    v = 55;
+    cfrt_omap_set(m, &k, &v);
+    printf("%llu %llu %llu %llu %d\n",
+           (unsigned long long)cfrt_omap_count(m),
+           *(unsigned long long *)cfrt_omap_key_at(m, 0),
+           *(unsigned long long *)cfrt_omap_get(m, &k),
+           *(unsigned long long *)cfrt_omap_get(m, &k2),
+           cfrt_omap_get(m, &missing) == 0);
+    for (unsigned long long i = 0; i < 40; i++) {
+        unsigned long long val = i * 3;
+        cfrt_omap_set(m, &i, &val);
+    }
+    printf("%llu %llu %llu\n",
+           (unsigned long long)cfrt_omap_count(m),
+           *(unsigned long long *)cfrt_omap_key_at(m, 39),
+           *(unsigned long long *)cfrt_omap_val_at(m, 39));
+    cfrt_omap_free(m);
+    return 0;
+}
+"""
+    rc, out = build(src, tmp, "map_core")
+    want = "2 5 55 20 1\n40 39 117"
+    assert rc == 0 and out == want, f"map core: rc={rc} out={out!r}"
+    return "insert/update/lookup/order/grow", "native"
+
+
+def case_utf8_core(tmp):
+    """The shared UTF-8/string core counts, hashes and searches bytes."""
+    src = r"""
+#include <stdio.h>
+int main(void) {
+    printf("%llu %llu %u %u %u\n",
+           (unsigned long long)cfrt_utf8_count("a\xc3\xa9\xe2\x82\xac", 6),
+           (unsigned long long)cfrt_str_hash("hello", 5),
+           (unsigned)cfrt_str_contains("hello", 5, "ell", 3),
+           (unsigned)cfrt_str_contains("hello", 5, "xyz", 3),
+           (unsigned)cfrt_str_contains("hello", 5, "", 0));
+    return 0;
+}
+"""
+    rc, out = build(src, tmp, "utf8_core")
+    want = "3 25347132070217633 1 0 1"
+    assert rc == 0 and out == want, f"utf8 core: rc={rc} out={out!r}"
+    return "count/hash/contains", "native"
+
+
+def case_ic_core(tmp):
+    """The shared monomorphic inline cache hits, misses and invalidates."""
+    src = r"""
+#include <stdio.h>
+typedef struct CfRtICEntry {
+    unsigned long long key1;
+    unsigned long long key2;
+    void *value;
+    unsigned int valid;
+} CfRtICEntry;
+static int calls;
+static int slots[4];
+static void *resolve(unsigned long long k1, unsigned long long k2) {
+    calls++;
+    slots[calls & 3] = (int)(k1 * 10 + k2);
+    return (void *)&slots[calls & 3];
+}
+int main(void) {
+    CfRtICEntry e = {0, 0, 0, 0};
+    int *a = (int *)cfrt_ic_get(&e, 1, 2, (void *)resolve);
+    int va = *a;
+    int *b = (int *)cfrt_ic_get(&e, 1, 2, (void *)resolve);
+    int *c = (int *)cfrt_ic_get(&e, 3, 4, (void *)resolve);
+    cfrt_ic_clear(&e);
+    int *d = (int *)cfrt_ic_get(&e, 3, 4, (void *)resolve);
+    printf("%d %d %d %d %d\n", va, *b, a == b, calls, c == d);
+    return 0;
+}
+"""
+    rc, out = build(src, tmp, "ic_core")
+    want = "12 12 1 3 0"
+    assert rc == 0 and out == want, f"ic core: rc={rc} out={out!r}"
+    return "hit/miss/clear", "native"
+
+
 def case_gc_core(tmp):
     """The shared tracing GC core allocates, traces, collects and stresses."""
     src = """
@@ -1130,7 +1248,9 @@ def case_list(tmp):
                  "cfrt_actor_ready", "cfrt_actor_next", "cfrt_pool8_alloc",
                  "cfrt_block_copy8", "cfrt_block_fill8", "cfrt_gc_init",
                  "cfrt_gc_alloc", "cfrt_gc_mark", "cfrt_gc_collect",
-                 "cfrt_fiber_create", "cfrt_fiber_resume", "cfrt_fiber_yield"):
+                 "cfrt_fiber_create", "cfrt_fiber_resume", "cfrt_fiber_yield",
+                 "cfrt_omap_create", "cfrt_omap_get", "cfrt_utf8_count",
+                 "cfrt_str_hash", "cfrt_ic_get", "cfrt_ic_clear"):
         assert name in r.stdout, f"{name} missing from --rt-list: {r.stdout}"
     assert "[native only: compiled C]" in r.stdout, f"CORE not marked in --rt-list: {r.stdout}"
     return "listed", "native"
@@ -1177,6 +1297,10 @@ CASES = [
     ("gc_core", case_gc_core),
     ("fiber_fresh", case_fiber_fresh),
     ("fiber_core", case_fiber_core),
+    ("shared_cores_fresh", case_shared_cores_fresh),
+    ("map_core", case_map_core),
+    ("utf8_core", case_utf8_core),
+    ("ic_core", case_ic_core),
     ("unknown_capability", case_unknown),
     ("deterministic", case_deterministic),
     ("rt_list", case_list),

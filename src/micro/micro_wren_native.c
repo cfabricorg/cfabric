@@ -12,6 +12,7 @@
 #define CF_WREN_NATIVE_ONLY 1
 #include "micro_common.h"
 #include "cfabric_ir.h"
+#include "frontend/module_path.h"
 #include "wren_internal.h"
 
 #include "wren_lexer.inc"
