@@ -13,6 +13,22 @@ enum SeparatorPreset {
 
 type SeparatorModel = SeparatorPreset | Separator
 
+type FieldValue[T] = T | string
+type CountField = FieldValue[int]
+
+fn wrap_field[T](value T) FieldValue[T] {
+	return FieldValue[T](value)
+}
+
+fn test_generic_sum_variants() {
+	count := CountField(wrap_field(7))
+	assert count is int && count as int == 7
+	label := FieldValue[int]('label')
+	assert label is string && label as string == 'label'
+	enabled := wrap_field(true)
+	assert enabled is bool && enabled as bool
+}
+
 const compact_model = SeparatorModel(SeparatorPreset.compact)
 const custom_model = SeparatorModel(Separator{integer: '_'})
 

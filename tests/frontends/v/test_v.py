@@ -1869,6 +1869,8 @@ fn main() {
 
 def test_sum_types():
     cases = (
+        ("type Choice[T] = T | string\nfn main() { _ := Choice[int](false) }",
+         "'bool' is not a variant of 'Choice[int]'"),
         ("fn main() { value := Answer(false) }", "'bool' is not a variant of 'Answer'"),
         ("const value = Answer(false)\nfn main() {}", "'bool' is not a variant of 'Answer'"),
         ("fn main() { value := Answer(1); match value { int {} } }", "match must cover every variant"),

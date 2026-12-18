@@ -388,8 +388,9 @@ Fields with the same name and type in every variant can be read through the
 sum, including through nested sums and promoted struct fields. A mutable
 sum can update a common field when every variant uses the same storage
 layout for that field.
-Generic struct declarations acquire a layout when used with concrete type
-arguments, such as `Pair[string, int]`. Generic functions accept explicit
+Generic structs and sum types acquire a layout when used with concrete type
+arguments, such as `Pair[string, int]`. A generic sum can contain a type
+parameter directly or a variant such as `Some[T]`. Generic functions accept explicit
 type arguments. Inference can use a literal, typed variable, field, array
 element, or nested generic call. It can infer element types from dynamic
 and fixed array literals and key and value types from map literals.

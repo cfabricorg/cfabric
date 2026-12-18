@@ -290,7 +290,7 @@ typedef struct {
     uint32_t alignment;
     uint16_t module, file;
     uint8_t pack;
-    bool public, params, noinit, heap;
+    bool public, params, noinit, heap, is_sum;
 } VGenericRecord;
 
 typedef struct {
@@ -4092,7 +4092,7 @@ static VRecord *specialize_record(VParser *p, int id, VToken name, bool layout) 
     VRecord *record = add_record(name.line);
     *record = (VRecord){.type = record->type, .module = generic->module, .file = generic->file,
                         .public = generic->public, .params = generic->params, .noinit = generic->noinit,
-                        .heap = generic->heap,
+                        .heap = generic->heap, .is_sum = generic->is_sum,
                         .pack = generic->pack,
                         .alignment = generic->alignment, .body = generic->body, .generic = (uint16_t)(id + 1),
                         .bindings = binding_id};
@@ -5566,6 +5566,12 @@ static VValue named_initializer(VParser *p, VType type, int at) {
     return default_value(p, type);
 }
 
+static VValue generic_initializer(VParser *p, int generic, VToken name) {
+    VType type = specialize_record(p, generic, name, true)->type;
+    if (take(p, '(')) return parse_cast(p, name, type);
+    return named_initializer(p, type, name.line);
+}
+
 static VValue operand(VParser *p) {
     VToken tok = token(p);
     if (tok.kind == '?') {
@@ -5767,11 +5773,7 @@ static VValue operand(VParser *p) {
         }
         if (index < 0 && kind(p) == '[') {
             int generic = unqualified_generic_record(p, tok.text);
-            if (generic >= 0) {
-                VRecord *record = specialize_record(p, generic, tok, true);
-                expect(p, '{', "'{' after generic struct type");
-                return record_init(p, record, '}', tok.line);
-            }
+            if (generic >= 0) return generic_initializer(p, generic, tok);
             if (type_application_followed_by(p->lex, '(')) {
                 int id = specialize_function(p, current_module(p), tok, VT_VOID, true);
                 int imported = v_find_import(&p->program->files[p->file], tok.text, true);
@@ -5803,11 +5805,7 @@ static VValue operand(VParser *p) {
                 if (type) return named_initializer(p, type, member.line);
                 if (kind(p) == '[') {
                     int generic = find_generic_record((uint16_t)module, member.text);
-                    if (generic >= 0) {
-                        VRecord *record = specialize_record(p, generic, member, true);
-                        expect(p, '{', "'{' after generic struct type");
-                        return record_init(p, record, '}', member.line);
-                    }
+                    if (generic >= 0) return generic_initializer(p, generic, member);
                     if (type_application_followed_by(p->lex, '(')) {
                         int id = specialize_function(p, (uint16_t)module, member, VT_VOID, true);
                         if (id >= 0) {
@@ -11068,6 +11066,20 @@ static VRecord *register_concrete_record(VParser *p, VToken name, VLexer body, b
     return record;
 }
 
+static VTypeParams type_parameter_names(VParser *p);
+
+static VGenericRecord *register_generic_record(VParser *p, VToken name, VTypeParams params,
+                                               VLexer body, bool public) {
+    if (name.text.len >= CF_IDENT_SIZE) cf_die(name.line, "V: generic type name is too long");
+    if (generic_records.count == UINT16_MAX) cf_die(name.line, "V: too many generic types");
+    VGenericRecord *data = V_RESERVE(generic_records, generic_records.count + 1, name.line,
+                                     "V: cannot allocate generic types");
+    VGenericRecord *generic = &data[generic_records.count++];
+    *generic = (VGenericRecord){.name = name.text, .type_params = params, .body = body,
+        .module = current_module(p), .file = p->file, .alignment = 1, .public = public};
+    return generic;
+}
+
 static void register_interface(VParser *p, bool public) {
     VToken name = expect(p, V_NAME, "an interface name");
     VLexer body = p->lex;
@@ -11225,6 +11237,8 @@ static void register_alias(VParser *p, bool public) {
     VToken name = expect(p, V_NAME, "a type name");
     bool foreign = cf_str_eq(name.text, CF_STR_LIT("C")) && take(p, '.');
     if (foreign) name = expect(p, V_NAME, "a C type name");
+    VTypeParams params = {0};
+    if (!foreign && take(p, '[')) params = type_parameter_names(p);
     expect(p, '=', "'=' in type declaration");
     VLexer target = p->lex;
     skip_alias_target(p);
@@ -11252,9 +11266,11 @@ static void register_alias(VParser *p, bool public) {
             if (builtin_type(name) || find_alias(module, name.text) || find_record(module, name.text) ||
                 find_generic_record(module, name.text) >= 0)
                 cf_die(name.line, "V: duplicate type '%.*s'", CF_STR_FMT(name.text));
-            register_concrete_record(p, name, target, public)->is_sum = true;
+            if (params.count) register_generic_record(p, name, params, target, public)->is_sum = true;
+            else register_concrete_record(p, name, target, public)->is_sum = true;
         }
     } else if (p->declaring_records) {
+        if (params.count) cf_die(name.line, "V: generic aliases are unsupported");
         register_named_type(p, name, public, current_module(p))->target = target;
     }
 }
@@ -11470,11 +11486,12 @@ static void register_record(VParser *p, bool public, bool params, bool noinit, b
     if (take(p, '[')) {
         if (is_union) cf_die(name.line, "V: generic unions are unsupported");
         VTypeParams type_params = type_parameter_names(p);
-        if (generic_records.count == UINT16_MAX) cf_die(name.line, "V: too many generic structs");
-        VGenericRecord *data = V_RESERVE(generic_records, generic_records.count + 1, name.line, "V: cannot allocate generic structs");
-        data[generic_records.count++] = (VGenericRecord){.name = name.text, .type_params = type_params,
-            .body = p->lex, .module = module, .file = p->file, .pack = layout.pack, .alignment = alignment,
-            .public = public, .params = params, .noinit = noinit, .heap = heap};
+        VGenericRecord *generic = register_generic_record(p, name, type_params, p->lex, public);
+        generic->pack = layout.pack;
+        generic->alignment = alignment;
+        generic->params = params;
+        generic->noinit = noinit;
+        generic->heap = heap;
     } else {
         record = register_concrete_record(p, name, p->lex, public);
         record->params = params;
