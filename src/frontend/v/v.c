@@ -13465,7 +13465,7 @@ static void lower_function(VParser *p, uint32_t id) {
             local->array_parameter = true;
         } else if (base == VT_STRING) {
             init_string_local(p, index, value);
-            if (function.direct_array_access && !mutable) {
+            if (!mutable && (function.direct_array_access || function.sized_params)) {
                 /* Indexed reads still check string bounds. Resolve an
                  * unknown length once instead of rescanning on each byte. */
                 VValue text = local_value(p, index);
