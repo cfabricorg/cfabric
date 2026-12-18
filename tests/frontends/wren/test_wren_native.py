@@ -610,6 +610,28 @@ while (i < 6) {
 }
 System.print(loop[1])
 """),
+    ("bitwise_operators", '[1, 7, 4, 16, 16]\n[4294967295, 4294967290, 0, 0, 4294967295]\n[1, 1, 1]\n[1, 4, 3]\n[2147483648, 1, 2, 4294967295]\n[1, 0, 0, 1]\n[11, 8, 2, 4294967291]\n[3, 15, 5, 28, 3]\n[11, 12, 13, 14, 15, 42]\n', r"""
+System.print([5 & 3, 5 | 2, 5 ^ 1, 1 << 4, 256 >> 4])
+System.print([~0, ~5, -1 & 255, -1 >> 1, ~-0.5])
+System.print([4294967295 & 1, 4294967296 & 1, 2147483648 >> 31])
+System.print([5.9 & 3.2, 1.9 << 2.9, 7.9 >> 1.1])
+System.print([1 << 31, 1 << 32, 1 << 33, 4294967295 >> 32])
+System.print([1e20 & 1, (-1e20) & 1, (0/0) & 1, (1/0) & 1])
+System.print([5 & 3 | 8 ^ 2, 1 << 2 + 1, 8 >> 1 + 1, ~5 + 1])
+var a = 7
+System.print([a & 3, a | 8, a ^ 2, a << 2, a >> 1])
+class Bits {
+  construct new() {}
+  &(o) { o + 1 }
+  |(o) { o + 2 }
+  ^(o) { o + 3 }
+  <<(o) { o + 4 }
+  >>(o) { o + 5 }
+  ~ { 42 }
+}
+var b = Bits.new()
+System.print([b & 10, b | 10, b ^ 10, b << 10, b >> 10, ~b])
+"""),
     ("control_flow_and_values", "12\n10\nabcd\ntrue\nnull\nxy\ntrue\nyes\n5\n", r"""
 var total = 0
 for (i in 1..5) {
@@ -765,6 +787,7 @@ System.print(total)
             ('System.print(1.."x")\n', "Right hand side of range must be a number"),
             ("var x = \"a\"\nSystem.print(x..2)\n",
              "Left hand side of range must be a number"),
+            ('System.print(1 & "x")\n', "Right operand must be a number"),
         ]
         for source, needle in runtime_errors:
             src = os.path.join(tmp, "rt.wren")
@@ -780,7 +803,7 @@ System.print(total)
             ("unknown_superclass", "class A is Missing {}", "unknown superclass"),
             ("nested_import", 'class A {\n  f() {\n    import "util"\n  }\n}\n',
              "import statements are only supported at module scope"),
-            ("bitwise", "System.print(1 & 2)", "bitwise operators"),
+            ("fiber_abort", "Fiber.abort(\"stop\")", "outside the native slice"),
             ("unknown", "System.print(nope)", "unknown variable"),
             ("static_field", "class A { static f() { _x = 1 } }", "static methods"),
             ("this_top", "System.print(this)", "only available inside"),

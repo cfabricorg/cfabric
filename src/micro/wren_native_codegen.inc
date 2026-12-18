@@ -273,6 +273,12 @@ static void wrn_emit_runtime(WrnCodegen *g) {
     mb_printf(o, "#define WRN_SYM_OP_GE %d\n", wrn_sym_id(g->info, "m:>=/1"));
     mb_printf(o, "#define WRN_SYM_OP_EQ %d\n", wrn_sym_id(g->info, "m:==/1"));
     mb_printf(o, "#define WRN_SYM_OP_NE %d\n", wrn_sym_id(g->info, "m:!=/1"));
+    mb_printf(o, "#define WRN_SYM_OP_AND %d\n", wrn_sym_id(g->info, "m:&/1"));
+    mb_printf(o, "#define WRN_SYM_OP_OR %d\n", wrn_sym_id(g->info, "m:|/1"));
+    mb_printf(o, "#define WRN_SYM_OP_XOR %d\n", wrn_sym_id(g->info, "m:^/1"));
+    mb_printf(o, "#define WRN_SYM_OP_SHL %d\n", wrn_sym_id(g->info, "m:<</1"));
+    mb_printf(o, "#define WRN_SYM_OP_SHR %d\n", wrn_sym_id(g->info, "m:>>/1"));
+    mb_printf(o, "#define WRN_SYM_OP_BITNOT %d\n", wrn_sym_id(g->info, "m:~/0"));
     mb_printf(o, "#define WRN_SYM_OP_NEG %d\n", wrn_sym_id(g->info, "m:-/0"));
     mb_printf(o, "#define WRN_SYM_OP_NOT %d\n", wrn_sym_id(g->info, "m:!/0"));
     mb_puts(o, "static const int wrn_call_syms[17] = {");
@@ -951,6 +957,46 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    if (a.tag == WRV_OBJ || a.tag == WRV_CLASS) return wrn_call_op(a, WRN_SYM_OP_NOT, 0, 0);\n"
         "    return wrn_bool(!wrn_as_bool(a));\n"
         "}\n"
+        "static uint32_t wrn_bit_u32(double x) {\n"
+        "    if (!(x > 0.0)) return 0u;\n"
+        "    if (x >= 4294967295.0) return 4294967295u;\n"
+        "    return (uint32_t)x;\n"
+        "}\n"
+        "static WrnVal wrn_bitand_slow(WrnVal a, WrnVal b) {\n"
+        "    if (a.tag == WRV_OBJ || a.tag == WRV_CLASS) { WrnVal args[1]; args[0] = b; return wrn_call_op(a, WRN_SYM_OP_AND, 1, args); }\n"
+        "    if (a.tag == WRV_NUM && b.tag != WRV_NUM) wrn_fail(\"Right operand must be a number.\");\n"
+        "    if (a.tag != WRV_NUM) wrn_fail(\"operator '&' expects numeric operands\");\n"
+        "    return wrn_num((double)(wrn_bit_u32(a.num) & wrn_bit_u32(b.num)));\n"
+        "}\n"
+        "static WrnVal wrn_bitor_slow(WrnVal a, WrnVal b) {\n"
+        "    if (a.tag == WRV_OBJ || a.tag == WRV_CLASS) { WrnVal args[1]; args[0] = b; return wrn_call_op(a, WRN_SYM_OP_OR, 1, args); }\n"
+        "    if (a.tag == WRV_NUM && b.tag != WRV_NUM) wrn_fail(\"Right operand must be a number.\");\n"
+        "    if (a.tag != WRV_NUM) wrn_fail(\"operator '|' expects numeric operands\");\n"
+        "    return wrn_num((double)(wrn_bit_u32(a.num) | wrn_bit_u32(b.num)));\n"
+        "}\n"
+        "static WrnVal wrn_bitxor_slow(WrnVal a, WrnVal b) {\n"
+        "    if (a.tag == WRV_OBJ || a.tag == WRV_CLASS) { WrnVal args[1]; args[0] = b; return wrn_call_op(a, WRN_SYM_OP_XOR, 1, args); }\n"
+        "    if (a.tag == WRV_NUM && b.tag != WRV_NUM) wrn_fail(\"Right operand must be a number.\");\n"
+        "    if (a.tag != WRV_NUM) wrn_fail(\"operator '^' expects numeric operands\");\n"
+        "    return wrn_num((double)(wrn_bit_u32(a.num) ^ wrn_bit_u32(b.num)));\n"
+        "}\n"
+        "static WrnVal wrn_shl_slow(WrnVal a, WrnVal b) {\n"
+        "    if (a.tag == WRV_OBJ || a.tag == WRV_CLASS) { WrnVal args[1]; args[0] = b; return wrn_call_op(a, WRN_SYM_OP_SHL, 1, args); }\n"
+        "    if (a.tag == WRV_NUM && b.tag != WRV_NUM) wrn_fail(\"Right operand must be a number.\");\n"
+        "    if (a.tag != WRV_NUM) wrn_fail(\"operator '<<' expects numeric operands\");\n"
+        "    return wrn_num((double)(wrn_bit_u32(a.num) << (wrn_bit_u32(b.num) & 31u)));\n"
+        "}\n"
+        "static WrnVal wrn_shr_slow(WrnVal a, WrnVal b) {\n"
+        "    if (a.tag == WRV_OBJ || a.tag == WRV_CLASS) { WrnVal args[1]; args[0] = b; return wrn_call_op(a, WRN_SYM_OP_SHR, 1, args); }\n"
+        "    if (a.tag == WRV_NUM && b.tag != WRV_NUM) wrn_fail(\"Right operand must be a number.\");\n"
+        "    if (a.tag != WRV_NUM) wrn_fail(\"operator '>>' expects numeric operands\");\n"
+        "    return wrn_num((double)(wrn_bit_u32(a.num) >> (wrn_bit_u32(b.num) & 31u)));\n"
+        "}\n"
+        "static WrnVal wrn_bitnot_slow(WrnVal a) {\n"
+        "    if (a.tag == WRV_OBJ || a.tag == WRV_CLASS) return wrn_call_op(a, WRN_SYM_OP_BITNOT, 0, 0);\n"
+        "    if (a.tag != WRV_NUM) wrn_fail(\"operator '~' expects a numeric operand\");\n"
+        "    return wrn_num((double)(~wrn_bit_u32(a.num)));\n"
+        "}\n"
         "static WrnVal wrn_lt_slow(WrnVal a, WrnVal b) {\n"
         "    if (a.tag == WRV_OBJ || a.tag == WRV_CLASS) { WrnVal args[1]; args[0] = b; return wrn_call_op(a, WRN_SYM_OP_LT, 1, args); }\n"
         "    return wrn_bool(wrn_as_num(a) < wrn_as_num(b));\n"
@@ -1024,7 +1070,13 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "#define wrn_gt(a,b) (((a).tag == WRV_NUM && (b).tag == WRV_NUM) ? wrn_bool((a).num > (b).num) : wrn_gt_slow((a), (b)))\n"
         "#define wrn_ge(a,b) (((a).tag == WRV_NUM && (b).tag == WRV_NUM) ? wrn_bool((a).num >= (b).num) : wrn_ge_slow((a), (b)))\n"
         "#define wrn_eq(a,b) (((a).tag == WRV_NUM && (b).tag == WRV_NUM) ? wrn_bool((a).num == (b).num) : wrn_eq_slow((a), (b)))\n"
-        "#define wrn_ne(a,b) (((a).tag == WRV_NUM && (b).tag == WRV_NUM) ? wrn_bool((a).num != (b).num) : wrn_ne_slow((a), (b)))\n\n"
+        "#define wrn_ne(a,b) (((a).tag == WRV_NUM && (b).tag == WRV_NUM) ? wrn_bool((a).num != (b).num) : wrn_ne_slow((a), (b)))\n"
+        "#define wrn_bitand(a,b) (((a).tag == WRV_NUM && (b).tag == WRV_NUM) ? wrn_num((double)(wrn_bit_u32((a).num) & wrn_bit_u32((b).num))) : wrn_bitand_slow((a), (b)))\n"
+        "#define wrn_bitor(a,b) (((a).tag == WRV_NUM && (b).tag == WRV_NUM) ? wrn_num((double)(wrn_bit_u32((a).num) | wrn_bit_u32((b).num))) : wrn_bitor_slow((a), (b)))\n"
+        "#define wrn_bitxor(a,b) (((a).tag == WRV_NUM && (b).tag == WRV_NUM) ? wrn_num((double)(wrn_bit_u32((a).num) ^ wrn_bit_u32((b).num))) : wrn_bitxor_slow((a), (b)))\n"
+        "#define wrn_shl(a,b) (((a).tag == WRV_NUM && (b).tag == WRV_NUM) ? wrn_num((double)(wrn_bit_u32((a).num) << (wrn_bit_u32((b).num) & 31u))) : wrn_shl_slow((a), (b)))\n"
+        "#define wrn_shr(a,b) (((a).tag == WRV_NUM && (b).tag == WRV_NUM) ? wrn_num((double)(wrn_bit_u32((a).num) >> (wrn_bit_u32((b).num) & 31u))) : wrn_shr_slow((a), (b)))\n"
+        "#define wrn_bitnot(a) ((a).tag == WRV_NUM ? wrn_num((double)(~wrn_bit_u32((a).num))) : wrn_bitnot_slow(a))\n\n"
         "static const WrnMethod *wrn_lookup(WrnClass *cls, int sym, int recv_tag) {\n"
         "    if (!cls) return 0;\n"
         "    for (WrnClass *k = cls; k; k = k->parent) {\n"
@@ -1229,6 +1281,11 @@ static const char *wrn_binop_fn(WBinOp op) {
         case WB_GT: return "wrn_gt";
         case WB_GE: return "wrn_ge";
         case WB_IS: return "wrn_is";
+        case WB_BITAND: return "wrn_bitand";
+        case WB_BITOR: return "wrn_bitor";
+        case WB_BITXOR: return "wrn_bitxor";
+        case WB_SHL: return "wrn_shl";
+        case WB_SHR: return "wrn_shr";
         case WB_RANGE: return "wrn_range_incl";
         case WB_RANGE_EXCL: return "wrn_range_excl";
         default: return "wrn_null";
@@ -1631,7 +1688,8 @@ static void wrn_emit_expr(WrnCodegen *g, WExpr *e) {
             mb_putc(g->out, '(');
             int ot = wrn_emit_temp_assign(g, e->as.unary.operand);
             mb_puts(g->out, ", ");
-            mb_puts(g->out, e->as.unary.op == WU_NEG ? "wrn_neg(" : "wrn_not(");
+            mb_puts(g->out, e->as.unary.op == WU_NEG ? "wrn_neg(" :
+                             e->as.unary.op == WU_BITNOT ? "wrn_bitnot(" : "wrn_not(");
             wrn_temp_ref(g, ot);
             mb_puts(g->out, "))");
             break;

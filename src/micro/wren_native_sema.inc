@@ -715,16 +715,10 @@ static void wrns_resolve_expr(WrnSema *s, WExpr *e) {
             wrns_resolve_expr(s, e->as.assign.value);
             return;
         case WE_BINARY:
-            if (e->as.binary.op == WB_BITAND || e->as.binary.op == WB_BITOR ||
-                e->as.binary.op == WB_BITXOR || e->as.binary.op == WB_SHL ||
-                e->as.binary.op == WB_SHR)
-                w_error(e->line, e->col, "bitwise operators are outside the native vertical slice");
             wrns_resolve_expr(s, e->as.binary.left);
             wrns_resolve_expr(s, e->as.binary.right);
             return;
         case WE_UNARY:
-            if (e->as.unary.op == WU_BITNOT)
-                w_error(e->line, e->col, "bitwise operators are outside the native vertical slice");
             wrns_resolve_expr(s, e->as.unary.operand);
             return;
         case WE_TERNARY:
@@ -1162,9 +1156,10 @@ static void wrns_intern_builtins(WArena *arena, WrnInfo *info) {
         {"add", "1"}, {"containsKey", "1"}
     };
     static const char *binops[] = {
-        "+", "-", "*", "/", "%", "<", ">", "<=", ">=", "==", "!="
+        "+", "-", "*", "/", "%", "<", ">", "<=", ">=", "==", "!=",
+        "&", "|", "^", "<<", ">>"
     };
-    static const char *unops[] = {"-", "!"};
+    static const char *unops[] = {"-", "!", "~"};
     for (size_t i = 0; i < sizeof(getters) / sizeof(getters[0]); i++)
         (void)wrn_getter_symbol(arena, info, getters[i]);
     for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++)
