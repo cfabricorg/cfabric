@@ -4,7 +4,7 @@ typedef struct {
     uint8_t pack;
     bool inline_hint, no_inline, direct_array_access, unsafe_call, manualfree, params, heap, c_typedef;
     bool markused, noinit, c_extern, no_profile, no_trace, conditional, inactive, noreturn, trusted, ignore_overflow;
-    bool cinit, noalloc, flag, json_as_number, allow_multiple_enum_values, comptime;
+    bool cinit, noalloc, nosuspend, flag, json_as_number, allow_multiple_enum_values, comptime;
     VDeprecation deprecated;
 } VAttributes;
 
@@ -76,6 +76,8 @@ static VAttributes declaration_attributes(VParser *p) {
                 attrs.no_trace = true;
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("noalloc"))) {
                 attrs.noalloc = true;
+            } else if (cf_str_eq(attribute.text, CF_STR_LIT("nosuspend"))) {
+                attrs.nosuspend = true;
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("noreturn"))) {
                 attrs.noreturn = true;
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("trusted"))) {
@@ -312,6 +314,7 @@ static int register_builtin_declaration(VParser *p, int file, VLexer declaration
     VAttributes attrs = declaration_attributes(p);
     bool public = take(p, V_PUB);
     if (attrs.noalloc && !foreign) cf_die(line(p), "V: noalloc is currently supported on C declarations");
+    if (attrs.nosuspend && !foreign) cf_die(line(p), "V: nosuspend is currently supported on C declarations");
     int function = -1;
     if (foreign) register_foreign(p, true, attrs.noreturn);
     else if (kind(p) == V_STRUCT)
@@ -1153,6 +1156,8 @@ static void register_declarations(VParser *p) {
             cf_die(line(p), "V: c_extern is currently supported on C functions");
         if (attrs.noalloc && !foreign)
             cf_die(line(p), "V: noalloc is currently supported on C declarations");
+        if (attrs.nosuspend && !foreign)
+            cf_die(line(p), "V: nosuspend is currently supported on C declarations");
         if (attrs.noreturn && kind(p) != V_FN)
             cf_die(line(p), "V: noreturn attribute requires a function");
         if (attrs.trusted && kind(p) != V_FN)

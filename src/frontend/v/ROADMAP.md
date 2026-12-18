@@ -161,7 +161,8 @@ and variadic declarations call separately linked C symbols.
 Missing C function declarations can resolve from the installed
 `vlib/builtin/cfns.c.v`. The lookup selects compile-time branches for the
 target. An explicit declaration takes precedence.
-`@[noalloc]` on a C declaration is accepted as metadata.
+`@[noalloc]` and `@[nosuspend]` on C declarations are accepted as metadata.
+V functions with suspension contracts still require call graph checks.
 A direct C call can pass a local C struct's address to a parameter of the
 matching pointer type.
 Unsafe code can take the address of a runtime-initialized struct constant

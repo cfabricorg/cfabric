@@ -1275,7 +1275,7 @@ def test_vroot():
             ),
             "vcheckout/vlib/builtin/cfns.c.v": (
                 "module builtin\nfn C.getcwd(buf &char, size uint) &char\n"
-                "@[markused; noalloc]\nfn C.free(voidptr)\n"
+                "@[markused; noalloc; nosuspend]\nfn C.free(voidptr)\n"
             ),
         }
         for name, source in files.items():
@@ -3036,6 +3036,13 @@ fn main() {}
 
 
 def test_instrumentation_attributes():
+    run(CFABRIC, "--lang=v", "-e", """
+@[noalloc; nosuspend]
+fn C.strlen(&char) usize
+fn main() { assert C.strlen(c'hello') == 5 }
+""")
+    failed = run(CFABRIC, "--lang=v", "-e", "@[nosuspend]\nfn main() {}", check=False)
+    assert failed.returncode and "nosuspend is currently supported on C declarations" in failed.stderr, failed
     source = """
 @[no_profile; no_trace]
 fn quiet(value int) int {
