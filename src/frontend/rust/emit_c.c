@@ -560,19 +560,20 @@ static void emit_block(RsEmitCtx *ctx, const RsBlock *blk, int depth, bool is_fn
         emit_stmt(ctx, blk->items[i], depth);
     }
     if (blk->tail) {
-        if (is_fn_body && blk->tail->kind == RS_EXPR_IF &&
-            !(blk->tail->u.if_expr.then_blk.count == 0 &&
+        if (blk->tail->kind == RS_EXPR_IF &&
+            !(is_fn_body && (ctx->cur_ret != RS_TY_VOID || ctx->is_main) &&
+              blk->tail->u.if_expr.then_blk.count == 0 &&
               blk->tail->u.if_expr.else_blk.count == 0)) {
             emit_indent(ctx->out, depth);
             mb_puts(ctx->out, "if (");
             emit_expr(ctx, blk->tail->u.if_expr.cond);
             mb_puts(ctx->out, ") {\n");
-            emit_block(ctx, &blk->tail->u.if_expr.then_blk, depth + 1, true);
+            emit_block(ctx, &blk->tail->u.if_expr.then_blk, depth + 1, is_fn_body);
             emit_indent(ctx->out, depth);
             mb_putc(ctx->out, '}');
             if (blk->tail->u.if_expr.has_else) {
                 mb_puts(ctx->out, " else {\n");
-                emit_block(ctx, &blk->tail->u.if_expr.else_blk, depth + 1, true);
+                emit_block(ctx, &blk->tail->u.if_expr.else_blk, depth + 1, is_fn_body);
                 emit_indent(ctx->out, depth);
                 mb_putc(ctx->out, '}');
             }
