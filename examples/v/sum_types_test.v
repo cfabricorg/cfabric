@@ -16,6 +16,33 @@ type SeparatorModel = SeparatorPreset | Separator
 type FieldValue[T] = T | string
 type CountField = FieldValue[int]
 
+fn count_by_reference(field &CountField) int {
+	if field is int {
+		return field as int
+	}
+	return -1
+}
+
+fn test_sum_reference_cast() {
+	first := CountField(9)
+	second := CountField('empty')
+	assert count_by_reference(&first) == 9
+	assert count_by_reference(&second) == -1
+}
+
+fn checked_count(field ?CountField) int {
+	if field != none && field is int {
+		return field
+	}
+	return -1
+}
+
+fn test_guarded_optional_sum() {
+	assert checked_count(CountField(23)) == 23
+	assert checked_count(CountField('empty')) == -1
+	assert checked_count(none) == -1
+}
+
 fn wrap_field[T](value T) FieldValue[T] {
 	return FieldValue[T](value)
 }

@@ -6005,6 +6005,16 @@ static uint32_t sum_type_index(VType type, VType target, int at) {
     return (uint32_t)index;
 }
 
+static VValue variant_receiver(VParser *p, VValue value) {
+    value = narrow_option_member(p, value);
+    VType target = single_pointer_target(value.type);
+    if (interface_type(target) || sum_type(target)) {
+        guard_or_panic(p, value.wire, "cannot inspect a nil variant reference");
+        value.type = target;
+    }
+    return value;
+}
+
 static VValue variant_test(VParser *p, VValue value, VType target, VToken op) {
     VValue tag;
     VType expected = interface_tag(target);
@@ -6030,6 +6040,7 @@ static VValue interface_payload(VParser *p, VValue value, VType target, int at) 
 
 static VValue variant_cast(VParser *p, VValue value, VToken op) {
     VType target = parse_type(p);
+    value = variant_receiver(p, value);
     VValue matches = variant_test(p, value, target, op);
     if (sum_type(value.type)) {
         guard_or_panic(p, matches.wire, "sum type cast failed");
@@ -7841,6 +7852,7 @@ static VValue expression(VParser *p, int min_prec) {
         }
         if (tok.kind == V_IS || tok.kind == V_NOT_IS) {
             VType target = parse_type(p);
+            lhs = variant_receiver(p, lhs);
             if (sum_type(lhs.type) && sum_variant_index(record_of(lhs.type), target, tok.line) < 0)
                 lhs = narrow_variant_value(p, lhs, tok.line);
             uint32_t fact = save_narrowing((VNarrowing){.address = lhs.wire, .target = target}, tok.line);

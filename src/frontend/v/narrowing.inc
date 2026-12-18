@@ -62,10 +62,21 @@ static VValue narrow_option_member(VParser *p, VValue value) {
 }
 
 static VValue narrow_variant_value(VParser *p, VValue value, int at) {
+    if (!p->narrowing) return value;
+    uint16_t address = value.wire;
+    if (option_type(value.type)) {
+        VType payload = record_of(value.type)->fields[0].type;
+        if (!sum_type(payload) && !interface_type(payload)) return value;
+        if (!find_narrowing(p->narrowing, option_address(value), false)) return value;
+        /* Look up the inline payload by address. Only unwrap the option
+         * when a second guard actually selected a concrete variant. */
+        address = load_option_payload(p, value).wire;
+    }
+    const VNarrowing *fact = find_narrowing(p->narrowing, address, true);
+    if (!fact) return value;
+    value = variant_receiver(p, value);
     bool sum = sum_type(value.type);
     if (!sum && !interface_type(value.type) && underlying(value.type) != VT_ERROR) return value;
-    const VNarrowing *fact = find_narrowing(p->narrowing, value.wire, true);
-    if (!fact) return value;
     VType type = fact->target;
     VToken test = {.text = CF_STR_LIT("is"), .kind = V_IS, .line = at};
     VValue matches = variant_test(p, value, type, test);
