@@ -20,13 +20,16 @@ typedef struct {
 /* Load address of a MS-DOS .COM image, and the size of the startup stub the
  * writer prepends.  Compiled code therefore starts at CODE_ORG + STUB_LEN. */
 #define I8086_COM_ORG       0x0100u
-#define I8086_COM_STUB_LEN  14u
+/* The startup stub parses the PSP command line into argc/argv before
+ * calling main().  It is padded to this fixed size so code emission can use
+ * a constant code origin. */
+#define I8086_COM_STUB_LEN  384u
 #define I8086_COM_CODE_ORG  (I8086_COM_ORG + I8086_COM_STUB_LEN)
 
 /* MZ .EXE images use the small model: code in one segment, data and stack in
  * a second segment (DS = SS), so code and data no longer compete for the same
  * 64 KiB.  The startup stub derives DS/ES from CS. */
-#define I8086_EXE_STUB_LEN  20u
+#define I8086_EXE_STUB_LEN  384u
 #define I8086_EXE_CODE_ORG  I8086_EXE_STUB_LEN
 #define I8086_EXE_STACK_BYTES 0x2000u
 

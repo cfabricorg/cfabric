@@ -89,6 +89,16 @@ start:
     dec di
     jnz .read_sector
 
+    ; Fixed command line for the harness: " alpha beta" at PSP:0x80.
+    mov ax, 0x0100
+    mov es, ax
+    mov byte [es:0x80], 11
+    mov si, cmdline
+    mov di, 0x81
+    mov cx, 11
+    cld
+    rep movsb
+
     ; Enter the .COM exactly as DOS does.
     mov ax, 0x0100
     mov ds, ax
@@ -177,6 +187,7 @@ int21:
     iret
 
 sector_tmp: db 0
+cmdline: db ' alpha beta'
 
 times 510 - ($ - $$) db 0
 dw 0xAA55

@@ -605,11 +605,80 @@ static void emit_core(IPCore *core) {
                 i8086_mov_ri8(&s_b, I86_AH, 0x02u); /* DOS: write char in DL */
                 i8086_int(&s_b, 0x21u);
                 i8086_mov_ri8(&s_b, I86_AH, 0u);
-            } else if (strcmp(fn, "getchar") == 0 ||
-                       strcmp(fn, "getch") == 0 || strcmp(fn, "_getch") == 0) {
+            } else if (strcmp(fn, "getchar") == 0) {
                 i8086_mov_ri8(&s_b, I86_AH, 0x01u); /* DOS: read char with echo */
                 i8086_int(&s_b, 0x21u);
                 i8086_mov_ri8(&s_b, I86_AH, 0u);
+            } else if (strcmp(fn, "getch") == 0 || strcmp(fn, "_getch") == 0) {
+                i8086_mov_ri8(&s_b, I86_AH, 0x08u); /* DOS: read char, no echo */
+                i8086_int(&s_b, 0x21u);
+                i8086_mov_ri8(&s_b, I86_AH, 0u);
+            } else if (strcmp(fn, "dos_open") == 0 && argc >= 2u) {
+                /* int dos_open(const char *path, int mode)  AH=3Dh */
+                load_slot(I86_DX, s_args[0].slot);
+                load_slot(I86_AX, s_args[1].slot);
+                i8086_mov_ri8(&s_b, I86_AH, 0x3Du);
+                i8086_int(&s_b, 0x21u);
+                i8086_jcc8(&s_b, I86_CC_AE, 3);
+                i8086_mov_ri(&s_b, I86_AX, 0xFFFFu);
+            } else if (strcmp(fn, "dos_creat") == 0 && argc >= 2u) {
+                /* int dos_creat(const char *path, int attr)  AH=3Ch */
+                load_slot(I86_DX, s_args[0].slot);
+                load_slot(I86_CX, s_args[1].slot);
+                i8086_mov_ri8(&s_b, I86_AH, 0x3Cu);
+                i8086_int(&s_b, 0x21u);
+                i8086_jcc8(&s_b, I86_CC_AE, 3);
+                i8086_mov_ri(&s_b, I86_AX, 0xFFFFu);
+            } else if (strcmp(fn, "dos_close") == 0 && argc >= 1u) {
+                /* int dos_close(int fd)  AH=3Eh */
+                load_slot(I86_BX, s_args[0].slot);
+                i8086_mov_ri8(&s_b, I86_AH, 0x3Eu);
+                i8086_int(&s_b, 0x21u);
+                i8086_jcc8(&s_b, I86_CC_AE, 3);
+                i8086_mov_ri(&s_b, I86_AX, 0xFFFFu);
+            } else if (strcmp(fn, "dos_read") == 0 && argc >= 3u) {
+                /* int dos_read(int fd, void *buf, unsigned count)  AH=3Fh */
+                load_slot(I86_BX, s_args[0].slot);
+                load_slot(I86_DX, s_args[1].slot);
+                load_slot(I86_CX, s_args[2].slot);
+                i8086_mov_ri8(&s_b, I86_AH, 0x3Fu);
+                i8086_int(&s_b, 0x21u);
+                i8086_jcc8(&s_b, I86_CC_AE, 3);
+                i8086_mov_ri(&s_b, I86_AX, 0xFFFFu);
+            } else if (strcmp(fn, "dos_write") == 0 && argc >= 3u) {
+                /* int dos_write(int fd, const void *buf, unsigned count)  AH=40h */
+                load_slot(I86_BX, s_args[0].slot);
+                load_slot(I86_DX, s_args[1].slot);
+                load_slot(I86_CX, s_args[2].slot);
+                i8086_mov_ri8(&s_b, I86_AH, 0x40u);
+                i8086_int(&s_b, 0x21u);
+                i8086_jcc8(&s_b, I86_CC_AE, 3);
+                i8086_mov_ri(&s_b, I86_AX, 0xFFFFu);
+            } else if (strcmp(fn, "dos_lseek") == 0 && argc >= 3u) {
+                /* int dos_lseek(int fd, long offset low word, int origin)  AH=42h */
+                load_slot(I86_BX, s_args[0].slot);
+                load_slot(I86_DX, s_args[1].slot);
+                i8086_alu_rr(&s_b, I86_ALU_XOR, I86_CX, I86_CX);
+                load_slot(I86_AX, s_args[2].slot);
+                i8086_mov_ri8(&s_b, I86_AH, 0x42u);
+                i8086_int(&s_b, 0x21u);
+                i8086_jcc8(&s_b, I86_CC_AE, 3);
+                i8086_mov_ri(&s_b, I86_AX, 0xFFFFu);
+            } else if (strcmp(fn, "dos_unlink") == 0 && argc >= 1u) {
+                /* int dos_unlink(const char *path)  AH=41h */
+                load_slot(I86_DX, s_args[0].slot);
+                i8086_mov_ri8(&s_b, I86_AH, 0x41u);
+                i8086_int(&s_b, 0x21u);
+                i8086_jcc8(&s_b, I86_CC_AE, 3);
+                i8086_mov_ri(&s_b, I86_AX, 0xFFFFu);
+            } else if (strcmp(fn, "dos_rename") == 0 && argc >= 2u) {
+                /* int dos_rename(const char *old, const char *new)  AH=56h */
+                load_slot(I86_DX, s_args[0].slot);
+                load_slot(I86_DI, s_args[1].slot);
+                i8086_mov_ri8(&s_b, I86_AH, 0x56u);
+                i8086_int(&s_b, 0x21u);
+                i8086_jcc8(&s_b, I86_CC_AE, 3);
+                i8086_mov_ri(&s_b, I86_AX, 0xFFFFu);
             } else if (strcmp(fn, "exit") == 0 || strcmp(fn, "_exit") == 0 ||
                        strcmp(fn, "_Exit") == 0 || strcmp(fn, "dos_exit") == 0) {
                 if (argc >= 1u) load_slot(I86_AX, s_args[0].slot);
@@ -633,6 +702,13 @@ static void emit_core(IPCore *core) {
             else                     store_slot(dst, I86_AX);
             break;
         }
+        case OP_VA_BASE:
+            if (n->aux != VA_STACK)
+                cf_die(0, "8086: only the stack va_list area is supported");
+            /* First variadic argument: right after the named ones (BP+4). */
+            i8086_lea(&s_b, I86_AX, I86_RM_BP, (int16_t)(4 + n->imm));
+            store_slot(dst, I86_AX);
+            break;
         case OP_JMP:
             i8086_jmp_rel16(&s_b, 0u);
             add_fixup(IFIX_LABEL, s_b.off - 2u, (uint32_t)n->imm);

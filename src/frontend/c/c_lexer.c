@@ -2717,6 +2717,7 @@ static LexerCursor tokenize_text(const char *base, const char *p, const char *en
                 const char *suffix = p;
 #endif
                 uint16_t sfx = 0;
+                if (hex || (st[0] == '0' && p - st > 1)) sfx |= 4; /* hex/octal/binary */
                 while (*p == 'u' || *p == 'U' || *p == 'l' || *p == 'L') {
                     if (*p == 'u' || *p == 'U') sfx |= 1;
                     if (*p == 'l' || *p == 'L') sfx |= 2;

@@ -47,13 +47,237 @@ static void put16le(uint8_t *p, uint16_t v) {
     p[1] = (uint8_t)((v >> 8) & 0xFFu);
 }
 
-/* rel16 for a call at `call_off` (the E8 opcode) in an image loaded at
- * segment offset `base`. */
-static void put_rel16(uint8_t *p, uint32_t base, uint32_t call_off, uint32_t target_abs) {
-    uint16_t rel = (uint16_t)((int32_t)target_abs - (int32_t)(base + call_off + 3u));
-    p[0] = (uint8_t)(rel & 0xFFu);
-    p[1] = (uint8_t)((rel >> 8) & 0xFFu);
+/* ---------------------------------------------------------------------------
+ * Startup stub: derive segments, run global initializers, parse the PSP
+ * command line into argv/argc, call main(argc, argv) and terminate through
+ * INT 21h AH=4Ch.  Built from the in-tree 8086 encoder so it works on strict
+ * 8086 as well as the 386 level.
+ *
+ * Memory: the argv pointer table and token strings live in a fixed 192-byte
+ * area at DS:argv_off (after the globals for .COM; just above the initial SP
+ * for .EXE, which is still inside the loader-allocated block).
+ * ------------------------------------------------------------------------- */
+#define I8086_ARGV_BYTES 192u
+#define I8086_STUB_MAX   512u
+
+enum { STUB_SEG_ES = 0, STUB_SEG_CS = 1, STUB_SEG_SS = 2, STUB_SEG_DS = 3 };
+enum {
+    STUB_L_SKIP = 0, STUB_L_PROC, STUB_L_SETQ, STUB_L_NOTQ, STUB_L_STORE,
+    STUB_L_NEXT, STUB_L_TEND, STUB_L_DONE, STUB_L_COUNT
+};
+
+typedef struct {
+    uint32_t at;
+    uint8_t  kind;      /* 0 = local label, 1 = core call target */
+    uint8_t  lbl;
+    uint32_t core_off;
+} StubFix;
+
+static I8086Buf s_sb;
+static uint32_t s_slbl[STUB_L_COUNT];
+static StubFix s_sfix[40];
+static uint32_t s_sfix_n;
+
+static void stub_add_fix(uint8_t kind, uint8_t lbl, uint32_t core_off) {
+    if (s_sfix_n >= sizeof(s_sfix) / sizeof(s_sfix[0])) cf_die(0, "8086: too many stub fixups");
+    s_sfix[s_sfix_n++] = (StubFix){ s_sb.off - 2u, kind, lbl, core_off };
 }
+static void stub_label(uint8_t lbl) { s_slbl[lbl] = s_sb.off; }
+static void stub_call_core(uint32_t core_off) {
+    i8086_call_rel16(&s_sb, 0u);
+    stub_add_fix(1, 0, core_off);
+}
+static void stub_jmp(uint8_t lbl) {
+    i8086_jmp_rel16(&s_sb, 0u);
+    stub_add_fix(0, lbl, 0);
+}
+static void stub_jcc(uint8_t cc, uint8_t lbl) {
+    i8086_jcc8(&s_sb, (uint8_t)(cc ^ 1u), 3);
+    i8086_jmp_rel16(&s_sb, 0u);
+    stub_add_fix(0, lbl, 0);
+}
+static void stub_cmp_al(uint8_t v) {
+    i8086_emit8(&s_sb, 0x3Cu);
+    i8086_emit8(&s_sb, v);
+}
+static void stub_mov_from_seg(uint8_t dst, uint8_t sreg) {
+    i8086_emit8(&s_sb, 0x8Cu);
+    i8086_emit8(&s_sb, (uint8_t)(0xC0u | (sreg << 3) | (dst & 7u)));
+}
+static void stub_mov_to_seg(uint8_t sreg, uint8_t src) {
+    i8086_emit8(&s_sb, 0x8Eu);
+    i8086_emit8(&s_sb, (uint8_t)(0xC0u | (sreg << 3) | (src & 7u)));
+}
+static void stub_es_store8(uint8_t base, int16_t disp, uint8_t src8) {
+    i8086_emit8(&s_sb, 0x26u);          /* ES segment override */
+    i8086_mov_mr8(&s_sb, base, disp, src8);
+}
+static void stub_es_store16(uint8_t base, int16_t disp, uint8_t src) {
+    i8086_emit8(&s_sb, 0x26u);
+    i8086_mov_mr(&s_sb, base, disp, src);
+}
+
+static uint32_t build_8086_stub(uint8_t *out, bool is_exe, uint16_t code_paras, bool has_init,
+                                uint32_t init_off, uint32_t entry_off, uint16_t argv_off,
+                                uint32_t stub_len) {
+    memset(out, 0x90, stub_len);
+    s_sb.buf = out;
+    s_sb.off = 0;
+    s_sb.cap = stub_len;
+    s_sfix_n = 0;
+    memset(s_slbl, 0, sizeof(s_slbl));
+
+    if (!is_exe) {
+        i8086_mov_ri(&s_sb, I86_SP, 0xFFFEu);
+        i8086_cld(&s_sb);
+        if (has_init) stub_call_core(init_off);
+        else { i8086_nop(&s_sb); i8086_nop(&s_sb); i8086_nop(&s_sb); }
+        stub_mov_from_seg(I86_AX, STUB_SEG_DS);
+        stub_mov_to_seg(STUB_SEG_ES, I86_AX);
+    } else {
+        stub_mov_from_seg(I86_AX, STUB_SEG_CS);
+        i8086_alu_ri(&s_sb, I86_ALU_ADD, I86_AX, code_paras);
+        stub_mov_to_seg(STUB_SEG_DS, I86_AX);
+        stub_mov_to_seg(STUB_SEG_ES, I86_AX);
+        i8086_cld(&s_sb);
+        if (has_init) stub_call_core(init_off);
+        else { i8086_nop(&s_sb); i8086_nop(&s_sb); i8086_nop(&s_sb); }
+        /* ES = data segment, DS = PSP segment (load segment - 0x10). */
+        stub_mov_from_seg(I86_AX, STUB_SEG_CS);
+        i8086_alu_ri(&s_sb, I86_ALU_ADD, I86_AX, code_paras);
+        stub_mov_to_seg(STUB_SEG_ES, I86_AX);
+        stub_mov_from_seg(I86_AX, STUB_SEG_CS);
+        i8086_alu_ri(&s_sb, I86_ALU_SUB, I86_AX, 0x10u);
+        stub_mov_to_seg(STUB_SEG_DS, I86_AX);
+    }
+
+    /* Registers: SI = PSP command-line pointer (DS), CX = bytes left,
+     * DI = argv table cursor (ES), BX = next string byte (ES), DX = argc,
+     * BP = in_quote. */
+    i8086_alu_rr(&s_sb, I86_ALU_XOR, I86_CX, I86_CX);
+    i8086_mov_ri(&s_sb, I86_SI, 0x0080u);
+    i8086_mov_rm8(&s_sb, I86_CL, I86_RM_SI, 0);
+    i8086_inc(&s_sb, I86_SI);
+    i8086_mov_ri(&s_sb, I86_DI, argv_off);
+    i8086_mov_ri(&s_sb, I86_BX, (uint16_t)(argv_off + 32u));
+    i8086_alu_rr(&s_sb, I86_ALU_XOR, I86_AX, I86_AX);
+    /* argv[0] = "" */
+    stub_es_store8(I86_RM_BX, 0, I86_AL);
+    stub_es_store16(I86_RM_DI, 0, I86_BX);
+    i8086_alu_ri(&s_sb, I86_ALU_ADD, I86_DI, 2u);
+    i8086_inc(&s_sb, I86_BX);
+    i8086_mov_ri(&s_sb, I86_DX, 1u);
+
+    stub_label(STUB_L_SKIP);
+    i8086_alu_ri(&s_sb, I86_ALU_CMP, I86_CX, 0u);
+    stub_jcc(I86_CC_E, STUB_L_DONE);
+    i8086_mov_rm8(&s_sb, I86_AL, I86_RM_SI, 0);
+    i8086_inc(&s_sb, I86_SI);
+    i8086_dec(&s_sb, I86_CX);
+    stub_cmp_al(' ');
+    stub_jcc(I86_CC_E, STUB_L_SKIP);
+    stub_cmp_al('\t');
+    stub_jcc(I86_CC_E, STUB_L_SKIP);
+    stub_cmp_al('\r');
+    stub_jcc(I86_CC_E, STUB_L_DONE);
+    stub_cmp_al('\n');
+    stub_jcc(I86_CC_E, STUB_L_DONE);
+    stub_cmp_al(0);
+    stub_jcc(I86_CC_E, STUB_L_DONE);
+    i8086_alu_ri(&s_sb, I86_ALU_CMP, I86_DX, 15u);
+    stub_jcc(I86_CC_AE, STUB_L_DONE);
+    /* token start */
+    stub_es_store16(I86_RM_DI, 0, I86_BX);
+    i8086_alu_ri(&s_sb, I86_ALU_ADD, I86_DI, 2u);
+    i8086_inc(&s_sb, I86_DX);
+    i8086_alu_rr(&s_sb, I86_ALU_XOR, I86_BP, I86_BP);
+
+    stub_label(STUB_L_PROC);
+    stub_cmp_al('"');
+    stub_jcc(I86_CC_NE, STUB_L_NOTQ);
+    i8086_alu_ri(&s_sb, I86_ALU_CMP, I86_BP, 0u);
+    stub_jcc(I86_CC_E, STUB_L_SETQ);
+    i8086_alu_rr(&s_sb, I86_ALU_XOR, I86_BP, I86_BP);
+    stub_jmp(STUB_L_NEXT);
+    stub_label(STUB_L_SETQ);
+    i8086_mov_ri(&s_sb, I86_BP, 1u);
+    stub_jmp(STUB_L_NEXT);
+
+    stub_label(STUB_L_NOTQ);
+    i8086_alu_ri(&s_sb, I86_ALU_CMP, I86_BP, 0u);
+    stub_jcc(I86_CC_NE, STUB_L_STORE);
+    stub_cmp_al(' ');
+    stub_jcc(I86_CC_E, STUB_L_TEND);
+    stub_cmp_al('\t');
+    stub_jcc(I86_CC_E, STUB_L_TEND);
+    stub_cmp_al('\r');
+    stub_jcc(I86_CC_E, STUB_L_TEND);
+    stub_cmp_al('\n');
+    stub_jcc(I86_CC_E, STUB_L_TEND);
+    stub_cmp_al(0);
+    stub_jcc(I86_CC_E, STUB_L_TEND);
+
+    stub_label(STUB_L_STORE);
+    stub_es_store8(I86_RM_BX, 0, I86_AL);
+    i8086_inc(&s_sb, I86_BX);
+
+    stub_label(STUB_L_NEXT);
+    i8086_alu_ri(&s_sb, I86_ALU_CMP, I86_CX, 0u);
+    stub_jcc(I86_CC_E, STUB_L_TEND);
+    i8086_mov_rm8(&s_sb, I86_AL, I86_RM_SI, 0);
+    i8086_inc(&s_sb, I86_SI);
+    i8086_dec(&s_sb, I86_CX);
+    stub_jmp(STUB_L_PROC);
+
+    stub_label(STUB_L_TEND);
+    i8086_mov_ri8(&s_sb, I86_AH, 0u);
+    stub_es_store8(I86_RM_BX, 0, I86_AH);
+    i8086_inc(&s_sb, I86_BX);
+    i8086_alu_ri(&s_sb, I86_ALU_CMP, I86_CX, 0u);
+    stub_jcc(I86_CC_E, STUB_L_DONE);
+    stub_cmp_al('\r');
+    stub_jcc(I86_CC_E, STUB_L_DONE);
+    stub_cmp_al('\n');
+    stub_jcc(I86_CC_E, STUB_L_DONE);
+    stub_cmp_al(0);
+    stub_jcc(I86_CC_E, STUB_L_DONE);
+    stub_jmp(STUB_L_SKIP);
+
+    stub_label(STUB_L_DONE);
+    i8086_alu_rr(&s_sb, I86_ALU_XOR, I86_AX, I86_AX);
+    stub_es_store16(I86_RM_DI, 0, I86_AX);
+    stub_mov_from_seg(I86_AX, STUB_SEG_ES);
+    stub_mov_to_seg(STUB_SEG_DS, I86_AX);
+    i8086_mov_ri(&s_sb, I86_AX, argv_off);
+    i8086_push(&s_sb, I86_AX);
+    i8086_push(&s_sb, I86_DX);
+    stub_call_core(entry_off);
+    i8086_add_sp(&s_sb, 4u);
+    i8086_mov_ri8(&s_sb, I86_AH, 0x4Cu);
+    i8086_int(&s_sb, 0x21u);
+
+    /* Resolve local branches. */
+    for (uint32_t i = 0; i < s_sfix_n; i++) {
+        if (s_sfix[i].kind != 0) continue;
+        uint32_t target = s_slbl[s_sfix[i].lbl];
+        uint16_t rel = (uint16_t)((int32_t)target - (int32_t)(s_sfix[i].at + 2u));
+        out[s_sfix[i].at] = (uint8_t)(rel & 0xFFu);
+        out[s_sfix[i].at + 1u] = (uint8_t)(rel >> 8);
+    }
+    uint32_t len = s_sb.off;
+    if (len > stub_len)
+        cf_die(0, "8086: internal startup stub is %u bytes (capacity %u)", len, stub_len);
+    /* Resolve calls into the compiled code; code starts at stub_len. */
+    for (uint32_t i = 0; i < s_sfix_n; i++) {
+        if (s_sfix[i].kind != 1) continue;
+        uint32_t target = stub_len + s_sfix[i].core_off;
+        uint16_t rel = (uint16_t)((int32_t)target - (int32_t)(s_sfix[i].at + 2u));
+        out[s_sfix[i].at] = (uint8_t)(rel & 0xFFu);
+        out[s_sfix[i].at + 1u] = (uint8_t)(rel >> 8);
+    }
+    return len;
+}
+
 
 /* Shared tail: copy the code and patch string/global references. */
 static uint8_t *patched_image(const uint8_t *code, uint32_t code_len,
@@ -76,33 +300,18 @@ void cf_bm_i8086_write_com(const char *out_path, const uint8_t *code, uint32_t c
     uint32_t str_base  = (code_base + code_len + 1u) & ~1u;
     uint32_t data_base = (str_base + str_len + 1u) & ~1u;
     uint32_t end       = data_base + data_used;
+    uint32_t argv_off  = (end + 1u) & ~1u;
+    uint32_t final_end = argv_off + I8086_ARGV_BYTES;
 
-    if (end + I8086_STACK_RESERVE > 0x10000u)
+    if (final_end + I8086_STACK_RESERVE > 0x10000u)
         cf_die(0, "8086: image is %u bytes; it must fit below 0x%04x to leave a stack",
-               end, 0x10000u - I8086_STACK_RESERVE);
-    if (str_base > 0xFFFFu || data_base > 0xFFFFu || end > 0xFFFFu)
+               final_end, 0x10000u - I8086_STACK_RESERVE);
+    if (str_base > 0xFFFFu || data_base > 0xFFFFu || end > 0xFFFFu || argv_off > 0xFFFFu)
         cf_die(0, "8086: image does not fit in a 64 KiB DOS segment");
 
     uint8_t stub[I8086_COM_STUB_LEN];
-    uint32_t p = 0;
-    stub[p++] = 0xBC;                          /* mov sp, imm16 */
-    stub[p++] = 0xFE; stub[p++] = 0xFF;
-    stub[p++] = 0xFC;                          /* cld */
-    if (has_init) {
-        uint32_t call = p;
-        stub[p++] = 0xE8; p += 2;              /* call init */
-        put_rel16(stub + call + 1u, I8086_COM_ORG, call, code_base + init_off);
-    } else {
-        stub[p++] = 0x90; stub[p++] = 0x90; stub[p++] = 0x90;
-    }
-    {
-        uint32_t call = p;
-        stub[p++] = 0xE8; p += 2;              /* call main */
-        put_rel16(stub + call + 1u, I8086_COM_ORG, call, code_base + entry_off);
-    }
-    stub[p++] = 0xB4; stub[p++] = 0x4C;        /* mov ah, 4Ch */
-    stub[p++] = 0xCD; stub[p++] = 0x21;        /* int 21h */
-    if (p != I8086_COM_STUB_LEN) cf_die(0, "8086: internal stub size mismatch");
+    build_8086_stub(stub, false, 0u, has_init, init_off, entry_off,
+                    (uint16_t)argv_off, I8086_COM_STUB_LEN);
 
     /* String and global references are absolute segment offsets whose bases
      * are only known now, after the final code size.  Patch a private copy:
@@ -161,37 +370,19 @@ void cf_bm_i8086_write_exe(const char *out_path, const uint8_t *code, uint32_t c
     if (data_seg_size > 0xFFFFu)
         cf_die(0, "8086: EXE data is %u bytes; one data segment must fit in 64 KiB",
                data_seg_size);
-    if (sp > 0xFFFFu)
+    if (sp + I8086_ARGV_BYTES > 0xFFFFu)
         cf_die(0, "8086: EXE data+stack is %u bytes; it must fit in 64 KiB", sp);
 
+    uint32_t argv_off = sp;
     uint8_t stub[I8086_EXE_STUB_LEN];
-    uint32_t p = 0;
-    stub[p++] = 0x8C; stub[p++] = 0xC8;        /* mov ax, cs */
-    stub[p++] = 0x05;                          /* add ax, code_paras */
-    put16le(stub + p, (uint16_t)code_paras); p += 2;
-    stub[p++] = 0x8E; stub[p++] = 0xD8;        /* mov ds, ax */
-    stub[p++] = 0x8E; stub[p++] = 0xC0;        /* mov es, ax */
-    stub[p++] = 0xFC;                          /* cld */
-    if (has_init) {
-        uint32_t call = p;
-        stub[p++] = 0xE8; p += 2;              /* call init */
-        put_rel16(stub + call + 1u, 0u, call, code_base + init_off);
-    } else {
-        stub[p++] = 0x90; stub[p++] = 0x90; stub[p++] = 0x90;
-    }
-    {
-        uint32_t call = p;
-        stub[p++] = 0xE8; p += 2;              /* call main */
-        put_rel16(stub + call + 1u, 0u, call, code_base + entry_off);
-    }
-    stub[p++] = 0xB4; stub[p++] = 0x4C;        /* mov ah, 4Ch */
-    stub[p++] = 0xCD; stub[p++] = 0x21;        /* int 21h */
-    if (p != I8086_EXE_STUB_LEN) cf_die(0, "8086: internal EXE stub size mismatch");
+    build_8086_stub(stub, true, (uint16_t)code_paras, has_init, init_off, entry_off,
+                    (uint16_t)argv_off, I8086_EXE_STUB_LEN);
 
     uint8_t *image = patched_image(code, code_len, (uint16_t)str_base, (uint16_t)data_base);
 
-    /* The stack starts just past the loaded image; minalloc covers it. */
-    uint32_t min_alloc = (sp - data_seg_size + 15u) / 16u + 0x10u;
+    /* The stack starts just past the loaded image; argv sits just above SP.
+     * minalloc covers both. */
+    uint32_t min_alloc = (sp + I8086_ARGV_BYTES - data_seg_size + 15u) / 16u + 0x10u;
     uint32_t file_size = I8086_MZ_HEADER_BYTES + code_paras * 16u + data_seg_size;
 
     uint8_t hdr[I8086_MZ_HEADER_BYTES];

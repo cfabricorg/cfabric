@@ -972,14 +972,25 @@ static CType int_literal_type(const Token *t) {
     bool u = (t->len & 1) != 0;
     bool l = (t->len & 2) != 0;
     if (cf_target_8086()) {
-        /* 16-bit int, 32-bit long. */
-        if (l) return make_type(u ? TY_U32 : TY_I32);
-        if (u ? (uint64_t)t->val <= UINT16_MAX
-              : (t->val >= INT16_MIN && t->val <= INT16_MAX))
-            return make_type(u ? TY_U16 : TY_I16);
-        if (u ? (uint64_t)t->val <= UINT32_MAX
-              : (t->val >= INT32_MIN && t->val <= INT32_MAX))
-            return make_type(u ? TY_U32 : TY_I32);
+        /* 16-bit int, 32-bit long.  Hex/octal/binary literals may take the
+         * unsigned type at each rank (C99 6.4.4.1). */
+        bool nondec = (t->len & 4) != 0;
+        uint64_t v = (uint64_t)t->val;
+        if (l) {
+            if (u || nondec) return make_type(v <= UINT32_MAX ? (u || v > INT32_MAX ? TY_U32 : TY_I32)
+                                                              : TY_U64);
+            if (v <= INT32_MAX) return make_type(TY_I32);
+            return make_type(TY_I64);
+        }
+        if (!u && !nondec) {
+            if (v <= INT16_MAX) return make_type(TY_I16);
+            if (v <= INT32_MAX) return make_type(TY_I32);
+            return make_type(TY_I64);
+        }
+        if (!u && v <= INT16_MAX) return make_type(TY_I16);
+        if (v <= UINT16_MAX) return make_type(TY_U16);
+        if (v <= INT32_MAX) return make_type(TY_I32);
+        if (v <= UINT32_MAX) return make_type(TY_U32);
         return make_type(u ? TY_U64 : TY_I64);
     }
     bool wide = l || (u ? (uint64_t)t->val > UINT32_MAX : t->val > INT32_MAX || t->val < INT32_MIN);

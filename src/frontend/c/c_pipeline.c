@@ -2,7 +2,10 @@
 #include "rt_core.h"
 
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
+
+#include "dos_runtime_unit.inc"
 
 static bool load_object_batch(void *context) {
     (void)context;
@@ -11,22 +14,104 @@ static bool load_object_batch(void *context) {
 
 static int compile_c_impl(const char *src, bool generated_source, bool check_overflow);
 
+/* The 8086/MS-DOS runtime is compiled into the program's translation unit
+ * when the source names one of the libc entry points it provides. */
+static bool source_names(const char *src, const char *name) {
+    size_t n = strlen(name);
+    for (const char *p = src; (p = strstr(p, name)) != NULL; p += n) {
+        bool start = p == src || !((p[-1] >= 'a' && p[-1] <= 'z') ||
+                                   (p[-1] >= 'A' && p[-1] <= 'Z') ||
+                                   (p[-1] >= '0' && p[-1] <= '9') || p[-1] == '_');
+        char c = p[n];
+        bool end = !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                     (c >= '0' && c <= '9') || c == '_');
+        if (start && end) return true;
+    }
+    return false;
+}
+
+static char *dos_runtime_for(const char *src) {
+    if (g_cf.target_arch != ARCH_I8086) return NULL;
+    static const struct {
+        const char *macro;
+        const char *names[32];
+    } groups[] = {
+        { "CF_DOS_NEED_FMT", { "printf", "vprintf", "sprintf", "vsprintf", "snprintf", "vsnprintf", NULL } },
+        { "CF_DOS_NEED_PUTS", { "puts", NULL } },
+        { "CF_DOS_NEED_FILE", { "fopen", "fclose", "fread", "fwrite", "fgetc", "fputc", "fgets",
+                                "fputs", "feof", "ferror", "clearerr", "fflush", "fseek", "ftell",
+                                "rewind", "remove", "rename", "stdin", "stdout", "stderr",
+                                "fprintf", "vfprintf", NULL } },
+        { "CF_DOS_NEED_STR", { "strlen", "strcpy", "strncpy", "strcat", "strncat", "strcmp", "strncmp",
+                               "strchr", "strrchr", "strstr", "memcpy", "memmove", "memset", "memcmp", "memchr", NULL } },
+        { "CF_DOS_NEED_CTYPE", { "isdigit", "islower", "isupper", "isalpha", "isalnum", "isspace", "isblank",
+                                 "iscntrl", "isprint", "isgraph", "ispunct", "isxdigit", "tolower", "toupper", NULL } },
+        { "CF_DOS_NEED_ALLOC", { "malloc", "free", "calloc", "realloc", NULL } },
+        { "CF_DOS_NEED_ATOI", { "atoi", NULL } },
+        { "CF_DOS_NEED_ATOL", { "atol", NULL } },
+        { "CF_DOS_NEED_QSORT", { "qsort", NULL } },
+        { "CF_DOS_NEED_RAND", { "srand", "rand", NULL } },
+        { "CF_DOS_NEED_ABORT", { "abort", NULL } },
+    };
+    bool need_alloc = false;
+    bool need_any = false;
+    bool need_fmt = false;
+    for (size_t g = 0; g < sizeof(groups) / sizeof(groups[0]); g++) {
+        bool used = false;
+        for (size_t i = 0; groups[g].names[i]; i++)
+            if (source_names(src, groups[g].names[i])) { used = true; break; }
+        if (used) {
+            need_any = true;
+            if (!strcmp(groups[g].macro, "CF_DOS_NEED_ALLOC")) need_alloc = true;
+        }
+    }
+    if (source_names(src, "fprintf") || source_names(src, "vfprintf")) need_fmt = true;
+    if (!need_any) return NULL;
+    char *text = malloc(strlen(s_dos_runtime_unit) + 512);
+    if (!text) cf_die(0, "cannot allocate the DOS runtime source");
+    size_t used = 0;
+    for (size_t g = 0; g < sizeof(groups) / sizeof(groups[0]); g++) {
+        bool on = false;
+        if (need_alloc && !strcmp(groups[g].macro, "CF_DOS_NEED_STR")) on = true;
+        if (need_fmt && !strcmp(groups[g].macro, "CF_DOS_NEED_FMT")) on = true;
+        for (size_t i = 0; !on && groups[g].names[i]; i++)
+            if (source_names(src, groups[g].names[i])) on = true;
+        if (on) used += (size_t)snprintf(text + used, 512 - used, "#define %s 1\n", groups[g].macro);
+    }
+    strcpy(text + used, s_dos_runtime_unit);
+    return text;
+}
+
 /* A LOWERED capability is C in the catalog, appended to the program before it is
  * lexed so both become one translation unit: the frontend then compiles the body
  * into ordinary netlist cores, and the same body reaches native and RTL. */
 static int compile_c(const char *src, bool generated_source, bool check_overflow) {
     if (generated_source) return compile_c_impl(src, true, check_overflow);
     char *bodies = cf_rt_cap_lowered_text(src);
-    if (!bodies) return compile_c_impl(src, false, check_overflow);
-    size_t length = strlen(src), extra = strlen(bodies);
-    char *combined = malloc(length + extra + 2);
+    char *dos_rt = dos_runtime_for(src);
+    if (!bodies && !dos_rt) return compile_c_impl(src, false, check_overflow);
+    size_t length = strlen(src);
+    size_t extra1 = bodies ? strlen(bodies) : 0;
+    size_t extra2 = dos_rt ? strlen(dos_rt) : 0;
+    char *combined = malloc(length + extra1 + extra2 + 3);
     if (!combined) cf_die(0, "cannot allocate the lowered capability source");
     memcpy(combined, src, length);
-    combined[length] = '\n';
-    memcpy(combined + length + 1, bodies, extra + 1);
+    size_t used = length;
+    combined[used++] = '\n';
+    if (bodies) {
+        memcpy(combined + used, bodies, extra1);
+        used += extra1;
+        combined[used++] = '\n';
+    }
+    if (dos_rt) {
+        memcpy(combined + used, dos_rt, extra2);
+        used += extra2;
+    }
+    combined[used] = '\0';
     int rc = compile_c_impl(combined, false, check_overflow);
     free(combined);
     free(bodies);
+    free(dos_rt);
     return rc;
 }
 

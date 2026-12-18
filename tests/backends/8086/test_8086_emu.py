@@ -301,6 +301,15 @@ int main(void) {
     return 42;
 }
 """, 42, ""),
+    ("argc_argv", """
+int main(int argc, char **argv) {
+    if (argc != 3) return 1;
+    if (argv[1][0] != 'a' || argv[1][4] != 'a' || argv[1][5] != 0) return 2;
+    if (argv[2][0] != 'b' || argv[2][3] != 'a' || argv[2][4] != 0) return 3;
+    if (argv[3] != 0) return 4;
+    return 42;
+}
+""", 42, ""),
     ("div_const", """
 int main(void) {
     int a = 2121;
