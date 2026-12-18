@@ -45,11 +45,17 @@ the command fails if any engine differs.
 | `loops.wren` | boxed arithmetic in a `for` range | yes |
 | `dispatch.wren` | alternating classes at one call site (IC misses) | yes |
 | `alloc.wren` | object and string allocation with GC pressure | yes |
-| `collections.wren` | lists, maps and closures | no |
+| `interp.wren` | string interpolation and `toString` dispatch | yes |
+| `lists.wren` | list growth, indexed assignment and iteration | yes |
+| `maps.wren` | map literals, lookups, updates and `containsKey` | yes |
+| `inherit.wren` | inherited getters, `super` calls, setters and operators | yes |
+| `builtins.wren` | number and string primitive built-ins | yes |
+| `collections.wren` | lists, maps, closures and collection APIs | no |
 | `fibers.wren` | fiber yield/resume switches | no |
 
-The first four are valid upstream Wren and stay inside the native slice. The
-last two compare only the two full-Wren VM profiles.
+All workloads except `collections.wren` and `fibers.wren` stay inside the
+native slice and are shared by all three engines; the last two compare only the
+two full-Wren VM profiles.
 
 ## Reading results
 
@@ -62,5 +68,10 @@ last two compare only the two full-Wren VM profiles.
   Methods still use a conservative per-frame root base and boxed `WrnVal`
   storage, so the matrix is intended to show where further root-liveness and
   unboxing work pays off.
+- `interp` and `builtins` exercise dynamic primitive/`toString` dispatch and
+  string allocation; `lists`, `maps` and `inherit` exercise GC-managed
+  collections, inheritance/`super`, setters and operator methods. Native maps
+  use an insertion-ordered linear key scan, so `maps.wren` prints lookup results
+  rather than the map itself.
 - Timing is machine- and load-dependent. Results are not a CI gate; `--check`
   is the deterministic correctness check.

@@ -204,14 +204,16 @@ python3 bench/benchmark_wren.py --runs 7 --json bench/wren/results.json
 ```
 
 It reports whole-process medians for source-run engines and separates native
-AOT compile time from prebuilt-binary run time. See `bench/wren/README.md`.
+AOT compile time from prebuilt-binary run time. The native-slice rows include
+dedicated workloads for the widened features: `interp`, `lists`, `maps`,
+`inherit` and `builtins`. See `bench/wren/README.md`.
 
 ## Next steps
 
 1. Add a bytecode/interpreter fallback tier over the same `WrnVal`/`WrnObj`
    heap so guards can deoptimize without switching object models.
-2. Widen the accepted slice toward lists, closures, inheritance, operator
-   methods and modules, running every new case against the hosted oracle and
+2. Widen the accepted slice toward closures, modules and fibers, including a
+   hashed map index, running every new case against the hosted oracle and
    native GC stress.
 3. Narrow local root liveness, add megamorphic cache handling, and extend
    guarded specialization to numeric instance methods and numeric top-level

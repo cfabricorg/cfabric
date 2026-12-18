@@ -27,7 +27,12 @@ WORKLOADS = [
     ("loops", "loops.wren", True, "boxed arithmetic in a for range"),
     ("dispatch", "dispatch.wren", True, "alternating classes at one call site"),
     ("alloc", "alloc.wren", True, "object/string allocation and GC throughput"),
-    ("collections", "collections.wren", False, "lists, maps, closures"),
+    ("interp", "interp.wren", True, "string interpolation and toString dispatch"),
+    ("lists", "lists.wren", True, "list growth, indexing and iteration"),
+    ("maps", "maps.wren", True, "map literals, lookups and updates"),
+    ("inherit", "inherit.wren", True, "inherited getters, super calls and operators"),
+    ("builtins", "builtins.wren", True, "number and string primitive built-ins"),
+    ("collections", "collections.wren", False, "lists, maps, closures and collection APIs"),
     ("fibers", "fibers.wren", False, "fiber yield/resume switches"),
 ]
 
