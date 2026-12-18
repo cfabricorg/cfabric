@@ -107,7 +107,7 @@ the compiler's `io_inb()` / `io_outb()` builtins.
 
 `examples/c/gameboy/gb_dos.c` includes `gb_core.c` with
 `GB_CORE_NO_ROM_STORE` so the 1 MiB host ROM buffer used by the Wasm front end
-is compiled out; the slightly over 200 KiB core image plus the reserved 64 KiB
+is compiled out; the roughly 330 KiB front-end image plus the reserved 64 KiB
 ROM window and 32 KiB stack fits in conventional DOS memory.
 
 Build the emulator and a ROM (note the lowercase `.gb` output path, which
@@ -122,20 +122,43 @@ dosbox -c "mount c build/gb" -c "c:" \
 ```
 
 The front end reads the ROM pointer/size from the boot-info block, attaches it
-to `gb_core.c`, and runs frame-at-a-time:
+to `gb_core.c`, switches VGA from mode 13h to **Mode X** through the VGA ports,
+and runs frame-at-a-time:
 
-- **Video**: mode 13h 320x200; the 160x144 Game Boy framebuffer is centered at
-  `(80, 28)`, DMG shades `0..3` are mapped to four DAC palette entries via ports
-  `0x3C8`/`0x3C9`, and pixels are written to VGA memory at `0xA0000`.
+- **Video (Mode X page flipping)**: unchained 320x200x256 planar VGA, four
+  planes, two 16,000-byte pages at plane offsets `0x0000` and `0x4000`. The
+  160x144 Game Boy framebuffer is centered at `(80, 28)` and DMG shades `0..3`
+  map to DAC entries `0..3` via ports `0x3C8`/`0x3C9`. A packed 2-bit shadow of
+  each page (`s_shadow[2][16000]`) is compared against the target screen; only
+  changed pixels in changing rows are written to the hidden back page, and the
+  CRTC start address (`0x0C`/`0x0D`) is flipped during vertical retrace
+  (`0x3DA` bit 3). Static images therefore perform zero VGA writes and no page
+  flips, and animated frames never rewrite the displayed page, eliminating
+  tearing and flicker.
+- **LCD-off progress display**: while the Game Boy LCD is off
+  (`io[0x40] & 0x80 == 0`), the front end skips the center blit and draws
+  `FRAMES nnnnnn` plus an approximate 50,000-frame progress bar in the top
+  border, refreshed every 16 frames. This makes the long Mandelbrot setup
+  visibly alive instead of a blank screen; the display switches to the real
+  framebuffer as soon as the ROM enables the LCD.
+- **Turbo / frame skip**: the core automatically skips video updates while the
+  LCD is off. Holding `Tab` skips all video updates temporarily, and the `fast`
+  argument skips video updates for the entire run. `render N` redraws only
+  every Nth frame while the LCD is on (the final frame is still flushed before
+  exit).
 - **Keyboard**: port `0x64`/`0x60` scancodes map arrows to the D-pad, `Z` to A,
-  `X` to B, `Shift` to Select and `Enter` to Start; `Esc` stops early.
+  `X` to B, `Shift` to Select and `Enter` to Start; `Tab` holds turbo; `Esc`
+  stops early.
 - **Arguments**: first token is the ROM filename (default `GAME.GB`); optional
-  second token is a frame count (`0` runs until `Esc`); optional `hold` keeps
-  running/displaying until `Esc`.
+  tokens are a frame count (`N`, `0` runs until `Esc`), `hold` (run/display
+  until `Esc` after the budget), `fast`, `render N`, and `vga`.
 - **Output**: after returning to real mode the stub prints
   `hash=0x<gb_state_hash> fb=0x<fnv1a64(framebuffer)> frames=<n>` from the
   `0x04C0` buffer. The state and framebuffer hashes match the native `gb_cli`
-  for the same ROM and frame count.
+  for the same ROM and frame count. With `vga`, the program also reads back the
+  visible CRTC start address and all four planes from the VGA aperture, checks
+  them against the front-page shadow, and appends ` vga=ok` (or ` vga=BAD`, with
+  exit status 2).
 
 ```sh
 # Compile-time default frame budget (default 120):
@@ -143,11 +166,14 @@ to `gb_core.c`, and runs frame-at-a-time:
           -o build/gb/GBDOS.EXE examples/c/gameboy/gb_dos.c
 ```
 
-A complete Mandelbrot render needs roughly 20,000-50,000 Game Boy frames; on
-DOSBox classic's interpreter core (the Homebrew Apple Silicon build has no
-dynamic core) that takes minutes per thousand frames. The test suite uses 10
-frames for byte-for-byte parity plus `dmg-acid2` at 10 frames for a non-blank
-framebuffer check.
+A complete Mandelbrot render needs roughly 20,000-50,000 Game Boy frames before
+the ROM enables the LCD (`LCDC=0x91`); on DOSBox classic's interpreter core
+(the Homebrew Apple Silicon build has no dynamic core) each frame costs roughly
+0.25-0.3 s, so the full image still takes hours. The progress counter/bar is
+there to show that it is advancing; the test suite uses 10 frames for
+byte-for-byte parity plus `dmg-acid2` at 10 frames for a non-blank framebuffer
+check. On x86 hosts with DOSBox's dynamic core, or under DOSBox-X/Staging,
+emulation is substantially faster.
 
 ## Limitations
 
@@ -169,9 +195,10 @@ framebuffer check.
 (skips with 77 if DOSBox is absent). It checks the MZ header layout, two
 protected-mode smoke programs (buffer output and 64-bit integer/global/
 recursive code), and compiles `gb_dos.c` to compare Mandelbrot and `dmg-acid2`
-state and framebuffer hashes against the native `gb_cli`, including the default
-`GAME.GB` ROM filename and default frame budget. Use `make test-dos32` as the
-aggregate alias.
+state and framebuffer hashes against the native `gb_cli`, including Mode X
+front-page/plane verification (`vga=ok`), the default `GAME.GB` ROM filename
+and frame budget, `render N` frame skipping, and `fast` mode. Use
+`make test-dos32` as the aggregate alias.
 
 ## See also
 

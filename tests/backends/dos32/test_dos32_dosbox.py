@@ -8,10 +8,12 @@ for DOS output/termination.  These tests run under DOSBox classic:
 
   1. MZ header structure and a small program writing the DOS output buffer.
   2. 64-bit integer arithmetic, globals and recursion in protected mode.
-  3. examples/c/gameboy/gb_dos.c rendering ROMs (Mandelbrot and dmg-acid2),
-     checking both gb_state_hash() and an FNV-1a of the framebuffer against
-     the native host gb_cli for the same frame count.
-  4. Default ROM filename GAME.GB and default frame budget.
+  3. examples/c/gameboy/gb_dos.c rendering ROMs (Mandelbrot and dmg-acid2)
+     through Mode X page flipping, checking both gb_state_hash() and an
+     FNV-1a of the framebuffer against the native host gb_cli for the same
+     frame count.  The "vga" option verifies the CRTC start address and all
+     four planar planes against the front-page shadow.
+  4. Default ROM filename GAME.GB/frame budget, render N, and fast mode.
 
 Uses dummy SDL video/audio drivers; skips (77) when dosbox or a host C
 compiler is unavailable.
@@ -120,9 +122,12 @@ def native_gb(cc, workdir, rom, frames):
     return f"hash={state} fb=0x{fb:016x} frames={frames}"
 
 
-def parse_gb_output(text):
+def parse_gb_output(text, want_vga=False):
     assert text is not None, "missing DOSBox output"
     line = text.strip()
+    if want_vga:
+        assert line.endswith(" vga=ok"), repr(text)
+        line = line[:-7]
     assert line.startswith("hash=0x") and " fb=0x" in line and " frames=" in line, repr(text)
     return line
 
@@ -184,22 +189,29 @@ def main():
         want_acid = native_gb(cc, td, acid, 10)
         want_default = native_gb(cc, td, acid, 2)
 
+        want_acid2 = native_gb(cc, td, acid, 2)
         cmds = [
-            "GBDOS.EXE MANDEL.GB 10 > M.TXT",
-            "GBDOS.EXE ACID.GB 10 > A.TXT",
+            "GBDOS.EXE MANDEL.GB 10 vga > M.TXT",
+            "GBDOS.EXE ACID.GB 10 vga > A.TXT",
+            "GBDOS.EXE ACID.GB 10 render 3 > R.TXT",
+            "GBDOS.EXE ACID.GB 2 fast > F.TXT",
             "GBDOS.EXE > D.TXT",
         ]
         r = run_dosbox(dosbox, td, cmds)
         assert r.returncode == 0, f"dosbox failed: {r.stderr[-500:]!r}"
-        got_mandel = parse_gb_output(read_output(td, "M.TXT"))
-        got_acid = parse_gb_output(read_output(td, "A.TXT"))
+        got_mandel = parse_gb_output(read_output(td, "M.TXT"), want_vga=True)
+        got_acid = parse_gb_output(read_output(td, "A.TXT"), want_vga=True)
+        got_render = parse_gb_output(read_output(td, "R.TXT"))
+        got_fast = parse_gb_output(read_output(td, "F.TXT"))
         got_default = parse_gb_output(read_output(td, "D.TXT"))
         assert got_mandel == want_mandel, ("mandel", got_mandel, want_mandel)
         assert got_acid == want_acid, ("acid", got_acid, want_acid)
-        assert got_default == want_default, ("default", got_default, want_default)
+        assert got_render == want_acid, ("render", got_render, want_acid)
+        assert got_fast == want_acid2, ("fast", got_fast, want_acid2)
+        assert got_default == want_acid2, ("default", got_default, want_acid2)
         zero_fb = fnv1a64(bytes(160 * 144))
         assert f"fb=0x{zero_fb:016x}" not in got_acid, "dmg-acid2 framebuffer was blank"
-        print("[PASS] DOSBox Game Boy Mandelbrot + dmg-acid2 hash/framebuffer parity")
+        print("[PASS] DOSBox Game Boy Mode X/Mandelbrot/dmg-acid2 parity + vga/fast/render")
         return 0
     finally:
         shutil.rmtree(td, ignore_errors=True)
