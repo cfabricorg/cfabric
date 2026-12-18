@@ -180,6 +180,10 @@ static WExpr *w_parse_primary(WParser *p) {
             e = w_new_expr(p, WE_THIS, t);
             return e;
         case T_IDENT:
+            if (p->native_mode && t->len == 5 && memcmp(t->text, "super", 5) == 0) {
+                e = w_new_expr(p, WE_SUPER, t);
+                return e;
+            }
             if (t->len && t->text[0] == '_') {
                 e = w_new_expr(p, WE_FIELD, t);
                 e->as.name = w_tok_text(p->arena, t);
@@ -546,6 +550,18 @@ static WStmt *w_parse_statement_internal(WParser *p) {
     }
 }
 
+static bool w_is_operator_token(WTokenKind k) {
+    switch (k) {
+        case T_PLUS: case T_MINUS: case T_STAR: case T_SLASH: case T_PERCENT:
+        case T_LT: case T_LE: case T_GT: case T_GE: case T_EQ: case T_NE:
+        case T_BANG: case T_TILDE: case T_AMP: case T_PIPE: case T_CARET:
+        case T_SHL: case T_SHR: case T_IS:
+            return true;
+        default:
+            return false;
+    }
+}
+
 static WMethod *w_parse_method(WParser *p, WClass *cls, bool is_static) {
     const WToken *start = w_peek(p);
     WMethod *m = (WMethod *)w_alloc(p->arena, sizeof(*m));
@@ -563,6 +579,26 @@ static WMethod *w_parse_method(WParser *p, WClass *cls, bool is_static) {
         w_expect(p, T_IDENT, "a constructor name after 'construct'");
         m->kind = WM_CTOR;
         m->name = w_tok_text(p->arena, name);
+    } else if (p->native_mode && w_is_operator_token(w_peek(p)->kind)) {
+        const WToken *op = w_take(p);
+        m->name = w_tok_text(p->arena, op);
+        m->kind = WM_METHOD;
+        if (w_at(p, T_LBRACE)) {
+            /* Prefix operator expression body: `- { expr }`. */
+            w_expect(p, T_LBRACE, "'{'");
+            const WToken *at = w_peek(p);
+            WExpr *expr = w_parse_expression(p);
+            w_expect(p, T_RBRACE, "'}' after operator expression");
+            WStmt *ret = w_new_stmt(p, WS_RETURN, at);
+            ret->as.ret = expr;
+            WStmt *block = w_new_stmt(p, WS_BLOCK, start);
+            block->as.block.items = (WStmt **)w_alloc(p->arena, sizeof(WStmt *));
+            block->as.block.items[0] = ret;
+            block->as.block.n = 1;
+            m->nparams = 0;
+            m->body = block;
+            return m;
+        }
     } else {
         const WToken *name = w_peek(p);
         if (name->kind != T_IDENT)
@@ -571,13 +607,19 @@ static WMethod *w_parse_method(WParser *p, WClass *cls, bool is_static) {
         w_take(p);
         m->name = w_tok_text(p->arena, name);
         if (w_at(p, T_ASSIGN)) {
-            w_error(w_peek(p)->line, w_peek(p)->col,
-                    "setters are outside the supported Wren subset; assign through a method");
+            if (!p->native_mode)
+                w_error(w_peek(p)->line, w_peek(p)->col,
+                        "setters are outside the supported Wren subset; assign through a method");
+            w_take(p);
+            m->kind = WM_SETTER;
+        } else if (w_at(p, T_LBRACE)) {
+            m->kind = WM_GETTER;
+        } else {
+            m->kind = WM_METHOD;
         }
-        if (!w_at(p, T_LPAREN) && !w_at(p, T_LBRACE))
+        if (m->kind != WM_SETTER && !w_at(p, T_LPAREN) && !w_at(p, T_LBRACE))
             w_error(w_peek(p)->line, w_peek(p)->col,
                     "expected '(' or '{' after method name");
-        m->kind = w_at(p, T_LBRACE) ? WM_GETTER : WM_METHOD;
     }
 
     if (m->kind != WM_GETTER) {
@@ -599,12 +641,34 @@ static WMethod *w_parse_method(WParser *p, WClass *cls, bool is_static) {
             }
         }
         w_expect(p, T_RPAREN, "')' after parameter list");
+        if (m->kind == WM_SETTER && np != 1)
+            w_error(m->line, m->col, "a setter must take exactly one parameter");
         m->nparams = np;
         if (np) {
             m->params = (WParam *)w_alloc(p->arena, (size_t)np * sizeof(WParam));
             memcpy(m->params, params, (size_t)np * sizeof(WParam));
         }
-        m->body = w_parse_block(p);
+        if (p->native_mode && m->kind != WM_CTOR && w_at(p, T_LBRACE)) {
+            const WToken *open = w_peek(p);
+            const WToken *first = &p->tokens[(p->pos + 1 < p->count) ? p->pos + 1 : p->count - 1];
+            if (first->line == open->line && first->kind != T_RETURN && first->kind != T_RBRACE) {
+                w_take(p); /* { */
+                const WToken *at = w_peek(p);
+                WExpr *expr = w_parse_expression(p);
+                w_expect(p, T_RBRACE, "'}' after expression body");
+                WStmt *ret = w_new_stmt(p, WS_RETURN, at);
+                ret->as.ret = expr;
+                WStmt *block = w_new_stmt(p, WS_BLOCK, open);
+                block->as.block.items = (WStmt **)w_alloc(p->arena, sizeof(WStmt *));
+                block->as.block.items[0] = ret;
+                block->as.block.n = 1;
+                m->body = block;
+            } else {
+                m->body = w_parse_block(p);
+            }
+        } else {
+            m->body = w_parse_block(p);
+        }
     } else {
         w_expect(p, T_LBRACE, "'{'");
         m->getter_expr = w_parse_expression(p);
@@ -618,11 +682,19 @@ static WStmt *w_parse_class_stmt(WParser *p) {
     w_expect(p, T_CLASS, "'class'");
     const WToken *name = w_peek(p);
     w_expect(p, T_IDENT, "a class name");
-    if (w_at(p, T_IS))
-        w_error(w_peek(p)->line, w_peek(p)->col,
-                "inheritance is outside the supported Wren subset");
+    char *parent_name = NULL;
+    if (w_at(p, T_IS)) {
+        if (!p->native_mode)
+            w_error(w_peek(p)->line, w_peek(p)->col,
+                    "inheritance is outside the supported Wren subset");
+        w_take(p);
+        const WToken *pn = w_peek(p);
+        w_expect(p, T_IDENT, "a superclass name after 'is'");
+        parent_name = w_tok_text(p->arena, pn);
+    }
     WClass *c = (WClass *)w_alloc(p->arena, sizeof(*c));
     c->name = w_tok_text(p->arena, name);
+    c->parent_name = parent_name;
     c->line = name->line;
     c->col = name->col;
     c->id = p->program->nclasses;
@@ -648,7 +720,7 @@ static WStmt *w_parse_class_stmt(WParser *p) {
     return s;
 }
 
-static WProgram *w_parse(const char *src, WArena *arena) {
+static WProgram *w_parse_mode(const char *src, WArena *arena, bool native_mode) {
     WToken *tokens = NULL;
     int ntokens = 0;
     w_lex(src, arena, &tokens, &ntokens);
@@ -660,6 +732,7 @@ static WProgram *w_parse(const char *src, WArena *arena) {
     p.program = pr;
     p.tokens = tokens;
     p.count = ntokens;
+    p.native_mode = native_mode;
 
     while (!w_at(&p, T_EOF)) {
         if (w_match(&p, T_SEMI)) continue;
@@ -676,4 +749,8 @@ static WProgram *w_parse(const char *src, WArena *arena) {
     }
     free(tokens);
     return pr;
+}
+
+static inline WProgram *w_parse(const char *src, WArena *arena) {
+    return w_parse_mode(src, arena, false);
 }

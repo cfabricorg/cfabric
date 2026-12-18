@@ -310,6 +310,8 @@ static void w_emit_expr(WCodegen *g, WExpr *e) {
             break;
         case WE_NULL:
             cf_die(0, "wren: internal error: null reached codegen");
+        case WE_SUPER:
+            cf_die(0, "wren: internal error: super reached MicroWren codegen");
     }
 }
 

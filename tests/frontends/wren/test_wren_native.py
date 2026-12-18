@@ -108,6 +108,64 @@ var p = Point.new(2, 3).scale(2)
 System.print(p.x + p.y)
 System.print(Point.new(1, 4).sum)
 """),
+    ("inheritance_operators_setters", '2\n7\n7\n10\n-5\nfalse\n4\n8\nbase-sub\nhello\nhi bob!\n1\n9\n', r"""
+class Box {
+  construct new(v) { _v = v }
+  v { _v }
+  v=(x) {
+    _v = x
+    return _v
+  }
+  +(o) { Box.new(_v + o.v) }
+}
+
+var b = Box.new(2)
+System.print(b.v)
+System.print(b.v = 7)
+System.print(b.v)
+var c = Box.new(3)
+var d = b + c
+System.print(d.v)
+
+class Neg {
+  construct new(x) { _v = x }
+  v { _v }
+  - { Neg.new(-_v) }
+  ! { _v == 0 }
+}
+var n = Neg.new(5)
+System.print((-n).v)
+System.print(!n)
+
+class Base {
+  construct new(x) { _x = x }
+  construct new() { _x = 1 }
+  x { _x }
+  foo { "base" }
+  greet { "hello" }
+  louder(name) { "hi " + name }
+  static make { Base.new(9) }
+}
+class Sub is Base {
+  construct new(x) {
+    super(x)
+    _y = x * 2
+  }
+  y { _y }
+  foo { super.foo + "-sub" }
+  greet { super.greet }
+  louder(name) { super.louder(name) + "!" }
+}
+var s = Sub.new(4)
+System.print(s.x)
+System.print(s.y)
+System.print(s.foo)
+System.print(s.greet)
+System.print(s.louder("bob"))
+var p = Base.new()
+System.print(p.x)
+System.print(Base.make.x)
+"""),
     ("primitive_builtins", "5\n2\n3\n3\n-2\n-1\ntrue\n123\n5\ntrue\ntrue\ntrue\ntrue\n", r"""
 System.print((-5).abs)
 System.print(2.7.floor)
@@ -289,13 +347,13 @@ System.print(h.get)
 
         diagnostics = [
             ("list", "var xs = [1, 2]", "list literals"),
-            ("inheritance", "class A is B {}", "inheritance"),
+            ("unknown_superclass", "class A is Missing {}", "unknown superclass"),
             ("import", 'import "util"', "modules and import"),
             ("bitwise", "System.print(1 & 2)", "bitwise operators"),
             ("unknown", "System.print(nope)", "unknown variable"),
             ("static_field", "class A { static f() { _x = 1 } }", "static methods"),
             ("this_top", "System.print(this)", "only available inside"),
-            ("property_set", "class A { construct new() { _x = 1 } x { _x } }\nvar a = A.new()\na.x = 2\n", "assignment to properties"),
+            ("property_set_missing", "class A { construct new() { _x = 1 } x { _x } }\nvar a = A.new()\na.x = 2\n", "method not found"),
             ("duplicate_method", "class A { f() {} f() {} }", "duplicate method signature"),
         ]
         for name, source, needle in diagnostics:

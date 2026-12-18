@@ -52,6 +52,16 @@ Supported:
 
 - Classes, scalar instance fields, constructors, getters, instance/static
   methods, overloading by arity, `this`, private `_field` access.
+- Single inheritance (`class Sub is Base`): subclass fields are laid out after
+  inherited fields, instance method/getter lookup walks the parent chain, while
+  static methods and constructors are not inherited. `super(...)`,
+  `super.method(...)`, `super.getter`, and bare `super` are supported.
+- Property setters (`name=(value) { ... }`); `obj.name = value` dispatches the
+  setter and evaluates to the setter's return value.
+- Operator methods for `+ - * / % < <= > >= == !=` and prefix `-`/`!`, with a
+  numeric fast path first and object operator dispatch for non-primitives.
+- Single-line expression-bodied methods (`f(x) { expr }`) return `expr`, as in
+  Wren; multiline method bodies still use explicit `return`.
 - First-class class values in variables (`var cls = Counter`,
   `cls.new(...)`); constructor/static/instance dispatch is resolved at runtime.
 - Module-level `var` variables in top-level code. As in Wren, methods do not
@@ -73,8 +83,8 @@ Supported:
 Explicitly outside this slice:
 
 - Lists, maps, ranges as values, closures/`Fn`, fibers, modules/`import`,
-  foreign classes/methods, inheritance/`super`, operator methods, setters,
-  static fields, string interpolation and bitwise/shift operators.
+  foreign classes/methods, static fields, string interpolation, `is` type
+  tests, index/subscript operators and bitwise/shift operators.
 - VM fallback/deoptimization. A dynamic type or lookup failure terminates with
   a `wren-native: runtime error: ...` diagnostic and exit code 70.
 - Verilog/HLS generation. Use MicroWren for synthesizable programs.
@@ -159,6 +169,8 @@ includes:
 - control flow, strings, `null`, booleans, ternary and output helpers,
 - left-to-right side effects in a method call's arguments,
 - primitive number/string/boolean built-ins,
+- inheritance/super constructors and methods, setters, and binary/prefix
+  operator methods,
 - numeric-specialization guard fallback (`id(7)`, `id("text")`, numeric/string
   `add` through the same method),
 - every differential case repeated under collect-on-every-allocation GC stress,

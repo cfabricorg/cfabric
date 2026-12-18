@@ -47,6 +47,9 @@ static const char *wrn_fn_c(WrnCodegen *g, WMethod *m) {
 static const char *wrn_fast_c(WrnCodegen *g, WMethod *m) {
     return wrng_fmt(g->arena, "wrn_fast_%d", m->id);
 }
+static const char *wrn_init_c(WrnCodegen *g, WMethod *m) {
+    return wrng_fmt(g->arena, "wrn_init_%d", m->id);
+}
 static const char *wrn_local_c(WrnCodegen *g, WLocal *l) {
     return l->is_global ? wrng_fmt(g->arena, "wrn_g%d", l->id)
                         : wrng_fmt(g->arena, "wrn_v%d", l->id);
@@ -103,6 +106,19 @@ static void wrn_emit_runtime(WrnCodegen *g) {
     mb_printf(o, "#define WRN_SYM_CONTAINS %d\n", wrn_sym_id(g->info, "m:contains/1"));
     mb_printf(o, "#define WRN_SYM_STARTSWITH %d\n", wrn_sym_id(g->info, "m:startsWith/1"));
     mb_printf(o, "#define WRN_SYM_ENDSWITH %d\n", wrn_sym_id(g->info, "m:endsWith/1"));
+    mb_printf(o, "#define WRN_SYM_OP_ADD %d\n", wrn_sym_id(g->info, "m:+/1"));
+    mb_printf(o, "#define WRN_SYM_OP_SUB %d\n", wrn_sym_id(g->info, "m:-/1"));
+    mb_printf(o, "#define WRN_SYM_OP_MUL %d\n", wrn_sym_id(g->info, "m:*/1"));
+    mb_printf(o, "#define WRN_SYM_OP_DIV %d\n", wrn_sym_id(g->info, "m://1"));
+    mb_printf(o, "#define WRN_SYM_OP_MOD %d\n", wrn_sym_id(g->info, "m:%/1"));
+    mb_printf(o, "#define WRN_SYM_OP_LT %d\n", wrn_sym_id(g->info, "m:</1"));
+    mb_printf(o, "#define WRN_SYM_OP_GT %d\n", wrn_sym_id(g->info, "m:>/1"));
+    mb_printf(o, "#define WRN_SYM_OP_LE %d\n", wrn_sym_id(g->info, "m:<=/1"));
+    mb_printf(o, "#define WRN_SYM_OP_GE %d\n", wrn_sym_id(g->info, "m:>=/1"));
+    mb_printf(o, "#define WRN_SYM_OP_EQ %d\n", wrn_sym_id(g->info, "m:==/1"));
+    mb_printf(o, "#define WRN_SYM_OP_NE %d\n", wrn_sym_id(g->info, "m:!=/1"));
+    mb_printf(o, "#define WRN_SYM_OP_NEG %d\n", wrn_sym_id(g->info, "m:-/0"));
+    mb_printf(o, "#define WRN_SYM_OP_NOT %d\n", wrn_sym_id(g->info, "m:!/0"));
     mb_puts(o, "\n");
     mb_puts(o,
         "#define WRV_NULL 0\n"
@@ -144,6 +160,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "} WrnMethod;\n\n"
         "struct WrnClass {\n"
         "    const char *name;\n"
+        "    WrnClass *parent;\n"
         "    int nfields;\n"
         "    const WrnMethod *methods;\n"
         "    int nmethods;\n"
@@ -171,6 +188,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    fprintf(stderr, \"wren-native: runtime error: %s\\n\", msg);\n"
         "    exit(70);\n"
         "}\n\n"
+        "static WrnVal wrn_call_op(WrnVal recv, int sym, int argc, WrnVal *args);\n\n"
         "static WrnVal **wrn_gc_globals = 0;\n"
         "static int wrn_gc_nglobals = 0;\n"
         "static WrnVal *wrn_root_slots[WRN_MAX_ROOTS];\n"
@@ -334,25 +352,58 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        wrn_gc_register(&str->gc, WRN_GC_STR, bytes);\n"
         "        WrnVal v = wrn_null(); v.tag = WRV_STR; v.str = str; return v;\n"
         "    }\n"
+        "    if (a.tag == WRV_OBJ || a.tag == WRV_CLASS) {\n"
+        "        WrnVal args[1]; args[0] = b;\n"
+        "        return wrn_call_op(a, WRN_SYM_OP_ADD, 1, args);\n"
+        "    }\n"
         "    wrn_fail(\"operator '+' expects two numbers or two strings\");\n"
         "    return wrn_null();\n"
         "}\n"
-        "static WrnVal wrn_sub_slow(WrnVal a, WrnVal b) { return wrn_num(wrn_as_num(a) - wrn_as_num(b)); }\n"
-        "static WrnVal wrn_mul_slow(WrnVal a, WrnVal b) { return wrn_num(wrn_as_num(a) * wrn_as_num(b)); }\n"
-        "static WrnVal wrn_div_slow(WrnVal a, WrnVal b) { return wrn_num(wrn_as_num(a) / wrn_as_num(b)); }\n"
+        "static WrnVal wrn_sub_slow(WrnVal a, WrnVal b) {\n"
+        "    if (a.tag == WRV_OBJ || a.tag == WRV_CLASS) { WrnVal args[1]; args[0] = b; return wrn_call_op(a, WRN_SYM_OP_SUB, 1, args); }\n"
+        "    return wrn_num(wrn_as_num(a) - wrn_as_num(b));\n"
+        "}\n"
+        "static WrnVal wrn_mul_slow(WrnVal a, WrnVal b) {\n"
+        "    if (a.tag == WRV_OBJ || a.tag == WRV_CLASS) { WrnVal args[1]; args[0] = b; return wrn_call_op(a, WRN_SYM_OP_MUL, 1, args); }\n"
+        "    return wrn_num(wrn_as_num(a) * wrn_as_num(b));\n"
+        "}\n"
+        "static WrnVal wrn_div_slow(WrnVal a, WrnVal b) {\n"
+        "    if (a.tag == WRV_OBJ || a.tag == WRV_CLASS) { WrnVal args[1]; args[0] = b; return wrn_call_op(a, WRN_SYM_OP_DIV, 1, args); }\n"
+        "    return wrn_num(wrn_as_num(a) / wrn_as_num(b));\n"
+        "}\n"
         "static WrnVal wrn_mod_slow(WrnVal a, WrnVal b) {\n"
+        "    if (a.tag == WRV_OBJ || a.tag == WRV_CLASS) { WrnVal args[1]; args[0] = b; return wrn_call_op(a, WRN_SYM_OP_MOD, 1, args); }\n"
         "    double x = wrn_as_num(a), y = wrn_as_num(b);\n"
         "    double q = x / y;\n"
         "    double r = x - (double)(long long)q * y;\n"
         "    return wrn_num(r);\n"
         "}\n"
-        "static WrnVal wrn_neg_slow(WrnVal a) { return wrn_num(-wrn_as_num(a)); }\n"
-        "static WrnVal wrn_not_slow(WrnVal a) { return wrn_bool(!wrn_as_bool(a)); }\n"
-        "static WrnVal wrn_lt_slow(WrnVal a, WrnVal b) { return wrn_bool(wrn_as_num(a) < wrn_as_num(b)); }\n"
-        "static WrnVal wrn_le_slow(WrnVal a, WrnVal b) { return wrn_bool(wrn_as_num(a) <= wrn_as_num(b)); }\n"
-        "static WrnVal wrn_gt_slow(WrnVal a, WrnVal b) { return wrn_bool(wrn_as_num(a) > wrn_as_num(b)); }\n"
-        "static WrnVal wrn_ge_slow(WrnVal a, WrnVal b) { return wrn_bool(wrn_as_num(a) >= wrn_as_num(b)); }\n"
+        "static WrnVal wrn_neg_slow(WrnVal a) {\n"
+        "    if (a.tag == WRV_OBJ || a.tag == WRV_CLASS) return wrn_call_op(a, WRN_SYM_OP_NEG, 0, 0);\n"
+        "    return wrn_num(-wrn_as_num(a));\n"
+        "}\n"
+        "static WrnVal wrn_not_slow(WrnVal a) {\n"
+        "    if (a.tag == WRV_OBJ || a.tag == WRV_CLASS) return wrn_call_op(a, WRN_SYM_OP_NOT, 0, 0);\n"
+        "    return wrn_bool(!wrn_as_bool(a));\n"
+        "}\n"
+        "static WrnVal wrn_lt_slow(WrnVal a, WrnVal b) {\n"
+        "    if (a.tag == WRV_OBJ || a.tag == WRV_CLASS) { WrnVal args[1]; args[0] = b; return wrn_call_op(a, WRN_SYM_OP_LT, 1, args); }\n"
+        "    return wrn_bool(wrn_as_num(a) < wrn_as_num(b));\n"
+        "}\n"
+        "static WrnVal wrn_le_slow(WrnVal a, WrnVal b) {\n"
+        "    if (a.tag == WRV_OBJ || a.tag == WRV_CLASS) { WrnVal args[1]; args[0] = b; return wrn_call_op(a, WRN_SYM_OP_LE, 1, args); }\n"
+        "    return wrn_bool(wrn_as_num(a) <= wrn_as_num(b));\n"
+        "}\n"
+        "static WrnVal wrn_gt_slow(WrnVal a, WrnVal b) {\n"
+        "    if (a.tag == WRV_OBJ || a.tag == WRV_CLASS) { WrnVal args[1]; args[0] = b; return wrn_call_op(a, WRN_SYM_OP_GT, 1, args); }\n"
+        "    return wrn_bool(wrn_as_num(a) > wrn_as_num(b));\n"
+        "}\n"
+        "static WrnVal wrn_ge_slow(WrnVal a, WrnVal b) {\n"
+        "    if (a.tag == WRV_OBJ || a.tag == WRV_CLASS) { WrnVal args[1]; args[0] = b; return wrn_call_op(a, WRN_SYM_OP_GE, 1, args); }\n"
+        "    return wrn_bool(wrn_as_num(a) >= wrn_as_num(b));\n"
+        "}\n"
         "static WrnVal wrn_eq_slow(WrnVal a, WrnVal b) {\n"
+        "    if (a.tag == WRV_OBJ || a.tag == WRV_CLASS) { WrnVal args[1]; args[0] = b; return wrn_call_op(a, WRN_SYM_OP_EQ, 1, args); }\n"
         "    if (a.tag != b.tag) return wrn_bool(0);\n"
         "    switch (a.tag) {\n"
         "        case WRV_NULL: return wrn_bool(1);\n"
@@ -364,7 +415,10 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    }\n"
         "    return wrn_bool(0);\n"
         "}\n"
-        "static WrnVal wrn_ne_slow(WrnVal a, WrnVal b) { return wrn_bool(!wrn_eq_slow(a, b).boolean); }\n"
+        "static WrnVal wrn_ne_slow(WrnVal a, WrnVal b) {\n"
+        "    if (a.tag == WRV_OBJ || a.tag == WRV_CLASS) { WrnVal args[1]; args[0] = b; return wrn_call_op(a, WRN_SYM_OP_NE, 1, args); }\n"
+        "    return wrn_bool(!wrn_eq_slow(a, b).boolean);\n"
+        "}\n"
         "#define wrn_add(a,b) (((a).tag == WRV_NUM && (b).tag == WRV_NUM) ? wrn_num((a).num + (b).num) : wrn_add_slow((a), (b)))\n"
         "#define wrn_sub(a,b) (((a).tag == WRV_NUM && (b).tag == WRV_NUM) ? wrn_num((a).num - (b).num) : wrn_sub_slow((a), (b)))\n"
         "#define wrn_mul(a,b) (((a).tag == WRV_NUM && (b).tag == WRV_NUM) ? wrn_num((a).num * (b).num) : wrn_mul_slow((a), (b)))\n"
@@ -380,13 +434,24 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "#define wrn_ne(a,b) (((a).tag == WRV_NUM && (b).tag == WRV_NUM) ? wrn_bool((a).num != (b).num) : wrn_ne_slow((a), (b)))\n\n"
         "static const WrnMethod *wrn_lookup(WrnClass *cls, int sym, int recv_tag) {\n"
         "    if (!cls) return 0;\n"
-        "    for (int i = 0; i < cls->nmethods; i++) {\n"
-        "        const WrnMethod *m = &cls->methods[i];\n"
-        "        if (m->sym != sym) continue;\n"
-        "        if (recv_tag == WRV_CLASS && (m->kind == WRN_STATIC || m->kind == WRN_CTOR)) return m;\n"
-        "        if (recv_tag == WRV_OBJ && m->kind == WRN_INSTANCE) return m;\n"
+        "    for (WrnClass *k = cls; k; k = k->parent) {\n"
+        "        for (int i = 0; i < k->nmethods; i++) {\n"
+        "            const WrnMethod *m = &k->methods[i];\n"
+        "            if (m->sym != sym) continue;\n"
+        "            if (recv_tag == WRV_CLASS && (m->kind == WRN_STATIC || m->kind == WRN_CTOR)) return m;\n"
+        "            if (recv_tag == WRV_OBJ && m->kind == WRN_INSTANCE) return m;\n"
+        "        }\n"
+        "        if (recv_tag == WRV_CLASS) break;\n"
         "    }\n"
         "    return 0;\n"
+        "}\n\n"
+        "static WrnVal wrn_call_op(WrnVal recv, int sym, int argc, WrnVal *args) {\n"
+        "    WrnClass *cls = 0;\n"
+        "    if (recv.tag == WRV_OBJ && recv.obj) cls = recv.obj->cls;\n"
+        "    else if (recv.tag == WRV_CLASS) cls = recv.cls;\n"
+        "    const WrnMethod *m = wrn_lookup(cls, sym, recv.tag);\n"
+        "    if (!m) wrn_fail(\"operator method not found\");\n"
+        "    return m->fn(recv, argc, args);\n"
         "}\n\n"
         "static WrnVal wrn_builtin_call(WrnVal recv, int sym, int argc, WrnVal *args) {\n"
         "    if (recv.tag == WRV_NUM) {\n"
@@ -509,6 +574,7 @@ static bool wrn_may_ref(WExpr *e) {
         case WE_STRING:
             return true;
         case WE_THIS:
+        case WE_SUPER:
             return true;
         case WE_VAR:
             return e->class_ref == NULL;
@@ -632,6 +698,10 @@ static void wrn_emit_expr(WrnCodegen *g, WExpr *e) {
                 cf_die(0, "wren-native: internal error: unresolved variable");
             }
             break;
+        case WE_SUPER:
+            if (e->method) mb_printf(g->out, "%s(self, 0, 0)", wrn_fn_c(g, e->method));
+            else mb_puts(g->out, "self");
+            break;
         case WE_FIELD:
             mb_printf(g->out, "wrn_field_get(self, %d)", e->field->slot);
             break;
@@ -640,6 +710,18 @@ static void wrn_emit_expr(WrnCodegen *g, WExpr *e) {
             WExpr *target = e->as.assign.target;
             bool compound = e->kind == WE_COMPOUND;
             WBinOp op = e->as.assign.op;
+            if (target->kind == WE_MEMBER) {
+                mb_putc(g->out, '(');
+                int rt = wrn_new_temp_for(g, target->receiver);
+                mb_printf(g->out, "wrn_t%d = ", rt);
+                wrn_emit_expr(g, target->receiver);
+                mb_puts(g->out, ", ");
+                int vt = wrn_emit_temp_assign(g, e->as.assign.value);
+                int ic = wrn_next_ic(g, e->line, e->col);
+                mb_printf(g->out, ", wrn_call_ic(&wrn_ic_pool[%d], wrn_t%d, %d, 1, (WrnVal[]){wrn_t%d}))",
+                          ic, rt, target->native_sym, vt);
+                break;
+            }
             mb_putc(g->out, '(');
             int vt = wrn_emit_temp_assign(g, e->as.assign.value);
             mb_puts(g->out, ", ");
@@ -742,6 +824,30 @@ static void wrn_emit_expr(WrnCodegen *g, WExpr *e) {
                     mb_putc(g->out, '(');
                     int at = wrn_emit_temp_assign(g, e->as.call.args[0]);
                     mb_printf(g->out, ", wrn_print(wrn_t%d, %d))", at, nl);
+                }
+                break;
+            }
+            if (e->call_kind == WCALL_SUPER && e->method &&
+                e->method->kind == WM_CTOR) {
+                if (e->as.call.nargs == 0) {
+                    mb_printf(g->out, "%s(self, 0, 0)", wrn_init_c(g, e->method));
+                } else {
+                    int at[64];
+                    mb_putc(g->out, '(');
+                    for (int i = 0; i < e->as.call.nargs; i++) {
+                        if (i) mb_puts(g->out, ", ");
+                        at[i] = wrn_new_temp_for(g, e->as.call.args[i]);
+                        mb_printf(g->out, "wrn_t%d = ", at[i]);
+                        wrn_emit_expr(g, e->as.call.args[i]);
+                    }
+                    mb_puts(g->out, ", ");
+                    mb_printf(g->out, "%s(self, %d, (WrnVal[]){",
+                              wrn_init_c(g, e->method), e->as.call.nargs);
+                    for (int i = 0; i < e->as.call.nargs; i++) {
+                        if (i) mb_puts(g->out, ", ");
+                        wrn_temp_ref(g, at[i]);
+                    }
+                    mb_puts(g->out, "}))");
                 }
                 break;
             }
@@ -946,9 +1052,12 @@ static void wrn_emit_root_pushes(WrnCodegen *g) {
     }
 }
 
+static void wrn_emit_signature_named(WrnCodegen *g, const char *name) {
+    mb_printf(g->out, "static WrnVal %s(WrnVal self, int argc, WrnVal *argv)", name);
+}
+
 static void wrn_emit_signature(WrnCodegen *g, WMethod *m) {
-    mb_printf(g->out, "static WrnVal %s(WrnVal self, int argc, WrnVal *argv)",
-              wrn_fn_c(g, m));
+    wrn_emit_signature_named(g, wrn_fn_c(g, m));
 }
 
 /* ------------------------------------------- numeric fast-path codegen */
@@ -1293,7 +1402,8 @@ static void wrn_emit_method(WrnCodegen *g, WMethod *m) {
     }
     g->out = saved_out;
 
-    wrn_emit_signature(g, m);
+    const char *body_fn = m->kind == WM_CTOR ? wrn_init_c(g, m) : wrn_fn_c(g, m);
+    wrn_emit_signature_named(g, body_fn);
     mb_puts(g->out, " {\n");
     if (m->native_numeric_fast) {
         mb_puts(g->out, "    if (");
@@ -1319,8 +1429,6 @@ static void wrn_emit_method(WrnCodegen *g, WMethod *m) {
     wrn_emit_root_decls(g);
     wrn_emit_root_pushes(g);
     mb_puts(g->out, "    (void)self; (void)argc; (void)argv;\n");
-    if (m->kind == WM_CTOR)
-        mb_printf(g->out, "    self = wrn_new_obj(&%s);\n", wrn_class_c(g, m->owner));
     for (int i = 0; i < m->nparams; i++) {
         mb_printf(g->out, "    %s = (argc > %d) ? argv[%d] : wrn_null();\n",
                   wrn_local_c(g, m->params[i].local), i, i);
@@ -1333,6 +1441,19 @@ static void wrn_emit_method(WrnCodegen *g, WMethod *m) {
     mb_puts(g->out, "    wrn_root_pop_to(wrn_gc_base);\n");
     mb_puts(g->out, "    return wrn_ret;\n");
     mb_puts(g->out, "}\n\n");
+
+    if (m->kind == WM_CTOR) {
+        mb_printf(g->out, "static WrnVal %s(WrnVal self, int argc, WrnVal *argv) {\n",
+                  wrn_fn_c(g, m));
+        mb_puts(g->out, "    (void)self;\n");
+        mb_printf(g->out, "    WrnVal wrn_obj = wrn_new_obj(&%s);\n", wrn_class_c(g, m->owner));
+        mb_puts(g->out, "    size_t wrn_gc_base = wrn_root_top;\n");
+        mb_puts(g->out, "    wrn_root_push(&wrn_obj);\n");
+        mb_printf(g->out, "    (void)%s(wrn_obj, argc, argv);\n", body_fn);
+        mb_puts(g->out, "    wrn_root_pop_to(wrn_gc_base);\n");
+        mb_puts(g->out, "    return wrn_obj;\n");
+        mb_puts(g->out, "}\n\n");
+    }
 
     mb_free(&body);
     g->current_class = saved_c;
@@ -1357,8 +1478,13 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
     for (int i = 0; i < program->nclasses; i++) {
         WClass *c = program->classes[i];
         for (int j = 0; j < c->nmethods; j++) {
-            wrn_emit_signature(&g, &c->methods[j]);
+            WMethod *m = &c->methods[j];
+            wrn_emit_signature(&g, m);
             mb_puts(out, ";\n");
+            if (m->kind == WM_CTOR) {
+                wrn_emit_signature_named(&g, wrn_init_c(&g, m));
+                mb_puts(out, ";\n");
+            }
         }
         for (int j = 0; j < c->nmethods; j++) {
             if (c->methods[j].native_numeric_fast) {
@@ -1369,6 +1495,9 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
     }
     mb_puts(out, "\n");
 
+    for (int i = 0; i < program->nclasses; i++) {
+        mb_printf(out, "static WrnClass %s;\n", wrn_class_c(&g, program->classes[i]));
+    }
     for (int i = 0; i < program->nclasses; i++) {
         WClass *c = program->classes[i];
         if (c->nmethods > 0) {
@@ -1382,7 +1511,9 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
         }
         mb_printf(out, "static WrnClass %s = {", wrn_class_c(&g, c));
         wrn_c_string(&g, c->name);
-        mb_printf(out, ", %d, ", c->nfields);
+        if (c->parent) mb_printf(out, ", &%s", wrn_class_c(&g, c->parent));
+        else mb_puts(out, ", 0");
+        mb_printf(out, ", %d, ", c->native_total_fields);
         if (c->nmethods > 0) mb_printf(out, "wrn_methods_%d, %d", c->id, c->nmethods);
         else mb_puts(out, "0, 0");
         mb_puts(out, "};\n");

@@ -137,6 +137,7 @@ typedef struct WParam {
 typedef enum {
     WM_METHOD,
     WM_GETTER,
+    WM_SETTER,
     WM_CTOR
 } WMethodKind;
 
@@ -160,6 +161,9 @@ struct WMethod {
 
 struct WClass {
     char *name;
+    char *parent_name;
+    WClass *parent;
+    int native_total_fields;
     int id;
     WMethod *methods;
     int nmethods, capmethods;
@@ -194,7 +198,8 @@ typedef enum {
     WE_UNARY,
     WE_TERNARY,
     WE_MEMBER,
-    WE_CALL
+    WE_CALL,
+    WE_SUPER
 } WExprKind;
 
 typedef enum {
@@ -203,7 +208,8 @@ typedef enum {
     WCALL_STATIC,
     WCALL_CTOR,
     WCALL_PRINT,
-    WCALL_WRITE
+    WCALL_WRITE,
+    WCALL_SUPER
 } WCallKind;
 
 struct WExpr {
@@ -372,6 +378,7 @@ typedef struct WParser {
     int pos;
     WClass *current_class;
     int loop_depth;
+    bool native_mode;    /* profile-aware parsing for --lang=wren-native */
 } WParser;
 
 /* --------------------------------------------------------------- sema --- */
@@ -409,6 +416,7 @@ typedef struct WCodegen {
 
 /* Internal entry points. */
 static void w_lex(const char *src, WArena *arena, WToken **out_tokens, int *out_count);
+static WProgram *w_parse_mode(const char *src, WArena *arena, bool native_mode);
 static WProgram *w_parse(const char *src, WArena *arena);
 #ifndef CF_WREN_NATIVE_ONLY
 static void w_analyze(WProgram *program, WArena *arena);
