@@ -14,7 +14,7 @@
 #include <sys/stat.h>
 
 enum {
-    HF_CALL, HF_ABS_WORD, HF_ABS_PAIR, HF_ABS_MOVW, HF_TLS_ADDR
+    HF_CALL, HF_ABS_WORD, HF_ABS_PAIR, HF_ABS_MOVW
 };
 enum { H_CODE = 0, H_DATA = 1, H_STR = 2, H_EXT = 3, H_TLS = 4 };
 
@@ -198,6 +198,7 @@ static int h32_snapshot(H32Agg *agg) {
     uint32_t data_base = h32append(&agg->data, &agg->data_len, &agg->data_cap,
                                    xd.buf, xd.size);
 
+    uint32_t first_fix = agg->nfix;
     int arch = g_cf.target_arch;
     if (arch == ARCH_ARM32) {
         for (uint32_t i = 0; i < cf_arm32_fixup_count(); i++) {
@@ -229,14 +230,9 @@ static int h32_snapshot(H32Agg *agg) {
             case CF_ARM32_FIX_OBJ_EXTERN:
                 h32_addfix_ext(agg, o, HF_ABS_MOVW, target, &g_cf.externs[target]);
                 break;
-            case CF_ARM32_FIX_OBJ_TLS: {
-                char nm[64];
-                const GlobalVar *gv = &g_cf.globals[target];
-                if (gv->is_static) snprintf(nm, sizeof(nm), "cf.local.data.%u", target);
-                else snprintf(nm, sizeof(nm), "%s", gv->name);
-                h32_addfix(agg, o, HF_TLS_ADDR, H_TLS, target, 0, h32strdup(nm));
+            case CF_ARM32_FIX_OBJ_TLS:
+                h32_addfix(agg, o, HF_ABS_WORD, H_TLS, target, 0, NULL);
                 break;
-            }
             default: break;
             }
         }
@@ -271,14 +267,9 @@ static int h32_snapshot(H32Agg *agg) {
                 h32_addfix(agg, o, HF_ABS_PAIR, H_CODE,
                            code_base + g_cf.cores[target].jit_offset, 0, NULL);
                 break;
-            case CF_RV32_FIX_OBJ_TLS: {
-                char nm[64];
-                const GlobalVar *gv = &g_cf.globals[target];
-                if (gv->is_static) snprintf(nm, sizeof(nm), "cf.local.data.%u", target);
-                else snprintf(nm, sizeof(nm), "%s", gv->name);
-                h32_addfix(agg, o, HF_TLS_ADDR, H_TLS, target, 0, h32strdup(nm));
+            case CF_RV32_FIX_OBJ_TLS:
+                h32_addfix(agg, o, HF_ABS_PAIR, H_TLS, target, 0, NULL);
                 break;
-            }
             default: break;
             }
         }
@@ -463,15 +454,16 @@ static int h32_snapshot(H32Agg *agg) {
         if (!var->replacement && var->thread_local && var->data_off + var->byte_size > tls_size)
             tls_size = var->data_off + var->byte_size;
     }
+    uint32_t tls_base = h32align(agg->tls_size, 16);
     if (tls_size) {
-        uint32_t cap = agg->tls_size + tls_size;
+        uint32_t cap = tls_base + tls_size;
         uint8_t *t = realloc(agg->tls, cap);
         if (!t) cf_die(0, "cannot allocate ELF32 TLS template");
         agg->tls = t;
-        memset(agg->tls + agg->tls_size, 0, tls_size);
+        memset(agg->tls + agg->tls_size, 0, cap - agg->tls_size);
         if (xd.tls && xd.tls_size)
-            memcpy(agg->tls + agg->tls_size, xd.tls, xd.tls_size < tls_size ? xd.tls_size : tls_size);
-        agg->tls_size += tls_size;
+            memcpy(agg->tls + tls_base, xd.tls, xd.tls_size < tls_size ? xd.tls_size : tls_size);
+        agg->tls_size = cap;
     }
     free(xd.tls);
     free(xd.buf); free(xd.ptrs);
@@ -493,19 +485,28 @@ static int h32_snapshot(H32Agg *agg) {
             agg->inits[agg->ninits++] = s.offset;
         }
     }
+    /* Preserve this unit's TLS symbol identity even when another unit
+     * uses the same local name or global index. */
+    uint32_t *global_sym = calloc(g_cf.global_count ? g_cf.global_count : 1, sizeof(*global_sym));
+    if (!global_sym) cf_die(0, "cannot allocate ELF32 symbol map");
     for (uint32_t i = 0; i < g_cf.global_count; i++) {
         const GlobalVar *var = &g_cf.globals[i];
         if (var->replacement) continue;
+        global_sym[i] = agg->nsym;
         H32Sym s; memset(&s, 0, sizeof(s));
         if (var->is_static) { char local[48]; snprintf(local, sizeof(local), "cf.local.data.%u", i); s.name = h32strdup(local); }
         else s.name = h32strdup(var->name);
         s.is_static = var->is_static ? 1 : 0;
         s.is_export = (!var->is_static && !strstr(s.name, "__cf_")) ? 1 : 0;
         s.is_tls = var->thread_local ? 1 : 0;
-        s.offset = var->thread_local ? var->data_off : data_base + var->data_off;
+        s.offset = var->thread_local ? tls_base + var->data_off : data_base + var->data_off;
         agg->sym = h32grow(agg->sym, &agg->sym_cap, agg->nsym + 1, sizeof(*agg->sym));
         agg->sym[agg->nsym++] = s;
     }
+    for (uint32_t i = first_fix; i < agg->nfix; i++)
+        if (agg->fix[i].space == H_TLS)
+            agg->fix[i].target = global_sym[cf_global_definition(agg->fix[i].target)];
+    free(global_sym);
     return 0;
 }
 
@@ -775,7 +776,7 @@ static uint32_t h32_thunk_size(void) {
     }
 }
 
-typedef struct { char name[CF_IDENT_SIZE]; uint32_t is_code, offset; } H32Export;
+typedef struct { char name[CF_IDENT_SIZE]; uint32_t is_code, offset, sym; } H32Export;
 static int h32_export_cmp(const void *a, const void *b) {
     return strcmp(((const H32Export *)a)->name, ((const H32Export *)b)->name);
 }
@@ -810,7 +811,7 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
     int arch = g_cf.target_arch;
     uint32_t ntls_fix = 0, ntls_syms = 0;
     for (uint32_t i = 0; i < agg->nfix; i++)
-        if (agg->fix[i].kind == HF_TLS_ADDR) agg->fix[i].tls_slot = ntls_fix++;
+        if (agg->fix[i].space == H_TLS) agg->fix[i].tls_slot = ntls_fix++;
     for (uint32_t i = 0; i < agg->nsym; i++)
         if (agg->sym[i].is_tls) ntls_syms++;
     bool has_tls = agg->tls_size != 0 || ntls_syms != 0;
@@ -877,6 +878,8 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
             snprintf(exports[nexports].name, sizeof(exports[nexports].name), "%s", nm);
             exports[nexports].is_code = agg->sym[i].is_code;
             exports[nexports].offset = agg->sym[i].offset;
+            exports[nexports].sym = i;
+            if (agg->sym[i].is_tls) ntls_syms--; /* already in exports */
             nexports++;
         }
         qsort(exports, nexports, sizeof(*exports), h32_export_cmp);
@@ -967,14 +970,14 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
     uint32_t got_size = nimp * 4u;
     for (uint32_t i = 0; i < nimp; i++) {
         im[i].thunk_off = thunk_off + i * tsize;
-        im[i].got_off = got_off + i * 4u;
+        im[i].got_off = i * 4u;
     }
     uint32_t tls_got_off = h32align(got_off + got_size, 4);
     uint32_t tls_got_size = ntls_fix * 4u;
     uint32_t dynamic_rel = h32align(tls_got_off + tls_got_size, 4);
     uint32_t ndyn = shared ? 12u : 10u;
     uint32_t dynamic_size = ndyn * 8u;
-    uint32_t tls_file_rel = h32align(dynamic_rel + dynamic_size, 4);
+    uint32_t tls_file_rel = h32align(dynamic_rel + dynamic_size, has_tls ? 16u : 4u);
     uint32_t tls_file_off = data_off + tls_file_rel;
     uint32_t rw_file_size = tls_file_rel + agg->tls_size;
     uint32_t rw_memsz = h32align(rw_file_size, 0x1000u);
@@ -1066,9 +1069,12 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
     uint32_t tls_dyn_base = 1 + nimp + nexports;
     uint32_t *tls_dynidx = calloc(agg->nsym ? agg->nsym : 1, sizeof(*tls_dynidx));
     if (!tls_dynidx) cf_die(0, "out of memory");
+    for (uint32_t i = 0; i < nexports; i++)
+        if (agg->sym[exports[i].sym].is_tls)
+            tls_dynidx[exports[i].sym] = 1u + nimp + i;
     uint32_t tls_pos = 0;
     for (uint32_t i = 0; i < agg->nsym; i++)
-        if (agg->sym[i].is_tls) tls_dynidx[i] = tls_dyn_base + tls_pos++;
+        if (agg->sym[i].is_tls && !tls_dynidx[i]) tls_dynidx[i] = tls_dyn_base + tls_pos++;
     uint32_t local_next = tls_dyn_base + ntls_syms;
     uint32_t rel_next = 0;
     uint8_t *relbase = file + rela_off;
@@ -1081,41 +1087,18 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
         for (uint32_t i = 0; i < nimp; i++)
             ADD_REL((uint32_t)(got_va + im[i].got_off), i + 1u, h32_glob_dat_type(), 0);
     }
-    if (ntls_fix) {
-        for (uint32_t i = 0; i < agg->nfix; i++) {
-            H32Fix *f = &agg->fix[i];
-            if (f->kind != HF_TLS_ADDR) continue;
-            uint32_t sid = UINT32_MAX;
-            for (uint32_t k = 0; k < agg->nsym; k++)
-                if (agg->sym[k].is_tls && !strcmp(agg->sym[k].name, f->name)) { sid = k; break; }
-            if (sid == UINT32_MAX) {
-                fprintf(stderr, "cfabric: missing TLS symbol '%s'\n", f->name ? f->name : "?");
-                free(tls_dynidx); return 1;
-            }
-            f->target = sid;
-            if (shared)
-                ADD_REL((uint32_t)(tls_got_va + f->tls_slot * 4u), tls_dynidx[sid],
-                        arch == ARCH_RV32 ? 3u : 19u, 0);
-        }
-    }
-
-    /* Absolute fixups. */
+    /* R_RISCV_TLS_TPREL32 or R_ARM_TLS_TPOFF32. */
+    uint32_t tls_type = arch == ARCH_RV32 ? 10u : 19u;
+    /* Absolute fixups. Use the same literal or instruction pair as an
+     * ordinary address, but point it at the TP-relative GOT slot. */
     for (uint32_t i = 0; i < agg->nfix; i++) {
         H32Fix *f = &agg->fix[i];
         if (f->kind == HF_CALL) continue;
-        if (f->kind == HF_TLS_ADDR) {
-            uint32_t slot_va = (uint32_t)(tls_got_va + f->tls_slot * 4u);
-            if (!shared) {
-                h32_patch_abs(arch, text, f->off, slot_va, HF_ABS_WORD);
-            } else {
-                uint32_t sym = h32_local_sym(file, dynsym_off, local_next++, slot_va);
-                h32put32(text + f->off, 0);
-                ADD_REL((uint32_t)(text_va + f->off), sym, 2u, 0);
-            }
-            continue;
-        }
         uint32_t val;
-        if (f->space == H_CODE) val = (uint32_t)(text_va + f->target);
+        if (f->space == H_TLS) {
+            val = (uint32_t)(tls_got_va + f->tls_slot * 4u);
+            if (shared) ADD_REL(val, tls_dynidx[f->target], tls_type, 0);
+        } else if (f->space == H_CODE) val = (uint32_t)(text_va + f->target);
         else if (f->space == H_DATA) val = (uint32_t)(rw_va + f->target);
         else if (f->space == H_STR) val = (uint32_t)(const_va + f->target);
         else val = (uint32_t)(text_va + im[f->target].thunk_off);
@@ -1262,13 +1245,15 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
     for (uint32_t i = 0; i < nexports; i++) {
         uint8_t *s = file + dynsym_off + (1u + nimp + i) * 16u;
         h32e32(s, exp_name_off[i]);
-        s[12] = (uint8_t)(0x10 | (exports[i].is_code ? 2 : 1));
+        bool tls = agg->sym[exports[i].sym].is_tls;
+        s[12] = (uint8_t)(0x10 | (tls ? 6 : exports[i].is_code ? 2 : 1));
         h32e16(s + 14, 1);
-        h32e32(s + 4, (uint32_t)(exports[i].is_code ? text_va + exports[i].offset
-                                                    : rw_va + exports[i].offset));
+        uint32_t val = exports[i].offset;
+        if (!tls) val += (uint32_t)(exports[i].is_code ? text_va : rw_va);
+        h32e32(s + 4, val);
     }
     for (uint32_t i = 0; i < agg->nsym; i++) {
-        if (!agg->sym[i].is_tls) continue;
+        if (tls_dynidx[i] < tls_dyn_base) continue;
         uint8_t *s = file + dynsym_off + tls_dynidx[i] * 16u;
         h32e32(s, 0);
         h32e32(s + 4, agg->sym[i].offset);
@@ -1306,11 +1291,10 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
         }
         for (uint32_t i = 0; i < agg->nfix; i++) {
             H32Fix *f = &agg->fix[i];
-            if (f->kind != HF_TLS_ADDR) continue;
+            if (f->space != H_TLS) continue;
             uint8_t *r = file + rela_off + (nimp + f->tls_slot) * 12u;
             h32e32(r, (uint32_t)(tls_got_va + f->tls_slot * 4u));
-            h32e32(r + 4, (tls_dynidx[f->target] << 8) |
-                                 (arch == ARCH_RV32 ? 3u : 19u));
+            h32e32(r + 4, (tls_dynidx[f->target] << 8) | tls_type);
             h32e32(r + 8, 0);
         }
     }

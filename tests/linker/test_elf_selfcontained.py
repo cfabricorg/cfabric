@@ -111,7 +111,7 @@ int h(void) { return slot + slot; }
 
 
 def check_elf32_tls():
-    """Hosted ARM32/RV32 ELF32 TLS templates and TP-relative GOT relocations."""
+    """Hosted ARM32/RV32/i386 ELF32 TLS templates and TP-relative GOT relocations."""
     source = r"""
 _Thread_local int t = 5;
 static _Thread_local int z;
@@ -122,12 +122,18 @@ int main(void) { t += 3; z = 4; return t == 8 && z == 4 ? 0 : 1; }
         src = os.path.join(td, "tls.c")
         with open(src, "w") as f:
             f.write(source)
+        other = os.path.join(td, "other.c")
+        with open(other, "w") as f:
+            # Same local index and name as z in the first unit.
+            f.write("__thread int u = 9; static __thread int z = 13; "
+                    "int sum(void) { return u + z; }")
         for target, machine, reltype in (("armv7-linux", 40, 19),
-                                         ("riscv32-linux", 243, 3),
+                                         ("riscv32-linux", 243, 10),
                                          ("i386-linux", 3, 14)):
-            for mode, args in (("exe", ["--exe"]), ("shared", ["-shared"])):
+            for mode, args in (("exe", ["--exe", src]), ("shared", ["-shared", src]),
+                               ("multi", ["--link", "-shared", src, other])):
                 out = os.path.join(td, f"{target}-{mode}")
-                r = subprocess.run([CF, "--target=" + target] + args + ["-o", out, src],
+                r = subprocess.run([CF, "--target=" + target] + ["-o", out] + args,
                                    env=env, capture_output=True, text=True)
                 assert r.returncode == 0, (target, mode, r.stderr)
                 b = open(out, "rb").read()
@@ -161,21 +167,43 @@ int main(void) { t += 3; z = 4; return t == 8 && z == 4 ? 0 : 1; }
                         break
                     tags[tag] = val
                 # Executables use 12-byte RELA; ARM shared uses REL (8), RV32 RELA (12).
-                rela = True
-                if mode == "shared" and machine in (40, 3):
-                    rela = False
+                if mode != "exe" and machine in (40, 3):
                     rel_off, rel_sz = tags[17], tags[18]
                     stride = tags.get(19, 8) or 8
                 else:
                     rel_off, rel_sz = tags[7], tags[8]
                     stride = tags.get(9, 12) or 12
-                found = False
+                relocs, slots, values, names = set(), set(), set(), set()
                 for pos in range(0, rel_sz, stride):
-                    r_offset, r_info = struct.unpack_from("<II", b, v2o(rel_off) + pos)
-                    if (r_info & 0xff) == reltype and (r_info >> 8) != 0:
-                        found = True
-                        break
-                assert found, (target, mode, tags)
+                    addr, info = struct.unpack_from("<II", b, v2o(rel_off) + pos)
+                    assert addr not in relocs, (target, mode, "overlapping relocations", hex(addr))
+                    relocs.add(addr)
+                    if (info & 0xff) != reltype:
+                        continue
+                    slots.add(addr)
+                    sym = v2o(tags[6]) + (info >> 8) * 16
+                    name, offset, _, kind = struct.unpack_from("<IIIB", b, sym)
+                    assert kind & 15 == 6 and offset + 4 <= tls[2], (target, mode, kind, offset)
+                    values.add(struct.unpack_from("<I", b, tls[0] + offset)[0])
+                    if kind == 0x16:  # STB_GLOBAL | STT_TLS
+                        names.add(b[v2o(tags[5]) + name:].split(b"\0", 1)[0])
+                assert values == ({5, 0, 9, 13} if mode == "multi" else {5, 0}), (target, mode, values)
+                if mode != "exe":
+                    assert names == ({b"t", b"u"} if mode == "multi" else {b"t"}), names
+                if machine == 243:
+                    # Each mv a0,tp must be followed by LUI/ADDI or AUIPC/ADDI
+                    # that actually addresses one of the relocated GOT slots.
+                    used = set()
+                    off, va, size = loads[0]
+                    for pos in range(off, off + size - 15, 4):
+                        mv, hi, lo, lw = struct.unpack_from("<IIII", b, pos)
+                        if mv != 0x20513 or lw != 0x5a583:
+                            continue
+                        assert hi & 0xfff == (0x5b7 if mode == "exe" else 0x597)
+                        assert lo & 0xfffff == 0x58593
+                        pc = 0 if mode == "exe" else va + pos - off + 4
+                        used.add(pc + (hi & ~0xfff) + (lo >> 20) - ((lo >> 31) << 12))
+                    assert used == slots, (mode, used, slots)
 
 
 def check_elf32_hosted():

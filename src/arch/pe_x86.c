@@ -238,6 +238,7 @@ static int xg_snapshot_unit(X86Agg *agg) {
     uint32_t data_base = xg_append(&agg->data, &agg->data_len, &agg->data_cap,
                                    xd.buf, xd.size);
 
+    uint32_t first_fix = agg->nfix;
     /* Snapshot fixups. Intra-core label branches were already patched in the
      * backend copy, so they need no relocation record. */
     for (uint32_t i = 0; i < cf_x86_fixup_count(); i++) {
@@ -268,15 +269,10 @@ static int xg_snapshot_unit(X86Agg *agg) {
             rec.kind = XF_IMG_ABS_CODE;
             rec.target = code_base + cf_x86_label_offset(target);
             break;
-        case CF_X86_FIX_ABS_TLS: {
-            char nm[64];
-            const GlobalVar *gv = &g_cf.globals[target];
-            if (gv->is_static) snprintf(nm, sizeof(nm), "cf.local.data.%u", target);
-            else snprintf(nm, sizeof(nm), "%s", gv->name);
+        case CF_X86_FIX_ABS_TLS:
             rec.kind = XF_IMG_ABS_TLS;
-            rec.name = xg_strdup(nm);
+            rec.target = target;
             break;
-        }
         case CF_X86_FIX_EXTERN_REL32:
         case CF_X86_FIX_ABS_EXTERN: {
             if (target >= g_cf.extern_count) {
@@ -342,16 +338,16 @@ static int xg_snapshot_unit(X86Agg *agg) {
         if (!var->replacement && var->thread_local && var->data_off + var->byte_size > tls_size)
             tls_size = var->data_off + var->byte_size;
     }
-    uint32_t tls_base = agg->tls_size;
+    uint32_t tls_base = cf_target_windows() ? agg->tls_size : xg_align(agg->tls_size, 16);
     if (tls_size) {
-        uint32_t cap = agg->tls_size + tls_size;
+        uint32_t cap = tls_base + tls_size;
         uint8_t *t = realloc(agg->tls, cap);
         if (!t) cf_die(0, "cannot allocate IA-32 TLS template");
         agg->tls = t;
-        memset(agg->tls + agg->tls_size, 0, tls_size);
+        memset(agg->tls + agg->tls_size, 0, cap - agg->tls_size);
         if (xd.tls && xd.tls_size)
-            memcpy(agg->tls + agg->tls_size, xd.tls, xd.tls_size < tls_size ? xd.tls_size : tls_size);
-        agg->tls_size += tls_size;
+            memcpy(agg->tls + tls_base, xd.tls, xd.tls_size < tls_size ? xd.tls_size : tls_size);
+        agg->tls_size = cap;
     }
     free(xd.tls); free(xd.buf); free(xd.ptrs);
 
@@ -381,9 +377,14 @@ static int xg_snapshot_unit(X86Agg *agg) {
             agg->inits[agg->ninits++] = sym.offset;
         }
     }
+    /* Preserve this unit's TLS symbol identity even when another unit
+     * uses the same local name or global index. */
+    uint32_t *global_sym = calloc(g_cf.global_count ? g_cf.global_count : 1, sizeof(*global_sym));
+    if (!global_sym) cf_die(0, "cannot allocate ELF32 symbol map");
     for (uint32_t i = 0; i < g_cf.global_count; i++) {
         const GlobalVar *var = &g_cf.globals[i];
         if (var->replacement) continue;
+        global_sym[i] = agg->nsym;
         X86Sym sym = {0};
         if (!var->is_static) sym.name = xg_strdup(var->name);
         else {
@@ -399,6 +400,10 @@ static int xg_snapshot_unit(X86Agg *agg) {
         agg->sym = xgrow(agg->sym, &agg->sym_cap, agg->nsym + 1, sizeof(*agg->sym));
         agg->sym[agg->nsym++] = sym;
     }
+    for (uint32_t i = first_fix; i < agg->nfix; i++)
+        if (agg->fix[i].kind == XF_IMG_ABS_TLS)
+            agg->fix[i].target = global_sym[cf_global_definition(agg->fix[i].target)];
+    free(global_sym);
     return 0;
 }
 
@@ -442,7 +447,7 @@ static uint32_t xg_imp_add(X86ImportSet *im, const char *src, bool is_var) {
     return id;
 }
 
-typedef struct { char name[CF_IDENT_SIZE]; uint32_t is_code, offset; } X86Export;
+typedef struct { char name[CF_IDENT_SIZE]; uint32_t is_code, offset, sym; } X86Export;
 
 static int xg_export_cmp(const void *a, const void *b) {
     return strcmp(((const X86Export *)a)->name, ((const X86Export *)b)->name);
@@ -1357,6 +1362,8 @@ static int xg_elf32_write(X86Agg *agg, const char *path, bool shared, const char
             snprintf(exports[nexports].name, sizeof(exports[nexports].name), "%s", nm);
             exports[nexports].is_code = agg->sym[i].is_code;
             exports[nexports].offset = agg->sym[i].offset;
+            exports[nexports].sym = i;
+            if (agg->sym[i].is_tls) ntls_syms--; /* already in exports */
             nexports++;
         }
         qsort(exports, nexports, sizeof(*exports), xg_export_cmp);
@@ -1440,7 +1447,7 @@ static int xg_elf32_write(X86Agg *agg, const char *path, bool shared, const char
     uint32_t dynamic_rel = xg_align(tls_got_off + tls_got_size, 4);
     uint32_t ndyn = shared ? 12u : 10u;
     uint32_t dynamic_size = ndyn * 8u;
-    uint32_t tls_file_rel = xg_align(dynamic_rel + dynamic_size, 4);
+    uint32_t tls_file_rel = xg_align(dynamic_rel + dynamic_size, has_tls ? 16u : 4u);
     uint32_t tls_file_off = data_off + tls_file_rel;
     uint32_t rw_file_size = tls_file_rel + agg->tls_size;
     uint32_t rw_memsz = xg_align(rw_file_size, X86_PE_SECTION);
@@ -1458,20 +1465,16 @@ static int xg_elf32_write(X86Agg *agg, const char *path, bool shared, const char
     uint32_t *tls_dynidx = calloc(agg->nsym ? agg->nsym : 1, sizeof(*tls_dynidx));
     if (!tls_dynidx) cf_die(0, "out of memory");
     uint32_t tls_dyn_base = 1 + nimp + nexports;
+    for (uint32_t i = 0; i < nexports; i++)
+        if (agg->sym[exports[i].sym].is_tls)
+            tls_dynidx[exports[i].sym] = 1u + nimp + i;
     uint32_t tls_pos = 0;
     for (uint32_t i = 0; i < agg->nsym; i++)
-        if (agg->sym[i].is_tls) tls_dynidx[i] = tls_dyn_base + tls_pos++;
+        if (agg->sym[i].is_tls && !tls_dynidx[i]) tls_dynidx[i] = tls_dyn_base + tls_pos++;
     for (uint32_t i = 0; i < agg->nfix; i++) {
         X86FixRec *f = &agg->fix[i];
         if (f->kind != XF_IMG_ABS_TLS) continue;
-        uint32_t sid = UINT32_MAX;
-        for (uint32_t k = 0; k < agg->nsym; k++)
-            if (agg->sym[k].is_tls && f->name && !strcmp(agg->sym[k].name, f->name)) { sid = k; break; }
-        if (sid == UINT32_MAX) {
-            fprintf(stderr, "cfabric: missing IA-32 TLS symbol '%s'\n", f->name ? f->name : "?");
-            free(tls_dynidx); free(im); free(exports); return 1;
-        }
-        f->target = tls_dynidx[sid];
+        f->target = tls_dynidx[f->target];
     }
     uint8_t *file = calloc((size_t)file_size, 1);
     if (!file) cf_die(0, "out of memory");
@@ -1484,10 +1487,10 @@ static int xg_elf32_write(X86Agg *agg, const char *path, bool shared, const char
 
     for (uint32_t i = 0; i < nimp; i++) {
         im[i].thunk_off = thunk_off + i * 6u;
-        im[i].got_off = got_off + i * 4u;
+        im[i].got_off = i * 4u;
         uint8_t *t = file + text_off + im[i].thunk_off;
         t[0] = 0xFF; t[1] = 0x25;
-        xg_put32(t + 2, (uint32_t)(rw_va + im[i].got_off));
+        xg_put32(t + 2, (uint32_t)(got_va + im[i].got_off));
     }
     for (uint32_t i = 0; i < agg->nfix; i++) {
         X86FixRec *f = &agg->fix[i];
@@ -1575,14 +1578,15 @@ static int xg_elf32_write(X86Agg *agg, const char *path, bool shared, const char
     for (uint32_t i = 0; i < nexports; i++) {
         uint8_t *s = file + dynsym_off + (1u + nimp + i) * 16u;
         xg_put32(s, exp_name_off[i]);
-        s[12] = (uint8_t)(0x10 | (exports[i].is_code ? 2 : 1));
+        bool tls = agg->sym[exports[i].sym].is_tls;
+        s[12] = (uint8_t)(0x10 | (tls ? 6 : exports[i].is_code ? 2 : 1));
         xg_put16(s + 14, 1);
-        uint32_t val = exports[i].is_code ? (uint32_t)(text_va + exports[i].offset)
-                                          : (uint32_t)(rw_va + exports[i].offset);
+        uint32_t val = exports[i].offset;
+        if (!tls) val += (uint32_t)(exports[i].is_code ? text_va : rw_va);
         xg_put32(s + 4, val);
     }
     for (uint32_t i = 0; i < agg->nsym; i++) {
-        if (!agg->sym[i].is_tls) continue;
+        if (tls_dynidx[i] < tls_dyn_base) continue;
         uint8_t *s = file + dynsym_off + tls_dynidx[i] * 16u;
         xg_put32(s, 0);
         xg_put32(s + 4, agg->sym[i].offset);
