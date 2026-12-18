@@ -64,7 +64,7 @@ available natively on this host (see below).
   variadic definitions read it from `overflow_arg_area`. Covered by
   `tests/programs/45_long_double.c` and the native interop test in
   `tests/integration/test_tooling.py`.
-- **Windows x64 cross-target** (PE32+/COFF), unchanged.
+- **Windows x64 cross-target** (PE32+/COFF): executables now emit `.tls` and a PE32+ TLS directory, access TLS through `GS:[0x58]`, and are tested under Wine. Cross-module/extern TLS, PE32 (x86) and arm64 PE TLS remain unsupported.
 - **Compile speed**: 0.55 ms pipeline geomean over 46 programs, 2.3x faster
   than TinyCC and 31x faster than GCC `-O2` on this host (see
   `docs/performance.md`).

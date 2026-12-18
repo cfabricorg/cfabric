@@ -606,6 +606,46 @@ def main():
                 run_vm("armv7", arootfs, akernel, ("sh 9 13 42 11", "EXIT=0"))
                 print(f"  [PASS] ARM32 {label} under QEMU Linux")
 
+            # ARM32 hosted TLS: pthread isolation, shared-library dlopen TLS.
+            atls = os.path.join(td, "arm_tls.c")
+            atls_lib = os.path.join(td, "arm_tls_lib.c")
+            atls_cli = os.path.join(td, "arm_tls_cli.c")
+            with open(atls, "w") as f:
+                f.write(
+                    "#include <pthread.h>\n#include <stdio.h>\n"
+                    "__thread int t = 5;\n"
+                    "static int bump(void) { static _Thread_local int l = 30; return ++l; }\n"
+                    "static void *worker(void *a) { (void)a; if (t != 5) return (void *)1; "
+                    "t = 9; return (void *)(long)t; }\n"
+                    "int main(void) { pthread_t th; void *r; t = 7; int a = bump(), b = bump(); "
+                    "if (pthread_create(&th, 0, worker, 0) || pthread_join(th, &r)) return 1; "
+                    "printf(\"armtls %d %ld %d %d\\n\", t, (long)r, a, b); "
+                    "return t != 7 || (long)r != 9 || a != 31 || b != 32; }\n")
+            r = subprocess.run([CF, "--target=armv7-linux", "--exe", "-o",
+                                os.path.join(arootfs, "app"), atls], env=env,
+                               capture_output=True, text=True)
+            assert r.returncode == 0, r.stderr
+            run_vm("armv7", arootfs, akernel, ("armtls 7 9 31 32", "EXIT=0"))
+            with open(atls_lib, "w") as f:
+                f.write("__thread int lt = 6; static __thread int lz = 2; "
+                        "int bump(void) { lt += 2; lz += 1; return lt + lz; }\n")
+            with open(atls_cli, "w") as f:
+                f.write("#include <stdio.h>\nextern void *dlopen(const char *, int);\n"
+                        "extern void *dlsym(void *, const char *);\n"
+                        "int main(void) { void *h = dlopen(\"/sh.so\", 2); if (!h) return 1; "
+                        "int (*b)(void) = (int (*)(void))dlsym(h, \"bump\"); if (!b) return 2; "
+                        "printf(\"armtls sh %d %d\\n\", b(), b()); return 0; }\n")
+            r = subprocess.run([CF, "--target=armv7-linux", "-shared", "-o",
+                                os.path.join(arootfs, "sh.so"), atls_lib], env=env,
+                               capture_output=True, text=True)
+            assert r.returncode == 0, r.stderr
+            r = subprocess.run([CF, "--target=armv7-linux", "--exe", "-o",
+                                os.path.join(arootfs, "app"), atls_cli], env=env,
+                               capture_output=True, text=True)
+            assert r.returncode == 0, r.stderr
+            run_vm("armv7", arootfs, akernel, ("armtls sh 11 14", "EXIT=0"))
+            print("  [PASS] ARM32 hosted TLS (pthread isolation and dlopen shared TLS)")
+
             # RV64 hosted ELF64 executable, multi-TU, and shared libraries.
             _, rkernel, rrootfs = prepare("riscv64")
             for label, cmd, expected in (

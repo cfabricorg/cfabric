@@ -22,6 +22,31 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **TLS completion and cross-format parity**:
+  - Deduplicated GOT `tls_index`/TLSDESC descriptor pairs per symbol in
+    x86-64 ELF images and RV64 links (AArch64 already shared them), with a
+    structural dedup test.
+  - Extended the optional BSD QEMU suite with compiler TLSDESC shared/exe/client
+    artifacts for FreeBSD/NetBSD, added fast unit tests for the BSD VM helpers
+    (gzip/deb/firmware cache/FAT16/retry), configurable DragonFly boot retries,
+    and native AArch64/RV64 JIT TLS coverage (including extern `errno` on
+    Linux).
+  - Self-contained Mach-O arm64 executables and dylibs now emit
+    `__thread_vars`/`__thread_data` TLV templates, per-thread export-trie
+    flags, `MH_HAS_TLV_DESCRIPTORS`, dyld `__tlv_bootstrap` binds and TLVP
+    address fixups; tested with pthread isolation, dylibs and multi-TU links.
+  - Hosted ELF32 ARMv7/RV32 executables and shared libraries now emit PT_TLS,
+    `STT_TLS` symbols, per-TLS GOT slots and ARM `R_ARM_TLS_TPOFF32` /
+    RISC-V `R_RISCV_TLS_TPREL32` dynamic relocations; ARMv7 is runtime-tested
+    in QEMU (including pthreads and `dlopen` shared TLS), with RV32
+    structurally tested.
+  - Windows x64 PE32+ executables now emit `.tls`/TLS-directory metadata and
+    access TLS through the TEB pointer at `GS:[0x58]`; Wine tests cover
+    initialization and local thread-local variables.
+  - Remaining limits are documented: i386 hosted TLS and non-x64 PE TLS,
+    x86-64 Mach-O TLS, and CFabric `-mtls-dialect=desc` codegen are not
+    implemented; ELF32 hosted TLS is ARMv7/RV32 only and extern TLS remains
+    unsupported there.
 - **TLSDESC and compiler TLS object interop**: the self-contained ELF64
   linkers now accept TLSDESC relocations from compiler-generated objects on
   x86-64 (`R_X86_64_GOTPC32_TLSDESC`/`TLSDESC_CALL`, Clang

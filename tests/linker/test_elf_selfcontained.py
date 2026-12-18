@@ -47,6 +47,7 @@ int main(int argc, char **argv) {
     check_tls_dedup()
     check_i386_hosted()
     check_elf32_hosted()
+    check_elf32_tls()
     print("[PASS] self-contained Linux ELF64 executables (aarch64, x86_64, riscv64)")
     return 0
 
@@ -107,6 +108,72 @@ int h(void) { return slot + slot; }
                 counts[rtype] = counts.get(rtype, 0) + 1
             assert counts.get(mod_rel, 0) == 1, (target, counts)
             assert counts.get(off_rel, 0) == 1, (target, counts)
+
+
+def check_elf32_tls():
+    """Hosted ARM32/RV32 ELF32 TLS templates and TP-relative GOT relocations."""
+    source = r"""
+_Thread_local int t = 5;
+static _Thread_local int z;
+int main(void) { t += 3; z = 4; return t == 8 && z == 4 ? 0 : 1; }
+"""
+    env = dict(os.environ, PATH="/nonexistent")
+    with tempfile.TemporaryDirectory() as td:
+        src = os.path.join(td, "tls.c")
+        with open(src, "w") as f:
+            f.write(source)
+        for target, machine, reltype in (("armv7-linux", 40, 19), ("riscv32-linux", 243, 3)):
+            for mode, args in (("exe", ["--exe"]), ("shared", ["-shared"])):
+                out = os.path.join(td, f"{target}-{mode}")
+                r = subprocess.run([CF, "--target=" + target] + args + ["-o", out, src],
+                                   env=env, capture_output=True, text=True)
+                assert r.returncode == 0, (target, mode, r.stderr)
+                b = open(out, "rb").read()
+                assert b[:5] == b"\x7fELF\x01" and struct.unpack_from("<H", b, 18)[0] == machine
+                phoff = struct.unpack_from("<I", b, 28)[0]
+                phentsize, phnum = struct.unpack_from("<HH", b, 42)
+                loads, dynamic, tls = [], None, None
+                for i in range(phnum):
+                    p_type, p_offset, p_vaddr, _, p_filesz, p_memsz, _, _ = \
+                        struct.unpack_from("<IIIIIIII", b, phoff + i * phentsize)
+                    if p_type == 1:
+                        loads.append((p_offset, p_vaddr, p_filesz))
+                    elif p_type == 2:
+                        dynamic = (p_offset, p_filesz)
+                    elif p_type == 7:
+                        tls = (p_offset, p_vaddr, p_filesz, p_memsz)
+                assert tls is not None, (target, mode)
+                assert tls[2] >= 8 and tls[3] >= tls[2], tls
+                assert any(va <= tls[1] and tls[1] + tls[3] <= va + sz
+                           for _, va, sz in loads), loads
+                assert dynamic is not None
+                def v2o(addr):
+                    for off, va, sz in loads:
+                        if va <= addr < va + sz:
+                            return off + addr - va
+                    raise AssertionError(hex(addr))
+                tags = {}
+                for i in range(0, dynamic[1], 8):
+                    tag, val = struct.unpack_from("<iI", b, dynamic[0] + i)
+                    if tag == 0:
+                        break
+                    tags[tag] = val
+                # Executables use 12-byte RELA; ARM shared uses REL (8), RV32 RELA (12).
+                rela = True
+                if mode == "shared" and machine == 40:
+                    rela = False
+                    rel_off, rel_sz = tags[17], tags[18]
+                    stride = tags.get(19, 8) or 8
+                else:
+                    rel_off, rel_sz = tags[7], tags[8]
+                    stride = tags.get(9, 12) or 12
+                found = False
+                for pos in range(0, rel_sz, stride):
+                    r_offset, r_info = struct.unpack_from("<II", b, v2o(rel_off) + pos)
+                    if (r_info & 0xff) == reltype and (r_info >> 8) != 0:
+                        found = True
+                        break
+                assert found, (target, mode, tags)
 
 
 def check_elf32_hosted():

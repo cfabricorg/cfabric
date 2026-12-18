@@ -14,15 +14,16 @@
 #include <sys/stat.h>
 
 enum {
-    HF_CALL, HF_ABS_WORD, HF_ABS_PAIR, HF_ABS_MOVW
+    HF_CALL, HF_ABS_WORD, HF_ABS_PAIR, HF_ABS_MOVW, HF_TLS_ADDR
 };
-enum { H_CODE = 0, H_DATA = 1, H_STR = 2, H_EXT = 3 };
+enum { H_CODE = 0, H_DATA = 1, H_STR = 2, H_EXT = 3, H_TLS = 4 };
 
 typedef struct {
     uint32_t off;
     uint8_t  kind, space, is_var;
     uint32_t target;
     int64_t  addend;
+    uint32_t tls_slot;
     char    *name;
 } H32Fix;
 
@@ -36,13 +37,14 @@ typedef struct {
 
 typedef struct {
     char    *name;
-    uint8_t  is_code, is_static, is_export;
+    uint8_t  is_code, is_static, is_export, is_tls;
     uint32_t offset;
 } H32Sym;
 
 typedef struct {
     uint8_t *code; uint32_t code_len, code_cap;
     uint8_t *data; uint32_t data_len, data_cap;
+    uint8_t *tls;  uint32_t tls_size;
     uint8_t *str;  uint32_t str_len, str_cap;
     H32Fix *fix; uint32_t nfix, fix_cap;
     H32Ptr *ptr; uint32_t nptr, ptr_cap;
@@ -52,7 +54,10 @@ typedef struct {
     bool has_main;
 } H32Agg;
 
-typedef struct { uint8_t *buf; uint32_t size, cap, cursor; H32Ptr *ptrs; uint32_t nptr, cap_ptr; } H32Data;
+typedef struct { uint8_t *buf; uint32_t size, cap, cursor;
+                 uint8_t *tls; uint32_t tls_size, tls_cap;
+                 bool active;
+                 H32Ptr *ptrs; uint32_t nptr, cap_ptr; } H32Data;
 
 static void *h32grow(void *p, uint32_t *cap, uint32_t need, size_t item) {
     if (need <= *cap) return p;
@@ -109,21 +114,49 @@ static void h32_need(H32Data *d, uint32_t limit) {
     memset(d->buf + d->size, 0, limit - d->size);
     d->size = limit;
 }
+static void h32_tls_need(H32Data *d, uint32_t limit) {
+    if (limit <= d->tls_cap) return;
+    uint32_t cap = d->tls_cap ? d->tls_cap : 64;
+    while (cap < limit) cap *= 2;
+    uint8_t *p = realloc(d->tls, cap);
+    if (!p) cf_die(0, "cannot allocate ELF32 TLS template");
+    memset(p + d->tls_cap, 0, cap - d->tls_cap);
+    d->tls = p; d->tls_cap = cap;
+}
 static void h32d_begin(void *ctx, const GlobalVar *var, bool initialized) {
     H32Data *d = ctx; (void)initialized;
     d->cursor = var->data_off;
-    h32_need(d, d->cursor);
+    d->active = var->thread_local;
+    if (d->active) {
+        h32_tls_need(d, d->cursor);
+        if (d->cursor > d->tls_size) d->tls_size = d->cursor;
+    } else h32_need(d, d->cursor);
 }
 static void h32d_zeros(void *ctx, uint32_t count) {
-    H32Data *d = ctx; h32_need(d, d->cursor + count); d->cursor += count;
+    H32Data *d = ctx;
+    if (d->active) {
+        h32_tls_need(d, d->cursor + count);
+        if (d->cursor + count > d->tls_size) d->tls_size = d->cursor + count;
+        memset(d->tls + d->cursor, 0, count);
+    } else h32_need(d, d->cursor + count);
+    d->cursor += count;
 }
 static void h32d_bytes(void *ctx, const uint8_t *bytes, uint32_t count) {
-    H32Data *d = ctx; h32_need(d, d->cursor + count);
-    if (bytes) memcpy(d->buf + d->cursor, bytes, count);
+    H32Data *d = ctx;
+    if (d->active) {
+        h32_tls_need(d, d->cursor + count);
+        if (bytes) memcpy(d->tls + d->cursor, bytes, count);
+        else memset(d->tls + d->cursor, 0, count);
+        if (d->cursor + count > d->tls_size) d->tls_size = d->cursor + count;
+    } else {
+        h32_need(d, d->cursor + count);
+        if (bytes) memcpy(d->buf + d->cursor, bytes, count);
+    }
     d->cursor += count;
 }
 static void h32d_pointer(void *ctx, const GlobalInit *init) {
     H32Data *d = ctx;
+    if (d->active) cf_die(0, "pointer initializers in ELF32 TLS variables are not supported yet");
     uint32_t width = cf_mem_width(init->mem_kind);
     h32_need(d, d->cursor + width);
     d->ptrs = h32grow(d->ptrs, &d->cap_ptr, d->nptr + 1, sizeof(*d->ptrs));
@@ -143,7 +176,7 @@ static const char *h32_extern_name(const ExternFn *ef) {
 static void h32_addfix(H32Agg *agg, uint32_t off, uint8_t kind, uint8_t space,
                        uint32_t target, int64_t addend, char *name) {
     agg->fix = h32grow(agg->fix, &agg->fix_cap, agg->nfix + 1, sizeof(*agg->fix));
-    agg->fix[agg->nfix++] = (H32Fix){off, kind, space, 0, target, addend, name};
+    agg->fix[agg->nfix++] = (H32Fix){off, kind, space, 0, target, addend, 0, name};
 }
 static void h32_addfix_ext(H32Agg *agg, uint32_t off, uint8_t kind, uint32_t ext_id,
                            const ExternFn *ef) {
@@ -196,6 +229,14 @@ static int h32_snapshot(H32Agg *agg) {
             case CF_ARM32_FIX_OBJ_EXTERN:
                 h32_addfix_ext(agg, o, HF_ABS_MOVW, target, &g_cf.externs[target]);
                 break;
+            case CF_ARM32_FIX_OBJ_TLS: {
+                char nm[64];
+                const GlobalVar *gv = &g_cf.globals[target];
+                if (gv->is_static) snprintf(nm, sizeof(nm), "cf.local.data.%u", target);
+                else snprintf(nm, sizeof(nm), "%s", gv->name);
+                h32_addfix(agg, o, HF_TLS_ADDR, H_TLS, target, 0, h32strdup(nm));
+                break;
+            }
             default: break;
             }
         }
@@ -230,6 +271,14 @@ static int h32_snapshot(H32Agg *agg) {
                 h32_addfix(agg, o, HF_ABS_PAIR, H_CODE,
                            code_base + g_cf.cores[target].jit_offset, 0, NULL);
                 break;
+            case CF_RV32_FIX_OBJ_TLS: {
+                char nm[64];
+                const GlobalVar *gv = &g_cf.globals[target];
+                if (gv->is_static) snprintf(nm, sizeof(nm), "cf.local.data.%u", target);
+                else snprintf(nm, sizeof(nm), "%s", gv->name);
+                h32_addfix(agg, o, HF_TLS_ADDR, H_TLS, target, 0, h32strdup(nm));
+                break;
+            }
             default: break;
             }
         }
@@ -408,6 +457,23 @@ static int h32_snapshot(H32Agg *agg) {
         agg->ptr = h32grow(agg->ptr, &agg->ptr_cap, agg->nptr + 1, sizeof(*agg->ptr));
         agg->ptr[agg->nptr++] = rec;
     }
+    uint32_t tls_size = xd.tls_size;
+    for (uint32_t i = 0; i < g_cf.global_count; i++) {
+        const GlobalVar *var = &g_cf.globals[i];
+        if (!var->replacement && var->thread_local && var->data_off + var->byte_size > tls_size)
+            tls_size = var->data_off + var->byte_size;
+    }
+    if (tls_size) {
+        uint32_t cap = agg->tls_size + tls_size;
+        uint8_t *t = realloc(agg->tls, cap);
+        if (!t) cf_die(0, "cannot allocate ELF32 TLS template");
+        agg->tls = t;
+        memset(agg->tls + agg->tls_size, 0, tls_size);
+        if (xd.tls && xd.tls_size)
+            memcpy(agg->tls + agg->tls_size, xd.tls, xd.tls_size < tls_size ? xd.tls_size : tls_size);
+        agg->tls_size += tls_size;
+    }
+    free(xd.tls);
     free(xd.buf); free(xd.ptrs);
 
     for (uint32_t i = 0; i < g_cf.core_count; i++) {
@@ -435,7 +501,8 @@ static int h32_snapshot(H32Agg *agg) {
         else s.name = h32strdup(var->name);
         s.is_static = var->is_static ? 1 : 0;
         s.is_export = (!var->is_static && !strstr(s.name, "__cf_")) ? 1 : 0;
-        s.offset = data_base + var->data_off;
+        s.is_tls = var->thread_local ? 1 : 0;
+        s.offset = var->thread_local ? var->data_off : data_base + var->data_off;
         agg->sym = h32grow(agg->sym, &agg->sym_cap, agg->nsym + 1, sizeof(*agg->sym));
         agg->sym[agg->nsym++] = s;
     }
@@ -448,7 +515,7 @@ static int h32_lookup(const H32Agg *agg, const char *name) {
     return -1;
 }
 static void h32_free(H32Agg *agg) {
-    free(agg->code); free(agg->data); free(agg->str);
+    free(agg->code); free(agg->data); free(agg->tls); free(agg->str);
     for (uint32_t i = 0; i < agg->nfix; i++) free(agg->fix[i].name);
     for (uint32_t i = 0; i < agg->nptr; i++) free(agg->ptr[i].name);
     for (uint32_t i = 0; i < agg->nsym; i++) free(agg->sym[i].name);
@@ -741,6 +808,16 @@ static uint32_t h32_text_relocs_for(uint32_t kind) {
 static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char *soname) {
     if (!shared && !agg->has_main) { fprintf(stderr, "cfabric: --exe requires main()\n"); return 1; }
     int arch = g_cf.target_arch;
+    uint32_t ntls_fix = 0, ntls_syms = 0;
+    for (uint32_t i = 0; i < agg->nfix; i++)
+        if (agg->fix[i].kind == HF_TLS_ADDR) agg->fix[i].tls_slot = ntls_fix++;
+    for (uint32_t i = 0; i < agg->nsym; i++)
+        if (agg->sym[i].is_tls) ntls_syms++;
+    bool has_tls = agg->tls_size != 0 || ntls_syms != 0;
+    if (has_tls && arch != ARCH_ARM32 && arch != ARCH_RV32) {
+        fprintf(stderr, "cfabric: hosted ELF32 TLS is only implemented for ARMv7 and RV32\n");
+        return 1;
+    }
     H32Import *im = calloc(512, sizeof(*im));
     uint32_t nimp = 0;
     if (!im) cf_die(0, "out of memory");
@@ -809,7 +886,8 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
     const char *libc = cf_elf_libc_soname();
     const char *soname_s = soname && *soname ? soname : "libcfabric.so";
     uint32_t interp_size = shared ? 0 : (uint32_t)strlen(interp) + 1;
-    uint32_t hdr_size = 52u + (shared ? 4u : 5u) * 32u;
+    uint32_t phnum = (shared ? 4u : 5u) + (has_tls ? 1u : 0u);
+    uint32_t hdr_size = 52u + phnum * 32u;
     uint32_t interp_off = hdr_size;
     uint32_t text_off = shared ? h32align(hdr_size, 16) : h32align(interp_off + interp_size, 16);
     uint32_t base = shared ? 0u : h32_base();
@@ -846,6 +924,7 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
     } else {
         nrel = nimp;
     }
+    nrel += ntls_fix;
     uint32_t nrel_ent = shared ? h32_rel_size() : 12u;
 
     size_t dcap = 64 + (size_t)(nimp + nexports + 1) * (CF_IDENT_SIZE + 8);
@@ -875,7 +954,7 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
     }
     uint32_t dynstr_off = h32align(const_off + const_size, 4);
     uint32_t dynsym_off = h32align(dynstr_off + dlen, 4);
-    uint32_t nsyms = 1 + nimp + nexports + (shared ? nloc : 0);
+    uint32_t nsyms = 1 + nimp + nexports + ntls_syms + (shared ? nloc : 0);
     uint32_t dynsym_size = nsyms * 16u;
     uint32_t nbucket = (nimp + nexports) ? nimp + nexports : 1;
     uint32_t hash_off = h32align(dynsym_off + dynsym_size, 4);
@@ -890,13 +969,19 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
         im[i].thunk_off = thunk_off + i * tsize;
         im[i].got_off = got_off + i * 4u;
     }
-    uint32_t dynamic_rel = h32align(got_off + got_size, 4);
+    uint32_t tls_got_off = h32align(got_off + got_size, 4);
+    uint32_t tls_got_size = ntls_fix * 4u;
+    uint32_t dynamic_rel = h32align(tls_got_off + tls_got_size, 4);
     uint32_t ndyn = shared ? 12u : 10u;
     uint32_t dynamic_size = ndyn * 8u;
-    uint32_t rw_file_size = dynamic_rel + dynamic_size;
+    uint32_t tls_file_rel = h32align(dynamic_rel + dynamic_size, 4);
+    uint32_t tls_file_off = data_off + tls_file_rel;
+    uint32_t rw_file_size = tls_file_rel + agg->tls_size;
     uint32_t rw_memsz = h32align(rw_file_size, 0x1000u);
     uint64_t rw_va = (uint64_t)base + data_off;
     uint64_t got_va = rw_va + got_off;
+    uint64_t tls_got_va = rw_va + tls_got_off;
+    uint64_t tls_va = rw_va + tls_file_rel;
     uint64_t dynamic_va = rw_va + dynamic_rel;
     uint64_t dynstr_va = (uint64_t)base + dynstr_off;
     uint64_t dynsym_va = (uint64_t)base + dynsym_off;
@@ -910,6 +995,7 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
     if (agg->code_len) memcpy(file + text_off, agg->code, agg->code_len);
     if (const_size) memcpy(file + const_off, agg->str, const_size);
     if (agg->data_len) memcpy(file + data_off, agg->data, agg->data_len);
+    if (agg->tls_size) memcpy(file + tls_file_off, agg->tls, agg->tls_size);
     memcpy(file + dynstr_off, dynstr, dlen);
     uint8_t *text = file + text_off;
 
@@ -977,7 +1063,13 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
             h32_patch_call(arch, text, f->off,
                            (uint32_t)(text_va + im[f->target].thunk_off), (uint32_t)text_va);
     }
-    uint32_t local_next = 1 + nimp + nexports;
+    uint32_t tls_dyn_base = 1 + nimp + nexports;
+    uint32_t *tls_dynidx = calloc(agg->nsym ? agg->nsym : 1, sizeof(*tls_dynidx));
+    if (!tls_dynidx) cf_die(0, "out of memory");
+    uint32_t tls_pos = 0;
+    for (uint32_t i = 0; i < agg->nsym; i++)
+        if (agg->sym[i].is_tls) tls_dynidx[i] = tls_dyn_base + tls_pos++;
+    uint32_t local_next = tls_dyn_base + ntls_syms;
     uint32_t rel_next = 0;
     uint8_t *relbase = file + rela_off;
     #define ADD_REL(off_, sym_, type_, addend_) do { \
@@ -989,11 +1081,39 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
         for (uint32_t i = 0; i < nimp; i++)
             ADD_REL((uint32_t)(got_va + im[i].got_off), i + 1u, h32_glob_dat_type(), 0);
     }
+    if (ntls_fix) {
+        for (uint32_t i = 0; i < agg->nfix; i++) {
+            H32Fix *f = &agg->fix[i];
+            if (f->kind != HF_TLS_ADDR) continue;
+            uint32_t sid = UINT32_MAX;
+            for (uint32_t k = 0; k < agg->nsym; k++)
+                if (agg->sym[k].is_tls && !strcmp(agg->sym[k].name, f->name)) { sid = k; break; }
+            if (sid == UINT32_MAX) {
+                fprintf(stderr, "cfabric: missing TLS symbol '%s'\n", f->name ? f->name : "?");
+                free(tls_dynidx); return 1;
+            }
+            f->target = sid;
+            if (shared)
+                ADD_REL((uint32_t)(tls_got_va + f->tls_slot * 4u), tls_dynidx[sid],
+                        arch == ARCH_RV32 ? 3u : 19u, 0);
+        }
+    }
 
     /* Absolute fixups. */
     for (uint32_t i = 0; i < agg->nfix; i++) {
         H32Fix *f = &agg->fix[i];
         if (f->kind == HF_CALL) continue;
+        if (f->kind == HF_TLS_ADDR) {
+            uint32_t slot_va = (uint32_t)(tls_got_va + f->tls_slot * 4u);
+            if (!shared) {
+                h32_patch_abs(arch, text, f->off, slot_va, HF_ABS_WORD);
+            } else {
+                uint32_t sym = h32_local_sym(file, dynsym_off, local_next++, slot_va);
+                h32put32(text + f->off, 0);
+                ADD_REL((uint32_t)(text_va + f->off), sym, 2u, 0);
+            }
+            continue;
+        }
         uint32_t val;
         if (f->space == H_CODE) val = (uint32_t)(text_va + f->target);
         else if (f->space == H_DATA) val = (uint32_t)(rw_va + f->target);
@@ -1147,6 +1267,16 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
         h32e32(s + 4, (uint32_t)(exports[i].is_code ? text_va + exports[i].offset
                                                     : rw_va + exports[i].offset));
     }
+    for (uint32_t i = 0; i < agg->nsym; i++) {
+        if (!agg->sym[i].is_tls) continue;
+        uint8_t *s = file + dynsym_off + tls_dynidx[i] * 16u;
+        h32e32(s, 0);
+        h32e32(s + 4, agg->sym[i].offset);
+        h32e32(s + 8, 0);
+        s[12] = 0x06; /* STB_LOCAL, STT_TLS */
+        s[13] = 0;
+        h32e16(s + 14, 1);
+    }
     uint32_t *buckets = calloc(nbucket, 4), *chains = calloc(nsyms, 4);
     if (!buckets || !chains) cf_die(0, "out of memory");
     for (uint32_t idx = 1; idx <= nimp + nexports; idx++) {
@@ -1172,6 +1302,15 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
             uint8_t *r = file + rela_off + i * 12u;
             h32e32(r, (uint32_t)(got_va + im[i].got_off));
             h32e32(r + 4, ((i + 1u) << 8) | h32_glob_dat_type());
+            h32e32(r + 8, 0);
+        }
+        for (uint32_t i = 0; i < agg->nfix; i++) {
+            H32Fix *f = &agg->fix[i];
+            if (f->kind != HF_TLS_ADDR) continue;
+            uint8_t *r = file + rela_off + (nimp + f->tls_slot) * 12u;
+            h32e32(r, (uint32_t)(tls_got_va + f->tls_slot * 4u));
+            h32e32(r + 4, (tls_dynidx[f->target] << 8) |
+                                 (arch == ARCH_RV32 ? 3u : 19u));
             h32e32(r + 8, 0);
         }
     }
@@ -1215,18 +1354,20 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
         h32e32(_p + 24, (flags_)); h32e32(_p + 28, (al_)); \
     } while (0)
     uint8_t *ph = file + 52;
+    unsigned phi = 0;
     if (shared) {
-        PH32(ph + 0 * 32, 1, 5, 0, base, rx_end, h32align(rx_end, 0x1000u), 0x1000u);
-        PH32(ph + 1 * 32, 1, 6, data_off, rw_va, rw_file_size, rw_memsz, 0x1000u);
-        PH32(ph + 2 * 32, 2, 6, data_off + dynamic_rel, dynamic_va, dynamic_size, dynamic_size, 4);
-        PH32(ph + 3 * 32, 0x6474e551u, 6, 0, 0, 0, 0, 16);
+        PH32(ph + phi++ * 32, 1, 5, 0, base, rx_end, h32align(rx_end, 0x1000u), 0x1000u);
+        PH32(ph + phi++ * 32, 1, 6, data_off, rw_va, rw_file_size, rw_memsz, 0x1000u);
+        PH32(ph + phi++ * 32, 2, 6, data_off + dynamic_rel, dynamic_va, dynamic_size, dynamic_size, 4);
     } else {
-        PH32(ph + 0 * 32, 3, 4, interp_off, (uint64_t)base + interp_off, interp_size, interp_size, 1);
-        PH32(ph + 1 * 32, 1, 5, 0, base, rx_end, h32align(rx_end, 0x1000u), 0x1000u);
-        PH32(ph + 2 * 32, 1, 6, data_off, rw_va, rw_file_size, rw_memsz, 0x1000u);
-        PH32(ph + 3 * 32, 2, 6, data_off + dynamic_rel, dynamic_va, dynamic_size, dynamic_size, 4);
-        PH32(ph + 4 * 32, 0x6474e551u, 6, 0, 0, 0, 0, 16);
+        PH32(ph + phi++ * 32, 3, 4, interp_off, (uint64_t)base + interp_off, interp_size, interp_size, 1);
+        PH32(ph + phi++ * 32, 1, 5, 0, base, rx_end, h32align(rx_end, 0x1000u), 0x1000u);
+        PH32(ph + phi++ * 32, 1, 6, data_off, rw_va, rw_file_size, rw_memsz, 0x1000u);
+        PH32(ph + phi++ * 32, 2, 6, data_off + dynamic_rel, dynamic_va, dynamic_size, dynamic_size, 4);
     }
+    if (has_tls)
+        PH32(ph + phi++ * 32, 7, 4, tls_file_off, tls_va, agg->tls_size, agg->tls_size, 16);
+    PH32(ph + phi++ * 32, 0x6474e551u, 6, 0, 0, 0, 0, 16);
     #undef PH32
     static const uint8_t ident[16] = {0x7f, 'E', 'L', 'F', 1, 1, 1, 0};
     memcpy(file, ident, 7);
@@ -1241,7 +1382,7 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
     h32e32(file + 36, h32_e_flags());
     h32e16(file + 40, 52);
     h32e16(file + 42, 32);
-    h32e16(file + 44, shared ? 4 : 5);
+    h32e16(file + 44, phnum);
     h32e16(file + 46, 40);
     h32e16(file + 48, 0);
     h32e16(file + 50, 0);
@@ -1250,6 +1391,7 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
               fclose(out) == 0;
     if (!ok) fprintf(stderr, "cfabric: cannot write '%s'\n", path);
     free(file); free(dynstr); free(name_off); free(exp_name_off); free(im); free(exports);
+    free(tls_dynidx);
     #undef ADD_REL
     return ok ? 0 : 1;
 }

@@ -1921,7 +1921,8 @@ enum CfRv32Fixup {
     CF_RV32_FIX_LABEL_ADDR,
     CF_RV32_FIX_SWITCH_ENTRY,
     CF_RV32_FIX_EXTERN_CALL,
-    CF_RV32_FIX_OBJ_EXTERN
+    CF_RV32_FIX_OBJ_EXTERN,
+    CF_RV32_FIX_OBJ_TLS     /* LUI/ADDI pair for a TLS GOT slot address */
 };
 uint32_t cf_rv32_fixup_count(void);
 void     cf_rv32_fixup_get(uint32_t index, uint32_t *off, uint32_t *kind, uint32_t *target);
@@ -1950,7 +1951,8 @@ enum CfArm32Fixup {
     CF_ARM32_FIX_OBJ_GLOB,   /* MOVW/MOVT pair against a global */
     CF_ARM32_FIX_OBJ_CORE,   /* MOVW/MOVT pair against a function */
     CF_ARM32_FIX_OBJ_EXTERN, /* MOVW/MOVT pair against an extern */
-    CF_ARM32_FIX_EXTERN_CALL
+    CF_ARM32_FIX_EXTERN_CALL,
+    CF_ARM32_FIX_OBJ_TLS     /* absolute word holding a TLS GOT slot address */
 };
 uint32_t cf_arm32_fixup_count(void);
 void     cf_arm32_fixup_get(uint32_t index, uint32_t *off, uint32_t *kind, uint32_t *target);

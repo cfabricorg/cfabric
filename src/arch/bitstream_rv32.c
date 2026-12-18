@@ -52,7 +52,8 @@ enum Rv32FixKind {
     RFIX_LABEL_ADDR = CF_RV32_FIX_LABEL_ADDR, /* LUI+ADDI -> a code label (per core) */
     RFIX_SWITCH_ENTRY = CF_RV32_FIX_SWITCH_ENTRY, /* jump-table word: label - pair address */
     RFIX_EXTERN_CALL = CF_RV32_FIX_EXTERN_CALL,   /* JAL ra to an extern symbol (object mode) */
-    RFIX_OBJ_EXTERN = CF_RV32_FIX_OBJ_EXTERN
+    RFIX_OBJ_EXTERN = CF_RV32_FIX_OBJ_EXTERN,
+    RFIX_OBJ_TLS = CF_RV32_FIX_OBJ_TLS
 };
 
 typedef struct {
@@ -1491,6 +1492,19 @@ static void emit_core(IPCore *core) {
             emit_pc_addr(RFIX_GLOB, (uint32_t)n->imm, RV_A0);
             store_wire(core, i, RV_A0);
             break;
+        case OP_TLS_ADDR: {
+            if (n->aux)
+                cf_die(0, "RV32 hosted TLS: extern thread-local is not supported yet");
+            /* a0 = tp, a1 = TP-relative offset loaded from a linker GOT slot. */
+            rv_addi(RV_A0, 4u, 0); /* mv a0, tp */
+            add_fixup(RFIX_OBJ_TLS, s_off, (uint32_t)n->imm);
+            rv_lui(RV_A1, 0);
+            rv_addi(RV_A1, RV_A1, 0);
+            rv_lw(RV_A1, RV_A1, 0);
+            rv_add(RV_A0, RV_A0, RV_A1);
+            store_wire(core, i, RV_A0);
+            break;
+        }
         case OP_CORE_ADDR:
             if (n->aux == 1) {
                 if (!obj_mode()) cf_die(0, "RV32: external function addresses require object mode");

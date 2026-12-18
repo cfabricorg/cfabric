@@ -41,7 +41,8 @@ enum {
     AFIX_OBJ_GLOB = CF_ARM32_FIX_OBJ_GLOB,
     AFIX_OBJ_CORE = CF_ARM32_FIX_OBJ_CORE,
     AFIX_OBJ_EXTERN = CF_ARM32_FIX_OBJ_EXTERN,
-    AFIX_EXTERN_CALL = CF_ARM32_FIX_EXTERN_CALL
+    AFIX_EXTERN_CALL = CF_ARM32_FIX_EXTERN_CALL,
+    AFIX_OBJ_TLS = CF_ARM32_FIX_OBJ_TLS
 };
 
 static bool arm_object_mode(void) {
@@ -1232,6 +1233,23 @@ static void emit_core(IPCore *core) {
             emit_pc_addr(AFIX_GLOB, (uint32_t)n->imm);
             store_wire(core, i, ARM_R0);
             break;
+        case OP_TLS_ADDR: {
+            if (n->aux)
+                cf_die(0, "ARM32 hosted TLS: extern thread-local is not supported yet");
+            /* Read the thread pointer, load the module's TP-relative offset
+             * from a linker-provided GOT slot (filled by R_ARM_TLS_TPOFF32),
+             * and add the two. */
+            arm32_emit(&s_b, 0xEE1D0F70u); /* mrc p15, 0, r0, c13, c0, 3 */
+            arm32_ldr_literal(&s_b, ARM_R1, 0);
+            arm32_b(&s_b, 8);
+            add_fixup(AFIX_OBJ_TLS, s_b.off, (uint32_t)n->imm);
+            arm32_emit(&s_b, 0);
+            arm32_ldr_imm(&s_b, ARM_R1, ARM_R1, 0);
+            arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_ADD, false, ARM_R0, ARM_R0, ARM_R1,
+                         ARM_SH_LSL, 0);
+            store_wire(core, i, ARM_R0);
+            break;
+        }
         case OP_CORE_ADDR:
             if (n->aux == 1) {
                 if (!arm_object_mode())

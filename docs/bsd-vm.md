@@ -31,7 +31,11 @@ system under QEMU, then runs:
   and structurally checked but not preloaded or `dlopen`ed in the VM test
   because its loader cannot relocate them. TLSDESC objects from compiler
   toolchains are accepted by the non-OpenBSD BSD writers (OpenBSD rejects
-  them).
+  them); the suite optionally builds FreeBSD/NetBSD TLSDESC shared, executable
+  and dlopen client artifacts when a cross compiler produces TLSDESC relocs.
+  DragonFly boot retries are configurable (`CF_BSD_RETRIES`,
+  `CF_BSD_DRAGONFLY_TIMEOUT`), and helper unit tests cover FAT16 seeds,
+  firmware extraction/cache, decompression and retry behavior.
 
 Coverage:
 
