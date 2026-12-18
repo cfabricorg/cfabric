@@ -46,6 +46,9 @@ typedef struct {
 
 static RsTypeAlias s_type_aliases[64];
 static size_t s_type_alias_count = 0;
+static const char *s_impl_self_name = NULL;
+static size_t s_impl_self_len = 0;
+static void push_const(RsModule *mod, RsConstDef cd);
 
 static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
                                   RsTypeKind *out_elem_type, int *out_elem_sid,
@@ -303,6 +306,10 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
         return RS_TY_ARRAY;
     }
     RsTok id = expect(p, RS_TOK_ID);
+    if (s_impl_self_name && id.text_len == 4 && memcmp(id.text, "Self", 4) == 0) {
+        id.text = s_impl_self_name;
+        id.text_len = s_impl_self_len;
+    }
     for (size_t ai = 0; ai < s_type_alias_count; ai++) {
         if (s_type_aliases[ai].len == id.text_len &&
             memcmp(s_type_aliases[ai].name, id.text, id.text_len) == 0) {
@@ -1033,6 +1040,12 @@ static RsExpr *parse_primary(RsParser *p) {
             return e;
         }
         if (cur(p)->kind == RS_TOK_LBRACE &&
+            s_impl_self_name && tok.text_len == 4 && memcmp(tok.text, "Self", 4) == 0 &&
+            rs_find_struct(p->mod, s_impl_self_name, s_impl_self_len) >= 0) {
+            int sid = rs_find_struct(p->mod, s_impl_self_name, s_impl_self_len);
+            return parse_struct_lit_body(p, sid, s_impl_self_name, s_impl_self_len, tok.span);
+        }
+        if (cur(p)->kind == RS_TOK_LBRACE &&
             rs_find_struct(p->mod, tok.text, tok.text_len) >= 0) {
             int sid = rs_find_struct(p->mod, tok.text, tok.text_len);
             return parse_struct_lit_body(p, sid, tok.text, tok.text_len, tok.span);
@@ -1311,6 +1324,10 @@ static RsExpr *parse_let_pat_path(RsParser *p, const char **out_bind, size_t *ou
     *out_bty = RS_TY_I64;
     *out_bsid = -1;
     RsTok id = expect(p, RS_TOK_ID);
+    if (s_impl_self_name && id.text_len == 4 && memcmp(id.text, "Self", 4) == 0) {
+        id.text = s_impl_self_name;
+        id.text_len = s_impl_self_len;
+    }
     const char *tname = id.text;
     size_t tlen = id.text_len;
     expect(p, RS_TOK_COLONCOLON);
@@ -1821,6 +1838,10 @@ static RsAttr *parse_attrs(RsParser *p) {
         expect(p, RS_TOK_LBRACKET);
         const char *raw_start = cur(p)->text;
         RsTok id = expect(p, RS_TOK_ID);
+    if (s_impl_self_name && id.text_len == 4 && memcmp(id.text, "Self", 4) == 0) {
+        id.text = s_impl_self_name;
+        id.text_len = s_impl_self_len;
+    }
         RsAttr *attr = (RsAttr *)rs_alloc(&p->mod->arena, sizeof(RsAttr));
         if (id.text_len == 2 && memcmp(id.text, "hw", 2) == 0) attr->kind = RS_ATTR_HW;
         else if (id.text_len == 8 && memcmp(id.text, "pipeline", 8) == 0) attr->kind = RS_ATTR_PIPELINE;
@@ -2215,13 +2236,52 @@ static void parse_impl(RsParser *p) {
             .span = itok.span
         });
     }
+    const char *saved_self_name = s_impl_self_name;
+    size_t saved_self_len = s_impl_self_len;
+    s_impl_self_name = tname_ptr;
+    s_impl_self_len = tname_len;
     expect(p, RS_TOK_LBRACE);
     while (cur(p)->kind != RS_TOK_RBRACE && cur(p)->kind != RS_TOK_EOF) {
         RsAttr *attrs = parse_attrs(p);
         (void)match(p, RS_TOK_PUB);
+        if (cur(p)->kind == RS_TOK_CONST) {
+            RsTok ctok = *cur(p);
+            RsParser save = *p;
+            advance(p);
+            if (cur(p)->kind == RS_TOK_FN) {
+                *p = save;
+                parse_fn_with_prefix(p, attrs, tname_ptr, tname_len);
+                continue;
+            }
+            RsTok cname = expect(p, RS_TOK_ID);
+            expect(p, RS_TOK_COLON);
+            int csid = -1;
+            RsTypeKind cty = parse_type(p, &csid);
+            expect(p, RS_TOK_EQ);
+            RsExpr *cval = parse_expr(p);
+            expect(p, RS_TOK_SEMI);
+            size_t mlen = tname_len + 2 + cname.text_len;
+            char *mangled = (char *)rs_alloc(&p->mod->arena, mlen + 1);
+            memcpy(mangled, tname_ptr, tname_len);
+            mangled[tname_len] = '_';
+            mangled[tname_len + 1] = '_';
+            memcpy(mangled + tname_len + 2, cname.text, cname.text_len);
+            mangled[mlen] = '\0';
+            push_const(p->mod, (RsConstDef){
+                .name = mangled,
+                .name_len = mlen,
+                .type = cty,
+                .struct_id = csid,
+                .value = cval,
+                .span = ctok.span
+            });
+            continue;
+        }
         parse_fn_with_prefix(p, attrs, tname_ptr, tname_len);
     }
     expect(p, RS_TOK_RBRACE);
+    s_impl_self_name = saved_self_name;
+    s_impl_self_len = saved_self_len;
 }
 
 static void push_fn(RsModule *mod, RsFn fn) {
@@ -2335,6 +2395,23 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs,
             advance(p);
         } else {
             ret_type = parse_type(p, &ret_struct_id);
+        }
+    }
+
+    if (cur(p)->kind == RS_TOK_ID &&
+        cur(p)->text_len == 5 && memcmp(cur(p)->text, "where", 5) == 0) {
+        advance(p);
+        while (cur(p)->kind == RS_TOK_ID) {
+            RsTok wtp = *cur(p);
+            advance(p);
+            expect(p, RS_TOK_COLON);
+            RsTok wtrait = expect(p, RS_TOK_ID);
+            int idx = find_type_param(tps, tp_count, wtp.text, wtp.text_len);
+            if (idx >= 0) {
+                tps[idx].trait_bound = wtrait.text;
+                tps[idx].trait_bound_len = wtrait.text_len;
+            }
+            if (!match(p, RS_TOK_COMMA)) break;
         }
     }
 

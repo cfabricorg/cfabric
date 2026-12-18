@@ -1148,6 +1148,38 @@ def test_tier19_match_guards():
     )
 
 
+def test_tier20_self_where_assoc():
+    # Self type, where clauses, and associated constants on impl
+    run_rs(
+        """
+        trait Score {
+            fn score(&self) -> i32;
+        }
+        struct Vec2 { x: i32, y: i32 }
+        impl Vec2 {
+            const BASE: i32 = 10;
+            fn new(x: i32, y: i32) -> Self {
+                Self { x: x, y: y }
+            }
+        }
+        impl Score for Vec2 {
+            fn score(&self) -> i32 {
+                self.x + self.y
+            }
+        }
+        fn eval<T>(v: T) -> i32 where T: Score {
+            v.score()
+        }
+        fn main() -> i32 {
+            let v: Vec2 = Vec2::new(12, 20);
+            println!("{}", eval(v) + Vec2::BASE);
+            0
+        }
+        """,
+        expect_out="42",
+    )
+
+
 def main():
     test_examples()
     test_core_language()
@@ -1166,9 +1198,10 @@ def main():
     test_tier17_const_generics()
     test_tier18_raw_ptrs()
     test_tier19_match_guards()
+    test_tier20_self_where_assoc()
     test_diagnostics()
     test_verilog()
-    print("microrust/rust Tiers 1-19: all tests passed")
+    print("microrust/rust Tiers 1-20: all tests passed")
 
 
 if __name__ == "__main__":

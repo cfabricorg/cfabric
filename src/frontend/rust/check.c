@@ -1,5 +1,6 @@
 #include "internal.h"
 #include "diag.h"
+#include <stdio.h>
 #include <string.h>
 
 typedef struct {
@@ -320,6 +321,16 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             e->type = fn->ret_type;
             e->struct_id = fn->ret_struct_id;
         } else {
+            char cbuf[256];
+            int cn = snprintf(cbuf, sizeof(cbuf), "%.*s__%.*s",
+                              (int)e->u.path.type_len, e->u.path.type_name,
+                              (int)e->u.path.member_len, e->u.path.member);
+            int cid = (cn > 0) ? rs_find_const(ctx->mod, cbuf, (size_t)cn) : -1;
+            if (cid >= 0) {
+                e->type = ctx->mod->consts[cid].type;
+                e->struct_id = ctx->mod->consts[cid].struct_id;
+                break;
+            }
             int eid = rs_find_enum(ctx->mod, e->u.path.type_name, e->u.path.type_len);
             if (eid < 0) {
                 cf_micro_diag_error_at(e->span.line, e->span.col,

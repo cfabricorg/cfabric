@@ -403,9 +403,17 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
             }
             mb_putc(out, ')');
         } else {
-            mb_putn(out, e->u.path.type_name, e->u.path.type_len);
-            mb_putc(out, '_');
-            mb_putn(out, e->u.path.member, e->u.path.member_len);
+            char cbuf[256];
+            int cn = snprintf(cbuf, sizeof(cbuf), "%.*s__%.*s",
+                              (int)e->u.path.type_len, e->u.path.type_name,
+                              (int)e->u.path.member_len, e->u.path.member);
+            if (cn > 0 && rs_find_const(ctx->mod, cbuf, (size_t)cn) >= 0) {
+                mb_putn(out, cbuf, (size_t)cn);
+            } else {
+                mb_putn(out, e->u.path.type_name, e->u.path.type_len);
+                mb_putc(out, '_');
+                mb_putn(out, e->u.path.member, e->u.path.member_len);
+            }
         }
         break;
     }
