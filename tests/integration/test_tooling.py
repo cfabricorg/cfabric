@@ -1312,6 +1312,37 @@ def test_frame_padding_regression(td):
     return ok
 
 
+def test_arm64_frame_restore(td):
+    """Check both sides of the aligned post-index LDP limit."""
+    if platform.machine().lower() not in ("arm64", "aarch64"):
+        print("  [SKIP] frame restore boundary is ARM64-only")
+        return True
+    # Keeping fourteen arguments live across a call without optimization
+    # yields one spilled slot and five spilled wires. Each area needs padding.
+    src = os.path.join(td, "frame_restore.c")
+    for size in (336, 352):
+        with open(src, "w") as f:
+            f.write(f"""
+static int identity(int x) {{ return x; }}
+static int frame(int a, int b, int c, int d, int e, int f, int g, int h,
+                 int i, int j, int k, int l, int m, int n, int o) {{
+    volatile unsigned char pad[{size}];
+    pad[0] = 1;
+    return identity(a + 1) + b + c + d + e + f + g + h + i + j + k + l + m + n + o + pad[0];
+}}
+int main(void) {{
+    return frame(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14) != 107;
+}}
+""")
+        r = subprocess.run([CF, src], capture_output=True, text=True, timeout=120,
+                           env=dict(os.environ, CF_NO_OPT="1"))
+        if r.returncode:
+            print(f"  [FAIL] ARM64 frame restore with pad[{size}]: rc={r.returncode} {r.stderr[:160]}")
+            return False
+    print("  [PASS] ARM64 frame restore at 496 and 512 bytes")
+    return True
+
+
 def test_x64_tls(td):
     """x86-64 JIT TLS: a defined thread-local and extern errno."""
     if sys.platform != "linux" or os.uname().machine != "x86_64":
@@ -1661,6 +1692,8 @@ def main():
         if not test_frame_layout_bounds(td):
             fails += 1
         if not test_frame_padding_regression(td):
+            fails += 1
+        if not test_arm64_frame_restore(td):
             fails += 1
 
         src = os.path.join(td, "t.c")

@@ -1328,10 +1328,13 @@ static void emit_one_core_arm64(IPCore *core) {
     s_gpr_pairs  = (int_pins + 1) / 2;
     s_fp_pairs   = (fp_pins  + 1) / 2;
 
-    uint32_t body_frame = (uint32_t)s_gpr_pairs * 16u + (uint32_t)s_fp_pairs * 16u +
-                          (uint32_t)core->num_extra_flops * 8u + (uint32_t)core->num_spills * 8u;
-    body_frame = (body_frame + 15u) & ~15u;
-    body_frame = (body_frame + core->local_mem_bytes + 15u) & ~15u;
+    /* Lay out the body before deciding whether to save FP/LR in the same
+     * stack adjustment. Both vector spills and locals need aligned bases,
+     * so odd counts of extra slots and spills each cost 8 bytes of padding. */
+    uint32_t extra_base = (uint32_t)(s_gpr_pairs + s_fp_pairs) * 16u;
+    uint32_t spill_base = (extra_base + (uint32_t)core->num_extra_flops * 8u + 15u) & ~15u;
+    uint32_t local_base = (spill_base + (uint32_t)core->num_spills * 8u + 15u) & ~15u;
+    uint32_t body_frame = (local_base + core->local_mem_bytes + 15u) & ~15u;
     body_frame += ((va_gprs * 8 + 15u) & ~15u) + va_fprs * 16;
 
     /* Frameless leaf fast-path when no calls, no callee saves, no spills, no
@@ -1342,38 +1345,18 @@ static void emit_one_core_arm64(IPCore *core) {
      * the moment one function anywhere became tail-recursive). */
     bool arm_frameless = !s_dynamic_stack && !core->has_calls && !core->has_tail_call && !body_frame &&
                          !s_win_va_home;
-    bool arm_merged    = !s_dynamic_stack && !arm_frameless && body_frame + 16u <= 496u;
+    /* LDP post-index can restore at most 504 bytes, or 496 when aligned.
+     * STP can encode -512, but the matching +512 would wrap to -512. */
+    bool arm_merged = !s_dynamic_stack && !arm_frameless && body_frame <= 496u - 16u;
     s_win_split = cf_target_windows() && !arm_frameless && !arm_merged;
 
     s_gpr_save_base  = arm_merged || s_win_split ? 16u : 0u;
     s_fp_save_base   = s_gpr_save_base + (uint32_t)s_gpr_pairs * 16u;
-    s_extra_int_base = s_fp_save_base + (uint32_t)s_fp_pairs * 16u;
+    s_extra_int_base = s_gpr_save_base + extra_base;
     s_extra_fp_base  = s_extra_int_base;
-    /* s_spill_base must be 16-byte aligned: vector slots and vector wires take a
-     * 16-byte slot and `ldr q`/`str q` fault on a misaligned address.  Scalar
-     * slots are 8 bytes, so an ODD num_extra_flops used to leave this base at
-     * 8 mod 16 and segfaulted the first time a vector wire spilled (Sudoku DLX
-     * was the one benchmark in the suite shaped that way). */
-    s_spill_base     = (s_extra_int_base + (uint32_t)core->num_extra_flops * 8u + 15u) & ~15u;
-    s_local_mem_base = (s_spill_base + (uint32_t)core->num_spills * 8u + 15u) & ~15u;
-
-    /* Frame size must come from the layout, not from an independent sum of the
-     * pieces.  body_frame rounds the raw total once, but s_spill_base and
-     * s_local_mem_base each round *up to 16* on the way, and that padding was
-     * not reflected in the total - so a core could place its last local or spill
-     * at exactly `body_frame`, i.e. one slot past the frame it allocated.  The
-     * emitted code then wrote into the *caller's* frame; under the JIT that
-     * clobbered CFabric's own stack canary and the process aborted after
-     * printing a correct result (fuzzer case int/s13/c56, k() frame 368 with
-     * strb/strh/str all at [sp, #0x170]). */
-    uint32_t layout_end = s_local_mem_base + core->local_mem_bytes;
-    layout_end = (layout_end + 15u) & ~15u;
-    layout_end += ((va_gprs * 8 + 15u) & ~15u) + va_fprs * 16;
-    s_frame_size = layout_end;
-
-    /* Frameless cores must stay frameless: their bases are all zero and there is
-     * nothing to address, so layout_end reduces to the variadic area. */
-    if (arm_frameless && layout_end == 0u) s_frame_size = 0u;
+    s_spill_base     = s_gpr_save_base + spill_base;
+    s_local_mem_base = s_gpr_save_base + local_base;
+    s_frame_size     = s_gpr_save_base + body_frame;
 
     if (getenv("CF_PNR_CHECK") != NULL &&
         s_local_mem_base + core->local_mem_bytes > s_frame_size) {
