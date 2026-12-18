@@ -607,7 +607,8 @@ System.print(total)
 
         diagnostics = [
             ("unknown_superclass", "class A is Missing {}", "unknown superclass"),
-            ("import", 'import "util"', "modules and import"),
+            ("nested_import", 'class A {\n  f() {\n    import "util"\n  }\n}\n',
+             "import statements are only supported at module scope"),
             ("bitwise", "System.print(1 & 2)", "bitwise operators"),
             ("unknown", "System.print(nope)", "unknown variable"),
             ("static_field", "class A { static f() { _x = 1 } }", "static methods"),
@@ -636,7 +637,127 @@ System.print(total)
             return 1
         print("PASS non-native output modes rejected")
 
-    print(f"PASS: {len(DIFF_CASES)} differential programs, errors, diagnostics, native executable")
+        # Compile-time modules: relative/bare imports, aliases, imported vars,
+        # imported inheritance, side-effect-once dependencies and diagnostics.
+        mod_files = {
+            "util.wren": """var hidden = 10
+class Helper {
+  static cube(n) { n * n * n }
+  static add(n) { n + 5 }
+}
+""",
+            "base.wren": """class Base {
+  construct new(v) { _v = v }
+  v { _v }
+  label { "base" }
+}
+""",
+            "child.wren": """import "./base" for Base
+class Child is Base {
+  construct new(v) { super(v * 2) }
+  label { super.label + "-child" }
+}
+""",
+            "a.wren": """class Helper {
+  static tag { "A" }
+}
+""",
+            "b.wren": """class Helper {
+  static tag { "B" }
+}
+""",
+            "shared.wren": """System.print("shared-init")
+var sharedValue = 7
+""",
+            "left.wren": """import "./shared" for sharedValue
+System.print("left-init")
+var leftValue = sharedValue + 1
+""",
+            "right.wren": """import "./shared"
+System.print("right-init")
+""",
+            "main.wren": """import "./util" for Helper as U
+import "util" for Helper
+import "./child" for Child
+import "./base" for Base as B
+import "./left" for leftValue
+import "./right"
+import "./a" for Helper as AH
+import "./b" for Helper as BH
+System.print(U.cube(3))
+System.print(Helper.cube(4))
+System.print(Helper.add(5))
+var c = Child.new(3)
+System.print(c.v)
+System.print(c.label)
+var base = B.new(9)
+System.print(base.v)
+System.print(leftValue)
+System.print(AH.tag)
+System.print(BH.tag)
+""",
+        }
+        for fname, body in mod_files.items():
+            with open(os.path.join(tmp, fname), "w") as f:
+                f.write(body)
+        main_mod = os.path.join(tmp, "main.wren")
+        rv = run([CFABRIC, "--lang=wrenvm", main_mod])
+        if rv.returncode != 0:
+            print(f"FAIL module hosted oracle: rc={rv.returncode} err={rv.stderr!r}")
+            return 1
+        expected_mod = ("shared-init\nleft-init\nright-init\n27\n64\n10\n"
+                        "6\nbase-child\n9\n8\nA\nB\n")
+        if rv.stdout != expected_mod:
+            print(f"FAIL module oracle output: {rv.stdout!r}")
+            return 1
+        rn = run([CFABRIC, "--lang=wren-native", main_mod])
+        if rn.returncode != 0 or rn.stdout != expected_mod:
+            print(f"FAIL module imports: rc={rn.returncode} "
+                  f"out={rn.stdout!r} err={rn.stderr!r}")
+            return 1
+        rg = run([CFABRIC, "--lang=wren-native", main_mod],
+                 env={"CF_WREN_NATIVE_GC_STRESS": "1"})
+        if rg.returncode != 0 or rg.stdout != expected_mod:
+            print(f"FAIL module imports GC stress: rc={rg.returncode} "
+                  f"out={rg.stdout!r} err={rg.stderr!r}")
+            return 1
+        mod_exe = os.path.join(tmp, "main_mod_exe")
+        rn = run([CFABRIC, "--lang=wren-native", "-o", mod_exe, main_mod])
+        if rn.returncode != 0:
+            print(f"FAIL module executable compile: {rn.stderr}")
+            return 1
+        rn = run([mod_exe])
+        if rn.stdout != expected_mod:
+            print(f"FAIL module executable output: {rn.stdout!r}")
+            return 1
+        print("PASS module imports (native == hosted VM; GC stress; -o)")
+
+        missing = os.path.join(tmp, "missing_import.wren")
+        with open(missing, "w") as f:
+            f.write('import "./does_not_exist" for X\nSystem.print(X)\n')
+        r = run([CFABRIC, "--lang=wren-native", missing])
+        if r.returncode == 0 or "cannot import module" not in r.stderr:
+            print(f"FAIL missing module diagnostic: rc={r.returncode} err={r.stderr!r}")
+            return 1
+        with open(os.path.join(tmp, "cyc_a.wren"), "w") as f:
+            f.write('import "./cyc_b" for B\nclass A {}\n')
+        with open(os.path.join(tmp, "cyc_b.wren"), "w") as f:
+            f.write('import "./cyc_a" for A\nclass B {}\n')
+        cyc = os.path.join(tmp, "cyc_a.wren")
+        r = run([CFABRIC, "--lang=wren-native", cyc])
+        if r.returncode == 0 or "cyclic import" not in r.stderr:
+            print(f"FAIL cyclic module diagnostic: rc={r.returncode} err={r.stderr!r}")
+            return 1
+        dup = os.path.join(tmp, "dup_import.wren")
+        with open(dup, "w") as f:
+            f.write('import "./util" for Helper\nimport "./a" for Helper\n')
+        r = run([CFABRIC, "--lang=wren-native", dup])
+        if r.returncode == 0 or "already defined" not in r.stderr:
+            print(f"FAIL duplicate import diagnostic: rc={r.returncode} err={r.stderr!r}")
+            return 1
+        print("PASS module diagnostics (missing, cyclic, duplicate)")
+
+    print(f"PASS: {len(DIFF_CASES)} differential programs, modules, errors, diagnostics, native executable")
     return 0
 
 

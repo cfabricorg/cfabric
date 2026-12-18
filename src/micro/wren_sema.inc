@@ -794,6 +794,9 @@ static void w_analyze_stmt(WSema *s, WStmt *st) {
         case WS_CLASS:
             /* Classes were collected before analysis. */
             return;
+        case WS_IMPORT:
+            w_error(st->line, st->col,
+                    "modules and import are outside the supported Wren subset");
         case WS_BLOCK:
             w_scope_push(s);
             for (int i = 0; i < st->as.block.n; i++)

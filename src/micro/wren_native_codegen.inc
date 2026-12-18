@@ -1567,6 +1567,7 @@ static void wrn_emit_expr(WrnCodegen *g, WExpr *e) {
 static void wrn_emit_stmt(WrnCodegen *g, WStmt *st, int indent) {
     switch (st->kind) {
         case WS_CLASS:
+        case WS_IMPORT:
             return;
         case WS_BLOCK:
             wrn_indent(g, indent);
@@ -1952,6 +1953,7 @@ static void wrn_emit_fast_body(WrnCodegen *g, WStmt *body, int indent) {
 static void wrn_emit_fast_stmt(WrnCodegen *g, WStmt *st, int indent) {
     switch (st->kind) {
         case WS_CLASS:
+        case WS_IMPORT:
             return;
         case WS_BLOCK:
             wrn_indent(g, indent);
@@ -2257,9 +2259,10 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
                 wrn_collect_lits_stmt(&g, m->body);
         }
     }
-    for (int i = 0; i < program->ntop; i++) {
-        if (program->top[i]->kind != WS_CLASS)
-            wrn_collect_lits_stmt(&g, program->top[i]);
+    for (int mi = 0; mi < program->nmodules; mi++) {
+        WModule *mod = program->modules[mi];
+        for (int i = 0; i < mod->ntop; i++)
+            wrn_collect_lits_stmt(&g, mod->top[i]);
     }
 
     wrn_emit_runtime(&g);
@@ -2359,9 +2362,10 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
     mb_init(&top_body);
     MicroBuf *saved_out = g.out;
     g.out = &top_body;
-    for (int i = 0; i < program->ntop; i++) {
-        WStmt *st = program->top[i];
-        if (st->kind != WS_CLASS) wrn_emit_stmt(&g, st, 1);
+    for (int mi = 0; mi < program->nmodules; mi++) {
+        WModule *mod = program->modules[mi];
+        for (int i = 0; i < mod->ntop; i++)
+            wrn_emit_stmt(&g, mod->top[i], 1);
     }
     g.out = saved_out;
 

@@ -92,6 +92,8 @@ typedef struct WExpr WExpr;
 typedef struct WStmt WStmt;
 typedef struct WClosure WClosure;
 typedef struct WUpval WUpval;
+typedef struct WModule WModule;
+typedef struct WImport WImport;
 
 typedef enum {
     WT_UNKNOWN = 0,
@@ -163,6 +165,32 @@ struct WMethod {
     bool saw_any_return;
 };
 
+typedef struct WImportName {
+    char *source_name;
+    char *local_name;
+} WImportName;
+
+struct WImport {
+    WModule *module;
+    char *module_spec;
+    char *source_name;
+    char *local_name;
+};
+
+struct WModule {
+    char *name;
+    char *path;
+    WStmt **top;
+    int ntop, captop;
+    WClass **classes;
+    int nclasses, capclasses;
+    WLocal **globals;
+    int nglobals, capglobals;
+    WImport *imports;
+    int nimports, capimports;
+    int state;            /* loader: 0 loading, 1 loaded */
+};
+
 struct WUpval {
     WLocal *local;       /* immediate parent local, or NULL for parent upvalue */
     int parent_index;    /* parent closure's upvalue index when local is NULL */
@@ -186,6 +214,7 @@ struct WClass {
     char *name;
     char *parent_name;
     WClass *parent;
+    WModule *module;
     int native_total_fields;
     int id;
     WMethod *methods;
@@ -287,7 +316,8 @@ typedef enum {
     WS_BREAK,
     WS_CONTINUE,
     WS_RETURN,
-    WS_CLASS
+    WS_CLASS,
+    WS_IMPORT
 } WStmtKind;
 
 struct WStmt {
@@ -303,6 +333,7 @@ struct WStmt {
                  bool collection; WExpr *iterable; WStmt *body; } fors;
         WExpr *ret;
         WClass *cls;
+        struct { char *module; WImportName *names; int nnames; } import;
     } as;
 };
 
@@ -314,8 +345,11 @@ typedef struct WProgram {
     int next_local_id;
     int next_method_id;
     int next_closure_id;
+    int next_class_id;
     WClosure **closures;
     int nclosures, capclosures;
+    WModule **modules;
+    int nmodules, capmodules;
 } WProgram;
 
 /* ---------------------------------------------------------------- lexer -- */

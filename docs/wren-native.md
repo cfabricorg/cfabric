@@ -66,6 +66,14 @@ Supported:
   `cls.new(...)`); constructor/static/instance dispatch is resolved at runtime.
 - Module-level `var` variables in top-level code. As in Wren, methods do not
   close over module variables; class names remain visible inside methods.
+- Compile-time modules: `import "./path"` or a bare module name resolved beside
+  the importer, optionally followed by `for Name [as Alias], ...`. Imported
+  modules are loaded and embedded into the same native program, each initialized
+  once in dependency order before its importer's module body. Imported classes
+  support inheritance and aliases, module variables can be imported into
+  top-level code, and duplicate internal names are isolated by unique class,
+  method, closure and local IDs. Built-in `random`/`meta` modules and cyclic
+  imports are rejected.
 - `if`/`else`, `while`, inclusive `for (i in a..b)`, exclusive
   `for (i in a...b)`, `break`, `continue`, `return`.
 - Arithmetic (`+ - * / %`), comparisons (`== != < <= > >=`), logical
@@ -98,12 +106,13 @@ Supported:
 
 Explicitly outside this slice:
 
-- Ranges as values, fibers, modules/`import`, foreign classes/methods, static
-  fields, `is` type tests, subscript operator methods, full collection method
-  sets and bitwise/shift operators. The `Fn` class is only supported through
-  `Fn.new` closure creation and closure values/calls; it is not otherwise a
-  first-class class object, and collection higher-order methods such as
-  `List.map(_)` / `where(_)` are not implemented in the native profile.
+- Ranges as values, fibers, dynamic/optional modules, cyclic imports, foreign
+  classes/methods, static fields, `is` type tests, subscript operator methods,
+  full collection method sets and bitwise/shift operators. The `Fn` class is
+  only supported through `Fn.new` closure creation and closure values/calls; it
+  is not otherwise a first-class class object, and collection higher-order
+  methods such as `List.map(_)` / `where(_)` are not implemented in the native
+  profile.
 - VM fallback/deoptimization. A dynamic type or lookup failure terminates with
   a `wren-native: runtime error: ...` diagnostic and exit code 70.
 - Verilog/HLS generation. Use MicroWren for synthesizable programs.
@@ -134,6 +143,10 @@ The generated translation unit is self-contained:
   The differential suite runs under this mode, including an allocation-heavy
   loop with nested getters and string concatenation.
 - `WrnObj` has a class pointer, field count and inline `WrnVal` field storage.
+- Module imports are resolved at compile time (relative to the importer path,
+  with `.wren` appended when absent) and all modules are merged into one
+  closed-world translation unit. Their top-level bodies are emitted in
+  dependencies-first order in `main`, so there is no runtime module loader.
 - Captured locals are stored in GC-managed `WrnCell` heap cells from their
   declaration; normal locals remain stack `WrnVal` slots. A `WrnClosure` stores
   the generated function pointer, arity, captured enclosing receiver (`self`),
@@ -212,6 +225,10 @@ includes:
   loop-variable fresh bindings, receiver/field capture, method block arguments,
   closure identity/arity/printing and interpolation inside closure bodies,
 - a closure/cell allocation and retention loop under GC stress,
+- compile-time module imports (relative/bare paths, aliases, imported classes,
+  inheritance across modules, top-level imported variables, side-effect-once
+  dependency ordering, standalone `-o`), plus missing/cyclic/duplicate/nested
+  import diagnostics,
 - inheritance/super constructors and methods, setters, and binary/prefix
   operator methods,
 - numeric-specialization guard fallback (`id(7)`, `id("text")`, numeric/string
@@ -247,8 +264,8 @@ dedicated workloads for the widened features: `interp`, `lists`, `maps`,
 
 1. Add a bytecode/interpreter fallback tier over the same `WrnVal`/`WrnObj`
    heap so guards can deoptimize without switching object models.
-2. Widen the accepted slice toward modules and fibers, running every new case
-   against the hosted oracle and native GC stress.
+2. Widen the accepted slice toward fibers and dynamic/optional modules, running
+   every new case against the hosted oracle and native GC stress.
 3. Narrow local root liveness, add megamorphic cache handling, and extend
    guarded specialization to numeric instance methods and numeric top-level
    loops without changing observable Wren semantics.

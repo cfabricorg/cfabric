@@ -16,13 +16,15 @@
 
 #include "wren_lexer.inc"
 #include "wren_parser.inc"
+#include "wren_native_modules.inc"
 #include "wren_native_sema.inc"
 #include "wren_native_codegen.inc"
 
-void micro_wren_native_to_c(const char *src, MicroBuf *out) {
+void micro_wren_native_to_c(const char *src, const char *path, MicroBuf *out) {
     WArena arena;
     memset(&arena, 0, sizeof(arena));
-    WProgram *program = w_parse_mode(src, &arena, true);
+    WProgram *program = (WProgram *)w_alloc(&arena, sizeof(*program));
+    wrn_load_modules(program, &arena, src, path);
     WrnInfo *info = wren_native_analyze(program, &arena);
     wren_native_emit(program, info, &arena, out);
     if (getenv("CF_WREN_NATIVE_DUMP_C")) fputs(out->data, stderr);

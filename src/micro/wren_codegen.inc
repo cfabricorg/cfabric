@@ -336,6 +336,8 @@ static void w_emit_stmt(WCodegen *g, WStmt *st, int indent) {
     switch (st->kind) {
         case WS_CLASS:
             return;
+        case WS_IMPORT:
+            cf_die(0, "wren: internal error: import reached MicroWren codegen");
         case WS_BLOCK:
             w_indent(g, indent);
             mb_puts(g->out, "{\n");

@@ -19,6 +19,7 @@ typedef struct WrnScope {
 typedef struct WrnSema {
     WArena *arena;
     WrnInfo *info;
+    WModule *current_module;
     WClass *current_class;
     WMethod *current_method;
     WClosure *current_closure;
@@ -75,12 +76,20 @@ static int wrn_setter_symbol(WArena *a, WrnInfo *info, const char *name) {
     return wrn_intern_symbol(a, info, 's', name, 0);
 }
 
-static void wrns_add_global(WrnSema *s, WLocal *l) {
+static void wrns_add_global(WrnSema *s, WModule *mod, WLocal *l) {
     WrnInfo *info = s->info;
-    for (int i = 0; i < info->nglobals; i++) {
-        if (strcmp(info->globals[i]->name, l->name) == 0)
+    for (int i = 0; i < mod->nglobals; i++) {
+        if (strcmp(mod->globals[i]->name, l->name) == 0)
             w_error(l->line, l->col, "duplicate module variable '%s'", l->name);
     }
+    if (mod->nglobals == mod->capglobals) {
+        int ncap = mod->capglobals ? mod->capglobals * 2 : 8;
+        mod->globals = (WLocal **)w_array_grow(s->arena, mod->globals,
+                                               (size_t)mod->nglobals,
+                                               (size_t)ncap, sizeof(WLocal *));
+        mod->capglobals = ncap;
+    }
+    mod->globals[mod->nglobals++] = l;
     if (info->nglobals == info->capglobals) {
         int ncap = info->capglobals ? info->capglobals * 2 : 16;
         info->globals = (WLocal **)w_array_grow(s->arena, info->globals,
@@ -92,11 +101,33 @@ static void wrns_add_global(WrnSema *s, WLocal *l) {
     info->globals[info->nglobals++] = l;
 }
 
-static WLocal *wrns_find_global(WrnInfo *info, const char *name) {
-    for (int i = 0; i < info->nglobals; i++) {
-        if (strcmp(info->globals[i]->name, name) == 0) return info->globals[i];
+static bool wrns_import_target(WModule *mod, const char *name,
+                               WModule **dep, const char **source_name) {
+    for (int i = 0; i < mod->nimports; i++) {
+        WImport *imp = &mod->imports[i];
+        if (imp->local_name && strcmp(imp->local_name, name) == 0) {
+            *dep = imp->module;
+            *source_name = imp->source_name;
+            return true;
+        }
     }
+    return false;
+}
+
+static WLocal *wrns_find_global_in_depth(WModule *mod, const char *name, int depth) {
+    if (!mod || depth > 32) return NULL;
+    for (int i = 0; i < mod->nglobals; i++) {
+        if (strcmp(mod->globals[i]->name, name) == 0) return mod->globals[i];
+    }
+    WModule *dep = NULL;
+    const char *source_name = NULL;
+    if (wrns_import_target(mod, name, &dep, &source_name))
+        return wrns_find_global_in_depth(dep, source_name, depth + 1);
     return NULL;
+}
+
+static WLocal *wrns_find_global_in(WModule *mod, const char *name) {
+    return wrns_find_global_in_depth(mod, name, 0);
 }
 
 static WLocal *wrns_scope_find(WrnSema *s, const char *name) {
@@ -136,11 +167,20 @@ static void wrns_scope_declare(WrnSema *s, WLocal *l) {
     sc->items[sc->n++] = l;
 }
 
-static WClass *wrns_find_class(WProgram *p, const char *name) {
-    for (int i = 0; i < p->nclasses; i++) {
-        if (strcmp(p->classes[i]->name, name) == 0) return p->classes[i];
+static WClass *wrns_find_class_in_depth(WModule *mod, const char *name, int depth) {
+    if (!mod || depth > 32) return NULL;
+    for (int i = 0; i < mod->nclasses; i++) {
+        if (strcmp(mod->classes[i]->name, name) == 0) return mod->classes[i];
     }
+    WModule *dep = NULL;
+    const char *source_name = NULL;
+    if (wrns_import_target(mod, name, &dep, &source_name))
+        return wrns_find_class_in_depth(dep, source_name, depth + 1);
     return NULL;
+}
+
+static WClass *wrns_find_class_in(WModule *mod, const char *name) {
+    return wrns_find_class_in_depth(mod, name, 0);
 }
 
 static WField *wrns_find_field(WClass *c, const char *name) {
@@ -342,10 +382,8 @@ static void wrns_bind_local(WrnSema *s, WExpr *e, WLocal *l) {
 static WType wrns_resolve_lvalue(WrnSema *s, WExpr *e) {
     if (e->kind == WE_VAR) {
         WLocal *l = wrns_scope_find(s, e->as.name);
-        /* Wren module variables are locals of the module body; methods do not
-         * close over them.  Class names remain visible everywhere. */
         if (!l && !s->current_method)
-            l = wrns_find_global(s->info, e->as.name);
+            l = wrns_find_global_in(s->current_module, e->as.name);
         if (!l) w_error(e->line, e->col, "unknown variable '%s'", e->as.name);
         wrns_bind_local(s, e, l);
         return w_type_unknown();
@@ -368,8 +406,9 @@ static WType wrns_resolve_lvalue(WrnSema *s, WExpr *e) {
 
 static bool wrns_shadowed(WrnSema *s, const char *name) {
     return wrns_scope_find(s, name) != NULL ||
-           wrns_find_global(s->info, name) != NULL ||
-           wrns_find_class(s->info->program, name) != NULL;
+           (!s->current_method &&
+            wrns_find_global_in(s->current_module, name) != NULL) ||
+           wrns_find_class_in(s->current_module, name) != NULL;
 }
 
 static WMethod *wrns_visible_bare_method(WrnSema *s, const char *name, int argc,
@@ -401,13 +440,13 @@ static void wrns_resolve_bare_ident(WrnSema *s, WExpr *e) {
         return;
     }
     if (!s->current_method) {
-        l = wrns_find_global(s->info, e->as.name);
+        l = wrns_find_global_in(s->current_module, e->as.name);
         if (l) {
             e->local = l;
             return;
         }
     }
-    WClass *c = wrns_find_class(s->info->program, e->as.name);
+    WClass *c = wrns_find_class_in(s->current_module, e->as.name);
     if (c) {
         e->class_ref = c;
         return;
@@ -457,8 +496,9 @@ static void wrns_resolve_call(WrnSema *s, WExpr *e) {
     }
     if (callee->kind == WE_VAR) {
         if (wrns_scope_find(s, callee->as.name) ||
-            (!s->current_method && wrns_find_global(s->info, callee->as.name)) ||
-            wrns_find_class(s->info->program, callee->as.name))
+            (!s->current_method &&
+             wrns_find_global_in(s->current_module, callee->as.name)) ||
+            wrns_find_class_in(s->current_module, callee->as.name))
             w_error(e->line, e->col,
                     "'%s' is not callable in the native vertical slice (no function values)",
                     callee->as.name);
@@ -758,6 +798,9 @@ static void wrns_resolve_stmt(WrnSema *s, WStmt *st) {
                 w_error(st->line, st->col, "constructors cannot return a value");
             wrns_resolve_expr(s, st->as.ret);
             return;
+        case WS_IMPORT:
+            w_error(st->line, st->col,
+                    "import statements are only supported at module scope");
     }
 }
 
@@ -771,17 +814,20 @@ static void wrns_prepare(WrnSema *s) {
     WProgram *p = s->info->program;
     for (int i = 0; i < p->nclasses; i++) {
         WClass *c = p->classes[i];
+        if (!c->module)
+            w_error(c->line, c->col, "internal error: class has no module");
         if (strcmp(c->name, "System") == 0)
             w_error(c->line, c->col, "class name 'System' is reserved");
         for (int j = 0; j < i; j++) {
-            if (strcmp(p->classes[j]->name, c->name) == 0)
+            if (p->classes[j]->module == c->module &&
+                strcmp(p->classes[j]->name, c->name) == 0)
                 w_error(c->line, c->col, "duplicate class '%s'", c->name);
         }
     }
     for (int i = 0; i < p->nclasses; i++) {
         WClass *c = p->classes[i];
         if (!c->parent_name) continue;
-        WClass *parent = wrns_find_class(p, c->parent_name);
+        WClass *parent = wrns_find_class_in(c->module, c->parent_name);
         if (!parent)
             w_error(c->line, c->col, "unknown superclass '%s'", c->parent_name);
         if (parent == c)
@@ -835,13 +881,30 @@ static void wrns_prepare(WrnSema *s) {
         }
     }
     /* Module-level `var` declarations become globals reachable from methods. */
-    for (int i = 0; i < p->ntop; i++) {
-        WStmt *st = p->top[i];
-        if (st->kind != WS_VAR) continue;
-        WLocal *l = st->as.var.local;
-        if (wrns_find_class(p, l->name))
-            w_error(l->line, l->col, "module variable '%s' conflicts with a class name", l->name);
-        wrns_add_global(s, l);
+    for (int mi = 0; mi < p->nmodules; mi++) {
+        WModule *mod = p->modules[mi];
+        for (int i = 0; i < mod->ntop; i++) {
+            WStmt *st = mod->top[i];
+            if (st->kind != WS_VAR) continue;
+            WLocal *l = st->as.var.local;
+            if (wrns_find_class_in(mod, l->name))
+                w_error(l->line, l->col, "module variable '%s' conflicts with a class name", l->name);
+            wrns_add_global(s, mod, l);
+        }
+        for (int i = 0; i < mod->nimports; i++) {
+            WImport *imp = &mod->imports[i];
+            if (!imp->local_name) continue;
+            for (int k = 0; k < mod->nclasses; k++) {
+                if (strcmp(mod->classes[k]->name, imp->local_name) == 0)
+                    w_error(mod->classes[k]->line, mod->classes[k]->col,
+                            "module variable '%s' is already defined", imp->local_name);
+            }
+            for (int k = 0; k < mod->nglobals; k++) {
+                if (strcmp(mod->globals[k]->name, imp->local_name) == 0)
+                    w_error(mod->globals[k]->line, mod->globals[k]->col,
+                            "module variable '%s' is already defined", imp->local_name);
+            }
+        }
     }
 }
 
@@ -988,6 +1051,8 @@ static bool wrns_num_check_stmt(WStmt *st) {
             return true;
         case WS_RETURN:
             return st->as.ret && wrns_num_expr_type(st->as.ret) == 1;
+        case WS_IMPORT:
+            return false;
     }
     return false;
 }
@@ -1075,17 +1140,24 @@ static WrnInfo *wren_native_analyze(WProgram *program, WArena *arena) {
     wrns_intern_builtins(arena, info);
     wrns_prepare(&s);
 
-    wrns_scope_push(&s);
-    for (int i = 0; i < program->ntop; i++) {
-        if (program->top[i]->kind != WS_CLASS)
-            wrns_resolve_stmt(&s, program->top[i]);
+    for (int mi = 0; mi < program->nmodules; mi++) {
+        WModule *mod = program->modules[mi];
+        s.current_module = mod;
+        s.current_class = NULL;
+        s.current_method = NULL;
+        s.current_closure = NULL;
+        s.current_fn = NULL;
+        wrns_scope_push(&s);
+        for (int i = 0; i < mod->ntop; i++)
+            wrns_resolve_stmt(&s, mod->top[i]);
+        wrns_scope_pop(&s);
     }
-    wrns_scope_pop(&s);
 
     for (int i = 0; i < program->nclasses; i++) {
         WClass *c = program->classes[i];
         for (int j = 0; j < c->nmethods; j++) {
             WMethod *m = &c->methods[j];
+            s.current_module = c->module;
             s.current_class = c;
             s.current_method = m;
             s.current_closure = NULL;
@@ -1101,6 +1173,7 @@ static WrnInfo *wren_native_analyze(WProgram *program, WArena *arena) {
             wrns_scope_pop(&s);
         }
     }
+    s.current_module = NULL;
     s.current_class = NULL;
     s.current_method = NULL;
     s.current_closure = NULL;

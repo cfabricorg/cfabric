@@ -866,7 +866,10 @@ static WStmt *w_parse_statement_internal(WParser *p) {
         case T_LBRACE:
             return w_parse_block(p);
         case T_IMPORT:
-            w_error(t->line, t->col, "modules and import are outside the supported Wren subset");
+            w_error(t->line, t->col,
+                    "%s", p->native_mode
+                        ? "import statements are only supported at module scope"
+                        : "modules and import are outside the supported Wren subset");
         case T_CLASS:
             w_error(t->line, t->col,
                     "class declarations are only supported at module scope in this Wren profile");
@@ -1026,7 +1029,7 @@ static WStmt *w_parse_class_stmt(WParser *p) {
     c->parent_name = parent_name;
     c->line = name->line;
     c->col = name->col;
-    c->id = p->program->nclasses;
+    c->id = p->program->next_class_id++;
     w_expect(p, T_LBRACE, "'{' after class name");
     while (!w_at(p, T_RBRACE)) {
         if (w_at(p, T_EOF))
@@ -1049,12 +1052,63 @@ static WStmt *w_parse_class_stmt(WParser *p) {
     return s;
 }
 
-static WProgram *w_parse_mode(const char *src, WArena *arena, bool native_mode) {
+static bool w_tok_ident_is(const WToken *t, const char *s) {
+    size_t n = strlen(s);
+    return t->kind == T_IDENT && t->len == n && memcmp(t->text, s, n) == 0;
+}
+
+static WStmt *w_parse_import_stmt(WParser *p) {
+    const WToken *kw = w_peek(p);
+    w_expect(p, T_IMPORT, "'import'");
+    const WToken *spec = w_peek(p);
+    w_expect(p, T_STRING, "a module string after 'import'");
+    if (w_raw_has_interp(spec->text, spec->len))
+        w_error(spec->line, spec->col, "import module name cannot use interpolation");
+    WStmt *s = w_new_stmt(p, WS_IMPORT, kw);
+    s->as.import.module = spec->sval;
+    WImportName names[64];
+    int n = 0;
+    if (w_match(p, T_FOR)) {
+        for (;;) {
+            const WToken *src = w_peek(p);
+            w_expect(p, T_IDENT, "a name to import after 'for'");
+            if (n >= (int)(sizeof(names) / sizeof(names[0])))
+                w_error(src->line, src->col, "too many imported names");
+            char *source_name = w_tok_text(p->arena, src);
+            char *local_name = source_name;
+            if (w_tok_ident_is(w_peek(p), "as")) {
+                w_take(p);
+                const WToken *dst = w_peek(p);
+                w_expect(p, T_IDENT, "an alias name after 'as'");
+                local_name = w_tok_text(p->arena, dst);
+            }
+            names[n].source_name = source_name;
+            names[n].local_name = local_name;
+            n++;
+            if (!w_match(p, T_COMMA)) break;
+        }
+    }
+    if (n) {
+        s->as.import.names = (WImportName *)w_alloc(p->arena,
+                                                    (size_t)n * sizeof(WImportName));
+        memcpy(s->as.import.names, names, (size_t)n * sizeof(WImportName));
+    }
+    s->as.import.nnames = n;
+    return s;
+}
+
+static WProgram *w_parse_seeded(const char *src, WArena *arena, bool native_mode,
+                                int *next_local, int *next_method,
+                                int *next_closure, int *next_class) {
     WToken *tokens = NULL;
     int ntokens = 0;
     w_lex(src, arena, &tokens, &ntokens, native_mode);
 
     WProgram *pr = (WProgram *)w_alloc(arena, sizeof(*pr));
+    pr->next_local_id = next_local ? *next_local : 0;
+    pr->next_method_id = next_method ? *next_method : 0;
+    pr->next_closure_id = next_closure ? *next_closure : 0;
+    pr->next_class_id = next_class ? *next_class : 0;
     WParser p;
     memset(&p, 0, sizeof(p));
     p.arena = arena;
@@ -1069,15 +1123,25 @@ static WProgram *w_parse_mode(const char *src, WArena *arena, bool native_mode) 
         if (w_at(&p, T_CLASS)) {
             s = w_parse_class_stmt(&p);
         } else if (w_at(&p, T_IMPORT)) {
-            w_error(w_peek(&p)->line, w_peek(&p)->col,
-                    "modules and import are outside the supported Wren subset");
+            if (!native_mode)
+                w_error(w_peek(&p)->line, w_peek(&p)->col,
+                        "modules and import are outside the supported Wren subset");
+            s = w_parse_import_stmt(&p);
         } else {
             s = w_parse_statement_internal(&p);
         }
         w_program_add_stmt(&p, s);
     }
+    if (next_local) *next_local = pr->next_local_id;
+    if (next_method) *next_method = pr->next_method_id;
+    if (next_closure) *next_closure = pr->next_closure_id;
+    if (next_class) *next_class = pr->next_class_id;
     free(tokens);
     return pr;
+}
+
+static WProgram *w_parse_mode(const char *src, WArena *arena, bool native_mode) {
+    return w_parse_seeded(src, arena, native_mode, NULL, NULL, NULL, NULL);
 }
 
 static inline WProgram *w_parse(const char *src, WArena *arena) {
