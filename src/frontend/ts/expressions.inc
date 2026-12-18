@@ -448,7 +448,7 @@ static TsValue expression_for(TsParser *p, int min_precedence, uint8_t expected)
         p->lex = after;
         lhs = update_local(p, first, prefix);
     } else {
-        lhs = member_access(p, operand(p), assign, prefix);
+        lhs = member_access(p, operand(p), assign, prefix, expected);
     }
     int logical = 0;
     for (;;) {

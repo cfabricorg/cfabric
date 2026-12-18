@@ -197,8 +197,27 @@ static TsValue coerce(TsParser *p, int line, uint8_t expected, TsValue value) {
     return converted;
 }
 
+static const CfTsString *literal_string(uint32_t offset);
+
+/* Consume a string and return the UTF-16 code unit count before releasing it. */
+static uint16_t string_length(TsParser *p, TsValue value) {
+    value = materialize(p, value);
+    if (string_is_literal(value)) {
+        const CfTsString *s = literal_string(g_cf.nodes[value.wire].imm);
+        return constant(p, FLAG_NONNEG, (int64_t)s->length);
+    }
+    uint16_t length = emit(p, OP_MEM_LD, 0, MEM_I64, value.wire, WIRE_NONE, offsetof(CfTsString, length));
+    release_value(p, value);
+    return length;
+}
+
 static TsValue to_condition(TsParser *p, TsValue value, int line) {
     if (value.type == TY_BOOL) return value;
+    if (value.type == TS_TYPE_STRING || value.type == TS_TYPE_CONCAT) {
+        uint16_t length = string_length(p, value);
+        uint16_t zero = constant(p, FLAG_NONNEG, 0);
+        return ts_value(TY_BOOL, emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, length, zero, 0));
+    }
     if (value.type == TY_F64) {
         /* Ordered |x| > 0 rejects both signed zeros and NaN. As in compare(),
          * keep the boolean result when branching on a false comparison. */

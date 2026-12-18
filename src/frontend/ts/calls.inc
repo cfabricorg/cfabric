@@ -215,7 +215,7 @@ static bool last_member(TsParser *p, int prefix) {
     return prefix && k != '.' && k != '[' && k != TS_OPTIONAL && k != '(';
 }
 
-static TsValue member_access(TsParser *p, TsValue value, bool assign, int prefix) {
+static TsValue member_access(TsParser *p, TsValue value, bool assign, int prefix, uint8_t expected) {
     uint16_t result = WIRE_NONE;
     uint32_t end = 0;
     for (;;) {
@@ -273,6 +273,17 @@ static TsValue member_access(TsParser *p, TsValue value, bool assign, int prefix
             int getter = class_member(value.class_id, name.text, TS_GETTER);
             if (getter >= 0) {
                 value = call_accessor(p, getter, value, ts_value(TY_VOID, WIRE_NONE), name.line);
+                continue;
+            }
+            if (!prefix && (value.type == TS_TYPE_STRING || value.type == TS_TYPE_CONCAT) &&
+                cf_str_eq(name.text, CF_STR_LIT("length"))) {
+                uint16_t length = string_length(p, value);
+                value = ts_value(TY_F64, op(p, OP_UTOF, FLAG_FLOAT, length, WIRE_NONE));
+                /* Preserve dynamic property semantics unless this read
+                 * directly supplies a typed number. */
+                int next = p->lex.token.kind;
+                if (expected != TY_F64 || (next != ';' && next != '}' && next != ':' && next != ','))
+                    value = coerce(p, name.line, TS_TYPE_ANY, value);
                 continue;
             }
             key = ascii_literal(p, name.text);

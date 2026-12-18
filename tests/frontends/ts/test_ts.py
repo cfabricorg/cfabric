@@ -1466,6 +1466,23 @@ def test_conditional_expressions():
 
 
 def test_native_property_keys():
+    strings = r"""
+        function length(s: string): number { return s.length; }
+        function nonempty(s: string): boolean { return !!s; }
+    """
+    ir = subprocess.check_output(
+        [COMPILER, "--netlist", "--emit-only", "--lang=ts", "-e", strings],
+        text=True, stderr=subprocess.STDOUT)
+    assert "extern=__cf_ts_any_" not in ir and "extern=__cf_ts_get_" not in ir, ir
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", strings + r"""
+            function main(): void {
+                let n = "xyz".length;
+                n = "ok";
+                console.log(length(""), length("a\0🍕"), "\uD800".length, ("foo" + 1).length,
+                            nonempty(""), nonempty("\0"), "hi".length === true, n);
+            }
+        """, no_opt=no_opt, stdout="0 4 1 4 false true false ok\n")
     reads = """
         function at(a: any, i: number): any { return a[i]; }
         function named(a: any, name: string): any { return a[name]; }
