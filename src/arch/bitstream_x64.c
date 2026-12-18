@@ -1424,9 +1424,11 @@ static void emit_one_core_x64(IPCore *core) {
         s_extra_flop_off = cur + 8; cur += (int32_t)core->num_extra_flops * 8;
         s_spill_off      = cur + 8; cur += (int32_t)core->num_spills * 8;
     }
-    cur = (cur + 15) & ~15;
-    s_local_mem_off = cur + (int32_t)core->local_mem_bytes;
+    /* Local offsets grow upward from rbp - s_local_mem_off. Align that
+     * address even when the last local leaves an odd-sized region. */
     cur += (int32_t)core->local_mem_bytes;
+    cur = (cur + 15) & ~15;
+    s_local_mem_off = cur;
     /* SysV variadic register-save area: 6 GPRs + 8 XMM regs (48 + 128 bytes). */
     s_va_off = 0;
     if (core->uses_va_start) {

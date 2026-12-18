@@ -1802,6 +1802,11 @@ fn main() {
         assert address(&items[0]) % 512 == 0
         assert address(&items[1]) - address(&items[0]) == 512
     }
+    // A trailing byte array must not misalign earlier stack locals.
+    values := [u64(42), 43]!
+    tail := [u8(1), 2, 3]!
+    assert unsafe { u64(voidptr(&values[0])) } % 8 == 0
+    assert values[0] == 42 && tail[0] == 1
 }
 """
     with tempfile.TemporaryDirectory() as tmp:
