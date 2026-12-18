@@ -166,7 +166,11 @@ static void scan_token(VLexer *lex, unsigned depth) {
         for (size_t i = 0; i < sizeof(directives) / sizeof(*directives); i++) {
             if (cf_str_eq(text, directives[i].text)) { kind = directives[i].kind; break; }
         }
-        if (kind == '@') end = start + 1;
+        /* Escaped identifiers keep the @ as part of their V name. */
+        if (kind == '@') {
+            if (islower((unsigned char)start[1]) || start[1] == '_') kind = V_NAME;
+            else end = start + 1;
+        }
     } else if (*start) {
         static const uint16_t equals[256] = {
             [':'] = V_DECLARE, ['='] = V_EQ, ['!'] = V_NE, ['<'] = V_LE, ['>'] = V_GE,

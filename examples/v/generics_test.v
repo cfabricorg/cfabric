@@ -3,6 +3,19 @@ struct Pair[A, B] {
 	second B
 }
 
+struct Escaped[T] {
+	@type T
+}
+
+fn (entry Escaped[T]) @union(other T) []T {
+	return [entry.@type, other]
+}
+
+fn test_escaped_member_names() {
+	item := Escaped[int]{@type: 3}
+	assert item.@union(4) == [3, 4]
+}
+
 type Transform[T] = fn (T) T
 type Batch[T] = []T
 type Index[T] = map[string]T
