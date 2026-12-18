@@ -1203,8 +1203,8 @@ static void register_declarations(VParser *p) {
             cf_die(line(p), "V: pack attribute requires a struct or union");
         if (attrs.layout.alignment && (foreign_record || (kind(p) != V_STRUCT && kind(p) != V_UNION)))
             cf_die(line(p), "V: aligned attribute requires a V struct or union");
-        if (attrs.heap && kind(p) != V_STRUCT)
-            cf_die(line(p), "V: heap attribute requires a struct");
+        if (attrs.heap && kind(p) != V_STRUCT && kind(p) != V_INTERFACE)
+            cf_die(line(p), "V: heap attribute requires a struct or interface");
         if (attrs.flag && kind(p) != V_ENUM)
             cf_die(line(p), "V: flag attribute requires an enum");
         if (attrs.allow_multiple_enum_values && kind(p) != V_ENUM)
@@ -1238,7 +1238,7 @@ static void register_declarations(VParser *p) {
         else if (foreign_record) register_foreign_record(p, attrs.c_typedef);
         else if (take(p, V_TYPE)) register_alias(p, public);
         else if (take(p, V_ENUM)) register_enum(p, public, attrs.flag, attrs.allow_multiple_enum_values, attributes);
-        else if (take(p, V_INTERFACE)) register_interface(p, public);
+        else if (take(p, V_INTERFACE)) register_interface(p, public, attrs.heap);
         else if (take(p, V_CONST)) register_constant(p, public, attrs.markused);
         else if (global) {
             v_advance(&p->lex);

@@ -1048,8 +1048,20 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
         value.addressable_record = true;
         return value;
     }
-    if (record_type(value.type) && record_of(value.type)->heap &&
-        underlying(single_pointer_target(type)) == underlying(value.type)) {
+    VType target = single_pointer_target(type);
+    if (interface_type(target) &&
+        (record_type(single_pointer_target(value.type)) ||
+         (record_type(value.type) && record_of(value.type)->heap) ||
+         (interface_type(value.type) && value.addressable_record && value.writable))) {
+        /* The interface header may outlive this call. Keep the concrete
+         * receiver when it already has stable storage. */
+        VValue view = pack_interface(p, target, value, at, value.stable_record);
+        VValue storage = retain_record_storage(p, view, at);
+        storage.type = type;
+        storage.writable = value.writable;
+        return storage;
+    }
+    if (record_type(value.type) && record_of(value.type)->heap && underlying(target) == underlying(value.type)) {
         if (!value.addressable_record) value = retain_record_storage(p, value, at);
         value.type = type;
         return value;
@@ -11217,7 +11229,7 @@ static VGenericRecord *register_generic_record(VParser *p, VToken name, VTypePar
     return generic;
 }
 
-static void register_interface(VParser *p, bool public) {
+static void register_interface(VParser *p, bool public, bool heap) {
     VToken name = expect(p, V_NAME, "an interface name");
     VTypeParams params = {0};
     if (take(p, '[')) params = type_parameter_names(p);
@@ -11229,8 +11241,15 @@ static void register_interface(VParser *p, bool public) {
     if (builtin_type(name) || find_alias(module, name.text) || find_record(module, name.text) ||
         find_generic_record(module, name.text) >= 0)
         cf_die(name.line, "V: duplicate type '%.*s'", CF_STR_FMT(name.text));
-    if (params.count) register_generic_record(p, name, params, body, public)->is_interface = true;
-    else register_concrete_record(p, name, body, public)->is_interface = true;
+    if (params.count) {
+        VGenericRecord *generic = register_generic_record(p, name, params, body, public);
+        generic->is_interface = true;
+        generic->heap = heap;
+    } else {
+        VRecord *record = register_concrete_record(p, name, body, public);
+        record->is_interface = true;
+        record->heap = heap;
+    }
 }
 
 static void skip_alias_target(VParser *p) {

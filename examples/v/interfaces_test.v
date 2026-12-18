@@ -7,6 +7,36 @@ interface Named {
 	name string
 }
 
+@[heap]
+interface Linked {
+mut:
+	name string
+	next ?&Linked
+}
+
+@[heap]
+struct Link implements Linked {
+mut:
+	name string
+	next ?&Linked
+}
+
+fn connect(mut first Link, mut second Linked) {
+	first.next = second
+	second.next = first
+}
+
+fn test_heap_interface_links() {
+	mut first := &Link{name: 'first'}
+	mut second := &Link{name: 'second'}
+	connect(mut first, mut second)
+	first.name = 'changed'
+	assert first.next?.name == 'second'
+	assert second.next?.name == 'changed'
+	second.next = none
+	assert second.next == none
+}
+
 interface Measured {
 	Named
 	total() int
