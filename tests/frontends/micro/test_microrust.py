@@ -698,6 +698,34 @@ def test_tier5_roadmap():
         expect_out="42",
     )
 
+    # if let / while let with built-in Option<T> prelude
+    run_rs(
+        """
+        fn next_val(n: i32) -> Option<i32> {
+            if n > 0 { Option::<i32>::Some(n) } else { Option::<i32>::None }
+        }
+        fn main() -> i32 {
+            let mut sum: i32 = 0;
+            let mut cur: i32 = 5;
+            while let Option::<i32>::Some(v) = next_val(cur) {
+                sum += v;
+                cur -= 1;
+            }
+            if let Option::<i32>::Some(x) = Option::<i32>::Some(27) {
+                sum += x;
+            } else {
+                sum += 999;
+            }
+            if let Option::<i32>::Some(_) = Option::<i32>::None {
+                sum += 999;
+            }
+            println!("{}", sum);
+            0
+        }
+        """,
+        expect_out="42",
+    )
+
 
 def main():
     test_examples()
