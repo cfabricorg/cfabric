@@ -538,6 +538,19 @@ def test_tier5_roadmap():
         expect_out="109",
     )
 
+    # Non-capturing closures: || expr and |a: i32, b: i32| expr
+    run_rs(
+        """
+        fn main() -> i32 {
+            let base = || 10;
+            let add = |a: i32, b: i32| -> i32 { a + b };
+            println!("{}", (base() as i32) + add(12, 20));
+            0
+        }
+        """,
+        expect_out="42",
+    )
+
 
 def main():
     test_examples()

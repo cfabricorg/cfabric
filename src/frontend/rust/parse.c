@@ -1,5 +1,6 @@
 #include "internal.h"
 #include "diag.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -111,6 +112,101 @@ static RsTypeKind parse_type(RsParser *p, int *out_struct_id) {
 
 static RsExpr *parse_expr(RsParser *p);
 static void parse_block(RsParser *p, RsBlock *blk);
+
+static void push_fn(RsModule *mod, RsFn fn);
+
+typedef struct {
+    const char *local_name;
+    size_t local_len;
+    const char *fn_name;
+    size_t fn_len;
+} RsClosureAlias;
+
+static RsClosureAlias s_closures[64];
+static size_t s_closure_count = 0;
+static size_t s_closure_seq = 0;
+
+static const RsClosureAlias *find_closure_alias(const char *name, size_t len) {
+    for (size_t i = s_closure_count; i > 0; i--) {
+        if (s_closures[i - 1].local_len == len &&
+            memcmp(s_closures[i - 1].local_name, name, len) == 0) {
+            return &s_closures[i - 1];
+        }
+    }
+    return NULL;
+}
+
+static void parse_closure_let(RsParser *p, RsBlock *blk, RsTok let_tok,
+                              const char *var_name, size_t var_len) {
+    RsParam tmp[16];
+    size_t pcount = 0;
+    if (match(p, RS_TOK_OROR)) {
+        /* zero-arg closure: || expr */
+    } else {
+        expect(p, RS_TOK_PIPE);
+        if (cur(p)->kind != RS_TOK_PIPE) {
+            for (;;) {
+                if (pcount >= 16) {
+                    cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
+                                           "too many closure parameters (max 16)");
+                }
+                bool is_mut = match(p, RS_TOK_MUT);
+                RsTok pname = expect(p, RS_TOK_ID);
+                int psid = -1;
+                RsTypeKind pty = RS_TY_I64;
+                if (match(p, RS_TOK_COLON)) {
+                    pty = parse_type(p, &psid);
+                }
+                tmp[pcount++] = (RsParam){
+                    .name = pname.text,
+                    .name_len = pname.text_len,
+                    .is_mut = is_mut,
+                    .type = pty,
+                    .struct_id = psid,
+                    .span = pname.span
+                };
+                if (!match(p, RS_TOK_COMMA)) break;
+                if (cur(p)->kind == RS_TOK_PIPE) break;
+            }
+        }
+        expect(p, RS_TOK_PIPE);
+    }
+
+    RsTypeKind ret_ty = RS_TY_I64;
+    int ret_sid = -1;
+    if (match(p, RS_TOK_ARROW)) {
+        ret_ty = parse_type(p, &ret_sid);
+    }
+
+    RsFn fn;
+    memset(&fn, 0, sizeof(fn));
+    char *mangled = (char *)rs_alloc(&p->mod->arena, 40);
+    size_t mlen = (size_t)snprintf(mangled, 40, "_rs_closure_%zu", ++s_closure_seq);
+    fn.name = mangled;
+    fn.name_len = mlen;
+    fn.param_count = pcount;
+    if (pcount > 0) {
+        fn.params = (RsParam *)rs_alloc(&p->mod->arena, pcount * sizeof(RsParam));
+        memcpy(fn.params, tmp, pcount * sizeof(RsParam));
+    }
+    fn.ret_type = ret_ty;
+    fn.ret_struct_id = ret_sid;
+    fn.span = let_tok.span;
+    if (cur(p)->kind == RS_TOK_LBRACE) {
+        parse_block(p, &fn.body);
+    } else {
+        fn.body.tail = parse_expr(p);
+    }
+    expect(p, RS_TOK_SEMI);
+    push_fn(p->mod, fn);
+
+    if (s_closure_count < 64) {
+        s_closures[s_closure_count++] = (RsClosureAlias){
+            var_name, var_len, mangled, mlen
+        };
+    }
+    (void)blk;
+}
 
 static RsExpr *parse_primary(RsParser *p) {
     RsTok tok = *cur(p);
@@ -326,8 +422,14 @@ static RsExpr *parse_primary(RsParser *p) {
         }
         if (match(p, RS_TOK_LPAREN)) {
             RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_CALL, tok.span);
-            e->u.call.name = tok.text;
-            e->u.call.name_len = tok.text_len;
+            const RsClosureAlias *ca = find_closure_alias(tok.text, tok.text_len);
+            if (ca) {
+                e->u.call.name = ca->fn_name;
+                e->u.call.name_len = ca->fn_len;
+            } else {
+                e->u.call.name = tok.text;
+                e->u.call.name_len = tok.text_len;
+            }
             if (cur(p)->kind != RS_TOK_RPAREN) {
                 for (;;) {
                     rs_expr_list_push(&p->mod->arena, &e->u.call.args, parse_expr(p));
@@ -558,6 +660,10 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                                                   &s->u.let_s.array_len);
             }
             if (match(p, RS_TOK_EQ)) {
+                if (cur(p)->kind == RS_TOK_PIPE || cur(p)->kind == RS_TOK_OROR) {
+                    parse_closure_let(p, blk, tok, name.text, name.text_len);
+                    continue;
+                }
                 s->u.let_s.init = parse_expr(p);
             }
             expect(p, RS_TOK_SEMI);
@@ -1169,6 +1275,8 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
 }
 
 void rs_parse_module(const char *src, RsModule *mod) {
+    s_closure_count = 0;
+    s_closure_seq = 0;
     RsParser p;
     memset(&p, 0, sizeof(p));
     p.mod = mod;
