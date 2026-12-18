@@ -1152,8 +1152,10 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
         return (VValue){.type = VT_BOOL, .wire = emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
                                                    value.wire, zero.wire, WIRE_NONE, 0)};
     }
-    if (type == VT_INT && narrow_integer(value.type)) {
-        value.type = VT_INT;
+    if ((type == VT_INT && narrow_integer(value.type)) ||
+        (type == VT_U16 && value.type == VT_BYTE) ||
+        (type == VT_I16 && (value.type == VT_BYTE || value.type == VT_I8))) {
+        value.type = type;
         return value;
     }
     if (explicit && (type == VT_I64 || type == VT_USIZE) && c_pointer(value.type)) {

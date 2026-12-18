@@ -4178,6 +4178,9 @@ fn main() {
     assert C.header_ticks() == u64(2) && initial_tick == u64(1)
     assert C.header_ticks() == u64(3) && initial_tick == u64(1)
     assert poll_probe(i16(-11)) == -18
+    assert poll_probe(i8(-128)) == -135
+    assert poll_probe(u8(255)) == 248
+    assert mode_probe(u8(255)) == 33023
     assert mode_probe(u16(511)) == 33279
     assert mode_probe(u16(u32(0x10200))) == 33280
     assert u16(-1) == 65535
