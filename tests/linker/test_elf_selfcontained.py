@@ -406,8 +406,11 @@ def check_rv64_object():
         assert struct.unpack_from("<HH", eb, 16) == (2, 243)
         assert struct.unpack_from("<Q", eb, 24)[0] != 0
         if readelf:
-            dyn = subprocess.run([readelf, "-Ws", exe], capture_output=True, text=True).stdout
-            assert " main" in dyn and " add" in dyn, dyn
+            # This executable has no section headers. GNU readelf needs -D to
+            # follow PT_DYNAMIC, while llvm-readelf does so automatically.
+            flags = "-Ws" if os.path.basename(readelf) == "llvm-readelf" else "-WDs"
+            dyn = subprocess.check_output([readelf, flags, exe], text=True)
+            assert {"main", "add"} <= set(dyn.split()), dyn
         libo = os.path.join(td, "o.so")
         r = subprocess.run([CF, "--target=riscv64-linux", "--link", "-shared",
                             "-o", libo, obj], env=env, capture_output=True, text=True)
