@@ -6773,12 +6773,26 @@ static VValue mutable_field_address(VParser *p, VType type, int at) {
     return record_at(p, path.base, VT_POINTER, path.field.offset);
 }
 
+static VValue addressable_array_field(VParser *p, VValue base, const VField *field, int at) {
+    VValue value = load_field(p, base, field);
+    if (!array_of(field->type).length && g_cf.main_core_id >= 0) {
+        /* Dynamic arrays in immutable fields and sum payloads can use a
+         * shared, read-only empty header. A reference needs a private
+         * binding so that writes through it reach the original field. */
+        value.array_slot = record_at(p, base, VT_POINTER, field->offset).wire + 1;
+        value.element_owner = application_allocations(p, at).wire + 1;
+        value = mutable_argument(p, value);
+    }
+    return value;
+}
+
 static VValue field_address(VParser *p, bool indexed_fields, int at) {
     VAddressPath path = address_path(p, indexed_fields, at);
     VField field = path.field;
     if (!p->unsafe && path.storage_error) cf_die(at, "V: %s", path.storage_error);
-    VValue value = array_type(field.type) && !field.array_binding ? load_field(p, path.base, &field)
-                                                                : record_at(p, path.base, field.type, field.offset);
+    VValue value = array_type(field.type) && !field.array_binding
+        ? addressable_array_field(p, path.base, &field, at)
+        : record_at(p, path.base, field.type, field.offset);
     if (!indexed_fields && take(p, '[')) return array_element_reference(p, value, at);
     if (field.inline_array && g_cf.main_core_id >= 0) {
         VValue size = constant(p, VT_USIZE, V_ARRAY_HEADER);
@@ -10402,18 +10416,8 @@ static VValue branch_if_false(VParser *p, uint32_t otherwise, VValue *test) {
             .element_ref = uses_mutable_cell(type), .borrowed_record = record_type(type),
             .addressable_record = record_type(type), .borrowed_array = array_type(type)};
         p->local = slot;
-        VValue address = record_at(p, value, VT_POINTER, field->offset);
-        if (array_type(type)) {
-            VValue array = load_field(p, value, field);
-            if (!array_of(type).length) {
-                /* The empty descriptor may be shared and read-only. Install
-                 * a mutable header in the sum before exposing its payload. */
-                array.array_slot = address.wire + 1;
-                array.element_owner = application_allocations(p, op.line).wire + 1;
-                array = mutable_argument(p, array);
-            }
-            address = array;
-        }
+        VValue address = array_type(type) ? addressable_array_field(p, value, field, op.line)
+                                         : record_at(p, value, VT_POINTER, field->offset);
         write_slot(p, slot, address);
         return (VValue){0};
     }

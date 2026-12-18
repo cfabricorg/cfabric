@@ -3259,6 +3259,11 @@ fn make_tree() Tree {
 }
 
 fn read_tree(tree Tree) string { return tree.children[0].label }
+fn populate[T](field &T) { unsafe { replace_children(mut *field) } }
+fn replace_children[T](mut children T) {
+    children.clear()
+    children << Tree{label: 'child'}
+}
 struct Cache {
 mut:
     values []int
@@ -3302,6 +3307,9 @@ fn (mut w Worker) task(arg string) string {
 
 fn main() {
     mut trees := {'root': make_tree()}
+    mut tree := Tree{}
+    populate(&tree.children)
+    assert read_tree(tree) == 'child'
     mut cache := init_cache()
     cache.values << 3
     assert cache.values == [1, 2, 3]
