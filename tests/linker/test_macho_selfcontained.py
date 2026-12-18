@@ -111,6 +111,20 @@ int main(void) { char b[8]; memset(b, 1, sizeof b); return callback(21) != 42; }
         assert r.returncode == 0, r
         assert open(obj, "rb").read()[:4] == b"\xcf\xfa\xed\xfe"
 
+        # Check both directions of the x86-64 C ABI even without Rosetta.
+        bridge = os.path.join(td, "bridge.c")
+        provider = os.path.join(td, "provider.c")
+        with open(bridge, "w") as f:
+            f.write("extern int __bridge(void); int _caller(void) { return __bridge(); }\n")
+        with open(provider, "w") as f:
+            f.write("int __bridge(void) { return 42; } int _caller(void); "
+                    "int main(void) { return _caller() != 42; }\n")
+        xbridge = os.path.join(td, "bridge.o")
+        r = run([CF, "--arch=x64", "-c", "-o", xbridge, bridge], env=no_tools)
+        assert r.returncode == 0, r
+        r = run(["cc", "-arch", "x86_64", "-o", os.path.join(td, "provider"), provider, xbridge])
+        assert r.returncode == 0, r
+
         # x86-64 executable (run natively or through Rosetta 2).
         def run_x64(cmd):
             if platform.machine() == "x86_64":

@@ -2208,8 +2208,8 @@ static void mo_put32be(uint8_t *p, uint32_t v) {
 static char *mo_name(const char *name) {
     if (!strncmp(name, "cf.", 3) || !strncmp(name, ".L", 2)) return x64strdup(name);
     char buf[CF_IDENT_SIZE + 4];
-    if (name[0] == '_') snprintf(buf, sizeof(buf), "%s", name);
-    else snprintf(buf, sizeof(buf), "_%s", name);
+    /* A leading underscore in a C identifier is part of the name. */
+    snprintf(buf, sizeof(buf), "_%s", name);
     return x64strdup(buf);
 }
 
