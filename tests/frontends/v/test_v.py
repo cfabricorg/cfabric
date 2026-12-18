@@ -3210,6 +3210,10 @@ fn main() {
     assert identity(packed).len == 6
     assert binary_text() == 'a\x00b'
     assert (binary_result() or { '' }).len == 3
+    mut found := map[string]int{}
+    key := unsafe { 'token:123'.str.vstring_literal_with_len(5) }
+    found[key] = 42
+    assert found['token'] == 42 && 'token:123' !in found
     assert last('ab') == 98 && lengths('abc', '\x00') == 4
     assert lengths('\x00', packed) == 7
     status := 200

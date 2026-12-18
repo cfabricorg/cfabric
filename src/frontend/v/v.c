@@ -8958,6 +8958,10 @@ static void insert_map_entry(VParser *p, VValue map, VValue keys, VValue values,
     keys = read_slot(p, keys.type, key_array);
     values = read_slot(p, values.type, value_array);
     if (array_type(key.type)) key = copy_array_value(p, key, owner, false);
+    /* A sized view such as substr_unsafe can end before the backing
+     * string's terminator. Map keys must own the selected bytes. */
+    if (underlying(key.type) == VT_STRING && key.string_size && g_cf.nodes[key.wire].op != OP_STR_ADDR)
+        key = clone_string(p, key, line(p));
     store_field(p, element_address(p, keys, length), &(VField){.type = key.type}, key);
     store_field(p, element_address(p, values, length), &(VField){.type = value.type}, value);
     VValue next = int_op(p, OP_ADD, length, constant(p, VT_INT, 1));
