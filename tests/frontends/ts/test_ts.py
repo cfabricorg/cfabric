@@ -149,6 +149,19 @@ def test_executable_size():
                 assert size < 40 * 1024, (code, size)
 
 
+def test_unused_call_results():
+    source = "export function show(s: string): void { console.log(s); }"
+    for arch in ("arm64", "x64"):
+        result = subprocess.run([COMPILER, "--arch=" + arch, "--emit-only", "--netlist",
+                                 "--lang=ts", "-e", source], capture_output=True, text=True, timeout=10)
+        assert result.returncode == 0, result
+        calls = [line for line in result.stderr.splitlines() if "EXTERN_CALL" in line]
+        assert any("extern=__cf_ts_string_log" in line for line in calls), calls
+        for line in calls:
+            if "extern=__cf_ts_string_log" in line or "extern=__cf_ts_string_release" in line:
+                assert "reg=-" in line, line
+
+
 def test_size_report():
     with tempfile.TemporaryDirectory() as directory:
         source = Path(directory) / "sizes.ts"
@@ -3763,6 +3776,7 @@ if __name__ == "__main__":
         test_cli()
         test_scalar_object()
         test_executable_size()
+        test_unused_call_results()
         test_size_report()
         test_strings()
         test_bigint_values()

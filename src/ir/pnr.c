@@ -1557,6 +1557,14 @@ static void pnr_one_core(IPCore *core, int target_arch) {
         uint32_t end_use = s_last_use[i];
         bool is_fp = (n->flags & FLAG_FLOAT) != 0;
 
+        /* Keep the call for its effects. Both emitters can leave an unused
+         * integer result (including a void call) in the ABI return register. */
+        if ((target_arch == ARCH_ARM64 || target_arch == ARCH_X64) &&
+            n->op == OP_EXTERN_CALL && end_use == i && !is_fp && n->in2 == WIRE_NONE) {
+            n->reg = REG_NONE;
+            continue;
+        }
+
         /* The PPC32 emitter materialises an FP->int conversion through the
          * destination's own frame slot, so that result must stay in memory. */
         if (target_arch == ARCH_PPC32 && (n->op == OP_FTOI || n->op == OP_FTOU))
