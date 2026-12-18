@@ -3227,6 +3227,9 @@ fn main() {
     status := 200
     frame := ':status\x00${status}\x00'
     assert frame == ':status\x00200\x00' && frame.len == 12
+    assert frame.split('\x00') == [':status', '200', '']
+    assert binary_text().split('\x00') == ['a', 'b']
+    assert 'a\x00:b\x00:c'.split('\x00:') == ['a', 'b', 'c']
     assert 'x${packed}~'.len == 8
     words := ['one', 'a\x00z']
     assert last(words[1]) == 122 && words[1] != 'a'

@@ -909,8 +909,9 @@ static VValue trim_string(VParser *p, VValue text, VStringTrim mode, int at) {
 static VValue split_string(VParser *p, VValue text, int at) {
     VValue sep = coerce(p, VT_STRING, typed_expression(p, 1, VT_STRING), at, false);
     expect(p, ')', "')' after split argument");
-    VValue length = native_call(p, "strlen", VT_USIZE, &text, 1, 1);
-    VValue sep_size = native_call(p, "strlen", VT_USIZE, &sep, 1, 1);
+    VValue length = collection_length(p, text, at);
+    VValue sep_size = collection_length(p, sep, at);
+    length.type = sep_size.type = VT_USIZE;
     VValue zero = constant(p, VT_USIZE, 0), one = constant(p, VT_USIZE, 1);
     VType type = array_tag(VT_STRING, 0, at);
     uint16_t result = typed_slot(p, type), output = typed_slot(p, VT_STRING);
@@ -936,9 +937,18 @@ static VValue split_string(VParser *p, VValue text, int at) {
     jump(p, emit_part);
 
     mark(p, delimiter);
-    VValue match = find_string_match(p, part, sep);
-    branch(p, OP_BRZ, match.wire, no_match);
-    VValue match_index = {.type = VT_USIZE, .wire = op(p, OP_SUB, match.wire, text.wire)};
+    VValue match_index;
+    if (text.string_size || sep.string_size) {
+        VValue len = length, size = sep_size, index = start;
+        len.type = size.type = index.type = VT_INT;
+        match_index = find_string_after(p, text, len, sep, size, index);
+        branch(p, OP_BRNZ, compare(p, CC_LT, match_index, constant(p, VT_INT, 0)).wire, no_match);
+        match_index.type = VT_USIZE;
+    } else {
+        VValue match = find_string_match(p, part, sep);
+        branch(p, OP_BRZ, match.wire, no_match);
+        match_index = (VValue){.type = VT_USIZE, .wire = op(p, OP_SUB, match.wire, text.wire)};
+    }
     write_slot(p, part_end, match_index);
     write_slot(p, cursor, int_op(p, OP_ADD, match_index, sep_size));
     jump(p, emit_part);
