@@ -250,6 +250,68 @@ int main(int argc, char **argv) {
 '''
 
 
+TLS_DESC_LIB = r'''
+_Thread_local int ext_tls;
+static _Thread_local int loc_tls = 3;
+int bump(void) { return ++ext_tls + ++loc_tls; }
+int get_ext(void) { return ext_tls; }
+int get_loc(void) { return loc_tls; }
+'''
+
+TLS_DESC_EXE = r'''
+extern int printf(const char *, ...);
+_Thread_local int slot = 6;
+static int ls(void) { static _Thread_local int local = 30; return ++local; }
+int main(void) {
+    int a = slot, b = ls(), c = ls();
+    printf("desc exe %d %d %d\n", a, b, c);
+    return 0;
+}
+'''
+
+TLS_DESC_CLIENT = r'''
+extern void *dlopen(const char *, int);
+extern void *dlsym(void *, const char *);
+extern int printf(const char *, ...);
+int main(int argc, char **argv) {
+    const char *path = argc > 1 ? argv[1] : "/libdesc.so";
+    void *h = dlopen(path, 2);
+    if (!h) return 1;
+    int (*bump)(void) = (int (*)(void))dlsym(h, "bump");
+    int (*ge)(void) = (int (*)(void))dlsym(h, "get_ext");
+    int (*gl)(void) = (int (*)(void))dlsym(h, "get_loc");
+    if (!bump || !ge || !gl) return 2;
+    int a = bump(), x = ge(), y = gl(), z = bump();
+    printf("desc sh %d %d %d %d\n", a, x, y, z);
+    return 0;
+}
+'''
+
+
+def elf_rela_types(data):
+    """Return the set of relocation types from all SHT_RELA sections."""
+    if len(data) < 64 or data[:5] != b"\x7fELF\x02":
+        return set()
+    shoff = int.from_bytes(data[40:48], "little")
+    shentsize = int.from_bytes(data[58:60], "little")
+    shnum = int.from_bytes(data[60:62], "little")
+    types = set()
+    for i in range(shnum):
+        sh = shoff + i * shentsize
+        if sh + 64 > len(data):
+            break
+        if int.from_bytes(data[sh + 4:sh + 8], "little") != 4:
+            continue
+        off = int.from_bytes(data[sh + 24:sh + 32], "little")
+        size = int.from_bytes(data[sh + 32:sh + 40], "little")
+        for pos in range(0, size - 23, 24):
+            if off + pos + 24 > len(data):
+                break
+            info = int.from_bytes(data[off + pos + 8:off + pos + 16], "little")
+            types.add(info & 0xffffffff)
+    return types
+
+
 def fetch(url, dest):
     if os.path.exists(dest) and os.path.getsize(dest) > 0:
         return
@@ -803,6 +865,83 @@ def main():
                         "tls sh 12 12 1 54 21 21", "tls sh after 13 22", "TLS_SH_OBJ=0",
                         "EXIT=0"), cmdline=sh_cmd)
                 print(f"  [PASS] {arch} TLS executables, multi-TU/object links, dlopen and shared libraries under QEMU Linux")
+
+            # Compiler-generated TLSDESC objects (Clang x86-64 gnu2, Clang
+            # AArch64 default, GCC/Clang RISC-V desc) linked into shared
+            # libraries and executables.
+            td_lib = os.path.join(td, "desc_lib.c")
+            td_exe = os.path.join(td, "desc_exe.c")
+            td_cli = os.path.join(td, "desc_cli.c")
+            with open(td_lib, "w") as f:
+                f.write(TLS_DESC_LIB)
+            with open(td_exe, "w") as f:
+                f.write(TLS_DESC_EXE)
+            with open(td_cli, "w") as f:
+                f.write(TLS_DESC_CLIENT)
+            desc_expected = {
+                "x86_64": {34}, "aarch64": {562}, "riscv64": {62},
+            }
+            for arch, target, triple in (
+                ("aarch64", "aarch64-linux", "aarch64-linux-gnu"),
+                ("x86_64", "x86_64-linux", "x86_64-linux-gnu"),
+                ("riscv64", "riscv64-linux", "riscv64-linux-gnu"),
+            ):
+                candidates = []
+                if clang:
+                    flags = ["-fPIC", "-O1"]
+                    if arch == "x86_64":
+                        flags.append("-mtls-dialect=gnu2")
+                    elif arch == "riscv64":
+                        flags.append("-mtls-dialect=desc")
+                    candidates.append([clang, "--target=" + triple] + flags)
+                if arch == "riscv64":
+                    for ccname in ("riscv64-linux-gnu-gcc", "riscv64-elf-gcc"):
+                        cc = shutil.which(ccname)
+                        if cc:
+                            candidates.append([cc, "-fPIC", "-O1", "-mtls-dialect=desc"])
+                chosen = None
+                lib_obj = os.path.join(td, f"{arch}_desc_lib.o")
+                exe_obj = os.path.join(td, f"{arch}_desc_exe.o")
+                for compiler in candidates:
+                    r = subprocess.run(compiler + ["-c", td_lib, "-o", lib_obj],
+                                       capture_output=True, text=True)
+                    if r.returncode != 0:
+                        continue
+                    r = subprocess.run(compiler + ["-c", td_exe, "-o", exe_obj],
+                                       capture_output=True, text=True)
+                    if r.returncode != 0:
+                        continue
+                    types = elf_rela_types(open(lib_obj, "rb").read())
+                    if desc_expected[arch] <= types:
+                        chosen = compiler
+                        break
+                if chosen is None:
+                    print(f"  [SKIP] {arch} TLSDESC compiler objects unavailable")
+                    continue
+                _, dkernel, drootfs = prepare(arch)
+                sh_so = os.path.join(td, f"{arch}_desc.so")
+                r = subprocess.run([CF, "--target=" + target, "--link", "-shared",
+                                    "-o", sh_so, lib_obj],
+                                   env=env, capture_output=True, text=True)
+                assert r.returncode == 0, (arch, "TLSDESC shared link", r.stderr)
+                shutil.copy2(sh_so, os.path.join(drootfs, "libdesc.so"))
+                r = subprocess.run([CF, "--target=" + target, "--link", "-o",
+                                    os.path.join(drootfs, "app_desc_exe"), exe_obj],
+                                   env=env, capture_output=True, text=True)
+                assert r.returncode == 0, (arch, "TLSDESC executable link", r.stderr)
+                r = subprocess.run([CF, "--target=" + target, "--exe", "-o",
+                                    os.path.join(drootfs, "app_desc_sh"), td_cli],
+                                   env=env, capture_output=True, text=True)
+                assert r.returncode == 0, (arch, "TLSDESC client", r.stderr)
+                os.chmod(os.path.join(drootfs, "app_desc_exe"), 0o755)
+                os.chmod(os.path.join(drootfs, "app_desc_sh"), 0o755)
+                cmd = ("/app_desc_sh /libdesc.so; echo DESC_SH=$?\n"
+                       "/app_desc_exe; echo DESC_EXE=$?")
+                run_vm(arch, drootfs, dkernel,
+                       ("desc sh 5 1 4 7", "DESC_SH=0",
+                        "desc exe 6 31 32", "DESC_EXE=0", "EXIT=0"),
+                       cmdline=cmd)
+                print(f"  [PASS] {arch} compiler TLSDESC objects (dlopen + executable) under QEMU Linux")
     except Exception as e:
         if isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError)):
             print("[SKIP] network unavailable:", e)

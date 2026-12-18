@@ -1459,6 +1459,26 @@ static bool elf_arm64_load_object(const char *path, MachObject *tu) {
                 case 542: mtype = CF_ARM64_RELOC_TLSIE_PAGEOFF12; break;
                 case 513: mtype = CF_ARM64_RELOC_TLSGD_PAGE21; pcrel = true; break;
                 case 514: mtype = CF_ARM64_RELOC_TLSGD_PAGEOFF12; break;
+                case 562:
+                    if (g_cf.target_os == CF_OS_OPENBSD) {
+                        fprintf(stderr, "cfabric: TLSDESC is not supported for OpenBSD ('%s')\n", path);
+                        free(mach_map); free(sec_mach); free(sec_base); free(file); return false;
+                    }
+                    mtype = CF_ARM64_RELOC_TLSDESC; pcrel = true; break;
+                case 563:
+                    if (g_cf.target_os == CF_OS_OPENBSD) {
+                        fprintf(stderr, "cfabric: TLSDESC is not supported for OpenBSD ('%s')\n", path);
+                        free(mach_map); free(sec_mach); free(sec_base); free(file); return false;
+                    }
+                    mtype = CF_ARM64_RELOC_TLSDESC; break;
+                case 564:
+                    if (g_cf.target_os == CF_OS_OPENBSD) {
+                        fprintf(stderr, "cfabric: TLSDESC is not supported for OpenBSD ('%s')\n", path);
+                        free(mach_map); free(sec_mach); free(sec_base); free(file); return false;
+                    }
+                    mtype = CF_ARM64_RELOC_TLSDESC; length = 3; break;
+                case 569:
+                    continue; /* marker on blr x1; descriptor pointer is already in x0 */
                 case 282: case 283: mtype = ARM64_RELOC_BRANCH26; pcrel = true; break;
                 case 257: mtype = ARM64_RELOC_UNSIGNED; length = 3; break;
                 default:
@@ -1728,7 +1748,7 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
     int32_t *sym_import = malloc((syms ? syms : 1) * sizeof(*sym_import));
     if (!sym_import) cf_die(0, "out of memory");
     for (uint32_t i = 0; i < syms; i++) sym_import[i] = -1;
-    typedef struct { char name[CF_IDENT_SIZE]; bool stub, tls_ie, tls_gd; uint32_t stub_off; } ElfImport;
+    typedef struct { char name[CF_IDENT_SIZE]; bool stub, tls_ie, tls_gd, tls_desc; uint32_t stub_off; } ElfImport;
     ElfImport *imports = calloc(64, sizeof(*imports));
     uint32_t nimports = 0, imp_cap = 64;
     if (!imports) cf_die(0, "out of memory");
@@ -1777,6 +1797,11 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
                 r.r_type == CF_ARM64_RELOC_TLSGD_PAGEOFF12) {
                 int idx = ELF_IMPORT(nm, key);
                 imports[idx].tls_gd = true;
+                continue;
+            }
+            if (r.r_type == CF_ARM64_RELOC_TLSDESC) {
+                int idx = ELF_IMPORT(nm, key);
+                imports[idx].tls_desc = true;
                 continue;
             }
             int idx = ELF_IMPORT(nm, key);
@@ -1834,20 +1859,33 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
     bool has_tls_block = tls_memsz > 0;
     int32_t *tls_slot = malloc((syms ? syms : 1) * sizeof(*tls_slot));
     int32_t *tlsgd_slot = malloc((syms ? syms : 1) * sizeof(*tlsgd_slot));
+    int32_t *tlsdesc_slot = malloc((syms ? syms : 1) * sizeof(*tlsdesc_slot));
     uint32_t *tls_extra_keys = calloc(syms ? syms : 1, sizeof(*tls_extra_keys));
     uint32_t *tlsgd_keys = calloc(syms ? syms : 1, sizeof(*tlsgd_keys));
-    if (!tls_slot || !tlsgd_slot || !tls_extra_keys || !tlsgd_keys) cf_die(0, "out of memory");
-    for (uint32_t i = 0; i < syms; i++) tls_slot[i] = tlsgd_slot[i] = -1;
+    uint32_t *tlsdesc_keys = calloc(syms ? syms : 1, sizeof(*tlsdesc_keys));
+    if (!tls_slot || !tlsgd_slot || !tlsdesc_slot || !tls_extra_keys ||
+        !tlsgd_keys || !tlsdesc_keys) cf_die(0, "out of memory");
+    for (uint32_t i = 0; i < syms; i++)
+        tls_slot[i] = tlsgd_slot[i] = tlsdesc_slot[i] = -1;
     for (uint32_t key = 0; key < syms; key++)
         if (sym_import[key] >= 0 && imports[sym_import[key]].tls_ie)
             tls_slot[key] = sym_import[key];
-    uint32_t ntls_extra = 0, ntlsgd = 0;
+    uint32_t ntls_extra = 0, ntlsgd = 0, ntlsdesc = 0;
     for (unsigned si = 0; si < M_SECTION_COUNT; si++) {
         MachSection *sec = &obj->sections[si];
         for (uint32_t ri = 0; ri < sec->header.nreloc; ri++) {
             struct relocation_info r = sec->relocs[ri];
             if (r.r_type == ARM64_RELOC_ADDEND) continue;
             if (ri + 1 < sec->header.nreloc && sec->relocs[ri + 1].r_type == ARM64_RELOC_ADDEND) ri++;
+            if (r.r_type == CF_ARM64_RELOC_TLSDESC) {
+                if (!r.r_extern || r.r_symbolnum >= syms) continue;
+                uint32_t key = r.r_symbolnum;
+                if (tlsdesc_slot[key] < 0) {
+                    tlsdesc_slot[key] = (int32_t)ntlsdesc;
+                    tlsdesc_keys[ntlsdesc++] = key;
+                }
+                continue;
+            }
             if (r.r_type == CF_ARM64_RELOC_TLSGD_PAGE21 ||
                 r.r_type == CF_ARM64_RELOC_TLSGD_PAGEOFF12) {
                 if (!r.r_extern || r.r_symbolnum >= syms) continue;
@@ -1872,6 +1910,7 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
     bool has_ie_tls_refs = ntls_extra > 0;
     for (uint32_t i = 0; i < nimports; i++) if (imports[i].tls_ie) has_ie_tls_refs = true;
     uint32_t got_gd_base = mx_align((nimports + ntls_extra) * 8u, 16u);
+    uint32_t got_desc_base = mx_align(got_gd_base + ntlsgd * 16u, 16u);
 
     uint32_t *exp_sym = calloc(syms ? syms : 1, sizeof(*exp_sym));
     uint32_t nexports = 0;
@@ -1895,7 +1934,8 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
     uint32_t tls_local_base = 1u + nimports + nexports + nvars;
     uint32_t ntls_locals = 0;
     for (uint32_t key = 0; key < syms; key++) {
-        bool need = (tls_slot[key] >= 0 || tlsgd_slot[key] >= 0) &&
+        bool need = (tls_slot[key] >= 0 || tlsgd_slot[key] >= 0 ||
+                     tlsdesc_slot[key] >= 0) &&
                     obj->symbols[key].n_sect != 0;
         if (!need || key_dynsym[key] != 0) continue;
         key_dynsym[key] = (int32_t)(tls_local_base + ntls_locals);
@@ -1986,9 +2026,9 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
     uint32_t hash_off = mx_align(dynsym_off + dynsym_size, 8);
     uint32_t hash_size = 8u + nbucket * 4u + nsyms * 4u;
     uint32_t rela_off = mx_align(hash_off + hash_size, 8);
-    uint32_t rela_entries = nrelative + 2u * ntlsgd;
+    uint32_t rela_entries = nrelative + 2u * ntlsgd + ntlsdesc;
     for (uint32_t i = 0; i < nimports; i++) {
-        if (imports[i].tls_gd && !imports[i].tls_ie) continue;
+        if ((imports[i].tls_gd || imports[i].tls_desc) && !imports[i].tls_ie) continue;
         if (openbsd_entry && imports[i].tls_ie) continue;
         rela_entries++;
     }
@@ -1997,7 +2037,7 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
     uint32_t rx_seg_end = mx_align(rela_off + rela_size, 16);
 
     uint32_t data_off_file = mx_align(rx_seg_end, page);
-    uint32_t got_size = got_gd_base + ntlsgd * 16u;
+    uint32_t got_size = got_desc_base + ntlsdesc * 16u;
     uint32_t data_rel = mx_align(got_size, 8);
     uint32_t exvars_rel = mx_align(data_rel + data_size, 8);
     uint32_t tls_place_align = tls_align > 8 ? tls_align : 8;
@@ -2196,6 +2236,18 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
                     mx_patch_lo12(loc, (uint32_t)(target & 0xfffu));
                 break;
             }
+            case CF_ARM64_RELOC_TLSDESC: {
+                if (!have_sym || key >= syms || tlsdesc_slot[key] < 0) {
+                    fprintf(stderr, "cfabric: missing ELF TLSDESC GOT entry\n");
+                    goto done;
+                }
+                uint64_t target = got_va + got_desc_base + (uint32_t)tlsdesc_slot[key] * 16u;
+                if (r.r_pcrel)
+                    mx_patch_adrp(loc, (target & ~0xfffULL) - (P & ~0xfffULL));
+                else
+                    mx_patch_lo12(loc, (uint32_t)(target & 0xfffu));
+                break;
+            }
             default:
                 fprintf(stderr, "cfabric: unsupported ELF relocation type %u\n", r.r_type);
                 goto done;
@@ -2332,7 +2384,7 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
     for (uint32_t i = 0; i < nimports; i++) {
         uint8_t *se = file + dynsym_off + (i + 1u) * 24u;
         mx_put32(se + 0, name_off[i]);
-        se[4] = (imports[i].tls_ie || imports[i].tls_gd) ? 0x16 : 0x10; /* STT_TLS or STT_NOTYPE */
+        se[4] = (imports[i].tls_ie || imports[i].tls_gd || imports[i].tls_desc) ? 0x16 : 0x10; /* STT_TLS or STT_NOTYPE */
         se[5] = 0;
         elf_put16(se + 6, 0);
         mx_put64(se + 8, 0);
@@ -2414,7 +2466,7 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
          * filled statically (or remain zero for unresolved imports).  A
          * dynamic-only TLS import has no IE GOT slot relocation. */
         if (openbsd_entry && imports[i].tls_ie) continue;
-        if (imports[i].tls_gd && !imports[i].tls_ie) continue;
+        if ((imports[i].tls_gd || imports[i].tls_desc) && !imports[i].tls_ie) continue;
         uint8_t *re = file + rela_off + rela_idx * 24u;
         mx_put64(re + 0, got_va + i * 8u);
         mx_put64(re + 8, ((uint64_t)(i + 1) << 32) |
@@ -2464,6 +2516,19 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
         re = file + rela_off + rela_idx * 24u;
         mx_put64(re + 0, pair + 8u);
         mx_put64(re + 8, ((uint64_t)symidx << 32) | dtprel_rel);
+        mx_put64(re + 16, 0);
+        rela_idx++;
+    }
+    for (uint32_t i = 0; i < ntlsdesc; i++) {
+        uint32_t key = tlsdesc_keys[i];
+        uint32_t symidx = sym_import[key] >= 0
+                        ? (uint32_t)sym_import[key] + 1u
+                        : (uint32_t)key_dynsym[key];
+        if (openbsd_entry) goto done;
+        uint64_t desc = got_va + got_desc_base + (uint64_t)i * 16u;
+        uint8_t *re = file + rela_off + rela_idx * 24u;
+        mx_put64(re + 0, desc);
+        mx_put64(re + 8, ((uint64_t)symidx << 32) | 1031u); /* R_AARCH64_TLSDESC */
         mx_put64(re + 16, 0);
         rela_idx++;
     }
@@ -2586,8 +2651,10 @@ done:
     free(imports);
     free(tls_slot);
     free(tlsgd_slot);
+    free(tlsdesc_slot);
     free(tls_extra_keys);
     free(tlsgd_keys);
+    free(tlsdesc_keys);
     free(key_dynsym);
     free(local_tls_keys);
     free(local_tls_name_off);

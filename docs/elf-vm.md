@@ -27,10 +27,15 @@ The runtime suite covers:
   multi-TU/object-linked executables (`-fPIC` objects exercise the
   general-dynamic path), shared libraries loaded both via `dlopen` without
   preload and via `LD_PRELOAD`, host TLS imported by a shared library, and
-  GNU `__thread`/block-scope static TLS declarations. OpenBSD is separate:
-  its `ld.so` lacks dynamic TLS relocation support, so its executables use
-  static TP-relative GOT offsets and its shared TLS objects are not
-  runtime-preloaded. The BSD structural suite (`tests/linker/test_bsd_elf.py`)
+  GNU `__thread`/block-scope static TLS declarations. Compiler-generated
+  TLSDESC objects (Clang x86-64 `-mtls-dialect=gnu2`, Clang AArch64 default,
+  and GCC/Clang RV64 `-mtls-dialect=desc`) are linked into shared libraries
+  and executables using 16-byte GOT descriptor pairs and `R_*_TLSDESC` dynamic
+  relocations; the x86-64 local-static `_TLS_MODULE_BASE_`/DTPOFF32 sequence
+  is supported too. OpenBSD is separate: its `ld.so` lacks dynamic TLS
+  relocation support, so its executables use static TP-relative GOT offsets,
+  its shared TLS objects are not runtime-preloaded, and TLSDESC objects are
+  rejected. The BSD structural suite (`tests/linker/test_bsd_elf.py`)
   checks the same metadata and both relocation models for x86-64, AArch64 and
   RV64; BSD runtime coverage is described in [`bsd-vm.md`](bsd-vm.md).
 - global pointer tables, function pointers and string pointers across TUs

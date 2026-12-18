@@ -29,7 +29,9 @@ system under QEMU, then runs:
   offsets at link time because OpenBSD's `ld.so` rejects TLS dynamic
   relocations; OpenBSD shared TLS libraries remain initial-exec and are built
   and structurally checked but not preloaded or `dlopen`ed in the VM test
-  because its loader cannot relocate them.
+  because its loader cannot relocate them. TLSDESC objects from compiler
+  toolchains are accepted by the non-OpenBSD BSD writers (OpenBSD rejects
+  them).
 
 Coverage:
 

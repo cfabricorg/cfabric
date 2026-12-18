@@ -3692,6 +3692,9 @@ void cf_bitstream_emit_arm64(void) {
 #define CF_ARM64_RELOC_TLSIE_PAGEOFF12 12
 #define CF_ARM64_RELOC_TLSGD_PAGE21 13
 #define CF_ARM64_RELOC_TLSGD_PAGEOFF12 14
+/* TLSDESC uses the last 4-bit relocation type with r_pcrel/r_length grading:
+ * page21 (pcrel=1,len=2), ld64_lo12 (pcrel=0,len=2), add_lo12 (pcrel=0,len=3). */
+#define CF_ARM64_RELOC_TLSDESC 15
 
 static bool arm_object_is_asm(void) {
     /* A standalone assembly translation unit creates only assembly cores. */

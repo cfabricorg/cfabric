@@ -46,6 +46,12 @@ typedef struct {
 } X64Sym;
 
 typedef struct {
+    uint32_t off;      /* text offset of a 32-bit DTPOFF32 immediate */
+    uint32_t target;   /* aggregate TLS symbol index */
+    int64_t addend;
+} X64TlsOff;
+
+typedef struct {
     uint8_t *code; uint32_t code_len, code_cap;
     uint8_t *data; uint32_t data_len, data_cap;
     uint8_t *str;  uint32_t str_len,  str_cap;
@@ -54,6 +60,7 @@ typedef struct {
     X64Ref *refs; uint32_t nref, ref_cap;
     X64Ptr *ptr; uint32_t nptr, ptr_cap;
     X64Sym *sym; uint32_t nsym, sym_cap;
+    X64TlsOff *tlsoff; uint32_t ntlsoff, tlsoff_cap;
     uint32_t *inits; uint32_t ninits, init_cap;
     uint32_t main_off;
     bool has_main;
@@ -438,7 +445,8 @@ static void x64_free_agg(X64Agg *agg) {
     for (uint32_t i = 0; i < agg->nref; i++) free(agg->refs[i].name);
     for (uint32_t i = 0; i < agg->nptr; i++) free(agg->ptr[i].name);
     for (uint32_t i = 0; i < agg->nsym; i++) free(agg->sym[i].name);
-    free(agg->refs); free(agg->ptr); free(agg->sym); free(agg->inits);
+    free(agg->refs); free(agg->ptr); free(agg->sym); free(agg->tlsoff);
+    free(agg->inits);
     memset(agg, 0, sizeof(*agg));
 }
 
@@ -481,6 +489,26 @@ static uint32_t x64_obj_align(uint32_t v, uint64_t align) {
     if (align <= 1) return v;
     if ((align & (align - 1)) || align > 4096) align = 16;
     return (uint32_t)(((uint64_t)v + align - 1) & ~(align - 1));
+}
+
+/* _TLS_MODULE_BASE_ names the start of a module's TLS template.  Clang's
+ * x86-64 TLSDESC dialect uses it for local-dynamic style accesses followed by
+ * R_X86_64_DTPOFF32 offsets. */
+static uint32_t x64_agg_module_base(X64Agg *agg) {
+    for (uint32_t i = 0; i < agg->nsym; i++)
+        if (agg->sym[i].is_tls && !strcmp(agg->sym[i].name, "_TLS_MODULE_BASE_"))
+            return i;
+    X64Sym s;
+    memset(&s, 0, sizeof(s));
+    s.name = x64strdup("_TLS_MODULE_BASE_");
+    s.is_static = 1;
+    s.is_tls = 1;
+    s.offset = 0;
+    s.size = 0;
+    uint32_t id = agg->nsym;
+    agg->sym = x64grow(agg->sym, &agg->sym_cap, agg->nsym + 1, sizeof(*agg->sym));
+    agg->sym[agg->nsym++] = s;
+    return id;
 }
 
 static int x64_load_elf_object(X64Agg *agg, const char *path) {
@@ -721,7 +749,14 @@ static int x64_load_elf_object(X64Agg *agg, const char *path) {
             uint16_t shndx = x64rd16(se + 6);
             uint64_t st_value = x64rd64(se + 8);
             if (kind == CF_OSEC_TEXT &&
-                (type == R_X86_64_GOTTPOFF || type == R_X86_64_TLSGD)) {
+                (type == R_X86_64_GOTTPOFF || type == R_X86_64_TLSGD ||
+                 type == R_X86_64_GOTPC32_TLSDESC)) {
+                if (type == R_X86_64_GOTPC32_TLSDESC &&
+                    g_cf.target_os == CF_OS_OPENBSD) {
+                    fprintf(stderr, "cfabric: TLSDESC is not supported for OpenBSD ('%s')\n", path);
+                    free(sec_kind); free(sec_tbss); free(sec_base); free(objs);
+                    free(sym_agg); free(file); return 1;
+                }
                 if (r_offset < 3 || sec_base[tgt] + (uint32_t)r_offset - 3u + 7u > agg->code_len) {
                     fprintf(stderr, "cfabric: bad TLS text relocation in '%s'\n", path);
                     free(sec_kind); free(sec_tbss); free(sec_base); free(objs);
@@ -730,8 +765,12 @@ static int x64_load_elf_object(X64Agg *agg, const char *path) {
                 X64Ref ref;
                 memset(&ref, 0, sizeof(ref));
                 ref.off = sec_base[tgt] + (uint32_t)r_offset - 3u;
-                ref.tls = type == R_X86_64_TLSGD ? 2 : 1;
-                if (shndx == 0) {
+                ref.tls = type == R_X86_64_TLSGD ? 2 :
+                          (type == R_X86_64_GOTPC32_TLSDESC ? 3 : 1);
+                if (shndx == 0 && !strcmp(os->name, "_TLS_MODULE_BASE_")) {
+                    ref.space = 4;
+                    ref.target = x64_agg_module_base(agg);
+                } else if (shndx == 0) {
                     ref.space = 3;
                     ref.name = x64strdup(os->name);
                     ref.is_var = 1;
@@ -749,6 +788,38 @@ static int x64_load_elf_object(X64Agg *agg, const char *path) {
                 agg->refs[agg->nref++] = ref;
                 continue;
             }
+            if (kind == CF_OSEC_TEXT && type == R_X86_64_DTPOFF32) {
+                if (g_cf.target_os == CF_OS_OPENBSD) {
+                    fprintf(stderr, "cfabric: TLS DTPOFF32 is not supported for OpenBSD ('%s')\n", path);
+                    free(sec_kind); free(sec_tbss); free(sec_base); free(objs);
+                    free(sym_agg); free(file); return 1;
+                }
+                if (sec_base[tgt] == UINT32_MAX ||
+                    sec_base[tgt] + (uint32_t)r_offset + 4u > agg->code_len) {
+                    fprintf(stderr, "cfabric: bad TLS DTPOFF32 relocation in '%s'\n", path);
+                    free(sec_kind); free(sec_tbss); free(sec_base); free(objs);
+                    free(sym_agg); free(file); return 1;
+                }
+                uint32_t target;
+                if (shndx == 0 && !strcmp(os->name, "_TLS_MODULE_BASE_")) {
+                    target = x64_agg_module_base(agg);
+                } else if (shndx < shnum && sec_kind[shndx] == CF_OSEC_TLS &&
+                           sym_agg[symidx] != UINT32_MAX) {
+                    target = sym_agg[symidx];
+                } else {
+                    fprintf(stderr, "cfabric: unsupported TLS DTPOFF32 symbol '%s' in '%s'\n",
+                            os->name, path);
+                    free(sec_kind); free(sec_tbss); free(sec_base); free(objs);
+                    free(sym_agg); free(file); return 1;
+                }
+                agg->tlsoff = x64grow(agg->tlsoff, &agg->tlsoff_cap,
+                                      agg->ntlsoff + 1, sizeof(*agg->tlsoff));
+                agg->tlsoff[agg->ntlsoff++] = (X64TlsOff){
+                    sec_base[tgt] + (uint32_t)r_offset, target, r_addend };
+                continue;
+            }
+            if (kind == CF_OSEC_TEXT && type == R_X86_64_TLSDESC_CALL)
+                continue; /* marker on call *(%rax); the descriptor is already loaded */
             if (kind == CF_OSEC_TEXT) {
                 if (type != 2 && type != 4 && type != 9 && type != 41 && type != 42) {
                     fprintf(stderr, "cfabric: unsupported relocation type %u in '%s'\n", type, path);
@@ -951,7 +1022,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     typedef struct {
         uint32_t ref_index, got_off, sym_idx, imp_idx;
         int64_t addend;
-        uint8_t is_import, dynamic;
+        uint8_t is_import, kind; /* 1 initial-exec, 2 general-dynamic, 3 TLSDESC */
     } X64TlsRel;
     X64TlsImport *tls_imports = NULL;
     uint32_t ntls_imports = 0, tls_imp_cap = 0;
@@ -967,7 +1038,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
         X64TlsRel tr;
         memset(&tr, 0, sizeof(tr));
         tr.ref_index = i;
-        tr.dynamic = r->tls == 2 ? 1 : 0;
+        tr.kind = r->tls;
         if (r->space == 3) {
             int sid = x64_lookup(agg, r->name);
             if (sid >= 0) {
@@ -1016,11 +1087,11 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     uint32_t got_size = nimports * 8u;
     for (uint32_t i = 0; i < ntls_rels; i++) {
         tls_rels[i].got_off = got_size;
-        got_size += tls_rels[i].dynamic ? 16u : 8u;
+        got_size += tls_rels[i].kind == 1 ? 8u : 16u;
     }
     bool needs_static_tls = false;
     for (uint32_t i = 0; i < ntls_rels; i++)
-        if (!tls_rels[i].dynamic) needs_static_tls = true;
+        if (tls_rels[i].kind == 1) needs_static_tls = true;
 
     for (uint32_t i = 0; i < agg->nsym; i++) {
         if (!agg->sym[i].is_export || agg->sym[i].is_static) continue;
@@ -1155,7 +1226,8 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     uint32_t nrelative = shared ? agg->nptr : 0;
     uint32_t ntls_rela = 0;
     if (!openbsd_exe)
-        for (uint32_t i = 0; i < ntls_rels; i++) ntls_rela += tls_rels[i].dynamic ? 2u : 1u;
+        for (uint32_t i = 0; i < ntls_rels; i++)
+            ntls_rela += tls_rels[i].kind == 2 ? 2u : 1u;
     uint32_t rela_count = nimports + nrelative + ntls_rela;
     uint32_t rela_size = rela_count * 24u;
     uint32_t rx_end = x64align(rela_off + rela_size, 16);
@@ -1289,10 +1361,22 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
         const X64Ref *r = &agg->refs[tr->ref_index];
         if (r->off + 7u > agg->code_len) return 1;
         uint8_t *loc = file + text_off + r->off;
-        loc[1] = tr->dynamic ? 0x8Du : 0x8Bu;
+        loc[1] = tr->kind == 1 ? 0x8Bu : 0x8Du;
         uint64_t slot_va = got_va + tr->got_off;
         int64_t disp = (int64_t)slot_va - (int64_t)(text_va + r->off + 7u);
         x64put32(loc + 3, (uint32_t)(int32_t)disp);
+    }
+    for (uint32_t i = 0; i < agg->ntlsoff; i++) {
+        const X64TlsOff *o = &agg->tlsoff[i];
+        if (o->target >= agg->nsym || !agg->sym[o->target].is_tls ||
+            o->off + 4u > agg->code_len) {
+            fprintf(stderr, "cfabric: invalid x86-64 DTPOFF32 relocation\n");
+            return 1;
+        }
+        const X64Sym *sym = &agg->sym[o->target];
+        uint64_t val = sym->is_tbss ? (uint64_t)tbss_base + sym->offset : sym->offset;
+        val += (uint64_t)o->addend;
+        x64put32(file + text_off + o->off, (uint32_t)val);
     }
 
     /* Data pointer initializers. */
@@ -1619,7 +1703,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
             }
             continue;
         }
-        if (tr->dynamic) {
+        if (tr->kind == 2) {
             uint8_t *r = file + rela_off + ridx * 24u;
             x64put64(r, got_va + tr->got_off);
             x64put64(r + 8, ((uint64_t)tr->sym_idx << 32) | R_X86_64_DTPMOD64);
@@ -1628,6 +1712,14 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
             r = file + rela_off + ridx * 24u;
             x64put64(r, got_va + tr->got_off + 8u);
             x64put64(r + 8, ((uint64_t)tr->sym_idx << 32) | R_X86_64_DTPOFF64);
+            x64put64(r + 16, 0);
+            ridx++;
+            continue;
+        }
+        if (tr->kind == 3) {
+            uint8_t *r = file + rela_off + ridx * 24u;
+            x64put64(r, got_va + tr->got_off);
+            x64put64(r + 8, ((uint64_t)tr->sym_idx << 32) | R_X86_64_TLSDESC);
             x64put64(r + 16, 0);
             ridx++;
             continue;

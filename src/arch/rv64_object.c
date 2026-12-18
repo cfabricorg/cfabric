@@ -17,10 +17,10 @@
 #include <sys/stat.h>
 
 typedef struct {
-    uint32_t off, lo_off;
+    uint32_t off, lo_off, add_off;
     uint8_t  space;   /* 0 code, 1 data, 2 string, 3 extern, 4 TLS sym */
-    uint8_t  is_var, got, call, tls;
-    uint32_t target, tls_slot, tlsgd_slot;
+    uint8_t  is_var, got, call, tls; /* tls: 1 IE, 2 GD, 3 TLSDESC */
+    uint32_t target, tls_slot, tlsgd_slot, tlsdesc_slot;
     char    *name;
     uint8_t  reg;
 } Rv64Ref;
@@ -443,7 +443,7 @@ static void rv64_free_agg(Rv64Agg *agg) {
 /* --- Self-contained RV64 ELF64 executable and shared-library writer ----- */
 typedef struct {
     char name[CF_IDENT_SIZE];
-    uint8_t tls_ie, tls_gd;
+    uint8_t tls_ie, tls_gd, tls_desc;
 } Rv64Import;
 
 typedef struct {
@@ -455,7 +455,7 @@ static uint32_t rv64_import_idx(Rv64Import **imports, uint32_t *nimports,
                                 uint32_t *cap, const char *name) {
     for (uint32_t i = 0; i < *nimports; i++)
         if (!(*imports)[i].tls_ie && !(*imports)[i].tls_gd &&
-            !strcmp((*imports)[i].name, name)) return i;
+            !(*imports)[i].tls_desc && !strcmp((*imports)[i].name, name)) return i;
     if (*nimports == *cap) {
         *cap *= 2;
         Rv64Import *grown = realloc(*imports, (size_t)*cap * sizeof(*grown));
@@ -581,7 +581,7 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
                 } else {
                     uint32_t idx = nimports;
                     for (uint32_t k = 0; k < nimports; k++)
-                        if ((imports[k].tls_ie || imports[k].tls_gd) &&
+                        if ((imports[k].tls_ie || imports[k].tls_gd || imports[k].tls_desc) &&
                             !strcmp(imports[k].name, r->name)) { idx = k; break; }
                     if (idx == nimports) {
                         if (nimports == imp_cap) {
@@ -593,7 +593,8 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
                         snprintf(imports[nimports].name, CF_IDENT_SIZE, "%s", r->name);
                         idx = nimports++;
                     }
-                    if (r->tls == 2) imports[idx].tls_gd = 1;
+                    if (r->tls == 3) imports[idx].tls_desc = 1;
+                    else if (r->tls == 2) imports[idx].tls_gd = 1;
                     else imports[idx].tls_ie = 1;
                     r->space = 3;
                     r->target = idx;
@@ -613,7 +614,7 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
             } else {
                 uint32_t idx = nimports;
                 for (uint32_t k = 0; k < nimports; k++)
-                    if (!imports[k].tls_ie && !imports[k].tls_gd &&
+                    if (!imports[k].tls_ie && !imports[k].tls_gd && !imports[k].tls_desc &&
                         !strcmp(imports[k].name, r->name)) { idx = k; break; }
                 if (idx == nimports) {
                     if (nimports == imp_cap) {
@@ -707,7 +708,7 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
     if (!tls_sym_slot) cf_die(0, "cannot allocate RV64 TLS slots");
     for (uint32_t i = 0; i < (agg->nsym ? agg->nsym : 1); i++) tls_sym_slot[i] = UINT32_MAX;
     uint32_t ntls_defined = 0;
-    uint32_t ntlsgd = 0;
+    uint32_t ntlsgd = 0, ntlsdesc = 0;
     for (uint32_t i = 0; i < agg->nref; i++) {
         Rv64Ref *r = &agg->refs[i];
         if (!r->tls) continue;
@@ -716,7 +717,9 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
                 fprintf(stderr, "cfabric: invalid RV64 TLS symbol reference\n");
                 return 1;
             }
-            if (r->tls == 2) {
+            if (r->tls == 3) {
+                r->tlsdesc_slot = ntlsdesc++;
+            } else if (r->tls == 2) {
                 r->tlsgd_slot = ntlsgd++;
             } else {
                 if (tls_sym_slot[r->target] == UINT32_MAX)
@@ -724,7 +727,8 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
                 r->tls_slot = tls_sym_slot[r->target];
             }
         } else if (r->space == 3) {
-            if (r->tls == 2) r->tlsgd_slot = ntlsgd++;
+            if (r->tls == 3) r->tlsdesc_slot = ntlsdesc++;
+            else if (r->tls == 2) r->tlsgd_slot = ntlsgd++;
             else r->tls_slot = r->target;
         } else {
             fprintf(stderr, "cfabric: invalid RV64 TLS reference\n");
@@ -734,6 +738,7 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
     bool has_ie_tls_refs = ntls_defined > 0;
     for (uint32_t i = 0; i < nimports; i++) if (imports[i].tls_ie) has_ie_tls_refs = true;
     uint32_t got_gd_base = rv64align((nimports + ntls_defined) * 8u, 16u);
+    uint32_t got_desc_base = rv64align(got_gd_base + ntlsgd * 16u, 16u);
 
     const char *libc_name = cf_elf_libc_soname();
     const char *soname_s = soname && *soname ? soname : "libcfabric.so";
@@ -799,9 +804,9 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
     uint32_t hash_size = 8u + nbucket * 4u + nsyms * 4u;
     uint32_t rela_off = rv64align(hash_off + hash_size, 8u);
     bool openbsd_exe = openbsd_entry;
-    uint32_t nrela = nrelative + 2u * ntlsgd;
+    uint32_t nrela = nrelative + 2u * ntlsgd + ntlsdesc;
     for (uint32_t i = 0; i < nimports; i++) {
-        if (imports[i].tls_gd && !imports[i].tls_ie) continue;
+        if ((imports[i].tls_gd || imports[i].tls_desc) && !imports[i].tls_ie) continue;
         if (openbsd_exe && imports[i].tls_ie) continue;
         nrela++;
     }
@@ -810,7 +815,7 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
     uint32_t rx_end = rv64align(rela_off + rela_size, 16u);
 
     uint32_t data_off_file = rv64align(rx_end, page);
-    uint32_t got_size = got_gd_base + ntlsgd * 16u;
+    uint32_t got_size = got_desc_base + ntlsdesc * 16u;
     uint32_t exvars_rel = rv64align(got_size, 8u);
     uint32_t data_rel = rv64align(exvars_rel + nvars * 8u, 8u);
     uint32_t tls_place_align = tls_align > 8 ? tls_align : 8;
@@ -889,11 +894,13 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
         }
         uint64_t target;
         bool gd = r->tls == 2;
-        bool imp = r->space == 3 && !gd;
+        bool desc = r->tls == 3;
+        bool imp = r->space == 3 && !gd && !desc;
         bool got_load = imp || (r->tls == 1 && r->space == 4);
         if (r->space == 0) target = text_va + r->target;
         else if (r->space == 1) target = data_va + r->target;
         else if (r->space == 2) target = const_va + r->target;
+        else if (desc) target = got_va + got_desc_base + (uint64_t)r->tlsdesc_slot * 16u;
         else if (gd) target = got_va + got_gd_base + (uint64_t)r->tlsgd_slot * 16u;
         else if (r->space == 3) target = got_va + (uint64_t)r->target * 8u;
         else if (r->space == 4 && r->tls) target = got_va + (uint64_t)r->tls_slot * 8u;
@@ -935,6 +942,15 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
         } else {
             rv64put32(text + r->lo_off,
                       rv64_enc_i(lo, rd, 0u, lo_rd ? lo_rd : rd, 0x13u));
+        }
+        if (desc) {
+            if (r->add_off + 4u > code_size) {
+                free(file); free(imports); free(exports); free(dynstr.p);
+                free(tls_sym_slot); free(imp_name_off); free(exp_name_off); return 1;
+            }
+            uint32_t aw = rv64rd32(text + r->add_off);
+            rv64put32(text + r->add_off,
+                      (aw & ~(0xfffu << 20)) | (((uint32_t)lo & 0xfffu) << 20));
         }
     }
 
@@ -1112,7 +1128,7 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
     for (uint32_t i = 0; i < nimports; i++) {
         uint8_t *se = file + dynsym_off + (1u + i) * 24u;
         rv64put32(se + 0, imp_name_off[i]);
-        se[4] = (imports[i].tls_ie || imports[i].tls_gd) ? 0x16 : 0x10; /* STT_TLS or STT_NOTYPE */
+        se[4] = (imports[i].tls_ie || imports[i].tls_gd || imports[i].tls_desc) ? 0x16 : 0x10; /* STT_TLS or STT_NOTYPE */
         rv64put16(se + 6, 0);
     }
     for (uint32_t i = 0; i < nexports; i++) {
@@ -1180,7 +1196,7 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
     uint32_t ridx = 0;
     for (uint32_t i = 0; i < nimports; i++) {
         if (openbsd_exe && imports[i].tls_ie) continue;
-        if (imports[i].tls_gd && !imports[i].tls_ie) continue;
+        if ((imports[i].tls_gd || imports[i].tls_desc) && !imports[i].tls_ie) continue;
         uint8_t *re = file + rela_off + ridx * 24u;
         rv64put64(re + 0, got_va + (uint64_t)i * 8u);
         rv64put64(re + 8, ((uint64_t)(i + 1) << 32) |
@@ -1216,6 +1232,17 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
         re = file + rela_off + ridx * 24u;
         rv64put64(re + 0, pair + 8u);
         rv64put64(re + 8, ((uint64_t)symidx << 32) | 9u); /* TLS_DTPREL64 */
+        rv64put64(re + 16, 0);
+        ridx++;
+    }
+    for (uint32_t k = 0; k < agg->nref; k++) {
+        Rv64Ref *r = &agg->refs[k];
+        if (r->tls != 3) continue;
+        uint32_t symidx = r->space == 3 ? 1u + r->target : agg_dynsym[r->target];
+        uint64_t desc = got_va + got_desc_base + (uint64_t)r->tlsdesc_slot * 16u;
+        uint8_t *re = file + rela_off + ridx * 24u;
+        rv64put64(re + 0, desc);
+        rv64put64(re + 8, ((uint64_t)symidx << 32) | 12u); /* R_RISCV_TLSDESC */
         rv64put64(re + 16, 0);
         ridx++;
     }
@@ -1663,9 +1690,10 @@ static int rv64_load_elf_object(Rv64Agg *agg, const char *path) {
                 int64_t r_addend = (int64_t)rv64rd64(re + 16);
                 uint32_t symidx = (uint32_t)(r_info >> 32);
                 uint32_t type = (uint32_t)r_info;
-                if (type == 51u || type == 24u || type == 25u) continue;
+                if (type == 51u || type == 24u || type == 25u ||
+                    type == 63u || type == 64u || type == 65u) continue;
                 if (type != 20u && type != 23u && type != 18u && type != 19u &&
-                    type != 21u && type != 22u) {
+                    type != 21u && type != 22u && type != 62u) {
                     fprintf(stderr, "cfabric: unsupported RV64 text relocation type %u in '%s'\n",
                             type, path);
                     free(objs); free(sec_kind); free(sec_tbss); free(sec_base); free(sym_agg); free(file); return 1;
@@ -1677,7 +1705,11 @@ static int rv64_load_elf_object(Rv64Agg *agg, const char *path) {
                 uint8_t space = 0, is_var = 0;
                 uint32_t target = 0;
                 char *name = NULL;
-                bool tls_rel = type == 21u || type == 22u;
+                bool tls_rel = type == 21u || type == 22u || type == 62u;
+                if (type == 62u && g_cf.target_os == CF_OS_OPENBSD) {
+                    fprintf(stderr, "cfabric: TLSDESC is not supported for OpenBSD ('%s')\n", path);
+                    free(objs); free(sec_kind); free(sec_tbss); free(sec_base); free(sym_agg); free(file); return 1;
+                }
                 if (tls_rel) {
                     if (symidx >= sym_count) {
                         fprintf(stderr, "cfabric: bad RV64 TLS relocation symbol in '%s'\n", path);
@@ -1718,9 +1750,10 @@ static int rv64_load_elf_object(Rv64Agg *agg, const char *path) {
                 rec.lo_off = rec.off + 4u;
                 rec.space = space;
                 rec.target = target;
-                rec.got = (uint8_t)(type != 22u && (space == 3 || type == 20u || tls_rel));
+                rec.got = (uint8_t)(type != 22u && type != 62u &&
+                                    (space == 3 || type == 20u || tls_rel));
                 rec.call = (uint8_t)(type == 18u || type == 19u);
-                rec.tls = (uint8_t)(tls_rel ? (type == 22u ? 2 : 1) : 0);
+                rec.tls = (uint8_t)(tls_rel ? (type == 22u ? 2 : (type == 62u ? 3 : 1)) : 0);
                 rec.is_var = is_var;
                 rec.name = name;
                 rec.reg = rec.call ? 0u : (uint8_t)((word >> 7) & 31u);
@@ -1738,7 +1771,8 @@ static int rv64_load_elf_object(Rv64Agg *agg, const char *path) {
                 uint64_t r_info = rv64rd64(re + 8);
                 uint32_t symidx = (uint32_t)(r_info >> 32);
                 uint32_t type = (uint32_t)r_info;
-                if (type != 24u && type != 25u) continue;
+                if (type != 24u && type != 25u && type != 63u &&
+                    type != 64u && type != 65u) continue;
                 if (symidx >= sym_count) {
                     fprintf(stderr, "cfabric: bad RV64 LO12 label in '%s'\n", path);
                     free(objs); free(sec_kind); free(sec_base); free(file); return 1;
@@ -1751,13 +1785,20 @@ static int rv64_load_elf_object(Rv64Agg *agg, const char *path) {
                     free(objs); free(sec_kind); free(sec_base); free(file); return 1;
                 }
                 uint32_t hi_off = tbase + (uint32_t)lval;
+                uint32_t insn_off = tbase + (uint32_t)r_offset;
                 bool found = false;
                 for (uint32_t k = ref_start; k < agg->nref; k++) {
-                    if (agg->refs[k].off == hi_off && !agg->refs[k].call) {
-                        agg->refs[k].lo_off = tbase + (uint32_t)r_offset;
-                        found = true;
-                        break;
+                    if (agg->refs[k].off != hi_off || agg->refs[k].call) continue;
+                    if (type == 63u || type == 64u || type == 65u) {
+                        if (agg->refs[k].tls != 3) continue;
+                        if (type == 63u) agg->refs[k].lo_off = insn_off;
+                        else if (type == 64u) agg->refs[k].add_off = insn_off;
+                        /* 65 is the TLSDESC_CALL marker on jalr; no patch. */
+                    } else {
+                        agg->refs[k].lo_off = insn_off;
                     }
+                    found = true;
+                    break;
                 }
                 if (!found) {
                     fprintf(stderr, "cfabric: unmatched RV64 LO12 relocation in '%s'\n", path);

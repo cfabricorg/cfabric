@@ -22,6 +22,18 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **TLSDESC and compiler TLS object interop**: the self-contained ELF64
+  linkers now accept TLSDESC relocations from compiler-generated objects on
+  x86-64 (`R_X86_64_GOTPC32_TLSDESC`/`TLSDESC_CALL`, Clang
+  `-mtls-dialect=gnu2`), AArch64 (`R_AARCH64_TLSDESC_ADR_PAGE21`/
+  `LD64_LO12`/`ADD_LO12`/`CALL`, Clang's default) and RV64
+  (`R_RISCV_TLSDESC_HI20`/`LOAD_LO12`/`ADD_LO12`/`CALL`, GCC/Clang desc).
+  Each TLSDESC reference gets a 16-byte GOT descriptor pair filled by
+  `R_X86_64_TLSDESC`/`R_AARCH64_TLSDESC`/`R_RISCV_TLSDESC`, including x86-64's
+  `_TLS_MODULE_BASE_` and `R_X86_64_DTPOFF32` local-static sequence. OpenBSD
+  rejects TLSDESC objects because its loader has no dynamic TLS support.
+  Added optional Clang/GCC TLSDESC object tests in the Linux QEMU runtime
+  suite (shared `dlopen` and executable), and updated docs/changelog.
 - **Dynamic TLS, GNU `__thread`, block-scope static TLS and AArch64/RV64 JIT TLS**:
   PIC objects (`-fPIC -c`) and shared libraries on Linux/FreeBSD/NetBSD/DragonFly
   now use general-dynamic TLS: 16-byte GOT `tls_index` pairs with

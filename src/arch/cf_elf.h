@@ -86,6 +86,7 @@ typedef uint64_t Elf64_Off;
 #define R_X86_64_TPOFF64 18
 #define R_X86_64_TLSGD 19
 #define R_X86_64_TLSLD 20
+#define R_X86_64_DTPOFF32 21
 #define R_X86_64_GOTTPOFF 22
 #define R_X86_64_GOTPC32_TLSDESC 34
 #define R_X86_64_TLSDESC_CALL 35

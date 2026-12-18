@@ -33,10 +33,14 @@ available natively on this host (see below).
   libraries. Executables use initial-exec `R_X86_64_TPOFF64`; shared
   libraries use general-dynamic 16-byte GOT `tls_index` pairs with
   `R_X86_64_DTPMOD64`/`R_X86_64_DTPOFF64` so they can be `dlopen`ed without
-  startup preload. OpenBSD executables instead resolve their TLS GOT slots to
-  static TP-relative offsets because OpenBSD's `ld.so` rejects dynamic TLS
-  relocations; OpenBSD shared TLS objects are emitted and structurally tested
-  but not runtime-preloaded. Covered by `test_x64_tls`/`test_x64_object_tls`
+  startup preload. Compiler-generated TLSDESC objects (Clang
+  `-mtls-dialect=gnu2`, including `_TLS_MODULE_BASE_` + DTPOFF32 local-static
+  sequences) are also linked through GOT descriptor pairs and
+  `R_X86_64_TLSDESC` relocations. OpenBSD executables instead resolve their
+  TLS GOT slots to static TP-relative offsets because OpenBSD's `ld.so`
+  rejects dynamic TLS relocations; OpenBSD shared TLS objects are emitted and
+  structurally tested but not runtime-preloaded, and TLSDESC objects are
+  rejected there. Covered by `test_x64_tls`/`test_x64_object_tls`
   in `tests/integration/test_tooling.py`, the ELF structural suites, and the
   Linux/BSD QEMU runtime suites (pthread isolation, cross-TU executable and
   shared library, `dlopen`).
