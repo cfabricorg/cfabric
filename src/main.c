@@ -1374,10 +1374,18 @@ typedef struct {
 #endif
 } HostedPending;
 
+/* The built-in image writers only link against system libraries. A package
+ * with just compiler flags can still use them. */
+static bool has_package_libs(void) {
+    size_t count;
+    cf_pkg_config_libs(g_cf.packages, &count);
+    return count != 0;
+}
+
 /* Lisp has no companion object, even on the LOWERED VM path. Opt in to the
  * smaller ELF64 writer with --density, keeping normal host links PIE. */
 static bool hosted_image_language(CfLanguage lang) {
-    if (lang == CF_LANG_C) return true;
+    if (lang == CF_LANG_C) return !has_package_libs();
     return lang == CF_LANG_LISP && (g_cf.cli_flags & CLI_DENSITY) &&
            !(g_cf.cli_flags & (CLI_PIC | CLI_GC_FUNCTIONS)) &&
            !g_cf.packages && !native_root_count() &&
@@ -1417,9 +1425,7 @@ static void hosted_pending_begin(HostedPending *p, const char *input, const char
         !(g_cf.par_threads > 0 && !g_cf.par_unroll)) return;
     if (g_cf.par_threads > 0 && !g_cf.par_unroll) return;
     if (!(g_cf.cli_flags & CLI_INLINE_CODE) && same_file(input, output)) return;
-    size_t pkg_n = 0;
-    (void)cf_pkg_config_libs(g_cf.packages, &pkg_n);
-    if (pkg_n != 0 || native_root_count() != 0) return;
+    if (has_package_libs() || native_root_count() != 0) return;
     stage_output(output, p->temp_dir);
     snprintf(p->object_path, sizeof(p->object_path), "%s/program.o", p->temp_dir);
     snprintf(p->binary, sizeof(p->binary), "%s/program", p->temp_dir);
@@ -1781,6 +1787,8 @@ static pid_t start_link_input(const char *source, const char *object, bool paral
 
 static int link_native(char *const inputs[], int count, const char *output, bool shared, int jobs) {
     check_debug_output(output);
+    /* Each worker compiling a shared library input must emit PIC. */
+    if (shared) g_cf.cli_flags |= CLI_PIC | CLI_SHARED;
     bool has_input = false;
     for (int i = 0; i < count; i++) {
         if (strncmp(inputs[i], "-l", 2) == 0) has_input = true;
@@ -2948,7 +2956,7 @@ int main(int argc, char **argv) {
                    self_contained_elf_x86_exe() || self_contained_elf32_exe()) &&
         native_inputs && native_count == 1 && !is_link_artifact(native_inputs[0]) &&
         !link_mode && !(g_cf.cli_flags & (CLI_HOSTED_OBJ | CLI_INLINE_CODE | CLI_EMIT_ONLY)) &&
-        input_language(native_inputs[0]) == CF_LANG_C) {
+        input_language(native_inputs[0]) == CF_LANG_C && !has_package_libs()) {
         input_arg = native_inputs[0];
         free(native_inputs);
         native_inputs = NULL;
@@ -2968,9 +2976,6 @@ int main(int argc, char **argv) {
         }
 #ifdef CF_HOSTED_POSIX
         if (!native_link_target()) cf_die(0, "native linking requires the host architecture and object format");
-        /* A shared library's C sources must be compiled position-independent,
-         * whether the serial system-cc path or the --jobs worker compiles them. */
-        if (shared) g_cf.cli_flags |= CLI_PIC | CLI_SHARED;
         int rc = link_native(native_inputs, native_count, out_path ? out_path : "a.out", shared, link_jobs);
         free(native_inputs);
         return rc;
@@ -3095,6 +3100,10 @@ int main(int argc, char **argv) {
          * is exactly one TU, so accepting it would silently do nothing. */
         cf_die(0, "--jobs requires --link or a hosted link");
     }
+    /* --link without -o uses the JIT. For file output, loading a package
+     * into the compiler cannot supply the generated program's dependencies. */
+    if (link_mode && out_path && link_count && has_package_libs())
+        return link_native(link_inputs, link_count, out_path, shared, link_jobs);
     if (!(g_cf.cli_flags & CLI_HOSTED)) cf_pkg_config_load(g_cf.packages);
     if (link_mode && link_count > 0) {
         /* The parallel linker needs MAP_SHARED slab/arena mappings, which can

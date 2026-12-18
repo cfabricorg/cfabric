@@ -62,10 +62,14 @@ def main():
         )
         run(CFABRIC, "--pkg", "fixture", "demo.c", code=42)
         assert "pkg-config found 'fixture-public' 2.10" in run(CFABRIC, "--pkg=bad", "demo.c", code=1)
-        if platform.machine() in ("arm64", "aarch64"):
-            run(CFABRIC, "--pkg=fixture", "-o", "demo", "demo.c")
+        if platform.machine() in ("arm64", "aarch64", "x86_64", "amd64"):
             env["LD_LIBRARY_PATH"] = str(root)
-            run("./demo", code=42)
+            for args, exe in (([], "demo"), (["--link"], "linked")):
+                run(CFABRIC, "--pkg=fixture", *args, "-o", exe, "demo.c")
+                run("./" + exe, code=42)
+            run(CFABRIC, "--pkg=fixture", "-shared", "-o", "demo.so", "demo.c")
+            run(sys.executable, "-c", "import ctypes, sys; sys.exit(ctypes.CDLL('./demo.so').main())",
+                code=42)
     print("PASS: native pkg-config package flags, dependencies, and version checks")
 
 
