@@ -1695,6 +1695,29 @@ static void emit_one_core_arm64(IPCore *core) {
                 s_arm_skip_emit[kn->in0] = 1;
             }
         }
+        if (kn->op == OP_UXTW && kn->in0 != WIRE_NONE &&
+            kn->in0 >= core->start_node && kn->in0 < k &&
+            s_core_wire_uses[kn->in0] == 1) {
+            const Node *sn = &g_cf.nodes[kn->in0];
+            if (!(sn->flags & FLAG_FLOAT) &&
+                (sn->op == OP_ADD || sn->op == OP_SUB ||
+                 sn->op == OP_AND || sn->op == OP_OR || sn->op == OP_XOR) &&
+                sn->in0 != WIRE_NONE && sn->in1 != WIRE_NONE &&
+                !arm64_is_ror32_node(sn)) {
+                bool safe_fuse = true;
+                for (uint32_t m = (uint32_t)kn->in0 + 1; m < k; m++) {
+                    uint8_t mop = g_cf.nodes[m].op;
+                    if (mop == OP_LABEL || mop == OP_JMP || mop == OP_JMP_IND ||
+                        mop == OP_BRZ || mop == OP_BRNZ || mop == OP_BR_CMP ||
+                        mop == OP_BR_CMP_IMM || mop == OP_BR_FCMP ||
+                        mop == OP_CALL_IND || mop == OP_RET) {
+                        safe_fuse = false;
+                        break;
+                    }
+                }
+                if (safe_fuse) s_arm_skip_emit[kn->in0] = 1;
+            }
+        }
         if (kn->op == OP_OR && !(kn->flags & FLAG_FLOAT) &&
             kn->in0 != WIRE_NONE && kn->in1 != WIRE_NONE) {
             uint16_t wa = kn->in0, wb = kn->in1;
@@ -2181,6 +2204,27 @@ static void emit_one_core_arm64(IPCore *core) {
                     uint32_t rn = load_int_op(n->in0, 8);
                     uint32_t rd = dst_int_reg(n, 8);
                     if (rd != rn) emit32(0xAA0003E0u | (rn << 16) | rd); /* mov xd, xn */
+                    store_int_dst(n, rd);
+                    break;
+                }
+                if (s_arm_skip_emit[n->in0] && !(src->flags & FLAG_FLOAT) &&
+                    src->in0 != WIRE_NONE && src->in1 != WIRE_NONE &&
+                    (src->op == OP_ADD || src->op == OP_SUB ||
+                     src->op == OP_AND || src->op == OP_OR || src->op == OP_XOR) &&
+                    !arm64_is_ror32_node(src)) {
+                    uint32_t rn = load_int_op(src->in0, 8);
+                    uint32_t rm = load_int_op(src->in1, 16);
+                    uint32_t rd = dst_int_reg(n, 8);
+                    uint32_t opc = 0;
+                    switch (src->op) {
+                    case OP_ADD: opc = 0x0B000000u; break; /* add wd, wn, wm */
+                    case OP_SUB: opc = 0x4B000000u; break; /* sub wd, wn, wm */
+                    case OP_AND: opc = 0x0A000000u; break; /* and wd, wn, wm */
+                    case OP_OR:  opc = 0x2A000000u; break; /* orr wd, wn, wm */
+                    case OP_XOR: opc = 0x4A000000u; break; /* eor wd, wn, wm */
+                    default: break;
+                    }
+                    emit32(opc | (rm << 16) | (rn << 5) | rd);
                     store_int_dst(n, rd);
                     break;
                 }
