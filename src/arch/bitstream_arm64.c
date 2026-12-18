@@ -677,6 +677,41 @@ static void emit_arm_mem_op(bool is_store, uint8_t mk, uint32_t val_reg,
     emit32(opc | (uimm12 << 10) | (addr << 5) | val_reg);
 }
 
+static bool arm64_is_ror32_node(const Node *n) {
+    if (!n || n->op != OP_OR || (n->flags & FLAG_FLOAT) ||
+        n->in0 == WIRE_NONE || n->in1 == WIRE_NONE) {
+        return false;
+    }
+    const Node *na = &g_cf.nodes[n->in0];
+    const Node *nb = &g_cf.nodes[n->in1];
+    while (na->op == OP_UXTW && na->in0 != WIRE_NONE) na = &g_cf.nodes[na->in0];
+    while (nb->op == OP_UXTW && nb->in0 != WIRE_NONE) nb = &g_cf.nodes[nb->in0];
+    bool a_shl = (na->op == OP_SHL || na->op == OP_SHL_IMM);
+    bool b_shl = (nb->op == OP_SHL || nb->op == OP_SHL_IMM);
+    bool a_lsr = (na->op == OP_LSR || na->op == OP_LSR_IMM);
+    bool b_lsr = (nb->op == OP_LSR || nb->op == OP_LSR_IMM);
+    const Node *shl_n = NULL, *lsr_n = NULL;
+    if (a_shl && b_lsr) { shl_n = na; lsr_n = nb; }
+    else if (b_shl && a_lsr) { shl_n = nb; lsr_n = na; }
+    else return false;
+    if (shl_n->in0 == WIRE_NONE || lsr_n->in0 == WIRE_NONE) return false;
+    int s_src = shl_n->in0, l_src = lsr_n->in0;
+    while (g_cf.nodes[s_src].op == OP_UXTW && g_cf.nodes[s_src].in0 != WIRE_NONE)
+        s_src = g_cf.nodes[s_src].in0;
+    while (g_cf.nodes[l_src].op == OP_UXTW && g_cf.nodes[l_src].in0 != WIRE_NONE)
+        l_src = g_cf.nodes[l_src].in0;
+    if (s_src != l_src) return false;
+    int64_t shl_amt = -1, lsr_amt = -1;
+    if (shl_n->op == OP_SHL_IMM) shl_amt = (int64_t)(shl_n->aux & 63u);
+    else if (shl_n->in1 != WIRE_NONE && g_cf.nodes[shl_n->in1].op == OP_CONST)
+        shl_amt = g_cf.nodes[shl_n->in1].imm;
+    if (lsr_n->op == OP_LSR_IMM) lsr_amt = (int64_t)(lsr_n->aux & 63u);
+    else if (lsr_n->in1 != WIRE_NONE && g_cf.nodes[lsr_n->in1].op == OP_CONST)
+        lsr_amt = g_cf.nodes[lsr_n->in1].imm;
+    return shl_amt >= 1 && shl_amt <= 31 && lsr_amt >= 1 && lsr_amt <= 31 &&
+           (shl_amt + lsr_amt) == 32;
+}
+
 static bool arm64_is_fp_zero(uint16_t w) {
     if (w == WIRE_NONE) return false;
     const Node *n = &g_cf.nodes[w];
@@ -2135,7 +2170,8 @@ static void emit_one_core_arm64(IPCore *core) {
         case OP_UXTB: case OP_UXTH: case OP_UXTW: {
             if (op == OP_UXTW && n->in0 != WIRE_NONE) {
                 const Node *src = &g_cf.nodes[n->in0];
-                bool already_u32 = (src->op == OP_UXTW || src->op == OP_UXTB || src->op == OP_UXTH);
+                bool already_u32 = (src->op == OP_UXTW || src->op == OP_UXTB ||
+                                    src->op == OP_UXTH || arm64_is_ror32_node(src));
                 if (!already_u32 && src->op == OP_AND && src->in1 != WIRE_NONE &&
                     g_cf.nodes[src->in1].op == OP_CONST &&
                     (uint64_t)g_cf.nodes[src->in1].imm <= 0xFFFFFFFFULL) {
