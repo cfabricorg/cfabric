@@ -18,14 +18,18 @@ system under QEMU, then runs:
 - a `--link -shared` library loaded with `dlopen`/`dlsym`, including a symbol
   interposed from the main executable (`host_hook` defined in the client and
   called by the shared library),
-- initial-exec TLS executables, object-linked/multi-TU TLS, and (on FreeBSD,
-  NetBSD and DragonFly) a multi-TU shared TLS library preloaded at startup
-  (`LD_PRELOAD`), exercising `PT_TLS`, `.tdata`/`.tbss`, `STT_TLS` symbols and
-  TLS GOT slots. FreeBSD/NetBSD/DragonFly use dynamic TPOFF/TPREL relocations;
-  OpenBSD executables resolve TP-relative GOT slots to static offsets at link
-  time because OpenBSD's `ld.so` rejects TLS dynamic relocations. OpenBSD
-  shared TLS libraries are built and structurally checked, but not preloaded
-  in the VM test because its loader cannot relocate them.
+- TLS executables, object-linked/multi-TU TLS, and (on FreeBSD, NetBSD and
+  DragonFly) a multi-TU shared TLS library loaded with `dlopen` as well as
+  preloaded at startup (`LD_PRELOAD`). These exercise `PT_TLS`,
+  `.tdata`/`.tbss`, `STT_TLS` symbols, GNU `__thread` and block-scope static
+  TLS. FreeBSD/NetBSD/DragonFly shared libraries use general-dynamic TLS
+  (GOT `tls_index` pairs, DTPMOD/DTPREL dynamic relocations and
+  `__tls_get_addr`), while executables retain initial-exec TPOFF/TPREL
+  relocations. OpenBSD executables resolve TP-relative GOT slots to static
+  offsets at link time because OpenBSD's `ld.so` rejects TLS dynamic
+  relocations; OpenBSD shared TLS libraries remain initial-exec and are built
+  and structurally checked but not preloaded or `dlopen`ed in the VM test
+  because its loader cannot relocate them.
 
 Coverage:
 

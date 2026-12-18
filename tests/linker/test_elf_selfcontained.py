@@ -313,16 +313,16 @@ int use_ext(void) { return ++tls_ext; }
 int main(void) { return step() == 7 ? 0 : 1; }
 """
     cases = [
-        ("x86_64-linux", 62, 18, {22}),
-        ("aarch64-linux", 183, 1030, {541, 542}),
-        ("riscv64-linux", 243, 11, {21, 24}),
+        ("x86_64-linux", 62, 18, {22}, (16, 17), {19}),
+        ("aarch64-linux", 183, 1030, {541, 542}, (1028, 1029), {513, 514}),
+        ("riscv64-linux", 243, 11, {21, 24}, (7, 9), {22}),
     ]
     env = dict(os.environ, PATH="/nonexistent")
     with tempfile.TemporaryDirectory() as td:
         src = os.path.join(td, "tls.c")
         with open(src, "w") as f:
             f.write(source)
-        def parse_image(path, want_machine, want_tlsrel):
+        def parse_image(path, want_machine, want_tlsrel, want_gd=None, no_static=False):
             b = open(path, "rb").read()
             assert b[:5] == b"\x7fELF\x02" and struct.unpack_from("<H", b, 18)[0] == want_machine
             phoff = struct.unpack_from("<Q", b, 32)[0]
@@ -373,17 +373,32 @@ int main(void) { return step() == 7 ? 0 : 1; }
             rela = v2o(dyn[7])
             relasz = dyn[8]
             tls_relocs = []
+            gd_relocs = {want_gd[0]: [], want_gd[1]: []} if want_gd else {}
             for i in range(0, relasz, 24):
                 r_offset, r_info, r_addend = struct.unpack_from("<QQq", b, rela + i)
-                if (r_info & 0xffffffff) == want_tlsrel:
+                rtype = r_info & 0xffffffff
+                if rtype == want_tlsrel:
                     v2o(r_offset)
                     tls_relocs.append((r_info >> 32, r_addend))
-            assert len(tls_relocs) >= 2, tls_relocs
-            # At least one relocation resolves an imported TLS symbol by index.
-            assert any(sym == nchain - 1 or sym > 0 for sym, _ in tls_relocs), tls_relocs
+                if want_gd and rtype in gd_relocs:
+                    v2o(r_offset)
+                    gd_relocs[rtype].append((r_info >> 32, r_addend))
+            if want_gd:
+                # General-dynamic shared/PIC TLS uses a 16-byte GOT tls_index
+                # pair filled by DTPMOD/DTPOFF relocations, not static TPOFF.
+                assert len(tls_relocs) == 0, tls_relocs
+                for pair in gd_relocs.values():
+                    assert len(pair) >= 2, gd_relocs
+                    assert any(sym > 0 for sym, _ in pair), pair
+                if no_static:
+                    assert not dyn.get(30, 0) & 0x10, dyn
+            else:
+                assert len(tls_relocs) >= 2, tls_relocs
+                # At least one relocation resolves an imported TLS symbol by index.
+                assert any(sym == nchain - 1 or sym > 0 for sym, _ in tls_relocs), tls_relocs
             return dyn
 
-        for target, machine, tlsrel, obj_reloc_types in cases:
+        for target, machine, tlsrel, obj_reloc_types, gd_types, gd_obj_types in cases:
             exe = os.path.join(td, target + ".exe")
             r = subprocess.run([CF, "--target=" + target, "--exe", "-o", exe, src],
                                env=env, capture_output=True, text=True)
@@ -394,8 +409,7 @@ int main(void) { return step() == 7 ? 0 : 1; }
             r = subprocess.run([CF, "--target=" + target, "-shared", "-o", lib, src],
                                env=env, capture_output=True, text=True)
             assert r.returncode == 0, (target, r.stderr)
-            dyn = parse_image(lib, machine, tlsrel)
-            assert dyn.get(30, 0) & 0x10, (target, dyn)  # DT_FLAGS DF_STATIC_TLS
+            parse_image(lib, machine, tlsrel, gd_types, no_static=True)
 
             obj = os.path.join(td, target + ".o")
             r = subprocess.run([CF, "--target=" + target, "-c", "-o", obj, src],
@@ -440,6 +454,42 @@ int main(void) { return step() == 7 ? 0 : 1; }
                                env=env, capture_output=True, text=True)
             assert r.returncode == 0, (target, "object link", r.stderr)
             parse_image(linked, machine, tlsrel)
+
+            # -fPIC objects use general-dynamic TLS and can be linked into
+            # either an executable or a shared library.
+            pic_obj = os.path.join(td, target + ".pic.o")
+            r = subprocess.run([CF, "--target=" + target, "-fPIC", "-c", "-o", pic_obj, src],
+                               env=env, capture_output=True, text=True)
+            assert r.returncode == 0, (target, "PIC object", r.stderr)
+            pb = open(pic_obj, "rb").read()
+            pshoff = struct.unpack_from("<Q", pb, 40)[0]
+            pshent = struct.unpack_from("<H", pb, 58)[0]
+            pshnum, pshstr = struct.unpack_from("<HH", pb, 60)
+            phdrs = [struct.unpack_from("<IIQQQQIIQQ", pb, pshoff + i * pshent)
+                     for i in range(pshnum)]
+            pstr = phdrs[pshstr]
+            pstr_data = pb[pstr[4]:pstr[4] + pstr[5]]
+            prela = None
+            for ph in phdrs:
+                end = pstr_data.index(b"\0", ph[0])
+                if pstr_data[ph[0]:end] == b".rela.text":
+                    prela = ph
+            ptypes = set()
+            for off in range(0, prela[5], 24):
+                info = struct.unpack_from("<QQq", pb, prela[4] + off)[1]
+                ptypes.add(info & 0xffffffff)
+            assert gd_obj_types <= ptypes, (target, ptypes)
+
+            pic_exe = os.path.join(td, target + ".pic.exe")
+            r = subprocess.run([CF, "--target=" + target, "--link", "-o", pic_exe, pic_obj],
+                               env=env, capture_output=True, text=True)
+            assert r.returncode == 0, (target, "PIC executable link", r.stderr)
+            parse_image(pic_exe, machine, tlsrel, gd_types)
+            pic_so = os.path.join(td, target + ".pic.so")
+            r = subprocess.run([CF, "--target=" + target, "--link", "-shared", "-o",
+                                pic_so, pic_obj], env=env, capture_output=True, text=True)
+            assert r.returncode == 0, (target, "PIC shared link", r.stderr)
+            parse_image(pic_so, machine, tlsrel, gd_types, no_static=True)
 
 
 def check_i386_hosted():

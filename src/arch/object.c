@@ -242,7 +242,7 @@ static void asm_address(const ObjectAsm *obj, const ObjectRef *ref) {
     };
     char name[CF_IDENT_SIZE + 2];
     uint32_t addend = 0;
-    bool got = false, tls = false;
+    bool got = false, tls = false, tlsgd = false;
     switch (ref->kind) {
     case CF_OBJ_CORE:
         core_name(obj, ref->target, name);
@@ -272,9 +272,21 @@ static void asm_address(const ObjectAsm *obj, const ObjectRef *ref) {
         extern_name(obj, &g_cf.externs[ref->target], name);
         tls = true;
         break;
+    case CF_OBJ_TLSGD_GLOBAL:
+        global_name(obj, &g_cf.globals[ref->target], name);
+        tlsgd = true;
+        break;
+    case CF_OBJ_TLSGD_EXTERN:
+        extern_name(obj, &g_cf.externs[ref->target], name);
+        tlsgd = true;
+        break;
     }
     FILE *out = obj->out;
-    if (tls) {
+    if (tlsgd) {
+        /* General-dynamic TLS: pass a GOT tls_index pointer to
+         * __tls_get_addr; the caller emits the call after this LEA. */
+        fprintf(out, "\tleaq %s@tlsgd(%%rip), %s\n", name, x64_registers[ref->reg]);
+    } else if (tls) {
         /* Initial-exec TLS: load the thread-pointer offset from the GOT and
          * add it to the thread pointer (%fs:0) emitted by the backend. */
         fprintf(out, "\tmovq %s@gottpoff(%%rip), %s\n", name, x64_registers[ref->reg]);

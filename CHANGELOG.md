@@ -22,6 +22,21 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Dynamic TLS, GNU `__thread`, block-scope static TLS and AArch64/RV64 JIT TLS**:
+  PIC objects (`-fPIC -c`) and shared libraries on Linux/FreeBSD/NetBSD/DragonFly
+  now use general-dynamic TLS: 16-byte GOT `tls_index` pairs with
+  `R_X86_64_TLSGD`/`R_AARCH64_TLSGD_*`/`R_RISCV_TLS_GD_HI20` relocations and
+  DTPMOD/DTPOFF (DTPREL) dynamic relocations, calling `__tls_get_addr`. This
+  allows shared libraries that define or reference TLS to be loaded with
+  `dlopen` without `LD_PRELOAD`; executables and non-PIC objects retain the
+  initial-exec path. NetBSD's swapped AArch64 DTPMOD/DTPREL encodings are
+  handled explicitly. OpenBSD remains initial-exec/static-offset because its
+  `ld.so` lacks dynamic TLS support. Added GNU `__thread` parsing,
+  block-scope `static _Thread_local`/`__thread` definitions (including the
+  frontend TLS lowering fix for local statics), and JIT per-thread TLS blocks
+  for AArch64 and RV64 via `cf_jit_tls_addr`. Extended Linux and BSD QEMU suites
+  with `dlopen` dynamic TLS, `-fPIC` object links and thread-isolation checks;
+  updated documentation.
 - **RV64 BSD startup/runtime parity and VM coverage**: RV64 BSD ELF
   executables now use native crt startup conventions instead of Linux
   `__libc_start_main`: FreeBSD calls `__libc_start1` with `environ`/

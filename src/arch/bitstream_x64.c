@@ -349,6 +349,24 @@ static bool x64_elf_tls_ref(void) {
            (s_image && (g_cf.target_os == CF_OS_LINUX || cf_target_bsd()));
 }
 
+/* PIC objects and shared libraries use the general-dynamic TLS model so a
+ * library can be dlopen()ed.  OpenBSD's ld.so has no dynamic TLS support;
+ * its executable image writer resolves static TP offsets instead. */
+static bool x64_elf_dynamic_tls(void) {
+    return (g_cf.cli_flags & (CLI_SHARED | CLI_PIC)) != 0 &&
+           g_cf.target_os != CF_OS_OPENBSD;
+}
+
+static uint32_t x64_intern_extern(const char *name) {
+    for (uint32_t e = 0; e < g_cf.extern_count; e++)
+        if (strcmp(g_cf.externs[e].name, name) == 0) return e;
+    if (g_cf.extern_count >= MAX_EXTERNS) cf_die(0, "extern table overflow");
+    uint32_t eid = g_cf.extern_count++;
+    memset(&g_cf.externs[eid], 0, sizeof(g_cf.externs[eid]));
+    snprintf(g_cf.externs[eid].name, sizeof(g_cf.externs[eid].name), "%s", name);
+    return eid;
+}
+
 static void x_object_addr(int dst, enum CfObjectTarget kind, uint32_t target) {
     cf_object_add_ref(s_off, kind, target, (unsigned)dst);
     rex(true, dst, 0, 0);
@@ -2457,6 +2475,25 @@ static void emit_one_core_x64(IPCore *core) {
             break;
         }
         case OP_TLS_ADDR: {
+            if (x64_elf_tls_ref() && x64_elf_dynamic_tls()) {
+                /* General-dynamic TLS: lea rdi, sym@tlsgd(%rip);
+                 * call __tls_get_addr.  The GOT pair holds the module id and
+                 * offset, filled by DTPMOD64/DTPOFF64 relocations. */
+                uint32_t eid = x64_intern_extern("__tls_get_addr");
+                cf_object_add_ref(s_off,
+                                  n->aux ? CF_OBJ_TLSGD_EXTERN : CF_OBJ_TLSGD_GLOBAL,
+                                  (uint32_t)n->imm, X_RDI);
+                rex(true, X_RDI, 0, 0);
+                eb(0x8D);                       /* lea rdi, [rip + disp32] */
+                eb(0x05u | ((X_RDI & 7) << 3));
+                e32(0);
+                x_mov_extern(X_R11, &g_cf.externs[eid]);
+                rex(false, 0, 0, X_R11); eb(0xFF); modrm_rr(2, X_R11); /* call r11 */
+                int rd = dst_xint(n, X_RAX);
+                if (rd != X_RAX) x_mov_rr(rd, X_RAX);
+                store_xint(n, rd);
+                break;
+            }
             int rd = dst_xint(n, X_RAX);
             if (x64_elf_tls_ref()) {
                 /* ELF object: initial-exec TLS.  object.c expands the

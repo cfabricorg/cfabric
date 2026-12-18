@@ -340,6 +340,24 @@ static void rv_mov_imm64(uint32_t rd, uint64_t val) {
     emit32(enc_i(0, rd, 3, rd, 0x03)); /* uncompressed: RFIX_POOL_LD patches poff+4 */
 }
 
+static uint32_t rv64_intern_extern(const char *name) {
+    for (uint32_t e = 0; e < g_cf.extern_count; e++)
+        if (strcmp(g_cf.externs[e].name, name) == 0) return e;
+    if (g_cf.extern_count >= MAX_EXTERNS) cf_die(0, "extern table overflow");
+    uint32_t eid = g_cf.extern_count++;
+    memset(&g_cf.externs[eid], 0, sizeof(g_cf.externs[eid]));
+    snprintf(g_cf.externs[eid].name, sizeof(g_cf.externs[eid].name), "%s", name);
+    return eid;
+}
+
+/* PIC objects and shared libraries use general-dynamic TLS so a library can
+ * be dlopen()ed.  OpenBSD's ld.so has no dynamic TLS relocation support. */
+static bool rv64_elf_dynamic_tls(void) {
+    return (g_cf.cli_flags & CLI_HOSTED_OBJ) != 0 &&
+           (g_cf.cli_flags & (CLI_SHARED | CLI_PIC)) != 0 &&
+           g_cf.target_os != CF_OS_OPENBSD;
+}
+
 static void rv_mov_extern(unsigned rd, ExternFn *symbol) {
     if (g_cf.cli_flags & CLI_HOSTED_OBJ) {
         rv_object_addr(rd, CF_OBJ_EXTERN, (uint32_t)(symbol - g_cf.externs));
@@ -1638,10 +1656,40 @@ static void emit_one_core_rv64(IPCore *core) {
         }
         case OP_TLS_ADDR: {
             uint32_t rd = dst_int_reg(n, RV_T0);
-            if (!(g_cf.cli_flags & CLI_HOSTED_OBJ))
-                cf_die(0, "RV64 thread-local storage requires hosted object output");
-            rv_object_addr(rd, n->aux ? CF_OBJ_TLS_EXTERN : CF_OBJ_TLS_GLOBAL, (uint32_t)n->imm);
-            rv_add(rd, rd, 4u); /* add rd, rd, tp */
+            if (g_cf.cli_flags & CLI_HOSTED_OBJ) {
+                if (rv64_elf_dynamic_tls()) {
+                    /* General-dynamic TLS: a0 = &tls_index; call
+                     * __tls_get_addr. */
+                    cf_object_add_ref(s_off,
+                                      n->aux ? CF_OBJ_TLSGD_EXTERN : CF_OBJ_TLSGD_GLOBAL,
+                                      (uint32_t)n->imm, RV_A0);
+                    rv_auipc(RV_A0, 0);
+                    emit32(enc_i(0, RV_A0, 0, RV_A0, 0x13)); /* addi a0, a0, 0 */
+                    uint32_t eid = rv64_intern_extern("__tls_get_addr");
+                    rv_mov_extern(RV_T0, &g_cf.externs[eid]);
+                    rv_jalr(RV_RA, RV_T0, 0);
+                    if (rd != RV_A0) rv_mv(rd, RV_A0);
+                } else {
+                    rv_object_addr(rd, n->aux ? CF_OBJ_TLS_EXTERN : CF_OBJ_TLS_GLOBAL, (uint32_t)n->imm);
+                    rv_add(rd, rd, 4u); /* add rd, rd, tp */
+                }
+            } else if (n->aux) {
+                if (is_bm)
+                    cf_die(0, "extern thread-local '%s' is not available in --bare-metal mode",
+                           g_cf.externs[n->imm].name);
+                rv_mov_extern(rd, &g_cf.externs[n->imm]);
+            } else if (is_bm) {
+                const GlobalVar *var = &g_cf.globals[n->imm];
+                rv_mov_imm64(rd, (uint64_t)(uintptr_t)cf_jit_data_ptr() + var->data_off);
+            } else {
+                const GlobalVar *var = &g_cf.globals[n->imm];
+                rv_mov_imm64(RV_A0, (uint64_t)(uintptr_t)cf_jit_data_ptr());
+                rv_mov_imm64(RV_A1, var->data_off);
+                rv_mov_imm64(RV_A2, var->byte_size);
+                rv_mov_imm64(RV_T0, (uint64_t)(uintptr_t)cf_jit_tls_addr);
+                rv_jalr(RV_RA, RV_T0, 0);
+                if (rd != RV_A0) rv_mv(rd, RV_A0);
+            }
             store_int_dst(n, rd);
             break;
         }

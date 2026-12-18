@@ -1460,6 +1460,66 @@ def test_x64_object_tls(td):
     return True
 
 
+def test_arm64_jit_tls(td):
+    """Native AArch64/RV64-style hosted JIT: __thread, block-scope static TLS and pthreads."""
+    machine = platform.machine().lower()
+    if machine not in ("arm64", "aarch64"):
+        print("  [SKIP] AArch64 JIT TLS test requires an AArch64 host")
+        return True
+    if platform.system() not in ("Darwin", "Linux"):
+        print("  [SKIP] AArch64 JIT TLS test requires macOS or Linux")
+        return True
+    src = os.path.join(td, "jit_tls.c")
+    with open(src, "w") as f:
+        f.write(
+            "#include <pthread.h>\n#include <stdio.h>\n"
+            "__thread int t = 5;\n"
+            "static int block_bump(void) { static __thread int local = 30; return ++local; }\n"
+            "static void *worker(void *arg) {\n"
+            "    long id = (long)arg;\n"
+            "    if (t != 5) return (void *)1;\n"
+            "    for (int i = 0; i < 1000; i++) t += (int)id;\n"
+            "    return t == 5 + 1000 * id ? 0 : (void *)1;\n"
+            "}\n"
+            "int main(void) {\n"
+            "    pthread_t th[4];\n"
+            "    int bad = 0;\n"
+            "    t += 3;\n"
+            "    for (long i = 0; i < 4; i++) pthread_create(&th[i], 0, worker, (void *)(i + 1));\n"
+            "    for (int i = 0; i < 4; i++) { void *r; pthread_join(th[i], &r); if (r) bad++; }\n"
+            "    printf(\"%d %d %d %d\\n\", bad, t, block_bump(), block_bump());\n"
+            "    return bad || t != 8;\n"
+            "}\n")
+    r = run([CF, src], cwd=td)
+    if r.returncode or r.stdout != "0 8 31 32\n":
+        print(f"  [FAIL] AArch64 JIT TLS: {r.returncode} {r.stdout!r} {r.stderr!r}")
+        return False
+    print("  [PASS] AArch64 JIT TLS (__thread, block-scope static TLS, pthread isolation)")
+    return True
+
+
+def test_thread_local_syntax(td):
+    """GNU __thread and block-scope static thread-local declarations."""
+    src = os.path.join(td, "tls_syntax.c")
+    obj = os.path.join(td, "tls_syntax.o")
+    with open(src, "w") as f:
+        f.write("__thread int g = 3;\n"
+                "int f(void) { static __thread int l = 4; extern __thread int e; return g + ++l + ++e; }\n")
+    r = run([CF, "--target=x86_64-linux", "-c", "-o", obj, src], cwd=td)
+    if r.returncode:
+        print(f"  [FAIL] __thread syntax: {r.stderr!r}")
+        return False
+    bad = os.path.join(td, "tls_bad.c")
+    with open(bad, "w") as f:
+        f.write("int f(void) { _Thread_local int x = 1; return x; }\n")
+    r = run([CF, "--target=x86_64-linux", "-c", "-o", obj, bad], cwd=td)
+    if r.returncode == 0 or "static or extern" not in r.stderr:
+        print(f"  [FAIL] non-static block _Thread_local accepted: {r.returncode} {r.stderr!r}")
+        return False
+    print("  [PASS] GNU __thread and block-scope static thread-local declarations")
+    return True
+
+
 def main():
     print("\n=== Debug tooling (netlist / stats / wasm names) ===")
     if not os.path.exists(CF):
@@ -1478,6 +1538,10 @@ def main():
         if not test_x64_tls(td):
             fails += 1
         if not test_x64_object_tls(td):
+            fails += 1
+        if not test_arm64_jit_tls(td):
+            fails += 1
+        if not test_thread_local_syntax(td):
             fails += 1
         if not test_macho_object(td):
             fails += 1

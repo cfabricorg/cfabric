@@ -162,6 +162,11 @@ static void elf_code_relocs(ArmElfObject *obj) {
             elf_reloc(relocs, offset, id, type, target.addend);
             continue;
         }
+        if (reloc->kind == RELOC_TLSGD || reloc->kind == RELOC_EXTERN_TLSGD) {
+            elf_reloc(relocs, offset, id, R_AARCH64_TLSGD_ADR_PAGE21, target.addend);
+            elf_reloc(relocs, offset + 4, id, R_AARCH64_TLSGD_ADD_LO12_NC, target.addend);
+            continue;
+        }
         if (reloc->kind == RELOC_TLS || reloc->kind == RELOC_EXTERN_TLS) {
             uint32_t rd = reloc->reg;
             uint32_t load = 0xF9400000u | (rd << 5) | rd; /* ldr x0, [x0] */

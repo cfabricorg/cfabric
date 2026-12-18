@@ -61,7 +61,8 @@ static uint32_t s_fp_pool_cnt;
 enum ArmRelocKind {
     RELOC_DATA, RELOC_STRING, RELOC_CORE, RELOC_EXTERN,
     RELOC_GLOBAL, RELOC_PUBLIC_CORE, RELOC_CALL, RELOC_CALL_EXTERN, RELOC_TAIL,
-    RELOC_GLOBAL_LDST, RELOC_LABEL, RELOC_TLS, RELOC_EXTERN_TLS
+    RELOC_GLOBAL_LDST, RELOC_LABEL, RELOC_TLS, RELOC_EXTERN_TLS,
+    RELOC_TLSGD, RELOC_EXTERN_TLSGD
 };
 
 typedef struct {
@@ -84,6 +85,14 @@ static uint32_t s_reloc_count;
 
 static bool arm64_elf_tls_target(void) {
     return g_cf.target_os == CF_OS_LINUX || cf_target_bsd();
+}
+
+/* PIC objects and shared libraries use the general-dynamic TLS model so a
+ * library can be dlopen()ed.  OpenBSD's ld.so has no dynamic TLS support. */
+static bool arm64_elf_dynamic_tls(void) {
+    return arm64_elf_tls_target() &&
+           (g_cf.cli_flags & (CLI_SHARED | CLI_PIC)) != 0 &&
+           g_cf.target_os != CF_OS_OPENBSD;
 }
 
 static uint32_t arm64_add_fp_pool(uint64_t val, uint32_t start) {
@@ -846,7 +855,6 @@ __attribute__((unused)) static void a_store_fp_call_reg(const Node *call, uint32
     store_fp_dst(call, dest);
 }
 
-#if defined(__APPLE__) && !defined(CF_EMBED)
 static uint32_t arm64_intern_extern(const char *name) {
     for (uint32_t e = 0; e < g_cf.extern_count; e++) {
         if (strcmp(g_cf.externs[e].name, name) == 0) return e;
@@ -858,6 +866,7 @@ static uint32_t arm64_intern_extern(const char *name) {
     return eid;
 }
 
+#if defined(__APPLE__) && !defined(CF_EMBED)
 static bool arm64_find_sincos_pair(const IPCore *core, uint32_t i,
                                    const uint8_t *skip_emit,
                                    uint32_t *out_arg2, uint32_t *out_call2) {
@@ -2379,16 +2388,46 @@ static void emit_one_core_arm64(IPCore *core) {
             break;
         }
         case OP_TLS_ADDR:
-            a_reloc(0, n->aux ? RELOC_EXTERN_TLS : RELOC_TLS, (uint32_t)n->imm);
-            if (arm64_elf_tls_target()) {
-                /* Initial-exec ELF TLS: adrp/ldr load the TP-relative
-                 * offset from the GOT, then add TPIDR_EL0.  The object
-                 * writers patch the reserved add to ldr and emit the
-                 * TLSIE GOT relocations. */
-                emit32(0xD53BD050u); /* mrs x16, tpidr_el0 */
-                emit32(0x8B100000u); /* add x0, x0, x16 */
+            if (g_cf.cli_flags & CLI_HOSTED) {
+                if (arm64_elf_dynamic_tls()) {
+                    /* General-dynamic TLS: x0 = &tls_index, call
+                     * __tls_get_addr. */
+                    uint32_t eid = arm64_intern_extern("__tls_get_addr");
+                    a_reloc(0, n->aux ? RELOC_EXTERN_TLSGD : RELOC_TLSGD, (uint32_t)n->imm);
+                    a_reloc(0, RELOC_CALL_EXTERN, eid);
+                } else {
+                    a_reloc(0, n->aux ? RELOC_EXTERN_TLS : RELOC_TLS, (uint32_t)n->imm);
+                    if (arm64_elf_tls_target()) {
+                        /* Initial-exec ELF TLS: adrp/ldr load the TP-relative
+                         * offset from the GOT, then add TPIDR_EL0.  The object
+                         * writers patch the reserved add to ldr and emit the
+                         * TLSIE GOT relocations. */
+                        emit32(0xD53BD050u); /* mrs x16, tpidr_el0 */
+                        emit32(0x8B100000u); /* add x0, x0, x16 */
+                    } else {
+                        emit32(0xF9400010u); /* ldr x16, [x0] */
+                        emit32(0xD63F0200u); /* blr x16 */
+                    }
+                }
+            } else if (n->aux) {
+                /* JIT extern thread-local: dlsym returns the running
+                 * thread's address for an ELF TLS symbol. */
+                if (is_bm)
+                    cf_die(0, "extern thread-local '%s' is not available in --bare-metal mode",
+                           g_cf.externs[n->imm].name);
+                ExternFn *ef = &g_cf.externs[n->imm];
+                if (!ef->resolved_addr) ef->resolved_addr = cf_resolve_extern(ef->name);
+                a_jit_addr(0, (uint64_t)(uintptr_t)ef->resolved_addr);
+            } else if (is_bm) {
+                const GlobalVar *var = &g_cf.globals[n->imm];
+                a_jit_addr(0, (uint64_t)(uintptr_t)cf_jit_data_ptr() + var->data_off);
             } else {
-                emit32(0xF9400010u); /* ldr x16, [x0] */
+                /* JIT: per-thread private TLS block owned by runtime.c. */
+                const GlobalVar *var = &g_cf.globals[n->imm];
+                a_mov_imm64(0, (uint64_t)(uintptr_t)cf_jit_data_ptr());
+                a_mov_imm64(1, var->data_off);
+                a_mov_imm64(2, var->byte_size);
+                a_mov_imm64(16, (uint64_t)(uintptr_t)cf_jit_tls_addr);
                 emit32(0xD63F0200u); /* blr x16 */
             }
             a_store_call_result(n);
@@ -3651,6 +3690,8 @@ void cf_bitstream_emit_arm64(void) {
  * writer shares the ARM64 MachObject container internally. */
 #define CF_ARM64_RELOC_TLSIE_PAGE21 11
 #define CF_ARM64_RELOC_TLSIE_PAGEOFF12 12
+#define CF_ARM64_RELOC_TLSGD_PAGE21 13
+#define CF_ARM64_RELOC_TLSGD_PAGEOFF12 14
 
 static bool arm_object_is_asm(void) {
     /* A standalone assembly translation unit creates only assembly cores. */
@@ -3720,13 +3761,19 @@ static ArmSymbolRef arm_reloc_symbol(const ArmReloc *addr, char local[32], bool 
         break;
     case RELOC_EXTERN:
     case RELOC_EXTERN_TLS:
+    case RELOC_EXTERN_TLSGD:
     case RELOC_CALL_EXTERN:
         target.external = &g_cf.externs[id];
         target.name = object_extern_name(target.external, &target.prefix);
-        *got = (addr->kind != RELOC_CALL_EXTERN) && (target.external->visibility <= VIS_DEFAULT);
+        *got = (addr->kind != RELOC_CALL_EXTERN && addr->kind != RELOC_EXTERN_TLSGD) &&
+               (target.external->visibility <= VIS_DEFAULT);
         break;
     case RELOC_TLS:
         target.name = object_global_name(id, local, &target.prefix);
+        break;
+    case RELOC_TLSGD:
+        target.name = object_global_name(id, local, &target.prefix);
+        *got = false;
         break;
     case RELOC_LABEL:
         target.name = ARM_ASM_CODE;

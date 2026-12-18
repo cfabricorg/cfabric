@@ -360,19 +360,21 @@ static int x64_snapshot_unit(X64Agg *agg) {
             rec.is_var = ef->is_var ? 1 : 0;
             break;
         }
-        case CF_OBJ_TLS_GLOBAL: {
+        case CF_OBJ_TLS_GLOBAL:
+        case CF_OBJ_TLSGD_GLOBAL: {
             uint32_t def = cf_global_definition(target);
             if (def >= g_cf.global_count || gid_sym[def] == UINT32_MAX) {
                 free(xd.buf); free(xd.ptrs); return 1;
             }
-            rec.tls = 1;
+            rec.tls = kind == CF_OBJ_TLSGD_GLOBAL ? 2 : 1;
             rec.space = 4;
             rec.target = gid_sym[def];
             break;
         }
         case CF_OBJ_TLS_EXTERN:
+        case CF_OBJ_TLSGD_EXTERN:
             if (target >= g_cf.extern_count) { free(xd.buf); free(xd.ptrs); return 1; }
-            rec.tls = 1;
+            rec.tls = kind == CF_OBJ_TLSGD_EXTERN ? 2 : 1;
             rec.space = 3;
             rec.name = x64strdup(x64_extern_name(&g_cf.externs[target]));
             rec.is_var = 1;
@@ -718,7 +720,8 @@ static int x64_load_elf_object(X64Agg *agg, const char *path) {
             const uint8_t *se = file + sym_off + (uint64_t)symidx * 24u;
             uint16_t shndx = x64rd16(se + 6);
             uint64_t st_value = x64rd64(se + 8);
-            if (kind == CF_OSEC_TEXT && type == R_X86_64_GOTTPOFF) {
+            if (kind == CF_OSEC_TEXT &&
+                (type == R_X86_64_GOTTPOFF || type == R_X86_64_TLSGD)) {
                 if (r_offset < 3 || sec_base[tgt] + (uint32_t)r_offset - 3u + 7u > agg->code_len) {
                     fprintf(stderr, "cfabric: bad TLS text relocation in '%s'\n", path);
                     free(sec_kind); free(sec_tbss); free(sec_base); free(objs);
@@ -727,7 +730,7 @@ static int x64_load_elf_object(X64Agg *agg, const char *path) {
                 X64Ref ref;
                 memset(&ref, 0, sizeof(ref));
                 ref.off = sec_base[tgt] + (uint32_t)r_offset - 3u;
-                ref.tls = 1;
+                ref.tls = type == R_X86_64_TLSGD ? 2 : 1;
                 if (shndx == 0) {
                     ref.space = 3;
                     ref.name = x64strdup(os->name);
@@ -883,9 +886,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
             r->space = agg->sym[sid].is_code ? 0 : 1;
             r->target = agg->sym[sid].offset;
         } else {
-            char base[CF_IDENT_SIZE];
-            snprintf(base, sizeof(base), "%s", r->name);
-            const char *nm = base[0] == '_' && base[1] ? base + 1 : base;
+            const char *nm = r->name;
             int idx = x64_imp_find(imports, nimports, nm);
             if (idx < 0) {
                 if (nimports >= 512) cf_die(0, "too many x86-64 ELF imports");
@@ -950,7 +951,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     typedef struct {
         uint32_t ref_index, got_off, sym_idx, imp_idx;
         int64_t addend;
-        uint8_t is_import;
+        uint8_t is_import, dynamic;
     } X64TlsRel;
     X64TlsImport *tls_imports = NULL;
     uint32_t ntls_imports = 0, tls_imp_cap = 0;
@@ -966,7 +967,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
         X64TlsRel tr;
         memset(&tr, 0, sizeof(tr));
         tr.ref_index = i;
-        tr.got_off = (nimports + ntls_rels) * 8u;
+        tr.dynamic = r->tls == 2 ? 1 : 0;
         if (r->space == 3) {
             int sid = x64_lookup(agg, r->name);
             if (sid >= 0) {
@@ -989,10 +990,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
             tr.imp_idx = r->target; /* aggregate TLS symbol index */
             tr.addend = 0;
         } else if (r->space == 3) {
-            char base[CF_IDENT_SIZE], nm[CF_IDENT_SIZE];
-            snprintf(base, sizeof(base), "%s", r->name);
-            const char *src = base[0] == '_' && base[1] ? base + 1 : base;
-            snprintf(nm, sizeof(nm), "%s", src);
+            const char *nm = r->name;
             uint32_t idx = UINT32_MAX;
             for (uint32_t k = 0; k < ntls_imports; k++)
                 if (!strcmp(tls_imports[k].name, nm)) { idx = k; break; }
@@ -1015,6 +1013,14 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
         }
         tls_rels[ntls_rels++] = tr;
     }
+    uint32_t got_size = nimports * 8u;
+    for (uint32_t i = 0; i < ntls_rels; i++) {
+        tls_rels[i].got_off = got_size;
+        got_size += tls_rels[i].dynamic ? 16u : 8u;
+    }
+    bool needs_static_tls = false;
+    for (uint32_t i = 0; i < ntls_rels; i++)
+        if (!tls_rels[i].dynamic) needs_static_tls = true;
 
     for (uint32_t i = 0; i < agg->nsym; i++) {
         if (!agg->sym[i].is_export || agg->sym[i].is_static) continue;
@@ -1147,20 +1153,22 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     uint32_t hash_size = 8u + nbucket * 4u + nsyms * 4u;
     uint32_t rela_off = x64align(hash_off + hash_size, 8);
     uint32_t nrelative = shared ? agg->nptr : 0;
-    uint32_t rela_count = nimports + nrelative + (openbsd_exe ? 0u : ntls_rels);
+    uint32_t ntls_rela = 0;
+    if (!openbsd_exe)
+        for (uint32_t i = 0; i < ntls_rels; i++) ntls_rela += tls_rels[i].dynamic ? 2u : 1u;
+    uint32_t rela_count = nimports + nrelative + ntls_rela;
     uint32_t rela_size = rela_count * 24u;
     uint32_t rx_end = x64align(rela_off + rela_size, 16);
 
     uint32_t data_off_file = x64align(rx_end, X64_ELF_PAGE);
     uint32_t got_off = x64align(agg->data_len, 8);
-    uint32_t got_size = (nimports + ntls_rels) * 8u;
     for (uint32_t i = 0; i < nimports; i++) imports[i].got_off = i * 8u;
     uint32_t exvars_off = x64align(got_off + got_size, 8);
     uint32_t tls_place_align = tls_align > 8 ? tls_align : 8;
     uint32_t tls_rel = x64align(exvars_off + nvars * 8u, tls_place_align);
     uint32_t dynamic_rel = x64align(tls_rel + agg->tdata_len, 8);
     unsigned ndyn = (shared ? 11u : 10u) +
-                    ((shared && (has_tls || ntls_rels)) ? 1u : 0u);
+                    ((shared && needs_static_tls) ? 1u : 0u);
     uint32_t dynamic_size = ndyn * 16u;
     uint32_t rw_file_size = dynamic_rel + dynamic_size;
     uint32_t rw_used = rw_file_size;
@@ -1281,7 +1289,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
         const X64Ref *r = &agg->refs[tr->ref_index];
         if (r->off + 7u > agg->code_len) return 1;
         uint8_t *loc = file + text_off + r->off;
-        loc[1] = 0x8Bu;
+        loc[1] = tr->dynamic ? 0x8Du : 0x8Bu;
         uint64_t slot_va = got_va + tr->got_off;
         int64_t disp = (int64_t)slot_va - (int64_t)(text_va + r->off + 7u);
         x64put32(loc + 3, (uint32_t)(int32_t)disp);
@@ -1611,6 +1619,19 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
             }
             continue;
         }
+        if (tr->dynamic) {
+            uint8_t *r = file + rela_off + ridx * 24u;
+            x64put64(r, got_va + tr->got_off);
+            x64put64(r + 8, ((uint64_t)tr->sym_idx << 32) | R_X86_64_DTPMOD64);
+            x64put64(r + 16, 0);
+            ridx++;
+            r = file + rela_off + ridx * 24u;
+            x64put64(r, got_va + tr->got_off + 8u);
+            x64put64(r + 8, ((uint64_t)tr->sym_idx << 32) | R_X86_64_DTPOFF64);
+            x64put64(r + 16, 0);
+            ridx++;
+            continue;
+        }
         uint8_t *r = file + rela_off + ridx * 24u;
         x64put64(r, got_va + tr->got_off);
         x64put64(r + 8, ((uint64_t)tr->sym_idx << 32) | R_X86_64_TPOFF64);
@@ -1631,7 +1652,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     dv[di][0] = 7; dv[di++][1] = rela_va;
     dv[di][0] = 8; dv[di++][1] = rela_size;
     dv[di][0] = 9; dv[di++][1] = 24;
-    if (shared && (has_tls || ntls_rels)) { dv[di][0] = 30; dv[di++][1] = 0x10; }
+    if (shared && needs_static_tls) { dv[di][0] = 30; dv[di++][1] = 0x10; }
     dv[di][0] = 0; dv[di++][1] = 0;
     for (unsigned i = 0; i < ndyn; i++) {
         x64put64(dyn + i * 16, dv[i][0]);
@@ -1709,6 +1730,7 @@ int cf_x64_link_elf_files(const char *const *paths, int count, const char *out_p
     uint32_t saved = g_cf.cli_flags;
     g_cf.cli_flags &= ~CLI_HOSTED_EXE;
     g_cf.cli_flags |= CLI_HOSTED_OBJ;
+    if (shared) g_cf.cli_flags |= CLI_PIC | CLI_SHARED;
     for (int i = 0; i < count; i++) {
         size_t n = strlen(paths[i]);
         if (n >= 2 && (!strcmp(paths[i] + n - 2, ".o") || !strcmp(paths[i] + n - 2, ".a"))) {
@@ -1876,10 +1898,19 @@ static void x64elf_text_relocs(X64ElfObject *obj, uint8_t *text, Elf64_Rela *rel
             sym = x64elf_extern(obj, target);
             type = R_X86_64_GOTTPOFF;
             break;
+        case CF_OBJ_TLSGD_GLOBAL:
+            sym = obj->globals[cf_global_definition(target)];
+            type = R_X86_64_TLSGD;
+            break;
+        case CF_OBJ_TLSGD_EXTERN:
+            sym = x64elf_extern(obj, target);
+            type = R_X86_64_TLSGD;
+            break;
         }
         if (!sym) cf_die(0, "missing x86-64 symbol at text offset %u", off);
         /* A GOT slot holds the address. Load it with MOV instead of LEA. */
-        if (type != R_X86_64_PC32) text[off + 1] = 0x8b;
+        if (type == R_X86_64_GOTPCREL || type == R_X86_64_GOTTPOFF)
+            text[off + 1] = 0x8b;
         rel[i] = (Elf64_Rela){off + 3, ELF64_R_INFO(sym, type), addend};
     }
 }
@@ -2727,6 +2758,7 @@ int cf_x64_link_macho_files(const char *const *paths, int count, const char *out
     uint32_t saved = g_cf.cli_flags;
     g_cf.cli_flags &= ~CLI_HOSTED_EXE;
     g_cf.cli_flags |= CLI_HOSTED_OBJ;
+    if (shared) g_cf.cli_flags |= CLI_PIC | CLI_SHARED;
     for (int i = 0; i < count; i++) {
         size_t n = strlen(paths[i]);
         if (!((n >= 2 && !strcmp(paths[i] + n - 2, ".c")) ||

@@ -60,8 +60,14 @@ int main(void) { return step() == 7 ? 0 : 1; }
 """)
     machine = {"x86_64": 62, "aarch64": 183, "riscv64": 243}[arch]
     tlsrel = {"x86_64": 18, "aarch64": 1030, "riscv64": 11}[arch]
+    if arch == "aarch64" and osname == "netbsd":
+        # NetBSD's AArch64 elf_machdep.h numbers DTPMOD64/DTPREL64 swapped
+        # relative to the Arm ELF ABI used by Linux and the other BSDs.
+        gdrel = (1029, 1028)
+    else:
+        gdrel = {"x86_64": (16, 17), "aarch64": (1028, 1029), "riscv64": (7, 9)}[arch]
     openbsd = osname == "openbsd"
-    def parse_image(path, expect_dynamic_tls, is_exe=False):
+    def parse_image(path, expect_dynamic_tls, is_exe=False, want_gd=False):
         b = open(path, "rb").read()
         assert b[:5] == b"\x7fELF\x02" and struct.unpack_from("<H", b, 18)[0] == machine
         phoff = struct.unpack_from("<Q", b, 32)[0]
@@ -129,12 +135,25 @@ int main(void) { return step() == 7 ? 0 : 1; }
                 assert b[noff + 12:noff + 20] == b"OpenBSD\0", b[noff + 12:noff + 20]
         rela = v2o(dyn[7]); relasz = dyn[8]
         count = 0
+        gdcount = {gdrel[0]: 0, gdrel[1]: 0}
+        gdat = {}
         for i in range(0, relasz, 24):
             r_offset, r_info, _ = struct.unpack_from("<QQq", b, rela + i)
-            if (r_info & 0xffffffff) == tlsrel:
+            rtype = r_info & 0xffffffff
+            if rtype == tlsrel:
                 v2o(r_offset)
                 count += 1
-        if expect_dynamic_tls:
+            if rtype in gdcount:
+                v2o(r_offset)
+                gdcount[rtype] += 1
+                gdat[r_offset] = rtype
+        if want_gd:
+            assert count == 0, (target, count)
+            assert all(n >= 2 for n in gdcount.values()), (target, gdcount)
+            pairs = sum(1 for off, t in gdat.items()
+                        if t == gdrel[0] and gdat.get(off + 8) == gdrel[1])
+            assert pairs >= 2, (target, pairs)
+        elif expect_dynamic_tls:
             assert count >= 2, (target, count)
         else:
             # OpenBSD ld.so rejects/discards dynamic TLS relocations; its
@@ -146,12 +165,19 @@ int main(void) { return step() == 7 ? 0 : 1; }
         r = subprocess.run([CF, "--target=" + target, *args, "-o", out, src],
                            env=env, capture_output=True, text=True)
         assert r.returncode == 0, (target, suffix, r.stderr)
-        b = parse_image(out, suffix == "so" or not openbsd, is_exe=(suffix == "exe"))
+        dynamic_shared = suffix == "so" and not openbsd
+        b = parse_image(out, suffix == "so" or not openbsd, is_exe=(suffix == "exe"),
+                        want_gd=dynamic_shared)
         if suffix == "so":
-            # DT_FLAGS -> DF_STATIC_TLS for shared libraries using IE TLS.
             loads = []
             _, dyn, off = elf_info(b, loads)
-            assert dyn.get(30, 0) & 0x10, (target, dyn)
+            if dynamic_shared:
+                # General-dynamic TLS is dlopen-safe and must not claim
+                # DF_STATIC_TLS.
+                assert not dyn.get(30, 0) & 0x10, (target, dyn)
+            else:
+                # OpenBSD shared TLS remains initial-exec.
+                assert dyn.get(30, 0) & 0x10, (target, dyn)
     obj = os.path.join(td, target + "_tls.o")
     r = subprocess.run([CF, "--target=" + target, "-c", "-o", obj, src],
                        env=env, capture_output=True, text=True)
@@ -163,6 +189,22 @@ int main(void) { return step() == 7 ? 0 : 1; }
                        env=env, capture_output=True, text=True)
     assert r.returncode == 0, (target, "tls object link", r.stderr)
     parse_image(linked, not openbsd, is_exe=True)
+    # -fPIC objects use general-dynamic TLS on non-OpenBSD targets and link
+    # into both executables and shared libraries.
+    pic_obj = os.path.join(td, target + "_tls_pic.o")
+    r = subprocess.run([CF, "--target=" + target, "-fPIC", "-c", "-o", pic_obj, src],
+                       env=env, capture_output=True, text=True)
+    assert r.returncode == 0, (target, "tls PIC object", r.stderr)
+    pic_linked = os.path.join(td, target + "_tls_pic_linked")
+    r = subprocess.run([CF, "--target=" + target, "--link", "-o", pic_linked, pic_obj],
+                       env=env, capture_output=True, text=True)
+    assert r.returncode == 0, (target, "tls PIC object link", r.stderr)
+    parse_image(pic_linked, (not openbsd), is_exe=True, want_gd=(not openbsd))
+    pic_so = os.path.join(td, target + "_tls_pic_so")
+    r = subprocess.run([CF, "--target=" + target, "--link", "-shared", "-o", pic_so, pic_obj],
+                       env=env, capture_output=True, text=True)
+    assert r.returncode == 0, (target, "tls PIC shared link", r.stderr)
+    parse_image(pic_so, True, want_gd=(not openbsd))
 
 
 def main():

@@ -23,19 +23,23 @@ available natively on this host (see below).
   data object with a function-pointer initializer currently references the
   pointer at the wrong offset (observed: `fn` stored at `0x4010` but loaded
   at `buffer + 1000`). Tracked as a separate object-layout bug.
-- **TLS**: `_Thread_local` is isolated per thread in the JIT (each thread
+- **TLS**: `_Thread_local` and GNU `__thread`, including block-scope static
+  thread-local declarations, are isolated per thread in the JIT (each thread
   gets a private block on first access; externs such as `errno` come from
-  `dlsym`), in hosted ELF objects (`.tdata`/`.tbss` sections and initial-exec
-  `@gottpoff` relocations), and in self-contained Linux/BSD ELF executables,
-  multi-TU/object links and shared libraries (`PT_TLS`, `STT_TLS` dynamic
-  symbols, GOT slots and `R_X86_64_TPOFF64` relocations). OpenBSD executables
-  instead resolve their TLS GOT slots to static TP-relative offsets because
-  OpenBSD's `ld.so` rejects dynamic TLS relocations; OpenBSD shared TLS
-  objects are emitted and structurally tested but not runtime-preloaded.
-  Covered by `test_x64_tls`/`test_x64_object_tls` in
-  `tests/integration/test_tooling.py`, the ELF structural suites, and the
+  `dlsym`), in hosted ELF objects (`.tdata`/`.tbss` sections; non-PIC objects
+  use initial-exec `@gottpoff` relocations, `-fPIC` objects use
+  general-dynamic `R_X86_64_TLSGD` plus `__tls_get_addr`), and in
+  self-contained Linux/BSD ELF executables, multi-TU/object links and shared
+  libraries. Executables use initial-exec `R_X86_64_TPOFF64`; shared
+  libraries use general-dynamic 16-byte GOT `tls_index` pairs with
+  `R_X86_64_DTPMOD64`/`R_X86_64_DTPOFF64` so they can be `dlopen`ed without
+  startup preload. OpenBSD executables instead resolve their TLS GOT slots to
+  static TP-relative offsets because OpenBSD's `ld.so` rejects dynamic TLS
+  relocations; OpenBSD shared TLS objects are emitted and structurally tested
+  but not runtime-preloaded. Covered by `test_x64_tls`/`test_x64_object_tls`
+  in `tests/integration/test_tooling.py`, the ELF structural suites, and the
   Linux/BSD QEMU runtime suites (pthread isolation, cross-TU executable and
-  shared library).
+  shared library, `dlopen`).
 - **`alloca` / `__builtin_alloca`**: dynamic stack allocation with calls
   afterwards; register staging is `rbp`-relative, so a lowered `rsp` cannot
   corrupt it. Covered by `tests/programs/44_alloca.c`.

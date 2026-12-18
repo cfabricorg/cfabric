@@ -101,7 +101,9 @@ TLS_SINGLE_C = r'''
 #include <stdio.h>
 _Thread_local int slot = 6;
 static _Thread_local int zero;
+static __thread int extra = 40;
 int step(void) { return ++slot + (zero++ ? 100 : 0); }
+static int local_step(void) { static _Thread_local int local = 30; return ++local; }
 static void *worker(void *arg) {
     long id = (long)arg;
     if (slot != 6 || zero != 0) return (void *)1;
@@ -112,10 +114,13 @@ int main(void) {
     pthread_t th[4];
     int bad = 0;
     int first = step();
+    int l1 = local_step();
+    int l2 = local_step();
+    int ex = ++extra;
     for (long i = 0; i < 4; i++) pthread_create(&th[i], 0, worker, (void *)(i + 1));
     for (int i = 0; i < 4; i++) { void *r; pthread_join(th[i], &r); if (r) bad++; }
-    printf("tls single %d %d %d %d\n", first, zero, bad, slot);
-    return bad || first != 7 || zero != 1 || slot != 7;
+    printf("tls single %d %d %d %d %d %d %d\n", first, zero, bad, slot, l1, l2, ex);
+    return bad || first != 7 || zero != 1 || slot != 7 || l1 != 31 || l2 != 32 || ex != 41;
 }
 '''
 
@@ -725,25 +730,37 @@ def main():
                     return out
                 single = build_tls(["--exe", os.path.join(td, "single.c")],
                                    os.path.join(trootfs, "app_tls_single"))
+                pic_single = build_tls(["--exe", "-fPIC", os.path.join(td, "single.c")],
+                                       os.path.join(trootfs, "app_tls_pic_single"))
                 multi = build_tls(["--link", os.path.join(td, "multi_a.c"),
                                    os.path.join(td, "multi_b.c")],
                                   os.path.join(trootfs, "app_tls_multi"))
                 ta = os.path.join(td, f"{arch}_tls_a.o")
                 tb = os.path.join(td, f"{arch}_tls_b.o")
-                for src, obj in (("multi_a.c", ta), ("multi_b.c", tb)):
-                    r = subprocess.run([CF, "--target=" + target, "-c", "-o", obj,
-                                        os.path.join(td, src)],
-                                       env=env, capture_output=True, text=True)
-                    assert r.returncode == 0, (arch, "TLS object", src, r.stderr)
+                ta_pic = os.path.join(td, f"{arch}_tls_a_pic.o")
+                tb_pic = os.path.join(td, f"{arch}_tls_b_pic.o")
+                for src, obj, pic_obj in (("multi_a.c", ta, ta_pic),
+                                          ("multi_b.c", tb, tb_pic)):
+                    for flags, out_obj in (([], obj), (["-fPIC"], pic_obj)):
+                        r = subprocess.run([CF, "--target=" + target, *flags, "-c",
+                                            "-o", out_obj, os.path.join(td, src)],
+                                           env=env, capture_output=True, text=True)
+                        assert r.returncode == 0, (arch, "TLS object", src, r.stderr)
                 multi_obj = build_tls(["--link", ta, tb],
                                       os.path.join(trootfs, "app_tls_obj"))
+                multi_pic_obj = build_tls(["--link", ta_pic, tb_pic],
+                                          os.path.join(trootfs, "app_tls_pic_obj"))
                 tla = os.path.join(td, f"{arch}_tls_la.o")
                 tlb = os.path.join(td, f"{arch}_tls_lb.o")
-                for src, obj in (("lib_a.c", tla), ("lib_b.c", tlb)):
-                    r = subprocess.run([CF, "--target=" + target, "-c", "-o", obj,
-                                        os.path.join(td, src)],
-                                       env=env, capture_output=True, text=True)
-                    assert r.returncode == 0, (arch, "TLS lib object", src, r.stderr)
+                tla_pic = os.path.join(td, f"{arch}_tls_la_pic.o")
+                tlb_pic = os.path.join(td, f"{arch}_tls_lb_pic.o")
+                for src, obj, pic_obj in (("lib_a.c", tla, tla_pic),
+                                          ("lib_b.c", tlb, tlb_pic)):
+                    for flags, out_obj in (([], obj), (["-fPIC"], pic_obj)):
+                        r = subprocess.run([CF, "--target=" + target, *flags, "-c",
+                                            "-o", out_obj, os.path.join(td, src)],
+                                           env=env, capture_output=True, text=True)
+                        assert r.returncode == 0, (arch, "TLS lib object", src, r.stderr)
                 sh_single = build_tls(["-shared", os.path.join(td, "lib_a.c")],
                                       os.path.join(trootfs, "sh_single.so"))
                 sh_multi = build_tls(["--link", "-shared", os.path.join(td, "lib_a.c"),
@@ -751,29 +768,41 @@ def main():
                                      os.path.join(trootfs, "sh_multi.so"))
                 sh_obj = build_tls(["--link", "-shared", tla, tlb],
                                    os.path.join(trootfs, "sh_obj.so"))
+                sh_obj_pic = build_tls(["--link", "-shared", tla_pic, tlb_pic],
+                                       os.path.join(trootfs, "sh_obj_pic.so"))
                 cli_a = build_tls(["--exe", os.path.join(td, "cli_a.c")],
                                   os.path.join(trootfs, "app_tls_cli_a"))
                 cli_b = build_tls(["--exe", os.path.join(td, "cli_b.c")],
                                   os.path.join(trootfs, "app_tls_cli_b"))
                 cmd1 = "\n".join([
                     "/app_tls_single; echo TLS_SINGLE=$?",
+                    "/app_tls_pic_single; echo TLS_PIC_SINGLE=$?",
                     "/app_tls_multi; echo TLS_MULTI=$?",
                     "/app_tls_obj; echo TLS_OBJ=$?",
+                    "/app_tls_pic_obj; echo TLS_PIC_OBJ=$?",
                 ])
                 run_vm(arch, trootfs, tkernel,
-                       ("tls single 7 1 0 7", "TLS_SINGLE=0",
+                       ("tls single 7 1 0 7 31 32 41", "TLS_SINGLE=0",
+                        "tls single 7 1 0 7 31 32 41", "TLS_PIC_SINGLE=0",
                         "tls multi 11 1", "tls multi end 0 11 12 2", "TLS_MULTI=0",
-                        "tls multi end 0 11 12 2", "TLS_OBJ=0", "EXIT=0"),
+                        "tls multi end 0 11 12 2", "TLS_OBJ=0",
+                        "tls multi end 0 11 12 2", "TLS_PIC_OBJ=0", "EXIT=0"),
                        cmdline=cmd1)
-                sh_cmd = ("env LD_PRELOAD=/sh_single.so /app_tls_cli_a; echo TLS_SH_SINGLE=$?\n"
+                sh_cmd = ("/app_tls_cli_a; echo TLS_DL_SINGLE=$?\n"
+                          "/app_tls_cli_b /sh_multi.so; echo TLS_DL_MULTI=$?\n"
+                          "/app_tls_cli_b /sh_obj_pic.so; echo TLS_DL_OBJ=$?\n"
+                          "env LD_PRELOAD=/sh_single.so /app_tls_cli_a; echo TLS_SH_SINGLE=$?\n"
                           "env LD_PRELOAD=/sh_multi.so /app_tls_cli_b /sh_multi.so; echo TLS_SH_MULTI=$?\n"
                           "env LD_PRELOAD=/sh_obj.so /app_tls_cli_b /sh_obj.so; echo TLS_SH_OBJ=$?")
                 run_vm(arch, trootfs, tkernel,
-                       ("tls sh 12 12 1 54", "tls sh after 13", "TLS_SH_SINGLE=0",
+                       ("tls sh 12 12 1 54", "tls sh after 13", "TLS_DL_SINGLE=0",
+                        "tls sh 12 12 1 54 21 21", "tls sh after 13 22", "TLS_DL_MULTI=0",
+                        "tls sh 12 12 1 54 21 21", "tls sh after 13 22", "TLS_DL_OBJ=0",
+                        "tls sh 12 12 1 54", "tls sh after 13", "TLS_SH_SINGLE=0",
                         "tls sh 12 12 1 54 21 21", "tls sh after 13 22", "TLS_SH_MULTI=0",
                         "tls sh 12 12 1 54 21 21", "tls sh after 13 22", "TLS_SH_OBJ=0",
                         "EXIT=0"), cmdline=sh_cmd)
-                print(f"  [PASS] {arch} TLS executables, multi-TU/object links and shared libraries under QEMU Linux")
+                print(f"  [PASS] {arch} TLS executables, multi-TU/object links, dlopen and shared libraries under QEMU Linux")
     except Exception as e:
         if isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError)):
             print("[SKIP] network unavailable:", e)

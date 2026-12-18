@@ -1400,8 +1400,11 @@ static ExprVal synth_postfix(LVal *out_lv, bool for_assignment) {
                 if (v->global_idx >= 0) {
                     GlobalVar *g = &g_cf.globals[v->global_idx];
                     lv.kind      = LV_MEM;
-                    lv.addr_wire = emit_node(OP_GLOB_ADDR, FLAG_PURE, 0,
-                                             WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)g->data_off);
+                    lv.addr_wire = g->thread_local
+                        ? emit_node(OP_TLS_ADDR, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                                    v->global_idx)
+                        : emit_node(OP_GLOB_ADDR, FLAG_PURE, 0,
+                                    WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)g->data_off);
                     lv.idx_wire  = WIRE_NONE;
                     lv.offset    = 0;
                     lv.scale     = 0;

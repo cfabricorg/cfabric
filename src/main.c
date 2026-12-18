@@ -2947,6 +2947,7 @@ int main(int argc, char **argv) {
         native_inputs = NULL;
         native_count = 0;
         g_self_contained_shared = true;
+        g_cf.cli_flags |= CLI_PIC | CLI_SHARED;
         if (!out_path) out_path = "a.out";
     }
     if (native_inputs) {

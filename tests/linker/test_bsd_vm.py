@@ -156,12 +156,18 @@ TLS_C = r"""
 #include <stdio.h>
 _Thread_local int slot = 6;
 static _Thread_local int zero;
+static __thread int extra = 40;
 int step(void) { return ++slot + zero++; }
+static int local_step(void) { static _Thread_local int local = 30; return ++local; }
 int main(void) {
     int a = step();
     int b = step();
-    printf("tls %d %d %d %d\n", a, b, slot, zero);
-    return a != 7 || b != 9 || slot != 8 || zero != 2;
+    int l1 = local_step();
+    int l2 = local_step();
+    int ex = ++extra;
+    printf("tls %d %d %d %d %d %d %d\n", a, b, slot, zero, l1, l2, ex);
+    return a != 7 || b != 9 || slot != 8 || zero != 2 ||
+           l1 != 31 || l2 != 32 || ex != 41;
 }
 """
 
@@ -634,6 +640,7 @@ def vm_commands(src, dst, sh_dst, setup=(), tls_dst="/tmp/tls.so"):
     for name, label in RUN_REPORTS:
         cmds.append(f"{dst}{name}; echo {label}=$?".encode())
     if tls_dst:
+        cmds.append(f"{dst}tlscli {tls_dst}; echo TLS_DL_RC=$?".encode())
         cmds.append(f"/bin/sh -c 'LD_PRELOAD={tls_dst} {dst}tlscli {tls_dst}'; echo TLS_SH_RC=$?".encode())
     cmds.append(b"echo __CFBSD_DONE__")
     return cmds
@@ -1075,12 +1082,14 @@ def main():
     expected_base = ("bsd 9 ok", "APP_RC=0", "multi 10 5", "MULTI_RC=0", "OBJ_RC=0",
                      "relo add mul 8 20 14", "RELO_RC=0", "RELO_OBJ_RC=0",
                      "RELO_MIX_RC=0", "DBG_RC=0", "GC_RC=0", "rich 42 14 ok",
-                     "RICH_RC=0", "sh 9 13 11", "SH_RC=0", "tls 7 9 8 2", "TLS_RC=0",
+                     "RICH_RC=0", "sh 9 13 11", "SH_RC=0",
+                     "tls 7 9 8 2 31 32 41", "TLS_RC=0",
                      "tls multi 11 1 11 2", "TLS_MULTI_RC=0", "TLS_OBJ_RC=0")
     # OpenBSD's ld.so has no dynamic TLS relocation support, so shared
     # objects using initial-exec TLS can't be preloaded there; executables
     # use statically resolved TP-relative offsets instead.
-    expected = expected_base + ("tls sh 12 12 21 54 54", "TLS_SH_RC=0")
+    expected = expected_base + ("tls sh 12 12 21 54 54", "TLS_DL_RC=0",
+                                "tls sh 12 12 21 54 54", "TLS_SH_RC=0")
     try:
         with tempfile.TemporaryDirectory() as td:
             if run_x64:

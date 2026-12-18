@@ -563,8 +563,6 @@ static void synth_local_decl(void) {
     bool is_ext  = false;
     DeclAttributes common = {0};
     CType base = cf_parse_type_spec_attrs(&is_ext, &is_stat, &common);
-    if (common.thread_local && !is_ext)
-        cf_die((int)cur_line(), "local thread-local definitions are unsupported");
     if (peek_kind() == TOK_SEMI) {
         cf_token_pos++;   /* enum { ... }; / struct S { ... }; declares no object */
         return;
@@ -647,6 +645,9 @@ static void synth_local_decl(void) {
         parse_attributes(&attrs);
         if (attrs.packed)
             cf_die((int)cur_line(), "packed attribute must be applied to a struct, union or field");
+        if (attrs.thread_local && !is_stat && !is_ext)
+            cf_die((int)cur_line(),
+                   "_Thread_local requires static or extern at block scope");
         bool has_init = false;
         if (peek_kind() == TOK_ASSIGN) {
             cf_token_pos++;
@@ -658,6 +659,7 @@ static void synth_local_decl(void) {
             GlobalVar *gv = &g_cf.globals[gi];
             memset(gv, 0, sizeof(*gv));
             gv->is_static = 1;
+            gv->thread_local = attrs.thread_local;
             gv->has_init = has_init;
             snprintf(gv->name, sizeof(gv->name), "__sl_%u_%.*s",
                      s_static_local_seq++, CF_STR_FMT(name));

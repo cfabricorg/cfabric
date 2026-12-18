@@ -16,7 +16,8 @@ bool cf_object_write_globals(void *ctx, const CfObjectGlobals *writer);
 
 enum CfObjectTarget {
     CF_OBJ_CORE, CF_OBJ_GLOBAL, CF_OBJ_STRING, CF_OBJ_EXTERN,
-    CF_OBJ_TLS_GLOBAL, CF_OBJ_TLS_EXTERN
+    CF_OBJ_TLS_GLOBAL, CF_OBJ_TLS_EXTERN,
+    CF_OBJ_TLSGD_GLOBAL, CF_OBJ_TLSGD_EXTERN
 };
 
 void cf_object_reset_refs(void);

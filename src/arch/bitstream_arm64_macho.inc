@@ -136,17 +136,20 @@ static void macho_code_relocs(MachObject *obj) {
             continue;
         }
         bool tls = reloc->kind == RELOC_TLS || reloc->kind == RELOC_EXTERN_TLS;
+        bool tlsgd = reloc->kind == RELOC_TLSGD || reloc->kind == RELOC_EXTERN_TLSGD;
         bool elf_tls = tls && arm64_elf_tls_target();
-        if (got || tls) {
+        if ((got || tls) && !tlsgd) {
             uint32_t rd = reloc->reg;
             uint32_t load = 0xF9400000u | (rd << 5) | rd;
             memcpy(text->contents + off + 4, &load, sizeof(load));
         }
         macho_address_reloc(text, off, symbol, (uint32_t)target.addend,
+                            tlsgd ? CF_ARM64_RELOC_TLSGD_PAGE21 :
                             elf_tls ? CF_ARM64_RELOC_TLSIE_PAGE21 :
                             tls ? ARM64_RELOC_TLVP_LOAD_PAGE21 :
                             got ? ARM64_RELOC_GOT_LOAD_PAGE21 : ARM64_RELOC_PAGE21, true);
         macho_address_reloc(text, off + 4, symbol, (uint32_t)target.addend,
+                            tlsgd ? CF_ARM64_RELOC_TLSGD_PAGEOFF12 :
                             elf_tls ? CF_ARM64_RELOC_TLSIE_PAGEOFF12 :
                             tls ? ARM64_RELOC_TLVP_LOAD_PAGEOFF12 :
                             got ? ARM64_RELOC_GOT_LOAD_PAGEOFF12 : ARM64_RELOC_PAGEOFF12, false);

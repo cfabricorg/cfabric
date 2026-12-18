@@ -16,18 +16,23 @@ The runtime suite covers:
 - shared libraries (`-shared` and `--link -shared`) loaded with
   `dlopen`/`dlsym`, including a symbol interposed from the main executable,
 - an object-linked shared library (x86-64, AArch64 and RV64),
-- self-contained initial-exec TLS (x86-64, AArch64 and RV64): `PT_TLS`,
+- self-contained TLS (x86-64, AArch64 and RV64): `PT_TLS`,
   `.tdata`/`.tbss` templates, `STT_TLS` symbols, initial-exec TLS GOT slots
-  and dynamic `R_X86_64_TPOFF64`/`R_AARCH64_TLS_TPREL64`/
-  `R_RISCV_TLS_TPREL64` relocations. Tests cover pthread isolation,
-  multi-TU/object-linked executables and multi-TU shared libraries loaded as
-  startup preloads (`LD_PRELOAD`). The preload path is used for shared TLS
-  because musl rejects initial-exec TLS that resolves into a dynamically
-  `dlopen`'d module; shared objects built with `DF_STATIC_TLS` still advertise
-  static TLS for loaders that support it. The BSD structural suite
-  (`tests/linker/test_bsd_elf.py`) checks the same TLS metadata and relocations
-  for x86-64, AArch64 and RV64; BSD runtime coverage is described in
-  [`bsd-vm.md`](bsd-vm.md).
+  for executables and non-PIC objects (`R_X86_64_TPOFF64`/
+  `R_AARCH64_TLS_TPREL64`/`R_RISCV_TLS_TPREL64`), and general-dynamic TLS for
+  PIC objects and shared libraries (16-byte GOT `tls_index` pairs with
+  `R_X86_64_DTPMOD64`/`R_X86_64_DTPOFF64`, `R_AARCH64_TLS_DTPMOD64`/
+  `R_AARCH64_TLS_DTPREL64`, or `R_RISCV_TLS_DTPMOD64`/`R_RISCV_TLS_DTPREL64`
+  relocations plus `__tls_get_addr` calls). Tests cover pthread isolation,
+  multi-TU/object-linked executables (`-fPIC` objects exercise the
+  general-dynamic path), shared libraries loaded both via `dlopen` without
+  preload and via `LD_PRELOAD`, host TLS imported by a shared library, and
+  GNU `__thread`/block-scope static TLS declarations. OpenBSD is separate:
+  its `ld.so` lacks dynamic TLS relocation support, so its executables use
+  static TP-relative GOT offsets and its shared TLS objects are not
+  runtime-preloaded. The BSD structural suite (`tests/linker/test_bsd_elf.py`)
+  checks the same metadata and both relocation models for x86-64, AArch64 and
+  RV64; BSD runtime coverage is described in [`bsd-vm.md`](bsd-vm.md).
 - global pointer tables, function pointers and string pointers across TUs
   (including `R_RISCV_64`/`R_X86_64_64`/`R_AARCH64_ABS64` relocations),
 - `.a` archives of CFabric objects, and (when a cross-capable `clang` and

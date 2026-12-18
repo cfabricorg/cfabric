@@ -418,6 +418,7 @@ bool cf_is_type_start(uint32_t pos) {
         CfStr name = tok_name(&g_cf.tokens[pos]);
         CType type;
         return is_attribute(&g_cf.tokens[pos]) || cf_str_eq(name, CF_STR_LIT("_Thread_local")) ||
+               cf_str_eq(name, CF_STR_LIT("__thread")) ||
                (g_cf.c_std >= 23 && (cf_str_eq(name, CF_STR_LIT("thread_local")) ||
                                      cf_str_eq(name, CF_STR_LIT("constexpr")) ||
                                      cf_str_eq(name, CF_STR_LIT("_BitInt")))) ||
@@ -984,13 +985,13 @@ CType cf_parse_type_spec_attrs(bool *out_is_extern, bool *out_is_static, DeclAtt
             continue;
         }
         if (tok_is_ident_eq(cur_tok(), CF_STR_LIT("_Thread_local")) ||
+            tok_is_ident_eq(cur_tok(), CF_STR_LIT("__thread")) ||
             (g_cf.c_std >= 23 && tok_is_ident_eq(cur_tok(), CF_STR_LIT("thread_local")))) {
             if (!attrs ||
-                !(((g_cf.cli_flags & CLI_HOSTED_OBJ) &&
-                   (g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_RV64)) ||
-                  g_cf.target_arch == ARCH_X64))
+                (g_cf.target_arch != ARCH_X64 && g_cf.target_arch != ARCH_ARM64 &&
+                 g_cf.target_arch != ARCH_RV64))
                 cf_die((int)cur_line(),
-                       "_Thread_local requires ARM64/RV64 hosted-object output or x86-64");
+                       "_Thread_local requires x86-64, AArch64 or RV64 output");
             attrs->thread_local = true;
             cf_token_pos++;
             continue;
