@@ -1,51 +1,12 @@
 /* Shared CFabric tracing GC core.
  *
- * This unit knows nothing about language values. It owns a precise
- * non-moving mark-and-sweep heap:
- *   - every allocation has an internal header with kind/mark/bytes/list link
- *   - allocation can recycle small blocks through 16-byte size-class free lists
- *   - root scanning, object tracing and resource cleanup are language hooks
- *
- * A runtime embeds no header in its payload objects; cfrt_gc_alloc returns a
- * pointer to the payload immediately after the core header. A language's trace
- * callback calls cfrt_gc_mark(heap, child_payload) for each referenced object.
- * The service is native-only by construction (CORE runtime unit).
- *
- * The source is compiled without headers; the GC group prelude supplies the
- * small set of libc declarations this file uses. */
+ * This unit owns the heap and the precise non-moving mark-and-sweep pass;
+ * language runtimes provide only trace, cleanup and root-scan hooks. The heap
+ * layout and the inline allocation fast path live in gc_core.h, generated into
+ * src/ir/gc_core_header.inc so frontends can share the same ABI without a
+ * runtime library. */
 
-typedef struct CfGcHeader CfGcHeader;
-typedef struct CfGcHeap CfGcHeap;
-typedef void (*CfGcTraceFn)(void *ctx, void *obj, uint32_t kind);
-typedef void (*CfGcCleanupFn)(void *ctx, void *obj, uint32_t kind);
-typedef void (*CfGcRootFn)(void *ctx);
-
-struct CfGcHeader {
-    uint32_t kind;
-    uint32_t marked;
-    size_t bytes;
-    CfGcHeader *next;
-};
-
-#define CF_GC_SMALL_MAX 512u
-#define CF_GC_GRAN 16u
-#define CF_GC_BUCKETS (CF_GC_SMALL_MAX / CF_GC_GRAN)
-
-struct CfGcHeap {
-    CfGcHeader *objects;
-    size_t bytes;
-    size_t threshold;
-    uint32_t stress;
-    CfGcHeader **mark_stack;
-    size_t mark_top;
-    size_t mark_cap;
-    CfGcHeader *free_lists[CF_GC_BUCKETS];
-    CfGcTraceFn trace;
-    CfGcCleanupFn cleanup;
-    CfGcRootFn root;
-    void *trace_ctx;
-    void *root_ctx;
-};
+#include "gc_core.h"
 
 static CfGcHeap *cf_gc_heap_of(void *heap) {
     return (CfGcHeap *)heap;
@@ -138,31 +99,6 @@ void cfrt_gc_collect(void *heap) {
 void *cfrt_gc_alloc(void *heap, uint64_t payload, uint32_t kind) {
     CfGcHeap *h = cf_gc_heap_of(heap);
     if (!h) abort();
-    if (h->stress || h->bytes > h->threshold) cfrt_gc_collect(h);
     if (payload > (uint64_t)(size_t)-1 - sizeof(CfGcHeader)) abort();
-    size_t total = (size_t)payload + sizeof(CfGcHeader);
-    CfGcHeader *hdr = 0;
-    if (total <= CF_GC_SMALL_MAX) {
-        uint32_t bucket = (uint32_t)((total + CF_GC_GRAN - 1u) / CF_GC_GRAN) - 1u;
-        hdr = h->free_lists[bucket];
-        if (hdr) {
-            h->free_lists[bucket] = hdr->next;
-            hdr->bytes = (size_t)(bucket + 1u) * CF_GC_GRAN;
-        } else {
-            size_t slot = (size_t)(bucket + 1u) * CF_GC_GRAN;
-            hdr = (CfGcHeader *)malloc(slot);
-            if (!hdr) abort();
-            hdr->bytes = slot;
-        }
-    } else {
-        hdr = (CfGcHeader *)malloc(total);
-        if (!hdr) abort();
-        hdr->bytes = total;
-    }
-    hdr->kind = kind;
-    hdr->marked = 0u;
-    hdr->next = h->objects;
-    h->objects = hdr;
-    h->bytes += hdr->bytes;
-    return (void *)(hdr + 1);
+    return cf_gc_alloc_fast(h, (size_t)payload, kind);
 }

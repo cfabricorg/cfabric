@@ -130,7 +130,12 @@ shared CORE GC unit:
   `WrnCell`) are allocated from CFabric's shared tracing **GC core**
   (`CF_RT_GROUP_GC`, `cfrt_gc_*`). The core owns the internal object headers,
   allocation lists, precise non-moving mark-and-sweep pass, thresholds, GC-stress
-  mode, and 16-byte size-class free lists for blocks up to 512 bytes.
+  mode, and 16-byte size-class free lists for blocks up to 512 bytes. The hot
+  allocation path is inline: the generated runtime embeds the shared
+  `gc_core.h` layout (`src/ir/gc_core_header.inc`) and calls
+  `cf_gc_alloc_fast`, which pops a free-list block or mallocs a rounded slot
+  directly; only a due collection crosses into the CORE unit via
+  `cfrt_gc_collect`.
 - Wren supplies only language hooks: `wrn_gc_trace` marks object fields, list
   items, map keys/values, closure receivers/upvalue cells and cell values;
   `wrn_gc_cleanup` frees each object's side arrays; and `wrn_gc_scan_roots` marks

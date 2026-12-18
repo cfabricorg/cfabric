@@ -1034,11 +1034,16 @@ callbacks:
   stacks.
 
 `cfrt_gc_alloc` returns the payload pointer after the internal header, so
-language value structs do not embed GC fields. The GC core is CORE: it is
-compiled once and bound by the JIT, linked as the second object for `-o`/`--exe`,
-or linked as an extra TU under `--link`. The Wren native profile supplies the
-tracing hooks for strings, objects, lists, maps, closures and upvalue cells and
-keeps its differential suite running under `CF_WREN_NATIVE_GC_STRESS=1`.
+language value structs do not embed GC fields. The heap layout and inline
+allocation fast path live in `src/runtime/gc/gc_core.h` (generated into
+`src/ir/gc_core_header.inc`): a frontend that wants to avoid a cross-unit call
+per allocation embeds that layout and calls `cf_gc_alloc_fast`, which reuses the
+size-class free lists or mallocs directly and enters the CORE unit only when
+collection is due. The GC core is CORE: it is compiled once and bound by the
+JIT, linked as the second object for `-o`/`--exe`, or linked as an extra TU under
+`--link`. The Wren native profile supplies the tracing hooks for strings,
+objects, lists, maps, closures and upvalue cells and keeps its differential
+suite running under `CF_WREN_NATIVE_GC_STRESS=1`.
 
 ### The shape a circuit can run
 

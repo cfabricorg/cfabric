@@ -211,6 +211,10 @@ static void wrn_emit_runtime(WrnCodegen *g) {
     MicroBuf *o = g->out;
     mb_emit_prelude(o);
     mb_puts(o, "#include <stdlib.h>\n#include <string.h>\n#include <math.h>\n#include <stdint.h>\n\n");
+    mb_puts(o,
+#include "../ir/gc_core_header.inc"
+    );
+    mb_puts(o, "\n");
     mb_printf(o, "#define WRN_SYM_ABS %d\n", wrn_sym_id(g->info, "g:abs"));
     mb_printf(o, "#define WRN_SYM_FLOOR %d\n", wrn_sym_id(g->info, "g:floor"));
     mb_printf(o, "#define WRN_SYM_CEIL %d\n", wrn_sym_id(g->info, "g:ceil"));
@@ -421,9 +425,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    const char *s = getenv(\"CF_WREN_NATIVE_GC_STRESS\");\n"
         "    if (s && s[0] && strcmp(s, \"0\") != 0) cfrt_gc_set_stress(wrn_gc_heap, 1);\n"
         "}\n"
-        "static void *wrn_gc_alloc(size_t bytes, int kind) {\n"
-        "    return cfrt_gc_alloc(wrn_gc_heap, (uint64_t)bytes, (uint32_t)kind);\n"
-        "}\n\n"
+        "#define wrn_gc_alloc(bytes, kind) cf_gc_alloc_fast((CfGcHeap *)wrn_gc_heap, (size_t)(bytes), (uint32_t)(kind))\n\n"
         "#define wrn_null() ((WrnVal){0})\n"
         "#define wrn_num(x) ((WrnVal){WRV_NUM, 0, (double)(x), {0}})\n"
         "#define wrn_bool(x) ((WrnVal){WRV_BOOL, (x) != 0, 0.0, {0}})\n"

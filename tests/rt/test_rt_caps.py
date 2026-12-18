@@ -995,20 +995,23 @@ def case_prelude_fresh(tmp):
 
 
 def case_gc_fresh(tmp):
-    """The generated GC core unit must match src/runtime/gc/gc_core.c."""
+    """The generated GC core unit/header must match their sources."""
     tool = os.path.join(ROOT, "tools", "gen_core_unit.py")
-    source = os.path.join(ROOT, "src", "runtime", "gc", "gc_core.c")
-    out = os.path.join(tmp, "gc_core_unit.inc")
-    r = subprocess.run([sys.executable, tool, out, source], capture_output=True, text=True)
-    assert r.returncode == 0, r.stderr
-    with open(out) as f:
-        generated = f.read()
-    with open(os.path.join(ROOT, "src", "ir", "gc_core_unit.inc")) as f:
-        committed = f.read()
-    assert generated == committed, (
-        "src/ir/gc_core_unit.inc is stale: python3 tools/gen_core_unit.py "
-        "src/ir/gc_core_unit.inc src/runtime/gc/gc_core.c")
-    return "matches gc_core.c", "native"
+    checks = [
+        ("src/runtime/gc/gc_core.c", "src/ir/gc_core_unit.inc"),
+        ("src/runtime/gc/gc_core.h", "src/ir/gc_core_header.inc"),
+    ]
+    for source_rel, committed_rel in checks:
+        source = os.path.join(ROOT, source_rel)
+        out = os.path.join(tmp, os.path.basename(committed_rel))
+        r = subprocess.run([sys.executable, tool, out, source], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        generated = open(out).read()
+        committed = open(os.path.join(ROOT, committed_rel)).read()
+        assert generated == committed, (
+            f"{committed_rel} is stale: python3 tools/gen_core_unit.py "
+            f"{committed_rel} {source_rel}")
+    return "matches gc_core.c and gc_core.h", "native"
 
 
 def case_gc_core(tmp):
