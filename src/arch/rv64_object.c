@@ -434,6 +434,22 @@ typedef struct {
     size_t len, cap;
 } Rv64Buf;
 
+static uint32_t rv64_import_idx(Rv64Import **imports, uint32_t *nimports,
+                                uint32_t *cap, const char *name) {
+    for (uint32_t i = 0; i < *nimports; i++)
+        if (!(*imports)[i].tls && !strcmp((*imports)[i].name, name)) return i;
+    if (*nimports == *cap) {
+        *cap *= 2;
+        Rv64Import *grown = realloc(*imports, (size_t)*cap * sizeof(*grown));
+        if (!grown) cf_die(0, "out of memory");
+        *imports = grown;
+    }
+    uint32_t idx = (*nimports)++;
+    memset(&(*imports)[idx], 0, sizeof((*imports)[idx]));
+    snprintf((*imports)[idx].name, CF_IDENT_SIZE, "%s", name);
+    return idx;
+}
+
 static void rv64_buf_grow(Rv64Buf *b, size_t need) {
     if (b->len + need <= b->cap) return;
     size_t cap = b->cap ? b->cap : 64;
@@ -461,6 +477,22 @@ static uint32_t rv64_enc_s(int32_t imm, uint32_t rs2, uint32_t rs1,
     return (((u >> 5) & 0x7fu) << 25) | ((rs2 & 31u) << 20) |
            ((rs1 & 31u) << 15) | ((funct3 & 7u) << 12) |
            ((u & 0x1fu) << 7) | (opcode & 0x7fu);
+}
+static uint32_t rv64_enc_r(uint32_t funct7, uint32_t rs2, uint32_t rs1,
+                           uint32_t funct3, uint32_t rd, uint32_t opcode) {
+    return ((funct7 & 0x7fu) << 25) | ((rs2 & 31u) << 20) |
+           ((rs1 & 31u) << 15) | ((funct3 & 7u) << 12) |
+           ((rd & 31u) << 7) | (opcode & 0x7fu);
+}
+static uint32_t rv64_enc_b(int32_t off, uint32_t rs2, uint32_t rs1, uint32_t funct3) {
+    uint32_t u = (uint32_t)off;
+    uint32_t b12 = (u >> 12) & 1u;
+    uint32_t b10_5 = (u >> 5) & 0x3fu;
+    uint32_t b4_1 = (u >> 1) & 0xfu;
+    uint32_t b11 = (u >> 11) & 1u;
+    return (b12 << 31) | (b10_5 << 25) | ((rs2 & 31u) << 20) |
+           ((rs1 & 31u) << 15) | ((funct3 & 7u) << 12) |
+           (b4_1 << 8) | (b11 << 7) | 0x63u;
 }
 static uint32_t rv64_enc_u(uint32_t imm20, uint32_t rd, uint32_t opcode) {
     return ((imm20 & 0xfffffu) << 12) | ((rd & 31u) << 7) | (opcode & 0x7fu);
@@ -509,6 +541,9 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
     Rv64Import *imports = calloc(64, sizeof(*imports));
     uint32_t nimports = 0, imp_cap = 64;
     if (!imports) cf_die(0, "out of memory");
+    bool freebsd_entry = !shared && g_cf.target_os == CF_OS_FREEBSD;
+    bool netbsd_entry = !shared && g_cf.target_os == CF_OS_NETBSD;
+    bool openbsd_entry = !shared && g_cf.target_os == CF_OS_OPENBSD;
 
     /* Resolve extern code references to definitions in the aggregate, or to
      * libc/libdl imports filled by R_RISCV_64 GOT relocations. */
@@ -591,18 +626,16 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
     }
 
     if (!shared) {
-        bool have_start = false;
-        for (uint32_t i = 0; i < nimports; i++)
-            if (!strcmp(imports[i].name, "__libc_start_main")) { have_start = true; break; }
-        if (!have_start) {
-            if (nimports == imp_cap) {
-                imp_cap *= 2;
-                imports = realloc(imports, imp_cap * sizeof(*imports));
-                if (!imports) cf_die(0, "out of memory");
-            }
-            memset(&imports[nimports], 0, sizeof(imports[nimports]));
-            snprintf(imports[nimports].name, CF_IDENT_SIZE, "%s", "__libc_start_main");
-            nimports++;
+        const char *entry_import = freebsd_entry ? "__libc_start1" :
+                                   netbsd_entry ? "_libc_init" :
+                                   openbsd_entry ? "_csu_finish" :
+                                   "__libc_start_main";
+        (void)rv64_import_idx(&imports, &nimports, &imp_cap, entry_import);
+        if (netbsd_entry) {
+            (void)rv64_import_idx(&imports, &nimports, &imp_cap, "exit");
+            (void)rv64_import_idx(&imports, &nimports, &imp_cap, "atexit");
+        } else if (openbsd_entry) {
+            (void)rv64_import_idx(&imports, &nimports, &imp_cap, "exit");
         }
     }
 
@@ -636,7 +669,8 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
     for (uint32_t i = 0; i < nexports; i++)
         if (exports[i].is_tls && exports[i].sym < agg->nsym)
             agg_dynsym[exports[i].sym] = 1u + nimports + i;
-    uint32_t tls_local_base = 1u + nimports + nexports;
+    uint32_t nvars = freebsd_entry ? 2u : (netbsd_entry ? 3u : 0u);
+    uint32_t tls_local_base = 1u + nimports + nexports + nvars;
     uint32_t ntls_locals = 0;
     for (uint32_t i = 0; i < agg->nsym; i++) {
         if (!agg->sym[i].is_tls || agg_dynsym[i]) continue;
@@ -687,6 +721,10 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
         imp_name_off[i] = rv64_buf_cstr(&dynstr, imports[i].name);
     for (uint32_t i = 0; i < nexports; i++)
         exp_name_off[i] = rv64_buf_cstr(&dynstr, exports[i].name);
+    static const char *const var_names[3] = {"environ", "__progname", "__ps_strings"};
+    uint32_t var_name_off[3] = {0, 0, 0};
+    for (uint32_t i = 0; i < nvars; i++)
+        var_name_off[i] = rv64_buf_cstr(&dynstr, var_names[i]);
     uint32_t *local_tls_name_off = calloc(ntls_locals ? ntls_locals : 1, sizeof(*local_tls_name_off));
     if (!local_tls_name_off) cf_die(0, "out of memory");
     for (uint32_t i = 0; i < ntls_locals; i++)
@@ -701,11 +739,14 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
     uint32_t const_size = agg->str_len;
     uint32_t data_size = agg->data_len;
     uint32_t nrelative = shared ? agg->nptr : 0u;
-    uint32_t phnum = (shared ? 4u : 5u) + (has_tls_block ? 1u : 0u);
+    uint32_t note_size = openbsd_entry ? 24u : 0u;
+    uint32_t phnum = (shared ? 4u : 5u) + (has_tls_block ? 1u : 0u) +
+                     (openbsd_entry ? 2u : 0u); /* PT_PHDR + PT_NOTE */
     uint32_t hdr_size = 64u + phnum * 56u;
     uint32_t interp_off = hdr_size;
+    uint32_t note_off = rv64align(interp_off + interp_size, 4u);
     uint32_t text_off_file = shared ? rv64align(hdr_size, 16u)
-                                    : rv64align(interp_off + interp_size, 16u);
+                                    : rv64align(note_off + note_size, 16u);
     uint64_t base = shared ? 0 : 0x400000ULL;
     uint32_t page = 0x1000u;
     uint64_t text_va = base + text_off_file;
@@ -719,14 +760,14 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
     uint32_t dynstr_off = rv64align(const_off_file + const_size, 8u);
     uint32_t dynstr_len = (uint32_t)dynstr.len;
     uint32_t dynsym_off = rv64align(dynstr_off + dynstr_len, 8u);
-    uint32_t nglobal_syms = nimports + nexports;
+    uint32_t nglobal_syms = nimports + nexports + nvars;
     uint32_t nsyms = 1u + nglobal_syms + ntls_locals;
     uint32_t dynsym_size = nsyms * 24u;
     uint32_t nbucket = nglobal_syms ? nglobal_syms : 1u;
     uint32_t hash_off = rv64align(dynsym_off + dynsym_size, 8u);
     uint32_t hash_size = 8u + nbucket * 4u + nsyms * 4u;
     uint32_t rela_off = rv64align(hash_off + hash_size, 8u);
-    bool openbsd_exe = !shared && g_cf.target_os == CF_OS_OPENBSD;
+    bool openbsd_exe = openbsd_entry;
     uint32_t nrela = nimports + nrelative + ntls_defined;
     if (openbsd_exe) {
         for (uint32_t i = 0; i < nimports; i++)
@@ -738,7 +779,8 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
 
     uint32_t data_off_file = rv64align(rx_end, page);
     uint32_t got_size = (nimports + ntls_defined) * 8u;
-    uint32_t data_rel = rv64align(got_size, 8u);
+    uint32_t exvars_rel = rv64align(got_size, 8u);
+    uint32_t data_rel = rv64align(exvars_rel + nvars * 8u, 8u);
     uint32_t tls_place_align = tls_align > 8 ? tls_align : 8;
     uint32_t tls_rel = rv64align(data_rel + data_size, tls_place_align);
     uint32_t dynamic_rel = rv64align(tls_rel + agg->tdata_len, 8u);
@@ -750,6 +792,7 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
     uint32_t rw_memsz = rv64align(rw_used, page);
     uint64_t rw_va = base + data_off_file;
     uint64_t got_va = rw_va;
+    uint64_t exvars_va = rw_va + exvars_rel;
     uint64_t data_va = rw_va + data_rel;
     uint64_t tls_va = rw_va + tls_rel;
     uint64_t dynamic_va = rw_va + dynamic_rel;
@@ -760,12 +803,24 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
     uint8_t *file = calloc((size_t)file_size, 1);
     if (!file) cf_die(0, "cannot allocate ELF image");
     if (!shared) memcpy(file + interp_off, interp, interp_size);
+    if (note_size) {
+        uint8_t *nt = file + note_off;
+        rv64put32(nt + 0, 8u);            /* namesz: "OpenBSD\0" */
+        rv64put32(nt + 4, 4u);            /* descsz */
+        rv64put32(nt + 8, 1u);            /* NT_OPENBSD_IDENT */
+        memcpy(nt + 12, "OpenBSD", 8);
+        rv64put32(nt + 20, 0u);
+    }
     uint8_t *text = file + text_off_file;
     if (code_size) memcpy(text, agg->code, code_size);
     if (const_size) memcpy(file + const_off_file, agg->str, const_size);
     if (data_size) memcpy(file + data_off_file + data_rel, agg->data, data_size);
     if (agg->tdata_len) memcpy(file + data_off_file + tls_rel, agg->tdata, agg->tdata_len);
     memcpy(file + dynstr_off, dynstr.p, dynstr.len);
+    for (uint32_t i = 0; i < nvars; i++) {
+        uint64_t initv = (i == 1u) ? (base + dynstr_off) : 0u;
+        rv64put64(file + data_off_file + exvars_rel + i * 8u, initv);
+    }
     uint64_t stubs_va = text_va + stubs_rel;
     for (uint32_t i = 0; i < nimports; i++) {
         uint64_t slot = got_va + (uint64_t)i * 8u;
@@ -847,56 +902,151 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
         }
     }
 
-    /* Startup stub: initialize the stack pointer/argv, optionally run the
-     * global initializer cores, then call __libc_start_main through its GOT
-     * slot.  RISC-V passes the atexit hook in a5. */
+    /* Startup stub: run global initializer cores, then follow either the
+     * Linux __libc_start_main path or the BSD crt startup ABI. */
     if (!shared) {
         uint32_t ew = 0, words[128];
         for (unsigned i = 0; i < 128; i++) words[i] = 0x00100073u; /* ebreak */
-        const unsigned sp = 2, ra = 1, t0 = 5;
+        const unsigned sp = 2, ra = 1, t0 = 5, t1 = 6, t2 = 7;
         const unsigned a0 = 10, a1 = 11, a2 = 12, a3 = 13, a4 = 14, a5 = 15, a6 = 16;
+        const unsigned s1 = 9, s2 = 18, s3 = 19, s4 = 20, s5 = 21;
         #define RV_EMIT(ins_) (words[ew++] = (ins_))
-        RV_EMIT(rv64_enc_i(-16, sp, 0u, sp, 0x13u));      /* addi sp,sp,-16 */
-        RV_EMIT(rv64_enc_s(0, a0, sp, 3u, 0x23u));        /* sd a0,0(sp) */
-        for (uint32_t ii = 0; ii < agg->ninits; ii++) {
-            uint64_t tgt = text_va + agg->inits[ii];
-            int64_t delta = (int64_t)tgt - (int64_t)(entry_va + ew * 4u);
-            uint32_t hi; int32_t lo;
-            rv64_pcrel_hi_lo(delta, &hi, &lo);
-            RV_EMIT(rv64_enc_u(hi, t0, 0x17u));           /* auipc t0 */
-            RV_EMIT(rv64_enc_i(lo, t0, 0u, ra, 0x67u));   /* jalr ra,t0,lo */
+        #define RV_MV(d_, s_) RV_EMIT(rv64_enc_i(0, (s_), 0u, (d_), 0x13u))
+        #define RV_ADDI(d_, s_, imm_) RV_EMIT(rv64_enc_i((imm_), (s_), 0u, (d_), 0x13u))
+        #define RV_LD(d_, b_, imm_) RV_EMIT(rv64_enc_i((imm_), (b_), 3u, (d_), 0x03u))
+        #define RV_LW(d_, b_, imm_) RV_EMIT(rv64_enc_i((imm_), (b_), 2u, (d_), 0x03u))
+        #define RV_SD(r_, b_, imm_) RV_EMIT(rv64_enc_s((imm_), (r_), (b_), 3u, 0x23u))
+        #define RV_SLLI(d_, s_, sh_) RV_EMIT(rv64_enc_i((sh_), (s_), 1u, (d_), 0x13u))
+        #define RV_ADD(d_, x_, y_) RV_EMIT(rv64_enc_r(0u, (y_), (x_), 0u, (d_), 0x33u))
+        #define RV_BEQ(r_, off_) RV_EMIT(rv64_enc_b((off_), 0u, (r_), 0u))
+        #define RV_CALL(tgt_) do { \
+            int64_t _d = (int64_t)(uint64_t)(tgt_) - (int64_t)(entry_va + ew * 4u); \
+            uint32_t _hi; int32_t _lo; \
+            rv64_pcrel_hi_lo(_d, &_hi, &_lo); \
+            RV_EMIT(rv64_enc_u(_hi, t0, 0x17u)); \
+            RV_EMIT(rv64_enc_i(_lo, t0, 0u, ra, 0x67u)); \
+        } while (0)
+        #define RV_LOAD(rd_, val_) do { \
+            int64_t _d = (int64_t)(uint64_t)(val_) - (int64_t)(entry_va + ew * 4u); \
+            uint32_t _hi; int32_t _lo; \
+            rv64_pcrel_hi_lo(_d, &_hi, &_lo); \
+            RV_EMIT(rv64_enc_u(_hi, (rd_), 0x17u)); \
+            RV_EMIT(rv64_enc_i(_lo, (rd_), 0u, (rd_), 0x13u)); \
+        } while (0)
+
+        int start_idx = -1, exit_idx = -1, atexit_idx = -1;
+        const char *entry_import = freebsd_entry ? "__libc_start1" :
+                                   netbsd_entry ? "_libc_init" :
+                                   openbsd_entry ? "_csu_finish" :
+                                   "__libc_start_main";
+        for (uint32_t i = 0; i < nimports; i++) {
+            if (!strcmp(imports[i].name, entry_import)) start_idx = (int)i;
+            if (!strcmp(imports[i].name, "exit")) exit_idx = (int)i;
+            if (!strcmp(imports[i].name, "atexit")) atexit_idx = (int)i;
         }
-        RV_EMIT(rv64_enc_i(0, sp, 3u, a5, 0x03u));        /* ld a5,0(sp) */
-        RV_EMIT(rv64_enc_i(16, sp, 0u, sp, 0x13u));       /* addi sp,sp,16 */
-        RV_EMIT(rv64_enc_i(0, sp, 3u, a1, 0x03u));        /* ld a1,0(sp) argc */
-        RV_EMIT(rv64_enc_i(8, sp, 0u, a2, 0x13u));        /* addi a2,sp,8 argv */
         uint64_t main_va = text_va + agg->main_off;
-        {
-            int64_t delta = (int64_t)main_va - (int64_t)(entry_va + ew * 4u);
-            uint32_t hi; int32_t lo;
-            rv64_pcrel_hi_lo(delta, &hi, &lo);
-            RV_EMIT(rv64_enc_u(hi, a0, 0x17u));           /* auipc a0 */
-            RV_EMIT(rv64_enc_i(lo, a0, 0u, a0, 0x13u));   /* addi a0,a0,lo */
+
+        /* Capture ABI entry arguments in callee-saved registers before any
+         * initializer call. */
+        if (freebsd_entry) {
+            /* FreeBSD riscv entry: a0 = ap (argc/argv vector), a2 = cleanup.
+             * __libc_start1(argc, argv, envp, cleanup, main). */
+            RV_MV(s1, a0);
+            RV_MV(s2, a2);
+            RV_LD(s3, s1, 0);             /* argc */
+            RV_ADDI(s4, s1, 8);           /* argv */
+            RV_SLLI(t0, s3, 3);
+            RV_ADD(t0, s4, t0);
+            RV_ADDI(s5, t0, 8);           /* envp */
+        } else if (netbsd_entry) {
+            /* NetBSD riscv entry: a0 = cleanup, a1 = ps_strings. */
+            RV_MV(s1, a0);
+            RV_MV(s2, a1);
+        } else if (openbsd_entry) {
+            /* OpenBSD riscv entry: sp = argc/argv/envp, a3 = cleanup. */
+            RV_LD(s2, sp, 0);             /* argc */
+            RV_ADDI(s3, sp, 8);           /* argv */
+            RV_SLLI(t0, s2, 3);
+            RV_ADD(t0, s3, t0);
+            RV_ADDI(s4, t0, 8);           /* envp */
+            RV_MV(s1, a3);
+        } else {
+            /* Linux: a0 carries the rtld finalizer hook passed as a5 to
+             * __libc_start_main; the stack holds argc/argv. */
+            RV_MV(s1, a0);
+            RV_MV(s2, sp);
         }
-        RV_EMIT(rv64_enc_i(0, 0, 0u, a3, 0x13u));         /* li a3,0 */
-        RV_EMIT(rv64_enc_i(0, 0, 0u, a4, 0x13u));         /* li a4,0 */
-        RV_EMIT(rv64_enc_i(-16, sp, 7u, sp, 0x13u));      /* andi sp,sp,-16 */
-        RV_EMIT(rv64_enc_i(0, sp, 0u, a6, 0x13u));        /* mv a6,sp */
-        uint32_t start_idx = 0;
-        for (uint32_t i = 0; i < nimports; i++)
-            if (!strcmp(imports[i].name, "__libc_start_main")) { start_idx = i; break; }
-        uint64_t slot = got_va + (uint64_t)start_idx * 8u;
-        int64_t sdelta = (int64_t)slot - (int64_t)(entry_va + ew * 4u);
-        uint32_t shi; int32_t slo;
-        rv64_pcrel_hi_lo(sdelta, &shi, &slo);
-        RV_EMIT(rv64_enc_u(shi, t0, 0x17u));              /* auipc t0 */
-        RV_EMIT(rv64_enc_i(slo, t0, 3u, t0, 0x03u));      /* ld t0,lo(t0) */
-        RV_EMIT(rv64_enc_i(0, t0, 0u, ra, 0x67u));        /* jalr ra,t0,0 */
+        RV_ADDI(sp, sp, -16);
+        RV_EMIT(rv64_enc_i(-16, sp, 7u, sp, 0x13u)); /* andi sp,sp,-16 */
+        for (uint32_t ii = 0; ii < agg->ninits; ii++)
+            RV_CALL(text_va + agg->inits[ii]);
+
+        if (freebsd_entry) {
+            RV_MV(a0, s3);
+            RV_MV(a1, s4);
+            RV_MV(a2, s5);
+            RV_MV(a3, s2);
+            RV_LOAD(a4, main_va);
+            RV_CALL(stubs_va + (uint64_t)start_idx * 12u);
+        } else if (netbsd_entry) {
+            RV_LD(s3, s2, 0);             /* argv */
+            RV_LW(s4, s2, 8);             /* argc */
+            RV_LD(s5, s2, 16);            /* envp */
+            RV_LOAD(t0, exvars_va);
+            RV_SD(s5, t0, 0);             /* environ */
+            RV_SD(s2, t0, 16);            /* __ps_strings */
+            RV_LOAD(t1, base + dynstr_off); /* default __progname = "" */
+            RV_LD(t2, s3, 0);
+            RV_BEQ(t2, 8);
+            RV_MV(t1, t2);
+            RV_SD(t1, t0, 8);             /* __progname */
+            RV_CALL(stubs_va + (uint64_t)start_idx * 12u); /* _libc_init */
+            RV_MV(a0, s1);
+            RV_BEQ(s1, 8);
+            RV_CALL(stubs_va + (uint64_t)atexit_idx * 12u);
+            RV_MV(a0, s4);
+            RV_MV(a1, s3);
+            RV_MV(a2, s5);
+            RV_CALL(main_va);
+            RV_CALL(stubs_va + (uint64_t)exit_idx * 12u);
+        } else if (openbsd_entry) {
+            RV_MV(a0, s3);                /* argv */
+            RV_MV(a1, s4);                /* envp */
+            RV_MV(a2, s1);                /* cleanup */
+            RV_CALL(stubs_va + (uint64_t)start_idx * 12u); /* _csu_finish */
+            RV_LD(a2, a0, 0);             /* *environp */
+            RV_MV(a0, s2);                /* argc */
+            RV_MV(a1, s3);                /* argv */
+            RV_CALL(main_va);
+            RV_CALL(stubs_va + (uint64_t)exit_idx * 12u);
+        } else {
+            RV_LD(a1, s2, 0);             /* argc */
+            RV_ADDI(a2, s2, 8);           /* argv */
+            RV_LOAD(a0, main_va);
+            RV_ADDI(a3, 0, 0);            /* init = NULL */
+            RV_ADDI(a4, 0, 0);            /* fini = NULL */
+            RV_MV(a5, s1);                /* rtld_fini */
+            RV_EMIT(rv64_enc_i(-16, s2, 7u, a6, 0x13u)); /* stack_end */
+            RV_CALL(stubs_va + (uint64_t)start_idx * 12u);
+        }
+        RV_EMIT(0x00100073u);             /* ebreak */
         #undef RV_EMIT
+        #undef RV_MV
+        #undef RV_ADDI
+        #undef RV_LD
+        #undef RV_LW
+        #undef RV_SD
+        #undef RV_SLLI
+        #undef RV_ADD
+        #undef RV_BEQ
+        #undef RV_CALL
+        #undef RV_LOAD
         if (ew * 4u > entry_size) {
             fprintf(stderr, "cfabric: RV64 entry stub overflow\n");
             free(file); free(imports); free(exports); free(dynstr.p);
             free(imp_name_off); free(exp_name_off);
+            free(tls_sym_slot); free(local_tls_name_off);
+            free(agg_dynsym); free(local_tls_syms);
             return 1;
         }
         for (unsigned i = 0; i < ew; i++)
@@ -947,6 +1097,14 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
             rv64put64(se + 16, 0);
         }
     }
+    for (uint32_t i = 0; i < nvars; i++) {
+        uint8_t *se = file + dynsym_off + (1u + nimports + nexports + i) * 24u;
+        rv64put32(se + 0, var_name_off[i]);
+        se[4] = 0x11; /* STB_GLOBAL | STT_OBJECT */
+        rv64put16(se + 6, 1);
+        rv64put64(se + 8, exvars_va + (uint64_t)i * 8u);
+        rv64put64(se + 16, 8);
+    }
     for (uint32_t i = 0; i < ntls_locals; i++) {
         Rv64Sym *sym = &agg->sym[local_tls_syms[i]];
         uint8_t *se = file + dynsym_off + (tls_local_base + i) * 24u;
@@ -961,7 +1119,8 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
     if (!buckets || !chains) cf_die(0, "out of memory");
     for (uint32_t idx = 1; idx <= nglobal_syms; idx++) {
         const char *nm = idx <= nimports ? imports[idx - 1].name
-                                         : exports[idx - 1 - nimports].name;
+                         : idx <= nimports + nexports ? exports[idx - 1 - nimports].name
+                         : var_names[idx - 1 - nimports - nexports];
         uint32_t h = 0;
         for (const char *q = nm; *q; q++) {
             h = (h << 4) + (uint8_t)*q;
@@ -1056,17 +1215,24 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
             rv64_phdr(file + 64 + 4 * 56, 7, 4, data_off_file + tls_rel, tls_va,
                       agg->tdata_len, tls_memsz, tls_align);
     } else {
-        rv64_phdr(file + 64 + 0 * 56, 3, 4, interp_off, base + interp_off,
+        unsigned pi = 0;
+        if (openbsd_entry)
+            rv64_phdr(file + 64 + pi++ * 56, 6, 4, 64, base + 64,
+                      (uint64_t)phnum * 56u, (uint64_t)phnum * 56u, 8);
+        rv64_phdr(file + 64 + pi++ * 56, 3, 4, interp_off, base + interp_off,
                   interp_size, interp_size, 1);
-        rv64_phdr(file + 64 + 1 * 56, 1, 5, 0, base, rx_end, rx_end, page);
-        rv64_phdr(file + 64 + 2 * 56, 1, 6, data_off_file, rw_va, rw_file_size,
+        rv64_phdr(file + 64 + pi++ * 56, 1, 5, 0, base, rx_end, rx_end, page);
+        rv64_phdr(file + 64 + pi++ * 56, 1, 6, data_off_file, rw_va, rw_file_size,
                   rw_memsz, page);
-        rv64_phdr(file + 64 + 3 * 56, 2, 6, data_off_file + dynamic_rel, dynamic_va,
+        rv64_phdr(file + 64 + pi++ * 56, 2, 6, data_off_file + dynamic_rel, dynamic_va,
                   dynamic_size, dynamic_size, 8);
-        rv64_phdr(file + 64 + 4 * 56, 0x6474e551u, 6, 0, 0, 0, 0, 16);
+        rv64_phdr(file + 64 + pi++ * 56, 0x6474e551u, 6, 0, 0, 0, 0, 16);
         if (has_tls_block)
-            rv64_phdr(file + 64 + 5 * 56, 7, 4, data_off_file + tls_rel, tls_va,
+            rv64_phdr(file + 64 + pi++ * 56, 7, 4, data_off_file + tls_rel, tls_va,
                       agg->tdata_len, tls_memsz, tls_align);
+        if (openbsd_entry)
+            rv64_phdr(file + 64 + pi++ * 56, 4, 4, note_off, base + note_off,
+                      note_size, note_size, 4);
     }
     static const uint8_t ident[16] = {0x7f, 'E', 'L', 'F', 2, 1, 1, 0};
     memcpy(file, ident, 16);

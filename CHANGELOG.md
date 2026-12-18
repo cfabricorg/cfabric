@@ -22,6 +22,17 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **RV64 BSD startup/runtime parity and VM coverage**: RV64 BSD ELF
+  executables now use native crt startup conventions instead of Linux
+  `__libc_start_main`: FreeBSD calls `__libc_start1` with `environ`/
+  `__progname`, NetBSD calls `_libc_init` and initializes `environ`,
+  `__progname` and `__ps_strings`, and OpenBSD calls `_csu_finish`, emits
+  `PT_PHDR` and the OpenBSD `PT_NOTE` ident record required by the kernel.
+  Added FreeBSD and OpenBSD RV64 QEMU runtime coverage (including TLS
+  executables/object links and FreeBSD shared TLS preload) using OpenSBI +
+  U-Boot, plus a generated FAT16 seed path for OpenBSD RV64 because its
+  RAMDISK lacks CD9660. Added structural startup metadata checks for all RV64
+  BSD profiles, including NetBSD. Updated `docs/bsd-vm.md`.
 - **Self-contained ELF64 initial-exec TLS (x86-64, AArch64, RV64)**:
   self-contained Linux/BSD executables, multi-TU/object links and shared
   libraries now emit `PT_TLS`, `.tdata`/`.tbss` templates, `STT_TLS` dynamic

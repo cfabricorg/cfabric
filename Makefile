@@ -779,10 +779,13 @@ test-bsd-vm: all
 clean-bsd-vm:
 	rm -f build/bsdvm/freebsd/freebsd.qcow2 build/bsdvm/freebsd/seed.iso \
 	      build/bsdvm/freebsd-arm64/freebsd.qcow2 build/bsdvm/freebsd-arm64/seed.iso \
+	      build/bsdvm/freebsd-riscv64/freebsd.qcow2 build/bsdvm/freebsd-riscv64/seed.iso \
 	      build/bsdvm/netbsd/live.img build/bsdvm/netbsd/seed.iso \
 	      build/bsdvm/netbsd-arm64/install.img build/bsdvm/netbsd-arm64/seed.iso \
+	      build/bsdvm/openbsd-riscv64/seed-fat.img \
+	      build/bsdvm/riscv64-fw/u-boot-qemu.deb \
 	      build/bsdvm/dragonfly/dfly.img build/bsdvm/dragonfly/seed.iso
-	rm -rf build/bsdvm/openbsd/seed build/bsdvm/openbsd-arm64/seed
+	rm -rf build/bsdvm/openbsd/seed build/bsdvm/openbsd-arm64/seed build/bsdvm/openbsd-riscv64/seed
 
 # Opt-in: build the upstream SQLite amalgamation with CFabric and run a
 # differential smoke test.  Downloads a pinned zip into build/sqlite/ on first

@@ -61,15 +61,16 @@ int main(void) { return step() == 7 ? 0 : 1; }
     machine = {"x86_64": 62, "aarch64": 183, "riscv64": 243}[arch]
     tlsrel = {"x86_64": 18, "aarch64": 1030, "riscv64": 11}[arch]
     openbsd = osname == "openbsd"
-    def parse_image(path, expect_dynamic_tls):
+    def parse_image(path, expect_dynamic_tls, is_exe=False):
         b = open(path, "rb").read()
         assert b[:5] == b"\x7fELF\x02" and struct.unpack_from("<H", b, 18)[0] == machine
         phoff = struct.unpack_from("<Q", b, 32)[0]
         phentsize, phnum = struct.unpack_from("<HH", b, 54)
-        loads, tls, dynamic = [], None, None
+        loads, tls, dynamic, phs = [], None, None, []
         for i in range(phnum):
             p_type, p_flags, p_offset, p_vaddr, _, p_filesz, p_memsz, p_align = \
                 struct.unpack_from("<IIQQQQQQ", b, phoff + i * phentsize)
+            phs.append((p_type, p_offset, p_filesz))
             if p_type == 1:
                 loads.append((p_flags, p_offset, p_vaddr, p_filesz, p_memsz))
             elif p_type == 2:
@@ -104,6 +105,28 @@ int main(void) { return step() == 7 ? 0 : 1; }
             syms[b[strtab + st_name:end].decode()] = (st_info & 0xf, st_shndx, st_value, st_size)
         assert syms.get("tls_init", (0,))[0] == 6 and syms["tls_init"][1] != 0, syms
         assert syms.get("tls_ext", (0,))[0] == 6 and syms["tls_ext"][1] == 0, syms
+        if is_exe and arch == "riscv64" and osname in ("freebsd", "netbsd", "openbsd"):
+            assert "__libc_start_main" not in syms, syms
+            if osname == "freebsd":
+                assert syms.get("__libc_start1", (0, 1))[1] == 0, syms
+                assert syms.get("environ", (0, 0))[1] != 0, syms
+                assert syms.get("__progname", (0, 0))[1] != 0, syms
+            elif osname == "netbsd":
+                for nm in ("_libc_init", "atexit", "exit"):
+                    assert syms.get(nm, (0, 1))[1] == 0, (nm, syms)
+                for nm in ("environ", "__progname", "__ps_strings"):
+                    assert syms.get(nm, (0, 0))[1] != 0, (nm, syms)
+            elif osname == "openbsd":
+                for nm in ("_csu_finish", "exit"):
+                    assert syms.get(nm, (0, 1))[1] == 0, (nm, syms)
+                phdr = [p for p in phs if p[0] == 6]
+                note = [p for p in phs if p[0] == 4]
+                assert phdr and phdr[0][1] == 64 and phdr[0][2] == phnum * 56, phs
+                assert note, phs
+                noff, nsz = note[0][1], note[0][2]
+                assert nsz == 24, note
+                assert struct.unpack_from("<III", b, noff) == (8, 4, 1), b[noff:noff + 12]
+                assert b[noff + 12:noff + 20] == b"OpenBSD\0", b[noff + 12:noff + 20]
         rela = v2o(dyn[7]); relasz = dyn[8]
         count = 0
         for i in range(0, relasz, 24):
@@ -123,7 +146,7 @@ int main(void) { return step() == 7 ? 0 : 1; }
         r = subprocess.run([CF, "--target=" + target, *args, "-o", out, src],
                            env=env, capture_output=True, text=True)
         assert r.returncode == 0, (target, suffix, r.stderr)
-        b = parse_image(out, suffix == "so" or not openbsd)
+        b = parse_image(out, suffix == "so" or not openbsd, is_exe=(suffix == "exe"))
         if suffix == "so":
             # DT_FLAGS -> DF_STATIC_TLS for shared libraries using IE TLS.
             loads = []
@@ -139,7 +162,7 @@ int main(void) { return step() == 7 ? 0 : 1; }
     r = subprocess.run([CF, "--target=" + target, "--link", "-o", linked, obj],
                        env=env, capture_output=True, text=True)
     assert r.returncode == 0, (target, "tls object link", r.stderr)
-    parse_image(linked, not openbsd)
+    parse_image(linked, not openbsd, is_exe=True)
 
 
 def main():

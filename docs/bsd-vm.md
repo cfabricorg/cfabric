@@ -1,10 +1,12 @@
 # BSD VM Runtime Tests
 
 CFabric's self-contained ELF writers emit executables, multi-TU images and
-shared libraries for FreeBSD, NetBSD, OpenBSD and DragonFly. The structural
-tests (`tests/linker/test_bsd_elf.py`) check their ELF headers, notes, dynamic
-tables and entry symbols on the host. `tests/linker/test_bsd_vm.py` goes
-further and boots each image on a real BSD system under QEMU, then runs:
+shared libraries for FreeBSD, NetBSD, OpenBSD and DragonFly on x86-64 and
+AArch64, plus FreeBSD, NetBSD and OpenBSD on RV64. The structural tests
+(`tests/linker/test_bsd_elf.py`) check their ELF headers, notes, dynamic
+tables, entry symbols and RV64 BSD startup imports/variables on the host.
+`tests/linker/test_bsd_vm.py` goes further and boots each image on a real BSD
+system under QEMU, then runs:
 
 - a single-TU executable that calls `printf`,
 - a multi-TU `--link` executable,
@@ -31,10 +33,15 @@ Coverage:
 | --- | :---: | :---: | :---: | :---: |
 | x86-64 | yes | yes | yes | yes |
 | AArch64 | yes | yes | yes | n/a (x86-64 only) |
+| RV64 | yes | metadata only | yes | n/a |
 
-`tests/linker/test_bsd_elf.py` also checks RV64 BSD TLS metadata and
-relocations (including static TP offsets for OpenBSD executables); there is no
-RV64 BSD VM profile in the current QEMU suite.
+RV64 BSD executables use the native OS startup path: FreeBSD calls
+`__libc_start1` and exports `environ`/`__progname`, NetBSD calls `_libc_init`
+and sets its `ps_strings` globals, and OpenBSD calls `_csu_finish`, emits
+`PT_PHDR`/`PT_NOTE` for the OpenBSD ident note, and resolves executable TLS GOT
+slots to static TP-relative offsets. NetBSD RV64 has no release VM image in the
+current suite, so its startup and TLS metadata are checked structurally by
+`tests/linker/test_bsd_elf.py`.
 
 ## Running locally
 
@@ -56,6 +63,7 @@ Run only one architecture when iterating:
 ```sh
 CF_BSD_VM=1 CF_BSD_ARCHES=x86_64  python3 tests/linker/test_bsd_vm.py
 CF_BSD_VM=1 CF_BSD_ARCHES=aarch64 python3 tests/linker/test_bsd_vm.py
+CF_BSD_VM=1 CF_BSD_ARCHES=riscv64 python3 tests/linker/test_bsd_vm.py
 ```
 
 Requirements:
@@ -65,8 +73,13 @@ Requirements:
   (on macOS via Homebrew QEMU: `/opt/homebrew/share/qemu/edk2-aarch64-code.fd`;
   on Debian/Ubuntu the `qemu-efi-aarch64` package, or set
   `CF_AARCH64_BIOS=/path/to/firmware.fd`).
-- An ISO creation tool: `hdiutil` on macOS, or `genisoimage`/`mkisofs`/`xorriso`
-  on other hosts.
+- `qemu-system-riscv64`, OpenSBI firmware and U-Boot `qemu-riscv64_smode` for
+  RV64 (override with `CF_RV64_OPENSBI` / `CF_RV64_UBOOT`; otherwise the script
+  finds bundled OpenSBI and downloads/caches a small Debian U-Boot package).
+- An ISO creation tool (`hdiutil` on macOS, or `genisoimage`/`mkisofs`/`xorriso`
+  on other hosts) for the x86-64/AArch64 cloud-init and FreeBSD RV64 seeds.
+  OpenBSD RV64 seeds are generated directly as a FAT16/VFAT image because its
+  RAMDISK kernel includes MSDOSFS but not CD9660.
 - Network access on the first run to download the BSD images.
 
 If a required tool, firmware or image is unavailable, the script skips the
@@ -108,6 +121,19 @@ build/bsdvm/
     libs/ld.so             extracted dynamic loader
     libs/libc.so.102.0     extracted libc
     seed.iso               generated seed ISO with binaries and libs
+  freebsd-riscv64/
+    freebsd.qcow2.xz       FreeBSD 14.5 riscv64 cloud image download
+    freebsd.qcow2          decompressed working image
+    seed.iso               generated seed ISO
+  openbsd-riscv64/
+    miniroot78.img         OpenBSD 7.8 riscv64 ramdisk installer image
+    base78.tgz             OpenBSD 7.8 riscv64 base sets archive
+    libs/ld.so             extracted dynamic loader
+    libs/libc.so.102.0     extracted libc
+    seed-fat.img           generated FAT16/VFAT seed image with binaries and libs
+  riscv64-fw/
+    u-boot-qemu.deb        cached Debian U-Boot package when no host U-Boot
+    uboot.elf              extracted qemu-riscv64_smode U-Boot payload
   dragonfly/
     dfly.img.bz2           DragonFly 6.4.2 live USB image download
     dfly.img               decompressed working image
@@ -128,10 +154,11 @@ Delete the whole `build/bsdvm/` directory to force a fresh image download.
 
 ## Continuous integration
 
-The nightly workflow runs `make test-bsd-vm` on an Ubuntu runner with both QEMU
-system emulators, AArch64 EDK2 firmware and ISO tooling installed. It caches
-`build/bsdvm/` between runs; a cleanup step strips decompressed images and
-generated seed ISOs before the cache is saved, so the cache holds only the
-compressed archives and extracted OpenBSD libraries (a few gigabytes). The
-suite is nightly-only because booting seven full BSD images under emulation is
-too slow for the per-push PR gate.
+The nightly workflow runs `make test-bsd-vm` on an Ubuntu runner with QEMU
+system emulators (x86-64, AArch64, RV64), AArch64 EDK2 firmware, OpenSBI,
+U-Boot `qemu-riscv64_smode` and ISO tooling installed. It caches
+`build/bsdvm/` between runs; a cleanup step strips decompressed images,
+generated seed images and the cached U-Boot package before the cache is saved,
+so the cache holds only the compressed archives, firmware payload and extracted
+OpenBSD libraries (a few gigabytes). The suite is nightly-only because booting
+nine full BSD images under emulation is too slow for the per-push PR gate.

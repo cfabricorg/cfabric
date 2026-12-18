@@ -11,18 +11,26 @@ shared-library client also checks symbol interposition from the executable.
 
 x86-64 images: FreeBSD, NetBSD, OpenBSD, DragonFly.
 AArch64 images: FreeBSD, NetBSD, OpenBSD (DragonFly is x86-64 only).
-Set CF_BSD_ARCHES=x86_64 or CF_BSD_ARCHES=aarch64 to run one architecture.
+RV64 images: FreeBSD and OpenBSD (NetBSD RV64 has no release VM image;
+its startup/TLS metadata is covered by tests/linker/test_bsd_elf.py).
+Set CF_BSD_ARCHES=x86_64, CF_BSD_ARCHES=aarch64 or CF_BSD_ARCHES=riscv64.
 AArch64 tests need qemu-system-aarch64 and EDK2 AArch64 firmware (override
-with CF_AARCH64_BIOS=/path/to/firmware.fd).  Set CF_BSD_KEEP_IMAGES=1 to
-keep decompressed working images; otherwise they are removed after each OS
-test so only the downloaded archives remain cached.  Skips cleanly when QEMU,
-ISO tooling, firmware, network or the disk cache are unavailable.
+with CF_AARCH64_BIOS=/path/to/firmware.fd).  RV64 tests need
+qemu-system-riscv64, OpenSBI firmware and U-Boot qemu-riscv64_smode (override
+with CF_RV64_OPENSBI=/path/to/fw_dynamic.bin and CF_RV64_UBOOT=/path/to/uboot.elf;
+otherwise a small Debian U-Boot package is downloaded and cached).  Set
+CF_BSD_KEEP_IMAGES=1 to keep decompressed working images; otherwise they are
+removed after each OS test so only the downloaded archives remain cached.
+Skips cleanly when QEMU, ISO/FAT tooling, firmware, network or the disk cache
+are unavailable.
 """
 import gzip
+import io
 import lzma
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -47,6 +55,12 @@ FREEBSD_ARM_URL = ("https://download.freebsd.org/releases/VM-IMAGES/14.5-RELEASE
 NETBSD_ARM_URL = "https://cdn.netbsd.org/pub/NetBSD/NetBSD-10.2/images/NetBSD-10.2-evbarm-aarch64-install.img.gz"
 OPENBSD_ARM_MINIROOT_URL = "https://cdn.openbsd.org/pub/OpenBSD/7.8/arm64/miniroot78.img"
 OPENBSD_ARM_BASE_URL = "https://cdn.openbsd.org/pub/OpenBSD/7.8/arm64/base78.tgz"
+FREEBSD_RV64_URL = ("https://download.freebsd.org/releases/VM-IMAGES/14.5-RELEASE/riscv64/Latest/"
+                    "FreeBSD-14.5-RELEASE-riscv-riscv64-ufs.qcow2.xz")
+OPENBSD_RV64_MINIROOT_URL = "https://cdn.openbsd.org/pub/OpenBSD/7.8/riscv64/miniroot78.img"
+OPENBSD_RV64_BASE_URL = "https://cdn.openbsd.org/pub/OpenBSD/7.8/riscv64/base78.tgz"
+RV64_UBOOT_DEB_URL = ("https://deb.debian.org/debian/pool/main/u/u-boot/"
+                      "u-boot-qemu_2025.01-3.2_all.deb")
 
 TEST_C = r'''
 #include <stdio.h>
@@ -261,6 +275,218 @@ def find_aarch64_firmware():
         if os.path.exists(path):
             return path
     return None
+
+
+def find_opensbi_firmware():
+    env = os.environ.get("CF_RV64_OPENSBI")
+    if env:
+        return env if os.path.exists(env) else None
+    candidates = [
+        "/opt/homebrew/share/qemu/opensbi-riscv64-generic-fw_dynamic.bin",
+        "/usr/local/share/qemu/opensbi-riscv64-generic-fw_dynamic.bin",
+        "/usr/share/qemu/opensbi-riscv64-generic-fw_dynamic.bin",
+        "/usr/lib/riscv64-linux-gnu/opensbi/generic/fw_dynamic.bin",
+        "/usr/lib/riscv64-linux-gnu/opensbi/generic/fw_jump.bin",
+    ]
+    qemu = shutil.which("qemu-system-riscv64")
+    if qemu:
+        base = os.path.dirname(os.path.realpath(qemu))
+        candidates.insert(0, os.path.normpath(os.path.join(
+            base, "..", "share", "qemu", "opensbi-riscv64-generic-fw_dynamic.bin")))
+    for path in candidates:
+        if os.path.exists(path):
+            return path
+    return None
+
+
+def find_rv64_uboot():
+    env = os.environ.get("CF_RV64_UBOOT")
+    if env:
+        return env if os.path.exists(env) else None
+    for path in (
+        "/usr/lib/u-boot/qemu-riscv64_smode/uboot.elf",
+        "/usr/share/u-boot/qemu-riscv64_smode/uboot.elf",
+        "/usr/local/share/u-boot/qemu-riscv64_smode/uboot.elf",
+        "/opt/homebrew/share/u-boot/qemu-riscv64_smode/uboot.elf",
+    ):
+        if os.path.exists(path):
+            return path
+    return None
+
+
+def extract_deb_file(deb_path, suffix, dest):
+    """Extract a member from a Debian .deb (ar + data.tar.*) without dpkg."""
+    data = open(deb_path, "rb").read()
+    if data[:8] != b"!<arch>\n":
+        return False
+    pos = 8
+    while pos + 60 <= len(data):
+        hdr = data[pos:pos + 60]
+        pos += 60
+        name = hdr[:16].decode("ascii", "replace").strip()
+        if name.endswith("/"):
+            name = name[:-1]
+        size = int(hdr[48:58].decode("ascii", "replace").strip() or "0")
+        member = data[pos:pos + size]
+        pos += size + (size & 1)
+        if not name.startswith("data.tar."):
+            continue
+        with tarfile.open(fileobj=io.BytesIO(member), mode="r:*") as tar:
+            for ent in tar:
+                if not ent.name.endswith(suffix) or not ent.isfile():
+                    continue
+                src = tar.extractfile(ent)
+                with open(dest, "wb") as w:
+                    shutil.copyfileobj(src, w)
+                return True
+    return False
+
+
+def prepare_rv64_firmware():
+    opensbi = find_opensbi_firmware()
+    if not opensbi:
+        return None
+    uboot = find_rv64_uboot()
+    if uboot:
+        return (opensbi, uboot)
+    fwdir = os.path.join(CACHE, "riscv64-fw")
+    os.makedirs(fwdir, exist_ok=True)
+    uboot = os.path.join(fwdir, "uboot.elf")
+    if os.path.exists(uboot) and os.path.getsize(uboot) > 0:
+        return (opensbi, uboot)
+    deb = os.path.join(fwdir, "u-boot-qemu.deb")
+    try:
+        fetch(RV64_UBOOT_DEB_URL, deb)
+    except Exception as e:  # noqa: BLE001 - optional firmware download
+        print("  [SKIP] RV64 U-Boot firmware unavailable:", e)
+        return None
+    if not extract_deb_file(deb, "/qemu-riscv64_smode/uboot.elf", uboot):
+        print("  [SKIP] RV64 U-Boot firmware missing from package")
+        return None
+    return (opensbi, uboot)
+
+
+def make_fat16_seed(seed_dir, img_path, size_mb=20):
+    """Build a FAT16 image with LFN entries containing every file in seed_dir.
+
+    OpenBSD/riscv64 RAMDISK lacks CD9660 but includes MSDOSFS, so riscv64
+    seeds use this small VFAT image instead of an ISO9660 disc.
+    """
+    bytes_per_sector = 512
+    total_sectors = size_mb * 1024 * 1024 // bytes_per_sector
+    reserved = 1
+    num_fats = 2
+    root_entries = 512
+    root_sectors = (root_entries * 32 + bytes_per_sector - 1) // bytes_per_sector
+    sectors_per_cluster = 1
+    spf = 1
+    while True:
+        data_sectors = total_sectors - reserved - num_fats * spf - root_sectors
+        clusters = data_sectors // sectors_per_cluster
+        need = ((clusters + 2) * 2 + bytes_per_sector - 1) // bytes_per_sector
+        if need <= spf:
+            break
+        spf = need
+    if clusters < 4085:  # FAT16 cluster-count floor
+        raise AssertionError(("FAT seed too small for FAT16", clusters))
+    fat = [0] * (spf * bytes_per_sector // 2)
+    fat[0] = 0xFFF8
+    fat[1] = 0xFFFF
+    next_cluster = 2
+    dir_entries = []
+    file_data = []
+    names = sorted(os.listdir(seed_dir))
+    for idx, name in enumerate(names):
+        path = os.path.join(seed_dir, name)
+        if not os.path.isfile(path):
+            continue
+        blob = open(path, "rb").read()
+        nclusters = max(1, (len(blob) + bytes_per_sector * sectors_per_cluster - 1) //
+                        (bytes_per_sector * sectors_per_cluster))
+        start = next_cluster
+        if start + nclusters >= len(fat):
+            raise AssertionError("FAT seed capacity exceeded")
+        for n in range(nclusters):
+            c = start + n
+            fat[c] = 0xFFFF if n == nclusters - 1 else c + 1
+        next_cluster += nclusters
+        file_data.append((start, blob))
+        alias = ("F%07d" % idx).encode("ascii")
+        assert len(alias) == 8
+        short11 = alias + b"   "
+        checksum = 0
+        for bval in short11:
+            checksum = (((checksum & 1) << 7) + (checksum >> 1) + bval) & 0xFF
+        chars = [ord(c) for c in name]
+        nchunks = max(1, (len(chars) + 12) // 13)
+        for seq in range(nchunks, 0, -1):
+            chunk = chars[(seq - 1) * 13:seq * 13]
+            if len(chunk) < 13:
+                chunk = chunk + [0] + [0xFFFF] * (12 - len(chunk))
+            ent = bytearray(32)
+            ent[0] = (seq | (0x40 if seq == nchunks else 0)) & 0xFF
+            for off, cs in ((1, chunk[0:5]), (14, chunk[5:11]), (28, chunk[11:13])):
+                for j, ch in enumerate(cs):
+                    struct.pack_into("<H", ent, off + 2 * j, ch)
+            ent[11] = 0x0F
+            ent[12] = 0
+            ent[13] = checksum
+            ent[26] = 0
+            ent[27] = 0
+            dir_entries.append(bytes(ent))
+        se = bytearray(32)
+        se[0:11] = short11
+        se[11] = 0x20
+        fat_date = ((2026 - 1980) << 9) | (1 << 5) | 1
+        struct.pack_into("<H", se, 14, 0)
+        struct.pack_into("<H", se, 16, fat_date)
+        struct.pack_into("<H", se, 18, fat_date)
+        struct.pack_into("<H", se, 20, 0)
+        struct.pack_into("<H", se, 22, 0)
+        struct.pack_into("<H", se, 24, fat_date)
+        struct.pack_into("<H", se, 26, start & 0xFFFF)
+        struct.pack_into("<I", se, 28, len(blob))
+        dir_entries.append(bytes(se))
+    if len(dir_entries) > root_entries:
+        raise AssertionError("too many FAT root entries")
+    img = bytearray(total_sectors * bytes_per_sector)
+    bs = bytearray(512)
+    bs[0:3] = b"\xeb\x3c\x90"
+    bs[3:11] = b"MSWIN4.1"
+    struct.pack_into("<H", bs, 11, bytes_per_sector)
+    bs[13] = sectors_per_cluster
+    struct.pack_into("<H", bs, 14, reserved)
+    bs[16] = num_fats
+    struct.pack_into("<H", bs, 17, root_entries)
+    struct.pack_into("<H", bs, 19, total_sectors if total_sectors < 65536 else 0)
+    bs[21] = 0xF8
+    struct.pack_into("<H", bs, 22, spf)
+    struct.pack_into("<H", bs, 24, 63)
+    struct.pack_into("<H", bs, 26, 255)
+    struct.pack_into("<I", bs, 28, 0)
+    struct.pack_into("<I", bs, 32, 0 if total_sectors < 65536 else total_sectors)
+    bs[36] = 0x80
+    bs[38] = 0x29
+    struct.pack_into("<I", bs, 39, 0x12345678)
+    bs[43:54] = b"CFSEED     "
+    bs[54:62] = b"FAT16   "
+    bs[510:512] = b"\x55\xaa"
+    img[0:512] = bs
+    fat_bytes = bytearray(len(fat) * 2)
+    for i, val in enumerate(fat):
+        struct.pack_into("<H", fat_bytes, i * 2, val)
+    for copy in range(num_fats):
+        off = (reserved + copy * spf) * bytes_per_sector
+        img[off:off + len(fat_bytes)] = fat_bytes
+    root_off = (reserved + num_fats * spf) * bytes_per_sector
+    root_blob = b"".join(dir_entries)
+    img[root_off:root_off + len(root_blob)] = root_blob
+    data_start = reserved + num_fats * spf + root_sectors
+    for start, blob in file_data:
+        off = (data_start + (start - 2) * sectors_per_cluster) * bytes_per_sector
+        img[off:off + len(blob)] = blob
+    with open(img_path, "wb") as f:
+        f.write(img)
 
 
 def make_seed_iso(seed_dir, iso_path):
@@ -603,6 +829,91 @@ def boot_dragonfly(image, iso, td, expected):
     check_expected(out, expected, "DragonFly")
 
 
+def boot_freebsd_riscv64(image, iso, td, expected, firmware):
+    opensbi, uboot = firmware
+    cmd = [shutil.which("qemu-system-riscv64"), "-M", "virt", "-cpu", "rv64",
+           "-m", "1024", "-smp", "2", "-nographic", "-no-reboot", "-net", "none",
+           "-bios", opensbi, "-kernel", uboot,
+           "-drive", f"file={image},format=qcow2,if=virtio,snapshot=on",
+           "-drive", f"file={iso},format=raw,if=virtio,readonly=on",
+           "-device", "virtio-rng-pci"]
+    commands = vm_commands("/mnt/", "/tmp/", "/sh.so",
+                           ("mkdir -p /mnt", "mount -t cd9660 /dev/vtbd1 /mnt"))
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, bufsize=0)
+    buf = b""; start = time.time(); stage = 0; last = time.time(); ci = 0
+    try:
+        import select
+        while time.time() - start < 240:
+            r, _, _ = select.select([p.stdout], [], [], 0.1)
+            if r:
+                d = os.read(p.stdout.fileno(), 4096)
+                if not d: break
+                buf += d
+            now = time.time(); tail = buf[-1200:]
+            if stage == 0 and b"login:" in tail:
+                time.sleep(0.3); p.stdin.write(b"root\n"); p.stdin.flush()
+                stage = 1; last = now
+            elif stage == 1 and b"root@freebsd" in tail and now - last > 0.5:
+                stage = 2; last = now; ci = 0
+            elif stage == 2 and now - last > 0.4:
+                if ci < len(commands):
+                    p.stdin.write(commands[ci] + b"\n"); p.stdin.flush()
+                    ci += 1; last = now
+                elif SENTINEL_RE.search(buf):
+                    time.sleep(0.5); break
+    finally:
+        finish_proc(p)
+    out = buf.decode("utf-8", "replace")
+    check_expected(out, expected, "FreeBSD riscv64")
+
+
+def boot_openbsd_riscv64(image, fat_img, td, expected, firmware):
+    opensbi, uboot = firmware
+    cmd = [shutil.which("qemu-system-riscv64"), "-M", "virt", "-cpu", "rv64",
+           "-m", "1024", "-smp", "2", "-nographic", "-no-reboot", "-net", "none",
+           "-bios", opensbi, "-kernel", uboot,
+           "-drive", f"file={image},format=raw,if=virtio,snapshot=on",
+           "-drive", f"file={fat_img},format=raw,if=virtio,readonly=on"]
+    setup = (
+        "cd /dev && sh MAKEDEV sd1",
+        "mkdir -p /mnt /usr/libexec /usr/lib",
+        "mount -t msdos -o ro /dev/sd1i /mnt",
+        "cp /mnt/ld.so /usr/libexec/ld.so",
+        "chmod +x /usr/libexec/ld.so",
+        "cp /mnt/libc.so.102.0 /usr/lib/libc.so.102.0",
+    )
+    commands = vm_commands("/mnt/", "/tmp/", "/tmp/libsh.so.1.0",
+                           setup=setup, tls_dst=None)
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, bufsize=0)
+    buf = b""; start = time.time(); stage = 0; last = time.time(); ci = 0
+    try:
+        import select
+        while time.time() - start < 180:
+            r, _, _ = select.select([p.stdout], [], [], 0.1)
+            if r:
+                d = os.read(p.stdout.fileno(), 4096)
+                if not d: break
+                buf += d
+            now = time.time(); tail = buf[-1500:]
+            if stage == 0 and b"(S)hell?" in tail:
+                time.sleep(0.2); p.stdin.write(b"S\n"); p.stdin.flush()
+                stage = 1; last = now
+            elif stage == 1 and b"# " in tail and now - last > 0.4:
+                stage = 2; last = now; ci = 0
+            elif stage == 2 and now - last > 0.45:
+                if ci < len(commands):
+                    p.stdin.write(commands[ci] + b"\n"); p.stdin.flush()
+                    ci += 1; last = now
+                elif SENTINEL_RE.search(buf):
+                    time.sleep(0.5); break
+    finally:
+        finish_proc(p)
+    out = buf.decode("utf-8", "replace")
+    check_expected(out, expected, "OpenBSD riscv64")
+
+
 def arm64_cmd(image, iso, firmware, image_extra):
     return [shutil.which("qemu-system-aarch64"), "-M", "virt", "-cpu", "cortex-a72",
             "-m", "1024", "-nographic", "-no-reboot", "-net", "none",
@@ -740,21 +1051,25 @@ def main():
     if not os.path.exists(CF):
         print("[SKIP] cfabric not built")
         return 0
-    arches = {a.strip() for a in os.environ.get("CF_BSD_ARCHES", "x86_64,aarch64").split(",")
-              if a.strip()}
+    arches = {a.strip() for a in os.environ.get(
+        "CF_BSD_ARCHES", "x86_64,aarch64,riscv64").split(",") if a.strip()}
     want_x64 = "x86_64" in arches
     want_arm64 = "aarch64" in arches
+    want_rv64 = "riscv64" in arches
     have_x64 = shutil.which("qemu-system-x86_64") is not None
     firmware = find_aarch64_firmware()
     have_arm64 = shutil.which("qemu-system-aarch64") is not None and firmware is not None
+    have_rv64_qemu = shutil.which("qemu-system-riscv64") is not None
     run_x64 = want_x64 and have_x64
     run_arm64 = want_arm64 and have_arm64
-    if not run_x64 and not run_arm64:
-        if not want_x64 and not want_arm64:
-            print("[SKIP] CF_BSD_ARCHES selected no architectures")
-        else:
-            print("[SKIP] BSD VM runtime tests need qemu-system-x86_64, "
-                  "qemu-system-aarch64 and EDK2 AArch64 firmware")
+    run_rv64 = want_rv64 and have_rv64_qemu
+    known = {"x86_64", "aarch64", "riscv64"}
+    if not (arches & known):
+        print("[SKIP] CF_BSD_ARCHES selected no architectures")
+        return 0
+    if not run_x64 and not run_arm64 and not run_rv64:
+        print("[SKIP] BSD VM runtime tests need qemu-system-x86_64, "
+              "qemu-system-aarch64/EDK2 firmware and qemu-system-riscv64")
         return 0
     keep_images = os.environ.get("CF_BSD_KEEP_IMAGES") == "1"
     expected_base = ("bsd 9 ok", "APP_RC=0", "multi 10 5", "MULTI_RC=0", "OBJ_RC=0",
@@ -906,6 +1221,62 @@ def main():
             elif want_arm64:
                 print("  [SKIP] aarch64 BSD tests need qemu-system-aarch64 and "
                       "EDK2 AArch64 firmware (set CF_AARCH64_BIOS to override)")
+
+            if run_rv64:
+                rv64_fw = prepare_rv64_firmware()
+                if rv64_fw is None:
+                    print("  [SKIP] riscv64 BSD tests need qemu-system-riscv64, "
+                          "OpenSBI and U-Boot firmware (set CF_RV64_OPENSBI/"
+                          "CF_RV64_UBOOT to override)")
+                else:
+                    # FreeBSD riscv64 cloud image, booted through OpenSBI + U-Boot.
+                    fd = os.path.join(CACHE, "freebsd-riscv64")
+                    os.makedirs(fd, exist_ok=True)
+                    fa = os.path.join(fd, "freebsd.qcow2.xz")
+                    fi = os.path.join(fd, "freebsd.qcow2")
+                    fetch(FREEBSD_RV64_URL, fa); decompress_lzma(fa, fi)
+                    arts = build_artifacts(td, "riscv64-freebsd")
+                    seed = os.path.join(td, "seed-fbsd-rv64"); os.makedirs(seed)
+                    for n, pth in arts.items():
+                        shutil.copy2(pth, os.path.join(seed, n))
+                    iso = os.path.join(fd, "seed.iso")
+                    assert make_seed_iso(seed, iso), "no ISO creation tool"
+                    boot_freebsd_riscv64(fi, iso, td, expected, rv64_fw)
+                    print("  [PASS] FreeBSD riscv64 ELF exe/multi/shared under QEMU")
+                    maybe_remove(fi, keep_images)
+
+                    # OpenBSD riscv64 miniroot + base78 libs; RAMDISK lacks CD9660
+                    # but has MSDOSFS, so the seed is a small VFAT image.
+                    od = os.path.join(CACHE, "openbsd-riscv64")
+                    os.makedirs(od, exist_ok=True)
+                    om = os.path.join(od, "miniroot78.img")
+                    ob = os.path.join(od, "base78.tgz")
+                    fetch(OPENBSD_RV64_MINIROOT_URL, om)
+                    fetch(OPENBSD_RV64_BASE_URL, ob)
+                    libs = os.path.join(od, "libs"); os.makedirs(libs, exist_ok=True)
+                    lds = os.path.join(libs, "ld.so")
+                    libc = os.path.join(libs, "libc.so.102.0")
+                    if not (os.path.exists(lds) and os.path.exists(libc)):
+                        with tarfile.open(ob, "r:gz") as tar:
+                            for member, dest in (("./usr/libexec/ld.so", lds),
+                                                 ("./usr/lib/libc.so.102.0", libc)):
+                                src = tar.extractfile(member)
+                                with open(dest, "wb") as w:
+                                    shutil.copyfileobj(src, w)
+                    arts = build_artifacts(td, "riscv64-openbsd", "/tmp/libsh.so.1.0")
+                    seed = os.path.join(td, "seed-obsd-rv64"); os.makedirs(seed)
+                    for n, pth in arts.items():
+                        shutil.copy2(pth, os.path.join(seed, n))
+                    shutil.copy2(lds, os.path.join(seed, "ld.so"))
+                    shutil.copy2(libc, os.path.join(seed, "libc.so.102.0"))
+                    fat = os.path.join(od, "seed-fat.img")
+                    make_fat16_seed(seed, fat)
+                    boot_openbsd_riscv64(om, fat, td, expected_base, rv64_fw)
+                    print("  [PASS] OpenBSD riscv64 ELF exe/multi/shared under QEMU")
+                    print("  [SKIP] NetBSD riscv64 has no release VM image; "
+                          "its startup/TLS metadata is checked structurally")
+            elif want_rv64:
+                print("  [SKIP] riscv64 BSD tests need qemu-system-riscv64")
     except Exception as e:
         if isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError)):
             print("[SKIP] network unavailable:", e)
