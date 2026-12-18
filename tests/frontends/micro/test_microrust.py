@@ -671,6 +671,33 @@ def test_tier5_roadmap():
         expect_out="42",
     )
 
+    # Built-in Option<T> / Result<T, E> prelude + '?' with no enum declaration
+    run_rs(
+        """
+        fn add_pair(a: Option<i32>, b: Option<i32>) -> Option<i32> {
+            let x: i32 = a?;
+            let y: i32 = b?;
+            Option::<i32>::Some(x + y)
+        }
+        fn wrap_ok(v: i32) -> Result<i32, i32> {
+            Result::<i32, i32>::Ok(v)
+        }
+        fn main() -> i32 {
+            let r: i32 = match add_pair(Option::<i32>::Some(10), Option::<i32>::Some(30)) {
+                Option::<i32>::Some(v) => v,
+                Option::<i32>::None => 0,
+            };
+            let k: i32 = match wrap_ok(2) {
+                Result::<i32, i32>::Ok(v) => v,
+                Result::<i32, i32>::Err(e) => e,
+            };
+            println!("{}", r + k);
+            0
+        }
+        """,
+        expect_out="42",
+    )
+
 
 def main():
     test_examples()

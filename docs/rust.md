@@ -32,7 +32,7 @@ python3 bench/bench_rust_vs_rustc.py
 
 - **Types**: `i8`–`i64`, `u8`–`u64`, `isize`, `usize`, `f32`, `f64`, `bool`, `()`, fixed arrays `[T; N]`, slices `&[T]`, tuples `(T0, T1, ...)`, structs, C-style enums, and single-payload tagged enums.
 - **Control flow**: `if`/`else if`/`else` (statement & value), `while`, `for i in a..b` / `a..=b`, `loop`, `break`, `continue`, `return`, implicit tail expressions, and `match` (literals, `|`, `..=`, `_`, payload destructuring).
-- **Items & abstractions**: `fn`, generic `fn<T>` / `fn<T: Trait>` (with instantiation-time trait-bound checking), generic `struct<T>` / `enum<T>` (with turbofish `Opt::<i32>::Some(x)` and concrete `impl Opt<i32>`), `const`, `struct`, `enum`, `trait`, `impl` / `impl Trait for Type` (`self`, `&self`, `&mut self`), `pub`, inline `mod` / `use`, capturing & non-capturing closures (`let f = |a: i32| a + bias;`), `?` early-return propagation on tagged enums, `println!`, and byte-string literals `b"..."`.
+- **Items & abstractions**: `fn`, generic `fn<T>` / `fn<T: Trait>` (with instantiation-time trait-bound checking), generic `struct<T>` / `enum<T>` (with turbofish `Opt::<i32>::Some(x)` and concrete `impl Opt<i32>`), built-in `Option<T>` / `Result<T, E>` prelude, `const`, `struct`, `enum`, `trait`, `impl` / `impl Trait for Type` (`self`, `&self`, `&mut self`), `pub`, inline `mod` / `use`, capturing & non-capturing closures (`let f = |a: i32| a + bias;`), `?` early-return propagation on tagged enums, `println!`, and byte-string literals `b"..."`.
 - **Ownership / safety**: Lexical scoping & shadowing, `mut` tracking, delayed single-assignment immutable `let`, branch-sensitive uninitialized-read checks, move-after-use for non-Copy structs, `&mut self` mutability enforcement, and `&mut self` receiver/argument aliasing checks.
 - **HLS directives**: `#[hw]`, `#[pipeline]`, `#[unroll]`, `#[stream]`, and `cf_q8_8_mul` / `cf_q16_16_mul` / `cf_q15_sat_add`.
 
@@ -42,14 +42,14 @@ All 8 unmodified zero-crate workloads in `bench/rust/` produce byte-for-byte ide
 
 | Workload | Output | `cfabric` compile | `rustc -O` compile | `cfabric` run | `rustc -O` run | Ratio (`cf/rsO`) | `cf` / `rsO` bin |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- |
-| `crc32.rs` | `2611773908` | 50.2 ms | 111.6 ms | 8.9 ms | 5.0 ms | 1.79× | 48 KB / 426 KB |
-| `chacha20.rs` | `2260440712` | 46.2 ms | 124.5 ms | 73.8 ms | 29.8 ms | 2.48× | 48 KB / 426 KB |
-| `bf.rs` | `22000` | 50.3 ms | 115.5 ms | 3.5 ms | 3.5 ms | 1.00× | 48 KB / 426 KB |
-| `fnv1a.rs` | `2128` | 47.3 ms | 107.9 ms | 3.1 ms | 3.4 ms | 0.90× | 48 KB / 426 KB |
-| `adler32.rs` | `14416` | 46.6 ms | 121.8 ms | 3.8 ms | 4.0 ms | 0.95× | 48 KB / 426 KB |
-| `sha256.rs` | `451577199` | 47.7 ms | 126.9 ms | 66.1 ms | 23.2 ms | 2.85× | 48 KB / 426 KB |
-| `micro_grep.rs` | `10000` | 50.2 ms | 110.5 ms | 3.4 ms | 3.2 ms | 1.04× | 48 KB / 426 KB |
-| `lz77_mini.rs` | `9275000` | 44.4 ms | 117.2 ms | 4.7 ms | 3.8 ms | 1.26× | 32 KB / 426 KB |
+| `crc32.rs` | `2611773908` | 45.5 ms | 121.5 ms | 8.6 ms | 4.3 ms | 2.01× | 48 KB / 426 KB |
+| `chacha20.rs` | `2260440712` | 48.1 ms | 118.6 ms | 58.5 ms | 28.3 ms | 2.06× | 48 KB / 426 KB |
+| `bf.rs` | `22000` | 46.3 ms | 109.7 ms | 2.9 ms | 3.3 ms | 0.88× | 48 KB / 426 KB |
+| `fnv1a.rs` | `2128` | 44.6 ms | 106.5 ms | 2.8 ms | 3.6 ms | 0.78× | 48 KB / 426 KB |
+| `adler32.rs` | `14416` | 47.5 ms | 125.1 ms | 3.3 ms | 3.3 ms | 0.99× | 48 KB / 426 KB |
+| `sha256.rs` | `451577199` | 44.6 ms | 122.6 ms | 62.2 ms | 23.0 ms | 2.71× | 48 KB / 426 KB |
+| `micro_grep.rs` | `10000` | 46.6 ms | 109.7 ms | 2.8 ms | 3.2 ms | 0.90× | 48 KB / 426 KB |
+| `lz77_mini.rs` | `9275000` | 45.5 ms | 112.3 ms | 4.4 ms | 3.6 ms | 1.21× | 32 KB / 426 KB |
 
 ## Limitations
 

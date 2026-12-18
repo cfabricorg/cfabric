@@ -1719,10 +1719,52 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
     }
 }
 
+static void register_prelude_enums(RsModule *mod, const char *src) {
+    if (!strstr(src, "enum Option")) {
+        RsEnumDef opt;
+        memset(&opt, 0, sizeof(opt));
+        opt.name = "Option";
+        opt.name_len = 6;
+        opt.type_params[0] = (RsTypeParam){ "T", 1, NULL, 0 };
+        opt.type_param_count = 1;
+        opt.has_any_payload = true;
+        opt.variant_count = 2;
+        opt.variants = (RsEnumVariant *)rs_alloc(&mod->arena, 2 * sizeof(RsEnumVariant));
+        opt.variants[0] = (RsEnumVariant){ .name = "None", .name_len = 4 };
+        opt.variants[1] = (RsEnumVariant){
+            .name = "Some", .name_len = 4, .has_payload = true,
+            .payload_type_param = "T", .payload_type_param_len = 1
+        };
+        push_enum(mod, opt);
+    }
+    if (!strstr(src, "enum Result")) {
+        RsEnumDef res;
+        memset(&res, 0, sizeof(res));
+        res.name = "Result";
+        res.name_len = 6;
+        res.type_params[0] = (RsTypeParam){ "T", 1, NULL, 0 };
+        res.type_params[1] = (RsTypeParam){ "E", 1, NULL, 0 };
+        res.type_param_count = 2;
+        res.has_any_payload = true;
+        res.variant_count = 2;
+        res.variants = (RsEnumVariant *)rs_alloc(&mod->arena, 2 * sizeof(RsEnumVariant));
+        res.variants[0] = (RsEnumVariant){
+            .name = "Err", .name_len = 3, .has_payload = true,
+            .payload_type_param = "E", .payload_type_param_len = 1
+        };
+        res.variants[1] = (RsEnumVariant){
+            .name = "Ok", .name_len = 2, .has_payload = true,
+            .payload_type_param = "T", .payload_type_param_len = 1
+        };
+        push_enum(mod, res);
+    }
+}
+
 void rs_parse_module(const char *src, RsModule *mod) {
     s_closure_count = 0;
     s_closure_seq = 0;
     s_parse_local_count = 0;
+    register_prelude_enums(mod, src);
     RsParser p;
     memset(&p, 0, sizeof(p));
     p.mod = mod;
