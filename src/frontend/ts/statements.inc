@@ -124,7 +124,7 @@ static void declaration(TsParser *p, bool loop) {
         TsLocal *earlier = find_local(p, name.text);
         if (earlier && (hoisted || (js_class_file(files[p->file].path) && earlier->cell &&
                                     earlier->name.ptr == name.text.ptr))) {
-            if (take(p, '=')) assign_local(p, name, local_initializer(p));
+            if (take(p, '=')) assign_local(p, name, local_initializer(p, earlier->type));
             earlier->read_only |= read_only;
             continue;
         }
@@ -144,7 +144,7 @@ static void declaration(TsParser *p, bool loop) {
         if (!read_only && p->lex.token.kind != '=') value = empty_value(p, false);
         else {
             expect(p, '=', "'=' in local declaration");
-            value = local_initializer(p);
+            value = local_initializer(p, type);
             if (value.type == TY_VOID) ts_die(name.line, "a local requires a value");
             value = type == TY_VOID ? materialize(p, value) : coerce(p, name.line, type, value);
         }
@@ -343,7 +343,7 @@ static bool lower_statement(TsParser *p) {
             (tok.line == p->lex.token.line || !js_class_file(files[p->file].path))) {
             if (tok.line != p->lex.token.line)
                 ts_die(tok.line, "a return value must start on the same line as 'return'");
-            value = take(p, TS_YIELD) ? yield_expression(p) : sequence_expression(p);
+            value = take(p, TS_YIELD) ? yield_expression(p) : sequence_for(p, p->core->ret_type.base);
         }
         if (p->callback) {
             syntax_end(p);

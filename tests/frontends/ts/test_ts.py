@@ -86,6 +86,11 @@ def test_scalar_object():
             export function truth(x: number): boolean { return !!x; }
             export function equal(x: number, y: number): boolean { return x === y; }
             export function unequal(x: number, y: number): boolean { return x !== y; }
+            export function choose(a: number, b: number): number { return a < b ? a : b; }
+            export function sign(x: number): boolean {
+                const positive: boolean = x ? x > 0 : false;
+                return positive;
+            }
             export function count(n: number): number {
                 let i = 0;
                 while (i < n) {
@@ -104,6 +109,8 @@ def test_scalar_object():
             extern bool valid(double), whole(double), bounded(double), unordered(double);
             extern bool same(double, double);
             extern bool truth(double), equal(double, double), unequal(double, double);
+            extern double choose(double, double);
+            extern bool sign(double);
             extern double count(double);
             extern double bytes(double, double);
             int main(void) {
@@ -112,6 +119,9 @@ def test_scalar_object():
                          && truth(0.125) && truth(INFINITY) && truth(-INFINITY)
                          && equal(0, -0.0) && !equal(NAN, NAN) && !equal(1, NAN)
                          && unequal(NAN, 1) && unequal(NAN, NAN) && !unequal(0, -0.0)
+                         && choose(NAN, 1) == 1 && isnan(choose(1, NAN))
+                         && signbit(choose(0, -0.0)) && !signbit(choose(-0.0, 0))
+                         && sign(1) && !sign(0) && !sign(-1) && !sign(NAN)
                          && count(NAN) == 0 && count(1) == 1 && count(2) == 2
                          && same(NAN, NAN) && !same(0, NAN) && !same(-0.0, 0)
                          && same(-0.0, -0.0) && same(INFINITY, INFINITY) && !same(3, 4)
@@ -1407,6 +1417,14 @@ second`;
 
 
 def test_conditional_expressions():
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", """
+            function mixed(b: boolean, value: any): number { return b ? 4 : value; }
+            function select(x: number): number { return x ? 1 : "skip", x ? 2 : 3; }
+            let v = true ? 1 : 2;
+            v = "ok";
+            console.log(mixed(true, "unused"), mixed(false, 5), select(0), select(1), v);
+        """, no_opt=no_opt, stdout="4 5 3 2 ok\n")
     source = """
         function unexpected(): any { console.log("unexpected"); return 0; }
         function read(o?: {nested?: {field: string}}): string {

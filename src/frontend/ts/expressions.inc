@@ -417,7 +417,7 @@ static int right_precedence(int prec, int first, int line) {
     return prec; /* Exponentiation is right-associative. */
 }
 
-static TsValue expression(TsParser *p, int min_precedence) {
+static TsValue expression_for(TsParser *p, int min_precedence, uint8_t expected) {
     enter(p);
     TsToken first = p->lex.token;
     bool assign = min_precedence == 1;
@@ -521,26 +521,53 @@ static TsValue expression(TsParser *p, int min_precedence) {
         int line = p->lex.token.line;
         TsValue test = to_condition(p, lhs, line);
         uint32_t otherwise = label(p), end = label(p);
-        uint16_t index = slot(p, TS_TYPE_ANY);
         branch(p, OP_BRZ, test.wire, otherwise);
-        write_slot(p, coerce(p, line, TS_TYPE_ANY, expression(p, 1)), index);
+        TsValue yes = expression_for(p, 1, expected);
+        /* Only specialize a known scalar destination. An inferred local
+         * initialized from a conditional keeps its dynamic type. */
+        uint8_t type = yes.type == expected && (expected == TY_F64 || expected == TY_BOOL)
+            ? expected : TS_TYPE_ANY;
+        uint16_t index = slot(p, type);
+        write_slot(p, coerce(p, line, type, yes), index);
         expect(p, ':', "':' in conditional expression");
         branch(p, OP_JMP, WIRE_NONE, end);
         branch(p, OP_LABEL, WIRE_NONE, otherwise);
-        write_slot(p, coerce(p, line, TS_TYPE_ANY, expression(p, 1)), index);
+        TsValue no = expression_for(p, 1, type);
+        if (type != TS_TYPE_ANY && no.type != type) {
+            /* Mixed arms still join as any. Box the saved scalar only
+             * along its own path, without evaluating either arm twice. */
+            uint16_t boxed = slot(p, TS_TYPE_ANY);
+            uint32_t join = label(p);
+            write_slot(p, coerce(p, line, TS_TYPE_ANY, no), boxed);
+            branch(p, OP_JMP, WIRE_NONE, join);
+            branch(p, OP_LABEL, WIRE_NONE, end);
+            TsValue saved = ts_value(type, read_slot(p, type, index));
+            write_slot(p, coerce(p, line, TS_TYPE_ANY, saved), boxed);
+            type = TS_TYPE_ANY;
+            index = boxed;
+            end = join;
+        } else write_slot(p, coerce(p, line, type, no), index);
         branch(p, OP_LABEL, WIRE_NONE, end);
-        lhs = ts_value(TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, index));
+        lhs = ts_value(type, read_slot(p, type, index));
     }
     p->depth--;
     return lhs;
 }
 
+static TsValue expression(TsParser *p, int min_precedence) {
+    return expression_for(p, min_precedence, TY_VOID);
+}
+
 /* Consume commas only where the grammar permits a full Expression. */
-static TsValue sequence_expression(TsParser *p) {
-    TsValue value = expression(p, 1);
+static TsValue sequence_for(TsParser *p, uint8_t expected) {
+    TsValue value = expression_for(p, 1, expected);
     while (take(p, ',')) {
         release_value(p, materialize(p, value));
-        value = expression(p, 1);
+        value = expression_for(p, 1, expected);
     }
     return value;
+}
+
+static TsValue sequence_expression(TsParser *p) {
+    return sequence_for(p, TY_VOID);
 }

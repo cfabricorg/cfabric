@@ -99,7 +99,7 @@ static TsValue yield_expression(TsParser *p) {
     return retain_value(p, ts_value(TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, 2)));
 }
 
-static TsValue local_initializer(TsParser *p) {
-    if (!take(p, TS_YIELD)) return expression(p, 1);
+static TsValue local_initializer(TsParser *p, uint8_t expected) {
+    if (!take(p, TS_YIELD)) return expression_for(p, 1, expected);
     return yield_expression(p);
 }
