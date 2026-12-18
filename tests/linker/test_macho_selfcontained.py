@@ -9,6 +9,7 @@ it.  It also checks direct object output and --gc-functions symbol pruning.
 import os
 import platform
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,24 @@ CF = os.path.join(ROOT, "cfabric")
 
 def run(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, text=True, timeout=60, **kw)
+
+
+def check_tlv(raw):
+    assert struct.unpack_from("<I", raw, 24)[0] & 0x800000, "MH_HAS_TLV_DESCRIPTORS missing"
+    sections = {}
+    pos = 32
+    for _ in range(struct.unpack_from("<I", raw, 16)[0]):
+        cmd, size = struct.unpack_from("<II", raw, pos)
+        if cmd == 0x19:  # LC_SEGMENT_64
+            for i in range(struct.unpack_from("<I", raw, pos + 64)[0]):
+                sec = pos + 72 + i * 80
+                name = raw[sec:sec+16].split(b"\0", 1)[0].decode()
+                length, offset = struct.unpack_from("<QI", raw, sec + 40)
+                sections[name] = (raw[sec + 64], raw[offset:offset+length])
+        pos += size
+    assert sections["__thread_vars"][0] == 0x13 and sections["__thread_vars"][1]
+    assert sections["__thread_data"][0] == 0x11 and sections["__thread_data"][1]
+    return sections["__thread_vars"][1], sections["__thread_data"][1]
 
 
 def main():
@@ -98,7 +117,8 @@ int main(void) { char b[8]; memset(b, 1, sizeof b); return callback(21) != 42; }
                 return run(cmd)
             return run(["arch", "-x86_64", *cmd])
 
-        if platform.machine() == "x86_64" or run(["arch", "-x86_64", "/usr/bin/true"]).returncode == 0:
+        can_run_x64 = platform.machine() == "x86_64" or run(["arch", "-x86_64", "/usr/bin/true"]).returncode == 0
+        if can_run_x64:
             x64exe = os.path.join(td, "app-x64")
             r = run([CF, "--arch=x64", "--exe", "-o", x64exe, src], env=no_tools)
             assert r.returncode == 0, r
@@ -311,7 +331,7 @@ int main(void) {
             assert run([dwarf, "--verify", mdbg]).returncode == 0
 
         # x86-64 self-contained Mach-O TLS/TLV under Rosetta when available.
-        if platform.machine() == "x86_64" or run(["arch", "-x86_64", "/usr/bin/true"]).returncode == 0:
+        if can_run_x64:
             xm_tls_src = os.path.join(td, "mtls_x64.c")
             xm_tls_exe = os.path.join(td, "mtls_x64")
             with open(xm_tls_src, "w") as f:
@@ -363,26 +383,7 @@ int main(void) {
         assert r.returncode == 0 and r.stdout.strip() == "tls 0 8 4 31 32", (r, r.stdout)
         if shutil.which("codesign"):
             assert run(["codesign", "-v", tls_exe]).returncode == 0
-        raw = open(tls_exe, "rb").read()
-        assert int.from_bytes(raw[24:28], "little") & 0x800000, "MH_HAS_TLV_DESCRIPTORS missing"
-        ncmds = int.from_bytes(raw[16:20], "little")
-        pos = 32
-        sections = {}
-        for _ in range(ncmds):
-            cmd, sz = struct_unpack = int.from_bytes(raw[pos:pos+4], "little"), int.from_bytes(raw[pos+4:pos+8], "little")
-            if cmd == 0x19:
-                nsects = int.from_bytes(raw[pos+64:pos+68], "little")
-                for si in range(nsects):
-                    sec = pos + 72 + si * 80
-                    name = raw[sec:sec+16].split(b"\0", 1)[0].decode()
-                    sections[name] = (int.from_bytes(raw[sec+32:sec+36], "little"),
-                                      int.from_bytes(raw[sec+40:sec+44], "little"),
-                                      int.from_bytes(raw[sec+64:sec+68], "little"))
-            pos += sz
-        assert "__thread_vars" in sections and "__thread_data" in sections, sections
-        assert sections["__thread_vars"][2] & 0xff == 0x13, sections
-        assert sections["__thread_data"][2] & 0xff == 0x11, sections
-        assert sections["__thread_vars"][0] > 0 and sections["__thread_data"][0] > 0, sections
+        check_tlv(open(tls_exe, "rb").read())
 
         tls_lib_src = os.path.join(td, "tlslib.c")
         tls_lib = os.path.join(td, "libtls.dylib")
@@ -402,15 +403,55 @@ int main(void) {
         tb = os.path.join(td, "tls_b.c")
         tmulti = os.path.join(td, "tls_multi")
         with open(ta, "w") as f:
-            f.write("__thread int shared_tls = 10;\nint bump_shared(void) { return ++shared_tls; }\n")
+            f.write(r'''
+__thread int named = 7;
+__thread int zero;
+int *defined_address(void) { return &named; }
+int *zero_address(void) { return &zero; }
+''')
         with open(tb, "w") as f:
-            f.write("extern __thread int shared_tls;\nextern int bump_shared(void);\n"
-                    "int main(void) { return bump_shared() == 11 && shared_tls == 11 ? 0 : 1; }\n")
+            f.write(r'''
+#include <pthread.h>
+extern __thread int named;
+extern __thread int zero;
+int *defined_address(void);
+int *zero_address(void);
+static void *worker(void *unused) {
+    if (&named != defined_address() || named != 7 || ++zero != 1) return (void *)1;
+    return ++named == 8 ? 0 : (void *)2;
+}
+int main(void) {
+    pthread_t t;
+    void *result;
+    if (&named != defined_address() || &zero != zero_address() || ++named != 8) return 1;
+    zero = 23;
+    if (pthread_create(&t, 0, worker, 0) || pthread_join(t, &result)) return 2;
+    return result || named != 8 || zero != 23;
+}
+''')
+        xmulti = os.path.join(td, "tls_multi_x64")
         for inputs in ((ta, tb), (tb, ta)):
             r = run([CF, "--link", "-o", tmulti, *inputs], env=no_tools)
             assert r.returncode == 0, r
             r = run([tmulti])
             assert r.returncode == 0, r
+
+            # Inspect both x64 orders even on machines without Rosetta.
+            r = run([CF, "--arch=x64", "--link", "-o", xmulti, *inputs], env=no_tools)
+            assert r.returncode == 0, r
+            raw = open(xmulti, "rb").read()
+            descriptors, template = check_tlv(raw)
+            assert b"__tlv_bootstrap" in raw and len(descriptors) == 48
+            offsets = [struct.unpack_from("<Q", descriptors, i)[0] for i in (16, 40)]
+            assert [struct.unpack_from("<i", template, off)[0] for off in offsets] == [7, 0]
+            if can_run_x64:
+                r = run_x64([xmulti])
+                assert r.returncode == 0, r
+        for args in (["-c", ta], ["-c", tb], ["-dynamiclib", ta], ["--link", "-shared", ta, tb]):
+            r = run([CF, "--arch=x64", "-o", obj, *args], env=no_tools)
+            assert r.returncode != 0 and "TLS is unsupported" in r.stderr, r
+        r = run([CF, "--arch=x64", "--link", "-o", xmulti, tb], env=no_tools)
+        assert r.returncode != 0 and "no x86-64 Mach-O TLS definition" in r.stderr, r
     print("[PASS] self-contained Mach-O arm64 executable, TLS, signature and GC")
     return 0
 

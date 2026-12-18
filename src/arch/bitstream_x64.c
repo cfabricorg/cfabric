@@ -2477,6 +2477,25 @@ static void emit_one_core_x64(IPCore *core) {
             break;
         }
         case OP_TLS_ADDR: {
+            if (cf_target_darwin() && (s_image || x64_native_object())) {
+                if (x64_native_object()) {
+                    /* The multi-TU writer resolves the descriptor after merging. */
+                    x_object_addr(X_RDI, n->aux ? CF_OBJ_TLS_EXTERN : CF_OBJ_TLS_GLOBAL,
+                                  (uint32_t)n->imm);
+                } else {
+                    if (n->aux)
+                        cf_die(0, "extern thread-local '%s' is not supported in x86-64 Mach-O images",
+                               g_cf.externs[n->imm].name);
+                    rex(true, X_RDI, 0, 0);
+                    eb(0x8D); eb((uint8_t)(0x05u | ((X_RDI & 7) << 3)));
+                    add_xfix(XFIX_MACHO_TLS, (uint32_t)n->imm);
+                }
+                eb(0xFF); eb(0x17); /* call *(%rdi) */
+                int rd = dst_xint(n, X_RAX);
+                if (rd != X_RAX) x_mov_rr(rd, X_RAX);
+                store_xint(n, rd);
+                break;
+            }
             if (g_cf.tls_desc && x64_elf_tls_ref() &&
                 g_cf.target_os != CF_OS_OPENBSD) {
                 /* x86-64 GNU2 TLSDESC: lea rax, descriptor@TLSDESC(%rip);
@@ -2490,19 +2509,6 @@ static void emit_one_core_x64(IPCore *core) {
                 /* The TLSDESC resolver returns a TP-relative offset. */
                 eb(0x64); rex(true, X_RAX, 0, 0); eb(0x03);
                 eb(0x04u | ((X_RAX & 7) << 3)); eb(0x25); e32(0);
-                int rd = dst_xint(n, X_RAX);
-                if (rd != X_RAX) x_mov_rr(rd, X_RAX);
-                store_xint(n, rd);
-                break;
-            }
-            if (s_image && g_cf.target_os == CF_OS_DARWIN && !x64_native_object()) {
-                if (n->aux)
-                    cf_die(0, "extern thread-local '%s' is not supported in x86-64 Mach-O images",
-                           g_cf.externs[n->imm].name);
-                rex(true, X_RDI, 0, 0);
-                eb(0x8D); eb((uint8_t)(0x05u | ((X_RDI & 7) << 3)));
-                add_xfix(XFIX_MACHO_TLS, (uint32_t)n->imm);
-                eb(0xFF); eb(0x17);           /* call *(%rdi) */
                 int rd = dst_xint(n, X_RAX);
                 if (rd != X_RAX) x_mov_rr(rd, X_RAX);
                 store_xint(n, rd);

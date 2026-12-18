@@ -43,6 +43,7 @@ typedef struct {
     uint8_t  is_code, is_static, is_export, is_tls, is_tbss;
     uint32_t offset;
     uint32_t size;
+    uint32_t tlv_off;   /* descriptor offset in Mach-O __thread_vars */
 } X64Sym;
 
 typedef struct {
@@ -2249,10 +2250,23 @@ static void mo_reloc(uint8_t *p, uint32_t addr, uint32_t sym, uint32_t pcrel,
     x64put32(p + 4, word);
 }
 
+static bool mo_has_tls(const X64Agg *agg) {
+    for (uint32_t i = 0; i < agg->nsym; i++)
+        if (agg->sym[i].is_tls) return true;
+    for (uint32_t i = 0; i < agg->nref; i++)
+        if (agg->refs[i].tls) return true;
+    return false;
+}
+
 int cf_x64_write_macho_object(const char *path) {
     X64Agg agg;
     memset(&agg, 0, sizeof(agg));
     if (x64_snapshot_unit(&agg)) { x64_free_agg(&agg); return 1; }
+    if (mo_has_tls(&agg)) {
+        fprintf(stderr, "cfabric: TLS is unsupported in x86-64 Mach-O relocatable objects\n");
+        x64_free_agg(&agg);
+        return 1;
+    }
     /* Symbol table: statics/locals first, then external definitions, then
      * undefined imports. */
     uint32_t maxsyms = agg.nsym + agg.nref + agg.nptr + 8;
@@ -2525,8 +2539,8 @@ static uint32_t mo_codesign(uint8_t *file, uint64_t sig_off, uint64_t text_size,
     return sig_len;
 }
 
-/* Export trie for x86-64 dylibs. */
-typedef struct MoTrie { struct MoTrie *child, *sibling; char ch; bool term; uint64_t addr; uint64_t off; } MoTrie;
+/* Export trie for x86-64 images. */
+typedef struct MoTrie { struct MoTrie *child, *sibling; char ch; bool term, tls; uint64_t addr; uint64_t off; } MoTrie;
 static MoTrie *mo_trie_insert(MoTrie *n, char ch) {
     MoTrie **link = &n->child;
     while (*link && (*link)->ch < ch) link = &(*link)->sibling;
@@ -2556,7 +2570,7 @@ static void mo_uleb(MoBuf *b, uint64_t v) {
 }
 static void mo_trie_node(MoTrie *n, MoBuf *out, bool *changed) {
     if (n->off != out->len) { n->off = out->len; *changed = true; }
-    if (n->term) { MoBuf t = {0}; mo_uleb(&t, 0); mo_uleb(&t, n->addr); mo_uleb(out, t.len);
+    if (n->term) { MoBuf t = {0}; mo_uleb(&t, n->tls ? 1u : 0u); mo_uleb(&t, n->addr); mo_uleb(out, t.len);
                    mo_buf(out, t.p, t.len); free(t.p); }
     else mo_u8(out, 0);
     uint32_t cnt = 0;
@@ -2569,6 +2583,16 @@ static void mo_trie_node(MoTrie *n, MoBuf *out, bool *changed) {
 static int x64_macho_image(X64Agg *agg, const char *path, const char *identifier,
                            bool dylib, const char *install_name) {
     if (!dylib && !agg->has_main) { fprintf(stderr, "cfabric: --exe requires main()\n"); return 1; }
+    if (dylib && mo_has_tls(agg)) {
+        fprintf(stderr, "cfabric: TLS is unsupported in x86-64 Mach-O dylibs\n");
+        return 1;
+    }
+    /* Each TLS definition, including a file-local one, has a descriptor. */
+    uint32_t ntls = 0;
+    for (uint32_t i = 0; i < agg->nsym; i++) {
+        X64Sym *s = &agg->sym[i];
+        if (s->is_tls) s->tlv_off = ntls++ * 24u;
+    }
     X64Import *imports = calloc(512, sizeof(*imports));
     X64Export *exports = calloc((agg->nsym ? agg->nsym : 1) + 1, sizeof(*exports));
     uint32_t nimports = 0, nexports = 0;
@@ -2577,6 +2601,17 @@ static int x64_macho_image(X64Agg *agg, const char *path, const char *identifier
         X64Ref *r = &agg->refs[i];
         if (r->space != 3) continue;
         int sid = x64_lookup(agg, r->name);
+        if (r->tls) {
+            if (sid < 0 || !agg->sym[sid].is_tls) {
+                fprintf(stderr, "cfabric: no x86-64 Mach-O TLS definition for '%s'\n", r->name);
+                free(imports); free(exports);
+                return 1;
+            }
+            /* Match the symbol-index reference used for local TLS. */
+            r->space = 4;
+            r->target = (uint32_t)sid;
+            continue;
+        }
         if (sid >= 0) { r->space = agg->sym[sid].is_code ? 0 : 1; r->target = agg->sym[sid].offset; }
         else {
             int idx = x64_imp_find(imports, nimports, r->name);
@@ -2610,14 +2645,15 @@ static int x64_macho_image(X64Agg *agg, const char *path, const char *identifier
         if (dup) continue;
         snprintf(exports[nexports].name, sizeof(exports[nexports].name), "%s", agg->sym[i].name);
         exports[nexports].is_code = agg->sym[i].is_code;
-        exports[nexports].offset = agg->sym[i].offset;
+        exports[nexports].is_tls = agg->sym[i].is_tls;
+        exports[nexports].offset = agg->sym[i].is_tls ? agg->sym[i].tlv_off : agg->sym[i].offset;
         nexports++;
     }
     qsort(exports, nexports, sizeof(*exports), x64_def_cmp);
     const char *ident = identifier ? identifier : "a.out";
     const char *idname = install_name ? install_name : ident;
     uint32_t idpad = (uint32_t)x64align((uint32_t)strlen(idname) + 1, 8);
-    uint32_t cmds_size = dylib ? (808u + idpad) : 912u;
+    uint32_t cmds_size = dylib ? (808u + idpad) : 912u + (ntls ? 160u : 0u);
     uint32_t text_off = x64align(32u + cmds_size, 16);
     uint32_t entry_rel = x64align(agg->code_len, 16);
     uint32_t entry_size = dylib ? 0 : 64u;
@@ -2629,7 +2665,12 @@ static int x64_macho_image(X64Agg *agg, const char *path, const char *identifier
     uint32_t got_size = nimports * 8u;
     uint32_t data_rel = x64align(got_size, 8);
     uint32_t data_size = agg->data_len;
-    uint32_t data_filesize = x64align(data_rel + data_size, 0x1000u);
+    uint32_t tls_align = agg->tls_align > 8u ? agg->tls_align : 8u;
+    uint32_t tv_rel = x64align(data_rel + data_size, 8);
+    uint32_t td_rel = x64align(tv_rel + ntls * 24u, tls_align);
+    uint32_t tbss_base = x64align(agg->tdata_len, tls_align);
+    uint32_t td_size = tbss_base + agg->tbss_size;
+    uint32_t data_filesize = x64align(td_rel + td_size, 0x1000u);
     if (!data_filesize) data_filesize = 0x1000u;
     uint32_t data_vmsize = data_filesize;
     uint64_t base = dylib ? 0 : 0x100000000ULL;
@@ -2639,6 +2680,7 @@ static int x64_macho_image(X64Agg *agg, const char *path, const char *identifier
     uint64_t data_va = base + data_off;
     uint64_t got_va = data_va;
     uint64_t globals_va = data_va + data_rel;
+    uint64_t tlv_va = data_va + tv_rel;
 
     /* Bind/rebase buffers. */
     uint32_t data_seg = dylib ? 1 : 2;
@@ -2651,6 +2693,16 @@ static int x64_macho_image(X64Agg *agg, const char *path, const char *identifier
         mo_u8(&bind, 0x51); mo_u8(&bind, (uint8_t)(0x70 | (data_seg & 0xf)));
         mo_uleb(&bind, i * 8u);
         mo_u8(&bind, 0x90);
+    }
+    if (ntls) {
+        mo_u8(&bind, 0x11); mo_u8(&bind, 0x40);
+        mo_buf(&bind, "__tlv_bootstrap", sizeof("__tlv_bootstrap"));
+        mo_u8(&bind, 0x51);
+        for (uint32_t i = 0; i < ntls; i++) {
+            mo_u8(&bind, (uint8_t)(0x70 | data_seg));
+            mo_uleb(&bind, tv_rel + i * 24u);
+            mo_u8(&bind, 0x90);
+        }
     }
     mo_u8(&bind, 0);
     /* Rebase data pointers once layout values are known; collect offsets. */
@@ -2667,7 +2719,7 @@ static int x64_macho_image(X64Agg *agg, const char *path, const char *identifier
 
     /* Export trie. */
     MoBuf exptrie = {0};
-    if (dylib) {
+    if (dylib || ntls) {
         MoTrie root = {0};
         for (uint32_t i = 0; i < nexports; i++) {
             char nm[CF_IDENT_SIZE + 2];
@@ -2675,9 +2727,9 @@ static int x64_macho_image(X64Agg *agg, const char *path, const char *identifier
             MoTrie *n = &root;
             for (const char *q = nm; *q; q++) n = mo_trie_insert(n, *q);
             n->term = true;
-            uint64_t va = exports[i].is_code ? code_va + exports[i].offset
-                                             : globals_va + exports[i].offset;
-            n->addr = va - base;
+            n->tls = exports[i].is_tls;
+            uint64_t start = n->tls ? tlv_va : exports[i].is_code ? code_va : globals_va;
+            n->addr = start + exports[i].offset - base;
         }
         for (int pass = 0; pass < 16; pass++) {
             MoBuf next = {0}; bool changed = false;
@@ -2697,12 +2749,11 @@ static int x64_macho_image(X64Agg *agg, const char *path, const char *identifier
         snprintf(nm, sizeof(nm), "_%s", exports[i].name);
         uint32_t sx = (uint32_t)strtab.len;
         mo_buf(&strtab, nm, strlen(nm) + 1);
-        uint64_t va = exports[i].is_code ? code_va + exports[i].offset
-                                         : globals_va + exports[i].offset;
+        uint64_t start = exports[i].is_tls ? tlv_va : exports[i].is_code ? code_va : globals_va;
         x64put32((uint8_t[4]){0}, 0); /* placeholder */
         MoBuf tmp = {0}; uint8_t b[16] = {0};
-        x64put32(b, sx); b[4] = 0x0f; b[5] = (uint8_t)(exports[i].is_code ? 1 : 4);
-        x64put64(b + 8, va);
+        x64put32(b, sx); b[4] = 0x0f; b[5] = (uint8_t)(exports[i].is_tls ? 5 : exports[i].is_code ? 1 : 4);
+        x64put64(b + 8, start + exports[i].offset);
         mo_buf(&nlist, b, 16);
         free(tmp.p);
     }
@@ -2741,6 +2792,15 @@ static int x64_macho_image(X64Agg *agg, const char *path, const char *identifier
     if (agg->code_len) memcpy(file + text_off, agg->code, agg->code_len);
     if (const_size) memcpy(file + const_off, agg->str, const_size);
     if (data_size) memcpy(file + data_off + data_rel, agg->data, data_size);
+    /* The template combines initialized bytes and a zero-filled tail. The
+     * loader supplies the first two words of each 24-byte descriptor. */
+    if (agg->tdata_len) memcpy(file + data_off + td_rel, agg->tdata, agg->tdata_len);
+    for (uint32_t i = 0; i < agg->nsym; i++) {
+        const X64Sym *s = &agg->sym[i];
+        if (!s->is_tls) continue;
+        uint64_t off = s->offset + (s->is_tbss ? tbss_base : 0);
+        x64put64(file + data_off + tv_rel + s->tlv_off + 16, off);
+    }
     /* Patch refs. */
     for (uint32_t i = 0; i < agg->nref; i++) {
         X64Ref *r = &agg->refs[i];
@@ -2749,6 +2809,7 @@ static int x64_macho_image(X64Agg *agg, const char *path, const char *identifier
         if (r->space == 0) target_va = code_va + r->target;
         else if (r->space == 1) target_va = globals_va + r->target;
         else if (r->space == 2) target_va = const_va + r->target;
+        else if (r->space == 4) target_va = tlv_va + agg->sym[r->target].tlv_off;
         else { target_va = got_va + (uint64_t)r->target * 8u; got = true; }
         uint8_t *loc = file + text_off + r->off;
         loc[1] = got ? 0x8bu : 0x8du;
@@ -2806,9 +2867,17 @@ static int x64_macho_image(X64Agg *agg, const char *path, const char *identifier
     mo_segment_header(c, "__TEXT", base, text_vmsize, 0, text_vmsize, 5, 5, 2); c += 72;
     mo_section_header(c, "__text", "__TEXT", code_va, text_sec_size, text_off, 4, 0x80000400u); c += 80;
     mo_section_header(c, "__const", "__TEXT", const_va, const_size, const_off, 4, 0); c += 80;
-    mo_segment_header(c, "__DATA", data_va, data_vmsize, data_off, data_filesize, 3, 3, 2); c += 72;
+    mo_segment_header(c, "__DATA", data_va, data_vmsize, data_off, data_filesize, 3, 3, ntls ? 4 : 2); c += 72;
     mo_section_header(c, "__got", "__DATA", got_va, got_size, data_off, 3, 0x6u); c += 80;
     mo_section_header(c, "__data", "__DATA", globals_va, data_size, data_off + data_rel, 3, 0); c += 80;
+    if (ntls) {
+        uint32_t align_log = 0;
+        while ((1u << align_log) < tls_align) align_log++;
+        mo_section_header(c, "__thread_vars", "__DATA", tlv_va, ntls * 24u,
+                          data_off + tv_rel, 3, 0x13); c += 80;
+        mo_section_header(c, "__thread_data", "__DATA", data_va + td_rel, td_size,
+                          data_off + td_rel, align_log, 0x11); c += 80;
+    }
     mo_segment_header(c, "__LINKEDIT", linkedit_va, x64align((uint32_t)linkedit_filesize, 0x1000u),
                       linkedit_off, linkedit_filesize, 1, 1, 0); c += 72;
     /* LC_DYLD_INFO_ONLY */
@@ -2817,8 +2886,8 @@ static int x64_macho_image(X64Agg *agg, const char *path, const char *identifier
     x64put32(c + 16, (uint32_t)bind_off); x64put32(c + 20, (uint32_t)bind.len);
     x64put32(c + 24, 0); x64put32(c + 28, 0);
     x64put32(c + 32, 0); x64put32(c + 36, 0);
-    x64put32(c + 40, dylib ? (uint32_t)export_off : 0u);
-    x64put32(c + 44, dylib ? (uint32_t)exptrie.len : 0u);
+    x64put32(c + 40, exptrie.len ? (uint32_t)export_off : 0u);
+    x64put32(c + 44, (uint32_t)exptrie.len);
     c += 48;
     /* LC_SYMTAB */
     x64put32(c, 2); x64put32(c + 4, 24);
@@ -2868,7 +2937,8 @@ static int x64_macho_image(X64Agg *agg, const char *path, const char *identifier
     x64put32(file + 12, dylib ? 6u : 2u);
     x64put32(file + 16, dylib ? 10u : 12u);
     x64put32(file + 20, (uint32_t)(c - c0));
-    x64put32(file + 24, dylib ? 0x00100085u : 0x00000085u);
+    x64put32(file + 24, (dylib ? 0x00100085u : 0x00000085u) |
+                        (ntls ? 0x00800000u : 0u)); /* MH_HAS_TLV_DESCRIPTORS */
     x64put32(file + 28, 0);
     uint8_t *sig2 = NULL;
     uint32_t sig2_size = mo_codesign(file, sig_off, text_sec_size, ident, &sig2);
