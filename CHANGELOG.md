@@ -35,7 +35,8 @@ All notable changes to CFabric are recorded here. The format follows
   - Windows x64 and IA-32 PE images now use the loader-written TLS module
     index (`_tls_index`) and support TLS in DLLs with base relocations; tested
     under Wine with DLL TLS state. ARM64 PE remains module-0 executable-only;
-    cross-module/extern TLS imports remain unsupported.
+    cross-module/extern TLS imports remain unsupported, and x86-64 Mach-O
+    dylib TLS is still unimplemented.
   - BSD VM boot retries (`CF_BSD_RETRIES`) now cover all boot helpers, not
     only DragonFly.
   - Rebased onto the concurrent linked-file TLS fixes on main; ELF32 hosted

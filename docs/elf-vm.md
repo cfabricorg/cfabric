@@ -38,7 +38,8 @@ The runtime suite covers:
   `R_386_TLS_TPOFF`); ARMv7 and i386 are runtime-tested in QEMU including
   pthread isolation and preloaded shared TLS, while RV32 is structurally
   tested. Shared-library IE TLS requires static TLS (`LD_PRELOAD`); glibc
-  rejects initial-exec TLS resolved to a dynamically loaded DSO definition. CFabric `-mtls-dialect=desc` emits TLSDESC code and relocations for
+  rejects initial-exec TLS resolved to a dynamically loaded DSO definition.
+  CFabric `-mtls-dialect=desc` emits TLSDESC code and relocations for
   x86-64, AArch64 and RV64 Linux/BSD ELF images and objects (runtime-tested
   under QEMU Linux). OpenBSD is separate: its `ld.so` lacks dynamic TLS
   relocation support, so its executables use static TP-relative GOT offsets,
