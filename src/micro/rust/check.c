@@ -8,6 +8,9 @@ typedef struct {
     bool is_mut;
     RsTypeKind type;
     int struct_id;
+    RsTypeKind elem_type;
+    int elem_struct_id;
+    size_t array_len;
 } RsSym;
 
 typedef struct {
@@ -16,12 +19,21 @@ typedef struct {
     size_t sym_count;
 } RsCheckCtx;
 
-static void push_sym(RsCheckCtx *ctx, const char *name, size_t len,
-                     bool is_mut, RsTypeKind type, int struct_id, RsSpan span) {
+static void push_sym_full(RsCheckCtx *ctx, const char *name, size_t len,
+                          bool is_mut, RsTypeKind type, int struct_id,
+                          RsTypeKind elem_type, int elem_struct_id,
+                          size_t array_len, RsSpan span) {
     if (ctx->sym_count >= 256) {
         cf_micro_diag_error_at(span.line, span.col, "too many local bindings in scope");
     }
-    ctx->syms[ctx->sym_count++] = (RsSym){name, len, is_mut, type, struct_id};
+    ctx->syms[ctx->sym_count++] = (RsSym){
+        name, len, is_mut, type, struct_id, elem_type, elem_struct_id, array_len
+    };
+}
+
+static void push_sym(RsCheckCtx *ctx, const char *name, size_t len,
+                     bool is_mut, RsTypeKind type, int struct_id, RsSpan span) {
+    push_sym_full(ctx, name, len, is_mut, type, struct_id, RS_TY_INFER, -1, 0, span);
 }
 
 static const RsSym *find_sym(const RsCheckCtx *ctx, const char *name, size_t len) {
@@ -84,6 +96,9 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         }
         e->type = s->type;
         e->struct_id = s->struct_id;
+        e->elem_type = s->elem_type;
+        e->elem_struct_id = s->elem_struct_id;
+        e->array_len = s->array_len;
         break;
     }
     case RS_EXPR_UNARY:
@@ -185,6 +200,108 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         e->struct_id = sf->struct_id;
         break;
     }
+    case RS_EXPR_ARRAY_LIT:
+        for (size_t i = 0; i < e->u.array_lit.elems.count; i++) {
+            check_expr(ctx, e->u.array_lit.elems.items[i]);
+        }
+        e->type = RS_TY_ARRAY;
+        e->array_len = e->u.array_lit.elems.count;
+        if (e->u.array_lit.elems.count > 0) {
+            e->elem_type = e->u.array_lit.elems.items[0]->type;
+            e->elem_struct_id = e->u.array_lit.elems.items[0]->struct_id;
+        } else {
+            e->elem_type = RS_TY_I64;
+            e->elem_struct_id = -1;
+        }
+        break;
+    case RS_EXPR_ARRAY_REPEAT:
+        check_expr(ctx, e->u.array_repeat.val);
+        e->type = RS_TY_ARRAY;
+        e->array_len = e->u.array_repeat.count;
+        e->elem_type = e->u.array_repeat.val->type;
+        e->elem_struct_id = e->u.array_repeat.val->struct_id;
+        break;
+    case RS_EXPR_INDEX:
+        check_expr(ctx, e->u.index.base);
+        check_expr(ctx, e->u.index.index);
+        if (e->u.index.base->type != RS_TY_ARRAY) {
+            cf_micro_diag_error_at(e->span.line, e->span.col,
+                                   "indexing non-array value");
+        }
+        e->type = e->u.index.base->elem_type;
+        e->struct_id = e->u.index.base->elem_struct_id;
+        break;
+    case RS_EXPR_PATH: {
+        if (e->u.path.is_call) {
+            for (size_t i = 0; i < e->u.path.args.count; i++) {
+                check_expr(ctx, e->u.path.args.items[i]);
+            }
+            char mangled[192];
+            size_t tlen = e->u.path.type_len < 80 ? e->u.path.type_len : 80;
+            size_t mlen = e->u.path.member_len < 80 ? e->u.path.member_len : 80;
+            memcpy(mangled, e->u.path.type_name, tlen);
+            mangled[tlen] = '_';
+            mangled[tlen + 1] = '_';
+            memcpy(mangled + tlen + 2, e->u.path.member, mlen);
+            size_t flen = tlen + 2 + mlen;
+            const RsFn *fn = find_fn(ctx->mod, mangled, flen);
+            if (!fn) {
+                cf_micro_diag_error_at(e->span.line, e->span.col,
+                                       "undefined associated function '%.*s::%.*s'",
+                                       (int)e->u.path.type_len, e->u.path.type_name,
+                                       (int)e->u.path.member_len, e->u.path.member);
+            }
+            if (e->u.path.args.count != fn->param_count) {
+                cf_micro_diag_error_at(e->span.line, e->span.col,
+                                       "function '%.*s::%.*s' expects %zu argument(s), got %zu",
+                                       (int)e->u.path.type_len, e->u.path.type_name,
+                                       (int)e->u.path.member_len, e->u.path.member,
+                                       fn->param_count, e->u.path.args.count);
+            }
+            e->type = fn->ret_type;
+            e->struct_id = fn->ret_struct_id;
+        } else {
+            int eid = rs_find_enum(ctx->mod, e->u.path.type_name, e->u.path.type_len);
+            if (eid < 0) {
+                cf_micro_diag_error_at(e->span.line, e->span.col,
+                                       "unknown enum '%.*s'",
+                                       (int)e->u.path.type_len, e->u.path.type_name);
+            }
+            if (rs_find_enum_variant(&ctx->mod->enums[eid],
+                                     e->u.path.member, e->u.path.member_len) < 0) {
+                cf_micro_diag_error_at(e->span.line, e->span.col,
+                                       "enum '%.*s' has no variant '%.*s'",
+                                       (int)e->u.path.type_len, e->u.path.type_name,
+                                       (int)e->u.path.member_len, e->u.path.member);
+            }
+            e->type = RS_TY_ENUM;
+            e->struct_id = eid;
+        }
+        break;
+    }
+    case RS_EXPR_MATCH: {
+        check_expr(ctx, e->u.match_expr.subject);
+        RsTypeKind res_ty = RS_TY_INFER;
+        int res_sid = -1;
+        for (size_t i = 0; i < e->u.match_expr.arm_count; i++) {
+            RsMatchArm *arm = &e->u.match_expr.arms[i];
+            for (size_t j = 0; j < arm->pat_count; j++) {
+                RsMatchPat *pat = &arm->pats[j];
+                if (!pat->is_wildcard) {
+                    check_expr(ctx, pat->lo);
+                    if (pat->is_range) check_expr(ctx, pat->hi);
+                }
+            }
+            check_expr(ctx, arm->body);
+            if (res_ty == RS_TY_INFER) {
+                res_ty = arm->body->type;
+                res_sid = arm->body->struct_id;
+            }
+        }
+        e->type = res_ty == RS_TY_INFER ? RS_TY_VOID : res_ty;
+        e->struct_id = res_sid;
+        break;
+    }
     }
 }
 
@@ -193,18 +310,27 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
     case RS_STMT_LET: {
         RsTypeKind ty = s->u.let_s.type;
         int sid = s->u.let_s.struct_id;
+        RsTypeKind ety = s->u.let_s.elem_type;
+        int esid = s->u.let_s.elem_struct_id;
+        size_t alen = s->u.let_s.array_len;
         if (s->u.let_s.init) {
             check_expr(ctx, s->u.let_s.init);
             if (ty == RS_TY_INFER) {
                 ty = s->u.let_s.init->type;
                 sid = s->u.let_s.init->struct_id;
+                ety = s->u.let_s.init->elem_type;
+                esid = s->u.let_s.init->elem_struct_id;
+                alen = s->u.let_s.init->array_len;
             }
         }
         if (ty == RS_TY_INFER || ty == RS_TY_VOID) ty = RS_TY_I64;
         s->u.let_s.type = ty;
         s->u.let_s.struct_id = sid;
-        push_sym(ctx, s->u.let_s.name, s->u.let_s.name_len,
-                 s->u.let_s.is_mut, ty, sid, s->span);
+        s->u.let_s.elem_type = ety;
+        s->u.let_s.elem_struct_id = esid;
+        s->u.let_s.array_len = alen;
+        push_sym_full(ctx, s->u.let_s.name, s->u.let_s.name_len,
+                      s->u.let_s.is_mut, ty, sid, ety, esid, alen, s->span);
         break;
     }
     case RS_STMT_ASSIGN: {
@@ -233,6 +359,14 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
                                        (int)sd->name_len, sd->name,
                                        (int)s->u.assign_s.field_len, s->u.assign_s.field);
             }
+        }
+        if (s->u.assign_s.index) {
+            if (sym->type != RS_TY_ARRAY) {
+                cf_micro_diag_error_at(s->span.line, s->span.col,
+                                       "index assignment on non-array variable '%.*s'",
+                                       (int)s->u.assign_s.name_len, s->u.assign_s.name);
+            }
+            check_expr(ctx, s->u.assign_s.index);
         }
         check_expr(ctx, s->u.assign_s.value);
         break;

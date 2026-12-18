@@ -36,6 +36,9 @@ typedef enum {
     RS_TOK_FALSE,
     RS_TOK_AS,
     RS_TOK_STRUCT,
+    RS_TOK_ENUM,
+    RS_TOK_MATCH,
+    RS_TOK_IMPL,
     /* Punctuation & delimiters */
     RS_TOK_LPAREN,
     RS_TOK_RPAREN,
@@ -45,9 +48,11 @@ typedef enum {
     RS_TOK_RBRACKET,
     RS_TOK_COMMA,
     RS_TOK_COLON,
+    RS_TOK_COLONCOLON,
     RS_TOK_SEMI,
     RS_TOK_DOT,
     RS_TOK_ARROW,
+    RS_TOK_FATARROW,
     RS_TOK_DOTDOT,
     RS_TOK_DOTDOTEQ,
     RS_TOK_HASH,
@@ -101,7 +106,9 @@ typedef enum {
     RS_TY_USIZE,
     RS_TY_F32,
     RS_TY_F64,
-    RS_TY_STRUCT
+    RS_TY_STRUCT,
+    RS_TY_ENUM,
+    RS_TY_ARRAY
 } RsTypeKind;
 
 typedef struct {
@@ -151,7 +158,12 @@ typedef enum {
     RS_EXPR_PRINTLN,
     RS_EXPR_IF,
     RS_EXPR_STRUCT_LIT,
-    RS_EXPR_FIELD
+    RS_EXPR_FIELD,
+    RS_EXPR_ARRAY_LIT,
+    RS_EXPR_ARRAY_REPEAT,
+    RS_EXPR_INDEX,
+    RS_EXPR_PATH,
+    RS_EXPR_MATCH
 } RsExprKind;
 
 typedef enum {
@@ -204,11 +216,28 @@ typedef struct {
     RsSpan span;
 } RsFieldInit;
 
+typedef struct {
+    bool is_wildcard;
+    bool is_range;
+    RsExpr *lo;
+    RsExpr *hi;
+} RsMatchPat;
+
+typedef struct {
+    RsMatchPat *pats;
+    size_t pat_count;
+    RsExpr *body;
+    RsSpan span;
+} RsMatchArm;
+
 struct RsExpr {
     RsExprKind kind;
     RsSpan span;
     RsTypeKind type;
     int struct_id;
+    RsTypeKind elem_type;
+    int elem_struct_id;
+    size_t array_len;
     union {
         struct { uint64_t val; RsTypeKind suffix; } int_lit;
         struct { double val; RsTypeKind suffix; } float_lit;
@@ -233,6 +262,30 @@ struct RsExpr {
             const char *name;
             size_t name_len;
         } field;
+        struct {
+            RsExprList elems;
+        } array_lit;
+        struct {
+            RsExpr *val;
+            size_t count;
+        } array_repeat;
+        struct {
+            RsExpr *base;
+            RsExpr *index;
+        } index;
+        struct {
+            const char *type_name;
+            size_t type_len;
+            const char *member;
+            size_t member_len;
+            RsExprList args;
+            bool is_call;
+        } path;
+        struct {
+            RsExpr *subject;
+            RsMatchArm *arms;
+            size_t arm_count;
+        } match_expr;
     } u;
 };
 
@@ -274,6 +327,9 @@ struct RsStmt {
             bool is_mut;
             RsTypeKind type;
             int struct_id;
+            RsTypeKind elem_type;
+            int elem_struct_id;
+            size_t array_len;
             RsExpr *init;
         } let_s;
         struct {
@@ -281,6 +337,7 @@ struct RsStmt {
             size_t name_len;
             const char *field;
             size_t field_len;
+            RsExpr *index;
             RsAssignOp op;
             RsExpr *value;
         } assign_s;
@@ -360,10 +417,27 @@ typedef struct {
 } RsArena;
 
 typedef struct {
+    const char *name;
+    size_t name_len;
+    RsSpan span;
+} RsEnumVariant;
+
+typedef struct {
+    const char *name;
+    size_t name_len;
+    RsEnumVariant *variants;
+    size_t variant_count;
+    RsSpan span;
+} RsEnumDef;
+
+typedef struct {
     RsArena arena;
     RsStructDef *structs;
     size_t struct_count;
     size_t struct_cap;
+    RsEnumDef *enums;
+    size_t enum_count;
+    size_t enum_cap;
     RsFn *fns;
     size_t fn_count;
     size_t fn_cap;
@@ -386,6 +460,8 @@ const char *rs_type_to_c(RsTypeKind kind);
 const char *rs_type_name(RsTypeKind kind);
 RsTypeKind rs_parse_type_name(const char *s, size_t len);
 int rs_find_struct(const RsModule *mod, const char *name, size_t len);
+int rs_find_enum(const RsModule *mod, const char *name, size_t len);
+int rs_find_enum_variant(const RsEnumDef *ed, const char *name, size_t len);
 void rs_ast_dump(const RsModule *mod, MicroBuf *out);
 
 /* Lexer (lex.c) */

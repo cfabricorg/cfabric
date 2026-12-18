@@ -143,6 +143,9 @@ static void emit_type_c(const RsModule *mod, MicroBuf *out, RsTypeKind kind, int
     if (kind == RS_TY_STRUCT && struct_id >= 0 && (size_t)struct_id < mod->struct_count) {
         const RsStructDef *sd = &mod->structs[struct_id];
         mb_putn(out, sd->name, sd->name_len);
+    } else if (kind == RS_TY_ENUM && struct_id >= 0 && (size_t)struct_id < mod->enum_count) {
+        const RsEnumDef *ed = &mod->enums[struct_id];
+        mb_putn(out, ed->name, ed->name_len);
     } else {
         mb_puts(out, rs_type_to_c(kind));
     }
@@ -277,6 +280,90 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
         mb_putc(out, '.');
         mb_putn(out, e->u.field.name, e->u.field.name_len);
         break;
+    case RS_EXPR_ARRAY_LIT:
+        mb_puts(out, "{ ");
+        for (size_t i = 0; i < e->u.array_lit.elems.count; i++) {
+            if (i) mb_puts(out, ", ");
+            emit_expr(ctx, e->u.array_lit.elems.items[i]);
+        }
+        mb_puts(out, " }");
+        break;
+    case RS_EXPR_ARRAY_REPEAT:
+        mb_puts(out, "{ ");
+        for (size_t i = 0; i < e->u.array_repeat.count; i++) {
+            if (i) mb_puts(out, ", ");
+            emit_expr(ctx, e->u.array_repeat.val);
+        }
+        mb_puts(out, " }");
+        break;
+    case RS_EXPR_INDEX:
+        emit_expr(ctx, e->u.index.base);
+        mb_putc(out, '[');
+        emit_expr(ctx, e->u.index.index);
+        mb_putc(out, ']');
+        break;
+    case RS_EXPR_PATH:
+        if (e->u.path.is_call) {
+            mb_putn(out, e->u.path.type_name, e->u.path.type_len);
+            mb_puts(out, "__");
+            mb_putn(out, e->u.path.member, e->u.path.member_len);
+            mb_putc(out, '(');
+            for (size_t i = 0; i < e->u.path.args.count; i++) {
+                if (i) mb_puts(out, ", ");
+                emit_expr(ctx, e->u.path.args.items[i]);
+            }
+            mb_putc(out, ')');
+        } else {
+            mb_putn(out, e->u.path.type_name, e->u.path.type_len);
+            mb_putc(out, '_');
+            mb_putn(out, e->u.path.member, e->u.path.member_len);
+        }
+        break;
+    case RS_EXPR_MATCH: {
+        size_t n = e->u.match_expr.arm_count;
+        if (n == 0) { mb_putc(out, '0'); break; }
+        int opens = 0;
+        for (size_t i = 0; i < n; i++) {
+            const RsMatchArm *arm = &e->u.match_expr.arms[i];
+            bool has_wild = false;
+            for (size_t j = 0; j < arm->pat_count; j++) {
+                if (arm->pats[j].is_wildcard) has_wild = true;
+            }
+            if (has_wild || i + 1 == n) {
+                emit_expr(ctx, arm->body);
+                break;
+            }
+            mb_putc(out, '(');
+            opens++;
+            mb_putc(out, '(');
+            for (size_t j = 0; j < arm->pat_count; j++) {
+                if (j) mb_puts(out, " || ");
+                const RsMatchPat *pat = &arm->pats[j];
+                if (pat->is_range) {
+                    mb_puts(out, "((");
+                    emit_expr(ctx, e->u.match_expr.subject);
+                    mb_puts(out, " >= ");
+                    emit_expr(ctx, pat->lo);
+                    mb_puts(out, ") && (");
+                    emit_expr(ctx, e->u.match_expr.subject);
+                    mb_puts(out, " <= ");
+                    emit_expr(ctx, pat->hi);
+                    mb_puts(out, "))");
+                } else {
+                    mb_putc(out, '(');
+                    emit_expr(ctx, e->u.match_expr.subject);
+                    mb_puts(out, " == ");
+                    emit_expr(ctx, pat->lo);
+                    mb_putc(out, ')');
+                }
+            }
+            mb_puts(out, ") ? (");
+            emit_expr(ctx, arm->body);
+            mb_puts(out, ") : ");
+        }
+        for (int i = 0; i < opens; i++) mb_putc(out, ')');
+        break;
+    }
     }
 }
 
@@ -307,8 +394,13 @@ static void emit_stmt(RsEmitCtx *ctx, const RsStmt *s, int depth) {
                      s->u.let_s.name);
             out_name = name_buf;
         }
-        emit_type_c(ctx->mod, out, ty, s->u.let_s.struct_id);
-        mb_printf(out, " %s", out_name);
+        if (ty == RS_TY_ARRAY) {
+            emit_type_c(ctx->mod, out, s->u.let_s.elem_type, s->u.let_s.elem_struct_id);
+            mb_printf(out, " %s[%zu]", out_name, s->u.let_s.array_len);
+        } else {
+            emit_type_c(ctx->mod, out, ty, s->u.let_s.struct_id);
+            mb_printf(out, " %s", out_name);
+        }
         if (s->u.let_s.init) {
             mb_puts(out, " = ");
             emit_expr(ctx, s->u.let_s.init);
@@ -328,6 +420,10 @@ static void emit_stmt(RsEmitCtx *ctx, const RsStmt *s, int depth) {
         if (s->u.assign_s.field) {
             mb_putc(out, '.');
             mb_putn(out, s->u.assign_s.field, s->u.assign_s.field_len);
+        } else if (s->u.assign_s.index) {
+            mb_putc(out, '[');
+            emit_expr(ctx, s->u.assign_s.index);
+            mb_putc(out, ']');
         }
         mb_printf(out, " %s ", assign_op_c(s->u.assign_s.op));
         emit_expr(ctx, s->u.assign_s.value);
@@ -468,6 +564,19 @@ static void emit_fn_sig(const RsModule *mod, MicroBuf *out, const RsFn *fn) {
 
 void rs_emit_c(const RsModule *mod, MicroBuf *out) {
     mb_emit_prelude(out);
+
+    /* Enum definitions (C-style exact-width-compatible enums). */
+    for (size_t i = 0; i < mod->enum_count; i++) {
+        const RsEnumDef *ed = &mod->enums[i];
+        mb_puts(out, "typedef enum {\n");
+        for (size_t j = 0; j < ed->variant_count; j++) {
+            const RsEnumVariant *ev = &ed->variants[j];
+            mb_printf(out, "    %.*s_%.*s = %zu,\n",
+                      (int)ed->name_len, ed->name,
+                      (int)ev->name_len, ev->name, j);
+        }
+        mb_printf(out, "} %.*s;\n\n", (int)ed->name_len, ed->name);
+    }
 
     /* Struct definitions (exact-width fields for Verilog HLS). */
     for (size_t i = 0; i < mod->struct_count; i++) {

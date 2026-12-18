@@ -69,8 +69,30 @@ void rs_module_free(RsModule *mod) {
         c = next;
     }
     free(mod->structs);
+    free(mod->enums);
     free(mod->fns);
     memset(mod, 0, sizeof(*mod));
+}
+
+int rs_find_enum(const RsModule *mod, const char *name, size_t len) {
+    for (size_t i = 0; i < mod->enum_count; i++) {
+        const RsEnumDef *ed = &mod->enums[i];
+        if (ed->name_len == len && memcmp(ed->name, name, len) == 0) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+int rs_find_enum_variant(const RsEnumDef *ed, const char *name, size_t len) {
+    if (!ed) return -1;
+    for (size_t i = 0; i < ed->variant_count; i++) {
+        if (ed->variants[i].name_len == len &&
+            memcmp(ed->variants[i].name, name, len) == 0) {
+            return (int)i;
+        }
+    }
+    return -1;
 }
 
 int rs_find_struct(const RsModule *mod, const char *name, size_t len) {
@@ -138,6 +160,8 @@ const char *rs_type_name(RsTypeKind kind) {
     case RS_TY_F32:   return "f32";
     case RS_TY_F64:   return "f64";
     case RS_TY_STRUCT:return "struct";
+    case RS_TY_ENUM:  return "enum";
+    case RS_TY_ARRAY: return "array";
     case RS_TY_INFER:
     default:          return "_";
     }
@@ -241,6 +265,43 @@ static void dump_expr(const RsExpr *e, MicroBuf *out, int depth) {
         dump_expr(e->u.field.base, out, depth);
         mb_putc(out, '.');
         mb_putn(out, e->u.field.name, e->u.field.name_len);
+        break;
+    case RS_EXPR_ARRAY_LIT:
+        mb_putc(out, '[');
+        for (size_t i = 0; i < e->u.array_lit.elems.count; i++) {
+            if (i) mb_puts(out, ", ");
+            dump_expr(e->u.array_lit.elems.items[i], out, depth);
+        }
+        mb_putc(out, ']');
+        break;
+    case RS_EXPR_ARRAY_REPEAT:
+        mb_putc(out, '[');
+        dump_expr(e->u.array_repeat.val, out, depth);
+        mb_printf(out, "; %zu]", e->u.array_repeat.count);
+        break;
+    case RS_EXPR_INDEX:
+        dump_expr(e->u.index.base, out, depth);
+        mb_putc(out, '[');
+        dump_expr(e->u.index.index, out, depth);
+        mb_putc(out, ']');
+        break;
+    case RS_EXPR_PATH:
+        mb_putn(out, e->u.path.type_name, e->u.path.type_len);
+        mb_puts(out, "::");
+        mb_putn(out, e->u.path.member, e->u.path.member_len);
+        if (e->u.path.is_call) {
+            mb_putc(out, '(');
+            for (size_t i = 0; i < e->u.path.args.count; i++) {
+                if (i) mb_puts(out, ", ");
+                dump_expr(e->u.path.args.items[i], out, depth);
+            }
+            mb_putc(out, ')');
+        }
+        break;
+    case RS_EXPR_MATCH:
+        mb_puts(out, "match ");
+        dump_expr(e->u.match_expr.subject, out, depth);
+        mb_puts(out, " { ... }");
         break;
     }
 }

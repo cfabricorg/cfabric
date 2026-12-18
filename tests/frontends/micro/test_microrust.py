@@ -120,6 +120,72 @@ def test_diagnostics():
     )
     assert "no field 'z'" in err, f"expected unknown field diagnostic, got: {err!r}"
 
+    err = run_rs(
+        "enum Dir { Up, Down }\nfn main() -> i32 {\n    let d = Dir::Side;\n    0\n}\n",
+        expect_fail=True,
+    )
+    assert "no variant 'Side'" in err, f"expected unknown variant diagnostic, got: {err!r}"
+
+    err = run_rs(
+        "fn main() -> i32 {\n    let x: i32 = 5;\n    println!(\"{}\", x[0]);\n    0\n}\n",
+        expect_fail=True,
+    )
+    assert "non-array" in err, f"expected non-array index diagnostic, got: {err!r}"
+
+
+def test_tier3a_features():
+    # Fixed-size arrays, repeat init [0; 4], indexing, mutation
+    run_rs(
+        """
+        fn main() -> i32 {
+            let a: [i32; 4] = [10, 20, 30, 40];
+            let mut b = [0; 4];
+            let mut sum: i32 = 0;
+            for i in 0..4 {
+                b[i] = a[i] + 1;
+                sum += b[i];
+            }
+            println!("{}", sum);
+            0
+        }
+        """,
+        expect_out="104",
+    )
+
+    # C-style enum + match (variants, |, ..=, _) + impl associated fn
+    run_rs(
+        """
+        enum Dir { North, East, South, West }
+        struct Vec2 { x: i32, y: i32 }
+        impl Vec2 {
+            fn make(x: i32, y: i32) -> Vec2 {
+                Vec2 { x: x, y: y }
+            }
+            fn score(v: Vec2, d: Dir) -> i32 {
+                match d {
+                    Dir::North | Dir::South => v.y,
+                    Dir::East => v.x + 1,
+                    _ => v.x - 1,
+                }
+            }
+        }
+        fn classify(n: i32) -> i32 {
+            match n {
+                0..=5 => 10,
+                6 | 7 => 20,
+                _ => 30,
+            }
+        }
+        fn main() -> i32 {
+            let v: Vec2 = Vec2::make(10, 5);
+            let r: i32 = Vec2::score(v, Dir::East) + classify(4) + classify(7);
+            println!("{}", r);
+            0
+        }
+        """,
+        expect_out="41",
+    )
+
 
 def test_tier2_features():
     # Lexical shadowing + inner block scope + constant folding (incl. if true)
@@ -191,9 +257,10 @@ def main():
     test_examples()
     test_core_language()
     test_tier2_features()
+    test_tier3a_features()
     test_diagnostics()
     test_verilog()
-    print("microrust Tier 1+2: all tests passed")
+    print("microrust Tier 1+2+3A: all tests passed")
 
 
 if __name__ == "__main__":

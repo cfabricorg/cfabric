@@ -119,6 +119,38 @@ static RsExpr *fold_expr(RsExpr *e) {
     case RS_EXPR_FIELD:
         e->u.field.base = fold_expr(e->u.field.base);
         return e;
+    case RS_EXPR_ARRAY_LIT:
+        for (size_t i = 0; i < e->u.array_lit.elems.count; i++) {
+            e->u.array_lit.elems.items[i] = fold_expr(e->u.array_lit.elems.items[i]);
+        }
+        return e;
+    case RS_EXPR_ARRAY_REPEAT:
+        e->u.array_repeat.val = fold_expr(e->u.array_repeat.val);
+        return e;
+    case RS_EXPR_INDEX:
+        e->u.index.base = fold_expr(e->u.index.base);
+        e->u.index.index = fold_expr(e->u.index.index);
+        return e;
+    case RS_EXPR_PATH:
+        if (e->u.path.is_call) {
+            for (size_t i = 0; i < e->u.path.args.count; i++) {
+                e->u.path.args.items[i] = fold_expr(e->u.path.args.items[i]);
+            }
+        }
+        return e;
+    case RS_EXPR_MATCH:
+        e->u.match_expr.subject = fold_expr(e->u.match_expr.subject);
+        for (size_t i = 0; i < e->u.match_expr.arm_count; i++) {
+            RsMatchArm *arm = &e->u.match_expr.arms[i];
+            for (size_t j = 0; j < arm->pat_count; j++) {
+                if (!arm->pats[j].is_wildcard) {
+                    arm->pats[j].lo = fold_expr(arm->pats[j].lo);
+                    if (arm->pats[j].is_range) arm->pats[j].hi = fold_expr(arm->pats[j].hi);
+                }
+            }
+            arm->body = fold_expr(arm->body);
+        }
+        return e;
     default:
         return e;
     }

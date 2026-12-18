@@ -83,11 +83,14 @@ static RsTokKind lex_keyword(const char *s, size_t len) {
         if (memcmp(s, "else", 4) == 0) return RS_TOK_ELSE;
         if (memcmp(s, "loop", 4) == 0) return RS_TOK_LOOP;
         if (memcmp(s, "true", 4) == 0) return RS_TOK_TRUE;
+        if (memcmp(s, "enum", 4) == 0) return RS_TOK_ENUM;
+        if (memcmp(s, "impl", 4) == 0) return RS_TOK_IMPL;
         break;
     case 5:
         if (memcmp(s, "while", 5) == 0) return RS_TOK_WHILE;
         if (memcmp(s, "break", 5) == 0) return RS_TOK_BREAK;
         if (memcmp(s, "false", 5) == 0) return RS_TOK_FALSE;
+        if (memcmp(s, "match", 5) == 0) return RS_TOK_MATCH;
         break;
     case 6:
         if (memcmp(s, "return", 6) == 0) return RS_TOK_RETURN;
@@ -240,7 +243,10 @@ void rs_lex_next(RsLexer *lex) {
     case '[': tok.kind = RS_TOK_LBRACKET; break;
     case ']': tok.kind = RS_TOK_RBRACKET; break;
     case ',': tok.kind = RS_TOK_COMMA; break;
-    case ':': tok.kind = RS_TOK_COLON; break;
+    case ':':
+        if (n == ':') { lex_advance(lex); tok.kind = RS_TOK_COLONCOLON; }
+        else tok.kind = RS_TOK_COLON;
+        break;
     case ';': tok.kind = RS_TOK_SEMI; break;
     case '#': tok.kind = RS_TOK_HASH; break;
     case '~': tok.kind = RS_TOK_TILDE; break;
@@ -276,6 +282,7 @@ void rs_lex_next(RsLexer *lex) {
         break;
     case '=':
         if (n == '=') { lex_advance(lex); tok.kind = RS_TOK_EQEQ; }
+        else if (n == '>') { lex_advance(lex); tok.kind = RS_TOK_FATARROW; }
         else tok.kind = RS_TOK_EQ;
         break;
     case '!':
@@ -345,6 +352,9 @@ const char *rs_tok_name(RsTokKind kind) {
     case RS_TOK_FALSE: return "'false'";
     case RS_TOK_AS: return "'as'";
     case RS_TOK_STRUCT: return "'struct'";
+    case RS_TOK_ENUM: return "'enum'";
+    case RS_TOK_MATCH: return "'match'";
+    case RS_TOK_IMPL: return "'impl'";
     case RS_TOK_LPAREN: return "'('";
     case RS_TOK_RPAREN: return "')'";
     case RS_TOK_LBRACE: return "'{'";
@@ -353,9 +363,11 @@ const char *rs_tok_name(RsTokKind kind) {
     case RS_TOK_RBRACKET: return "']'";
     case RS_TOK_COMMA: return "','";
     case RS_TOK_COLON: return "':'";
+    case RS_TOK_COLONCOLON: return "'::'";
     case RS_TOK_SEMI: return "';'";
     case RS_TOK_DOT: return "'.'";
     case RS_TOK_ARROW: return "'->'";
+    case RS_TOK_FATARROW: return "'=>'";
     case RS_TOK_DOTDOT: return "'..'";
     case RS_TOK_DOTDOTEQ: return "'..='";
     case RS_TOK_HASH: return "'#'";
