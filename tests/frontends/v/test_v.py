@@ -4013,7 +4013,10 @@ fn main() {
             "    return a + 2*b + 3*c + 4*d + 5*e + 6*f + 7*g + 8*h + 9*i + 10*j + 11*k;\n"
             "}\n"
         )
-        (root / "typed.h").write_text("#define sum11(...) (-1)\n#define header_only(x) ((x) + 1)\n")
+        (root / "typed.h").write_text(
+            "#define sum11(...) (-1)\n#define header_only(x) ((x) + 1)\n"
+            "typedef struct { int value; } Box;\n#define BOX_VALUE(box) ((box)->value)\n"
+        )
         main = root / "typed.v"
         main.write_text("""
 fn C.borrow_word() &u16
@@ -4031,12 +4034,14 @@ fn C.sum11(int, int, int, int, int, int, int, int, int, int, int) int
 @[c_extern]
 fn C.sum11(int, int, int, int, int, int, int, int, int, int, int) int
 fn C.header_only(int) int
+fn C.BOX_VALUE(&C.Box) int
 
 const big_negative = i64(-9_000_000_000)
 
 fn main() {
     assert C.read_word(C.borrow_word()) == 42
     assert C.read_box(C.borrow_box()) == 42
+    assert C.BOX_VALUE(C.borrow_box()) == 42
     wide := C.wide_delta(C.WideWord(big_negative))
     assert wide == i64(-8_999_999_975)
     assert wide < -1 && wide - 25 == big_negative

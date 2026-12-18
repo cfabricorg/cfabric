@@ -11830,26 +11830,40 @@ static void mark_referenced_foreign_calls(void) {
     }
 }
 
+static void collect_header_call(const VProgram *program, const VForeign *function, uint16_t external,
+                                const uint16_t *callbacks) {
+    uint16_t file = function->header_file - 1;
+    check_header_bridge(program, file, function->line);
+    VBridgeArgument arguments[MAX_CALL_ARGS] = {0};
+    for (uint8_t i = 0; i < function->count; i++) {
+        if (callbacks && callbacks[i]) {
+            arguments[i].name = foreign_by_id(callbacks[i] - 1)->name;
+            continue;
+        }
+        /* Macros such as FD_SET dereference their arguments directly.
+         * Restore the declared C typedef at the call site after ABI lowering. */
+        VType param = underlying(foreign_params.data[function->param_offset + i]);
+        if (!pointer_type(param)) continue;
+        const VPointerType *pointer = &pointer_types.data[param - VT_POINTER_BASE];
+        if (pointer->depth == 1 && pointer->c_typedef)
+            arguments[i] = (VBridgeArgument){cf_str_cstr(pointer->name + 3), true}; /* &C. */
+    }
+    v_use_header_bridge(file, external, function->name, function->constant, function->address,
+                        arguments, function->line);
+}
+
 static void collect_c_header_bridges(const VProgram *program) {
     mark_referenced_foreign_calls();
     for (unsigned i = 0; i < foreign_count; i++) {
         const VForeign *function = &foreign_functions[i];
         if (!function->header_file || !referenced_foreign_calls[function->id]) continue;
-        uint16_t file = function->header_file - 1;
-        check_header_bridge(program, file, function->line);
-        v_use_header_bridge(file, function->id, function->name, function->constant, function->address, function->line);
+        collect_header_call(program, function, function->id, NULL);
     }
     for (size_t i = 0; i < bound_header_calls.count; i++) {
         const VBoundHeaderCall *binding = &bound_header_calls.data[i];
         if (!referenced_foreign_calls[binding->external]) continue;
         const VForeign *function = foreign_by_id(binding->original);
-        uint16_t file = function->header_file - 1;
-        CfStr arguments[MAX_CALL_ARGS] = {0};
-        for (uint8_t j = 0; j < function->count; j++) {
-            if (binding->callbacks[j]) arguments[j] = foreign_by_id(binding->callbacks[j] - 1)->name;
-        }
-        check_header_bridge(program, file, function->line);
-        v_use_bound_header_bridge(file, binding->external, function->name, arguments, function->line);
+        collect_header_call(program, function, binding->external, binding->callbacks);
     }
     for (size_t i = 0; i < globals.count; i++) {
         const VGlobal *global = &globals.data[i];

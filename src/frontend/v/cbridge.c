@@ -22,7 +22,7 @@ typedef struct {
 typedef struct {
     char name[CF_IDENT_SIZE];
     char initializer[CF_IDENT_SIZE];
-    char (*arguments)[CF_IDENT_SIZE];
+    char (*arguments)[CF_IDENT_SIZE + 16]; /* Callback name or ((typedef *)aN). */
     uint16_t external, file;
     bool constant, address, c_typedef;
 } VBridge;
@@ -100,19 +100,21 @@ void v_group_header_bridges(const VProgram *program) {
     }
 }
 
-void v_use_header_bridge(uint16_t file, uint16_t external, CfStr name, bool constant, bool address, int line) {
+void v_use_header_bridge(uint16_t file, uint16_t external, CfStr name, bool constant, bool address,
+                         const VBridgeArgument *arguments, int line) {
     VBridge *bridge = add_bridge(file, external, name, line);
     bridge->constant = constant;
     bridge->address = address;
-}
-
-void v_use_bound_header_bridge(uint16_t file, uint16_t external, CfStr name, const CfStr *arguments, int line) {
-    VBridge *bridge = add_bridge(file, external, name, line);
     uint8_t count = g_cf.externs[external].num_params;
-    bridge->arguments = calloc(count, sizeof(*bridge->arguments));
-    if (!bridge->arguments) cf_die(line, "V: cannot allocate bound C callback arguments");
-    for (uint8_t i = 0; i < count; i++)
-        if (arguments[i].len) cf_str_terminate(bridge->arguments[i], arguments[i]);
+    for (uint8_t i = 0; i < count; i++) {
+        if (!arguments[i].name.len) continue;
+        if (!bridge->arguments) bridge->arguments = calloc(count, sizeof(*bridge->arguments));
+        if (!bridge->arguments) cf_die(line, "V: cannot allocate C bridge arguments");
+        if (arguments[i].typedef_pointer)
+            snprintf(bridge->arguments[i], sizeof(*bridge->arguments), "((%.*s *)a%u)",
+                     CF_STR_FMT(arguments[i].name), i);
+        else cf_str_terminate(bridge->arguments[i], arguments[i].name);
+    }
 }
 
 void v_use_c_global(uint16_t file, uint16_t external, CfStr type, CfStr initializer, bool c_typedef, int line) {
@@ -366,7 +368,8 @@ static bool write_insert(FILE *out, const char *path) {
 static void standard_headers(FILE *out) {
     /* V's hosted C preamble exposes these standard declarations. */
     fputs("#include <stdint.h>\n#include <signal.h>\n"
-          "#ifndef _WIN32\n#include <termios.h>\n#include <unistd.h>\n#include <sys/stat.h>\n"
+          "#ifndef _WIN32\n#include <pthread.h>\n#include <sys/select.h>\n"
+          "#include <termios.h>\n#include <unistd.h>\n#include <sys/stat.h>\n"
           "#include <sys/socket.h>\n#include <netdb.h>\n#include <arpa/inet.h>\n#endif\n", out);
 }
 
@@ -400,7 +403,7 @@ bool v_write_header_bridges(FILE *out, size_t unit) {
     standard_headers(out);
     for (size_t i = 0; i < bridges.count; i++) {
         if (file_modules[bridges.data[i].file] != module || !bridges.data[i].initializer[0]) continue;
-        fputs("#ifdef _WIN32\n#include <windows.h>\n#else\n#include <pthread.h>\n#endif\n", out);
+        fputs("#ifdef _WIN32\n#include <windows.h>\n#endif\n", out);
         break;
     }
     if (!write_directives(out, module, true)) return false;
