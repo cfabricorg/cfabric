@@ -296,6 +296,8 @@ struct RsExpr {
         struct {
             RsExpr *base;
             RsExpr *index;
+            RsExpr *hi;
+            bool is_range;
         } index;
         struct {
             const char *type_name;
@@ -327,6 +329,7 @@ struct RsExpr {
         } tuple_index;
         struct {
             RsExpr *expr;
+            bool is_mut;
         } borrow;
         struct {
             RsExpr *expr;
@@ -528,6 +531,7 @@ typedef struct {
 typedef struct {
     RsTypeKind elem_type;
     int elem_struct_id;
+    bool is_mut;
 } RsSliceDef;
 
 typedef struct {

@@ -200,6 +200,7 @@ static void borrow_expr(RsBorrowCtx *ctx, const RsExpr *e, bool consume) {
     case RS_EXPR_INDEX:
         borrow_expr(ctx, e->u.index.base, false);
         borrow_expr(ctx, e->u.index.index, false);
+        borrow_expr(ctx, e->u.index.hi, false);
         break;
     case RS_EXPR_PATH:
         if (e->u.path.is_call) {

@@ -320,7 +320,24 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
         mb_puts(out, " }");
         break;
     case RS_EXPR_INDEX:
-        if (e->u.index.base->type == RS_TY_SLICE) {
+        if (e->u.index.is_range) {
+            mb_printf(out, "((RsSlice%d){ .ptr = (", e->struct_id);
+            emit_expr(ctx, e->u.index.base);
+            mb_puts(out, e->u.index.base->type == RS_TY_SLICE ? ".ptr + (" : " + (");
+            if (e->u.index.index) emit_expr(ctx, e->u.index.index); else mb_putc(out, '0');
+            mb_puts(out, ")), .len = (size_t)((");
+            if (e->u.index.hi) {
+                emit_expr(ctx, e->u.index.hi);
+            } else if (e->u.index.base->type == RS_TY_SLICE) {
+                emit_expr(ctx, e->u.index.base);
+                mb_puts(out, ".len");
+            } else {
+                mb_printf(out, "%zu", e->u.index.base->array_len);
+            }
+            mb_puts(out, ") - (");
+            if (e->u.index.index) emit_expr(ctx, e->u.index.index); else mb_putc(out, '0');
+            mb_puts(out, ")) })");
+        } else if (e->u.index.base->type == RS_TY_SLICE) {
             mb_putc(out, '(');
             emit_expr(ctx, e->u.index.base);
             mb_puts(out, ".ptr)[");
@@ -693,12 +710,16 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
             emit_expr(ctx, e->u.borrow.expr);
         }
         break;
-    case RS_EXPR_BSTR:
-        mb_printf(out, "((RsSlice%d){ .ptr = (const uint8_t *)\"%.*s\", .len = %zu })",
+    case RS_EXPR_BSTR: {
+        bool is_mut_sl = (e->struct_id >= 0 && (size_t)e->struct_id < ctx->mod->slice_count &&
+                          ctx->mod->slices[e->struct_id].is_mut);
+        mb_printf(out, "((RsSlice%d){ .ptr = (%suint8_t *)\"%.*s\", .len = %zu })",
                   e->struct_id,
+                  is_mut_sl ? "" : "const ",
                   (int)e->u.bstr_lit.len, e->u.bstr_lit.ptr,
                   e->u.bstr_lit.byte_len);
         break;
+    }
     case RS_EXPR_TRY:
         /* Handled directly in RS_STMT_LET; fallback emits inner expr. */
         emit_expr(ctx, e->u.try_expr.expr);
@@ -851,7 +872,8 @@ static void emit_stmt(RsEmitCtx *ctx, const RsStmt *s, int depth) {
             mb_putn(out, s->u.assign_s.field, s->u.assign_s.field_len);
         }
         if (s->u.assign_s.index) {
-            mb_putc(out, '[');
+            const RsLocal *l = find_local(ctx, s->u.assign_s.name, s->u.assign_s.name_len);
+            mb_puts(out, (!s->u.assign_s.field && l && l->type == RS_TY_SLICE) ? ".ptr[" : "[");
             emit_expr(ctx, s->u.assign_s.index);
             mb_putc(out, ']');
         }
@@ -1245,7 +1267,7 @@ void rs_emit_c(const RsModule *mod, MicroBuf *out) {
     /* Slice fat-pointer struct definitions. */
     for (size_t i = 0; i < mod->slice_count; i++) {
         const RsSliceDef *sd = &mod->slices[i];
-        mb_puts(out, "typedef struct { const ");
+        mb_printf(out, "typedef struct { %s", sd->is_mut ? "" : "const ");
         emit_type_c(mod, out, sd->elem_type, sd->elem_struct_id);
         mb_printf(out, " *ptr; size_t len; } RsSlice%zu;\n", i);
     }

@@ -1043,6 +1043,33 @@ def test_tier15_features():
     )
 
 
+def test_tier16_mut_slices():
+    # &mut [T] slices, indexed mutation s[i] = v, and sub-slicing &arr[lo..hi]
+    run_rs(
+        """
+        fn reverse_slice(s: &mut [i32]) {
+            let mut l: usize = 0;
+            let mut r: usize = s.len();
+            while l + 1 < r {
+                r -= 1;
+                let tmp: i32 = s[l];
+                s[l] = s[r];
+                s[r] = tmp;
+                l += 1;
+            }
+        }
+        fn main() -> i32 {
+            let mut arr: [i32; 5] = [1, 10, 20, 12, 99];
+            reverse_slice(&mut arr[1..4]);
+            let win: &[i32] = &arr[1..4];
+            println!("{}", win[0] + win[1] + win[2]);
+            0
+        }
+        """,
+        expect_out="42",
+    )
+
+
 def main():
     test_examples()
     test_core_language()
@@ -1057,9 +1084,10 @@ def main():
     test_tier12_13_drop_labels_macros()
     test_tier14_features()
     test_tier15_features()
+    test_tier16_mut_slices()
     test_diagnostics()
     test_verilog()
-    print("microrust/rust Tiers 1-15: all tests passed")
+    print("microrust/rust Tiers 1-16: all tests passed")
 
 
 if __name__ == "__main__":

@@ -232,13 +232,21 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         break;
     case RS_EXPR_INDEX:
         check_expr(ctx, e->u.index.base);
-        check_expr(ctx, e->u.index.index);
+        if (e->u.index.index) check_expr(ctx, e->u.index.index);
+        if (e->u.index.hi) check_expr(ctx, e->u.index.hi);
         if (e->u.index.base->type != RS_TY_ARRAY && e->u.index.base->type != RS_TY_SLICE) {
             cf_micro_diag_error_at(e->span.line, e->span.col,
                                    "indexing non-array/slice value");
         }
-        e->type = e->u.index.base->elem_type;
-        e->struct_id = e->u.index.base->elem_struct_id;
+        if (e->u.index.is_range) {
+            e->type = RS_TY_SLICE;
+            e->elem_type = e->u.index.base->elem_type;
+            e->elem_struct_id = e->u.index.base->elem_struct_id;
+            e->struct_id = rs_intern_slice((RsModule *)ctx->mod, e->elem_type, e->elem_struct_id);
+        } else {
+            e->type = e->u.index.base->elem_type;
+            e->struct_id = e->u.index.base->elem_struct_id;
+        }
         break;
     case RS_EXPR_PATH: {
         int eid = rs_find_enum(ctx->mod, e->u.path.type_name, e->u.path.type_len);
@@ -579,11 +587,13 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             e->elem_struct_id = e->u.borrow.expr->elem_struct_id;
             e->array_len = e->u.borrow.expr->array_len;
             e->struct_id = rs_intern_slice((RsModule *)ctx->mod, e->elem_type, e->elem_struct_id);
+            if (e->u.borrow.is_mut) ((RsModule *)ctx->mod)->slices[e->struct_id].is_mut = true;
         } else if (e->u.borrow.expr->type == RS_TY_SLICE) {
             e->type = RS_TY_SLICE;
             e->elem_type = e->u.borrow.expr->elem_type;
             e->elem_struct_id = e->u.borrow.expr->elem_struct_id;
             e->struct_id = e->u.borrow.expr->struct_id;
+            if (e->u.borrow.is_mut) ((RsModule *)ctx->mod)->slices[e->struct_id].is_mut = true;
         } else {
             cf_micro_diag_error_at(e->span.line, e->span.col,
                                    "borrow '&' is currently supported for arrays/slices");
@@ -675,7 +685,11 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
                                    (int)s->u.assign_s.name_len, s->u.assign_s.name);
         }
         if (s->u.assign_s.field || s->u.assign_s.index || s->u.assign_s.op != RS_ASSIGN_EQ) {
-            if (!sym->is_mut) {
+            bool is_mut_slice_idx = (s->u.assign_s.index && !s->u.assign_s.field &&
+                                     sym->type == RS_TY_SLICE && sym->struct_id >= 0 &&
+                                     (size_t)sym->struct_id < ctx->mod->slice_count &&
+                                     ctx->mod->slices[sym->struct_id].is_mut);
+            if (!sym->is_mut && !is_mut_slice_idx) {
                 cf_micro_diag_error_at(s->span.line, s->span.col,
                                        "cannot assign to immutable variable '%.*s'",
                                        (int)s->u.assign_s.name_len, s->u.assign_s.name);
@@ -705,9 +719,9 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
                                            "index assignment on non-array field '%.*s'",
                                            (int)s->u.assign_s.field_len, s->u.assign_s.field);
                 }
-            } else if (sym->type != RS_TY_ARRAY) {
+            } else if (sym->type != RS_TY_ARRAY && sym->type != RS_TY_SLICE) {
                 cf_micro_diag_error_at(s->span.line, s->span.col,
-                                       "index assignment on non-array variable '%.*s'",
+                                       "index assignment on non-array/slice variable '%.*s'",
                                        (int)s->u.assign_s.name_len, s->u.assign_s.name);
             }
             check_expr(ctx, s->u.assign_s.index);

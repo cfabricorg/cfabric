@@ -100,7 +100,7 @@ int rs_intern_slice(RsModule *mod, RsTypeKind elem_type, int elem_struct_id) {
         mod->slice_cap = ncap;
     }
     int id = (int)mod->slice_count;
-    mod->slices[mod->slice_count++] = (RsSliceDef){ elem_type, elem_struct_id };
+    mod->slices[mod->slice_count++] = (RsSliceDef){ elem_type, elem_struct_id, false };
     return id;
 }
 

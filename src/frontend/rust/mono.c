@@ -132,6 +132,7 @@ static RsExpr *clone_expr(RsArena *arena, const RsExpr *e) {
     case RS_EXPR_INDEX:
         d->u.index.base = clone_expr(arena, e->u.index.base);
         d->u.index.index = clone_expr(arena, e->u.index.index);
+        d->u.index.hi = clone_expr(arena, e->u.index.hi);
         break;
     case RS_EXPR_PATH:
         if (e->u.path.is_call) {
@@ -398,7 +399,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
             mono_expr(ctx, e->u.array_lit.elems.items[i]);
         break;
     case RS_EXPR_ARRAY_REPEAT: mono_expr(ctx, e->u.array_repeat.val); break;
-    case RS_EXPR_INDEX: mono_expr(ctx, e->u.index.base); mono_expr(ctx, e->u.index.index); break;
+    case RS_EXPR_INDEX: mono_expr(ctx, e->u.index.base); mono_expr(ctx, e->u.index.index); mono_expr(ctx, e->u.index.hi); break;
     case RS_EXPR_PATH:
         if (e->u.path.is_call) {
             for (size_t i = 0; i < e->u.path.args.count; i++) mono_expr(ctx, e->u.path.args.items[i]);

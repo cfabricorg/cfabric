@@ -177,6 +177,7 @@ static RsExpr *fold_expr(RsFoldCtx *ctx, RsExpr *e) {
     case RS_EXPR_INDEX:
         e->u.index.base = fold_expr(ctx, e->u.index.base);
         e->u.index.index = fold_expr(ctx, e->u.index.index);
+        e->u.index.hi = fold_expr(ctx, e->u.index.hi);
         return e;
     case RS_EXPR_PATH:
         if (e->u.path.is_call) {

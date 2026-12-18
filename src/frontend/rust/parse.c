@@ -217,13 +217,16 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
         return RS_TY_TUPLE;
     }
     if (match(p, RS_TOK_AMP)) {
+        bool is_mut_slice = match(p, RS_TOK_MUT);
         if (match(p, RS_TOK_LBRACKET)) {
             int esid = -1;
             RsTypeKind ety = parse_type_full(p, &esid, NULL, NULL, NULL);
             expect(p, RS_TOK_RBRACKET);
             if (out_elem_type) *out_elem_type = ety;
             if (out_elem_sid) *out_elem_sid = esid;
-            if (out_struct_id) *out_struct_id = rs_intern_slice(p->mod, ety, esid);
+            int sl_id = rs_intern_slice(p->mod, ety, esid);
+            if (is_mut_slice) p->mod->slices[sl_id].is_mut = true;
+            if (out_struct_id) *out_struct_id = sl_id;
             return RS_TY_SLICE;
         }
         cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
@@ -1000,11 +1003,24 @@ static RsExpr *parse_postfix(RsParser *p) {
             }
         } else if (match(p, RS_TOK_LBRACKET)) {
             RsSpan ispan = cur(p)->span;
-            RsExpr *idx = parse_expr(p);
+            RsExpr *lo = NULL, *hi = NULL;
+            bool is_range = false;
+            if (match(p, RS_TOK_DOTDOT)) {
+                is_range = true;
+                if (cur(p)->kind != RS_TOK_RBRACKET) hi = parse_expr(p);
+            } else {
+                lo = parse_expr(p);
+                if (match(p, RS_TOK_DOTDOT)) {
+                    is_range = true;
+                    if (cur(p)->kind != RS_TOK_RBRACKET) hi = parse_expr(p);
+                }
+            }
             expect(p, RS_TOK_RBRACKET);
             RsExpr *ie = rs_new_expr(&p->mod->arena, RS_EXPR_INDEX, ispan);
             ie->u.index.base = e;
-            ie->u.index.index = idx;
+            ie->u.index.index = lo;
+            ie->u.index.hi = hi;
+            ie->u.index.is_range = is_range;
             ie->struct_id = -1;
             e = ie;
         } else if (match(p, RS_TOK_QUESTION)) {
@@ -1024,8 +1040,10 @@ static RsExpr *parse_unary(RsParser *p) {
     RsTok tok = *cur(p);
     if (tok.kind == RS_TOK_AMP) {
         advance(p);
+        bool is_mut = match(p, RS_TOK_MUT);
         RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_BORROW, tok.span);
         e->struct_id = -1;
+        e->u.borrow.is_mut = is_mut;
         e->u.borrow.expr = parse_unary(p);
         return e;
     }
