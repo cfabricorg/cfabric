@@ -63,6 +63,9 @@ static const char *wrn_builtin_class_c(int id) {
     }
     return "wrn_builtin_object";
 }
+static const char *wrn_sfield_c(WrnCodegen *g, WClass *c, int slot) {
+    return wrng_fmt(g->arena, "wrn_sf_%d_%d", c->id, slot);
+}
 static const char *wrn_fn_c(WrnCodegen *g, WMethod *m) {
     return wrng_fmt(g->arena, "wrn_fn_%d", m->id);
 }
@@ -721,6 +724,12 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    f->result = value;\n"
         "    void *next = cfrt_fiber_yield((void *)&f->result);\n"
         "    return next ? *(WrnVal *)next : wrn_null();\n"
+        "}\n"
+        "static WrnVal wrn_fiber_abort(WrnVal arg) {\n"
+        "    if (arg.tag == WRV_NULL) return wrn_class_val(&wrn_builtin_fiber);\n"
+        "    if (arg.tag == WRV_STR) wrn_fail(arg.u.str->chars);\n"
+        "    wrn_fail(\"[error object]\");\n"
+        "    return wrn_null();\n"
         "}\n\n"
         "static WrnVal wrn_field_get(WrnVal self, int slot) {\n"
         "    if (self.tag != WRV_OBJ || !self.u.obj) wrn_fail(\"field access on a non-instance\");\n"
@@ -1451,7 +1460,11 @@ static void wrn_emit_expr(WrnCodegen *g, WExpr *e) {
             else mb_puts(g->out, "self");
             break;
         case WE_FIELD:
-            mb_printf(g->out, "wrn_field_get(self, %d)", e->field->slot);
+            if (e->static_field_owner)
+                mb_puts(g->out, wrn_sfield_c(g, e->static_field_owner,
+                                             e->static_field_slot));
+            else
+                mb_printf(g->out, "wrn_field_get(self, %d)", e->field->slot);
             break;
         case WE_FN: {
             WClosure *cl = e->as.fn;
@@ -1637,6 +1650,18 @@ static void wrn_emit_expr(WrnCodegen *g, WExpr *e) {
                         wrn_temp_ref(g, vt);
                     }
                 }
+            } else if (target->static_field_owner) {
+                const char *sf = wrn_sfield_c(g, target->static_field_owner,
+                                              target->static_field_slot);
+                mb_printf(g->out, "(%s = ", sf);
+                if (compound) {
+                    mb_printf(g->out, "%s(%s, ", wrn_binop_fn(op), sf);
+                    wrn_temp_ref(g, vt);
+                    mb_putc(g->out, ')');
+                } else {
+                    wrn_temp_ref(g, vt);
+                }
+                mb_putc(g->out, ')');
             } else {
                 mb_printf(g->out, "wrn_field_set(self, %d, ", target->field->slot);
                 if (compound) {
@@ -1741,6 +1766,12 @@ static void wrn_emit_expr(WrnCodegen *g, WExpr *e) {
                     int at = wrn_emit_temp_assign(g, e->as.call.args[0]);
                     mb_printf(g->out, ", wrn_fiber_yield(wrn_t%d))", at);
                 }
+                break;
+            }
+            if (e->call_kind == WCALL_FIBER_ABORT) {
+                mb_putc(g->out, '(');
+                int at = wrn_emit_temp_assign(g, e->as.call.args[0]);
+                mb_printf(g->out, ", wrn_fiber_abort(wrn_t%d))", at);
                 break;
             }
             if (e->call_kind == WCALL_PRINT || e->call_kind == WCALL_WRITE) {
@@ -2584,10 +2615,18 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
     for (int i = 0; i < info->nglobals; i++) {
         mb_printf(out, "static WrnVal %s;\n", wrn_local_c(&g, info->globals[i]));
     }
+    for (int i = 0; i < program->nclasses; i++) {
+        WClass *c = program->classes[i];
+        for (int k = 0; k < c->nsfields; k++)
+            mb_printf(out, "static WrnVal %s;\n", wrn_sfield_c(&g, c, k));
+    }
     for (int i = 0; i < g.nlits; i++) {
         mb_printf(out, "static WrnVal wrn_lit%d;\n", i);
     }
-    int wrn_nroots = info->nglobals + g.nlits;
+    int wrn_nsfields = 0;
+    for (int i = 0; i < program->nclasses; i++)
+        wrn_nsfields += program->classes[i]->nsfields;
+    int wrn_nroots = info->nglobals + g.nlits + wrn_nsfields;
     if (wrn_nroots > 0) {
         mb_puts(out, "static WrnVal *wrn_global_roots[] = {");
         int wrn_rn = 0;
@@ -2598,6 +2637,13 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
         for (int i = 0; i < g.nlits; i++) {
             if (wrn_rn++) mb_puts(out, ", ");
             mb_printf(out, "&wrn_lit%d", i);
+        }
+        for (int i = 0; i < program->nclasses; i++) {
+            WClass *c = program->classes[i];
+            for (int k = 0; k < c->nsfields; k++) {
+                if (wrn_rn++) mb_puts(out, ", ");
+                mb_printf(out, "&%s", wrn_sfield_c(&g, c, k));
+            }
         }
         mb_puts(out, "};\n");
     }

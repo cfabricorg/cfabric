@@ -221,6 +221,8 @@ struct WClass {
     int nmethods, capmethods;
     WField *fields;
     int nfields, capfields;
+    char **sfields;
+    int nsfields, capsfields;
     int line, col;
 };
 
@@ -285,7 +287,8 @@ typedef enum {
     WCALL_SUPER,
     WCALL_FN_NEW,
     WCALL_FIBER_NEW,
-    WCALL_FIBER_YIELD
+    WCALL_FIBER_YIELD,
+    WCALL_FIBER_ABORT
 } WCallKind;
 
 struct WExpr {
@@ -318,6 +321,8 @@ struct WExpr {
     WMethod *method;
     WClass *class_ref;
     int builtin_class;   /* WBuiltinClass for a resolved built-in class value */
+    WClass *static_field_owner; /* class scope owning a __static field */
+    int static_field_slot;
     WExpr *receiver;
     WCallKind call_kind;
     int native_sym;      /* native dynamic profile: call/getter symbol */

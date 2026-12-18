@@ -208,6 +208,23 @@ static WMethod *wrns_find_method_of_kind(WClass *c, const char *name, int argc,
 
 /* --------------------------------------------------------- field collector */
 
+static int wrns_add_sfield(WrnSema *s, WClass *c, const char *name,
+                           int line, int col) {
+    (void)line; (void)col;
+    for (int i = 0; i < c->nsfields; i++) {
+        if (strcmp(c->sfields[i], name) == 0) return i;
+    }
+    if (c->nsfields == c->capsfields) {
+        int ncap = c->capsfields ? c->capsfields * 2 : 4;
+        c->sfields = (char **)w_array_grow(s->arena, c->sfields,
+                                            (size_t)c->nsfields, (size_t)ncap,
+                                            sizeof(char *));
+        c->capsfields = ncap;
+    }
+    c->sfields[c->nsfields] = w_strdup(s->arena, name);
+    return c->nsfields++;
+}
+
 static void wrns_add_field(WrnSema *s, WClass *c, const char *name,
                            int line, int col) {
     if (wrns_find_field(c, name)) return;
@@ -234,7 +251,10 @@ static void wrns_collect_expr(WrnSema *s, WClass *c, WExpr *e) {
     if (!e) return;
     switch (e->kind) {
         case WE_FIELD:
-            wrns_add_field(s, c, e->as.name, e->line, e->col);
+            if (e->as.name[0] == '_' && e->as.name[1] == '_')
+                (void)wrns_add_sfield(s, c, e->as.name, e->line, e->col);
+            else
+                wrns_add_field(s, c, e->as.name, e->line, e->col);
             break;
         case WE_ASSIGN:
         case WE_COMPOUND:
@@ -390,6 +410,16 @@ static WType wrns_resolve_lvalue(WrnSema *s, WExpr *e) {
         return w_type_unknown();
     }
     if (e->kind == WE_FIELD) {
+        if (e->as.name[0] == '_' && e->as.name[1] == '_') {
+            if (!s->current_class)
+                w_error(e->line, e->col,
+                        "Cannot use a static field outside of a class definition.");
+            int slot = wrns_add_sfield(s, s->current_class, e->as.name,
+                                       e->line, e->col);
+            e->static_field_owner = s->current_class;
+            e->static_field_slot = slot;
+            return w_type_unknown();
+        }
         if (!s->current_class)
             w_error(e->line, e->col, "field '%s' is only available inside a class method", e->as.name);
         if (s->current_method && s->current_method->is_static)
@@ -559,6 +589,16 @@ static void wrns_resolve_call(WrnSema *s, WExpr *e) {
                 w_error(e->line, e->col, "Fiber.yield takes at most one argument");
             wrns_resolve_args(s, e);
             e->call_kind = WCALL_FIBER_YIELD;
+            e->receiver = NULL;
+            e->native_sym = 0;
+            e->method = NULL;
+            return;
+        }
+        if (strcmp(name, "abort") == 0) {
+            if (argc != 1)
+                w_error(e->line, e->col, "Fiber.abort takes exactly one argument");
+            wrns_resolve_args(s, e);
+            e->call_kind = WCALL_FIBER_ABORT;
             e->receiver = NULL;
             e->native_sym = 0;
             e->method = NULL;

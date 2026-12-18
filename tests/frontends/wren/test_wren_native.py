@@ -632,6 +632,54 @@ class Bits {
 var b = Bits.new()
 System.print([b & 10, b | 10, b ^ 10, b << 10, b >> 10, ~b])
 """),
+    ("static_fields_lexical_scopes", 'null\n0\n[2, 3, 4, 4]\n[a, b]\n[0, 0]\n10\n11\n[11, 5]\n[12, 5]\n', r"""
+class Counter {
+  construct new(name) {
+    _name = name
+    if (__count == null) __count = 0
+    __count = __count + 1
+  }
+  name { _name }
+  static count { __count }
+  static reset() { __count = 0 }
+  next() {
+    __count = __count + 1
+    return __count
+  }
+  static reader { Fn.new { __count } }
+}
+System.print(Counter.count)
+Counter.reset()
+System.print(Counter.count)
+var a = Counter.new("a")
+var b = Counter.new("b")
+System.print([Counter.count, a.next(), b.next(), Counter.count])
+System.print([a.name, b.name])
+var read = Counter.reader
+Counter.reset()
+System.print([Counter.count, read.call()])
+class Base {
+  construct new() {}
+  static show { __x }
+  static set(v) { __x = v }
+  bump() { __x = __x + 1 }
+}
+class Sub is Base {
+  construct new() { super() }
+  static show { __x }
+  static set(v) { __x = v }
+}
+Base.set(10)
+System.print(Base.show)
+var base = Base.new()
+base.bump()
+System.print(Base.show)
+Sub.set(5)
+System.print([Base.show, Sub.show])
+var sub = Sub.new()
+sub.bump()
+System.print([Base.show, Sub.show])
+"""),
     ("control_flow_and_values", "12\n10\nabcd\ntrue\nnull\nxy\ntrue\nyes\n5\n", r"""
 var total = 0
 for (i in 1..5) {
@@ -788,6 +836,8 @@ System.print(total)
             ("var x = \"a\"\nSystem.print(x..2)\n",
              "Left hand side of range must be a number"),
             ('System.print(1 & "x")\n', "Right operand must be a number"),
+            ('Fiber.abort("boom")\n', "boom"),
+            ("Fiber.abort(123)\n", "[error object]"),
         ]
         for source, needle in runtime_errors:
             src = os.path.join(tmp, "rt.wren")
@@ -803,7 +853,8 @@ System.print(total)
             ("unknown_superclass", "class A is Missing {}", "unknown superclass"),
             ("nested_import", 'class A {\n  f() {\n    import "util"\n  }\n}\n',
              "import statements are only supported at module scope"),
-            ("fiber_abort", "Fiber.abort(\"stop\")", "outside the native slice"),
+            ("foreign_method", "class A { foreign f() {} }", "foreign"),
+            ("static_field_outside", "System.print(__x)", "outside of a class"),
             ("unknown", "System.print(nope)", "unknown variable"),
             ("static_field", "class A { static f() { _x = 1 } }", "static methods"),
             ("this_top", "System.print(this)", "only available inside"),

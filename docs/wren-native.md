@@ -101,6 +101,14 @@ Supported:
   closures inside methods capture the receiver so `this`, fields and bare
   method calls continue to work. Closures print and stringify as `<fn>`, and
   `Fn.new(existingFn)` returns the existing closure.
+- Static fields `__name`: per-class lexical storage, initialized to `null`,
+  shared across all instances and static/instance methods of that class, and
+  captured naturally by closures created inside the class. A subclass method
+  using the same name gets its own class-scoped field; inherited methods keep
+  accessing the defining class's field.
+- `Fiber.abort(error)`: aborts with exit code 70 and the supplied error message
+  (or `[error object]` for non-string values); `Fiber.abort(null)` returns the
+  `Fiber` class value without aborting, matching Wren.
 - First-class ranges `a..b` / `a...b` backed by GC-managed `Range` values:
   `from`, `to`, `min`, `max`, `isInclusive`, `contains(_)`, `count`,
   `toString`/interpolation, value equality/hash for map keys, ascending or
@@ -129,8 +137,8 @@ Supported:
 
 Explicitly outside this slice:
 
-- `Fiber.abort`, dynamic/optional modules, cyclic imports, foreign
-  classes/methods, static fields, full collection method sets. The `Fn` class is
+- Dynamic/optional modules, cyclic imports, foreign classes/methods, full
+  collection method sets. The `Fn` class is
   only supported through `Fn.new` closure creation and closure values/calls; it
   is not otherwise a first-class class object, and collection higher-order
   methods such as `List.map(_)` / `where(_)` are not implemented in the native
@@ -287,6 +295,9 @@ includes:
   static and inherited subscript dispatch,
 - bitwise/shift/unary-not numeric semantics, operator precedence, shift-count
   masking and custom bitwise operator methods,
+- static fields with per-class lexical scope, null initialization, shared
+  instance/static access and closure capture; `Fiber.abort` error propagation
+  and null behavior,
 - closures and upvalues: mutable counters, nested capture chains, recursion,
   loop-variable fresh bindings, receiver/field capture, method block arguments,
   closure identity/arity/printing and interpolation inside closure bodies,
