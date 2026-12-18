@@ -137,6 +137,18 @@ static RsExpr *parse_primary(RsParser *p) {
         e->type = RS_TY_BOOL;
         return e;
     }
+    if (tok.kind == RS_TOK_BSTR) {
+        advance(p);
+        RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_BSTR, tok.span);
+        e->u.bstr_lit.ptr = tok.text;
+        e->u.bstr_lit.len = tok.text_len;
+        e->u.bstr_lit.byte_len = (size_t)tok.int_val;
+        e->type = RS_TY_SLICE;
+        e->elem_type = RS_TY_U8;
+        e->elem_struct_id = -1;
+        e->struct_id = rs_intern_slice(p->mod, RS_TY_U8, -1);
+        return e;
+    }
     if (tok.kind == RS_TOK_STR) {
         advance(p);
         RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_STR, tok.span);
@@ -1108,42 +1120,58 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs,
     push_fn(p->mod, fn);
 }
 
+static void parse_top_items_until(RsParser *p, RsTokKind stop) {
+    while (cur(p)->kind != stop && cur(p)->kind != RS_TOK_EOF) {
+        RsAttr *attrs = parse_attrs(p);
+        (void)match(p, RS_TOK_PUB);
+        if (cur(p)->kind == RS_TOK_USE) {
+            while (cur(p)->kind != RS_TOK_SEMI && cur(p)->kind != RS_TOK_EOF) advance(p);
+            expect(p, RS_TOK_SEMI);
+            continue;
+        }
+        if (cur(p)->kind == RS_TOK_MOD) {
+            advance(p);
+            (void)expect(p, RS_TOK_ID);
+            expect(p, RS_TOK_LBRACE);
+            parse_top_items_until(p, RS_TOK_RBRACE);
+            expect(p, RS_TOK_RBRACE);
+            continue;
+        }
+        if (cur(p)->kind == RS_TOK_CONST) {
+            parse_const(p);
+            continue;
+        }
+        if (cur(p)->kind == RS_TOK_STRUCT) {
+            parse_struct(p);
+            continue;
+        }
+        if (cur(p)->kind == RS_TOK_ENUM) {
+            parse_enum(p);
+            continue;
+        }
+        if (cur(p)->kind == RS_TOK_TRAIT) {
+            parse_trait(p);
+            continue;
+        }
+        if (cur(p)->kind == RS_TOK_IMPL) {
+            parse_impl(p);
+            continue;
+        }
+        if (cur(p)->kind == RS_TOK_EOF || cur(p)->kind == stop) {
+            if (attrs) {
+                cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
+                                       "attribute must be followed by 'fn'");
+            }
+            break;
+        }
+        parse_fn_with_prefix(p, attrs, NULL, 0);
+    }
+}
+
 void rs_parse_module(const char *src, RsModule *mod) {
     RsParser p;
     memset(&p, 0, sizeof(p));
     p.mod = mod;
     rs_lex_init(&p.lex, src);
-
-    while (cur(&p)->kind != RS_TOK_EOF) {
-        RsAttr *attrs = parse_attrs(&p);
-        (void)match(&p, RS_TOK_PUB);
-        if (cur(&p)->kind == RS_TOK_CONST) {
-            parse_const(&p);
-            continue;
-        }
-        if (cur(&p)->kind == RS_TOK_STRUCT) {
-            parse_struct(&p);
-            continue;
-        }
-        if (cur(&p)->kind == RS_TOK_ENUM) {
-            parse_enum(&p);
-            continue;
-        }
-        if (cur(&p)->kind == RS_TOK_TRAIT) {
-            parse_trait(&p);
-            continue;
-        }
-        if (cur(&p)->kind == RS_TOK_IMPL) {
-            parse_impl(&p);
-            continue;
-        }
-        if (cur(&p)->kind == RS_TOK_EOF) {
-            if (attrs) {
-                cf_micro_diag_error_at(cur(&p)->span.line, cur(&p)->span.col,
-                                       "attribute must be followed by 'fn'");
-            }
-            break;
-        }
-        parse_fn_with_prefix(&p, attrs, NULL, 0);
-    }
+    parse_top_items_until(&p, RS_TOK_EOF);
 }

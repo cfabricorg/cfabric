@@ -103,6 +103,7 @@ static void borrow_expr(RsBorrowCtx *ctx, const RsExpr *e, bool consume) {
     case RS_EXPR_FLOAT:
     case RS_EXPR_BOOL:
     case RS_EXPR_STR:
+    case RS_EXPR_BSTR:
         break;
     case RS_EXPR_VAR:
         check_live(ctx, e->u.var.name, e->u.var.len, e->span);

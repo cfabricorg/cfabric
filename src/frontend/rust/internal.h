@@ -19,6 +19,7 @@ typedef enum {
     RS_TOK_INT,
     RS_TOK_FLOAT,
     RS_TOK_STR,
+    RS_TOK_BSTR,
     /* Keywords */
     RS_TOK_FN,
     RS_TOK_LET,
@@ -42,6 +43,8 @@ typedef enum {
     RS_TOK_CONST,
     RS_TOK_TRAIT,
     RS_TOK_PUB,
+    RS_TOK_MOD,
+    RS_TOK_USE,
     /* Punctuation & delimiters */
     RS_TOK_LPAREN,
     RS_TOK_RPAREN,
@@ -172,7 +175,8 @@ typedef enum {
     RS_EXPR_METHOD_CALL,
     RS_EXPR_TUPLE_LIT,
     RS_EXPR_TUPLE_INDEX,
-    RS_EXPR_BORROW
+    RS_EXPR_BORROW,
+    RS_EXPR_BSTR
 } RsExprKind;
 
 typedef enum {
@@ -254,6 +258,7 @@ struct RsExpr {
         struct { double val; RsTypeKind suffix; } float_lit;
         bool bool_val;
         struct { const char *ptr; size_t len; } str_lit;
+        struct { const char *ptr; size_t len; size_t byte_len; } bstr_lit;
         struct { const char *name; size_t len; } var;
         struct { RsUnaryOp op; RsExpr *operand; } unary;
         struct { RsBinaryOp op; RsExpr *lhs; RsExpr *rhs; } binary;

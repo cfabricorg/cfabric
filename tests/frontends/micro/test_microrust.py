@@ -520,6 +520,24 @@ def test_tier5_roadmap():
     )
     assert "missing method 'b'" in err, f"expected missing trait method diagnostic, got: {err!r}"
 
+    # Byte-string literals (b"...") as &[u8] + inline mod / use
+    run_rs(
+        """
+        mod bytes {
+            pub fn first_and_len(s: &[u8]) -> u32 {
+                (s[0] as u32) + (s.len() as u32)
+            }
+        }
+        use bytes;
+        fn main() -> i32 {
+            let s: &[u8] = b"hello";
+            println!("{}", first_and_len(s));
+            0
+        }
+        """,
+        expect_out="109",
+    )
+
 
 def main():
     test_examples()

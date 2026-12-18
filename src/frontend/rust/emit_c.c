@@ -529,6 +529,12 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
             emit_expr(ctx, e->u.borrow.expr);
         }
         break;
+    case RS_EXPR_BSTR:
+        mb_printf(out, "((RsSlice%d){ .ptr = (const uint8_t *)\"%.*s\", .len = %zu })",
+                  e->struct_id,
+                  (int)e->u.bstr_lit.len, e->u.bstr_lit.ptr,
+                  e->u.bstr_lit.byte_len);
+        break;
     }
 }
 

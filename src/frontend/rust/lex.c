@@ -79,6 +79,8 @@ static RsTokKind lex_keyword(const char *s, size_t len) {
         if (memcmp(s, "mut", 3) == 0) return RS_TOK_MUT;
         if (memcmp(s, "for", 3) == 0) return RS_TOK_FOR;
         if (memcmp(s, "pub", 3) == 0) return RS_TOK_PUB;
+        if (memcmp(s, "mod", 3) == 0) return RS_TOK_MOD;
+        if (memcmp(s, "use", 3) == 0) return RS_TOK_USE;
         break;
     case 4:
         if (memcmp(s, "else", 4) == 0) return RS_TOK_ELSE;
@@ -137,6 +139,34 @@ void rs_lex_next(RsLexer *lex) {
     char c = lex_peek(lex);
     if (!c) {
         tok.kind = RS_TOK_EOF;
+        lex->cur = tok;
+        return;
+    }
+
+    if (c == 'b' && lex_peek_at(lex, 1) == '"') {
+        lex_advance(lex);
+        lex_advance(lex);
+        size_t str_start = lex->pos;
+        size_t byte_len = 0;
+        while (lex_peek(lex) && lex_peek(lex) != '"') {
+            if (lex_peek(lex) == '\\' && lex_peek_at(lex, 1)) {
+                lex_advance(lex);
+                lex_advance(lex);
+            } else {
+                lex_advance(lex);
+            }
+            byte_len++;
+        }
+        if (lex_peek(lex) != '"') {
+            cf_micro_diag_error_at(tok.span.line, tok.span.col,
+                                   "unterminated byte string literal");
+        }
+        tok.text = lex->src + str_start;
+        tok.text_len = lex->pos - str_start;
+        tok.int_val = byte_len;
+        lex_advance(lex);
+        tok.span.len = lex->pos - tok.span.pos;
+        tok.kind = RS_TOK_BSTR;
         lex->cur = tok;
         return;
     }
@@ -339,6 +369,7 @@ const char *rs_tok_name(RsTokKind kind) {
     case RS_TOK_INT: return "integer";
     case RS_TOK_FLOAT: return "float";
     case RS_TOK_STR: return "string";
+    case RS_TOK_BSTR: return "byte string";
     case RS_TOK_FN: return "'fn'";
     case RS_TOK_LET: return "'let'";
     case RS_TOK_MUT: return "'mut'";
@@ -361,6 +392,8 @@ const char *rs_tok_name(RsTokKind kind) {
     case RS_TOK_CONST: return "'const'";
     case RS_TOK_TRAIT: return "'trait'";
     case RS_TOK_PUB: return "'pub'";
+    case RS_TOK_MOD: return "'mod'";
+    case RS_TOK_USE: return "'use'";
     case RS_TOK_LPAREN: return "'('";
     case RS_TOK_RPAREN: return "')'";
     case RS_TOK_LBRACE: return "'{'";

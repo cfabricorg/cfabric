@@ -471,6 +471,12 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         }
         break;
     }
+    case RS_EXPR_BSTR:
+        e->type = RS_TY_SLICE;
+        e->elem_type = RS_TY_U8;
+        e->elem_struct_id = -1;
+        e->struct_id = rs_intern_slice((RsModule *)ctx->mod, RS_TY_U8, -1);
+        break;
     }
 }
 
