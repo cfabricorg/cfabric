@@ -1969,6 +1969,37 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs,
     push_fn(p->mod, fn);
 }
 
+static const char *s_parse_path = NULL;
+
+void rs_set_parse_path(const char *path) {
+    s_parse_path = path;
+}
+
+static char *read_mod_file(RsArena *arena, const char *base_path,
+                           const char *mod_name, size_t mod_len,
+                           char out_path[512]) {
+    size_t dlen = 0;
+    if (base_path) {
+        const char *slash = strrchr(base_path, '/');
+        if (slash) dlen = (size_t)(slash - base_path + 1);
+    }
+    if (dlen + mod_len + 4 >= 512) return NULL;
+    if (dlen > 0) memcpy(out_path, base_path, dlen);
+    memcpy(out_path + dlen, mod_name, mod_len);
+    memcpy(out_path + dlen + mod_len, ".rs", 4);
+    FILE *f = fopen(out_path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz < 0) { fclose(f); return NULL; }
+    char *buf = (char *)rs_alloc(arena, (size_t)sz + 1);
+    size_t rd = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    buf[rd] = '\0';
+    return buf;
+}
+
 static void parse_top_items_until(RsParser *p, RsTokKind stop) {
     while (cur(p)->kind != stop && cur(p)->kind != RS_TOK_EOF) {
         RsAttr *attrs = parse_attrs(p);
@@ -1980,7 +2011,26 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
         }
         if (cur(p)->kind == RS_TOK_MOD) {
             advance(p);
-            (void)expect(p, RS_TOK_ID);
+            RsTok mname = expect(p, RS_TOK_ID);
+            if (match(p, RS_TOK_SEMI)) {
+                char mpath[512];
+                char *msrc = read_mod_file(&p->mod->arena, s_parse_path,
+                                           mname.text, mname.text_len, mpath);
+                if (!msrc) {
+                    cf_micro_diag_error_at(mname.span.line, mname.span.col,
+                                           "cannot open module file '%.*s.rs'",
+                                           (int)mname.text_len, mname.text);
+                }
+                const char *saved_path = s_parse_path;
+                s_parse_path = mpath;
+                RsParser sub;
+                memset(&sub, 0, sizeof(sub));
+                sub.mod = p->mod;
+                rs_lex_init(&sub.lex, msrc);
+                parse_top_items_until(&sub, RS_TOK_EOF);
+                s_parse_path = saved_path;
+                continue;
+            }
             expect(p, RS_TOK_LBRACE);
             parse_top_items_until(p, RS_TOK_RBRACE);
             expect(p, RS_TOK_RBRACE);

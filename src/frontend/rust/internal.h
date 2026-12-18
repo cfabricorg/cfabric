@@ -605,6 +605,7 @@ void rs_lex_next(RsLexer *lex);
 const char *rs_tok_name(RsTokKind kind);
 
 /* Parser (parse.c) */
+void rs_set_parse_path(const char *path);
 void rs_parse_module(const char *src, RsModule *mod);
 
 /* Generic function monomorphization (mono.c) */

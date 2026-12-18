@@ -389,6 +389,25 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     }
                 }
             }
+        } else if (e->u.match_expr.subject->type == RS_TY_BOOL) {
+            bool has_wild = false, has_true = false, has_false = false;
+            for (size_t i = 0; i < e->u.match_expr.arm_count; i++) {
+                const RsMatchArm *arm = &e->u.match_expr.arms[i];
+                for (size_t j = 0; j < arm->pat_count; j++) {
+                    const RsMatchPat *pat = &arm->pats[j];
+                    if (pat->is_wildcard) { has_wild = true; break; }
+                    if (pat->lo && pat->lo->kind == RS_EXPR_BOOL) {
+                        if (pat->lo->u.bool_val) has_true = true;
+                        else has_false = true;
+                    }
+                }
+                if (has_wild) break;
+            }
+            if (!has_wild && (!has_true || !has_false)) {
+                cf_micro_diag_error_at(e->span.line, e->span.col,
+                                       "non-exhaustive match on bool: missing '%s'",
+                                       !has_true ? "true" : "false");
+            }
         }
         e->type = res_ty == RS_TY_INFER ? RS_TY_VOID : res_ty;
         e->struct_id = res_sid;

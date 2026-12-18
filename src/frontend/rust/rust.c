@@ -20,6 +20,7 @@ void rust_compile_pipeline(const char *source, const char *path) {
 
     RsModule mod;
     rs_module_init(&mod);
+    rs_set_parse_path(path);
     rs_parse_module(source, &mod);
     rs_mono_module(&mod);
     rs_check_module(&mod);

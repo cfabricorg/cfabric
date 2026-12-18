@@ -175,6 +175,19 @@ def test_diagnostics():
     )
     assert "non-exhaustive match" in err and "Yellow" in err, f"expected exhaustiveness diagnostic, got: {err!r}"
 
+    err = run_rs(
+        "fn main() -> i32 {\n"
+        "    let b: bool = true;\n"
+        "    let x: i32 = match b {\n"
+        "        true => 1,\n"
+        "    };\n"
+        "    println!(\"{}\", x);\n"
+        "    0\n"
+        "}\n",
+        expect_fail=True,
+    )
+    assert "non-exhaustive match on bool" in err and "false" in err, f"expected bool exhaustiveness diagnostic, got: {err!r}"
+
 
 def test_tier3a_features():
     # Fixed-size arrays, repeat init [0; 4], indexing, mutation
@@ -294,6 +307,37 @@ def test_verilog():
                     capture_output=True, text=True,
                 )
                 assert yr.returncode == 0, f"yosys failed on {rel}:\n{yr.stderr}"
+
+        # Tier 6-8 HLS regression: type alias, shorthand struct + ..base,
+        # tuple destructuring, Option<T> prelude, and if let -> Verilog.
+        hls_rs = os.path.join(tmp, "tier9_hls.rs")
+        hls_v = os.path.join(tmp, "tier9_hls.v")
+        with open(hls_rs, "w") as f:
+            f.write(
+                "type Word = i32;\n"
+                "struct Pt { x: Word, y: Word }\n"
+                "#[hw]\n"
+                "fn compute(x: Word, y: Word) -> Word {\n"
+                "    let p1 = Pt { x, y };\n"
+                "    let p2 = Pt { x: x + 1, ..p1 };\n"
+                "    let (a, b) = (p2.x, p2.y);\n"
+                "    let mut acc: Word = a + b;\n"
+                "    let opt: Option<i32> = Option::<i32>::Some(4);\n"
+                "    if let Option::<i32>::Some(v) = opt {\n"
+                "        acc += v;\n"
+                "    }\n"
+                "    acc\n"
+                "}\n"
+                "fn main() -> i32 { compute(1, 2) }\n"
+            )
+        res = subprocess.run([CF, "--verilog", "-o", hls_v, hls_rs], capture_output=True, text=True)
+        assert res.returncode == 0, f"--verilog tier9_hls.rs failed:\n{res.stderr}"
+        if verilator:
+            vr = subprocess.run(
+                [verilator, "--lint-only", "-Wno-WIDTHEXPAND", "-Wno-WIDTHTRUNC", "-Wno-MULTITOP", hls_v],
+                capture_output=True, text=True,
+            )
+            assert vr.returncode == 0, f"verilator failed on tier9_hls.rs:\n{vr.stderr}"
 
 
 def test_tier3b_features():
@@ -795,6 +839,26 @@ def test_tier5_roadmap():
         """,
         expect_out="42",
     )
+
+    # Byte literal b'A', exhaustive bool match, and multi-file `mod helper;`
+    with tempfile.TemporaryDirectory() as tmp:
+        with open(os.path.join(tmp, "helper.rs"), "w") as f:
+            f.write("pub fn add_bias(v: u8) -> i32 { (v as i32) - 25 }\n")
+        main_rs = os.path.join(tmp, "main.rs")
+        with open(main_rs, "w") as f:
+            f.write(
+                "mod helper;\n"
+                "fn main() -> i32 {\n"
+                "    let b: u8 = b'A';\n"
+                "    let flag: bool = true;\n"
+                "    let bonus: i32 = match flag { true => 2, false => 0 };\n"
+                "    println!(\"{}\", add_bias(b) + bonus);\n"
+                "    0\n"
+                "}\n"
+            )
+        res = subprocess.run([CF, main_rs], capture_output=True, text=True)
+        assert res.returncode == 0, f"mod helper failed:\n{res.stderr}"
+        assert res.stdout.strip() == "42", f"expected '42', got {res.stdout.strip()!r}"
 
 
 def main():
