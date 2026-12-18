@@ -50,11 +50,15 @@ static const VNarrowing *find_narrowing(uint32_t id, uint16_t address, bool type
     return left ? left : find_narrowing(fact->right, address, typed);
 }
 
+static uint16_t option_address(VValue value) {
+    return value.option_address ? value.option_address - 1 : value.wire;
+}
+
 static VValue narrow_option_member(VParser *p, VValue value) {
-    if (!option_type(value.type) || !find_narrowing(p->narrowing, value.wire, false)) return value;
+    if (!option_type(value.type) || !find_narrowing(p->narrowing, option_address(value), false)) return value;
     /* A call in the guarded path may have modified an aliased field. */
     guard_or_panic(p, load_field(p, value, &sum_tag_field).wire, "option member accessed after its value was cleared");
-    return load_field(p, value, &record_of(value.type)->fields[0]);
+    return load_option_payload(p, value);
 }
 
 static VValue narrow_variant_value(VParser *p, VValue value, int at) {

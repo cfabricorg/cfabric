@@ -33,6 +33,12 @@ fn test_heap_interface_links() {
 	first.name = 'changed'
 	assert first.next?.name == 'second'
 	assert second.next?.name == 'changed'
+	next := first.next or { panic('missing link') }
+	if next.next != none {
+		assert next.next.name == 'changed'
+	} else {
+		assert false
+	}
 	second.next = none
 	assert second.next == none
 }

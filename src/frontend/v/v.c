@@ -80,6 +80,7 @@ typedef struct {
     uint16_t string_address; /* Address of a string binding, plus one. */
     uint16_t enum_slot, enum_address; /* Writable enum slot or address wire, plus one. */
     uint16_t array_binding; /* Wire to a writable array header, plus one. */
+    uint16_t option_address; /* Original field address before an interface read, plus one. */
     uint16_t snapshot_data; /* Data pointer saved when copying an array header, plus one. */
     uint16_t array_slot, element_owner; /* Indexed array's slot and allocation owner, plus one. */
     uint16_t buffer_storage; /* Optional wire to the allocating frame's buffer metadata, plus one. */
@@ -3718,6 +3719,7 @@ static VValue read_selected_field(VParser *p, VValue base, VField field) {
     mark(p, done);
     VValue value = read_slot(p, field.type, result);
     value.writable = base.writable && field.mutable;
+    if (option_type(field.type)) value.option_address = address.wire + 1;
     if (field.array_binding && value.writable) value.array_binding = address.wire + 1;
     return value;
 }
@@ -7945,7 +7947,7 @@ static VValue expression(VParser *p, int min_prec) {
                 if (option_type(option.type)) {
                     VValue tag = load_field(p, option, &sum_tag_field);
                     lhs = compare(p, comparison(tok.kind), tag, constant(p, VT_INT, 0));
-                    uint32_t present = save_narrowing((VNarrowing){.address = option.wire}, tok.line);
+                    uint32_t present = save_narrowing((VNarrowing){.address = option_address(option)}, tok.line);
                     if (tok.kind == V_NE) lhs.narrow_if_true = present;
                     else lhs.narrow_if_false = present;
                 } else if (underlying(option.type) == VT_ERROR) {
