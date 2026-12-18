@@ -152,6 +152,18 @@ void rs_lex_next(RsLexer *lex) {
 
     if (c == '\'' || (c == 'b' && lex_peek_at(lex, 1) == '\'')) {
         bool is_byte = (c == 'b');
+        if (!is_byte && (isalpha((unsigned char)lex_peek_at(lex, 1)) || lex_peek_at(lex, 1) == '_') &&
+            lex_peek_at(lex, 2) != '\'') {
+            lex_advance(lex);
+            size_t lstart = lex->pos;
+            while (isalnum((unsigned char)lex_peek(lex)) || lex_peek(lex) == '_') lex_advance(lex);
+            tok.text = lex->src + lstart;
+            tok.text_len = lex->pos - lstart;
+            tok.span.len = lex->pos - tok.span.pos;
+            tok.kind = RS_TOK_LABEL;
+            lex->cur = tok;
+            return;
+        }
         if (is_byte) lex_advance(lex);
         lex_advance(lex);
         uint64_t ch_val = 0;
@@ -463,6 +475,7 @@ const char *rs_tok_name(RsTokKind kind) {
     case RS_TOK_HASH: return "'#'";
     case RS_TOK_BANG: return "'!'";
     case RS_TOK_QUESTION: return "'?'";
+    case RS_TOK_LABEL: return "label";
     case RS_TOK_EQ: return "'='";
     case RS_TOK_PLUSEQ: return "'+='";
     case RS_TOK_MINUSEQ: return "'-='";

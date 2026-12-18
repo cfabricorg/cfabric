@@ -64,6 +64,7 @@ typedef enum {
     RS_TOK_HASH,
     RS_TOK_BANG,
     RS_TOK_QUESTION,
+    RS_TOK_LABEL,
     /* Operators */
     RS_TOK_EQ,
     RS_TOK_PLUSEQ,
@@ -368,6 +369,8 @@ typedef enum {
 struct RsStmt {
     RsStmtKind kind;
     RsSpan span;
+    const char *label;
+    size_t label_len;
     union {
         struct {
             const char *name;

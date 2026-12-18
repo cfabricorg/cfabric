@@ -1282,18 +1282,37 @@ static void parse_block(RsParser *p, RsBlock *blk) {
             rs_block_push(&p->mod->arena, blk, s);
             continue;
         }
+        const char *stmt_label = NULL;
+        size_t stmt_label_len = 0;
+        if (tok.kind == RS_TOK_LABEL) {
+            stmt_label = tok.text;
+            stmt_label_len = tok.text_len;
+            advance(p);
+            expect(p, RS_TOK_COLON);
+            tok = *cur(p);
+        }
         if (tok.kind == RS_TOK_BREAK) {
             advance(p);
+            RsStmt *bs = rs_new_stmt(&p->mod->arena, RS_STMT_BREAK, tok.span);
+            if (cur(p)->kind == RS_TOK_LABEL) {
+                bs->label = cur(p)->text;
+                bs->label_len = cur(p)->text_len;
+                advance(p);
+            }
             expect(p, RS_TOK_SEMI);
-            rs_block_push(&p->mod->arena, blk,
-                          rs_new_stmt(&p->mod->arena, RS_STMT_BREAK, tok.span));
+            rs_block_push(&p->mod->arena, blk, bs);
             continue;
         }
         if (tok.kind == RS_TOK_CONTINUE) {
             advance(p);
+            RsStmt *cs = rs_new_stmt(&p->mod->arena, RS_STMT_CONTINUE, tok.span);
+            if (cur(p)->kind == RS_TOK_LABEL) {
+                cs->label = cur(p)->text;
+                cs->label_len = cur(p)->text_len;
+                advance(p);
+            }
             expect(p, RS_TOK_SEMI);
-            rs_block_push(&p->mod->arena, blk,
-                          rs_new_stmt(&p->mod->arena, RS_STMT_CONTINUE, tok.span));
+            rs_block_push(&p->mod->arena, blk, cs);
             continue;
         }
         if (tok.kind == RS_TOK_WHILE) {
@@ -1335,6 +1354,8 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                 continue;
             }
             RsStmt *s = rs_new_stmt(&p->mod->arena, RS_STMT_WHILE, tok.span);
+            s->label = stmt_label;
+            s->label_len = stmt_label_len;
             s->u.while_s.cond = parse_expr(p);
             parse_block(p, &s->u.while_s.body);
             rs_block_push(&p->mod->arena, blk, s);
@@ -1343,6 +1364,8 @@ static void parse_block(RsParser *p, RsBlock *blk) {
         if (tok.kind == RS_TOK_LOOP) {
             advance(p);
             RsStmt *s = rs_new_stmt(&p->mod->arena, RS_STMT_LOOP, tok.span);
+            s->label = stmt_label;
+            s->label_len = stmt_label_len;
             parse_block(p, &s->u.loop_s.body);
             rs_block_push(&p->mod->arena, blk, s);
             continue;
@@ -1350,6 +1373,8 @@ static void parse_block(RsParser *p, RsBlock *blk) {
         if (tok.kind == RS_TOK_FOR) {
             advance(p);
             RsStmt *s = rs_new_stmt(&p->mod->arena, RS_STMT_FOR, tok.span);
+            s->label = stmt_label;
+            s->label_len = stmt_label_len;
             RsTok var = expect(p, RS_TOK_ID);
             expect(p, RS_TOK_IN);
             RsExpr *start_e = parse_expr(p);
@@ -1399,6 +1424,14 @@ static void parse_block(RsParser *p, RsBlock *blk) {
             }
             s->u.for_s.end = parse_expr(p);
             parse_block(p, &s->u.for_s.body);
+            rs_block_push(&p->mod->arena, blk, s);
+            continue;
+        }
+        if (tok.kind == RS_TOK_ID && tok.text_len == 6 &&
+            memcmp(tok.text, "unsafe", 6) == 0) {
+            advance(p);
+            RsStmt *s = rs_new_stmt(&p->mod->arena, RS_STMT_BLOCK, tok.span);
+            parse_block(p, &s->u.block_s);
             rs_block_push(&p->mod->arena, blk, s);
             continue;
         }
@@ -1548,6 +1581,23 @@ static RsAttr *parse_attrs(RsParser *p) {
         else if (id.text_len == 8 && memcmp(id.text, "pipeline", 8) == 0) attr->kind = RS_ATTR_PIPELINE;
         else if (id.text_len == 6 && memcmp(id.text, "unroll", 6) == 0) attr->kind = RS_ATTR_UNROLL;
         else if (id.text_len == 6 && memcmp(id.text, "stream", 6) == 0) attr->kind = RS_ATTR_STREAM;
+        else if ((id.text_len == 5 && memcmp(id.text, "allow", 5) == 0) ||
+                 (id.text_len == 4 && memcmp(id.text, "warn", 4) == 0) ||
+                 (id.text_len == 4 && memcmp(id.text, "deny", 4) == 0) ||
+                 (id.text_len == 6 && memcmp(id.text, "derive", 6) == 0) ||
+                 (id.text_len == 6 && memcmp(id.text, "inline", 6) == 0) ||
+                 (id.text_len == 4 && memcmp(id.text, "cold", 4) == 0) ||
+                 (id.text_len == 8 && memcmp(id.text, "must_use", 8) == 0) ||
+                 (id.text_len == 3 && memcmp(id.text, "cfg", 3) == 0)) {
+            int depth_b = 1;
+            while (depth_b > 0 && cur(p)->kind != RS_TOK_EOF) {
+                if (cur(p)->kind == RS_TOK_LBRACKET) depth_b++;
+                else if (cur(p)->kind == RS_TOK_RBRACKET) depth_b--;
+                if (depth_b > 0) advance(p);
+            }
+            expect(p, RS_TOK_RBRACKET);
+            continue;
+        }
         else {
             cf_micro_diag_error_at(id.span.line, id.span.col,
                                    "unknown attribute '#[%.*s]'",

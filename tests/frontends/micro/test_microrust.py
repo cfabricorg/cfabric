@@ -913,6 +913,44 @@ def test_tier5_roadmap():
         expect_out="42",
     )
 
+    # Drop / RAII LIFO destructors, labeled loops, unsafe {}, and common attributes
+    run_rs(
+        """
+        #[derive(Copy, Clone)]
+        struct Guard { id: i32 }
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                println!("{}", self.id);
+            }
+        }
+        #[inline]
+        #[allow(dead_code)]
+        fn search() -> i32 {
+            let mut found: i32 = 0;
+            'outer: for i in 1..6 {
+                for j in 1..6 {
+                    if i * j == 12 {
+                        found = i * 10 + j;
+                        break 'outer;
+                    }
+                }
+            }
+            unsafe {
+                let g1 = Guard { id: 1 };
+                let g2 = Guard { id: 2 };
+                let _ = g1.id + g2.id;
+            }
+            found
+        }
+        fn main() -> i32 {
+            let v: i32 = search();
+            println!("{}", v);
+            0
+        }
+        """,
+        expect_out="2\n1\n34",
+    )
+
 
 def main():
     test_examples()

@@ -766,6 +766,7 @@ void rs_check_module(RsModule *mod) {
     /* Verify every `impl Trait for Type` covers all required trait methods. */
     for (size_t i = 0; i < mod->trait_impl_count; i++) {
         const RsTraitImpl *ti = &mod->trait_impls[i];
+        if (ti->trait_len == 4 && memcmp(ti->trait_name, "Drop", 4) == 0) continue;
         int tid = rs_find_trait(mod, ti->trait_name, ti->trait_len);
         if (tid < 0) {
             cf_micro_diag_error_at(ti->span.line, ti->span.col,
