@@ -18,6 +18,7 @@ typedef struct {
     size_t shadow_seq;
     bool is_main;
     RsTypeKind cur_ret;
+    const char *match_subj_tmp;
 } RsEmitCtx;
 
 static const RsLocal *find_local(const RsEmitCtx *ctx, const char *name, size_t len) {
@@ -396,14 +397,24 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
                     l->len = pat->bind_len;
                     l->type = (vid >= 0) ? ed->variants[vid].payload_type : RS_TY_I64;
                     l->is_ref = false;
-                    const RsLocal *sl = (subj->kind == RS_EXPR_VAR)
-                        ? find_local(ctx, subj->u.var.name, subj->u.var.len) : NULL;
-                    const char *sep = (sl && sl->is_ref) ? "->" : ".";
+                    const char *base_name = ctx->match_subj_tmp;
+                    const char *sep = ".";
+                    if (!base_name) {
+                        const RsLocal *sl = (subj->kind == RS_EXPR_VAR)
+                            ? find_local(ctx, subj->u.var.name, subj->u.var.len) : NULL;
+                        base_name = sl ? sl->c_name : "";
+                        sep = (sl && sl->is_ref) ? "->" : ".";
+                    }
                     snprintf(l->c_name, sizeof(l->c_name), "(%s%sdata.%.*s)",
-                             sl ? sl->c_name : "", sep,
+                             base_name, sep,
                              (int)pat->lo->u.path.member_len, pat->lo->u.path.member);
                 }
-                emit_expr(ctx, arm->body);
+                {
+                    const char *saved_m = ctx->match_subj_tmp;
+                    ctx->match_subj_tmp = NULL;
+                    emit_expr(ctx, arm->body);
+                    ctx->match_subj_tmp = saved_m;
+                }
                 ctx->local_count = saved;
                 break;
             }
@@ -424,11 +435,16 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
                     emit_expr(ctx, pat->hi);
                     mb_puts(out, "))");
                 } else if (is_tagged && pat->lo && pat->lo->kind == RS_EXPR_PATH) {
-                    const RsLocal *sl = (subj->kind == RS_EXPR_VAR)
-                        ? find_local(ctx, subj->u.var.name, subj->u.var.len) : NULL;
                     mb_putc(out, '(');
-                    emit_expr(ctx, subj);
-                    mb_puts(out, (sl && sl->is_ref) ? "->tag == " : ".tag == ");
+                    if (ctx->match_subj_tmp) {
+                        mb_puts(out, ctx->match_subj_tmp);
+                        mb_puts(out, ".tag == ");
+                    } else {
+                        const RsLocal *sl = (subj->kind == RS_EXPR_VAR)
+                            ? find_local(ctx, subj->u.var.name, subj->u.var.len) : NULL;
+                        emit_expr(ctx, subj);
+                        mb_puts(out, (sl && sl->is_ref) ? "->tag == " : ".tag == ");
+                    }
                     mb_putn(out, pat->lo->u.path.type_name, pat->lo->u.path.type_len);
                     mb_putc(out, '_');
                     mb_putn(out, pat->lo->u.path.member, pat->lo->u.path.member_len);
@@ -453,14 +469,24 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
                 l->len = pat->bind_len;
                 l->type = (vid >= 0) ? ed->variants[vid].payload_type : RS_TY_I64;
                 l->is_ref = false;
-                const RsLocal *sl = (subj->kind == RS_EXPR_VAR)
-                    ? find_local(ctx, subj->u.var.name, subj->u.var.len) : NULL;
-                const char *sep = (sl && sl->is_ref) ? "->" : ".";
+                const char *base_name = ctx->match_subj_tmp;
+                const char *sep = ".";
+                if (!base_name) {
+                    const RsLocal *sl = (subj->kind == RS_EXPR_VAR)
+                        ? find_local(ctx, subj->u.var.name, subj->u.var.len) : NULL;
+                    base_name = sl ? sl->c_name : "";
+                    sep = (sl && sl->is_ref) ? "->" : ".";
+                }
                 snprintf(l->c_name, sizeof(l->c_name), "(%s%sdata.%.*s)",
-                         sl ? sl->c_name : "", sep,
+                         base_name, sep,
                          (int)pat->lo->u.path.member_len, pat->lo->u.path.member);
             }
-            emit_expr(ctx, arm->body);
+            {
+                const char *saved_m = ctx->match_subj_tmp;
+                ctx->match_subj_tmp = NULL;
+                emit_expr(ctx, arm->body);
+                ctx->match_subj_tmp = saved_m;
+            }
             ctx->local_count = saved;
             mb_puts(out, ") : ");
         }
@@ -556,8 +582,16 @@ static bool struct_lit_has_array(const RsExpr *lit) {
     return false;
 }
 
+static const char *maybe_spill_match_subject(RsEmitCtx *ctx, const RsExpr *e,
+                                             int depth, char buf[32]);
+
 static void emit_stmt(RsEmitCtx *ctx, const RsStmt *s, int depth) {
     MicroBuf *out = ctx->out;
+    char mtmp[32];
+    const char *mt = NULL;
+    if (s->kind == RS_STMT_LET) {
+        mt = maybe_spill_match_subject(ctx, s->u.let_s.init, depth, mtmp);
+    }
     emit_indent(out, depth);
     switch (s->kind) {
     case RS_STMT_LET: {
@@ -622,9 +656,12 @@ static void emit_stmt(RsEmitCtx *ctx, const RsStmt *s, int depth) {
                 mb_puts(out, ";\n");
             }
         } else if (s->u.let_s.init) {
+            const char *saved_m = ctx->match_subj_tmp;
+            if (mt) ctx->match_subj_tmp = mt;
             mb_puts(out, " = ");
             emit_expr(ctx, s->u.let_s.init);
             mb_puts(out, ";\n");
+            ctx->match_subj_tmp = saved_m;
         } else {
             mb_puts(out, ";\n");
         }
@@ -747,6 +784,26 @@ static void emit_stmt(RsEmitCtx *ctx, const RsStmt *s, int depth) {
     }
 }
 
+static const char *maybe_spill_match_subject(RsEmitCtx *ctx, const RsExpr *e,
+                                             int depth, char buf[32]) {
+    if (!e || e->kind != RS_EXPR_MATCH) return NULL;
+    const RsExpr *subj = e->u.match_expr.subject;
+    if (!subj || subj->kind == RS_EXPR_VAR) return NULL;
+    if (!(subj->type == RS_TY_ENUM && subj->struct_id >= 0 &&
+          (size_t)subj->struct_id < ctx->mod->enum_count &&
+          ctx->mod->enums[subj->struct_id].has_any_payload)) {
+        return NULL;
+    }
+    const RsEnumDef *ed = &ctx->mod->enums[subj->struct_id];
+    size_t tid = ++ctx->shadow_seq;
+    snprintf(buf, 32, "_rs_m_%zu", tid);
+    emit_indent(ctx->out, depth);
+    mb_printf(ctx->out, "%.*s %s = ", (int)ed->name_len, ed->name, buf);
+    emit_expr(ctx, subj);
+    mb_puts(ctx->out, ";\n");
+    return buf;
+}
+
 static void emit_block(RsEmitCtx *ctx, const RsBlock *blk, int depth, bool is_fn_body) {
     size_t saved = ctx->local_count;
     for (size_t i = 0; i < blk->count; i++) {
@@ -772,12 +829,17 @@ static void emit_block(RsEmitCtx *ctx, const RsBlock *blk, int depth, bool is_fn
             }
             mb_putc(ctx->out, '\n');
         } else {
+            char mtmp[32];
+            const char *mt = maybe_spill_match_subject(ctx, blk->tail, depth, mtmp);
+            const char *saved_m = ctx->match_subj_tmp;
+            if (mt) ctx->match_subj_tmp = mt;
             emit_indent(ctx->out, depth);
             if (is_fn_body && (ctx->cur_ret != RS_TY_VOID || ctx->is_main)) {
                 mb_puts(ctx->out, "return ");
             }
             emit_expr(ctx, blk->tail);
             mb_puts(ctx->out, ";\n");
+            ctx->match_subj_tmp = saved_m;
         }
     }
     ctx->local_count = saved;

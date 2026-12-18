@@ -26,8 +26,7 @@ fn find_match(data: &[u8], pos: i32, window: i32) -> Opt<i32> {
 }
 
 fn encode_step(data: &[u8], pos: i32, window: i32) -> Opt<i32> {
-    let m: Opt<i32> = find_match(data, pos, window);
-    match m {
+    match find_match(data, pos, window) {
         Opt::<i32>::Some(d) => Opt::<i32>::Some(d),
         Opt::<i32>::None => Opt::<i32>::None,
     }
