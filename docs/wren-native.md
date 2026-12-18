@@ -109,6 +109,23 @@ Supported:
   `addAll`, `insert`, `removeAt`, `remove`, `indexOf`, `swap`, `clear`, `sort`,
   `toString`, `+` and `*`; `Map` `keys`, `values`, `remove`, `clear` and
   `MapEntry` iteration; `MapKeySequence`/`MapValueSequence`.
+- `String` as a UTF-8 `Sequence` and string API: byte-offset `str[i]`
+  indexing (-negative indexes count from the end) returns the decoded code-point
+  string or a raw one-byte string for an invalid/continuation byte, and
+  `str[range]` slices with inclusive/exclusive, negative, ascending/descending
+  and empty range semantics matching upstream Wren. `count` counts code points,
+  iteration yields code-point strings, and `bytes` / `codePoints` return lazy
+  `StringByteSequence` / `StringCodePointSequence` values (indexable, countable,
+  iterable and usable with every `Sequence` method). Methods: `contains(_)`,
+  `startsWith(_)`, `endsWith(_)`, `indexOf(_)`, `indexOf(_,_)`, `split(_)`,
+  `replace(_,_)`, `trim()`, `trim(_)`, `trimStart()`, `trimStart(_)`,
+  `trimEnd()`, `trimEnd(_)`, `*(count)`, `+(other)`, `toString`;
+  static `String.fromCodePoint(_)` and `String.fromByte(_)`.
+- `List` range slicing `xs[from..to]` / `xs[from...to]` returns a new list with
+  the shared Wren range normalization (negative bounds, inclusive/exclusive
+  ends, descending steps, empty ranges and matching bounds diagnostics), plus
+  negative-index access/assignment and `insert`/`removeAt`/`swap`. Static
+  `List.new()`, `List.filled(_,_)` and `Map.new()` constructors are available.
 - Static fields `__name`: per-class lexical storage, initialized to `null`,
   shared across all instances and static/instance methods of that class, and
   captured naturally by closures created inside the class. A subclass method
@@ -137,21 +154,20 @@ Supported:
   Built-in class names are usable as first-class class values (`var c = Num`).
 - Primitive built-ins dispatched at runtime: number getters `abs`, `floor`,
   `ceil`, `round`, `truncate`, `sign`, `isInteger`, `isInfinity`, `isNan` and
-  `toString`; string getter `count`, `toString`, and methods `contains(_)`,
-  `startsWith(_)`, `endsWith(_)`; `toString` on booleans and `null`.
+  `toString`; `toString` on booleans and `null`; the complete core `String` API
+  and `List`/`Map` constructors listed above.
 - Assignment and compound assignment (`+= -= *= /= %=`) are accepted as
   convenience extensions; the parser also treats newlines as whitespace, so
   programs do not have to be formatted exactly like upstream Wren requires.
 
 Explicitly outside this slice:
 
-- Dynamic/optional modules, cyclic imports, foreign classes/methods, `List`
-  range slicing, and the full `String` sequence/string API (`split`, `replace`,
-  `trim`, code-point iteration, etc.). The `Fn` class is
-  only supported through `Fn.new` closure creation and closure values/calls; it
-  is not otherwise a first-class class object, and collection higher-order
-  methods such as `List.map(_)` / `where(_)` are not implemented in the native
-  profile.
+- Dynamic/optional modules, cyclic imports and foreign classes/methods. The
+  `Fn` class is only supported through `Fn.new` closure creation and closure
+  values/calls; it is not otherwise a first-class class object.
+- Underscore-prefixed member access (for example upstream's internal
+  `String.byteCount_`/`String.byteAt_` primitives) remains reserved by the
+  native slice: `_` names are treated as class-private fields/methods.
 - VM fallback/deoptimization. A dynamic type or lookup failure terminates with
   a `wren-native: runtime error: ...` diagnostic and exit code 70.
 - Verilog/HLS generation. Use MicroWren for synthesizable programs.
@@ -227,11 +243,14 @@ shared CORE GC unit:
   supplies hash/equality callbacks over `WrnVal` cells and GC traces entries
   through the shared iteration accessors. Number keys compare and hash by raw
   double bits to match upstream Wren's map behavior.
-- String length/count, hashing and substring search come from the shared
-  `CF_RT_GROUP_STR` UTF-8/string CORE (`cfrt_utf8_count`, `cfrt_str_hash`,
-  `cfrt_str_contains`), while strings remain GC-managed `WrnStr` objects.
-  Strings cache their FNV-1a hash lazily on first map/hash-table use, so
-  repeated string-keyed map lookups do not rehash the bytes.
+- String length/count, hashing, search, slicing, trimming and UTF-8
+  code-point conversion call the shared `CF_RT_GROUP_STR` UTF-8/string CORE
+  (`cfrt_utf8_count`, `cfrt_utf8_decode_len`, `cfrt_utf8_decode`,
+  `cfrt_utf8_encode_len`, `cfrt_utf8_encode`, `cfrt_utf8_cp_to_byte`,
+  `cfrt_str_hash`, `cfrt_str_find`, `cfrt_str_contains`), while strings remain
+  GC-managed `WrnStr` objects. Strings cache their FNV-1a hash lazily on first
+  map/hash-table use, so repeated string-keyed map lookups do not rehash the
+  bytes. New substrings/replacements initialize the hash cache to zero.
 - String literals are interned into a per-program constant pool initialized
   before top-level code, rooted for the program lifetime, and reused at every
   evaluation instead of allocating on each loop iteration.
@@ -318,6 +337,10 @@ includes:
 - collection methods, lazy map/where/take/skip sequences, `Map` keys/values and
   `MapEntry` iteration, `List` mutation/search/sort/concatenation, custom
   `toString` in `join`, and manual `iterate`/`iteratorValue`,
+- String byte-indexed access/slicing, Unicode code points/continuation bytes,
+  `bytes`/`codePoints` sequences, iteration, `indexOf`/`split`/`replace`/
+  `trim*`/`*`/`+`, `String.fromCodePoint`/`fromByte`, and `List` range
+  slicing, negative indices and `List`/`Map` constructors,
 - closures and upvalues: mutable counters, nested capture chains, recursion,
   loop-variable fresh bindings, receiver/field capture, method block arguments,
   closure identity/arity/printing and interpolation inside closure bodies,
@@ -364,10 +387,9 @@ dedicated workloads for the widened features: `interp`, `lists`, `maps`,
 
 1. Add a bytecode/interpreter fallback tier over the same `WrnVal`/`WrnObj`
    heap so guards can deoptimize without switching object models.
-2. Widen the accepted slice toward dynamic/optional modules, cyclic imports,
-   `List` range slicing and the full `String` sequence/string API, running
-   every new case against the hosted oracle and native GC stress.
-3. Continue performance work: extend guarded numeric specialization to
-   instance methods and top-level loops, refine root-liveness analysis and
-   polymorphic dispatch, and trim generated-runtime/AOT compile overhead
-   without changing observable Wren semantics.
+2. Widen the accepted slice toward dynamic/optional modules and cyclic imports,
+   running every new case against the hosted oracle and native GC stress.
+3. Continue performance work (pass 2): extend guarded numeric specialization
+   to instance methods and top-level loops, refine root-liveness analysis and
+   polymorphic dispatch, tighten fibers, and trim generated-runtime/AOT
+   compile overhead without changing observable Wren semantics.

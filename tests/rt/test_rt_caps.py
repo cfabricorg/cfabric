@@ -1135,23 +1135,55 @@ int main(void) {
 
 
 def case_utf8_core(tmp):
-    """The shared UTF-8/string core counts, hashes and searches bytes."""
+    """The shared UTF-8/string core counts, hashes, searches and decodes."""
     src = r"""
 #include <stdio.h>
 int main(void) {
+    const char *s = "a\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80";
+    unsigned char enc[4] = {0, 0, 0, 0};
+    unsigned long long elen = (unsigned long long)cfrt_utf8_encode(233, enc);
     printf("%llu %llu %u %u %u\n",
            (unsigned long long)cfrt_utf8_count("a\xc3\xa9\xe2\x82\xac", 6),
            (unsigned long long)cfrt_str_hash("hello", 5),
            (unsigned)cfrt_str_contains("hello", 5, "ell", 3),
            (unsigned)cfrt_str_contains("hello", 5, "xyz", 3),
            (unsigned)cfrt_str_contains("hello", 5, "", 0));
+    printf("%d %d %d %d %d\n",
+           (int)cfrt_utf8_decode(s, 10),
+           (int)cfrt_utf8_decode(s + 1, 9),
+           (int)cfrt_utf8_decode(s + 3, 7),
+           (int)cfrt_utf8_decode(s + 6, 4),
+           (int)cfrt_utf8_decode(s + 1, 1));
+    printf("%llu %llu %llu %llu %llu %llu\n",
+           (unsigned long long)cfrt_utf8_decode_len(0xe2),
+           (unsigned long long)cfrt_utf8_decode_len(0x80),
+           (unsigned long long)cfrt_utf8_encode_len(128512),
+           elen,
+           (unsigned long long)enc[0],
+           (unsigned long long)enc[1]);
+    printf("%llu %llu %llu %llu %llu\n",
+           (unsigned long long)cfrt_utf8_cp_to_byte(s, 10, 0),
+           (unsigned long long)cfrt_utf8_cp_to_byte(s, 10, 1),
+           (unsigned long long)cfrt_utf8_cp_to_byte(s, 10, 2),
+           (unsigned long long)cfrt_utf8_cp_to_byte(s, 10, 3),
+           (unsigned long long)cfrt_utf8_cp_to_byte(s, 10, 4));
+    printf("%llu %llu %llu %d %d\n",
+           (unsigned long long)cfrt_str_find("hello", 5, "ll", 2),
+           (unsigned long long)cfrt_str_find("hello", 5, "l", 1),
+           (unsigned long long)cfrt_str_find("hello", 5, "h", 1),
+           (int)(cfrt_str_find("hello", 5, "ell", 3) == 1),
+           (int)(cfrt_str_find("hello", 5, "", 0) == 0));
     return 0;
 }
 """
     rc, out = build(src, tmp, "utf8_core")
-    want = "3 25347132070217633 1 0 1"
+    want = ("3 25347132070217633 1 0 1\n"
+            "97 233 8364 128512 -1\n"
+            "3 0 4 2 195 169\n"
+            "0 1 3 6 10\n"
+            "2 2 0 1 1")
     assert rc == 0 and out == want, f"utf8 core: rc={rc} out={out!r}"
-    return "count/hash/contains", "native"
+    return "count/hash/search/decode/encode/offset", "native"
 
 
 def case_ic_core(tmp):
@@ -1269,7 +1301,10 @@ def case_list(tmp):
                  "cfrt_gc_alloc", "cfrt_gc_mark", "cfrt_gc_collect",
                  "cfrt_fiber_create", "cfrt_fiber_resume", "cfrt_fiber_yield",
                  "cfrt_omap_create", "cfrt_omap_get", "cfrt_utf8_count",
-                 "cfrt_str_hash", "cfrt_ic_get", "cfrt_ic_clear"):
+                 "cfrt_utf8_decode", "cfrt_utf8_decode_len",
+                 "cfrt_utf8_encode", "cfrt_utf8_encode_len",
+                 "cfrt_utf8_cp_to_byte", "cfrt_str_hash", "cfrt_str_find",
+                 "cfrt_ic_get", "cfrt_ic_clear"):
         assert name in r.stdout, f"{name} missing from --rt-list: {r.stdout}"
     assert "[native only: compiled C]" in r.stdout, f"CORE not marked in --rt-list: {r.stdout}"
     return "listed", "native"

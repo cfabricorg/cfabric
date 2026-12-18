@@ -469,7 +469,8 @@ static int wrns_builtin_class_id(const char *name) {
         NULL, "Object", "Class", "Sequence", "Num", "String", "Bool",
         "Null", "List", "Map", "Range", "Fn", "Fiber", "System",
         "MapSequence", "SkipSequence", "TakeSequence", "WhereSequence",
-        "MapKeySequence", "MapValueSequence", "MapEntry"
+        "MapKeySequence", "MapValueSequence", "MapEntry",
+        "StringByteSequence", "StringCodePointSequence"
     };
     for (int i = 1; i < (int)(sizeof(names) / sizeof(names[0])); i++) {
         if (strcmp(name, names[i]) == 0) return i;
@@ -1192,7 +1193,8 @@ static void wrns_intern_builtins(WArena *arena, WrnInfo *info) {
         "abs", "floor", "ceil", "round", "truncate", "sign",
         "isInteger", "isInfinity", "isNan", "count", "toString", "arity",
         "isDone", "from", "to", "min", "max", "isInclusive",
-        "toList", "isEmpty", "keys", "values", "key", "value"
+        "toList", "isEmpty", "keys", "values", "key", "value",
+        "bytes", "codePoints"
     };
     static const char *methods[][2] = {
         {"contains", "1"}, {"startsWith", "1"}, {"endsWith", "1"},
@@ -1201,8 +1203,14 @@ static void wrns_intern_builtins(WArena *arena, WrnInfo *info) {
         {"map", "1"}, {"where", "1"}, {"take", "1"}, {"skip", "1"},
         {"reduce", "1"}, {"reduce", "2"}, {"join", "0"}, {"join", "1"},
         {"addAll", "1"}, {"clear", "0"}, {"insert", "2"}, {"removeAt", "1"},
-        {"remove", "1"}, {"indexOf", "1"}, {"swap", "2"},
-        {"sort", "0"}, {"sort", "1"}, {"iterate", "1"}, {"iteratorValue", "1"}
+        {"remove", "1"}, {"indexOf", "1"}, {"indexOf", "2"}, {"swap", "2"},
+        {"sort", "0"}, {"sort", "1"}, {"iterate", "1"}, {"iteratorValue", "1"},
+        {"split", "1"}, {"replace", "2"},
+        {"trim", "0"}, {"trim", "1"},
+        {"trimStart", "0"}, {"trimStart", "1"},
+        {"trimEnd", "0"}, {"trimEnd", "1"},
+        {"fromCodePoint", "1"}, {"fromByte", "1"},
+        {"new", "0"}, {"filled", "2"}
     };
     static const char *binops[] = {
         "+", "-", "*", "/", "%", "<", ">", "<=", ">=", "==", "!=",

@@ -135,7 +135,13 @@ typedef enum {
     CF_RT_CAP_MAP_KEY_AT,  /* key pointer by insertion index */
     CF_RT_CAP_MAP_VAL_AT,  /* value pointer by insertion index */
     CF_RT_CAP_UTF8_COUNT,  /* UTF-8 code-point count */
+    CF_RT_CAP_UTF8_DECODE_LEN, /* UTF-8 byte sequence length */
+    CF_RT_CAP_UTF8_DECODE, /* decode one UTF-8 code point */
+    CF_RT_CAP_UTF8_ENCODE_LEN, /* encoded UTF-8 byte length */
+    CF_RT_CAP_UTF8_ENCODE, /* encode one UTF-8 code point */
+    CF_RT_CAP_UTF8_CP_TO_BYTE, /* code-point index to byte offset */
     CF_RT_CAP_STR_HASH,    /* stable string hash */
+    CF_RT_CAP_STR_FIND,    /* byte-substring search from offset */
     CF_RT_CAP_STR_CONTAINS,/* byte-substring search */
     CF_RT_CAP_IC_GET,      /* monomorphic inline-cache lookup/resolve */
     CF_RT_CAP_IC_CLEAR,    /* invalidate an inline-cache entry */

@@ -1101,14 +1101,23 @@ frontend's immutable string storage:
 
 - `cfrt_utf8_count(bytes, length)` counts UTF-8 code points by counting bytes
   that are not continuation bytes (`0x80`..`0xBF`).
+- `cfrt_utf8_decode_len(byte)` returns the encoded byte length implied by a
+  lead byte (0 for a continuation byte); `cfrt_utf8_decode(bytes, length)`
+  decodes one UTF-8 code point and returns `-1` for an invalid/truncated
+  sequence.
+- `cfrt_utf8_encode_len(code_point)` and `cfrt_utf8_encode(code_point, out)`
+  report/write the UTF-8 encoding of a code point.
+- `cfrt_utf8_cp_to_byte(bytes, length, cp_index)` maps a code-point index to a
+  byte offset (or `length` when out of range).
 - `cfrt_str_hash(bytes, length)` returns the stable FNV-1a hash used by map
   keys and symbol tables.
-- `cfrt_str_contains(haystack, length, needle, length)` performs the byte
-  substring search behind `String.contains(_)`; an empty needle is present.
+- `cfrt_str_find(haystack, length, needle, length)` returns the first byte
+  offset of a substring (or all-ones when absent); `cfrt_str_contains(...)`
+  is its boolean form behind `String.contains(_)`. An empty needle is present.
 
 Wren's `WrnStr` stores its own UTF-8 bytes and calls these helpers for string
-`count`, hashing and `contains`, while keeping the same shared CORE ABI usable
-by future runtimes.
+counting, decoding/encoding, slicing, trimming, searching, hashing and `contains`,
+while keeping the same shared CORE ABI usable by future runtimes.
 
 ### The shared inline-cache core
 

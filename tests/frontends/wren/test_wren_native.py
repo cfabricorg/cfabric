@@ -811,6 +811,90 @@ z = z * 3
 z = z - 1
 System.print(z)
 """),
+    ("strings_and_slicing", '[15, false, true]\n,\n[1, [128]]\n[ello, ell, ! 😀, Hello, Wörld! 😀, Hello, Wörld! 😀, dlröW ,olleH]\ntrue\ntrue\ntrue\ntrue\n19\n15\n[72, 101, 108, 108, 111, 44, 32, 87, 195, 182, 114, 108, 100, 33, 32, 240, 159, 152, 128]\n[72, 101, 108, 108, 111, 44, 32, 87, 246, 114, 108, 100, 33, 32, 128512]\n[128, -1, 72, 108]\n[2, 11, -1, -1, 0]\n[true, false, true, true, true]\ninstance of StringByteSequence\ninstance of StringCodePointSequence\n[73, 102, 109, 109]\n[5, [a, b, , c, ]]\n[1, [abc]]\n[a+b+c, xyxyxy, abc]\n[hi, hi, hixx, xxhi]\n[abc, abcéé, ééabc]\n[, , abc]\n[ababab, , ]\né😀\nA\n[1, [169], [-1]]\né\n[true, true, 15]\ne-o-,- \n[HH, ee, ll]\nHello, Wörld! 😀\n15\n15\nHello, Wörld! 😀\n[0, 1, [97], [97]]\n[1, 1, [195, 169], [233]]\n[2, 1, [169], [-1]]\n[3, 1, [226, 130, 172], [8364]]\n[4, 1, [130], [-1]]\n[5, 1, [172], [-1]]\n[6, 1, [240, 159, 152, 128], [128512]]\n[7, 1, [159], [-1]]\n[8, 1, [152], [-1]]\n[9, 1, [128], [-1]]\n[10, 1, [98], [98]]\n[é€😀, é€, 😀b, €éa, ]\n[97, 233, -1, 8364, -1]\n[98, 234, 8365, 128513, 99]\n', r"""var s = "Hello, Wörld! 😀"
+System.print([s.count, s.isEmpty, "".isEmpty])
+System.print(s[5])
+System.print([s[-1].count, s[-1].bytes.toList])
+System.print([s[1..4], s[1...4], s[-6..-1], s[0..-1], s[0...-1], s[12..0]])
+System.print(s.bytes is Sequence)
+System.print(s.bytes is StringByteSequence)
+System.print(s.codePoints is Sequence)
+System.print(s.codePoints is StringCodePointSequence)
+System.print(s.bytes.count)
+System.print(s.codePoints.count)
+System.print(s.bytes.toList)
+System.print(s.codePoints.toList)
+System.print([s.bytes[-1], s.codePoints[-2], s.bytes[0], s.codePoints[2]])
+System.print([s.indexOf("l"), s.indexOf("l", 4), s.indexOf("l", -5), s.indexOf("zzz"), s.indexOf("")])
+System.print([s.contains("Wörld"), s.contains("nope"), s.contains(""), s.startsWith("Hello"), s.endsWith("😀")])
+System.print(s.bytes.toString)
+System.print(s.codePoints.toString)
+System.print(s.bytes.map {|x| x + 1}.take(4).toList)
+var parts = "a,b,,c,".split(",")
+System.print([parts.count, parts])
+System.print(["".split(",").count, "abc".split("x")])
+System.print(["a--b--c".replace("--", "+"), "aaa".replace("a", "xy"), "abc".replace("z", "x")])
+System.print(["  hi \t\n".trim(), "xxhixx".trim("x"), "xxhixx".trimStart("x"), "xxhixx".trimEnd("x")])
+System.print(["ééabcéé".trim("é"), "ééabcéé".trimStart("é"), "ééabcéé".trimEnd("é")])
+System.print(["xxx".trim("x"), "".trim(), "abc".trim("")])
+System.print(["ab" * 3, "ab" * 0, "" * 5])
+System.print(String.fromCodePoint(233) + String.fromCodePoint(128512))
+System.print(String.fromByte(65))
+var inv = String.fromByte(169)
+System.print([inv.count, inv.bytes.toList, inv.codePoints.toList])
+System.print(String.fromByte(195) + String.fromByte(169))
+System.print([s.all {|c| c != "" }, s.any {|c| c == "W"}, s.count {|c| c.count == 1}])
+System.print(s.where {|c| c != "l"}.take(5).skip(1).join("-"))
+System.print(s.map {|c| c + c}.take(3).toList)
+System.print(s.reduce("") {|a, c| a + c})
+System.print(s.toList.count)
+var chars = []
+s.each {|c| chars.add(c)}
+System.print(chars.count)
+System.print(chars.join(""))
+var cs = "aé€😀b"
+for (i in 0..10) {
+  var r = cs[i]
+  System.print([i, r.count, r.bytes.toList, r.codePoints.toList])
+}
+System.print([cs[1..6], cs[1...6], cs[-5..-1], cs[3..0], cs[0...0]])
+var cps = cs.codePoints
+var out = []
+for (i in 0...cps.count) out.add(cps[i])
+System.print(out)
+System.print(cps.map {|c| c + 1}.toList)
+"""),
+    ("list_slicing_and_negative_indices", '[[2, 3, 4], [2, 3], [4, 5], [4, 3, 2], [1, 2, 3, 4, 5], [1, 2, 3, 4]]\n[[], [], [], [5], [], [4, 3]]\n[[], [], [], [1], [1], []]\n[[1, 2, 3, 4, 5, 9], [1, 2, 3, 4, 5]]\n[1, 2, 3, 4, 42]\n[1, 2, 3, 4, 42, 99]\n[1, 2, 3, 4, 99]\n[99, 2, 3, 4, 1]\n[1, 99, [1], [4, 1]]\n[[1, 4, 3, 2, 99], [99, 2, 3, 4]]\n[[], [x, x, x]]\n[[1, 2, 3], [1, 2, 3]]\n[0, 0]\n[2, 3, 4, 5]\n[2, 3]\n[4, 5]\n[2, 3]\n[5, 4, 3, 2, 1]\n[2, 1]\n', r"""var xs = [1,2,3,4,5]
+System.print([xs[1..3], xs[1...3], xs[-2..-1], xs[3..1], xs[0..-1], xs[0...-1]])
+System.print([xs[2...2], xs[5..-1], xs[5...5], xs[4..-1], xs[1...1], xs[3...1]])
+System.print([xs[0...0], [][0..-1], [][0...0], [1][0..-1], [1][0...1], [1][0...0]])
+var copy = xs[0..-1]
+copy.add(9)
+System.print([copy, xs])
+xs[-1] = 42
+System.print(xs)
+xs.insert(-1, 99)
+System.print(xs)
+xs.removeAt(-2)
+System.print(xs)
+xs.swap(-1, 0)
+System.print(xs)
+System.print([xs[-1], xs[-6 + 1], xs[4..-1], xs[3..-1]])
+System.print([xs[-1..0], xs[0...-1]])
+System.print([List.new(), List.filled(3, "x")].toString)
+var filled = List.filled(2, [1, 2])
+filled[0].add(3)
+System.print(filled)
+System.print([Map.new().count, List.new().count])
+System.print([1,2,3][1..2] + [4,5])
+System.print([[1,2,3], [4,5]][0][1..2])
+System.print([[1,2,3], [4,5]][-1][0..-1])
+var m = {"a": [1,2,3], "b": [4,5]}
+System.print(m["a"][1...3])
+var ys = [5,1,4,2,3]
+System.print(ys.sort {|a, b| a > b})
+System.print(ys[-2..-1])
+"""),
 ]
 
 
@@ -941,6 +1025,17 @@ System.print(total)
             ('System.print(1 & "x")\n', "Right operand must be a number"),
             ('Fiber.abort("boom")\n', "boom"),
             ("Fiber.abort(123)\n", "[error object]"),
+            ('System.print("abc"[5])\n', "Subscript out of bounds"),
+            ("System.print([1, 2][-3])\n", "Subscript out of bounds"),
+            ("System.print([1, 2][0..5])\n", "Range end out of bounds"),
+            ('System.print("a".split(""))\n', "Delimiter must be a non-empty string"),
+            ('System.print("a".trim(1))\n', "Characters must be a string"),
+            ('System.print("a" * -1)\n', "Count must be a non-negative integer"),
+            ("System.print(String.fromCodePoint(-1))\n", "Code point cannot be negative"),
+            ('System.print("a".indexOf(1))\n', "Argument must be a string"),
+            ("System.print([1, 2, 3][1.5])\n", "Subscript must be an integer"),
+            ("System.print([1, 2, 3][1.5..2])\n", "Range start must be an integer"),
+            ('System.print("abc"[-4..1])\n', "Range start out of bounds"),
         ]
         for source, needle in runtime_errors:
             src = os.path.join(tmp, "rt.wren")
