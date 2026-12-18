@@ -135,6 +135,15 @@ static void macho_code_relocs(MachObject *obj) {
             macho_reloc(text, off, symbol, ARM64_RELOC_BRANCH26, 2, true);
             continue;
         }
+        if (reloc->kind == RELOC_TLSDESC || reloc->kind == RELOC_EXTERN_TLSDESC) {
+            macho_address_reloc(text, off, symbol, (uint32_t)target.addend,
+                                CF_ARM64_RELOC_TLSDESC, true);
+            macho_address_reloc(text, off + 4, symbol, (uint32_t)target.addend,
+                                CF_ARM64_RELOC_TLSDESC, false);
+            macho_address_reloc(text, off + 8, symbol, (uint32_t)target.addend,
+                                CF_ARM64_RELOC_TLSDESC, false);
+            continue;
+        }
         bool tls = reloc->kind == RELOC_TLS || reloc->kind == RELOC_EXTERN_TLS;
         bool tlsgd = reloc->kind == RELOC_TLSGD || reloc->kind == RELOC_EXTERN_TLSGD;
         if (tls && cf_target_windows()) {

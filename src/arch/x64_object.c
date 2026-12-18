@@ -384,6 +384,23 @@ static int x64_snapshot_unit(X64Agg *agg) {
             rec.name = x64strdup(x64_extern_name(&g_cf.externs[target]));
             rec.is_var = 1;
             break;
+        case CF_OBJ_TLSDESC_GLOBAL: {
+            uint32_t def = cf_global_definition(target);
+            if (def >= g_cf.global_count || gid_sym[def] == UINT32_MAX) {
+                free(xd.buf); free(xd.ptrs); return 1;
+            }
+            rec.tls = 3;
+            rec.space = 4;
+            rec.target = gid_sym[def];
+            break;
+        }
+        case CF_OBJ_TLSDESC_EXTERN:
+            if (target >= g_cf.extern_count) { free(xd.buf); free(xd.ptrs); return 1; }
+            rec.tls = 3;
+            rec.space = 3;
+            rec.name = x64strdup(x64_extern_name(&g_cf.externs[target]));
+            rec.is_var = 1;
+            break;
         default: free(xd.buf); free(xd.ptrs); return 1;
         }
         agg->refs = x64grow(agg->refs, &agg->ref_cap, agg->nref + 1, sizeof(*agg->refs));
@@ -2026,6 +2043,14 @@ static void x64elf_text_relocs(X64ElfObject *obj, uint8_t *text, Elf64_Rela *rel
         case CF_OBJ_TLSGD_EXTERN:
             sym = x64elf_extern(obj, target);
             type = R_X86_64_TLSGD;
+            break;
+        case CF_OBJ_TLSDESC_GLOBAL:
+            sym = obj->globals[cf_global_definition(target)];
+            type = R_X86_64_GOTPC32_TLSDESC;
+            break;
+        case CF_OBJ_TLSDESC_EXTERN:
+            sym = x64elf_extern(obj, target);
+            type = R_X86_64_GOTPC32_TLSDESC;
             break;
         }
         if (!sym) cf_die(0, "missing x86-64 symbol at text offset %u", off);

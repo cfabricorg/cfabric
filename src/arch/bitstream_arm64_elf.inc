@@ -167,6 +167,17 @@ static void elf_code_relocs(ArmElfObject *obj) {
             elf_reloc(relocs, offset + 4, id, R_AARCH64_TLSGD_ADD_LO12_NC, target.addend);
             continue;
         }
+        if (reloc->kind == RELOC_TLSDESC || reloc->kind == RELOC_EXTERN_TLSDESC) {
+            if (g_cf.target_os == CF_OS_OPENBSD) {
+                fprintf(stderr, "cfabric: TLSDESC is not supported for OpenBSD\n");
+                return;
+            }
+            elf_reloc(relocs, offset, id, R_AARCH64_TLSDESC_ADR_PAGE21, target.addend);
+            elf_reloc(relocs, offset + 4, id, R_AARCH64_TLSDESC_LD64_LO12, target.addend);
+            elf_reloc(relocs, offset + 8, id, R_AARCH64_TLSDESC_ADD_LO12, target.addend);
+            elf_reloc(relocs, offset + 12, id, R_AARCH64_TLSDESC_CALL, target.addend);
+            continue;
+        }
         if (reloc->kind == RELOC_TLS || reloc->kind == RELOC_EXTERN_TLS) {
             uint32_t rd = reloc->reg;
             uint32_t load = 0xF9400000u | (rd << 5) | rd; /* ldr x0, [x0] */

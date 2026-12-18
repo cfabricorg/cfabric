@@ -1656,7 +1656,22 @@ static void emit_one_core_rv64(IPCore *core) {
         }
         case OP_TLS_ADDR: {
             uint32_t rd = dst_int_reg(n, RV_T0);
-            if (g_cf.cli_flags & CLI_HOSTED_OBJ) {
+            if ((g_cf.cli_flags & CLI_HOSTED_OBJ) && g_cf.tls_desc &&
+                g_cf.target_os != CF_OS_OPENBSD) {
+                /* RISC-V TLSDESC: a0 = descriptor entry; load its resolver
+                 * into t0, call it, then add the TP-relative result to tp. */
+                cf_object_add_ref(s_off,
+                                  n->aux ? CF_OBJ_TLSDESC_EXTERN : CF_OBJ_TLSDESC_GLOBAL,
+                                  (uint32_t)n->imm, RV_A0);
+                rv_auipc(RV_A0, 0);
+                emit32(enc_i(0, RV_A0, 3u, RV_T0, 0x03u)); /* ld t0, 0(a0) */
+                emit32(enc_i(0, RV_A0, 0u, RV_A0, 0x13u)); /* addi a0, a0, 0 */
+                /* The RISC-V TLSDESC ABI links the resolver call through t0
+                 * rather than clobbering the caller's ra. */
+                rv_jalr(RV_T0, RV_T0, 0);
+                rv_add(RV_A0, RV_A0, 4u); /* add a0, a0, tp */
+                if (rd != RV_A0) rv_mv(rd, RV_A0);
+            } else if (g_cf.cli_flags & CLI_HOSTED_OBJ) {
                 if (rv64_elf_dynamic_tls()) {
                     /* General-dynamic TLS: a0 = &tls_index; call
                      * __tls_get_addr. */

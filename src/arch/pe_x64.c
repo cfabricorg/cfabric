@@ -368,6 +368,16 @@ int cf_pe_x64_write(const char *path, bool linked) {
      * immediates needs it writable again. */
     cf_fabric_write_enable();
     cf_x64_patch_image(s_text_va, s_data_va, s_string_va, linked, win_import_thunk_va);
+    if (has_tls) {
+        uint64_t index_va = PE_IMAGE_BASE + tls_rva + tls_index_off;
+        for (uint32_t i = 0; i < cf_x64_fixup_count(); i++) {
+            uint32_t poff, kind, target;
+            cf_x64_fixup_get(i, &poff, &kind, &target);
+            if (kind != CF_X64_FIX_TLS_INDEX) continue;
+            int32_t disp = (int32_t)((int64_t)index_va - (int64_t)(s_text_va + poff + 4u));
+            memcpy(g_cf.jit_buf + poff, &disp, 4);
+        }
+    }
     memcpy(text, g_cf.jit_buf, g_cf.jit_len);
     cf_fabric_exec_enable();
 
@@ -561,11 +571,11 @@ static int pe_export_cmp(const void *ap, const void *bp) {
 /* Windows x64 DLL: one PE image exporting every non-static function/global. */
 int cf_pe_x64_write_dll(const char *path, bool linked) {
     if (!linked) cf_pe_x64_snapshot_tls(0);
-    if (s_pe_tls.buf) cf_die(0, "Windows x64 DLL TLS is not supported");
     if (g_cf.str_used > 0xFFFFFFFFu || g_cf.data_used > 0xFFFFFFFFu)
         cf_die(0, "Windows DLL sections are too large");
     uint32_t data_used = linked ? cf_link_data_end() : g_cf.data_used;
     uint32_t n_inits = linked ? cf_link_init_count() : (g_cf.init_core_id >= 0 ? 1u : 0u);
+    bool has_tls = s_pe_tls.buf != NULL;
     memset(&s_imports, 0, sizeof(s_imports));
     for (uint32_t i = 0; ; i++) {
         const char *name = cf_x64_import_name(i);
@@ -707,9 +717,15 @@ int cf_pe_x64_write_dll(const char *path, bool linked) {
     s_data_rva = align_up(s_string_rva + rdata_size, PE_SECTION_ALIGN);
     s_data_va = PE_IMAGE_BASE + s_data_rva;
 
+    uint32_t tls_raw_size = has_tls ? align_up(data_used, 16u) : 0u;
+    uint32_t tls_index_off = tls_raw_size;
+    uint32_t tls_dir_off = align_up(tls_raw_size + 4u, 8u);
+    uint32_t tls_size = has_tls ? align_up(tls_dir_off + 40u, 16u) : 0u;
+    uint32_t tls_rva = has_tls ? align_up(s_data_rva + data_size, PE_SECTION_ALIGN) : 0u;
+
     /* Base relocations for every absolute image address embedded in code. */
     uint32_t nfix = cf_x64_fixup_count();
-    uint32_t *rel_locs = malloc((nfix ? nfix : 1) * sizeof(*rel_locs));
+    uint32_t *rel_locs = malloc((nfix + 4u) * sizeof(*rel_locs));
     if (!rel_locs) cf_die(0, "cannot allocate relocations");
     uint32_t nrel = 0;
     for (uint32_t i = 0; i < nfix; i++) {
@@ -717,14 +733,21 @@ int cf_pe_x64_write_dll(const char *path, bool linked) {
         cf_x64_fixup_get(i, &poff, &kind, &tid);
         if (!(kind == 3 || kind == 5 || kind == 6 || kind == 7 || kind == 8)) continue;
         if (poff + 8 > g_cf.jit_len) continue;
+        uint32_t rva = s_text_rva + poff;
         bool dup = false;
-        for (uint32_t j = 0; j < nrel; j++) if (rel_locs[j] == poff) { dup = true; break; }
-        if (!dup) rel_locs[nrel++] = poff;
+        for (uint32_t j = 0; j < nrel; j++) if (rel_locs[j] == rva) { dup = true; break; }
+        if (!dup) rel_locs[nrel++] = rva;
+    }
+    if (has_tls) {
+        rel_locs[nrel++] = tls_rva + tls_dir_off;
+        rel_locs[nrel++] = tls_rva + tls_dir_off + 8u;
+        rel_locs[nrel++] = tls_rva + tls_dir_off + 16u;
     }
     for (uint32_t i = 0; i + 1 < nrel; i++)
         for (uint32_t j = i + 1; j < nrel; j++)
             if (rel_locs[j] < rel_locs[i]) { uint32_t t = rel_locs[i]; rel_locs[i] = rel_locs[j]; rel_locs[j] = t; }
-    uint32_t reloc_rva = align_up(s_data_rva + data_size, PE_SECTION_ALIGN);
+    uint32_t reloc_rva = align_up(has_tls ? tls_rva + tls_size : s_data_rva + data_size,
+                                  PE_SECTION_ALIGN);
     uint32_t reloc_pages = 0;
     for (uint32_t i = 0; i < nrel; ) {
         uint32_t page = rel_locs[i] >> 12;
@@ -735,7 +758,8 @@ int cf_pe_x64_write_dll(const char *path, bool linked) {
         i = j;
     }
     uint32_t reloc_size = rel_locs && nrel ? reloc_pages : 0;
-    uint32_t image_size = align_up((reloc_size ? reloc_rva + reloc_size : s_data_rva + data_size), PE_SECTION_ALIGN);
+    uint32_t image_end = has_tls ? tls_rva + tls_size : s_data_rva + data_size;
+    uint32_t image_size = align_up((reloc_size ? reloc_rva + reloc_size : image_end), PE_SECTION_ALIGN);
     uint8_t *reloc_buf = calloc(reloc_size ? reloc_size : 1, 1);
     if (!reloc_buf) cf_die(0, "cannot allocate relocation buffer");
     {
@@ -746,7 +770,7 @@ int cf_pe_x64_write_dll(const char *path, bool linked) {
             while (j < nrel && (rel_locs[j] >> 12) == page) j++;
             uint32_t entries = j - i;
             uint32_t block = 8u + align_up(entries * 2u, 4u);
-            put32(reloc_buf + pos, s_text_rva + (page << 12));
+            put32(reloc_buf + pos, page << 12);
             put32(reloc_buf + pos + 4, block);
             for (uint32_t k = 0; k < entries; k++)
                 put16(reloc_buf + pos + 8 + k * 2,
@@ -768,12 +792,24 @@ int cf_pe_x64_write_dll(const char *path, bool linked) {
     uint8_t *text = calloc(1, text_size ? text_size : 1);
     uint8_t *rdata = calloc(1, rdata_size ? rdata_size : 1);
     uint8_t *data = calloc(1, data_size ? data_size : 1);
-    if (!text || !rdata || !data) cf_die(0, "cannot allocate Windows DLL buffers");
+    uint8_t *tls = has_tls ? calloc(1, tls_size ? tls_size : 1) : NULL;
+    if (!text || !rdata || !data || (has_tls && !tls))
+        cf_die(0, "cannot allocate Windows DLL buffers");
     for (uint32_t i = 0; i < import_count; i++)
         s_imports.imports[i].thunk_off = thunk_off + i * 6u;
 
     cf_fabric_write_enable();
     cf_x64_patch_image(s_text_va, s_data_va, s_string_va, linked, win_import_thunk_va);
+    if (has_tls) {
+        uint64_t index_va = PE_IMAGE_BASE + tls_rva + tls_index_off;
+        for (uint32_t i = 0; i < cf_x64_fixup_count(); i++) {
+            uint32_t poff, kind, target;
+            cf_x64_fixup_get(i, &poff, &kind, &target);
+            if (kind != CF_X64_FIX_TLS_INDEX) continue;
+            int32_t disp = (int32_t)((int64_t)index_va - (int64_t)(s_text_va + poff + 4u));
+            memcpy(g_cf.jit_buf + poff, &disp, 4);
+        }
+    }
     memcpy(text, g_cf.jit_buf, g_cf.jit_len);
     cf_fabric_exec_enable();
     for (uint32_t i = 0; i < import_count; i++) {
@@ -839,15 +875,28 @@ int cf_pe_x64_write_dll(const char *path, bool linked) {
     for (uint32_t i = 0; i < import_count; i++)
         put64(data + s_imports.imports[i].iat_off,
               (uint64_t)(s_string_rva + s_imports.imports[i].hint_off));
+    if (has_tls) {
+        if (s_pe_tls.buf)
+            memcpy(tls, s_pe_tls.buf, data_used < s_pe_tls.size ? data_used : s_pe_tls.size);
+        put32(tls + tls_index_off, 0);
+        put64(tls + tls_dir_off + 0, PE_IMAGE_BASE + tls_rva);
+        put64(tls + tls_dir_off + 8, PE_IMAGE_BASE + tls_rva + data_used);
+        put64(tls + tls_dir_off + 16, PE_IMAGE_BASE + tls_rva + tls_index_off);
+        put64(tls + tls_dir_off + 24, 0);
+        put32(tls + tls_dir_off + 32, 0);
+        put32(tls + tls_dir_off + 36, 0x00500000u);
+    }
 
     uint32_t text_raw = align_up(text_size, PE_FILE_ALIGN);
     uint32_t rdata_raw = align_up(rdata_size, PE_FILE_ALIGN);
     uint32_t data_raw = align_up(data_size, PE_FILE_ALIGN);
+    uint32_t tls_raw = has_tls ? align_up(tls_size, PE_FILE_ALIGN) : 0u;
     uint32_t reloc_raw = align_up(reloc_size, PE_FILE_ALIGN);
     uint32_t text_raw_off = PE_HEADERS_SIZE;
     uint32_t rdata_raw_off = text_raw_off + text_raw;
     uint32_t data_raw_off = rdata_raw_off + rdata_raw;
-    uint32_t reloc_raw_off = data_raw_off + data_raw;
+    uint32_t tls_raw_off = data_raw_off + data_raw;
+    uint32_t reloc_raw_off = tls_raw_off + tls_raw;
     uint8_t header[PE_HEADERS_SIZE];
     memset(header, 0, sizeof(header));
     header[0] = 'M'; header[1] = 'Z';
@@ -855,14 +904,14 @@ int cf_pe_x64_write_dll(const char *path, bool linked) {
     memcpy(header + 0x40, "PE\0\0", 4);
     uint8_t *coff = header + 0x44;
     put16(coff + 0, 0x8664);
-    put16(coff + 2, 4);
+    put16(coff + 2, has_tls ? 5 : 4);
     put16(coff + 16, 240);
     put16(coff + 18, 0x2022); /* EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE | DLL */
     uint8_t *opt = coff + 20;
     put16(opt + 0, 0x20B);
     opt[2] = 1;
     put32(opt + 4, text_raw);
-    put32(opt + 8, rdata_raw + data_raw + reloc_raw);
+    put32(opt + 8, rdata_raw + data_raw + tls_raw + reloc_raw);
     put32(opt + 16, s_text_rva + entry_off);
     put32(opt + 20, s_text_rva);
     put64(opt + 24, PE_IMAGE_BASE);
@@ -882,25 +931,34 @@ int cf_pe_x64_write_dll(const char *path, bool linked) {
         put32(dirs + 8, s_string_rva + desc_off);
         put32(dirs + 12, (dll_count + 1u) * 20u);
     }
+    if (has_tls) {
+        put32(dirs + 72, tls_rva + tls_dir_off);
+        put32(dirs + 76, 40);
+    }
     if (reloc_size) {
         put32(dirs + 40, reloc_rva);
         put32(dirs + 44, reloc_size);
     }
     uint8_t *sec = header + 0x44 + 20 + 240;
-    write_section_header(sec + 0, ".text", text_size, s_text_rva, text_raw, text_raw_off, 0x60000020);
-    write_section_header(sec + 40, ".rdata", rdata_size, s_string_rva, rdata_raw, rdata_raw_off, 0x40000040);
-    write_section_header(sec + 80, ".data", data_size, s_data_rva, data_raw, data_raw_off, 0xC0000040);
-    write_section_header(sec + 120, ".reloc", reloc_size, reloc_rva, reloc_raw, reloc_raw_off, 0x42000040);
+    unsigned secidx = 0;
+    write_section_header(sec + 40u * secidx++, ".text", text_size, s_text_rva, text_raw, text_raw_off, 0x60000020);
+    write_section_header(sec + 40u * secidx++, ".rdata", rdata_size, s_string_rva, rdata_raw, rdata_raw_off, 0x40000040);
+    write_section_header(sec + 40u * secidx++, ".data", data_size, s_data_rva, data_raw, data_raw_off, 0xC0000040);
+    if (has_tls)
+        write_section_header(sec + 40u * secidx++, ".tls", tls_size, tls_rva, tls_raw, tls_raw_off, 0xC0000040);
+    write_section_header(sec + 40u * secidx++, ".reloc", reloc_size, reloc_rva, reloc_raw, reloc_raw_off, 0x42000040);
     FILE *f = open_output(path);
     if (fwrite(header, 1, sizeof(header), f) != sizeof(header))
         cf_die(0, "short write to '%s'", path);
     write_padded(f, text, text_size);
     write_padded(f, rdata, rdata_size);
     write_padded(f, data, data_size);
+    if (has_tls) write_padded(f, tls, tls_size);
     if (reloc_size) write_padded(f, reloc_buf, reloc_size);
     if (fclose(f) != 0) cf_die(0, "cannot finish '%s'", path);
-    free(text); free(rdata); free(data);
+    free(text); free(rdata); free(data); free(tls);
     free(reloc_buf);
+    free(s_pe_tls.buf); memset(&s_pe_tls, 0, sizeof(s_pe_tls));
     free(exports); free(ename_off);
     return 0;
 }

@@ -22,7 +22,7 @@
 
 enum {
     XF_IMG_REL_CODE, XF_IMG_ABS_CODE, XF_IMG_ABS_DATA, XF_IMG_ABS_STRING,
-    XF_IMG_REL_EXT, XF_IMG_ABS_EXT, XF_IMG_ABS_TLS
+    XF_IMG_REL_EXT, XF_IMG_ABS_EXT, XF_IMG_ABS_TLS, XF_IMG_TLS_INDEX
 };
 
 typedef struct {
@@ -268,6 +268,9 @@ static int xg_snapshot_unit(X86Agg *agg) {
         case CF_X86_FIX_LBL_ABS32:
             rec.kind = XF_IMG_ABS_CODE;
             rec.target = code_base + cf_x86_label_offset(target);
+            break;
+        case CF_X86_FIX_TLS_INDEX:
+            rec.kind = XF_IMG_TLS_INDEX;
             break;
         case CF_X86_FIX_ABS_TLS:
             rec.kind = XF_IMG_ABS_TLS;
@@ -591,10 +594,6 @@ static int xg_write_pe(X86Agg *agg, const char *path, bool dll) {
     }
 
     bool has_tls = agg->tls_size != 0;
-    if (dll && has_tls) {
-        fprintf(stderr, "cfabric: Windows PE32 DLL TLS is not supported yet\n");
-        return 1;
-    }
 
     /* Layout .text. */
     uint32_t code_size = xg_align(agg->code_len, 16u);
@@ -720,6 +719,11 @@ static int xg_write_pe(X86Agg *agg, const char *path, bool dll) {
             rlocs[nrlocs++].rva = (rva_); \
         } \
     } while (0)
+    if (dll && has_tls) {
+        XG_ADD_RELOC(tls_rva + tls_dir_off);
+        XG_ADD_RELOC(tls_rva + tls_dir_off + 4u);
+        XG_ADD_RELOC(tls_rva + tls_dir_off + 8u);
+    }
 
     /* Import thunks: jmp dword ptr [abs IAT]. */
     for (uint32_t i = 0; i < im.count; i++) {
@@ -753,6 +757,10 @@ static int xg_write_pe(X86Agg *agg, const char *path, bool dll) {
         case XF_IMG_ABS_EXT:
             if ((int)f->target < 0 || f->target >= im.count) return 1;
             target_va = (uint32_t)(text_va + im.imports[f->target].thunk_off);
+            break;
+        case XF_IMG_TLS_INDEX:
+            if (!has_tls) return 1;
+            target_va = (uint32_t)(X86_PE_BASE + tls_rva + tls_index_off);
             break;
         default: continue;
         }

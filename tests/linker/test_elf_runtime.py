@@ -1021,6 +1021,35 @@ def main():
                         "desc exe 6 31 32", "DESC_EXE=0", "EXIT=0"),
                        cmdline=cmd)
                 print(f"  [PASS] {arch} compiler TLSDESC objects (dlopen + executable) under QEMU Linux")
+
+            # CFabric -mtls-dialect=desc codegen: direct executable, shared
+            # library, and relocatable-object link paths.
+            for arch, target in (("aarch64", "aarch64-linux"),
+                                 ("x86_64", "x86_64-linux"),
+                                 ("riscv64", "riscv64-linux")):
+                _, cdkernel, cdrootfs = prepare(arch)
+                cso = os.path.join(td, f"{arch}_cf_tlsdesc.so")
+                for label, args, out in (
+                    ("shared", ["-shared", "-mtls-dialect=desc", "-o", cso], None),
+                    ("exe", ["--exe", "-mtls-dialect=desc", "-o",
+                             os.path.join(cdrootfs, "app_cf_exe"), td_exe], None),
+                    ("client", ["--exe", "-o",
+                                os.path.join(cdrootfs, "app_cf_sh"), td_cli], None),
+                ):
+                    r = subprocess.run([CF, "--target=" + target] + args +
+                                       ([td_lib] if label == "shared" else []),
+                                       env=env, capture_output=True, text=True)
+                    assert r.returncode == 0, (arch, "CF TLSdesc " + label, r.stderr)
+                shutil.copy2(cso, os.path.join(cdrootfs, "libdesc.so"))
+                os.chmod(os.path.join(cdrootfs, "app_cf_exe"), 0o755)
+                os.chmod(os.path.join(cdrootfs, "app_cf_sh"), 0o755)
+                cmd = ("/app_cf_sh /libdesc.so; echo CF_DESC_SH=$?\n"
+                       "/app_cf_exe; echo CF_DESC_EXE=$?")
+                run_vm(arch, cdrootfs, cdkernel,
+                       ("desc sh 5 1 4 7", "CF_DESC_SH=0",
+                        "desc exe 6 31 32", "CF_DESC_EXE=0", "EXIT=0"),
+                       cmdline=cmd)
+                print(f"  [PASS] {arch} CFabric -mtls-dialect=desc codegen (dlopen + executable)")
     except Exception as e:
         if isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError)):
             print("[SKIP] network unavailable:", e)

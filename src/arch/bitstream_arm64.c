@@ -62,7 +62,7 @@ enum ArmRelocKind {
     RELOC_DATA, RELOC_STRING, RELOC_CORE, RELOC_EXTERN,
     RELOC_GLOBAL, RELOC_PUBLIC_CORE, RELOC_CALL, RELOC_CALL_EXTERN, RELOC_TAIL,
     RELOC_GLOBAL_LDST, RELOC_LABEL, RELOC_TLS, RELOC_EXTERN_TLS,
-    RELOC_TLSGD, RELOC_EXTERN_TLSGD
+    RELOC_TLSGD, RELOC_EXTERN_TLSGD, RELOC_TLSDESC, RELOC_EXTERN_TLSDESC
 };
 
 typedef struct {
@@ -317,6 +317,13 @@ static void a_reloc(uint32_t rd, enum ArmRelocKind kind, uint32_t target) {
     }
     if (kind == RELOC_GLOBAL_LDST) {
         emit32(0x90000010u); /* adrp x16, #0; caller emits ldr/str [x16] next */
+        return;
+    }
+    if (kind == RELOC_TLSDESC || kind == RELOC_EXTERN_TLSDESC) {
+        emit32(0x90000000u | rd);             /* adrp x0, desc */
+        emit32(0xF9400001u | (rd << 5));      /* ldr x1, [x0] */
+        emit32(0x91000000u | (rd << 5) | rd); /* add x0, x0, #0 */
+        emit32(0xD63F0020u);                  /* blr x1 */
         return;
     }
     emit32(0x90000000u | rd);       /* adrp */
@@ -2400,7 +2407,12 @@ static void emit_one_core_arm64(IPCore *core) {
                 break;
             }
             if (g_cf.cli_flags & CLI_HOSTED) {
-                if (arm64_elf_dynamic_tls()) {
+                if (g_cf.tls_desc && arm64_elf_tls_target() &&
+                    g_cf.target_os != CF_OS_OPENBSD) {
+                    a_reloc(0, n->aux ? RELOC_EXTERN_TLSDESC : RELOC_TLSDESC, (uint32_t)n->imm);
+                    emit32(0xD53BD050u); /* mrs x16, tpidr_el0 */
+                    emit32(0x8B100000u); /* add x0, x0, x16 */
+                } else if (arm64_elf_dynamic_tls()) {
                     /* General-dynamic TLS: x0 = &tls_index, call
                      * __tls_get_addr. */
                     uint32_t eid = arm64_intern_extern("__tls_get_addr");
@@ -3782,16 +3794,19 @@ static ArmSymbolRef arm_reloc_symbol(const ArmReloc *addr, char local[32], bool 
     case RELOC_EXTERN:
     case RELOC_EXTERN_TLS:
     case RELOC_EXTERN_TLSGD:
+    case RELOC_EXTERN_TLSDESC:
     case RELOC_CALL_EXTERN:
         target.external = &g_cf.externs[id];
         target.name = object_extern_name(target.external, &target.prefix);
-        *got = (addr->kind != RELOC_CALL_EXTERN && addr->kind != RELOC_EXTERN_TLSGD) &&
+        *got = (addr->kind != RELOC_CALL_EXTERN && addr->kind != RELOC_EXTERN_TLSGD &&
+                addr->kind != RELOC_EXTERN_TLSDESC) &&
                (target.external->visibility <= VIS_DEFAULT);
         break;
     case RELOC_TLS:
         target.name = object_global_name(id, local, &target.prefix);
         break;
     case RELOC_TLSGD:
+    case RELOC_TLSDESC:
         target.name = object_global_name(id, local, &target.prefix);
         *got = false;
         break;

@@ -37,7 +37,9 @@ The runtime suite covers:
   TP-relative GOT relocations (`R_ARM_TLS_TPOFF32`/`R_RISCV_TLS_TPREL32`/
   `R_386_TLS_TPOFF`); ARMv7 and i386 are runtime-tested in QEMU including
   pthread isolation and `dlopen` shared TLS, while RV32 is structurally
-  tested. OpenBSD is separate: its `ld.so` lacks dynamic TLS
+  tested. CFabric `-mtls-dialect=desc` emits TLSDESC code and relocations for
+  x86-64, AArch64 and RV64 Linux/BSD ELF images and objects (runtime-tested
+  under QEMU Linux). OpenBSD is separate: its `ld.so` lacks dynamic TLS
   relocation support, so its executables use static TP-relative GOT offsets,
   its shared TLS objects are not runtime-preloaded, and TLSDESC objects are
   rejected. The BSD structural suite (`tests/linker/test_bsd_elf.py`)

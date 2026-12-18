@@ -1196,14 +1196,14 @@ def boot_openbsd_arm64(image, iso, td, expected, firmware):
     out = buf.decode("utf-8", "replace")
     check_expected(out, expected, "OpenBSD AArch64")
 
-def retry_boot(fn, *args, attempts=None):
+def retry_boot(fn, *args, attempts=None, **kwargs):
     """Run a VM boot helper, retrying transient boot timeouts."""
     if attempts is None:
         attempts = max(1, int(os.environ.get("CF_BSD_RETRIES", "2")))
     last = None
     for n in range(attempts):
         try:
-            return fn(*args)
+            return fn(*args, **kwargs)
         except AssertionError as e:
             last = e
             if n + 1 < attempts:
@@ -1278,7 +1278,7 @@ def main():
                             "ssh_pwauth: true\ndisable_root: false\n")
                 iso = os.path.join(fd, "seed.iso")
                 assert make_seed_iso(seed, iso), "no ISO creation tool (hdiutil/genisoimage/xorriso)"
-                boot_freebsd(fi, iso, td, expected + (TLS_DESC_EXPECTED if "tlsdesc_cli" in arts else ()), tlsdesc="tlsdesc_cli" in arts)
+                retry_boot(boot_freebsd, fi, iso, td, expected + (TLS_DESC_EXPECTED if "tlsdesc_cli" in arts else ()), tlsdesc="tlsdesc_cli" in arts)
                 print("  [PASS] FreeBSD x86_64 ELF exe/multi/shared under QEMU")
                 maybe_remove(fi, keep_images)
 
@@ -1291,7 +1291,7 @@ def main():
                 for n, pth in arts.items(): shutil.copy2(pth, os.path.join(seed, n))
                 iso = os.path.join(nd, "seed.iso")
                 assert make_seed_iso(seed, iso), "no ISO creation tool"
-                boot_netbsd(ni, iso, td, expected + (TLS_DESC_EXPECTED if "tlsdesc_cli" in arts else ()), tlsdesc="tlsdesc_cli" in arts)
+                retry_boot(boot_netbsd, ni, iso, td, expected + (TLS_DESC_EXPECTED if "tlsdesc_cli" in arts else ()), tlsdesc="tlsdesc_cli" in arts)
                 print("  [PASS] NetBSD x86_64 ELF exe/multi/shared under QEMU")
                 maybe_remove(ni, keep_images)
 
@@ -1316,7 +1316,7 @@ def main():
                 shutil.copy2(libc, os.path.join(seed, "libc.so.102.0"))
                 iso = os.path.join(od, "seed.iso")
                 assert make_seed_iso(seed, iso), "no ISO creation tool"
-                boot_openbsd(om, iso, td, expected_base)
+                retry_boot(boot_openbsd, om, iso, td, expected_base)
                 print("  [PASS] OpenBSD x86_64 ELF exe/multi/shared under QEMU")
 
                 # DragonFly live USB image.
@@ -1356,7 +1356,7 @@ def main():
                             "ssh_pwauth: true\ndisable_root: false\n")
                 iso = os.path.join(fd, "seed.iso")
                 assert make_seed_iso(seed, iso), "no ISO creation tool"
-                boot_freebsd_arm64(fi, iso, td, expected + (TLS_DESC_EXPECTED if "tlsdesc_cli" in arts else ()), firmware, tlsdesc="tlsdesc_cli" in arts)
+                retry_boot(boot_freebsd_arm64, fi, iso, td, expected + (TLS_DESC_EXPECTED if "tlsdesc_cli" in arts else ()), firmware, tlsdesc="tlsdesc_cli" in arts)
                 print("  [PASS] FreeBSD aarch64 ELF exe/multi/shared under QEMU")
                 maybe_remove(fi, keep_images)
 
@@ -1369,7 +1369,7 @@ def main():
                 for n, pth in arts.items(): shutil.copy2(pth, os.path.join(seed, n))
                 iso = os.path.join(nd, "seed.iso")
                 assert make_seed_iso(seed, iso), "no ISO creation tool"
-                boot_netbsd_arm64(ni, iso, td, expected + (TLS_DESC_EXPECTED if "tlsdesc_cli" in arts else ()), firmware, tlsdesc="tlsdesc_cli" in arts)
+                retry_boot(boot_netbsd_arm64, ni, iso, td, expected + (TLS_DESC_EXPECTED if "tlsdesc_cli" in arts else ()), firmware, tlsdesc="tlsdesc_cli" in arts)
                 print("  [PASS] NetBSD aarch64 ELF exe/multi/shared under QEMU")
                 maybe_remove(ni, keep_images)
 
@@ -1394,7 +1394,7 @@ def main():
                 shutil.copy2(libc, os.path.join(seed, "libc.so.102.0"))
                 iso = os.path.join(od, "seed.iso")
                 assert make_seed_iso(seed, iso), "no ISO creation tool"
-                boot_openbsd_arm64(om, iso, td, expected_base, firmware)
+                retry_boot(boot_openbsd_arm64, om, iso, td, expected_base, firmware)
                 print("  [PASS] OpenBSD aarch64 ELF exe/multi/shared under QEMU")
             elif want_arm64:
                 print("  [SKIP] aarch64 BSD tests need qemu-system-aarch64 and "
@@ -1419,7 +1419,7 @@ def main():
                         shutil.copy2(pth, os.path.join(seed, n))
                     iso = os.path.join(fd, "seed.iso")
                     assert make_seed_iso(seed, iso), "no ISO creation tool"
-                    boot_freebsd_riscv64(fi, iso, td, expected + (TLS_DESC_EXPECTED if "tlsdesc_cli" in arts else ()), rv64_fw, tlsdesc="tlsdesc_cli" in arts)
+                    retry_boot(boot_freebsd_riscv64, fi, iso, td, expected + (TLS_DESC_EXPECTED if "tlsdesc_cli" in arts else ()), rv64_fw, tlsdesc="tlsdesc_cli" in arts)
                     print("  [PASS] FreeBSD riscv64 ELF exe/multi/shared under QEMU")
                     maybe_remove(fi, keep_images)
 
@@ -1449,7 +1449,7 @@ def main():
                     shutil.copy2(libc, os.path.join(seed, "libc.so.102.0"))
                     fat = os.path.join(od, "seed-fat.img")
                     make_fat16_seed(seed, fat)
-                    boot_openbsd_riscv64(om, fat, td, expected_base, rv64_fw)
+                    retry_boot(boot_openbsd_riscv64, om, fat, td, expected_base, rv64_fw)
                     print("  [PASS] OpenBSD riscv64 ELF exe/multi/shared under QEMU")
                     print("  [SKIP] NetBSD riscv64 has no release VM image; "
                           "its startup/TLS metadata is checked structurally")

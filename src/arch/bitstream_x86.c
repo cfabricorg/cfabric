@@ -39,7 +39,8 @@ enum X86FixKind {
     XF_ABS_CORE     = CF_X86_FIX_ABS_CORE,
     XF_ABS_EXTERN   = CF_X86_FIX_ABS_EXTERN,
     XF_LBL_ABS32    = CF_X86_FIX_LBL_ABS32,
-    XF_ABS_TLS      = CF_X86_FIX_ABS_TLS
+    XF_ABS_TLS      = CF_X86_FIX_ABS_TLS,
+    XF_TLS_INDEX    = CF_X86_FIX_TLS_INDEX
 };
 
 /* Relocatable ELF32 output: absolute references and cross-symbol calls become
@@ -1061,7 +1062,8 @@ static void emit_core_code(IPCore *core) {
                 if (!x86_object_mode()) cf_die(0, "IA-32 TLS requires a hosted image or object");
                 uint32_t rd = dst_int_reg(n, X_EAX);
                 eb(0x64); eb(0xA1); e32(0x2C);  /* mov eax, fs:[0x2c] */
-                eb(0x8B); eb(0x00);             /* mov eax, [eax] */
+                eb(0x8B); eb(0x0D); add_fixup(XF_TLS_INDEX, 0); /* mov ecx, [_tls_index] */
+                eb(0x8B); eb(0x04); eb(0x88);   /* mov eax, [eax + ecx*4] */
                 eb(0x05); add_fixup(XF_ABS_TLS, (uint32_t)n->imm); /* add eax, TLS offset */
                 if (rd != X_EAX) mov_rr((uint8_t)rd, X_EAX);
                 store_int_dst(n, rd);

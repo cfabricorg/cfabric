@@ -43,7 +43,9 @@ enum X64FixKind {
     XFIX_GOT_GLOBAL,
     XFIX_GOT_CORE,
     XFIX_GOT_EXTERN,
-    XFIX_PLT_CORE
+    XFIX_PLT_CORE,
+    XFIX_MACHO_TLS = CF_X64_FIX_MACHO_TLS,
+    XFIX_TLS_INDEX = CF_X64_FIX_TLS_INDEX
 };
 
 typedef struct {
@@ -2475,6 +2477,37 @@ static void emit_one_core_x64(IPCore *core) {
             break;
         }
         case OP_TLS_ADDR: {
+            if (g_cf.tls_desc && x64_elf_tls_ref() &&
+                g_cf.target_os != CF_OS_OPENBSD) {
+                /* x86-64 GNU2 TLSDESC: lea rax, descriptor@TLSDESC(%rip);
+                 * call *(%rax) returns the TLS address in rax. */
+                cf_object_add_ref(s_off,
+                                  n->aux ? CF_OBJ_TLSDESC_EXTERN : CF_OBJ_TLSDESC_GLOBAL,
+                                  (uint32_t)n->imm, X_RAX);
+                rex(true, X_RAX, 0, 0);
+                eb(0x8D); eb(0x05); e32(0);       /* lea rax, [rip+disp32] */
+                eb(0xFF); eb(0x10);               /* call *(%rax) */
+                /* The TLSDESC resolver returns a TP-relative offset. */
+                eb(0x64); rex(true, X_RAX, 0, 0); eb(0x03);
+                eb(0x04u | ((X_RAX & 7) << 3)); eb(0x25); e32(0);
+                int rd = dst_xint(n, X_RAX);
+                if (rd != X_RAX) x_mov_rr(rd, X_RAX);
+                store_xint(n, rd);
+                break;
+            }
+            if (s_image && g_cf.target_os == CF_OS_DARWIN && !x64_native_object()) {
+                if (n->aux)
+                    cf_die(0, "extern thread-local '%s' is not supported in x86-64 Mach-O images",
+                           g_cf.externs[n->imm].name);
+                rex(true, X_RDI, 0, 0);
+                eb(0x8D); eb((uint8_t)(0x05u | ((X_RDI & 7) << 3)));
+                add_xfix(XFIX_MACHO_TLS, (uint32_t)n->imm);
+                eb(0xFF); eb(0x17);           /* call *(%rdi) */
+                int rd = dst_xint(n, X_RAX);
+                if (rd != X_RAX) x_mov_rr(rd, X_RAX);
+                store_xint(n, rd);
+                break;
+            }
             if (s_win64 && !x64_native_object() && !(g_cf.cli_flags & CLI_BARE_METAL)) {
                 /* Windows x64 PE: thread-local storage is reached through the
                  * TEB TLS pointer (GS:[0x58]).  Executables use module index 0;
@@ -2485,7 +2518,8 @@ static void emit_one_core_x64(IPCore *core) {
                            g_cf.externs[n->imm].name);
                 const GlobalVar *var = &g_cf.globals[n->imm];
                 eb(0x65); eb(0x48); eb(0x8B); eb(0x04); eb(0x25); e32(0x58); /* mov rax, gs:[0x58] */
-                eb(0x48); eb(0x8B); eb(0x00);                              /* mov rax, [rax] */
+                eb(0x8B); eb(0x0D); add_xfix(XFIX_TLS_INDEX, 0);              /* mov ecx, [_tls_index] */
+                eb(0x48); eb(0x8B); eb(0x04); eb(0xC8);                       /* mov rax, [rax+rcx*8] */
                 eb(0x48); eb(0x05); /* add rax, offset */
                 e32((cf_link_active() ? g_cf.data_base : 0u) + var->data_off);
                 int rd = dst_xint(n, X_RAX);

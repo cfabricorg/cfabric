@@ -22,6 +22,22 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **TLS final gaps: TLSDESC codegen, x86-64 Mach-O TLV, and PE DLL TLS**:
+  - CFabric now accepts `-mtls-dialect=desc` (and maps `gnu2` to the same
+    mode) and emits TLSDESC code and relocations for x86-64 GNU2, AArch64,
+    and RISC-V `desc` in executables, shared libraries and relocatable
+    objects. The generated accessors add the thread pointer to the resolver's
+    TP-relative result; covered by Linux QEMU tests for all three targets.
+  - Self-contained x86-64 Mach-O executables now emit `__thread_vars` /
+    `__thread_data` TLV metadata, `MH_HAS_TLV_DESCRIPTORS`, per-thread export
+    trie entries, dyld `__tlv_bootstrap` binds and TLVP lea fixups, tested
+    under Rosetta.
+  - Windows x64 and IA-32 PE images now use the loader-written TLS module
+    index (`_tls_index`) and support TLS in DLLs with base relocations; tested
+    under Wine with DLL TLS state. ARM64 PE remains module-0 executable-only;
+    cross-module/extern TLS imports remain unsupported.
+  - BSD VM boot retries (`CF_BSD_RETRIES`) now cover all boot helpers, not
+    only DragonFly.
 - **TLS matrix completion: i386 ELF32 and IA-32/ARM64 PE TLS**:
   - Hosted i386 ELF32 executables and shared libraries now support TLS with
     `PT_TLS`, `STT_TLS` symbols, GOT slots and `R_386_TLS_TPOFF` dynamic

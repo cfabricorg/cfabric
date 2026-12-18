@@ -7,6 +7,7 @@
  */
 #include "cfabric_ir.h"
 #include "arch/dwarf.h"
+#include "arch/object.h"
 #include "util.h"
 
 #include <stdio.h>
@@ -146,6 +147,151 @@ static uint32_t xm_codesign(uint8_t *file, uint64_t sig_off, uint64_t text_size,
     return sig_len;
 }
 
+typedef struct MxTrie {
+    struct MxTrie *child, *sibling;
+    char ch;
+    bool terminal;
+    uint8_t flags;
+    uint64_t addr, offset;
+} MxTrie;
+
+static MxTrie *mx_trie_insert(MxTrie *node, char ch) {
+    MxTrie **link = &node->child;
+    while (*link && (*link)->ch < ch) link = &(*link)->sibling;
+    if (*link && (*link)->ch == ch) return *link;
+    MxTrie *n = calloc(1, sizeof(*n));
+    if (!n) cf_die(0, "out of memory");
+    n->ch = ch;
+    n->sibling = *link;
+    *link = n;
+    return n;
+}
+static void mx_trie_free(MxTrie *n) {
+    while (n) {
+        MxTrie *next = n->sibling;
+        mx_trie_free(n->child);
+        free(n);
+        n = next;
+    }
+}
+static void mx_uleb_out(uint8_t **pp, uint64_t v) {
+    uint8_t *p = *pp;
+    do {
+        uint8_t b = (uint8_t)(v & 0x7f);
+        v >>= 7;
+        if (v) b |= 0x80;
+        *p++ = b;
+    } while (v);
+    *pp = p;
+}
+static void mx_trie_emit(MxTrie *n, uint8_t *base, uint8_t **pp, bool *changed) {
+    if (n->offset != (uint64_t)(*pp - base)) {
+        n->offset = (uint64_t)(*pp - base);
+        *changed = true;
+    }
+    if (n->terminal) {
+        uint8_t tmp[32], *tp = tmp;
+        mx_uleb_out(&tp, n->flags);
+        mx_uleb_out(&tp, n->addr);
+        mx_uleb_out(pp, (uint64_t)(tp - tmp));
+        memcpy(*pp, tmp, (size_t)(tp - tmp));
+        *pp += tp - tmp;
+    } else {
+        *(*pp)++ = 0;
+    }
+    uint32_t count = 0;
+    for (MxTrie *c = n->child; c; c = c->sibling) count++;
+    mx_uleb_out(pp, count);
+    for (MxTrie *c = n->child; c; c = c->sibling) {
+        *(*pp)++ = (uint8_t)c->ch;
+        *(*pp)++ = 0;
+        mx_uleb_out(pp, c->offset);
+    }
+    for (MxTrie *c = n->child; c; c = c->sibling) mx_trie_emit(c, base, pp, changed);
+}
+static void mx_trie_add(MxTrie *root, const char *name, uint8_t flags, uint64_t addr) {
+    MxTrie *n = root;
+    for (const char *p = name; *p; p++) n = mx_trie_insert(n, *p);
+    n->terminal = true; n->flags = flags; n->addr = addr;
+}
+static uint32_t mx_build_export_trie(uint8_t **out, uint64_t code_va,
+                                     uint64_t globals_va, uint64_t tv_va,
+                                     const int32_t *desc_slot) {
+    MxTrie root; memset(&root, 0, sizeof(root));
+    mx_trie_add(&root, "__mh_execute_header", 0, 0);
+    for (uint32_t c = 0; c < g_cf.core_count; c++) {
+        const IPCore *core = &g_cf.cores[c];
+        if (!core->is_defined || core->is_static || core->jit_offset >= g_cf.jit_len) continue;
+        char name[CF_IDENT_SIZE + 2];
+        snprintf(name, sizeof(name), "_%s", core->name);
+        mx_trie_add(&root, name, 0, (code_va + core->jit_offset) - XM_BASE);
+    }
+    for (uint32_t g = 0; g < g_cf.global_count; g++) {
+        const GlobalVar *var = &g_cf.globals[g];
+        if (var->replacement || var->is_static) continue;
+        char name[CF_IDENT_SIZE + 2];
+        snprintf(name, sizeof(name), "_%s", var->name);
+        if (var->thread_local)
+            mx_trie_add(&root, name, 0x01,
+                        (tv_va + (uint32_t)desc_slot[g] * 24u) - XM_BASE);
+        else
+            mx_trie_add(&root, name, 0, (globals_va + var->data_off) - XM_BASE);
+    }
+    uint32_t cap = 4096;
+    uint8_t *buf = calloc(1, cap);
+    if (!buf) cf_die(0, "out of memory");
+    for (int pass = 0; pass < 16; pass++) {
+        uint8_t tmp[4096];
+        uint8_t *tp = tmp;
+        bool changed = false;
+        mx_trie_emit(&root, tmp, &tp, &changed);
+        uint32_t len = (uint32_t)(tp - tmp);
+        if (len > cap) { cap = len * 2; buf = realloc(buf, cap); }
+        memcpy(buf, tmp, len);
+        if (!changed) { *out = buf; mx_trie_free(root.child); return len; }
+    }
+    *out = buf; mx_trie_free(root.child); return 0;
+}
+
+typedef struct {
+    uint8_t *buf;
+    uint32_t size, cursor;
+    bool active;
+} MxTlsData;
+
+static void mx_tls_begin(void *ctx, const GlobalVar *var, bool initialized) {
+    MxTlsData *d = ctx; (void)initialized;
+    d->active = var->thread_local;
+    d->cursor = var->data_off;
+}
+static void mx_tls_zeros(void *ctx, uint32_t count) {
+    MxTlsData *d = ctx;
+    if (!d->active) return;
+    if (d->cursor + count > d->size) {
+        uint32_t cap = d->size ? d->size : 64;
+        while (cap < d->cursor + count) cap *= 2;
+        uint8_t *p = realloc(d->buf, cap);
+        if (!p) cf_die(0, "cannot allocate Mach-O TLS template");
+        memset(p + d->size, 0, cap - d->size);
+        d->buf = p; d->size = cap;
+    }
+    d->cursor += count;
+}
+static void mx_tls_bytes(void *ctx, const uint8_t *bytes, uint32_t count) {
+    MxTlsData *d = ctx;
+    if (!d->active) return;
+    uint32_t at = d->cursor;
+    mx_tls_zeros(ctx, count);
+    if (bytes) memcpy(d->buf + at, bytes, count);
+}
+static void mx_tls_pointer(void *ctx, const GlobalInit *init) {
+    MxTlsData *d = ctx; (void)init;
+    if (d->active) cf_die(0, "pointer initializers in Mach-O TLS variables are not supported yet");
+}
+static const CfObjectGlobals mx_tls_writer = {
+    mx_tls_begin, mx_tls_zeros, mx_tls_bytes, mx_tls_pointer, NULL, NULL
+};
+
 static int xm_write_image(const char *path, const char *identifier, CfDwarf *dbg,
                           bool include_debug, bool want_uuid) {
     if (g_cf.main_core_id < 0) {
@@ -170,7 +316,30 @@ static int xm_write_image(const char *path, const char *identifier, CfDwarf *dbg
     uint32_t thunks_off_rel = xm_align(entry_off_rel + entry_size, 16);
     uint32_t thunks_size = ngot * 6u;
     uint32_t text_sec_size = thunks_off_rel + thunks_size;
-    uint32_t cmds_size = 912u;
+    int32_t *desc_slot = calloc(g_cf.global_count ? g_cf.global_count : 1, sizeof(*desc_slot));
+    if (!desc_slot) cf_die(0, "out of memory");
+    for (uint32_t i = 0; i < g_cf.global_count; i++) desc_slot[i] = -1;
+    uint32_t ntls = 0, tls_size = 0, tls_align = 1;
+    for (uint32_t i = 0; i < g_cf.global_count; i++) {
+        const GlobalVar *var = &g_cf.globals[i];
+        if (var->replacement || !var->thread_local) continue;
+        desc_slot[i] = (int32_t)ntls++;
+        if (var->data_off + var->byte_size > tls_size)
+            tls_size = var->data_off + var->byte_size;
+        uint32_t a = var->alignment ? var->alignment : cf_type_align(var->type);
+        if (a > tls_align) tls_align = a;
+    }
+    MxTlsData mtls = {0};
+    if (ntls) {
+        if (tls_size) {
+            mtls.buf = calloc(1, tls_size);
+            if (!mtls.buf) cf_die(0, "cannot allocate Mach-O TLS template");
+            mtls.size = tls_size;
+        }
+        if (!cf_object_write_globals(&mtls, &mx_tls_writer))
+            cf_die(0, "cannot build Mach-O TLS template");
+    }
+    uint32_t cmds_size = 912u + (ntls ? 160u : 0u);
     uint32_t extra_cmds = want_uuid ? (24u + 72u + DW_SECTIONS * 80u) : 0u;
     uint32_t reserved_cmds = cmds_size + extra_cmds;
     uint32_t debug_rel[DW_SECTIONS] = {0}, debug_total = 0;
@@ -195,13 +364,20 @@ static int xm_write_image(const char *path, const char *identifier, CfDwarf *dbg
     uint32_t got_size = ngot * 8u;
     uint32_t data_rel = xm_align(got_size, 8);
     uint32_t data_size = g_cf.data_used;
-    uint32_t data_seg_vmsize = xm_align(data_rel + data_size, XM_PAGE);
+    uint32_t tv_rel = xm_align(data_rel + data_size, 8);
+    uint32_t tv_size = ntls * 24u;
+    uint32_t td_rel = xm_align(tv_rel + tv_size, tls_align > 8u ? tls_align : 8u);
+    uint32_t td_size = tls_size;
+    uint32_t data_end_rel = td_rel + td_size;
+    uint32_t data_seg_vmsize = xm_align(data_end_rel, XM_PAGE);
     if (!data_seg_vmsize) data_seg_vmsize = XM_PAGE;
-    uint32_t data_filesize = data_size ? xm_align(data_rel + data_size, XM_PAGE) : 0;
+    uint32_t data_filesize = data_end_rel ? xm_align(data_end_rel, XM_PAGE) : 0;
     if (!data_filesize) data_filesize = XM_PAGE;
     uint64_t data_va = XM_BASE + data_off;
     uint64_t got_va = data_va;
     uint64_t globals_va = data_va + data_rel;
+    uint64_t thread_vars_va = data_va + tv_rel;
+    uint64_t thread_data_va = data_va + td_rel;
     uint64_t string_va = XM_BASE + string_off_file;
     (void)string_va;
 
@@ -216,6 +392,27 @@ static int xm_write_image(const char *path, const char *identifier, CfDwarf *dbg
     /* Build symbol table and linkedit buffers. */
     uint8_t bindbuf[8192];
     uint32_t bind_size = xm_dyld_bind(bindbuf, ngot, got_va, 2);
+    if (ntls) {
+        uint8_t *bp = bindbuf + bind_size - 1; /* replace terminator */
+        for (uint32_t i = 0; i < g_cf.global_count; i++) {
+            if (desc_slot[i] < 0) continue;
+            *bp++ = 0x11; /* libSystem ordinal */
+            *bp++ = 0x40; /* symbol name */
+            memcpy(bp, "__tlv_bootstrap", 16); bp += 16;
+            *bp++ = 0x51; /* pointer type */
+            *bp++ = 0x72; /* segment __DATA */
+            uint32_t off = tv_rel + (uint32_t)desc_slot[i] * 24u;
+            do {
+                uint8_t b = (uint8_t)(off & 0x7f);
+                off >>= 7;
+                if (off) b |= 0x80;
+                *bp++ = b;
+            } while (off);
+            *bp++ = 0x90; /* DO_BIND */
+        }
+        *bp++ = 0;
+        bind_size = (uint32_t)(bp - bindbuf);
+    }
     uint32_t symcap = g_cf.core_count + g_cf.global_count + ngot + 8;
     uint8_t *nlist = calloc(16, symcap);
     uint32_t strcap = 256u + symcap * (CF_IDENT_SIZE + 2);
@@ -252,9 +449,11 @@ static int xm_write_image(const char *path, const char *identifier, CfDwarf *dbg
         memcpy(strtab + strtab_len, name, n); strtab_len += (uint32_t)n;
         xm_put32(nlist + nlist_len, sx);
         nlist[nlist_len + 4] = 0x0f;
-        nlist[nlist_len + 5] = 4;
+        nlist[nlist_len + 5] = var->thread_local ? 5 : 4;
         xm_put16(nlist + nlist_len + 6, 0);
-        xm_put64(nlist + nlist_len + 8, globals_va + var->data_off);
+        xm_put64(nlist + nlist_len + 8,
+                  var->thread_local ? (thread_vars_va + (uint32_t)desc_slot[g] * 24u)
+                                    : globals_va + var->data_off);
         nlist_len += 16; nextdef++;
     }
     uint32_t undef_idx[XM_MAX_IMPORTS];
@@ -287,9 +486,15 @@ static int xm_write_image(const char *path, const char *identifier, CfDwarf *dbg
     } else {
         linkedit_off = data_off + data_filesize;
     }
+    uint8_t *trie_buf = NULL;
+    uint32_t trie_len = 0;
+    if (ntls)
+        trie_len = mx_build_export_trie(&trie_buf, code_va, globals_va,
+                                        thread_vars_va, desc_slot);
     uint64_t rebase_off = linkedit_off;
     uint64_t bind_off = xm_align64(rebase_off, 8);
-    uint64_t symoff = xm_align64(bind_off + bind_size, 8);
+    uint64_t export_off = xm_align64(bind_off + bind_size, 8);
+    uint64_t symoff = xm_align64(export_off + trie_len, 8);
     uint64_t stroff = symoff + nlist_len;
     uint64_t indirect_off = xm_align64(stroff + strtab_len, 8);
     uint64_t sig_off = xm_align64(indirect_off + indirect_len, 16);
@@ -303,12 +508,31 @@ static int xm_write_image(const char *path, const char *identifier, CfDwarf *dbg
     /* Patch the emitted code in the JIT slab. */
     cf_fabric_write_enable();
     cf_x64_patch_image(code_va, globals_va, string_va, false, xm_import_va);
+    for (uint32_t i = 0; i < cf_x64_fixup_count(); i++) {
+        uint32_t poff, kind, target;
+        cf_x64_fixup_get(i, &poff, &kind, &target);
+        if (kind != CF_X64_FIX_MACHO_TLS) continue;
+        if (target >= g_cf.global_count || desc_slot[target] < 0)
+            cf_die(0, "Mach-O: missing TLS descriptor for global %u", target);
+        uint64_t desc_va = thread_vars_va + (uint32_t)desc_slot[target] * 24u;
+        int32_t disp = (int32_t)((int64_t)desc_va - (int64_t)(code_va + poff + 4u));
+        memcpy(g_cf.jit_buf + poff, &disp, 4);
+    }
     uint8_t *file = calloc((size_t)file_size, 1);
     if (!file) cf_die(0, "cannot allocate Mach-O image");
     memcpy(file + text_off, g_cf.jit_buf, g_cf.jit_len);
     cf_fabric_exec_enable();
     if (string_size) memcpy(file + string_off_file, g_cf.str_pool, string_size);
     if (data_size) memcpy(file + data_off + data_rel, g_cf.data_arena, data_size);
+    if (ntls && mtls.buf && tls_size)
+        memcpy(file + data_off + td_rel, mtls.buf, tls_size);
+    if (ntls) {
+        for (uint32_t i = 0; i < g_cf.global_count; i++) {
+            if (desc_slot[i] < 0) continue;
+            uint8_t *d = file + data_off + tv_rel + (uint32_t)desc_slot[i] * 24u;
+            xm_put64(d + 16, g_cf.globals[i].data_off);
+        }
+    }
 
     /* Entry stub + import thunks. */
     uint8_t *entry = file + text_off + entry_off_rel;
@@ -346,6 +570,7 @@ static int xm_write_image(const char *path, const char *identifier, CfDwarf *dbg
     (void)entry_size;
 
     memcpy(file + bind_off, bindbuf, bind_size);
+    if (trie_len) memcpy(file + export_off, trie_buf, trie_len);
     memcpy(file + symoff, nlist, nlist_len);
     memcpy(file + stroff, strtab, strtab_len);
     memcpy(file + indirect_off, indirect, indirect_len);
@@ -358,9 +583,18 @@ static int xm_write_image(const char *path, const char *identifier, CfDwarf *dbg
     xm_write_section(c, "__text", "__TEXT", code_va, text_sec_size, text_off, 4, 0x80000400u); c += 80;
     xm_write_section(c, "__const", "__TEXT", XM_BASE + const_file_off, string_size,
                      (uint32_t)const_file_off, 4, 0); c += 80;
-    xm_write_segment(c, "__DATA", data_va, data_vmsize, data_off, data_filesize, 3, 3, 2); c += 72;
+    xm_write_segment(c, "__DATA", data_va, data_vmsize, data_off, data_filesize, 3, 3,
+                     ntls ? 4 : 2); c += 72;
     xm_write_section(c, "__got", "__DATA", got_va, got_size, data_off, 3, 0x6u); c += 80;
     xm_write_section(c, "__data", "__DATA", globals_va, data_size, data_off + data_rel, 3, 0); c += 80;
+    if (ntls) {
+        uint32_t tdalign = 0;
+        while ((1u << tdalign) < tls_align) tdalign++;
+        xm_write_section(c, "__thread_vars", "__DATA", thread_vars_va, tv_size,
+                         data_off + tv_rel, 3, 0x13u); c += 80;
+        xm_write_section(c, "__thread_data", "__DATA", thread_data_va, td_size,
+                         data_off + td_rel, tdalign < 2 ? 2 : tdalign, 0x11u); c += 80;
+    }
     if (include_debug && dbg) {
         xm_write_segment(c, "__DWARF", debug_va, debug_vmsize, debug_off,
                          debug_vmsize, 3, 3, DW_SECTIONS); c += 72;
@@ -377,7 +611,9 @@ static int xm_write_image(const char *path, const char *identifier, CfDwarf *dbg
     xm_put32(c, 0x80000022u); xm_put32(c + 4, 48);
     xm_put32(c + 8, (uint32_t)rebase_off); xm_put32(c + 12, 0);
     xm_put32(c + 16, (uint32_t)bind_off); xm_put32(c + 20, bind_size);
-    memset(c + 24, 0, 24); c += 48;
+    memset(c + 24, 0, 24);
+    xm_put32(c + 40, (uint32_t)export_off); xm_put32(c + 44, trie_len);
+    c += 48;
     xm_put32(c, 2); xm_put32(c + 4, 24);
     xm_put32(c + 8, (uint32_t)symoff); xm_put32(c + 12, nsyms);
     xm_put32(c + 16, (uint32_t)stroff); xm_put32(c + 20, strtab_len); c += 24;
@@ -429,7 +665,7 @@ static int xm_write_image(const char *path, const char *identifier, CfDwarf *dbg
     xm_put32(file + 16, 12u + (want_uuid ? 1u : 0u) +
                          ((include_debug && dbg) ? 1u : 0u));
     xm_put32(file + 20, actual_cmds);
-    xm_put32(file + 24, 0x00000085u); /* NOUNDEFS | DYLDLINK | TWOLEVEL (non-PIE) */
+    xm_put32(file + 24, 0x00000085u | (ntls ? 0x00800000u : 0u)); /* + MH_HAS_TLV_DESCRIPTORS */
     xm_put32(file + 28, 0);
 
     if (include_debug && dbg) {
@@ -450,6 +686,9 @@ static int xm_write_image(const char *path, const char *identifier, CfDwarf *dbg
     memcpy(file + sig_off, sig2, sig2_size);
     free(sig);
     free(sig2);
+    free(desc_slot);
+    free(mtls.buf);
+    free(trie_buf);
 
     FILE *out = fopen(path, "wb");
     if (!out) {

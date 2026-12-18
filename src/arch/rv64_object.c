@@ -384,6 +384,25 @@ static int rv64_snapshot(Rv64Agg *agg) {
             rec.is_var = 1;
             rec.name = rv64strdup(rv64_extern_name(&g_cf.externs[target]));
             break;
+        case CF_OBJ_TLSDESC_GLOBAL: {
+            uint32_t def = cf_global_definition(target);
+            if (def >= g_cf.global_count || gid_sym[def] == UINT32_MAX) {
+                free(xd.buf); free(xd.ptrs); return 1;
+            }
+            rec.tls = 3;
+            rec.space = 4;
+            rec.target = gid_sym[def];
+            rec.add_off = rec.off + 8u;
+            break;
+        }
+        case CF_OBJ_TLSDESC_EXTERN:
+            if (target >= g_cf.extern_count) { free(xd.buf); free(xd.ptrs); return 1; }
+            rec.tls = 3;
+            rec.space = 3;
+            rec.is_var = 1;
+            rec.name = rv64strdup(rv64_extern_name(&g_cf.externs[target]));
+            rec.add_off = rec.off + 8u;
+            break;
         default:
             free(xd.buf); free(xd.ptrs); return 1;
         }
@@ -2140,6 +2159,15 @@ int cf_rv64_write_elf_object(const char *path) {
             addend = r->target;
         } else {
             rv64_resolve_def(&agg, r->space, r->target, agg_sym_idx, &symidx, &addend);
+        }
+        if (r->tls == 3) {
+            if (r->off + 16u > code_len) continue;
+            trel = rv64grow(trel, &ctr, ntr + 4, sizeof(*trel));
+            trel[ntr++] = (RvRela){r->off, symidx, 62u, addend};      /* TLSDESC_HI20 */
+            trel[ntr++] = (RvRela){r->off + 4u, ref_lo_sym[i], 63u, 0}; /* TLSDESC_LOAD_LO12 */
+            trel[ntr++] = (RvRela){r->off + 8u, ref_lo_sym[i], 64u, 0}; /* TLSDESC_ADD_LO12 */
+            trel[ntr++] = (RvRela){r->off + 12u, ref_lo_sym[i], 65u, 0}; /* TLSDESC_CALL */
+            continue;
         }
         uint32_t rd = r->reg;
         uint32_t w1;

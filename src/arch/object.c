@@ -280,6 +280,10 @@ static void asm_address(const ObjectAsm *obj, const ObjectRef *ref) {
         extern_name(obj, &g_cf.externs[ref->target], name);
         tlsgd = true;
         break;
+    case CF_OBJ_TLSDESC_GLOBAL:
+    case CF_OBJ_TLSDESC_EXTERN:
+        cf_die(0, "native assembly output does not support TLSDESC");
+        break;
     }
     FILE *out = obj->out;
     if (tlsgd) {

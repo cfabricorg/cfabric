@@ -282,6 +282,7 @@ static void print_usage(void) {
         "  <object> ...           Link native objects and libraries into an executable\n"
         "  -M [-MT target]       Print C source and header dependencies as a make rule\n"
         "  -fPIC                  Enable the PIC macros for hosted output\n"
+        "  -mtls-dialect=desc     Emit TLSDESC TLS accesses (x86-64/AArch64/RV64 ELF)\n"
         "  --grow-buffers         Allow larger sources, headers, and label tables (default: static)\n"
         "  -o <path>              Output path (before source, or after it in an output mode)\n"
         "  -I <dir>               Add #include search directory\n"
@@ -2331,6 +2332,9 @@ int main(int argc, char **argv) {
         if (strcmp(a, "--exe") == 0)        { g_cf.cli_flags |= CLI_HOSTED_EXE;  continue; }
         if (strcmp(a, "-c") == 0)           { g_cf.cli_flags |= CLI_HOSTED_OBJ;  continue; }
         if (strcmp(a, "-fPIC") == 0)        { g_cf.cli_flags |= CLI_PIC;         continue; }
+        if (strcmp(a, "-mtls-dialect=desc") == 0) { g_cf.tls_desc = true; continue; }
+        if (strcmp(a, "-mtls-dialect=gnu") == 0)  { g_cf.tls_desc = false; continue; }
+        if (strcmp(a, "-mtls-dialect=gnu2") == 0) { g_cf.tls_desc = true; continue; }
         if (strncmp(a, "-std=", 5) == 0) {
             const char *s = a + 5;
             if (strcmp(s, "c99") == 0 || strcmp(s, "gnu99") == 0 || strcmp(s, "iso9899:1999") == 0) {

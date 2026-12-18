@@ -33,7 +33,7 @@ system under QEMU, then runs:
   toolchains are accepted by the non-OpenBSD BSD writers (OpenBSD rejects
   them); the suite optionally builds FreeBSD/NetBSD TLSDESC shared, executable
   and dlopen client artifacts when a cross compiler produces TLSDESC relocs.
-  DragonFly boot retries are configurable (`CF_BSD_RETRIES`,
+  All BSD VM boot helpers use configurable retries (`CF_BSD_RETRIES`,
   `CF_BSD_DRAGONFLY_TIMEOUT`), and helper unit tests cover FAT16 seeds,
   firmware extraction/cache, decompression and retry behavior. The runtime
   check skips cleanly when a BSD loader rejects TLSDESC relocations (FreeBSD

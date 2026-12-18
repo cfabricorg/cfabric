@@ -310,6 +310,29 @@ int main(void) {
             assert "ma_dbg.c" in out and "mb_dbg.c" in out, out
             assert run([dwarf, "--verify", mdbg]).returncode == 0
 
+        # x86-64 self-contained Mach-O TLS/TLV under Rosetta when available.
+        if platform.machine() == "x86_64" or run(["arch", "-x86_64", "/usr/bin/true"]).returncode == 0:
+            xm_tls_src = os.path.join(td, "mtls_x64.c")
+            xm_tls_exe = os.path.join(td, "mtls_x64")
+            with open(xm_tls_src, "w") as f:
+                f.write(r'''
+#include <stdio.h>
+__thread int t = 5;
+static _Thread_local int z;
+static int bump(void) { static __thread int l = 30; return ++l; }
+int main(void) {
+    t += 3; z = 4; int a = bump(), b = bump();
+    printf("xtls %d %d %d %d\n", t, z, a, b);
+    return t != 8 || z != 4 || a != 31 || b != 32;
+}
+''')
+            r = run([CF, "--arch=x64", "--exe", "-o", xm_tls_exe, xm_tls_src], env=no_tools)
+            assert r.returncode == 0, r
+            r = run_x64([xm_tls_exe])
+            assert r.returncode == 0 and r.stdout.strip() == "xtls 8 4 31 32", (r, r.stdout)
+            if shutil.which("codesign"):
+                assert run(["codesign", "-v", xm_tls_exe]).returncode == 0
+
         # Self-contained Mach-O TLS/TLV: executable, dylib and multi-TU link.
         tls_src = os.path.join(td, "tls.c")
         tls_exe = os.path.join(td, "tlsapp")

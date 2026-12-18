@@ -89,14 +89,19 @@ def check_linked_tls(td, env):
             if arch == "aarch64":
                 # movz/movk w16, offset; add x0, x0, x16
                 access = struct.pack("<III", 0x52800010 | (offset << 5), 0x72a00010, 0x8b100000)
+            elif arch == "i386":
+                access = bytes.fromhex("8b048805") + struct.pack("<I", offset)
             else:
-                prefix = "8b0005" if arch == "i386" else "488b004805"
-                access = bytes.fromhex(prefix) + struct.pack("<I", offset)
+                access = bytes.fromhex("488b04c84805") + struct.pack("<I", offset)
             assert access in text, (arch, offset)
-        for args, inputs in [(["-c"], units[:1]), (["-shared"], units[:1]),
-                             (["--link", "-shared"], units[:2]), (["--exe"], [ptr])]:
+        for args, inputs in [(["-c"], units[:1]), (["--exe"], [ptr])]:
             r = run(cmd + args + ["-o", os.path.join(td, "bad"), *inputs], env=env)
             assert r.returncode and "TLS" in r.stderr, (arch, args, r.stderr)
+        if arch != "aarch64":
+            for args, inputs in [(["-shared"], units[:1]),
+                                 (["--link", "-shared"], units[:2])]:
+                r = run(cmd + args + ["-o", os.path.join(td, "ok.dll"), *inputs], env=env)
+                assert r.returncode == 0, (arch, args, r.stderr)
     print("[PASS] Windows PE linked TLS offsets and unsupported output diagnostics")
 
 

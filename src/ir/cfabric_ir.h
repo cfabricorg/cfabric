@@ -288,6 +288,9 @@ enum CfTargetOs {
 #define CLI_RT_EMBEDDED   (1u << 29) /* --rt=embedded was asked for explicitly */
 #define CLI_SHARED        (1u << 30) /* shared library with host-controlled lifetime */
 #define CLI_DEBUG         (1u << 31) /* native DWARF line tables */
+#define CF_X64_FIX_MACHO_TLS 15u     /* x86-64 Mach-O TLV descriptor displacement */
+#define CF_X64_FIX_TLS_INDEX 16u     /* x86-64 PE TLS module-index displacement */
+#define CF_X86_FIX_TLS_INDEX 9u      /* IA-32 PE TLS module-index absolute */
 #define CF_TFORTH_RESULT_LENGTH "__tf_result_len" /* first parameter of a private owned result */
 
 /* ============================================================================
@@ -1046,6 +1049,7 @@ typedef struct {
 
     /* Compilation Config & Telemetry */
     uint32_t  cli_flags;
+    bool      tls_desc;      /* emit TLSDESC TLS accesses where supported */
     int       c_std;           /* 0 = default (C17), 99 = C99, 11 = C11, 17 = C17, 23 = C23 */
     bool      holyc_core;      /* -std=holyc disables HolyC extensions */
     /* Zero-malloc (static text buffers) is the default. Set --grow-buffers,

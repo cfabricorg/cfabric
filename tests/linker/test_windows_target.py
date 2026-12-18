@@ -344,6 +344,40 @@ def main():
         print(f"  [FAIL] dll_exports: {e}")
 
     try:
+        dllsrc = os.path.join(td, "tlsdll.c")
+        dll = os.path.join(td, "cfwin_tls.dll")
+        hostsrc = os.path.join(td, "tlshost.c")
+        hostexe = os.path.join(td, "tlshost.exe")
+        with open(dllsrc, "w") as f:
+            f.write("__thread int lt = 5;\nint bump(void) { return ++lt; }\n")
+        p = run([CFABRIC, "--target=x86_64-windows", "-shared", "-o", dll, dllsrc])
+        if p.returncode != 0:
+            raise AssertionError(p.stderr)
+        with open(hostsrc, "w") as f:
+            f.write(
+                'extern void *LoadLibraryA(const char *);\n'
+                'extern void *GetProcAddress(void *, const char *);\n'
+                'extern int printf(const char *, ...);\n'
+                'int main(void) {\n'
+                '    void *h = LoadLibraryA("cfwin_tls.dll");\n'
+                '    if (!h) return 1;\n'
+                '    int (*fn)(void) = (int (*)(void))GetProcAddress(h, "bump");\n'
+                '    if (!fn) return 2;\n'
+                '    printf("dlltls=%d %d\\n", fn(), fn());\n'
+                '    return 0;\n'
+                '}\n')
+        p = run([CFABRIC, "--target=x86_64-windows", "--exe", "-o", hostexe, hostsrc],
+                env=COMPILE_ENV)
+        if p.returncode != 0:
+            raise AssertionError(p.stderr)
+        ran = run_wine(hostexe, "dlltls=6 7\n", cwd=td)
+        executed += 1 if ran else 0
+        print("  [PASS] dll_tls" + ("" if ran else " (structure only)"))
+    except Exception as e:
+        failures += 1
+        print(f"  [FAIL] dll_tls: {e}")
+
+    try:
         a = os.path.join(td, "md_a.c")
         b = os.path.join(td, "md_b.c")
         dll = os.path.join(td, "cfwin_multi.dll")

@@ -408,13 +408,16 @@ int cf_x64_write_elf_executable(const char *path) {
         cf_object_ref_get(i, &off, &kind, &target, &reg);
         (void)reg;
         if (kind != CF_OBJ_TLS_GLOBAL && kind != CF_OBJ_TLS_EXTERN &&
-            kind != CF_OBJ_TLSGD_GLOBAL && kind != CF_OBJ_TLSGD_EXTERN) continue;
+            kind != CF_OBJ_TLSGD_GLOBAL && kind != CF_OBJ_TLSGD_EXTERN &&
+            kind != CF_OBJ_TLSDESC_GLOBAL && kind != CF_OBJ_TLSDESC_EXTERN) continue;
         ExTlsRef ref = {0};
         ref.off = off;
-        ref.dynamic = (kind == CF_OBJ_TLSGD_GLOBAL || kind == CF_OBJ_TLSGD_EXTERN) ? 1 : 0;
+        ref.dynamic = (kind == CF_OBJ_TLSDESC_GLOBAL || kind == CF_OBJ_TLSDESC_EXTERN) ? 2 :
+                      (kind == CF_OBJ_TLSGD_GLOBAL || kind == CF_OBJ_TLSGD_EXTERN) ? 1 : 0;
         ref.imp_idx = UINT32_MAX;
         ref.gid = UINT32_MAX;
-        if (kind == CF_OBJ_TLS_GLOBAL || kind == CF_OBJ_TLSGD_GLOBAL) {
+        if (kind == CF_OBJ_TLS_GLOBAL || kind == CF_OBJ_TLSGD_GLOBAL ||
+            kind == CF_OBJ_TLSDESC_GLOBAL) {
             ref.gid = cf_global_definition(target);
         } else {
             if (target >= g_cf.extern_count) {
@@ -531,7 +534,7 @@ int cf_x64_write_elf_executable(const char *path) {
     if (!openbsd_entry)
         for (uint32_t i = 0; i < ntls_refs; i++)
             if (tls_refs[i].is_leader)
-                ntls_rela += tls_refs[i].dynamic ? 2u : 1u;
+                ntls_rela += tls_refs[i].dynamic == 1 ? 2u : 1u;
     uint32_t rela_size = (nimports + ntls_rela) * 24u;
     uint32_t rx_end = ex_align(rela_off + rela_size, 16);
 
@@ -937,7 +940,7 @@ int cf_x64_write_elf_executable(const char *path) {
         for (uint32_t i = 0; i < ntls_refs; i++) {
             const ExTlsRef *r = &tls_refs[i];
             if (!r->is_leader) continue;
-            if (r->dynamic) {
+            if (r->dynamic == 1) {
                 uint8_t *re = file + rela_off + ri * 24u;
                 ex_put64(re + 0, got_va + r->got_off);
                 ex_put64(re + 8, ((uint64_t)r->sym_idx << 32) | R_X86_64_DTPMOD64);
@@ -946,6 +949,14 @@ int cf_x64_write_elf_executable(const char *path) {
                 re = file + rela_off + ri * 24u;
                 ex_put64(re + 0, got_va + r->got_off + 8u);
                 ex_put64(re + 8, ((uint64_t)r->sym_idx << 32) | R_X86_64_DTPOFF64);
+                ex_put64(re + 16, 0);
+                ri++;
+                continue;
+            }
+            if (r->dynamic == 2) {
+                uint8_t *re = file + rela_off + ri * 24u;
+                ex_put64(re + 0, got_va + r->got_off);
+                ex_put64(re + 8, ((uint64_t)r->sym_idx << 32) | R_X86_64_TLSDESC);
                 ex_put64(re + 16, 0);
                 ri++;
                 continue;
@@ -1203,13 +1214,16 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
         cf_object_ref_get(ri, &off, &kind, &target, &reg);
         (void)reg;
         if (kind != CF_OBJ_TLS_GLOBAL && kind != CF_OBJ_TLS_EXTERN &&
-            kind != CF_OBJ_TLSGD_GLOBAL && kind != CF_OBJ_TLSGD_EXTERN) continue;
+            kind != CF_OBJ_TLSGD_GLOBAL && kind != CF_OBJ_TLSGD_EXTERN &&
+            kind != CF_OBJ_TLSDESC_GLOBAL && kind != CF_OBJ_TLSDESC_EXTERN) continue;
         ExTlsRef ref = {0};
         ref.off = off;
-        ref.dynamic = (kind == CF_OBJ_TLSGD_GLOBAL || kind == CF_OBJ_TLSGD_EXTERN) ? 1 : 0;
+        ref.dynamic = (kind == CF_OBJ_TLSDESC_GLOBAL || kind == CF_OBJ_TLSDESC_EXTERN) ? 2 :
+                      (kind == CF_OBJ_TLSGD_GLOBAL || kind == CF_OBJ_TLSGD_EXTERN) ? 1 : 0;
         ref.imp_idx = UINT32_MAX;
         ref.gid = UINT32_MAX;
-        if (kind == CF_OBJ_TLS_GLOBAL || kind == CF_OBJ_TLSGD_GLOBAL) {
+        if (kind == CF_OBJ_TLS_GLOBAL || kind == CF_OBJ_TLSGD_GLOBAL ||
+            kind == CF_OBJ_TLSDESC_GLOBAL) {
             ref.gid = cf_global_definition(target);
         } else {
             if (target >= g_cf.extern_count) {
@@ -1325,7 +1339,7 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
     uint32_t ntls_rela = 0;
     for (uint32_t i = 0; i < ntls_refs; i++)
         if (tls_refs[i].is_leader)
-            ntls_rela += tls_refs[i].dynamic ? 2u : 1u;
+            ntls_rela += tls_refs[i].dynamic == 1 ? 2u : 1u;
     uint32_t rela_count = nimports + nptr_extern + nptr_internal + ntls_rela + tls.nptr;
     uint32_t rela_size = rela_count * 24u;
     uint32_t rx_end = ex_align(rela_off + rela_size, 16);
@@ -1483,7 +1497,7 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
     for (uint32_t i = 0; i < ntls_refs; i++) {
         const ExTlsRef *r = &tls_refs[i];
         if (!r->is_leader) continue;
-        if (r->dynamic) {
+        if (r->dynamic == 1) {
             uint8_t *re = file + rela_off + rpos * 24u;
             ex_put64(re, got_va + r->got_off);
             ex_put64(re + 8, ((uint64_t)r->sym_idx << 32) | R_X86_64_DTPMOD64);
@@ -1492,6 +1506,14 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
             re = file + rela_off + rpos * 24u;
             ex_put64(re, got_va + r->got_off + 8u);
             ex_put64(re + 8, ((uint64_t)r->sym_idx << 32) | R_X86_64_DTPOFF64);
+            ex_put64(re + 16, 0);
+            rpos++;
+            continue;
+        }
+        if (r->dynamic == 2) {
+            uint8_t *re = file + rela_off + rpos * 24u;
+            ex_put64(re, got_va + r->got_off);
+            ex_put64(re + 8, ((uint64_t)r->sym_idx << 32) | R_X86_64_TLSDESC);
             ex_put64(re + 16, 0);
             rpos++;
             continue;
