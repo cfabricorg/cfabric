@@ -1313,10 +1313,10 @@ static bool mx_merge_append(MachObject *acc, const MachObject *tu, uint32_t *out
                 free(sym_map);
                 return false;
             }
-            /* An earlier TU can already have relocations against this
-             * undefined TLS symbol. Bind those references in place. */
+            /* Earlier relocations retain the undefined symbol's index.
+             * Resolve Mach-O descriptors and their accessors in place. */
             bool tls_def = elf_tls && (sym->n_sect == M_TLS + 1 || sym->n_sect == M_TLV + 1);
-            int pending = ext && tls_def ? mx_merge_find(acc, name, false) : -1;
+            int pending = ext && (cf_target_darwin() || tls_def) ? mx_merge_find(acc, name, false) : -1;
             uint32_t id = pending >= 0 ? (uint32_t)pending : mx_merge_add_sym(acc, name);
             struct nlist_64 *dst = &acc->symbols[id];
             dst->n_type = (uint8_t)((sym->n_type & (N_EXT | N_PEXT)) | N_SECT);

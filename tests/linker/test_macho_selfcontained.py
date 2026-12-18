@@ -406,9 +406,11 @@ int main(void) {
         with open(tb, "w") as f:
             f.write("extern __thread int shared_tls;\nextern int bump_shared(void);\n"
                     "int main(void) { return bump_shared() == 11 && shared_tls == 11 ? 0 : 1; }\n")
-        r = run([CF, "--link", "-o", tmulti, ta, tb], env=no_tools)
-        assert r.returncode == 0, r
-        assert run([tmulti]).returncode == 0
+        for inputs in ((ta, tb), (tb, ta)):
+            r = run([CF, "--link", "-o", tmulti, *inputs], env=no_tools)
+            assert r.returncode == 0, r
+            r = run([tmulti])
+            assert r.returncode == 0, r
     print("[PASS] self-contained Mach-O arm64 executable, TLS, signature and GC")
     return 0
 
