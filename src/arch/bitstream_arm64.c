@@ -2202,7 +2202,9 @@ static void emit_one_core_arm64(IPCore *core) {
                     (uint64_t)g_cf.nodes[uz->in1].imm <= 0xFFFFFFFFULL) {
                     already_u32 = true;
                 }
-                if (already_u32) {
+                /* A masked AND may be both zero-extending and folded into this
+                 * UXTW. Its result register is undefined until we emit it. */
+                if (already_u32 && !s_arm_skip_emit[n->in0]) {
                     uint32_t rn = load_int_op(n->in0, 8);
                     uint32_t rd = dst_int_reg(n, 8);
                     if (rd != rn) emit32(0xAA0003E0u | (rn << 16) | rd); /* mov xd, xn */
