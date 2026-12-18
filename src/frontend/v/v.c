@@ -140,6 +140,7 @@ typedef struct {
     VLabel labels[MAX_LOCALS];
     unsigned defer_count, function_defer_count, root_defer_count, label_count, depth, block_depth, guard_depth;
     unsigned pointer_argument_depth, discard_expression_depth, expected_branch_depth, match_subject_depth;
+    unsigned result_return_depth;
     uint32_t narrowing;
     uint32_t return_label, return_targets[V_MAX_DEPTH];
     uint32_t exit_label;
@@ -162,7 +163,7 @@ typedef struct {
     uint16_t slot, buffer_slot, string_size_slot;
     VType type, expected, fallback_payload;
     uint32_t offset, pending_enum;
-    bool has_string_size, discard;
+    bool has_string_size, discard, returns_result;
 } VJoin;
 
 typedef struct {
@@ -1043,7 +1044,7 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
         value.type = type;
         return value;
     }
-    if ((record_type(type) || channel_type(type)) && underlying(type) == underlying(value.type)) {
+    if ((record_type(type) || channel_type(type) || array_type(type)) && underlying(type) == underlying(value.type)) {
         value.type = type;
         return value;
     }
@@ -1142,7 +1143,7 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
         return value;
     }
     if (type == VT_I64 && (value.type == VT_INT || narrow_integer(value.type) ||
-                          value.type == VT_RUNE || (explicit && value.type == VT_USIZE))) {
+                          value.type == VT_RUNE || value.type == VT_USIZE)) {
         value.type = type;
         return value;
     }
@@ -4842,7 +4843,10 @@ static VValue parse_variadic_args(VParser *p, VType type) {
     while (kind(p) != ')') {
         int element_line = line(p);
         if (kind(p) == V_INCLUSIVE) cf_die(element_line, "V: a spread must supply all variadic arguments");
-        collect_array_item(p, typed_expression(p, 1, element), element, element_line);
+        VValue item = record_type(element) && word_token(token(p)) && peek(p) == ':'
+            ? record_init(p, record_of(element), ')', element_line)
+            : typed_expression(p, 1, element);
+        collect_array_item(p, item, element, element_line);
         if (!take(p, ',')) break;
     }
     return finish_array_items(p, type, base);
@@ -4918,11 +4922,12 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
     for (uint8_t i = first; i < fixed; i++) {
         VType type = params[i];
         bool mutable = parameter_bit(mutable_params, i);
-        VRecord *options = !mutable && i + 1 == count && record_type(type) &&
-            record_of(type)->params ? record_of(type) : NULL;
-        if (i > first && !(options && kind(p) == ')')) expect(p, ',', "',' between arguments");
+        VRecord *options = !mutable && i + 1 == count && record_type(type) ? record_of(type) : NULL;
+        if (i > first && !(options && options->params && kind(p) == ')')) expect(p, ',', "',' between arguments");
         int at = line(p);
-        if (options && (kind(p) == ')' || (word_token(token(p)) && peek(p) == ':'))) {
+        if (options && ((options->params && kind(p) == ')') || (word_token(token(p)) && peek(p) == ':'))) {
+            if (options->noinit && !options->params && options->module != current_module(p))
+                cf_die(at, "V: @[noinit] struct '%s' can only be initialized in its own module", options->name);
             args[i] = record_init(p, options, ')', at);
             break;
         }
@@ -6246,11 +6251,15 @@ static VValue map_entry_value(VParser *p, VValue map, VValue key, bool optional,
     return join_value(p, join);
 }
 
+static VValue propagate_index(VParser *p, VValue option, int at, const char *message);
+
 static VValue map_index(VParser *p, VValue map, int at) {
     VType type = array_of(record_of(map.type)->fields[0].type).element;
     VValue key = coerce(p, type, typed_expression(p, 1, type), at, false);
     expect(p, ']', "']' after map key");
-    bool optional = kind(p) == V_OR_BLOCK || (kind(p) == '{' && p->depth == p->guard_depth);
+    if (!p->lex.newline_before && take(p, '!'))
+        return propagate_index(p, map_entry_value(p, map, key, true, at), at, "key not found");
+    bool optional = kind(p) == V_OR_BLOCK || kind(p) == '?' || (kind(p) == '{' && p->depth == p->guard_depth);
     return map_entry_value(p, map, key, optional, at);
 }
 
@@ -6303,7 +6312,9 @@ static VValue indexed_value(VParser *p, VValue collection, bool gated, int at) {
     if (take(p, V_RANGE)) return slice_collection(p, collection, coerce(p, VT_INT, index, at, false), gated, at);
     expect(p, ']', "']' after index");
     if (gated) index = relative_index(p, coerce(p, VT_INT, index, at, false), collection_length(p, collection, at));
-    if (kind(p) == V_OR_BLOCK || (kind(p) == '{' && p->depth == p->guard_depth))
+    if (!p->lex.newline_before && take(p, '!'))
+        return propagate_index(p, optional_index(p, collection, index, at), at, "index out of range");
+    if (kind(p) == V_OR_BLOCK || kind(p) == '?' || (kind(p) == '{' && p->depth == p->guard_depth))
         return optional_index(p, collection, index, at);
     check_index_bounds(p, collection, index, at);
     VValue value = load_element(p, collection, index);
@@ -6655,6 +6666,7 @@ static bool terminal_fallback(VLexer lex) {
 
 static VJoin fallback_join(VParser *p, VType payload, bool discard) {
     VJoin join = {.slot = WIRE_NONE, .discard = discard};
+    join.returns_result = p->result_return_depth == p->depth && terminal_fallback(p->lex);
     if (discard) join.type = payload;
     else if (p->expected_branch_depth == p->depth && option_type(p->expected_branch) &&
              terminal_fallback(p->lex)) join.expected = p->expected_branch;
@@ -6688,7 +6700,8 @@ static VValue checked_option(VParser *p, VValue value, int at, bool fallback, bo
     VValue tag = load_field(p, value, &sum_tag_field);
     if (!fallback) {
         if (p->in_defer) cf_die(at, "V: error propagation is illegal inside defer");
-        if (panic_on_propagation(p)) {
+        if (panic_on_propagation(p) || (p->tests && result_type(p->result_type) &&
+            function_from_test_file(p, (uint32_t)(p->core - g_cf.cores)))) {
             guard_or_panic(p, tag.wire, "option not set");
             return load_option_payload(p, value);
         }
@@ -6711,6 +6724,22 @@ static VValue checked_option(VParser *p, VValue value, int at, bool fallback, bo
     block(p, empty ? NULL : &join);
     mark(p, done);
     return discard || empty ? (VValue){.type = VT_VOID, .wire = WIRE_NONE} : join_value(p, join);
+}
+
+static VValue propagate_index(VParser *p, VValue option, int at, const char *message) {
+    if (p->in_defer) cf_die(at, "V: error propagation is illegal inside defer");
+    VValue present = load_field(p, option, &sum_tag_field);
+    if (result_type(p->result_type)) {
+        uint32_t done = label(p);
+        branch(p, OP_BRNZ, present.wire, done);
+        return_result(p, message_error(p, string_constant(p, message), constant(p, VT_INT, 0), at), at);
+        mark(p, done);
+    } else if (panic_on_propagation(p)) {
+        guard_or_panic(p, present.wire, message);
+    } else {
+        cf_die(at, "V: ! propagation requires a result-returning function");
+    }
+    return load_option_payload(p, option);
 }
 
 static VValue checked_result(VParser *p, VValue result, int at, bool fallback, bool discard) {
@@ -6833,9 +6862,11 @@ static VValue array_end(VParser *p, VValue array, VToken method);
 static VValue push_array_items(VParser *p, VValue array, int at);
 static VValue trim_array(VParser *p, VValue array, int at);
 static VValue reverse_array(VParser *p, VValue array);
+static VValue reverse_in_place(VParser *p, VValue array, int at);
 static VValue insert_array_elements(VParser *p, VValue array, int at);
 static VValue delete_array_elements(VParser *p, VValue array, VToken method);
 static VValue remove_map_entries(VParser *p, VValue map, VToken method, bool clear);
+static VValue move_map(VParser *p, VValue map, int at);
 static VValue reserve_map_entries(VParser *p, VValue map, int at);
 static VValue ensure_array_capacity(VParser *p, VValue array, bool additional, int at);
 
@@ -7251,6 +7282,14 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
             }
             bool clear = cf_str_eq(member.text, CF_STR_LIT("clear"));
             bool reserve_map = cf_str_eq(member.text, CF_STR_LIT("reserve"));
+            if (method < 0 && map_type(value.type) && cf_str_eq(member.text, CF_STR_LIT("move"))) {
+                method = find_method(p, value, member, false);
+                if (method < 0) {
+                    expect(p, ')', "')' after move");
+                    value = move_map(p, value, member.line);
+                    continue;
+                }
+            }
             if (method < 0 && map_type(value.type) &&
                 (reserve_map || clear || cf_str_eq(member.text, CF_STR_LIT("delete")))) {
                 method = find_method(p, value, member, false);
@@ -7300,6 +7339,14 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                     value = copy_array_value(p, value, p->array_scope, false);
                     p->array_scope_used = true;
                     value.writable = true;
+                    continue;
+                }
+            }
+            if (method < 0 && (array_type(value.type) || array_pointer_target(value.type)) &&
+                cf_str_eq(member.text, CF_STR_LIT("reverse_in_place"))) {
+                method = find_method(p, value, member, false);
+                if (method < 0) {
+                    value = reverse_in_place(p, value, member.line);
                     continue;
                 }
             }
@@ -8605,6 +8652,21 @@ static VValue map_entry_address(VParser *p, VValue map, VValue key, bool insert)
     return result;
 }
 
+static VValue move_map(VParser *p, VValue map, int at) {
+    if (!map.writable) cf_die(at, "V: move requires a mutable map");
+    const VRecord *record = record_of(map.type);
+    VValue result = new_record(p, map.type);
+    copy_record(p, result, map);
+    /* A field or a mutable parameter may outlive this frame. Keep the
+     * replacement headers in the same allocation scope as the source. */
+    VValue owner = map_allocation_owner(p, map);
+    for (unsigned i = 0; i < 2; i++) {
+        const VField *field = &record->fields[i];
+        store_field(p, map, field, new_array_binding(p, empty_array(p, field->type), owner));
+    }
+    return result;
+}
+
 static VValue remove_map_entries(VParser *p, VValue map, VToken method, bool clear) {
     if (!map.writable) cf_die(method.line, "V: %.*s requires a mutable map", CF_STR_FMT(method.text));
     const VRecord *record = record_of(map.type);
@@ -9748,8 +9810,11 @@ static void return_statement(VParser *p, int at) {
         value = constant(p, VT_INT, 0);
     } else if (result_type(p->result_type)) {
         VType payload = result_payload_type(p->result_type);
+        unsigned previous = p->result_return_depth;
+        p->result_return_depth = p->depth + 1;
         if (payload != VT_VOID || (kind(p) != '}' && kind(p) != ';' && line(p) == at))
             value = tuple_expression(p, payload, at);
+        p->result_return_depth = previous;
         return_result(p, value, at);
         return;
     } else if (p->result_type != VT_VOID) {
@@ -9884,6 +9949,11 @@ static bool block(VParser *p, VJoin *join) {
             if (kind(p) != '}' && value.type != VT_VOID && !call_statement)
                 cf_die(at, "V: branch value must be the final expression");
             if (kind(p) == '}' && value.type != VT_VOID) {
+                if (join->returns_result && underlying(value.type) == VT_ERROR) {
+                    return_result(p, value, at);
+                    terminates = true;
+                    continue;
+                }
                 /* An option context permits none but ordinary defaults still match the payload. */
                 if (join->fallback_payload && value.type != VT_NONE && value.type != join->expected)
                     value = coerce(p, join->fallback_payload, value, at, false);
@@ -10429,11 +10499,27 @@ static void emit_iteration(VParser *p, VLoop *loop) {
     VLexer iterable = p->lex;
     while (iterable.token.kind == '(') v_advance(&iterable);
     int binding = iterable.token.kind == V_NAME ? find_local(p, iterable.token.text) : -1;
+    /* In 'for x in &items' the reference is scoped to the loop. Use the
+     * existing array descriptor instead of taking an escaping address. */
+    bool by_reference = false;
+    if (kind(p) == '&' && peek(p) == V_NAME) {
+        VLexer name = p->lex;
+        v_advance(&name);
+        int local = find_local(p, name.token.text);
+        v_advance(&name);
+        by_reference = local >= 0 && array_type(p->locals[local].type) && name.token.kind == '{';
+        if (by_reference) v_advance(&p->lex);
+    }
     VValue source = expression(p, 1);
+    VType array = array_pointer_target(source.type);
+    if (array) {
+        guard_or_panic(p, source.wire, "nil array reference");
+        source.type = array;
+    }
     VType map = map_pointer_target(source.type);
     if (map) source = read_map_reference(p, source, map);
     VValue keys = {0}, owner = {0};
-    bool reference_values = false, copy_options = false;
+    bool reference_values = (array || by_reference) && !mutable, copy_options = false;
     if (map_type(source.type)) {
         if (!index.kind) cf_die(at, "V: map iteration requires a key and a value");
         const VRecord *record = record_of(source.type);

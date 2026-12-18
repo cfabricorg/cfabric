@@ -323,6 +323,29 @@ static VValue trim_array(VParser *p, VValue array, int at) {
     return (VValue){.type = VT_VOID, .wire = WIRE_NONE};
 }
 
+static VValue reverse_in_place(VParser *p, VValue array, int at) {
+    expect(p, ')', "')' after reverse_in_place");
+    array = array_method_binding(p, array, "reverse_in_place", at);
+    uint32_t size = element_stride(array_of(array.type).element);
+    VValue tmp = stack_value(p, VT_POINTER, reserve_stack(p, size, 8));
+    VValue one = constant(p, VT_INT, 1);
+    VValue last = int_op(p, OP_SUB, array_length(p, array), one);
+    uint16_t cursor = typed_slot(p, VT_INT);
+    uint32_t next = label(p), done = label(p);
+    write_slot(p, cursor, constant(p, VT_INT, 0));
+    mark(p, next);
+    VValue left = read_slot(p, VT_INT, cursor), right = int_op(p, OP_SUB, last, left);
+    branch(p, OP_BRNZ, compare(p, CC_GE, left, right).wire, done);
+    VValue a = element_address(p, array, left), b = element_address(p, array, right);
+    copy_bytes(p, tmp, a, size);
+    copy_bytes(p, a, b, size);
+    copy_bytes(p, b, tmp, size);
+    write_slot(p, cursor, int_op(p, OP_ADD, left, one));
+    jump(p, next);
+    mark(p, done);
+    return (VValue){.type = VT_VOID, .wire = WIRE_NONE};
+}
+
 static VValue reverse_array(VParser *p, VValue array) {
     expect(p, ')', "')' after reverse");
     VType element = array_of(array.type).element;
