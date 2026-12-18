@@ -418,9 +418,9 @@ compiler/interpreter entirely.
   IC resolver. Repeated polymorphic/megamorphic sites avoid thrashing the
   per-site two-way entry while still resolving new classes correctly.
 - **Narrower root liveness and native fiber switching**: expression-tree
-  analysis marks statically primitive numeric/boolean/null temporaries as
-  non-GC so their shadow-root slots are not pushed; deopt bytecode frames root
-  their full local/operand slot arrays. Arm64/x86-64 fibers use a compact native
+  analysis marks statically primitive numeric/boolean/null temporaries and
+  non-captured locals as non-GC so their shadow-root slots are not pushed;
+  deopt bytecode frames root their full local/operand slot arrays. Arm64/x86-64 fibers use a compact native
   register/stack context-switch stub with pre-seeded stack frames and
   preallocated root-slot arrays; other targets retain the ucontext/setjmp
   fallback.

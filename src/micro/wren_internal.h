@@ -124,6 +124,7 @@ struct WLocal {
     bool is_global;      /* native dynamic profile: module variable */
     int native_ty;       /* native numeric fast path: 0 none, 1 Num, 2 Bool */
     bool native_captured; /* native dynamic profile: lives in a heap cell */
+    bool native_nongc;    /* value is statically number/bool/null only */
     void *native_fn;      /* method/closure owning this local (NULL = top level) */
 };
 

@@ -4284,6 +4284,121 @@ static void wrn_emit_stmt(WrnCodegen *g, WStmt *st, int indent) {
     }
 }
 
+static int wrn_static_prim(WExpr *e);
+
+static bool wrn_nongc_clean_expr(WExpr *e) {
+    int p = wrn_static_prim(e);
+    return p == 1 || p == 2 || p == 3;
+}
+
+static void wrn_nongc_expr(WExpr *e);
+static void wrn_nongc_stmt(WStmt *st);
+
+static void wrn_nongc_expr(WExpr *e) {
+    if (!e) return;
+    switch (e->kind) {
+        case WE_ASSIGN:
+        case WE_COMPOUND: {
+            WExpr *t = e->as.assign.target;
+            if (t && t->kind == WE_VAR && t->local) {
+                if (e->kind == WE_COMPOUND || !wrn_nongc_clean_expr(e->as.assign.value))
+                    t->local->native_nongc = false;
+            } else if (t) {
+                wrn_nongc_expr(t);
+            }
+            wrn_nongc_expr(e->as.assign.value);
+            return;
+        }
+        case WE_BINARY:
+            wrn_nongc_expr(e->as.binary.left);
+            wrn_nongc_expr(e->as.binary.right);
+            return;
+        case WE_UNARY:
+            wrn_nongc_expr(e->as.unary.operand);
+            return;
+        case WE_TERNARY:
+            wrn_nongc_expr(e->as.ternary.cond);
+            wrn_nongc_expr(e->as.ternary.then_e);
+            wrn_nongc_expr(e->as.ternary.else_e);
+            return;
+        case WE_MEMBER:
+            wrn_nongc_expr(e->as.member.obj);
+            return;
+        case WE_CALL:
+            wrn_nongc_expr(e->receiver);
+            for (int i = 0; i < e->as.call.nargs; i++)
+                wrn_nongc_expr(e->as.call.args[i]);
+            return;
+        case WE_LIST:
+            for (int i = 0; i < e->as.list.count; i++)
+                wrn_nongc_expr(e->as.list.items[i]);
+            return;
+        case WE_MAP:
+            for (int i = 0; i < e->as.map.count; i++) {
+                wrn_nongc_expr(e->as.map.keys[i]);
+                wrn_nongc_expr(e->as.map.vals[i]);
+            }
+            return;
+        case WE_INDEX:
+            wrn_nongc_expr(e->as.index.obj);
+            for (int i = 0; i < e->as.index.nindices; i++)
+                wrn_nongc_expr(e->as.index.indices[i]);
+            return;
+        default:
+            return;
+    }
+}
+
+static void wrn_nongc_stmt(WStmt *st) {
+    if (!st) return;
+    switch (st->kind) {
+        case WS_BLOCK:
+            for (int i = 0; i < st->as.block.n; i++)
+                wrn_nongc_stmt(st->as.block.items[i]);
+            return;
+        case WS_VAR: {
+            WLocal *l = st->as.var.local;
+            if (l && !l->native_captured && wrn_nongc_clean_expr(st->as.var.init))
+                l->native_nongc = true;
+            else if (l)
+                l->native_nongc = false;
+            wrn_nongc_expr(st->as.var.init);
+            return;
+        }
+        case WS_EXPR:
+            wrn_nongc_expr(st->as.expr.expr);
+            return;
+        case WS_IF:
+            wrn_nongc_expr(st->as.ifs.cond);
+            wrn_nongc_stmt(st->as.ifs.then_s);
+            wrn_nongc_stmt(st->as.ifs.else_s);
+            return;
+        case WS_WHILE:
+            wrn_nongc_expr(st->as.whiles.cond);
+            wrn_nongc_stmt(st->as.whiles.body);
+            return;
+        case WS_FOR: {
+            WLocal *l = st->as.fors.local;
+            if (st->as.fors.collection) {
+                wrn_nongc_expr(st->as.fors.iterable);
+                if (l) l->native_nongc = false;
+            } else {
+                wrn_nongc_expr(st->as.fors.start);
+                wrn_nongc_expr(st->as.fors.end);
+                if (l && !l->native_captured) l->native_nongc = true;
+                else if (l) l->native_nongc = false;
+            }
+            wrn_nongc_stmt(st->as.fors.body);
+            return;
+        }
+        case WS_RETURN:
+            wrn_nongc_expr(st->as.ret);
+            return;
+        default:
+            return;
+    }
+}
+
 static void wrn_emit_root_decls(WrnCodegen *g) {
     for (int i = 0; i < g->nfunc_locals; i++) {
         mb_printf(g->out, "    WrnVal %s = wrn_null();\n",
@@ -4296,6 +4411,7 @@ static void wrn_emit_root_decls(WrnCodegen *g) {
 
 static void wrn_emit_root_pushes(WrnCodegen *g) {
     for (int i = 0; i < g->nfunc_locals; i++) {
+        if (g->func_locals[i]->native_nongc) continue;
         mb_printf(g->out, "    wrn_root_push(&%s);\n",
                   wrn_local_c(g, g->func_locals[i]));
     }
@@ -5141,6 +5257,7 @@ static void wrn_emit_method(WrnCodegen *g, WMethod *m) {
     }
     mb_puts(g->out, "    WrnVal wrn_ret = wrn_null();\n");
     wrn_emit_root_decls(g);
+    if (m->kind != WM_GETTER) wrn_nongc_stmt(m->body);
     if (need_roots) wrn_emit_root_pushes(g);
     mb_puts(g->out, "    (void)self; (void)argc; (void)argv;\n");
     for (int i = 0; i < m->nparams; i++) {
@@ -5226,6 +5343,7 @@ static void wrn_emit_closure(WrnCodegen *g, WClosure *cl) {
     if (need_roots) mb_puts(g->out, "    wrn_root_push(&self);\n");
     mb_puts(g->out, "    WrnVal wrn_ret = wrn_null();\n");
     wrn_emit_root_decls(g);
+    wrn_nongc_stmt(cl->body);
     if (need_roots) wrn_emit_root_pushes(g);
     mb_puts(g->out, "    (void)wrn_cl; (void)argc; (void)argv;\n");
     for (int i = 0; i < cl->nparams; i++) {
