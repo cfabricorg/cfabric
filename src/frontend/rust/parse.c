@@ -892,10 +892,31 @@ static void push_fn(RsModule *mod, RsFn fn) {
     mod->fns[mod->fn_count++] = fn;
 }
 
+static int find_type_param(const RsTypeParam *tps, size_t count, const char *s, size_t len) {
+    for (size_t i = 0; i < count; i++) {
+        if (tps[i].len == len && memcmp(tps[i].name, s, len) == 0) return (int)i;
+    }
+    return -1;
+}
+
 static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs,
                                  const char *prefix, size_t prefix_len) {
     RsTok fn_tok = expect(p, RS_TOK_FN);
     RsTok name = expect(p, RS_TOK_ID);
+    RsTypeParam tps[4];
+    size_t tp_count = 0;
+    if (match(p, RS_TOK_LT)) {
+        for (;;) {
+            if (tp_count >= 4) {
+                cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
+                                       "too many type parameters (max 4)");
+            }
+            RsTok tp = expect(p, RS_TOK_ID);
+            tps[tp_count++] = (RsTypeParam){ tp.text, tp.text_len };
+            if (!match(p, RS_TOK_COMMA)) break;
+        }
+        expect(p, RS_TOK_GT);
+    }
     expect(p, RS_TOK_LPAREN);
 
     RsParam tmp[64];
@@ -911,6 +932,8 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs,
             RsTok pname = expect(p, RS_TOK_ID);
             int psid = -1;
             RsTypeKind pty = RS_TY_INFER;
+            const char *ptp = NULL;
+            size_t ptp_len = 0;
             if (prefix && param_count == 0 &&
                 pname.text_len == 4 && memcmp(pname.text, "self", 4) == 0) {
                 int sid = rs_find_struct(p->mod, prefix, prefix_len);
@@ -924,7 +947,15 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs,
                 }
             } else {
                 expect(p, RS_TOK_COLON);
-                pty = parse_type(p, &psid);
+                if (tp_count > 0 && cur(p)->kind == RS_TOK_ID &&
+                    find_type_param(tps, tp_count, cur(p)->text, cur(p)->text_len) >= 0) {
+                    ptp = cur(p)->text;
+                    ptp_len = cur(p)->text_len;
+                    pty = RS_TY_INFER;
+                    advance(p);
+                } else {
+                    pty = parse_type(p, &psid);
+                }
             }
             tmp[param_count++] = (RsParam){
                 .name = pname.text,
@@ -933,6 +964,8 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs,
                 .is_ref = is_ref,
                 .type = pty,
                 .struct_id = psid,
+                .type_param = ptp,
+                .type_param_len = ptp_len,
                 .span = pname.span
             };
             if (!match(p, RS_TOK_COMMA)) break;
@@ -943,8 +976,18 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs,
 
     RsTypeKind ret_type = RS_TY_VOID;
     int ret_struct_id = -1;
+    const char *ret_tp = NULL;
+    size_t ret_tp_len = 0;
     if (match(p, RS_TOK_ARROW)) {
-        ret_type = parse_type(p, &ret_struct_id);
+        if (tp_count > 0 && cur(p)->kind == RS_TOK_ID &&
+            find_type_param(tps, tp_count, cur(p)->text, cur(p)->text_len) >= 0) {
+            ret_tp = cur(p)->text;
+            ret_tp_len = cur(p)->text_len;
+            ret_type = RS_TY_INFER;
+            advance(p);
+        } else {
+            ret_type = parse_type(p, &ret_struct_id);
+        }
     }
 
     RsFn fn;
@@ -964,12 +1007,16 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs,
         fn.name_len = name.text_len;
     }
     fn.param_count = param_count;
+    fn.type_param_count = tp_count;
+    for (size_t i = 0; i < tp_count; i++) fn.type_params[i] = tps[i];
     if (param_count > 0) {
         fn.params = (RsParam *)rs_alloc(&p->mod->arena, param_count * sizeof(RsParam));
         memcpy(fn.params, tmp, param_count * sizeof(RsParam));
     }
     fn.ret_type = ret_type;
     fn.ret_struct_id = ret_struct_id;
+    fn.ret_type_param = ret_tp;
+    fn.ret_type_param_len = ret_tp_len;
     fn.attrs = attrs;
     fn.span = fn_tok.span;
     parse_block(p, &fn.body);

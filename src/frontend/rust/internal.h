@@ -402,8 +402,15 @@ typedef struct {
     bool is_ref;
     RsTypeKind type;
     int struct_id;
+    const char *type_param;
+    size_t type_param_len;
     RsSpan span;
 } RsParam;
+
+typedef struct {
+    const char *name;
+    size_t len;
+} RsTypeParam;
 
 typedef struct {
     const char *name;
@@ -417,10 +424,14 @@ typedef struct {
 typedef struct {
     const char *name;
     size_t name_len;
+    RsTypeParam type_params[4];
+    size_t type_param_count;
     RsParam *params;
     size_t param_count;
     RsTypeKind ret_type;
     int ret_struct_id;
+    const char *ret_type_param;
+    size_t ret_type_param_len;
     RsAttr *attrs;
     RsBlock body;
     RsSpan span;
@@ -538,6 +549,9 @@ const char *rs_tok_name(RsTokKind kind);
 
 /* Parser (parse.c) */
 void rs_parse_module(const char *src, RsModule *mod);
+
+/* Generic function monomorphization (mono.c) */
+void rs_mono_module(RsModule *mod);
 
 /* Semantic check: scopes, mutability, types, arity, struct fields (check.c) */
 void rs_check_module(RsModule *mod);

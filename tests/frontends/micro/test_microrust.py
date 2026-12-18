@@ -464,6 +464,23 @@ def test_tier5_roadmap():
         expect_out="42",
     )
 
+    # Generic function monomorphization (inferred per concrete call site)
+    run_rs(
+        """
+        fn max_of<T>(a: T, b: T) -> T {
+            if a > b { a } else { b }
+        }
+        fn id<T>(x: T) -> T { x }
+        fn main() -> i32 {
+            let a: i32 = max_of(10i32, 32i32);
+            let b: i64 = id(10i64);
+            println!("{}", (a as i64) + b);
+            0
+        }
+        """,
+        expect_out="42",
+    )
+
 
 def main():
     test_examples()
