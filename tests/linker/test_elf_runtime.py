@@ -609,8 +609,9 @@ def main():
                                 os.path.join(irootfs, "app"), itls_cli], env=env,
                                capture_output=True, text=True)
             assert r.returncode == 0, r.stderr
-            run_vm("x86", irootfs, ikernel, ("i386tls sh 11 14", "EXIT=0"))
-            print("  [PASS] IA-32 hosted TLS (pthread isolation and dlopen shared TLS)")
+            run_vm("x86", irootfs, ikernel, ("i386tls sh 11 14", "EXIT=0"),
+                   cmdline="LD_PRELOAD=/sh.so /app; echo EXIT=$?")
+            print("  [PASS] IA-32 hosted TLS (pthread isolation and preloaded shared TLS)")
 
             # ARM32 (armv7) hosted ELF32 executables, multi-TU, and shared libs.
             _, akernel, arootfs = prepare("armv7")
@@ -682,8 +683,9 @@ def main():
                                 os.path.join(arootfs, "app"), atls_cli], env=env,
                                capture_output=True, text=True)
             assert r.returncode == 0, r.stderr
-            run_vm("armv7", arootfs, akernel, ("armtls sh 11 14", "EXIT=0"))
-            print("  [PASS] ARM32 hosted TLS (pthread isolation and dlopen shared TLS)")
+            run_vm("armv7", arootfs, akernel, ("armtls sh 11 14", "EXIT=0"),
+                   cmdline="LD_PRELOAD=/sh.so /app; echo EXIT=$?")
+            print("  [PASS] ARM32 hosted TLS (pthread isolation and preloaded shared TLS)")
 
             # RV64 hosted ELF64 executable, multi-TU, and shared libraries.
             _, rkernel, rrootfs = prepare("riscv64")

@@ -1361,11 +1361,12 @@ static int xg_elf32_write(X86Agg *agg, const char *path, bool shared, const char
     }
     X86Export *exports = NULL;
     uint32_t nexports = 0;
-    if (shared) {
+    {
         exports = calloc((agg->nsym ? agg->nsym : 1) + 1, sizeof(*exports));
         if (!exports) cf_die(0, "out of memory");
         for (uint32_t i = 0; i < agg->nsym; i++) {
             if (!agg->sym[i].is_export || agg->sym[i].is_static) continue;
+            if (agg->sym[i].is_tls) continue; /* keep TLS STT_TLS local for IE */
             const char *nm = agg->sym[i].name;
             if (!strncmp(nm, "cf.", 3) || !strncmp(nm, ".L", 2)) continue;
             bool dup = false;

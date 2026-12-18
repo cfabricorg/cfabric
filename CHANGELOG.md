@@ -38,6 +38,10 @@ All notable changes to CFabric are recorded here. The format follows
     cross-module/extern TLS imports remain unsupported.
   - BSD VM boot retries (`CF_BSD_RETRIES`) now cover all boot helpers, not
     only DragonFly.
+  - Rebased onto the concurrent linked-file TLS fixes on main; ELF32 hosted
+    executables export their global symbols for `dlopen` interposition, while
+    hosted ELF32 IE shared TLS is validated via `LD_PRELOAD` (glibc rejects
+    initial-exec TLS against a dynamically loaded DSO definition).
 - **TLS matrix completion: i386 ELF32 and IA-32/ARM64 PE TLS**:
   - Hosted i386 ELF32 executables and shared libraries now support TLS with
     `PT_TLS`, `STT_TLS` symbols, GOT slots and `R_386_TLS_TPOFF` dynamic
