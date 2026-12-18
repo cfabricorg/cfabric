@@ -10402,7 +10402,18 @@ static VValue branch_if_false(VParser *p, uint32_t otherwise, VValue *test) {
             .element_ref = uses_mutable_cell(type), .borrowed_record = record_type(type),
             .addressable_record = record_type(type), .borrowed_array = array_type(type)};
         p->local = slot;
-        VValue address = array_type(type) ? load_field(p, value, field) : record_at(p, value, VT_POINTER, field->offset);
+        VValue address = record_at(p, value, VT_POINTER, field->offset);
+        if (array_type(type)) {
+            VValue array = load_field(p, value, field);
+            if (!array_of(type).length) {
+                /* The empty descriptor may be shared and read-only. Install
+                 * a mutable header in the sum before exposing its payload. */
+                array.array_slot = address.wire + 1;
+                array.element_owner = application_allocations(p, op.line).wire + 1;
+                array = mutable_argument(p, array);
+            }
+            address = array;
+        }
         write_slot(p, slot, address);
         return (VValue){0};
     }

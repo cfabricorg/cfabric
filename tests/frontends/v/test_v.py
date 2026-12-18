@@ -3352,6 +3352,13 @@ mut:
 }
 
 type Choice = string | int | i32
+type Sequence = int | []int
+fn fill(mut seq Sequence) {
+    if mut seq is []int {
+        seq.clear()
+        seq << 42
+    }
+}
 type Buffer = []u8
 type Alias = Options
 interface Named { title() string }
@@ -3404,6 +3411,9 @@ fn main() {
     assert opts.limit == 42 && opts.name.str() == 'name'
     assert classify(Choice(1)) == 'int'
     assert classify(Choice(i32(4))) == 'i32'
+    mut seq := Sequence([]int{})
+    fill(mut seq)
+    assert seq as []int == [42]
     assert classify(reset(Choice(i32(9)))) == 'i32'
     mut choice := Choice(1)
     change(mut choice)
