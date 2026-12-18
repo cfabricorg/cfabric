@@ -309,7 +309,84 @@ int main(void) {
             out = run([dwarf, "--debug-line", mdbg]).stdout
             assert "ma_dbg.c" in out and "mb_dbg.c" in out, out
             assert run([dwarf, "--verify", mdbg]).returncode == 0
-    print("[PASS] self-contained Mach-O arm64 executable, signature and GC")
+
+        # Self-contained Mach-O TLS/TLV: executable, dylib and multi-TU link.
+        tls_src = os.path.join(td, "tls.c")
+        tls_exe = os.path.join(td, "tlsapp")
+        with open(tls_src, "w") as f:
+            f.write(r'''
+#include <pthread.h>
+#include <stdio.h>
+__thread int t = 5;
+static _Thread_local int z;
+static int bump(void) { static __thread int local = 30; return ++local; }
+static void *worker(void *arg) {
+    long id = (long)arg;
+    if (t != 5 || z != 0) return (void *)2;
+    for (int i = 0; i < 10; i++) t += (int)id;
+    return t == 5 + 10 * id ? 0 : (void *)3;
+}
+int main(void) {
+    pthread_t th; void *r; int bad = 0;
+    t += 3; z = 4; int a = bump(); int b = bump();
+    if (pthread_create(&th, 0, worker, (void *)2) || pthread_join(th, &r) || r) bad = 1;
+    printf("tls %d %d %d %d %d\n", bad, t, z, a, b);
+    return bad || t != 8 || z != 4 || a != 31 || b != 32;
+}
+''')
+        r = run([CF, "--exe", "-o", tls_exe, tls_src], env=no_tools)
+        assert r.returncode == 0, r
+        r = run([tls_exe])
+        assert r.returncode == 0 and r.stdout.strip() == "tls 0 8 4 31 32", (r, r.stdout)
+        if shutil.which("codesign"):
+            assert run(["codesign", "-v", tls_exe]).returncode == 0
+        raw = open(tls_exe, "rb").read()
+        assert int.from_bytes(raw[24:28], "little") & 0x800000, "MH_HAS_TLV_DESCRIPTORS missing"
+        ncmds = int.from_bytes(raw[16:20], "little")
+        pos = 32
+        sections = {}
+        for _ in range(ncmds):
+            cmd, sz = struct_unpack = int.from_bytes(raw[pos:pos+4], "little"), int.from_bytes(raw[pos+4:pos+8], "little")
+            if cmd == 0x19:
+                nsects = int.from_bytes(raw[pos+64:pos+68], "little")
+                for si in range(nsects):
+                    sec = pos + 72 + si * 80
+                    name = raw[sec:sec+16].split(b"\0", 1)[0].decode()
+                    sections[name] = (int.from_bytes(raw[sec+32:sec+36], "little"),
+                                      int.from_bytes(raw[sec+40:sec+44], "little"),
+                                      int.from_bytes(raw[sec+64:sec+68], "little"))
+            pos += sz
+        assert "__thread_vars" in sections and "__thread_data" in sections, sections
+        assert sections["__thread_vars"][2] & 0xff == 0x13, sections
+        assert sections["__thread_data"][2] & 0xff == 0x11, sections
+        assert sections["__thread_vars"][0] > 0 and sections["__thread_data"][0] > 0, sections
+
+        tls_lib_src = os.path.join(td, "tlslib.c")
+        tls_lib = os.path.join(td, "libtls.dylib")
+        with open(tls_lib_src, "w") as f:
+            f.write("__thread int lt = 6;\nstatic __thread int lz = 2;\n"
+                    "int bump(void) { lt += 2; lz += 1; return lt + lz; }\n")
+        r = run([CF, "-dynamiclib", "-o", tls_lib, tls_lib_src], env=no_tools)
+        assert r.returncode == 0, r
+        if shutil.which("codesign"):
+            assert run(["codesign", "-v", tls_lib]).returncode == 0
+        import ctypes as _ct
+        tdll = _ct.CDLL(tls_lib)
+        tdll.bump.restype = _ct.c_int
+        assert tdll.bump() == 11 and tdll.bump() == 14
+
+        ta = os.path.join(td, "tls_a.c")
+        tb = os.path.join(td, "tls_b.c")
+        tmulti = os.path.join(td, "tls_multi")
+        with open(ta, "w") as f:
+            f.write("__thread int shared_tls = 10;\nint bump_shared(void) { return ++shared_tls; }\n")
+        with open(tb, "w") as f:
+            f.write("extern __thread int shared_tls;\nextern int bump_shared(void);\n"
+                    "int main(void) { return bump_shared() == 11 && shared_tls == 11 ? 0 : 1; }\n")
+        r = run([CF, "--link", "-o", tmulti, ta, tb], env=no_tools)
+        assert r.returncode == 0, r
+        assert run([tmulti]).returncode == 0
+    print("[PASS] self-contained Mach-O arm64 executable, TLS, signature and GC")
     return 0
 
 

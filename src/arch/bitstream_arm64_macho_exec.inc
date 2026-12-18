@@ -377,6 +377,13 @@ static void mx_trie_node(MexTrie *n, MexBuf *out, bool *changed) {
 static void mx_build_export_trie(MexBuf *out, const MachObject *obj, const uint64_t *sec_addr,
                                  const bool *live, uint64_t base) {
     MexTrie root = {0};
+    if (base) {
+        MexTrie *n = &root;
+        for (const char *p = "__mh_execute_header"; *p; p++) n = mx_trie_insert(n, *p);
+        n->terminal = true;
+        n->flags = 0;
+        n->addr = 0;
+    }
     for (uint32_t i = 0; i < obj->symbol_count; i++) {
         const struct nlist_64 *sym = &obj->symbols[i];
         if (!sym->n_sect || !(sym->n_type & N_EXT) || (sym->n_type & N_PEXT)) continue;
@@ -386,6 +393,7 @@ static void mx_build_export_trie(MexBuf *out, const MachObject *obj, const uint6
         for (const char *p = name; *p; p++) n = mx_trie_insert(n, *p);
         n->terminal = true;
         n->flags = (sym->n_desc & N_WEAK_DEF) ? 0x04 : 0;
+        if (sym->n_sect == M_TLV + 1) n->flags |= 0x01; /* per-thread */
         n->addr = mx_sym_value(obj, i, sec_addr) - base;
     }
     for (int pass = 0; pass < 16; pass++) {
@@ -399,13 +407,21 @@ static void mx_build_export_trie(MexBuf *out, const MachObject *obj, const uint6
     mx_trie_free(root.child);
 }
 
+static uint8_t mx_final_sect(uint8_t s) {
+    switch (s) {
+    case M_TEXT + 1: return 1;  /* __TEXT,__text */
+    case M_CONST + 1: return 3; /* __TEXT,__const */
+    case M_DATA + 1: return 5;  /* __DATA,__data */
+    case M_BSS + 1: return 6;   /* __DATA,__bss */
+    case M_TLV + 1: return 7;   /* __DATA,__thread_vars */
+    case M_TLS + 1: return 8;   /* __DATA,__thread_data */
+    default: return s;
+    }
+}
+
 static bool macho_link_image(MachObject *obj, const char *path, const char *identifier,
                              bool dylib, const char *install_name, CfDwarf *dbg,
                              bool emit_debug, bool want_uuid) {
-    if (obj->sections[M_TLV].header.size || obj->sections[M_TLS].header.size) {
-        fprintf(stderr, "cfabric: thread-local storage is not supported in self-contained Mach-O images\n");
-        return false;
-    }
     uint32_t syms = obj->symbol_count;
     int32_t *got_map = malloc((syms ? syms : 1) * sizeof(*got_map));
     if (!got_map) cf_die(0, "out of memory");
@@ -436,8 +452,14 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
             } else if (r.r_type == ARM64_RELOC_GOT_LOAD_PAGE21 ||
                        r.r_type == ARM64_RELOC_GOT_LOAD_PAGEOFF12) {
                 mx_get_got(&gots, &ngot, &got_cap, got_map, key);
+            } else if (si == M_TLV && r.r_type == ARM64_RELOC_UNSIGNED) {
+                /* Ensure __tlv_bootstrap is in the undefined-symbol table;
+                 * its descriptor bind is emitted separately below. */
+                mx_get_got(&gots, &ngot, &got_cap, got_map, key);
             } else if (si == M_TEXT && (r.r_type == ARM64_RELOC_PAGE21 ||
-                                        r.r_type == ARM64_RELOC_PAGEOFF12)) {
+                                        r.r_type == ARM64_RELOC_PAGEOFF12 ||
+                                        r.r_type == ARM64_RELOC_TLVP_LOAD_PAGE21 ||
+                                        r.r_type == ARM64_RELOC_TLVP_LOAD_PAGEOFF12)) {
                 fprintf(stderr, "cfabric: direct reference to undefined Mach-O symbol '%s'\n",
                         mx_sym_name(obj, key));
                 return false;
@@ -457,10 +479,12 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
         return false;
     }
     bool has_init = !dylib && g_cf.init_core_id >= 0;
+    bool has_tls = obj->sections[M_TLV].header.size || obj->sections[M_TLS].header.size;
     uint32_t entry_size = dylib ? 0u : (has_init ? 36u : 32u);
     uint64_t base = dylib ? 0 : MX_BASE;
     uint64_t id_cmd_size = dylib ? 24u + mx_align(strlen(install_name ? install_name : "") + 1u, 8u) : 0u;
-    uint64_t cmds_size = dylib ? 1016u + id_cmd_size : MX_CMDS_SIZE;
+    uint64_t cmds_size = (dylib ? 1016u + id_cmd_size : MX_CMDS_SIZE) +
+                         (has_tls ? 160u : 0u);
     uint32_t seg_bias = dylib ? 1u : 0u;
     uint64_t extra_cmds = want_uuid ? (24u + 72u + DW_SECTIONS * 80u) : 0u;
     uint64_t reserved_cmds = cmds_size + extra_cmds;
@@ -490,11 +514,18 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
 
     uint64_t data_off = dc_off + dc_vmsize;
     uint64_t data_size = obj->sections[M_DATA].header.size;
-    uint64_t bss_off_rel = mx_align(data_size, 16);
+    uint64_t tv_size = obj->sections[M_TLV].header.size;
+    uint64_t td_size = obj->sections[M_TLS].header.size;
+    uint64_t tv_off_rel = mx_align(data_size, 8);
+    uint32_t td_align = 1u << (obj->sections[M_TLS].header.align & 15u);
+    if (td_align < 4u) td_align = 4u;
+    uint64_t td_off_rel = mx_align(tv_off_rel + tv_size, td_align);
+    uint64_t bss_off_rel = mx_align(td_off_rel + td_size, 16);
     uint64_t bss_size = obj->sections[M_BSS].header.size;
     uint64_t data_vmsize = mx_align(bss_off_rel + bss_size, MX_PAGE);
     if (!data_vmsize) data_vmsize = MX_PAGE;
-    uint64_t data_filesize = MX_PAGE;
+    uint64_t data_filesize = mx_align(td_off_rel + td_size, MX_PAGE);
+    if (!data_filesize) data_filesize = MX_PAGE;
 
     uint64_t debug_off = 0;
     uint64_t linkedit_off;
@@ -512,6 +543,10 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
     sec_addr[M_CONST] = base + const_off;
     sec_addr[M_DATA] = data_addr;
     sec_addr[M_BSS] = data_addr + bss_off_rel;
+    if (has_tls) {
+        sec_addr[M_TLV] = data_addr + tv_off_rel;
+        sec_addr[M_TLS] = data_addr + td_off_rel;
+    }
 
     /* Collect dyld rebases and binds. */
     MexBuf rebase = {0}, bind = {0};
@@ -521,6 +556,7 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
             fprintf(stderr, "cfabric: invalid Mach-O import\n");
             return false;
         }
+        if (!strcmp(name, "__tlv_bootstrap")) continue; /* bound at descriptors */
         mx_add_bind(&bind, 2u - seg_bias, gi * 8u, name);
     }
     for (unsigned si = 0; si < M_SECTION_COUNT; si++) {
@@ -533,14 +569,20 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
             if (r.r_type != ARM64_RELOC_UNSIGNED || !r.r_extern) continue;
             uint32_t key = r.r_symbolnum;
             if (key >= obj->symbol_count) continue;
+            uint64_t rel = si == M_DATA ? r.r_address :
+                           si == M_TLV ? tv_off_rel + r.r_address :
+                           si == M_TLS ? td_off_rel + r.r_address : 0;
             if (mx_sym_import(obj, key)) {
-                if (si != M_DATA) {
+                if (si != M_DATA && si != M_TLV && si != M_TLS) {
                     fprintf(stderr, "cfabric: cannot bind an undefined pointer in a read-only section\n");
                     return false;
                 }
-                mx_add_bind(&bind, 3u - seg_bias, r.r_address, mx_sym_name(obj, key));
-            } else if (si == M_DATA) {
-                mx_add_rebase(&rebase, 3u - seg_bias, r.r_address);
+                mx_add_bind(&bind, 3u - seg_bias, (uint32_t)rel, mx_sym_name(obj, key));
+            } else if (si == M_DATA || si == M_TLS) {
+                mx_add_rebase(&rebase, 3u - seg_bias, (uint32_t)rel);
+            } else if (si == M_TLV) {
+                /* The descriptor's third word is converted to a TLS-template
+                 * offset when relocations are applied. */
             } else {
                 fprintf(stderr, "cfabric: absolute pointer relocation in section %u is not supported\n", si);
                 return false;
@@ -603,17 +645,37 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
         free(queue);
     }
 
-    /* Symbol table: external definitions followed by used imports. */
-    uint32_t nextdef = 0;
-    for (uint32_t i = 0; i < syms; i++)
-        if (obj->symbols[i].n_sect && (obj->symbols[i].n_type & N_EXT) &&
-            (!live || live[i])) nextdef++;
+    /* Symbol table: local TLS symbols, external definitions, then imports.
+     * dyld associates __thread_vars descriptors with their __thread_data
+     * template through these local symbols. */
+    uint32_t nlocal = 0, nextdef = 0;
+    for (uint32_t i = 0; i < syms; i++) {
+        const struct nlist_64 *sym = &obj->symbols[i];
+        if (!sym->n_sect) continue;
+        bool tls_sym = sym->n_sect == M_TLV + 1 || sym->n_sect == M_TLS + 1;
+        if (tls_sym && !(sym->n_type & N_EXT)) nlocal++;
+        if ((sym->n_type & N_EXT) && (!live || live[i])) nextdef++;
+    }
     uint32_t nundef = ngot;
-    uint32_t nsyms = nextdef + nundef;
+    uint32_t nsyms = nlocal + nextdef + nundef;
     MexBuf nlist = {0}, strtab = {0};
     mx_u8(&strtab, 0);
     uint32_t *undef_idx = malloc((ngot ? ngot : 1) * sizeof(*undef_idx));
     if (!undef_idx) cf_die(0, "out of memory");
+    for (uint32_t i = 0; i < syms; i++) {
+        const struct nlist_64 *sym = &obj->symbols[i];
+        if (!sym->n_sect || (sym->n_type & N_EXT)) continue;
+        if (sym->n_sect != M_TLV + 1 && sym->n_sect != M_TLS + 1) continue;
+        const char *name = mx_sym_name(obj, i);
+        uint32_t strx = (uint32_t)strtab.len;
+        mx_put_cstr(&strtab, name);
+        uint64_t value = mx_sym_value(obj, i, sec_addr);
+        mx_u32(&nlist, strx);
+        mx_u8(&nlist, (uint8_t)(sym->n_type | N_SECT));
+        mx_u8(&nlist, mx_final_sect(sym->n_sect));
+        mx_bytes(&nlist, "\0\0", 2);
+        mx_u64(&nlist, value);
+    }
     for (uint32_t i = 0; i < syms; i++) {
         const struct nlist_64 *sym = &obj->symbols[i];
         if (!sym->n_sect || !(sym->n_type & N_EXT)) continue;
@@ -621,10 +683,10 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
         const char *name = mx_sym_name(obj, i);
         uint32_t strx = (uint32_t)strtab.len;
         mx_put_cstr(&strtab, name);
-        uint32_t value = (uint32_t)mx_sym_value(obj, i, sec_addr);
+        uint64_t value = mx_sym_value(obj, i, sec_addr);
         mx_u32(&nlist, strx);
         mx_u8(&nlist, (uint8_t)((sym->n_type & (N_EXT | N_PEXT)) | N_SECT));
-        mx_u8(&nlist, sym->n_sect);
+        mx_u8(&nlist, mx_final_sect(sym->n_sect));
         uint16_t desc = sym->n_desc & (N_WEAK_DEF | N_WEAK_REF);
         uint8_t d[2] = {(uint8_t)desc, (uint8_t)(desc >> 8)};
         mx_bytes(&nlist, d, 2);
@@ -634,12 +696,12 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
         const char *name = mx_sym_name(obj, gots[gi].key);
         uint32_t strx = (uint32_t)strtab.len;
         mx_put_cstr(&strtab, name);
-        undef_idx[gi] = nextdef + gi;
+        undef_idx[gi] = nlocal + nextdef + gi;
         mx_u32(&nlist, strx);
         mx_u8(&nlist, N_UNDF | N_EXT);
         mx_u8(&nlist, 0);
         mx_u8(&nlist, 0);
-        mx_u8(&nlist, 0);
+        mx_u8(&nlist, 1); /* library ordinal 1: libSystem */
         mx_u64(&nlist, 0);
     }
     (void)nundef;
@@ -652,7 +714,7 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
         mx_u32(&indirect, undef_idx[gi]);
 
     MexBuf exports = {0};
-    if (dylib) mx_build_export_trie(&exports, obj, sec_addr, live, base);
+    mx_build_export_trie(&exports, obj, sec_addr, live, base);
     uint64_t rebase_off = mx_align(linkedit_off, 8);
     uint64_t bind_off = mx_align(rebase_off + rebase.len, 8);
     uint64_t export_off = mx_align(bind_off + bind.len, 8);
@@ -682,11 +744,20 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
     mx_segment_cmd(&cmds, "__DATA_CONST", data_const_addr, dc_vmsize, dc_off, dc_vmsize, 3, 3, 1, 0x10);
     mx_section_cmd(&cmds, "__got", "__DATA_CONST", data_const_addr, got_size,
                    (uint32_t)dc_off, 3, 0x6, nstub, 0);
-    mx_segment_cmd(&cmds, "__DATA", data_addr, data_vm_end, data_off, data_filesize, 3, 3, 2, 0);
+    mx_segment_cmd(&cmds, "__DATA", data_addr, data_vm_end, data_off, data_filesize, 3, 3,
+                   has_tls ? 4 : 2, 0);
     mx_section_cmd(&cmds, "__data", "__DATA", data_addr, data_size, (uint32_t)data_off,
                    3, 0, 0, 0);
     mx_section_cmd(&cmds, "__bss", "__DATA", data_addr + bss_off_rel, bss_size, 0,
                    3, 0x1, 0, 0);
+    if (has_tls) {
+        uint32_t td_align_log = obj->sections[M_TLS].header.align & 15u;
+        if (td_align_log < 2u) td_align_log = 2u;
+        mx_section_cmd(&cmds, "__thread_vars", "__DATA", sec_addr[M_TLV], tv_size,
+                       (uint32_t)(data_off + tv_off_rel), 3, 0x13, 0, 0);
+        mx_section_cmd(&cmds, "__thread_data", "__DATA", sec_addr[M_TLS], td_size,
+                       (uint32_t)(data_off + td_off_rel), td_align_log, 0x11, 0, 0);
+    }
     if (emit_debug && dbg) {
         mx_segment_cmd(&cmds, "__DWARF", debug_addr, debug_vmsize, debug_off,
                        debug_vmsize, 3, 3, DW_SECTIONS, 0x4);
@@ -708,8 +779,8 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
     mx_u32(&cmds, (uint32_t)bind.len);
     mx_u32(&cmds, 0); mx_u32(&cmds, 0);
     mx_u32(&cmds, 0); mx_u32(&cmds, 0);
-    mx_u32(&cmds, dylib ? (uint32_t)export_off : 0u);
-    mx_u32(&cmds, dylib ? (uint32_t)exports.len : 0u);
+    mx_u32(&cmds, (uint32_t)export_off);
+    mx_u32(&cmds, (uint32_t)exports.len);
     mx_u32(&cmds, 2); /* LC_SYMTAB */
     mx_u32(&cmds, 24);
     mx_u32(&cmds, (uint32_t)symoff);
@@ -718,9 +789,9 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
     mx_u32(&cmds, (uint32_t)strtab.len);
     mx_u32(&cmds, 0xb); /* LC_DYSYMTAB */
     mx_u32(&cmds, 80);
-    mx_u32(&cmds, 0); mx_u32(&cmds, 0);
-    mx_u32(&cmds, 0); mx_u32(&cmds, nextdef);
-    mx_u32(&cmds, nextdef); mx_u32(&cmds, nundef);
+    mx_u32(&cmds, 0); mx_u32(&cmds, nlocal);
+    mx_u32(&cmds, nlocal); mx_u32(&cmds, nextdef);
+    mx_u32(&cmds, nlocal + nextdef); mx_u32(&cmds, nundef);
     mx_u32(&cmds, 0); mx_u32(&cmds, 0);
     mx_u32(&cmds, 0); mx_u32(&cmds, 0);
     mx_u32(&cmds, 0); mx_u32(&cmds, 0);
@@ -800,12 +871,17 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
     mx_put32(file + 16, (dylib ? 11u : 13u) + (want_uuid ? 1u : 0u) +
                          ((emit_debug && dbg) ? 1u : 0u));
     mx_put32(file + 20, (uint32_t)cmds.len);
-    mx_put32(file + 24, dylib ? 0x00100085u : 0x00200085u);
+    mx_put32(file + 24, (dylib ? 0x00100085u : 0x00200085u) |
+                         (has_tls ? 0x00800000u : 0u)); /* MH_HAS_TLV_DESCRIPTORS */
     mx_put32(file + 28, 0);
     memcpy(file + 32, cmds.p, cmds.len);
     memcpy(file + text_off, obj->sections[M_TEXT].contents, obj->sections[M_TEXT].header.size);
     if (const_size) memcpy(file + const_off, obj->sections[M_CONST].contents, (size_t)const_size);
     if (data_size) memcpy(file + data_off, obj->sections[M_DATA].contents, (size_t)data_size);
+    if (tv_size && obj->sections[M_TLV].contents)
+        memcpy(file + data_off + tv_off_rel, obj->sections[M_TLV].contents, (size_t)tv_size);
+    if (td_size && obj->sections[M_TLS].contents)
+        memcpy(file + data_off + td_off_rel, obj->sections[M_TLS].contents, (size_t)td_size);
     if (rebase.len) memcpy(file + rebase_off, rebase.p, rebase.len);
     if (bind.len) memcpy(file + bind_off, bind.p, bind.len);
     if (exports.len) memcpy(file + export_off, exports.p, exports.len);
@@ -860,14 +936,38 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
         (void)adrp;
     }
 
+    /* TLV descriptors: keep __tlv_bootstrap as a dyld bind, and replace the
+     * initial-value pointer with its offset in the TLS template. */
+    if (has_tls) {
+        MachSection *sec = &obj->sections[M_TLV];
+        for (uint32_t ri = 0; ri < sec->header.nreloc; ri++) {
+            struct relocation_info r = sec->relocs[ri];
+            if (r.r_type == ARM64_RELOC_ADDEND) continue;
+            if (ri + 1 < sec->header.nreloc && sec->relocs[ri + 1].r_type == ARM64_RELOC_ADDEND) ri++;
+            if (r.r_type != ARM64_RELOC_UNSIGNED || !r.r_extern) continue;
+            uint32_t key = r.r_symbolnum;
+            if (key >= obj->symbol_count) return false;
+            if (mx_sym_import(obj, key)) continue; /* dyld bind at word 0 */
+            if (obj->symbols[key].n_sect != M_TLS + 1) {
+                fprintf(stderr, "cfabric: unsupported TLS descriptor initializer symbol '%s'\n",
+                        mx_sym_name(obj, key));
+                return false;
+            }
+            uint64_t init = mx_sym_value(obj, key, sec_addr);
+            uint64_t off = init - sec_addr[M_TLS];
+            mx_put64(file + data_off + tv_off_rel + (uint32_t)r.r_address, off);
+        }
+    }
+
     /* Apply relocations in each data section. */
     for (unsigned si = 0; si < M_SECTION_COUNT; si++) {
         MachSection *sec = &obj->sections[si];
         if (si == M_BSS) continue;
         uint64_t file_base = si == M_TEXT ? text_off :
                              si == M_CONST ? const_off :
-                             si == M_DATA ? data_off : 0;
-        if (si == M_TLV || si == M_TLS || !file_base) continue;
+                             si == M_DATA ? data_off :
+                             si == M_TLS ? data_off + td_off_rel : 0;
+        if (si == M_TLV || !file_base) continue;
         for (uint32_t ri = 0; ri < sec->header.nreloc; ri++) {
             struct relocation_info r = sec->relocs[ri];
             if (r.r_type == ARM64_RELOC_ADDEND) continue;
@@ -971,6 +1071,31 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
                 } else {
                     target = S + (uint64_t)addend;
                 }
+                mx_patch_lo12(loc, (uint32_t)(target & 0xfffu));
+                break;
+            }
+            case ARM64_RELOC_TLVP_LOAD_PAGE21: {
+                if (imp) {
+                    fprintf(stderr, "cfabric: external Mach-O TLS variable '%s' is not supported\n",
+                            mx_sym_name(obj, key));
+                    return false;
+                }
+                uint64_t target = S + (uint64_t)addend;
+                mx_patch_adrp(loc, (target & ~0xfffULL) - (P & ~0xfffULL));
+                break;
+            }
+            case ARM64_RELOC_TLVP_LOAD_PAGEOFF12: {
+                if (imp) {
+                    fprintf(stderr, "cfabric: external Mach-O TLS variable '%s' is not supported\n",
+                            mx_sym_name(obj, key));
+                    return false;
+                }
+                uint64_t target = S + (uint64_t)addend;
+                uint32_t insn;
+                memcpy(&insn, loc, 4);
+                uint32_t rd = insn & 31u;
+                uint32_t add = 0x91000000u | (rd << 5) | rd;
+                memcpy(loc, &add, 4);
                 mx_patch_lo12(loc, (uint32_t)(target & 0xfffu));
                 break;
             }
@@ -1168,15 +1293,10 @@ static bool mx_merge_append(MachObject *acc, const MachObject *tu, uint32_t *out
     }
     if (out_text_base) *out_text_base = base[M_TEXT];
     bool elf_tls = arm64_elf_tls_target();
-    if (!elf_tls && (tu->sections[M_TLV].header.size || tu->sections[M_TLS].header.size)) {
-        fprintf(stderr, "cfabric: thread-local storage is not supported in self-contained Mach-O links\n");
-        return false;
-    }
     for (unsigned si = 0; si < M_SECTION_COUNT; si++) {
         uint32_t sz = (uint32_t)tu->sections[si].header.size;
         mx_merge_resize(acc, si, base[si] + sz);
-        bool copy = elf_tls ? (si != M_BSS && si != M_TLV)
-                            : (si != M_BSS && si != M_TLV && si != M_TLS);
+        bool copy = elf_tls ? (si != M_BSS && si != M_TLV) : (si != M_BSS);
         if (sz && copy && tu->sections[si].contents)
             memcpy(acc->sections[si].contents + base[si], tu->sections[si].contents, sz);
     }

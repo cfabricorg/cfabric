@@ -197,15 +197,16 @@ static void macho_global_begin(void *ctx, const GlobalVar *var, bool initialized
             return;
         }
         MachSection *tlv = &obj->sections[M_TLV];
+        char initname[CF_IDENT_SIZE + 32];
         macho_align(tlv, 8);
         macho_define(obj, prefix, name, M_TLV, (uint32_t)tlv->header.size,
                      !var->is_static, var->weak, var->visibility);
         macho_pointer(tlv, macho_symbol(obj, "", "__tlv_bootstrap"), 0);
         macho_append(tlv, NULL, 8);
-        snprintf(local, sizeof(local), "lcf_tls_init_%u", id);
-        macho_pointer(tlv, macho_symbol(obj, "", local), 0);
+        snprintf(initname, sizeof(initname), "%s%s$tlv$init", prefix, name);
+        macho_pointer(tlv, macho_symbol(obj, "", initname), 0);
         section = M_TLS;
-        name = local;
+        name = initname;
         prefix = "";
     }
     obj->current = &obj->sections[section];
