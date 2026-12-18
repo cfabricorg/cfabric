@@ -1847,6 +1847,14 @@ fn main() {
 
 
 def test_interface_fields():
+    for required, expected in (("Readable", "does not implement 'Readable'"),
+                               ("int", "implements requires an interface type")):
+        source = f"""struct Empty implements {required} {{}}
+interface Readable {{ read() int }}
+fn main() {{}}
+"""
+        failed = run(CFABRIC, "--lang=v", "-e", source, check=False)
+        assert failed.returncode and expected in failed.stderr, failed
     cases = (
         ("interface Has { id int }", "struct Item { id string }", "_ = Has(Item{})", "does not implement field"),
         ("interface Has { mut: id int }", "struct Item { id int }", "_ = Has(Item{})", "does not implement field"),

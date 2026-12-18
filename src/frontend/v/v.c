@@ -11588,6 +11588,41 @@ typedef struct {
     bool custom_pack;
 } VLayoutAttributes;
 
+static bool implements_clause(VLexer lex) {
+    return lex.token.kind == V_NAME && cf_str_eq(lex.token.text, CF_STR_LIT("implements"));
+}
+
+static void skip_implements(VParser *p) {
+    if (!implements_clause(p->lex)) return;
+    v_advance(&p->lex);
+    do { skip_alias_target(p); } while (take(p, ','));
+}
+
+/* A struct can precede both its interfaces and the methods that satisfy them.
+ * Revisit its declaration once the methods and concrete field types are known. */
+static void check_implements(VParser *p, const VRecord *record) {
+    if (!implements_clause(record->body)) return;
+    VLexer after = p->lex;
+    uint16_t file = p->file, bindings = p->bindings;
+    const char *path = g_cf.diagnostic_file;
+    p->file = record->file;
+    p->bindings = record->bindings;
+    g_cf.diagnostic_file = p->program->files[p->file].path;
+    p->lex = record->body;
+    v_advance(&p->lex);
+    do {
+        int at = line(p);
+        VType required = parse_type(p);
+        if (!interface_type(required)) cf_die(at, "V: implements requires an interface type");
+        if (!comptime_implements(p, record->type, required))
+            cf_die(at, "V: '%s' does not implement '%s'", record->name, type_name(required));
+    } while (take(p, ','));
+    p->file = file;
+    p->bindings = bindings;
+    p->lex = after;
+    g_cf.diagnostic_file = path;
+}
+
 /* An offset on the last field selects the explicit layout rules for the
  * whole declaration. Notice it when collecting the body, even for an
  * unused generic or C declaration that will never be laid out. */
@@ -11643,6 +11678,7 @@ static void register_record(VParser *p, bool public, bool params, bool noinit, b
         record->pack = layout.pack;
         record->alignment = alignment;
     }
+    skip_implements(p);
     bool offsets = skip_record_body(p);
     if (offsets || layout.size) {
         if (!record || is_union) cf_die(name.line, "V: explicit layout requires a non-empty, non-generic V struct");
@@ -11913,6 +11949,7 @@ static void finish_record_layout(VRecord *record) {
 }
 
 static void layout_fields(VParser *p, VRecord *record) {
+    skip_implements(p);
     expect(p, '{', "'{' after struct name");
     bool public_fields = false;
     bool mutable_fields = false;
@@ -12017,6 +12054,7 @@ static void layout_record(VParser *p, VRecord *record) {
     else layout_fields(p, record);
     finish_record_layout(record);
     record->laying_out = false;
+    if (p->load_builtin_declarations) check_implements(p, record);
     p->lex = after;
     p->file = file;
     p->bindings = bindings;
@@ -12939,8 +12977,11 @@ void v_compile_pipeline(const char *source, const char *path) {
     if (output_path && !cli_object) v_start_link_source_compiles();
     if (link_artifacts.count && !(g_cf.cli_flags & CLI_HOSTED)) g_cf.cli_flags |= CLI_HOSTED_OBJ;
     int64_t parsed = cf_now_ns();
-    uint32_t definitions = g_cf.core_count;
     p.load_builtin_declarations = true;
+    size_t declared = record_count;
+    for (size_t i = 0; i < declared; i++)
+        check_implements(&p, record_of((VType)(VT_RECORD_BASE + i)));
+    uint32_t definitions = g_cf.core_count;
     for (size_t i = 0; i < constants.count; i++) resolve_constant(&p, &constants.data[i]);
     prepare_constant_getters(&p);
     prepare_globals(&p);

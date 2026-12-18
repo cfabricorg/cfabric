@@ -15,7 +15,7 @@ mut:
 	count int
 }
 
-struct Meter {
+struct Meter implements Named, Measured {
 	prefix bool
 mut:
 	count int
@@ -48,7 +48,7 @@ interface Source[T] {
 	get() T
 }
 
-struct BoxedValue[T] {
+struct BoxedValue[T] implements Source[T] {
 	value T
 }
 

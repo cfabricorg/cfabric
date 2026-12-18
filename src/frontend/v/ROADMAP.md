@@ -371,6 +371,8 @@ They work in parameter, return, and option types, and support `is`, `!is`,
 and checked `as` expressions. Interfaces with methods accept structs with
 matching signatures and dispatch through native function pointers.
 Generic interfaces specialize method signatures using their type arguments.
+An explicit `implements` list on a struct or union checks its fields and
+methods against each named interface, including generic specializations.
 Converting a generic struct to an interface also specializes methods whose
 type parameters are supplied by the receiver.
 Converting a struct value to an interface copies it into application-owned
