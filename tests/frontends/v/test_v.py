@@ -3189,6 +3189,10 @@ enum State { off on }
 enum Modes { read write }
 type Handler = fn (int) int
 
+struct Packet {
+    data string
+}
+
 struct Defaults {
     name string = 'num${count}'
     process Handler = twice
@@ -3218,6 +3222,9 @@ fn main() {
     assert (binary_result() or { '' }).len == 3
     assert sum_bytes('ab') == 195
     assert sum_bytes(binary_text()) == 195
+    packet := Packet{binary_text()}
+    snapshot := packet
+    assert snapshot.data.len == 3 && snapshot.data[2] == 98
     mut found := map[string]int{}
     key := unsafe { 'token:123'.str.vstring_literal_with_len(5) }
     found[key] = 42

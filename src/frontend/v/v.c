@@ -267,7 +267,7 @@ typedef struct {
     VMemberAttributes attributes;
     VType type;
     bool public, mutable, embedded, inline_array, array_binding, required, borrowed_record;
-    bool has_default, reference, unsafe_call, interface_field;
+    bool has_default, reference, unsafe_call, interface_field, sized_string;
     VScalar initial;
 } VField;
 
@@ -1388,6 +1388,10 @@ static VValue load_field(VParser *p, VValue base, const VField *field) {
     }
     if (underlying(field->type) == VT_STRING)
         value.string_address = record_at(p, base, VT_POINTER, field->offset).wire + 1;
+    if (field->sized_string) {
+        VField size = {.type = VT_INT, .offset = field->offset + 8};
+        value.string_size = load_field(p, base, &size).wire + 1;
+    }
     return value;
 }
 
@@ -1418,6 +1422,12 @@ static void store_field(VParser *p, VValue base, const VField *field, VValue val
     }
     emit(p, OP_MEM_ST, flags(field->type), field_memory(field->type), base.wire,
          WIRE_NONE, value.wire, (int32_t)field->offset);
+    if (field->sized_string) {
+        VField size = {.type = VT_INT, .offset = field->offset + 8};
+        VValue length = value.string_size ? (VValue){.type = VT_INT, .wire = value.string_size - 1}
+                                          : constant(p, VT_INT, -1);
+        store_field(p, base, &size, length);
+    }
 }
 
 static const VField array_field_owner = {.type = VT_POINTER, .offset = V_ARRAY_FIELD_OWNER};
@@ -4246,7 +4256,9 @@ static VValue record_init(VParser *p, VRecord *record, int end, int opening_line
         check_field_access(p, owner, &field, at);
         VValue initial = typed_expression(p, 1, field.type);
         bool convert = owner->module == V_C_NAMESPACE && c_integer_conversion(field.type, initial.type);
-        store_field(p, value, &field, coerce(p, field.type, initial, at, convert));
+        initial = coerce(p, field.type, initial, at, convert);
+        if (field.sized_string) initial.string_size = collection_length(p, initial, at).wire + 1;
+        store_field(p, value, &field, initial);
         if (!take(p, ',') && kind(p) != end && (!named || line(p) == at))
             cf_die(line(p), "V: expected ',' or '%c' after field value", end);
         if (record->is_union && kind(p) != end)
@@ -6790,6 +6802,11 @@ static VValue field_address(VParser *p, bool indexed_fields, int at) {
     VAddressPath path = address_path(p, indexed_fields, at);
     VField field = path.field;
     if (!p->unsafe && path.storage_error) cf_die(at, "V: %s", path.storage_error);
+    if (field.sized_string && (path.base.writable || p->unsafe)) {
+        /* A write through &string can replace the pointer independently. */
+        VField size = {.type = VT_INT, .offset = field.offset + 8};
+        store_field(p, path.base, &size, constant(p, VT_INT, -1));
+    }
     VValue value = array_type(field.type) && !field.array_binding
         ? addressable_array_field(p, path.base, &field, at)
         : record_at(p, path.base, field.type, field.offset);
@@ -12564,6 +12581,13 @@ static void layout_struct_field(VParser *p, VRecord *record, VToken field, VFiel
     bool array_binding = member.mutable && array_type(type) && !array.length && !record->pack &&
                          !record->is_union && record->module != V_C_NAMESPACE;
     if (array_binding) size = V_ARRAY_HEADER;
+    /* Preserve byte counts on immutable V strings. Repeated indexing of a
+     * field must not scan the entire input for every bounds check. */
+    if (underlying(type) == VT_STRING && !member.mutable && !record->pack &&
+        !record->is_union && record->module != V_C_NAMESPACE) {
+        member.sized_string = true;
+        size = 16;
+    }
     if (record->pack && array.length && !inline_array)
         cf_die(field.line, "V: nested fixed array fields in packed structs are unsupported");
     if (inline_array) {
