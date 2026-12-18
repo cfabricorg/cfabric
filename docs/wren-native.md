@@ -401,23 +401,26 @@ compiler/interpreter entirely.
   programs with no numeric fast methods omit the deopt runtime entirely, and
   `meta` programs keep the prototype VM tier so the C frontend netlist budget is
   not exceeded.
-- **Numeric instance methods and fields**: static methods, instance methods and
-  getters specialize when their parameters/fields are numeric. Instance wrappers
-  guard that `self` is an instance of the declaring class and every touched
-  field currently has tag `WRV_NUM`; fast functions take `WrnObj *`/unboxed
-  doubles and read/write field `.num` slots, while guard misses deopt to the
-  bytecode prototype. Subclasses, non-numeric fields and polymorphic values fall
-  back without changing semantics.
+- **Numeric instance methods and fields**: static methods, instance methods,
+  getters, setters and field-only constructors specialize when their
+  parameters/fields are numeric. Instance wrappers guard receiver class
+  ancestry and touched field tags; fast functions take `WrnObj *`/unboxed
+  doubles and read/write field `.num` slots (constructors stamp `WRV_NUM` tags
+  on newly initialized fields), while guard misses deopt to the bytecode
+  prototype. Subclasses, non-numeric fields, mixed constructor arguments and
+  polymorphic values fall back without changing semantics.
 - **Megamorphic dispatch**: call-site and operator inline caches keep their
   two-way monomorphic hit path, and misses consult a 4-way direct-mapped
   polymorphic cache keyed by `(class, symbol/tag)` before invoking the shared
   IC resolver. Repeated polymorphic/megamorphic sites avoid thrashing the
   per-site two-way entry while still resolving new classes correctly.
-- **Narrower root liveness and fiber bookkeeping**: expression-tree analysis
-  marks statically primitive numeric/boolean/null temporaries as non-GC so
-  their shadow-root slots are not pushed; deopt bytecode frames root their full
-  local/operand slot arrays. Fiber root-slot arrays are preallocated before
-  first entry.
+- **Narrower root liveness and native fiber switching**: expression-tree
+  analysis marks statically primitive numeric/boolean/null temporaries as
+  non-GC so their shadow-root slots are not pushed; deopt bytecode frames root
+  their full local/operand slot arrays. Arm64/x86-64 fibers use a compact native
+  register/stack context-switch stub with pre-seeded stack frames and
+  preallocated root-slot arrays; other targets retain the ucontext/setjmp
+  fallback.
 
 Runtime helpers implement checked arithmetic, equality, string concatenation,
 field access, GC-aware allocation, dispatch, printing and runtime errors.
@@ -541,8 +544,6 @@ execution time as the dominant AOT-total component. See
 1. Reuse the compact bytecode tier for runtime `meta`-compiled source as well
    (replacing the prototype tree-walk interpreter) and extend deopt to full
    mid-frame state transfer for arbitrary optimized code.
-2. Further performance work after pass 3: inline/cache numeric getters, extend
-   numeric specialization to constructors and setters, and add a native
-   assembly context-switch backend below the shared fiber API; keep the AOT
-   link path and generated-runtime fragments lean without changing observable
-   Wren semantics.
+2. Further performance work: inline/cache numeric getters, reuse deopt bytecode
+   for complex constructor/setter control flow, and keep the AOT link path and
+   generated-runtime fragments lean without changing observable Wren semantics.

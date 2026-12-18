@@ -1134,6 +1134,10 @@ System.print(total)
 class Acc {
   construct new(v) { _v = v }
   v { _v }
+  v=(n) {
+    _v = n
+    return _v
+  }
   add(n) { _v = _v + n }
   bump { _v = _v + 1 }
   twice { _v * 2 }
@@ -1167,6 +1171,8 @@ System.print(a.v)
 System.print(a.add(2))
 a.bump
 System.print(a.v)
+System.print(a.v = 9)
+System.print(a.v)
 System.print(a.twice)
 System.print(Acc.id(7))
 System.print(Acc.id("text"))
@@ -1179,6 +1185,8 @@ System.print(sa.v)
 sa.add(1)
 System.print(sa.v)
 var strAcc = Acc.new("x")
+System.print(strAcc.v)
+strAcc.v = "y"
 System.print(strAcc.v)
 """
         deopt_path = os.path.join(tmp, "deopt_acc.wren")

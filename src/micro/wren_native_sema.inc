@@ -1318,13 +1318,81 @@ static void wrns_collect_fast_fields_stmt(WMethod *m, WStmt *st) {
     }
 }
 
+static bool wrns_num_ctor_expr_ok(WExpr *e) {
+    if (!e) return true;
+    switch (e->kind) {
+        case WE_FIELD:
+            return false;
+        case WE_ASSIGN:
+            if (e->as.assign.target->kind == WE_FIELD) {
+                if (!e->as.assign.target->field ||
+                    e->as.assign.target->static_field_owner) return false;
+                return wrns_num_ctor_expr_ok(e->as.assign.value);
+            }
+            return wrns_num_ctor_expr_ok(e->as.assign.target) &&
+                   wrns_num_ctor_expr_ok(e->as.assign.value);
+        case WE_COMPOUND:
+            if (e->as.assign.target->kind == WE_FIELD) return false;
+            return wrns_num_ctor_expr_ok(e->as.assign.target) &&
+                   wrns_num_ctor_expr_ok(e->as.assign.value);
+        case WE_BINARY:
+            return wrns_num_ctor_expr_ok(e->as.binary.left) &&
+                   wrns_num_ctor_expr_ok(e->as.binary.right);
+        case WE_UNARY:
+            return wrns_num_ctor_expr_ok(e->as.unary.operand);
+        case WE_TERNARY:
+            return wrns_num_ctor_expr_ok(e->as.ternary.cond) &&
+                   wrns_num_ctor_expr_ok(e->as.ternary.then_e) &&
+                   wrns_num_ctor_expr_ok(e->as.ternary.else_e);
+        case WE_CALL:
+            for (int i = 0; i < e->as.call.nargs; i++)
+                if (!wrns_num_ctor_expr_ok(e->as.call.args[i])) return false;
+            return true;
+        default:
+            return true;
+    }
+}
+
+static bool wrns_num_ctor_stmt_ok(WStmt *st) {
+    if (!st) return true;
+    switch (st->kind) {
+        case WS_BLOCK:
+            for (int i = 0; i < st->as.block.n; i++)
+                if (!wrns_num_ctor_stmt_ok(st->as.block.items[i])) return false;
+            return true;
+        case WS_VAR:
+            return wrns_num_ctor_expr_ok(st->as.var.init);
+        case WS_EXPR:
+            return wrns_num_ctor_expr_ok(st->as.expr.expr);
+        case WS_IF:
+            return wrns_num_ctor_expr_ok(st->as.ifs.cond) &&
+                   wrns_num_ctor_stmt_ok(st->as.ifs.then_s) &&
+                   wrns_num_ctor_stmt_ok(st->as.ifs.else_s);
+        case WS_WHILE:
+            return wrns_num_ctor_expr_ok(st->as.whiles.cond) &&
+                   wrns_num_ctor_stmt_ok(st->as.whiles.body);
+        case WS_FOR:
+            return wrns_num_ctor_expr_ok(st->as.fors.start) &&
+                   wrns_num_ctor_expr_ok(st->as.fors.end) &&
+                   wrns_num_ctor_stmt_ok(st->as.fors.body);
+        case WS_BREAK:
+        case WS_CONTINUE:
+            return true;
+        case WS_RETURN:
+            return false;
+        default:
+            return false;
+    }
+}
+
 static void wrns_compute_numeric_fast(WProgram *program) {
     for (int i = 0; i < program->nclasses; i++) {
         WClass *c = program->classes[i];
         for (int j = 0; j < c->nmethods; j++) {
             WMethod *m = &c->methods[j];
             m->native_numeric_fast =
-                (m->kind == WM_METHOD || m->kind == WM_GETTER) &&
+                (m->kind == WM_METHOD || m->kind == WM_GETTER ||
+                 m->kind == WM_SETTER || m->kind == WM_CTOR) &&
                 !m->is_foreign && c->native_kind == 0;
             m->native_fast_fields = NULL;
             m->native_fast_field_n = 0;
@@ -1343,6 +1411,12 @@ static void wrns_compute_numeric_fast(WProgram *program) {
                 bool ok;
                 if (m->kind == WM_GETTER)
                     ok = wrns_num_expr_type(m->getter_expr) == 1;
+                else if (m->kind == WM_CTOR)
+                    ok = wrns_num_ctor_stmt_ok(m->body) &&
+                         wrns_num_check_stmt(m->body);
+                else if (m->kind == WM_SETTER)
+                    ok = wrns_num_check_stmt(m->body) &&
+                         wrns_num_all_returns(m->body);
                 else
                     ok = wrns_num_check_stmt(m->body) &&
                          wrns_num_all_returns(m->body);

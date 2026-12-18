@@ -4496,11 +4496,20 @@ static void wrn_emit_fast_expr(WrnCodegen *g, WExpr *e) {
             mb_puts(g->out, "))");
             break;
         case WE_ASSIGN:
-            mb_putc(g->out, '(');
-            wrn_emit_fast_read(g, e->as.assign.target);
-            mb_puts(g->out, " = ");
-            wrn_emit_fast_expr(g, e->as.assign.value);
-            mb_putc(g->out, ')');
+            if (e->as.assign.target->kind == WE_FIELD &&
+                e->as.assign.target->field) {
+                int slot = e->as.assign.target->field->slot;
+                mb_printf(g->out, "(wrn_self->fields[%d].tag = WRV_NUM, ", slot);
+                mb_printf(g->out, "wrn_self->fields[%d].num = ", slot);
+                wrn_emit_fast_expr(g, e->as.assign.value);
+                mb_putc(g->out, ')');
+            } else {
+                mb_putc(g->out, '(');
+                wrn_emit_fast_read(g, e->as.assign.target);
+                mb_puts(g->out, " = ");
+                wrn_emit_fast_expr(g, e->as.assign.value);
+                mb_putc(g->out, ')');
+            }
             break;
         case WE_COMPOUND: {
             mb_putc(g->out, '(');
@@ -4510,8 +4519,15 @@ static void wrn_emit_fast_expr(WrnCodegen *g, WExpr *e) {
             mb_puts(g->out, ", ");
             int rt = wrn_fast_temp_assign(g, e->as.assign.value);
             mb_puts(g->out, ", ");
-            wrn_emit_fast_read(g, e->as.assign.target);
-            mb_puts(g->out, " = ");
+            if (e->as.assign.target->kind == WE_FIELD &&
+                e->as.assign.target->field) {
+                int slot = e->as.assign.target->field->slot;
+                mb_printf(g->out, "wrn_self->fields[%d].tag = WRV_NUM, ", slot);
+                mb_printf(g->out, "wrn_self->fields[%d].num = ", slot);
+            } else {
+                wrn_emit_fast_read(g, e->as.assign.target);
+                mb_puts(g->out, " = ");
+            }
             wrn_fast_bin_expr(g, e->as.assign.op, old, rt);
             mb_putc(g->out, ')');
             break;
@@ -4869,9 +4885,11 @@ static void wrn_emit_fast_guard_cond(WrnCodegen *g, WMethod *m) {
         mb_printf(g->out,
                   " && self.tag == WRV_OBJ && self.u.obj != 0 && wrn_class_is_a(self.u.obj->cls, &%s)",
                   wrn_class_c(g, m->owner));
-        for (int i = 0; i < m->native_fast_field_n; i++)
-            mb_printf(g->out, " && self.u.obj->fields[%d].tag == WRV_NUM",
-                      m->native_fast_fields[i]);
+        if (m->kind != WM_CTOR) {
+            for (int i = 0; i < m->native_fast_field_n; i++)
+                mb_printf(g->out, " && self.u.obj->fields[%d].tag == WRV_NUM",
+                          m->native_fast_fields[i]);
+        }
     }
 }
 
@@ -4999,17 +5017,40 @@ static void wrn_emit_method(WrnCodegen *g, WMethod *m) {
     }
 
     if (m->native_numeric_fast && g->feat_deopt && m->native_bytecode) {
-        wrn_emit_signature_named(g, wrn_fn_c(g, m));
+        const char *deopt_fn = m->kind == WM_CTOR ? wrn_init_c(g, m)
+                                                   : wrn_fn_c(g, m);
+        wrn_emit_signature_named(g, deopt_fn);
         mb_puts(g->out, " {\n");
         mb_puts(g->out, "    if (!wrn_deopt_forced() && (");
         wrn_emit_fast_guard_cond(g, m);
-        mb_puts(g->out, ")) return wrn_num(");
-        mb_printf(g->out, "%s(", wrn_fast_c(g, m));
-        wrn_emit_fast_call_args(g, m);
-        mb_puts(g->out, "));\n");
+        mb_puts(g->out, ")) {\n");
+        if (m->kind == WM_CTOR) {
+            mb_puts(g->out, "        (void)wrn_num(");
+            mb_printf(g->out, "%s(", wrn_fast_c(g, m));
+            wrn_emit_fast_call_args(g, m);
+            mb_puts(g->out, "));\n        return self;\n    }\n");
+        } else {
+            mb_puts(g->out, "        return wrn_num(");
+            mb_printf(g->out, "%s(", wrn_fast_c(g, m));
+            wrn_emit_fast_call_args(g, m);
+            mb_puts(g->out, "));\n    }\n");
+        }
         mb_printf(g->out, "    return wrn_deopt_call(&wrn_bc_proto_%d, self, argc, argv);\n",
                   m->id);
         mb_puts(g->out, "}\n\n");
+        if (m->kind == WM_CTOR) {
+            mb_printf(g->out, "static WrnVal %s(WrnVal self, int argc, WrnVal *argv) {\n",
+                      wrn_fn_c(g, m));
+            mb_puts(g->out, "    (void)self;\n");
+            mb_printf(g->out, "    WrnVal wrn_obj = wrn_new_obj(&%s);\n",
+                      wrn_class_c(g, m->owner));
+            mb_puts(g->out, "    size_t wrn_gc_base = wrn_root_top;\n");
+            mb_puts(g->out, "    wrn_root_push(&wrn_obj);\n");
+            mb_printf(g->out, "    (void)%s(wrn_obj, argc, argv);\n", wrn_init_c(g, m));
+            mb_puts(g->out, "    wrn_root_pop_to(wrn_gc_base);\n");
+            mb_puts(g->out, "    return wrn_obj;\n");
+            mb_puts(g->out, "}\n\n");
+        }
         g->current_class = saved_c;
         g->current_method = saved_m;
         g->current_closure = saved_closure;

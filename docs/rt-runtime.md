@@ -1066,13 +1066,13 @@ cfrt_fiber_free(f);
   `cfrt_fiber_done` true.
 - Wren's `WrnFiber` objects wrap the handles, save/restore per-fiber shadow-root
   stacks and mark suspended roots through the shared GC hooks.
-- Each new fiber gets its own owned stack and opaque `ucontext_t` via
-  `getcontext`/`makecontext`; the first resume enters it once with
-  `setcontext`, then every yield/resume switch uses the host non-local jump
-  primitives (`_setjmp`/`_longjmp`). This avoids the per-switch signal-mask and
-  full-context save/restore cost of `swapcontext` while keeping the switch ABI
-  isolated behind `cfrt_fiber_*` for a future custom assembly backend. Wren
-  preallocates each fiber's shadow-root slot array before first entry.
+- On arm64 and x86-64 hosts the switch primitive is a small native
+  register/stack context-switch stub (`x19`-`x30`/`d8`-`d15` or
+  `rbx`/`rbp`/`r12`-`r15`) copied into an executable mapping and invoked
+  through `cfrt_fiber_*`; each fiber stack is pre-seeded with the initial
+  register frame and trampoline address. Other targets retain the portable
+  `ucontext_t`/`_setjmp`/`_longjmp` fallback. Wren preallocates each fiber's
+  shadow-root slot array before first entry.
 
 ### The shared ordered map core
 

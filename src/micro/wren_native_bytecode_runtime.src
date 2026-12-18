@@ -49,7 +49,8 @@ static WrnVal wrn_deopt_call(const WrnBcProto *proto, WrnVal self,
     WrnVal ret = wrn_null();
     const unsigned char *code = proto->code;
     for (;;) {
-        if (pc < 0 || pc >= proto->ncode) wrn_fail("invalid deopt bytecode");
+        if (pc == proto->ncode) { ret = wrn_null(); break; }
+        if (pc < 0 || pc > proto->ncode) wrn_fail("invalid deopt bytecode");
         int op = (int)code[pc++];
         switch (op) {
             case 0: /* NOP */
