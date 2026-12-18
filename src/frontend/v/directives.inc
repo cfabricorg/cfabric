@@ -40,6 +40,7 @@ static bool take_directive_root(CfStr *path, CfStr marker) {
 
 static void directive_path(VParser *p, CfStr input, bool source_relative, char path[PATH_MAX], int at) {
     if (!input.len) cf_die(at, "V: expected a directive path");
+    char module_root[PATH_MAX];
     const char *root = p->program->root;
     size_t root_len = strlen(root);
     bool from_source = source_relative;
@@ -49,6 +50,9 @@ static void directive_path(VParser *p, CfStr input, bool source_relative, char p
         if (!root_len) cf_die(at, "V: cannot expand @VEXEROOT");
         from_source = false;
     } else if (take_directive_root(&input, CF_STR_LIT("@VMODROOT"))) {
+        v_module_root(p->program, p->file, module_root);
+        root = module_root;
+        root_len = strlen(root);
         from_source = false;
     } else if (take_directive_root(&input, CF_STR_LIT("@DIR"))) {
         from_source = true;

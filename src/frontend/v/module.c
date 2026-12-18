@@ -29,6 +29,12 @@ static bool regular_file(const char *path) {
     return stat(path, &status) == 0 && S_ISREG(status.st_mode);
 }
 
+static bool same_file(const char *path, const struct stat *other) {
+    struct stat status;
+    return path && stat(path, &status) == 0 &&
+           status.st_dev == other->st_dev && status.st_ino == other->st_ino;
+}
+
 bool v_is_source_directory(const char *path) {
     if (!path || !directory(path)) return false;
     DIR *dir = opendir(path);
@@ -224,7 +230,7 @@ static void parent(char *path) {
     else *last = '\0';
 }
 
-static void find_project_root(char root[PATH_MAX], const char *entry_directory) {
+static bool find_project_root(char root[PATH_MAX], const char *entry_directory) {
     strcpy(root, entry_directory);
     char current[PATH_MAX];
     strcpy(current, entry_directory);
@@ -233,10 +239,19 @@ static void find_project_root(char root[PATH_MAX], const char *entry_directory) 
         join_path(marker, current, "v.mod");
         if (regular_file(marker)) {
             strcpy(root, current);
-            return;
+            return true;
         }
-        if (!strcmp(current, "/")) return;
+        if (!strcmp(current, "/")) return false;
         parent(current);
+    }
+}
+
+void v_module_root(const VProgram *program, uint16_t file, char root[PATH_MAX]) {
+    uint16_t module = program->files[file].module;
+    if (module == V_BUILTIN_NAMESPACE) {
+        strcpy(root, program->vlib_project_root);
+    } else if (!module || !find_project_root(root, program->modules[module].directory)) {
+        strcpy(root, program->root);
     }
 }
 
@@ -1005,7 +1020,11 @@ static void load_directory(VProgram *program, uint16_t id, bool portable_bits, b
         join_path(standard, path, "bits.v");
         portable_bits = regular_file(standard);
     }
+    /* A file entry has already been loaded, possibly under a relative path or alias. */
+    struct stat entry;
+    bool have_entry = same_module_only && stat(program->files[0].path, &entry) == 0;
     for (size_t i = 0; i < files.count; i++) {
+        if (have_entry && same_file(files.data[i], &entry)) continue;
         const char *name = strrchr(files.data[i], '/') + 1;
         /* The installed bits module includes portable versions of its asm routines. */
         if (portable_bits && (!strcmp(name, "bits.arm64.v") || !strcmp(name, "bits.amd64.v"))) continue;
@@ -1020,6 +1039,7 @@ void v_load_program(VProgram *program, const char *path, const char *source,
     char canonical[PATH_MAX];
     if (!realpath(path ? path : ".", canonical)) cf_die(0, "V: cannot find input '%s'", path ? path : ".");
     bool grouped = path && directory(canonical);
+    bool main_file = path && suffix(canonical, "/main.v");
     if (path && !grouped) parent(canonical);
     find_project_root(program->root, canonical);
     program->module_count = 1;
@@ -1029,7 +1049,9 @@ void v_load_program(VProgram *program, const char *path, const char *source,
     } else {
         load_file(program, 0, path, source, false);
         CfStr name = program->modules[0].name;
-        if (v_is_test_file(path) && program->files[0].declares_module && !cf_str_eq(name, CF_STR_LIT("builtin")))
+        bool application = main_file && cf_str_eq(name, CF_STR_LIT("main"));
+        bool test = v_is_test_file(path) && !cf_str_eq(name, CF_STR_LIT("builtin"));
+        if (program->files[0].declares_module && (application || test))
             load_directory(program, 0, false, true);
     }
     for (uint16_t i = 0; i < program->file_count; i++) {
@@ -1043,9 +1065,7 @@ void v_check_output(const VProgram *program, const char *path) {
     struct stat output;
     if (!path || stat(path, &output)) return;
     for (uint16_t i = 0; i < program->file_count; i++) {
-        const char *input = program->files[i].path;
-        struct stat source;
-        if (input && !stat(input, &source) && source.st_dev == output.st_dev && source.st_ino == output.st_ino)
+        if (same_file(program->files[i].path, &output))
             cf_die(0, "output '%s' is an input file", path);
     }
 }

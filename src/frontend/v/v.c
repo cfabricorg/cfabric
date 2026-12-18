@@ -1883,8 +1883,8 @@ static uint32_t vexe_literal(VParser *p, int at) {
 }
 
 static uint32_t vmodroot_literal(VParser *p) {
-    const char *root = p->program->root;
-    if (!*root) root = ".";
+    char root[PATH_MAX];
+    v_module_root(p->program, p->file, root);
     return cf_store_literal(root, strlen(root) + 1);
 }
 
@@ -2958,6 +2958,11 @@ static VValue global_address(VParser *p, const VGlobal *global) {
 static VValue global_value(VParser *p, const VGlobal *global) {
     if (global->c_initializer.kind) cf_die(line(p), "V: use a C-initialized global by address");
     VValue address = global_address(p, global);
+    if (map_type(global->type)) {
+        address.type = global->type;
+        address.writable = true;
+        return address;
+    }
     if (!array_type(global->type)) {
         VValue value = load_field(p, address, &(VField){.type = global->type});
         value.writable = record_type(single_pointer_target(value.type));
@@ -8845,13 +8850,14 @@ static void assign_indexed_map(VParser *p, VValue map, VLexer rhs, VToken oper, 
 static bool assign_map_index(VParser *p, VToken name, VLexer path, VToken oper, uint8_t arithmetic) {
     if ((path.token.kind != '[' && path.token.kind != '.') || oper.kind == V_DECLARE) return false;
     int local = find_local(p, name.text);
-    if (local < 0) return false;
+    const VGlobal *global = local < 0 ? find_global(current_module(p), name.text) : NULL;
+    if (local < 0 && (!global || !map_type(global->type))) return false;
     VLexer index_path = path;
     VType map_type_tag = assignment_target_type(p, name, &index_path);
     if (index_path.token.kind != '[' || !map_type(map_type_tag)) return false;
-    if (!p->locals[local].mutable && !map_pointer_target(p->locals[local].type))
+    if (!global && !p->locals[local].mutable && !map_pointer_target(p->locals[local].type))
         cf_die(name.line, "V: cannot assign to immutable '%.*s'", CF_STR_FMT(name.text));
-    VValue map = local_value(p, local);
+    VValue map = global ? global_value(p, global) : local_value(p, local);
     VLexer rhs = p->lex;
     p->lex = path;
     while (token(p).text.ptr != index_path.token.text.ptr) {
@@ -12577,6 +12583,10 @@ static VType infer_constant_type(VParser *p, VConstant *value) {
         if (!owner) cf_die(member.line, "V: unknown field '%.*s' of '%s'", CF_STR_FMT(member.text), record->name);
         check_field_access(p, owner, &field, member.line);
         type = field.type;
+    }
+    if (kind(p) == '[') {
+        type = path_value_type(p, type, &p->lex, true);
+        if (!type) cf_die(name.line, "V: invalid constant subscript");
     }
     if (kind(p) == '+' && type != VT_STRING)
         cf_die(line(p), "V: runtime constant concatenation requires a string");

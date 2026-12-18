@@ -718,6 +718,30 @@ static VStaticValue static_constant_reference(VParser *p, VToken name) {
                           .first = value->array_first, .count = value->array_count};
 }
 
+static VStaticValue static_string_literal(VParser *p, VToken text) {
+    bool save = p->declaring_records || p->saving_static;
+    VLexer member = p->lex;
+    if (kind(p) == '.') v_advance(&member);
+    if (kind(p) != '.' || !cf_str_eq(member.token.text, CF_STR_LIT("bytes")))
+        return (VStaticValue){.type = VT_STRING, .value.string = save ? v_store_string(text) : 0};
+    p->lex = member;
+    v_advance(&p->lex);
+    expect(p, '(', "'(' after bytes");
+    expect(p, ')', "')' after bytes");
+    VStaticValue result = {.type = array_tag(VT_BYTE, 0, text.line)};
+    if (save) {
+        uint32_t offset = text.kind == V_RAWSTRING ? v_store_string(text) :
+            v_store_sized_string(cf_str(text.text.ptr + 1, text.text.len - 2), text.line, &result.count);
+        const char *bytes = g_cf.str_pool + offset;
+        if (!result.count) result.count = (uint32_t)strlen(bytes);
+        size_t base = reserve_static_items(result.count, text.line);
+        for (uint32_t i = 0; i < result.count; i++)
+            static_array_items.data[base + i] = (VStaticValue){.type = VT_BYTE, .value.integer = (uint8_t)bytes[i]};
+        result.first = finish_static_items(base, true, text.line);
+    }
+    return result;
+}
+
 static VStaticValue parse_static_atom(VParser *p, CfStr name) {
     if (p->comptime_frame && take(p, '!')) {
         int at = line(p);
@@ -742,6 +766,19 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name) {
         return bits;
     }
     if (take(p, V_CT_IF)) return parse_static_condition(p, name);
+    if (kind(p) == '&' || kind(p) == V_AND) {
+        VType type = VT_VOID;
+        if (p->scanning_static) skip_alias_target(p);
+        else type = parse_type(p);
+        expect(p, '(', "'(' after reference type");
+        expect(p, V_UNSAFE, "unsafe before nil");
+        expect(p, '{', "'{' before nil");
+        VToken nil = expect(p, V_NAME, "nil");
+        if (!cf_str_eq(nil.text, CF_STR_LIT("nil"))) cf_die(nil.line, "V: expected a nil reference");
+        expect(p, '}', "'}' after nil");
+        expect(p, ')', "')' after nil reference");
+        return (VStaticValue){.type = type};
+    }
     bool negative = take(p, '-');
     bool positive = !negative && take(p, '+');
     VToken literal_token = token(p);
@@ -779,8 +816,7 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name) {
     } else if (p->comptime_frame && !negative && !positive && take(p, V_INTERPOLATED_STRING)) {
         return p->scanning_static ? (VStaticValue){0} : comptime_interpolated_string(p, literal_token);
     } else if (!negative && !positive && (take(p, V_STRING) || take(p, V_RAWSTRING))) {
-        entry.type = VT_STRING;
-        if (p->declaring_records || p->saving_static) entry.value.string = v_store_string(literal_token);
+        entry = static_string_literal(p, literal_token);
     } else if (!negative && !positive && (take(p, V_CT_FILE) || take(p, V_CT_DIR) || take(p, V_CT_LINE))) {
         entry.type = VT_STRING;
         if (p->declaring_records || p->saving_static)
@@ -1022,7 +1058,10 @@ static void register_constant(VParser *p, bool public, bool markused) {
     uint16_t module = current_module(p);
     VConstant entry = {.name = name.text, .module = module, .file = p->file, .public = public, .markused = markused};
     VLexer expression = p->lex;
-    if (kind(p) == V_NAME && !c_constant_reference(p->lex) &&
+    if (take(p, V_INTERPOLATED_STRING)) {
+        entry.type = VT_STRING;
+        entry.expression = expression;
+    } else if (kind(p) == V_NAME && !c_constant_reference(p->lex) &&
         !cf_str_eq(token(p).text, CF_STR_LIT("sizeof")) && !cf_str_eq(token(p).text, CF_STR_LIT("__offsetof")) &&
         !constant_cast_type(token(p))) {
         VToken target = expect(p, V_NAME, "a constant initializer");
@@ -1046,7 +1085,7 @@ static void register_constant(VParser *p, bool public, bool markused) {
             skip_block(&p->lex);
         } else if (arith_op(kind(p)) && (!member.kind || imported || flag_bit_operation(arith_op(kind(p))))) {
             p->lex = expression;
-        } else if (member.kind && (!imported || kind(p) == '.')) {
+        } else if (kind(p) == '[' || (member.kind && (!imported || kind(p) == '.'))) {
             entry.expression = expression;
         } else {
             entry.reference = member.kind ? member : target;
@@ -1054,6 +1093,8 @@ static void register_constant(VParser *p, bool public, bool markused) {
         }
         if (entry.expression.token.kind) {
             while (take(p, '.')) expect(p, V_NAME, "a field name in the constant initializer");
+            if (kind(p) == '[' && !v_skip_group(&p->lex, '['))
+                cf_die(name.line, "V: unterminated constant subscript");
             if (take(p, '+')) {
                 p->scanning_static = true;
                 parse_static_value(p, name.text);

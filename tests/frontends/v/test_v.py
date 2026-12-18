@@ -504,6 +504,8 @@ def test_modules():
             path.write_text(source)
         assert run(CFABRIC, project / "app").stdout == "50\n"
         assert run(CFABRIC, "-Dfeature", project / "app").stdout == "57\n"
+        assert run(CFABRIC, project / "app/main.v").stdout == "50\n"
+        assert run(CFABRIC, "-Dfeature", project / "app/main.v").stdout == "57\n"
         assert run(CFABRIC, "--link", project / "app").stdout == "50\n"
         exe = project / "probe"
         run(CFABRIC, "-o", exe, project / "app")
@@ -522,6 +524,39 @@ def test_modules():
         (project / "lib/geom/scalar/value.v").write_text("module scalar\nfn value() int { return 43 }\n")
         failed = run(CFABRIC, project / "app", check=False)
         assert failed.returncode and "function 'value' is private" in failed.stderr, failed
+
+
+def test_main_file():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "v.mod").write_text("Module { name: 'probe' }\n")
+        src = root / "src"
+        src.mkdir()
+        main = src / "main.v"
+        main.write_text("""
+module main
+const version = '0.1.0'
+fn main() {
+    cli() or { panic(err) }
+}
+""")
+        cli = src / "cli.v"
+        cli.write_text("module main\nfn cli() ! { println('version ${version}') }\n")
+        (src / "cli_test.v").write_text("module main\nfn cli() ! { assert false }\n")
+        (src / "other.v").write_text("module other\nimport missing\n")
+        (src / "alias_main.v").symlink_to(main)
+        assert run(CFABRIC, main).stdout == "version 0.1.0\n"
+        exe = root / "app"
+        run(CFABRIC, "-o", exe, main)
+        assert run(exe).stdout == "version 0.1.0\n"
+        failed = run(CFABRIC, "-o", cli, main, check=False)
+        assert failed.returncode and "is an input file" in failed.stderr, failed
+
+        standalone = src / "standalone.v"
+        standalone.write_text("module main\nfn main() { println('standalone') }\n")
+        assert run(CFABRIC, standalone).stdout == "standalone\n"
+        main.write_text("fn main() { println('script') }\n")
+        assert run(CFABRIC, main).stdout == "script\n"
 
 
 def test_import_resolution():
@@ -874,7 +909,15 @@ def test_manifest_literal():
         nested = "Module { name: 'dependency' version: '9.8.7' }\n"
         (root / "v.mod").write_text(project)
         (dependency / "v.mod").write_text(nested)
-        (dependency / "dep.v").write_text("module dependency\npub fn manifest() string { return @VMOD_FILE }\n")
+        (dependency / "marker.h").write_text("/* dependency marker */\n")
+        (dependency / "dep.v").write_text("""
+module dependency
+#include "@VMODROOT/marker.h"
+pub fn manifest() string {
+    assert @VMODROOT == @DIR
+    return @VMOD_FILE
+}
+""")
         main.write_text("""
 import dependency
 const manifest = @VMOD_FILE
@@ -3089,6 +3132,49 @@ fn main() {
         run(exe)
 
 
+def test_module_initializers():
+    source = r"""
+@[has_globals]
+module main
+
+const alphabet = '09a'.bytes()
+const binary = '\x00é\xff'.bytes()
+const raw = r'\n'.bytes()
+const empty = ''.bytes()
+const options = ['run', 'version']
+const usage = "Usage [${options.join('|')}]"
+const preface = 'PRI * HTTP/2.0'
+const prefix = preface[..4]
+const absent = &Config(unsafe { nil })
+
+struct Config { value int }
+type Handler = fn (int) int
+__global handlers = map[string]Handler{}
+
+fn twice(n int) int { return n * 2 }
+fn init() { handlers['twice'] = twice }
+fn main() {
+    assert alphabet.len == 3 && alphabet[2] == 97
+    assert binary == [u8(0), 195, 169, 255]
+    assert raw == [u8(92), 110] && empty.len == 0
+    assert prefix == 'PRI ' && absent == nil
+    handle := handlers['twice'] or { panic('missing callback') }
+    assert handle(21) == 42
+    handlers.delete('twice')
+    assert handlers.len == 0
+    println(usage)
+}
+"""
+    expected = "Usage [run|version]\n"
+    assert run(CFABRIC, "--lang=v", "-e", source).stdout == expected
+    with tempfile.TemporaryDirectory() as tmp:
+        main = Path(tmp) / "main.v"
+        exe = Path(tmp) / "app"
+        main.write_text(source)
+        run(CFABRIC, "-o", exe, main)
+        assert run(exe).stdout == expected
+
+
 def test_constant_initialization():
     source = """
 struct Config {
@@ -4353,6 +4439,7 @@ def main():
     args = parser.parse_args()
     test_examples()
     test_modules()
+    test_main_file()
     test_import_resolution()
     test_tender_language_cases()
     test_c_source_overrides()
@@ -4401,6 +4488,7 @@ def main():
     test_large_record_fields()
     test_native_batches()
     test_named_initializers()
+    test_module_initializers()
     test_constant_initialization()
     test_program_arguments()
     test_instrumentation_attributes()

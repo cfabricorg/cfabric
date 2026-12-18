@@ -125,12 +125,17 @@ NUL bytes when the operand lengths are tracked.
 owns these runtime strings until its entry point returns, so ordinary
 functions can return them without a garbage collector.
 
-Pass an application directory to compile its V files together. The nearest
+Pass an application directory to compile its V files together. Passing
+`main.v` with an explicit `module main` also loads ordinary files from the
+same module in that directory. The usual target, define and test file
+filters apply. Other non-test file inputs remain standalone. The nearest
 `v.mod` defines the root for local imports. An empty `v.mod` marks that root
 without declaring a package. Qualified calls and selective imports respect
 module visibility. `alias.v` can redirect
 an import through `@VMODROOT`, including for nested modules.
 `@VMOD_FILE` embeds the contents of the nearest `v.mod` for its source file.
+`@VMODROOT` in strings and native build directives uses the declaring
+module's nearest manifest, including in dependencies with their own `v.mod`.
 `@VEXEROOT` expands to the discovered V installation root. Constant string
 expressions can concatenate it with a relative path.
 Before a program or test entry point, CFabric starts each module after its
@@ -210,7 +215,9 @@ compile-time integer expressions and are part of the type.
 The array type table grows on demand as code introduces new element types
 and fixed lengths.
 Constant fixed arrays support `[N]T{}` and `[N]T{init: value}` when `value`
-is a compile-time constant.
+is a compile-time constant. A string literal's `.bytes()` can initialize a
+constant byte array. Interpolated strings and slices of named values can
+initialize runtime constants.
 Runtime array constructors evaluate `init` once for each element. The `index`
 binding is the zero-based position in the array being initialized.
 Fixed and dynamic array aliases support brace constructors and preserve
@@ -290,6 +297,8 @@ initializers for scalars and records without borrowed arrays run after the
 module's constants and before its `init()`.
 Globals with option types can start at `none`, including a typed initializer
 such as `?&Driver(none)`.
+Global maps can use a typed constructor such as `map[string]Handler{}`.
+Reference constants can start at `&Driver(unsafe { nil })`.
 Scalar-only structs support value returns into caller-owned storage.
 Named unions support scalar, pointer, non-borrowing struct, and inline fixed-array
 fields that share storage.

@@ -1071,9 +1071,9 @@ static int specialize_qualified_function(VParser *p, uint16_t module, VToken nam
 
 #include "directives.inc"
 
-static void register_global_array_initializer(VParser *p, VGlobal *global) {
+static void register_global_collection_initializer(VParser *p, VGlobal *global) {
     VLexer expression = p->lex;
-    bool constructor = fixed_array_type_followed_by(expression, '{');
+    bool constructor = kind(p) == V_NAME || fixed_array_type_followed_by(expression, '{');
     if (peek(p) == ']') {
         VLexer after = expression;
         v_advance(&after);
@@ -1087,13 +1087,13 @@ static void register_global_array_initializer(VParser *p, VGlobal *global) {
         } else {
             VType type = parse_type(p);
             if (global->type && underlying(global->type) != type)
-                cf_die(global->line, "V: global array initializer must match the declared type");
+                cf_die(global->line, "V: global collection initializer must match the declared type");
             if (!global->type) global->type = type;
         }
-        if (kind(p) != '{') cf_die(line(p), "V: expected '{' after global array type");
+        if (kind(p) != '{') cf_die(line(p), "V: expected '{' after global collection type");
         bool empty = peek(p) == '}';
         if (!v_skip_group(&p->lex, '{'))
-            cf_die(global->line, "V: unterminated global array initializer");
+            cf_die(global->line, "V: unterminated global collection initializer");
         if (empty) return;
     } else {
         if (!v_skip_group(&p->lex, '['))
@@ -1128,8 +1128,8 @@ static void register_global(VParser *p, bool cinit) {
             else global.type = parse_type(p);
         }
         if (take(p, '=')) {
-            if (kind(p) == '[') {
-                register_global_array_initializer(p, &global);
+            if (kind(p) == '[' || (kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("map")) && peek(p) == '[')) {
+                register_global_collection_initializer(p, &global);
             } else if (!typed && kind(p) == '?') {
                 if (p->declaring_records) skip_alias_target(p);
                 else global.type = parse_type(p);
