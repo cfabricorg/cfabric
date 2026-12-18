@@ -3,7 +3,8 @@
 A complete-ish DMG emulator — LR35902 CPU, scanline PPU, MBC1/MBC5 banking,
 interrupts, timer, serial, joypad and the four-channel APU — written for and by
 CFabric, following the juggler's model: one translation unit (`gb_core.c`, no
-stdio/malloc) included by both a headless CLI (`gb_cli.c`) and a tigr cart.
+stdio/malloc) included by a headless CLI (`gb_cli.c`), a tigr cart, the
+WebAssembly module and the MS-DOS protected-mode front end (`gb_dos.c`).
 Dispatch is a function-pointer table, the shape `bench/gb_dispatch_spike.c`
 proved clears realtime by ~200×.
 
@@ -330,6 +331,37 @@ Parity and speed (Apple M-series, Node 26/V8):
 - 600 frames of dmg-acid2 in ~0.34 s, versus ~0.22 s compiled natively by the
   CFabric JIT (~1.6×) — about 29× realtime, comfortably inside a 60 Hz browser
   frame budget.
+
+## MS-DOS protected-mode front end
+
+`gb_dos.c` runs the core in 32-bit protected mode under DOSBox classic using
+the `--target=i386-dos` MZ target (no DPMI host required). It compiles with
+`GB_CORE_NO_ROM_STORE` so the 1 MiB host ROM buffer is omitted, loads the ROM
+from the real-mode startup stub's boot-info block, and renders the 160x144
+framebuffer centered in VGA Mode X (320x200x256 planar). Two 16,000-byte pages
+are flipped during vertical retrace, with per-page dirty shadows so only
+changed pixels are written and static images cause no VGA writes or flips.
+
+```sh
+make gb-dos
+./cfabric --arch=gb -o build/gb/mandel.gb examples/mandelbrot_gb.c
+
+dosbox -c "mount c build/gb" -c "c:" \
+       -c "GBDOS.EXE MANDEL.GB 20" -c "exit" -exit
+# or interactively (Esc quits, Tab holds turbo):
+dosbox -c "mount c build/gb" -c "c:" \
+       -c "GBDOS.EXE MANDEL.GB 0 hold" -c "exit" -exit
+```
+
+While the Game Boy LCD is off, the top border shows `FRAMES nnnnnn` and a
+progress bar calibrated to the 21,286-frame Mandelbrot LCD-on point. Options:
+`N` frame budget (`0` until Esc), `hold`, `fast`, `render N`, and `vga`
+(self-check the CRTC start address and all four planes, appending `vga=ok`).
+Output after returning to real mode is
+`hash=0x<state> fb=0x<framebuffer> frames=<n>`; both hashes match `gb_cli` for
+the same ROM and frame count. See [`docs/dos32-target.md`](../../../docs/dos32-target.md)
+for the complete protected-mode target notes and the native VGA
+Mandelbrot demo (`make dos32-mandelbrot-run`).
 
 ## Phase plan
 
