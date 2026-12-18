@@ -24,6 +24,8 @@ fn test_void_option() ? {
 	assert failures == [-1]
 	assert checked_code(-1) == none
 	assert checked_code(3)? == 3
+	assert (checked_code(4)? as int) == 4
+	assert (checked_code(-1) or { 7 } as int) == 7
 	assert if _ := check_status(0) { true } else { false }
 }
 

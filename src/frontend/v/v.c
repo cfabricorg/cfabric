@@ -6049,7 +6049,9 @@ static VValue interface_payload(VParser *p, VValue value, VType target, int at) 
 
 static VValue variant_cast(VParser *p, VValue value, VToken op) {
     VType target = parse_type(p);
+    if (value.type == target) return value;
     value = variant_receiver(p, value);
+    if (value.type == target) return value;
     VValue matches = variant_test(p, value, target, op);
     if (sum_type(value.type)) {
         guard_or_panic(p, matches.wire, "sum type cast failed");
