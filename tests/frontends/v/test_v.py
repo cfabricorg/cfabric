@@ -3366,6 +3366,7 @@ fn (o Options) title() string { return o.name }
 fn get_name(o Named) string { return o.title() }
 fn generic_name[T](x T) string { return T.name }
 fn increment[T](mut x T) { x++ }
+fn set_float[T](mut x T) { x = T(1.5) }
 fn change[T](mut value T) {
     idx := value.type_idx()
     $for v in T.variants {
@@ -3416,6 +3417,9 @@ fn main() {
     assert seq as []int == [42]
     assert classify(reset(Choice(i32(9)))) == 'i32'
     mut choice := Choice(1)
+    mut num := 0.0
+    set_float(mut num)
+    assert num == 1.5
     change(mut choice)
     if choice is int { assert choice == 2 }
     s := Choice('abc')

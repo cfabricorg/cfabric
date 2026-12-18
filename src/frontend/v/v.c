@@ -13376,7 +13376,10 @@ static void lower_function(VParser *p, uint32_t id) {
         CfStr name = g_cf.body_params[p->core->body_param_offset + index].name;
         VType type = function.params[i];
         bool mutable = parameter_bit(function.mutable_params, i);
-        add_local(p, (VToken){name, V_NAME, line(p)}, type, mutable);
+        /* Mutable scalars arrive by address, even for floating-point T. */
+        VType storage = mutable && uses_mutable_cell(type) ? VT_POINTER : type;
+        uint16_t slot = add_local(p, (VToken){name, V_NAME, line(p)}, storage, mutable);
+        p->locals[slot].type = type;
     }
     if (vlib_string_receiver(function.receiver, current_module(p))) {
         uint16_t length = slot(p);
