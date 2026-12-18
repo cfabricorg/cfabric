@@ -665,6 +665,8 @@ def test_tier5_roadmap():
         expect_out="42",
     )
 
+
+def test_tier6_generics_and_traits():
     # Generic structs and enums: Pair<T, U>, Opt<T>, Res<T, E> + '?'
     run_rs(
         """
@@ -730,6 +732,8 @@ def test_tier5_roadmap():
         expect_out="42",
     )
 
+
+def test_tier7_patterns_and_sugar():
     # Built-in Option<T> / Result<T, E> prelude + '?' with no enum declaration
     run_rs(
         """
@@ -822,6 +826,8 @@ def test_tier5_roadmap():
         expect_out="42",
     )
 
+
+def test_tier8_to_11_ergonomics():
     # Struct shorthand init (Point { x, y }), struct update (..p), type aliases, char literals
     run_rs(
         """
@@ -913,6 +919,8 @@ def test_tier5_roadmap():
         expect_out="42",
     )
 
+
+def test_tier12_13_drop_labels_macros():
     # Drop / RAII LIFO destructors, labeled loops, unsafe {}, and common attributes
     run_rs(
         """
@@ -989,9 +997,13 @@ def main():
     test_tier3b_features()
     test_tier4a_borrow_and_init()
     test_tier5_roadmap()
+    test_tier6_generics_and_traits()
+    test_tier7_patterns_and_sugar()
+    test_tier8_to_11_ergonomics()
+    test_tier12_13_drop_labels_macros()
     test_diagnostics()
     test_verilog()
-    print("microrust/rust Tiers 1-5: all tests passed")
+    print("microrust/rust Tiers 1-13: all tests passed")
 
 
 if __name__ == "__main__":
