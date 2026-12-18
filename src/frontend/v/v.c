@@ -2253,8 +2253,27 @@ static bool same_abi_type(CType a, CType b) {
     return true;
 }
 
+/* Direct V declarations bypass the Darwin headers. On Intel the unsuffixed
+ * functions use legacy struct stat and dirent layouts, whereas the host
+ * layout probes use the SDK's default 64-bit inode ABI. */
+static CfStr darwin_x64_libc_name(CfStr name) {
+#define V_INODE64(symbol) {CF_STR_INIT(#symbol), CF_STR_INIT(#symbol "$INODE64")}
+    static const struct { CfStr name, symbol; } aliases[] = {
+        V_INODE64(stat), V_INODE64(lstat), V_INODE64(fstat), V_INODE64(fstatat),
+        V_INODE64(statfs), V_INODE64(fstatfs), V_INODE64(opendir), V_INODE64(fdopendir),
+        V_INODE64(readdir), V_INODE64(readdir_r), V_INODE64(rewinddir),
+        V_INODE64(seekdir), V_INODE64(telldir), V_INODE64(scandir), V_INODE64(alphasort),
+        {CF_STR_INIT("realpath"), CF_STR_INIT("realpath$DARWIN_EXTSN")},
+    };
+#undef V_INODE64
+    for (size_t i = 0; i < sizeof(aliases) / sizeof(*aliases); i++)
+        if (cf_str_eq(name, aliases[i].name)) return aliases[i].symbol;
+    return name;
+}
+
 static uint16_t declare_external(VParser *p, CfStr name, VType result,
                                  const VType *params, uint8_t count, bool variadic) {
+    if (cf_target_darwin() && g_cf.target_arch == ARCH_X64) name = darwin_x64_libc_name(name);
     uint32_t id = 0;
     while (id < g_cf.extern_count && !cf_str_eq(name, cf_str_cstr(g_cf.externs[id].name))) id++;
     int at = line(p);

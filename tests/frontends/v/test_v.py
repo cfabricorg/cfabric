@@ -4282,6 +4282,30 @@ fn main() {
         run(exe)
 
 
+def test_darwin_x64_filesystem_abi():
+    if sys.platform != "darwin":
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / "files.v"
+        obj = Path(tmp) / "files.o"
+        src.write_text("""
+fn C.stat(&char, voidptr) int
+fn C.opendir(&char) voidptr
+fn C.readdir(voidptr) voidptr
+fn C.closedir(voidptr) int
+fn main() {
+    mut buf := [256]u8{}
+    assert C.stat(c'.', &buf[0]) == 0
+    d := C.opendir(c'.')
+    assert C.readdir(d) != unsafe { nil }
+    assert C.closedir(d) == 0
+}
+""")
+        run(CFABRIC, "--arch=x64", "-c", "-o", obj, src)
+        imports = set(run("nm", "-u", obj).stdout.split())
+        assert {"_stat$INODE64", "_opendir$INODE64", "_readdir$INODE64", "_closedir"} <= imports, imports
+
+
 def test_c_record_storage():
     if sys.platform == "win32":
         return
@@ -4821,6 +4845,7 @@ def main():
     test_c_imports()
     test_c_headers()
     test_c_global_initializers()
+    test_darwin_x64_filesystem_abi()
     test_c_record_storage()
     test_channel_handoff()
     test_c_callbacks()
