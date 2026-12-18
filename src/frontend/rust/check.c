@@ -296,6 +296,15 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             for (size_t i = 0; i < e->u.path.args.count; i++) {
                 check_expr(ctx, e->u.path.args.items[i]);
             }
+            if (((e->u.path.type_len == 3 && memcmp(e->u.path.type_name, "u32", 3) == 0) ||
+                 (e->u.path.type_len == 3 && memcmp(e->u.path.type_name, "u64", 3) == 0)) &&
+                e->u.path.args.count == 1 &&
+                ((e->u.path.member_len == 13 && memcmp(e->u.path.member, "from_le_bytes", 13) == 0) ||
+                 (e->u.path.member_len == 13 && memcmp(e->u.path.member, "from_be_bytes", 13) == 0))) {
+                e->type = (e->u.path.type_name[1] == '6') ? RS_TY_U64 : RS_TY_U32;
+                e->struct_id = -1;
+                break;
+            }
             char mangled[192];
             size_t tlen = e->u.path.type_len < 80 ? e->u.path.type_len : 80;
             size_t mlen = e->u.path.member_len < 80 ? e->u.path.member_len : 80;
@@ -482,6 +491,26 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 e->struct_id = -1;
                 break;
             }
+            if (ml == 8 && memcmp(mn, "is_empty", 8) == 0) {
+                e->type = RS_TY_BOOL;
+                e->struct_id = -1;
+                break;
+            }
+            if ((ml == 5 && memcmp(mn, "first", 5) == 0) ||
+                (ml == 4 && memcmp(mn, "last", 4) == 0)) {
+                const RsSliceDef *sl = &ctx->mod->slices[recv->struct_id];
+                char obuf[64];
+                int on = snprintf(obuf, sizeof(obuf), "Option__%s", rs_type_name(sl->elem_type));
+                int oeid = (on > 0) ? rs_find_enum(ctx->mod, obuf, (size_t)on) : -1;
+                if (oeid >= 0) {
+                    e->type = RS_TY_ENUM;
+                    e->struct_id = oeid;
+                } else {
+                    e->type = sl->elem_type;
+                    e->struct_id = sl->elem_struct_id;
+                }
+                break;
+            }
             if ((ml == 6 && memcmp(mn, "as_ptr", 6) == 0) ||
                 (ml == 10 && memcmp(mn, "as_mut_ptr", 10) == 0)) {
                 const RsSliceDef *sl = &ctx->mod->slices[recv->struct_id];
@@ -498,6 +527,14 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             e->struct_id = recv->struct_id;
             break;
         }
+        if (recv->type == RS_TY_SLICE &&
+            e->u.method_call.args.count == 2 &&
+            e->u.method_call.name_len == 4 &&
+            memcmp(e->u.method_call.name, "swap", 4) == 0) {
+            e->type = RS_TY_VOID;
+            e->struct_id = -1;
+            break;
+        }
         if (recv->type >= RS_TY_I8 && recv->type <= RS_TY_USIZE &&
             e->u.method_call.args.count == 0) {
             const char *mn = e->u.method_call.name;
@@ -509,6 +546,22 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 e->struct_id = -1;
                 break;
             }
+            if ((ml == 12 && memcmp(mn, "wrapping_neg", 12) == 0) ||
+                (ml == 10 && memcmp(mn, "swap_bytes", 10) == 0) ||
+                (ml == 3 && memcmp(mn, "abs", 3) == 0)) {
+                e->type = recv->type;
+                e->struct_id = -1;
+                break;
+            }
+        }
+        if (((recv->type >= RS_TY_I8 && recv->type <= RS_TY_USIZE) ||
+             recv->type == RS_TY_F32 || recv->type == RS_TY_F64) &&
+            e->u.method_call.args.count == 2 &&
+            e->u.method_call.name_len == 5 &&
+            memcmp(e->u.method_call.name, "clamp", 5) == 0) {
+            e->type = recv->type;
+            e->struct_id = -1;
+            break;
         }
         if (((recv->type >= RS_TY_I8 && recv->type <= RS_TY_USIZE) ||
              recv->type == RS_TY_F32 || recv->type == RS_TY_F64) &&
@@ -519,6 +572,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 (ml == 12 && memcmp(mn, "wrapping_add", 12) == 0) ||
                 (ml == 12 && memcmp(mn, "wrapping_sub", 12) == 0) ||
                 (ml == 12 && memcmp(mn, "wrapping_mul", 12) == 0) ||
+                (ml == 14 && memcmp(mn, "saturating_add", 14) == 0) ||
+                (ml == 14 && memcmp(mn, "saturating_sub", 14) == 0) ||
                 (ml == 11 && memcmp(mn, "rotate_left", 11) == 0) ||
                 (ml == 12 && memcmp(mn, "rotate_right", 12) == 0);
             bool is_minmax =

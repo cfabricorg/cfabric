@@ -1180,6 +1180,36 @@ def test_tier20_self_where_assoc():
     )
 
 
+def test_tier21_core_methods():
+    # from_le_bytes/from_be_bytes, swap_bytes, saturating_add/sub, abs, clamp, slice swap/is_empty/first/last
+    run_rs(
+        """
+        fn main() -> i32 {
+            let b: [u8; 4] = [0x01, 0x02, 0x03, 0x04];
+            let le: u32 = u32::from_le_bytes(b);
+            let be: u32 = u32::from_be_bytes(b);
+            assert_eq!(le, 0x04030201);
+            assert_eq!(be, 0x01020304);
+            assert_eq!(le.swap_bytes(), be);
+            let s1: u8 = (250 as u8).saturating_add(10);
+            let s2: u8 = (5 as u8).saturating_sub(10);
+            assert_eq!(s1, 255);
+            assert_eq!(s2, 0);
+            assert_eq!((-7 as i32).abs(), 7);
+            assert_eq!((100 as i32).clamp(0, 42), 42);
+            let mut arr: [i32; 3] = [10, 20, 32];
+            let s: &mut [i32] = &mut arr;
+            assert!(!s.is_empty());
+            s.swap(0, 2);
+            let o: Option<i32> = s.first();
+            println!("{}", o.unwrap() + s.last().unwrap());
+            0
+        }
+        """,
+        expect_out="42",
+    )
+
+
 def main():
     test_examples()
     test_core_language()
@@ -1199,9 +1229,10 @@ def main():
     test_tier18_raw_ptrs()
     test_tier19_match_guards()
     test_tier20_self_where_assoc()
+    test_tier21_core_methods()
     test_diagnostics()
     test_verilog()
-    print("microrust/rust Tiers 1-20: all tests passed")
+    print("microrust/rust Tiers 1-21: all tests passed")
 
 
 if __name__ == "__main__":

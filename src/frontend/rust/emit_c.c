@@ -393,6 +393,27 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
             break;
         }
         if (e->u.path.is_call) {
+            if (((e->u.path.type_len == 3 && memcmp(e->u.path.type_name, "u32", 3) == 0) ||
+                 (e->u.path.type_len == 3 && memcmp(e->u.path.type_name, "u64", 3) == 0)) &&
+                e->u.path.args.count == 1 &&
+                ((e->u.path.member_len == 13 && memcmp(e->u.path.member, "from_le_bytes", 13) == 0) ||
+                 (e->u.path.member_len == 13 && memcmp(e->u.path.member, "from_be_bytes", 13) == 0))) {
+                bool is64 = (e->u.path.type_name[1] == '6');
+                bool is_le = (e->u.path.member[5] == 'l');
+                const RsExpr *b = e->u.path.args.items[0];
+                int nbytes = is64 ? 8 : 4;
+                const char *cast = is64 ? "uint64_t" : "uint32_t";
+                mb_putc(out, '(');
+                for (int i = 0; i < nbytes; i++) {
+                    if (i) mb_puts(out, " | ");
+                    int sh = is_le ? (i * 8) : ((nbytes - 1 - i) * 8);
+                    mb_printf(out, "(((%s)(", cast);
+                    emit_expr(ctx, b);
+                    mb_printf(out, "[%d])) << %d)", i, sh);
+                }
+                mb_putc(out, ')');
+                break;
+            }
             mb_putn(out, e->u.path.type_name, e->u.path.type_len);
             mb_puts(out, "__");
             mb_putn(out, e->u.path.member, e->u.path.member_len);
@@ -620,6 +641,40 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
                 mb_puts(out, ".len)");
                 break;
             }
+            if (ml == 8 && memcmp(mn, "is_empty", 8) == 0) {
+                mb_putc(out, '(');
+                emit_expr(ctx, e->u.method_call.receiver);
+                mb_puts(out, ".len == 0)");
+                break;
+            }
+            if ((ml == 5 && memcmp(mn, "first", 5) == 0) ||
+                (ml == 4 && memcmp(mn, "last", 4) == 0)) {
+                RsExpr *rv = e->u.method_call.receiver;
+                const RsSliceDef *sl = &ctx->mod->slices[rv->struct_id];
+                bool is_first = (ml == 5);
+                if (e->type == RS_TY_ENUM && e->struct_id >= 0) {
+                    const RsEnumDef *ed = &ctx->mod->enums[e->struct_id];
+                    mb_putc(out, '(');
+                    emit_expr(ctx, rv);
+                    mb_printf(out, ".len == 0 ? ((%.*s){ .tag = %.*s_None }) : ((%.*s){ .tag = %.*s_Some, .data.Some = ",
+                              (int)ed->name_len, ed->name, (int)ed->name_len, ed->name,
+                              (int)ed->name_len, ed->name, (int)ed->name_len, ed->name);
+                    emit_expr(ctx, rv);
+                    if (is_first) {
+                        mb_puts(out, ".ptr[0] }))");
+                    } else {
+                        mb_puts(out, ".ptr[");
+                        emit_expr(ctx, rv);
+                        mb_puts(out, ".len - 1] }))");
+                    }
+                } else {
+                    (void)sl;
+                    emit_expr(ctx, rv);
+                    if (is_first) mb_puts(out, ".ptr[0]");
+                    else { mb_puts(out, ".ptr["); emit_expr(ctx, rv); mb_puts(out, ".len - 1]"); }
+                }
+                break;
+            }
             if ((ml == 6 && memcmp(mn, "as_ptr", 6) == 0) ||
                 (ml == 10 && memcmp(mn, "as_mut_ptr", 10) == 0)) {
                 mb_putc(out, '(');
@@ -637,6 +692,23 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
             mb_puts(out, ") + (");
             emit_expr(ctx, e->u.method_call.args.items[0]);
             mb_puts(out, "))");
+            break;
+        }
+        if (e->u.method_call.receiver->type == RS_TY_SLICE &&
+            e->u.method_call.args.count == 2 &&
+            e->u.method_call.name_len == 4 &&
+            memcmp(e->u.method_call.name, "swap", 4) == 0) {
+            RsExpr *rv = e->u.method_call.receiver;
+            RsExpr *a0 = e->u.method_call.args.items[0];
+            RsExpr *a1 = e->u.method_call.args.items[1];
+            const RsSliceDef *sl = &ctx->mod->slices[rv->struct_id];
+            mb_puts(out, "{ ");
+            emit_type_c(ctx->mod, out, sl->elem_type, sl->elem_struct_id);
+            mb_puts(out, " _rs_sw = ");
+            emit_expr(ctx, rv); mb_puts(out, ".ptr["); emit_expr(ctx, a0); mb_puts(out, "]; ");
+            emit_expr(ctx, rv); mb_puts(out, ".ptr["); emit_expr(ctx, a0); mb_puts(out, "] = ");
+            emit_expr(ctx, rv); mb_puts(out, ".ptr["); emit_expr(ctx, a1); mb_puts(out, "]; ");
+            emit_expr(ctx, rv); mb_puts(out, ".ptr["); emit_expr(ctx, a1); mb_puts(out, "] = _rs_sw; }");
             break;
         }
         if (e->u.method_call.receiver->type >= RS_TY_I8 &&
@@ -659,6 +731,48 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
                 mb_puts(out, is64 ? "((uint32_t)__builtin_ctzll((unsigned long long)(" : "((uint32_t)__builtin_ctz((unsigned int)(");
                 emit_expr(ctx, rv); mb_puts(out, ")))"); break;
             }
+            if (ml == 12 && memcmp(mn, "wrapping_neg", 12) == 0) {
+                mb_puts(out, "(0 - ("); emit_expr(ctx, rv); mb_puts(out, "))"); break;
+            }
+            if (ml == 10 && memcmp(mn, "swap_bytes", 10) == 0) {
+                if (is64) {
+                    mb_puts(out, "(((((uint64_t)("); emit_expr(ctx, rv); mb_puts(out, ")) & 0xffull) << 56) | ");
+                    mb_puts(out, "((((uint64_t)("); emit_expr(ctx, rv); mb_puts(out, ")) & 0xff00ull) << 40) | ");
+                    mb_puts(out, "((((uint64_t)("); emit_expr(ctx, rv); mb_puts(out, ")) & 0xff0000ull) << 24) | ");
+                    mb_puts(out, "((((uint64_t)("); emit_expr(ctx, rv); mb_puts(out, ")) & 0xff000000ull) << 8) | ");
+                    mb_puts(out, "((((uint64_t)("); emit_expr(ctx, rv); mb_puts(out, ")) >> 8) & 0xff000000ull) | ");
+                    mb_puts(out, "((((uint64_t)("); emit_expr(ctx, rv); mb_puts(out, ")) >> 24) & 0xff0000ull) | ");
+                    mb_puts(out, "((((uint64_t)("); emit_expr(ctx, rv); mb_puts(out, ")) >> 40) & 0xff00ull) | ");
+                    mb_puts(out, "(((uint64_t)("); emit_expr(ctx, rv); mb_puts(out, ")) >> 56))");
+                } else {
+                    mb_puts(out, "(((((uint32_t)("); emit_expr(ctx, rv); mb_puts(out, ")) & 0xffu) << 24) | ");
+                    mb_puts(out, "((((uint32_t)("); emit_expr(ctx, rv); mb_puts(out, ")) & 0xff00u) << 8) | ");
+                    mb_puts(out, "((((uint32_t)("); emit_expr(ctx, rv); mb_puts(out, ")) >> 8) & 0xff00u) | ");
+                    mb_puts(out, "(((uint32_t)("); emit_expr(ctx, rv); mb_puts(out, ")) >> 24))");
+                }
+                break;
+            }
+            if (ml == 3 && memcmp(mn, "abs", 3) == 0) {
+                mb_puts(out, "(("); emit_expr(ctx, rv); mb_puts(out, ") < 0 ? -(");
+                emit_expr(ctx, rv); mb_puts(out, ") : ("); emit_expr(ctx, rv); mb_puts(out, "))"); break;
+            }
+        }
+        if (((e->u.method_call.receiver->type >= RS_TY_I8 &&
+              e->u.method_call.receiver->type <= RS_TY_USIZE) ||
+             e->u.method_call.receiver->type == RS_TY_F32 ||
+             e->u.method_call.receiver->type == RS_TY_F64) &&
+            e->u.method_call.args.count == 2 &&
+            e->u.method_call.name_len == 5 &&
+            memcmp(e->u.method_call.name, "clamp", 5) == 0) {
+            RsExpr *rv = e->u.method_call.receiver;
+            RsExpr *lo = e->u.method_call.args.items[0];
+            RsExpr *hi = e->u.method_call.args.items[1];
+            mb_puts(out, "(("); emit_expr(ctx, rv); mb_puts(out, ") < ("); emit_expr(ctx, lo);
+            mb_puts(out, ") ? ("); emit_expr(ctx, lo); mb_puts(out, ") : ((");
+            emit_expr(ctx, rv); mb_puts(out, ") > ("); emit_expr(ctx, hi);
+            mb_puts(out, ") ? ("); emit_expr(ctx, hi); mb_puts(out, ") : (");
+            emit_expr(ctx, rv); mb_puts(out, ")))");
+            break;
         }
         if (((e->u.method_call.receiver->type >= RS_TY_I8 &&
               e->u.method_call.receiver->type <= RS_TY_USIZE) ||
@@ -677,6 +791,19 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
             }
             if (ml == 12 && memcmp(mn, "wrapping_sub", 12) == 0) {
                 mb_puts(out, "(("); emit_expr(ctx, rv); mb_puts(out, ") - ("); emit_expr(ctx, arg); mb_puts(out, "))"); break;
+            }
+            if (ml == 14 && memcmp(mn, "saturating_add", 14) == 0) {
+                mb_puts(out, "(("); emit_expr(ctx, rv); mb_puts(out, ") > (");
+                mb_puts(out, rv->type == RS_TY_U8 ? "255u" : (rv->type == RS_TY_U32 ? "0xffffffffu" : "0xffffffffffffffffull"));
+                mb_puts(out, " - ("); emit_expr(ctx, arg); mb_puts(out, ")) ? ");
+                mb_puts(out, rv->type == RS_TY_U8 ? "255u" : (rv->type == RS_TY_U32 ? "0xffffffffu" : "0xffffffffffffffffull"));
+                mb_puts(out, " : (("); emit_expr(ctx, rv); mb_puts(out, ") + ("); emit_expr(ctx, arg); mb_puts(out, ")))");
+                break;
+            }
+            if (ml == 14 && memcmp(mn, "saturating_sub", 14) == 0) {
+                mb_puts(out, "(("); emit_expr(ctx, rv); mb_puts(out, ") < ("); emit_expr(ctx, arg);
+                mb_puts(out, ") ? 0u : (("); emit_expr(ctx, rv); mb_puts(out, ") - ("); emit_expr(ctx, arg); mb_puts(out, ")))");
+                break;
             }
             if (ml == 12 && memcmp(mn, "wrapping_mul", 12) == 0) {
                 mb_puts(out, "(("); emit_expr(ctx, rv); mb_puts(out, ") * ("); emit_expr(ctx, arg); mb_puts(out, "))"); break;
