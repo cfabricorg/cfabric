@@ -2079,6 +2079,22 @@ static void emit_one_core_arm64(IPCore *core) {
             break;
         }
         case OP_UXTB: case OP_UXTH: case OP_UXTW: {
+            if (op == OP_UXTW && n->in0 != WIRE_NONE) {
+                const Node *src = &g_cf.nodes[n->in0];
+                bool already_u32 = (src->op == OP_UXTW || src->op == OP_UXTB || src->op == OP_UXTH);
+                if (!already_u32 && src->op == OP_AND && src->in1 != WIRE_NONE &&
+                    g_cf.nodes[src->in1].op == OP_CONST &&
+                    (uint64_t)g_cf.nodes[src->in1].imm <= 0xFFFFFFFFULL) {
+                    already_u32 = true;
+                }
+                if (already_u32) {
+                    uint32_t rn = load_int_op(n->in0, 8);
+                    uint32_t rd = dst_int_reg(n, 8);
+                    if (rd != rn) emit32(0xAA0003E0u | (rn << 16) | rd); /* mov xd, xn */
+                    store_int_dst(n, rd);
+                    break;
+                }
+            }
             uint32_t rn = load_int_op(n->in0, 8);
             uint32_t rd = dst_int_reg(n, 8);
             if (op == OP_UXTB)      emit32(0x53001C00u | (rn << 5) | rd);
