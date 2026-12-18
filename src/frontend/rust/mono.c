@@ -178,6 +178,9 @@ static RsExpr *clone_expr(RsArena *arena, const RsExpr *e) {
     case RS_EXPR_BORROW:
         d->u.borrow.expr = clone_expr(arena, e->u.borrow.expr);
         break;
+    case RS_EXPR_TRY:
+        d->u.try_expr.expr = clone_expr(arena, e->u.try_expr.expr);
+        break;
     default:
         break;
     }
@@ -377,6 +380,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
         break;
     case RS_EXPR_TUPLE_INDEX: mono_expr(ctx, e->u.tuple_index.base); break;
     case RS_EXPR_BORROW: mono_expr(ctx, e->u.borrow.expr); break;
+    case RS_EXPR_TRY: mono_expr(ctx, e->u.try_expr.expr); break;
     default: break;
     }
 }

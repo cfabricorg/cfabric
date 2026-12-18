@@ -405,6 +405,10 @@ static void dump_expr(const RsExpr *e, MicroBuf *out, int depth) {
     case RS_EXPR_BSTR:
         mb_printf(out, "b\"%.*s\"", (int)e->u.bstr_lit.len, e->u.bstr_lit.ptr);
         break;
+    case RS_EXPR_TRY:
+        dump_expr(e->u.try_expr.expr, out, depth);
+        mb_putc(out, '?');
+        break;
     }
 }
 

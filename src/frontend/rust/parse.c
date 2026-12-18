@@ -116,15 +116,94 @@ static void parse_block(RsParser *p, RsBlock *blk);
 static void push_fn(RsModule *mod, RsFn fn);
 
 typedef struct {
+    const char *name;
+    size_t len;
+    RsTypeKind type;
+    int struct_id;
+} RsParseLocal;
+
+static RsParseLocal s_parse_locals[128];
+static size_t s_parse_local_count = 0;
+
+static const RsParseLocal *find_parse_local(const char *name, size_t len) {
+    for (size_t i = s_parse_local_count; i > 0; i--) {
+        if (s_parse_locals[i - 1].len == len &&
+            memcmp(s_parse_locals[i - 1].name, name, len) == 0) {
+            return &s_parse_locals[i - 1];
+        }
+    }
+    return NULL;
+}
+
+typedef struct {
     const char *local_name;
     size_t local_len;
     const char *fn_name;
     size_t fn_len;
+    const char *cap_names[4];
+    size_t cap_lens[4];
+    size_t cap_count;
 } RsClosureAlias;
 
 static RsClosureAlias s_closures[64];
 static size_t s_closure_count = 0;
 static size_t s_closure_seq = 0;
+
+static void collect_captures(const RsExpr *e, const RsParam *params, size_t pcount,
+                             const char *cap_names[4], size_t cap_lens[4],
+                             RsTypeKind cap_types[4], int cap_sids[4], size_t *cap_count) {
+    if (!e || *cap_count >= 4) return;
+    switch (e->kind) {
+    case RS_EXPR_VAR: {
+        for (size_t i = 0; i < pcount; i++) {
+            if (params[i].name_len == e->u.var.len &&
+                memcmp(params[i].name, e->u.var.name, e->u.var.len) == 0) return;
+        }
+        for (size_t i = 0; i < *cap_count; i++) {
+            if (cap_lens[i] == e->u.var.len &&
+                memcmp(cap_names[i], e->u.var.name, e->u.var.len) == 0) return;
+        }
+        const RsParseLocal *pl = find_parse_local(e->u.var.name, e->u.var.len);
+        if (pl && *cap_count < 4) {
+            cap_names[*cap_count] = e->u.var.name;
+            cap_lens[*cap_count] = e->u.var.len;
+            cap_types[*cap_count] = pl->type;
+            cap_sids[*cap_count] = pl->struct_id;
+            (*cap_count)++;
+        }
+        break;
+    }
+    case RS_EXPR_UNARY: collect_captures(e->u.unary.operand, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count); break;
+    case RS_EXPR_BINARY:
+        collect_captures(e->u.binary.lhs, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+        collect_captures(e->u.binary.rhs, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+        break;
+    case RS_EXPR_CAST: collect_captures(e->u.cast.expr, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count); break;
+    case RS_EXPR_CALL:
+        for (size_t i = 0; i < e->u.call.args.count; i++)
+            collect_captures(e->u.call.args.items[i], params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+        break;
+    case RS_EXPR_FIELD: collect_captures(e->u.field.base, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count); break;
+    case RS_EXPR_INDEX:
+        collect_captures(e->u.index.base, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+        collect_captures(e->u.index.index, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+        break;
+    case RS_EXPR_TRY: collect_captures(e->u.try_expr.expr, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count); break;
+    default: break;
+    }
+}
+
+static void collect_captures_block(const RsBlock *blk, const RsParam *params, size_t pcount,
+                                   const char *cap_names[4], size_t cap_lens[4],
+                                   RsTypeKind cap_types[4], int cap_sids[4], size_t *cap_count) {
+    for (size_t i = 0; i < blk->count; i++) {
+        const RsStmt *s = blk->items[i];
+        if (s->kind == RS_STMT_LET) collect_captures(s->u.let_s.init, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+        else if (s->kind == RS_STMT_EXPR) collect_captures(s->u.expr, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+        else if (s->kind == RS_STMT_RETURN) collect_captures(s->u.ret_expr, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+    }
+    collect_captures(blk->tail, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+}
 
 static const RsClosureAlias *find_closure_alias(const char *name, size_t len) {
     for (size_t i = s_closure_count; i > 0; i--) {
@@ -184,26 +263,50 @@ static void parse_closure_let(RsParser *p, RsBlock *blk, RsTok let_tok,
     size_t mlen = (size_t)snprintf(mangled, 40, "_rs_closure_%zu", ++s_closure_seq);
     fn.name = mangled;
     fn.name_len = mlen;
-    fn.param_count = pcount;
-    if (pcount > 0) {
-        fn.params = (RsParam *)rs_alloc(&p->mod->arena, pcount * sizeof(RsParam));
-        memcpy(fn.params, tmp, pcount * sizeof(RsParam));
-    }
     fn.ret_type = ret_ty;
     fn.ret_struct_id = ret_sid;
     fn.span = let_tok.span;
+    const char *cap_names[4] = {0};
+    size_t cap_lens[4] = {0};
+    RsTypeKind cap_types[4] = {0};
+    int cap_sids[4] = {0};
+    size_t cap_count = 0;
     if (cur(p)->kind == RS_TOK_LBRACE) {
         parse_block(p, &fn.body);
     } else {
         fn.body.tail = parse_expr(p);
     }
     expect(p, RS_TOK_SEMI);
+    collect_captures_block(&fn.body, tmp, pcount, cap_names, cap_lens, cap_types, cap_sids, &cap_count);
+    for (size_t ci = 0; ci < cap_count && pcount < 16; ci++) {
+        tmp[pcount++] = (RsParam){
+            .name = cap_names[ci],
+            .name_len = cap_lens[ci],
+            .type = (cap_types[ci] == RS_TY_INFER) ? RS_TY_I64 : cap_types[ci],
+            .struct_id = cap_sids[ci],
+            .span = let_tok.span
+        };
+    }
+    fn.param_count = pcount;
+    if (pcount > 0) {
+        fn.params = (RsParam *)rs_alloc(&p->mod->arena, pcount * sizeof(RsParam));
+        memcpy(fn.params, tmp, pcount * sizeof(RsParam));
+    }
     push_fn(p->mod, fn);
 
     if (s_closure_count < 64) {
-        s_closures[s_closure_count++] = (RsClosureAlias){
-            var_name, var_len, mangled, mlen
-        };
+        RsClosureAlias ca;
+        memset(&ca, 0, sizeof(ca));
+        ca.local_name = var_name;
+        ca.local_len = var_len;
+        ca.fn_name = mangled;
+        ca.fn_len = mlen;
+        ca.cap_count = cap_count;
+        for (size_t ci = 0; ci < cap_count; ci++) {
+            ca.cap_names[ci] = cap_names[ci];
+            ca.cap_lens[ci] = cap_lens[ci];
+        }
+        s_closures[s_closure_count++] = ca;
     }
     (void)blk;
 }
@@ -438,6 +541,15 @@ static RsExpr *parse_primary(RsParser *p) {
                 }
             }
             expect(p, RS_TOK_RPAREN);
+            if (ca) {
+                for (size_t ci = 0; ci < ca->cap_count; ci++) {
+                    RsExpr *ce = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, tok.span);
+                    ce->u.var.name = ca->cap_names[ci];
+                    ce->u.var.len = ca->cap_lens[ci];
+                    ce->struct_id = -1;
+                    rs_expr_list_push(&p->mod->arena, &e->u.call.args, ce);
+                }
+            }
             return e;
         }
         if (cur(p)->kind == RS_TOK_LBRACE &&
@@ -536,6 +648,12 @@ static RsExpr *parse_postfix(RsParser *p) {
             ie->u.index.index = idx;
             ie->struct_id = -1;
             e = ie;
+        } else if (match(p, RS_TOK_QUESTION)) {
+            RsExpr *te = rs_new_expr(&p->mod->arena, RS_EXPR_TRY, cur(p)->span);
+            te->u.try_expr.expr = e;
+            te->u.try_expr.ok_variant = -1;
+            te->struct_id = -1;
+            e = te;
         } else {
             break;
         }
@@ -637,6 +755,7 @@ static bool tok_to_assign_op(RsTokKind kind, RsAssignOp *out) {
 }
 
 static void parse_block(RsParser *p, RsBlock *blk) {
+    size_t saved_locals = s_parse_local_count;
     expect(p, RS_TOK_LBRACE);
     memset(blk, 0, sizeof(*blk));
 
@@ -667,6 +786,12 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                 s->u.let_s.init = parse_expr(p);
             }
             expect(p, RS_TOK_SEMI);
+            if (s_parse_local_count < 128) {
+                s_parse_locals[s_parse_local_count++] = (RsParseLocal){
+                    s->u.let_s.name, s->u.let_s.name_len,
+                    s->u.let_s.type, s->u.let_s.struct_id
+                };
+            }
             rs_block_push(&p->mod->arena, blk, s);
             continue;
         }
@@ -677,6 +802,12 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                 s->u.ret_expr = parse_expr(p);
             }
             expect(p, RS_TOK_SEMI);
+            if (s_parse_local_count < 128) {
+                s_parse_locals[s_parse_local_count++] = (RsParseLocal){
+                    s->u.let_s.name, s->u.let_s.name_len,
+                    s->u.let_s.type, s->u.let_s.struct_id
+                };
+            }
             rs_block_push(&p->mod->arena, blk, s);
             continue;
         }
@@ -789,6 +920,12 @@ static void parse_block(RsParser *p, RsBlock *blk) {
             s->u.assign_s.op = aop;
             s->u.assign_s.value = parse_expr(p);
             expect(p, RS_TOK_SEMI);
+            if (s_parse_local_count < 128) {
+                s_parse_locals[s_parse_local_count++] = (RsParseLocal){
+                    s->u.let_s.name, s->u.let_s.name_len,
+                    s->u.let_s.type, s->u.let_s.struct_id
+                };
+            }
             rs_block_push(&p->mod->arena, blk, s);
             continue;
         }
@@ -807,6 +944,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
     }
 
     expect(p, RS_TOK_RBRACE);
+    s_parse_local_count = saved_locals;
 }
 
 static RsAttr *parse_attrs(RsParser *p) {
@@ -1222,7 +1360,15 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs,
     fn.ret_type_param_len = ret_tp_len;
     fn.attrs = attrs;
     fn.span = fn_tok.span;
+    size_t saved_locals = s_parse_local_count;
+    for (size_t i = 0; i < param_count && s_parse_local_count < 128; i++) {
+        s_parse_locals[s_parse_local_count++] = (RsParseLocal){
+            fn.params[i].name, fn.params[i].name_len,
+            fn.params[i].type, fn.params[i].struct_id
+        };
+    }
     parse_block(p, &fn.body);
+    s_parse_local_count = saved_locals;
     push_fn(p->mod, fn);
 }
 
@@ -1277,6 +1423,7 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
 void rs_parse_module(const char *src, RsModule *mod) {
     s_closure_count = 0;
     s_closure_seq = 0;
+    s_parse_local_count = 0;
     RsParser p;
     memset(&p, 0, sizeof(p));
     p.mod = mod;

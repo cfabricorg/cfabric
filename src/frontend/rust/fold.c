@@ -215,6 +215,9 @@ static RsExpr *fold_expr(RsFoldCtx *ctx, RsExpr *e) {
     case RS_EXPR_BORROW:
         e->u.borrow.expr = fold_expr(ctx, e->u.borrow.expr);
         return e;
+    case RS_EXPR_TRY:
+        e->u.try_expr.expr = fold_expr(ctx, e->u.try_expr.expr);
+        return e;
     default:
         return e;
     }

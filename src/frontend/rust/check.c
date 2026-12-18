@@ -477,6 +477,41 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         e->elem_struct_id = -1;
         e->struct_id = rs_intern_slice((RsModule *)ctx->mod, RS_TY_U8, -1);
         break;
+    case RS_EXPR_TRY: {
+        check_expr(ctx, e->u.try_expr.expr);
+        if (e->u.try_expr.expr->type != RS_TY_ENUM ||
+            e->u.try_expr.expr->struct_id < 0 ||
+            (size_t)e->u.try_expr.expr->struct_id >= ctx->mod->enum_count) {
+            cf_micro_diag_error_at(e->span.line, e->span.col,
+                                   "'?' requires a tagged enum value");
+        }
+        int eid = e->u.try_expr.expr->struct_id;
+        const RsEnumDef *ed = &ctx->mod->enums[eid];
+        int ok_vid = -1;
+        for (size_t i = 0; i < ed->variant_count; i++) {
+            const RsEnumVariant *ev = &ed->variants[i];
+            if (ev->has_payload &&
+                ((ev->name_len == 4 && memcmp(ev->name, "Some", 4) == 0) ||
+                 (ev->name_len == 2 && memcmp(ev->name, "Ok", 2) == 0))) {
+                ok_vid = (int)i;
+                break;
+            }
+        }
+        if (ok_vid < 0) {
+            for (size_t i = 0; i < ed->variant_count; i++) {
+                if (ed->variants[i].has_payload) { ok_vid = (int)i; break; }
+            }
+        }
+        if (ok_vid < 0) {
+            cf_micro_diag_error_at(e->span.line, e->span.col,
+                                   "enum '%.*s' has no payload variant for '?'",
+                                   (int)ed->name_len, ed->name);
+        }
+        e->u.try_expr.ok_variant = ok_vid;
+        e->type = ed->variants[ok_vid].payload_type;
+        e->struct_id = ed->variants[ok_vid].payload_struct_id;
+        break;
+    }
     }
 }
 

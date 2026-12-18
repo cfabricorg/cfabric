@@ -239,6 +239,9 @@ static void borrow_expr(RsBorrowCtx *ctx, const RsExpr *e, bool consume) {
     case RS_EXPR_BORROW:
         borrow_expr(ctx, e->u.borrow.expr, false);
         break;
+    case RS_EXPR_TRY:
+        borrow_expr(ctx, e->u.try_expr.expr, true);
+        break;
     }
 }
 

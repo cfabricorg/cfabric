@@ -551,6 +551,33 @@ def test_tier5_roadmap():
         expect_out="42",
     )
 
+    # Capturing closures + '?' early-return propagation on tagged enums
+    run_rs(
+        """
+        enum OptI32 { None, Some(i32) }
+        fn checked_add(a: OptI32, b: OptI32) -> OptI32 {
+            let x: i32 = a?;
+            let y: i32 = b?;
+            OptI32::Some(x + y)
+        }
+        fn unwrap_or(o: OptI32, d: i32) -> i32 {
+            match o {
+                OptI32::Some(v) => v,
+                OptI32::None => d,
+            }
+        }
+        fn main() -> i32 {
+            let bias: i32 = 2;
+            let add_bias = |v: i32| -> i32 { v + bias };
+            let r1: OptI32 = checked_add(OptI32::Some(10), OptI32::Some(30));
+            let r2: OptI32 = checked_add(OptI32::Some(10), OptI32::None);
+            println!("{}", add_bias(unwrap_or(r1, 0)) + unwrap_or(r2, 0));
+            0
+        }
+        """,
+        expect_out="42",
+    )
+
 
 def main():
     test_examples()

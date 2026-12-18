@@ -535,6 +535,10 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
                   (int)e->u.bstr_lit.len, e->u.bstr_lit.ptr,
                   e->u.bstr_lit.byte_len);
         break;
+    case RS_EXPR_TRY:
+        /* Handled directly in RS_STMT_LET; fallback emits inner expr. */
+        emit_expr(ctx, e->u.try_expr.expr);
+        break;
     }
 }
 
@@ -573,14 +577,34 @@ static void emit_stmt(RsEmitCtx *ctx, const RsStmt *s, int depth) {
                      s->u.let_s.name);
             out_name = name_buf;
         }
-        if (ty == RS_TY_ARRAY) {
-            emit_type_c(ctx->mod, out, s->u.let_s.elem_type, s->u.let_s.elem_struct_id);
-            mb_printf(out, " %s[%zu]", out_name, s->u.let_s.array_len);
-        } else {
-            emit_type_c(ctx->mod, out, ty, s->u.let_s.struct_id);
-            mb_printf(out, " %s", out_name);
+        if (!(s->u.let_s.init && s->u.let_s.init->kind == RS_EXPR_TRY)) {
+            if (ty == RS_TY_ARRAY) {
+                emit_type_c(ctx->mod, out, s->u.let_s.elem_type, s->u.let_s.elem_struct_id);
+                mb_printf(out, " %s[%zu]", out_name, s->u.let_s.array_len);
+            } else {
+                emit_type_c(ctx->mod, out, ty, s->u.let_s.struct_id);
+                mb_printf(out, " %s", out_name);
+            }
         }
-        if (s->u.let_s.init && s->u.let_s.init->kind == RS_EXPR_STRUCT_LIT &&
+        if (s->u.let_s.init && s->u.let_s.init->kind == RS_EXPR_TRY) {
+            const RsExpr *te = s->u.let_s.init;
+            const RsExpr *inner = te->u.try_expr.expr;
+            int eid = inner->struct_id;
+            const RsEnumDef *ed = &ctx->mod->enums[eid];
+            const RsEnumVariant *ev = &ed->variants[te->u.try_expr.ok_variant];
+            size_t tid = ++ctx->shadow_seq;
+            mb_printf(out, "%.*s _rs_try_%zu = ", (int)ed->name_len, ed->name, tid);
+            emit_expr(ctx, inner);
+            mb_puts(out, ";\n");
+            emit_indent(out, depth);
+            mb_printf(out, "if (_rs_try_%zu.tag != %.*s_%.*s) return _rs_try_%zu;\n",
+                      tid, (int)ed->name_len, ed->name,
+                      (int)ev->name_len, ev->name, tid);
+            emit_indent(out, depth);
+            emit_type_c(ctx->mod, out, ty, s->u.let_s.struct_id);
+            mb_printf(out, " %s = _rs_try_%zu.data.%.*s;\n",
+                      out_name, tid, (int)ev->name_len, ev->name);
+        } else if (s->u.let_s.init && s->u.let_s.init->kind == RS_EXPR_STRUCT_LIT &&
             !struct_lit_has_array(s->u.let_s.init)) {
             const RsExpr *lit = s->u.let_s.init;
             mb_puts(out, ";\n");
