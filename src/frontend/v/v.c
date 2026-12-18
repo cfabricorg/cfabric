@@ -527,6 +527,9 @@ static bool tuple_type(VType type) { return record_type(type) && record_of(type)
 static bool sum_type(VType type) {
     return record_type(type) && record_of(type)->is_sum && !record_of(type)->is_option;
 }
+static bool variant_destination(VType type) {
+    return record_type(type) && (record_of(type)->is_sum || record_of(type)->is_interface);
+}
 static bool embeds_error(VType type) {
     if (!record_type(type)) return false;
     const VRecord *record = record_of(type);
@@ -2466,7 +2469,7 @@ static VValue typed_expression(VParser *p, int min_prec, VType expected) {
     p->expected_enum = enum_type(payload) ? payload : VT_VOID;
     VType base = numeric_base(expected);
     p->expected_integer = wide_integer(base) ? base : VT_VOID;
-    p->expected_branch = tuple_type(expected) || option_type(expected) ? expected : VT_VOID;
+    p->expected_branch = tuple_type(expected) || variant_destination(expected) ? expected : VT_VOID;
     p->expected_branch_depth = p->depth + 1;
     VValue value = expression(p, min_prec);
     p->expected_enum = before;
@@ -3401,7 +3404,7 @@ static void store_join_value(VParser *p, VJoin *join, VValue value, int at) {
             node->flags = FLAG_PURE | (number >= 0 ? FLAG_NONNEG : 0);
             join->pending_enum = entry.previous;
         }
-        if (option_type(join->expected)) value = coerce(p, join->expected, value, at, false);
+        if (variant_destination(join->expected)) value = coerce(p, join->expected, value, at, false);
         join->type = value.type;
         if (record_type(value.type)) {
             const VRecord *record = record_of(value.type);
@@ -5629,7 +5632,7 @@ static VValue operand(VParser *p) {
     }
     if (kind(p) == '(') {
         VType expected = p->expected_branch_depth == p->depth ? p->expected_branch : VT_VOID;
-        if (option_type(expected)) {
+        if (variant_destination(expected)) {
             VLexer after = p->lex;
             if (v_skip_group(&after, '(') && !ends_expression(after.token.kind)) expected = VT_VOID;
         }
@@ -9452,7 +9455,7 @@ static VValue branch_expression(VParser *p, const VJoin *join, int at) {
     if (join->fallback_payload) return tuple_expression(p, join->fallback_payload, at);
     VType expected = tuple_type(join->type) ? join->type : join->expected;
     if (tuple_type(expected)) return tuple_expression(p, expected, at);
-    if (option_type(expected)) return typed_expression(p, 1, expected);
+    if (variant_destination(expected)) return typed_expression(p, 1, expected);
     if (enum_type(join->type)) return typed_expression(p, 1, join->type);
     VValue items[V_MAX_TUPLE_ITEMS];
     VType types[V_MAX_TUPLE_ITEMS];

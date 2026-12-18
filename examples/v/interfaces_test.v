@@ -36,7 +36,16 @@ fn retain_context(context Context) ContextSlot {
 	return ContextSlot{data: context}
 }
 
+fn choose_context(flag bool) Context {
+	return match flag {
+		true { 42 }
+		false { 'empty' }
+	}
+}
+
 fn test_empty_interface() {
+	assert choose_context(true) is int
+	assert choose_context(false) is string
 	slot := retain_context(42)
 	value := slot.data or { panic('missing context') }
 	assert value is int && value !is string

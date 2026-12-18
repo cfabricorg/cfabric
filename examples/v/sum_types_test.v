@@ -20,6 +20,10 @@ fn wrap_field[T](value T) FieldValue[T] {
 	return FieldValue[T](value)
 }
 
+fn choose_field(value int) FieldValue[int] {
+	return if value > 0 { value } else { 'empty' }
+}
+
 fn test_generic_sum_variants() {
 	count := CountField(wrap_field(7))
 	assert count is int && count as int == 7
@@ -27,6 +31,8 @@ fn test_generic_sum_variants() {
 	assert label is string && label as string == 'label'
 	enabled := wrap_field(true)
 	assert enabled is bool && enabled as bool
+	assert choose_field(2) == FieldValue[int](2)
+	assert choose_field(0) == FieldValue[int]('empty')
 }
 
 const compact_model = SeparatorModel(SeparatorPreset.compact)
