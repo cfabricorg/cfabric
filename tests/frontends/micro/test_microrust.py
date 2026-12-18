@@ -1070,6 +1070,28 @@ def test_tier16_mut_slices():
     )
 
 
+def test_tier17_const_generics():
+    # const generics on structs: FixedBuf<T, const N: usize> { data: [T; N] }
+    run_rs(
+        """
+        struct FixedBuf<T, const N: usize> {
+            data: [T; N],
+            len: usize,
+        }
+        fn main() -> i32 {
+            let mut b: FixedBuf<i32, 4> = FixedBuf::<i32, 4> { data: [10, 12, 20, 0], len: 3 };
+            let mut sum: i32 = 0;
+            for i in 0..b.len {
+                sum += b.data[i];
+            }
+            println!("{}", sum);
+            0
+        }
+        """,
+        expect_out="42",
+    )
+
+
 def main():
     test_examples()
     test_core_language()
@@ -1085,9 +1107,10 @@ def main():
     test_tier14_features()
     test_tier15_features()
     test_tier16_mut_slices()
+    test_tier17_const_generics()
     test_diagnostics()
     test_verilog()
-    print("microrust/rust Tiers 1-16: all tests passed")
+    print("microrust/rust Tiers 1-17: all tests passed")
 
 
 if __name__ == "__main__":

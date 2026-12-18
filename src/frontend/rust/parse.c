@@ -61,7 +61,8 @@ static int mangle_type_suffix(const RsModule *mod, char *buf, size_t cap,
     return snprintf(buf, cap, "__%s", rs_type_name(ty));
 }
 
-static size_t parse_type_arg_list(RsParser *p, RsTypeKind out_types[4], int out_sids[4]) {
+static size_t parse_type_arg_list(RsParser *p, RsTypeKind out_types[4],
+                                  int out_sids[4], size_t out_consts[4]) {
     expect(p, RS_TOK_LT);
     size_t count = 0;
     while (cur(p)->kind != RS_TOK_GT && cur(p)->kind != RS_TOK_EOF) {
@@ -70,7 +71,14 @@ static size_t parse_type_arg_list(RsParser *p, RsTypeKind out_types[4], int out_
                                    "too many generic type arguments (max 4)");
         }
         out_sids[count] = -1;
-        out_types[count] = parse_type_full(p, &out_sids[count], NULL, NULL, NULL);
+        if (out_consts) out_consts[count] = 0;
+        if (cur(p)->kind == RS_TOK_INT) {
+            if (out_consts) out_consts[count] = (size_t)cur(p)->int_val;
+            out_types[count] = RS_TY_USIZE;
+            advance(p);
+        } else {
+            out_types[count] = parse_type_full(p, &out_sids[count], NULL, NULL, NULL);
+        }
         count++;
         if (!match(p, RS_TOK_COMMA)) break;
     }
@@ -80,6 +88,7 @@ static size_t parse_type_arg_list(RsParser *p, RsTypeKind out_types[4], int out_
 
 static int instantiate_generic_struct(RsModule *mod, int tpl_sid,
                                       const RsTypeKind *args, const int *arg_sids,
+                                      const size_t *const_args,
                                       size_t arg_count, RsSpan span) {
     const RsStructDef *tpl = &mod->structs[tpl_sid];
     if (arg_count != tpl->type_param_count) {
@@ -91,7 +100,12 @@ static int instantiate_generic_struct(RsModule *mod, int tpl_sid,
     char buf[256];
     int n = snprintf(buf, sizeof(buf), "%.*s", (int)tpl->name_len, tpl->name);
     for (size_t i = 0; i < arg_count && n < (int)sizeof(buf) - 16; i++) {
-        n += mangle_type_suffix(mod, buf + n, sizeof(buf) - (size_t)n, args[i], arg_sids[i]);
+        if (tpl->type_params[i].is_const) {
+            n += snprintf(buf + n, sizeof(buf) - (size_t)n, "__%zu",
+                          const_args ? const_args[i] : 0);
+        } else {
+            n += mangle_type_suffix(mod, buf + n, sizeof(buf) - (size_t)n, args[i], arg_sids[i]);
+        }
     }
     size_t mlen = (size_t)n;
     int existing = rs_find_struct(mod, buf, mlen);
@@ -112,13 +126,41 @@ static int instantiate_generic_struct(RsModule *mod, int tpl_sid,
             inst.fields[i] = tpl->fields[i];
             if (tpl->fields[i].type_param) {
                 for (size_t k = 0; k < tpl->type_param_count; k++) {
-                    if (tpl->type_params[k].len == tpl->fields[i].type_param_len &&
+                    if (!tpl->type_params[k].is_const &&
+                        tpl->type_params[k].len == tpl->fields[i].type_param_len &&
                         memcmp(tpl->type_params[k].name, tpl->fields[i].type_param,
                                tpl->fields[i].type_param_len) == 0) {
                         inst.fields[i].type = args[k];
                         inst.fields[i].struct_id = arg_sids[k];
                         inst.fields[i].type_param = NULL;
                         inst.fields[i].type_param_len = 0;
+                        break;
+                    }
+                }
+            }
+            if (tpl->fields[i].elem_type_param) {
+                for (size_t k = 0; k < tpl->type_param_count; k++) {
+                    if (!tpl->type_params[k].is_const &&
+                        tpl->type_params[k].len == tpl->fields[i].elem_type_param_len &&
+                        memcmp(tpl->type_params[k].name, tpl->fields[i].elem_type_param,
+                               tpl->fields[i].elem_type_param_len) == 0) {
+                        inst.fields[i].elem_type = args[k];
+                        inst.fields[i].elem_struct_id = arg_sids[k];
+                        inst.fields[i].elem_type_param = NULL;
+                        inst.fields[i].elem_type_param_len = 0;
+                        break;
+                    }
+                }
+            }
+            if (tpl->fields[i].array_len_param) {
+                for (size_t k = 0; k < tpl->type_param_count; k++) {
+                    if (tpl->type_params[k].is_const &&
+                        tpl->type_params[k].len == tpl->fields[i].array_len_param_len &&
+                        memcmp(tpl->type_params[k].name, tpl->fields[i].array_len_param,
+                               tpl->fields[i].array_len_param_len) == 0) {
+                        inst.fields[i].array_len = const_args ? const_args[k] : 0;
+                        inst.fields[i].array_len_param = NULL;
+                        inst.fields[i].array_len_param_len = 0;
                         break;
                     }
                 }
@@ -261,8 +303,9 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
         if (p->mod->structs[sid].type_param_count > 0) {
             RsTypeKind args[4];
             int arg_sids[4];
-            size_t ac = parse_type_arg_list(p, args, arg_sids);
-            sid = instantiate_generic_struct(p->mod, sid, args, arg_sids, ac, id.span);
+            size_t const_args[4] = {0};
+            size_t ac = parse_type_arg_list(p, args, arg_sids, const_args);
+            sid = instantiate_generic_struct(p->mod, sid, args, arg_sids, const_args, ac, id.span);
         }
         if (out_struct_id) *out_struct_id = sid;
         return RS_TY_STRUCT;
@@ -272,7 +315,7 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
         if (p->mod->enums[eid].type_param_count > 0) {
             RsTypeKind args[4];
             int arg_sids[4];
-            size_t ac = parse_type_arg_list(p, args, arg_sids);
+            size_t ac = parse_type_arg_list(p, args, arg_sids, NULL);
             eid = instantiate_generic_enum(p->mod, eid, args, arg_sids, ac, id.span);
         }
         if (out_struct_id) *out_struct_id = eid;
@@ -746,11 +789,12 @@ static RsExpr *parse_primary(RsParser *p) {
             if (cur(p)->kind == RS_TOK_LT) {
                 RsTypeKind args[4];
                 int arg_sids[4];
-                size_t ac = parse_type_arg_list(p, args, arg_sids);
+                size_t const_args[4] = {0};
+                size_t ac = parse_type_arg_list(p, args, arg_sids, const_args);
                 int gsid = rs_find_struct(p->mod, tname, tlen);
                 int geid = rs_find_enum(p->mod, tname, tlen);
                 if (gsid >= 0 && p->mod->structs[gsid].type_param_count > 0) {
-                    int sid = instantiate_generic_struct(p->mod, gsid, args, arg_sids, ac, tok.span);
+                    int sid = instantiate_generic_struct(p->mod, gsid, args, arg_sids, const_args, ac, tok.span);
                     tname = p->mod->structs[sid].name;
                     tlen = p->mod->structs[sid].name_len;
                     if (cur(p)->kind == RS_TOK_LBRACE) {
@@ -1220,7 +1264,7 @@ static RsExpr *parse_let_pat_path(RsParser *p, const char **out_bind, size_t *ou
     if (cur(p)->kind == RS_TOK_LT) {
         RsTypeKind args[4];
         int arg_sids[4];
-        size_t ac = parse_type_arg_list(p, args, arg_sids);
+        size_t ac = parse_type_arg_list(p, args, arg_sids, NULL);
         int geid = rs_find_enum(p->mod, tname, tlen);
         if (geid >= 0 && p->mod->enums[geid].type_param_count > 0) {
             int eid = instantiate_generic_enum(p->mod, geid, args, arg_sids, ac, id.span);
@@ -1784,9 +1828,19 @@ static size_t parse_type_param_list(RsParser *p, RsTypeParam out[4]) {
             cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
                                    "too many generic type parameters (max 4)");
         }
-        RsTok tp = expect(p, RS_TOK_ID);
-        out[count].name = tp.text;
-        out[count].len = tp.text_len;
+        memset(&out[count], 0, sizeof(out[count]));
+        if (match(p, RS_TOK_CONST)) {
+            RsTok np = expect(p, RS_TOK_ID);
+            expect(p, RS_TOK_COLON);
+            (void)parse_type(p, NULL);
+            out[count].name = np.text;
+            out[count].len = np.text_len;
+            out[count].is_const = true;
+        } else {
+            RsTok tp = expect(p, RS_TOK_ID);
+            out[count].name = tp.text;
+            out[count].len = tp.text_len;
+        }
         count++;
         if (!match(p, RS_TOK_COMMA)) break;
     }
@@ -1794,10 +1848,20 @@ static size_t parse_type_param_list(RsParser *p, RsTypeParam out[4]) {
     return count;
 }
 
+static bool is_const_param_name(const RsTypeParam *tps, size_t tp_count,
+                                const char *name, size_t len) {
+    for (size_t i = 0; i < tp_count; i++) {
+        if (tps[i].is_const && tps[i].len == len && memcmp(tps[i].name, name, len) == 0)
+            return true;
+    }
+    return false;
+}
+
 static bool is_type_param_name(const RsTypeParam *tps, size_t tp_count,
                                const char *name, size_t len) {
     for (size_t i = 0; i < tp_count; i++) {
-        if (tps[i].len == len && memcmp(tps[i].name, name, len) == 0) return true;
+        if (!tps[i].is_const && tps[i].len == len && memcmp(tps[i].name, name, len) == 0)
+            return true;
     }
     return false;
 }
@@ -1824,9 +1888,35 @@ static void parse_struct(RsParser *p) {
         size_t falen = 0;
         const char *ftp = NULL;
         size_t ftp_len = 0;
+        const char *fetp = NULL;
+        size_t fetp_len = 0;
+        const char *falp = NULL;
+        size_t falp_len = 0;
         RsTypeKind fty = RS_TY_INFER;
-        if (cur(p)->kind == RS_TOK_ID &&
-            is_type_param_name(tps, tp_count, cur(p)->text, cur(p)->text_len)) {
+        if (cur(p)->kind == RS_TOK_LBRACKET && tp_count > 0) {
+            advance(p);
+            fty = RS_TY_ARRAY;
+            if (cur(p)->kind == RS_TOK_ID &&
+                is_type_param_name(tps, tp_count, cur(p)->text, cur(p)->text_len)) {
+                fetp = cur(p)->text;
+                fetp_len = cur(p)->text_len;
+                advance(p);
+            } else {
+                fety = parse_type(p, &fesid);
+            }
+            expect(p, RS_TOK_SEMI);
+            if (cur(p)->kind == RS_TOK_ID &&
+                is_const_param_name(tps, tp_count, cur(p)->text, cur(p)->text_len)) {
+                falp = cur(p)->text;
+                falp_len = cur(p)->text_len;
+                advance(p);
+            } else {
+                RsTok len_tok = expect(p, RS_TOK_INT);
+                falen = (size_t)len_tok.int_val;
+            }
+            expect(p, RS_TOK_RBRACKET);
+        } else if (cur(p)->kind == RS_TOK_ID &&
+                   is_type_param_name(tps, tp_count, cur(p)->text, cur(p)->text_len)) {
             ftp = cur(p)->text;
             ftp_len = cur(p)->text_len;
             advance(p);
@@ -1841,6 +1931,10 @@ static void parse_struct(RsParser *p) {
             .elem_type = fety,
             .elem_struct_id = fesid,
             .array_len = falen,
+            .array_len_param = falp,
+            .array_len_param_len = falp_len,
+            .elem_type_param = fetp,
+            .elem_type_param_len = fetp_len,
             .type_param = ftp,
             .type_param_len = ftp_len,
             .span = fname.span
@@ -2037,11 +2131,12 @@ static void parse_impl(RsParser *p) {
     if (cur(p)->kind == RS_TOK_LT) {
         RsTypeKind args[4];
         int arg_sids[4];
-        size_t ac = parse_type_arg_list(p, args, arg_sids);
+        size_t const_args[4] = {0};
+        size_t ac = parse_type_arg_list(p, args, arg_sids, const_args);
         int gsid = rs_find_struct(p->mod, tname_ptr, tname_len);
         int geid = rs_find_enum(p->mod, tname_ptr, tname_len);
         if (gsid >= 0 && p->mod->structs[gsid].type_param_count > 0) {
-            int sid = instantiate_generic_struct(p->mod, gsid, args, arg_sids, ac, itok.span);
+            int sid = instantiate_generic_struct(p->mod, gsid, args, arg_sids, const_args, ac, itok.span);
             tname_ptr = p->mod->structs[sid].name;
             tname_len = p->mod->structs[sid].name_len;
         } else if (geid >= 0 && p->mod->enums[geid].type_param_count > 0) {
@@ -2108,7 +2203,7 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs,
                 tb = btok.text;
                 tb_len = btok.text_len;
             }
-            tps[tp_count++] = (RsTypeParam){ tp.text, tp.text_len, tb, tb_len };
+            tps[tp_count++] = (RsTypeParam){ tp.text, tp.text_len, tb, tb_len, false };
             if (!match(p, RS_TOK_COMMA)) break;
         }
         expect(p, RS_TOK_GT);
@@ -2380,7 +2475,7 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
         memset(&opt, 0, sizeof(opt));
         opt.name = "Option";
         opt.name_len = 6;
-        opt.type_params[0] = (RsTypeParam){ "T", 1, NULL, 0 };
+        opt.type_params[0] = (RsTypeParam){ "T", 1, NULL, 0, false };
         opt.type_param_count = 1;
         opt.has_any_payload = true;
         opt.variant_count = 2;
@@ -2397,8 +2492,8 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
         memset(&res, 0, sizeof(res));
         res.name = "Result";
         res.name_len = 6;
-        res.type_params[0] = (RsTypeParam){ "T", 1, NULL, 0 };
-        res.type_params[1] = (RsTypeParam){ "E", 1, NULL, 0 };
+        res.type_params[0] = (RsTypeParam){ "T", 1, NULL, 0, false };
+        res.type_params[1] = (RsTypeParam){ "E", 1, NULL, 0, false };
         res.type_param_count = 2;
         res.has_any_payload = true;
         res.variant_count = 2;

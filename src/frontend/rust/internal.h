@@ -439,6 +439,7 @@ typedef struct {
     size_t len;
     const char *trait_bound;
     size_t trait_bound_len;
+    bool is_const;
 } RsTypeParam;
 
 typedef struct {
@@ -474,6 +475,10 @@ typedef struct {
     RsTypeKind elem_type;
     int elem_struct_id;
     size_t array_len;
+    const char *array_len_param;
+    size_t array_len_param_len;
+    const char *elem_type_param;
+    size_t elem_type_param_len;
     const char *type_param;
     size_t type_param_len;
     RsSpan span;
