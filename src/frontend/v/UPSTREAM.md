@@ -486,7 +486,7 @@ This prints `b`, `b`, `a`, `a`. CFabric follows the observed order.
 
 ## A C compiler error can trigger an outbound bug report
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/34900**
+**Fixed in https://github.com/vlang/v/pull/34900**
 
 Reference V 0.5.3 (`3845720`) invoked `v bug-report-send` after a
 local C diagnostic while building a VTK C consumer. The connection
@@ -660,6 +660,8 @@ expression can also return a reference that stays valid in the caller.
 
 ## Borrowed strings and owned clones share the same type
 
+**Upstream documentation proposed in https://github.com/vlang/v/pull/34917**
+
 Reference V 0.5.3 (`3845720`) on macOS ARM64 compiles this program with
 `v -cc clang -gc none`. It aborts when `free()` tries to release the stack
 buffer.
@@ -713,7 +715,7 @@ no spare byte for the terminator.
 
 ## A `filter` callback factory can reference an out-of-scope `it`
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/34899**
+**Fixed in https://github.com/vlang/v/pull/34899**
 
 Reference V 0.5.3 (`3845720`) on macOS ARM64 accepts this call in the
 checker. With `V_C_ERROR_BUG_REPORT_DISABLED=1 v -cc clang -gc none run main.v`,
@@ -780,6 +782,8 @@ CFabric formats the signed `int` backing value consistently with either
 spelling.
 
 ## `\e` decodes differently in strings and runes
+
+**Upstream documentation proposed in https://github.com/vlang/v/pull/34919**
 
 On macOS ARM64, reference V 0.5.3 (`3845720`) preserves the two bytes of
 `'\e'` in both the C and native backends. The rune literal decodes to
@@ -984,6 +988,8 @@ descriptor is invalid. The test reuses the terminal's existing settings.
 
 ## Compile-time `is` and `$match` can ignore `.pointee_type`
 
+**Upstream fix proposed in https://github.com/vlang/v/pull/34922**
+
 On V 0.5.3 (`3845720`) with `-cc clang -gc none`, the type accessor below
 prints `true` and the compile-time condition prints `false`.
 
@@ -1008,6 +1014,8 @@ fn main() {
 CFabric selects the same pointee type in both compile-time constructs.
 
 ## A plus flag silently changes hexadecimal interpolation to decimal
+
+**Upstream fix proposed in https://github.com/vlang/v/pull/34916**
 
 V 0.5.3 (`3845720`) with `-cc clang -gc none` prints `[42]` for
 `'[${value:+6x}]'` with `value := 42`. It accepts the format and drops
@@ -1099,7 +1107,7 @@ accepts it and preserves the width and padding behavior.
 
 ## Flag enum reflection changes the comparison for bit 31
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/34895**
+**Fixed in https://github.com/vlang/v/pull/34895**
 
 V 0.5.3 (`3845720`) with Clang on macOS ARM64 prints `2147483648`
 twice and then `false`. CFabric prints the same numbers and `true`.
@@ -1127,6 +1135,8 @@ In the generated C comparison, V casts the reflected value to signed
 CFabric compares both values in the enum's unsigned representation.
 
 ## Result propagation into an option-returning test loses the error message
+
+**Upstream fix proposed in https://github.com/vlang/v/pull/34924**
 
 Reference V 0.5.3 (`54228a4`) on macOS ARM64 accepts this file as
 `propagation_test.v` and reports `failed propagation with error: none`
@@ -1207,6 +1217,8 @@ accepts the multiline form, prints the dumped value, and evaluates the
 comparison.
 
 ## Imports of same-named sibling modules can resolve to the same module
+
+**Upstream fix proposed in https://github.com/vlang/v/pull/34923**
 
 Reference V 0.5.3 (`54228a4` and `70be23c`) on macOS ARM64 prints `11` twice
 with `v -gc none -cc clang run main.v` in the project below. CFabric prints
@@ -1311,6 +1323,8 @@ type in both callback forms.
 
 ## Assigning a field through a missing outer map key discards the update
 
+**Upstream documentation proposed in https://github.com/vlang/v/pull/34920**
+
 Reference V 0.5.3 (`54228a4` and `d630812`) on macOS ARM64 prints `0`
 then `1` with `v -gc none -cc clang run main.v`.
 
@@ -1357,7 +1371,7 @@ CFabric prints `3` for both forms.
 
 ## A plus sign changes binary interpolation to decimal
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/34896**
+**Fixed in https://github.com/vlang/v/pull/34896**
 
 Reference V 0.5.3 (`54228a4` and `d630812`) on macOS ARM64 prints
 `101010`, `42`, and `42` with `v -gc none -cc clang run main.v`.
@@ -1433,7 +1447,7 @@ the loop counter in both locations, and the assertion passes.
 
 ## Fixed-array match cases are evaluated past the first match
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/34897**
+**Fixed in https://github.com/vlang/v/pull/34897**
 
 Reference V 0.5.3 (`54228a4` and `d630812`) on macOS ARM64 prints
 `1234` with `v -nocache -gc none -cc clang run main.v`.
@@ -1513,6 +1527,8 @@ follows this distinction for compatibility.
 
 ## Casting a returned map reference can leave it on the stack
 
+**Upstream fix proposed in https://github.com/vlang/v/pull/34925**
+
 Reference V 0.5.3 (`54228a4` and `d630812`) on macOS ARM64 segfaults
 with `v -nocache -gc none -cc clang run main.v`.
 
@@ -1538,7 +1554,7 @@ program prints `5`. CFabric retains the map for both return forms.
 
 ## A fixed-array initializer inside sizeof runs at runtime
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/34894**
+**Fixed in https://github.com/vlang/v/pull/34894**
 
 Reference V 0.5.3 (`54228a4` and `d630812`) on macOS ARM64 prints
 `4` and `1` with `v -nocache -gc none -cc clang run main.v`.
@@ -1653,7 +1669,7 @@ the ARM64 backend also fails on the assertion that indexes the result of
 
 ## Reversing an unsigned loop comparison bypasses its overflow guard
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/34893**
+**Fixed in https://github.com/vlang/v/pull/34893**
 
 Reference V `7db554fe71` on macOS ARM64 prints `254`, `255`, and `0`
 with both `v -gc none -cc clang run main.v` and
@@ -1678,6 +1694,8 @@ fn main() {
 The explicit break limits the output if the counter wraps.
 
 ## The ARM64 backend overflows its stack on a recursive interface field
+
+**Upstream fix proposed in https://github.com/vlang/v/pull/34914**
 
 Reference V `0ec6ccb98a` on macOS ARM64 fails during compilation with
 `v -gc none -b arm64 run main.v`. The compiler reports a stack overflow
@@ -1704,6 +1722,8 @@ Both `v -gc none -cc clang run main.v` and CFabric print `true`. The
 optional reference is empty, so this program never follows a link.
 
 ## The ARM64 backend prints a spurious number for a successful void option
+
+**Upstream fix proposed in https://github.com/vlang/v/pull/34915**
 
 Reference V `0ec6ccb98a` on macOS ARM64 prints `Option(4294967297)` with
 `v -gc none -b arm64 run main.v`. Both `v -gc none -cc clang run main.v`
