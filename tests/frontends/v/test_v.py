@@ -2182,6 +2182,8 @@ fn main() {
         ("_ = unsafe { tos(nil, 0) }", "nil V string buffer"),
         ("mut bytes := [u8(65)]!\n_ = unsafe { tos(&bytes[0], 2) }", "V string length exceeds buffer size"),
         ("_ = unsafe { memdup_noscan(nil, 1) }", "nil memory copy source"),
+        ("_ = unsafe { memdup(nil, 1) }", "nil memory copy source"),
+        ("_ = memdup(voidptr(0), 0)", "memdup requires unsafe"),
         ("bytes := [u8(65)]\n_ = unsafe { memdup_noscan(bytes.data, 2) }", "memory copy length exceeds buffer size"),
         ("bytes := [u8(65)]\n_ = vmemset(bytes.data, 0, 1)", "vmemset requires unsafe"),
         ("bytes := [u8(65)]\n_ = unsafe { vmemset(bytes.data, 0, 2) }", "memory fill length exceeds buffer size"),

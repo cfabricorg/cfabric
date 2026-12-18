@@ -726,7 +726,7 @@ frontend. For example, reference V accepts pointer equality with integer
 zero, so `Builder.free` can retain its original null check.
 
 Unsafe `malloc_noscan` calls return raw, caller-owned buffers through the C
-allocator. `memdup_noscan` copies bytes into a buffer with the same ownership
+allocator. `memdup` and `memdup_noscan` copy bytes into a buffer with the same ownership
 rules. Tracking survives conversion between `voidptr` and `&u8`, so a string
 can adopt the exact allocation. V's unsafe `free` releases caller-owned
 buffers and checks adoption where the allocation is tracked. C clients can

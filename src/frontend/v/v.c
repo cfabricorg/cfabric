@@ -5144,8 +5144,9 @@ static VValue free_raw_bytes(VParser *p, int at) {
     return native_call(p, "free", VT_VOID, args, 1, 1);
 }
 
-static VValue parse_memdup_noscan(VParser *p, int at) {
-    if (!p->unsafe) cf_die(at, "V: memdup_noscan requires unsafe");
+static VValue parse_memdup(VParser *p, VToken name) {
+    int at = name.line;
+    if (!p->unsafe) cf_die(at, "V: %.*s requires unsafe", CF_STR_FMT(name.text));
     const VType params[] = {VT_POINTER, VT_INT};
     VValue args[MAX_CALL_ARGS];
     parse_args(p, params, 0, 2, (VParameterMask){0}, false, args);
@@ -5310,8 +5311,9 @@ static VValue parse_call(VParser *p, VToken name, uint16_t module) {
     if (id < 0 && local && module == V_BUILTIN_NAMESPACE &&
         cf_str_eq(name.text, CF_STR_LIT("_memory_panic")))
         return allocation_failure(p);
-    if (id < 0 && local && cf_str_eq(name.text, CF_STR_LIT("memdup_noscan")))
-        return parse_memdup_noscan(p, name.line);
+    if (id < 0 && local && (cf_str_eq(name.text, CF_STR_LIT("memdup")) ||
+                            cf_str_eq(name.text, CF_STR_LIT("memdup_noscan"))))
+        return parse_memdup(p, name);
     if (id < 0 && local && cf_str_eq(name.text, CF_STR_LIT("vmemmove")))
         return copy_raw_bytes(p, name, "memmove");
     if (id < 0 && local && cf_str_eq(name.text, CF_STR_LIT("vmemcpy")))

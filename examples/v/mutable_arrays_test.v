@@ -654,6 +654,15 @@ fn (mut bytes Bytes) finish_text() string {
 	return text
 }
 
+fn test_memdup() {
+	mut bytes := [u8(97), 98, 99, 0]!
+	copy := unsafe { memdup(&bytes[0], 4) }
+	bytes[0] = 65
+	text := unsafe { tos(&u8(copy), 3) }
+	assert text == 'abc'
+	unsafe { text.free() }
+}
+
 fn test_memdup_noscan() {
 	mut bytes := Bytes([u8(68), 69, 70])
 	text := bytes.finish_text()
