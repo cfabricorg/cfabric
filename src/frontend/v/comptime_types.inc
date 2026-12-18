@@ -110,7 +110,7 @@ static bool register_comptime_type_function(VParser *p, bool public, bool attrib
     VLexer signature = after;
     if (after.token.kind == '[' && !v_skip_group(&after, '[')) return false;
     if (!v_skip_group(&after, '(') || after.token.kind != V_TYPE) return false;
-    if (!attributed) cf_die(name.line, "V: a function returning type requires @[comptime]");
+    if (!attributed) cf_die(name.line, "V: a function returning type requires comptime fn");
     v_advance(&after);
     if (after.token.kind != '{') cf_die(after.token.line, "V: expected a compile-time function body");
     skip_block(&after);

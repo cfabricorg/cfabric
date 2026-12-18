@@ -426,8 +426,9 @@ leaves the map intact, and deleting an entry preserves the order of the rest.
 Local mutable arrays can be reassigned to another array of the same type.
 The `compile_time.v` example combines named options, a `$if` branch,
 and a conditional trace function.
-An `@[comptime]` function returning `type` can supply an alias target, field
+A `comptime fn` returning `type` can supply an alias target, field
 type, parameter type, or return type through `$comptime(function(args))`.
+The older `@[comptime]` spelling is also accepted.
 Arguments must be compile-time values. Type functions can select named or
 generic types using conditions and calls to other type functions. Return
 `struct { ... }` for a fixed layout, or populate a `$struct()` builder with

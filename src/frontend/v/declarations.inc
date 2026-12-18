@@ -1127,6 +1127,10 @@ static void register_declarations(VParser *p) {
         VLexer attributes = p->lex;
         VAttributes attrs = declaration_attributes(p);
         bool public = take(p, V_PUB);
+        if (kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("comptime")) && peek(p) == V_FN) {
+            v_advance(&p->lex);
+            attrs.comptime = true;
+        }
         bool foreign = foreign_declaration(p->lex);
         bool foreign_record = foreign_record_declaration(p->lex);
         bool global = kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("__global"));

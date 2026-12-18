@@ -18,8 +18,7 @@ fn widen(x $comptime(word(width))) $comptime(word(width * 2)) {
 	return u64(x)
 }
 
-@[comptime]
-fn word(bits int) type {
+comptime fn word(bits int) type {
 	wide := bits > 32
 	if !wide && bits > 0 {
 		return u32
@@ -27,8 +26,7 @@ fn word(bits int) type {
 	return u64
 }
 
-@[comptime]
-fn choose_word[T](wide bool) type {
+pub comptime fn choose_word[T](wide bool) type {
 	return if wide { word(64) } else { T }
 }
 
