@@ -283,7 +283,9 @@ arrays into dynamic arrays. `sort()` and `sorted()` accept a comparison
 expression such as `a.score > b.score` or a boolean comparator lambda.
 The `_with_compare` variants accept a function or lambda that takes references
 to two elements and returns an integer ordering.
-Scalar globals have writable storage. In applications and tests, runtime
+Scalar globals have writable storage. Taking the address of a numeric or
+boolean global yields a typed pointer that observes subsequent writes.
+In applications and tests, runtime
 initializers for scalars and records without borrowed arrays run after the
 module's constants and before its `init()`.
 Globals with option types can start at `none`, including a typed initializer

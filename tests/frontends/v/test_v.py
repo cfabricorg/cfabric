@@ -3498,6 +3498,7 @@ __global (
 
 fn make_anchor() int { return 1 }
 fn current_thread() u64 { return u64(C.pthread_self()) }
+fn read_id(value &u64) u64 { return *value }
 fn init() {
     assert thread_id == current_thread()
     count += anchor
@@ -3506,8 +3507,10 @@ fn init() {
 
 fn main() {
     assert ready && count == 41
+    before := &count
+    assert *before == 41 && read_id(&thread_id) == current_thread()
     count++
-    assert count == 42
+    assert count == 42 && *before == 42
     println(count)
 }
 """

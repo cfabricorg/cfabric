@@ -6537,7 +6537,7 @@ static VValue variable_address(VParser *p, int at) {
     }
     const VGlobal *global = find_global(current_module(p), name.text);
     if (global && global->c_initializer.kind) return global_address(p, global);
-    if (global && underlying(global->type) == VT_STRING) {
+    if (global && (underlying(global->type) == VT_STRING || c_abi_scalar(underlying(global->type)))) {
         VValue address = global_address(p, global);
         address.type = typed_pointer_tag(global->type, 1, at);
         return address;
