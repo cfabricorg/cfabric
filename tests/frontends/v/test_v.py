@@ -3259,6 +3259,15 @@ fn make_tree() Tree {
 }
 
 fn read_tree(tree Tree) string { return tree.children[0].label }
+struct Cache {
+mut:
+    values []int
+}
+fn init_cache() &Cache {
+    mut cache := unsafe { &Cache(vcalloc_heap(int(sizeof(Cache)))) }
+    cache.values = [1, 2]
+    return cache
+}
 fn lookup(values map[string]int, key string) !int { return values[key]! }
 fn wrapped(values map[string]int, key string) !int {
     return lookup(values, key) or { error('missing') }
@@ -3293,6 +3302,9 @@ fn (mut w Worker) task(arg string) string {
 
 fn main() {
     mut trees := {'root': make_tree()}
+    mut cache := init_cache()
+    cache.values << 3
+    assert cache.values == [1, 2, 3]
     saved := trees.move()
     assert trees.len == 0
     trees['other'] = make_tree()

@@ -9922,6 +9922,14 @@ static void assignment(VParser *p, VAssignment context) {
         if (field && (field->array_binding || (base.element_owner && array_type(target))) && oper.kind == '=') {
             VValue binding = field->array_binding ? record_at(p, base, field->type, field->offset)
                                                   : mutable_argument(p, load_field(p, base, field));
+            if (field->array_binding && g_cf.main_core_id >= 0) {
+                /* A record created by vcalloc_heap has no field initializers.
+                 * Its first array assignment can outlive the assigning frame. */
+                uint32_t ready = label(p);
+                branch(p, OP_BRNZ, load_field(p, binding, &array_field_owner).wire, ready);
+                init_array_owner(p, binding, application_allocations(p, oper.line));
+                mark(p, ready);
+            }
             replace_array_binding(p, binding, coerce(p, target, value, oper.line, false));
             continue;
         }
