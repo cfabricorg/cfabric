@@ -989,6 +989,41 @@ def test_tier12_13_drop_labels_macros():
     )
 
 
+def test_tier14_features():
+    # loop returning a value via `break expr;` + multi-arm macro_rules! + panic!/todo!
+    run_rs(
+        """
+        macro_rules! sum {
+            () => { 0 };
+            ($a:expr) => { $a };
+            ($a:expr, $b:expr) => { ($a) + ($b) };
+        }
+        fn main() -> i32 {
+            let mut i: i32 = 0;
+            let x: i32 = loop {
+                i += 1;
+                if i == 7 {
+                    break i * 5;
+                }
+            };
+            let y: i32 = sum!() + sum!(2) + sum!(2, 3);
+            println!("{}", x + y);
+            0
+        }
+        """,
+        expect_out="42",
+    )
+    run_rs(
+        """
+        fn main() -> i32 {
+            panic!("boom");
+            0
+        }
+        """,
+        expect_fail=True,
+    )
+
+
 def main():
     test_examples()
     test_core_language()
@@ -1001,9 +1036,10 @@ def main():
     test_tier7_patterns_and_sugar()
     test_tier8_to_11_ergonomics()
     test_tier12_13_drop_labels_macros()
+    test_tier14_features()
     test_diagnostics()
     test_verilog()
-    print("microrust/rust Tiers 1-13: all tests passed")
+    print("microrust/rust Tiers 1-14: all tests passed")
 
 
 if __name__ == "__main__":

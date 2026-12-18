@@ -847,6 +847,22 @@ static RsExpr *parse_primary(RsParser *p) {
             e->u.assert_expr.cond = ne;
             return e;
         }
+        if (cur(p)->kind == RS_TOK_BANG &&
+            ((tok.text_len == 5 && memcmp(tok.text, "panic", 5) == 0) ||
+             (tok.text_len == 4 && memcmp(tok.text, "todo", 4) == 0) ||
+             (tok.text_len == 13 && memcmp(tok.text, "unimplemented", 13) == 0))) {
+            advance(p);
+            expect(p, RS_TOK_LPAREN);
+            while (cur(p)->kind != RS_TOK_RPAREN && cur(p)->kind != RS_TOK_EOF) advance(p);
+            expect(p, RS_TOK_RPAREN);
+            RsExpr *f = rs_new_expr(&p->mod->arena, RS_EXPR_BOOL, tok.span);
+            f->type = RS_TY_BOOL;
+            f->u.bool_val = false;
+            RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_ASSERT, tok.span);
+            e->type = RS_TY_VOID;
+            e->u.assert_expr.cond = f;
+            return e;
+        }
         if (match(p, RS_TOK_LPAREN)) {
             RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_CALL, tok.span);
             const RsClosureAlias *ca = find_closure_alias(tok.text, tok.text_len);
@@ -1170,6 +1186,40 @@ static RsExpr *parse_let_pat_path(RsParser *p, const char **out_bind, size_t *ou
     return path;
 }
 
+static void rewrite_loop_breaks(RsArena *arena, RsBlock *blk,
+                                const char *var_name, size_t var_len) {
+    RsBlock nb;
+    memset(&nb, 0, sizeof(nb));
+    for (size_t i = 0; i < blk->count; i++) {
+        RsStmt *st = blk->items[i];
+        if (st->kind == RS_STMT_BREAK && st->u.ret_expr) {
+            RsStmt *as = rs_new_stmt(arena, RS_STMT_ASSIGN, st->span);
+            as->u.assign_s.name = var_name;
+            as->u.assign_s.name_len = var_len;
+            as->u.assign_s.op = RS_ASSIGN_EQ;
+            as->u.assign_s.value = st->u.ret_expr;
+            rs_block_push(arena, &nb, as);
+            st->u.ret_expr = NULL;
+            rs_block_push(arena, &nb, st);
+        } else {
+            if (st->kind == RS_STMT_IF) {
+                rewrite_loop_breaks(arena, &st->u.if_s.then_blk, var_name, var_len);
+                if (st->u.if_s.has_else)
+                    rewrite_loop_breaks(arena, &st->u.if_s.else_blk, var_name, var_len);
+            } else if (st->kind == RS_STMT_BLOCK) {
+                rewrite_loop_breaks(arena, &st->u.block_s, var_name, var_len);
+            } else if (st->kind == RS_STMT_WHILE) {
+                rewrite_loop_breaks(arena, &st->u.while_s.body, var_name, var_len);
+            } else if (st->kind == RS_STMT_FOR) {
+                rewrite_loop_breaks(arena, &st->u.for_s.body, var_name, var_len);
+            }
+            rs_block_push(arena, &nb, st);
+        }
+    }
+    nb.tail = blk->tail;
+    *blk = nb;
+}
+
 static void parse_block(RsParser *p, RsBlock *blk) {
     size_t saved_locals = s_parse_local_count;
     expect(p, RS_TOK_LBRACE);
@@ -1255,6 +1305,27 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                     parse_closure_let(p, blk, tok, name.text, name.text_len);
                     continue;
                 }
+                if (match(p, RS_TOK_LOOP)) {
+                    RsStmt *ls = rs_new_stmt(&p->mod->arena, RS_STMT_LOOP, tok.span);
+                    parse_block(p, &ls->u.loop_s.body);
+                    expect(p, RS_TOK_SEMI);
+                    rewrite_loop_breaks(&p->mod->arena, &ls->u.loop_s.body,
+                                        name.text, name.text_len);
+                    RsExpr *zero = rs_new_expr(&p->mod->arena, RS_EXPR_INT, tok.span);
+                    zero->type = (s->u.let_s.type == RS_TY_INFER) ? RS_TY_I64 : s->u.let_s.type;
+                    zero->u.int_lit.val = 0;
+                    s->u.let_s.is_mut = true;
+                    s->u.let_s.init = zero;
+                    rs_block_push(&p->mod->arena, blk, s);
+                    rs_block_push(&p->mod->arena, blk, ls);
+                    if (s_parse_local_count < 128) {
+                        s_parse_locals[s_parse_local_count++] = (RsParseLocal){
+                            s->u.let_s.name, s->u.let_s.name_len,
+                            s->u.let_s.type, s->u.let_s.struct_id
+                        };
+                    }
+                    continue;
+                }
                 s->u.let_s.init = parse_expr(p);
             }
             expect(p, RS_TOK_SEMI);
@@ -1299,6 +1370,9 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                 bs->label = cur(p)->text;
                 bs->label_len = cur(p)->text_len;
                 advance(p);
+            }
+            if (cur(p)->kind != RS_TOK_SEMI) {
+                bs->u.ret_expr = parse_expr(p);
             }
             expect(p, RS_TOK_SEMI);
             rs_block_push(&p->mod->arena, blk, bs);
@@ -2303,48 +2377,48 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
             size_t nl = (size_t)(p - ns);
             while (*p && *p != '{') p++;
             if (*p == '{') p++;
-            /* Parse single arm: ( $p1:expr, ... ) => { body } */
-            RsMacroRule r;
-            memset(&r, 0, sizeof(r));
-            r.name = ns;
-            r.name_len = nl;
-            while (*p && *p != '(') p++;
-            if (*p == '(') p++;
-            while (*p && *p != ')') {
-                while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == ',') p++;
-                if (*p == ')') break;
-                if (*p == '$') {
-                    p++;
-                    const char *ps = p;
-                    while (isalnum((unsigned char)*p) || *p == '_') p++;
-                    if (r.param_count < 8) {
-                        r.params[r.param_count] = ps;
-                        r.param_lens[r.param_count] = (size_t)(p - ps);
-                        r.param_count++;
+            /* Parse one or more arms: ( $p1:expr, ... ) => { body } ; */
+            while (*p) {
+                while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == ';') p++;
+                if (*p == '}') { p++; break; }
+                if (*p != '(') { p++; continue; }
+                p++;
+                RsMacroRule r;
+                memset(&r, 0, sizeof(r));
+                r.name = ns;
+                r.name_len = nl;
+                while (*p && *p != ')') {
+                    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == ',') p++;
+                    if (*p == ')') break;
+                    if (*p == '$') {
+                        p++;
+                        const char *ps = p;
+                        while (isalnum((unsigned char)*p) || *p == '_') p++;
+                        if (r.param_count < 8) {
+                            r.params[r.param_count] = ps;
+                            r.param_lens[r.param_count] = (size_t)(p - ps);
+                            r.param_count++;
+                        }
+                        while (*p && *p != ',' && *p != ')') p++;
+                    } else {
+                        p++;
                     }
-                    while (*p && *p != ',' && *p != ')') p++;
-                } else {
-                    p++;
                 }
+                if (*p == ')') p++;
+                while (*p && *p != '{') p++;
+                if (*p == '{') p++;
+                const char *bs = p;
+                int depth = 1;
+                while (*p && depth > 0) {
+                    if (*p == '{') depth++;
+                    else if (*p == '}') depth--;
+                    if (depth > 0) p++;
+                }
+                r.body = bs;
+                r.body_len = (size_t)(p - bs);
+                if (*p == '}') p++;
+                if (rule_count < 32) rules[rule_count++] = r;
             }
-            if (*p == ')') p++;
-            while (*p && *p != '{') p++;
-            if (*p == '{') p++;
-            const char *bs = p;
-            int depth = 1;
-            while (*p && depth > 0) {
-                if (*p == '{') depth++;
-                else if (*p == '}') depth--;
-                if (depth > 0) p++;
-            }
-            r.body = bs;
-            r.body_len = (size_t)(p - bs);
-            rules[rule_count++] = r;
-            /* Skip closing '}' of macro_rules! */
-            while (*p && *p != '}') p++;
-            if (*p == '}') p++;
-            while (*p && *p != '}') p++;
-            if (*p == '}') p++;
             continue;
         }
         /* Check if current identifier matches a macro call `name!(...)` */
@@ -2353,15 +2427,14 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
             while (isalnum((unsigned char)*p) || *p == '_') p++;
             size_t il = (size_t)(p - is);
             if (*p == '!' && p[1] == '(') {
-                int matched = -1;
+                bool name_known = false;
                 for (size_t ri = 0; ri < rule_count; ri++) {
                     if (rules[ri].name_len == il && memcmp(rules[ri].name, is, il) == 0) {
-                        matched = (int)ri;
+                        name_known = true;
                         break;
                     }
                 }
-                if (matched >= 0) {
-                    const RsMacroRule *r = &rules[matched];
+                if (name_known) {
                     p += 2; /* skip '!(' */
                     const char *args[8];
                     size_t arg_lens[8];
@@ -2381,6 +2454,16 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                         if (*p == ',') p++;
                     }
                     if (*p == ')') p++;
+                    int matched = -1;
+                    for (size_t ri = 0; ri < rule_count; ri++) {
+                        if (rules[ri].name_len == il && memcmp(rules[ri].name, is, il) == 0 &&
+                            rules[ri].param_count == ac) {
+                            matched = (int)ri;
+                            break;
+                        }
+                    }
+                    if (matched < 0) continue;
+                    const RsMacroRule *r = &rules[matched];
                     /* Expand body substituting $param -> arg */
                     const char *bp = r->body;
                     const char *be = r->body + r->body_len;
