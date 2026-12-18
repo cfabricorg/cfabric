@@ -1024,6 +1024,25 @@ def test_tier14_features():
     )
 
 
+def test_tier15_features():
+    # print! (no newline), matches! macro, const fn, and static items
+    run_rs(
+        """
+        static BASE: i32 = 40;
+        const fn add(a: i32, b: i32) -> i32 { a + b }
+        fn main() -> i32 {
+            let x: i32 = add(BASE, 2);
+            if matches!(x, 40..=45) {
+                print!("{}", 4);
+                println!("{}", 2);
+            }
+            0
+        }
+        """,
+        expect_out="42",
+    )
+
+
 def main():
     test_examples()
     test_core_language()
@@ -1037,9 +1056,10 @@ def main():
     test_tier8_to_11_ergonomics()
     test_tier12_13_drop_labels_macros()
     test_tier14_features()
+    test_tier15_features()
     test_diagnostics()
     test_verilog()
-    print("microrust/rust Tiers 1-14: all tests passed")
+    print("microrust/rust Tiers 1-15: all tests passed")
 
 
 if __name__ == "__main__":

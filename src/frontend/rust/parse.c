@@ -785,7 +785,9 @@ static RsExpr *parse_primary(RsParser *p) {
             return e;
         }
         if (cur(p)->kind == RS_TOK_BANG &&
-            tok.text_len == 7 && memcmp(tok.text, "println", 7) == 0) {
+            ((tok.text_len == 7 && memcmp(tok.text, "println", 7) == 0) ||
+             (tok.text_len == 5 && memcmp(tok.text, "print", 5) == 0))) {
+            bool no_nl = (tok.text_len == 5);
             advance(p);
             expect(p, RS_TOK_LPAREN);
             RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_PRINTLN, tok.span);
@@ -793,12 +795,61 @@ static RsExpr *parse_primary(RsParser *p) {
             RsTok fmt = expect(p, RS_TOK_STR);
             e->u.println.fmt = fmt.text;
             e->u.println.fmt_len = fmt.text_len;
+            e->u.println.no_newline = no_nl;
             while (match(p, RS_TOK_COMMA)) {
                 if (cur(p)->kind == RS_TOK_RPAREN) break;
                 rs_expr_list_push(&p->mod->arena, &e->u.println.args, parse_expr(p));
             }
             expect(p, RS_TOK_RPAREN);
             return e;
+        }
+        if (cur(p)->kind == RS_TOK_BANG &&
+            tok.text_len == 7 && memcmp(tok.text, "matches", 7) == 0) {
+            advance(p);
+            expect(p, RS_TOK_LPAREN);
+            RsExpr *subj = parse_expr(p);
+            expect(p, RS_TOK_COMMA);
+            RsMatchPat pats[16];
+            size_t pc = 0;
+            for (;;) {
+                if (pc >= 16) {
+                    cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
+                                           "too many patterns in matches! (max 16)");
+                }
+                if (cur(p)->kind == RS_TOK_ID &&
+                    cur(p)->text_len == 1 && cur(p)->text[0] == '_') {
+                    advance(p);
+                    pats[pc++] = (RsMatchPat){ .is_wildcard = true };
+                } else {
+                    RsExpr *lo = parse_expr(p);
+                    if (match(p, RS_TOK_DOTDOTEQ)) {
+                        RsExpr *hi = parse_expr(p);
+                        pats[pc++] = (RsMatchPat){ .is_range = true, .lo = lo, .hi = hi };
+                    } else {
+                        pats[pc++] = (RsMatchPat){ .lo = lo };
+                    }
+                }
+                if (!match(p, RS_TOK_PIPE)) break;
+            }
+            (void)match(p, RS_TOK_COMMA);
+            expect(p, RS_TOK_RPAREN);
+            RsExpr *me = rs_new_expr(&p->mod->arena, RS_EXPR_MATCH, tok.span);
+            me->type = RS_TY_BOOL;
+            me->struct_id = -1;
+            me->u.match_expr.subject = subj;
+            me->u.match_expr.arm_count = 2;
+            me->u.match_expr.arms = (RsMatchArm *)rs_alloc(&p->mod->arena, 2 * sizeof(RsMatchArm));
+            RsMatchPat *ap = (RsMatchPat *)rs_alloc(&p->mod->arena, pc * sizeof(RsMatchPat));
+            memcpy(ap, pats, pc * sizeof(RsMatchPat));
+            RsExpr *tv = rs_new_expr(&p->mod->arena, RS_EXPR_BOOL, tok.span);
+            tv->type = RS_TY_BOOL; tv->u.bool_val = true;
+            RsExpr *fv = rs_new_expr(&p->mod->arena, RS_EXPR_BOOL, tok.span);
+            fv->type = RS_TY_BOOL; fv->u.bool_val = false;
+            RsMatchPat *wp = (RsMatchPat *)rs_alloc(&p->mod->arena, sizeof(RsMatchPat));
+            *wp = (RsMatchPat){ .is_wildcard = true };
+            me->u.match_expr.arms[0] = (RsMatchArm){ .pats = ap, .pat_count = pc, .body = tv, .span = tok.span };
+            me->u.match_expr.arms[1] = (RsMatchArm){ .pats = wp, .pat_count = 1, .body = fv, .span = tok.span };
+            return me;
         }
         if (cur(p)->kind == RS_TOK_BANG &&
             tok.text_len == 6 && memcmp(tok.text, "assert", 6) == 0) {
@@ -1804,25 +1855,6 @@ static void push_const(RsModule *mod, RsConstDef cd) {
     mod->consts[mod->const_count++] = cd;
 }
 
-static void parse_const(RsParser *p) {
-    RsTok ctok = expect(p, RS_TOK_CONST);
-    RsTok name = expect(p, RS_TOK_ID);
-    expect(p, RS_TOK_COLON);
-    int sid = -1;
-    RsTypeKind ty = parse_type(p, &sid);
-    expect(p, RS_TOK_EQ);
-    RsExpr *val = parse_expr(p);
-    expect(p, RS_TOK_SEMI);
-    push_const(p->mod, (RsConstDef){
-        .name = name.text,
-        .name_len = name.text_len,
-        .type = ty,
-        .struct_id = sid,
-        .value = val,
-        .span = ctok.span
-    });
-}
-
 static void push_enum(RsModule *mod, RsEnumDef ed) {
     if (mod->enum_count == mod->enum_cap) {
         size_t ncap = mod->enum_cap ? mod->enum_cap * 2 : 4;
@@ -2245,7 +2277,39 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
             continue;
         }
         if (cur(p)->kind == RS_TOK_CONST) {
-            parse_const(p);
+            advance(p);
+            if (cur(p)->kind == RS_TOK_FN) {
+                parse_fn_with_prefix(p, attrs, NULL, 0);
+                continue;
+            }
+            RsTok cname = expect(p, RS_TOK_ID);
+            expect(p, RS_TOK_COLON);
+            int csid = -1;
+            RsTypeKind cty = parse_type(p, &csid);
+            expect(p, RS_TOK_EQ);
+            RsExpr *cval = parse_expr(p);
+            expect(p, RS_TOK_SEMI);
+            push_const(p->mod, (RsConstDef){
+                .name = cname.text, .name_len = cname.text_len,
+                .type = cty, .struct_id = csid, .value = cval, .span = cname.span
+            });
+            continue;
+        }
+        if (cur(p)->kind == RS_TOK_ID &&
+            cur(p)->text_len == 6 && memcmp(cur(p)->text, "static", 6) == 0) {
+            advance(p);
+            (void)match(p, RS_TOK_MUT);
+            RsTok sname = expect(p, RS_TOK_ID);
+            expect(p, RS_TOK_COLON);
+            int ssid = -1;
+            RsTypeKind sty = parse_type(p, &ssid);
+            expect(p, RS_TOK_EQ);
+            RsExpr *sval = parse_expr(p);
+            expect(p, RS_TOK_SEMI);
+            push_const(p->mod, (RsConstDef){
+                .name = sname.text, .name_len = sname.text_len,
+                .type = sty, .struct_id = ssid, .value = sval, .span = sname.span
+            });
             continue;
         }
         if (cur(p)->kind == RS_TOK_ID &&

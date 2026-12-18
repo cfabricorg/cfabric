@@ -171,7 +171,8 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e);
 static void emit_println(RsEmitCtx *ctx, const RsExpr *e) {
     MicroBuf *out = ctx->out;
     if (e->u.println.args.count == 0) {
-        mb_printf(out, "printf(\"%.*s\\n\")", (int)e->u.println.fmt_len, e->u.println.fmt);
+        mb_printf(out, "printf(\"%.*s%s\")", (int)e->u.println.fmt_len, e->u.println.fmt,
+                  e->u.println.no_newline ? "" : "\\n");
         return;
     }
     /* Translate "{}" placeholders into typed printf specifiers. */
@@ -192,7 +193,7 @@ static void emit_println(RsEmitCtx *ctx, const RsExpr *e) {
             mb_putc(out, fmt[i]);
         }
     }
-    mb_puts(out, "\\n\"");
+    mb_puts(out, e->u.println.no_newline ? "\"" : "\\n\"");
     for (size_t i = 0; i < e->u.println.args.count; i++) {
         const RsExpr *arg = e->u.println.args.items[i];
         RsTypeKind aty = infer_expr_type(ctx, arg);

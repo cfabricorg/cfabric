@@ -272,7 +272,7 @@ struct RsExpr {
         struct { RsBinaryOp op; RsExpr *lhs; RsExpr *rhs; } binary;
         struct { RsExpr *expr; RsTypeKind target; } cast;
         struct { const char *name; size_t name_len; RsExprList args; } call;
-        struct { const char *fmt; size_t fmt_len; RsExprList args; } println;
+        struct { const char *fmt; size_t fmt_len; RsExprList args; bool no_newline; } println;
         struct { RsExpr *cond; RsBlock then_blk; RsBlock else_blk; bool has_else; } if_expr;
         struct {
             const char *name;
