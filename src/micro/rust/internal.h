@@ -35,6 +35,7 @@ typedef enum {
     RS_TOK_TRUE,
     RS_TOK_FALSE,
     RS_TOK_AS,
+    RS_TOK_STRUCT,
     /* Punctuation & delimiters */
     RS_TOK_LPAREN,
     RS_TOK_RPAREN,
@@ -45,6 +46,7 @@ typedef enum {
     RS_TOK_COMMA,
     RS_TOK_COLON,
     RS_TOK_SEMI,
+    RS_TOK_DOT,
     RS_TOK_ARROW,
     RS_TOK_DOTDOT,
     RS_TOK_DOTDOTEQ,
@@ -98,7 +100,8 @@ typedef enum {
     RS_TY_U64,
     RS_TY_USIZE,
     RS_TY_F32,
-    RS_TY_F64
+    RS_TY_F64,
+    RS_TY_STRUCT
 } RsTypeKind;
 
 typedef struct {
@@ -146,7 +149,9 @@ typedef enum {
     RS_EXPR_CAST,
     RS_EXPR_CALL,
     RS_EXPR_PRINTLN,
-    RS_EXPR_IF
+    RS_EXPR_IF,
+    RS_EXPR_STRUCT_LIT,
+    RS_EXPR_FIELD
 } RsExprKind;
 
 typedef enum {
@@ -192,10 +197,18 @@ typedef struct {
     RsExpr *tail;
 } RsBlock;
 
+typedef struct {
+    const char *name;
+    size_t name_len;
+    RsExpr *value;
+    RsSpan span;
+} RsFieldInit;
+
 struct RsExpr {
     RsExprKind kind;
     RsSpan span;
     RsTypeKind type;
+    int struct_id;
     union {
         struct { uint64_t val; RsTypeKind suffix; } int_lit;
         struct { double val; RsTypeKind suffix; } float_lit;
@@ -208,6 +221,18 @@ struct RsExpr {
         struct { const char *name; size_t name_len; RsExprList args; } call;
         struct { const char *fmt; size_t fmt_len; RsExprList args; } println;
         struct { RsExpr *cond; RsBlock then_blk; RsBlock else_blk; bool has_else; } if_expr;
+        struct {
+            const char *name;
+            size_t name_len;
+            int struct_id;
+            RsFieldInit *fields;
+            size_t field_count;
+        } struct_lit;
+        struct {
+            RsExpr *base;
+            const char *name;
+            size_t name_len;
+        } field;
     } u;
 };
 
@@ -248,11 +273,14 @@ struct RsStmt {
             size_t name_len;
             bool is_mut;
             RsTypeKind type;
+            int struct_id;
             RsExpr *init;
         } let_s;
         struct {
             const char *name;
             size_t name_len;
+            const char *field;
+            size_t field_len;
             RsAssignOp op;
             RsExpr *value;
         } assign_s;
@@ -288,6 +316,7 @@ typedef struct {
     size_t name_len;
     bool is_mut;
     RsTypeKind type;
+    int struct_id;
     RsSpan span;
 } RsParam;
 
@@ -297,10 +326,27 @@ typedef struct {
     RsParam *params;
     size_t param_count;
     RsTypeKind ret_type;
+    int ret_struct_id;
     RsAttr *attrs;
     RsBlock body;
     RsSpan span;
 } RsFn;
+
+typedef struct {
+    const char *name;
+    size_t name_len;
+    RsTypeKind type;
+    int struct_id;
+    RsSpan span;
+} RsStructField;
+
+typedef struct {
+    const char *name;
+    size_t name_len;
+    RsStructField *fields;
+    size_t field_count;
+    RsSpan span;
+} RsStructDef;
 
 typedef struct RsArenaChunk {
     struct RsArenaChunk *next;
@@ -315,6 +361,9 @@ typedef struct {
 
 typedef struct {
     RsArena arena;
+    RsStructDef *structs;
+    size_t struct_count;
+    size_t struct_cap;
     RsFn *fns;
     size_t fn_count;
     size_t fn_cap;
@@ -336,6 +385,7 @@ void rs_module_free(RsModule *mod);
 const char *rs_type_to_c(RsTypeKind kind);
 const char *rs_type_name(RsTypeKind kind);
 RsTypeKind rs_parse_type_name(const char *s, size_t len);
+int rs_find_struct(const RsModule *mod, const char *name, size_t len);
 void rs_ast_dump(const RsModule *mod, MicroBuf *out);
 
 /* Lexer (lex.c) */
@@ -345,6 +395,12 @@ const char *rs_tok_name(RsTokKind kind);
 
 /* Parser (parse.c) */
 void rs_parse_module(const char *src, RsModule *mod);
+
+/* Semantic check: scopes, mutability, types, arity, struct fields (check.c) */
+void rs_check_module(RsModule *mod);
+
+/* Constant folding pass (fold.c) */
+void rs_fold_module(RsModule *mod);
 
 /* C99 emitter (emit_c.c) */
 void rs_emit_c(const RsModule *mod, MicroBuf *out);

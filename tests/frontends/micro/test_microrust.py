@@ -96,6 +96,68 @@ def test_diagnostics():
     assert "microrust:" in err, f"expected microrust diagnostic prefix, got: {err!r}"
     assert "2:" in err, f"expected line 2 in diagnostic, got: {err!r}"
 
+    err = run_rs(
+        "fn main() -> i32 {\n    let x: i64 = 1;\n    x = 2;\n    0\n}\n",
+        expect_fail=True,
+    )
+    assert "immutable" in err, f"expected immutable diagnostic, got: {err!r}"
+
+    err = run_rs(
+        "fn main() -> i32 {\n    println!(\"{}\", missing);\n    0\n}\n",
+        expect_fail=True,
+    )
+    assert "undefined variable" in err, f"expected undefined var diagnostic, got: {err!r}"
+
+    err = run_rs(
+        "fn add(a: i64, b: i64) -> i64 { a + b }\nfn main() -> i32 {\n    add(1);\n    0\n}\n",
+        expect_fail=True,
+    )
+    assert "expects 2 argument" in err, f"expected arity diagnostic, got: {err!r}"
+
+    err = run_rs(
+        "struct Point { x: i32, y: i32 }\nfn main() -> i32 {\n    let p = Point { x: 1, z: 2 };\n    0\n}\n",
+        expect_fail=True,
+    )
+    assert "no field 'z'" in err, f"expected unknown field diagnostic, got: {err!r}"
+
+
+def test_tier2_features():
+    # Lexical shadowing + inner block scope + constant folding (incl. if true)
+    run_rs(
+        """
+        fn main() -> i32 {
+            let x: i64 = 10;
+            {
+                let x: i64 = x + 5;
+                println!("{}", x);
+            }
+            let folded: i64 = if (2 * 3 == 6) { x + (100 / 4) } else { 0 };
+            println!("{}", folded);
+            0
+        }
+        """,
+        expect_out="15\n35",
+    )
+
+    # Struct definitions, literals, field reads, and mutable field writes
+    run_rs(
+        """
+        struct Vec2 { x: i32, y: i32 }
+        #[hw]
+        fn dot2(a: Vec2, b: Vec2) -> i32 {
+            a.x * b.x + a.y * b.y
+        }
+        fn main() -> i32 {
+            let mut v = Vec2 { x: 3, y: 4 };
+            v.x = 5;
+            let w: Vec2 = Vec2 { x: 2, y: 10 };
+            println!("{}", dot2(v, w));
+            0
+        }
+        """,
+        expect_out="50",
+    )
+
 
 def test_verilog():
     verilator = shutil.which("verilator")
@@ -128,9 +190,10 @@ def test_verilog():
 def main():
     test_examples()
     test_core_language()
+    test_tier2_features()
     test_diagnostics()
     test_verilog()
-    print("microrust Tier 1: all tests passed")
+    print("microrust Tier 1+2: all tests passed")
 
 
 if __name__ == "__main__":

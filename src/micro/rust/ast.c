@@ -68,8 +68,19 @@ void rs_module_free(RsModule *mod) {
         free(c);
         c = next;
     }
+    free(mod->structs);
     free(mod->fns);
     memset(mod, 0, sizeof(*mod));
+}
+
+int rs_find_struct(const RsModule *mod, const char *name, size_t len) {
+    for (size_t i = 0; i < mod->struct_count; i++) {
+        const RsStructDef *sd = &mod->structs[i];
+        if (sd->name_len == len && memcmp(sd->name, name, len) == 0) {
+            return (int)i;
+        }
+    }
+    return -1;
 }
 
 RsTypeKind rs_parse_type_name(const char *s, size_t len) {
@@ -126,6 +137,7 @@ const char *rs_type_name(RsTypeKind kind) {
     case RS_TY_USIZE: return "usize";
     case RS_TY_F32:   return "f32";
     case RS_TY_F64:   return "f64";
+    case RS_TY_STRUCT:return "struct";
     case RS_TY_INFER:
     default:          return "_";
     }
@@ -214,6 +226,22 @@ static void dump_expr(const RsExpr *e, MicroBuf *out, int depth) {
             dump_block(&e->u.if_expr.else_blk, out, depth);
         }
         break;
+    case RS_EXPR_STRUCT_LIT:
+        mb_putn(out, e->u.struct_lit.name, e->u.struct_lit.name_len);
+        mb_puts(out, " { ");
+        for (size_t i = 0; i < e->u.struct_lit.field_count; i++) {
+            if (i) mb_puts(out, ", ");
+            mb_putn(out, e->u.struct_lit.fields[i].name, e->u.struct_lit.fields[i].name_len);
+            mb_puts(out, ": ");
+            dump_expr(e->u.struct_lit.fields[i].value, out, depth);
+        }
+        mb_puts(out, " }");
+        break;
+    case RS_EXPR_FIELD:
+        dump_expr(e->u.field.base, out, depth);
+        mb_putc(out, '.');
+        mb_putn(out, e->u.field.name, e->u.field.name_len);
+        break;
     }
 }
 
@@ -233,6 +261,10 @@ static void dump_stmt(const RsStmt *s, MicroBuf *out, int depth) {
         break;
     case RS_STMT_ASSIGN:
         mb_putn(out, s->u.assign_s.name, s->u.assign_s.name_len);
+        if (s->u.assign_s.field) {
+            mb_putc(out, '.');
+            mb_putn(out, s->u.assign_s.field, s->u.assign_s.field_len);
+        }
         mb_puts(out, " = ");
         dump_expr(s->u.assign_s.value, out, depth);
         mb_puts(out, ";\n");

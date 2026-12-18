@@ -5,6 +5,7 @@
 typedef struct {
     const char *name;
     size_t len;
+    char c_name[80];
     RsTypeKind type;
 } RsLocal;
 
@@ -13,22 +14,45 @@ typedef struct {
     MicroBuf *out;
     RsLocal locals[256];
     size_t local_count;
+    size_t shadow_seq;
     bool is_main;
     RsTypeKind cur_ret;
 } RsEmitCtx;
 
-static void push_local(RsEmitCtx *ctx, const char *name, size_t len, RsTypeKind type) {
-    if (ctx->local_count < 256) {
-        ctx->locals[ctx->local_count++] = (RsLocal){name, len, type};
+static const RsLocal *find_local(const RsEmitCtx *ctx, const char *name, size_t len) {
+    for (size_t i = ctx->local_count; i > 0; i--) {
+        const RsLocal *l = &ctx->locals[i - 1];
+        if (l->len == len && memcmp(l->name, name, len) == 0) return l;
     }
+    return NULL;
+}
+
+static const RsLocal *push_local(RsEmitCtx *ctx, const char *name, size_t len, RsTypeKind type) {
+    if (ctx->local_count >= 256) return NULL;
+    bool shadowed = (find_local(ctx, name, len) != NULL);
+    RsLocal *l = &ctx->locals[ctx->local_count++];
+    l->name = name;
+    l->len = len;
+    l->type = type;
+    if (shadowed) {
+        snprintf(l->c_name, sizeof(l->c_name), "_rs_%.*s_%zu",
+                 (int)(len < 48 ? len : 48), name, ++ctx->shadow_seq);
+    } else {
+        snprintf(l->c_name, sizeof(l->c_name), "%.*s",
+                 (int)(len < 79 ? len : 79), name);
+    }
+    return l;
 }
 
 static RsTypeKind lookup_local(const RsEmitCtx *ctx, const char *name, size_t len) {
-    for (size_t i = ctx->local_count; i > 0; i--) {
-        const RsLocal *l = &ctx->locals[i - 1];
-        if (l->len == len && memcmp(l->name, name, len) == 0) return l->type;
-    }
-    return RS_TY_I64;
+    const RsLocal *l = find_local(ctx, name, len);
+    return l ? l->type : RS_TY_I64;
+}
+
+static void emit_var_name(const RsEmitCtx *ctx, const char *name, size_t len) {
+    const RsLocal *l = find_local(ctx, name, len);
+    if (l) mb_puts(ctx->out, l->c_name);
+    else mb_putn(ctx->out, name, len);
 }
 
 static RsTypeKind lookup_fn_ret(const RsModule *mod, const char *name, size_t len) {
@@ -115,6 +139,15 @@ static const char *assign_op_c(RsAssignOp op) {
     return "=";
 }
 
+static void emit_type_c(const RsModule *mod, MicroBuf *out, RsTypeKind kind, int struct_id) {
+    if (kind == RS_TY_STRUCT && struct_id >= 0 && (size_t)struct_id < mod->struct_count) {
+        const RsStructDef *sd = &mod->structs[struct_id];
+        mb_putn(out, sd->name, sd->name_len);
+    } else {
+        mb_puts(out, rs_type_to_c(kind));
+    }
+}
+
 static void emit_expr(RsEmitCtx *ctx, const RsExpr *e);
 
 static void emit_println(RsEmitCtx *ctx, const RsExpr *e) {
@@ -180,7 +213,7 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
         mb_printf(out, "\"%.*s\"", (int)e->u.str_lit.len, e->u.str_lit.ptr);
         break;
     case RS_EXPR_VAR:
-        mb_putn(out, e->u.var.name, e->u.var.len);
+        emit_var_name(ctx, e->u.var.name, e->u.var.len);
         break;
     case RS_EXPR_UNARY:
         mb_puts(out, e->u.unary.op == RS_UN_NEG ? "(-" :
@@ -226,6 +259,24 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
             mb_puts(out, "0");
         }
         break;
+    case RS_EXPR_STRUCT_LIT:
+        mb_puts(out, "((");
+        mb_putn(out, e->u.struct_lit.name, e->u.struct_lit.name_len);
+        mb_puts(out, "){ ");
+        for (size_t i = 0; i < e->u.struct_lit.field_count; i++) {
+            if (i) mb_puts(out, ", ");
+            mb_putc(out, '.');
+            mb_putn(out, e->u.struct_lit.fields[i].name, e->u.struct_lit.fields[i].name_len);
+            mb_puts(out, " = ");
+            emit_expr(ctx, e->u.struct_lit.fields[i].value);
+        }
+        mb_puts(out, " })");
+        break;
+    case RS_EXPR_FIELD:
+        emit_expr(ctx, e->u.field.base);
+        mb_putc(out, '.');
+        mb_putn(out, e->u.field.name, e->u.field.name_len);
+        break;
     }
 }
 
@@ -241,18 +292,43 @@ static void emit_stmt(RsEmitCtx *ctx, const RsStmt *s, int depth) {
             ty = infer_expr_type(ctx, s->u.let_s.init);
         }
         if (ty == RS_TY_INFER || ty == RS_TY_VOID) ty = RS_TY_I64;
-        push_local(ctx, s->u.let_s.name, s->u.let_s.name_len, ty);
-        mb_printf(out, "%s ", rs_type_to_c(ty));
-        mb_putn(out, s->u.let_s.name, s->u.let_s.name_len);
+        /* Emit initializer against outer scope before registering shadowed binding. */
+        bool shadowed = (find_local(ctx, s->u.let_s.name, s->u.let_s.name_len) != NULL);
+        const char *out_name = NULL;
+        char name_buf[80];
+        if (shadowed) {
+            snprintf(name_buf, sizeof(name_buf), "_rs_%.*s_%zu",
+                     (int)(s->u.let_s.name_len < 48 ? s->u.let_s.name_len : 48),
+                     s->u.let_s.name, ++ctx->shadow_seq);
+            out_name = name_buf;
+        } else {
+            snprintf(name_buf, sizeof(name_buf), "%.*s",
+                     (int)(s->u.let_s.name_len < 79 ? s->u.let_s.name_len : 79),
+                     s->u.let_s.name);
+            out_name = name_buf;
+        }
+        emit_type_c(ctx->mod, out, ty, s->u.let_s.struct_id);
+        mb_printf(out, " %s", out_name);
         if (s->u.let_s.init) {
             mb_puts(out, " = ");
             emit_expr(ctx, s->u.let_s.init);
         }
         mb_puts(out, ";\n");
+        if (ctx->local_count < 256) {
+            RsLocal *l = &ctx->locals[ctx->local_count++];
+            l->name = s->u.let_s.name;
+            l->len = s->u.let_s.name_len;
+            l->type = ty;
+            snprintf(l->c_name, sizeof(l->c_name), "%s", out_name);
+        }
         break;
     }
     case RS_STMT_ASSIGN:
-        mb_putn(out, s->u.assign_s.name, s->u.assign_s.name_len);
+        emit_var_name(ctx, s->u.assign_s.name, s->u.assign_s.name_len);
+        if (s->u.assign_s.field) {
+            mb_putc(out, '.');
+            mb_putn(out, s->u.assign_s.field, s->u.assign_s.field_len);
+        }
         mb_printf(out, " %s ", assign_op_c(s->u.assign_s.op));
         emit_expr(ctx, s->u.assign_s.value);
         mb_puts(out, ";\n");
@@ -369,17 +445,21 @@ static void emit_block(RsEmitCtx *ctx, const RsBlock *blk, int depth, bool is_fn
     ctx->local_count = saved;
 }
 
-static void emit_fn_sig(MicroBuf *out, const RsFn *fn) {
+static void emit_fn_sig(const RsModule *mod, MicroBuf *out, const RsFn *fn) {
     bool is_main = (fn->name_len == 4 && memcmp(fn->name, "main", 4) == 0);
-    const char *ret = is_main ? "int" : rs_type_to_c(fn->ret_type);
-    mb_printf(out, "%s %.*s(", ret, (int)fn->name_len, fn->name);
+    if (is_main) {
+        mb_puts(out, "int");
+    } else {
+        emit_type_c(mod, out, fn->ret_type, fn->ret_struct_id);
+    }
+    mb_printf(out, " %.*s(", (int)fn->name_len, fn->name);
     if (fn->param_count == 0) {
         mb_puts(out, "void");
     } else {
         for (size_t j = 0; j < fn->param_count; j++) {
             if (j) mb_puts(out, ", ");
-            mb_printf(out, "%s %.*s",
-                      rs_type_to_c(fn->params[j].type),
+            emit_type_c(mod, out, fn->params[j].type, fn->params[j].struct_id);
+            mb_printf(out, " %.*s",
                       (int)fn->params[j].name_len, fn->params[j].name);
         }
     }
@@ -389,9 +469,22 @@ static void emit_fn_sig(MicroBuf *out, const RsFn *fn) {
 void rs_emit_c(const RsModule *mod, MicroBuf *out) {
     mb_emit_prelude(out);
 
+    /* Struct definitions (exact-width fields for Verilog HLS). */
+    for (size_t i = 0; i < mod->struct_count; i++) {
+        const RsStructDef *sd = &mod->structs[i];
+        mb_puts(out, "typedef struct {\n");
+        for (size_t j = 0; j < sd->field_count; j++) {
+            const RsStructField *sf = &sd->fields[j];
+            mb_puts(out, "    ");
+            emit_type_c(mod, out, sf->type, sf->struct_id);
+            mb_printf(out, " %.*s;\n", (int)sf->name_len, sf->name);
+        }
+        mb_printf(out, "} %.*s;\n\n", (int)sd->name_len, sd->name);
+    }
+
     /* Forward declarations so functions can call each other in any order. */
     for (size_t i = 0; i < mod->fn_count; i++) {
-        emit_fn_sig(out, &mod->fns[i]);
+        emit_fn_sig(mod, out, &mod->fns[i]);
         mb_puts(out, ";\n");
     }
     if (mod->fn_count > 0) mb_putc(out, '\n');
@@ -401,7 +494,7 @@ void rs_emit_c(const RsModule *mod, MicroBuf *out) {
         for (const RsAttr *a = fn->attrs; a; a = a->next) {
             micro_emit_hls_directive(out, a->raw, a->raw_len);
         }
-        emit_fn_sig(out, fn);
+        emit_fn_sig(mod, out, fn);
         mb_puts(out, " {\n");
 
         RsEmitCtx ctx;

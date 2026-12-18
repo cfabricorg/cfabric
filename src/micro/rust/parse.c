@@ -30,7 +30,8 @@ static RsTok expect(RsParser *p, RsTokKind kind) {
     return tok;
 }
 
-static RsTypeKind parse_type(RsParser *p) {
+static RsTypeKind parse_type(RsParser *p, int *out_struct_id) {
+    if (out_struct_id) *out_struct_id = -1;
     if (cur(p)->kind == RS_TOK_LPAREN) {
         advance(p);
         expect(p, RS_TOK_RPAREN);
@@ -38,12 +39,15 @@ static RsTypeKind parse_type(RsParser *p) {
     }
     RsTok id = expect(p, RS_TOK_ID);
     RsTypeKind kind = rs_parse_type_name(id.text, id.text_len);
-    if (kind == RS_TY_INFER) {
-        cf_micro_diag_error_at(id.span.line, id.span.col,
-                               "unknown type '%.*s'",
-                               (int)id.text_len, id.text);
+    if (kind != RS_TY_INFER) return kind;
+    int sid = rs_find_struct(p->mod, id.text, id.text_len);
+    if (sid >= 0) {
+        if (out_struct_id) *out_struct_id = sid;
+        return RS_TY_STRUCT;
     }
-    return kind;
+    cf_micro_diag_error_at(id.span.line, id.span.col,
+                           "unknown type '%.*s'",
+                           (int)id.text_len, id.text);
 }
 
 static RsExpr *parse_expr(RsParser *p);
@@ -135,14 +139,66 @@ static RsExpr *parse_primary(RsParser *p) {
             expect(p, RS_TOK_RPAREN);
             return e;
         }
+        if (cur(p)->kind == RS_TOK_LBRACE &&
+            rs_find_struct(p->mod, tok.text, tok.text_len) >= 0) {
+            int sid = rs_find_struct(p->mod, tok.text, tok.text_len);
+            advance(p);
+            RsFieldInit tmp[64];
+            size_t count = 0;
+            while (cur(p)->kind != RS_TOK_RBRACE && cur(p)->kind != RS_TOK_EOF) {
+                if (count >= 64) {
+                    cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
+                                           "too many struct field initializers (max 64)");
+                }
+                RsTok fname = expect(p, RS_TOK_ID);
+                expect(p, RS_TOK_COLON);
+                RsExpr *fval = parse_expr(p);
+                tmp[count++] = (RsFieldInit){
+                    .name = fname.text,
+                    .name_len = fname.text_len,
+                    .value = fval,
+                    .span = fname.span
+                };
+                if (!match(p, RS_TOK_COMMA)) break;
+            }
+            expect(p, RS_TOK_RBRACE);
+            RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_STRUCT_LIT, tok.span);
+            e->type = RS_TY_STRUCT;
+            e->struct_id = sid;
+            e->u.struct_lit.name = tok.text;
+            e->u.struct_lit.name_len = tok.text_len;
+            e->u.struct_lit.struct_id = sid;
+            e->u.struct_lit.field_count = count;
+            if (count > 0) {
+                e->u.struct_lit.fields = (RsFieldInit *)rs_alloc(
+                    &p->mod->arena, count * sizeof(RsFieldInit));
+                memcpy(e->u.struct_lit.fields, tmp, count * sizeof(RsFieldInit));
+            }
+            return e;
+        }
         RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, tok.span);
         e->u.var.name = tok.text;
         e->u.var.len = tok.text_len;
+        e->struct_id = -1;
         return e;
     }
 
     cf_micro_diag_error_at(tok.span.line, tok.span.col,
                            "expected expression, got %s", rs_tok_name(tok.kind));
+}
+
+static RsExpr *parse_postfix(RsParser *p) {
+    RsExpr *e = parse_primary(p);
+    while (match(p, RS_TOK_DOT)) {
+        RsTok fname = expect(p, RS_TOK_ID);
+        RsExpr *f = rs_new_expr(&p->mod->arena, RS_EXPR_FIELD, fname.span);
+        f->u.field.base = e;
+        f->u.field.name = fname.text;
+        f->u.field.name_len = fname.text_len;
+        f->struct_id = -1;
+        e = f;
+    }
+    return e;
 }
 
 static RsExpr *parse_unary(RsParser *p) {
@@ -155,13 +211,13 @@ static RsExpr *parse_unary(RsParser *p) {
         e->u.unary.operand = parse_unary(p);
         return e;
     }
-    RsExpr *e = parse_primary(p);
+    RsExpr *e = parse_postfix(p);
     while (cur(p)->kind == RS_TOK_AS) {
         RsSpan span = cur(p)->span;
         advance(p);
         RsExpr *cast = rs_new_expr(&p->mod->arena, RS_EXPR_CAST, span);
         cast->u.cast.expr = e;
-        cast->u.cast.target = parse_type(p);
+        cast->u.cast.target = parse_type(p, NULL);
         cast->type = cast->u.cast.target;
         e = cast;
     }
@@ -245,8 +301,9 @@ static void parse_block(RsParser *p, RsBlock *blk) {
             s->u.let_s.name = name.text;
             s->u.let_s.name_len = name.text_len;
             s->u.let_s.type = RS_TY_INFER;
+            s->u.let_s.struct_id = -1;
             if (match(p, RS_TOK_COLON)) {
-                s->u.let_s.type = parse_type(p);
+                s->u.let_s.type = parse_type(p, &s->u.let_s.struct_id);
             }
             if (match(p, RS_TOK_EQ)) {
                 s->u.let_s.init = parse_expr(p);
@@ -342,12 +399,21 @@ static void parse_block(RsParser *p, RsBlock *blk) {
         /* Assignment or expression statement / tail expression. */
         RsExpr *expr = parse_expr(p);
         RsAssignOp aop;
-        if (expr->kind == RS_EXPR_VAR && tok_to_assign_op(cur(p)->kind, &aop)) {
+        if ((expr->kind == RS_EXPR_VAR ||
+             (expr->kind == RS_EXPR_FIELD && expr->u.field.base->kind == RS_EXPR_VAR)) &&
+            tok_to_assign_op(cur(p)->kind, &aop)) {
             RsSpan aspan = cur(p)->span;
             advance(p);
             RsStmt *s = rs_new_stmt(&p->mod->arena, RS_STMT_ASSIGN, aspan);
-            s->u.assign_s.name = expr->u.var.name;
-            s->u.assign_s.name_len = expr->u.var.len;
+            if (expr->kind == RS_EXPR_VAR) {
+                s->u.assign_s.name = expr->u.var.name;
+                s->u.assign_s.name_len = expr->u.var.len;
+            } else {
+                s->u.assign_s.name = expr->u.field.base->u.var.name;
+                s->u.assign_s.name_len = expr->u.field.base->u.var.len;
+                s->u.assign_s.field = expr->u.field.name;
+                s->u.assign_s.field_len = expr->u.field.name_len;
+            }
             s->u.assign_s.op = aop;
             s->u.assign_s.value = parse_expr(p);
             expect(p, RS_TOK_SEMI);
@@ -408,6 +474,55 @@ static RsAttr *parse_attrs(RsParser *p) {
     return head;
 }
 
+static void push_struct(RsModule *mod, RsStructDef sd) {
+    if (mod->struct_count == mod->struct_cap) {
+        size_t ncap = mod->struct_cap ? mod->struct_cap * 2 : 4;
+        mod->structs = (RsStructDef *)realloc(mod->structs, ncap * sizeof(RsStructDef));
+        mod->struct_cap = ncap;
+    }
+    mod->structs[mod->struct_count++] = sd;
+}
+
+static void parse_struct(RsParser *p) {
+    RsTok stok = expect(p, RS_TOK_STRUCT);
+    RsTok name = expect(p, RS_TOK_ID);
+    expect(p, RS_TOK_LBRACE);
+
+    RsStructField tmp[64];
+    size_t count = 0;
+    while (cur(p)->kind != RS_TOK_RBRACE && cur(p)->kind != RS_TOK_EOF) {
+        if (count >= 64) {
+            cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
+                                   "too many struct fields (max 64)");
+        }
+        RsTok fname = expect(p, RS_TOK_ID);
+        expect(p, RS_TOK_COLON);
+        int fsid = -1;
+        RsTypeKind fty = parse_type(p, &fsid);
+        tmp[count++] = (RsStructField){
+            .name = fname.text,
+            .name_len = fname.text_len,
+            .type = fty,
+            .struct_id = fsid,
+            .span = fname.span
+        };
+        if (!match(p, RS_TOK_COMMA)) break;
+    }
+    expect(p, RS_TOK_RBRACE);
+
+    RsStructDef sd;
+    memset(&sd, 0, sizeof(sd));
+    sd.name = name.text;
+    sd.name_len = name.text_len;
+    sd.field_count = count;
+    sd.span = stok.span;
+    if (count > 0) {
+        sd.fields = (RsStructField *)rs_alloc(&p->mod->arena, count * sizeof(RsStructField));
+        memcpy(sd.fields, tmp, count * sizeof(RsStructField));
+    }
+    push_struct(p->mod, sd);
+}
+
 static void push_fn(RsModule *mod, RsFn fn) {
     if (mod->fn_count == mod->fn_cap) {
         size_t ncap = mod->fn_cap ? mod->fn_cap * 2 : 8;
@@ -433,12 +548,14 @@ static void parse_fn(RsParser *p, RsAttr *attrs) {
             bool is_mut = match(p, RS_TOK_MUT);
             RsTok pname = expect(p, RS_TOK_ID);
             expect(p, RS_TOK_COLON);
-            RsTypeKind pty = parse_type(p);
+            int psid = -1;
+            RsTypeKind pty = parse_type(p, &psid);
             tmp[param_count++] = (RsParam){
                 .name = pname.text,
                 .name_len = pname.text_len,
                 .is_mut = is_mut,
                 .type = pty,
+                .struct_id = psid,
                 .span = pname.span
             };
             if (!match(p, RS_TOK_COMMA)) break;
@@ -448,8 +565,9 @@ static void parse_fn(RsParser *p, RsAttr *attrs) {
     expect(p, RS_TOK_RPAREN);
 
     RsTypeKind ret_type = RS_TY_VOID;
+    int ret_struct_id = -1;
     if (match(p, RS_TOK_ARROW)) {
-        ret_type = parse_type(p);
+        ret_type = parse_type(p, &ret_struct_id);
     }
 
     RsFn fn;
@@ -462,6 +580,7 @@ static void parse_fn(RsParser *p, RsAttr *attrs) {
         memcpy(fn.params, tmp, param_count * sizeof(RsParam));
     }
     fn.ret_type = ret_type;
+    fn.ret_struct_id = ret_struct_id;
     fn.attrs = attrs;
     fn.span = fn_tok.span;
     parse_block(p, &fn.body);
@@ -475,6 +594,10 @@ void rs_parse_module(const char *src, RsModule *mod) {
     rs_lex_init(&p.lex, src);
 
     while (cur(&p)->kind != RS_TOK_EOF) {
+        if (cur(&p)->kind == RS_TOK_STRUCT) {
+            parse_struct(&p);
+            continue;
+        }
         RsAttr *attrs = parse_attrs(&p);
         if (cur(&p)->kind == RS_TOK_EOF) {
             if (attrs) {

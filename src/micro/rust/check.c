@@ -1,0 +1,299 @@
+#include "internal.h"
+#include "diag.h"
+#include <string.h>
+
+typedef struct {
+    const char *name;
+    size_t len;
+    bool is_mut;
+    RsTypeKind type;
+    int struct_id;
+} RsSym;
+
+typedef struct {
+    const RsModule *mod;
+    RsSym syms[256];
+    size_t sym_count;
+} RsCheckCtx;
+
+static void push_sym(RsCheckCtx *ctx, const char *name, size_t len,
+                     bool is_mut, RsTypeKind type, int struct_id, RsSpan span) {
+    if (ctx->sym_count >= 256) {
+        cf_micro_diag_error_at(span.line, span.col, "too many local bindings in scope");
+    }
+    ctx->syms[ctx->sym_count++] = (RsSym){name, len, is_mut, type, struct_id};
+}
+
+static const RsSym *find_sym(const RsCheckCtx *ctx, const char *name, size_t len) {
+    for (size_t i = ctx->sym_count; i > 0; i--) {
+        const RsSym *s = &ctx->syms[i - 1];
+        if (s->len == len && memcmp(s->name, name, len) == 0) return s;
+    }
+    return NULL;
+}
+
+static const RsFn *find_fn(const RsModule *mod, const char *name, size_t len) {
+    for (size_t i = 0; i < mod->fn_count; i++) {
+        const RsFn *fn = &mod->fns[i];
+        if (fn->name_len == len && memcmp(fn->name, name, len) == 0) return fn;
+    }
+    return NULL;
+}
+
+static int find_field(const RsModule *mod, int struct_id,
+                      const char *name, size_t len) {
+    if (struct_id < 0 || (size_t)struct_id >= mod->struct_count) return -1;
+    const RsStructDef *sd = &mod->structs[struct_id];
+    for (size_t i = 0; i < sd->field_count; i++) {
+        if (sd->fields[i].name_len == len &&
+            memcmp(sd->fields[i].name, name, len) == 0) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+static bool is_hls_helper(const char *name, size_t len) {
+    return len >= 4 && memcmp(name, "cf_q", 4) == 0;
+}
+
+static void check_block(RsCheckCtx *ctx, RsBlock *blk);
+
+static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
+    if (!e) return;
+    switch (e->kind) {
+    case RS_EXPR_INT:
+        if (e->type == RS_TY_INFER)
+            e->type = e->u.int_lit.suffix ? e->u.int_lit.suffix : RS_TY_I64;
+        break;
+    case RS_EXPR_FLOAT:
+        if (e->type == RS_TY_INFER)
+            e->type = e->u.float_lit.suffix ? e->u.float_lit.suffix : RS_TY_F64;
+        break;
+    case RS_EXPR_BOOL:
+        e->type = RS_TY_BOOL;
+        break;
+    case RS_EXPR_STR:
+        break;
+    case RS_EXPR_VAR: {
+        const RsSym *s = find_sym(ctx, e->u.var.name, e->u.var.len);
+        if (!s) {
+            cf_micro_diag_error_at(e->span.line, e->span.col,
+                                   "undefined variable '%.*s'",
+                                   (int)e->u.var.len, e->u.var.name);
+        }
+        e->type = s->type;
+        e->struct_id = s->struct_id;
+        break;
+    }
+    case RS_EXPR_UNARY:
+        check_expr(ctx, e->u.unary.operand);
+        e->type = (e->u.unary.op == RS_UN_NOT) ? RS_TY_BOOL : e->u.unary.operand->type;
+        break;
+    case RS_EXPR_BINARY:
+        check_expr(ctx, e->u.binary.lhs);
+        check_expr(ctx, e->u.binary.rhs);
+        switch (e->u.binary.op) {
+        case RS_BIN_EQ: case RS_BIN_NEQ: case RS_BIN_LT: case RS_BIN_LE:
+        case RS_BIN_GT: case RS_BIN_GE: case RS_BIN_AND: case RS_BIN_OR:
+            e->type = RS_TY_BOOL;
+            break;
+        default:
+            e->type = e->u.binary.lhs->type;
+            break;
+        }
+        break;
+    case RS_EXPR_CAST:
+        check_expr(ctx, e->u.cast.expr);
+        e->type = e->u.cast.target;
+        break;
+    case RS_EXPR_CALL: {
+        for (size_t i = 0; i < e->u.call.args.count; i++) {
+            check_expr(ctx, e->u.call.args.items[i]);
+        }
+        const RsFn *fn = find_fn(ctx->mod, e->u.call.name, e->u.call.name_len);
+        if (fn) {
+            if (e->u.call.args.count != fn->param_count) {
+                cf_micro_diag_error_at(e->span.line, e->span.col,
+                                       "function '%.*s' expects %zu argument(s), got %zu",
+                                       (int)fn->name_len, fn->name,
+                                       fn->param_count, e->u.call.args.count);
+            }
+            e->type = fn->ret_type;
+            e->struct_id = fn->ret_struct_id;
+        } else if (!is_hls_helper(e->u.call.name, e->u.call.name_len)) {
+            cf_micro_diag_error_at(e->span.line, e->span.col,
+                                   "undefined function '%.*s'",
+                                   (int)e->u.call.name_len, e->u.call.name);
+        } else {
+            e->type = RS_TY_I64;
+        }
+        break;
+    }
+    case RS_EXPR_PRINTLN:
+        for (size_t i = 0; i < e->u.println.args.count; i++) {
+            check_expr(ctx, e->u.println.args.items[i]);
+        }
+        e->type = RS_TY_VOID;
+        break;
+    case RS_EXPR_IF:
+        check_expr(ctx, e->u.if_expr.cond);
+        check_block(ctx, &e->u.if_expr.then_blk);
+        if (e->u.if_expr.has_else) {
+            check_block(ctx, &e->u.if_expr.else_blk);
+        }
+        if (e->u.if_expr.then_blk.tail) {
+            e->type = e->u.if_expr.then_blk.tail->type;
+            e->struct_id = e->u.if_expr.then_blk.tail->struct_id;
+        } else {
+            e->type = RS_TY_VOID;
+        }
+        break;
+    case RS_EXPR_STRUCT_LIT: {
+        int sid = e->u.struct_lit.struct_id;
+        for (size_t i = 0; i < e->u.struct_lit.field_count; i++) {
+            RsFieldInit *fi = &e->u.struct_lit.fields[i];
+            if (find_field(ctx->mod, sid, fi->name, fi->name_len) < 0) {
+                cf_micro_diag_error_at(fi->span.line, fi->span.col,
+                                       "struct '%.*s' has no field '%.*s'",
+                                       (int)e->u.struct_lit.name_len, e->u.struct_lit.name,
+                                       (int)fi->name_len, fi->name);
+            }
+            check_expr(ctx, fi->value);
+        }
+        e->type = RS_TY_STRUCT;
+        e->struct_id = sid;
+        break;
+    }
+    case RS_EXPR_FIELD: {
+        check_expr(ctx, e->u.field.base);
+        if (e->u.field.base->type != RS_TY_STRUCT) {
+            cf_micro_diag_error_at(e->span.line, e->span.col,
+                                   "field access on non-struct value");
+        }
+        int sid = e->u.field.base->struct_id;
+        int fid = find_field(ctx->mod, sid, e->u.field.name, e->u.field.name_len);
+        if (fid < 0) {
+            const RsStructDef *sd = &ctx->mod->structs[sid];
+            cf_micro_diag_error_at(e->span.line, e->span.col,
+                                   "struct '%.*s' has no field '%.*s'",
+                                   (int)sd->name_len, sd->name,
+                                   (int)e->u.field.name_len, e->u.field.name);
+        }
+        const RsStructField *sf = &ctx->mod->structs[sid].fields[fid];
+        e->type = sf->type;
+        e->struct_id = sf->struct_id;
+        break;
+    }
+    }
+}
+
+static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
+    switch (s->kind) {
+    case RS_STMT_LET: {
+        RsTypeKind ty = s->u.let_s.type;
+        int sid = s->u.let_s.struct_id;
+        if (s->u.let_s.init) {
+            check_expr(ctx, s->u.let_s.init);
+            if (ty == RS_TY_INFER) {
+                ty = s->u.let_s.init->type;
+                sid = s->u.let_s.init->struct_id;
+            }
+        }
+        if (ty == RS_TY_INFER || ty == RS_TY_VOID) ty = RS_TY_I64;
+        s->u.let_s.type = ty;
+        s->u.let_s.struct_id = sid;
+        push_sym(ctx, s->u.let_s.name, s->u.let_s.name_len,
+                 s->u.let_s.is_mut, ty, sid, s->span);
+        break;
+    }
+    case RS_STMT_ASSIGN: {
+        const RsSym *sym = find_sym(ctx, s->u.assign_s.name, s->u.assign_s.name_len);
+        if (!sym) {
+            cf_micro_diag_error_at(s->span.line, s->span.col,
+                                   "undefined variable '%.*s'",
+                                   (int)s->u.assign_s.name_len, s->u.assign_s.name);
+        }
+        if (!sym->is_mut) {
+            cf_micro_diag_error_at(s->span.line, s->span.col,
+                                   "cannot assign to immutable variable '%.*s'",
+                                   (int)s->u.assign_s.name_len, s->u.assign_s.name);
+        }
+        if (s->u.assign_s.field) {
+            if (sym->type != RS_TY_STRUCT) {
+                cf_micro_diag_error_at(s->span.line, s->span.col,
+                                       "field assignment on non-struct variable '%.*s'",
+                                       (int)s->u.assign_s.name_len, s->u.assign_s.name);
+            }
+            if (find_field(ctx->mod, sym->struct_id,
+                           s->u.assign_s.field, s->u.assign_s.field_len) < 0) {
+                const RsStructDef *sd = &ctx->mod->structs[sym->struct_id];
+                cf_micro_diag_error_at(s->span.line, s->span.col,
+                                       "struct '%.*s' has no field '%.*s'",
+                                       (int)sd->name_len, sd->name,
+                                       (int)s->u.assign_s.field_len, s->u.assign_s.field);
+            }
+        }
+        check_expr(ctx, s->u.assign_s.value);
+        break;
+    }
+    case RS_STMT_EXPR:
+        check_expr(ctx, s->u.expr);
+        break;
+    case RS_STMT_RETURN:
+        if (s->u.ret_expr) check_expr(ctx, s->u.ret_expr);
+        break;
+    case RS_STMT_IF:
+        check_expr(ctx, s->u.if_s.cond);
+        check_block(ctx, &s->u.if_s.then_blk);
+        if (s->u.if_s.has_else) check_block(ctx, &s->u.if_s.else_blk);
+        break;
+    case RS_STMT_WHILE:
+        check_expr(ctx, s->u.while_s.cond);
+        check_block(ctx, &s->u.while_s.body);
+        break;
+    case RS_STMT_FOR: {
+        check_expr(ctx, s->u.for_s.start);
+        check_expr(ctx, s->u.for_s.end);
+        size_t saved = ctx->sym_count;
+        push_sym(ctx, s->u.for_s.var, s->u.for_s.var_len, false, RS_TY_I64, -1, s->span);
+        check_block(ctx, &s->u.for_s.body);
+        ctx->sym_count = saved;
+        break;
+    }
+    case RS_STMT_LOOP:
+        check_block(ctx, &s->u.loop_s.body);
+        break;
+    case RS_STMT_BLOCK:
+        check_block(ctx, &s->u.block_s);
+        break;
+    case RS_STMT_BREAK:
+    case RS_STMT_CONTINUE:
+        break;
+    }
+}
+
+static void check_block(RsCheckCtx *ctx, RsBlock *blk) {
+    size_t saved = ctx->sym_count;
+    for (size_t i = 0; i < blk->count; i++) {
+        check_stmt(ctx, blk->items[i]);
+    }
+    if (blk->tail) {
+        check_expr(ctx, blk->tail);
+    }
+    ctx->sym_count = saved;
+}
+
+void rs_check_module(RsModule *mod) {
+    for (size_t i = 0; i < mod->fn_count; i++) {
+        RsFn *fn = &mod->fns[i];
+        RsCheckCtx ctx;
+        memset(&ctx, 0, sizeof(ctx));
+        ctx.mod = mod;
+        for (size_t j = 0; j < fn->param_count; j++) {
+            const RsParam *p = &fn->params[j];
+            push_sym(&ctx, p->name, p->name_len, p->is_mut, p->type, p->struct_id, p->span);
+        }
+        check_block(&ctx, &fn->body);
+    }
+}

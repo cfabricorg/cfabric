@@ -91,6 +91,7 @@ static RsTokKind lex_keyword(const char *s, size_t len) {
         break;
     case 6:
         if (memcmp(s, "return", 6) == 0) return RS_TOK_RETURN;
+        if (memcmp(s, "struct", 6) == 0) return RS_TOK_STRUCT;
         break;
     case 8:
         if (memcmp(s, "continue", 8) == 0) return RS_TOK_CONTINUE;
@@ -249,7 +250,7 @@ void rs_lex_next(RsLexer *lex) {
             if (lex_peek(lex) == '=') { lex_advance(lex); tok.kind = RS_TOK_DOTDOTEQ; }
             else tok.kind = RS_TOK_DOTDOT;
         } else {
-            cf_micro_diag_error_at(tok.span.line, tok.span.col, "unexpected '.'");
+            tok.kind = RS_TOK_DOT;
         }
         break;
     case '-':
@@ -343,6 +344,7 @@ const char *rs_tok_name(RsTokKind kind) {
     case RS_TOK_TRUE: return "'true'";
     case RS_TOK_FALSE: return "'false'";
     case RS_TOK_AS: return "'as'";
+    case RS_TOK_STRUCT: return "'struct'";
     case RS_TOK_LPAREN: return "'('";
     case RS_TOK_RPAREN: return "')'";
     case RS_TOK_LBRACE: return "'{'";
@@ -352,6 +354,7 @@ const char *rs_tok_name(RsTokKind kind) {
     case RS_TOK_COMMA: return "','";
     case RS_TOK_COLON: return "':'";
     case RS_TOK_SEMI: return "';'";
+    case RS_TOK_DOT: return "'.'";
     case RS_TOK_ARROW: return "'->'";
     case RS_TOK_DOTDOT: return "'..'";
     case RS_TOK_DOTDOTEQ: return "'..='";
