@@ -142,6 +142,10 @@ static int arm_pe_write_object(MachObject *obj, const char *path, bool dll) {
         return 1;
     }
     bool has_tls = obj->sections[M_TLS].header.size != 0;
+    if (obj->sections[M_TLS].header.nreloc) {
+        fprintf(stderr, "cfabric: pointer initializers in Windows ARM64 TLS are not supported\n");
+        return 1;
+    }
     if (dll && has_tls) {
         fprintf(stderr, "cfabric: Windows ARM64 DLL TLS is not supported yet\n");
         return 1;
@@ -211,7 +215,7 @@ static int arm_pe_write_object(MachObject *obj, const char *path, bool dll) {
     }
 
     /* ---- .text size ---------------------------------------------------- */
-    uint32_t code_size = arm_pe_align(g_cf.jit_len, 16u);
+    uint32_t code_size = arm_pe_align((uint32_t)obj->sections[M_TEXT].header.size, 16u);
     uint32_t thunk_off = code_size;
     uint32_t thunk_size = pi.count * 12u;
     uint32_t entry_off = arm_pe_align(thunk_off + thunk_size, 16u);
@@ -408,6 +412,18 @@ static int arm_pe_write_object(MachObject *obj, const char *path, bool dll) {
                 S = sec_addr[r.r_symbolnum - 1];
             }
             switch (r.r_type) {
+            case CF_ARM64_RELOC_PE_TLS_OFFSET: {
+                if (!have_sym || key >= syms || obj->symbols[key].n_sect != M_TLS + 1) {
+                    fprintf(stderr, "cfabric: invalid Windows ARM64 TLS symbol\n");
+                    goto fail;
+                }
+                /* Replace the reserved pair with movz/movk w16, using the
+                 * symbol's final offset after merging all TLS sections. */
+                uint32_t off = (uint32_t)obj->symbols[key].n_value;
+                arm_pe_put32(loc, 0x52800010u | ((off & 0xffffu) << 5));
+                arm_pe_put32(loc + 4, 0x72A00010u | ((off >> 16) << 5));
+                break;
+            }
             case ARM64_RELOC_UNSIGNED: {
                 uint64_t field = 0;
                 if (!imp) memcpy(&field, loc, 8);

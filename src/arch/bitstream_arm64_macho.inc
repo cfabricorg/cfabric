@@ -137,6 +137,10 @@ static void macho_code_relocs(MachObject *obj) {
         }
         bool tls = reloc->kind == RELOC_TLS || reloc->kind == RELOC_EXTERN_TLS;
         bool tlsgd = reloc->kind == RELOC_TLSGD || reloc->kind == RELOC_EXTERN_TLSGD;
+        if (tls && cf_target_windows()) {
+            macho_reloc(text, off, symbol, CF_ARM64_RELOC_PE_TLS_OFFSET, 3, false);
+            continue;
+        }
         bool elf_tls = tls && arm64_elf_tls_target();
         if ((got || tls) && !tlsgd) {
             uint32_t rd = reloc->reg;
@@ -187,8 +191,7 @@ static void macho_global_begin(void *ctx, const GlobalVar *var, bool initialized
     unsigned section = initialized ? M_DATA : M_BSS;
     if (var->thread_local) {
         if (cf_target_windows()) {
-            /* Windows ARM64 PE TLS template: keep the frontend data-arena
-             * offset so the backend can address the variable directly. */
+            /* Record a section-relative symbol for PE TLS fixups. */
             MachSection *td = &obj->sections[M_TLS];
             macho_align(td, var->alignment ? (unsigned)var->alignment : cf_type_align(var->type));
             if ((uint32_t)td->header.size < var->data_off)

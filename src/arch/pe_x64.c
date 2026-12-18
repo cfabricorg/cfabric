@@ -164,7 +164,7 @@ static void write_padded(FILE *f, const uint8_t *data, uint32_t size) {
 
 typedef struct {
     uint8_t *buf;
-    uint32_t size, cursor;
+    uint32_t size, cursor, base;
     bool active;
 } PeTlsData;
 
@@ -172,7 +172,7 @@ static void pe_tls_begin(void *ctx, const GlobalVar *var, bool initialized) {
     PeTlsData *d = ctx;
     (void)initialized;
     d->active = var->thread_local;
-    d->cursor = var->data_off;
+    d->cursor = d->base + var->data_off;
 }
 static void pe_tls_zeros(void *ctx, uint32_t count) {
     PeTlsData *d = ctx;
@@ -204,6 +204,24 @@ static const CfObjectGlobals pe_tls_writer = {
     pe_tls_begin, pe_tls_zeros, pe_tls_bytes, pe_tls_pointer, NULL, NULL
 };
 
+/* Windows links run serially. Capture each unit before the frontend
+ * replaces its globals, including when the final unit has no TLS. */
+static PeTlsData s_pe_tls;
+
+void cf_pe_x64_snapshot_tls(uint32_t base) {
+    if (!base) {
+        free(s_pe_tls.buf);
+        memset(&s_pe_tls, 0, sizeof(s_pe_tls));
+    }
+    s_pe_tls.base = base;
+    for (uint32_t i = 0; i < g_cf.global_count; i++) {
+        if (!g_cf.globals[i].thread_local || g_cf.globals[i].replacement) continue;
+        if (!cf_object_write_globals(&s_pe_tls, &pe_tls_writer))
+            cf_die(0, "cannot build Windows PE TLS template");
+        break;
+    }
+}
+
 static int win_import_sort(const void *ap, const void *bp) {
     const PeImport *a = ap, *b = bp;
     int d = strcmp(a->dll, b->dll);
@@ -226,27 +244,8 @@ int cf_pe_x64_write(const char *path, bool linked) {
     if (g_cf.str_used > 0xFFFFFFFFu || g_cf.data_used > 0xFFFFFFFFu)
         cf_die(0, "Windows image sections are too large");
     uint32_t data_used = linked ? cf_link_data_end() : g_cf.data_used;
-    bool has_tls = false;
-    for (uint32_t i = 0; i < g_cf.global_count; i++)
-        if (g_cf.globals[i].thread_local && !g_cf.globals[i].replacement) has_tls = true;
-
-    PeTlsData pe_tls = {0};
-    if (has_tls) {
-        pe_tls.size = data_used;
-        if (data_used) {
-            pe_tls.buf = calloc(1, data_used);
-            if (!pe_tls.buf) cf_die(0, "cannot allocate PE TLS template");
-        }
-        if (!cf_object_write_globals(&pe_tls, &pe_tls_writer))
-            cf_die(0, "cannot build Windows PE TLS template");
-        if (pe_tls.size > data_used) {
-            uint8_t *p = realloc(pe_tls.buf, pe_tls.size);
-            if (!p) cf_die(0, "cannot grow PE TLS template");
-            pe_tls.buf = p;
-            memset(pe_tls.buf + data_used, 0, pe_tls.size - data_used);
-            data_used = pe_tls.size;
-        }
-    }
+    if (!linked) cf_pe_x64_snapshot_tls(0);
+    bool has_tls = s_pe_tls.buf != NULL;
 
     memset(&s_imports, 0, sizeof(s_imports));
 
@@ -459,7 +458,7 @@ int cf_pe_x64_write(const char *path, bool linked) {
 
     /* --- Fill .tls ------------------------------------------------------ */
     if (has_tls) {
-        if (data_used && pe_tls.buf) memcpy(tls, pe_tls.buf, data_used);
+        memcpy(tls, s_pe_tls.buf, data_used < s_pe_tls.size ? data_used : s_pe_tls.size);
         put32(tls + tls_index_off, 0); /* module index written lazily by loader */
         put64(tls + tls_dir_off + 0, PE_IMAGE_BASE + tls_rva);
         put64(tls + tls_dir_off + 8, PE_IMAGE_BASE + tls_rva + data_used);
@@ -545,7 +544,8 @@ int cf_pe_x64_write(const char *path, bool linked) {
     free(rdata);
     free(data);
     free(tls);
-    free(pe_tls.buf);
+    free(s_pe_tls.buf);
+    memset(&s_pe_tls, 0, sizeof(s_pe_tls));
     return 0;
 }
 
@@ -560,6 +560,8 @@ static int pe_export_cmp(const void *ap, const void *bp) {
 
 /* Windows x64 DLL: one PE image exporting every non-static function/global. */
 int cf_pe_x64_write_dll(const char *path, bool linked) {
+    if (!linked) cf_pe_x64_snapshot_tls(0);
+    if (s_pe_tls.buf) cf_die(0, "Windows x64 DLL TLS is not supported");
     if (g_cf.str_used > 0xFFFFFFFFu || g_cf.data_used > 0xFFFFFFFFu)
         cf_die(0, "Windows DLL sections are too large");
     uint32_t data_used = linked ? cf_link_data_end() : g_cf.data_used;

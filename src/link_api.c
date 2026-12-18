@@ -126,6 +126,8 @@ static int link_compile_tu(CfLanguage language, const char *path, uint32_t code_
                  "cfabric: link: data arena overflow (%u bytes)", (unsigned)tu_end);
         return -1;
     }
+    if (cf_target_windows() && g_cf.target_arch == ARCH_X64)
+        cf_pe_x64_snapshot_tls(g_cf.data_base);
     if (g_cf.str_used > 0) {
         memcpy(g_cf.data_arena + g_cf.data_base + str_off, g_cf.str_pool, g_cf.str_used);
     }

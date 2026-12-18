@@ -2392,10 +2392,10 @@ static void emit_one_core_arm64(IPCore *core) {
                 if (n->aux)
                     cf_die(0, "extern thread-local '%s' is not supported in Windows ARM64 PE images",
                            g_cf.externs[n->imm].name);
-                const GlobalVar *var = &g_cf.globals[n->imm];
                 emit32(0xF9400000u | ((0x58u / 8u) << 10) | (18u << 5) | 0u); /* ldr x0,[x18,#0x58] */
                 emit32(0xF9400000u);                                         /* ldr x0,[x0] */
-                a_add_imm(0, 0, var->data_off);
+                a_reloc(16, RELOC_TLS, (uint32_t)n->imm); /* merged .tls offset */
+                emit32(0x8B100000u); /* add x0, x0, x16 */
                 a_store_call_result(n);
                 break;
             }
@@ -3706,6 +3706,8 @@ void cf_bitstream_emit_arm64(void) {
 /* TLSDESC uses the last 4-bit relocation type with r_pcrel/r_length grading:
  * page21 (pcrel=1,len=2), ld64_lo12 (pcrel=0,len=2), add_lo12 (pcrel=0,len=3). */
 #define CF_ARM64_RELOC_TLSDESC 15
+/* The PE writer uses the same internal container, independently of ELF. */
+#define CF_ARM64_RELOC_PE_TLS_OFFSET 11
 
 static bool arm_object_is_asm(void) {
     /* A standalone assembly translation unit creates only assembly cores. */

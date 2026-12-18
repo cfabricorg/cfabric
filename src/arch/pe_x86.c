@@ -338,7 +338,7 @@ static int xg_snapshot_unit(X86Agg *agg) {
         if (!var->replacement && var->thread_local && var->data_off + var->byte_size > tls_size)
             tls_size = var->data_off + var->byte_size;
     }
-    uint32_t tls_base = cf_target_windows() ? agg->tls_size : xg_align(agg->tls_size, 16);
+    uint32_t tls_base = xg_align(agg->tls_size, 16);
     if (tls_size) {
         uint32_t cap = tls_base + tls_size;
         uint8_t *t = realloc(agg->tls, cap);
@@ -739,6 +739,10 @@ static int xg_write_pe(X86Agg *agg, const char *path, bool dll) {
         case XF_IMG_ABS_CODE:
             target_va = (uint32_t)(text_va + f->target);
             break;
+        case XF_IMG_ABS_TLS:
+            /* Section-relative offset, unaffected by PE image rebasing. */
+            xg_put32(text + f->off, agg->sym[f->target].offset);
+            continue;
         case XF_IMG_ABS_DATA:
             target_va = (uint32_t)(data_va + f->target);
             break;

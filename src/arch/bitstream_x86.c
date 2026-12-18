@@ -1059,11 +1059,10 @@ static void emit_core_code(IPCore *core) {
             if (n->aux) cf_die(0, "IA-32 hosted TLS: extern thread-local is not supported yet");
             if (cf_target_windows()) {
                 if (!x86_object_mode()) cf_die(0, "IA-32 TLS requires a hosted image or object");
-                const GlobalVar *var = &g_cf.globals[n->imm];
                 uint32_t rd = dst_int_reg(n, X_EAX);
                 eb(0x64); eb(0xA1); e32(0x2C);  /* mov eax, fs:[0x2c] */
                 eb(0x8B); eb(0x00);             /* mov eax, [eax] */
-                eb(0x05); e32(var->data_off);   /* add eax, tls offset */
+                eb(0x05); add_fixup(XF_ABS_TLS, (uint32_t)n->imm); /* add eax, TLS offset */
                 if (rd != X_EAX) mov_rr((uint8_t)rd, X_EAX);
                 store_int_dst(n, rd);
                 break;

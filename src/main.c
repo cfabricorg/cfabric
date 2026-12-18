@@ -3293,6 +3293,11 @@ int main(int argc, char **argv) {
         if (g_cf.cli_flags & CLI_EMIT_ONLY) return 0;
         if (lang == CF_LANG_ASM && !(g_cf.cli_flags & CLI_INLINE_CODE) && same_file(input_arg, out_path))
             cf_die(0, "output '%s' is the input source file", out_path);
+        if (object) {
+            for (uint32_t i = 0; i < g_cf.global_count; i++)
+                if (g_cf.globals[i].thread_local && !g_cf.globals[i].replacement)
+                    cf_die(0, "TLS is not supported in Windows COFF objects");
+        }
         int rc;
         if (g_cf.target_arch == ARCH_ARM64)
             rc = object ? (int)cf_coff_arm64_write(out_path) :

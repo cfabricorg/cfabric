@@ -9,6 +9,7 @@ structure-only and skipped cleanly.
 """
 import os
 import shlex
+import struct
 import shutil
 import subprocess
 import sys
@@ -50,6 +51,55 @@ def build(td, target, extra, source, out, env):
     return ep
 
 
+def check_linked_tls(td, env):
+    # Both files start with the same local at offset zero. The final unit
+    # has no TLS and must leave the preceding templates intact.
+    units = []
+    for name, value in (("first", 11), ("second", 22), ("main", None)):
+        path = os.path.join(td, name + ".c")
+        units.append(path)
+        with open(path, "w") as f:
+            if value:
+                f.write(f"static __thread int local = {value};\n"
+                        f"int {name}(void) {{ return local; }}\n")
+            else:
+                f.write("extern int first(void); extern int second(void);\n"
+                        "int main(void) { return first() != 11 || second() != 22; }\n")
+    ptr = os.path.join(td, "pointer.c")
+    with open(ptr, "w") as f:
+        f.write("int g; __thread int *p = &g; int main(void) { return p != &g; }\n")
+
+    for arch in ("i386", "x86_64", "aarch64"):
+        cmd = [CF, "--target=" + arch + "-windows"]
+        exe = os.path.join(td, arch + "-linked-tls.exe")
+        r = run(cmd + ["--link", "-o", exe, *units], env=env)
+        assert r.returncode == 0, (arch, r.stderr)
+        with open(exe, "rb") as f:
+            raw = f.read()
+        coff = struct.unpack_from("<I", raw, 0x3c)[0] + 4
+        sections = {}
+        start = coff + 20 + struct.unpack_from("<H", raw, coff + 16)[0]
+        for i in range(struct.unpack_from("<H", raw, coff + 2)[0]):
+            name, size, _, _, off = struct.unpack_from("<8sIIII", raw, start + i * 40)
+            sections[name.rstrip(b"\0")] = raw[off:off + size]
+        tls, text = sections[b".tls"], sections[b".text"]
+        offsets = [tls.index(struct.pack("<I", value)) for value in (11, 22)]
+        for offset in offsets:
+            assert offset % 4 == 0, (arch, offset)
+            if arch == "aarch64":
+                # movz/movk w16, offset; add x0, x0, x16
+                access = struct.pack("<III", 0x52800010 | (offset << 5), 0x72a00010, 0x8b100000)
+            else:
+                prefix = "8b0005" if arch == "i386" else "488b004805"
+                access = bytes.fromhex(prefix) + struct.pack("<I", offset)
+            assert access in text, (arch, offset)
+        for args, inputs in [(["-c"], units[:1]), (["-shared"], units[:1]),
+                             (["--link", "-shared"], units[:2]), (["--exe"], [ptr])]:
+            r = run(cmd + args + ["-o", os.path.join(td, "bad"), *inputs], env=env)
+            assert r.returncode and "TLS" in r.stderr, (arch, args, r.stderr)
+    print("[PASS] Windows PE linked TLS offsets and unsupported output diagnostics")
+
+
 def main():
     if not READOBJ:
         print("[SKIP] llvm-readobj is not available")
@@ -61,6 +111,7 @@ def main():
     other = ('extern int add(int, int);\nint main(void) {\n'
              '    return add(20, 22) - 46;\n}\n')
     with tempfile.TemporaryDirectory() as td:
+        check_linked_tls(td, env)
         # ARM64 structural checks.
         exe = build(td, "aarch64-windows", ["--exe"], hello, "arm64.exe", env)
         r = run([READOBJ, "--file-headers", "--coff-imports", exe])
