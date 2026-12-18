@@ -105,6 +105,9 @@ Floating-point elements use the default interpolation precision, and string
 elements follow C string handling.
 `dump(expr)` evaluates the expression once, writes its source location, text,
 and formatted value to standard error, and returns the original value.
+String interpolation accepts minimum widths such as `${name:10s}` and
+`${name:-10}`. Width counts UTF-8 runes. Combining sequences and wide
+characters can differ from V's grapheme display widths.
 Numeric interpolation accepts width and padding such as `${hour:02}` and
 floating-point precision such as `${value:.3f}`. Integers support `:b` and
 `:x` for binary and hexadecimal and `:c` for a UTF-8 character.

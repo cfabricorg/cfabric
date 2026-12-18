@@ -299,6 +299,39 @@ static bool displayable_aggregate(VType type) {
 static VValue aggregate_string(VParser *p, VValue value, VDisplayStyle style, int at);
 static VValue display_rune(VParser *p, VValue value);
 
+static VValue pad_interpolated_string(VParser *p, VValue text, VInterpolationFormat spec, int at) {
+    bool left = spec.modifiers.ptr[0] == '-';
+    if (!left && (spec.modifiers.ptr[0] == '0' || spec.modifiers.ptr[0] == '+')) return text;
+    int64_t width = interpolation_width(spec, left, at);
+    if (!width) return text;
+
+    /* snprintf counts bytes. Count UTF-8 runes until the field is full. */
+    VValue length = collection_length(p, text, at);
+    length.type = VT_USIZE;
+    uint16_t cursor = typed_slot(p, VT_USIZE), remaining = typed_slot(p, VT_INT);
+    uint32_t loop = label(p), done = label(p);
+    write_slot(p, cursor, constant(p, VT_USIZE, 0));
+    write_slot(p, remaining, constant(p, VT_INT, width));
+    mark(p, loop);
+    VValue index = read_slot(p, VT_USIZE, cursor);
+    VValue padding = read_slot(p, VT_INT, remaining);
+    branch(p, OP_BRZ, padding.wire, done);
+    branch(p, OP_BRNZ, compare(p, CC_GE, index, length).wire, done);
+    VValue part = {.type = VT_STRING, .wire = op(p, OP_ADD, text.wire, index.wire)};
+    VValue bytes = decode_utf8(p, part, int_op(p, OP_SUB, length, index), NULL);
+    write_slot(p, cursor, int_op(p, OP_ADD, index, bytes));
+    write_slot(p, remaining, int_op(p, OP_SUB, padding, constant(p, VT_INT, 1)));
+    jump(p, loop);
+    mark(p, done);
+    bool zeros = left && spec.modifiers.len > 1 && spec.modifiers.ptr[1] == '0';
+    VValue fill = zeros ? constant(p, VT_INT, 0) : string_constant(p, "");
+    VValue args[6] = {0};
+    args[left ? 3 : 5] = text;
+    args[left ? 4 : 3] = padding;
+    args[left ? 5 : 4] = fill;
+    return format_string(p, zeros ? "%s%.*d" : left ? "%s%*s" : "%*s%s", args, 6, at);
+}
+
 static void interpolation_argument(VParser *p, VInterpolation *interpolation, VValue value,
                                    VInterpolationFormat spec, VDisplayStyle style, int at) {
     if (interpolation->count == MAX_CALL_ARGS)
@@ -398,8 +431,6 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
     default: cf_die(at, "V: cannot interpolate a value of type %s", type_name(value.type));
     }
     char float_conversion[2] = {spec.conversion, 0};
-    if (spec.modifiers.len && value.type == VT_STRING)
-        cf_die(at, "V: interpolation width currently requires a number");
     if (spec.modifiers.len && spec.modifiers.ptr[0] == '+' && unsigned_integer(value.type))
         cf_die(at, "V: explicit interpolation signs require a signed number");
     if (spec.precision && !floating(value.type)) cf_die(at, "V: interpolation precision requires a float");
@@ -410,6 +441,10 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
         else if (!(spec.conversion == 'd' && integer_width(value.type)) &&
                  !(spec.conversion == 's' && value.type == VT_STRING))
             cf_die(at, "V: interpolation format '%c' is invalid for %s", spec.conversion, type_name(value.type));
+    }
+    if (spec.modifiers.len && value.type == VT_STRING) {
+        value = pad_interpolated_string(p, value, spec, at);
+        spec.modifiers.len = 0;
     }
     if (integer_width(value.type) && (!spec.conversion || spec.conversion == 'd') &&
         spec.modifiers.len >= 2 && !memcmp(spec.modifiers.ptr, "-0", 2)) {

@@ -86,6 +86,13 @@ fn test_record_interpolation() {
 	assert 'item ${empty}' == 'item &nil'
 }
 
+fn test_string_interpolation_width() {
+	name := 'café'
+	assert '[${name:6s}][${name:-6}][${name:2}]' == '[  café][café  ][café]'
+	assert '[${true:5}][${false:-6}]' == '[ true][false ]'
+	assert '[${name:06}][${name:-06}]' == '[café][café00]'
+}
+
 fn test_numeric_interpolation_format() {
 	hours, minutes, seconds := 7, 8, 9
 	assert '${hours:02}:${minutes:02}:${seconds:02}' == '07:08:09'
