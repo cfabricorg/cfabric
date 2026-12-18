@@ -65,7 +65,7 @@ static RsExpr *fold_expr(RsFoldCtx *ctx, RsExpr *e) {
             e->u.int_lit.val = (uint64_t)(-(int64_t)op->u.int_lit.val);
             e->u.int_lit.suffix = op->u.int_lit.suffix;
             e->type = op->type;
-        } else if (op->kind == RS_EXPR_INT && e->u.unary.op == RS_UN_BITNOT) {
+        } else if (op->kind == RS_EXPR_INT && (e->u.unary.op == RS_UN_BITNOT || e->u.unary.op == RS_UN_NOT)) {
             e->kind = RS_EXPR_INT;
             e->u.int_lit.val = ~op->u.int_lit.val;
             e->u.int_lit.suffix = op->u.int_lit.suffix;

@@ -1944,6 +1944,31 @@ static void emit_one_core_arm64(IPCore *core) {
                     break;
                 }
             }
+            if (op == OP_OR && n->in0 != WIRE_NONE && n->in1 != WIRE_NONE) {
+                const Node *na = &g_cf.nodes[n->in0];
+                const Node *nb = &g_cf.nodes[n->in1];
+                const Node *shl_n = NULL, *lsr_n = NULL;
+                if (na->op == OP_SHL && nb->op == OP_LSR) { shl_n = na; lsr_n = nb; }
+                else if (nb->op == OP_SHL && na->op == OP_LSR) { shl_n = nb; lsr_n = na; }
+                if (shl_n && lsr_n && shl_n->in0 != WIRE_NONE &&
+                    shl_n->in0 == lsr_n->in0 &&
+                    shl_n->in1 != WIRE_NONE && lsr_n->in1 != WIRE_NONE) {
+                    const Node *c1 = &g_cf.nodes[shl_n->in1];
+                    const Node *c2 = &g_cf.nodes[lsr_n->in1];
+                    if (c1->op == OP_CONST && c2->op == OP_CONST &&
+                        c1->imm >= 1 && c1->imm <= 31 &&
+                        c2->imm >= 1 && c2->imm <= 31 &&
+                        (c1->imm + c2->imm) == 32) {
+                        uint32_t rn = load_int_op(shl_n->in0, 8);
+                        uint32_t rd = dst_int_reg(n, 8);
+                        uint32_t ror_imm = (uint32_t)c2->imm;
+                        /* EXTR wd, wn, wn, #ror_imm == ror wd, wn, #ror_imm */
+                        emit32(0x13800000u | (rn << 16) | (ror_imm << 10) | (rn << 5) | rd);
+                        store_int_dst(n, rd);
+                        break;
+                    }
+                }
+            }
             uint32_t rn = load_int_op(n->in0, 8);
             uint32_t rm = load_int_op(n->in1, 16);
             uint32_t rd = dst_int_reg(n, 8);

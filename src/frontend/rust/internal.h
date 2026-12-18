@@ -40,6 +40,8 @@ typedef enum {
     RS_TOK_MATCH,
     RS_TOK_IMPL,
     RS_TOK_CONST,
+    RS_TOK_TRAIT,
+    RS_TOK_PUB,
     /* Punctuation & delimiters */
     RS_TOK_LPAREN,
     RS_TOK_RPAREN,
@@ -497,6 +499,29 @@ typedef struct {
 } RsSliceDef;
 
 typedef struct {
+    const char *name;
+    size_t name_len;
+    size_t param_count;
+    RsSpan span;
+} RsTraitMethodSig;
+
+typedef struct {
+    const char *name;
+    size_t name_len;
+    RsTraitMethodSig *methods;
+    size_t method_count;
+    RsSpan span;
+} RsTraitDef;
+
+typedef struct {
+    const char *trait_name;
+    size_t trait_len;
+    const char *type_name;
+    size_t type_len;
+    RsSpan span;
+} RsTraitImpl;
+
+typedef struct {
     RsArena arena;
     RsConstDef *consts;
     size_t const_count;
@@ -513,6 +538,12 @@ typedef struct {
     RsSliceDef *slices;
     size_t slice_count;
     size_t slice_cap;
+    RsTraitDef *traits;
+    size_t trait_count;
+    size_t trait_cap;
+    RsTraitImpl *trait_impls;
+    size_t trait_impl_count;
+    size_t trait_impl_cap;
     RsFn *fns;
     size_t fn_count;
     size_t fn_cap;
@@ -538,6 +569,7 @@ int rs_find_struct(const RsModule *mod, const char *name, size_t len);
 int rs_find_enum(const RsModule *mod, const char *name, size_t len);
 int rs_find_enum_variant(const RsEnumDef *ed, const char *name, size_t len);
 int rs_find_const(const RsModule *mod, const char *name, size_t len);
+int rs_find_trait(const RsModule *mod, const char *name, size_t len);
 int rs_intern_tuple(RsModule *mod, const RsTypeKind *types, const int *struct_ids, size_t count);
 int rs_intern_slice(RsModule *mod, RsTypeKind elem_type, int elem_struct_id);
 void rs_ast_dump(const RsModule *mod, MicroBuf *out);

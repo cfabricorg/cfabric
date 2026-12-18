@@ -109,7 +109,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
     }
     case RS_EXPR_UNARY:
         check_expr(ctx, e->u.unary.operand);
-        e->type = (e->u.unary.op == RS_UN_NOT) ? RS_TY_BOOL : e->u.unary.operand->type;
+        e->type = e->u.unary.operand->type;
         break;
     case RS_EXPR_BINARY:
         check_expr(ctx, e->u.binary.lhs);
@@ -598,6 +598,44 @@ static void check_block(RsCheckCtx *ctx, RsBlock *blk) {
 }
 
 void rs_check_module(RsModule *mod) {
+    /* Verify every `impl Trait for Type` covers all required trait methods. */
+    for (size_t i = 0; i < mod->trait_impl_count; i++) {
+        const RsTraitImpl *ti = &mod->trait_impls[i];
+        int tid = rs_find_trait(mod, ti->trait_name, ti->trait_len);
+        if (tid < 0) {
+            cf_micro_diag_error_at(ti->span.line, ti->span.col,
+                                   "unknown trait '%.*s'",
+                                   (int)ti->trait_len, ti->trait_name);
+        }
+        const RsTraitDef *td = &mod->traits[tid];
+        for (size_t m = 0; m < td->method_count; m++) {
+            const RsTraitMethodSig *sig = &td->methods[m];
+            char mangled[192];
+            size_t tlen = ti->type_len < 80 ? ti->type_len : 80;
+            size_t mlen = sig->name_len < 80 ? sig->name_len : 80;
+            memcpy(mangled, ti->type_name, tlen);
+            mangled[tlen] = '_';
+            mangled[tlen + 1] = '_';
+            memcpy(mangled + tlen + 2, sig->name, mlen);
+            const RsFn *fn = find_fn(mod, mangled, tlen + 2 + mlen);
+            if (!fn) {
+                cf_micro_diag_error_at(ti->span.line, ti->span.col,
+                                       "impl '%.*s' for '%.*s' is missing method '%.*s'",
+                                       (int)ti->trait_len, ti->trait_name,
+                                       (int)ti->type_len, ti->type_name,
+                                       (int)sig->name_len, sig->name);
+            }
+            if (fn->param_count != sig->param_count) {
+                cf_micro_diag_error_at(fn->span.line, fn->span.col,
+                                       "method '%.*s::%.*s' has %zu parameter(s), trait '%.*s' expects %zu",
+                                       (int)ti->type_len, ti->type_name,
+                                       (int)sig->name_len, sig->name,
+                                       fn->param_count,
+                                       (int)ti->trait_len, ti->trait_name,
+                                       sig->param_count);
+            }
+        }
+    }
     for (size_t i = 0; i < mod->const_count; i++) {
         RsCheckCtx ctx;
         memset(&ctx, 0, sizeof(ctx));

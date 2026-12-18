@@ -230,8 +230,10 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
         emit_var_name(ctx, e->u.var.name, e->u.var.len);
         break;
     case RS_EXPR_UNARY:
-        mb_puts(out, e->u.unary.op == RS_UN_NEG ? "(-" :
-                     e->u.unary.op == RS_UN_NOT ? "(!" : "(~");
+        if (e->u.unary.op == RS_UN_NEG) mb_puts(out, "(-");
+        else if (e->u.unary.op == RS_UN_BITNOT) mb_puts(out, "(~");
+        else if (infer_expr_type(ctx, e->u.unary.operand) == RS_TY_BOOL) mb_puts(out, "(!");
+        else mb_puts(out, "(~");
         emit_expr(ctx, e->u.unary.operand);
         mb_putc(out, ')');
         break;

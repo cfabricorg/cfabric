@@ -481,6 +481,45 @@ def test_tier5_roadmap():
         expect_out="42",
     )
 
+    # Traits + pub + impl Trait for Type
+    run_rs(
+        """
+        pub trait Accum {
+            fn add(&mut self, v: i32);
+            fn value(&self) -> i32;
+        }
+        pub struct Sum { n: i32 }
+        impl Accum for Sum {
+            fn add(&mut self, v: i32) { self.n += v; }
+            fn value(&self) -> i32 { self.n }
+        }
+        fn main() -> i32 {
+            let mut s = Sum { n: 10 };
+            s.add(32);
+            println!("{}", s.value());
+            0
+        }
+        """,
+        expect_out="42",
+    )
+
+    # Error: missing trait method
+    err = run_rs(
+        """
+        trait Foo {
+            fn a(&self) -> i32;
+            fn b(&self) -> i32;
+        }
+        struct Bar { x: i32 }
+        impl Foo for Bar {
+            fn a(&self) -> i32 { self.x }
+        }
+        fn main() -> i32 { 0 }
+        """,
+        expect_fail=True,
+    )
+    assert "missing method 'b'" in err, f"expected missing trait method diagnostic, got: {err!r}"
+
 
 def main():
     test_examples()

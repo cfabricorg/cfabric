@@ -872,12 +872,97 @@ static void parse_enum(RsParser *p) {
 static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs,
                                  const char *prefix, size_t prefix_len);
 
+static void push_trait(RsModule *mod, RsTraitDef td) {
+    if (mod->trait_count == mod->trait_cap) {
+        size_t ncap = mod->trait_cap ? mod->trait_cap * 2 : 4;
+        mod->traits = (RsTraitDef *)realloc(mod->traits, ncap * sizeof(RsTraitDef));
+        mod->trait_cap = ncap;
+    }
+    mod->traits[mod->trait_count++] = td;
+}
+
+static void push_trait_impl(RsModule *mod, RsTraitImpl ti) {
+    if (mod->trait_impl_count == mod->trait_impl_cap) {
+        size_t ncap = mod->trait_impl_cap ? mod->trait_impl_cap * 2 : 8;
+        mod->trait_impls = (RsTraitImpl *)realloc(mod->trait_impls, ncap * sizeof(RsTraitImpl));
+        mod->trait_impl_cap = ncap;
+    }
+    mod->trait_impls[mod->trait_impl_count++] = ti;
+}
+
+static void parse_trait(RsParser *p) {
+    RsTok ttok = expect(p, RS_TOK_TRAIT);
+    RsTok name = expect(p, RS_TOK_ID);
+    expect(p, RS_TOK_LBRACE);
+
+    RsTraitMethodSig tmp[32];
+    size_t count = 0;
+    while (cur(p)->kind != RS_TOK_RBRACE && cur(p)->kind != RS_TOK_EOF) {
+        if (count >= 32) {
+            cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
+                                   "too many trait methods (max 32)");
+        }
+        RsTok fn_tok = expect(p, RS_TOK_FN);
+        RsTok mname = expect(p, RS_TOK_ID);
+        expect(p, RS_TOK_LPAREN);
+        size_t pcount = 0;
+        if (cur(p)->kind != RS_TOK_RPAREN) {
+            for (;;) {
+                (void)match(p, RS_TOK_AMP);
+                (void)match(p, RS_TOK_MUT);
+                RsTok pname = expect(p, RS_TOK_ID);
+                if (!(pcount == 0 && pname.text_len == 4 && memcmp(pname.text, "self", 4) == 0)) {
+                    expect(p, RS_TOK_COLON);
+                    (void)parse_type(p, NULL);
+                }
+                pcount++;
+                if (!match(p, RS_TOK_COMMA)) break;
+                if (cur(p)->kind == RS_TOK_RPAREN) break;
+            }
+        }
+        expect(p, RS_TOK_RPAREN);
+        if (match(p, RS_TOK_ARROW)) (void)parse_type(p, NULL);
+        expect(p, RS_TOK_SEMI);
+        tmp[count++] = (RsTraitMethodSig){
+            .name = mname.text,
+            .name_len = mname.text_len,
+            .param_count = pcount,
+            .span = fn_tok.span
+        };
+    }
+    expect(p, RS_TOK_RBRACE);
+
+    RsTraitDef td;
+    memset(&td, 0, sizeof(td));
+    td.name = name.text;
+    td.name_len = name.text_len;
+    td.method_count = count;
+    td.span = ttok.span;
+    if (count > 0) {
+        td.methods = (RsTraitMethodSig *)rs_alloc(&p->mod->arena, count * sizeof(RsTraitMethodSig));
+        memcpy(td.methods, tmp, count * sizeof(RsTraitMethodSig));
+    }
+    push_trait(p->mod, td);
+}
+
 static void parse_impl(RsParser *p) {
-    expect(p, RS_TOK_IMPL);
-    RsTok tname = expect(p, RS_TOK_ID);
+    RsTok itok = expect(p, RS_TOK_IMPL);
+    RsTok first = expect(p, RS_TOK_ID);
+    RsTok tname = first;
+    if (match(p, RS_TOK_FOR)) {
+        tname = expect(p, RS_TOK_ID);
+        push_trait_impl(p->mod, (RsTraitImpl){
+            .trait_name = first.text,
+            .trait_len = first.text_len,
+            .type_name = tname.text,
+            .type_len = tname.text_len,
+            .span = itok.span
+        });
+    }
     expect(p, RS_TOK_LBRACE);
     while (cur(p)->kind != RS_TOK_RBRACE && cur(p)->kind != RS_TOK_EOF) {
         RsAttr *attrs = parse_attrs(p);
+        (void)match(p, RS_TOK_PUB);
         parse_fn_with_prefix(p, attrs, tname.text, tname.text_len);
     }
     expect(p, RS_TOK_RBRACE);
@@ -1030,6 +1115,8 @@ void rs_parse_module(const char *src, RsModule *mod) {
     rs_lex_init(&p.lex, src);
 
     while (cur(&p)->kind != RS_TOK_EOF) {
+        RsAttr *attrs = parse_attrs(&p);
+        (void)match(&p, RS_TOK_PUB);
         if (cur(&p)->kind == RS_TOK_CONST) {
             parse_const(&p);
             continue;
@@ -1042,11 +1129,14 @@ void rs_parse_module(const char *src, RsModule *mod) {
             parse_enum(&p);
             continue;
         }
+        if (cur(&p)->kind == RS_TOK_TRAIT) {
+            parse_trait(&p);
+            continue;
+        }
         if (cur(&p)->kind == RS_TOK_IMPL) {
             parse_impl(&p);
             continue;
         }
-        RsAttr *attrs = parse_attrs(&p);
         if (cur(&p)->kind == RS_TOK_EOF) {
             if (attrs) {
                 cf_micro_diag_error_at(cur(&p)->span.line, cur(&p)->span.col,

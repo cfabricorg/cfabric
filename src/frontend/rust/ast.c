@@ -73,8 +73,18 @@ void rs_module_free(RsModule *mod) {
     free(mod->enums);
     free(mod->tuples);
     free(mod->slices);
+    free(mod->traits);
+    free(mod->trait_impls);
     free(mod->fns);
     memset(mod, 0, sizeof(*mod));
+}
+
+int rs_find_trait(const RsModule *mod, const char *name, size_t len) {
+    for (size_t i = 0; i < mod->trait_count; i++) {
+        const RsTraitDef *td = &mod->traits[i];
+        if (td->name_len == len && memcmp(td->name, name, len) == 0) return (int)i;
+    }
+    return -1;
 }
 
 int rs_intern_slice(RsModule *mod, RsTypeKind elem_type, int elem_struct_id) {
