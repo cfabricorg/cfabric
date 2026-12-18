@@ -106,6 +106,11 @@ Supported:
   `toString`/interpolation, value equality/hash for map keys, ascending or
   descending `for` iteration, and fractional endpoints. `Range` participates in
   `is` as a `Sequence` and `Object`.
+- Subscript methods `[index] { ... }` and `[index] = (value) { ... }`
+  (including multiple indices, static and inherited subscript methods).
+  Indexed access and assignment on user instances dispatch through those
+  methods; assignment expressions evaluate to the setter's return value.
+  Built-in `List`/`Map` indexing keeps its fast path.
 - Type tests `value is Type` over built-in classes (`Object`, `Class`,
   `Sequence`, `Num`, `String`, `Bool`, `Null`, `List`, `Map`, `Range`, `Fn`,
   `Fiber`, `System`), user classes and inheritance chains. The right operand is
@@ -122,8 +127,8 @@ Supported:
 Explicitly outside this slice:
 
 - `Fiber.abort`, dynamic/optional modules, cyclic imports, foreign
-  classes/methods, static fields, subscript operator methods, full collection
-  method sets and bitwise/shift operators. The `Fn` class is
+  classes/methods, static fields, full collection method sets and
+  bitwise/shift operators. The `Fn` class is
   only supported through `Fn.new` closure creation and closure values/calls; it
   is not otherwise a first-class class object, and collection higher-order
   methods such as `List.map(_)` / `where(_)` are not implemented in the native
@@ -276,6 +281,8 @@ includes:
   rehashing and mixed number/string/bool/null keys,
 - first-class ranges: properties, contains/count, descending and fractional
   iteration, interpolation, value equality and map keys,
+- custom subscript methods, multi-index access, assignment return values,
+  static and inherited subscript dispatch,
 - closures and upvalues: mutable counters, nested capture chains, recursion,
   loop-variable fresh bindings, receiver/field capture, method block arguments,
   closure identity/arity/printing and interpolation inside closure bodies,

@@ -445,11 +445,21 @@ static WExpr *w_parse_postfix(WParser *p) {
             if (!p->native_mode)
                 w_error(at->line, at->col, "indexing and subscript methods are outside the supported Wren subset");
             w_take(p);
-            WExpr *idx = w_parse_expression(p);
+            WExpr *indices[64];
+            int nindices = 0;
+            for (;;) {
+                if (nindices >= (int)(sizeof(indices) / sizeof(indices[0])))
+                    w_error(w_peek(p)->line, w_peek(p)->col, "too many subscript arguments");
+                indices[nindices++] = w_parse_expression(p);
+                if (!w_match(p, T_COMMA)) break;
+            }
             w_expect(p, T_RBRACKET, "']' after index");
             WExpr *ix = w_new_expr(p, WE_INDEX, at);
             ix->as.index.obj = e;
-            ix->as.index.index = idx;
+            ix->as.index.nindices = nindices;
+            ix->as.index.indices = (WExpr **)w_alloc(p->arena,
+                                                      (size_t)nindices * sizeof(WExpr *));
+            memcpy(ix->as.index.indices, indices, (size_t)nindices * sizeof(WExpr *));
             e = ix;
         } else if (p->native_mode && w_at(p, T_LBRACE) &&
                    p->pos > 0 && p->tokens[p->pos - 1].line == w_peek(p)->line &&
@@ -913,6 +923,67 @@ static WMethod *w_parse_method(WParser *p, WClass *cls, bool is_static) {
         w_expect(p, T_IDENT, "a constructor name after 'construct'");
         m->kind = WM_CTOR;
         m->name = w_tok_text(p->arena, name);
+    } else if (p->native_mode && w_at(p, T_LBRACKET)) {
+        w_take(p); /* [ */
+        WParam params[64];
+        int np = 0;
+        if (w_at(p, T_RBRACKET))
+            w_error(w_peek(p)->line, w_peek(p)->col,
+                    "subscript methods require at least one index parameter");
+        for (;;) {
+            const WToken *pn = w_peek(p);
+            w_expect(p, T_IDENT, "a subscript parameter name");
+            if (np >= (int)(sizeof(params) / sizeof(params[0])))
+                w_error(pn->line, pn->col, "too many subscript parameters");
+            params[np].name = w_tok_text(p->arena, pn);
+            params[np].local = w_new_local(p, pn, pn->line, pn->col);
+            params[np].line = pn->line;
+            params[np].col = pn->col;
+            np++;
+            if (!w_match(p, T_COMMA)) break;
+        }
+        w_expect(p, T_RBRACKET, "']' after subscript parameters");
+        bool subscript_setter = w_match(p, T_ASSIGN);
+        if (subscript_setter) {
+            w_expect(p, T_LPAREN, "'(' after '=' in subscript setter");
+            const WToken *pn = w_peek(p);
+            w_expect(p, T_IDENT, "a subscript setter parameter name");
+            if (np >= (int)(sizeof(params) / sizeof(params[0])))
+                w_error(pn->line, pn->col, "too many subscript parameters");
+            params[np].name = w_tok_text(p->arena, pn);
+            params[np].local = w_new_local(p, pn, pn->line, pn->col);
+            params[np].line = pn->line;
+            params[np].col = pn->col;
+            np++;
+            w_expect(p, T_RPAREN, "')' after subscript setter parameter");
+            m->name = w_strdup(p->arena, "[]=");
+        } else {
+            m->name = w_strdup(p->arena, "[]");
+        }
+        m->kind = WM_METHOD;
+        m->nparams = np;
+        m->params = (WParam *)w_alloc(p->arena, (size_t)np * sizeof(WParam));
+        memcpy(m->params, params, (size_t)np * sizeof(WParam));
+        if (w_at(p, T_LBRACE) && p->native_mode) {
+            const WToken *open = w_peek(p);
+            const WToken *first = &p->tokens[(p->pos + 1 < p->count) ? p->pos + 1 : p->count - 1];
+            if (first->line == open->line && first->kind != T_RETURN && first->kind != T_RBRACE) {
+                w_take(p); /* { */
+                const WToken *at = w_peek(p);
+                WExpr *expr = w_parse_expression(p);
+                w_expect(p, T_RBRACE, "'}' after expression body");
+                WStmt *ret = w_new_stmt(p, WS_RETURN, at);
+                ret->as.ret = expr;
+                WStmt *block = w_new_stmt(p, WS_BLOCK, open);
+                block->as.block.items = (WStmt **)w_alloc(p->arena, sizeof(WStmt *));
+                block->as.block.items[0] = ret;
+                block->as.block.n = 1;
+                m->body = block;
+                return m;
+            }
+        }
+        m->body = w_parse_block(p);
+        return m;
     } else if (p->native_mode && w_is_operator_token(w_peek(p)->kind)) {
         const WToken *op = w_take(p);
         m->name = w_tok_text(p->arena, op);

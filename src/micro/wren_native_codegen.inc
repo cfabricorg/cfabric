@@ -144,7 +144,8 @@ static void wrn_collect_lits_expr(WrnCodegen *g, WExpr *e) {
             break;
         case WE_INDEX:
             wrn_collect_lits_expr(g, e->as.index.obj);
-            wrn_collect_lits_expr(g, e->as.index.index);
+            for (int i = 0; i < e->as.index.nindices; i++)
+                wrn_collect_lits_expr(g, e->as.index.indices[i]);
             break;
         case WE_FN:
             if (e->as.fn) wrn_collect_lits_stmt(g, e->as.fn->body);
@@ -839,22 +840,26 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    for (int i = 0; i < count; i++) wrn_map_set(result, keys[i], vals[i]);\n"
         "    return result;\n"
         "}\n"
-        "static WrnVal wrn_index_get(WrnVal recv, WrnVal idx) {\n"
-        "    if (recv.tag == WRV_LIST && recv.u.list) {\n"
+        "static WrnVal wrn_index_get(WrnVal recv, int argc, WrnVal *indices, int sym) {\n"
+        "    if (argc == 1 && recv.tag == WRV_LIST && recv.u.list) {\n"
+        "        WrnVal idx = indices[0];\n"
         "        if (idx.tag != WRV_NUM) wrn_fail(\"list index must be a number\");\n"
         "        int i = (int)idx.num;\n"
         "        if ((double)i != idx.num || i < 0 || i >= recv.u.list->count)\n"
         "            wrn_fail(\"list subscript out of bounds\");\n"
         "        return recv.u.list->items[i];\n"
         "    }\n"
-        "    if (recv.tag == WRV_MAP && recv.u.map) {\n"
-        "        return wrn_map_get(recv.u.map, idx);\n"
+        "    if (argc == 1 && recv.tag == WRV_MAP && recv.u.map) {\n"
+        "        return wrn_map_get(recv.u.map, indices[0]);\n"
         "    }\n"
-        "    wrn_fail(\"indexing requires a List or Map\");\n"
+        "    if (recv.tag == WRV_OBJ || recv.tag == WRV_CLASS)\n"
+        "        return wrn_call_op(recv, sym, argc, indices);\n"
+        "    wrn_fail(\"indexing requires a List, Map or subscript method\");\n"
         "    return wrn_null();\n"
         "}\n"
-        "static WrnVal wrn_index_set(WrnVal recv, WrnVal idx, WrnVal value) {\n"
-        "    if (recv.tag == WRV_LIST && recv.u.list) {\n"
+        "static WrnVal wrn_index_set(WrnVal recv, int argc, WrnVal *indices, WrnVal value, int sym) {\n"
+        "    if (argc == 1 && recv.tag == WRV_LIST && recv.u.list) {\n"
+        "        WrnVal idx = indices[0];\n"
         "        if (idx.tag != WRV_NUM) wrn_fail(\"list index must be a number\");\n"
         "        int i = (int)idx.num;\n"
         "        if ((double)i != idx.num || i < 0 || i >= recv.u.list->count)\n"
@@ -862,8 +867,15 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        recv.u.list->items[i] = value;\n"
         "        return value;\n"
         "    }\n"
-        "    if (recv.tag == WRV_MAP && recv.u.map) return wrn_map_set(recv, idx, value);\n"
-        "    wrn_fail(\"indexed assignment requires a List or Map\");\n"
+        "    if (argc == 1 && recv.tag == WRV_MAP && recv.u.map) return wrn_map_set(recv, indices[0], value);\n"
+        "    if (recv.tag == WRV_OBJ || recv.tag == WRV_CLASS) {\n"
+        "        WrnVal args[65];\n"
+        "        if (argc > 64) wrn_fail(\"too many subscript arguments\");\n"
+        "        for (int i = 0; i < argc; i++) args[i] = indices[i];\n"
+        "        args[argc] = value;\n"
+        "        return wrn_call_op(recv, sym, argc + 1, args);\n"
+        "    }\n"
+        "    wrn_fail(\"indexed assignment requires a List, Map or subscript method\");\n"
         "    return wrn_null();\n"
         "}\n"
         "static int wrn_iter_count(WrnVal v) {\n"
@@ -1471,15 +1483,25 @@ static void wrn_emit_expr(WrnCodegen *g, WExpr *e) {
             break;
         }
         case WE_INDEX: {
+            int n = e->as.index.nindices;
+            if (n > 64) w_error(e->line, e->col, "too many subscript arguments");
             mb_putc(g->out, '(');
             int ot = wrn_new_temp_for(g, e->as.index.obj);
             mb_printf(g->out, "wrn_t%d = ", ot);
             wrn_emit_expr(g, e->as.index.obj);
-            mb_puts(g->out, ", ");
-            int it = wrn_new_temp_for(g, e->as.index.index);
-            mb_printf(g->out, "wrn_t%d = ", it);
-            wrn_emit_expr(g, e->as.index.index);
-            mb_printf(g->out, ", wrn_index_get(wrn_t%d, wrn_t%d))", ot, it);
+            int it[64];
+            for (int i = 0; i < n; i++) {
+                mb_puts(g->out, ", ");
+                it[i] = wrn_new_temp_for(g, e->as.index.indices[i]);
+                mb_printf(g->out, "wrn_t%d = ", it[i]);
+                wrn_emit_expr(g, e->as.index.indices[i]);
+            }
+            mb_printf(g->out, ", wrn_index_get(wrn_t%d, %d, (WrnVal[]){", ot, n);
+            for (int i = 0; i < n; i++) {
+                if (i) mb_puts(g->out, ", ");
+                wrn_temp_ref(g, it[i]);
+            }
+            mb_printf(g->out, "}, %d))", e->native_sym);
             break;
         }
         case WE_ASSIGN:
@@ -1488,18 +1510,27 @@ static void wrn_emit_expr(WrnCodegen *g, WExpr *e) {
             bool compound = e->kind == WE_COMPOUND;
             WBinOp op = e->as.assign.op;
             if (target->kind == WE_INDEX) {
+                int n = target->as.index.nindices;
+                if (n > 64) w_error(target->line, target->col, "too many subscript arguments");
                 mb_putc(g->out, '(');
                 int ot = wrn_new_temp_for(g, target->as.index.obj);
                 mb_printf(g->out, "wrn_t%d = ", ot);
                 wrn_emit_expr(g, target->as.index.obj);
-                mb_puts(g->out, ", ");
-                int it = wrn_new_temp_for(g, target->as.index.index);
-                mb_printf(g->out, "wrn_t%d = ", it);
-                wrn_emit_expr(g, target->as.index.index);
+                int it[64];
+                for (int i = 0; i < n; i++) {
+                    mb_puts(g->out, ", ");
+                    it[i] = wrn_new_temp_for(g, target->as.index.indices[i]);
+                    mb_printf(g->out, "wrn_t%d = ", it[i]);
+                    wrn_emit_expr(g, target->as.index.indices[i]);
+                }
                 mb_puts(g->out, ", ");
                 int vt = wrn_emit_temp_assign(g, e->as.assign.value);
-                mb_printf(g->out, ", wrn_index_set(wrn_t%d, wrn_t%d, wrn_t%d))",
-                          ot, it, vt);
+                mb_printf(g->out, ", wrn_index_set(wrn_t%d, %d, (WrnVal[]){", ot, n);
+                for (int i = 0; i < n; i++) {
+                    if (i) mb_puts(g->out, ", ");
+                    wrn_temp_ref(g, it[i]);
+                }
+                mb_printf(g->out, "}, wrn_t%d, %d))", vt, target->native_sym);
                 break;
             }
             if (target->kind == WE_MEMBER) {

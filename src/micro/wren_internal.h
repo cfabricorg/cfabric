@@ -307,7 +307,7 @@ struct WExpr {
         struct { WExpr *callee; WExpr **args; int nargs; } call;
         struct { WExpr **items; int count; } list;
         struct { WExpr **keys; WExpr **vals; int count; } map;
-        struct { WExpr *obj; WExpr *index; } index;
+        struct { WExpr *obj; WExpr **indices; int nindices; } index;
         WClosure *fn;
     } as;
 

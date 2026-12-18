@@ -273,7 +273,8 @@ static void wrns_collect_expr(WrnSema *s, WClass *c, WExpr *e) {
             break;
         case WE_INDEX:
             wrns_collect_expr(s, c, e->as.index.obj);
-            wrns_collect_expr(s, c, e->as.index.index);
+            for (int i = 0; i < e->as.index.nindices; i++)
+                wrns_collect_expr(s, c, e->as.index.indices[i]);
             break;
         case WE_FN:
             if (e->as.fn) wrns_collect_stmt(s, c, e->as.fn->body);
@@ -688,7 +689,10 @@ static void wrns_resolve_expr(WrnSema *s, WExpr *e) {
                     w_error(e->line, e->col, "compound indexed assignment is outside the native slice");
                 WExpr *target = e->as.assign.target;
                 wrns_resolve_expr(s, target->as.index.obj);
-                wrns_resolve_expr(s, target->as.index.index);
+                for (int i = 0; i < target->as.index.nindices; i++)
+                    wrns_resolve_expr(s, target->as.index.indices[i]);
+                target->native_sym = wrn_method_symbol(s->arena, s->info, "[]=",
+                                                       target->as.index.nindices + 1);
                 wrns_resolve_expr(s, e->as.assign.value);
                 return;
             }
@@ -740,7 +744,10 @@ static void wrns_resolve_expr(WrnSema *s, WExpr *e) {
             return;
         case WE_INDEX:
             wrns_resolve_expr(s, e->as.index.obj);
-            wrns_resolve_expr(s, e->as.index.index);
+            for (int i = 0; i < e->as.index.nindices; i++)
+                wrns_resolve_expr(s, e->as.index.indices[i]);
+            e->native_sym = wrn_method_symbol(s->arena, s->info, "[]",
+                                              e->as.index.nindices);
             return;
         case WE_MEMBER:
             if (e->as.member.name[0] == '_')

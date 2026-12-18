@@ -557,6 +557,59 @@ for (v in x) sum = sum + v
 for (v in d) sum = sum + v
 System.print(sum)
 """),
+    ("subscript_methods", '5\n10\n9\n56\n7\n5\n6\n9\n8\n15\n20\n10\n7\n', r"""
+class Box {
+  construct new(xs) { _xs = xs }
+  [i] { _xs[i] }
+  [i]=(v) {
+    _xs[i] = v
+    return v + 1
+  }
+  [i, j] { _xs[i] * 10 + _xs[j] }
+  [i, j]=(v) {
+    _xs[i] = v
+    _xs[j] = v + 1
+    return v + 2
+  }
+}
+class Scale {
+  construct new() {}
+  static [i] { i * 2 }
+  static [i]=(v) { v * 3 }
+}
+class Base {
+  construct new() { _xs = [7, 8, 9] }
+  [i] { _xs[i] }
+}
+class Sub is Base {
+  construct new() { super() }
+}
+var b = Box.new([4, 5, 6])
+System.print(b[1])
+System.print(b[0] = 9)
+System.print(b[0])
+System.print(b[1, 2])
+System.print(b[0, 2] = 5)
+System.print(b[0])
+System.print(b[2])
+var s = Sub.new()
+System.print(s[2])
+System.print(Scale[4])
+System.print(Scale[4] = 5)
+var xs = [1, 2, 3]
+xs[1] = 20
+System.print(xs[1])
+var m = {"k": 3}
+m["k"] = 10
+System.print(m["k"])
+var loop = Box.new([0, 1, 2])
+var i = 0
+while (i < 6) {
+  loop[1] = loop[1] + 1
+  i = i + 1
+}
+System.print(loop[1])
+"""),
     ("control_flow_and_values", "12\n10\nabcd\ntrue\nnull\nxy\ntrue\nyes\n5\n", r"""
 var total = 0
 for (i in 1..5) {
