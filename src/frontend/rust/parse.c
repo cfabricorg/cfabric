@@ -1,5 +1,6 @@
 #include "internal.h"
 #include "diag.h"
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2258,11 +2259,180 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
     }
 }
 
+typedef struct {
+    const char *name;
+    size_t name_len;
+    const char *params[8];
+    size_t param_lens[8];
+    size_t param_count;
+    const char *body;
+    size_t body_len;
+} RsMacroRule;
+
+static void mb_grow_copy(char **buf, size_t *len, size_t *cap, const char *s, size_t n) {
+    if (*len + n + 1 > *cap) {
+        size_t ncap = (*cap ? *cap * 2 : 1024);
+        while (ncap < *len + n + 1) ncap *= 2;
+        *buf = (char *)realloc(*buf, ncap);
+        *cap = ncap;
+    }
+    memcpy(*buf + *len, s, n);
+    *len += n;
+    (*buf)[*len] = '\0';
+}
+
+static const char *expand_macro_rules(const char *src, RsArena *arena) {
+    if (!strstr(src, "macro_rules!")) return src;
+    RsMacroRule rules[32];
+    size_t rule_count = 0;
+
+    char *out = NULL;
+    size_t olen = 0, ocap = 0;
+    const char *cur_src = src;
+    for (int pass = 0; pass < 4; pass++) {
+        olen = 0;
+        if (out) out[0] = '\0';
+        bool did_expand = false;
+        const char *p = cur_src;
+    while (*p) {
+        if (strncmp(p, "macro_rules!", 12) == 0 && rule_count < 32) {
+            p += 12;
+            while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+            const char *ns = p;
+            while (isalnum((unsigned char)*p) || *p == '_') p++;
+            size_t nl = (size_t)(p - ns);
+            while (*p && *p != '{') p++;
+            if (*p == '{') p++;
+            /* Parse single arm: ( $p1:expr, ... ) => { body } */
+            RsMacroRule r;
+            memset(&r, 0, sizeof(r));
+            r.name = ns;
+            r.name_len = nl;
+            while (*p && *p != '(') p++;
+            if (*p == '(') p++;
+            while (*p && *p != ')') {
+                while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == ',') p++;
+                if (*p == ')') break;
+                if (*p == '$') {
+                    p++;
+                    const char *ps = p;
+                    while (isalnum((unsigned char)*p) || *p == '_') p++;
+                    if (r.param_count < 8) {
+                        r.params[r.param_count] = ps;
+                        r.param_lens[r.param_count] = (size_t)(p - ps);
+                        r.param_count++;
+                    }
+                    while (*p && *p != ',' && *p != ')') p++;
+                } else {
+                    p++;
+                }
+            }
+            if (*p == ')') p++;
+            while (*p && *p != '{') p++;
+            if (*p == '{') p++;
+            const char *bs = p;
+            int depth = 1;
+            while (*p && depth > 0) {
+                if (*p == '{') depth++;
+                else if (*p == '}') depth--;
+                if (depth > 0) p++;
+            }
+            r.body = bs;
+            r.body_len = (size_t)(p - bs);
+            rules[rule_count++] = r;
+            /* Skip closing '}' of macro_rules! */
+            while (*p && *p != '}') p++;
+            if (*p == '}') p++;
+            while (*p && *p != '}') p++;
+            if (*p == '}') p++;
+            continue;
+        }
+        /* Check if current identifier matches a macro call `name!(...)` */
+        if (isalpha((unsigned char)*p) || *p == '_') {
+            const char *is = p;
+            while (isalnum((unsigned char)*p) || *p == '_') p++;
+            size_t il = (size_t)(p - is);
+            if (*p == '!' && p[1] == '(') {
+                int matched = -1;
+                for (size_t ri = 0; ri < rule_count; ri++) {
+                    if (rules[ri].name_len == il && memcmp(rules[ri].name, is, il) == 0) {
+                        matched = (int)ri;
+                        break;
+                    }
+                }
+                if (matched >= 0) {
+                    const RsMacroRule *r = &rules[matched];
+                    p += 2; /* skip '!(' */
+                    const char *args[8];
+                    size_t arg_lens[8];
+                    size_t ac = 0;
+                    while (*p && *p != ')') {
+                        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+                        if (*p == ')') break;
+                        const char *as = p;
+                        int pd = 0;
+                        while (*p) {
+                            if (*p == '(') pd++;
+                            else if (*p == ')') { if (pd == 0) break; pd--; }
+                            else if (*p == ',' && pd == 0) break;
+                            p++;
+                        }
+                        if (ac < 8) { args[ac] = as; arg_lens[ac] = (size_t)(p - as); ac++; }
+                        if (*p == ',') p++;
+                    }
+                    if (*p == ')') p++;
+                    /* Expand body substituting $param -> arg */
+                    const char *bp = r->body;
+                    const char *be = r->body + r->body_len;
+                    while (bp < be) {
+                        if (*bp == '$') {
+                            bp++;
+                            const char *ps = bp;
+                            while (bp < be && (isalnum((unsigned char)*bp) || *bp == '_')) bp++;
+                            size_t pl = (size_t)(bp - ps);
+                            bool replaced = false;
+                            for (size_t pi = 0; pi < r->param_count && pi < ac; pi++) {
+                                if (r->param_lens[pi] == pl && memcmp(r->params[pi], ps, pl) == 0) {
+                                    mb_grow_copy(&out, &olen, &ocap, args[pi], arg_lens[pi]);
+                                    replaced = true;
+                                    break;
+                                }
+                            }
+                            if (!replaced) {
+                                mb_grow_copy(&out, &olen, &ocap, "$", 1);
+                                mb_grow_copy(&out, &olen, &ocap, ps, pl);
+                            }
+                        } else {
+                            mb_grow_copy(&out, &olen, &ocap, bp, 1);
+                            bp++;
+                        }
+                    }
+                    did_expand = true;
+                    continue;
+                }
+            }
+            mb_grow_copy(&out, &olen, &ocap, is, il);
+            continue;
+        }
+        mb_grow_copy(&out, &olen, &ocap, p, 1);
+        p++;
+    }
+    if (!out) break;
+    char *next_src = (char *)rs_alloc(arena, olen + 1);
+    memcpy(next_src, out, olen + 1);
+    cur_src = next_src;
+    if (!did_expand) break;
+    }
+    free(out);
+    return cur_src;
+}
+
 void rs_parse_module(const char *src, RsModule *mod) {
     s_closure_count = 0;
     s_closure_seq = 0;
     s_parse_local_count = 0;
     s_type_alias_count = 0;
+    src = expand_macro_rules(src, &mod->arena);
     register_prelude_enums(mod, src);
     RsParser p;
     memset(&p, 0, sizeof(p));

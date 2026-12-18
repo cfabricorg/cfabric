@@ -9,6 +9,7 @@ typedef struct {
     RsTypeKind type;
     int struct_id;
     bool is_ref;
+    char drop_flag[32];
 } RsLocal;
 
 typedef struct {
@@ -720,6 +721,7 @@ static bool struct_lit_has_array(const RsExpr *lit) {
     return false;
 }
 
+static bool has_drop_fn(const RsModule *mod, int struct_id, const char **out_name, size_t *out_len);
 static bool scope_has_drops(const RsEmitCtx *ctx, size_t from);
 static void emit_drops_from(RsEmitCtx *ctx, size_t from, int depth);
 static const char *maybe_spill_match_subject(RsEmitCtx *ctx, const RsExpr *e,
@@ -813,7 +815,13 @@ static void emit_stmt(RsEmitCtx *ctx, const RsStmt *s, int depth) {
             l->struct_id = (s->u.let_s.struct_id >= 0) ? s->u.let_s.struct_id
                            : (s->u.let_s.init ? s->u.let_s.init->struct_id : -1);
             l->is_ref = false;
+            l->drop_flag[0] = '\0';
             snprintf(l->c_name, sizeof(l->c_name), "%s", out_name);
+            if (ty == RS_TY_STRUCT && has_drop_fn(ctx->mod, l->struct_id, NULL, NULL)) {
+                snprintf(l->drop_flag, sizeof(l->drop_flag), "_rs_live_%zu", ++ctx->shadow_seq);
+                emit_indent(out, depth);
+                mb_printf(out, "int %s = 1;\n", l->drop_flag);
+            }
         }
         break;
     }
@@ -851,10 +859,29 @@ static void emit_stmt(RsEmitCtx *ctx, const RsStmt *s, int depth) {
         mb_puts(out, ";\n");
         break;
     case RS_STMT_EXPR:
+        if (s->u.expr && s->u.expr->kind == RS_EXPR_CALL) {
+            for (size_t ai = 0; ai < s->u.expr->u.call.args.count; ai++) {
+                const RsExpr *arg = s->u.expr->u.call.args.items[ai];
+                if (arg->kind == RS_EXPR_VAR) {
+                    const RsLocal *al = find_local(ctx, arg->u.var.name, arg->u.var.len);
+                    if (al && al->drop_flag[0]) {
+                        mb_printf(out, "%s = 0;\n", al->drop_flag);
+                        emit_indent(out, depth);
+                    }
+                }
+            }
+        }
         emit_expr(ctx, s->u.expr);
         mb_puts(out, ";\n");
         break;
     case RS_STMT_RETURN:
+        if (s->u.ret_expr && s->u.ret_expr->kind == RS_EXPR_VAR) {
+            const RsLocal *rl = find_local(ctx, s->u.ret_expr->u.var.name, s->u.ret_expr->u.var.len);
+            if (rl && rl->drop_flag[0]) {
+                mb_printf(out, "%s = 0;\n", rl->drop_flag);
+                emit_indent(out, depth);
+            }
+        }
         if (s->u.ret_expr) {
             if (scope_has_drops(ctx, 0) && ctx->cur_ret != RS_TY_VOID) {
                 size_t tid = ++ctx->shadow_seq;
@@ -974,6 +1001,7 @@ static void emit_stmt(RsEmitCtx *ctx, const RsStmt *s, int depth) {
     }
 }
 
+static bool has_drop_fn(const RsModule *mod, int struct_id, const char **out_name, size_t *out_len);
 static bool scope_has_drops(const RsEmitCtx *ctx, size_t from);
 static void emit_drops_from(RsEmitCtx *ctx, size_t from, int depth);
 static const char *maybe_spill_match_subject(RsEmitCtx *ctx, const RsExpr *e,
@@ -1032,7 +1060,12 @@ static void emit_drops_from(RsEmitCtx *ctx, size_t from, int depth) {
         size_t dlen = 0;
         if (has_drop_fn(ctx->mod, l->struct_id, &dfn, &dlen)) {
             emit_indent(ctx->out, depth);
-            mb_printf(ctx->out, "%.*s(&%s);\n", (int)dlen, dfn, l->c_name);
+            if (l->drop_flag[0]) {
+                mb_printf(ctx->out, "if (%s) %.*s(&%s);\n",
+                          l->drop_flag, (int)dlen, dfn, l->c_name);
+            } else {
+                mb_printf(ctx->out, "%.*s(&%s);\n", (int)dlen, dfn, l->c_name);
+            }
         }
     }
 }
@@ -1262,9 +1295,15 @@ void rs_emit_c(const RsModule *mod, MicroBuf *out) {
         for (size_t j = 0; j < fn->param_count; j++) {
             push_local_ref(&ctx, fn->params[j].name, fn->params[j].name_len,
                            fn->params[j].type, fn->params[j].is_ref);
+            if (ctx.local_count > 0) {
+                ctx.locals[ctx.local_count - 1].struct_id = fn->params[j].struct_id;
+            }
         }
 
         emit_block(&ctx, &fn->body, 1, true);
+        if (!fn->body.tail && fn->ret_type == RS_TY_VOID) {
+            emit_drops_from(&ctx, 0, 1);
+        }
 
         if (ctx.is_main && fn->ret_type == RS_TY_VOID && !fn->body.tail) {
             mb_puts(out, "    return 0;\n");

@@ -951,6 +951,35 @@ def test_tier5_roadmap():
         expect_out="2\n1\n34",
     )
 
+    # Move-aware Drop (no double-drop) + minimal single-arm macro_rules!
+    run_rs(
+        """
+        macro_rules! sq {
+            ($x:expr) => { ($x) * ($x) };
+        }
+        macro_rules! add2 {
+            ($a:expr, $b:expr) => { ($a) + ($b) };
+        }
+        struct Tok { id: i32 }
+        impl Drop for Tok {
+            fn drop(&mut self) {
+                println!("{}", self.id);
+            }
+        }
+        fn take(t: Tok) {
+            let _ = t.id;
+        }
+        fn main() -> i32 {
+            let t = Tok { id: 99 };
+            take(t);
+            let v: i32 = add2!(sq!(6), 6);
+            println!("{}", v);
+            0
+        }
+        """,
+        expect_out="99\n42",
+    )
+
 
 def main():
     test_examples()
