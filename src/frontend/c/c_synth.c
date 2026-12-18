@@ -2839,10 +2839,11 @@ void cf_synth_program(bool check_overflow, bool generated_source) {
     bool preinit_scalars = cf_jit_preinit_scalars();
     uint32_t dynamic_inits = 0;
     if (preinit_scalars) {
+        /* The JIT copies TLS objects from the data arena on first access.
+         * Populate their pointer and bit-field initializers there too. */
         for (uint32_t i = 0; i < g_cf.global_init_count; i++) {
             const GlobalInit *init = &g_cf.global_inits[i];
-            if (init->sym_kind != INIT_VALUE && cf_function_gc_init_live(init->data_off) &&
-                !cf_init_is_tls(init->data_off))
+            if (init->sym_kind != INIT_VALUE && cf_function_gc_init_live(init->data_off))
                 dynamic_inits++;
         }
     } else {
@@ -2868,7 +2869,7 @@ void cf_synth_program(bool check_overflow, bool generated_source) {
         for (uint32_t i = 0; i < g_cf.global_init_count; i++) {
             const GlobalInit *init = &g_cf.global_inits[i];
             if (preinit_scalars && init->sym_kind == INIT_VALUE) continue;
-            if (cf_init_is_tls(init->data_off)) continue;
+            if (!preinit_scalars && cf_init_is_tls(init->data_off)) continue;
             if (!cf_function_gc_init_live(init->data_off)) continue;
             uint16_t ga = emit_node(OP_GLOB_ADDR, FLAG_PURE, 0,
                                     WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)init->data_off);

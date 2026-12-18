@@ -1539,6 +1539,48 @@ def test_rv64_jit_tls(td):
     return True
 
 
+def test_jit_tls_storage(td):
+    """Later TLS accesses must preserve existing addresses and initialized data."""
+    if platform.machine().lower() not in ("arm64", "aarch64", "x86_64", "amd64", "riscv64"):
+        print("  [SKIP] native TLS JIT backend unavailable")
+        return True
+    src = os.path.join(td, "jit_tls_storage.c")
+    with open(src, "w") as f:
+        f.write(r"""
+#include <pthread.h>
+#include <stdio.h>
+int value = 5;
+_Thread_local int first = 7;
+_Thread_local char large[65536];
+_Thread_local int *ptr = &value;
+_Thread_local char *text = "abc";
+struct Flags { unsigned a : 3; unsigned b : 5; };
+_Thread_local struct Flags flags = { 5, 9 };
+static void *check(void *arg) {
+    unsigned long before = (unsigned long)&first;
+    ++first;
+    large[0] = 3;
+    int stable = before == (unsigned long)&first && first == 8 && large[0] == 3;
+    printf("%d %d %d %u %u\n", stable, ptr == &value, text && text[0] == 'a',
+           (unsigned)flags.a, (unsigned)flags.b);
+    return 0;
+}
+int main(void) {
+    pthread_t t;
+    check(0);
+    if (pthread_create(&t, 0, check, 0)) return 1;
+    return pthread_join(t, 0);
+}
+""")
+    for mode in ("-O0", "-O2"):
+        result = run([CF, mode, src], cwd=td)
+        if result.returncode or result.stdout != "1 1 1 5 9\n" * 2:
+            print(f"  [FAIL] JIT TLS storage {mode}: {result.stdout!r} {result.stderr!r}")
+            return False
+    print("  [PASS] JIT TLS preserves addresses, pointer initializers and bit-fields")
+    return True
+
+
 def test_thread_local_syntax(td):
     """GNU __thread and block-scope static thread-local declarations."""
     src = os.path.join(td, "tls_syntax.c")
@@ -1583,6 +1625,8 @@ def main():
         if not test_arm64_jit_tls(td):
             fails += 1
         if not test_rv64_jit_tls(td):
+            fails += 1
+        if not test_jit_tls_storage(td):
             fails += 1
         if not test_thread_local_syntax(td):
             fails += 1
