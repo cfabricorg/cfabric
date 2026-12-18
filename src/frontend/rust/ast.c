@@ -73,6 +73,7 @@ void rs_module_free(RsModule *mod) {
     free(mod->enums);
     free(mod->tuples);
     free(mod->slices);
+    free(mod->ptrs);
     free(mod->traits);
     free(mod->trait_impls);
     free(mod->fns);
@@ -101,6 +102,24 @@ int rs_intern_slice(RsModule *mod, RsTypeKind elem_type, int elem_struct_id) {
     }
     int id = (int)mod->slice_count;
     mod->slices[mod->slice_count++] = (RsSliceDef){ elem_type, elem_struct_id, false };
+    return id;
+}
+
+int rs_intern_ptr(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, bool is_mut) {
+    for (size_t i = 0; i < mod->ptr_count; i++) {
+        if (mod->ptrs[i].elem_type == elem_type &&
+            mod->ptrs[i].elem_struct_id == elem_struct_id &&
+            mod->ptrs[i].is_mut == is_mut) {
+            return (int)i;
+        }
+    }
+    if (mod->ptr_count == mod->ptr_cap) {
+        size_t ncap = mod->ptr_cap ? mod->ptr_cap * 2 : 8;
+        mod->ptrs = (RsPtrDef *)realloc(mod->ptrs, ncap * sizeof(RsPtrDef));
+        mod->ptr_cap = ncap;
+    }
+    int id = (int)mod->ptr_count;
+    mod->ptrs[mod->ptr_count++] = (RsPtrDef){ elem_type, elem_struct_id, is_mut };
     return id;
 }
 
@@ -321,6 +340,11 @@ static void dump_expr(const RsExpr *e, MicroBuf *out, int depth) {
             mb_puts(out, " else ");
             dump_block(&e->u.if_expr.else_blk, out, depth);
         }
+        break;
+    case RS_EXPR_SIZEOF:
+        mb_puts(out, "size_of::<");
+        mb_puts(out, rs_type_name(e->elem_type));
+        mb_puts(out, ">()");
         break;
     case RS_EXPR_STRUCT_LIT:
         mb_putn(out, e->u.struct_lit.name, e->u.struct_lit.name_len);

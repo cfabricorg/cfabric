@@ -274,6 +274,23 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
         cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
                                "expected '[' after '&' in slice type");
     }
+    if (match(p, RS_TOK_STAR)) {
+        bool is_mut_ptr = false;
+        if (match(p, RS_TOK_MUT)) {
+            is_mut_ptr = true;
+        } else if (cur(p)->kind == RS_TOK_CONST) {
+            advance(p);
+        } else {
+            cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
+                                   "expected 'const' or 'mut' after '*' in raw pointer type");
+        }
+        int esid = -1;
+        RsTypeKind ety = parse_type_full(p, &esid, NULL, NULL, NULL);
+        if (out_elem_type) *out_elem_type = ety;
+        if (out_elem_sid) *out_elem_sid = esid;
+        if (out_struct_id) *out_struct_id = rs_intern_ptr(p->mod, ety, esid, is_mut_ptr);
+        return RS_TY_PTR;
+    }
     if (match(p, RS_TOK_LBRACKET)) {
         int esid = -1;
         RsTypeKind ety = parse_type_full(p, &esid, NULL, NULL, NULL);
@@ -783,6 +800,26 @@ static RsExpr *parse_primary(RsParser *p) {
     }
     if (tok.kind == RS_TOK_ID) {
         advance(p);
+        if (tok.text_len == 7 && memcmp(tok.text, "size_of", 7) == 0 &&
+            cur(p)->kind == RS_TOK_COLONCOLON) {
+            advance(p);
+            expect(p, RS_TOK_LT);
+            int tsid = -1;
+            RsTypeKind tety = RS_TY_INFER;
+            int tesid = -1;
+            size_t talen = 0;
+            RsTypeKind tty = parse_type_full(p, &tsid, &tety, &tesid, &talen);
+            expect(p, RS_TOK_GT);
+            expect(p, RS_TOK_LPAREN);
+            expect(p, RS_TOK_RPAREN);
+            RsExpr *sz = rs_new_expr(&p->mod->arena, RS_EXPR_SIZEOF, tok.span);
+            sz->type = RS_TY_USIZE;
+            sz->struct_id = tsid;
+            sz->elem_type = tty;
+            sz->elem_struct_id = tesid;
+            sz->array_len = talen;
+            return sz;
+        }
         if (match(p, RS_TOK_COLONCOLON)) {
             const char *tname = tok.text;
             size_t tlen = tok.text_len;
@@ -1091,6 +1128,14 @@ static RsExpr *parse_unary(RsParser *p) {
         e->u.borrow.expr = parse_unary(p);
         return e;
     }
+    if (tok.kind == RS_TOK_STAR) {
+        advance(p);
+        RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_UNARY, tok.span);
+        e->u.unary.op = RS_UN_DEREF;
+        e->u.unary.operand = parse_unary(p);
+        e->struct_id = -1;
+        return e;
+    }
     if (tok.kind == RS_TOK_MINUS || tok.kind == RS_TOK_BANG || tok.kind == RS_TOK_TILDE) {
         advance(p);
         RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_UNARY, tok.span);
@@ -1105,8 +1150,11 @@ static RsExpr *parse_unary(RsParser *p) {
         advance(p);
         RsExpr *cast = rs_new_expr(&p->mod->arena, RS_EXPR_CAST, span);
         cast->u.cast.expr = e;
-        cast->u.cast.target = parse_type(p, NULL);
+        int tsid = -1;
+        cast->u.cast.target = parse_type(p, &tsid);
+        cast->u.cast.target_struct_id = tsid;
         cast->type = cast->u.cast.target;
+        cast->struct_id = tsid;
         e = cast;
     }
     return e;
@@ -1699,6 +1747,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
         RsExpr *expr = parse_expr(p);
         RsAssignOp aop;
         if ((expr->kind == RS_EXPR_VAR ||
+             (expr->kind == RS_EXPR_UNARY && expr->u.unary.op == RS_UN_DEREF) ||
              (expr->kind == RS_EXPR_FIELD && expr->u.field.base->kind == RS_EXPR_VAR) ||
              (expr->kind == RS_EXPR_INDEX &&
               (expr->u.index.base->kind == RS_EXPR_VAR ||
@@ -1708,7 +1757,10 @@ static void parse_block(RsParser *p, RsBlock *blk) {
             RsSpan aspan = cur(p)->span;
             advance(p);
             RsStmt *s = rs_new_stmt(&p->mod->arena, RS_STMT_ASSIGN, aspan);
-            if (expr->kind == RS_EXPR_VAR) {
+            if (expr->kind == RS_EXPR_UNARY && expr->u.unary.op == RS_UN_DEREF) {
+                s->u.assign_s.is_deref = true;
+                s->u.assign_s.deref_target = expr->u.unary.operand;
+            } else if (expr->kind == RS_EXPR_VAR) {
                 s->u.assign_s.name = expr->u.var.name;
                 s->u.assign_s.name_len = expr->u.var.len;
             } else if (expr->kind == RS_EXPR_FIELD) {

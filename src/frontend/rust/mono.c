@@ -33,6 +33,7 @@ static RsStmt *clone_stmt(RsArena *arena, const RsStmt *s) {
         d->u.let_s.init = clone_expr(arena, s->u.let_s.init);
         break;
     case RS_STMT_ASSIGN:
+        d->u.assign_s.deref_target = clone_expr(arena, s->u.assign_s.deref_target);
         d->u.assign_s.index = clone_expr(arena, s->u.assign_s.index);
         d->u.assign_s.value = clone_expr(arena, s->u.assign_s.value);
         break;
@@ -184,6 +185,8 @@ static RsExpr *clone_expr(RsArena *arena, const RsExpr *e) {
         break;
     case RS_EXPR_ASSERT:
         d->u.assert_expr.cond = clone_expr(arena, e->u.assert_expr.cond);
+        break;
+    case RS_EXPR_SIZEOF:
         break;
     default:
         break;
@@ -423,6 +426,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
     case RS_EXPR_BORROW: mono_expr(ctx, e->u.borrow.expr); break;
     case RS_EXPR_TRY: mono_expr(ctx, e->u.try_expr.expr); break;
     case RS_EXPR_ASSERT: mono_expr(ctx, e->u.assert_expr.cond); break;
+    case RS_EXPR_SIZEOF: break;
     default: break;
     }
 }
@@ -439,6 +443,7 @@ static void mono_stmt(RsMonoCtx *ctx, RsStmt *s) {
         break;
     }
     case RS_STMT_ASSIGN:
+        mono_expr(ctx, s->u.assign_s.deref_target);
         mono_expr(ctx, s->u.assign_s.index);
         mono_expr(ctx, s->u.assign_s.value);
         break;

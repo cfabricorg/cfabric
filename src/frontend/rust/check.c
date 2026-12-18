@@ -109,7 +109,16 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
     }
     case RS_EXPR_UNARY:
         check_expr(ctx, e->u.unary.operand);
-        e->type = e->u.unary.operand->type;
+        if (e->u.unary.op == RS_UN_DEREF &&
+            e->u.unary.operand->type == RS_TY_PTR &&
+            e->u.unary.operand->struct_id >= 0 &&
+            (size_t)e->u.unary.operand->struct_id < ctx->mod->ptr_count) {
+            const RsPtrDef *pd = &ctx->mod->ptrs[e->u.unary.operand->struct_id];
+            e->type = pd->elem_type;
+            e->struct_id = pd->elem_struct_id;
+        } else {
+            e->type = e->u.unary.operand->type;
+        }
         break;
     case RS_EXPR_BINARY:
         check_expr(ctx, e->u.binary.lhs);
@@ -127,6 +136,10 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
     case RS_EXPR_CAST:
         check_expr(ctx, e->u.cast.expr);
         e->type = e->u.cast.target;
+        e->struct_id = e->u.cast.target_struct_id;
+        break;
+    case RS_EXPR_SIZEOF:
+        e->type = RS_TY_USIZE;
         break;
     case RS_EXPR_CALL: {
         for (size_t i = 0; i < e->u.call.args.count; i++) {
@@ -430,11 +443,29 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         size_t tlen = 0;
         RsExpr *recv = e->u.method_call.receiver;
         if (recv->type == RS_TY_SLICE &&
-            e->u.method_call.name_len == 3 &&
-            memcmp(e->u.method_call.name, "len", 3) == 0 &&
-            e->u.method_call.args.count == 0) {
-            e->type = RS_TY_USIZE;
-            e->struct_id = -1;
+            e->u.method_call.args.count == 0 &&
+            recv->struct_id >= 0 && (size_t)recv->struct_id < ctx->mod->slice_count) {
+            const char *mn = e->u.method_call.name;
+            size_t ml = e->u.method_call.name_len;
+            if (ml == 3 && memcmp(mn, "len", 3) == 0) {
+                e->type = RS_TY_USIZE;
+                e->struct_id = -1;
+                break;
+            }
+            if ((ml == 6 && memcmp(mn, "as_ptr", 6) == 0) ||
+                (ml == 10 && memcmp(mn, "as_mut_ptr", 10) == 0)) {
+                const RsSliceDef *sl = &ctx->mod->slices[recv->struct_id];
+                e->type = RS_TY_PTR;
+                e->struct_id = rs_intern_ptr((RsModule *)ctx->mod, sl->elem_type, sl->elem_struct_id, ml == 10);
+                break;
+            }
+        }
+        if (recv->type == RS_TY_PTR &&
+            e->u.method_call.args.count == 1 &&
+            ((e->u.method_call.name_len == 3 && memcmp(e->u.method_call.name, "add", 3) == 0) ||
+             (e->u.method_call.name_len == 6 && memcmp(e->u.method_call.name, "offset", 6) == 0))) {
+            e->type = RS_TY_PTR;
+            e->struct_id = recv->struct_id;
             break;
         }
         if (recv->type >= RS_TY_I8 && recv->type <= RS_TY_USIZE &&
@@ -678,6 +709,11 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
         break;
     }
     case RS_STMT_ASSIGN: {
+        if (s->u.assign_s.is_deref) {
+            check_expr(ctx, s->u.assign_s.deref_target);
+            check_expr(ctx, s->u.assign_s.value);
+            break;
+        }
         const RsSym *sym = find_sym(ctx, s->u.assign_s.name, s->u.assign_s.name_len);
         if (!sym) {
             cf_micro_diag_error_at(s->span.line, s->span.col,

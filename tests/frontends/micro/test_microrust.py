@@ -1092,6 +1092,29 @@ def test_tier17_const_generics():
     )
 
 
+def test_tier18_raw_ptrs():
+    # *const T, *mut T, deref read/write, p.add(n), size_of::<T>()
+    run_rs(
+        """
+        fn main() -> i32 {
+            let mut arr: [i32; 3] = [10, 20, 0];
+            let s: &mut [i32] = &mut arr;
+            let p: *mut i32 = s.as_mut_ptr();
+            let mut out: i32 = 0;
+            unsafe {
+                let q: *mut i32 = p.add(2);
+                *q = 4;
+                let r: *const i32 = s.as_ptr();
+                out = *r + *r.add(1) + *r.add(2) + (size_of::<u64>() as i32);
+            }
+            println!("{}", out);
+            0
+        }
+        """,
+        expect_out="42",
+    )
+
+
 def main():
     test_examples()
     test_core_language()
@@ -1108,9 +1131,10 @@ def main():
     test_tier15_features()
     test_tier16_mut_slices()
     test_tier17_const_generics()
+    test_tier18_raw_ptrs()
     test_diagnostics()
     test_verilog()
-    print("microrust/rust Tiers 1-17: all tests passed")
+    print("microrust/rust Tiers 1-18: all tests passed")
 
 
 if __name__ == "__main__":

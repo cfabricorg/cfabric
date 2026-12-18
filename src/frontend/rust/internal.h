@@ -118,7 +118,8 @@ typedef enum {
     RS_TY_ENUM,
     RS_TY_ARRAY,
     RS_TY_TUPLE,
-    RS_TY_SLICE
+    RS_TY_SLICE,
+    RS_TY_PTR
 } RsTypeKind;
 
 typedef struct {
@@ -180,13 +181,15 @@ typedef enum {
     RS_EXPR_BORROW,
     RS_EXPR_BSTR,
     RS_EXPR_TRY,
-    RS_EXPR_ASSERT
+    RS_EXPR_ASSERT,
+    RS_EXPR_SIZEOF
 } RsExprKind;
 
 typedef enum {
     RS_UN_NEG,
     RS_UN_NOT,
-    RS_UN_BITNOT
+    RS_UN_BITNOT,
+    RS_UN_DEREF
 } RsUnaryOp;
 
 typedef enum {
@@ -270,7 +273,7 @@ struct RsExpr {
         struct { const char *name; size_t len; } var;
         struct { RsUnaryOp op; RsExpr *operand; } unary;
         struct { RsBinaryOp op; RsExpr *lhs; RsExpr *rhs; } binary;
-        struct { RsExpr *expr; RsTypeKind target; } cast;
+        struct { RsExpr *expr; RsTypeKind target; int target_struct_id; } cast;
         struct { const char *name; size_t name_len; RsExprList args; } call;
         struct { const char *fmt; size_t fmt_len; RsExprList args; bool no_newline; } println;
         struct { RsExpr *cond; RsBlock then_blk; RsBlock else_blk; bool has_else; } if_expr;
@@ -392,6 +395,8 @@ struct RsStmt {
             const char *field;
             size_t field_len;
             RsExpr *index;
+            RsExpr *deref_target;
+            bool is_deref;
             RsAssignOp op;
             RsExpr *value;
         } assign_s;
@@ -540,6 +545,12 @@ typedef struct {
 } RsSliceDef;
 
 typedef struct {
+    RsTypeKind elem_type;
+    int elem_struct_id;
+    bool is_mut;
+} RsPtrDef;
+
+typedef struct {
     const char *name;
     size_t name_len;
     size_t param_count;
@@ -579,6 +590,9 @@ typedef struct {
     RsSliceDef *slices;
     size_t slice_count;
     size_t slice_cap;
+    RsPtrDef *ptrs;
+    size_t ptr_count;
+    size_t ptr_cap;
     RsTraitDef *traits;
     size_t trait_count;
     size_t trait_cap;
@@ -613,6 +627,7 @@ int rs_find_const(const RsModule *mod, const char *name, size_t len);
 int rs_find_trait(const RsModule *mod, const char *name, size_t len);
 int rs_intern_tuple(RsModule *mod, const RsTypeKind *types, const int *struct_ids, size_t count);
 int rs_intern_slice(RsModule *mod, RsTypeKind elem_type, int elem_struct_id);
+int rs_intern_ptr(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, bool is_mut);
 void rs_ast_dump(const RsModule *mod, MicroBuf *out);
 
 /* Lexer (lex.c) */

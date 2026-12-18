@@ -222,6 +222,8 @@ static RsExpr *fold_expr(RsFoldCtx *ctx, RsExpr *e) {
     case RS_EXPR_ASSERT:
         e->u.assert_expr.cond = fold_expr(ctx, e->u.assert_expr.cond);
         return e;
+    case RS_EXPR_SIZEOF:
+        return e;
     default:
         return e;
     }
@@ -234,6 +236,8 @@ static void fold_stmt(RsFoldCtx *ctx, RsStmt *s) {
         push_fold_local(ctx, s->u.let_s.name, s->u.let_s.name_len);
         break;
     case RS_STMT_ASSIGN:
+        if (s->u.assign_s.is_deref)
+            s->u.assign_s.deref_target = fold_expr(ctx, s->u.assign_s.deref_target);
         if (s->u.assign_s.index) s->u.assign_s.index = fold_expr(ctx, s->u.assign_s.index);
         s->u.assign_s.value = fold_expr(ctx, s->u.assign_s.value);
         break;

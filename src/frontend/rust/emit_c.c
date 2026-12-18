@@ -161,6 +161,11 @@ static void emit_type_c(const RsModule *mod, MicroBuf *out, RsTypeKind kind, int
         mb_printf(out, "RsTup%d", struct_id);
     } else if (kind == RS_TY_SLICE && struct_id >= 0 && (size_t)struct_id < mod->slice_count) {
         mb_printf(out, "RsSlice%d", struct_id);
+    } else if (kind == RS_TY_PTR && struct_id >= 0 && (size_t)struct_id < mod->ptr_count) {
+        const RsPtrDef *pd = &mod->ptrs[struct_id];
+        if (!pd->is_mut) mb_puts(out, "const ");
+        emit_type_c(mod, out, pd->elem_type, pd->elem_struct_id);
+        mb_puts(out, " *");
     } else {
         mb_puts(out, rs_type_to_c(kind));
     }
@@ -235,7 +240,8 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
         emit_var_name(ctx, e->u.var.name, e->u.var.len);
         break;
     case RS_EXPR_UNARY:
-        if (e->u.unary.op == RS_UN_NEG) mb_puts(out, "(-");
+        if (e->u.unary.op == RS_UN_DEREF) mb_puts(out, "(*");
+        else if (e->u.unary.op == RS_UN_NEG) mb_puts(out, "(-");
         else if (e->u.unary.op == RS_UN_BITNOT) mb_puts(out, "(~");
         else if (infer_expr_type(ctx, e->u.unary.operand) == RS_TY_BOOL) mb_puts(out, "(!");
         else mb_puts(out, "(~");
@@ -250,8 +256,19 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
         mb_putc(out, ')');
         break;
     case RS_EXPR_CAST:
-        mb_printf(out, "((%s)(", rs_type_to_c(e->u.cast.target));
+        mb_puts(out, "((");
+        emit_type_c(ctx->mod, out, e->u.cast.target, e->u.cast.target_struct_id);
+        mb_puts(out, ")(");
         emit_expr(ctx, e->u.cast.expr);
+        mb_puts(out, "))");
+        break;
+    case RS_EXPR_SIZEOF:
+        mb_puts(out, "((size_t)sizeof(");
+        if (e->elem_type == RS_TY_ARRAY) {
+            emit_type_c(ctx->mod, out, RS_TY_I64, -1); /* fallback */
+        } else {
+            emit_type_c(ctx->mod, out, e->elem_type, e->struct_id);
+        }
         mb_puts(out, "))");
         break;
     case RS_EXPR_CALL:
@@ -516,12 +533,32 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
     }
     case RS_EXPR_METHOD_CALL: {
         if (e->u.method_call.receiver->type == RS_TY_SLICE &&
-            e->u.method_call.name_len == 3 &&
-            memcmp(e->u.method_call.name, "len", 3) == 0 &&
             e->u.method_call.args.count == 0) {
-            mb_putc(out, '(');
+            const char *mn = e->u.method_call.name;
+            size_t ml = e->u.method_call.name_len;
+            if (ml == 3 && memcmp(mn, "len", 3) == 0) {
+                mb_putc(out, '(');
+                emit_expr(ctx, e->u.method_call.receiver);
+                mb_puts(out, ".len)");
+                break;
+            }
+            if ((ml == 6 && memcmp(mn, "as_ptr", 6) == 0) ||
+                (ml == 10 && memcmp(mn, "as_mut_ptr", 10) == 0)) {
+                mb_putc(out, '(');
+                emit_expr(ctx, e->u.method_call.receiver);
+                mb_puts(out, ".ptr)");
+                break;
+            }
+        }
+        if (e->u.method_call.receiver->type == RS_TY_PTR &&
+            e->u.method_call.args.count == 1 &&
+            ((e->u.method_call.name_len == 3 && memcmp(e->u.method_call.name, "add", 3) == 0) ||
+             (e->u.method_call.name_len == 6 && memcmp(e->u.method_call.name, "offset", 6) == 0))) {
+            mb_puts(out, "((");
             emit_expr(ctx, e->u.method_call.receiver);
-            mb_puts(out, ".len)");
+            mb_puts(out, ") + (");
+            emit_expr(ctx, e->u.method_call.args.items[0]);
+            mb_puts(out, "))");
             break;
         }
         if (e->u.method_call.receiver->type >= RS_TY_I8 &&
@@ -848,6 +885,14 @@ static void emit_stmt(RsEmitCtx *ctx, const RsStmt *s, int depth) {
         break;
     }
     case RS_STMT_ASSIGN:
+        if (s->u.assign_s.is_deref) {
+            mb_puts(out, "*(");
+            emit_expr(ctx, s->u.assign_s.deref_target);
+            mb_printf(out, ") %s ", assign_op_c(s->u.assign_s.op));
+            emit_expr(ctx, s->u.assign_s.value);
+            mb_puts(out, ";\n");
+            break;
+        }
         if (!s->u.assign_s.field && !s->u.assign_s.index &&
             s->u.assign_s.op == RS_ASSIGN_EQ &&
             s->u.assign_s.value->kind == RS_EXPR_STRUCT_LIT &&

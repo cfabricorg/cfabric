@@ -293,6 +293,8 @@ static void borrow_expr(RsBorrowCtx *ctx, const RsExpr *e, bool consume) {
     case RS_EXPR_ASSERT:
         borrow_expr(ctx, e->u.assert_expr.cond, false);
         break;
+    case RS_EXPR_SIZEOF:
+        break;
     }
 }
 
@@ -310,6 +312,10 @@ static void borrow_stmt(RsBorrowCtx *ctx, const RsStmt *s) {
         break;
     case RS_STMT_ASSIGN: {
         borrow_expr(ctx, s->u.assign_s.value, true);
+        if (s->u.assign_s.is_deref) {
+            borrow_expr(ctx, s->u.assign_s.deref_target, false);
+            break;
+        }
         if (s->u.assign_s.index) borrow_expr(ctx, s->u.assign_s.index, false);
         RsBorrowSlot *slot = find_slot(ctx, s->u.assign_s.name, s->u.assign_s.name_len);
         if (!slot) break;
