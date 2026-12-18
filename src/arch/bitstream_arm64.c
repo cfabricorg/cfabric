@@ -1700,7 +1700,7 @@ static void emit_one_core_arm64(IPCore *core) {
             s_core_wire_uses[kn->in0] == 1) {
             const Node *sn = &g_cf.nodes[kn->in0];
             if (!(sn->flags & FLAG_FLOAT) &&
-                (sn->op == OP_ADD || sn->op == OP_SUB ||
+                (sn->op == OP_ADD || sn->op == OP_SUB || sn->op == OP_MUL ||
                  sn->op == OP_AND || sn->op == OP_OR || sn->op == OP_XOR) &&
                 sn->in0 != WIRE_NONE && sn->in1 != WIRE_NONE &&
                 !arm64_is_ror32_node(sn)) {
@@ -2193,11 +2193,13 @@ static void emit_one_core_arm64(IPCore *core) {
         case OP_UXTB: case OP_UXTH: case OP_UXTW: {
             if (op == OP_UXTW && n->in0 != WIRE_NONE) {
                 const Node *src = &g_cf.nodes[n->in0];
-                bool already_u32 = (src->op == OP_UXTW || src->op == OP_UXTB ||
-                                    src->op == OP_UXTH || arm64_is_ror32_node(src));
-                if (!already_u32 && src->op == OP_AND && src->in1 != WIRE_NONE &&
-                    g_cf.nodes[src->in1].op == OP_CONST &&
-                    (uint64_t)g_cf.nodes[src->in1].imm <= 0xFFFFFFFFULL) {
+                const Node *uz = src;
+                while (uz->op == OP_COPY && uz->in0 != WIRE_NONE) uz = &g_cf.nodes[uz->in0];
+                bool already_u32 = (uz->op == OP_UXTW || uz->op == OP_UXTB ||
+                                    uz->op == OP_UXTH || arm64_is_ror32_node(uz));
+                if (!already_u32 && uz->op == OP_AND && uz->in1 != WIRE_NONE &&
+                    g_cf.nodes[uz->in1].op == OP_CONST &&
+                    (uint64_t)g_cf.nodes[uz->in1].imm <= 0xFFFFFFFFULL) {
                     already_u32 = true;
                 }
                 if (already_u32) {
@@ -2209,7 +2211,7 @@ static void emit_one_core_arm64(IPCore *core) {
                 }
                 if (s_arm_skip_emit[n->in0] && !(src->flags & FLAG_FLOAT) &&
                     src->in0 != WIRE_NONE && src->in1 != WIRE_NONE &&
-                    (src->op == OP_ADD || src->op == OP_SUB ||
+                    (src->op == OP_ADD || src->op == OP_SUB || src->op == OP_MUL ||
                      src->op == OP_AND || src->op == OP_OR || src->op == OP_XOR) &&
                     !arm64_is_ror32_node(src)) {
                     uint32_t rn = load_int_op(src->in0, 8);
@@ -2219,6 +2221,7 @@ static void emit_one_core_arm64(IPCore *core) {
                     switch (src->op) {
                     case OP_ADD: opc = 0x0B000000u; break; /* add wd, wn, wm */
                     case OP_SUB: opc = 0x4B000000u; break; /* sub wd, wn, wm */
+                    case OP_MUL: opc = 0x1B007C00u; break; /* mul wd, wn, wm */
                     case OP_AND: opc = 0x0A000000u; break; /* and wd, wn, wm */
                     case OP_OR:  opc = 0x2A000000u; break; /* orr wd, wn, wm */
                     case OP_XOR: opc = 0x4A000000u; break; /* eor wd, wn, wm */
