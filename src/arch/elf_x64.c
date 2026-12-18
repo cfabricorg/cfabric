@@ -217,7 +217,32 @@ typedef struct {
     uint32_t gid;
     int64_t addend;
     uint8_t dynamic;
+    uint8_t is_leader;
 } ExTlsRef;
+
+static uint32_t ex_tls_assign_got(ExTlsRef *refs, uint32_t n, uint32_t start) {
+    uint32_t size = start;
+    for (uint32_t i = 0; i < n; i++) {
+        ExTlsRef *r = &refs[i];
+        int32_t shared = -1;
+        for (uint32_t j = 0; j < i; j++) {
+            const ExTlsRef *p = &refs[j];
+            bool same = p->dynamic == r->dynamic &&
+                        (r->imp_idx != UINT32_MAX
+                             ? p->imp_idx == r->imp_idx
+                             : p->imp_idx == UINT32_MAX && p->gid == r->gid);
+            if (same) { shared = (int32_t)j; break; }
+        }
+        if (shared >= 0) {
+            r->got_off = refs[shared].got_off;
+        } else {
+            r->is_leader = 1;
+            r->got_off = size;
+            size += r->dynamic ? 16u : 8u;
+        }
+    }
+    return size;
+}
 
 static const char *ex_extern_spelling(const ExternFn *ef, char *buf, size_t cap) {
     const char *nm = ef->asm_label ? g_cf.str_pool + ef->asm_label - 1 : ef->name;
@@ -410,11 +435,7 @@ int cf_x64_write_elf_executable(const char *path) {
         }
         tls_refs[ntls_refs++] = ref;
     }
-    uint32_t tls_got_size = nimports * 8u;
-    for (uint32_t i = 0; i < ntls_refs; i++) {
-        tls_refs[i].got_off = tls_got_size;
-        tls_got_size += tls_refs[i].dynamic ? 16u : 8u;
-    }
+    uint32_t tls_got_size = ex_tls_assign_got(tls_refs, ntls_refs, nimports * 8u);
     uint32_t tls_import_base = 1u + nimports + nexports + nvars;
     uint32_t tls_local_base = tls_import_base + ntls_imports;
     uint32_t ntls_locals = 0;
@@ -497,7 +518,9 @@ int cf_x64_write_elf_executable(const char *path) {
     uint32_t rela_off = ex_align(hash_off + hash_size, 8);
     uint32_t ntls_rela = 0;
     if (!openbsd_entry)
-        for (uint32_t i = 0; i < ntls_refs; i++) ntls_rela += tls_refs[i].dynamic ? 2u : 1u;
+        for (uint32_t i = 0; i < ntls_refs; i++)
+            if (tls_refs[i].is_leader)
+                ntls_rela += tls_refs[i].dynamic ? 2u : 1u;
     uint32_t rela_size = (nimports + ntls_rela) * 24u;
     uint32_t rx_end = ex_align(rela_off + rela_size, 16);
 
@@ -902,6 +925,7 @@ int cf_x64_write_elf_executable(const char *path) {
         uint32_t ri = nimports;
         for (uint32_t i = 0; i < ntls_refs; i++) {
             const ExTlsRef *r = &tls_refs[i];
+            if (!r->is_leader) continue;
             if (r->dynamic) {
                 uint8_t *re = file + rela_off + ri * 24u;
                 ex_put64(re + 0, got_va + r->got_off);
@@ -1197,11 +1221,7 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
         }
         tls_refs[ntls_refs++] = ref;
     }
-    uint32_t tls_got_size = nimports * 8u;
-    for (uint32_t i = 0; i < ntls_refs; i++) {
-        tls_refs[i].got_off = tls_got_size;
-        tls_got_size += tls_refs[i].dynamic ? 16u : 8u;
-    }
+    uint32_t tls_got_size = ex_tls_assign_got(tls_refs, ntls_refs, nimports * 8u);
     bool needs_static_tls = false;
     for (uint32_t i = 0; i < ntls_refs; i++)
         if (!tls_refs[i].dynamic) needs_static_tls = true;
@@ -1290,7 +1310,9 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
     uint32_t hash_size = 8u + nbucket * 4u + nsyms * 4u;
     uint32_t rela_off = ex_align(hash_off + hash_size, 8);
     uint32_t ntls_rela = 0;
-    for (uint32_t i = 0; i < ntls_refs; i++) ntls_rela += tls_refs[i].dynamic ? 2u : 1u;
+    for (uint32_t i = 0; i < ntls_refs; i++)
+        if (tls_refs[i].is_leader)
+            ntls_rela += tls_refs[i].dynamic ? 2u : 1u;
     uint32_t rela_count = nimports + nptr_extern + nptr_internal + ntls_rela + tls.nptr;
     uint32_t rela_size = rela_count * 24u;
     uint32_t rx_end = ex_align(rela_off + rela_size, 16);
@@ -1447,6 +1469,7 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
     }
     for (uint32_t i = 0; i < ntls_refs; i++) {
         const ExTlsRef *r = &tls_refs[i];
+        if (!r->is_leader) continue;
         if (r->dynamic) {
             uint8_t *re = file + rela_off + rpos * 24u;
             ex_put64(re, got_va + r->got_off);

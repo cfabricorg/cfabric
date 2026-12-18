@@ -718,6 +718,7 @@ test-portable: all
 	python3 tests/core/test_target_triples.py
 	python3 tests/linker/test_elf_selfcontained.py
 	python3 tests/linker/test_bsd_elf.py
+	python3 tests/linker/test_bsd_vm_helpers.py
 	python3 tests/linker/test_macho_selfcontained.py
 	$(MAKE) test-checked
 	$(MAKE) test-rt

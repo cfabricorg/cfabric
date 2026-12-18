@@ -44,11 +44,69 @@ int main(int argc, char **argv) {
     check_x64_object()
     check_rv64_object()
     check_tls_targets()
+    check_tls_dedup()
     check_i386_hosted()
     check_elf32_hosted()
     print("[PASS] self-contained Linux ELF64 executables (aarch64, x86_64, riscv64)")
     return 0
 
+
+
+def check_tls_dedup():
+    """Repeated references share one GOT TLS index/descriptor pair."""
+    source = r"""
+_Thread_local int slot = 1;
+int f(void) { return ++slot; }
+int g(void) { return slot; }
+int h(void) { return slot + slot; }
+"""
+    cases = [
+        ("x86_64-linux", 62, 16, 17),
+        ("aarch64-linux", 183, 1028, 1029),
+        ("riscv64-linux", 243, 7, 9),
+    ]
+    env = dict(os.environ, PATH="/nonexistent")
+    with tempfile.TemporaryDirectory() as td:
+        src = os.path.join(td, "dedup.c")
+        with open(src, "w") as f:
+            f.write(source)
+        for target, machine, mod_rel, off_rel in cases:
+            out = os.path.join(td, target + ".so")
+            r = subprocess.run([CF, "--target=" + target, "-shared", "-o", out, src],
+                               env=env, capture_output=True, text=True)
+            assert r.returncode == 0, (target, r.stderr)
+            b = open(out, "rb").read()
+            assert b[:5] == b"\x7fELF\x02" and struct.unpack_from("<H", b, 18)[0] == machine
+            phoff = struct.unpack_from("<Q", b, 32)[0]
+            phentsize, phnum = struct.unpack_from("<HH", b, 54)
+            loads, dynamic = [], None
+            for i in range(phnum):
+                p_type, _, p_offset, p_vaddr, _, p_filesz, _, _ = \
+                    struct.unpack_from("<IIQQQQQQ", b, phoff + i * phentsize)
+                if p_type == 1:
+                    loads.append((p_offset, p_vaddr, p_filesz))
+                elif p_type == 2:
+                    dynamic = (p_offset, p_filesz)
+            assert dynamic is not None
+            def v2o(addr):
+                for off, va, sz in loads:
+                    if va <= addr < va + sz:
+                        return off + addr - va
+                raise AssertionError(hex(addr))
+            dyn = {}
+            for i in range(0, dynamic[1], 16):
+                tag, val = struct.unpack_from("<qQ", b, dynamic[0] + i)
+                if tag == 0:
+                    break
+                dyn[tag] = val
+            rela, relasz = v2o(dyn[7]), dyn[8]
+            counts = {}
+            for i in range(0, relasz, 24):
+                _, info, _ = struct.unpack_from("<QQq", b, rela + i)
+                rtype = info & 0xffffffff
+                counts[rtype] = counts.get(rtype, 0) + 1
+            assert counts.get(mod_rel, 0) == 1, (target, counts)
+            assert counts.get(off_rel, 0) == 1, (target, counts)
 
 
 def check_elf32_hosted():

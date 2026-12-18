@@ -1469,10 +1469,12 @@ def test_arm64_jit_tls(td):
     if platform.system() not in ("Darwin", "Linux"):
         print("  [SKIP] AArch64 JIT TLS test requires macOS or Linux")
         return True
+    linux = platform.system() == "Linux"
     src = os.path.join(td, "jit_tls.c")
     with open(src, "w") as f:
         f.write(
-            "#include <pthread.h>\n#include <stdio.h>\n"
+            "#include <pthread.h>\n#include <stdio.h>\n" +
+            ("#include <errno.h>\n" if linux else "") +
             "__thread int t = 5;\n"
             "static int block_bump(void) { static __thread int local = 30; return ++local; }\n"
             "static void *worker(void *arg) {\n"
@@ -1484,17 +1486,56 @@ def test_arm64_jit_tls(td):
             "int main(void) {\n"
             "    pthread_t th[4];\n"
             "    int bad = 0;\n"
-            "    t += 3;\n"
+            "    t += 3;\n" +
+            ("    errno = 7; int *ep = &errno; *ep += 1;\n" if linux else "") +
             "    for (long i = 0; i < 4; i++) pthread_create(&th[i], 0, worker, (void *)(i + 1));\n"
-            "    for (int i = 0; i < 4; i++) { void *r; pthread_join(th[i], &r); if (r) bad++; }\n"
-            "    printf(\"%d %d %d %d\\n\", bad, t, block_bump(), block_bump());\n"
+            "    for (int i = 0; i < 4; i++) { void *r; pthread_join(th[i], &r); if (r) bad++; }\n" +
+            ("    printf(\"%d %d %d %d %d\\n\", bad, t, block_bump(), block_bump(), errno);\n"
+             if linux else
+             "    printf(\"%d %d %d %d\\n\", bad, t, block_bump(), block_bump());\n") +
             "    return bad || t != 8;\n"
             "}\n")
     r = run([CF, src], cwd=td)
-    if r.returncode or r.stdout != "0 8 31 32\n":
+    want = "0 8 31 32 8\n" if linux else "0 8 31 32\n"
+    if r.returncode or r.stdout != want:
         print(f"  [FAIL] AArch64 JIT TLS: {r.returncode} {r.stdout!r} {r.stderr!r}")
         return False
-    print("  [PASS] AArch64 JIT TLS (__thread, block-scope static TLS, pthread isolation)")
+    print("  [PASS] AArch64 JIT TLS (__thread, block-scope static TLS, "
+          + ("extern errno, " if linux else "") + "pthread isolation)")
+    return True
+
+
+def test_rv64_jit_tls(td):
+    """Native RV64 hosted JIT TLS when a riscv64 host is available."""
+    machine = platform.machine().lower()
+    if platform.system() != "Linux" or machine not in ("riscv64", "riscv"):
+        print("  [SKIP] RV64 JIT TLS test requires a Linux RV64 host")
+        return True
+    src = os.path.join(td, "jit_tls_rv64.c")
+    with open(src, "w") as f:
+        f.write(
+            "#include <pthread.h>\n#include <stdio.h>\n#include <errno.h>\n"
+            "__thread int t = 5;\n"
+            "static int block_bump(void) { static __thread int local = 30; return ++local; }\n"
+            "static void *worker(void *arg) {\n"
+            "    long id = (long)arg;\n"
+            "    if (t != 5) return (void *)1;\n"
+            "    for (int i = 0; i < 1000; i++) t += (int)id;\n"
+            "    return t == 5 + 1000 * id ? 0 : (void *)1;\n"
+            "}\n"
+            "int main(void) {\n"
+            "    pthread_t th[4]; int bad = 0; t += 3;\n"
+            "    errno = 7; int *ep = &errno; *ep += 1;\n"
+            "    for (long i = 0; i < 4; i++) pthread_create(&th[i], 0, worker, (void *)(i + 1));\n"
+            "    for (int i = 0; i < 4; i++) { void *r; pthread_join(th[i], &r); if (r) bad++; }\n"
+            "    printf(\"%d %d %d %d %d\\n\", bad, t, block_bump(), block_bump(), errno);\n"
+            "    return bad || t != 8;\n"
+            "}\n")
+    r = run([CF, src], cwd=td)
+    if r.returncode or r.stdout != "0 8 31 32 8\n":
+        print(f"  [FAIL] RV64 JIT TLS: {r.returncode} {r.stdout!r} {r.stderr!r}")
+        return False
+    print("  [PASS] RV64 JIT TLS (__thread, block-scope static TLS, extern errno, pthread isolation)")
     return True
 
 
@@ -1540,6 +1581,8 @@ def main():
         if not test_x64_object_tls(td):
             fails += 1
         if not test_arm64_jit_tls(td):
+            fails += 1
+        if not test_rv64_jit_tls(td):
             fails += 1
         if not test_thread_local_syntax(td):
             fails += 1

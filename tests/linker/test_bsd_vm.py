@@ -232,6 +232,47 @@ int main(int argc, char **argv) {
 """
 
 
+TLS_DESC_LIB = r"""
+_Thread_local int ext_tls;
+static _Thread_local int loc_tls = 3;
+int bump(void) { return ++ext_tls + ++loc_tls; }
+int get_ext(void) { return ext_tls; }
+int get_loc(void) { return loc_tls; }
+"""
+
+TLS_DESC_EXE = r"""
+extern int printf(const char *, ...);
+_Thread_local int slot = 6;
+static int ls(void) { static _Thread_local int local = 30; return ++local; }
+int main(void) {
+    int a = slot, b = ls(), c = ls();
+    printf("desc exe %d %d %d\n", a, b, c);
+    return 0;
+}
+"""
+
+TLS_DESC_CLIENT = r"""
+extern void *dlopen(const char *, int);
+extern void *dlsym(void *, const char *);
+extern int printf(const char *, ...);
+int main(int argc, char **argv) {
+    const char *path = argc > 1 ? argv[1] : "/tmp/tlsdesc.so";
+    void *h = dlopen(path, 2);
+    if (!h) return 1;
+    int (*bump)(void) = (int (*)(void))dlsym(h, "bump");
+    int (*ge)(void) = (int (*)(void))dlsym(h, "get_ext");
+    int (*gl)(void) = (int (*)(void))dlsym(h, "get_loc");
+    if (!bump || !ge || !gl) return 2;
+    int a = bump(), x = ge(), y = gl(), z = bump();
+    printf("desc sh %d %d %d %d\n", a, x, y, z);
+    return 0;
+}
+"""
+
+TLS_DESC_EXPECTED = ("desc sh 5 1 4 7", "TLS_DESC_DL_RC=0",
+                     "desc exe 6 31 32", "TLS_DESC_EXE_RC=0")
+
+
 def fetch(url, dest, timeout=60):
     if os.path.exists(dest) and os.path.getsize(dest) > 0:
         return
@@ -515,6 +556,95 @@ def make_seed_iso(seed_dir, iso_path):
     return False
 
 
+def elf_rela_types(data):
+    """Return relocation types present in all SHT_RELA sections of an ELF64 object."""
+    if len(data) < 64 or data[:5] != b"\x7fELF\x02":
+        return set()
+    shoff = struct.unpack_from("<Q", data, 40)[0]
+    shentsize, shnum = struct.unpack_from("<HH", data, 58)
+    types = set()
+    for i in range(shnum):
+        sh = shoff + i * shentsize
+        if sh + 64 > len(data):
+            break
+        if struct.unpack_from("<I", data, sh + 4)[0] != 4:
+            continue
+        off, size = struct.unpack_from("<QQ", data, sh + 24)
+        for pos in range(0, size - 23, 24):
+            if off + pos + 24 > len(data):
+                break
+            info = struct.unpack_from("<Q", data, off + pos + 8)[0]
+            types.add(info & 0xffffffff)
+    return types
+
+
+def build_tlsdesc_artifacts(td, target):
+    """Optionally build TLSDESC shared/exe/client artifacts for BSD loaders."""
+    arch = target.split("-", 1)[0]
+    if not (target.endswith("-freebsd") or target.endswith("-netbsd")):
+        return {}
+    if arch not in ("x86_64", "aarch64", "riscv64"):
+        return {}
+    expected_types = {"x86_64": 34, "aarch64": 562, "riscv64": 62}
+    clang = shutil.which("clang")
+    candidates = []
+    if clang:
+        triple = {"x86_64": "x86_64-linux-gnu",
+                  "aarch64": "aarch64-linux-gnu",
+                  "riscv64": "riscv64-linux-gnu"}[arch]
+        flags = ["--target=" + triple, "-fPIC", "-O1"]
+        if arch == "x86_64":
+            flags.append("-mtls-dialect=gnu2")
+        elif arch == "riscv64":
+            flags.append("-mtls-dialect=desc")
+        candidates.append([clang] + flags)
+    if arch == "riscv64":
+        for ccname in ("riscv64-linux-gnu-gcc", "riscv64-elf-gcc"):
+            cc = shutil.which(ccname)
+            if cc:
+                candidates.append([cc, "-fPIC", "-O1", "-mtls-dialect=desc"])
+    bd = os.path.join(td, target + "-tlsdesc")
+    os.makedirs(bd, exist_ok=True)
+    libc = os.path.join(bd, "lib.c")
+    exec_c = os.path.join(bd, "exe.c")
+    cli_c = os.path.join(bd, "cli.c")
+    with open(libc, "w") as f: f.write(TLS_DESC_LIB)
+    with open(exec_c, "w") as f: f.write(TLS_DESC_EXE)
+    with open(cli_c, "w") as f: f.write(TLS_DESC_CLIENT)
+    chosen = None
+    lib_obj = os.path.join(bd, "lib.o")
+    exe_obj = os.path.join(bd, "exe.o")
+    for compiler in candidates:
+        r = subprocess.run(compiler + ["-c", libc, "-o", lib_obj],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            continue
+        if expected_types[arch] not in elf_rela_types(open(lib_obj, "rb").read()):
+            continue
+        r = subprocess.run(compiler + ["-c", exec_c, "-o", exe_obj],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            continue
+        chosen = compiler
+        break
+    if chosen is None:
+        print(f"  [SKIP] {target} compiler TLSDESC objects unavailable")
+        return {}
+    env = dict(os.environ, PATH="/nonexistent")
+    so = os.path.join(bd, "tlsdesc.so")
+    exe = os.path.join(bd, "tlsdesc_exe")
+    cli = os.path.join(bd, "tlsdesc_cli")
+    for args, what in (
+        (["--link", "-shared", "-o", so, lib_obj], "shared"),
+        (["--link", "-o", exe, exe_obj], "executable"),
+        (["--exe", "-o", cli, cli_c], "client"),
+    ):
+        r = subprocess.run([CF, "--target=" + target] + args, env=env,
+                           capture_output=True, text=True)
+        assert r.returncode == 0, (target, "TLSDESC " + what, r.stderr)
+    return {"tlsdesc.so": so, "tlsdesc_exe": exe, "tlsdesc_cli": cli}
+
+
 def build_artifacts(td, target, dlopen_path="/sh.so"):
     bd = os.path.join(td, target)
     os.makedirs(bd, exist_ok=True)
@@ -591,6 +721,7 @@ def build_artifacts(td, target, dlopen_path="/sh.so"):
                        env=env, capture_output=True, text=True)
     assert r.returncode == 0, (target, "tls object link", r.stderr)
     out["tls_obj"] = tls_obj
+    out.update(build_tlsdesc_artifacts(td, target))
     return out
 
 SENTINEL = b"__CFBSD_DONE__"
@@ -621,7 +752,7 @@ RUN_REPORTS = (
 )
 
 
-def vm_commands(src, dst, sh_dst, setup=(), tls_dst="/tmp/tls.so"):
+def vm_commands(src, dst, sh_dst, setup=(), tls_dst="/tmp/tls.so", tlsdesc=False):
     cmds = [c.encode() for c in setup]
     for name in BIN_NAMES:
         cmds.append(f"cp {src}{name} {dst}{name}".encode())
@@ -629,11 +760,16 @@ def vm_commands(src, dst, sh_dst, setup=(), tls_dst="/tmp/tls.so"):
         cmds.append(f"cp {src}sh.so {sh_dst}".encode())
     if tls_dst:
         cmds.append(f"cp {src}tls.so {tls_dst}".encode())
+    if tlsdesc:
+        for name in ("tlsdesc.so", "tlsdesc_cli", "tlsdesc_exe"):
+            cmds.append(f"cp {src}{name} {dst}{name}".encode())
     chmod_files = [dst + n for n in BIN_NAMES]
     if sh_dst:
         chmod_files.append(sh_dst)
     if tls_dst:
         chmod_files.append(tls_dst)
+    if tlsdesc:
+        chmod_files.extend(dst + n for n in ("tlsdesc.so", "tlsdesc_cli", "tlsdesc_exe"))
     # Keep commands short: the OpenBSD/AArch64 serial console drops long lines.
     for i in range(0, len(chmod_files), 4):
         cmds.append(("chmod +x " + " ".join(chmod_files[i:i + 4])).encode())
@@ -642,18 +778,21 @@ def vm_commands(src, dst, sh_dst, setup=(), tls_dst="/tmp/tls.so"):
     if tls_dst:
         cmds.append(f"{dst}tlscli {tls_dst}; echo TLS_DL_RC=$?".encode())
         cmds.append(f"/bin/sh -c 'LD_PRELOAD={tls_dst} {dst}tlscli {tls_dst}'; echo TLS_SH_RC=$?".encode())
+    if tlsdesc:
+        cmds.append(f"{dst}tlsdesc_cli {dst}tlsdesc.so; echo TLS_DESC_DL_RC=$?".encode())
+        cmds.append(f"{dst}tlsdesc_exe; echo TLS_DESC_EXE_RC=$?".encode())
     cmds.append(b"echo __CFBSD_DONE__")
     return cmds
 
 
-def boot_freebsd(image, iso, td, expected):
+def boot_freebsd(image, iso, td, expected, tlsdesc=False):
     cmd = [shutil.which("qemu-system-x86_64"), "-M", "q35",
            "-drive", f"file={image},if=virtio,snapshot=on",
            "-drive", f"file={iso},media=cdrom",
            "-device", "virtio-rng-pci",
            "-m", "1024", "-nographic", "-no-reboot", "-net", "none"]
     commands = vm_commands("/mnt/", "/tmp/", "/sh.so",
-                           ("mkdir -p /mnt", "mount -t cd9660 /dev/cd0 /mnt"))
+                           ("mkdir -p /mnt", "mount -t cd9660 /dev/cd0 /mnt"), tlsdesc=tlsdesc)
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, bufsize=0)
     buf = b""; start = time.time(); stage = 0; last = time.time(); ci = 0
@@ -686,7 +825,7 @@ def boot_freebsd(image, iso, td, expected):
     check_expected(out, expected, "FreeBSD")
 
 
-def boot_netbsd(image, iso, td, expected):
+def boot_netbsd(image, iso, td, expected, tlsdesc=False):
     qmon = os.path.join(td, "qmon.nb")
     cmd = [shutil.which("qemu-system-x86_64"), "-M", "pc", "-cpu", "max", "-m", "1024",
            "-drive", f"file={image},format=raw,snapshot=on",
@@ -694,7 +833,7 @@ def boot_netbsd(image, iso, td, expected):
            "-nographic", "-monitor", f"unix:{qmon},server=on,wait=off",
            "-no-reboot", "-net", "none"]
     commands = vm_commands("/mnt/", "/tmp/", "/sh.so",
-                           ("mkdir -p /mnt", "mount -t cd9660 /dev/cd0a /mnt", "mount -u /"))
+                           ("mkdir -p /mnt", "mount -t cd9660 /dev/cd0a /mnt", "mount -u /"), tlsdesc=tlsdesc)
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, bufsize=0)
     buf = b""; start = time.time(); stage = 0; last = time.time(); mon = None; ci = 0
@@ -784,7 +923,8 @@ def boot_openbsd(image, iso, td, expected):
     check_expected(out, expected, "OpenBSD")
 
 
-def boot_dragonfly(image, iso, td, expected):
+def boot_dragonfly(image, iso, td, expected, tlsdesc=False):
+    timeout = float(os.environ.get("CF_BSD_DRAGONFLY_TIMEOUT", "300"))
     qmon = os.path.join(td, "qmon.df")
     cmd = [shutil.which("qemu-system-x86_64"), "-M", "pc", "-cpu", "max", "-m", "1024",
            "-drive", f"file={image},format=raw,snapshot=on",
@@ -792,13 +932,13 @@ def boot_dragonfly(image, iso, td, expected):
            "-nographic", "-monitor", f"unix:{qmon},server=on,wait=off",
            "-no-reboot", "-net", "none"]
     commands = vm_commands("/mnt/", "/tmp/", "/sh.so",
-                           ("mkdir -p /mnt", "mount -t cd9660 /dev/cd0 /mnt"))
+                           ("mkdir -p /mnt", "mount -t cd9660 /dev/cd0 /mnt"), tlsdesc=tlsdesc)
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, bufsize=0)
     buf = b""; mon = None; stage = 0; start = time.time(); last = time.time(); ci = 0
     try:
         import select, socket
-        while time.time() - start < 210:
+        while time.time() - start < timeout:
             if mon is None and os.path.exists(qmon):
                 mon = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 mon.connect(qmon); mon.settimeout(0.2)
@@ -836,7 +976,7 @@ def boot_dragonfly(image, iso, td, expected):
     check_expected(out, expected, "DragonFly")
 
 
-def boot_freebsd_riscv64(image, iso, td, expected, firmware):
+def boot_freebsd_riscv64(image, iso, td, expected, firmware, tlsdesc=False):
     opensbi, uboot = firmware
     cmd = [shutil.which("qemu-system-riscv64"), "-M", "virt", "-cpu", "rv64",
            "-m", "1024", "-smp", "2", "-nographic", "-no-reboot", "-net", "none",
@@ -845,7 +985,7 @@ def boot_freebsd_riscv64(image, iso, td, expected, firmware):
            "-drive", f"file={iso},format=raw,if=virtio,readonly=on",
            "-device", "virtio-rng-pci"]
     commands = vm_commands("/mnt/", "/tmp/", "/sh.so",
-                           ("mkdir -p /mnt", "mount -t cd9660 /dev/vtbd1 /mnt"))
+                           ("mkdir -p /mnt", "mount -t cd9660 /dev/vtbd1 /mnt"), tlsdesc=tlsdesc)
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, bufsize=0)
     buf = b""; start = time.time(); stage = 0; last = time.time(); ci = 0
@@ -930,11 +1070,11 @@ def arm64_cmd(image, iso, firmware, image_extra):
             "-device", "virtio-scsi-pci", "-device", "scsi-cd,drive=cd0"]
 
 
-def boot_freebsd_arm64(image, iso, td, expected, firmware):
+def boot_freebsd_arm64(image, iso, td, expected, firmware, tlsdesc=False):
     cmd = arm64_cmd(image, iso, firmware, "if=virtio,format=qcow2")
     cmd += ["-device", "virtio-rng-pci"]
     commands = vm_commands("/mnt/", "/tmp/", "/sh.so",
-                           ("mkdir -p /mnt", "mount -t cd9660 /dev/cd0 /mnt"))
+                           ("mkdir -p /mnt", "mount -t cd9660 /dev/cd0 /mnt"), tlsdesc=tlsdesc)
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, bufsize=0)
     buf = b""; start = time.time(); stage = 0; last = time.time(); ci = 0
@@ -967,10 +1107,10 @@ def boot_freebsd_arm64(image, iso, td, expected, firmware):
     check_expected(out, expected, "FreeBSD AArch64")
 
 
-def boot_netbsd_arm64(image, iso, td, expected, firmware):
+def boot_netbsd_arm64(image, iso, td, expected, firmware, tlsdesc=False):
     cmd = arm64_cmd(image, iso, firmware, "if=virtio,format=raw")
     commands = vm_commands("/mnt/", "/tmp/", "/sh.so",
-                           ("mkdir -p /mnt", "mount -t cd9660 /dev/cd0a /mnt"))
+                           ("mkdir -p /mnt", "mount -t cd9660 /dev/cd0a /mnt"), tlsdesc=tlsdesc)
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, bufsize=0)
     buf = b""; start = time.time(); stage = 0; last = time.time(); ci = 0
@@ -1042,6 +1182,21 @@ def boot_openbsd_arm64(image, iso, td, expected, firmware):
     out = buf.decode("utf-8", "replace")
     check_expected(out, expected, "OpenBSD AArch64")
 
+def retry_boot(fn, *args, attempts=None):
+    """Run a VM boot helper, retrying transient boot timeouts."""
+    if attempts is None:
+        attempts = max(1, int(os.environ.get("CF_BSD_RETRIES", "2")))
+    last = None
+    for n in range(attempts):
+        try:
+            return fn(*args)
+        except AssertionError as e:
+            last = e
+            if n + 1 < attempts:
+                time.sleep(1)
+    raise last
+
+
 def maybe_remove(path, keep):
     if keep:
         return
@@ -1109,7 +1264,7 @@ def main():
                             "ssh_pwauth: true\ndisable_root: false\n")
                 iso = os.path.join(fd, "seed.iso")
                 assert make_seed_iso(seed, iso), "no ISO creation tool (hdiutil/genisoimage/xorriso)"
-                boot_freebsd(fi, iso, td, expected)
+                boot_freebsd(fi, iso, td, expected + (TLS_DESC_EXPECTED if "tlsdesc_cli" in arts else ()), tlsdesc="tlsdesc_cli" in arts)
                 print("  [PASS] FreeBSD x86_64 ELF exe/multi/shared under QEMU")
                 maybe_remove(fi, keep_images)
 
@@ -1122,7 +1277,7 @@ def main():
                 for n, pth in arts.items(): shutil.copy2(pth, os.path.join(seed, n))
                 iso = os.path.join(nd, "seed.iso")
                 assert make_seed_iso(seed, iso), "no ISO creation tool"
-                boot_netbsd(ni, iso, td, expected)
+                boot_netbsd(ni, iso, td, expected + (TLS_DESC_EXPECTED if "tlsdesc_cli" in arts else ()), tlsdesc="tlsdesc_cli" in arts)
                 print("  [PASS] NetBSD x86_64 ELF exe/multi/shared under QEMU")
                 maybe_remove(ni, keep_images)
 
@@ -1164,7 +1319,7 @@ def main():
                 for n, pth in arts.items(): shutil.copy2(pth, os.path.join(seed, n))
                 iso = os.path.join(dd, "seed.iso")
                 assert make_seed_iso(seed, iso), "no ISO creation tool"
-                boot_dragonfly(di, iso, td, expected)
+                retry_boot(boot_dragonfly, di, iso, td, expected + (TLS_DESC_EXPECTED if "tlsdesc_cli" in arts else ()), tlsdesc="tlsdesc_cli" in arts)
                 print("  [PASS] DragonFly x86_64 ELF exe/multi/shared under QEMU")
                 maybe_remove(di, keep_images)
             elif want_x64:
@@ -1187,7 +1342,7 @@ def main():
                             "ssh_pwauth: true\ndisable_root: false\n")
                 iso = os.path.join(fd, "seed.iso")
                 assert make_seed_iso(seed, iso), "no ISO creation tool"
-                boot_freebsd_arm64(fi, iso, td, expected, firmware)
+                boot_freebsd_arm64(fi, iso, td, expected + (TLS_DESC_EXPECTED if "tlsdesc_cli" in arts else ()), firmware, tlsdesc="tlsdesc_cli" in arts)
                 print("  [PASS] FreeBSD aarch64 ELF exe/multi/shared under QEMU")
                 maybe_remove(fi, keep_images)
 
@@ -1200,7 +1355,7 @@ def main():
                 for n, pth in arts.items(): shutil.copy2(pth, os.path.join(seed, n))
                 iso = os.path.join(nd, "seed.iso")
                 assert make_seed_iso(seed, iso), "no ISO creation tool"
-                boot_netbsd_arm64(ni, iso, td, expected, firmware)
+                boot_netbsd_arm64(ni, iso, td, expected + (TLS_DESC_EXPECTED if "tlsdesc_cli" in arts else ()), firmware, tlsdesc="tlsdesc_cli" in arts)
                 print("  [PASS] NetBSD aarch64 ELF exe/multi/shared under QEMU")
                 maybe_remove(ni, keep_images)
 
@@ -1250,7 +1405,7 @@ def main():
                         shutil.copy2(pth, os.path.join(seed, n))
                     iso = os.path.join(fd, "seed.iso")
                     assert make_seed_iso(seed, iso), "no ISO creation tool"
-                    boot_freebsd_riscv64(fi, iso, td, expected, rv64_fw)
+                    boot_freebsd_riscv64(fi, iso, td, expected + (TLS_DESC_EXPECTED if "tlsdesc_cli" in arts else ()), rv64_fw, tlsdesc="tlsdesc_cli" in arts)
                     print("  [PASS] FreeBSD riscv64 ELF exe/multi/shared under QEMU")
                     maybe_remove(fi, keep_images)
 

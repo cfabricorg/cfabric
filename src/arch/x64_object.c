@@ -1023,6 +1023,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
         uint32_t ref_index, got_off, sym_idx, imp_idx;
         int64_t addend;
         uint8_t is_import, kind; /* 1 initial-exec, 2 general-dynamic, 3 TLSDESC */
+        uint8_t is_leader;      /* first reference owning the shared GOT slot */
     } X64TlsRel;
     X64TlsImport *tls_imports = NULL;
     uint32_t ntls_imports = 0, tls_imp_cap = 0;
@@ -1086,8 +1087,23 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     }
     uint32_t got_size = nimports * 8u;
     for (uint32_t i = 0; i < ntls_rels; i++) {
-        tls_rels[i].got_off = got_size;
-        got_size += tls_rels[i].kind == 1 ? 8u : 16u;
+        X64TlsRel *tr = &tls_rels[i];
+        int32_t shared = -1;
+        for (uint32_t j = 0; j < i; j++) {
+            const X64TlsRel *prev = &tls_rels[j];
+            if (prev->kind == tr->kind && prev->is_import == tr->is_import &&
+                prev->imp_idx == tr->imp_idx) {
+                shared = (int32_t)j;
+                break;
+            }
+        }
+        if (shared >= 0) {
+            tr->got_off = tls_rels[shared].got_off;
+        } else {
+            tr->is_leader = 1;
+            tr->got_off = got_size;
+            got_size += tr->kind == 1 ? 8u : 16u;
+        }
     }
     bool needs_static_tls = false;
     for (uint32_t i = 0; i < ntls_rels; i++)
@@ -1227,7 +1243,8 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     uint32_t ntls_rela = 0;
     if (!openbsd_exe)
         for (uint32_t i = 0; i < ntls_rels; i++)
-            ntls_rela += tls_rels[i].kind == 2 ? 2u : 1u;
+            if (tls_rels[i].is_leader)
+                ntls_rela += tls_rels[i].kind == 2 ? 2u : 1u;
     uint32_t rela_count = nimports + nrelative + ntls_rela;
     uint32_t rela_size = rela_count * 24u;
     uint32_t rx_end = x64align(rela_off + rela_size, 16);
@@ -1693,6 +1710,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     }
     for (uint32_t i = 0; i < ntls_rels; i++) {
         const X64TlsRel *tr = &tls_rels[i];
+        if (!tr->is_leader) continue;
         if (openbsd_exe) {
             if (!tr->is_import && tr->imp_idx < agg->nsym) {
                 const X64Sym *sym = &agg->sym[tr->imp_idx];
