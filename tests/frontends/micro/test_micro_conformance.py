@@ -57,6 +57,9 @@ KERNELS = [
     ("vala_sum_sq", ".vala", "385",
      "void main() {\n    int acc = 0;\n    for (int i = 1; i <= 10; i++) acc += i * i;\n    stdout.printf (\"%d\\n\", acc);\n}\n"),
 
+    ("wren_sum_sq", ".wren", "385",
+     "class Accumulator {\n    construct new() { _sum = 0 }\n    add(x) { _sum = _sum + x }\n    value { _sum }\n}\nvar acc = Accumulator.new()\nfor (i in 1..10) acc.add(i * i)\nSystem.print(acc.value)\n"),
+
     # 2. fib(15) = 610
     ("zig_fib", ".zig", "610",
      'pub fn main() void {\n    var a: i64 = 0;\n    var b: i64 = 1;\n    var i: i64 = 0;\n    while (i < 15) : (i += 1) {\n        var t: i64 = a + b;\n        a = b;\n        b = t;\n    }\n    std.debug.print("{d}\\n", .{a});\n}\n'),

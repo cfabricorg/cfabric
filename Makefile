@@ -159,7 +159,7 @@ endif
         test-rv32-qemu test-rv32-object test-ppc32-qemu test-ppc32-object \
         test-mips32-qemu test-mips32-object test-or1k-qemu \
         test-coverage test-coverage-run \
-        test-pdp11 test-pdp11-enc test-pdp11-emu test-pdp11-sav test-pdp11-simh \
+        test-pdp11 test-pdp11-enc test-pdp11-emu test-pdp11-sav test-pdp11-simh test-wren \
         pdp11-example pdp11-mandelbrot pdp11-screenshot \
         test-windows test-macho test-elf-vm test-bsd-vm clean-bsd-vm clean-elf-vm test-sqlite test-8086 test-8086-emu test-8086-dosbox 8086-example \
         test-dos32 test-dos32-dosbox test-console-images gb-dos dos32-mandelbrot dos32-mandelbrot-run \
@@ -254,6 +254,7 @@ test: all x64
 	python3 tests/frontends/ts/test_ts.py
 	$(if $(filter swift,$(FRONTENDS)),python3 tests/frontends/swift/test_swift.py --tier fast,@:)
 	$(if $(filter 1,$(LEGACY_MICRO)),python3 tests/frontends/micro/test_micro_java.py)
+	$(if $(filter 1,$(LEGACY_MICRO)),python3 tests/frontends/micro/test_micro_wren.py)
 	$(if $(filter tforth,$(FRONTENDS)),python3 tests/frontends/tforth/test_tforth.py)
 	$(if $(filter lisp,$(FRONTENDS)),python3 tests/frontends/lisp/test_lisp.py)
 	$(if $(filter holyc,$(FRONTENDS)),python3 tests/frontends/holyc/test_holyc.py)
@@ -741,6 +742,9 @@ test-jvm-diff: all
 # Needs a JDK (JAVA_HOME or a Homebrew openjdk); see bench/jvm/run.py.
 bench-jvm: all
 	python3 bench/jvm/run.py
+
+test-wren: all
+	python3 tests/frontends/micro/test_micro_wren.py
 
 test-portable: all
 	python3 tests/core/test_target_triples.py
