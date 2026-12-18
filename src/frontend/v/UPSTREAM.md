@@ -1676,3 +1676,29 @@ fn main() {
 ```
 
 The explicit break limits the output if the counter wraps.
+
+## The ARM64 backend overflows its stack on a recursive interface field
+
+Reference V `0ec6ccb98a` on macOS ARM64 fails during compilation with
+`v -gc none -b arm64 run main.v`. The compiler reports a stack overflow
+and exits with status 139. Its stack trace repeatedly enters
+`ssa__Builder__register_checker_interface`, `ssa__Builder__ssa_type_from_checker_type`
+and `ssa__Builder__register_checker_interface_inner`.
+
+```v
+interface Link {
+	next ?&Link
+}
+
+struct Node implements Link {
+	next ?&Link
+}
+
+fn main() {
+	node := Link(Node{})
+	println(node.next == none)
+}
+```
+
+Both `v -gc none -cc clang run main.v` and CFabric print `true`. The
+optional reference is empty, so this program never follows a link.
