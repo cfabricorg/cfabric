@@ -8,8 +8,9 @@ as Verilog-2001 for HLS.
 
 This is not the full Wren language. It does not include the official Wren VM,
 a garbage collector, dynamic values, fibers or modules. Those are provided by
-the separate [hosted Wren baseline](wren-hosted.md) (`--lang=wrenvm`), while
-MicroWren is the static, synthesizable profile. A program outside the subset is
+the separate [hosted Wren baseline](wren-hosted.md) (`--lang=wrenvm`) and
+[native dynamic slice](wren-native.md) (`--lang=wren-native`), while MicroWren
+is the static, synthesizable profile. A program outside the subset is
 rejected with a line/column diagnostic instead of being silently translated with
 different semantics.
 

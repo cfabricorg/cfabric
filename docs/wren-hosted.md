@@ -120,10 +120,10 @@ operators, fibers, optional modules, relative and bare imports, GC stress,
 compile/runtime error codes, rejected output modes, and verifies that `.wren`
 still selects MicroWren.
 
-## What comes next
+## Native profile
 
-The hosted runner is now the semantic reference and error-compatible fallback.
-The next Wren milestone is the native vertical slice: compile a closed-world,
-monomorphic class method through the CFabric netlist with boxed values, runtime
-calls for allocation/dispatch, explicit shadow-stack roots, and guards that fall
-back to this VM when an assumption fails.
+The first native vertical slice is now available as `--lang=wren-native`; see
+[the native guide](wren-native.md). It compiles closed-world classes/methods to
+native code with boxed values, heap objects and monomorphic inline caches, and
+is tested differentially against this hosted VM. GC, root tracking and
+automatic fallback to this VM are the next native milestones.

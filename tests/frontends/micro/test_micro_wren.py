@@ -142,16 +142,16 @@ System.print(b.v)
 ]
 
 NEGATIVE = [
-    ("inheritance", "class A is B {}", "inheritance is outside MicroWren"),
-    ("list_literal", "var xs = [1, 2]", "list literals are outside MicroWren"),
+    ("inheritance", "class A is B {}", "inheritance is outside the supported Wren subset"),
+    ("list_literal", "var xs = [1, 2]", "list literals are outside the supported Wren subset"),
     ("list_index", "var xs = 1\nSystem.print(xs[0])", "indexing and subscript methods"),
-    ("import", 'import "util"', "modules and import are outside MicroWren"),
+    ("import", 'import "util"', "modules and import are outside the supported Wren subset"),
     ("null", "var n = null", "'null' is outside MicroWren"),
-    ("interpolation", 'var s = "x %(1)"', "string interpolation is outside MicroWren"),
+    ("interpolation", 'var s = "x %(1)"', "string interpolation is outside the supported Wren subset"),
     ("string_plus", 'var s = "a" + "b"', "string concatenation"),
     ("foreign", "class A { foreign f() {} }", "foreign classes and methods"),
-    ("operator_method", "class A { +(o) { return 1 } }", "operator methods are outside"),
-    ("setter_method", "class A { foo=(v) { _x = v } }", "setters are outside"),
+    ("operator_method", "class A { +(o) { return 1 } }", "operator methods are outside the supported Wren subset"),
+    ("setter_method", "class A { foo=(v) { _x = v } }", "setters are outside the supported Wren subset"),
     ("private_field", "class A { construct new() { _x = 1 } }\nvar a = A.new()\nSystem.print(a._x)", "private to its class"),
     ("temporary_getter", "class A { construct new() { _x = 1 } x { _x } }\nSystem.print(A.new().x)", "named values"),
     ("unknown_variable", "System.print(missing)", "unknown variable 'missing'"),
