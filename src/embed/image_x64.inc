@@ -27,6 +27,10 @@ void cf_embed_x64_refs(CfEmbedRefFunc func, void *user_data) {
             break;
         case CF_OBJ_TLS_GLOBAL:
         case CF_OBJ_TLS_EXTERN:
+        case CF_OBJ_TLSGD_GLOBAL:
+        case CF_OBJ_TLSGD_EXTERN:
+        case CF_OBJ_TLSDESC_GLOBAL:
+        case CF_OBJ_TLSDESC_EXTERN:
             cf_die(0, "thread-local storage is not supported");
             break;
         }
