@@ -7,7 +7,8 @@ selector bases, switches to 32-bit protected mode, and returns to real mode
 for DOS output/termination.  These tests run under DOSBox classic:
 
   1. MZ header structure and a small program writing the DOS output buffer.
-  2. 64-bit integer arithmetic, globals and recursion in protected mode.
+  2. 64-bit integer arithmetic, globals and recursion in protected mode, plus
+     the native VGA mode 13h Mandelbrot demo at reduced and full resolution.
   3. examples/c/gameboy/gb_dos.c rendering ROMs (Mandelbrot and dmg-acid2)
      through Mode X page flipping, checking both gb_state_hash() and an
      FNV-1a of the framebuffer against the native host gb_cli for the same
@@ -111,6 +112,33 @@ def fnv1a64(data):
     return h
 
 
+def mandel_expected(width, height, max_iter):
+    """Byte-exact model of examples/mandelbrot_dos32.c (Q8.8, 320-byte row)."""
+    cx_tab = [-560 + (x * 760) // width for x in range(width)]
+    cy_tab = [-280 + (y * 560) // height for y in range(height)]
+    buf = bytearray(320 * 200)
+    for y in range(height):
+        cy = cy_tab[y]
+        for x in range(width):
+            cx = cx_tab[x]
+            zx = zy = 0
+            i = 0
+            while i < max_iter:
+                if zx > 512 or zx < -512 or zy > 512 or zy < -512:
+                    break
+                zx2 = (zx * zx) >> 8
+                zy2 = (zy * zy) >> 8
+                if zx2 + zy2 > 1024:
+                    break
+                zxy = (zx * zy) >> 8
+                zx = zx2 - zy2 + cx
+                zy = (zxy << 1) + cy
+                i += 1
+            color = 0 if i >= max_iter else (1 + (i * 254) // max_iter) & 0xFF
+            buf[y * 320 + x] = color
+    return bytes(buf)
+
+
 def native_gb(cc, workdir, rom, frames):
     out = subprocess.run(
         [os.path.join(workdir, "gb_cli"), "--rom", rom, "--frames", str(frames),
@@ -155,12 +183,29 @@ def main():
             check_mz(epath)
             cmds.append(f"{name.upper()}.EXE > {name.upper()}.TXT")
             expected[name.upper() + ".TXT"] = want
+        # Native VGA mode 13h Mandelbrot: reduced build and full 320x200 build.
+        mandel_c = os.path.join(ROOT, "examples", "mandelbrot_dos32.c")
+        mandel_full = os.path.join(td, "MANDEL.EXE")
+        subprocess.run([CFABRIC, "--target=i386-dos", "-o", mandel_full,
+                        mandel_c], check=True)
+        check_mz(mandel_full)
+        mandel_small = os.path.join(td, "MDEMO.EXE")
+        subprocess.run([CFABRIC, "--target=i386-dos", "-DMANDEL_WIDTH=80",
+                        "-DMANDEL_HEIGHT=50", "-DMANDEL_MAX_ITER=16",
+                        "-o", mandel_small, mandel_c], check=True)
+        cmds.append("MANDEL.EXE > MD.TXT")
+        cmds.append("MDEMO.EXE > MDS.TXT")
+        expected["MD.TXT"] = (
+            "fb=0x%016x\r\n" % fnv1a64(mandel_expected(320, 200, 48)))
+        expected["MDS.TXT"] = (
+            "fb=0x%016x\r\n" % fnv1a64(mandel_expected(80, 50, 16)))
+
         r = run_dosbox(dosbox, td, cmds)
         assert r.returncode == 0, f"dosbox failed: {r.stderr[-500:]!r}"
         for name, want in expected.items():
             got = read_output(td, name)
             assert got == want, (name, got, want)
-        print(f"[PASS] {len(SMOKE_PROGRAMS)} DOS32 smoke programs")
+        print(f"[PASS] {len(SMOKE_PROGRAMS)} DOS32 smoke programs + native VGA Mandelbrot full/small")
 
         # 3/4. Game Boy front end against native gb_cli for Mandelbrot and
         # dmg-acid2 (non-blank framebuffer), plus default GAME.GB handling.

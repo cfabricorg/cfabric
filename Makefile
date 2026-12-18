@@ -160,7 +160,7 @@ endif
         test-pdp11 test-pdp11-enc test-pdp11-emu test-pdp11-sav test-pdp11-simh \
         pdp11-example pdp11-mandelbrot pdp11-screenshot \
         test-windows test-macho test-elf-vm test-bsd-vm clean-bsd-vm clean-elf-vm test-sqlite test-8086 test-8086-emu test-8086-dosbox 8086-example \
-        test-dos32 test-dos32-dosbox gb-dos \
+        test-dos32 test-dos32-dosbox gb-dos dos32-mandelbrot dos32-mandelbrot-run \
         golden golden-check bench bench-rv64 bench-wasm bench-wasm-cfabric \
         bench-examples bench-compile bench-par bench-doom bench-gpu bench-gpu-examples bench-gpu-batch bench-gpu-compile profile-gpu-compile specialize-gpu-compile bench-cpu-gpu-parallel bench-cpu-gpu-parallel-hip bench-gpu-kernels bench-gpu-all-kernels bench-cpu-gpu-matrix bench-pi-digits \
         demo-tigr demo-tigr-window demo-tigr-cocoa demo-tigr-pong \
@@ -459,6 +459,14 @@ test-dos32: test-dos32-dosbox
 gb-dos: $(TARGET)
 	@mkdir -p build/gb
 	./$(TARGET) --target=i386-dos -o build/gb/GBDOS.EXE examples/c/gameboy/gb_dos.c
+
+dos32-mandelbrot: $(TARGET)
+	@mkdir -p build/dos32
+	./$(TARGET) --target=i386-dos -o build/dos32/MANDEL.EXE examples/mandelbrot_dos32.c
+
+dos32-mandelbrot-run: dos32-mandelbrot
+	dosbox -c "mount c $(CURDIR)/build/dos32" -c "c:" \
+	       -c "MANDEL.EXE hold" -c "exit" -exit
 
 8086-example: $(TARGET)
 	@mkdir -p build/8086

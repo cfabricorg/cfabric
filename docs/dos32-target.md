@@ -175,6 +175,33 @@ byte-for-byte parity plus `dmg-acid2` at 10 frames for a non-blank framebuffer
 check. On x86 hosts with DOSBox's dynamic core, or under DOSBox-X/Staging,
 emulation is substantially faster.
 
+## Native VGA Mandelbrot demo
+
+`examples/mandelbrot_dos32.c` is a direct 32-bit protected-mode Mandelbrot
+demo for DOSBox, with no Game Boy emulation involved:
+
+```sh
+make dos32-mandelbrot-run
+# or manually:
+make dos32-mandelbrot
+dosbox -c "mount c $(pwd)/build/dos32" -c "c:" \
+       -c "MANDEL.EXE hold" -c "exit" -exit
+```
+
+The stub video mode is mode 13h (320x200x256 linear at `0xA0000`); the demo
+renders 320x200 pixels with 32-bit Q8.8 fixed point and up to 48 iterations,
+programs a blue/cyan/green/yellow/red DAC palette through ports `0x3C8`/`0x3C9`,
+waits for vertical retrace before clearing/drawing, and reads back the VGA
+buffer to print `fb=0x<fnv1a64>` on exit. Pass `hold` to keep the image on
+screen until `Esc` (the `dos32-mandelbrot-run` target does this). Without
+`hold` it renders, prints the framebuffer hash and exits so DOSBox can run it
+non-interactively; in this environment the full 320x200/48-iteration demo takes
+a couple of seconds under DOSBox classic.
+
+Compile-time overrides `-DMANDEL_WIDTH=... -DMANDEL_HEIGHT=...
+-DMANDEL_MAX_ITER=...` are used by the test suite to check a reduced-resolution
+render as well as the full default build against a byte-exact host model.
+
 ## Limitations
 
 - The IA-32 emitter currently lowers integer operations, 64-bit wide
@@ -197,7 +224,9 @@ protected-mode smoke programs (buffer output and 64-bit integer/global/
 recursive code), and compiles `gb_dos.c` to compare Mandelbrot and `dmg-acid2`
 state and framebuffer hashes against the native `gb_cli`, including Mode X
 front-page/plane verification (`vga=ok`), the default `GAME.GB` ROM filename
-and frame budget, `render N` frame skipping, and `fast` mode. Use
+and frame budget, `render N` frame skipping, and `fast` mode. It also builds
+`examples/mandelbrot_dos32.c` at reduced and full 320x200 resolutions and checks
+its VGA readback framebuffer hash against a byte-exact host model. Use
 `make test-dos32` as the aggregate alias.
 
 ## See also
