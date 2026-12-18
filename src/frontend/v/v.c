@@ -290,7 +290,7 @@ typedef struct {
     uint32_t alignment;
     uint16_t module, file;
     uint8_t pack;
-    bool public, params, noinit, heap, is_sum;
+    bool public, params, noinit, heap, is_sum, is_interface;
 } VGenericRecord;
 
 typedef struct {
@@ -1438,8 +1438,12 @@ static VField interface_method_safety(const VField *method) {
     return (VField){.type = VT_BOOL, .offset = method->offset + 8};
 }
 
-static int implementation_method(const VParser *p, VType receiver, uint16_t module, const VField *method) {
+static int specialize_interface_method(VParser *p, uint16_t module, CfStr name, VType receiver);
+
+static int implementation_method(VParser *p, VType receiver, uint16_t module, const VField *method) {
     int id = find_function(p, module, method->name, receiver);
+    if (id < 0 && record_type(receiver) && record_of(receiver)->generic)
+        id = specialize_interface_method(p, module, method->name, receiver);
     if (id < 0) return -1;
     const VCallback *signature = callback_of(method->type);
     const VFunction *function = &functions[id];
@@ -4095,7 +4099,7 @@ static VRecord *specialize_record(VParser *p, int id, VToken name, bool layout) 
     VRecord *record = add_record(name.line);
     *record = (VRecord){.type = record->type, .module = generic->module, .file = generic->file,
                         .public = generic->public, .params = generic->params, .noinit = generic->noinit,
-                        .heap = generic->heap, .is_sum = generic->is_sum,
+                        .heap = generic->heap, .is_sum = generic->is_sum, .is_interface = generic->is_interface,
                         .pack = generic->pack,
                         .alignment = generic->alignment, .body = generic->body, .generic = (uint16_t)(id + 1),
                         .bindings = binding_id};
@@ -11085,6 +11089,8 @@ static VGenericRecord *register_generic_record(VParser *p, VToken name, VTypePar
 
 static void register_interface(VParser *p, bool public) {
     VToken name = expect(p, V_NAME, "an interface name");
+    VTypeParams params = {0};
+    if (take(p, '[')) params = type_parameter_names(p);
     VLexer body = p->lex;
     if (kind(p) != '{') cf_die(line(p), "V: expected '{' after interface name");
     skip_block(&p->lex);
@@ -11093,8 +11099,8 @@ static void register_interface(VParser *p, bool public) {
     if (builtin_type(name) || find_alias(module, name.text) || find_record(module, name.text) ||
         find_generic_record(module, name.text) >= 0)
         cf_die(name.line, "V: duplicate type '%.*s'", CF_STR_FMT(name.text));
-    VRecord *record = register_concrete_record(p, name, body, public);
-    record->is_interface = true;
+    if (params.count) register_generic_record(p, name, params, body, public)->is_interface = true;
+    else register_concrete_record(p, name, body, public)->is_interface = true;
 }
 
 static void skip_alias_target(VParser *p) {

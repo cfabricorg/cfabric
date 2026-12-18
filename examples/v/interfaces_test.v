@@ -3,6 +3,30 @@ module interfaces_test
 
 interface Context {}
 
+interface Source[T] {
+	get() T
+}
+
+struct BoxedValue[T] {
+	value T
+}
+
+fn (box &BoxedValue[T]) get() T {
+	return box.value
+}
+
+fn source_for[T](value T) Source[T] {
+	return BoxedValue[T]{value}
+}
+
+fn test_generic_interface_dispatch() {
+	numbers := source_for(42)
+	labels := Source[string](BoxedValue[string]{'ready'})
+	assert numbers.get() == 42
+	assert labels.get() == 'ready'
+	assert numbers is BoxedValue[int]
+}
+
 struct ContextSlot {
 	data ?Context
 }

@@ -934,6 +934,16 @@ static int find_generic_function(uint16_t module, CfStr name, VType receiver, Cf
     return -1;
 }
 
+static int specialize_interface_method(VParser *p, uint16_t module, CfStr name, VType receiver) {
+    int index = find_generic_function(module, name, receiver, (CfStr){0});
+    if (index < 0) return -1;
+    const VGenericFunction *generic = &generic_functions.data[index];
+    /* An interface conversion has no call arguments for inference. */
+    if (generic->receiver_params != generic->type_params.count ||
+        (!generic->public && module != current_module(p))) return -1;
+    return specialize_function(p, module, (VToken){name, V_NAME, line(p)}, receiver, false);
+}
+
 static VType inference_call_result(VParser *p, uint16_t module, VToken name, VType receiver,
                                    VLexer arguments, unsigned depth) {
     int function = find_function(p, module, name.text, receiver);

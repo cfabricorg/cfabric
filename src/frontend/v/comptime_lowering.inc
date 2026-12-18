@@ -162,7 +162,7 @@ static bool comptime_type_group(VType type, VToken group) {
     cf_die(group.line, "V: unsupported compile-time type group '%.*s'", CF_STR_FMT(name));
 }
 
-static bool comptime_implements(const VParser *p, VType type, VType interface) {
+static bool comptime_implements(VParser *p, VType type, VType interface) {
     const VRecord *required = record_of(interface);
     VType receiver = interface_tag(type);
     VType base = comptime_base_type(receiver);

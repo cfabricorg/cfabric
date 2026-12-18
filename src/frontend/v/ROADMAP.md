@@ -368,6 +368,9 @@ Empty interfaces store a concrete type tag and an inline scalar or pointer.
 They work in parameter, return, and option types, and support `is`, `!is`,
 and checked `as` expressions. Interfaces with methods accept structs with
 matching signatures and dispatch through native function pointers.
+Generic interfaces specialize method signatures using their type arguments.
+Converting a generic struct to an interface also specializes methods whose
+type parameters are supplied by the receiver.
 Converting a struct value to an interface copies it into application-owned
 storage. Nested managed arrays are copied to the same owner. Converting a
 struct pointer keeps the original receiver and its lifetime.
