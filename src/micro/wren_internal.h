@@ -151,6 +151,7 @@ struct WMethod {
     char *name;
     WMethodKind kind;
     bool is_static;
+    bool is_foreign;      /* native profile: foreign method declaration */
     WParam *params;
     int nparams;
     WStmt *body;
@@ -168,6 +169,7 @@ struct WMethod {
 typedef struct WImportName {
     char *source_name;
     char *local_name;
+    int native_import_index; /* index into importer module's WImport table */
 } WImportName;
 
 struct WImport {
@@ -175,6 +177,8 @@ struct WImport {
     char *module_spec;
     char *source_name;
     char *local_name;
+    WLocal *local;         /* importer module variable copy */
+    WLocal *source_local;  /* exported variable slot in the source module */
 };
 
 struct WModule {
@@ -189,6 +193,7 @@ struct WModule {
     WImport *imports;
     int nimports, capimports;
     int state;            /* loader: 0 loading, 1 loaded */
+    int native_id;        /* native profile: module init/state index */
 };
 
 struct WUpval {
@@ -210,11 +215,14 @@ struct WClosure {
     int nupvals, capupvals;
 };
 
+#define WRN_CLASS_NATIVE_RANDOM 1
+
 struct WClass {
     char *name;
     char *parent_name;
     WClass *parent;
     WModule *module;
+    int native_kind;      /* native profile: optional/built-in synthetic class */
     int native_total_fields;
     int id;
     WMethod *methods;
@@ -223,6 +231,8 @@ struct WClass {
     int nfields, capfields;
     char **sfields;
     int nsfields, capsfields;
+    WLocal *native_export; /* native profile: runtime module variable for class value */
+    WLocal *native_parent_slot; /* runtime slot holding inherited class value */
     int line, col;
 };
 
@@ -367,7 +377,8 @@ struct WStmt {
                  bool collection; WExpr *iterable; WStmt *body; } fors;
         WExpr *ret;
         WClass *cls;
-        struct { char *module; WImportName *names; int nnames; } import;
+        struct { char *module; WImportName *names; int nnames;
+                 WModule *native_dep; } import;
     } as;
 };
 
@@ -384,6 +395,7 @@ typedef struct WProgram {
     int nclosures, capclosures;
     WModule **modules;
     int nmodules, capmodules;
+    WModule *root;        /* native profile: root module for runtime init */
 } WProgram;
 
 /* ---------------------------------------------------------------- lexer -- */

@@ -970,6 +970,34 @@ for (i in 1..2000) {
 System.print(big)
 System.print(big2)
 """),
+    ("optional_random_module", "0.12640381112581\n767\n13\n1078460430\ntrue\n"
+     "[11, 3, 16, 15, 13]\n"
+     "[20, 8, 3, 16, 10, 4, 19, 15, 1, 12, 11, 9, 6, 17, 18, 5, 2, 7, 14, 13]\n"
+     "8\ntrue\ntrue\ntrue\n313\n0.13348395953759\n", r"""
+import "random" for Random
+var r = Random.new([1, 2, 3, 4, 5, 6, 7, 8])
+System.print(r.float())
+System.print(r.int(1000))
+System.print(r.int(10, 20))
+System.print(r.int())
+System.print(r is Random)
+var r2 = Random.new(1..16)
+var xs = []
+for (i in 1..20) xs.add(i)
+System.print(r2.sample(xs, 5))
+r2.shuffle(xs)
+System.print(xs)
+System.print(r2.sample(xs))
+var a = Random.new(12345)
+var b = Random.new(12345)
+System.print(a.int(1000) == b.int(1000))
+System.print(a.float() == b.float())
+var c = Random.new(999)
+System.print(c.seed_(42) == c)
+var r3 = Random.new([5, 6, 7])
+System.print(r3.int(1000))
+System.print(r3.float())
+"""),
 ]
 
 
@@ -1008,6 +1036,19 @@ def main():
             print(f"FAIL native executable output: {r.stdout!r}")
             return 1
         print("PASS native executable (-o)")
+
+        random_src = os.path.join(tmp, "optional_random_module.wren")
+        random_exe = os.path.join(tmp, "random_exe")
+        r = run([CFABRIC, "--lang=wren-native", "-o", random_exe, random_src])
+        if r.returncode != 0:
+            print(f"FAIL random executable compile: {r.stderr}")
+            return 1
+        r = run([random_exe])
+        expected_random = dict((n, e) for n, e, _ in DIFF_CASES)["optional_random_module"]
+        if r.stdout != expected_random:
+            print(f"FAIL random executable output: {r.stdout!r}")
+            return 1
+        print("PASS optional random executable (-o; no source tree at runtime)")
 
         # Allocation-heavy loop: nested getters, field replacement and string
         # concatenation must survive collect-on-every-allocation without
@@ -1111,6 +1152,14 @@ System.print(total)
             ("System.print([1, 2, 3][1.5])\n", "Subscript must be an integer"),
             ("System.print([1, 2, 3][1.5..2])\n", "Range start must be an integer"),
             ('System.print("abc"[-4..1])\n', "Range start out of bounds"),
+            ('import "random" for Random\nRandom.new([])\n',
+             "Sequence cannot be empty"),
+            ('import "random" for Random\nRandom.new([1, "x"])\n',
+             "Sequence elements must all be numbers"),
+            ('import "random" for Random\nRandom.new(true)\n',
+             "Seed must be a number or a sequence of numbers"),
+            ('import "random" for Random\nRandom.new(1).sample([])\n',
+             "Not enough elements to sample"),
         ]
         for source, needle in runtime_errors:
             src = os.path.join(tmp, "rt.wren")
@@ -1250,6 +1299,84 @@ System.print(BH.tag)
             return 1
         print("PASS module imports (native == hosted VM; GC stress; -o)")
 
+        # Runtime module semantics: statement-order initialization, imported
+        # value copies, repeated imports, and cyclic modules with null snapshots
+        # and classes defined at their statement point.
+        sem_files = {
+            "sem_mut.wren": """var x = 1
+var getX = Fn.new { x }
+var setX = Fn.new {|v| x = v }
+System.print("mut init %(x)")
+""",
+            "sem_order_a.wren": """System.print("a1")
+var AVar = 1
+var getAVar = Fn.new { AVar }
+import "./sem_order_b" for BVar, B
+System.print("a2 %(BVar)")
+class A {
+  static b { B }
+}
+System.print("a3 %(A.b)")
+""",
+            "sem_order_b.wren": """System.print("b1")
+var BVar = 2
+import "./sem_order_a" for AVar, A
+System.print("b2 %(AVar) %(A)")
+class B {
+  static a { A }
+}
+System.print("b3 %(B.a)")
+""",
+            "sem_cycle_main.wren": """System.print("main1")
+import "./sem_order_a" for A, AVar, getAVar
+System.print("main2 %(AVar) %(A)")
+System.print(getAVar.call())
+AVar = 99
+System.print("main3 %(AVar) %(getAVar.call())")
+import "./sem_order_b" for BVar, B
+System.print("main4 %(BVar) %(B)")
+import "./sem_order_a" for AVar as AV2
+System.print("main5 %(AV2)")
+""",
+            "sem_mut_main.wren": """import "./sem_mut" for x, getX, setX
+System.print(x)
+System.print(getX.call())
+x = 99
+System.print("main x=%(x) src=%(getX.call())")
+setX.call(7)
+System.print("main x=%(x) src=%(getX.call())")
+""",
+        }
+        for fname, body in sem_files.items():
+            with open(os.path.join(tmp, fname), "w") as f:
+                f.write(body)
+        sem_expected = {
+            "sem_cycle_main.wren": (
+                "main1\na1\nb1\nb2 1 null\nb3 null\na2 2\na3 B\n"
+                "main2 1 A\n1\nmain3 99 1\nmain4 2 B\nmain5 1\n"),
+            "sem_mut_main.wren": (
+                "mut init 1\n1\n1\nmain x=99 src=1\nmain x=99 src=7\n"),
+        }
+        for fname, expected in sem_expected.items():
+            main_sem = os.path.join(tmp, fname)
+            rv = run([CFABRIC, "--lang=wrenvm", main_sem])
+            if rv.returncode != 0 or rv.stdout != expected:
+                print(f"FAIL module semantics oracle {fname}: "
+                      f"rc={rv.returncode} out={rv.stdout!r} err={rv.stderr!r}")
+                return 1
+            rn = run([CFABRIC, "--lang=wren-native", main_sem])
+            if rn.returncode != 0 or rn.stdout != expected:
+                print(f"FAIL module semantics native {fname}: "
+                      f"rc={rn.returncode} out={rn.stdout!r} err={rn.stderr!r}")
+                return 1
+            rg = run([CFABRIC, "--lang=wren-native", main_sem],
+                     env={"CF_WREN_NATIVE_GC_STRESS": "1"})
+            if rg.returncode != 0 or rg.stdout != expected:
+                print(f"FAIL module semantics GC stress {fname}: "
+                      f"rc={rg.returncode} out={rg.stdout!r} err={rg.stderr!r}")
+                return 1
+        print("PASS runtime module semantics (copies, cycles, order; GC stress)")
+
         missing = os.path.join(tmp, "missing_import.wren")
         with open(missing, "w") as f:
             f.write('import "./does_not_exist" for X\nSystem.print(X)\n')
@@ -1257,14 +1384,15 @@ System.print(BH.tag)
         if r.returncode == 0 or "cannot import module" not in r.stderr:
             print(f"FAIL missing module diagnostic: rc={r.returncode} err={r.stderr!r}")
             return 1
-        with open(os.path.join(tmp, "cyc_a.wren"), "w") as f:
-            f.write('import "./cyc_b" for B\nclass A {}\n')
-        with open(os.path.join(tmp, "cyc_b.wren"), "w") as f:
-            f.write('import "./cyc_a" for A\nclass B {}\n')
-        cyc = os.path.join(tmp, "cyc_a.wren")
-        r = run([CFABRIC, "--lang=wren-native", cyc])
-        if r.returncode == 0 or "cyclic import" not in r.stderr:
-            print(f"FAIL cyclic module diagnostic: rc={r.returncode} err={r.stderr!r}")
+        miss_name = os.path.join(tmp, "missing_name.wren")
+        with open(miss_name, "w") as f:
+            f.write('import "./util" for Nope\nSystem.print(Nope)\n')
+        rv = run([CFABRIC, "--lang=wrenvm", miss_name])
+        rn = run([CFABRIC, "--lang=wren-native", miss_name])
+        if (rv.returncode != 70 or rn.returncode != 70 or
+                "Could not find a variable named 'Nope'" not in rn.stderr):
+            print(f"FAIL missing imported name: vm={rv.returncode} "
+                  f"native={rn.returncode} err={rn.stderr!r}")
             return 1
         dup = os.path.join(tmp, "dup_import.wren")
         with open(dup, "w") as f:
@@ -1273,7 +1401,14 @@ System.print(BH.tag)
         if r.returncode == 0 or "already defined" not in r.stderr:
             print(f"FAIL duplicate import diagnostic: rc={r.returncode} err={r.stderr!r}")
             return 1
-        print("PASS module diagnostics (missing, cyclic, duplicate)")
+        meta_import = os.path.join(tmp, "meta_import.wren")
+        with open(meta_import, "w") as f:
+            f.write('import "meta" for Meta\nSystem.print(Meta)\n')
+        r = run([CFABRIC, "--lang=wren-native", meta_import])
+        if r.returncode == 0 or "not available in the native profile" not in r.stderr:
+            print(f"FAIL meta module diagnostic: rc={r.returncode} err={r.stderr!r}")
+            return 1
+        print("PASS module diagnostics (missing module/name, duplicate, meta)")
 
     print(f"PASS: {len(DIFF_CASES)} differential programs, modules, errors, diagnostics, native executable")
     return 0

@@ -64,16 +64,32 @@ Supported:
   Wren; multiline method bodies still use explicit `return`.
 - First-class class values in variables (`var cls = Counter`,
   `cls.new(...)`); constructor/static/instance dispatch is resolved at runtime.
-- Module-level `var` variables in top-level code. As in Wren, methods do not
-  close over module variables; class names remain visible inside methods.
-- Compile-time modules: `import "./path"` or a bare module name resolved beside
-  the importer, optionally followed by `for Name [as Alias], ...`. Imported
-  modules are loaded and embedded into the same native program, each initialized
-  once in dependency order before its importer's module body. Imported classes
-  support inheritance and aliases, module variables can be imported into
-  top-level code, and duplicate internal names are isolated by unique class,
-  method, closure and local IDs. Built-in `random`/`meta` modules and cyclic
-  imports are rejected.
+- Module-level `var` variables in top-level code, plus runtime module slots for
+  classes and imports. Non-lowercase module variables (including classes and
+  imported names) are also visible directly inside methods; lowercase bare
+  names inside methods resolve as implicit getters/methods on `this`, matching
+  upstream Wren. Class declarations assign their module slot when the statement
+  executes, so reading a class before its definition observes `null` and class
+  names can be reassigned.
+- Compile-time module loading and runtime module semantics: `import "./path"`
+  or a bare module name resolved beside the importer, optionally followed by
+  `for Name [as Alias], ...`. Module bodies are embedded in one native program
+  but keep top-level statement order and execute lazily on first import. Each
+  module initializes once (re-entry during a cycle is skipped), and an import
+  statement copies the source module's current variable/class value into a
+  distinct importer slot; later assignments in either module do not mutate the
+  other. Class definitions also validate the runtime superclass slot, so a
+  cyclic import that observes `null` where a superclass should be fails with
+  hosted Wren's "cannot inherit from a non-class object" runtime error. Cyclic
+  imports, repeated imports, aliases, imported inheritance and duplicate /
+  missing names behave like hosted Wren, and duplicate internal names are
+  isolated by unique class, method, closure and local IDs.
+- Optional built-in module `random`: `import "random" for Random` provides the
+  hosted Wren `Random` API (`new()`, seeded `new(number)`, sequence-seeded
+  `new(Sequence)`, `seed_`, `float`, `int`, `sample`, `shuffle`), backed by the
+  same WELL512a PRNG and libc `srand`/`rand` seeding paths as upstream. The
+  module source comes from the vendored Wren optional module and its foreign
+  primitives lower to native runtime helpers.
 - `if`/`else`, `while`, inclusive `for (i in a..b)`, exclusive
   `for (i in a...b)`, `break`, `continue`, `return`.
 - Arithmetic (`+ - * / %`), comparisons (`== != < <= > >=`), logical
@@ -162,8 +178,12 @@ Supported:
 
 Explicitly outside this slice:
 
-- Dynamic/optional modules, cyclic imports and foreign classes/methods. The
-  `Fn` class is only supported through `Fn.new` closure creation and closure
+- The optional `meta` module (runtime source compilation for `Meta.eval`,
+  `Meta.compile`, `Meta.compileExpression` and module introspection), runtime
+  loading of modules not known at compile time, and user-defined foreign
+  classes/methods. The built-in `random` module is the supported optional
+  module; arbitrary `foreign` declarations are rejected by name resolution.
+  The `Fn` class is only supported through `Fn.new` closure creation and closure
   values/calls; it is not otherwise a first-class class object.
 - Underscore-prefixed member access (for example upstream's internal
   `String.byteCount_`/`String.byteAt_` primitives) remains reserved by the
@@ -232,8 +252,12 @@ shared CORE GC unit:
 - Module imports are resolved at compile time through the shared host path
   helpers in `src/frontend/module_path.c` (relative to the importer path, with
   `.wren` appended when absent), and all modules are merged into one
-  closed-world translation unit. Their top-level bodies are emitted in
-  dependencies-first order in `main`, so there is no runtime module loader.
+  closed-world translation unit. Each module gets its own C init function and
+  one-byte runtime state; an emitted `import` statement runs the target init
+  once (skipping modules already initializing in a cycle) and then copies each
+  imported source slot into the importer's module slot. There is no host file
+  loader at runtime, and module top-level statements execute in source order
+  as in upstream Wren.
 - Captured locals are stored in GC-managed `WrnCell` heap cells from their
   declaration; normal locals remain stack `WrnVal` slots. A `WrnClosure` stores
   the generated function pointer, arity, captured enclosing receiver (`self`),
@@ -299,10 +323,13 @@ shared CORE GC unit:
   runtime helpers. Optional fragments for fibers, `String` split/replace/trim
   helpers, sequence operations and collection mutation helpers are wrapped in
   preprocessor guards so CFabric does not parse/compile them for programs that
-  do not use them; the shared CORE units stay unchanged. Frequent dynamic
-  built-in operations (`Fn.call`, `Fiber.call`, `List.add`/`count`, `Map`
-  `count`/`containsKey`, `String.count`/`toString`) are handled directly in the
-  call-site helper before the general built-in dispatch table.
+  do not use them; the shared CORE units stay unchanged. The optional `random`
+  module similarly gates its WELL512a seed/advance helpers behind
+  `WRN_FEAT_RANDOM`. Frequent dynamic built-in operations (`Fn.call`,
+  `Fiber.call`, `List.add`/`count`, `Map` `count`/`containsKey`,
+  `String.count`/`toString`) are handled directly in the call-site helper before
+  the general built-in dispatch table. A missing user-defined `==`/`!=` method
+  falls back to Wren identity equality.
 - Wren value/method/GC-hook helpers are emitted alongside the program, while the
   heap/collector, fibers, ordered maps, UTF-8/string helpers and inline-cache
   entries live in shared CFabric CORE capability groups (`CF_RT_GROUP_GC`,
@@ -368,10 +395,13 @@ includes:
 - fiber semantics: yield/resume arguments, completion, nested fibers, fibers
   stored in lists, finished-fiber/outside-fiber runtime errors, and fibers
   repeated under GC stress,
-- compile-time module imports (relative/bare paths, aliases, imported classes,
-  inheritance across modules, top-level imported variables, side-effect-once
-  dependency ordering, standalone `-o`), plus missing/cyclic/duplicate/nested
-  import diagnostics,
+- optional `random` module determinism, ranges, sequence seeding, sampling,
+  shuffling, identity equality and standalone `-o` execution,
+- module imports and runtime semantics (relative/bare paths, aliases, imported
+  classes, inheritance across modules, imported variable copies, statement
+  order, repeated imports, cyclic modules with `null` snapshots, side-effect-once
+  initialization, standalone `-o`), plus missing module/name, duplicate, nested
+  and unsupported `meta` import diagnostics,
 - inheritance/super constructors and methods, setters, and binary/prefix
   operator methods,
 - numeric-specialization guard fallback (`id(7)`, `id("text")`, numeric/string
@@ -382,8 +412,10 @@ includes:
 - every differential case repeated under collect-on-every-allocation GC stress,
 - an allocation loop with nested getters, field replacement and string
   concatenation under GC stress,
-- standalone `-o` executable generation,
-- runtime errors returning exit code 70,
+- standalone `-o` executable generation (including optional `random` and
+  module programs),
+- runtime errors returning exit code 70, including `Random` invalid seeds and
+  empty samples,
 - compile diagnostics for unsupported constructs and duplicate signatures,
 - rejection of non-native output modes.
 
@@ -409,10 +441,9 @@ dedicated workloads for the widened features: `interp`, `lists`, `maps`,
 ## Next steps
 
 1. Add a bytecode/interpreter fallback tier over the same `WrnVal`/`WrnObj`
-   heap so guards can deoptimize without switching object models.
-2. Widen the accepted slice toward dynamic/optional modules and cyclic imports,
-   running every new case against the hosted oracle and native GC stress.
-3. Further performance work after pass 2: investigate numeric instance methods
+   heap so guards can deoptimize without switching object models and the
+   optional `meta` module can compile/evaluate source at runtime.
+2. Further performance work after pass 2: investigate numeric instance methods
    and numeric fields, megamorphic dispatch, narrower local/temporary root
    liveness, and a native context-switch backend below the shared fiber API;
    keep the AOT link path and generated-runtime fragments lean without changing

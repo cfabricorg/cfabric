@@ -1,8 +1,11 @@
 /* Native dynamic Wren compile-time module loader.
  * Included by micro_wren_native.c after the shared parser.  Each module is
- * parsed into the shared arena, its classes/closures are merged into one
- * closed-world program, and modules are ordered dependencies-first for
- * one-time initialization in main(). */
+ * parsed into the shared arena and merged into one closed-world program.
+ * Module bodies keep their top-level statement order; imports initialize
+ * dependencies lazily once at runtime and copy imported values into per-module
+ * slots, so cycles and re-exports follow upstream Wren semantics. */
+
+#include "../../third_party/wren/src/optional/wren_opt_random.wren.inc"
 
 typedef struct WrnModuleLoader {
     WArena *arena;
@@ -21,10 +24,11 @@ static char *wrn_mod_strdup(const char *s) {
 
 static char *wrn_mod_resolve(const char *importer, const char *module,
                              int line, int col) {
-    if (strcmp(module, "random") == 0 || strcmp(module, "meta") == 0)
+    if (strcmp(module, "random") == 0)
+        return wrn_mod_strdup("random");
+    if (strcmp(module, "meta") == 0)
         w_error(line, col,
-                "built-in module '%s' is not available in the native profile",
-                module);
+                "built-in module 'meta' is not available in the native profile");
     char *resolved = cf_module_resolve(importer, module);
     if (!resolved) cf_die(0, "wren-native: out of memory loading modules");
     return resolved;
@@ -99,15 +103,22 @@ static WModule *wrn_mod_registry_find(WrnModuleLoader *l, const char *name) {
     return NULL;
 }
 
+static void wrn_program_add_class(WProgram *p, WArena *a, WClass *c) {
+    if (p->nclasses == p->capclasses) {
+        int ncap = p->capclasses ? p->capclasses * 2 : 8;
+        p->classes = (WClass **)w_array_grow(a, p->classes,
+                                             (size_t)p->nclasses,
+                                             (size_t)ncap, sizeof(WClass *));
+        p->capclasses = ncap;
+    }
+    p->classes[p->nclasses++] = c;
+}
+
 static WModule *wrn_load_module(WrnModuleLoader *l, const char *module_name,
                                 const char *source, bool is_root,
                                 int line, int col) {
     WModule *existing = wrn_mod_registry_find(l, module_name);
-    if (existing) {
-        if (existing->state == 0)
-            w_error(line, col, "cyclic import involving module '%s'", module_name);
-        return existing;
-    }
+    if (existing) return existing; /* cyclic imports reuse the loaded module */
     WModule *mod = (WModule *)w_alloc(l->arena, sizeof(*mod));
     mod->name = wrn_mod_strdup(module_name);
     mod->path = mod->name;
@@ -123,8 +134,12 @@ static WModule *wrn_load_module(WrnModuleLoader *l, const char *module_name,
 
     char *owned_source = NULL;
     if (!is_root) {
-        owned_source = wrn_mod_read_file(module_name, NULL, line, col);
-        source = owned_source;
+        if (strcmp(module_name, "random") == 0) {
+            source = randomModuleSource;
+        } else {
+            owned_source = wrn_mod_read_file(module_name, NULL, line, col);
+            source = owned_source;
+        }
     }
     int next_local = l->program->next_local_id;
     int next_method = l->program->next_method_id;
@@ -142,17 +157,11 @@ static WModule *wrn_load_module(WrnModuleLoader *l, const char *module_name,
     for (int i = 0; i < tp->nclasses; i++) {
         WClass *c = tp->classes[i];
         c->module = mod;
+        if (!is_root && strcmp(module_name, "random") == 0 &&
+            strcmp(c->name, "Random") == 0)
+            c->native_kind = WRN_CLASS_NATIVE_RANDOM;
         wrn_mod_add_class(mod, l->arena, c);
-        if (l->program->nclasses == l->program->capclasses) {
-            int ncap = l->program->capclasses ? l->program->capclasses * 2 : 8;
-            l->program->classes = (WClass **)w_array_grow(l->arena,
-                                                          l->program->classes,
-                                                          (size_t)l->program->nclasses,
-                                                          (size_t)ncap,
-                                                          sizeof(WClass *));
-            l->program->capclasses = ncap;
-        }
-        l->program->classes[l->program->nclasses++] = c;
+        wrn_program_add_class(l->program, l->arena, c);
     }
     for (int i = 0; i < tp->nclosures; i++) {
         WClosure *cl = tp->closures[i];
@@ -170,15 +179,13 @@ static WModule *wrn_load_module(WrnModuleLoader *l, const char *module_name,
 
     for (int i = 0; i < tp->ntop; i++) {
         WStmt *st = tp->top[i];
-        if (st->kind == WS_CLASS) continue;
-        if (st->kind != WS_IMPORT) {
-            wrn_mod_add_top(mod, l->arena, st);
-            continue;
-        }
+        wrn_mod_add_top(mod, l->arena, st);
+        if (st->kind != WS_IMPORT) continue;
         char *dep_name = wrn_mod_resolve(mod->name, st->as.import.module,
                                          st->line, st->col);
         WModule *dep = wrn_load_module(l, dep_name, NULL, false, st->line, st->col);
         free(dep_name);
+        st->as.import.native_dep = dep;
         for (int k = 0; k < st->as.import.nnames; k++) {
             const char *local_name = st->as.import.names[k].local_name;
             for (int q = 0; q < mod->nimports; q++) {
@@ -188,10 +195,12 @@ static WModule *wrn_load_module(WrnModuleLoader *l, const char *module_name,
                             "module variable '%s' is already defined", local_name);
             }
             WImport imp;
+            memset(&imp, 0, sizeof(imp));
             imp.module = dep;
             imp.module_spec = st->as.import.module;
             imp.source_name = st->as.import.names[k].source_name;
             imp.local_name = st->as.import.names[k].local_name;
+            st->as.import.names[k].native_import_index = mod->nimports;
             wrn_mod_add_import(mod, l->arena, imp);
         }
     }
@@ -208,6 +217,7 @@ static WModule *wrn_load_modules(WProgram *program, WArena *arena,
     loader.program = program;
     char *root_name = wrn_mod_name_from_path(path);
     WModule *root = wrn_load_module(&loader, root_name, source, true, 1, 1);
+    program->root = root;
     free(root_name);
     return root;
 }

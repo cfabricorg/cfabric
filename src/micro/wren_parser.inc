@@ -906,7 +906,8 @@ static bool w_is_operator_token(WTokenKind k) {
     }
 }
 
-static WMethod *w_parse_method(WParser *p, WClass *cls, bool is_static) {
+static WMethod *w_parse_method(WParser *p, WClass *cls, bool is_static,
+                               bool is_foreign) {
     const WToken *start = w_peek(p);
     WMethod *m = (WMethod *)w_alloc(p->arena, sizeof(*m));
     m->line = start->line;
@@ -915,6 +916,7 @@ static WMethod *w_parse_method(WParser *p, WClass *cls, bool is_static) {
     m->ret = w_type_unknown();
     m->id = p->program->next_method_id++;
     m->is_static = is_static;
+    m->is_foreign = is_foreign;
 
     if (w_match(p, T_CONSTRUCT)) {
         if (is_static)
@@ -1053,6 +1055,15 @@ static WMethod *w_parse_method(WParser *p, WClass *cls, bool is_static) {
             m->params = (WParam *)w_alloc(p->arena, (size_t)np * sizeof(WParam));
             memcpy(m->params, params, (size_t)np * sizeof(WParam));
         }
+        if (is_foreign) {
+            if (!p->native_mode)
+                w_error(m->line, m->col,
+                        "foreign classes and methods are outside the supported Wren subset");
+            if (w_at(p, T_LBRACE))
+                w_error(w_peek(p)->line, w_peek(p)->col,
+                        "foreign method declarations cannot have a body");
+            return m;
+        }
         if (p->native_mode && m->kind != WM_CTOR && w_at(p, T_LBRACE)) {
             const WToken *open = w_peek(p);
             const WToken *first = &p->tokens[(p->pos + 1 < p->count) ? p->pos + 1 : p->count - 1];
@@ -1075,6 +1086,8 @@ static WMethod *w_parse_method(WParser *p, WClass *cls, bool is_static) {
             m->body = w_parse_block(p);
         }
     } else {
+        if (is_foreign)
+            w_error(m->line, m->col, "foreign getters are outside the supported Wren subset");
         w_expect(p, T_LBRACE, "'{'");
         m->getter_expr = w_parse_expression(p);
         w_expect(p, T_RBRACE, "'}' after getter expression");
@@ -1084,6 +1097,7 @@ static WMethod *w_parse_method(WParser *p, WClass *cls, bool is_static) {
 
 static WStmt *w_parse_class_stmt(WParser *p) {
     const WToken *kw = w_peek(p);
+    if (p->native_mode && w_at(p, T_FOREIGN)) w_take(p);
     w_expect(p, T_CLASS, "'class'");
     const WToken *name = w_peek(p);
     w_expect(p, T_IDENT, "a class name");
@@ -1108,14 +1122,17 @@ static WStmt *w_parse_class_stmt(WParser *p) {
         if (w_at(p, T_EOF))
             w_error(c->line, c->col, "unterminated class '%s'", c->name);
         if (w_match(p, T_SEMI)) continue;
-        if (w_at(p, T_FOREIGN))
+        if (!p->native_mode && w_at(p, T_FOREIGN))
             w_error(w_peek(p)->line, w_peek(p)->col,
                     "foreign classes and methods are outside the supported Wren subset");
+        bool is_foreign = p->native_mode && w_match(p, T_FOREIGN);
         bool is_static = w_match(p, T_STATIC);
-        if (w_at(p, T_FOREIGN))
+        if (p->native_mode && !is_foreign && w_match(p, T_FOREIGN))
+            is_foreign = true;
+        if (!p->native_mode && w_at(p, T_FOREIGN))
             w_error(w_peek(p)->line, w_peek(p)->col,
                     "foreign methods are outside the supported Wren subset");
-        WMethod *m = w_parse_method(p, c, is_static);
+        WMethod *m = w_parse_method(p, c, is_static, is_foreign);
         w_class_add_method(p, c, m);
     }
     w_expect(p, T_RBRACE, "'}' after class body");
@@ -1193,7 +1210,7 @@ static WProgram *w_parse_seeded(const char *src, WArena *arena, bool native_mode
     while (!w_at(&p, T_EOF)) {
         if (w_match(&p, T_SEMI)) continue;
         WStmt *s;
-        if (w_at(&p, T_CLASS)) {
+        if (w_at(&p, T_CLASS) || (native_mode && w_at(&p, T_FOREIGN))) {
             s = w_parse_class_stmt(&p);
         } else if (w_at(&p, T_IMPORT)) {
             if (!native_mode)

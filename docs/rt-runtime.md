@@ -1156,7 +1156,11 @@ frontends rather than duplicated per language:
 
 The native Wren loader uses these helpers for path resolution and file loading,
 then parses each module and merges its classes, closures and top-level
-statements into the closed-world program in dependency order.
+statements into the closed-world program. Optional built-in `random` source is
+parsed through the same path (without touching the filesystem), each module's
+top-level statements stay in source order, and runtime import execution
+initializes a dependency lazily once and copies imported values into the
+importer's own module slots, supporting cyclic imports and repeatable imports.
 
 ### The shape a circuit can run
 

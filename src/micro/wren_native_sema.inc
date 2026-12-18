@@ -76,12 +76,8 @@ static int wrn_setter_symbol(WArena *a, WrnInfo *info, const char *name) {
     return wrn_intern_symbol(a, info, 's', name, 0);
 }
 
-static void wrns_add_global(WrnSema *s, WModule *mod, WLocal *l) {
+static void wrns_push_global(WrnSema *s, WModule *mod, WLocal *l) {
     WrnInfo *info = s->info;
-    for (int i = 0; i < mod->nglobals; i++) {
-        if (strcmp(mod->globals[i]->name, l->name) == 0)
-            w_error(l->line, l->col, "duplicate module variable '%s'", l->name);
-    }
     if (mod->nglobals == mod->capglobals) {
         int ncap = mod->capglobals ? mod->capglobals * 2 : 8;
         mod->globals = (WLocal **)w_array_grow(s->arena, mod->globals,
@@ -101,6 +97,26 @@ static void wrns_add_global(WrnSema *s, WModule *mod, WLocal *l) {
     info->globals[info->nglobals++] = l;
 }
 
+static void wrns_add_global(WrnSema *s, WModule *mod, WLocal *l) {
+    for (int i = 0; i < mod->nglobals; i++) {
+        if (strcmp(mod->globals[i]->name, l->name) == 0)
+            w_error(l->line, l->col, "duplicate module variable '%s'", l->name);
+    }
+    wrns_push_global(s, mod, l);
+}
+
+static WLocal *wrns_new_module_local(WrnSema *s, const char *name,
+                                     int line, int col) {
+    WLocal *l = (WLocal *)w_alloc(s->arena, sizeof(*l));
+    memset(l, 0, sizeof(*l));
+    l->name = w_strdup(s->arena, name);
+    l->id = s->info->program->next_local_id++;
+    l->line = line;
+    l->col = col;
+    l->is_global = true;
+    return l;
+}
+
 static bool wrns_import_target(WModule *mod, const char *name,
                                WModule **dep, const char **source_name) {
     for (int i = 0; i < mod->nimports; i++) {
@@ -114,20 +130,12 @@ static bool wrns_import_target(WModule *mod, const char *name,
     return false;
 }
 
-static WLocal *wrns_find_global_in_depth(WModule *mod, const char *name, int depth) {
-    if (!mod || depth > 32) return NULL;
+static WLocal *wrns_find_global_in(WModule *mod, const char *name) {
+    if (!mod) return NULL;
     for (int i = 0; i < mod->nglobals; i++) {
         if (strcmp(mod->globals[i]->name, name) == 0) return mod->globals[i];
     }
-    WModule *dep = NULL;
-    const char *source_name = NULL;
-    if (wrns_import_target(mod, name, &dep, &source_name))
-        return wrns_find_global_in_depth(dep, source_name, depth + 1);
     return NULL;
-}
-
-static WLocal *wrns_find_global_in(WModule *mod, const char *name) {
-    return wrns_find_global_in_depth(mod, name, 0);
 }
 
 static WLocal *wrns_scope_find(WrnSema *s, const char *name) {
@@ -400,10 +408,14 @@ static void wrns_bind_local(WrnSema *s, WExpr *e, WLocal *l) {
     e->upval_index = idx;
 }
 
+static bool wrns_is_local_name(const char *name) {
+    return name && name[0] >= 'a' && name[0] <= 'z';
+}
+
 static WType wrns_resolve_lvalue(WrnSema *s, WExpr *e) {
     if (e->kind == WE_VAR) {
         WLocal *l = wrns_scope_find(s, e->as.name);
-        if (!l && !s->current_method)
+        if (!l && (!s->current_method || !wrns_is_local_name(e->as.name)))
             l = wrns_find_global_in(s->current_module, e->as.name);
         if (!l) w_error(e->line, e->col, "unknown variable '%s'", e->as.name);
         wrns_bind_local(s, e, l);
@@ -484,17 +496,15 @@ static void wrns_resolve_bare_ident(WrnSema *s, WExpr *e) {
         wrns_bind_local(s, e, l);
         return;
     }
-    if (!s->current_method) {
+    /* Module variables (including classes and import copies) are visible in
+     * methods only for non-lowercase names; lowercase names resolve to implicit
+     * getters on this, matching upstream Wren. */
+    if (!s->current_method || !wrns_is_local_name(e->as.name)) {
         l = wrns_find_global_in(s->current_module, e->as.name);
         if (l) {
             e->local = l;
             return;
         }
-    }
-    WClass *c = wrns_find_class_in(s->current_module, e->as.name);
-    if (c) {
-        e->class_ref = c;
-        return;
     }
     int bc = wrns_builtin_class_id(e->as.name);
     if (bc) {
@@ -883,8 +893,7 @@ static void wrns_resolve_stmt(WrnSema *s, WStmt *st) {
             wrns_resolve_expr(s, st->as.ret);
             return;
         case WS_IMPORT:
-            w_error(st->line, st->col,
-                    "import statements are only supported at module scope");
+            return;
     }
 }
 
@@ -945,6 +954,10 @@ static void wrns_prepare(WrnSema *s) {
                             m->name, c->name);
                 }
             }
+            if (m->is_foreign &&
+                c->native_kind != WRN_CLASS_NATIVE_RANDOM)
+                w_error(m->line, m->col,
+                        "foreign methods are outside the supported Wren subset");
             if (m->kind == WM_GETTER) wrns_collect_expr(s, c, m->getter_expr);
             else wrns_collect_stmt(s, c, m->body);
         }
@@ -964,9 +977,19 @@ static void wrns_prepare(WrnSema *s) {
             c->native_total_fields = base + c->nfields;
         }
     }
-    /* Module-level `var` declarations become globals reachable from methods. */
+    for (int i = 0; i < p->nclasses; i++) {
+        WClass *c = p->classes[i];
+        if (c->native_kind == WRN_CLASS_NATIVE_RANDOM) {
+            /* Foreign Random stores 16 WELL512a words plus its current index. */
+            c->native_total_fields = 17;
+        }
+    }
+    /* Every module-level name (own vars, own classes, and imported names) has
+     * a static module variable slot. Imports are copied into their slot when
+     * the import statement executes, matching Wren's runtime module model. */
     for (int mi = 0; mi < p->nmodules; mi++) {
         WModule *mod = p->modules[mi];
+        mod->native_id = mi;
         for (int i = 0; i < mod->ntop; i++) {
             WStmt *st = mod->top[i];
             if (st->kind != WS_VAR) continue;
@@ -974,6 +997,11 @@ static void wrns_prepare(WrnSema *s) {
             if (wrns_find_class_in(mod, l->name))
                 w_error(l->line, l->col, "module variable '%s' conflicts with a class name", l->name);
             wrns_add_global(s, mod, l);
+        }
+        for (int k = 0; k < mod->nclasses; k++) {
+            WClass *c = mod->classes[k];
+            c->native_export = wrns_new_module_local(s, c->name, c->line, c->col);
+            wrns_push_global(s, mod, c->native_export);
         }
         for (int i = 0; i < mod->nimports; i++) {
             WImport *imp = &mod->imports[i];
@@ -988,7 +1016,32 @@ static void wrns_prepare(WrnSema *s) {
                     w_error(mod->globals[k]->line, mod->globals[k]->col,
                             "module variable '%s' is already defined", imp->local_name);
             }
+            imp->local = wrns_new_module_local(s, imp->local_name, 1, 1);
+            wrns_push_global(s, mod, imp->local);
         }
+    }
+    /* Resolve imported variable copy sources after all module slots exist so
+     * cyclic and transitive imports can be linked in either order. */
+    for (int mi = 0; mi < p->nmodules; mi++) {
+        WModule *mod = p->modules[mi];
+        for (int i = 0; i < mod->nimports; i++) {
+            WImport *imp = &mod->imports[i];
+            if (!imp->module || !imp->source_name) continue;
+            WLocal *src = NULL;
+            for (int k = 0; k < imp->module->nglobals; k++) {
+                if (strcmp(imp->module->globals[k]->name, imp->source_name) == 0) {
+                    src = imp->module->globals[k];
+                    break;
+                }
+            }
+            imp->source_local = src;
+        }
+    }
+    for (int i = 0; i < p->nclasses; i++) {
+        WClass *c = p->classes[i];
+        if (c->parent && c->parent_name)
+            c->native_parent_slot = wrns_find_global_in(c->module,
+                                                        c->parent_name);
     }
 }
 
@@ -1257,6 +1310,7 @@ static WrnInfo *wren_native_analyze(WProgram *program, WArena *arena) {
         WClass *c = program->classes[i];
         for (int j = 0; j < c->nmethods; j++) {
             WMethod *m = &c->methods[j];
+            if (m->is_foreign) continue;
             s.current_module = c->module;
             s.current_class = c;
             s.current_method = m;
