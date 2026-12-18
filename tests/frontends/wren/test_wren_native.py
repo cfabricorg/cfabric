@@ -108,6 +108,21 @@ var p = Point.new(2, 3).scale(2)
 System.print(p.x + p.y)
 System.print(Point.new(1, 4).sum)
 """),
+    ("numeric_guard_fallback", "7\ntext\n5\nab\ntrue\n", r"""
+class Mixed {
+  static id(x) {
+    return x
+  }
+  static add(a, b) {
+    return a + b
+  }
+}
+System.print(Mixed.id(7))
+System.print(Mixed.id("text"))
+System.print(Mixed.add(2, 3))
+System.print(Mixed.add("a", "b"))
+System.print(Mixed.id(true))
+"""),
     ("argument_order", "a\nb\nc\nabc\n", r"""
 class Trace {
   construct new() {

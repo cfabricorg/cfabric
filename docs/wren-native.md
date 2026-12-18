@@ -113,6 +113,13 @@ The generated translation unit is self-contained:
   class change at the same site updates the cache. Up to 4096 call sites are
   accepted. Calls whose target is statically known (bare self methods/getters
   and calls on class literals) are emitted as direct C calls.
+- Static methods whose bodies are provably numeric under the assumption that
+  every parameter is a `Num` get an additional unboxed C implementation
+  (`double`/`int` locals and direct calls between specialized methods). The
+  normal boxed method wrapper guards on the argument tags and calls the
+  unboxed body when the guard passes; otherwise it executes the generic boxed
+  body unchanged. This is a guarded fast path, not a semantic assumption: a
+  call such as `id("text")` takes the generic path and still returns `"text"`.
 - The runtime is emitted in the same C translation unit (no external CFabric
   runtime library), so `-c` objects and executables remain self-contained apart
   from libc.
@@ -144,6 +151,8 @@ includes:
 - chained constructor/method/getter calls and field updates,
 - control flow, strings, `null`, booleans, ternary and output helpers,
 - left-to-right side effects in a method call's arguments,
+- numeric-specialization guard fallback (`id(7)`, `id("text")`, numeric/string
+  `add` through the same method),
 - every differential case repeated under collect-on-every-allocation GC stress,
 - an allocation loop with nested getters, field replacement and string
   concatenation under GC stress,
@@ -176,5 +185,6 @@ AOT compile time from prebuilt-binary run time. See `bench/wren/README.md`.
 2. Widen the accepted slice toward lists, closures, inheritance, operator
    methods and modules, running every new case against the hosted oracle and
    native GC stress.
-3. Narrow root liveness, extend inline caches, unbox numeric fast paths, and
-   specialize monomorphic methods without changing observable Wren semantics.
+3. Narrow local root liveness, add megamorphic cache handling, and extend
+   guarded specialization to numeric instance methods and numeric top-level
+   loops without changing observable Wren semantics.

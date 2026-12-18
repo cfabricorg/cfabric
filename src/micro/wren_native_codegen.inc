@@ -15,6 +15,10 @@ typedef struct WrnCodegen {
     int func_temp_start;   /* first root temporary of the current function */
     WLocal **func_locals;  /* local slots rooted for the current function */
     int nfunc_locals, capfunc_locals;
+    int fast_temp_next;    /* unboxed numeric-specialization temporaries */
+    int *fast_temp_ty;
+    int fast_temp_cap;
+    int func_fast_temp_start;
 } WrnCodegen;
 
 static char *wrng_fmt(WArena *a, const char *fmt, ...) {
@@ -39,6 +43,9 @@ static const char *wrn_class_c(WrnCodegen *g, WClass *c) {
 }
 static const char *wrn_fn_c(WrnCodegen *g, WMethod *m) {
     return wrng_fmt(g->arena, "wrn_fn_%d", m->id);
+}
+static const char *wrn_fast_c(WrnCodegen *g, WMethod *m) {
+    return wrng_fmt(g->arena, "wrn_fast_%d", m->id);
 }
 static const char *wrn_local_c(WrnCodegen *g, WLocal *l) {
     return l->is_global ? wrng_fmt(g->arena, "wrn_g%d", l->id)
@@ -859,6 +866,325 @@ static void wrn_emit_signature(WrnCodegen *g, WMethod *m) {
               wrn_fn_c(g, m));
 }
 
+/* ------------------------------------------- numeric fast-path codegen */
+
+static void wrn_emit_fast_expr(WrnCodegen *g, WExpr *e);
+
+static int wrn_fast_new_temp(WrnCodegen *g, int ty) {
+    int id = g->fast_temp_next++;
+    if (id >= g->fast_temp_cap) {
+        int ncap = g->fast_temp_cap ? g->fast_temp_cap * 2 : 64;
+        while (ncap <= id) ncap *= 2;
+        int *p = (int *)realloc(g->fast_temp_ty, (size_t)ncap * sizeof(int));
+        if (!p) cf_die(0, "wren-native: out of memory tracking numeric temporaries");
+        g->fast_temp_ty = p;
+        g->fast_temp_cap = ncap;
+    }
+    g->fast_temp_ty[id] = ty;
+    return id;
+}
+
+static void wrn_fast_temp_ref(WrnCodegen *g, int id) {
+    mb_printf(g->out, "wrn_ft%d", id);
+}
+
+static int wrn_fast_temp_assign(WrnCodegen *g, WExpr *e) {
+    int id = wrn_fast_new_temp(g, e->native_ty);
+    mb_printf(g->out, "wrn_ft%d = ", id);
+    wrn_emit_fast_expr(g, e);
+    return id;
+}
+
+static void wrn_fast_bin_expr(WrnCodegen *g, WBinOp op, int lt, int rt) {
+    switch (op) {
+        case WB_ADD: mb_printf(g->out, "(wrn_ft%d + wrn_ft%d)", lt, rt); break;
+        case WB_SUB: mb_printf(g->out, "(wrn_ft%d - wrn_ft%d)", lt, rt); break;
+        case WB_MUL: mb_printf(g->out, "(wrn_ft%d * wrn_ft%d)", lt, rt); break;
+        case WB_DIV: mb_printf(g->out, "(wrn_ft%d / wrn_ft%d)", lt, rt); break;
+        case WB_MOD:
+            mb_printf(g->out, "((wrn_ft%d) - (double)(long long)((wrn_ft%d) / (wrn_ft%d)) * (wrn_ft%d))",
+                      lt, lt, rt, rt);
+            break;
+        case WB_EQ: mb_printf(g->out, "(wrn_ft%d == wrn_ft%d)", lt, rt); break;
+        case WB_NE: mb_printf(g->out, "(wrn_ft%d != wrn_ft%d)", lt, rt); break;
+        case WB_LT: mb_printf(g->out, "(wrn_ft%d < wrn_ft%d)", lt, rt); break;
+        case WB_LE: mb_printf(g->out, "(wrn_ft%d <= wrn_ft%d)", lt, rt); break;
+        case WB_GT: mb_printf(g->out, "(wrn_ft%d > wrn_ft%d)", lt, rt); break;
+        case WB_GE: mb_printf(g->out, "(wrn_ft%d >= wrn_ft%d)", lt, rt); break;
+        default: cf_die(0, "wren-native: internal numeric operator");
+    }
+}
+
+static void wrn_emit_fast_expr(WrnCodegen *g, WExpr *e) {
+    if (!e) cf_die(0, "wren-native: missing numeric expression");
+    switch (e->kind) {
+        case WE_INT:
+            mb_printf(g->out, "((double)%lldLL)", e->as.ival);
+            break;
+        case WE_FLOAT: {
+            char buf[64];
+            snprintf(buf, sizeof(buf), "%.17g", e->as.fval);
+            if (!strpbrk(buf, ".eE")) {
+                size_t n = strlen(buf);
+                if (n + 3 < sizeof(buf)) { buf[n++] = '.'; buf[n++] = '0'; buf[n] = '\0'; }
+            }
+            mb_printf(g->out, "((double)%s)", buf);
+            break;
+        }
+        case WE_BOOL:
+            mb_puts(g->out, e->as.bval ? "1" : "0");
+            break;
+        case WE_VAR:
+            if (!e->local) cf_die(0, "wren-native: unresolved numeric variable");
+            mb_puts(g->out, wrn_local_c(g, e->local));
+            break;
+        case WE_BINARY: {
+            WBinOp op = e->as.binary.op;
+            if (op == WB_AND || op == WB_OR) {
+                mb_putc(g->out, '(');
+                int lt = wrn_fast_temp_assign(g, e->as.binary.left);
+                mb_printf(g->out, ", wrn_ft%d ? ", lt);
+                if (op == WB_AND) {
+                    mb_putc(g->out, '(');
+                    int rt = wrn_fast_temp_assign(g, e->as.binary.right);
+                    mb_printf(g->out, ", wrn_ft%d != 0) : 0)", rt);
+                } else {
+                    mb_puts(g->out, "1 : (");
+                    int rt = wrn_fast_temp_assign(g, e->as.binary.right);
+                    mb_printf(g->out, ", wrn_ft%d != 0))", rt);
+                }
+            } else {
+                mb_putc(g->out, '(');
+                int lt = wrn_fast_temp_assign(g, e->as.binary.left);
+                mb_puts(g->out, ", ");
+                int rt = wrn_fast_temp_assign(g, e->as.binary.right);
+                mb_puts(g->out, ", ");
+                wrn_fast_bin_expr(g, op, lt, rt);
+                mb_putc(g->out, ')');
+            }
+            break;
+        }
+        case WE_UNARY:
+            if (e->as.unary.op == WU_NEG) {
+                mb_puts(g->out, "(-");
+                wrn_emit_fast_expr(g, e->as.unary.operand);
+                mb_putc(g->out, ')');
+            } else {
+                mb_puts(g->out, "(!");
+                wrn_emit_fast_expr(g, e->as.unary.operand);
+                mb_putc(g->out, ')');
+            }
+            break;
+        case WE_TERNARY:
+            mb_puts(g->out, "((");
+            wrn_emit_fast_expr(g, e->as.ternary.cond);
+            mb_puts(g->out, ") ? (");
+            wrn_emit_fast_expr(g, e->as.ternary.then_e);
+            mb_puts(g->out, ") : (");
+            wrn_emit_fast_expr(g, e->as.ternary.else_e);
+            mb_puts(g->out, "))");
+            break;
+        case WE_ASSIGN:
+            mb_putc(g->out, '(');
+            mb_puts(g->out, wrn_local_c(g, e->as.assign.target->local));
+            mb_puts(g->out, " = ");
+            wrn_emit_fast_expr(g, e->as.assign.value);
+            mb_putc(g->out, ')');
+            break;
+        case WE_COMPOUND: {
+            const char *name = wrn_local_c(g, e->as.assign.target->local);
+            mb_putc(g->out, '(');
+            int old = wrn_fast_new_temp(g, 1);
+            mb_printf(g->out, "wrn_ft%d = %s, ", old, name);
+            int rt = wrn_fast_temp_assign(g, e->as.assign.value);
+            mb_printf(g->out, ", %s = ", name);
+            wrn_fast_bin_expr(g, e->as.assign.op, old, rt);
+            mb_putc(g->out, ')');
+            break;
+        }
+        case WE_CALL: {
+            if (!e->method) cf_die(0, "wren-native: non-direct call in numeric method");
+            const char *fn = wrn_fast_c(g, e->method);
+            if (e->as.call.nargs == 0) {
+                mb_printf(g->out, "%s()", fn);
+            } else {
+                int at[64];
+                mb_putc(g->out, '(');
+                for (int i = 0; i < e->as.call.nargs; i++) {
+                    if (i) mb_puts(g->out, ", ");
+                    at[i] = wrn_fast_temp_assign(g, e->as.call.args[i]);
+                }
+                mb_puts(g->out, ", ");
+                mb_printf(g->out, "%s(", fn);
+                for (int i = 0; i < e->as.call.nargs; i++) {
+                    if (i) mb_puts(g->out, ", ");
+                    wrn_fast_temp_ref(g, at[i]);
+                }
+                mb_puts(g->out, "))");
+            }
+            break;
+        }
+        default:
+            cf_die(0, "wren-native: expression is not numeric despite specialization");
+    }
+}
+
+static void wrn_emit_fast_stmt(WrnCodegen *g, WStmt *st, int indent);
+
+static void wrn_emit_fast_body(WrnCodegen *g, WStmt *body, int indent) {
+    if (!body) return;
+    if (body->kind == WS_BLOCK) {
+        for (int i = 0; i < body->as.block.n; i++)
+            wrn_emit_fast_stmt(g, body->as.block.items[i], indent);
+    } else {
+        wrn_emit_fast_stmt(g, body, indent);
+    }
+}
+
+static void wrn_emit_fast_stmt(WrnCodegen *g, WStmt *st, int indent) {
+    switch (st->kind) {
+        case WS_CLASS:
+            return;
+        case WS_BLOCK:
+            wrn_indent(g, indent);
+            mb_puts(g->out, "{\n");
+            wrn_emit_fast_body(g, st, indent + 1);
+            wrn_indent(g, indent);
+            mb_puts(g->out, "}\n");
+            return;
+        case WS_VAR: {
+            WLocal *l = st->as.var.local;
+            wrn_add_func_local(g, l);
+            wrn_indent(g, indent);
+            mb_printf(g->out, "%s = ", wrn_local_c(g, l));
+            wrn_emit_fast_expr(g, st->as.var.init);
+            mb_puts(g->out, ";\n");
+            return;
+        }
+        case WS_EXPR:
+            wrn_indent(g, indent);
+            wrn_emit_fast_expr(g, st->as.expr.expr);
+            mb_puts(g->out, ";\n");
+            return;
+        case WS_IF:
+            wrn_indent(g, indent);
+            mb_puts(g->out, "if (");
+            wrn_emit_fast_expr(g, st->as.ifs.cond);
+            mb_puts(g->out, ") {\n");
+            wrn_emit_fast_body(g, st->as.ifs.then_s, indent + 1);
+            wrn_indent(g, indent);
+            if (st->as.ifs.else_s) {
+                mb_puts(g->out, "} else {\n");
+                wrn_emit_fast_body(g, st->as.ifs.else_s, indent + 1);
+                wrn_indent(g, indent);
+            }
+            mb_puts(g->out, "}\n");
+            return;
+        case WS_WHILE:
+            wrn_indent(g, indent);
+            mb_puts(g->out, "while (");
+            wrn_emit_fast_expr(g, st->as.whiles.cond);
+            mb_puts(g->out, ") {\n");
+            wrn_emit_fast_body(g, st->as.whiles.body, indent + 1);
+            wrn_indent(g, indent);
+            mb_puts(g->out, "}\n");
+            return;
+        case WS_FOR: {
+            int tid = g->tmp_next++;
+            wrn_add_func_local(g, st->as.fors.local);
+            wrn_indent(g, indent);
+            mb_puts(g->out, "{\n");
+            wrn_indent(g, indent + 1);
+            mb_printf(g->out, "double wrn_fs%d = ", tid);
+            wrn_emit_fast_expr(g, st->as.fors.start);
+            mb_puts(g->out, ";\n");
+            wrn_indent(g, indent + 1);
+            mb_printf(g->out, "double wrn_fe%d = ", tid);
+            wrn_emit_fast_expr(g, st->as.fors.end);
+            mb_puts(g->out, ";\n");
+            wrn_indent(g, indent + 1);
+            mb_printf(g->out, "for (double wrn_fi%d = wrn_fs%d; wrn_fi%d %s wrn_fe%d; wrn_fi%d += 1.0) {\n",
+                      tid, tid, tid, st->as.fors.exclusive ? "<" : "<=", tid, tid);
+            wrn_indent(g, indent + 2);
+            mb_printf(g->out, "%s = wrn_fi%d;\n", wrn_local_c(g, st->as.fors.local), tid);
+            wrn_emit_fast_body(g, st->as.fors.body, indent + 2);
+            wrn_indent(g, indent + 1);
+            mb_puts(g->out, "}\n");
+            wrn_indent(g, indent);
+            mb_puts(g->out, "}\n");
+            return;
+        }
+        case WS_BREAK:
+            wrn_indent(g, indent);
+            mb_puts(g->out, "break;\n");
+            return;
+        case WS_CONTINUE:
+            wrn_indent(g, indent);
+            mb_puts(g->out, "continue;\n");
+            return;
+        case WS_RETURN:
+            wrn_indent(g, indent);
+            mb_puts(g->out, "return ");
+            wrn_emit_fast_expr(g, st->as.ret);
+            mb_puts(g->out, ";\n");
+            return;
+    }
+}
+
+static void wrn_emit_fast_signature(WrnCodegen *g, WMethod *m, bool names) {
+    mb_printf(g->out, "static double %s(", wrn_fast_c(g, m));
+    if (m->nparams == 0) {
+        mb_puts(g->out, "void");
+    } else {
+        for (int i = 0; i < m->nparams; i++) {
+            if (i) mb_puts(g->out, ", ");
+            mb_puts(g->out, "double");
+            if (names) {
+                mb_putc(g->out, ' ');
+                mb_puts(g->out, wrn_local_c(g, m->params[i].local));
+            }
+        }
+    }
+    mb_putc(g->out, ')');
+}
+
+static void wrn_emit_fast_method(WrnCodegen *g, WMethod *m) {
+    WClass *saved_c = g->current_class;
+    WMethod *saved_m = g->current_method;
+    g->current_class = m->owner;
+    g->current_method = m;
+
+    g->nfunc_locals = 0;
+    g->func_fast_temp_start = g->fast_temp_next;
+    MicroBuf body;
+    mb_init(&body);
+    MicroBuf *saved_out = g->out;
+    g->out = &body;
+    wrn_emit_fast_stmt(g, m->body, 1);
+    g->out = saved_out;
+
+    wrn_emit_fast_signature(g, m, true);
+    mb_puts(g->out, " {\n");
+    for (int i = 0; i < g->nfunc_locals; i++) {
+        WLocal *l = g->func_locals[i];
+        if (l->native_ty == 1)
+            mb_printf(g->out, "    double %s = 0.0;\n", wrn_local_c(g, l));
+        else
+            mb_printf(g->out, "    int %s = 0;\n", wrn_local_c(g, l));
+    }
+    for (int t = g->func_fast_temp_start; t < g->fast_temp_next; t++) {
+        if (g->fast_temp_ty[t] == 1)
+            mb_printf(g->out, "    double wrn_ft%d = 0.0;\n", t);
+        else
+            mb_printf(g->out, "    int wrn_ft%d = 0;\n", t);
+    }
+    if (body.len) mb_puts(g->out, body.data);
+    mb_puts(g->out, "    return 0.0;\n}\n\n");
+    mb_free(&body);
+    g->current_class = saved_c;
+    g->current_method = saved_m;
+}
+
 static void wrn_emit_method(WrnCodegen *g, WMethod *m) {
     WClass *saved_c = g->current_class;
     WMethod *saved_m = g->current_method;
@@ -884,6 +1210,24 @@ static void wrn_emit_method(WrnCodegen *g, WMethod *m) {
 
     wrn_emit_signature(g, m);
     mb_puts(g->out, " {\n");
+    if (m->native_numeric_fast) {
+        mb_puts(g->out, "    if (");
+        if (m->nparams == 0) {
+            mb_puts(g->out, "argc == 0) return wrn_num(");
+            mb_printf(g->out, "%s());\n", wrn_fast_c(g, m));
+        } else {
+            mb_printf(g->out, "argc == %d && argv != 0", m->nparams);
+            for (int i = 0; i < m->nparams; i++)
+                mb_printf(g->out, " && argv[%d].tag == WRV_NUM", i);
+            mb_puts(g->out, ") return wrn_num(");
+            mb_printf(g->out, "%s(", wrn_fast_c(g, m));
+            for (int i = 0; i < m->nparams; i++) {
+                if (i) mb_puts(g->out, ", ");
+                mb_printf(g->out, "argv[%d].num", i);
+            }
+            mb_puts(g->out, "));\n");
+        }
+    }
     mb_puts(g->out, "    size_t wrn_gc_base = wrn_root_top;\n");
     if (!m->is_static) mb_puts(g->out, "    wrn_root_push(&self);\n");
     mb_puts(g->out, "    WrnVal wrn_ret = wrn_null();\n");
@@ -931,6 +1275,12 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
             wrn_emit_signature(&g, &c->methods[j]);
             mb_puts(out, ";\n");
         }
+        for (int j = 0; j < c->nmethods; j++) {
+            if (c->methods[j].native_numeric_fast) {
+                wrn_emit_fast_signature(&g, &c->methods[j], false);
+                mb_puts(out, ";\n");
+            }
+        }
     }
     mb_puts(out, "\n");
 
@@ -970,6 +1320,13 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
 
     for (int i = 0; i < program->nclasses; i++) {
         WClass *c = program->classes[i];
+        for (int j = 0; j < c->nmethods; j++) {
+            if (c->methods[j].native_numeric_fast)
+                wrn_emit_fast_method(&g, &c->methods[j]);
+        }
+    }
+    for (int i = 0; i < program->nclasses; i++) {
+        WClass *c = program->classes[i];
         for (int j = 0; j < c->nmethods; j++)
             wrn_emit_method(&g, &c->methods[j]);
     }
@@ -1002,4 +1359,5 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
     mb_puts(out, "    return 0;\n}\n");
     mb_free(&top_body);
     free(g.temp_may_ref);
+    free(g.fast_temp_ty);
 }

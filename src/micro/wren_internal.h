@@ -118,6 +118,7 @@ struct WLocal {
     WType type;
     int line, col;
     bool is_global;      /* native dynamic profile: module variable */
+    int native_ty;       /* native numeric fast path: 0 none, 1 Num, 2 Bool */
 };
 
 struct WField {
@@ -152,6 +153,7 @@ struct WMethod {
     int line, col;
     WClass *owner;
     int native_sym;      /* native dynamic profile: runtime method symbol */
+    bool native_numeric_fast; /* static numeric method has an unboxed body */
     bool saw_value_return;
     bool saw_any_return;
 };
@@ -232,6 +234,7 @@ struct WExpr {
     WExpr *receiver;
     WCallKind call_kind;
     int native_sym;      /* native dynamic profile: call/getter symbol */
+    int native_ty;       /* native numeric fast path: 0 none, 1 Num, 2 Bool */
 };
 
 typedef enum {

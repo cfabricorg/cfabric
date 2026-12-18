@@ -26,6 +26,7 @@ WORKLOADS = [
     ("fib", "fib.wren", True, "recursive static method calls"),
     ("loops", "loops.wren", True, "boxed arithmetic in a for range"),
     ("dispatch", "dispatch.wren", True, "alternating classes at one call site"),
+    ("alloc", "alloc.wren", True, "object/string allocation and GC throughput"),
     ("collections", "collections.wren", False, "lists, maps, closures"),
     ("fibers", "fibers.wren", False, "fiber yield/resume switches"),
 ]

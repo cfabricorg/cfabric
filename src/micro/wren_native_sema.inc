@@ -564,6 +564,199 @@ static void wrns_prepare(WrnSema *s) {
     }
 }
 
+/* ------------------------------------------- numeric fast-path analysis */
+
+static int wrns_num_expr_type(WExpr *e) {
+    if (!e) return 0;
+    int t = 0;
+    switch (e->kind) {
+        case WE_INT:
+        case WE_FLOAT:
+            t = 1;
+            break;
+        case WE_BOOL:
+            t = 2;
+            break;
+        case WE_VAR:
+            if (!e->local || e->local->is_global || e->local->native_ty == 0) return 0;
+            t = e->local->native_ty;
+            break;
+        case WE_BINARY: {
+            int lt = wrns_num_expr_type(e->as.binary.left);
+            int rt = wrns_num_expr_type(e->as.binary.right);
+            if (!lt || !rt) return 0;
+            WBinOp op = e->as.binary.op;
+            if (op == WB_ADD || op == WB_SUB || op == WB_MUL ||
+                op == WB_DIV || op == WB_MOD) {
+                if (lt != 1 || rt != 1) return 0;
+                t = 1;
+            } else if (op == WB_EQ || op == WB_NE || op == WB_LT ||
+                       op == WB_LE || op == WB_GT || op == WB_GE) {
+                if (lt != 1 || rt != 1) return 0;
+                t = 2;
+            } else if (op == WB_AND || op == WB_OR) {
+                if (lt != 2 || rt != 2) return 0;
+                t = 2;
+            } else {
+                return 0;
+            }
+            break;
+        }
+        case WE_UNARY: {
+            int ot = wrns_num_expr_type(e->as.unary.operand);
+            if (e->as.unary.op == WU_NEG) {
+                if (ot != 1) return 0;
+                t = 1;
+            } else if (e->as.unary.op == WU_NOT) {
+                if (ot != 2) return 0;
+                t = 2;
+            } else {
+                return 0;
+            }
+            break;
+        }
+        case WE_TERNARY: {
+            int ct = wrns_num_expr_type(e->as.ternary.cond);
+            int at = wrns_num_expr_type(e->as.ternary.then_e);
+            int bt = wrns_num_expr_type(e->as.ternary.else_e);
+            if (ct != 2 || at == 0 || at != bt) return 0;
+            t = at;
+            break;
+        }
+        case WE_ASSIGN: {
+            WExpr *target = e->as.assign.target;
+            if (target->kind != WE_VAR || !target->local ||
+                target->local->is_global || target->local->native_ty == 0)
+                return 0;
+            int rt = wrns_num_expr_type(e->as.assign.value);
+            if (rt == 0 || rt != target->local->native_ty) return 0;
+            t = target->local->native_ty;
+            break;
+        }
+        case WE_COMPOUND: {
+            WExpr *target = e->as.assign.target;
+            if (target->kind != WE_VAR || !target->local ||
+                target->local->is_global || target->local->native_ty != 1)
+                return 0;
+            if (e->as.assign.op != WB_ADD && e->as.assign.op != WB_SUB &&
+                e->as.assign.op != WB_MUL && e->as.assign.op != WB_DIV &&
+                e->as.assign.op != WB_MOD)
+                return 0;
+            if (wrns_num_expr_type(e->as.assign.value) != 1) return 0;
+            t = 1;
+            break;
+        }
+        case WE_CALL: {
+            if (e->call_kind == WCALL_PRINT || e->call_kind == WCALL_WRITE ||
+                !e->method)
+                return 0;
+            WMethod *m = e->method;
+            if (m->kind != WM_METHOD || !m->is_static || !m->native_numeric_fast)
+                return 0;
+            if (e->as.call.nargs != m->nparams) return 0;
+            for (int i = 0; i < e->as.call.nargs; i++) {
+                if (wrns_num_expr_type(e->as.call.args[i]) != 1) return 0;
+            }
+            t = 1;
+            break;
+        }
+        default:
+            return 0;
+    }
+    e->native_ty = t;
+    return t;
+}
+
+static bool wrns_num_check_stmt(WStmt *st);
+
+static bool wrns_num_check_stmt(WStmt *st) {
+    if (!st) return true;
+    switch (st->kind) {
+        case WS_CLASS:
+            return true;
+        case WS_BLOCK:
+            for (int i = 0; i < st->as.block.n; i++)
+                if (!wrns_num_check_stmt(st->as.block.items[i])) return false;
+            return true;
+        case WS_VAR: {
+            WLocal *l = st->as.var.local;
+            if (l->is_global) return false;
+            int t = wrns_num_expr_type(st->as.var.init);
+            if (t == 0) return false;
+            l->native_ty = t;
+            return true;
+        }
+        case WS_EXPR:
+            return wrns_num_expr_type(st->as.expr.expr) != 0;
+        case WS_IF:
+            if (wrns_num_expr_type(st->as.ifs.cond) != 2) return false;
+            if (!wrns_num_check_stmt(st->as.ifs.then_s)) return false;
+            return !st->as.ifs.else_s || wrns_num_check_stmt(st->as.ifs.else_s);
+        case WS_WHILE:
+            if (wrns_num_expr_type(st->as.whiles.cond) != 2) return false;
+            return wrns_num_check_stmt(st->as.whiles.body);
+        case WS_FOR:
+            if (wrns_num_expr_type(st->as.fors.start) != 1 ||
+                wrns_num_expr_type(st->as.fors.end) != 1)
+                return false;
+            st->as.fors.local->native_ty = 1;
+            return wrns_num_check_stmt(st->as.fors.body);
+        case WS_BREAK:
+        case WS_CONTINUE:
+            return true;
+        case WS_RETURN:
+            return st->as.ret && wrns_num_expr_type(st->as.ret) == 1;
+    }
+    return false;
+}
+
+static bool wrns_num_all_returns(WStmt *st) {
+    if (!st) return false;
+    switch (st->kind) {
+        case WS_RETURN:
+            return true;
+        case WS_BLOCK:
+            for (int i = 0; i < st->as.block.n; i++)
+                if (wrns_num_all_returns(st->as.block.items[i])) return true;
+            return false;
+        case WS_IF:
+            return st->as.ifs.else_s &&
+                   wrns_num_all_returns(st->as.ifs.then_s) &&
+                   wrns_num_all_returns(st->as.ifs.else_s);
+        default:
+            return false;
+    }
+}
+
+static void wrns_compute_numeric_fast(WProgram *program) {
+    for (int i = 0; i < program->nclasses; i++) {
+        WClass *c = program->classes[i];
+        for (int j = 0; j < c->nmethods; j++) {
+            WMethod *m = &c->methods[j];
+            m->native_numeric_fast = m->kind == WM_METHOD && m->is_static;
+        }
+    }
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (int i = 0; i < program->nclasses; i++) {
+            WClass *c = program->classes[i];
+            for (int j = 0; j < c->nmethods; j++) {
+                WMethod *m = &c->methods[j];
+                if (!m->native_numeric_fast) continue;
+                for (int k = 0; k < m->nparams; k++)
+                    m->params[k].local->native_ty = 1;
+                bool ok = wrns_num_check_stmt(m->body) &&
+                          wrns_num_all_returns(m->body);
+                if (!ok) {
+                    m->native_numeric_fast = false;
+                    changed = true;
+                }
+            }
+        }
+    }
+}
+
 static WrnInfo *wren_native_analyze(WProgram *program, WArena *arena) {
     WrnInfo *info = (WrnInfo *)w_alloc(arena, sizeof(*info));
     info->program = program;
@@ -600,5 +793,6 @@ static WrnInfo *wren_native_analyze(WProgram *program, WArena *arena) {
     }
     s.current_class = NULL;
     s.current_method = NULL;
+    wrns_compute_numeric_fast(program);
     return info;
 }

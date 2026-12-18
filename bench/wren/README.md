@@ -44,6 +44,7 @@ the command fails if any engine differs.
 | `fib.wren` | recursive static method calls | yes |
 | `loops.wren` | boxed arithmetic in a `for` range | yes |
 | `dispatch.wren` | alternating classes at one call site (IC misses) | yes |
+| `alloc.wren` | object and string allocation with GC pressure | yes |
 | `collections.wren` | lists, maps and closures | no |
 | `fibers.wren` | fiber yield/resume switches | no |
 
