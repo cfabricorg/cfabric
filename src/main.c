@@ -249,6 +249,7 @@ static void print_usage(void) {
         "  --gpu-kernel=<name>     Emit only that kernel function (skip host main)\n"
         "  -                      Read source from stdin (default C, --lang=ts for TypeScript)\n"
         "  --lang=<name>          Select frontend (auto by extension, asm for assembly)\n"
+        "  --lang=wrenvm          Run full Wren on the embedded upstream VM (hosted baseline)\n"
 #if CF_LEGACY_MICRO
         "  -ea / -da              Enable / disable Java assertions (default disabled)\n"
 #endif
@@ -3259,6 +3260,19 @@ int main(int argc, char **argv) {
             return 1;
         }
     }
+#if CF_LEGACY_MICRO
+    if (lang == CF_LANG_WRENVM) {
+        if (g_cf.cli_flags & CLI_INLINE_CODE)
+            cf_die(0, "--lang=wrenvm expects a .wren file, not inline -e source");
+        if (out_path || object || special_output || (g_cf.cli_flags & CLI_EMIT_ONLY))
+            cf_die(0, "--lang=wrenvm is the hosted baseline runner and runs directly; "
+                      "native/object/Verilog output is not implemented yet "
+                      "(use --lang=wren for the static MicroWren profile)");
+        if (g_cf.target_arch != HOST_ARCH || g_cf.target_os != HOST_OS)
+            cf_die(0, "--lang=wrenvm currently runs on the host target only");
+        return cf_wrenvm_run(input_arg, source);
+    }
+#endif
     if ((g_cf.cli_flags & CLI_GPU_AUTOLOOP) && lang == CF_LANG_C) {
         const char *rewritten = cf_gpu_autoloop(source);
         if (rewritten == source && g_cf.target_arch == ARCH_METAL)

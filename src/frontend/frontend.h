@@ -40,7 +40,8 @@ typedef enum {
     CF_LANG_SWIFT,
     CF_LANG_ASM,
     CF_LANG_HOLYC,
-    CF_LANG_WREN
+    CF_LANG_WREN,
+    CF_LANG_WRENVM
 } CfLanguage;
 
 CfLanguage cf_frontend_detect(const char *path);
@@ -53,6 +54,9 @@ CfFrontendOption cf_frontend_option(int argc, char **argv, int *index);
 void cf_frontend_help_topics(void);
 void cf_frontend_compile(CfLanguage language, const char *source, const char *path);
 void cf_assemble(const char *source, const char *path);
+#if CF_LEGACY_MICRO
+int cf_wrenvm_run(const char *path, const char *source);
+#endif
 int cf_link_sources(CfLanguage language, const char *const *paths, int n,
                     const char *const *inc_dirs, int n_inc,
                     const char *const *defs, int n_defs, int emit_only);

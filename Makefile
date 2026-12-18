@@ -42,6 +42,17 @@ FRONTEND_SRCS := src/frontend/frontend.c src/frontend/assembly.c src/frontend/di
                  $(foreach lang,$(sort $(FRONTENDS)),$(wildcard src/frontend/$(lang)/*.c)) \
                  $(if $(filter 1,$(LEGACY_MICRO)),$(wildcard src/micro/micro_*.c))
 FRONTEND_SRCS := $(filter-out src/frontend/ts/ts_json.c,$(FRONTEND_SRCS))
+ifeq ($(LEGACY_MICRO),1)
+# Hosted Wren baseline: pinned upstream VM (see third_party/wren/README.cfabric.md).
+WREN_SRCS := src/frontend/wrenvm/wrenvm.c \
+             $(wildcard third_party/wren/src/vm/*.c) \
+             $(wildcard third_party/wren/src/optional/*.c)
+WREN_CFLAGS := -Ithird_party/wren/src/include -Ithird_party/wren/src/vm \
+               -Ithird_party/wren/src/optional \
+               -Wno-unused-parameter -Wno-unused-variable
+CFLAGS += $(WREN_CFLAGS)
+FRONTEND_SRCS += $(WREN_SRCS)
+endif
 ifneq ($(CHECKED_C),1)
     FRONTEND_SRCS := $(filter-out src/frontend/c/c_checked.c,$(FRONTEND_SRCS))
 endif
@@ -127,8 +138,11 @@ CORE_SRCS := src/runtime.c src/util.c src/link_api.c src/pkgconfig/pkgconfig.c $
 CLI_SRCS := src/main.c $(CORE_SRCS)
 LIB_SRCS := src/api.c  $(CORE_SRCS)
 
-CLI_OBJS := $(patsubst src/%.c,build/%.o,$(CLI_SRCS))
-LIB_OBJS := $(patsubst src/%.c,build/%.o,$(LIB_SRCS))
+# Object mapping for both in-tree src/ sources and vendored third_party/ C.
+wren_obj_path = $(patsubst third_party/%.c,build/third_party/%.o,$(patsubst src/%.c,build/%.o,$(1)))
+wren_obj_path_x64 = $(patsubst third_party/%.c,build_x64/third_party/%.o,$(patsubst src/%.c,build_x64/%.o,$(1)))
+CLI_OBJS := $(call wren_obj_path,$(CLI_SRCS))
+LIB_OBJS := $(call wren_obj_path,$(LIB_SRCS))
 
 TARGET   := cfabric
 
@@ -138,8 +152,8 @@ ifeq ($(UNAME_S),Darwin)
     LIB_LDFLAGS    := -dynamiclib -install_name @rpath/libcfabric.dylib
     # On Apple Silicon, also support building an x86-64 slice testable under Rosetta 2
     X64_CFLAGS     := $(CFLAGS) -arch x86_64
-    X64_CLI_OBJS   := $(patsubst src/%.c,build_x64/%.o,$(CLI_SRCS))
-    X64_LIB_OBJS   := $(patsubst src/%.c,build_x64/%.o,$(LIB_SRCS))
+    X64_CLI_OBJS   := $(call wren_obj_path_x64,$(CLI_SRCS))
+    X64_LIB_OBJS   := $(call wren_obj_path_x64,$(LIB_SRCS))
     X64_TARGET     := cfabric-x64
     X64_LIB_TARGET := libcfabric-x64.dylib
 else
@@ -159,7 +173,7 @@ endif
         test-rv32-qemu test-rv32-object test-ppc32-qemu test-ppc32-object \
         test-mips32-qemu test-mips32-object test-or1k-qemu \
         test-coverage test-coverage-run \
-        test-pdp11 test-pdp11-enc test-pdp11-emu test-pdp11-sav test-pdp11-simh test-wren \
+        test-pdp11 test-pdp11-enc test-pdp11-emu test-pdp11-sav test-pdp11-simh test-wren test-wrenvm \
         pdp11-example pdp11-mandelbrot pdp11-screenshot \
         test-windows test-macho test-elf-vm test-bsd-vm clean-bsd-vm clean-elf-vm test-sqlite test-8086 test-8086-emu test-8086-dosbox 8086-example \
         test-dos32 test-dos32-dosbox test-console-images gb-dos dos32-mandelbrot dos32-mandelbrot-run \
@@ -206,6 +220,12 @@ build/%.o: src/%.c src/ir/cfabric_ir.h include/cfabric.h build/.cflags | build
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(FRONTEND_FLAGS) $(CFLAGS) -Ibuild -c -o $@ $<
 
+ifeq ($(LEGACY_MICRO),1)
+build/third_party/wren/%.o: third_party/wren/%.c src/ir/cfabric_ir.h include/cfabric.h build/.cflags | build
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(FRONTEND_FLAGS) $(CFLAGS) -Ibuild -c -o $@ $<
+endif
+
 
 # -MMD -MP (see CFLAGS) keeps a .d beside every .o, so a header edit rebuilds
 # whatever includes it -- including headers added later, which the previous
@@ -229,6 +249,12 @@ build_x64/.cflags: FORCE | build_x64
 build_x64/%.o: src/%.c src/ir/cfabric_ir.h include/cfabric.h build_x64/.cflags | build_x64
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(FRONTEND_FLAGS) $(X64_CFLAGS) -Ibuild_x64 -c -o $@ $<
+
+ifeq ($(LEGACY_MICRO),1)
+build_x64/third_party/wren/%.o: third_party/wren/%.c src/ir/cfabric_ir.h include/cfabric.h build_x64/.cflags | build_x64
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(FRONTEND_FLAGS) $(X64_CFLAGS) -Ibuild_x64 -c -o $@ $<
+endif
 
 $(X64_TARGET): $(X64_CLI_OBJS)
 	$(CC) $(X64_CFLAGS) -o $@ $(X64_CLI_OBJS) $(LDFLAGS)
@@ -255,6 +281,7 @@ test: all x64
 	$(if $(filter swift,$(FRONTENDS)),python3 tests/frontends/swift/test_swift.py --tier fast,@:)
 	$(if $(filter 1,$(LEGACY_MICRO)),python3 tests/frontends/micro/test_micro_java.py)
 	$(if $(filter 1,$(LEGACY_MICRO)),python3 tests/frontends/micro/test_micro_wren.py)
+	$(if $(filter 1,$(LEGACY_MICRO)),python3 tests/frontends/wren/test_wrenvm.py)
 	$(if $(filter tforth,$(FRONTENDS)),python3 tests/frontends/tforth/test_tforth.py)
 	$(if $(filter lisp,$(FRONTENDS)),python3 tests/frontends/lisp/test_lisp.py)
 	$(if $(filter holyc,$(FRONTENDS)),python3 tests/frontends/holyc/test_holyc.py)
@@ -745,6 +772,9 @@ bench-jvm: all
 
 test-wren: all
 	python3 tests/frontends/micro/test_micro_wren.py
+
+test-wrenvm: all
+	python3 tests/frontends/wren/test_wrenvm.py
 
 test-portable: all
 	python3 tests/core/test_target_triples.py
