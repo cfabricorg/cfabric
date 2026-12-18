@@ -285,6 +285,7 @@ static VValue bytestr(VParser *p, VValue array, int at) {
     mark(p, done);
     address = op(p, OP_ADD, result.wire, length.wire);
     emit(p, OP_MEM_ST, 0, MEM_U8, address, WIRE_NONE, zero.wire, 0);
+    result.string_size = length.wire + 1;
     return result;
 }
 

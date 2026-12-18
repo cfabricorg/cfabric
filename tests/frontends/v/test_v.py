@@ -3199,6 +3199,8 @@ struct Defaults {
 __global message string
 fn twice(x int) int { return x * 2 }
 fn identity(text string) string { return text }
+fn binary_text() string { return [u8(97), 0, 98].bytestr() }
+fn binary_result() !string { return binary_text() }
 fn last(text string) u8 { return text[text.len - 1] }
 fn lengths(a string, b string) int { return a.len + b.len }
 fn copy_char(p &char) string { return string{str: &u8(p), len: 1}.clone() }
@@ -3206,6 +3208,8 @@ fn set_message() { message = 'joined' }
 fn main() {
     assert packed.len == 6 && last(packed) == 122
     assert identity(packed).len == 6
+    assert binary_text() == 'a\x00b'
+    assert (binary_result() or { '' }).len == 3
     assert last('ab') == 98 && lengths('abc', '\x00') == 4
     assert lengths('\x00', packed) == 7
     status := 200
