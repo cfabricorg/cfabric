@@ -205,24 +205,30 @@ static void lower_loop(TsParser *p, bool counted) {
         TsValue test = counted ? to_condition(p, sequence_expression(p), line) : condition(p);
         branch(p, OP_BRZ, test.wire, loop.end);
     }
+    TsLexer increment = {0};
     if (counted) {
         expect(p, ';', "';' after for condition");
-        /* Lay out the increment before the body to parse the header once.
-         * Only fallthrough and continue execute it, never the first test. */
+        /* Defer the increment so the test falls through to the body and
+         * the body falls through to the continue target. */
         if (!take(p, ')')) {
-            uint32_t body = label(p);
+            increment = p->lex;
             loop.step = label(p);
-            branch(p, OP_JMP, WIRE_NONE, body);
-            branch(p, OP_LABEL, WIRE_NONE, loop.step);
-            release_value(p, materialize(p, sequence_expression(p)));
+            skip_to_closing(p, '(', ')');
             expect(p, ')', "')' after for increment");
-            branch(p, OP_JMP, WIRE_NONE, head);
-            branch(p, OP_LABEL, WIRE_NONE, body);
         }
     }
     p->control = &loop;
-    if (!statement(p)) branch(p, OP_JMP, WIRE_NONE, loop.step);
+    bool exits = statement(p);
     p->control = loop.outer;
+    if (increment.token.kind) {
+        TsLexer after = p->lex;
+        branch(p, OP_LABEL, WIRE_NONE, loop.step);
+        p->lex = increment;
+        release_value(p, materialize(p, sequence_expression(p)));
+        expect(p, ')', "')' after for increment");
+        p->lex = after;
+    }
+    if (!exits || increment.token.kind) branch(p, OP_JMP, WIRE_NONE, head);
     branch(p, OP_LABEL, WIRE_NONE, loop.end);
     release_locals(p, first);
     p->local_count = first;

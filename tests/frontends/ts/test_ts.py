@@ -1622,6 +1622,16 @@ def test_loops():
     """
     for no_opt in (False, True):
         run("--lang=ts", "-e", source, no_opt=no_opt, stdout="[a][a][c][c]0220\n")
+        run("--lang=ts", "-e", """
+            function main(): void {
+                let steps = 0;
+                for (let i = 0; i < 4; i += (1 + (0)), steps++) {
+                    if (i === 3) break;
+                    continue;
+                }
+                console.log(steps);
+            }
+        """, no_opt=no_opt, stdout="3\n")
     for statement, error in (
         ("for (let i = 0; i < 1; i++) {} i++;", "unknown variable"),
         ("const i = 1; i++;", "cannot assign to const"),
