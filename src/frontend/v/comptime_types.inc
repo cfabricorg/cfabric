@@ -109,7 +109,7 @@ static bool register_comptime_type_function(VParser *p, bool public, bool attrib
     v_advance(&after);
     VLexer signature = after;
     if (after.token.kind == '[' && !v_skip_group(&after, '[')) return false;
-    if (!v_skip_group(&after, '(') || after.token.kind != V_TYPE) return false;
+    if (!v_skip_group(&after, '(') || !cf_str_eq(after.token.text, CF_STR_LIT("type"))) return false;
     if (!attributed) cf_die(name.line, "V: a function returning type requires comptime fn");
     v_advance(&after);
     if (after.token.kind != '{') cf_die(after.token.line, "V: expected a compile-time function body");
@@ -436,7 +436,8 @@ static VType evaluate_type_function(VParser *p, const VComptimeTypeFunction *fun
         expect(p, ')', "')' after compile-time parameters");
     }
     if (frame.count != count) cf_die(line(p), "V: too many compile-time arguments");
-    expect(p, V_TYPE, "type as the compile-time result");
+    if (!cf_str_eq(token(p).text, CF_STR_LIT("type"))) cf_die(line(p), "V: expected type as the compile-time result");
+    v_advance(&p->lex);
     VType result = comptime_type_block(p);
     if (!result) cf_die(line(p), "V: compile-time function did not return a type");
     p->lex = after;

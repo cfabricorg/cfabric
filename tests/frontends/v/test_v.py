@@ -3175,6 +3175,158 @@ fn main() {
         assert run(exe).stdout == expected
 
 
+def test_v_binary_strings_and_defaults():
+    source = r"""
+@[has_globals]
+module main
+
+const packed = '\x00é' + 'a\x00z'
+const names = ['one', 'two']
+const count = names.len
+const states = {'on': State.on, 'off': .off}
+enum State { off on }
+@[flag]
+enum Modes { read write }
+type Handler = fn (int) int
+
+struct Defaults {
+    name string = 'num${count}'
+    process Handler = twice
+    missing Handler = nil
+    flags Modes = ~Modes.zero()
+}
+
+__global message string
+fn twice(x int) int { return x * 2 }
+fn identity(text string) string { return text }
+fn last(text string) u8 { return text[text.len - 1] }
+fn lengths(a string, b string) int { return a.len + b.len }
+fn copy_char(p &char) string { return string{str: &u8(p), len: 1}.clone() }
+fn set_message() { message = 'joined' }
+fn main() {
+    assert packed.len == 6 && last(packed) == 122
+    assert identity(packed).len == 6
+    assert last('ab') == 98 && lengths('abc', '\x00') == 4
+    assert lengths('\x00', packed) == 7
+    status := 200
+    frame := ':status\x00${status}\x00'
+    assert frame == ':status\x00200\x00' && frame.len == 12
+    assert 'x${packed}~'.len == 8
+    words := ['one', 'a\x00z']
+    assert last(words[1]) == 122 && words[1] != 'a'
+    assert states['off'] == .off
+    opts := Defaults{}
+    assert opts.name == 'num2' && opts.process(21) == 42
+    assert opts.missing == nil && nil != opts.process
+    assert opts.flags.has(.read) && opts.flags.has(.write)
+    mut buf := [8]char{}
+    buf[0] = 90
+    assert copy_char(&buf[0]) == 'Z'
+    assert message == ''
+    mut workers := []thread{}
+    workers << spawn set_message()
+    workers.wait()
+    assert message == 'joined'
+    message = ''
+    t := spawn set_message()
+    t.wait()
+    assert message == 'joined'
+}
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        main = Path(tmp) / "main.v"
+        exe = Path(tmp) / "app"
+        main.write_text(source)
+        for env in (None, {**os.environ, "CF_NO_OPT": "1"}):
+            run(CFABRIC, main, env=env)
+        run(CFABRIC, "-o", exe, main)
+        run(exe)
+
+
+def test_v_recursive_collections_and_spawn():
+    source = """
+struct Tree {
+    label string
+    children []Tree
+}
+
+fn make_tree() Tree {
+    return Tree{label: 'parent', children: [Tree{label: 'child'}]}
+}
+
+fn read_tree(tree Tree) string { return tree.children[0].label }
+fn lookup(values map[string]int, key string) !int { return values[key]! }
+fn wrapped(values map[string]int, key string) !int {
+    return lookup(values, key) or { error('missing') }
+}
+fn at(values []int, index int) !int { return values[index]! }
+fn milliseconds(nanos u64) i64 { return nanos / 1000000 }
+
+fn gather(items ...Tree) string {
+    mut result := ''
+    for item in &items { result += item.label }
+    return result
+}
+
+@[heap]
+struct Worker {
+mut:
+    name string
+}
+
+fn rename(mut worker Worker) { worker.name = 'changed' }
+fn (mut w Worker) dispatch() {
+    task := spawn w.task('dispatch')
+    assert task.wait() == 'dispatch!'
+    next := spawn rename(mut w)
+    next.wait()
+}
+
+fn (mut w Worker) task(arg string) string {
+    w.name = arg
+    return w.name + '!'
+}
+
+fn main() {
+    mut trees := {'root': make_tree()}
+    saved := trees.move()
+    assert trees.len == 0
+    trees['other'] = make_tree()
+    assert saved.len == 1 && 'other' !in saved
+    assert saved['root'] == make_tree()
+    assert saved['root'] != Tree{label: 'parent'}
+    assert gather(...saved['root'].children) == 'child'
+    assert gather(label: 'only') == 'only'
+    task := spawn read_tree(make_tree())
+    assert task.wait() == 'child'
+    type := 'text/plain'
+    assert type.starts_with('text/')
+    assert milliseconds(2000000) == 2
+    mut list := ['a', 'b', 'c']
+    list.reverse_in_place()
+    assert list == ['c', 'b', 'a']
+    assert (lookup({'a': 42}, 'a') or { 0 }) == 42
+    assert (lookup({'a': 42}, 'b') or { -1 }) == -1
+    assert (wrapped({'a': 42}, 'b') or { assert err.msg() == 'missing'; -1 }) == -1
+    assert (at([42], 1) or { -1 }) == -1
+    mut worker := &Worker{}
+    t := spawn worker.task('hello')
+    assert t.wait() == 'hello!'
+    assert worker.name == 'hello'
+    worker.dispatch()
+    assert worker.name == 'changed'
+}
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        main = Path(tmp) / "main.v"
+        exe = Path(tmp) / "app"
+        main.write_text(source)
+        for env in (None, {**os.environ, "CF_NO_OPT": "1"}):
+            run(CFABRIC, main, env=env)
+        run(CFABRIC, "-o", exe, main)
+        run(exe)
+
+
 def test_constant_initialization():
     source = """
 struct Config {
@@ -4499,6 +4651,8 @@ def main():
     test_native_batches()
     test_named_initializers()
     test_module_initializers()
+    test_v_binary_strings_and_defaults()
+    test_v_recursive_collections_and_spawn()
     test_constant_initialization()
     test_program_arguments()
     test_instrumentation_attributes()

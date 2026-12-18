@@ -103,7 +103,7 @@ static int keyword(CfStr word) {
         WORD("pub", V_PUB); WORD("mut", V_MUT); WORD("for", V_FOR);
         break;
     case 4:
-        WORD("type", V_TYPE); WORD("enum", V_ENUM); WORD("chan", V_CHAN);
+        WORD("enum", V_ENUM); WORD("chan", V_CHAN);
         WORD("else", V_ELSE); WORD("goto", V_GOTO); WORD("true", V_TRUE);
         break;
     case 5:

@@ -198,10 +198,12 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
         names[1] = expect(p, V_NAME, "a method receiver name").text;
         function.borrow_receiver = take(p, '&');
         if (function.borrow_receiver) set_parameter_bit(&function.reference_params, 0);
-        function.receiver = parse_type(p);
-        if (function.borrow_receiver && !record_type(function.receiver) && !array_type(function.receiver))
+        bool foreign = function.borrow_receiver && kind(p) == V_NAME && peek(p) == '.' &&
+                       cf_str_eq(token(p).text, CF_STR_LIT("C"));
+        function.receiver = foreign ? parse_pointer_target(p, 1) : parse_type(p);
+        if (function.borrow_receiver && !foreign && !record_type(function.receiver) && !array_type(function.receiver))
             cf_die(line(p), "V: a borrowed receiver must be a struct or an array");
-        if (method_module(function.receiver) != module &&
+        if (!foreign && method_module(function.receiver) != module &&
             !(module == V_BUILTIN_NAMESPACE && vlib_scalar_receiver(function.receiver)))
             cf_die(line(p), "V: method receiver must be a local type");
         if (mutable) {
@@ -439,6 +441,8 @@ static void read_generic_receiver(VParser *p, VGenericFunction *generic) {
         return;
     }
     generic->receiver = expect(p, V_NAME, "a method receiver type").text;
+    if (cf_str_eq(generic->receiver, CF_STR_LIT("C")) && take(p, '.'))
+        generic->receiver = expect(p, V_NAME, "a C receiver type").text;
     if (take(p, '[')) {
         unsigned bracket_depth = 1, slot = 0;
         bool first_token = true;
@@ -1151,7 +1155,7 @@ static void register_global(VParser *p, bool cinit) {
                 p->scanning_static = true;
                 VStaticValue scanned = parse_static_value(p, name.text);
                 p->scanning_static = false;
-                if (scanned.type) {
+                if (scanned.type && scanned.type != VT_STRING) {
                     p->lex = expr;
                     global.initial = parse_static_value(p, name.text);
                 } else {
@@ -1215,7 +1219,8 @@ static void register_declarations(VParser *p) {
             cf_die(line(p), "V: typedef attribute requires a foreign C struct");
         if (attrs.cinit && !global)
             cf_die(line(p), "V: cinit attribute requires a global variable");
-        if (attrs.markused && kind(p) != V_CONST && kind(p) != V_STRUCT && kind(p) != V_FN && kind(p) != V_TYPE)
+        bool type_declaration = kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("type"));
+        if (attrs.markused && kind(p) != V_CONST && kind(p) != V_STRUCT && kind(p) != V_FN && !type_declaration)
             cf_die(line(p), "V: markused requires a constant, struct, type, or function declaration");
         if (attrs.c_extern && !foreign)
             cf_die(line(p), "V: c_extern is currently supported on C functions");
@@ -1236,7 +1241,10 @@ static void register_declarations(VParser *p) {
             cf_die(line(p), "V: function attributes require a V function");
         if (foreign) register_foreign(p, attrs.c_extern, attrs.noreturn);
         else if (foreign_record) register_foreign_record(p, attrs.c_typedef);
-        else if (take(p, V_TYPE)) register_alias(p, public);
+        else if (type_declaration) {
+            v_advance(&p->lex);
+            register_alias(p, public);
+        }
         else if (take(p, V_ENUM)) register_enum(p, public, attrs.flag, attrs.allow_multiple_enum_values, attributes);
         else if (take(p, V_INTERFACE)) register_interface(p, public, attrs.heap);
         else if (take(p, V_CONST)) register_constant(p, public, attrs.markused);

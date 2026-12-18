@@ -704,8 +704,30 @@ static VValue aggregate_string(VParser *p, VValue value, VDisplayStyle style, in
     return format_string(p, map ? "{%s}" : "[%s]", args, 4, at);
 }
 
+static VValue flush_interpolation(VParser *p, VInterpolation *parts, VValue prefix, int at) {
+    if (parts->count == 3) return prefix;
+    parts->format[parts->format_len] = '\0';
+    VValue text = format_string(p, parts->format, parts->args, parts->count, at);
+    parts->count = 3;
+    parts->format_len = 0;
+    return prefix.type ? concatenate_strings(p, prefix, text, at) : text;
+}
+
+static VValue append_interpolation(VParser *p, VInterpolation *parts, VValue prefix, VValue value,
+                                   VInterpolationFormat format, int at) {
+    /* A %s conversion would stop at the first zero byte. Flush any
+     * preceding conversions and append these bytes by length instead. */
+    if (value.string_size && underlying(value.type) == VT_STRING && !format.conversion && !format.modifiers.len) {
+        prefix = flush_interpolation(p, parts, prefix, at);
+        return prefix.type ? concatenate_strings(p, prefix, value, at) : value;
+    }
+    interpolation_argument(p, parts, value, format, (VDisplayStyle){0}, at);
+    return prefix;
+}
+
 static VValue interpolate_string(VParser *p, VToken text) {
     VInterpolation interpolation = {.count = 3};
+    VValue result = {0};
     VLexer after = p->lex;
     const char *part = text.text.ptr + 1, *end = text.text.ptr + text.text.len - 1;
     int at = text.line, part_line = at;
@@ -717,8 +739,8 @@ static VValue interpolate_string(VParser *p, VToken text) {
             continue;
         }
         if (s != part) {
-            VValue prefix = literal(p, v_store_string_text(cf_str_between(part, s), part_line));
-            interpolation_argument(p, &interpolation, prefix, (VInterpolationFormat){0}, (VDisplayStyle){0}, part_line);
+            VValue prefix = v_string_literal(p, store_v_bytes(cf_str_between(part, s), part_line));
+            result = append_interpolation(p, &interpolation, result, prefix, (VInterpolationFormat){0}, part_line);
         }
         int value_line = at;
         p->lex = (VLexer){.next = s + 2, .token.line = at};
@@ -737,15 +759,14 @@ static VValue interpolate_string(VParser *p, VToken text) {
         }
         at = line(p);
         p->lex = after;
-        interpolation_argument(p, &interpolation, value, spec, (VDisplayStyle){0}, value_line);
+        result = append_interpolation(p, &interpolation, result, value, spec, value_line);
         part = s;
         part_line = at;
     }
     if (part != end) {
-        VValue suffix = literal(p, v_store_string_text(cf_str_between(part, end), part_line));
-        interpolation_argument(p, &interpolation, suffix, (VInterpolationFormat){0}, (VDisplayStyle){0}, part_line);
+        VValue suffix = v_string_literal(p, store_v_bytes(cf_str_between(part, end), part_line));
+        result = append_interpolation(p, &interpolation, result, suffix, (VInterpolationFormat){0}, part_line);
     }
-    interpolation.format[interpolation.format_len] = '\0';
-    return format_string(p, interpolation.format, interpolation.args, interpolation.count, text.line);
+    return flush_interpolation(p, &interpolation, result, text.line);
 }
 

@@ -65,13 +65,13 @@ static void register_field_default(VParser *p, VField *field) {
         }
     }
     if (enum_type(field->type)) {
-        if (!take(p, '.')) {
-            VToken name = expect(p, V_NAME, "an enum type name");
-            if (unqualified_alias(p, name) != field->type)
-                cf_die(name.line, "V: expected a member of '%s'", type_name(field->type));
-            expect(p, '.', "'.' before enum member");
-        }
-        field->initial.integer = find_enum_member(field->type, expect_member_name(p, "an enum member"));
+        VType previous = p->expected_enum;
+        p->expected_enum = field->type;
+        VStaticValue initial = parse_static_value(p, field->name);
+        p->expected_enum = previous;
+        if (enum_identity(initial.type) != enum_identity(field->type))
+            cf_die(line(p), "V: expected a member of '%s'", type_name(field->type));
+        field->initial = initial.value;
         field->has_default = true;
         return;
     }
@@ -85,7 +85,7 @@ static void register_field_default(VParser *p, VField *field) {
         (kind(p) == V_UNSAFE || (kind(p) == V_NAME && cf_str_eq(value.text, CF_STR_LIT("nil"))))) {
         bool wrapped = take(p, V_UNSAFE);
         if (wrapped) expect(p, '{', "'{' before nil");
-        else if (type != VT_POINTER && !v_is_c_file(p->program->files[p->file].path))
+        else if (type != VT_POINTER && !callback_type(type) && !v_is_c_file(p->program->files[p->file].path))
             cf_die(value.line, "V: nil requires unsafe");
         VToken nil = expect(p, V_NAME, "nil");
         if (!cf_str_eq(nil.text, CF_STR_LIT("nil"))) cf_die(nil.line, "V: expected nil as a pointer default");
@@ -110,7 +110,7 @@ static void register_field_default(VParser *p, VField *field) {
                (take(p, V_TRUE) || take(p, V_FALSE))) {
         field->initial.integer = value.kind == V_TRUE;
     } else if (!negative && !positive && type == VT_STRING && (take(p, V_STRING) || take(p, V_RAWSTRING))) {
-        field->initial.string = v_store_string(value);
+        field->initial.string = store_v_literal(value);
     } else {
         literal = false;
     }
@@ -429,9 +429,11 @@ static bool static_map_key_equal(VType type, VStaticValue a, VStaticValue b) {
         return true;
     }
     if (underlying(type) == VT_STRING) {
-        const char *left = a.type ? g_cf.str_pool + a.value.string : "";
-        const char *right = b.type ? g_cf.str_pool + b.value.string : "";
-        return !strcmp(left, right);
+        if (!a.type || !b.type) {
+            uint32_t offset = a.type ? a.value.string : b.value.string;
+            return (!a.type && !b.type) || (!binary_literal_size(offset) && !g_cf.str_pool[offset]);
+        }
+        return !literal_order(a.value.string, b.value.string);
     }
     if (floating(type)) return float_bits(type, a.value.real) == float_bits(type, b.value.real);
     int64_t left = !a.type && enum_type(type) ? enum_default_value(type) : a.value.integer;
@@ -449,11 +451,15 @@ static VStaticValue parse_static_map(VParser *p, CfStr name) {
     do {
         int entry_line = line(p);
         VStaticValue items[2];
+        VType expected = p->expected_enum;
+        p->expected_enum = enum_type(key) ? key : VT_VOID;
         items[0] = parse_static_value(p, name);
         expect(p, ':', "':' after map key");
         unsigned value_depth = p->constant_map_value_depth;
         p->constant_map_value_depth = p->resolving_constant_map ? p->depth : 0;
+        p->expected_enum = enum_type(value) ? value : VT_VOID;
         items[1] = parse_static_value(p, name);
+        p->expected_enum = expected;
         p->constant_map_value_depth = value_depth;
         if (!count) {
             key = items[0].type;
@@ -673,6 +679,14 @@ static VStaticValue fold_float(VStaticValue left, VStaticValue right, VToken op)
                           .value.real = type == VT_F32 ? (float)result : result};
 }
 
+static VStaticValue static_enum_member(VParser *p, VType type, VToken member) {
+    if (flag_enum_type(type) && cf_str_eq(member.text, CF_STR_LIT("zero")) && take(p, '(')) {
+        expect(p, ')', "')' after zero");
+        return (VStaticValue){.type = type};
+    }
+    return (VStaticValue){.type = type, .value.integer = find_enum_member(type, member)};
+}
+
 static VStaticValue static_constant_reference(VParser *p, VToken name) {
     CfStr qualifier = {0};
     if (take(p, '.')) {
@@ -687,12 +701,11 @@ static VStaticValue static_constant_reference(VParser *p, VToken name) {
             int module = v_find_import(&p->program->files[p->file], qualifier, false);
             VType type = module < 0 ? VT_VOID : accessible_alias(p, (uint16_t)module, name);
             if (!enum_type(type)) cf_die(name.line, "V: expected a qualified enum type");
-            return (VStaticValue){.type = type, .value.integer = find_enum_member(type, member)};
+            return static_enum_member(p, type, member);
         }
         if (!p->scanning_static) {
             VType type = unqualified_alias(p, (VToken){.text = qualifier, .line = name.line});
-            if (enum_type(type))
-                return (VStaticValue){.type = type, .value.integer = find_enum_member(type, name)};
+            if (enum_type(type)) return static_enum_member(p, type, name);
         }
     }
     if (p->scanning_static) {
@@ -723,7 +736,7 @@ static VStaticValue static_string_literal(VParser *p, VToken text) {
     VLexer member = p->lex;
     if (kind(p) == '.') v_advance(&member);
     if (kind(p) != '.' || !cf_str_eq(member.token.text, CF_STR_LIT("bytes")))
-        return (VStaticValue){.type = VT_STRING, .value.string = save ? v_store_string(text) : 0};
+        return (VStaticValue){.type = VT_STRING, .value.string = save ? store_v_literal(text) : 0};
     p->lex = member;
     v_advance(&p->lex);
     expect(p, '(', "'(' after bytes");
@@ -847,12 +860,11 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name) {
     } else if (!negative && !positive && take(p, '.')) {
         VToken member = expect_member_name(p, "an enum member");
         if (p->scanning_static) {
-        if (take(p, '(')) skip_constant_args(p);
-        return (VStaticValue){0};
-    }
+            if (take(p, '(')) skip_constant_args(p);
+            return (VStaticValue){0};
+        }
         if (!p->expected_enum) cf_die(member.line, "V: shorthand enum member needs a known enum type");
-        entry.type = p->expected_enum;
-        entry.value.integer = find_enum_member(entry.type, member);
+        entry = static_enum_member(p, p->expected_enum, member);
     } else if (!negative && !positive && (take(p, V_TRUE) || take(p, V_FALSE))) {
         entry.type = VT_BOOL;
         entry.value.integer = literal_token.kind == V_TRUE;
@@ -908,12 +920,13 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name) {
 static VStaticValue concat_static_strings(VParser *p, VStaticValue left, VStaticValue right) {
     VStaticValue value = {.type = VT_STRING};
     if (p->declaring_records || p->saving_static) {
-        size_t left_size = strlen(g_cf.str_pool + left.value.string);
-        size_t right_size = strlen(g_cf.str_pool + right.value.string) + 1;
+        uint32_t a = binary_literal_size(left.value.string), b = binary_literal_size(right.value.string);
+        size_t left_size = a ? a : strlen(g_cf.str_pool + left.value.string);
+        size_t right_size = (b ? b : strlen(g_cf.str_pool + right.value.string)) + 1;
         uint32_t offset = cf_reserve_literal(left_size + right_size);
         memcpy(g_cf.str_pool + offset, g_cf.str_pool + left.value.string, left_size);
         memcpy(g_cf.str_pool + offset + left_size, g_cf.str_pool + right.value.string, right_size);
-        value.value.string = offset;
+        value.value.string = (a || b) ? remember_binary_literal(offset, (uint32_t)(left_size + right_size - 1), line(p)) : offset;
     }
     return value;
 }
@@ -925,7 +938,7 @@ static bool static_comparison(int kind) {
 static VStaticValue compare_static_values(VStaticValue left, VStaticValue right, VToken op) {
     int order;
     if (left.type == VT_STRING && right.type == VT_STRING) {
-        order = strcmp(g_cf.str_pool + left.value.string, g_cf.str_pool + right.value.string);
+        order = literal_order(left.value.string, right.value.string);
     } else if (floating(left.type) || floating(right.type)) {
         double a = cast_static_value(left, VT_F64, op.line).value.real;
         double b = cast_static_value(right, VT_F64, op.line).value.real;
