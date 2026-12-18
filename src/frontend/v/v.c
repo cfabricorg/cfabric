@@ -259,7 +259,7 @@ typedef struct {
     VMemberAttributes attributes;
     VType type;
     bool public, mutable, embedded, inline_array, array_binding, required, borrowed_record;
-    bool has_default, reference, unsafe_call;
+    bool has_default, reference, unsafe_call, interface_field;
     VScalar initial;
 } VField;
 
@@ -1426,12 +1426,28 @@ static VValue interface_value(VParser *p, VType type, VType tag, VValue payload)
     return value;
 }
 
-static const VField *interface_method_match(const VRecord *source, const VField *method) {
+static const VRecord *select_field(const VRecord *record, VToken name, VField *field);
+
+static bool implementation_field(VType type, const VField *required, VField *actual, int at) {
+    if (!record_type(type) || interface_type(type) || sum_type(type)) return false;
+    VToken name = {required->name, V_NAME, at};
+    return select_field(record_of(type), name, actual) && actual->type == required->type &&
+           (!required->mutable || actual->mutable) && actual->inline_array == required->inline_array &&
+           (!required->mutable || !required->array_binding || actual->array_binding);
+}
+
+static const VField *interface_member_match(const VRecord *source, const VField *method) {
     int index = field_index(source, method->name);
     if (index < 0) return NULL;
     const VField *match = &source->fields[index];
-    return match->type == method->type && match->mutable == method->mutable &&
+    if (match->interface_field != method->interface_field || match->type != method->type) return NULL;
+    if (method->interface_field) return !method->mutable || match->mutable ? match : NULL;
+    return match->mutable == method->mutable &&
            (!match->unsafe_call || method->unsafe_call) ? match : NULL;
+}
+
+static VField interface_field_slot(const VField *field) {
+    return (VField){.type = VT_POINTER, .offset = field->offset};
 }
 
 static VField interface_method_safety(const VField *method) {
@@ -1467,9 +1483,14 @@ static VValue project_interface(VParser *p, VType type, VValue source, int at) {
     store_field(p, value, &interface_data_field, load_field(p, source, &interface_data_field));
     for (uint32_t i = 0; i < target->field_count; i++) {
         const VField *method = &target->fields[i];
-        const VField *match = interface_method_match(original, method);
+        const VField *match = interface_member_match(original, method);
         if (!match)
             cf_die(at, "V: '%s' does not implement %s.%.*s", original->name, target->name, CF_STR_FMT(method->name));
+        if (method->interface_field) {
+            VField from = interface_field_slot(match), to = interface_field_slot(method);
+            store_field(p, value, &to, load_field(p, source, &from));
+            continue;
+        }
         store_field(p, value, method, load_field(p, source, match));
         VField destination = interface_method_safety(method), source_safety = interface_method_safety(match);
         VValue unsafe_call = method->unsafe_call ? constant(p, VT_BOOL, true) : load_field(p, source, &source_safety);
@@ -1501,6 +1522,23 @@ static VValue pack_interface(VParser *p, VType type, VValue payload, int at, boo
         const VField *method = &interface->fields[i];
         if (!record_type(tag) || tag == payload.type)
             cf_die(at, "V: interface '%s' requires a pointer to a struct with methods", interface->name);
+        if (method->interface_field) {
+            VField actual;
+            if (!implementation_field(tag, method, &actual, at))
+                cf_die(at, "V: '%s' does not implement field %s.%.*s", type_name(tag), interface->name,
+                       CF_STR_FMT(method->name));
+            /* Keep an address into the boxed or borrowed receiver. An immutable
+             * dynamic array field already holds a pointer to its header. */
+            VField slot = interface_field_slot(method);
+            uint32_t done = label(p);
+            store_field(p, value, &slot, constant(p, VT_POINTER, 0));
+            branch(p, OP_BRZ, payload.wire, done);
+            VValue address = record_at(p, payload, VT_POINTER, actual.offset);
+            if (method->array_binding && !actual.array_binding) address = load_field(p, payload, &actual);
+            store_field(p, value, &slot, address);
+            mark(p, done);
+            continue;
+        }
         int id = implementation_method(p, tag, record_of(tag)->module, method);
         if (id < 0)
             cf_die(at, "V: '%s' does not implement %s.%.*s", type_name(payload.type), interface->name,
@@ -3611,13 +3649,14 @@ static int field_index(const VRecord *record, CfStr name) {
 }
 
 static const VRecord *select_field(const VRecord *record, VToken name, VField *field) {
-    if (record->is_interface || record->is_map) return NULL;
+    if (record->is_map) return NULL;
     int direct = field_index(record, name.text);
     if (direct >= 0) {
+        if (record->is_interface && !record->fields[direct].interface_field) return NULL;
         *field = record->fields[direct];
         return record;
     }
-    if (record->is_sum) return NULL;
+    if (record->is_sum || record->is_interface) return NULL;
     const VRecord *owner = NULL;
     for (uint32_t i = 0; i < record->field_count; i++) {
         const VField *embedded = &record->fields[i];
@@ -3633,12 +3672,44 @@ static const VRecord *select_field(const VRecord *record, VToken name, VField *f
     return owner;
 }
 
+static void resolve_interface_field(VParser *p, VValue *base, VField *field) {
+    if (!field->interface_field) return;
+    VField slot = interface_field_slot(field);
+    base->wire = load_field(p, *base, &slot).wire;
+    guard_or_panic(p, base->wire, "empty interface field access");
+    field->offset = 0;
+    field->interface_field = false;
+}
+
+static VValue read_selected_field(VParser *p, VValue base, VField field) {
+    if (!field.interface_field) return load_field(p, base, &field);
+    /* A typed nil receiver supplies default field values. Reading a slot
+     * must not dereference it until we know the receiver is present. */
+    VField slot = interface_field_slot(&field);
+    VValue address = load_field(p, base, &slot);
+    address.writable = base.writable;
+    field.offset = 0;
+    field.interface_field = false;
+    uint16_t result = typed_slot(p, field.type);
+    uint32_t empty = label(p), done = label(p);
+    branch(p, OP_BRZ, address.wire, empty);
+    write_slot(p, result, load_field(p, address, &field));
+    jump(p, done);
+    mark(p, empty);
+    write_slot(p, result, default_value(p, field.type));
+    mark(p, done);
+    VValue value = read_slot(p, field.type, result);
+    value.writable = base.writable && field.mutable;
+    if (field.array_binding && value.writable) value.array_binding = address.wire + 1;
+    return value;
+}
+
 static bool common_sum_field(const VRecord *sum, VToken name, VField *field, bool *uniform, unsigned depth) {
     if (!sum->field_count || depth == V_MAX_DEPTH) return false;
     for (uint32_t i = 0; i < sum->field_count; i++) {
         VType type = sum->fields[i].type;
         if (record_type(single_pointer_target(type))) type = single_pointer_target(type);
-        if (!record_type(type)) return false;
+        if (!record_type(type) || interface_type(type)) return false;
         const VRecord *variant = record_of(type);
         VField current;
         if (sum_type(type)) {
@@ -4607,6 +4678,7 @@ typedef struct {
 static VEmbeddedMethod find_embedded_method(VParser *p, VType type, VToken name) {
     VEmbeddedMethod best = {.function = -1};
     const VRecord *record = record_of(type);
+    if (record->is_interface) return best;
     for (uint32_t i = 0; i < record->field_count; i++) {
         const VField *field = &record->fields[i];
         if (!field->embedded) continue;
@@ -6319,6 +6391,7 @@ static VAddressPath address_path(VParser *p, bool indexed_fields, int at) {
         const VRecord *owner = select_field(record_of(path.base.type), member, &path.field);
         if (!owner) cf_die(member.line, "V: unknown field '%.*s'", CF_STR_FMT(member.text));
         check_reflected_field_access(p, owner, &path.field, reflected, member.line);
+        resolve_interface_field(p, &path.base, &path.field);
     }
     if (option_type(path.field.type)) {
         VValue option = record_at(p, path.base, path.field.type, path.field.offset);
@@ -6925,7 +6998,8 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                     continue;
                 }
             }
-            if (interface_type(value.type) && field_index(record_of(value.type), member.text) >= 0) {
+            int entry = interface_type(value.type) ? field_index(record_of(value.type), member.text) : -1;
+            if (entry >= 0 && !record_of(value.type)->fields[entry].interface_field) {
                 value = parse_interface_method(p, value, member);
                 continue;
             }
@@ -7178,7 +7252,7 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                     const VRecord *owner = select_field(record_of(value.type), member, &field);
                     if (owner && callback_type(field.type)) {
                         check_reflected_field_access(p, owner, &field, reflected, member.line);
-                        value = parse_callback_args(p, load_field(p, value, &field), member.line);
+                        value = parse_callback_args(p, read_selected_field(p, value, field), member.line);
                         continue;
                     }
                     bool uniform = true;
@@ -7243,7 +7317,7 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                 warning_prefix(p, member.line);
                 fputs("reading a union field requires unsafe\n", stderr);
             }
-            value = load_field(p, value, &field);
+            value = read_selected_field(p, value, field);
             if (underlying(value.type) == VT_STRING) value.string_binding = V_STRING_MEMBER;
         } else {
             if (!cf_str_eq(member.text, CF_STR_LIT("len"))) cf_die(member.line, "V: unsupported member");
@@ -8745,6 +8819,7 @@ static VField mutable_field(VParser *p, VValue *base, VToken member) {
         const VRecord *owner = select_field(record, member, &field);
         if (!owner) cf_die(member.line, "V: unknown field '%.*s' of '%s'", CF_STR_FMT(member.text), record->name);
         check_field_access(p, owner, &field, member.line);
+        resolve_interface_field(p, base, &field);
     }
     if (!field.mutable && !p->unsafe)
         cf_die(member.line, "V: field '%.*s' is immutable", CF_STR_FMT(member.text));
@@ -11232,7 +11307,7 @@ static VStaticValue parse_offsetof(VParser *p, int at) {
     VToken member = expect(p, V_NAME, "a field name in __offsetof");
     expect(p, ')', "')' after __offsetof field");
     if (p->scanning_static) return (VStaticValue){0};
-    if (!record_type(type)) cf_die(at, "V: __offsetof requires a struct or union");
+    if (!record_type(type) || interface_type(type)) cf_die(at, "V: __offsetof requires a struct or union");
     VRecord *record = record_of(type);
     layout_record(p, record);
     VField field;
@@ -11582,13 +11657,14 @@ static void layout_sum(VParser *p, VRecord *sum) {
     sum->size += sum->alignment;
 }
 
-static void add_interface_method(VRecord *record, VField method, int at) {
+static void add_interface_member(VRecord *record, VField method, int at) {
     int index = field_index(record, method.name);
     if (index >= 0) {
         VField *previous = &record->fields[index];
         if (!previous->embedded && !method.embedded)
             cf_die(at, "V: duplicate interface method '%.*s'", CF_STR_FMT(method.name));
-        if (previous->type != method.type || previous->mutable != method.mutable)
+        if (previous->interface_field != method.interface_field ||
+            previous->type != method.type || previous->mutable != method.mutable)
             cf_die(at, "V: conflicting signatures for interface method '%.*s'", CF_STR_FMT(method.name));
         previous->embedded &= method.embedded;
         previous->unsafe_call |= method.unsafe_call;
@@ -11597,7 +11673,7 @@ static void add_interface_method(VRecord *record, VField method, int at) {
     if (record->size > INT32_MAX - 16u) cf_die(at, "V: interface layout is too large");
     method.offset = record->size;
     add_field(record, method, at);
-    record->size += 16;
+    record->size += method.interface_field ? 8 : 16;
 }
 
 static void layout_interface(VParser *p, VRecord *record) {
@@ -11623,12 +11699,17 @@ static void layout_interface(VParser *p, VRecord *record) {
             VCallback sig = parse_callback_signature(p, NULL, true, NULL);
             VType callback = callback_tag(sig.result, sig.params, sig.count, sig.mutable_params,
                                           sig.variadic, name.line);
-            add_interface_method(record, (VField){.name = name.text, .type = callback,
+            add_interface_member(record, (VField){.name = name.text, .type = callback,
                                  .mutable = mutable, .unsafe_call = unsafe_call}, name.line);
+        } else if (kind(p) != '.' && !isupper((unsigned char)name.text.ptr[0])) {
+            if (unsafe_call) cf_die(name.line, "V: unsafe attribute requires an interface method");
+            VType type = parse_type(p);
+            VArrayType array = array_type(type) ? array_of(type) : (VArrayType){0};
+            add_interface_member(record, (VField){.name = name.text, .type = type, .public = true,
+                .interface_field = true, .mutable = mutable, .array_binding = array_type(type) && !array.length,
+                .inline_array = array.length && !array_type(array.element)}, name.line);
         } else {
             if (unsafe_call) cf_die(name.line, "V: unsafe attribute requires an interface method");
-            if (kind(p) != '.' && !isupper((unsigned char)name.text.ptr[0]))
-                cf_die(name.line, "V: interface fields are unsupported");
             p->lex = start;
             VType parent = parse_type(p);
             if (!interface_type(parent)) cf_die(name.line, "V: an embedded interface must name an interface type");
@@ -11637,7 +11718,7 @@ static void layout_interface(VParser *p, VRecord *record) {
             for (uint32_t i = 0; i < embedded->field_count; i++) {
                 VField method = embedded->fields[i];
                 method.embedded = true;
-                add_interface_method(record, method, name.line);
+                add_interface_member(record, method, name.line);
             }
         }
         take(p, ';');

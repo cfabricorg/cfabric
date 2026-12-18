@@ -3,6 +3,47 @@ module interfaces_test
 
 interface Context {}
 
+interface Named {
+	name string
+}
+
+interface Measured {
+	Named
+	total() int
+mut:
+	samples [2]int
+	count int
+}
+
+struct Meter {
+	prefix bool
+mut:
+	count int
+	name string
+	samples [2]int
+}
+
+fn (meter &Meter) total() int {
+	return meter.count + meter.samples[1]
+}
+
+fn test_interface_fields_share_the_receiver() {
+	mut meter := &Meter{name: 'first', count: 2}
+	mut view := Measured(meter)
+	name := Named(view)
+	meter.name = 'next'
+	assert name.name == 'next'
+	view.count += 3
+	view.samples[1] = 4
+	assert meter.count == 5 && meter.samples[1] == 4
+	assert view.total() == 9
+	copy := Measured(*meter)
+	meter.count = 6
+	assert copy.count == 5 && view.count == 6
+	absent := unsafe { &Meter(nil) }
+	assert Named(absent).name == ''
+}
+
 interface Source[T] {
 	get() T
 }

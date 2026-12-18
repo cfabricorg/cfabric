@@ -1809,6 +1809,19 @@ fn main() {
         assert failed.returncode and "mutable iteration requires a mutable array or map" in failed.stderr, failed
 
 
+def test_interface_fields():
+    cases = (
+        ("interface Has { id int }", "struct Item { id string }", "_ = Has(Item{})", "does not implement field"),
+        ("interface Has { mut: id int }", "struct Item { id int }", "_ = Has(Item{})", "does not implement field"),
+        ("interface Has { id int }", "struct Item { mut: id int }",
+         "mut item := Has(Item{})\nitem.id = 1", "field 'id' is immutable"),
+    )
+    for interface, record, body, diagnostic in cases:
+        source = f"{interface}\n{record}\nfn main() {{ {body} }}"
+        result = run(CFABRIC, "--lang=v", "-e", source, check=False)
+        assert result.returncode and diagnostic in result.stderr, result
+
+
 def test_unsafe_interface_methods():
     source = """
 interface Reader {
@@ -4299,6 +4312,7 @@ def main():
     test_explicit_layout()
     test_aligned_records()
     test_mutable_slice_iteration()
+    test_interface_fields()
     test_unsafe_interface_methods()
     test_sum_types()
     test_interpolation()

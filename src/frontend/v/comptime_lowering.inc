@@ -170,7 +170,12 @@ static bool comptime_implements(VParser *p, VType type, VType interface) {
     for (uint32_t i = 0; i < required->field_count; i++) {
         const VField *method = &required->fields[i];
         if (interface_type(base)) {
-            if (!interface_method_match(record_of(base), method)) return false;
+            if (!interface_member_match(record_of(base), method)) return false;
+            continue;
+        }
+        if (method->interface_field) {
+            VField actual;
+            if (!implementation_field(base, method, &actual, line(p))) return false;
             continue;
         }
         int module = method_module(receiver);

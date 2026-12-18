@@ -379,7 +379,10 @@ methods they provide. Converted values keep the concrete receiver.
 Mutable methods require a mutable interface receiver. Interface type tests
 narrow the checked value in guarded branches and short-circuit expressions.
 Methods defined directly on an interface can call through its method table.
-Interface fields still need support.
+Interface fields refer to the corresponding storage in the concrete receiver.
+Mutable fields require a mutable implementation field of the same type.
+Projecting to an embedded interface preserves these references. Reads through
+a typed nil pointer return the field type's default value.
 Sum types store a tag and the active variant inline. A variant converts to
 its sum type at a typed parameter, field, or return, or through an explicit
 conversion such as `SeparatorOptions(',')`. A `match` on a local sum value
