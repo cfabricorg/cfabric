@@ -521,6 +521,7 @@ static void mark_field_initialized(const VRecord *record, size_t position, int a
     initialized_fields.data[position] = true;
 }
 static bool option_type(VType type) { return record_type(type) && record_of(type)->is_option; }
+static bool void_option(VType type) { return option_type(type) && record_of(type)->fields[0].type == VT_VOID; }
 static bool interface_type(VType type) { return record_type(type) && record_of(type)->is_interface; }
 static bool map_type(VType type) { return record_type(type) && record_of(type)->is_map; }
 static bool tuple_type(VType type) { return record_type(type) && record_of(type)->is_tuple; }
@@ -1592,8 +1593,13 @@ static VValue pack_option(VParser *p, VType type, VValue payload, int at) {
     if (present) payload = coerce(p, field->type, payload, at, false);
     VValue value = new_record(p, type);
     store_field(p, value, &sum_tag_field, constant(p, VT_INT, present));
-    if (present) store_field(p, value, field, payload);
+    if (present && field->type != VT_VOID) store_field(p, value, field, payload);
     return value;
+}
+
+static VValue load_option_payload(VParser *p, VValue option) {
+    if (void_option(option.type)) return (VValue){.type = VT_VOID, .wire = WIRE_NONE};
+    return load_field(p, option, &record_of(option.type)->fields[0]);
 }
 
 static const VField result_error_field = {.type = VT_ERROR};
@@ -6619,6 +6625,13 @@ static bool panic_on_propagation(const VParser *p) {
            !strcmp(name, "testsuite_end");
 }
 
+static void return_option_status(VParser *p, bool present, int at) {
+    VValue payload = {.type = present ? VT_VOID : VT_NONE, .wire = WIRE_NONE};
+    VValue option = pack_option(p, p->result_type, payload, at);
+    copy_record(p, read_slot(p, p->result_type, 0), option);
+    emit_return(p, (VValue){.type = VT_VOID, .wire = WIRE_NONE});
+}
+
 static VValue checked_option(VParser *p, VValue value, int at, bool fallback, bool discard) {
     const VField *payload = &record_of(value.type)->fields[0];
     VValue tag = load_field(p, value, &sum_tag_field);
@@ -6626,28 +6639,27 @@ static VValue checked_option(VParser *p, VValue value, int at, bool fallback, bo
         if (p->in_defer) cf_die(at, "V: error propagation is illegal inside defer");
         if (panic_on_propagation(p)) {
             guard_or_panic(p, tag.wire, "option not set");
-            return load_field(p, value, payload);
+            return load_option_payload(p, value);
         }
         if (p->noreturn || !option_type(p->result_type))
             cf_die(at, "V: ? propagation requires a return from an option function");
         uint32_t done = label(p);
         branch(p, OP_BRNZ, tag.wire, done);
-        VValue none = pack_option(p, p->result_type, (VValue){.type = VT_NONE}, at);
-        copy_record(p, read_slot(p, p->result_type, 0), none);
-        emit_return(p, (VValue){.type = VT_VOID, .wire = WIRE_NONE});
+        return_option_status(p, false, at);
         mark(p, done);
-        return load_field(p, value, payload);
+        return load_option_payload(p, value);
     }
 
     uint32_t done = label(p), missing = label(p);
     branch(p, OP_BRZ, tag.wire, missing);
+    bool empty = payload->type == VT_VOID;
     VJoin join = fallback_join(p, payload->type, discard);
-    if (!discard) store_join_value(p, &join, load_field(p, value, payload), at);
+    if (!discard && !empty) store_join_value(p, &join, load_field(p, value, payload), at);
     jump(p, done);
     mark(p, missing);
-    block(p, &join);
+    block(p, empty ? NULL : &join);
     mark(p, done);
-    return discard ? (VValue){.type = VT_VOID, .wire = WIRE_NONE} : join_value(p, join);
+    return discard || empty ? (VValue){.type = VT_VOID, .wire = WIRE_NONE} : join_value(p, join);
 }
 
 static VValue checked_result(VParser *p, VValue result, int at, bool fallback, bool discard) {
@@ -9606,6 +9618,10 @@ static void return_statement(VParser *p, int at) {
         return_result(p, value, at);
         return;
     } else if (p->result_type != VT_VOID) {
+        if (void_option(p->result_type) && (kind(p) == '}' || kind(p) == ';' || line(p) != at)) {
+            return_option_status(p, true, at);
+            return;
+        }
         value = coerce(p, p->result_type, tuple_expression(p, p->result_type, at), at, false);
         if (callback_type(value.type) && !p->core->is_static) value = foreign_callback_value(p, value);
         const VFunction *function = &functions[p->core - g_cf.cores];
@@ -9803,7 +9819,7 @@ static VValue branch_if_false(VParser *p, uint32_t otherwise, VValue *test) {
     if (option_type(value.type)) {
         VValue tag = load_field(p, value, &sum_tag_field);
         branch(p, OP_BRZ, tag.wire, otherwise);
-        payload = load_field(p, value, &record_of(value.type)->fields[0]);
+        payload = load_option_payload(p, value);
     } else {
         if (!result_type(value.type)) cf_die(names[0].line, "V: an if guard requires an option or result");
         error = load_field(p, value, &result_error_field);
@@ -10708,6 +10724,10 @@ static bool type_starts(int k) {
 
 static VType parse_return_type(VParser *p) {
     int at = line(p);
+    if (kind(p) == '?' && peek(p) == '{') {
+        take(p, '?');
+        return option_tag(p, VT_VOID, at);
+    }
     if (take(p, '!')) {
         VType payload = line(p) == at && type_starts(kind(p)) ? parse_type(p) : VT_VOID;
         return result_tag(payload, at);
@@ -12011,7 +12031,9 @@ static VType option_tag(VParser *p, VType payload, int at) {
     }
 
     uint32_t size;
-    if (record_type(payload)) {
+    if (payload == VT_VOID) {
+        size = 0;
+    } else if (record_type(payload)) {
         VRecord *member = record_of(payload);
         layout_record(p, member);
         size = member->size;
@@ -12027,7 +12049,7 @@ static VType option_tag(VParser *p, VType payload, int at) {
                         .alignment = alignment, .module = V_MAX_MODULES,
                         .public = true, .has_array = borrows_array(payload),
                         .laid_out = true, .is_sum = true, .is_option = true};
-    int n = snprintf(option->name, sizeof(option->name), "?%s", type_name(payload));
+    int n = snprintf(option->name, sizeof(option->name), "?%s", payload ? type_name(payload) : "");
     if (n < 0 || (size_t)n >= sizeof(option->name)) cf_die(at, "V: option type name is too long");
     add_field(option, (VField){.type = payload, .offset = alignment, .mutable = true}, at);
     return record_tag(option);
@@ -12698,10 +12720,11 @@ static void lower_function(VParser *p, uint32_t id) {
             cf_die(function.body.token.line, "V: @[noreturn] function '%.*s' can reach the end",
                    CF_STR_FMT(function.name));
         bool void_result = result_type(p->result_type) && result_payload_type(p->result_type) == VT_VOID;
-        if (p->result_type != VT_VOID && !void_result && (int32_t)id != g_cf.main_core_id)
+        if (p->result_type != VT_VOID && !void_result && !void_option(p->result_type) && (int32_t)id != g_cf.main_core_id)
             cf_die(function.body.token.line, "V: function '%.*s' can reach the end without returning a value",
                    CF_STR_FMT(function.name));
         if (void_result) return_result(p, (VValue){.type = VT_VOID, .wire = WIRE_NONE}, line(p));
+        else if (void_option(p->result_type)) return_option_status(p, true, line(p));
         else return_statement(p, line(p));
     }
     if (p->function_defer_base != WIRE_NONE) lower_function_defer_exit(p);
@@ -12726,10 +12749,11 @@ static void test_call(VParser *p, int id) {
     const VFunction *function = &functions[id];
     VType type = function->result;
     bool fallible = result_type(type) && result_payload_type(type) == VT_VOID;
-    if (function->param_count || (type != VT_VOID && !fallible))
+    if (function->param_count || (type != VT_VOID && !fallible && !void_option(type)))
         cf_die(function->body.token.line, "V: test function '%s' must have no parameters or return payload",
                g_cf.cores[id].name);
     VValue result = invoke(p, OP_CORE_CALL, id, type, NULL, 0);
+    if (void_option(type)) guard_or_panic(p, load_field(p, result, &sum_tag_field).wire, "option not set");
     if (!fallible) return;
     VValue error = load_field(p, result, &result_error_field);
     uint32_t done = label(p);

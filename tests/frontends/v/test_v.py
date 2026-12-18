@@ -944,6 +944,9 @@ fn main() {
         test = Path(tmp) / "fallible_test.v"
         test.write_text("fn test_success() ! { assert true }\n")
         run(CFABRIC, test)
+        test.write_text("fn test_absent() ? { return none }\n")
+        failed = run(CFABRIC, test, check=False)
+        assert failed.returncode and "option not set" in failed.stderr, failed
         test.write_text("fn test_failure() ! { return error('failure') }\n")
         failed = run(CFABRIC, test, check=False)
         assert failed.returncode == 1 and failed.stderr == "V test failed: failure\n", failed

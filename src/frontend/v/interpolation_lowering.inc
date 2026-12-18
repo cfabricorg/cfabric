@@ -658,7 +658,7 @@ static VValue aggregate_string(VParser *p, VValue value, VDisplayStyle style, in
         uint32_t done = label(p);
         write_slot(p, result, string_constant(p, "Option(none)"));
         branch(p, OP_BRZ, load_field(p, value, &sum_tag_field).wire, done);
-        VValue payload = load_field(p, value, &record_of(value.type)->fields[0]);
+        VValue payload = void_option(value.type) ? constant(p, VT_INT, 0) : load_option_payload(p, value);
         VValue args[4] = {[3] = named_element_string(p, payload, style, at)};
         write_slot(p, result, format_string(p, "Option(%s)", args, 4, at));
         mark(p, done);

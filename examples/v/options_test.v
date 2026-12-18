@@ -1,3 +1,32 @@
+fn check_status(code int) ? {
+	if code < 0 {
+		return none
+	}
+	if code == 0 {
+		return
+	}
+}
+
+fn forward_status(code int) ? {
+	return check_status(code)
+}
+
+fn checked_code(code int) ?int {
+	check_status(code)?
+	return code
+}
+
+fn test_void_option() ? {
+	mut failures := []int{}
+	for code in [-1, 0, 1] {
+		forward_status(code) or { failures << code }
+	}
+	assert failures == [-1]
+	assert checked_code(-1) == none
+	assert checked_code(3)? == 3
+	assert if _ := check_status(0) { true } else { false }
+}
+
 struct WalkEntry {
 	err ?IError
 }
